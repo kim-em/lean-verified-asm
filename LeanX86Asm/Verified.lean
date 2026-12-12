@@ -205,7 +205,37 @@ theorem FragmentSpec.seq {p₁ p₂ : _root_.Program} [l : WellFormedLayout (p�
   exact (Feasibility.addrOf_drop p₁ p₂ (l := l.toLayout) p₂.length).trans
     (by rw [List.length_append])
 
-theorem FragmentSpec.weaken {p : _root_.Program} [WellFormedLayout p]
+/-- Sequencing into a part that does not fall through (it returns or jumps away): a run of
+`p₁` to its end followed by any run of `p₂` from its start. -/
+theorem FragmentSpec.seq_exit {p₁ p₂ : _root_.Program} [l : WellFormedLayout (p₁ ++ p₂)]
+    (hc₁ : p₁.usedLabels ⊆ Kraken.Program.labels p₁)
+    (hc₂ : p₂.usedLabels ⊆ Kraken.Program.labels p₂)
+    {P : MachineData → Prop} {Q : MachineData → MachineData → Prop} {post : MachineState → Prop}
+    (h₁ : @FragmentSpec p₁ (layoutLeft l) P Q) {s : MachineData} (hs : P s)
+    (h₂ : ∀ s', Q s s' →
+      Eventually (step1 (@Kraken.Program.toExecutable _ _ p₂ (layoutRight l).toLayout)) post
+        ⟨s', (@Kraken.Program.toExecutable _ _ p₂ (layoutRight l).toLayout).startAddr⟩) :
+    Eventually (step1 (p₁ ++ p₂).toExecutable) post ⟨s, (p₁ ++ p₂).toExecutable.startAddr⟩ := by
+  have hl := Feasibility.Eventually.lift_left (p₁ := p₁) (p₂ := p₂) (l := l) hc₁
+    (Q := Q s) (s := s) (h₁ s hs)
+  refine eventually_trans _ _ _ _ hl ?_
+  rintro ⟨s', pc⟩ ⟨hpc, hq⟩
+  dsimp only at hpc hq
+  subst hpc
+  exact Feasibility.Eventually.lift_right (p₁ := p₁) (p₂ := p₂) (l := l) hc₂ (h₂ s' hq)
+
+/-- Transport a specification along an equation of programs. -/
+theorem FragmentSpec.of_eq {p q : _root_.Program} (h : p = q) {P : MachineData → Prop}
+    {Q : MachineData → MachineData → Prop} (hq : ∀ [WellFormedLayout q], FragmentSpec q P Q) :
+    ∀ [WellFormedLayout p], FragmentSpec p P Q := by
+  subst h; exact hq
+
+/-- The empty program does nothing. -/
+theorem FragmentSpec.nil [l : WellFormedLayout ([] : _root_.Program)] (P : MachineData → Prop) :
+    FragmentSpec [] P (fun s s' => s' = s) := fun _ _ =>
+  .done _ ⟨(Kraken.Executable.addrOf_zero (e := ([] : _root_.Program).toExecutable)).symm, rfl⟩
+
+theorem FragmentSpec.weaken {p : _root_.Program} {_ : WellFormedLayout p}
     {P P' : MachineData → Prop} {Q Q' : MachineData → MachineData → Prop}
     (h : FragmentSpec p P Q) (hP : ∀ s, P' s → P s) (hQ : ∀ s s', P' s → Q s s' → Q' s s') :
     FragmentSpec p P' Q' := fun s hs =>

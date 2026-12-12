@@ -11,3 +11,5 @@ import LeanX86Asm.Program.Basic
 import LeanX86Asm.Verified
 import LeanX86Asm.Frame.Config
 import LeanX86Asm.Frame.Layout
+import LeanX86Asm.Frame.Code
+import LeanX86Asm.Frame.Spec
