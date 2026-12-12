@@ -140,16 +140,38 @@ def spill (s : Start) (save : Addr) (skip : String) : Program :=
   gps ++ if xmms.isEmpty then [] else
     [.instr testAl, .instr (je skip)] ++ xmms ++ [.label skip]
 
-/-- `va_start`: initialise the `va_list` at `va` for a function whose register save area is
-at `save` and whose CFA (the address just above the return address, where the first stack
-argument is) is `cfa`. Clobbers `scratch`; writes the 24 bytes at `va`. Each use
-initialises its `va_list` independently. -/
-def start (s : Start) (va save cfa : Addr) (scratch : Reg64) : Program :=
-  [ .instr (storeImmL s.gpOffset (va.at gpOffsetField)),
-    .instr (storeImmL s.fpOffset (va.at fpOffsetField)),
-    .instr (leaQ (cfa.at s.overflowOffset) scratch),
-    .instr (storeQ scratch (va.at overflowArgAreaField)),
-    .instr (leaQ (save.at 0) scratch),
-    .instr (storeQ scratch (va.at regSaveAreaField)) ]
+/-- The operands of `start`: the `va_list` at `va`, the register save area at `save`, the CFA
+(the address just above the return address, where the first stack argument is) at `cfa`,
+and a `scratch` register. `start` writes `scratch` before it last uses the bases of `va` and
+`save`, so `scratch` must be neither; nor `%rsp`. (It may be the base of `cfa`, which is
+used first.) Build one with `StartOps.check`, or directly with `by decide` proofs. -/
+structure StartOps where
+  va : Addr
+  save : Addr
+  cfa : Addr
+  scratch : Reg64
+  scratch_ne_va : scratch ≠ va.base
+  scratch_ne_save : scratch ≠ save.base
+  scratch_ne_rsp : scratch ≠ .rsp
+
+/-- The checked constructor of `StartOps`: rejects a `scratch` that aliases the base of `va`
+or `save`, or is `%rsp`. -/
+def StartOps.check (va save cfa : Addr) (scratch : Reg64) : Except String StartOps :=
+  if h1 : scratch = va.base then .error "Varargs.start: scratch is the va_list's base register"
+  else if h2 : scratch = save.base then
+    .error "Varargs.start: scratch is the save area's base register"
+  else if h3 : scratch = .rsp then .error "Varargs.start: scratch is %rsp"
+  else .ok ⟨va, save, cfa, scratch, h1, h2, h3⟩
+
+/-- `va_start`: initialise the `va_list` at `o.va` for a function whose register save area is
+at `o.save` and whose CFA is `o.cfa`. Clobbers `o.scratch`; writes the 24 bytes at `o.va`.
+Each use initialises its `va_list` independently. -/
+def start (s : Start) (o : StartOps) : Program :=
+  [ .instr (storeImmL s.gpOffset (o.va.at gpOffsetField)),
+    .instr (storeImmL s.fpOffset (o.va.at fpOffsetField)),
+    .instr (leaQ (o.cfa.at s.overflowOffset) o.scratch),
+    .instr (storeQ o.scratch (o.va.at overflowArgAreaField)),
+    .instr (leaQ (o.save.at 0) o.scratch),
+    .instr (storeQ o.scratch (o.va.at regSaveAreaField)) ]
 
 end LeanX86Asm.Varargs

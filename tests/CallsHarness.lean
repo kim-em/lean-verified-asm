@@ -550,8 +550,8 @@ def vfunAsm (mutated : Bool) (k : Nat) (g : GSig) : String :=
      ins (.regular .W64 .W64 (.sub (.reg (r64 .rsp)) (.imm (.int64 240))) false)] ++
     spill st ⟨.rbp, -176⟩ s!".Lskip{k}" ++
     (if sret then [ins (storeQ .rdi (rbp.at (-232)))] else []) ++
-    start st ⟨.rbp, -200⟩ ⟨.rbp, -176⟩ ⟨.rbp, 16⟩ .r11 ++
-    start st ⟨.rbp, -224⟩ ⟨.rbp, -176⟩ ⟨.rbp, 16⟩ .r10 ++
+    start st ⟨⟨.rbp, -200⟩, ⟨.rbp, -176⟩, ⟨.rbp, 16⟩, .r11, by decide, by decide, by decide⟩ ++
+    start st ⟨⟨.rbp, -224⟩, ⟨.rbp, -176⟩, ⟨.rbp, 16⟩, .r10, by decide, by decide, by decide⟩ ++
     [ins (leaQ (rbp.at (-200)) .rdi), ins (leaQ (rbp.at (-224)) .rsi),
      ins (.regular .W64 .W64 (.call (.rel (.label s!"vcheck{k}"))) false)] ++
     -- With a hidden return pointer, %rax returns it.

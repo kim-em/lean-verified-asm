@@ -21,7 +21,9 @@ struct-return pointer, and the `%al` value of a variadic call.
   not preceded by X87, or more than two eightbytes that aren't SSE followed by SSEUPs make the
   whole aggregate MEMORY, and an SSEUP not preceded by SSE or SSEUP becomes SSE. Where the
   psABI is silent (bit-fields, zero-length arrays, zero-width bit-fields, array elements) the
-  rules are GCC's, observed by the harness (`docs/CALLS.md`). Size-0 aggregates have no
+  rules are GCC's, observed by the harness (`docs/CALLS.md`); one of them, for misaligned
+  later elements of arrays, contradicts the psABI. These are the `GccRule`s, and
+  `CallLayout.gccRules` lists those a signature may hit. Size-0 aggregates have no
   eightbytes and take neither registers nor stack.
 * **Assignment** (`placeArgs`). Arguments are assigned left to right. An argument whose
   eightbytes are all INTEGER, SSE, SSEUP or NO_CLASS goes in registers if enough remain for
@@ -162,6 +164,17 @@ def classifyAt (size abs : Nat) (ls : List Leaf) : List ArgClass :=
   let n := numEightbytes (abs % 8 + size)
   cleanup ls ((List.range n).map fun j => eightbyteClass ls (base + j))
 
+/-- The number of eightbytes of the whole argument that an object of `size` bytes at absolute
+offset `abs` overlaps. -/
+def spanAt (size abs : Nat) : Nat := numEightbytes (abs % 8 + size)
+
+/-- `classifyAt size abs (leaves ())`, except that an object spanning more than eight
+eightbytes is MEMORY without computing its leaves: the cutoff comes before the scan, so a
+large buffer member costs nothing. -/
+def classifyCut (size abs : Nat) (leaves : Unit → List Leaf) : List ArgClass :=
+  if spanAt size abs > 8 then List.replicate (spanAt size abs) .memory
+  else classifyAt size abs (leaves ())
+
 mutual
 /-- The leaves, at absolute offsets, of an object of type `t` at absolute offset `abs`.
 
@@ -173,23 +186,28 @@ mutual
   directly.
 * An array contributes its elements, each classified as the first one is: the element type
   is classified once, at the array's offset, and repeated at each element's offset. (GCC's
-  behaviour: it differs from classifying each element in place when the classification
-  depends on the position, as for union bit-fields and zero-width bit-fields.)
-* A zero-length array on an eightbyte boundary contributes nothing. Elsewhere it contributes
-  the classes (other than NO_CLASS) of its element type as size-0 leaves at the array's
-  offset, aligned if that offset is a multiple of the element's alignment (see
-  `Leaf.touches`). -/
+  behaviour, `GccRule.arrayElementAlignment`: it differs from classifying each element in
+  place when the classification depends on the position, as for union bit-fields, and for
+  later elements that are misaligned, which the psABI makes MEMORY.)
+* A zero-length array on an eightbyte boundary contributes nothing. Elsewhere it contributes,
+  as size-0 leaves at the array's offset (see `Leaf.touches`), the classes of its element type
+  placed at that offset *within the array's eightbyte* (other than NO_CLASS), and any MEMORY
+  of the element (as when the element spans more than two eightbytes from that offset). The
+  leaves are aligned if the offset is a multiple of the element's alignment. So for
+  `struct E { float f[2]; int i; }`, a `struct E z[0]` at offset 4 contributes SSE only, not
+  the INTEGER of `E`'s second eightbyte (GCC's behaviour). -/
 def CType.contribs : CType → (abs : Nat) → List Leaf
   | .scalar s, abs => s.leaves abs abs
   | .array e 0, abs =>
       if abs % 8 = 0 then [] else
-      ((CType.contribs e abs).filter (·.cls ≠ .noClass)).map fun l =>
+      ((CType.contribs e abs).filter fun l =>
+          l.cls ≠ .noClass && (l.cls == .memory || l.touches (abs / 8))).map fun l =>
         { l with offset := abs, size := 0, aligned := abs % e.align == 0 }
   | .array e n, abs =>
       let first := CType.contribs e abs
       (List.range n).flatMap fun i => first.map fun l => { l with offset := l.offset + i * e.size }
   | .agg k sz _ ms, abs =>
-      (classifyAt sz abs (Member.contribsList k sz ms abs)).zipIdx.map fun (c, j) =>
+      (classifyCut sz abs fun _ => Member.contribsList k sz ms abs).zipIdx.map fun (c, j) =>
         let lo := max abs (8 * (abs / 8 + j))
         let hi := min (abs + sz) (8 * (abs / 8 + j + 1))
         ⟨lo, hi - lo, c, true⟩
@@ -220,8 +238,67 @@ aggregate); arrays and aggregates go through the aggregate rules. -/
 def classifyType : CType → List ArgClass
   | .scalar .complexLongDouble => List.replicate 4 .complexX87
   | .scalar s => (List.range (numEightbytes s.size)).map (eightbyteClass (s.leaves 0 0))
-  | .agg k sz _ ms => classifyAt sz 0 (Member.contribsList k sz ms 0)
-  | t => classifyAt t.size 0 (t.contribs 0)
+  | .agg k sz _ ms => classifyCut sz 0 fun _ => Member.contribsList k sz ms 0
+  | t => classifyCut t.size 0 fun _ => t.contribs 0
+
+/-! ## GCC-compatibility rules -/
+
+/-- The rules of `classifyType` that come from GCC rather than from the psABI. Where they
+apply, another compiler (Clang in particular) may pass the argument differently, so code
+compiled by this library and by that compiler may disagree at the call boundary. -/
+inductive GccRule where
+  /-- The elements of an array are classified as its first element is, so a later element
+  that is misaligned (an array of a packed structure whose size isn't a multiple of its
+  members' alignment, such as `struct __attribute__((packed)) { int x; char c; } p[2]`, whose
+  second `x` is at byte 5) does not make the aggregate MEMORY. This *contradicts* the psABI's
+  rule for unaligned fields; Clang passes such aggregates in memory. -/
+  | arrayElementAlignment
+  /-- A zero-length array (a GNU extension) contributes the classes of its element inside the
+  eightbyte it falls strictly inside. -/
+  | zeroLengthArray
+  /-- A zero-width bit-field is ignored in a structure (GCC 11 and earlier counted it) and
+  makes the first eightbyte of a union INTEGER. -/
+  | zeroWidthBitfield
+  /-- The misalignment rule for the bit-fields of a union (`unionBitfieldAligned`). -/
+  | unionBitfield
+  /-- An aggregate of size 0 (a GNU extension) takes no register and no stack. -/
+  | emptyAggregate
+  deriving Repr, DecidableEq, Inhabited, Hashable
+
+mutual
+/-- The largest alignment that the classification of a `t` at some offset can depend on: the
+alignment of its scalars, or 8 for a union bit-field (judged within an eightbyte). -/
+def CType.posAlign : CType → Nat
+  | .scalar s => s.align
+  | .array e _ => CType.posAlign e
+  | .agg k _ _ ms => Member.posAlignList k ms
+
+def Member.posAlignList (k : AggKind) : List Member → Nat
+  | [] => 1
+  | .field _ t :: ms => max (CType.posAlign t) (Member.posAlignList k ms)
+  | .bitfield _ _ _ w _ :: ms =>
+      max (if k = .union && w > 0 then 8 else 1) (Member.posAlignList k ms)
+end
+
+mutual
+/-- The GCC-compatibility rules that may apply to the classification of a `t`. This
+over-approximates: a rule is reported when its construct is present, even if the result
+would be the same under the psABI's reading. -/
+def CType.gccRules : CType → List GccRule
+  | .scalar _ => []
+  | .array e 0 => .zeroLengthArray :: CType.gccRules e
+  | .array e n =>
+      (if n ≥ 2 && e.size % CType.posAlign e != 0 then [.arrayElementAlignment] else []) ++
+        CType.gccRules e
+  | .agg k sz _ ms => (if sz = 0 then [.emptyAggregate] else []) ++ Member.gccRulesList k ms
+
+def Member.gccRulesList (k : AggKind) : List Member → List GccRule
+  | [] => []
+  | .field _ t :: ms => CType.gccRules t ++ Member.gccRulesList k ms
+  | .bitfield _ _ _ w _ :: ms =>
+      (if w = 0 then [.zeroWidthBitfield] else if k = .union then [.unionBitfield] else []) ++
+        Member.gccRulesList k ms
+end
 
 /-! ## Locations -/
 
@@ -347,6 +424,9 @@ structure CallLayout where
   /-- For a variadic function, the value the caller puts in `%al`: the number of vector
   registers used, an upper bound in `[0, 8]` as the psABI requires. -/
   al : Option Nat
+  /-- The GCC-compatibility rules (`GccRule`) the return type or an argument type may hit,
+  without duplicates. Empty means the layout follows from the psABI alone. -/
+  gccRules : List GccRule := []
   deriving Repr, Inhabited
 
 /-- Assignment state: argument registers used, stack bytes used, largest stack alignment. -/
@@ -410,11 +490,17 @@ def classify (sig : Signature) (varArgs : List CType := []) : CallLayout :=
   let ret := retLocOf sig.ret
   let r := placeArgs (initState ret) (sig.params ++ varArgs)
   { retClasses, ret, args := r.1, gpUsed := r.2.gp, sseUsed := r.2.sse, stackSize := r.2.stack,
-    stackAlign := r.2.stackAlign, al := if sig.variadic then some r.2.sse else none }
+    stackAlign := r.2.stackAlign, al := if sig.variadic then some r.2.sse else none,
+    gccRules := ((sig.ret.toList ++ sig.params ++ varArgs).flatMap CType.gccRules).eraseDups }
 
 /-! ## Views of a layout -/
 
 namespace CallLayout
+
+/-- Whether the layout depends on a GCC-compatibility rule (`gccRules`): a compiler that
+follows only the psABI, or Clang, may disagree. A consumer that must interoperate with such
+compilers can warn about or reject these signatures. -/
+def gccOnly (l : CallLayout) : Bool := !l.gccRules.isEmpty
 
 /-- Whether the return value is in memory (so `%rdi` carries the hidden pointer). -/
 def sret (l : CallLayout) : Bool := l.ret = .memory

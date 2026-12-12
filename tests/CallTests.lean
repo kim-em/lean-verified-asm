@@ -71,6 +71,16 @@ def classCases : List (String × CType × List ArgClass) :=
       .field (.array (Layout.union [.field (.array .float 4)]) 0)], [memory]),
     ("float,{float[3]}[0]", s [.field .float,
       .field (.array (s [.field (.array .float 3)]) 0)], [sse]),
+    -- Only the element's classes within the array's eightbyte count: E's second eightbyte
+    -- (INTEGER) doesn't, and the element is classified on the argument's eightbyte grid.
+    ("float,{float[2],int}[0],float", s [.field .float,
+      .field (.array (s [.field (.array .float 2), .field .int]) 0), .field .float], [sse]),
+    ("float,{float,int}[0],float", s [.field .float,
+      .field (.array (s [.field .float, .field .int]) 0), .field .float], [sse]),
+    ("float,{int,float}[0],float", s [.field .float,
+      .field (.array (s [.field .int, .field .float]) 0), .field .float], [integer]),
+    ("float,{float,float,int}[0],float", s [.field .float,
+      .field (.array (s [.field .float, .field .float, .field .int]) 0), .field .float], [sse]),
     -- Union bit-fields must not straddle and must be aligned (or end at the eightbyte).
     ("short,union{int:24}", s [.field .short, .field (Layout.union [.bitfield .b4 true 24 false])],
       [memory]),
@@ -80,7 +90,10 @@ def classCases : List (String × CType × List ArgClass) :=
       .field (Layout.union [.bitfield .b8 true 40 false])] (packed := true), [integer]),
     ("packed char[1],union{long:40}", Layout.struct [.field (.array .char 1),
       .field (Layout.union [.bitfield .b8 true 40 false])] (packed := true), [memory]),
-    -- Array elements are classified as the first one is.
+    -- Array elements are classified as the first one is, even when a later one is misaligned
+    -- (GccRule.arrayElementAlignment; the psABI, and Clang, say MEMORY).
+    ("{packed{int,char}[2]}", s [.field (.array
+      (Layout.struct [.field .int, .field .char] (packed := true)) 2)], [integer, integer]),
     ("{union packed{int x:24}[2]}", s [.field (.array
       (Layout.union [.bitfield .b4 true 24] (packed := true)) 2)], [integer]),
     -- A nested aggregate is classified on its own: a MEMORY member makes its parent MEMORY,
@@ -149,8 +162,30 @@ def run : StateT (Array String) IO Unit := do
   check "spill all named" <|
     spill (Start.ofSignature ⟨none, List.replicate 6 .long ++ List.replicate 8 .double, true⟩)
       ⟨.rbp, -176⟩ ".L" == []
-  check "start text" <| Kraken.X64.toATT (start s ⟨.rbp, -200⟩ ⟨.rbp, -176⟩ ⟨.rbp, 16⟩ .r11) ==
+  check "start text" <| Kraken.X64.toATT
+      (start s ⟨⟨.rbp, -200⟩, ⟨.rbp, -176⟩, ⟨.rbp, 16⟩, .r11, by decide, by decide, by decide⟩) ==
     "movl $8, -200(%rbp)\nmovl $64, -196(%rbp)\nlea 16(%rbp), %r11\nmovq %r11, -192(%rbp)\n" ++
     "lea -176(%rbp), %r11\nmovq %r11, -184(%rbp)"
+  -- The checked constructor rejects a scratch register that `start` would clobber too early.
+  let ok : Except String StartOps → Bool := fun | .ok _ => true | .error _ => false
+  check "start: scratch aliases va" (!ok (StartOps.check ⟨.r11, 0⟩ ⟨.rbp, -176⟩ ⟨.rbp, 16⟩ .r11))
+  check "start: scratch aliases save" (!ok (StartOps.check ⟨.rbp, -200⟩ ⟨.r11, 0⟩ ⟨.rbp, 16⟩ .r11))
+  check "start: scratch is rsp" (!ok (StartOps.check ⟨.rbp, -200⟩ ⟨.rbp, -176⟩ ⟨.rbp, 16⟩ .rsp))
+  check "start: scratch is cfa's base" (ok (StartOps.check ⟨.rbp, -200⟩ ⟨.rbp, -176⟩ ⟨.r11, 16⟩ .r11))
+  -- GCC-compatibility rules.
+  let pk := Layout.struct [.field .int, .field .char] (packed := true)
+  let rules (ts : List CType) := (classify ⟨none, ts, false⟩).gccRules
+  check "gccRules: packed array" (rules [Layout.struct [.field (.array pk 2)]] == [.arrayElementAlignment])
+  check "gccRules: one packed element" (rules [Layout.struct [.field (.array pk 1)]] == [])
+  check "gccRules: plain" (rules [Layout.struct [.field (.array .int 3), .field .double], .long] == []
+    && !(classify ⟨none, [.long], false⟩).gccOnly)
+  check "gccRules: zero-length, zero-width, union bit-field, empty, no duplicates"
+    (rules [Layout.struct [.field .float, .field (.array .int 0), .bitfield .b4 true 0 false],
+      Layout.union [.bitfield .b4 true 3], Layout.struct [], Layout.struct []] ==
+      [.zeroLengthArray, .zeroWidthBitfield, .unionBitfield, .emptyAggregate])
+  check "gccRules: return type" ((classify ⟨some (Layout.struct []), [], false⟩).gccOnly)
+  -- The size cutoff comes before the scan: a 64 KiB buffer member is classified at once.
+  let buf := Layout.struct [.field (.array .char 65536), .field .long]
+  check "large buffer" ((classifyType buf).length == 8193 && (classifyType buf).all (· == .memory))
 
 end CallTests
