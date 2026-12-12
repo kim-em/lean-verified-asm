@@ -432,13 +432,43 @@ def run : T Unit := do
         { name := .text, items := kr ⸨prog| popq %rbx; ret ⸩ }], symbols := symbols ["g"] } == [])
   -- (P2) A local `__stack_chk_fail` is an ordinary function: the code after a call to it is
   -- reached.
-  check "shstk: local __stack_chk_fail returns" (refuses
-    { sections := [{ name := .text, items := .kraken (.label "g") :: kr (callFail ++ ⸨prog|
-        pushq %rdi
-        ret
-      __stack_chk_fail:
-        ret ⸩) }], symbols := symbols ["g", "__stack_chk_fail"] }
-    "ret with the return address not at %rsp")
+  let localFail (code : _root_.Program) : Program x86_64 :=
+    { sections := [{ name := .text, items := .kraken (.label "g") :: kr (⸨prog| endbr64 ⸩ ++ code ++ ⸨prog|
+        __stack_chk_fail:
+          endbr64
+          ret ⸩) }],
+      symbols := ["g", "__stack_chk_fail"].map fun n =>
+        { name := n, type := .function, definition := some (.atLabel (.bytes 0)) } }
+  let lf := localFail (callFail ++ ⸨prog|
+      pushq %rdi
+      ret ⸩)
+  check "shstk: local __stack_chk_fail returns" (refuses lf "ret with the return address not at %rsp")
+  check "emit: local __stack_chk_fail, IBT only" (match emit { cet := true } lf with
+    | .ok s => (s.splitOn "\t.long 1\n").length == 2 && (s.splitOn "\t.long 3\n").length == 1
+    | .error _ => false)
+  -- (P1) Code addresses that escape: a case label or a table referenced other than by its
+  -- dispatch, a local label, an address inside a function.
+  check "shstk: table referenced outside its dispatch" (refuses (rawWith "g" (⸨prog|
+      leaq .LT(%rip), %rsi ⸩ ++ callExt ++ disp .rel .off ++ caseCode) (tbl .rel))
+    "is referenced other than by its Jump.tableChecked dispatches")
+  check "shstk: table in data" (refuses
+    { sections := [{ name := .text, items := .kraken (.label "g") :: kr (disp .abs .off ++ caseCode) },
+        { name := .rodata, items := kr (tbl .abs) },
+        { name := .data, items := kr [.word 8 (.label ".LT")] }], symbols := symbols ["g"] }
+    "is referenced other than by its Jump.tableChecked dispatches")
+  check "shstk: unreachable dispatch" (refuses (rawWith "g" (disp .abs .off ++ caseCode ++
+      ⸨prog| jmp *.LT(,%rdi,8) ⸩) (tbl .abs)) "is referenced other than")
+  check "shstk: case label address taken" (refuses (rawWith "g" (⸨prog|
+      leaq .Lc0(%rip), %rsi ⸩ ++ disp .abs .off ++ caseCode) (tbl .abs))
+    "takes the address of \".Lc0\"")
+  check "shstk: address inside a function" (refuses (rawWith "g" (⸨prog|
+      leaq h+4(%rip), %rdi ⸩ ++ jmpExt ++ ⸨prog|
+    h:
+      ret ⸩) [] ["h"]) "a code address that is not a function entry")
+  check "shstk: address of a function entry" (why (rawWith "g" (⸨prog|
+      leaq h(%rip), %rdi ⸩ ++ jmpExt ++ ⸨prog|
+    h:
+      ret ⸩) [] ["h"]) == [])
   -- (P2) Bytes, words and zeros in executed code; the TLS GD padding is accepted.
   check "shstk: bytes in code" (refuses (prog1 "g" ([.kraken (.label "g")] ++
     [.kraken (.byteArray ⟨#[0xc3]⟩)])) "executes bytes")
@@ -541,20 +571,28 @@ def run : T Unit := do
       addq $24, %rsp
       ret
     ⸩ ++ tail
-  -- (P1) Bytes the check cannot interpret forget the guard register and the saved canary.
+  -- (P1) Reached bytes the check cannot interpret are a protector issue themselves, and forget
+  -- the guard register, the saved canary and the stack depth.
   check "protector: bytes between the guard load and its store" (pissues (prog1 "g"
     ([.kraken (.label "g")] ++ kr ⸨prog|
       subq $24, %rsp
       movq %fs:40, %r11 ⸩ ++ [.kraken (.byteArray ⟨#[0x4d, 0x31, 0xdb]⟩)] ++ kr (⸨prog|
       movq %r11, 8(%rsp)
-    ⸩ ++ checkTail))) == 1)
+    ⸩ ++ checkTail))) == 2)
   check "protector: bytes after the canary store" (pissues (prog1 "g"
-    ([.kraken (.label "g")] ++ kr store ++ [.kraken (.word 4 (.int64 0))] ++ kr checkTail)) == 1)
+    ([.kraken (.label "g")] ++ kr store ++ [.kraken (.word 4 (.int64 0))] ++ kr checkTail)) == 2)
   -- (P2) A local `__stack_chk_fail` is not the runtime's: neither `ret` is guarded.
-  check "protector: local __stack_chk_fail" (pissues
-    { sections := [{ name := .text, items := .kraken (.label "g") :: kr (store ++ checkTail ++ ⸨prog|
-        __stack_chk_fail:
-          ret ⸩) }], symbols := symbols ["g", "__stack_chk_fail"] } == 2)
+  let lfp := localFail (store ++ checkTail)
+  check "protector: local __stack_chk_fail" (pissues lfp == 2)
+  check "emit: local __stack_chk_fail, protector errors"
+    (match emit { stackProtector := true } lfp with
+      | .ok _ => false
+      | .error es => es.size == 2 && es.all (· matches .stackProtector ..))
+  -- (P1) A store the scan does not model forgets the canary: `popq 8(%rsp)` after a push
+  -- writes the canary's slot (its address is computed after the increment).
+  check "protector: pop to memory onto the canary" (pissues (raw "g" (store ++ ⸨prog|
+      pushq %rax
+      popq 8(%rsp) ⸩ ++ checkTail)) == 1)
   -- (P2) Scalar vector stores have their own widths: `movss` at 4 bytes below the canary leaves
   -- it intact, `movsd` there overlaps it.
   check "protector: movss below the canary" (pissues (raw "g" (store ++ ⸨prog|

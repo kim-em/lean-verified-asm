@@ -77,6 +77,15 @@
     - A deterministic zero-distance `dynAlloc` test runs with nothing readable below
       `%rsp`.
     - The hardening harness's function-pointer call `h_frame` moved to the IBT-only objects.
+  - **Review fixes, round 3 (after fb5e3a4):**
+    - A taken address of a local code label, or into a function, turns SHSTK off. So does a
+      reference to a jump table other than by its recognised dispatches.
+    - Unmodelled stores forget the canary and marks.
+    - Reached opaque bytes are a protector error and reset the stack state.
+    - `codeGroups` is a single pass.
+    - Tables split across `.rodata` entries are documented as unrecognised.
+    - The local `__stack_chk_fail` fixtures have valid symbol tables and are checked through
+      `emit`.
 
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):

@@ -27,9 +27,11 @@ return-address slot (`memWrites`, `mayHit`), and no `pop` to memory, register-of
 store or store at a narrow address size (`unmodelledStore`); no `lea` that may point into the
 slot and no copy of `%rsp` while it may point at it; no calls to local code labels that are not
 function entries; no indirect calls, and no indirect jumps but `Jump.tableChecked`'s exact
-dispatch (`dispatch`, `tableIndex`); every call forgets every mark (the callee may write the
-caller's outgoing arguments); fall-through into an entry marker only at `d = 8`; and no executed
-bytes, words or zeros other than the TLS general-dynamic padding.
+dispatch (`dispatch`, `tableIndex`); no reference to a local code label or into a function
+other than by a direct branch, a call or a table only its dispatches read (`refIssues`); every
+call forgets every mark (the callee may write the caller's outgoing arguments); fall-through
+into an entry marker only at `d = 8`; and no executed bytes, words or zeros other than the TLS
+general-dynamic padding.
 
 A store through a pointer register other than `%rsp` and the frame pointer is not followed:
 one that hits the return address is a memory-safety bug (an overflow), which the shadow stack
@@ -45,9 +47,9 @@ entry whose next instruction is `call __stack_chk_fail` (direct or through the P
 `Frame.functionWith` emits exactly this for a protected frame. Jumps out of a function (tail
 calls) are not checked; the frame layer emits none. The protector scan is the same scan, except
 that a call keeps the marks at or above `%rsp` (it trusts the callee to write only its own stack
-arguments); bytes it cannot interpret forget the guard register and the saved canary, and a
-code label `__stack_chk_fail` defined in the program is an ordinary function, not the failure
-call.
+arguments); bytes it cannot interpret are an issue when reached and forget the guard register
+and the saved canary, an unmodelled store forgets the canary, and a code label
+`__stack_chk_fail` defined in the program is an ordinary function, not the failure call.
 -/
 
 @[expose] public section
@@ -384,12 +386,16 @@ def codeLabelSet (p : Program x86_64) : Std.HashSet Kraken.Label :=
 /-- The code sections as `as` assembles them: the entries with one name concatenated in program
 order (each item with its original position), in the order the names first appear. -/
 def codeGroups (p : Program x86_64) : List (Array (Pos × Item x86_64)) :=
-  let entries := p.sections.zipIdx.filter (·.1.name.isCode)
-  let names := entries.foldl (init := ([] : List SectionName)) fun ns (s, _) =>
-    if ns.contains s.name then ns else ns ++ [s.name]
-  names.map fun n =>
-    (entries.filter (·.1.name == n)).foldl (init := #[]) fun acc (s, si) =>
-      acc ++ (s.items.zipIdx.map fun (it, ii) => (Pos.item si ii, it)).toArray
+  let (order, groups) := p.sections.zipIdx.foldl
+    (init := ((#[] : Array String), ({} : Std.HashMap String (Array (Pos × Item x86_64)))))
+    fun (order, groups) (s, si) =>
+      if !s.name.isCode then (order, groups) else
+      let n := s.name.name
+      let order := if groups.contains n then order else order.push n
+      let items := s.items.zipIdx.foldl (init := groups.getD n #[]) fun acc (it, ii) =>
+        acc.push (Pos.item si ii, it)
+      (order, groups.insert n items)
+  order.toList.map (groups.getD · #[])
 
 /-! ## Jump tables
 
@@ -607,6 +613,8 @@ structure Scan where
   /-- The previous instruction was `cmpq $N, %r` (`r`, `N`). -/
   cmp : Option (Reg64 × Nat) := none
   chk : Chk := .none
+  /-- The tables of the recognised dispatches (one entry per dispatch). -/
+  dispatched : Array Kraken.Label := #[]
   issues : Array (Pos × String) := #[]
   prot : Array (Pos × String) := #[]
 
@@ -653,6 +661,8 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
   let sc := match unmodelledStore i with
     | some w => err sc w
     | none => sc
+  -- An unmodelled store may have hit any mark or the canary.
+  let st := if (unmodelledStore i).isSome then { st with marks := [], canary := none } else st
   -- Explicit stores.
   let ws := memWrites i
   let sc := if ws.any (fun (a, n) => mayHit st a n (-8)) then
@@ -729,6 +739,7 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
           err { sc with cur := none } s!"a jump-table dispatch through {repr jt} with fewer \
             than {n} entries of its form"
         else
+          let sc := { sc with dispatched := sc.dispatched.push jt }
           let sc := (cases.take n).foldl (init := sc) fun sc c =>
             if local_ c then sc.jumpTo c st
             else err sc s!"a jump-table case {repr c} outside this section or at a function entry"
@@ -815,6 +826,10 @@ def scanPass (cx : Ctx) (items : Array (Pos × Item x86_64)) (defs : Std.HashSet
     let forget (sc : Scan) : Scan :=
       { sc with chk := .none, guardReg := none, cmp := none, recent := [],
                 cur := sc.cur.map ({ · with canary := none }) }
+    -- Reached bytes: an issue for both checks, and nothing is known of the stack after them.
+    let reached (sc : Scan) (w : String) : Scan :=
+      { (forget sc) with issues := sc.issues.push (pos, w), prot := sc.prot.push (pos, w),
+                         cur := some { d := none, lo := none } }
     let entry (sc : Scan) : Scan :=
       let sc := match sc.cur with
         | some s => if s.d == some 8 then sc
@@ -865,12 +880,12 @@ def scanPass (cx : Ctx) (items : Array (Pos × Item x86_64)) (defs : Std.HashSet
       if b.size == 0 then sc
       else if tlsPadding plain ii b then { sc with recent := [] }
       else if sc.cur.isNone then forget sc
-      else err (forget sc) "executes bytes the check cannot interpret"
+      else reached sc "executes bytes the check cannot interpret"
     | .kraken (.word ..) =>
-      if sc.cur.isNone then forget sc else err (forget sc) "executes a data word"
+      if sc.cur.isNone then forget sc else reached sc "executes a data word"
     | .zero n =>
       if n == 0 then sc
-      else if sc.cur.isNone then forget sc else err (forget sc) "executes zero bytes"
+      else if sc.cur.isNone then forget sc else reached sc "executes zero bytes"
     | _ => { sc with recent := [] }
 
 /-- The final pass over one code section: passes until the jumps' states are stable, or an
@@ -903,6 +918,82 @@ def Ctx.of (p : Program x86_64) (callsKeepMarks : Bool) : Ctx :=
   { entries := entryLabels p, code, tables := tableIndex p, localFail := code.contains stackChkFail,
     callsKeepMarks }
 
+/-- The address a constant denotes when it is a plain reference to a name: `l`, `l@m`, or the
+`%rip`-relative `l - .`, `l@m - .`. -/
+def plainRef : ConstExpr → Option Kraken.Label
+  | .label l | .sym _ l => some l
+  | .sub (.label l) .after_current_instruction | .sub (.sym _ l) .after_current_instruction =>
+    some l
+  | _ => none
+
+/-- The names a constant refers to, each with whether the constant is that name's plain address
+(`plainRef`). In any other expression (an offset, a difference) the name counts as not plain. -/
+def constAddrRefs (e : ConstExpr) : List (Kraken.Label × Bool) :=
+  match plainRef e with
+  | some l => [(l, true)]
+  | none => (X86.constRefs e).map (·, false)
+
+/-- The names an instruction refers to other than as a direct branch or call target, with
+whether each is a plain address. -/
+def addressRefs (i : Instr) : List (Kraken.Label × Bool) :=
+  match i with
+  | .regular _ _ (.call (.rel _) _) _ | .regular _ _ (.jmp (.rel _) _) _
+  | .regular _ _ (.jcc ..) _ | .regular _ _ (.jrcxz _) _ => []
+  | _ => (X86.instrConsts i).flatMap (constAddrRefs ·.2)
+
+/-- Every address reference in the program (instructions and data words, in every section),
+with its position and whether it is plain, except the entries of the tables (`tableIndex`)
+right after their labels. -/
+def addrRefs (p : Program x86_64)
+    (tbls : Std.HashMap Kraken.Label (List Kraken.Label × List Kraken.Label)) :
+    Array (Pos × Kraken.Label × Bool) :=
+  p.sections.zipIdx.foldl (init := #[]) fun acc (s, si) =>
+    let rec go (acc : Array (Pos × Kraken.Label × Bool)) (inTable : Option Nat) :
+        List (Item x86_64 × Nat) → Array (Pos × Kraken.Label × Bool)
+      | [] => acc
+      | (it, ii) :: rest =>
+        let add (refs : List (Kraken.Label × Bool)) := refs.foldl (init := acc) fun a (l, b) =>
+          a.push (Pos.item si ii, l, b)
+        match it, inTable with
+        | .kraken (.label l), _ =>
+          go acc (if s.name == .rodata && tbls.contains l then some 0 else none) rest
+        | .kraken (.word n e), some k =>
+          if (tableEntry true k (.kraken (.word n e))).isSome ||
+              (tableEntry false k (.kraken (.word n e))).isSome then go acc (some (k + 1)) rest
+          else go (add (constAddrRefs e)) none rest
+        | .kraken (.word _ e), none => go (add (constAddrRefs e)) none rest
+        | .kraken (.instr i), _ => go (add (addressRefs i)) none rest
+        | _, _ => go acc none rest
+    go acc none s.items.zipIdx
+
+/-- **Escaping code addresses.** A code address other code could enter: a reference to a code
+label that is not a function entry, or to any code label other than as its plain address
+(`f + 4`), outside the recognised tables; and a reference to a table with entries other than by
+its recognised dispatches (`dispatched`, one per dispatch), since whoever reads the table can
+enter its cases with any stack state. -/
+def refIssues (p : Program x86_64) (cx : Ctx) (dispatched : List Kraken.Label) :
+    List (Pos × String) :=
+  let refs := addrRefs p cx.tables
+  let want : Std.HashMap Kraken.Label Nat := dispatched.foldl (init := {}) fun m t =>
+    m.insert t (m.getD t 0 + 1)
+  -- A table whose entries include a code label that is not a function entry.
+  let isTable (l : Kraken.Label) : Bool := match cx.tables.get? l with
+    | some (ca, cr) => (ca ++ cr).any fun c => cx.code.contains c && !cx.entries.contains c
+    | none => false
+  let (uses, out) := refs.foldl (init := (({} : Std.HashMap Kraken.Label Nat), #[]))
+    fun (uses, out) (pos, l, plain) =>
+      if isTable l then (uses.insert l (uses.getD l 0 + 1), out)
+      else if cx.code.contains l && (!plain || !cx.entries.contains l) then
+        (uses, out.push (pos, s!"takes the address of {repr l}, a code address that is not a \
+          function entry (code it escapes to could enter it with any stack state)"))
+      else (uses, out)
+  let first (l : Kraken.Label) : Pos :=
+    match refs.find? (·.2.1 == l) with | some (pos, _) => pos | none => .item 0 0
+  out.toList ++ uses.toList.filterMap fun (l, k) =>
+    if k == want.getD l 0 then none
+    else some (first l, s!"the jump table {repr l} is referenced other than by its \
+      Jump.tableChecked dispatches (its cases could be entered with any stack state)")
+
 /-- The final scans of the code sections. -/
 def scans (p : Program x86_64) (callsKeepMarks : Bool) : List Scan :=
   let cx := Ctx.of p callsKeepMarks
@@ -911,7 +1002,8 @@ def scans (p : Program x86_64) (callsKeepMarks : Bool) : List Scan :=
 /-- **Shadow-stack issues** of a program (see the module documentation): empty exactly when the
 check finds every function shadow-stack compatible. -/
 def shstkIssues (p : Program x86_64) : List (Pos × String) :=
-  (scans p false).flatMap (·.issues.toList)
+  let ss := scans p false
+  ss.flatMap (·.issues.toList) ++ refIssues p (Ctx.of p false) (ss.flatMap (·.dispatched.toList))
 
 /-- The object may declare SHSTK. -/
 def shstkCompatible (p : Program x86_64) : Bool := (shstkIssues p).isEmpty

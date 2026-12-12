@@ -815,7 +815,8 @@ when it does not hold:
    canary's, drops a mark or the canary fact.
 4. **Stores the check does not model**, refused wherever they are: `pop` to memory, `bts`,
    `btr` and `btc` to memory with a register bit offset (the offset can reach any address), and
-   any store at a 32- or 16-bit address size.
+   any store at a 32- or 16-bit address size. Each also forgets every mark and the canary (so
+   under `--stack-protector` the next `ret` is refused too).
 5. **Pointers to the return address's slot.** A `lea` from `%rsp` (or the frame pointer) whose
    address may lie in the slot (by the same overlap test, so an indexed one or one at an
    unknown depth not known to be below the slot is refused, and any at a narrow address size),
@@ -839,26 +840,37 @@ when it does not hold:
    (absolute) or `leaq T(%rip), %tmp; movslq (%tmp,%idx,4), %idx; leaq (%tmp,%idx), %idx;
    jmp *%idx` (relative), with or without `notrack`. `T` must be a label defined once in the
    program, in `.rodata` (not writable), followed by at least `n` entries of the dispatch's form
-   (`.quad c`, or `.long c + 4k - .` at offset `4k`). The bounds check makes the first `n`
+   (`.quad c`, or `.long c + 4k - .` at offset `4k`) in the same `.rodata` entry (a table split
+   across `.rodata` entries is not recognised, though `as` would concatenate them). The bounds check makes the first `n`
    entries the only ones read, so their case labels (all local to the section, none a function
    entry) receive the dispatch's state, and `dflt` the `jae`'s. Any other indirect jump
    (a hand-written dispatch, a tail call through a pointer) is refused.
-8. **Entry markers.** A fall-through into a function entry label or a `.cfi_startproc` must
+8. **Escaping code addresses.** Any reference (in an instruction other than as a direct branch
+   or call target, or in a data word in any section) to a code label that is not a function
+   entry, or to any code label other than as its plain address (`f + 4`, a difference of
+   labels, so also exception tables), is refused: code the address escapes to could enter it
+   with any stack state. The entries of a table right after its label are exempt, but a table
+   whose entries include such labels must be referenced only by its recognised dispatches (one
+   reference each; a reference from anywhere else, or from a dispatch the scan does not reach,
+   is refused).
+9. **Entry markers.** A fall-through into a function entry label or a `.cfi_startproc` must
    arrive at `d = 8`.
-9. **Labels.** The state at a label is the fall-through state joined with every direct jump and
+10. **Labels.** The state at a label is the fall-through state joined with every direct jump and
    table dispatch to it (a fixed point over loops; if it does not converge within the fuel,
    refused). States with different frame-pointer facts, or different depths without a frame
    pointer, are refused; otherwise the join keeps the common facts (`d` if equal, the smaller
    `lo`, the marks both have).
-10. **Uninterpreted bytes.** Bytes, data words and zero fill reached by the scan are refused,
+11. **Uninterpreted bytes.** Bytes, data words and zero fill reached by the scan are refused,
     except the TLS general-dynamic padding (`data16`, `data16 data16 rex64`) of a recognised
-    `__tls_get_addr` sequence. Code at no known state (after a jump, at a label nothing jumps
+    `__tls_get_addr` sequence; after them nothing is known of the stack (no depth, no frame
+    pointer, no marks). Code at no known state (after a jump, at a label nothing jumps
     to) may not `ret` or move `%rsp`. `ud2` and `hlt` are assumed to fall through (stricter than
     needed).
 
 Every frame `Frame.function` emits (static, realigned, dynamic, `alloca`, protected) passes, as
 do `Jump.tableChecked` dispatches and the TLS sequences of every code model, except that a
-`Frame.release` after a call (rule 6) and any call through a function pointer turn the bit off.
+`Frame.release` after a call (rule 6), any call through a function pointer, and any taken
+address of a local code label turn the bit off.
 
 **The stack-protector shape** (`protectorIssues`, under `Target.stackProtector`). The canary
 must be saved in the frame, and checked against the saved copy before every `ret`:
@@ -879,11 +891,15 @@ frame layer emits none. The canary slot and the marks are tracked by the same sc
 shadow-stack check, with two differences: a call keeps the marks at or above `%rsp` (the
 protector check trusts a callee to write only its own stack arguments, so a release after a
 call keeps its depth), and the canary survives calls (an overwrite by the callee is what the
-check detects). Bytes, words and zero fill the check cannot interpret, reachable or not, forget
-the guard register and the saved canary. A code label `__stack_chk_fail` defined in the program
-is not the runtime's failure handler: a `jne` to a call of it does not count as the check. The library cannot add protection to code it is given: a backend builds
-its frames with `Target.frame` (which sets `FrameConfig.stackProtector`) and
-`Frame.functionWith` with `Target.fnOptions`.
+check detects). Bytes, words and zero fill the check cannot interpret are a protector error when
+the scan reaches them (and, reachable or not, forget the guard register and the saved canary);
+a store the scan does not model (rule 4) forgets the canary. A code label `__stack_chk_fail`
+defined in the program is not the runtime's failure handler: a `jne` to a call of it does not
+count as the check.
+
+The library cannot add protection to code it is given: a backend builds its frames with
+`Target.frame` (which sets `FrameConfig.stackProtector`) and `Frame.functionWith` with
+`Target.fnOptions`.
 
 Both checks are executable and tested (`tests/HardeningTests.lean`, the frames and hardening
 harnesses); they have no correctness theorems.
