@@ -1,0 +1,190 @@
+# Instruction encoding
+
+This document describes the x86-64 encoder (`LeanX86Asm.Encode`), the decoder
+(`LeanX86Asm.Decode`), the checker (`LeanX86Asm.Check`) and how they are tested. Everything here
+is written from the Intel® 64 and IA-32 Architectures SDM, Vol. 2 (instruction format, ModRM/SIB
+tables, opcode tables and appendix A), Kraken, and the GNU `as` manual. GNU `as`, `objdump`,
+`readelf` and `nm` are used only as black boxes in the encoding oracle.
+
+## Pipeline
+
+```
+Kraken Instr ──lower──▶ NormInstr Value ──encodeNorm bs──▶ Encoding ──serialize──▶ Fragment
+                                                                         │ resolve L pc
+                                                                         ▼
+ normalise L pc i ═══════════════════ decodeList ◀───────────────── List UInt8
+```
+
+* `encode i bs = lower i >>= encodeNorm bs >>= serialize`. `bs : BranchSize` (`short` = rel8,
+  `near` = rel32, default `near`) selects the form of `jmp`/`jcc` to a label or relative target.
+  A layout fixpoint can call `encode` per branch with the size it has chosen; `call` is always
+  near and `jrcxz` always short.
+* **`Value`**: a field is a constant (signed 64-bit, as Kraken's `ConstExpr` arithmetic is) or
+  `sym + k`, optionally minus the start or end of the instruction (`Anchor`). `Value.ofConstExpr`
+  takes the linear form of the `ConstExpr` and accepts exactly these shapes; anything else (label
+  differences, `2*sym`, `. - 5`) is `unsupportedExpr`.
+* **`Encoding`** (`Encode/Format.lean`): the structured form: `Prefixes` (segment, `0x67`, `0x66`,
+  `lock`, `F2`/`F3`), optional `Rex` (W, R, X, B), opcode bytes, optional `ModRM`, optional `Sib`,
+  displacement `Field`, immediate `Field`. A `Field` is absent, a constant of 1/2/4/8 bytes, or a
+  symbolic reference with its `RelocKind`.
+* **`Fragment`** = bytes (`List UInt8`, zero placeholders) + `Fixup`s `(offset, kind, symbol,
+  addend)`. The width is `kind.bytes`. For PC-relative kinds the addend already accounts for the
+  bytes after the field: `sym - end` at field offset `o` of an `n`-byte instruction has addend
+  `-(n - o)` (so `call sym` gets `PC32 sym-4`, `movl $5, sym(%rip)` gets `PC32 sym-8`), and
+  `sym - start` has addend `+o`.
+* `Fragment.resolve L pc` applies the fixups like a static linker, with overflow checks
+  (`abs8` `[-128,255]`, `abs16` `[-2^15,2^16)`, `abs32` `[0,2^32)`, `abs32s`/`pc32` signed 32,
+  `pc8` signed 8, 64-bit kinds wrap).
+
+### Relocation kinds
+
+`RelocKind` = `abs8 | abs16 | abs32 | abs32s | abs64 | pc8 | pc16 | pc32 | pc64`, named after the
+ELF types. Which one a field gets is decided in one place, `RelocKind.ofField bytes pcrel signedExt`:
+imm8 → `abs8`/`pc8`; imm16 → `abs16`; imm32 of a 32-bit operation → `abs32`; imm32 sign-extended
+by a 64-bit operation → `abs32s`; disp32 at a 64-bit address size → `abs32s` (but `abs32` for a 16-
+or 32-bit `lea`, as GNU `as` does), at a 32-bit address size → `abs32`; `%rip`-relative and branch
+displacements → `pc32`/`pc8`.
+
+**GOT/PLT/TLS.** Kraken will gain `ConstExpr.sym (m : SymModifier) (l : Label)`. The plan for
+it: `Value.sym` gets a `modifier : Option SymModifier` field (filled by `Value.ofConstExpr`), and
+`RelocKind` gets `gotpcrel | gotpcrelx | plt32 | tpoff32 | gottpoff | tlsgd | tlsld | dtpoff32`
+constructors, chosen in `RelocKind.ofField` from the modifier (e.g. `sub (sym got l) after` in a
+`%rip` disp32 → `GOTPCREL` with the same `-(n - o)` addend rule; `rel (sym plt l)` in a call →
+`PLT32`). Nothing else in the encoder has to change: field sizes don't depend on the kind, and
+`Field.fixups` computes addends from the anchor only.
+
+## Normalised instructions
+
+`NormInstr V` (`Encode/NormInstr.lean`): `mnem : Mnem`, `size`, `addr`, `lock`, `rep`, and
+`args : List (Arg V)` in Intel order (destination first), with `Arg = reg RegW | xmm n | mem
+(Mem V) | imm V`. The encoder takes `NormInstr Value`, the decoder returns `NormInstr Int`.
+Canonical conventions:
+
+* `size` is `W64` for instructions without an operand size (branches, `ret`, `nop`, SSE
+  moves/arithmetic, `cmpxchg16b`); for `movd`/`movq` it is the GPR width; `movsx`/`movzx` carry the
+  source width in the mnemonic.
+* `addr` is `W32` only when `0x67` is emitted (a memory operand, a string instruction or `jecxz`
+  at a 32-bit address size), otherwise `W64`.
+* Immediates of the operand size are signed values of that width (`$255` and `$-1` are the same
+  8-bit immediate); 8-bit counts/selectors (shifts, `shld`/`shrd`, `btc $i`, `pshufd`) are unsigned
+  `0..255`; displacements are signed 32-bit; branch targets are the displacement from the end of
+  the instruction (Kraken's `.rel` convention).
+* Aliases merged by `lower`: `imul $i, r` = `imul $i, r, r`; `test r, m` = `test m, r`;
+  `xchg acc, r` = `xchg r, acc` (16/32/64 bits, `r` ≠ accumulator).
+
+`normalise L pc i bs` = `lower i`, with every value evaluated (labels via `L`, start = `pc`,
+end = `pc` + encoded length) and made canonical. The encoder/decoder agreement is
+
+```
+encode i bs = .ok f → f.resolve L pc = .ok bytes → decodeList bytes = .ok (normalise L pc i bs, f.size)
+```
+
+`encodeNorm` accepts only canonical instructions (it rejects, e.g., `ret` with size `W16`, `rep
+add`, `xchg %eax, %ebx` with the accumulator first) so that `decode ∘ encodeNorm = id` can hold
+on every instruction it accepts.
+
+## Covered forms
+
+All integer instruction forms of `PLAN.md` that Kraken's integration branch has, plus the legacy
+SSE moves:
+
+| Family | Forms |
+|---|---|
+| `add or adc sbb and sub xor cmp` | `rm, r` (`00`+…), `r, m` (`02`+…), `al/ax/eax/rax, imm` (`04`/`05`+…), `rm, imm8` (`83`), `rm, imm` (`80`/`81`) |
+| `test` | `rm, r` (`84`/`85`), `acc, imm` (`A8`/`A9`), `rm, imm` (`F6`/`F7 /0`) |
+| `mov` | `rm, r` (`88`/`89`), `r, m` (`8A`/`8B`), `r, imm` (`B0`/`B8`+r, `REX.W C7 /0`, `REX.W B8`+r imm64 = `movabs`), `m, imm` (`C6`/`C7`) |
+| `movsx movzx movslq` | `0F BE/BF`, `0F B6/B7`, `REX.W 63` |
+| `lea` | `8D` (16/32/64) |
+| `xchg xadd cmpxchg cmpxchg16b` | `86`/`87`, `90`+r, `0F C0/C1`, `0F B0/B1`, `REX.W 0F C7 /1` |
+| `inc dec not neg mul imul div idiv` | `FE`/`FF /0 /1`, `F6`/`F7 /2–/7` |
+| `imul` 2/3 operands | `0F AF`, `6B`, `69` |
+| `rol ror rcl rcr shl shr sar` | by 1 (`D0`/`D1`), by `%cl` (`D2`/`D3`), by imm8 (`C0`/`C1`) |
+| `shld shrd` | `0F A4/A5`, `0F AC/AD` |
+| `btc` | `0F BB`, `0F BA /7 ib` |
+| `bsf bsr popcnt lzcnt tzcnt bswap` | `0F BC/BD`, `F3 0F B8/BD/BC`, `0F C8`+r |
+| `cmovcc setcc` | `0F 40`+cc, `0F 90`+cc `/0` |
+| `jcc jmp call jrcxz ret` | `70`+cc / `0F 80`+cc, `EB`/`E9`, `E8`, `FF /4`, `FF /2`, `E3`, `C3` |
+| `push pop leave` | `50`/`58`+r, `6A`, `68`, `FF /6`, `8F /0` (64 and 16 bits), `C9` |
+| `cbtw cwtl cltq cwtd cltd cqto` | `98`, `99` with `66`/`REX.W` |
+| `movs stos` (`rep`, `addr32`) | `A4`/`A5`, `AA`/`AB`, `F3` |
+| `nop` (1–9 bytes), `ud2 hlt endbr64 mfence cld std prefetch{t0,t1,t2,nta}` | SDM's multi-byte NOP table; `0F 0B`, `F4`, `F3 0F 1E FA`, `0F AE F0`, `FC`, `FD`, `0F 18 /0–/3` |
+| SSE moves | `movups movaps movapd movdqa movdqu movss movsd` (load `0F 10/28/6F`, store `0F 11/29/7F`), `movd/movq` (`66 [REX.W] 0F 6E/7E`, `F3 0F 7E`, `66 0F D6`) |
+| SSE arithmetic | `addps subps paddd pshufd` |
+| Prefixes | `lock` on the SDM's lockable forms with a memory destination, `%fs:`/`%gs:` on any memory operand except `lea`, `0x67` for a 32-bit address size |
+
+Not covered, because Kraken doesn't have them yet: `notrack`, `bt`/`bts`/`btr`, scalar SSE
+arithmetic, comparisons and conversions, the bitwise `andps`/`orps`/`xorps`/`andnps` families,
+`@GOTPCREL`/`@PLT`/TLS references (see above).
+
+## Canonical choices and alternatives
+
+The canonical encoding is GNU `as`'s default choice wherever there is one, so the oracle can
+compare bytes exactly. Alternatives (which the decoder also accepts):
+
+* register-to-register `mov`/ALU: `89 /r` (and `01 /r`, …) with the destination in r/m, not
+  `8B /r` (`03 /r`, …);
+* displacement: none for a constant 0 (except base `%rbp`/`%r13`, which need `disp8 0`), `disp8`
+  for `[-128, 127]`, `disp32` otherwise and for every symbol;
+* `%rsp`/`%r12` base: SIB with no index (`24`); absolute addresses: SIB with no base and no index
+  (`04 25 disp32`), never `moffs` (`A0`–`A3`);
+* immediates: the sign-extended `imm8` form (`83`, `6B`, `6A`) when a constant fits, else the
+  accumulator short form (`04`/`05`+op, `A8`/`A9`) for `al/ax/eax/rax`, else the full form;
+  symbols always get the full-width field. `mov $imm, %r32` uses `B8`+r; a 64-bit `mov` uses
+  `REX.W C7 /0` for constants in the signed 32-bit range and for symbols (`R_X86_64_32S`), and
+  `REX.W B8`+r imm64 (`movabs`) for other constants;
+* shifts by the constant 1 use `D0`/`D1`;
+* `xchg` with the accumulator uses `90`+r; **except** that `xchg` of the accumulator with itself
+  uses `87 /r` (`87 c0`, `66 87 c0`, `48 87 c0`), because `90` is `nop` (and as `xchg %eax,%eax`
+  it wouldn't clear the upper half of `%rax`). GNU `as` emits `66 90` for `xchg %ax,%ax` and `90`
+  for `xchg %rax,%rax`; the oracle lists these as documented alternatives;
+* `movq m64, %xmm` is `F3 0F 7E` (not `66 REX.W 0F 6E`), `movq %xmm, m64` is `66 0F D6` (not
+  `66 REX.W 0F 7E`), `movq %xmm, %xmm` is `F3 0F 7E` (not `66 0F D6`); register-to-register SSE
+  moves use the load form;
+* legacy prefixes are emitted in the order segment, `67`, `66`, `F0`, `F2`/`F3`; the decoder
+  accepts any order;
+* branches to undefined symbols: we emit `R_X86_64_PC32`, GNU `as` emits `R_X86_64_PLT32` for
+  `call`/`jmp`/`jcc` (equivalent for a non-preemptible target; `PLT32` will come with the `@PLT`
+  modifier).
+
+## Rejection rules
+
+`EncodeError` and the checker's three classes (`CheckError`):
+
+* **unsupported** (`EncodeError.unsupported`, `unsupportedExpr`): AVX (`v*`, `vzeroupper`),
+  AVX-512, SHA, SSSE3 (`pshufb`, `palignr`), SSE4.1 (`pblendw`), BMI2 (`mulx`, `rorx`, `shlx`,
+  `shrx`, `sarx`), ADX (`adcx`, `adox`), `.align` padding (`nopalign`, a layout directive),
+  `leave` with a 16-bit operand size, `movsx`/`movzx` between operands of the same width (a
+  discouraged alias of `mov` that GNU `as` accepts), and expressions that are not a single
+  relocation. GNU `as` accepts all of these.
+* **featureDisabled**: `popcnt` (POPCNT), `lzcnt` (LZCNT/ABM), `tzcnt` (BMI1), `cmpxchg16b` (CX16).
+* **unencodable** (every other error): `%ah`/`%bh`/`%ch`/`%dh` in an instruction needing REX
+  (64-bit size, `r8`–`r15`, `spl`/`bpl`/`sil`/`dil`) (`%sil`… are fine and force a REX prefix);
+  `%rsp` as an index; `%rip` with an index; 16/8-bit address sizes; two memory operands; 8-bit
+  `lea`, `cmov`, `imul` (2/3 operands), `bsf`/`bsr`/`popcnt`/`lzcnt`/`tzcnt`, `shld`/`shrd`, `btc`;
+  16-bit `bswap`; 32-bit `push`/`pop`; `setcc` of non-byte size; `movzx` from 32 bits, other
+  invalid extension widths; three-operand `imul` without an immediate (GNU 2.41 accepts it as an
+  APX encoding); `lock` on a non-lockable instruction or a register destination; segment override
+  on `lea`; immediates out of range (operand-size immediates `[-2^(w-1), 2^w)`, 64-bit operations
+  other than `mov reg` signed 32-bit, counts `[0, 255]`); displacements out of the signed 32-bit
+  range (unsigned 32-bit too at a 32-bit address size); constant branch displacements out of the
+  chosen form's range; `nop` lengths outside 1–9; `ymm`/`zmm`/`xmm16`–`xmm31` and memory
+  destinations in legacy SSE instructions.
+
+`checkInstr_ok_iff`: `checkInstr fs i bs = .ok f ↔ encode i bs = .ok f ∧ ∀ f ∈ features i, f ∈ fs`.
+
+## Tests
+
+* `lake test`: exact bytes for ~100 representative forms (`tests/Encoding/Unit.lean`); the
+  three-way classification of every rejection sample; and the round trip above on all generated
+  instances (quick mode, ~13k), with two symbol layouts.
+* `tests/encoding-oracle.sh [quick|large] [SEED]` (`tests/EncodingOracle.lean`): prints every
+  instance with Kraken's AT&T printer, assembles with `as --fatal-warnings`, and for each instance
+  compares our bytes (local labels resolved at `as`'s addresses) with `as`'s, our fixups with
+  `readelf -rW` (symbol, type, addend), and decodes `as`'s bytes with our decoder against
+  `normalise`. Differing bytes must decode to the same instruction both with our decoder and with
+  `objdump -d`. `as` must reject every unencodable sample (including every generated high-byte/REX
+  conflict) and accept the feature-gated and unsupported ones. Quick mode (CI) has ~13k instances,
+  large mode (nightly, seed = run number) ~1.07M, with every register combination in each family.
+* Instances the printer can't express are round-tripped but not given to `as`: `%rip` and absolute
+  addresses at a 32-bit address size, and `nop` of length > 1 (Kraken prints `nop 5`, which GNU
+  `as` reads as a memory operand).
