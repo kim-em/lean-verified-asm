@@ -1,0 +1,47 @@
+# lean-x86-64-asm
+
+[![CI](https://github.com/kim-em/lean-x86-64-asm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-x86-64-asm/actions/workflows/ci.yml)
+
+An x86-64 assembly layer in Lean 4, for the end of a C compiler targeting Linux
+x86-64 (System V ABI, ELF). It is a thin layer over
+[Kraken](https://github.com/AeneasVerif/kraken): verified building blocks, an
+instruction encoder checked against a decoder and GNU `as`, a verified peephole
+pass, and GAS/ELF output. See [`PLAN.md`](PLAN.md) for the design and
+[`STATUS.md`](STATUS.md) for progress.
+
+## Building
+
+Requires [elan](https://github.com/leanprover/elan); the toolchain is pinned in
+`lean-toolchain`.
+
+```bash
+lake build            # library and the lean-x86asm CLI
+lake test             # unit tests
+tests/cli-smoke.sh    # CLI exit-code smoke test
+```
+
+## Running
+
+```bash
+lake exe lean-x86asm input.json -o out.s [--pic|--pie] [--features=popcnt,lzcnt,bmi1,cx16] \
+    [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]
+```
+
+The CLI is currently a stub: it validates its options and stops.
+
+## Auditing
+
+`sorry`, `axiom`, `@[extern]` and `@[implemented_by]` are forbidden in this
+repository and in the dependencies of its theorems (core's `IO` primitives and
+core `@[extern]` definitions excepted; Lean's `propext`, `Classical.choice` and
+`Quot.sound` are allowed).
+
+```bash
+lake build audit && lake exe audit   # transitive theorem-dependency audit
+scripts/audit-source.sh              # text scan of the sources
+scripts/audit-selftest.sh            # checks the audit rejects a bad fixture
+```
+
+## Licence
+
+MIT; see [`LICENSE`](LICENSE).

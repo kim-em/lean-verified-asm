@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build and test (${{ matrix.toolchain }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every repository of the project and Kraken use the same toolchain; the matrix
+        # holds the one in `lean-toolchain`. Add entries here when testing a bump.
+        toolchain: [from-file]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select toolchain
+        id: tc
+        run: |
+          if [ "${{ matrix.toolchain }}" = from-file ]; then
+            echo "toolchain=$(cat lean-toolchain)" >> "$GITHUB_OUTPUT"
+          else
+            echo "${{ matrix.toolchain }}" > lean-toolchain
+            echo "toolchain=${{ matrix.toolchain }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache elan and .lake
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            .lake
+          key: lean-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lean-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+
+      - name: Install elan
+        run: |
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Tool versions
+        run: |
+          lean --version
+          lake --version
+          as --version | head -1
+          gcc --version | head -1
+
+      - name: Build
+        run: lake build
+
+      - name: Unit tests
+        run: lake test
+
+      - name: CLI smoke test
+        run: tests/cli-smoke.sh
+
+      - name: Audit theorem dependencies
+        run: lake build audit && lake exe audit
+
+      - name: Audit sources for forbidden constructs
+        run: scripts/audit-source.sh
+
+      - name: Audit self-test
+        run: scripts/audit-selftest.sh
