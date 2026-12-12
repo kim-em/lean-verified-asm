@@ -28,6 +28,8 @@ without a frame pointer, in the red zone or not, and for any list of callee-save
 * the call rule, `FrameInv.call_entry` and `FrameInv.of_ret`: a `call` from a frame-invariant
   state establishes the callee's `SysV.Call` (which includes `EntryAligned`, so the call is
   aligned), and the callee's `SysV.Ret` gives the frame invariant back;
+* `FrameInvS`: the frame invariant with a separation predicate for the slot contents, and the
+  call rule for it (`FrameInvS.call_entry`/`of_ret`), so live slots survive calls;
 * `enterVerified`/`leaveVerified`: the same as `Verified` fragments.
 
 The prologue is proved by sequencing per-instruction specifications (`push_spec`, `pop_spec`,
@@ -685,6 +687,127 @@ theorem FrameInv.of_ret {cfg : FrameConfig} {e R R' ra t s s' s''} {ra' : Int64}
     simp only [FrameMem] at hm
     ecancel
 
+/-! ## Live slots across calls
+
+`FrameInv` describes the slot area only as `Owned` bytes, so a callee given the frame as its
+untouched rest of memory gives back no facts about what the slots hold. `FrameInvS` is the frame
+invariant with a caller-chosen separation predicate `S` for the slot area in place of `Owned`:
+for example `Owned k B ⋆ L`, where the first `k` bytes are the writable outgoing-argument area
+and `L` describes the live spills and locals above it. The call rule (`FrameInvS.call_entry`,
+`FrameInvS.of_ret`) hands `S` to the callee as part of the memory it must leave alone, so a
+callee whose contract preserves the rest of memory preserves `L`. `FrameInv` is the instance
+`S = Owned frameSize B` (`frameInv_eq`), and `FrameInvS.toFrameInv` forgets the contents. -/
+
+/-- The slot area base, `E - frameBytes`, for the entry state `t`. -/
+abbrev slotBase (cfg : FrameConfig) (t : MachineData) : BitVec 64 :=
+  t.regs.rsp.toBitVec - .ofNat 64 cfg.frameBytes
+
+/-- `FrameInv` with the separation predicate `S` for the slot area. -/
+def FrameInvS (cfg : FrameConfig) (e : Nat) (S R : Mem 64 → Prop) (ra : Int64)
+    (t s : MachineData) : Prop :=
+  t.regs.rsp.toBitVec.toNat % 16 = 8 ∧
+  s.regs.rsp.toBitVec = cfg.bodyRsp t.regs.rsp.toBitVec ∧
+  (cfg.fp = true → s.regs.rbp.toBitVec = t.regs.rsp.toBitVec - 8) ∧
+  (∀ q, q ∉ cfg.saveList → q.get s.regs = q.get t.regs) ∧
+  s.df = false ∧
+  (s.dmem =⋆ RetCell ra t.regs.rsp.toBitVec ⋆ SaveArea cfg.saveList t.regs t.regs.rsp.toBitVec ⋆
+    S ⋆ Reserve e (slotBase cfg t) ⋆ R)
+
+theorem frameInv_eq (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
+    (t s : MachineData) :
+    FrameInv cfg e R ra t s = FrameInvS cfg e (Owned cfg.frameSize (slotBase cfg t)) R ra t s :=
+  rfl
+
+/-- Forget the slot contents. -/
+theorem FrameInvS.toFrameInv {cfg : FrameConfig} {e S R ra t s}
+    (h : FrameInvS cfg e S R ra t s)
+    (hS : ∀ m, S m → Owned cfg.frameSize (slotBase cfg t) m) : FrameInv cfg e R ra t s := by
+  obtain ⟨h1, h2, h3, h4, h5, hm⟩ := h
+  refine ⟨h1, h2, h3, h4, h5, ?_⟩
+  exact sep_mono (fun _ h => sep_mono (fun _ h => sep_mono (fun _ h => h) hS h) (fun _ h => h) h)
+    (fun _ h => h) hm
+
+theorem FrameInvS.of_frameInv {cfg : FrameConfig} {e R ra t s} (h : FrameInv cfg e R ra t s) :
+    FrameInvS cfg e (Owned cfg.frameSize (slotBase cfg t)) R ra t s := h
+
+theorem FrameInvS.rsp_aligned {cfg : FrameConfig} {e S R ra t s} (h : FrameInvS cfg e S R ra t s)
+    (hre : cfg.realign = false) (hleaf : cfg.leaf = false) :
+    s.regs.rsp.toBitVec.toNat % 16 = 0 := by
+  obtain ⟨hE, hsp, -⟩ := h
+  have hrz : cfg.useRedZone = false := by simp [FrameConfig.useRedZone, hleaf]
+  have hfa := cfg.frame_aligned hrz hre (.inl hleaf)
+  rw [hsp, FrameConfig.bodyRsp, hrz]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  have h16 : (2 : Nat) ^ 64 % 16 = 0 := by decide
+  rw [BitVec.toNat_sub, BitVec.toNat_ofNat]
+  omega
+
+/-- The frame's memory above the callees' reservation, with the slot area described by `S`. -/
+abbrev FrameMemS (cfg : FrameConfig) (S R : Mem 64 → Prop) (ra : Int64) (t : MachineData) :
+    Mem 64 → Prop :=
+  RetCell ra t.regs.rsp.toBitVec ⋆ (SaveArea cfg.saveList t.regs t.regs.rsp.toBitVec ⋆ (S ⋆ R))
+
+/-- **The call rule, entry**, with live slots: the callee's `SysV.Call (e - 8)` has the frame,
+slots `S` included, as its rest of memory. -/
+theorem FrameInvS.call_entry {cfg : FrameConfig} {e S R ra t s} (h : FrameInvS cfg e S R ra t s)
+    (hst : cfg.static = true) (hleaf : cfg.leaf = false) (he : 8 ≤ e) (he' : e < 2 ^ 64)
+    (ra' : Int64) (s' : MachineData)
+    (hrsp : s'.regs.rsp.toBitVec = s.regs.rsp.toBitVec - 8) (hdf : s'.df = s.df)
+    (hmem : ∀ F : Mem 64 → Prop, (s.dmem =⋆ Owned 8 (s.regs.rsp.toBitVec - 8) ⋆ F) →
+      (s'.dmem =⋆ RetCell ra' (s.regs.rsp.toBitVec - 8) ⋆ F)) :
+    SysV.Call (e - 8) (FrameMemS cfg S R ra t) ra' s' := by
+  have hre : cfg.realign = false := by
+    simp only [FrameConfig.static, Bool.and_eq_true, Bool.not_eq_true'] at hst; exact hst.1.2
+  have hal := h.rsp_aligned hre hleaf
+  have hB : s.regs.rsp.toBitVec = slotBase cfg t := by
+    have hrz : cfg.useRedZone = false := by simp [FrameConfig.useRedZone, hleaf]
+    rw [h.2.1, FrameConfig.bodyRsp, hrz]; rfl
+  obtain ⟨-, -, -, -, hdf0, hm⟩ := h
+  refine ⟨?_, by rw [hdf, hdf0], ?_⟩
+  · show s'.regs.rsp.toBitVec.toNat % 16 = 8
+    rw [hrsp, BitVec.toNat_sub]
+    have h16 : (2 : Nat) ^ 64 % 16 = 0 := by decide
+    have : (8 : BitVec 64).toNat = 8 := rfl
+    omega
+  · rw [hrsp]
+    refine hmem _ ?_
+    rw [reserve_call e _ he he'] at hm
+    simp only [FrameMemS]
+    rw [hB]
+    ecancel
+
+/-- **The call rule, return**, with live slots: from the callee's `SysV.Ret` with the frame
+(slots now described by `S'`) as its rest of memory, `FrameInvS cfg e S' R'` holds again. -/
+theorem FrameInvS.of_ret {cfg : FrameConfig} {e S S' R R' ra t s s' s''} {ra' : Int64}
+    (h : FrameInvS cfg e S R ra t s) (hleaf : cfg.leaf = false) (he : 8 ≤ e) (he' : e < 2 ^ 64)
+    (hrsp : s'.regs.rsp.toBitVec = s.regs.rsp.toBitVec - 8)
+    (hregs : ∀ q : CalleeSaved, q.get s'.regs = q.get s.regs)
+    (hret : SysV.Ret (e - 8) (FrameMemS cfg S' R' ra t) ra' s' s'') :
+    FrameInvS cfg e S' R' ra t s'' := by
+  have hB : s.regs.rsp.toBitVec = slotBase cfg t := by
+    have hrz : cfg.useRedZone = false := by simp [FrameConfig.useRedZone, hleaf]
+    rw [h.2.1, FrameConfig.bodyRsp, hrz]; rfl
+  obtain ⟨hE, hsp, hfp, hq, -, -⟩ := h
+  obtain ⟨hrsp'', hdf'', ⟨hbx, hbp, h12, h13, h14, h15⟩, hm⟩ := hret
+  have hget : ∀ q : CalleeSaved, q.get s''.regs = q.get s.regs := by
+    intro q; rw [← hregs q]; cases q
+    · exact hbx
+    · exact hbp
+    · exact h12
+    · exact h13
+    · exact h14
+    · exact h15
+  have hrsp_eq : s''.regs.rsp.toBitVec = s.regs.rsp.toBitVec := by
+    rw [hrsp'', hrsp, BitVec.sub_add_cancel]
+  refine ⟨hE, hrsp_eq.trans hsp, fun hf => ?_, fun q hq' => (hget q).trans (hq q hq'), hdf'', ?_⟩
+  · have := congrArg UInt64.toBitVec (hget .rbp)
+    simp only [CalleeSaved.get] at this
+    rw [this]; exact hfp hf
+  · rw [hrsp, hB] at hm
+    rw [reserve_call e _ he he']
+    simp only [FrameMemS] at hm
+    ecancel
+
 /-- The state just before the final `ret`: `%rsp` back at the return address, every
 callee-saved register as on entry, DF clear, and the caller's reservation handed back. -/
 def AfterLeave (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
@@ -1087,23 +1210,23 @@ structure FrameGhost where
   entry : MachineData
 
 /-- `Frame.enter` with its contract: `SysV.Call` (in the entry state) to the frame invariant. -/
-def enterVerified (cfg : FrameConfig) (hst : cfg.static = true) : Verified FrameGhost where
-  toFragment := enter cfg
-  pre _ g s := s = g.entry ∧ cfg.frameBytes + g.e < 2 ^ 64 ∧
-    SysV.Call (cfg.frameBytes + g.e) g.R g.ra s
-  post _ g _ s' := FrameInv cfg g.e g.R g.ra g.entry s'
-  closed := closed_of_nil (usedLabels_enterProg cfg)
+def enterVerified (c : CheckedFrameConfig) (hst : c.cfg.static = true) : Verified FrameGhost where
+  toFragment := enter c
+  pre _ g s := s = g.entry ∧ c.cfg.frameBytes + g.e < 2 ^ 64 ∧
+    SysV.Call (c.cfg.frameBytes + g.e) g.R g.ra s
+  post _ g _ s' := FrameInv c.cfg g.e g.R g.ra g.entry s'
+  closed := closed_of_nil (usedLabels_enterProg c.cfg)
   spec l g := fun s ⟨h1, h2, h3⟩ =>
-    @enter_spec cfg hst g.e g.R g.ra g.entry h2 l s ⟨h1, h1 ▸ h3⟩
+    @enter_spec c.cfg hst g.e g.R g.ra g.entry h2 l s ⟨h1, h1 ▸ h3⟩
 
 /-- `Frame.leave` (without the `ret`) with its contract: the frame invariant to `AfterLeave`,
 from which `ret` gives `SysV.Ret` (`ret_spec`). -/
-def leaveVerified (cfg : FrameConfig) (hst : cfg.static = true) : Verified FrameGhost where
-  toFragment := leave cfg
-  pre _ g s := cfg.frameBytes + g.e < 2 ^ 64 ∧ FrameInv cfg g.e g.R g.ra g.entry s
-  post _ g _ s' := AfterLeave cfg g.e g.R g.ra g.entry s'
-  closed := closed_of_nil (usedLabels_leaveProg cfg)
-  spec l g := fun s ⟨h1, h2⟩ => @leave_spec cfg hst g.e g.R g.ra g.entry h1 l s h2
+def leaveVerified (c : CheckedFrameConfig) (hst : c.cfg.static = true) : Verified FrameGhost where
+  toFragment := leave c
+  pre _ g s := c.cfg.frameBytes + g.e < 2 ^ 64 ∧ FrameInv c.cfg g.e g.R g.ra g.entry s
+  post _ g _ s' := AfterLeave c.cfg g.e g.R g.ra g.entry s'
+  closed := closed_of_nil (usedLabels_leaveProg c.cfg)
+  spec l g := fun s ⟨h1, h2⟩ => @leave_spec c.cfg hst g.e g.R g.ra g.entry h1 l s h2
 
 /-- A concrete configuration is static by evaluation. -/
 example : FrameConfig.static

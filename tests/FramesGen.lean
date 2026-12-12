@@ -280,7 +280,7 @@ def earlyPart (c : Case) (id : Nat) : Fragment :=
     { prog := ⸨prog|
         cmpb $0, frames_zero(%rip)
         je ❰cont❱
-      ⸩ } ++ epilogue c.cfg (last := false) ++ { prog := [.label cont] }
+      ⸩ } ++ epilogue (checked c.cfg) (last := false) ++ { prog := [.label cont] }
   else {prog := []}
 
 /-- The helper calls and traps a case makes. -/

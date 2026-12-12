@@ -211,33 +211,34 @@ def FrameConfig.checked (cfg : FrameConfig) : Except String CheckedFrameConfig :
   | .ok _ => .ok ⟨cfg, by simp [FrameConfig.valid, h]⟩
   | .error e => .error e
 
-/-- The prologue fragment. -/
-def enter (cfg : FrameConfig) : Fragment where
-  prog := cfg.enterProg
-  cfi := cfg.enterCfi
-  clobbers := cfg.enterClobbers
+/-- The prologue fragment. It takes a checked configuration, so it is never emitted for one
+`FrameConfig.check` rejects (immediates out of range, alignments above a page). -/
+def enter (c : CheckedFrameConfig) : Fragment where
+  prog := c.cfg.enterProg
+  cfi := c.cfg.enterCfi
+  clobbers := c.cfg.enterClobbers
 
-/-- The epilogue fragment, without the `ret`. -/
-def leave (cfg : FrameConfig) : Fragment where
-  prog := cfg.leaveProg
-  cfi := cfg.leaveCfi
-  clobbers := cfg.leaveClobbers
+/-- The epilogue fragment, without the `ret` (for a checked configuration). -/
+def leave (c : CheckedFrameConfig) : Fragment where
+  prog := c.cfg.leaveProg
+  cfi := c.cfg.leaveCfi
+  clobbers := c.cfg.leaveClobbers
 
 /-- The epilogue and `ret`. Unless it is the function's last, the unwind state is saved before
 it and restored after it, so the code that follows it unwinds as the body does. -/
-def epilogue (cfg : FrameConfig) (last : Bool := true) : Fragment :=
-  let f := leave cfg ++ { prog := retInstr }
+def epilogue (c : CheckedFrameConfig) (last : Bool := true) : Fragment :=
+  let f := leave c ++ { prog := retInstr }
   if last then f
   else { f with cfi := (0, .rememberState) :: f.cfi ++ [(f.prog.length, .restoreState)] }
 
 /-- A whole function as program items: `name:`, `.cfi_startproc`, the prologue, the body, the
 final epilogue and `ret`, `.cfi_endproc`. The body may contain further epilogues
-(`epilogue cfg (last := false)`). -/
+(`epilogue c (last := false)`). -/
 def function (cfg : FrameConfig) (name : String) (body : Fragment) :
     Except String (List (Item x86_64)) := do
-  cfg.check
+  let c ← cfg.checked
   return [Item.kraken (A := x86_64) (.label name), .cfi .startproc] ++
-    (enter cfg ++ body ++ epilogue cfg).items ++ [.cfi .endproc]
+    (enter c ++ body ++ epilogue c).items ++ [.cfi .endproc]
 
 /-! ## The dynamic area (unverified, TODO for milestone 8)
 

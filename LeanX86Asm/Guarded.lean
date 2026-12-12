@@ -231,4 +231,181 @@ theorem GSpec.seq_exit {A : MachineData → Prop} {p₁ p₂ : _root_.Program}
   subst hpc
   exact GEventually.lift_right (p₁ := p₁) (p₂ := p₂) (l := l) hc₂ (h₂ s' hq)
 
+/-! ## A program inside a larger one
+
+`Sub p W i`: `p`, at its layout, is the part of `W` (at its layout) from index `i`. Runs of a
+label-closed `p` are then runs of `W` (`GEventually.of_sub`). The layouts `layoutLeft` and
+`layoutRight` induce on the parts of an append are such sub-programs (`Sub.left`,
+`Sub.right`), and `Sub.trans` composes them, so every part of a nested append is a `Sub` of the
+whole program at the layout the whole program induces on it. -/
+
+/-- `p` (at its layout) is the part of `W` (at its layout) from index `i`. -/
+structure Sub (p : _root_.Program) [Layout p] (W : _root_.Program) [Layout W] (i : Nat) :
+    Prop where
+  bound : i + p.length ≤ W.length
+  get : ∀ k < p.length, W[i + k]? = p[k]?
+  labels : p.toExecutable.labels ⊆ W.toExecutable.labels
+  contains : ∀ pc, Kraken.Program.ContainsAddr p pc → Kraken.Program.ContainsAddr W pc
+  dirs : ∀ pc, Kraken.Program.ContainsAddr p pc →
+    Kraken.ZeroSizePrefix (W.toExecutable.directivesAtAddress pc)
+      (p.toExecutable.directivesAtAddress pc)
+  addr : ∀ k ≤ p.length, p.toExecutable.addrOf k = W.toExecutable.addrOf (i + k)
+
+theorem Sub.refl (p : _root_.Program) [Layout p] : Sub p p 0 where
+  bound := by omega
+  get k _ := by rw [Nat.zero_add]
+  labels _ _ h := h
+  contains _ h := h
+  dirs _ _ := ⟨[], rfl, by simp⟩
+  addr k _ := by rw [Nat.zero_add]
+
+private theorem sum_mapIdx_take (p₁ p₂ : _root_.Program) [l : Layout (p₁ ++ p₂)] :
+    (p₁.mapIdx fun i _ => (l.take p₁).size i) = p₁.mapIdx fun i _ => l.size i :=
+  List.ext_getElem? fun i => by
+    by_cases hi : i < p₁.length
+    · simp [List.getElem?_mapIdx, List.getElem?_eq_getElem hi, Kraken.Layout.size_take p₁ hi]
+    · simp [List.getElem?_mapIdx, List.getElem?_eq_none (Nat.le_of_not_lt hi)]
+
+theorem Sub.left (p₁ p₂ : _root_.Program) [l : WellFormedLayout (p₁ ++ p₂)] :
+    @Sub p₁ (layoutLeft l).toLayout (p₁ ++ p₂) l.toLayout 0 := by
+  letI := (layoutLeft l).toLayout
+  refine ⟨by simp, fun k hk => ?_, labels_append_left_subset p₁ p₂, fun pc ⟨off, hoff, hpc⟩ => ?_,
+    fun pc hpc => ⟨[], by rw [Kraken.Program.directivesAtAddress_append_left p₁ p₂ pc hpc]; rfl,
+      by simp⟩,
+    fun k hk => by rw [Nat.zero_add]; exact Feasibility.addrOf_take p₁ p₂ hk⟩
+  · rw [Nat.zero_add, List.getElem?_append_left hk]
+  · refine ⟨off, ?_, hpc⟩
+    have := Kraken.Program.size_append p₁ p₂ (layout := l.toLayout)
+    omega
+
+theorem Sub.right (p₁ p₂ : _root_.Program) [l : WellFormedLayout (p₁ ++ p₂)] :
+    @Sub p₂ (layoutRight l).toLayout (p₁ ++ p₂) l.toLayout p₁.length := by
+  letI := (layoutRight l).toLayout
+  refine ⟨by simp, fun k hk => ?_, labels_append_right_subset p₁ p₂, fun pc ⟨off, hoff, hpc⟩ => ?_,
+    Kraken.Program.directivesAtAddress_append_right p₁ p₂,
+    fun k _ => Feasibility.addrOf_drop p₁ p₂ k⟩
+  · rw [List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
+  · have hsz := Kraken.Program.size_append p₁ p₂ (layout := l.toLayout)
+    have h1 : (Kraken.Program.size p₁ (layout := l.toLayout.take p₁)) =
+        (p₁.mapIdx fun i _ => l.size i).sum := by
+      simp only [Kraken.Program.size, sum_mapIdx_take]
+    refine ⟨(p₁.mapIdx fun i _ => l.size i).sum + off, by omega, ?_⟩
+    rw [hpc]
+    change l.start + Int64.ofNat _ + Int64.ofNat off = _
+    rw [Int64.add_assoc, ← Int64.ofNat_add]
+
+theorem Sub.trans {p q W : _root_.Program} {_ : Layout p} {_ : Layout q} {_ : Layout W} {i j : Nat}
+    (h₁ : Sub p q i) (h₂ : Sub q W j) : Sub p W (j + i) where
+  bound := by have := h₁.bound; have := h₂.bound; omega
+  get k hk := by
+    rw [Nat.add_assoc, h₂.get _ (by have := h₁.bound; omega), h₁.get k hk]
+  labels l a h := h₂.labels l a (h₁.labels l a h)
+  contains pc h := h₂.contains pc (h₁.contains pc h)
+  dirs pc h := by
+    obtain ⟨pre₁, h1, hz1⟩ := h₂.dirs pc (h₁.contains pc h)
+    obtain ⟨pre₂, h2, hz2⟩ := h₁.dirs pc h
+    refine ⟨pre₁ ++ pre₂, by rw [h1, h2, List.append_assoc], fun c hc => ?_⟩
+    rcases List.mem_append.mp hc with hc | hc
+    · exact hz1 c hc
+    · exact hz2 c hc
+  addr k hk := by
+    rw [h₁.addr k hk, h₂.addr _ (by have := h₁.bound; omega), Nat.add_assoc]
+
+theorem Sub.congr {p W : _root_.Program} {_ : Layout p} {_ : Layout W} {i j : Nat}
+    (h : Sub p W i) (e : i = j) : Sub p W j := e ▸ h
+
+/-- A guarded run of a label-closed `p` is a guarded run of a program it is part of. -/
+theorem GEventually.of_sub {p W : _root_.Program} {_ : Layout p} {_ : Layout W} {i : Nat}
+    (hsub : Sub p W i) (hcl : p.usedLabels ⊆ Kraken.Program.labels p)
+    {A : MachineData → Prop} {post : MachineState → Prop} {init : MachineState}
+    (h : Eventually (gstep A p.toExecutable) post init) :
+    Eventually (gstep A W.toExecutable) post init :=
+  GEventually.mono_of_zeroSizePrefix hsub.labels hcl hsub.dirs h
+
+/-! ## Runs between addresses of a whole program -/
+
+/-- `GRun A e a b P Q`: from address `a` of `e`, in every state satisfying `P`, every run
+reaches address `b` in a state related by `Q`, and every `call` it executes on the way
+satisfies `A`. Unlike `GSpec`, the code between `a` and `b` need not be label-closed, and the
+run may leave it (to call a procedure elsewhere in `e`, say). -/
+def GRun (A : MachineData → Prop) (e : Executable) (a b : Int64) (P : MachineData → Prop)
+    (Q : MachineData → MachineData → Prop) : Prop :=
+  ∀ s, P s → Eventually (gstep A e) (fun st => st.pc = b ∧ Q s st.data) ⟨s, a⟩
+
+theorem GRun.trans {A : MachineData → Prop} {e : Executable} {a b c : Int64}
+    {P : MachineData → Prop} {Q R : MachineData → MachineData → Prop}
+    (h₁ : GRun A e a b P Q) (h₂ : ∀ s, P s → GRun A e b c (Q s) (fun _ s'' => R s s'')) :
+    GRun A e a c P R := by
+  intro s hs
+  refine eventually_trans _ _ _ _ (h₁ s hs) ?_
+  rintro ⟨s', pc⟩ ⟨hpc, hq⟩
+  dsimp only at hpc hq
+  subst hpc
+  exact h₂ s hs s' hq
+
+theorem GRun.weaken {A : MachineData → Prop} {e : Executable} {a b : Int64}
+    {P P' : MachineData → Prop} {Q Q' : MachineData → MachineData → Prop}
+    (h : GRun A e a b P Q) (hP : ∀ s, P' s → P s) (hQ : ∀ s s', P' s → Q s s' → Q' s s') :
+    GRun A e a b P' Q' := fun s hs =>
+  eventually_weaken _ _ _ _ (fun _ ⟨hpc, hq⟩ => ⟨hpc, hQ _ _ hs hq⟩) (h s (hP s hs))
+
+theorem GRun.refl (A : MachineData → Prop) (e : Executable) (a : Int64) (P : MachineData → Prop)
+    (M : MachineData → Prop) (h : ∀ s, P s → M s) : GRun A e a a P (fun _ s => M s) :=
+  fun s hs => .done _ ⟨rfl, h s hs⟩
+
+/-- A guarded specification of a label-closed part `p` of `W`, at the layout `W` induces on
+it, is a guarded run of `W` between the part's addresses. -/
+theorem GRun.of_gspec {p W : _root_.Program} {lp : WellFormedLayout p} {_ : Layout W} {i : Nat}
+    (hsub : Sub p W i) (hcl : p.usedLabels ⊆ Kraken.Program.labels p)
+    {A : MachineData → Prop} {P : MachineData → Prop} {Q : MachineData → MachineData → Prop}
+    (h : GSpec A p P Q) :
+    GRun A W.toExecutable (W.toExecutable.addrOf i) (W.toExecutable.addrOf (i + p.length)) P Q := by
+  intro s hs
+  have h0 := hsub.addr 0 (Nat.zero_le _)
+  rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at h0
+  rw [← h0, ← hsub.addr _ (Nat.le_refl _)]
+  exact GEventually.of_sub hsub hcl (h s hs)
+
+/-- A specification of a label-closed, call-free part `p` of `W` (at the layout `W` induces on
+it) is a guarded run of `W` between the part's addresses. -/
+theorem GRun.of_fragmentSpec {p W : _root_.Program} {lp : WellFormedLayout p} {_ : Layout W}
+    {i : Nat} (hsub : Sub p W i) (hcl : p.usedLabels ⊆ Kraken.Program.labels p)
+    (hn : noCalls p = true) (A : MachineData → Prop) {P : MachineData → Prop}
+    {Q : MachineData → MachineData → Prop} (h : FragmentSpec p P Q) :
+    GRun A W.toExecutable (W.toExecutable.addrOf i) (W.toExecutable.addrOf (i + p.length)) P Q :=
+  GRun.of_gspec hsub hcl (GSpec.of_noCalls hn A h)
+
+/-- **A guarded step** at index `k` of `p`: Kraken's `eventually_of_interp`, plus the guard. -/
+theorem geventually_of_interp {p : _root_.Program} [l : WellFormedLayout p]
+    {k : Nat} {d : _root_.Directive} (hd : p[k]? = some d) {A : MachineData → Prop}
+    {post : @Post MachineState} {s : MachineData} (hA : isCall d = true → A s)
+    (h : letI := p.toExecutable.labels
+      (d.interp s
+        ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩
+        (fun s' => .done ⟨s', p.toExecutable.addrOf (k + 1)⟩)
+        (fun a s' => .done ⟨s', a⟩)).All post) :
+    Eventually (gstep A p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  have hc : p.toExecutable.program[k]? = some {directive := d, size := l.size k} := by
+    simp [Kraken.Layout.apply_getElem?, hd]
+  have hsucc := p.toExecutable.addrOf_succ hc
+  letI : Labels := p.toExecutable.labels
+  match hsize : l.size k with
+  | 0 =>
+    apply Eventually.done
+    simpa [hsucc, hsize, inert_of_size_zero hd hsize, Kraken.Effects.All] using h
+  | n + 1 =>
+    have hz := Kraken.Program.directivesAtAddress_addrOf p hd (by omega)
+    refine .step _ post ⟨fun c hc' hsz hcall => ?_, ?_⟩ fun _ => .done _
+    · obtain ⟨pre, hpre, hz0⟩ := hz
+      rw [hpre] at hc'
+      rcases List.mem_append.mp hc' with hc' | hc'
+      · exact absurd (hz0 c hc') (Nat.pos_iff_ne_zero.mp hsz)
+      · rw [List.mem_singleton] at hc'
+        subst hc'
+        exact hA hcall
+    · unfold step1 Executable.step
+      dsimp only
+      rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hz]
+      simpa [Directives.interp, hsucc, hsize] using h
+
 end LeanX86Asm
