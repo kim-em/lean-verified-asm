@@ -232,7 +232,8 @@ def mem_operand(op):
 
 
 def step(st, mnem, ops, errors, where):
-    """Apply one instruction to the state (in place). Returns False after ret/jmp.
+    """Apply one instruction to the state (in place). Returns False after ret/jmp (and the
+    noreturn call to `__stack_chk_fail`).
 
     Words below the stack pointer are dead (a signal handler may overwrite them), so
     they are dropped whenever the stack pointer is known."""
@@ -288,7 +289,8 @@ def step_raw(st, mnem, ops, errors, where):
     if mnem == "jmp" or mnem.startswith("jmp"):
         return False
     if mnem.startswith("call"):
-        return True
+        # `__stack_chk_fail` (the stack protector's failure call) does not return.
+        return "<__stack_chk_fail" not in ops
     if mnem.startswith("j"):
         return True
 

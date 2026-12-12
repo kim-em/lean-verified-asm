@@ -262,38 +262,56 @@ def branchTarget : Instr → Option (Kraken.Label × Bool)
     | _ => none
   | _ => none
 
-/-- The scan's state for one section entry. -/
+/-- The join of two states reaching the same point: equal states, or two frame-pointer states
+that differ only in the depth (a loop that moves `%rsp`, say), which join to an unknown depth.
+`none` when they conflict. -/
+def join (a b : St) : Option St :=
+  if a == b then some a
+  else if a.fp && b.fp && a.rbpSaved == b.rbpSaved then some { a with d := none }
+  else none
+
+/-- A label's incoming state: `none` while nothing is known, `some none` on a conflict. -/
+abbrev In := Option (Option St)
+
+def joinIn (x : In) (s : St) : In :=
+  match x with
+  | none => some (some s)
+  | some none => some none
+  | some (some t) => some (join t s)
+
+/-- One pass's state over a section entry. -/
 structure Scan where
   cur : Option St := none
-  /-- States recorded by direct jumps to labels not seen yet. -/
-  pending : Std.HashMap Kraken.Label St := {}
-  /-- States of the labels seen so far (`none`: unknown). -/
-  seen : Std.HashMap Kraken.Label (Option St) := {}
-  /-- The state of the indirect `jmp`s since the last entry (`some none`: they disagree). -/
-  indirect : Option (Option St) := none
+  /-- The joined states of the direct jumps to each label (this pass). -/
+  jumps : Std.HashMap Kraken.Label In := {}
+  /-- The joined state of the indirect `jmp`s since the last entry. -/
+  indirect : In := none
   issues : Array (Pos × String) := #[]
 
-/-- The shadow-stack issues of one section entry (`si`); `entries` are the function entries,
-`defs` the labels of this entry. -/
-def sectionIssues (si : Nat) (sec : Section x86_64) (entries defs : Std.HashSet Kraken.Label) :
-    Array (Pos × String) :=
-  let r := sec.items.zipIdx.foldl (init := ({} : Scan)) fun sc (it, ii) =>
+/-- One pass over a section entry (`si`), with `labelIn`, the joined states of the jumps to each
+label found by the previous pass. `entries` are the function entries, `defs` the labels of this
+entry. -/
+def scanPass (si : Nat) (sec : Section x86_64) (entries defs : Std.HashSet Kraken.Label)
+    (labelIn : Std.HashMap Kraken.Label In) : Scan :=
+  sec.items.zipIdx.foldl (init := ({} : Scan)) fun sc (it, ii) =>
     let pos := Pos.item si ii
     let err (sc : Scan) (w : String) : Scan := { sc with issues := sc.issues.push (pos, w) }
     match it with
     | .cfi .startproc => { sc with cur := some St.entry, indirect := none }
     | .kraken (.label l) =>
-      if entries.contains l then
-        { sc with cur := some St.entry, seen := sc.seen.insert l (some St.entry), indirect := none }
-      else
-        -- The incoming states: fall-through and earlier jumps.
-        let incoming := sc.cur.toList ++ (sc.pending.get? l).toList
-        let st : Option St := match incoming with
-          | s :: _ => some s
-          | [] => sc.indirect.getD none
-        let sc := if incoming.all (some · == st) then sc
-          else err sc s!"different stack states reach the label {repr l}"
-        { sc with cur := st, seen := sc.seen.insert l st, pending := sc.pending.erase l }
+      if entries.contains l then { sc with cur := some St.entry, indirect := none } else
+      -- The fall-through state joined with the jumps' (from the previous pass); a label reached
+      -- only by indirect jumps takes their state.
+      let x : In := match sc.cur with | some s => some (some s) | none => none
+      let x : In := match labelIn.getD l none with
+        | none => x
+        | some none => some none
+        | some (some s) => joinIn x s
+      let x : In := if x.isNone then sc.indirect else x
+      match x with
+      | none => { sc with cur := none }
+      | some none => err { sc with cur := none } s!"different stack states reach the label {repr l}"
+      | some (some s) => { sc with cur := some s }
     | .kraken (.instr i) =>
       match sc.cur with
       | none =>
@@ -310,7 +328,6 @@ def sectionIssues (si : Nat) (sec : Section x86_64) (entries defs : Std.HashSet 
         | .regular _ _ .ret _ =>
           let sc := if st.d == some 8 then sc else err sc "ret with the return address not at %rsp"
           { sc with cur := none }
-        | .regular _ _ .ud2 _ | .regular _ _ .hlt _ => { sc with cur := none }
         | .regular _ _ (.call ..) _ => sc
         | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.jcc ..) _
         | .regular _ _ (.jrcxz _) _ =>
@@ -319,28 +336,39 @@ def sectionIssues (si : Nat) (sec : Section x86_64) (entries defs : Std.HashSet 
             let local_ := defs.contains l && !entries.contains l
             let sc :=
               if !local_ then
-                if st.d == some 8 then sc else err sc s!"jumps to {repr l} (a tail call) with the return address not at %rsp"
-              else match sc.seen.get? l with
-                | some (some s) => if s == st then sc else err sc s!"jumps to {repr l} at a different stack state"
-                | some none => sc
-                | none => match sc.pending.get? l with
-                  | some s => if s == st then sc else err sc s!"jumps to {repr l} at a different stack state"
-                  | none => { sc with pending := sc.pending.insert l st }
+                if st.d == some 8 then sc
+                else err sc s!"jumps to {repr l} (a tail call) with the return address not at %rsp"
+              else { sc with jumps := sc.jumps.insert l (joinIn (sc.jumps.getD l none) st) }
             if cond then sc else { sc with cur := none }
           | none => err { sc with cur := none } "a relative jump to an unnamed address"
         | .regular _ _ (.jmp _ _) _ =>
           -- An indirect jump: a jump-table dispatch, or a tail call through a pointer.
-          let ind := match sc.indirect with
-            | none => some st
-            | some (some s) => if s == st then some s else none
-            | some none => none
-          { sc with cur := none, indirect := some ind }
+          { sc with cur := none, indirect := joinIn sc.indirect st }
         | _ =>
           match stackEffect st i with
           | .ok st' => { sc with cur := some st' }
           | .error w => err { sc with cur := none } w
     | _ => sc
-  r.issues
+
+/-- The shadow-stack issues of one section entry: passes until the jumps' states are stable
+(each pass can only lose information at a label, so this takes at most three passes per label),
+then the issues of the last pass. -/
+def sectionIssues (si : Nat) (sec : Section x86_64) (entries defs : Std.HashSet Kraken.Label) :
+    Array (Pos × String) :=
+  go (3 * defs.size + 2) {}
+where
+  go : Nat → Std.HashMap Kraken.Label In → Array (Pos × String)
+    | 0, labelIn => (scanPass si sec entries defs labelIn).issues
+    | fuel + 1, labelIn =>
+      let r := scanPass si sec entries defs labelIn
+      let next := r.jumps.fold (init := labelIn) fun m l x =>
+        match x with
+        | none => m
+        | some none => m.insert l (some none)
+        | some (some s) => m.insert l (joinIn (m.getD l none) s)
+      let same := next.size == labelIn.size &&
+        next.toList.all fun (l, x) => labelIn.getD l none == x
+      if same then r.issues else go fuel next
 
 /-- **Shadow-stack issues** of a program (see the module documentation): empty exactly when the
 check finds every function shadow-stack compatible. -/
