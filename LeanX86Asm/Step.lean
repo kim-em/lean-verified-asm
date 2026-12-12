@@ -11,11 +11,11 @@ public import LeanX86Asm.Builtin
 # Stepping instructions with symbolic registers
 
 `kstep` unfolds `Reg64s.get64`/`set64` into a 16-way `match` when the register is a variable
-(`docs/KRAKEN.md`, gaps 8 and m6-builtins 1). These lemmas step one register-to-register
-instruction at index `k` of any program, for any registers and (where the instruction allows)
-any operand width, and describe the next state with `Reg64s.set64` and `mergeLow`, so later reads
-reduce by `get64_set64_self`/`get64_set64_ne`. Each is proved once from Kraken's
-`step_at` and the instruction's interpretation.
+(`docs/KRAKEN.md`, gap 8, and milestone-6 builtins gap 1). These lemmas step one
+register-to-register instruction at index `k` of any program, for any registers and (where
+the instruction allows) any operand width, and describe the next state with `Reg64s.set64` and
+`mergeLow`, so later reads reduce by `get64_set64_self`/`get64_set64_ne`. Each is proved once
+from Kraken's `step_at` and the instruction's interpretation.
 
 Flags that an instruction leaves undefined or that a block clobbers are quantified over
 (`∀ st : StatusFlags`): the lemma then asks the continuation for every flag state, which
@@ -58,7 +58,8 @@ theorem get_low (r : Reg64s) (x : Reg64) (w : Width) :
   ext i hi
   simp
 
-theorem replaceLow_get (old : BitVec 64) {n : Nat} (v : BitVec n) (hn : n ≤ 64) (i : Nat) (hi : i < 64) :
+theorem replaceLow_get (old : BitVec 64) {n : Nat} (v : BitVec n) (hn : n ≤ 64) (i : Nat)
+    (hi : i < 64) :
     (old.replaceLow v)[i] = if i < n then v.getLsbD i else old.getLsbD i := by
   simp only [BitVec.replaceLow, BitVec.drop, BitVec.getElem_setWidth, BitVec.append_eq,
     BitVec.getLsbD_append]
@@ -73,8 +74,14 @@ theorem setWidth_mergeLow (w : Width) (old : BitVec 64) (v : BitVec w.bits) (hw 
   rw [BitVec.getElem_setWidth]
   cases w
   · exact absurd rfl hw
-  · simp only [mergeLow]; rw [BitVec.getLsbD_eq_getElem (by simp at hi ⊢; omega), replaceLow_get _ _ (by decide) _ (by simp at hi ⊢; omega), ite_eq_left hi, BitVec.getLsbD_eq_getElem hi]
-  · simp only [mergeLow, BitVec.getLsbD_setWidth]; simp only [Width.bits] at hi; simp [hi, BitVec.getLsbD_eq_getElem]; omega
+  · simp only [mergeLow]
+    rw [BitVec.getLsbD_eq_getElem (by simp at hi ⊢; omega),
+      replaceLow_get _ _ (by decide) _ (by simp at hi ⊢; omega), ite_eq_left hi,
+      BitVec.getLsbD_eq_getElem hi]
+  · simp only [mergeLow, BitVec.getLsbD_setWidth]
+    simp only [Width.bits] at hi
+    simp [hi, BitVec.getLsbD_eq_getElem]
+    omega
   · simp only [mergeLow, BitVec.getLsbD_eq_getElem hi]
 
 theorem mergeLow_mergeLow (w : Width) (old : BitVec 64) (v v' : BitVec w.bits) :

@@ -184,7 +184,8 @@ def Case.items (c : Case) (i : Nat) : List (Item x86_64) :=
   [Item.align 4, Item.label name] ++ pre ++ frag.items ++ [ins .ret, Item.label s!".Lend_{i}"]
 
 def Case.symbol (_ : Case) (i : Nat) : Symbol :=
-  { name := s!"bt_f{i}", type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{i}")) }
+  { name := s!"bt_f{i}", type := .function,
+    definition := some (.atLabel (.untilLabel s!".Lend_{i}")) }
 
 def program (cases : List Case) : Program x86_64 :=
   { sections := [⟨.text, (cases.zipIdx.map fun (c, i) => c.items i).flatten⟩],

@@ -40,8 +40,8 @@ def run (p : _root_.Program) (s : MachineData) : Option MachineData :=
   | .ok st => some st.data
   | .error _ => none
 
-def start (regs : List (Reg64 × UInt64)) (flags : StatusFlags := ⟨false, false, false, false, false, false⟩) :
-    MachineData :=
+def start (regs : List (Reg64 × UInt64))
+    (flags : StatusFlags := ⟨false, false, false, false, false, false⟩) : MachineData :=
   { regs := regs.foldl (fun r (x, v) => r.set64 x v.toBitVec) {}, status := flags }
 
 def get (s : Option MachineData) (r : Reg64) : Option Nat := s.map (·.regs.get64 r |>.toNat)
@@ -133,8 +133,10 @@ def run_ : StateT (Array String) IO Unit := do
   check "select l" <| get (run (Select.gprProg .l .w64 .rbx .rsi) sl) .rbx == some 2
   check "select ge" <| get (run (Select.gprProg .ge .w64 .rbx .rsi) sl) .rbx == some 1
   let x : MachineData := { (start [] ⟨true, false, false, false, false, false⟩) with
-    zmms := ({} : RegZmms).set512 .mm2 (.ofNat 512 (2 ^ 300 + 5)) |>.set512 .mm1 (.ofNat 512 (2 ^ 200 + 7)) }
-  let xmm (cc : CondCode) := (run (Select.xmmProg cc .mm1 .mm2 ".Ls") x).map (·.zmms.get512 .mm1 |>.toNat)
+    zmms := ({} : RegZmms).set512 .mm2 (.ofNat 512 (2 ^ 300 + 5))
+      |>.set512 .mm1 (.ofNat 512 (2 ^ 200 + 7)) }
+  let xmm (cc : CondCode) :=
+    (run (Select.xmmProg cc .mm1 .mm2 ".Ls") x).map (·.zmms.get512 .mm1 |>.toNat)
   check "select xmm c taken" <| xmm .c == some (2 ^ 200 + 5)
   check "select xmm nc not taken" <| xmm .nc == some (2 ^ 200 + 7)
   -- trap: Kraken stops with #UD.

@@ -17,9 +17,10 @@ For any registers and every operand width (16, 32, 64 bits), proved for every la
 * `clzLzcnt_spec`, `clzBsr_spec`: `dst` gets `BitVec.clz` of the low `w` bits of `src`, which
   is `w` when they are zero (`BitVec.clz_def`).
 * `ctzTzcnt_spec`, `ctzBsf_spec`: `dst` gets `BitVec.ctz` (also `w` at zero, `BitVec.ctz_zero`).
-* `ud2_stuck`, `eventually_of_ud2`, `trap_no_fallthrough`: `ud2` has no successor state in
-  Kraken's step relation (`.invalid_opcode`), so a run that reaches it ends there, and the
-  `trap` fragment satisfies no fall-through contract with a satisfiable precondition.
+* `step_ud2`, `ud2_stuck`, `eventually_of_ud2`, `trap_no_fallthrough`: the step at a `ud2` is
+  the `#UD` fault (`.invalid_opcode`), so it has no successor state in Kraken's step relation, a
+  run that reaches it ends there, and the `trap` fragment satisfies no fall-through contract
+  with a satisfiable precondition.
 
 In every case `dst` is written as a `w`-bit register (`mergeLow`), the registers and flags not in
 the clobbers are unchanged (`Clobbers.Agree`), and memory is unchanged. The `Verified` fragments
@@ -212,6 +213,22 @@ theorem ctzBsf_spec (w : OpWidth) (dst src tmp : Reg64) (h : tmp ≠ dst)
 
 /-! ## `trap` -/
 
+/-- **`ud2` raises `#UD`.** The step at a `ud2` (any widths, with or without `lock`) is Kraken's
+invalid-opcode fault, behind the execute-permission check of the instruction's bytes. -/
+theorem step_ud2 {p : _root_.Program} [l : WellFormedLayout p] {k : Nat} {aw ow : Width}
+    {lk : Bool} (hk : p[k]? = some (.instr (.regular aw ow .ud2 lk))) (s : MachineData)
+    (ret : MachineState → Effects) :
+    ∃ span, Executable.step p.toExecutable ⟨s, p.toExecutable.addrOf k⟩ ret =
+      .require_exec_access span (fun _ => .invalid_opcode) := by
+  have hz : 0 < l.size k := by
+    simp only [Kraken.Layout.size, hk]
+    exact l.instrSize_pos k
+  unfold Executable.step
+  dsimp only
+  erw [Directives.interp_directivesAtAddress_of_zeroSizePrefix
+    (Kraken.Program.directivesAtAddress_addrOf p hk hz)]
+  exact ⟨_, rfl⟩
+
 /-- **`ud2` stops execution.** At a `ud2` (any widths, with or without `lock`), Kraken's step
 relation relates the state to no set of successors: its effect is `.invalid_opcode`, for which
 `Effects.All` is `False`. -/
@@ -252,8 +269,11 @@ theorem trap_no_fallthrough [l : WellFormedLayout trapProg] {P : MachineData →
   rw [← Kraken.Executable.addrOf_zero] at hrun
   obtain ⟨hpc, -⟩ := eventually_of_ud2 (k := 0) rfl hrun
   have he := Kraken.Program.sizeBefore_eq_of_addrOf_eq trapProg hpc
-  have h1 : (Kraken.Program.toExecutable trapProg).sizeBefore 1 = (Kraken.Program.toExecutable trapProg).sizeBefore 0 + l.size 0 := Kraken.Executable.sizeBefore_succ (e := trapProg.toExecutable) (n := 0)
-    (c := { directive := .instr (.regular .W64 .W64 .ud2 false), size := l.size 0 }) (by simp [Kraken.Layout.apply_getElem?]; rfl)
+  have h1 : (Kraken.Program.toExecutable trapProg).sizeBefore 1 =
+      (Kraken.Program.toExecutable trapProg).sizeBefore 0 + l.size 0 :=
+    Kraken.Executable.sizeBefore_succ (e := trapProg.toExecutable) (n := 0)
+      (c := { directive := .instr (.regular .W64 .W64 .ud2 false), size := l.size 0 })
+      (by simp [Kraken.Layout.apply_getElem?]; rfl)
   have hz : 0 < l.size 0 := l.instrSize_pos 0
   have hlen : trapProg.length = 1 := rfl
   rw [hlen] at he
