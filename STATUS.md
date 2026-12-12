@@ -18,6 +18,10 @@
   this process). It does not exist yet, so the Lake dependency on Kraken is not wired in.
   Milestone 1's Kraken printer fix is developed on a topic branch from upstream `main`
   meanwhile.
+- **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
+  end-to-end check: kim-em/lean-verified-c-compiler#2.
+- **`lean-x86-float` milestone 3** (bit-exact scalar SSE operations) for the SSE semantics
+  in milestone 3: kim-em/lean-x86-float#1.
 
 ## Notes for consumers
 
