@@ -73,3 +73,12 @@ srcDir = "tests"
 name = "link-oracle"
 root = "LinkOracle"
 srcDir = "tests"
+
+[[lean_lib]]
+name = "CallTests"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "calls-harness"
+root = "CallsHarness"
+srcDir = "tests"

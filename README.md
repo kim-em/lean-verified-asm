@@ -20,7 +20,11 @@ lake build            # library, the lean-x86asm CLI and the #guard unit tests
 lake test             # unit tests
 tests/cli-smoke.sh    # CLI exit-code smoke test
 tests/data-oracle.sh [quick|large] [SEED]   # data oracle against GNU as (binutils)
+tests/calls-harness.sh [quick|long] [SEED]   # classifier and varargs against GCC
 ```
+
+The calling convention (the shared classifier `Call.classify` and varargs) is described in
+[`docs/CALLS.md`](docs/CALLS.md).
 
 ## Running
 

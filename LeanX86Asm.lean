@@ -29,3 +29,7 @@ import LeanX86Asm.Link.Model
 import LeanX86Asm.Link.Range
 import LeanX86Asm.Link.Relocs
 import LeanX86Asm.Link.Lowering
+import LeanX86Asm.Call.Types
+import LeanX86Asm.Call.Classify
+import LeanX86Asm.Call.Properties
+import LeanX86Asm.Call.Varargs

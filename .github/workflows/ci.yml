@@ -78,11 +78,14 @@ jobs:
       - name: Link oracle
         run: tests/link-oracle.sh
 
+      - name: Calls and varargs harness (quick)
+        run: tests/calls-harness.sh quick
+
       - name: Audit theorem dependencies
         run: |
-          lake build audit tests data-oracle link-oracle
+          lake build audit tests data-oracle link-oracle calls-harness
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
-          lake exe audit --theorems-only Tests
+          lake exe audit --theorems-only Tests CallTests
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
           lake exe audit ModuleUse
           lake exe audit ProgramTests
