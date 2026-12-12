@@ -46,5 +46,10 @@
   {"file": "invalid/qualified_name.json", "schema": true, "exit": 4, "stderr": "undefinedReference \"LeanX86Asm.there\""},
   {"file": "invalid/jrcxz_far.json", "schema": true, "exit": 4, "stderr": "jrcxz to \".Lout\": the target may be 128 bytes away"},
   {"file": "invalid/cet_indirect_local.json", "schema": true, "flags": ["--cet"], "exit": 4, "stderr": "missingLandingPad \".Ltarget\""},
-  {"file": "invalid/cet_indirect_local.json", "schema": true, "flags": []}
+  {"file": "invalid/cet_indirect_local.json", "schema": true, "flags": []},
+  {"file": "invalid/jrcxz_long_instr.json", "schema": true, "exit": 4, "stderr": "immediate -4294967295 outside [-2147483648, 4294967295]"},
+  {"file": "invalid/jrcxz_wide_instr.json", "schema": true, "exit": 4, "stderr": "jrcxz to \".Lout\": the target may be 138 bytes away"},
+  {"file": "invalid/align_huge.json", "schema": true, "exit": 4, "stderr": "alignTooLarge 10000001"},
+  {"file": "invalid/cet_unnamed.json", "schema": true, "flags": ["--cet"], "exit": 4, "stderr": "sections[1].items[1]: under CET, the relative address \".Lt\" + 4 - . in code"},
+  {"file": "invalid/cet_unnamed.json", "schema": true, "flags": []}
 ]

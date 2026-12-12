@@ -13,8 +13,9 @@
    `.loc` to that file's full path, line and column), `ibt` (the IBT property note).
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
    and runs the CLI on those that should pass `check`, assembling and comparing repeat runs.
-4. Output failures: writing to `/dev/full` (the flush fails) and past a file-size limit (the
-   write fails) exit 5, leave an existing output as it was, and leave no temporary file.
+4. Output failures: writing to `/dev/full` (the flush fails) and past a file-size limit with
+   `SIGXFSZ` ignored (the write fails) exit 5; with the default disposition the limit kills
+   the process with `SIGXFSZ`.
 
 Numbers are read exactly (`decimal.Decimal`, not binary floats), and the schema's `integer`
 accepts an integral decimal (`3.0`, `30e-1`) as the Lean decoder does.
@@ -39,7 +40,7 @@ def fail(msg):
 
 
 def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=120, **kw)
 
 
 def load_exact(f):
@@ -224,30 +225,28 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
 
 
 def write_failures(tmp):
-    """Exit 5 on a failed flush or write; an existing output is kept; no temporary is left."""
+    """Exit 5 on a failed flush (`/dev/full`) or write (a file-size limit with `SIGXFSZ`
+    ignored); under the default disposition the limit kills the process with `SIGXFSZ`."""
     src = os.path.join(HERE, "valid", "debug_lines.json")
     r = run([CLI, src, "-o", "/dev/full"])
     if r.returncode != 5:
         fail(f"/dev/full: exit {r.returncode}, expected 5: {r.stderr.strip()}")
-    d = os.path.join(tmp, "limit")
-    os.mkdir(d)
-    out = os.path.join(d, "out.s")
-    with open(out, "w") as f:
-        f.write("old\n")
+    out = os.path.join(tmp, "limited.s")
 
-    def limit():
-        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-        resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
-    r = subprocess.run([CLI, src, "-o", out], capture_output=True, text=True, preexec_fn=limit)
+    def limit(ignore):
+        def f():
+            if ignore:
+                signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
+        return f
+    r = subprocess.run([CLI, src, "-o", out], capture_output=True, text=True,
+                       preexec_fn=limit(True))
     if r.returncode != 5:
-        fail(f"file-size limit: exit {r.returncode}, expected 5: {r.stderr.strip()}")
-    if open(out).read() != "old\n":
-        fail("file-size limit: the existing output was changed")
-    if os.listdir(d) != ["out.s"]:
-        fail(f"file-size limit: left {sorted(os.listdir(d))}")
-    r = run([CLI, src, "-o", out])
-    if r.returncode != 0 or open(out).read() == "old\n" or os.listdir(d) != ["out.s"]:
-        fail(f"replacing an output: exit {r.returncode}, files {sorted(os.listdir(d))}")
+        fail(f"file-size limit, SIGXFSZ ignored: exit {r.returncode}, expected 5: {r.stderr.strip()}")
+    r = subprocess.run([CLI, src, "-o", out], capture_output=True, text=True,
+                       preexec_fn=limit(False))
+    if r.returncode != -signal.SIGXFSZ:
+        fail(f"file-size limit, default SIGXFSZ: exit {r.returncode}, expected -{int(signal.SIGXFSZ)}")
 
 
 def main():

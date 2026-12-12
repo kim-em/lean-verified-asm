@@ -27,11 +27,14 @@ Exit codes (`ExitCode`):
 * 4: the program is rejected by the checker; every error is printed;
 * 5: the output cannot be written (including a failed flush, e.g. to `/dev/full`).
 
-Nothing is written to the output file unless the exit code is 0. An output that is a regular
-file (or does not exist yet) is replaced atomically: the text goes to a new temporary file in the
-same directory, which is flushed and then renamed over the output, so a failed write leaves the
-old file as it was (`writeOutput`). Other outputs (`/dev/stdout`, a pipe) are written directly
-and flushed.
+The output file is opened only once the program has passed `check`: on exit codes 1–4 it is
+not touched. It is then written like any ordinary writer does (following symbolic links,
+truncating, keeping an existing file's permissions), flushed explicitly, and every write and the
+flush are checked (`writeOutput`): any failure, e.g. `/dev/full` or a full disk, is exit 5.
+**On exit 5 the output file may be truncated or partly written and must not be used.** Under a
+file-size limit (`ulimit -f`) the write fails with exit 5 when `SIGXFSZ` is ignored; under the
+default disposition the kernel terminates the process with `SIGXFSZ` instead, as for any Unix
+program.
 -/
 
 /-- The exit codes of `lean-x86asm`. -/
@@ -53,27 +56,12 @@ def LeanX86Asm.Cli.Options.target (o : Options) : Target :=
   { codeModel := o.codeModel, features := o.features, cet := o.cet,
     stackProtector := o.stackProtector }
 
-/-- Write `text` to `path` (see the module documentation); any failure is an exception. -/
+/-- Write `text` to `path` and flush it (see the module documentation); any failure is an
+exception. -/
 def writeOutput (path : System.FilePath) (text : String) : IO Unit := do
-  let regular ← try pure ((← path.metadata).type == .file)
-    catch _ => pure !(← path.pathExists)  -- an output that does not exist yet
-  if !regular then
-    let h ← IO.FS.Handle.mk path .write
-    h.putStr text
-    h.flush
-    return
-  let dest ← if ← path.pathExists then IO.FS.realPath path else pure path
-  let dir := dest.parent.getD "."
-  let tmp := dir / s!".{dest.fileName.getD "out"}.{← IO.Process.getPID}.tmp"
-  try
-    do
-      let h ← IO.FS.Handle.mk tmp .writeNew
-      h.putStr text
-      h.flush
-    IO.FS.rename tmp dest
-  catch e =>
-    try IO.FS.removeFile tmp catch _ => pure ()
-    throw e
+  let h ← IO.FS.Handle.mk path .write
+  h.putStr text
+  h.flush
 
 def run (args : List String) : IO ExitCode := do
   if args == ["--help"] || args == ["-h"] then

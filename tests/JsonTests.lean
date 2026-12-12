@@ -176,7 +176,7 @@ def samples : List Sample :=
   [{ name := "all-instrs", program := coverage allInstrs, checks := false },
    { name := "oracle-cases", program := coverage ((Encoding.acceptedCases .quick 7).map (·.instr) ++
        Encoding.unencodable.map (·.2) ++ Encoding.featureGated.map (·.2) ++
-       Encoding.unsupported.map (·.2)), checks := false },
+       Encoding.unsupported.map (·.2) ++ Encoding.refused.map (·.2)), checks := false },
    { name := "program-sample", program := _root_.sample, checks := true }] ++
   ([CodeModel.nonPic, .pie, .pic].flatMap fun cm =>
     [Jump.Cet.off, .notrack, .endbr].flatMap fun cet =>
@@ -245,6 +245,10 @@ def failures : List String := Id.run do
                      "undefinedReference \"LeanX86Asm.there\""),
                     (.missingLandingPad "a\"LeanX86Asm.b", "missingLandingPad \"a\\\"LeanX86Asm.b\"")] do
     unless k.describe == want do out := out ++ [s!"describe: {k.describe}"]
+  -- Names in short-branch diagnostics are quoted and escaped.
+  let msg := toString (Error.branchRange (.item 0 0) "a\"b\nc" none)
+  unless msg.contains '\n' == false && (msg.splitOn "jrcxz to \"a\\\"b\\nc\"").length == 2 do
+    out := out ++ [s!"branchRange message: {msg}"]
   -- A `jrcxz` to another entry of the same section has no distance bound.
   match check {} splitJrcxz with
   | .error #[.branchRange _ ".Lt" none] => pure ()
@@ -262,7 +266,8 @@ def failures : List String := Id.run do
   let base := JsonFmt.textDepth (deepWord 0).toJson.compress
   let atLimit := deepWord (JsonFmt.maxNesting - base)
   unless JsonFmt.textDepth atLimit.toJson.compress == JsonFmt.maxNesting &&
-      (atLimit.toJsonString.toOption.bind (Program.fromJsonString · |>.toOption)).isSome do
+      ((atLimit.toJsonString.toOption.bind (Program.fromJsonString · |>.toOption)).map
+        (·.toJson.compress)) == some atLimit.toJson.compress do
     out := out ++ ["a program nested to the limit does not round trip"]
   unless (deepWord (JsonFmt.maxNesting - base + 1)).toJsonString matches .error _ do
     out := out ++ ["a program nested past the limit is printed"]

@@ -4,10 +4,10 @@
   "sections": [{"name": ".text", "items": [
     {"label": "f"},
     {"label": ".Lback"},
-    {"zero": 126},
+    {"zero": 113},
     {"instr": {"op": "jrcxz", "size": 64, "target": ".Lback"}},
     {"instr": {"op": "jrcxz", "size": 64, "target": ".Lout"}},
-    {"zero": 126},
+    {"zero": 112},
     {"instr": {"op": "ret", "size": 64}},
     {"label": ".Lout"},
     {"instr": {"op": "ret", "size": 64}},

@@ -1510,8 +1510,9 @@ def emitJson : Target → String → Except (Array String) String       -- decod
 3. `Interface.branchRangeErrors`, short branches: `jrcxz` has only an 8-bit displacement (unlike
    `jmp`/`jcc`, which `as` relaxes to the near form when needed), and `as` rejects one whose
    target is out of reach. The distance to a target in the same section entry is bounded from
-   above, counting every item in between at its largest size (an instruction as `encode` with
-   near branches gives it, `.p2align k` as `2 ^ k - 1` bytes), and must be at most 127 bytes
+   above, counting every item in between at its largest size (an instruction as 15 bytes, the
+   architectural maximum, whatever form `as` picks; data exactly; `.p2align k` as `2 ^ k - 1`
+   bytes, the alignment capped at `maxLog2Align`), and must be at most 127 bytes
    forward from the end of the `jrcxz` or 128 back. A target in another entry of the same
    section has no bound and is refused; one in another section is `checkLink`'s
    (`narrowReference`);
@@ -1522,9 +1523,25 @@ def emitJson : Target → String → Except (Array String) String       -- decod
 
 **CET landing pads.** Under `cet` the output declares IBT, so every place a tracked
 (non-`notrack`) indirect `jmp` or `call` can reach must start with `endbr64`. The checker does
-not follow values through registers and memory, so it requires a landing pad at every label of
-a code section that could be such a target (`Target.cetLandingPads`), and the IBT note is never
-emitted for a program it could not check:
+not follow values through registers and memory, so the rule is: **every destination in this
+object that a tracked branch can reach is a named label, and every such label is checked**; the
+IBT note is never emitted for a program the checker could not cover.
+
+First, a code address must be formed by naming its label (`Interface.unnamedCodeAddresses`,
+`Error.unnamedCodeAddress`). Refused under `cet`:
+
+* a `%rip`-relative operand with a literal displacement (`7(%rip)`);
+* `label + k` with `k ≠ 0` for a label of a code section, in an instruction operand or an
+  absolute data word (`.Lt+4(%rip)`, `.quad .Lt+4`);
+* a PC-relative data word `l + k - .` to a code label with `k ≠ 0`, unless it is exactly `k`
+  bytes past the last label `L` before it with only data in between (it is then `l - L`, the
+  jump-table entry form `Jump.table` writes);
+* a tracked indirect `jmp`/`call` through a numeric absolute address (`jmp *0x1000`).
+
+Integer constants are not taken for addresses: code that makes a code address from a number,
+or by arithmetic on an address (`lea .La(%rip), %rax; add $16, %rax`), is outside the check.
+Then a landing pad is required at every label of a code section that could be a target
+(`Target.cetLandingPads`):
 
 * `landingPads`: labels the caller knows its tracked branches reach (none from the CLI);
 * every global or weak symbol defined at a label of a code section (another object may branch
@@ -1534,13 +1551,13 @@ emitted for a program it could not check:
 
 This over-approximates. The cases of a jump table are address-taken, so under `cet` they need
 `endbr64` even when the dispatch is `notrack`: use `Jump.Cet.endbr` tables, or `Cet.notrack`
-without `--cet`. A target computed by arithmetic on an address (`lea .La+16(%rip)`) is not a
-label and is not checked.
+without `--cet`.
 
 `CheckedProgram` has a private constructor and carries the proof that `checkErrors` found
 nothing, so `print` can only be given a checked program. Its lemmas: `wellFormed`
 (`program.check = []`), `checkLink` (so `Program.relocs_ok` applies), `instr_ok` (every
-instruction passes `checkInstr`), `branchRange`, `landingPads`, `noStackProtector`; `check_ok_iff` and
+instruction passes `checkInstr`), `branchRange`, `landingPads`, `namedCodeAddresses`,
+`noStackProtector`; `check_ok_iff` and
 `check_ok` relate `check` to `checkErrors`. `print c` is `c.program.print { cet := c.target.cet }`.
 `encodeObject` (direct ELF output) is milestone 12.
 
@@ -1582,13 +1599,16 @@ landing pads (see "CET landing pads").
 | 4 | the checker rejects the program (every error is printed, with its position) |
 | 5 | the output cannot be written (a failed write or flush, e.g. to `/dev/full`) |
 
-Nothing is written unless the exit code is 0. An output that is a regular file, or does not
-exist yet, is replaced atomically: the text is written to a new temporary file beside it
-(beside the target of a symbolic link), flushed, and renamed over it, so a failed write leaves
-the previous file as it was and no temporary behind. Other outputs (`/dev/stdout`, a pipe, a
-device) are written and flushed directly. `tests/cli-smoke.sh` checks the exit codes, and
+The output is opened only after `check` succeeds, so on exit codes 1–4 it is not touched. It is
+then written as by any ordinary writer (following symbolic links, truncating an existing file
+and keeping its permissions; `/dev/stdout` and pipes work), flushed explicitly, and every write
+and the flush are checked: any failure is exit 5. **On exit 5 the output may be truncated or
+partly written and must not be used.** A file-size limit (`ulimit -f`) gives exit 5 when
+`SIGXFSZ` is ignored; under the default disposition the kernel terminates the process with
+`SIGXFSZ`, as for any Unix program. `tests/cli-smoke.sh` checks the exit codes, and
 `tests/json/run.py` runs the CLI on every fixture and assembles its output, and checks exit 5
-with `/dev/full` and under a file-size limit (the old output kept).
+with `/dev/full` and under a file-size limit with `SIGXFSZ` ignored (and the `SIGXFSZ` kill
+without).
 
 ## Encoder, peephole
 

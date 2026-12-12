@@ -25,24 +25,26 @@
   - **Phase-safe API** (`LeanX86Asm.Interface`): `Target` (code model, features, CET and its
     landing pads, initial-exec TLS in PIC, stack protector), `check : Target → Program x86_64 →
     Except (Array Error) CheckedProgram` (structural checker, instruction checker, `jrcxz`
-    reach bounded at the largest layout, link checker, CET landing pads: required at global
-    and weak symbols in code and at every address-taken code label), `print`, `emit`,
-    `emitJson`. `CheckedProgram` has a private constructor and carries the proof; lemmas
-    `wellFormed`, `checkLink`, `instr_ok`, `branchRange`, `landingPads`, `check_ok_iff`.
+    reach bounded at the largest layout, link checker, CET: code addresses must name their
+    label, and landing pads are required at global and weak symbols in code and at every
+    address-taken code label), `print`, `emit`, `emitJson`. `CheckedProgram` has a private
+    constructor and carries the proof; lemmas `wellFormed`, `checkLink`, `instr_ok`,
+    `branchRange`, `landingPads`, `namedCodeAddresses`, `check_ok_iff`.
   - **CLI** `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
     [--stack-protector] [--peephole] [--emit=asm|obj]`: the whole pipeline; documented exit
     codes 0–5; `--peephole`, `--emit=obj` and `--stack-protector` give "not yet supported"
-    (exit 2). The output is replaced atomically (temporary file, flush, rename); a failed
-    write or flush is exit 5 and keeps the old file.
+    (exit 2). The output is written only after `check` passes, flushed explicitly, every
+    write and the flush checked; a failure is exit 5, and the output may then be partial.
   - **Tests:** `tests/json/run.py` (CI): schema validation, with exact numbers, of 8 valid and
-    29 invalid fixtures (each invalid one with its expected exit code and error, from the
-    schema, the decoder or the checker) and of 30 generated programs; the CLI on 47 fixture
+    33 invalid fixtures (each invalid one with its expected exit code and error, from the
+    schema, the decoder or the checker) and of 30 generated programs; the CLI on 52 fixture
     cases and the checkable generated programs (jump tables and constant pools in every code
     model and CET mode), each run twice and compared byte for byte, assembled with
     `as --fatal-warnings`; `hello.json` linked and run (PIE and non-PIE); the DWARF line table
     of `debug_lines.json` (two `util.c` in different directories) gives every instruction the
     full path, line and column of its `.loc` (`readelf --debug-dump=rawline`); the IBT note
-    under `--cet`; exit 5 on `/dev/full` and under a file-size limit. `lake test`: text round
+    under `--cet`; exit 5 on `/dev/full` and under a file-size limit (`SIGXFSZ` ignored).
+    `lake test`: text round
     trip, the nesting limit, exact integers, version refusal, diagnostics, determinism and
     constant-pool label order. `tests/cli-smoke.sh`: exit codes.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
@@ -328,8 +330,14 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   tell which of them tracked indirect branches reach: jump-table cases need `endbr64` even
   under a `notrack` dispatch, so use `Jump.Cet.endbr` tables with `--cet` (`Cet.notrack`
   tables pass without `--cet`). `Target.landingPads` adds labels; nothing removes them.
+  Code addresses must name their label under `--cet`: no literal `%rip` displacements, no
+  `label + k` into code, no tracked branch through a numeric address.
 - `jrcxz` reaches only -128..127 bytes; `check` refuses one whose target may be farther at the
-  largest layout (near branches, full alignment padding) or is in another entry of the same
-  section.
+  largest layout (15 bytes per instruction, full alignment padding) or is in another entry of
+  the same section.
+- Operand-size immediates must be signed or unsigned values of the operand width
+  (`[-2^(w-1), 2^w)`); GNU `as`'s silently truncated negated forms (`addl $-4294967295`) are
+  refused, since `as` encodes them longer than their value needs.
+- On CLI exit 5 the output file may be truncated or partly written: do not use it.
 - `--stack-protector` is refused until milestone 11 (`Target.stackProtector` makes `check`
   fail), rather than silently producing unprotected code.

@@ -1,0 +1,21 @@
+{
+  "format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+  "symbols": [{"name": "f", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lend"}}}}],
+  "sections": [{"name": ".text", "items": [
+    {"label": "f"},
+    {"instr": {"op": "endbr64", "size": 64}},
+    {"instr": {"op": "lea", "size": 64, "dst": "rax", "addr": {"base": "rip", "disp": 7}}},
+    {"instr": {"op": "lea", "size": 64, "dst": "rcx",
+               "addr": {"base": "rip", "disp": ["sub", ["add", {"label": ".Lt"}, 4], "after_current_instruction"]}}},
+    {"instr": {"op": "jmp", "size": 64, "target": {"mem": {"disp": 4096}}}},
+    {"label": ".Lt"},
+    {"instr": {"op": "endbr64", "size": 64}},
+    {"instr": {"op": "ret", "size": 64}},
+    {"label": ".Lend"}
+  ]},
+  {"name": ".rodata", "items": [
+    {"label": ".Ltab"},
+    {"word": {"size": 4, "value": ["sub", ["add", {"label": ".Lt"}, 4], "before_current_instruction"]}},
+    {"word": {"size": 4, "value": ["sub", ["add", {"label": ".Lt"}, 4], "before_current_instruction"]}}
+  ]}]
+}

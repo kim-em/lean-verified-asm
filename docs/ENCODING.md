@@ -200,9 +200,12 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   accumulator and an absolute address takes `moffs64` (`A0`–`A3`), with `R_X86_64_64` for a
   symbol (`movabsq sym, %rax`; `normalise` keeps its address at 64 bits);
 * GNU `as` picks a field's width from the value as written, so for a negated spelling it may
-  use a wider field than ours (`addw $-65535, %ax`, which is `$1`: `as` uses `imm16`, we use
-  `imm8`; `-4294967295(%rax)` for a 32-bit `lea`: `as` uses `disp32`, we use `disp8`); the
-  oracle checks these as decoded-equal alternatives;
+  use a wider field than the canonical value needs (`addw $-65535, %ax`, which is `$1`: `as`
+  uses `imm16`). Operand-size immediates must therefore be signed or unsigned values of the
+  operand width, `[-2^(w-1), 2^w)` (`Encode.fitsImm`); the negated ones `(-2^w, -2^(w-1))`,
+  which `as` accepts silently, are refused (`immOutOfRange`), so our lengths are `as`'s. A
+  negated 32-bit displacement (`-4294967295(%rax)` for a 32-bit `lea`: `as` uses `disp32`, we
+  use `disp8`) is still accepted, and the oracle checks it as a decoded-equal alternative;
 * shifts by the constant 1 use `D0`/`D1`;
 * `xchg` with the accumulator uses `90`+r; **except** that `xchg` of the accumulator with itself
   uses `87 /r` (`87 c0`, `66 87 c0`, `48 87 c0`), because `90` is `nop` (and as `xchg %eax,%eax`

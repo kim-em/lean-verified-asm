@@ -14,7 +14,8 @@ Driven by `tests/encoding-oracle.sh`, which runs GNU `as`, `nm`, `readelf` and `
   - `DIR/cases.s`: every generated instance, printed by Kraken's AT&T printer, each after its
     own label `i_<k>`;
   - `DIR/unencodable.s`: one unencodable form per line (each must make `as` fail);
-  - `DIR/accepted.s`: the feature-gated and unsupported samples (which `as` must accept).
+  - `DIR/accepted.s`: the feature-gated, unsupported and `refused` samples (which `as` must
+    accept).
 * `encoding-oracle compare MODE SEED DIR` reads `as`'s output for `cases.s` (`DIR/text.bin`, the
   `.text` bytes; `DIR/syms.txt`, `nm` output; `DIR/relocs.txt`, `readelf -rW` output) and checks
   every instance:
@@ -83,7 +84,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO Unit := do
   let unenc := unencodable.map (·.2) ++ highByteCases m seed
   IO.FS.writeFile (dir / "unencodable.s")
     (String.join (unenc.map fun i => s!"\t{Kraken.X64.ATT.instr i}\n"))
-  let acc := featureGated.map (·.2) ++ unsupported.map (·.2)
+  let acc := featureGated.map (·.2) ++ unsupported.map (·.2) ++ refused.map (·.2)
   IO.FS.writeFile (dir / "accepted.s")
     (".text\na:\n\tnop\nb:\n" ++ String.join (acc.map fun i => s!"\t{Kraken.X64.ATT.instr i}\n"))
   IO.println s!"encoding-oracle: {cases.size} instances, {unenc.length} unencodable, {acc.length} accepted-by-as samples"
