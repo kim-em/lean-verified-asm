@@ -265,9 +265,12 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     match frags[k]! with
     | .error e => failures := failures.push (fail s!"encode failed: {e}")
     | .ok f =>
-      -- Resolve fixups on labels `as` defined; the others must match its relocations.
-      let local_ := f.fixups.filter fun x => (syms.get? x.symbol).isSome
-      let extern := f.fixups.filter fun x => (syms.get? x.symbol).isNone
+      -- Resolve the fixups `as` resolved itself (plain references to labels it defined); the
+      -- others must match its relocations. A modifier keeps its relocation even against a
+      -- defined symbol (`movq i_0@GOTPCREL(%rip), %rax` gets `REX_GOTPCRELX i_0-4`).
+      let asResolved (x : Fixup) : Bool := (syms.get? x.symbol).isSome && x.kind.modifier?.isNone
+      let local_ := f.fixups.filter asResolved
+      let extern := f.fixups.filter (!asResolved ·)
       match ({ f with fixups := local_ } : Fragment).resolve L start,
           ({ f with fixups := local_ } : Fragment).resolve ourL (ourAddrs[k]!) with
       | .error e, _ | _, .error e => failures := failures.push (fail s!"resolve failed: {e}")
@@ -403,11 +406,13 @@ def parseObjdump (path : System.FilePath) : IO (Array DisInstance) := do
   if let some c := cur then out := out.push c
   return out
 
-/-- The arguments of `lower i` whose value comes from a symbol other than a local label `i_k`
-(their values are checked through relocations), and those symbols. -/
+/-- The arguments of `lower i` whose value comes from a relocation (their values are checked
+through it): a symbol other than a local label `i_k`, or any symbol with a modifier (which keeps
+its relocation even against a label `as` defined); and those symbols. -/
 def externArgs (i : Instr) : List Bool × List String :=
   let ext (v : Value) : Option String := match v with
-    | .sym s _ _ _ => if s.startsWith "i_" then none else some s
+    | .sym s _ _ none => if s.startsWith "i_" then none else some s
+    | .sym s _ _ (some _) => some s
     | .const _ => none
   match lower i with
   | .ok n =>

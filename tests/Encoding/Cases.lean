@@ -299,8 +299,14 @@ def modifierCases (m : Mode) : G (List Instr) := do
     [rip (.add (.sym .gottpoff "tls") (i64 k))]
   -- With a segment override, only the uses a linker can't relax (see `relaxableGotUse`).
   let gotSeg := [{ rip (.sym .got "ext") with seg := some .fs }, { rip (.sym .got "ext") with seg := some .gs }]
+  -- A GOT reference to a symbol the file defines (the first instance's label): `as` keeps the
+  -- relocation.
+  let gotLocal := rip (.add (.sym .got "i_0") (i64 8))
   let uses := ripMems.flatMap memUses ++
     (gotSeg.flatMap memUses).filter (!relaxableGotUse ·) ++
+    [ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem gotLocal))),
+     ins .W32 (.add (.reg (r32 .rdx)) (.regOrMem (.mem gotLocal))),
+     ins .W64 (.mov (.mem gotLocal) (.reg (r64 .rcx))), ins .W64 (.call (.mem gotLocal) false)] ++
     (match m with | .large => [rip (.sym .got "ext"), rip (.sym .tlsgd "tls")] | .quick => [rip (.sym .got "ext")]).flatMap
       (memUses · (aw := .W32))
   -- Branches through the PLT.
