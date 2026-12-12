@@ -74,6 +74,7 @@ jobs:
           lake build audit tests
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
           lake exe audit --theorems-only Tests
+          lake exe audit ModuleUse
           lake exe audit Audit
 
       - name: Audit sources for forbidden constructs

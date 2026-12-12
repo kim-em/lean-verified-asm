@@ -6,22 +6,27 @@
 
 ## Milestones complete
 
-(none yet; milestone 1 in progress)
+- 1 (skeleton, CI, CLI stub, Kraken dependency, the indirect-branch `*` fix on the fork)
 
 ## Available
 
-(nothing yet)
+- `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
+- Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
+  `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit.
+  The structured program type with sections and symbols comes in milestone 4.
 
 ## Waiting on
 
-- **Kraken `bump/v4.37.0-rc2` branch of `kim-em/kraken`** (prepared by the human outside
-  this process). It does not exist yet, so the Lake dependency on Kraken is not wired in.
-  Milestone 1's Kraken printer fix is developed on a topic branch from upstream `main`
-  meanwhile.
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
   end-to-end check: kim-em/lean-verified-c-compiler#2.
 - **`lean-x86-float` milestone 3** (bit-exact scalar SSE operations) for the SSE semantics
   in milestone 3: kim-em/lean-x86-float#1.
+
+## Notes
+
+- Kraken is pinned to the `integration` branch (`5b766f986`) of `kim-em/kraken`; see `docs/KRAKEN.md`.
+- Milestone 2's three feasibility theorems are proved (`LeanX86Asm/Feasibility/`); the
+  integration gate waits on kim-em/lean-verified-c-compiler#2.
 
 ## Notes for consumers
 
