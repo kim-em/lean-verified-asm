@@ -164,9 +164,10 @@ def frameTests : TestM Unit := do
   -- Linear-time landing-pad check: 200000 pads (each twice) and 200000 missing ones. Linear,
   -- this is well under a second; the earlier per-pad scan, or any quadratic pass such as
   -- `eraseDups` over the 400000 requested labels (about 8·10^10 comparisons), takes minutes.
-  -- `np` is read at run time (an unset variable) so that the compiler cannot evaluate the
-  -- program, its pad index or the checks once, as closed terms, before the clock starts.
-  let np := ((← IO.getEnv "LXA_TEST_PADS").bind String.toNat?).getD 200000
+  -- `np` is read at run time (from a normally unset variable) so that the compiler cannot
+  -- evaluate the program, its pad index or the checks once, as closed terms, before the clock
+  -- starts; the variable can only raise it, so the workload is never below 200000 pads.
+  let np := max 200000 (((← IO.getEnv "LXA_TEST_PADS").bind String.toNat?).getD 0)
   let padItems := (List.range np).flatMap fun k =>
     [(Item.label s!".Lp{k}" : Item x86_64),
      .kraken (.instr (Instr.regular .W64 .W64 .endbr64 false)),
@@ -183,12 +184,20 @@ def frameTests : TestM Unit := do
   check "landing pads: 200000 in linear time"
     (pre == 5 * np && e1 == 0 && e2 == np && t1 - t0 < 5000) s!"{e1}, {e2}, {t1 - t0} ms"
   -- An empty request costs nothing, however large the program: 100 empty requests on the
-  -- 200000-pad program. Each would otherwise build the 200000-entry pad index (about 100 ms).
-  -- The request is `pads.take (k - k)` so that the compiler cannot share one call across rounds.
+  -- 200000-pad program, each building the pad index (about 100 ms) without the fast path. The
+  -- program differs in each round (a fresh label `.Lr{k}` in front) and the request is computed
+  -- from it (its first item's label, kept only if it is empty, which it never is), so neither
+  -- the call nor the index build can be shared across rounds, and nothing outside the test
+  -- changes the workload.
   let t0 ← IO.monoMsNow
   let mut e3 := 0
   for k in List.range 100 do
-    e3 := e3 + (padP.checkLandingPads (pads.take (k - k))).length
+    let p : Program x86_64 :=
+      { sections := [⟨.text, (Item.label s!".Lr{k}" : Item x86_64) :: padItems⟩], symbols := [] }
+    let req := match p.sections.head?.bind (·.items.head?) with
+      | some (.kraken (.label l)) => if l.isEmpty then [l] else []
+      | _ => []
+    e3 := e3 + (p.checkLandingPads req).length
   let t1 ← IO.monoMsNow
   check "landing pads: empty request is free" (e3 == 0 && t1 - t0 < 500) s!"{e3}, {t1 - t0} ms"
   check "function: rejects" <|
