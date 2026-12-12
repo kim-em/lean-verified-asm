@@ -123,7 +123,9 @@ At the pinned `b20d11486`:
    program (`code ++ rest`), where `kstep` does not look, and take the labels' addresses as
    hypotheses.
 2. **`kstep` and symbolic registers.** `kstep` does not compute with a register given as a
-   variable (`get64 r`), so the lowering theorems are about `%rax`.
+   variable (`get64 r`). The lowering theorems therefore do `cases r` first and run the same
+   script for each of the 16 registers (`cases` must come before introducing the state:
+   after it, `ecancel` times out).
 3. **Prefix bytes.** Execution stops at a `.byteArray` directive, so the psABI's
    general-dynamic TLS sequence (`.byte 0x66; leaq …; .byte 0x66, 0x66, 0x48; call …`) cannot
    be run; Kraken has no `data16`/`rex64` prefixes on `Instr`.

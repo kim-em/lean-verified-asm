@@ -503,9 +503,14 @@ take its place (ELF symbol interposition). `CodeModel.preemptibleName cm syms l`
 the symbol table; a name that is not there (a `.L…` label) is not preemptible. The backend
 supplies binding, visibility and definedness; preemptibility is always computed here.
 
+**Indirection.** An undefined weak symbol (`Symbol.nullable`) may resolve to 0, which no direct
+reference reaches (`ld` rejects `leaq s(%rip)` against an undefined hidden weak symbol in a PIE
+or shared library). `CodeModel.indirectName` is preemptible or nullable, and is the `pre` the
+emitters take: such names go through the GOT, whose slot then holds 0.
+
 **Access.** `CodeModel.access cm pre k` picks how a reference of kind `k` (`RefKind`: data
 address, data load, call, function address) reaches a symbol that is (`pre`) or is not
-preemptible. The emitters (`CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`, all into a
+indirect. The emitters (`CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`, all into a
 register `dst`) produce Kraken directives (`Code`; `Emit.items` wraps them as program items):
 
 | reference | preemptible | not preemptible, `nonPic` | not preemptible, `pie`, `pic` |
@@ -538,13 +543,17 @@ aligned stack, and need `__tls_get_addr` declared as an undefined global functio
 separate from `Program.check`, whose rules it assumes. Each relocated reference of an
 instruction or data word (`Ref`: symbol, modifier, field, in code or not) is checked as follows:
 
-* `preemptibleDirect`: a reference to a preemptible symbol goes through `@GOTPCREL` or `@PLT`
-  (or a TLS modifier). The one exception is an absolute 64-bit word in a writable, non-TLS
-  section, which becomes a symbolic dynamic relocation. This rejects direct PC-relative
-  references and absolute immediates, and also same-section `sym - .` words, which `as`
-  resolves to the local definition.
-* `narrowReference`: a relocated field is at least 4 bytes. A PC-relative reference to a
-  non-preemptible label of its own section is resolved by `as` and is exempt.
+* `preemptibleDirect`, `nullableDirect`: a reference to an indirect (preemptible or nullable)
+  symbol goes through `@GOTPCREL` or `@PLT` (or a TLS modifier). The one exception is an
+  absolute 64-bit word in a writable, non-TLS section, which becomes a symbolic dynamic
+  relocation. This rejects direct PC-relative references and absolute immediates, and also
+  same-section `sym - .` words and label differences `sym - .Lx` (also when `.Lx` labels the
+  word itself), which `as` resolves to the local definition.
+* `narrowReference`: a relocated field is at least 4 bytes. Exempt are the references `as`
+  resolves itself (`Ref.resolvedByAs`): PC-relative ones to a direct label of their own
+  section, which in an instruction must not be a global or weak symbol. `as` keeps a
+  relocation against a global even in its own section, so `jrcxz g` to a global `g` gets an
+  `R_X86_64_PC8`, which fails to link once `g` is out of reach.
 * `absoluteInPic`: under `pie` and `pic`, an absolute reference (`R_X86_64_32`, `_32S`, `_64`)
   appears only as a 64-bit word in writable, non-TLS data. There `R_X86_64_64` becomes
   `R_X86_64_RELATIVE` or a symbolic dynamic relocation. In code and read-only data it would be
@@ -552,23 +561,40 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
   address. PIC data with absolute pointers is therefore allowed in `.data` (and custom
   writable sections) but not in `.text`, `.rodata` or the TLS sections.
 * `tlsModel`: `@tpoff` only on non-preemptible symbols and not under `pic`; `@gottpoff` not
-  under `pic` without `iePic`.
+  under `pic` without `iePic`; `@tlsld` and `@dtpoff` only on non-preemptible symbols (the
+  local-dynamic sequence finds this module's block, so it would miss an interposed definition).
+* `gottpoffForm`: `@gottpoff` only in `movq s@gottpoff(%rip), %r64` and
+  `addq s@gottpoff(%rip), %r64`. In an executable `ld` relaxes initial-exec to local-exec, and
+  fails on any other instruction ("TLS transition from R_X86_64_GOTTPOFF to R_X86_64_TPOFF32
+  failed").
 * `tlsSequence`: `@tlsgd` and `@tlsld` only in the exact general- and local-dynamic sequences
   above, and never in data.
+* `pltOutsideBranch`: `@PLT` only as the target of a direct `call` or `jmp`.
+  `leaq f@PLT(%rip), %r` links, but gives the PLT entry's address rather than the function's.
 
-`@GOTPCREL`, `@PLT` and `@dtpoff` are allowed under every model. The structural checker
-already limits `@PLT` to symbols whose PLT relocation `as` keeps.
+`@GOTPCREL` is allowed under every model.
+
+**Emitted relocations.** The rules above are about references as written. `Program.checkLink`
+(`LeanX86Asm/Link/Relocs.lean`) adds `relocKind` errors for the relocations actually emitted:
+each encoder fixup of an instruction (`Encode.encode`) and each data word's relocation, other
+than those `as` resolves itself, must have a kind `CodeModel.kindOk` allows for its symbol.
+At positions where `checkCodeModel` already reports an error, `checkLink` does not repeat it.
 
 **Tests.** `tests/LinkTests.lean` has unit tests of access selection, the emitted text and the
 checker rules. It also checks that the checker's relocation kinds (`Ref.kind?`) agree with the
 encoder's fixups. The link oracle (`tests/link-oracle.sh`) assembles a sample program per code
-model (`tests/LinkSample.lean`) that reaches undefined, global, hidden and local data,
-functions and thread-local symbols by every reference kind. It links them with
+model (`tests/LinkSample.lean`) that reaches undefined, global, hidden, local and hidden
+undefined weak data, functions and thread-local symbols by every reference kind. It links them with
 `gcc -no-pie`, with `gcc -pie -Wl,-z,text`, and as a shared library with
 `gcc -shared -Wl,-z,text` plus a PIE harness that interposes the library's global data,
-function and thread-local symbols. It checks that no output has `TEXTREL` and runs the
-harnesses, which compare every access with what C computes (interposed definitions win under
-`pic`). It also checks that each negative sample, which the checker rejects, fails to link.
+function and thread-local symbols. The same is done for a shared library built with `iePic`
+(initial-exec TLS), whose `R_X86_64_TPOFF64` GOT relocations must survive linking, so the
+harness reads thread-pointer offsets the loader filled in. It checks that no output has
+`TEXTREL` and runs the harnesses, which compare every access with what C computes (interposed
+definitions win under `pic`; the weak symbol's address is 0). It also checks that each negative
+sample, which the checker rejects, fails to link: absolute references in PIE/PIC, a direct
+reference to a preemptible or undefined weak symbol, `jrcxz` to a global symbol out of reach,
+and `leaq s@gottpoff(%rip)` in a PIE.
 
 ## Link model
 
@@ -577,11 +603,13 @@ theorems against it.
 
 **The model** (`Link.LinkModel`, in `Model.lean`) has:
 
-* `pre`: preemptibility of each name, agreeing with `CodeModel.preemptibleName`
+* `pre`: whether each name is indirect, agreeing with `CodeModel.indirectName`
   (`LinkModel.Agrees`);
 * `defAddr`: where the link unit (the executable or shared library) defines each name;
-* `bind`: the definition each reference binds to at run time;
+* `bind`: the definition each reference binds to at run time (0 for an absent weak name);
 * `got`: each name's GOT slot;
+* `plt`: the target of each name's `R_X86_64_PLT32`, its PLT entry (or the local definition
+  when the linker binds the call locally);
 * the thread pointer `tp` and, per symbol, `tpoff` (offset from `tp`, variant II), the
   `gottpoff` slot, the `tlsgd`/`tlsld` GOT pairs, the module id, `dtpoff`, and each module's
   TLS block in this thread (`tlsBlock`).
@@ -589,8 +617,11 @@ theorems against it.
 `LinkModel.Wf` holds of every link and load. A non-preemptible name binds to the unit's own
 definition (`bind_local`). For static TLS, `tp + tpoff` is the symbol's address through its
 module's block (`tls_static`, with `LinkModel.tlsAddr`). Preemptible names bind anywhere:
-`LinkModel.interpose l a` rebinds a preemptible `l`, keeps the model well formed
-(`interpose_wf`), and the interposed definition wins (`interpose_bind`).
+`LinkModel.interpose l d` rebinds a preemptible `l` to a definition `d` (`LinkModel.Def`: its
+address and, for TLS, its module, block offset and static offset), so the TLS module and
+offsets follow the binding. With a consistent `d` it keeps the model well formed
+(`interpose_wf`), and the interposed definition wins, for the address (`interpose_bind`) and
+for the thread-local object (`interpose_tlsAddr`).
 
 **Kraken.** `LinkModel.resolver : SymbolResolver` gives Kraken the modifier values. `@GOTPCREL`
 is the GOT slot. `@PLT` is the bound definition: a PLT call reaches the possibly interposed
@@ -611,19 +642,21 @@ is `LinkedFragmentSpec`.
 **Relocations.** The encoder's `Fragment.resolve`/`Fixup.value` (in `Encode/Resolve.lean`) is
 the relocation arithmetic. It computes `S + A`, or `S + A − P` for the PC-relative kinds, with
 the GOT, PLT and TLS kinds using the modifier's value for `S`, and checks each field's range.
-`LinkModel.symValue` (the binding) and `LinkModel.modValue` (the resolver) supply `S`.
+`LinkModel.symValue` (the binding) and `LinkModel.modValue` supply `S`; for `@PLT` that is
+`plt`, the PLT entry, while Kraken's resolver (what a call reaches) is the binding.
 
-**Lowering theorems** (`Lowering.lean`, about `%rax`) hold under `Wf` and the loader
-assumptions:
+**Lowering theorems** (`Lowering.lean`, for every destination register `dst`; `regVal s r`
+is register `r`'s value) hold under `Wf` and the loader assumptions:
 
 * `dataAddr_correct` and `funcAddr_correct`: for every code model, the emitted code leaves
-  `bind sym` in `%rax`;
+  `bind sym` in `dst`;
 * `dataLoad_correct`: the code loads the 64 bits at `bind sym`;
 * `call_correct`: the code pushes the return address and jumps to `bind sym`;
-* `tlsAddr_exec_correct`: under `nonPic` and `pie` (local-exec and initial-exec), the code
-  leaves the symbol's address in this thread, `tlsAddr sym`.
+* `tlsAddr_static_correct`: whenever the TLS model is static (local-exec or initial-exec:
+  under `nonPic` and `pie`, `tlsModel_exec`, and under `pic` with `iePic`), the code leaves the
+  symbol's address in this thread, `tlsAddr sym`, in `dst`.
 
-They follow from one theorem per sequence (`absAddr_runs`, `ripAddr_runs`, `gotAddr_runs`,
+They follow from one theorem per sequence, each proved for all 16 registers by `cases` (`absAddr_runs`, `ripAddr_runs`, `gotAddr_runs`,
 `absLoad_runs`, `ripLoad_runs`, `gotLoad_runs`, `directCall_runs`, `pltCall_runs`,
 `localExec_runs`, `initialExec_runs`) and from `Wf.bind_local` for the direct ones.
 
@@ -637,18 +670,24 @@ The link oracle runs both.
 
 **Range theorems** (`Range.lean`):
 
-* `CodeModel.kindOk`: the relocation kinds the rules allow. 8- and 16-bit kinds are excluded,
-  and `R_X86_64_32`/`_32S` are allowed only under `nonPic`.
-* `Check.refErrors_nil_kindOk`: a reference the checker accepts, other than one `as` resolves,
-  has an allowed kind (`Ref.kind?`).
-* `LinkModel.SmallModel` is the small-model assumption. Every binding, GOT slot and patched
-  field lies in one window of `2 ^ 31 − 2a` bytes, which starts at `a` under `nonPic`. Addends
-  are at most `a`, and TLS offsets are within `2 ^ 31 − a` of zero.
+* `CodeModel.kindOk cm pre`: the relocation kinds the rules allow for an indirect (`pre`) or
+  direct symbol. 8- and 16-bit kinds are excluded; `R_X86_64_32`/`_32S` are allowed only
+  under `nonPic`, and like `R_X86_64_PC32`/`_PC64` only for direct symbols.
+* `LinkModel.SmallModel` is the small-model assumption. The direct names' bindings, the PLT
+  entries, the GOT slots and the patched fields lie in one window of `2 ^ 31 − 2a` bytes, which
+  starts at `a` under `nonPic`. An indirect name's binding may be anywhere canonical: a
+  small-model executable may call a DSO function mapped far away, since only its PLT entry
+  need be in reach. Addends are at most `a`, and TLS offsets are within `2 ^ 31 − a` of zero.
 * `Fixup.value_ok`: under the small model, every fixup of an allowed kind resolves without
   overflow to exactly `S + A − P` (or `S + A`).
-* `representable` combines the two: a checked reference's relocation, including the encoder's
-  relaxable GOT variants, is representable. For example, there are no `R_X86_64_32S`
-  references under `pie` or `pic`, and every PC-relative field fits in 32 bits.
+
+`Relocs.lean` ties this to programs. `Program.relocs_ok`: if `Program.checkLink` finds
+nothing, then for a link model agreeing with the symbol table, every relocation the program
+emits (`itemFixups`: the encoder's fixups of each instruction, and each data word's
+relocation) that `as` does not resolve is representable under the small model.
+`Program.instr_relocs_ok` states it for an instruction's encoded fragment. For example, there
+are no `R_X86_64_32S` relocations under `pie` or `pic`, and every PC-relative field fits in
+32 bits.
 
 ## Frames
 
