@@ -208,10 +208,11 @@ def usesModifier (md : SymModifier) (i : Instr) : Bool :=
 
 /-- Values for the relocation modifiers, for an instance at `start`: GOT slots and PLT entries
 near the instance (within reach of a 32-bit PC-relative field), and thread-pointer and
-module offsets (negative for `@tpoff`, as in the local-exec model). -/
+module offsets (negative for `@tpoff`, as in the local-exec model). `far@PLT` is `2^63` bytes
+away, where a branch to `far@PLT-2^63` reaches. -/
 def oracleModifierValues (start : Int) : SymModifier → Kraken.Label → Option Int
   | .got, s => some (start + 0x1000 + (if s = "ext" then 0 else 8))
-  | .plt, s => some (start - 0x2000 + (if s = "ext" then 0 else 16))
+  | .plt, s => some (if s = "far" then start + 2 ^ 63 else start - 0x2000 + (if s = "ext" then 0 else 16))
   | .gottpoff, _ => some (start + 0x3008)
   | .tlsgd, _ => some (start - 0x4010)
   | .tlsld, _ => some (start + 0x5020)

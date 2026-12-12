@@ -304,7 +304,10 @@ def modifierCases (m : Mode) : G (List Instr) := do
     (match m with | .large => [rip (.sym .got "ext"), rip (.sym .tlsgd "tls")] | .quick => [rip (.sym .got "ext")]).flatMap
       (memUses · (aw := .W32))
   -- Branches through the PLT.
-  let plt := [ConstExpr.sym .plt "ext", .add (.sym .plt "ext") (i64 4), .add (.sym .plt "sym") (i64 k)]
+  -- (`far` with `-2^63`: the addend wraps to `2^63 - 4` after the PC adjustment; the oracle and
+  -- the round trip place `far@PLT` `2^63` bytes from the instance, where the field reaches.)
+  let plt := [ConstExpr.sym .plt "ext", .add (.sym .plt "ext") (i64 4), .add (.sym .plt "sym") (i64 k),
+    .add (.sym .plt "far") (i64 (-2 ^ 63))]
   let branches := plt.flatMap fun e =>
     [ins .W64 (.jmp (.rel (ripRel e)) false), ins .W64 (.call (.rel (ripRel e)) false)]
   -- `@tpoff`/`@dtpoff`: sign-extended 32-bit displacements and immediates.

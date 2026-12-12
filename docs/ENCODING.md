@@ -39,7 +39,9 @@ Kraken Instr ──lower──▶ NormInstr Value ──encodeNorm bs──▶ E
   addend)`. The width is `kind.bytes`. For PC-relative kinds the addend already accounts for the
   bytes after the field: `sym - end` at field offset `o` of an `n`-byte instruction has addend
   `-(n - o)` (so `call sym` gets `PC32 sym-4`, `movl $5, sym(%rip)` gets `PC32 sym-8`), and
-  `sym - start` has addend `+o`.
+  `sym - start` has addend `+o`. After this adjustment the addend is reduced to the signed 64-bit
+  range of an ELF64 RELA addend, as GNU `as` does (`call f@PLT-0x8000000000000000` gets
+  `PLT32 f+0x7ffffffffffffffc`).
 * `Fragment.resolve L pc f R` applies the fixups like a static linker (labels at `L`; for the
   GOT, PLT and TLS kinds, the value `R m sym` of the kind's modifier in place of `S`: the GOT
   slot, PLT entry or TLS offset, as Kraken's `SymbolResolver` supplies it), with overflow checks
@@ -320,7 +322,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   mode (nightly, seed = run number) ~1.1M, with every register combination in each family.
 * The modifier families put `@GOTPCREL` in every role (so all three GOT kinds occur), and
   `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes; `@GOTPCREL`
-  with `%fs:` and `%gs:` in the roles a linker can't relax (`relaxableGotUse`); `@PLT` branch targets with addends; and
+  with `%fs:` and `%gs:` in the roles a linker can't relax (`relaxableGotUse`); `@PLT` branch targets with addends, including `far@PLT-2^63` (addend
+  `2^63-4` after wrapping, with `far@PLT` placed `2^63` bytes away so the field reaches); and
   `@tpoff`/`@dtpoff` in absolute, based and index-only displacements, sign-extended immediates
   and `movabs`. The unencodable samples include `jmp sym@GOTPCREL`, and the unsupported ones
   (which `as` must accept) the relaxable `%fs:`/`%gs:` GOT loads and indirect calls.

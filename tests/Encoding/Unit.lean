@@ -386,6 +386,11 @@ def edgeFailures : List String :=
         some [{ offset := 4, kind := .gotpcrel, symbol := "s", addend := -4 }] ∧
       (encode (ins .W16 (.mov (.reg (.low .rax .W16)) (.regOrMem (.mem (got (some .fs))))))).toOption.map (·.fixups) ==
         some [{ offset := 4, kind := .gotpcrel, symbol := "s", addend := -4 }]),
+    ("a PC-relative addend wraps to signed 64 bits after the PC adjustment",
+      (encode (ins .W64 (.call (.rel (ripRel (.add (.sym .plt "f") (i64 (-2 ^ 63))))) false))).toOption.map (·.fixups) ==
+        some [{ offset := 1, kind := .plt32, symbol := "f", addend := 2 ^ 63 - 4 }] ∧
+      (encode (ins .W64 (.call (.rel (ripRel (.add (.label "f") (i64 (-2 ^ 63))))) false))).toOption.map (·.fixups) ==
+        some [{ offset := 1, kind := .pc32, symbol := "f", addend := 2 ^ 63 - 4 }]),
     ("@PLT has no short branch", encode (ins .W64 (.jmp (.rel (ripRel (.sym .plt "s"))) false)) .short
       matches .error (.modifierField ..)),
     ("@tpoff in a zero-extended 32-bit immediate is rejected",
