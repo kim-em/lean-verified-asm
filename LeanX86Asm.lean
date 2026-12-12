@@ -41,3 +41,5 @@ import LeanX86Asm.Frame.Spec
 import LeanX86Asm.Frame.Body
 import LeanX86Asm.Frame.CallExample
 import LeanX86Asm.Guarded
+import LeanX86Asm.Block.Code
+import LeanX86Asm.Block.Spec
