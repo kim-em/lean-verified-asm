@@ -46,8 +46,7 @@
     },
     "name": {
       "type": "string",
-      "minLength": 1,
-      "description": "A label or symbol name."
+      "description": "A label or symbol name (any string here; the program checker rejects names GNU as cannot take)."
     },
     "width": {
       "enum": [
@@ -6128,20 +6127,81 @@
           "type": "object",
           "properties": {
             "int": {
-              "type": "object",
-              "properties": {
-                "size": {
-                  "$ref": "#/$defs/nat"
+              "description": "An integer of 1, 2, 4 or 8 bytes; the value fits the size as a signed or unsigned integer.",
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "size": {
+                      "const": 1
+                    },
+                    "value": {
+                      "type": "integer",
+                      "minimum": -128,
+                      "maximum": 255
+                    }
+                  },
+                  "required": [
+                    "size",
+                    "value"
+                  ],
+                  "additionalProperties": false
                 },
-                "value": {
-                  "type": "integer"
+                {
+                  "type": "object",
+                  "properties": {
+                    "size": {
+                      "const": 2
+                    },
+                    "value": {
+                      "type": "integer",
+                      "minimum": -32768,
+                      "maximum": 65535
+                    }
+                  },
+                  "required": [
+                    "size",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "size": {
+                      "const": 4
+                    },
+                    "value": {
+                      "type": "integer",
+                      "minimum": -2147483648,
+                      "maximum": 4294967295
+                    }
+                  },
+                  "required": [
+                    "size",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "size": {
+                      "const": 8
+                    },
+                    "value": {
+                      "type": "integer",
+                      "minimum": -9223372036854775808,
+                      "maximum": 18446744073709551615
+                    }
+                  },
+                  "required": [
+                    "size",
+                    "value"
+                  ],
+                  "additionalProperties": false
                 }
-              },
-              "required": [
-                "size",
-                "value"
-              ],
-              "additionalProperties": false
+              ]
             }
           },
           "required": [

@@ -2,3 +2,4 @@
 /build
 *.olean
 /tmp-tests
+__pycache__/

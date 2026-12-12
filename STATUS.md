@@ -24,24 +24,27 @@
     constructor (`tests/JsonTests.lean`, in `lake test`).
   - **Phase-safe API** (`LeanX86Asm.Interface`): `Target` (code model, features, CET and its
     landing pads, initial-exec TLS in PIC, stack protector), `check : Target → Program x86_64 →
-    Except (Array Error) CheckedProgram` (structural checker, instruction checker, link checker,
-    CET landing pads: required for global functions and address-taken local ones), `print`,
-    `emit`, `emitJson`. `CheckedProgram` has a private constructor and carries the proof;
-    lemmas `wellFormed`, `checkLink`, `instr_ok`, `landingPads`, `check_ok_iff`.
+    Except (Array Error) CheckedProgram` (structural checker, instruction checker, `jrcxz`
+    reach bounded at the largest layout, link checker, CET landing pads: required at global
+    and weak symbols in code and at every address-taken code label), `print`, `emit`,
+    `emitJson`. `CheckedProgram` has a private constructor and carries the proof; lemmas
+    `wellFormed`, `checkLink`, `instr_ok`, `branchRange`, `landingPads`, `check_ok_iff`.
   - **CLI** `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
     [--stack-protector] [--peephole] [--emit=asm|obj]`: the whole pipeline; documented exit
     codes 0–5; `--peephole`, `--emit=obj` and `--stack-protector` give "not yet supported"
-    (exit 2).
-  - **Tests:** `tests/json/run.py` (CI): schema validation of 6 valid and 21 invalid fixtures
-    (each invalid one with its expected exit code and error, from the schema, the decoder or
-    the checker) and of 21 generated programs; the CLI on 36 fixture cases and the 19
-    checkable generated programs (jump tables and constant pools in every code model and CET
-    mode), each run twice and compared byte for byte, assembled with `as --fatal-warnings`;
-    `hello.json` linked and run (PIE and non-PIE); the DWARF line table of
-    `debug_lines.json` maps every instruction to its `.loc` (`objdump --dwarf=decodedline`,
-    `readelf --debug-dump=line`); the IBT note under `--cet`. `lake test`: text round trip,
-    version refusal, determinism and constant-pool label order. `tests/cli-smoke.sh`: exit
-    codes.
+    (exit 2). The output is replaced atomically (temporary file, flush, rename); a failed
+    write or flush is exit 5 and keeps the old file.
+  - **Tests:** `tests/json/run.py` (CI): schema validation, with exact numbers, of 8 valid and
+    29 invalid fixtures (each invalid one with its expected exit code and error, from the
+    schema, the decoder or the checker) and of 30 generated programs; the CLI on 47 fixture
+    cases and the checkable generated programs (jump tables and constant pools in every code
+    model and CET mode), each run twice and compared byte for byte, assembled with
+    `as --fatal-warnings`; `hello.json` linked and run (PIE and non-PIE); the DWARF line table
+    of `debug_lines.json` (two `util.c` in different directories) gives every instruction the
+    full path, line and column of its `.loc` (`readelf --debug-dump=rawline`); the IBT note
+    under `--cet`; exit 5 on `/dev/full` and under a file-size limit. `lake test`: text round
+    trip, the nesting limit, exact integers, version refusal, diagnostics, determinism and
+    constant-pool label order. `tests/cli-smoke.sh`: exit codes.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
   (`bc1dada04`).
@@ -320,9 +323,13 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   checker error with its JSON path. From Lean, call `LeanX86Asm.check`/`print` (or `emit`)
   with a `Target`. Integers in the JSON are exact: do not round 64-bit values through
   doubles.
-- Under `--cet` the checker requires `endbr64` at every global or weak function and every
-  local function whose address is taken; pass the landing pads of `Jump.table` fragments
-  (`Linked.landingPads`) in `Target.landingPads` (the CLI cannot: jump tables under
-  `Cet.endbr` need the Lean API, or use `Cet.notrack`).
+- Under `--cet` the checker requires `endbr64` at every global or weak symbol defined in code
+  and at every code label whose address is taken (data words, `lea`, ...), since it cannot
+  tell which of them tracked indirect branches reach: jump-table cases need `endbr64` even
+  under a `notrack` dispatch, so use `Jump.Cet.endbr` tables with `--cet` (`Cet.notrack`
+  tables pass without `--cet`). `Target.landingPads` adds labels; nothing removes them.
+- `jrcxz` reaches only -128..127 bytes; `check` refuses one whose target may be farther at the
+  largest layout (near branches, full alignment padding) or is in another entry of the same
+  section.
 - `--stack-protector` is refused until milestone 11 (`Target.stackProtector` makes `check`
   fail), rather than silently producing unprotected code.

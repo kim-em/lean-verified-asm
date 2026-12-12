@@ -28,15 +28,39 @@ proof that `checkErrors` found nothing); `print` writes it as GNU `as` source. D
    information, CFI);
 2. the instruction checker `checkInstr` on every instruction: encodable, with its CPU features
    enabled (`Target.features`);
-3. the link checker `Program.checkLink` under `Target.codeModel` (code-model rules and the
+3. the short-branch check `branchRangeErrors`: a `jrcxz` (the one branch with only an 8-bit
+   displacement) to a label of its own section entry must reach it at any layout GNU `as` can
+   choose (see below);
+4. the link checker `Program.checkLink` under `Target.codeModel` (code-model rules and the
    emitted relocations; `Target.iePic` allows initial-exec TLS in shared libraries);
-4. under `Target.cet`, the landing-pad check `Program.checkLandingPads` for `cetLandingPads`:
-   `Target.landingPads` (the labels the backend's fragments reach by tracked indirect branches,
-   e.g. `Jump.table` cases under `Cet.endbr`), every global or weak function defined here (code
-   elsewhere may call it indirectly), and every function symbol whose address is taken (named
-   other than as a direct `call`/`jmp` target);
-5. `Target.stackProtector` is refused (`Error.unsupported`): the stack protector is milestone 11,
+5. under `Target.cet`, the landing-pad check `Program.checkLandingPads` for `cetLandingPads`;
+6. `Target.stackProtector` is refused (`Error.unsupported`): the stack protector is milestone 11,
    and silently emitting unprotected code would be wrong.
+
+**Short branches.** `as` picks the short or near form of every `jmp`/`jcc` to a label (it
+relaxes them), but `jrcxz` has only the short form, and `as` rejects it when the target is out of
+reach. `branchRangeErrors` bounds the distance from above: every item between the `jrcxz` and its
+target counts with its largest size, an instruction as `encode` gives it with near branches (the
+size `as` gives it, or more for a `jmp`/`jcc` it makes short), data at its size, `.p2align k`
+as `2 ^ k - 1` bytes of padding. The bound must fit the displacement: at most 127 bytes forward
+(from the end of the `jrcxz`), 128 backward. A target defined in another entry of the same
+section (`as` concatenates them) has no bound here and is refused; a target in another section
+is the link checker's (`narrowReference`).
+
+**CET landing pads.** Under `Target.cet` the output declares IBT, so every place a tracked
+(non-`notrack`) indirect `jmp`/`call` can reach must start with `endbr64`. The checker cannot
+follow values through registers and memory, so it requires a landing pad at every label of a
+code section that could be such a target (`cetLandingPads`):
+
+* `Target.landingPads`, the labels the caller knows its branches reach (none from the CLI);
+* every global or weak symbol defined at a label of a code section (code elsewhere may branch to
+  it indirectly);
+* every label of a code section whose address the program takes: referred to by a data word, or
+  by an instruction other than as a direct `call`/`jmp`/`jcc`/`jrcxz` target.
+
+This over-approximates: the cases of a `notrack` jump table are address-taken, so they need
+`endbr64` too under `Target.cet` (`Jump.Cet.endbr` provides it). A target computed by
+arithmetic on an address (`lea .La+16(%rip)`) is not a label and is not checked.
 
 `encodeObject` (direct ELF output) is milestone 12.
 
@@ -69,6 +93,9 @@ inductive Error where
   | program (e : CheckError)
   /-- An instruction the instruction checker rejects. -/
   | instr (pos : Pos) (e : InstrCheckError)
+  /-- A `jrcxz` that may not reach its target: `bound` is the largest distance at any layout,
+  `none` when the target is in another entry of the same section. -/
+  | branchRange (pos : Pos) (target : Kraken.Label) (bound : Option Nat)
   /-- A target option the library does not support yet. -/
   | unsupported (what : String)
   deriving Repr
@@ -80,14 +107,33 @@ def Pos.describe : Pos → String
   | .symbol i => s!"symbols[{i}]"
   | .file i => s!"files[{i}]"
 
-/-- An error kind, as its constructor and arguments (`undefinedReference ".Lx"`). -/
+/-- Apply `f` to the parts of `s` outside string literals (`"..."`, with `\\` escapes). -/
+def mapOutsideStrings (f : String → String) (s : String) : String :=
+  let (segs, cur, inStr, _) := s.foldl (init := ((#[] : Array (Bool × String)), "", false, false))
+    fun (segs, cur, inStr, esc) c =>
+      if inStr then
+        if esc then (segs, cur.push c, true, false)
+        else if c == '\\' then (segs, cur.push c, true, true)
+        else if c == '"' then (segs.push (true, cur.push c), "", false, false)
+        else (segs, cur.push c, true, false)
+      else if c == '"' then (segs.push (false, cur), "\"", true, false)
+      else (segs, cur.push c, false, false)
+  String.join ((segs.push (inStr, cur)).toList.map fun (lit, t) => if lit then t else f t)
+
+/-- An error kind, as its constructor and arguments (`undefinedReference ".Lx"`): the namespace
+qualifiers are dropped, but not inside the quoted names the program gave. -/
 def ErrorKind.describe (k : ErrorKind) : String :=
-  (toString (repr k)).replace "LeanX86Asm.ErrorKind." "" |>.replace "LeanX86Asm." ""
+  mapOutsideStrings (fun t => (t.replace "LeanX86Asm.ErrorKind." "").replace "LeanX86Asm." "")
+    (toString (repr k))
 
 instance : ToString Error where
   toString
     | .program e => s!"{e.pos.describe}: {e.kind.describe}"
     | .instr p e => s!"{p.describe}: {e}"
+    | .branchRange p l (some b) => s!"{p.describe}: jrcxz to \"{l}\": the target may be {b} \
+        bytes away, beyond the 8-bit displacement (127 forward, 128 backward)"
+    | .branchRange p l none => s!"{p.describe}: jrcxz to \"{l}\": the target is in another \
+        entry of the same section, so its distance is not known"
     | .unsupported w => s!"not yet supported: {w}"
 
 namespace Interface
@@ -121,26 +167,81 @@ def addressTaken (p : Program x86_64) : List Kraken.Label :=
     | .kraken (.word _ e) => X86.constRefs e
     | _ => []
 
+/-- The labels defined in code sections. -/
+def codeLabels (p : Program x86_64) : Std.HashSet Kraken.Label :=
+  p.sections.foldl (init := {}) fun m s =>
+    if s.name.isCode then
+      s.items.foldl (init := m) fun m it => match it with
+        | .kraken (.label l) => m.insert l
+        | _ => m
+    else m
+
+/-- The largest number of bytes `as` can give an item (see the module documentation). -/
+def maxSize : Item x86_64 → Nat
+  | .kraken (.instr i) => match Encode.encode i .near with
+    | .ok f => f.size
+    | .error _ => 0  -- reported by the instruction checker
+  | .kraken (.label _) | .loc .. | .cfi _ => 0
+  | .kraken (.byteArray b) => b.size
+  | .kraken (.word n _) => n
+  | .zero n => n
+  | .align k => 2 ^ k - 1
+
+/-- The short-branch errors of one section entry (`si`), given the labels defined in other
+entries of the same section. -/
+def sectionBranchErrors (si : Nat) (items : List (Item x86_64)) (elsewhere : Kraken.Label → Bool) :
+    List Error :=
+  let jumps := items.zipIdx.filterMap fun
+    | (.kraken (.instr (.regular _ _ (.jrcxz l) _)), ii) => some (ii, l)
+    | _ => none
+  if jumps.isEmpty then [] else
+  -- `ends[k]` is the largest offset of the end of item `k - 1`.
+  let ends := (items.foldl (init := #[0]) fun a it => a.push (a.back! + maxSize it))
+  let labels : Std.HashMap Kraken.Label Nat := items.zipIdx.foldl (init := {}) fun m p =>
+    match p with
+    | (.kraken (.label l), ii) => if m.contains l then m else m.insert l ii
+    | _ => m
+  jumps.filterMap fun (ii, l) =>
+    match labels[l]? with
+    | some ti =>
+      if ii < ti then
+        let d := ends[ti]! - ends[ii + 1]!
+        if d ≤ 127 then none else some (.branchRange (.item si ii) l (some d))
+      else
+        let d := ends[ii + 1]! - ends[ti]!
+        if d ≤ 128 then none else some (.branchRange (.item si ii) l (some d))
+    | none => if elsewhere l then some (.branchRange (.item si ii) l none) else none
+
+/-- **The short-branch check** (see the module documentation). -/
+def branchRangeErrors (p : Program x86_64) : List Error :=
+  p.sections.zipIdx.flatMap fun (s, si) =>
+    let others := p.sections.zipIdx.filter fun (s', sj) => sj != si && s'.name == s.name
+    sectionBranchErrors si s.items fun l =>
+      others.any fun (s', _) => s'.items.any fun
+        | .kraken (.label l') => l' == l
+        | _ => false
+
 end Interface
 
 open Interface in
 /-- The labels that must be landing pads under CET (see the module documentation). -/
 def Target.cetLandingPads (t : Target) (p : Program x86_64) : List Kraken.Label :=
-  let fns := p.symbols.filter fun s => s.type == .function && s.definition matches some (.atLabel ..)
-  let taken := addressTaken p
-  t.landingPads ++ (fns.filter fun s => s.binding != .local).map (·.name) ++
-    (fns.filter fun s => s.binding == .local && taken.contains s.name).map (·.name)
+  let code := codeLabels p
+  let exported := p.symbols.filter fun s =>
+    s.binding != .local && s.definition matches some (.atLabel ..) && code.contains s.name
+  t.landingPads ++ exported.map (·.name) ++ (addressTaken p).filter code.contains
 
 open Interface in
 /-- Every error `check` reports (see the module documentation). -/
 def checkErrors (t : Target) (p : Program x86_64) : Array Error :=
   let structural := p.check.map .program
   let instr := instrErrors t.features p
+  let branch := branchRangeErrors p
   let link := (p.checkLink t.codeModel t.iePic).map .program
   let pads := if t.cet then (p.checkLandingPads (t.cetLandingPads p)).map .program else []
   let sp := if t.stackProtector then
       [.unsupported "--stack-protector (the stack protector is milestone 11)"] else []
-  (sp ++ structural ++ instr ++ link ++ pads).toArray
+  (sp ++ structural ++ instr ++ branch ++ link ++ pads).toArray
 
 /-- A program that passed `check` for its target. Only `check` builds one. -/
 structure CheckedProgram where
@@ -199,12 +300,13 @@ theorem errors_empty : checkErrors c.target c.program = #[] := by
 
 theorem parts : c.target.stackProtector = false ∧ c.program.check = [] ∧
     Interface.instrErrors c.target.features c.program = [] ∧
+    Interface.branchRangeErrors c.program = [] ∧
     c.program.checkLink c.target.codeModel c.target.iePic = [] ∧
     (c.target.cet = true → c.program.checkLandingPads (c.target.cetLandingPads c.program) = []) := by
   have h := c.errors_empty
   simp only [checkErrors, List.toArray_eq_iff, List.append_eq_nil_iff, List.map_eq_nil_iff] at h
-  obtain ⟨⟨⟨⟨hsp, hs⟩, hi⟩, hl⟩, hp⟩ := h
-  refine ⟨?_, hs, hi, hl, fun hc => by simpa [hc] using hp⟩
+  obtain ⟨⟨⟨⟨⟨hsp, hs⟩, hi⟩, hb⟩, hl⟩, hp⟩ := h
+  refine ⟨?_, hs, hi, hb, hl, fun hc => by simpa [hc] using hp⟩
   cases h : c.target.stackProtector <;> simp_all
 
 /-- A checked program passes the structural checker. -/
@@ -212,7 +314,12 @@ theorem wellFormed : c.program.check = [] := c.parts.2.1
 
 /-- A checked program passes the link checker for its code model, so `Program.relocs_ok` and
 `Program.encode_ok_of_checkLink` apply to it. -/
-theorem checkLink : c.program.checkLink c.target.codeModel c.target.iePic = [] := c.parts.2.2.2.1
+theorem checkLink : c.program.checkLink c.target.codeModel c.target.iePic = [] :=
+  c.parts.2.2.2.2.1
+
+/-- Every `jrcxz` of a checked program to a label of its own section entry reaches it at the
+largest layout (see the module documentation). -/
+theorem branchRange : Interface.branchRangeErrors c.program = [] := c.parts.2.2.2.1
 
 /-- Every instruction of a checked program is accepted by the instruction checker: it encodes,
 and its CPU features are enabled. -/
@@ -228,7 +335,7 @@ theorem instr_ok {pos : Pos} {i : Instr} (h : (pos, i) ∈ Interface.instrs c.pr
 
 /-- Under CET, every required landing pad of a checked program starts with `endbr64`. -/
 theorem landingPads (hc : c.target.cet = true) :
-    c.program.checkLandingPads (c.target.cetLandingPads c.program) = [] := c.parts.2.2.2.2 hc
+    c.program.checkLandingPads (c.target.cetLandingPads c.program) = [] := c.parts.2.2.2.2.2 hc
 
 /-- A checked program was not asked for a stack protector. -/
 theorem noStackProtector : c.target.stackProtector = false := c.parts.1

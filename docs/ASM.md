@@ -1326,8 +1326,13 @@ that a version-1 decoder would misread gets a new version number. `arch` must be
 ### Values
 
 * **Integers** are JSON numbers with an integral value, of any size (`3`, `3.0` and `30e-1` are
-  all 3). Decoders must not round them through floating point: 64-bit values are common.
-* **Names** (labels, symbols) are JSON strings, exactly as in `Kraken.Label` (UTF-8).
+  all 3; `1.0000000000000001` is not an integer). Decoders and validators must not round them
+  through floating point: 64-bit values are common (`tests/json/run.py` reads numbers as
+  Python `Decimal`s). A huge exponent is cheap to reject: `0e-999999999999` is 0, and
+  `1e-999999999999` is not an integer, without computing `10 ^ 999999999999`.
+* **Names** (labels, symbols) are JSON strings, exactly as in `Kraken.Label` (UTF-8). Any
+  string decodes, the empty one included; which names GNU `as` can take (`invalidLabelName`) is
+  `check`'s question, and the schema does not restrict them either.
 * **Constant expressions** (`ConstExpr`):
 
   | `ConstExpr` | JSON |
@@ -1451,8 +1456,12 @@ are `check`'s job, and decoded programs go through the same `check` as programs 
 ### Encoding and the round trip
 
 `Program.toJson : Program x86_64 → Json` writes every field (no shorthands, data as `bytes`),
-and `Program.toJsonString` pretty-prints it with object keys in sorted order, so equal programs
-give byte-identical text.
+and `Program.toJsonString : Program x86_64 → Except String String` pretty-prints it with object
+keys in sorted order, so equal programs give byte-identical text. Lean's JSON parser reads at
+most `JsonFmt.maxNesting` (10000) levels of nested arrays and objects, so `toJsonString`
+refuses a program nested deeper (only a data word with a constant expression thousands of
+operators deep can be) rather than print text `fromJsonString` cannot read back; `lake test`
+checks a program at exactly the limit round trips and one level more is refused.
 
 **Theorem** `LeanX86Asm.JsonFmt.fromJson_toJson : Program.fromJson p.toJson = .ok p`, for every
 program `p` (built from `X64.decInstr_encInstr` for every instruction, `X64.decConst_enc`,
@@ -1465,8 +1474,10 @@ oracle's instruction instances and the building blocks' sample programs.
 ### The schema
 
 `schema/program.schema.json` (JSON Schema draft 2020-12) describes the same format, shorthands
-included. It cannot express register widths, symbol resolution or operand legality; those are
-the decoder's and the checker's. CI validates (with Python's `jsonschema`) every fixture and
+included, and the same local constraints as the decoder where JSON Schema can say them (an
+`int` item's size is 1, 2, 4 or 8, with the value range of that size). It cannot express
+register widths, symbol resolution or operand legality; those are the decoder's and the
+checker's. CI validates (with Python's `jsonschema`) every fixture and
 every generated program against it, and runs the Lean decoder and checker on every fixture
 (`tests/json/run.py`): the valid fixtures must pass both, and each invalid one must fail with
 its expected error, whether the schema catches it or only the decoder or checker can.
@@ -1492,22 +1503,44 @@ def emitJson : Target → String → Except (Array String) String       -- decod
 
 `check` runs every checker, reusing them as they are, and reports all errors
 (`Error.program` for a `CheckError` with its position, `Error.instr` for an instruction,
-`Error.unsupported`):
+`Error.branchRange`, `Error.unsupported`):
 
 1. `Program.check` (structural);
 2. `checkInstr t.features` on every instruction (encodable, CPU features enabled);
-3. `Program.checkLink t.codeModel t.iePic` (code-model rules and emitted relocations);
-4. under `cet`, `Program.checkLandingPads` for `Target.cetLandingPads`: `landingPads`, every
-   global or weak function defined here (another object may call it indirectly), and every
-   local function whose address is taken (named by a data word, or by an instruction other
-   than as a direct `call`/`jmp`/`jcc` target). Functions must then start with `endbr64`;
-5. `stackProtector` is refused: there is no stack protector before milestone 11, and emitting
+3. `Interface.branchRangeErrors`, short branches: `jrcxz` has only an 8-bit displacement (unlike
+   `jmp`/`jcc`, which `as` relaxes to the near form when needed), and `as` rejects one whose
+   target is out of reach. The distance to a target in the same section entry is bounded from
+   above, counting every item in between at its largest size (an instruction as `encode` with
+   near branches gives it, `.p2align k` as `2 ^ k - 1` bytes), and must be at most 127 bytes
+   forward from the end of the `jrcxz` or 128 back. A target in another entry of the same
+   section has no bound and is refused; one in another section is `checkLink`'s
+   (`narrowReference`);
+4. `Program.checkLink t.codeModel t.iePic` (code-model rules and emitted relocations);
+5. under `cet`, `Program.checkLandingPads` for `Target.cetLandingPads`, below;
+6. `stackProtector` is refused: there is no stack protector before milestone 11, and emitting
    unprotected code for a protected target would be wrong.
+
+**CET landing pads.** Under `cet` the output declares IBT, so every place a tracked
+(non-`notrack`) indirect `jmp` or `call` can reach must start with `endbr64`. The checker does
+not follow values through registers and memory, so it requires a landing pad at every label of
+a code section that could be such a target (`Target.cetLandingPads`), and the IBT note is never
+emitted for a program it could not check:
+
+* `landingPads`: labels the caller knows its tracked branches reach (none from the CLI);
+* every global or weak symbol defined at a label of a code section (another object may branch
+  to it indirectly);
+* every label of a code section whose address the program takes: named by a data word, or by
+  an instruction other than as a direct `call`/`jmp`/`jcc`/`jrcxz` target.
+
+This over-approximates. The cases of a jump table are address-taken, so under `cet` they need
+`endbr64` even when the dispatch is `notrack`: use `Jump.Cet.endbr` tables, or `Cet.notrack`
+without `--cet`. A target computed by arithmetic on an address (`lea .La+16(%rip)`) is not a
+label and is not checked.
 
 `CheckedProgram` has a private constructor and carries the proof that `checkErrors` found
 nothing, so `print` can only be given a checked program. Its lemmas: `wellFormed`
 (`program.check = []`), `checkLink` (so `Program.relocs_ok` applies), `instr_ok` (every
-instruction passes `checkInstr`), `landingPads`, `noStackProtector`; `check_ok_iff` and
+instruction passes `checkInstr`), `branchRange`, `landingPads`, `noStackProtector`; `check_ok_iff` and
 `check_ok` relate `check` to `checkErrors`. `print c` is `c.program.print { cet := c.target.cet }`.
 `encodeObject` (direct ELF output) is milestone 12.
 
@@ -1520,10 +1553,11 @@ compares the outputs byte for byte.
 
 **Debug line information.** `Item.loc f l c` before an instruction, with `files`, prints
 `.file n "name"` and `.loc f l c`; `as` turns them into the DWARF line table. The fixture
-`tests/json/valid/debug_lines.json` (two files, two functions) is assembled, and
-`run.py` checks with `objdump -d` and `objdump --dwarf=decodedline` that the row in effect at
-every instruction's address is the file and line of the last `.loc` before it, and with
-`readelf --debug-dump=line` that every file is in the table.
+`tests/json/valid/debug_lines.json` (two functions, from `src/a/util.c` and `src/b/util.c`: the
+same basename in different directories, and every `.loc` with a nonzero column) is assembled,
+and `run.py` decodes the line program from `readelf --debug-dump=rawline` and checks that the
+row in effect at every instruction's address (`objdump -d`) has the full path (directory and
+name), line and column of the last `.loc` before it.
 
 ## The CLI
 
@@ -1536,22 +1570,25 @@ reads a JSON program, checks it for the target the options describe (`check`), a
 GNU `as` source (`print`). Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`)
 and `cx16`. `--peephole` (milestone 9), `--emit=obj` (milestone 12) and `--stack-protector`
 (milestone 11) are parsed and refused with "not yet supported"; `--emit=asm` is the default.
-The CLI's target has no `landingPads`: the checker cannot tell which labels a computed jump
-reaches, so a JSON program under `--cet` that jumps through a table without `notrack` (a
-`Jump.table` under `Cet.endbr`) has its case labels' `endbr64` unchecked; use `Cet.notrack`
-tables, or the Lean API with `Target.landingPads`.
+The CLI's target has no `landingPads`; under `--cet` the address-taken code labels must be
+landing pads (see "CET landing pads").
 
 | Exit code | Meaning |
 |---|---|
 | 0 | success: the output is written |
 | 1 | bad command line, or the input cannot be read |
 | 2 | an option that is not supported yet |
-| 3 | not valid JSON, or not a valid program (including an unknown format version) |
+| 3 | not UTF-8, not valid JSON, or not a valid program (including an unknown format version) |
 | 4 | the checker rejects the program (every error is printed, with its position) |
-| 5 | the output cannot be written |
+| 5 | the output cannot be written (a failed write or flush, e.g. to `/dev/full`) |
 
-Nothing is written unless the exit code is 0. `tests/cli-smoke.sh` checks the exit codes, and
-`tests/json/run.py` runs the CLI on every fixture and assembles its output.
+Nothing is written unless the exit code is 0. An output that is a regular file, or does not
+exist yet, is replaced atomically: the text is written to a new temporary file beside it
+(beside the target of a symbolic link), flushed, and renamed over it, so a failed write leaves
+the previous file as it was and no temporary behind. Other outputs (`/dev/stdout`, a pipe, a
+device) are written and flushed directly. `tests/cli-smoke.sh` checks the exit codes, and
+`tests/json/run.py` runs the CLI on every fixture and assembles its output, and checks exit 5
+with `/dev/full` and under a file-size limit (the old output kept).
 
 ## Encoder, peephole
 

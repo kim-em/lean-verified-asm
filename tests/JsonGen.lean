@@ -19,7 +19,9 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.createDirAll dir
   let mut index := #[]
   for s in samples do
-    IO.FS.writeFile (System.FilePath.mk dir / s!"{s.name}.json") s.program.toJsonString
+    let .ok text := s.program.toJsonString
+      | IO.eprintln s!"json-gen: {s.name}: cannot print"; return 1
+    IO.FS.writeFile (System.FilePath.mk dir / s!"{s.name}.json") text
     index := index.push <| Json.mkObj [("name", s.name), ("flags", toJson s.flags),
       ("checks", s.checks)]
   IO.FS.writeFile (System.FilePath.mk dir / "index.json") ((Json.arr index).pretty ++ "\n")

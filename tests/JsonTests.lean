@@ -182,8 +182,12 @@ def samples : List Sample :=
     [Jump.Cet.off, .notrack, .endbr].flatMap fun cet =>
       let form : Jump.Form := if cm == .nonPic then .abs else .rel
       let cetFlag := if cet == .off then [] else ["--cet"]
+      -- Under `--cet` every address-taken code label must be a landing pad, so the cases of a
+      -- `notrack` table (without `endbr64`) are refused; without `--cet` they are fine.
       [{ name := s!"switch-{cmName cm}-{cetName cet}", program := switchProgram form cet switches,
-         flags := cmFlag cm ++ cetFlag, checks := true },
+         flags := cmFlag cm ++ cetFlag, checks := cet != .notrack },
+       { name := s!"switch-{cmName cm}-{cetName cet}-nocet", program := switchProgram form cet switches,
+         flags := cmFlag cm, checks := true },
        { name := s!"pool-{cmName cm}-{cetName cet}", program := poolProgram (cet != .off) loads,
          flags := cmFlag cm ++ cetFlag, checks := true }])
 
@@ -197,9 +201,11 @@ def targetOf (flags : List String) : Target :=
 /-- The text round trip: decoding the printed JSON gives a program with the same encoding
 (hence, by `JsonFmt.fromJson_toJson`, the same program). -/
 def roundTrips (p : Program x86_64) : Bool :=
-  match Program.fromJsonString p.toJsonString with
-  | .ok q => q.toJson.compress == p.toJson.compress && q.toJsonString == p.toJsonString
+  match p.toJsonString with
   | .error _ => false
+  | .ok text => match Program.fromJsonString text with
+    | .ok q => q.toJson.compress == p.toJson.compress && q.toJsonString.toOption == some text
+    | .error _ => false
 
 def decodeError (s : String) : Option String :=
   match Program.fromJsonString s with
@@ -209,8 +215,57 @@ def decodeError (s : String) : Option String :=
 def header (v : String) : String :=
   "{\"format\": \"lean-x86-64-asm\", \"version\": " ++ v ++ ", \"arch\": \"x86_64\"}"
 
+/-- A program with one data word whose expression is `n` nested additions. -/
+def deepWord (n : Nat) : Program x86_64 :=
+  { symbols := [], sections := [{ name := .rodata, items := [.kraken (.word 8 (chain n))] }] }
+where chain : Nat → ConstExpr
+  | 0 => .int64 0
+  | n + 1 => .add (chain n) (.int64 1)
+
+/-- `getInt` on a JSON number written as `s`. -/
+def intOf (s : String) : Option Int :=
+  match Lean.Json.parse s with
+  | .ok j => (JsonFmt.getInt j).toOption
+  | .error _ => none
+
+def nested (n : Nat) : String :=
+  String.join (List.replicate n "[") ++ String.join (List.replicate n "]")
+
+/-- `jrcxz .Lt` in one `.text` entry, `.Lt` defined in a second one. -/
+def splitJrcxz : Program x86_64 :=
+  { symbols := [],
+    sections := [{ name := .text, items := [.kraken (.instr (reg .W64 (.jrcxz ".Lt"))),
+                                             .kraken (.instr (reg .W64 .ret))] },
+                 { name := .text, items := [.kraken (.label ".Lt"), .kraken (.instr (reg .W64 .ret))] }] }
+
 def failures : List String := Id.run do
   let mut out := []
+  -- Diagnostics drop namespace qualifiers, but not inside the program's names.
+  for (k, want) in [(ErrorKind.undefinedReference "LeanX86Asm.there",
+                     "undefinedReference \"LeanX86Asm.there\""),
+                    (.missingLandingPad "a\"LeanX86Asm.b", "missingLandingPad \"a\\\"LeanX86Asm.b\"")] do
+    unless k.describe == want do out := out ++ [s!"describe: {k.describe}"]
+  -- A `jrcxz` to another entry of the same section has no distance bound.
+  match check {} splitJrcxz with
+  | .error #[.branchRange _ ".Lt" none] => pure ()
+  | .ok _ => out := out ++ ["split jrcxz accepted"]
+  | .error es => out := out ++ [s!"split jrcxz: {es.map toString}"]
+  -- Integers: exact, and no `10 ^ e` for a huge negative exponent.
+  for (t, v) in [("0e-999999999999", some 0), ("1e-999999999999", none), ("30e-1", some 3),
+      ("-0.0", some 0), ("1.0000000000000001", none), ("18446744073709551615.0", some (2 ^ 64 - 1)),
+      ("-12300e-2", some (-123)), ("12301e-2", none)] do
+    unless intOf t == v do out := out ++ [s!"getInt {t}: {intOf t}"]
+  -- Nesting: `maxNesting` is the parser's limit, and `toJsonString` refuses deeper programs.
+  unless (Lean.Json.parse (nested JsonFmt.maxNesting)).isOk &&
+      !(Lean.Json.parse (nested (JsonFmt.maxNesting + 1))).isOk do
+    out := out ++ ["maxNesting is not the parser's limit"]
+  let base := JsonFmt.textDepth (deepWord 0).toJson.compress
+  let atLimit := deepWord (JsonFmt.maxNesting - base)
+  unless JsonFmt.textDepth atLimit.toJson.compress == JsonFmt.maxNesting &&
+      (atLimit.toJsonString.toOption.bind (Program.fromJsonString · |>.toOption)).isSome do
+    out := out ++ ["a program nested to the limit does not round trip"]
+  unless (deepWord (JsonFmt.maxNesting - base + 1)).toJsonString matches .error _ do
+    out := out ++ ["a program nested past the limit is printed"]
   for s in samples do
     unless roundTrips s.program do out := out ++ [s!"{s.name}: text round trip"]
     let ok := (check (targetOf s.flags) s.program).toBool
@@ -237,7 +292,7 @@ def failures : List String := Id.run do
   -- Determinism: building the same program twice gives the same text, JSON and assembly.
   for (a, b) in [(poolProgram true loads, poolProgram true loads),
                  (switchProgram .rel .endbr switches, switchProgram .rel .endbr switches)] do
-    unless a.print == b.print && a.toJsonString == b.toJsonString &&
+    unless a.print == b.print && a.toJsonString.toOption == b.toJsonString.toOption &&
         (emit {} a).toOption == (emit {} b).toOption do
       out := out ++ ["determinism"]
   -- Pool labels follow first use; duplicates share the first label; the pool's entries are in

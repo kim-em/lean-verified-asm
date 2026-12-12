@@ -2,7 +2,7 @@
   "format": "lean-x86-64-asm",
   "version": 1,
   "arch": "x86_64",
-  "files": ["src/add.c", "include/util.h"],
+  "files": ["src/a/util.c", "src/b/util.c"],
   "symbols": [
     {"name": "add3", "type": "function",
      "definition": {"atLabel": {"size": {"untilLabel": ".Ladd3_end"}}}},
@@ -16,7 +16,7 @@
       {"loc": {"file": 2, "line": 7, "column": 3}},
       {"instr": {"op": "lea", "size": 64, "dst": "rax",
                  "addr": {"base": "rdi", "index": {"reg": "rdi", "scale": 1}}}},
-      {"loc": {"file": 2, "line": 8}},
+      {"loc": {"file": 2, "line": 8, "column": 9}},
       {"instr": {"op": "ret", "size": 64}},
       {"cfi": {"op": "endproc"}},
       {"label": ".Ltwice_end"},

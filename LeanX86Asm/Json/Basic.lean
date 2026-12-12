@@ -137,10 +137,18 @@ def getBool : Json → Except String Bool
   | .bool b => .ok b
   | _ => .error "expected true or false"
 
-/-- An integer: a JSON number whose value is integral (`3`, `3.0` and `30e-1` are all 3). -/
+/-- An integer: a JSON number whose value is integral (`3`, `3.0` and `30e-1` are all 3).
+
+The parser keeps a negative exponent as it is (`1e-999999999` is mantissa 1, exponent
+999999999), so `10 ^ e` is only computed when it cannot exceed the mantissa: a zero mantissa is 0
+whatever the exponent, and a nonzero mantissa with fewer decimal digits than the exponent is not
+divisible by `10 ^ e`. -/
 def getInt : Json → Except String Int
   | .num ⟨m, e⟩ =>
-    if m % (10 ^ e : Nat) = 0 then .ok (m / (10 ^ e : Nat)) else .error "expected an integer"
+    if e = 0 then .ok m
+    else if m = 0 then .ok 0
+    else if (Nat.toDigits 10 m.natAbs).length < e then .error "expected an integer"
+    else if m % (10 ^ e : Nat) = 0 then .ok (m / (10 ^ e : Nat)) else .error "expected an integer"
   | _ => .error "expected an integer"
 
 /-- A natural number. -/

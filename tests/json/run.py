@@ -10,13 +10,18 @@
    runs the CLI a second time and compares the outputs byte for byte (determinism), assembles
    the output with `as --fatal-warnings`, and does the case's extra checks: `run` (link with
    GCC, run, compare stdout), `lines` (the DWARF line table maps every instruction after a
-   `.loc` to that file and line), `ibt` (the IBT property note).
+   `.loc` to that file's full path, line and column), `ibt` (the IBT property note).
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
    and runs the CLI on those that should pass `check`, assembling and comparing repeat runs.
+4. Output failures: writing to `/dev/full` (the flush fails) and past a file-size limit (the
+   write fails) exit 5, leave an existing output as it was, and leave no temporary file.
+
+Numbers are read exactly (`decimal.Decimal`, not binary floats), and the schema's `integer`
+accepts an integral decimal (`3.0`, `30e-1`) as the Lean decoder does.
 
 Usage: tests/json/run.py  (from anywhere; needs `lake build lean-x86asm json-gen` first)
 """
-import json, os, subprocess, sys, tempfile
+import decimal, json, os, re, resource, signal, subprocess, sys, tempfile
 
 import jsonschema
 
@@ -37,26 +42,39 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+def load_exact(f):
+    """JSON with exact numbers: integers as `int`, others as `Decimal`."""
+    return json.load(f, parse_float=decimal.Decimal)
+
+
+def is_integer(checker, x):
+    if isinstance(x, decimal.Decimal):
+        return x.is_finite() and (x.is_zero() or x.adjusted() >= 0 and x == x.to_integral_value())
+    return jsonschema.Draft202012Validator.TYPE_CHECKER.is_type(x, "integer")
+
+
 def validator():
     with open(os.path.join(ROOT, "schema", "program.schema.json")) as f:
         schema = json.load(f)
     jsonschema.Draft202012Validator.check_schema(schema)
-    return jsonschema.Draft202012Validator(schema)
+    checker = jsonschema.Draft202012Validator.TYPE_CHECKER.redefine("integer", is_integer)
+    cls = jsonschema.validators.extend(jsonschema.Draft202012Validator, type_checker=checker)
+    return cls(schema)
 
 
 def schema_ok(v, path):
-    """True/False for JSON files, None for files that are not JSON at all."""
+    """True/False for JSON files, None for files that are not JSON (or not UTF-8) at all."""
     try:
-        with open(path) as f:
-            doc = json.load(f)
-    except json.JSONDecodeError:
+        with open(path, encoding="utf-8") as f:
+            doc = load_exact(f)
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return None
     return v.is_valid(doc)
 
 
 def instructions_after_locs(doc):
-    """The (file, line) in effect at each instruction of `.text`, in order: that of the last
-    `.loc` before it (None before the first)."""
+    """The (file, line, column) in effect at each instruction of `.text`, in order: that of the
+    last `.loc` before it (None before the first)."""
     out = []
     current = None
     for sec in doc.get("sections", []):
@@ -64,14 +82,67 @@ def instructions_after_locs(doc):
             continue
         for it in sec.get("items", []):
             if "loc" in it:
-                current = (it["loc"]["file"], it["loc"]["line"])
+                l = it["loc"]
+                current = (l["file"], l["line"], l.get("column", 0))
             elif "instr" in it:
                 out.append(current)
     return out
 
 
+def line_rows(obj):
+    """The rows of the DWARF line program, decoded from `readelf --debug-dump=rawline`: address
+    to (full path, line, column). The path is the file's directory and name joined."""
+    raw = run(["readelf", "--debug-dump=rawline", obj]).stdout
+    dirs, files, rows = {}, {}, {}
+    table = None
+    state = None
+    num = r"(0x[0-9a-fA-F]+|\d+)"
+    for line in raw.splitlines():
+        if "The Directory Table" in line:
+            table = "dirs"
+            continue
+        if "The File Name Table" in line:
+            table = "files"
+            continue
+        if "Line Number Statements" in line:
+            table = None
+            state = {"addr": 0, "file": 1, "line": 1, "col": 0}
+            continue
+        f = line.split("\t")
+        if table == "dirs" and len(f) >= 2 and f[0].strip().isdigit():
+            dirs[int(f[0])] = re.sub(r"^\(.*?\):\s*", "", f[-1].strip())
+        elif table == "files" and len(f) >= 3 and f[0].strip().isdigit():
+            files[int(f[0])] = (int(f[1]), re.sub(r"^\(.*?\):\s*", "", f[-1].strip()))
+        elif state is not None:
+            if m := re.search(r"Set File Name to entry (\d+)", line):
+                state["file"] = int(m.group(1))
+            elif m := re.search(r"Set column to (\d+)", line):
+                state["col"] = int(m.group(1))
+            elif m := re.search(r"set Address to " + num, line):
+                state["addr"] = int(m.group(1), 0)
+            elif m := re.search(r"Advance Line by -?\d+ to (\d+)", line):
+                state["line"] = int(m.group(1))
+            elif m := re.search(r"Advance PC by (?:constant )?\d+ to " + num, line):
+                state["addr"] = int(m.group(1), 0)
+            elif m := re.search(r"Special opcode \d+: advance Address by \d+ to " + num +
+                                r" and Line by -?\d+ to (\d+)", line):
+                state["addr"] = int(m.group(1), 0)
+                state["line"] = int(m.group(2))
+                rows[state["addr"]] = (state["file"], state["line"], state["col"])
+            elif re.search(r"\]\s+Copy", line):
+                rows[state["addr"]] = (state["file"], state["line"], state["col"])
+            elif "End of Sequence" in line:
+                state = {"addr": 0, "file": 1, "line": 1, "col": 0}
+
+    def path(fi):
+        d, n = files.get(fi, (0, f"?{fi}"))
+        return os.path.normpath(os.path.join(dirs[d], n) if d in dirs else n)
+    return {a: (path(fi), l, c) for a, (fi, l, c) in rows.items()}
+
+
 def check_lines(tmp, obj, doc):
-    """Every instruction following a `.loc` maps back to that file and line."""
+    """Every instruction following a `.loc` maps back to that file (full path), line and
+    column; the columns are nonzero, so a dropped column would show."""
     dis = run(["objdump", "-d", "--no-show-raw-insn", obj]).stdout
     addrs = []
     for line in dis.splitlines():
@@ -82,26 +153,18 @@ def check_lines(tmp, obj, doc):
     expected = instructions_after_locs(doc)
     if len(addrs) != len(expected):
         return f"{len(addrs)} instructions disassembled, {len(expected)} in the program"
-    rows = {}
-    current = None
-    for line in run(["objdump", "--dwarf=decodedline", obj]).stdout.splitlines():
-        f = line.split()
-        if len(f) == 1 and f[0].endswith(":"):
-            current = os.path.basename(f[0][:-1])
-        elif len(f) >= 3 and f[1].isdigit() and f[2].startswith("0x") or (len(f) >= 3 and f[1].isdigit() and f[2] == "0"):
-            rows[int(f[2], 16)] = (f[0], int(f[1]))
+    rows = line_rows(obj)
     files = doc.get("files", [])
-    # The line program also names every file of `.file` (readelf).
-    table = run(["readelf", "--debug-dump=line", obj]).stdout
-    for name in files:
-        if os.path.basename(name) not in table:
-            return f"file {name} missing from the line table"
+    if len({os.path.basename(f) for f in files}) == len(files):
+        return "the fixture should have two files with the same basename"
     seen = 0
     for addr, exp in zip(addrs, expected):
         if exp is None:
             continue
         seen += 1
-        want = (os.path.basename(files[exp[0] - 1]), exp[1])
+        if exp[2] == 0:
+            return f"address {addr:#x}: the fixture's .loc has no column"
+        want = (os.path.normpath(files[exp[0] - 1]), exp[1], exp[2])
         # The row in effect at `addr`: the last one at or before it.
         at = max((a for a in rows if a <= addr), default=None)
         got = rows.get(at)
@@ -146,7 +209,7 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
         return fail(f"{name}: as failed: {a.stderr.strip()}")
     for c in case.get("checks", []):
         with open(path) as f:
-            doc = json.load(f)
+            doc = load_exact(f)
         err = check_lines(tmp, obj, doc) if c == "lines" else check_ibt(obj)
         if err:
             fail(f"{name}: {c}: {err}")
@@ -158,6 +221,33 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
         x = run([exe])
         if x.returncode != 0 or x.stdout != case["run"]["stdout"]:
             fail(f"{name}: ran with exit {x.returncode}, stdout {x.stdout!r}")
+
+
+def write_failures(tmp):
+    """Exit 5 on a failed flush or write; an existing output is kept; no temporary is left."""
+    src = os.path.join(HERE, "valid", "debug_lines.json")
+    r = run([CLI, src, "-o", "/dev/full"])
+    if r.returncode != 5:
+        fail(f"/dev/full: exit {r.returncode}, expected 5: {r.stderr.strip()}")
+    d = os.path.join(tmp, "limit")
+    os.mkdir(d)
+    out = os.path.join(d, "out.s")
+    with open(out, "w") as f:
+        f.write("old\n")
+
+    def limit():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
+    r = subprocess.run([CLI, src, "-o", out], capture_output=True, text=True, preexec_fn=limit)
+    if r.returncode != 5:
+        fail(f"file-size limit: exit {r.returncode}, expected 5: {r.stderr.strip()}")
+    if open(out).read() != "old\n":
+        fail("file-size limit: the existing output was changed")
+    if os.listdir(d) != ["out.s"]:
+        fail(f"file-size limit: left {sorted(os.listdir(d))}")
+    r = run([CLI, src, "-o", out])
+    if r.returncode != 0 or open(out).read() == "old\n" or os.listdir(d) != ["out.s"]:
+        fail(f"replacing an output: exit {r.returncode}, files {sorted(os.listdir(d))}")
 
 
 def main():
@@ -179,6 +269,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for i, c in enumerate(cases):
             cli_case(v, tmp, c, i)
+        write_failures(tmp)
         gen = os.path.join(tmp, "gen")
         g = run([GEN, gen])
         if g.returncode != 0:
@@ -189,7 +280,7 @@ def main():
             for j, s in enumerate(index):
                 p = os.path.join(gen, s["name"] + ".json")
                 with open(p) as f:
-                    doc = json.load(f)
+                    doc = load_exact(f)
                 errs = sorted(v.iter_errors(doc), key=lambda e: list(e.path))
                 if errs:
                     fail(f'generated {s["name"]}: schema: {errs[0].message[:200]} at {list(errs[0].path)}')

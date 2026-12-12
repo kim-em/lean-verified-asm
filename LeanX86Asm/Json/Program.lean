@@ -272,10 +272,31 @@ are `path: message`. -/
 def _root_.LeanX86Asm.Program.fromJson (j : Json) : Except String (Program x86_64) :=
   (Program.fromJsonRaw j).mapError renderError
 
+/-- The deepest nesting of arrays and objects that `Json.parse` (and so `fromJsonString`)
+reads: deeper text is refused ("nesting deeper than 10000 levels"). -/
+def maxNesting : Nat := 10000
+
+/-- The nesting depth of arrays and objects in JSON text: the most `[`/`{` open at once,
+outside string literals. -/
+def textDepth (s : String) : Nat :=
+  (s.foldl (init := ((0 : Nat), (0 : Nat), false, false)) fun (d, m, inStr, esc) c =>
+    if inStr then
+      if esc then (d, m, true, false)
+      else if c == '\\' then (d, m, true, true)
+      else (d, m, c != '"', false)
+    else if c == '"' then (d, m, true, false)
+    else if c == '[' || c == '{' then (d + 1, max m (d + 1), false, false)
+    else if c == ']' || c == '}' then (d - 1, m, false, false)
+    else (d, m, false, false)).2.1
+
 /-- The program as JSON text: pretty-printed, keys in sorted order, so equal programs give
-byte-identical text. -/
-def _root_.LeanX86Asm.Program.toJsonString (p : Program x86_64) : String :=
-  p.toJson.pretty ++ "\n"
+byte-identical text. A program whose JSON nests deeper than `maxNesting` (a data word with a
+very deeply nested expression) is refused, since `fromJsonString` could not read it back. -/
+def _root_.LeanX86Asm.Program.toJsonString (p : Program x86_64) : Except String String :=
+  let j := p.toJson
+  let d := textDepth j.compress
+  if d ≤ maxNesting then .ok (j.pretty ++ "\n")
+  else .error s!"the JSON nests {d} levels deep; the JSON parser reads at most {maxNesting}"
 
 /-- Parse and decode JSON text. -/
 def _root_.LeanX86Asm.Program.fromJsonString (s : String) : Except String (Program x86_64) := do
