@@ -4,10 +4,11 @@
 #
 # Compare the atomic blocks with what `gcc -O2 -S` emits for the same C11 operations (gcc as a
 # black box), function by function: the memory accesses of the object (instructions with a
-# `(%rdi)` operand, mnemonics without size suffix) and the fences. The expected differences
-# (docs/ASM.md, "Atomics"): the seq_cst fence (`mfence` here, `lock orq $0, (%rsp)` in gcc),
-# and 16 bytes (`cmpxchg16b` inline here, libatomic's `__atomic_*_16` in gcc, also with -mcx16).
-# Any other difference fails.
+# `(%rdi)` operand, mnemonics without size suffix), the fences and the libatomic calls (a call
+# and a tail call alike). At 16 bytes both call libatomic's `__atomic_*_16` (gcc also with
+# -mcx16); the opt-in inline functions (`lxa_inl_*`) have no gcc counterpart. The one expected
+# difference (docs/ASM.md, "Atomics"): the seq_cst fence, which must be `mfence` here
+# (`lock orq $0, (%rsp)` in gcc). Any other difference fails.
 #
 # Usage: tests/atomics/compare.sh [GCC]   (default gcc)
 set -euo pipefail
@@ -37,10 +38,10 @@ for n, t in [(1, "uint8_t"), (2, "uint16_t"), (4, "uint32_t"), (8, "uint64_t"), 
                 f"void lxa_store_{s}({t} *p, {t} v) {{ __atomic_store_n(p, v, __ATOMIC_{so}); }}",
                 f"{t} lxa_xchg_{s}({t} *p, {t} v) {{ return __atomic_exchange_n(p, v, __ATOMIC_{O}); }}",
                 f"bool lxa_cas_{s}({t} *p, {t} *e, {t} d) {{ return __atomic_compare_exchange_n(p, e, d, 0, __ATOMIC_{O}, __ATOMIC_{f}); }}"]
-        if n <= 8:
-            for op in ops:
-                src += [f"void lxa_rmw_{op}_{s}({t} *p, {t} v) {{ __atomic_fetch_{op}(p, v, __ATOMIC_{O}); }}",
-                        f"{t} lxa_fetch_{op}_{s}({t} *p, {t} v) {{ return __atomic_fetch_{op}(p, v, __ATOMIC_{O}); }}"]
+        for op in ops:
+            if n <= 8:
+                src.append(f"void lxa_rmw_{op}_{s}({t} *p, {t} v) {{ __atomic_fetch_{op}(p, v, __ATOMIC_{O}); }}")
+            src.append(f"{t} lxa_fetch_{op}_{s}({t} *p, {t} v) {{ return __atomic_fetch_{op}(p, v, __ATOMIC_{O}); }}")
 for o, O in orders.items():
     src.append(f"void lxa_fence_{o}(void) {{ __atomic_thread_fence(__ATOMIC_{O}); }}")
 open(f"{d}/gcc.c", "w").write("\n".join(src) + "\n")
@@ -76,7 +77,7 @@ def key(body):
         if "(%rdi)" in o or mn == "mfence" or "(%rsp)" in o and mn.startswith("lock"):
             k.append(mn)
         elif mn in ("call", "jmp") and "__atomic" in o:
-            k.append(mn + " " + o.split("@")[0])
+            k.append("call " + o.split("@")[0])
     return k
 ours, gcc = bodies(sys.argv[1]), bodies(sys.argv[2])
 same = diff = unexpected = 0
@@ -86,10 +87,15 @@ for name in sorted(gcc):
     if a == b:
         same += 1; continue
     diff += 1
-    expected = name == "lxa_fence_seq_cst" or re.match(r"lxa_\w+_16_", name)
+    expected = name == "lxa_fence_seq_cst"
     if not expected: unexpected += 1
     if not expected or diff <= 3 or name == "lxa_fence_seq_cst":
         print(f"{'expected' if expected else 'UNEXPECTED'}: {name}: ours {a}, gcc {b}")
+fence = key(ours.get("lxa_fence_seq_cst", []))
+if fence != ["mfence"]:
+    print(f"UNEXPECTED: lxa_fence_seq_cst is {fence}, not mfence"); unexpected += 1
+n16 = sum(1 for n in gcc if n in ours and re.match(r"lxa_\w+_16_", n))
+print(f"compare: {n16} 16-byte functions compared (libatomic calls in both)")
 print(f"compare: {same} functions match gcc's memory accesses, {diff} differ ({unexpected} unexpectedly)")
 sys.exit(1 if unexpected else 0)
 PY

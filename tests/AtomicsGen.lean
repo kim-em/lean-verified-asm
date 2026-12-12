@@ -12,8 +12,11 @@ import LeanX86Asm.Check
 
 Writes `atomics.s`: one C-callable function per atomic operation, object size and memory order,
 each the `Atomic` block (`load`, `store`, `exchange`, `rmw`, `fetchOp`, `compareExchange`,
-`fence`; `load16`, `store16`, `compareExchange16` at 16 bytes; `libCall` at 16 and 24 bytes)
-with the object at `0(%rdi)`, wrapped in the moves the C calling convention needs. The program
+`fence`) with the object at `0(%rdi)`, wrapped in the moves the C calling convention needs. At
+16 bytes: the default, libatomic's 16-byte entry points (`lib16Call`, named like gcc's
+functions), and the opt-in inline blocks (`load16`, `store16`, `compareExchange16`,
+`fetchOp16` with `inline16 := true`, named `lxa_inl_*`); the generic entry points (`libCall`)
+at 16 and 24 bytes. The program
 is built in the program layer, checked with `Program.check`, the PIE code-model checker and the
 instruction checker (with `cx16`), and printed with `Program.print`. `atomics_table.h` lists
 the functions for `tests/atomics/driver.c` (see `tests/atomics/run.sh`).
@@ -71,7 +74,8 @@ structure Fn where
   size : Nat
   ord : Order
   op : RmwOp := .add
-  lib : Bool := false
+  /-- 0: inline; 1: libatomic, generic entry point; 2: libatomic, 16-byte entry point. -/
+  lib : Nat := 0
   body : List (Item x86_64)
 
 def widths : List (Width × Nat) := [(.W8, 1), (.W16, 2), (.W32, 4), (.W64, 8)]
@@ -105,25 +109,30 @@ def narrow : List Fn := Id.run do
                    body := (fence ord).items ++ [ret] }]
   return fs
 
-/-- The 16-byte functions (`cmpxchg16b`). `%rbx` is callee-saved. -/
+/-- The opt-in inline 16-byte functions (`cmpxchg16b`). `%rbx` is callee-saved. -/
 def wide : List Fn := Id.run do
   let mut fs : List Fn := []
   for ord in Order.all do
     let sfx := s!"16_{ord.name}"
     let l := s!".Lw_{ord.name}"
     fs := fs ++ [
-      { name := s!"lxa_load_{sfx}", kind := .load, size := 16, ord,
-        body := [push .rbx] ++ its "load16" (load16 obj) ++ [pop .rbx, ret] },
-      { name := s!"lxa_store_{sfx}", kind := .store, size := 16, ord,
+      { name := s!"lxa_inl_load_{sfx}", kind := .load, size := 16, ord,
+        body := [push .rbx] ++ its "load16" (load16 obj true) ++ [pop .rbx, ret] },
+      { name := s!"lxa_inl_store_{sfx}", kind := .store, size := 16, ord,
         body := [push .rbx, movq .rbx .rsi, movq .rcx .rdx] ++
-          its "store16" (store16 obj s!"{l}_st") ++ [pop .rbx, ret] },
-      { name := s!"lxa_xchg_{sfx}", kind := .xchg, size := 16, ord,
+          its "store16" (store16 obj s!"{l}_st" true) ++ [pop .rbx, ret] },
+      { name := s!"lxa_inl_xchg_{sfx}", kind := .xchg, size := 16, ord,
         body := [push .rbx, movq .rbx .rsi, movq .rcx .rdx] ++
-          its "xchg16" (store16 obj s!"{l}_x") ++ [pop .rbx, ret] },
-      { name := s!"lxa_cas_{sfx}", kind := .cas, size := 16, ord,
+          its "xchg16" (store16 obj s!"{l}_x" true) ++ [pop .rbx, ret] },
+      { name := s!"lxa_inl_cas_{sfx}", kind := .cas, size := 16, ord,
         body := [push .rbx, movq .rbx .rdx] ++
-          its "cas16" (compareExchange16 obj ⟨.rsi, 0⟩ .r8 s!"{l}_cas") ++
+          its "cas16" (compareExchange16 obj ⟨.rsi, 0⟩ .r8 s!"{l}_cas" true) ++
           [movzbl .r8, pop .rbx, ret] }]
+    for op in RmwOp.all do
+      fs := fs ++ [
+        { name := s!"lxa_inl_fetch_{op.name}_{sfx}", kind := .fetch, size := 16, ord, op,
+          body := [push .rbx, movq .r8 .rdx] ++
+            its "fetch16" (fetchOp16 op obj .rsi .r8 s!"{l}_f_{op.name}" true) ++ [pop .rbx, ret] }]
   return fs
 
 /-- The failure order of a compare-exchange with success order `o`. -/
@@ -132,14 +141,64 @@ def failOrder : Order → Order
   | .acqRel => .acquire
   | o => o
 
+/-- The orders C11 allows for loads and for stores (the libatomic calls are made with these
+only). -/
+def loadOk : Order → Bool
+  | .release | .acqRel => false
+  | _ => true
+
+def storeOk : Order → Bool
+  | .relaxed | .release | .seqCst => true
+  | _ => false
+
 def cm : CodeModel := .pie
 
+def lib16Ops : List LibOp :=
+  [.load16, .store16, .exchange16, .compareExchange16] ++ RmwOp.all.map .fetch16
+
 def libSymbols : List Symbol :=
-  [LibOp.load, .store, .exchange, .compareExchange].map fun op =>
+  ([LibOp.load, .store, .exchange, .compareExchange] ++ lib16Ops).map fun op =>
     { name := op.symbol, binding := .global, type := .function }
 
-/-- The libatomic functions, at 16 and 24 bytes: the operands are moved to `%r10`, `%r11` and
-`%rax` (not argument registers), and `%rsp` is aligned for the call. -/
+def libItems (e : Except String LibCall) : List (Item x86_64) :=
+  throwE "libCall" (e.map (·.items))
+
+/-- The 16-byte libatomic functions, the default at 16 bytes: the object's address goes to
+`%rax`, the value to `%r10`, `%r11` (compare-exchange: the expected slot's address to `%r10`, the
+desired value to `%r11`, `%rbx`), none an argument register, and `%rsp` is aligned for the
+call. -/
+def lib16Fns : List Fn := Id.run do
+  let mut fs : List Fn := []
+  let o : Block.Addr := ⟨.rax, 0⟩
+  for ord in Order.all do
+    let sfx := s!"16_{ord.name}"
+    let rmw (op : LibOp) : List (Item x86_64) :=
+      [movq .rax .rdi, movq .r10 .rsi, movq .r11 .rdx, rsp 8 false] ++
+        libItems (lib16Call op o (ords := [ord])) ++ [rsp 8 true, ret]
+    if loadOk ord then
+      fs := fs ++ [
+        { name := s!"lxa_load_{sfx}", kind := .load, size := 16, ord, lib := 2,
+          body := [movq .rax .rdi, rsp 8 false] ++
+            libItems (lib16Call .load16 o (ords := [ord])) ++ [rsp 8 true, ret] }]
+    if storeOk ord then
+      fs := fs ++ [
+        { name := s!"lxa_store_{sfx}", kind := .store, size := 16, ord, lib := 2,
+          body := rmw .store16 }]
+    fs := fs ++ [
+      { name := s!"lxa_xchg_{sfx}", kind := .xchg, size := 16, ord, lib := 2,
+        body := rmw .exchange16 },
+      { name := s!"lxa_cas_{sfx}", kind := .cas, size := 16, ord, lib := 2,
+        body := [push .rbx, movq .rax .rdi, movq .r10 .rsi, movq .r11 .rdx, movq .rbx .rcx] ++
+          libItems (lib16Call .compareExchange16 o (exp := ⟨.r10, 0⟩) (val := (.r11, .rbx))
+            (ords := [ord, failOrder ord])) ++ [pop .rbx, ret] }]
+    for op in RmwOp.all do
+      fs := fs ++ [
+        { name := s!"lxa_fetch_{op.name}_{sfx}", kind := .fetch, size := 16, ord, op, lib := 2,
+          body := rmw (.fetch16 op) }]
+  return fs
+
+/-- The generic libatomic functions, at 16 and 24 bytes: the operands are moved to `%r10`,
+`%r11` and `%rax` (not argument registers), and `%rsp` is aligned for the call. -/
 def libFns : List Fn := Id.run do
   let mut fs : List Fn := []
   for n in [16, 24] do
@@ -147,18 +206,20 @@ def libFns : List Fn := Id.run do
       let sfx := s!"{n}_{ord.name}"
       let call (op : LibOp) (k : Nat) (ords : List Order) : List (Item x86_64) :=
         let addrs : List Block.Addr := [⟨.r10, 0⟩, ⟨.r11, 0⟩, ⟨.rax, 0⟩].take k
-        let c := throwE "libCall"
-          ((libCall cm (cm.preemptibleName libSymbols op.symbol) op n addrs ords).map (·.items))
-        [rsp 8 false, movq .r10 .rdi, movq .r11 .rsi, movq .rax .rdx] ++ c ++
-          [rsp 8 true, ret]
+        [rsp 8 false, movq .r10 .rdi, movq .r11 .rsi, movq .rax .rdx] ++
+          libItems (libCall op n addrs ords) ++ [rsp 8 true, ret]
+      if loadOk ord then
+        fs := fs ++ [
+          { name := s!"lxa_libload_{sfx}", kind := .load, size := n, ord, lib := 1,
+            body := call .load 2 [ord] }]
+      if storeOk ord then
+        fs := fs ++ [
+          { name := s!"lxa_libstore_{sfx}", kind := .store, size := n, ord, lib := 1,
+            body := call .store 2 [ord] }]
       fs := fs ++ [
-        { name := s!"lxa_libload_{sfx}", kind := .load, size := n, ord, lib := true,
-          body := call .load 2 [ord] },
-        { name := s!"lxa_libstore_{sfx}", kind := .store, size := n, ord, lib := true,
-          body := call .store 2 [ord] },
-        { name := s!"lxa_libxchg_{sfx}", kind := .xchg, size := n, ord, lib := true,
+        { name := s!"lxa_libxchg_{sfx}", kind := .xchg, size := n, ord, lib := 1,
           body := call .exchange 3 [ord] },
-        { name := s!"lxa_libcas_{sfx}", kind := .cas, size := n, ord, lib := true,
+        { name := s!"lxa_libcas_{sfx}", kind := .cas, size := n, ord, lib := 1,
           body := call .compareExchange 3 [ord, failOrder ord] }]
   return fs
 
@@ -184,7 +245,7 @@ def ordCode (o : Order) : Nat := o.toNat
 
 def main (args : List String) : IO UInt32 := do
   let [out] := args | IO.eprintln "usage: atomics-gen OUTDIR"; return 2
-  let fs := narrow ++ wide ++ libFns
+  let fs := narrow ++ wide ++ lib16Fns ++ libFns
   let p := program fs
   let errs := checkAll p
   unless errs.isEmpty do
@@ -196,7 +257,7 @@ def main (args : List String) : IO UInt32 := do
   hdr := hdr ++ "static const struct lxa_fn lxa_fns[] = {\n"
   for f in fs do
     hdr := hdr ++ s!"  \{\"{f.name}\", {f.kind.code}, {f.size}, {ordCode f.ord}, " ++
-      s!"{RmwOp.code f.op}, {if f.lib then 1 else 0}, (void (*)(void)){f.name}},\n"
+      s!"{RmwOp.code f.op}, {f.lib}, (void (*)(void)){f.name}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
   IO.FS.writeFile (out ++ "/atomics.s") p.print

@@ -14,7 +14,14 @@
  *     see a torn one;
  *   seq_cst: the store-buffering litmus test (x = 1; r0 = y || y = 1; r1 = x) never gives
  *     r0 = r1 = 0 with seq_cst stores, nor with relaxed stores and the seq_cst fence.
- * libatomic functions (16 and 24 bytes) run the same CAS-loop counter and load/store checks.
+ * 16 bytes: the libatomic functions (lib = 2, the default) race with C's 16-byte atomics (which
+ * also call libatomic); the opt-in inline cmpxchg16b functions (lib = 0) race only with each
+ * other: they are atomic only against other cmpxchg16b accesses (docs/ASM.md, "Atomics"), and
+ * racing them with libatomic is a hazard that is not deterministic, so not tested.
+ * Generic libatomic functions (lib = 1, 16 and 24 bytes) run a CAS-loop counter and load/store
+ * checks; every load order C11 allows is run under contention.
+ * Every thread has its own random-number generator and counters (thread-local), merged into the
+ * main thread's after the join.
  *
  * Usage: atomics_test ITERS
  */
@@ -38,13 +45,15 @@ enum { O_ADD, O_SUB, O_AND, O_OR, O_XOR, O_NAND };
 
 typedef unsigned __int128 u128;
 static long iters;
-static int failures;
-static long checks;
+/* Per-thread counters and generator, merged after the join (run_threads). */
+static _Thread_local int failures;
+static _Thread_local long checks;
+static _Thread_local long torn;
+static _Thread_local uint64_t rng = 0x9E3779B97F4A7C15ull;
 
 #define FAIL(...) do { failures++; if (failures < 30) { printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
 #define CHECK(c, ...) do { checks++; if (!(c)) FAIL(__VA_ARGS__); } while (0)
 
-static uint64_t rng = 0x9E3779B97F4A7C15ull;
 static uint64_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }
 
 static uint64_t mask(int n) { return n == 8 ? ~0ull : (1ull << (8 * n)) - 1; }
@@ -193,6 +202,22 @@ static void seq_wide(const struct lxa_fn *f) {
       else CHECK(!ok && got == a && e == a, "%s: cas failure", f->name);
       break;
     }
+    case K_FETCH: {
+      if (i == 2) { a = ((u128)rnd() << 64) | ~0ull; memcpy(obj, &a, 16); v = 1; } /* carry */
+      if (i == 3) { a = (u128)rnd() << 64; memcpy(obj, &a, 16); v = 1; }        /* borrow */
+      u128 r = ((u128(*)(void *, u128))f->fn)(obj, v), want;
+      switch (f->op) {
+      case O_ADD: want = a + v; break;
+      case O_SUB: want = a - v; break;
+      case O_AND: want = a & v; break;
+      case O_OR: want = a | v; break;
+      case O_XOR: want = a ^ v; break;
+      default: want = ~(a & v); break;
+      }
+      memcpy(&got, obj, 16);
+      CHECK(r == a && got == want, "%s: fetch", f->name);
+      break;
+    }
     }
     for (int j = 16; j < 64; j++) CHECK(obj[j] == 0xA5, "%s: wrote past the object", f->name);
   }
@@ -234,8 +259,6 @@ static void seq_lib(const struct lxa_fn *f) {
 /* ---- Concurrent checks ---- */
 static const struct lxa_fn *cur;
 static pthread_barrier_t bar;
-static volatile int stop;
-static long torn;
 
 static void *race_narrow(void *arg) {
   int t = (int)(long)arg, n = cur->size;
@@ -287,7 +310,7 @@ static void *race_narrow(void *arg) {
         uint64_t v = c_load(n, obj);
         int h = n == 1 ? 4 : 4 * n;
         uint64_t lo = v & ((1ull << h) - 1), hi = (v >> h) & ((1ull << h) - 1);
-        if (v != 0 && (lo ^ hi) != (1ull << h) - 1) __atomic_fetch_add(&torn, 1, __ATOMIC_RELAXED);
+        if (v != 0 && (lo ^ hi) != (1ull << h) - 1) torn++;
       }
       break;
     }
@@ -300,7 +323,7 @@ static void *race_narrow(void *arg) {
         uint64_t v = DISPATCH(load, n, cur, obj) & m;
         int h = n == 1 ? 4 : 4 * n;
         uint64_t lo = v & ((1ull << h) - 1), hi = (v >> h) & ((1ull << h) - 1);
-        if (v != 0 && (lo ^ hi) != (1ull << h) - 1) __atomic_fetch_add(&torn, 1, __ATOMIC_RELAXED);
+        if (v != 0 && (lo ^ hi) != (1ull << h) - 1) torn++;
       }
       break;
     }
@@ -309,11 +332,31 @@ static void *race_narrow(void *arg) {
   return NULL;
 }
 
+/* Each thread seeds its own generator, runs the test and hands its counters back. */
+struct tres { int failures; long checks, torn; };
+static void *(*thread_fn)(void *);
+static void *thread_main(void *arg) {
+  long t = (long)arg;
+  rng = 0x9E3779B97F4A7C15ull * (uint64_t)(t + 2);
+  failures = 0; checks = 0; torn = 0;
+  thread_fn(arg);
+  struct tres *r = malloc(sizeof *r);
+  r->failures = failures; r->checks = checks; r->torn = torn;
+  return r;
+}
+
 static void run_threads(void *(*fn)(void *)) {
   pthread_t th[NT];
+  thread_fn = fn;
   pthread_barrier_init(&bar, NULL, NT);
-  for (long t = 0; t < NT; t++) pthread_create(&th[t], NULL, fn, (void *)t);
-  for (int t = 0; t < NT; t++) pthread_join(th[t], NULL);
+  for (long t = 0; t < NT; t++) pthread_create(&th[t], NULL, thread_main, (void *)t);
+  for (int t = 0; t < NT; t++) {
+    void *r;
+    pthread_join(th[t], &r);
+    struct tres *tr = r;
+    failures += tr->failures; checks += tr->checks; torn += tr->torn;
+    free(tr);
+  }
   pthread_barrier_destroy(&bar);
 }
 
@@ -360,45 +403,84 @@ static void conc_narrow(const struct lxa_fn *f) {
   }
 }
 
-/* 16 bytes: a CAS-loop counter in both halves, with C's 16-byte fetch_add racing; load/store
+/* 16 bytes. The function under test races with partners of its own class: for the libatomic
+   functions, C's 16-byte atomics (libatomic too); for the inline ones, the inline functions
+   (seq_cst). The tests: a CAS-loop counter in both halves (with a fetch_add partner racing);
+   fetch_op as for the narrow sizes, in both halves, the counter crossing a carry; load/store
    with complementary halves. */
-static const struct lxa_fn *w_load;
+typedef u128 (*load16_t)(void *);
+typedef void (*store16_t)(void *, u128);
+typedef u128 (*rmw16_t)(void *, u128);
+static u128 c16_load(void *p) { return __atomic_load_n((u128 *)p, __ATOMIC_SEQ_CST); }
+static void c16_store(void *p, u128 v) { __atomic_store_n((u128 *)p, v, __ATOMIC_SEQ_CST); }
+static u128 c16_fetch_add(void *p, u128 v) { return __atomic_fetch_add((u128 *)p, v, __ATOMIC_SEQ_CST); }
+static u128 c16_fetch_xor(void *p, u128 v) { return __atomic_fetch_xor((u128 *)p, v, __ATOMIC_SEQ_CST); }
+static load16_t p_load;
+static store16_t p_store;
+static rmw16_t p_fetch_add, p_fetch_xor;
+static const struct lxa_fn *find(int kind, int size, int ord, int lib);
+static const struct lxa_fn *find_op(int kind, int size, int ord, int lib, int op);
+
+static const u128 ONE = ((u128)1 << 64) | 1;
+/* The counters start just below a carry out of the low half. */
+static u128 w_init(void) { return ((u128)7 << 64) | (~0ull - 2 * NT); }
+
 static void *race_wide(void *arg) {
   int t = (int)(long)arg;
-  const u128 one = ((u128)1 << 64) | 1;
   u128 *p = (u128 *)obj;
+  u128 own = ((u128)1 << (64 + t)) | ((u128)1 << t), oth = own << NT;
+  u128 last = 0;
   pthread_barrier_wait(&bar);
   for (long i = 0; i < iters; i++) {
     switch (cur->kind) {
     case K_CAS:
-      if (t == 0) __atomic_fetch_add(p, one, __ATOMIC_SEQ_CST);
+      if (t == 0) p_fetch_add(p, ONE);
       else {
-        u128 e = w_load ? ((u128(*)(void *))w_load->fn)(p) : 0, d;
-        do d = e + one; while (!((bool (*)(void *, u128 *, u128))cur->fn)(p, &e, d));
+        u128 e = p_load(p), d;
+        do d = e + ONE; while (!((bool (*)(void *, u128 *, u128))cur->fn)(p, &e, d));
       }
       break;
+    case K_FETCH: {
+      u128 v;
+      switch (cur->op) {
+      case O_ADD: case O_SUB: v = ONE; break;
+      case O_AND: v = ~own; break;
+      case O_OR: case O_XOR: v = own; break;
+      default: v = ~(u128)0; break;
+      }
+      u128 old = ((rmw16_t)cur->fn)(p, v);
+      if (cur->op == O_ADD) {
+        if (i > 0) CHECK((uint64_t)(old >> 64) > (uint64_t)(last >> 64), "%s: fetch_add results do not increase", cur->name);
+        last = old;
+      }
+      if (cur->op == O_XOR) CHECK(((old >> t) & 1) == (u128)(i & 1) && ((old >> (64 + t)) & 1) == (u128)(i & 1), "%s: own bits wrong", cur->name);
+      if (cur->op == O_OR && i > 0) CHECK((old & own) == own, "%s: own bits lost", cur->name);
+      if (cur->op == O_AND && i > 0) CHECK(!(old & own), "%s: own bits back", cur->name);
+      if (cur->op != O_ADD && cur->op != O_SUB) p_fetch_xor(p, oth);
+      break;
+    }
     case K_XCHG:
     case K_STORE:
       if (t & 1) {
         uint64_t x = rnd();
         u128 v = ((u128)~x << 64) | x;
-        if (cur->kind == K_STORE) ((void (*)(void *, u128))cur->fn)(p, v);
+        if (cur->kind == K_STORE) ((store16_t)cur->fn)(p, v);
         else {
-          u128 old = ((u128(*)(void *, u128))cur->fn)(p, v);
-          if (old != 0 && (uint64_t)(old >> 64) != ~(uint64_t)old) __atomic_fetch_add(&torn, 1, __ATOMIC_RELAXED);
+          u128 old = ((rmw16_t)cur->fn)(p, v);
+          if (old != 0 && (uint64_t)(old >> 64) != ~(uint64_t)old) torn++;
         }
       } else {
-        u128 v = __atomic_load_n(p, __ATOMIC_SEQ_CST);
-        if (v != 0 && (uint64_t)(v >> 64) != ~(uint64_t)v) __atomic_fetch_add(&torn, 1, __ATOMIC_RELAXED);
+        u128 v = p_load(p);
+        if (v != 0 && (uint64_t)(v >> 64) != ~(uint64_t)v) torn++;
       }
       break;
     case K_LOAD:
       if (t & 1) {
         uint64_t x = rnd();
-        __atomic_store_n(p, ((u128)~x << 64) | x, __ATOMIC_SEQ_CST);
+        p_store(p, ((u128)~x << 64) | x);
       } else {
-        u128 v = ((u128(*)(void *))cur->fn)(p);
-        if (v != 0 && (uint64_t)(v >> 64) != ~(uint64_t)v) __atomic_fetch_add(&torn, 1, __ATOMIC_RELAXED);
+        u128 v = ((load16_t)cur->fn)(p);
+        if (v != 0 && (uint64_t)(v >> 64) != ~(uint64_t)v) torn++;
       }
       break;
     }
@@ -407,21 +489,45 @@ static void *race_wide(void *arg) {
 }
 
 static void conc_wide(const struct lxa_fn *f) {
+  if (f->lib == 2) {
+    p_load = c16_load; p_store = c16_store; p_fetch_add = c16_fetch_add; p_fetch_xor = c16_fetch_xor;
+  } else {
+    p_load = (load16_t)find(K_LOAD, 16, 5, 0)->fn;
+    p_store = (store16_t)find(K_STORE, 16, 5, 0)->fn;
+    p_fetch_add = (rmw16_t)find_op(K_FETCH, 16, 5, 0, O_ADD)->fn;
+    p_fetch_xor = (rmw16_t)find_op(K_FETCH, 16, 5, 0, O_XOR)->fn;
+  }
+  u128 init = 0, total = (u128)NT * (u128)iters * ONE;
+  u128 lowbits = ((u128)1 << NT) - 1, ownbits = lowbits | (lowbits << 64);
+  u128 par = (iters & 1) ? ownbits << NT : 0;
+  if (f->kind == K_CAS || (f->kind == K_FETCH && (f->op == O_ADD || f->op == O_SUB))) init = w_init();
+  if (f->kind == K_FETCH && f->op == O_AND) init = ownbits;
   memset(obj, 0, sizeof obj);
+  memcpy(obj, &init, 16);
   torn = 0;
   cur = f;
   run_threads(race_wide);
+  u128 got;
+  memcpy(&got, obj, 16);
   if (f->kind == K_CAS) {
-    u128 got;
-    memcpy(&got, obj, 16);
-    uint64_t want = (uint64_t)NT * iters;
-    CHECK((uint64_t)got == want && (uint64_t)(got >> 64) == want, "%s: 16-byte CAS counter", f->name);
+    CHECK(got == init + total, "%s: 16-byte CAS counter", f->name);
+  } else if (f->kind == K_FETCH) {
+    u128 want;
+    switch (f->op) {
+    case O_ADD: want = init + total; break;
+    case O_SUB: want = init - total; break;
+    case O_AND: want = par; break;
+    case O_OR: want = ownbits | par; break;
+    case O_XOR: want = ((iters & 1) ? ownbits : 0) | par; break;
+    default: want = (((NT * iters) & 1) ? ~(u128)0 : 0) ^ par; break;
+    }
+    CHECK(got == want, "%s: 16-byte concurrent final", f->name);
   } else CHECK(torn == 0, "%s: %ld torn values", f->name, torn);
 }
 
 /* libatomic: a counter of n bytes (every 8-byte word counts), by CAS loops through the
    generated calls and C's generic __atomic_compare_exchange. */
-static const struct lxa_fn *l_load;
+static const struct lxa_fn *l_load, *l_store;
 struct big { uint64_t w[3]; };
 static void *race_lib(void *arg) {
   int t = (int)(long)arg, n = cur->size, nw = n / 8;
@@ -434,16 +540,17 @@ static void *race_lib(void *arg) {
       while (t == 0 ? !(n == 24 ? __atomic_compare_exchange((struct big *)obj, &e, &d, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
                                 : __atomic_compare_exchange((u128 *)obj, (u128 *)&e, (u128 *)&d, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
                     : !((bool (*)(void *, void *, void *))cur->fn)(obj, &e, &d));
-    } else if (cur->kind == K_STORE || cur->kind == K_XCHG) {
+    } else {
       if (t & 1) {
         uint64_t x = rnd();
         for (int k = 0; k < nw; k++) d.w[k] = x + k;
         if (cur->kind == K_STORE) ((void (*)(void *, void *))cur->fn)(obj, &d);
-        else ((void (*)(void *, void *, void *))cur->fn)(obj, &d, &e);
+        else if (cur->kind == K_XCHG) ((void (*)(void *, void *, void *))cur->fn)(obj, &d, &e);
+        else ((void (*)(void *, void *))l_store->fn)(obj, &d);
       } else {
-        ((void (*)(void *, void *))l_load->fn)(obj, &e);
+        ((void (*)(void *, void *))(cur->kind == K_LOAD ? cur : l_load)->fn)(obj, &e);
         for (int k = 1; k < nw; k++)
-          if (e.w[k] != e.w[0] + k) { __atomic_fetch_add(&torn, 1, __ATOMIC_RELAXED); break; }
+          if (e.w[k] != e.w[0] + k) { torn++; break; }
       }
     }
   }
@@ -451,13 +558,12 @@ static void *race_lib(void *arg) {
 }
 
 static void conc_lib(const struct lxa_fn *f) {
-  if (f->kind == K_LOAD) return; /* exercised by the others */
   memset(obj, 0, sizeof obj);
   for (int k = 0; k < f->size / 8; k++) ((uint64_t *)obj)[k] = k;
   torn = 0;
   cur = f;
-  for (int i = 0; i < LXA_NFNS; i++)
-    if (lxa_fns[i].lib && lxa_fns[i].kind == K_LOAD && lxa_fns[i].size == f->size) l_load = &lxa_fns[i];
+  l_load = find(K_LOAD, f->size, 5, 1);
+  l_store = find(K_STORE, f->size, 5, 1);
   run_threads(race_lib);
   if (f->kind == K_CAS) {
     for (int k = 0; k < f->size / 8; k++)
@@ -500,11 +606,16 @@ static long store_buffering(const struct lxa_fn *st, const struct lxa_fn *ld, co
   return both0;
 }
 
-static const struct lxa_fn *find(int kind, int size, int ord, int lib) {
+static const struct lxa_fn *find_op(int kind, int size, int ord, int lib, int op) {
   for (int i = 0; i < LXA_NFNS; i++)
-    if (lxa_fns[i].kind == kind && lxa_fns[i].size == size && lxa_fns[i].ord == ord && lxa_fns[i].lib == lib)
+    if (lxa_fns[i].kind == kind && lxa_fns[i].size == size && lxa_fns[i].ord == ord &&
+        lxa_fns[i].lib == lib && lxa_fns[i].op == op)
       return &lxa_fns[i];
-  return NULL;
+  fprintf(stderr, "no function: kind %d size %d order %d lib %d op %d\n", kind, size, ord, lib, op);
+  exit(2);
+}
+static const struct lxa_fn *find(int kind, int size, int ord, int lib) {
+  return find_op(kind, size, ord, lib, O_ADD);
 }
 
 int main(int argc, char **argv) {
@@ -513,15 +624,14 @@ int main(int argc, char **argv) {
   for (int i = 0; i < LXA_NFNS; i++) {
     const struct lxa_fn *f = &lxa_fns[i];
     if (f->kind == K_FENCE) { ((void (*)(void))f->fn)(); continue; }
-    if (f->lib) seq_lib(f);
+    if (f->lib == 1) seq_lib(f);
     else if (f->size == 16) seq_wide(f);
     else seq_narrow(f);
   }
-  w_load = find(K_LOAD, 16, 5, 0);
   for (int i = 0; i < LXA_NFNS; i++) {
     const struct lxa_fn *f = &lxa_fns[i];
     if (f->kind == K_FENCE) continue;
-    if (f->lib) conc_lib(f);
+    if (f->lib == 1) conc_lib(f);
     else if (f->size == 16) conc_wide(f);
     else conc_narrow(f);
   }

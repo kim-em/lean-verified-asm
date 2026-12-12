@@ -233,34 +233,48 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
 Specified in `docs/ASM.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KRAKEN.md`,
 "Kraken gaps found by milestone 10".
 
-- **Atomics** (`import LeanX86Asm.Atomic.Spec`, `.Wide`, `.Lib`). C11 load, store, exchange,
-  read-modify-write (add, sub, and, or, xor, nand, result used or not), compare-exchange (strong
-  and weak) at 1, 2, 4 and 8 bytes, with every memory order (`Order`); `Atomic.fence`; 16-byte
-  load, store/exchange and compare-exchange with `cmpxchg16b` (`Feature.cx16`); libatomic calls
-  (`Atomic.libCall`: `__atomic_load/store/exchange/compare_exchange` with the size) for other
-  sizes or 16 bytes without `cx16`. Contracts are sequential (Kraken has no memory model; `lock`
-  has no effect in it): values, not atomicity or ordering; the `cmpxchg` loops are total
-  correctness under that semantics. The libatomic contract is at the call boundary (the
-  arguments in the psABI registers).
+- **Atomics** (`import LeanX86Asm.Atomic.Spec`, `.Wide`, `.Lib`; `LeanX86Asm.Link.LibAtomic`).
+  C11 load, store, exchange, read-modify-write (add, sub, and, or, xor, nand, result used or
+  not), compare-exchange (strong and weak) at 1, 2, 4 and 8 bytes, with every memory order
+  (`Order`); `Atomic.fence`. Every 16-byte access goes through libatomic by default
+  (`Atomic.lib16Call`: `__atomic_{load,store,exchange,compare_exchange,fetch_<op>}_16`), as GCC
+  does; inline `cmpxchg16b` load, store/exchange, compare-exchange and fetch_op (`Feature.cx16`)
+  are an explicit opt-in (`inline16 := true`), correct only when every access to the object
+  uses `lock cmpxchg16b`. Other sizes use the generic entry points (`Atomic.libCall`). Contracts
+  are sequential (Kraken has no memory model; `lock` has no effect in it): values, not atomicity
+  or ordering; the `cmpxchg` loops are total correctness under that semantics. The libatomic
+  calls are proved through the return at the call boundary (`libCall_through`, and per entry
+  point `load16_through` … `cas_through`), each entry point's behaviour an explicit callee
+  contract that appears only as the premise of an inner implication.
 - **`Tls.address`** (`LeanX86Asm.Tls`): local-exec, initial-exec (`iePic` opt-in under `pic`),
-  general- and local-dynamic by code model, preemptibility and weak absence. Static models
-  proved against the link model; dynamic ones proved under an assumed `__tls_get_addr` contract
-  (`Link.TlsGetAddrContract`), the general-dynamic one without its padding prefixes, which
-  Kraken does not execute (bytes checked against gcc by `tests/tls/bytes.sh`).
-- Harnesses: `tests/atomics/run.sh` (pthreads races and the store-buffering test),
-  `tests/atomics/compare.sh` (against `gcc -O2 -S`), `tests/tls/run.sh` (three code models, two
-  threads, `dlopen`, GD/LD relaxation by ld).
+  general- and local-dynamic by code model and preemptibility; an undefined weak (possibly
+  absent) thread-local symbol is rejected. Static models proved against the link model; dynamic
+  ones at the call boundary (`LeanX86Asm.Link.CallOut`): the code reaches `__tls_get_addr` in a
+  System V entry state with `%rdi` at the GOT pair, and every return state satisfying its ABI
+  contract (`TlsGetAddrRet`, a premise, not a hypothesis) gives the symbol's address;
+  `tlsGetAddrRet_exists` and `sampleModel_hyps` show the hypotheses can hold. The
+  general-dynamic theorem is about the sequence without its padding prefixes (`gdCore`), which
+  Kraken does not execute: the emitted padded code is not proved (bytes checked against gcc by
+  `tests/tls/bytes.sh`; Kraken gap 1, a candidate fork change).
+- Harnesses: `tests/atomics/run.sh` (pthreads races and the store-buffering test; per-thread
+  generators and counters), `tests/atomics/compare.sh` (against `gcc -O2 -S`, including the
+  16-byte libatomic calls; checks the seq_cst fence is `mfence`), `tests/tls/run.sh` (three code
+  models, two threads, a GD/LD-only `dlopen`ed library without `STATIC_TLS`, GD/LD relaxation by
+  ld, weak symbols rejected).
 
 Notes for consumers:
-- Objects must be naturally aligned; 16-byte objects 16-byte aligned. `load16` writes the object
-  (it is `cmpxchg16b`): read-only 16-byte atomics need libatomic. `%rbx` is used by the 16-byte
-  blocks and is callee-saved.
+- Objects must be naturally aligned; 16-byte objects 16-byte aligned. A 16-byte atomic load
+  needs writable memory, inline (it is `cmpxchg16b`) or through libatomic (`__atomic_load_16`
+  may use `cmpxchg16b`), unless the runtime is known not to write. `%rbx` is used by the inline
+  16-byte blocks and is callee-saved.
 - fetch_add/fetch_sub return the old value in their source register; the loop-based fetch_op
-  and compare-exchange return it in `%rax`.
-- An object accessed through libatomic must always be (it may use a lock). The inline 16-byte
-  blocks agree with libatomic's `__atomic_*_16` on `cx16` CPUs (tested), not with its locks.
-- The dynamic TLS models are calls: align `%rsp` to 16, expect every caller-saved register
-  clobbered, declare `__tls_get_addr` (`Access.symbols`).
+  and compare-exchange return it in `%rax` (`%rdx:%rax` at 16 bytes).
+- An object accessed through libatomic must always be (it may use a lock). Opt into the inline
+  16-byte blocks only if every access to the object, in every unit and library, uses
+  `lock cmpxchg16b`: racing them with a lock-based libatomic tears or loses updates.
+- The dynamic TLS models and the libatomic calls are calls: align `%rsp` to 16, expect every
+  caller-saved register clobbered, declare `__tls_get_addr` (`Access.symbols`) or the libatomic
+  entry point (`LibCall.symbol`).
 
 ## Milestone 3: outstanding
 

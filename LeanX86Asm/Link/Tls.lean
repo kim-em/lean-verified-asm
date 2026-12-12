@@ -3,38 +3,43 @@ Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Link.Lowering
+import LeanX86Asm.Link.CallOut
 import LeanX86Asm.Tls
 import LeanX86Asm.Step
 
 /-!
 # Thread-local access: the dynamic models, and `Tls.address`
 
-The general- and local-dynamic sequences call `__tls_get_addr`, whose code is not ours (it is
-in the dynamic linker). Their theorems are stated at the call boundary: they assume the callee
-contract `TlsGetAddrContract` (the psABI's: given a `tls_index` pair, module `m` and offset
-`off`, it returns `tlsBlock m + off`, as an ordinary System V function) in the unit the code runs
-in, and prove everything else by stepping the instructions, the `call` included
-(`tlsCall_step`), linked against the link model's resolver. The loader assumption is that the
-GOT pair (`tlsld sym` or `tlsgd sym`) is filled (`TlsIndexFilled`).
+The general- and local-dynamic sequences call `__tls_get_addr`, whose code is not in the unit
+(it is in the dynamic linker): Kraken cannot run it, since `step1` makes no progress at an
+address outside the executable. Their theorems are therefore stated at the call boundary
+(`LeanX86Asm.Link.CallOut`), in two halves composed in one statement:
 
-* `localDynamic_runs`, `localDynamic_correct`: `leaq sym@tlsld(%rip), %rdi;
-  call __tls_get_addr@PLT; leaq sym@dtpoff(%rax), %rax` leaves `LinkModel.tlsAddr sym` in
-  `%rax`;
-* `generalDynamic_runs`, `generalDynamic_correct`: the same for `leaq sym@tlsgd(%rip), %rdi;
-  call __tls_get_addr@PLT` (`gdCore`). The emitted sequence also has the psABI's padding
-  prefixes, which Kraken can only hold as data bytes and does not execute
-  (`generalDynamic_padding`, `gdPrefix_not_executed`; `docs/KRAKEN.md`, milestone 10 gap 1):
-  the theorem is about the instructions without them. Both prefixed instructions carry
-  `REX.W`, which takes precedence over the `0x66` operand-size prefix (SDM Vol. 2A, 2.2.1.2),
-  so they behave as the unprefixed ones; `tests/tls/bytes.sh` checks the bytes against `as`
-  and `objdump`.
+* **out** (`tls_out`): from `DynPre`, the code runs `leaq sym@tlsgd/tlsld(%rip), %rdi` and the
+  `call`, and reaches `__tls_get_addr` in the entry state `TlsCallEntry`: `SysV.Call` with the
+  return address pushed and `%rdi` pointing to the GOT's `tls_index` pair;
+* **back** (`tls_back`): from the return address, in **every** state `t'` that the callee's ABI
+  contract allows (`TlsGetAddrRet`: `SysV.Ret`, `%rax = tlsBlock m + off`, the thread pointer
+  kept), the rest of the sequence leaves the symbol's address in `%rax` (`DynPost`).
 
-Both preconditions (`DynPre`) ask for a 16-byte aligned stack, DF clear, the return-address
-slot and a reservation of `d` bytes for the callee owned below `%rsp`; both postconditions
-(`DynPost`) keep `%rsp`, the callee-saved registers, DF, the segment bases and memory.
+`localDynamic_runs` and `generalDynamic_runs` state `Eventually (… fun st => st.pc = tga ∧
+TlsCallEntry … ∧ ∀ t', TlsGetAddrRet … st.data t' → …)`: the contract is the premise of the inner
+implication, never a hypothesis of the theorem, so nothing about the callee is assumed;
+`tlsGetAddrRet_exists` shows every reached entry state has return states satisfying it, and
+`sampleModel_hyps` gives a link model satisfying the theorems' link-model hypotheses. The
+loader assumption is that the GOT pair (`tlsld sym` or `tlsgd sym`) is filled
+(`TlsIndexFilled`, part of `DynPre`).
+
+The general-dynamic theorem is about `gdCore`, the sequence **without** the psABI's padding
+prefixes: Kraken can only hold them as data bytes and does not execute them
+(`generalDynamic_padding`, `gdPrefix_not_executed`; `docs/KRAKEN.md`, milestone 10 gap 1), so
+the emitted code has no Kraken semantics to refine. That the padded bytes are the ABI's is
+checked against gcc and `objdump` by `tests/tls/bytes.sh`, and that the CPU runs them as
+`gdCore` rests on the SDM (Vol. 2A, 2.2.1.2: `REX.W` takes precedence over `0x66`).
 
 `address_static_correct`, `address_localDynamic` and `address_generalDynamic` relate
-`Tls.address` to these and to `tlsAddr_static_correct` (local- and initial-exec).
+`Tls.access` (what `Tls.address` returns when it accepts the symbol, `Tls.address_ok`) to these
+and to `tlsAddr_static_correct` (local- and initial-exec).
 -/
 
 namespace LeanX86Asm.Link
@@ -48,42 +53,31 @@ and the offset `off`, two 8-byte words. -/
 def TlsIndexFilled (slot m off : Int64) : DataMem → Prop :=
   Eq (m.toUInt64.At slot.toBitVec) ⋆ Eq (off.toUInt64.At (slot.toBitVec + 8#64))
 
-/-- **The assumed contract of `__tls_get_addr`** (psABI TLS supplement; an ordinary System V
-function): entered at `tga` by a call, with the System V entry conditions (`SysV.Call d`: the
-return address `ra` on top of an aligned stack, DF clear, `d` bytes of stack reserved below it
-for the callee, the rest of memory `R`) and `%rdi` pointing to a filled `tls_index` pair (module
-`m`, offset `off`), it returns to `ra` with the System V exit conditions (`SysV.Ret d`: the
-stack popped, callee-saved registers and DF as required, the index pair and `R` unchanged) and
-`%rax` the address of `off` in module `m`'s TLS block for this thread (`tlsBlock m + off`); the
-segment bases (the thread pointer) are unchanged. The run is in the whole executable `E` (the
-unit, linked against the resolver). Memory the runtime allocates for dynamic TLS blocks is not
-part of the modelled memory. -/
-def TlsGetAddrContract (E : Executable) (M : LinkModel) (tga : Int64) (d : Nat) : Prop :=
-  ∀ (t : MachineData) (slot m off b ra : Int64) (R : DataMem → Prop), M.tlsBlock m = some b →
-    t.regs.rdi = slot.toUInt64 →
-    Kraken.X64.SysV.Call d (TlsIndexFilled slot m off ⋆ R) ra t →
-    Eventually (step1 E)
-      (fun st => st.pc = ra ∧ Kraken.X64.SysV.Ret d (TlsIndexFilled slot m off ⋆ R) ra t st.data ∧
-        st.data.regs.rax = (b + off).toUInt64 ∧ st.data.fsBase = t.fsBase ∧
-        st.data.gsBase = t.gsBase)
-      ⟨t, tga⟩
+/-- **What `__tls_get_addr` promises** (psABI TLS supplement; an ordinary System V function),
+as a relation between its entry state `t` (just after the `call`: `SysV.Call d` with the
+`tls_index` pair at `%rdi` holding module `m` and offset `off`) and the state `t'` it returns in:
+`SysV.Ret d` (stack popped, callee-saved registers and DF as required, the pair and `R`
+unchanged), `%rax` the address of `off` in module `m`'s TLS block for this thread (`b + off`,
+`b = tlsBlock m`), and the segment bases (the thread pointer) unchanged. It is not assumed to
+hold: the theorems below are about every return state that satisfies it. Memory the runtime
+allocates for dynamic TLS blocks is not part of the modelled memory. -/
+def TlsGetAddrRet (d : Nat) (slot m off b : Int64) (R : DataMem → Prop) (ra : Int64)
+    (t t' : MachineData) : Prop :=
+  Kraken.X64.SysV.Ret d (TlsIndexFilled slot m off ⋆ R) ra t t' ∧
+    t'.regs.rax = (b + off).toUInt64 ∧ t'.fsBase = t.fsBase ∧ t'.gsBase = t.gsBase
 
+/-- The contract can be met from every entry state (it constrains the callee, not the caller). -/
+theorem tlsGetAddrRet_exists {d : Nat} {slot m off : Int64} {R : DataMem → Prop} {ra : Int64}
+    {t : MachineData} (ht : Kraken.X64.SysV.Call d (TlsIndexFilled slot m off ⋆ R) ra t)
+    (b : Int64) : ∃ t', TlsGetAddrRet d slot m off b R ra t t' := by
+  obtain ⟨t', hr, hrax, hfs, hgs⟩ := ret_exists ht (b + off).toBitVec
+  exact ⟨t', hr, UInt64.toBitVec_inj.mp hrax, hfs, hgs⟩
 
-/-! ## Local-dynamic -/
-
-theorem rsp_aligned_sub (x : BitVec 64) (h : x.toNat % 16 = 0) : (x - 8#64).toNat % 16 = 8 := by
-  rw [BitVec.toNat_sub]
-  have := x.isLt
-  simp only [BitVec.toNat_ofNat] at *
-  omega
-
-/-- The state of the caller before a dynamic TLS sequence: the stack aligned for the call, DF
-clear, the return-address slot and the `d` bytes below it free, the `tls_index` pair at `slot`,
-and the rest of memory `R`. -/
-def DynPre (d : Nat) (slot m off : Int64) (R : DataMem → Prop) (s : MachineData) : Prop :=
-  s.regs.rsp.toBitVec.toNat % 16 = 0 ∧ s.df = false ∧
-    (s.dmem =⋆ Owned 8 (s.regs.rsp.toBitVec - 8) ⋆
-      (Reserve d (s.regs.rsp.toBitVec - 8) ⋆ (TlsIndexFilled slot m off ⋆ R)))
+/-- The state of the caller before a dynamic TLS sequence (`AtCall`): the stack aligned for the
+call, DF clear, the return-address slot and the `d` bytes below it free, the `tls_index` pair at
+`slot`, and the rest of memory `R`. -/
+abbrev DynPre (d : Nat) (slot m off : Int64) (R : DataMem → Prop) (s : MachineData) : Prop :=
+  AtCall d (TlsIndexFilled slot m off ⋆ R) s
 
 /-- After a dynamic TLS sequence: `%rax` holds `t`, the stack pointer, the callee-saved
 registers, DF and the thread pointer are as before, and so is memory (the return-address slot
@@ -95,54 +89,35 @@ def DynPost (d : Nat) (slot m off : Int64) (R : DataMem → Prop) (t : Int64) (s
     (s'.dmem =⋆ Owned 8 (s.regs.rsp.toBitVec - 8) ⋆
       (Reserve d (s.regs.rsp.toBitVec - 8) ⋆ (TlsIndexFilled slot m off ⋆ R)))
 
-/-- The `call __tls_get_addr@PLT` at index `k` of the unit `W`, from a state `s` in which `%rdi`
-points to the index pair: under the callee's contract it returns to the next directive in a
-state `s'` relating to `s` as `DynPost` (for the value `b + off`) says, apart from `%rax`'s
-being `b + off`, everything but the caller-saved registers kept. -/
-theorem tlsCall_step (W : Code) [WellFormedLayout W] (k : Nat) (hk : W[k]? = some Emit.tlsCall)
-    {M : LinkModel} {tga : Int64} (htga : M.bind Emit.tlsGetAddr = some tga) {d : Nat}
-    (hcallee : TlsGetAddrContract (W.toExecutable.withResolver M.resolver) M tga d)
-    {slot m off b : Int64} (hb : M.tlsBlock m = some b) (R : DataMem → Prop) (s : MachineData)
-    (hrdi : s.regs.rdi = slot.toUInt64) (hs : DynPre d slot m off R s)
-    {post : MachineState → Prop}
-    (hpost : ∀ s', s'.regs.rax = (b + off).toUInt64 → s'.regs.rsp = s.regs.rsp →
-      SavedRegs s s' → s'.df = false → s'.fsBase = s.fsBase → s'.gsBase = s.gsBase →
-      (s'.dmem =⋆ Owned 8 (s.regs.rsp.toBitVec - 8) ⋆
-        (Reserve d (s.regs.rsp.toBitVec - 8) ⋆ (TlsIndexFilled slot m off ⋆ R))) →
-      Eventually (step1 (W.toExecutable.withResolver M.resolver)) post
-        ⟨s', W.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (step1 (W.toExecutable.withResolver M.resolver)) post
-      ⟨s, W.toExecutable.addrOf k⟩ := by
-  obtain ⟨hal, hdf, hm⟩ := hs
-  obtain ⟨bs, hbs, hm1⟩ := Owned.elim hm
-  refine step_at_withResolver M.resolver (k := k) hk ?_
-  have hsym : @symbol! M.resolver .plt Emit.tlsGetAddr = tga :=
-    SymbolResolver.symbol!_of_symbol? htga
-  simp only [Emit.tlsCall, Emit.callq, Emit.ins, Directive.interp, Instr.interp,
-    Kraken.Effects.All, Operation.interp, RelRegOrMem.interp, ConstExpr.interp!, hsym,
-    Int64.add_sub_cancel_left]
-  have e8 : s.regs.get64 Reg64.rsp - Width.W64.bytesv = s.regs.rsp.toBitVec - 8 := rfl
-  rw [e8]
-  rw [store_sep { s with regs := s.regs.set64 Reg64.rsp (s.regs.rsp.toBitVec - 8) } _ .W64 _ _
-    bs _ hm1 hbs, Kraken.Effects.All_require_write_access]
-  simp only [Kraken.Effects.All, Int64.ofBitVec_toBitVec]
-  have hst := Mem.storeInt_sep _ 8 bs _ _ ⟨hm1, hbs⟩
-    (W.toExecutable.addrOf (k + 1)).toBitVec.toInt
-  refine eventually_trans _ _ _ _ (hcallee _ slot m off b (W.toExecutable.addrOf (k + 1)) R hb
-    ?_ ⟨?_, hdf, ?_⟩) ?_
-  · exact hrdi
-  · show (s.regs.rsp.toBitVec - 8).toNat % 16 = 8
-    exact rsp_aligned_sub _ hal
-  · exact hst
-  · rintro ⟨s', pc⟩ ⟨hpc, ⟨hrsp, hdf', hsaved, hmem⟩, hrax, hfs, hgs⟩
-    dsimp only at hpc hrsp hdf' hsaved hmem hrax hfs hgs
-    subst hpc
-    refine hpost s' hrax ?_ hsaved hdf' hfs hgs hmem
-    apply UInt64.toBitVec_inj.mp
-    rw [show s'.regs.rsp.toBitVec = _ from hrsp]
-    show (s.regs.rsp.toBitVec - 8#64) + 8#64 = s.regs.rsp.toBitVec
-    exact BitVec.sub_add_cancel _ _
+/-- The entry state of `__tls_get_addr` the sequence reaches from `s`: `SysV.Call` with the
+return address `ra` pushed, `%rdi = slot`, everything else `s`'s. -/
+def TlsCallEntry (d : Nat) (slot m off : Int64) (R : DataMem → Prop) (ra : Int64)
+    (s t : MachineData) : Prop :=
+  Kraken.X64.SysV.Call d (TlsIndexFilled slot m off ⋆ R) ra t ∧
+    t.regs = (s.regs.set64 .rdi slot.toBitVec).set64 .rsp (s.regs.rsp.toBitVec - 8) ∧
+    t.fsBase = s.fsBase ∧ t.gsBase = s.gsBase
 
+theorem tlsCallEntry_rdi {d : Nat} {slot m off : Int64} {R : DataMem → Prop} {ra : Int64}
+    {s t : MachineData} (h : TlsCallEntry d slot m off R ra s t) : t.regs.rdi = slot.toUInt64 := by
+  rw [h.2.1]; rfl
+
+/-- **Back** (any dynamic sequence): from the return address `ra = addrOf k`, in a return state
+`t'` of `__tls_get_addr` (`TlsGetAddrRet`) for the entry state `t` the sequence called it in,
+`post` holds once the rest of the sequence (`cont`) has run on `t'`; here, `cont` is given the
+facts `DynPost` needs. -/
+theorem tls_back {d : Nat} {slot m off b : Int64} {R : DataMem → Prop} {ra : Int64}
+    {s t t' : MachineData} (he : TlsCallEntry d slot m off R ra s t)
+    (hr : TlsGetAddrRet d slot m off b R ra t t') :
+    t'.regs.rax = (b + off).toUInt64 ∧ t'.regs.rsp = s.regs.rsp ∧ SavedRegs s t' ∧
+      t'.df = false ∧ t'.fsBase = s.fsBase ∧ t'.gsBase = s.gsBase ∧
+      (t'.dmem =⋆ Owned 8 (s.regs.rsp.toBitVec - 8) ⋆
+        (Reserve d (s.regs.rsp.toBitVec - 8) ⋆ (TlsIndexFilled slot m off ⋆ R))) := by
+  obtain ⟨_, hregs, hfs, hgs⟩ := he
+  obtain ⟨hret, hrax, hfs', hgs'⟩ := hr
+  have hregs' : t.regs = { s with regs := s.regs.set64 .rdi slot.toBitVec }.regs.set64 .rsp
+      ({ s with regs := s.regs.set64 .rdi slot.toBitVec }.regs.rsp.toBitVec - 8) := hregs
+  obtain ⟨hrsp, hsaved, hdf, hmem⟩ := ret_back hregs' hret
+  exact ⟨hrax, hrsp, hsaved, hdf, hfs'.trans hfs, hgs'.trans hgs, hmem⟩
 
 theorem rip_value (X Y : Int64) :
     (BitVec.ofInt 64 (X.toInt + 0 + (Y - X).toInt)).zeroExtend 64 = Y.toBitVec := by
@@ -176,29 +151,51 @@ theorem tlsArg_step (W : Code) [WellFormedLayout W] (k : Nat) (R : SymbolResolve
   rw [rip_value]
   exact h
 
-/-- **Local-dynamic.** `leaq sym@tlsld(%rip), %rdi; call __tls_get_addr@PLT;
-leaq sym@dtpoff(%rax), %rax` leaves `tlsBlock m + dtpoff sym` in `%rax`, where the loader filled
-`sym`'s `tlsld` pair with its module `m` and offset zero, under the callee contract of
-`__tls_get_addr` (`TlsGetAddrContract`) in the same unit. Everything a call may not change is
-kept (`DynPost`). -/
+/-- **Out** (both dynamic sequences): `leaq sym@md(%rip), %rdi; call __tls_get_addr@PLT` at
+indices `k`, `k + 1` of `W` reaches `__tls_get_addr` (at `tga = bind __tls_get_addr`) in an entry
+state `TlsCallEntry` for the return address `addrOf (k + 2)`. -/
+theorem tls_out (W : Code) [WellFormedLayout W] (k : Nat) (md : SymModifier) (sym : Kraken.Label)
+    (h0 : W[k]? = some (Emit.tlsArg md sym)) (h1 : W[k + 1]? = some Emit.tlsCall)
+    {M : LinkModel} {tga slot m off : Int64} {d : Nat}
+    (htga : M.bind Emit.tlsGetAddr = some tga)
+    (hslot : M.resolver.symbol? md sym = some slot) (R : DataMem → Prop) (s : MachineData)
+    (hs : DynPre d slot m off R s) {post : MachineState → Prop}
+    (h : ∀ t, TlsCallEntry d slot m off R (W.toExecutable.addrOf (k + 2)) s t → post ⟨t, tga⟩) :
+    Eventually (step1 (W.toExecutable.withResolver M.resolver)) post
+      ⟨s, W.toExecutable.addrOf k⟩ := by
+  refine tlsArg_step W k M.resolver md sym h0 slot hslot s ?_
+  obtain ⟨hal, hdf, hm⟩ := hs
+  exact pltCall_out W (k + 1) Emit.tlsGetAddr h1 htga _
+    { s with regs := s.regs.set64 .rdi slot.toBitVec } ⟨hal, hdf, hm⟩
+    fun t hc hregs _ _ hfs hgs => h t ⟨hc, by exact hregs, hfs, hgs⟩
+
+/-! ## Local-dynamic -/
+
+/-- **Local-dynamic, at the call boundary.** From `DynPre`, `leaq sym@tlsld(%rip), %rdi;
+call __tls_get_addr@PLT; leaq sym@dtpoff(%rax), %rax` reaches `__tls_get_addr` in an entry state
+`t` (`TlsCallEntry`, `%rdi` = the `tlsld` pair, the return address `addrOf 2` pushed) such that
+from **every** return state `t'` satisfying its contract (`TlsGetAddrRet`, for the module `m`
+and offset 0 the loader put in the pair), the rest of the sequence leaves `tlsBlock m +
+dtpoff sym` in `%rax` at the end of the sequence (`DynPost`). Both halves are `tls_out` and
+`tls_back`; nothing is assumed about the callee. -/
 theorem localDynamic_runs (sym : Kraken.Label) (dst : Reg64) (rest : Code)
     [l : WellFormedLayout (Emit.tlsAddrSeq .localDynamic sym dst ++ rest)]
     {M : LinkModel} {tga slot m b o : Int64} {d : Nat}
     (htga : M.bind Emit.tlsGetAddr = some tga) (hslot : M.tlsld sym = some slot)
-    (hb : M.tlsBlock m = some b) (ho : M.dtpoff sym = some o)
-    (hcallee : TlsGetAddrContract
-      ((Emit.tlsAddrSeq .localDynamic sym dst ++ rest).toExecutable.withResolver M.resolver)
-      M tga d)
-    (R : DataMem → Prop) :
-    Runs M.resolver (Emit.tlsAddrSeq .localDynamic sym dst) rest
-      (DynPre d slot m 0 R) (DynPost d slot m 0 R (b + o)) := by
-  intro s hs
+    (ho : M.dtpoff sym = some o) (R : DataMem → Prop) (s : MachineData)
+    (hs : DynPre d slot m 0 R s) :
+    let E := (Emit.tlsAddrSeq .localDynamic sym dst ++ rest).toExecutable
+    Eventually (step1 (E.withResolver M.resolver))
+      (fun st => st.pc = tga ∧ TlsCallEntry d slot m 0 R (E.addrOf 2) s st.data ∧
+        ∀ t', TlsGetAddrRet d slot m 0 b R (E.addrOf 2) st.data t' →
+          Eventually (step1 (E.withResolver M.resolver))
+            (fun st' => st'.pc = E.addrOf 3 ∧ DynPost d slot m 0 R (b + o) s st'.data)
+            ⟨t', E.addrOf 2⟩)
+      ⟨s, E.startAddr⟩ := by
+  intro E
   rw [← Kraken.Executable.addrOf_zero]
-  refine tlsArg_step _ 0 M.resolver .tlsld sym rfl slot hslot s ?_
-  obtain ⟨hal, hdf, hm⟩ := hs
-  refine tlsCall_step _ 1 rfl htga hcallee (slot := slot) (off := 0) hb R
-    { s with regs := s.regs.set64 .rdi slot.toBitVec } rfl ⟨hal, hdf, hm⟩ ?_
-  intro s' hrax hrsp hsaved hdf' hfs hgs hmem
+  refine tls_out _ 0 .tlsld sym rfl rfl htga hslot R s hs fun t he => ⟨rfl, he, fun t' hr => ?_⟩
+  obtain ⟨hrax, hrsp, hsaved, hdf', hfs, hgs, hmem⟩ := tls_back he hr
   refine step_at_withResolver M.resolver (k := 2)
     (d := Emit.leaq .rax (Emit.regAt .rax (.sym .dtpoff sym))) rfl ?_
   have hsym : @symbol! M.resolver .dtpoff sym = o := SymbolResolver.symbol!_of_symbol? ho
@@ -226,33 +223,34 @@ theorem generalDynamic_padding (sym : Kraken.Label) (dst : Reg64) :
 
 /-- Kraken does not execute the padding: reaching the `0x66` byte is `unimplemented` (the CPU
 decodes it as an operand-size prefix of the `leaq`, which `REX.W` overrides; SDM Vol. 2A,
-2.2.1.2). This is why the padded sequence is proved as `gdCore`. -/
+2.2.1.2). So the emitted sequence has no Kraken semantics past its first byte, and the theorem
+below is about `gdCore`, not about the emitted code (`docs/KRAKEN.md`, milestone 10 gap 1). -/
 theorem gdPrefix_not_executed [Kraken.Labels] [SymbolResolver] (s : MachineData)
     (p : Std.Rco Int64) (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects) :
     Directive.interp (.byteArray Emit.gdPrefix) s p next jmp =
       .unimplemented s!"Unimplemented: execution reached data block at {p.1}" := rfl
 
-/-- **General-dynamic** (without the padding, see `generalDynamic_padding`):
-`leaq sym@tlsgd(%rip), %rdi; call __tls_get_addr@PLT` leaves `tlsBlock m + off` in `%rax`,
-where the loader filled `sym`'s `tlsgd` pair with its module `m` and offset `off`, under the
-callee contract of `__tls_get_addr`. -/
+/-- **General-dynamic (`gdCore`, without the padding), at the call boundary.** From `DynPre`,
+`leaq sym@tlsgd(%rip), %rdi; call __tls_get_addr@PLT` reaches `__tls_get_addr` in an entry state
+`TlsCallEntry` (return address `addrOf 2`, the end of the sequence) such that every return state
+satisfying its contract, for the module `m` and offset `off` in the `tlsgd` pair, is at the end
+with `tlsBlock m + off` in `%rax` (`DynPost`). -/
 theorem generalDynamic_runs (sym : Kraken.Label) (rest : Code)
     [l : WellFormedLayout (gdCore sym ++ rest)]
     {M : LinkModel} {tga slot m off b : Int64} {d : Nat}
     (htga : M.bind Emit.tlsGetAddr = some tga) (hslot : M.tlsgd sym = some slot)
-    (hb : M.tlsBlock m = some b)
-    (hcallee : TlsGetAddrContract ((gdCore sym ++ rest).toExecutable.withResolver M.resolver)
-      M tga d)
-    (R : DataMem → Prop) :
-    Runs M.resolver (gdCore sym) rest (DynPre d slot m off R) (DynPost d slot m off R (b + off)) := by
-  intro s hs
+    (R : DataMem → Prop) (s : MachineData) (hs : DynPre d slot m off R s) :
+    let E := (gdCore sym ++ rest).toExecutable
+    Eventually (step1 (E.withResolver M.resolver))
+      (fun st => st.pc = tga ∧ TlsCallEntry d slot m off R (E.addrOf 2) s st.data ∧
+        ∀ t', TlsGetAddrRet d slot m off b R (E.addrOf 2) st.data t' →
+          DynPost d slot m off R (b + off) s t')
+      ⟨s, E.startAddr⟩ := by
+  intro E
   rw [← Kraken.Executable.addrOf_zero]
-  refine tlsArg_step _ 0 M.resolver .tlsgd sym rfl slot hslot s ?_
-  obtain ⟨hal, hdf, hm⟩ := hs
-  refine tlsCall_step _ 1 rfl htga hcallee (slot := slot) (off := off) hb R
-    { s with regs := s.regs.set64 .rdi slot.toBitVec } rfl ⟨hal, hdf, hm⟩ ?_
-  intro s' hrax hrsp hsaved hdf' hfs hgs hmem
-  exact .done _ ⟨rfl, hrax, hrsp, hsaved, hdf', hfs, hgs, hmem⟩
+  refine tls_out _ 0 .tlsgd sym rfl rfl htga hslot R s hs fun t he => ⟨rfl, he, fun t' hr => ?_⟩
+  obtain ⟨hrax, hrsp, hsaved, hdf', hfs, hgs, hmem⟩ := tls_back he hr
+  exact ⟨hrax, hrsp, hsaved, hdf', hfs, hgs, hmem⟩
 
 /-! ## Against the link model's TLS address -/
 
@@ -261,35 +259,70 @@ theorem tlsAddr_of {M : LinkModel} {sym : Kraken.Label} {m b o : Int64}
     M.tlsAddr sym = some (b + o) := by
   simp [LinkModel.tlsAddr, hm, hb, ho]
 
-/-- **Local-dynamic computes the symbol's address in this thread**, `LinkModel.tlsAddr`: the
-`tlsld` pair holds `sym`'s module (the unit's own, `sym` being non-preemptible) and zero. -/
+/-- **Local-dynamic computes the symbol's address in this thread**, `LinkModel.tlsAddr`, in
+every return state of `__tls_get_addr` satisfying its contract for `tlsBlock m` (`localDynamic_runs`):
+the `tlsld` pair holds `sym`'s module and zero. -/
 theorem localDynamic_correct (sym : Kraken.Label) (dst : Reg64) (rest : Code)
     [l : WellFormedLayout (Emit.tlsAddrSeq .localDynamic sym dst ++ rest)]
     {M : LinkModel} {tga slot m b o : Int64} {d : Nat}
     (htga : M.bind Emit.tlsGetAddr = some tga) (hslot : M.tlsld sym = some slot)
     (hm : M.module sym = some m) (hb : M.tlsBlock m = some b) (ho : M.dtpoff sym = some o)
-    (hcallee : TlsGetAddrContract
-      ((Emit.tlsAddrSeq .localDynamic sym dst ++ rest).toExecutable.withResolver M.resolver)
-      M tga d)
-    (R : DataMem → Prop) :
+    (R : DataMem → Prop) (s : MachineData) (hs : DynPre d slot m 0 R s) :
     M.tlsAddr sym = some (b + o) ∧
-    Runs M.resolver (Emit.tlsAddrSeq .localDynamic sym dst) rest
-      (DynPre d slot m 0 R) (DynPost d slot m 0 R (b + o)) :=
-  ⟨tlsAddr_of hm hb ho, localDynamic_runs sym dst rest htga hslot hb ho hcallee R⟩
+    let E := (Emit.tlsAddrSeq .localDynamic sym dst ++ rest).toExecutable
+    Eventually (step1 (E.withResolver M.resolver))
+      (fun st => st.pc = tga ∧ TlsCallEntry d slot m 0 R (E.addrOf 2) s st.data ∧
+        ∀ t', TlsGetAddrRet d slot m 0 b R (E.addrOf 2) st.data t' →
+          Eventually (step1 (E.withResolver M.resolver))
+            (fun st' => st'.pc = E.addrOf 3 ∧ DynPost d slot m 0 R (b + o) s st'.data)
+            ⟨t', E.addrOf 2⟩)
+      ⟨s, E.startAddr⟩ :=
+  ⟨tlsAddr_of hm hb ho, localDynamic_runs sym dst rest htga hslot ho R s hs⟩
 
-/-- **General-dynamic computes the symbol's address in this thread**: the `tlsgd` pair holds
-`sym`'s module and its offset in the module's block. -/
+/-- **General-dynamic (`gdCore`) computes the symbol's address in this thread**: the `tlsgd`
+pair holds `sym`'s module and its offset in the module's block. -/
 theorem generalDynamic_correct (sym : Kraken.Label) (rest : Code)
     [l : WellFormedLayout (gdCore sym ++ rest)]
     {M : LinkModel} {tga slot m b o : Int64} {d : Nat}
     (htga : M.bind Emit.tlsGetAddr = some tga) (hslot : M.tlsgd sym = some slot)
     (hm : M.module sym = some m) (hb : M.tlsBlock m = some b) (ho : M.dtpoff sym = some o)
-    (hcallee : TlsGetAddrContract ((gdCore sym ++ rest).toExecutable.withResolver M.resolver)
-      M tga d)
-    (R : DataMem → Prop) :
+    (R : DataMem → Prop) (s : MachineData) (hs : DynPre d slot m o R s) :
     M.tlsAddr sym = some (b + o) ∧
-    Runs M.resolver (gdCore sym) rest (DynPre d slot m o R) (DynPost d slot m o R (b + o)) :=
-  ⟨tlsAddr_of hm hb ho, generalDynamic_runs sym rest htga hslot hb hcallee R⟩
+    let E := (gdCore sym ++ rest).toExecutable
+    Eventually (step1 (E.withResolver M.resolver))
+      (fun st => st.pc = tga ∧ TlsCallEntry d slot m o R (E.addrOf 2) s st.data ∧
+        ∀ t', TlsGetAddrRet d slot m o b R (E.addrOf 2) st.data t' →
+          DynPost d slot m o R (b + o) s t')
+      ⟨s, E.startAddr⟩ :=
+  ⟨tlsAddr_of hm hb ho, generalDynamic_runs sym rest htga hslot R s hs⟩
+
+/-! ## The hypotheses can hold
+
+A concrete link model in which every hypothesis of `localDynamic_correct` and
+`generalDynamic_correct` about the link model holds, and the reached entry state always has a
+return state satisfying the contract (`tlsGetAddrRet_exists`). -/
+
+/-- A link model with one TLS definition: module 1, offset 16, block at `0x7000`, `tls_index`
+pairs at `0x2000`, `__tls_get_addr` at `0x9000`. -/
+def sampleModel : LinkModel where
+  pre _ := true
+  localDef _ := none
+  sel _ := some { addr := 0x9000, module := some 1, dtpoff := some 16, tpoff := none }
+  got _ := none
+  plt _ := none
+  tp := 0
+  gottpoff _ := none
+  tlsgd _ := some 0x2000
+  tlsld _ := some 0x2000
+  tlsBlock _ := some 0x7000
+
+theorem sampleModel_hyps (sym : Kraken.Label) :
+    sampleModel.bind Emit.tlsGetAddr = some 0x9000 ∧ sampleModel.tlsld sym = some 0x2000 ∧
+    sampleModel.tlsgd sym = some 0x2000 ∧ sampleModel.module sym = some 1 ∧
+    sampleModel.tlsBlock 1 = some 0x7000 ∧ sampleModel.dtpoff sym = some 16 ∧
+    sampleModel.tlsAddr sym = some (0x7000 + 16) := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  simp [LinkModel.tlsAddr, LinkModel.module, LinkModel.dtpoff, sampleModel]
 
 /-! ## `Tls.address` -/
 
@@ -299,24 +332,24 @@ symbol's address in this thread in `dst` (`tlsAddr_static_correct`). -/
 theorem address_static_correct {M : LinkModel} (hwf : M.Wf) (cm : CodeModel)
     (syms : List Symbol) (sym : Kraken.Label) (dst : Reg64) (iePic : Bool)
     (hn : nullableName syms sym = false)
-    (hm : (Tls.address cm syms sym dst iePic).model = .localExec ∨
-      (Tls.address cm syms sym dst iePic).model = .initialExec)
-    {rest : Code} [l : WellFormedLayout ((Tls.address cm syms sym dst iePic).code ++ rest)]
+    (hm : (Tls.access cm syms sym dst iePic).model = .localExec ∨
+      (Tls.access cm syms sym dst iePic).model = .initialExec)
+    {rest : Code} [l : WellFormedLayout ((Tls.access cm syms sym dst iePic).code ++ rest)]
     (o : Int64) (ho : M.tpoff sym = some o) (t : Int64) (ht : M.tlsAddr sym = some t)
     (slot : Int64)
-    (hslot : (Tls.address cm syms sym dst iePic).model = .initialExec → M.gottpoff sym = some slot)
+    (hslot : (Tls.access cm syms sym dst iePic).model = .initialExec → M.gottpoff sym = some slot)
     (Rest : DataMem → Prop) :
-    Runs M.resolver (Tls.address cm syms sym dst iePic).code rest
+    Runs M.resolver (Tls.access cm syms sym dst iePic).code rest
       (fun s => s.fsBase = M.tp.toUInt64 ∧
-        s.dmem =⋆ TcbSelf M.tp ⋆ TlsReady (Tls.address cm syms sym dst iePic).model slot o Rest)
-      (fun _ s' => regVal s'.regs (Tls.address cm syms sym dst iePic).result = t.toUInt64) := by
-  have hmod : (Tls.address cm syms sym dst iePic).model =
+        s.dmem =⋆ TcbSelf M.tp ⋆ TlsReady (Tls.access cm syms sym dst iePic).model slot o Rest)
+      (fun _ s' => regVal s'.regs (Tls.access cm syms sym dst iePic).result = t.toUInt64) := by
+  have hmod : (Tls.access cm syms sym dst iePic).model =
       cm.tlsModel (cm.preemptibleName syms sym) iePic := by
-    simp [Tls.address, Tls.model, hn]
-  have hres : (Tls.address cm syms sym dst iePic).result = dst := by
-    rcases hm with h | h <;> simp only [Tls.address] at h ⊢ <;> rw [h] <;> rfl
+    simp [Tls.access, Tls.model, hn]
+  have hres : (Tls.access cm syms sym dst iePic).result = dst := by
+    rcases hm with h | h <;> simp only [Tls.access] at h ⊢ <;> rw [h] <;> rfl
   revert l
-  rw [Tls.address_code cm syms sym dst iePic hn]
+  rw [Tls.access_code cm syms sym dst iePic hn]
   intro l
   rw [hres, hmod]
   rw [hmod] at hm hslot
@@ -326,19 +359,19 @@ theorem address_static_correct {M : LinkModel} (hwf : M.Wf) (cm : CodeModel)
 /-- **`Tls.address`, local-dynamic**: when it picks local-dynamic, its code is the sequence of
 `localDynamic_correct`. -/
 theorem address_localDynamic (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label)
-    (dst : Reg64) (iePic : Bool) (h : (Tls.address cm syms sym dst iePic).model = .localDynamic) :
-    (Tls.address cm syms sym dst iePic).code = Emit.tlsAddrSeq .localDynamic sym dst ∧
-    (Tls.address cm syms sym dst iePic).result = .rax := by
-  simp only [Tls.address] at h ⊢; rw [h]; exact ⟨rfl, rfl⟩
+    (dst : Reg64) (iePic : Bool) (h : (Tls.access cm syms sym dst iePic).model = .localDynamic) :
+    (Tls.access cm syms sym dst iePic).code = Emit.tlsAddrSeq .localDynamic sym dst ∧
+    (Tls.access cm syms sym dst iePic).result = .rax := by
+  simp only [Tls.access] at h ⊢; rw [h]; exact ⟨rfl, rfl⟩
 
 /-- **`Tls.address`, general-dynamic**: when it picks general-dynamic, its code is `gdCore` with
 the padding (`generalDynamic_padding`), the sequence of `generalDynamic_correct`. -/
 theorem address_generalDynamic (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label)
     (dst : Reg64) (iePic : Bool)
-    (h : (Tls.address cm syms sym dst iePic).model = .generalDynamic) :
-    (Tls.address cm syms sym dst iePic).code =
+    (h : (Tls.access cm syms sym dst iePic).model = .generalDynamic) :
+    (Tls.access cm syms sym dst iePic).code =
       [.byteArray Emit.gdPrefix, Emit.tlsArg .tlsgd sym, .byteArray Emit.gdInfix, Emit.tlsCall] ∧
-    (Tls.address cm syms sym dst iePic).result = .rax := by
-  simp only [Tls.address] at h ⊢; rw [h]; exact ⟨rfl, rfl⟩
+    (Tls.access cm syms sym dst iePic).result = .rax := by
+  simp only [Tls.access] at h ⊢; rw [h]; exact ⟨rfl, rfl⟩
 
 end LeanX86Asm.Link

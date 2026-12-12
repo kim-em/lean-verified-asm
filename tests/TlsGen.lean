@@ -12,7 +12,9 @@ import LeanX86Asm.Block.Code
 
 Writes `gen_nonpic.s`, `gen_pie.s` and `gen_pic.s`: for each thread-local symbol, the
 functions `<sym>_addr` (its address, by `Tls.address`) and `<sym>_inc` (increment it, return the
-new value), and `<sym>_ie_*` under `pic` with initial-exec opted in (`iePic`). The symbols:
+new value), and `<sym>_ie_*` under `pic` with initial-exec opted in (`iePic`); and
+`gen_dyn.s`, `gen_pic.s` without the initial-exec accessors (general- and local-dynamic only,
+for a library that can be `dlopen`ed). The symbols:
 
 * `lx_counter`, defined by the C executable (`main.c`), and `lx_libtls`, by a C shared library
   (`libtls.c`): undefined here, so initial-exec in an executable and general-dynamic in a
@@ -23,7 +25,8 @@ new value), and `<sym>_ie_*` under `pic` with initial-exec opted in (`iePic`). T
 
 Every program passes `Program.check` and `Program.checkLink`; `models.txt` lists the model
 `Tls.address` chose for each symbol and code model, which `tests/tls/run.sh` checks against the
-expected one. Usage: `tls-gen OUTDIR`.
+expected one. `Tls.address` must reject an undefined weak thread-local symbol (`lx_weak`) under
+every code model, with and without `iePic`. Usage: `tls-gen OUTDIR`.
 -/
 
 open LeanX86Asm Kraken.X64
@@ -58,32 +61,43 @@ def tlsSymbols (cm : CodeModel) : List Symbol :=
       definition := some (.atLabel (.bytes 8) 3) }) ++
   externs.map fun n => { name := n, type := .tlsObject }
 
-/-- The accessors of `sym`: `(function name suffix, iePic)`. -/
-def variants (cm : CodeModel) (sym : String) : List (String × Bool) :=
+/-- The accessors of `sym`: `(function name suffix, iePic)`; `ie` for the initial-exec ones. -/
+def variants (cm : CodeModel) (ie : Bool) (sym : String) : List (String × Bool) :=
   [("", false)] ++
-  (if cm == .pic && (sym == "lx_counter" || sym == "lx_own_hid") then [("_ie", true)] else [])
+  (if ie && cm == .pic && (sym == "lx_counter" || sym == "lx_own_hid") then [("_ie", true)]
+   else [])
 
-def accessors (cm : CodeModel) : List (String × String × Bool) :=
+def accessors (cm : CodeModel) (ie : Bool := true) : List (String × String × Bool) :=
   ((owns cm).map (·.1) ++ externs).flatMap fun s =>
-    (variants cm s).map fun (sfx, ie) => (s, sfx, ie)
+    (variants cm ie s).map fun (sfx, ie) => (s, sfx, ie)
+
+def throwE {α : Type} [Inhabited α] (what : String) (e : Except String α) : α :=
+  match e with
+  | .ok a => a
+  | .error msg => panic! s!"{what}: {msg}"
+
+instance : Inhabited Tls.Access := ⟨Tls.access .nonPic [] "" .rax⟩
 
 /-- The address of `sym` in `%rax` (`dst` `%rdx` for the static models), then `tail` on it. -/
 def body (cm : CodeModel) (sym : String) (ie : Bool) (tail : List (Item x86_64)) :
     List (Item x86_64) :=
-  let a := Tls.address cm (tlsSymbols cm) sym .rdx ie
+  let a := throwE "Tls.address" (Tls.address cm (tlsSymbols cm) sym .rdx ie)
   let core := a.items ++ (if a.result == .rax then [] else [movq .rax a.result]) ++ tail
   if a.isCall then [rsp 8 false] ++ core ++ [rsp 8 true, ret] else core ++ [ret]
 
 def incTail : List (Item x86_64) :=
   [ins (.inc (.mem (at0 .rax))), ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (at0 .rax))))]
 
-def program (cm : CodeModel) : Program x86_64 :=
-  let fns := (accessors cm).flatMap fun (s, sfx, ie) =>
+def program (cm : CodeModel) (withIe : Bool := true) : Program x86_64 :=
+  let fns := (accessors cm withIe).flatMap fun (s, sfx, ie) =>
     fn s!"{s}{sfx}_addr" (body cm s ie []) ++ fn s!"{s}{sfx}_inc" (body cm s ie incTail)
-  let names := (accessors cm).flatMap fun (s, sfx, _) => [s!"{s}{sfx}_addr", s!"{s}{sfx}_inc"]
+  let names := (accessors cm withIe).flatMap fun (s, sfx, _) => [s!"{s}{sfx}_addr", s!"{s}{sfx}_inc"]
   { sections := [⟨.text, fns⟩, ⟨.tdata, (owns cm).flatMap fun (n, _, _, v) =>
       [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList⟩],
     symbols := tlsSymbols cm ++ names.map fnSym ++ [Tls.tlsGetAddrSymbol] }
+
+/-- An undefined weak thread-local symbol (it may be absent at run time). -/
+def weakSym : Symbol := { name := "lx_weak", binding := .weak, type := .tlsObject }
 
 def modelName : TlsModel → String
   | .localExec => "LE" | .initialExec => "IE" | .generalDynamic => "GD" | .localDynamic => "LD"
@@ -106,6 +120,16 @@ def main (args : List String) : IO UInt32 := do
     for (s, sfx, ie) in accessors cm do
       models := models ++
         s!"{cmName cm} {s}{sfx} {modelName (Tls.model cm (tlsSymbols cm) s ie)}\n"
+    for ie in [false, true] do
+      if let .ok _ := Tls.address cm (tlsSymbols cm ++ [weakSym]) "lx_weak" .rdx ie then
+        IO.eprintln s!"tls-gen ({cmName cm}, iePic {ie}): Tls.address accepted the undefined weak lx_weak"
+        bad := true
+  let dyn := program .pic (withIe := false)
+  let errs := dyn.check ++ dyn.checkLink .pic
+  unless errs.isEmpty do
+    IO.eprintln s!"tls-gen (dyn): {errs.take 5}"
+    bad := true
+  IO.FS.writeFile s!"{out}/gen_dyn.s" dyn.print
   IO.FS.writeFile s!"{out}/models.txt" models
   return if bad then 1 else 0
 

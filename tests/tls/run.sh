@@ -9,7 +9,9 @@
 # (which defines lx_libtls):
 #   nonpic: gen_nonpic.o in a -no-pie executable;   pie: gen_pie.o in a PIE;
 #   lib:    gen_pic.o as libgen.so, linked by a PIE (with the initial-exec accessors);
-#   dlopen: libgen.so dlopen'ed by a PIE (without them);
+#   dlopen: gen_dyn.o (general- and local-dynamic accessors only) as libdyn.so, dlopen'ed by a
+#           PIE; libdyn.so must not have the STATIC_TLS flag (DF_STATIC_TLS), which the
+#           initial-exec accessors would set and which can make dlopen fail;
 #   picexe: gen_pic.o in a PIE (ld relaxes general- and local-dynamic: the padding must be the
 #           one the TLS ABI specifies).
 # Each runs with lazy and eager binding; see main.c for the checks. Then tests/tls/bytes.sh.
@@ -50,10 +52,13 @@ acc() {
     echo "ACC(\"$s\", \"$a\", $(init "$s"))"
   done
 }
-for cm in nonpic pie pic; do as --fatal-warnings "gen_$cm.s" -o "gen_$cm.o"; done
+for cm in nonpic pie pic dyn; do as --fatal-warnings "gen_$cm.s" -o "gen_$cm.o"; done
 cflags=(-O1 -Wall -Werror -pthread -Wl,-z,text -Wl,--export-dynamic)
 gcc -O1 -fPIC -shared -Wl,-z,text -o libtls.so "$root/tests/tls/libtls.c"
 gcc -shared -Wl,-z,text -o libgen.so gen_pic.o -L. -ltls
+gcc -shared -Wl,-z,text -o libdyn.so gen_dyn.o -L. -ltls
+if readelf -dW libdyn.so | grep -q STATIC_TLS; then echo "FAIL: libdyn.so has STATIC_TLS"; exit 1; fi
+readelf -dW libgen.so | grep -q STATIC_TLS || { echo "FAIL: libgen.so (initial-exec) lacks STATIC_TLS"; exit 1; }
 libs=(-L. -Wl,--no-as-needed -ltls -ldl -Wl,-rpath,"$tmp")
 build() { # name cm ie extra...
   local n=$1 cm=$2 ie=$3; shift 3
@@ -63,10 +68,10 @@ build() { # name cm ie extra...
 build nonpic nonpic 0 -fno-pie -no-pie gen_nonpic.o
 build pie pie 0 -fPIE -pie gen_pie.o
 build lib pic 1 -fPIE -pie -lgen
-build dlopen pic 0 -fPIE -pie -DLX_DLOPEN
+build dlopen pic 0 -fPIE -pie -DLX_DLOPEN='"libdyn.so"'
 build picexe pic 1 -fPIE -pie gen_pic.o
 fail=0
-for f in libtls.so libgen.so */main; do
+for f in libtls.so libgen.so libdyn.so */main; do
   if readelf -dW "$f" | grep -q TEXTREL; then echo "FAIL: $f has TEXTREL"; fail=1; fi
 done
 n=0; checks=0
@@ -79,6 +84,6 @@ for e in nonpic pie lib dlopen picexe; do
   done
 done
 [ $fail -eq 0 ] || exit 1
-echo "tls: ok ($n runs, $checks checks, of 5 executables: nonpic, pie, libgen.so linked and dlopen'ed, gen_pic.o in a PIE)"
+echo "tls: ok ($n runs, $checks checks, of 5 executables: nonpic, pie, libgen.so linked, libdyn.so dlopen'ed, gen_pic.o in a PIE)"
 cd "$root"
 tests/tls/bytes.sh

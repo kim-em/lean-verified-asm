@@ -20,10 +20,12 @@ says about `sym` (its binding, visibility and whether it is defined here, throug
 |------------------------------------|-----------------|--------------------------------|----------------|
 | not preemptible                    | local-exec      | local-dynamic                  | initial-exec   |
 | preemptible                        | initial-exec    | general-dynamic                | initial-exec   |
-| undefined weak (may be absent)     | general-dynamic | general-dynamic                | general-dynamic |
+| undefined weak (may be absent)     | rejected        | rejected                       | rejected       |
 
-An undefined weak symbol may resolve to nothing; initial-exec needs a static TLS allocation for
-it, so it always uses general-dynamic (`Program.checkCodeModel` rejects `@gottpoff` for it).
+An undefined weak thread-local symbol may resolve to nothing, and no sequence gives a null
+address for it: GNU ld relaxes general-dynamic in an executable to `%fs:0 + 0`, the thread
+pointer, which a null check would take for a valid address. `Tls.address` rejects such symbols
+(`Tls.access`, the total function the theorems are about, would use general-dynamic).
 
 The sequences (`Emit.tlsAddrSeq`; the dynamic ones leave the address in `%rax`):
 
@@ -86,10 +88,8 @@ def clobbersOf (m : TlsModel) (dst : Reg64) : Clobbers :=
 def Access.isCall (a : Access) : Bool :=
   a.model == .generalDynamic || a.model == .localDynamic
 
-/-- **`Tls.address`**: the address of the thread-local `sym` in this thread, in `dst` for the
-static models and in `%rax` for the dynamic ones (`Access.result`). `iePic` allows
-initial-exec in a shared library. -/
-def address (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (dst : Reg64)
+/-- The access `Tls.address` returns when it accepts `sym`. -/
+def access (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (dst : Reg64)
     (iePic : Bool := false) : Access :=
   let m := model cm syms sym iePic
   { model := m
@@ -99,6 +99,23 @@ def address (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (dst : Re
     symbols := match m with
       | .generalDynamic | .localDynamic => [tlsGetAddrSymbol]
       | _ => [] }
+
+/-- **`Tls.address`**: the address of the thread-local `sym` in this thread, in `dst` for the
+static models and in `%rax` for the dynamic ones (`Access.result`). `iePic` allows
+initial-exec in a shared library. A possibly absent (undefined weak) symbol is rejected. -/
+def address (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (dst : Reg64)
+    (iePic : Bool := false) : Except String Access :=
+  if nullableName syms sym then
+    .error s!"Tls.address: {sym} is an undefined weak thread-local symbol, which may be absent; no TLS sequence yields a null address for it"
+  else .ok (access cm syms sym dst iePic)
+
+theorem address_ok {cm : CodeModel} {syms : List Symbol} {sym : Kraken.Label} {dst : Reg64}
+    {iePic : Bool} {a : Access} (h : address cm syms sym dst iePic = .ok a) :
+    nullableName syms sym = false ∧ a = access cm syms sym dst iePic := by
+  unfold address at h
+  split at h
+  · cases h
+  · cases h; exact ⟨Bool.eq_false_iff.mpr ‹_›, rfl⟩
 
 /-- The access's code as program items. -/
 def Access.items (a : Access) : List (Item x86_64) := Emit.items a.code
@@ -110,11 +127,11 @@ theorem model_exec (cm : CodeModel) (hcm : cm ≠ .pic) (syms : List Symbol) (sy
   simp only [model, hn, Bool.false_eq_true, ite_false]
   cases cm.preemptibleName syms sym <;> cases cm <;> simp_all [CodeModel.tlsModel]
 
-/-- `Tls.address` emits `CodeModel.tlsAddr` for a symbol that is not undefined weak. -/
-theorem address_code (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (dst : Reg64)
+/-- `Tls.access` emits `CodeModel.tlsAddr` for a symbol that is not undefined weak. -/
+theorem access_code (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (dst : Reg64)
     (iePic : Bool) (hn : nullableName syms sym = false) :
-    (address cm syms sym dst iePic).code =
+    (access cm syms sym dst iePic).code =
       cm.tlsAddr (cm.preemptibleName syms sym) sym dst iePic := by
-  simp [address, model, hn, CodeModel.tlsAddr]
+  simp [access, model, hn, CodeModel.tlsAddr]
 
 end LeanX86Asm.Tls

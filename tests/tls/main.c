@@ -4,12 +4,13 @@
  * The TLS harness driver (tests/tls/run.sh). acc.h lists the generated accessors
  * ACC(symbol, accessor prefix, initial value); they are looked up with dlsym, in the program
  * (the generated code linked in, or libgen.so linked) or, with LX_DLOPEN, in a dlopen'ed
- * libgen.so. In the main thread and then in two threads at once, for every accessor: the
+ * library (LX_DLOPEN, its file name). In the main thread and then in two threads at once, for every accessor: the
  * address `<acc>_addr` returns is C's address of the variable (where C can name it:
  * lx_counter, lx_libtls and, by dlsym, lx_own), every accessor of a symbol returns the same
  * address, the variable starts at its initial value in every thread, and `<acc>_inc`
  * increments the thread's own instance (C sees it). The threads' addresses are pairwise
- * distinct, and the main thread's values are untouched by the others.
+ * distinct, and the main thread's values are untouched by the others. Each thread counts its
+ * checks and failures itself (thread-local); the counts are merged after the join.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -29,8 +30,10 @@ static const struct acc accs[] = {
 #define NACC (sizeof accs / sizeof accs[0])
 
 static void *lib;
-static int failures;
-static long checks;
+static _Thread_local int failures;
+static _Thread_local long checks;
+struct counts { int failures; long checks; };
+static struct counts counts[3];
 #define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
 
 static void *fn(const char *acc, const char *what) {
@@ -81,12 +84,14 @@ static void *thread(void *arg) {
   pthread_barrier_wait(&bar);
   run(&seen[t], t == 1 ? "thread 1" : "thread 2");
   pthread_barrier_wait(&bar); /* both alive: their instances coexist */
+  counts[t].failures = failures;
+  counts[t].checks = checks;
   return NULL;
 }
 
 int main(void) {
 #ifdef LX_DLOPEN
-  lib = dlopen("libgen.so", RTLD_NOW | RTLD_LOCAL);
+  lib = dlopen(LX_DLOPEN, RTLD_NOW | RTLD_LOCAL);
   if (!lib) { printf("FAIL: dlopen: %s\n", dlerror()); return 1; }
 #else
   lib = RTLD_DEFAULT;
@@ -96,6 +101,7 @@ int main(void) {
   pthread_barrier_init(&bar, NULL, 2);
   for (long t = 1; t <= 2; t++) pthread_create(&th[t - 1], NULL, thread, (void *)t);
   for (int t = 0; t < 2; t++) pthread_join(th[t], NULL);
+  for (int t = 1; t <= 2; t++) { failures += counts[t].failures; checks += counts[t].checks; }
   for (size_t i = 0; i < NACC; i++) {
     CHECK(seen[1].addr[i] != seen[0].addr[i] && seen[2].addr[i] != seen[0].addr[i] &&
           seen[1].addr[i] != seen[2].addr[i], "%s: threads share an instance", accs[i].name);
