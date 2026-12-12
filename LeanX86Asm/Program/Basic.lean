@@ -13,35 +13,14 @@ An assembly program is a list of sections and a symbol table. Each section's bod
 items: Kraken directives (instructions, labels, bytes and symbolic data words) plus the few
 things Kraken's `Directive` lacks — zero fill, alignment, debug line information and CFI.
 
-The layer is parametrised by an `Arch`, which supplies the instruction and constant types. Only
-`x86_64` (over `Kraken.X64`) exists so far. See `docs/ASM.md` for the full description.
+The layer is parametrised by an `Arch`, which supplies the instruction and constant types and
+their rendering and checks. Only `x86_64` (over `Kraken.X64`, in `LeanX86Asm.Program.X86`)
+exists so far. See `docs/ASM.md` for the full description.
 -/
 
 @[expose] public section
 
 namespace LeanX86Asm
-
-/-- What a target architecture supplies to the program layer. Later milestones add the printer,
-encoder, features, relocation kinds, code models and CFI register numbering. -/
-structure Arch where
-  /-- Real instructions. -/
-  Instr : Type
-  /-- Symbolic constants in instructions and data words. -/
-  Const : Type
-  /-- The symbolic constant naming a label. -/
-  label : Kraken.Label → Const
-  /-- The labels an instruction refers to (the checker resolves them). -/
-  instrLabels : Instr → List Kraken.Label
-  /-- The labels a constant refers to. -/
-  constLabels : Const → List Kraken.Label
-
-/-- x86-64 over Kraken's AST (whose `Instr` and `ConstExpr` live in the root namespace). -/
-def x86_64 : Arch where
-  Instr := _root_.Instr
-  Const := _root_.ConstExpr
-  label := .label
-  instrLabels := _root_.Instr.usedLabels
-  constLabels := _root_.ConstExpr.usedLabels
 
 /-- Symbol binding (`.globl`, `.weak`, or neither). -/
 inductive Binding where
@@ -132,6 +111,68 @@ inductive CfiDirective where
   | restore (reg : Nat)
   | rememberState | restoreState
   deriving DecidableEq, Repr, Inhabited
+
+/-- A reason an architecture's printer cannot render an instruction or data word faithfully
+(it would print text that `as` reads differently, or rejects). -/
+inductive FormIssue where
+  /-- A branch target that is not relative to the end of the instruction. -/
+  | unanchoredBranch
+  /-- A `(%rip)` displacement that is not `target - end of instruction` for a symbolic target,
+  nor a label-free constant. -/
+  | unanchoredRipDisp
+  /-- An operand expression outside the shapes the instruction printer renders unambiguously. -/
+  | operandShape
+  /-- A relocation modifier where it does not mean what the AST says: PC-relative modifiers
+  outside `(%rip)` displacements and branch targets, others inside them. -/
+  | misplacedModifier (m : String)
+  /-- A multi-byte no-op of an unsupported length. -/
+  | nopLength (n : Nat)
+  /-- A data-word expression outside the supported shapes (`WordShape`). -/
+  | wordShape
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What a data word assembles to, as far as the checker needs to know. -/
+inductive WordShape where
+  /-- A label-free constant. -/
+  | constant (v : Int)
+  /-- `sym + addend` (an absolute relocation, unless resolved by the assembler). -/
+  | abs (sym : Kraken.Label) (addend : Int)
+  /-- `sym + addend - .`, relative to the word's own address. -/
+  | pcRel (sym : Kraken.Label) (addend : Int)
+  /-- `a - b`, both labels defined in the same section (a constant). -/
+  | diff (a b : Kraken.Label)
+  /-- A symbol under a relocation modifier (`sym@m + addend`); `sym` must be a symbol-table
+  entry. -/
+  | modified (m : String) (sym : Kraken.Label) (addend : Int)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What a target architecture supplies to the program layer. Later milestones add the encoder,
+features, relocation kinds, code models and CFI register numbering. -/
+structure Arch where
+  /-- Real instructions. -/
+  Instr : Type
+  /-- Symbolic constants in instructions and data words. -/
+  Const : Type
+  /-- The symbolic constant naming a label. -/
+  label : Kraken.Label → Const
+  /-- Every name an instruction refers to, plain or under a relocation modifier. -/
+  instrRefs : Instr → List Kraken.Label
+  /-- The names an instruction refers to under a relocation modifier (`sym@GOTPCREL`, …). -/
+  instrModRefs : Instr → List Kraken.Label
+  /-- Why `printInstr` cannot render an instruction faithfully (empty: it can). -/
+  instrIssues : Instr → List FormIssue
+  /-- The shape of a data word of the given width, or `none` when it is not supported. -/
+  wordShape : Nat → Const → Option WordShape
+  /-- The assembler text of an instruction (without indentation). -/
+  printInstr : Instr → String
+  /-- The assembler text of a data word of the given width (directive and operand). -/
+  printWord : Nat → Const → String
+  /-- The directive aligning a code section to `2 ^ k`, padding with no-ops. -/
+  printCodeAlign : Nat → String
+  /-- `.cfi_offset` offsets must be multiples of this (the CIE's data alignment factor). -/
+  cfiOffsetAlign : Nat
+  /-- The lines of the property note declaring control-flow protection (`--cet`). -/
+  cetNote : List String
 
 /-- An item of a section body. -/
 inductive Item (A : Arch) where
@@ -271,19 +312,6 @@ def label (l : Kraken.Label) : Item A := .kraken (.label l)
 
 /-- An instruction. -/
 def instr (i : A.Instr) : Item A := .kraken (.instr i)
-
-end Item
-
-namespace Item
-
-/-- `sym + offset` as an absolute data word of `bytes` (4 or 8) bytes (`.long`/`.quad`). -/
-def symAbs (bytes : Nat) (sym : Kraken.Label) (offset : Int64) : Item x86_64 :=
-  .kraken (.word bytes (.add (.label sym) (.int64 offset)))
-
-/-- `sym + offset - .` as a 32-bit PC-relative data word (`.long sym+offset-.`), relative to
-the word's own address. -/
-def symPcRel32 (sym : Kraken.Label) (offset : Int64) : Item x86_64 :=
-  .kraken (.word 4 (.sub (.add (.label sym) (.int64 offset)) .before_current_instruction))
 
 end Item
 

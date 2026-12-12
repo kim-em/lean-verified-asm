@@ -1,0 +1,343 @@
+/-
+Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+Released under the MIT licence, see the LICENSE file.
+-/
+module
+
+public import LeanX86Asm.Program.Print
+
+/-!
+# The x86-64 architecture
+
+`x86_64 : Arch` over Kraken's AST. Instructions are printed by Kraken's AT&T printer
+(`Kraken.X64.ATT.instr`), except multi-byte no-ops, which are printed here as the SDM's
+recommended byte sequences. Data words are printed here.
+
+**What the instruction printer renders faithfully.** Kraken's printer writes constant
+expressions without parentheses and labels without quotes (Kraken gaps 1 and 2 in
+`docs/KRAKEN.md`), prints an unanchored branch displacement as an absolute target, and prints
+`nop N` as `nop N`, which `as` reads as a memory operand. `instrIssues` therefore reports every
+operand outside these shapes, which the printer renders exactly:
+
+* an operand expression (immediate, displacement, branch target) is a plain integer, a label
+  `l`, a modified symbol `l@m` (Kraken's `ConstExpr.sym`), `a + i`, `a - i` with `i ≥ 0` (for an
+  atom `a` of the last two kinds), or `l₁ - l₂` (`operandShape`); `Int64.minValue` is excluded;
+* a branch target (`jmp`/`call` with `.rel`) is `e - after_current_instruction`
+  (`unanchoredBranch`), printed as `e`;
+* a `(%rip)` displacement is either a plain integer, or `e - after_current_instruction` where `e`
+  names a label or symbol (`unanchoredRipDisp`), printed as `e(%rip)`;
+* PC-relative modifiers (`@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`) appear only in
+  branch targets and `(%rip)` displacements, and the others (`@tpoff`, `@dtpoff`) only outside
+  them (`misplacedModifier`);
+* `nop N` has `1 ≤ N ≤ 9` and no `lock` (`nopLength`).
+
+Each restriction is lifted when the corresponding Kraken printer gap is fixed on the fork.
+Names needing quotes are rejected by the generic checker (`quotedNameInInstr`).
+-/
+
+@[expose] public section
+
+namespace LeanX86Asm.X86
+
+open Names
+
+/-! ## Constant expressions -/
+
+/-- The value of a label-free constant without `.`, in `as`'s 64-bit arithmetic. -/
+def constValue : ConstExpr → Option Int64
+  | .int64 i => some i
+  | .add a b => do return (← constValue a) + (← constValue b)
+  | .sub a b => do return (← constValue a) - (← constValue b)
+  | _ => none
+
+/-- Every name in a constant: labels and modified symbols. -/
+def constRefs : ConstExpr → List Kraken.Label
+  | .label l | .sym _ l => [l]
+  | .add a b | .sub a b => constRefs a ++ constRefs b
+  | _ => []
+
+/-- The modifiers in a constant, with their symbols. -/
+def constMods : ConstExpr → List (SymModifier × Kraken.Label)
+  | .sym m l => [(m, l)]
+  | .add a b | .sub a b => constMods a ++ constMods b
+  | _ => []
+
+/-- A constant expression in a data word of `size` bytes. Names are quoted when needed,
+`before_current_instruction` is `.` (the word's address) and `after_current_instruction` is
+`(.+size)`. Right operands of `+`/`-` are parenthesised when compound, so the printed
+expression has the AST's structure (`as` evaluates `+` and `-` left to right). -/
+def const (size : Nat) (e : ConstExpr) (paren : Bool := false) : String :=
+  match e with
+  | .label l => quote l
+  | .sym m l => s!"{quote l}@{m}"
+  | .int64 i => Print.int64Lit i
+  | .before_current_instruction => "."
+  | .after_current_instruction => s!"(.+{size})"
+  | .add a b => wrap s!"{const size a}+{const size b true}"
+  | .sub a b => wrap s!"{const size a}-{const size b true}"
+where
+  wrap (s : String) : String := if paren then "(" ++ s ++ ")" else s
+
+/-- `l + a` for a label `l` (`l`, `l + i`, `l - i`). -/
+def labelAddend : ConstExpr → Option (Kraken.Label × Int)
+  | .label l => some (l, 0)
+  | .add (.label l) (.int64 i) => some (l, i.toInt)
+  | .sub (.label l) (.int64 i) => some (l, -i.toInt)
+  | _ => none
+
+/-- `l@m + a` (`l@m`, `l@m + i`, `l@m - i`). -/
+def modAddend : ConstExpr → Option (SymModifier × Kraken.Label × Int)
+  | .sym m l => some (m, l, 0)
+  | .add (.sym m l) (.int64 i) => some (m, l, i.toInt)
+  | .sub (.sym m l) (.int64 i) => some (m, l, -i.toInt)
+  | _ => none
+
+/-- The shape of a data word (see `WordShape`):
+* a label-free constant without `.`;
+* `l + a` (absolute) and `l + a - .` (relative to the word);
+* `l₁ - l₂`;
+* `l@m + a` for `@tpoff`/`@dtpoff` in 4 or 8 bytes, and `l@m + a - .` for `@GOTPCREL`,
+  `@gottpoff`, `@tlsgd` and `@tlsld` in 4 bytes (printed `l@m+a`: `as` makes these relative to
+  the word itself). `@PLT` is not supported in data: for a local symbol, `as` 2.41 emits an
+  absolute `R_X86_64_32` for `.long sym@PLT`. -/
+def wordShape (n : Nat) (e : ConstExpr) : Option WordShape :=
+  if !validWidth n then none else
+  match constValue e with
+  | some v => some (.constant v.toInt)
+  | none =>
+    match e with
+    | .sub (.label a) (.label b) => some (.diff a b)
+    | .sub x .before_current_instruction =>
+      match labelAddend x, modAddend x with
+      | some (l, a), _ => some (.pcRel l a)
+      | none, some (m, l, a) =>
+        if m.pcRelative && m != .plt && n == 4 then some (.modified (toString m) l a) else none
+      | none, none => none
+    | _ =>
+      match labelAddend e, modAddend e with
+      | some (l, a), _ => some (.abs l a)
+      | none, some (m, l, a) =>
+        if !m.pcRelative && (n == 4 || n == 8) then some (.modified (toString m) l a) else none
+      | none, none => none
+
+/-- A data word: `.byte`/`.short`/`.long`/`.quad` and its operand. -/
+def printWord (n : Nat) (e : ConstExpr) : String :=
+  let operand := match e with
+    | .sub x .before_current_instruction =>
+      match modAddend x with
+      | some (m, _, _) => if m.pcRelative then const n x else const n e
+      | none => const n e
+    | _ => const n e
+  s!"{_root_.dataWordDirective n} {operand}"
+
+/-! ## Instruction operands -/
+
+/-- Where a constant appears in an instruction. -/
+inductive Ctx where
+  /-- An immediate, or the displacement of a memory operand not based on `%rip`. -/
+  | plain
+  /-- The displacement of a `(%rip)` operand. -/
+  | rip
+  /-- A direct branch target (`.rel`). -/
+  | branch
+  deriving DecidableEq, Repr
+
+def addr (a : AddrExpr) : List (Ctx × ConstExpr) :=
+  match a.base with
+  | some .rip => [(.rip, a.disp)]
+  | _ => [(.plain, a.disp)]
+
+def rm {w} : RegOrMem w → List (Ctx × ConstExpr)
+  | .reg _ => []
+  | .mem a => addr a
+
+def avxRm {w} : AvxRegOrMem w → List (Ctx × ConstExpr)
+  | .avx _ => []
+  | .mem a => addr a
+
+def operand {w} : Operand w → List (Ctx × ConstExpr)
+  | .regOrMem o => rm o
+  | .imm c => [(.plain, c)]
+
+def count : ShiftCountExpr → List (Ctx × ConstExpr)
+  | .cl => []
+  | .imm8 c => [(.plain, c)]
+
+def target : RelRegOrMem → List (Ctx × ConstExpr)
+  | .rel c => [(.branch, c)]
+  | .reg _ => []
+  | .mem a => addr a
+
+def imm (c : ConstExpr) : List (Ctx × ConstExpr) := [(.plain, c)]
+
+/-- The constants of an operation, with where they appear. -/
+def operation {w} : Operation w → List (Ctx × ConstExpr)
+  | .mov d o | .add d o | .adc d o | .sub d o | .sbb d o | .and d o | .or d o | .xor d o
+  | .cmp d o | .test d o | .btc d o => rm d ++ operand o
+  | .movsx d m | .movzx d m => rm d ++ rm m
+  | .push o => operand o
+  | .pop d | .setcc _ d | .inc d | .dec d | .neg d | .not d | .mul d | .imul1 d
+  | .div d | .idiv d | .xchg d _ | .xadd d _ | .cmpxchg d _ => rm d
+  | .cmovcc _ _ m | .adcx _ m | .adox _ m | .mulx _ _ m
+  | .tzcnt _ m | .lzcnt _ m | .bsf _ m | .bsr _ m | .popcnt _ m
+  | .shlx _ m _ | .shrx _ m _ | .sarx _ m _ => rm m
+  | .rorx _ m i => rm m ++ imm i
+  | .imul d m o => (d.elim [] rm) ++ rm m ++ operand o
+  | .lea _ a | .prefetch _ a | .cmpxchg16b a => addr a
+  | .shl d c | .shr d c | .sar d c | .rol d c | .ror d c | .rcl d c | .rcr d c
+  | .shld d _ c | .shrd d _ c => rm d ++ count c
+  | .jcc _ _ | .jrcxz _ => []
+  | .jmp t | .call t => target t
+  | .cbw | .cwd | .leave | .movs _ | .stos _ | .bswap _ | .cld | .std | .ret | .ud2 | .hlt
+  | .endbr64 | .nop _ | .nopalign _ _ | .mfence => []
+
+/-- The constants of an AVX operation. -/
+def avxOperation {w} : AvxOperation w → List (Ctx × ConstExpr)
+  | .movups d m | .vmovups d m | .movaps d m | .vmovaps d m | .vmovdqa d m | .subps d m
+  | .addps d m | .movdqu d m | .movdqa d m | .paddd d m | .pshufb d m | .vmovdqu d m
+  | .sha256rnds2 d m | .sha256msg1 d m | .sha256msg2 d m | .vmovdqu32 d m | .vmovdqa32 d m
+  | .movapd d m | .movss d m | .movsd d m => avxRm d ++ avxRm m
+  | .pshufd d m i | .palignr d m i | .pblendw d m i | .vprord d m i | .vpsrld d m i =>
+    avxRm d ++ avxRm m ++ imm i
+  | .vpaddd d m₁ m₂ | .vpshufb d m₁ m₂ | .vpermi2q d m₁ m₂ | .vpermi2d d m₁ m₂ =>
+    avxRm d ++ avxRm m₁ ++ avxRm m₂
+  | .vpternlogd d m₁ m₂ i | .vshufps d m₁ m₂ i | .vinserti64x4 d m₁ m₂ i =>
+    avxRm d ++ avxRm m₁ ++ avxRm m₂ ++ imm i
+  | .vmovIn _ _ m | .movIn _ _ m => rm m
+  | .vmovOut _ d _ | .movOut _ d _ => rm d
+  | .vmovq _ _ | .movq _ _ | .vzeroupper => []
+
+/-- Every constant of an instruction, with where it appears. -/
+def instrConsts : Instr → List (Ctx × ConstExpr)
+  | .regular _ _ op _ => operation op
+  | .avx _ _ op => avxOperation op
+
+/-- The label operands of `jcc`/`jrcxz`. -/
+def branchLabels : Instr → List Kraken.Label
+  | .regular _ _ (.jcc _ l) _ | .regular _ _ (.jrcxz l) _ => [l]
+  | _ => []
+
+/-- Every name an instruction refers to. -/
+def instrRefs (i : Instr) : List Kraken.Label :=
+  branchLabels i ++ (instrConsts i).flatMap (constRefs ·.2)
+
+/-- The names an instruction refers to under a modifier. -/
+def instrModRefs (i : Instr) : List Kraken.Label :=
+  (instrConsts i).flatMap fun (_, c) => (constMods c).map (·.2)
+
+/-- A label or modified symbol. -/
+def isAtom : ConstExpr → Bool
+  | .label _ | .sym _ _ => true
+  | _ => false
+
+/-- The operand shapes Kraken's printer renders unambiguously. -/
+def simpleShape : ConstExpr → Bool
+  | .int64 i => i != Int64.minValue
+  | .label _ | .sym _ _ => true
+  | .add a (.int64 i) => isAtom a && i != Int64.minValue
+  | .sub a (.int64 i) => isAtom a && i ≥ 0
+  | .sub (.label _) (.label _) => true
+  | _ => false
+
+/-- Modifier placement: PC-relative modifiers exactly in PC-relative contexts. -/
+def modIssues (pcCtx : Bool) (e : ConstExpr) : List FormIssue :=
+  (constMods e).filterMap fun (m, _) =>
+    if m.pcRelative == pcCtx then none else some (.misplacedModifier (toString m))
+
+/-- Why one operand constant would not print faithfully. -/
+def constIssues : Ctx × ConstExpr → List FormIssue
+  | (.branch, .sub e .after_current_instruction) =>
+    if simpleShape e then modIssues true e else [.operandShape]
+  | (.branch, _) => [.unanchoredBranch]
+  | (.rip, .sub e .after_current_instruction) =>
+    if !simpleShape e then [.operandShape]
+    else if (constRefs e).isEmpty then [.unanchoredRipDisp]
+    else modIssues true e
+  | (.rip, e) => if (constRefs e).isEmpty && simpleShape e then [] else [.unanchoredRipDisp]
+  | (.plain, e) => if simpleShape e then modIssues false e else [.operandShape]
+
+/-- Why an instruction would not print faithfully (see the module documentation). -/
+def instrIssues (i : Instr) : List FormIssue :=
+  let nop := match i with
+    | .regular _ _ (.nop n) lock => if 1 ≤ n && n ≤ 9 && !lock then [] else [.nopLength n]
+    | _ => []
+  nop ++ (instrConsts i).flatMap constIssues
+
+/-- The SDM's recommended multi-byte `NOP` sequences (Vol. 2B, `NOP`, *Recommended Multi-Byte
+Sequence of NOP Instruction*), for lengths 2 to 9. -/
+def nopBytes : Nat → List UInt8
+  | 2 => [0x66, 0x90]
+  | 3 => [0x0f, 0x1f, 0x00]
+  | 4 => [0x0f, 0x1f, 0x40, 0x00]
+  | 5 => [0x0f, 0x1f, 0x44, 0x00, 0x00]
+  | 6 => [0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00]
+  | 7 => [0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00]
+  | 8 => [0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00]
+  | 9 => [0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00]
+  | _ => [0x90]
+
+/-- An instruction: Kraken's AT&T printer, except `nop N` for `N ≥ 2`, which is printed as the
+recommended `N`-byte sequence (one instruction). -/
+def printInstr : Instr → String
+  | i@(.regular _ _ (.nop n) _) =>
+    if n ≤ 1 then Kraken.X64.ATT.instr i
+    else ".byte " ++ ", ".intercalate ((nopBytes n).map Print.hexByte) ++ s!"  # nop {n}"
+  | i => Kraken.X64.ATT.instr i
+
+/-- The `.note.gnu.property` note (x86-64 psABI, *Program Property*): one
+`NT_GNU_PROPERTY_TYPE_0` note owned by `"GNU"` holding `GNU_PROPERTY_X86_FEATURE_1_AND`
+(`0xc0000002`) with bit 0 (IBT), padded to 8 bytes. SHSTK (bit 1) is never declared until the
+checker can establish shadow-stack compatibility (milestone 11). -/
+def cetNote : List String :=
+  [ "\t.section .note.gnu.property,\"a\",@note",
+    "\t.p2align 3",
+    "\t.long 4",            -- n_namesz: "GNU\0"
+    "\t.long 16",           -- n_descsz: pr_type, pr_datasz, pr_data, padding
+    "\t.long 5",            -- n_type: NT_GNU_PROPERTY_TYPE_0
+    "\t.ascii \"GNU\\000\"",
+    "\t.long 0xc0000002",   -- pr_type: GNU_PROPERTY_X86_FEATURE_1_AND
+    "\t.long 4",            -- pr_datasz
+    "\t.long 1",            -- IBT
+    "\t.long 0" ]           -- padding to 8 bytes
+
+end X86
+
+open X86 in
+/-- x86-64 over Kraken's AST (whose `Instr` and `ConstExpr` live in the root namespace). -/
+def x86_64 : Arch where
+  Instr := _root_.Instr
+  Const := _root_.ConstExpr
+  label := .label
+  instrRefs := X86.instrRefs
+  instrModRefs := X86.instrModRefs
+  instrIssues := X86.instrIssues
+  wordShape := X86.wordShape
+  printInstr := X86.printInstr
+  printWord := X86.printWord
+  printCodeAlign k := s!".p2align {k}"
+  cfiOffsetAlign := 8
+  cetNote := X86.cetNote
+
+namespace Item
+
+/-- `sym + offset` as an absolute data word of `bytes` (4 or 8) bytes (`.long`/`.quad`). -/
+def symAbs (bytes : Nat) (sym : Kraken.Label) (offset : Int64) : Item x86_64 :=
+  .kraken (.word bytes (.add (.label sym) (.int64 offset)))
+
+/-- `sym + offset - .` as a 32-bit PC-relative data word (`.long sym+offset-.`), relative to
+the word's own address. -/
+def symPcRel32 (sym : Kraken.Label) (offset : Int64) : Item x86_64 :=
+  .kraken (.word 4 (.sub (.add (.label sym) (.int64 offset)) .before_current_instruction))
+
+/-- `sym@m + offset` as a data word: for the PC-relative modifiers a 4-byte word relative to
+itself (`.long sym@GOTPCREL+offset`), for `@tpoff`/`@dtpoff` an absolute word of `bytes` (4 or
+8) bytes. -/
+def symModified (bytes : Nat) (m : SymModifier) (sym : Kraken.Label) (offset : Int64) :
+    Item x86_64 :=
+  if m.pcRelative then
+    .kraken (.word 4 (.sub (.add (.sym m sym) (.int64 offset)) .before_current_instruction))
+  else .kraken (.word bytes (.add (.sym m sym) (.int64 offset)))
+
+end Item
+
+end LeanX86Asm

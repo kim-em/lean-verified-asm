@@ -16,7 +16,9 @@ warns about any other backslash escape in a quoted name ("behavior may change in
 so names are restricted to characters that need no other escape.
 
 * A name is **valid** (`validName`) when it is non-empty and contains no ASCII control character
-  (U+0000–U+001F, U+007F). Every other Unicode character is allowed and emitted as UTF-8.
+  (U+0000–U+001F, U+007F) and no `@`. Every other Unicode character is allowed and emitted as
+  UTF-8. `@` is excluded because `as` reads relocation suffixes (`@GOTPCREL`, `@PLT`, …) even
+  inside quoted names in operands, and symbol versions (`name@VERSION`) in definitions.
 * A name is **plain** (`isPlain`) when it can be written unquoted: it starts with an ASCII
   letter or `_`, or with `.L`, and continues with ASCII letters, digits, `_` and `.`. Names
   starting with any other `.` are quoted too, to keep them apart from directives and `.`.
@@ -46,8 +48,9 @@ def isPlainChar (c : Char) : Bool := isAsciiAlpha c || isAsciiDigit c || c == '_
 /-- ASCII control characters, which no name may contain. -/
 def isControl (c : Char) : Bool := c.toNat < 0x20 || c.toNat == 0x7f
 
-/-- A name `as` can represent (unquoted or quoted): non-empty, without control characters. -/
-def validName (s : String) : Bool := !s.isEmpty && s.toList.all (!isControl ·)
+/-- A name `as` can represent (unquoted or quoted): non-empty, without control characters or
+`@`. -/
+def validName (s : String) : Bool := !s.isEmpty && s.toList.all fun c => !isControl c && c != '@'
 
 /-- A local label: starts with `.L`. Not a symbol; kept out of the ELF symbol table. -/
 def isLocalLabel (s : String) : Bool := s.startsWith ".L"

@@ -2,7 +2,7 @@
 Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
-import LeanX86Asm.Program.Print
+import LeanX86Asm.Program.X86
 import LeanX86Asm.Program.Check
 
 /-!
@@ -124,9 +124,6 @@ def sample : Program x86_64 where
   ("\t.section .note.GNU-stack,\"\",@progbits\n" ++
    "\t.section .note.gnu.property,\"a\",@note\n\t.p2align 3\n\t.long 4\n\t.long 16\n\t.long 5\n" ++
    "\t.ascii \"GNU\\000\"\n\t.long 0xc0000002\n\t.long 4\n\t.long 1\n\t.long 0\n")
-#guard (sample.print { cet := true, shstk := true }).endsWith "\t.long 3\n\t.long 0\n"
--- `shstk` alone emits no note.
-#guard (sample.print { shstk := true }) == sample.print
 
 /-! ## Checker -/
 
@@ -134,7 +131,8 @@ def kinds (secs : List (Section x86_64)) (syms : List Symbol) (files : List Stri
     List ErrorKind :=
   (Program.check { sections := secs, symbols := syms, files }).map (·.kind)
 
-def jmpTo (l : String) : Item x86_64 := .instr (.regular .W64 .W64 (.jmp (.rel (.label l))) false)
+def jmpTo (l : String) : Item x86_64 :=
+  .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.label l) .after_current_instruction))) false)
 
 #guard kinds [⟨.bss, [Item.int 1 1, Item.label ".L1", Item.zero 2, Item.align 2]⟩] [] ==
   [.itemInNobits]
@@ -145,7 +143,7 @@ def jmpTo (l : String) : Item x86_64 := .instr (.regular .W64 .W64 (.jmp (.rel (
   [.cfiUnbalanced, .cfiUnbalanced, .badLocFile 2, .cfiUnbalanced]
 #guard kinds [⟨.data, [Item.kraken (.word 3 (.int64 0)), Item.kraken (.word 1 (.int64 256)),
     Item.kraken (.word 1 (.sub (.int64 0) (.int64 128))), Item.align 17]⟩] [] ==
-  [.badWordWidth 3, .alignTooLarge 17, .wordOutOfRange 1 256]
+  [.alignTooLarge 17, .form .wordShape, .wordOutOfRange 1 256]
 #guard kinds [⟨.text, [Item.label ".La", Item.label ".La", Item.label "f", jmpTo "g h",
     jmpTo "nowhere"]⟩] [{ name := "g h" }] ==
   [.duplicateLabel ".La", .labelNotSymbol "f", .quotedNameInInstr "g h",
@@ -177,8 +175,103 @@ def jmpTo (l : String) : Item x86_64 := .instr (.regular .W64 .W64 (.jmp (.rel (
      ⟨.custom ".m" { merge := true }, []⟩, ⟨.custom ".s" {}, []⟩,
      ⟨.custom ".s" { write := true }, []⟩, ⟨.custom ".n" { nobits := true, exec := true }, []⟩]
     [] ==
-  [.reservedSectionName ".text", .reservedSectionName ".rela.x", .invalidSectionName "a\nb",
+  [.reservedSectionName ".text", .sectionFamilyFlags ".text", .reservedSectionName ".rela.x",
+   .invalidSectionName "a\nb",
    .invalidSectionFlags ".m", .inconsistentSectionFlags ".s", .invalidSectionFlags ".n"]
 -- An alignment established through labels and `.loc`.
 #guard kinds [⟨.text, [Item.align 4, Item.label ".Lx", Item.loc 1 1 1, Item.label "f", ret]⟩]
     [{ name := "f", type := .function, definition := some (.atLabel (.bytes 1) 4) }] ["a.c"] == []
+
+/-! ## x86-64 instruction forms -/
+
+def op (o : Operation .W64) : Instr := .regular .W64 .W64 o false
+def after (e : ConstExpr) : ConstExpr := .sub e .after_current_instruction
+def ripMem (d : ConstExpr) : RegOrMem .W64 := .mem { base := some .rip, idx := none, disp := d }
+def issues (i : Instr) : List FormIssue := X86.instrIssues i
+
+-- Branch targets must be anchored at the end of the instruction.
+#guard issues (op (.jmp (.rel (.int64 0)))) == [.unanchoredBranch]
+#guard issues (op (.jmp (.rel (after (.label "f"))))) == []
+#guard issues (op (.call (.rel (after (.sym .plt "f"))))) == []
+#guard issues (op (.call (.rel (after (.sym .tpoff "f"))))) == [.misplacedModifier "tpoff"]
+-- `(%rip)` displacements: anchored symbolic targets or plain integers.
+#guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (.label "x"))))) == [.unanchoredRipDisp]
+#guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.int64 8)))))) == [.unanchoredRipDisp]
+#guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (.int64 8))))) == []
+#guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.sym .got "x")))))) == []
+#guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.add (.label "x") (.int64 4))))))) == []
+-- Immediates: only shapes printed without grouping loss.
+#guard issues (op (.mov (.reg .rax) (.imm (.sub (.int64 9) (.sub (.int64 4) (.int64 1)))))) ==
+  [.operandShape]
+#guard issues (op (.mov (.reg .rax) (.imm (.sub (.label "x") (.int64 (-1)))))) == [.operandShape]
+#guard issues (op (.mov (.reg .rax) (.imm (.sub (.label "x") (.label "y"))))) == []
+#guard issues (op (.mov (.reg .rax) (.imm (.sym .tpoff "t")))) == []
+#guard issues (op (.mov (.reg .rax) (.imm (.sym .got "t")))) == [.misplacedModifier "GOTPCREL"]
+#guard issues (op (.mov (.reg .rax) (.imm (.int64 Int64.minValue)))) == [.operandShape]
+-- `nop N`: 1 ≤ N ≤ 9, printed as the SDM's sequences.
+#guard issues (op (.nop 0)) == [.nopLength 0] && issues (op (.nop 10)) == [.nopLength 10]
+#guard issues (.regular .W64 .W64 (.nop 1) true) == [.nopLength 1]
+#guard (List.range 9).all fun n => issues (op (.nop (n + 1))) == []
+#guard X86.printInstr (op (.nop 1)) == "nop"
+#guard X86.printInstr (op (.nop 5)) == ".byte 0x0f, 0x1f, 0x44, 0x00, 0x00  # nop 5"
+#guard (List.range 8).all fun n => (X86.nopBytes (n + 2)).length == n + 2
+#guard X86.instrRefs (op (.call (.rel (after (.sym .plt "f"))))) == ["f"]
+#guard X86.instrModRefs (op (.call (.rel (after (.sym .plt "f"))))) == ["f"]
+#guard X86.instrRefs (op (.jcc .e "l")) == ["l"]
+
+/-! ## Data words with modifiers -/
+
+#guard printItems .data [Item.symModified 8 .tpoff "t" 4, Item.symModified 4 .dtpoff "t" 0,
+    Item.symModified 4 .got "a b" 4, Item.symModified 4 .tlsgd "f" (-2)] ==
+  "\t.quad t@tpoff+4\n\t.long t@dtpoff+0\n\t.long \"a b\"@GOTPCREL+4\n\t.long f@tlsgd+(-2)\n"
+#guard X86.wordShape 4 (.sub (.add (.sym .plt "x") (.int64 0)) .before_current_instruction) == none
+#guard X86.wordShape 4 (.add (.label "a") (.label "b")) == none
+#guard X86.wordShape 8 (.sub (.add (.sym .got "x") (.int64 0)) .before_current_instruction) == none
+#guard X86.wordShape 8 (.add (.sym .got "x") (.int64 0)) == none
+#guard X86.wordShape 4 (.add .after_current_instruction (.int64 0)) == none
+#guard X86.wordShape 3 (.int64 0) == none
+#guard X86.wordShape 2 (.sub (.label "a") (.label "b")) == some (.diff "a" "b")
+#guard X86.wordShape 4 (.sub (.add (.label "a") (.int64 3)) .before_current_instruction) ==
+  some (.pcRel "a" 3)
+
+/-! ## Further checker rules -/
+
+#guard kinds [⟨.data, [Item.label "x", Item.kraken (.word 4 (.sub (.label "x") (.label "y")))]⟩,
+    ⟨.rodata, [Item.label "y", Item.symModified 4 .got ".Lz" 0, Item.label ".Lz"]⟩]
+    [{ name := "x", definition := some (.atLabel (.bytes 4)) },
+     { name := "y", definition := some (.atLabel (.bytes 4)) }] ==
+  [.diffSections "x" "y", .modifierNotSymbol ".Lz"]
+#guard kinds [⟨.data, [Item.symModified 4 .got "a,b" 0]⟩] [{ name := "a,b" }] ==
+  [.quotedNameUnderModifier "a,b"]
+#guard kinds [⟨.rodataCst8, [Item.int 4 42]⟩, ⟨.rodataStr, [Item.bytes ⟨#[0x61]⟩]⟩,
+    ⟨.rodataCst16, [Item.zero 8, Item.label ".La", Item.zero 8]⟩,
+    ⟨.rodataCst8, [Item.align 4, Item.zero 8]⟩, ⟨.rodataCst8, [Item.symAbs 8 ".Lb" 0]⟩,
+    ⟨.rodataStr, [Item.cstring "ok", Item.label ".Lb", Item.zero 0]⟩,
+    ⟨.rodataCst16, [Item.align 4, Item.label ".Lc", Item.zero 16]⟩] [] ==
+  [.mergeContents ".rodata.cst8", .mergeContents ".rodata.str1.1", .mergeContents ".rodata.cst16",
+   .mergeContents ".rodata.cst8", .mergeContents ".rodata.cst8"]
+#guard kinds [⟨.custom ".L0_0" {}, [Item.label ".L0_0", Item.label ".L\x00", Item.label ".data"]⟩] [] ==
+  [.labelIsSectionName ".L0_0", .invalidLabelName ".L\x00", .labelIsSectionName ".data",
+   .labelNotSymbol ".data"]
+#guard kinds [⟨.text, [Item.cfi .startproc, Item.cfi .rememberState, Item.cfi .restoreState,
+    Item.cfi .restoreState, Item.cfi (.offset 6 (-12)), Item.cfi (.offset 6 (-16)),
+    Item.cfi .endproc]⟩] [] ==
+  [.cfiRestoreWithoutRemember, .badCfiOffset (-12)]
+#guard kinds [⟨.custom ".x" { alloc := false, exec := true }, [Item.loc 1 1 1, ret]⟩,
+    ⟨.text, [Item.loc 1 (2 ^ 32) 0, Item.loc 1 1 (2 ^ 32), Item.loc 1 (2 ^ 32 - 1) (2 ^ 32 - 1)]⟩]
+    [] ["a.c", "b\x00.c"] ==
+  [.locOutsideCode, .badLocLine, .badLocLine, .badFileName "b\x00.c"]
+#guard kinds [⟨.data, [Item.label "x"]⟩]
+    [{ name := "x", definition := some (.atLabel (.bytes (2 ^ 64))) },
+     { name := "c", type := .object, definition := some (.common (2 ^ 64) 8) },
+     { name := "d", type := .object, definition := some (.common (2 ^ 64 - 1) 8) }] ==
+  [.sizeTooLarge "x", .sizeTooLarge "c"]
+#guard kinds [⟨.custom ".tdata.x" {}, []⟩, ⟨.custom ".text.hot" { exec := true }, []⟩,
+    ⟨.custom ".text.y" { write := true, exec := true }, []⟩,
+    ⟨.custom ".rodata.cst4" { merge := true, entsize := 4 }, []⟩,
+    ⟨.custom ".init_array" {}, []⟩, ⟨.custom ".note.x" {}, []⟩, ⟨.custom ".datax" {}, []⟩] [] ==
+  [.sectionFamilyFlags ".tdata.x", .sectionFamilyFlags ".text.y", .reservedSectionName ".init_array",
+   .reservedSectionName ".note.x"]
+#guard kinds [⟨.text, [Item.instr (op (.jmp (.rel (.int64 0)))), Item.instr (op (.nop 12))]⟩] [] ==
+  [.form .unanchoredBranch, .form (.nopLength 12)]
+#guard !validName "x@GOTPCREL" && !validName "f@@V1"

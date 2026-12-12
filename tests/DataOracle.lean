@@ -2,7 +2,7 @@
 Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
-import LeanX86Asm.Program.Print
+import LeanX86Asm.Program.X86
 import LeanX86Asm.Program.Check
 
 /-!
@@ -29,6 +29,8 @@ Usage: `data-oracle [quick|large] [SEED] [TMPDIR]`.
 -/
 
 open LeanX86Asm Names
+
+instance : Inhabited SymModifier := ⟨.got⟩
 
 /-! ## Random numbers (SplitMix64) -/
 
@@ -62,6 +64,10 @@ inductive Exp where
   | absW (n : Nat) (sym : String) (a : Int)
   | pcW (n : Nat) (sym : String) (a : Int)
   | diffW (n : Nat) (l1 l2 : String)
+  /-- `sym@m + a`: a relocation of the modifier's type. -/
+  | modW (n : Nat) (m : SymModifier) (sym : String) (a : Int)
+  /-- `n` bytes the assembler chooses (multi-byte no-ops). -/
+  | pad (n : Nat)
   | nothing
   deriving Inhabited
 
@@ -77,6 +83,8 @@ inductive PItem where
   | abs (n pick : Nat) (a : Int)
   | pc (n pick : Nat) (a : Int)
   | diff (n pick1 pick2 : Nat)
+  /-- `sym@m + a`, the symbol picked among symbol-table entries (TLS ones for TLS modifiers). -/
+  | modW (n : Nat) (m : SymModifier) (pick : Nat) (a : Int)
   deriving Inhabited
 
 def instrItem (op : Operation .W64) : Item x86_64 := .instr (.regular .W64 .W64 op false)
@@ -91,7 +99,8 @@ def pBytes (bs : List UInt8) : PItem := .ready (Item.bytes ⟨bs.toArray⟩) (.b
 def pInt (n : Nat) (v : Int) : PItem :=
   match (Item.int? n v : Option (Item x86_64)) with
   | some it => .ready it (.bytes (expectLE n v))
-  | none => .ready (Item.zero 0) .nothing
+  -- A rejected valid value must fail the comparison, so the expectation stays.
+  | none => .ready (Item.zero 0) (.bytes (expectLE n v))
 def pConstWord (n : Nat) (v : Int64) : PItem :=
   .ready (Item.kraken (.word n (.int64 v))) (.bytes (expectLE n v.toInt))
 def pCfi (c : CfiDirective) : PItem := .ready (.cfi c) .nothing
@@ -108,7 +117,7 @@ structure Draft where
 /-- The item size of a pre-item, when known without layout (for object sizes). -/
 def PItem.size : PItem → Nat
   | .ready _ (.bytes bs) => bs.length
-  | .abs n .. | .pc n .. | .diff n .. => n
+  | .abs n .. | .pc n .. | .diff n .. | .modW n .. => n
   | _ => 0
 
 /-- Interesting values for an integer of `n` bytes. -/
@@ -120,7 +129,7 @@ def intValue (n : Nat) : Gen Int := do
 
 /-- Characters for weird names: printable ASCII and a few multi-byte UTF-8 characters. -/
 def nameChars : List Char :=
-  (List.range 95).map (fun i => Char.ofNat (32 + i)) ++ ['é', '€', 'ß', '😀', 'λ']
+  ((List.range 95).map (fun i => Char.ofNat (32 + i))).filter (· != '@') ++ ['é', '€', 'ß', '😀', 'λ']
 
 /-- A symbol name, unique through the index; weird (quoted) with some probability. -/
 def genName (idx : Nat) : Gen String := do
@@ -143,7 +152,7 @@ def genBytes (len : Nat) (text : Bool) : Gen (List UInt8) := do
 
 /-- One data item for a progbits data section (`tls`: no references, as in `.tdata`). -/
 def genDataItem : Gen PItem := do
-  match ← below 11 with
+  match ← below 12 with
   | 0 | 1 => let n ← pick [1, 2, 4, 8]; return pInt n (← intValue n)
   | 2 => return .ready (Item.float32Bits (← next).toUInt32) .nothing  -- expectation fixed below
   | 3 => return .ready (Item.float64Bits (← next)) .nothing
@@ -155,6 +164,10 @@ def genDataItem : Gen PItem := do
   | 7 => return .abs (← pick [1, 2, 4, 8]) (← below 1000) ((← below 17 : Nat) - 8 : Int)
   | 8 => return .pc (← pick [4, 8]) (← below 1000) ((← below 17 : Nat) - 8 : Int)
   | 9 => return .diff (← pick [4, 8]) (← below 1000) (← below 1000)
+  | 10 =>
+    let m ← pick [SymModifier.got, .gottpoff, .tlsgd, .tlsld, .tpoff, .dtpoff]
+    let n ← if m.pcRelative then pure 4 else pick [4, 8]
+    return .modW n m (← below 1000) ((← below 17 : Nat) - 8 : Int)
   | _ => let n ← pick [1, 2, 4, 8]; return pConstWord n (Int64.ofInt (← intValue n))
 
 /-- Fixes the expectation of float items (whose bits are only known inside the item). -/
@@ -199,6 +212,7 @@ def genFragment (s : SectionName) : GenP (Array PItem) := do
   if cfi then out := out.push (pCfi .startproc)
   for _ in [0:count] do
     let k ← liftG (below 6)
+    let k := if s.flags.merge then min k (Nat.log2 s.flags.entsize) else k
     let aligned ← liftG (chance 1 2)
     if aligned then out := out.push (pAlign k)
     let (b, v) ← liftG genBindVis
@@ -209,6 +223,9 @@ def genFragment (s : SectionName) : GenP (Array PItem) := do
       out := out.push (pLabel name)
       if ← liftG (chance 1 2) then out := out.push pEndbr
       for _ in [0:← liftG (below 4)] do out := out.push pNop
+      if ← liftG (chance 1 2) then
+        let n := (← liftG (below 9)) + 1
+        out := out.push (.ready (instrItem (.nop n)) (if n == 1 then .bytes [0x90] else .pad n))
       if ← liftG (chance 1 3) then out := out.push (pLoc 1 (← liftG (below 1000)) (← liftG (below 80)))
       out := out.push pRet
       out := out.push (pLabel endL)
@@ -232,7 +249,7 @@ def genFragment (s : SectionName) : GenP (Array PItem) := do
             let it ← liftG genDataItem
             -- No relocations in TLS data.
             let it := if s.isTls then match it with
-              | .abs .. | .pc .. => pInt 4 7 | i => i else it
+              | .abs .. | .pc .. | .modW .. => pInt 4 7 | i => i else it
             items := items.push (fixFloat it)
           pure items
       let size := (body.toList.map PItem.size).sum
@@ -258,14 +275,16 @@ def customFlags : List SectionFlags :=
    { write := true, nobits := true }, { alloc := false }, { alloc := false, write := true },
    { alloc := false, merge := true, strings := true, entsize := 1 }]
 
-def customNames : List String := [".c.sec", "my sec", "q\"s,1", "-dash.2", ".x\\y", "_c-3"]
+def customNames : List String := [".c.sec", "my  sec", ".text.hot", "q\"s,1", "-dash.2", ".x\\y", "_c-3"]
 
 /-- A random program. -/
 def genProgram : GenP Unit := do
   -- A per-program assignment of flags to custom names, so repeated names agree.
   let mut customs : Array SectionName := #[]
   for n in customNames do
-    customs := customs.push (.custom n (← liftG (pick customFlags)))
+    -- `.text.…` names must have the code flags.
+    let f ← if n.startsWith ".text." then pure { exec := true } else liftG (pick customFlags)
+    customs := customs.push (.custom n f)
   let kinds := [SectionName.text, .data, .rodata, .rodataStr, .rodataCst8, .rodataCst16, .bss,
     .tdata, .tbss] ++ customs.toList
   let nfrag ← liftG (below 8)
@@ -288,9 +307,8 @@ def genProgram : GenP Unit := do
     addSym { name, binding := if b == .«local» then .global else b, visibility := v,
              type := ← liftG (pick [.notype, .function, .object]) }
   let cet ← liftG (chance 1 2)
-  let shstk ← liftG (chance 1 2)
   modify fun st =>
-    { st with draft := { st.draft with sections := secs, files := ["gen.c"], opts := { cet, shstk } } }
+    { st with draft := { st.draft with sections := secs, files := ["gen.c"], opts := { cet } } }
 
 /-! ## Boundary programs -/
 
@@ -324,6 +342,10 @@ def comboProgram : Draft := Id.run do
     .abs 2 5 0, .abs 1 6 0, .diff 4 0 1])
   return { sections := secs, symbols := syms, files := [], opts := { cet := true } }
 
+/-- Every byte value, each followed by the digit `7` (so octal escapes must have three digits),
+with enough printable bytes that the printer uses `.ascii`. -/
+def allAscii : List UInt8 := (List.range 256).flatMap fun b => [b.toUInt8, 0x37]
+
 /-- String escaping: every byte value, long strings, all byte pairs around quotes and
 backslashes, and every standard section kind. -/
 def stringProgram : Draft :=
@@ -335,7 +357,7 @@ def stringProgram : Draft :=
     [0, 1, -1, 2 ^ (b - 1) - 1, -(2 ^ (b - 1)), 2 ^ b - 1, 2 ^ (b - 1)].map (pInt n)
   { sections := #[
       (.rodata, #[pLabel "all", pBytes all, pLabel "tricky", pBytes tricky, pLabel "long",
-        pBytes long, pLabel "empty", pBytes []]),
+        pBytes long, pLabel "empty", pBytes [], pLabel "allascii", pBytes allAscii]),
       (.rodataStr, #[pLabel ".Ls", pBytes ("hello\n\"w\\orld\"".toUTF8.toList ++ [0])]),
       (.rodataCst8, #[pLabel ".Lc8", pBytes (expectLE 8 0x3ff0000000000000)]),
       (.rodataCst16, #[pLabel ".Lc16", pBytes (expectLE 16 (2 ^ 127 + 5))]),
@@ -353,16 +375,17 @@ def stringProgram : Draft :=
       { name := "long", binding := .weak, type := .object,
         definition := some (.atLabel (.bytes 5000)) },
       { name := "empty", type := .object, definition := some (.atLabel (.bytes 0)) },
+      { name := "allascii", type := .object, definition := some (.atLabel (.bytes 512)) },
       { name := "ints", type := .object, definition := some (.atLabel (.bytes 60)) },
       { name := "b", type := .object, definition := some (.atLabel (.bytes 100) 6) },
       { name := "tb", type := .tlsObject, definition := some (.atLabel (.bytes 8) 3) },
       { name := "td", type := .tlsObject, definition := some (.atLabel (.bytes 8)) },
       { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".L0_0") 4) }],
-    files := ["str\"ing\\s.c"], opts := { cet := true, shstk := true } }
+    files := ["str\"ing\\s.c"], opts := { cet := true } }
 
 /-- Unusual symbol and section names. -/
 def nameProgram : Draft :=
-  let names := ["a b", "q\"uote", "back\\slash", "dollar$", "at@sym", "9digit", ".dot", "é€😀",
+  let names := ["a b", "q\"uote", "back\\slash", "dollar$", "at-sym", "9digit", ".dot", "é€😀",
     "#hash", "comma,", "colon:", "plus+minus-", "(paren)", "semi;", "tab-free~`'", "."]
   let secs := names.zipIdx.map fun (n, i) =>
     let s : SectionName := if i % 2 == 0 then .data else .custom "my sec, \"q\" \\" { write := true }
@@ -394,6 +417,12 @@ def Draft.finalize (d : Draft) : Final := Id.run do
   let cands := (defined.filter (!isTlsLabel ·)) ++ extra
   let candsArr := cands.toArray
   let target (i : Nat) : Option String := candsArr[i % candsArr.size]?
+  -- Symbol-table entries, for modifiers: TLS symbols for the TLS modifiers, others otherwise.
+  -- Only plain names are accepted under modifiers.
+  let tlsSyms := (d.symbols.toList.filter fun s =>
+    s.definition.isSome && isTlsLabel s.name && Names.isPlain s.name).map (·.name) |>.toArray
+  let otherSyms := (d.symbols.toList.filter fun s =>
+    !isTlsLabel s.name && Names.isPlain s.name).map (·.name) |>.toArray
   let mut secs := #[]
   let mut exps := #[]
   for (s, ps) in d.sections do
@@ -418,6 +447,12 @@ def Draft.finalize (d : Draft) : Final := Id.run do
         | some l1, some l2 => items := items.push (.kraken (.word n (.sub (.label l1) (.label l2))))
                               es := es.push (.diffW n l1 l2)
         | _, _ => pure ()
+      | .modW n m i a =>
+        let pool := if m == .got || m == .plt then otherSyms else tlsSyms
+        match pool[i % pool.size]? with
+        | some t => items := items.push (Item.symModified n m t (Int64.ofInt a))
+                    es := es.push (.modW n m t a)
+        | none => pure ()
     secs := secs.push ({ name := s, items := items.toList } : Section x86_64)
     exps := exps.push (s, es.toList)
   return { prog := { sections := secs.toList, symbols := d.symbols.toList, files := d.files },
@@ -457,6 +492,14 @@ structure Model where
 def relocType (pc : Bool) (n : Nat) : String :=
   (if pc then "R_X86_64_PC" else "R_X86_64_") ++ toString (8 * n)
 
+/-- The relocation `as` emits for `sym@m` in an `n`-byte data word. -/
+def modRelocType (m : SymModifier) (n : Nat) : String :=
+  match m with
+  | .got => "R_X86_64_GOTPCREL" | .plt => "R_X86_64_PLT32" | .gottpoff => "R_X86_64_GOTTPOFF"
+  | .tlsgd => "R_X86_64_TLSGD" | .tlsld => "R_X86_64_TLSLD"
+  | .tpoff => if n == 8 then "R_X86_64_TPOFF64" else "R_X86_64_TPOFF32"
+  | .dtpoff => if n == 8 then "R_X86_64_DTPOFF64" else "R_X86_64_DTPOFF32"
+
 def Model.secIdx (m : Model) (name : String) : Option Nat :=
   m.secs.findIdx? (·.name == name)
 
@@ -477,7 +520,8 @@ def layout (f : Final) : Model := Id.run do
         e := { e with bytes := e.bytes ++ Array.replicate pad fill, log2Align := max e.log2Align k }
       | .label l => m := { m with labels := m.labels.insert l (s.name, e.bytes.size) }
       -- Relocated fields are zero; resolved words are checked separately.
-      | .absW n .. => e := { e with bytes := e.bytes ++ Array.replicate n (some 0) }
+      | .absW n .. | .modW n .. => e := { e with bytes := e.bytes ++ Array.replicate n (some 0) }
+      | .pad n => e := { e with bytes := e.bytes ++ Array.replicate n none }
       | .pcW n .. | .diffW n .. => e := { e with bytes := e.bytes ++ Array.replicate n none }
       | .nothing => pure ()
     m := { m with secs := m.secs.set! idx e }
@@ -515,6 +559,23 @@ structure ASec where
   align : Nat
   deriving Repr, Inhabited
 
+/-- The text of the first `k` blank-separated tokens of `s` (after its first character, a
+blank), keeping the blanks between them. -/
+def prefixTokens (k : Nat) (s : String) : String := Id.run do
+  let mut out := ""
+  let mut seen := 0
+  let mut inTok := false
+  for c in (s.toList.drop 1) do
+    if c == ' ' then
+      if inTok then
+        inTok := false
+        if seen == k then break
+    else if !inTok then
+      inTok := true
+      seen := seen + 1
+    out := out.push c
+  return String.ofList (out.toList.reverse.dropWhile (· == ' ')).reverse
+
 /-- `readelf -SW`: fields are read from the right, since names may contain spaces and the flag
 column may be empty (the 16-digit address column tells which). -/
 def parseSections (out : String) : List ASec :=
@@ -532,7 +593,7 @@ def parseSections (out : String) : List ASec :=
     let (flags, es, size, ty, nameEnd) :=
       if noFlags then ("", t[n-4]!, t[n-5]!, t[n-8]!, n - 8)
       else (t[n-4]!, t[n-5]!, t[n-6]!, t[n-9]!, n - 9)
-    return { idx, name := " ".intercalate (t.extract 0 nameEnd).toList, type := ty, flags,
+    return { idx, name := prefixTokens nameEnd rest, type := ty, flags,
              entsize := (hexVal es).getD 0, size := (hexVal size).getD 0, align := al }
 
 structure ASym where
@@ -688,13 +749,13 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
   | some a => if a.flags != "" || a.type != "PROGBITS" then fail s!".note.GNU-stack: {repr a}"
   | none => fail ".note.GNU-stack missing"
   let ibt := (o.notes.splitOn "x86 feature: IBT").length > 1
-  let both := (o.notes.splitOn "x86 feature: IBT, SHSTK").length > 1
-  if ibt != f.opts.cet || both != (f.opts.cet && f.opts.shstk) then
-    fail s!"CET note: cet={f.opts.cet} shstk={f.opts.shstk}, readelf -n:\n{o.notes}"
+  let shstk := (o.notes.splitOn "SHSTK").length > 1
+  if ibt != f.opts.cet || shstk then
+    fail s!"CET note: cet={f.opts.cet}, readelf -n:\n{o.notes}"
   -- Symbols.
   let named := o.syms.filter fun s => s.name != "" && s.type != "SECTION" && s.type != "FILE"
   let referenced := f.exps.flatMap fun (_, es) => es.filterMap fun
-    | .absW _ t _ | .pcW _ t _ => some t
+    | .absW _ t _ | .pcW _ t _ | .modW _ _ t _ => some t
     | _ => none
   let mut nsyms := 0
   for s in f.prog.symbols do
@@ -724,7 +785,8 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
   let expectedNames := (f.prog.symbols.filter fun s =>
     !(s.definition.isNone && s.binding == .weak && !referenced.contains s.name)).map (displayName ·.name)
   for a in named do
-    unless expectedNames.contains a.name || a.name.startsWith ".L" do
+    unless expectedNames.contains a.name || a.name.startsWith ".L" ||
+        a.name == "_GLOBAL_OFFSET_TABLE_" do
       fail s!"unexpected symbol {a.name}"
   -- Relocations: expected from the words.
   let symInfo (n : String) := f.prog.symbols.find? (·.name == n)
@@ -747,6 +809,11 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
     for x in es do
       match x with
       | .bytes bs => off := off + bs.length
+      | .pad n => off := off + n
+      | .modW n m t a =>
+        let (tg, ad) := normExpected t a
+        expRels := expRels.push (s.name, off, modRelocType m n, tg, ad)
+        off := off + n
       | .align k => off := off + (2 ^ k - off % 2 ^ k) % 2 ^ k
       | .absW n t a =>
         let (tg, ad) := normExpected t a
@@ -809,11 +876,15 @@ def runOne (dir : String) (tag : String) (d : Draft) : IO (Array String × Nat �
   IO.FS.writeFile src (f.prog.print f.opts)
   let (rc, _, err) ← run "as" #["--64", "--fatal-warnings", src, "-o", obj]
   if rc != 0 then return (#[s!"{tag}: as fails ({src}):\n{err}"], 0, 0, 0)
-  let (_, secs, _) ← run "readelf" #["-SW", obj]
-  let (_, syms, _) ← run "readelf" #["-sW", "--unicode=hex", obj]
-  let (_, rels, _) ← run "readelf" #["-rW", "--unicode=hex", obj]
-  let (_, notes, _) ← run "readelf" #["-nW", obj]
-  let (_, contents, _) ← run "objdump" #["-s", obj]
+  let mut outs := #[]
+  for (cmd, args) in [("readelf", #["-SW", obj]), ("readelf", #["-sW", "--unicode=hex", obj]),
+      ("readelf", #["-rW", "--unicode=hex", obj]), ("readelf", #["-nW", obj]),
+      ("objdump", #["-s", obj])] do
+    let (rc, out, err) ← run cmd args
+    if rc != 0 || !err.isEmpty then
+      return (#[s!"{tag}: {cmd} {args} fails ({rc}):\n{err}"], 0, 0, 0)
+    outs := outs.push out
+  let (secs, syms, rels, notes, contents) := (outs[0]!, outs[1]!, outs[2]!, outs[3]!, outs[4]!)
   let o : Obj := { secs := parseSections secs, syms := parseSymbols syms, rels := parseRelocs rels,
                    contents := parseContents contents, notes }
   let (counts, msgs) ← (compare f (layout f) o).run #[]
@@ -835,6 +906,10 @@ def main (args : List String) : IO UInt32 := do
     let st := ((genProgram.run {}).run (UInt64.ofNat (seed * 1000003 + i))).1.2
     (s!"r{i}", st.draft)
   let mut failures := 0
+  -- The all-bytes fixture must go through the `.ascii` escape path.
+  unless (Print.byteLines ⟨allAscii.toArray⟩).all (·.startsWith "\t.ascii ") do
+    IO.eprintln "FAIL the all-bytes fixture is not printed with .ascii"
+    failures := failures + 1
   let mut totals := (0, 0, 0)
   for (tag, d) in fixed ++ random do
     let (msgs, ns, nsy, nr) ← runOne dir tag d

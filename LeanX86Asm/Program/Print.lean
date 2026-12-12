@@ -9,9 +9,11 @@ public import LeanX86Asm.Program.Names
 /-!
 # Printing programs as GNU `as` source
 
-`Program.print` writes a `Program x86_64` as AT&T-syntax GNU assembler source. Instructions are
-printed by Kraken's printer (`Kraken.X64.ATT.instr`); everything else — sections, symbol
-attributes, data, alignment, line information, CFI and the ELF notes — is printed here.
+`Program.print` writes a program as GNU assembler source. The architecture supplies the
+rendering of instructions, data words, code alignment and the CET note (`Arch.printInstr`,
+`printWord`, `printCodeAlign`, `cetNote`; for x86-64 see `LeanX86Asm.Program.X86`); sections,
+symbol attributes, raw data, zero fill, line information, CFI and `.note.GNU-stack` are printed
+here for every architecture.
 
 The output has this shape, in this order:
 
@@ -23,12 +25,10 @@ The output has this shape, in this order:
    entry size, then its items;
 4. `.size` for each symbol defined at a label, and `.comm` for each common symbol;
 5. `.section .note.GNU-stack,"",@progbits` (always);
-6. with `cet`, a `.note.gnu.property` note (x86-64 psABI) declaring IBT, and SHSTK when
-   `shstk` is also set.
+6. with `cet`, the architecture's CET note (for x86-64, a `.note.gnu.property` note declaring
+   IBT; SHSTK is never declared until the milestone-11 checker can establish it).
 
-The printer does not check the program; see `LeanX86Asm.Check`. In particular, Kraken's
-instruction printer writes labels unquoted, so the checker rejects instructions that refer to
-names needing quotes (a gap recorded in `docs/KRAKEN.md`).
+The printer does not check the program; it is faithful on programs `Program.check` accepts.
 -/
 
 @[expose] public section
@@ -39,12 +39,8 @@ open Names
 
 /-- Printer options. -/
 structure PrintOptions where
-  /-- Emit the `.note.gnu.property` note declaring Intel CET IBT (`--cet`). -/
+  /-- Emit the architecture's note declaring control-flow protection (`--cet`: IBT). -/
   cet : Bool := false
-  /-- Also declare SHSTK (shadow-stack compatibility) in the note. Only set this when every
-  function in the object is shadow-stack compatible; the checker that establishes this is later
-  work (milestone 11). Ignored without `cet`. -/
-  shstk : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 namespace Print
@@ -98,21 +94,6 @@ def int64Lit (i : Int64) : String :=
   if i == Int64.minValue then "(-9223372036854775807-1)"
   else if i < 0 then s!"({i})" else toString i
 
-/-- A constant expression in a data word of `size` bytes. Names are quoted when needed,
-`before_current_instruction` is `.` (the word's address) and `after_current_instruction` is
-`(.+size)`. Right operands of `+`/`-` are parenthesised when compound, so the printed
-expression has the AST's structure (`as` evaluates `+` and `-` left to right). -/
-def const (size : Nat) (e : ConstExpr) (paren : Bool := false) : String :=
-  match e with
-  | .label l => quote l
-  | .int64 i => int64Lit i
-  | .before_current_instruction => "."
-  | .after_current_instruction => s!"(.+{size})"
-  | .add a b => wrap s!"{const size a}+{const size b true}"
-  | .sub a b => wrap s!"{const size a}-{const size b true}"
-where
-  wrap (s : String) : String := if paren then "(" ++ s ++ ")" else s
-
 /-- The flag string of a `.section` directive. -/
 def flagString (f : SectionFlags) : String :=
   (if f.alloc then "a" else "") ++ (if f.write then "w" else "") ++ (if f.exec then "x" else "") ++
@@ -138,20 +119,22 @@ def cfi : CfiDirective → String
   | .restoreState => "\t.cfi_restore_state"
 
 /-- The lines of one item of a section `s`. -/
-def item (s : SectionName) : Item x86_64 → List String
-  | .kraken (.instr i) => ["\t" ++ Kraken.X64.ATT.instr i]
+def item {A : Arch} (s : SectionName) : Item A → List String
+  | .kraken (.instr i) => ["\t" ++ A.printInstr i]
   | .kraken (.label l) => [quote l ++ ":"]
   | .kraken (.byteArray b) => byteLines b
-  | .kraken (.word n e) => [s!"\t{_root_.dataWordDirective n} {const n e}"]
+  | .kraken (.word n e) => ["\t" ++ A.printWord n e]
   | .zero 0 => []
   | .zero n => [s!"\t.zero {n}"]
-  -- In code sections `as` pads with no-ops, in `@nobits` sections there is nothing to fill.
-  | .align k => [if s.isCode || s.isNobits then s!"\t.p2align {k}" else s!"\t.p2align {k},0"]
+  -- In code sections the architecture pads with no-ops; in `@nobits` sections there is nothing
+  -- to fill.
+  | .align k => [if s.isCode then "\t" ++ A.printCodeAlign k
+      else if s.isNobits then s!"\t.p2align {k}" else s!"\t.p2align {k},0"]
   | .loc f l c => [s!"\t.loc {f} {l} {c}"]
   | .cfi c => [cfi c]
 
 /-- The lines of a section fragment. -/
-def «section» (s : Section x86_64) : List String :=
+def «section» {A : Arch} (s : Section A) : List String :=
   sectionDirective s.name :: s.items.flatMap (item s.name)
 
 /-- Declarations preceding the sections. -/
@@ -183,29 +166,14 @@ def symbolDefs (s : Symbol) : List String :=
   | some (.atLabel (.untilLabel e) _) => [s!"\t.size {n}, {quote e}-{n}"]
   | some (.common size align) => [s!"\t.comm {n}, {size}, {align}"]
 
-/-- The `.note.gnu.property` note (x86-64 psABI, *Program Property*): one
-`NT_GNU_PROPERTY_TYPE_0` note owned by `"GNU"` holding `GNU_PROPERTY_X86_FEATURE_1_AND`
-(`0xc0000002`) with bit 0 (IBT) and, with `shstk`, bit 1 (SHSTK), padded to 8 bytes. -/
-def cetNote (shstk : Bool) : List String :=
-  [ "\t.section .note.gnu.property,\"a\",@note",
-    "\t.p2align 3",
-    "\t.long 4",            -- n_namesz: "GNU\0"
-    "\t.long 16",           -- n_descsz: pr_type, pr_datasz, pr_data, padding
-    "\t.long 5",            -- n_type: NT_GNU_PROPERTY_TYPE_0
-    "\t.ascii \"GNU\\000\"",
-    "\t.long 0xc0000002",   -- pr_type: GNU_PROPERTY_X86_FEATURE_1_AND
-    "\t.long 4",            -- pr_datasz
-    s!"\t.long {if shstk then 3 else 1}", -- IBT (1), SHSTK (2)
-    "\t.long 0" ]           -- padding to 8 bytes
-
 end Print
 
 /-- The program as GNU `as` AT&T source (see the module documentation for the layout). -/
-def Program.print (p : Program x86_64) (opts : PrintOptions := {}) : String :=
+def Program.print {A : Arch} (p : Program A) (opts : PrintOptions := {}) : String :=
   let files := p.files.zipIdx.map fun (f, i) => s!"\t.file {i + 1} {Print.stringLit f.toUTF8.toList}"
   let lines := files ++ p.symbols.flatMap Print.symbolDecls ++ p.sections.flatMap Print.section ++
     p.symbols.flatMap Print.symbolDefs ++ ["\t.section .note.GNU-stack,\"\",@progbits"] ++
-    (if opts.cet then Print.cetNote opts.shstk else [])
+    (if opts.cet then A.cetNote else [])
   String.join (lines.map (· ++ "\n"))
 
 end LeanX86Asm
