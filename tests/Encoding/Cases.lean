@@ -269,23 +269,6 @@ def memUses (a : AddrExpr) (aw : Width := .W64) : List Instr :=
   (if a.seg.isNone then [ins .W64 (.jmp (.mem a) true) (aw := aw), ins .W64 (.call (.mem a) true) (aw := aw)]
    else [])
 
-/-- Whether GNU `as` marks a `sym@GOTPCREL(%rip)` operand of `i` as relaxable (a 32- or 64-bit
-`mov` or ALU load, `test`, or an indirect `call`/`jmp`; observed with `as` as a black box). The
-encoder rejects these with a segment override, which a relaxing linker would drop. -/
-def relaxableGotUse : Instr → Bool
-  | .regular _ w op _ =>
-    let wide := w == .W32 || w == .W64
-    match op with
-    | .mov (.reg _) (.regOrMem (.mem _)) | .add (.reg _) (.regOrMem (.mem _))
-    | .or (.reg _) (.regOrMem (.mem _)) | .adc (.reg _) (.regOrMem (.mem _))
-    | .sbb (.reg _) (.regOrMem (.mem _)) | .and (.reg _) (.regOrMem (.mem _))
-    | .sub (.reg _) (.regOrMem (.mem _)) | .xor (.reg _) (.regOrMem (.mem _))
-    | .cmp (.reg _) (.regOrMem (.mem _)) | .test (.reg _) (.regOrMem (.mem _))
-    | .test (.mem _) (.regOrMem (.reg _)) => wide
-    | .jmp (.mem _) _ | .call (.mem _) _ => true
-    | _ => false
-  | _ => false
-
 /-- Symbol references with relocation modifiers: `@GOTPCREL` (in every role, so that the
 relaxable `GOTPCRELX`/`REX_GOTPCRELX` forms and the plain one all occur), `@gottpoff`, `@tlsgd`,
 `@tlsld` and `@PLT` `%rip`-relative operands and branch targets, and `@tpoff`/`@dtpoff`
@@ -297,13 +280,11 @@ def modifierCases (m : Mode) : G (List Instr) := do
   let others := [SymModifier.gottpoff, .tlsgd, .tlsld, .plt].map fun md => ConstExpr.sym md "tls"
   let ripMems := (got ++ others).map rip ++
     [rip (.add (.sym .gottpoff "tls") (i64 k))]
-  -- With a segment override, only the uses a linker can't relax (see `relaxableGotUse`).
-  let gotSeg := [{ rip (.sym .got "ext") with seg := some .fs }, { rip (.sym .got "ext") with seg := some .gs }]
+  -- (No `@GOTPCREL` with a segment override: the encoder refuses it; see `unsupported`.)
   -- A GOT reference to a symbol the file defines (the first instance's label): `as` keeps the
   -- relocation.
   let gotLocal := rip (.add (.sym .got "i_0") (i64 8))
   let uses := ripMems.flatMap memUses ++
-    (gotSeg.flatMap memUses).filter (!relaxableGotUse ·) ++
     [ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem gotLocal))),
      ins .W32 (.add (.reg (r32 .rdx)) (.regOrMem (.mem gotLocal))),
      ins .W64 (.mov (.mem gotLocal) (.reg (r64 .rcx))), ins .W64 (.call (.mem gotLocal) false),
@@ -707,9 +688,15 @@ def unsupported : List (String × Instr) := [
   ("a label difference as an immediate", ins .W64 (.mov (.reg (r64 .rax)) (.imm (.sub (.label "a") (.label "b"))))),
   ("movsx to the same width", ins .W32 (.movsx (.reg (r32 .rax)) (.reg (r32 .rbx)))),
   ("movzx to the same width", ins .W16 (.movzx (.reg (.low .rax .W16)) (.reg (.low .rbx .W16)))),
-  ("a relaxable @GOTPCREL load with %fs", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem
+  ("a @GOTPCREL load with %fs", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem
     { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .fs })))),
-  ("a relaxable @GOTPCREL indirect call with %gs", ins .W64 (.call (.mem
+  ("a 16-bit @GOTPCREL load with %fs", ins .W16 (.mov (.reg (.low .rax .W16)) (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .fs })))),
+  ("a @GOTPCREL+8 load with %gs", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := ripRel (.add (.sym .got "ext") (i64 8)), seg := some .gs })))),
+  ("a @GOTPCREL store with %fs", ins .W32 (.mov (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .fs }) (.reg (r32 .rcx)))),
+  ("a @GOTPCREL indirect call with %gs", ins .W64 (.call (.mem
     { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .gs }) false))
 ]
 

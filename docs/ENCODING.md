@@ -101,13 +101,18 @@ black box) emits `R_X86_64_GOTPCRELX` (no REX prefix) or `R_X86_64_REX_GOTPCRELX
 (`FF /2`, `FF /4`); plain `R_X86_64_GOTPCREL` everywhere else (`lea`, stores, 8- and 16-bit
 operands, `push`, `imul`, extensions, SSE, ALU with an immediate). We emit the same
 (`gotRelaxable` in `withModRM`), so that our objects match `as`'s byte for byte and a linker
-may relax them. A relaxable use with an `%fs:` or `%gs:` override (`movq
-%fs:sym@GOTPCREL(%rip), %rax`, `call *%gs:sym@GOTPCREL(%rip)`) is `unsupported`: `as` accepts it,
-but a linker that relaxes it drops the segment-relative access: GNU `ld` (2.41, observed as a
-black box) rewrites `movq %fs:v@GOTPCREL(%rip), %rax` for a locally bound `v` to `fs mov
-$v, %rax`, and emitting plain `R_X86_64_GOTPCREL` instead would not prevent it, since `ld` then
-rewrites the load to `lea %fs:v(%rip), %rax`. The non-relaxable uses (stores, 8- and 16-bit
-loads, ...) keep their override. `Fragment.resolve` applies these relocations as written (the
+may relax them.
+
+**No `@GOTPCREL` with a segment override.** A `@GOTPCREL` displacement with an `%fs:` or `%gs:`
+override is `unsupported` (`encodeMem`), on every instruction, at every width and with every
+addend, although `as` accepts it. GNU `ld` may relax a GOT reference into one that uses the
+symbol's address directly, depending on the instruction and the addend (and not only for the
+relaxable relocation kinds: observed as a black box, `ld` 2.41 rewrites `movq
+%fs:v@GOTPCREL(%rip), %rax` for a locally bound `v` to `fs mov $v, %rax`, and a 16-bit load with
+plain `R_X86_64_GOTPCREL` to a `lea`), and the segment-relative access would then be lost. Rather
+than model those rules, we refuse the combination entirely; this deliberately over-rejects some
+forms the linker leaves alone (such as `movq %gs:v@GOTPCREL+8(%rip), %rax`, or a store), and
+compiler output does not need any of them. `Fragment.resolve` applies these relocations as written (the
 GOT slot's address), which is what an unrelaxed link produces; a relaxed link may instead rewrite
 the instruction into an equivalent one that uses the symbol's address directly when the symbol binds
 locally, which `resolve` does not model.
@@ -249,7 +254,7 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   short branches with an absolute symbolic displacement (see above), a branch displacement with
   `@tpoff`/`@dtpoff`, a PC-relative modifier outside a `%rip`-relative displacement or a branch
   target, a direct branch to a modifier other than `@PLT` (except `jmp`/`jcc @GOTPCREL`,
-  unencodable), a relaxable `@GOTPCREL` use with an `%fs:`/`%gs:` override, `movsx`/`movzx`
+  unencodable), a `@GOTPCREL` displacement with an `%fs:`/`%gs:` override, `movsx`/`movzx`
   between operands of the same width (a discouraged alias of `mov` that GNU `as` accepts), and
   expressions that are not a single relocation. GNU `as` accepts all of these.
 * **featureDisabled**: `popcnt` (POPCNT), `lzcnt` (LZCNT/ABM), `tzcnt` (BMI1), `cmpxchg16b` (CX16).
@@ -321,17 +326,18 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   and accept the feature-gated and unsupported ones. Quick mode (CI) has ~15.6k instances, large
   mode (nightly, seed = run number) ~1.1M, with every register combination in each family.
 * The modifier families put `@GOTPCREL` in every role (so all three GOT kinds occur), and
-  `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes; `@GOTPCREL`
-  with `%fs:` and `%gs:` in the roles a linker can't relax (`relaxableGotUse`); `@GOTPCREL` of a
-  symbol the file defines (`i_0`, whose relocation `as` keeps: `compare` resolves only the plain
-  references to defined labels, and the text check expects a relocation for every modifier);
+  `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes (no
+  `@GOTPCREL` with a segment override); `@GOTPCREL` of a symbol the file defines
+  (`i_0`, whose relocation `as` keeps: `compare` resolves only the plain references to defined
+  labels, and the text check expects a relocation for every modifier);
   two modifier fixups in one instruction (`movq $tls@tpoff, slot@GOTPCREL(%rip)`, whose second
   relocation `objdump -w` prints on a continuation line, which `parseObjdump` attributes to the
   instruction before it); `@PLT` branch targets with addends, including `far@PLT-2^63` (addend
   `2^63-4` after wrapping, with `far@PLT` placed `2^63` bytes away so the field reaches); and
   `@tpoff`/`@dtpoff` in absolute, based and index-only displacements, sign-extended immediates
   and `movabs`. The unencodable samples include `jmp sym@GOTPCREL`, and the unsupported ones
-  (which `as` must accept) the relaxable `%fs:`/`%gs:` GOT loads and indirect calls.
+  (which `as` must accept) `%fs:`/`%gs:` GOT loads (64- and 16-bit, with an addend), stores and
+  indirect calls.
 * The text check keeps the address size
   of an absolute address: at 32 bits `objdump` must show `disp(,%eiz,1)` or (for `as`'s
   `moffs32`) `addr32`, with a 32-bit address; at 64 bits neither, with the 64-bit address.

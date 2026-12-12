@@ -376,16 +376,18 @@ def edgeFailures : List String :=
       [SymModifier.gottpoff, .tlsgd, .tlsld].all fun m =>
         encode (ins .W64 (.jmp (.rel (ripRel (.sym m "s"))) false)) matches .error (.unsupported _) ∧
         encode (ins .W64 (.call (.rel (ripRel (.add (.sym m "s") (i64 4)))) false)) matches .error (.unsupported _)),
-    ("a relaxable @GOTPCREL use with %fs/%gs is unsupported; a store is not relaxable",
-      let got (seg : Option Segment) : AddrExpr := { ripE (.sym .got "s") with seg }
-      encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (got (some .fs)))))) matches .error (.unsupported _) ∧
-      encode (ins .W32 (.add (.reg (r32 .rcx)) (.regOrMem (.mem (got (some .gs)))))) matches .error (.unsupported _) ∧
-      encode (ins .W64 (.test (.mem (got (some .fs))) (.reg (r64 .rdx)))) matches .error (.unsupported _) ∧
-      encode (ins .W64 (.jmp (.mem (got (some .gs))) false)) matches .error (.unsupported _) ∧
-      (encode (ins .W64 (.mov (.mem (got (some .fs))) (.reg (r64 .rax))))).toOption.map (·.fixups) ==
-        some [{ offset := 4, kind := .gotpcrel, symbol := "s", addend := -4 }] ∧
-      (encode (ins .W16 (.mov (.reg (.low .rax .W16)) (.regOrMem (.mem (got (some .fs))))))).toOption.map (·.fixups) ==
-        some [{ offset := 4, kind := .gotpcrel, symbol := "s", addend := -4 }]),
+    ("@GOTPCREL with %fs/%gs is unsupported, in every role and with every addend",
+      let got (seg : Option Segment) (k : Int := 0) : AddrExpr := { ripE (.add (.sym .got "s") (i64 k)) with seg }
+      [some Segment.fs, some .gs].all fun seg =>
+        encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (got seg))))) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (got seg 8))))) matches .error (.unsupported _) ∧
+        encode (ins .W16 (.mov (.reg (.low .rax .W16)) (.regOrMem (.mem (got seg))))) matches .error (.unsupported _) ∧
+        encode (ins .W32 (.add (.reg (r32 .rcx)) (.regOrMem (.mem (got seg))))) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.test (.mem (got seg)) (.reg (r64 .rdx)))) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.mov (.mem (got seg)) (.reg (r64 .rax)))) matches .error (.unsupported _) ∧
+        encode (ins .W8 (.add (.mem (got seg (-4))) (.imm (i64 1)))) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.jmp (.mem (got seg)) false)) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem { ripE (.sym .tlsgd "s") with seg })))) matches .ok _),
     ("a PC-relative addend wraps to signed 64 bits after the PC adjustment",
       (encode (ins .W64 (.call (.rel (ripRel (.add (.sym .plt "f") (i64 (-2 ^ 63))))) false))).toOption.map (·.fixups) ==
         some [{ offset := 1, kind := .plt32, symbol := "f", addend := 2 ^ 63 - 4 }] ∧

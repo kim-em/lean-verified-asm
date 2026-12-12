@@ -89,8 +89,16 @@ def disp32 (sx : Bool) : Value → Except EncodeError Field
 /-- Encode a memory operand (SDM Vol. 2A, Tables 2-2 and 2-3, and §2.2.1.6 for RIP-relative
 addressing). The displacement is omitted when it is the constant 0 and the base is not
 `%rbp`/`%r13`, is 8 bits when it is a constant in `[-128, 127]`, and is 32 bits otherwise.
-`sx` selects the relocation of a symbolic displacement (see `disp32`). -/
+`sx` selects the relocation of a symbolic displacement (see `disp32`).
+
+A `@GOTPCREL` displacement with an `%fs:` or `%gs:` override is rejected (unsupported, though
+GNU `as` accepts it), on every instruction and with every addend: a linker may relax a GOT
+reference, depending on the instruction and the addend, into one that uses the symbol's address
+directly (GNU `ld`, as a black box, rewrites such a load to an immediate move or a `lea`), and
+the segment override would then be lost. Compiler output doesn't need the combination. -/
 def encodeMem (sx : Bool) (m : Mem Value) : Except EncodeError RmEnc := do
+  if m.seg.isSome ∧ m.disp matches .sym _ _ _ (some .got) then
+    throw (.unsupported "a @GOTPCREL displacement with a segment override")
   match m.base, m.index with
   | some .rip, some _ => .error .ripWithIndex
   | some .rip, none => return { md := 0, rm := 5, disp := ← disp32 sx m.disp, seg := m.seg }
@@ -143,12 +151,7 @@ AMD64 psABI). Observed with `as` as a black box (default
 `-mrelax-relocations=yes`): a 32- or 64-bit `mov` load (`8B`), an ALU load (`03`, `0B`, `13`,
 `1B`, `23`, `2B`, `33`, `3B`), `test` (`85`), and an indirect `call` or `jmp` (`FF /2`, `FF /4`);
 every other use (`lea`, stores, 16-bit operands, `push`, `imul`, SSE, ...) stays
-`R_X86_64_GOTPCREL`.
-
-`withModRM` rejects (as unsupported) a relaxable use with an `%fs:` or `%gs:` override, such as
-`movq %fs:sym@GOTPCREL(%rip), %rax`: GNU `as` accepts it, but a linker that relaxes it drops the
-segment-relative access (GNU `ld`, as a black box, rewrites the load to an immediate move when
-`sym` binds locally, or to a `lea` if the relocation is plain `R_X86_64_GOTPCREL`). -/
+`R_X86_64_GOTPCREL`. -/
 def gotRelaxable (opsize : Bool) (opcode : List UInt8) (reg : Nat) : Bool :=
   match opcode with
   | [0xFF] => reg = 2 ∨ reg = 4
@@ -160,14 +163,12 @@ def withModRM (pfx : Prefixes) (rexW : Bool) (opcode : List UInt8) (reg : RegFie
     (rm : RmEnc) (imm : Field := .none) : Except EncodeError Encoding := do
   let rex ← rexOf rexW (8 ≤ reg.num) rm.rexX rm.rexB (reg.needsRex || rm.needsRex)
     (reg.highByte || rm.highByte)
-  let disp ← match rm.disp with
+  let disp := match rm.disp with
     | .sym .gotpcrel s k a =>
       if gotRelaxable pfx.opsize opcode (reg.num % 8) then
-        if rm.seg.isSome then
-          throw (.unsupported "a relaxable @GOTPCREL load with a segment override")
-        else pure (.sym (if rex.isSome then .rexGotpcrelx else .gotpcrelx) s k a)
-      else pure rm.disp
-    | d => pure d
+        .sym (if rex.isSome then .rexGotpcrelx else .gotpcrelx) s k a
+      else rm.disp
+    | d => d
   return { pfx := { pfx with seg := rm.seg }, rex, opcode, modrm := some ⟨rm.md, reg.num % 8, rm.rm⟩,
            sib := rm.sib, disp, imm }
 
