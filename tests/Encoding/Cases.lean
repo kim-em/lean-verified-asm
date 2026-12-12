@@ -36,16 +36,28 @@ or `nop` of a given length). -/
 structure Case where
   instr : Instr
   bs : BranchSize := .near
+  /-- Encode a 64-bit `mov` of an immediate to a register as `movabs` (see `encodeNorm`). -/
+  movabs : Bool := false
   oracle : Bool := true
+  /-- How to spell the instance for GNU `as`, where Kraken's printer doesn't say which encoding
+  is meant (`nop N`, `leavew`, `movabsq`). -/
+  spelling : Option String := none
 
 /-- A deterministic pseudo-random generator (a 64-bit linear congruential generator). -/
 abbrev G := StateM Nat
 
-def rand (lo hi : Int) : G Int := do
+/-- The high 32 bits of the next state (the generator's low bits are weak). -/
+def rand32 : G Nat := do
   let s ← get
   let s' := (6364136223846793005 * s + 1442695040888963407) % 2 ^ 64
   set s'
-  return lo + ((s' / 2 ^ 16 : Nat) : Int) % (hi - lo + 1)
+  return s' / 2 ^ 32
+
+/-- A value in `[lo, hi]`, from 64 random bits (so ranges up to `2^64` wide are covered). -/
+def rand (lo hi : Int) : G Int := do
+  let a ← rand32
+  let b ← rand32
+  return lo + ((a * 2 ^ 32 + b : Nat) : Int) % (hi - lo + 1)
 
 def rands (n : Nat) (lo hi : Int) : G (List Int) := (List.range n).mapM fun _ => rand lo hi
 
@@ -232,6 +244,13 @@ def accepted (m : Mode) : G (List Case) := do
       | .regular _ _ (.mov (.mem _) (.regOrMem (.mem _))) _ => false | _ => true) out
   out := add ((← movabsSamples m).flatMap fun v =>
     (regsOf .W64).map fun r => ins .W64 (.mov (.reg r) (.imm (i64 v)))) out
+  -- `movabs` on request, for symbols and constants.
+  for e in [sym, symPlus 8, symPlus (-4), i64 1, i64 (-1), i64 (2 ^ 40)] do
+    out := out ++ (regsOf .W64).map fun r =>
+      let i := ins .W64 (.mov (.reg r) (.imm e))
+      let att := Kraken.X64.ATT.instr i
+      ({ instr := i, movabs := true,
+         spelling := some ("movabsq" ++ (att.drop "movq".length).toString) } : Case)
   -- The accumulator and a 64-bit absolute address (`moffs`).
   let far ← rands (if m = .large then 8 else 2) (-2 ^ 63) (2 ^ 63 - 1)
   let farAddrs := ([2 ^ 31, 2 ^ 32, -2 ^ 31 - 1, 2 ^ 63 - 1, -2 ^ 63] ++
@@ -260,6 +279,11 @@ def accepted (m : Mode) : G (List Case) := do
   -- lea.
   for w in [Width.W16, .W32, .W64] do
     out := add ((pairs m (regsOf w) (mems.filter (·.seg.isNone))).map fun (d, a) => ins w (.lea d a)) out
+  -- A 16- or 32-bit lea with an unsigned 32-bit displacement.
+  for w in [Width.W16, .W32] do
+    out := add ([0x80000000, 0xFFFFFFFF, 0xFFFFFF80, 0xFFFFFF7F].flatMap fun d =>
+      [ins w (.lea (.low .rcx w) { base := some (.reg .rax), idx := none, disp := i64 d }),
+       ins w (.lea (.low .r9 w) { base := some (.reg .rbx), idx := some ⟨.r12, .W32⟩, disp := i64 d })]) out
   -- xchg, xadd, cmpxchg.
   for w in widths do
     for mk in [Operation.xchg (w := w), .xadd, .cmpxchg] do
@@ -334,9 +358,15 @@ def accepted (m : Mode) : G (List Case) := do
     out := add ((← immSamples m w).map fun v => ins w (.push (.imm (i64 v)))) out
     out := add ([sym, symPlus 8].map fun e => ins w (.push (.imm e))) out
   -- Nullary.
-  out := add [ins .W64 .ret, ins .W64 .leave, ins .W16 .leave, ins .W64 .ud2, ins .W64 .hlt, ins .W64 .endbr64,
-    ins .W64 .mfence, ins .W64 .cld, ins .W64 .std, ins .W64 (.nop 1)] out
-  out := out ++ ((List.range 9).map fun n => ({ instr := ins .W64 (.nop (n + 1)), oracle := false } : Case))
+  out := out.push { instr := ins .W16 .leave, spelling := some "leavew" }
+  out := add [ins .W64 .ret, ins .W64 .leave, ins .W64 .ud2, ins .W64 .hlt, ins .W64 .endbr64,
+    ins .W64 .mfence, ins .W64 .cld, ins .W64 .std] out
+  -- Multi-byte nops, spelled for GNU `as` as the SDM's forms.
+  let nopSpellings := ["nop", "xchg %ax, %ax", "nopl (%rax)", "{disp8} nopl 0(%rax)",
+    "{disp8} nopl 0(%rax,%rax,1)", "{disp8} nopw 0(%rax,%rax,1)", "{disp32} nopl 0(%rax)",
+    "{disp32} nopl 0(%rax,%rax,1)", "{disp32} nopw 0(%rax,%rax,1)"]
+  out := out ++ (nopSpellings.zipIdx.map fun (s, n) =>
+    ({ instr := ins .W64 (.nop (n + 1)), spelling := some s } : Case))
   for w in [Width.W16, .W32, .W64] do
     out := add [ins w .cbw, ins w .cwd] out
   for w in widths do
@@ -440,6 +470,8 @@ def unencodable : List (String × Instr) := [
   ("64-bit push immediate beyond imm32", ins .W64 (.push (.imm (i64 (-2 ^ 31 - 1))))),
   ("shift count out of range", ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 256)))),
   ("negative shift count", ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 (-1))))),
+  ("64-bit lea with an unsigned 32-bit displacement", ins .W64 (.lea (r64 .rcx)
+    { base := some (.reg .rax), idx := none, disp := i64 0xFFFFFFFF })),
   ("displacement beyond 32 bits", ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem
     { base := some (.reg .rax), idx := none, disp := i64 (2 ^ 31) })))),
   ("lea with a segment override", ins .W64 (.lea (r64 .rax) { base := some (.reg .rbx), idx := none, seg := some .fs })),

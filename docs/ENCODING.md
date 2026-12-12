@@ -209,29 +209,41 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   `highByteConflict` decides from the instruction's AT&T spelling (SDM Vol. 2A, §2.2.1.2), and
   every other instance must encode, or the round trip and the oracle fail. In quick mode,
   operand pairs walk the second list with a stride coprime to its length, so every boundary and
-  random value occurs.
+  random value occurs. Random values take 64 bits from the generator (two draws of its high
+  32 bits), so they cover ranges up to 2^64 wide, such as `movabs` immediates and `moffs`
+  addresses.
 * `tests/encoding-oracle.sh [quick|large] [SEED]` (`tests/EncodingOracle.lean`) prints every
-  instance with Kraken's AT&T printer (with `leavew` for a 16-bit `leave`), assembles with `as
-  --fatal-warnings`, and checks each instance:
+  instance with Kraken's AT&T printer, or with an explicit GNU `as` spelling where Kraken's
+  doesn't say which encoding is meant (`leavew`; `movabsq` for the `movabs` request; the SDM's
+  multi-byte `nop`s as `xchg %ax, %ax`, `nopl (%rax)`, `{disp8} nopl 0(%rax)`, …, `{disp32}
+  nopw 0(%rax,%rax,1)`), assembles with `as --fatal-warnings`, and checks each instance:
   - **bytes**: ours (local labels resolved at `as`'s addresses) equal `as`'s, or are a documented
     alternative (`knownAlt`, the self-`xchg` above: exactly the listed bytes on both sides), or
-    else both decode with our decoder to the same instruction, branches compared by target (so
-    a near `jcc` to a local label, which `as` relaxes to the short form, is checked too);
+    else both decode with our decoder to the same instruction, with branch and `%rip`-relative
+    displacements compared by their targets (so a near `jcc` to a local label, which `as`
+    relaxes to the short form, is checked too, as would be two SSE move forms of different
+    lengths with a `%rip`-relative operand);
   - **relocations** (`readelf -rW`): same symbol, type and addend (measured from the field's
     end), at the same offsets when the bytes are identical; and, fully resolved with the
     external symbols placed at addresses the fields can hold, our bytes with our fixups and
-    `as`'s bytes with its relocations both decode to `normalise` (branches by target), which
-    checks every fixup's offset against the field it fills in its own encoding;
-  - **text path** (`objdump -dr`): our bytes and fixups are written out as `.byte` and `.reloc`
-    and assembled; `objdump` must show each instance of both objects as exactly one instruction,
-    a branch to a local label must reach that label, and the two disassemblies must agree in
-    text and relocations (the documented alternatives in their listed texts).
+    `as`'s bytes with its relocations both decode to `normalise` (branch and `%rip` targets),
+    which checks every fixup's and relocation's offset against the field it fills in its own
+    encoding;
+  - **text path** (`objdump -drz`): our bytes and fixups are written out as `.byte` and `.reloc`
+    and assembled. `objdump` must show each instance of both objects as exactly one instruction,
+    and that instruction must match the original instance (`tests/Encoding/Objdump.lean`, which
+    parses `objdump`'s AT&T text: the mnemonic up to its size suffix, `lock`/`rep`, every
+    register by name and width, immediates, memory operands with segment, displacement, base,
+    index and scale at the address size, branch targets as addresses, and for operands from an
+    undefined symbol a relocation against it); `as`'s object is exempt only for the documented
+    alternatives, whose `as` bytes are a different instruction (`nop`). The two disassemblies
+    must agree in text and relocations, with relocation offsets compared only where the bytes
+    are identical (the documented alternatives in their listed texts).
   `as` must reject every unencodable sample (including every generated high-byte/REX conflict)
   and accept the feature-gated and unsupported ones. Quick mode (CI) has ~13k instances, large
   mode (nightly, seed = run number) ~1.07M, with every register combination in each family.
 * Instances the printer can't express are round-tripped but not given to `as`: `%rip` and absolute
-  addresses at a 32-bit address size, `nop` of length > 1 (Kraken prints `nop 5`, which GNU
-  `as` reads as a memory operand), and branches whose `.rel` displacement is an unanchored
+  addresses at a 32-bit address size, and branches whose `.rel` displacement is an unanchored
   symbol (Kraken prints `jmp sym`, which `as` reads as a branch to `sym`).
 * `LeanX86Asm/Decode/Proofs.lean` proves `Inverts` (`encodeNorm` accepts the normalised
   instruction, emits no fixups, and `decodeList` of its bytes gives back the instruction and its

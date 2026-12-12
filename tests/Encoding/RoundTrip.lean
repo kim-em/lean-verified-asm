@@ -31,13 +31,13 @@ overflow with these symbol addresses. -/
 def roundTrip (c : Case) (pc base : Int) (allowOverflow := false) : Option String :=
   let L := symbols pc base
   let att := Kraken.X64.ATT.instr c.instr
-  match encode c.instr c.bs with
+  match encode c.instr c.bs c.movabs with
   | .error e => some s!"{att}: encode failed: {e}"
   | .ok f =>
     match f.resolve L pc with
     | .error e => if allowOverflow then none else some s!"{att}: resolve failed: {e}"
     | .ok bytes =>
-      match normalise L pc c.instr c.bs, decodeList bytes with
+      match normalise L pc c.instr c.bs c.movabs, decodeList bytes with
       | .error e, _ => some s!"{att}: normalise failed: {e}"
       | _, .error e => some s!"{att}: [{hex bytes}] decode failed: {e}"
       | .ok n, .ok (d, len) =>
