@@ -32,4 +32,4 @@ srcDir = "tests"
 [[lean_lib]]
 name = "AuditFixture"
 srcDir = "tests"
-globs = ["AuditFixture.+"]
+globs = ["AuditFixture.Good"]

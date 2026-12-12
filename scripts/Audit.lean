@@ -74,6 +74,8 @@ partial def auditTheorem (env : Environment) (root : Name) : List String := Id.r
     let some ci := env.find? n | continue
     problems := problems ++ (problemsOf env n ci).toArray
     let deps := ci.type.getUsedConstants ++ ((ci.value? (allowOpaque := true)).map (·.getUsedConstants) |>.getD #[])
+      -- As in `#print axioms`: an inductive type depends on its constructors.
+      ++ (match ci with | .inductInfo v => v.ctors.toArray | _ => #[])
     for d in deps do
       unless seen.contains d do stack := stack.push d
   return problems.toList

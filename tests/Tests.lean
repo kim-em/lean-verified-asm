@@ -56,6 +56,10 @@ def cliTests : TestM Unit := do
   check "two inputs" <| rejects ["a.json", "b.json", "-o", "o"]
   check "two outputs" <| rejects ["a.json", "-o", "o", "-o", "p"]
   check "unknown option" <| rejects ["a.json", "-o", "o", "--fast"]
+  check "-o option" <| rejects ["a.json", "-o", "--cet"]
+  check "-o empty" <| rejects ["a.json", "-o", ""]
+  check "-o dash file" <| parses ["a.json", "-o", "./-x.s"] (·.output == "./-x.s")
+  check "empty input" <| rejects ["", "-o", "o"]
 
 def main : IO UInt32 := do
   let ((), failures) ← cliTests.run #[]

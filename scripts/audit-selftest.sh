@@ -1,24 +1,63 @@
 #!/usr/bin/env bash
-# Checks that the audit tool can fail: the negative fixture must be rejected with
-# every expected finding, and the positive fixture must pass.
+# Checks that both audits can fail. A negative fixture is generated in a scratch directory
+# (it is never part of the repository's Lean code), compiled, and must be rejected with
+# every expected finding; the positive fixture tests/AuditFixture/Good.lean must pass.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-lake build AuditFixture audit >/dev/null
-lake exe audit AuditFixture.Good
-if out=$(lake exe audit AuditFixture.Bad 2>&1); then
-  echo "audit-selftest: the negative fixture passed the audit" >&2; exit 1
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+fail() { echo "audit-selftest: $*" >&2; exit 1; }
+
+mkdir -p "$tmp/src/AuditBad"
+cat > "$tmp/src/AuditBad.lean" <<'LEAN'
+namespace AuditBad
+theorem usesSorry : 1 = 2 := sorry
+axiom myAxiom : False
+theorem usesAxiom : 1 = 2 := myAxiom.elim
+def slowImpl (n : Nat) : Nat := n
+@[implemented_by slowImpl] def overridden (n : Nat) : Nat := n
+theorem usesOverride : overridden 0 = 0 := rfl
+def other (n : Nat) : Nat := n
+attribute [implemented_by slowImpl] other
+theorem usesNativeDecide : 10 < 20 := by native_decide
+/-- An inductive whose constructor's type depends on an axiom. -/
+inductive Tainted : Prop where
+  | mk (h : myAxiom = myAxiom) : Tainted
+theorem usesTainted : Tainted = Tainted := rfl
+end AuditBad
+LEAN
+
+lake build audit AuditFixture >/dev/null
+lake exe audit AuditFixture.Good >/dev/null || fail "positive fixture rejected"
+
+# Semantic audit.
+mkdir -p "$tmp/olean"
+lake env lean --root="$tmp/src" "$tmp/src/AuditBad.lean" -o "$tmp/olean/AuditBad.olean" >/dev/null 2>&1 || fail "negative fixture did not compile"
+if out=$(LEAN_PATH="$tmp/olean:$(lake env printenv LEAN_PATH)" .lake/build/bin/audit AuditBad 2>&1); then
+  fail "the negative fixture passed the semantic audit"
 fi
 for expect in \
-  'theorem AuditFixture.usesSorry depends on axiom sorryAx' \
-  'theorem AuditFixture.usesAxiom depends on axiom AuditFixture.myAxiom' \
-  'theorem AuditFixture.usesOverride depends on @\[extern\]/@\[implemented_by\] on AuditFixture.overridden' \
-  'theorem AuditFixture.usesNativeDecide depends on axiom' \
-  'declares axiom AuditFixture.myAxiom' \
-  'AuditFixture.overridden has @\[extern\]/@\[implemented_by\]'; do
-  grep -q "$expect" <<<"$out" || { echo "audit-selftest: missing finding: $expect" >&2; echo "$out" >&2; exit 1; }
+  'theorem AuditBad.usesSorry depends on axiom sorryAx' \
+  'theorem AuditBad.usesAxiom depends on axiom AuditBad.myAxiom' \
+  'theorem AuditBad.usesOverride depends on @\[extern\]/@\[implemented_by\] on AuditBad.overridden' \
+  'theorem AuditBad.usesNativeDecide depends on axiom' \
+  'theorem AuditBad.usesTainted depends on axiom AuditBad.myAxiom' \
+  'declares axiom AuditBad.myAxiom' \
+  'AuditBad.overridden has @\[extern\]/@\[implemented_by\]' \
+  'AuditBad.other has @\[extern\]/@\[implemented_by\]'; do
+  grep -q "$expect" <<<"$out" || fail "semantic audit missed: $expect"$'\n'"$out"
 done
-# The source scan must also flag the fixture if it is not excluded.
-if scripts/audit-source.sh --include-fixtures >/dev/null 2>&1; then
-  echo "audit-selftest: source scan accepted the negative fixture" >&2; exit 1
-fi
+
+# Source scan: exit status 1 (findings, not a scan failure), one hit per construct.
+set +e; out=$(scripts/audit-source.sh "$tmp/src" 2>&1); rc=$?; set -e
+[ $rc -eq 1 ] || fail "source scan exited $rc on the negative fixture"$'\n'"$out"
+for expect in ':2:theorem usesSorry' ':3:axiom myAxiom' ':6:@\[implemented_by' \
+              ':9:attribute \[implemented_by' ':10:theorem usesNativeDecide'; do
+  grep -q "$expect" <<<"$out" || fail "source scan missed: $expect"$'\n'"$out"
+done
+# A file the scanner cannot read is a failure, not a clean result.
+mkdir -p "$tmp/unreadable dir"; echo 'axiom x : False' > "$tmp/unreadable dir/X.lean"
+chmod 000 "$tmp/unreadable dir/X.lean"
+set +e; scripts/audit-source.sh "$tmp/unreadable dir" >/dev/null 2>&1; rc=$?; set -e
+chmod 644 "$tmp/unreadable dir/X.lean"
+[ $rc -ne 0 ] || fail "source scan passed an unreadable file"
 echo "audit-selftest: ok"

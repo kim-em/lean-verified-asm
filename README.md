@@ -37,9 +37,9 @@ core `@[extern]` definitions excepted; Lean's `propext`, `Classical.choice` and
 `Quot.sound` are allowed).
 
 ```bash
-lake build audit && lake exe audit   # transitive theorem-dependency audit
+lake build audit && lake exe audit LeanX86Asm Main   # transitive theorem-dependency audit
 scripts/audit-source.sh              # text scan of the sources
-scripts/audit-selftest.sh            # checks the audit rejects a bad fixture
+scripts/audit-selftest.sh            # checks both audits reject a generated bad fixture
 ```
 
 ## Licence

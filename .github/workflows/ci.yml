@@ -65,7 +65,7 @@ jobs:
         run: tests/cli-smoke.sh
 
       - name: Audit theorem dependencies
-        run: lake build audit && lake exe audit
+        run: lake build audit tests && lake exe audit LeanX86Asm Main && lake exe audit Tests
 
       - name: Audit sources for forbidden constructs
         run: scripts/audit-source.sh

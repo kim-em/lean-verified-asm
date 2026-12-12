@@ -98,6 +98,8 @@ private def go : List String → Acc → Except String Acc
   | [], acc => .ok acc
   | "-o" :: out :: rest, acc =>
     if acc.output.isSome then .error "-o given more than once"
+    else if out.isEmpty then .error "-o needs a non-empty file name"
+    else if out.startsWith "-" then .error s!"-o needs a file name, got option '{out}' (write ./{out} for such a file)"
     else go rest { acc with output := some out }
   | ["-o"], _ => .error "-o needs an argument"
   | "--pic" :: rest, acc => do go rest (← setCodeModel acc .pic)
@@ -113,6 +115,8 @@ private def go : List String → Acc → Except String Acc
       go rest { acc with features := (acc.features ++ fs).eraseDups }
     else if arg.startsWith "-" && arg ≠ "-" then
       .error s!"unknown option '{arg}'"
+    else if arg.isEmpty then
+      .error "empty input file name"
     else if acc.input.isSome then
       .error "more than one input file"
     else

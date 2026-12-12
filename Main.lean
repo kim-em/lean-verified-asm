@@ -17,8 +17,11 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln s!"lean-x86asm: {e}\n{usage}"
     return 1
   | .ok opts =>
-    unless ← System.FilePath.pathExists opts.input do
-      IO.eprintln s!"lean-x86asm: cannot read '{opts.input}'"
+    let isFile ← try
+        pure ((← System.FilePath.metadata opts.input).type == .file)
+      catch _ => pure false
+    unless isFile do
+      IO.eprintln s!"lean-x86asm: '{opts.input}' is not a readable file"
       return 1
     IO.eprintln "lean-x86asm: the assembly pipeline is not implemented yet"
     return 2
