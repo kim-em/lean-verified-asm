@@ -119,7 +119,7 @@ jobs:
         run: |
           lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen dynstack-gen hardening-gen
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
-          lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests BlockInvariantsTests
+          lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
           lake exe audit ModuleUse
           lake exe audit ProgramTests
