@@ -48,13 +48,14 @@ section Example
 
 variable (R : SymbolResolver) (sym : Kraken.Label) (rest : Code)
 
-/-- `gotLoad_runs`, also saying that memory is unchanged (so that a later block can use it). -/
+/-- `gotLoad_runs`, also saying that memory and the vector registers are unchanged (so that a
+later block can use them). -/
 theorem gotLoad_runs_mem (r : Reg64) [l : WellFormedLayout (Seq.gotLoad sym r ++ rest)]
     (slot a : Int64) (hslot : R.symbol? .got sym = some slot) (v : UInt64)
     (Rest : DataMem → Prop) :
     Runs R (Seq.gotLoad sym r) rest
       (fun s => s.dmem =⋆ GotFilled slot a ⋆ Eq (v.At a.toBitVec) ⋆ Rest)
-      (fun s s' => regVal s'.regs r = v ∧ s'.dmem = s.dmem) := by
+      (fun s s' => regVal s'.regs r = v ∧ s'.dmem = s.dmem ∧ s'.zmms = s.zmms) := by
   cases r
   all_goals
     intro s h_mem
@@ -78,19 +79,24 @@ theorem gotLoad_runs_mem (r : Reg64) [l : WellFormedLayout (Seq.gotLoad sym r ++
     case h_len => exact UInt64.toBytes_length _
     kstep
     tactic =>
-    refine .done _ ⟨rfl, ?_, rfl⟩
+    refine .done _ ⟨rfl, ?_, rfl, rfl⟩
     simp [regVal, Reg64s.get64, UInt64.toBytes, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
 
 /-- **A GOT load, then a constant load, in one execution** linked against `R`: the unit
 `movq sym@GOTPCREL(%rip), %r; movq (%r), %r; movss/movsd .LCPn(%rip), %xmm{dst}; rest`, with
-`sym`'s GOT slot filled with its address `a` and `v` at `a`, and the pool entry's bytes at
-`.LCPn` (within `± 2 GiB` of the end of the load, directive 3), loads `v` into `%r` and the
-constant into `%xmm{dst}`, leaving memory unchanged. -/
+`sym`'s GOT slot filled with its address `a` and `v` at `a`, the slot within `± 2 GiB` of the
+end of the `GOTPCREL` load (directive 0, ending at `addrOf 1`), and the pool entry's bytes at
+`.LCPn` (within `± 2 GiB` of the end of the constant load, directive 2, ending at `addrOf 3`),
+loads `v` into `%r` and the constant into `%xmm{dst}`: `%zmm{dst}` is `FloatConst.Loaded`
+relative to its value in the initial state, so bits 511:128 are the initial ones. Memory is
+unchanged. -/
 theorem gotLoad_then_loadFloat (r : Reg64) (l : Kraken.Label) (c : Const.FloatConst)
     (dst : Feasibility.ConstPool.LegacyXmm)
     [WellFormedLayout (Seq.gotLoad sym r ++ ((Const.loadFloatAt l c dst).prog ++ rest))]
-    (slot a : Int64) (hslot : R.symbol? .got sym = some slot) (v : UInt64)
-    (A : Kraken.Label → Int64)
+    (slot a : Int64) (hslot : R.symbol? .got sym = some slot)
+    (_hgot : RipFits slot
+      ((Seq.gotLoad sym r ++ ((Const.loadFloatAt l c dst).prog ++ rest)).toExecutable.addrOf 1))
+    (v : UInt64) (A : Kraken.Label → Int64)
     (hl : (Seq.gotLoad sym r ++ ((Const.loadFloatAt l c dst).prog ++ rest)
       ).toExecutable.labels.label? l = some (A l))
     (hfit : RipFits (A l)
@@ -102,7 +108,7 @@ theorem gotLoad_then_loadFloat (r : Reg64) (l : Kraken.Label) (c : Const.FloatCo
         ).toExecutable.withResolver R))
       (fun st => st.pc = (Seq.gotLoad sym r ++ ((Const.loadFloatAt l c dst).prog ++ rest)
           ).toExecutable.addrOf 3 ∧
-        regVal st.data.regs r = v ∧ (∃ old, c.Loaded old (st.data.zmms.get512 dst.1)) ∧
+        regVal st.data.regs r = v ∧ c.Loaded (s.zmms.get512 dst.1) (st.data.zmms.get512 dst.1) ∧
         st.data.dmem = s.dmem)
       ⟨s, (Seq.gotLoad sym r ++ ((Const.loadFloatAt l c dst).prog ++ rest)
         ).toExecutable.startAddr⟩ := by
@@ -115,11 +121,12 @@ theorem gotLoad_then_loadFloat (r : Reg64) (l : Kraken.Label) (c : Const.FloatCo
     (gotLoad_runs_mem R sym _ r slot a hslot v (DataImage A [c.dir] (A l) ⋆ Rest)) A
     (GotFilled slot a ⋆ Eq (v.At a.toBitVec) ⋆ Rest)
     (fun x hx => by simp only [Const.loadFloatAt, List.mem_singleton] at hx; subst hx; exact hl)
-    (fun s s' hP ⟨_, hm⟩ => ⟨by rw [he]; exact hfit, by
+    (fun s s' hP ⟨_, hm, _⟩ => ⟨by rw [he]; exact hfit, by
       rw [hm]; rw [sep_comm_l] at hP; exact hP⟩) s hmem
   refine eventually_weaken _ _ _ _ ?_ h
-  rintro st ⟨s', ⟨hv, hm⟩, ⟨hpc, hld, hm'⟩, hg, -⟩
-  refine ⟨hpc.trans he, ?_, ⟨_, hld⟩, hm'.trans hm⟩
+  rintro st ⟨s', ⟨hv, hm, hz⟩, ⟨hpc, hld, hm'⟩, hg, -⟩
+  rw [hz] at hld
+  refine ⟨hpc.trans he, ?_, hld, hm'.trans hm⟩
   simp only [regVal] at hv ⊢
   rw [hg r (by simp [Const.loadFloatAt]), hv]
 
