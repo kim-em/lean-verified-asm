@@ -192,18 +192,20 @@ def outgoingArea (cfg : FrameConfig) : Nat :=
 def probeInterval : Nat := 4096
 
 /-- `Frame.dynAlloc`: allocate `%size` bytes (a register, unchanged), 16-byte aligned, and
-leave the address of the block in `%dst` (which must differ from `%size` and `%rsp`). The block
-is above the outgoing-argument area, so calls made after the allocation see their arguments at
-`%rsp` and stay 16-byte aligned. Every page between the old and the new `%rsp` is touched,
+leave the address of the block in `%dst` (which must differ from `%size` and `%rsp`). `%rsp`
+moves down by at least `%size` plus the outgoing-argument area `O` (rounded to 16), and the
+block is at the new `%rsp + O`: above the new outgoing-argument area, so calls made after the
+allocation see their arguments at `%rsp` and stay 16-byte aligned, and below the old `%rsp`, so
+it overlaps no slot (slots other than outgoing arguments may start within the first 16 bytes
+above `%rsp`). Every page between the old and the new `%rsp` is touched,
 from the top, for stack-clash protection. `lbl` must be a fresh label prefix. -/
 def dynAlloc (cfg : FrameConfig) (size dst : Reg64) (lbl : String) : Fragment where
   prog :=
-    let s : Reg .W64 := .low size .W64
     let d : Reg .W64 := .low dst .W64
     let loop := lbl ++ "_probe"
     let done := lbl ++ "_done"
     ⸨prog|
-      movq %❰s❱, %❰d❱
+      leaq ❰.int64 (.ofNat (outgoingArea cfg))❱(%❰size❱), %❰d❱
     ❰loop❱:
       cmpq $❰.int64 (.ofNat probeInterval)❱, %❰d❱
       jb ❰done❱

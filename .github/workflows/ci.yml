@@ -69,6 +69,9 @@ jobs:
       - name: CLI smoke test
         run: tests/cli-smoke.sh
 
+      - name: Frames harness (quick)
+        run: tests/frames/run.sh 300 1 2
+
       - name: Audit theorem dependencies
         run: |
           lake build audit tests
