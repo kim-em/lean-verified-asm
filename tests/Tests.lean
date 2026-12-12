@@ -184,15 +184,18 @@ def frameTests : TestM Unit := do
     (pre == 5 * np && e1 == 0 && e2 == np && t1 - t0 < 5000) s!"{e1}, {e2}, {t1 - t0} ms"
   -- An empty request costs nothing, however large the program: 100 empty requests on the
   -- 200000-pad program, each building the pad index (about 100 ms) without the fast path. The
-  -- program differs in each round (a fresh label in front) and the request is read at run time
-  -- in each round (empty unless `LXA_TEST_PAD_REQ` is set, which makes the check fail), so
-  -- neither the call nor the index build can be shared across rounds.
+  -- program differs in each round (a fresh label `.Lr{k}` in front) and the request is computed
+  -- from it (its first item's label, kept only if it is empty, which it never is), so neither
+  -- the call nor the index build can be shared across rounds, and nothing outside the test
+  -- changes the workload.
   let t0 ← IO.monoMsNow
   let mut e3 := 0
   for k in List.range 100 do
     let p : Program x86_64 :=
       { sections := [⟨.text, (Item.label s!".Lr{k}" : Item x86_64) :: padItems⟩], symbols := [] }
-    let req := ((← IO.getEnv "LXA_TEST_PAD_REQ").map ([·])).getD []
+    let req := match p.sections.head?.bind (·.items.head?) with
+      | some (.kraken (.label l)) => if l.isEmpty then [l] else []
+      | _ => []
     e3 := e3 + (p.checkLandingPads req).length
   let t1 ← IO.monoMsNow
   check "landing pads: empty request is free" (e3 == 0 && t1 - t0 < 500) s!"{e3}, {t1 - t0} ms"
