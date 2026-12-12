@@ -263,7 +263,8 @@ Specified in `docs/ASM.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KR
   `tests/tls/bytes.sh`; Kraken gap 1, a candidate fork change).
 - Harnesses: `tests/atomics/run.sh` (pthreads races and the store-buffering test; per-thread
   generators and counters), `tests/atomics/compare.sh` (against `gcc -O2 -S`, including the
-  libatomic calls and their order and size arguments, with a mutation self-test; checks the
+  libatomic calls and their order and size arguments, the full set of wrappers, with
+  mutation self-tests; checks the
   seq_cst fence is `mfence` and that no wrapper is missing), `tests/tls/run.sh` (three code
   models, two threads, a GD/LD-only `dlopen`ed library without `STATIC_TLS`, GD/LD relaxation by
   ld, weak symbols rejected).

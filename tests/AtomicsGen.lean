@@ -238,6 +238,33 @@ def checkAll (p : Program x86_64) : List String := Id.run do
 
 def ordCode (o : Order) : Nat := o.toNat
 
+/-- The compare-exchange order pairs C11 allows (7.17.7.4: the failure order is not release or
+acq_rel, and no stronger than the success order), written out: `(success, failure)`. -/
+def validCasPairs : List (String × String) :=
+  [("relaxed", "relaxed"),
+   ("consume", "relaxed"), ("consume", "consume"),
+   ("acquire", "relaxed"), ("acquire", "consume"), ("acquire", "acquire"),
+   ("release", "relaxed"),
+   ("acq_rel", "relaxed"), ("acq_rel", "consume"), ("acq_rel", "acquire"),
+   ("seq_cst", "relaxed"), ("seq_cst", "consume"), ("seq_cst", "acquire"), ("seq_cst", "seq_cst")]
+
+/-- All 36 pairs, for both compare-exchange entry points: accepted exactly when in
+`validCasPairs`. -/
+def casPairErrors : List String := Id.run do
+  let o : Block.Addr := ⟨.rax, 0⟩
+  let e : Block.Addr := ⟨.r10, 0⟩
+  let mut errs := []
+  for su in Order.all do
+    for fa in Order.all do
+      let want := validCasPairs.contains (su.name, fa.name)
+      let ok16 := match libCall (.compareExchange16 o e (.r11, .rbx) su fa) with
+        | .ok _ => true | .error _ => false
+      let okG := match libCall (.compareExchange 24 o e ⟨.r11, 0⟩ su fa) with
+        | .ok _ => true | .error _ => false
+      if ok16 != want then errs := errs ++ [s!"cas16 {su.name}/{fa.name}: accepted {ok16}"]
+      if okG != want then errs := errs ++ [s!"cas {su.name}/{fa.name}: accepted {okG}"]
+  return errs
+
 /-- Constructions that must be rejected: memory orders C11 does not allow (a release or acq_rel
 load, a consume, acquire or acq_rel store, a compare-exchange failure order that is release,
 acq_rel or stronger than the success order) and an expected slot overlapping the object. -/
@@ -264,7 +291,9 @@ def mustReject : List (String × Bool) :=
    ("cas slot overlaps object", isErr (libCall (.compareExchange 24 o ⟨.rax, 16⟩ d .seqCst .seqCst))),
    ("inline store acquire", isErr (store .W64 .acquire obj .rsi)),
    ("inline store consume", isErr (store .W64 .consume obj .rsi)),
-   ("inline store acq_rel", isErr (store .W64 .acqRel obj .rsi))] ++
+   ("inline store acq_rel", isErr (store .W64 .acqRel obj .rsi)),
+   ("generic size 2^64", isErr (libCall (.load (2 ^ 64 + 24) o e .relaxed))),
+   ("generic cas size 2^64", isErr (libCall (.compareExchange (2 ^ 64) o e d .relaxed .relaxed)))] ++
   -- and the valid ones are accepted
   [("cas16 acq_rel/acquire accepted", !isErr (libCall (.compareExchange16 o e (.r11, .rbx) .acqRel .acquire))),
    ("cas16 slot after object accepted", !isErr (libCall (.compareExchange16 o ⟨.rax, 16⟩ (.r11, .rbx) .seqCst .relaxed)))]
@@ -273,7 +302,8 @@ def main (args : List String) : IO UInt32 := do
   let [out] := args | IO.eprintln "usage: atomics-gen OUTDIR"; return 2
   let fs := narrow ++ wide ++ lib16Fns ++ libFns
   let p := program fs
-  let errs := checkAll p ++ (mustReject.filter (!·.2)).map fun (n, _) => s!"not rejected: {n}"
+  let errs := checkAll p ++ (mustReject.filter (!·.2)).map (fun (n, _) => s!"not rejected: {n}") ++
+    casPairErrors
   unless errs.isEmpty do
     for e in errs.take 20 do IO.eprintln s!"atomics-gen: {e}"
     return 1

@@ -12,8 +12,11 @@
 # no gcc counterpart. Every operation and order C11 allows must have a generated function (the
 # orders it does not allow for loads and stores are intentionally not generated). The one
 # expected difference (docs/ASM.md, "Atomics"): the seq_cst fence, which must be `mfence` here
-# (`lock orq $0, (%rsp)` in gcc). Any other difference fails. Then the comparison is run on a
-# mutated copy (`lxa_load_16_seq_cst` passing order 0, not 5), which must fail.
+# (`lock orq $0, (%rsp)` in gcc). Any other difference fails. The generated wrappers (and the
+# driver's table) must be exactly an independently computed expected set, including those
+# without a gcc counterpart. Then the comparison is run on mutated copies, each of which must
+# fail: `lxa_load_16_seq_cst` passing order 0, not 5; the same with `movb $0, %sil` after the
+# order is set (a partial write of an argument register); `lxa_libload_16_consume` dropped.
 #
 # Usage: tests/atomics/compare.sh [GCC]   (default gcc)
 set -euo pipefail
@@ -79,11 +82,22 @@ def suffixless(m):
               "mfence", "call", "jmp"]:
         if m.startswith(b): return b
     return m
-# The 64-bit register an operand names (%esi, %r8d, ... are writes of %rsi, %r8, ...).
-REG = {"edi": "rdi", "esi": "rsi", "edx": "rdx", "ecx": "rcx", "r8d": "r8", "r9d": "r9"}
-def reg64(o):
-    r = o.strip().lstrip("%")
-    return REG.get(r, r)
+# Every name of each argument register, with its width: a 32- or 64-bit `mov $k` sets the
+# whole register (a 32-bit write zero-extends); any other write to any alias invalidates it.
+ALIASES = {
+    "rdi": {"rdi": 64, "edi": 32, "di": 16, "dil": 8},
+    "rsi": {"rsi": 64, "esi": 32, "si": 16, "sil": 8},
+    "rdx": {"rdx": 64, "edx": 32, "dx": 16, "dl": 8, "dh": 8},
+    "rcx": {"rcx": 64, "ecx": 32, "cx": 16, "cl": 8, "ch": 8},
+    "r8": {"r8": 64, "r8d": 32, "r8w": 16, "r8b": 8},
+    "r9": {"r9": 64, "r9d": 32, "r9w": 16, "r9b": 8},
+}
+ALIAS = {a: (r, w) for r, names in ALIASES.items() for a, w in names.items()}
+def alias(o):
+    return ALIAS.get(o.strip().lstrip("%"))
+# Instructions that write argument registers implicitly: everything tracked is forgotten.
+IMPLICIT = ("cqto", "cltd", "cwtd", "cpuid", "rdtsc", "syscall", "mul", "div", "idiv", "rep",
+            "movs", "stos", "lods", "cmps", "scas", "xgetbv", "rdrand", "rdseed")
 # The argument registers of each entry point holding an order (or the size), in order.
 def order_regs(callee):
     if callee == "__atomic_load_16": return ["rsi"]
@@ -103,13 +117,20 @@ def key(body):
             mn = suffixless(parts[0]); ops = parts[1:]
         o = ops[0] if ops else ""
         args = [a.strip() for a in o.split(",")] if o else []
-        # Track immediates moved into registers (`mov $k, %r`, `xor %r, %r` = 0).
-        if mn == "mov" and len(args) == 2 and args[0].startswith("$") and args[1].startswith("%"):
-            imm[reg64(args[1])] = int(args[0][1:], 0)
-        elif mn == "xor" and len(args) == 2 and args[0] == args[1] and args[1].startswith("%"):
-            imm[reg64(args[1])] = 0
-        elif len(args) >= 1 and args[-1].startswith("%") and mn not in ("call", "jmp"):
-            imm.pop(reg64(args[-1]), None)
+        # Track immediates moved into the argument registers (`mov $k, %r` at 32 or 64 bits,
+        # `xor %r, %r` = 0); any other write to an alias of one forgets it.
+        if parts[0].startswith(IMPLICIT):
+            imm.clear()
+        dst = alias(args[-1]) if args else None
+        if mn == "mov" and len(args) == 2 and args[0].startswith("$") and dst and dst[1] >= 32:
+            imm[dst[0]] = int(args[0][1:], 0)
+        elif mn == "xor" and len(args) == 2 and args[0] == args[1] and dst and dst[1] >= 32:
+            imm[dst[0]] = 0
+        elif mn not in ("call", "jmp", "push", "cmp", "test", "bt") and dst:
+            imm.pop(dst[0], None)
+        if mn.endswith("xchg") or mn.endswith("xadd"):
+            for a in args:
+                if alias(a): imm.pop(alias(a)[0], None)
         if "(%rdi)" in o or mn == "mfence" or "(%rsp)" in o and mn.startswith("lock"):
             k.append(mn)
         elif mn in ("call", "jmp") and "__atomic" in o:
@@ -117,8 +138,41 @@ def key(body):
             k.append("call " + callee + "(" + ", ".join(
                 f"{r}={imm.get(r, '?')}" for r in order_regs(callee)) + ")")
     return k
+ORDERS = ["relaxed", "consume", "acquire", "release", "acq_rel", "seq_cst"]
+LOAD_OK = {"relaxed", "consume", "acquire", "seq_cst"}
+STORE_OK = {"relaxed", "release", "seq_cst"}
+OPS = ["add", "sub", "and", "or", "xor", "nand"]
+def expected_names():
+    """Every wrapper atomics-gen must write, computed independently of it."""
+    e = set()
+    for o in ORDERS:
+        e.add(f"lxa_fence_{o}")
+        for n in [1, 2, 4, 8]:
+            s = f"{n}_{o}"
+            if o in LOAD_OK: e.add(f"lxa_load_{s}")
+            if o in STORE_OK: e.add(f"lxa_store_{s}")
+            e |= {f"lxa_xchg_{s}", f"lxa_cas_{s}"}
+            e |= {f"lxa_{k}_{op}_{s}" for k in ["rmw", "fetch"] for op in OPS}
+        for pre in ["lxa_inl_", "lxa_"]:  # inline 16-byte, and 16-byte libatomic
+            s = f"16_{o}"
+            if o in LOAD_OK: e.add(f"{pre}load_{s}")
+            if o in STORE_OK: e.add(f"{pre}store_{s}")
+            e |= {f"{pre}xchg_{s}", f"{pre}cas_{s}"} | {f"{pre}fetch_{op}_{s}" for op in OPS}
+        for n in [16, 24]:  # generic libatomic
+            s = f"{n}_{o}"
+            if o in LOAD_OK: e.add(f"lxa_libload_{s}")
+            if o in STORE_OK: e.add(f"lxa_libstore_{s}")
+            e |= {f"lxa_libxchg_{s}", f"lxa_libcas_{s}"}
+    return e
 ours, gcc = bodies(sys.argv[1]), bodies(sys.argv[2])
 same = diff = unexpected = 0
+want = expected_names()
+got = {n for n in ours if n.startswith("lxa_")}
+table = set(re.findall(r'\{"(lxa_[A-Za-z_0-9]+)"', open(sys.argv[3]).read()))
+for name in sorted(want - got): print(f"UNEXPECTED: {name}: no generated function"); unexpected += 1
+for name in sorted(got - want): print(f"UNEXPECTED: {name}: not an expected function"); unexpected += 1
+for name in sorted(want ^ table): print(f"UNEXPECTED: {name}: the driver's table disagrees"); unexpected += 1
+print(f"compare: {len(got & want)} of {len(want)} expected wrappers generated, all in the driver's table")
 missing = sorted(n for n in gcc if n not in ours)
 for name in missing:
     print(f"UNEXPECTED: {name}: no generated function"); unexpected += 1
@@ -141,14 +195,35 @@ print(f"compare: {same} functions match gcc's memory accesses and calls, {diff} 
       f"({unexpected} unexpectedly), {len(missing)} missing")
 sys.exit(1 if unexpected else 0)
 PY
-python3 "$tmp/cmp.py" "$tmp/atomics.s" "$tmp/gcc.s"
-# Mutation: lxa_load_16_seq_cst passing relaxed (0) instead of seq_cst (5) must be caught.
+python3 "$tmp/cmp.py" "$tmp/atomics.s" "$tmp/gcc.s" "$tmp/atomics_table.h"
+# Mutations, each of which must be caught. 1: lxa_load_16_seq_cst passing relaxed (0) instead of seq_cst (5) must be caught.
 awk '/^lxa_load_16_seq_cst:/ {m = 1} m && /movq \$5, %rsi/ {sub(/\$5/, "$0"); m = 0} {print}' \
   "$tmp/atomics.s" > "$tmp/mutated.s"
 cmp -s "$tmp/atomics.s" "$tmp/mutated.s" && { echo "compare: the mutation did not apply"; exit 1; }
-if python3 "$tmp/cmp.py" "$tmp/mutated.s" "$tmp/gcc.s" > "$tmp/mutated.out"; then
+if python3 "$tmp/cmp.py" "$tmp/mutated.s" "$tmp/gcc.s" "$tmp/atomics_table.h" > "$tmp/mutated.out"; then
   echo "compare: the order mutation of lxa_load_16_seq_cst was not detected"; exit 1
 fi
 grep -q "UNEXPECTED: lxa_load_16_seq_cst" "$tmp/mutated.out" ||
   { echo "compare: the mutation failed for another reason"; cat "$tmp/mutated.out"; exit 1; }
 echo "compare: the order mutation (lxa_load_16_seq_cst passing 0) is detected"
+# 2: a partial write of the order register after it is set (`movb $0, %sil`).
+awk '/^lxa_load_16_seq_cst:/ {m = 1} {print} m && /movq \$5, %rsi/ {print "\tmovb $0, %sil"; m = 0}' \
+  "$tmp/atomics.s" > "$tmp/mutated2.s"
+cmp -s "$tmp/atomics.s" "$tmp/mutated2.s" && { echo "compare: mutation 2 did not apply"; exit 1; }
+if python3 "$tmp/cmp.py" "$tmp/mutated2.s" "$tmp/gcc.s" "$tmp/atomics_table.h" > "$tmp/mutated.out"; then
+  echo "compare: the partial-register mutation (movb \$0, %sil) was not detected"; exit 1
+fi
+grep -q "UNEXPECTED: lxa_load_16_seq_cst" "$tmp/mutated.out" ||
+  { echo "compare: mutation 2 failed for another reason"; cat "$tmp/mutated.out"; exit 1; }
+echo "compare: the partial-register mutation (movb \$0, %sil) is detected"
+# 3: a wrapper without a gcc counterpart dropped from the assembly and the driver's table.
+awk '/^lxa_libload_16_consume:/ {skip = 1} /^\.Lend_lxa_libload_16_consume:/ {skip = 0; next} !skip' \
+  "$tmp/atomics.s" > "$tmp/mutated3.s"
+grep -v '"lxa_libload_16_consume"' "$tmp/atomics_table.h" > "$tmp/mutated3.h"
+cmp -s "$tmp/atomics.s" "$tmp/mutated3.s" && { echo "compare: mutation 3 did not apply"; exit 1; }
+if python3 "$tmp/cmp.py" "$tmp/mutated3.s" "$tmp/gcc.s" "$tmp/mutated3.h" > "$tmp/mutated.out"; then
+  echo "compare: dropping lxa_libload_16_consume was not detected"; exit 1
+fi
+grep -q "UNEXPECTED: lxa_libload_16_consume: no generated function" "$tmp/mutated.out" ||
+  { echo "compare: mutation 3 failed for another reason"; cat "$tmp/mutated.out"; exit 1; }
+echo "compare: dropping lxa_libload_16_consume is detected"

@@ -426,6 +426,14 @@ theorem generic_pre {c : LibCall} {d : Nat} {R : DataMem → Prop} {ra : Int64} 
   rw [entry_arg he hrdi, hl bs hb]
   simp [Arg.val, Nat.mod_eq_of_lt hn]
 
+theorem sizeOk_of_shape {sp : LibSpec} (h : sp.shapeOk = true) : sp.sizeOk = true := by
+  simp only [LibSpec.shapeOk, Bool.and_eq_true] at h; exact h.1
+
+/-- A generic call's size fits `size_t` (`LibCall.shape`). -/
+theorem size_lt {c : LibCall} {n : Nat} (h : ∀ sp, c.spec = sp → sp.sizeOk = true → n < 2 ^ 64) :
+    n < 2 ^ 64 :=
+  h _ rfl (sizeOk_of_shape c.shape)
+
 section ThroughGeneric
 
 variable (c : LibCall) (rest : Code) [l : WellFormedLayout (setupProg c.args ++ (c.call ++ rest))]
@@ -435,7 +443,7 @@ include hf
 /-- **Generic load through libatomic** (`c.spec = .load n obj ret o`, the object `bs` of `n`
 bytes): `ret` gets the object's bytes. -/
 theorem load_through (n : Nat) (obj ret : Addr) (o : Order) (hc : c.spec = .load n obj ret o)
-    (hn : n < 2 ^ 64) (bs : List UInt8) (hbs : bs.length = n) (F : DataMem → Prop) (s : MachineData)
+    (bs : List UInt8) (hbs : bs.length = n) (F : DataMem → Prop) (s : MachineData)
     (hs : AtCall d (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ F) s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
     Eventually (step1 (E.withResolver M.resolver))
@@ -446,6 +454,8 @@ theorem load_through (n : Nat) (obj ret : Addr) (o : Order) (hc : c.spec = .load
       ⟨s, E.startAddr⟩ := by
   intro E
   have ha := args_of_spec hc
+  have hn : n < 2 ^ 64 := size_lt fun sp h hs => by
+    rw [← h, hc] at hs; simpa [LibSpec.sizeOk] using hs
   refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, he, hb⟩
   have h1 := entry_arg he (r := .rsi) (x := .addr obj) (generic_mem ha (by simp [genericArgs, argRegs]))
@@ -458,7 +468,7 @@ theorem load_through (n : Nat) (obj ret : Addr) (o : Order) (hc : c.spec = .load
 /-- **Generic store through libatomic** (`c.spec = .store n obj val o`, `bs` of `n` bytes at
 `val`): the object gets them. -/
 theorem store_through (n : Nat) (obj val : Addr) (o : Order) (hc : c.spec = .store n obj val o)
-    (hn : n < 2 ^ 64) (bs : List UInt8) (hbs : bs.length = n) (F : DataMem → Prop) (s : MachineData)
+    (bs : List UInt8) (hbs : bs.length = n) (F : DataMem → Prop) (s : MachineData)
     (hs : AtCall d (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ F) s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
     Eventually (step1 (E.withResolver M.resolver))
@@ -469,6 +479,8 @@ theorem store_through (n : Nat) (obj val : Addr) (o : Order) (hc : c.spec = .sto
       ⟨s, E.startAddr⟩ := by
   intro E
   have ha := args_of_spec hc
+  have hn : n < 2 ^ 64 := size_lt fun sp h hs => by
+    rw [← h, hc] at hs; simpa [LibSpec.sizeOk] using hs
   refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, he, hb⟩
   have h1 := entry_arg he (r := .rsi) (x := .addr obj) (generic_mem ha (by simp [genericArgs, argRegs]))
@@ -481,7 +493,7 @@ theorem store_through (n : Nat) (obj val : Addr) (o : Order) (hc : c.spec = .sto
 /-- **Generic exchange through libatomic** (`c.spec = .exchange n obj val ret o`; `old` and
 `new` of `n` bytes). -/
 theorem exchange_through (n : Nat) (obj val ret : Addr) (o : Order)
-    (hc : c.spec = .exchange n obj val ret o) (hn : n < 2 ^ 64) (old new : List UInt8)
+    (hc : c.spec = .exchange n obj val ret o) (old new : List UInt8)
     (hold : old.length = n) (hnew : new.length = n) (F : DataMem → Prop) (s : MachineData)
     (hs : AtCall d (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆ Owned n (ret.val s) ⋆ F) s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
@@ -495,6 +507,8 @@ theorem exchange_through (n : Nat) (obj val ret : Addr) (o : Order)
       ⟨s, E.startAddr⟩ := by
   intro E
   have ha := args_of_spec hc
+  have hn : n < 2 ^ 64 := size_lt fun sp h hs => by
+    rw [← h, hc] at hs; simpa [LibSpec.sizeOk] using hs
   refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, he, hb⟩
   have h1 := entry_arg he (r := .rsi) (x := .addr obj) (generic_mem ha (by simp [genericArgs, argRegs]))
@@ -509,7 +523,7 @@ theorem exchange_through (n : Nat) (obj val ret : Addr) (o : Order)
 fo`; `cur`, `e`, `de` of `n` bytes, the three operands separate): the outcome `CasBytes`, `%al`
 the flag. -/
 theorem cas_through (n : Nat) (obj exp des : Addr) (o fo : Order)
-    (hc : c.spec = .compareExchange n obj exp des o fo) (hn : n < 2 ^ 64) (cur e de : List UInt8)
+    (hc : c.spec = .compareExchange n obj exp des o fo) (cur e de : List UInt8)
     (hcur : cur.length = n) (he' : e.length = n) (hde : de.length = n)
     (F : DataMem → Prop) (s : MachineData)
     (hs : AtCall d (Eq (cur.At (obj.val s)) ⋆ Eq (e.At (exp.val s)) ⋆ Eq (de.At (des.val s)) ⋆ F)
@@ -525,6 +539,8 @@ theorem cas_through (n : Nat) (obj exp des : Addr) (o fo : Order)
       ⟨s, E.startAddr⟩ := by
   intro E
   have ha := args_of_spec hc
+  have hn : n < 2 ^ 64 := size_lt fun sp h hs => by
+    rw [← h, hc] at hs; simpa [LibSpec.sizeOk] using hs
   refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, hen, hb⟩
   have h1 := entry_arg hen (r := .rsi) (x := .addr obj) (generic_mem ha (by simp [genericArgs, argRegs]))

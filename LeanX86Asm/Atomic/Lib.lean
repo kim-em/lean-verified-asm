@@ -291,16 +291,26 @@ def casOverlap : LibSpec → Bool
   | .compareExchange16 obj exp _ _ _ => obj.base == exp.base && (obj.disp - exp.disp).natAbs < 16
   | _ => false
 
+/-- The size of a generic entry point fits `size_t` (the call passes it in `%rdi`): `n < 2^64`. -/
+def sizeOk : LibSpec → Bool
+  | .load n .. | .store n .. | .exchange n .. | .compareExchange n .. => decide (n < 2 ^ 64)
+  | _ => true
+
+/-- The operands are well-formed: a generic size that fits `size_t` (`sizeOk`), and no
+compare-exchange whose expected slot visibly overlaps the object (`casOverlap`). -/
+def shapeOk (sp : LibSpec) : Bool := sp.sizeOk && !sp.casOverlap
+
 end LibSpec
 
-/-- A libatomic call: its specification, with the arguments set up in order (`SetupOk`) and
-valid memory orders; the setup, and the call `call sym@PLT` (a libatomic entry point is never
+/-- A libatomic call: its specification, with the arguments set up in order (`SetupOk`), valid
+memory orders and well-formed operands (`LibSpec.shapeOk`); the setup, and the call `call sym@PLT` (a libatomic entry point is never
 defined in the unit, so it is preemptible and called through the PLT under every code model).
 The call clobbers every caller-saved register. -/
 structure LibCall where
   spec : LibSpec
   ok : SetupOk spec.args
   orders : spec.ordersOk = true
+  shape : spec.shapeOk = true
 
 abbrev LibCall.op (c : LibCall) : LibOp := c.spec.op
 
@@ -320,17 +330,19 @@ def LibCall.items (c : LibCall) : List (Item x86_64) := c.setup.items ++ Emit.it
 def LibCall.prog (c : LibCall) : Code := setupProg c.args ++ c.call
 
 /-- **A libatomic call** for the specification `spec`. Rejected: a displacement out of range,
-an invalid combination of memory orders (`LibSpec.ordersOk`), a compare-exchange whose expected
-slot visibly overlaps the object (`casOverlap`), or an operand whose base or value register is
-an argument register (`SetupOk`). -/
+a generic size of `2^64` or more (`sizeOk`), a compare-exchange whose expected slot visibly
+overlaps the object (`casOverlap`), an invalid combination of memory orders
+(`LibSpec.ordersOk`), or an operand whose base or value register is an argument register
+(`SetupOk`). -/
 def libCall (spec : LibSpec) : Except String LibCall := do
   let sym := spec.op.symbol
   for a in spec.addrs do checkAddr sym a
-  if spec.casOverlap then
-    .error s!"{sym}: the expected slot overlaps the object"
-  if ho : spec.ordersOk = true then
-    if h : SetupOk spec.args then .ok { spec, ok := h, orders := ho }
-    else .error s!"{sym}: an operand's base or value register is an argument register"
-  else .error s!"{sym}: memory orders C11 does not allow for this operation"
+  unless spec.sizeOk do .error s!"{sym}: the size does not fit size_t"
+  if hs : spec.shapeOk = true then
+    if ho : spec.ordersOk = true then
+      if h : SetupOk spec.args then .ok { spec, ok := h, orders := ho, shape := hs }
+      else .error s!"{sym}: an operand's base or value register is an argument register"
+    else .error s!"{sym}: memory orders C11 does not allow for this operation"
+  else .error s!"{sym}: the expected slot overlaps the object"
 
 end LeanX86Asm.Atomic

@@ -1443,8 +1443,9 @@ It is rejected for a displacement out of range, memory orders C11 does not allow
 compare-exchange failure order that is release or acq_rel or stronger than the success order,
 `Order.casOk`), an expected slot that visibly overlaps the object (same base register,
 `casOverlap`; overlap through different registers cannot be seen, and the contracts require the
-slot separate), or a base or value register that is an argument register (`SetupOk`). A
-`LibCall` carries the proofs of `SetupOk` and of `ordersOk`.
+slot separate), a generic size of `2^64` or more (`sizeOk`), or a base or value register that is
+an argument register (`SetupOk`). A `LibCall` carries the proofs of `SetupOk`, `ordersOk` and
+`shapeOk` (`sizeOk` and no visible overlap), so a directly constructed one meets them too.
 
 The consumer places the call where `%rsp` is 16-byte aligned; it clobbers every caller-saved
 register. The whole call is proved at the call boundary (`LeanX86Asm.Link.LibAtomic`):
@@ -1461,23 +1462,27 @@ operation (`hc : c.spec = .fetch16 op obj val o`, …), which fixes both the ent
 and the arguments, so no call can be proved against another entry point's contract. Each
 contract starts with what the entry point requires (`Wide16Pre`: the 16-byte object 16-byte
 aligned; `GenericPre`: every operand as long as the size `n` in `%rdi`), the theorems require it
-of the caller (alignment; operand lengths `n`, with `n < 2^64`) and show the entry state meets
-it. `load16Ret_exists`: the load contract can be met from every aligned entry state
+of the caller (alignment; operand lengths `n`; `n < 2^64` follows from the `LibCall`) and show
+the entry state meets it. `load16Ret_exists`: the load contract can be met from every aligned entry state
 (`wide16Pre_example`: an aligned one). An object accessed through libatomic must be accessed only
 through libatomic (it may use locks), which C does for the same sizes.
 
 **Compared with `gcc -O2 -S`** (GCC 11 and 14, `tests/atomics/compare.sh`: the object accesses,
 fences and libatomic calls, with the immediate order arguments and the size argument in their
 registers at the call, of 443 of 444 functions are the same, including the 74 libatomic calls,
-55 at 16 bytes and the generic ones at 24 bytes; every operation and C11-allowed order has a
-generated function, and a mutated order argument is caught): the register choice differs (e.g. our
+55 at 16 bytes and the generic ones at 24 bytes, a partial write of an argument register
+invalidating its tracked value; the generated wrappers, and the driver's table, must be exactly
+an independently computed set of every operation and C11-allowed order, including the inline
+16-byte and generic ones; mutations of an order argument, a partial-register write and a dropped
+wrapper are self-tests that must be caught): the register choice differs (e.g. our
 `fetch_add` returns the old value in `src`, gcc moves it to `%eax`; our loop's old value is in
 `%rax`); the seq_cst thread fence is `mfence` here (the script checks it) and
 `lock orq $0, (%rsp)` in gcc (both full barriers; PLAN.md asks for `mfence`).
 
 **Tests.** `tests/atomics/run.sh` (atomics-gen: 518 functions, every operation, size 1-16 and
-order C11 allows; atomics-gen also checks that invalid orders and overlapping CAS slots are
-rejected, the opt-in inline 16-byte blocks, the 16-byte libatomic calls and the generic ones at 16
+order C11 allows; atomics-gen also checks that invalid orders, sizes of `2^64` or more and
+overlapping CAS slots are rejected, and all 36 compare-exchange order pairs, at 16 bytes and
+generic, against a written-out table of the 14 C11 allows, the opt-in inline 16-byte blocks, the 16-byte libatomic calls and the generic ones at 16
 and 24 bytes, checked by `Program.check`, `checkCodeModel .pie` and `checkInstr [cx16]`,
 assembled with `as --fatal-warnings`): each function single-threaded against C (at 16 bytes,
 fetch_add and fetch_sub across a carry and a borrow), then four pthreads racing on one object
