@@ -1,0 +1,374 @@
+/-
+Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+Released under the MIT licence, see the LICENSE file.
+-/
+module
+
+public import LeanX86Asm.Call.Types
+
+/-!
+# System V argument classification and register assignment
+
+`Call.classify` applies the System V x86-64 psABI parameter-passing rules (section 3.2.3) to a
+whole signature and returns a `CallLayout`: the class of every eightbyte of every argument and
+of the return value, the registers and stack slots they are passed in, the hidden
+struct-return pointer, and the `%al` value of a variadic call.
+
+* **Classification** (`classifyType`). Every scalar inside an aggregate contributes its class
+  to the eightbytes its bytes overlap, and classes are merged with the psABI rules. Then the
+  post-merger cleanup: any MEMORY eightbyte, an X87UP not preceded by X87, or a size above two
+  eightbytes that isn't SSE followed by SSEUPs makes the whole aggregate MEMORY, and an SSEUP
+  not preceded by SSE or SSEUP becomes SSE. Aggregates larger than eight eightbytes, or with a
+  scalar member at an offset that is not a multiple of its alignment, are MEMORY. Bit-fields
+  are INTEGER on the bytes they touch and are never "unaligned" (GCC's behaviour, checked by
+  the harness). Size-0 aggregates have no eightbytes and take neither registers nor stack.
+* **Assignment** (`placeArgs`). Arguments are assigned left to right. An argument whose
+  eightbytes are all INTEGER, SSE, SSEUP or NO_CLASS goes in registers if enough remain for
+  *all* of its eightbytes; otherwise the whole argument goes on the stack and the registers
+  stay available for later arguments (the psABI's rollback). INTEGER eightbytes take the next
+  of `%rdi, %rsi, %rdx, %rcx, %r8, %r9`; SSE eightbytes the next of `%xmm0`–`%xmm7`, with the
+  SSEUP eightbytes that follow in the same register; NO_CLASS eightbytes take nothing.
+  MEMORY, X87, X87UP and COMPLEX_X87 arguments are passed on the stack.
+* **Stack slots** are at offsets from `%rsp` at the `call` instruction (equivalently, from the
+  callee's CFA), each aligned to the larger of 8 and the argument's alignment, and each
+  occupying the argument's size rounded up to 8.
+* **Return values**. MEMORY: the caller passes the address of the result in `%rdi` as a
+  hidden first argument and the callee returns it in `%rax`. Otherwise INTEGER eightbytes come
+  back in `%rax` then `%rdx`, SSE in `%xmm0` then `%xmm1`, X87 (with its X87UP) in `%st0`, and
+  COMPLEX_X87 in `%st0` (real part) and `%st1` (imaginary part).
+* **Variadic calls** set `%al` to an upper bound on the number of vector registers used; the
+  layout gives the exact number.
+-/
+
+@[expose] public section
+
+namespace LeanX86Asm.Call
+
+/-- The psABI classes of an eightbyte. -/
+inductive ArgClass where
+  | noClass | integer | sse | sseUp | x87 | x87Up | complexX87 | memory
+  deriving Repr, DecidableEq, Inhabited, Hashable
+
+namespace ArgClass
+
+def isX87Family : ArgClass → Bool
+  | .x87 | .x87Up | .complexX87 => true
+  | _ => false
+
+/-- The psABI merge of the classes of two fields sharing an eightbyte. -/
+def merge (a b : ArgClass) : ArgClass :=
+  if a = b then a
+  else if a = .noClass then b
+  else if b = .noClass then a
+  else if a = .memory || b = .memory then .memory
+  else if a = .integer || b = .integer then .integer
+  else if a.isX87Family || b.isX87Family then .memory
+  else .sse
+
+/-- Whether an eightbyte of this class can be passed in a register. -/
+def regPassable : ArgClass → Bool
+  | .noClass | .integer | .sse | .sseUp => true
+  | _ => false
+
+end ArgClass
+
+/-- A scalar (or bit-field) inside an object: bytes `[offset, offset + size)` have class
+`cls`; `aligned` records whether the scalar sits at a multiple of its alignment. -/
+structure Leaf where
+  offset : Nat
+  size : Nat
+  cls : ArgClass
+  aligned : Bool
+  deriving Repr, DecidableEq, Inhabited
+
+/-- The leaves of a scalar at offset `off`. Two-part types are split into their eightbytes. -/
+def Scalar.leaves (s : Scalar) (off : Nat) : List Leaf :=
+  let al := off % s.align == 0
+  match s with
+  | .bool | .int _ _ | .ptr => [⟨off, s.size, .integer, al⟩]
+  | .int128 _ => [⟨off, 8, .integer, al⟩, ⟨off + 8, 8, .integer, al⟩]
+  | .float | .double => [⟨off, s.size, .sse, al⟩]
+  | .complexFloat => [⟨off, 4, .sse, al⟩, ⟨off + 4, 4, .sse, al⟩]
+  | .complexDouble => [⟨off, 8, .sse, al⟩, ⟨off + 8, 8, .sse, al⟩]
+  | .float128 => [⟨off, 8, .sse, al⟩, ⟨off + 8, 8, .sseUp, al⟩]
+  | .longDouble => [⟨off, 8, .x87, al⟩, ⟨off + 8, 8, .x87Up, al⟩]
+  | .complexLongDouble => [⟨off, 32, .complexX87, al⟩]
+
+mutual
+/-- Every scalar leaf of an object placed at `off`. -/
+def CType.leaves : CType → Nat → List Leaf
+  | .scalar s, off => s.leaves off
+  | .array e n, off => (List.range n).flatMap fun i => CType.leaves e (off + i * e.size)
+  | .agg _ _ _ ms, off => Member.leavesList ms off
+
+def Member.leavesList : List Member → Nat → List Leaf
+  | [], _ => []
+  | .field o t :: ms, off => CType.leaves t (off + o) ++ Member.leavesList ms off
+  | .bitfield _ _ bo w _ :: ms, off =>
+      (if w = 0 then [] else
+        [⟨off + bo / 8, (bo + w + 7) / 8 - bo / 8, .integer, true⟩]) ++
+      Member.leavesList ms off
+end
+
+/-- The number of eightbytes of an object of `size` bytes. -/
+def numEightbytes (size : Nat) : Nat := (size + 7) / 8
+
+/-- The merged class of eightbyte `i`, from the leaves overlapping it. -/
+def eightbyteClass (ls : List Leaf) (i : Nat) : ArgClass :=
+  ls.foldl (fun c l =>
+    if l.size > 0 && l.offset < 8 * i + 8 && 8 * i < l.offset + l.size then c.merge l.cls
+    else c) .noClass
+
+/-- Post-merger cleanup rules (d): SSEUP not preceded by SSE or SSEUP becomes SSE. -/
+def fixSseUp : List ArgClass → (prev : ArgClass) → List ArgClass
+  | [], _ => []
+  | c :: cs, prev =>
+      let c' := if c = .sseUp && !(prev = .sse || prev = .sseUp) then .sse else c
+      c' :: fixSseUp cs c'
+
+/-- X87UP not preceded by X87 (rule (b)). -/
+def orphanX87Up : List ArgClass → (prev : ArgClass) → Bool
+  | [], _ => false
+  | c :: cs, prev => (c = .x87Up && prev ≠ .x87) || orphanX87Up cs c
+
+/-- The classes of the eightbytes of an aggregate of `size` bytes with these leaves, after
+the post-merger cleanup. -/
+def classifyAggregate (size : Nat) (ls : List Leaf) : List ArgClass :=
+  let n := numEightbytes size
+  let mem := List.replicate n ArgClass.memory
+  if size > 64 || ls.any (!·.aligned) then mem else
+  let cs := (List.range n).map (eightbyteClass ls)
+  if cs.contains .memory || orphanX87Up cs .noClass then mem
+  else if size > 16 && !(cs.head? = some .sse && cs.tail.all (· = .sseUp)) then mem
+  else fixSseUp cs .noClass
+
+/-- The psABI classification of an object of type `t`, one class per eightbyte. A scalar is
+classified on its own (so `_Complex long double` is COMPLEX_X87 rather than an over-sized
+aggregate); arrays and aggregates go through the aggregate rules. -/
+def classifyType : CType → List ArgClass
+  | .scalar .complexLongDouble => List.replicate 4 .complexX87
+  | .scalar s => (List.range (numEightbytes s.size)).map (eightbyteClass (s.leaves 0))
+  | t => classifyAggregate t.size (t.leaves 0)
+
+/-! ## Locations -/
+
+/-- The general-purpose registers that carry arguments and return values. -/
+inductive Gpr where
+  | rdi | rsi | rdx | rcx | r8 | r9 | rax
+  deriving Repr, DecidableEq, Inhabited, Hashable
+
+/-- The `i`-th INTEGER argument register: `%rdi, %rsi, %rdx, %rcx, %r8, %r9`. -/
+def intArgReg : Nat → Gpr
+  | 0 => .rdi | 1 => .rsi | 2 => .rdx | 3 => .rcx | 4 => .r8 | _ => .r9
+
+def Gpr.name : Gpr → String
+  | .rdi => "rdi" | .rsi => "rsi" | .rdx => "rdx" | .rcx => "rcx" | .r8 => "r8" | .r9 => "r9"
+  | .rax => "rax"
+
+/-- A register holding (part of) a value: `xmm i` is `%xmmi` and `st i` is `%st(i)`. -/
+inductive Loc where
+  | gpr (r : Gpr)
+  | xmm (i : Nat)
+  | st (i : Nat)
+  deriving Repr, DecidableEq, Inhabited, Hashable
+
+/-- Bytes `[offset, offset + size)` of a value are in the low bytes of register `loc`. For an
+x87 register the bytes are the 10-byte extended-precision value. -/
+structure Piece where
+  loc : Loc
+  offset : Nat
+  size : Nat
+  deriving Repr, DecidableEq, Inhabited
+
+/-- The length of the run of SSEUP classes at the start of the list. -/
+def sseUpRun : List ArgClass → Nat
+  | .sseUp :: cs => sseUpRun cs + 1
+  | _ => 0
+
+/-- The INTEGER and SSE eightbytes of a class list. -/
+def numInt : List ArgClass → Nat
+  | [] => 0
+  | .integer :: cs => numInt cs + 1
+  | _ :: cs => numInt cs
+
+def numSse : List ArgClass → Nat
+  | [] => 0
+  | .sse :: cs => numSse cs + 1
+  | _ :: cs => numSse cs
+
+/-- The register pieces of an argument of `size` bytes with classes `cs` (from eightbyte `eb`
+on), taking INTEGER registers from index `gp` and SSE registers from index `sse`. -/
+def argPieces (size : Nat) : List ArgClass → (eb gp sse : Nat) → List Piece
+  | [], _, _, _ => []
+  | .integer :: cs, eb, gp, sse =>
+      ⟨.gpr (intArgReg gp), 8 * eb, min 8 (size - 8 * eb)⟩ :: argPieces size cs (eb + 1) (gp + 1) sse
+  | .sse :: cs, eb, gp, sse =>
+      ⟨.xmm sse, 8 * eb, min (8 * (sseUpRun cs + 1)) (size - 8 * eb)⟩ ::
+        argPieces size cs (eb + 1) gp (sse + 1)
+  | _ :: cs, eb, gp, sse => argPieces size cs (eb + 1) gp sse
+
+/-- Return-value registers for the `i`-th INTEGER and SSE eightbyte. -/
+def intRetReg : Nat → Gpr
+  | 0 => .rax | _ => .rdx
+
+/-- The register pieces of a return value that is not MEMORY. -/
+def retPieces (size : Nat) : List ArgClass → (eb gp sse : Nat) → List Piece
+  | [], _, _, _ => []
+  | .integer :: cs, eb, gp, sse =>
+      ⟨.gpr (intRetReg gp), 8 * eb, min 8 (size - 8 * eb)⟩ :: retPieces size cs (eb + 1) (gp + 1) sse
+  | .sse :: cs, eb, gp, sse =>
+      ⟨.xmm sse, 8 * eb, min (8 * (sseUpRun cs + 1)) (size - 8 * eb)⟩ ::
+        retPieces size cs (eb + 1) gp (sse + 1)
+  | .x87 :: cs, eb, gp, sse => ⟨.st 0, 8 * eb, min 10 (size - 8 * eb)⟩ :: retPieces size cs (eb + 1) gp sse
+  | _ :: cs, eb, gp, sse => retPieces size cs (eb + 1) gp sse
+
+/-! ## Signatures and layouts -/
+
+/-- A function type. `ret = none` is `void`. Parameter types are after the default argument
+promotions the caller applies (for unnamed arguments, `float` is already `double`). -/
+structure Signature where
+  ret : Option CType
+  params : List CType
+  variadic : Bool := false
+  deriving Repr, BEq, Inhabited
+
+/-- Where an argument is passed. `stack off`: at `off(%rsp)` when the `call` executes, which is
+`CFA + off` in the callee. `regs []` is a size-0 argument, passed nowhere. -/
+inductive ArgLoc where
+  | regs (pieces : List Piece)
+  | stack (offset : Nat)
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Where the return value is. `memory`: in caller-provided memory whose address the caller
+passes in `%rdi` (the hidden first argument) and the callee returns in `%rax`. -/
+inductive RetLoc where
+  | void
+  | regs (pieces : List Piece)
+  | memory
+  deriving Repr, DecidableEq, Inhabited
+
+structure ArgInfo where
+  ty : CType
+  classes : List ArgClass
+  loc : ArgLoc
+  deriving Repr, Inhabited
+
+/-- The classification of a call. -/
+structure CallLayout where
+  /-- The return value's classes (empty for `void`). -/
+  retClasses : List ArgClass
+  ret : RetLoc
+  /-- Named arguments, then unnamed ones, in order. -/
+  args : List ArgInfo
+  /-- INTEGER argument registers used, including the hidden return pointer: they are the first
+  `gpUsed` of `%rdi, %rsi, %rdx, %rcx, %r8, %r9`. -/
+  gpUsed : Nat
+  /-- SSE argument registers used: `%xmm0` to `%xmm(sseUsed - 1)`. -/
+  sseUsed : Nat
+  /-- Bytes of stack arguments (a multiple of 8): every stack slot lies in
+  `[CFA, CFA + stackSize)`. -/
+  stackSize : Nat
+  /-- The alignment `%rsp` must have at the `call`: 16, or more for over-aligned stack
+  arguments. -/
+  stackAlign : Nat
+  /-- For a variadic function, the value the caller puts in `%al`: the number of vector
+  registers used, an upper bound in `[0, 8]` as the psABI requires. -/
+  al : Option Nat
+  deriving Repr, Inhabited
+
+/-- Assignment state: argument registers used, stack bytes used, largest stack alignment. -/
+structure PlaceState where
+  gp : Nat
+  sse : Nat
+  stack : Nat
+  stackAlign : Nat
+  deriving Repr, DecidableEq, Inhabited
+
+/-- The stack alignment of an argument: 8, or the type's alignment if larger (rounded up to a
+multiple of 8, which a power of two above 8 already is). -/
+def slotAlign (t : CType) : Nat := 8 * max 1 ((t.align + 7) / 8)
+
+/-- Whether an argument with these classes goes in registers, given the registers used. -/
+def fitsInRegs (cs : List ArgClass) (st : PlaceState) : Bool :=
+  cs.all ArgClass.regPassable && st.gp + numInt cs ≤ 6 && st.sse + numSse cs ≤ 8
+
+/-- Place one argument. -/
+def placeArg (st : PlaceState) (t : CType) : ArgInfo × PlaceState :=
+  let cs := classifyType t
+  if fitsInRegs cs st then
+    (⟨t, cs, .regs (argPieces t.size cs 0 st.gp st.sse)⟩,
+      { st with gp := st.gp + numInt cs, sse := st.sse + numSse cs })
+  else
+    let off := Layout.alignUp st.stack (slotAlign t)
+    (⟨t, cs, .stack off⟩,
+      { st with stack := off + Layout.alignUp t.size 8, stackAlign := max st.stackAlign (slotAlign t) })
+
+/-- Place arguments left to right. -/
+def placeArgs : PlaceState → List CType → List ArgInfo × PlaceState
+  | st, [] => ([], st)
+  | st, t :: ts =>
+      let (a, st') := placeArg st t
+      let (as, st'') := placeArgs st' ts
+      (a :: as, st'')
+
+/-- The return location for the classes of a non-`void` return type of `size` bytes. -/
+def retLoc (size : Nat) (cs : List ArgClass) : RetLoc :=
+  if cs.contains .memory then .memory
+  else if cs.head? = some .complexX87 then .regs [⟨.st 0, 0, 10⟩, ⟨.st 1, 16, 10⟩]
+  else .regs (retPieces size cs 0 0 0)
+
+def retClassesOf : Option CType → List ArgClass
+  | none => []
+  | some t => classifyType t
+
+def retLocOf : Option CType → RetLoc
+  | none => .void
+  | some t => retLoc t.size (classifyType t)
+
+/-- The assignment state before the first argument: `%rdi` is taken by a hidden return
+pointer. -/
+def initState (ret : RetLoc) : PlaceState := ⟨if ret = .memory then 1 else 0, 0, 0, 16⟩
+
+/-- Classify a call to a function of signature `sig`, passing the extra (unnamed) arguments
+`varArgs` after the named ones. For the callee side of a variadic function, pass no extra
+arguments: the layout of the named parameters determines `va_start`'s state. -/
+def classify (sig : Signature) (varArgs : List CType := []) : CallLayout :=
+  let retClasses := retClassesOf sig.ret
+  let ret := retLocOf sig.ret
+  let r := placeArgs (initState ret) (sig.params ++ varArgs)
+  { retClasses, ret, args := r.1, gpUsed := r.2.gp, sseUsed := r.2.sse, stackSize := r.2.stack,
+    stackAlign := r.2.stackAlign, al := if sig.variadic then some r.2.sse else none }
+
+/-! ## Views of a layout -/
+
+namespace CallLayout
+
+/-- Whether the return value is in memory (so `%rdi` carries the hidden pointer). -/
+def sret (l : CallLayout) : Bool := l.ret = .memory
+
+def gprOf (p : Piece) : Option Gpr := match p.loc with | .gpr r => some r | _ => none
+def xmmOf (p : Piece) : Option Nat := match p.loc with | .xmm i => some i | _ => none
+
+def argPiecesOf (a : ArgInfo) : List Piece := match a.loc with
+  | .regs ps => ps
+  | .stack _ => []
+
+/-- Every INTEGER argument register the call uses, in order: the hidden return pointer's
+`%rdi` first, then the arguments'. -/
+def gpRegs (l : CallLayout) : List Gpr :=
+  (if l.sret then [Gpr.rdi] else []) ++ l.args.flatMap fun a => (argPiecesOf a).filterMap gprOf
+
+/-- Every SSE argument register the call uses, by number. -/
+def xmmRegs (l : CallLayout) : List Nat := l.args.flatMap fun a => (argPiecesOf a).filterMap xmmOf
+
+/-- The stack slot `(offset, size)` of an argument, if it is on the stack. -/
+def slotOf (a : ArgInfo) : List (Nat × Nat) := match a.loc with
+  | .stack off => [(off, a.ty.size)]
+  | .regs _ => []
+
+/-- The stack slots `(offset, size)` of the stack arguments, in argument order. -/
+def stackSlots (l : CallLayout) : List (Nat × Nat) := l.args.flatMap slotOf
+
+end CallLayout
+
+end LeanX86Asm.Call

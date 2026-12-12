@@ -7,3 +7,7 @@ import LeanX86Asm.Kraken
 import LeanX86Asm.Feasibility.Frame
 import LeanX86Asm.Feasibility.ConstPool
 import LeanX86Asm.Feasibility.JumpTable
+import LeanX86Asm.Call.Types
+import LeanX86Asm.Call.Classify
+import LeanX86Asm.Call.Properties
+import LeanX86Asm.Call.Varargs

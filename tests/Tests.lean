@@ -3,6 +3,7 @@ Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm
+import CallTests
 
 /-!
 # Test driver (`lake test`)
@@ -63,6 +64,8 @@ def cliTests : TestM Unit := do
 
 def main : IO UInt32 := do
   let ((), failures) ← cliTests.run #[]
+  let ((), callFailures) ← CallTests.run.run #[]
+  let failures := failures ++ callFailures.map ({ name := ·, msg := "" })
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then
