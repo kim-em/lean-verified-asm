@@ -38,5 +38,8 @@ jobs:
         run: lake test && tests/cli-smoke.sh
       - name: Data oracle (large, date seed)
         run: tests/data-oracle.sh large "$(date -u +%Y%m%d)"
+
+      - name: Encoding oracle (large, seed = run number)
+        run: tests/encoding-oracle.sh large ${{ github.run_number }}
       - name: Audit
         run: lake build audit && lake exe audit && scripts/audit_source.py

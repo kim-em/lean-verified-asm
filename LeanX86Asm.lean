@@ -12,3 +12,14 @@ import LeanX86Asm.Program.Names
 import LeanX86Asm.Program.Print
 import LeanX86Asm.Program.X86
 import LeanX86Asm.Program.Check
+import LeanX86Asm.Feature
+import LeanX86Asm.Encode.Basic
+import LeanX86Asm.Encode.NormInstr
+import LeanX86Asm.Encode.Format
+import LeanX86Asm.Encode.Encode
+import LeanX86Asm.Encode.Lower
+import LeanX86Asm.Encode.Resolve
+import LeanX86Asm.Decode.Decode
+import LeanX86Asm.Decode.Normalise
+import LeanX86Asm.Decode.Proofs
+import LeanX86Asm.Check

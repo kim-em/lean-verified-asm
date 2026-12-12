@@ -53,3 +53,13 @@ srcDir = "tests"
 name = "data-oracle"
 root = "DataOracle"
 srcDir = "tests"
+
+[[lean_lib]]
+name = "Encoding"
+srcDir = "tests"
+globs = ["Encoding.+"]
+
+[[lean_exe]]
+name = "encoding-oracle"
+root = "EncodingOracle"
+srcDir = "tests"
