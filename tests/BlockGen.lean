@@ -186,6 +186,19 @@ def directed : List Case := Id.run do
 /-- The fixed address of the driver's low arena (`LOW_ARENA` in `driver.c`). -/
 def lowArena : Int := 0x10000000
 
+/-- The fill-is-base inputs: for each size, threshold and register, the zero-fill and the
+`0xff`-fill arguments, and whether the checked constructor accepts each. -/
+def fillIsBaseInputs : List (SetArgs × Bool × SetArgs × Bool) := Id.run do
+  let mut out := []
+  for n in [0, 1, 7, 24, 129, 300] do
+    for t in [0, 100000] do
+      for r in [Reg64.rax, .rcx, .rsi, .rdx, .rbx, .r11, .rdi] do
+        let mk (bias : Int) : SetArgs :=
+          { n, dst := ⟨r, lowArena + 2112 + bias⟩, fill := .reg r, scratch := .r9
+            repThreshold := t }
+        out := out ++ [(mk 0, (mk 0).ok, mk 1, (mk 1).ok)]
+  return out
+
 /-- A fill register that is also the destination's base register: the register holds the
 replicated fill byte and is the address base, so the destination is that value plus the
 displacement, in the driver's low arena. With fill 0 the register is 0 and the displacement the
@@ -194,18 +207,23 @@ destination is the same and the fill bytes are nonzero (a block that addressed c
 stored the wrong value would fail). Both forms, a few sizes and registers; the
 rep form accepts it only for `0(%rdi)`, which this cannot be, so the checker leaves unrolled
 cases and rep cases whose base is not `%rdi`. -/
-def fillIsBase : List Case := Id.run do
-  let mut cs : List Case := []
-  for n in [0, 1, 7, 24, 129, 300] do
-    for t in [0, 100000] do
-      for r in [Reg64.rax, .rcx, .rsi, .rdx, .rbx, .r11, .rdi] do
-        for (fill, bias) in [((0 : Nat), (0 : Int)), (0xff, 1)] do
-          let a : SetArgs := { n, dst := ⟨r, lowArena + 2112 + bias⟩, fill := .reg r
-                               scratch := .r9, repThreshold := t }
-          if a.ok then
-            cs := cs ++ [{ op := .set a, srcOff := 0, dstOff := 2112, fill := .ofNat fill
-                           low := true }]
-  return cs
+def fillIsBase : List Case :=
+  fillIsBaseInputs.flatMap fun (a0, ok0, a1, ok1) =>
+    (if ok0 then [{ op := .set a0, srcOff := 0, dstOff := 2112, fill := 0, low := true }]
+      else []) ++
+    (if ok1 then [{ op := .set a1, srcOff := 0, dstOff := 2112, fill := 0xff, low := true }]
+      else [])
+
+/-- The directed coverage is asserted, not just run: the `0xff` form (odd displacement) is
+accepted exactly where the zero form is, every unrolled case is accepted (threshold 100000;
+the rep form only takes `0(%rdi)`, which these cannot be), and there are 78 of each. `main`
+fails (exit 1) otherwise. -/
+def fillIsBaseCoverage : Bool :=
+  fillIsBaseInputs.all (fun (_, ok0, a1, ok1) =>
+      ok0 == ok1 && (a1.repThreshold != 100000 || ok1))
+    && (fillIsBase.filter (·.fill == 0)).length == 78
+    && (fillIsBase.filter (·.fill == 0xff)).length == 78
+
 
 def sizes (full : Bool) : List Nat :=
   if full then List.range 513
@@ -284,6 +302,8 @@ def main (args : List String) : IO UInt32 := do
     | "quick" => pure false
     | _ => IO.eprintln "blocks-gen: MODE is quick or full"; return 2
   let some seed := seedS.toNat? | IO.eprintln "blocks-gen: bad seed"; return 2
+  unless fillIsBaseCoverage do
+    IO.eprintln "blocks-gen: the directed fill-is-base cases are not all accepted"; return 1
   let cases := (Id.run ((genAll full).run' (UInt64.ofNat (2 * seed + 1)))) ++ directed ++
     fillIsBase
   IO.FS.createDirAll out
