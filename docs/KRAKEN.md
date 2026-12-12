@@ -7,7 +7,7 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`3239f70e3`): `bump/v4.37.0-rc2` with every topic
+- **Integration branch:** `integration` (`5b766f986`): `bump/v4.37.0-rc2` with every topic
   branch below merged (`--no-ff`). This repository pins it.
 
 Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the human),

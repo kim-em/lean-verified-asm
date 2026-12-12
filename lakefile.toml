@@ -39,4 +39,4 @@ globs = ["AuditFixture.Good"]
 [[require]]
 name = "Kraken"
 git = "https://github.com/kim-em/kraken.git"
-rev = "3239f70e33b572c5683f388caa68b301eca68535"
+rev = "5b766f986522444b2b51ffe829b71bb33c7208da"
