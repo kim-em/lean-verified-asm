@@ -8,8 +8,9 @@ modules are:
 |---|---|
 | `LeanX86Asm.Program.Basic` | `Arch`, sections, items, symbols, programs, data constructors |
 | `LeanX86Asm.Program.Names` | name validity, quoting, local labels |
-| `LeanX86Asm.Program.Print` | `Program.print`: GNU `as` AT&T source |
-| `LeanX86Asm.Program.Check` | `Program.check`: structural errors |
+| `LeanX86Asm.Program.Print` | `Program.print`: GNU `as` source (architecture-neutral) |
+| `LeanX86Asm.Program.X86` | `x86_64 : Arch`: AT&T rendering, operand-form checks, modifier data words |
+| `LeanX86Asm.Program.Check` | `Program.check`: structural errors (architecture-neutral) |
 
 Everything is in the `LeanX86Asm` namespace (names in `LeanX86Asm.Names`). Instructions,
 registers, operands and constant expressions are Kraken's (`Instr`, `Operand`, `AddrExpr`,
@@ -41,17 +42,30 @@ encoding come in milestone 7.
 
 ```lean
 structure Arch where
-  Instr : Type                          -- real instructions
-  Const : Type                          -- symbolic constants (instruction operands, data words)
-  label : Kraken.Label → Const          -- the constant naming a label
-  instrLabels : Instr → List Kraken.Label   -- labels an instruction refers to
-  constLabels : Const → List Kraken.Label   -- labels a constant refers to
+  Instr : Type                              -- real instructions
+  Const : Type                              -- symbolic constants (operands, data words)
+  label : Kraken.Label → Const              -- the constant naming a label
+  instrRefs : Instr → List Kraken.Label     -- every name an instruction refers to
+  instrModRefs : Instr → List Kraken.Label  -- the names it uses under a relocation modifier
+  instrIssues : Instr → List FormIssue      -- why printInstr would be unfaithful (empty: fine)
+  wordShape : Nat → Const → Option WordShape  -- what a data word is (none: unsupported)
+  printInstr : Instr → String
+  printWord : Nat → Const → String          -- `.long e`, …
+  printCodeAlign : Nat → String             -- align code, padding with no-ops
+  cfiOffsetAlign : Nat                      -- `.cfi_offset` offsets are multiples of this
+  cetNote : List String                     -- the control-flow-protection note (`--cet`)
 ```
 
-`x86_64` instantiates it with Kraken's `Instr` and `ConstExpr` (and their `usedLabels`). The
-printer and checker are for `Program x86_64`. Later milestones add the encoder, features,
-relocation kinds, code models and CFI register numbering to `Arch`; an AArch64 instance is a
+The printer and checker are generic over `Arch`: sections, symbols, raw data, zero fill,
+alignment, line information and CFI are emitted and checked the same way for every
+architecture, and the architecture supplies instruction and data-word rendering and checks
+through these hooks. `x86_64` (module `X86`) instantiates it with Kraken's `Instr` and
+`ConstExpr`; see *x86-64 instruction and data forms*. Later milestones add the encoder,
+features, relocation kinds, code models and CFI register numbering; an AArch64 instance is a
 late milestone.
+
+`WordShape` is `constant v`, `abs sym a` (`sym + a`), `pcRel sym a` (`sym + a - .`), `diff a b`
+(`a - b`, both in one section) or `modified m sym a` (`sym@m + a`).
 
 ## Sections
 
@@ -110,12 +124,12 @@ inductive Item (A : Arch) where
 
 | Item | Meaning | Printed as |
 |---|---|---|
-| `kraken (.instr i)` | an instruction | Kraken's AT&T printer, after a tab |
+| `kraken (.instr i)` | an instruction | `Arch.printInstr` (x86-64: Kraken's AT&T printer), after a tab |
 | `kraken (.label l)` | defines `l` at the current offset | `l:` (quoted if needed) |
 | `kraken (.byteArray b)` | the bytes of `b`, exactly | `.ascii "…"` lines (64 bytes each) when at least half the bytes are printable ASCII, else `.byte 0x..` lines (16 each) |
-| `kraken (.word n e)` | an `n`-byte data word with value `e` (1, 2, 4 or 8 bytes) | `.byte`/`.short`/`.long`/`.quad e` |
+| `kraken (.word n e)` | an `n`-byte data word with value `e` (1, 2, 4 or 8 bytes) | `Arch.printWord`: `.byte`/`.short`/`.long`/`.quad e` |
 | `zero n` | `n` zero bytes | `.zero n` (nothing for `n = 0`) |
-| `align k` | pad to a multiple of `2^k` | `.p2align k` in code (no-op fill chosen by `as`) and `@nobits` sections, `.p2align k,0` elsewhere |
+| `align k` | pad to a multiple of `2^k` | in code, `Arch.printCodeAlign k` (x86-64: `.p2align k`, no-op fill chosen by `as`); `.p2align k` in `@nobits` sections; `.p2align k,0` elsewhere |
 | `loc f l c` | the following instructions come from line `l`, column `c` of file `f` | `.loc f l c` |
 | `cfi c` | a call-frame directive | `.cfi_*` |
 
@@ -124,7 +138,8 @@ written as itself except `"` → `\"` and `\` → `\\`; every other byte is a th
 escape (`\000`–`\377`), so an escape followed by a digit is never ambiguous. Every byte value
 round-trips (checked by the data oracle).
 
-**Constant expressions in data words.** Labels are quoted when needed; `.int64` is decimal
+**Constant expressions in data words** (x86-64). Labels are quoted when needed; modified
+symbols are `sym@m`; `.int64` is decimal
 (negative values in parentheses, `Int64.minValue` as `(-9223372036854775807-1)`);
 `before_current_instruction` is `.`, the word's own address; `after_current_instruction` is
 `(.+n)`, the address after the word; compound right operands of `+`/`-` are parenthesised, so
@@ -146,6 +161,7 @@ generated from frame descriptions (milestone 5).
 | `Item.cstring s` | the UTF-8 bytes of `s` followed by a NUL |
 | `Item.symAbs n sym off` | absolute `sym + off` in `n` (4 or 8) bytes: `.long`/`.quad sym+off` |
 | `Item.symPcRel32 sym off` | `sym + off - .` in 4 bytes, relative to the word itself |
+| `Item.symModified n m sym off` | `sym@m + off`: for `@GOTPCREL`, `@gottpoff`, `@tlsgd`, `@tlsld` a 4-byte word relative to itself (`.long sym@GOTPCREL+off`); for `@tpoff`, `@dtpoff` an absolute `n`-byte (4 or 8) word. `@PLT` is not supported in data |
 | `Item.label l`, `Item.instr i` | a label, an instruction |
 
 Integer items hold only bytes, so their range is enforced at construction (the proof
@@ -207,16 +223,21 @@ preemptible under every code model.
 ## Names
 
 * **Valid names** (`Names.validName`): non-empty, no ASCII control characters (U+0000–U+001F,
-  U+007F). All other Unicode is allowed and emitted as UTF-8. (`as` accepts more inside quotes
-  but warns that backslash escapes other than `\"` and `\\` may change meaning.)
+  U+007F), no `@`. All other Unicode is allowed and emitted as UTF-8. (`as` accepts more inside
+  quotes but warns that backslash escapes other than `\"` and `\\` may change meaning; and it
+  reads `@GOTPCREL` etc. as relocation suffixes even inside quoted names, and `@VERSION` as a
+  symbol version.) Every label, symbol and custom section name must be valid.
 * **Plain names** (`Names.isPlain`) are printed unquoted: an ASCII letter or `_` (or `.L`)
   followed by ASCII letters, digits, `_` and `.`. Every other valid name is printed in double
   quotes with `"` and `\` backslash-escaped (`Names.quote`), wherever it appears: label
   definitions, symbol directives, data words. Names starting with `.` other than `.L`, names
-  containing `$` or `@`, and names starting with a digit are quoted.
+  containing `$`, and names starting with a digit are quoted.
 * **Instruction operands.** Kraken's instruction printer writes labels raw, so an instruction
   may only refer to plain names; the checker rejects others (`quotedNameInInstr`). Data words
-  may refer to any valid name. (Recorded as a Kraken gap in `docs/KRAKEN.md`.)
+  may refer to any valid name, except under a relocation modifier, where `as` misparses some
+  quoted names (with `,`, `;` or `"`), so only plain names are accepted
+  (`quotedNameUnderModifier`). The instruction restriction is lifted when Kraken gap 1
+  (quoting, `docs/KRAKEN.md`) is fixed.
 * **Local labels** start with `.L`. They are never symbols (symbols may not start with `.L`),
   so `as` keeps them out of the ELF symbol table (except that it may keep one that a relocation
   into a mergeable section refers to). Every label that is not a local label must be the label
@@ -226,17 +247,16 @@ preemptible under every code model.
   distinct index and labels never collide, between functions or with symbols. Labels
   `.L<digit>…` are reserved for `LabelGen`; program-wide labels generated by building blocks
   (constant pools, jump tables) use `.L<letter>…` prefixes documented with each block.
-* Symbol names may not equal a section name of the program or a standard section name
-  (`as` reserves those for section symbols).
+* Symbol names and labels (local ones included) may not equal a section name of the program or
+  a standard section name (`as` puts section names in the same namespace).
 
 ## Printing
 
 ```lean
 structure PrintOptions where
-  cet : Bool := false     -- --cet
-  shstk : Bool := false   -- declare shadow-stack compatibility (with cet only)
+  cet : Bool := false     -- --cet: emit Arch.cetNote
 
-def Program.print (p : Program x86_64) (opts : PrintOptions := {}) : String
+def Program.print {A : Arch} (p : Program A) (opts : PrintOptions := {}) : String
 ```
 
 The output is, in order:
@@ -247,63 +267,115 @@ The output is, in order:
 4. `.size` and `.comm` directives;
 5. `.section .note.GNU-stack,"",@progbits`, always, so the stack is never executable by
    default;
-6. with `cet`: a `.note.gnu.property` section (`"a",@note`, 8-byte aligned) holding one
-   `NT_GNU_PROPERTY_TYPE_0` note owned by `GNU` with the property
+6. with `cet`, `Arch.cetNote`; for x86-64 a `.note.gnu.property` section (`"a",@note`, 8-byte
+   aligned) holding one `NT_GNU_PROPERTY_TYPE_0` note owned by `GNU` with the property
    `GNU_PROPERTY_X86_FEATURE_1_AND` (`0xc0000002`, 4 bytes, padded to 8) whose value is IBT
-   (bit 0), plus SHSTK (bit 1) when `shstk` is set.
+   (bit 0).
 
-`shstk` is the caller's assertion that every function in the object is shadow-stack compatible.
-The checker that establishes it is milestone 11 work; until then, set it only when that is
-known by construction. Some `as` builds also add their own "x86 ISA used" property note to the
-same section, so the object then holds two property notes.
+SHSTK (bit 1) is never declared: the plan requires the checker to establish that every function
+is shadow-stack compatible, and that check is milestone 11 work. Some `as` builds also add their
+own "x86 ISA used" property note to the same section, so the object then holds two property
+notes.
 
-The printer does not check the program; print only programs that `Program.check` accepts.
+The printer does not check the program; it is faithful on programs `Program.check` accepts.
 
 ## Checking
 
-`Program.check : Program x86_64 → List CheckError`, where
+`Program.check : Program A → List CheckError`, where
 
 ```lean
 structure CheckError where
-  pos : Pos          -- .section si | .item si ii | .symbol i  (indices from 0)
+  pos : Pos          -- .section si | .item si ii | .symbol i | .file i  (indices from 0)
   kind : ErrorKind
 ```
 
-returns every structural error, grouped by kind of check (sections, items, word ranges,
-labels, symbols, references). `Program.wellFormed p` is `p.check.isEmpty`. A well-formed
-program satisfies:
+returns every structural error, grouped by kind of check (sections, items, labels, symbols,
+references, files). `Program.wellFormed p` is `p.check.isEmpty`. A well-formed program
+satisfies:
 
-* **Sections.** Custom names are valid, differ from the standard names and from
-  `.note.GNU-stack`, `.note.gnu.property`, `.symtab`, `.strtab`, `.shstrtab` and names starting
-  with `.rela`, `.debug` or `.eh_frame` (`reservedSectionName`, `invalidSectionName`); all
+* **Sections.** Custom names are valid (`invalidSectionName`) and not reserved
+  (`reservedSectionName`): not a standard name, and not starting with a prefix `as` or the
+  linker treat specially (`.note`, `.init`, `.fini`, `.preinit`, `.ctors`, `.dtors`, `.debug`,
+  `.zdebug`, `.line`, `.stab`, `.eh_frame`, `.gcc_except_table`, `.rel`, `.gnu`, `.symtab`,
+  `.strtab`, `.shstrtab`, `.dyn`, `.got`, `.plt`, `.interp`, `.hash`, `.comment`, `.group`,
+  `.lbss`, `.ldata`, `.lrodata`, `.sbss`, `.sdata`, `.tm_clone_table`, `.jcr`, `.data1`,
+  `.rodata1`). A name in a standard family — `.text.…`, `.data.…`, `.rodata.…`, `.bss.…`,
+  `.tdata.…`, `.tbss.…`, to which `as` gives implied flags and types — has exactly that
+  family's flags, except that `.rodata.…` may add merge flags (`sectionFamilyFlags`). All
   occurrences of a custom name have the same flags (`inconsistentSectionFlags`); `merge` exactly
   when `entsize > 0`, `strings` only with `merge`, `nobits` neither with `exec` nor with `merge`
   (`invalidSectionFlags`).
+* **Mergeable sections** (`mergeContents`): only bytes, zero fill, labels and alignments that
+  divide the entry size; each fragment is a whole number of entries; labels are at entry
+  boundaries; in string sections a non-empty fragment ends with an all-zero entry. (Otherwise
+  `as` pads silently or the linker merges across entries.)
 * **Items.** `@nobits` sections hold only zero fill, alignment and labels (`itemInNobits`).
-  Instructions, `.loc` and CFI only in code sections (`instrOutsideCode`, `locOutsideCode`,
-  `cfiOutsideCode`). Data words have 1, 2, 4 or 8 bytes (`badWordWidth`); a word whose value is
-  a constant without labels or `.` fits its width (`wordOutOfRange`). Alignments are at most
-  `2^16` (`maxLog2Align`; `alignTooLarge`). `.loc` names a file of `files` (`badLocFile`).
-  In each section fragment, `.cfi_startproc` and `.cfi_endproc` alternate, starting with
-  `startproc` and ending closed, with the other CFI directives between them (`cfiUnbalanced`).
-* **Labels.** No label is defined twice in the program (`duplicateLabel`); a label that is not
-  local is the label of a symbol defined at it (`labelNotSymbol`).
-* **References.** Every label an instruction or data word refers to is defined in the program or
+  Instructions only in code sections (`instrOutsideCode`); `.loc` only in allocated code
+  sections (`locOutsideCode`), naming a file of `files` (`badLocFile`), with line and column
+  below `2^32` (`badLocLine`; `as` truncates larger values silently); CFI only in code sections
+  (`cfiOutsideCode`). Alignments are at most `2^16` (`maxLog2Align`; `alignTooLarge`). In each
+  section fragment, `.cfi_startproc` and `.cfi_endproc` alternate, starting with `startproc`
+  and ending closed, with the other CFI directives between them (`cfiUnbalanced`);
+  `.cfi_restore_state` needs an earlier `.cfi_remember_state` in the same procedure
+  (`cfiRestoreWithoutRemember`); `.cfi_offset` offsets are multiples of `Arch.cfiOffsetAlign`
+  (8 on x86-64; `badCfiOffset`).
+* **Instructions.** `Arch.instrIssues` is empty (`form issue`; see *x86-64 instruction and data
+  forms*).
+* **Data words.** `Arch.wordShape` accepts them (`form .wordShape`); a constant fits the width
+  (`wordOutOfRange`); in `a - b` both labels are defined in the same section (`diffSections`).
+* **Labels.** Valid (`invalidLabelName`), defined at most once in the program
+  (`duplicateLabel`), not a section name (`labelIsSectionName`); a label that is not local is
+  the label of a symbol defined at it (`labelNotSymbol`).
+* **References.** Every name an instruction or data word refers to is defined in the program or
   is in the symbol table (`undefinedReference`); instruction references are plain names
-  (`quotedNameInInstr`).
+  (`quotedNameInInstr`); a name under a relocation modifier is a symbol-table entry
+  (`modifierNotSymbol`) with a plain name (`quotedNameUnderModifier`).
 * **Symbols.** Valid (`invalidSymbolName`), unique (`duplicateSymbol`), not local labels
   (`localLabelSymbol`), not section names (`symbolIsSectionName`); local symbols are defined
   here (`localUndefined`) and have default visibility (`localVisibility`). A symbol defined at
   a label: the label exists (`missingLabel`); its type matches its section — `function` in a
   non-TLS code section, `tlsObject` exactly in TLS sections (`typeSectionMismatch`); its
-  alignment is at most `2^16` and is established before the label (`symbolMisaligned`); an
-  `untilLabel e` size names a label defined later in the same section (`badSizeLabel`). A
-  common symbol has no label (`commonHasLabel`), is not weak (`weakCommon`), has type `object`
-  (`commonNotObject`), and its alignment is a power of two of at most `2^16`
+  alignment is at most `2^16` and is established before the label (`symbolMisaligned`); a
+  `bytes n` size has `n < 2^64` (`sizeTooLarge`); an `untilLabel e` size names a label defined
+  later in the same section (`badSizeLabel`). A common symbol has no label (`commonHasLabel`), is
+  not weak (`weakCommon`), has type `object` (`commonNotObject`), a size below `2^64`
+  (`sizeTooLarge`), and an alignment that is a power of two of at most `2^16`
   (`badCommonAlign`).
+* **Files.** No NUL in file names (`badFileName`; `as` rejects it in `.file`).
 
 The checker is decidable and executable; its correctness theorems are later work. It does not
 check instruction encodability (the encoder's job) or the code-model rules (below).
+
+## x86-64 instruction and data forms
+
+Instructions are Kraken's `Instr`. They are printed by Kraken's AT&T printer, except `nop N`
+for `2 ≤ N ≤ 9`, which is printed as the SDM's recommended `N`-byte no-op (one instruction) in
+`.byte` form. Kraken's printer has gaps (see `docs/KRAKEN.md`, *Kraken gaps found by the program
+layer*), so `X86.instrIssues` rejects what it would print unfaithfully. Each restriction is
+lifted when the Kraken gap named is fixed on the pinned fork commit.
+
+| Restriction | `FormIssue` | Lifted with Kraken gap |
+|---|---|---|
+| Operand expressions are an integer (not `Int64.minValue`), `l`, `l@m`, `a + i`, `a - i` with `i ≥ 0` (`a` a label or modified symbol), or `l₁ - l₂` | `operandShape` | 2 (grouping) |
+| A direct branch target (`jmp`/`call` `.rel`) is `e - after_current_instruction`, printed `e` | `unanchoredBranch` | 3 (unanchored targets) |
+| A `(%rip)` displacement is an integer, or `e - after_current_instruction` with `e` naming a label or symbol, printed `e(%rip)` | `unanchoredRipDisp` | 3 |
+| `nop N` has `1 ≤ N ≤ 9` and no `lock` | `nopLength` | 4 (`nop N`) |
+| `@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld` only in branch targets and `(%rip)` displacements; `@tpoff`, `@dtpoff` only elsewhere | `misplacedModifier` | 5 (placement; also a semantic rule) |
+| Names in instructions are plain | (`quotedNameInInstr`) | 1 (quoting) |
+
+**Relocation modifiers.** A reference with an explicit relocation kind is Kraken's
+`ConstExpr.sym m sym` (`SymModifier`: `got` = `@GOTPCREL`, `plt` = `@PLT`, `tpoff`, `gottpoff`,
+`tlsgd`, `tlsld`, `dtpoff`), for example `call (.rel (.sym .plt "f" - after))` (`call f@PLT`)
+or a `(%rip)` displacement `.sym .got "x" - after` (`x@GOTPCREL(%rip)`). The symbol must be in
+the symbol table. Choosing the right kind for the code model is the code-model checker's job
+(later).
+
+**Data words** (`X86.wordShape`): a label-free constant without `.` that fits the width;
+`l + a` (absolute); `l + a - .` (relative to the word); `l₁ - l₂` (both labels in one section);
+`l@m + a` for `@tpoff`/`@dtpoff` in 4 or 8 bytes; and `l@m + a - .` for `@GOTPCREL`,
+`@gottpoff`, `@tlsgd`, `@tlsld` in 4 bytes, printed `.long l@m+a` (`as` makes these relative to
+the word). Anything else, such as the sum of two addresses, `after_current_instruction`, or
+`@PLT` in data, is rejected (`form .wordShape`).
 
 ## Observed `as` behaviour worth knowing
 
@@ -316,6 +388,13 @@ Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41:
   plus an offset; references to global, weak, undefined and global common symbols are emitted
   against the symbol.
 * Weak undefined symbols that nothing refers to are dropped from the symbol table.
+* `.long sym@PLT` for a local `sym` becomes an absolute `R_X86_64_32` (hence no `@PLT` in data).
+* `.long "a,b"@GOTPCREL` is rejected: `as` scans for the modifier without honouring quotes
+  around `,`, `;` and `"` (hence plain names under modifiers).
+* A custom section named `.tdata.x` with flags `"a"` silently becomes `"awT"` and its symbols
+  `STT_TLS`; `.init_array…` and similar names change type (hence the reserved names and
+  families).
+* `.loc` lines and columns of `2^32` or more are truncated silently.
 
 ## Code models
 

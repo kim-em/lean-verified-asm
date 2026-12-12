@@ -7,7 +7,7 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`5b766f986`): `bump/v4.37.0-rc2` with every topic
+- **Integration branch:** `integration` (`4f75e209d`): `bump/v4.37.0-rc2` with every topic
   branch below merged (`--no-ff`). This repository pins it.
 
 Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the human),
@@ -23,6 +23,7 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | `lock` prefix | `x64-lock-prefix` | on the fork | stacked on `x64-xadd-cmpxchg`; `lock : Bool` on `Instr.regular` |
 | `%fs:`/`%gs:` segment overrides, `fsBase`/`gsBase` | `x64-fs-segment` | on the fork | `lea` ignores the base; asm runner sets bases with `arch_prctl` |
 | legacy `movd`/`movq`/`movss`/`movsd`/`movapd` | `x64-sse-moves` | on the fork | upper lanes kept (legacy SSE) |
+| symbol modifiers `ConstExpr.sym` (`@GOTPCREL`, `@PLT`, `@tpoff`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@dtpoff`) | `x64-sym-modifiers` | on the fork | merged into `integration` at `4f75e209d`; `usedLabels` excludes modified symbols |
 
 Commits made directly on `integration` (interactions between topic branches, carried by the
 second of the two branches when that one is offered upstream):
@@ -50,13 +51,27 @@ Candidates for further fork changes (see `LeanX86Asm/Feasibility/`):
 
 ## Kraken gaps found by the program layer
 
-Candidates for further fork changes (see `LeanX86Asm/Program/`):
+Candidates for further fork changes (see `LeanX86Asm/Program/X86.lean`). Until each is fixed,
+`X86.instrIssues` and the checker reject the forms the AT&T printer would print unfaithfully;
+each restriction is lifted when its gap is fixed on the pinned fork commit. Gaps 3 and 4 are
+being fixed on `fix/att-printer-encodability` (with `leavew`).
 
-1. The AT&T printer writes labels raw in instruction operands (`ATT.const`, `jcc`, `jrcxz`), so
-   names that GNU `as` needs quoted (spaces, `$`, `@`, non-ASCII, leading digit, …) print as
-   invalid source. Workaround here: the checker rejects non-plain names in instruction operands
-   (`quotedNameInInstr`); data words are printed by this library and quote names. Fix on the
-   fork: quote names in `ATT.const` and in the branch-target printers.
-2. `ATT.const` ignores precedence: `.sub a (.add b c)` prints as `a-b+c`. It also prints
-   `after_current_instruction` as `.` outside the RIP-relative and branch-target special cases.
-   Workaround here: data words use this library's printer (`Print.const`), which parenthesises.
+1. **Quoting.** The AT&T printer writes labels raw in instruction operands (`ATT.const`, `jcc`,
+   `jrcxz`), so names that GNU `as` needs quoted (spaces, `$`, non-ASCII, leading digit, …)
+   print as invalid source. Workaround: the checker rejects non-plain names in instruction
+   operands (`quotedNameInInstr`); data words are printed here and quote names. Fix: quote names
+   in `ATT.const` and the branch-target printers.
+2. **Grouping.** `ATT.const` ignores precedence: `.sub a (.add b c)` prints as `a-b+c`, and
+   `9-(4-1)` as `9-4-1`. It also prints `after_current_instruction` as `.` outside the
+   RIP-relative and branch-target special cases. Workaround: instruction operands are limited to
+   integers, `l`, `l@m`, `a ± i` and `l₁ - l₂` (`operandShape`); data words use
+   `X86.const`, which parenthesises.
+3. **Unanchored branch targets.** `jmp (.rel e)` prints as `jmp e`, which `as` reads as the
+   absolute target `e`, while Kraken's semantics adds `e` to the end of the instruction; only
+   `.rel (e - after_current_instruction)` prints faithfully. Similarly an unanchored `(%rip)`
+   displacement naming a label. Workaround: `unanchoredBranch`, `unanchoredRipDisp`.
+4. **`nop N`.** Printed as `nop N`, which `as` reads as a memory operand. Workaround: `nop N`
+   (`2 ≤ N ≤ 9`) is printed here as the SDM's recommended `N`-byte sequence; other lengths are
+   rejected (`nopLength`).
+5. **Modifier placement.** Kraken accepts PC-relative modifiers only in PC-relative positions
+   by convention, but nothing in the AST enforces it. Workaround: `misplacedModifier`.

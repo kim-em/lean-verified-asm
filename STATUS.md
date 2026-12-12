@@ -12,14 +12,17 @@
 
 - `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
-  `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit.
+  `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
+  (`4f75e209d`).
   The structured program type with sections and symbols is below.
 - Program layer (branch `m4-program`, milestone 4 in progress), documented in `docs/ASM.md`:
   `LeanX86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
   table with binding/visibility/type/definition), `Names` (validity, quoting, `LabelGen` local
-  labels), `Program.print : Program x86_64 → PrintOptions → String` (GNU `as` source with
-  `.note.GNU-stack` and the optional CET note), `Program.check : Program x86_64 → List
-  CheckError` (structural checks). Code models and the link model are not done yet.
+  labels), `x86_64 : Arch` (`LeanX86Asm.Program.X86`: rendering hooks, operand-form checks,
+  `Item.symModified` for `@GOTPCREL`/TLS data words), `Program.print : Program A →
+  PrintOptions → String` (GNU `as` source with `.note.GNU-stack` and the optional CET/IBT note),
+  `Program.check : Program A → List CheckError` (structural checks). Code models and the link
+  model are not done yet.
 
 ## Waiting on
 
@@ -30,7 +33,7 @@
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`5b766f986`) of `kim-em/kraken`; see `docs/KRAKEN.md`.
+- Kraken is pinned to the `integration` branch (`4f75e209d`, adds `ConstExpr.sym` symbol modifiers) of `kim-em/kraken`; see `docs/KRAKEN.md`.
 - Milestone 2's three feasibility theorems are proved (`LeanX86Asm/Feasibility/`); the
   integration gate waits on kim-em/lean-verified-c-compiler#2.
 
