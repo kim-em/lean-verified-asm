@@ -67,7 +67,7 @@ jobs:
       - name: Audit theorem dependencies
         run: |
           lake build audit tests
-          lake exe audit LeanX86Asm Main
+          lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
           lake exe audit --theorems-only Tests
           lake exe audit Audit
 

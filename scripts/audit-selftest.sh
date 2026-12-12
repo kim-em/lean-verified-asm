@@ -50,8 +50,8 @@ done
 # Source scan: exit status 1 (findings, not a scan failure), one hit per construct.
 set +e; out=$(scripts/audit_source.py "$tmp/src" 2>&1); rc=$?; set -e
 [ $rc -eq 1 ] || fail "source scan exited $rc on the negative fixture"$'\n'"$out"
-for expect in ':2:theorem usesSorry' ':3:axiom myAxiom' ':6:@\[implemented_by' \
-              ':9:attribute \[implemented_by' ':10:theorem usesNativeDecide'; do
+for expect in ':2:sorry' ':3:axiom' ':6:@\[implemented_by' \
+              ':9:attribute \[implemented_by' ':10:native_decide'; do
   grep -q "$expect" <<<"$out" || fail "source scan missed: $expect"$'\n'"$out"
 done
 # Comments and strings are not code: a clean file that mentions the constructs only there.
@@ -63,7 +63,27 @@ def c : Char := '"'
 -- native_decide
 theorem t : True := trivial
 LEAN
+cat > "$tmp/clean/D.lean" <<'LEAN'
+def «sorry» := 1
+def n := `sorry
+def r := r#"he said "sorry" "#
+def i := s!"x {"sorry"} y"
+LEAN
 scripts/audit_source.py "$tmp/clean" >/dev/null || fail "source scan rejected a clean file"
+# Code inside interpolations and attributes split across lines are still scanned.
+mkdir -p "$tmp/tricky"
+cat > "$tmp/tricky/T.lean" <<'LEAN'
+def j := s!"x {(sorry : Nat)} y"
+@[
+  implemented_by foo]
+def k := 1
+LEAN
+set +e; out=$(scripts/audit_source.py "$tmp/tricky" 2>&1); rc=$?; set -e
+[ $rc -eq 1 ] && grep -q 'T.lean:1:sorry' <<<"$out" && grep -q 'T.lean:2:@\[ implemented_by' <<<"$out" \
+  || fail "source scan missed interpolated sorry or multi-line attribute"$'\n'"$out"
+# Explicit paths are relative to the caller's directory.
+set +e; (cd "$tmp" && "$OLDPWD/scripts/audit_source.py" tricky >/dev/null 2>&1); rc=$?; set -e
+[ $rc -eq 1 ] || fail "source scan resolved a relative path against the wrong directory (rc=$rc)"
 # A file the scanner cannot read is a scan failure (status 2).
 mkdir -p "$tmp/unreadable dir"; echo 'def ok := 1' > "$tmp/unreadable dir/X.lean"
 chmod 000 "$tmp/unreadable dir/X.lean"

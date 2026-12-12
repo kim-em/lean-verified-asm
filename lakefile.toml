@@ -9,6 +9,8 @@ relaxedAutoImplicit = false
 
 [[lean_lib]]
 name = "LeanX86Asm"
+# Every module is built (and audited), whether or not the umbrella imports it.
+globs = ["LeanX86Asm", "LeanX86Asm.+"]
 
 [[lean_exe]]
 name = "lean-x86asm"
