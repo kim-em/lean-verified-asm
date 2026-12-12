@@ -95,9 +95,15 @@ black box) emits `R_X86_64_GOTPCRELX` (no REX prefix) or `R_X86_64_REX_GOTPCRELX
 (`FF /2`, `FF /4`); plain `R_X86_64_GOTPCREL` everywhere else (`lea`, stores, 8- and 16-bit
 operands, `push`, `imul`, extensions, SSE, ALU with an immediate). We emit the same
 (`gotRelaxable` in `withModRM`), so that our objects match `as`'s byte for byte and a linker
-may relax them. `Fragment.resolve` applies these relocations as written (the GOT slot's
-address), which is what an unrelaxed link produces; a relaxed link may instead rewrite the
-instruction into an equivalent one that uses the symbol's address directly when the symbol binds
+may relax them. A relaxable use with an `%fs:` or `%gs:` override (`movq
+%fs:sym@GOTPCREL(%rip), %rax`, `call *%gs:sym@GOTPCREL(%rip)`) is `unsupported`: `as` accepts it,
+but a linker that relaxes it drops the segment-relative access: GNU `ld` (2.41, observed as a
+black box) rewrites `movq %fs:v@GOTPCREL(%rip), %rax` for a locally bound `v` to `fs mov
+$v, %rax`, and emitting plain `R_X86_64_GOTPCREL` instead would not prevent it, since `ld` then
+rewrites the load to `lea %fs:v(%rip), %rax`. The non-relaxable uses (stores, 8- and 16-bit
+loads, ...) keep their override. `Fragment.resolve` applies these relocations as written (the
+GOT slot's address), which is what an unrelaxed link produces; a relaxed link may instead rewrite
+the instruction into an equivalent one that uses the symbol's address directly when the symbol binds
 locally, which `resolve` does not model.
 
 ## Normalised instructions
@@ -236,9 +242,9 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   `shrx`, `sarx`), ADX (`adcx`, `adox`), `.align` padding (`nopalign`, a layout directive),
   short branches with an absolute symbolic displacement (see above), a branch displacement with
   `@tpoff`/`@dtpoff`, a PC-relative modifier outside a `%rip`-relative displacement or a branch
-  target, `movsx`/`movzx` between operands of the same width (a
-  discouraged alias of `mov` that GNU `as` accepts), and expressions that are not a single
-  relocation. GNU `as` accepts all of these.
+  target, a relaxable `@GOTPCREL` use with an `%fs:`/`%gs:` override, `movsx`/`movzx`
+  between operands of the same width (a discouraged alias of `mov` that GNU `as` accepts), and
+  expressions that are not a single relocation. GNU `as` accepts all of these.
 * **featureDisabled**: `popcnt` (POPCNT), `lzcnt` (LZCNT/ABM), `tzcnt` (BMI1), `cmpxchg16b` (CX16).
 * **unencodable** (every other error): `%ah`/`%bh`/`%ch`/`%dh` in an instruction needing REX
   (64-bit size, `r8`–`r15`, `spl`/`bpl`/`sil`/`dil`) (`%sil`… are fine and force a REX prefix);
@@ -308,9 +314,11 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   and accept the feature-gated and unsupported ones. Quick mode (CI) has ~15.6k instances, large
   mode (nightly, seed = run number) ~1.1M, with every register combination in each family.
 * The modifier families put `@GOTPCREL` in every role (so all three GOT kinds occur), and
-  `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes and with
-  a segment override; `@PLT` branch targets with addends; and `@tpoff`/`@dtpoff` in absolute,
-  based and index-only displacements, sign-extended immediates and `movabs`.
+  `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes; `@GOTPCREL`
+  with `%fs:` and `%gs:` in the roles a linker can't relax (`relaxableGotUse`); `@PLT` branch targets with addends; and
+  `@tpoff`/`@dtpoff` in absolute, based and index-only displacements, sign-extended immediates
+  and `movabs`. The unsupported samples (which `as` must accept) include
+  the relaxable `%fs:`/`%gs:` GOT loads and indirect calls.
 * The text check keeps the address size
   of an absolute address: at 32 bits `objdump` must show `disp(,%eiz,1)` or (for `as`'s
   `moffs32`) `addr32`, with a 32-bit address; at 64 bits neither, with the 64-bit address.

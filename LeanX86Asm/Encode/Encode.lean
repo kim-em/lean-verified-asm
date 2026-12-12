@@ -143,7 +143,12 @@ AMD64 psABI). Observed with `as` as a black box (default
 `-mrelax-relocations=yes`): a 32- or 64-bit `mov` load (`8B`), an ALU load (`03`, `0B`, `13`,
 `1B`, `23`, `2B`, `33`, `3B`), `test` (`85`), and an indirect `call` or `jmp` (`FF /2`, `FF /4`);
 every other use (`lea`, stores, 16-bit operands, `push`, `imul`, SSE, ...) stays
-`R_X86_64_GOTPCREL`. -/
+`R_X86_64_GOTPCREL`.
+
+`withModRM` rejects (as unsupported) a relaxable use with an `%fs:` or `%gs:` override, such as
+`movq %fs:sym@GOTPCREL(%rip), %rax`: GNU `as` accepts it, but a linker that relaxes it drops the
+segment-relative access (GNU `ld`, as a black box, rewrites the load to an immediate move when
+`sym` binds locally, or to a `lea` if the relocation is plain `R_X86_64_GOTPCREL`). -/
 def gotRelaxable (opsize : Bool) (opcode : List UInt8) (reg : Nat) : Bool :=
   match opcode with
   | [0xFF] => reg = 2 ∨ reg = 4
@@ -155,12 +160,14 @@ def withModRM (pfx : Prefixes) (rexW : Bool) (opcode : List UInt8) (reg : RegFie
     (rm : RmEnc) (imm : Field := .none) : Except EncodeError Encoding := do
   let rex ← rexOf rexW (8 ≤ reg.num) rm.rexX rm.rexB (reg.needsRex || rm.needsRex)
     (reg.highByte || rm.highByte)
-  let disp := match rm.disp with
+  let disp ← match rm.disp with
     | .sym .gotpcrel s k a =>
       if gotRelaxable pfx.opsize opcode (reg.num % 8) then
-        .sym (if rex.isSome then .rexGotpcrelx else .gotpcrelx) s k a
-      else rm.disp
-    | d => d
+        if rm.seg.isSome then
+          throw (.unsupported "a relaxable @GOTPCREL load with a segment override")
+        else pure (.sym (if rex.isSome then .rexGotpcrelx else .gotpcrelx) s k a)
+      else pure rm.disp
+    | d => pure d
   return { pfx := { pfx with seg := rm.seg }, rex, opcode, modrm := some ⟨rm.md, reg.num % 8, rm.rm⟩,
            sib := rm.sib, disp, imm }
 

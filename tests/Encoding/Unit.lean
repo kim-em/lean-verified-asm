@@ -368,6 +368,16 @@ def edgeFailures : List String :=
       encode (ins .W64 (.jmp (.rel (ripRel sym)) true)) matches .error (.notrackNotAllowed _)),
     ("notrack with a segment override is rejected",
       encode (ins .W64 (.call (.mem { mem .rax with seg := some .fs }) true)) matches .error (.notrackNotAllowed _)),
+    ("a relaxable @GOTPCREL use with %fs/%gs is unsupported; a store is not relaxable",
+      let got (seg : Option Segment) : AddrExpr := { ripE (.sym .got "s") with seg }
+      encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (got (some .fs)))))) matches .error (.unsupported _) ∧
+      encode (ins .W32 (.add (.reg (r32 .rcx)) (.regOrMem (.mem (got (some .gs)))))) matches .error (.unsupported _) ∧
+      encode (ins .W64 (.test (.mem (got (some .fs))) (.reg (r64 .rdx)))) matches .error (.unsupported _) ∧
+      encode (ins .W64 (.jmp (.mem (got (some .gs))) false)) matches .error (.unsupported _) ∧
+      (encode (ins .W64 (.mov (.mem (got (some .fs))) (.reg (r64 .rax))))).toOption.map (·.fixups) ==
+        some [{ offset := 4, kind := .gotpcrel, symbol := "s", addend := -4 }] ∧
+      (encode (ins .W16 (.mov (.reg (.low .rax .W16)) (.regOrMem (.mem (got (some .fs))))))).toOption.map (·.fixups) ==
+        some [{ offset := 4, kind := .gotpcrel, symbol := "s", addend := -4 }]),
     ("@PLT has no short branch", encode (ins .W64 (.jmp (.rel (ripRel (.sym .plt "s"))) false)) .short
       matches .error (.modifierField ..)),
     ("@tpoff in a zero-extended 32-bit immediate is rejected",
