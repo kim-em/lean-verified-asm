@@ -20,7 +20,9 @@ property of the relocations actually emitted, so this file connects the two:
 * `Program.relocErrors`: every other fixup must have a kind the code model allows for its symbol
   (`CodeModel.kindOk`), or it is reported (`ErrorKind.relocKind`);
 * `Program.checkLink`: `checkCodeModel` and `relocErrors` (the latter only at positions the former
-  does not already report);
+  does not already report). `relocErrors` also rejects an instruction with a symbolic operand
+  that the encoder cannot encode (`unencodedReference`), whose relocations would be unknown, so
+  `itemFixups` is complete for a checked program (`Program.encode_ok_of_checkLink`);
 * `Program.relocs_ok`: if `checkLink` finds nothing, then under the small model (with a link model
   that agrees with the symbol table on which names are indirect) every fixup of every item of the
   program that `as` does not resolve resolves without overflow to `S + A - P` (or `S + A`), and
@@ -60,17 +62,29 @@ def itemFixups : Item x86_64 → List Fixup
 /-- `as` resolves the fixup itself: a PC-relative one, without modifier, to a direct label of the
 fixup's own section, other than a global or weak symbol in an instruction. -/
 def Encode.Fixup.resolvedByAs (f : Fixup) (inCode : Bool) (si : SymInfo) : Bool :=
-  f.kind.pcrel && f.kind.modifier?.isNone && si.here && !si.pre && !(inCode && si.global)
+  f.kind.pcrel && f.kind.modifier?.isNone && si.here && !si.pre && !si.weak &&
+    !(inCode && si.global)
 
 /-- A fixup the code model allows: `as` resolves it, or its kind is allowed for its symbol. -/
 def Encode.Fixup.allowed (cm : CodeModel) (inCode : Bool) (si : SymInfo) (f : Fixup) : Bool :=
   f.resolvedByAs inCode si || cm.kindOk si.pre f.kind
 
-/-- The emitted relocations `cm` does not allow, as errors at their items. -/
+/-- An instruction with a symbolic operand that the encoder does not encode: its relocations
+are unknown (`itemFixups` has none for it), so the link checker rejects it. -/
+def unencoded (it : Item x86_64) : List ErrorKind :=
+  match it with
+  | .kraken (.instr i) => match Encode.encode i with
+    | .ok _ => []
+    | .error _ => ((X86.instrRefList i).head?.map fun r => .unencodedReference r.sym).toList
+  | _ => []
+
+/-- The emitted relocations `cm` does not allow, and the instructions with symbolic operands
+whose relocations are unknown, as errors at their items. -/
 def Program.relocErrors (p : Program x86_64) (cm : CodeModel) : List CheckError :=
   let defs := (Check.labelDefs p).1
   p.sections.zipIdx.flatMap fun (s, si) =>
     s.items.zipIdx.flatMap fun (it, ii) =>
+      (unencoded it).map (⟨.item si ii, ·⟩) ++
       (itemFixups it).filterMap fun f =>
         if f.allowed cm it.isInstr (SymInfo.of defs p.symbols cm s.name f.symbol) then none
         else some ⟨.item si ii, .relocKind f.symbol f.kind.elfName⟩
@@ -107,9 +121,30 @@ theorem Program.allowed_of_relocErrors {p : Program x86_64} {cm : CodeModel}
   simp only at h
   obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hs
   obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hit
-  have := List.filterMap_eq_nil_iff.mp h f hf
+  have := List.filterMap_eq_nil_iff.mp (List.append_eq_nil_iff.mp h).2 f hf
   simp only [ite_eq_left_iff, reduceCtorEq, imp_false, Bool.not_eq_true] at this
   simpa [Program.symInfo] using this
+
+/-- If the link checker finds nothing, every instruction of the program with a symbolic operand
+is encoded, so `itemFixups` has all its relocations. -/
+theorem Program.encode_ok_of_checkLink {p : Program x86_64} {cm : CodeModel} {iePic : Bool}
+    (h : p.checkLink cm iePic = []) {s : Section x86_64} (hs : s ∈ p.sections) {i : Instr}
+    (hit : Item.kraken (.instr i) ∈ s.items) (hr : X86.instrRefList i ≠ []) :
+    ∃ frag, Encode.encode i = .ok frag := by
+  have h := Program.relocErrors_of_checkLink h
+  unfold Program.relocErrors at h
+  simp only at h
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hs
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hit
+  have h := (List.append_eq_nil_iff.mp h).1
+  simp only [unencoded, List.map_eq_nil_iff] at h
+  revert h
+  cases Encode.encode i with
+  | ok frag => intro _; exact ⟨frag, rfl⟩
+  | error _ =>
+    cases e : X86.instrRefList i with
+    | nil => exact absurd e hr
+    | cons r rs => simp
 
 /-- **Range, for the emitted relocations.** If the link checker finds nothing, every fixup of the
 program that `as` does not resolve (an encoder fixup of an instruction, or a data word's

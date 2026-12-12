@@ -50,15 +50,26 @@ namespace LeanX86Asm.Link
 
 
 
+/-- A definition a name can be bound to: its address and, for a thread-local symbol, its
+module, its offset in the module's block, and (for static TLS) its offset from the thread
+pointer. -/
+structure Def where
+  addr : Int64
+  module : Option Int64 := none
+  dtpoff : Option Int64 := none
+  tpoff : Option Int64 := none
+
 /-- What linking and loading decide about every name (see the module documentation). -/
 structure LinkModel where
   /-- Whether each name is indirect: preemptible or nullable (`CodeModel.indirectName` of the
   program's code model and symbol table, by `LinkModel.Agrees`). -/
   pre : Label → Bool
-  /-- Where the link unit defines each name. -/
-  defAddr : Label → Option Int64
-  /-- The definition each reference to a name binds to at run time. -/
-  bind : Label → Option Int64
+  /-- The link unit's own definition of each name, with its TLS data. -/
+  localDef : Label → Option Def
+  /-- The definition the dynamic linker selects for each name: every reference binds to it.
+  The address, and for TLS the module and offsets, are all this definition's (`bind`,
+  `module`, `dtpoff`, `tpoff`). -/
+  sel : Label → Option Def
   /-- The address of each name's GOT slot. -/
   got : Label → Option Int64
   /-- The target of each name's `R_X86_64_PLT32` relocations: its PLT entry in the link unit,
@@ -67,24 +78,33 @@ structure LinkModel where
   plt : Label → Option Int64
   /-- The thread pointer (`%fs` base). -/
   tp : Int64
-  /-- A static TLS symbol's offset from the thread pointer. -/
-  tpoff : Label → Option Int64
   /-- The address of the GOT slot holding `tpoff`. -/
   gottpoff : Label → Option Int64
   /-- The address of the GOT pair (`tls_index`: module, offset) for `__tls_get_addr`. -/
   tlsgd : Label → Option Int64
   /-- The address of the GOT pair for the symbol's module, with offset zero. -/
   tlsld : Label → Option Int64
-  /-- The symbol's offset in its module's TLS block. -/
-  dtpoff : Label → Option Int64
-  /-- The module id of a TLS symbol. -/
-  module : Label → Option Int64
   /-- The address of each module's TLS block in this thread. -/
   tlsBlock : Int64 → Option Int64
 
 namespace LinkModel
 
 variable (M : LinkModel)
+
+/-- Where the link unit defines each name. -/
+def defAddr (l : Label) : Option Int64 := (M.localDef l).map (·.addr)
+
+/-- The definition each reference to a name binds to at run time. -/
+def bind (l : Label) : Option Int64 := (M.sel l).map (·.addr)
+
+/-- The module id of a TLS symbol's selected definition. -/
+def module (l : Label) : Option Int64 := (M.sel l).bind (·.module)
+
+/-- The selected definition's offset in its module's TLS block. -/
+def dtpoff (l : Label) : Option Int64 := (M.sel l).bind (·.dtpoff)
+
+/-- The selected definition's offset from the thread pointer, for static TLS. -/
+def tpoff (l : Label) : Option Int64 := (M.sel l).bind (·.tpoff)
 
 /-- The address of a TLS symbol in this thread, through its module's block. -/
 def tlsAddr (l : Label) : Option Int64 := do
@@ -95,11 +115,28 @@ def tlsAddr (l : Label) : Option Int64 := do
 
 /-- Well-formedness: what the ELF rules guarantee of any link and load. -/
 structure Wf : Prop where
-  /-- A non-preemptible name binds to the link unit's own definition (and to nothing if the
-  unit lacks one). -/
-  bind_local : ∀ l, M.pre l = false → M.bind l = M.defAddr l
+  /-- A direct name selects the link unit's own definition (and nothing if the unit lacks
+  one), with its TLS module and offsets. -/
+  sel_local : ∀ l, M.pre l = false → M.sel l = M.localDef l
   /-- For static TLS, the thread pointer view and the module view give the same address. -/
   tls_static : ∀ l o, M.tpoff l = some o → M.tlsAddr l = some (M.tp + o)
+
+/-- A direct name binds to the unit's own definition. -/
+theorem Wf.bind_local {M : LinkModel} (h : M.Wf) (l : Label) (hl : M.pre l = false) :
+    M.bind l = M.defAddr l := by
+  simp [bind, defAddr, h.sel_local l hl]
+
+/-- A direct thread-local name is the unit's own object: its module and block offset are the
+local definition's. -/
+theorem Wf.tlsAddr_local {M : LinkModel} (h : M.Wf) (l : Label) (hl : M.pre l = false) :
+    M.tlsAddr l = do
+      let d ← M.localDef l
+      let m ← d.module
+      let b ← M.tlsBlock m
+      let o ← d.dtpoff
+      return b + o := by
+  simp only [tlsAddr, module, dtpoff, h.sel_local l hl]
+  cases M.localDef l <;> simp
 
 /-- The model agrees with a program's code model and symbol table on preemptibility. -/
 def Agrees (cm : CodeModel) (syms : List Symbol) : Prop :=
@@ -127,24 +164,13 @@ def modValue (m : SymModifier) (l : Label) : Option Int :=
   | .plt => (M.plt l).map Int64.toInt
   | _ => (M.resolver.symbol? m l).map Int64.toInt
 
-/-- A definition a name can be bound to: its address and, for a thread-local symbol, its
-module, its offset in the module's block, and (for static TLS) its offset from the thread
-pointer. -/
-structure Def where
-  addr : Int64
-  module : Option Int64 := none
-  dtpoff : Option Int64 := none
-  tpoff : Option Int64 := none
-
 /-- The update of `f` at `l`. -/
 def upd {α} (f : Label → α) (l : Label) (v : α) : Label → α := fun l' => if l' = l then v else f l'
 
 /-- Interposition: `l` now binds to the definition `d` (in another module that precedes the unit
 in the lookup scope). Everything the binding determines follows it: the address the GOT slot
 and PLT calls reach, and for TLS the module, the offsets and so `tlsAddr`. -/
-def interpose (l : Label) (d : Def) : LinkModel :=
-  { M with bind := upd M.bind l (some d.addr), module := upd M.module l d.module,
-           dtpoff := upd M.dtpoff l d.dtpoff, tpoff := upd M.tpoff l d.tpoff }
+def interpose (l : Label) (d : Def) : LinkModel := { M with sel := upd M.sel l (some d) }
 
 /-- Interposing a preemptible name with a consistent definition (its static TLS offset, if any,
 agrees with its module's block) keeps the model well formed. -/
@@ -152,30 +178,30 @@ theorem interpose_wf {M : LinkModel} (h : M.Wf) {l : Label} (hl : M.pre l = true
     (hd : ∀ o, d.tpoff = some o → ∃ m b off, d.module = some m ∧ M.tlsBlock m = some b ∧
       d.dtpoff = some off ∧ b + off = M.tp + o) :
     (M.interpose l d).Wf where
-  bind_local l' hl' := by
+  sel_local l' hl' := by
     have hl'' : M.pre l' = false := hl'
     have : l' ≠ l := by rintro rfl; rw [hl] at hl''; cases hl''
-    simp [interpose, upd, this, h.bind_local l' hl'']
+    simp [interpose, upd, this, h.sel_local l' hl'']
   tls_static l' o ho := by
     by_cases e : l' = l
     · subst e
-      simp only [interpose, upd, ite_true] at ho
+      simp only [interpose, tpoff, upd, ite_true, Option.bind_some] at ho
       obtain ⟨m, b, off, hm, hb, hoff, hsum⟩ := hd o ho
-      simp [tlsAddr, interpose, upd, hm, hb, hoff, hsum]
-    · simp only [interpose, upd, e, ite_false] at ho
+      simp [tlsAddr, interpose, module, dtpoff, upd, hm, hb, hoff, hsum]
+    · simp only [interpose, tpoff, upd, e, ite_false] at ho
       have := h.tls_static l' o ho
-      simpa [tlsAddr, interpose, upd, e] using this
+      simpa [tlsAddr, interpose, module, dtpoff, upd, e] using this
 
 /-- The interposed definition wins: PLT calls and the GOT slot the loader fills for `l` reach
 its address, -/
 theorem interpose_bind (l : Label) (d : Def) : (M.interpose l d).bind l = some d.addr := by
-  simp [interpose, upd]
+  simp [interpose, bind, upd]
 
 /-- and a thread-local `l` is the interposed module's object in every thread. -/
 theorem interpose_tlsAddr (l : Label) (d : Def) (m b off : Int64) (hm : d.module = some m)
     (hb : M.tlsBlock m = some b) (hoff : d.dtpoff = some off) :
     (M.interpose l d).tlsAddr l = some (b + off) := by
-  simp [tlsAddr, interpose, upd, hm, hb, hoff]
+  simp [tlsAddr, interpose, module, dtpoff, upd, hm, hb, hoff]
 
 /-- An interposition never changes a non-preemptible binding in a well-formed model: the only
 well-formed models with a different binding for `l` are those with `l` preemptible. -/
