@@ -408,4 +408,95 @@ theorem geventually_of_interp {p : _root_.Program} [l : WellFormedLayout p]
       rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hz]
       simpa [Directives.interp, hsucc, hsize] using h
 
+/-! ## Runs that stop at the first event
+
+A callee's contract must describe the state right after it returns, not a later visit to the
+return address (after the caller's code has run and jumped back, say). `gstepUntil A e stop`
+is `gstep A e` restricted to states where `stop` does not hold, so in
+`Eventually (gstepUntil A e stop) post init` no step is taken from a `stop` state: when `post`
+implies `stop`, `post` holds at the *first* `stop` state of every run. For a callee, `stop` is
+"back at the return address, with `%rsp` just above the return-address slot" (`Returned`), which
+a nested activation running the same code, at a lower `%rsp`, does not satisfy. -/
+
+/-- A guarded step from a state where `stop` does not hold. -/
+def gstepUntil (A : MachineData → Prop) (e : Executable) (stop : MachineState → Prop)
+    (st : MachineState) (post : @Post MachineState) : Prop :=
+  ¬ stop st ∧ gstep A e st post
+
+theorem Eventually.of_gstepUntil {A : MachineData → Prop} {e : Executable}
+    {stop : MachineState → Prop} {post : MachineState → Prop} {init : MachineState}
+    (h : Eventually (gstepUntil A e stop) post init) : Eventually (gstep A e) post init :=
+  Eventually.mono_trans (fun _ _ h => h.2) h
+
+/-- A guarded run of a label-closed part `p` of `W` is a run of `W` until `stop`, if `stop`
+cannot hold at an address of `p`. -/
+theorem GEventually.until_of_sub {p W : _root_.Program} {_ : Layout p} {_ : Layout W} {i : Nat}
+    (hsub : Sub p W i) (hcl : p.usedLabels ⊆ Kraken.Program.labels p)
+    {A : MachineData → Prop} {stop : MachineState → Prop}
+    (hstop : ∀ st : MachineState, Kraken.Program.ContainsAddr p st.pc → ¬ stop st)
+    {post : MachineState → Prop} {init : MachineState}
+    (h : Eventually (gstep A p.toExecutable) post init) :
+    Eventually (gstepUntil A W.toExecutable stop) post init := by
+  induction h with
+  | done s hp => exact .done s hp
+  | step s mid_p hstep _ ih =>
+    obtain ⟨hg, hstep⟩ := hstep
+    by_cases hpc : Kraken.Program.ContainsAddr p s.pc
+    · refine .step s mid_p ⟨hstop s hpc, fun c hc hsz hcall => ?_, ?_⟩ ih
+      · obtain ⟨pre, hpre, hz⟩ := hsub.dirs s.pc hpc
+        rw [hpre] at hc
+        rcases List.mem_append.mp hc with hc | hc
+        · exact absurd (hz c hc) (Nat.pos_iff_ne_zero.mp hsz)
+        · exact hg c hc hsz hcall
+      · dsimp only [step1, Executable.step] at hstep ⊢
+        rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix (hsub.dirs s.pc hpc),
+          ← Directives.interp_mono hsub.labels _ fun c hc l hl => ?_]
+        · exact hstep
+        · obtain ⟨i, rfl, -⟩ := Kraken.Program.mem_directivesAtAddress p hc
+          exact label?_isSome_of_mem (hcl (List.mem_flatMap.mpr ⟨p[i], List.getElem_mem _, hl⟩))
+    · have hall0 : Kraken.ZeroSizePrefix (p.toExecutable.directivesAtAddress s.pc) [] :=
+        ⟨p.toExecutable.directivesAtAddress s.pc, by simp,
+          fun c hc => Classical.byContradiction fun hz =>
+            hpc (Kraken.Program.containsAddr_of_mem_directivesAtAddress p hc
+              (Nat.pos_of_ne_zero hz))⟩
+      dsimp only [step1, Executable.step] at hstep
+      letI := p.toExecutable.labels
+      rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hall0,
+          Directives.interp, Kraken.Effects.All] at hstep
+      exact ih ⟨s.data, s.pc⟩ hstep
+
+/-- A guarded step at index `k` of `p`, from a state where `stop` does not hold. -/
+theorem geventuallyUntil_of_interp {p : _root_.Program} [l : WellFormedLayout p]
+    {k : Nat} {d : _root_.Directive} (hd : p[k]? = some d) {A : MachineData → Prop}
+    {stop : MachineState → Prop} {post : @Post MachineState} {s : MachineData}
+    (hs : ¬ stop ⟨s, p.toExecutable.addrOf k⟩) (hA : isCall d = true → A s)
+    (h : letI := p.toExecutable.labels
+      (d.interp s
+        ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩
+        (fun s' => .done ⟨s', p.toExecutable.addrOf (k + 1)⟩)
+        (fun a s' => .done ⟨s', a⟩)).All post) :
+    Eventually (gstepUntil A p.toExecutable stop) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  have hc : p.toExecutable.program[k]? = some {directive := d, size := l.size k} := by
+    simp [Kraken.Layout.apply_getElem?, hd]
+  have hsucc := p.toExecutable.addrOf_succ hc
+  letI : Labels := p.toExecutable.labels
+  match hsize : l.size k with
+  | 0 =>
+    apply Eventually.done
+    simpa [hsucc, hsize, inert_of_size_zero hd hsize, Kraken.Effects.All] using h
+  | n + 1 =>
+    have hz := Kraken.Program.directivesAtAddress_addrOf p hd (by omega)
+    refine .step _ post ⟨hs, fun c hc' hsz hcall => ?_, ?_⟩ fun _ => .done _
+    · obtain ⟨pre, hpre, hz0⟩ := hz
+      rw [hpre] at hc'
+      rcases List.mem_append.mp hc' with hc' | hc'
+      · exact absurd (hz0 c hc') (Nat.pos_iff_ne_zero.mp hsz)
+      · rw [List.mem_singleton] at hc'
+        subst hc'
+        exact hA hcall
+    · unfold step1 Executable.step
+      dsimp only
+      rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hz]
+      simpa [Directives.interp, hsucc, hsize] using h
+
 end LeanX86Asm
