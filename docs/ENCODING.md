@@ -185,22 +185,41 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 
 ## Tests
 
-* `lake test`: exact bytes for ~100 representative forms (`tests/Encoding/Unit.lean`); the
-  three-way classification of every rejection sample; and the round trip above on all generated
-  instances (quick mode, ~13k), with two symbol layouts.
-* `tests/encoding-oracle.sh [quick|large] [SEED]` (`tests/EncodingOracle.lean`): prints every
-  instance with Kraken's AT&T printer, assembles with `as --fatal-warnings`, and for each instance
-  compares our bytes (local labels resolved at `as`'s addresses) with `as`'s, our fixups with
-  `readelf -rW` (symbol, type, addend), and decodes `as`'s bytes with our decoder against
-  `normalise`. Differing bytes must decode to the same instruction both with our decoder and with
-  `objdump -d`. `as` must reject every unencodable sample (including every generated high-byte/REX
-  conflict) and accept the feature-gated and unsupported ones. Quick mode (CI) has ~13k instances,
-  large mode (nightly, seed = run number) ~1.07M, with every register combination in each family.
+* `lake test`: exact bytes for ~110 representative forms (`tests/Encoding/Unit.lean`); decoder,
+  resolver and range edge cases; the three-way classification of every rejection sample; and the
+  round trip above on all generated instances (quick mode, ~13k), with two symbol layouts.
+* The instances (`tests/Encoding/Cases.lean`) are generated without consulting the encoder: the
+  only invalid candidates the generator produces are high-byte/REX conflicts, which
+  `highByteConflict` decides from the instruction's AT&T spelling (SDM Vol. 2A, §2.2.1.2), and
+  every other instance must encode, or the round trip and the oracle fail. In quick mode,
+  operand pairs walk the second list with a stride coprime to its length, so every boundary and
+  random value occurs.
+* `tests/encoding-oracle.sh [quick|large] [SEED]` (`tests/EncodingOracle.lean`) prints every
+  instance with Kraken's AT&T printer (with `leavew` for a 16-bit `leave`), assembles with `as
+  --fatal-warnings`, and checks each instance:
+  - **bytes**: ours (local labels resolved at `as`'s addresses) equal `as`'s, or are a documented
+    alternative (`knownAlt`, the self-`xchg` above: exactly the listed bytes on both sides), or
+    else both decode with our decoder to the same instruction, branches compared by target (so
+    a near `jcc` to a local label, which `as` relaxes to the short form, is checked too);
+  - **relocations** (`readelf -rW`): same symbol, type and addend (measured from the field's
+    end), at the same offsets when the bytes are identical; and, fully resolved with the
+    external symbols placed at addresses the fields can hold, our bytes with our fixups and
+    `as`'s bytes with its relocations both decode to `normalise` (branches by target), which
+    checks every fixup's offset against the field it fills in its own encoding;
+  - **text path** (`objdump -dr`): our bytes and fixups are written out as `.byte` and `.reloc`
+    and assembled; `objdump` must show each instance of both objects as exactly one instruction,
+    a branch to a local label must reach that label, and the two disassemblies must agree in
+    text and relocations (the documented alternatives in their listed texts).
+  `as` must reject every unencodable sample (including every generated high-byte/REX conflict)
+  and accept the feature-gated and unsupported ones. Quick mode (CI) has ~13k instances, large
+  mode (nightly, seed = run number) ~1.07M, with every register combination in each family.
 * Instances the printer can't express are round-tripped but not given to `as`: `%rip` and absolute
-  addresses at a 32-bit address size, and `nop` of length > 1 (Kraken prints `nop 5`, which GNU
-  `as` reads as a memory operand).
-* `LeanX86Asm/Decode/Proofs.lean` proves `Inverts` (the encoder accepts the instruction, emits no
-  fixups, and `decodeList` of its bytes gives back the instruction and its length) for `jcc`, `jmp`
-  and `call` to every in-range constant displacement in both branch forms, for the instructions
-  without operands (including `nop` of every length), and for `push`/`pop` of every register at
-  both operand sizes. The other families are covered by the round-trip test and the oracle only.
+  addresses at a 32-bit address size, `nop` of length > 1 (Kraken prints `nop 5`, which GNU
+  `as` reads as a memory operand), and branches whose `.rel` displacement is an unanchored
+  symbol (Kraken prints `jmp sym`, which `as` reads as a branch to `sym`).
+* `LeanX86Asm/Decode/Proofs.lean` proves `Inverts` (`encodeNorm` accepts the normalised
+  instruction, emits no fixups, and `decodeList` of its bytes gives back the instruction and its
+  length) for `jcc`, `jmp` and `call` to every in-range constant displacement in both branch
+  forms, for the instructions without operands (including `nop` of every length), and for
+  `push`/`pop` of every register at both operand sizes. The other families are covered by the
+  round-trip test and the oracle only.

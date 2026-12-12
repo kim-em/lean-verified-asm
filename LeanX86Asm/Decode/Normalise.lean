@@ -57,7 +57,13 @@ def NormInstr.resolve (L : Kraken.Label → Option Int) (start finish : Int)
     | .reg r => .ok (.reg r)
     | .xmm x => .ok (.xmm x)
     | .imm v => do return .imm (k.canon (← Value.eval L start finish v))
-    | .mem m => do return .mem { m with disp := signed 32 (← Value.eval L start finish m.disp) }
+    | .mem m => do
+      -- Constant displacements are canonical already (`lower`); a symbolic one fills a 32-bit
+      -- field.
+      let disp ← match m.disp with
+        | .const v => pure v
+        | v => do pure (signed 32 (← Value.eval L start finish v))
+      return .mem { m with disp }
   return { n with args := ← n.args.mapM arg }
 
 /-- The normalised, resolved form of `i` at address `pc`, with branches to labels in form

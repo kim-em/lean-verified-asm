@@ -62,16 +62,23 @@ def regsOf : (w : Width) → List (Reg w)
 
 def widths : List Width := [.W8, .W16, .W32, .W64]
 
-/-- Pairs covering every `x` and every `y` (in `quick` mode), or all pairs (`large`). -/
+/-- A stride for walking a list of length `n` that visits every index: the first of a few
+primes coprime to `n`. -/
+def strideFor (n : Nat) : Nat :=
+  ([7, 11, 13, 17, 19, 23, 29].find? fun p => Nat.gcd p n = 1).getD 1
+
+/-- Pairs covering every `x` and every `y` (in `quick` mode), or all pairs (`large`). In `quick`
+mode the `y`s are visited with a stride coprime to their number, so all of them occur. -/
 def pairs {α β : Type} (m : Mode) (xs : List α) (ys : List β) : List (α × β) :=
   match m with
   | .large => xs.flatMap fun x => ys.map (x, ·)
   | .quick =>
     if xs.isEmpty || ys.isEmpty then [] else
     let n := max xs.length ys.length
+    let s := strideFor ys.length
     (List.range n).filterMap fun i => do
       let x ← xs[i % xs.length]?
-      let y ← ys[(i * 7 + 3) % ys.length]?
+      let y ← ys[(i * s + 3) % ys.length]?
       return (x, y)
 
 def regOfs {w} (rs : List (Reg w)) : List (RegOrMem w) := rs.map .reg
@@ -225,13 +232,23 @@ def accepted (m : Mode) : G (List Case) := do
       | .regular _ _ (.mov (.mem _) (.regOrMem (.mem _))) _ => false | _ => true) out
   out := add ((← movabsSamples m).flatMap fun v =>
     (regsOf .W64).map fun r => ins .W64 (.mov (.reg r) (.imm (i64 v)))) out
+  -- The accumulator and a 64-bit absolute address (`moffs`).
+  let far ← rands (if m = .large then 8 else 2) (-2 ^ 63) (2 ^ 63 - 1)
+  let farAddrs := ([2 ^ 31, 2 ^ 32, -2 ^ 31 - 1, 2 ^ 63 - 1, -2 ^ 63] ++
+      far.filter (fun v => v < -2 ^ 31 ∨ 2 ^ 31 ≤ v)).flatMap fun v =>
+    [({ base := none, idx := none, disp := i64 v } : AddrExpr),
+     { base := none, idx := none, disp := i64 v, seg := some .fs }]
+  for w in widths do
+    out := add (farAddrs.flatMap fun a =>
+      [ins w (.mov (.reg (.low .rax w)) (.regOrMem (.mem a))), ins w (.mov (.mem a) (.reg (.low .rax w)))]) out
   -- 32-bit address size.
   -- (Without a register, Kraken's printer can't show the address size.)
   let add32 (xs : List (AddrExpr × Instr)) (out : Array Case) : Array Case :=
     out ++ xs.map fun (a, i) => ({ instr := i, oracle := a.base.isSome || a.idx.isSome } : Case)
   out := add32 ((pairs m mems32 (regsOf .W32)).map fun (a, r) =>
     (a, ins .W32 (.mov (.reg r) (.regOrMem (.mem a))) (aw := .W32))) out
-  out := add32 (mems32.map fun a => (a, ins .W64 (.lea (.low .rax .W64) a) (aw := .W32))) out
+  out := add32 ((mems32.filter (·.seg.isNone)).map fun a =>
+    (a, ins .W64 (.lea (.low .rax .W64) a) (aw := .W32))) out
   out := add32 (mems32.map fun a => (a, ins .W8 (.add (.mem a) (.imm (i64 1))) (aw := .W32))) out
   -- Extensions.
   for (sw, dw, sx) in [(Width.W8, Width.W16, true), (.W8, .W32, true), (.W8, .W64, true),
@@ -294,11 +311,17 @@ def accepted (m : Mode) : G (List Case) := do
   for cc in ccs do
     out := out.push { instr := ins .W64 (.jcc cc "sym") }
     out := out.push { instr := ins .W64 (.jcc cc "SELF"), bs := .short }
-    out := out.push { instr := ins .W64 (.jcc cc "SELF"), bs := .near, oracle := false }
+    out := out.push { instr := ins .W64 (.jcc cc "SELF"), bs := .near }
   for e in rels do
     out := out.push { instr := ins .W64 (.jmp (.rel e)) }
     out := out.push { instr := ins .W64 (.call (.rel e)) }
   out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), bs := .short }
+  out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), bs := .near }
+  -- A displacement given as an unanchored symbol (Kraken's printer shows it as a target, so
+  -- the oracle can't check these).
+  for e in [sym, symPlus 4, .label "ext2"] do
+    out := out.push { instr := ins .W64 (.jmp (.rel e)), oracle := false }
+    out := out.push { instr := ins .W64 (.call (.rel e)), oracle := false }
   out := out.push { instr := ins .W64 (.jrcxz "sym"), bs := .short }
   out := out.push { instr := ins .W64 (.jrcxz "SELF"), bs := .short }
   out := out.push { instr := ins .W64 (.jrcxz "sym") (aw := .W32), bs := .short }
@@ -311,7 +334,7 @@ def accepted (m : Mode) : G (List Case) := do
     out := add ((← immSamples m w).map fun v => ins w (.push (.imm (i64 v)))) out
     out := add ([sym, symPlus 8].map fun e => ins w (.push (.imm e))) out
   -- Nullary.
-  out := add [ins .W64 .ret, ins .W64 .leave, ins .W64 .ud2, ins .W64 .hlt, ins .W64 .endbr64,
+  out := add [ins .W64 .ret, ins .W64 .leave, ins .W16 .leave, ins .W64 .ud2, ins .W64 .hlt, ins .W64 .endbr64,
     ins .W64 .mfence, ins .W64 .cld, ins .W64 .std, ins .W64 (.nop 1)] out
   out := out ++ ((List.range 9).map fun n => ({ instr := ins .W64 (.nop (n + 1)), oracle := false } : Case))
   for w in [Width.W16, .W32, .W64] do
@@ -361,17 +384,29 @@ def accepted (m : Mode) : G (List Case) := do
     { base := some .rip, idx := none, disp := i64 16 }))) (aw := .W32), oracle := false }
   return out.toList
 
-/-- Every instance, with `seed`; candidates that the encoder rejects are dropped. -/
-def acceptedCases (m : Mode) (seed : Nat) : List Case :=
-  ((accepted m).run' seed).filter fun c => (encode c.instr c.bs) matches .ok _
+def mentions (s : String) (subs : List String) : Bool :=
+  subs.any fun t => (s.splitOn t).length > 1
 
-/-- Candidates whose only problem is a high-byte register next to a REX prefix: unencodable,
-and rejected by GNU `as` too. -/
+/-- Whether an instruction names `%ah`/`%bh`/`%ch`/`%dh` and also needs a REX prefix (SDM
+Vol. 2A, §2.2.1.2): a 64-bit operand size, or a register only REX can name (`r8`–`r15` in any
+width, `spl`/`bpl`/`sil`/`dil`). Decided from the instruction's AT&T spelling, independently of
+the encoder. -/
+def highByteConflict (i : Instr) : Bool :=
+  let att := Kraken.X64.ATT.instr i
+  let w64 := match i with | .regular _ .W64 _ _ => true | _ => false
+  mentions att ["%ah", "%bh", "%ch", "%dh"] &&
+    (w64 || mentions att ["%r8", "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15",
+      "%spl", "%bpl", "%sil", "%dil"])
+
+/-- Every valid instance, with `seed`. The generator's candidates are all valid except those
+with a high-byte/REX conflict, which `highByteConflict` decides without the encoder; the tests
+treat an encoder error on any instance here as a failure. -/
+def acceptedCases (m : Mode) (seed : Nat) : List Case :=
+  ((accepted m).run' seed).filter fun c => !highByteConflict c.instr
+
+/-- The candidates with a high-byte/REX conflict: unencodable, and rejected by GNU `as` too. -/
 def highByteCases (m : Mode) (seed : Nat) : List Instr :=
-  ((accepted m).run' seed).filterMap fun c =>
-    match encode c.instr c.bs with
-    | .error .highByteWithRex => some c.instr
-    | _ => none
+  ((accepted m).run' seed).filterMap fun c => if highByteConflict c.instr then some c.instr else none
 
 def r32 (r : Reg64) : Reg .W32 := .low r .W32
 def r64 (r : Reg64) : Reg .W64 := .low r .W64

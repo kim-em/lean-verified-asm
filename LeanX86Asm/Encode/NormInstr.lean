@@ -25,7 +25,9 @@ Canonical conventions (both directions follow them):
 * An immediate of the operand size is kept as a signed value of that width (so `$255` and `$-1`
   are the same 8-bit immediate); an 8-bit count or selector (shift counts, `btc`, `shld`,
   `pshufd`) is kept unsigned, in `[0, 255]`.
-* A displacement is kept as a signed 32-bit value, and a branch target as its displacement
+* A displacement is kept as a signed 32-bit value (a symbolic one as the 32-bit field it fills),
+  except the absolute address of a `moffs` accumulator move, a signed 64-bit value beyond the
+  32-bit range; a branch target is kept as its displacement
   from the end of the instruction (Kraken's `.rel` convention).
 -/
 

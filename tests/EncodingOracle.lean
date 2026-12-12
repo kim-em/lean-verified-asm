@@ -17,12 +17,23 @@ Driven by `tests/encoding-oracle.sh`, which runs GNU `as`, `nm`, `readelf` and `
 * `encoding-oracle compare MODE SEED DIR` reads `as`'s output for `cases.s` (`DIR/text.bin`, the
   `.text` bytes; `DIR/syms.txt`, `nm` output; `DIR/relocs.txt`, `readelf -rW` output) and checks
   every instance:
-  - the encoder's bytes (local labels resolved at `as`'s addresses) equal `as`'s bytes, or are
-    a documented alternative: then both must decode (with our decoder) to the same instruction,
-    and `DIR/alts.txt` lists them for the script to compare with `objdump -d` too;
+  - the encoder must accept it (the instances are generated independently of the encoder);
+  - its bytes (local labels resolved at `as`'s addresses) equal `as`'s bytes, or are a
+    documented alternative (`knownAlt`: exactly the listed bytes on both sides), or else both
+    decode (with our decoder) to the same instruction, branches compared by target;
   - its fixups equal `as`'s relocations (symbol, type and addend; `R_X86_64_PLT32` stands in
-    for `R_X86_64_PC32` on branches);
-  - `as`'s bytes decode, and, when every symbol is resolved, to `normalise` of the instance.
+    for `R_X86_64_PC32` on branches), at the same offsets when the bytes are identical;
+  - fully resolved, with the external symbols placed at addresses the fields can hold, both
+    our bytes with our fixups and `as`'s bytes with its relocations decode to `normalise` of the
+    instance (branches by target), which checks that each fixup and relocation fills the field
+    it is meant to, whatever the encoding;
+  and writes `DIR/ours.s`: our bytes as `.byte` (laid out at our own sizes) with our external
+  fixups as `.reloc` directives.
+* `encoding-oracle text MODE SEED DIR` reads `objdump -dr` of `as`'s object (`DIR/dis_as.txt`)
+  and of `ours.s` assembled (`DIR/dis_ours.txt`): `objdump` must show every instance as exactly
+  one instruction, a branch to a local label must reach that label, and our bytes must
+  disassemble to the same text and relocations as `as`'s (the documented alternatives to their
+  listed texts).
 -/
 
 open Encoding LeanX86Asm.Encode LeanX86Asm.Decode
@@ -45,6 +56,13 @@ def renameSelf (l : String) (i : Instr) : Instr :=
   | .regular aw w (.call (.rel e)) lk => .regular aw w (.call (.rel (re e))) lk
   | i => i
 
+/-- How the oracle prints an instance: with Kraken's printer, except that a 16-bit `leave`,
+which Kraken prints as plain `leave` (GNU `as`'s 64-bit form), is spelled `leavew`. -/
+def printInstr (i : Instr) : String :=
+  match i with
+  | .regular _ .W16 .leave _ => "leavew"
+  | i => Kraken.X64.ATT.instr i
+
 def oracleCases (m : Mode) (seed : Nat) : Array Case :=
   ((acceptedCases m seed).filter (·.oracle)).toArray.mapIdx fun k c =>
     { c with instr := renameSelf s!"i_{k}" c.instr }
@@ -54,7 +72,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO Unit := do
   let cases := oracleCases m seed
   let mut s := ".text\n"
   for (c, k) in cases.zipIdx do
-    s := s ++ s!"i_{k}:\n\t{Kraken.X64.ATT.instr c.instr}\n"
+    s := s ++ s!"i_{k}:\n\t{printInstr c.instr}\n"
   s := s ++ "i_end:\n"
   IO.FS.writeFile (dir / "cases.s") s
   let unenc := unencodable.map (·.2) ++ highByteCases m seed
@@ -112,41 +130,100 @@ def isBranch (i : Instr) : Bool :=
   | .regular _ _ (.jrcxz _) _ => true
   | _ => false
 
-/-- `xchg` of the accumulator with itself at 16 or 64 bits: we emit `87 /r`, GNU `as` emits
-`66 90`/`90` (which the SDM documents as `nop`). -/
-def accSelfXchg (i : Instr) : Option (List UInt8) :=
+/-- The local label a branch instance targets, if any (after `renameSelf`). -/
+def localTarget (i : Instr) : Option String :=
+  let lbl (x : String) := if x.startsWith "i_" then some x else none
   match i with
-  | .regular _ .W16 (.xchg (.reg (.low .rax _)) (.low .rax _)) false => some [0x66, 0x90]
-  | .regular _ .W64 (.xchg (.reg (.low .rax _)) (.low .rax _)) false => some [0x90]
+  | .regular _ _ (.jcc _ x) _ | .regular _ _ (.jrcxz x) _ => lbl x
+  | .regular _ _ (.jmp (.rel (.sub (.label x) .after_current_instruction))) _
+  | .regular _ _ (.call (.rel (.sub (.label x) .after_current_instruction))) _ => lbl x
   | _ => none
 
+/-- A documented alternative encoding: our bytes, GNU `as`'s, and how `objdump` shows each. -/
+structure KnownAlt where
+  ours : List UInt8
+  theirs : List UInt8
+  oursText : String
+  theirsText : String
+
+/-- `xchg` of the accumulator with itself at 16 or 64 bits: we emit `87 /r`, GNU `as` emits
+`66 90`/`90` (which the SDM documents as `nop`). -/
+def knownAlt (i : Instr) : Option KnownAlt :=
+  match i with
+  | .regular _ .W16 (.xchg (.reg (.low .rax _)) (.low .rax _)) false =>
+    some ⟨[0x66, 0x87, 0xC0], [0x66, 0x90], "xchg %ax,%ax", "xchg %ax,%ax"⟩
+  | .regular _ .W64 (.xchg (.reg (.low .rax _)) (.low .rax _)) false =>
+    some ⟨[0x48, 0x87, 0xC0], [0x90], "xchg %rax,%rax", "nop"⟩
+  | _ => none
+
+/-- Branch displacements replaced by their targets, for an instruction at `start` of `len`
+bytes, so that a short and a near branch to the same place compare equal. -/
+def withTargets (start len : Int) (n : NormInstr Int) : NormInstr Int :=
+  match n.mnem, n.args with
+  | .jcc _, [.imm d] | .jmp, [.imm d] | .call, [.imm d] | .jrcxz, [.imm d] =>
+    { n with args := [.imm (start + len + d)] }
+  | _, _ => n
+
+def relocKindOfElf : String → Option RelocKind
+  | "R_X86_64_8" => some .abs8 | "R_X86_64_16" => some .abs16 | "R_X86_64_32" => some .abs32
+  | "R_X86_64_32S" => some .abs32s | "R_X86_64_64" => some .abs64 | "R_X86_64_PC8" => some .pc8
+  | "R_X86_64_PC16" => some .pc16 | "R_X86_64_PC32" => some .pc32 | "R_X86_64_PLT32" => some .pc32
+  | "R_X86_64_PC64" => some .pc64 | _ => none
+
+def byteDirective (bs : List UInt8) : String :=
+  "\t.byte " ++ ",".intercalate (bs.map fun b => toString b.toNat) ++ "\n"
+
+/-- Compare every instance with GNU `as`'s bytes and relocations, and write `DIR/ours.s`: our
+bytes (local labels resolved at our own layout) with our external fixups as `.reloc`
+directives, for the `objdump` comparison of `text`. -/
 def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let text ← IO.FS.readBinFile (dir / "text.bin")
   let syms := parseSyms (← IO.FS.readFile (dir / "syms.txt"))
-  let relocs := parseRelocs (← IO.FS.readFile (dir / "relocs.txt"))
+  let relocs := (parseRelocs (← IO.FS.readFile (dir / "relocs.txt"))).qsort (·.offset < ·.offset)
   let cases := oracleCases m seed
   let L : Kraken.Label → Option Int := fun s => (syms.get? s).map (Int.ofNat)
+  let frags := cases.map fun c => encode c.instr c.bs
+  -- Our own layout, for `ours.s`.
+  let ourAddrs : Array Nat := (frags.foldl (fun (acc : Array Nat × Nat) f =>
+    (acc.1.push acc.2, acc.2 + match f with | .ok f => f.bytes.length | .error _ => 0)) (#[], 0)).1
+  let ourL : Kraken.Label → Option Int := fun s =>
+    if s.startsWith "i_" then ((s.drop 2).toString.toNat?.bind (ourAddrs[·]?)).map Int.ofNat else none
+  let mut ours_s := ".text\n"
   let mut failures : Array String := #[]
-  let mut alts : Array String := #[]
+  let mut alts := 0
   let mut exact := 0
+  let mut ri := 0
   for (c, k) in cases.zipIdx do
-    let att := Kraken.X64.ATT.instr c.instr
+    let att := printInstr c.instr
     let fail (msg : String) := s!"[{k}] {att}: {msg}"
     let some start := syms.get? s!"i_{k}" | failures := failures.push (fail "no label"); continue
     let some stop := syms.get? (if k + 1 = cases.size then "i_end" else s!"i_{k+1}")
       | failures := failures.push (fail "no next label"); continue
     let asBytes := (text.extract start stop).data.toList
-    let asRel := (relocs.filter fun r => start ≤ r.offset ∧ r.offset < stop).toList.map
-      fun r => { r with offset := r.offset - start }
-    match encode c.instr c.bs with
+    -- The relocations in [start, stop), walking the sorted array once.
+    while h : ri < relocs.size do
+      if relocs[ri].offset < start then
+        failures := failures.push (fail s!"a relocation before the instance: {repr relocs[ri]}")
+        ri := ri + 1
+      else break
+    let mut asRel : List Reloc := []
+    while h : ri < relocs.size do
+      if relocs[ri].offset < stop then
+        asRel := asRel ++ [{ relocs[ri] with offset := relocs[ri].offset - start }]
+        ri := ri + 1
+      else break
+    match frags[k]! with
     | .error e => failures := failures.push (fail s!"encode failed: {e}")
     | .ok f =>
       -- Resolve fixups on labels `as` defined; the others must match its relocations.
       let local_ := f.fixups.filter fun x => (syms.get? x.symbol).isSome
       let extern := f.fixups.filter fun x => (syms.get? x.symbol).isNone
-      match ({ f with fixups := local_ } : Fragment).resolve L start with
-      | .error e => failures := failures.push (fail s!"resolve failed: {e}")
-      | .ok ours =>
+      match ({ f with fixups := local_ } : Fragment).resolve L start,
+          ({ f with fixups := local_ } : Fragment).resolve ourL (ourAddrs[k]!) with
+      | .error e, _ | _, .error e => failures := failures.push (fail s!"resolve failed: {e}")
+      | .ok ours, .ok oursHere =>
+        ours_s := ours_s ++ s!"i_{k}:\n" ++ byteDirective oursHere ++ String.join (extern.map fun x =>
+          s!"\t.reloc i_{k}+{x.offset}, {x.kind.elfName}, {x.symbol}{if x.addend < 0 then "" else "+"}{x.addend}\n")
         let decAs := decodeList asBytes
         let decOurs := decodeList ours
         -- Relocations: same symbols and kinds; same addends, measured from the field's end.
@@ -157,31 +234,152 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         let asKeys := asRel.map fun r => key asBytes.length r.offset r.sym r.type r.addend
         let pltOk := asRel.all fun r => r.type ≠ "R_X86_64_PLT32" || isBranch c.instr
         let sameOffsets := extern.map (·.offset) == asRel.map (·.offset)
+        let known := knownAlt c.instr
         if oursKeys != asKeys || !pltOk then
           failures := failures.push (fail s!"relocations differ: ours {repr extern} as {repr asRel}")
+        else if let some ka := known then
+          if ours == ka.ours && asBytes == ka.theirs then alts := alts + 1
+          else failures := failures.push (fail s!"want the documented alternative [{hex ka.ours}] vs [{hex ka.theirs}], got [{hex ours}] vs [{hex asBytes}]")
         else if ours == asBytes then
           if !sameOffsets then failures := failures.push (fail "relocation offsets differ")
           else exact := exact + 1
-        else if accSelfXchg c.instr == some asBytes then
-          alts := alts.push s!"{k}\t{hex ours}\t{hex asBytes}\t{att}\tknown"
         else
           match decAs, decOurs with
           | .ok (a, la), .ok (b, lb) =>
-            if a == b && la == asBytes.length && lb == ours.length then
-              alts := alts.push s!"{k}\t{hex ours}\t{hex asBytes}\t{att}\tdecode"
+            if withTargets start la a == withTargets start lb b && la == asBytes.length &&
+                lb == ours.length then
+              alts := alts + 1
             else failures := failures.push (fail s!"bytes differ: ours [{hex ours}] as [{hex asBytes}]; decoded {repr b} vs {repr a}")
           | _, _ => failures := failures.push (fail s!"bytes differ: ours [{hex ours}] as [{hex asBytes}] (as's bytes don't decode)")
-        -- The decoder on `as`'s bytes, against the normaliser.
-        if extern.isEmpty && accSelfXchg c.instr == none then
-          match decAs, normalise L start c.instr c.bs with
-          | .ok (d, len), .ok n =>
-            unless d == n && len == asBytes.length do
-              failures := failures.push (fail s!"as's bytes [{hex asBytes}] decode to {repr d}, expected {repr n}")
-          | .error e, _ => failures := failures.push (fail s!"as's bytes [{hex asBytes}] don't decode: {e}")
-          | _, .error e => failures := failures.push (fail s!"normalise failed: {e}")
-  IO.FS.writeFile (dir / "alts.txt") (String.join (alts.toList.map (· ++ "\n")))
+        -- Fully resolved, with the external symbols placed (far away and nearby, as the field
+        -- ranges need): both byte sequences, each with its own fixups or relocations, decode
+        -- to `normalise` (branches compared by target). This checks every relocation's offset
+        -- against the field it is meant to fill, in each encoding.
+        let asFixups := asRel.filterMap fun r =>
+          (relocKindOfElf r.type).map fun kind => { offset := r.offset, kind, symbol := r.sym, addend := r.addend }
+        if asFixups.length ≠ asRel.length then
+          failures := failures.push (fail s!"unknown relocation types in {repr asRel}")
+        let placements : List (Kraken.Label → Option Int) :=
+          [fun s => if s = "ext2" then some 0x60 else some 0x40,
+           fun s => if s = "ext2" then some (start + 0x50) else some (start + 0x40)]
+        let mut resolved := false
+        for P in placements do
+          let L' : Kraken.Label → Option Int := fun s => (L s).orElse fun _ => P s
+          match f.resolve L' start, ({ bytes := asBytes, fixups := asFixups } : Fragment).resolve L' start with
+          | .ok o, .ok t =>
+            resolved := true
+            match normalise L' start c.instr c.bs, decodeList o, decodeList t with
+            | .ok n, .ok (d, ld), .ok (e, le) =>
+              let want := withTargets start f.size n
+              unless withTargets start ld d == want && ld == o.length do
+                failures := failures.push (fail s!"our resolved bytes [{hex o}] decode to {repr d}, want {repr n}")
+              unless known.isSome || (withTargets start le e == want && le == t.length) do
+                failures := failures.push (fail s!"as's resolved bytes [{hex t}] decode to {repr e}, want {repr n}")
+            | .error e, _, _ => failures := failures.push (fail s!"normalise failed: {e}")
+            | _, .error e, _ => failures := failures.push (fail s!"our resolved bytes [{hex o}] don't decode: {e}")
+            | _, _, .error e => failures := failures.push (fail s!"as's resolved bytes [{hex t}] don't decode: {e}")
+          | .error _, .error _ => pure ()
+          | .ok _, .error e => failures := failures.push (fail s!"as's relocations don't resolve where ours do: {e}")
+          | .error e, .ok _ => failures := failures.push (fail s!"our fixups don't resolve where as's do: {e}")
+        unless resolved do failures := failures.push (fail "no symbol placement resolves the fixups")
+  if ri < relocs.size then failures := failures.push s!"{relocs.size - ri} relocations after the last instance"
+  IO.FS.writeFile (dir / "ours.s") (ours_s ++ "i_end:\n")
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
-  IO.println s!"encoding-oracle: {cases.size} instances: {exact} identical, {alts.size} alternative encodings, {failures.size} failures"
+  IO.println s!"encoding-oracle: {cases.size} instances: {exact} identical, {alts} alternative encodings, {failures.size} failures"
+  return if failures.isEmpty then 0 else 1
+
+/-- One instance in `objdump -drz --no-show-raw-insn -w` output: its label, address, and its
+instructions (text, normalised) with their relocations (offset from the label, type, target). -/
+structure DisInstance where
+  label : String
+  addr : Nat
+  insns : Array String := #[]
+  relocs : Array (Nat × String × String) := #[]
+
+/-- Normalise `objdump`'s text of one instruction: drop the `#` comment, collapse spaces, and
+drop the address before a `<label>` (which depends on the layout). -/
+def normInsnText (s : String) : String :=
+  let s := (s.splitOn "#").headD ""
+  let ws := (s.splitOn " ").filter (· ≠ "")
+  let rec go : List String → List String
+    | w :: v :: rest =>
+      if v.startsWith "<" && w.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) then go (v :: rest)
+      else w :: go (v :: rest)
+    | ws => ws
+  " ".intercalate (go ws)
+
+/-- Parse `objdump -drz --no-show-raw-insn -w` output, line by line. -/
+def parseObjdump (path : System.FilePath) : IO (Array DisInstance) := do
+  let h ← IO.FS.Handle.mk path .read
+  let mut out : Array DisInstance := #[]
+  let mut cur : Option DisInstance := none
+  repeat
+    let line ← h.getLine
+    if line.isEmpty then break
+    let line : String := line.trimAsciiEnd.toString
+    -- `0000000000000005 <i_1>:`
+    if line.endsWith ">:" then
+      if let some c := cur then out := out.push c
+      match line.splitOn " <" with
+      | [a, l] => cur := (parseHex a).map fun addr => { label := (l.dropEnd 2).toString, addr }
+      | _ => cur := none
+    else if let some c := cur then
+      match line.splitOn "\t" with
+      | a :: txt :: rels =>
+        if let some addr := parseHex (a.trimAscii.toString.dropEnd 1).toString then
+          let insnOff := addr - c.addr
+          let rec pairs : List String → List (Nat × String × String)
+            | r :: t :: rest =>
+              match r.splitOn ": " with
+              | [o, ty] =>
+                let ty := if ty = "R_X86_64_PLT32" then "R_X86_64_PC32" else ty
+                ((parseHex o).getD 0 - c.addr - insnOff, ty, t) :: pairs rest
+              | _ => pairs rest
+            | _ => []
+          cur := some { c with insns := c.insns.push (normInsnText txt),
+                               relocs := c.relocs ++ (pairs rels).toArray }
+      | _ => pure ()
+  if let some c := cur then out := out.push c
+  return out
+
+/-- The text path: `objdump -dr` of `as`'s object (`DIR/dis_as.txt`) shows each instance as one
+instruction, branches to local labels reach the instance's own target, and `objdump` of our
+bytes and fixups (`DIR/dis_ours.txt`, from `ours.s`) shows the same instruction and
+relocations, except for the documented alternatives. -/
+def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
+  let cases := oracleCases m seed
+  let dAs ← parseObjdump (dir / "dis_as.txt")
+  let dOurs ← parseObjdump (dir / "dis_ours.txt")
+  let index (ds : Array DisInstance) : Std.HashMap String DisInstance :=
+    ds.foldl (fun acc d => acc.insert d.label d) {}
+  let iAs := index dAs
+  let iOurs := index dOurs
+  let mut failures : Array String := #[]
+  for (c, k) in cases.zipIdx do
+    let att := printInstr c.instr
+    let fail (msg : String) := s!"[{k}] {att}: {msg}"
+    match iAs.get? s!"i_{k}", iOurs.get? s!"i_{k}" with
+    | some a, some o =>
+      if a.insns.size ≠ 1 || o.insns.size ≠ 1 then
+        failures := failures.push (fail s!"objdump shows {a.insns.size} (as) and {o.insns.size} (ours) instructions: {a.insns} / {o.insns}")
+      else if (a.insns[0]!.splitOn "(bad)").length > 1 || (o.insns[0]!.splitOn "(bad)").length > 1 then
+        failures := failures.push (fail s!"objdump can't decode: {a.insns} / {o.insns}")
+      else
+        if let some t := localTarget c.instr then
+          unless a.insns[0]!.endsWith s!"<{t}>" do
+            failures := failures.push (fail s!"as's branch reaches {a.insns[0]!}, want <{t}>")
+        match knownAlt c.instr with
+        | some ka =>
+          unless o.insns[0]! = ka.oursText && a.insns[0]! = ka.theirsText do
+            failures := failures.push (fail s!"objdump shows '{o.insns[0]!}' / '{a.insns[0]!}', want '{ka.oursText}' / '{ka.theirsText}'")
+        | none =>
+          unless o.insns == a.insns do
+            failures := failures.push (fail s!"objdump shows '{o.insns[0]!}' for ours, '{a.insns[0]!}' for as")
+          unless o.relocs == a.relocs do
+            failures := failures.push (fail s!"objdump shows relocations {o.relocs} for ours, {a.relocs} for as")
+    | _, _ => failures := failures.push (fail "missing from objdump's output")
+  for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
+  IO.println s!"encoding-oracle: objdump agrees on {cases.size - failures.size} of {cases.size} instances, {failures.size} failures"
   return if failures.isEmpty then 0 else 1
 
 def main (args : List String) : IO UInt32 := do
@@ -194,6 +392,10 @@ def main (args : List String) : IO UInt32 := do
     match parseMode m, seed.toNat? with
     | some m, some seed => compare m seed dir
     | _, _ => IO.eprintln "bad mode or seed"; return 2
+  | ["text", m, seed, dir] =>
+    match parseMode m, seed.toNat? with
+    | some m, some seed => textCheck m seed dir
+    | _, _ => IO.eprintln "bad mode or seed"; return 2
   | _ =>
-    IO.eprintln "usage: encoding-oracle (gen|compare) (quick|large) SEED DIR"
+    IO.eprintln "usage: encoding-oracle (gen|compare|text) (quick|large) SEED DIR"
     return 2

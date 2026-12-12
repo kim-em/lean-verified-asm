@@ -22,22 +22,16 @@ nm "$tmp/cases.o" > "$tmp/syms.txt"
 readelf -rW "$tmp/cases.o" > "$tmp/relocs.txt"
 "$exe" compare "$mode" "$seed" "$tmp" || fail=1
 
-# Alternative encodings: both must disassemble to the same instruction.
-dis() {
-  printf "$(echo "$1" | sed 's/\([0-9a-f][0-9a-f]\) */\\x\1/g')" > "$tmp/x.bin"
-  objdump -D -b binary -mi386:x86-64 "$tmp/x.bin" |
-    awk -F'\t' '/^ +0:/ { print $3 }' | sed -e 's/ *#.*//' -e 's/  */ /g'
-}
-nalt=0
-while IFS=$'\t' read -r k ours theirs att how; do
-  nalt=$((nalt + 1))
-  a=$(dis "$ours"); b=$(dis "$theirs")
-  if [ "$how" = known ]; then
-    echo "  alternative [$k] $att: ours [$ours] ($a), as [$theirs] ($b) (documented)"
-  elif [ "$a" != "$b" ]; then
-    echo "FAIL: alternative [$k] $att: objdump gives '$a' for ours, '$b' for as"; fail=1
+# The text path: objdump of as's object, and of our bytes and fixups (ours.s), on every instance.
+if ! as --64 --fatal-warnings "$tmp/ours.s" -o "$tmp/ours.o" 2> "$tmp/ours.err"; then
+  echo "FAIL: as rejects our bytes and relocations:"; head -20 "$tmp/ours.err"; exit 1
+fi
+for o in as:cases ours:ours; do
+  if ! objdump -drz --no-show-raw-insn -w "$tmp/${o#*:}.o" > "$tmp/dis_${o%%:*}.txt"; then
+    echo "FAIL: objdump failed on ${o#*:}.o"; exit 1
   fi
-done < "$tmp/alts.txt"
+done
+"$exe" text "$mode" "$seed" "$tmp" || fail=1
 
 # Unencodable forms: as must reject every line.
 n=$(wc -l < "$tmp/unencodable.s")
