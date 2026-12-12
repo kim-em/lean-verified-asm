@@ -132,6 +132,19 @@ def frameTests : TestM Unit := do
   check "body: raw unanchored call rejected" !(BodyPart.call (.rel (.label "f"))).ok
   check "body: integer displacement kept" ((Frame.call (.rel (.int64 0))).prog ==
     [callDir (.rel (.int64 0))])
+  -- Already relative displacements are not re-anchored, and are rejected.
+  let relStart : RelRegOrMem := .rel (.sub (.label "f") .before_current_instruction)
+  check "body: start-relative call kept and rejected" ((Frame.call relStart).prog ==
+    [callDir relStart] && !(Frame.call relStart).ok)
+  check "body: label plus offset anchored" ((Frame.call (.rel (.add (.label "f") (.int64 4)))).ok)
+  check "body: compound relative rejected" !(Frame.call
+    (.rel (.sub (.label "f") (.label "g")))).ok
+  -- Relocation modifiers are rejected (the frame rules use the default resolver).
+  check "body: call f@PLT rejected" (!(Frame.call (.rel (.sym .plt "f"))).ok &&
+    !(Frame.call (.rel (.sub (.sym .plt "f") .after_current_instruction))).ok)
+  check "body: call *f@GOTPCREL(%rip) rejected" !(Frame.call (.mem
+    ⟨some .rip, none, .sub (.sym .got "f") .after_current_instruction, none⟩)).ok
+  check "body: call *8(%rax) ok" (Frame.call (.mem ⟨some (.reg .rax), none, .int64 8, none⟩)).ok
   check "body: Frame.call prints call f" <|
     let t := Kraken.X64.toATT (Frame.call (.rel (.label "helper"))).prog
     (t.splitOn "call helper").length == 2 && (t.splitOn ".+").length == 1

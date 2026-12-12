@@ -94,15 +94,37 @@ inductive BodyPart where
   | seg (p : _root_.Program)
   | call (target : RelRegOrMem)
 
-/-- A call target with its symbolic displacement anchored. Kraken's `.rel e` adds `e` to the
-end of the instruction, so a direct call to `f` is `.rel (f - after_current_instruction)`; the
-pre-`b20d11486` spelling `.rel f` (an unanchored symbolic displacement, which the printer
-renders as `.+5+f` and GNU `as` rejects) is rewritten to it. Integer displacements, register
-and memory targets are left alone. -/
-def anchorTarget : RelRegOrMem → RelRegOrMem
-  | .rel (.sub e .after_current_instruction) => .rel (.sub e .after_current_instruction)
-  | .rel e => if (X86.constRefs e).isEmpty then .rel e else .rel (.sub e .after_current_instruction)
-  | t => t
+/-- An absolute call destination by name: a label, or a label plus or minus an integer, with no
+relocation modifier. -/
+def absSymTarget (e : ConstExpr) : Bool := X86.isTarget e && (X86.constMods e).isEmpty
+
+/-- The call targets a proof-bearing body accepts, in their normal form (`none`: rejected).
+
+* A direct call to an absolute destination `f` (`absSymTarget`) is
+  `.rel (f - after_current_instruction)`: Kraken's `.rel e` adds `e` to the end of the
+  instruction. The pre-`b20d11486` spelling `.rel f` (an unanchored symbolic displacement,
+  which the printer renders as `.+5+f` and GNU `as` rejects) is rewritten to it.
+* An integer displacement `.rel k` is kept.
+* Any other relative form is rejected rather than rewritten: an already relative displacement
+  such as `f - before_current_instruction` would change meaning if the end address were
+  subtracted again.
+* A target with a relocation modifier (`f@PLT`, `*f@GOTPCREL(%rip)`) is rejected: the frame
+  rules (`TargetIs`, `call_rule`) evaluate targets under the default symbol resolver, which
+  resolves no modifier, so the proof would be about an unresolved address, not the linked PLT
+  or GOT target. Calls through the PLT belong to linked code (`Link.Runs`).
+* Register targets, and memory targets without modifiers, are kept. -/
+def normTarget : RelRegOrMem → Option RelRegOrMem
+  | .rel (.sub e .after_current_instruction) =>
+    if absSymTarget e then some (.rel (.sub e .after_current_instruction)) else none
+  | .rel (.int64 k) => some (.rel (.int64 k))
+  | .rel e => if absSymTarget e then some (.rel (.sub e .after_current_instruction)) else none
+  | .reg r => some (.reg r)
+  | .mem a =>
+    if (X86.addr a).all (fun (_, c) => (X86.constMods c).isEmpty) then some (.mem a) else none
+
+/-- `Frame.call`'s target: the normal form (`normTarget`) when the target is accepted, else the
+target unchanged (and the part is not `ok`). -/
+def anchorTarget (t : RelRegOrMem) : RelRegOrMem := (normTarget t).getD t
 
 namespace BodyPart
 
@@ -113,7 +135,7 @@ def prog : BodyPart → _root_.Program
 /-- The syntactic check: segments contain no `call` instruction and are label-closed. -/
 def ok : BodyPart → Bool
   | seg p => noCalls p && closedB p
-  | call t => decide (anchorTarget t = t)
+  | call t => decide (normTarget t = some t)
 
 def isCallPart : BodyPart → Bool
   | seg _ => false
@@ -121,9 +143,10 @@ def isCallPart : BodyPart → Bool
 
 end BodyPart
 
-/-- `Frame.call`: a single direct or indirect (`call *%reg`, `call *mem`) call. A symbolic
-`.rel` target is anchored (`anchorTarget`), so `Frame.call (.rel (.label f))` is
-`Frame.callLabel f`. -/
+/-- `Frame.call`: a single direct or indirect (`call *%reg`, `call *mem`) call. An absolute
+symbolic `.rel` target is anchored (`anchorTarget`), so `Frame.call (.rel (.label f))` is
+`Frame.callLabel f`; targets `normTarget` rejects (other relative forms, relocation modifiers)
+are kept as given and fail `BodyPart.ok`. -/
 def call (target : RelRegOrMem) : BodyPart := .call (anchorTarget target)
 
 /-- `Frame.callLabel f`: `call f`, a direct call to the label `f`. -/
