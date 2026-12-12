@@ -87,10 +87,10 @@ them (elsewhere `unsupported`), and a direct branch target takes only `@PLT`: GN
 `jmp`/`jcc sym@GOTPCREL` (unencodable, `modifierField`; the GOT-indirect branch is
 `jmp *sym@GOTPCREL(%rip)`), and the other modifiers on a direct branch (`call sym@GOTPCREL`,
 `jmp sym@gottpoff`, ..., which `as` accepts and which branch into data) are `unsupported`;
-any modifier in a rel8 branch field (`jrcxz`, a short `jmp` or `jcc`), `@tpoff` or `@dtpoff` in a zero-extended 32-bit field (an imm32 of a
-32-bit operation, a disp32 at a 32-bit address size or of a 16- or 32-bit `lea`), an 8- or 16-bit
-field or a `%rip`-relative one, and
-`@gottpoff`/`@tlsld` in an SSE instruction are unencodable (`modifierField`); GNU `as` rejects
+any modifier, anchored or not, in a rel8 branch field (`jrcxz`, a short `jmp` or `jcc`),
+`@tpoff` or `@dtpoff` in a zero-extended 32-bit field (an imm32 of a 32-bit operation, a disp32
+at a 32-bit address size or of a 16- or 32-bit `lea`), an 8- or 16-bit field or a
+`%rip`-relative one, and `@gottpoff`/`@tlsld` in an SSE instruction are unencodable (`modifierField`); GNU `as` rejects
 each of them too. The 64-bit kinds are reachable from instructions through `movabs`; as data
 (`.quad sym@tpoff`) they wait for the data-directive encoder of the program layer.
 
@@ -251,8 +251,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 * **unsupported** (`EncodeError.unsupported`, `unsupportedExpr`): AVX (`v*`, `vzeroupper`),
   AVX-512, SHA, SSSE3 (`pshufb`, `palignr`), SSE4.1 (`pblendw`), BMI2 (`mulx`, `rorx`, `shlx`,
   `shrx`, `sarx`), ADX (`adcx`, `adox`), `.align` padding (`nopalign`, a layout directive),
-  short branches with an absolute symbolic displacement (see above), a branch displacement with
-  `@tpoff`/`@dtpoff`, a PC-relative modifier outside a `%rip`-relative displacement or a branch
+  short branches with an absolute symbolic displacement (see above), a near branch displacement
+  with `@tpoff`/`@dtpoff`, a PC-relative modifier outside a `%rip`-relative displacement or a branch
   target, a direct branch to a modifier other than `@PLT` (except `jmp`/`jcc @GOTPCREL`,
   unencodable), a `@GOTPCREL` displacement with an `%fs:`/`%gs:` override, `movsx`/`movzx`
   between operands of the same width (a discouraged alias of `mov` that GNU `as` accepts), and

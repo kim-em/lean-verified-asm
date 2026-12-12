@@ -272,7 +272,9 @@ def relField (bytes : Nat) (v : Value) (gotRejected : Bool := false) : Except En
     if bytes = 1 then .error (.modifierField m "a rel8 branch displacement")
     else if m = .got ∧ gotRejected then .error (.modifierField m "a jmp or jcc displacement")
     else .error (.unsupported s!"a branch displacement with @{m}")
-  | .sym _ _ none (some m) => .error (.unsupported s!"a branch displacement with @{m}")
+  | .sym _ _ none (some m) =>
+    if bytes = 1 then .error (.modifierField m "a rel8 branch displacement")
+    else .error (.unsupported s!"a branch displacement with @{m}")
   | .sym s k none none =>
     if bytes = 4 then .ok (.sym .abs32s s k none)
     else .error (.unsupported "a short branch with an absolute symbolic displacement")
