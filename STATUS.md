@@ -6,7 +6,7 @@
 
 ## Milestones complete
 
-(none yet; milestone 1 in progress)
+(none yet; milestones 1 and 2 in progress)
 
 ## Available
 
@@ -14,14 +14,16 @@
 
 ## Waiting on
 
-- **Kraken `bump/v4.37.0-rc2` branch of `kim-em/kraken`** (prepared by the human outside
-  this process). It does not exist yet, so the Lake dependency on Kraken is not wired in.
-  Milestone 1's Kraken printer fix is developed on a topic branch from upstream `main`
-  meanwhile.
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
   end-to-end check: kim-em/lean-verified-c-compiler#2.
 - **`lean-x86-float` milestone 3** (bit-exact scalar SSE operations) for the SSE semantics
   in milestone 3: kim-em/lean-x86-float#1.
+
+## Notes
+
+- Kraken is pinned to `bump/v4.37.0-rc2` (`75260379d`) of `kim-em/kraken`; see `docs/KRAKEN.md`.
+- Milestone 2's three feasibility theorems are proved (`LeanX86Asm/Feasibility/`); the
+  integration gate waits on kim-em/lean-verified-c-compiler#2.
 
 ## Notes for consumers
 
