@@ -204,9 +204,9 @@ replicated fill byte and is the address base, so the destination is that value p
 displacement, in the driver's low arena. With fill 0 the register is 0 and the displacement the
 absolute address; with fill `0xff` it is all ones (`-1`) and the displacement one more, so the
 destination is the same and the fill bytes are nonzero (a block that addressed correctly but
-stored the wrong value would fail). Both forms, a few sizes and registers; the
-rep form accepts it only for `0(%rdi)`, which this cannot be, so the checker leaves unrolled
-cases and rep cases whose base is not `%rdi`. -/
+stored the wrong value would fail). Both forms, a few sizes and registers: threshold 0 is the
+rep form, which the checker rejects for `%rdi` (the destination setup `lea …, %rdi` would
+overwrite the fill), and threshold 100000 the unrolled form, accepted for every register. -/
 def fillIsBase : List Case :=
   fillIsBaseInputs.flatMap fun (a0, ok0, a1, ok1) =>
     (if ok0 then [{ op := .set a0, srcOff := 0, dstOff := 2112, fill := 0, low := true }]
@@ -214,16 +214,30 @@ def fillIsBase : List Case :=
     (if ok1 then [{ op := .set a1, srcOff := 0, dstOff := 2112, fill := 0xff, low := true }]
       else [])
 
-/-- The directed coverage is asserted, not just run: the `0xff` form (odd displacement) is
-accepted exactly where the zero form is, every unrolled case is accepted (threshold 100000;
-the rep form only takes `0(%rdi)`, which these cannot be), and there are 78 of each. `main`
-fails (exit 1) otherwise. -/
-def fillIsBaseCoverage : Bool :=
-  fillIsBaseInputs.all (fun (_, ok0, a1, ok1) =>
-      ok0 == ok1 && (a1.repThreshold != 100000 || ok1))
-    && (fillIsBase.filter (·.fill == 0)).length == 78
-    && (fillIsBase.filter (·.fill == 0xff)).length == 78
+/-- Whether a directive is a `stos` (the rep set's store). -/
+def isStos : _root_.Directive → Bool
+  | .instr (.regular _ _ (.stos _) _) => true
+  | _ => false
 
+/-- The form and verdict each directed input must have: threshold 0 is the rep form, accepted
+unless the fill (and base) register is `%rdi`; threshold 100000 is the unrolled form, always
+accepted. -/
+def fillIsBaseExpected (a : SetArgs) : Bool × Bool :=
+  if a.repThreshold == 0 then (true, a.dst.base != .rdi) else (false, true)
+
+/-- The directed coverage is asserted, not just run: for every size, threshold and register,
+and both fills, the request chooses the expected form (`useRep`), its program has a `stos`
+exactly in the rep form with a nonzero size (`n = 0` stores nothing), and it is accepted exactly as expected; so there are 36 rep and 42
+unrolled cases of each fill. `main` fails (exit 1) otherwise. -/
+def fillIsBaseCoverage : Bool :=
+  fillIsBaseInputs.all (fun (a0, ok0, a1, ok1) =>
+      [(a0, ok0), (a1, ok1)].all fun (a, ok) =>
+        let (rep, acc) := fillIsBaseExpected a
+        a.useRep == rep && a.prog.any isStos == (rep && a.n > 0) && ok == acc)
+    && [(0 : UInt8), 0xff].all fun f =>
+      let cs := fillIsBase.filter (·.fill == f)
+      let rep := cs.filter fun c => match c.op with | .set a => a.useRep | _ => false
+      cs.length == 78 && rep.length == 36
 
 def sizes (full : Bool) : List Nat :=
   if full then List.range 513
