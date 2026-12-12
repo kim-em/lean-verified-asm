@@ -190,6 +190,18 @@ inductive ErrorKind where
   | tlsModel (l : String) (m : String)
   /-- `@tlsgd`/`@tlsld` outside the psABI's general- and local-dynamic sequences. -/
   | tlsSequence (l : String)
+  /-- A direct (PC-relative or absolute) reference to a nullable symbol (an undefined weak
+  symbol, which may have address zero), other than a 64-bit word in writable data. -/
+  | nullableDirect (l : String)
+  /-- `@PLT` outside a direct `call`/`jmp` target: `sym@PLT(%rip)` is the address of the local
+  PLT entry, not of the function. -/
+  | pltOutsideBranch (l : String)
+  /-- `@gottpoff` other than in `movq`/`addq sym@gottpoff(%rip), %r64`, the forms the linker can
+  relax to local-exec. -/
+  | gottpoffForm (l : String)
+  /-- A relocation (an encoder fixup or a data word's relocation) of a kind the code model does
+  not allow for its symbol (`CodeModel.kindOk`; see `LeanX86Asm.Link.Relocs`). -/
+  | relocKind (l : String) (kind : String)
   deriving DecidableEq, Repr, Inhabited
 
 /-- An error and its position. -/

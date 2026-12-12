@@ -21,7 +21,11 @@ object refers to, once the image is linked and loaded:
   (`LinkModel.interpose` keeps the model well formed);
 * the GOT is a memory region: `got l` is the address of `l`'s slot, which the loader fills with
   `bind l` before code runs (`GotFilled`). A PLT call reaches `bind l` (the PLT stub's
-  indirection through its own GOT slot is not modelled);
+  indirection through its own GOT slot is not modelled), but its `R_X86_64_PLT32` is resolved
+  against `plt l`, the PLT entry (or the local definition), which is what must be near the code;
+* `pre l` says the name is *indirect*: the code model must reach it through the GOT or PLT
+  because it is preemptible or because it is an undefined weak name that may resolve to 0
+  (`CodeModel.indirectName`); `Agrees` ties `pre` to the symbol table;
 * thread-local storage, in the psABI's variant II: the thread pointer `tp` (Kraken's
   `fsBase`) points at the thread control block, whose first word points to itself
   (`TcbSelf`); a static TLS symbol's address is `tp + tpoff l` (`tpoff l` is negative, the
@@ -48,8 +52,8 @@ namespace LeanX86Asm.Link
 
 /-- What linking and loading decide about every name (see the module documentation). -/
 structure LinkModel where
-  /-- Whether each name is preemptible (`CodeModel.preemptibleName` of the program's code model
-  and symbol table, by `LinkModel.Agrees`). -/
+  /-- Whether each name is indirect: preemptible or nullable (`CodeModel.indirectName` of the
+  program's code model and symbol table, by `LinkModel.Agrees`). -/
   pre : Label → Bool
   /-- Where the link unit defines each name. -/
   defAddr : Label → Option Int64
@@ -57,6 +61,10 @@ structure LinkModel where
   bind : Label → Option Int64
   /-- The address of each name's GOT slot. -/
   got : Label → Option Int64
+  /-- The target of each name's `R_X86_64_PLT32` relocations: its PLT entry in the link unit,
+  or the definition itself when the linker binds the call locally. A call through it reaches
+  `bind` (`resolver`); only this address, not the callee's, need be near the code. -/
+  plt : Label → Option Int64
   /-- The thread pointer (`%fs` base). -/
   tp : Int64
   /-- A static TLS symbol's offset from the thread pointer. -/
@@ -95,7 +103,7 @@ structure Wf : Prop where
 
 /-- The model agrees with a program's code model and symbol table on preemptibility. -/
 def Agrees (cm : CodeModel) (syms : List Symbol) : Prop :=
-  ∀ l, M.pre l = cm.preemptibleName syms l
+  ∀ l, M.pre l = cm.indirectName syms l
 
 /-- The values of relocation modifiers: Kraken's `SymbolResolver`. A PLT call reaches the bound
 definition. -/
@@ -115,26 +123,59 @@ def symValue (l : Label) : Option Int := (M.bind l).map Int64.toInt
 
 /-- `S` for a relocation with modifier `m`. -/
 def modValue (m : SymModifier) (l : Label) : Option Int :=
-  (M.resolver.symbol? m l).map Int64.toInt
+  match m with
+  | .plt => (M.plt l).map Int64.toInt
+  | _ => (M.resolver.symbol? m l).map Int64.toInt
 
-/-- Interposition: `l` now binds to `a` (a definition in another module that precedes the unit
-in the lookup scope). -/
-def interpose (l : Label) (a : Int64) : LinkModel :=
-  { M with bind := fun l' => if l' = l then some a else M.bind l' }
+/-- A definition a name can be bound to: its address and, for a thread-local symbol, its
+module, its offset in the module's block, and (for static TLS) its offset from the thread
+pointer. -/
+structure Def where
+  addr : Int64
+  module : Option Int64 := none
+  dtpoff : Option Int64 := none
+  tpoff : Option Int64 := none
 
-/-- Interposing a preemptible name keeps the model well formed. -/
-theorem interpose_wf {M : LinkModel} (h : M.Wf) {l : Label} (hl : M.pre l = true) (a : Int64) :
-    (M.interpose l a).Wf where
+/-- The update of `f` at `l`. -/
+def upd {α} (f : Label → α) (l : Label) (v : α) : Label → α := fun l' => if l' = l then v else f l'
+
+/-- Interposition: `l` now binds to the definition `d` (in another module that precedes the unit
+in the lookup scope). Everything the binding determines follows it: the address the GOT slot
+and PLT calls reach, and for TLS the module, the offsets and so `tlsAddr`. -/
+def interpose (l : Label) (d : Def) : LinkModel :=
+  { M with bind := upd M.bind l (some d.addr), module := upd M.module l d.module,
+           dtpoff := upd M.dtpoff l d.dtpoff, tpoff := upd M.tpoff l d.tpoff }
+
+/-- Interposing a preemptible name with a consistent definition (its static TLS offset, if any,
+agrees with its module's block) keeps the model well formed. -/
+theorem interpose_wf {M : LinkModel} (h : M.Wf) {l : Label} (hl : M.pre l = true) (d : Def)
+    (hd : ∀ o, d.tpoff = some o → ∃ m b off, d.module = some m ∧ M.tlsBlock m = some b ∧
+      d.dtpoff = some off ∧ b + off = M.tp + o) :
+    (M.interpose l d).Wf where
   bind_local l' hl' := by
     have hl'' : M.pre l' = false := hl'
     have : l' ≠ l := by rintro rfl; rw [hl] at hl''; cases hl''
-    simp [interpose, this, h.bind_local l' hl'']
-  tls_static := h.tls_static
+    simp [interpose, upd, this, h.bind_local l' hl'']
+  tls_static l' o ho := by
+    by_cases e : l' = l
+    · subst e
+      simp only [interpose, upd, ite_true] at ho
+      obtain ⟨m, b, off, hm, hb, hoff, hsum⟩ := hd o ho
+      simp [tlsAddr, interpose, upd, hm, hb, hoff, hsum]
+    · simp only [interpose, upd, e, ite_false] at ho
+      have := h.tls_static l' o ho
+      simpa [tlsAddr, interpose, upd, e] using this
 
-/-- The interposed definition wins: every PLT call and every GOT slot the loader fills for `l`
-now reach `a`. -/
-theorem interpose_bind (l : Label) (a : Int64) : (M.interpose l a).bind l = some a := by
-  simp [interpose]
+/-- The interposed definition wins: PLT calls and the GOT slot the loader fills for `l` reach
+its address, -/
+theorem interpose_bind (l : Label) (d : Def) : (M.interpose l d).bind l = some d.addr := by
+  simp [interpose, upd]
+
+/-- and a thread-local `l` is the interposed module's object in every thread. -/
+theorem interpose_tlsAddr (l : Label) (d : Def) (m b off : Int64) (hm : d.module = some m)
+    (hb : M.tlsBlock m = some b) (hoff : d.dtpoff = some off) :
+    (M.interpose l d).tlsAddr l = some (b + off) := by
+  simp [tlsAddr, interpose, upd, hm, hb, hoff]
 
 /-- An interposition never changes a non-preemptible binding in a well-formed model: the only
 well-formed models with a different binding for `l` are those with `l` preemptible. -/

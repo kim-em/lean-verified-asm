@@ -27,7 +27,9 @@ reference reaches it:
 Preemptible symbols go through the GOT and PLT under every code model, including `nonPic`:
 unlike GCC's position-dependent code, nothing relies on copy relocations or canonical PLT
 entries, so every reference to a symbol binds to the same (possibly interposed) definition.
-Labels that are not in the symbol table (`.L…`) are never preemptible.
+Labels that are not in the symbol table (`.L…`) are never preemptible. An undefined weak symbol
+(`Symbol.nullable`) may resolve to 0, which no direct reference can reach, so it is treated like
+a preemptible one: the emitters take `pre := CodeModel.indirectName` (preemptible or nullable).
 
 **Thread-local access** (`CodeModel.tlsModel`). Local-exec for non-preemptible symbols in
 executables (`nonPic`, `pie`); initial-exec for preemptible ones in executables, and in shared
@@ -48,24 +50,33 @@ stack, and the program must declare `__tls_get_addr` (undefined, global, `functi
 **Checker rules** (`Program.checkCodeModel`). Every relocated reference of an instruction or a
 data word (`Ref`) is classified by its field; the rules are:
 
-* a reference to a preemptible symbol goes through `@GOTPCREL` or `@PLT` (or a TLS modifier),
-  except an absolute 64-bit data word in a writable, non-TLS section (a symbolic dynamic
-  relocation). This rejects direct PC-relative references and same-section `sym - .` words,
-  which bind to the local definition (`preemptibleDirect`);
-* a relocated field is at least 4 bytes wide (`narrowReference`); a PC-relative reference to a
-  non-preemptible label in its own section is resolved by `as` and exempt;
+* a reference to an indirect (preemptible or nullable) symbol goes through `@GOTPCREL` or `@PLT`
+  (or a TLS modifier), except an absolute 64-bit data word in a writable, non-TLS section (a
+  symbolic dynamic relocation). This rejects direct PC-relative references, same-section
+  `sym - .` words and label differences `sym - .Lx` (whatever `.Lx` labels), which `as` resolves
+  against the local definition (`preemptibleDirect`, `nullableDirect`);
+* a relocated field is at least 4 bytes wide (`narrowReference`); exempt are the references
+  `as` resolves itself (`Ref.resolvedByAs`): PC-relative ones to a direct label of their own
+  section, which in an instruction must not be a global or weak symbol (`as` keeps a
+  relocation against those, e.g. `R_X86_64_PC8` for a `jrcxz`);
 * under `pie` and `pic`, absolute references (`R_X86_64_32`, `_32S`, `_64`, and the narrow ones)
   appear only as 64-bit data words in writable, non-TLS sections, where `R_X86_64_64` becomes a
   relative or symbolic dynamic relocation (`absoluteInPic`). In code and read-only data they
   would need text relocations (`-z text` rejects them), and narrower ones cannot hold a
   run-time address;
 * `@tpoff` only on non-preemptible symbols and not in `pic`; `@gottpoff` not in `pic` unless
-  initial-exec is allowed there (`tlsModel`);
+  initial-exec is allowed there; `@tlsld` and `@dtpoff` only on non-preemptible symbols (the
+  local-dynamic sequence finds the unit's own module, not an interposed definition) (`tlsModel`);
+* `@gottpoff` only in `movq`/`addq s@gottpoff(%rip), %r64`, the forms the linker can relax to
+  local-exec in an executable (`gottpoffForm`);
 * `@tlsgd` and `@tlsld` only in the sequences above (`tlsSequence`), which the linker may
-  rewrite.
+  rewrite;
+* `@PLT` only as the target of a direct `call` or `jmp` (`pltOutsideBranch`):
+  `leaq s@PLT(%rip)` is the PLT entry's address, not the function's.
 
-`@GOTPCREL` and `@PLT` are allowed everywhere (the structural checker restricts `@PLT` to
-symbols whose PLT relocation `as` keeps). The structural checker (`Program.check`) is a
+`@GOTPCREL` is allowed everywhere. The rules are about references as written; the relocations
+actually emitted are checked against the same code model by `Program.checkLink`
+(`LeanX86Asm.Link.Relocs`). The structural checker (`Program.check`) is a
 separate pass; these rules assume it holds.
 -/
 
@@ -112,9 +123,32 @@ def CodeModel.preemptibleName (cm : CodeModel) (syms : List Symbol) (l : Kraken.
   | some s => s.preemptible cm
   | none => false
 
+/-- A symbol that may stay undefined at run time, with address zero: an undefined weak symbol.
+(With default visibility it is also preemptible.) -/
+def Symbol.nullable (s : Symbol) : Bool := s.binding == .weak && !s.definedHere
+
+/-- Whether `l` is nullable (`Symbol.nullable`) given the symbol table. -/
+def nullableName (syms : List Symbol) (l : Kraken.Label) : Bool :=
+  match syms.find? (·.name == l) with
+  | some s => s.nullable
+  | none => false
+
+/-- Whether references to `l` must be indirect (through the GOT or PLT): `l` is preemptible, or
+nullable (a direct PC-relative or absolute reference to an absent symbol does not link, and
+a GOT slot holds zero). This is the `pre` the emitters take. -/
+def CodeModel.indirectName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Label) : Bool :=
+  cm.preemptibleName syms l || nullableName syms l
+
+/-- Whether `l` is a global or weak symbol of the table. -/
+def globalName (syms : List Symbol) (l : Kraken.Label) : Bool :=
+  match syms.find? (·.name == l) with
+  | some s => s.binding != .local
+  | none => false
+
 namespace CodeModel
 
-/-- How a reference of kind `k` to a symbol that is (`pre`) or is not preemptible is emitted. -/
+/-- How a reference of kind `k` to a symbol that needs (`pre`, see `CodeModel.indirectName`) or
+does not need indirect access is emitted. -/
 def access (cm : CodeModel) (pre : Bool) : RefKind → Access
   | .call => if pre then .plt else .pcrel
   | .dataAddr | .dataLoad | .funcAddr =>
@@ -262,19 +296,31 @@ def Field.isAbs : Field → Bool
   | .pcrel _ => false
 
 /-- A reference to a symbol that may need a relocation: the symbol, its modifier, and the field.
-`inCode`: an instruction operand (rather than a data word). -/
+`inCode`: an instruction operand (rather than a data word); `branch`: a direct branch target. -/
 structure Ref where
   sym : Kraken.Label
   mod : Option SymModifier
   field : Field
   inCode : Bool
+  branch : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
-/-- `as` resolves a PC-relative reference to a non-preemptible label of its own section (`here`)
-itself: no relocation. -/
-def Ref.resolvedByAs (r : Ref) (pre here : Bool) : Bool :=
+/-- What the checker knows of a reference's symbol: it needs indirect access (preemptible or
+nullable), it is nullable, it is defined in the reference's section, it is a global or weak
+symbol. -/
+structure SymInfo where
+  pre : Bool
+  nullable : Bool
+  here : Bool
+  global : Bool
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `as` resolves a reference itself, with no relocation: a PC-relative one to a label of its
+own section, which for an instruction must not be a global or weak symbol (`as` keeps a
+relocation against those, even in the same section; a data word `sym - .` it resolves). -/
+def Ref.resolvedByAs (r : Ref) (si : SymInfo) : Bool :=
   match r.field with
-  | .pcrel _ => here && !pre
+  | .pcrel _ => si.here && !si.pre && !(r.inCode && si.global)
   | .abs .. => false
 
 namespace X86
@@ -304,7 +350,8 @@ def ctxRef (aw : Width) : Ctx × ConstExpr → Option Ref
     if (constValue e).isSome then none else
     match c, e with
     | .rip, .sub t .after_current_instruction | .branch, .sub t .after_current_instruction =>
-      (atomOf t).map fun (l, m) => { sym := l, mod := m, field := .pcrel 4, inCode := true }
+      (atomOf t).map fun (l, m) =>
+        { sym := l, mod := m, field := .pcrel 4, inCode := true, branch := c == .branch }
     | _, .sub (.label _) (.label _) => none
     | c, e => (atomOf e).map fun (l, m) => { sym := l, mod := m, field := ctxField aw c, inCode := true }
 
@@ -312,8 +359,10 @@ def ctxRef (aw : Width) : Ctx × ConstExpr → Option Ref
 def instrRefList (i : Instr) : List Ref :=
   let aw := match i with | .regular aw .. | .avx aw .. => aw
   let br := match i with
-    | .regular _ _ (.jcc _ l) _ => [{ sym := l, mod := none, field := .pcrel 4, inCode := true }]
-    | .regular _ _ (.jrcxz l) _ => [{ sym := l, mod := none, field := .pcrel 1, inCode := true }]
+    | .regular _ _ (.jcc _ l) _ =>
+      [{ sym := l, mod := none, field := .pcrel 4, inCode := true, branch := true }]
+    | .regular _ _ (.jrcxz l) _ =>
+      [{ sym := l, mod := none, field := .pcrel 1, inCode := true, branch := true }]
     | _ => []
   br ++ (instrConsts i).filterMap (ctxRef aw)
 
@@ -328,6 +377,19 @@ def wordRef (n : Nat) (e : ConstExpr) : Option Ref :=
       { sym := l, mod := some m, field := if m.pcRelative then .pcrel 4 else .abs n true,
         inCode := false }
   | _ => none
+
+/-- The initial-exec forms GNU `ld` can relax to local-exec (psABI TLS supplement):
+`movq sym@gottpoff(%rip), %r` and `addq sym@gottpoff(%rip), %r` into a 64-bit register, at a
+64-bit address size, without addend. -/
+def isIeForm (i : Instr) : Bool :=
+  let ie (a : AddrExpr) : Bool := match a with
+    | { base := some .rip, idx := none, disp := .sub (.sym .gottpoff _) .after_current_instruction,
+        seg := none } => true
+    | _ => false
+  match i with
+  | .regular .W64 .W64 (.mov (.reg (.low _ .W64)) (.regOrMem (.mem a))) false => ie a
+  | .regular .W64 .W64 (.add (.reg (.low _ .W64)) (.regOrMem (.mem a))) false => ie a
+  | _ => false
 
 /-- Whether `d` is `leaq sym@m(%rip), %rdi` for some `sym` (the argument of `__tls_get_addr`). -/
 def isTlsArg (m : SymModifier) (d : Kraken.Directive _root_.Instr _root_.ConstExpr) : Bool :=
@@ -355,31 +417,52 @@ end X86
 
 namespace Check
 
-/-- The code-model error of one reference, if any (see the module documentation): `pre` is its
-symbol's preemptibility, `here` whether the symbol is defined in the reference's section, and
-`writable` whether that section is writable and not thread-local. -/
-def refError? (cm : CodeModel) (iePic writable pre here : Bool) (r : Ref) : Option ErrorKind :=
+/-- The code-model error of one reference, if any (see the module documentation): `si`
+describes its symbol, and `writable` says whether its section is writable and not thread-local. -/
+def refError? (cm : CodeModel) (iePic writable : Bool) (si : SymInfo) (r : Ref) :
+    Option ErrorKind :=
   let l := r.sym
   -- An absolute 64-bit data word in writable data: a dynamic relocation is allowed there.
   let dynWord := r.field == .abs 8 false && !r.inCode && writable
   match r.mod with
   | none =>
-    if pre then (if dynWord then none else some (.preemptibleDirect l))
-    else if r.resolvedByAs pre here then none
+    if si.pre then
+      if dynWord then none
+      else some (if si.nullable then .nullableDirect l else .preemptibleDirect l)
+    else if r.resolvedByAs si then none
     else if r.field.bytes < 4 then some (.narrowReference l)
     else if cm != .nonPic && r.field.isAbs && !dynWord then some (.absoluteInPic l)
     else none
-  | some .tpoff => if pre || cm == .pic then some (.tlsModel l "tpoff") else none
-  | some .gottpoff => if cm == .pic && !iePic then some (.tlsModel l "gottpoff") else none
-  | some .tlsgd | some .tlsld => if r.inCode then none else some (.tlsSequence l)
-  | some .got | some .plt | some .dtpoff => none
+  | some .tpoff => if si.pre || cm == .pic then some (.tlsModel l "tpoff") else none
+  | some .gottpoff =>
+    if cm == .pic && !iePic then some (.tlsModel l "gottpoff")
+    else if !r.inCode then some (.gottpoffForm l) else none
+  | some .tlsgd => if r.inCode then none else some (.tlsSequence l)
+  | some .tlsld =>
+    if si.pre then some (.tlsModel l "tlsld")
+    else if r.inCode then none else some (.tlsSequence l)
+  | some .dtpoff => if si.pre then some (.tlsModel l "dtpoff") else none
+  | some .plt => if r.branch then none else some (.pltOutsideBranch l)
+  | some .got => none
 
 /-- The code-model errors of one reference in section `sec`, at `pos`. -/
-def refErrors (cm : CodeModel) (iePic : Bool) (pos : Pos) (sec : SectionName) (pre here : Bool)
+def refErrors (cm : CodeModel) (iePic : Bool) (pos : Pos) (sec : SectionName) (si : SymInfo)
     (r : Ref) : List CheckError :=
-  (refError? cm iePic (sec.flags.write && !sec.isTls) pre here r).toList.map (⟨pos, ·⟩)
+  (refError? cm iePic (sec.flags.write && !sec.isTls) si r).toList.map (⟨pos, ·⟩)
 
 end Check
+
+/-- What the checker knows of `l` for a reference in section `sec`, given the label definitions
+and the symbol table. -/
+def SymInfo.of (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol) (cm : CodeModel)
+    (sec : SectionName) (l : Kraken.Label) : SymInfo :=
+  { pre := cm.indirectName syms l, nullable := nullableName syms l,
+    here := defs[l]?.any (·.sec == sec), global := globalName syms l }
+
+/-- What the checker knows of `l` for a reference in section `sec` of `p` under `cm`. -/
+def Program.symInfo (p : Program x86_64) (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
+    SymInfo :=
+  SymInfo.of (Check.labelDefs p).1 p.symbols cm sec l
 
 open Check in
 /-- The code-model errors of a program under `cm` (see the module documentation); `iePic`
@@ -388,22 +471,40 @@ hold. -/
 def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool := false) :
     List CheckError :=
   let defs := (labelDefs p).1
-  let pre := cm.preemptibleName p.symbols
   p.sections.zipIdx.flatMap fun (s, si) =>
     let arr := s.items.toArray
     s.items.zipIdx.flatMap fun (it, ii) =>
       let pos := Pos.item si ii
-      let here (l : Kraken.Label) := defs[l]?.any (·.sec == s.name)
-      let refs := match it with
+      let info := SymInfo.of defs p.symbols cm s.name
+      let refs : List Ref := match it with
         | .kraken (.instr i) => X86.instrRefList i
         | .kraken (.word n e) => (X86.wordRef n e).toList
         | _ => []
-      refs.flatMap fun r =>
-        refErrors cm iePic pos s.name (pre r.sym) (here r.sym) r ++
+      -- `a - b` locates `a` relative to `b`: `as` computes it from `a`'s local definition.
+      let diffs : List Kraken.Label := match it with
+        | .kraken (.instr i) => (X86.instrDiffs i).map fun (a, _) => a
+        | .kraken (.word n e) => match X86.wordShape n e with
+          | some (.diff a _) => [a]
+          | _ => []
+        | _ => []
+      let ieForm : List CheckError := match it with
+        | .kraken (.instr i) =>
+          if refs.any (·.mod == some .gottpoff) && !X86.isIeForm i then
+            refs.filterMap fun r =>
+              if r.mod == some .gottpoff then some ⟨pos, .gottpoffForm r.sym⟩ else none
+          else []
+        | _ => []
+      (refs.flatMap fun r =>
+        refErrors cm iePic pos s.name (info r.sym) r ++
         match r.mod with
         | some m@(.tlsgd) | some m@(.tlsld) =>
           if r.inCode && !X86.tlsSequenceAt arr ii m then [⟨pos, .tlsSequence r.sym⟩] else []
-        | _ => []
+        | _ => []) ++
+      ieForm ++
+      diffs.filterMap fun a =>
+        if (info a).pre then
+          some ⟨pos, if (info a).nullable then .nullableDirect a else .preemptibleDirect a⟩
+        else none
 
 /-- `checkCodeModel` finds nothing. -/
 def Program.codeModelOk (p : Program x86_64) (cm : CodeModel) (iePic : Bool := false) : Bool :=
