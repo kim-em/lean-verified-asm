@@ -5,6 +5,7 @@ Released under the MIT licence, see the LICENSE file.
 module
 
 public import LeanX86Asm.Step
+public import LeanX86Asm.Guarded
 
 /-!
 # Builtins: the contracts
@@ -21,6 +22,10 @@ For any registers and every operand width (16, 32, 64 bits), proved for every la
   the `#UD` fault (`.invalid_opcode`), so it has no successor state in Kraken's step relation, a
   run that reaches it ends there, and the `trap` fragment satisfies no fall-through contract
   with a satisfiable precondition.
+* `Terminal G`: a fragment that does not fall through but ends at a `ud2` (`AtUd2`), with
+  `Builtin.trapTerminal`, `Verified.seqTerminal` (a `Verified` fragment, then a terminal one) and
+  `Terminal.run_in` (a terminal fragment anywhere inside a larger program, e.g. the failing arm
+  of a bounds check, runs to the `#UD` fault there: `AtUd2.faults`).
 
 In every case `dst` is written as a `w`-bit register (`mergeLow`), the registers and flags not in
 the clobbers are unchanged (`Clobbers.Agree`), and memory is unchanged. The `Verified` fragments
@@ -329,21 +334,142 @@ def ctzBsf (w : OpWidth) (dst src tmp : Reg64) (h : tmp ≠ dst) : Verified Unit
 
 /-- `clz` of the low `w` bits of `src` into `dst` (`w` at zero): `lzcnt` when the feature is
 enabled, else `bsr` and `cmovz` with the scratch register `tmp`, which must differ from `dst`
-(it is then clobbered; it is unused with `lzcnt`). -/
+and must not be `%rsp` (it is then clobbered; it is unused with `lzcnt`). -/
 def clz (lzcnt : Bool) (w : OpWidth) (dst src tmp : Reg64) : Except String (Verified Unit) :=
   if lzcnt then .ok (clzLzcnt w dst src)
+  else if tmp = .rsp then .error "clz: the scratch register is %rsp"
   else if h : tmp ≠ dst then .ok (clzBsr w dst src tmp h)
   else .error s!"clz: the scratch register {repr tmp} is the destination"
 
 /-- `ctz` of the low `w` bits of `src` into `dst` (`w` at zero): `tzcnt` when `bmi1` is
-enabled, else `bsf` and `cmovz` with the scratch register `tmp ≠ dst`. -/
+enabled, else `bsf` and `cmovz` with the scratch register `tmp ≠ dst`, not `%rsp`. -/
 def ctz (bmi1 : Bool) (w : OpWidth) (dst src tmp : Reg64) : Except String (Verified Unit) :=
   if bmi1 then .ok (ctzTzcnt w dst src)
+  else if tmp = .rsp then .error "ctz: the scratch register is %rsp"
   else if h : tmp ≠ dst then .ok (ctzBsf w dst src tmp h)
   else .error s!"ctz: the scratch register {repr tmp} is the destination"
 
 /-- `ud2`. It does not fall through (`trap_no_fallthrough`), so it has no `Verified`
-fall-through contract; it changes nothing (the empty clobbers) before it stops. -/
+fall-through contract; it changes nothing (the empty clobbers) before it stops. Its terminal
+contract is `trapTerminal`. -/
 def trap : Fragment := { prog := trapProg }
+
+/-! ## Terminal fragments
+
+A fragment that ends by trapping instead of falling through. Its contract: from the
+precondition, the run reaches a `ud2` of the fragment (`AtUd2`), where the next step is Kraken's
+`#UD` fault (`AtUd2.faults`) and nothing follows (`AtUd2.stuck`). -/
+
+/-- The state is at a `ud2` instruction of `p`. -/
+def AtUd2 (p : _root_.Program) [Kraken.Layout p] (st : MachineState) : Prop :=
+  ∃ k, p[k]? = some (.instr (.regular .W64 .W64 .ud2 false)) ∧ st.pc = p.toExecutable.addrOf k
+
+/-- **At a `ud2`, the step is the `#UD` fault.** -/
+theorem AtUd2.faults {p : _root_.Program} [WellFormedLayout p] {st : MachineState}
+    (h : AtUd2 p st) (ret : MachineState → Effects) :
+    ∃ span, Executable.step p.toExecutable st ret =
+      .require_exec_access span (fun _ => .invalid_opcode) := by
+  obtain ⟨k, hk, hpc⟩ := h
+  obtain ⟨d, pc⟩ := st
+  dsimp only at hpc
+  subst hpc
+  exact step_ud2 hk d ret
+
+/-- At a `ud2`, there is no next state. -/
+theorem AtUd2.stuck {p : _root_.Program} [WellFormedLayout p] {st : MachineState}
+    (h : AtUd2 p st) (mid : MachineState → Prop) : ¬ step1 p.toExecutable st mid := by
+  obtain ⟨k, hk, hpc⟩ := h
+  obtain ⟨d, pc⟩ := st
+  dsimp only at hpc
+  subst hpc
+  exact ud2_stuck hk d mid
+
+/-- A `ud2` of a part is a `ud2` of the whole program. -/
+theorem AtUd2.sub {p W : _root_.Program} {_ : Kraken.Layout p} {_ : Kraken.Layout W} {i : Nat}
+    (hsub : Sub p W i) {st : MachineState} (h : AtUd2 p st) : AtUd2 W st := by
+  obtain ⟨k, hk, hpc⟩ := h
+  have hlt : k < p.length := by
+    rcases Nat.lt_or_ge k p.length with h | h
+    · exact h
+    · rw [List.getElem?_eq_none h] at hk; cases hk
+  exact ⟨i + k, (hsub.get k hlt).trans hk, hpc.trans (hsub.addr k (Nat.le_of_lt hlt))⟩
+
+theorem closed_append {p q : _root_.Program} (hp : p.usedLabels ⊆ Kraken.Program.labels p)
+    (hq : q.usedLabels ⊆ Kraken.Program.labels q) :
+    (p ++ q).usedLabels ⊆ Kraken.Program.labels (p ++ q) := by
+  intro x hx
+  change x ∈ (p ++ q).flatMap Directive.usedLabels at hx
+  change x ∈ Kraken.Program.labels (p ++ q)
+  simp only [List.flatMap_append, List.mem_append, Kraken.Program.labels,
+    List.filterMap_append] at hx ⊢
+  rcases hx with hx | hx
+  · exact .inl (hp hx)
+  · exact .inr (hq hx)
+
+/-- A fragment with a terminal contract: from `pre`, the run reaches a `ud2` of the fragment, in
+a state related to the initial one by `post`. -/
+structure Terminal (G : Type) extends Fragment where
+  pre : WellFormedLayout prog → G → MachineData → Prop
+  post : WellFormedLayout prog → G → MachineData → MachineData → Prop
+  closed : prog.usedLabels ⊆ Kraken.Program.labels prog
+  spec : ∀ (l : WellFormedLayout prog) (g : G) (s : MachineData), pre l g s →
+    Eventually (step1 (@Kraken.Program.toExecutable _ _ prog l.toLayout))
+      (fun st => @AtUd2 prog l.toLayout st ∧ post l g s st.data ∧ clobbers.Agree s st.data)
+      ⟨s, (@Kraken.Program.toExecutable _ _ prog l.toLayout).startAddr⟩
+
+/-- **`trap` as a terminal fragment**: it is at its `ud2` at once, with nothing changed. -/
+def trapTerminal (G : Type) : Terminal G where
+  toFragment := trap
+  pre _ _ _ := True
+  post _ _ s s' := s' = s
+  closed := closed_of_nil rfl
+  spec l _ _ _ := .done _ ⟨⟨0, rfl, (@Kraken.Executable.addrOf_zero _ _
+    (@Kraken.Program.toExecutable _ _ trapProg l.toLayout)).symm⟩, rfl, Clobbers.Agree.refl _ _⟩
+
+/-- **A terminal fragment inside a larger program.** If `t` is the part of `W` at index `i` (at
+the layout `W` induces on it), then from `t`'s precondition, `W` run from `t`'s start reaches a
+`ud2` of `W`, where it faults (`AtUd2.faults`). This is the form for a trapping arm that is
+reached by a jump (a bounds check's `ja`, say). -/
+theorem Terminal.run_in {G : Type} (t : Terminal G) {W : _root_.Program} [WellFormedLayout W]
+    {lt : WellFormedLayout t.prog} {i : Nat} (hsub : Sub t.prog W i) (g : G) (s : MachineData)
+    (hs : t.pre lt g s) :
+    Eventually (step1 W.toExecutable)
+      (fun st => AtUd2 W st ∧ t.post lt g s st.data ∧ t.clobbers.Agree s st.data)
+      ⟨s, W.toExecutable.addrOf i⟩ := by
+  have h0 := hsub.addr 0 (Nat.zero_le _)
+  rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at h0
+  rw [← h0]
+  have hr := t.spec lt g s hs
+  rw [← step1_withResolver_resolver, toExecutable_resolver] at hr
+  rw [← step1_withResolver_resolver, toExecutable_resolver]
+  refine eventually_weaken _ _ _ _ ?_
+    (Eventually.mono_of_zeroSizePrefix _ hsub.labels t.closed hsub.dirs hr)
+  rintro st ⟨hat, hp, ha⟩
+  exact ⟨hat.sub hsub, hp, ha⟩
+
+/-- **A `Verified` fragment, then a terminal one.** -/
+def _root_.LeanX86Asm.Verified.seqTerminal {G : Type} (a : Verified G) (t : Terminal G)
+    (h : ∀ (l : WellFormedLayout (a.prog ++ t.prog)) (g : G) (s s' : MachineData),
+      a.pre (layoutLeft l) g s → a.post (layoutLeft l) g s s' → a.clobbers.Agree s s' →
+        t.pre (layoutRight l) g s') : Terminal G where
+  prog := a.prog ++ t.prog
+  cfi := (a.toFragment ++ t.toFragment).cfi
+  clobbers := a.clobbers ∪ t.clobbers
+  pre l g s := a.pre (layoutLeft l) g s
+  post l g s s'' := ∃ s', a.post (layoutLeft l) g s s' ∧ a.clobbers.Agree s s' ∧
+    t.post (layoutRight l) g s' s''
+  closed := closed_append a.closed t.closed
+  spec l g s hs := by
+    letI := l
+    have hr := FragmentSpec.seq_exit (p₁ := a.prog) (p₂ := t.prog) a.closed t.closed
+      (a.spec (layoutLeft l) g) hs (post := fun st => @AtUd2 t.prog (layoutRight l).toLayout st ∧
+        ∃ s', a.post (layoutLeft l) g s s' ∧ a.clobbers.Agree s s' ∧
+          t.post (layoutRight l) g s' st.data ∧ t.clobbers.Agree s' st.data)
+      fun s' ⟨hp, ha⟩ => eventually_weaken _ _ _ _
+        (fun st ⟨hat, htp, hta⟩ => ⟨hat, s', hp, ha, htp, hta⟩)
+        (t.spec (layoutRight l) g s' (h l g s s' hs hp ha))
+    refine eventually_weaken _ _ _ _ ?_ hr
+    rintro st ⟨hat, s', hp, ha, htp, hta⟩
+    exact ⟨hat.sub (Sub.right a.prog t.prog), ⟨s', hp, ha, htp⟩, ha.trans hta⟩
 
 end LeanX86Asm.Builtin

@@ -95,6 +95,14 @@ def run_ : StateT (Array String) IO Unit := do
     | .ok v => v.prog == Builtin.clzLzcntProg .w64 .rax .rdi | .error _ => false
   check "ctz tmp = dst" <| match Builtin.ctz false .w32 .r9 .r9 .r9 with
     | .error _ => true | .ok _ => false
+  check "clz tmp = %rsp" <| match Builtin.clz false .w32 .rax .rdi .rsp with
+    | .error _ => true | .ok _ => false
+  check "ctz tmp = %rsp" <| match Builtin.ctz false .w64 .rax .rdi .rsp with
+    | .error _ => true | .ok _ => false
+  check "ctz tzcnt ignores tmp = %rsp" <| match Builtin.ctz true .w64 .rax .rdi .rsp with
+    | .ok _ => true | .error _ => false
+  check "clz baseline accepts other tmp" <| match Builtin.clz false .w64 .rax .rdi .rcx with
+    | .ok v => v.prog == Builtin.clzBsrProg .w64 .rax .rdi .rcx | .error _ => false
   check "negate involutive" <| Select.allCondCodes.all fun cc => cc.negate.negate == cc
   -- Runs in Kraken's semantics.
   for w in OpWidth.all do
@@ -143,5 +151,16 @@ def run_ : StateT (Array String) IO Unit := do
   let e := Builtin.trapProg.fakeLayout
   check "trap #UD" <| match e.eval { data := {}, pc := e.startAddr } (fun _ => false) with
     | .error msg => msg == "#UD: Invalid opcode" | .ok _ => false
+
+/-- The terminal contract composes: a `trap` placed after any program `p` (reached, say, by a
+bounds check's jump to its label) runs to a `ud2` of the whole program, where it faults. -/
+example (p : _root_.Program) [l : Kraken.WellFormedLayout (p ++ Builtin.trapProg)]
+    (s : MachineData) :
+    Eventually (step1 (p ++ Builtin.trapProg).toExecutable)
+      (fun st => Builtin.AtUd2 (p ++ Builtin.trapProg) st ∧ st.data = s)
+      ⟨s, (p ++ Builtin.trapProg).toExecutable.addrOf p.length⟩ :=
+  eventually_weaken _ _ _ _ (fun _ ⟨h, hs, _⟩ => ⟨h, hs⟩)
+    ((Builtin.trapTerminal Unit).run_in (lt := layoutRight l) (Sub.right p Builtin.trapProg) ()
+      s trivial)
 
 end BuiltinTests
