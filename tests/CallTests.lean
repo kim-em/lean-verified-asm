@@ -49,10 +49,15 @@ def classCases : List (String × CType × List ArgClass) :=
     ("_Complex float", .complexFloat, [sse]),
     ("_Complex double", .complexDouble, [sse, sse]),
     ("union _Complex float,double", Layout.union [.field .complexFloat, .field .double], [sse]),
-    -- Zero-width bit-fields and zero-length arrays inside an eightbyte count; on a boundary
-    -- they don't. In a union a zero-width bit-field makes the first eightbyte INTEGER.
+    -- Zero-length arrays inside an eightbyte count; on a boundary they don't. Zero-width
+    -- bit-fields don't count in a structure (since GCC 12), but in a union one makes the
+    -- first eightbyte INTEGER.
     ("union short:0,float", Layout.union [.bitfield .b2 true 0 false, .field .float], [integer]),
-    ("float,int:0,float", s [.field .float, .bitfield .b4 true 0 false, .field .float], [integer]),
+    ("float,int:0,float", s [.field .float, .bitfield .b4 true 0 false, .field .float], [sse]),
+    ("float,{union{int:0}},float", s [.field .float,
+      .field (Layout.union [.bitfield .b4 true 0 false]), .field .float], [integer]),
+    ("float,{union{int:0,float}}", s [.field .float,
+      .field (Layout.union [.bitfield .b4 true 0 false, .field .float])], [integer]),
     ("int:0,double", s [.bitfield .b4 true 0 false, .field .double], [sse]),
     ("double,long:0,double", s [.field .double, .bitfield .b8 true 0 false, .field .double],
       [sse, sse]),

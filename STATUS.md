@@ -42,9 +42,10 @@
 - `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and
-  stack offsets (relative to `%rsp` at the `call`) from the `CallLayout`. It matches GCC on
-  the harness's random signatures, including GCC's behaviour where the psABI is silent
-  (`docs/CALLS.md`).
+  stack offsets (relative to `%rsp` at the `call`) from the `CallLayout`. It matches GCC 12
+  and later on the harness's random signatures, including GCC's behaviour where the psABI is
+  silent (`docs/CALLS.md`). Argument promotions are the caller's job; for an unprototyped
+  call set `variadic` so that `%al` is set.
 
 - The CLI interface is `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...]
   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; the JSON program format is

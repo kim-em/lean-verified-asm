@@ -14,7 +14,8 @@ The System V x86-64 calling convention, as used by this library and by the compi
 Sources: the System V psABI (section 3.2.3 for classification and passing, 3.5.7 for
 variable argument lists). Where the psABI is silent (bit-fields, zero-length arrays, GNU
 extensions), the behaviour is GCC's, observed as a black box with the harness below; each
-such rule is marked *(GCC)*.
+such rule is marked *(GCC)*. The target is GCC 12 and later (CI uses GCC 13; GCC 15 was also
+checked). GCC 11 differs in one rule, noted below.
 
 ## C types (`Call.Types`)
 
@@ -76,9 +77,10 @@ MEMORY.
   misaligned. In a union *(GCC)* a bit-field of `n` bytes at absolute byte `o mod 8` is
   misaligned unless it stays inside the eightbyte and starts at a multiple of `n` rounded up
   to a power of two, or ends at the eightbyte boundary.
-- Zero-size things *(GCC)*: a zero-width bit-field, or a zero-length array (with its element's
-  classes), counts in the eightbyte it falls *strictly inside*, and not at all on an eightbyte
-  boundary. In a union, a zero-width bit-field makes the first eightbyte INTEGER. A
+- Zero-size things *(GCC)*: a zero-length array (with its element's classes) counts in the
+  eightbyte it falls *strictly inside*, and not at all on an eightbyte boundary. A zero-width
+  bit-field of a structure is ignored (GCC 11 counted it as INTEGER like a zero-length array;
+  GCC 12 changed this). In a union, a zero-width bit-field makes the first eightbyte INTEGER. A
   zero-length array whose element would span more than two eightbytes from its offset makes
   its structure MEMORY.
 - Size-0 aggregates have no eightbytes: they take no register and no stack.
@@ -170,9 +172,9 @@ Their contracts are proved in milestone 8.
 
 ## Harness (`tests/calls-harness.sh`)
 
-`tests/calls-harness.sh [quick|long] [SEED]` generates boundary cases and random signatures
-with `lake exe calls-harness` (deterministic for a seed), compiles them with `gcc -O2` and
-runs them. Quick mode (CI): 345 signatures and 161 variadic functions; long mode (nightly,
+`[CC=gcc-13] tests/calls-harness.sh [quick|long] [SEED]` generates boundary cases and random
+signatures with `lake exe calls-harness` (deterministic for a seed), compiles them with
+`$CC -O2` (default `gcc`, which must be GCC 12 or later) and runs them. Quick mode (CI): 345 signatures and 161 variadic functions; long mode (nightly,
 several seeds): about 4000 and 2000. Random types nest structures, unions, arrays (including
 zero-length), bit-fields (named, unnamed, zero-width), flexible array members, `packed` and
 `aligned(16|32)`, and every scalar type. Every type's layout is asserted against GCC.
@@ -199,11 +201,13 @@ zero-length), bit-fields (named, unnamed, zero-width), flexible array members, `
 `CALLS_HARNESS_DIR=dir` keeps the generated files (each test has its prediction as a comment)
 and `CALLS_TRACE=1 dir/harness` prints each test's name before it runs.
 
-**Results.** Quick mode and long mode over many seeds pass with no mismatch. The rules marked
+**Results.** With GCC 13 and GCC 15, quick mode (about 5700 checks) and long mode (about
+70000 checks per seed) pass with no mismatch over many seeds, and the mutated prediction is
+caught in all three directions. The rules marked
 *(GCC)* above were each found as a harness mismatch, then confirmed and pinned down with small
 GCC experiments, and are now unit tests in `tests/CallTests.lean`.
 
-**A GCC bug.** GCC 11.5 at `-O2` faults in `va_arg` of a 16-byte-aligned aggregate passed in
+**A GCC bug.** GCC 11 and 13 at `-O2` (not GCC 15) fault in `va_arg` of a 16-byte-aligned aggregate passed in
 INTEGER registers: it copies it from the register save area with a `movdqa` at an address that
 is 8 modulo 16. This happens even with a GCC-compiled caller:
 
@@ -219,6 +223,8 @@ int main(void) { struct S s = { 0 }; return f(1, s); }   /* SIGSEGV with gcc -O2
 ```
 
 So the generator doesn't pass such aggregates as unnamed arguments. `__int128` is unaffected.
+GCC 11 also crashes (an internal compiler error) passing some structures of size 0 with a
+flexible array member, so the generator avoids those.
 
 ## Not covered
 

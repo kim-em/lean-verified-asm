@@ -195,16 +195,16 @@ def CType.contribs : CType → (abs : Nat) → List Leaf
         ⟨lo, hi - lo, c, true⟩
 
 /-- The leaves of the members of an aggregate of kind `k` and size `sz` at absolute offset
-`abs`. A bit-field is INTEGER on the bytes its bits touch. A zero-width bit-field is a size-0
-INTEGER leaf at its position in a structure, and an INTEGER leaf on the first byte of a
-union (GCC's behaviour where the psABI is silent). -/
+`abs`. A bit-field is INTEGER on the bytes its bits touch. A zero-width bit-field contributes
+nothing in a structure, and an INTEGER leaf on the first byte of a union (GCC's behaviour
+where the psABI is silent; GCC before 12 also counted zero-width bit-fields of structures). -/
 def Member.contribsList (k : AggKind) (sz : Nat) : List Member → (abs : Nat) → List Leaf
   | [], _ => []
   | .field o t :: ms, abs => CType.contribs t (abs + o) ++ Member.contribsList k sz ms abs
   | .bitfield _ _ bo w _ :: ms, abs =>
       (if w = 0 then
         (match k with
-         | .struct => [⟨abs + bo / 8, 0, .integer, true⟩]
+         | .struct => []
          | .union => [⟨abs, min 1 sz, .integer, true⟩])
       else
         let first := abs + bo / 8

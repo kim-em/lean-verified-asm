@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The calls and varargs harnesses: generate random signatures and variadic functions with
-# `lake exe calls-harness`, compile them with GCC against tests/calls/, run, and check that
-# the classifier's predictions match GCC in both call directions and through va_arg.
-#   tests/calls-harness.sh [quick|long] [SEED]
+# `lake exe calls-harness`, compile them with GCC (12 or later) against tests/calls/, run, and
+# check that the classifier's predictions match GCC in both call directions and through
+# va_arg.
+#   [CC=gcc-13] tests/calls-harness.sh [quick|long] [SEED]
 # Each failing check prints a line `FAIL <test>: <what>`; the generated C has the prediction of
 # each test as a comment.
 set -euo pipefail
@@ -17,6 +18,12 @@ esac
 # CALLS_HARNESS_DIR keeps the generated files for debugging.
 if [ -n "${CALLS_HARNESS_DIR:-}" ]; then tmp=$CALLS_HARNESS_DIR; rm -rf "$tmp"; mkdir -p "$tmp"
 else tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; fi
+cc=${CC:-gcc}
+# The classifier follows GCC 12 and later, which ignore zero-width bit-fields of structures.
+major=$("$cc" -dumpversion | cut -d. -f1)
+if [ "$major" -lt 12 ]; then
+  echo "calls-harness: needs GCC 12 or later ($cc is GCC $major)" >&2; exit 2
+fi
 cflags=(-O2 -w -Wno-psabi -std=gnu11 -fno-strict-aliasing -Itests/calls)
 # build DIR [--mutate]: generate and link DIR/harness.
 build() {
@@ -25,7 +32,7 @@ build() {
 objs=(); pids=()
 for c in "$tmp"/*.c tests/calls/harness.c; do
   o="$tmp/$(basename "$c" .c).o"
-  gcc "${cflags[@]}" -c "$c" -o "$o" 2>"$o.log" &
+  "$cc" "${cflags[@]}" -c "$c" -o "$o" 2>"$o.log" &
   objs+=("$o"); pids+=($!)
 done
 for i in "${!pids[@]}"; do
@@ -34,8 +41,8 @@ for i in "${!pids[@]}"; do
   fi
 done
 as --fatal-warnings "$tmp/vfuns.s" -o "$tmp/vfuns.o"
-gcc -c tests/calls/stubs.S -o "$tmp/stubs.o"
-gcc "${objs[@]}" "$tmp/vfuns.o" "$tmp/stubs.o" -o "$tmp/harness"
+"$cc" -c tests/calls/stubs.S -o "$tmp/stubs.o"
+"$cc" "${objs[@]}" "$tmp/vfuns.o" "$tmp/stubs.o" -o "$tmp/harness"
 }
 # The checks must catch a wrong layout in every direction.
 if [ "$mode" = quick ]; then

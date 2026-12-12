@@ -238,10 +238,16 @@ def genAggWith (child : GenM GType) (top : Bool) : GenM GType := do
       fields := fields.push (.arr t (← pick [(1, 0), (4, 1), (4, 2), (2, 3), (1, 4)]))
     else
       fields := fields.push (.ty (← child))
-  -- C leaves aggregates without named members undefined (C11 6.7.2.1p8), and GCC passes
-  -- them inconsistently (a register, but no stack slot); only GNU empty structs are kept.
-  if n > 0 && !fields.any (fun | .bf _ _ _ named => named | _ => true) then
+  -- C leaves aggregates without named members undefined (C11 6.7.2.1p8), and GCC treats
+  -- those whose named members all have size 0 as empty, inconsistently between versions (and,
+  -- in GCC 11, between registers and the stack). Only GNU empty structs are kept.
+  let hasData := fields.any fun
+    | .ty t => t.ty.size > 0 | .arr t n => t.ty.size * n > 0 | .bf _ _ w named => named && w > 0
+    | .fam _ => false
+  if n > 0 && !hasData then
     fields := fields.push (.ty (scalarG (.int .b4 true)))
+  -- GCC 11 crashes (an internal compiler error) passing a size-0 structure with a flexible
+  -- array member, so one is only added after some data.
   if top && kind = .struct && n > 0 && (← chance 6) then
     fields := fields.push (.fam (scalarG (← genScalar false)))
   let packed ← chance 10
