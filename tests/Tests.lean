@@ -136,7 +136,11 @@ def frameTests : TestM Unit := do
   let relStart : RelRegOrMem := .rel (.sub (.label "f") .before_current_instruction)
   check "body: start-relative call kept and rejected" ((Frame.call relStart).prog ==
     [callDir relStart] && !(Frame.call relStart).ok)
-  check "body: label plus offset anchored" ((Frame.call (.rel (.add (.label "f") (.int64 4)))).ok)
+  -- `f+4` is anchored with its addend: the target is `(f + 4) - after`, printed `call f+4`.
+  check "body: label plus offset anchored" ((Frame.call (.rel (.add (.label "f") (.int64 4)))).ok &&
+    (Frame.call (.rel (.add (.label "f") (.int64 4)))).prog ==
+      [callDir (.rel (.sub (.add (.label "f") (.int64 4)) .after_current_instruction))] &&
+    Kraken.X64.toATT (Frame.call (.rel (.add (.label "f") (.int64 4)))).prog == "call f+4")
   check "body: compound relative rejected" !(Frame.call
     (.rel (.sub (.label "f") (.label "g")))).ok
   -- Relocation modifiers are rejected (the frame rules use the default resolver).
@@ -156,6 +160,25 @@ def frameTests : TestM Unit := do
     | .error _ => 0
   let t1 ← IO.monoMsNow
   check "items: 64 MiB frame" (n > 2 * 16384 && t1 - t0 < 5000) s!"{n} items, {t1 - t0} ms"
+  -- Linear-time landing-pad check: 200000 pads (each twice) and 200000 missing ones. Linear,
+  -- this is well under a second; the earlier per-pad scan, or any quadratic pass such as
+  -- `eraseDups` over the 400000 requested labels (about 8·10^10 comparisons), takes minutes.
+  let np := 200000
+  let padItems := (List.range np).flatMap fun k =>
+    [(Item.label s!".Lp{k}" : Item x86_64),
+     .kraken (.instr (Instr.regular .W64 .W64 .endbr64 false)),
+     .kraken (.instr (Instr.regular .W64 .W64 .ret false))]
+  let padP : Program x86_64 := { sections := [⟨.text, padItems⟩], symbols := [] }
+  let pads := (List.range np).map (s!".Lp{·}")
+  let missing := pads.map (· ++ "x")
+  -- Build the inputs before timing.
+  let pre := padItems.length + pads.length + missing.length
+  let t0 ← IO.monoMsNow
+  let e1 := (padP.checkLandingPads (pads ++ pads.reverse)).length
+  let e2 := (padP.checkLandingPads missing).length
+  let t1 ← IO.monoMsNow
+  check "landing pads: 200000 in linear time"
+    (pre == 5 * np && e1 == 0 && e2 == np && t1 - t0 < 5000) s!"{e1}, {e2}, {t1 - t0} ms"
   check "function: rejects" <|
     !isOk (function { dynamic := true, slots := [{ size := 8, log2Align := 5 }] } "f" { prog := [] })
   -- The exact red-zone extent: one 120-byte, 16-aligned slot fits below the entry %rsp.

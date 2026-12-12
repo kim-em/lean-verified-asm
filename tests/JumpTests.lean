@@ -249,9 +249,29 @@ example : ¬ relFits (0x10007 - 2 ^ 31 - 1) := by unfold relFits CodeFits RipFit
 -- It is the table's precondition.
 example (A R s) : (table .rel .off "jt" [".La"] fitRegs).pre relLay A R s ↔
     Pre .rel "jt" [".La"] fitRegs A R s ∧ CodeFits .rel "jt" A (addrIn relP relLay) := Iff.rfl
--- The absolute form's `jmp *.LJT(,%idx,8)`: the table's address itself, sign-extended.
-example : AbsFits (2 ^ 31 - 1) ∧ AbsFits (-2 ^ 31) := by unfold AbsFits Fits32; decide
-example : ¬ AbsFits (2 ^ 31) ∧ ¬ AbsFits (-2 ^ 31 - 1) := by unfold AbsFits Fits32; decide
+-- The absolute form's `jmp *.LJT(,%idx,8)`: the table's address itself, sign-extended, as the
+-- table's precondition.
+def absP : _root_.Program := (table .abs .off "jt" [".La"] fitRegs).prog
+def absLay : WellFormedLayout absP where
+  start := 0x10000
+  instrSize _ := 7
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+def absPre (t : Int64) (R : Mem 64 → Prop) (s : MachineData) : Prop :=
+  (table .abs .off "jt" [".La"] fitRegs).pre absLay (fun _ => t) R s
+
+example (A R s) : (table .abs .off "jt" [".La"] fitRegs).pre absLay A R s ↔
+    Pre .abs "jt" [".La"] fitRegs A R s ∧ AbsFits (A "jt") := Iff.rfl
+example (R s) : absPre (2 ^ 31 - 1) R s ↔ Pre .abs "jt" [".La"] fitRegs (fun _ => 2 ^ 31 - 1) R s :=
+  ⟨fun h => h.1, fun h => ⟨h, by unfold CodeFits AbsFits Fits32; decide⟩⟩
+example (R s) : absPre (-2 ^ 31) R s ↔ Pre .abs "jt" [".La"] fitRegs (fun _ => -2 ^ 31) R s :=
+  ⟨fun h => h.1, fun h => ⟨h, by unfold CodeFits AbsFits Fits32; decide⟩⟩
+example (R s) : ¬ absPre (2 ^ 31) R s :=
+  fun h => absurd h.2 (by unfold CodeFits AbsFits Fits32; decide)
+example (R s) : ¬ absPre (-2 ^ 31 - 1) R s :=
+  fun h => absurd h.2 (by unfold CodeFits AbsFits Fits32; decide)
 
 /-- The bounds-checked relative dispatch at `0x10000`, 7 bytes per instruction: the `jae`
 (directive 1) ends at `0x1000e` and the `lea` (directive 2) at `0x10015`. -/
