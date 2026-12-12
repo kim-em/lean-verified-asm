@@ -607,6 +607,63 @@ sample, which the checker rejects, fails to link: absolute references in PIE/PIC
 reference to a preemptible or undefined weak symbol, `jrcxz` to a global symbol out of reach,
 and `leaq s@gottpoff(%rip)` in a PIE.
 
+**PIC and interposition harness.** `tests/pic-harness.sh [quick|long] [SEED]` (generator
+`tests/PicHarness.lean`) tests generated shared libraries against GCC-compiled code. Per
+variant it generates `libgen.so` with the program layer under `pic` (every reference through
+`CodeModel.dataAddr`, `dataLoad`, `funcAddr`, `call` and `tlsAddr`; the program passes
+`Program.check` and `Program.checkLink .pic`). The library defines *own* symbols: data,
+functions and thread-local data, each global or weak, of default, protected or hidden
+visibility, and interposed by nobody, by the executable, by `libint.so` (a C library loaded
+before `libgen.so`) or by both. For each own symbol it has accessor functions that take its
+address, load it, call it or compute its thread-local address. It also refers to the
+executable's and another C library's (`liboth.so`, a `DT_NEEDED` of `libgen.so`) data,
+functions and thread-local data, to libc's `strlen` (called on a string in the library's
+`.rodata`, and its address taken) and `environ`, and to undefined weak data and functions,
+hidden or default, that are absent or defined in the executable or in `liboth.so`. A writable
+table `lx_ptrs` holds an absolute 64-bit word (a dynamic relocation) for each data and function
+symbol. Variant 0 has every combination of kind, binding, visibility and interposer (72 own
+symbols) and every kind of weak reference; the others are random (seeded). Quick mode, in CI,
+runs variant 0 and 5 random variants; long mode, nightly, runs 60 random ones.
+
+All libraries are linked with `-Wl,-z,text`. `main.c` is built three ways: a `-fno-pie
+-no-pie` and a `-fPIE -pie` executable linked against `libint.so`, `libgen.so` and `liboth.so`
+in that order, and a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`
+(`RTLD_NOW`, local). Each runs with lazy and with eager (`LD_BIND_NOW`) binding. The checks:
+
+* no output has `TEXTREL` (`readelf -d`), and the executables need `libint.so` before
+  `libgen.so`;
+* `libgen.so` has a GOT or PLT relocation (`R_X86_64_GLOB_DAT`, `JUMP_SLOT`, `DTPMOD64`)
+  against each preemptible own symbol, and none against a protected or hidden one;
+* a default-visibility own symbol: what the library's loads, calls and TLS accesses see is the
+  interposer's (the executable's before `libint.so`'s) when there is one, and otherwise the
+  library's definition. The address the library computes is the address C computes, `&s`, also
+  when `&s` is a copy relocation or a canonical PLT entry in the `-no-pie` executable (in the
+  `dlopen` build, `dlsym`). The function-pointer call and the `lx_ptrs` word agree;
+* a protected or hidden own symbol: the library's own accesses see its own definition even when
+  the executable or `libint.so` defines the name, and its address differs from the interposer's
+  `&s`. Without an interposer, `dlsym` finds a protected symbol at the library's address and
+  no hidden one. A C call `s()` reaches the first definition in the global scope;
+* stores through the library's address are seen by its loads and, where they are the same
+  object, by C;
+* external references: the library's addresses, loads, calls and TLS addresses equal C's
+  `&x`, `x`, `x()`; `strlen` returns the length, and its address is C's `&strlen`;
+* undefined weak symbols: the address is 0 when absent (for the GOT slot and the `lx_ptrs`
+  word), and otherwise the definition's address and value.
+
+**Protected symbols and executables.** An executable that refers directly to protected data of
+a shared library needs a copy relocation, and one that takes the address of a protected function
+in position-dependent code needs a canonical PLT entry; the library's own direct references
+(the code model's, since protected symbols are not preemptible) would miss both. GNU `ld` 2.41
+rejects such links ("copy relocation against non-copyable protected symbol", "non-canonical
+reference to canonical protected function"), also for a library built by GCC 11 (which reaches
+protected data through the GOT). The harness checks that such an executable (`prot-data.c`,
+`prot-fn.c`) either fails to link with one of these messages or runs with agreeing addresses.
+A `-fPIE` executable taking a protected function's address uses its GOT slot and links. With
+older linkers that accept the copy relocation, accesses would silently diverge: export data as
+protected only to code that reaches it through the GOT. `ld` also keeps a symbolic
+`R_X86_64_64` (not `R_X86_64_RELATIVE`) for an absolute data word against a protected symbol;
+the loader binds it to the library's definition, which the harness checks.
+
 ## Link model
 
 `LeanX86Asm/Link/` models what linking and loading decide, and proves the lowering and range
