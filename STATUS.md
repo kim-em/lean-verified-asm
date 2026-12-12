@@ -23,12 +23,17 @@
   - `FrameConfig` and `Frame.layout` come with the layout theorems: slots are disjoint,
     aligned and inside the frame; calls are 16-aligned; the red zone fits; outgoing arguments
     are at the bottom.
-  - `Frame.enter`/`leave`/`epilogue`/`function` emit the code with CFI.
+  - `Frame.enter`/`leave`/`epilogue`/`function` emit the code with CFI and stack-clash
+    probes (4096-byte pages). `Frame.function` validates the config (`FrameConfig.check`),
+    and `mark`/`release`/`dynAlloc` validate their arguments.
   - `enter_spec`, `leave_spec` and `function_correct` (from `SysV.Call` to `SysV.Ret` for
-    any body that keeps `FrameInv`) are proved for every static config: any callee-saved
-    set, with or without a frame pointer, red zone or not.
-  - Realignment, `Frame.dynAlloc`/`mark`/`release` (stack-clash probing) and the CFI are
-    unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh` harness.
+    any body that keeps `FrameInv`), and the call rule `FrameInv.call_entry`/`of_ret`
+    (a call from the body meets the callee's aligned `SysV.Call`), are proved for every
+    static config: below a page, no realignment, no dynamic area, any callee-saved set, with
+    or without a frame pointer, red zone or not.
+  - Realignment, probed frames of a page or more, `Frame.dynAlloc`/`mark`/`release` and the
+    CFI are unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh`
+    harness.
 
 ## Waiting on
 
