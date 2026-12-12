@@ -80,10 +80,14 @@ modifier gets the kind its field would have without one, mapped by `RelocKind.wi
 The addend follows the same `-(n - o)` rule as `PC32` for the PC-relative kinds
 (`movq sym@GOTPCREL(%rip), %rax` gets `REX_GOTPCRELX sym-4`, `addq $1, sym@GOTPCREL(%rip)`
 `GOTPCREL sym-5`). The PC-relative modifiers (`@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`,
-`@tlsld`) are supported only in a `%rip`-relative displacement or a branch target, where
-Kraken's parser admits them (elsewhere `unsupported`); `@PLT` in a short branch, `@tpoff` or
-`@dtpoff` in a zero-extended 32-bit field (an imm32 of a 32-bit operation, a disp32 at a 32-bit
-address size or of a 16- or 32-bit `lea`), an 8- or 16-bit field or a `%rip`-relative one, and
+`@tlsld`) are supported only in a `%rip`-relative displacement, where Kraken's parser admits
+them (elsewhere `unsupported`), and a direct branch target takes only `@PLT`: GNU `as` rejects
+`jmp`/`jcc sym@GOTPCREL` (unencodable, `modifierField`; the GOT-indirect branch is
+`jmp *sym@GOTPCREL(%rip)`), and the other modifiers on a direct branch (`call sym@GOTPCREL`,
+`jmp sym@gottpoff`, ..., which `as` accepts and which branch into data) are `unsupported`;
+`@PLT` in a short branch, `@tpoff` or `@dtpoff` in a zero-extended 32-bit field (an imm32 of a
+32-bit operation, a disp32 at a 32-bit address size or of a 16- or 32-bit `lea`), an 8- or 16-bit
+field or a `%rip`-relative one, and
 `@gottpoff`/`@tlsld` in an SSE instruction are unencodable (`modifierField`); GNU `as` rejects
 each of them too. The 64-bit kinds are reachable from instructions through `movabs`; as data
 (`.quad sym@tpoff`) they wait for the data-directive encoder of the program layer.
@@ -242,7 +246,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   `shrx`, `sarx`), ADX (`adcx`, `adox`), `.align` padding (`nopalign`, a layout directive),
   short branches with an absolute symbolic displacement (see above), a branch displacement with
   `@tpoff`/`@dtpoff`, a PC-relative modifier outside a `%rip`-relative displacement or a branch
-  target, a relaxable `@GOTPCREL` use with an `%fs:`/`%gs:` override, `movsx`/`movzx`
+  target, a direct branch to a modifier other than `@PLT` (except `jmp`/`jcc @GOTPCREL`,
+  unencodable), a relaxable `@GOTPCREL` use with an `%fs:`/`%gs:` override, `movsx`/`movzx`
   between operands of the same width (a discouraged alias of `mov` that GNU `as` accepts), and
   expressions that are not a single relocation. GNU `as` accepts all of these.
 * **featureDisabled**: `popcnt` (POPCNT), `lzcnt` (LZCNT/ABM), `tzcnt` (BMI1), `cmpxchg16b` (CX16).
@@ -260,7 +265,7 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   chosen form's range; `nop` lengths outside 1–11; `ymm`/`zmm`/`xmm16`–`xmm31` and memory
   destinations in legacy SSE instructions; `notrack` on anything but an indirect `jmp`/`call`,
   or with a segment override (`notrackNotAllowed`); relocation modifiers in fields no relocation
-  of theirs fills (`modifierField`, see *Relocation kinds*).
+  of theirs fills, and `jmp`/`jcc` to `sym@GOTPCREL` (`modifierField`, see *Relocation kinds*).
 
 `checkInstr_ok_iff`: `checkInstr fs i bs movabs = .ok f ↔ encode i bs movabs = .ok f ∧ ∀ f ∈ features i, f ∈ fs`.
 
@@ -317,8 +322,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes; `@GOTPCREL`
   with `%fs:` and `%gs:` in the roles a linker can't relax (`relaxableGotUse`); `@PLT` branch targets with addends; and
   `@tpoff`/`@dtpoff` in absolute, based and index-only displacements, sign-extended immediates
-  and `movabs`. The unsupported samples (which `as` must accept) include
-  the relaxable `%fs:`/`%gs:` GOT loads and indirect calls.
+  and `movabs`. The unencodable samples include `jmp sym@GOTPCREL`, and the unsupported ones
+  (which `as` must accept) the relaxable `%fs:`/`%gs:` GOT loads and indirect calls.
 * The text check keeps the address size
   of an absolute address: at 32 bits `objdump` must show `disp(,%eiz,1)` or (for `as`'s
   `moffs32`) `addr32`, with a 32-bit address; at 64 bits neither, with the 64-bit address.

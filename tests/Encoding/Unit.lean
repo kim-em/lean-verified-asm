@@ -368,6 +368,14 @@ def edgeFailures : List String :=
       encode (ins .W64 (.jmp (.rel (ripRel sym)) true)) matches .error (.notrackNotAllowed _)),
     ("notrack with a segment override is rejected",
       encode (ins .W64 (.call (.mem { mem .rax with seg := some .fs }) true)) matches .error (.notrackNotAllowed _)),
+    ("a direct jmp to @GOTPCREL is unencodable, a call to it unsupported",
+      encode (ins .W64 (.jmp (.rel (ripRel (.sym .got "s"))) false)) matches .error (.modifierField ..) ∧
+      encode (ins .W64 (.jmp (.rel (ripRel (.sym .got "s"))) false)) .short matches .error (.modifierField ..) ∧
+      encode (ins .W64 (.call (.rel (ripRel (.sym .got "s"))) false)) matches .error (.unsupported _)),
+    ("direct branches take no modifier but @PLT",
+      [SymModifier.gottpoff, .tlsgd, .tlsld].all fun m =>
+        encode (ins .W64 (.jmp (.rel (ripRel (.sym m "s"))) false)) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.call (.rel (ripRel (.add (.sym m "s") (i64 4)))) false)) matches .error (.unsupported _)),
     ("a relaxable @GOTPCREL use with %fs/%gs is unsupported; a store is not relaxable",
       let got (seg : Option Segment) : AddrExpr := { ripE (.sym .got "s") with seg }
       encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (got (some .fs)))))) matches .error (.unsupported _) ∧

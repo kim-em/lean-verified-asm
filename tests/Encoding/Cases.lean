@@ -657,6 +657,8 @@ def unencodable : List (String × Instr) := [
     { base := some .rip, idx := none, disp := ripRel (.sym .gottpoff "tls") }))),
   ("@tlsld in an SSE instruction", sse (.movIn .W64 (.xmm .mm9) (.mem
     { base := some .rip, idx := none, disp := ripRel (.sym .tlsld "tls") }))),
+  ("jmp to @GOTPCREL", ins .W64 (.jmp (.rel (ripRel (.sym .got "ext"))) false)),
+  ("jmp to @GOTPCREL with an addend", ins .W64 (.jmp (.rel (ripRel (.add (.sym .got "ext") (i64 4)))) false)),
   ("cbw at 8 bits", ins .W8 .cbw),
   ("cwd at 8 bits", ins .W8 .cwd),
   ("leave at 32 bits", ins .W32 .leave),

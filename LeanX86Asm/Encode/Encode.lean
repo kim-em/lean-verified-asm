@@ -255,13 +255,20 @@ target minus the end of the instruction): `sym + k - .` (anchored at the end, as
 a label) is a PC-relative field, but an unanchored `sym + k` is the displacement's absolute
 value, so it gets an absolute field (`R_X86_64_32S`, as the processor sign-extends it). There is
 no relocation that checks a signed 8-bit absolute value, so the short form rejects that case. A
-`@PLT` (or other PC-relative modifier) target needs the near form; a displacement with `@tpoff`
-or `@dtpoff` is not supported. -/
-def relField (bytes : Nat) : Value → Except EncodeError Field
+`@PLT` target needs the near form. No other modifier is allowed in a branch displacement: GNU
+`as` rejects `jmp`/`jcc sym@GOTPCREL` (the GOT-indirect branch is `jmp *sym@GOTPCREL(%rip)`),
+which is unencodable when `gotRejected`, and the remaining ones (`call sym@GOTPCREL`,
+`jmp sym@gottpoff`, ..., which `as` accepts and which branch into data) are not supported. -/
+def relField (bytes : Nat) (v : Value) (gotRejected : Bool := false) : Except EncodeError Field :=
+  match v with
   | .const v =>
     let lim : Int := 2 ^ (8 * bytes - 1)
     if -lim ≤ v ∧ v < lim then .ok (.const bytes v) else .error (.relOutOfRange v)
-  | .sym s k (some a) m => symField bytes false s k (some a) m
+  | .sym s k (some a) none => symField bytes false s k (some a) none
+  | .sym s k (some a) (some .plt) => symField bytes false s k (some a) (some .plt)
+  | .sym _ _ (some _) (some m) =>
+    if m = .got ∧ gotRejected then .error (.modifierField m "a jmp or jcc displacement")
+    else .error (.unsupported s!"a branch displacement with @{m}")
   | .sym _ _ none (some m) => .error (.unsupported s!"a branch displacement with @{m}")
   | .sym s k none none =>
     if bytes = 4 then .ok (.sym .abs32s s k none)
@@ -566,12 +573,12 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
   -- Branches.
   | .jcc cc, [.imm v] =>
     match bs with
-    | .short => return plain pfx0 false [0x70 + UInt8.ofNat cc.num] (← relField 1 v)
-    | .near => return plain pfx0 false [0x0F, 0x80 + UInt8.ofNat cc.num] (← relField 4 v)
+    | .short => return plain pfx0 false [0x70 + UInt8.ofNat cc.num] (← relField 1 v true)
+    | .near => return plain pfx0 false [0x0F, 0x80 + UInt8.ofNat cc.num] (← relField 4 v true)
   | .jmp, [.imm v] =>
     match bs with
-    | .short => return plain pfx0 false [0xEB] (← relField 1 v)
-    | .near => return plain pfx0 false [0xE9] (← relField 4 v)
+    | .short => return plain pfx0 false [0xEB] (← relField 1 v true)
+    | .near => return plain pfx0 false [0xE9] (← relField 4 v true)
   | .call, [.imm v] => return plain pfx0 false [0xE8] (← relField 4 v)
   | .jrcxz, [.imm v] => return plain pfx0 false [0xE3] (← relField 1 v)
   | .jmp, [t] => do
