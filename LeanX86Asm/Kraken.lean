@@ -6,6 +6,7 @@ module
 
 public import Kraken.X64.PrintATT
 public import Kraken.X64.SysV
+public import Kraken.X64.LabelSet
 
 /-!
 # Kraken
