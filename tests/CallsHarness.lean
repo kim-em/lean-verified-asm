@@ -235,7 +235,7 @@ def genAggWith (child : GenM GType) (top : Bool) : GenM GType := do
       fields := fields.push (.bf u (← chance 70) w named)
     else if r < 27 then
       let t ← child
-      fields := fields.push (.arr t (← pick [(1, 0), (4, 1), (4, 2), (2, 3), (1, 4)]))
+      fields := fields.push (.arr t (← pick [(2, 0), (4, 1), (4, 2), (2, 3), (1, 4)]))
     else
       fields := fields.push (.ty (← child))
   -- C leaves aggregates without named members undefined (C11 6.7.2.1p8), and GCC treats
@@ -279,6 +279,8 @@ structure GSig where
   params : List GType
   variadic : Bool
   unnamed : List GType
+  /-- The call-site stack alignment, when known independently of the classifier. -/
+  stackAlign : Option Nat := none
   deriving Inhabited
 
 def GSig.sig (s : GSig) : Signature := ⟨s.ret.map (·.ty), s.params.map (·.ty), s.variadic⟩
@@ -328,6 +330,14 @@ def boundary : GenM (List GSig) := do
   let a16 ← s [.ty L] (al := 16)
   let a32 ← s [.ty L] (al := 32)
   let a64 ← s [.ty D] (al := 64)
+  -- Zero-length arrays of two-eightbyte elements, inside an eightbyte; packed arrays whose
+  -- later elements are misaligned.
+  let zl1 ← s [.ty F, .arr (← s [.arr F 2, .ty I]) 0, .ty F]
+  let zl2 ← s [.ty F, .arr (← s [.ty F, .ty I]) 0, .ty F]
+  let zl3 ← s [.ty F, .arr (← s [.ty I, .ty F]) 0, .ty F]
+  let pkI ← s [.ty I, .ty C] (packed := true)
+  let pkArr ← s [.arr pkI 2]
+  let pkArr3 ← s [.arr (← s [.ty D, .ty C] (packed := true)) 3]
   let empty ← s []
   let fam ← s [.ty I, .fam D]
   let pk ← s [.ty C, .ty I] (packed := true)
@@ -363,9 +373,14 @@ def boundary : GenM (List GSig) := do
     sig (some (sc .complexDouble)) [sc .complexDouble, sc .complexDouble],
     sig (some (sc (.int128 true))) [sc (.int128 true), I, sc (.int128 true)],
     -- alignment, empty, flexible, packed, unnamed bit-fields
-    sig (some a16) [a16, I, a32, I, a64], sig none (ls 6 L ++ [I, a16, I, a32]),
+    { sig (some a16) [a16, I, a32, I, a64] with stackAlign := some 64 },
+    { sig none (ls 6 L ++ [I, a16, I, a32]) with stackAlign := some 32 },
+    { sig none (ls 6 L ++ [I, a16]) with stackAlign := some 16 },
+    { sig none (ls 6 L ++ [a32]) true [I] with stackAlign := some 32 },
     sig (some empty) [I, empty, I, empty], sig none [fam, fam], sig (some pk) [pk, pkb],
-    sig (some pkb) [pkb], sig (some ub) [ub, ub] ]
+    sig (some pkb) [pkb], sig (some ub) [ub, ub],
+    sig (some zl1) [zl1, zl2, zl3], sig (some zl2) [zl2], sig (some zl3) [zl3],
+    sig (some pkArr) [pkArr, pkArr3, I], sig (some pkArr3) [pkArr3] ]
 
 /-! ## C code -/
 
@@ -495,6 +510,14 @@ def emitTest (mutated : Bool) (k : Nat) (g : GSig) : String := Id.run do
   if let some al := l.al then
     out := out ++ s!"  CHECK((stub_in.rax & 0xff) == {al}, \"{test}A\", \"%al\");\n"
   out := out ++ s!"  CHECK((stub_in.rsp + 8) % {l.stackAlign} == 0, \"{test}A\", \"stack alignment\");\n"
+  -- The reported alignment against GCC's alignment of the stack arguments, and against the
+  -- known value of boundary cases.
+  let stackAligns := (all.zip l.args).filterMap fun (t, a) => match a.loc with
+    | .stack _ => some s!"_Alignof({t.name})" | .regs _ => none
+  let want := stackAligns.foldl (fun e x => s!"AMAX({e}, {x})") "16"
+  out := out ++ s!"  CHECK({l.stackAlign} == {want}, \"{test}A\", \"reported stack alignment\");\n"
+  if let some a := g.stackAlign then
+    out := out ++ s!"  CHECK({l.stackAlign} == {a}, \"{test}A\", \"known stack alignment\");\n"
   if g.ret.isSome then
     out := out ++ s!"  CHECK(!cmpmask(&got, &r{k}, sizeof got, {maskName k "r"}), \"{test}A\", \"return value\");\n"
   out := out ++ "}\n"
@@ -518,7 +541,8 @@ def emitTest (mutated : Bool) (k : Nat) (g : GSig) : String := Id.run do
     match a.loc with
     | .regs ps => out := out ++ loadPieces "in" s!"v{k}_{i}" ps false
     | .stack off => out := out ++ s!"  memcpy(in.stack + {off}, &v{k}_{i}, sizeof v{k}_{i});\n"
-  out := out ++ s!"  in.nstack = {l.stackSize}; in.rax = {l.al.getD 0}; in.nx87 = {nx87 l.ret};\n" ++
+  out := out ++ s!"  in.nstack = {l.stackSize}; in.rax = {l.al.getD 0}; in.nx87 = {nx87 l.ret}; " ++
+    s!"in.rsp = {l.stackAlign};\n" ++
     s!"  bad{k} = 0;\n  tramp(&in, (void *)fB{k}, &out);\n" ++
     s!"  CHECK(bad{k} == 0, \"{test}B\", \"parameters\");\n" ++
     s!"  if (bad{k}) printf(\"  bad parameters mask %#x\\n\", bad{k});\n"
@@ -552,7 +576,11 @@ def vfunAsm (mutated : Bool) (k : Nat) (g : GSig) : String :=
     (if sret then [ins (storeQ .rdi (rbp.at (-232)))] else []) ++
     start st ⟨⟨.rbp, -200⟩, ⟨.rbp, -176⟩, ⟨.rbp, 16⟩, .r11, by decide, by decide, by decide⟩ ++
     start st ⟨⟨.rbp, -224⟩, ⟨.rbp, -176⟩, ⟨.rbp, 16⟩, .r10, by decide, by decide, by decide⟩ ++
-    [ins (leaQ (rbp.at (-200)) .rdi), ins (leaQ (rbp.at (-224)) .rsi),
+    [ins (leaQ (rbp.at (-200)) .rdi), ins (leaQ (rbp.at (-224)) .rsi)] ++
+    -- vcheck writes the result through the hidden return pointer, the third argument.
+    (if sret then [ins (.regular .W64 .W64 (.mov (.reg (r64 .rdx)) (.mem (rbp.at (-232)))) false)]
+      else [ins (.regular .W64 .W64 (.xor (.reg (r64 .rdx)) (.reg (r64 .rdx))) false)]) ++
+    [
      ins (.regular .W64 .W64 (.call (.rel (.label s!"vcheck{k}"))) false)] ++
     -- With a hidden return pointer, %rax returns it.
     (if sret then [ins (.regular .W64 .W64 (.mov (.reg (r64 .rax)) (.mem (rbp.at (-232)))) false)]
@@ -573,14 +601,22 @@ def emitVarargs (k : Nat) (g : GSig) : String := Id.run do
   let reads (ap : String) (bit : Nat) : String := String.join <| g.unnamed.zipIdx.map fun (t, i) =>
     s!"  \{ {t.name} x = va_arg({ap}, {t.name}); if (cmpmask(&x, &w{k}_{i}, sizeof x, {maskName k s!"w{i}"})) " ++
       s!"\{ bad |= {bit}; printf(\"  {test}: unnamed argument {i} from {ap}\\n\"); } }\n"
-  out := out ++ s!"__attribute__((noipa)) void vcheck{k}(va_list a, va_list b) \{\n  int bad = 0;\n" ++
+  if let some r := g.ret then
+    out := out ++ s!"static {r.name} vr{k};\n" ++ maskDef k "vr" r.ty
+  out := out ++ s!"__attribute__((noipa)) void vcheck{k}(va_list a, va_list b, void *ret) \{\n  int bad = 0;\n" ++
     reads "a" 1 ++ "  va_list c; va_copy(c, b);\n" ++ reads "b" 2 ++ reads "c" 4 ++
-    s!"  va_end(c);\n  vbad{k} = bad;\n}\n"
+    s!"  va_end(c);\n  vbad{k} = bad;\n" ++
+    (if g.ret.isSome then s!"  memcpy(ret, &vr{k}, sizeof vr{k});\n" else "") ++ "}\n"
   out := out ++ s!"static void testC{k}(void) \{\n  TRACE(\"{test}\");\n" ++
     String.join (named.zipIdx.map fun ((v, t), i) => initVar v t (base + 500 + i)) ++
     String.join (g.unnamed.zipIdx.map fun (t, i) => initVar s!"w{k}_{i}" t (base + i)) ++
+    (match g.ret with | some r => initVar s!"vr{k}" r (base + 999) | none => "") ++
     s!"  vbad{k} = -1;\n" ++
-    s!"  vfun{k}({", ".intercalate (named.map (·.1) ++ g.unnamed.zipIdx.map fun (_, i) => s!"w{k}_{i}")});\n" ++
+    (if g.ret.isSome then s!"  {retName g} got = " else "  ") ++
+    s!"vfun{k}({", ".intercalate (named.map (·.1) ++ g.unnamed.zipIdx.map fun (_, i) => s!"w{k}_{i}")});\n" ++
+    (if g.ret.isSome then
+      s!"  CHECK(!cmpmask(&got, &vr{k}, sizeof got, {maskName k "vr"}), \"{test}\", \"struct return\");\n"
+    else "") ++
     s!"  CHECK(vbad{k} == 0, \"{test}\", \"va_arg values\");\n" ++
     s!"  if (vbad{k}) printf(\"  vbad %d\\n\", vbad{k});\n}\n"
   return out

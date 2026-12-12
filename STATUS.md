@@ -44,8 +44,16 @@
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and
   stack offsets (relative to `%rsp` at the `call`) from the `CallLayout`. It matches GCC 12
   and later on the harness's random signatures, including GCC's behaviour where the psABI is
-  silent (`docs/CALLS.md`). Argument promotions are the caller's job; for an unprototyped
-  call set `variadic` so that `%al` is set.
+  silent (`docs/CALLS.md`). Those GCC rules that the psABI doesn't determine (one, for
+  misaligned later elements of packed arrays, contradicts it, and Clang differs) are listed
+  per signature in `CallLayout.gccRules` (`gccOnly`), so a consumer can warn or reject.
+  Argument promotions are the caller's job; for an unprototyped call set `variadic` so that
+  `%al` is set. `Varargs.start` takes `StartOps`, whose checked constructor rejects a scratch
+  register aliasing the `va_list` or save-area base.
+
+- The milestone-5 acceptance test's unwind part (intermediate CFI rows of the variadic
+  functions) is not covered yet: it is wired in when the shared frame emitter (`m5-frames`)
+  lands.
 
 - The CLI interface is `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...]
   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; the JSON program format is

@@ -14,7 +14,8 @@ The System V x86-64 calling convention, as used by this library and by the compi
 Sources: the System V psABI (section 3.2.3 for classification and passing, 3.5.7 for
 variable argument lists). Where the psABI is silent (bit-fields, zero-length arrays, GNU
 extensions), the behaviour is GCC's, observed as a black box with the harness below; each
-such rule is marked *(GCC)*. The target is GCC 12 and later (CI uses GCC 13; GCC 15 was also
+such rule is marked *(GCC)*, and listed with its `GccRule` tag under "GCC-compatibility
+rules" below. The target is GCC 12 and later (CI uses GCC 13; GCC 15 was also
 checked). GCC 11 differs in one rule, noted below.
 
 ## C types (`Call.Types`)
@@ -72,18 +73,45 @@ MEMORY.
   associative, so this differs from merging the scalars directly: `union { struct { long a;
   int b; }; struct { double c; float d; }; union { int x; long double ld; }; }` is MEMORY
   *(GCC)*.
-- An array's elements are classified as its first element is *(GCC)*.
+- An array's elements are classified as its first element is *(GCC)*. This includes its
+  alignment: a later element that is misaligned doesn't make the aggregate MEMORY, which
+  *contradicts* the psABI (see `arrayElementAlignment` below).
 - Bit-fields are INTEGER on the bytes their bits touch. In a structure they are never
   misaligned. In a union *(GCC)* a bit-field of `n` bytes at absolute byte `o mod 8` is
   misaligned unless it stays inside the eightbyte and starts at a multiple of `n` rounded up
   to a power of two, or ends at the eightbyte boundary.
-- Zero-size things *(GCC)*: a zero-length array (with its element's classes) counts in the
-  eightbyte it falls *strictly inside*, and not at all on an eightbyte boundary. A zero-width
+- Zero-size things *(GCC)*: a zero-length array counts in the eightbyte it falls *strictly
+  inside*, and not at all on an eightbyte boundary. What counts is the classes of its element,
+  placed at the array's offset, *within that eightbyte* (so `struct { float a; struct { float
+  f[2]; int i; } z[0]; float b; }` is SSE: the element's INTEGER second eightbyte doesn't
+  count), and any MEMORY of the element. A zero-width
   bit-field of a structure is ignored (GCC 11 counted it as INTEGER like a zero-length array;
   GCC 12 changed this). In a union, a zero-width bit-field makes the first eightbyte INTEGER. A
   zero-length array whose element would span more than two eightbytes from its offset makes
   its structure MEMORY.
 - Size-0 aggregates have no eightbytes: they take no register and no stack.
+- An aggregate of more than eight eightbytes is MEMORY before its members are looked at, so
+  classifying a large buffer structure costs nothing.
+
+### GCC-compatibility rules (`GccRule`)
+
+These rules of `classifyType` come from GCC, not from the psABI, so a compiler that follows
+only the psABI, or Clang, may pass such arguments differently. `CallLayout.gccRules` lists
+the rules a signature's return type and argument types may hit (it over-approximates: a rule
+is listed when its construct is present), and `CallLayout.gccOnly` says whether there is any.
+A consumer that must interoperate with code from other compilers can warn about or reject
+those signatures.
+
+| Tag | Rule | Versus the psABI |
+|---|---|---|
+| `arrayElementAlignment` | array elements are classified as the first; listed for arrays of at least two elements whose size isn't a multiple of their scalars' alignment | contradicts it: `struct W { struct __attribute__((packed)) { int x; char c; } p[2]; }` has its second `x` at byte 5, so the psABI (and Clang) say MEMORY; GCC passes it in `%rdi`, `%rsi` |
+| `zeroLengthArray` | zero-length arrays, as above | GNU extension |
+| `zeroWidthBitfield` | zero-width bit-fields: ignored in structures, INTEGER first eightbyte in unions | silent; GCC 11 differs for structures |
+| `unionBitfield` | the misalignment rule for bit-fields of unions | silent |
+| `emptyAggregate` | size-0 aggregates take no register and no stack | GNU extension |
+
+Flexible array members are not in a `CType`, so they can't be listed: a front end that cares
+should flag them itself.
 
 ## Calls (`classify`)
 
@@ -121,6 +149,7 @@ a variadic function (for `va_start`), pass none.
   their full alignment).
 - `al`: for a variadic signature, the value to put in `%al` (the number of vector registers
   used, which the psABI requires to be an upper bound, at most 8); `none` otherwise.
+- `gccRules`, `gccOnly`: the GCC-compatibility rules the signature may hit (above).
 
 Assignment is left to right. An argument goes in registers only if all of its eightbytes are
 INTEGER, SSE, SSEUP or NO_CLASS and enough registers remain for all of them; otherwise it goes
@@ -163,19 +192,31 @@ sseUsed`, and `overflowOffset = stackSize`, the first unnamed stack argument bei
   parameters. Named registers aren't stored, since `va_arg` never reads their slots. It must
   run before anything changes the argument registers or `%al`; `save` must be 16-byte aligned;
   `skip` must be a fresh label. Writes only the save area; clobbers the flags.
-- `Varargs.start s va save cfa scratch : Program` is `va_start`: two `movl` of the offsets
-  and two `lea`/`movq` pairs for the pointers. `cfa` is the address just above the return
-  address (`16(%rbp)` with a frame pointer). Writes only the 24 bytes at `va`; clobbers
-  `scratch`. Each use initialises its own `va_list`, so repeated `va_start`s are independent.
+- `Varargs.start s ops : Program` is `va_start`: two `movl` of the offsets and two
+  `lea`/`movq` pairs for the pointers. `ops : StartOps` holds the `va_list` address `va`, the
+  save area `save`, the CFA `cfa` (the address just above the return address, `16(%rbp)` with
+  a frame pointer) and a `scratch` register, with proofs that `scratch` is neither the base of
+  `va` nor of `save` (it is written before they are last used) nor `%rsp`; it may be the base
+  of `cfa`. `StartOps.check va save cfa scratch : Except String StartOps` is the checked
+  constructor; with literal registers, `by decide` gives the proofs. Writes only the 24 bytes
+  at `va`; clobbers `scratch`. Each use initialises its own `va_list`, so repeated
+  `va_start`s are independent.
 
 Their contracts are proved in milestone 8.
+
+**Unwind information.** The frame and its CFI come from the shared frame emitter, which is on
+the `m5-frames` branch and not merged yet. The variadic functions of the harness build their
+own frame without CFI, so the unwind part of the milestone-5 acceptance test (checking the
+intermediate unwind rows) is not covered here; it is wired in when the frame emitter lands,
+by building these functions with it.
 
 ## Harness (`tests/calls-harness.sh`)
 
 `[CC=gcc-13] tests/calls-harness.sh [quick|long] [SEED]` generates boundary cases and random
 signatures with `lake exe calls-harness` (deterministic for a seed), compiles them with
-`$CC -O2` (default `gcc`, which must be GCC 12 or later) and runs them. Quick mode (CI): 345 signatures and 161 variadic functions; long mode (nightly,
-several seeds): about 4000 and 2000. Random types nest structures, unions, arrays (including
+`$CC -O2` (default `gcc`, which must be GCC 12 or later) and runs them. Quick mode (CI):
+352 signatures and 161 variadic functions; long mode (nightly, several seeds): about 4000 and
+2000. Random types nest structures, unions, arrays (including
 zero-length), bit-fields (named, unnamed, zero-width), flexible array members, `packed` and
 `aligned(16|32)`, and every scalar type. Every type's layout is asserted against GCC.
 
@@ -183,25 +224,31 @@ zero-length), bit-fields (named, unnamed, zero-width), flexible array members, `
   through a pointer of the signature's type. Each argument eightbyte must be in the predicted
   register or stack slot, `%al` must equal the prediction, `%rsp` must have `stackAlign`, and
   the return value, which the stub builds from the predicted locations, must arrive intact.
+  The reported `stackAlign` must also equal 16 or the largest `_Alignof` (from GCC) of the
+  stack arguments, and, for the over-aligned boundary cases, a value written in the test.
 - **B, the prediction calls GCC.** A trampoline loads the predicted registers, `%al` and stack
-  slots and calls a GCC-compiled function of the signature, which checks each parameter (and
+  slots, sets `%rsp` to exactly the predicted `stackAlign` (a multiple of it, not of twice
+  it), and calls a GCC-compiled function of the signature, which checks each parameter (and
   reads the unnamed ones with `va_arg`). The result must be in the predicted locations, or,
   for MEMORY, in the buffer passed in `%rdi` with `%rax` returning its address.
 - **C, varargs.** A variadic function written in assembly (printed by `Kraken.X64.toATT`
   from Kraken instructions) runs `Varargs.spill` and two `Varargs.start`, then passes both
   `va_list`s to GCC-compiled code that reads every unnamed argument with `va_arg` from the
   first, from the second and from a `va_copy` of it. Some of these functions return a MEMORY
-  structure, so the hidden pointer is among the named registers.
+  structure, so the hidden pointer is among the named registers: the function passes the
+  pointer it received in `%rdi` to the checking code, which writes a known value through it,
+  returns it in `%rax`, and the GCC-compiled caller checks the value it gets.
 - Only meaningful bits are compared: padding, unnamed bit-fields and the padding of
   `long double` are masked out.
 - Quick mode first runs a mutated prediction (`--mutate`: `%r8`/`%r9` and the SSE registers
   permuted, stack slots moved, `%al` off by one) and fails unless all three directions detect
   it.
 
-`CALLS_HARNESS_DIR=dir` keeps the generated files (each test has its prediction as a comment)
+`CALLS_HARNESS_DIR=dir` (a new or empty directory; the harness refuses any other) keeps the
+generated files (each test has its prediction as a comment)
 and `CALLS_TRACE=1 dir/harness` prints each test's name before it runs.
 
-**Results.** With GCC 13 and GCC 15, quick mode (about 5700 checks) and long mode (about
+**Results.** With GCC 13 and GCC 15, quick mode (about 6200 checks) and long mode (about
 70000 checks per seed) pass with no mismatch over many seeds, and the mutated prediction is
 caught in all three directions. The rules marked
 *(GCC)* above were each found as a harness mismatch, then confirmed and pinned down with small

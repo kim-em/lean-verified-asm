@@ -60,12 +60,20 @@ tramp:
 	movq	%rdi, %rbx
 	movq	%rdx, %r12
 	movq	%rsi, %r11
+	/* %rsp = an odd multiple of the requested alignment (in->rsp), with room for the
+	   stack arguments: aligned exactly as requested, no more. */
+	movq	224(%rbx), %r10
+	movq	%r10, %rax
+	negq	%rax
 	movq	232(%rbx), %rcx
-	addq	$63, %rcx
-	andq	$-64, %rcx
+	leaq	-1(%rcx,%r10), %rcx
+	andq	%rax, %rcx
 	subq	%rcx, %rsp
-	andq	$-64, %rsp
-	movq	%rsp, %rdi
+	andq	%rax, %rsp
+	testq	%r10, %rsp
+	jnz	4f
+	subq	%r10, %rsp
+4:	movq	%rsp, %rdi
 	leaq	240(%rbx), %rsi
 	movq	232(%rbx), %rcx
 	rep movsb

@@ -17,7 +17,7 @@ struct regs {
   uint64_t nx87;             /*  56: x87 registers holding the result (0, 1 or 2) */
   unsigned char xmm[8][16];  /*  64 */
   unsigned char st[2][16];   /* 192: %st0, %st1 as 10-byte values */
-  uint64_t rsp;              /* 224: %rsp on entry to the stub */
+  uint64_t rsp;              /* 224: %rsp on entry to the stub; for tramp, the alignment */
   uint64_t nstack;           /* 232: bytes of stack arguments */
   unsigned char stack[4096]; /* 240: the stack arguments, from the CFA */
 };
@@ -35,8 +35,9 @@ extern uint64_t stub_sret_size;
 extern unsigned char stub_retmem[4096];
 void rec_stub(void);
 
-/* Calls `fn` with the registers and stack arguments of `in`, at a 64-byte aligned %rsp, and
- * stores its result registers in `out`. */
+/* Calls `fn` with the registers and stack arguments of `in`, at a %rsp aligned to exactly
+ * `in->rsp` (a power of two, at least 16: a multiple of it but not of twice it), and stores
+ * its result registers in `out`. */
 void tramp(struct regs *in, void *fn, struct regs *out);
 
 void fillpat(void *p, size_t n, unsigned seed);
@@ -44,5 +45,6 @@ int cmpmask(const void *a, const void *b, size_t n, const unsigned char *mask);
 extern int failures, checks, trace;
 /* With CALLS_TRACE set, every test prints its name before it runs. */
 #define TRACE(test) do { if (trace) { printf("%s\n", test); fflush(stdout); } } while (0)
+#define AMAX(a, b) ((a) > (b) ? (a) : (b))
 #define CHECK(cond, test, what) do { checks++; if (!(cond)) { failures++; \
   printf("FAIL %s: %s\n", test, what); } } while (0)

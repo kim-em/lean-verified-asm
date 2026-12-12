@@ -15,8 +15,14 @@ case "$mode" in
   long) count=4000; vcount=2000 ;;
   *) echo "usage: $0 [quick|long] [SEED]" >&2; exit 2 ;;
 esac
-# CALLS_HARNESS_DIR keeps the generated files for debugging.
-if [ -n "${CALLS_HARNESS_DIR:-}" ]; then tmp=$CALLS_HARNESS_DIR; rm -rf "$tmp"; mkdir -p "$tmp"
+# CALLS_HARNESS_DIR keeps the generated files for debugging. It must not exist yet or be
+# empty: the harness never deletes anything there.
+if [ -n "${CALLS_HARNESS_DIR:-}" ]; then
+  tmp=$CALLS_HARNESS_DIR
+  if [ -e "$tmp" ] && [ -n "$(ls -A "$tmp")" ]; then
+    echo "calls-harness: CALLS_HARNESS_DIR ($tmp) is not empty" >&2; exit 2
+  fi
+  mkdir -p "$tmp"
 else tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; fi
 cc=${CC:-gcc}
 # The classifier follows GCC 12 and later, which ignore zero-width bit-fields of structures.
