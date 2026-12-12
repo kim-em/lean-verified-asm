@@ -259,7 +259,7 @@ def livePart (c : Case) (id : Nat) : Fragment :=
     let alloc (cy : Cycle) (k : Nat) (glob : String) : Fragment :=
       let a := 2 ^ (max 4 cy.log2Align)
       { prog := ⸨prog| movq $❰imm cy.size❱, %r10 ⸩ } ++
-        orFail (dynAlloc (checked c.cfg) .r10 .r11 s!".Ldyn{id}_{k}" cy.log2Align) ++
+        orFail (dynAlloc (checked c.cfg) (.reg .r10) .r11 s!".Ldyn{id}_{k}" cy.log2Align) ++
         { prog := recordLow s!".Llow{id}_{k}" 0 ++ ⸨prog|
             testq $❰imm (a - 1)❱, %r11
           ⸩ ++ recordNe ++ ⸨prog|
@@ -299,7 +299,7 @@ def dynPart (c : Case) (id : Nat) : Fragment :=
       let lbl := s!".Ldyn{id}_{k}"
       let a := 2 ^ (max 4 cy.log2Align)
       acc ++ orFail (mark (checked c.cfg) m) ++ { prog := ⸨prog| movq $❰imm cy.size❱, %r10 ⸩ } ++
-        orFail (dynAlloc (checked c.cfg) .r10 .r11 lbl cy.log2Align) ++
+        orFail (dynAlloc (checked c.cfg) (.reg .r10) .r11 lbl cy.log2Align) ++
         { prog := recordLow s!".Llow{id}_{k}" 0 ++ ⸨prog|
             testq $❰imm (a - 1)❱, %r11
           ⸩ ++ recordNe ++ ⸨prog|
@@ -390,7 +390,7 @@ def ovfFunction (k : Nat) : String :=
       subq $8, %r10
     ⸩
   let body := { prog := ⸨prog| movq %rsp, frames_sp(%rip) ⸩ ++ size } ++
-    orFail (dynAlloc (checked cfg) .r10 .r11 s!".Lovf{k}")
+    orFail (dynAlloc (checked cfg) (.reg .r10) .r11 s!".Lovf{k}")
   let name := s!"gen_ovf{k}"
   let lines := (throwE (Frame.function cfg name body)).map itemLine
   s!"\t.globl {name}\n\t.type {name}, @function\n\t.p2align 4\n" ++

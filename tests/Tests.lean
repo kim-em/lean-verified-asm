@@ -103,16 +103,20 @@ def frameTests : TestM Unit := do
   check "mark: out of range" <| !isOk (withChecked dyn (mark · 3))
   check "release: out of range" <| !isOk (withChecked dyn (release · 7))
   check "mark: static frame" <| !isOk (withChecked { slots := [{ size := 8 }] } (mark · 0))
-  check "dynAlloc: valid" <| isOk (withChecked dyn (dynAlloc · .r10 .r11 ".L" 5))
-  check "dynAlloc: %rbp destination" <| !isOk (withChecked dyn (dynAlloc · .r10 .rbp ".L"))
-  check "dynAlloc: %rsp destination" <| !isOk (withChecked dyn (dynAlloc · .r10 .rsp ".L"))
-  check "dynAlloc: same registers" <| !isOk (withChecked dyn (dynAlloc · .r10 .r10 ".L"))
-  check "dynAlloc: alignment" <| !isOk (withChecked dyn (dynAlloc · .r10 .r11 ".L" 31))
+  check "dynAlloc: valid" <| isOk (withChecked dyn (dynAlloc · (.reg .r10) .r11 ".L" 5))
+  check "dynAlloc: %rbp destination" <| !isOk (withChecked dyn (dynAlloc · (.reg .r10) .rbp ".L"))
+  check "dynAlloc: %rsp destination" <| !isOk (withChecked dyn (dynAlloc · (.reg .r10) .rsp ".L"))
+  check "dynAlloc: same registers" <| isOk (withChecked dyn (dynAlloc · (.reg .r10) .r10 ".L"))
+  check "dynAlloc: scratch size" <| !isOk (withChecked dyn (dynAlloc · (.reg .r11) .rax ".L"))
+  check "dynAlloc: %rsp size" <| !isOk (withChecked dyn (dynAlloc · (.reg .rsp) .rax ".L"))
+  check "dynAlloc: constant" <| isOk (withChecked dyn (dynAlloc · (.imm 100000) .rax ".L"))
+  check "dynAlloc: large constant" <| !isOk (withChecked dyn (dynAlloc · (.imm (2 ^ 31)) .rax ".L"))
+  check "dynAlloc: alignment" <| !isOk (withChecked dyn (dynAlloc · (.reg .r10) .r11 ".L" 31))
   check "checked: rejects" <|
     !isOk ({ dynamic := true, slots := [{ size := 8, log2Align := 5 }] } : FrameConfig).checked
   check "checked: accepts" <| isOk dyn.checked
   -- The allocation checks for wraparound (`jb` to a `ud2`) before %rsp moves.
-  check "dynAlloc: overflow trap" <| match withChecked dyn (dynAlloc · .r10 .r11 ".L") with
+  check "dynAlloc: overflow trap" <| match withChecked dyn (dynAlloc · (.reg .r10) .r11 ".L") with
     | .ok f => hasInstr f.prog (· matches .regular _ _ .ud2 _) &&
         hasInstr f.prog (· matches .regular _ _ (.jcc .c _) _)
     | .error _ => false
