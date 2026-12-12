@@ -45,8 +45,9 @@
   stack offsets (relative to `%rsp` at the `call`) from the `CallLayout`. It matches GCC 12
   and later on the harness's random signatures, including GCC's behaviour where the psABI is
   silent (`docs/CALLS.md`). Those GCC rules that the psABI doesn't determine (one, for
-  misaligned later elements of packed arrays, contradicts it, and Clang differs) are listed
-  per signature in `CallLayout.gccRules` (`gccOnly`), so a consumer can warn or reject.
+  misaligned later elements of packed arrays, contradicts it), and the constructs found to be
+  passed differently by Clang 18, are listed per signature in `CallLayout.gccRules`
+  (`gccOnly`), so a consumer can warn or reject.
   Argument promotions are the caller's job; for an unprototyped call set `variadic` so that
   `%al` is set. `Varargs.start` takes `StartOps`, whose checked constructor rejects a scratch
   register aliasing the `va_list` or save-area base.

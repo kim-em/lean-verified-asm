@@ -4,6 +4,10 @@
 # check that the classifier's predictions match GCC in both call directions and through
 # va_arg.
 #   [CC=gcc-13] tests/calls-harness.sh [quick|long] [SEED]
+#   [CC=clang-15] tests/calls-harness.sh clang [SEED]
+# `clang` mode looks for unflagged GCC/Clang differences: it keeps only the signatures whose
+# layout depends on no GCC-compatibility rule (CallLayout.gccOnly), compiles with Clang, and
+# expects every check to pass. It is a discovery tool, not part of CI.
 # Each failing check prints a line `FAIL <test>: <what>`; the generated C has the prediction of
 # each test as a comment.
 set -euo pipefail
@@ -13,8 +17,10 @@ seed=${2:-1}
 case "$mode" in
   quick) count=300; vcount=150 ;;
   long) count=4000; vcount=2000 ;;
-  *) echo "usage: $0 [quick|long] [SEED]" >&2; exit 2 ;;
+  clang) count=4000; vcount=2000 ;;
+  *) echo "usage: $0 [quick|long|clang] [SEED]" >&2; exit 2 ;;
 esac
+genflags=()
 # CALLS_HARNESS_DIR keeps the generated files for debugging. It must not exist yet or be
 # empty: the harness never deletes anything there.
 if [ -n "${CALLS_HARNESS_DIR:-}" ]; then
@@ -24,17 +30,21 @@ if [ -n "${CALLS_HARNESS_DIR:-}" ]; then
   fi
   mkdir -p "$tmp"
 else tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; fi
-cc=${CC:-gcc}
-# The classifier follows GCC 12 and later, which ignore zero-width bit-fields of structures.
-major=$("$cc" -dumpversion | cut -d. -f1)
-if [ "$major" -lt 12 ]; then
-  echo "calls-harness: needs GCC 12 or later ($cc is GCC $major)" >&2; exit 2
+if [ "$mode" = clang ]; then
+  cc=${CC:-clang}; genflags=(--psabi-only)
+else
+  cc=${CC:-gcc}
+  # The classifier follows GCC 12 and later, which ignore zero-width bit-fields of structures.
+  major=$("$cc" -dumpversion | cut -d. -f1)
+  if [ "$major" -lt 12 ]; then
+    echo "calls-harness: needs GCC 12 or later ($cc is GCC $major)" >&2; exit 2
+  fi
 fi
 cflags=(-O2 -w -Wno-psabi -std=gnu11 -fno-strict-aliasing -Itests/calls)
 # build DIR [--mutate]: generate and link DIR/harness.
 build() {
   local tmp=$1; shift
-  lake exe calls-harness "$@" "$tmp" "$seed" "$count" "$vcount"
+  lake exe calls-harness "${genflags[@]}" "$@" "$tmp" "$seed" "$count" "$vcount"
 objs=(); pids=()
 for c in "$tmp"/*.c tests/calls/harness.c; do
   o="$tmp/$(basename "$c" .c).o"

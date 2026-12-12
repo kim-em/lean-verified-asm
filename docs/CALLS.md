@@ -28,12 +28,14 @@ classifier never recomputes them:
   `double`, `longDouble` (x87 extended, 16 bytes), `float128` (`_Float128`/`__float128`),
   `complexFloat`, `complexDouble`, `complexLongDouble`.
 - `array elem count`: stride `elem.size`; count `0` is a GNU zero-length array.
-- `agg kind size align members`, with `kind` `struct` or `union` and each member either
-  `field offset ty` or `bitfield unit signed bitOffset width named`. Members may overlap
+- `agg kind size align members`, with `kind` `struct` or `union` and each member
+  `field offset ty`, `bitfield unit signed bitOffset width named`, or `flexible offset elem`
+  (a flexible array member). Members may overlap
   (unions) and need not be aligned (packed structures). Bit `8k + j` of the aggregate is bit
   `j` of byte `k`.
-- Flexible array members are *not* members: GCC ignores them when classifying, so they only
-  show in `size` and `align` *(GCC)*. GNU empty structures have size 0.
+- Flexible array members are ignored when classifying, so they only matter through `size`
+  and `align` *(GCC)*; they are kept as members so that `gccRules` can report them. GNU empty
+  structures have size 0.
 - `CType.wf` checks the structural conditions (power-of-two alignments, sizes multiples of
   alignments, members inside their aggregate). The classifier is total, but only meaningful
   on well-formed types.
@@ -81,37 +83,47 @@ MEMORY.
   misaligned unless it stays inside the eightbyte and starts at a multiple of `n` rounded up
   to a power of two, or ends at the eightbyte boundary.
 - Zero-size things *(GCC)*: a zero-length array counts in the eightbyte it falls *strictly
-  inside*, and not at all on an eightbyte boundary. What counts is the classes of its element,
-  placed at the array's offset, *within that eightbyte* (so `struct { float a; struct { float
-  f[2]; int i; } z[0]; float b; }` is SSE: the element's INTEGER second eightbyte doesn't
-  count), and any MEMORY of the element. A zero-width
+  inside*, and not at all on an eightbyte boundary. Its element type is classified at the
+  array's offset (on the argument's grid, with cleanup); what counts is MEMORY if that is
+  MEMORY, and otherwise the class of the element's first eightbyte, the one the array is in.
+  So `struct { float a; struct { float f[2]; int i; } z[0]; float b; }` is SSE (the element's
+  INTEGER second eightbyte doesn't count), while `struct { float a; float z[0][4]; float b; }`
+  is MEMORY (a `float[4]` at byte 4 spans three eightbytes). A zero-width
   bit-field of a structure is ignored (GCC 11 counted it as INTEGER like a zero-length array;
   GCC 12 changed this). In a union, a zero-width bit-field makes the first eightbyte INTEGER. A
   zero-length array whose element would span more than two eightbytes from its offset makes
   its structure MEMORY.
 - Size-0 aggregates have no eightbytes: they take no register and no stack.
 - An aggregate of more than eight eightbytes is MEMORY before its members are looked at, so
-  classifying a large buffer structure costs nothing.
+  classifying a large buffer structure costs nothing. An array of size-0 elements contributes
+  its first element's classes once, however long it is.
 
 ### GCC-compatibility rules (`GccRule`)
 
-These rules of `classifyType` come from GCC, not from the psABI, so a compiler that follows
-only the psABI, or Clang, may pass such arguments differently. `CallLayout.gccRules` lists
-the rules a signature's return type and argument types may hit (it over-approximates: a rule
-is listed when its construct is present), and `CallLayout.gccOnly` says whether there is any.
-A consumer that must interoperate with code from other compilers can warn about or reject
-those signatures.
+The layout of some signatures depends on more than the psABI: on rules taken from GCC where
+the psABI doesn't determine the result (or, once, contradicts it), or on constructs that
+Clang passes differently from GCC. `CallLayout.gccRules` lists the rules a signature's return
+type and arguments may hit (it over-approximates: a rule is listed when its construct is
+present), and `CallLayout.gccOnly` says whether there is any. A consumer that must
+interoperate with code from other compilers can warn about or reject those signatures.
 
-| Tag | Rule | Versus the psABI |
+| Tag | Rule | Versus the psABI and Clang |
 |---|---|---|
-| `arrayElementAlignment` | array elements are classified as the first; listed for arrays of at least two elements whose size isn't a multiple of their scalars' alignment | contradicts it: `struct W { struct __attribute__((packed)) { int x; char c; } p[2]; }` has its second `x` at byte 5, so the psABI (and Clang) say MEMORY; GCC passes it in `%rdi`, `%rsi` |
+| `arrayElementAlignment` | array elements are classified as the first; listed for arrays of at least two elements whose size isn't a multiple of their scalars' or aggregates' alignment | contradicts the psABI: `struct W { struct __attribute__((packed)) { int x; char c; } p[2]; }` has its second `x` at byte 5, so the psABI (and Clang) say MEMORY; GCC passes it in `%rdi`, `%rsi` |
+| `misalignedAggregate` | a nested aggregate at an offset that isn't a multiple of its alignment (in a packed structure) is classified by its members | Clang: MEMORY. A packed `struct { char c; struct __attribute__((aligned(8))) { char b[8]; } a; }` is INTEGER, INTEGER for GCC |
+| `unnamedBitfield` | unnamed bit-fields of nonzero width count as INTEGER | Clang ignores them: `struct { float f; int : 1; }` is INTEGER for GCC, SSE for Clang |
 | `zeroLengthArray` | zero-length arrays, as above | GNU extension |
 | `zeroWidthBitfield` | zero-width bit-fields: ignored in structures, INTEGER first eightbyte in unions | silent; GCC 11 differs for structures |
 | `unionBitfield` | the misalignment rule for bit-fields of unions | silent |
 | `emptyAggregate` | size-0 aggregates take no register and no stack | GNU extension |
+| `flexibleArrayMember` | flexible array members are ignored | Clang passes some such structures differently: `struct { int i; double d[]; }` |
+| `unionOverAlignedMember` | a union with a member (at any depth) whose alignment comes from an `aligned` attribute | Clang passes only that member's bytes: `union { struct __attribute__((aligned(16))) { float f; } a; float p[3]; }` comes back from Clang with only `p[0]` in `%xmm0` |
+| `int128OnStack` | an `__int128` argument on the stack | Clang doesn't give later INTEGER arguments the registers left (the psABI does): `f(5 × long, __int128, long)` passes the last `long` in `%r9` for GCC, on the stack for Clang |
 
-Flexible array members are not in a `CType`, so they can't be listed: a front end that cares
-should flag them itself.
+| `float128InAggregate` | an aggregate containing a `_Float128` | Clang merges its SSEUP with other members' classes differently: a packed `union { __float128 q; struct { float f; double d; } s[1]; }` takes two SSE registers with GCC, one with Clang 18; Clang 15 also differs on `struct { __float128 q; }` |
+
+The Clang rows were found with `tests/calls-harness.sh clang` and Clang 18 (below). Clang 15
+also differs on `__int128` and `__float128` through `va_arg`; those are not tagged.
 
 ## Calls (`classify`)
 
@@ -237,12 +249,22 @@ zero-length), bit-fields (named, unnamed, zero-width), flexible array members, `
   first, from the second and from a `va_copy` of it. Some of these functions return a MEMORY
   structure, so the hidden pointer is among the named registers: the function passes the
   pointer it received in `%rdi` to the checking code, which writes a known value through it,
-  returns it in `%rax`, and the GCC-compiled caller checks the value it gets.
+  and returns it in `%rax`. The GCC-compiled caller calls it through `vcall`
+  (`tests/calls/stubs.S`), which records `%rdi` at the call and `%rax` at the return, and
+  checks both that `%rax` is the pointer passed and that the value arrived.
+- Fixed cases combine a register-passed mixed INTEGER/SSE aggregate, a hidden return pointer
+  and an argument spilled to the stack, in all three directions (with and without varargs).
 - Only meaningful bits are compared: padding, unnamed bit-fields and the padding of
   `long double` are masked out.
 - Quick mode first runs a mutated prediction (`--mutate`: `%r8`/`%r9` and the SSE registers
   permuted, stack slots moved, `%al` off by one) and fails unless all three directions detect
   it.
+
+`tests/calls-harness.sh clang [SEED]` (with `CC` naming a Clang, default `clang`) is a
+discovery tool for GCC/Clang differences, not part of CI: it keeps only the signatures with
+`gccOnly` false and runs the same checks with Clang compiling the C side. Any failure is an
+unflagged difference. With Clang 18 over seeds 1 to 4 (about 28000 checks each), after the
+tags above, it passes.
 
 `CALLS_HARNESS_DIR=dir` (a new or empty directory; the harness refuses any other) keeps the
 generated files (each test has its prediction as a comment)

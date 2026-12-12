@@ -40,6 +40,12 @@ void rec_stub(void);
  * its result registers in `out`. */
 void tramp(struct regs *in, void *fn, struct regs *out);
 
+/* Calls `vcall_target` with the caller's registers and stack arguments unchanged (it replaces
+ * its own return address), recording %rdi on entry and %rax on return. */
+void vcall(void);
+extern void *vcall_target;
+extern uint64_t vcall_rdi, vcall_rax;
+
 void fillpat(void *p, size_t n, unsigned seed);
 int cmpmask(const void *a, const void *b, size_t n, const unsigned char *mask);
 extern int failures, checks, trace;

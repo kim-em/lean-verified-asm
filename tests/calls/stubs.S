@@ -110,4 +110,22 @@ tramp:
 	popq	%rbp
 	ret
 	.size	tramp, .-tramp
+	.globl	vcall
+	.type	vcall, @function
+vcall:
+	movq	%rdi, vcall_rdi(%rip)
+	popq	vcall_ret(%rip)
+	call	*vcall_target(%rip)
+	movq	%rax, vcall_rax(%rip)
+	pushq	vcall_ret(%rip)
+	ret
+	.size	vcall, .-vcall
+
+	.bss
+	.align	8
+	.globl	vcall_target, vcall_rdi, vcall_rax
+vcall_target:	.zero	8
+vcall_rdi:	.zero	8
+vcall_rax:	.zero	8
+vcall_ret:	.zero	8
 	.section	.note.GNU-stack,"",@progbits
