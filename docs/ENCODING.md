@@ -281,8 +281,9 @@ modifier resolution `R`; `checkInstr_resolve_decode` is the same for the checker
 on `propext`, `Classical.choice` and `Quot.sound`. The proof is in layers:
 
 * `encodeNorm_resolve_decode`, the same statement after `lower`, from `encodeNorm_inverse`:
-  every encoding `encodeNorm` produces satisfies `Inverse` (it decodes back from any field
-  contents, `Decodes`; every symbolic displacement and immediate is in a relocated field that
+  every encoding `encodeNorm` produces satisfies `Inverse` (it decodes back from any contents of
+  its relocated fields, with each constant displacement and immediate keeping its encoded value
+  (the `Field.Holds` hypotheses), `Decodes`; every symbolic displacement and immediate is in a relocated field that
   measures it as `Value.eval` does and is wide enough for its canonical value, `FieldsOK`; and it
   is at most 15 bytes);
 * `resolve_decode` (`Inverse/Resolve.lean`): from `Inverse` to resolution and decoding, through
@@ -303,9 +304,12 @@ on `propext`, `Classical.choice` and `Quot.sound`. The proof is in layers:
 
 No family is left unproved. What the theorem does not cover: `lower` is a part of `normalise`,
 so the theorem says nothing about whether `normalise` is the intended reading of a Kraken
-instruction (the round-trip test and the oracle check that against GNU `as`); and resolution's
-own faithfulness to the linker (each relocation's formula and range) is the specification in
-`Encode/Resolve.lean`, checked by the oracle.
+instruction (the round-trip test and the encoding oracle's comparison with GNU `as` check that);
+and resolution's own faithfulness to the linker (each relocation's formula and overflow range) is
+the specification in `Encode/Resolve.lean`, which nothing checks independently: the encoding
+oracle is the assembler comparison of `PLAN.md`, and it applies `Fragment.resolve` to both our
+fixups and `as`'s relocation records, so it checks the relocation metadata (symbol, type, addend,
+offset) and agreement with `normalise`, not the linker's arithmetic or overflow rules.
 
 ## Tests
 

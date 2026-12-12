@@ -9,16 +9,18 @@ import LeanX86Asm.Decode.Proofs
 
 The full encode–resolve–decode inverse is proved in two halves, joined here:
 
-* **decoding** (`Decodes`): for every encoding `e` that `encodeBody` produces from `n`, and *any*
-  contents `dx` and `ix` of its displacement and immediate fields (the constant ones holding
-  their constants), `decodeCore` of `e.head ++ leBytes e.disp.size dx ++ leBytes e.imm.size ix`
+* **decoding** (`Decodes`): for every encoding `e` that `encodeBody` produces from an `n` that
+  passed `encodeChecks` (`Checked n`, a hypothesis of `encodeBody_inverse`: `encodeBody` alone
+  does not check, e.g. it encodes a `.ret` of size `.W16` as `C3`, which decodes at size `.W64`),
+  and any contents `dx` and `ix` of its relocated displacement and immediate fields (a constant
+  field keeps its constant, the `Field.Holds` hypotheses), `decodeCore` of `e.head ++ leBytes e.disp.size dx ++ leBytes e.imm.size ix`
   is `n` with its displacement and immediate filled in from `dx` and `ix` (`NormInstr.fill`), and
   the encoding's length;
 * **resolution** (`FieldsOK`): every symbolic value of `n` sits in a field of a relocation kind
   that measures it the way `Value.eval` does (PC-relative exactly when anchored, with the value's
   modifier), wide enough for the canonical value.
 
-`Inverse.of_decodes` turns the two into the resolved statement: whenever
+`resolve_decode` turns the two into the resolved statement: whenever
 `e.serialize.resolve L pc R` succeeds, `NormInstr.resolve` of `n` (at `pc`, with end
 `pc + e.size`) succeeds too and `decodeList` of the resolved bytes gives it back.
 -/

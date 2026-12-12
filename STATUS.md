@@ -278,8 +278,10 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   `checkInstr_featureDisabled_iff`).
 - `encodeNorm` is split into `encodeChecks` and `encodeBody` (behaviour unchanged) for the proof.
 - Not covered by the theorem: whether `lower`/`normalise` is the intended reading of a Kraken
-  instruction, and the relocation formulas' agreement with the linker; the round-trip test and
-  the GNU `as` oracle check those. The other milestone-8 proofs (CFI, the remaining contracts)
+  instruction (checked by the round-trip test and the GNU `as` comparison of the encoding
+  oracle), and the agreement of the relocation formulas and overflow ranges with the linker's
+  (unchecked: the oracle compares relocation metadata with `as`'s and resolves both with our own
+  `Fragment.resolve`). The other milestone-8 proofs (CFI, the remaining contracts)
   are not started on this branch.
 
 ## Milestone 3: outstanding
