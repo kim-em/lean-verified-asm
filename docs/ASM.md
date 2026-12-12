@@ -762,8 +762,10 @@ are no `R_X86_64_32S` relocations under `pie` or `pic`, and every PC-relative fi
 
 ## Frames
 
-TODO (milestone 5): `FrameConfig`, `Frame.layout`, the red zone, `Frame.enter`/`Frame.leave`,
-the frame invariant, CFI generation, the dynamic area and the stack protector.
+Frames (`FrameConfig`, `Frame.layout`, the red zone, `Frame.enter`/`Frame.leave`, the frame
+invariant, CFI, the dynamic area) are specified in [`FRAMES.md`](FRAMES.md), and the calling
+convention (`Call.classify`, varargs) in [`CALLS.md`](CALLS.md). The stack protector is
+milestone 11.
 
 ## Building blocks, encoder, peephole, JSON
 

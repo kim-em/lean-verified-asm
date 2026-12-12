@@ -54,27 +54,6 @@
   `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`); forms and rejection rules in
   `docs/ENCODING.md`.
 
-## Milestone 3: outstanding
-
-- Scalar SSE arithmetic, comparisons, conversions and bitwise operations: their encodings and
-  oracle coverage wait on the Kraken semantics (kim-em/lean-x86-float#1). Milestone 3 stays
-  open until they land; it lacks nothing else.
-- The full encode–resolve–decode inverse (`decodeList` of `f.resolve L pc` is
-  `normalise L pc i` for every `i` that `encode` accepts) is not proved; it is tracked for
-  milestone 8. `LeanX86Asm/Decode/Proofs.lean` proves `decodeList ∘ encodeNorm` inverse only for
-  fixup-free encodings of `jcc`/`jmp`/`call` to constant displacements, the instructions without
-  operands, and `push`/`pop` of a register; it doesn't cover `lower`, symbol resolution, or the
-  other families, which the round-trip test and the oracle check on generated instances.
-
-## Milestone 4: outstanding
-
-- The general-dynamic and local-dynamic TLS sequences are not proved: Kraken does not execute
-  the general-dynamic padding bytes, and local-dynamic needs reasoning across the call to
-  `__tls_get_addr` (`Link.TlsGetAddrSpec` states the assumed contract). The link oracle runs
-  both.
-- The CLI's own `Cli.CodeModel` is not yet tied to the program layer's `CodeModel` (the
-  pipeline is milestone 7).
-
 - **The shared System V argument classifier** (branch `m5-calls`, milestone 5):
   `LeanX86Asm.Call.Types` (`CType` with explicit layout, `Layout.struct`/`Layout.union`; Lean
   core only), `LeanX86Asm.Call.Classify` (`Call.classifyType : CType → List ArgClass`,
@@ -116,6 +95,27 @@
     CFI are unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh`
     harness.
 
+## Milestone 3: outstanding
+
+- Scalar SSE arithmetic, comparisons, conversions and bitwise operations: their encodings and
+  oracle coverage wait on the Kraken semantics (kim-em/lean-x86-float#1). Milestone 3 stays
+  open until they land; it lacks nothing else.
+- The full encode–resolve–decode inverse (`decodeList` of `f.resolve L pc` is
+  `normalise L pc i` for every `i` that `encode` accepts) is not proved; it is tracked for
+  milestone 8. `LeanX86Asm/Decode/Proofs.lean` proves `decodeList ∘ encodeNorm` inverse only for
+  fixup-free encodings of `jcc`/`jmp`/`call` to constant displacements, the instructions without
+  operands, and `push`/`pop` of a register; it doesn't cover `lower`, symbol resolution, or the
+  other families, which the round-trip test and the oracle check on generated instances.
+
+## Milestone 4: outstanding
+
+- The general-dynamic and local-dynamic TLS sequences are not proved: Kraken does not execute
+  the general-dynamic padding bytes, and local-dynamic needs reasoning across the call to
+  `__tls_get_addr` (`Link.TlsGetAddrSpec` states the assumed contract). The link oracle runs
+  both.
+- The CLI's own `Cli.CodeModel` is not yet tied to the program layer's `CodeModel` (the
+  pipeline is milestone 7).
+
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
@@ -149,8 +149,8 @@
   register aliasing the `va_list` or save-area base.
 
 - The milestone-5 acceptance test's unwind part (intermediate CFI rows of the variadic
-  functions) is not covered yet: it is wired in when the shared frame emitter (`m5-frames`)
-  lands.
+  functions) is not covered yet. Both the classifier and the frame emitter are now on this
+  branch; wiring the frame emitter into the calls harness is still to do.
 
 - The CLI interface is `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...]
   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; the JSON program format is
