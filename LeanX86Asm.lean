@@ -27,3 +27,4 @@ import LeanX86Asm.Check
 import LeanX86Asm.Link.Kraken
 import LeanX86Asm.Link.Model
 import LeanX86Asm.Link.Range
+import LeanX86Asm.Link.Lowering
