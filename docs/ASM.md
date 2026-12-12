@@ -731,12 +731,12 @@ They follow from one theorem per sequence, each proved for all 16 registers by `
 `absLoad_runs`, `ripLoad_runs`, `gotLoad_runs`, `directCall_runs`, `pltCall_runs`,
 `localExec_runs`, `initialExec_runs`) and from `Wf.bind_local` for the direct ones.
 
-General- and local-dynamic TLS are not proved yet:
-
-* Kraken does not execute the general-dynamic padding bytes, which are data directives to it;
-* local-dynamic needs reasoning across the call to `__tls_get_addr` under an assumed callee
-  contract (`Link.TlsGetAddrSpec` states one).
-
+General- and local-dynamic TLS are proved at the call boundary, in `Link/Tls.lean` (see
+"Tls.address" under "Building blocks"): `localDynamic_correct` and `generalDynamic_correct`
+assume the callee contract of `__tls_get_addr` (`TlsGetAddrContract`) and that the loader
+filled the GOT's `tls_index` pair (`TlsIndexFilled`). The general-dynamic theorem is about the
+sequence without its two padding prefixes, which Kraken holds as data and does not execute
+(`docs/KRAKEN.md`, milestone 10 gap 1); `tests/tls/bytes.sh` checks the padded bytes.
 The link oracle runs both.
 
 **Range theorems** (`Range.lean`):
@@ -783,8 +783,8 @@ memory-image conjunct of the precondition. Fragments compose with `Verified.seq`
 linked ones, `Linked.seq`, `Verified.thenLinked` and `Linked.thenVerified`.
 
 Blocks in this section: `Block.copy`/`Block.set`, `Jump.table`, `Const.loadFloat` and the
-constant pool, `Const.zero`, the builtins (`bswap`, `clz`, `ctz`, `trap`, `fabs`, `fneg`) and
-`Select`. Not available yet: `fmin`, `fmax` and the unsigned integer/floating-point
+constant pool, `Const.zero`, the builtins (`bswap`, `clz`, `ctz`, `trap`, `fabs`, `fneg`),
+`Select`, the atomics and `Tls.address`. Not available yet: `fmin`, `fmax` and the unsigned integer/floating-point
 conversions, which need scalar SSE instructions Kraken lacks (`STATUS.md`, milestone 6). When
 floating-point arithmetic blocks arrive, their theorems assume the default environment (round
 to nearest even, exceptions masked, no DAZ or FTZ), as Kraken has no MXCSR state; `fabs`,
@@ -1290,6 +1290,186 @@ are exact.
   address of the load's end as a hypothesis), from `Const.loadDir_runs`;
   `Const.loadFloatAt_fallsThrough`; for the `xorps` form, `Const.zero_spec` and `zeroAt`
   (`Const.zeroLinked`, weakened to `Post` by `zero_loaded`).
+
+### Atomics
+
+`import LeanX86Asm.Atomic.Spec` (1, 2, 4 and 8 bytes; code in `LeanX86Asm.Atomic.Code`),
+`LeanX86Asm.Atomic.Wide` (16 bytes, `cmpxchg16b`) and `LeanX86Asm.Atomic.Lib` (libatomic calls).
+The C11 atomic operations on an object at the memory operand `a = disp(%base)` (`Block.Addr`),
+at width `w : Width` (`.W8` … `.W64`); `ord : Order` is the C11 memory order (`relaxed`,
+`consume`, `acquire`, `release`, `acqRel`, `seqCst`; `Order.toNat` is the `__ATOMIC_*` value).
+
+**What is proved, and what is not.** Kraken's semantics is sequential: one thread, no memory
+model. A `lock`-prefixed instruction means the same as the unprefixed one (Kraken records the
+prefix and gives it no effect), and `mfence` does nothing. So every theorem here is about one
+thread running the block alone: it shows the block computes the right values (the object's new
+value, the value returned, the success flag), not that it is atomic or ordered. Atomicity and
+ordering rest on the SDM (Vol. 3A, "Multiple-Processor Management", the sections on locked
+atomic operations and memory ordering: locked instructions and `xchg` with memory are atomic
+and fully ordered; plain loads and stores of naturally aligned objects up to 8 bytes are
+atomic; x86-TSO only lets a load pass an earlier store) and on the mapping below, which is
+GCC's (checked by `tests/atomics/compare.sh`). The x86-TSO model is out of scope;
+`tests/atomics/run.sh` tests atomicity and the seq_cst order under pthreads. Every object must be
+naturally aligned (16-byte objects 16-byte aligned: `cmpxchg16b` faults otherwise, and the
+16-byte contracts require it), which the theorems do not need for 1-8 bytes.
+
+| operation | code | order dependence |
+|---|---|---|
+| load | `mov (a), %dst` | none |
+| store | `mov %src, (a)` (relaxed, release); `xchg %src, (a)` (other orders) | `Order.plainStore` |
+| exchange | `xchg %src, (a)` | none |
+| add/sub/and/or/xor, result unused | `lock op %src, (a)`; nand: the `cmpxchg` loop | none |
+| fetch_add | `lock xadd %src, (a)` | none |
+| fetch_sub | `neg %src; lock xadd %src, (a)` | none |
+| fetch_and/or/xor/nand | `mov (a), %rax; retry: mov %rax, %tmp; op %src, %tmp` (nand: `and`, `not`) `; lock cmpxchg %tmp, (a); jnz retry` | none |
+| compare_exchange (strong = weak) | `mov (e), %rax; lock cmpxchg %des, (a); sete %res8; jz done; mov %rax, (e); done:` | none |
+| thread fence | `mfence` (seq_cst); nothing (other orders) | |
+| signal fence | nothing | |
+
+Blocks (checked constructors, `Except String`, which reject a displacement that does not fit
+and the register conflicts listed; the `…V` forms take the conditions as proofs). The ghost
+`CellG w` is the object's value `v` and the rest of memory `F`; `CellG.Holds g a s` is
+`s.dmem =⋆ Cell w (a.val s) g.v ⋆ g.F` (`Cell`: the `w` bytes at the address, little-endian).
+Postconditions are about the initial state's address `a.val s`; `mergeLow w x v` is `x` with
+its low `w` bits replaced by `v` (a 32-bit write zero-extends: Kraken's `Width` semantics).
+
+* `Atomic.load w a dst` (`loadV`, theorem `load_spec`). Clobbers `dst`. Effect:
+  `dst = mergeLow w dst₀ v`, memory unchanged.
+* `Atomic.store w ord a src` (`storeV`, `store_spec`, from `storeMov_spec` and `xchg_spec`).
+  Clobbers nothing for `mov`, `src` for `xchg` (it gets the old value). Effect: the object holds
+  `low w src`.
+* `Atomic.exchange w a src` (`exchangeV`, `xchg_spec`). Clobbers `src`. Effect: object
+  `low w src₀`, `src = mergeLow w src₀ v`.
+* `Atomic.rmw w op a src tmp retry` (`rmwV`, `rmw_spec`; nand via `fetchOpV`). Clobbers the
+  flags (nand: also `%rax`, `tmp`). Effect: object `op.apply v (low w src)` (`RmwOp.apply`;
+  nand is `~~~(v &&& x)`).
+* `Atomic.fetchOp w op a src tmp retry`: add (`fetchAddV`, `fetchAdd_spec`) and sub
+  (`fetchSubV`, `fetchSub_spec`, needs `src ≠ base`) clobber `src` and the flags and return the
+  old value in `src`; and/or/xor/nand (`fetchOpV`, `loop_spec`; needs `src`, `tmp`, `%rax`
+  distinct and `base ∉ {%rax, tmp}`) clobber `%rax`, `tmp` and the flags and return the old
+  value in `%rax` (`mergeLow w rax₀ v`). Effect: object `op.apply v (low w src)`.
+  **The loop's contract is total correctness in the sequential semantics**: the first
+  `cmpxchg` compares the object with the value just loaded from it, so it succeeds and
+  `jnz` falls through; `loop_spec` steps that single iteration, with no loop invariant. Under
+  concurrency the loop may retry (another thread changed the object); each retry reloads the
+  observed value into `%rax` and recomputes, which is the usual argument, not a theorem here.
+* `Atomic.compareExchange w a e des res done` (`casV`, `cas_spec`; needs `des`, `res`,
+  `a.base`, `e.base` not `%rax`, and `e.base ≠ res`). The ghost `CasG w` is the object's value
+  `cur`, the expected slot's `exp` (a `w`-byte cell at `e`) and `F`, all separate. Clobbers
+  `%rax`, `res`, flags. Effect (`CasResult`): if `exp = cur`, the object holds `low w des`,
+  the slot keeps `exp`, and `res`'s low byte is 1; otherwise the object keeps `cur`, the slot
+  gets `cur`, and `res`'s low byte is 0 (bits 63:8 of `res` kept: `sete`); `%rax`'s low `w`
+  bits hold `cur`. Strong and weak are the same code: `cmpxchg` does not fail spuriously.
+* `Atomic.fence ord` (`fenceV`, `fence_spec`). Clobbers nothing; the state is unchanged.
+
+**16 bytes** (`LeanX86Asm.Atomic.Wide`; needs `Feature.cx16`, which `checkInstr` requires for
+`cmpxchg16b`). Values are `BitVec 128` with the high half in `%rdx` (`%rcx`) and the low half
+in `%rax` (`%rbx`) (`pair hi lo`); `Cell16 A v` is the 16 bytes at `A`; `Cell16G` is `v` and
+`F`, and its `Holds` also asks for `isAligned 16 (a.val s)`. Every block is built on
+`lock cmpxchg16b (a)` (`cx16_spec`: compares `%rdx:%rax` with the object, stores `%rcx:%rbx`
+and sets ZF on a match, else loads the object into `%rdx:%rax` and clears ZF; the object is
+written either way).
+
+* `Atomic.load16 a` (`load16V`, `load16_spec`; `base ∉ {%rbx, %rcx}`):
+  `mov %rax, %rbx; mov %rdx, %rcx; lock cmpxchg16b (a)`. Clobbers `%rax`, `%rbx`, `%rcx`,
+  `%rdx`, flags (`%rbx` is callee-saved: save it). Effect: `%rdx:%rax = v`, the object still
+  holds `v`. It writes the object, so the object must be writable: read-only 16-byte objects
+  need libatomic.
+* `Atomic.store16 a retry` (`store16V`, `store16_spec`; `base ∉ {%rax, %rdx}`), also the
+  exchange: `retry: lock cmpxchg16b (a); jnz retry` with the desired value in `%rcx:%rbx`.
+  Clobbers `%rax`, `%rdx`, flags. Effect: the object holds `%rcx:%rbx`, `%rdx:%rax` the old
+  value `v`. Total correctness in the sequential semantics: at most two iterations (a first
+  failure loads `v` into `%rdx:%rax`, which the second then matches); `store16_spec` steps
+  both cases.
+* `Atomic.compareExchange16 a e res done` (`cas16V`, `cas16_spec`; `Cas16Regs`: bases and `res`
+  not `%rax`/`%rdx`, `e.base ≠ res`): `mov (e), %rax; mov 8(e), %rdx; lock cmpxchg16b (a);
+  sete %res8; jz done; mov %rax, (e); mov %rdx, 8(e); done:`, desired value in `%rcx:%rbx`.
+  The expected slot is two quadwords (`Slot16`, low first, 8-aligned is enough). Clobbers
+  `%rax`, `%rdx`, `res`, flags. Effect `CasResult16`, as `CasResult`; `%rdx:%rax` = the
+  observed value.
+
+**libatomic** (`LeanX86Asm.Atomic.Lib`), for other sizes and for 16 bytes without `cx16`:
+`Atomic.libCall cm pre op n addrs ords` builds a `LibCall`: the argument setup (`setupV`, a
+`Verified Unit`), the call (`CodeModel.call cm pre op.symbol`: direct, or `@PLT`), and the
+symbol to declare. The entry points are the generic ones, `__atomic_load(n, obj, ret, order)`,
+`__atomic_store(n, obj, val, order)`, `__atomic_exchange(n, obj, val, ret, order)` and
+`__atomic_compare_exchange(n, obj, exp, des, success, failure)` (result in `%al`), which is what
+gcc calls for such objects (observed as a black box). The contract is at the call boundary
+(`setup_spec`): afterwards `%rdi`, `%rsi`, … (psABI order) hold `n`, the operand addresses and
+the `__ATOMIC_*` orders, memory is unchanged, only those registers changed; it needs the operand
+bases not to be argument registers (`SetupOk`). The consumer places the call where `%rsp` is
+16-byte aligned; the call clobbers every caller-saved register, and what libatomic does is its
+documented behaviour, not proved. An object accessed through libatomic must be accessed only
+through libatomic (it may use locks), which C does for the same sizes; the 16-byte inline blocks
+interoperate with libatomic's `__atomic_*_16` on CPUs with `cx16` (tested).
+
+**Compared with `gcc -O2 -S`** (GCC 11 and 14, `tests/atomics/compare.sh`: the object accesses of
+389 of 414 functions are the same): the register choice differs (e.g. our `fetch_add` returns
+the old value in `src`, gcc moves it to `%eax`; our loop's old value is in `%rax`); the seq_cst
+thread fence is `mfence` here and `lock orq $0, (%rsp)` in gcc (both full barriers; PLAN.md asks
+for `mfence`); at 16 bytes gcc calls libatomic's `__atomic_load_16`, `__atomic_store_16`,
+`__atomic_exchange_16` and `__atomic_compare_exchange_16` even with `-mcx16`, while these blocks
+inline `cmpxchg16b`; for libatomic calls at 16 bytes we call the generic entry point with
+`n = 16` where gcc calls the sized one.
+
+**Tests.** `tests/atomics/run.sh` (atomics-gen: 462 functions, every operation, size 1-16 and
+order, and the libatomic calls at 16 and 24 bytes, checked by `Program.check`,
+`checkCodeModel .pie` and `checkInstr [cx16]`, assembled with `as --fatal-warnings`): each
+function single-threaded against C, then four pthreads racing on one object (counters,
+per-thread bits with C's atomics toggling others, exchange conservation, CAS-loop counters,
+torn-value checks for loads and stores, libatomic counters with C's generic CAS racing), and the
+store-buffering litmus test, which must never give `r0 = r1 = 0` with seq_cst stores or with the
+seq_cst fence.
+
+### Tls.address
+
+`LeanX86Asm.Tls`: `Tls.address cm syms sym dst iePic : Access`, the address of the thread-local
+`sym` in the current thread. The model (`Tls.model`): general-dynamic for a possibly absent weak
+symbol (`nullableName`), otherwise `CodeModel.tlsModel cm (cm.preemptibleName syms sym) iePic`:
+
+| | `nonPic`, `pie` | `pic` | `pic`, `iePic` |
+|---|---|---|---|
+| preemptible | initial-exec | general-dynamic | initial-exec |
+| not preemptible | local-exec | local-dynamic | initial-exec |
+
+The code is `Emit.tlsAddrSeq` ("Code models" above). `Access.result` is `dst` for the static
+models and `%rax` for the dynamic ones; `Access.clobbers` is `dst` (and the flags for
+initial-exec), and for the dynamic models every caller-saved register, every vector register and
+the flags; `Access.symbols` is `__tls_get_addr` for the dynamic models. The dynamic models are
+calls: they need `%rsp` 16-byte aligned. `iePic` (initial-exec in a shared library) needs the
+library to be loaded at startup or the loader to have static TLS space for it.
+
+* **Static models** (`address_static_correct`, from `tlsAddr_static_correct`, `localExec_runs`,
+  `initialExec_runs`): under `Wf` and the loader assumptions (`%fs:0` holds the thread pointer,
+  the GOT slot holds the TP offset), the code leaves `tlsAddr sym` in `dst`; `model_exec`: in an
+  executable only a possibly absent weak symbol is dynamic.
+* **Dynamic models** (`LeanX86Asm/Link/Tls.lean`): `address_localDynamic` and
+  `address_generalDynamic` reduce to `localDynamic_correct` and `generalDynamic_correct`.
+  Assumptions: the callee contract `TlsGetAddrContract E M tga d` of `__tls_get_addr` at its
+  address `tga` (an ordinary System V function, `SysV.Call`/`SysV.Ret` with `d` bytes of stack:
+  given `%rdi` pointing to a `tls_index` pair holding module `m` and offset `off`, it returns
+  `tlsBlock m + off` in `%rax`, and keeps the segment bases, the pair and the rest of memory),
+  the loader's `TlsIndexFilled` for the GOT pair (`tlsgd sym` or `tlsld sym`, holding
+  `module sym` and `dtpoff sym` or 0), the PLT resolving to `tga`, and `DynPre` (aligned stack,
+  DF clear, return-address slot and `d` reserved bytes owned below `%rsp`). Effect (`DynPost`):
+  `%rax = tlsAddr sym`; `%rsp`, the callee-saved registers, DF, the segment bases and memory are
+  kept. The general-dynamic theorem is about `gdCore` (the `lea` and `call` without the
+  padding): Kraken holds the prefixes as data bytes and does not execute them
+  (`generalDynamic_padding`, `gdPrefix_not_executed`; `docs/KRAKEN.md`, milestone 10 gap 1).
+  Both prefixed instructions carry `REX.W`, which overrides `0x66` (SDM Vol. 2A, 2.2.1.2).
+* **Bytes** (`tests/tls/bytes.sh`): the general-dynamic sequence assembles to
+  `66 48 8d 3d` + `R_X86_64_TLSGD`, `66 66 48 e8` + `R_X86_64_PLT32 __tls_get_addr`
+  (`data16 lea; data16 data16 rex.W call`, 16 bytes), local-dynamic to `48 8d 3d` +
+  `R_X86_64_TLSLD`, `e8` + `R_X86_64_PLT32`, then `R_X86_64_DTPOFF32`: byte for byte what gcc
+  emits (`objdump -dr`). gcc writes the padding as `data16` and `.value 0x6666; rex64`; we emit
+  `.byte` directives with the same bytes.
+* **Tests** (`tests/tls/run.sh`, tls-gen): accessors of a counter defined by the C executable, a
+  variable of a C shared library and variables defined by the generated code (global, local,
+  hidden), under all three code models, linked into a `-no-pie` executable, a PIE, a shared
+  library linked or `dlopen`ed, and `gen_pic.o` linked into a PIE (where ld relaxes general- and
+  local-dynamic, which it only does for the ABI's exact sequences); in the main thread and two
+  more, each accessor's address must be C's, the increments must reach the thread's own
+  instance, and the instances must be distinct; no TEXTREL; lazy and eager binding.
 
 ## Building blocks, encoder, peephole, JSON
 

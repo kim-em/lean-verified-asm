@@ -289,3 +289,28 @@ J6. **No resolver-independence lemma.** Kraken has `step1_withResolver_resolver`
     resolvers, which `rfl` proves for a concrete instruction shape) and proves the step-level
     consequence (`step1_withResolver_of_free`); the syntactic criterion would need a case
     analysis of every `Operation.interp`/`AvxOperation.interp` case.
+
+## Kraken gaps found by milestone 10
+
+1. **No instruction prefixes.** Kraken's `Instr` has `lock` as a flag and no other prefix, so
+   the TLS ABI's general-dynamic padding (`data16` before the `lea`, `data16 data16 rex.W`
+   before the `call`) can only be written as `.byteArray` data directives, which Kraken's
+   semantics does not execute (a non-empty one is `unimplemented`). `Link.generalDynamic_correct`
+   is therefore about the sequence without them (`gdCore`); `generalDynamic_padding` and
+   `gdPrefix_not_executed` record the shape, and `tests/tls/bytes.sh` checks the bytes. A prefix
+   field (or `data16`/`rex64` directives with their decoding effect) would let the theorem cover
+   the emitted code.
+2. **No concurrency.** The semantics runs one thread; `lock` has no effect and `mfence` is a
+   no-op, and there is no memory model (x86-TSO), so the atomics' contracts are sequential: they
+   cannot state atomicity, the absence of tearing, or the seq_cst ordering, which are tested only.
+3. **No `__tls_get_addr` and no dynamic TLS.** Kraken has the thread pointer (`fsBase`) but no
+   module TLS blocks or dynamic thread vector; the dynamic models assume a callee contract
+   (`Link.TlsGetAddrContract`) stated over the link model's `tlsBlock`.
+4. **`kstep` and symbolic widths.** As J3 (and frames gap 8), `kstep` does not step instructions
+   whose width (`w : Width`) or registers are variables; every atomic block is stepped by hand
+   (`step_at` and the `interp` simp set), with cell lemmas (`load_cell`, `store_cell`,
+   `loadAvx_cell`, `storeAvx_cell`) for loads and stores at a symbolic width.
+5. **No 16-byte separation lemmas.** `load_sep`/`store_sep` are for `Width`; the AVX-width
+   accesses `cmpxchg16b` uses (`loadAvx`/`storeAvx` with `checkAlign`) have only the `Effects.All`
+   lemmas, so `Atomic.Wide` proves `loadAvx_cell` and `storeAvx_cell`.
+

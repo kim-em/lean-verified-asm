@@ -111,6 +111,7 @@ static _Alignas(64) unsigned char obj2[64];
 /* ---- Single-threaded checks ---- */
 static void seq_narrow(const struct lxa_fn *f) {
   int n = f->size;
+  if (n < 1 || n > 8) return;
   uint64_t m = mask(n);
   for (int i = 0; i < 64; i++) {
     uint64_t a = rnd() & m, v = rnd() & m;
