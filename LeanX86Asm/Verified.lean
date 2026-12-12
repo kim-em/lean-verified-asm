@@ -265,10 +265,21 @@ instance : Append Fragment := ⟨append⟩
 def cfiAt (f : Fragment) (k : Nat) : List CfiDirective :=
   (f.cfi.filter (·.1 == k)).map (·.2)
 
-/-- The fragment as program items, CFI interleaved. CFI entries beyond the end are dropped. -/
+/-- The CFI entries bucketed by position: entry `k` holds `cfiAt f k`, for `k ≤ prog.length`.
+One pass over the CFI list. -/
+def cfiBuckets (f : Fragment) : Array (List CfiDirective) :=
+  let n := f.prog.length + 1
+  let b := f.cfi.foldl (init := Array.replicate n ([] : List CfiDirective)) fun b (k, c) =>
+    if k < n then b.modify k (c :: ·) else b
+  b.map List.reverse
+
+/-- The fragment as program items, CFI interleaved (each position's entries in list order).
+CFI entries beyond the end are dropped. Linear in the sizes of the program and the CFI list. -/
 def items (f : Fragment) : List (Item x86_64) :=
-  (List.range (f.prog.length + 1)).flatMap fun k =>
-    (f.cfiAt k).map .cfi ++ (f.prog[k]?.map (Item.kraken (A := x86_64))).toList
+  let b := f.cfiBuckets
+  let at_ (k : Nat) : List (Item x86_64) := (b[k]?.getD []).map .cfi
+  (f.prog.zipIdx.flatMap fun (d, k) => at_ k ++ [Item.kraken (A := x86_64) d]) ++
+    at_ f.prog.length
 
 end Fragment
 

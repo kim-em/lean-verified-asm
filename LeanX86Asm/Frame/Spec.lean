@@ -1007,19 +1007,20 @@ in the red zone or not) and every label-closed body that takes the frame invaria
 frame invariant (with the rest of memory changed from `R` to `R'`) and establishes `Q`, the
 procedure goes from `SysV.Call` to `SysV.Ret` with `Q` holding on return. `Q` must read only
 state (`d`) the epilogue does not clobber, typically the result registers. The body sees the
-arguments as on entry (`enterClobbers.Agree t s`). `hbody` is needed only at the layout the
-procedure's layout induces on the body. -/
+arguments as on entry (`enterClobbers.Agree t s`). `hbody` is needed only for the given entry
+state `t` (so its proof may use whatever the caller knows about `t`, such as an argument
+pointing to readable memory) and only at the layout the procedure's layout induces on the
+body. -/
 theorem function_correct (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat)
     (hd : cfg.frameBytes + e < 2 ^ 64) (body : _root_.Program)
     (hlbl : body.usedLabels ⊆ Kraken.Program.labels body)
     [l : WellFormedLayout (fnProg cfg body)] (R R' : Mem 64 → Prop) (ra : Int64)
-    (Q : MachineData → MachineData → Prop) (d : Clobbers)
-    (hdisj : d.disjoint cfg.leaveClobbers = true) (hQ : ∀ t, ReadsOnly d (Q t))
-    (hbody : ∀ t : MachineData,
-      @FragmentSpec body (layoutLeft (layoutRight l))
+    (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData)
+    (hdisj : d.disjoint cfg.leaveClobbers = true) (hQ : ReadsOnly d (Q t))
+    (hbody : @FragmentSpec body (layoutLeft (layoutRight l))
         (fun s => FrameInv cfg e R ra t s ∧ cfg.enterClobbers.Agree t s)
         (fun _ s => FrameInv cfg e R' ra t s ∧ Q t s))
-    (t : MachineData) (hcall : SysV.Call (cfg.frameBytes + e) R ra t) :
+    (hcall : SysV.Call (cfg.frameBytes + e) R ra t) :
     Eventually (step1 (fnProg cfg body).toExecutable)
       (fun st => st.pc = ra ∧ SysV.Ret (cfg.frameBytes + e) R' ra t st.data ∧ Q t st.data)
       ⟨t, (fnProg cfg body).toExecutable.startAddr⟩ := by
@@ -1037,7 +1038,7 @@ theorem function_correct (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat)
   rintro s1 ⟨hinv1, hag1⟩
   refine FragmentSpec.seq_exit (l := layoutRight l) hlbl
     (closed_of_nil (by rw [usedLabels_append, usedLabels_leaveProg]; rfl))
-    (hbody t) ⟨hinv1, hag1⟩ ?_
+    hbody ⟨hinv1, hag1⟩ ?_
   rintro s2 ⟨hinv2, hq2⟩
   refine FragmentSpec.seq_exit (l := layoutRight (layoutRight l))
     (closed_of_nil (usedLabels_leaveProg cfg)) (closed_of_nil rfl)
@@ -1057,7 +1058,7 @@ theorem function_correct (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat)
     exact ⟨h .rbx, h .rbp, h .r12, h .r13, h .r14, h .r15⟩
   · rw [hm4]
     exact Owned.intro hm3 (Int.toBytes_length _ _)
-  · exact Clobbers.frame hdisj (hQ t) (Clobbers.agree_union_self (hag3.trans hag4)) hq2
+  · exact Clobbers.frame hdisj hQ (Clobbers.agree_union_self (hag3.trans hag4)) hq2
 
 /-- The simplest instance: an empty body, for any static configuration. -/
 theorem empty_function_correct (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat)
@@ -1068,8 +1069,8 @@ theorem empty_function_correct (cfg : FrameConfig) (hst : cfg.static = true) (e 
       (fun st => st.pc = ra ∧ SysV.Ret (cfg.frameBytes + e) R ra t st.data)
       ⟨t, (fnProg cfg []).toExecutable.startAddr⟩ := by
   refine eventually_weaken _ _ _ _ (fun _ h => ⟨h.1, h.2.1⟩)
-    (function_correct cfg hst e hd [] (fun _ h => by cases h) R R ra (fun _ _ => True) {}
-      rfl (fun _ _ _ _ h => h) (fun t => ?_) t hcall)
+    (function_correct cfg hst e hd [] (fun _ h => by cases h) R R ra (fun _ _ => True) {} t
+      rfl (fun _ _ _ h => h) ?_ hcall)
   refine FragmentSpec.weaken (FragmentSpec.nil (l := layoutLeft (layoutRight l)) _)
     (fun _ h => h) ?_
   rintro s s' ⟨h, -⟩ rfl
