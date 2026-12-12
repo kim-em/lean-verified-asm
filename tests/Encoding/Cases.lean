@@ -297,6 +297,11 @@ def modifierCases (m : Mode) : G (List Instr) := do
      ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (rip (.add (.sym .plt "SELF") (i64 8)))))),
      ins .W64 (.jmp (.rel (ripRel (.add (.sym .plt "SELF") (i64 4)))) false),
      ins .W64 (.jmp (.rel (ripRel (.add (.sym .plt "SELF") (i64 (-100))))) false),
+     -- The label of the instance before (`PREV`, renamed `i_{k-1}`): a different label, also
+     -- nonzero, different in the two layouts and within rel8 reach.
+     ins .W64 (.call (.rel (ripRel (.sym .plt "PREV"))) false),
+     ins .W64 (.lea (r64 .rcx) (rip (.add (.sym .plt "PREV") (i64 4)))),
+     ins .W64 (.jmp (.rel (ripRel (.sym .plt "PREV"))) false),
      -- Two modifier fixups in one instruction: a GOT displacement and a TLS immediate.
      ins .W64 (.mov (.mem (rip (.sym .got "slot"))) (.imm (.sym .tpoff "tls"))),
      ins .W64 (.add (.mem (rip (.add (.sym .got "ext") (i64 (-4))))) (.imm (.add (.sym .dtpoff "tls") (i64 k))))] ++

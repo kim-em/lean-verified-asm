@@ -50,19 +50,19 @@ def parseMode : String → Option Mode
   | "large" => some .large
   | _ => none
 
-/-- Replace the label `SELF` (plain or with a modifier) by `l` in an expression. -/
-def renameSelfExpr (l : String) : ConstExpr → ConstExpr
-  | .label x => .label (if x = "SELF" then l else x)
-  | .sym m x => .sym m (if x = "SELF" then l else x)
-  | .add a b => .add (renameSelfExpr l a) (renameSelfExpr l b)
-  | .sub a b => .sub (renameSelfExpr l a) (renameSelfExpr l b)
+/-- Rename the labels (plain or with a modifier) of an expression. -/
+def renameExpr (r : String → String) : ConstExpr → ConstExpr
+  | .label x => .label (r x)
+  | .sym m x => .sym m (r x)
+  | .add a b => .add (renameExpr r a) (renameExpr r b)
+  | .sub a b => .sub (renameExpr r a) (renameExpr r b)
   | e => e
 
-/-- Replace the label `SELF` by `l`: in branch targets, and in the memory operand of a `lea` or
-a `mov` load. -/
-def renameSelf (l : String) (i : Instr) : Instr :=
-  let r (x : String) := if x = "SELF" then l else x
-  let re := renameSelfExpr l
+/-- Replace the label `SELF` by `l` and `PREV` by `prev`: in branch targets, and in the memory
+operand of a `lea` or a `mov` load. -/
+def renameSelf (l : String) (i : Instr) (prev := l) : Instr :=
+  let r (x : String) := if x = "SELF" then l else if x = "PREV" then prev else x
+  let re := renameExpr r
   let ra (a : AddrExpr) : AddrExpr := { a with disp := re a.disp }
   match i with
   | .regular aw w (.jcc cc x) lk => .regular aw w (.jcc cc (r x)) lk
@@ -79,7 +79,7 @@ def caseText (c : Case) : String := c.spelling.getD (Kraken.X64.ATT.instr c.inst
 
 def oracleCases (m : Mode) (seed : Nat) : Array Case :=
   ((acceptedCases m seed).filter (·.oracle)).toArray.mapIdx fun k c =>
-    { c with instr := renameSelf s!"i_{k}" c.instr }
+    { c with instr := renameSelf s!"i_{k}" c.instr (prev := s!"i_{k - 1}") }
 
 def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO Unit := do
   IO.FS.createDirAll dir

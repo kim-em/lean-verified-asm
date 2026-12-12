@@ -330,7 +330,9 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes (no
   `@GOTPCREL` with a segment override); `@GOTPCREL` of a symbol the file defines (`i_0`) and
   `@PLT` of one nearby (the instance's own label `SELF`, renamed `i_k`, which is nonzero and
-  differs between the two layouts, and which a `jmp` reaches in rel8, so that `as` emits `EB`):
+  differs between the two layouts, and which a `jmp` reaches in rel8, so that `as` emits `EB`;
+  and the label `PREV` of the instance before, renamed `i_{k-1}`, so that a resolution that
+  used the instruction's own address instead of the label's fails):
   `as` keeps the GOT relocation but resolves `i_k@PLT` (same section) with none, so
   `compare` resolves the plain and `@PLT` references to defined labels itself, with `i_k@PLT`
   at `i_k`, and the text check expects a relocation for every other modifier (and, as for any
