@@ -1,0 +1,345 @@
+/-
+Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+Released under the MIT licence, see the LICENSE file.
+-/
+import Encoding.RoundTrip
+
+/-!
+# Encoder unit tests
+
+Exact expected bytes and fixups for representative forms (cross-checked with GNU `as`, and for
+`nop` with the SDM's table of recommended multi-byte forms), and the three-way classification
+of rejected forms by the checker.
+-/
+
+namespace Encoding
+
+open LeanX86Asm LeanX86Asm.Encode
+
+def parseHexBytes (s : String) : List UInt8 :=
+  (s.splitOn " ").filter (· ≠ "") |>.map fun b =>
+    UInt8.ofNat (b.foldl (fun a c => a * 16 + (if c.isDigit then c.toNat - '0'.toNat else c.toNat - 'a'.toNat + 10)) 0)
+
+def absMem (d : Int) : AddrExpr := { base := none, idx := none, disp := i64 d }
+
+def memE (b : Reg64) (d : ConstExpr) : AddrExpr := { base := some (.reg b), idx := none, disp := d }
+def absE (d : ConstExpr) : AddrExpr := { base := none, idx := none, disp := d }
+
+def mem (b : Reg64) (d : Int := 0) : AddrExpr := { base := some (.reg b), idx := none, disp := i64 d }
+
+/-- `(instruction, branch form, expected bytes, expected fixups)`. Fixups on `SELF` are resolved
+with `SELF` at the instruction's own address. -/
+def byteTests : List (Instr × BranchSize × String × List Fixup) :=
+  let fx (o : Nat) (k : RelocKind) (a : Int) (s := "sym") : Fixup := { offset := o, kind := k, symbol := s, addend := a }
+  [ (ins .W32 (.add (.reg (r32 .rax)) (.imm (i64 1))), .near, "83 c0 01", []),
+    (ins .W32 (.add (.reg (r32 .rax)) (.imm (i64 1000))), .near, "05 e8 03 00 00", []),
+    (ins .W32 (.add (.reg (r32 .rbx)) (.imm (i64 1000))), .near, "81 c3 e8 03 00 00", []),
+    (ins .W8 (.add (.reg (r8 .rax)) (.imm (i64 1))), .near, "04 01", []),
+    (ins .W8 (.add (.reg (r8 .rax)) (.imm (i64 255))), .near, "04 ff", []),
+    (ins .W32 (.add (.reg (r32 .rax)) (.imm (i64 0xffffffff))), .near, "83 c0 ff", []),
+    (ins .W64 (.add (.reg (r64 .rax)) (.imm sym)), .near, "48 05 00 00 00 00", [fx 2 .abs32s 0]),
+    (ins .W32 (.add (.reg (r32 .rbx)) (.imm sym)), .near, "81 c3 00 00 00 00", [fx 2 .abs32 0]),
+    (ins .W8 (.add (.reg (r8 .rax)) (.imm sym)), .near, "04 00", [fx 1 .abs8 0]),
+    (ins .W16 (.add (.reg (.low .rax .W16)) (.imm sym)), .near, "66 05 00 00", [fx 2 .abs16 0]),
+    (ins .W32 (.test (.reg (r32 .rax)) (.imm (i64 1))), .near, "a9 01 00 00 00", []),
+    (ins .W32 (.test (.reg (r32 .rbx)) (.imm (i64 1))), .near, "f7 c3 01 00 00 00", []),
+    (ins .W32 (.test (.reg (r32 .rax)) (.regOrMem (.mem (mem .rbx)))), .near, "85 03", []),
+    (ins .W32 (.xchg (.reg (r32 .rbx)) (r32 .rax)), .near, "93", []),
+    (ins .W32 (.xchg (.reg (r32 .rax)) (r32 .rbx)), .near, "93", []),
+    (ins .W32 (.xchg (.reg (r32 .rax)) (r32 .rax)), .near, "87 c0", []),
+    (ins .W64 (.xchg (.reg (r64 .rax)) (r64 .r8)), .near, "49 90", []),
+    (ins .W32 (.mov (.reg (r32 .rbx)) (.reg (r32 .rax))), .near, "89 c3", []),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.imm (i64 1))), .near, "b8 01 00 00 00", []),
+    (ins .W64 (.mov (.reg (r64 .rax)) (.imm (i64 1))), .near, "48 c7 c0 01 00 00 00", []),
+    (ins .W64 (.mov (.reg (r64 .rax)) (.imm (i64 0xffffffff))), .near, "48 b8 ff ff ff ff 00 00 00 00", []),
+    (ins .W64 (.mov (.reg (r64 .rax)) (.imm (i64 (-1)))), .near, "48 c7 c0 ff ff ff ff", []),
+    (ins .W64 (.mov (.reg (r64 .rax)) (.imm sym)), .near, "48 c7 c0 00 00 00 00", [fx 3 .abs32s 0]),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.imm sym)), .near, "b8 00 00 00 00", [fx 1 .abs32 0]),
+    (ins .W8 (.mov (.reg .ah) (.reg (r8 .rax))), .near, "88 c4", []),
+    (ins .W8 (.mov (.reg (r8 .rsi)) (.reg (r8 .rax))), .near, "40 88 c6", []),
+    (ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 1))), .near, "d1 e0", []),
+    (ins .W32 (.shl (.reg (r32 .rax)) .cl), .near, "d3 e0", []),
+    (ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 255))), .near, "c1 e0 ff", []),
+    (ins .W32 (.add (.mem { base := some (.reg .rbx), idx := none, seg := some .fs }) (.reg (r32 .rax))) (lock := true), .near, "64 f0 01 03", []),
+    (ins .W16 (.add (.mem { base := some (.reg .rbx), idx := none, seg := some .gs }) (.reg (.low .rax .W16))) (aw := .W32) (lock := true), .near, "65 67 66 f0 01 03", []),
+    (ins .W8 (.movs true), .near, "f3 a4", []),
+    (ins .W64 (.stos true), .near, "f3 48 ab", []),
+    (ins .W16 (.popcnt (.low .rbx .W16) (.reg (.low .rax .W16))), .near, "66 f3 0f b8 d8", []),
+    (sse (.movIn .W64 (.xmm .mm0) (.mem (mem .rax))), .near, "f3 0f 7e 00", []),
+    (sse (.movIn .W64 (.xmm .mm0) (.reg (r64 .rax))), .near, "66 48 0f 6e c0", []),
+    (sse (.movOut .W64 (.mem (mem .rax)) (.xmm .mm0)), .near, "66 0f d6 00", []),
+    (sse (.movOut .W64 (.reg (r64 .rax)) (.xmm .mm0)), .near, "66 48 0f 7e c0", []),
+    (sse (.movq (.xmm .mm0) (.xmm .mm1)), .near, "f3 0f 7e c1", []),
+    (sse (.movss (.avx (.xmm .mm0)) (.avx (.xmm .mm1))), .near, "f3 0f 10 c1", []),
+    (sse (.movaps (.avx (.xmm .mm8)) (.avx (.xmm .mm1))), .near, "44 0f 28 c1", []),
+    (ins .W64 (.call (.rel (ripRel sym))), .near, "e8 00 00 00 00", [fx 1 .pc32 (-4)]),
+    (ins .W64 (.jmp (.rel (ripRel sym))), .near, "e9 00 00 00 00", [fx 1 .pc32 (-4)]),
+    (ins .W64 (.jcc .z "sym"), .near, "0f 84 00 00 00 00", [fx 2 .pc32 (-4)]),
+    (ins .W64 (.jcc .z "sym"), .short, "74 00", [fx 1 .pc8 (-1)]),
+    (ins .W64 (.jcc .nz "SELF"), .short, "75 fe", []),
+    (ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), .short, "eb fe", []),
+    (ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), .near, "e9 fb ff ff ff", []),
+    (ins .W64 (.jrcxz "sym"), .short, "e3 00", [fx 1 .pc8 (-1)]),
+    (ins .W64 (.jmp (.reg (r64 .rax))), .near, "ff e0", []),
+    (ins .W64 (.call (.reg (r64 .r11))), .near, "41 ff d3", []),
+    (ins .W64 (.jmp (.mem (mem .rax))), .near, "ff 20", []),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem { base := some .rip, idx := none, disp := ripRel sym }))), .near, "8b 05 00 00 00 00", [fx 2 .pc32 (-4)]),
+    (ins .W32 (.mov (.mem { base := some .rip, idx := none, disp := ripRel sym }) (.imm (i64 5))), .near, "c7 05 00 00 00 00 05 00 00 00", [fx 2 .pc32 (-8)]),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem { base := none, idx := none, disp := sym }))), .near, "8b 04 25 00 00 00 00", [fx 3 .abs32s 0]),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem { base := none, idx := none, disp := i64 0x7fffffff }))), .near, "8b 04 25 ff ff ff 7f", []),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem (mem .rbp)))), .near, "8b 45 00", []),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem (mem .r12)))), .near, "41 8b 04 24", []),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem (mem .r13)))), .near, "41 8b 45 00", []),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem (mem .rax 128)))), .near, "8b 80 80 00 00 00", []),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem (mem .rax (-128))))), .near, "8b 40 80", []),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem { base := some (.reg .rax), idx := none, disp := i64 0xffffffff }))) (aw := .W32), .near, "67 8b 40 ff", []),
+    (ins .W64 (.lea (r64 .rcx) { base := some (.reg .r13), idx := some ⟨.r12, .W32⟩, disp := i64 (-200) }), .near, "4b 8d 8c a5 38 ff ff ff", []),
+    (ins .W32 (.lea (r32 .rcx) { base := some (.reg .rax), idx := some ⟨.rbx, .W32⟩ }), .near, "8d 0c 98", []),
+    (ins .W32 (.lea (r32 .rax) { base := none, idx := none, disp := sym }), .near, "8d 04 25 00 00 00 00", [fx 3 .abs32 0]),
+    (ins .W64 (.movsx (.reg (r64 .rax)) (.reg (r32 .rax))), .near, "48 63 c0", []),
+    (ins .W64 (.movzx (.reg (r64 .rax)) (.reg (.low .rax .W16))), .near, "48 0f b7 c0", []),
+    (ins .W32 (.imul none (.reg (r32 .rax)) (.imm (i64 3))), .near, "6b c0 03", []),
+    (ins .W32 (.imul (some (.reg (r32 .rbx))) (.reg (r32 .rax)) (.imm (i64 3))), .near, "6b d8 03", []),
+    (ins .W32 (.bswap (r32 .rax)), .near, "0f c8", []),
+    (ins .W64 (.push (.imm (i64 1))), .near, "6a 01", []),
+    (ins .W64 (.push (.imm (i64 1000))), .near, "68 e8 03 00 00", []),
+    (ins .W64 (.push (.imm sym)), .near, "68 00 00 00 00", [fx 1 .abs32s 0]),
+    (ins .W16 (.push (.imm (i64 1))), .near, "66 6a 01", []),
+    (ins .W64 (.push (.reg (r64 .r12))), .near, "41 54", []),
+    (ins .W16 (.push (.reg (.low .rax .W16))), .near, "66 50", []),
+    (ins .W64 (.cmpxchg16b (mem .rax)) (lock := true), .near, "f0 48 0f c7 08", []),
+    (ins .W32 (.btc (.mem (mem .rbx)) (.reg (r32 .rax))) (lock := true), .near, "f0 0f bb 03", []),
+    (ins .W32 (.xadd (.mem (mem .rbx)) (r32 .rax)) (lock := true), .near, "f0 0f c1 03", []),
+    (ins .W32 (.btc (.reg (r32 .rax)) (.imm (i64 255))), .near, "0f ba f8 ff", []),
+    (ins .W64 (.prefetch .t0 (mem .rax)), .near, "0f 18 08", []),
+    (ins .W64 .endbr64, .near, "f3 0f 1e fa", []),
+    (ins .W64 .mfence, .near, "0f ae f0", []),
+    (ins .W64 .ud2, .near, "0f 0b", []),
+    (ins .W64 .hlt, .near, "f4", []),
+    (ins .W64 .leave, .near, "c9", []),
+    (ins .W64 .ret, .near, "c3", []),
+    (ins .W64 .cwd, .near, "48 99", []),
+    (ins .W64 .cbw, .near, "48 98", []),
+    (ins .W32 .cbw, .near, "98", []),
+    (ins .W16 .cbw, .near, "66 98", []),
+    (ins .W64 (.nop 1), .near, "90", []),
+    (ins .W64 (.nop 2), .near, "66 90", []),
+    (ins .W64 (.nop 3), .near, "0f 1f 00", []),
+    (ins .W64 (.nop 4), .near, "0f 1f 40 00", []),
+    (ins .W64 (.nop 5), .near, "0f 1f 44 00 00", []),
+    (ins .W64 (.nop 6), .near, "66 0f 1f 44 00 00", []),
+    (ins .W64 (.nop 7), .near, "0f 1f 80 00 00 00 00", []),
+    (ins .W64 (.nop 8), .near, "0f 1f 84 00 00 00 00 00", []),
+    (ins .W64 (.nop 9), .near, "66 0f 1f 84 00 00 00 00 00", []),
+    (ins .W64 (.nop 10), .near, "66 2e 0f 1f 84 00 00 00 00 00", []),
+    (ins .W64 (.nop 11), .near, "66 66 2e 0f 1f 84 00 00 00 00 00", []),
+    -- `moffs` forms, for absolute addresses beyond a 32-bit displacement.
+    (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absMem 0x100000000)))), .near,
+      "48 a1 00 00 00 00 01 00 00 00", []),
+    (ins .W32 (.mov (.mem (absMem (-0x80000001))) (.reg (r32 .rax))), .near,
+      "a3 ff ff ff 7f ff ff ff ff", []),
+    (ins .W8 (.mov (.reg (r8 .rax)) (.regOrMem (.mem { absMem 0x123456789 with seg := some .fs }))),
+      .near, "64 a0 89 67 45 23 01 00 00 00", []),
+    (ins .W16 (.mov (.mem (absMem 0x7fffffffffffffff)) (.reg (.low .rax .W16))), .near,
+      "66 a3 ff ff ff ff ff ff ff 7f", []),
+    (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absMem 0x1234)))), .near,
+      "48 8b 04 25 34 12 00 00", []),
+    (ins .W16 .leave, .near, "66 c9", []),
+    (ins .W64 .leave, .near, "c9", []),
+    -- A branch displacement given as an unanchored symbol is an absolute value.
+    (ins .W64 (.jmp (.rel sym)), .near, "e9 00 00 00 00", [fx 1 .abs32s 0]),
+    (ins .W64 (.call (.rel (symPlus 4))), .near, "e8 00 00 00 00", [fx 1 .abs32s 4]),
+    (ins .W64 (.jmp (.rel (ripRel sym))), .near, "e9 00 00 00 00", [fx 1 .pc32 (-4)]) ]
+
+/-- Failures of the byte tests. -/
+def byteFailures : List String :=
+  byteTests.filterMap fun (i, bs, want, wantFx) =>
+    let att := Kraken.X64.ATT.instr i
+    match encode i bs with
+    | .error e => some s!"{att}: {e}"
+    | .ok f =>
+      let selfFx := f.fixups.filter (·.symbol = "SELF")
+      let bytes := match ({ f with fixups := selfFx } : Fragment).resolve (fun _ => some 0x1000) 0x1000 with
+        | .ok b => b
+        | .error _ => []
+      let rest := f.fixups.filter (·.symbol ≠ "SELF")
+      if bytes == parseHexBytes want && rest == wantFx then none
+      else some s!"{att}: got [{hex bytes}] {repr rest}, want [{want}] {repr wantFx}"
+
+open LeanX86Asm.Decode in
+/-- Decoder, resolver and encoder edge cases. -/
+def edgeFailures : List String :=
+  let dec (s : String) := (decodeList (parseHexBytes s)).toOption
+  let insn (s : String) := (dec s).map (·.1)
+  let rax : Arg Value := .reg ⟨.W64, .low .rax .W64⟩
+  let res32 (k : RelocKind) (a : Int) : Option (List UInt8) :=
+    (({ bytes := [0, 0, 0, 0], fixups := [{ offset := 0, kind := k, symbol := "s", addend := 0 }] }
+      : Fragment).resolve (fun _ => some a) 0).toOption
+  let res8 (a : Int) : Option (List UInt8) :=
+    (({ bytes := [0], fixups := [{ offset := 0, kind := .abs8, symbol := "s", addend := 0 }] }
+      : Fragment).resolve (fun _ => some a) 0).toOption
+  let res16 (a : Int) : Option (List UInt8) :=
+    (({ bytes := [0, 0], fixups := [{ offset := 0, kind := .abs16, symbol := "s", addend := 0 }] }
+      : Fragment).resolve (fun _ => some a) 0).toOption
+  -- PC-relative fields at offset 0 of a fragment at 0: the value is `S + A`.
+  let res16pc (a : Int) : Option (List UInt8) :=
+    (({ bytes := [0, 0], fixups := [{ offset := 0, kind := .pc16, symbol := "s", addend := 0 }] }
+      : Fragment).resolve (fun _ => some a) 0).toOption
+  let res8pc (a : Int) : Option (List UInt8) :=
+    (({ bytes := [0], fixups := [{ offset := 0, kind := .pc8, symbol := "s", addend := 0 }] }
+      : Fragment).resolve (fun _ => some a) 0).toOption
+  let bytesOf (i : Instr) : Option (List UInt8) := (encode i).toOption.map (·.bytes)
+  let far : Mem Value := { base := none, index := none, disp := .const (2 ^ 63) }
+  let checks : List (String × Bool) := [
+    ("movabs immediate 2^63 is rejected",
+      encodeNorm .near { mnem := .mov, size := .W64, args := [rax, .imm (.const (2 ^ 63))] }
+        matches .error (.immOutOfRange ..)),
+    ("movabs immediate 2^64 + 1 is rejected",
+      encodeNorm .near { mnem := .mov, size := .W64, args := [rax, .imm (.const (2 ^ 64 + 1))] }
+        matches .error (.immOutOfRange ..)),
+    ("movabs immediate -2^63 is accepted",
+      encodeNorm .near { mnem := .mov, size := .W64, args := [rax, .imm (.const (-2 ^ 63))] }
+        matches .ok _),
+    ("moffs address 2^63 is rejected",
+      encodeNorm .near { mnem := .mov, size := .W64, args := [rax, .mem far] }
+        matches .error (.dispOutOfRange _)),
+    ("a non-accumulator absolute load beyond 32 bits is rejected",
+      encode (ins .W64 (.mov (.reg (r64 .rbx)) (.regOrMem (.mem (absMem 0x100000000)))))
+        matches .error (.dispOutOfRange _)),
+    ("32-bit leave is rejected", encode (ins .W32 .leave) matches .error (.invalidOperands _)),
+    ("a short branch with an absolute symbolic displacement is unsupported",
+      encode (ins .W64 (.jmp (.rel sym))) .short matches .error (.unsupported _)),
+    ("lock ret doesn't decode", dec "f0 c3" == none),
+    ("lock add to a register doesn't decode", dec "f0 01 c3" == none),
+    ("lock cmp doesn't decode", dec "f0 39 03" == none),
+    ("lock add to memory decodes", dec "f0 01 03" != none),
+    ("xchg %rax, %rcx (87 /r) decodes canonically", insn "48 87 c8" == insn "48 91" ∧ insn "48 91" != none),
+    ("xchg %ax, %cx (87 /r) decodes canonically", insn "66 87 c8" == insn "66 91" ∧ insn "66 91" != none),
+    ("66 0F D6 register form is movq", insn "66 0f d6 c1" == insn "f3 0f 7e c8" ∧ dec "66 0f d6 c1" != none),
+    ("67 A1 decodes", dec "67 a1 00 00 00 80" != none),
+    ("66 C9 decodes to a 16-bit leave",
+      dec "66 c9" == some ({ mnem := .leave, size := .W16 }, 2)),
+    ("decode reads at an offset",
+      (decode (ByteArray.mk #[0x90, 0xc3, 0x90]) 1).toOption == some ({ mnem := .ret }, 1)),
+    ("decode at the end is truncated", decode (ByteArray.mk #[0x90]) 1 matches .error .truncated),
+    ("R_X86_64_32S accepts an unsigned spelling of a sign-extended address",
+      res32 .abs32s 0xffffffff80000000 == some [0, 0, 0, 0x80]),
+    ("R_X86_64_32S rejects 0x80000000",
+      res32 .abs32s 0x80000000 == none),
+    ("R_X86_64_32 accepts a negative spelling of a 32-bit address",
+      res32 .abs32 (-2 ^ 64 + 0xfffffffe) == some [0xfe, 0xff, 0xff, 0xff]),
+    ("a PC-relative displacement wraps around the address space",
+      (do
+        let f ← (encode (ins .W64 (.jmp (.rel (ripRel (.label "t")))))).toOption
+        (f.resolve (fun _ => some 0x10) 0xfffffffffffffff0).toOption) == some [0xe9, 27, 0, 0, 0]),
+    ("R_X86_64_8 accepts 0xffffffffffffffff", res8 0xffffffffffffffff == some [0xff]),
+    ("R_X86_64_8 accepts 255 and -128", res8 255 == some [0xff] ∧ res8 (-128) == some [0x80]),
+    ("R_X86_64_8 rejects 256", res8 256 == none),
+    ("32-bit lea with an unsigned displacement",
+      bytesOf (ins .W32 (.lea (r32 .rcx) { base := some (.reg .rax), idx := none, disp := i64 0xffffffff }))
+        == some [0x8d, 0x48, 0xff]),
+    ("16-bit lea with an unsigned displacement",
+      bytesOf (ins .W16 (.lea (.low .rcx .W16) { base := some (.reg .rax), idx := none, disp := i64 0x80000000 }))
+        == some [0x66, 0x8d, 0x88, 0, 0, 0, 0x80]),
+    ("64-bit lea with an unsigned displacement is rejected",
+      encode (ins .W64 (.lea (r64 .rcx) { base := some (.reg .rax), idx := none, disp := i64 0xffffffff }))
+        matches .error (.dispOutOfRange _)),
+    ("movabs of a symbol on request",
+      (encode (ins .W64 (.mov (.reg (r64 .r11)) (.imm (symPlus 8)))) .near (movabs := true)).toOption.map
+        (fun f => (f.bytes, f.fixups)) ==
+        some ([0x49, 0xbb, 0, 0, 0, 0, 0, 0, 0, 0],
+              [{ offset := 2, kind := .abs64, symbol := "sym", addend := 8 }])),
+    ("movabs of a small constant on request",
+      (encode (ins .W64 (.mov (.reg (r64 .rax)) (.imm (i64 1)))) .near (movabs := true)).toOption.map
+        (·.bytes) == some [0x48, 0xb8, 1, 0, 0, 0, 0, 0, 0, 0]),
+    ("a symbolic mov defaults to the small code model",
+      (encode (ins .W64 (.mov (.reg (r64 .r11)) (.imm sym)))).toOption.map (·.bytes) ==
+        some [0x49, 0xc7, 0xc3, 0, 0, 0, 0]),
+    ("32-bit lea displacement 2^32 is rejected",
+      encode (ins .W32 (.lea (r32 .rcx) { base := some (.reg .rax), idx := none, disp := i64 (2 ^ 32) }))
+        matches .error (.dispOutOfRange _)),
+    ("32-bit lea displacement given as a sum",
+      bytesOf (ins .W32 (.lea (r32 .rcx) (memE .rax (.add (i64 0x7fffffff) (i64 0x80000000)))))
+        == some [0x8d, 0x48, 0xff]),
+    ("a negated 32-bit address displacement",
+      bytesOf (ins .W32 (.mov (.reg (r32 .rbx)) (.regOrMem (.mem (memE .rax (i64 (-2147483649))))))
+        (aw := .W32)) == some [0x67, 0x8b, 0x98, 0xff, 0xff, 0xff, 0x7f]),
+    ("movb $-129", bytesOf (ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-129))))) == some [0xb0, 0x7f]),
+    ("movb $-256 is rejected", encode (ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-256)))))
+      matches .error (.immOutOfRange ..)),
+    ("pshufd $-1", bytesOf (sse (.pshufd (.avx (.xmm .mm1)) (.avx (.xmm .mm0)) (i64 (-1)))) ==
+      some [0x66, 0x0f, 0x70, 0xc8, 0xff]),
+    ("pshufd $-129 is rejected", encode (sse (.pshufd (.avx (.xmm .mm1)) (.avx (.xmm .mm0)) (i64 (-129))))
+      matches .error (.immOutOfRange ..)),
+    ("shl $-1 is rejected", encode (ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 (-1)))))
+      matches .error (.immOutOfRange ..)),
+    ("R_X86_64_8 bit-field range", res8 (-256) == some [0] ∧ res8 (-257) == none ∧ res8 (-129) == some [0x7f]),
+    ("R_X86_64_16 bit-field range", res16 (-65536) == some [0, 0] ∧ res16 (-65537) == none ∧
+      res16 (-32769) == some [0xff, 0x7f] ∧ res16 65536 == none),
+    ("movabs of a symbolic absolute load",
+      (encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absE sym)))))
+        .near (movabs := true)).toOption.map (fun f => (f.bytes, f.fixups)) ==
+        some ([0x48, 0xa1, 0, 0, 0, 0, 0, 0, 0, 0], [{ offset := 2, kind := .abs64, symbol := "sym", addend := 0 }])),
+    ("a symbolic absolute load defaults to the small code model",
+      (encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absE sym)))))).toOption.map
+        (·.fixups) == some [{ offset := 4, kind := .abs32s, symbol := "sym", addend := 0 }]),
+    ("a symbolic moffs address normalises to 64 bits",
+      (LeanX86Asm.Decode.normalise (fun _ => some 0x123456789) 0
+        (ins .W64 (.mov (.mem (absE sym)) (.reg (r64 .rax)))) .near (movabs := true)).toOption ==
+        some { mnem := .mov, args := [.mem { base := none, index := none, disp := 0x123456789 }, .reg ⟨.W64, .low .rax .W64⟩] }),
+    ("0F 1F /0 with a register is a 3-byte nop", dec "0f 1f c0" == some ({ mnem := .nop 3 }, 3)),
+    ("push and pop through ModRM with a register",
+      insn "ff f0" == insn "50" ∧ insn "8f c0" == insn "58" ∧ insn "66 41 ff f1" == insn "66 41 51" ∧
+        insn "50" != none ∧ insn "66 41 51" != none),
+    ("nop 12 is rejected", encode (ins .W64 (.nop 12)) matches .error (.nopLength 12)),
+    ("as's 10- and 11-byte padding nops decode",
+      dec "66 2e 0f 1f 84 00 00 00 00 00" == some ({ mnem := .nop 10 }, 10) ∧
+      dec "2e 66 0f 1f 84 00 00 00 00 00" == some ({ mnem := .nop 10 }, 10) ∧
+      dec "66 66 2e 0f 1f 84 00 00 00 00 00" == some ({ mnem := .nop 11 }, 11)),
+    ("CS and repeated 66 prefixes only on nop", dec "2e 01 c0" == none ∧ dec "66 66 01 c0" == none),
+    ("an instruction longer than 15 bytes doesn't decode",
+      decodeList (parseHexBytes "64 67 66 f0 48 81 84 08 00 00 00 00 00 00 00 00")
+        matches .error (.invalid _)),
+    ("a 15-byte instruction decodes with bytes after it",
+      dec "64 67 66 f0 81 84 08 00 00 00 00 00 00 00 00 c3" != none),
+    ("a short list is truncated", decodeList (parseHexBytes "48 81") matches .error .truncated),
+    ("R_X86_64_PC16 bit-field range",
+      res16pc (-65536) == some [0, 0] ∧ res16pc (-65537) == none ∧ res16pc 65535 == some [0xff, 0xff] ∧
+        res16pc 65536 == none ∧ res16pc 0x8000 == some [0, 0x80]),
+    ("R_X86_64_PC8 stays signed", res8pc 127 == some [0x7f] ∧ res8pc 128 == none ∧
+      res8pc (-128) == some [0x80] ∧ res8pc (-129) == none),
+    ("a redundant REX on nop counts in its length",
+      dec "40 90 c3" == some ({ mnem := .nop 2 }, 2)),
+    ("a 16-bit bswap doesn't decode", dec "66 0f c8" == none),
+    ("an unanchored branch displacement resolves to its value",
+      (do
+        let f ← (encode (ins .W64 (.jmp (.rel (.label "offset"))))).toOption
+        let bytes ← (f.resolve (fun _ => some 16) 0x1000).toOption
+        (decodeList bytes).toOption) == some ({ mnem := .jmp, args := [.imm 16] }, 5)) ]
+  checks.filterMap fun (d, ok) => if ok then none else some d
+
+/-- Failures of the three-way classification. -/
+def classificationFailures (m : Mode) (seed : Nat) : List String :=
+  let all : FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16]
+  let unenc := (unencodable ++ unencodableUnprintable).map (fun (d, i) => (d, i)) ++
+    (highByteCases m seed).map fun i => ("high byte with REX", i)
+  (unenc.filterMap fun (d, i) =>
+    match checkInstr all i with
+    | .error (.unencodable _) => none
+    | .error e => some s!"{d} ({Kraken.X64.ATT.instr i}): want unencodable, got {e}"
+    | .ok _ => some s!"{d} ({Kraken.X64.ATT.instr i}): want unencodable, accepted") ++
+  (featureGated.flatMap fun (f, i) =>
+    let att := Kraken.X64.ATT.instr i
+    (match checkInstr (all.filter (· ≠ f)) i with
+     | .error (.featureDisabled g) => if g = f then [] else [s!"{att}: wrong feature {g}"]
+     | _ => [s!"{att}: want feature {f} disabled"]) ++
+    (match checkInstr [f] i with
+     | .ok _ => []
+     | .error e => [s!"{att}: rejected with {f} enabled: {e}"])) ++
+  (unsupported.filterMap fun (d, i) =>
+    match checkInstr all i with
+    | .error (.unsupported _) => none
+    | .error e => some s!"{d}: want unsupported, got {e}"
+    | .ok _ => some s!"{d}: want unsupported, accepted")
+
+end Encoding

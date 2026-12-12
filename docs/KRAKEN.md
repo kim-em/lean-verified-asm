@@ -47,3 +47,14 @@ Candidates for further fork changes (see `LeanX86Asm/Feasibility/`):
 6. Specs can only be stepped at literal instruction indices, so a fragment can't be proved once
    and reused at any position.
 7. Kraken's `assert!`-in-`run_meta` tests only log a PANIC and never fail the build.
+
+## Kraken gaps found by the encoder (milestone 3)
+
+8. Printer: `nop N` is read by GNU `as` as a memory operand; needs a multi-byte nop spelling.
+9. Printer: `%rip`-relative and absolute addresses at 32-bit address size are not expressible
+   (need `addr32`/`%eip`).
+10. Printer: 8-bit `cbw`/`cwd` print as `cltq`/`cqto` (no hardware form; should be rejected or
+    printed distinctly).
+11. Printer: `jmp`/`call` to `.rel (.int64 k)` prints `jmp k`, which `as` reads as absolute.
+12. Missing: `notrack`, `bt`/`bts`/`btr`, scalar SSE arithmetic/compares/conversions,
+    `andps`-family bitwise ops.
