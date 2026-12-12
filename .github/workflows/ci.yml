@@ -81,9 +81,12 @@ jobs:
       - name: Calls and varargs harness (quick)
         run: tests/calls-harness.sh quick
 
+      - name: Frames harness (quick)
+        run: tests/frames/run.sh 300 1 2
+
       - name: Audit theorem dependencies
         run: |
-          lake build audit tests data-oracle link-oracle calls-harness
+          lake build audit tests data-oracle link-oracle calls-harness frames-gen
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
           lake exe audit --theorems-only Tests CallTests
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
@@ -91,6 +94,8 @@ jobs:
           lake exe audit ProgramTests
           lake exe audit LinkSample LinkTests LinkOracle
           lake exe audit DataOracle
+          lake exe audit CallsHarness
+          lake exe audit FramesGen
           lake exe audit Audit
 
       - name: Audit sources for forbidden constructs

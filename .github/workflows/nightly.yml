@@ -45,5 +45,9 @@ jobs:
       - name: Calls and varargs harness (long, several seeds)
         run: for seed in 1 2 3 $(date +%j); do tests/calls-harness.sh long "$seed"; done
 
+      - name: Frames harness (long)
+        # Ten fresh seeds a night (from the run number), 2000 random frames each.
+        run: tests/frames/run.sh 2000 $(seq $((${{ github.run_number }} * 10)) $((${{ github.run_number }} * 10 + 9)))
+
       - name: Audit
         run: lake build audit && lake exe audit && scripts/audit_source.py

@@ -82,3 +82,8 @@ srcDir = "tests"
 name = "calls-harness"
 root = "CallsHarness"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "frames-gen"
+root = "FramesGen"
+srcDir = "tests"
