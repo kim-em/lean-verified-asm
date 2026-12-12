@@ -289,3 +289,22 @@ J6. **No resolver-independence lemma.** Kraken has `step1_withResolver_resolver`
     resolvers, which `rfl` proves for a concrete instruction shape) and proves the step-level
     consequence (`step1_withResolver_of_free`); the syntactic criterion would need a case
     analysis of every `Operation.interp`/`AvxOperation.interp` case.
+
+## Kraken gaps found by milestone 7
+
+The JSON program format (`LeanX86Asm.Json`, `docs/ASM.md`, "JSON") encodes Kraken's AST
+directly. None of these blocks it; they shape it.
+
+I1. **No serialisation of the AST.** Kraken has a printer and a parser for AT&T text, but the
+    parser uses `@[implemented_by]` (it may only be used in tests here), and the printer is not
+    injective on the whole AST (printer gaps 1–3), so text cannot be the interchange format
+    with a proved round trip. There are no `ToJson`/`FromJson` instances either. The JSON
+    encoding of every `Operation`/`AvxOperation` constructor is defined here, with field names
+    of our choosing where Kraken's constructor arguments are unnamed (`dst`, `src`, `count`,
+    …), and `decInstr (encInstr i) = .ok i` is proved here.
+I2. **Width indices the constructors do not use.** `AvxOperation.movss`, `movsd` and the
+    `sha256*` operations take 128-bit operands but are constructors of `AvxOperation w` for
+    every `w`, so `Instr.avx aw .W512 (.movss …)` is a valid term; similarly `setcc`,
+    `cmpxchg16b` and `bswap` are not restricted to the widths they exist at. The JSON format
+    must carry the index (`vsize`, `size`) to round-trip such terms; the checker rejects the
+    meaningless ones.

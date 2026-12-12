@@ -10,7 +10,38 @@
 
 ## Available
 
-- `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
+- **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
+  API", "The CLI"):
+  - **JSON format, version 1** (`LeanX86Asm.Json.*`): `Program.toJson`/`fromJson` and
+    `toJsonString`/`fromJsonString` for `Program x86_64`, every section, symbol, item, CFI
+    directive and `.loc`, and every Kraken `Operation`/`AvxOperation` constructor with its
+    operands and `ConstExpr` (sym modifiers included). Unknown versions, formats,
+    architectures and fields are refused; errors carry the JSON path. JSON Schema
+    `schema/program.schema.json` (draft 2020-12).
+  - **Proved:** `JsonFmt.fromJson_toJson : Program.fromJson p.toJson = .ok p` for every program
+    (and `X64.decInstr_encInstr` for every instruction), at the `Lean.Json` level. The text
+    layer (Lean core's JSON printer/parser) is tested on generated programs covering every
+    constructor (`tests/JsonTests.lean`, in `lake test`).
+  - **Phase-safe API** (`LeanX86Asm.Interface`): `Target` (code model, features, CET and its
+    landing pads, initial-exec TLS in PIC, stack protector), `check : Target → Program x86_64 →
+    Except (Array Error) CheckedProgram` (structural checker, instruction checker, link checker,
+    CET landing pads: required for global functions and address-taken local ones), `print`,
+    `emit`, `emitJson`. `CheckedProgram` has a private constructor and carries the proof;
+    lemmas `wellFormed`, `checkLink`, `instr_ok`, `landingPads`, `check_ok_iff`.
+  - **CLI** `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
+    [--stack-protector] [--peephole] [--emit=asm|obj]`: the whole pipeline; documented exit
+    codes 0–5; `--peephole`, `--emit=obj` and `--stack-protector` give "not yet supported"
+    (exit 2).
+  - **Tests:** `tests/json/run.py` (CI): schema validation of 6 valid and 21 invalid fixtures
+    (each invalid one with its expected exit code and error, from the schema, the decoder or
+    the checker) and of 21 generated programs; the CLI on 36 fixture cases and the 19
+    checkable generated programs (jump tables and constant pools in every code model and CET
+    mode), each run twice and compared byte for byte, assembled with `as --fatal-warnings`;
+    `hello.json` linked and run (PIE and non-PIE); the DWARF line table of
+    `debug_lines.json` maps every instruction to its `.loc` (`objdump --dwarf=decodedline`,
+    `readelf --debug-dump=line`); the IBT note under `--cet`. `lake test`: text round trip,
+    version refusal, determinism and constant-pool label order. `tests/cli-smoke.sh`: exit
+    codes.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
   (`bc1dada04`).
@@ -246,8 +277,6 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   the general-dynamic padding bytes, and local-dynamic needs reasoning across the call to
   `__tls_get_addr` (`Link.TlsGetAddrSpec` states the assumed contract). The link oracle runs
   both.
-- The CLI's own `Cli.CodeModel` is not yet tied to the program layer's `CodeModel` (the
-  pipeline is milestone 7).
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
@@ -285,6 +314,15 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   functions) is not covered yet. Both the classifier and the frame emitter are now on this
   branch; wiring the frame emitter into the calls harness is still to do.
 
-- The CLI interface is `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...]
-  [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; the JSON program format is
-  not defined yet (milestone 7).
+- **Targeting the library from another language**: write the JSON format (`docs/ASM.md`,
+  "JSON"; `schema/program.schema.json`; `tests/json/valid/hello.json` is a complete example)
+  and run `lean-x86asm input.json -o out.s` with the target's flags; exit code 4 lists every
+  checker error with its JSON path. From Lean, call `LeanX86Asm.check`/`print` (or `emit`)
+  with a `Target`. Integers in the JSON are exact: do not round 64-bit values through
+  doubles.
+- Under `--cet` the checker requires `endbr64` at every global or weak function and every
+  local function whose address is taken; pass the landing pads of `Jump.table` fragments
+  (`Linked.landingPads`) in `Target.landingPads` (the CLI cannot: jump tables under
+  `Cet.endbr` need the Lean API, or use `Cet.notrack`).
+- `--stack-protector` is refused until milestone 11 (`Target.stackProtector` makes `check`
+  fail), rather than silently producing unprotected code.
