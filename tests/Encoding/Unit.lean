@@ -20,6 +20,8 @@ def parseHexBytes (s : String) : List UInt8 :=
   (s.splitOn " ").filter (· ≠ "") |>.map fun b =>
     UInt8.ofNat (b.foldl (fun a c => a * 16 + (if c.isDigit then c.toNat - '0'.toNat else c.toNat - 'a'.toNat + 10)) 0)
 
+def absMem (d : Int) : AddrExpr := { base := none, idx := none, disp := i64 d }
+
 def mem (b : Reg64) (d : Int := 0) : AddrExpr := { base := some (.reg b), idx := none, disp := i64 d }
 
 /-- `(instruction, branch form, expected bytes, expected fixups)`. Fixups on `SELF` are resolved
@@ -125,7 +127,24 @@ def byteTests : List (Instr × BranchSize × String × List Fixup) :=
     (ins .W64 (.nop 6), .near, "66 0f 1f 44 00 00", []),
     (ins .W64 (.nop 7), .near, "0f 1f 80 00 00 00 00", []),
     (ins .W64 (.nop 8), .near, "0f 1f 84 00 00 00 00 00", []),
-    (ins .W64 (.nop 9), .near, "66 0f 1f 84 00 00 00 00 00", []) ]
+    (ins .W64 (.nop 9), .near, "66 0f 1f 84 00 00 00 00 00", []),
+    -- `moffs` forms, for absolute addresses beyond a 32-bit displacement.
+    (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absMem 0x100000000)))), .near,
+      "48 a1 00 00 00 00 01 00 00 00", []),
+    (ins .W32 (.mov (.mem (absMem (-0x80000001))) (.reg (r32 .rax))), .near,
+      "a3 ff ff ff 7f ff ff ff ff", []),
+    (ins .W8 (.mov (.reg (r8 .rax)) (.regOrMem (.mem { absMem 0x123456789 with seg := some .fs }))),
+      .near, "64 a0 89 67 45 23 01 00 00 00", []),
+    (ins .W16 (.mov (.mem (absMem 0x7fffffffffffffff)) (.reg (.low .rax .W16))), .near,
+      "66 a3 ff ff ff ff ff ff ff 7f", []),
+    (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absMem 0x1234)))), .near,
+      "48 8b 04 25 34 12 00 00", []),
+    (ins .W16 .leave, .near, "66 c9", []),
+    (ins .W64 .leave, .near, "c9", []),
+    -- A branch displacement given as an unanchored symbol is an absolute value.
+    (ins .W64 (.jmp (.rel sym)), .near, "e9 00 00 00 00", [fx 1 .abs32s 0]),
+    (ins .W64 (.call (.rel (symPlus 4))), .near, "e8 00 00 00 00", [fx 1 .abs32s 4]),
+    (ins .W64 (.jmp (.rel (ripRel sym))), .near, "e9 00 00 00 00", [fx 1 .pc32 (-4)]) ]
 
 /-- Failures of the byte tests. -/
 def byteFailures : List String :=
@@ -141,6 +160,61 @@ def byteFailures : List String :=
       let rest := f.fixups.filter (·.symbol ≠ "SELF")
       if bytes == parseHexBytes want && rest == wantFx then none
       else some s!"{att}: got [{hex bytes}] {repr rest}, want [{want}] {repr wantFx}"
+
+open LeanX86Asm.Decode in
+/-- Decoder, resolver and encoder edge cases. -/
+def edgeFailures : List String :=
+  let dec (s : String) := (decodeList (parseHexBytes s)).toOption
+  let insn (s : String) := (dec s).map (·.1)
+  let rax : Arg Value := .reg ⟨.W64, .low .rax .W64⟩
+  let res32 (k : RelocKind) (a : Int) : Option (List UInt8) :=
+    (({ bytes := [0, 0, 0, 0], fixups := [{ offset := 0, kind := k, symbol := "s", addend := 0 }] }
+      : Fragment).resolve (fun _ => some a) 0).toOption
+  let far : Mem Value := { base := none, index := none, disp := .const (2 ^ 63) }
+  let checks : List (String × Bool) := [
+    ("movabs immediate 2^63 is rejected",
+      encodeNorm .near { mnem := .mov, size := .W64, args := [rax, .imm (.const (2 ^ 63))] }
+        matches .error (.immOutOfRange ..)),
+    ("movabs immediate 2^64 + 1 is rejected",
+      encodeNorm .near { mnem := .mov, size := .W64, args := [rax, .imm (.const (2 ^ 64 + 1))] }
+        matches .error (.immOutOfRange ..)),
+    ("movabs immediate -2^63 is accepted",
+      encodeNorm .near { mnem := .mov, size := .W64, args := [rax, .imm (.const (-2 ^ 63))] }
+        matches .ok _),
+    ("moffs address 2^63 is rejected",
+      encodeNorm .near { mnem := .mov, size := .W64, args := [rax, .mem far] }
+        matches .error (.dispOutOfRange _)),
+    ("a non-accumulator absolute load beyond 32 bits is rejected",
+      encode (ins .W64 (.mov (.reg (r64 .rbx)) (.regOrMem (.mem (absMem 0x100000000)))))
+        matches .error (.dispOutOfRange _)),
+    ("32-bit leave is rejected", encode (ins .W32 .leave) matches .error (.invalidOperands _)),
+    ("a short branch with an absolute symbolic displacement is unsupported",
+      encode (ins .W64 (.jmp (.rel sym))) .short matches .error (.unsupported _)),
+    ("lock ret doesn't decode", dec "f0 c3" == none),
+    ("lock add to a register doesn't decode", dec "f0 01 c3" == none),
+    ("lock cmp doesn't decode", dec "f0 39 03" == none),
+    ("lock add to memory decodes", dec "f0 01 03" != none),
+    ("xchg %rax, %rcx (87 /r) decodes canonically", insn "48 87 c8" == insn "48 91" ∧ insn "48 91" != none),
+    ("xchg %ax, %cx (87 /r) decodes canonically", insn "66 87 c8" == insn "66 91" ∧ insn "66 91" != none),
+    ("66 0F D6 register form is movq", insn "66 0f d6 c1" == insn "f3 0f 7e c8" ∧ dec "66 0f d6 c1" != none),
+    ("67 A1 decodes", dec "67 a1 00 00 00 80" != none),
+    ("66 C9 decodes to a 16-bit leave",
+      dec "66 c9" == some ({ mnem := .leave, size := .W16 }, 2)),
+    ("decode reads at an offset",
+      (decode (ByteArray.mk #[0x90, 0xc3, 0x90]) 1).toOption == some ({ mnem := .ret }, 1)),
+    ("decode at the end is truncated", decode (ByteArray.mk #[0x90]) 1 matches .error .truncated),
+    ("R_X86_64_32S accepts an unsigned spelling of a sign-extended address",
+      res32 .abs32s 0xffffffff80000000 == some [0, 0, 0, 0x80]),
+    ("R_X86_64_32S rejects 0x80000000",
+      res32 .abs32s 0x80000000 == none),
+    ("R_X86_64_32 accepts a negative spelling of a 32-bit address",
+      res32 .abs32 (-2 ^ 64 + 0xfffffffe) == some [0xfe, 0xff, 0xff, 0xff]),
+    ("an unanchored branch displacement resolves to its value",
+      (do
+        let f ← (encode (ins .W64 (.jmp (.rel (.label "offset"))))).toOption
+        let bytes ← (f.resolve (fun _ => some 16) 0x1000).toOption
+        (decodeList bytes).toOption) == some ({ mnem := .jmp, args := [.imm 16] }, 5)) ]
+  checks.filterMap fun (d, ok) => if ok then none else some d
 
 /-- Failures of the three-way classification. -/
 def classificationFailures (m : Mode) (seed : Nat) : List String :=

@@ -14,7 +14,8 @@ instructions (8- or 32-bit displacements and immediates whatever their value, th
 register-to-register forms of `mov`, legacy prefixes in any order), so that GNU `as`'s choices
 decode too. It rejects bytes outside that language with `DecodeError.invalid`, including
 prefixes that an instruction doesn't use (a stray `0x66`, `REX.W`, `rep`, segment override or
-`0x67`).
+`0x67`) and `lock` where the encoder rejects it (an instruction that isn't lockable, or one
+without a memory destination).
 
 Branch targets are decoded as their displacement from the end of the instruction (Kraken's `.rel`
 convention), so decoding doesn't depend on `pc` except through the bytes it reads.
@@ -174,6 +175,8 @@ def done (c : Ctx) (u : Uses) (mnem : Mnem) (size : Width) (args : List (Arg Int
   let n : NormInstr Int := { mnem, size, addr := c.aw, lock := c.pfx.lock, rep, args }
   if c.pfx.addr32 ∧ !(n.hasMem || mnem.usesAddrSize) then fail "an unused 0x67 prefix"
   if c.pfx.seg.isSome ∧ !n.hasMem then fail "a segment prefix without a memory operand"
+  if c.pfx.lock ∧ !(mnem.lockable && (args.head?.map Arg.isMem).getD false) then
+    fail "a lock prefix on an instruction that isn't lockable or has no memory destination"
   return n
 
 def accOf (w : Width) : Arg Int := .reg ⟨w, .low .rax w⟩
@@ -289,7 +292,9 @@ def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
   | 0xD6 =>
     unless (← c.mand) = .p66 do fail "0F D6 without 66"
     let m ← ModRM.read
-    done c mand .movdOut .W64 [← rmMem c m, regXmm c m]
+    -- The register form is `movq %xmm(reg), %xmm(rm)`, the same instruction as `F3 0F 7E`.
+    if m.md = 3 then done c mand .movqXX .W64 [← rmXmm c m, regXmm c m]
+    else done c mand .movdOut .W64 [← rmMem c m, regXmm c m]
   | 0xAE =>
     if (← byte) = 0xF0 then done c {} .mfence .W64 [] else fail "0F AE other than mfence"
   | 0xAF =>
@@ -389,7 +394,11 @@ def decode1 (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     let w := c.size (o % 2 = 0)
     let m ← ModRM.read
     let mn := if o < 0x86 then Mnem.test else if o < 0x88 then .xchg else .mov
-    done c sized mn w [← rmGpr c w m, regGpr c w m]
+    let dst ← rmGpr c w m
+    let src := regGpr c w m
+    -- `xchg` of the accumulator with another register is canonically `xchg r, acc`.
+    if o = 0x87 ∧ dst = accOf w ∧ src ≠ accOf w then done c sized mn w [src, dst]
+    else done c sized mn w [dst, src]
   | 0x8A | 0x8B =>
     let w := c.size (o = 0x8A)
     let m ← ModRM.read
@@ -405,6 +414,12 @@ def decode1 (c : Ctx) (total : Nat) : D (NormInstr Int) := do
   | 0x90 => done c { opsize := true } (.nop (if c.pfx.opsize then 2 else 1)) .W64 []
   | 0x98 => done c sized .cbw (c.size false) []
   | 0x99 => done c sized .cwd (c.size false) []
+  | 0xA0 | 0xA1 | 0xA2 | 0xA3 =>
+    -- `moffs`: the accumulator and an absolute address of the address size.
+    let w := c.size (o % 2 = 0)
+    let disp ← if c.pfx.addr32 then leInt 4 else leInt 8
+    let mem := Arg.mem { base := none, index := none, disp, seg := c.pfx.seg }
+    done c sized .mov w (if o < 0xA2 then [accOf w, mem] else [mem, accOf w])
   | 0xA4 | 0xA5 | 0xAA | 0xAB =>
     let rep ← match c.pfx.rep with
       | none => pure false | some .f3 => pure true | some .f2 => fail "repne on movs/stos"
@@ -427,7 +442,7 @@ def decode1 (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     unless m.reg = 0 do fail "C6/C7 /1-/7"
     let dst ← rmGpr c w m
     done c sized .mov w [dst, .imm (← immZ w)]
-  | 0xC9 => done c {} .leave .W64 []
+  | 0xC9 => done c { opsize := true } .leave c.size64 []
   | 0xE3 => done c {} .jrcxz .W64 [.imm (← leInt 1)]
   | 0xE8 => done c {} .call .W64 [.imm (← leInt 4)]
   | 0xE9 => done c {} .jmp .W64 [.imm (← leInt 4)]
@@ -470,6 +485,6 @@ def decodeList (bs : List UInt8) : Except DecodeError (NormInstr Int × Nat) := 
 
 /-- Decode the instruction at offset `pc` of `bs` (at most 15 bytes are read). -/
 def decode (bs : ByteArray) (pc : Nat) : Except DecodeError (NormInstr Int × Nat) :=
-  decodeList ((bs.data.toList.drop pc).take 15)
+  decodeList (bs.extract pc (pc + 15)).data.toList
 
 end LeanX86Asm.Decode

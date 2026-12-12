@@ -212,12 +212,19 @@ def immU8 (v : Value) : Except EncodeError Field := do
     | .const c => .const 1 c
     | .sym s k a => .sym (.ofField 1 a.isSome false) s k a
 
-/-- A branch displacement of `bytes` bytes (1 or 4). -/
+/-- A branch displacement of `bytes` bytes (1 or 4). The value is the displacement itself (the
+target minus the end of the instruction): `sym + k - .` (anchored at the end, as for a branch to
+a label) is a PC-relative field, but an unanchored `sym + k` is the displacement's absolute
+value, so it gets an absolute field (`R_X86_64_32S`, as the processor sign-extends it). There is
+no relocation that checks a signed 8-bit absolute value, so the short form rejects that case. -/
 def relField (bytes : Nat) : Value → Except EncodeError Field
   | .const v =>
     let lim : Int := 2 ^ (8 * bytes - 1)
     if -lim ≤ v ∧ v < lim then .ok (.const bytes v) else .error (.relOutOfRange v)
-  | .sym s k a => .ok (.sym (.ofField bytes true false) s k a)
+  | .sym s k (some a) => .ok (.sym (.ofField bytes true false) s k (some a))
+  | .sym s k none =>
+    if bytes = 4 then .ok (.sym .abs32s s k none)
+    else .error (.unsupported "a short branch with an absolute symbolic displacement")
 
 def _root_.CondCode.num : CondCode → Nat
   | .o => 0 | .no => 1 | .c => 2 | .nc => 3 | .z => 4 | .nz => 5 | .be => 6 | .a => 7
@@ -247,7 +254,7 @@ def nopBytes : Nat → Option (Bool × List UInt8)
 
 /-- Mnemonics without an operand size: their `size` is `W64`. -/
 def Mnem.sizeless : Mnem → Bool
-  | .jcc _ | .jmp | .call | .jrcxz | .ret | .leave | .ud2 | .hlt | .endbr64 | .mfence | .nop _
+  | .jcc _ | .jmp | .call | .jrcxz | .ret | .ud2 | .hlt | .endbr64 | .mfence | .nop _
   | .cld | .std | .prefetch _ | .sseMov _ | .sseOp _ | .pshufd | .movqXX | .cmpxchg16b => true
   | _ => false
 
@@ -265,6 +272,13 @@ def Mnem.usesAddrSize : Mnem → Bool
 def Arg.isMem {V} : Arg V → Bool
   | .mem _ => true
   | _ => false
+
+/-- The address of a `moffs` operand (`A0`–`A3`): a constant absolute address, at a 64-bit
+address size, that a ModRM displacement can't hold. -/
+def moffs? (aw : Width) (m : Mem Value) : Option Int :=
+  match aw, m.base, m.index, m.disp with
+  | .W64, none, none, .const v => if -2 ^ 31 ≤ v ∧ v < 2 ^ 31 then none else some v
+  | _, _, _, _ => none
 
 /-! ## The encoder -/
 
@@ -322,13 +336,24 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) : Except EncodeError Enco
     | .reg r => if isAcc r then return plain pfx rw [opc8 w 0xA8] f
                 else withModRM pfx rw [opc8 w 0xF6] (.digit 0) (← encodeRm aw a) f
     | _ => withModRM pfx rw [opc8 w 0xF6] (.digit 0) (← encodeRm aw a) f
-  -- `mov`: `88`–`8B`, `B0`/`B8`+r, `C6`/`C7 /0`.
+  -- `mov`: `88`–`8B`, `A0`–`A3`, `B0`/`B8`+r, `C6`/`C7 /0`. The `moffs` forms `A0`–`A3`
+  -- (accumulator to or from a 64-bit absolute address) are used only for constant addresses
+  -- outside the signed 32-bit range of a ModRM displacement.
+  | .mov, [.reg d, .mem m] | .mov, [.mem m, .reg d] => do
+    let load := i.args.head? matches some (.reg _)
+    match moffs? aw m with
+    | some v =>
+      let d ← gprOf w (.reg d)
+      unless isAcc d ∧ -2 ^ 63 ≤ v ∧ v < 2 ^ 63 do throw (.dispOutOfRange v)
+      return { pfx := { pfx with seg := m.seg }, rex := if rw then some { w := true } else none,
+               opcode := [opc8 w (if load then 0xA0 else 0xA2)], disp := .const 8 v }
+    | none =>
+      let d ← gprOf w (.reg d)
+      if load then withModRM pfx rw [opc8 w 0x8A] (.ofReg d) (← encodeRm aw (.mem m))
+      else withModRM pfx rw [opc8 w 0x88] (.ofReg d) (← encodeRm aw (.mem m))
   | .mov, [dst, .reg s] => do
     let s ← gprOf w (.reg s)
     withModRM pfx rw [opc8 w 0x88] (.ofReg s) (← encodeRm aw (← rmOf w dst))
-  | .mov, [.reg d, .mem m] => do
-    let d ← gprOf w (.reg d)
-    withModRM pfx rw [opc8 w 0x8A] (.ofReg d) (← encodeRm aw (.mem m))
   | .mov, [.reg d, .imm v] => do
     let d ← gprOf w (.reg d)
     match w with
@@ -337,7 +362,11 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) : Except EncodeError Enco
       if v.constIn (-2 ^ 31) (2 ^ 31 - 1) || !(v matches .const _) then
         withModRM pfx rw [0xC7] (.digit 0) (← encodeRm aw (.reg d)) (← immZ w v)
       else
-        withOpReg pfx rw [] 0xB8 (.ofReg d) (match v with | .const c => .const 8 c | _ => .none)
+        let c ← match v with
+          | .const c =>
+            if -2 ^ 63 ≤ c ∧ c < 2 ^ 63 then pure c else throw (.immOutOfRange c (-2 ^ 63) (2 ^ 63 - 1))
+          | _ => pure 0
+        withOpReg pfx rw [] 0xB8 (.ofReg d) (.const 8 c)
     | _ => withOpReg pfx rw [] 0xB8 (.ofReg d) (← immZ w v)
   | .mov, [.mem m, .imm v] => do
     withModRM pfx rw [opc8 w 0xC6] (.digit 0) (← encodeRm aw (.mem m)) (← immZ w v)
@@ -464,6 +493,9 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) : Except EncodeError Enco
     let t ← rmOf .W64 t
     withModRM pfx0 false [0xFF] (.digit 2) (← encodeRm aw t)
   | .ret, [] => return plain pfx0 false [0xC3]
+  | .leave, [] =>
+    unless w = .W64 ∨ w = .W16 do throw (.invalidOperands s!"leave with a {w} operand size")
+    return plain { pfx0 with opsize := w = .W16 } false [0xC9]
   -- Stack: `50`+r, `58`+r, `6A`, `68`, `FF /6`, `8F /0`, `C9`. The default operand size is 64.
   | .push, [src] | .pop, [src] => do
     unless w = .W64 ∨ w = .W16 do throw (.invalidOperands s!"{repr i.mnem} with a {w} operand")
@@ -479,7 +511,6 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) : Except EncodeError Enco
       else if v.fitsI8 then return plain pfx false [0x6A] (imm8s v)
       else return plain pfx false [0x68] (← immZ w v)
     | .xmm _ => throw (.invalidOperands "push/pop of an xmm register")
-  | .leave, [] => return plain pfx0 false [0xC9]
   | .cbw, [] => do need16; return plain pfx rw [0x98]
   | .cwd, [] => do need16; return plain pfx rw [0x99]
   | .movs, [] => return plain { pfx with rep := if i.rep then some .f3 else none } rw [opc8 w 0xA4]

@@ -64,6 +64,7 @@ def cliTests : TestM Unit := do
 
 def encodingTests : TestM Unit := do
   for f in Encoding.byteFailures do check "encoding bytes" false f
+  for f in Encoding.edgeFailures do check "encoding edge cases" false f
   for f in Encoding.classificationFailures .quick 1 do check "encoding classification" false f
   for f in Encoding.roundTripFailures .quick 1 do check "encoding round trip" false f
 

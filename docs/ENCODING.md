@@ -34,7 +34,9 @@ Kraken Instr ──lower──▶ NormInstr Value ──encodeNorm bs──▶ E
   `sym - start` has addend `+o`.
 * `Fragment.resolve L pc` applies the fixups like a static linker, with overflow checks
   (`abs8` `[-128,255]`, `abs16` `[-2^15,2^16)`, `abs32` `[0,2^32)`, `abs32s`/`pc32` signed 32,
-  `pc8` signed 8, 64-bit kinds wrap).
+  `pc8` signed 8, 64-bit kinds wrap). As the linker computes modulo 2^64, `abs32` checks the
+  unsigned 64-bit bit pattern of the value and `abs32s` the signed one, so an address spelled
+  `0xffffffff80000000` or `-2^31` fits `R_X86_64_32S` either way.
 
 ### Relocation kinds
 
@@ -43,7 +45,10 @@ ELF types. Which one a field gets is decided in one place, `RelocKind.ofField by
 imm8 → `abs8`/`pc8`; imm16 → `abs16`; imm32 of a 32-bit operation → `abs32`; imm32 sign-extended
 by a 64-bit operation → `abs32s`; disp32 at a 64-bit address size → `abs32s` (but `abs32` for a 16-
 or 32-bit `lea`, as GNU `as` does), at a 32-bit address size → `abs32`; `%rip`-relative and branch
-displacements → `pc32`/`pc8`.
+displacements → `pc32`/`pc8`. A branch displacement given as an unanchored `sym + k` (Kraken's
+`.rel e` means the target is the instruction's end plus `e`, so `sym` is then the displacement
+itself, not the target) gets `abs32s` in the near form; the short form rejects it as
+unsupported, since `R_X86_64_8` doesn't check the signed 8-bit range.
 
 **GOT/PLT/TLS.** Kraken will gain `ConstExpr.sym (m : SymModifier) (l : Label)`. The plan for
 it: `Value.sym` gets a `modifier : Option SymModifier` field (filled by `Value.ofConstExpr`), and
@@ -92,7 +97,7 @@ SSE moves:
 |---|---|
 | `add or adc sbb and sub xor cmp` | `rm, r` (`00`+…), `r, m` (`02`+…), `al/ax/eax/rax, imm` (`04`/`05`+…), `rm, imm8` (`83`), `rm, imm` (`80`/`81`) |
 | `test` | `rm, r` (`84`/`85`), `acc, imm` (`A8`/`A9`), `rm, imm` (`F6`/`F7 /0`) |
-| `mov` | `rm, r` (`88`/`89`), `r, m` (`8A`/`8B`), `r, imm` (`B0`/`B8`+r, `REX.W C7 /0`, `REX.W B8`+r imm64 = `movabs`), `m, imm` (`C6`/`C7`) |
+| `mov` | `rm, r` (`88`/`89`), `r, m` (`8A`/`8B`), `r, imm` (`B0`/`B8`+r, `REX.W C7 /0`, `REX.W B8`+r imm64 = `movabs`), `m, imm` (`C6`/`C7`), accumulator to/from a 64-bit absolute address (`A0`–`A3` `moffs64`) |
 | `movsx movzx movslq` | `0F BE/BF`, `0F B6/B7`, `REX.W 63` |
 | `lea` | `8D` (16/32/64) |
 | `xchg xadd cmpxchg cmpxchg16b` | `86`/`87`, `90`+r, `0F C0/C1`, `0F B0/B1`, `REX.W 0F C7 /1` |
@@ -104,7 +109,7 @@ SSE moves:
 | `bsf bsr popcnt lzcnt tzcnt bswap` | `0F BC/BD`, `F3 0F B8/BD/BC`, `0F C8`+r |
 | `cmovcc setcc` | `0F 40`+cc, `0F 90`+cc `/0` |
 | `jcc jmp call jrcxz ret` | `70`+cc / `0F 80`+cc, `EB`/`E9`, `E8`, `FF /4`, `FF /2`, `E3`, `C3` |
-| `push pop leave` | `50`/`58`+r, `6A`, `68`, `FF /6`, `8F /0` (64 and 16 bits), `C9` |
+| `push pop leave` | `50`/`58`+r, `6A`, `68`, `FF /6`, `8F /0` (64 and 16 bits), `C9`/`66 C9` |
 | `cbtw cwtl cltq cwtd cltd cqto` | `98`, `99` with `66`/`REX.W` |
 | `movs stos` (`rep`, `addr32`) | `A4`/`A5`, `AA`/`AB`, `F3` |
 | `nop` (1–9 bytes), `ud2 hlt endbr64 mfence cld std prefetch{t0,t1,t2,nta}` | SDM's multi-byte NOP table; `0F 0B`, `F4`, `F3 0F 1E FA`, `0F AE F0`, `FC`, `FD`, `0F 18 /0–/3` |
@@ -126,7 +131,10 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 * displacement: none for a constant 0 (except base `%rbp`/`%r13`, which need `disp8 0`), `disp8`
   for `[-128, 127]`, `disp32` otherwise and for every symbol;
 * `%rsp`/`%r12` base: SIB with no index (`24`); absolute addresses: SIB with no base and no index
-  (`04 25 disp32`), never `moffs` (`A0`–`A3`);
+  (`04 25 disp32`) when the address fits a signed 32-bit displacement, and otherwise (constant
+  addresses only, at a 64-bit address size) the `moffs64` forms `A0`–`A3` for a move between the
+  accumulator and memory, as GNU `as` does (`movabs`); any other operand at such an address is
+  unencodable. The decoder also accepts `67 A0`–`A3` (`moffs32`);
 * immediates: the sign-extended `imm8` form (`83`, `6B`, `6A`) when a constant fits, else the
   accumulator short form (`04`/`05`+op, `A8`/`A9`) for `al/ax/eax/rax`, else the full form;
   symbols always get the full-width field. `mov $imm, %r32` uses `B8`+r; a 64-bit `mov` uses
@@ -138,8 +146,10 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   it wouldn't clear the upper half of `%rax`). GNU `as` emits `66 90` for `xchg %ax,%ax` and `90`
   for `xchg %rax,%rax`; the oracle lists these as documented alternatives;
 * `movq m64, %xmm` is `F3 0F 7E` (not `66 REX.W 0F 6E`), `movq %xmm, m64` is `66 0F D6` (not
-  `66 REX.W 0F 7E`), `movq %xmm, %xmm` is `F3 0F 7E` (not `66 0F D6`); register-to-register SSE
-  moves use the load form;
+  `66 REX.W 0F 7E`), `movq %xmm, %xmm` is `F3 0F 7E` (not `66 0F D6`, which the decoder also
+  reads as `movq`); register-to-register SSE moves use the load form;
+* the decoder reads `87 /r` with the accumulator in r/m as `xchg r, acc` too, so every
+  register-to-register `xchg` decodes to the canonical operand order;
 * legacy prefixes are emitted in the order segment, `67`, `66`, `F0`, `F2`/`F3`; the decoder
   accepts any order;
 * branches to undefined symbols: we emit `R_X86_64_PC32`, GNU `as` emits `R_X86_64_PLT32` for
@@ -153,7 +163,7 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 * **unsupported** (`EncodeError.unsupported`, `unsupportedExpr`): AVX (`v*`, `vzeroupper`),
   AVX-512, SHA, SSSE3 (`pshufb`, `palignr`), SSE4.1 (`pblendw`), BMI2 (`mulx`, `rorx`, `shlx`,
   `shrx`, `sarx`), ADX (`adcx`, `adox`), `.align` padding (`nopalign`, a layout directive),
-  `leave` with a 16-bit operand size, `movsx`/`movzx` between operands of the same width (a
+  short branches with an absolute symbolic displacement (see above), `movsx`/`movzx` between operands of the same width (a
   discouraged alias of `mov` that GNU `as` accepts), and expressions that are not a single
   relocation. GNU `as` accepts all of these.
 * **featureDisabled**: `popcnt` (POPCNT), `lzcnt` (LZCNT/ABM), `tzcnt` (BMI1), `cmpxchg16b` (CX16).
@@ -161,12 +171,13 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   (64-bit size, `r8`–`r15`, `spl`/`bpl`/`sil`/`dil`) (`%sil`… are fine and force a REX prefix);
   `%rsp` as an index; `%rip` with an index; 16/8-bit address sizes; two memory operands; 8-bit
   `lea`, `cmov`, `imul` (2/3 operands), `bsf`/`bsr`/`popcnt`/`lzcnt`/`tzcnt`, `shld`/`shrd`, `btc`;
-  16-bit `bswap`; 32-bit `push`/`pop`; `setcc` of non-byte size; `movzx` from 32 bits, other
+  16-bit `bswap`; 32-bit `push`/`pop`/`leave`; `setcc` of non-byte size; `movzx` from 32 bits, other
   invalid extension widths; three-operand `imul` without an immediate (GNU 2.41 accepts it as an
-  APX encoding); `lock` on a non-lockable instruction or a register destination; segment override
+  APX encoding); `lock` on a non-lockable instruction or a register destination (the decoder
+  rejects these too); segment override
   on `lea`; immediates out of range (operand-size immediates `[-2^(w-1), 2^w)`, 64-bit operations
-  other than `mov reg` signed 32-bit, counts `[0, 255]`); displacements out of the signed 32-bit
-  range (unsigned 32-bit too at a 32-bit address size); constant branch displacements out of the
+  other than `mov reg` signed 32-bit, `movabs` signed 64-bit, counts `[0, 255]`); displacements out of the signed 32-bit
+  range (unsigned 32-bit too at a 32-bit address size), except `moffs64` accumulator moves; constant branch displacements out of the
   chosen form's range; `nop` lengths outside 1–9; `ymm`/`zmm`/`xmm16`–`xmm31` and memory
   destinations in legacy SSE instructions.
 

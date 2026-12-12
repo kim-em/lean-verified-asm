@@ -100,7 +100,7 @@ def lowerOp (aw : Width) (w : Width) (op : Operation w) :
     else return mk (.movzx w') [← lowerRm aw d, ← lowerRm aw x]
   | .push x => return mk .push [← lowerOperand aw (imm .push w) x]
   | .pop d => return mk .pop [← lowerRm aw d]
-  | .leave => if w = .W64 then return mk .leave [] else unsup s!"leave with operand size {w}"
+  | .leave => return mk .leave []
   | .setcc cc d => return mk (.set cc) [← lowerRm aw d]
   | .cmovcc cc d x => return mk (.cmov cc) [.reg ⟨w, d⟩, ← lowerRm aw x]
   | .cbw => return mk .cbw []

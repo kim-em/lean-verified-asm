@@ -452,7 +452,6 @@ def unsupported : List (String × Instr) := [
   ("sha256msg1 (SHA)", sse (.sha256msg1 (.avx (.xmm .mm0)) (.avx (.xmm .mm1)))),
   (".align padding", ins .W64 (.nopalign 16 none)),
   ("a label difference as an immediate", ins .W64 (.mov (.reg (r64 .rax)) (.imm (.sub (.label "a") (.label "b"))))),
-  ("leave with a 16-bit operand size", ins .W16 .leave),
   ("movsx to the same width", ins .W32 (.movsx (.reg (r32 .rax)) (.reg (r32 .rbx)))),
   ("movzx to the same width", ins .W16 (.movzx (.reg (.low .rax .W16)) (.reg (.low .rbx .W16))))
 ]
@@ -461,7 +460,8 @@ def unsupported : List (String × Instr) := [
 against the encoder only. -/
 def unencodableUnprintable : List (String × Instr) := [
   ("cbw at 8 bits (printed as cltq)", ins .W8 .cbw),
-  ("cwd at 8 bits (printed as cqto)", ins .W8 .cwd)
+  ("cwd at 8 bits (printed as cqto)", ins .W8 .cwd),
+  ("leave at 32 bits (printed as leave)", ins .W32 .leave)
 ]
 
 end Encoding
