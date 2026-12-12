@@ -783,11 +783,12 @@ memory-image conjunct of the precondition. Fragments compose with `Verified.seq`
 linked ones, `Linked.seq`, `Verified.thenLinked` and `Linked.thenVerified`.
 
 Blocks in this section: `Block.copy`/`Block.set`, `Jump.table`, `Const.loadFloat` and the
-constant pool, the builtins (`bswap`, `clz`, `ctz`, `trap`) and `Select`. Not available yet:
-`fabs`, `fneg`, `fmin`, `fmax` and the unsigned integer/floating-point conversions, which need
-SSE instructions Kraken lacks (`STATUS.md`, milestone 6). When floating-point blocks arrive,
-their theorems assume the default environment (round to nearest even, exceptions masked, no
-DAZ or FTZ), as Kraken has no MXCSR state.
+constant pool, `Const.zero`, the builtins (`bswap`, `clz`, `ctz`, `trap`, `fabs`, `fneg`) and
+`Select`. Not available yet: `fmin`, `fmax` and the unsigned integer/floating-point
+conversions, which need scalar SSE instructions Kraken lacks (`STATUS.md`, milestone 6). When
+floating-point arithmetic blocks arrive, their theorems assume the default environment (round
+to nearest even, exceptions masked, no DAZ or FTZ), as Kraken has no MXCSR state; `fabs`,
+`fneg` and the loads are bit operations, which MXCSR does not affect.
 
 ### Builtins
 
@@ -841,8 +842,8 @@ plus `Clobbers.Agree` for the clobbers below. `lowBits w x` is the low `w` bits 
   width `w` at zero** (`BitVec.clz_def`, `BitVec.ctz_zero`); GCC's `__builtin_clz`/`ctz` are
   undefined there.
 * **Aliasing.** `src` may equal `dst` and, in the baseline forms, `tmp` (it is read first);
-  `tmp` must differ from `dst` (the `h` argument), and `clz`/`ctz` reject `tmp = %rsp`. `tmp` is unused (and unchanged) in the
-  `lzcnt`/`tzcnt` forms.
+  `tmp` must differ from `dst` (the `h` argument), and `clz`/`ctz` reject `tmp = %rsp`. `tmp`
+  is unused (and unchanged) in the `lzcnt`/`tzcnt` forms.
 * **Features.** `lzcnt` needs `Feature.lzcnt` and `tzcnt` needs `Feature.bmi1`; the checker
   rejects them otherwise (`featureDisabled`). The baseline forms need none.
 * **The baseline forms at zero.** `bsr`/`bsf` set ZF exactly when the source is zero; `movl`
@@ -874,10 +875,70 @@ with precondition `True` and `post s s' := s' = s`. Terminal fragments compose:
   a `ud2` of `W`. This is the form for a trapping arm reached by a jump, such as a bounds check's
   `ja .Ltrap` (`AtUd2.sub` transports the `ud2` along `Sub`).
 
-**Not provided yet** (see `STATUS.md`): `fabs`/`fneg` need `andps`/`xorps`-style masks, which
-Kraken does not have (no legacy SSE bitwise operation); `fmin`/`fmax` and the conversions
-between `uint32`/`uint64` and `float`/`double` need scalar SSE arithmetic, comparisons and
+**Not provided yet** (see `STATUS.md`): `fmin`/`fmax` and the conversions between
+`uint32`/`uint64` and `float`/`double` need scalar SSE arithmetic, comparisons and
 conversions, which neither Kraken nor the encoder has (kim-em/lean-x86-float#1).
+
+### `fabs` and `fneg`
+
+`import LeanX86Asm.Builtin.Float`. The sign-bit operations on the `float` (`.f32`) or `double`
+(`.f64`) in the low lane of `%xmm{dst}`:
+
+```lean
+Builtin.fabs (fw : FloatWidth) (dst : LegacyXmm) (tmp : Reg64) (scr : LegacyXmm) :
+  Except String (Verified Unit)
+Builtin.fneg (fw : FloatWidth) (dst : LegacyXmm) (tmp : Reg64) (scr : LegacyXmm) :
+  Except String (Verified Unit)
+```
+
+The mask is built in the general-purpose scratch `tmp`, moved to the vector scratch `scr` and
+applied with a legacy SSE bitwise operation, so the fragment is closed (no constant pool, no
+labels, no memory) and changes no flags:
+
+| Block | Code |
+|---|---|
+| `fabs .f32` | `movl $0x7fffffff, %tmp32; movd %tmp32, %scr; andps %scr, %dst` |
+| `fneg .f32` | `movl $-0x80000000, %tmp32; movd %tmp32, %scr; xorps %scr, %dst` |
+| `fabs .f64` | `movq $-129, %tmp; bswapq %tmp; movq %tmp, %scr; andpd %scr, %dst` |
+| `fneg .f64` | `movl $0x80, %tmp32; bswapq %tmp; movq %tmp, %scr; xorpd %scr, %dst` |
+
+The 64-bit masks are byte swaps of short immediates (`0xffffffffffffff7f` swaps to
+`0x7fffffffffffffff`, `0x80` to `0x8000000000000000`), so there is no 10-byte `movabs`.
+GCC uses a 16-byte constant-pool mask and `andps`/`xorps` with a memory operand instead, which
+must be 16-byte aligned (`#GP` otherwise; Kraken checks this); the register form needs no
+alignment, no `.rodata` and no relocation.
+
+**Contracts** (`fabs_spec`, `fneg_spec`; `fabsVerified`, `fnegVerified` for a proof `scr ≠ dst`),
+for both widths and every choice of registers with `scr ≠ dst`:
+
+* `fabs`: `%zmm{dst}` becomes `absValue fw old = old.replaceLow (old[127:0] &&& absMask)`, with
+  `absMask` `0x7fffffff` or `0x7fffffffffffffff` zero-extended to 128 bits. The low lane loses
+  its sign bit and keeps its other bits (`absValue_lane`); the rest of bits 127:0 is cleared,
+  as with GCC's 16-byte mask.
+* `fneg`: `%zmm{dst}` becomes `negValue fw old = old.replaceLow (old[127:0] ^^^ signMask)`. The
+  low lane's sign bit flips (`negValue_lane`); the rest of bits 127:0 is kept.
+* Bits 511:128 of `%zmm{dst}` are kept (`absValue_hi`, `negValue_hi`; legacy SSE).
+* Memory is unchanged, and so is everything outside `floatClobbers dst tmp scr = { gprs := [tmp],
+  vecs := [scr, dst] }`: the flags, DF and the segment bases included.
+
+These are exact bit operations on every input: `fabs` of a NaN is the NaN with the sign
+cleared, and `fneg` flips the sign of NaNs, infinities and zeros, as C's `fabs`/`fabsf` and
+unary `-` do (GCC compiles them to the same `andps`/`xorps`). The constructors reject
+`tmp = %rsp` and `scr = dst` (with `scr = dst`, `andps %x, %x` would leave `%x` unchanged).
+The harness (`tests/builtins/run.sh`) compares both against C on edge patterns (zeros,
+infinities, quiet and signalling NaNs of both signs, subnormals, extremes) and random ones,
+including the upper half of `%xmm{dst}` and every other register and the flags.
+
+### `Const.zero`
+
+`import LeanX86Asm.Const.Zero`. `Const.zero (dst : LegacyXmm) : Verified Unit` is
+`xorps %xmm{dst}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become zero, which is +0.0 as a
+`float` and as a `double`, and bits 511:128 and everything else, the flags included, are
+unchanged (`zero_spec`; clobbers `{ vecs := [dst] }`). `zero_loaded` shows the result is
+`FloatConst.Loaded` for `f32 0` and `f64 0`, the effect `Const.loadFloat` has for the same
+constant, so a caller can use `Const.zero` for any constant with `Const.isPosZero` (not -0.0).
+It needs neither the pool nor a scratch register (unlike `xorl %eax, %eax; movd %eax, %xmm0`,
+which also clobbers the flags).
 
 ### Select
 
@@ -1143,8 +1204,9 @@ are exact.
 * **The load.** `loadFloat pool c dst` interns `c` and returns `loadFloatAt l c dst`, which is
   `movss l(%rip), %xmm{dst}` for a `float` and `movsd l(%rip), %xmm{dst}` for a `double`, for
   `dst : LegacyXmm` (`%xmm0`–`%xmm15`). The load is PC-relative and the label local, so it is
-  the same under every code model. +0.0 is loaded from the pool too: Kraken has no
-  `xorps`/`pxor` (`docs/KRAKEN.md`). MXCSR plays no part in a load.
+  the same under every code model. `loadFloat` loads +0.0 from the pool too; `Const.zero`
+  (`xorps`, above) is the pool-free alternative, with the same effect (`Const.zero_loaded`).
+  MXCSR plays no part in a load.
 * **Clobbers.** `%xmm{dst}` only (`{ vecs := [dst] }`).
 * **Precondition.** `dmem =⋆ DataImage A [c.dir] (A l) ⋆ R`: the entry's bytes at the label.
 * **Effect** (`Post`, `FloatConst.Loaded`): falls through; bits 31:0 (`float`) or 63:0

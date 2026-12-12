@@ -13,7 +13,7 @@
 - `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
-  (`b20d11486`).
+  (`bc1dada04`).
   The structured program type with sections and symbols is below.
 - Program layer (branch `m4-program`, milestone 4 in progress), documented in `docs/ASM.md`:
   `LeanX86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
@@ -138,8 +138,13 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
       against C (all three code models, with and without CET); deduplication by section sizes;
       no `TEXTREL`; the absolute form fails to link with `-z text`.
     - Bits 511:128 being preserved is proved, but not tested (the harness is SSE-only).
+    - `Const.zero` (`xorps %xmm, %xmm`; `LeanX86Asm/Const/Zero.lean`): `Const.zero_spec`, bits
+      127:0 cleared, 511:128 and everything else (flags included) unchanged, which is
+      `FloatConst.Loaded` for +0.0 at either width (`zero_loaded`); a closed `Verified`
+      fragment.
   - **Deferred.**
-    - `xorps` for +0.0: Kraken has no `xorps`/`xorpd`/`pxor`, so +0.0 is a pool load too.
+    - `Const.loadFloat` itself still loads +0.0 from the pool: dispatching to `Const.zero`
+      (`Const.isPosZero`) waits on the linked-fragment revision (`Verified.toLinked`).
     - Distinct pool indices give distinct labels: not proved (no `Nat.toString` injectivity in
       core); `Program.check` rejects duplicate labels.
     - Proofs of the linked blocks are by hand-stepping, not `kstep` (Kraken cannot step a
@@ -161,16 +166,22 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     composable contract is terminal (`Builtin.Terminal`, `trapTerminal`, `Verified.seqTerminal`,
     `Terminal.run_in`: the run reaches the `ud2`, where it faults). `clz`/`ctz` reject `%rsp` as
     the baseline scratch register.
+  - `Builtin.fabs`/`fneg` (`LeanX86Asm/Builtin/Float.lean`), `float` and `double`: the mask
+    built in a scratch GPR (`movl`/`movq` of an immediate, `bswapq` for the 64-bit masks), moved
+    to a scratch `%xmm` (`movd`/`movq`) and applied with `andps`/`andpd`/`xorps`/`xorpd`. No
+    memory, labels or flags. Proved (`fabs_spec`, `fneg_spec`, for every register choice with
+    the vector scratch `≠` the destination): bits 127:0 of the destination become
+    `x &&& absMask` or `x ^^^ signMask`; the low lane loses or flips its sign bit
+    (`absValue_lane`, `negValue_lane`); bits 511:128 kept; only `tmp`, the scratch and the
+    destination change. The checked constructors reject `%rsp` and scratch = destination.
   - `LeanX86Asm.Step`: lemmas stepping register-to-register instructions with symbolic
-    registers, for later blocks.
+    registers (including `movd`/`movq` into `%xmm` and the four SSE bitwise forms used), for
+    later blocks.
   - Tested by `lake test` and `tests/builtins/run.sh` (GCC-linked: GCC's builtins, C ternaries
-    for every condition code, preserved registers and flags, `SIGILL`).
+    for every condition code, C's `fabsf`/`fabs` and negation on bit patterns including NaNs,
+    infinities, zeros and subnormals, `Const.zero`, preserved registers and flags, `SIGILL`).
   - **Deferred** (Kraken gaps; `docs/KRAKEN.md`, "Kraken gaps found by milestone 6 (builtins
     and select)"):
-    - `fabs`/`fneg`: they need `andps`/`xorps` (or `andpd`/`xorpd`, `pand`/`pxor`) with a mask
-      constant; Kraken's `AvxOperation` (pinned `b20d11486`) has no legacy SSE bitwise
-      operation, so neither the semantics nor the encoder can express them. Not implemented
-      by other means.
     - `fmin`/`fmax` (C99 NaN and signed-zero handling) and the `uint32`/`uint64` ↔
       `float`/`double` conversions: they need `minss`/`minsd`/`maxss`/`maxsd`,
       `ucomiss`/`ucomisd`, `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, scalar
@@ -189,17 +200,17 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   copy-relocated into a GCC executable, nor a protected function's address taken by a
   `-no-pie` one: `ld` 2.41 rejects both, and the harness checks that it does.
 - **Milestone 6: deferred, in summary.**
-  - `fabs`/`fneg` (no legacy SSE bitwise operations in Kraken), `fmin`/`fmax` and the
-    unsigned integer ↔ float conversions (no scalar SSE arithmetic, compares or conversions in
-    Kraken or the encoder; kim-em/lean-x86-float#1). Not emitted at all.
-  - `xorps` for `Const.loadFloat` of +0.0: a pool load instead (no `xorps`/`pxor` in Kraken).
+  - `fmin`/`fmax` and the unsigned integer ↔ float conversions (no scalar SSE arithmetic,
+    compares or conversions in Kraken or the encoder; kim-em/lean-x86-float#1). Not emitted
+    at all.
+  - `Const.loadFloat` choosing `Const.zero` for +0.0: after the linked-fragment revision.
   - The CET properties of `Jump.table` (Kraken does not model IBT) and the 32-bit fit of
     relative entries (a hypothesis): tested only.
   - 16-byte SSE moves in `Block.copy`/`Block.set`; overlapping copies (outside the contract).
 
 ## Milestone 3: outstanding
 
-- Scalar SSE arithmetic, comparisons, conversions and bitwise operations: their encodings and
+- Scalar SSE arithmetic, comparisons and conversions: their encodings and
   oracle coverage wait on the Kraken semantics (kim-em/lean-x86-float#1). Milestone 3 stays
   open until they land; it lacks nothing else.
 - The full encode–resolve–decode inverse (`decodeList` of `f.resolve L pc` is
@@ -226,8 +237,9 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`b20d11486`: `ConstExpr.sym` symbol modifiers,
-  the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`) of
+- Kraken is pinned to the `integration` branch (`bc1dada04`: `ConstExpr.sym` symbol modifiers,
+  the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE
+  bitwise operations) of
   `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
   (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
   `nopalign` (8); the checker rejects those forms.
