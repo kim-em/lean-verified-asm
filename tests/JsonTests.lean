@@ -266,6 +266,12 @@ def failures : List String := Id.run do
       (Interface.branchRangeErrors (back 125 .W32)).isEmpty &&
       Interface.branchRangeErrors (back 126 .W32) matches [.branchRange _ _ (some 129)] do
     out := out ++ ["backward jrcxz bound"]
+  -- Explicit landing pads are always required, defined in code or not.
+  let dataOnly : Program x86_64 :=
+    { symbols := [], sections := [{ name := .rodata, items := [.kraken (.label ".Ld"), .zero 1] }] }
+  unless (check { cet := true, landingPads := [".Lnowhere", ".Ld"] } dataOnly) matches
+      .error #[.program ⟨_, .missingLandingPad ".Lnowhere"⟩, .program ⟨_, .missingLandingPad ".Ld"⟩] do
+    out := out ++ ["explicit landing pads"]
   -- A `jrcxz` to another entry of the same section has no distance bound.
   match check {} splitJrcxz with
   | .error #[.branchRange _ ".Lt" none] => pure ()

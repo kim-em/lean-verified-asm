@@ -53,7 +53,12 @@
    "items": [
     {
      "label": ".Ltab"
-    },
+    }
+   ]
+  },
+  {
+   "name": ".rodata",
+   "items": [
     {
      "word": {
       "size": 4,
@@ -90,6 +95,22 @@
          "label": ".Lt"
         },
         4
+       ],
+       "before_current_instruction"
+      ]
+     }
+    },
+    {
+     "word": {
+      "size": 4,
+      "value": [
+       "sub",
+       [
+        "add",
+        {
+         "label": ".Lt"
+        },
+        8
        ],
        "before_current_instruction"
       ]
