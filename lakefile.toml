@@ -86,6 +86,10 @@ srcDir = "tests"
 name = "BlockTests"
 srcDir = "tests"
 
+[[lean_lib]]
+name = "HardeningTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "calls-harness"
 root = "CallsHarness"

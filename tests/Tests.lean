@@ -7,6 +7,7 @@ import Encoding.Unit
 import CallTests
 import BuiltinTests
 import BlockTests
+import HardeningTests
 import JsonTests
 
 /-!
@@ -222,8 +223,10 @@ def main : IO UInt32 := do
   let ((), callFailures) ← CallTests.run.run #[]
   let ((), builtinFailures) ← BuiltinTests.run_.run #[]
   let ((), blockFailures) ← BlockTests.run.run #[]
+  let ((), hardeningFailures) ← HardeningTests.run.run #[]
   let failures := failures ++
-    (callFailures ++ builtinFailures ++ blockFailures).map ({ name := ·, msg := "" }) ++
+    (callFailures ++ builtinFailures ++ blockFailures ++ hardeningFailures).map
+      ({ name := ·, msg := "" }) ++
     (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
