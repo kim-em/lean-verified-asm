@@ -107,6 +107,22 @@ def padProg (its : List (Item x86_64)) (sec : SectionName := .text) : Program x8
 #guard ((padProg [Item.label ".La", endbr] .data).checkLandingPads [".La"]).length == 1
 #guard ((padProg [Item.label ".La"]).checkLandingPads [".La"]).length == 1
 #guard (padProg [endbr]).checkLandingPads [".Lx"] == [⟨.section 0, .missingLandingPad ".Lx"⟩]
+-- `lock endbr64` is not a landing pad (GNU `as` rejects it), even though `Program.check` and
+-- `checkLink` accept it.
+#guard let p := padProg [Item.label ".La", .kraken (.instr (.regular .W64 .W64 .endbr64 true)),
+    ret]
+  p.check.isEmpty && p.checkLink .nonPic == [] &&
+    p.checkLandingPads [".La"] == [⟨.item 0 0, .missingLandingPad ".La"⟩]
+-- The first definition of a label counts; repeated pads are reported once, in order.
+#guard (padProg [Item.label ".La", ret, Item.label ".La", endbr]).checkLandingPads
+  [".Lb", ".La", ".Lb", ".La"] ==
+  [⟨.section 0, .missingLandingPad ".Lb"⟩, ⟨.item 0 0, .missingLandingPad ".La"⟩]
+-- Linear: 20000 landing pads (a dense switch) are checked at elaboration time without delay.
+#guard let n := 20000
+  let its := (List.range n).flatMap fun k => [Item.label s!".Lc{k}", endbr, ret]
+  let pads := (List.range n).map (s!".Lc{·}")
+  (padProg its).checkLandingPads (pads ++ pads.reverse) == [] &&
+    ((padProg its).checkLandingPads (pads.map (· ++ "x"))).length == n
 
 def lds : List Load :=
   special.zipIdx.map (fun ((c, e), i) => ⟨c, e, i⟩) ++ [⟨.f32 0x80000000, "-0.0f", 3⟩]
@@ -170,5 +186,105 @@ def selectThenLoad (cc : CondCode) (dst src : Feasibility.ConstPool.LegacyXmm)
 #guard printCode (selectThenLoad .z ⟨.mm1, rfl⟩ ⟨.mm2, rfl⟩ ".Lskip" ".LCP0" (.f64 0)
     ⟨.mm3, rfl⟩).items ==
   ["jne .Lskip", "movaps %xmm2, %xmm1", "movsd .LCP0(%rip), %xmm3"]
+
+/-! ## Encodability at the signed 32-bit limits
+
+The fit conditions are not used by the proofs, so these pin them down on concrete layouts:
+each reference is measured from the end of its instruction, and is accepted exactly up to
+`2 ^ 31 - 1` bytes forward and `2 ^ 31` back. Every instruction is 7 or 8 bytes, from
+`0x10000`, so a condition measured from the start of the instruction (or dropped) would
+accept `end + 2 ^ 31 - 1 + 1` or reject `end + 2 ^ 31 - 1`. -/
+
+section Fits
+
+open Kraken (WellFormedLayout)
+set_option warn.classDefReducibility false
+
+/-- The pool load at `0x10000`, 8 bytes: it ends at `0x10008`. -/
+def poolP : _root_.Program := (loadFloatAt "l" (.f64 1) ⟨.mm0, rfl⟩).prog
+def poolLay : WellFormedLayout poolP where
+  start := 0x10000
+  instrSize _ := 8
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+def poolPre (t : Int64) (R : Mem 64 → Prop) (s : MachineData) : Prop :=
+  (loadFloatAt "l" (.f64 1) ⟨.mm0, rfl⟩).pre poolLay (fun _ => t) R s
+
+example : addrIn poolP poolLay 1 = 0x10008 := by decide
+example (R s) : poolPre (0x10008 + (2 ^ 31 - 1)) R s ↔
+    s.dmem =⋆ DataImage (fun _ => 0x10008 + (2 ^ 31 - 1)) [(FloatConst.f64 1).dir]
+      (0x10008 + (2 ^ 31 - 1)) ⋆ R :=
+  ⟨fun h => h.2, fun h => ⟨by unfold RipFits Fits32; decide, h⟩⟩
+example (R s) : poolPre (0x10008 - 2 ^ 31) R s ↔
+    s.dmem =⋆ DataImage (fun _ => 0x10008 - 2 ^ 31) [(FloatConst.f64 1).dir]
+      (0x10008 - 2 ^ 31) ⋆ R :=
+  ⟨fun h => h.2, fun h => ⟨by unfold RipFits Fits32; decide, h⟩⟩
+example (R s) : ¬ poolPre (0x10008 + 2 ^ 31) R s :=
+  fun h => absurd h.1 (by unfold RipFits Fits32; decide)
+example (R s) : ¬ poolPre (0x10008 - 2 ^ 31 - 1) R s :=
+  fun h => absurd h.1 (by unfold RipFits Fits32; decide)
+
+/-- The dispatch registers of these tests. -/
+def fitRegs : Regs := { idx := .rax, tmp := .rcx }
+
+/-- The relative dispatch at `0x10000`, 7 bytes per instruction: the `lea` (directive 0) ends
+at `0x10007`. -/
+def relP : _root_.Program := (table .rel .off "jt" [".La"] fitRegs).prog
+def relLay : WellFormedLayout relP where
+  start := 0x10000
+  instrSize _ := 7
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+def relFits (t : Int64) : Prop := CodeFits .rel "jt" (fun _ => t) (addrIn relP relLay)
+
+example : addrIn relP relLay 1 = 0x10007 := by decide
+example : relFits (0x10007 + (2 ^ 31 - 1)) := by unfold relFits CodeFits RipFits Fits32; decide
+example : relFits (0x10007 - 2 ^ 31) := by unfold relFits CodeFits RipFits Fits32; decide
+example : ¬ relFits (0x10007 + 2 ^ 31) := by unfold relFits CodeFits RipFits Fits32; decide
+example : ¬ relFits (0x10007 - 2 ^ 31 - 1) := by unfold relFits CodeFits RipFits Fits32; decide
+-- It is the table's precondition.
+example (A R s) : (table .rel .off "jt" [".La"] fitRegs).pre relLay A R s ↔
+    Pre .rel "jt" [".La"] fitRegs A R s ∧ CodeFits .rel "jt" A (addrIn relP relLay) := Iff.rfl
+-- The absolute form's `jmp *.LJT(,%idx,8)`: the table's address itself, sign-extended.
+example : AbsFits (2 ^ 31 - 1) ∧ AbsFits (-2 ^ 31) := by unfold AbsFits Fits32; decide
+example : ¬ AbsFits (2 ^ 31) ∧ ¬ AbsFits (-2 ^ 31 - 1) := by unfold AbsFits Fits32; decide
+
+/-- The bounds-checked relative dispatch at `0x10000`, 7 bytes per instruction: the `jae`
+(directive 1) ends at `0x1000e` and the `lea` (directive 2) at `0x10015`. -/
+def chkP : _root_.Program := (tableChecked .rel .off "jt" "dflt" [".La"] fitRegs).prog
+def chkLay : WellFormedLayout chkP where
+  start := 0x10000
+  instrSize _ := 7
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+/-- The default label at `d`, the table at `0x20000`. -/
+def chkA (d : Int64) : Kraken.Label → Int64 := fun l => if l = "dflt" then d else 0x20000
+
+/-- The parts of the checked dispatch's precondition about the code's references. -/
+def chkFits (d : Int64) : Prop :=
+  RipFits (chkA d "dflt") (addrIn chkP chkLay 2) ∧
+    CodeFits .rel "jt" (chkA d) (fun k => addrIn chkP chkLay (2 + k))
+
+example : addrIn chkP chkLay 2 = 0x1000e ∧ addrIn chkP chkLay 3 = 0x10015 := by decide
+example : chkFits (0x1000e + (2 ^ 31 - 1)) := by
+  unfold chkFits chkA CodeFits RipFits Fits32; decide
+example : chkFits (0x1000e - 2 ^ 31) := by unfold chkFits chkA CodeFits RipFits Fits32; decide
+example : ¬ chkFits (0x1000e + 2 ^ 31) := by unfold chkFits chkA CodeFits RipFits Fits32; decide
+example : ¬ chkFits (0x1000e - 2 ^ 31 - 1) := by
+  unfold chkFits chkA CodeFits RipFits Fits32; decide
+-- They are the precondition's.
+example (A R s) : (tableChecked .rel .off "jt" "dflt" [".La"] fitRegs).pre chkLay A R s ↔
+    [".La"].length < 2 ^ 31 ∧ RipFits (A "dflt") (addrIn chkP chkLay 2) ∧
+      CodeFits .rel "jt" A (fun k => addrIn chkP chkLay (2 + k)) ∧
+      EntriesFit .rel A "jt" [".La"] ∧
+      s.dmem =⋆ DataImage A (entries .rel [".La"]) (A "jt") ⋆ R := Iff.rfl
+
+end Fits
 
 end JumpTests
