@@ -245,9 +245,13 @@ def agreeSamples : List Instr :=
 /-! ## A GOT load, then a pool load, on a concrete layout
 
 `Link.gotLoad_then_loadFloat` at `0x10000` with instruction sizes 7, 3 and 8: the first `movq`
-ends at `0x10007`, the pool load at `0x10012`, where the pool label is. The GOT slot at
-`0x10007 + (2 ^ 31 - 1)` is accepted (it would not be if the fit were measured from the start of
-the `movq`), one byte further is not, and bits 511:128 of `%zmm0` end as they began. -/
+ends at `0x10007` (`addrOf 1`), the second at `0x1000a` (`addrOf 2`), the pool load at `0x10012`
+(`addrOf 3`), where the pool label is. The theorem is invoked at both ends of the GOT slot's
+range from the end of the first `movq`: `0x10007 + (2 ^ 31 - 1)` (out of range from its start,
+`addrOf 0`) and `0x10007 - 2 ^ 31` (out of range from `addrOf 2`), so the premise must be
+measured from `addrOf 1`; one byte beyond either end is out of range. The run falls through to
+`0x10012` with `v` in `%rax`, `1.0` in the low lane of `%xmm0`, bits 127:64 clear and bits
+511:128 as they began. -/
 
 section Chain
 
@@ -255,8 +259,11 @@ open LeanX86Asm.Link LeanX86Asm.Link.LinkModel
 open Kraken (WellFormedLayout)
 set_option warn.classDefReducibility false
 
+/-- `1.0` as a `double`. -/
+abbrev one : Const.FloatConst := .f64 0x3ff0000000000000
+
 abbrev chainP : _root_.Program :=
-  Seq.gotLoad "sym" .rax ++ ((Const.loadFloatAt "l" (.f64 1) ⟨.mm0, rfl⟩).prog ++ [.label "l"])
+  Seq.gotLoad "sym" .rax ++ ((Const.loadFloatAt "l" one ⟨.mm0, rfl⟩).prog ++ [.label "l"])
 
 def chainLay : WellFormedLayout chainP where
   start := 0x10000
@@ -267,30 +274,67 @@ def chainLay : WellFormedLayout chainP where
   no_overflow := by decide
   unique_labels := by decide
 
-example : addrIn chainP chainLay 1 = 0x10007 ∧ addrIn chainP chainLay 3 = 0x10012 := by decide
+theorem chain_addrs : addrIn chainP chainLay 1 = 0x10007 ∧ addrIn chainP chainLay 2 = 0x1000a ∧
+    addrIn chainP chainLay 3 = 0x10012 := by decide
+
 theorem chain_l : @Kraken.Labels.label?
     (@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).labels "l" = some 0x10012 := by
   rw [@Kraken.label?_eq_some_addrOf _ _ _ chainLay.toLayout "l" 3 (by decide)]
   decide
 
-/-- The chained theorem on a concrete layout: the GOT slot `2 ^ 31 - 1` past the end of the
-first `movq` (`0x10007`) is accepted, and bits 511:128 of `%zmm0` end as they began. -/
-example (R : SymbolResolver) (v : UInt64)
-    (hslot : R.symbol? .got "sym" = some (0x80010006 : Int64))
-    (a : Int64) (Rest : DataMem → Prop) (s : MachineData)
-    (hmem : s.dmem =⋆ GotFilled (0x80010006 : Int64) a ⋆ Eq (v.At a.toBitVec) ⋆
-      (DataImage (fun _ => 0x10012) [(Const.FloatConst.f64 1).dir] 0x10012 ⋆ Rest)) :
-    Eventually (step1 ((@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).withResolver R))
-      (fun st => regVal st.data.regs .rax = v ∧
-        (st.data.zmms.get512 .mm0).extractLsb' 128 384 = (s.zmms.get512 .mm0).extractLsb' 128 384)
-      ⟨s, (@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).startAddr⟩ :=
-  eventually_weaken _ _ _ _ (fun _ ⟨_, hv, hld, _⟩ => ⟨hv, hld.2.2⟩)
-    (@gotLoad_then_loadFloat R "sym" [.label "l"] .rax "l" (.f64 1) ⟨.mm0, rfl⟩ chainLay
-      (0x80010006 : Int64) a hslot (by unfold RipFits Fits32; decide) v (fun _ => 0x10012)
-      chain_l (by unfold RipFits Fits32; decide) Rest s hmem)
+/-- What the chained run ends with, from `s`. -/
+def ChainEnd (v : UInt64) (s : MachineData) (st : MachineState) : Prop :=
+  st.pc = 0x10012 ∧ regVal st.data.regs .rax = v ∧
+    (st.data.zmms.get512 .mm0).extractLsb' 0 64 = 0x3ff0000000000000 ∧
+    (st.data.zmms.get512 .mm0).extractLsb' 64 64 = 0 ∧
+    (st.data.zmms.get512 .mm0).extractLsb' 128 384 = (s.zmms.get512 .mm0).extractLsb' 128 384
 
-/-- One byte further is out of range: the hypothesis cannot be met. -/
-example : ¬ RipFits (0x80010007 : Int64) (addrIn chainP chainLay 1) := by
+/-- The theorem at a GOT slot `slot` whose fit from the end of the first `movq` is `hgot`. -/
+theorem chain_runs (R : SymbolResolver) (v : UInt64) (slot : Int64)
+    (hslot : R.symbol? .got "sym" = some slot)
+    (hgot : RipFits slot
+      ((@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).addrOf 1))
+    (a : Int64) (Rest : DataMem → Prop) (s : MachineData)
+    (hmem : s.dmem =⋆ GotFilled slot a ⋆ Eq (v.At a.toBitVec) ⋆
+      (DataImage (fun _ => 0x10012) [one.dir] 0x10012 ⋆ Rest)) :
+    Eventually (step1 ((@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).withResolver R))
+      (ChainEnd v s) ⟨s, (@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).startAddr⟩ :=
+  eventually_weaken _ _ _ _
+    (fun _ ⟨hpc, hv, hld, _⟩ => ⟨hpc.trans chain_addrs.2.2, hv, hld.1, hld.2.1, hld.2.2⟩)
+    (@gotLoad_then_loadFloat R "sym" [.label "l"] .rax "l" one ⟨.mm0, rfl⟩ chainLay slot a hslot
+      hgot v (fun _ => 0x10012) chain_l (by unfold RipFits Fits32; decide) Rest s hmem)
+
+/-- The upper end: the slot `2 ^ 31 - 1` past the end of the first `movq`. -/
+example (R : SymbolResolver) (v : UInt64)
+    (hslot : R.symbol? .got "sym" = some (0x80010006 : Int64)) (a : Int64)
+    (Rest : DataMem → Prop) (s : MachineData)
+    (hmem : s.dmem =⋆ GotFilled (0x80010006 : Int64) a ⋆ Eq (v.At a.toBitVec) ⋆
+      (DataImage (fun _ => 0x10012) [one.dir] 0x10012 ⋆ Rest)) :
+    Eventually (step1 ((@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).withResolver R))
+      (ChainEnd v s) ⟨s, (@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).startAddr⟩ :=
+  @gotLoad_then_loadFloat R "sym" [.label "l"] .rax "l" one ⟨.mm0, rfl⟩ chainLay _ a hslot
+    (by unfold RipFits Fits32; decide) v (fun _ => 0x10012) chain_l
+    (by unfold RipFits Fits32; decide) Rest s hmem |>
+  eventually_weaken _ _ _ _
+    (fun _ ⟨hpc, hv, hld, _⟩ => ⟨hpc.trans chain_addrs.2.2, hv, hld.1, hld.2.1, hld.2.2⟩)
+
+/-- The lower end: the slot `2 ^ 31` before the end of the first `movq` (`0x10007 - 2 ^ 31`). -/
+example (R : SymbolResolver) (v : UInt64)
+    (hslot : R.symbol? .got "sym" = some (0x10007 - 0x80000000 : Int64)) (a : Int64)
+    (Rest : DataMem → Prop) (s : MachineData)
+    (hmem : s.dmem =⋆ GotFilled (0x10007 - 0x80000000 : Int64) a ⋆ Eq (v.At a.toBitVec) ⋆
+      (DataImage (fun _ => 0x10012) [one.dir] 0x10012 ⋆ Rest)) :
+    Eventually (step1 ((@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).withResolver R))
+      (ChainEnd v s) ⟨s, (@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).startAddr⟩ :=
+  @gotLoad_then_loadFloat R "sym" [.label "l"] .rax "l" one ⟨.mm0, rfl⟩ chainLay _ a hslot
+    (by unfold RipFits Fits32; decide) v (fun _ => 0x10012) chain_l
+    (by unfold RipFits Fits32; decide) Rest s hmem |>
+  eventually_weaken _ _ _ _
+    (fun _ ⟨hpc, hv, hld, _⟩ => ⟨hpc.trans chain_addrs.2.2, hv, hld.1, hld.2.1, hld.2.2⟩)
+
+/-- One byte beyond either end is out of range: the premise cannot be met. -/
+example : ¬ RipFits (0x80010007 : Int64) (addrIn chainP chainLay 1) ∧
+    ¬ RipFits (0x10007 - 0x80000001 : Int64) (addrIn chainP chainLay 1) := by
   unfold RipFits Fits32; decide
 
 end Chain
