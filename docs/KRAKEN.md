@@ -188,6 +188,8 @@ The three sections below are by area. The distinct gaps, as candidates for fork 
   `fmin`/`fmax` and the unsigned conversions (kim-em/lean-x86-float#1).
 - **Non-closed fragments at a symbolic position** (J2, feasibility gaps 4 and 6) and **data
   outside the program** (J4): `Linked` works around them by stepping each instruction.
+- **Resolver independence** (J6): no lemma that code without `.sym` modifiers runs the same
+  under every symbol resolver; `LeanX86Asm.Linked` has a semantic version (`ResolverFree`).
 - **`rep` string instructions** (C2, C3): no lemma about `repeatString`; an unreduced width
   test after `simp`.
 - **Unlawful `BEq` on `Reg64`/`Width`** (C4), **no register-write frame lemma** (C5).
@@ -262,7 +264,7 @@ J2. **No running a non-closed fragment at a symbolic position.** `kstep` steps o
     indices of a concrete program, and the lifting lemmas need label-closed parts (feasibility
     gaps 4 and 6), so there is no lemma to run a fragment with external labels in the middle
     of a program. `LeanX86Asm.Linked` and the jump-table and constant-load proofs step each
-    instruction by hand (`step_at` at index `pfx.length + k` of `pfx ++ (prog ++ rest)`), with
+    instruction by hand (`step_at_withResolver` at index `i + k` of the unit), with
     per-instruction lemmas proved here (`Jump.ripLea_all`, `loadEntry_all`, `addBase_all`,
     `absJmp_all`, `regJmp_all`, `cmpDir_all`, `jaeDir_all`, `Const.loadDir_all`): the effect
     of one `Instr.interp` for symbolic registers.
@@ -275,3 +277,11 @@ J4. **No data outside the program.** Kraken has no sections, so a table in `.rod
 J5. **CET is not modelled.** `notrack` is ignored and `endbr64` is a no-op, and there is no
     IBT state (the tracker's "wait for `endbr64`"), so "every indirect jump without `notrack`
     lands on `endbr64`" cannot be stated or proved; the harness checks it on the binaries.
+J6. **No resolver-independence lemma.** Kraken has `step1_withResolver_resolver` (an executable
+    under its own resolver) but nothing saying that code without `.sym` modifiers runs the same
+    under every resolver, so a closed fragment proved with plain `step1` cannot be used in a
+    unit linked against a resolver (`Link.Runs`). `LeanX86Asm.Linked` states the property
+    semantically (`ResolverFree`: each directive's `Directive.interp` is the same under any two
+    resolvers, which `rfl` proves for a concrete instruction shape) and proves the step-level
+    consequence (`step1_withResolver_of_free`); the syntactic criterion would need a case
+    analysis of every `Operation.interp`/`AvxOperation.interp` case.
