@@ -1028,11 +1028,13 @@ def entryRef (cm : CodeModel) : Item x86_64 → Option Kraken.Label
   | _ => none
 
 /-- The constants of an item that may denote addresses: an instruction's other than a direct
-branch or call's plain target (`relTarget`), and a data word's. -/
-def itemAddrConsts : Item x86_64 → List ConstExpr
+branch or call's plain target (`relTarget`), and a data word's. In a code section (`code`), a
+direct branch or call to anything but a plain name is refused by `syntaxIssues` instead, so its
+target is left out here (one issue each); elsewhere it is kept. -/
+def itemAddrConsts (code : Bool) : Item x86_64 → List ConstExpr
   | .kraken (.instr i) => match i with
-    -- (A direct branch or call to anything but a plain name is refused by `syntaxIssues`.)
-    | .regular _ _ (.call (.rel _) _) _ | .regular _ _ (.jmp (.rel _) _) _ => []
+    | .regular _ _ (.call (.rel e) _) _ | .regular _ _ (.jmp (.rel e) _) _ =>
+      if code || (relTarget e).isSome then [] else [e]
     | .regular _ _ (.jcc ..) _ | .regular _ _ (.jrcxz _) _ => []
     | _ => (X86.instrConsts i).map (·.2)
   | .kraken (.word _ e) => [e]
@@ -1046,7 +1048,7 @@ local label that is not a function entry (switch tables included) turn SHSTK off
 def codeRefIssues (p : Program x86_64) (cx : Ctx) (cm : CodeModel) : List (Pos × String) :=
   let out := p.sections.zipIdx.foldl (init := (#[] : Array (Pos × String))) fun out (s, si) =>
     s.items.zipIdx.foldl (init := out) fun out (it, ii) =>
-      let code := (itemAddrConsts it).flatMap X86.constRefs |>.filter cx.code.contains
+      let code := (itemAddrConsts s.name.isCode it).flatMap X86.constRefs |>.filter cx.code.contains
       match code with
       | [] => out
       | l :: _ =>

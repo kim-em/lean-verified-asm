@@ -124,6 +124,18 @@
     - A direct branch from a reachable point with lost stack facts makes its local target
       reachable with lost facts. So an indirect jump downstream gets its own jump-site error.
     - A relative jump or call to `label + offset` gives one SHSTK issue, the syntactic one.
+  - **Review fixes, round 8 (after 31956f8):**
+    - The relative-branch suppression in the code-reference check applies only in code
+      sections. Outside them, a branch to `label + offset` is still a code reference.
+    - The documented indirect-tail-call replacement lays out its own aligned outgoing
+      argument area, clear of the canary.
+    - New tests:
+      - a lost jump joining an earlier known jump to the same target;
+      - a `call label + offset` with its only call-site issue;
+      - a branch outside code.
+
+      Mutation-checked: ignoring targets already in `sc.jumps` fails the first; suppressing
+      in every section fails the last.
 
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):

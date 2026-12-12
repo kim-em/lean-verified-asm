@@ -915,7 +915,10 @@ protector error at the jump, with no exception (also after lost stack facts, whi
 branch from a reachable point carries to its local target): the check does
 not know where it goes. A protected function makes an indirect tail call an ordinary indirect
 call while its frame is live (`call *%r`, which keeps the saved canary), then the canary check,
-the epilogue and `ret`; a direct `jmp f` to a named function or external symbol at
+the epilogue and `ret`. The call is an ordinary one: stack arguments the tail call would have
+forwarded from the incoming argument area are laid out again in an outgoing argument area of the
+live frame, at `offset(%rsp)` with `%rsp` aligned as the call needs (`docs/CALLS.md`, "Calls":
+`stack offset`, `stackAlign`), below and not overlapping the canary slot; a direct `jmp f` to a named function or external symbol at
 `d = 8` is accepted as a tail call (rule 2) and not checked. Whenever the scan loses the
 stack facts on a reachable path (rules 1 and 10: a refused move of `%rsp`, a conflicting join),
 that is a protector error too, even if no `ret` follows. Bytes, words and zero fill the check cannot interpret are a protector error when

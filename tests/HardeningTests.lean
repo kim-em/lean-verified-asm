@@ -332,6 +332,35 @@ def run : T Unit := do
   check "protector: lost facts carried by a direct jump"
     ((Hardening.protectorIssues lostDown).any fun (pos, w) =>
       pos == .item 0 4 && has [w] "after the stack facts were lost")
+  -- A target reached by a known-state jump first and a lost-state jump second: the lost
+  -- facts win, and the indirect jump there (item 6) reports them.
+  let lostSecond := raw "g" ⸨prog|
+      testq %rdi, %rdi
+      je .Lt
+      movq %rdi, %rsp
+      jmp .Lt
+    .Lt:
+      jmp *%rax ⸩
+  check "protector: lost jump after a known jump to the same target"
+    ((Hardening.protectorIssues lostSecond).any fun (pos, w) =>
+      pos == .item 0 6 && has [w] "after the stack facts were lost")
+  -- A call to `label + offset` at a known depth: the unnamed-target refusal is the only issue at
+  -- the call.
+  let cOff : Instr := .regular .W64 .W64 (.call (.rel (.sub (.add (.label "h") (.int64 4))
+    .after_current_instruction)) false) false
+  let pCall := rawWith "g" ([.instr cOff] ++ ⸨prog|
+      ret
+    h:
+      ret ⸩) [] ["h"]
+  check "shstk: call to label + offset, the only issue"
+    (((Hardening.shstkIssues pCall).filter (·.1 == .item 0 1)).map (·.2) ==
+      ["a call to an unnamed address"])
+  -- In a section that is not code, a branch to `label + offset` is still a code reference.
+  let textGH : List (Item x86_64) := kr (⸨prog| g: ret ⸩ ++ ⸨prog| h: ret ⸩)
+  let roOff : List (Item x86_64) := [.instr cOff]
+  let pData : Program x86_64 := { sections := [{ name := .text, items := textGH },
+    { name := .rodata, items := roOff }], symbols := symbols ["g", "h"] }
+  check "shstk: call to label + offset outside code" (refuses pData "refers to the code address")
   -- An unnamed relative jump to `label + offset`: one shadow-stack issue at the jump.
   let jOff : Instr := .regular .W64 .W64 (.jmp (.rel (.sub (.add (.label "h") (.int64 4))
     .after_current_instruction)) false) false
