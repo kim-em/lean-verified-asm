@@ -37,6 +37,12 @@ import LeanX86Asm.Decode.Inverse.Frame
 import LeanX86Asm.Decode.Inverse.Imm
 import LeanX86Asm.Decode.Inverse.Arm
 import LeanX86Asm.Decode.Inverse.Alu
+import LeanX86Asm.Decode.Inverse.Mov
+import LeanX86Asm.Decode.Inverse.Mov2
+import LeanX86Asm.Decode.Inverse.Group
+import LeanX86Asm.Decode.Inverse.Branch
+import LeanX86Asm.Decode.Inverse.Sse
+import LeanX86Asm.Decode.Inverse.Main
 import LeanX86Asm.Check
 import LeanX86Asm.Link.Kraken
 import LeanX86Asm.Link.Model
