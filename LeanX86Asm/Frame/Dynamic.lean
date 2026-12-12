@@ -14,7 +14,23 @@ public import LeanX86Asm.Step
 /-!
 # The dynamic area: contracts
 
-DYNDOC
+The contracts of the dynamic-area blocks of `Frame.Code` and of a whole procedure with a dynamic
+area.
+
+* `dynAllocProg_spec`: `dynAllocProg` moves `%rsp` from `C` down to
+  `dynTarget C N k O = ((C - N) & -2^k) - O` (clobbering only `%r11` and the flags), touching
+  only memory in the callees' reservation (`Reserve d C`), with the page probes inside it
+  (each load or `orq $0` is a no-op on memory). `dynBlock_le` and `dynBlock_aligned` show the
+  block `[T + O, T + O + N)` lies below `C` and is `2^k`-aligned; a size that would wrap traps
+  (`ud2`).
+* `mark_spec`, `release_spec`, `mark_dynAlloc_release`: saving `%rsp` in an `%rbp` slot and
+  restoring it releases the allocation, leaving every register but `%r11` and the result
+  register as before, and memory as before.
+* `FrameInvD`: the frame invariant with the dynamic area `[%rsp, slotBase)` taken from the
+  callees' reservation. Static slots are addressed from `%rbp = E - 8`, which no allocation
+  changes, so the slot area predicate `S` is untouched by `FrameInvD.dynAllocProg`.
+* `leave_dyn_spec`, `function_correct_dyn`: the epilogue restores `%rsp` from `%rbp`, so the
+  composition theorem holds for dynamic frames.
 -/
 
 open Kraken (WellFormedLayout)
@@ -88,7 +104,7 @@ theorem addrM8u (v : UInt64) : BitVec.setWidth 64 (BitVec.ofInt 64 (BitVec.ofNat
   rw [← UInt64.toNat_toBitVec]; exact addrM8 _
 
 theorem imm_val (n : Nat) : BitVec.setWidth 64 (Int64.ofNat n).toBitVec = BitVec.ofNat 64 n := by
-  simp [Int64.toBitVec_ofNat]
+  simp
 
 theorem probe_split {m : Mem 64} {d : Nat} {C P : BitVec 64} {F : Mem 64 → Prop}
     (hm : m =⋆ Reserve d C ⋆ F) (hdC : d ≤ C.toNat) (hlo : C.toNat - d ≤ P.toNat)
@@ -167,7 +183,7 @@ theorem dynLoop_run (size : DynSize) (k O : Nat) (lbl : String)
       omega
     next hc =>
       have hR4 : 4096 ≤ R := by
-        simp only [decide_eq_true_eq, BitVec.toNat_ofNat, Bool.not_eq_true, decide_eq_false_iff_not] at hc
+        simp only [decide_eq_true_eq, BitVec.toNat_ofNat] at hc
         omega
       have hX4 : 4096 ≤ X.toNat := by omega
       have hP : (X - 4096#64).toNat = X.toNat - 4096 := by
@@ -179,20 +195,20 @@ theorem dynLoop_run (size : DynSize) (k O : Nat) (lbl : String)
       case h_mem => tactic =>
         simp (config := { zetaDelta := true }) only
         refine (fun a (ha : a = X - 4096#64) => (ha ▸ hmem1 : (Eq (bs.At a) ⋆ G) s.dmem)) _ ?_
-        simp only [addr0, addr0', ofNat_shift0, sw4096, hX]
+        simp only [addr0, ofNat_shift0, sw4096, hX]
       case h_len => exact hbs
       kstep
       case h_mem => tactic =>
         simp (config := { zetaDelta := true }) only
         refine (fun a (ha : a = X - 4096#64) => (ha ▸ hmem1 : (Eq (bs.At a) ⋆ G) s.dmem)) _ ?_
-        simp only [addr0, addr0', ofNat_shift0, sw4096, hX]
+        simp only [addr0', ofNat_shift0, sw4096, hX]
       case h_len => exact hbs
       kstep 1
       tactic =>
       refine step1_jmp (k := 15) (j := 9) (lbl := lbl ++ "_probe") (b := false) ?_ ?_ ?_
       · rfl
       · simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
-      simp (config := { zetaDelta := true }) only [addr0, addr0', ofNat_shift0, sw4096]
+      simp (config := { zetaDelta := true }) only [addr0', ofNat_shift0, sw4096]
       refine hih.get (R - 4096) (by omega) _ (X - 4096#64) ?_ ?_ (by omega) (by omega) (by omega) ?_ ?_
       · show s.regs.rsp.toBitVec - 4096#64 = X - 4096#64
         rw [hX]
@@ -260,23 +276,23 @@ theorem dynHead_run_imm (n k O : Nat) (lbl : String)
   · rfl
   · simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
   simp (config := { zetaDelta := true }) only [CondCode.interp, sub_borrow, ofNat_shift0, imm_val, hC]
-  rw [if_neg (by have := hh.get.2.2.1; simp only [BitVec.toNat_ofNat, decide_eq_true_eq]; omega)]
+  rw [ite_eq_right (by have := hh.get.2.2.1; simp only [BitVec.toNat_ofNat, decide_eq_true_eq]; omega)]
   sym =>
   kstep 2
   tactic =>
   refine step1_jcc (k := 6) (j := 16) (cc := .c) (lbl := lbl ++ "_overflow") ?_ ?_ ?_
   · rfl
   · simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
-  simp (config := { zetaDelta := true }) only [CondCode.interp, sub_borrow, ofNat_shift0, imm_val, hC,
+  simp (config := { zetaDelta := true }) only [CondCode.interp, sub_borrow, ofNat_shift0, imm_val,
     mask_val]
-  rw [if_neg (by
+  rw [ite_eq_right (by
     have := hh.get.2.2.2; have := hh.get.2.1
     simp only [BitVec.toNat_ofNat, decide_eq_true_eq]; omega)]
   sym =>
   kstep 2
   tactic =>
   refine hp.get _ ?_ rfl rfl rfl rfl hm'.get
-  simp (config := { zetaDelta := true }) only [ofNat_shift0, imm_val, mask_val]
+  simp (config := { zetaDelta := true }) only [ofNat_shift0]
   congr 1
   apply UInt64.toBitVec_inj.mp
   simp only [hC, dynTarget]
@@ -329,23 +345,23 @@ theorem dynHead_run_reg (r : Reg64) (k O : Nat) (lbl : String)
     · rfl
     · simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
     simp (config := { zetaDelta := true }) only [CondCode.interp, sub_borrow, ofNat_shift0, hC, hNv]
-    rw [if_neg (by have := hh.get.2.1; simp only [decide_eq_true_eq]; omega)]
+    rw [ite_eq_right (by have := hh.get.2.1; simp only [decide_eq_true_eq]; omega)]
     sym =>
     kstep 2
     tactic =>
     refine step1_jcc (k := 6) (j := 16) (cc := .c) (lbl := lbl ++ "_overflow") ?_ ?_ ?_
     · rfl
     · simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
-    simp (config := { zetaDelta := true }) only [CondCode.interp, sub_borrow, ofNat_shift0, hC,
+    simp (config := { zetaDelta := true }) only [CondCode.interp, sub_borrow, ofNat_shift0,
       mask_val, imm_val]
-    rw [if_neg (by
+    rw [ite_eq_right (by
       have := hh.get.2.2; have := hh.get.1
       simp only [BitVec.toNat_ofNat, decide_eq_true_eq]; omega)]
     sym =>
     kstep 2
     tactic =>
     refine hp.get _ ?_ rfl rfl rfl rfl hm'.get
-    simp (config := { zetaDelta := true }) only [ofNat_shift0, mask_val, imm_val]
+    simp (config := { zetaDelta := true }) only [ofNat_shift0]
     congr 1
     apply UInt64.toBitVec_inj.mp
     simp only [hC, dynTarget]
@@ -433,7 +449,7 @@ theorem dynAllocProg_spec (size : DynSize) (k O : Nat) (lbl : String)
 theorem mask_toNat (k : Nat) (hk : k < 64) : (-(Int64.ofNat (2 ^ k))).toBitVec.toNat = 2 ^ 64 - 2 ^ k := by
   simp only [Int64.toBitVec_neg, BitVec.toNat_neg]
   have h1 : (Int64.ofNat (2 ^ k)).toBitVec.toNat = 2 ^ k := by
-    simp [Int64.toBitVec_ofNat]
+    simp
     exact Nat.pow_lt_pow_right (by omega) hk
   rw [h1]
   have : 2 ^ k < 2 ^ 64 := Nat.pow_lt_pow_right (by omega) hk
@@ -612,5 +628,344 @@ theorem mark_dynAlloc_release (off : Int) (size : DynSize) (k O : Nat) (lbl : St
     · subst hqr; rw [hr4]; rfl
     · rw [hr4, get64_rsp_update _ _ _ hqr, hr3, Regs.get64_set64_ne _ _ hq', hr2,
         get64_rsp_r11_update _ _ _ _ hqr hq, hr1]
+
+/-! ## Dynamic frames -/
+
+/-- **The frame invariant of a dynamic frame**: `FrameInvS` except for `%rsp`, which is anywhere
+in the callees' reservation below the slot area base `B` (the dynamic area is `[%rsp, B)`), with
+the frame pointer always set up. -/
+def FrameInvD (cfg : FrameConfig) (e : Nat) (S R : Mem 64 → Prop) (ra : Int64)
+    (t s : MachineData) : Prop :=
+  t.regs.rsp.toBitVec.toNat % 16 = 8 ∧
+  e ≤ (slotBase cfg t).toNat ∧
+  (slotBase cfg t).toNat - e ≤ s.regs.rsp.toBitVec.toNat ∧
+  s.regs.rsp.toBitVec.toNat ≤ (slotBase cfg t).toNat ∧
+  s.regs.rbp.toBitVec = t.regs.rsp.toBitVec - 8 ∧
+  (∀ q, q ∉ cfg.saveList → q.get s.regs = q.get t.regs) ∧
+  s.df = false ∧
+  (s.dmem =⋆ RetCell ra t.regs.rsp.toBitVec ⋆ SaveArea cfg.saveList t.regs t.regs.rsp.toBitVec ⋆
+    S ⋆ Reserve e (slotBase cfg t) ⋆ R)
+
+theorem fp_of_dynamic {cfg : FrameConfig} (h : cfg.dynamic = true) : cfg.fp = true := by
+  simp [FrameConfig.fp, h]
+
+theorem redZone_of_dynamic {cfg : FrameConfig} (h : cfg.dynamic = true) :
+    cfg.useRedZone = false := by
+  simp [FrameConfig.useRedZone, h]
+
+/-- At the start of the body, a dynamic frame's dynamic area is empty. -/
+theorem FrameInvS.toD {cfg : FrameConfig} {e S R ra t s} (h : FrameInvS cfg e S R ra t s)
+    (hdyn : cfg.dynamic = true) (he : e ≤ (slotBase cfg t).toNat) :
+    FrameInvD cfg e S R ra t s := by
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  have hB : s.regs.rsp.toBitVec = slotBase cfg t := by
+    rw [h2, FrameConfig.bodyRsp, redZone_of_dynamic hdyn]; rfl
+  exact ⟨h1, he, by rw [hB]; omega, by rw [hB]; omega, h3 (fp_of_dynamic hdyn), h4, h5, h6⟩
+
+/-- The reservation below `B`, split at `C` (between `B - e` and `B`). -/
+theorem reserve_split_at (e : Nat) (B C : BitVec 64) (he : e ≤ B.toNat)
+    (hlo : B.toNat - e ≤ C.toNat) (hhi : C.toNat ≤ B.toNat) :
+    Reserve e B = Reserve (C.toNat - (B.toNat - e)) C ⋆ Owned (B.toNat - C.toNat) C := by
+  obtain ⟨a, ha⟩ : ∃ a, a = C.toNat - (B.toNat - e) := ⟨_, rfl⟩
+  obtain ⟨b, hb⟩ : ∃ b, b = B.toNat - C.toNat := ⟨_, rfl⟩
+  rw [← ha, ← hb]
+  have hd : e = a + b := by omega
+  have e0 : Owned e (B - .ofNat 64 e) = Owned (a + b) (B - .ofNat 64 e) := by rw [← hd]
+  rw [Reserve, Reserve, e0, Owned.split _ _ _ (by have := B.isLt; omega)]
+  have e1 : B - BitVec.ofNat 64 e + BitVec.ofNat 64 a = C := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat]
+    have := B.isLt; omega
+  have e2 : B - BitVec.ofNat 64 e = C - BitVec.ofNat 64 a := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_sub, BitVec.toNat_ofNat]
+    have := B.isLt; have := C.isLt; omega
+  rw [e1, ← e2]
+
+/-- `dynAlloc`'s new `%rsp` is 16-byte aligned (the alignment is at least 16 and the outgoing
+area a multiple of 16). -/
+theorem dynTarget_aligned (C N : BitVec 64) (k O : Nat) (hk : 4 ≤ k) (hk' : k < 64)
+    (hO16 : O % 16 = 0) (hO : O < 2 ^ 31) (hA : O ≤ (dynBlock C N k).toNat) :
+    (dynTarget C N k O).toNat % 16 = 0 := by
+  rw [dynTarget_toNat C N k O hO hA]
+  have h := dynBlock_aligned C N k hk'
+  have : (dynBlock C N k).toNat % 16 = 0 := by
+    have : 2 ^ k = 2 ^ (k - 4) * 16 := by
+      rw [show (16 : Nat) = 2 ^ 4 by rfl, ← Nat.pow_add]; congr 1; omega
+    rw [this] at h
+    have h' := Nat.mod_mul_left_mod (dynBlock C N k).toNat (2 ^ (k - 4)) 16
+    rw [h] at h'
+    omega
+  omega
+
+set_option maxHeartbeats 1000000 in
+/-- **`dynAlloc` in a dynamic frame.** From the frame invariant with `%rsp = C`, the allocation
+sequence keeps the frame invariant (same slot contents `S`, same rest of memory `R`, `%rbp`
+and every callee-saved register unchanged), with `%rsp` at the new target, provided the target
+is still in the callees' reservation. -/
+theorem FrameInvD.dynAllocProg (cfg : FrameConfig) (e : Nat) (S R : Mem 64 → Prop) (ra : Int64)
+    (t : MachineData) (size : DynSize) (k O : Nat) (lbl : String)
+    [WellFormedLayout (dynAllocProg size k O lbl)] (C N : BitVec 64) (hsz : size.ok)
+    (hO : O < 2 ^ 31) (hN : N.toNat ≤ C.toNat) (hA : O ≤ (dynBlock C N k).toNat)
+    (hTd : (slotBase cfg t).toNat - e ≤ (dynTarget C N k O).toNat)
+    (h8 : 8 ≤ C.toNat - ((slotBase cfg t).toNat - e)) :
+    FragmentSpec (dynAllocProg size k O lbl)
+      (fun s => FrameInvD cfg e S R ra t s ∧ s.regs.rsp.toBitVec = C ∧ size.value s.regs = N)
+      (fun s s' => FrameInvD cfg e S R ra t s' ∧
+        s'.regs.rsp.toBitVec = dynTarget C N k O ∧
+        (∀ q : Reg64, q ≠ .rsp → q ≠ .r11 → s'.regs.get64 q = s.regs.get64 q) ∧
+        s'.zmms = s.zmms ∧ s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase) := by
+  intro s ⟨⟨h1, he, hlo, hhi, hbp, hq, hdf, hm⟩, hC, hNv⟩
+  generalize hB : slotBase cfg t = B at *
+  rw [hC] at hlo hhi
+  have hT := dynTarget_toNat C N k O hO hA
+  have hBl := dynBlock_le C N k hN
+  rw [reserve_split_at e B C he hlo hhi] at hm
+  let F : Mem 64 → Prop := Owned (B.toNat - C.toNat) C ⋆ (RetCell ra t.regs.rsp.toBitVec ⋆
+    (SaveArea cfg.saveList t.regs t.regs.rsp.toBitVec ⋆ (S ⋆ R)))
+  have hm' : s.dmem =⋆ Reserve (C.toNat - (B.toNat - e)) C ⋆ F := by simp only [F]; ecancel
+  refine eventually_weaken _ _ _ _ ?_ (dynAllocProg_spec size k O lbl C N (C.toNat - (B.toNat - e)) F
+    hsz hO hN hA h8 (by omega) (by omega) s ⟨hC, hNv, hm'⟩)
+  rintro ⟨s'', pc⟩ ⟨hpc, ⟨v, hv⟩, hz, hd, hf, hg, hm''⟩
+  refine ⟨hpc, ?_⟩
+  dsimp only at hv hz hd hf hg hm'' ⊢
+  have hrsp : s''.regs.rsp.toBitVec = dynTarget C N k O := by rw [hv]
+  have hget : ∀ q : Reg64, q ≠ .rsp → q ≠ .r11 → s''.regs.get64 q = s.regs.get64 q := by
+    intro q h h'; rw [hv]; exact get64_rsp_r11_update _ _ _ _ h h'
+  simp only [FrameInvD, hB]
+  refine ⟨⟨h1, he, by rw [hrsp]; omega, by rw [hrsp]; omega, ?_, ?_, by rw [hd, hdf], ?_⟩,
+    hrsp, hget, hz, hf, hg⟩
+  · rw [← hbp, hv]
+  · intro q hq'
+    rw [← hq q hq', hv]
+    cases q <;> rfl
+  · rw [reserve_split_at e B C he hlo hhi]
+    simp only [F] at hm''
+    ecancel
+
+set_option maxHeartbeats 1000000 in
+theorem rspFromRbp_spec (off : Int) [WellFormedLayout (rspFromRbp off)] :
+    FragmentSpec (rspFromRbp off) (fun _ => True)
+      (fun s s' => s'.regs = { s.regs with
+          rsp := .ofBitVec (s.regs.rbp.toBitVec + BitVec.ofInt 64 off) } ∧
+        s'.zmms = s.zmms ∧ s'.status = s.status ∧ s'.df = s.df ∧ s'.fsBase = s.fsBase ∧
+        s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) := by
+  rintro s -
+  change Eventually (step1 (rspFromRbp off).toExecutable) _ ⟨s, (rspFromRbp off).toExecutable.startAddr⟩
+  rw [← Kraken.Executable.addrOf_zero]
+  sym =>
+  kstep
+  tactic =>
+  refine .done _ ⟨rfl, ?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  simp only [addrOff]
+
+set_option maxHeartbeats 1000000 in
+theorem leave_dyn_spec (cfg : FrameConfig) (hdyn : cfg.dynamic = true) (e : Nat)
+    (S R : Mem 64 → Prop) (ra : Int64) (t : MachineData) (hd : cfg.frameBytes + e < 2 ^ 64)
+    (hS : ∀ m, S m → Owned cfg.frameSize (slotBase cfg t) m) :
+    ∀ [WellFormedLayout cfg.leaveProg],
+    FragmentSpec cfg.leaveProg (FrameInvD cfg e S R ra t)
+      (fun s s' => AfterLeave cfg e R ra t s' ∧ cfg.leaveClobbers.Agree s s') := by
+  intro l
+  have hs := cfg.saves_eq
+  have hfp := fp_of_dynamic hdyn
+  have hpb : 8 * cfg.pushes.length ≤ cfg.frameBytes := by rw [FrameConfig.frameBytes, hs]; omega
+  generalize hE : t.regs.rsp.toBitVec = E
+  generalize ha : (8 * cfg.fpSaves) = a
+  generalize hb : (8 * cfg.pushes.length) = b
+  have hB : E - .ofNat 64 cfg.frameBytes =
+      E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize := by
+    rw [FrameConfig.frameBytes, hs, ← ha, ← hb, Nat.mul_add]
+    simp only [BitVec.ofNat_add]; grind
+  change @FragmentSpec (cfg.deallocProg ++ (popsProg cfg.pushes ++ cfg.fpRestoreProg)) l _ _
+  letI : WellFormedLayout (cfg.deallocProg ++ (popsProg cfg.pushes ++ cfg.fpRestoreProg)) := l
+  have hfa : a = 8 := by rw [← ha]; simp [FrameConfig.fpSaves, hfp]
+  have hdp : cfg.deallocProg = rspFromRbp (-(8 * cfg.pushes.length : Int)) := by
+    simp [FrameConfig.deallocProg, hdyn]
+  have h1 : @FragmentSpec cfg.deallocProg (layoutLeft l)
+      (fun s => s.regs.rbp.toBitVec = E - 8)
+      (fun s s' => s'.regs = { s.regs with rsp := UInt64.ofBitVec (E - .ofNat 64 a - .ofNat 64 b) } ∧
+        s'.zmms = s.zmms ∧ s'.status = s.status ∧ s'.df = s.df ∧
+        s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) := by
+    refine @FragmentSpec.of_eq _ _ hdp _ _ (fun {_} => ?_) (layoutLeft l)
+    refine FragmentSpec.weaken (rspFromRbp_spec _) (fun _ _ => trivial) ?_
+    rintro s s' hbp ⟨hr, hz, hs', hd', hf, hg, hm⟩
+    refine ⟨?_, hz, hs', hd', hf, hg, hm⟩
+    have hpl : 8 * cfg.pushes.length < 2 ^ 64 := by rw [FrameConfig.frameBytes] at hd; omega
+    have hx : E - 8 + BitVec.ofInt 64 (-(8 * (cfg.pushes.length : Int))) =
+        E - 8#64 - BitVec.ofNat 64 (8 * cfg.pushes.length) := by
+      rw [BitVec.ofInt_neg, show ((8 * (cfg.pushes.length : Int)) : Int) =
+        ((8 * cfg.pushes.length : Nat) : Int) by push_cast; rfl, BitVec.ofInt_natCast,
+        BitVec.sub_eq_add_neg (E - 8#64)]
+      rfl
+    rw [hr, hbp, hfa, ← hb, hx]
+  refine FragmentSpec.seq (closed_of_nil (usedLabels_deallocProg cfg))
+    (closed_of_nil (by rw [usedLabels_append, usedLabels_popsProg, usedLabels_fpRestoreProg]; rfl))
+    (FragmentSpec.weaken h1 (P' := FrameInvD cfg e S R ra t) ?_ (fun _ _ _ h => h)) ?_
+  · rintro s ⟨-, -, -, -, hbp, -⟩
+    rw [hbp, hE]
+  rintro s0 ⟨hal, -, -, -, hbp0, hq0, hdf0, hm0⟩
+  have hm0 : s0.dmem =⋆ RetCell ra E ⋆ SaveArea cfg.saveList t.regs E ⋆
+      Owned cfg.frameSize (E - .ofNat 64 cfg.frameBytes) ⋆ Reserve e (E - .ofNat 64 cfg.frameBytes) ⋆ R := by
+    simp only [slotBase, hE] at hm0 hS
+    exact Std.ExtHashMap.sep_mono (fun _ h => Std.ExtHashMap.sep_mono (fun _ h => Std.ExtHashMap.sep_mono (fun _ h => h)
+      hS h) (fun _ h => h) h) (fun _ h => h) hm0
+  rw [FrameConfig.saveList, SaveArea.append, cfg.fpList_length, ha, hB] at hm0
+  have h2 := @pops_spec cfg.pushes (by omega) t.regs (E - .ofNat 64 a)
+    (SaveArea cfg.fpList t.regs E ⋆ (RetCell ra E ⋆
+      (Owned cfg.frameSize (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆
+        (Reserve e (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆ R))))
+    (layoutLeft (layoutRight l))
+  rw [hb] at h2
+  refine FragmentSpec.seq (l := layoutRight l) (closed_of_nil (usedLabels_popsProg _))
+    (closed_of_nil (usedLabels_fpRestoreProg cfg)) (FragmentSpec.weaken h2 ?_ (fun _ _ _ h => h)) ?_
+  · rintro s1 ⟨hr1, -, -, -, -, -, hm1⟩
+    refine ⟨by rw [hr1], ?_⟩
+    rw [hm1]; ecancel
+  rintro s1 ⟨hr1, hz1, hs1, hd1, hf1, hg1, hm1⟩
+  have h3 := @fpRestoreProg_spec cfg E t.regs
+    (SaveArea cfg.pushes t.regs (E - .ofNat 64 a) ⋆ (RetCell ra E ⋆
+      (Owned cfg.frameSize (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆
+        (Reserve e (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆ R))))
+    (layoutRight (layoutRight l))
+  rw [ha] at h3
+  refine FragmentSpec.weaken h3 ?_ ?_
+  · rintro s2 ⟨hr2, -, -, -, -, -, -, -, hm2⟩
+    refine ⟨hr2, ?_⟩
+    rw [hm2, hm1]; ecancel
+  rintro s2 s3 ⟨hr2, ho2, hq2, hz2, hs2, hd2, hf2, hg2, hm2⟩ ⟨hr3, hz3, hs3, hd3, hf3, hg3, hm3⟩
+  -- every callee-saved register is restored
+  have hq1 : ∀ q : CalleeSaved, q.get s1.regs = q.get s0.regs := by
+    intro q; rw [hr1, get_rsp_update]
+  have hq3 : ∀ q : CalleeSaved, q.get s3.regs =
+      if cfg.fp = true ∧ q = .rbp then q.get t.regs else q.get s2.regs := by
+    intro q; rw [hr3]
+    by_cases hfp : cfg.fp = true
+    · simp only [hfp, ↓reduceIte, true_and, get_set]
+      split
+      · subst_vars; rfl
+      · exact get_rsp_update _ _ _
+    · simp [hfp]
+  have hsaved : ∀ q : CalleeSaved, q.get s3.regs = q.get t.regs := by
+    intro q
+    rw [hq3]; split
+    · rfl
+    · rw [hq2]; split
+      · rfl
+      · rw [hq1, hq0]
+        simp only [FrameConfig.saveList, FrameConfig.fpList, List.mem_append, not_or]
+        refine ⟨?_, ‹_›⟩
+        split
+        · simp_all
+        · exact absurd hfp ‹_›
+  have hunch : ∀ q : CalleeSaved, q ∉ cfg.pushes → (cfg.fp = true → q ≠ .rbp) →
+      q.get s3.regs = q.get s0.regs := by
+    intro q hq hfq
+    rw [hq3]
+    simp only [show ¬(cfg.fp = true ∧ q = .rbp) from fun h => hfq h.1 h.2, ↓reduceIte]
+    rw [hq2]
+    simp only [hq, ↓reduceIte, hq1]
+  have ho : OthersEq s0.regs s3.regs := by
+    refine (OthersEq.trans ?_ ho2).trans ?_
+    · rw [hr1]; exact OthersEq.rsp _ _
+    · rw [hr3]; split
+      · exact (OthersEq.rsp _ _).trans (OthersEq.set _ _ _)
+      · exact OthersEq.refl _
+  have hrsp3 : s3.regs.rsp.toBitVec = E := by
+    rw [hr3]; split
+    · rw [rsp_set]
+    · exact absurd hfp ‹_›
+  refine ⟨⟨by rw [hrsp3, hE], hsaved, by rw [hd3, hd2, hd1, hdf0], ?_⟩, ?_⟩
+  · -- memory
+    rw [hm3, hm2, hm1, hE]
+    have hsa := SaveArea.owned cfg.saveList t.regs
+      (by rw [cfg.saveList_length]; rw [FrameConfig.frameBytes] at hd; omega) E
+    rw [FrameConfig.saveList, SaveArea.append, cfg.fpList_length, ha] at hsa
+    have hm0' := hsa _ _ (by
+      refine cast (congrFun ?_ _) hm0
+      ecancel)
+    rw [← FrameConfig.saveList, cfg.saveList_length] at hm0'
+    have hfb : cfg.frameBytes + e = 8 * cfg.saves + cfg.frameSize + 0 + e := by
+      rw [FrameConfig.frameBytes]; omega
+    rw [hfb, reserve_split _ _ _ _ _ (by omega), Owned.zero, Std.ExtHashMap.emp_sep]
+    have hB' : E - .ofNat 64 (8 * cfg.saves) - .ofNat 64 cfg.frameSize - .ofNat 64 0 =
+        E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize := by
+      rw [← hB, FrameConfig.frameBytes]; simp only [BitVec.ofNat_add]; grind
+    have hB'' : E - .ofNat 64 (8 * cfg.saves) - .ofNat 64 cfg.frameSize =
+        E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize := by
+      rw [← hB, FrameConfig.frameBytes]; simp only [BitVec.ofNat_add]; grind
+    rw [hB', hB'']
+    refine cast (congrFun ?_ _) hm0'
+    ecancel
+  · -- clobbers
+    refine ⟨fun r hr => ?_, fun v _ => by rw [hz3, hz2, hz1], fun hfl => ?_,
+      fun _ => hd3.trans (hd2.trans hd1), hf3.trans (hf2.trans hf1), hg3.trans (hg2.trans hg1)⟩
+    · refine get64_eq ho r (fun h => hr (h ▸ List.mem_cons_self)) fun q hqr => ?_
+      refine hunch q (fun hq => hr ?_) (fun hfp h => hr ?_)
+      · simp only [FrameConfig.leaveClobbers, List.cons_append, List.mem_cons, List.mem_append,
+          List.mem_map]
+        exact .inr (.inr ⟨q, hq, hqr⟩)
+      · simp [FrameConfig.leaveClobbers, hfp, ← hqr, h, CalleeSaved.reg64]
+    · rw [hs3, hs2, hs1]
+
+
+/-- **Prologue, body and epilogue compose for a dynamic frame.** As `function_correct`, but for a
+configuration with a dynamic area (`cfg.dynamic`): the body runs under the dynamic frame
+invariant `FrameInvD`, so it may move `%rsp` anywhere in the callees' reservation (with
+`dynAllocProg`, `releaseProg`, …), and may refine the slot area predicate to any `S'` that
+implies ownership of the slot area. The epilogue recovers the save area from `%rbp`. -/
+theorem function_correct_dyn (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
+    (hre : cfg.realign = false) (hlt : cfg.frameSize < probeInterval) (e : Nat)
+    (hd : cfg.frameBytes + e < 2 ^ 64) (body : _root_.Program)
+    (hlbl : body.usedLabels ⊆ Kraken.Program.labels body)
+    [l : WellFormedLayout (fnProg cfg body)] (R R' S' : Mem 64 → Prop) (ra : Int64)
+    (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData)
+    (he : e ≤ (slotBase cfg t).toNat)
+    (hS' : ∀ m, S' m → Owned cfg.frameSize (slotBase cfg t) m)
+    (hdisj : d.disjoint cfg.leaveClobbers = true) (hQ : ReadsOnly d (Q t))
+    (hbody : @FragmentSpec body (layoutLeft (layoutRight l))
+        (fun s => FrameInvD cfg e (Owned cfg.frameSize (slotBase cfg t)) R ra t s ∧
+          cfg.enterClobbers.Agree t s)
+        (fun _ s => FrameInvD cfg e S' R' ra t s ∧ Q t s))
+    (hcall : SysV.Call (cfg.frameBytes + e) R ra t) :
+    Eventually (step1 (fnProg cfg body).toExecutable)
+      (fun st => st.pc = ra ∧ SysV.Ret (cfg.frameBytes + e) R' ra t st.data ∧ Q t st.data)
+      ⟨t, (fnProg cfg body).toExecutable.startAddr⟩ := by
+  have hcl : (body ++ (cfg.leaveProg ++ retInstr)).usedLabels ⊆
+      Kraken.Program.labels (body ++ (cfg.leaveProg ++ retInstr)) := by
+    intro x hx
+    rw [usedLabels_append, usedLabels_append, usedLabels_leaveProg] at hx
+    simp only [List.nil_append, List.mem_append] at hx
+    rcases hx with hx | hx
+    · simp only [Kraken.Program.labels, List.filterMap_append, List.mem_append]
+      exact .inl (hlbl hx)
+    · cases hx
+  refine FragmentSpec.seq_exit (l := l) (closed_of_nil (usedLabels_enterProg cfg)) hcl
+    (@enter_spec_gen cfg hre hlt e R ra t hd (layoutLeft l)) ⟨rfl, hcall⟩ ?_
+  rintro s1 ⟨hinv1, hag1⟩
+  refine FragmentSpec.seq_exit (l := layoutRight l) hlbl
+    (closed_of_nil (by rw [usedLabels_append, usedLabels_leaveProg]; rfl))
+    hbody ⟨(FrameInvS.of_frameInv hinv1).toD hdyn he, hag1⟩ ?_
+  rintro s2 ⟨hinv2, hq2⟩
+  refine FragmentSpec.seq_exit (l := layoutRight (layoutRight l))
+    (closed_of_nil (usedLabels_leaveProg cfg)) (closed_of_nil rfl)
+    (@leave_dyn_spec cfg hdyn e S' R' ra t hd hS' (layoutLeft (layoutRight (layoutRight l))))
+    hinv2 ?_
+  rintro s3 ⟨⟨hsp3, hsaved, hdf3, hm3⟩, hag3⟩
+  refine eventually_weaken _ _ _ _ ?_
+    (@ret_spec (layoutRight (layoutRight (layoutRight l))) _ ra _ s3 hsp3 hm3)
+  rintro st ⟨hpc, hr4, hz4, hs4, hd4, hf4, hg4, hm4⟩
+  have hag4 : cfg.leaveClobbers.Agree s3 st.data := by
+    refine ⟨fun r hr => ?_, fun v _ => by rw [hz4], fun _ => hs4, fun _ => hd4, hf4, hg4⟩
+    rw [hr4]
+    cases r <;> first | rfl | exact absurd List.mem_cons_self hr
+  refine ⟨hpc, ⟨?_, by rw [hd4, hdf3], ?_, ?_⟩, ?_⟩
+  · rw [hr4]
+  · have h := fun q => (get_rsp_update q s3.regs _).symm.trans (hsaved q)
+    simp only [SysV.SavedRegs, hr4]
+    exact ⟨h .rbx, h .rbp, h .r12, h .r13, h .r14, h .r15⟩
+  · rw [hm4]
+    exact Owned.intro hm3 (Int.toBytes_length _ _)
+  · exact Clobbers.frame hdisj hQ (Clobbers.agree_union_self (hag3.trans hag4)) hq2
 
 end LeanX86Asm.Frame

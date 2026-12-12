@@ -871,15 +871,15 @@ theorem usedLabels_leaveProg (cfg : FrameConfig) : cfg.leaveProg.usedLabels = []
     usedLabels_popsProg, usedLabels_fpRestoreProg]; rfl
 
 /-- **The prologue**: from `SysV.Call`, it establishes the frame invariant, changing only
-`%rsp`, `%rbp` (with a frame pointer) and the flags (if it adjusts `%rsp`). -/
-theorem enter_spec (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat) (R : Mem 64 → Prop)
+`%rsp`, `%rbp` (with a frame pointer) and the flags (if it adjusts `%rsp`). It holds for every
+configuration without realignment whose slot area is below a page, static or dynamic. -/
+theorem enter_spec_gen (cfg : FrameConfig) (hreal : cfg.realign = false)
+    (hlt : cfg.frameSize < probeInterval) (e : Nat) (R : Mem 64 → Prop)
     (ra : Int64) (t : MachineData) (hd : cfg.frameBytes + e < 2 ^ 64) :
     ∀ [WellFormedLayout cfg.enterProg],
     FragmentSpec cfg.enterProg (fun s => s = t ∧ SysV.Call (cfg.frameBytes + e) R ra s)
       (fun s s' => FrameInv cfg e R ra t s' ∧ cfg.enterClobbers.Agree s s') := by
   intro l
-  have hreal : cfg.realign = false := by
-    simp only [FrameConfig.static, Bool.and_eq_true, Bool.not_eq_true'] at hst; exact hst.1.2
   have hs := cfg.saves_eq
   have hfb : cfg.frameBytes + e =
       8 * cfg.fpSaves + 8 * cfg.pushes.length + cfg.frameSize + e := by
@@ -925,7 +925,7 @@ theorem enter_spec (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat) (R : 
     · simp only [F1, F2] at hm1 ⊢
       ecancel
   rintro s1 ⟨hr1, hz1, hs1, hd1, hf1, hg1, hm1⟩
-  refine FragmentSpec.weaken (@allocProg_spec cfg hreal (cfg.static_small hst) (E - .ofNat 64 a - .ofNat 64 b)
+  refine FragmentSpec.weaken (@allocProg_spec cfg hreal hlt (E - .ofNat 64 a - .ofNat 64 b)
     (layoutRight (layoutRight l))) ?_ ?_
   · rintro s2 ⟨hr2, -⟩
     rw [hr2]
@@ -970,6 +970,16 @@ theorem enter_spec (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat) (R : 
         CalleeSaved.reg64])]
     · simp only [FrameConfig.enterClobbers, Bool.or_eq_false_iff] at hfl
       rw [hs3 hfl.1, hs2, hs1]
+
+/-- `enter_spec_gen` for a static configuration. -/
+theorem enter_spec (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat) (R : Mem 64 → Prop)
+    (ra : Int64) (t : MachineData) (hd : cfg.frameBytes + e < 2 ^ 64) :
+    ∀ [WellFormedLayout cfg.enterProg],
+    FragmentSpec cfg.enterProg (fun s => s = t ∧ SysV.Call (cfg.frameBytes + e) R ra s)
+      (fun s s' => FrameInv cfg e R ra t s' ∧ cfg.enterClobbers.Agree s s') :=
+  enter_spec_gen cfg (by
+    simp only [FrameConfig.static, Bool.and_eq_true, Bool.not_eq_true'] at hst; exact hst.1.2)
+    (cfg.static_small hst) e R ra t hd
 
 theorem rsp_after_dealloc (cfg : FrameConfig) (E : BitVec 64) :
     (if cfg.allocates then cfg.bodyRsp E + .ofNat 64 cfg.frameSize else cfg.bodyRsp E) =
