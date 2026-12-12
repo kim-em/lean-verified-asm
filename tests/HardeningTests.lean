@@ -375,15 +375,15 @@ def run : T Unit := do
       movq %rax, 8(%rsp)
       leave
       ret ⸩) == [])
-  -- (P1) A call may write the caller's outgoing arguments: every mark is forgotten, even one
-  -- in a slot far above `%rsp`.
+  -- (P1) A call may write the caller's outgoing arguments: every mark is forgotten (here one
+  -- saved in the first outgoing-argument slot, `(%rsp)` = `-40(%rbp)`).
   check "shstk: mark in an outgoing-argument slot across a call" (refuses (raw "g" (⸨prog|
       pushq %rbp
       movq %rsp, %rbp
       subq $48, %rsp
       movq %rsp, (%rsp)
     ⸩ ++ callExt ++ ⸨prog|
-      movq -48(%rbp), %rsp
+      movq -40(%rbp), %rsp
       pushq %rax
       leave
       ret ⸩)) "pushes at an unknown stack depth")
