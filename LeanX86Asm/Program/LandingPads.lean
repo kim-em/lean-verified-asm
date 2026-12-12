@@ -91,6 +91,7 @@ def dedupLabels (ls : List Kraken.Label) : List Kraken.Label :=
 /-- **The landing-pad check**: a `missingLandingPad` error for each of `pads` that is not a
 landing pad of `p` (see the module documentation), once per distinct label, in order. -/
 def Program.checkLandingPads (p : Program x86_64) (pads : List Kraken.Label) : List CheckError :=
+  if pads.isEmpty then [] else
   let idx := p.padIndex
   (dedupLabels pads).filterMap fun l =>
     match idx[l]? with
