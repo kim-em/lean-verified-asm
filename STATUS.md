@@ -34,6 +34,17 @@
   (`Link.dataAddr_correct`, `dataLoad_correct`, `call_correct`, `funcAddr_correct`,
   `tlsAddr_static_correct`) and the range theorem for emitted relocations
   (`LeanX86Asm.Program.relocs_ok`); the link oracle (`tests/link-oracle.sh`).
+- PIC and interposition harness (branch `m6-pic`, milestone 6; `tests/pic-harness.sh`,
+  `docs/ASM.md`, "Code models"): generated `pic` shared libraries (random own data, functions
+  and TLS of every binding, visibility and interposer; references to the executable, another
+  library, libc's `strlen` and `environ`, and undefined weak symbols) loaded from GCC `-no-pie`
+  and `-pie` executables and by `dlopen`, with lazy and eager binding. Every address, load,
+  call and TLS access agrees with C; default-visibility symbols are interposed by the
+  executable or an earlier library, protected and hidden ones are not; no `TEXTREL`; GOT
+  relocations exactly for the preemptible symbols. Tested only (the lowering theorems cover
+  the code itself). It found no code-model, checker or printer bug. Protected data cannot be
+  copy-relocated into a GCC executable, nor a protected function's address taken by a
+  `-no-pie` one: `ld` 2.41 rejects both, and the harness checks that it does.
 
 - Encoder, decoder and checker (milestone 3 except scalar SSE):
   `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),

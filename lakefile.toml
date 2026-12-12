@@ -87,3 +87,8 @@ srcDir = "tests"
 name = "frames-gen"
 root = "FramesGen"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "pic-harness"
+root = "PicHarness"
+srcDir = "tests"
