@@ -1,5 +1,11 @@
 # Instruction encoding
 
+**Status: a partial milestone-3 delivery.** The instruction families that Kraken doesn't have
+yet (`notrack`, `bt`/`bts`/`btr`, scalar SSE arithmetic, comparisons, conversions and bitwise
+operations) are in progress on Kraken fork branches and will get their encodings and oracle
+coverage when they land; and the full encode–resolve–decode inverse is not proved yet (see
+*Tests*; tracked for milestone 8).
+
 This document describes the x86-64 encoder (`LeanX86Asm.Encode`), the decoder
 (`LeanX86Asm.Decode`), the checker (`LeanX86Asm.Check`) and how they are tested. Everything here
 is written from the Intel® 64 and IA-32 Architectures SDM, Vol. 2 (instruction format, ModRM/SIB
@@ -221,5 +227,7 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   instruction, emits no fixups, and `decodeList` of its bytes gives back the instruction and its
   length) for `jcc`, `jmp` and `call` to every in-range constant displacement in both branch
   forms, for the instructions without operands (including `nop` of every length), and for
-  `push`/`pop` of every register at both operand sizes. The other families are covered by the
-  round-trip test and the oracle only.
+  `push`/`pop` of every register at both operand sizes. **The full inverse is outstanding**
+  (milestone 8): `decodeList (f.resolve L pc) = normalise L pc i` for every `i` that `encode`
+  accepts, through `lower` and symbol resolution, and for every family. Until then the other
+  families, `lower` and resolution are checked only by the round-trip test and the oracle.

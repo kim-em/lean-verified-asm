@@ -18,8 +18,9 @@ The encoder/decoder agreement is then
   `encode i bs = .ok f → f.resolve L pc = .ok bytes →
      decodeList bytes = .ok (normalise L pc i bs, f.size)`
 
-(`LeanX86Asm.Decode.Proofs` proves it for some instruction families; the tests check it on
-generated instances of every family).
+This is not proved yet (tracked for milestone 8): `LeanX86Asm.Decode.Proofs` proves only the
+narrower `decodeList ∘ encodeNorm` inverse, for fixup-free encodings of a few families. The
+tests check the full statement on generated instances of every family.
 -/
 
 namespace LeanX86Asm.Decode

@@ -17,9 +17,15 @@ decoding its bytes gives back `n` and the encoding's length. It is proved here f
 * `push`/`pop` of every register, at both operand sizes.
 
 The byte-level lemmas (`leNat_leBytes`, `leInt_leBytes`) are the ones every family with an
-immediate or a displacement needs. Every family is checked on generated instances by the
-round-trip test and against GNU `as` by the oracle; extending these proofs to the remaining
-families is future work.
+immediate or a displacement needs.
+
+**What is not proved.** These lemmas start at `encodeNorm` on a resolved instruction and need an
+encoding without fixups. The public contract stated in `LeanX86Asm.Decode.Normalise` (for every
+Kraken instruction `i` that `encode` accepts, `decodeList` of `f.resolve L pc` is
+`normalise L pc i` with length `f.size`) goes through `lower` and symbol resolution and covers
+every family; that full resolved inverse is outstanding, tracked for milestone 8. Until then it
+is checked only on generated instances, by the round-trip test and against GNU `as` by the
+oracle.
 -/
 
 namespace LeanX86Asm.Decode
