@@ -24,3 +24,6 @@ import LeanX86Asm.Decode.Decode
 import LeanX86Asm.Decode.Normalise
 import LeanX86Asm.Decode.Proofs
 import LeanX86Asm.Check
+import LeanX86Asm.Link.Kraken
+import LeanX86Asm.Link.Model
+import LeanX86Asm.Link.Range
