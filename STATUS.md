@@ -150,11 +150,13 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     - Bits 511:128 being preserved is proved, but not tested (the harness is SSE-only).
     - `Const.zero` (`xorps %xmm, %xmm`; `LeanX86Asm/Const/Zero.lean`): `Const.zero_spec`, bits
       127:0 cleared, 511:128 and everything else (flags included) unchanged, which is
-      `FloatConst.Loaded` for +0.0 at either width (`zero_loaded`); a closed `Verified`
-      fragment.
+      `FloatConst.Loaded` for +0.0 at either width (`zero_loaded`); a closed, resolver-free
+      `Verified` fragment, linked by `Const.zeroLinked` (`Verified.toLinked`).
+      `Const.loadFloat` emits it for +0.0 and leaves the pool alone (`loadFloat_zero`;
+      -0.0 and everything else are pool loads, `loadFloat_pool`), with one contract for both
+      forms (`loadFloat_pre`, `loadFloat_post`, `loadFloat_clobbers`,
+      `loadFloat_fallsThrough`). The harness's +0.0 loads run as `xorps` and match C.
   - **Deferred.**
-    - `Const.loadFloat` itself still loads +0.0 from the pool: dispatching to `Const.zero`
-      (`Const.isPosZero`) waits on the linked-fragment revision (`Verified.toLinked`).
     - Distinct pool indices give distinct labels: not proved (no `Nat.toString` injectivity in
       core); `Program.check` rejects duplicate labels.
     - Proofs of the linked blocks are by hand-stepping, not `kstep` (Kraken cannot step a
@@ -213,7 +215,6 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   - `fmin`/`fmax` and the unsigned integer ↔ float conversions (no scalar SSE arithmetic,
     compares or conversions in Kraken or the encoder; kim-em/lean-x86-float#1). Not emitted
     at all.
-  - `Const.loadFloat` choosing `Const.zero` for +0.0: after the linked-fragment revision.
   - The CET properties of `Jump.table` at run time (Kraken does not model IBT): tested only;
     the landing pads' presence is checked (`Program.checkLandingPads`) but not part of the
     contract. The 32-bit fit of relative entries and of the displacements is a hypothesis of

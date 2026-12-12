@@ -934,10 +934,11 @@ including the upper half of `%xmm{dst}` and every other register and the flags.
 `import LeanX86Asm.Const.Zero`. `Const.zero (dst : LegacyXmm) : Verified Unit` is
 `xorps %xmm{dst}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become zero, which is +0.0 as a
 `float` and as a `double`, and bits 511:128 and everything else, the flags included, are
-unchanged (`zero_spec`; clobbers `{ vecs := [dst] }`). `zero_loaded` shows the result is
-`FloatConst.Loaded` for `f32 0` and `f64 0`, the effect `Const.loadFloat` has for the same
-constant, so a caller can use `Const.zero` for any constant with `Const.isPosZero` (not -0.0).
-It needs neither the pool nor a scratch register (unlike `xorl %eax, %eax; movd %eax, %xmm0`,
+unchanged (`zero_spec`; clobbers `{ vecs := [dst] }`). It is resolver-free
+(`zeroProg_resolverFree`, by `rfl`), so `Const.zeroLinked dst = (zero dst).toLinked _` is the
+same contract linked against every resolver at every position of every unit. `Const.loadFloat`
+emits it for +0.0 (`Const.isPosZero`; not -0.0), where its result is `FloatConst.Loaded`
+(`Const.zero_loaded`). It needs neither the pool nor a scratch register (unlike `xorl %eax, %eax; movd %eax, %xmm0`,
 which also clobbers the flags).
 
 ### Select
@@ -1259,25 +1260,29 @@ are exact.
   (every interned constant is in its section's items, its label directly followed by its
   bytes). That distinct indices give distinct labels is not proved (core Lean has no
   `Nat.toString` injectivity); `Program.check` rejects duplicate labels.
-* **The load.** `loadFloat pool c dst` interns `c` and returns `loadFloatAt l c dst`, which is
+* **The load.** For +0.0 (`isPosZero c`: all bits clear, a `float` or a `double`),
+  `loadFloat pool c dst` returns `zeroAt c dst _`, which is `xorps %xmm{dst}, %xmm{dst}`
+  (`Const.zero`, above), and leaves the pool unchanged (`loadFloat_zero`). Otherwise (-0.0
+  included) it interns `c` and returns `loadFloatAt l c dst` (`loadFloat_pool`), which is
   `movss l(%rip), %xmm{dst}` for a `float` and `movsd l(%rip), %xmm{dst}` for a `double`, for
   `dst : LegacyXmm` (`%xmm0`–`%xmm15`). The load is PC-relative and the label local, so it is
-  the same under every code model. `loadFloat` loads +0.0 from the pool too; `Const.zero`
-  (`xorps`, above) is the pool-free alternative, with the same effect (`Const.zero_loaded`).
-  MXCSR plays no part in a load.
-* **Clobbers.** `%xmm{dst}` only (`{ vecs := [dst] }`).
-* **Precondition.** `dmem =⋆ DataImage A [c.dir] (A l) ⋆ R`: the entry's bytes at the label;
-  and `RipFits (A l) (addrIn prog lv 1)`: the label is within the signed 32-bit displacement of
+  the same under every code model. MXCSR plays no part in either form.
+* **Clobbers.** `%xmm{dst}` only (`{ vecs := [dst] }`, `loadFloat_clobbers`), in both forms.
+* **Precondition** (`loadFloat_pre`). For +0.0, `True` (no externals, no memory). For a pool
+  load, `dmem =⋆ DataImage A [c.dir] (A l) ⋆ R`: the entry's bytes at the label; and
+  `RipFits (A l) (addrIn prog lv 1)`: the label is within the signed 32-bit displacement of
   the end of the load, at its actual address in the unit (the linker would reject the
   relocation otherwise; the proof does not use it).
-* **Effect** (`Post`, `FloatConst.Loaded`): falls through; bits 31:0 (`float`) or 63:0
+* **Effect** (`Post`, `FloatConst.Loaded`; `loadFloat_post`, `loadFloat_fallsThrough` for
+  either form): falls through; bits 31:0 (`float`) or 63:0
   (`double`) of `%xmm{dst}` hold the pattern, the rest of bits 127:0 are zero, bits 511:128 of
   `%zmm{dst}` are unchanged (legacy SSE encoding); every other vector register, the
   general-purpose registers, flags, DF, segment bases and memory are unchanged.
 * **Theorem.** `Const.loadFloatAt_loads` (explicit statement for every legacy register, every
   constant, every position in every unit and every resolver, with `RipFits` at the unit's
   address of the load's end as a hypothesis), from `Const.loadDir_runs`;
-  `Const.loadFloatAt_fallsThrough`.
+  `Const.loadFloatAt_fallsThrough`; for the `xorps` form, `Const.zero_spec` and `zeroAt`
+  (`Const.zeroLinked`, weakened to `Post` by `zero_loaded`).
 
 ## Building blocks, encoder, peephole, JSON
 

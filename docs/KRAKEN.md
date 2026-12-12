@@ -262,9 +262,8 @@ C5. There is no `Effects.All` monotonicity or `Clobbers`-style frame lemma for r
 Lettered to avoid clashing with other milestone-6 areas.
 
 J1. ~~**No vector XOR.**~~ Fixed by `x64-sse-bitwise` (pinned `bc1dada04`): `Const.zero`
-    (`LeanX86Asm/Const/Zero.lean`) is `xorps %xmm, %xmm`. `Const.loadFloat` itself still
-    loads +0.0 from the pool; choosing `Const.zero` for it (`Const.isPosZero`) is up to the
-    caller until the linked-fragment revision is merged.
+    (`LeanX86Asm/Const/Zero.lean`) is `xorps %xmm, %xmm`, and `Const.loadFloat` emits it for
+    +0.0 instead of a pool load.
 J2. **No running a non-closed fragment at a symbolic position.** `kstep` steps only literal
     indices of a concrete program, and the lifting lemmas need label-closed parts (feasibility
     gaps 4 and 6), so there is no lemma to run a fragment with external labels in the middle
