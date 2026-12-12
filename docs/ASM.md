@@ -1474,12 +1474,14 @@ fences and libatomic calls, with the immediate order arguments and the size argu
 registers at the call, of 443 of 444 functions are the same, including the 74 libatomic calls,
 55 at 16 bytes and the generic ones at 24 bytes, a partial write of an argument register
 invalidating its tracked value, and a string instruction (`movs`, `stos`, `lods`, `cmps`,
-`scas`, any suffix and operands) invalidating `%rsi`, `%rdi`, `%rcx` and `%rax`; the generated wrappers, and the driver's table, must be exactly
+`scas`, any suffix and operands; `movs` with a register operand is a sign-extending move)
+invalidating only the registers it writes (`%rsi`/`%rdi`; all with `rep`); the generated wrappers, and the driver's table, must be exactly
 an independently computed set of every operation and C11-allowed order, including the inline
 16-byte and generic ones; mutations of an order argument, a partial-register write and a dropped
 wrapper, a row dropped from the driver's table alone, and an order unknown on both sides (which
 never counts as a match, the diagnostic showing `%rsi` unknown on both) and string instructions
-with explicit operands after the order is set are self-tests that must be caught): the register choice differs (e.g. our
+with explicit operands after the order or size is set (`scas`/`stos` making only `%rdi` unknown)
+are self-tests that must be caught): the register choice differs (e.g. our
 `fetch_add` returns the old value in `src`, gcc moves it to `%eax`; our loop's old value is in
 `%rax`); the seq_cst thread fence is `mfence` here (the script checks it) and
 `lock orq $0, (%rsp)` in gcc (both full barriers; PLAN.md asks for `mfence`).

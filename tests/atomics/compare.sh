@@ -18,8 +18,10 @@
 # fail: `lxa_load_16_seq_cst` passing order 0, not 5; the same with `movb $0, %sil` after the
 # order is set (a partial write of an argument register); `lxa_libload_16_consume` dropped; a
 # row dropped from the driver's table alone; the order unknown on both sides (it must not
-# match); string instructions, with explicit operands, after the order is set. And
-# `movslq %eax, %rax` must not make the order in `%rsi` unknown.
+# match); string instructions, with explicit operands, after the order is set in %rsi, and
+# `scas`/`stos` after the size is set in %rdi (only %rdi unknown). And `movslq %eax, %rax`,
+# its short form `movsl %eax, %rax` and `movsbl` must not make the order in `%rsi` unknown, nor
+# `lodsb (%rsi), %al` the orders in %r8 and %r9.
 #
 # Usage: tests/atomics/compare.sh [GCC]   (default gcc)
 set -euo pipefail
@@ -98,14 +100,23 @@ ALIASES = {
 ALIAS = {a: (r, w) for r, names in ALIASES.items() for a, w in names.items()}
 def alias(o):
     return ALIAS.get(o.strip().lstrip("%"))
+# The string instructions, with or without a b/w/l/q suffix and whatever their operands, and
+# the registers each writes (without a `rep` prefix, which forgets everything): `movs` and
+# `cmps` advance %rsi and %rdi, `stos` and `scas` %rdi, `lods` %rsi (and writes %rax). A `movs`
+# spelling with a register operand is a sign-extending move (`movsl %eax, %rax` is `movslq`),
+# which writes only its destination, like `movslq` and `movsbl`.
+STRING = {"movs": {"rsi", "rdi"}, "cmps": {"rsi", "rdi"}, "stos": {"rdi"}, "scas": {"rdi"},
+          "lods": {"rsi", "rax"}}
+def string_writes(mnemonic, args):
+    m = re.fullmatch(r"(movs|stos|lods|cmps|scas)[bwlq]?", mnemonic)
+    if not m: return None
+    if m[1] == "movs" and any("(" not in a for a in args): return None
+    return STRING[m[1]]
 # Instructions that write argument registers implicitly (everything tracked is forgotten): a
-# `rep` prefix; the string instructions `movs`, `stos`, `lods`, `cmps`, `scas`, with or without
-# a b/w/l/q suffix and whatever their operands (they move %rsi/%rdi, and `lods` writes %rax;
-# not `movslq` or `movsbl`, which write only their destination); `cqto` and the like; the
-# one-operand multiply and divide; `cpuid`, `rdtsc`, `syscall`, `xgetbv`.
+# `rep` prefix; `cqto` and the like; the one-operand multiply and divide; `cpuid`, `rdtsc`,
+# `syscall`, `xgetbv`.
 def implicit(mnemonic, args):
     if mnemonic in ("rep", "repe", "repz", "repne", "repnz"): return True
-    if re.fullmatch(r"(movs|stos|lods|cmps|scas)[bwlq]?", mnemonic): return True
     if mnemonic in ("cqto", "cltd", "cwtd", "cpuid", "rdtsc", "rdtscp", "syscall", "xgetbv"):
         return True
     return bool(re.fullmatch(r"i?(mul|div)[bwlq]?", mnemonic)) and len(args) == 1
@@ -133,6 +144,9 @@ def key(body):
         # `xor %r, %r` = 0); any other write to an alias of one forgets it.
         if implicit(parts[0], args if parts[0] != "lock" else []):
             imm.clear()
+        sw = string_writes(parts[0], args) if parts[0] != "lock" else None
+        if sw is not None:
+            for r in sw: imm.pop(r, None)
         dst = alias(args[-1]) if args else None
         if mn == "mov" and len(args) == 2 and args[0].startswith("$") and dst and dst[1] >= 32:
             imm[dst[0]] = int(args[0][1:], 0)
@@ -265,14 +279,17 @@ grep -Eq "UNEXPECTED: lxa_load_16_seq_cst: ours \[.*rsi=unknown#[0-9]+.*\], gcc 
   "$tmp/mutated.out" ||
   { echo "compare: mutation 5 did not show %rsi unknown on both sides"; cat "$tmp/mutated.out"; exit 1; }
 echo "compare: an order argument unknown on both sides is a mismatch"
-# 6: a sign-extending move of another register (`movslq %eax, %rax`) keeps the known order.
-awk '/^lxa_load_16_seq_cst:/ {m = 1} {print} m && /movq \$5, %rsi/ {print "\tmovslq %eax, %rax"; m = 0}' \
-  "$tmp/atomics.s" > "$tmp/mutated6.s"
-python3 "$tmp/cmp.py" "$tmp/mutated6.s" "$tmp/gcc.s" "$tmp/atomics_table.h" > "$tmp/mutated.out" ||
-  { echo "compare: movslq %eax, %rax wrongly forgot the order in %rsi"; cat "$tmp/mutated.out"; exit 1; }
-echo "compare: movslq %eax, %rax keeps the order in %rsi"
+# 6: a sign-extending move of another register keeps the known order, in both spellings
+# (`movslq %eax, %rax` and its short form `movsl %eax, %rax`, not a string move).
+for ins in 'movslq %eax, %rax' 'movsl %eax, %rax' 'movsbl (%rdx), %eax'; do
+  awk -v ins="$ins" '/^lxa_load_16_seq_cst:/ {m = 1} {print} m && /movq \$5, %rsi/ {print "\t" ins; m = 0}' \
+    "$tmp/atomics.s" > "$tmp/mutated6.s"
+  python3 "$tmp/cmp.py" "$tmp/mutated6.s" "$tmp/gcc.s" "$tmp/atomics_table.h" > "$tmp/mutated.out" ||
+    { echo "compare: '$ins' wrongly forgot the order in %rsi"; cat "$tmp/mutated.out"; exit 1; }
+done
+echo "compare: movslq %eax, %rax, movsl %eax, %rax and movsbl keep the order in %rsi"
 # 7: string instructions with explicit operands after the order is set move %rsi: caught.
-for ins in 'lodsq (%rsi), %rax' 'movsb (%rsi), (%rdi)' 'stos %al, (%rdi)' 'lods' 'cmpsb (%rdi), (%rsi)'; do
+for ins in 'lodsq (%rsi), %rax' 'movsb (%rsi), (%rdi)' 'movsl' 'lods' 'cmpsb (%rdi), (%rsi)'; do
   awk -v ins="$ins" '/^lxa_load_16_seq_cst:/ {m = 1} {print} m && /movq \$5, %rsi/ {print "\t" ins; m = 0}' \
     "$tmp/atomics.s" > "$tmp/mutated7.s"
   if python3 "$tmp/cmp.py" "$tmp/mutated7.s" "$tmp/gcc.s" "$tmp/atomics_table.h" > "$tmp/mutated.out"; then
@@ -281,4 +298,25 @@ for ins in 'lodsq (%rsi), %rax' 'movsb (%rsi), (%rdi)' 'stos %al, (%rdi)' 'lods'
   grep -q "UNEXPECTED: lxa_load_16_seq_cst: ours \[.*rsi=unknown#" "$tmp/mutated.out" ||
     { echo "compare: mutation 7 ($ins) failed for another reason"; cat "$tmp/mutated.out"; exit 1; }
 done
-echo "compare: string instructions with explicit operands invalidate the argument registers"
+echo "compare: string instructions with explicit operands invalidate %rsi"
+# 8: `scas` and `stos` with explicit operands after the size is set in %rdi, before a generic
+# libatomic call: %rdi unknown, the order in %rcx still known.
+for ins in 'scasb (%rdi), %al' 'scas %es:(%rdi), %al' 'stos %al, (%rdi)'; do
+  awk -v ins="$ins" '/^lxa_libload_24_seq_cst:/ {m = 1} {print} m && /movq \$5, %rcx/ {print "\t" ins; m = 0}' \
+    "$tmp/atomics.s" > "$tmp/mutated8.s"
+  if python3 "$tmp/cmp.py" "$tmp/mutated8.s" "$tmp/gcc.s" "$tmp/atomics_table.h" > "$tmp/mutated.out"; then
+    echo "compare: '$ins' after the size was set was not detected"; exit 1
+  fi
+  grep -Eq "UNEXPECTED: lxa_libload_24_seq_cst: ours \[.*call __atomic_load\(rdi=unknown#[0-9]+, rcx=5\)" \
+    "$tmp/mutated.out" ||
+    { echo "compare: mutation 8 ($ins) did not make only %rdi unknown"; cat "$tmp/mutated.out"; exit 1; }
+done
+echo "compare: scas and stos with explicit operands invalidate %rdi (and only it)"
+# 9: a string instruction leaves the registers it cannot write: `lodsb (%rsi), %al` after the
+# orders are set in %r8 and %r9 before __atomic_compare_exchange_16 still matches.
+awk '/^lxa_cas_16_relaxed:/ {m = 1} {print} m && /movq \$0, %r9/ {print "\tlodsb (%rsi), %al"; m = 0}' \
+  "$tmp/atomics.s" > "$tmp/mutated9.s"
+cmp -s "$tmp/atomics.s" "$tmp/mutated9.s" && { echo "compare: mutation 9 did not apply"; exit 1; }
+python3 "$tmp/cmp.py" "$tmp/mutated9.s" "$tmp/gcc.s" "$tmp/atomics_table.h" > "$tmp/mutated.out" ||
+  { echo "compare: lodsb wrongly forgot the orders in %r8/%r9"; cat "$tmp/mutated.out"; exit 1; }
+echo "compare: lodsb keeps the orders in %r8 and %r9"
