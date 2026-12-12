@@ -61,8 +61,49 @@ def cliTests : TestM Unit := do
   check "-o dash file" <| parses ["a.json", "-o", "./-x.s"] (·.output == "./-x.s")
   check "empty input" <| rejects ["", "-o", "o"]
 
+section Frames
+open LeanX86Asm LeanX86Asm.Frame
+
+def isOk {α : Type} : Except String α → Bool
+  | .ok _ => true
+  | .error _ => false
+
+def frameTests : TestM Unit := do
+  let dyn : FrameConfig := { dynamic := true, slots := [{ size := 8 }, { size := 4 },
+    { size := 16, purpose := .outgoingArgs }] }
+  check "check: static" <| isOk ({ slots := [{ size := 24 }] } : FrameConfig).check
+  check "check: over-aligned 4096" <| isOk ({ slots := [{ size := 8, log2Align := 12 }] } : FrameConfig).check
+  check "check: over-aligned 8192" <| !isOk ({ slots := [{ size := 8, log2Align := 13 }] } : FrameConfig).check
+  check "check: dynamic and over-aligned" <|
+    !isOk ({ dynamic := true, slots := [{ size := 8, log2Align := 5 }] } : FrameConfig).check
+  check "check: 2 GiB slot" <| !isOk ({ slots := [{ size := 2 ^ 31 }] } : FrameConfig).check
+  check "check: 1 MiB slot" <| isOk ({ slots := [{ size := 2 ^ 20 }] } : FrameConfig).check
+  check "mark: valid" <| isOk (mark dyn 0)
+  check "mark: small slot" <| !isOk (mark dyn 1)
+  check "mark: outgoing slot" <| !isOk (mark dyn 2)
+  check "mark: out of range" <| !isOk (mark dyn 3)
+  check "release: out of range" <| !isOk (release dyn 7)
+  check "mark: static frame" <| !isOk (mark { slots := [{ size := 8 }] } 0)
+  check "dynAlloc: valid" <| isOk (dynAlloc dyn .r10 .r11 ".L" 5)
+  check "dynAlloc: %rbp destination" <| !isOk (dynAlloc dyn .r10 .rbp ".L")
+  check "dynAlloc: %rsp destination" <| !isOk (dynAlloc dyn .r10 .rsp ".L")
+  check "dynAlloc: same registers" <| !isOk (dynAlloc dyn .r10 .r10 ".L")
+  check "dynAlloc: alignment" <| !isOk (dynAlloc dyn .r10 .r11 ".L" 31)
+  check "function: rejects" <|
+    !isOk (function { dynamic := true, slots := [{ size := 8, log2Align := 5 }] } "f" { prog := [] })
+  -- The exact red-zone extent: one 120-byte, 16-aligned slot fits below the entry %rsp.
+  let rz : FrameConfig := { leaf := true, slots := [{ size := 120, log2Align := 4 }] }
+  check "red zone: exact extent" (rz.useRedZone && rz.frameSize == 120) s!"{rz.frameSize}"
+  -- Large frames probe: no single adjustment of a page or more.
+  let big : FrameConfig := { slots := [{ size := 10000 }] }
+  check "probes: big frame" (big.allocProg.length == 2 * (big.frameSize / 4096) + 1)
+    s!"{big.allocProg.length}"
+  check "probes: small frame" (({ slots := [{ size := 100 }] } : FrameConfig).allocProg.length == 1)
+
+end Frames
+
 def main : IO UInt32 := do
-  let ((), failures) ← cliTests.run #[]
+  let ((), failures) ← (cliTests *> frameTests).run #[]
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then

@@ -15,8 +15,8 @@ public import LeanX86Asm.Frame.Code
 # The prologue and epilogue contracts
 
 Proved for every *static* frame configuration (`FrameConfig.static`: no dynamic area, no
-realignment), with or without a frame pointer, in the red zone or not, and for any list of
-callee-saved registers:
+realignment, and a frame below one page, so the prologue needs no stack probes), with or
+without a frame pointer, in the red zone or not, and for any list of callee-saved registers:
 
 * `enter_spec`: `SysV.Call (frameBytes + e) R ra` (and the entry state) to `FrameInv`, changing
   only `enterClobbers`;
@@ -25,6 +25,9 @@ callee-saved registers:
 * `function_correct`: prologue, any body taking `FrameInv` to `FrameInv`, epilogue and `ret`
   go from `SysV.Call` to `SysV.Ret`; `empty_function_correct` instantiates it;
 * `FrameInv.rsp_aligned`: `%rsp` is 16-byte aligned in the body of a non-leaf function;
+* the call rule, `FrameInv.call_entry` and `FrameInv.of_ret`: a `call` from a frame-invariant
+  state establishes the callee's `SysV.Call` (which includes `EntryAligned`, so the call is
+  aligned), and the callee's `SysV.Ret` gives the frame invariant back;
 * `enterVerified`/`leaveVerified`: the same as `Verified` fragments.
 
 The prologue is proved by sequencing per-instruction specifications (`push_spec`, `pop_spec`,
@@ -32,8 +35,9 @@ The prologue is proved by sequencing per-instruction specifications (`push_spec`
 register) with `FragmentSpec.seq`, by induction over the list of saved registers
 (`pushes_spec`, `pops_spec`).
 
-Realignment for over-aligned slots and the dynamic area are generated (`LeanX86Asm.Frame.Code`)
-but not proved: TODO for milestone 8.
+Not proved (TODO for milestone 8), but generated (`LeanX86Asm.Frame.Code`) and tested by the
+frames harness: realignment for over-aligned slots, probed allocation of frames of a page or
+more, and the dynamic area.
 -/
 
 open Kraken (WellFormedLayout)
@@ -441,9 +445,6 @@ def fpSaves : Nat := if cfg.fp then 1 else 0
 `pushes`. -/
 def saveList : List CalleeSaved := cfg.fpList ++ cfg.pushes
 
-/-- No dynamic area and no realignment: `%rsp` in the body is a fixed offset from the CFA. -/
-def static : Bool := !cfg.dynamic && !cfg.realign
-
 /-- `%rsp` in the body, for a procedure entered with `%rsp = E`. -/
 def bodyRsp (E : BitVec 64) : BitVec 64 :=
   if cfg.useRedZone then E - .ofNat 64 (8 * cfg.saves) else E - .ofNat 64 cfg.frameBytes
@@ -487,9 +488,10 @@ theorem fpProg_spec (cfg : FrameConfig) (E : BitVec 64) (F : Mem 64 → Prop) :
       simp only [FrameConfig.fpList, hfp, ↓reduceIte, SaveArea, sep_emp]
       exact hm
 
-theorem allocProg_spec (cfg : FrameConfig) (h : cfg.realign = false) (X : BitVec 64) :
-    ∀ [WellFormedLayout (cfg.allocProg ++ cfg.realignProg)],
-    FragmentSpec (cfg.allocProg ++ cfg.realignProg) (fun s => s.regs.rsp.toBitVec = X)
+theorem allocProg_spec (cfg : FrameConfig) (h : cfg.realign = false)
+    (hlt : cfg.frameSize < probeInterval) (X : BitVec 64) :
+    ∀ [WellFormedLayout (cfg.realignProg ++ cfg.allocProg)],
+    FragmentSpec (cfg.realignProg ++ cfg.allocProg) (fun s => s.regs.rsp.toBitVec = X)
       (fun s s' => s'.regs = { s.regs with rsp := UInt64.ofBitVec (if cfg.allocates then
           X - .ofNat 64 cfg.frameSize else X) } ∧
         s'.zmms = s.zmms ∧ (cfg.allocates = false → s'.status = s.status) ∧ s'.df = s.df ∧
@@ -502,7 +504,7 @@ theorem allocProg_spec (cfg : FrameConfig) (h : cfg.realign = false) (X : BitVec
     refine ⟨?_, rfl, fun _ => rfl, rfl, rfl, rfl, rfl⟩
     subst hX; simp
   · refine FragmentSpec.of_eq (q := subRsp cfg.frameSize)
-      (by simp [FrameConfig.allocProg, FrameConfig.realignProg, ha, h]) ?_
+      (by simp [FrameConfig.allocProg, FrameConfig.realignProg, ha, h, hlt]) ?_
     intro l
     refine FragmentSpec.weaken (subRsp_spec cfg.frameSize X) (fun _ h => h) ?_
     rintro s s' - ⟨hr, hz, hd, hf, hg, hm⟩
@@ -581,15 +583,107 @@ def FrameInv (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
 /-- **Calls are aligned.** In a non-leaf function, `%rsp` is 16-byte aligned in the body (so at
 every call site, outgoing arguments being at `%rsp`). -/
 theorem FrameInv.rsp_aligned {cfg : FrameConfig} {e R ra t s} (h : FrameInv cfg e R ra t s)
-    (hleaf : cfg.leaf = false) : s.regs.rsp.toBitVec.toNat % 16 = 0 := by
+    (hre : cfg.realign = false) (hleaf : cfg.leaf = false) :
+    s.regs.rsp.toBitVec.toNat % 16 = 0 := by
   obtain ⟨hE, hsp, -⟩ := h
   have hrz : cfg.useRedZone = false := by simp [FrameConfig.useRedZone, hleaf]
-  have hfa := cfg.frame_aligned (.inl hleaf)
+  have hfa := cfg.frame_aligned hrz hre (.inl hleaf)
   rw [hsp, FrameConfig.bodyRsp, hrz]
   simp only [Bool.false_eq_true, ↓reduceIte]
   have h16 : (2 : Nat) ^ 64 % 16 = 0 := by decide
   rw [BitVec.toNat_sub, BitVec.toNat_ofNat]
   omega
+
+/-! ## Calls from the body
+
+Every call to a System V procedure must establish the callee's `SysV.Call`, which includes
+`EntryAligned` (`%rsp ≡ 8 mod 16` after the `call` pushes the return address). These two
+lemmas are the call rule for a body in the frame invariant: `FrameInv.call_entry` gives the
+callee's `SysV.Call` (alignment included) for the state just after `call`, with the frame
+itself as the callee's untouched rest of memory, and `FrameInv.of_ret` re-establishes the frame
+invariant from the callee's `SysV.Ret`. -/
+
+/-- The frame's memory above the callees' reservation: what a callee must leave alone. -/
+abbrev FrameMem (cfg : FrameConfig) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData) :
+    Mem 64 → Prop :=
+  RetCell ra t.regs.rsp.toBitVec ⋆ (SaveArea cfg.saveList t.regs t.regs.rsp.toBitVec ⋆
+    (Owned cfg.frameSize (t.regs.rsp.toBitVec - .ofNat 64 cfg.frameBytes) ⋆ R))
+
+/-- The callees' reservation, split at the return-address slot of a call. -/
+theorem reserve_call (e : Nat) (B : BitVec 64) (he : 8 ≤ e) (he' : e < 2 ^ 64) :
+    Reserve e B = Owned 8 (B - 8) ⋆ Reserve (e - 8) (B - 8) := by
+  rw [Reserve, Reserve, show e = (e - 8) + 8 by omega, Owned.split (e - 8) 8 _ (by omega),
+    sep_comm]
+  have h1 : B - BitVec.ofNat 64 (e - 8 + 8) + BitVec.ofNat 64 (e - 8) = B - 8 := by
+    simp only [BitVec.ofNat_add]; grind
+  have h2 : B - BitVec.ofNat 64 (e - 8 + 8) = B - 8 - BitVec.ofNat 64 (e - 8) := by
+    simp only [BitVec.ofNat_add]; grind
+  rw [h1, h2, show e - 8 + 8 - 8 = e - 8 by omega]
+
+theorem FrameInv.rsp_eq {cfg : FrameConfig} {e R ra t s} (h : FrameInv cfg e R ra t s)
+    (hleaf : cfg.leaf = false) :
+    s.regs.rsp.toBitVec = t.regs.rsp.toBitVec - .ofNat 64 cfg.frameBytes := by
+  have hrz : cfg.useRedZone = false := by simp [FrameConfig.useRedZone, hleaf]
+  rw [h.2.1, FrameConfig.bodyRsp, hrz]; rfl
+
+/-- **The call rule, entry.** In a non-leaf static frame, the state just after a `call` from
+a frame-invariant state (`%rsp` down 8, the return address `ra'` stored there, DF unchanged)
+satisfies the callee's `SysV.Call (e - 8)`: in particular it is `EntryAligned`. -/
+theorem FrameInv.call_entry {cfg : FrameConfig} {e R ra t s} (h : FrameInv cfg e R ra t s)
+    (hst : cfg.static = true) (hleaf : cfg.leaf = false) (he : 8 ≤ e) (he' : e < 2 ^ 64)
+    (ra' : Int64) (s' : MachineData)
+    (hrsp : s'.regs.rsp.toBitVec = s.regs.rsp.toBitVec - 8) (hdf : s'.df = s.df)
+    (hmem : ∀ F : Mem 64 → Prop, (s.dmem =⋆ Owned 8 (s.regs.rsp.toBitVec - 8) ⋆ F) →
+      (s'.dmem =⋆ RetCell ra' (s.regs.rsp.toBitVec - 8) ⋆ F)) :
+    SysV.Call (e - 8) (FrameMem cfg R ra t) ra' s' := by
+  have hre : cfg.realign = false := by
+    simp only [FrameConfig.static, Bool.and_eq_true, Bool.not_eq_true'] at hst; exact hst.1.2
+  have hal := h.rsp_aligned hre hleaf
+  have hB := h.rsp_eq hleaf
+  obtain ⟨-, -, -, -, hdf0, hm⟩ := h
+  refine ⟨?_, by rw [hdf, hdf0], ?_⟩
+  · show s'.regs.rsp.toBitVec.toNat % 16 = 8
+    rw [hrsp, BitVec.toNat_sub]
+    have h16 : (2 : Nat) ^ 64 % 16 = 0 := by decide
+    have : (8 : BitVec 64).toNat = 8 := rfl
+    omega
+  · rw [hrsp]
+    refine hmem _ ?_
+    rw [reserve_call e _ he he'] at hm
+    simp only [FrameMem]
+    rw [hB]
+    ecancel
+
+/-- **The call rule, return.** After the callee returns (`SysV.Ret`, from the state just after
+the `call`, which left the callee-saved registers as they were), the frame invariant holds
+again, with the callee's update `R'` of the rest of memory. -/
+theorem FrameInv.of_ret {cfg : FrameConfig} {e R R' ra t s s' s''} {ra' : Int64}
+    (h : FrameInv cfg e R ra t s) (hleaf : cfg.leaf = false) (he : 8 ≤ e) (he' : e < 2 ^ 64)
+    (hrsp : s'.regs.rsp.toBitVec = s.regs.rsp.toBitVec - 8)
+    (hregs : ∀ q : CalleeSaved, q.get s'.regs = q.get s.regs)
+    (hret : SysV.Ret (e - 8) (FrameMem cfg R' ra t) ra' s' s'') :
+    FrameInv cfg e R' ra t s'' := by
+  have hB := h.rsp_eq hleaf
+  obtain ⟨hE, hsp, hfp, hq, -, -⟩ := h
+  obtain ⟨hrsp'', hdf'', ⟨hbx, hbp, h12, h13, h14, h15⟩, hm⟩ := hret
+  have hget : ∀ q : CalleeSaved, q.get s''.regs = q.get s.regs := by
+    intro q; rw [← hregs q]; cases q
+    · exact hbx
+    · exact hbp
+    · exact h12
+    · exact h13
+    · exact h14
+    · exact h15
+  have hrsp_eq : s''.regs.rsp.toBitVec = s.regs.rsp.toBitVec := by
+    rw [hrsp'', hrsp, BitVec.sub_add_cancel]
+  refine ⟨hE, hrsp_eq.trans hsp, fun hf => ?_, fun q hq' => (hget q).trans (hq q hq'), hdf'', ?_⟩
+  · have := congrArg UInt64.toBitVec (hget .rbp)
+    simp only [CalleeSaved.get] at this
+    rw [this]; exact hfp hf
+  · rw [hrsp, hB] at hm
+    rw [reserve_call e _ he he']
+    simp only [FrameMem] at hm
+    ecancel
 
 /-- The state just before the final `ret`: `%rsp` back at the return address, every
 callee-saved register as on entry, DF clear, and the caller's reservation handed back. -/
@@ -629,11 +723,17 @@ theorem OthersEq.fp (a : Reg64s) (x y : UInt64) : OthersEq a { a with rsp := x, 
 
 theorem usedLabels_fpProg (cfg : FrameConfig) : cfg.fpProg.usedLabels = [] := by
   unfold FrameConfig.fpProg; split <;> rfl
+theorem usedLabels_probedAlloc (n : Nat) : (probedAlloc n).usedLabels = [] := by
+  have : ∀ k, _root_.Program.usedLabels (List.replicate k probeStep).flatten = [] := by
+    intro k; induction k with
+    | zero => rfl
+    | succ k ih => rw [List.replicate_succ, List.flatten_cons, usedLabels_append, ih]; rfl
+  rw [probedAlloc, usedLabels_append, this]; split <;> rfl
 theorem usedLabels_allocProg (cfg : FrameConfig) :
-    (cfg.allocProg ++ cfg.realignProg).usedLabels = [] := by
+    (cfg.realignProg ++ cfg.allocProg).usedLabels = [] := by
   rw [usedLabels_append]
   unfold FrameConfig.allocProg FrameConfig.realignProg
-  split <;> split <;> rfl
+  split <;> split <;> (try split) <;> (try rw [usedLabels_probedAlloc]) <;> rfl
 theorem usedLabels_deallocProg (cfg : FrameConfig) : cfg.deallocProg.usedLabels = [] := by
   unfold FrameConfig.deallocProg; split
   · rfl
@@ -656,7 +756,7 @@ theorem enter_spec (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat) (R : 
       (fun s s' => FrameInv cfg e R ra t s' ∧ cfg.enterClobbers.Agree s s') := by
   intro l
   have hreal : cfg.realign = false := by
-    simp only [FrameConfig.static, Bool.and_eq_true, Bool.not_eq_true'] at hst; exact hst.2
+    simp only [FrameConfig.static, Bool.and_eq_true, Bool.not_eq_true'] at hst; exact hst.1.2
   have hs := cfg.saves_eq
   have hfb : cfg.frameBytes + e =
       8 * cfg.fpSaves + 8 * cfg.pushes.length + cfg.frameSize + e := by
@@ -669,10 +769,10 @@ theorem enter_spec (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat) (R : 
       E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize := by
     rw [FrameConfig.frameBytes, hs, ← ha, ← hb, Nat.mul_add]
     simp only [BitVec.ofNat_add]; grind
-  change @FragmentSpec (cfg.fpProg ++ (pushesProg cfg.pushes ++ (cfg.allocProg ++ cfg.realignProg)))
+  change @FragmentSpec (cfg.fpProg ++ (pushesProg cfg.pushes ++ (cfg.realignProg ++ cfg.allocProg)))
     l _ _
   letI : WellFormedLayout (cfg.fpProg ++ (pushesProg cfg.pushes ++
-    (cfg.allocProg ++ cfg.realignProg))) := l
+    (cfg.realignProg ++ cfg.allocProg))) := l
   let F1 : Mem 64 → Prop := RetCell ra E ⋆ (Owned b (E - .ofNat 64 a - .ofNat 64 b) ⋆
     (Owned cfg.frameSize (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆
       (Reserve e (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆ R)))
@@ -702,7 +802,7 @@ theorem enter_spec (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat) (R : 
     · simp only [F1, F2] at hm1 ⊢
       ecancel
   rintro s1 ⟨hr1, hz1, hs1, hd1, hf1, hg1, hm1⟩
-  refine FragmentSpec.weaken (@allocProg_spec cfg hreal (E - .ofNat 64 a - .ofNat 64 b)
+  refine FragmentSpec.weaken (@allocProg_spec cfg hreal (cfg.static_small hst) (E - .ofNat 64 a - .ofNat 64 b)
     (layoutRight (layoutRight l))) ?_ ?_
   · rintro s2 ⟨hr2, -⟩
     rw [hr2]

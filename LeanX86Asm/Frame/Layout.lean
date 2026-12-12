@@ -20,19 +20,23 @@ The frame of a function with configuration `cfg`, from the CFA (the value of `%r
                             (at `B + offset i`) and padding
 
 `%rsp` in the body is `B`, except in the red zone (`%rsp` stays at `CFA - 8 - 8k`, so the
-slots are below it) and after realignment (over-aligned slots: `%rsp` is `B` rounded down to the
-largest slot alignment, and the slots are addressed from it).
+slots are below it) and after realignment (over-aligned slots: `%rsp` is rounded down to the
+largest slot alignment after the pushes, then `frameSize`, a multiple of that alignment, is
+allocated; `B` is the resulting `%rsp`, and the slots are addressed from it).
 
 Proved here (all for every configuration):
 * `slots_disjoint`: distinct slots don't overlap;
 * `slot_aligned`: each slot offset is a multiple of the slot's alignment, so with a base aligned to
   the largest slot alignment, each slot is aligned (`slot_addr_aligned`);
 * `slot_within`: each slot lies within the slot area, which lies within the `frameSize` bytes;
-* `frame_aligned`: `8k + N ≡ 8 (mod 16)` unless the function is a slot-less leaf, so with
-  `%rsp ≡ 8 (mod 16)` on entry, `B` is 16-byte aligned (`base_aligned`) — in particular at
-  every call site, since outgoing arguments are at the bottom (`outgoing_first`);
+* `frame_aligned`: outside the red zone and without realignment, `8k + N ≡ 8 (mod 16)` unless
+  the function is a slot-less leaf, so with `%rsp ≡ 8 (mod 16)` on entry, `B` is 16-byte
+  aligned (`base_aligned`) — in particular at every call site, since outgoing arguments are at
+  the bottom (`outgoing_first`);
 * `redZone_fits`: in the red zone the frame takes at most 128 bytes below `%rsp`, and only leaf
-  functions use it.
+  functions use it; the frame there is the exact aligned extent of the slots (`rzSize`), and its
+  base is aligned to the largest slot alignment (`rz_base_aligned`);
+* `static_small`: a static frame is below one page (`probeInterval`), so it needs no probes.
 -/
 
 @[expose] public section
@@ -54,6 +58,11 @@ theorem alignUp_lt (x : Nat) {a : Nat} (ha : 0 < a) : alignUp x a < x + a := by
   have h1 := Nat.div_add_mod (x + a - 1) a
   simp only [alignUp, Nat.mul_comm _ a]
   omega
+
+/-- The page size assumed for stack probing (stack-clash protection): no instruction sequence
+the frame code emits moves `%rsp` more than this far below the last stack word it touched, so a guard page
+below the stack is never skipped. -/
+def probeInterval : Nat := 4096
 
 /-- The slot with index `i` (a zero-size slot if out of range). -/
 def slotAt (slots : List SlotSpec) (i : Nat) : SlotSpec := slots[i]?.getD { size := 0 }
@@ -158,7 +167,7 @@ def overAligned : Bool := cfg.maxLog2Align > 4
 /-- A frame pointer is used: requested, or forced by a dynamic area or over-aligned slots. -/
 def fp : Bool := cfg.framePointer || cfg.dynamic || cfg.overAligned
 
-/-- `%rsp` is realigned (rounded down to the largest slot alignment) after the allocation. -/
+/-- `%rsp` is realigned (rounded down to the largest slot alignment) before the allocation. -/
 def realign : Bool := cfg.overAligned
 
 /-- The callee-saved registers pushed after the frame pointer, in push order: `saved` without
@@ -184,16 +193,30 @@ def slotArea : Nat := placeEnd cfg.slots cfg.order 0
 /-- The offset of slot `i` from the slot area base. -/
 def offset (i : Nat) : Nat := (cfg.placement.lookup i).getD 0
 
-/-- The bytes below the save area: the slot area, padded so that the base is 16-byte aligned
-(`8 * saves + frameSize ≡ 8 mod 16`). A leaf without slots needs nothing. -/
-def frameSize : Nat :=
-  if cfg.leaf && cfg.slots.isEmpty then 0
-  else alignUp cfg.slotArea 16 + (if cfg.saves % 2 = 0 then 8 else 0)
+/-- The red-zone frame: the smallest extent `X ≥ slotArea` that puts the slot area base
+(`CFA - 8 - 8 * saves - X`) on the largest slot alignment (at most 16 here). -/
+def rzSize : Nat :=
+  let A := 2 ^ cfg.maxLog2Align
+  let c := (8 + 8 * cfg.saves) % A
+  alignUp (cfg.slotArea + c) A - c
 
 /-- The frame is kept in the red zone: a leaf, with a frame of at most 128 bytes, no dynamic area
 and no over-aligned slots. `%rsp` is not adjusted for the slots. -/
 def useRedZone : Bool :=
-  cfg.redZone && cfg.leaf && !cfg.dynamic && !cfg.overAligned && cfg.frameSize ≤ 128
+  cfg.redZone && cfg.leaf && !cfg.dynamic && !cfg.overAligned && decide (cfg.rzSize ≤ 128)
+
+/-- The bytes below the save area:
+* in the red zone, `rzSize`, the exact aligned extent of the slots;
+* nothing for a leaf without slots;
+* with realignment, the slot area rounded up to the largest alignment (the prologue rounds
+  `%rsp` down to that alignment before allocating);
+* otherwise the slot area padded so that the base is 16-byte aligned
+  (`8 * saves + frameSize ≡ 8 mod 16`). -/
+def frameSize : Nat :=
+  if cfg.useRedZone then cfg.rzSize
+  else if cfg.leaf && cfg.slots.isEmpty then 0
+  else if cfg.realign then alignUp cfg.slotArea (2 ^ cfg.maxLog2Align)
+  else alignUp cfg.slotArea 16 + (if cfg.saves % 2 = 0 then 8 else 0)
 
 /-- `%rsp` is moved down by `frameSize` in the prologue. -/
 def allocates : Bool := !cfg.useRedZone && cfg.frameSize != 0
@@ -202,6 +225,11 @@ def allocates : Bool := !cfg.useRedZone && cfg.frameSize != 0
 reservation; a non-leaf function also needs its callees'). Over-aligned frames need up to
 `2 ^ maxLog2Align - 16` more for the realignment, and dynamic areas their allocations. -/
 def frameBytes : Nat := 8 * cfg.saves + cfg.frameSize
+
+/-- No dynamic area, no realignment, and a frame below one page (so the prologue needs no
+probes): `%rsp` in the body is a fixed offset from the CFA, and the prologue and epilogue are
+straight-line code proved in `LeanX86Asm.Frame.Spec`. -/
+def static : Bool := !cfg.dynamic && !cfg.realign && decide (cfg.frameSize < probeInterval)
 
 /-- The offset of slot `i` from `%rsp` in the body (negative in the red zone). -/
 def spOffset (i : Nat) : Int :=
@@ -245,13 +273,39 @@ theorem slot_within {i : Nat} (hi : i < cfg.slots.length) :
     cfg.offset i + (slotAt cfg.slots i).size ≤ cfg.slotArea :=
   (mem_place cfg.slots cfg.order 0 _ (cfg.mem_placement hi)).2.2
 
+theorem rzSize_ge : cfg.slotArea ≤ cfg.rzSize := by
+  have hA : 0 < 2 ^ cfg.maxLog2Align := Nat.two_pow_pos _
+  have := le_alignUp (cfg.slotArea + (8 + 8 * cfg.saves) % 2 ^ cfg.maxLog2Align) hA
+  simp only [rzSize]
+  omega
+
+theorem rzSize_mod : (8 + 8 * cfg.saves + cfg.rzSize) % 2 ^ cfg.maxLog2Align = 0 := by
+  have hA : 0 < 2 ^ cfg.maxLog2Align := Nat.two_pow_pos _
+  have h1 := le_alignUp (cfg.slotArea + (8 + 8 * cfg.saves) % 2 ^ cfg.maxLog2Align) hA
+  have h2 := alignUp_mod (cfg.slotArea + (8 + 8 * cfg.saves) % 2 ^ cfg.maxLog2Align)
+    (2 ^ cfg.maxLog2Align)
+  have h3 := Nat.mod_add_div (8 + 8 * cfg.saves) (2 ^ cfg.maxLog2Align)
+  simp only [rzSize]
+  generalize alignUp (cfg.slotArea + (8 + 8 * cfg.saves) % 2 ^ cfg.maxLog2Align)
+    (2 ^ cfg.maxLog2Align) = X at h1 h2 ⊢
+  generalize (8 + 8 * cfg.saves) % 2 ^ cfg.maxLog2Align = c at h1 h3 ⊢
+  generalize 2 ^ cfg.maxLog2Align = A at hA h2 h3 ⊢
+  obtain ⟨q, rfl⟩ : ∃ q, X = A * q := ⟨X / A, (Nat.mul_div_cancel' (Nat.dvd_of_mod_eq_zero h2)).symm⟩
+  rw [show 8 + 8 * cfg.saves + (A * q - c) = A * (q + (8 + 8 * cfg.saves) / A) by
+    rw [Nat.mul_add]; omega]
+  exact Nat.mul_mod_right _ _
+
 /-- **The slot area lies within the frame.** -/
 theorem slotArea_le : cfg.slotArea ≤ cfg.frameSize := by
   unfold frameSize
   split
+  · exact cfg.rzSize_ge
+  split
   · rename_i h
     simp only [Bool.and_eq_true, List.isEmpty_iff] at h
     simp [slotArea, order, h.2, placeEnd]
+  split
+  · exact le_alignUp _ (Nat.two_pow_pos _)
   · exact Nat.le_trans (le_alignUp _ (by decide)) (Nat.le_add_right _ _)
 
 theorem slot_within_frame {i : Nat} (hi : i < cfg.slots.length) :
@@ -288,10 +342,11 @@ theorem slot_addr_aligned {i : Nat} (hi : i < cfg.slots.length) {base : Nat}
     Nat.dvd_trans hdvd (Nat.dvd_of_mod_eq_zero hb)
   exact Nat.mod_eq_zero_of_dvd (Nat.dvd_add h1 (Nat.dvd_of_mod_eq_zero (cfg.slot_aligned hi)))
 
-/-- **The slot area base is 16-byte aligned**: the saves and the frame take `8 mod 16` bytes,
-so with `%rsp ≡ 8 (mod 16)` on entry the base is a multiple of 16. -/
-theorem frame_aligned (h : cfg.leaf = false ∨ cfg.slots ≠ []) :
-    cfg.frameBytes % 16 = 8 := by
+/-- **The slot area base is 16-byte aligned** (outside the red zone and without realignment):
+the saves and the frame take `8 mod 16` bytes, so with `%rsp ≡ 8 (mod 16)` on entry the base is
+a multiple of 16. -/
+theorem frame_aligned (hrz : cfg.useRedZone = false) (hre : cfg.realign = false)
+    (h : cfg.leaf = false ∨ cfg.slots ≠ []) : cfg.frameBytes % 16 = 8 := by
   have hm := alignUp_mod cfg.slotArea 16
   have hfs : cfg.frameSize = alignUp cfg.slotArea 16 + (if cfg.saves % 2 = 0 then 8 else 0) := by
     have hc : (cfg.leaf && cfg.slots.isEmpty) = false := by
@@ -299,22 +354,53 @@ theorem frame_aligned (h : cfg.leaf = false ∨ cfg.slots ≠ []) :
       · simp [h]
       · simp [h]
     unfold frameSize
-    simp only [hc, Bool.false_eq_true, ↓reduceIte]
+    simp only [hrz, hc, hre, Bool.false_eq_true, ↓reduceIte]
   rw [frameBytes, hfs]
   split <;> omega
 
 /-- With `%rsp ≡ 8 (mod 16)` at entry (`E`), the slot area base `E - frameBytes` is 16-byte
-aligned. -/
-theorem base_aligned (h : cfg.leaf = false ∨ cfg.slots ≠ []) {E : Nat} (hE : E % 16 = 8)
+aligned (outside the red zone and without realignment). -/
+theorem base_aligned (hrz : cfg.useRedZone = false) (hre : cfg.realign = false)
+    (h : cfg.leaf = false ∨ cfg.slots ≠ []) {E : Nat} (hE : E % 16 = 8)
     (hle : cfg.frameBytes ≤ E) : (E - cfg.frameBytes) % 16 = 0 := by
-  have := cfg.frame_aligned h
+  have := cfg.frame_aligned hrz hre h
   omega
 
 /-- **Red zone.** It is used only by leaf functions, and the frame then fits in the 128 bytes
 below `%rsp`. -/
 theorem redZone_fits (h : cfg.useRedZone = true) : cfg.leaf = true ∧ cfg.frameSize ≤ 128 := by
-  simp only [useRedZone, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
-  exact ⟨h.1.1.1.2, h.2⟩
+  have h' := h
+  simp only [useRedZone, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h'
+  refine ⟨h'.1.1.1.2, ?_⟩
+  simp only [frameSize, h, ↓reduceIte]
+  exact h'.2
+
+/-- **Red-zone slots are aligned.** In the red zone the slot area base `E - frameBytes` is
+aligned to the largest slot alignment, so every slot is aligned (`slot_addr_aligned`). -/
+theorem rz_base_aligned (h : cfg.useRedZone = true) {E : Nat} (hE : E % 16 = 8)
+    (hle : cfg.frameBytes ≤ E) : (E - cfg.frameBytes) % 2 ^ cfg.maxLog2Align = 0 := by
+  have h' := h
+  simp only [useRedZone, overAligned, Bool.and_eq_true, Bool.not_eq_true',
+    decide_eq_true_eq, decide_eq_false_iff_not, Nat.not_lt] at h'
+  have hfs : cfg.frameBytes = 8 * cfg.saves + cfg.rzSize := by
+    simp only [frameBytes, frameSize, h, ↓reduceIte]
+  have hm := cfg.rzSize_mod
+  have hk : cfg.maxLog2Align ≤ 4 := h'.1.2
+  rw [hfs] at hle ⊢
+  have hA : 2 ^ cfg.maxLog2Align ∣ 16 := by
+    have := Nat.pow_dvd_pow 2 hk; simpa using this
+  -- E - fb = (E + 8) - (8 + fb), and both are 0 mod A (E + 8 is 0 mod 16)
+  have h16 : 2 ^ cfg.maxLog2Align ∣ E + 8 := Nat.dvd_trans hA (by omega)
+  have h2 := Nat.dvd_of_mod_eq_zero hm
+  have := Nat.dvd_sub h16 h2
+  rw [show E + 8 - (8 + 8 * cfg.saves + cfg.rzSize) = E - (8 * cfg.saves + cfg.rzSize) by omega]
+    at this
+  exact Nat.mod_eq_zero_of_dvd this
+
+/-- **Static frames need no probes**: they are below one page. -/
+theorem static_small (h : cfg.static = true) : cfg.frameSize < probeInterval := by
+  simp only [static, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.2
 
 /-- **Outgoing arguments at the bottom.** The first outgoing-argument slot is at offset 0. -/
 theorem outgoing_first {i : Nat}
@@ -340,7 +426,7 @@ end FrameConfig
 structure FrameLayout where
   /-- A frame pointer is kept in `%rbp`. -/
   fp : Bool
-  /-- `%rsp` is realigned to `2 ^ maxLog2Align` after the allocation. -/
+  /-- `%rsp` is realigned to `2 ^ maxLog2Align` before the allocation. -/
   realign : Bool
   /-- The frame lives in the red zone. -/
   redZone : Bool
