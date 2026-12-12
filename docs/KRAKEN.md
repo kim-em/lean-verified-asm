@@ -81,3 +81,9 @@ The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_e
     `Guarded.lean`: a program at its induced layout inside a larger one, closed under
     composition). Kraken also has no lemma that steps a `call` in an abstract program.
     `call_step` here builds one from `eventually_of_interp` and `store_sep`.
+15. `Eventually` only says some end state is reached, not the first one. A callee contract
+    "eventually back at `ra'` with `SysV.Ret`" can be met by a later return to `ra'` after
+    the caller's code has run again. `Guarded.lean` adds `gstepUntil` (a guarded run that
+    must not pass a stop condition before it ends), and callee contracts here stop at the
+    first return to `ra'` at the caller's `%rsp + 8` (`Returned`). Kraken has no lemma that
+    steps a `ret` under such a run. `ret_stepUntil` here builds one.

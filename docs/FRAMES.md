@@ -233,13 +233,21 @@ it calls, and constrains every `call` executed:
   `FragmentSpec` of a label-closed, call-free part (at its induced layout) into a `GRun` of
   `W` between the part's addresses.
 - The call rule in the whole program. `call_step` steps a `call` at index `j` of any `W`
-  (`geventually_of_interp`): it pushes `ra' = addrOf (j + 1)` and jumps to the target
-  (`interp_callLabel` for `call f`, `interp_callReg` for `call *%r`). The post-call state is
+  (`geventually_of_interp`): it pushes `ra' = addrOf (j + 1)` and jumps to the target. The
+  target is `TargetIs W j tgt s a`: evaluating the operand in `s` succeeds and gives `a`, for
+  every continuation (so the read of a memory operand, `require_read_access`, is covered).
+  `targetIs_label` gives it for `call f`, `targetIs_reg` for `call *%r`, and `targetIs_mem` for
+  `call *m` when the 8 bytes at `m`'s address are owned in memory. The post-call state is
   `AfterCall ra' s s'`. `call_rule`: from `FrameInvS cfg e S R ra t`, given the callee's
   contract as a guarded run of `W` from the target to `ra'` (from every `AfterCall` state
   satisfying its `SysV.Call (e - 8) (FrameMemS cfg S R ra t) ra'`, to its `SysV.Ret` with
   `FrameMemS cfg S' R' ra t`), the call is a `GRun` from `addrOf j` to `ra'`, ending in
   `FrameInvS cfg e S' R'`. The call itself is aligned (`FrameInvS.rsp_aligned`).
+- The callee's contract holds at its *first* return. It is a `gstepUntil` run with the stop
+  condition `Returned ra' s'`: `pc = ra'` with `%rsp` 8 above the call's `%rsp`. The run
+  ends, with the contract's post, before it ever reaches such a state, so it cannot pass the
+  real return and finish at a later one. A recursive activation returning to `ra'` at a lower
+  `%rsp` does not stop it. `ret_stepUntil` steps a `ret` under such a run.
 - A structured body is a `List BodyPart`. A `.seg p` part is label-closed code with no calls
   (`BodyPart.ok` checks both). A `.call target` part is a single `call`: `Frame.callLabel f`
   for `call f`, `Frame.call target` in general. `calls_in_call_parts`: if every part is `ok`,
@@ -249,14 +257,19 @@ it calls, and constrains every `call` executed:
   part (as `function_correct` does for an unstructured body). A segment needs a `FragmentSpec`
   at its induced layout. A call needs a non-leaf frame, a precondition implying `FrameInvS`
   with some `S` and `R`, its target, and its callee's contract in `W`.
-- `function_correct_calls`: for `W = X ++ (fnProg cfg (bodyProg parts) ++ Y)` at any layout
-  `l`, with `PartsSpec … W parts (X.length + enterProg.length) (bodyLayout l)
-  (FrameInv R ∧ enterClobbers.Agree t) (FrameInv R' ∧ Q t)` as the body contract, the
+- `function_correct_grun` is the general theorem. For `W = X ++ (fnProg cfg body ++ Y)` at
+  any layout `l`, given a `GRun RspAligned` of `W` over the whole body (from its first
+  address to its end, from `FrameInv R ∧ enterClobbers.Agree t` to `FrameInv R' ∧ Q t`), the
   procedure reaches `pc = ra ∧ SysV.Ret … ∧ Q t` by a guarded run of `W`,
-  `Eventually (gstep RspAligned W.toExecutable)`. The prologue, epilogue, `ret` and segments
-  make no calls (`noCalls_enterProg`, `noCalls_leaveProg`), and every call part goes through
-  `call_rule`, so `CallGuard.aligned` gives `%rsp ≡ 0 (mod 16)` at every `call` executed
-  before the procedure returns, its callees' calls included.
+  `Eventually (gstep RspAligned W.toExecutable)`. The body may branch and call on some paths
+  only. `Sub.fnBody` places the body in `W` at its induced layout `bodyLayout l`.
+- `function_correct_calls` is the convenience form for a structured body: the body contract
+  is `PartsSpec … W parts (X.length + enterProg.length) (bodyLayout l) (FrameInv R ∧
+  enterClobbers.Agree t) (FrameInv R' ∧ Q t)`, turned into the body's `GRun` by
+  `PartsSpec.grun`. The prologue, epilogue, `ret` and segments make no calls
+  (`noCalls_enterProg`, `noCalls_leaveProg`), and every call goes through `call_rule`, so
+  `CallGuard.aligned` gives `%rsp ≡ 0 (mod 16)` at every `call` executed before the
+  procedure returns, its callees' calls included.
 
 `LeanX86Asm/Frame/CallExample.lean` is a complete example. The whole program is a procedure
 with one spill slot followed by a local helper (`frames_ex_helper: ret`). The body is
@@ -266,10 +279,18 @@ with one spill slot followed by a local helper (`frames_ex_helper: ret`). The bo
 `ex_correct` proves the procedure returns its argument in `%rax`, with every call aligned. The
 spill survives the call because the slot predicate `Slot rdi B ⋆ Owned 16 (B + 8)` goes to the
 helper inside `FrameMemS` and comes back unchanged. The helper's run (`helper_spec`) is
-Kraken's `ret` step lifted into the whole program through `Sub`.
+`ret_stepUntil` in the whole program, placed through `Sub`. The same file has two more:
+
+- `memCall_correct`: the body is `call *(%rax)`, with `%rax` pointing at a cell, in the
+  caller's memory, that holds the helper's address (`targetIs_mem`).
+- `condCall_correct`: the body is `testq %rdi, %rdi; je .Lskip; call frames_ex_helper;
+  .Lskip:`, proved by `function_correct_grun` with the body's `GRun` built by hand
+  (`jcc_step` for the branch, `call_rule` on the fall-through path, `GRun.label` for the
+  label).
 
 Limits: `kstep` drives `step1`, not `gstep`. Call-free code gets its guard from
-`GSpec.of_noCalls`, and calls get theirs from `call_rule`. Code in a callee that itself calls
+`GSpec.of_noCalls` (or `geventually_of_interp` one directive at a time), and calls get theirs
+from `call_rule`. Code in a callee that itself calls
 needs the same structure. A call to code outside the program is Kraken gap 4.
 
 The proofs step each instruction once with `kstep` for an arbitrary register (`push_spec`,

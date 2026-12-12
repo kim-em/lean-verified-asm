@@ -33,13 +33,16 @@
     (a call from the body meets the callee's aligned `SysV.Call`), are proved for every
     static config: below a page, no realignment, no dynamic area, any callee-saved set, with
     or without a frame pointer, red zone or not.
-  - `function_correct_calls` (`LeanX86Asm.Frame.Body`, with guarded runs from
+  - `function_correct_grun` (`LeanX86Asm.Frame.Body`, with guarded runs from
     `LeanX86Asm.Guarded`): the procedure inside a whole program (with the procedures it
-    calls), its body built from call-free segments (specified at their induced layouts) and
-    calls (each by `call_rule`, against the callee's contract in the whole program, with live
-    slot contents `FrameInvS` carried across). Every `call` executed has
-    `%rsp ≡ 0 (mod 16)`. `LeanX86Asm.Frame.CallExample` proves a procedure that spills its
-    argument, calls a local helper and returns the reloaded value.
+    calls), for any body with a guarded run (`GRun`) from the frame invariant to the frame
+    invariant. Calls go through `call_rule`, against the callee's contract in the whole
+    program up to its first return, with live slot contents `FrameInvS` carried across;
+    direct, register and memory-indirect targets are covered. Every `call` executed has
+    `%rsp ≡ 0 (mod 16)`. `function_correct_calls` is the form for bodies built from
+    call-free segments and calls (`PartsSpec`). `LeanX86Asm.Frame.CallExample` proves a
+    procedure that spills its argument across a call to a local helper, one that calls
+    through `call *(%rax)`, and one that calls on one side of a `je` only.
   - Realignment, probed frames of a page or more, `Frame.dynAlloc`/`mark`/`release` and the
     CFI are unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh`
     harness.
