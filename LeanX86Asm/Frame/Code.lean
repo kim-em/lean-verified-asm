@@ -306,12 +306,13 @@ def dynLoop (loop ovf done : Kraken.Label) : _root_.Program := ⸨prog|
     subq %r11, %rsp
 ⸩
 
-/-- The computation of the distance: probe the word below `%rsp`, then `%r11 := %rsp - size`
+/-- The computation of the distance: probe the word below `%rsp` (a load into `%r11`, which
+faults on a guard page like a store), then `%r11 := %rsp - size`
 (trap on a borrow), rounded down to `2 ^ k`, minus the outgoing area `O` (trap on a borrow),
 and finally `%r11 := %rsp - %r11`, the distance to the new `%rsp`. -/
 def dynHead (size : DynSize) (k O : Nat) (ovf : Kraken.Label) : _root_.Program :=
   ⸨prog|
-    orq $0, -8(%rsp)
+    movq -8(%rsp), %r11
     movq %rsp, %r11
   ⸩ ++ subSize size ++ ⸨prog|
     jb ❰ovf❱
@@ -343,7 +344,7 @@ subtraction of `O` would wrap below address 0 (an oversized request), the code t
 with `%rsp` unchanged. Otherwise the distance `%rsp - target` is an unsigned count, so it cannot
 be mistaken for a move up.
 
-Stack-clash protection: the word just below the current `%rsp` is probed first, then `%rsp`
+Stack-clash protection: the word just below the current `%rsp` is read first, then `%rsp`
 moves down a page at a time, each page probed, then by the rest (less than a page). So no word
 is ever more than a page below a touched one, and the memory the probes touch is all below the
 old `%rsp`: `orq $0` rewrites each probed word with its own value.
