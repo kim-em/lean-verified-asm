@@ -69,6 +69,9 @@ The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_e
     and dynamic frames are not verified yet (milestone 8).
 12. `kstep` logs a `BEGIN/END KSTEP` info message per use, which floods the build output.
 13. Specifications are about end states only (`Eventually`), so a body contract cannot
-    require that every `call` it executes happens at an aligned `%rsp`. ABI calls are covered
-    because the callee's `SysV.Call` includes `EntryAligned`. A trace-level invariant would
-    need an `Eventually` variant with an intermediate-state guard, and `kstep` support for it.
+    require that every `call` it executes happens at an aligned `%rsp`. Now addressed here:
+    `LeanX86Asm/Guarded.lean` defines guarded runs (`gstep`, with a condition at every
+    executed `call`) and redoes `mono_of_zeroSizePrefix`, `append_left` and `append_right`
+    for them. `function_correct_calls` uses them. Still missing in Kraken: `kstep` drives only
+    `step1`, so a part that makes calls needs its guard proved by hand, and calls out of a
+    fragment are still gap 4.
