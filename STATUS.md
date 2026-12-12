@@ -15,14 +15,14 @@
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
   (`b20d11486`).
   The structured program type with sections and symbols is below.
-- Program layer (branch `m4-program`, milestone 4 in progress), documented in `docs/ASM.md`:
+- Program layer (milestone 4 part 1, PR #4), documented in `docs/ASM.md`:
   `LeanX86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
   table with binding/visibility/type/definition), `Names` (validity, quoting, `LabelGen` local
   labels), `x86_64 : Arch` (`LeanX86Asm.Program.X86`: rendering hooks, operand-form checks,
   `Item.symModified` for `@GOTPCREL`/TLS data words), `Program.print : Program A →
   PrintOptions → String` (GNU `as` source with `.note.GNU-stack` and the optional CET/IBT note),
   `Program.check : Program A → List CheckError` (structural checks).
-- Code models and link model (branch `m4-link`, milestone 4), documented in `docs/ASM.md`:
+- Code models and link model (milestone 4 part 2, branch `m4-link`), documented in `docs/ASM.md`:
   `CodeModel.access`/`tlsModel` and the emitters `CodeModel.dataAddr`, `dataLoad`, `call`,
   `funcAddr`, `tlsAddr` (`LeanX86Asm.Program.CodeModel`: direct, PC-relative, GOT, PLT;
   local-exec, initial-exec, general- and local-dynamic TLS), `Program.checkCodeModel` (the
