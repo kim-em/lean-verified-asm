@@ -19,14 +19,17 @@ independently of the printer:
   (instructions' bytes, including the SDM's multi-byte no-ops, and code alignment padding,
   which must be the no-op-only fill of `codePad`; relocated fields are zero, since x86-64 uses
   RELA);
-* every symbol: section (or `UND`/`COM`), value, size, type, binding and visibility; no other
+* every symbol: section (or `UND`/`COM`), value, size, type (an import is `TLS` exactly when
+  declared `tlsObject`), binding and visibility; no other
   named symbol appears, except `.L` labels `as` keeps for references into mergeable sections;
 * every relocation of every program section: offset, type, and target normalised to either a
   symbol name (global, weak, undefined and global common symbols) or a section offset (local
   symbols and labels, through the section symbol or the local symbol), plus the addend;
 * `.note.GNU-stack` is present and has no flags; the CET property note says IBT, and is absent
   without `cet`;
-* for the `dwarfProgram` fixture, the DWARF line rows (`readelf -wL`: each `.loc` row at its
+* fixtures: `addrProgram` (instructions at both address widths, exact bytes),
+  `tlsImportProgram` (TLS relocations against imported symbols), and, for `dwarfProgram`, the
+  DWARF line rows (`readelf -wL`: each `.loc` row at its
   instruction's address, multi-byte no-ops included) and the CFA rules over the function
   (`readelf -wF`).
 
@@ -321,7 +324,7 @@ def genProgram : GenP Unit := do
     let name ← freshName
     let (b, v) ← liftG genBindVis
     addSym { name, binding := if b == .«local» then .global else b, visibility := v,
-             type := ← liftG (pick [.notype, .function, .object]) }
+             type := ← liftG (pick [.notype, .function, .object, .tlsObject]) }
   let cet ← liftG (chance 1 2)
   modify fun st =>
     { st with draft := { st.draft with sections := secs, files := ["gen.c"], opts := { cet } } }
@@ -432,6 +435,38 @@ def dwarfProgram : Draft :=
                    definition := some (.atLabel (.untilLabel ".Lfx_end") 4) }],
     files := ["fx.c", "fy.h"] }
 
+/-- Both address widths: each instruction at 64- and at 32-bit address size (`addr32`, `%eip`,
+32-bit registers), with its bytes from the SDM encoding (`67` is the address-size prefix). -/
+def addrProgram : Draft :=
+  let rbx : AddrExpr := { base := some (.reg .rbx), idx := none }
+  let sib : AddrExpr := { base := some (.reg .rbx), idx := some ⟨.rcx, .W32⟩, disp := .int64 8 }
+  let rip : AddrExpr := { base := some .rip, idx := none }
+  let abs : AddrExpr := { base := none, idx := none, disp := .int64 16 }
+  let both (mk : Width → Instr) (bs : List UInt8) : List PItem :=
+    [.ready (.instr (mk .W64)) (.bytes bs), .ready (.instr (mk .W32)) (.bytes (0x67 :: bs))]
+  let ins : List PItem :=
+    both (fun aw => .regular aw .W64 (.mov (.reg .rax) (.regOrMem (.mem rbx))) false) [0x48, 0x8b, 0x03] ++
+    both (fun aw => .regular aw .W32 (.mov (.reg .eax) (.regOrMem (.mem sib))) false)
+      [0x8b, 0x44, 0x8b, 0x08] ++
+    both (fun aw => .regular aw .W64 (.mov (.reg .rax) (.regOrMem (.mem rip))) false)
+      [0x48, 0x8b, 0x05, 0, 0, 0, 0] ++
+    both (fun aw => .regular aw .W64 (.mov (.reg .rcx) (.regOrMem (.mem abs))) false)
+      [0x48, 0x8b, 0x0c, 0x25, 0x10, 0, 0, 0] ++
+    both (fun aw => .regular aw .W64 (.lea .rax rbx) false) [0x48, 0x8d, 0x03] ++
+    both (fun aw => .regular aw .W64 .ret false) [0xc3] ++
+    [.ready (.instr (.regular .W64 .W64 (.jrcxz ".Lj64") false)) (.bytes [0xe3, 0x00]), pLabel ".Lj64",
+     .ready (.instr (.regular .W32 .W64 (.jrcxz ".Lj32") false)) (.bytes [0x67, 0xe3, 0x00]),
+     pLabel ".Lj32"]
+  { sections := #[(.text, ins.toArray)] }
+
+/-- Imported thread-local symbols: TLS relocations against them, and their `TLS UND` entries
+(the weak one, unreferenced, is dropped). -/
+def tlsImportProgram : Draft :=
+  { sections := #[(.data, #[.modW 4 .tpoff 0 1, .modW 8 .dtpoff 0 0, .modW 4 .gottpoff 0 (-4),
+      .modW 4 .tlsgd 0 0])],
+    symbols := #[{ name := "itls", type := .tlsObject }, { name := "ntls", type := .tlsObject },
+      { name := "wtls", binding := .weak, type := .tlsObject }] }
+
 /-- The expected line rows of `dwarfProgram` (file, line, address) and its CFA rules (address,
 CFA, `%rbp` rule). -/
 def dwarfRows : List (String × Nat × Nat) :=
@@ -456,17 +491,20 @@ def Draft.finalize (d : Draft) : Final := Id.run do
   let isTlsLabel (l : String) := labelSecs.any fun (l', s) => l' == l && s.isTls
   let defined := labelSecs.map (·.1)
   let extra := d.symbols.toList.filterMap fun s =>
-    if s.definition.isNone || (match s.definition with | some (.common ..) => true | _ => false)
+    if (s.definition.isNone && s.type != .tlsObject) ||
+      (match s.definition with | some (.common ..) => true | _ => false)
     then some s.name else none
   let cands := (defined.filter (!isTlsLabel ·)) ++ extra
   let candsArr := cands.toArray
   let target (i : Nat) : Option String := candsArr[i % candsArr.size]?
-  -- Symbol-table entries, for modifiers: TLS symbols for the TLS modifiers, others otherwise.
-  -- Only plain names are accepted under modifiers.
+  -- Symbol-table entries, for modifiers: TLS symbols (defined in TLS sections, or imported) for
+  -- the TLS modifiers, others otherwise. Only plain names are accepted under modifiers.
+  let isTlsSym (s : Symbol) := (s.definition.isSome && isTlsLabel s.name) ||
+    (s.definition.isNone && s.type == .tlsObject)
   let tlsSyms := (d.symbols.toList.filter fun s =>
-    s.definition.isSome && isTlsLabel s.name && Names.isPlain s.name).map (·.name) |>.toArray
+    isTlsSym s && Names.isPlain s.name).map (·.name) |>.toArray
   let otherSyms := (d.symbols.toList.filter fun s =>
-    !isTlsLabel s.name && Names.isPlain s.name).map (·.name) |>.toArray
+    !isTlsSym s && Names.isPlain s.name).map (·.name) |>.toArray
   let mut secs := #[]
   let mut exps := #[]
   for (s, ps) in d.sections do
@@ -825,7 +863,9 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
     let some a := named.find? (·.name == dn) | fail s!"symbol {dn} missing"; continue
     let (ndx, value, size, ty, bind, vis) : String × Nat × Nat × String × String × String :=
       match s.definition with
-      | none => ("UND", 0, 0, "NOTYPE", bindStr s.binding, visStr s.visibility)
+      -- Imports are `TLS` when declared `tlsObject`, else `NOTYPE`.
+      | none => ("UND", 0, 0, if s.type == .tlsObject then "TLS" else "NOTYPE", bindStr s.binding,
+                 visStr s.visibility)
       | some (.common size align) =>
         if s.binding == .«local» then (".bss", lcomm.getD s.name 0, size, "OBJECT", "LOCAL", "DEFAULT")
         else ("COM", align, size, "OBJECT", "GLOBAL", visStr s.visibility)
@@ -990,7 +1030,8 @@ def main (args : List String) : IO UInt32 := do
       pure d
   let n := if mode == "large" then 5000 else 200
   let fixed : List (String × Draft) :=
-    [("combos", comboProgram), ("strings", stringProgram), ("names", nameProgram)]
+    [("combos", comboProgram), ("strings", stringProgram), ("names", nameProgram),
+     ("addr", addrProgram), ("tlsimport", tlsImportProgram)]
   let random := (List.range n).map fun i =>
     let st := ((genProgram.run {}).run (UInt64.ofNat (seed * 1000003 + i))).1.2
     (s!"r{i}", st.draft)
