@@ -205,32 +205,7 @@ def LibOp.symbol : LibOp → Kraken.Label
 /-- The integer argument registers of the psABI, in order. -/
 def argRegs : List Reg64 := [.rdi, .rsi, .rdx, .rcx, .r8, .r9]
 
-/-- A libatomic call: the arguments (`SetupOk`), their setup, and the call `call sym@PLT` (a
-libatomic entry point is never defined in the unit, so it is preemptible and called through the
-PLT under every code model). The call clobbers every caller-saved register. -/
-structure LibCall where
-  op : LibOp
-  args : List (Reg64 × Arg)
-  ok : SetupOk args
-
-def LibCall.setup (c : LibCall) : Verified Unit := setupV c.args c.ok
-
-def LibCall.call (c : LibCall) : Code := [Emit.callq (.sym .plt c.op.symbol)]
-
-/-- The symbol to declare: an undefined global function. -/
-def LibCall.symbol (c : LibCall) : Symbol :=
-  { name := c.op.symbol, binding := .global, type := .function }
-
-def LibCall.items (c : LibCall) : List (Item x86_64) := c.setup.items ++ Emit.items c.call
-
-/-- The whole call's code. -/
-def LibCall.prog (c : LibCall) : Code := setupProg c.args ++ c.call
-
 def ordArg (o : Order) : Arg := .imm (Int64.ofNat o.toNat)
-
-def mkLibCall (op : LibOp) (args : List (Reg64 × Arg)) : Except String LibCall :=
-  if h : SetupOk args then .ok { op, args, ok := h }
-  else .error s!"{op.symbol}: an operand's base or value register is an argument register"
 
 /-- The arguments of a generic entry point: the size, the operand addresses, the orders. -/
 def genericArgs (n : Nat) (addrs : List Addr) (ords : List Order) : List (Reg64 × Arg) :=
@@ -250,42 +225,112 @@ def cas16Args (obj exp : Addr) (des : Reg64 × Reg64) (o f : Order) : List (Reg6
   [(.rdi, .addr obj), (.rsi, .addr exp), (.rdx, .reg des.1), (.rcx, .reg des.2), (.r8, ordArg o),
     (.r9, ordArg f)]
 
-/-- **A libatomic call, generic entry point**, for an `n`-byte object:
-* `load`: `addrs = [obj, ret]`, `ords = [order]`;
-* `store`: `addrs = [obj, val]`, `ords = [order]`;
-* `exchange`: `addrs = [obj, val, ret]`, `ords = [order]`;
-* `compareExchange`: `addrs = [obj, expected, desired]`, `ords = [success, failure]`; the
-  result (the success flag) is in `%al`.
-Rejected: another operation, a wrong number of operands, a displacement out of range, or an
-operand based on an argument register. -/
-def libCall (op : LibOp) (n : Nat) (addrs : List Addr) (ords : List Order) :
-    Except String LibCall := do
-  let (na, no) ← match op with
-    | .load | .store => pure (2, 1) | .exchange => pure (3, 1) | .compareExchange => pure (3, 2)
-    | _ => .error s!"{op.symbol}: not a generic entry point (use lib16Call)"
-  if addrs.length ≠ na ∨ ords.length ≠ no then
-    .error s!"{op.symbol}: expects {na} operands and {no} orders"
-  for a in addrs do checkAddr op.symbol a
-  mkLibCall op (genericArgs n addrs ords)
+/-- **What a libatomic call does**: the operation and its operands. The entry point
+(`LibSpec.op`), the arguments (`LibSpec.args`) and the theorems of `LeanX86Asm.Link.LibAtomic`
+all come from it, so a call and the contract it is proved against cannot disagree.
 
-/-- **A libatomic call, 16-byte entry point** (the default for every 16-byte access), on the
-object at `obj`:
-* `load16 ord`: `__atomic_load_16(obj, ord)`, the value returned in `%rdx:%rax`;
-* `store16`, `exchange16`, `fetch16 op`: `(obj, val, ord)` with `val = (lo, hi)` registers;
-  exchange and fetch return the old value in `%rdx:%rax`;
-* `compareExchange16`: `(obj, exp, des, success, failure)`, `exp` the expected slot's address,
-  `des = (lo, hi)`; the success flag in `%al`.
-`ords` is `[order]` (`[success, failure]` for compare-exchange). Rejected: a wrong number of
-orders, a displacement out of range, or a base or value register that is an argument register. -/
-def lib16Call (op : LibOp) (obj : Addr) (exp : Addr := obj) (val : Reg64 × Reg64 := (.r10, .r11))
-    (ords : List Order) : Except String LibCall := do
-  checkAddr op.symbol obj
-  match op, ords with
-  | .load16, [o] => mkLibCall op (load16Args obj o)
-  | .store16, [o] | .exchange16, [o] | .fetch16 _, [o] => mkLibCall op (rmw16Args obj val o)
-  | .compareExchange16, [o, f] =>
-    checkAddr op.symbol exp
-    mkLibCall op (cas16Args obj exp val o f)
-  | _, _ => .error s!"{op.symbol}: not a 16-byte entry point, or the wrong number of orders"
+* generic entry points, for an `n`-byte object, operands by address: `load n obj ret`,
+  `store n obj val`, `exchange n obj val ret`, `compareExchange n obj exp des` (the flag in
+  `%al`);
+* 16-byte entry points, values in register pairs `(lo, hi)`: `load16 obj` (the value in
+  `%rdx:%rax`), `store16 obj val`, `exchange16 obj val` and `fetch16 op obj val` (the old value
+  in `%rdx:%rax`), `compareExchange16 obj exp des` (`exp` the expected slot's address, required,
+  and not overlapping the object; the flag in `%al`). -/
+inductive LibSpec where
+  | load (n : Nat) (obj ret : Addr) (o : Order)
+  | store (n : Nat) (obj val : Addr) (o : Order)
+  | exchange (n : Nat) (obj val ret : Addr) (o : Order)
+  | compareExchange (n : Nat) (obj exp des : Addr) (success failure : Order)
+  | load16 (obj : Addr) (o : Order)
+  | store16 (obj : Addr) (val : Reg64 × Reg64) (o : Order)
+  | exchange16 (obj : Addr) (val : Reg64 × Reg64) (o : Order)
+  | fetch16 (op : RmwOp) (obj : Addr) (val : Reg64 × Reg64) (o : Order)
+  | compareExchange16 (obj exp : Addr) (des : Reg64 × Reg64) (success failure : Order)
+  deriving Repr
+
+namespace LibSpec
+
+def op : LibSpec → LibOp
+  | .load .. => .load | .store .. => .store | .exchange .. => .exchange
+  | .compareExchange .. => .compareExchange
+  | .load16 .. => .load16 | .store16 .. => .store16 | .exchange16 .. => .exchange16
+  | .fetch16 op .. => .fetch16 op | .compareExchange16 .. => .compareExchange16
+
+def args : LibSpec → List (Reg64 × Arg)
+  | .load n obj ret o => genericArgs n [obj, ret] [o]
+  | .store n obj val o => genericArgs n [obj, val] [o]
+  | .exchange n obj val ret o => genericArgs n [obj, val, ret] [o]
+  | .compareExchange n obj exp des o f => genericArgs n [obj, exp, des] [o, f]
+  | .load16 obj o => load16Args obj o
+  | .store16 obj val o | .exchange16 obj val o | .fetch16 _ obj val o => rmw16Args obj val o
+  | .compareExchange16 obj exp des o f => cas16Args obj exp des o f
+
+/-- The memory operands' addresses. -/
+def addrs : LibSpec → List Addr
+  | .load _ obj ret _ => [obj, ret]
+  | .store _ obj val _ => [obj, val]
+  | .exchange _ obj val ret _ => [obj, val, ret]
+  | .compareExchange _ obj exp des _ _ => [obj, exp, des]
+  | .load16 obj _ | .store16 obj _ _ | .exchange16 obj _ _ | .fetch16 _ obj _ _ => [obj]
+  | .compareExchange16 obj exp _ _ _ => [obj, exp]
+
+/-- The memory orders are a combination C11 allows: a load's not release or acq_rel, a store's
+relaxed, release or seq_cst, a compare-exchange's failure order neither release nor acq_rel and
+no stronger than its success order (`Order.loadOk`, `storeOk`, `casOk`). -/
+def ordersOk : LibSpec → Bool
+  | .load _ _ _ o | .load16 _ o => o.loadOk
+  | .store _ _ _ o | .store16 _ _ o => o.storeOk
+  | .exchange .. | .exchange16 .. | .fetch16 .. => true
+  | .compareExchange _ _ _ _ o f | .compareExchange16 _ _ _ o f => Order.casOk o f
+
+/-- The expected slot visibly overlaps the object (same base register, displacements less than
+the object's size apart). Overlap through different base registers cannot be seen here; the
+contracts require the slot to be separate (`⋆`). -/
+def casOverlap : LibSpec → Bool
+  | .compareExchange n obj exp _ _ _ => obj.base == exp.base && (obj.disp - exp.disp).natAbs < n
+  | .compareExchange16 obj exp _ _ _ => obj.base == exp.base && (obj.disp - exp.disp).natAbs < 16
+  | _ => false
+
+end LibSpec
+
+/-- A libatomic call: its specification, with the arguments set up in order (`SetupOk`) and
+valid memory orders; the setup, and the call `call sym@PLT` (a libatomic entry point is never
+defined in the unit, so it is preemptible and called through the PLT under every code model).
+The call clobbers every caller-saved register. -/
+structure LibCall where
+  spec : LibSpec
+  ok : SetupOk spec.args
+  orders : spec.ordersOk = true
+
+abbrev LibCall.op (c : LibCall) : LibOp := c.spec.op
+
+abbrev LibCall.args (c : LibCall) : List (Reg64 × Arg) := c.spec.args
+
+def LibCall.setup (c : LibCall) : Verified Unit := setupV c.args c.ok
+
+def LibCall.call (c : LibCall) : Code := [Emit.callq (.sym .plt c.op.symbol)]
+
+/-- The symbol to declare: an undefined global function. -/
+def LibCall.symbol (c : LibCall) : Symbol :=
+  { name := c.op.symbol, binding := .global, type := .function }
+
+def LibCall.items (c : LibCall) : List (Item x86_64) := c.setup.items ++ Emit.items c.call
+
+/-- The whole call's code. -/
+def LibCall.prog (c : LibCall) : Code := setupProg c.args ++ c.call
+
+/-- **A libatomic call** for the specification `spec`. Rejected: a displacement out of range,
+an invalid combination of memory orders (`LibSpec.ordersOk`), a compare-exchange whose expected
+slot visibly overlaps the object (`casOverlap`), or an operand whose base or value register is
+an argument register (`SetupOk`). -/
+def libCall (spec : LibSpec) : Except String LibCall := do
+  let sym := spec.op.symbol
+  for a in spec.addrs do checkAddr sym a
+  if spec.casOverlap then
+    .error s!"{sym}: the expected slot overlaps the object"
+  if ho : spec.ordersOk = true then
+    if h : SetupOk spec.args then .ok { spec, ok := h, orders := ho }
+    else .error s!"{sym}: an operand's base or value register is an argument register"
+  else .error s!"{sym}: memory orders C11 does not allow for this operation"
 
 end LeanX86Asm.Atomic

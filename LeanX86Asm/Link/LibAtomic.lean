@@ -26,8 +26,12 @@ call boundary (`LeanX86Asm.Link.CallOut`):
 
 The contracts are never hypotheses of the theorems, only premises of the inner implication: the
 statements hold whatever libatomic does, and say what follows if it does what its documentation
-says. `load16Ret_exists` shows the load contract can be met from every entry state the call
-reaches (the others change memory and are met the same way by an implementation that does).
+says. Each contract starts with what the entry point requires of its arguments (the 16-byte
+object aligned, `Wide16Pre`; the generic operands as long as the size in `%rdi`, `GenericPre`),
+which each theorem shows the call establishes. Each theorem is about calls whose specification
+`c.spec` is its operation, which fixes both the entry point and the arguments.
+`load16Ret_exists` shows the load contract can be met from every aligned entry state (the others
+change memory and are met the same way by an implementation that does).
 That the C side's libatomic does meet them is tested (`tests/atomics`), not proved.
 -/
 
@@ -156,23 +160,33 @@ theorem libCall_through (c : LibCall) (rest : Code)
     · exact hgs'.trans (hgs.trans hag.2.2.2.2.2)
     · rw [htrsp] at hm'; exact hm'
 
-/-! ## The 16-byte entry points -/
+/-! ## The 16-byte entry points
+
+Each contract starts with what the entry point requires of its arguments (`Wide16Pre`: the
+object at `%rdi` 16-byte aligned, as `cmpxchg16b` needs), and each theorem shows the call
+establishes it at the entry. Each theorem is about calls whose specification (`c.spec`) is that
+operation: the specification gives both the entry point called and the arguments, so a call and
+the contract it is proved against cannot disagree. -/
 
 /-- The low byte of `%rax` is the flag `ok`. -/
 abbrev RetFlag (t' : MachineData) (ok : Bool) : Prop :=
   (t'.regs.get64 .rax).setWidth 8 = BitVec.ofNat 8 ok.toNat
 
-/-- **`__atomic_load_16(obj, order)`**: with the object at `%rdi` holding `v` (and the rest of
-memory `F`), it returns `v` in `%rdx:%rax`, memory unchanged. -/
+/-- What every 16-byte entry point requires: the object (at `%rdi`) 16-byte aligned. -/
+def Wide16Pre (t : MachineData) : Prop := isAligned 16 (t.regs.get64 .rdi) = true
+
+/-- **`__atomic_load_16(obj, order)`**: with the object at `%rdi` aligned and holding `v` (and
+the rest of memory `F`), it returns `v` in `%rdx:%rax`, memory unchanged. -/
 def Load16Ret (d : Nat) (v : BitVec 128) (F : DataMem → Prop) (ra : Int64) (t t' : MachineData) :
     Prop :=
-  LibRet d (Cell16 (t.regs.get64 .rdi) v ⋆ F) ra t t' ∧
+  Wide16Pre t ∧ LibRet d (Cell16 (t.regs.get64 .rdi) v ⋆ F) ra t t' ∧
     pair (t'.regs.get64 .rdx) (t'.regs.get64 .rax) = v
 
 /-- **`__atomic_store_16(obj, val, order)`**: the object at `%rdi` holds `val = %rdx:%rsi`
 afterwards. -/
 def Store16Ret (d : Nat) (F : DataMem → Prop) (ra : Int64) (t t' : MachineData) : Prop :=
-  LibRet d (Cell16 (t.regs.get64 .rdi) (pair (t.regs.get64 .rdx) (t.regs.get64 .rsi)) ⋆ F) ra t t'
+  Wide16Pre t ∧
+    LibRet d (Cell16 (t.regs.get64 .rdi) (pair (t.regs.get64 .rdx) (t.regs.get64 .rsi)) ⋆ F) ra t t'
 
 /-- **`__atomic_exchange_16(obj, val, order)`**: as the store, returning the old value `v`. -/
 def Exchange16Ret (d : Nat) (v : BitVec 128) (F : DataMem → Prop) (ra : Int64)
@@ -183,35 +197,35 @@ def Exchange16Ret (d : Nat) (v : BitVec 128) (F : DataMem → Prop) (ra : Int64)
 value `v` returned. -/
 def Fetch16Ret (op : RmwOp) (d : Nat) (v : BitVec 128) (F : DataMem → Prop) (ra : Int64)
     (t t' : MachineData) : Prop :=
-  LibRet d (Cell16 (t.regs.get64 .rdi)
+  Wide16Pre t ∧ LibRet d (Cell16 (t.regs.get64 .rdi)
       (op.apply v (pair (t.regs.get64 .rdx) (t.regs.get64 .rsi))) ⋆ F) ra t t' ∧
     pair (t'.regs.get64 .rdx) (t'.regs.get64 .rax) = v
 
 /-- **`__atomic_compare_exchange_16(obj, exp, des, success, failure)`**: the object at `%rdi`
-holding `cur`, the expected slot at `%rsi` holding `exp`, the desired value `%rcx:%rdx`; the
-outcome `CasResult16`, the flag in `%al`. -/
+holding `cur`, the expected slot at `%rsi` (separate from the object) holding `exp`, the desired
+value `%rcx:%rdx`; the outcome `CasResult16`, the flag in `%al`. -/
 def Cas16Ret (d : Nat) (cur exp : BitVec 128) (F : DataMem → Prop) (ra : Int64)
     (t t' : MachineData) : Prop :=
-  ∃ ok, LibRet d (CasResult16 (t.regs.get64 .rdi) (t.regs.get64 .rsi) cur exp
+  Wide16Pre t ∧ ∃ ok, LibRet d (CasResult16 (t.regs.get64 .rdi) (t.regs.get64 .rsi) cur exp
       (pair (t.regs.get64 .rcx) (t.regs.get64 .rdx)) F ok) ra t t' ∧ RetFlag t' ok
 
-/-- A 16-byte call `c` with arguments `args`: the setup reaches the entry point, and the
-entry's argument registers hold the arguments. -/
+/-- The entry's argument registers hold the arguments. -/
 theorem entry_arg {c : LibCall} {d : Nat} {R : DataMem → Prop} {ra : Int64} {s t : MachineData}
     (he : LibEntry c d R ra s t) {r : Reg64} {x : Arg} (h : (r, x) ∈ c.args) :
     t.regs.get64 r = x.val s :=
   he.2.1 _ h
 
-theorem rmw16_hd (obj : Addr) (val : Reg64 × Reg64) (o : Order) :
-    ∀ p ∈ rmw16Args obj val o, p.1 ∈ argRegs := by
-  simp [rmw16Args, argRegs]
+theorem args_of_spec {c : LibCall} {sp : LibSpec} (hc : c.spec = sp) : c.args = sp.args := by
+  simp only [LibCall.args, hc]
 
-theorem load16_hd (obj : Addr) (o : Order) : ∀ p ∈ load16Args obj o, p.1 ∈ argRegs := by
-  simp [load16Args, argRegs]
+theorem spec_hd (sp : LibSpec) : ∀ p ∈ sp.args, p.1 ∈ argRegs := by
+  cases sp <;> first
+    | (intro p hp; exact (List.of_mem_zip hp).1)
+    | simp [LibSpec.args, load16Args, rmw16Args, cas16Args, argRegs]
 
-theorem cas16_hd (obj exp : Addr) (des : Reg64 × Reg64) (o f : Order) :
-    ∀ p ∈ cas16Args obj exp des o f, p.1 ∈ argRegs := by
-  simp [cas16Args, argRegs]
+theorem hd_of_spec {c : LibCall} {sp : LibSpec} (hc : c.spec = sp) :
+    ∀ p ∈ c.args, p.1 ∈ argRegs := by
+  rw [args_of_spec hc]; exact spec_hd sp
 
 section Through
 
@@ -219,122 +233,133 @@ variable (c : LibCall) (rest : Code) [l : WellFormedLayout (setupProg c.args ++ 
   {M : LinkModel} {f : Int64} (hf : M.bind c.op.symbol = some f) {d : Nat}
 include hf
 
-/-- **16-byte load through libatomic.** Every return state satisfying `Load16Ret` has the
-object's value `v` in `%rdx:%rax`, and the caller's frame and memory back. -/
-theorem load16_through (obj : Addr) (o : Order) (hc : c.args = load16Args obj o)
-    (v : BitVec 128) (F : DataMem → Prop) (s : MachineData)
+/-- **16-byte load through libatomic** (`c.spec = .load16 obj o`): the entry has the object
+aligned, and every return state satisfying `Load16Ret` has the object's value `v` in
+`%rdx:%rax`, and the caller's frame and memory back. -/
+theorem load16_through (obj : Addr) (o : Order) (hc : c.spec = .load16 obj o)
+    (v : BitVec 128) (F : DataMem → Prop) (s : MachineData) (hal : isAligned 16 (obj.val s))
     (hs : AtCall d (Cell16 (obj.val s) v ⋆ F) s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
     Eventually (step1 (E.withResolver M.resolver))
       (fun st => st.pc = f ∧ LibEntry c d (Cell16 (obj.val s) v ⋆ F)
-           (E.addrOf (c.args.length + 1)) s st.data ∧
+          (E.addrOf (c.args.length + 1)) s st.data ∧ Wide16Pre st.data ∧
         ∀ t', Load16Ret d v F (E.addrOf (c.args.length + 1)) st.data t' →
           pair (t'.regs.get64 .rdx) (t'.regs.get64 .rax) = v ∧
           LibBack d (Cell16 (obj.val s) v ⋆ F) s t')
       ⟨s, E.startAddr⟩ := by
   intro E
-  refine eventually_weaken _ _ _ _ ?_
-    (libCall_through c rest hf (hc ▸ load16_hd obj o) s hs)
+  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, he, hb⟩
-  refine ⟨hpc, he, fun t' ⟨hr, hv⟩ => ⟨hv, ?_⟩⟩
-  have ha := entry_arg he (r := .rdi) (x := .addr obj) (by simp [hc, load16Args])
+  have ha := entry_arg he (r := .rdi) (x := .addr obj)
+    (by rw [args_of_spec hc]; simp [LibSpec.args, load16Args])
+  refine ⟨hpc, he, by rw [Wide16Pre, ha]; exact hal, fun t' ⟨_, hr, hv⟩ => ⟨hv, ?_⟩⟩
   rw [ha] at hr
   exact hb _ t' hr
 
-/-- **16-byte store through libatomic** of `%hi:%lo`. -/
+/-- **16-byte store through libatomic** of `%hi:%lo` (`c.spec = .store16 obj (lo, hi) o`). -/
 theorem store16_through (obj : Addr) (val : Reg64 × Reg64) (o : Order)
-    (hc : c.args = rmw16Args obj val o) (v : BitVec 128) (F : DataMem → Prop) (s : MachineData)
-    (hs : AtCall d (Cell16 (obj.val s) v ⋆ F) s) :
+    (hc : c.spec = .store16 obj val o) (v : BitVec 128) (F : DataMem → Prop) (s : MachineData)
+    (hal : isAligned 16 (obj.val s)) (hs : AtCall d (Cell16 (obj.val s) v ⋆ F) s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
     Eventually (step1 (E.withResolver M.resolver))
       (fun st => st.pc = f ∧ LibEntry c d (Cell16 (obj.val s) v ⋆ F)
-           (E.addrOf (c.args.length + 1)) s st.data ∧
+          (E.addrOf (c.args.length + 1)) s st.data ∧ Wide16Pre st.data ∧
         ∀ t', Store16Ret d F (E.addrOf (c.args.length + 1)) st.data t' →
           LibBack d (Cell16 (obj.val s) (pair (s.regs.get64 val.2) (s.regs.get64 val.1)) ⋆ F)
             s t')
       ⟨s, E.startAddr⟩ := by
   intro E
-  refine eventually_weaken _ _ _ _ ?_
-    (libCall_through c rest hf (hc ▸ rmw16_hd obj val o) s hs)
+  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, he, hb⟩
-  refine ⟨hpc, he, fun t' hr => ?_⟩
-  have h1 := entry_arg he (r := .rdi) (x := .addr obj) (by simp [hc, rmw16Args])
-  have h2 := entry_arg he (r := .rsi) (x := .reg val.1) (by simp [hc, rmw16Args])
-  have h3 := entry_arg he (r := .rdx) (x := .reg val.2) (by simp [hc, rmw16Args])
-  simp only [Store16Ret, h1, h2, h3, Arg.val] at hr
+  have hm : ∀ p ∈ rmw16Args obj val o, p ∈ c.args := fun p hp => by
+    rw [args_of_spec hc]; exact hp
+  have h1 := entry_arg he (r := .rdi) (x := .addr obj) (hm _ (by simp [rmw16Args]))
+  have h2 := entry_arg he (r := .rsi) (x := .reg val.1) (hm _ (by simp [rmw16Args]))
+  have h3 := entry_arg he (r := .rdx) (x := .reg val.2) (hm _ (by simp [rmw16Args]))
+  refine ⟨hpc, he, by rw [Wide16Pre, h1]; exact hal, fun t' ⟨_, hr⟩ => ?_⟩
+  simp only [h1, h2, h3, Arg.val] at hr
   exact hb _ t' hr
 
-/-- **16-byte exchange through libatomic**: as the store, `%rdx:%rax` the old value. -/
+/-- **16-byte exchange through libatomic** (`c.spec = .exchange16 obj (lo, hi) o`): as the
+store, `%rdx:%rax` the old value. -/
 theorem exchange16_through (obj : Addr) (val : Reg64 × Reg64) (o : Order)
-    (hc : c.args = rmw16Args obj val o) (v : BitVec 128) (F : DataMem → Prop) (s : MachineData)
-    (hs : AtCall d (Cell16 (obj.val s) v ⋆ F) s) :
+    (hc : c.spec = .exchange16 obj val o) (v : BitVec 128) (F : DataMem → Prop) (s : MachineData)
+    (hal : isAligned 16 (obj.val s)) (hs : AtCall d (Cell16 (obj.val s) v ⋆ F) s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
     Eventually (step1 (E.withResolver M.resolver))
       (fun st => st.pc = f ∧ LibEntry c d (Cell16 (obj.val s) v ⋆ F)
-           (E.addrOf (c.args.length + 1)) s st.data ∧
+          (E.addrOf (c.args.length + 1)) s st.data ∧ Wide16Pre st.data ∧
         ∀ t', Exchange16Ret d v F (E.addrOf (c.args.length + 1)) st.data t' →
           pair (t'.regs.get64 .rdx) (t'.regs.get64 .rax) = v ∧
           LibBack d (Cell16 (obj.val s) (pair (s.regs.get64 val.2) (s.regs.get64 val.1)) ⋆ F)
             s t')
       ⟨s, E.startAddr⟩ := by
   intro E
-  refine eventually_weaken _ _ _ _ ?_
-    (libCall_through c rest hf (hc ▸ rmw16_hd obj val o) s hs)
+  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, he, hb⟩
-  refine ⟨hpc, he, fun t' ⟨hr, hv⟩ => ⟨hv, ?_⟩⟩
-  have h1 := entry_arg he (r := .rdi) (x := .addr obj) (by simp [hc, rmw16Args])
-  have h2 := entry_arg he (r := .rsi) (x := .reg val.1) (by simp [hc, rmw16Args])
-  have h3 := entry_arg he (r := .rdx) (x := .reg val.2) (by simp [hc, rmw16Args])
-  simp only [Store16Ret, h1, h2, h3, Arg.val] at hr
+  have hm : ∀ p ∈ rmw16Args obj val o, p ∈ c.args := fun p hp => by
+    rw [args_of_spec hc]; exact hp
+  have h1 := entry_arg he (r := .rdi) (x := .addr obj) (hm _ (by simp [rmw16Args]))
+  have h2 := entry_arg he (r := .rsi) (x := .reg val.1) (hm _ (by simp [rmw16Args]))
+  have h3 := entry_arg he (r := .rdx) (x := .reg val.2) (hm _ (by simp [rmw16Args]))
+  refine ⟨hpc, he, by rw [Wide16Pre, h1]; exact hal, fun t' ⟨⟨_, hr⟩, hv⟩ => ⟨hv, ?_⟩⟩
+  simp only [h1, h2, h3, Arg.val] at hr
   exact hb _ t' hr
 
-/-- **16-byte `fetch_op` through libatomic** with the operand `%hi:%lo`. -/
+/-- **16-byte `fetch_op` through libatomic** with the operand `%hi:%lo`
+(`c.spec = .fetch16 op obj (lo, hi) o`: the entry point is `__atomic_fetch_<op>_16` for this
+`op`). -/
 theorem fetch16_through (op : RmwOp) (obj : Addr) (val : Reg64 × Reg64) (o : Order)
-    (hc : c.args = rmw16Args obj val o) (v : BitVec 128) (F : DataMem → Prop) (s : MachineData)
-    (hs : AtCall d (Cell16 (obj.val s) v ⋆ F) s) :
+    (hc : c.spec = .fetch16 op obj val o) (v : BitVec 128) (F : DataMem → Prop) (s : MachineData)
+    (hal : isAligned 16 (obj.val s)) (hs : AtCall d (Cell16 (obj.val s) v ⋆ F) s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
     Eventually (step1 (E.withResolver M.resolver))
       (fun st => st.pc = f ∧ LibEntry c d (Cell16 (obj.val s) v ⋆ F)
-           (E.addrOf (c.args.length + 1)) s st.data ∧
+          (E.addrOf (c.args.length + 1)) s st.data ∧ Wide16Pre st.data ∧
         ∀ t', Fetch16Ret op d v F (E.addrOf (c.args.length + 1)) st.data t' →
           pair (t'.regs.get64 .rdx) (t'.regs.get64 .rax) = v ∧
           LibBack d (Cell16 (obj.val s)
             (op.apply v (pair (s.regs.get64 val.2) (s.regs.get64 val.1))) ⋆ F) s t')
       ⟨s, E.startAddr⟩ := by
   intro E
-  refine eventually_weaken _ _ _ _ ?_
-    (libCall_through c rest hf (hc ▸ rmw16_hd obj val o) s hs)
+  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, he, hb⟩
-  refine ⟨hpc, he, fun t' ⟨hr, hv⟩ => ⟨hv, ?_⟩⟩
-  have h1 := entry_arg he (r := .rdi) (x := .addr obj) (by simp [hc, rmw16Args])
-  have h2 := entry_arg he (r := .rsi) (x := .reg val.1) (by simp [hc, rmw16Args])
-  have h3 := entry_arg he (r := .rdx) (x := .reg val.2) (by simp [hc, rmw16Args])
+  have hm : ∀ p ∈ rmw16Args obj val o, p ∈ c.args := fun p hp => by
+    rw [args_of_spec hc]; exact hp
+  have h1 := entry_arg he (r := .rdi) (x := .addr obj) (hm _ (by simp [rmw16Args]))
+  have h2 := entry_arg he (r := .rsi) (x := .reg val.1) (hm _ (by simp [rmw16Args]))
+  have h3 := entry_arg he (r := .rdx) (x := .reg val.2) (hm _ (by simp [rmw16Args]))
+  refine ⟨hpc, he, by rw [Wide16Pre, h1]; exact hal, fun t' ⟨_, hr, hv⟩ => ⟨hv, ?_⟩⟩
   simp only [h1, h2, h3, Arg.val] at hr
   exact hb _ t' hr
 
-/-- **16-byte compare-exchange through libatomic**, the desired value `%hi:%lo`: in every
-return state satisfying `Cas16Ret`, the outcome is `CasResult16` and `%al` the flag. -/
+/-- **16-byte compare-exchange through libatomic**, the desired value `%hi:%lo`
+(`c.spec = .compareExchange16 obj exp (lo, hi) o fo`; the expected slot separate from the
+object, `⋆` in the precondition): in every return state satisfying `Cas16Ret`, the outcome is
+`CasResult16` and `%al` the flag. -/
 theorem cas16_through (obj exp : Addr) (des : Reg64 × Reg64) (o fo : Order)
-    (hc : c.args = cas16Args obj exp des o fo) (cur e : BitVec 128) (F : DataMem → Prop)
-    (s : MachineData) (hs : AtCall d (Cell16 (obj.val s) cur ⋆ Slot16 (exp.val s) e ⋆ F) s) :
+    (hc : c.spec = .compareExchange16 obj exp des o fo) (cur e : BitVec 128) (F : DataMem → Prop)
+    (s : MachineData) (hal : isAligned 16 (obj.val s))
+    (hs : AtCall d (Cell16 (obj.val s) cur ⋆ Slot16 (exp.val s) e ⋆ F) s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
     Eventually (step1 (E.withResolver M.resolver))
       (fun st => st.pc = f ∧ LibEntry c d (Cell16 (obj.val s) cur ⋆ Slot16 (exp.val s) e ⋆ F)
-           (E.addrOf (c.args.length + 1)) s st.data ∧
+          (E.addrOf (c.args.length + 1)) s st.data ∧ Wide16Pre st.data ∧
         ∀ t', Cas16Ret d cur e F (E.addrOf (c.args.length + 1)) st.data t' →
           ∃ ok, RetFlag t' ok ∧
           LibBack d (CasResult16 (obj.val s) (exp.val s) cur e
             (pair (s.regs.get64 des.2) (s.regs.get64 des.1)) F ok) s t')
       ⟨s, E.startAddr⟩ := by
   intro E
-  refine eventually_weaken _ _ _ _ ?_
-    (libCall_through c rest hf (hc ▸ cas16_hd obj exp des o fo) s hs)
+  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, he, hb⟩
-  refine ⟨hpc, he, fun t' ⟨ok, hr, hok⟩ => ⟨ok, hok, ?_⟩⟩
-  have h1 := entry_arg he (r := .rdi) (x := .addr obj) (by simp [hc, cas16Args])
-  have h2 := entry_arg he (r := .rsi) (x := .addr exp) (by simp [hc, cas16Args])
-  have h3 := entry_arg he (r := .rdx) (x := .reg des.1) (by simp [hc, cas16Args])
-  have h4 := entry_arg he (r := .rcx) (x := .reg des.2) (by simp [hc, cas16Args])
+  have hm : ∀ p ∈ cas16Args obj exp des o fo, p ∈ c.args := fun p hp => by
+    rw [args_of_spec hc]; exact hp
+  have h1 := entry_arg he (r := .rdi) (x := .addr obj) (hm _ (by simp [cas16Args]))
+  have h2 := entry_arg he (r := .rsi) (x := .addr exp) (hm _ (by simp [cas16Args]))
+  have h3 := entry_arg he (r := .rdx) (x := .reg des.1) (hm _ (by simp [cas16Args]))
+  have h4 := entry_arg he (r := .rcx) (x := .reg des.2) (hm _ (by simp [cas16Args]))
+  refine ⟨hpc, he, by rw [Wide16Pre, h1]; exact hal, fun t' ⟨_, ok, hr, hok⟩ => ⟨ok, hok, ?_⟩⟩
   simp only [h1, h2, h3, h4, Arg.val] at hr
   exact hb _ t' hr
 
@@ -342,24 +367,33 @@ end Through
 
 /-! ## The generic entry points
 
-The objects are byte strings: `Eq (bs.At a)` is the object at `a` holding the bytes `bs`. -/
+The objects are byte strings: `Eq (bs.At a)` is the object at `a` holding the bytes `bs`. Each
+contract requires every operand to be `n` bytes long, `n` the size the call passes in `%rdi`
+(`GenericPre`), and each theorem shows the call passes the operands' length there. -/
 
-/-- **`__atomic_load(n, obj, ret, order)`**: the object at `%rsi` holding `bs`, the `n` bytes
-at `%rdx` get `bs`. -/
+/-- The size argument `%rdi` is the length of each of the byte strings `bss`. -/
+def GenericPre (t : MachineData) (bss : List (List UInt8)) : Prop :=
+  ∀ bs ∈ bss, bs.length = (t.regs.get64 .rdi).toNat
+
+/-- **`__atomic_load(n, obj, ret, order)`**: the object at `%rsi` holding `bs` (`n` bytes), the
+`n` bytes at `%rdx` get `bs`. -/
 def LoadRet (d : Nat) (bs : List UInt8) (F : DataMem → Prop) (ra : Int64) (t t' : MachineData) :
     Prop :=
-  LibRet d (Eq (bs.At (t.regs.get64 .rsi)) ⋆ Eq (bs.At (t.regs.get64 .rdx)) ⋆ F) ra t t'
+  GenericPre t [bs] ∧
+    LibRet d (Eq (bs.At (t.regs.get64 .rsi)) ⋆ Eq (bs.At (t.regs.get64 .rdx)) ⋆ F) ra t t'
 
-/-- **`__atomic_store(n, obj, val, order)`**: the value at `%rdx` holding `bs`, the object at
-`%rsi` gets `bs`. -/
+/-- **`__atomic_store(n, obj, val, order)`**: the value at `%rdx` holding `bs` (`n` bytes), the
+object at `%rsi` gets `bs`. -/
 def StoreRet (d : Nat) (bs : List UInt8) (F : DataMem → Prop) (ra : Int64) (t t' : MachineData) :
     Prop :=
-  LibRet d (Eq (bs.At (t.regs.get64 .rsi)) ⋆ Eq (bs.At (t.regs.get64 .rdx)) ⋆ F) ra t t'
+  GenericPre t [bs] ∧
+    LibRet d (Eq (bs.At (t.regs.get64 .rsi)) ⋆ Eq (bs.At (t.regs.get64 .rdx)) ⋆ F) ra t t'
 
 /-- **`__atomic_exchange(n, obj, val, ret, order)`**: the object at `%rsi` (holding `old`) gets
-the value at `%rdx` (`new`), and `ret` at `%rcx` gets `old`. -/
+the value at `%rdx` (`new`), and `ret` at `%rcx` gets `old`; both `n` bytes. -/
 def ExchangeRet (d : Nat) (old new : List UInt8) (F : DataMem → Prop) (ra : Int64)
     (t t' : MachineData) : Prop :=
+  GenericPre t [old, new] ∧
   LibRet d (Eq (new.At (t.regs.get64 .rsi)) ⋆ Eq (new.At (t.regs.get64 .rdx)) ⋆
     Eq (old.At (t.regs.get64 .rcx)) ⋆ F) ra t t'
 
@@ -371,27 +405,26 @@ def CasBytes (A E D : BitVec 64) (cur exp des : List UInt8) (F : DataMem → Pro
   else ok = false ∧ (m =⋆ Eq (cur.At A) ⋆ Eq (cur.At E) ⋆ Eq (des.At D) ⋆ F)
 
 /-- **`__atomic_compare_exchange(n, obj, exp, des, success, failure)`**: `CasBytes` for the
-object at `%rsi`, the expected value at `%rdx` and the desired one at `%rcx`, the flag in `%al`. -/
+object at `%rsi`, the expected value at `%rdx` and the desired one at `%rcx` (all `n` bytes),
+the flag in `%al`. -/
 def CasRet (d : Nat) (cur exp des : List UInt8) (F : DataMem → Prop) (ra : Int64)
     (t t' : MachineData) : Prop :=
+  GenericPre t [cur, exp, des] ∧
   ∃ ok, LibRet d (CasBytes (t.regs.get64 .rsi) (t.regs.get64 .rdx) (t.regs.get64 .rcx) cur exp
     des F ok) ra t t' ∧ RetFlag t' ok
 
-theorem generic_hd (n : Nat) (addrs : List Addr) (ords : List Order) :
-    ∀ p ∈ genericArgs n addrs ords, p.1 ∈ argRegs := by
-  intro p hp
-  exact (List.of_mem_zip hp).1
+theorem generic_mem {c : LibCall} {n : Nat} {addrs : List Addr} {ords : List Order}
+    (ha : c.args = genericArgs n addrs ords) {p : Reg64 × Arg}
+    (hp : p ∈ genericArgs n addrs ords) : p ∈ c.args := ha ▸ hp
 
-theorem generic_arg2 (n : Nat) (a b : Addr) (o : Order) :
-    (Reg64.rsi, Arg.addr a) ∈ genericArgs n [a, b] [o] ∧
-      (Reg64.rdx, Arg.addr b) ∈ genericArgs n [a, b] [o] := by
-  simp [genericArgs, argRegs]
-
-theorem generic_arg3 (n : Nat) (a b e : Addr) (os : List Order) :
-    (Reg64.rsi, Arg.addr a) ∈ genericArgs n [a, b, e] os ∧
-      (Reg64.rdx, Arg.addr b) ∈ genericArgs n [a, b, e] os ∧
-      (Reg64.rcx, Arg.addr e) ∈ genericArgs n [a, b, e] os := by
-  simp [genericArgs, argRegs]
+/-- The call passes `n` in `%rdi`, so the operands' lengths are the size argument. -/
+theorem generic_pre {c : LibCall} {d : Nat} {R : DataMem → Prop} {ra : Int64} {s t : MachineData}
+    (he : LibEntry c d R ra s t) {n : Nat} (hn : n < 2 ^ 64)
+    (hrdi : (Reg64.rdi, Arg.imm (Int64.ofNat n)) ∈ c.args) (bss : List (List UInt8))
+    (hl : ∀ bs ∈ bss, bs.length = n) : GenericPre t bss := by
+  intro bs hb
+  rw [entry_arg he hrdi, hl bs hb]
+  simp [Arg.val, Nat.mod_eq_of_lt hn]
 
 section ThroughGeneric
 
@@ -399,90 +432,106 @@ variable (c : LibCall) (rest : Code) [l : WellFormedLayout (setupProg c.args ++ 
   {M : LinkModel} {f : Int64} (hf : M.bind c.op.symbol = some f) {d : Nat}
 include hf
 
-/-- **Generic load through libatomic**: `ret` gets the object's bytes. -/
-theorem load_through (n : Nat) (obj ret : Addr) (o : Order) (hc : c.args = genericArgs n [obj, ret] [o])
-    (bs : List UInt8) (F : DataMem → Prop) (s : MachineData)
+/-- **Generic load through libatomic** (`c.spec = .load n obj ret o`, the object `bs` of `n`
+bytes): `ret` gets the object's bytes. -/
+theorem load_through (n : Nat) (obj ret : Addr) (o : Order) (hc : c.spec = .load n obj ret o)
+    (hn : n < 2 ^ 64) (bs : List UInt8) (hbs : bs.length = n) (F : DataMem → Prop) (s : MachineData)
     (hs : AtCall d (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ F) s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
     Eventually (step1 (E.withResolver M.resolver))
       (fun st => st.pc = f ∧ LibEntry c d (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ F)
-           (E.addrOf (c.args.length + 1)) s st.data ∧
+          (E.addrOf (c.args.length + 1)) s st.data ∧ GenericPre st.data [bs] ∧
         ∀ t', LoadRet d bs F (E.addrOf (c.args.length + 1)) st.data t' →
           LibBack d (Eq (bs.At (obj.val s)) ⋆ Eq (bs.At (ret.val s)) ⋆ F) s t')
       ⟨s, E.startAddr⟩ := by
   intro E
-  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hc ▸ generic_hd _ _ _) s hs)
+  have ha := args_of_spec hc
+  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, he, hb⟩
-  refine ⟨hpc, he, fun t' hr => ?_⟩
-  have h1 := entry_arg he (hc ▸ (generic_arg2 n obj ret o).1)
-  have h2 := entry_arg he (hc ▸ (generic_arg2 n obj ret o).2)
-  simp only [LoadRet, h1, h2, Arg.val] at hr
+  have h1 := entry_arg he (r := .rsi) (x := .addr obj) (generic_mem ha (by simp [genericArgs, argRegs]))
+  have h2 := entry_arg he (r := .rdx) (x := .addr ret) (generic_mem ha (by simp [genericArgs, argRegs]))
+  refine ⟨hpc, he, generic_pre he hn (generic_mem ha (by simp [genericArgs, argRegs])) _
+    (by simpa using hbs), fun t' ⟨_, hr⟩ => ?_⟩
+  simp only [h1, h2, Arg.val] at hr
   exact hb _ t' hr
 
-/-- **Generic store through libatomic**: the object gets the bytes at `val`. -/
-theorem store_through (n : Nat) (obj val : Addr) (o : Order)
-    (hc : c.args = genericArgs n [obj, val] [o]) (bs : List UInt8) (F : DataMem → Prop)
-    (s : MachineData) (hs : AtCall d (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ F) s) :
+/-- **Generic store through libatomic** (`c.spec = .store n obj val o`, `bs` of `n` bytes at
+`val`): the object gets them. -/
+theorem store_through (n : Nat) (obj val : Addr) (o : Order) (hc : c.spec = .store n obj val o)
+    (hn : n < 2 ^ 64) (bs : List UInt8) (hbs : bs.length = n) (F : DataMem → Prop) (s : MachineData)
+    (hs : AtCall d (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ F) s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
     Eventually (step1 (E.withResolver M.resolver))
       (fun st => st.pc = f ∧ LibEntry c d (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ F)
-           (E.addrOf (c.args.length + 1)) s st.data ∧
+          (E.addrOf (c.args.length + 1)) s st.data ∧ GenericPre st.data [bs] ∧
         ∀ t', StoreRet d bs F (E.addrOf (c.args.length + 1)) st.data t' →
           LibBack d (Eq (bs.At (obj.val s)) ⋆ Eq (bs.At (val.val s)) ⋆ F) s t')
       ⟨s, E.startAddr⟩ := by
   intro E
-  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hc ▸ generic_hd _ _ _) s hs)
+  have ha := args_of_spec hc
+  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, he, hb⟩
-  refine ⟨hpc, he, fun t' hr => ?_⟩
-  have h1 := entry_arg he (hc ▸ (generic_arg2 n obj val o).1)
-  have h2 := entry_arg he (hc ▸ (generic_arg2 n obj val o).2)
-  simp only [StoreRet, h1, h2, Arg.val] at hr
+  have h1 := entry_arg he (r := .rsi) (x := .addr obj) (generic_mem ha (by simp [genericArgs, argRegs]))
+  have h2 := entry_arg he (r := .rdx) (x := .addr val) (generic_mem ha (by simp [genericArgs, argRegs]))
+  refine ⟨hpc, he, generic_pre he hn (generic_mem ha (by simp [genericArgs, argRegs])) _
+    (by simpa using hbs), fun t' ⟨_, hr⟩ => ?_⟩
+  simp only [h1, h2, Arg.val] at hr
   exact hb _ t' hr
 
-/-- **Generic exchange through libatomic**. -/
+/-- **Generic exchange through libatomic** (`c.spec = .exchange n obj val ret o`; `old` and
+`new` of `n` bytes). -/
 theorem exchange_through (n : Nat) (obj val ret : Addr) (o : Order)
-    (hc : c.args = genericArgs n [obj, val, ret] [o]) (old new : List UInt8) (F : DataMem → Prop)
-    (s : MachineData)
+    (hc : c.spec = .exchange n obj val ret o) (hn : n < 2 ^ 64) (old new : List UInt8)
+    (hold : old.length = n) (hnew : new.length = n) (F : DataMem → Prop) (s : MachineData)
     (hs : AtCall d (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆ Owned n (ret.val s) ⋆ F) s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
     Eventually (step1 (E.withResolver M.resolver))
-      (fun st => st.pc = f ∧ LibEntry c d (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆ Owned n (ret.val s) ⋆ F)
-           (E.addrOf (c.args.length + 1)) s st.data ∧
+      (fun st => st.pc = f ∧
+        LibEntry c d (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆ Owned n (ret.val s) ⋆ F)
+          (E.addrOf (c.args.length + 1)) s st.data ∧ GenericPre st.data [old, new] ∧
         ∀ t', ExchangeRet d old new F (E.addrOf (c.args.length + 1)) st.data t' →
           LibBack d (Eq (new.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆
             Eq (old.At (ret.val s)) ⋆ F) s t')
       ⟨s, E.startAddr⟩ := by
   intro E
-  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hc ▸ generic_hd _ _ _) s hs)
+  have ha := args_of_spec hc
+  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
   rintro st ⟨hpc, he, hb⟩
-  refine ⟨hpc, he, fun t' hr => ?_⟩
-  have h1 := entry_arg he (hc ▸ (generic_arg3 n obj val ret [o]).1)
-  have h2 := entry_arg he (hc ▸ (generic_arg3 n obj val ret [o]).2.1)
-  have h3 := entry_arg he (hc ▸ (generic_arg3 n obj val ret [o]).2.2)
-  simp only [ExchangeRet, h1, h2, h3, Arg.val] at hr
+  have h1 := entry_arg he (r := .rsi) (x := .addr obj) (generic_mem ha (by simp [genericArgs, argRegs]))
+  have h2 := entry_arg he (r := .rdx) (x := .addr val) (generic_mem ha (by simp [genericArgs, argRegs]))
+  have h3 := entry_arg he (r := .rcx) (x := .addr ret) (generic_mem ha (by simp [genericArgs, argRegs]))
+  refine ⟨hpc, he, generic_pre he hn (generic_mem ha (by simp [genericArgs, argRegs])) _
+    (by simp [hold, hnew]), fun t' ⟨_, hr⟩ => ?_⟩
+  simp only [h1, h2, h3, Arg.val] at hr
   exact hb _ t' hr
 
-/-- **Generic compare-exchange through libatomic**: the outcome `CasBytes`, `%al` the flag. -/
+/-- **Generic compare-exchange through libatomic** (`c.spec = .compareExchange n obj exp des o
+fo`; `cur`, `e`, `de` of `n` bytes, the three operands separate): the outcome `CasBytes`, `%al`
+the flag. -/
 theorem cas_through (n : Nat) (obj exp des : Addr) (o fo : Order)
-    (hc : c.args = genericArgs n [obj, exp, des] [o, fo]) (cur e de : List UInt8)
+    (hc : c.spec = .compareExchange n obj exp des o fo) (hn : n < 2 ^ 64) (cur e de : List UInt8)
+    (hcur : cur.length = n) (he' : e.length = n) (hde : de.length = n)
     (F : DataMem → Prop) (s : MachineData)
     (hs : AtCall d (Eq (cur.At (obj.val s)) ⋆ Eq (e.At (exp.val s)) ⋆ Eq (de.At (des.val s)) ⋆ F)
       s) :
     let E := (setupProg c.args ++ (c.call ++ rest)).toExecutable
     Eventually (step1 (E.withResolver M.resolver))
-      (fun st => st.pc = f ∧ LibEntry c d (Eq (cur.At (obj.val s)) ⋆ Eq (e.At (exp.val s)) ⋆ Eq (de.At (des.val s)) ⋆ F)
-           (E.addrOf (c.args.length + 1)) s st.data ∧
+      (fun st => st.pc = f ∧
+        LibEntry c d (Eq (cur.At (obj.val s)) ⋆ Eq (e.At (exp.val s)) ⋆ Eq (de.At (des.val s)) ⋆ F)
+          (E.addrOf (c.args.length + 1)) s st.data ∧ GenericPre st.data [cur, e, de] ∧
         ∀ t', CasRet d cur e de F (E.addrOf (c.args.length + 1)) st.data t' →
           ∃ ok, RetFlag t' ok ∧
             LibBack d (CasBytes (obj.val s) (exp.val s) (des.val s) cur e de F ok) s t')
       ⟨s, E.startAddr⟩ := by
   intro E
-  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hc ▸ generic_hd _ _ _) s hs)
-  rintro st ⟨hpc, he, hb⟩
-  refine ⟨hpc, he, fun t' ⟨ok, hr, hok⟩ => ⟨ok, hok, ?_⟩⟩
-  have h1 := entry_arg he (hc ▸ (generic_arg3 n obj exp des [o, fo]).1)
-  have h2 := entry_arg he (hc ▸ (generic_arg3 n obj exp des [o, fo]).2.1)
-  have h3 := entry_arg he (hc ▸ (generic_arg3 n obj exp des [o, fo]).2.2)
+  have ha := args_of_spec hc
+  refine eventually_weaken _ _ _ _ ?_ (libCall_through c rest hf (hd_of_spec hc) s hs)
+  rintro st ⟨hpc, hen, hb⟩
+  have h1 := entry_arg hen (r := .rsi) (x := .addr obj) (generic_mem ha (by simp [genericArgs, argRegs]))
+  have h2 := entry_arg hen (r := .rdx) (x := .addr exp) (generic_mem ha (by simp [genericArgs, argRegs]))
+  have h3 := entry_arg hen (r := .rcx) (x := .addr des) (generic_mem ha (by simp [genericArgs, argRegs]))
+  refine ⟨hpc, hen, generic_pre hen hn (generic_mem ha (by simp [genericArgs, argRegs])) _
+    (by simp [hcur, he', hde]), fun t' ⟨_, ok, hr, hok⟩ => ⟨ok, hok, ?_⟩⟩
   simp only [h1, h2, h3, Arg.val] at hr
   exact hb _ t' hr
 
@@ -490,18 +539,25 @@ end ThroughGeneric
 
 /-! ## The contracts can be met -/
 
-/-- From every entry state of a 16-byte load (`SysV.Call` with the object at `%rdi`), returning
-the object's value with memory unchanged satisfies `Load16Ret`. -/
+/-- From every entry state of a 16-byte load with the object aligned (`Wide16Pre`, which
+`load16_through` shows the call establishes), returning the object's value with memory
+unchanged satisfies `Load16Ret`. -/
 theorem load16Ret_exists {d : Nat} {v : BitVec 128} {F : DataMem → Prop} {ra : Int64}
-    {t : MachineData} (ht : Kraken.X64.SysV.Call d (Cell16 (t.regs.get64 .rdi) v ⋆ F) ra t) :
+    {t : MachineData} (hal : Wide16Pre t)
+    (ht : Kraken.X64.SysV.Call d (Cell16 (t.regs.get64 .rdi) v ⋆ F) ra t) :
     ∃ t', Load16Ret d v F ra t t' := by
   obtain ⟨_, hdf, hm⟩ := ht
   refine ⟨{ t with
       regs := ((t.regs.set64 .rsp (t.regs.rsp.toBitVec + 8)).set64 .rax (lo v)).set64 .rdx (hi v) },
-    ⟨⟨rfl, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl, rfl⟩, ?_⟩
+    hal, ⟨⟨rfl, hdf, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩, rfl, rfl⟩, ?_⟩
   · obtain ⟨x, y, hu, hd, hx, hy⟩ := hm
     exact ⟨x, y, hu, hd, ⟨_, Int.toBytes_length _ _, hx⟩, hy⟩
   · simp only [Regs.get64_set64_self, Regs.get64_set64_ne _ _ (show Reg64.rax ≠ .rdx by decide)]
     exact pair_hi_lo v
+
+/-- A concrete aligned instance: an object at `0x1000` (16-byte aligned) satisfies
+`Wide16Pre`, so `load16Ret_exists` applies to it. -/
+theorem wide16Pre_example (t : MachineData) (h : t.regs.get64 .rdi = 0x1000#64) : Wide16Pre t := by
+  rw [Wide16Pre, h]; decide
 
 end LeanX86Asm.Link

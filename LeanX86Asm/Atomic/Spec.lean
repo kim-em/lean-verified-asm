@@ -676,8 +676,10 @@ def checkAddr (what : String) (a : Addr) : Except String Unit :=
 def load (w : Width) (a : Addr) (dst : Reg64) : Except String (Verified (CellG w)) := do
   checkAddr "atomic load" a; return loadV w a dst
 
+/-- A store; rejected for an order C11 does not allow for stores (`Order.storeOk`). -/
 def store (w : Width) (ord : Order) (a : Addr) (src : Reg64) :
     Except String (Verified (CellG w)) := do
+  unless ord.storeOk do .error s!"atomic store: memory order {ord.name} is not allowed for a store"
   checkAddr "atomic store" a; return storeV w ord a src
 
 def exchange (w : Width) (a : Addr) (src : Reg64) : Except String (Verified (CellG w)) := do

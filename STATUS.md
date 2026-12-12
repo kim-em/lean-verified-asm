@@ -236,16 +236,21 @@ Specified in `docs/ASM.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KR
 - **Atomics** (`import LeanX86Asm.Atomic.Spec`, `.Wide`, `.Lib`; `LeanX86Asm.Link.LibAtomic`).
   C11 load, store, exchange, read-modify-write (add, sub, and, or, xor, nand, result used or
   not), compare-exchange (strong and weak) at 1, 2, 4 and 8 bytes, with every memory order
-  (`Order`); `Atomic.fence`. Every 16-byte access goes through libatomic by default
-  (`Atomic.lib16Call`: `__atomic_{load,store,exchange,compare_exchange,fetch_<op>}_16`), as GCC
+  C11 allows (`Order`); `Atomic.fence`. Every 16-byte access goes through libatomic by default
+  (`Atomic.libCall` with a 16-byte `LibSpec`:
+  `__atomic_{load,store,exchange,compare_exchange,fetch_<op>}_16`), as GCC
   does; inline `cmpxchg16b` load, store/exchange, compare-exchange and fetch_op (`Feature.cx16`)
   are an explicit opt-in (`inline16 := true`), correct only when every access to the object
-  uses `lock cmpxchg16b`. Other sizes use the generic entry points (`Atomic.libCall`). Contracts
+  uses `lock cmpxchg16b`. Other sizes use the generic entry points. Invalid C11 order
+  combinations are rejected (libatomic calls and the inline store), and a CAS's expected slot is
+  required and must not overlap the object. Contracts
   are sequential (Kraken has no memory model; `lock` has no effect in it): values, not atomicity
   or ordering; the `cmpxchg` loops are total correctness under that semantics. The libatomic
   calls are proved through the return at the call boundary (`libCall_through`, and per entry
-  point `load16_through` … `cas_through`), each entry point's behaviour an explicit callee
-  contract that appears only as the premise of an inner implication.
+  point `load16_through` … `cas_through`, each about calls whose `LibSpec` is its operation),
+  each entry point's behaviour an explicit callee contract that appears only as the premise of
+  an inner implication and starts with what the entry point requires (16-byte alignment; the
+  generic operands as long as the size argument), which the call is shown to establish.
 - **`Tls.address`** (`LeanX86Asm.Tls`): local-exec, initial-exec (`iePic` opt-in under `pic`),
   general- and local-dynamic by code model and preemptibility; an undefined weak (possibly
   absent) thread-local symbol is rejected. Static models proved against the link model; dynamic
@@ -258,7 +263,8 @@ Specified in `docs/ASM.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KR
   `tests/tls/bytes.sh`; Kraken gap 1, a candidate fork change).
 - Harnesses: `tests/atomics/run.sh` (pthreads races and the store-buffering test; per-thread
   generators and counters), `tests/atomics/compare.sh` (against `gcc -O2 -S`, including the
-  16-byte libatomic calls; checks the seq_cst fence is `mfence`), `tests/tls/run.sh` (three code
+  libatomic calls and their order and size arguments, with a mutation self-test; checks the
+  seq_cst fence is `mfence` and that no wrapper is missing), `tests/tls/run.sh` (three code
   models, two threads, a GD/LD-only `dlopen`ed library without `STATIC_TLS`, GD/LD relaxation by
   ld, weak symbols rejected).
 

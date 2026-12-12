@@ -13,7 +13,7 @@ import LeanX86Asm.Check
 Writes `atomics.s`: one C-callable function per atomic operation, object size and memory order,
 each the `Atomic` block (`load`, `store`, `exchange`, `rmw`, `fetchOp`, `compareExchange`,
 `fence`) with the object at `0(%rdi)`, wrapped in the moves the C calling convention needs. At
-16 bytes: the default, libatomic's 16-byte entry points (`lib16Call`, named like gcc's
+16 bytes: the default, libatomic's 16-byte entry points (`libCall`, named like gcc's
 functions), and the opt-in inline blocks (`load16`, `store16`, `compareExchange16`,
 `fetchOp16` with `inline16 := true`, named `lxa_inl_*`); the generic entry points (`libCall`)
 at 16 and 24 bytes. The program
@@ -87,11 +87,13 @@ def narrow : List Fn := Id.run do
     for ord in Order.all do
       let sfx := s!"{n}_{ord.name}"
       let l := s!".Lr_{n}_{ord.name}"
+      if ord.loadOk then
+        fs := fs ++ [{ name := s!"lxa_load_{sfx}", kind := .load, size := n, ord,
+                       body := its "load" (load w obj .rax) ++ [ret] }]
+      if ord.storeOk then
+        fs := fs ++ [{ name := s!"lxa_store_{sfx}", kind := .store, size := n, ord,
+                       body := its "store" (store w ord obj .rsi) ++ [ret] }]
       fs := fs ++ [
-        { name := s!"lxa_load_{sfx}", kind := .load, size := n, ord,
-          body := its "load" (load w obj .rax) ++ [ret] },
-        { name := s!"lxa_store_{sfx}", kind := .store, size := n, ord,
-          body := its "store" (store w ord obj .rsi) ++ [ret] },
         { name := s!"lxa_xchg_{sfx}", kind := .xchg, size := n, ord,
           body := its "xchg" (exchange w obj .rsi) ++ [movq .rax .rsi, ret] },
         { name := s!"lxa_cas_{sfx}", kind := .cas, size := n, ord,
@@ -115,12 +117,14 @@ def wide : List Fn := Id.run do
   for ord in Order.all do
     let sfx := s!"16_{ord.name}"
     let l := s!".Lw_{ord.name}"
+    if ord.loadOk then
+      fs := fs ++ [{ name := s!"lxa_inl_load_{sfx}", kind := .load, size := 16, ord,
+                     body := [push .rbx] ++ its "load16" (load16 obj true) ++ [pop .rbx, ret] }]
+    if ord.storeOk then
+      fs := fs ++ [{ name := s!"lxa_inl_store_{sfx}", kind := .store, size := 16, ord,
+                     body := [push .rbx, movq .rbx .rsi, movq .rcx .rdx] ++
+                       its "store16" (store16 obj s!"{l}_st" true) ++ [pop .rbx, ret] }]
     fs := fs ++ [
-      { name := s!"lxa_inl_load_{sfx}", kind := .load, size := 16, ord,
-        body := [push .rbx] ++ its "load16" (load16 obj true) ++ [pop .rbx, ret] },
-      { name := s!"lxa_inl_store_{sfx}", kind := .store, size := 16, ord,
-        body := [push .rbx, movq .rbx .rsi, movq .rcx .rdx] ++
-          its "store16" (store16 obj s!"{l}_st" true) ++ [pop .rbx, ret] },
       { name := s!"lxa_inl_xchg_{sfx}", kind := .xchg, size := 16, ord,
         body := [push .rbx, movq .rbx .rsi, movq .rcx .rdx] ++
           its "xchg16" (store16 obj s!"{l}_x" true) ++ [pop .rbx, ret] },
@@ -140,16 +144,6 @@ def failOrder : Order → Order
   | .release => .relaxed
   | .acqRel => .acquire
   | o => o
-
-/-- The orders C11 allows for loads and for stores (the libatomic calls are made with these
-only). -/
-def loadOk : Order → Bool
-  | .release | .acqRel => false
-  | _ => true
-
-def storeOk : Order → Bool
-  | .relaxed | .release | .seqCst => true
-  | _ => false
 
 def cm : CodeModel := .pie
 
@@ -172,29 +166,30 @@ def lib16Fns : List Fn := Id.run do
   let o : Block.Addr := ⟨.rax, 0⟩
   for ord in Order.all do
     let sfx := s!"16_{ord.name}"
-    let rmw (op : LibOp) : List (Item x86_64) :=
+    let v := (Reg64.r10, Reg64.r11)
+    let rmw (sp : LibSpec) : List (Item x86_64) :=
       [movq .rax .rdi, movq .r10 .rsi, movq .r11 .rdx, rsp 8 false] ++
-        libItems (lib16Call op o (ords := [ord])) ++ [rsp 8 true, ret]
-    if loadOk ord then
+        libItems (libCall sp) ++ [rsp 8 true, ret]
+    if ord.loadOk then
       fs := fs ++ [
         { name := s!"lxa_load_{sfx}", kind := .load, size := 16, ord, lib := 2,
           body := [movq .rax .rdi, rsp 8 false] ++
-            libItems (lib16Call .load16 o (ords := [ord])) ++ [rsp 8 true, ret] }]
-    if storeOk ord then
+            libItems (libCall (.load16 o ord)) ++ [rsp 8 true, ret] }]
+    if ord.storeOk then
       fs := fs ++ [
         { name := s!"lxa_store_{sfx}", kind := .store, size := 16, ord, lib := 2,
-          body := rmw .store16 }]
+          body := rmw (.store16 o v ord) }]
     fs := fs ++ [
       { name := s!"lxa_xchg_{sfx}", kind := .xchg, size := 16, ord, lib := 2,
-        body := rmw .exchange16 },
+        body := rmw (.exchange16 o v ord) },
       { name := s!"lxa_cas_{sfx}", kind := .cas, size := 16, ord, lib := 2,
         body := [push .rbx, movq .rax .rdi, movq .r10 .rsi, movq .r11 .rdx, movq .rbx .rcx] ++
-          libItems (lib16Call .compareExchange16 o (exp := ⟨.r10, 0⟩) (val := (.r11, .rbx))
-            (ords := [ord, failOrder ord])) ++ [pop .rbx, ret] }]
+          libItems (libCall (.compareExchange16 o ⟨.r10, 0⟩ (.r11, .rbx) ord (failOrder ord))) ++
+          [pop .rbx, ret] }]
     for op in RmwOp.all do
       fs := fs ++ [
         { name := s!"lxa_fetch_{op.name}_{sfx}", kind := .fetch, size := 16, ord, op, lib := 2,
-          body := rmw (.fetch16 op) }]
+          body := rmw (.fetch16 op o v ord) }]
   return fs
 
 /-- The generic libatomic functions, at 16 and 24 bytes: the operands are moved to `%r10`,
@@ -204,23 +199,23 @@ def libFns : List Fn := Id.run do
   for n in [16, 24] do
     for ord in Order.all do
       let sfx := s!"{n}_{ord.name}"
-      let call (op : LibOp) (k : Nat) (ords : List Order) : List (Item x86_64) :=
-        let addrs : List Block.Addr := [⟨.r10, 0⟩, ⟨.r11, 0⟩, ⟨.rax, 0⟩].take k
+      let (a, b, e) : Block.Addr × Block.Addr × Block.Addr := (⟨.r10, 0⟩, ⟨.r11, 0⟩, ⟨.rax, 0⟩)
+      let call (sp : LibSpec) : List (Item x86_64) :=
         [rsp 8 false, movq .r10 .rdi, movq .r11 .rsi, movq .rax .rdx] ++
-          libItems (libCall op n addrs ords) ++ [rsp 8 true, ret]
-      if loadOk ord then
+          libItems (libCall sp) ++ [rsp 8 true, ret]
+      if ord.loadOk then
         fs := fs ++ [
           { name := s!"lxa_libload_{sfx}", kind := .load, size := n, ord, lib := 1,
-            body := call .load 2 [ord] }]
-      if storeOk ord then
+            body := call (.load n a b ord) }]
+      if ord.storeOk then
         fs := fs ++ [
           { name := s!"lxa_libstore_{sfx}", kind := .store, size := n, ord, lib := 1,
-            body := call .store 2 [ord] }]
+            body := call (.store n a b ord) }]
       fs := fs ++ [
         { name := s!"lxa_libxchg_{sfx}", kind := .xchg, size := n, ord, lib := 1,
-          body := call .exchange 3 [ord] },
+          body := call (.exchange n a b e ord) },
         { name := s!"lxa_libcas_{sfx}", kind := .cas, size := n, ord, lib := 1,
-          body := call .compareExchange 3 [ord, failOrder ord] }]
+          body := call (.compareExchange n a b e ord (failOrder ord)) }]
   return fs
 
 def fnSym (n : String) : Symbol :=
@@ -243,11 +238,42 @@ def checkAll (p : Program x86_64) : List String := Id.run do
 
 def ordCode (o : Order) : Nat := o.toNat
 
+/-- Constructions that must be rejected: memory orders C11 does not allow (a release or acq_rel
+load, a consume, acquire or acq_rel store, a compare-exchange failure order that is release,
+acq_rel or stronger than the success order) and an expected slot overlapping the object. -/
+def mustReject : List (String × Bool) :=
+  let o : Block.Addr := ⟨.rax, 0⟩
+  let e : Block.Addr := ⟨.r10, 0⟩
+  let d : Block.Addr := ⟨.r11, 0⟩
+  let v := (Reg64.r10, Reg64.r11)
+  let isErr {α : Type} : Except String α → Bool := fun x => match x with | .error _ => true | .ok _ => false
+  [("load16 release", isErr (libCall (.load16 o .release))),
+   ("load16 acq_rel", isErr (libCall (.load16 o .acqRel))),
+   ("store16 acquire", isErr (libCall (.store16 o v .acquire))),
+   ("store16 consume", isErr (libCall (.store16 o v .consume))),
+   ("store16 acq_rel", isErr (libCall (.store16 o v .acqRel))),
+   ("cas16 failure release", isErr (libCall (.compareExchange16 o e v .seqCst .release))),
+   ("cas16 failure acq_rel", isErr (libCall (.compareExchange16 o e v .seqCst .acqRel))),
+   ("cas16 failure stronger", isErr (libCall (.compareExchange16 o e v .relaxed .seqCst))),
+   ("cas16 failure stronger (release/acquire)",
+     isErr (libCall (.compareExchange16 o e (.r11, .rbx) .release .acquire))),
+   ("cas16 slot overlaps object", isErr (libCall (.compareExchange16 o ⟨.rax, 8⟩ (.r11, .rbx) .seqCst .seqCst))),
+   ("load release", isErr (libCall (.load 24 o e .release))),
+   ("store acquire", isErr (libCall (.store 24 o e .acquire))),
+   ("cas failure stronger", isErr (libCall (.compareExchange 24 o e d .acquire .seqCst))),
+   ("cas slot overlaps object", isErr (libCall (.compareExchange 24 o ⟨.rax, 16⟩ d .seqCst .seqCst))),
+   ("inline store acquire", isErr (store .W64 .acquire obj .rsi)),
+   ("inline store consume", isErr (store .W64 .consume obj .rsi)),
+   ("inline store acq_rel", isErr (store .W64 .acqRel obj .rsi))] ++
+  -- and the valid ones are accepted
+  [("cas16 acq_rel/acquire accepted", !isErr (libCall (.compareExchange16 o e (.r11, .rbx) .acqRel .acquire))),
+   ("cas16 slot after object accepted", !isErr (libCall (.compareExchange16 o ⟨.rax, 16⟩ (.r11, .rbx) .seqCst .relaxed)))]
+
 def main (args : List String) : IO UInt32 := do
   let [out] := args | IO.eprintln "usage: atomics-gen OUTDIR"; return 2
   let fs := narrow ++ wide ++ lib16Fns ++ libFns
   let p := program fs
-  let errs := checkAll p
+  let errs := checkAll p ++ (mustReject.filter (!·.2)).map fun (n, _) => s!"not rejected: {n}"
   unless errs.isEmpty do
     for e in errs.take 20 do IO.eprintln s!"atomics-gen: {e}"
     return 1

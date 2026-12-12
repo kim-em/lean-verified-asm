@@ -1338,7 +1338,11 @@ its low `w` bits replaced by `v` (a 32-bit write zero-extends: Kraken's `Width` 
 
 * `Atomic.load w a dst` (`loadV`, theorem `load_spec`). Clobbers `dst`. Effect:
   `dst = mergeLow w dst₀ v`, memory unchanged.
-* `Atomic.store w ord a src` (`storeV`, `store_spec`, from `storeMov_spec` and `xchg_spec`).
+* `Atomic.store w ord a src` (`storeV`, `store_spec`, from `storeMov_spec` and `xchg_spec`;
+  rejected for an order C11 does not allow for a store, consume, acquire or acq_rel,
+  `Order.storeOk`; `storeV` maps them to the seq_cst code). The other blocks take no order
+  (load, exchange, read-modify-write, compare-exchange: the code is the same for every order),
+  so there is nothing else to reject.
   Clobbers nothing for `mov`, `src` for `xchg` (it gets the old value). Effect: the object holds
   `low w src`.
 * `Atomic.exchange w a src` (`exchangeV`, `xchg_spec`). Clobbers `src`. Effect: object
@@ -1366,7 +1370,7 @@ its low `w` bits replaced by `v` (a 32-bit write zero-extends: Kraken's `Width` 
 * `Atomic.fence ord` (`fenceV`, `fence_spec`). Clobbers nothing; the state is unchanged.
 
 **16 bytes: libatomic by default.** Every 16-byte access goes through libatomic's 16-byte
-entry points (`Atomic.lib16Call`, below), as GCC does even with `-mcx16`. The inline
+entry points (`Atomic.libCall` with a 16-byte `LibSpec`, below), as GCC does even with `-mcx16`. The inline
 `cmpxchg16b` blocks are an explicit opt-in (`inline16 := true` on `load16`, `store16`,
 `compareExchange16`, `fetchOp16`; without it they are rejected, `requireInline16`), correct only
 when **every** access to the object, in every unit and library, uses `lock cmpxchg16b`, that is,
@@ -1422,14 +1426,25 @@ changed; it needs the operands' base and value registers not to be argument regi
 `SetupOk`) and `call sym@PLT` (a libatomic entry point is never defined in the unit). The
 entry points are what gcc calls (observed as a black box):
 
-* `Atomic.lib16Call op obj exp val ords`, the 16-byte ones: `__atomic_load_16(obj, order)`
-  (result in `%rdx:%rax`), `__atomic_store_16(obj, val, order)`,
-  `__atomic_exchange_16(obj, val, order)`, `__atomic_fetch_<op>_16(obj, val, order)` (old value
-  in `%rdx:%rax`), `__atomic_compare_exchange_16(obj, exp, des, success, failure)` (flag in
-  `%al`), values in register pairs (`val = (lo, hi)`);
-* `Atomic.libCall op n addrs ords`, the generic ones: `__atomic_load(n, obj, ret, order)`,
-  `__atomic_store(n, obj, val, order)`, `__atomic_exchange(n, obj, val, ret, order)`,
-  `__atomic_compare_exchange(n, obj, exp, des, success, failure)`.
+`Atomic.libCall spec` builds the call from a `LibSpec`, which gives both the entry point
+(`LibSpec.op`) and the arguments (`LibSpec.args`):
+
+* the 16-byte entry points, values in register pairs (`val = (lo, hi)`): `.load16 obj o`
+  (`__atomic_load_16(obj, order)`, result in `%rdx:%rax`), `.store16 obj val o`,
+  `.exchange16 obj val o`, `.fetch16 op obj val o` (`__atomic_fetch_<op>_16`, old value in
+  `%rdx:%rax`), `.compareExchange16 obj exp des o f` (`__atomic_compare_exchange_16(obj, exp,
+  des, success, failure)`, flag in `%al`); the expected slot's address `exp` is a required
+  argument and must not overlap the object;
+* the generic ones, `n`-byte operands by address: `.load n obj ret o`, `.store n obj val o`,
+  `.exchange n obj val ret o`, `.compareExchange n obj exp des o f`.
+
+It is rejected for a displacement out of range, memory orders C11 does not allow
+(`LibSpec.ordersOk`: a release or acq_rel load; a consume, acquire or acq_rel store; a
+compare-exchange failure order that is release or acq_rel or stronger than the success order,
+`Order.casOk`), an expected slot that visibly overlaps the object (same base register,
+`casOverlap`; overlap through different registers cannot be seen, and the contracts require the
+slot separate), or a base or value register that is an argument register (`SetupOk`). A
+`LibCall` carries the proofs of `SetupOk` and of `ordersOk`.
 
 The consumer places the call where `%rsp` is 16-byte aligned; it clobbers every caller-saved
 register. The whole call is proved at the call boundary (`LeanX86Asm.Link.LibAtomic`):
@@ -1441,19 +1456,28 @@ with the arguments in place (`LibEntry`), and each entry point's behaviour is a 
 `store_through`, `exchange_through`, `cas_through` show that in every return state satisfying
 the contract (the premise of an inner implication, never a hypothesis) the object and the
 results are the operation's, in terms of the caller's state, with `%rsp`, the callee-saved
-registers, DF and the thread pointer back (`LibBack`). `load16Ret_exists`: the load contract can
-be met from every entry state. An object accessed through libatomic must be accessed only
+registers, DF and the thread pointer back (`LibBack`). Each theorem takes `c.spec` equal to its
+operation (`hc : c.spec = .fetch16 op obj val o`, …), which fixes both the entry point called
+and the arguments, so no call can be proved against another entry point's contract. Each
+contract starts with what the entry point requires (`Wide16Pre`: the 16-byte object 16-byte
+aligned; `GenericPre`: every operand as long as the size `n` in `%rdi`), the theorems require it
+of the caller (alignment; operand lengths `n`, with `n < 2^64`) and show the entry state meets
+it. `load16Ret_exists`: the load contract can be met from every aligned entry state
+(`wide16Pre_example`: an aligned one). An object accessed through libatomic must be accessed only
 through libatomic (it may use locks), which C does for the same sizes.
 
 **Compared with `gcc -O2 -S`** (GCC 11 and 14, `tests/atomics/compare.sh`: the object accesses,
-fences and libatomic calls of 444 of 445 functions are the same, including the 55 16-byte ones,
-which call the same `__atomic_*_16` entry points): the register choice differs (e.g. our
+fences and libatomic calls, with the immediate order arguments and the size argument in their
+registers at the call, of 443 of 444 functions are the same, including the 74 libatomic calls,
+55 at 16 bytes and the generic ones at 24 bytes; every operation and C11-allowed order has a
+generated function, and a mutated order argument is caught): the register choice differs (e.g. our
 `fetch_add` returns the old value in `src`, gcc moves it to `%eax`; our loop's old value is in
 `%rax`); the seq_cst thread fence is `mfence` here (the script checks it) and
 `lock orq $0, (%rsp)` in gcc (both full barriers; PLAN.md asks for `mfence`).
 
-**Tests.** `tests/atomics/run.sh` (atomics-gen: 543 functions, every operation, size 1-16 and
-order, the opt-in inline 16-byte blocks, the 16-byte libatomic calls and the generic ones at 16
+**Tests.** `tests/atomics/run.sh` (atomics-gen: 518 functions, every operation, size 1-16 and
+order C11 allows; atomics-gen also checks that invalid orders and overlapping CAS slots are
+rejected, the opt-in inline 16-byte blocks, the 16-byte libatomic calls and the generic ones at 16
 and 24 bytes, checked by `Program.check`, `checkCodeModel .pie` and `checkInstr [cx16]`,
 assembled with `as --fatal-warnings`): each function single-threaded against C (at 16 bytes,
 fetch_add and fetch_sub across a carry and a borrow), then four pthreads racing on one object

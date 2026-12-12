@@ -4,11 +4,16 @@
 #
 # Compare the atomic blocks with what `gcc -O2 -S` emits for the same C11 operations (gcc as a
 # black box), function by function: the memory accesses of the object (instructions with a
-# `(%rdi)` operand, mnemonics without size suffix), the fences and the libatomic calls (a call
-# and a tail call alike). At 16 bytes both call libatomic's `__atomic_*_16` (gcc also with
-# -mcx16); the opt-in inline functions (`lxa_inl_*`) have no gcc counterpart. The one expected
-# difference (docs/ASM.md, "Atomics"): the seq_cst fence, which must be `mfence` here
-# (`lock orq $0, (%rsp)` in gcc). Any other difference fails.
+# `(%rdi)` operand, mnemonics without size suffix), the fences, and every libatomic call (a call
+# and a tail call alike) with the immediate values of its order arguments (and the size of the
+# generic entry points) in the argument registers at the call: at 16 bytes both call
+# libatomic's `__atomic_*_16` (gcc also with -mcx16), and the generic calls are compared at 24
+# bytes. The opt-in inline 16-byte functions (`lxa_inl_*`) and the generic calls at 16 bytes have
+# no gcc counterpart. Every operation and order C11 allows must have a generated function (the
+# orders it does not allow for loads and stores are intentionally not generated). The one
+# expected difference (docs/ASM.md, "Atomics"): the seq_cst fence, which must be `mfence` here
+# (`lock orq $0, (%rsp)` in gcc). Any other difference fails. Then the comparison is run on a
+# mutated copy (`lxa_load_16_seq_cst` passing order 0, not 5), which must fail.
 #
 # Usage: tests/atomics/compare.sh [GCC]   (default gcc)
 set -euo pipefail
@@ -23,31 +28,40 @@ d = sys.argv[1]
 orders = {"relaxed": "RELAXED", "consume": "CONSUME", "acquire": "ACQUIRE", "release": "RELEASE",
           "acq_rel": "ACQ_REL", "seq_cst": "SEQ_CST"}
 fail_ord = {"release": "RELAXED", "acq_rel": "ACQUIRE"}
-# C11 forbids some orders for loads and stores; gcc then uses seq_cst (as the blocks do).
+# C11 forbids some orders for loads and stores: those functions are not generated.
 load_ok = {"relaxed", "consume", "acquire", "seq_cst"}
 store_ok = {"relaxed", "release", "seq_cst"}
 ops = ["add", "sub", "and", "or", "xor", "nand"]
-src = ["#include <stdint.h>", "#include <stdbool.h>", "typedef unsigned __int128 u128;"]
+src = ["#include <stdint.h>", "#include <stdbool.h>", "typedef unsigned __int128 u128;",
+       "struct big { uint64_t w[3]; };"]
 for n, t in [(1, "uint8_t"), (2, "uint16_t"), (4, "uint32_t"), (8, "uint64_t"), (16, "u128")]:
     for o, O in orders.items():
-        lo = O if o in load_ok else "SEQ_CST"
-        so = O if o in store_ok else "SEQ_CST"
         f = fail_ord.get(o, O)
         s = f"{n}_{o}"
-        src += [f"{t} lxa_load_{s}({t} *p) {{ return __atomic_load_n(p, __ATOMIC_{lo}); }}",
-                f"void lxa_store_{s}({t} *p, {t} v) {{ __atomic_store_n(p, v, __ATOMIC_{so}); }}",
-                f"{t} lxa_xchg_{s}({t} *p, {t} v) {{ return __atomic_exchange_n(p, v, __ATOMIC_{O}); }}",
+        if o in load_ok:
+            src.append(f"{t} lxa_load_{s}({t} *p) {{ return __atomic_load_n(p, __ATOMIC_{O}); }}")
+        if o in store_ok:
+            src.append(f"void lxa_store_{s}({t} *p, {t} v) {{ __atomic_store_n(p, v, __ATOMIC_{O}); }}")
+        src += [f"{t} lxa_xchg_{s}({t} *p, {t} v) {{ return __atomic_exchange_n(p, v, __ATOMIC_{O}); }}",
                 f"bool lxa_cas_{s}({t} *p, {t} *e, {t} d) {{ return __atomic_compare_exchange_n(p, e, d, 0, __ATOMIC_{O}, __ATOMIC_{f}); }}"]
         for op in ops:
             if n <= 8:
                 src.append(f"void lxa_rmw_{op}_{s}({t} *p, {t} v) {{ __atomic_fetch_{op}(p, v, __ATOMIC_{O}); }}")
             src.append(f"{t} lxa_fetch_{op}_{s}({t} *p, {t} v) {{ return __atomic_fetch_{op}(p, v, __ATOMIC_{O}); }}")
 for o, O in orders.items():
+    f = fail_ord.get(o, O)
+    s = f"24_{o}"
+    if o in load_ok:
+        src.append(f"void lxa_libload_{s}(struct big *p, struct big *r) {{ __atomic_load(p, r, __ATOMIC_{O}); }}")
+    if o in store_ok:
+        src.append(f"void lxa_libstore_{s}(struct big *p, struct big *v) {{ __atomic_store(p, v, __ATOMIC_{O}); }}")
+    src += [f"void lxa_libxchg_{s}(struct big *p, struct big *v, struct big *r) {{ __atomic_exchange(p, v, r, __ATOMIC_{O}); }}",
+            f"bool lxa_libcas_{s}(struct big *p, struct big *e, struct big *d) {{ return __atomic_compare_exchange(p, e, d, 0, __ATOMIC_{O}, __ATOMIC_{f}); }}"]
     src.append(f"void lxa_fence_{o}(void) {{ __atomic_thread_fence(__ATOMIC_{O}); }}")
 open(f"{d}/gcc.c", "w").write("\n".join(src) + "\n")
 PY
 "$cc" -O2 -w -mcx16 -S -o "$tmp/gcc.s" "$tmp/gcc.c"
-python3 - "$tmp/atomics.s" "$tmp/gcc.s" <<'PY'
+cat > "$tmp/cmp.py" <<'PY'
 import re, sys
 def bodies(path):
     out, cur = {}, None
@@ -65,8 +79,22 @@ def suffixless(m):
               "mfence", "call", "jmp"]:
         if m.startswith(b): return b
     return m
+# The 64-bit register an operand names (%esi, %r8d, ... are writes of %rsi, %r8, ...).
+REG = {"edi": "rdi", "esi": "rsi", "edx": "rdx", "ecx": "rcx", "r8d": "r8", "r9d": "r9"}
+def reg64(o):
+    r = o.strip().lstrip("%")
+    return REG.get(r, r)
+# The argument registers of each entry point holding an order (or the size), in order.
+def order_regs(callee):
+    if callee == "__atomic_load_16": return ["rsi"]
+    if callee == "__atomic_compare_exchange_16": return ["r8", "r9"]
+    if callee.endswith("_16"): return ["rcx"]
+    if callee in ("__atomic_load", "__atomic_store"): return ["rdi", "rcx"]
+    if callee == "__atomic_exchange": return ["rdi", "r8"]
+    if callee == "__atomic_compare_exchange": return ["rdi", "r8", "r9"]
+    return []
 def key(body):
-    k = []
+    k, imm = [], {}
     for ins in body:
         parts = ins.split(None, 1)
         if parts[0] == "lock":
@@ -74,13 +102,26 @@ def key(body):
         else:
             mn = suffixless(parts[0]); ops = parts[1:]
         o = ops[0] if ops else ""
+        args = [a.strip() for a in o.split(",")] if o else []
+        # Track immediates moved into registers (`mov $k, %r`, `xor %r, %r` = 0).
+        if mn == "mov" and len(args) == 2 and args[0].startswith("$") and args[1].startswith("%"):
+            imm[reg64(args[1])] = int(args[0][1:], 0)
+        elif mn == "xor" and len(args) == 2 and args[0] == args[1] and args[1].startswith("%"):
+            imm[reg64(args[1])] = 0
+        elif len(args) >= 1 and args[-1].startswith("%") and mn not in ("call", "jmp"):
+            imm.pop(reg64(args[-1]), None)
         if "(%rdi)" in o or mn == "mfence" or "(%rsp)" in o and mn.startswith("lock"):
             k.append(mn)
         elif mn in ("call", "jmp") and "__atomic" in o:
-            k.append("call " + o.split("@")[0])
+            callee = o.split("@")[0]
+            k.append("call " + callee + "(" + ", ".join(
+                f"{r}={imm.get(r, '?')}" for r in order_regs(callee)) + ")")
     return k
 ours, gcc = bodies(sys.argv[1]), bodies(sys.argv[2])
 same = diff = unexpected = 0
+missing = sorted(n for n in gcc if n not in ours)
+for name in missing:
+    print(f"UNEXPECTED: {name}: no generated function"); unexpected += 1
 for name in sorted(gcc):
     if name not in ours: continue
     a, b = key(ours[name]), key(gcc[name])
@@ -89,13 +130,25 @@ for name in sorted(gcc):
     diff += 1
     expected = name == "lxa_fence_seq_cst"
     if not expected: unexpected += 1
-    if not expected or diff <= 3 or name == "lxa_fence_seq_cst":
+    if not expected or name == "lxa_fence_seq_cst":
         print(f"{'expected' if expected else 'UNEXPECTED'}: {name}: ours {a}, gcc {b}")
 fence = key(ours.get("lxa_fence_seq_cst", []))
 if fence != ["mfence"]:
     print(f"UNEXPECTED: lxa_fence_seq_cst is {fence}, not mfence"); unexpected += 1
-n16 = sum(1 for n in gcc if n in ours and re.match(r"lxa_\w+_16_", n))
-print(f"compare: {n16} 16-byte functions compared (libatomic calls in both)")
-print(f"compare: {same} functions match gcc's memory accesses, {diff} differ ({unexpected} unexpectedly)")
+calls = sum(1 for n in gcc if n in ours and any(x.startswith("call") for x in key(gcc[n])))
+print(f"compare: {calls} libatomic calls compared with their order and size arguments")
+print(f"compare: {same} functions match gcc's memory accesses and calls, {diff} differ "
+      f"({unexpected} unexpectedly), {len(missing)} missing")
 sys.exit(1 if unexpected else 0)
 PY
+python3 "$tmp/cmp.py" "$tmp/atomics.s" "$tmp/gcc.s"
+# Mutation: lxa_load_16_seq_cst passing relaxed (0) instead of seq_cst (5) must be caught.
+awk '/^lxa_load_16_seq_cst:/ {m = 1} m && /movq \$5, %rsi/ {sub(/\$5/, "$0"); m = 0} {print}' \
+  "$tmp/atomics.s" > "$tmp/mutated.s"
+cmp -s "$tmp/atomics.s" "$tmp/mutated.s" && { echo "compare: the mutation did not apply"; exit 1; }
+if python3 "$tmp/cmp.py" "$tmp/mutated.s" "$tmp/gcc.s" > "$tmp/mutated.out"; then
+  echo "compare: the order mutation of lxa_load_16_seq_cst was not detected"; exit 1
+fi
+grep -q "UNEXPECTED: lxa_load_16_seq_cst" "$tmp/mutated.out" ||
+  { echo "compare: the mutation failed for another reason"; cat "$tmp/mutated.out"; exit 1; }
+echo "compare: the order mutation (lxa_load_16_seq_cst passing 0) is detected"

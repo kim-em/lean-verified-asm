@@ -17,7 +17,8 @@ object into `%rdx:%rax`; it faults (`#GP`) on an address that is not 16-byte ali
 the object either way.
 
 **These blocks are opt-in** (`inline16 := true` on the checked constructors). The default for
-every 16-byte access is the libatomic call (`LeanX86Asm.Atomic.Lib`, `lib16Call`), as GCC does:
+every 16-byte access is the libatomic call (`LeanX86Asm.Atomic.Lib`, `libCall` with a 16-byte
+`LibSpec`), as GCC does:
 `lock cmpxchg16b` is atomic only against other `lock cmpxchg16b` accesses, and libatomic may
 implement a 16-byte object with a lock, so an inline access racing with a libatomic one can tear
 or lose updates. The opt-in is correct only when every access to the object, in every unit and
@@ -926,10 +927,10 @@ other `lock cmpxchg16b` accesses: it is correct only when every access to the ob
 unit and library, uses `lock cmpxchg16b`, i.e. a runtime known to be compatible. libatomic may
 implement 16-byte objects with a lock (GCC calls libatomic for every 16-byte access), and an
 inline access racing with a lock-based one loses updates or tears. Without the opt-in the
-16-byte blocks are rejected; use the libatomic call (`lib16Call`), the default. -/
+16-byte blocks are rejected; use the libatomic call (`libCall`), the default. -/
 def requireInline16 (what : String) (inline16 : Bool) : Except String Unit :=
   if inline16 then pure () else
-    .error s!"{what} (16 bytes): inline lock cmpxchg16b is opt-in (inline16 := true), correct only when every access to the object uses lock cmpxchg16b (a compatible runtime); the default is the libatomic call (lib16Call)"
+    .error s!"{what} (16 bytes): inline lock cmpxchg16b is opt-in (inline16 := true), correct only when every access to the object uses lock cmpxchg16b (a compatible runtime); the default is the libatomic call (libCall)"
 
 /-- 16-byte load, inline (opt-in, `requireInline16`). The object must be in writable memory:
 `lock cmpxchg16b` always writes. -/

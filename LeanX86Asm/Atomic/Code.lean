@@ -81,6 +81,29 @@ def plainStore : Order → Bool
   | .relaxed | .release => true
   | _ => false
 
+/-- The orders C11 allows for a load (7.17.7.2): not release, not acq_rel. -/
+def loadOk : Order → Bool
+  | .release | .acqRel => false
+  | _ => true
+
+/-- The orders C11 allows for a store (7.17.7.1): relaxed, release, seq_cst. -/
+def storeOk : Order → Bool
+  | .relaxed | .release | .seqCst => true
+  | _ => false
+
+/-- The strength of an order's load side, for comparing a compare-exchange's failure order
+with its success order: relaxed and release 0, consume 1, acquire and acq_rel 2, seq_cst 3. -/
+def loadRank : Order → Nat
+  | .relaxed | .release => 0
+  | .consume => 1
+  | .acquire | .acqRel => 2
+  | .seqCst => 3
+
+/-- The order pairs C11 allows for a compare-exchange (7.17.7.4): the failure order is neither
+release nor acq_rel, and no stronger than the success order. -/
+def casOk (success failure : Order) : Bool :=
+  failure.loadOk && decide (failure.loadRank ≤ success.loadRank)
+
 /-- The C name. -/
 def name : Order → String
   | .relaxed => "relaxed" | .consume => "consume" | .acquire => "acquire"
