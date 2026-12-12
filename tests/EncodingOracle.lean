@@ -50,19 +50,28 @@ def parseMode : String → Option Mode
   | "large" => some .large
   | _ => none
 
-/-- Replace the label `SELF` by `l`. -/
+/-- Replace the label `SELF` (plain or with a modifier) by `l` in an expression. -/
+def renameSelfExpr (l : String) : ConstExpr → ConstExpr
+  | .label x => .label (if x = "SELF" then l else x)
+  | .sym m x => .sym m (if x = "SELF" then l else x)
+  | .add a b => .add (renameSelfExpr l a) (renameSelfExpr l b)
+  | .sub a b => .sub (renameSelfExpr l a) (renameSelfExpr l b)
+  | e => e
+
+/-- Replace the label `SELF` by `l`: in branch targets, and in the memory operand of a `lea` or
+a `mov` load. -/
 def renameSelf (l : String) (i : Instr) : Instr :=
   let r (x : String) := if x = "SELF" then l else x
-  let re : ConstExpr → ConstExpr
-    | .sub (.label x) .after_current_instruction => .sub (.label (r x)) .after_current_instruction
-    | .sub (.add (.label x) k) .after_current_instruction =>
-      .sub (.add (.label (r x)) k) .after_current_instruction
-    | e => e
+  let re := renameSelfExpr l
+  let ra (a : AddrExpr) : AddrExpr := { a with disp := re a.disp }
   match i with
   | .regular aw w (.jcc cc x) lk => .regular aw w (.jcc cc (r x)) lk
   | .regular aw w (.jrcxz x) lk => .regular aw w (.jrcxz (r x)) lk
   | .regular aw w (.jmp (.rel e) nt) lk => .regular aw w (.jmp (.rel (re e)) nt) lk
   | .regular aw w (.call (.rel e) nt) lk => .regular aw w (.call (.rel (re e)) nt) lk
+  | .regular aw w (.lea d a) lk => .regular aw w (.lea d (ra a)) lk
+  | .regular aw w (.mov (.reg d) (.regOrMem (.mem a))) lk =>
+    .regular aw w (.mov (.reg d) (.regOrMem (.mem (ra a)))) lk
   | i => i
 
 /-- How the oracle prints an instance: its explicit spelling, or Kraken's printer. -/

@@ -282,7 +282,7 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 * `lake test`: exact bytes for ~140 representative forms (`tests/Encoding/Unit.lean`, including
   the bit tests, `notrack` and each relocation modifier with `as`'s bytes and relocations);
   decoder, resolver and range edge cases; the three-way classification of every rejection
-  sample; and the round trip above on all generated instances (quick mode, ~15.6k), with two
+  sample; and the round trip above on all generated instances (quick mode, ~15.5k), with two
   symbol layouts and values for every modifier.
 * The instances (`tests/Encoding/Cases.lean`) are generated without consulting the encoder: the
   only invalid candidates the generator produces are high-byte/REX conflicts, which
@@ -324,12 +324,14 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
     must agree in text and relocations, with relocation offsets compared only where the bytes
     are identical (the documented alternatives in their listed texts).
   `as` must reject every unencodable sample (including every generated high-byte/REX conflict)
-  and accept the feature-gated and unsupported ones. Quick mode (CI) has ~15.6k instances, large
+  and accept the feature-gated and unsupported ones. Quick mode (CI) has ~15.5k instances, large
   mode (nightly, seed = run number) ~1.1M, with every register combination in each family.
 * The modifier families put `@GOTPCREL` in every role (so all three GOT kinds occur), and
   `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes (no
-  `@GOTPCREL` with a segment override); `@GOTPCREL` and `@PLT` of a symbol the file defines
-  (`i_0`): `as` keeps the GOT relocation but resolves `i_0@PLT` (same section) with none, so
+  `@GOTPCREL` with a segment override); `@GOTPCREL` of a symbol the file defines (`i_0`) and
+  `@PLT` of one nearby (the instance's own label `SELF`, renamed `i_k`, which is nonzero and
+  differs between the two layouts, and which a `jmp` reaches in rel8, so that `as` emits `EB`):
+  `as` keeps the GOT relocation but resolves `i_k@PLT` (same section) with none, so
   `compare` resolves the plain and `@PLT` references to defined labels itself, with `i_k@PLT`
   at `i_k`, and the text check expects a relocation for every other modifier (and, as for any
   `%rip` operand naming a local label, checks each object's displacement against the instance
