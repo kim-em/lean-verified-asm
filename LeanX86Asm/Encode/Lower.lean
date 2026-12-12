@@ -12,8 +12,8 @@ canonical normalised form:
 
 * constant expressions become `Value`s (`Value.ofConstExpr`); constant immediates are checked
   against the range GNU `as` accepts for their field and reduced to the canonical
-  representation (`ImmKind.canon`); constant displacements at a 32-bit address size may be
-  given unsigned and are reduced to signed 32 bits;
+  representation (`ImmKind.canon`); constant displacements at a 32-bit address size, and of a
+  `lea` into a 16- or 32-bit register, may be given unsigned and are reduced to signed 32 bits;
 * aliases merge: `imul $i, r` is `imul $i, r, r`; `test r, m` is `test m, r`; `xchg acc, r` is
   `xchg r, acc` (the operands of `xchg` are symmetric, and `90+r` encodes both);
 * sizeless instructions get size `W64`, and the address size is `W64` unless it matters (a
@@ -107,7 +107,14 @@ def lowerOp (aw : Width) (w : Width) (op : Operation w) :
   | .cwd => return mk .cwd []
   | .movs rep => return { mk .movs [] with rep }
   | .stos rep => return { mk .stos [] with rep }
-  | .lea d a => return mk .lea [.reg ⟨w, d⟩, .mem (← lowerMem aw a)]
+  | .lea d a =>
+    -- A 16- or 32-bit destination keeps only the low bits of the address, so a displacement
+    -- in `[2^31, 2^32)` is the same as its signed 32-bit counterpart (as GNU `as` treats it).
+    let a := match aw, w, a.disp with
+      | .W64, .W16, .int64 v | .W64, .W32, .int64 v =>
+        if 2 ^ 31 ≤ v.toInt then { a with disp := .int64 (Int64.ofInt (signed 32 v.toInt)) } else a
+      | _, _, _ => a
+    return mk .lea [.reg ⟨w, d⟩, .mem (← lowerMem aw a)]
   | .add d x => return mk (.alu .add) [← lowerRm aw d, ← lowerOperand aw (imm (.alu .add) w) x]
   | .adc d x => return mk (.alu .adc) [← lowerRm aw d, ← lowerOperand aw (imm (.alu .adc) w) x]
   | .sub d x => return mk (.alu .sub) [← lowerRm aw d, ← lowerOperand aw (imm (.alu .sub) w) x]
@@ -234,9 +241,10 @@ def lower : Instr → Except EncodeError (NormInstr Value)
     return normAddr n
 
 /-- Encode a Kraken instruction, with branches to labels in the given form. -/
-def encode (i : Instr) (bs : BranchSize := .near) : Except EncodeError Fragment := do
+def encode (i : Instr) (bs : BranchSize := .near) (movabs : Bool := false) :
+    Except EncodeError Fragment := do
   let n ← lower i
-  let e ← encodeNorm bs n
+  let e ← encodeNorm bs n movabs
   return e.serialize
 
 end LeanX86Asm.Encode

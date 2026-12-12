@@ -47,13 +47,13 @@ def Fixup.value (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup) :
     Except ResolveError Int := do
   let some s := L f.symbol | throw (.undefined f.symbol)
   let v := s + f.addend - (if f.kind.pcrel then pc + f.offset else 0)
-  -- The linker computes modulo 2^64, so an address may be spelled signed or unsigned: a
-  -- zero-extended 32-bit field checks the unsigned 64-bit pattern, a sign-extended one the
-  -- signed pattern (so `0xffffffff80000000` and `-2^31` both fit `R_X86_64_32S`).
+  -- The linker computes modulo 2^64, so a value may be spelled signed or unsigned: a
+  -- zero-extended 32-bit field checks the unsigned 64-bit pattern, every other kind the signed
+  -- one (so `0xffffffff80000000` and `-2^31` both fit `R_X86_64_32S`, `0xffffffffffffffff` fits
+  -- `R_X86_64_8`, and a PC-relative displacement wraps around the address space).
   let v := match f.kind with
     | .abs32 => v % 2 ^ 64
-    | .abs32s => signed 64 v
-    | _ => v
+    | _ => signed 64 v
   match f.kind.range with
   | some (lo, hi) => if lo ≤ v ∧ v ≤ hi then return v else throw (.overflow f v)
   | none => return signed 64 v

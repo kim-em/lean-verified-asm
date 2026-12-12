@@ -170,6 +170,10 @@ def edgeFailures : List String :=
   let res32 (k : RelocKind) (a : Int) : Option (List UInt8) :=
     (({ bytes := [0, 0, 0, 0], fixups := [{ offset := 0, kind := k, symbol := "s", addend := 0 }] }
       : Fragment).resolve (fun _ => some a) 0).toOption
+  let res8 (a : Int) : Option (List UInt8) :=
+    (({ bytes := [0], fixups := [{ offset := 0, kind := .abs8, symbol := "s", addend := 0 }] }
+      : Fragment).resolve (fun _ => some a) 0).toOption
+  let bytesOf (i : Instr) : Option (List UInt8) := (encode i).toOption.map (·.bytes)
   let far : Mem Value := { base := none, index := none, disp := .const (2 ^ 63) }
   let checks : List (String × Bool) := [
     ("movabs immediate 2^63 is rejected",
@@ -209,6 +213,36 @@ def edgeFailures : List String :=
       res32 .abs32s 0x80000000 == none),
     ("R_X86_64_32 accepts a negative spelling of a 32-bit address",
       res32 .abs32 (-2 ^ 64 + 0xfffffffe) == some [0xfe, 0xff, 0xff, 0xff]),
+    ("a PC-relative displacement wraps around the address space",
+      (do
+        let f ← (encode (ins .W64 (.jmp (.rel (ripRel (.label "t")))))).toOption
+        (f.resolve (fun _ => some 0x10) 0xfffffffffffffff0).toOption) == some [0xe9, 27, 0, 0, 0]),
+    ("R_X86_64_8 accepts 0xffffffffffffffff", res8 0xffffffffffffffff == some [0xff]),
+    ("R_X86_64_8 accepts 255 and -128", res8 255 == some [0xff] ∧ res8 (-128) == some [0x80]),
+    ("R_X86_64_8 rejects 256", res8 256 == none),
+    ("32-bit lea with an unsigned displacement",
+      bytesOf (ins .W32 (.lea (r32 .rcx) { base := some (.reg .rax), idx := none, disp := i64 0xffffffff }))
+        == some [0x8d, 0x48, 0xff]),
+    ("16-bit lea with an unsigned displacement",
+      bytesOf (ins .W16 (.lea (.low .rcx .W16) { base := some (.reg .rax), idx := none, disp := i64 0x80000000 }))
+        == some [0x66, 0x8d, 0x88, 0, 0, 0, 0x80]),
+    ("64-bit lea with an unsigned displacement is rejected",
+      encode (ins .W64 (.lea (r64 .rcx) { base := some (.reg .rax), idx := none, disp := i64 0xffffffff }))
+        matches .error (.dispOutOfRange _)),
+    ("movabs of a symbol on request",
+      (encode (ins .W64 (.mov (.reg (r64 .r11)) (.imm (symPlus 8)))) .near (movabs := true)).toOption.map
+        (fun f => (f.bytes, f.fixups)) ==
+        some ([0x49, 0xbb, 0, 0, 0, 0, 0, 0, 0, 0],
+              [{ offset := 2, kind := .abs64, symbol := "sym", addend := 8 }])),
+    ("movabs of a small constant on request",
+      (encode (ins .W64 (.mov (.reg (r64 .rax)) (.imm (i64 1)))) .near (movabs := true)).toOption.map
+        (·.bytes) == some [0x48, 0xb8, 1, 0, 0, 0, 0, 0, 0, 0]),
+    ("a symbolic mov defaults to the small code model",
+      (encode (ins .W64 (.mov (.reg (r64 .r11)) (.imm sym)))).toOption.map (·.bytes) ==
+        some [0x49, 0xc7, 0xc3, 0, 0, 0, 0]),
+    ("a redundant REX on nop counts in its length",
+      dec "40 90 c3" == some ({ mnem := .nop 2 }, 2)),
+    ("a 16-bit bswap doesn't decode", dec "66 0f c8" == none),
     ("an unanchored branch displacement resolves to its value",
       (do
         let f ← (encode (ins .W64 (.jmp (.rel (.label "offset"))))).toOption

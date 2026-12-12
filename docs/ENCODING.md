@@ -41,8 +41,10 @@ Kraken Instr ──lower──▶ NormInstr Value ──encodeNorm bs──▶ E
 * `Fragment.resolve L pc` applies the fixups like a static linker, with overflow checks
   (`abs8` `[-128,255]`, `abs16` `[-2^15,2^16)`, `abs32` `[0,2^32)`, `abs32s`/`pc32` signed 32,
   `pc8` signed 8, 64-bit kinds wrap). As the linker computes modulo 2^64, `abs32` checks the
-  unsigned 64-bit bit pattern of the value and `abs32s` the signed one, so an address spelled
-  `0xffffffff80000000` or `-2^31` fits `R_X86_64_32S` either way.
+  unsigned 64-bit bit pattern of the value and every other kind the signed one: an address
+  spelled `0xffffffff80000000` or `-2^31` fits `R_X86_64_32S` either way, `0xffffffffffffffff`
+  fits `R_X86_64_8` as `-1` does, and a PC-relative displacement wraps around the address space
+  (a near jump at `0xfffffffffffffff0` to `0x10` gets displacement 27).
 
 ### Relocation kinds
 
@@ -76,6 +78,9 @@ Canonical conventions:
   source width in the mnemonic.
 * `addr` is `W32` only when `0x67` is emitted (a memory operand, a string instruction or `jecxz`
   at a 32-bit address size), otherwise `W64`.
+* A `lea` into a 16- or 32-bit register keeps only the low bits of the address, so `lower`
+  reduces a constant displacement in `[2^31, 2^32)` to signed 32 bits, as GNU `as` does
+  (`lea 0xffffffff(%rax), %ecx` is `lea -1(%rax), %ecx`); a 64-bit `lea` rejects it.
 * Immediates of the operand size are signed values of that width (`$255` and `$-1` are the same
   8-bit immediate); 8-bit counts/selectors (shifts, `shld`/`shrd`, `btc $i`, `pshufd`) are unsigned
   `0..255`; displacements are signed 32-bit; branch targets are the displacement from the end of
@@ -144,8 +149,11 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 * immediates: the sign-extended `imm8` form (`83`, `6B`, `6A`) when a constant fits, else the
   accumulator short form (`04`/`05`+op, `A8`/`A9`) for `al/ax/eax/rax`, else the full form;
   symbols always get the full-width field. `mov $imm, %r32` uses `B8`+r; a 64-bit `mov` uses
-  `REX.W C7 /0` for constants in the signed 32-bit range and for symbols (`R_X86_64_32S`), and
-  `REX.W B8`+r imm64 (`movabs`) for other constants;
+  `REX.W C7 /0` for constants in the signed 32-bit range and for symbols (`R_X86_64_32S`, the
+  small code model), and `REX.W B8`+r imm64 (`movabs`) for other constants. A caller can ask for
+  `movabs` explicitly (`encode i bs (movabs := true)`, likewise `encodeNorm`, `normalise` and
+  `checkInstr`): every 64-bit `mov` of an immediate to a register then takes `REX.W B8`+r imm64,
+  with `R_X86_64_64` for a symbol (GNU `as`'s `movabsq $sym, %r`);
 * shifts by the constant 1 use `D0`/`D1`;
 * `xchg` with the accumulator uses `90`+r; **except** that `xchg` of the accumulator with itself
   uses `87 /r` (`87 c0`, `66 87 c0`, `48 87 c0`), because `90` is `nop` (and as `xchg %eax,%eax`
@@ -154,6 +162,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 * `movq m64, %xmm` is `F3 0F 7E` (not `66 REX.W 0F 6E`), `movq %xmm, m64` is `66 0F D6` (not
   `66 REX.W 0F 7E`), `movq %xmm, %xmm` is `F3 0F 7E` (not `66 0F D6`, which the decoder also
   reads as `movq`); register-to-register SSE moves use the load form;
+* the decoder reads `nop` (`90`) with a redundant REX prefix as a `nop` of the length consumed,
+  and rejects a 16-bit `bswap` (undefined in the SDM), as the encoder does;
 * the decoder reads `87 /r` with the accumulator in r/m as `xchg r, acc` too, so every
   register-to-register `xchg` decodes to the canonical operand order;
 * legacy prefixes are emitted in the order segment, `67`, `66`, `F0`, `F2`/`F3`; the decoder
@@ -227,7 +237,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   instruction, emits no fixups, and `decodeList` of its bytes gives back the instruction and its
   length) for `jcc`, `jmp` and `call` to every in-range constant displacement in both branch
   forms, for the instructions without operands (including `nop` of every length), and for
-  `push`/`pop` of every register at both operand sizes. **The full inverse is outstanding**
+  `push`/`pop` of every register at both operand sizes (`inverts_nullary` is at the 64-bit size;
+  `inverts_leave` adds the 16-bit `leave`). **The full inverse is outstanding**
   (milestone 8): `decodeList (f.resolve L pc) = normalise L pc i` for every `i` that `encode`
   accepts, through `lower` and symbol resolution, and for every family. Until then the other
   families, `lower` and resolution are checked only by the round-trip test and the oracle.

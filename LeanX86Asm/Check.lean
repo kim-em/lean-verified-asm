@@ -57,9 +57,9 @@ instance : ToString CheckError where
     | .featureDisabled f => s!"needs CPU feature {f}"
 
 /-- Check an instruction against the enabled features, returning its encoding. -/
-def checkInstr (fs : FeatureSet) (i : Instr) (bs : BranchSize := .near) :
+def checkInstr (fs : FeatureSet) (i : Instr) (bs : BranchSize := .near) (movabs : Bool := false) :
     Except CheckError Fragment :=
-  match encode i bs with
+  match encode i bs movabs with
   | .error e => .error (if e.isUnsupported then .unsupported e else .unencodable e)
   | .ok frag =>
     match (features i).find? (· ∉ fs) with
@@ -67,8 +67,10 @@ def checkInstr (fs : FeatureSet) (i : Instr) (bs : BranchSize := .near) :
     | none => .ok frag
 
 /-- The checker accepts an instruction exactly when it encodes and its features are enabled. -/
-theorem checkInstr_ok_iff (fs : FeatureSet) (i : Instr) (bs : BranchSize) (frag : Fragment) :
-    checkInstr fs i bs = .ok frag ↔ encode i bs = .ok frag ∧ ∀ f ∈ features i, f ∈ fs := by
+theorem checkInstr_ok_iff (fs : FeatureSet) (i : Instr) (bs : BranchSize) (movabs : Bool)
+    (frag : Fragment) :
+    checkInstr fs i bs movabs = .ok frag ↔
+      encode i bs movabs = .ok frag ∧ ∀ f ∈ features i, f ∈ fs := by
   unfold checkInstr
   split
   · rename_i e h

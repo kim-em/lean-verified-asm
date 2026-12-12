@@ -70,9 +70,10 @@ def NormInstr.resolve (L : Kraken.Label → Option Int) (start finish : Int)
 /-- The normalised, resolved form of `i` at address `pc`, with branches to labels in form
 `bs`. -/
 def normalise (L : Kraken.Label → Option Int) (pc : Int) (i : Instr)
-    (bs : BranchSize := .near) : Except NormaliseError (NormInstr Int) := do
+    (bs : BranchSize := .near) (movabs : Bool := false) :
+    Except NormaliseError (NormInstr Int) := do
   let n ← (lower i).mapError .encode
-  let e ← (encodeNorm bs n).mapError .encode
+  let e ← (encodeNorm bs n movabs).mapError .encode
   NormInstr.resolve L pc (pc + e.size) n
 
 end LeanX86Asm.Decode

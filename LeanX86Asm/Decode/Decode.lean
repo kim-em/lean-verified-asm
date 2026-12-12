@@ -225,6 +225,8 @@ def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     done c {} (.set (CondCode.ofNum (o - 0x90))) .W8 [← rmGpr c .W8 m]
   else if 0xC8 ≤ o ∧ o < 0xD0 then
     let w := c.size false
+    -- The SDM leaves a 16-bit `bswap` undefined; the encoder rejects it.
+    if w = .W16 then fail "a 16-bit bswap"
     done c sized .bswap w [.reg (regOfNum w (o - 0xC8 + c.b) c.hasRex)]
   else
   match o with
@@ -411,7 +413,10 @@ def decode1 (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     let m ← ModRM.read
     unless m.reg = 0 do fail "8F /1-/7"
     done c { opsize := true } .pop c.size64 [← rmMem c m]
-  | 0x90 => done c { opsize := true } (.nop (if c.pfx.opsize then 2 else 1)) .W64 []
+  | 0x90 =>
+    -- The length counts every prefix consumed (`66`, a redundant REX).
+    let len := total - (← get).length
+    done c { opsize := true } (.nop len) .W64 []
   | 0x98 => done c sized .cbw (c.size false) []
   | 0x99 => done c sized .cwd (c.size false) []
   | 0xA0 | 0xA1 | 0xA2 | 0xA3 =>

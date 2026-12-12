@@ -282,8 +282,12 @@ def moffs? (aw : Width) (m : Mem Value) : Option Int :=
 
 /-! ## The encoder -/
 
-/-- Encode one canonical normalised instruction. -/
-def encodeNorm (bs : BranchSize) (i : NormInstr Value) : Except EncodeError Encoding := do
+/-- Encode one canonical normalised instruction. With `movabs`, a 64-bit `mov` of an immediate to
+a register always takes the 10-byte form `REX.W B8+r imm64` (`R_X86_64_64` for a symbol, as for
+GNU `as`'s `movabsq $sym, %r`), for symbols outside the small code model's signed 32-bit range;
+by default it takes the shortest form. -/
+def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) :
+    Except EncodeError Encoding := do
   let w := i.size
   let aw := i.addr
   -- Instruction-wide checks.
@@ -359,7 +363,10 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) : Except EncodeError Enco
     match w with
     | .W8 => withOpReg pfx rw [] 0xB0 (.ofReg d) (← immZ w v)
     | .W64 =>
-      if v.constIn (-2 ^ 31) (2 ^ 31 - 1) || !(v matches .const _) then
+      if let .sym s k a := v then
+        if movabs then withOpReg pfx rw [] 0xB8 (.ofReg d) (.sym (.ofField 8 a.isSome false) s k a)
+        else withModRM pfx rw [0xC7] (.digit 0) (← encodeRm aw (.reg d)) (← immZ w v)
+      else if v.constIn (-2 ^ 31) (2 ^ 31 - 1) && !movabs then
         withModRM pfx rw [0xC7] (.digit 0) (← encodeRm aw (.reg d)) (← immZ w v)
       else
         let c ← match v with

@@ -13,7 +13,8 @@ decoding its bytes gives back `n` and the encoding's length. It is proved here f
 * the branches to a constant displacement (`jcc`, `jmp`, `call`), in both branch forms, for
   every displacement in range;
 * the instructions without operands (`ret`, `leave`, `ud2`, `hlt`, `endbr64`, `mfence`, `cld`,
-  `std`, and `nop` of every length the encoder accepts);
+  `std`, and `nop` of every length the encoder accepts), at the default 64-bit size
+  (`inverts_nullary`), and the 16-bit `leave` (`inverts_leave`);
 * `push`/`pop` of every register, at both operand sizes.
 
 The byte-level lemmas (`leNat_leBytes`, `leInt_leBytes`) are the ones every family with an
@@ -250,6 +251,8 @@ theorem inverts_call (bs : BranchSize) (v : Int)
 
 These are finite families, so each instance is checked by evaluation (`rfl`). -/
 
+/-- The instructions without operands, at the default operand size `W64` (for `leave`, the
+64-bit form `C9`; `inverts_leave` covers `66 C9`). -/
 theorem inverts_nullary (bs : BranchSize) (m : Mnem)
     (hm : m ∈ [.ret, .leave, .ud2, .hlt, .endbr64, .mfence, .cld, .std, .nop 1, .nop 2, .nop 3,
       .nop 4, .nop 5, .nop 6, .nop 7, .nop 8, .nop 9]) :
@@ -257,6 +260,11 @@ theorem inverts_nullary (bs : BranchSize) (m : Mnem)
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
   rcases hm with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl <;> cases bs <;> exact ⟨_, rfl, rfl, rfl⟩
+
+/-- `leave` at both operand sizes it has in 64-bit mode (`C9`, `66 C9`). -/
+theorem inverts_leave (bs : BranchSize) (w : Width) (hw : w = .W64 ∨ w = .W16) :
+    Inverts bs { mnem := .leave, size := w } := by
+  rcases hw with rfl | rfl <;> cases bs <;> exact ⟨_, rfl, rfl, rfl⟩
 
 theorem inverts_push_pop (bs : BranchSize) (push : Bool) (w : Width) (hw : w = .W64 ∨ w = .W16)
     (r : Reg64) :
