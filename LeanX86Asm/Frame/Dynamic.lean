@@ -31,7 +31,8 @@ area.
   callees' reservation. Static slots are addressed from `%rbp = E - 8`, which no allocation
   changes, so the slot area predicate `S` is untouched by `FrameInvD.dynAllocProg`.
 * `leave_dyn_spec`, `function_correct_dyn`: the epilogue restores `%rsp` from `%rbp`, so the
-  composition theorem holds for dynamic frames.
+  composition theorem holds for dynamic frames, with a slot area of any size. The protected
+  form is `function_correct_dyn_sp` in `LeanX86Asm.Frame.Protector`.
 -/
 
 open Kraken (WellFormedLayout)
@@ -230,7 +231,7 @@ theorem dynLoop_run12 (size : DynSize) (k O : Nat) (lbl : String)
         omega
       · rw [hX]
         exact hback _ (Owned.intro (Mem.storeInt_sep _ 8 bs _ _ ⟨hmem1, hbs⟩ _) (Int.toBytes_length _ _))
-      · simp (config := { zetaDelta := true }) only [sub_borrow, ofNat_shift0, sw4096, hR, hX]
+      · simp (config := { zetaDelta := true }) only [sub_borrow, hR]
         have hRlt : R < 2 ^ 64 := by have := X.isLt; omega
         simp only [decide_eq_decide, BitVec.toNat_sub, BitVec.toNat_ofNat]
         omega
@@ -531,7 +532,7 @@ theorem dynAllocProg_spec (size : DynSize) (k O : Nat) (lbl : String)
         refine dynLoop_run12 _ k O lbl C (dynTarget C N k O) d F _ hTd hdC
           (C - dynTarget C N k O).toNat _ C hC' hr11 (by omega) (by omega) (Nat.le_refl _) hm''
           ?_ ?_
-        · simp (config := { zetaDelta := true }) only [sub_borrow, ofNat_shift0, sw4096, hr11]
+        · simp (config := { zetaDelta := true }) only [sub_borrow, hr11]
           simp only [decide_eq_decide, BitVec.toNat_ofNat]
           omega
         rintro s3 ⟨v, hv⟩ hz3 hd3 hf3 hg3 hm3
@@ -1015,9 +1016,10 @@ theorem leave_dyn_spec (cfg : FrameConfig) (hdyn : cfg.dynamic = true) (e : Nat)
 configuration with a dynamic area (`cfg.dynamic`): the body runs under the dynamic frame
 invariant `FrameInvD`, so it may move `%rsp` anywhere in the callees' reservation (with
 `dynAllocProg`, `releaseProg`, …), and may refine the slot area predicate to any `S'` that
-implies ownership of the slot area. The epilogue recovers the save area from `%rbp`. -/
+implies ownership of the slot area. The epilogue recovers the save area from `%rbp`. The slot
+area may be of any size (a probed allocation of a page or more included). -/
 theorem function_correct_dyn (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
-    (hre : cfg.realign = false) (hlt : cfg.frameSize < probeInterval) (e : Nat)
+    (hre : cfg.realign = false) (e : Nat)
     (hd : cfg.frameBytes + e < 2 ^ 64) (body : _root_.Program)
     (hlbl : body.usedLabels ⊆ Kraken.Program.labels body)
     [l : WellFormedLayout (fnProg cfg body)] (R R' S' : Mem 64 → Prop) (ra : Int64)
@@ -1043,7 +1045,7 @@ theorem function_correct_dyn (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
       exact .inl (hlbl hx)
     · cases hx
   refine FragmentSpec.seq_exit (l := l) (closed_of_nil (usedLabels_enterProg cfg)) hcl
-    (@enter_spec_gen cfg hre hlt e R ra t hd (layoutLeft l)) ⟨rfl, hcall⟩ ?_
+    (@enter_spec_gen cfg hre e R ra t hd (layoutLeft l)) ⟨rfl, hcall⟩ ?_
   rintro s1 ⟨hinv1, hag1⟩
   refine FragmentSpec.seq_exit (l := layoutRight l) hlbl
     (closed_of_nil (by rw [usedLabels_append, usedLabels_leaveProg]; rfl))

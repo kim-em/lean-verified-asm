@@ -21,12 +21,15 @@
     `mark_dynAlloc_release` (release restores the mark), `FrameInvD.dynAllocProg` (static
     slots from `%rbp` and their contents unaffected), `leave_dyn_spec` and
     `function_correct_dyn` (prologue, any `FrameInvD`-preserving body, epilogue from `%rbp`,
-    `ret`: `SysV.Call` to `SysV.Ret`). `enter_spec_gen` covers dynamic configurations.
+    `ret`: `SysV.Call` to `SysV.Ret`), for a slot area of any size (`probedAlloc_spec`).
+    `enter_spec_gen` covers dynamic configurations of any size.
   - **Stack protector:** `FrameConfig.stackProtector` (canary above every slot, below the
     saves: `canary_between`), canary store and check from `%fs:0x28`,
     `Frame.protectedEpilogue`, `Frame.functionWith` with the `__stack_chk_fail` path (PLT in
     PIC). **Proved:** `canaryStore_spec`, `canaryCheckProg_rbp`/`_rsp` (`ZF` iff intact),
-    `canaryCheck_contract` (intact: falls through; overwritten: reaches the failure call).
+    `canaryCheck_contract` (intact: falls through; overwritten: reaches the failure call),
+    and `function_correct_dyn_sp` (a protected dynamic frame with the store, check and
+    failure path in the program: intact returns with `SysV.Ret`, overwritten reaches `fail`).
     `--stack-protector` / `Target.stackProtector`: `check` requires the canary check before
     every `ret` (`Hardening.protectorIssues`, `CheckedProgram.stackProtected`).
   - **CET:** `endbr64` at function entry (`FnOptions.endbr`, `Target.fnOptions`); the
@@ -38,11 +41,20 @@
     (VLA loops, `alloca`, unwinding, guard pages, three code models; nightly `long`);
     `tests/hardening/run.sh` (`GNU_STACK`, note bits and their AND at link, IBT targets,
     stack smashing through glibc's and a replacement `__stack_chk_fail`).
-  - **Deferred:** the canary store and check are proved as blocks, not inside
-    `function_correct`; the overflow (`ud2`) path of `dynAlloc` is excluded by the contract's
+  - **Deferred:** the protector composition for static frames (`function_correct`; only the
+    dynamic one is proved); the overflow (`ud2`) path of `dynAlloc` is excluded by the contract's
     side conditions rather than proved to trap; `Verified` wrappers for the dynamic blocks;
-    the hardening checkers have no correctness theorems (tested only); realignment, probed
-    static frames and the CFI remain unverified (harness only).
+    the hardening checkers have no correctness theorems (tested only); realignment, the static
+    theorems for frames of a page or more and the CFI remain unverified (harness only).
+  - **Review fixes (after 24f87c2):** the SHSTK checker is conservative by design, and every
+    rule is listed in `docs/ASM.md` "Hardening". The protector check needs the saved canary
+    and the full load-and-compare. Indirect jumps are allowed only as a tail call at entry
+    depth or as a validated table dispatch. Local non-entry calls and call/pop turn SHSTK
+    off. A fall-through into an entry needs the entry state. The checker covers every store
+    and treats a store at unknown depth as a possible hit. Unknown bytes or words in code
+    turn SHSTK off. `dynAlloc` with a zero distance touches nothing. `Frame.alloca` needs
+    `FrameConfig.alloca`, which refuses mark and release. The protected composition
+    `function_correct_dyn_sp` is proved. Fixture failures now fail `HardeningTests`.
 
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):

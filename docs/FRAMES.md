@@ -204,9 +204,9 @@ configuration that `Frame.function` would reject (for example a dynamic, over-al
 
 These are proved for every **static** configuration (`cfg.static`: no dynamic area, no
 realignment, and `frameSize` below a page). That covers any callee-saved set, with or without a
-frame pointer, and in the red zone or not. Proofs for frames of a page or more, whose probes
-are unrolled straight-line code, are left for milestone 8 along with realignment; the harness
-covers them now. Dynamic frames are below ("Dynamic frames"). `e` is the stack the body
+frame pointer, and in the red zone or not. The probed allocation of a frame of a page or more
+is proved (`probedAlloc_spec`) and used by the dynamic theorems below; the static theorems
+still require a frame below a page, and realignment is unproved; the harness covers both. Dynamic frames are below ("Dynamic frames"). `e` is the stack the body
 reserves for callees. `hd` requires `frameBytes + e < 2^64`.
 
 - `FrameInv cfg e R ra t s` is the frame invariant in the body, for entry state `t`:
@@ -345,7 +345,10 @@ saved registers (`pushes_spec`, `pops_spec`). The only axioms are `propext`,
 `Classical.choice` and `Quot.sound`.
 
 **Dynamic frames (`LeanX86Asm.Frame.Dynamic`).** `enter_spec_gen` is `enter_spec` for every
-configuration without realignment whose slot area is below a page, dynamic ones included.
+configuration without realignment, dynamic ones included, of any slot area size: a probed
+allocation of a page or more is proved by induction on its pages (`probeStep_spec`,
+`pages_spec`, `probedAlloc_spec` in `LeanX86Asm.Frame.Spec`; each probe rewrites a word of the
+slot area with its own value).
 
 - `FrameInvD cfg e S R ra t s` is the frame invariant of a dynamic frame: as `FrameInvS`, but
   `%rsp` is anywhere in `[B - e, B]` (`B` the slot area base; the dynamic area is
@@ -373,7 +376,7 @@ configuration without realignment whose slot area is below a page, dynamic ones 
   `FrameInvD` (any slot contents `S` that imply ownership of the slot area) to `AfterLeave`, so
   `function_correct_dyn`: prologue, a body that takes `FrameInvD` to `FrameInvD` (allocating
   and releasing as it likes), epilogue and `ret` go from `SysV.Call` to `SysV.Ret`, whatever
-  the body left allocated.
+  the body left allocated, for a slot area of any size.
 
 **Stack protector (`LeanX86Asm.Frame.Protector`).** The guard is a separation-logic cell
 `Slot g G` at `G = fsBase + 0x28`.
@@ -384,10 +387,21 @@ configuration without realignment whose slot area is below a page, dynamic ones 
 - `canaryCheck_branch`, `canaryCheck_contract` (the epilogue contract): the check followed by
   `jne fail` and code defining `fail` reaches the instruction after the `jne` when `c = g`, and
   the label `fail` (the `__stack_chk_fail` call) when `c ≠ g`.
+- `canaryStore_phase`, `spTail_spec`, `function_correct_dyn_sp`: the composition for a
+  protected dynamic frame, `fnProgSP cfg body fail cm` = prologue, canary store, body, check
+  and `jne fail`, epilogue, `ret`, `fail:` and the `__stack_chk_fail` call (the order
+  `Frame.functionWith` emits). The guard `Slot g (guardLoc t)` is in the caller's memory `R`;
+  the body starts with the canary slot holding `g` (and the rest of the slot area owned,
+  `CanaryRest`), may change the canary to any `c`, and must keep the guard cell and the `%fs`
+  base. If `c = g` the procedure returns with `SysV.Ret` and the body's `Q`; otherwise it
+  reaches the address of `fail`. What happens after (`__stack_chk_fail` does not return) is
+  outside the theorem.
 
-Not proved yet: the realigned prologue and epilogue (`andq`, and `leaq` from `%rbp`), probed
-static allocations (a page or more), the canary store and check inside `function_correct`
-(they are proved as blocks), and the CFI. The harness checks them instead.
+Not proved yet: the realigned prologue and epilogue (`andq`, and `leaq` from `%rbp`), the
+static theorems (`enter_spec`, `function_correct`) for frames of a page or more (the probed
+allocation itself is proved and used by the dynamic theorems), the stack protector composed
+with a static frame (only the dynamic composition `function_correct_dyn_sp` is proved), and
+the CFI. The harness checks them instead.
 
 ## Harness (`tests/frames/`)
 

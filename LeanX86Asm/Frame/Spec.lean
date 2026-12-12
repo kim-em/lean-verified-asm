@@ -35,11 +35,15 @@ without a frame pointer, in the red zone or not, and for any list of callee-save
 The prologue is proved by sequencing per-instruction specifications (`push_spec`, `pop_spec`,
 `fpSetup_spec`, `subRsp_spec`, `addRsp_spec`, stepped once with `kstep` for an arbitrary
 register) with `FragmentSpec.seq`, by induction over the list of saved registers
-(`pushes_spec`, `pops_spec`).
+(`pushes_spec`, `pops_spec`). A probed allocation (a frame of a page or more) is proved by
+induction on its pages (`probeStep_spec`, `pages_spec`, `probedAlloc_spec`): each probe
+rewrites a word of the slot area with its own value, so `enter_spec_gen` holds for every frame
+size. The static theorems (`enter_spec`, `leave_spec`, `function_correct`) are stated for
+`FrameConfig.static` frames (below a page); dynamic frames, of any size, are in
+`LeanX86Asm.Frame.Dynamic`.
 
-Not proved (TODO for milestone 8), but generated (`LeanX86Asm.Frame.Code`) and tested by the
-frames harness: realignment for over-aligned slots, probed allocation of frames of a page or
-more, and the dynamic area.
+Not proved, but generated (`LeanX86Asm.Frame.Code`) and tested by the frames harness:
+realignment for over-aligned slots.
 -/
 
 open Kraken (WellFormedLayout)
@@ -490,27 +494,221 @@ theorem fpProg_spec (cfg : FrameConfig) (E : BitVec 64) (F : Mem 64 → Prop) :
       simp only [FrameConfig.fpList, hfp, ↓reduceIte, SaveArea, sep_emp]
       exact hm
 
-theorem allocProg_spec (cfg : FrameConfig) (h : cfg.realign = false)
-    (hlt : cfg.frameSize < probeInterval) (X : BitVec 64) :
+theorem probe_addr0 (v : BitVec 64) : BitVec.setWidth 64 (BitVec.ofInt 64
+    (BitVec.ofNat 64 ({ toBitVec := v } : UInt64).toNat).toInt +
+    BitVec.ofInt 64 0 + BitVec.ofInt 64 (Int64.toInt 0)) = v := by simp
+
+theorem probe_addr0b (v : BitVec 64) : BitVec.setWidth 64 (BitVec.ofInt 64 (BitVec.ofNat 64 v.toNat).toInt +
+    BitVec.ofInt 64 0 + BitVec.ofInt 64 (Int64.toInt 0)) = v := by simp
+
+theorem probe_shift0 (x : BitVec 64) :
+    BitVec.ofNat 64 ((BitVec.ofNat 64 (x.toNat >>> 0)).toNat >>> 0) = x := by
+  simp
+
+theorem probe_sw : BitVec.setWidth 64 (Int64.ofNat probeInterval).toBitVec = 4096#64 := rfl
+
+set_option maxHeartbeats 1000000 in
+/-- One page of a probed allocation: `%rsp` moves down a page; the probe rewrites the word it
+touches with its own value. -/
+theorem probeStep_spec [WellFormedLayout probeStep] (X : BitVec 64) (F : Mem 64 → Prop) :
+    FragmentSpec probeStep (fun s => s.regs.rsp.toBitVec = X ∧ (s.dmem =⋆ Owned 4096 (X - 4096#64) ⋆ F))
+      (fun s s' => s'.regs = { s.regs with rsp := .ofBitVec (X - 4096#64) } ∧
+        s'.zmms = s.zmms ∧ s'.df = s.df ∧ s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧
+        (s'.dmem =⋆ Owned 4096 (X - 4096#64) ⋆ F)) := by
+  rintro s ⟨hX, hm⟩
+  have hsplit : Owned 4096 (X - 4096#64) =
+      Owned 8 (X - 4096#64) ⋆ Owned 4088 (X - 4096#64 + BitVec.ofNat 64 8) :=
+    Owned.split 8 4088 _ (by omega)
+  rw [hsplit] at hm
+  have hm' : s.dmem =⋆ Owned 8 (X - 4096#64) ⋆ (Owned 4088 (X - 4096#64 + BitVec.ofNat 64 8) ⋆ F) := by
+    ecancel
+  obtain ⟨bs, hbs, hmem1⟩ := Owned.elim hm'
+  change Eventually (step1 probeStep.toExecutable) _ ⟨s, probeStep.toExecutable.startAddr⟩
+  rw [← Kraken.Executable.addrOf_zero]
+  sym =>
+  kstep 1
+  kstep
+  case h_mem => tactic =>
+    simp (config := { zetaDelta := true }) only
+    refine (fun a (ha : a = X - 4096#64) => (ha ▸ hmem1 : (Eq (bs.At a) ⋆ _) s.dmem)) _ ?_
+    simp only [probe_addr0b, probe_shift0, probe_sw, hX]
+  case h_len => exact hbs
+  kstep
+  case h_mem => tactic =>
+    simp (config := { zetaDelta := true }) only
+    refine (fun a (ha : a = X - 4096#64) => (ha ▸ hmem1 : (Eq (bs.At a) ⋆ _) s.dmem)) _ ?_
+    simp only [probe_addr0, probe_shift0, probe_sw, hX]
+  case h_len => exact hbs
+  kstep
+  tactic =>
+  refine .done _ ⟨rfl, ?_, rfl, rfl, rfl, rfl, ?_⟩
+  · simp (config := { zetaDelta := true }) only [probe_shift0, probe_sw]
+    rw [hX]
+  · simp (config := { zetaDelta := true }) only [probe_addr0, probe_shift0, probe_sw, hX]
+    rw [hsplit]
+    rw [Std.ExtHashMap.sep_assoc]
+    exact Owned.intro (Mem.storeInt_sep _ 8 bs _ _ ⟨hmem1, hbs⟩ _) (Int.toBytes_length _ _)
+
+theorem usedLabels_pages (k : Nat) : _root_.Program.usedLabels (List.replicate k probeStep).flatten = [] := by
+  induction k with
+  | zero => rfl
+  | succ k ih => rw [List.replicate_succ, List.flatten_cons, usedLabels_append, ih]; rfl
+
+/-- `m` pages of a probed allocation. -/
+theorem pages_spec (m : Nat) : ∀ (X : BitVec 64) (F : Mem 64 → Prop), 4096 * m ≤ 2 ^ 64 →
+    ∀ [WellFormedLayout (List.replicate m probeStep).flatten],
+    FragmentSpec (List.replicate m probeStep).flatten
+      (fun s => s.regs.rsp.toBitVec = X ∧
+        (s.dmem =⋆ Owned (4096 * m) (X - BitVec.ofNat 64 (4096 * m)) ⋆ F))
+      (fun s s' => s'.regs = { s.regs with rsp := .ofBitVec (X - BitVec.ofNat 64 (4096 * m)) } ∧
+        s'.zmms = s.zmms ∧ s'.df = s.df ∧ s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧
+        (s'.dmem =⋆ Owned (4096 * m) (X - BitVec.ofNat 64 (4096 * m)) ⋆ F)) := by
+  induction m with
+  | zero =>
+    intro X F _ l
+    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    rintro s s' ⟨hX, hm⟩ rfl
+    refine ⟨?_, rfl, rfl, rfl, rfl, hm⟩
+    subst hX; simp
+  | succ m ih =>
+    intro X F hm4 l
+    have e : (List.replicate (m + 1) probeStep).flatten =
+        probeStep ++ (List.replicate m probeStep).flatten := by
+      rw [List.replicate_succ, List.flatten_cons]
+    refine @FragmentSpec.of_eq _ _ e _ _ ?_ l
+    intro l'
+    have hsplit : Owned (4096 * (m + 1)) (X - BitVec.ofNat 64 (4096 * (m + 1))) =
+        Owned (4096 * m) (X - BitVec.ofNat 64 (4096 * (m + 1))) ⋆ Owned 4096 (X - 4096#64) := by
+      rw [show 4096 * (m + 1) = 4096 * m + 4096 by omega, Owned.split _ _ _ (by omega)]
+      congr 2
+      rw [BitVec.ofNat_add]; bv_omega
+    have hX' : X - 4096#64 - BitVec.ofNat 64 (4096 * m) = X - BitVec.ofNat 64 (4096 * (m + 1)) := by
+      rw [show 4096 * (m + 1) = 4096 * m + 4096 by omega, BitVec.ofNat_add]; bv_omega
+    refine FragmentSpec.seq (closed_of_nil rfl) (closed_of_nil (usedLabels_pages m))
+      (FragmentSpec.weaken (@probeStep_spec (layoutLeft l') X (Owned (4096 * m) (X - BitVec.ofNat 64 (4096 * (m + 1))) ⋆ F))
+        ?_ (fun _ _ _ h => h)) ?_
+    · rintro s ⟨hX, hm⟩
+      refine ⟨hX, ?_⟩
+      rw [hsplit] at hm
+      ecancel
+    rintro s ⟨hX, -⟩
+    refine FragmentSpec.weaken (@ih (X - 4096#64) (Owned 4096 (X - 4096#64) ⋆ F) (by omega) (layoutRight l'))
+      ?_ ?_
+    · rintro s1 ⟨hr1, -, -, -, -, hm1⟩
+      refine ⟨by rw [hr1], ?_⟩
+      rw [hX']
+      ecancel
+    · rintro s1 s2 ⟨hr1, hz1, hd1, hf1, hg1, -⟩ ⟨hr2, hz2, hd2, hf2, hg2, hm2⟩
+      refine ⟨?_, hz2.trans hz1, hd2.trans hd1, hf2.trans hf1, hg2.trans hg1, ?_⟩
+      · rw [hr2, hr1, hX']
+      · rw [hX'] at hm2
+        rw [hsplit]
+        ecancel
+
+/-- **A probed allocation** of `n` bytes (`probedAlloc`): `%rsp` moves down by `n`; the probes
+rewrite words of `[X - n, X)` with their own values, so the memory assertion is kept. -/
+theorem probedAlloc_spec (n : Nat) (X : BitVec 64) (F : Mem 64 → Prop) (hn : n < 2 ^ 64) :
+    ∀ [WellFormedLayout (probedAlloc n)],
+    FragmentSpec (probedAlloc n)
+      (fun s => s.regs.rsp.toBitVec = X ∧ (s.dmem =⋆ Owned n (X - BitVec.ofNat 64 n) ⋆ F))
+      (fun s s' => s'.regs = { s.regs with rsp := .ofBitVec (X - BitVec.ofNat 64 n) } ∧
+        s'.zmms = s.zmms ∧ s'.df = s.df ∧ s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧
+        (s'.dmem =⋆ Owned n (X - BitVec.ofNat 64 n) ⋆ F)) := by
+  intro l
+  have hq : n = n % 4096 + 4096 * (n / 4096) := by omega
+  have hN : BitVec.ofNat 64 n =
+      BitVec.ofNat 64 (n % 4096) + BitVec.ofNat 64 (4096 * (n / 4096)) := by
+    rw [← BitVec.ofNat_add, ← hq]
+  have hsplit : Owned n (X - BitVec.ofNat 64 n) =
+      Owned (n % 4096) (X - BitVec.ofNat 64 n) ⋆
+        Owned (4096 * (n / 4096)) (X - BitVec.ofNat 64 (4096 * (n / 4096))) := by
+    have e1 : Owned n (X - BitVec.ofNat 64 n) =
+        Owned (n % 4096 + 4096 * (n / 4096)) (X - BitVec.ofNat 64 n) := by rw [← hq]
+    rw [e1, Owned.split _ _ _ (by omega)]
+    have e2 : X - BitVec.ofNat 64 n + BitVec.ofNat 64 (n % 4096) =
+        X - BitVec.ofNat 64 (4096 * (n / 4096)) := by rw [hN]; bv_omega
+    rw [e2]
+  have hX : X - BitVec.ofNat 64 (4096 * (n / 4096)) - BitVec.ofNat 64 (n % 4096) =
+      X - BitVec.ofNat 64 n := by rw [hN]; bv_omega
+  refine @FragmentSpec.of_eq _ ((List.replicate (n / 4096) probeStep).flatten ++
+    (if n % 4096 = 0 then [] else subRsp (n % 4096))) rfl _ _ ?_ l
+  intro l
+  refine FragmentSpec.seq (closed_of_nil (usedLabels_pages _))
+    (closed_of_nil (by split <;> rfl))
+    (FragmentSpec.weaken (@pages_spec (n / 4096) X (Owned (n % 4096) (X - BitVec.ofNat 64 n) ⋆ F)
+      (by omega) (layoutLeft l)) ?_ (fun _ _ _ h => h)) ?_
+  · rintro s ⟨hX, hm⟩
+    refine ⟨hX, ?_⟩
+    rw [hsplit] at hm
+    ecancel
+  rintro s ⟨hX0, -⟩
+  have hfin : ∀ s1 s2 : MachineData,
+      s1.regs = { s.regs with rsp := .ofBitVec (X - BitVec.ofNat 64 (4096 * (n / 4096))) } →
+      s1.zmms = s.zmms → s1.df = s.df → s1.fsBase = s.fsBase → s1.gsBase = s.gsBase →
+      (s1.dmem =⋆ Owned (4096 * (n / 4096)) (X - BitVec.ofNat 64 (4096 * (n / 4096))) ⋆
+        (Owned (n % 4096) (X - BitVec.ofNat 64 n) ⋆ F)) →
+      s2.regs = { s1.regs with rsp := .ofBitVec (X - BitVec.ofNat 64 n) } →
+      s2.zmms = s1.zmms → s2.df = s1.df → s2.fsBase = s1.fsBase → s2.gsBase = s1.gsBase →
+      s2.dmem = s1.dmem →
+      s2.regs = { s.regs with rsp := .ofBitVec (X - BitVec.ofNat 64 n) } ∧
+        s2.zmms = s.zmms ∧ s2.df = s.df ∧ s2.fsBase = s.fsBase ∧ s2.gsBase = s.gsBase ∧
+        (s2.dmem =⋆ Owned n (X - BitVec.ofNat 64 n) ⋆ F) := by
+    intro s1 s2 hr1 hz1 hd1 hf1 hg1 hm1 hr2 hz2 hd2 hf2 hg2 hm2
+    refine ⟨by rw [hr2, hr1], hz2.trans hz1, hd2.trans hd1, hf2.trans hf1, hg2.trans hg1, ?_⟩
+    rw [hm2, hsplit]
+    ecancel
+  by_cases h0 : n % 4096 = 0
+  · refine @FragmentSpec.of_eq _ [] (ite_eq_left h0) _ _ ?_ (layoutRight l)
+    intro l2
+    refine FragmentSpec.weaken (FragmentSpec.nil (l := l2) _) (fun _ h => h) ?_
+    rintro s1 s2 ⟨hr1, hz1, hd1, hf1, hg1, hm1⟩ h12
+    refine hfin s1 s2 hr1 hz1 hd1 hf1 hg1 hm1 ?_ (by rw [h12]) (by rw [h12]) (by rw [h12])
+      (by rw [h12]) (by rw [h12])
+    have e : X - BitVec.ofNat 64 (4096 * (n / 4096)) = X - BitVec.ofNat 64 n := by
+      rw [show 4096 * (n / 4096) = n by omega]
+    rw [h12, hr1, e]
+  · refine @FragmentSpec.of_eq _ (subRsp (n % 4096)) (ite_eq_right h0) _ _ ?_ (layoutRight l)
+    intro l2
+    refine FragmentSpec.weaken (@subRsp_spec (n % 4096) l2
+      (X - BitVec.ofNat 64 (4096 * (n / 4096)))) (fun s1 h => by rw [h.1]) ?_
+    rintro s1 s2 ⟨hr1, hz1, hd1, hf1, hg1, hm1⟩ ⟨hr2, hz2, hd2, hf2, hg2, hm2⟩
+    refine hfin s1 s2 hr1 hz1 hd1 hf1 hg1 hm1 ?_ hz2 hd2 hf2 hg2 hm2
+    rw [hr2, hX]
+
+/-- The allocation (no realignment): `%rsp` moves down by `frameSize` when the frame allocates.
+A frame below a page is one `subq`; a larger one is probed page by page (`probedAlloc_spec`),
+and the probes keep the memory assertion on the slot area. -/
+theorem allocProg_spec (cfg : FrameConfig) (h : cfg.realign = false) (X : BitVec 64)
+    (F : Mem 64 → Prop) (hn : cfg.frameSize < 2 ^ 64) :
     ∀ [WellFormedLayout (cfg.realignProg ++ cfg.allocProg)],
-    FragmentSpec (cfg.realignProg ++ cfg.allocProg) (fun s => s.regs.rsp.toBitVec = X)
+    FragmentSpec (cfg.realignProg ++ cfg.allocProg)
+      (fun s => s.regs.rsp.toBitVec = X ∧
+        (s.dmem =⋆ Owned cfg.frameSize (X - .ofNat 64 cfg.frameSize) ⋆ F))
       (fun s s' => s'.regs = { s.regs with rsp := UInt64.ofBitVec (if cfg.allocates then
           X - .ofNat 64 cfg.frameSize else X) } ∧
         s'.zmms = s.zmms ∧ (cfg.allocates = false → s'.status = s.status) ∧ s'.df = s.df ∧
-        s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) := by
+        s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧
+        (s'.dmem =⋆ Owned cfg.frameSize (X - .ofNat 64 cfg.frameSize) ⋆ F)) := by
   cases ha : cfg.allocates
   · refine FragmentSpec.of_eq (q := []) (by simp [FrameConfig.allocProg, FrameConfig.realignProg, ha, h]) ?_
     intro l
     refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
-    rintro s s' hX rfl
-    refine ⟨?_, rfl, fun _ => rfl, rfl, rfl, rfl, rfl⟩
+    rintro s s' ⟨hX, hm⟩ rfl
+    refine ⟨?_, rfl, fun _ => rfl, rfl, rfl, rfl, hm⟩
     subst hX; simp
-  · refine FragmentSpec.of_eq (q := subRsp cfg.frameSize)
-      (by simp [FrameConfig.allocProg, FrameConfig.realignProg, ha, h, hlt]) ?_
-    intro l
-    refine FragmentSpec.weaken (subRsp_spec cfg.frameSize X) (fun _ h => h) ?_
-    rintro s s' - ⟨hr, hz, hd, hf, hg, hm⟩
-    exact ⟨hr, hz, fun h => absurd h (by simp), hd, hf, hg, hm⟩
+  · by_cases hlt : cfg.frameSize < probeInterval
+    · refine FragmentSpec.of_eq (q := subRsp cfg.frameSize)
+        (by simp [FrameConfig.allocProg, FrameConfig.realignProg, ha, h, hlt]) ?_
+      intro l
+      refine FragmentSpec.weaken (subRsp_spec cfg.frameSize X) (fun _ h => h.1) ?_
+      rintro s s' ⟨-, hm⟩ ⟨hr, hz, hd, hf, hg, hm'⟩
+      exact ⟨hr, hz, fun h => absurd h (by simp), hd, hf, hg, by rw [hm']; exact hm⟩
+    · refine FragmentSpec.of_eq (q := probedAlloc cfg.frameSize)
+        (by simp [FrameConfig.allocProg, FrameConfig.realignProg, ha, h, hlt]) ?_
+      intro l
+      refine FragmentSpec.weaken (probedAlloc_spec cfg.frameSize X F hn) (fun _ h => h) ?_
+      rintro s s' - ⟨hr, hz, hd, hf, hg, hm⟩
+      exact ⟨hr, hz, fun h => absurd h (by simp), hd, hf, hg, hm⟩
 
 theorem deallocProg_spec (cfg : FrameConfig) (h : cfg.static = true) (X : BitVec 64) :
     ∀ [WellFormedLayout cfg.deallocProg],
@@ -872,9 +1070,10 @@ theorem usedLabels_leaveProg (cfg : FrameConfig) : cfg.leaveProg.usedLabels = []
 
 /-- **The prologue**: from `SysV.Call`, it establishes the frame invariant, changing only
 `%rsp`, `%rbp` (with a frame pointer) and the flags (if it adjusts `%rsp`). It holds for every
-configuration without realignment whose slot area is below a page, static or dynamic. -/
+configuration without realignment, static or dynamic, whatever the slot area's size (a page or
+more is allocated page by page with probes, `probedAlloc_spec`). -/
 theorem enter_spec_gen (cfg : FrameConfig) (hreal : cfg.realign = false)
-    (hlt : cfg.frameSize < probeInterval) (e : Nat) (R : Mem 64 → Prop)
+    (e : Nat) (R : Mem 64 → Prop)
     (ra : Int64) (t : MachineData) (hd : cfg.frameBytes + e < 2 ^ 64) :
     ∀ [WellFormedLayout cfg.enterProg],
     FragmentSpec cfg.enterProg (fun s => s = t ∧ SysV.Call (cfg.frameBytes + e) R ra s)
@@ -925,10 +1124,15 @@ theorem enter_spec_gen (cfg : FrameConfig) (hreal : cfg.realign = false)
     · simp only [F1, F2] at hm1 ⊢
       ecancel
   rintro s1 ⟨hr1, hz1, hs1, hd1, hf1, hg1, hm1⟩
-  refine FragmentSpec.weaken (@allocProg_spec cfg hreal hlt (E - .ofNat 64 a - .ofNat 64 b)
-    (layoutRight (layoutRight l))) ?_ ?_
-  · rintro s2 ⟨hr2, -⟩
-    rw [hr2]
+  let F3 : Mem 64 → Prop := SaveArea cfg.pushes s1.regs (E - .ofNat 64 a) ⋆
+    (SaveArea cfg.fpList s.regs E ⋆ (RetCell ra E ⋆
+      (Reserve e (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆ R)))
+  refine FragmentSpec.weaken (@allocProg_spec cfg hreal (E - .ofNat 64 a - .ofNat 64 b) F3
+    (by omega) (layoutRight (layoutRight l))) ?_ ?_
+  · rintro s2 ⟨hr2, -, -, -, -, -, hm2⟩
+    refine ⟨by rw [hr2], ?_⟩
+    simp only [F2, F3] at hm2 ⊢
+    ecancel
   rintro s2 s3 ⟨hr2, hz2, hs2, hd2, hf2, hg2, hm2⟩ ⟨hr3, hz3, hs3, hd3, hf3, hg3, hm3⟩
   -- the callee-saved registers outside the frame pointer are as on entry
   have hq1 : ∀ q : CalleeSaved, (cfg.fp = true → q ≠ .rbp) → q.get s1.regs = q.get s.regs := by
@@ -956,11 +1160,11 @@ theorem enter_spec_gen (cfg : FrameConfig) (hreal : cfg.realign = false)
     intro q hq
     rw [hq3, hq1 q fun hfp h => hq (by simp [FrameConfig.saveList, FrameConfig.fpList, hfp, h])]
   · -- memory
-    rw [hm3, hE]
+    rw [hE]
+    simp only [F3] at hm3
     rw [SaveArea.congr (b := s.regs) (fun q hq => hq1 q fun hfp h =>
-      cfg.rbp_not_mem_pushes hfp (h ▸ hq))] at hm2
+      cfg.rbp_not_mem_pushes hfp (h ▸ hq))] at hm3
     rw [FrameConfig.saveList, SaveArea.append, cfg.fpList_length, ha, hB]
-    simp only [F2] at hm2
     ecancel
   · -- clobbers
     refine ⟨fun r hr => ?_, fun v _ => by rw [hz3, hz2, hz1], fun hfl => ?_,
@@ -979,7 +1183,7 @@ theorem enter_spec (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat) (R : 
       (fun s s' => FrameInv cfg e R ra t s' ∧ cfg.enterClobbers.Agree s s') :=
   enter_spec_gen cfg (by
     simp only [FrameConfig.static, Bool.and_eq_true, Bool.not_eq_true'] at hst; exact hst.1.2)
-    (cfg.static_small hst) e R ra t hd
+    e R ra t hd
 
 theorem rsp_after_dealloc (cfg : FrameConfig) (E : BitVec 64) :
     (if cfg.allocates then cfg.bodyRsp E + .ofNat 64 cfg.frameSize else cfg.bodyRsp E) =

@@ -1430,7 +1430,12 @@ Proved (`docs/FRAMES.md`, "Dynamic frames"):
 * `mark_spec`, `release_spec`, `mark_dynAlloc_release`: release restores the mark across an
   allocation, every register but `%r11` and `%dst` as before.
 * `leave_dyn_spec`, `function_correct_dyn`: a dynamic frame's procedure goes from `SysV.Call` to
-  `SysV.Ret` whatever its body left allocated.
+  `SysV.Ret` whatever its body left allocated, for any slot area size (a probed allocation of
+  a page or more included, `probedAlloc_spec`).
+* `function_correct_dyn_sp` (in `LeanX86Asm.Frame.Protector`): the same with the stack
+  protector, for `fnProgSP` (prologue, canary store, body, canary check and `jne`, epilogue,
+  `ret`, failure path): an intact canary returns with `SysV.Ret`, an overwritten one reaches
+  the failure label.
 
 Tested by `tests/BlockInvariantsTests.lean` (registers, memory footprint and results from
 random states), the frames harness and the dynamic-stack harness (VLA loops, `alloca`,
@@ -1457,7 +1462,10 @@ control block `stack_guard`).
 Proved (the guard as a cell `Slot g G`, `G = fsBase + 0x28`): `canaryStore_spec` (the slot gets
 `g`, `%r11 = 0`); `canaryCheckProg_rbp`/`_rsp` (`ZF` iff the canary equals `g`, nothing else
 but `%r11` and the flags changed); and the epilogue contract `canaryCheck_contract`: an intact
-canary falls through to the epilogue proper, an overwritten one reaches `fail`. Tested by the
+canary falls through to the epilogue proper, an overwritten one reaches `fail`. These compose
+with a dynamic frame in `function_correct_dyn_sp` (the body may change the canary slot, but must
+keep the guard cell and the `%fs` base); for static protected frames the composition is not
+proved (the blocks are). Tested by the
 block-invariants test, the frames harness (protected random frames) and the hardening harness
 (overflows abort in `__stack_chk_fail`, glibc's and a replacement). `Target.stackProtector`
 makes `check` require this shape around every `ret` ("Hardening").
