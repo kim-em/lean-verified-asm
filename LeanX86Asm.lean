@@ -42,3 +42,4 @@ import LeanX86Asm.Frame.Body
 import LeanX86Asm.Frame.CallExample
 import LeanX86Asm.Guarded
 import LeanX86Asm.Linked
+import LeanX86Asm.Jump.Table
