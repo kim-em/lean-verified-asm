@@ -246,8 +246,11 @@ def retAddr : Program x86_64 :=
        ins (.sub (.reg (.low .rax .W64)) (.regOrMem (.reg (.low .rcx .W64)))), ret])
   { sections := [⟨.text, text⟩], symbols := [fnSym "lx_ra_callee", fnSym "lx_ra_test"] }
 
+/-- Exits 0 when the pushed return address is the call's successor, 3 when it is one byte
+before it (what `-z call-nop=suffix-nop` does), and 4 otherwise. -/
 def retAddrHarness : String :=
-  "extern long lx_ra_test(void);\nint main(void) { return lx_ra_test() != 0; }\n"
+  "extern long lx_ra_test(void);\n" ++
+  "int main(void) { long d = lx_ra_test(); return d == 0 ? 0 : d == -1 ? 3 : 4; }\n"
 
 /-- One-reference programs `checkCodeModel cm` rejects, with the error and a name; the linker
 must reject them too. -/

@@ -618,8 +618,9 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
   range, an over-rejection for unsigned fields (`as` accepts down to `−255` in one byte). In
   the 8-bit immediates of shifts, `bt` and similar (`Ctx.imm8`) the difference must be provably
   non-negative, that is, both labels in one fragment with the minuend at or after the
-  subtrahend, or adjacent (nothing of nonzero size between them, so the difference is 0 in
-  either order): when the labels precede the instruction `as` knows the value while parsing and
+  subtrahend, or adjacent in that fragment (nothing of nonzero size between them, so the
+  difference is 0 in either order; labels in different fragments of the section are rejected
+  even when only empty fragments separate them, an over-rejection): when the labels precede the instruction `as` knows the value while parsing and
   rejects a negative one ("operand type mismatch for `shl`", also `sar` and `bt`), while with
   the labels after it `as` accepts it. Negative or unknown-sign differences there are rejected in
   either order (an over-rejection for the forward case and for `rol`/`ror`, which accept them).
@@ -702,7 +703,8 @@ rejects `btq $.La-.Lb, %rax` with a negative difference only when the labels pre
 checker in both orders, and both accept a positive one), and the return address after a GOT
 call that `ld` relaxes (`retAddr`: the callee compares the pushed address with the label after
 the call; it matches with `ld`'s default and with `-z call-nop=prefix-addr`, and the script
-checks that `suffix-nop` makes the fixture fail). `tests/link-mutations.py` disables each code-model rule in turn and checks that a `LinkTests`
+checks that `suffix-nop` gives exactly the one-byte-early address, harness exit status 3; the
+`bt` rejection must be `as`'s exit status 1 with "operand type mismatch for `bt'"). `tests/link-mutations.py` disables each code-model rule in turn and checks that a `LinkTests`
 guard fails (run nightly). It counts a mutation as caught only when Lake exits normally with
 status 1 reporting only guard failures, and as surviving only when the build succeeds; a signal,
 another exit status, any other error, or a failing unmutated build is a build failure, which

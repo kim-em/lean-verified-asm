@@ -69,7 +69,12 @@ nbt=0
 for s in bt-*.s; do
   nbt=$((nbt + 1))
   case $s in
-    *.rej.s) if as --64 --fatal-warnings "$s" -o bt.o 2>/dev/null; then note "as accepts $s"; fi ;;
+    *.rej.s)
+      as --64 --fatal-warnings "$s" -o bt.o 2> bt.err; st=$?
+      if [ $st -ne 1 ] || ! grep -q "Error: operand type mismatch for \`bt'" bt.err; then
+        note "as on $s: expected exit 1 with \"operand type mismatch for \`bt'\", got exit $st:"
+        head -3 bt.err
+      fi ;;
     *) as --64 --fatal-warnings "$s" -o bt.o 2> bt.err || { note "as rejects $s"; head -3 bt.err; } ;;
   esac
 done
@@ -82,9 +87,10 @@ if asm ret-addr; then
     if gcc -pie -Wl,-z,text "${z[@]}" -o "ra-$mode" ret-addr-harness.c ret-addr.o 2> ra.ld; then
       objdump -d "ra-$mode" | grep -A2 '<lx_ra_test>:' | grep -q 'call.*<lx_ra_callee>' ||
         note "ra-$mode: the GOT call was not relaxed to a direct call"
-      if [ $mode = suffix-nop ]; then
-        if "./ra-$mode"; then note "ra-$mode: the fixture does not detect the moved return address"; fi
-      else run "./ra-$mode"; fi
+      "./ra-$mode"; st=$?
+      # 0: the successor; 3: one byte before it (suffix-nop); anything else is a failure.
+      if [ $mode = suffix-nop ]; then want=3; else want=0; fi
+      [ $st -eq $want ] || note "ra-$mode: harness exit $st, expected $want"
     else note "linking ra-$mode failed"; head -5 ra.ld; fi
   done
 fi

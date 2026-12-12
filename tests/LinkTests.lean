@@ -394,3 +394,7 @@ def movbDiff (a b : String) : Item x86_64 :=
 -- 32-bit fields hold any small-model difference.
 #guard kindsCM .pie [⟨.text, [ins (.mov (.reg (.low .rax .W64)) (.imm (.sub (.label ".Lb")
     (.label ".La"))))]⟩, apart 100000] [] == []
+-- Adjacent labels in different fragments of a section: over-rejected in an `imm8` (the zero span
+-- is only established within a fragment).
+#guard kindsCM .pie [⟨.data, [Item.label ".La"]⟩, ⟨.data, [Item.label ".Lb"]⟩,
+    ⟨.text, [shlDiff ".La" ".Lb"]⟩] [] == [.foldedOutOfRange ".La" ".Lb"]
