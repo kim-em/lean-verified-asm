@@ -649,6 +649,11 @@ structure Scan where
 def Scan.jumpTo (sc : Scan) (l : Kraken.Label) (st : St) : Scan :=
   { sc with jumps := sc.jumps.insert l (joinIn (sc.jumps.getD l none) st) }
 
+/-- Record a jump to `l` from a reachable point whose stack facts are lost: `l` is reachable,
+with no state (`some none`, like a conflict). -/
+def Scan.jumpLost (sc : Scan) (l : Kraken.Label) : Scan :=
+  { sc with jumps := sc.jumps.insert l (some none) }
+
 /-- `%rsp` may point at the return-address slot (`d = 8`, or an unknown depth not known to be
 above 8). -/
 def St.mayBeAtSlot (st : St) : Bool :=
@@ -679,8 +684,8 @@ def unmodelledStore (i : Instr) : Option String :=
 
 /-- The protector issue of a jump whose targets the scan does not follow. -/
 def untrackedJump (w : String) : String :=
-  s!"{w}: the stack-protector check does not follow it (make an indirect tail call as call + \
-    ret)"
+  s!"{w}: the stack-protector check does not follow it (make an indirect tail call an \
+    ordinary call, then the canary check, the epilogue and ret)"
 
 /-- A jump the scan follows only as a recognised dispatch, if any: an indirect jump, or a
 relative jump to an unnamed address. -/
@@ -921,7 +926,8 @@ where
       | none => { sc with cur := none }
       | some none =>
         if fallLost then { sc with cur := none }
-        else err { sc with cur := none } s!"different stack states reach the label {repr l}"
+        else err { sc with cur := none } s!"different stack states, or a path with lost stack \
+          facts, reach the label {repr l}"
       | some (some s) => { sc with cur := some s }
     | .kraken (.instr i) =>
       let sc' := protStep fails pos sc sc.cur i
@@ -930,6 +936,11 @@ where
           -- Unreachable, or the stack facts are lost: no `ret`, no change of `%rsp`; and for the
           -- protector, at a reachable point, no jump it does not follow (with the facts lost it
           -- follows none but a direct one).
+          -- A direct branch from a reachable point carries the lost facts to its local target.
+          let sc' := match branchTarget i with
+            | some (l, _) => if sc.live && defs.contains l && !cx.entries.contains l then
+                sc'.jumpLost l else sc'
+            | none => sc'
           let sc' := match untrackedJumpKind i with
             | some w => if cx.prot && sc.live then
                 { sc' with prot := sc'.prot.push (pos, untrackedJump s!"{w} after the stack \
@@ -1020,8 +1031,8 @@ def entryRef (cm : CodeModel) : Item x86_64 → Option Kraken.Label
 branch or call's plain target (`relTarget`), and a data word's. -/
 def itemAddrConsts : Item x86_64 → List ConstExpr
   | .kraken (.instr i) => match i with
-    | .regular _ _ (.call (.rel e) _) _ | .regular _ _ (.jmp (.rel e) _) _ =>
-      if (relTarget e).isSome then [] else [e]
+    -- (A direct branch or call to anything but a plain name is refused by `syntaxIssues`.)
+    | .regular _ _ (.call (.rel _) _) _ | .regular _ _ (.jmp (.rel _) _) _ => []
     | .regular _ _ (.jcc ..) _ | .regular _ _ (.jrcxz _) _ => []
     | _ => (X86.instrConsts i).map (·.2)
   | .kraken (.word _ e) => [e]

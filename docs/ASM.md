@@ -911,9 +911,11 @@ defined once, in `.rodata`, followed by entries of the dispatch's form in the sa
 case labels (local to the section, none a function entry) get the dispatch's state. A dispatch
 whose table is not found, too short, or has a case outside the section is a protector error at
 the dispatch. Any other reachable indirect jump, or relative jump to an unnamed address, is a
-protector error at the jump, with no exception (also after lost stack facts): the check does
-not know where it goes. A protected function makes an indirect tail call as `call *%r` +
-`ret` (after the canary check); a direct `jmp f` to a named function or external symbol at
+protector error at the jump, with no exception (also after lost stack facts, which a direct
+branch from a reachable point carries to its local target): the check does
+not know where it goes. A protected function makes an indirect tail call an ordinary indirect
+call while its frame is live (`call *%r`, which keeps the saved canary), then the canary check,
+the epilogue and `ret`; a direct `jmp f` to a named function or external symbol at
 `d = 8` is accepted as a tail call (rule 2) and not checked. Whenever the scan loses the
 stack facts on a reachable path (rules 1 and 10: a refused move of `%rsp`, a conflicting join),
 that is a protector error too, even if no `ret` follows. Bytes, words and zero fill the check cannot interpret are a protector error when

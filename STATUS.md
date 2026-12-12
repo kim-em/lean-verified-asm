@@ -111,13 +111,19 @@
   - **Review fixes, round 6 (after 6a75144):**
     - The tail-jump exception is gone. Every reachable indirect jump, or relative jump to an
       unnamed address, that is not a recognised dispatch is a protector error at the jump,
-      also after lost stack facts. Protected functions make indirect tail calls as call +
-      ret.
+      also after lost stack facts.
     - `stos` and `movs` at a 32- or 16-bit address size, with `rep` or not, are syntactic
       SHSTK refusals.
     - An unnamed relative jump gives one SHSTK issue. The 32-bit dispatch test asserts the
       error at the jump. Disabling the lost-edge or the untracked-jump protector error fails
       7 and 13 tests.
+  - **Review fixes, round 7 (after 02a5f7e):**
+    - The documented replacement for an indirect tail call is an ordinary indirect call while
+      the frame is live, then the canary check, epilogue and `ret`. A positive protector test
+      covers that sequence.
+    - A direct branch from a reachable point with lost stack facts makes its local target
+      reachable with lost facts. So an indirect jump downstream gets its own jump-site error.
+    - A relative jump or call to `label + offset` gives one SHSTK issue, the syntactic one.
 
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):

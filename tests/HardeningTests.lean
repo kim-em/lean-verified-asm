@@ -309,6 +309,38 @@ def run : T Unit := do
   check "protector: indirect jump in a frame" (has (atJmp (raw "g" ⸨prog|
       pushq %rbx
       jmp *%rax ⸩)) notTail)
+  -- An indirect tail call made as an ordinary call in the live frame, then the check: accepted.
+  check "protector: indirect call, then the check and ret" ((Hardening.protectorIssues (raw "g" (⸨prog|
+      subq $24, %rsp
+      movq %fs:40, %r11
+      movq %r11, 8(%rsp)
+      xorl %r11d, %r11d
+      call *%rax
+      movq 8(%rsp), %r11
+      xorq %fs:40, %r11
+      jne .Lf
+      addq $24, %rsp
+      ret
+    .Lf: ⸩ ++ callFail))).isEmpty)
+  -- Lost facts reach a local target through a direct jump: the indirect jump there (item 4:
+  -- after `g`, the `movq`, the `jmp` and `.Lt`) has its own jump-site issue.
+  let lostDown := raw "g" ⸨prog|
+      movq %rdi, %rsp
+      jmp .Lt
+    .Lt:
+      jmp *%rax ⸩
+  check "protector: lost facts carried by a direct jump"
+    ((Hardening.protectorIssues lostDown).any fun (pos, w) =>
+      pos == .item 0 4 && has [w] "after the stack facts were lost")
+  -- An unnamed relative jump to `label + offset`: one shadow-stack issue at the jump.
+  let jOff : Instr := .regular .W64 .W64 (.jmp (.rel (.sub (.add (.label "h") (.int64 4))
+    .after_current_instruction)) false) false
+  let pOff := rawWith "g" ([.instr jOff] ++ ⸨prog|
+    h:
+      ret ⸩) [] ["h"]
+  check "shstk: jump to label + offset, one issue"
+    (((Hardening.shstkIssues pOff).filter (·.1 == .item 0 1)).length == 1)
+  check "shstk: jump to label + offset, reason" (refuses pOff "a relative jump to an unnamed address")
   -- (P3) A jump-site issue also after the stack facts are lost.
   check "protector: indirect jump after lost facts" (has (atJmp (raw "g" ⸨prog|
       movq %rdi, %rsp
@@ -703,11 +735,13 @@ def run : T Unit := do
   -- them, and a lost fall-through is not joined away at a label.
   check "protector: lost state before a tail call" (pissues (raw "g" (store ++ ⸨prog|
       movq %rdi, %rsp ⸩ ++ jmpExt)) == 1)
+  -- (The lost `movq`, the unguarded `ret`, and the failure label `.Lf`, which the `jne` reaches
+  -- with the lost facts.)
   check "protector: lost fall-through joined with a jump" (pissues (raw "g" (store ++ ⸨prog|
       testq %rdi, %rdi
       jne .Lj
       movq %rdi, %rsp
-    .Lj: ⸩ ++ checkTail)) == 2)
+    .Lj: ⸩ ++ checkTail)) == 3)
   check "protector: conflicting join" (pissues (raw "g" (store ++ ⸨prog|
       testq %rdi, %rdi
       je .Lj
