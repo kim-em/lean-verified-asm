@@ -17,10 +17,13 @@ that a single ELF relocation can express:
 * `sym + k`, an absolute reference;
 * `sym + k - .` measured from the start (`before_current_instruction`) or the end
   (`after_current_instruction`) of the instruction, a PC-relative reference. Kraken's parser
-  produces `sym - after_current_instruction` for `sym(%rip)` and for branch targets.
+  produces `sym - after_current_instruction` for `sym(%rip)` and for branch targets;
+* `sym@MOD + k`, with a relocation modifier (`ConstExpr.sym`): measured from the end of the
+  instruction for the PC-relative modifiers (`@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`,
+  `@tlsld`, as Kraken's parser produces them), unanchored for `@tpoff` and `@dtpoff`.
 
-Anything else (label differences, multiples of labels, positions without a label) is rejected
-with `EncodeError.unsupportedExpr`.
+Anything else (label differences, multiples of labels, positions without a label, a modifier
+anchored the other way) is rejected with `EncodeError.unsupportedExpr`.
 -/
 
 namespace LeanX86Asm.Encode
@@ -35,22 +38,26 @@ inductive Anchor where
   deriving DecidableEq, Repr, Inhabited
 
 /-- The value of an encoder field. Constants are kept as signed 64-bit integers (Kraken's
-`ConstExpr` arithmetic is 64-bit). A symbol reference stands for `s + addend`, minus the address
-of the instruction's start or end when `anchor` is set. -/
+`ConstExpr` arithmetic is 64-bit). A symbol reference stands for `s + addend` (with a modifier
+`m`, the value `s@m` the linker or loader supplies, plus `addend`), minus the address of the
+instruction's start or end when `anchor` is set. -/
 inductive Value where
   | const (v : Int)
-  | sym (s : Kraken.Label) (addend : Int) (anchor : Option Anchor)
+  | sym (s : Kraken.Label) (addend : Int) (anchor : Option Anchor) (mod : Option SymModifier)
   deriving DecidableEq, Repr, Inhabited
 
-/-- A linear combination of labels, constants and the two instruction positions. -/
+/-- A symbol, possibly with a relocation modifier. -/
+abbrev SymRef := Kraken.Label × Option SymModifier
+
+/-- A linear combination of symbols, constants and the two instruction positions. -/
 structure Lin where
   k : Int := 0
-  syms : List (Kraken.Label × Int) := []
+  syms : List (SymRef × Int) := []
   before : Int := 0
   after : Int := 0
   deriving Repr
 
-private def addSym (s : Kraken.Label) (c : Int) : List (Kraken.Label × Int) → List (Kraken.Label × Int)
+private def addSym (s : SymRef) (c : Int) : List (SymRef × Int) → List (SymRef × Int)
   | [] => [(s, c)]
   | (s', c') :: rest => if s = s' then (s, c + c') :: rest else (s', c') :: addSym s c rest
 
@@ -64,17 +71,19 @@ def Lin.add (a b : Lin) : Lin :=
 
 /-- The linear form of a constant expression. -/
 def lin : ConstExpr → Lin
-  | .label l => { syms := [(l, 1)] }
+  | .label l => { syms := [((l, none), 1)] }
+  | .sym m l => { syms := [((l, some m), 1)] }
   | .int64 i => { k := i.toInt }
   | .before_current_instruction => { before := 1 }
   | .after_current_instruction => { after := 1 }
   | .add a b => (lin a).add (lin b)
   | .sub a b => (lin a).add ((lin b).scale (-1))
 
-/-- Relocation kinds, named after the ELF x86-64 relocation types they become. The width of the
-patched field is `RelocKind.bytes`. GOT, PLT and TLS kinds (`GOTPCREL`, `PLT32`, `TPOFF32`,
-`GOTTPOFF`, `TLSGD`, `TLSLD`, `DTPOFF32`) will be added as further constructors when symbol
-references carry a modifier. -/
+/-- Relocation kinds, named after the ELF x86-64 relocation types they become (System V AMD64
+psABI and its TLS supplement). The width of the patched field is `RelocKind.bytes`. In the
+formulas, `S` is the symbol's value, `A` the addend and `P` the field's address; the GOT, PLT and
+TLS kinds use the value `RelocKind.modifier?` names in place of `S` (`G + GOT` is the address of
+the symbol's GOT slot, `L` its PLT entry). -/
 inductive RelocKind where
   /-- `R_X86_64_8`: `S + A`, 8 bits. -/
   | abs8
@@ -94,25 +103,71 @@ inductive RelocKind where
   | pc32
   /-- `R_X86_64_PC64`: `S + A - P`, 64 bits. -/
   | pc64
+  /-- `R_X86_64_GOTPCREL`: `G + GOT + A - P`, 32 bits (`sym@GOTPCREL`). -/
+  | gotpcrel
+  /-- `R_X86_64_GOTPCRELX`: as `GOTPCREL`, for an instruction the linker may relax (a `mov`
+  load, an ALU load, `test`, or an indirect `call`/`jmp`), without a REX prefix. -/
+  | gotpcrelx
+  /-- `R_X86_64_REX_GOTPCRELX`: as `GOTPCRELX`, with a REX prefix. -/
+  | rexGotpcrelx
+  /-- `R_X86_64_PLT32`: `L + A - P`, 32 bits (`sym@PLT`). -/
+  | plt32
+  /-- `R_X86_64_GOTTPOFF`: the GOT slot of the symbol's offset from the thread pointer,
+  PC-relative, 32 bits (`sym@gottpoff`). -/
+  | gottpoff
+  /-- `R_X86_64_TLSGD`: the GOT pair of the symbol's `tls_index`, PC-relative, 32 bits
+  (`sym@tlsgd`). -/
+  | tlsgd
+  /-- `R_X86_64_TLSLD`: the GOT pair of the module's `tls_index`, PC-relative, 32 bits
+  (`sym@tlsld`). -/
+  | tlsld
+  /-- `R_X86_64_TPOFF32`: the symbol's offset from the thread pointer, sign-extended 32 bits
+  (`sym@tpoff`). -/
+  | tpoff32
+  /-- `R_X86_64_TPOFF64`: the same, 64 bits. -/
+  | tpoff64
+  /-- `R_X86_64_DTPOFF32`: the symbol's offset in its module's TLS block, sign-extended 32 bits
+  (`sym@dtpoff`). -/
+  | dtpoff32
+  /-- `R_X86_64_DTPOFF64`: the same, 64 bits. -/
+  | dtpoff64
   deriving DecidableEq, Repr, Inhabited
 
 /-- The width of the patched field, in bytes. -/
 def RelocKind.bytes : RelocKind → Nat
   | .abs8 | .pc8 => 1
   | .abs16 | .pc16 => 2
-  | .abs32 | .abs32s | .pc32 => 4
-  | .abs64 | .pc64 => 8
+  | .abs32 | .abs32s | .pc32 | .gotpcrel | .gotpcrelx | .rexGotpcrelx | .plt32 | .gottpoff
+  | .tlsgd | .tlsld | .tpoff32 | .dtpoff32 => 4
+  | .abs64 | .pc64 | .tpoff64 | .dtpoff64 => 8
 
 /-- Whether the relocation subtracts the address of the patched field. -/
 def RelocKind.pcrel : RelocKind → Bool
-  | .pc8 | .pc16 | .pc32 | .pc64 => true
+  | .pc8 | .pc16 | .pc32 | .pc64 | .gotpcrel | .gotpcrelx | .rexGotpcrelx | .plt32 | .gottpoff
+  | .tlsgd | .tlsld => true
   | _ => false
+
+/-- The modifier whose value the relocation uses in place of the symbol's address, if any. -/
+def RelocKind.modifier? : RelocKind → Option SymModifier
+  | .gotpcrel | .gotpcrelx | .rexGotpcrelx => some .got
+  | .plt32 => some .plt
+  | .gottpoff => some .gottpoff
+  | .tlsgd => some .tlsgd
+  | .tlsld => some .tlsld
+  | .tpoff32 | .tpoff64 => some .tpoff
+  | .dtpoff32 | .dtpoff64 => some .dtpoff
+  | _ => none
 
 /-- The ELF relocation type name, as printed by `readelf -r`. -/
 def RelocKind.elfName : RelocKind → String
   | .abs8 => "R_X86_64_8" | .abs16 => "R_X86_64_16" | .abs32 => "R_X86_64_32"
   | .abs32s => "R_X86_64_32S" | .abs64 => "R_X86_64_64" | .pc8 => "R_X86_64_PC8"
   | .pc16 => "R_X86_64_PC16" | .pc32 => "R_X86_64_PC32" | .pc64 => "R_X86_64_PC64"
+  | .gotpcrel => "R_X86_64_GOTPCREL" | .gotpcrelx => "R_X86_64_GOTPCRELX"
+  | .rexGotpcrelx => "R_X86_64_REX_GOTPCRELX" | .plt32 => "R_X86_64_PLT32"
+  | .gottpoff => "R_X86_64_GOTTPOFF" | .tlsgd => "R_X86_64_TLSGD" | .tlsld => "R_X86_64_TLSLD"
+  | .tpoff32 => "R_X86_64_TPOFF32" | .tpoff64 => "R_X86_64_TPOFF64"
+  | .dtpoff32 => "R_X86_64_DTPOFF32" | .dtpoff64 => "R_X86_64_DTPOFF64"
 
 /-- The kind of an absolute or PC-relative field of `bytes` bytes. `signedExt` selects
 `R_X86_64_32S` for a 32-bit field the processor sign-extends to 64 bits. -/
@@ -122,6 +177,25 @@ def RelocKind.ofField (bytes : Nat) (pcrel signedExt : Bool) : RelocKind :=
   | 4, false => if signedExt then .abs32s else .abs32
   | 1, true => .pc8 | 2, true => .pc16 | 4, true => .pc32 | _, true => .pc64
   | _, false => .abs64
+
+/-- The kind of a field holding `sym@m`, given the kind `k` it would have without the modifier:
+the PC-relative modifiers need a 32-bit PC-relative field, and `@tpoff`/`@dtpoff` a 32-bit
+sign-extended or a 64-bit absolute one (there are no other relocations for them). The GOT kinds
+start as `R_X86_64_GOTPCREL`; `encodeNorm` picks the relaxable forms. -/
+def RelocKind.withModifier (k : RelocKind) : Option SymModifier → Option RelocKind
+  | none => some k
+  | some m =>
+    match m, k with
+    | .got, .pc32 => some .gotpcrel
+    | .plt, .pc32 => some .plt32
+    | .gottpoff, .pc32 => some .gottpoff
+    | .tlsgd, .pc32 => some .tlsgd
+    | .tlsld, .pc32 => some .tlsld
+    | .tpoff, .abs32s => some .tpoff32
+    | .tpoff, .abs64 => some .tpoff64
+    | .dtpoff, .abs32s => some .dtpoff32
+    | .dtpoff, .abs64 => some .dtpoff64
+    | _, _ => none
 
 /-- A placeholder field to be patched with a symbol's address: at byte `offset` of the
 fragment, a field of `kind.bytes` bytes holding `symbol + addend` (minus the field's own address
@@ -176,8 +250,14 @@ inductive EncodeError where
   | lockNotAllowed (what : String)
   /-- A segment override on `lea` (GNU `as` warns that it is ineffectual). -/
   | segmentOnLea
-  /-- A `nop` length outside 1–9 (the SDM's recommended multi-byte forms). -/
+  /-- A `nop` length outside 1–11. -/
   | nopLength (n : Nat)
+  /-- A relocation modifier in a field no relocation of that modifier can fill (`@tpoff` in a
+  zero-extended 32-bit or a narrow field, `@PLT` in a short branch, ...). -/
+  | modifierField (m : SymModifier) (field : String)
+  /-- `notrack` on anything but an indirect `jmp` or `call`, or with a segment override (both
+  are segment-class prefixes). -/
+  | notrackNotAllowed (what : String)
   deriving Repr, Inhabited
 
 /-- Whether the error says the form is outside the supported set, rather than unencodable. -/
@@ -202,6 +282,8 @@ instance : ToString EncodeError where
     | .lockNotAllowed w => s!"lock not allowed: {w}"
     | .segmentOnLea => "segment override on lea is ineffectual"
     | .nopLength n => s!"no single nop of length {n} (1-11)"
+    | .modifierField m f => s!"no relocation for @{m} in {f}"
+    | .notrackNotAllowed w => s!"notrack not allowed: {w}"
 
 /-- The field value of a constant expression (see the module docstring). -/
 def Value.ofConstExpr (e : ConstExpr) : Except EncodeError Value :=
@@ -210,10 +292,16 @@ def Value.ofConstExpr (e : ConstExpr) : Except EncodeError Value :=
   let k := signed 64 l.k
   match syms with
   | [] => if l.before = 0 ∧ l.after = 0 then .ok (.const k) else .error (.unsupportedExpr e)
-  | [(s, 1)] =>
-    if l.before = 0 ∧ l.after = 0 then .ok (.sym s k none)
-    else if l.before = -1 ∧ l.after = 0 then .ok (.sym s k (some .start))
-    else if l.before = 0 ∧ l.after = -1 then .ok (.sym s k (some .finish))
+  | [((s, none), 1)] =>
+    if l.before = 0 ∧ l.after = 0 then .ok (.sym s k none none)
+    else if l.before = -1 ∧ l.after = 0 then .ok (.sym s k (some .start) none)
+    else if l.before = 0 ∧ l.after = -1 then .ok (.sym s k (some .finish) none)
+    else .error (.unsupportedExpr e)
+  | [((s, some m), 1)] =>
+    if m.pcRelative then
+      if l.before = 0 ∧ l.after = -1 then .ok (.sym s k (some .finish) (some m))
+      else .error (.unsupportedExpr e)
+    else if l.before = 0 ∧ l.after = 0 then .ok (.sym s k none (some m))
     else .error (.unsupportedExpr e)
   | _ => .error (.unsupportedExpr e)
 

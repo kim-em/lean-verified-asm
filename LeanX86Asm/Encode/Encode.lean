@@ -68,18 +68,37 @@ def Value.constIn (lo hi : Int) : Value → Bool
 
 def Value.fitsI8 (v : Value) : Bool := v.constIn (-128) 127
 
+/-- The field of a symbol reference: of `bytes` bytes, PC-relative when anchored, with
+`R_X86_64_32S` rather than `R_X86_64_32` when `sx`, and with the kind of its modifier (see
+`RelocKind.withModifier`). -/
+def symField (bytes : Nat) (sx : Bool) (s : Kraken.Label) (k : Int) (a : Option Anchor)
+    (m : Option SymModifier) : Except EncodeError Field :=
+  let base := RelocKind.ofField bytes a.isSome sx
+  match base.withModifier m, m with
+  | some kind, _ => .ok (.sym kind s k a)
+  | none, some m => .error (.modifierField m s!"a field of kind {base.elfName}")
+  | none, none => .ok (.sym base s k a)
+
 /-- A 32-bit displacement field. A symbol gets `R_X86_64_32S` when `sx` (the processor
 sign-extends the displacement to a 64-bit address) and `R_X86_64_32` otherwise. -/
 def disp32 (sx : Bool) : Value → Except EncodeError Field
   | .const v =>
     if -2 ^ 31 ≤ v ∧ v < 2 ^ 31 then .ok (.const 4 v) else .error (.dispOutOfRange v)
-  | .sym s k a => .ok (.sym (.ofField 4 a.isSome sx) s k a)
+  | .sym s k a m => symField 4 sx s k a m
 
 /-- Encode a memory operand (SDM Vol. 2A, Tables 2-2 and 2-3, and §2.2.1.6 for RIP-relative
 addressing). The displacement is omitted when it is the constant 0 and the base is not
 `%rbp`/`%r13`, is 8 bits when it is a constant in `[-128, 127]`, and is 32 bits otherwise.
-`sx` selects the relocation of a symbolic displacement (see `disp32`). -/
+`sx` selects the relocation of a symbolic displacement (see `disp32`).
+
+A `@GOTPCREL` displacement with an `%fs:` or `%gs:` override is rejected (unsupported, though
+GNU `as` accepts it), on every instruction and with every addend: a linker may relax a GOT
+reference, depending on the instruction and the addend, into one that uses the symbol's address
+directly (GNU `ld`, as a black box, rewrites such a load to an immediate move or a `lea`), and
+the segment override would then be lost. Compiler output doesn't need the combination. -/
 def encodeMem (sx : Bool) (m : Mem Value) : Except EncodeError RmEnc := do
+  if m.seg.isSome ∧ m.disp matches .sym _ _ _ (some .got) then
+    throw (.unsupported "a @GOTPCREL displacement with a segment override")
   match m.base, m.index with
   | some .rip, some _ => .error .ripWithIndex
   | some .rip, none => return { md := 0, rm := 5, disp := ← disp32 sx m.disp, seg := m.seg }
@@ -125,13 +144,33 @@ def rexOf (w r x b needs high : Bool) : Except EncodeError (Option Rex) :=
     if high then .error .highByteWithRex else .ok (some { w, r, x, b })
   else .ok none
 
+/-- Whether GNU `as` marks a `sym@GOTPCREL(%rip)` operand of this instruction as relaxable
+(`R_X86_64_GOTPCRELX`, or `R_X86_64_REX_GOTPCRELX` with a REX prefix), which lets the linker
+rewrite the instruction to use the symbol's address directly when it binds locally (System V
+AMD64 psABI). Observed with `as` as a black box (default
+`-mrelax-relocations=yes`): a 32- or 64-bit `mov` load (`8B`), an ALU load (`03`, `0B`, `13`,
+`1B`, `23`, `2B`, `33`, `3B`), `test` (`85`), and an indirect `call` or `jmp` (`FF /2`, `FF /4`);
+every other use (`lea`, stores, 16-bit operands, `push`, `imul`, SSE, ...) stays
+`R_X86_64_GOTPCREL`. -/
+def gotRelaxable (opsize : Bool) (opcode : List UInt8) (reg : Nat) : Bool :=
+  match opcode with
+  | [0xFF] => reg = 2 ∨ reg = 4
+  | [o] => !opsize && [0x8B, 0x03, 0x0B, 0x13, 0x1B, 0x23, 0x2B, 0x33, 0x3B, 0x85].contains o
+  | _ => false
+
 /-- An instruction with a ModRM byte. -/
 def withModRM (pfx : Prefixes) (rexW : Bool) (opcode : List UInt8) (reg : RegField)
     (rm : RmEnc) (imm : Field := .none) : Except EncodeError Encoding := do
   let rex ← rexOf rexW (8 ≤ reg.num) rm.rexX rm.rexB (reg.needsRex || rm.needsRex)
     (reg.highByte || rm.highByte)
+  let disp := match rm.disp with
+    | .sym .gotpcrel s k a =>
+      if gotRelaxable pfx.opsize opcode (reg.num % 8) then
+        .sym (if rex.isSome then .rexGotpcrelx else .gotpcrelx) s k a
+      else rm.disp
+    | d => d
   return { pfx := { pfx with seg := rm.seg }, rex, opcode, modrm := some ⟨rm.md, reg.num % 8, rm.rm⟩,
-           sib := rm.sib, disp := rm.disp, imm }
+           sib := rm.sib, disp, imm }
 
 /-- An instruction with the register in the low three bits of the last opcode byte. -/
 def withOpReg (pfx : Prefixes) (rexW : Bool) (opcode : List UInt8) (last : UInt8) (r : RegField)
@@ -194,35 +233,49 @@ def immZ (w : Width) (v : Value) : Except EncodeError Field := do
   | .W64 => checkImm (-2 ^ 31) (2 ^ 31 - 1) v
   | w => let (lo, hi) := immRange w; checkImm lo hi v
   let bytes := match w with | .W8 => 1 | .W16 => 2 | _ => 4
-  return match v with
-    | .const c => .const bytes c
-    | .sym s k a => .sym (.ofField bytes a.isSome (w == .W64)) s k a
+  match v with
+    | .const c => return .const bytes c
+    | .sym s k a m => symField bytes (w == .W64) s k a m
 
 /-- A sign-extended 8-bit immediate (`ib` of `83`, `6B`, `6A`), for a constant in
 `[-128, 127]`. -/
-def imm8s (v : Value) : Field :=
+def imm8s (v : Value) : Except EncodeError Field :=
   match v with
-  | .const c => .const 1 c
-  | .sym s k a => .sym (.ofField 1 a.isSome false) s k a
+  | .const c => .ok (.const 1 c)
+  | .sym s k a m => symField 1 false s k a m
 
 /-- An unsigned 8-bit count or selector. -/
 def immU8 (v : Value) : Except EncodeError Field := do
   checkImm 0 255 v
-  return match v with
-    | .const c => .const 1 c
-    | .sym s k a => .sym (.ofField 1 a.isSome false) s k a
+  match v with
+    | .const c => return .const 1 c
+    | .sym s k a m => symField 1 false s k a m
 
 /-- A branch displacement of `bytes` bytes (1 or 4). The value is the displacement itself (the
 target minus the end of the instruction): `sym + k - .` (anchored at the end, as for a branch to
 a label) is a PC-relative field, but an unanchored `sym + k` is the displacement's absolute
 value, so it gets an absolute field (`R_X86_64_32S`, as the processor sign-extends it). There is
-no relocation that checks a signed 8-bit absolute value, so the short form rejects that case. -/
-def relField (bytes : Nat) : Value → Except EncodeError Field
+no relocation that checks a signed 8-bit absolute value, so the short form rejects that case. A
+`@PLT` target needs the near form, and no modifier fits a rel8 field (`jrcxz`, a short `jmp` or
+`jcc`: unencodable, as for GNU `as`). No other modifier is allowed in a branch displacement: GNU
+`as` rejects `jmp`/`jcc sym@GOTPCREL` (the GOT-indirect branch is `jmp *sym@GOTPCREL(%rip)`),
+which is unencodable when `gotRejected`, and the remaining ones (`call sym@GOTPCREL`,
+`jmp sym@gottpoff`, ..., which `as` accepts and which branch into data) are not supported. -/
+def relField (bytes : Nat) (v : Value) (gotRejected : Bool := false) : Except EncodeError Field :=
+  match v with
   | .const v =>
     let lim : Int := 2 ^ (8 * bytes - 1)
     if -lim ≤ v ∧ v < lim then .ok (.const bytes v) else .error (.relOutOfRange v)
-  | .sym s k (some a) => .ok (.sym (.ofField bytes true false) s k (some a))
-  | .sym s k none =>
+  | .sym s k (some a) none => symField bytes false s k (some a) none
+  | .sym s k (some a) (some .plt) => symField bytes false s k (some a) (some .plt)
+  | .sym _ _ (some _) (some m) =>
+    if bytes = 1 then .error (.modifierField m "a rel8 branch displacement")
+    else if m = .got ∧ gotRejected then .error (.modifierField m "a jmp or jcc displacement")
+    else .error (.unsupported s!"a branch displacement with @{m}")
+  | .sym _ _ none (some m) =>
+    if bytes = 1 then .error (.modifierField m "a rel8 branch displacement")
+    else .error (.unsupported s!"a branch displacement with @{m}")
+  | .sym s k none none =>
     if bytes = 4 then .ok (.sym .abs32s s k none)
     else .error (.unsupported "a short branch with an absolute symbolic displacement")
 
@@ -266,7 +319,8 @@ def Mnem.sizeless : Mnem → Bool
 /-- Mnemonics that may carry `lock` (SDM Vol. 2A, `LOCK`), with a memory destination. -/
 def Mnem.lockable : Mnem → Bool
   | .alu op => op != .cmp
-  | .unary .not | .unary .neg | .inc | .dec | .xchg | .xadd | .cmpxchg | .cmpxchg16b | .btc => true
+  | .unary .not | .unary .neg | .inc | .dec | .xchg | .xadd | .cmpxchg | .cmpxchg16b => true
+  | .bt op => op != .bt
   | _ => false
 
 /-- Mnemonics whose address size matters without a memory operand. -/
@@ -296,6 +350,20 @@ def NormInstr.usesMoffs (movabs : Bool) (i : NormInstr Value) : Bool :=
   | .mov, [.reg d, .mem m] | .mov, [.mem m, .reg d] => (moffs? i.addr movabs (isAcc d) m).isSome
   | _, _ => false
 
+def Arg.isImm {V} : Arg V → Bool
+  | .imm _ => true
+  | _ => false
+
+def Arg.hasSeg {V} : Arg V → Bool
+  | .mem m => m.seg.isSome
+  | _ => false
+
+/-- `notrack` is allowed on an indirect `jmp` or `call` (SDM Vol. 1, §18.3.8) without a segment
+override (GNU `as` rejects the two together: both are segment-class prefixes). -/
+def NormInstr.notrackOk {V} (i : NormInstr V) : Bool :=
+  !i.notrack || ((i.mnem == .jmp || i.mnem == .call) && !i.args.any Arg.isImm &&
+    !i.args.any Arg.hasSeg)
+
 /-! ## The encoder -/
 
 /-- Encode one canonical normalised instruction. With `movabs`, a 64-bit `mov` of an immediate to
@@ -321,9 +389,11 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
     unless i.mnem.lockable do throw (.lockNotAllowed s!"{repr i.mnem} is not lockable")
     unless (i.args.head?.map Arg.isMem).getD false do
       throw (.lockNotAllowed "the destination is not memory")
+  unless i.notrackOk do
+    throw (.notrackNotAllowed "only on an indirect jmp or call without a segment override")
   let (o16, rw) := sizeBits w
   let pfx : Prefixes := { addr32 := aw = .W32, opsize := o16, lock := i.lock }
-  let pfx0 : Prefixes := { addr32 := aw = .W32, lock := i.lock }
+  let pfx0 : Prefixes := { addr32 := aw = .W32, lock := i.lock, notrack := i.notrack }
   let need16 : Except EncodeError Unit :=
     if w = .W8 then .error (.invalidOperands s!"{repr i.mnem} with an 8-bit operand size") else pure ()
   match i.mnem, i.args with
@@ -342,7 +412,7 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
       if accDst then return plain pfx rw [UInt8.ofNat (op.digit * 8 + 4)] f
       else withModRM pfx rw [0x80] (.digit op.digit) (← encodeRm aw dst) f
     else if v.fitsI8 then
-      withModRM pfx rw [0x83] (.digit op.digit) (← encodeRm aw dst) (imm8s v)
+      withModRM pfx rw [0x83] (.digit op.digit) (← encodeRm aw dst) (← imm8s v)
     else
       let f ← immZ w v
       if accDst then return plain pfx rw [UInt8.ofNat (op.digit * 8 + 5)] f
@@ -370,7 +440,7 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
         | .const v =>
           unless isAcc d ∧ -2 ^ 63 ≤ v ∧ v < 2 ^ 63 do throw (.dispOutOfRange v)
           pure (Field.const 8 v)
-        | .sym s k a => pure (.sym (.ofField 8 a.isSome false) s k a)
+        | .sym s k a md => symField 8 false s k a md
       return { pfx := { pfx with seg := m.seg }, rex := if rw then some { w := true } else none,
                opcode := [opc8 w (if load then 0xA0 else 0xA2)], disp }
     | none =>
@@ -385,8 +455,8 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
     match w with
     | .W8 => withOpReg pfx rw [] 0xB0 (.ofReg d) (← immZ w v)
     | .W64 =>
-      if let .sym s k a := v then
-        if movabs then withOpReg pfx rw [] 0xB8 (.ofReg d) (.sym (.ofField 8 a.isSome false) s k a)
+      if let .sym s k a md := v then
+        if movabs then withOpReg pfx rw [] 0xB8 (.ofReg d) (← symField 8 false s k a md)
         else withModRM pfx rw [0xC7] (.digit 0) (← encodeRm aw (.reg d)) (← immZ w v)
       else if v.constIn (-2 ^ 31) (2 ^ 31 - 1) && !movabs then
         withModRM pfx rw [0xC7] (.digit 0) (← encodeRm aw (.reg d)) (← immZ w v)
@@ -456,7 +526,7 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
     need16
     let d ← gprOf w (.reg d)
     let rm ← encodeRm aw (← rmOf w src)
-    if v.fitsI8 then withModRM pfx rw [0x6B] (.ofReg d) rm (imm8s v)
+    if v.fitsI8 then withModRM pfx rw [0x6B] (.ofReg d) rm (← imm8s v)
     else withModRM pfx rw [0x69] (.ofReg d) rm (← immZ w v)
   -- Shifts and rotates: `D0`–`D3`, `C0`/`C1`.
   | .shift op, [dst, .reg c] => do
@@ -478,14 +548,15 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
       withModRM pfx rw [0x0F, base + 1] (.ofReg s) rm
     | .imm v => withModRM pfx rw [0x0F, base] (.ofReg s) rm (← immU8 v)
     | _ => throw (.invalidOperands "a shift count that is not %cl or an immediate")
-  -- `btc`: `0F BB`, `0F BA /7`.
-  | .btc, [dst, .reg s] => do
+  -- Bit tests: `0F A3`/`AB`/`B3`/`BB`, `0F BA /4`–`/7`.
+  | .bt op, [dst, .reg s] => do
     need16
     let s ← gprOf w (.reg s)
-    withModRM pfx rw [0x0F, 0xBB] (.ofReg s) (← encodeRm aw (← rmOf w dst))
-  | .btc, [dst, .imm v] => do
+    withModRM pfx rw [0x0F, 0xA3 + UInt8.ofNat ((op.digit - 4) * 8)] (.ofReg s)
+      (← encodeRm aw (← rmOf w dst))
+  | .bt op, [dst, .imm v] => do
     need16
-    withModRM pfx rw [0x0F, 0xBA] (.digit 7) (← encodeRm aw (← rmOf w dst)) (← immU8 v)
+    withModRM pfx rw [0x0F, 0xBA] (.digit op.digit) (← encodeRm aw (← rmOf w dst)) (← immU8 v)
   -- Bit scans and counts.
   | .scan op, [.reg d, src] => do
     need16
@@ -507,12 +578,12 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
   -- Branches.
   | .jcc cc, [.imm v] =>
     match bs with
-    | .short => return plain pfx0 false [0x70 + UInt8.ofNat cc.num] (← relField 1 v)
-    | .near => return plain pfx0 false [0x0F, 0x80 + UInt8.ofNat cc.num] (← relField 4 v)
+    | .short => return plain pfx0 false [0x70 + UInt8.ofNat cc.num] (← relField 1 v true)
+    | .near => return plain pfx0 false [0x0F, 0x80 + UInt8.ofNat cc.num] (← relField 4 v true)
   | .jmp, [.imm v] =>
     match bs with
-    | .short => return plain pfx0 false [0xEB] (← relField 1 v)
-    | .near => return plain pfx0 false [0xE9] (← relField 4 v)
+    | .short => return plain pfx0 false [0xEB] (← relField 1 v true)
+    | .near => return plain pfx0 false [0xE9] (← relField 4 v true)
   | .call, [.imm v] => return plain pfx0 false [0xE8] (← relField 4 v)
   | .jrcxz, [.imm v] => return plain pfx0 false [0xE3] (← relField 1 v)
   | .jmp, [t] => do
@@ -537,7 +608,7 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
       else withModRM pfx false [0x8F] (.digit 0) (← encodeRm aw (.mem m))
     | .imm v =>
       if !isPush then throw (.invalidOperands "pop to an immediate")
-      else if v.fitsI8 then return plain pfx false [0x6A] (imm8s v)
+      else if v.fitsI8 then return plain pfx false [0x6A] (← imm8s v)
       else return plain pfx false [0x68] (← immZ w v)
     | .xmm _ => throw (.invalidOperands "push/pop of an xmm register")
   | .cbw, [] => do need16; return plain pfx rw [0x98]

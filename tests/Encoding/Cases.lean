@@ -40,7 +40,7 @@ structure Case where
   movabs : Bool := false
   oracle : Bool := true
   /-- How to spell the instance for GNU `as`, where Kraken's printer doesn't say which encoding
-  is meant (`nop N`, `leavew`, `movabsq`, `addr32`, `%eip`). -/
+  is meant (`movabsq`, the 10- and 11-byte `nop`s). -/
   spelling : Option String := none
 
 /-- A deterministic pseudo-random generator (a 64-bit linear congruential generator). -/
@@ -229,6 +229,111 @@ def regRm (m : Mode) (w : Width) (mems : List AddrExpr) (mk : Reg w → RegOrMem
   (pairs m (regsOf w) (regOfs (regsOf w))).map (fun (d, s) => ins w (mk d s)) ++
     (pairs m (regsOf w) mems).map fun (d, a) => ins w (mk d (.mem a))
 
+def r32 (r : Reg64) : Reg .W32 := .low r .W32
+def r64 (r : Reg64) : Reg .W64 := .low r .W64
+def r8 (r : Reg64) : Reg .W8 := .low r .W8
+
+def btMks (w : Width) : List (Dst w → Operand w → Operation w) := [.bt, .bts, .btr, .btc]
+
+def memR (b : Reg64) : AddrExpr := { base := some (.reg b), idx := none }
+
+/-- Instructions with the memory operand `a` (`a` names a symbol), in every role a GOT, TLS or
+PLT reference takes: loads and stores of every width (with and without REX), ALU loads and
+stores, `test`, `lea`, `push`, indirect branches, `imul`, extensions, SSE and bit tests. -/
+def memUses (a : AddrExpr) (aw : Width := .W64) : List Instr :=
+  let r (w : Width) (n : Reg64) : Reg w := .low n w
+  let ld (w : Width) (n : Reg64) := ins w (.mov (.reg (r w n)) (.regOrMem (.mem a))) (aw := aw)
+  (widths.flatMap fun w => [ld w .rax, ld w .r9, ld w .rsp,
+      ins w (.mov (.mem a) (.reg (r w .rcx))) (aw := aw)]) ++
+  ([Width.W16, .W32, .W64].flatMap fun w => (aluMks w).flatMap fun mk =>
+    [ins w (mk (.reg (r w .rdx)) (.regOrMem (.mem a))) (aw := aw),
+     ins w (mk (.reg (r w .r12)) (.regOrMem (.mem a))) (aw := aw),
+     ins w (mk (.mem a) (.reg (r w .rbx))) (aw := aw)]) ++
+  ([Width.W8, .W32, .W64].flatMap fun w =>
+    [ins w (.test (.mem a) (.reg (r w .rsi))) (aw := aw), ins w (.test (.reg (r w .r10)) (.regOrMem (.mem a))) (aw := aw),
+     ins w (.add (.mem a) (.imm (i64 1))) (aw := aw), ins w (.inc (.mem a)) (aw := aw)]) ++
+  ([Width.W16, .W32, .W64].flatMap fun w =>
+    (if a.seg.isNone then [ins w (.lea (r w .rdi) a) (aw := aw)] else []) ++
+    [ins w (.imul none (.reg (r w .rax)) (.regOrMem (.mem a))) (aw := aw),
+     ins w (.bt (.mem a) (.imm (i64 3))) (aw := aw)]) ++
+  [ins .W64 (.push (.regOrMem (.mem a))) (aw := aw), ins .W64 (.pop (.mem a)) (aw := aw),
+   ins .W64 (.jmp (.mem a) false) (aw := aw), ins .W64 (.call (.mem a) false) (aw := aw),
+   ins .W64 (.movsx (.reg (r .W64 .rax)) (.mem a) (w' := .W32)) (aw := aw),
+   ins .W32 (.movzx (.reg (r .W32 .r8)) (.mem a) (w' := .W8)) (aw := aw),
+   ins .W64 (.cmpxchg (.mem a) (r .W64 .rcx)) (aw := aw) (lock := true),
+   ins .W64 (.prefetch .t0 a) (aw := aw)] ++
+  -- (GNU `as` refuses `@gottpoff` and `@tlsld` in SSE instructions; see `unencodable`.)
+  (if a.disp matches .sub (.sym .gottpoff _) _ | .sub (.add (.sym .gottpoff _) _) _ | .sub (.sym .tlsld _) _ then []
+   else [sse (.movdqu (.avx (.xmm .mm1)) (.mem a)) (aw := aw), sse (.movIn .W64 (.xmm .mm9) (.mem a)) (aw := aw),
+     sse (.movOut .W32 (.mem a) (.xmm .mm2)) (aw := aw)]) ++
+  (if a.seg.isNone then [ins .W64 (.jmp (.mem a) true) (aw := aw), ins .W64 (.call (.mem a) true) (aw := aw)]
+   else [])
+
+/-- Symbol references with relocation modifiers: `@GOTPCREL` (in every role, so that the
+relaxable `GOTPCRELX`/`REX_GOTPCRELX` forms and the plain one all occur), `@gottpoff`, `@tlsgd`,
+`@tlsld` and `@PLT` `%rip`-relative operands and branch targets, and `@tpoff`/`@dtpoff`
+displacements and immediates. -/
+def modifierCases (m : Mode) : G (List Instr) := do
+  let rip (e : ConstExpr) : AddrExpr := { base := some .rip, idx := none, disp := ripRel e }
+  let k ← rand (-2 ^ 20) (2 ^ 20)
+  let got := [.sym .got "ext", .add (.sym .got "ext") (i64 4), .add (.sym .got "sym") (i64 (-8))]
+  let others := [SymModifier.gottpoff, .tlsgd, .tlsld, .plt].map fun md => ConstExpr.sym md "tls"
+  let ripMems := (got ++ others).map rip ++
+    [rip (.add (.sym .gottpoff "tls") (i64 k))]
+  -- (No `@GOTPCREL` with a segment override: the encoder refuses it; see `unsupported`.)
+  -- A GOT reference to a symbol the file defines (the first instance's label): `as` keeps the
+  -- relocation.
+  let gotLocal := rip (.add (.sym .got "i_0") (i64 8))
+  let uses := ripMems.flatMap memUses ++
+    [ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem gotLocal))),
+     ins .W32 (.add (.reg (r32 .rdx)) (.regOrMem (.mem gotLocal))),
+     ins .W64 (.mov (.mem gotLocal) (.reg (r64 .rcx))), ins .W64 (.call (.mem gotLocal) false),
+     -- `@PLT` of a label in the same section: `as` resolves it, with no relocation.
+     -- The instance's own label (`SELF`, renamed `i_k` by the oracle): nonzero, different in
+     -- `as`'s layout and ours, and within rel8 reach, so that `as` relaxes the `jmp` to `EB`
+     -- (our near `E9` is then an alternative encoding).
+     ins .W64 (.call (.rel (ripRel (.sym .plt "SELF"))) false),
+     ins .W64 (.lea (r64 .rax) (rip (.sym .plt "SELF"))),
+     ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (rip (.add (.sym .plt "SELF") (i64 8)))))),
+     ins .W64 (.jmp (.rel (ripRel (.add (.sym .plt "SELF") (i64 4)))) false),
+     ins .W64 (.jmp (.rel (ripRel (.add (.sym .plt "SELF") (i64 (-100))))) false),
+     -- The label of the instance before (`PREV`, renamed `i_{k-1}`): a different label, also
+     -- nonzero, different in the two layouts and within rel8 reach.
+     ins .W64 (.call (.rel (ripRel (.sym .plt "PREV"))) false),
+     ins .W64 (.lea (r64 .rcx) (rip (.add (.sym .plt "PREV") (i64 4)))),
+     ins .W64 (.jmp (.rel (ripRel (.sym .plt "PREV"))) false),
+     -- Two modifier fixups in one instruction: a GOT displacement and a TLS immediate.
+     ins .W64 (.mov (.mem (rip (.sym .got "slot"))) (.imm (.sym .tpoff "tls"))),
+     ins .W64 (.add (.mem (rip (.add (.sym .got "ext") (i64 (-4))))) (.imm (.add (.sym .dtpoff "tls") (i64 k))))] ++
+    (match m with | .large => [rip (.sym .got "ext"), rip (.sym .tlsgd "tls")] | .quick => [rip (.sym .got "ext")]).flatMap
+      (memUses · (aw := .W32))
+  -- Branches through the PLT.
+  -- (`far` with `-2^63`: the addend wraps to `2^63 - 4` after the PC adjustment; the oracle and
+  -- the round trip place `far@PLT` `2^63` bytes from the instance, where the field reaches.)
+  let plt := [ConstExpr.sym .plt "ext", .add (.sym .plt "ext") (i64 4), .add (.sym .plt "sym") (i64 k),
+    .add (.sym .plt "far") (i64 (-2 ^ 63))]
+  let branches := plt.flatMap fun e =>
+    [ins .W64 (.jmp (.rel (ripRel e)) false), ins .W64 (.call (.rel (ripRel e)) false)]
+  -- `@tpoff`/`@dtpoff`: sign-extended 32-bit displacements and immediates.
+  let tls := [ConstExpr.sym .tpoff "tls", .add (.sym .tpoff "tls") (i64 (-4)), .sym .dtpoff "tls",
+    .add (.sym .dtpoff "tls") (i64 k)]
+  let tlsMems := tls.flatMap fun e =>
+    [({ base := none, idx := none, disp := e, seg := some .fs } : AddrExpr),
+     { base := some (.reg .rax), idx := none, disp := e },
+     { base := some (.reg .r13), idx := some ⟨.rcx, .W64⟩, disp := e, seg := some .fs },
+     { base := none, idx := some ⟨.rdx, .W32⟩, disp := e }]
+  let tlsUses := tlsMems.flatMap fun a =>
+    [ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem a))), ins .W32 (.mov (.mem a) (.reg (r32 .r9))),
+     ins .W8 (.add (.mem a) (.imm (i64 1)))] ++
+    (if a.seg.isNone then [ins .W64 (.lea (r64 .rdx) a)] else [])
+  let tlsImms := tls.flatMap fun e =>
+    [ins .W64 (.mov (.reg (r64 .rax)) (.imm e)), ins .W64 (.mov (.reg (r64 .r11)) (.imm e)),
+     ins .W64 (.add (.reg (r64 .rax)) (.imm e)), ins .W64 (.sub (.reg (r64 .r8)) (.imm e)),
+     ins .W64 (.mov (.mem (memR .rbx)) (.imm e)), ins .W64 (.push (.imm e)),
+     ins .W64 (.imul (some (.reg (r64 .rcx))) (.reg (r64 .rdx)) (.imm e)),
+     ins .W64 (.test (.reg (r64 .rsi)) (.imm e))]
+  return uses ++ branches ++ tlsUses ++ tlsImms
+
 /-- The accepted instances of every supported form. -/
 def accepted (m : Mode) : G (List Case) := do
   let mems ← memSamples m .W64
@@ -249,7 +354,8 @@ def accepted (m : Mode) : G (List Case) := do
   out := add ((← movabsSamples m).flatMap fun v =>
     (regsOf .W64).map fun r => ins .W64 (.mov (.reg r) (.imm (i64 v)))) out
   -- `movabs` on request, for symbols and constants.
-  for e in [sym, symPlus 8, symPlus (-4), i64 1, i64 (-1), i64 (2 ^ 40)] do
+  for e in [sym, symPlus 8, symPlus (-4), i64 1, i64 (-1), i64 (2 ^ 40), .sym .tpoff "tls",
+      .add (.sym .dtpoff "tls") (i64 8)] do
     out := out ++ (regsOf .W64).map fun r =>
       let i := ins .W64 (.mov (.reg r) (.imm e))
       let att := Kraken.X64.ATT.instr i
@@ -264,19 +370,11 @@ def accepted (m : Mode) : G (List Case) := do
   for w in widths do
     out := add (farAddrs.flatMap fun a =>
       [ins w (.mov (.reg (.low .rax w)) (.regOrMem (.mem a))), ins w (.mov (.mem a) (.reg (.low .rax w)))]) out
-  -- 32-bit address size.
-  -- (Without a register, Kraken's printer can't show the address size.)
-  -- (Without a register, Kraken's printer can't show the address size, so these are spelled
-  -- with `addr32`.)
-  let add32 (xs : List (AddrExpr × Instr)) (out : Array Case) : Array Case :=
-    out ++ xs.map fun (a, i) =>
-      ({ instr := i, spelling := if a.base.isSome || a.idx.isSome then none
-           else some ("addr32 " ++ Kraken.X64.ATT.instr i) } : Case)
-  out := add32 ((pairs m mems32 (regsOf .W32)).map fun (a, r) =>
-    (a, ins .W32 (.mov (.reg r) (.regOrMem (.mem a))) (aw := .W32))) out
-  out := add32 ((mems32.filter (·.seg.isNone)).map fun a =>
-    (a, ins .W64 (.lea (.low .rax .W64) a) (aw := .W32))) out
-  out := add32 (mems32.map fun a => (a, ins .W8 (.add (.mem a) (.imm (i64 1))) (aw := .W32))) out
+  -- 32-bit address size (Kraken's printer adds `addr32` where no register shows it).
+  out := add ((pairs m mems32 (regsOf .W32)).map fun (a, r) =>
+    ins .W32 (.mov (.reg r) (.regOrMem (.mem a))) (aw := .W32)) out
+  out := add ((mems32.filter (·.seg.isNone)).map fun a => ins .W64 (.lea (.low .rax .W64) a) (aw := .W32)) out
+  out := add (mems32.map fun a => ins .W8 (.add (.mem a) (.imm (i64 1))) (aw := .W32)) out
   -- Extensions.
   for (sw, dw, sx) in [(Width.W8, Width.W16, true), (.W8, .W32, true), (.W8, .W64, true),
       (.W16, .W32, true), (.W16, .W64, true), (.W32, .W64, true), (.W8, .W16, false),
@@ -325,10 +423,11 @@ def accepted (m : Mode) : G (List Case) := do
     for mk in [Operation.shld (w := w), .shrd] do
       out := add ((pairs m (pairs m (rmsOf w few) (regsOf w)) counts).map fun ((d, s), c) =>
         ins w (mk d s c)) out
-    -- btc
-    out := add ((pairs m (rmsOf w few) (regsOf w)).map fun (d, s) => ins w (.btc d (.reg s))) out
-    out := add ((pairs m (rmsOf w few) (← u8Samples m)).map fun (d, v) =>
-      ins w (.btc d (.imm (i64 v)))) out
+    -- Bit tests.
+    for mk in btMks w do
+      out := add ((pairs m (rmsOf w few) (regsOf w)).map fun (d, s) => ins w (mk d (.reg s))) out
+      out := add ((pairs m (rmsOf w few) (← u8Samples m)).map fun (d, v) =>
+        ins w (mk d (.imm (i64 v)))) out
     -- Bit scans and counts.
     for mk in [Operation.bsf (w := w), .bsr, .popcnt, .lzcnt, .tzcnt] do
       out := add (regRm m w few mk) out
@@ -347,10 +446,10 @@ def accepted (m : Mode) : G (List Case) := do
     out := out.push { instr := ins .W64 (.jcc cc "SELF"), bs := .short }
     out := out.push { instr := ins .W64 (.jcc cc "SELF"), bs := .near }
   for e in rels do
-    out := out.push { instr := ins .W64 (.jmp (.rel e)) }
-    out := out.push { instr := ins .W64 (.call (.rel e)) }
-  out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), bs := .short }
-  out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), bs := .near }
+    out := out.push { instr := ins .W64 (.jmp (.rel e) false) }
+    out := out.push { instr := ins .W64 (.call (.rel e) false) }
+  out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF"))) false), bs := .short }
+  out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF"))) false), bs := .near }
   -- Branches to known distances from the instance: `jmp SELF+k`, forward and backward, at the
   -- rel8 limits (where GNU `as` switches to the near form) and beyond, and random distances.
   -- The branch form is the one `as` chooses: short when `k - 2` fits rel8.
@@ -359,18 +458,29 @@ def accepted (m : Mode) : G (List Case) := do
   for k in [-126, -127, -128, -129, -1, 0, 1, 2, 128, 129, 130, 131] ++ near ++ far do
     let e := ripRel (.add (.label "SELF") (i64 k))
     let bs : BranchSize := if -128 ≤ k - 2 ∧ k - 2 ≤ 127 then .short else .near
-    out := out.push { instr := ins .W64 (.jmp (.rel e)), bs }
-    out := out.push { instr := ins .W64 (.call (.rel e)) }
+    out := out.push { instr := ins .W64 (.jmp (.rel e) false), bs }
+    out := out.push { instr := ins .W64 (.call (.rel e) false) }
   -- A displacement given as an unanchored symbol (Kraken's printer shows it as a target, so
   -- the oracle can't check these).
   for e in [sym, symPlus 4, .label "ext2"] do
-    out := out.push { instr := ins .W64 (.jmp (.rel e)), oracle := false }
-    out := out.push { instr := ins .W64 (.call (.rel e)), oracle := false }
+    out := out.push { instr := ins .W64 (.jmp (.rel e) false), oracle := false }
+    out := out.push { instr := ins .W64 (.call (.rel e) false), oracle := false }
   out := out.push { instr := ins .W64 (.jrcxz "sym"), bs := .short }
   out := out.push { instr := ins .W64 (.jrcxz "SELF"), bs := .short }
   out := out.push { instr := ins .W64 (.jrcxz "sym") (aw := .W32), bs := .short }
-  out := add ((regsOf .W64).flatMap fun r => [ins .W64 (.jmp (.reg r)), ins .W64 (.call (.reg r))]) out
-  out := add (few.flatMap fun a => [ins .W64 (.jmp (.mem a)), ins .W64 (.call (.mem a))]) out
+  -- Constant displacements (Kraken prints `.`-relative targets, short for a `jmp` that fits).
+  let ks ← rands (if m = .large then 16 else 4) (-2 ^ 31) (2 ^ 31 - 6)
+  for k in [0, 1, -1, 127, -128, 128, -129, 2 ^ 31 - 6, -2 ^ 31] ++ ks do
+    let bs : BranchSize := if -128 ≤ k ∧ k < 128 then .short else .near
+    out := out.push { instr := ins .W64 (.jmp (.rel (i64 k)) false), bs }
+    out := out.push { instr := ins .W64 (.call (.rel (i64 k)) false) }
+  -- Indirect branches, with and without `notrack`.
+  for nt in [false, true] do
+    out := add ((regsOf .W64).flatMap fun r => [ins .W64 (.jmp (.reg r) nt), ins .W64 (.call (.reg r) nt)]) out
+    out := add ((if nt then fewMems.filter (·.seg.isNone) else few).flatMap fun a =>
+      [ins .W64 (.jmp (.mem a) nt), ins .W64 (.call (.mem a) nt)]) out
+  out := add ([true, false].flatMap fun nt => [ins .W64 (.jmp (.mem (memR .rbx)) nt) (aw := .W32),
+    ins .W64 (.call (.mem { base := some (.reg .r9), idx := some ⟨.rax, .W64⟩, disp := i64 8 }) nt) (aw := .W32)]) out
   -- Stack.
   for w in [Width.W16, .W64] do
     out := add ((regsOf w).flatMap fun r => [ins w (.push (.reg r)), ins w (.pop (.reg r))]) out
@@ -378,19 +488,16 @@ def accepted (m : Mode) : G (List Case) := do
     out := add ((← immSamples m w).map fun v => ins w (.push (.imm (i64 v)))) out
     out := add ([sym, symPlus 8].map fun e => ins w (.push (.imm e))) out
   -- Nullary.
-  out := out.push { instr := ins .W16 .leave, spelling := some "leavew" }
-  out := add [ins .W64 .ret, ins .W64 .leave, ins .W64 .ud2, ins .W64 .hlt, ins .W64 .endbr64,
+  out := add [ins .W16 .leave, ins .W64 .ret, ins .W64 .leave, ins .W64 .ud2, ins .W64 .hlt, ins .W64 .endbr64,
     ins .W64 .mfence, ins .W64 .cld, ins .W64 .std] out
-  -- Multi-byte nops, spelled for GNU `as` as the SDM's forms.
-  let nopSpellings := ["nop", "xchg %ax, %ax", "nopl (%rax)", "{disp8} nopl 0(%rax)",
-    "{disp8} nopl 0(%rax,%rax,1)", "{disp8} nopw 0(%rax,%rax,1)", "{disp32} nopl 0(%rax)",
-    "{disp32} nopl 0(%rax,%rax,1)", "{disp32} nopw 0(%rax,%rax,1)",
-    -- GNU `as` has no spelling for its own 10- and 11-byte padding `nop`s (`66 2E 0F 1F …`, `66 66
-    -- 2E 0F 1F …`): spelled, it orders the prefixes `2E 66`, and refuses a second `66`, which is
-    -- given as a `.byte`. Both are then alternatives, checked by decoding and with objdump.
-    "{disp32} cs nopw 0(%rax,%rax,1)", ".byte 0x66\n\t{disp32} cs nopw 0(%rax,%rax,1)"]
-  out := out ++ (nopSpellings.zipIdx.map fun (s, n) =>
-    ({ instr := ins .W64 (.nop (n + 1)), spelling := some s } : Case))
+  -- Multi-byte nops: Kraken prints the SDM's forms up to 9 bytes. GNU `as` has no spelling for
+  -- its own 10- and 11-byte padding `nop`s (`66 2E 0F 1F …`, `66 66 2E 0F 1F …`): spelled, it
+  -- orders the prefixes `2E 66`, and refuses a second `66`, which is given as a `.byte`. Both are
+  -- then alternatives, checked by decoding and with objdump.
+  out := add ((List.range 9).map fun n => ins .W64 (.nop (n + 1))) out
+  out := out.push { instr := ins .W64 (.nop 10), spelling := some "{disp32} cs nopw 0(%rax,%rax,1)" }
+  out := out.push { instr := ins .W64 (.nop 11),
+                    spelling := some ".byte 0x66\n\t{disp32} cs nopw 0(%rax,%rax,1)" }
   for w in [Width.W16, .W32, .W64] do
     out := add [ins w .cbw, ins w .cwd] out
   for w in widths do
@@ -410,9 +517,10 @@ def accepted (m : Mode) : G (List Case) := do
     for mk in [Operation.xchg (w := w), .xadd, .cmpxchg] do
       out := add (few.map fun a => ins w (mk (.mem a) (.low .rdx w)) (lock := true)) out
   for w in [Width.W16, .W32, .W64] do
-    out := add (few.flatMap fun a =>
-      [ins w (.btc (.mem a) (.reg (.low .rsi w))) (lock := true),
-       ins w (.btc (.mem a) (.imm (i64 5))) (lock := true)]) out
+    for mk in (btMks w).drop 1 do
+      out := add (few.flatMap fun a =>
+        [ins w (mk (.mem a) (.reg (.low .rsi w))) (lock := true),
+         ins w (mk (.mem a) (.imm (i64 5))) (lock := true)]) out
   out := add (few.map fun a => ins .W64 (.cmpxchg16b a) (lock := true)) out
   -- Legacy SSE.
   let xmms : List (AvxReg .W128) := (List.range 16).map fun n => .xmm (RegMm.ofNum n)
@@ -433,20 +541,19 @@ def accepted (m : Mode) : G (List Case) := do
     out := add ((pairs m xmms (rmsOf n few)).flatMap fun (x, r) =>
       [sse (.movIn n x r), sse (.movOut n r x)]) out
   out := add (xpairs.map fun (d, s) => sse (.movq d s)) out
-  -- `%rip` at a 32-bit address size is `%eip` (Kraken's printer shows `%rip`).
+  -- `%rip` at a 32-bit address size is `%eip`.
   for d in [16, -16, 2 ^ 31 - 1, -2 ^ 31] do
-    let i := ins .W32 (.mov (.reg (.low .rax .W32)) (.regOrMem (.mem
-      { base := some .rip, idx := none, disp := i64 d }))) (aw := .W32)
-    let sp := (Kraken.X64.ATT.instr i).replace "(%rip)" "(%eip)"
-    out := out.push { instr := i, spelling := some sp }
+    out := add [ins .W32 (.mov (.reg (.low .rax .W32)) (.regOrMem (.mem
+      { base := some .rip, idx := none, disp := i64 d }))) (aw := .W32)] out
   -- `movabs` on request for the accumulator and an absolute address.
   for w in widths do
-    for a in ([sym, symPlus 8, i64 0x10, i64 (2 ^ 40)].map fun e =>
+    for a in ([sym, symPlus 8, i64 0x10, i64 (2 ^ 40), .sym .tpoff "tls"].map fun e =>
         ({ base := none, idx := none, disp := e } : AddrExpr)) ++
         [{ base := none, idx := none, disp := sym, seg := some .fs }] do
       for i in [ins w (.mov (.reg (.low .rax w)) (.regOrMem (.mem a))), ins w (.mov (.mem a) (.reg (.low .rax w)))] do
         let sp := "movabs" ++ ((Kraken.X64.ATT.instr i).drop 3).toString
         out := out.push { instr := i, movabs := true, spelling := some sp }
+  out := add (← modifierCases m) out
   return out.toList
 
 def mentions (s : String) (subs : List String) : Bool :=
@@ -473,10 +580,6 @@ def acceptedCases (m : Mode) (seed : Nat) : List Case :=
 def highByteCases (m : Mode) (seed : Nat) : List Instr :=
   ((accepted m).run' seed).filterMap fun c => if highByteConflict c.instr then some c.instr else none
 
-def r32 (r : Reg64) : Reg .W32 := .low r .W32
-def r64 (r : Reg64) : Reg .W64 := .low r .W64
-def r8 (r : Reg64) : Reg .W8 := .low r .W8
-def memR (b : Reg64) : AddrExpr := { base := some (.reg b), idx := none }
 
 /-- Unencodable forms, each rejected by GNU `as` too, with a description. -/
 def unencodable : List (String × Instr) := [
@@ -533,6 +636,39 @@ def unencodable : List (String × Instr) := [
   ("16-bit setcc", ins .W16 (.setcc .z (.reg (.low .rax .W16)))),
   ("8-bit shld", ins .W8 (.shld (.reg (r8 .rax)) (r8 .rbx) .cl)),
   ("8-bit btc", ins .W8 (.btc (.reg (r8 .rax)) (.reg (r8 .rbx)))),
+  ("8-bit bt", ins .W8 (.bt (.reg (r8 .rax)) (.reg (r8 .rbx)))),
+  ("lock bt", ins .W32 (.bt (.mem (memR .rax)) (.reg (r32 .rbx))) (lock := true)),
+  ("lock bt with an immediate", ins .W32 (.bt (.mem (memR .rax)) (.imm (i64 1))) (lock := true)),
+  ("lock bts to a register", ins .W32 (.bts (.reg (r32 .rax)) (.reg (r32 .rbx))) (lock := true)),
+  ("bt offset 256", ins .W32 (.bt (.reg (r32 .rax)) (.imm (i64 256)))),
+  ("negative btr offset", ins .W64 (.btr (.reg (r64 .rax)) (.imm (i64 (-1))))),
+  ("notrack on a direct jmp", ins .W64 (.jmp (.rel (ripRel sym)) true)),
+  ("notrack on a direct call", ins .W64 (.call (.rel (ripRel sym)) true)),
+  ("notrack with a segment override", ins .W64 (.jmp (.mem { memR .rax with seg := some .fs }) true)),
+  ("notrack call with a segment override", ins .W64 (.call (.mem { memR .r8 with seg := some .gs, disp := i64 8 }) true)),
+  ("@tpoff in a zero-extended 32-bit immediate", ins .W32 (.mov (.reg (r32 .rax)) (.imm (.sym .tpoff "tls")))),
+  ("@dtpoff in a zero-extended 32-bit immediate", ins .W32 (.add (.reg (r32 .rbx)) (.imm (.sym .dtpoff "tls")))),
+  ("@tpoff in a 16-bit immediate", ins .W16 (.mov (.reg (.low .rax .W16)) (.imm (.sym .tpoff "tls")))),
+  ("@tpoff in an 8-bit immediate", ins .W8 (.add (.reg (r8 .rax)) (.imm (.sym .tpoff "tls")))),
+  ("@tpoff in a 16-bit push", ins .W16 (.push (.imm (.sym .tpoff "tls")))),
+  ("@tpoff as a bit offset", ins .W32 (.bt (.reg (r32 .rax)) (.imm (.sym .tpoff "tls")))),
+  ("@tpoff as a shift count", ins .W64 (.shl (.reg (r64 .rax)) (.imm8 (.sym .tpoff "tls")))),
+  ("@tpoff in a 32-bit lea", ins .W32 (.lea (r32 .rcx) { base := some (.reg .rax), idx := none, disp := .sym .tpoff "tls" })),
+  ("@tpoff at a 32-bit address size", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem
+    { base := none, idx := none, disp := .sym .tpoff "tls", seg := some .fs }))) (aw := .W32)),
+  ("@dtpoff with a 32-bit base", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem
+    { base := some (.reg .rax), idx := none, disp := .sym .dtpoff "tls" }))) (aw := .W32)),
+  ("@tpoff relative to %rip", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := .sym .tpoff "tls" })))),
+  ("@gottpoff in an SSE instruction", sse (.movdqu (.avx (.xmm .mm1)) (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .gottpoff "tls") }))),
+  ("@tlsld in an SSE instruction", sse (.movIn .W64 (.xmm .mm9) (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .tlsld "tls") }))),
+  ("jmp to @GOTPCREL", ins .W64 (.jmp (.rel (ripRel (.sym .got "ext"))) false)),
+  ("jmp to @GOTPCREL with an addend", ins .W64 (.jmp (.rel (ripRel (.add (.sym .got "ext") (i64 4)))) false)),
+  ("cbw at 8 bits", ins .W8 .cbw),
+  ("cwd at 8 bits", ins .W8 .cwd),
+  ("leave at 32 bits", ins .W32 .leave),
   ("movaps with ymm registers", .avx .W64 .W256 (.movaps (.avx (.ymm .mm0)) (.avx (.ymm .mm1)))),
   ("movaps with xmm16", sse (.movaps (.avx (.xmm .mm16)) (.avx (.xmm .mm1)))),
   ("movaps memory to memory", sse (.movaps (.mem (memR .rax)) (.mem (memR .rbx)))),
@@ -565,15 +701,17 @@ def unsupported : List (String × Instr) := [
   (".align padding", ins .W64 (.nopalign 16 none)),
   ("a label difference as an immediate", ins .W64 (.mov (.reg (r64 .rax)) (.imm (.sub (.label "a") (.label "b"))))),
   ("movsx to the same width", ins .W32 (.movsx (.reg (r32 .rax)) (.reg (r32 .rbx)))),
-  ("movzx to the same width", ins .W16 (.movzx (.reg (.low .rax .W16)) (.reg (.low .rbx .W16))))
-]
-
-/-- Unencodable forms that Kraken's AT&T printer can't express faithfully, so are checked
-against the encoder only. -/
-def unencodableUnprintable : List (String × Instr) := [
-  ("cbw at 8 bits (printed as cltq)", ins .W8 .cbw),
-  ("cwd at 8 bits (printed as cqto)", ins .W8 .cwd),
-  ("leave at 32 bits (printed as leave)", ins .W32 .leave)
+  ("movzx to the same width", ins .W16 (.movzx (.reg (.low .rax .W16)) (.reg (.low .rbx .W16)))),
+  ("a @GOTPCREL load with %fs", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .fs })))),
+  ("a 16-bit @GOTPCREL load with %fs", ins .W16 (.mov (.reg (.low .rax .W16)) (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .fs })))),
+  ("a @GOTPCREL+8 load with %gs", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := ripRel (.add (.sym .got "ext") (i64 8)), seg := some .gs })))),
+  ("a @GOTPCREL store with %fs", ins .W32 (.mov (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .fs }) (.reg (r32 .rcx)))),
+  ("a @GOTPCREL indirect call with %gs", ins .W64 (.call (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .gs }) false))
 ]
 
 end Encoding

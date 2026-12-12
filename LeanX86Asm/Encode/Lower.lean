@@ -29,6 +29,17 @@ namespace LeanX86Asm.Encode
 /-- A field value, from a constant expression. -/
 def cexpr (e : ConstExpr) : Except EncodeError Value := Value.ofConstExpr e
 
+/-- A PC-relative modifier (`@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`) is supported
+only where Kraken's parser admits one, in a `%rip`-relative displacement or a branch target:
+elsewhere the field would not be measured from the end of the instruction the way the
+relocation is. -/
+def noPcModifier (v : Value) : Except EncodeError Value :=
+  match v with
+  | .sym _ _ _ (some m) =>
+    if m.pcRelative then .error (.unsupported s!"@{m} outside a %rip-relative displacement or a branch target")
+    else .ok v
+  | v => .ok v
+
 /-- Whether a constant fits an `n`-bit field that the processor doesn't extend: its magnitude is
 below `2^n`, so it is either an unsigned or a negated `n`-bit value and its low `n` bits are
 meant (the range GNU `as` accepts; it warns that it shortens anything wider). -/
@@ -50,7 +61,7 @@ def lowerImm (k : ImmKind) (e : ConstExpr) (sel := false) : Except EncodeError V
     | .u8 =>
       let lo : Int := if sel then -128 else 0
       if lo ≤ v ∧ v ≤ 255 then return .const (k.canon v) else throw (.immOutOfRange v lo 255)
-  | v => return v
+  | v => noPcModifier v
 
 /-- A memory operand. When only the low 32 bits of the address count (`narrow`: a 32-bit
 address size, or a `lea` into a 16- or 32-bit register), a constant displacement of magnitude
@@ -61,7 +72,10 @@ def lowerMem (aw : Width) (a : AddrExpr) (narrow : Bool := aw == .W32) :
   let disp ← match narrow, ← cexpr a.disp with
     | true, .const v =>
       if fitsNarrow 32 v then pure (.const (signed 32 v)) else throw (.dispOutOfRange v)
-    | _, v => pure v
+    | _, v => if a.base = some .rip then pure v else noPcModifier v
+  -- GNU `as` has no relocation for `@tpoff`/`@dtpoff` in a `%rip`-relative field.
+  if let (some .rip, .sym _ _ none (some m)) := (a.base, disp) then
+    throw (.modifierField m "a %rip-relative displacement")
   return { base := a.base, index := a.idx, disp, seg := a.seg }
 
 def lowerRm {w} (aw : Width) : RegOrMem w → Except EncodeError (Arg Value)
@@ -93,7 +107,7 @@ def lowerAvxRm {w} (aw : Width) : AvxRegOrMem w → Except EncodeError (Arg Valu
   | .mem a => .mem <$> lowerMem aw a
 
 /-- The branch displacement to a label, measured from the end of the instruction. -/
-def labelRel (l : Kraken.Label) : Value := .sym l 0 (some .finish)
+def labelRel (l : Kraken.Label) : Value := .sym l 0 (some .finish) none
 
 /-- Lower an operation of size `w` at address size `aw`. -/
 def lowerOp (aw : Width) (w : Width) (op : Operation w) :
@@ -168,7 +182,10 @@ def lowerOp (aw : Width) (w : Width) (op : Operation w) :
   | .bsf d x => return mk (.scan .bsf) [.reg ⟨w, d⟩, ← lowerRm aw x]
   | .bsr d x => return mk (.scan .bsr) [.reg ⟨w, d⟩, ← lowerRm aw x]
   | .popcnt d x => return mk (.scan .popcnt) [.reg ⟨w, d⟩, ← lowerRm aw x]
-  | .btc d x => return mk .btc [← lowerRm aw d, ← lowerOperand aw (imm .btc w) x]
+  | .bt d x => return mk (.bt .bt) [← lowerRm aw d, ← lowerOperand aw (imm (.bt .bt) w) x]
+  | .bts d x => return mk (.bt .bts) [← lowerRm aw d, ← lowerOperand aw (imm (.bt .bts) w) x]
+  | .btr d x => return mk (.bt .btr) [← lowerRm aw d, ← lowerOperand aw (imm (.bt .btr) w) x]
+  | .btc d x => return mk (.bt .btc) [← lowerRm aw d, ← lowerOperand aw (imm (.bt .btc) w) x]
   | .xchg d x =>
     let x : RegW := ⟨w, x⟩
     match d with
@@ -188,8 +205,8 @@ def lowerOp (aw : Width) (w : Width) (op : Operation w) :
   | .std => return mk .std [] (size := .W64)
   | .jcc cc l => return mk (.jcc cc) [.imm (labelRel l)] (size := .W64)
   | .jrcxz l => return mk .jrcxz [.imm (labelRel l)] (size := .W64)
-  | .jmp t => return mk .jmp [← lowerTarget aw t] (size := .W64)
-  | .call t => return mk .call [← lowerTarget aw t] (size := .W64)
+  | .jmp t nt => return { mk .jmp [← lowerTarget aw t] (size := .W64) with notrack := nt }
+  | .call t nt => return { mk .call [← lowerTarget aw t] (size := .W64) with notrack := nt }
   | .ret => return mk .ret [] (size := .W64)
   | .ud2 => return mk .ud2 [] (size := .W64)
   | .hlt => return mk .hlt [] (size := .W64)
@@ -245,6 +262,13 @@ def lower : Instr → Except EncodeError (NormInstr Value)
     -- Legacy SSE instructions take only 128-bit registers.
     let n ← lowerAvxOp aw w op
     if w ≠ .W128 then throw (.invalidRegister s!"{w} operands in a legacy SSE instruction")
+    -- GNU `as` refuses the initial-exec and local-dynamic TLS relocations in SSE instructions
+    -- ("TLS relocation cannot be used with ..."; observed as a black box): the linker's TLS
+    -- relaxations rewrite only general-purpose instructions.
+    for a in n.args do
+      if let .mem { disp := .sym _ _ _ (some md), .. } := a then
+        if md == .gottpoff || md == .tlsld then
+          throw (.modifierField md "an SSE instruction")
     return normAddr n
 
 /-- Encode a Kraken instruction, with branches to labels in the given form. -/

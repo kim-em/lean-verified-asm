@@ -122,15 +122,15 @@ def relEnc (bs : BranchSize) (opcode : List UInt8) (v : Int) : Encoding :=
   { opcode, imm := .const bs.bytes v }
 
 theorem relField_ok (bs : BranchSize) (v : Int) (hle : -(2 ^ (8 * bs.bytes) : Int) ≤ v * 2)
-    (hlt : v * 2 < 2 ^ (8 * bs.bytes)) :
-    relField bs.bytes (.const v) = .ok (.const bs.bytes v) := by
+    (hlt : v * 2 < 2 ^ (8 * bs.bytes)) (g : Bool := false) :
+    relField bs.bytes (.const v) g = .ok (.const bs.bytes v) := by
   cases bs <;> simp only [BranchSize.bytes] at hle hlt ⊢ <;> simp only [relField] <;> split <;>
     first | rfl | (exfalso; simp_all; omega)
 
 /-- What the branch proofs unfold. -/
 macro "branch_simp" h:ident hr:ident : tactic => `(tactic|
   simp [encodeNorm, NormInstr.lift, Arg.map, $hr:ident, plain, Mnem.sizeless, NormInstr.hasMem,
-    Mnem.usesAddrSize, Arg.isMem, relEnc, BranchSize.bytes, CondCode.num, jccOpcode, jmpOpcode,
+    Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, relEnc, BranchSize.bytes, CondCode.num, jccOpcode, jmpOpcode,
     Encoding.serialize, Encoding.head, Prefixes.bytes, Field.bytes, Field.fixups, Field.size,
     Encoding.size, decodeList, decodeCore, List.take_of_length_le, leBytes_length, parsePrefixes,
     decode1, decode0F, $h:ident, done, Ctx.w, Ctx.aw,
@@ -201,16 +201,16 @@ theorem inverts_jcc (bs : BranchSize) (cc : CondCode) (v : Int)
     (hle : -(2 ^ (8 * bs.bytes) : Int) ≤ v * 2) (hlt : v * 2 < 2 ^ (8 * bs.bytes)) :
     Inverts bs { mnem := .jcc cc, args := [.imm v] } := by
   have h := leInt_leBytes bs.bytes v hle hlt
-  have hr := relField_ok bs v hle hlt
+  have hr := relField_ok bs v hle hlt true
   have h16 := cc.num_lt
   have hd := done_plain (.jcc cc) [.imm v] (by simp [Arg.isMem])
   rw [← cc.ofNum_num] at hd
   refine ⟨relEnc bs (jccOpcode bs cc) v, ?_, ?_⟩ <;> cases bs <;>
     simp only [BranchSize.bytes] at h hr
   · simp [encodeNorm, NormInstr.lift, Arg.map, hr, plain, Mnem.sizeless, NormInstr.hasMem,
-      Mnem.usesAddrSize, Arg.isMem, relEnc, BranchSize.bytes, jccOpcode]
+      Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, relEnc, BranchSize.bytes, jccOpcode]
   · simp [encodeNorm, NormInstr.lift, Arg.map, hr, plain, Mnem.sizeless, NormInstr.hasMem,
-      Mnem.usesAddrSize, Arg.isMem, relEnc, BranchSize.bytes, jccOpcode]
+      Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, relEnc, BranchSize.bytes, jccOpcode]
   · have e : (0x70 : UInt8) + UInt8.ofNat cc.num = UInt8.ofNat (112 + cc.num) := by
       rw [UInt8.ofNat_add]; rfl
     have et : (UInt8.ofNat (112 + cc.num)).toNat = 112 + cc.num := by
@@ -244,10 +244,11 @@ theorem inverts_jmp (bs : BranchSize) (v : Int)
     (hle : -(2 ^ (8 * bs.bytes) : Int) ≤ v * 2) (hlt : v * 2 < 2 ^ (8 * bs.bytes)) :
     Inverts bs { mnem := .jmp, args := [.imm v] } := by
   have h := leInt_leBytes bs.bytes v hle hlt
-  have hr := relField_ok bs v hle hlt
+  have hr := relField_ok bs v hle hlt true
   refine ⟨relEnc bs (jmpOpcode bs) v, ?_, ?_⟩ <;>
     cases bs <;> simp only [BranchSize.bytes] at h hr <;> branch_simp h hr
 
+set_option maxHeartbeats 1000000 in
 /-- `call` is always near, whatever the branch form. -/
 theorem inverts_call (bs : BranchSize) (v : Int)
     (hle : -(2 ^ 32 : Int) ≤ v * 2) (hlt : v * 2 < 2 ^ 32) :
