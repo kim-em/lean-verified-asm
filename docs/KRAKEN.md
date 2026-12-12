@@ -308,3 +308,30 @@ I2. **Width indices the constructors do not use.** `AvxOperation.movss`, `movsd`
     `cmpxchg16b` and `bswap` are not restricted to the widths they exist at. The JSON format
     must carry the index (`vsize`, `size`) to round-trip such terms; the checker rejects the
     meaningless ones.
+
+## Kraken gaps found by milestone 11
+
+The dynamic-area and stack-protector proofs (`LeanX86Asm.Frame.Dynamic`, `Frame.Protector`).
+None blocked a theorem; each needed a workaround.
+
+H1. **Jumps to computed label names.** For `jb ❰lbl ++ "_done"❱` (a label built from a prefix),
+    `kstep` proves the label lookup by `rfl`, which elaborates but the kernel rejects. Such
+    jumps are stepped by hand here (`step1_jcc`, `step1_jmp`: `step_at` with
+    `label?_eq_some_addrOf` and a `findIdx?` computed by `simp`).
+H2. **A read-modify-write at a negative literal displacement hangs `kstep`.** `orq $0,
+    -8(%rsp)` never finishes; `orq $0, (%rsp)` and the load `movq -8(%rsp), %r11` are fine.
+    `dynAlloc`'s first probe is the load (it faults on a guard page as a store does).
+H3. **Leaving `sym` mode inside an instruction** (`tactic =>` between the memory side goals of
+    one `kstep`) fails with "maximum recursion depth".
+H4. **An uncounted `kstep` follows backward jumps forever** (around the probe loop). Loops need
+    `kstep N` up to the back edge and an induction (`dynLoop_run`).
+H5. **Hypotheses that mention the program stall `kstep`.** With a hypothesis about
+    `findIdx?`/`[k]?` of the program in context it makes no progress; they are wrapped in an
+    opaque structure (`Hide`) and cleared first.
+H6. **`simp` with `zetaDelta` on a store's memory side goal can hang**; `simp only` with
+    address lemmas (`addrOff`, `addrOffNat`, `fsAddr`) is used instead. `%fs:40` reaches the
+    goals in two forms (`Int64.toInt 40` from the parser, `(Int64.ofNat 40).toInt` from a
+    built `AddrExpr`), each needing its own lemma.
+H7. **No TCB model.** `%fs`-relative accesses are plain memory at `fsBase + disp`; the guard is
+    a separation-logic cell the contracts take as a hypothesis (`Slot g (fsBase + 0x28)`), and
+    nothing says it is constant for the thread.

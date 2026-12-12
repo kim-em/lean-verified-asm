@@ -10,6 +10,40 @@
 
 ## Available
 
+- **Milestone 11: dynamic stack, CET and the stack protector** (branch `m11-hardening`;
+  `docs/FRAMES.md`, `docs/ASM.md` "Hardening", "The dynamic area", "The stack protector";
+  Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 11"):
+  - **Dynamic area:** `Frame.dynAlloc` (register or constant size, alignment up to `2^30`,
+    `%r11` scratch, the word below `%rsp` read first and every page probed, `ud2` on a size
+    that would wrap), `Frame.alloca`, `Frame.mark`/`release`; a dynamic frame forces the frame
+    pointer. **Proved:** `dynAllocProg_spec` (the probe loop by induction; memory in the
+    reservation untouched), `dynBlock_le`/`dynBlock_aligned`/`dynTarget_aligned`,
+    `mark_dynAlloc_release` (release restores the mark), `FrameInvD.dynAllocProg` (static
+    slots from `%rbp` and their contents unaffected), `leave_dyn_spec` and
+    `function_correct_dyn` (prologue, any `FrameInvD`-preserving body, epilogue from `%rbp`,
+    `ret`: `SysV.Call` to `SysV.Ret`). `enter_spec_gen` covers dynamic configurations.
+  - **Stack protector:** `FrameConfig.stackProtector` (canary above every slot, below the
+    saves: `canary_between`), canary store and check from `%fs:0x28`,
+    `Frame.protectedEpilogue`, `Frame.functionWith` with the `__stack_chk_fail` path (PLT in
+    PIC). **Proved:** `canaryStore_spec`, `canaryCheckProg_rbp`/`_rsp` (`ZF` iff intact),
+    `canaryCheck_contract` (intact: falls through; overwritten: reaches the failure call).
+    `--stack-protector` / `Target.stackProtector`: `check` requires the canary check before
+    every `ret` (`Hardening.protectorIssues`, `CheckedProgram.stackProtected`).
+  - **CET:** `endbr64` at function entry (`FnOptions.endbr`, `Target.fnOptions`); the
+    shadow-stack checker `Hardening.shstkIssues` (abstract interpretation of `%rsp` with a
+    fixed point at labels), and the SHSTK note bit exactly when every function passes.
+  - **Tests:** `tests/HardeningTests.lean` and `tests/BlockInvariantsTests.lean` (block
+    clobbers, footprints and results from random states, CFI rows) in `lake test`; the frames
+    harness with protected frames, `endbr64` and constant sizes; `tests/dynstack/run.sh`
+    (VLA loops, `alloca`, unwinding, guard pages, three code models; nightly `long`);
+    `tests/hardening/run.sh` (`GNU_STACK`, note bits and their AND at link, IBT targets,
+    stack smashing through glibc's and a replacement `__stack_chk_fail`).
+  - **Deferred:** the canary store and check are proved as blocks, not inside
+    `function_correct`; the overflow (`ud2`) path of `dynAlloc` is excluded by the contract's
+    side conditions rather than proved to trap; `Verified` wrappers for the dynamic blocks;
+    the hardening checkers have no correctness theorems (tested only); realignment, probed
+    static frames and the CFI remain unverified (harness only).
+
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):
   - **JSON format, version 1** (`LeanX86Asm.Json.*`): `Program.toJson`/`fromJson` and
@@ -119,9 +153,9 @@
     call-free segments and calls (`PartsSpec`). `LeanX86Asm.Frame.CallExample` proves a
     procedure that spills its argument across a call to a local helper, one that calls
     through `call *(%rax)`, and one that calls on one side of a `je` only.
-  - Realignment, probed frames of a page or more, `Frame.dynAlloc`/`mark`/`release` and the
-    CFI are unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh`
-    harness.
+  - Realignment, probed frames of a page or more and the CFI are unverified (TODO,
+    milestone 8) and are tested by the `tests/frames/run.sh` harness. The dynamic area is
+    proved in milestone 11 (above).
 
 ## Milestone 6: remaining building blocks (branch `m6-blocks`)
 
@@ -343,5 +377,5 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   (`[-2^(w-1), 2^w)`); GNU `as`'s silently truncated negated forms (`addl $-4294967295`) are
   refused, since `as` encodes them longer than their value needs.
 - On CLI exit 5 the output file may be truncated or partly written: do not use it.
-- `--stack-protector` is refused until milestone 11 (`Target.stackProtector` makes `check`
-  fail), rather than silently producing unprotected code.
+- `--stack-protector` does not add protection: it makes `check` require the canary check
+  before every `ret` (code built with `Frame.functionWith` and `Target.frame` has it).

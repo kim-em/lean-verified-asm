@@ -276,12 +276,13 @@ The output is, in order:
 6. with `cet`, `Arch.cetNote`; for x86-64 a `.note.gnu.property` section (`"a",@note`, 8-byte
    aligned) holding one `NT_GNU_PROPERTY_TYPE_0` note owned by `GNU` with the property
    `GNU_PROPERTY_X86_FEATURE_1_AND` (`0xc0000002`, 4 bytes, padded to 8) whose value is IBT
-   (bit 0).
+   (bit 0), plus SHSTK (bit 1) when `PrintOptions.shstk`.
 
-SHSTK (bit 1) is never declared: the plan requires the checker to establish that every function
-is shadow-stack compatible, and that check is milestone 11 work. Some `as` builds also add their
-own "x86 ISA used" property note to the same section, so the object then holds two property
-notes.
+`Interface.print` sets `shstk` exactly when the shadow-stack check finds every function
+compatible (`Hardening.shstkCompatible`, see "Hardening"). Some `as` builds also add their own
+"x86 ISA used" property note to the same section, so the object then holds two property notes.
+The linker ANDs the property over its inputs, so one object without it (C compiled without
+`-fcf-protection`) clears IBT and SHSTK in the output.
 
 The printer does not check the program; it is faithful on programs `Program.check` accepts.
 
@@ -766,8 +767,49 @@ are no `R_X86_64_32S` relocations under `pie` or `pic`, and every PC-relative fi
 
 Frames (`FrameConfig`, `Frame.layout`, the red zone, `Frame.enter`/`Frame.leave`, the frame
 invariant, CFI, the dynamic area) are specified in [`FRAMES.md`](FRAMES.md), and the calling
-convention (`Call.classify`, varargs) in [`CALLS.md`](CALLS.md). The stack protector is
-milestone 11.
+convention (`Call.classify`, varargs) in [`CALLS.md`](CALLS.md). The stack protector's layout
+and code are in `FRAMES.md` too; the dynamic area and the protector are building blocks below.
+
+## Hardening
+
+`LeanX86Asm.Program.Hardening` has two syntactic checks of a whole program.
+
+**Shadow-stack compatibility** (`shstkIssues`, `shstkCompatible`), for the SHSTK bit of the CET
+note. With a shadow stack, every `ret` faults unless the return address it pops equals the one
+its `call` pushed, so a function is compatible when it returns only to its caller. The check is
+an abstract interpretation of `%rsp` over each code section entry, in program order, from every
+function entry (a label of a function or global symbol in code, or a `.cfi_startproc`) at
+`d = 8` (the distance from `%rsp` to the CFA):
+
+* `%rsp` may change only by the frame's own operations: `push`/`pop` (`d ± 8`; popping the
+  return address is refused), `subq`/`addq $imm, %rsp`, and with a frame pointer (`%rbp` =
+  CFA - 16, the caller's `%rbp` saved there) `andq $imm, %rsp`, `subq %reg, %rsp` and
+  `movq m(%rbp), %rsp` (`d` becomes unknown) and `leaq k(%rbp), %rsp`, `movq %rbp, %rsp`,
+  `leave` (`d` known again). Any other write of `%rsp` (stack switching, `longjmp`-like code)
+  makes the function incompatible.
+* `ret`, and a jump out of the section entry, to a function entry or to a symbol (a tail call),
+  need `d = 8`. This refuses `push`+`ret` and returning past a frame not torn down.
+* No instruction may write the return-address slot through `%rsp` (at a known `d`) or `%rbp`.
+* The state at a label is the fall-through state, joined with every direct jump to it (a fixed
+  point over loops); a label reached only by an indirect `jmp` takes the state of the indirect
+  jumps before it; code at an unknown state may not `ret` or move `%rsp`.
+
+The check is syntactic: a store through a pointer register that happens to hit the return
+address (a buffer overflow) is invisible to it, and is what the shadow stack catches at run
+time. Every frame `Frame.function` emits (static, realigned, dynamic, protected) passes.
+
+**The stack-protector shape** (`protectorIssues`, under `Target.stackProtector`). Every `ret` in
+a code section must be preceded, after the last label before it, by a canary check
+`movq m, %r; xorq %fs:0x28, %r; jne L` (or `cmpq %fs:0x28, %r`) followed only by epilogue
+instructions (`pop`, `addq $imm, %rsp`, `leaq k(%rbp), %rsp`, `movq %rbp, %rsp`, `leave`), where
+`L` is a label of the same section entry whose next instruction is `call __stack_chk_fail`
+(direct or through the PLT). `Frame.functionWith` emits exactly this for a protected frame.
+Tail calls are not checked; the frame layer emits none. The library cannot add protection to
+code it is given: a backend builds its frames with `Target.frame` (which sets
+`FrameConfig.stackProtector`) and `Frame.functionWith` with `Target.fnOptions`.
+
+Both checks are executable and tested (`tests/HardeningTests.lean`, the frames and hardening
+harnesses); they have no correctness theorems.
 
 ## Building blocks
 
@@ -785,8 +827,9 @@ memory-image conjunct of the precondition. Fragments compose with `Verified.seq`
 linked ones, `Linked.seq`, `Verified.thenLinked` and `Linked.thenVerified`.
 
 Blocks in this section: `Block.copy`/`Block.set`, `Jump.table`, `Const.loadFloat` and the
-constant pool, `Const.zero`, the builtins (`bswap`, `clz`, `ctz`, `trap`, `fabs`, `fneg`) and
-`Select`. Not available yet: `fmin`, `fmax` and the unsigned integer/floating-point
+constant pool, `Const.zero`, the builtins (`bswap`, `clz`, `ctz`, `trap`, `fabs`, `fneg`),
+`Select`, the dynamic area (`Frame.dynAlloc`, `Frame.alloca`, `Frame.mark`, `Frame.release`)
+and the stack protector. Not available yet: `fmin`, `fmax` and the unsigned integer/floating-point
 conversions, which need scalar SSE instructions Kraken lacks (`STATUS.md`, milestone 6). When
 floating-point arithmetic blocks arrive, their theorems assume the default environment (round
 to nearest even, exceptions masked, no DAZ or FTZ), as Kraken has no MXCSR state; `fabs`,
@@ -1293,6 +1336,70 @@ are exact.
   `Const.loadFloatAt_fallsThrough`; for the `xorps` form, `Const.zero_spec` and `zeroAt`
   (`Const.zeroLinked`, weakened to `Post` by `zero_loaded`).
 
+### The dynamic area
+
+`import LeanX86Asm.Frame.Dynamic` (code in `LeanX86Asm.Frame.Code`; the full description is in
+`FRAMES.md`). For a frame with `FrameConfig.dynamic` (which forces the frame pointer; static
+slots are then addressed from `%rbp`). Each takes a `CheckedFrameConfig` and returns
+`Except String Fragment` (code with its `Clobbers`); the contracts are `FragmentSpec`
+theorems about the code.
+
+* `Frame.dynAlloc c size dst lbl (log2Align := 4)`: allocate `size` (`DynSize.reg r`, unchanged,
+  or `DynSize.imm n`, `n < 2^31`) bytes aligned to `2^k`, `k = max 4 log2Align ≤ 30`, below
+  `%rsp`; `%dst` gets the block. The new `%rsp` is `dynTarget C N k O = ((C - N) & -2^k) - O`
+  (`C` the old `%rsp`, `O` the outgoing-argument area), so it stays 16-aligned and later calls
+  find their stack arguments below the block. The word below `%rsp` is read first and every
+  page moved past is probed (stack-clash protection); a size that would wrap the stack pointer
+  traps (`ud2`) before `%rsp` moves. Clobbers `%rsp`, `%r11`, `%dst` and the flags. `lbl` is a
+  fresh label prefix.
+* `Frame.alloca`: `dynAlloc` without a mark; the epilogue frees the block.
+* `Frame.mark c i` / `Frame.release c i`: save `%rsp` in slot `i` / restore it (no flags, only
+  `%rsp` for release). The slot must exist, be at least 8 bytes, 8-aligned, and not outgoing.
+
+Proved (`docs/FRAMES.md`, "Dynamic frames"):
+
+* `dynAllocProg_spec`: the allocation moves `%rsp` from `C` to the target, changes only `%r11`
+  and the flags, and leaves memory satisfying `Reserve d C ⋆ F` (the probes are inside the
+  reservation and rewrite words with their own values); `dynResult_spec` gives `%dst`.
+* `dynBlock_le`, `dynBlock_aligned`, `dynTarget_aligned`: the block lies below the old `%rsp`
+  and is `2^k`-aligned; `%rsp` stays 16-aligned.
+* `FrameInvD.dynAllocProg`: the dynamic frame invariant (static slots from `%rbp`, the slot
+  contents `S`, the save area and return address) holds across an allocation.
+* `mark_spec`, `release_spec`, `mark_dynAlloc_release`: release restores the mark across an
+  allocation, every register but `%r11` and `%dst` as before.
+* `leave_dyn_spec`, `function_correct_dyn`: a dynamic frame's procedure goes from `SysV.Call` to
+  `SysV.Ret` whatever its body left allocated.
+
+Tested by `tests/BlockInvariantsTests.lean` (registers, memory footprint and results from
+random states), the frames harness and the dynamic-stack harness (VLA loops, `alloca`,
+unwinding, guard pages, three code models).
+
+### The stack protector
+
+`import LeanX86Asm.Frame.Protector` (code in `LeanX86Asm.Frame.Code`). With
+`FrameConfig.stackProtector` the frame has an 8-byte canary above every slot and below the
+saved registers (`canary_between`). The guard is the word at `%fs:0x28` (glibc's thread
+control block `stack_guard`).
+
+* The canary store, at the end of the prologue: `movq %fs:40, %r11; movq %r11,
+  canaryOffset(%rsp); xorl %r11d, %r11d`.
+* `Frame.canaryCheck c fail`: `movq canary, %r11; xorq %fs:40, %r11; jne fail` (the canary
+  from `%rbp` in a dynamic frame, else from `%rsp`). Clobbers `%r11` and the flags.
+* `Frame.protectedEpilogue c fail last`: the check, then `Frame.epilogue`.
+* `Frame.failPath fail cm`: `fail: call __stack_chk_fail` in the code model's form (through
+  the PLT in PIC).
+* `Frame.functionWith cfg name body opts` assembles a protected function: the store after the
+  prologue, a protected final epilogue, and the failure path after it (`FnOptions.failLabel`,
+  default `.Lssp_fail.<name>`; `FnOptions.endbr` for `endbr64`, `FnOptions.codeModel`).
+
+Proved (the guard as a cell `Slot g G`, `G = fsBase + 0x28`): `canaryStore_spec` (the slot gets
+`g`, `%r11 = 0`); `canaryCheckProg_rbp`/`_rsp` (`ZF` iff the canary equals `g`, nothing else
+but `%r11` and the flags changed); and the epilogue contract `canaryCheck_contract`: an intact
+canary falls through to the epilogue proper, an overwritten one reaches `fail`. Tested by the
+block-invariants test, the frames harness (protected random frames) and the hardening harness
+(overflows abort in `__stack_chk_fail`, glibc's and a replacement). `Target.stackProtector`
+makes `check` require this shape around every `ret` ("Hardening").
+
 ## JSON
 
 A program can be given as JSON, so that a backend written in any language can target the
@@ -1493,7 +1600,7 @@ structure Target where
   cet : Bool := false                    -- --cet
   landingPads : List Kraken.Label := []  -- tracked indirect branch targets (Linked.landingPads)
   iePic : Bool := false                  -- initial-exec TLS allowed in a shared library
-  stackProtector : Bool := false         -- --stack-protector: refused (milestone 11)
+  stackProtector : Bool := false         -- --stack-protector: every ret guarded by a canary check
 
 def check : Target → Program x86_64 → Except (Array Error) CheckedProgram
 def print : CheckedProgram → String
@@ -1503,7 +1610,7 @@ def emitJson : Target → String → Except (Array String) String       -- decod
 
 `check` runs every checker, reusing them as they are, and reports all errors
 (`Error.program` for a `CheckError` with its position, `Error.instr` for an instruction,
-`Error.branchRange`, `Error.unsupported`):
+`Error.branchRange`, `Error.unsupported`, `Error.stackProtector`):
 
 1. `Program.check` (structural);
 2. `checkInstr t.features` on every instruction (encodable, CPU features enabled);
@@ -1519,8 +1626,13 @@ def emitJson : Target → String → Except (Array String) String       -- decod
    (`narrowReference`);
 4. `Program.checkLink t.codeModel t.iePic` (code-model rules and emitted relocations);
 5. under `cet`, `Program.checkLandingPads` for `Target.cetLandingPads`, below;
-6. `stackProtector` is refused: there is no stack protector before milestone 11, and emitting
-   unprotected code for a protected target would be wrong.
+6. under `stackProtector`, `Hardening.protectorIssues` (see "Hardening"): every `ret` is guarded
+   by a canary check branching to a call of `__stack_chk_fail` (`Error.stackProtector`;
+   `CheckedProgram.stackProtected`).
+
+`print` declares IBT under `cet`, and SHSTK too exactly when `Hardening.shstkCompatible` holds.
+`Target.frame cfg` and `Target.fnOptions` give the frame configuration and function options for
+the target (`stackProtector`, and `endbr64` under `cet`).
 
 **CET landing pads.** Under `cet` the output declares IBT, so every place a tracked
 (non-`notrack`) indirect `jmp` or `call` can reach must start with `endbr64`. **The guarantee
@@ -1604,8 +1716,9 @@ lean-x86asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
 
 reads a JSON program, checks it for the target the options describe (`check`), and writes the
 GNU `as` source (`print`). Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`)
-and `cx16`. `--peephole` (milestone 9), `--emit=obj` (milestone 12) and `--stack-protector`
-(milestone 11) are parsed and refused with "not yet supported"; `--emit=asm` is the default.
+and `cx16`. `--peephole` (milestone 9) and `--emit=obj` (milestone 12) are parsed and refused
+with "not yet supported"; `--emit=asm` is the default. Under `--stack-protector` a `ret` without
+the canary check is a checker error (exit 4).
 The CLI's target has no `landingPads`; under `--cet` the address-taken code labels must be
 landing pads (see "CET landing pads").
 

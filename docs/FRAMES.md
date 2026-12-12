@@ -33,6 +33,7 @@ Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a proced
 | `framePointer` | keep `%rbp` as a frame pointer |
 | `dynamic` | the body allocates on the stack at run time (`Frame.dynAlloc`) |
 | `redZone` (default `true`) | a leaf may keep its frame in the 128-byte red zone |
+| `stackProtector` | a canary between the slots and the saved registers, checked in every epilogue (`--stack-protector`) |
 
 Derived: `fp = framePointer || dynamic || overAligned`, and `realign = overAligned`, where an
 over-aligned frame has a slot with `log2Align > 4`. `pushes` is `saved` without duplicates and
@@ -83,6 +84,17 @@ Proved layout theorems (all for any `cfg`):
 - `static_small`: a static frame is less than a page.
 - `outgoing_first`: the first outgoing-argument slot is at offset 0.
 
+**The canary.** With `stackProtector`, an 8-byte canary slot sits at `canaryOffset =
+alignUp slotArea 8` from the slot area base, above every slot; `extent` (the slots and the
+canary) replaces `slotArea` in the sizes above. A protected frame never uses the red zone, and
+counts as having slots, so its body `%rsp` is 16-byte aligned even in a leaf (the failure call
+is aligned). Proved: `slot_below_canary` (every slot ends at or below the canary),
+`canary_aligned`, `canary_within` (the canary ends at or below `frameSize`, under the saved
+registers) and `canary_between`: for a frame entered with the return address at `E`,
+`B + offset i + size ≤ B + canaryOffset < B + canaryOffset + 8 ≤ E - 8·saves ≤ E`
+(`B = E - frameBytes`), so a contiguous overflow of a local towards higher addresses overwrites
+the canary before any saved register or the return address.
+
 ## Code and CFI (`LeanX86Asm.Frame.Code`)
 
     enter:  pushq %rbp; movq %rsp, %rbp            (fp)
@@ -106,18 +118,17 @@ new `%rsp`:
   `orq $0, (%rsp)`. The remainder (less than a page) is not probed. Unrolled code is
   straight-line and needs no scratch register.
 - The realignment gap is less than a page (alignments are at most a page), and it is probed.
-- `dynAlloc` probes the current `%rsp` first, then every page, then the final `%rsp`.
+- `dynAlloc` first reads the word just below the current `%rsp` (`movq -8(%rsp), %r11`: a
+  load faults on a guard page as a store does), then probes every page it moves `%rsp` down by
+  (`orq $0, (%rsp)`). The remainder (less than a page) is not probed: the next `dynAlloc` reads
+  below `%rsp` first, and a call pushes at `%rsp - 8`.
 
 So the body's first access, a call's return address, or the next `dynAlloc` cannot skip a guard
-page. Two of the probes are redundant, and kept so that the word at `%rsp` is touched after
-every allocation:
-
-- The realignment probe: with `A ≤ 4096`, the realigned `%rsp` and the last push lie in one
-  `A`-aligned block, so in the same page or in adjacent pages.
-- `dynAlloc`'s final probe: the next allocation probes `%rsp` first, and a call pushes at
-  `%rsp - 8`.
-
-The harness confirms the others are needed (see below).
+page. The realignment probe is redundant, and kept so that the word at `%rsp` is touched after
+the realignment: with `A ≤ 4096`, the realigned `%rsp` and the last push lie in one
+`A`-aligned block, so in the same page or in adjacent pages. The harness confirms the others
+are needed (see below). Every word a probe touches is below the `%rsp` it started from, inside
+the callees' reservation, and `orq $0` rewrites it with its own value (`dynAllocProg_spec`).
 
 The CFI comes from the same numbers:
 
@@ -135,7 +146,20 @@ The CFI comes from the same numbers:
   emit an out-of-range immediate (`addq $2147483656, %rsp` for a 2 GiB slot) or a realignment
   above a page, which the single realignment probe would not cover.
 
-The dynamic area is unverified (TODO, milestone 8). Its operations, like the emitters, take a
+**The stack protector.** A protected configuration's prologue ends with the canary store
+(`canaryStore`, at the slot area base): `movq %fs:40, %r11; movq %r11, canaryOffset(%rsp);
+xorl %r11d, %r11d`. The guard is the word at `%fs:0x28` (glibc's x86-64 thread control block
+`stack_guard`), and is not left in a register. Every epilogue starts with the canary check
+(`canaryCheck`): `movq canary, %r11; xorq %fs:40, %r11; jne fail`, with the canary addressed
+from `%rbp` (`canaryRbpOffset`) in a dynamic frame and from `%rsp` otherwise. `fail` is
+`.Lssp_fail.<name>` by default (`FnOptions.failLabel`), and `Frame.functionWith cfg name body
+opts` puts the failure path after the final epilogue: `fail: call __stack_chk_fail` in the
+code model's form (`CodeModel.call`: through the PLT in PIC), under the body's unwind rows.
+`__stack_chk_fail` does not return. The body's early epilogues must be `Frame.protectedEpilogue
+c fail (last := false)`. `FnOptions.endbr` starts the function with `endbr64` (`--cet`);
+`Target.frame` and `Target.fnOptions` (`LeanX86Asm.Interface`) set both from the target.
+
+The dynamic area's contracts are in `LeanX86Asm.Frame.Dynamic` (below). Its operations, like the emitters, take a
 `CheckedFrameConfig`: a configuration with a proof that it passes `FrameConfig.check`, built by
 `FrameConfig.checked cfg : Except String CheckedFrameConfig`. So they cannot be used with a
 configuration that `Frame.function` would reject (for example a dynamic, over-aligned one, whose
@@ -144,23 +168,31 @@ configuration that `Frame.function` would reject (for example a dynamic, over-al
 - `Frame.mark c i` saves `%rsp` into slot `i`, and `Frame.release c i` restores it. The
   frame must be dynamic. The slot must exist, have at least 8 bytes, be 8-byte aligned, and not
   be an outgoing-argument slot.
-- `Frame.dynAlloc c size dst lbl (log2Align := 4)` allocates `%size` bytes aligned to
-  `2^max 4 log2Align` (up to `2^30`). The block is `(%rsp - %size)` rounded down to the
-  alignment. The new `%rsp` is the block minus the outgoing-argument area, so the block is
-  below every slot, later calls find their stack arguments at `%rsp` below it, and `%rsp`
-  stays 16-byte aligned. `%dst` must not be `%rsp`, `%rbp` (the frame pointer and CFA base) or
-  `%size`, and `%size` must not be `%rsp`. Probing is described above.
+- `Frame.dynAlloc c size dst lbl (log2Align := 4)` allocates `size` bytes (a register,
+  unchanged, or a constant below `2^31`: `DynSize`) aligned to `2^max 4 log2Align` (up to
+  `2^30`), and leaves the block's address in `%dst`. The block is `(%rsp - size)` rounded down
+  to the alignment. The new `%rsp` is the block minus the outgoing-argument area, so the block
+  is below every slot, later calls find their stack arguments at `%rsp` below it, and `%rsp`
+  stays 16-byte aligned. The scratch register is `%r11` (`dynScratch`). `%dst` must not be
+  `%rsp` or `%rbp` (the frame pointer and CFA base); it may be the size register or `%r11`, as
+  it is written last. A size register must not be `%rsp` or `%r11`. Probing is described
+  above. `Frame.alloca` is `dynAlloc` without a mark: `Frame.leave` frees the block.
 
-  The target is computed before `%rsp` moves:
+  The target is computed in `%r11` before `%rsp` moves:
 
-      movq %rsp, %dst; subq %size, %dst; jb ovf      (the block start, unless it wraps)
-      andq $-2^k, %dst; subq $O, %dst; jb ovf        (the new %rsp, unless it wraps)
-      negq %dst; addq %rsp, %dst                     (the distance %rsp - new %rsp)
+      movq -8(%rsp), %r11                            (probe below %rsp)
+      movq %rsp, %r11; subq size, %r11; jb ovf       (the block start, unless it wraps)
+      andq $-2^k, %r11; subq $O, %r11; jb ovf        (the new %rsp, unless it wraps)
+      negq %r11; addq %rsp, %r11                     (the distance %rsp - new %rsp)
+    probe: cmpq $4096, %r11; jb done
+      subq $4096, %rsp; orq $0, (%rsp); subq $4096, %r11; jmp probe
+    ovf: ud2
+    done: subq %r11, %rsp
+      leaq O(%rsp), %dst
 
-  The probe loop then moves `%rsp` down a page at a time while the remaining distance is at
-  least a page, and finally by the rest. If either subtraction borrows (a size above `%rsp`, or
-  a block too close to address 0 for the outgoing area), the code branches to a `ud2` before
-  `%rsp` has moved, so the stack pointer never wraps around the address space.
+  If either subtraction borrows (a size above `%rsp`, or a block too close to address 0 for the
+  outgoing area), the code branches to the `ud2` before `%rsp` has moved, so the stack pointer
+  never wraps around the address space.
 
 ## Contracts (`LeanX86Asm.Frame.Spec`)
 
@@ -168,8 +200,8 @@ These are proved for every **static** configuration (`cfg.static`: no dynamic ar
 realignment, and `frameSize` below a page). That covers any callee-saved set, with or without a
 frame pointer, and in the red zone or not. Proofs for frames of a page or more, whose probes
 are unrolled straight-line code, are left for milestone 8 along with realignment; the harness
-covers them now. `e` is the stack the body reserves for callees. `hd` requires
-`frameBytes + e < 2^64`.
+covers them now. Dynamic frames are below ("Dynamic frames"). `e` is the stack the body
+reserves for callees. `hd` requires `frameBytes + e < 2^64`.
 
 - `FrameInv cfg e R ra t s` is the frame invariant in the body, for entry state `t`:
   - The entry `%rsp` `E` satisfies `E ≡ 8 (mod 16)`.
@@ -306,9 +338,49 @@ The proofs step each instruction once with `kstep` for an arbitrary register (`p
 saved registers (`pushes_spec`, `pops_spec`). The only axioms are `propext`,
 `Classical.choice` and `Quot.sound`.
 
-Not proved yet (TODO, milestone 8): the realigned prologue and epilogue (`andq`, and
-`leaq` from `%rbp`), probed allocations, `dynAlloc`, `mark` and `release`, and the CFI. The
-harness checks them instead.
+**Dynamic frames (`LeanX86Asm.Frame.Dynamic`).** `enter_spec_gen` is `enter_spec` for every
+configuration without realignment whose slot area is below a page, dynamic ones included.
+
+- `FrameInvD cfg e S R ra t s` is the frame invariant of a dynamic frame: as `FrameInvS`, but
+  `%rsp` is anywhere in `[B - e, B]` (`B` the slot area base; the dynamic area is
+  `[%rsp, B)`, taken from the callees' reservation `Reserve e B`), and `%rbp = E - 8` always.
+  `FrameInvS.toD` gives it at the end of the prologue. Static slots are addressed from `%rbp`,
+  which nothing in the dynamic area changes, so `S` (the slots' contents) is preserved by every
+  allocation.
+- `dynAllocProg_spec`: from `%rsp = C` and `Reserve d C ⋆ F`, the allocation sequence ends with
+  `%rsp = dynTarget C N k O = ((C - N) & -2^k) - O`, only `%r11` and the flags changed, and
+  memory still `Reserve d C ⋆ F` (the probes are inside it and change nothing). The probe loop
+  is proved by strong induction on the remaining distance (`dynLoop_run`). Side conditions: no
+  borrow (`N ≤ C` and `O ≤ (C - N) & -2^k`), and the target at least 8 bytes into the
+  reservation (`d`) for the first probe.
+- `dynBlock_le`, `dynBlock_aligned`, `dynTarget_aligned`: the block `[T + O, T + O + N)` lies
+  below the old `%rsp`, is `2^k`-aligned, and `%rsp` stays 16-aligned (`k ≥ 4`, `O % 16 = 0`).
+  `dynResult_spec`: `leaq O(%rsp), %dst` gives the block.
+- `FrameInvD.dynAllocProg`: an allocation whose target stays in the reservation keeps
+  `FrameInvD` (every register but `%rsp` and `%r11` unchanged).
+- `mark_spec`, `release_spec`, `mark_dynAlloc_release`: `mark` (save `%rsp` in an
+  `%rbp`-addressed slot), an allocation, its result and `release` leave `%rsp`, `%rbp` and
+  every other register but `%r11` and `%dst` as before, and memory as before (the mark slot now
+  holding the old `%rsp`): release restores the mark.
+- `leave_dyn_spec`: the epilogue of a dynamic frame (`leaq -8p(%rbp), %rsp`, pops) takes
+  `FrameInvD` (any slot contents `S` that imply ownership of the slot area) to `AfterLeave`, so
+  `function_correct_dyn`: prologue, a body that takes `FrameInvD` to `FrameInvD` (allocating
+  and releasing as it likes), epilogue and `ret` go from `SysV.Call` to `SysV.Ret`, whatever
+  the body left allocated.
+
+**Stack protector (`LeanX86Asm.Frame.Protector`).** The guard is a separation-logic cell
+`Slot g G` at `G = fsBase + 0x28`.
+
+- `canaryStore_spec`: the canary store copies `g` into the canary slot and leaves `%r11 = 0`.
+- `canaryCheckProg_rbp`, `canaryCheckProg_rsp`: the comparison leaves `%r11 = c ^ g` and sets
+  `ZF` exactly when the canary `c` equals `g` (`CheckPost`), changing nothing else but the flags.
+- `canaryCheck_branch`, `canaryCheck_contract` (the epilogue contract): the check followed by
+  `jne fail` and code defining `fail` reaches the instruction after the `jne` when `c = g`, and
+  the label `fail` (the `__stack_chk_fail` call) when `c ≠ g`.
+
+Not proved yet: the realigned prologue and epilogue (`andq`, and `leaq` from `%rbp`), probed
+static allocations (a page or more), the canary store and check inside `function_correct`
+(they are proved as blocks), and the CFI. The harness checks them instead.
 
 ## Harness (`tests/frames/`)
 
@@ -371,8 +443,8 @@ directory):
      with `%rsp` unchanged.
 
    Removing the static allocation's page probes, the `dynAlloc` loop probes, or `dynAlloc`'s
-   first probe makes these checks fail. Removing the realignment probe or `dynAlloc`'s final
-   probe does not, because those two are redundant (see "Stack-clash protection").
+   first probe makes these checks fail. Removing the realignment probe does not, because it is
+   redundant (see "Stack-clash protection").
 4. `check_cfi.py` checks the unwind rows at every instruction against an independent abstract
    interpretation of the disassembly. It checks the CFA rule, each callee-saved register rule,
    and the return address.
@@ -383,3 +455,29 @@ directory):
      or an added `.cfi_undefined`.
 
 CI runs 300 cases × 2 seeds. Nightly runs ten fresh seeds of 2000 cases.
+The frames harness also generates protected frames (`stackProtector`, with early protected
+epilogues), functions starting with `endbr64`, and constant `dynAlloc` sizes, and runs the
+hardening checks (`Hardening.shstkIssues`, `Hardening.protectorIssues`) on every function.
+
+**Dynamic stack (`tests/dynstack/run.sh [quick|long] [SEED...]`).** `dynstack-gen` emits, through
+`emit`, dynamic-frame functions in each code model (`-no-pie`, PIE, a shared library loaded by
+a PIE); the C driver runs VLA-style loops (mark, allocate, release, many times: `%rsp` must come
+back), `alloca` lifetimes (blocks live until the return, then freed by the epilogue), unwinding
+through dynamic frames, and the guard-page checks above. CI runs `quick`, nightly `long`.
+
+**Hardening (`tests/hardening/run.sh`).** `GNU_STACK` is non-executable in every object and
+linked output; the CET note is IBT+SHSTK on compatible objects, IBT alone with an incompatible
+function, absent without `--cet`, and ANDed at link with C objects compiled with and without
+`-fcf-protection`; every indirect-branch target in linked CET outputs starts with `endbr64`;
+protected functions return normally with an intact canary and abort through `__stack_chk_fail`
+(glibc's, and the driver's own) on an overflow, with and without a frame pointer and in a
+dynamic frame.
+
+**Block invariants (`tests/BlockInvariantsTests.lean`, in `lake test`).** Each frame block
+(enter, the epilogues, mark, release, dynAlloc/alloca, the canary store and check) runs in
+Kraken's executable semantics from random states, in dynamic and protected configurations:
+registers outside the declared clobbers are unchanged, no byte outside the block's write region
+changes, the result is as specified (the `dynTarget` formula, alignment, release restoring the
+mark, `ZF` iff the canary is intact and the failure label reached exactly when it is not), and
+the CFI rows match the frame at every instruction boundary. `LXA_BLOCK_STATES` and
+`LXA_BLOCK_SEED` vary it; nightly runs 3000 states.
