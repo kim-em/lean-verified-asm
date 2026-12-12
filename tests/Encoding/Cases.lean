@@ -505,7 +505,8 @@ def accepted (m : Mode) : G (List Case) := do
   for mk in movOps do
     out := add (xpairs.map fun (d, s) => sse (mk (.avx d) (.avx s))) out
     out := add (xmemPairs.flatMap fun (x, a) => [sse (mk (.avx x) (.mem a)), sse (mk (.mem a) (.avx x))]) out
-  for mk in [AvxOperation.addps (w := .W128), .subps, .paddd] do
+  for mk in [AvxOperation.addps (w := .W128), .subps, .paddd, .andps, .andpd, .andnps, .andnpd,
+      .orps, .orpd, .xorps, .xorpd, .pand, .pandn, .por, .pxor] do
     out := add (xpairs.map fun (d, s) => sse (mk (.avx d) (.avx s))) out
     out := add (xmemPairs.map fun (x, a) => sse (mk (.avx x) (.mem a))) out
   out := add ((pairs m (pairs m xmms (xs ++ few.map .mem)) ((← u8Samples m) ++ [-1, -128])).map

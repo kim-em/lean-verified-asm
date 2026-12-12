@@ -624,6 +624,10 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
   | .sseOp op, [.xmm d, s] => do
     let (mp, b) : Bool × UInt8 := match op with
       | .addps => (false, 0x58) | .subps => (false, 0x5C) | .paddd => (true, 0xFE)
+      | .andps => (false, 0x54) | .andpd => (true, 0x54) | .andnps => (false, 0x55)
+      | .andnpd => (true, 0x55) | .orps => (false, 0x56) | .orpd => (true, 0x56)
+      | .xorps => (false, 0x57) | .xorpd => (true, 0x57) | .pand => (true, 0xDB)
+      | .pandn => (true, 0xDF) | .por => (true, 0xEB) | .pxor => (true, 0xEF)
     withModRM { pfx0 with opsize := mp } false [0x0F, b] { num := ← xmmOf (.xmm d) }
       (← encodeRm aw (← xmmRmOf s))
   | .pshufd, [.xmm d, s, .imm v] =>

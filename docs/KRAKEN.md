@@ -7,7 +7,7 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`b20d11486`): `bump/v4.37.0-rc2` with every topic
+- **Integration branch:** `integration` (`bc1dada04`): `bump/v4.37.0-rc2` with every topic
   branch below merged (`--no-ff`). This repository pins it.
 
 Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the human),
@@ -27,6 +27,7 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | AT&T printing `as` assembles to the intended instruction: SDM `nop 2..9`, `%eip` and `addr32`, `.rel k` branches relative to `.` | `fix/att-printer-encodability` | on the fork | `6dc6cf042`, merged at `95c6f418d`; fixes program-layer gaps 4 and 6 and integer branch targets (gap 3), and encoder gaps 8, 9 and 11 |
 | `bt`, `bts`, `btr` | `x64-bt-family` | on the fork | `bbad0b3d0`; shares `MachineData.bitTest` with `btc` |
 | `notrack` prefix on `jmp`/`call` | `x64-notrack` | on the fork | `notrack : Bool` on `Operation.jmp`/`call`; the parser rejects it on direct branches (`245316d6e`), the AST does not (the encoder and the program checker do) |
+| legacy SSE/SSE2 packed bitwise `andps`/`andpd`/`andnps`/`andnpd`/`orps`/`orpd`/`xorps`/`xorpd`/`pand`/`pandn`/`por`/`pxor` | `x64-sse-bitwise` | on the fork | `40388ac62`, merged into `integration` at `bc1dada04`; 128-bit AND, `(NOT dst) AND src`, OR, XOR; bits 128 and up of the destination kept (legacy SSE); a memory source must be 16-byte aligned (`#GP` otherwise); flags unchanged. Fixes milestone-6 gaps B2 and J1 (`fabs`/`fneg`, the `xorps` zero) and the bitwise part of encoder gap 12 |
 
 Commits made directly on `integration` (interactions between topic branches, carried by the
 second of the two branches when that one is offered upstream):
@@ -97,7 +98,7 @@ gap 3 fixed for integer targets only, gaps 1, 2, 5 and 8 open.
 
 ## Kraken gaps found by the encoder (milestone 3)
 
-Status at the pinned `b20d11486`:
+Status at the pinned `bc1dada04`:
 
 8. ~~Printer: `nop N` is read by GNU `as` as a memory operand.~~ Fixed for 1–9 bytes (the SDM's
    forms); 10 and 11 bytes (GNU `as`'s padding `nop`s) still print as `nop N`, and the oracle
@@ -109,8 +110,9 @@ Status at the pinned `b20d11486`:
 11. ~~Printer: `jmp`/`call` to `.rel (.int64 k)` prints `jmp k`.~~ Fixed (`.`-relative). A
     `.rel` displacement that is an unanchored symbol prints as `jmp .+5+sym`, which `as`
     rejects; the oracle leaves those to the round-trip test.
-12. Missing: scalar SSE arithmetic/compares/conversions, `andps`-family bitwise ops (waiting on
-    kim-em/lean-x86-float#1). ~~`notrack`, `bt`/`bts`/`btr`~~ added.
+12. Missing: scalar SSE arithmetic/compares/conversions (waiting on
+    kim-em/lean-x86-float#1). ~~`notrack`, `bt`/`bts`/`btr`, the `andps`-family bitwise
+    ops~~ added (the bitwise ops by `x64-sse-bitwise`, pinned `bc1dada04`).
 
 ## Kraken gaps found by the link model (milestone 4)
 
@@ -181,9 +183,9 @@ The three sections below are by area. The distinct gaps, as candidates for fork 
   instruction whose register is a variable, and Kraken has no `get64`/`set64` simp set for
   distinct symbolic registers. `LeanX86Asm/Step.lean` and `LeanX86Asm/Block/Spec.lean` step by
   hand.
-- **Legacy SSE bitwise operations** (B2, J1): no `andps`/`andnps`/`orps`/`xorps`, the `pd`
-  forms, `pand`/`pandn`/`por`/`pxor`, `vxorps`/`vpxor`. Blocks `fabs`/`fneg` and the `xorps`
-  zero.
+- ~~**Legacy SSE bitwise operations** (B2, J1)~~: fixed by `x64-sse-bitwise` (pinned
+  `bc1dada04`); `fabs`/`fneg` and the `xorps` zero are implemented. The VEX forms
+  (`vxorps`/`vpxor`) are still missing, and not needed.
 - **Scalar SSE arithmetic, comparisons and conversions** (B3; encoder gap 12): blocks
   `fmin`/`fmax` and the unsigned conversions (kim-em/lean-x86-float#1).
 - **Non-closed fragments at a symbolic position** (J2, feasibility gaps 4 and 6) and **data
@@ -205,9 +207,10 @@ B1. **`kstep` with symbolic registers.** On an instruction whose register is a v
    `get64_set64_self`/`get64_set64_ne` simp lemmas. `LeanX86Asm/Step.lean` adds those and one
    stepping lemma per instruction form used (from `step_at` and `simp` on the
    interpretation), stating the next state with `set64` and `mergeLow`.
-B2. **No legacy SSE bitwise operations.** `AvxOperation` has no `andps`/`andnps`/`orps`/`xorps`,
-   `andpd`/`andnpd`/`orpd`/`xorpd` or `pand`/`pandn`/`por`/`pxor`, so `fabs`/`fneg` (and
-   register clears with `xorps`) cannot be expressed. `fabs`/`fneg` are deferred.
+B2. ~~**No legacy SSE bitwise operations.**~~ Fixed by `x64-sse-bitwise` (pinned `bc1dada04`):
+   `fabs`/`fneg` (`LeanX86Asm/Builtin/Float.lean`) use `andps`/`andpd`/`xorps`/`xorpd`, with the
+   mask built in a general-purpose register (no pool, so the fragments stay closed). Stepping
+   them needed one lemma per form in `LeanX86Asm/Step.lean` (B1).
 B3. **No scalar SSE arithmetic, comparisons or conversions** (`minsd`/`maxsd`, `ucomisd`/
    `comisd`, `cvtsi2sd`/`cvttsd2si`, `addsd`, …, and their `ss` forms; the existing plan item
    for milestone 3, waiting on kim-em/lean-x86-float#1). `fmin`/`fmax` and the unsigned
@@ -256,8 +259,10 @@ C5. There is no `Effects.All` monotonicity or `Clobbers`-style frame lemma for r
 
 Lettered to avoid clashing with other milestone-6 areas.
 
-J1. **No vector XOR.** `AvxOperation` has no `xorps`, `xorpd`, `pxor`, `vxorps` or `vpxor`,
-    so `Const.loadFloat` loads +0.0 from the constant pool instead of `xorps %xmm, %xmm`.
+J1. ~~**No vector XOR.**~~ Fixed by `x64-sse-bitwise` (pinned `bc1dada04`): `Const.zero`
+    (`LeanX86Asm/Const/Zero.lean`) is `xorps %xmm, %xmm`. `Const.loadFloat` itself still
+    loads +0.0 from the pool; choosing `Const.zero` for it (`Const.isPosZero`) is up to the
+    caller until the linked-fragment revision is merged.
 J2. **No running a non-closed fragment at a symbolic position.** `kstep` steps only literal
     indices of a concrete program, and the lifting lemmas need label-closed parts (feasibility
     gaps 4 and 6), so there is no lemma to run a fragment with external labels in the middle
