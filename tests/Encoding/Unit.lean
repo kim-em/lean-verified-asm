@@ -388,6 +388,12 @@ def edgeFailures : List String :=
         encode (ins .W8 (.add (.mem (got seg (-4))) (.imm (i64 1)))) matches .error (.unsupported _) ∧
         encode (ins .W64 (.jmp (.mem (got seg)) false)) matches .error (.unsupported _) ∧
         encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem { ripE (.sym .tlsgd "s") with seg })))) matches .ok _),
+    ("jrcxz and short branches take no modifier (unencodable)",
+      let tgt (m : SymModifier) : Value := .sym "s" 0 (some .finish) (some m)
+      [SymModifier.got, .plt, .gottpoff, .tlsgd, .tlsld].all fun m =>
+        encodeNorm .short { mnem := .jrcxz, args := [.imm (tgt m)] } matches .error (.modifierField ..) ∧
+        encodeNorm .short { mnem := .jmp, args := [.imm (tgt m)] } matches .error (.modifierField ..) ∧
+        encodeNorm .short { mnem := .jcc .z, args := [.imm (tgt m)] } matches .error (.modifierField ..)),
     ("a PC-relative addend wraps to signed 64 bits after the PC adjustment",
       (encode (ins .W64 (.call (.rel (ripRel (.add (.sym .plt "f") (i64 (-2 ^ 63))))) false))).toOption.map (·.fixups) ==
         some [{ offset := 1, kind := .plt32, symbol := "f", addend := 2 ^ 63 - 4 }] ∧

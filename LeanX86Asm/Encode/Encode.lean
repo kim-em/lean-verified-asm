@@ -256,7 +256,8 @@ target minus the end of the instruction): `sym + k - .` (anchored at the end, as
 a label) is a PC-relative field, but an unanchored `sym + k` is the displacement's absolute
 value, so it gets an absolute field (`R_X86_64_32S`, as the processor sign-extends it). There is
 no relocation that checks a signed 8-bit absolute value, so the short form rejects that case. A
-`@PLT` target needs the near form. No other modifier is allowed in a branch displacement: GNU
+`@PLT` target needs the near form, and no modifier fits a rel8 field (`jrcxz`, a short `jmp` or
+`jcc`: unencodable, as for GNU `as`). No other modifier is allowed in a branch displacement: GNU
 `as` rejects `jmp`/`jcc sym@GOTPCREL` (the GOT-indirect branch is `jmp *sym@GOTPCREL(%rip)`),
 which is unencodable when `gotRejected`, and the remaining ones (`call sym@GOTPCREL`,
 `jmp sym@gottpoff`, ..., which `as` accepts and which branch into data) are not supported. -/
@@ -268,7 +269,8 @@ def relField (bytes : Nat) (v : Value) (gotRejected : Bool := false) : Except En
   | .sym s k (some a) none => symField bytes false s k (some a) none
   | .sym s k (some a) (some .plt) => symField bytes false s k (some a) (some .plt)
   | .sym _ _ (some _) (some m) =>
-    if m = .got ∧ gotRejected then .error (.modifierField m "a jmp or jcc displacement")
+    if bytes = 1 then .error (.modifierField m "a rel8 branch displacement")
+    else if m = .got ∧ gotRejected then .error (.modifierField m "a jmp or jcc displacement")
     else .error (.unsupported s!"a branch displacement with @{m}")
   | .sym _ _ none (some m) => .error (.unsupported s!"a branch displacement with @{m}")
   | .sym s k none none =>

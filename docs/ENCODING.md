@@ -87,7 +87,7 @@ them (elsewhere `unsupported`), and a direct branch target takes only `@PLT`: GN
 `jmp`/`jcc sym@GOTPCREL` (unencodable, `modifierField`; the GOT-indirect branch is
 `jmp *sym@GOTPCREL(%rip)`), and the other modifiers on a direct branch (`call sym@GOTPCREL`,
 `jmp sym@gottpoff`, ..., which `as` accepts and which branch into data) are `unsupported`;
-`@PLT` in a short branch, `@tpoff` or `@dtpoff` in a zero-extended 32-bit field (an imm32 of a
+any modifier in a rel8 branch field (`jrcxz`, a short `jmp` or `jcc`), `@tpoff` or `@dtpoff` in a zero-extended 32-bit field (an imm32 of a
 32-bit operation, a disp32 at a 32-bit address size or of a 16- or 32-bit `lea`), an 8- or 16-bit
 field or a `%rip`-relative one, and
 `@gottpoff`/`@tlsld` in an SSE instruction are unencodable (`modifierField`); GNU `as` rejects
@@ -272,7 +272,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   chosen form's range; `nop` lengths outside 1–11; `ymm`/`zmm`/`xmm16`–`xmm31` and memory
   destinations in legacy SSE instructions; `notrack` on anything but an indirect `jmp`/`call`,
   or with a segment override (`notrackNotAllowed`); relocation modifiers in fields no relocation
-  of theirs fills, and `jmp`/`jcc` to `sym@GOTPCREL` (`modifierField`, see *Relocation kinds*).
+  of theirs fills (a rel8 branch field takes none), and `jmp`/`jcc` to `sym@GOTPCREL`
+  (`modifierField`, see *Relocation kinds*).
 
 `checkInstr_ok_iff`: `checkInstr fs i bs movabs = .ok f ↔ encode i bs movabs = .ok f ∧ ∀ f ∈ features i, f ∈ fs`.
 
