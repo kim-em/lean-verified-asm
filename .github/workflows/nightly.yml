@@ -62,5 +62,8 @@ jobs:
       - name: Jump-table and constant-pool harness (long, several seeds)
         run: for seed in 1 2 $(date +%j); do tests/jump-harness.sh long "$seed"; done
 
+      - name: Dynamic-stack harness (long, several seeds)
+        run: tests/dynstack/run.sh long 1 2 $(date +%j)
+
       - name: Audit
         run: lake build audit && lake exe audit && scripts/audit_source.py
