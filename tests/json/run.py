@@ -202,7 +202,10 @@ def cli_case(v, tmp, case, idx):
     # error-count summary).
     if "line" in case:
         # Strictly after the line of the last match.
-        start = r.stderr.find("\n", pos) + 1 if pos else 0
+        if pos == 0 or r.stderr[pos - 1] == "\n":
+            start = pos  # the last match ended its line: the next line starts here
+        else:
+            start = r.stderr.find("\n", pos) + 1
         if start == 0 and pos or case["line"] not in r.stderr[start:].splitlines():
             return fail(f"{name}: stderr has no line {case['line']!r} after the diagnostics: {r.stderr.strip()}")
     if exp_exit != 0:
