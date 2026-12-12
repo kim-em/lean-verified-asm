@@ -36,7 +36,8 @@ def RelocKind.range : RelocKind → Option (Int × Int)
   | .abs32 => some (0, 2 ^ 32 - 1)
   | .abs32s => some (-2 ^ 31, 2 ^ 31 - 1)
   | .pc8 => some (-2 ^ 7, 2 ^ 7 - 1)
-  | .pc16 => some (-2 ^ 15, 2 ^ 15 - 1)
+  -- `R_X86_64_PC16` too (checked with `ld` the same way); `_PC8` and `_PC32` are signed.
+  | .pc16 => some (-2 ^ 16, 2 ^ 16 - 1)
   | .pc32 => some (-2 ^ 31, 2 ^ 31 - 1)
   | .abs64 | .pc64 => none
 

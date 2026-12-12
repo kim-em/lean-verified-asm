@@ -238,8 +238,11 @@ def _root_.CondCode.ofNum (n : Nat) : CondCode :=
 def _root_.PrefetchLevel.digit : PrefetchLevel → Nat
   | .nta => 0 | .t0 => 1 | .t1 => 2 | .t2 => 3
 
-/-- The SDM's recommended multi-byte `nop` forms (Vol. 2B, `NOP`, Table 4-12), as whether they
-start with an `0x66` prefix and the remaining bytes. -/
+/-- The single-instruction `nop` forms, as whether they start with an `0x66` prefix and the
+remaining bytes: up to 9 bytes the SDM's recommended forms (Vol. 2B, `NOP`, Table 4-12); 10 and
+11 bytes the 9-byte form with a CS prefix and with another `66` before it, the longest single
+`nop`s GNU `as` emits as alignment padding (observed as a black box; `.nops` rejects a single
+`nop` longer than 11 bytes). -/
 def nopBytes : Nat → Option (Bool × List UInt8)
   | 1 => some (false, [0x90])
   | 2 => some (true, [0x90])
@@ -250,6 +253,8 @@ def nopBytes : Nat → Option (Bool × List UInt8)
   | 7 => some (false, [0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00])
   | 8 => some (false, [0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00])
   | 9 => some (true, [0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00])
+  | 10 => some (true, [0x2E, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00])
+  | 11 => some (true, [0x66, 0x2E, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00])
   | _ => none
 
 /-- Mnemonics without an operand size: their `size` is `W64`. -/

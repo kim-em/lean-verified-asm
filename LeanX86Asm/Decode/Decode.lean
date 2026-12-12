@@ -64,7 +64,8 @@ def leU (n : Nat) : D Int := do return ((← leNat n : Nat) : Int)
 /-- `n` bytes, little-endian, sign-extended. -/
 def leInt (n : Nat) : D Int := do return signed (8 * n) (← leNat n)
 
-/-- Legacy prefixes, in any order, each at most once. -/
+/-- Legacy prefixes, in any order, each at most once, except that `66` may repeat (and `2E`
+occur), which `done` allows on `nop` only. -/
 def parsePrefixes (p : Prefixes) : List UInt8 → Except DecodeError (Prefixes × List UInt8)
   | [] => .ok (p, [])
   | b :: rest =>
@@ -73,11 +74,13 @@ def parsePrefixes (p : Prefixes) : List UInt8 → Except DecodeError (Prefixes �
     | 0x64 => if p.seg.isNone then parsePrefixes { p with seg := some .fs } rest else dup
     | 0x65 => if p.seg.isNone then parsePrefixes { p with seg := some .gs } rest else dup
     | 0x67 => if !p.addr32 then parsePrefixes { p with addr32 := true } rest else dup
-    | 0x66 => if !p.opsize then parsePrefixes { p with opsize := true } rest else dup
+    | 0x66 => if !p.opsize then parsePrefixes { p with opsize := true } rest
+      else parsePrefixes { p with extra66 := p.extra66 + 1 } rest
+    | 0x2E => if !p.cs then parsePrefixes { p with cs := true } rest else dup
     | 0xF0 => if !p.lock then parsePrefixes { p with lock := true } rest else dup
     | 0xF2 => if p.rep.isNone then parsePrefixes { p with rep := some .f2 } rest else dup
     | 0xF3 => if p.rep.isNone then parsePrefixes { p with rep := some .f3 } rest else dup
-    | 0x26 | 0x2E | 0x36 | 0x3E => .error (.invalid "a CS/DS/ES/SS segment prefix")
+    | 0x26 | 0x36 | 0x3E => .error (.invalid "a DS/ES/SS segment prefix")
     | _ => .ok (p, b :: rest)
 
 /-- The decoding context: legacy prefixes and the REX prefix. -/
@@ -175,6 +178,8 @@ def done (c : Ctx) (u : Uses) (mnem : Mnem) (size : Width) (args : List (Arg Int
   let n : NormInstr Int := { mnem, size, addr := c.aw, lock := c.pfx.lock, rep, args }
   if c.pfx.addr32 ∧ !(n.hasMem || mnem.usesAddrSize) then fail "an unused 0x67 prefix"
   if c.pfx.seg.isSome ∧ !n.hasMem then fail "a segment prefix without a memory operand"
+  if (c.pfx.cs || c.pfx.extra66 != 0) ∧ !(mnem matches .nop _) then
+    fail "a CS or repeated 66 prefix outside nop"
   if c.pfx.lock ∧ !(mnem.lockable && (args.head?.map Arg.isMem).getD false) then
     fail "a lock prefix on an instruction that isn't lockable or has no memory destination"
   return n
@@ -477,8 +482,8 @@ def decode1 (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     | _, _ => fail "an unsupported FE/FF form"
   | _ => fail s!"opcode {o}"
 
-/-- Decode the instruction at the start of `bs`: the instruction and its length. -/
-def decodeList (bs : List UInt8) : Except DecodeError (NormInstr Int × Nat) := do
+/-- Decode the instruction at the start of `bs`, without the length limit. -/
+def decodeCore (bs : List UInt8) : Except DecodeError (NormInstr Int × Nat) := do
   let (pfx, rest) ← parsePrefixes {} bs
   let (rex, rest) := match rest with
     | b :: rest' => if 0x40 ≤ b.toNat ∧ b.toNat < 0x50 then
@@ -488,6 +493,15 @@ def decodeList (bs : List UInt8) : Except DecodeError (NormInstr Int × Nat) := 
     | [] => (none, [])
   let (n, rest) ← (decode1 { pfx, rex } bs.length).run rest
   return (n, bs.length - rest.length)
+
+/-- Decode the instruction at the start of `bs`: the instruction and its length. An
+instruction is at most 15 bytes long (SDM Vol. 2A, chapter 2), so only the first 15 bytes are
+read; an instruction that would need more is invalid. -/
+def decodeList (bs : List UInt8) : Except DecodeError (NormInstr Int × Nat) :=
+  match decodeCore (bs.take 15) with
+  | .error .truncated =>
+    .error (if 15 < bs.length then .invalid "an instruction longer than 15 bytes" else .truncated)
+  | r => r
 
 /-- Decode the instruction at offset `pc` of `bs` (at most 15 bytes are read). -/
 def decode (bs : ByteArray) (pc : Nat) : Except DecodeError (NormInstr Int × Nat) :=

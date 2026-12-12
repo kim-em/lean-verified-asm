@@ -13,7 +13,7 @@ decoding its bytes gives back `n` and the encoding's length. It is proved here f
 * the branches to a constant displacement (`jcc`, `jmp`, `call`), in both branch forms, for
   every displacement in range;
 * the instructions without operands (`ret`, `leave`, `ud2`, `hlt`, `endbr64`, `mfence`, `cld`,
-  `std`, and `nop` of every length the encoder accepts), at the default 64-bit size
+  `std`, and `nop` of every length the encoder accepts, 1 to 11 bytes), at the default 64-bit size
   (`inverts_nullary`), and the 16-bit `leave` (`inverts_leave`);
 * `push`/`pop` of every register, at both operand sizes.
 
@@ -132,7 +132,8 @@ macro "branch_simp" h:ident hr:ident : tactic => `(tactic|
   simp [encodeNorm, NormInstr.lift, Arg.map, $hr:ident, plain, Mnem.sizeless, NormInstr.hasMem,
     Mnem.usesAddrSize, Arg.isMem, relEnc, BranchSize.bytes, CondCode.num, jccOpcode, jmpOpcode,
     Encoding.serialize, Encoding.head, Prefixes.bytes, Field.bytes, Field.fixups, Field.size,
-    Encoding.size, decodeList, parsePrefixes, decode1, decode0F, $h:ident, done, Ctx.w, Ctx.aw,
+    Encoding.size, decodeList, decodeCore, List.take_of_length_le, leBytes_length, parsePrefixes,
+    decode1, decode0F, $h:ident, done, Ctx.w, Ctx.aw,
     CondCode.ofNum])
 
 theorem _root_.CondCode.num_lt (cc : CondCode) : cc.num < 16 := by cases cc <;> decide
@@ -166,13 +167,22 @@ theorem decode0F_jcc32 (c : Ctx) (total n : Nat) (hn : n < 16) (tail : List UInt
   rw [ite_of_not (by omega), ite_of (by omega)]
   simp only [Nat.add_sub_cancel_left, StateT.run_bind]
 
+/-- On at most 15 bytes, `decodeList` is `decodeCore`. -/
+theorem decodeList_eq (bs : List UInt8) (h : bs.length ≤ 15) : decodeList bs = decodeCore bs := by
+  unfold decodeList
+  rw [List.take_of_length_le h]
+  split
+  · rename_i heq
+    rw [heq, if_neg (by omega)]
+  · rfl
+
 /-- Decoding an instruction without prefixes. -/
-theorem decodeList_noPrefix (b : UInt8) (tail : List UInt8)
+theorem decodeCore_noPrefix (b : UInt8) (tail : List UInt8)
     (hb : b.toNat ∉ [0x64, 0x65, 0x67, 0x66, 0xF0, 0xF2, 0xF3, 0x26, 0x2E, 0x36, 0x3E])
     (hr : ¬(0x40 ≤ b.toNat ∧ b.toNat < 0x50)) :
-    decodeList (b :: tail) = (fun a => (a.1, (tail.length + 1) - a.2.length)) <$>
+    decodeCore (b :: tail) = (fun a => (a.1, (tail.length + 1) - a.2.length)) <$>
       (decode1 { pfx := {}, rex := none } (tail.length + 1)).run (b :: tail) := by
-  simp only [decodeList, parsePrefixes_other _ _ _ hb, except_bind_ok, ite_of_not hr,
+  simp only [decodeCore, parsePrefixes_other _ _ _ hb, except_bind_ok, ite_of_not hr,
     List.length_cons]
   rfl
 
@@ -209,9 +219,9 @@ theorem inverts_jcc (bs : BranchSize) (cc : CondCode) (v : Int)
     simp only [relEnc, BranchSize.bytes, jccOpcode, Encoding.serialize, Encoding.head,
       Prefixes.bytes, Field.bytes, Encoding.size, Field.size, e]
     simp only [Option.map_none, Option.toList_none, Bool.false_eq_true, ite_false, List.nil_append,
-      List.cons_append, List.append_nil]
-    rw [decodeList_noPrefix _ _ (by simp only [et]; simp; omega) (by omega), decode1_jcc8 _ _ _ h16,
-      StateT.run_bind, h, except_bind_ok, hd]
+      List.cons_append, List.append_nil, List.replicate_zero]
+    rw [decodeList_eq _ (by simp), decodeCore_noPrefix _ _ (by simp only [et]; simp; omega) (by omega),
+      decode1_jcc8 _ _ _ h16, StateT.run_bind, h, except_bind_ok, hd]
     simp [CondCode.ofNum_num]
   · have e : (0x80 : UInt8) + UInt8.ofNat cc.num = UInt8.ofNat (128 + cc.num) := by
       rw [UInt8.ofNat_add]; rfl
@@ -219,8 +229,8 @@ theorem inverts_jcc (bs : BranchSize) (cc : CondCode) (v : Int)
     simp only [relEnc, BranchSize.bytes, jccOpcode, Encoding.serialize, Encoding.head,
       Prefixes.bytes, Field.bytes, Encoding.size, Field.size, e]
     simp only [Option.map_none, Option.toList_none, Bool.false_eq_true, ite_false, List.nil_append,
-      List.cons_append, List.append_nil]
-    rw [decodeList_noPrefix _ _ (by decide) (by decide)]
+      List.cons_append, List.append_nil, List.replicate_zero]
+    rw [decodeList_eq _ (by simp), decodeCore_noPrefix _ _ (by decide) (by decide)]
     have e15 : (15 : UInt8).toNat = 15 := rfl
     simp only [decode1, StateT.run_bind, byte_run, except_bind_ok, e15]
     rw [ite_of_not (by decide), ite_of_not (by decide), ite_of_not (by decide),
@@ -255,11 +265,11 @@ These are finite families, so each instance is checked by evaluation (`rfl`). -/
 64-bit form `C9`; `inverts_leave` covers `66 C9`). -/
 theorem inverts_nullary (bs : BranchSize) (m : Mnem)
     (hm : m ∈ [.ret, .leave, .ud2, .hlt, .endbr64, .mfence, .cld, .std, .nop 1, .nop 2, .nop 3,
-      .nop 4, .nop 5, .nop 6, .nop 7, .nop 8, .nop 9]) :
+      .nop 4, .nop 5, .nop 6, .nop 7, .nop 8, .nop 9, .nop 10, .nop 11]) :
     Inverts bs { mnem := m } := by
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
   rcases hm with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl <;> cases bs <;> exact ⟨_, rfl, rfl, rfl⟩
+    rfl | rfl | rfl | rfl | rfl | rfl <;> cases bs <;> exact ⟨_, rfl, rfl, rfl⟩
 
 /-- `leave` at both operand sizes it has in 64-bit mode (`C9`, `66 C9`). -/
 theorem inverts_leave (bs : BranchSize) (w : Width) (hw : w = .W64 ∨ w = .W16) :

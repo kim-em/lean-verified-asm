@@ -201,7 +201,7 @@ instance : ToString EncodeError where
     | .relOutOfRange v => s!"branch displacement {v} out of range"
     | .lockNotAllowed w => s!"lock not allowed: {w}"
     | .segmentOnLea => "segment override on lea is ineffectual"
-    | .nopLength n => s!"no single nop of length {n} (1-9)"
+    | .nopLength n => s!"no single nop of length {n} (1-11)"
 
 /-- The field value of a constant expression (see the module docstring). -/
 def Value.ofConstExpr (e : ConstExpr) : Except EncodeError Value :=

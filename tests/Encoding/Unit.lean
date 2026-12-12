@@ -131,6 +131,8 @@ def byteTests : List (Instr × BranchSize × String × List Fixup) :=
     (ins .W64 (.nop 7), .near, "0f 1f 80 00 00 00 00", []),
     (ins .W64 (.nop 8), .near, "0f 1f 84 00 00 00 00 00", []),
     (ins .W64 (.nop 9), .near, "66 0f 1f 84 00 00 00 00 00", []),
+    (ins .W64 (.nop 10), .near, "66 2e 0f 1f 84 00 00 00 00 00", []),
+    (ins .W64 (.nop 11), .near, "66 66 2e 0f 1f 84 00 00 00 00 00", []),
     -- `moffs` forms, for absolute addresses beyond a 32-bit displacement.
     (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absMem 0x100000000)))), .near,
       "48 a1 00 00 00 00 01 00 00 00", []),
@@ -178,6 +180,13 @@ def edgeFailures : List String :=
       : Fragment).resolve (fun _ => some a) 0).toOption
   let res16 (a : Int) : Option (List UInt8) :=
     (({ bytes := [0, 0], fixups := [{ offset := 0, kind := .abs16, symbol := "s", addend := 0 }] }
+      : Fragment).resolve (fun _ => some a) 0).toOption
+  -- PC-relative fields at offset 0 of a fragment at 0: the value is `S + A`.
+  let res16pc (a : Int) : Option (List UInt8) :=
+    (({ bytes := [0, 0], fixups := [{ offset := 0, kind := .pc16, symbol := "s", addend := 0 }] }
+      : Fragment).resolve (fun _ => some a) 0).toOption
+  let res8pc (a : Int) : Option (List UInt8) :=
+    (({ bytes := [0], fixups := [{ offset := 0, kind := .pc8, symbol := "s", addend := 0 }] }
       : Fragment).resolve (fun _ => some a) 0).toOption
   let bytesOf (i : Instr) : Option (List UInt8) := (encode i).toOption.map (·.bytes)
   let far : Mem Value := { base := none, index := none, disp := .const (2 ^ 63) }
@@ -282,6 +291,23 @@ def edgeFailures : List String :=
     ("push and pop through ModRM with a register",
       insn "ff f0" == insn "50" ∧ insn "8f c0" == insn "58" ∧ insn "66 41 ff f1" == insn "66 41 51" ∧
         insn "50" != none ∧ insn "66 41 51" != none),
+    ("nop 12 is rejected", encode (ins .W64 (.nop 12)) matches .error (.nopLength 12)),
+    ("as's 10- and 11-byte padding nops decode",
+      dec "66 2e 0f 1f 84 00 00 00 00 00" == some ({ mnem := .nop 10 }, 10) ∧
+      dec "2e 66 0f 1f 84 00 00 00 00 00" == some ({ mnem := .nop 10 }, 10) ∧
+      dec "66 66 2e 0f 1f 84 00 00 00 00 00" == some ({ mnem := .nop 11 }, 11)),
+    ("CS and repeated 66 prefixes only on nop", dec "2e 01 c0" == none ∧ dec "66 66 01 c0" == none),
+    ("an instruction longer than 15 bytes doesn't decode",
+      decodeList (parseHexBytes "64 67 66 f0 48 81 84 08 00 00 00 00 00 00 00 00")
+        matches .error (.invalid _)),
+    ("a 15-byte instruction decodes with bytes after it",
+      dec "64 67 66 f0 81 84 08 00 00 00 00 00 00 00 00 c3" != none),
+    ("a short list is truncated", decodeList (parseHexBytes "48 81") matches .error .truncated),
+    ("R_X86_64_PC16 bit-field range",
+      res16pc (-65536) == some [0, 0] ∧ res16pc (-65537) == none ∧ res16pc 65535 == some [0xff, 0xff] ∧
+        res16pc 65536 == none ∧ res16pc 0x8000 == some [0, 0x80]),
+    ("R_X86_64_PC8 stays signed", res8pc 127 == some [0x7f] ∧ res8pc 128 == none ∧
+      res8pc (-128) == some [0x80] ∧ res8pc (-129) == none),
     ("a redundant REX on nop counts in its length",
       dec "40 90 c3" == some ({ mnem := .nop 2 }, 2)),
     ("a 16-bit bswap doesn't decode", dec "66 0f c8" == none),

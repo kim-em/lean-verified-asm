@@ -32,6 +32,11 @@ structure Prefixes where
   opsize : Bool := false
   lock : Bool := false
   rep : Option RepPfx := none
+  /-- A CS segment prefix (`2E`) and repeated `66` prefixes: the decoder accepts these on
+  `nop` only (GNU `as` pads with `66 2E 0F 1F …`); the encoder emits its long `nop`s as opcode
+  bytes and never sets them. -/
+  cs : Bool := false
+  extra66 : Nat := 0
   deriving DecidableEq, Repr, Inhabited
 
 def _root_.Segment.byte : Segment → UInt8
@@ -44,7 +49,8 @@ def RepPfx.byte : RepPfx → UInt8
 
 def Prefixes.bytes (p : Prefixes) : List UInt8 :=
   (p.seg.map Segment.byte).toList ++ (if p.addr32 then [0x67] else []) ++
-    (if p.opsize then [0x66] else []) ++ (if p.lock then [0xF0] else []) ++
+    (if p.opsize then [0x66] else []) ++ List.replicate p.extra66 0x66 ++
+    (if p.cs then [0x2E] else []) ++ (if p.lock then [0xF0] else []) ++
     (p.rep.map RepPfx.byte).toList
 
 /-- A REX prefix `0100WRXB`. -/
