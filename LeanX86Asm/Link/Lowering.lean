@@ -36,10 +36,8 @@ reached through the GOT or PLT, so the theorems cover a binding to another modul
 binding alike. A PLT call reaches the binding (`resolver`); the PLT entry's own address is only
 used for the relocation (`LinkModel.plt`, see `LeanX86Asm.Link.Range`).
 
-**Deferred.** The general-dynamic sequence's padding (`.byte 0x66`, `.byte 0x66, 0x66, 0x48`)
-is data to Kraken, which does not execute byte directives, so it is not proved here; neither is
-local-dynamic, which needs a callee contract for `__tls_get_addr` (`TlsGetAddrSpec` states one)
-and reasoning across the call. The link oracle (`tests/link-oracle.sh`) runs both.
+The general- and local-dynamic sequences, which call `__tls_get_addr`, are proved under a
+callee contract in `LeanX86Asm.Link.Tls`.
 -/
 
 namespace LeanX86Asm.Link
@@ -389,21 +387,6 @@ theorem gotLoad_spec (r : Reg64) [l : WellFormedLayout (Seq.gotLoad sym r)] (slo
   gotLoad_runs R sym [] r (l := l) slot a hslot v Rest
 
 end Sequences
-
-/-- An assumed contract for `__tls_get_addr` (psABI TLS supplement), for the dynamic TLS models:
-entered at `tga` with `%rdi` pointing to a `tls_index` (module `m`, offset `off`) and the return
-address `ra` on top of the stack, it returns to `ra`, with the stack popped, and leaves the
-address of `off` in module `m`'s TLS block for this thread in `%rax`. Not used by a proof yet
-(see the module documentation). -/
-def TlsGetAddrSpec (E : Executable) (M : LinkModel) (tga : Int64) : Prop :=
-  ∀ (s : MachineData) (m off b ra : Int64) (Rest : DataMem → Prop), M.tlsBlock m = some b →
-    (s.dmem =⋆ Eq (m.toUInt64.At s.regs.rdi.toBitVec) ⋆
-      Eq (off.toUInt64.At (s.regs.rdi.toBitVec + 8#64)) ⋆ Eq (ra.toUInt64.At s.regs.rsp.toBitVec) ⋆
-      Rest) →
-    Eventually (step1 E)
-      (fun st => st.pc = ra ∧ st.data.regs.rax = (b + off).toUInt64 ∧
-        st.data.regs.rsp = s.regs.rsp + 8)
-      ⟨s, tga⟩
 
 /-! ## Lowering: the same address under every code model -/
 

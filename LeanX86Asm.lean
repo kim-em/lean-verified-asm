@@ -58,3 +58,5 @@ import LeanX86Asm.Const.LoadFloat
 import LeanX86Asm.Link.Chain
 import LeanX86Asm.Atomic.Code
 import LeanX86Asm.Atomic.Spec
+import LeanX86Asm.Tls
+import LeanX86Asm.Link.Tls
