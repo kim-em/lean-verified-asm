@@ -36,5 +36,7 @@ jobs:
         run: lake build
       - name: Tests
         run: lake test && tests/cli-smoke.sh
+      - name: Calls and varargs harness (long, several seeds)
+        run: for seed in 1 2 3 $(date +%j); do tests/calls-harness.sh long "$seed"; done
       - name: Audit
         run: lake build audit && lake exe audit && scripts/audit_source.py
