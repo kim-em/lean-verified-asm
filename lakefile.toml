@@ -46,6 +46,16 @@ name = "ModuleUse"
 srcDir = "tests"
 
 [[lean_lib]]
+name = "Encoding"
+srcDir = "tests"
+globs = ["Encoding.+"]
+
+[[lean_exe]]
+name = "encoding-oracle"
+root = "EncodingOracle"
+srcDir = "tests"
+
+[[lean_lib]]
 name = "CallTests"
 srcDir = "tests"
 

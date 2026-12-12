@@ -24,6 +24,23 @@
   `LeanX86Asm.Call.Varargs`: save-area and `va_list` layout, `Varargs.Start.ofSignature`,
   and the `Varargs.spill` and `Varargs.start` instruction sequences. See `docs/CALLS.md`.
 
+- Encoder, decoder and checker (milestone 3 part 1, merged on `main`):
+  `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
+  `LeanX86Asm.Decode.decode`, `LeanX86Asm.Check.checkInstr`; forms and rejection rules in
+  `docs/ENCODING.md`.
+
+## Milestone 3: outstanding
+
+- The missing instruction families on the Kraken fork (`notrack`, `bt`/`bts`/`btr`, scalar
+  SSE arithmetic, comparisons, conversions and bitwise operations; in progress on fork
+  branches), then their encodings and oracle coverage. Milestone 3 stays open until they land.
+- The full encode–resolve–decode inverse (`decodeList` of `f.resolve L pc` is
+  `normalise L pc i` for every `i` that `encode` accepts) is not proved; it is tracked for
+  milestone 8. `LeanX86Asm/Decode/Proofs.lean` proves `decodeList ∘ encodeNorm` inverse only for
+  fixup-free encodings of `jcc`/`jmp`/`call` to constant displacements, the instructions without
+  operands, and `push`/`pop` of a register; it doesn't cover `lower`, symbol resolution, or the
+  other families, which the round-trip test and the oracle check on generated instances.
+
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2

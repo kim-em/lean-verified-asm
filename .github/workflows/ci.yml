@@ -69,6 +69,9 @@ jobs:
       - name: CLI smoke test
         run: tests/cli-smoke.sh
 
+      - name: Encoding oracle (quick)
+        run: tests/encoding-oracle.sh quick
+
       - name: Calls and varargs harness (quick)
         run: tests/calls-harness.sh quick
 
@@ -77,6 +80,7 @@ jobs:
           lake build audit tests
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
           lake exe audit --theorems-only Tests CallTests
+          lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
           lake exe audit ModuleUse
           lake exe audit Audit
 
