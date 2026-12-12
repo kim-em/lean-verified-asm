@@ -42,7 +42,8 @@ relaxes them), but `jrcxz` has only the short form, and `as` rejects it when the
 reach. `branchRangeErrors` bounds the distance from above: every item between the `jrcxz` and its
 target counts with its largest size, an instruction as 15 bytes (`maxInstrLength`, the
 architectural limit, whatever encoding `as` picks), data at its size, `.p2align k` as
-`2 ^ k - 1` bytes of padding. The bound must fit the displacement: at most 127 bytes forward
+`2 ^ k - 1` bytes of padding; the `jrcxz` itself counts at its own length (2 bytes, 3 for
+`jecxz`). The bound must fit the displacement: at most 127 bytes forward
 (from the end of the `jrcxz`), 128 backward. A target defined in another entry of the same
 section (`as` concatenates them) has no bound here and is refused; a target in another section
 is the link checker's (`narrowReference`).
@@ -55,7 +56,11 @@ tracked branch can reach is a named label, and every such label is checked. Firs
 `%rip`-relative operand with a literal displacement, `label + k` (`k ≠ 0`) for a code label (in
 an operand or an absolute data word), a PC-relative data word `l + k - .` to a code label unless
 it is `k` bytes past the last label `L` before it (then it is the jump-table entry `l - L`), and
-a tracked indirect branch through a numeric absolute address. Integer constants are not
+a tracked indirect branch through a numeric absolute address (not `%fs:`/`%gs:`-relative).
+**Assumption:** a jump-table word `l - L` is dispatched as `L + word`, reaching `l`; the checker
+cannot verify the dispatch code of a program given as JSON (a dispatch that added the word's own
+address would reach `l + k`). `Jump.table` dispatches satisfy it by construction: its proved
+contract `Jump.table_jumps` says the dispatch jumps to the indexed label. Integer constants are not
 addresses: code that makes a code address out of a number, or by arithmetic on an address, is
 outside the check. Then a landing pad is required at every label of a code section that could
 be a target (`cetLandingPads`):
@@ -208,13 +213,15 @@ item index of `l`'s first definition. -/
 def sectionBranchErrors (si : Nat) (sec : Section x86_64)
     (defined : Kraken.Label → Option (Nat × Nat)) (entryName : Nat → Option SectionName) :
     List Error :=
+  -- The branch and its own length: `jrcxz` is `E3 rel8`, `jecxz` (32-bit address size)
+  -- `67 E3 rel8`.
   let jumps := sec.items.zipIdx.filterMap fun
-    | (.kraken (.instr (.regular _ _ (.jrcxz l) _)), ii) => some (ii, l)
+    | (.kraken (.instr (.regular aw _ (.jrcxz l) _)), ii) => some (ii, l, if aw == .W32 then 3 else 2)
     | _ => none
   if jumps.isEmpty then [] else
   -- `ends[k]` is the largest offset of the end of item `k - 1`.
   let ends := (sec.items.foldl (init := #[0]) fun a it => a.push (a.back! + maxSize it))
-  jumps.filterMap fun (ii, l) =>
+  jumps.filterMap fun (ii, l, len) =>
     match defined l with
     | some (sj, ti) =>
       if sj == si then
@@ -222,7 +229,8 @@ def sectionBranchErrors (si : Nat) (sec : Section x86_64)
           let d := ends[ti]! - ends[ii + 1]!
           if d ≤ 127 then none else some (.branchRange (.item si ii) l (some d))
         else
-          let d := ends[ii + 1]! - ends[ti]!
+          -- From the target to the end of the branch, the branch at its own length.
+          let d := ends[ii]! - ends[ti]! + len
           if d ≤ 128 then none else some (.branchRange (.item si ii) l (some d))
       else if entryName sj == some sec.name then some (.branchRange (.item si ii) l none)
       else none
@@ -253,11 +261,12 @@ def branchRangeErrors (p : Program x86_64) : List Error :=
 
 /-! ### Named code addresses under CET -/
 
-/-- The tracked indirect `jmp`/`call` through a memory operand at a numeric absolute address. -/
+/-- The tracked indirect `jmp`/`call` through a memory operand at a numeric absolute address
+(not `%fs:`/`%gs:`-relative: a thread-local slot at a constant offset is not a fixed address). -/
 def numericIndirect (i : Instr) : Bool :=
   match i with
   | .regular _ _ (.jmp (.mem a) false) _ | .regular _ _ (.call (.mem a) false) _ =>
-    a.base.isNone && a.idx.isNone && (X86.constValue a.disp).isSome
+    a.base.isNone && a.idx.isNone && a.seg.isNone && (X86.constValue a.disp).isSome
   | _ => false
 
 /-- Why an instruction forms an address the landing-pad check cannot name (`code`: the labels
@@ -283,8 +292,9 @@ where
 
 /-- The unnamed code addresses of one section entry. A PC-relative data word `l + k - .` to a
 code label `l` with `k ≠ 0` is allowed exactly when it is `k` bytes past the last label `L`
-before it (nothing but data in between): it is then `l - L`, the jump-table entry form
-`Jump.table` writes. -/
+before it (nothing but data, zero-size items and `.p2align 0` in between): its value is then
+`l - L`, the jump-table entry form `Jump.table` writes. That the dispatch adds `L` to it is an
+assumption, not checked here (see the module documentation). -/
 def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x86_64) :
     List Error :=
   let step := fun (since : Option Nat) (it : Item x86_64) => match it with
@@ -292,9 +302,9 @@ def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x
     | .kraken (.byteArray b) => since.map (· + b.size)
     | .kraken (.word n _) => since.map (· + n)
     | .zero n => since.map (· + n)
-    | .loc .. | .cfi _ => since
+    | .loc .. | .cfi _ | .align 0 => since
     | .kraken (.instr _) | .align _ => none
-  let (_, out) := sec.items.zipIdx.foldl (init := ((none : Option Nat), ([] : List Error)))
+  let (_, out) := sec.items.zipIdx.foldl (init := ((none : Option Nat), (#[] : Array Error)))
     fun (since, out) (it, ii) =>
       let errs : List String := match it with
         | .kraken (.instr i) => instrUnnamed code i
@@ -306,8 +316,8 @@ def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x
               [s!"the relative address {repr l} + {a} - . in code, not a label"] else []
           | _ => []
         | _ => []
-      (step since it, out ++ errs.map (.unnamedCodeAddress (.item si ii)))
-  out
+      (step since it, errs.foldl (init := out) fun o w => o.push (.unnamedCodeAddress (.item si ii) w))
+  out.toList
 
 /-- **Named code addresses** (under CET, see the module documentation). -/
 def unnamedCodeAddresses (p : Program x86_64) : List Error :=
@@ -432,9 +442,13 @@ theorem instr_ok {pos : Pos} {i : Instr} (h : (pos, i) ∈ Interface.instrs c.pr
 theorem landingPads (hc : c.target.cet = true) :
     c.program.checkLandingPads (c.target.cetLandingPads c.program) = [] := (c.parts.2.2.2.2.2 hc).1
 
-/-- Under CET, every address in the code of a checked program that a tracked branch could reach
-is a label (`landingPads` then checks it): no literal `%rip` displacements, no `label + k` into
-code, no tracked branch through a numeric address. -/
+/-- Under CET, the code addresses a checked program writes are all named (a syntactic property,
+`unnamedCodeAddresses`): no literal `%rip` displacement, no `label + k` into code in an operand
+or an absolute data word, no tracked branch through a numeric absolute address, and a
+PC-relative data word into code only as a jump-table entry `l - L` (`L` the last label before
+it). With `landingPads`, this covers every destination a tracked branch can reach **under the
+assumption that a word `l - L` is dispatched as `L + word`**; that is not checked for a program
+given as JSON. `Jump.table`'s dispatch satisfies it by construction (`Jump.table_jumps`). -/
 theorem namedCodeAddresses (hc : c.target.cet = true) :
     Interface.unnamedCodeAddresses c.program = [] := (c.parts.2.2.2.2.2 hc).2
 

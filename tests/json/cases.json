@@ -50,6 +50,12 @@
   {"file": "invalid/jrcxz_long_instr.json", "schema": true, "exit": 4, "stderr": "immediate -4294967295 outside [-2147483648, 4294967295]"},
   {"file": "invalid/jrcxz_wide_instr.json", "schema": true, "exit": 4, "stderr": "jrcxz to \".Lout\": the target may be 138 bytes away"},
   {"file": "invalid/align_huge.json", "schema": true, "exit": 4, "stderr": "alignTooLarge 10000001"},
-  {"file": "invalid/cet_unnamed.json", "schema": true, "flags": ["--cet"], "exit": 4, "stderr": "sections[1].items[1]: under CET, the relative address \".Lt\" + 4 - . in code"},
-  {"file": "invalid/cet_unnamed.json", "schema": true, "flags": []}
+  {"file": "invalid/cet_rip_literal.json", "schema": true, "flags": ["--cet"], "exit": 4, "stderr": "sections[0].items[2]: under CET, a %rip-relative operand with a literal displacement"},
+  {"file": "invalid/cet_rip_literal.json", "schema": true, "flags": []},
+  {"file": "invalid/cet_label_offset.json", "schema": true, "flags": ["--cet"], "exit": 4, "stderr": "sections[0].items[2]: under CET, the address \".Lt\" + 4 in code, not a label"},
+  {"file": "invalid/cet_numeric_indirect.json", "schema": true, "flags": ["--cet"], "exit": 4, "stderr": "sections[0].items[2]: under CET, a tracked indirect branch through a numeric address"},
+  {"file": "invalid/cet_abs_word.json", "schema": true, "flags": ["--cet"], "exit": 4, "stderr": "sections[1].items[0]: under CET, the address \".Lt\" + 4 in code, not a label"},
+  {"file": "invalid/cet_rel_word.json", "schema": true, "flags": ["--cet"], "exit": 4, "stderr": "sections[1].items[1]: under CET, the relative address \".Lt\" + 4 - . in code"},
+  {"file": "valid/cet_forms.json", "flags": ["--cet"], "checks": ["ibt"]},
+  {"file": "valid/jrcxz_back128.json", "flags": []}
 ]

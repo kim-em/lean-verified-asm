@@ -1512,7 +1512,8 @@ def emitJson : Target → String → Except (Array String) String       -- decod
    target is out of reach. The distance to a target in the same section entry is bounded from
    above, counting every item in between at its largest size (an instruction as 15 bytes, the
    architectural maximum, whatever form `as` picks; data exactly; `.p2align k` as `2 ^ k - 1`
-   bytes, the alignment capped at `maxLog2Align`), and must be at most 127 bytes
+   bytes, the alignment capped at `maxLog2Align`; the `jrcxz` itself at its own 2 bytes, 3 for
+   `jecxz`), and must be at most 127 bytes
    forward from the end of the `jrcxz` or 128 back. A target in another entry of the same
    section has no bound and is refused; one in another section is `checkLink`'s
    (`narrowReference`);
@@ -1534,9 +1535,17 @@ First, a code address must be formed by naming its label (`Interface.unnamedCode
 * `label + k` with `k ≠ 0` for a label of a code section, in an instruction operand or an
   absolute data word (`.Lt+4(%rip)`, `.quad .Lt+4`);
 * a PC-relative data word `l + k - .` to a code label with `k ≠ 0`, unless it is exactly `k`
-  bytes past the last label `L` before it with only data in between (it is then `l - L`, the
-  jump-table entry form `Jump.table` writes);
-* a tracked indirect `jmp`/`call` through a numeric absolute address (`jmp *0x1000`).
+  bytes past the last label `L` before it with only data, zero-size items and `.p2align 0` in
+  between (it is then `l - L`, the jump-table entry form `Jump.table` writes);
+* a tracked indirect `jmp`/`call` through a numeric absolute address (`jmp *0x1000`; a
+  `%fs:`/`%gs:`-relative slot is not one).
+
+**Assumption: a jump-table word `l - L` is dispatched as `L + word`**, so it reaches `l`. The
+checker cannot verify the dispatch code of a program given as JSON; a dispatch that added the
+word's own address instead would reach `l + k`, which is not checked. `Jump.table` dispatches
+satisfy the assumption by construction (its proved contract, `Jump.table_jumps`: the dispatch
+jumps to the indexed label). `CheckedProgram.namedCodeAddresses` states the syntactic property
+only (`unnamedCodeAddresses = []`).
 
 Integer constants are not taken for addresses: code that makes a code address from a number,
 or by arithmetic on an address (`lea .La(%rip), %rax; add $16, %rax`), is outside the check.

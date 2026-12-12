@@ -249,6 +249,23 @@ def failures : List String := Id.run do
   let msg := toString (Error.branchRange (.item 0 0) "a\"b\nc" none)
   unless msg.contains '\n' == false && (msg.splitOn "jrcxz to \"a\\\"b\\nc\"").length == 2 do
     out := out ++ [s!"branchRange message: {msg}"]
+  -- An oversized alignment inside a `jrcxz` span counts as `2 ^ maxLog2Align`, not `2 ^ k`.
+  unless Interface.maxSize (Item.align 10000001) == 2 ^ maxLog2Align do
+    out := out ++ ["maxSize of an oversized alignment is not capped"]
+  let hugeAlign : Program x86_64 :=
+    { symbols := [], sections := [{ name := .text, items := [.kraken (.instr (reg .W64 (.jrcxz ".Lb"))),
+        Item.align 10000001, .kraken (.label ".Lb"), .kraken (.instr (reg .W64 .ret))] }] }
+  unless Interface.branchRangeErrors hugeAlign matches [.branchRange _ ".Lb" (some 65536)] do
+    out := out ++ [s!"oversized alignment in a jrcxz span: {(Interface.branchRangeErrors hugeAlign).map toString}"]
+  -- The backward bound counts the branch at its own length: `.zero 126` back is -128.
+  let back (n : Nat) (aw : Width) : Program x86_64 :=
+    { symbols := [], sections := [{ name := .text, items := [.kraken (.label ".La"), .zero n,
+        .kraken (.instr (reg .W64 (.jrcxz ".La") (aw := aw)))] }] }
+  unless (Interface.branchRangeErrors (back 126 .W64)).isEmpty &&
+      Interface.branchRangeErrors (back 127 .W64) matches [.branchRange _ _ (some 129)] &&
+      (Interface.branchRangeErrors (back 125 .W32)).isEmpty &&
+      Interface.branchRangeErrors (back 126 .W32) matches [.branchRange _ _ (some 129)] do
+    out := out ++ ["backward jrcxz bound"]
   -- A `jrcxz` to another entry of the same section has no distance bound.
   match check {} splitJrcxz with
   | .error #[.branchRange _ ".Lt" none] => pure ()

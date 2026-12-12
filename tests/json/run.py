@@ -237,14 +237,16 @@ def write_failures(tmp):
         def f():
             if ignore:
                 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            # No core dump for the SIGXFSZ kill (the handler can take long).
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
         return f
     r = subprocess.run([CLI, src, "-o", out], capture_output=True, text=True,
-                       preexec_fn=limit(True))
+                       preexec_fn=limit(True), timeout=60)
     if r.returncode != 5:
         fail(f"file-size limit, SIGXFSZ ignored: exit {r.returncode}, expected 5: {r.stderr.strip()}")
     r = subprocess.run([CLI, src, "-o", out], capture_output=True, text=True,
-                       preexec_fn=limit(False))
+                       preexec_fn=limit(False), timeout=60)
     if r.returncode != -signal.SIGXFSZ:
         fail(f"file-size limit, default SIGXFSZ: exit {r.returncode}, expected -{int(signal.SIGXFSZ)}")
 
