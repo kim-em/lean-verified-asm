@@ -282,13 +282,21 @@ inductive CodeModel where
 
 namespace Symbol
 
+/-- Whether `s` is a common symbol (`.comm`). -/
+def isCommon (s : Symbol) : Bool :=
+  match s.definition with
+  | some (.common ..) => true
+  | _ => false
+
 /-- Whether a reference to `s` may resolve, at link or load time, to a definition outside this
-object (ELF symbol preemption). A symbol defined here is preemptible only in a shared library
-(`pic`), with default visibility and non-local binding. An undefined symbol with default
-visibility may resolve to a shared library's definition under every code model. -/
+object (ELF symbol preemption), for a symbol of default visibility and non-local binding. An
+undefined symbol may resolve to a shared library's definition under every code model, and so
+may a common symbol: GNU `ld` lets a shared library's definition win over an executable's
+`.comm` (a direct reference then needs a copy relocation, which fails for a protected
+definition). A symbol defined here otherwise is preemptible only in a shared library (`pic`). -/
 def preemptible (cm : CodeModel) (s : Symbol) : Bool :=
   s.binding != .local && s.visibility == .default &&
-    (!s.definedHere || cm == .pic)
+    (!s.definedHere || s.isCommon || cm == .pic)
 
 end Symbol
 

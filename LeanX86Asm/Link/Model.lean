@@ -143,7 +143,9 @@ def Agrees (cm : CodeModel) (syms : List Symbol) : Prop :=
   ∀ l, M.pre l = cm.indirectName syms l
 
 /-- The values of relocation modifiers: Kraken's `SymbolResolver`. A PLT call reaches the bound
-definition. -/
+definition; that is the contract only for a name that is present at run time (for an absent
+hidden weak name `ld` resolves the call to the image base, so the code-model checker rejects
+`@PLT` on undefined weak names, and calls to indirect names go through the GOT). -/
 @[instance_reducible] def resolver : SymbolResolver where
   symbol?
     | .got, l => M.got l

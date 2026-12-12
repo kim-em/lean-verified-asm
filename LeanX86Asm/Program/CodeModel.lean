@@ -22,14 +22,17 @@ reference reaches it:
 |--------------------|-----------------|---------------------------|------------------------------|
 | data or function address | GOT: `movq s@GOTPCREL(%rip), %r` | absolute: `movq $s, %r` | PC-relative: `leaq s(%rip), %r` |
 | data load          | GOT, then `movq (%r), %r` | absolute: `movq s, %r` | PC-relative: `movq s(%rip), %r` |
-| call               | PLT: `call s@PLT` | direct: `call s`         | direct: `call s`             |
+| call               | GOT: `call *s@GOTPCREL(%rip)` | direct: `call s` | direct: `call s`   |
 
-Preemptible symbols go through the GOT and PLT under every code model, including `nonPic`:
-unlike GCC's position-dependent code, nothing relies on copy relocations or canonical PLT
-entries, so every reference to a symbol binds to the same (possibly interposed) definition.
-Labels that are not in the symbol table (`.L…`) are never preemptible. An undefined weak symbol
-(`Symbol.nullable`) may resolve to 0, which no direct reference can reach, so it is treated like
-a preemptible one: the emitters take `pre := CodeModel.indirectName` (preemptible or nullable).
+Preemptible symbols go through the GOT under every code model, including `nonPic`: unlike
+GCC's position-dependent code, nothing relies on copy relocations or canonical PLT entries, so
+every reference to a symbol binds to the same (possibly interposed) definition. A default-visible
+common symbol is preemptible in executables too (`Symbol.preemptible`). Labels that are not in
+the symbol table (`.L…`) are never preemptible. An undefined weak symbol (`Symbol.nullable`) may
+resolve to 0, which no direct reference can reach, so it is treated like a preemptible one: the
+emitters take `pre := CodeModel.indirectName` (preemptible or nullable). Calls go through the
+GOT rather than the PLT so that a call to an absent weak symbol reaches 0, as the link model
+says, where `ld` resolves a PLT call to an absent hidden one to the image base.
 
 **Thread-local access** (`CodeModel.tlsModel`). Local-exec for non-preemptible symbols in
 executables (`nonPic`, `pie`); initial-exec for preemptible ones in executables, and in shared
@@ -38,7 +41,9 @@ libraries only with the explicit opt-in (it needs static TLS space); otherwise g
 the psABI prescribes for linker relaxation. The address ends up in a register:
 
 * local-exec: `movq %fs:0, %r; leaq s@tpoff(%r), %r`;
-* initial-exec: `movq %fs:0, %r; addq s@gottpoff(%rip), %r`;
+* initial-exec: `movq s@gottpoff(%rip), %r; addq %fs:0, %r` (the `movq` is the form `ld` relaxes
+  to `movq $s@tpoff, %r`; the `addq` is a real addition either way, so the flags do not depend
+  on the link);
 * general-dynamic: `.byte 0x66; leaq s@tlsgd(%rip), %rdi; .byte 0x66, 0x66, 0x48;
   call __tls_get_addr@PLT`, result in `%rax`;
 * local-dynamic: `leaq s@tlsld(%rip), %rdi; call __tls_get_addr@PLT;
@@ -51,35 +56,48 @@ stack, and the program must declare `__tls_get_addr` (undefined, global, `functi
 data word (`Ref`) is classified by its field; the rules are:
 
 * a reference to an indirect (preemptible or nullable) symbol goes through `@GOTPCREL` or `@PLT`
-  (or a TLS modifier), except an absolute 64-bit data word in a writable, non-TLS section (a
-  symbolic dynamic relocation). This rejects direct PC-relative references, same-section
-  `sym - .` words and label differences `sym - .Lx` (whatever `.Lx` labels), which `as` resolves
-  against the local definition (`preemptibleDirect`, `nullableDirect`);
+  (or a TLS modifier), except an absolute 64-bit data word in an allocated, writable, non-TLS
+  section (a symbolic dynamic relocation). This rejects direct PC-relative references,
+  same-section `sym - .` words and label differences `sym - .Lx` or `.Lx - sym` (either
+  operand), which `as` resolves against the local definition (`preemptibleDirect`,
+  `nullableDirect`);
 * a relocated field is at least 4 bytes wide (`narrowReference`); exempt are the references
   `as` resolves itself (`Ref.resolvedByAs`): PC-relative ones to a direct label of their own
   section, which in an instruction must not be a global or weak symbol (`as` keeps a
-  relocation against those, e.g. `R_X86_64_PC8` for a `jrcxz`);
-* no folded same-section `w - .` word or difference `w - .Lx` for a weak `w`, which a strong
-  definition elsewhere may replace at static link time (`replaceableFolded`);
+  relocation against those, e.g. `R_X86_64_PC8` for a `jrcxz`), and for an instruction only when
+  the label is in the same list of items and the items in between bound the displacement
+  within the field (`narrowInRange`; `as` rejects an out-of-range `jrcxz`; for data words the
+  structural checker bounds it);
+* no folded same-section `w - .` word or difference `w - .Lx` / `.Lx - w` for a weak `w`, which
+  a strong definition elsewhere may replace at static link time (`replaceableFolded`; a local
+  label at the same place names the original storage);
+* no folded reference (a label difference, or a PC-relative reference `as` resolves) to a label
+  in a mergeable section, whose entries `ld` may merge or move (`mergeFolded`);
 * no symbolic `(%eip)` operand under `pie` and `pic`: the address is truncated to 32 bits
   (`eipReference`);
 * under `pie` and `pic`, absolute references (`R_X86_64_32`, `_32S`, `_64`, and the narrow ones)
-  appear only as 64-bit data words in writable, non-TLS sections, where `R_X86_64_64` becomes a
-  relative or symbolic dynamic relocation (`absoluteInPic`). In code and read-only data they
-  would need text relocations (`-z text` rejects them), and narrower ones cannot hold a
-  run-time address;
+  appear only as 64-bit data words in allocated, writable, non-TLS sections, where
+  `R_X86_64_64` becomes a relative or symbolic dynamic relocation (`absoluteInPic`). In code and
+  read-only data they would need text relocations (`-z text` rejects them), in a non-allocated
+  section the loader cannot apply them, and narrower ones cannot hold a run-time address;
 * `@tpoff` only on non-preemptible symbols and not in `pic`; `@gottpoff` not in `pic` unless
   initial-exec is allowed there, and never for an undefined weak symbol (it needs a static TLS
-  allocation); `@tlsld` and `@dtpoff` only on non-preemptible symbols (the local-dynamic
-  sequence finds the unit's own module, not an interposed definition), and `@dtpoff` in code
-  only in `pic` (an executable's `ld` rewrites it to the thread-pointer offset) (`tlsModel`);
-* `@gottpoff` only in `movq`/`addq s@gottpoff(%rip), %r64`, the forms the linker can relax to
-  local-exec in an executable (`gottpoffForm`);
+  allocation), nor `@tlsgd` (an absent symbol has no module and offset); `@tlsld` only in `pic`
+  (in an executable `ld` relaxes the sequence but leaves `@dtpoff` data words module-relative)
+  and, like `@dtpoff`, only on non-preemptible symbols (the local-dynamic sequence finds the
+  unit's own module, not an interposed definition); `@dtpoff` in code only in `pic` (an
+  executable's `ld` rewrites it to the thread-pointer offset), and as a data word only in a
+  non-executable section (`ld` rewrites it there too) (`tlsModel`);
+* `@gottpoff` only in `movq s@gottpoff(%rip), %r64`, the form the linker relaxes to local-exec
+  in an executable without touching the flags; `addq s@gottpoff(%rip), %r64` may become a
+  `lea` (`gottpoffForm`);
 * `@tlsgd` and `@tlsld` only in the sequences above (`tlsSequence`), which the linker may
   rewrite;
 * `@PLT` only as the target of a direct `call` or `jmp` (`pltOutsideBranch`):
-  `leaq s@PLT(%rip)` is the PLT entry's address, not the function's; and without addend
-  (`pltAddend`: `s@PLT+1` jumps into the stub).
+  `leaq s@PLT(%rip)` is the PLT entry's address, not the function's; not to an undefined weak
+  symbol (`nullableDirect`: `ld` resolves it to the image base for a hidden one); and without
+  addend (`pltAddend`: `s@PLT+1` jumps into the stub). The emitters use `@PLT` only for
+  `__tls_get_addr`.
 
 `@GOTPCREL` is allowed everywhere. The rules are about references as written; the relocations
 actually emitted are checked against the same code model by `Program.checkLink`
@@ -112,10 +130,9 @@ inductive Access where
   | abs
   /-- Relative to the instruction (`R_X86_64_PC32`; a direct call for `call`). -/
   | pcrel
-  /-- Through the symbol's GOT slot (`R_X86_64_GOTPCREL` and relaxable variants). -/
+  /-- Through the symbol's GOT slot (`R_X86_64_GOTPCREL` and relaxable variants); for a call,
+  `call *s@GOTPCREL(%rip)`. -/
   | got
-  /-- Through the PLT (`R_X86_64_PLT32`). -/
-  | plt
   deriving DecidableEq, Repr, Inhabited
 
 /-- The thread-local storage access models of the psABI's TLS supplement. -/
@@ -140,7 +157,7 @@ def nullableName (syms : List Symbol) (l : Kraken.Label) : Bool :=
   | some s => s.nullable
   | none => false
 
-/-- Whether references to `l` must be indirect (through the GOT or PLT): `l` is preemptible, or
+/-- Whether references to `l` must be indirect (through the GOT): `l` is preemptible, or
 nullable (a direct PC-relative or absolute reference to an absent symbol does not link, and
 a GOT slot holds zero). This is the `pre` the emitters take. -/
 def CodeModel.indirectName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Label) : Bool :=
@@ -163,7 +180,7 @@ namespace CodeModel
 /-- How a reference of kind `k` to a symbol that needs (`pre`, see `CodeModel.indirectName`) or
 does not need indirect access is emitted. -/
 def access (cm : CodeModel) (pre : Bool) : RefKind → Access
-  | .call => if pre then .plt else .pcrel
+  | .call => if pre then .got else .pcrel
   | .dataAddr | .dataLoad | .funcAddr =>
     if pre then .got else if cm == .nonPic then .abs else .pcrel
 
@@ -212,20 +229,25 @@ def addrSeq (a : Access) (sym : Kraken.Label) (dst : Reg64) : Code :=
   match a with
   | .abs => [movq dst (.imm (.label sym))]
   | .pcrel => [leaq dst (ripRel (.label sym))]
-  | .got | .plt => [movq dst (.regOrMem (.mem (ripRel (.sym .got sym))))]
+  | .got => [movq dst (.regOrMem (.mem (ripRel (.sym .got sym))))]
 
 /-- 64 bits at `sym`, in `dst`. -/
 def loadSeq (a : Access) (sym : Kraken.Label) (dst : Reg64) : Code :=
   match a with
   | .abs => [movq dst (.regOrMem (.mem (absAt (.label sym))))]
   | .pcrel => [movq dst (.regOrMem (.mem (ripRel (.label sym))))]
-  | .got | .plt =>
+  | .got =>
     [movq dst (.regOrMem (.mem (ripRel (.sym .got sym)))), movq dst (.regOrMem (.mem (regAt dst)))]
 
-/-- A call to `sym`. -/
+/-- `call *t`: an indirect call through the 64-bit word at `t`. -/
+def callMem (t : AddrExpr) := ins (.call (.mem t) false)
+
+/-- A call to `sym`: direct, or through its GOT slot (`call *sym@GOTPCREL(%rip)`, which `ld`
+relaxes to a direct call when `sym` binds locally, and which reaches address 0 for an absent
+undefined weak `sym`, where a PLT call would reach the image base). -/
 def callSeq (a : Access) (sym : Kraken.Label) : Code :=
   match a with
-  | .plt => [callq (.sym .plt sym)]
+  | .got => [callMem (ripRel (.sym .got sym))]
   | _ => [callq (.label sym)]
 
 /-- `__tls_get_addr`, which the dynamic TLS models call. -/
@@ -248,7 +270,7 @@ def tlsAddrSeq (m : TlsModel) (sym : Kraken.Label) (dst : Reg64) : Code :=
   match m with
   | .localExec => [movq dst (.regOrMem (.mem fsZero)), leaq dst (regAt dst (.sym .tpoff sym))]
   | .initialExec =>
-    [movq dst (.regOrMem (.mem fsZero)), addq dst (.regOrMem (.mem (ripRel (.sym .gottpoff sym))))]
+    [movq dst (.regOrMem (.mem (ripRel (.sym .gottpoff sym)))), addq dst (.regOrMem (.mem fsZero))]
   | .generalDynamic =>
     [.byteArray gdPrefix, tlsArg .tlsgd sym, .byteArray gdInfix, tlsCall]
   | .localDynamic => [tlsArg .tlsld sym, tlsCall, leaq .rax (regAt .rax (.sym .dtpoff sym))]
@@ -407,9 +429,11 @@ def wordRef (n : Nat) (e : ConstExpr) : Option Ref :=
         inCode := false }
   | _ => none
 
-/-- The initial-exec forms GNU `ld` can relax to local-exec (psABI TLS supplement):
-`movq sym@gottpoff(%rip), %r` and `addq sym@gottpoff(%rip), %r` into a 64-bit register, at a
-64-bit address size, without addend. -/
+/-- The initial-exec form the checker allows: `movq sym@gottpoff(%rip), %r` into a 64-bit
+register, at a 64-bit address size, without addend, which GNU `ld` can relax to local-exec
+(`movq $sym@tpoff, %r`; psABI TLS supplement). The other relaxable form, `addq
+sym@gottpoff(%rip), %r`, is rejected: `ld` may rewrite it to a `lea`, which leaves the flags
+unchanged, so the flags after it would depend on where `sym` is defined. -/
 def isIeForm (i : Instr) : Bool :=
   let ie (a : AddrExpr) : Bool := match a with
     | { base := some .rip, idx := none, disp := .sub (.sym .gottpoff _) .after_current_instruction,
@@ -417,7 +441,6 @@ def isIeForm (i : Instr) : Bool :=
     | _ => false
   match i with
   | .regular .W64 .W64 (.mov (.reg (.low _ .W64)) (.regOrMem (.mem a))) false => ie a
-  | .regular .W64 .W64 (.add (.reg (.low _ .W64)) (.regOrMem (.mem a))) false => ie a
   | _ => false
 
 /-- Whether `d` is `leaq sym@m(%rip), %rdi` for some `sym` (the argument of `__tls_get_addr`). -/
@@ -446,13 +469,19 @@ end X86
 
 namespace Check
 
-/-- The code-model error of one reference, if any (see the module documentation): `si`
-describes its symbol, and `writable` says whether its section is writable and not thread-local. -/
-def refError? (cm : CodeModel) (iePic writable : Bool) (si : SymInfo) (r : Ref) :
+/-- Whether the loader can apply a dynamic relocation in a section: allocated, writable and not
+thread-local. -/
+def dynRelocOk (sec : SectionName) : Bool :=
+  sec.flags.alloc && sec.flags.write && !sec.isTls
+
+/-- The code-model error of one reference in section `sec`, if any (see the module
+documentation): `si` describes its symbol. -/
+def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo) (r : Ref) :
     Option ErrorKind :=
   let l := r.sym
-  -- An absolute 64-bit data word in writable data: a dynamic relocation is allowed there.
-  let dynWord := r.field == .abs 8 false && !r.inCode && writable
+  -- An absolute 64-bit data word in allocated, writable data: a dynamic relocation is allowed
+  -- there.
+  let dynWord := r.field == .abs 8 false && !r.inCode && dynRelocOk sec
   if r.eip && cm != .nonPic then some (.eipReference l) else
   match r.mod with
   | none =>
@@ -463,7 +492,8 @@ def refError? (cm : CodeModel) (iePic writable : Bool) (si : SymInfo) (r : Ref) 
     -- elsewhere may replace at static link time.
     else if !r.inCode && r.field matches .pcrel _ && si.here && si.weak then
       some (.replaceableFolded l)
-    else if r.resolvedByAs si then none
+    -- `as` folds it, but `ld` may move or merge the entries of a mergeable section.
+    else if r.resolvedByAs si then (if sec.flags.merge then some (.mergeFolded l) else none)
     else if r.field.bytes < 4 then some (.narrowReference l)
     else if cm != .nonPic && r.field.isAbs && !dynWord then some (.absoluteInPic l)
     else none
@@ -472,22 +502,33 @@ def refError? (cm : CodeModel) (iePic writable : Bool) (si : SymInfo) (r : Ref) 
     -- Initial-exec needs a real static TLS allocation: not for a possibly absent weak symbol.
     if (cm == .pic && !iePic) || si.nullable then some (.tlsModel l "gottpoff")
     else if !r.inCode then some (.gottpoffForm l) else none
-  | some .tlsgd => if r.inCode then none else some (.tlsSequence l)
+  -- An absent undefined weak symbol has no TLS module and offset.
+  | some .tlsgd =>
+    if si.nullable then some (.tlsModel l "tlsgd")
+    else if r.inCode then none else some (.tlsSequence l)
+  -- Local-dynamic only in shared libraries: in an executable `ld` relaxes the sequence to the
+  -- thread pointer but leaves `@dtpoff` data words module-relative.
   | some .tlsld =>
-    if si.pre then some (.tlsModel l "tlsld")
+    if si.pre || cm != .pic then some (.tlsModel l "tlsld")
     else if r.inCode then none else some (.tlsSequence l)
   | some .dtpoff =>
-    -- In an executable `ld` rewrites `@dtpoff` in code to the offset from the thread pointer.
-    if si.pre || (r.inCode && cm != .pic) then some (.tlsModel l "dtpoff") else none
+    -- In an executable `ld` rewrites `@dtpoff` in code to the offset from the thread pointer;
+    -- it does the same to a `@dtpoff` word in an executable section (and a 64-bit one there
+    -- fails to link), so data words are allowed only in non-executable sections.
+    if si.pre || (r.inCode && cm != .pic) || (!r.inCode && sec.isCode) then
+      some (.tlsModel l "dtpoff")
+    else none
   | some .plt =>
     if !r.branch then some (.pltOutsideBranch l)
+    -- `ld` resolves `call w@PLT` to an absent hidden weak `w` to the image base, not to 0.
+    else if si.nullable then some (.nullableDirect l)
     else if r.addend != 0 then some (.pltAddend l) else none
   | some .got => none
 
 /-- The code-model errors of one reference in section `sec`, at `pos`. -/
 def refErrors (cm : CodeModel) (iePic : Bool) (pos : Pos) (sec : SectionName) (si : SymInfo)
     (r : Ref) : List CheckError :=
-  (refError? cm iePic (sec.flags.write && !sec.isTls) si r).toList.map (⟨pos, ·⟩)
+  (refError? cm iePic sec si r).toList.map (⟨pos, ·⟩)
 
 end Check
 
@@ -502,6 +543,31 @@ def SymInfo.of (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol) (
 def Program.symInfo (p : Program x86_64) (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
     SymInfo :=
   SymInfo.of (Check.labelDefs p).1 p.symbols cm sec l
+
+/-- An upper bound on the encoded size of an item (as in `Check.sectionBounds`). -/
+def Item.maxSize : Item x86_64 → Nat
+  | .kraken (.instr _) => x86_64.maxInstrSize
+  | .kraken (.byteArray b) => b.size
+  | .kraken (.word w _) => w
+  | .kraken (.label _) => 0
+  | .zero n => n
+  | .align k => 2 ^ k - 1
+  | .loc .. | .cfi _ => 0
+
+/-- Whether the narrow PC-relative field (`n` bytes) of the instruction at index `i` of `items`,
+which `as` resolves to the label `l` with addend `a`, provably holds the displacement: `l` is
+in the same list of items, and the largest distance the items in between allow (each
+instruction counting `maxInstrSize`, the referring one included for a backward reference) is
+within the signed `n`-byte range. -/
+def narrowInRange (items : List (Item x86_64)) (i n : Nat) (l : Kraken.Label) (a : Int) : Bool :=
+  let sizes := items.map Item.maxSize
+  let sum (lo hi : Nat) : Nat := ((sizes.drop lo).take (hi - lo)).sum
+  let lim : Int := 2 ^ (8 * n - 1)
+  match items.findIdx? (fun it => match it with | .kraken (.label l') => l' == l | _ => false) with
+  | none => false
+  | some j =>
+    if j > i then (sum (i + 1) j : Int) + a.natAbs < lim
+    else (sum j (i + 1) : Int) + a.natAbs ≤ lim
 
 open Check in
 /-- The code-model errors of a program under `cm` (see the module documentation); `iePic`
@@ -519,12 +585,23 @@ def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool :
         | .kraken (.instr i) => X86.instrRefList i
         | .kraken (.word n e) => (X86.wordRef n e).toList
         | _ => []
-      -- `a - b` locates `a` relative to `b`: `as` computes it from `a`'s local definition.
-      let diffs : List Kraken.Label := match it with
-        | .kraken (.instr i) => (X86.instrDiffs i).map fun (a, _) => a
+      -- `as` computes `a - b` from the local definitions of `a` and `b`.
+      let diffs : List (Kraken.Label × Kraken.Label) := match it with
+        | .kraken (.instr i) => X86.instrDiffs i
         | .kraken (.word n e) => match X86.wordShape n e with
-          | some (.diff a _) => [a]
+          | some (.diff a b) => [(a, b)]
           | _ => []
+        | _ => []
+      -- A narrow PC-relative field `as` resolves must hold the displacement.
+      let narrow : List CheckError := match it with
+        | .kraken (.instr _) => refs.filterMap fun r =>
+          match r.field with
+          | .pcrel n =>
+            if n < 4 && r.mod.isNone && r.resolvedByAs (info r.sym) &&
+                !narrowInRange s.items ii n r.sym r.addend then
+              some ⟨pos, .narrowReference r.sym⟩
+            else none
+          | .abs .. => none
         | _ => []
       let ieForm : List CheckError := match it with
         | .kraken (.instr i) =>
@@ -539,12 +616,16 @@ def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool :
         | some m@(.tlsgd) | some m@(.tlsld) =>
           if r.inCode && !X86.tlsSequenceAt arr ii m then [⟨pos, .tlsSequence r.sym⟩] else []
         | _ => []) ++
-      ieForm ++
-      diffs.filterMap fun a =>
-        if (info a).pre then
-          some ⟨pos, if (info a).nullable then .nullableDirect a else .preemptibleDirect a⟩
-        else if (info a).weak then some ⟨pos, .replaceableFolded a⟩
-        else none
+      ieForm ++ narrow ++
+      diffs.flatMap fun (a, b) =>
+        [a, b].filterMap (fun x =>
+          if (info x).pre then
+            some ⟨pos, if (info x).nullable then .nullableDirect x else .preemptibleDirect x⟩
+          else if (info x).weak then some ⟨pos, .replaceableFolded x⟩
+          else none) ++
+        -- `ld` may move or merge the entries of a mergeable section independently.
+        (if defs[a]?.any (·.sec.flags.merge) || defs[b]?.any (·.sec.flags.merge) then
+          [⟨pos, .mergeFolded a⟩] else [])
 
 /-- `checkCodeModel` finds nothing. -/
 def Program.codeModelOk (p : Program x86_64) (cm : CodeModel) (iePic : Bool := false) : Bool :=
