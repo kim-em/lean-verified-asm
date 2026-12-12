@@ -67,9 +67,9 @@ def parseOperand (s : String) : Option DOp :=
       | _ => (none, s)
     if seg.isNone ∧ rest.startsWith "%" ∧ (rest.splitOn "(").length = 1 then some (.reg (dropFirst rest))
     else
-      -- `%eiz`/`%riz` is objdump's name for "no index" in a SIB byte.
-      let reg (x : String) : Option String :=
-        if x.isEmpty || x = "%eiz" || x = "%riz" then none else some (dropFirst x)
+      -- `%eiz`/`%riz` (objdump's name for "no index" in a SIB byte) is kept: it shows the
+      -- address size of an absolute address.
+      let reg (x : String) : Option String := if x.isEmpty then none else some (dropFirst x)
       match rest.splitOn "(" with
       | [d] => do return .mem seg (← parseNum d) none none 1
       | [d, inner] => do
@@ -81,7 +81,8 @@ def parseOperand (s : String) : Option DOp :=
       | _ => none
 
 /-- Prefix words `objdump` prints before a mnemonic. -/
-def prefixWords : List String := ["lock", "rep", "repz", "repnz", "addr32", "data16", "notrack", "bnd"]
+def prefixWords : List String :=
+  ["lock", "rep", "repz", "repnz", "addr32", "data16", "notrack", "bnd", "cs", "ds"]
 
 /-- An instruction's text (comment removed): prefixes, mnemonic, operands. -/
 def parseInsn (s : String) : Option (List String × String × List DOp) := do
@@ -246,14 +247,28 @@ def checkText (txt : String) (n : NormInstr Int) (symbolic : List Bool) (relocSy
         let baseOk := b = m.base.map fun
           | .rip => if n.addr = .W32 then "eip" else "rip"
           | .reg r => regName r
+        -- An absolute address (no base, no index) at a 32-bit address size is SIB with no
+        -- base and no index, which objdump shows as `disp(,%eiz,1)`, or a `moffs32` (GNU
+        -- `as`'s choice for the accumulator), which it shows with `addr32`; at a 64-bit size
+        -- it shows the 64-bit address and neither.
+        let absolute := m.base.isNone && m.index.isNone
+        let aw32 := n.addr = .W32
         let idxOk := match m.index with
-          | none => i.isNone
+          | none =>
+            if absolute then
+              if aw32 then (i = some "eiz" && sc = 1) || (i.isNone && "addr32" ∈ pfx)
+              else i.isNone && "addr32" ∉ pfx
+            else i.isNone
           | some ix => i = some (regName ix.reg) && sc = scaleNum ix.scale
         let dispOk := sym || match m.base with
           -- A `%rip` operand naming a target keeps it whatever the encoding's length; a
           -- constant displacement is the displacement.
           | some .rip => (disp - (if ripTarget then m.disp + ourLen - len else m.disp)) % 2 ^ 32 = 0
-          | _ => (disp - m.disp) % 2 ^ (if mnem.startsWith "movabs" then 64 else 32) = 0
+          | _ =>
+            if absolute then
+              let bits := if aw32 then 32 else 64
+              0 ≤ disp && disp < 2 ^ bits && (disp - m.disp) % 2 ^ bits = 0
+            else (disp - m.disp) % 2 ^ 32 = 0
         segOk && baseOk && idxOk && dispOk
       | _, _ => false
     unless ok do throw s!"operand {repr d}, want {repr a}"

@@ -384,7 +384,11 @@ def accepted (m : Mode) : G (List Case) := do
   -- Multi-byte nops, spelled for GNU `as` as the SDM's forms.
   let nopSpellings := ["nop", "xchg %ax, %ax", "nopl (%rax)", "{disp8} nopl 0(%rax)",
     "{disp8} nopl 0(%rax,%rax,1)", "{disp8} nopw 0(%rax,%rax,1)", "{disp32} nopl 0(%rax)",
-    "{disp32} nopl 0(%rax,%rax,1)", "{disp32} nopw 0(%rax,%rax,1)"]
+    "{disp32} nopl 0(%rax,%rax,1)", "{disp32} nopw 0(%rax,%rax,1)",
+    -- GNU `as` has no spelling for its own 10- and 11-byte padding `nop`s (`66 2E 0F 1F …`, `66 66
+    -- 2E 0F 1F …`): spelled, it orders the prefixes `2E 66`, and refuses a second `66`, which is
+    -- given as a `.byte`. Both are then alternatives, checked by decoding and with objdump.
+    "{disp32} cs nopw 0(%rax,%rax,1)", ".byte 0x66\n\t{disp32} cs nopw 0(%rax,%rax,1)"]
   out := out ++ (nopSpellings.zipIdx.map fun (s, n) =>
     ({ instr := ins .W64 (.nop (n + 1)), spelling := some s } : Case))
   for w in [Width.W16, .W32, .W64] do

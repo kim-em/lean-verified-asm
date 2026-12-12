@@ -39,9 +39,10 @@ Kraken Instr ──lower──▶ NormInstr Value ──encodeNorm bs──▶ E
   `-(n - o)` (so `call sym` gets `PC32 sym-4`, `movl $5, sym(%rip)` gets `PC32 sym-8`), and
   `sym - start` has addend `+o`.
 * `Fragment.resolve L pc` applies the fixups like a static linker, with overflow checks
-  (`abs8` `[-2^8,2^8)`, `abs16` `[-2^16,2^16)` (GNU `ld`'s bit-field rule, observed as a black
-  box: the low bits of any signed or unsigned value of the width), `abs32` `[0,2^32)`, `abs32s`/`pc32` signed 32,
-  `pc8` signed 8, 64-bit kinds wrap). As the linker computes modulo 2^64, `abs32` checks the
+  (`abs8` `[-2^8,2^8)`, `abs16` and `pc16` `[-2^16,2^16)` (GNU `ld`'s bit-field rule, observed
+  as a black box: the low bits of any signed or unsigned value of the width), `abs32`
+  `[0,2^32)`, `abs32s`/`pc32` signed 32, `pc8` signed 8 (also as `ld` checks them), 64-bit kinds
+  wrap). As the linker computes modulo 2^64, `abs32` checks the
   unsigned 64-bit bit pattern of the value and every other kind the signed one: an address
   spelled `0xffffffff80000000` or `-2^31` fits `R_X86_64_32S` either way, `0xffffffffffffffff`
   fits `R_X86_64_8` as `-1` does, and a PC-relative displacement wraps around the address space
@@ -129,7 +130,7 @@ SSE moves:
 | `push pop leave` | `50`/`58`+r, `6A`, `68`, `FF /6`, `8F /0` (64 and 16 bits), `C9`/`66 C9` |
 | `cbtw cwtl cltq cwtd cltd cqto` | `98`, `99` with `66`/`REX.W` |
 | `movs stos` (`rep`, `addr32`) | `A4`/`A5`, `AA`/`AB`, `F3` |
-| `nop` (1–9 bytes), `ud2 hlt endbr64 mfence cld std prefetch{t0,t1,t2,nta}` | SDM's multi-byte NOP table; `0F 0B`, `F4`, `F3 0F 1E FA`, `0F AE F0`, `FC`, `FD`, `0F 18 /0–/3` |
+| `nop` (1–11 bytes), `ud2 hlt endbr64 mfence cld std prefetch{t0,t1,t2,nta}` | SDM's multi-byte NOP table (1–9); `66 2E 0F 1F 84 00…` and `66 66 2E 0F 1F 84 00…` (10, 11: GNU `as`'s longest single padding `nop`s, observed as a black box); `0F 0B`, `F4`, `F3 0F 1E FA`, `0F AE F0`, `FC`, `FD`, `0F 18 /0–/3` |
 | SSE moves | `movups movaps movapd movdqa movdqu movss movsd` (load `0F 10/28/6F`, store `0F 11/29/7F`), `movd/movq` (`66 [REX.W] 0F 6E/7E`, `F3 0F 7E`, `66 0F D6`) |
 | SSE arithmetic | `addps subps paddd pshufd` |
 | Prefixes | `lock` on the SDM's lockable forms with a memory destination, `%fs:`/`%gs:` on any memory operand except `lea`, `0x67` for a 32-bit address size |
@@ -174,6 +175,9 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 * `movq m64, %xmm` is `F3 0F 7E` (not `66 REX.W 0F 6E`), `movq %xmm, m64` is `66 0F D6` (not
   `66 REX.W 0F 7E`), `movq %xmm, %xmm` is `F3 0F 7E` (not `66 0F D6`, which the decoder also
   reads as `movq`); register-to-register SSE moves use the load form;
+* the decoder reads at most 15 bytes (an instruction that would need more is invalid, SDM Vol. 2A
+  chapter 2), and accepts a CS prefix and repeated `66` prefixes on `nop` only (so GNU `as`'s
+  padding `nop`s decode, in either prefix order);
 * the decoder reads `nop` (`90`) with a redundant REX prefix as a `nop` of the length consumed,
   `0F 1F /0` with a register operand (`nopl %eax`) as a `nop` too, `FF /6` and `8F /0` with a
   register operand as `push`/`pop` of that register, and rejects a 16-bit `bswap` (undefined in
@@ -208,7 +212,7 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   on `lea`; immediates out of range (operand-size immediates of magnitude `2^w` or more, 64-bit operations
   other than `mov reg` signed 32-bit, `movabs` signed 64-bit, counts `[0, 255]`, the `pshufd` selector `[-128, 255]`); displacements out of the signed 32-bit
   range (of magnitude `2^32` or more where only the low 32 bits count), except `moffs64` accumulator moves; constant branch displacements out of the
-  chosen form's range; `nop` lengths outside 1–9; `ymm`/`zmm`/`xmm16`–`xmm31` and memory
+  chosen form's range; `nop` lengths outside 1–11; `ymm`/`zmm`/`xmm16`–`xmm31` and memory
   destinations in legacy SSE instructions.
 
 `checkInstr_ok_iff`: `checkInstr fs i bs movabs = .ok f ↔ encode i bs movabs = .ok f ∧ ∀ f ∈ features i, f ∈ fs`.
@@ -230,7 +234,9 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   instance with Kraken's AT&T printer, or with an explicit GNU `as` spelling where Kraken's
   doesn't say which encoding is meant (`leavew`; `movabsq` for the `movabs` request; the SDM's
   multi-byte `nop`s as `xchg %ax, %ax`, `nopl (%rax)`, `{disp8} nopl 0(%rax)`, …, `{disp32}
-  nopw 0(%rax,%rax,1)`), assembles with `as --fatal-warnings`, and checks each instance:
+  nopw 0(%rax,%rax,1)`; the 10- and 11-byte ones as `{disp32} cs nopw 0(%rax,%rax,1)`, with a
+  `.byte 0x66` before it for 11, which `as` emits with the prefixes in another order, so they are
+  checked as alternatives), assembles with `as --fatal-warnings`, and checks each instance:
   - **bytes**: ours (local labels resolved at `as`'s addresses) equal `as`'s, or are a documented
     alternative (`knownAlt`, the self-`xchg` above: exactly the listed bytes on both sides), or
     else both decode with our decoder to the same instruction, with branch displacements and
@@ -258,7 +264,9 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   and accept the feature-gated and unsupported ones. Quick mode (CI) has ~13k instances, large
   mode (nightly, seed = run number) ~1.07M, with every register combination in each family.
 * Absolute addresses at a 32-bit address size are spelled `addr32 …` and `%rip` at a 32-bit
-  address size `%eip` (Kraken's printer shows neither); `objdump`'s `%eiz` counts as no index.
+  address size `%eip` (Kraken's printer shows neither). The text check keeps the address size
+  of an absolute address: at 32 bits `objdump` must show `disp(,%eiz,1)` or (for `as`'s
+  `moffs32`) `addr32`, with a 32-bit address; at 64 bits neither, with the 64-bit address.
   Only branches whose `.rel` displacement is an unanchored symbol are round-tripped but not
   given to `as` (Kraken prints `jmp sym`, which `as` reads as a branch to `sym`).
 * Branch distances: `jmp`/`call SELF+k` for `k` at and around the rel8 limits (`-126…-129`,
