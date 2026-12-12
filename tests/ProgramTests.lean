@@ -509,3 +509,6 @@ def sseOp (o : AvxOperation .W128) : Instr := .avx .W64 .W128 o
 #guard kinds [⟨.text, [Item.loc 1 1 0]⟩, ⟨.custom ".text.b" SectionName.text.flags,
     [Item.loc 1 2 0, ret]⟩] [] ["a.c"] == [.locNotConsumed]
 #guard kinds [⟨.text, [ret, Item.loc 1 1 0]⟩] [] ["a.c"] == [.locNotConsumed]
+-- Line 0 emits no row (`as` drops `.loc 1 0 9` even before an instruction in `.text`).
+#guard kinds [⟨.text, [Item.loc 1 1 0, ret, Item.loc 1 0 9, ret, Item.loc 1 2 0, ret]⟩] [] ["a.c"] ==
+  [.badLocLine]

@@ -34,7 +34,7 @@ code-model rules are separate checks (milestones 3 and 4).
   and CFI appear only in code (`exec`) sections, and `.loc` only in allocated ones, as does the
   next instruction after a `.loc` in program order (which `as` attaches it to); every `.loc`
   is followed by an instruction before the next `.loc`. `.loc` names
-  a file of `p.files` (numbered from 1), with line below `2 ^ 31` (`as` reads it as signed) and
+  a file of `p.files` (numbered from 1), with line from 1 (`as` emits no row for line 0) and below `2 ^ 31` (`as` reads it as signed) and
   column below `2 ^ 32`. Alignments are at most `2 ^ maxLog2Align`; `.zero` counts are below
   `2 ^ 63`. Within each section fragment, `.cfi_startproc`/`.cfi_endproc` alternate, starting
   with `startproc` and ending closed; other CFI directives are between them;
@@ -113,6 +113,7 @@ inductive ErrorKind where
   | instrOutsideCode
   | locOutsideCode
   | badLocFile (file : Nat)
+  /-- A `.loc` line of 0 (`as` emits no row) or from `2 ^ 31`, or a column from `2 ^ 32`. -/
   | badLocLine
   | cfiOutsideCode
   | cfiUnbalanced
@@ -331,7 +332,7 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
       | .loc f l c =>
         if !code || !s.name.flags.alloc then errs := errs.push ⟨pos, .locOutsideCode⟩
         if f == 0 || f > p.files.length then errs := errs.push ⟨pos, .badLocFile f⟩
-        if l ≥ 2 ^ 31 || c ≥ 2 ^ 32 then errs := errs.push ⟨pos, .badLocLine⟩
+        if l == 0 || l ≥ 2 ^ 31 || c ≥ 2 ^ 32 then errs := errs.push ⟨pos, .badLocLine⟩
       | .cfi c =>
         if !code then errs := errs.push ⟨pos, .cfiOutsideCode⟩
         let (regs, offs, negAligned) : List Nat × List Int × List Int := match c with

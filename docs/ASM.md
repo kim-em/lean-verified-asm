@@ -331,8 +331,9 @@ satisfies:
   `.loc` before the next instruction makes `as` emit the pending row at the second directive's
   address, which padding or a section switch in between moves away from any instruction (two
   consecutive `.loc`s are rejected too, though their rows share the instruction's address);
-  naming a file of `files` (`badLocFile`), with line below `2^31`
-  and column below `2^32` (`badLocLine`; `as` reads lines as signed and truncates columns);
+  naming a file of `files` (`badLocFile`), with line from 1 and below `2^31`
+  and column below `2^32` (`badLocLine`; `as` silently emits no row for line 0, even in
+  allocated code, reads lines as signed and truncates columns);
   CFI only in code sections (`cfiOutsideCode`). Alignments are at most `2^16` (`maxLog2Align`;
   `alignTooLarge`); `.zero` counts are below `2^63` (`zeroTooLarge`; `as` reads larger counts
   as negative and ignores them). In each
@@ -474,6 +475,8 @@ Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41:
 * `.section .text.x,"a"` silently becomes `"ax"`, `.persistent…` with `"a"` becomes `"aw"`,
   and `.ctf` warns about its attributes whatever the flags.
 * A `.file` name ending in `/` gives an empty basename, which ends the DWARF file table.
+* `.loc f 0 c` emits no line row: the instruction it precedes gets none (it stays in the
+  previous row's range).
 * A `.loc` stays pending across section switches until the next instruction. A second `.loc`
   emits the pending row at its own address (after `.p2align` padding, or at the current offset
   of the section it is in), and a `.loc` with no later instruction is dropped.

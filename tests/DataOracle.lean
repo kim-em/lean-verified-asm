@@ -253,7 +253,7 @@ def genFragment (s : SectionName) : GenP (Array PItem) := do
       if ← liftG (chance 1 2) then
         let n := (← liftG (below 9)) + 1
         out := out.push (.ready (instrItem (.nop n)) (.bytes (sdmNop n)))
-      if ← liftG (chance 1 3) then out := out.push (pLoc 1 (← liftG (below 1000)) (← liftG (below 80)))
+      if ← liftG (chance 1 3) then out := out.push (pLoc 1 ((← liftG (below 999)) + 1) (← liftG (below 80)))
       out := out.push pRet
       out := out.push (pLabel endL)
       let ty ← liftG (pick [SymType.function, .notype])
@@ -468,7 +468,9 @@ def addrProgram : Draft :=
   { sections := #[(.text, ins.toArray)] }
 
 /-- Imported thread-local symbols: TLS relocations against them, and their `TLS UND` entries
-(the weak one, unreferenced, is dropped). The targets are explicit (no candidate pool), so each
+(the weak one, unreferenced, is dropped). `utls` is a global import nothing refers to: `as`
+infers `STT_TLS` for referenced imports, so only its `TLS` type depends on the
+`.type …, @tls_object` declaration alone. The targets are explicit (no candidate pool), so each
 relocation is expected whatever `Draft.finalize` picks. -/
 def tlsImportProgram : Draft :=
   let w (n : Nat) (m : SymModifier) (t : String) (a : Int) : PItem :=
@@ -476,7 +478,8 @@ def tlsImportProgram : Draft :=
   { sections := #[(.data, #[w 4 .tpoff "itls" 1, w 8 .dtpoff "ntls" 0, w 4 .gottpoff "itls" (-4),
       w 4 .tlsgd "ntls" 0])],
     symbols := #[{ name := "itls", type := .tlsObject }, { name := "ntls", type := .tlsObject },
-      { name := "wtls", binding := .weak, type := .tlsObject }] }
+      { name := "wtls", binding := .weak, type := .tlsObject },
+      { name := "utls", type := .tlsObject }] }
 
 /-- Relocated instructions the checker accepts (black-box behaviour of GNU `as` 2.41): `@tpoff`
 and `@dtpoff` in 64-bit `lea` and in both fields of one `mov` (each operand its own
