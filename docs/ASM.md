@@ -802,12 +802,14 @@ Builtin.ctz      (bmi1 : Bool)  (w : OpWidth) (dst src tmp : Reg64) : Except Str
 Builtin.clzLzcnt (w) (dst src)            Builtin.clzBsr (w) (dst src tmp) (h : tmp ≠ dst)
 Builtin.ctzTzcnt (w) (dst src)            Builtin.ctzBsf (w) (dst src tmp) (h : tmp ≠ dst)
 Builtin.trap     : Fragment
+Builtin.trapTerminal (G : Type) : Builtin.Terminal G
 ```
 
 `clz`/`ctz` pick the one-instruction form when the feature is enabled (pass whether
 `Feature.lzcnt`/`Feature.bmi1` is in the compilation's feature set: on a CPU without it,
 `lzcnt`/`tzcnt` silently execute as `bsr`/`bsf`), else the baseline form, and fail (`.error`)
-if the baseline form's scratch register is the destination.
+if the baseline form's scratch register is the destination or `%rsp` (the unconditional
+`movl` to the scratch register would destroy the stack pointer).
 
 **Common contract.** The ghost is `Unit`, the precondition `True` (no memory is accessed;
 `%rsp` is not special, but using it as `dst` or `tmp` is the caller's problem). The
@@ -839,7 +841,7 @@ plus `Clobbers.Agree` for the clobbers below. `lowBits w x` is the low `w` bits 
   width `w` at zero** (`BitVec.clz_def`, `BitVec.ctz_zero`); GCC's `__builtin_clz`/`ctz` are
   undefined there.
 * **Aliasing.** `src` may equal `dst` and, in the baseline forms, `tmp` (it is read first);
-  `tmp` must differ from `dst` (the `h` argument). `tmp` is unused (and unchanged) in the
+  `tmp` must differ from `dst` (the `h` argument), and `clz`/`ctz` reject `tmp = %rsp`. `tmp` is unused (and unchanged) in the
   `lzcnt`/`tzcnt` forms.
 * **Features.** `lzcnt` needs `Feature.lzcnt` and `tzcnt` needs `Feature.bmi1`; the checker
   rejects them otherwise (`featureDisabled`). The baseline forms need none.
@@ -857,6 +859,20 @@ successor state in the step relation), `eventually_of_ud2` (a run at a `ud2` has
 anything it eventually reaches holds there) and `trap_no_fallthrough` (no `FragmentSpec` of
 the trap has a satisfiable precondition). Its clobbers are empty: nothing changes before the
 fault. On Linux the fault is delivered as `SIGILL`.
+
+Its composable contract is a **terminal** one. `Builtin.Terminal G` is a fragment (label-closed,
+with clobbers) whose contract says that from `pre`, the run reaches a `ud2` of the fragment
+(`AtUd2 prog st`: `pc` is the address of a `ud2` directive), in a state related to the initial
+one by `post` and agreeing outside the clobbers. At such a state the next step is the `#UD`
+fault (`AtUd2.faults`) and there is no successor (`AtUd2.stuck`). `trapTerminal G` is `trap`
+with precondition `True` and `post s s' := s' = s`. Terminal fragments compose:
+
+* `Verified.seqTerminal a t h`: a `Verified` fragment followed by a terminal one (with `h`, the
+  first's postcondition gives the second's precondition at the induced layouts) is terminal;
+* `Terminal.run_in t (hsub : Sub t.prog W i)`: inside any program `W` that contains `t` at
+  index `i` (at the induced layout; `LeanX86Asm.Guarded`), a run of `W` from `t`'s start reaches
+  a `ud2` of `W`. This is the form for a trapping arm reached by a jump, such as a bounds check's
+  `ja .Ltrap` (`AtUd2.sub` transports the `ud2` along `Sub`).
 
 **Not provided yet** (see `STATUS.md`): `fabs`/`fneg` need `andps`/`xorps`-style masks, which
 Kraken does not have (no legacy SSE bitwise operation); `fmin`/`fmax` and the conversions
@@ -981,8 +997,9 @@ case):
 * a rep set whose fill is in `%rax`, `%rcx` or `%rsi` (or in `%rdi` when the destination is
   `0(%rdi)`), or whose destination is based on `%rax` or `%rcx`;
 * a set whose fill register is its destination's base register. It is accepted because the
-  code is correct, but the precondition then requires the address to equal the fill pattern,
-  so the harness doesn't run it;
+  code is correct; the precondition then requires the address (base plus displacement) to be
+  computed from the fill pattern. The harness runs it with a zero fill, the register 0 and an
+  absolute displacement into a low arena the driver maps at a fixed address (`fillIsBase`);
 * an operand based on `%rsp` (`-16(%rsp)`; in the unit tests).
 
 **Contracts** (`CopyArgs.spec`, `SetArgs.spec`; proved for both forms, every size below

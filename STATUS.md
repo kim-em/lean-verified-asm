@@ -157,7 +157,10 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     and changes nothing outside its clobbers (`bswap_spec`, `clzBsr_spec`, `ctzBsf_spec`,
     `clzLzcnt_spec`, `ctzTzcnt_spec`, `Select.gpr_spec`, `Select.xmm_spec`). `trap`: the step at
     a `ud2` is the `#UD` fault, it has no successor, and the fragment has no fall-through
-    contract (`step_ud2`, `ud2_stuck`, `eventually_of_ud2`, `trap_no_fallthrough`).
+    contract (`step_ud2`, `ud2_stuck`, `eventually_of_ud2`, `trap_no_fallthrough`); its
+    composable contract is terminal (`Builtin.Terminal`, `trapTerminal`, `Verified.seqTerminal`,
+    `Terminal.run_in`: the run reaches the `ud2`, where it faults). `clz`/`ctz` reject `%rsp` as
+    the baseline scratch register.
   - `LeanX86Asm.Step`: lemmas stepping register-to-register instructions with symbolic
     registers, for later blocks.
   - Tested by `lake test` and `tests/builtins/run.sh` (GCC-linked: GCC's builtins, C ternaries
