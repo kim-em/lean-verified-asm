@@ -90,9 +90,13 @@ def Field.size : Field → Nat
   | .const n _ => n
   | .sym k _ _ _ => k.bytes
 
+/-- The low `n` bytes of `x`, little-endian. -/
+def leBytesNat : Nat → Nat → List UInt8
+  | 0, _ => []
+  | n + 1, x => UInt8.ofNat x :: leBytesNat n (x / 256)
+
 /-- The `n`-byte little-endian representation of `v` modulo `2^(8n)`. -/
-def leBytes (n : Nat) (v : Int) : List UInt8 :=
-  (List.range n).map fun i => UInt8.ofNat ((v % 2 ^ (8 * n)).toNat / 2 ^ (8 * i))
+def leBytes (n : Nat) (v : Int) : List UInt8 := leBytesNat n (v % 2 ^ (8 * n)).toNat
 
 def Field.bytes : Field → List UInt8
   | .none => []

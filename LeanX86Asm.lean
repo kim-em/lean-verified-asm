@@ -16,4 +16,5 @@ import LeanX86Asm.Encode.Lower
 import LeanX86Asm.Encode.Resolve
 import LeanX86Asm.Decode.Decode
 import LeanX86Asm.Decode.Normalise
+import LeanX86Asm.Decode.Proofs
 import LeanX86Asm.Check

@@ -209,6 +209,21 @@ def Ctx.mand (c : Ctx) : D Mand :=
 def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
   let o ← byte
   let mand : Uses := { opsize := true, rep := true }
+  -- Opcode groups indexed by a condition code or register come first.
+  if 0x40 ≤ o ∧ o < 0x50 then
+    let w := c.size false
+    let m ← ModRM.read
+    done c sized (.cmov (CondCode.ofNum (o - 0x40))) w [regGpr c w m, ← rmGpr c w m]
+  else if 0x80 ≤ o ∧ o < 0x90 then
+    done c {} (.jcc (CondCode.ofNum (o - 0x80))) .W64 [.imm (← leInt 4)]
+  else if 0x90 ≤ o ∧ o < 0xA0 then
+    let m ← ModRM.read
+    unless m.reg = 0 do fail "setcc with a nonzero ModRM.reg"
+    done c {} (.set (CondCode.ofNum (o - 0x90))) .W8 [← rmGpr c .W8 m]
+  else if 0xC8 ≤ o ∧ o < 0xD0 then
+    let w := c.size false
+    done c sized .bswap w [.reg (regOfNum w (o - 0xC8 + c.b) c.hasRex)]
+  else
   match o with
   | 0x0B => done c {} .ud2 .W64 []
   | 0x10 | 0x11 =>
@@ -318,21 +333,7 @@ def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     let m ← ModRM.read
     unless m.reg = 1 ∧ c.w do fail "cmpxchg8b or another 0F C7 form"
     done c { w := true } .cmpxchg16b .W64 [← rmMem c m]
-  | _ =>
-    if 0x40 ≤ o ∧ o < 0x50 then
-      let w := c.size false
-      let m ← ModRM.read
-      done c sized (.cmov (CondCode.ofNum (o - 0x40))) w [regGpr c w m, ← rmGpr c w m]
-    else if 0x80 ≤ o ∧ o < 0x90 then
-      done c {} (.jcc (CondCode.ofNum (o - 0x80))) .W64 [.imm (← leInt 4)]
-    else if 0x90 ≤ o ∧ o < 0xA0 then
-      let m ← ModRM.read
-      unless m.reg = 0 do fail "setcc with a nonzero ModRM.reg"
-      done c {} (.set (CondCode.ofNum (o - 0x90))) .W8 [← rmGpr c .W8 m]
-    else if 0xC8 ≤ o ∧ o < 0xD0 then
-      let w := c.size false
-      done c sized .bswap w [.reg (regOfNum w (o - 0xC8 + c.b) c.hasRex)]
-    else fail s!"0F {o}"
+  | _ => fail s!"0F {o}"
 
 /-- One-byte opcodes. -/
 def decode1 (c : Ctx) (total : Nat) : D (NormInstr Int) := do
