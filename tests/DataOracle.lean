@@ -15,15 +15,20 @@ seed). Each program must pass `Program.check`; it is printed, assembled with GNU
 `readelf -n` and `objdump -s`. The oracle compares, against a layout model computed here
 independently of the printer:
 
-* every section of the program: type, flags, entry size, alignment, size and contents (bytes
-  outside code-section padding; relocated fields are zero, since x86-64 uses RELA);
+* every section of the program: type, flags, entry size, alignment, size and contents
+  (instructions' bytes, including the SDM's multi-byte no-ops, and code alignment padding,
+  which must be the no-op-only fill of `codePad`; relocated fields are zero, since x86-64 uses
+  RELA);
 * every symbol: section (or `UND`/`COM`), value, size, type, binding and visibility; no other
   named symbol appears, except `.L` labels `as` keeps for references into mergeable sections;
 * every relocation of every program section: offset, type, and target normalised to either a
   symbol name (global, weak, undefined and global common symbols) or a section offset (local
   symbols and labels, through the section symbol or the local symbol), plus the addend;
-* `.note.GNU-stack` is present and has no flags; the CET property note says IBT, and SHSTK
-  exactly when requested, and is absent without `cet`.
+* `.note.GNU-stack` is present and has no flags; the CET property note says IBT, and is absent
+  without `cet`;
+* for the `dwarfProgram` fixture, the DWARF line rows (`readelf -wL`: each `.loc` row at its
+  instruction's address, multi-byte no-ops included) and the CFA rules over the function
+  (`readelf -wF`).
 
 Usage: `data-oracle [quick|large] [SEED] [TMPDIR]`.
 -/
@@ -221,7 +226,8 @@ def genFragment (s : SectionName) : GenP (Array PItem) := do
   let cfi := s.isCode && (← liftG (chance 1 2))
   if cfi then out := out.push (pCfi .startproc)
   for _ in [0:count] do
-    let k ← liftG (below 6)
+    -- Code alignments up to 256 bytes: `as`'s own padding would put jumps in the larger ones.
+    let k ← liftG (below (if s.isCode then 9 else 6))
     let k := if s.flags.merge then min k (Nat.log2 s.flags.entsize) else k
     let aligned ← liftG (chance 1 2)
     if aligned then out := out.push (pAlign k)
@@ -406,6 +412,34 @@ def nameProgram : Draft :=
         type := .object, definition := some (.atLabel (.bytes 4)) }).toArray ++
       #[{ name := "undef \"x\"" }, { name := "ünd" }] }
 
+/-- An assembled function with `.loc` rows and CFI, including multi-byte no-ops (whose rows must
+be at their own addresses) and code alignment; `checkDwarf` reads back the line table and the
+CFA rules. Layout: `nop 2` at 0, `push %rbp` at 2, `nop 7` at 3, `pop %rbp` at 10, `ret` at
+11, padding to 16, `nop 5` at 16, `ret` at 21. -/
+def dwarfProgram : Draft :=
+  let push : PItem := .ready (instrItem (.push (.regOrMem (.reg .rbp)))) (.bytes [0x55])
+  let pop : PItem := .ready (instrItem (.pop (.reg .rbp))) (.bytes [0x5d])
+  let nop (n : Nat) (bs : List UInt8) : PItem := .ready (instrItem (.nop n)) (.bytes bs)
+  { sections := #[(.text, #[pAlign 4, pLabel "fx", pCfi .startproc,
+      pLoc 1 10 0, nop 2 [0x66, 0x90],
+      pLoc 1 11 4, push, pCfi (.defCfaOffset 16), pCfi (.offset 6 (-16)),
+      pLoc 1 12 0, nop 7 [0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00],
+      pLoc 1 13 0, pop, pCfi (.defCfaOffset 8),
+      pLoc 2 14 0, pRet, pAlign 4,
+      pLoc 2 15 0, nop 5 [0x0f, 0x1f, 0x44, 0x00, 0x00],
+      pLoc 1 16 0, pRet, pCfi .endproc, pLabel ".Lfx_end"])],
+    symbols := #[{ name := "fx", type := .function,
+                   definition := some (.atLabel (.untilLabel ".Lfx_end") 4) }],
+    files := ["fx.c", "fy.h"] }
+
+/-- The expected line rows of `dwarfProgram` (file, line, address) and its CFA rules (address,
+CFA, `%rbp` rule). -/
+def dwarfRows : List (String × Nat × Nat) :=
+  [("fx.c", 10, 0), ("fx.c", 11, 2), ("fx.c", 12, 3), ("fx.c", 13, 10), ("fy.h", 14, 11),
+   ("fy.h", 15, 16), ("fx.c", 16, 21)]
+def dwarfCfa : List (Nat × String × String) :=
+  [(0, "rsp+8", "u"), (3, "rsp+16", "c-16"), (11, "rsp+8", "c-16")]
+
 /-! ## Finalising: resolving word targets -/
 
 /-- Finalised program, with its expectation per item. -/
@@ -470,7 +504,8 @@ def Draft.finalize (d : Draft) : Final := Id.run do
 
 /-! ## The layout model -/
 
-/-- A byte of expected contents; `none` is padding the assembler chooses (no-ops). -/
+/-- A byte of expected contents; `none` is a byte the comparison skips (resolved words, checked
+separately). -/
 abbrev EByte := Option UInt8
 
 structure ESec where
@@ -513,6 +548,18 @@ def modRelocType (m : SymModifier) (n : Nat) : String :=
 def Model.secIdx (m : Model) (name : String) : Option Nat :=
   m.secs.findIdx? (·.name == name)
 
+/-- The expected padding aligning code at offset `off` to `2 ^ k`: no-ops only, never a jump. Up
+to an even offset with `nop` (`90`), then to a multiple of 4 with `xchg %ax, %ax` (`66 90`),
+then with 4-byte `nopl 0(%rax)` (`0f 1f 40 00`, SDM Vol. 2B, NOP). -/
+def codePad (off k : Nat) : List UInt8 := Id.run do
+  let mut out := #[]
+  let mut o := off
+  if k ≥ 1 && o % 2 == 1 then out := out ++ #[0x90]; o := o + 1
+  if k ≥ 2 && o % 4 == 2 then out := out ++ #[0x66, 0x90]; o := o + 2
+  if k ≥ 3 then
+    while o % 2 ^ k != 0 do out := out ++ #[0x0f, 0x1f, 0x40, 0x00]; o := o + 4
+  return out.toList
+
 /-- Lays the finalised program out: section offsets, labels and contents (words still zero). -/
 def layout (f : Final) : Model := Id.run do
   let mut m : Model := {}
@@ -526,8 +573,9 @@ def layout (f : Final) : Model := Id.run do
       | .bytes bs => e := { e with bytes := e.bytes ++ bs.toArray.map some }
       | .align k =>
         let pad := (2 ^ k - e.bytes.size % 2 ^ k) % 2 ^ k
-        let fill : EByte := if s.isCode then none else some 0
-        e := { e with bytes := e.bytes ++ Array.replicate pad fill, log2Align := max e.log2Align k }
+        let fill : Array EByte := if s.isCode then (codePad e.bytes.size k).toArray.map some
+          else Array.replicate pad (some 0)
+        e := { e with bytes := e.bytes ++ fill, log2Align := max e.log2Align k }
       | .label l => m := { m with labels := m.labels.insert l (s.name, e.bytes.size) }
       -- Relocated fields are zero; resolved words are checked separately.
       | .absW n .. | .modW n .. => e := { e with bytes := e.bytes ++ Array.replicate n (some 0) }
@@ -898,6 +946,39 @@ def runOne (dir : String) (tag : String) (d : Draft) : IO (Array String × Nat �
   let (counts, msgs) ← (compare f (layout f) o).run #[]
   return (msgs.map (s!"{tag} ({src}): " ++ ·), counts)
 
+/-- `readelf --debug-dump=decodedline,frames-interp` of the assembled `dwarfProgram` against
+`dwarfRows` and `dwarfCfa`. -/
+def checkDwarf (obj : String) : IO (Array String) := do
+  let (rc, out, err) ← run "readelf" #["-wL", obj]
+  if rc != 0 || !err.isEmpty then return #[s!"dwarf: readelf -wL fails: {err}"]
+  -- Rows: file, line, address (`0` or `0x…`), [view], stmt flag.
+  let rows := (out.splitOn "\n").filterMap fun ln =>
+    match words ln with
+    | f :: l :: a :: _ =>
+      if f == "fx.c" || f == "fy.h" then
+        match l.toNat?, hexVal (if a.startsWith "0x" then sdrop a 2 else a) with
+        | some l, some a => some (f, l, a)
+        | _, _ => none
+      else none
+    | _ => none
+  let mut msgs := #[]
+  if rows != dwarfRows then msgs := msgs.push s!"dwarf: line rows {rows}, expected {dwarfRows}"
+  let (rc, out, err) ← run "readelf" #["-wF", obj]
+  if rc != 0 || !err.isEmpty then return msgs.push s!"dwarf: readelf -wF fails: {err}"
+  -- The FDE's table (after the CIE's): a header `LOC CFA <regs…>`, then one row per address.
+  let lines := ((out.splitOn "\n").map words).dropWhile (!·.contains "FDE")
+  let some hdr := lines.find? (·.head? == some "LOC") | return msgs.push "dwarf: no CFA table"
+  let rbp := hdr.idxOf "rbp"
+  let cfa := lines.filterMap fun ws =>
+    match ws with
+    | a :: c :: _ =>
+      if a.length == 16 then (hexVal a).map fun a => (a, c, ws.getD rbp "u") else none
+    | _ => none
+  if cfa != dwarfCfa then msgs := msgs.push s!"dwarf: CFA rules {cfa}, expected {dwarfCfa}"
+  if !out.contains "pc=0000000000000000..0000000000000016" then
+    msgs := msgs.push "dwarf: FDE does not cover the function (0..0x16)"
+  return msgs
+
 def main (args : List String) : IO UInt32 := do
   let mode := args[0]?.getD "quick"
   let seed := (args[1]?.bind String.toNat?).getD 20261212
@@ -919,13 +1000,19 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "FAIL the all-bytes fixture is not printed with .ascii"
     failures := failures + 1
   let mut totals := (0, 0, 0)
+  -- Line rows and CFA rules of an assembled function.
+  let (msgs, _) ← runOne dir "dwarf" dwarfProgram
+  let msgs ← if msgs.isEmpty then checkDwarf s!"{dir}/dwarf.o" else pure msgs
+  if !msgs.isEmpty then
+    failures := failures + 1
+    for msg in msgs.toList do IO.eprintln s!"FAIL {msg}"
   for (tag, d) in fixed ++ random do
     let (msgs, ns, nsy, nr) ← runOne dir tag d
     totals := (totals.1 + ns, totals.2.1 + nsy, totals.2.2 + nr)
     if !msgs.isEmpty then
       failures := failures + 1
       for msg in msgs.toList.take 10 do IO.eprintln s!"FAIL {msg}"
-  let progs := fixed.length + n
+  let progs := fixed.length + n + 1
   IO.println s!"data-oracle ({mode}, seed {seed}): {progs} programs, {totals.1} sections, \
     {totals.2.1} symbols, {totals.2.2} relocations checked, {failures} failing programs"
   return if failures == 0 then 0 else 1
