@@ -3,6 +3,7 @@ Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Interface
+import LeanX86Asm.Jump.Table
 import Kraken.X64.Parser
 
 /-!
@@ -14,7 +15,9 @@ must be refused for its own reason (`push`+`ret`, popping the return address, st
 `longjmp`-like `%rsp` loads, writes of the return-address slot, `leave` without a frame
 pointer, a `ret` at an unknown depth, a tail call with the stack not unwound, disagreeing states
 at a label, and one negative case per conservative rule of `docs/ASM.md`, "Hardening"), with
-positive cases next to them (jump tables, TLS padding, a dynamic frame's stores);
+positive cases next to them (`Jump.tableChecked` dispatches built by `Jump.checkCode` and
+`Jump.code` in every form and CET mode, TLS padding, a dynamic frame's stores, section entries
+concatenated);
 `Hardening.protectorIssues` on protected and unprotected functions and broken checks; the CET
 note's bits; `Target.frame`/`fnOptions` through `emit`. A fixture the frame layer refuses to
 build fails the test (it is not replaced by an empty program).
@@ -141,34 +144,94 @@ def run : T Unit := do
       ret
     h:
       ret ⸩) [] ["h"]) == [])
-  check "shstk: indirect tail call at the entry depth" (why (raw "g" ⸨prog| jmp *%rax ⸩) == [])
-  check "shstk: indirect call" (why (raw "g" ⸨prog| pushq %rbx; call *%rax; popq %rbx; ret ⸩) == [])
-  -- Jump tables: each case gets the dispatch's state.
-  let absTable : _root_.Program := ⸨prog| .LT: ⸩ ++ [.word 8 (.label ".Lc0"), .word 8 (.label ".Lc1")]
-  let absCases : _root_.Program := ⸨prog|
+  -- Jump tables: only `Jump.tableChecked`'s dispatch, each case (and the default) with the
+  -- dispatch's state (`%rbx` pushed).
+  let r : Jump.Regs := ⟨.rdi, .rax, by decide, by decide, by decide⟩
+  let jcases : List Kraken.Label := [".Lc0", ".Lc1"]
+  let caseCode : _root_.Program := ⸨prog|
     .Lc0:
       popq %rbx
       ret
     .Lc1:
       movl $1, %eax
       popq %rbx
+      ret
+    .Ld:
+      movl $2, %eax
+      popq %rbx
       ret ⸩
-  let absDispatch : _root_.Program := ⸨prog|
+  let tbl (form : Jump.Form) : _root_.Program := [.label ".LT"] ++ Jump.entries form jcases
+  let disp (form : Jump.Form) (cet : Jump.Cet) : _root_.Program :=
+    ⸨prog| pushq %rbx ⸩ ++ Jump.checkCode r.idx 2 ".Ld" ++ Jump.code form ".LT" r cet
+  for form in [Jump.Form.abs, .rel] do
+    for cet in [Jump.Cet.off, .notrack, .endbr] do
+      check s!"shstk: jump table {repr form} {repr cet}"
+        (why (rawWith "g" (disp form cet ++ caseCode) (tbl form)) == [])
+    -- A case with the dispatch's state that returns without popping.
+    check s!"shstk: jump-table case state {repr form}" (refuses (rawWith "g" (disp form .off ++ ⸨prog|
+      .Lc0:
+        popq %rbx
+        ret
+      .Lc1:
+        ret
+      .Ld:
+        popq %rbx
+        ret ⸩) (tbl form)) "ret with the return address not at %rsp")
+    check s!"shstk: dispatch without the bounds check {repr form}" (refuses (rawWith "g"
+      (⸨prog| pushq %rbx ⸩ ++ Jump.code form ".LT" r .off ++ caseCode) (tbl form))
+      "an indirect jump other than a Jump.tableChecked dispatch")
+    check s!"shstk: bound above the table's length {repr form}" (refuses (rawWith "g"
+      (⸨prog| pushq %rbx ⸩ ++ Jump.checkCode r.idx 3 ".Ld" ++ Jump.code form ".LT" r .off ++
+        caseCode) (tbl form)) "with fewer than 3 entries")
+    check s!"shstk: table in writable data {repr form}" (refuses
+      { sections := [{ name := .text, items := .kraken (.label "g") :: kr (disp form .off ++ caseCode) },
+          { name := .data, items := kr (tbl form) }], symbols := symbols ["g"] }
+      "not a label defined once in .rodata")
+    check s!"shstk: table label defined twice {repr form}" (refuses
+      (rawWith "g" (disp form .off ++ caseCode) (tbl form ++ tbl form)) "not a label defined once")
+    check s!"shstk: label inside the dispatch {repr form}" (refuses (rawWith "g"
+      (⸨prog| pushq %rbx ⸩ ++ Jump.checkCode r.idx 2 ".Ld" ++ [.label ".Lin"] ++
+        Jump.code form ".LT" r .off ++ caseCode) (tbl form))
+      "an indirect jump other than a Jump.tableChecked dispatch")
+  check "shstk: absolute dispatch with the wrong scale" (refuses (rawWith "g" (⸨prog|
       pushq %rbx
-      jmp *.LT(,%rdi,8)
-    ⸩
-  check "shstk: absolute jump table" (why (rawWith "g" (absDispatch ++ absCases) absTable) == [])
-  let relTable : _root_.Program := ⸨prog| .LR: ⸩ ++
-    [.word 4 (.sub (.add (.label ".Lc0") (.int64 0)) .before_current_instruction),
-     .word 4 (.sub (.add (.label ".Lc1") (.int64 4)) .before_current_instruction)]
-  let relDispatch : _root_.Program := ⸨prog|
+      cmpq $2, %rdi
+      jae .Ld
+      jmp *.LT(,%rdi,4) ⸩ ++ caseCode) (tbl .abs))
+    "an indirect jump other than a Jump.tableChecked dispatch")
+  check "shstk: absolute dispatch against relative entries" (refuses (rawWith "g"
+    (disp .abs .off ++ caseCode) (tbl .rel)) "with fewer than 2 entries")
+  for (what, load) in [("scale 8", ⸨prog| movslq (%rax,%rdi,8), %rdi ⸩),
+      ("32-bit load", ⸨prog| movl (%rax,%rdi,4), %edi ⸩),
+      ("other register", ⸨prog| movslq (%rax,%rsi,4), %rdi ⸩)] do
+    check s!"shstk: relative dispatch, {what}" (refuses (rawWith "g" (⸨prog|
+        pushq %rbx
+        cmpq $2, %rdi
+        jae .Ld
+        leaq .LT(%rip), %rax ⸩ ++ load ++ ⸨prog|
+        leaq (%rax,%rdi), %rdi
+        jmp *%rdi ⸩ ++ caseCode) (tbl .rel))
+      "an indirect jump other than a Jump.tableChecked dispatch")
+  let as32 : Instr := .regular .W32 .W64 (.lea (.low .rdi .W64)
+    ⟨some (.reg .rax), some ⟨.rdi, .W8⟩, .int64 0, none⟩) false
+  check "shstk: relative dispatch, 32-bit address size" (refuses (rawWith "g" (⸨prog|
       pushq %rbx
-      leaq .LR(%rip), %rax
-      movslq (%rax,%rdi,4), %rdi
-      leaq (%rax,%rdi), %rdi
-      jmp *%rdi
-    ⸩
-  check "shstk: relative jump table" (why (rawWith "g" (relDispatch ++ absCases) relTable) == [])
+      cmpq $2, %rdi
+      jae .Ld
+      leaq .LT(%rip), %rax
+      movslq (%rax,%rdi,4), %rdi ⸩ ++ [.instr as32] ++ ⸨prog|
+      jmp *%rdi ⸩ ++ caseCode) (tbl .rel))
+    "an indirect jump other than a Jump.tableChecked dispatch")
+  -- (P1) Indirect calls and other indirect jumps: refused.
+  check "shstk: indirect tail call" (refuses (raw "g" ⸨prog| jmp *%rax ⸩)
+    "an indirect jump other than")
+  check "shstk: indirect call" (refuses (raw "g" ⸨prog| pushq %rbx; call *%rax; popq %rbx; ret ⸩)
+    "an indirect call")
+  check "shstk: indirect call through memory" (refuses (raw "g" ⸨prog|
+      pushq %rbx
+      call *8(%rdi)
+      popq %rbx
+      ret ⸩) "an indirect call")
   -- Incompatible patterns, each for its reason.
   check "shstk: push+ret" (refuses (raw "g" ⸨prog| pushq %rdi; ret ⸩) "ret with the return address not at %rsp")
   check "shstk: pop return address" (refuses (raw "g" ⸨prog| popq %rax; jmp *%rax ⸩) "pops the return address")
@@ -203,51 +266,6 @@ def run : T Unit := do
       ret ⸩) "different stack states")
   check "shstk: and without frame pointer" (refuses (raw "g" ⸨prog| andq $-16, %rsp; ret ⸩)
     "without a frame pointer")
-  -- (P1) Indirect jumps: only a tail call at the entry depth, or a recognised table.
-  check "shstk: indirect jump with a frame" (refuses (raw "g" ⸨prog| pushq %rbx; jmp *%rax ⸩)
-    "not a recognised jump-table dispatch")
-  check "shstk: indirect jump and a taken local address" (refuses (raw "g" ⸨prog|
-      leaq .Lx(%rip), %rax
-      jmp *%rax
-    .Lx:
-      ret ⸩) "an indirect jump, and a code label")
-  check "shstk: indirect call and a taken local address" (refuses (raw "g" ⸨prog|
-      leaq .Lx(%rip), %rax
-      call *%rax
-      ret
-    .Lx:
-      ret ⸩) "an indirect call, and a code label")
-  check "shstk: taken address inside a function" (refuses (rawWith "g" ⸨prog|
-      leaq h+4(%rip), %rax
-      jmp *%rax
-    h:
-      ret ⸩ [] ["h"]) "an indirect jump, and a code label")
-  -- A case with the dispatch's state (`%rbx` pushed) that returns without popping.
-  let badCases : _root_.Program := ⸨prog|
-    .Lc0:
-      popq %rbx
-      ret
-    .Lc1:
-      ret ⸩
-  check "shstk: jump-table case state" (refuses (rawWith "g" (absDispatch ++ badCases) absTable)
-    "ret with the return address not at %rsp")
-  check "shstk: relative jump-table case state"
-    (refuses (rawWith "g" (relDispatch ++ badCases) relTable) "ret with the return address not at %rsp")
-  check "shstk: jump table with more data after it" (refuses
-    (rawWith "g" (absDispatch ++ absCases) (absTable ++ [.word 8 (.int64 0)]))
-    "not a recognised jump-table dispatch")
-  check "shstk: jump table entries also loaded" (refuses (rawWith "g" (⸨prog|
-      movq .LT(,%rsi,8), %rax
-      call *%rax
-    ⸩ ++ absDispatch ++ absCases) absTable) "an indirect call, and a code label")
-  check "shstk: relative dispatch broken up" (refuses (rawWith "g" (⸨prog|
-      pushq %rbx
-      leaq .LR(%rip), %rax
-      movslq (%rax,%rdi,4), %rdi
-      addq $16, %rdi
-      leaq (%rax,%rdi), %rdi
-      jmp *%rdi
-    ⸩ ++ absCases) relTable) "not a recognised jump-table dispatch")
   -- (P1) Calls to code labels that are not function entries.
   check "shstk: call/pop PC idiom" (refuses (raw "g" ⸨prog|
       pushq %rbp
@@ -283,16 +301,29 @@ def run : T Unit := do
       cmpxchg16b (%rsp)
       addq $8, %rsp
       ret ⸩) "writes the return-address slot")
-  check "shstk: pop to the return address" (refuses (raw "g" ⸨prog|
-      pushq %rbx
-      popq (%rsp)
-      ret ⸩) "writes the return-address slot")
-  check "shstk: pop below the return address" (why (raw "g" ⸨prog|
+  check "shstk: pop to memory" (refuses (raw "g" ⸨prog|
       pushq %rbx
       pushq %rbx
       popq (%rsp)
       popq %rbx
+      ret ⸩) "pops to memory")
+  check "shstk: bit-string store with a register offset" (refuses (raw "g" ⸨prog|
+      subq $32, %rsp
+      btsq %rax, 16(%rsp)
+      addq $32, %rsp
+      ret ⸩) "a bit-string store to memory with a register bit offset")
+  check "shstk: bit-string store with an immediate offset" (why (raw "g" ⸨prog|
+      subq $32, %rsp
+      btsq $3, 16(%rsp)
+      addq $32, %rsp
       ret ⸩) == [])
+  check "shstk: bit-string store to the return address" (refuses (raw "g" ⸨prog|
+      btsq $3, (%rsp)
+      ret ⸩) "writes the return-address slot")
+  let st32 : Instr := .regular .W32 .W64 (.mov (.mem ⟨some (.reg .rsp), none, .int64 (-64), none⟩)
+    (.regOrMem (.reg (.low .rax .W64)))) false
+  check "shstk: store at a 32-bit address size" (refuses (raw "g" ([.instr st32] ++ ⸨prog| ret ⸩))
+    "a store at a 32- or 16-bit address size")
   -- (P2) Stores from `%rsp` at an unknown depth.
   check "shstk: store after an unbounded subtraction" (refuses (raw "g" ⸨prog|
       pushq %rbp
@@ -334,29 +365,80 @@ def run : T Unit := do
       movq %rax, 8(%rsp)
       leave
       ret ⸩)) "writes the return-address slot, or may")
-  check "shstk: release of an intact mark" (why (raw "g" (⸨prog|
+  check "shstk: release of an intact mark" (why (raw "g" ⸨prog|
       pushq %rbp
       movq %rsp, %rbp
       subq $48, %rsp
       movq %rsp, -48(%rbp)
-    ⸩ ++ callExt ++ ⸨prog|
+      subq %rdi, %rsp
       movq -48(%rbp), %rsp
       movq %rax, 8(%rsp)
       leave
-      ret ⸩)) == [])
+      ret ⸩) == [])
+  -- (P1) A call may write the caller's outgoing arguments: every mark is forgotten, even one
+  -- in a slot far above `%rsp`.
+  check "shstk: mark in an outgoing-argument slot across a call" (refuses (raw "g" (⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, (%rsp)
+    ⸩ ++ callExt ++ ⸨prog|
+      movq -48(%rbp), %rsp
+      pushq %rax
+      leave
+      ret ⸩)) "pushes at an unknown stack depth")
   check "shstk: indexed store from %rsp" (refuses (raw "g" ⸨prog|
       subq $64, %rsp
       movq %rax, (%rsp,%rdi,8)
       addq $64, %rsp
       ret ⸩) "writes the return-address slot")
-  check "shstk: address of the return-address slot" (refuses (raw "g" ⸨prog|
+  for (what, a) in [("slot", ⸨prog| leaq 8(%rbp), %rax ⸩), ("inside the slot", ⸨prog| leaq 12(%rbp), %rax ⸩),
+      ("from %rsp", ⸨prog| leaq 8(%rsp), %rax ⸩), ("indexed", ⸨prog| leaq (%rsp,%rdi), %rax ⸩)] do
+    check s!"shstk: address of the return-address slot, {what}" (refuses (raw "g" (⸨prog|
+        pushq %rbp
+        movq %rsp, %rbp ⸩ ++ a ++ ⸨prog|
+        popq %rbp
+        ret ⸩)) "takes an address that may be in the return-address slot")
+  check "shstk: address at an unknown depth" (refuses (raw "g" ⸨prog|
       pushq %rbp
       movq %rsp, %rbp
-      leaq 8(%rbp), %rax
+      subq %rdi, %rsp
+      leaq 8(%rsp), %rax
+      leave
+      ret ⸩) "takes an address that may be in the return-address slot")
+  check "shstk: address below the return-address slot" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      leaq -8(%rbp), %rax
+      leaq (%rsp), %rcx
       popq %rbp
-      ret ⸩) "takes the address of the return-address slot")
+      ret ⸩) == [])
   check "shstk: copy of %rsp at the entry" (refuses (raw "g" ⸨prog| movq %rsp, %rax; ret ⸩)
     "copies %rsp")
+  check "shstk: push of %rsp at the entry" (refuses (raw "g" ⸨prog| pushq %rsp; popq %rax; ret ⸩)
+    "copies %rsp")
+  -- (P1) Entries of one section are one stream: a fall-through crosses them.
+  check "shstk: fall-through between section entries" (refuses
+    { sections := [{ name := .text, items := .kraken (.label "g") :: kr ⸨prog| pushq %rbx ⸩ },
+        { name := .data, items := [] },
+        { name := .text, items := kr ⸨prog| h: ret ⸩ }], symbols := symbols ["g", "h"] }
+    "falls through into a function entry")
+  check "shstk: bytes reached in the next section entry" (refuses
+    { sections := [{ name := .text, items := .kraken (.label "g") :: kr ⸨prog| pushq %rbx ⸩ },
+        { name := .text, items := [.kraken (.byteArray ⟨#[0xc3]⟩)] ++ kr ⸨prog| popq %rbx; ret ⸩ }],
+      symbols := symbols ["g"] } "executes bytes")
+  check "shstk: section entries" (why
+    { sections := [{ name := .text, items := .kraken (.label "g") :: kr ⸨prog| pushq %rbx ⸩ },
+        { name := .text, items := kr ⸨prog| popq %rbx; ret ⸩ }], symbols := symbols ["g"] } == [])
+  -- (P2) A local `__stack_chk_fail` is an ordinary function: the code after a call to it is
+  -- reached.
+  check "shstk: local __stack_chk_fail returns" (refuses
+    { sections := [{ name := .text, items := .kraken (.label "g") :: kr (callFail ++ ⸨prog|
+        pushq %rdi
+        ret
+      __stack_chk_fail:
+        ret ⸩) }], symbols := symbols ["g", "__stack_chk_fail"] }
+    "ret with the return address not at %rsp")
   -- (P2) Bytes, words and zeros in executed code; the TLS GD padding is accepted.
   check "shstk: bytes in code" (refuses (prog1 "g" ([.kraken (.label "g")] ++
     [.kraken (.byteArray ⟨#[0xc3]⟩)])) "executes bytes")
@@ -452,6 +534,33 @@ def run : T Unit := do
       addq $24, %rsp
       ret
     ⸩ ++ tail)) == 1)
+  let checkTail : _root_.Program := ⸨prog|
+      movq 8(%rsp), %r11
+      xorq %fs:40, %r11
+      jne .Lf
+      addq $24, %rsp
+      ret
+    ⸩ ++ tail
+  -- (P1) Bytes the check cannot interpret forget the guard register and the saved canary.
+  check "protector: bytes between the guard load and its store" (pissues (prog1 "g"
+    ([.kraken (.label "g")] ++ kr ⸨prog|
+      subq $24, %rsp
+      movq %fs:40, %r11 ⸩ ++ [.kraken (.byteArray ⟨#[0x4d, 0x31, 0xdb]⟩)] ++ kr (⸨prog|
+      movq %r11, 8(%rsp)
+    ⸩ ++ checkTail))) == 1)
+  check "protector: bytes after the canary store" (pissues (prog1 "g"
+    ([.kraken (.label "g")] ++ kr store ++ [.kraken (.word 4 (.int64 0))] ++ kr checkTail)) == 1)
+  -- (P2) A local `__stack_chk_fail` is not the runtime's: neither `ret` is guarded.
+  check "protector: local __stack_chk_fail" (pissues
+    { sections := [{ name := .text, items := .kraken (.label "g") :: kr (store ++ checkTail ++ ⸨prog|
+        __stack_chk_fail:
+          ret ⸩) }], symbols := symbols ["g", "__stack_chk_fail"] } == 2)
+  -- (P2) Scalar vector stores have their own widths: `movss` at 4 bytes below the canary leaves
+  -- it intact, `movsd` there overlaps it.
+  check "protector: movss below the canary" (pissues (raw "g" (store ++ ⸨prog|
+      movss %xmm0, 4(%rsp) ⸩ ++ checkTail)) == 0)
+  check "protector: movsd overlapping the canary" (pissues (raw "g" (store ++ ⸨prog|
+      movsd %xmm0, 4(%rsp) ⸩ ++ checkTail)) == 1)
   -- The note bits, through `emit`.
   let protCfg : FrameConfig := { slots := [{ size := 16 }] }
   let t : Target := { cet := true, stackProtector := true }

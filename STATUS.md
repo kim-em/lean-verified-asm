@@ -55,6 +55,28 @@
     turn SHSTK off. `dynAlloc` with a zero distance touches nothing. `Frame.alloca` needs
     `FrameConfig.alloca`, which refuses mark and release. The protected composition
     `function_correct_dyn_sp` is proved. Fixture failures now fail `HardeningTests`.
+  - **Review fixes, round 2 (after c1aebe9):** the SHSTK checker is smaller and more
+    conservative, and `docs/ASM.md` "Hardening" lists every form that turns SHSTK off.
+    - Indirect calls and indirect jumps are refused, except `Jump.tableChecked`'s exact
+      dispatch with its bounds check. The table must be defined once in `.rodata`. The
+      taken-address analysis is gone, and the table index is built in one pass.
+    - A call forgets every mark, so a `Frame.release` after a call turns SHSTK off; the
+      frames harness expects that.
+    - `pop` to memory, register-offset bit-string stores and stores at a narrow address
+      size are refused.
+    - A `lea` that may point into the return-address slot is refused, and so is a copy of
+      `%rsp` while it may point at the slot.
+    - Code sections are scanned as concatenated entries.
+    - Opaque bytes forget the protector facts.
+    - A local `__stack_chk_fail` is an ordinary function.
+    - `movss` and `movsd` stores count as 4 and 8 bytes.
+    - The protector scan keeps marks across calls, trusting callees with their own
+      arguments.
+    - `function_correct_dyn_sp` keeps the canary-dependent outcome (with
+      `function_correct_dyn_sp_intact`).
+    - A deterministic zero-distance `dynAlloc` test runs with nothing readable below
+      `%rsp`.
+    - The hardening harness's function-pointer call `h_frame` moved to the IBT-only objects.
 
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):

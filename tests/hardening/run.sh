@@ -9,7 +9,7 @@
 #     .note.GNU-stack, and every executable and shared library linked from them a GNU_STACK
 #     segment RW (no E).
 #  2. CET notes: `readelf -n` shows "x86 feature: IBT, SHSTK" on the CET and protected objects,
-#     "IBT" alone on the one with an incompatible function, and no x86 feature property on the
+#     "IBT" alone on the one with incompatible functions (a function-pointer call, push+ret), and no x86 feature property on the
 #     non-CET one. Linked with C compiled -fcf-protection=full the outputs keep exactly those
 #     bits; adding one C object compiled -fcf-protection=none clears IBT and SHSTK (the property
 #     is ANDed over the inputs, as the psABI says). The linked-output checks need a C runtime
@@ -66,6 +66,9 @@ gcc -c -O2 -fcf-protection=none -fPIC "$src/cf_none.c" -o cf_none.o
 for cf in full none; do
   gcc -c -O2 -fcf-protection=$cf -fPIE "$src/cet_driver.c" -o cet_driver_$cf.o
   gcc -c -O2 -fcf-protection=$cf -fno-pie "$src/cet_driver.c" -o cet_driver_np_$cf.o
+  # Without h_frame (the CET program has no function-pointer call: see HardeningGen).
+  gcc -c -O2 -fcf-protection=$cf -DNO_FPTR -fPIE "$src/cet_driver.c" -o cet_driver_nofp_$cf.o
+  gcc -c -O2 -fcf-protection=$cf -DNO_FPTR -fno-pie "$src/cet_driver.c" -o cet_driver_np_nofp_$cf.o
 done
 
 # link CM OUT OBJ C-OBJS...: link OBJ (the generated code) with C objects under CM; prints the
@@ -96,7 +99,7 @@ for cm in nonpic pie pic; do
   feature incompat-$cm.o "IBT"
   feature nocet-$cm.o none
   # 2, 3: CET program, linked with -fcf-protection=full C.
-  if outs=$(link $cm cet-$cm cet-$cm.o ${drv}full.o); then
+  if outs=$(link $cm cet-$cm cet-$cm.o ${drv}nofp_full.o); then
     for o in $outs; do
       check "$o: GNU_STACK" $chk gnu-stack-bin "$o"
     done
@@ -109,8 +112,8 @@ for cm in nonpic pie pic; do
     driver cet "./cet-$cm"
   else bad "linking cet-$cm"; fi
   # ... with one -fcf-protection=none object: the bits are cleared.
-  if [ $cm = pic ]; then outs=$(LIBEXTRA=cf_none.o link $cm cetnone-$cm cet-$cm.o ${drv}full.o)
-  else outs=$(link $cm cetnone-$cm cet-$cm.o ${drv}full.o cf_none.o); fi || bad "linking cetnone-$cm"
+  if [ $cm = pic ]; then outs=$(LIBEXTRA=cf_none.o link $cm cetnone-$cm cet-$cm.o ${drv}nofp_full.o)
+  else outs=$(link $cm cetnone-$cm cet-$cm.o ${drv}nofp_full.o cf_none.o); fi || bad "linking cetnone-$cm"
   if [ -n "$outs" ]; then
     f=$($chk feature "${outs%% *}")
     case $f in *IBT*|*SHSTK*) bad "${outs%% *}: x86 feature '$f' with a -fcf-protection=none input" ;; *) ok ;; esac

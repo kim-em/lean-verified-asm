@@ -44,8 +44,12 @@ stored in the prologue and checked by every epilogue, the early ones included, s
 wrote outside its slots would abort in `__stack_chk_fail`), half start with `endbr64`
 (`FnOptions.endbr`), and a third of the dynamic allocations take a constant size
 (`DynSize.imm`). The generator itself checks every function with the hardening checks: each
-must be shadow-stack compatible (`Hardening.shstkIssues` empty), and `Hardening.protectorIssues`
-must be empty exactly for the protected ones; it exits with status 1 otherwise.
+must be shadow-stack compatible (`Hardening.shstkIssues` empty) except those with a
+`Frame.release` after a call (a call forgets every mark, since the callee may write the
+caller's outgoing arguments, so the release restores an unknown depth: those must be refused),
+and
+`Hardening.protectorIssues` must be empty exactly for the protected ones; it exits with status 1
+otherwise.
 
 Failures are recorded by `orb`-ing into the C byte `frames_bad`. Printing uses Kraken's
 `toATT` plus `.cfi_*` lines (the program printer is separate work).
@@ -393,13 +397,32 @@ def describe (c : Case) : String :=
   s!"useRedZone={c.cfg.useRedZone} pushes={repr c.cfg.pushes} frameSize={c.cfg.frameSize} " ++
   s!"offsets={repr ((List.range c.cfg.slots.length).map c.cfg.spOffset)}"
 
+/-- The items contain a release (`movq m(%rbp), %rsp`) after a call: the shadow-stack check must
+refuse them (a call forgets every mark). -/
+def releaseAfterCall (items : List (Item x86_64)) : Bool :=
+  let isCall : Item x86_64 → Bool
+    | .kraken (.instr (.regular _ _ (.call ..) _)) => true
+    | _ => false
+  let isRelease : Item x86_64 → Bool
+    | .kraken (.instr (.regular _ .W64 (.mov (.reg (.low .rsp _)) (.regOrMem (.mem a))) _)) =>
+      a.base == some (.reg .rbp)
+    | _ => false
+  match items.findIdx? isCall with
+  | some k => (items.drop k).any isRelease
+  | none => false
+
 /-- The hardening checks' complaints about one function's items (see the module
-documentation); `sp` says whether it is protected. -/
-def hardeningIssues (name : String) (items : List (Item x86_64)) (sp : Bool) : List String :=
+documentation); `sp` says whether it is protected, `shstk` whether the shadow-stack check must
+accept it (otherwise it must refuse it). -/
+def hardeningIssues (name : String) (items : List (Item x86_64)) (sp : Bool) (shstk : Bool := true) :
+    List String :=
   let p : Program x86_64 := {
     sections := [{ name := .text, items }]
     symbols := [{ name, type := .function, definition := some (.atLabel (.bytes 0)) }] }
   let sh := (Hardening.shstkIssues p).map fun (pos, w) => s!"{name}: shstk: {repr pos}: {w}"
+  let sh := if shstk then sh
+    else if sh.isEmpty then [s!"{name}: the shadow-stack check accepts a release after a call"]
+    else []
   let prot := Hardening.protectorIssues p
   sh ++ (if sp then prot.map fun (pos, w) => s!"{name}: protector: {repr pos}: {w}"
     else if prot.isEmpty then [s!"{name}: an unprotected function passes the protector check"]
@@ -411,7 +434,7 @@ def emitFunction (c : Case) (id : Nat) : String × List String :=
   let lines := items.map itemLine
   (s!"# {(describe c).replace "\n" " "}\n\t.globl {name}\n\t.type {name}, @function\n\t.p2align 4\n" ++
     "\n".intercalate lines ++ s!"\n\t.size {name}, .-{name}\n",
-   hardeningIssues name items c.cfg.stackProtector)
+   hardeningIssues name items c.cfg.stackProtector (shstk := !releaseAfterCall items))
 
 /-- `gen_ovf{k}`: a dynamic frame whose allocation request is oversized, so `dynAlloc` must
 trap before moving `%rsp` (the driver checks `%rsp` at the trap equals `frames_sp`).
