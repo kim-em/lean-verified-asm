@@ -49,9 +49,10 @@ section (`as` concatenates them) has no bound here and is refused; a target in a
 is the link checker's (`narrowReference`).
 
 **CET landing pads.** Under `Target.cet` the output declares IBT, so every place a tracked
-(non-`notrack`) indirect `jmp`/`call` can reach must start with `endbr64`. The checker cannot
-follow values through registers and memory, so the rule is: every destination in this object a
-tracked branch can reach is a named label, and every such label is checked. First,
+(non-`notrack`) indirect `jmp`/`call` can reach must start with `endbr64`. The guarantee is
+syntactic and limited: the checker cannot follow values through registers and memory, so it
+checks that every code address the program writes names a label, and that those labels start
+with `endbr64`; the IBT note means the program passed these checks. First,
 `unnamedCodeAddresses` refuses the ways of forming a code address without naming its label: a
 `%rip`-relative operand with a literal displacement, `label + k` (`k ≠ 0`) for a code label (in
 an operand or an absolute data word), a PC-relative data word `l + k - .` to a code label unless
@@ -297,8 +298,8 @@ code label `l` (`k = 0` included) is allowed exactly when it is `k` bytes past t
 before it (nothing but data, zero-size items and `.p2align 0` in between): its value is then
 `l - L`, the jump-table entry form `Jump.table` writes. That the dispatch adds `L` to it is an
 assumption, not checked here (see the module documentation). -/
-def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x86_64) :
-    List Error :=
+def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x86_64)
+    (since₀ : Option Nat) : Option Nat × Array Error :=
   let step := fun (since : Option Nat) (it : Item x86_64) => match it with
     | .kraken (.label _) => some 0
     | .kraken (.byteArray b) => since.map (· + b.size)
@@ -306,7 +307,7 @@ def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x
     | .zero n => since.map (· + n)
     | .loc .. | .cfi _ | .align 0 => since
     | .kraken (.instr _) | .align _ => none
-  let (_, out) := sec.items.zipIdx.foldl (init := ((none : Option Nat), (#[] : Array Error)))
+  sec.items.zipIdx.foldl (init := (since₀, (#[] : Array Error)))
     fun (since, out) (it, ii) =>
       let errs : List String := match it with
         | .kraken (.instr i) => instrUnnamed code i
@@ -318,12 +319,18 @@ def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x
           | _ => []
         | _ => []
       (step since it, errs.foldl (init := out) fun o w => o.push (.unnamedCodeAddress (.item si ii) w))
-  out.toList
 
-/-- **Named code addresses** (under CET, see the module documentation). -/
+/-- **Named code addresses** (under CET, see the module documentation). The distance from the
+last label is carried from one entry of a section to the next of the same name: GNU `as`
+concatenates them, so a table label ending one entry anchors the words starting the next. -/
 def unnamedCodeAddresses (p : Program x86_64) : List Error :=
   let code := codeLabels p
-  p.sections.zipIdx.flatMap fun (s, si) => sectionUnnamed code si s
+  let (_, out) := p.sections.zipIdx.foldl
+    (init := (({} : Std.HashMap String (Option Nat)), (#[] : Array Error)))
+    fun (m, out) (s, si) =>
+      let (since, errs) := sectionUnnamed code si s (m.getD s.name.name none)
+      (m.insert s.name.name since, out ++ errs)
+  out.toList
 
 end Interface
 

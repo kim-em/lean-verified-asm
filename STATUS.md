@@ -35,15 +35,15 @@
     codes 0–5; `--peephole`, `--emit=obj` and `--stack-protector` give "not yet supported"
     (exit 2). The output is written only after `check` passes, flushed explicitly, every
     write and the flush checked; a failure is exit 5, and the output may then be partial.
-  - **Tests:** `tests/json/run.py` (CI): schema validation, with exact numbers, of 10 valid and
-    39 invalid fixtures (each invalid one with its expected exit code and error, from the
-    schema, the decoder or the checker) and of 30 generated programs; the CLI on 61 fixture
+  - **Tests:** `tests/json/run.py` (CI): schema validation, with exact numbers, of 11 valid and
+    40 invalid fixtures (each invalid one with its expected exit code and error, from the
+    schema, the decoder or the checker) and of 30 generated programs; the CLI on 63 fixture
     cases and the checkable generated programs (jump tables and constant pools in every code
     model and CET mode), each run twice and compared byte for byte, assembled with
     `as --fatal-warnings`; `hello.json` linked and run (PIE and non-PIE); the DWARF line table
     of `debug_lines.json` (two `util.c` in different directories) gives every instruction the
     full path, line and column of its `.loc` (`readelf --debug-dump=rawline`); the IBT note
-    under `--cet`; exit 5 on `/dev/full` and under a file-size limit (`SIGXFSZ` ignored).
+    under `--cet`; exit 5 on `/dev/full` and under a file-size limit (`SIGXFSZ` ignored; under the default disposition the process is killed by `SIGXFSZ`, untested).
     `lake test`: text round
     trip, the nesting limit, exact integers, version refusal, diagnostics, determinism and
     constant-pool label order. `tests/cli-smoke.sh`: exit codes.

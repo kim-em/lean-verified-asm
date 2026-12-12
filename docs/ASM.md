@@ -1523,10 +1523,13 @@ def emitJson : Target → String → Except (Array String) String       -- decod
    unprotected code for a protected target would be wrong.
 
 **CET landing pads.** Under `cet` the output declares IBT, so every place a tracked
-(non-`notrack`) indirect `jmp` or `call` can reach must start with `endbr64`. The checker does
-not follow values through registers and memory, so the rule is: **every destination in this
-object that a tracked branch can reach is a named label, and every such label is checked**; the
-IBT note is never emitted for a program the checker could not cover.
+(non-`notrack`) indirect `jmp` or `call` can reach must start with `endbr64`. **The guarantee
+is syntactic and limited**: the checker does not follow values through registers and memory,
+so it checks that every code address the program *writes* names a label (below), and that every
+such label, and every exported symbol in code, starts with `endbr64`. The IBT note means the
+program passed these checks, not that it is IBT-compatible at run time: destinations loaded
+from run-time state, and jump-table dispatches that do not add the table base, are not covered
+(see the end of this section).
 
 First, a code address must be formed by naming its label (`Interface.unnamedCodeAddresses`,
 `Error.unnamedCodeAddress`). Refused under `cet`:
@@ -1619,8 +1622,7 @@ partly written and must not be used.** A file-size limit (`ulimit -f`) gives exi
 `SIGXFSZ` is ignored; under the default disposition the kernel terminates the process with
 `SIGXFSZ`, as for any Unix program. `tests/cli-smoke.sh` checks the exit codes, and
 `tests/json/run.py` runs the CLI on every fixture and assembles its output, and checks exit 5
-with `/dev/full` and under a file-size limit with `SIGXFSZ` ignored (and the `SIGXFSZ` kill
-without).
+with `/dev/full` and under a file-size limit with `SIGXFSZ` ignored.
 
 ## Encoder, peephole
 

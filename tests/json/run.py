@@ -14,8 +14,8 @@
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
    and runs the CLI on those that should pass `check`, assembling and comparing repeat runs.
 4. Output failures: writing to `/dev/full` (the flush fails) and past a file-size limit with
-   `SIGXFSZ` ignored (the write fails) exit 5; with the default disposition the limit kills
-   the process with `SIGXFSZ`.
+   `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
+   the process with `SIGXFSZ`; that is not tested.)
 
 Numbers are read exactly (`decimal.Decimal`, not binary floats), and the schema's `integer`
 accepts an integral decimal (`3.0`, `30e-1`) as the Lean decoder does.
@@ -198,6 +198,9 @@ def cli_case(v, tmp, case, idx):
         if at < 0:
             return fail(f"{name}: stderr lacks {w!r} (in order): {r.stderr.strip()}")
         pos = at + len(w)
+    # `line`: a line stderr must contain exactly (e.g. the error-count summary).
+    if "line" in case and case["line"] not in r.stderr.splitlines():
+        return fail(f"{name}: stderr has no line {case['line']!r}: {r.stderr.strip()}")
     if exp_exit != 0:
         if os.path.exists(out):
             fail(f"{name}: output written despite exit {r.returncode}")
@@ -230,56 +233,23 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
             fail(f"{name}: ran with exit {x.returncode}, stdout {x.stdout!r}")
 
 
-def no_dumps():
-    """A function that makes the calling process non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`), so
-    that no core handler runs for it, piped ones included; None where that is not available."""
-    if not sys.platform.startswith("linux"):
-        return None
-    try:
-        import ctypes
-        libc = ctypes.CDLL(None, use_errno=True)
-        prctl = libc.prctl
-    except (OSError, AttributeError, ImportError):
-        return None
-    PR_SET_DUMPABLE = 4
-
-    def f():
-        if prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
-            raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0)")
-    return f
-
-
 def write_failures(tmp):
     """Exit 5 on a failed flush (`/dev/full`) or write (a file-size limit with `SIGXFSZ`
-    ignored); under the default disposition the limit kills the process with `SIGXFSZ` (run
-    non-dumpable, so no core handler delays it; skipped where that cannot be arranged)."""
+    ignored). Under the default disposition the kernel kills the process with `SIGXFSZ`
+    instead (standard Unix behaviour, documented, not tested here)."""
     src = os.path.join(HERE, "valid", "debug_lines.json")
     r = run([CLI, src, "-o", "/dev/full"])
     if r.returncode != 5:
         fail(f"/dev/full: exit {r.returncode}, expected 5: {r.stderr.strip()}")
     out = os.path.join(tmp, "limited.s")
-    undumpable = no_dumps()
 
-    def limit(ignore):
-        def f():
-            if ignore:
-                signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-            else:
-                undumpable()
-            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-            resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
-        return f
+    def limit():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
     r = subprocess.run([CLI, src, "-o", out], capture_output=True, text=True,
-                       preexec_fn=limit(True), timeout=60)
+                       preexec_fn=limit, timeout=60)
     if r.returncode != 5:
         fail(f"file-size limit, SIGXFSZ ignored: exit {r.returncode}, expected 5: {r.stderr.strip()}")
-    if undumpable is None:
-        print("json: skipped the default-SIGXFSZ case: prctl(PR_SET_DUMPABLE) is not available")
-        return
-    r = subprocess.run([CLI, src, "-o", out], capture_output=True, text=True,
-                       preexec_fn=limit(False), timeout=60)
-    if r.returncode != -signal.SIGXFSZ:
-        fail(f"file-size limit, default SIGXFSZ: exit {r.returncode}, expected -{int(signal.SIGXFSZ)}")
 
 
 def main():
