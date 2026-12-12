@@ -80,7 +80,8 @@ def parsePrefixes (p : Prefixes) : List UInt8 → Except DecodeError (Prefixes �
     | 0xF0 => if !p.lock then parsePrefixes { p with lock := true } rest else dup
     | 0xF2 => if p.rep.isNone then parsePrefixes { p with rep := some .f2 } rest else dup
     | 0xF3 => if p.rep.isNone then parsePrefixes { p with rep := some .f3 } rest else dup
-    | 0x26 | 0x36 | 0x3E => .error (.invalid "a DS/ES/SS segment prefix")
+    | 0x3E => if !p.notrack then parsePrefixes { p with notrack := true } rest else dup
+    | 0x26 | 0x36 => .error (.invalid "an ES/SS segment prefix")
     | _ => .ok (p, b :: rest)
 
 /-- The decoding context: legacy prefixes and the REX prefix. -/
@@ -175,9 +176,13 @@ def done (c : Ctx) (u : Uses) (mnem : Mnem) (size : Width) (args : List (Arg Int
   if c.pfx.opsize ∧ !u.opsize then fail "an unused 0x66 prefix"
   if c.pfx.rep.isSome ∧ !u.rep then fail "an unused F2/F3 prefix"
   if c.w ∧ !u.w then fail "an unused REX.W"
-  let n : NormInstr Int := { mnem, size, addr := c.aw, lock := c.pfx.lock, rep, args }
+  let n : NormInstr Int :=
+    { mnem, size, addr := c.aw, lock := c.pfx.lock, rep, notrack := c.pfx.notrack, args }
   if c.pfx.addr32 ∧ !(n.hasMem || mnem.usesAddrSize) then fail "an unused 0x67 prefix"
   if c.pfx.seg.isSome ∧ !n.hasMem then fail "a segment prefix without a memory operand"
+  -- `3E` is `notrack` on an indirect branch (and a DS override, which the encoder never emits,
+  -- elsewhere).
+  if !n.notrackOk then fail "a 3E prefix other than notrack on an indirect jmp or call"
   if (c.pfx.cs || c.pfx.extra66 != 0) ∧ !(mnem matches .nop _) then
     fail "a CS or repeated 66 prefix outside nop"
   if c.pfx.lock ∧ !(mnem.lockable && (args.head?.map Arg.isMem).getD false) then
@@ -335,13 +340,13 @@ def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
   | 0xBA =>
     let w := c.size false
     let m ← ModRM.read
-    unless m.reg = 7 do fail "bt/bts/btr"
+    unless 4 ≤ m.reg do fail "0F BA /0-/3"
     let dst ← rmGpr c w m
-    done c sized .btc w [dst, .imm (← leU 1)]
-  | 0xBB =>
+    done c sized (.bt (BtOp.ofDigit m.reg)) w [dst, .imm (← leU 1)]
+  | 0xA3 | 0xAB | 0xB3 | 0xBB =>
     let w := c.size false
     let m ← ModRM.read
-    done c sized .btc w [← rmGpr c w m, regGpr c w m]
+    done c sized (.bt (BtOp.ofDigit ((o - 0xA3) / 8 + 4))) w [← rmGpr c w m, regGpr c w m]
   | 0xC7 =>
     let m ← ModRM.read
     unless m.reg = 1 ∧ c.w do fail "cmpxchg8b or another 0F C7 form"

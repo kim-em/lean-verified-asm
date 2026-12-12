@@ -72,17 +72,17 @@ def byteTests : List (Instr × BranchSize × String × List Fixup) :=
     (sse (.movq (.xmm .mm0) (.xmm .mm1)), .near, "f3 0f 7e c1", []),
     (sse (.movss (.avx (.xmm .mm0)) (.avx (.xmm .mm1))), .near, "f3 0f 10 c1", []),
     (sse (.movaps (.avx (.xmm .mm8)) (.avx (.xmm .mm1))), .near, "44 0f 28 c1", []),
-    (ins .W64 (.call (.rel (ripRel sym))), .near, "e8 00 00 00 00", [fx 1 .pc32 (-4)]),
-    (ins .W64 (.jmp (.rel (ripRel sym))), .near, "e9 00 00 00 00", [fx 1 .pc32 (-4)]),
+    (ins .W64 (.call (.rel (ripRel sym)) false), .near, "e8 00 00 00 00", [fx 1 .pc32 (-4)]),
+    (ins .W64 (.jmp (.rel (ripRel sym)) false), .near, "e9 00 00 00 00", [fx 1 .pc32 (-4)]),
     (ins .W64 (.jcc .z "sym"), .near, "0f 84 00 00 00 00", [fx 2 .pc32 (-4)]),
     (ins .W64 (.jcc .z "sym"), .short, "74 00", [fx 1 .pc8 (-1)]),
     (ins .W64 (.jcc .nz "SELF"), .short, "75 fe", []),
-    (ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), .short, "eb fe", []),
-    (ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), .near, "e9 fb ff ff ff", []),
+    (ins .W64 (.jmp (.rel (ripRel (.label "SELF"))) false), .short, "eb fe", []),
+    (ins .W64 (.jmp (.rel (ripRel (.label "SELF"))) false), .near, "e9 fb ff ff ff", []),
     (ins .W64 (.jrcxz "sym"), .short, "e3 00", [fx 1 .pc8 (-1)]),
-    (ins .W64 (.jmp (.reg (r64 .rax))), .near, "ff e0", []),
-    (ins .W64 (.call (.reg (r64 .r11))), .near, "41 ff d3", []),
-    (ins .W64 (.jmp (.mem (mem .rax))), .near, "ff 20", []),
+    (ins .W64 (.jmp (.reg (r64 .rax)) false), .near, "ff e0", []),
+    (ins .W64 (.call (.reg (r64 .r11)) false), .near, "41 ff d3", []),
+    (ins .W64 (.jmp (.mem (mem .rax)) false), .near, "ff 20", []),
     (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem { base := some .rip, idx := none, disp := ripRel sym }))), .near, "8b 05 00 00 00 00", [fx 2 .pc32 (-4)]),
     (ins .W32 (.mov (.mem { base := some .rip, idx := none, disp := ripRel sym }) (.imm (i64 5))), .near, "c7 05 00 00 00 00 05 00 00 00", [fx 2 .pc32 (-8)]),
     (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem { base := none, idx := none, disp := sym }))), .near, "8b 04 25 00 00 00 00", [fx 3 .abs32s 0]),
@@ -147,9 +147,9 @@ def byteTests : List (Instr × BranchSize × String × List Fixup) :=
     (ins .W16 .leave, .near, "66 c9", []),
     (ins .W64 .leave, .near, "c9", []),
     -- A branch displacement given as an unanchored symbol is an absolute value.
-    (ins .W64 (.jmp (.rel sym)), .near, "e9 00 00 00 00", [fx 1 .abs32s 0]),
-    (ins .W64 (.call (.rel (symPlus 4))), .near, "e8 00 00 00 00", [fx 1 .abs32s 4]),
-    (ins .W64 (.jmp (.rel (ripRel sym))), .near, "e9 00 00 00 00", [fx 1 .pc32 (-4)]) ]
+    (ins .W64 (.jmp (.rel sym) false), .near, "e9 00 00 00 00", [fx 1 .abs32s 0]),
+    (ins .W64 (.call (.rel (symPlus 4)) false), .near, "e8 00 00 00 00", [fx 1 .abs32s 4]),
+    (ins .W64 (.jmp (.rel (ripRel sym)) false), .near, "e9 00 00 00 00", [fx 1 .pc32 (-4)]) ]
 
 /-- Failures of the byte tests. -/
 def byteFailures : List String :=
@@ -208,7 +208,7 @@ def edgeFailures : List String :=
         matches .error (.dispOutOfRange _)),
     ("32-bit leave is rejected", encode (ins .W32 .leave) matches .error (.invalidOperands _)),
     ("a short branch with an absolute symbolic displacement is unsupported",
-      encode (ins .W64 (.jmp (.rel sym))) .short matches .error (.unsupported _)),
+      encode (ins .W64 (.jmp (.rel sym) false)) .short matches .error (.unsupported _)),
     ("lock ret doesn't decode", dec "f0 c3" == none),
     ("lock add to a register doesn't decode", dec "f0 01 c3" == none),
     ("lock cmp doesn't decode", dec "f0 39 03" == none),
@@ -230,7 +230,7 @@ def edgeFailures : List String :=
       res32 .abs32 (-2 ^ 64 + 0xfffffffe) == some [0xfe, 0xff, 0xff, 0xff]),
     ("a PC-relative displacement wraps around the address space",
       (do
-        let f ← (encode (ins .W64 (.jmp (.rel (ripRel (.label "t")))))).toOption
+        let f ← (encode (ins .W64 (.jmp (.rel (ripRel (.label "t"))) false))).toOption
         (f.resolve (fun _ => some 0x10) 0xfffffffffffffff0).toOption) == some [0xe9, 27, 0, 0, 0]),
     ("R_X86_64_8 accepts 0xffffffffffffffff", res8 0xffffffffffffffff == some [0xff]),
     ("R_X86_64_8 accepts 255 and -128", res8 255 == some [0xff] ∧ res8 (-128) == some [0x80]),
@@ -313,7 +313,7 @@ def edgeFailures : List String :=
     ("a 16-bit bswap doesn't decode", dec "66 0f c8" == none),
     ("an unanchored branch displacement resolves to its value",
       (do
-        let f ← (encode (ins .W64 (.jmp (.rel (.label "offset"))))).toOption
+        let f ← (encode (ins .W64 (.jmp (.rel (.label "offset")) false))).toOption
         let bytes ← (f.resolve (fun _ => some 16) 0x1000).toOption
         (decodeList bytes).toOption) == some ({ mnem := .jmp, args := [.imm 16] }, 5)) ]
   checks.filterMap fun (d, ok) => if ok then none else some d

@@ -23,7 +23,7 @@ Canonical conventions (both directions follow them):
 * `addr` is `W32` only when an `0x67` prefix is emitted: a memory operand or a string
   instruction at a 32-bit address size, or `jecxz`. Otherwise it is `W64`.
 * An immediate of the operand size is kept as a signed value of that width (so `$255` and `$-1`
-  are the same 8-bit immediate); an 8-bit count or selector (shift counts, `btc`, `shld`,
+  are the same 8-bit immediate); an 8-bit count or selector (shift counts, bit offsets, `shld`,
   `pshufd`) is kept unsigned, in `[0, 255]`.
 * A displacement is kept as a signed 32-bit value (a symbolic one as the 32-bit field it fills),
   except the absolute address of a `moffs` accumulator move, a signed 64-bit value beyond the
@@ -65,6 +65,17 @@ inductive ScanOp where
   | bsf | bsr | popcnt | lzcnt | tzcnt
   deriving DecidableEq, Repr, Inhabited
 
+/-- The bit tests `bt`, `bts`, `btr`, `btc` (`/digit` 4–7 of `0F BA`). -/
+inductive BtOp where
+  | bt | bts | btr | btc
+  deriving DecidableEq, Repr, Inhabited
+
+def BtOp.digit : BtOp → Nat
+  | .bt => 4 | .bts => 5 | .btr => 6 | .btc => 7
+
+def BtOp.ofDigit : Nat → BtOp
+  | 4 => .bt | 5 => .bts | 6 => .btr | _ => .btc
+
 /-- Legacy SSE moves with a load form (`reg, r/m`) and a store form (`r/m, reg`). -/
 inductive SseMov where
   | movups | movaps | movapd | movdqa | movdqu | movss | movsd
@@ -97,7 +108,8 @@ inductive Mnem where
   | shift (op : ShiftOp)
   | shld
   | shrd
-  | btc
+  /-- `bt`/`bts`/`btr`/`btc r/m, r` (`0F A3`/`AB`/`B3`/`BB`) and `r/m, imm8` (`0F BA /4`–`/7`). -/
+  | bt (op : BtOp)
   | scan (op : ScanOp)
   | bswap
   | cmov (cc : CondCode)
@@ -158,6 +170,8 @@ structure NormInstr (V : Type) where
   addr : Width := .W64
   lock : Bool := false
   rep : Bool := false
+  /-- `notrack`, on an indirect `jmp` or `call`. -/
+  notrack : Bool := false
   args : List (Arg V) := []
   deriving DecidableEq, Repr
 
@@ -186,7 +200,7 @@ inductive ImmKind where
 /-- The kind of the immediate operands of an instruction with this mnemonic and size. -/
 def immKind (m : Mnem) (w : Width) : ImmKind :=
   match m with
-  | .shift _ | .shld | .shrd | .btc | .pshufd => .u8
+  | .shift _ | .shld | .shrd | .bt _ | .pshufd => .u8
   | .jcc _ | .jmp | .call | .jrcxz => .rel
   | _ => .opsize w
 

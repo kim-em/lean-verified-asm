@@ -13,7 +13,7 @@ byte, an optional SIB byte, a displacement and an immediate. `Encoding.serialize
 as bytes, turning symbolic displacement and immediate fields into fixups.
 
 Legacy prefixes are emitted in one fixed order, the order GNU `as` uses: segment override,
-`0x67`, `0x66`, `lock` (`0xF0`), then `0xF2`/`0xF3` (a `rep` prefix or an SSE mandatory
+or `notrack`, `0x67`, `0x66`, `lock` (`0xF0`), then `0xF2`/`0xF3` (a `rep` prefix or an SSE mandatory
 prefix), immediately followed by REX (if any) and the opcode.
 -/
 
@@ -37,6 +37,9 @@ structure Prefixes where
   bytes and never sets them. -/
   cs : Bool := false
   extra66 : Nat := 0
+  /-- `notrack` (`3E`, the DS segment prefix) on an indirect `jmp` or `call`. GNU `as` emits it
+  first, where a segment override would go (the two can't be combined). -/
+  notrack : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 def _root_.Segment.byte : Segment → UInt8
@@ -48,7 +51,7 @@ def RepPfx.byte : RepPfx → UInt8
   | .f3 => 0xF3
 
 def Prefixes.bytes (p : Prefixes) : List UInt8 :=
-  (p.seg.map Segment.byte).toList ++ (if p.addr32 then [0x67] else []) ++
+  (p.seg.map Segment.byte).toList ++ (if p.notrack then [0x3E] else []) ++ (if p.addr32 then [0x67] else []) ++
     (if p.opsize then [0x66] else []) ++ List.replicate p.extra66 0x66 ++
     (if p.cs then [0x2E] else []) ++ (if p.lock then [0xF0] else []) ++
     (p.rep.map RepPfx.byte).toList

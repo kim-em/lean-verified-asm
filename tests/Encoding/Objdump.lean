@@ -151,7 +151,7 @@ def expectedMnems (n : NormInstr Int) : List String :=
     | .shr => "shr" | .sar => "sar")
   | .shld => sized "shld"
   | .shrd => sized "shrd"
-  | .btc => sized "btc"
+  | .bt op => sized (match op with | .bt => "bt" | .bts => "bts" | .btr => "btr" | .btc => "btc")
   | .scan op => sized (match op with
     | .bsf => "bsf" | .bsr => "bsr" | .popcnt => "popcnt" | .lzcnt => "lzcnt" | .tzcnt => "tzcnt")
   | .bswap => sized "bswap"
@@ -213,6 +213,7 @@ def checkText (txt : String) (n : NormInstr Int) (symbolic : List Bool) (relocSy
   let some (pfx, mnem, ops) := parseInsn txt | throw s!"can't parse '{txt}'"
   unless mnem ∈ expectedMnems n do throw s!"mnemonic {mnem}, want one of {expectedMnems n}"
   unless ("lock" ∈ pfx) = n.lock do throw s!"lock prefix {pfx}, want {n.lock}"
+  unless ("notrack" ∈ pfx) = n.notrack do throw s!"notrack prefix {pfx}, want {n.notrack}"
   unless (("rep" ∈ pfx) || ("repz" ∈ pfx)) = n.rep do throw s!"rep prefix {pfx}, want {n.rep}"
   for s in symbols do
     unless relocSyms.any (·.startsWith s) do throw s!"no relocation against {s}: {relocSyms}"

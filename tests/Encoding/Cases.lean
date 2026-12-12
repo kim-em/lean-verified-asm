@@ -347,10 +347,10 @@ def accepted (m : Mode) : G (List Case) := do
     out := out.push { instr := ins .W64 (.jcc cc "SELF"), bs := .short }
     out := out.push { instr := ins .W64 (.jcc cc "SELF"), bs := .near }
   for e in rels do
-    out := out.push { instr := ins .W64 (.jmp (.rel e)) }
-    out := out.push { instr := ins .W64 (.call (.rel e)) }
-  out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), bs := .short }
-  out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), bs := .near }
+    out := out.push { instr := ins .W64 (.jmp (.rel e) false) }
+    out := out.push { instr := ins .W64 (.call (.rel e) false) }
+  out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF"))) false), bs := .short }
+  out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF"))) false), bs := .near }
   -- Branches to known distances from the instance: `jmp SELF+k`, forward and backward, at the
   -- rel8 limits (where GNU `as` switches to the near form) and beyond, and random distances.
   -- The branch form is the one `as` chooses: short when `k - 2` fits rel8.
@@ -359,18 +359,18 @@ def accepted (m : Mode) : G (List Case) := do
   for k in [-126, -127, -128, -129, -1, 0, 1, 2, 128, 129, 130, 131] ++ near ++ far do
     let e := ripRel (.add (.label "SELF") (i64 k))
     let bs : BranchSize := if -128 ≤ k - 2 ∧ k - 2 ≤ 127 then .short else .near
-    out := out.push { instr := ins .W64 (.jmp (.rel e)), bs }
-    out := out.push { instr := ins .W64 (.call (.rel e)) }
+    out := out.push { instr := ins .W64 (.jmp (.rel e) false), bs }
+    out := out.push { instr := ins .W64 (.call (.rel e) false) }
   -- A displacement given as an unanchored symbol (Kraken's printer shows it as a target, so
   -- the oracle can't check these).
   for e in [sym, symPlus 4, .label "ext2"] do
-    out := out.push { instr := ins .W64 (.jmp (.rel e)), oracle := false }
-    out := out.push { instr := ins .W64 (.call (.rel e)), oracle := false }
+    out := out.push { instr := ins .W64 (.jmp (.rel e) false), oracle := false }
+    out := out.push { instr := ins .W64 (.call (.rel e) false), oracle := false }
   out := out.push { instr := ins .W64 (.jrcxz "sym"), bs := .short }
   out := out.push { instr := ins .W64 (.jrcxz "SELF"), bs := .short }
   out := out.push { instr := ins .W64 (.jrcxz "sym") (aw := .W32), bs := .short }
-  out := add ((regsOf .W64).flatMap fun r => [ins .W64 (.jmp (.reg r)), ins .W64 (.call (.reg r))]) out
-  out := add (few.flatMap fun a => [ins .W64 (.jmp (.mem a)), ins .W64 (.call (.mem a))]) out
+  out := add ((regsOf .W64).flatMap fun r => [ins .W64 (.jmp (.reg r) false), ins .W64 (.call (.reg r) false)]) out
+  out := add (few.flatMap fun a => [ins .W64 (.jmp (.mem a) false), ins .W64 (.call (.mem a) false)]) out
   -- Stack.
   for w in [Width.W16, .W64] do
     out := add ((regsOf w).flatMap fun r => [ins w (.push (.reg r)), ins w (.pop (.reg r))]) out

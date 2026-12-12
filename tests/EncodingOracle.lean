@@ -23,8 +23,10 @@ Driven by `tests/encoding-oracle.sh`, which runs GNU `as`, `nm`, `readelf` and `
     documented alternative (`knownAlt`: exactly the listed bytes on both sides), or else both
     decode (with our decoder) to the same instruction, branches compared by target;
   - its fixups equal `as`'s relocations (symbol, type and addend; `R_X86_64_PLT32` stands in
-    for `R_X86_64_PC32` on branches), at the same offsets when the bytes are identical;
-  - fully resolved, with the external symbols placed at addresses the fields can hold, both
+    for `R_X86_64_PC32` on branches to symbols without `@PLT`), at the same offsets when the
+    bytes are identical;
+  - fully resolved, with the external symbols placed at addresses the fields can hold (and
+    values for the GOT, PLT and TLS modifiers, `oracleModifierValues`), both
     our bytes with our fixups and `as`'s bytes with its relocations decode to `normalise` of the
     instance (branch and `%rip`-relative displacements by target), which checks that each fixup
     and relocation fills the field it is meant to, whatever the encoding;
@@ -59,8 +61,8 @@ def renameSelf (l : String) (i : Instr) : Instr :=
   match i with
   | .regular aw w (.jcc cc x) lk => .regular aw w (.jcc cc (r x)) lk
   | .regular aw w (.jrcxz x) lk => .regular aw w (.jrcxz (r x)) lk
-  | .regular aw w (.jmp (.rel e)) lk => .regular aw w (.jmp (.rel (re e))) lk
-  | .regular aw w (.call (.rel e)) lk => .regular aw w (.call (.rel (re e))) lk
+  | .regular aw w (.jmp (.rel e) nt) lk => .regular aw w (.jmp (.rel (re e)) nt) lk
+  | .regular aw w (.call (.rel e) nt) lk => .regular aw w (.call (.rel (re e)) nt) lk
   | i => i
 
 /-- How the oracle prints an instance: its explicit spelling, or Kraken's printer. -/
@@ -129,7 +131,7 @@ def parseRelocs (s : String) : Array Reloc := Id.run do
 
 def isBranch (i : Instr) : Bool :=
   match i with
-  | .regular _ _ (.jcc ..) _ | .regular _ _ (.jmp (.rel _)) _ | .regular _ _ (.call (.rel _)) _
+  | .regular _ _ (.jcc ..) _ | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.call (.rel _) _) _
   | .regular _ _ (.jrcxz _) _ => true
   | _ => false
 
@@ -138,8 +140,8 @@ def localTarget (i : Instr) : Option String :=
   let lbl (x : String) := if x.startsWith "i_" then some x else none
   match i with
   | .regular _ _ (.jcc _ x) _ | .regular _ _ (.jrcxz x) _ => lbl x
-  | .regular _ _ (.jmp (.rel (.sub (.label x) .after_current_instruction))) _
-  | .regular _ _ (.call (.rel (.sub (.label x) .after_current_instruction))) _ => lbl x
+  | .regular _ _ (.jmp (.rel (.sub (.label x) .after_current_instruction)) _) _
+  | .regular _ _ (.call (.rel (.sub (.label x) .after_current_instruction)) _) _ => lbl x
   | _ => none
 
 /-- A documented alternative encoding: our bytes, GNU `as`'s, and how `objdump` shows each. -/
@@ -181,11 +183,40 @@ def withTargets (start len : Int) (n : NormInstr Int) (rip := true) : NormInstr 
       if rip && m.base = some .rip then .mem { m with disp := start + len + m.disp } else .mem m
     | a => a }
 
-def relocKindOfElf : String → Option RelocKind
+/-- The kind of an ELF relocation type. GNU `as` emits `R_X86_64_PLT32` both for `sym@PLT` and
+for a plain branch to `sym` (where we emit `R_X86_64_PC32`, the same value for a symbol that
+binds locally): `plt` says which (whether the instance names a `@PLT` symbol). -/
+def relocKindOfElf (plt : Bool) : String → Option RelocKind
   | "R_X86_64_8" => some .abs8 | "R_X86_64_16" => some .abs16 | "R_X86_64_32" => some .abs32
   | "R_X86_64_32S" => some .abs32s | "R_X86_64_64" => some .abs64 | "R_X86_64_PC8" => some .pc8
-  | "R_X86_64_PC16" => some .pc16 | "R_X86_64_PC32" => some .pc32 | "R_X86_64_PLT32" => some .pc32
-  | "R_X86_64_PC64" => some .pc64 | _ => none
+  | "R_X86_64_PC16" => some .pc16 | "R_X86_64_PC32" => some .pc32
+  | "R_X86_64_PLT32" => some (if plt then .plt32 else .pc32)
+  | "R_X86_64_PC64" => some .pc64 | "R_X86_64_GOTPCREL" => some .gotpcrel
+  | "R_X86_64_GOTPCRELX" => some .gotpcrelx | "R_X86_64_REX_GOTPCRELX" => some .rexGotpcrelx
+  | "R_X86_64_GOTTPOFF" => some .gottpoff | "R_X86_64_TLSGD" => some .tlsgd
+  | "R_X86_64_TLSLD" => some .tlsld | "R_X86_64_TPOFF32" => some .tpoff32
+  | "R_X86_64_TPOFF64" => some .tpoff64 | "R_X86_64_DTPOFF32" => some .dtpoff32
+  | "R_X86_64_DTPOFF64" => some .dtpoff64 | _ => none
+
+/-- Whether an instance names a symbol with a relocation modifier `md`. -/
+def usesModifier (md : SymModifier) (i : Instr) : Bool :=
+  match lower i with
+  | .ok n => n.args.any fun
+    | .imm (.sym _ _ _ (some m)) | .mem { disp := .sym _ _ _ (some m), .. } => m == md
+    | _ => false
+  | .error _ => false
+
+/-- Values for the relocation modifiers, for an instance at `start`: GOT slots and PLT entries
+near the instance (within reach of a 32-bit PC-relative field), and thread-pointer and
+module offsets (negative for `@tpoff`, as in the local-exec model). -/
+def oracleModifierValues (start : Int) : SymModifier → Kraken.Label → Option Int
+  | .got, s => some (start + 0x1000 + (if s = "ext" then 0 else 8))
+  | .plt, s => some (start - 0x2000 + (if s = "ext" then 0 else 16))
+  | .gottpoff, _ => some (start + 0x3008)
+  | .tlsgd, _ => some (start - 0x4010)
+  | .tlsld, _ => some (start + 0x5020)
+  | .tpoff, _ => some (-0x1238)
+  | .dtpoff, _ => some 0x4320
 
 def byteDirective (bs : List UInt8) : String :=
   "\t.byte " ++ ",".intercalate (bs.map fun b => toString b.toNat) ++ "\n"
@@ -245,12 +276,14 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         let decAs := decodeList asBytes
         let decOurs := decodeList ours
         -- Relocations: same symbols and kinds; same addends, measured from the field's end.
+        let plt := usesModifier .plt c.instr
         let key (len off : Nat) (sym ty : String) (add : Int) :=
-          (sym, (if ty = "R_X86_64_PLT32" then "R_X86_64_PC32" else ty),
-           if ty.startsWith "R_X86_64_PC" || ty = "R_X86_64_PLT32" then add + (len - off : Nat) else add)
+          let pcrel := ((relocKindOfElf plt ty).map RelocKind.pcrel).getD false
+          (sym, (if ty = "R_X86_64_PLT32" && !plt then "R_X86_64_PC32" else ty),
+           if pcrel then add + (len - off : Nat) else add)
         let oursKeys := extern.map fun x => key ours.length x.offset x.symbol x.kind.elfName x.addend
         let asKeys := asRel.map fun r => key asBytes.length r.offset r.sym r.type r.addend
-        let pltOk := asRel.all fun r => r.type ≠ "R_X86_64_PLT32" || isBranch c.instr
+        let pltOk := asRel.all fun r => r.type ≠ "R_X86_64_PLT32" || isBranch c.instr || plt
         let sameOffsets := extern.map (·.offset) == asRel.map (·.offset)
         let known := knownAlt c.instr
         let rip := ripTargeted c.instr
@@ -278,19 +311,20 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         -- to `normalise` (branches compared by target). This checks every relocation's offset
         -- against the field it is meant to fill, in each encoding.
         let asFixups := asRel.filterMap fun r =>
-          (relocKindOfElf r.type).map fun kind => { offset := r.offset, kind, symbol := r.sym, addend := r.addend }
+          (relocKindOfElf plt r.type).map fun kind => { offset := r.offset, kind, symbol := r.sym, addend := r.addend }
         if asFixups.length ≠ asRel.length then
           failures := failures.push (fail s!"unknown relocation types in {repr asRel}")
         let placements : List (Kraken.Label → Option Int) :=
           [fun s => if s = "ext2" then some 0x60 else some 0x40,
            fun s => if s = "ext2" then some (start + 0x50) else some (start + 0x40)]
         let mut resolved := false
+        let R := oracleModifierValues start
         for P in placements do
           let L' : Kraken.Label → Option Int := fun s => (L s).orElse fun _ => P s
-          match f.resolve L' start, ({ bytes := asBytes, fixups := asFixups } : Fragment).resolve L' start with
+          match f.resolve L' start R, ({ bytes := asBytes, fixups := asFixups } : Fragment).resolve L' start R with
           | .ok o, .ok t =>
             resolved := true
-            match normalise L' start c.instr c.bs c.movabs, decodeList o, decodeList t with
+            match normalise L' start c.instr c.bs c.movabs R, decodeList o, decodeList t with
             | .ok n, .ok (d, ld), .ok (e, le) =>
               let want := withTargets start f.size n rip
               unless withTargets start ld d rip == want && ld == o.length do
@@ -372,7 +406,7 @@ def parseObjdump (path : System.FilePath) : IO (Array DisInstance) := do
 (their values are checked through relocations), and those symbols. -/
 def externArgs (i : Instr) : List Bool × List String :=
   let ext (v : Value) : Option String := match v with
-    | .sym s _ _ => if s.startsWith "i_" then none else some s
+    | .sym s _ _ _ => if s.startsWith "i_" then none else some s
     | .const _ => none
   match lower i with
   | .ok n =>
@@ -426,7 +460,7 @@ def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         let (symbolic, syms) := externArgs c.instr
         let check (d : DisInstance) (len : Option Nat) (L : Kraken.Label → Option Int) (who : String) :
             Option String :=
-          match normalise L d.addr c.instr c.bs c.movabs with
+          match normalise L d.addr c.instr c.bs c.movabs (oracleModifierValues d.addr) with
           | .error e => some s!"normalise failed: {e}"
           | .ok n =>
             match checkText d.raw[0]! n symbolic (d.relocs.toList.map (·.2.2)) syms d.addr
