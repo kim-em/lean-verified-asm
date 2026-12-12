@@ -88,6 +88,13 @@ def callExt : _root_.Program := ⸨prog| call ❰RelRegOrMem.rel (.sub (.sym .pl
 def callFail : _root_.Program :=
   ⸨prog| call ❰RelRegOrMem.rel (.sub (.sym .plt "__stack_chk_fail") .after_current_instruction)❱ ⸩
 
+/-- The protector issues' reasons at the first `jmp` of the first section. -/
+def atJmp (p : Program x86_64) : List String :=
+  let isJmp (it : Item x86_64) : Bool := it matches .kraken (.instr (.regular _ _ (.jmp ..) _))
+  let jpos := (p.sections.head?.map (·.items)).getD [] |>.findIdx? isJmp
+  (Hardening.protectorIssues p).filterMap fun (pos, w) =>
+    if jpos.any (fun j => pos == .item 0 j) then some w else none
+
 def run : T Unit := do
   -- Compatible: the frame layer's functions.
   let dyn : FrameConfig := { dynamic := true, saved := [.rbx], slots := [{ size := 8 }, { size := 16 }] }
@@ -201,6 +208,7 @@ def run : T Unit := do
   let pdisp (form : Jump.Form) (cet : Jump.Cet) : _root_.Program :=
     Jump.checkCode r.idx 2 ".Ld" ++ Jump.code form ".LT" r cet
   let pn (p : Program x86_64) : Nat := (Hardening.protectorIssues p).length
+  let notTail := "not a tail call after the canary check"
   for form in [Jump.Form.abs, .rel] do
     for cet in [Jump.Cet.off, .notrack, .endbr] do
       let p := protSwitch (pdisp form cet) (tbl form)
@@ -209,24 +217,26 @@ def run : T Unit := do
         (refuses p indirect)
     -- The dispatch is followed only as `Jump.tableChecked` emits it.
     check s!"protector: dispatch without the bounds check {repr form}"
-      (pn (protSwitch (Jump.code form ".LT" r .off) (tbl form)) > 0)
-    check s!"protector: bound above the table's length {repr form}"
-      (pn (protSwitch (Jump.checkCode r.idx 3 ".Ld" ++ Jump.code form ".LT" r .off) (tbl form)) > 0)
+      (has (atJmp (protSwitch (Jump.code form ".LT" r .off) (tbl form))) notTail)
+    check s!"protector: bound above the table's length {repr form}" (has (atJmp
+      (protSwitch (Jump.checkCode r.idx 3 ".Ld" ++ Jump.code form ".LT" r .off) (tbl form)))
+      "with fewer than 3 entries")
     let textItems := Item.kraken (.label "g") :: kr (pstore ++ pdisp form .off ++ pcases)
     let inData : Program x86_64 := { sections := [{ name := .text, items := textItems },
       { name := .data, items := kr (tbl form) }], symbols := symbols ["g"] }
-    check s!"protector: table in writable data {repr form}" (pn inData > 0)
+    check s!"protector: table in writable data {repr form}"
+      (has (atJmp inData) "not a label defined once in .rodata")
     check s!"protector: table label defined twice {repr form}"
-      (pn (protSwitch (pdisp form .off) (tbl form ++ tbl form)) > 0)
-    check s!"protector: label inside the dispatch {repr form}" (pn (protSwitch
+      (has (atJmp (protSwitch (pdisp form .off) (tbl form ++ tbl form))) "not a label defined once")
+    check s!"protector: label inside the dispatch {repr form}" (has (atJmp (protSwitch
       (Jump.checkCode r.idx 2 ".Ld" ++ [.label ".Lin"] ++ Jump.code form ".LT" r .off)
-      (tbl form)) > 0)
-  check "protector: absolute dispatch with the wrong scale" (pn (protSwitch ⸨prog|
+      (tbl form))) notTail)
+  check "protector: absolute dispatch with the wrong scale" (has (atJmp (protSwitch ⸨prog|
       cmpq $2, %rdi
       jae .Ld
-      jmp *.LT(,%rdi,4) ⸩ (tbl .abs)) > 0)
+      jmp *.LT(,%rdi,4) ⸩ (tbl .abs))) notTail)
   check "protector: absolute dispatch against relative entries"
-    (pn (protSwitch (pdisp .abs .off) (tbl .rel)) > 0)
+    (has (atJmp (protSwitch (pdisp .abs .off) (tbl .rel))) "with fewer than 2 entries")
   for (what, load) in [("scale 8", ⸨prog| movslq (%rax,%rdi,8), %rdi ⸩),
       ("32-bit load", ⸨prog| movl (%rax,%rdi,4), %edi ⸩),
       ("other register", ⸨prog| movslq (%rax,%rsi,4), %rdi ⸩)] do
@@ -236,6 +246,12 @@ def run : T Unit := do
         leaq .LT(%rip), %rax ⸩ ++ load ++ ⸨prog|
         leaq (%rax,%rdi), %rdi
         jmp *%rdi ⸩) (tbl .rel)) > 0)
+    check s!"protector: relative dispatch, {what}, at the jump" (has (atJmp (protSwitch (⸨prog|
+        cmpq $2, %rdi
+        jae .Ld
+        leaq .LT(%rip), %rax ⸩ ++ load ++ ⸨prog|
+        leaq (%rax,%rdi), %rdi
+        jmp *%rdi ⸩) (tbl .rel))) notTail)
   let as32 : Instr := .regular .W32 .W64 (.lea (.low .rdi .W64)
     ⟨some (.reg .rax), some ⟨.rdi, .W8⟩, .int64 0, none⟩) false
   check "protector: relative dispatch, 32-bit address size" (pn (protSwitch (⸨prog|
@@ -244,6 +260,41 @@ def run : T Unit := do
       leaq .LT(%rip), %rax
       movslq (%rax,%rdi,4), %rdi ⸩ ++ [.instr as32] ++ ⸨prog|
       jmp *%rdi ⸩) (tbl .rel)) > 0)
+  -- (P2) The shadow-stack refusals of indirect jumps and calls, local calls and unmodelled
+  -- stores are syntactic: also in code the scan never reaches (here between a `ret` and the
+  -- label the `je` reaches).
+  for (what, dead, reason) in [("indirect jump", ⸨prog| jmp *%rax ⸩, indirect),
+      ("indirect call", ⸨prog| call *%rax ⸩, "an indirect call"),
+      ("pop to memory", ⸨prog| popq (%rdi) ⸩, "pops to memory"),
+      ("local call", ⸨prog| call .Lx ⸩, "a code label that is not a function entry"),
+      ("bit-string store", ⸨prog| btsq %rax, (%rdi) ⸩, "a bit-string store")] do
+    let p := raw "g" (⸨prog|
+        testq %rdi, %rdi
+        je .Lx
+        ret ⸩ ++ dead ++ ⸨prog|
+      .Lx:
+        ret ⸩)
+    check s!"shstk: unreached {what}" (refuses p reason)
+    -- (A `pop` also moves `%rsp` at no known state.)
+    check s!"shstk: unreached {what}, only that" ((why p).length == if what == "pop to memory" then 2 else 1)
+  -- (P1) The protector accepts an unrecognised indirect jump only as a tail call after the
+  -- canary check.
+  let ptail (pre : _root_.Program) : Program x86_64 := raw "g" (⸨prog|
+      subq $24, %rsp
+      movq %fs:40, %r11
+      movq %r11, 8(%rsp)
+      xorl %r11d, %r11d ⸩ ++ pre ++ ⸨prog|
+      addq $24, %rsp
+      jmp *%rax
+    .Lf: ⸩ ++ callFail)
+  check "protector: indirect tail call after the check" ((Hardening.protectorIssues (ptail ⸨prog|
+      movq 8(%rsp), %r11
+      xorq %fs:40, %r11
+      jne .Lf ⸩)).isEmpty)
+  check "protector: indirect jump without the check" (has (atJmp (ptail [])) notTail)
+  check "protector: indirect jump in a frame" (has (atJmp (raw "g" ⸨prog|
+      pushq %rbx
+      jmp *%rax ⸩)) notTail)
   -- (P1) Indirect calls and other indirect jumps: refused.
   check "shstk: indirect call" (refuses (raw "g" ⸨prog| pushq %rbx; call *%rax; popq %rbx; ret ⸩)
     "an indirect call")

@@ -872,6 +872,11 @@ when it does not hold:
     (unreachable, or after lost facts) may not `ret` or move `%rsp`. `ud2` and `hlt` are
     assumed to fall through (stricter than needed).
 
+Rules 4, 6 and 7 (unmodelled stores; calls to unnamed addresses, to local labels that are not
+function entries, and indirect calls; indirect jumps and relative jumps to unnamed addresses)
+are syntactic (`syntaxIssues`): they refuse the instruction anywhere in a code section, whether
+the scan reaches it or not.
+
 Every frame `Frame.function` emits (static, realigned, dynamic, `alloca`, protected) passes, as
 do the TLS sequences of every code model, except that a `Frame.release` after a call (rule 6),
 any call through a function pointer, any switch table (rule 7), and any taken address of a
@@ -903,8 +908,10 @@ item in between: `cmpq $n, %idx; jae dflt`, then `jmp *T(,%idx,8)` (absolute) or
 (relative), with or without `notrack`), into the first `n` entries of the table `T` (a label
 defined once, in `.rodata`, followed by entries of the dispatch's form in the same entry), whose
 case labels (local to the section, none a function entry) get the dispatch's state. A dispatch
-whose table is not found, too short, or has a case outside the section is a protector error;
-any other indirect jump ends the path (an indirect tail call). Whenever the scan loses the
+whose table is not found, too short, or has a case outside the section is a protector error at
+the dispatch. Any other reachable indirect jump (or relative jump to an unnamed address) is a
+protector error unless it is a tail call: at the entry depth `d = 8`, with the canary check
+done on that path (the check, then only epilogue instructions, then the jump). Whenever the scan loses the
 stack facts on a reachable path (rules 1 and 10: a refused move of `%rsp`, a conflicting join),
 that is a protector error too, even if no `ret` follows. Bytes, words and zero fill the check cannot interpret are a protector error when
 the scan reaches them (and, reachable or not, forget the guard register and the saved canary);

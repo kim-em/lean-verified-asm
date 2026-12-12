@@ -100,6 +100,14 @@
     - `codeGroups` gathers section indices and flattens each group once.
     - The hardening harness's switches moved to the IBT-only objects. Their IBT check runs on
       the linked incompatible outputs.
+  - **Review fixes, round 5 (after 4b8f7e3):**
+    - The protector accepts an unrecognised reachable indirect jump only as a tail call at
+      the entry depth after the canary check; otherwise it reports an error at the jump.
+    - The state-independent SHSTK refusals are a syntactic pass over every instruction of every
+      code section, reached or not: indirect jumps and calls, unnamed or local-label call
+      targets, and unmodelled stores.
+    - The invalid-dispatch tests assert the diagnostic at the dispatch. Disabling the
+      protector error for lost edges fails 17 tests.
 
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):

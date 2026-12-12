@@ -52,8 +52,11 @@ that a call keeps the marks at or above `%rsp` (it trusts the callee to write on
 arguments); bytes it cannot interpret are an issue when reached and forget the guard register
 and the saved canary, an unmodelled store forgets the canary, and a code label
 `__stack_chk_fail` defined in the program is an ordinary function, not the failure call. It also
-follows `Jump.tableChecked`'s exact dispatch (`dispatch`, `tableIndex`) into its cases, and
-losing the stack facts on a reachable path is an issue.
+follows `Jump.tableChecked`'s exact dispatch (`dispatch`, `tableIndex`) into its cases, accepts
+any other reachable indirect jump only as a tail call after the canary check, and losing the
+stack facts on a reachable path is an issue. The shadow-stack refusals that do not depend on
+the state (indirect jumps and calls, unnamed or local-label call targets, unmodelled stores)
+are syntactic (`syntaxIssues`), over every instruction of every code section.
 -/
 
 @[expose] public section
@@ -674,17 +677,24 @@ def unmodelledStore (i : Instr) : Option String :=
 /-- One instruction at a known state `st` (shadow-stack part; the protector automaton is
 `protStep`). -/
 def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Scan) (st : St)
-    (i : Instr) : Scan :=
+    (chkBefore : Chk) (i : Instr) : Scan :=
   let err (sc : Scan) (w : String) : Scan := { sc with issues := sc.issues.push (pos, w) }
+  -- An issue of both scans (the protector scan loses track of a reachable edge).
+  let lost (sc : Scan) (w : String) : Scan :=
+    { (err sc w) with prot := sc.prot.push (pos, w) }
+  -- A jump whose targets the scan does not follow: for the protector, accepted only as a tail
+  -- call, at the entry depth with the canary check done on this path (`chkBefore`).
+  let untracked (sc : Scan) (w : String) : Scan :=
+    if cx.prot && !(st.d == some 8 && chkBefore == .checked) then
+      lost sc s!"{w}, not a tail call after the canary check (its targets are not followed)"
+    else err sc w
   let local_ (l : Kraken.Label) := defs.contains l && !cx.entries.contains l
   -- Implicit pushes (`push`, `call`) write below `%rsp`: they cannot hit the return address
   -- when the depth is bounded below.
   let isCall := i matches .regular _ _ (.call ..) _
   let pushes := (i matches .regular _ _ (.push _) _) || isCall
   let sc := if pushes && st.lo.isNone then err sc "pushes at an unknown stack depth" else sc
-  let sc := match unmodelledStore i with
-    | some w => err sc w
-    | none => sc
+  -- (Unmodelled stores are refused syntactically: `syntaxIssues`.)
   -- An unmodelled store may have hit any mark or the canary.
   let st := if (unmodelledStore i).isSome then { st with marks := [], canary := none } else st
   -- Explicit stores.
@@ -727,16 +737,14 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
   | .regular _ _ (.call t _) _ =>
     let st := { st with bound := none }
     match t with
+    -- (Calls to unnamed addresses, to local non-entry labels and indirect calls are refused
+    -- syntactically: `syntaxIssues`.)
     | .rel e => match relTarget e with
       | some l =>
-        if cx.code.contains l && !cx.entries.contains l then
-          err { sc with cur := some st } s!"calls {repr l}, a code label that is not a function \
-            entry (its return is not known to be balanced)"
-        else if l == stackChkFail && !cx.localFail then { sc with cur := none }
+        if l == stackChkFail && !cx.localFail then { sc with cur := none }
         else { sc with cur := some st }
-      | none => err { sc with cur := some st } "a call to an unnamed address"
-    | _ => err { sc with cur := some st } "an indirect call (its target is not known to be a \
-        function entry)"
+      | none => { sc with cur := some st }
+    | _ => { sc with cur := some st }
   | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.jcc ..) _ | .regular _ _ (.jrcxz _) _ =>
     match branchTarget i with
     | some (l, cond) =>
@@ -750,16 +758,12 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
           else err sc s!"jumps to {repr l} (a tail call) with the return address not at %rsp"
         else err sc s!"jumps to {repr l}, a label of another section"
       if cond then { sc with cur := some st } else { sc with cur := none }
-    | none => err { sc with cur := none } "a relative jump to an unnamed address"
+    | none => untracked { sc with cur := none } "a relative jump to an unnamed address"
   | .regular _ _ (.jmp _ _) _ =>
     -- The shadow-stack scan follows no indirect jump: a switch table turns SHSTK off. The
     -- protector scan follows `Jump.tableChecked`'s dispatch into its cases with this state.
-    if !cx.prot then
-      err { sc with cur := none } "an indirect jump (a switch table included): its targets are \
-        not known to be entered with the return address in place"
-    else
-    let lost (sc : Scan) (w : String) : Scan :=
-      { (err sc w) with prot := sc.prot.push (pos, w) }
+    -- (The shadow-stack refusal of every indirect jump is syntactic: `syntaxIssues`.)
+    if !cx.prot then { sc with cur := none } else
     match dispatch i sc.recent with
     | some (jt, abs, n) =>
       match cx.tables.get? jt with
@@ -776,9 +780,8 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
           { sc with cur := none }
       | none => lost { sc with cur := none } s!"a jump-table dispatch through {repr jt}, which \
           is not a label defined once in .rodata"
-    | none =>
-      -- Not a dispatch: an indirect tail call, whose return the protector does not check.
-      err { sc with cur := none } "an indirect jump other than a Jump.tableChecked dispatch"
+    | none => untracked { sc with cur := none } "an indirect jump other than a \
+        Jump.tableChecked dispatch"
   | _ =>
     match stackEffect st i with
     | .error w => err { sc with cur := none } w
@@ -915,7 +918,7 @@ where
             err sc' "moves %rsp at an unknown stack depth"
           else sc'
         | some st =>
-          let sc' := shstkStep cx defs pos sc' st i
+          let sc' := shstkStep cx defs pos sc' st sc.chk i
           match guardStore sc st i, sc'.cur with
           | some c, some st' => { sc' with cur := some { st' with canary := some c } }
           | _, _ => sc'
@@ -1022,6 +1025,39 @@ def codeRefIssues (p : Program x86_64) (cx : Ctx) (cm : CodeModel) : List (Pos �
           f (code it escapes to could enter it with any stack state)")
   out.toList
 
+/-- **The syntactic refusals**, wherever the instruction is in a code section, reached by the
+scan or not: every indirect jump (switch tables included) and every indirect call, a direct call
+or jump to an address that is not a plain name, a call to a code label that is not a function
+entry, and every store the scan does not model (`unmodelledStore`). -/
+def syntaxIssue (cx : Ctx) (i : Instr) : Option String :=
+  match i with
+  | .regular _ _ (.jmp (.rel e) _) _ =>
+    if (relTarget e).isSome then none else some "a relative jump to an unnamed address"
+  | .regular _ _ (.jmp _ _) _ =>
+    some "an indirect jump (a switch table included): its targets are not known to be entered \
+      with the return address in place"
+  | .regular _ _ (.call (.rel e) _) _ =>
+    match relTarget e with
+    | some l =>
+      if cx.code.contains l && !cx.entries.contains l then
+        some s!"calls {repr l}, a code label that is not a function entry (its return is not \
+          known to be balanced)"
+      else none
+    | none => some "a call to an unnamed address"
+  | .regular _ _ (.call ..) _ =>
+    some "an indirect call (its target is not known to be a function entry)"
+  | _ => unmodelledStore i
+
+def syntaxIssues (p : Program x86_64) (cx : Ctx) : List (Pos × String) :=
+  let out := p.sections.zipIdx.foldl (init := (#[] : Array (Pos × String))) fun out (s, si) =>
+    if !s.name.isCode then out else
+    s.items.zipIdx.foldl (init := out) fun out (it, ii) => match it with
+      | .kraken (.instr i) => match syntaxIssue cx i with
+        | some w => out.push (Pos.item si ii, w)
+        | none => out
+      | _ => out
+  out.toList
+
 /-- The final scans of the code sections. -/
 def scans (p : Program x86_64) (prot : Bool) : List Scan :=
   let cx := Ctx.of p prot
@@ -1031,7 +1067,8 @@ def scans (p : Program x86_64) (prot : Bool) : List Scan :=
 documentation): empty exactly when the check finds every function shadow-stack compatible. The
 default, `pic`, accepts no absolute code address. -/
 def shstkIssues (p : Program x86_64) (cm : CodeModel := .pic) : List (Pos × String) :=
-  (scans p false).flatMap (·.issues.toList) ++ codeRefIssues p (Ctx.of p false) cm
+  let cx := Ctx.of p false
+  syntaxIssues p cx ++ (scans p false).flatMap (·.issues.toList) ++ codeRefIssues p cx cm
 
 /-- The object may declare SHSTK. -/
 def shstkCompatible (p : Program x86_64) (cm : CodeModel := .pic) : Bool :=
