@@ -172,3 +172,27 @@ Numbered after the feasibility gaps. The `FragmentSpec` composition lemma from f
     must not pass a stop condition before it ends), and callee contracts here stop at the
     first return to `ra'` at the caller's `%rsp + 8` (`Returned`). Kraken has no lemma that
     steps a `ret` under such a run. `ret_stepUntil` here builds one.
+
+## Kraken gaps found by milestone 6 (jump tables and constant pools)
+
+Lettered to avoid clashing with other milestone-6 areas.
+
+J1. **No vector XOR.** `AvxOperation` has no `xorps`, `xorpd`, `pxor`, `vxorps` or `vpxor`,
+    so `Const.loadFloat` loads +0.0 from the constant pool instead of `xorps %xmm, %xmm`.
+J2. **No running a non-closed fragment at a symbolic position.** `kstep` steps only literal
+    indices of a concrete program, and the lifting lemmas need label-closed parts (feasibility
+    gaps 4 and 6), so there is no lemma to run a fragment with external labels in the middle
+    of a program. `LeanX86Asm.Linked` and the jump-table and constant-load proofs step each
+    instruction by hand (`step_at` at index `pfx.length + k` of `pfx ++ (prog ++ rest)`), with
+    per-instruction lemmas proved here (`Jump.ripLea_all`, `loadEntry_all`, `addBase_all`,
+    `absJmp_all`, `regJmp_all`, `cmpDir_all`, `jaeDir_all`, `Const.loadDir_all`): the effect
+    of one `Instr.interp` for symbolic registers.
+J3. **`kstep` and symbolic registers.** As frames gap 8, `kstep` does not step instructions
+    whose registers are variables (`idx tmp : Reg64`, `dst : LegacyXmm`); another reason the
+    proofs above unfold the semantics by hand.
+J4. **No data outside the program.** Kraken has no sections, so a table in `.rodata` or a
+    pool entry in `.rodata.cst8` is reached only through a hypothesis on `dmem`; the memory
+    image of data directives (`LeanX86Asm.DataImage`, feasibility gap 5) is defined here.
+J5. **CET is not modelled.** `notrack` is ignored and `endbr64` is a no-op, and there is no
+    IBT state (the tracker's "wait for `endbr64`"), so "every indirect jump without `notrack`
+    lands on `endbr64`" cannot be stated or proved; the harness checks it on the binaries.

@@ -105,6 +105,47 @@
     CFI are unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh`
     harness.
 
+## Milestone 6: jump tables and constant pools
+
+Branch `m6-jump`; documented in `docs/ASM.md` (`## Building blocks`: linked fragments,
+`Jump.table`, `Const.loadFloat`).
+
+- **Proved.**
+  - `LeanX86Asm.Linked`: `Linked G`, building blocks that refer to labels outside themselves
+    (externs, out-of-line `DataBlock`s, label addresses from a `Resolves` hypothesis, memory
+    images as explicit `DataImage` conjuncts), with a contract at every position
+    `pfx ++ (prog ++ rest)` of every unit; composition with `Verified` fragments both ways
+    (`Verified.toLinked`, `Linked.seq`, `thenVerified`, `thenLinked`).
+  - `Jump.table` (absolute `.quad` table and `jmp *jt(,%idx,8)` for `nonPic`; relative `.long`
+    table and `lea`/`movslq`/`lea`/`jmp *%reg` for every code model; CET `off`/`notrack`/
+    `endbr`): `Jump.table_jumps`, the next pc is the indexed case label, memory and everything
+    outside the clobbers unchanged, for symbolic index and scratch registers and every table
+    length. The bounds-checked `Jump.tableChecked` (`cmpq`/`jae` to a default):
+    `Jump.checked_runs`.
+  - `Const.loadFloat` (`movss`/`movsd .LCPn(%rip)`): `Const.loadFloatAt_loads`, low 32/64 bits
+    the pattern, the rest of 127:0 zero, 511:128 and every other register and memory unchanged,
+    for every legacy `%xmm` register and every constant. The pool (`Const.Pool`, mergeable
+    `.rodata.cst4`/`.rodata.cst8`): `Pool.intern_intern`, `labelOf?_intern_self`,
+    `labelOf?_intern`, `labelOf?_mem_sections`.
+- **Tested only.**
+  - The CET properties: Kraken ignores `notrack` and treats `endbr64` as a no-op, so IBT
+    cannot be stated. `tests/jump-harness.sh` checks the IBT property note (objects and linked
+    outputs), `notrack` on every indirect `jmp`, and that every table entry of the linked
+    outputs lands on `endbr64` under `Cet.endbr`.
+  - The relative entries fitting in 32 bits (`EntriesFit` is a hypothesis; the assembler and
+    linker check it).
+  - Differential runs against GCC-compiled C switches (abs: `nonpic`; rel: `nonpic`, `pie`,
+    shared library; all CET modes) and bit-exact loads of special and random constants
+    against C (all three code models, with and without CET); deduplication by section sizes;
+    no `TEXTREL`; the absolute form fails to link with `-z text`.
+  - Bits 511:128 being preserved is proved, but not tested (the harness is SSE-only).
+- **Deferred.**
+  - `xorps` for +0.0: Kraken has no `xorps`/`xorpd`/`pxor`, so +0.0 is a pool load too.
+  - Distinct pool indices give distinct labels: not proved (no `Nat.toString` injectivity in
+    core); `Program.check` rejects duplicate labels.
+  - Proofs of the linked blocks are by hand-stepping, not `kstep` (Kraken cannot step a
+    symbolic register or position).
+
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
