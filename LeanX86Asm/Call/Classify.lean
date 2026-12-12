@@ -189,22 +189,29 @@ mutual
   behaviour, `GccRule.arrayElementAlignment`: it differs from classifying each element in
   place when the classification depends on the position, as for union bit-fields, and for
   later elements that are misaligned, which the psABI makes MEMORY.)
-* A zero-length array on an eightbyte boundary contributes nothing. Elsewhere it contributes,
-  as size-0 leaves at the array's offset (see `Leaf.touches`), the classes of its element type
-  placed at that offset *within the array's eightbyte* (other than NO_CLASS), and any MEMORY
-  of the element (as when the element spans more than two eightbytes from that offset). The
-  leaves are aligned if the offset is a multiple of the element's alignment. So for
+* A zero-length array on an eightbyte boundary contributes nothing. Elsewhere its element type
+  is classified at the array's offset, on the argument's eightbyte grid and with its cleanup;
+  the array contributes, as a size-0 leaf at its offset (see `Leaf.touches`), MEMORY if that
+  is MEMORY (as when the element spans more than two eightbytes from that offset, even if it
+  is itself an array), and otherwise the class of the element's first eightbyte, the one the
+  array is in (unless NO_CLASS). The leaf is aligned if the offset is a multiple of the
+  element's alignment. So for
   `struct E { float f[2]; int i; }`, a `struct E z[0]` at offset 4 contributes SSE only, not
   the INTEGER of `E`'s second eightbyte (GCC's behaviour). -/
 def CType.contribs : CType → (abs : Nat) → List Leaf
   | .scalar s, abs => s.leaves abs abs
   | .array e 0, abs =>
       if abs % 8 = 0 then [] else
-      ((CType.contribs e abs).filter fun l =>
-          l.cls ≠ .noClass && (l.cls == .memory || l.touches (abs / 8))).map fun l =>
-        { l with offset := abs, size := 0, aligned := abs % e.align == 0 }
+      let al := abs % e.align == 0
+      let cs := classifyCut e.size abs fun _ => CType.contribs e abs
+      if cs.contains .memory then [⟨abs, 0, .memory, al⟩] else
+      match cs.head? with
+      | some c => if c = .noClass then [] else [⟨abs, 0, c, al⟩]
+      | none => []
   | .array e n, abs =>
       let first := CType.contribs e abs
+      -- Elements of size 0 are all at the same offset: one copy of their leaves is enough.
+      if e.size = 0 then (if n = 0 then [] else first) else
       (List.range n).flatMap fun i => first.map fun l => { l with offset := l.offset + i * e.size }
   | .agg k sz _ ms, abs =>
       (classifyCut sz abs fun _ => Member.contribsList k sz ms abs).zipIdx.map fun (c, j) =>
@@ -230,6 +237,7 @@ def Member.contribsList (k : AggKind) (sz : Nat) : List Member → (abs : Nat) �
         [⟨first, n, .integer,
           match k with | .struct => true | .union => unionBitfieldAligned first n⟩]) ++
       Member.contribsList k sz ms abs
+  | .flexible _ _ :: ms, abs => Member.contribsList k sz ms abs
 end
 
 /-- The psABI classification of an object of type `t`, one class per eightbyte. A scalar is
@@ -243,9 +251,11 @@ def classifyType : CType → List ArgClass
 
 /-! ## GCC-compatibility rules -/
 
-/-- The rules of `classifyType` that come from GCC rather than from the psABI. Where they
-apply, another compiler (Clang in particular) may pass the argument differently, so code
-compiled by this library and by that compiler may disagree at the call boundary. -/
+/-- Where the layout may depend on more than the psABI: rules of `classifyType` that come from
+GCC because the psABI doesn't determine the result (or, for `arrayElementAlignment`,
+contradicts it), and constructs that Clang passes differently from GCC (found by comparing
+the two as black boxes, `tests/calls-harness.sh clang`). Where they apply, code compiled by
+this library and by another compiler may disagree at the call boundary. -/
 inductive GccRule where
   /-- The elements of an array are classified as its first element is, so a later element
   that is misaligned (an array of a packed structure whose size isn't a multiple of its
@@ -263,41 +273,90 @@ inductive GccRule where
   | unionBitfield
   /-- An aggregate of size 0 (a GNU extension) takes no register and no stack. -/
   | emptyAggregate
+  /-- A nested aggregate at an offset that is not a multiple of its alignment (in a packed
+  structure) is classified by its members, at their absolute offsets: a packed structure
+  holding an `aligned(8)` structure of `char[8]` at byte 1 is INTEGER, INTEGER. Clang
+  passes it in memory, the nested aggregate being an unaligned field. -/
+  | misalignedAggregate
+  /-- An unnamed bit-field of nonzero width counts as INTEGER on its bytes: `struct { float
+  f; int : 1; }` is INTEGER. Clang ignores unnamed bit-fields (SSE). -/
+  | unnamedBitfield
+  /-- A flexible array member is ignored. Clang (18) passes some structures with one
+  differently, for example `struct { int i; double d[]; }` (GCC: `%rdi`). -/
+  | flexibleArrayMember
+  /-- A union with a member whose alignment comes from an `aligned` attribute (higher than
+  that of its scalars): GCC passes all the union's bytes, while Clang (18) passes only those
+  of that member, losing the others' bytes; for `union { struct __attribute__((aligned(16)))
+  { float f; } a; float p[3]; }` Clang returns only `p[0]` of the first eightbyte. -/
+  | unionOverAlignedMember
+  /-- An `__int128` argument passed on the stack: GCC still gives later INTEGER arguments the
+  registers left (as the psABI says), Clang (18) doesn't, for `f(5 × long, __int128, long)`
+  passing the last `long` on the stack instead of in `%r9`. -/
+  | int128OnStack
+  /-- An aggregate containing a `_Float128`. Clang merges its SSEUP with the classes of
+  other members differently: for a packed `union { __float128 q; struct { float f; double d;
+  } s[1]; }`, SSE, SSE for GCC (two registers), one register for Clang 18. (Clang 15 also
+  differs on plain `struct { __float128 q; }`.) -/
+  | float128InAggregate
   deriving Repr, DecidableEq, Inhabited, Hashable
 
 mutual
 /-- The largest alignment that the classification of a `t` at some offset can depend on: the
-alignment of its scalars, or 8 for a union bit-field (judged within an eightbyte). -/
+alignment of its scalars and nested aggregates, or 8 for a union bit-field (judged within an
+eightbyte). -/
 def CType.posAlign : CType → Nat
   | .scalar s => s.align
   | .array e _ => CType.posAlign e
-  | .agg k _ _ ms => Member.posAlignList k ms
+  | .agg k _ al ms => max al (Member.posAlignList k ms)
 
 def Member.posAlignList (k : AggKind) : List Member → Nat
   | [] => 1
   | .field _ t :: ms => max (CType.posAlign t) (Member.posAlignList k ms)
   | .bitfield _ _ _ w _ :: ms =>
       max (if k = .union && w > 0 then 8 else 1) (Member.posAlignList k ms)
+  | .flexible _ _ :: ms => Member.posAlignList k ms
 end
 
 mutual
-/-- The GCC-compatibility rules that may apply to the classification of a `t`. This
-over-approximates: a rule is reported when its construct is present, even if the result
-would be the same under the psABI's reading. -/
-def CType.gccRules : CType → List GccRule
-  | .scalar _ => []
-  | .array e 0 => .zeroLengthArray :: CType.gccRules e
-  | .array e n =>
-      (if n ≥ 2 && e.size % CType.posAlign e != 0 then [.arrayElementAlignment] else []) ++
-        CType.gccRules e
-  | .agg k sz _ ms => (if sz = 0 then [.emptyAggregate] else []) ++ Member.gccRulesList k ms
+/-- Whether `t` is or contains an aggregate whose alignment is above `posAlign` of its members
+(from an `aligned` attribute, or the units of named bit-fields of a structure). -/
+def CType.hasOverAligned : CType → Bool
+  | .scalar _ => false
+  | .array e _ => CType.hasOverAligned e
+  | .agg k _ al ms => al > Member.posAlignList k ms || Member.anyOverAligned ms
 
-def Member.gccRulesList (k : AggKind) : List Member → List GccRule
-  | [] => []
-  | .field _ t :: ms => CType.gccRules t ++ Member.gccRulesList k ms
-  | .bitfield _ _ _ w _ :: ms =>
-      (if w = 0 then [.zeroWidthBitfield] else if k = .union then [.unionBitfield] else []) ++
-        Member.gccRulesList k ms
+def Member.anyOverAligned : List Member → Bool
+  | [] => false
+  | .field _ t :: ms => CType.hasOverAligned t || Member.anyOverAligned ms
+  | _ :: ms => Member.anyOverAligned ms
+end
+
+mutual
+/-- The GCC-compatibility rules that may apply to the classification of a `t` at absolute
+offset `abs`, as part of an aggregate (`CType.argGccRules` is for a whole argument). This
+over-approximates: a rule is reported when its construct is present, even
+if the result would be the same under the psABI's reading. -/
+def CType.gccRules : CType → (abs : Nat) → List GccRule
+  | .scalar .float128, _ => [.float128InAggregate]
+  | .scalar _, _ => []
+  | .array e 0, abs => .zeroLengthArray :: CType.gccRules e abs
+  | .array e n, abs =>
+      (if n ≥ 2 && e.size % CType.posAlign e != 0 then [.arrayElementAlignment] else []) ++
+        CType.gccRules e abs
+  | .agg k sz al ms, abs =>
+      (if sz = 0 then [.emptyAggregate] else []) ++
+        (if abs % al != 0 then [.misalignedAggregate] else []) ++ Member.gccRulesList k ms abs
+
+def Member.gccRulesList (k : AggKind) : List Member → (abs : Nat) → List GccRule
+  | [], _ => []
+  | .field o t :: ms, abs =>
+      (if k = .union && CType.hasOverAligned t then [.unionOverAlignedMember] else []) ++
+        CType.gccRules t (abs + o) ++ Member.gccRulesList k ms abs
+  | .bitfield _ _ _ w named :: ms, abs =>
+      (if w = 0 then [.zeroWidthBitfield] else
+        (if named then [] else [.unnamedBitfield]) ++ (if k = .union then [.unionBitfield] else [])) ++
+        Member.gccRulesList k ms abs
+  | .flexible _ e :: ms, abs => .flexibleArrayMember :: CType.gccRules e abs ++ Member.gccRulesList k ms abs
 end
 
 /-! ## Locations -/
@@ -464,6 +523,12 @@ def placeArgs : PlaceState → List CType → List ArgInfo × PlaceState
       let (as, st'') := placeArgs st' ts
       (a :: as, st'')
 
+/-- The GCC-compatibility rules of an argument or return type: those of its parts if it is an
+aggregate (a scalar on its own hits none). -/
+def CType.argGccRules : CType → List GccRule
+  | .scalar _ => []
+  | t => t.gccRules 0
+
 /-- The return location for the classes of a non-`void` return type of `size` bytes. -/
 def retLoc (size : Nat) (cs : List ArgClass) : RetLoc :=
   if cs.contains .memory then .memory
@@ -491,7 +556,9 @@ def classify (sig : Signature) (varArgs : List CType := []) : CallLayout :=
   let r := placeArgs (initState ret) (sig.params ++ varArgs)
   { retClasses, ret, args := r.1, gpUsed := r.2.gp, sseUsed := r.2.sse, stackSize := r.2.stack,
     stackAlign := r.2.stackAlign, al := if sig.variadic then some r.2.sse else none,
-    gccRules := ((sig.ret.toList ++ sig.params ++ varArgs).flatMap CType.gccRules).eraseDups }
+    gccRules := ((sig.ret.toList ++ sig.params ++ varArgs).flatMap CType.argGccRules ++
+      if r.1.any fun a => (match a.ty, a.loc with
+        | .scalar (.int128 _), .stack _ => true | _, _ => false) then [GccRule.int128OnStack] else []).eraseDups }
 
 /-! ## Views of a layout -/
 

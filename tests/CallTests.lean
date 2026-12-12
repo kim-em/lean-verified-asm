@@ -81,6 +81,16 @@ def classCases : List (String × CType × List ArgClass) :=
       .field (.array (s [.field .int, .field .float]) 0), .field .float], [integer]),
     ("float,{float,float,int}[0],float", s [.field .float,
       .field (.array (s [.field .float, .field .float, .field .int]) 0), .field .float], [sse]),
+    -- The element is classified before its first eightbyte is taken: a `float[4]` at byte 4
+    -- spans three eightbytes, so it is MEMORY.
+    ("float,float[0][4],float", s [.field .float, .field (.array (.array .float 4) 0),
+      .field .float], [memory]),
+    ("float,float[0][1],float", s [.field .float, .field (.array (.array .float 1) 0),
+      .field .float], [sse]),
+    -- Arrays of empty structures add nothing, however long.
+    ("{}[10000000],int", s [.field (.array (s []) 10000000), .field .int], [integer]),
+    -- Unnamed bit-fields count (GccRule.unnamedBitfield).
+    ("float,int:1 unnamed", s [.field .float, .bitfield .b4 true 1 false], [integer]),
     -- Union bit-fields must not straddle and must be aligned (or end at the eightbyte).
     ("short,union{int:24}", s [.field .short, .field (Layout.union [.bitfield .b4 true 24 false])],
       [memory]),
@@ -184,6 +194,25 @@ def run : StateT (Array String) IO Unit := do
       Layout.union [.bitfield .b4 true 3], Layout.struct [], Layout.struct []] ==
       [.zeroLengthArray, .zeroWidthBitfield, .unionBitfield, .emptyAggregate])
   check "gccRules: return type" ((classify ⟨some (Layout.struct []), [], false⟩).gccOnly)
+  let a8 := Layout.struct [.field (.array .char 8)] (minAlign := 8)
+  check "gccRules: misaligned aggregate"
+    (rules [Layout.struct [.field .char, .field a8] (packed := true)] == [.misalignedAggregate])
+  check "gccRules: aligned nested aggregate" (rules [Layout.struct [.field .char, .field a8]] == [])
+  check "gccRules: unnamed bit-field"
+    (rules [Layout.struct [.field .float, .bitfield .b4 true 1 false]] == [.unnamedBitfield])
+  check "gccRules: named bit-field" (rules [Layout.struct [.field .float, .bitfield .b4 true 1]] == [])
+  check "gccRules: flexible array member"
+    (rules [Layout.struct [.field .int, .flexible .double]] == [.flexibleArrayMember])
+  let a16 := Layout.struct [.field .float] (minAlign := 16)
+  check "gccRules: union with an over-aligned member"
+    (rules [Layout.union [.field a16, .field (.array .float 3)]] == [.unionOverAlignedMember])
+  check "gccRules: union of plain members"
+    (rules [Layout.union [.field .float, .field (.array .float 3)]] == [])
+  check "gccRules: _Float128 in an aggregate"
+    (rules [Layout.struct [.field .float128], .float128] == [.float128InAggregate])
+  check "gccRules: __int128 on the stack"
+    (rules (List.replicate 5 .long ++ [.int128, .long]) == [.int128OnStack] &&
+      rules (List.replicate 4 .long ++ [.int128, .long]) == [])
   -- The size cutoff comes before the scan: a 64 KiB buffer member is classified at once.
   let buf := Layout.struct [.field (.array .char 65536), .field .long]
   check "large buffer" ((classifyType buf).length == 8193 && (classifyType buf).all (· == .memory))

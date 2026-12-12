@@ -27,9 +27,9 @@ shared description of C types for classification.
 * `__int128` is two INTEGER eightbytes with 16-byte alignment.
 * Bit-fields are members with a bit offset and width (`Member.bitfield`); they occupy the
   bytes their bits touch. GNU zero-length arrays are arrays of count `0`. Flexible array
-  members are not members: GCC ignores them in classification, so they appear only through
-  the aggregate's size and alignment (`Decl.flexible` lays one out). GNU empty structs have
-  size `0`.
+  members are `Member.flexible`: GCC ignores them in classification, so they matter only
+  through the aggregate's size and alignment (`Decl.flexible` lays one out), but they are
+  kept so that `Call.CallLayout.gccRules` can report them. GNU empty structs have size `0`.
 -/
 
 @[expose] public section
@@ -102,6 +102,9 @@ inductive Member where
   `[bitOffset, bitOffset + width)` of the aggregate (bit `8 * k + j` is bit `j` of byte `k`).
   Unnamed bit-fields are padding in C; they are kept because they still occupy bytes. -/
   | bitfield (unit : IntSize) (signed : Bool) (bitOffset width : Nat) (named : Bool)
+  /-- A flexible array member `elem name[]` at `offset`, last in a structure. It occupies no
+  bytes and does not take part in classification. -/
+  | flexible (offset : Nat) (elem : CType)
   deriving Repr, BEq, Inhabited
 
 end
@@ -151,6 +154,7 @@ def wfMembers (sz : Nat) : List Member → Bool
   | .field off t :: ms => wf t && off + t.size ≤ sz && wfMembers sz ms
   | .bitfield u _ bo w _ :: ms =>
       w ≤ 8 * u.bytes && bo + w ≤ 8 * sz && wfMembers sz ms
+  | .flexible off e :: ms => wf e && off ≤ sz && wfMembers sz ms
 end
 
 end CType
@@ -187,8 +191,7 @@ otherwise at the start of the next unit; a zero-width bit-field moves to the nex
 boundary (even in a packed structure, as GCC does); unnamed bit-fields don't affect the
 structure's alignment. `packed` makes every member's alignment 1 and places bit-fields at the
 next bit. Every declaration yields one
-member, in order (a zero-width bit-field yields a width-0 member), except a flexible array
-member, which yields none. -/
+member, in order (a zero-width bit-field yields a width-0 member). -/
 def placeStruct (packed : Bool) (st : State) : Decl → State
   | .field t =>
       let a := if packed then 1 else t.align
@@ -197,7 +200,8 @@ def placeStruct (packed : Bool) (st : State) : Decl → State
         members := st.members ++ [.field off t] }
   | .flexible e =>
       let a := if packed then 1 else e.align
-      { st with bit := 8 * alignUp ((st.bit + 7) / 8) a, align := max st.align a }
+      let off := alignUp ((st.bit + 7) / 8) a
+      { bit := 8 * off, align := max st.align a, members := st.members ++ [.flexible off e] }
   | .bitfield u s w named =>
       let ub := 8 * u.bytes
       if w = 0 then
