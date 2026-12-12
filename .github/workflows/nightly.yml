@@ -36,6 +36,8 @@ jobs:
         run: lake build
       - name: Tests
         run: lake test && tests/cli-smoke.sh
+      - name: Block invariants (many states, seed = run number)
+        run: LXA_BLOCK_STATES=3000 LXA_BLOCK_SEED=${{ github.run_number }} lake test
       - name: Data oracle (large, date seed)
         run: tests/data-oracle.sh large "$(date -u +%Y%m%d)"
 
