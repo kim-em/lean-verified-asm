@@ -172,3 +172,36 @@ Numbered after the feasibility gaps. The `FragmentSpec` composition lemma from f
     must not pass a stop condition before it ends), and callee contracts here stop at the
     first return to `ra'` at the caller's `%rsp + 8` (`Returned`). Kraken has no lemma that
     steps a `ret` under such a run. `ret_stepUntil` here builds one.
+
+## Kraken gaps found by milestone 6 (builtins and select)
+
+Numbered separately (other milestone-6 areas add their own sections).
+
+1. **`kstep` with symbolic registers.** On an instruction whose register is a variable,
+   `kstep` unfolds `Reg64s.get64`/`set64` into 16-way `match`es, nested once per write, so a
+   four-instruction sequence with three register parameters gives a term too large to reason
+   about (gap 8 is the related failure to step at all). Kraken also has no
+   `get64_set64_self`/`get64_set64_ne` simp lemmas. `LeanX86Asm/Step.lean` adds those and one
+   stepping lemma per instruction form used (from `step_at` and `simp` on the
+   interpretation), stating the next state with `set64` and `mergeLow`.
+2. **No legacy SSE bitwise operations.** `AvxOperation` has no `andps`/`andnps`/`orps`/`xorps`,
+   `andpd`/`andnpd`/`orpd`/`xorpd` or `pand`/`pandn`/`por`/`pxor`, so `fabs`/`fneg` (and
+   register clears with `xorps`) cannot be expressed. `fabs`/`fneg` are deferred.
+3. **No scalar SSE arithmetic, comparisons or conversions** (`minsd`/`maxsd`, `ucomisd`/
+   `comisd`, `cvtsi2sd`/`cvttsd2si`, `addsd`, …, and their `ss` forms; the existing plan item
+   for milestone 3, waiting on kim-em/lean-x86-float#1). `fmin`/`fmax` and the unsigned
+   conversions are deferred.
+4. **No SSE blend on flags and no `cmov` for vector registers.** `Select.xmm` branches around a
+   `movaps`. (Kraken has the SSE4.1 `pblendw` with an immediate mask only, which cannot select
+   on the flags; the encoder does not take SSE4.1.)
+5. **`bsr`/`bsf` at zero.** Kraken leaves the destination unchanged (what AMD documents; the
+   SDM says undefined). The 32- and 64-bit `clz`/`ctz` sequences do not depend on it; the 16-bit
+   ones use it for bits 63:16 of the destination.
+6. **Faults are not specifiable.** `Effects.All` is `False` on `.invalid_opcode` (and every
+   other fault), so `Eventually`/`FragmentSpec` cannot state "this code raises `#UD`" as a
+   postcondition, and `ud2` cannot be told apart from other stuck states (`unimplemented`,
+   unmapped loads) through them. `step_ud2` here states the fault directly on
+   `Executable.step`; `trap_no_fallthrough` states what the specification layer can.
+7. **No `pushf`/`popf`.** The harness's trampoline (outside Kraken's AST) loads and reads the
+   flags with them; Kraken programs cannot save or restore the flags.
+
