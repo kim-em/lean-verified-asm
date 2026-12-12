@@ -7,29 +7,27 @@ module
 public import LeanX86Asm.Const.Pool
 public import LeanX86Asm.Linked
 public import LeanX86Asm.Feasibility.ConstPool
+public import LeanX86Asm.Const.Zero
 import LeanX86Asm.Jump.Table
 
 /-!
 # `Const.loadFloat`
 
 `Const.loadFloat pool c dst` loads the `float` or `double` bit pattern `c` into `%xmm{dst}`
-(`%xmm0`–`%xmm15`) from the constant pool: it interns `c` (`Pool.intern`) and emits
-`movss .LCPn(%rip), %xmm{dst}` (a `float`) or `movsd .LCPn(%rip), %xmm{dst}` (a `double`).
-The load is PC-relative, so it is the same in every code model; the label is local, so no
-relocation modifier is needed. The pool's bytes being at the label is an explicit
-memory-image condition (`DataImage A [c.dir] (A l)`).
+(`%xmm0`–`%xmm15`). For +0.0 (`isPosZero c`) it emits `xorps %xmm{dst}, %xmm{dst}`
+(`Const.zero`; `zeroAt`) and leaves the pool alone. Otherwise it interns `c` (`Pool.intern`)
+and emits `movss .LCPn(%rip), %xmm{dst}` (a `float`) or `movsd .LCPn(%rip), %xmm{dst}` (a
+`double`) (`loadFloatAt`). The load is PC-relative, so it is the same in every code model; the
+label is local, so no relocation modifier is needed. The pool's bytes being at the label is an
+explicit memory-image condition (`DataImage A [c.dir] (A l)`). -0.0 is loaded from the pool.
 
-**+0.0.** `PLAN.md` asks for `xorps` for +0.0. Kraken (pinned `b20d11486`) has no legacy
-`xorps`, `xorpd` or `pxor` (nor `vpxor`/`vxorps`) in `AvxOperation`, so +0.0 is loaded from the
-pool like every other constant (`docs/KRAKEN.md`, milestone 6 gaps). The alternative,
-`xorl %eax, %eax; movd %eax, %xmm0`, would need a scratch register and clobber the flags.
-
-**Contract** (`loadFloatAt_loads`), linked against every resolver, with the pool entry within
-`± 2 GiB` of the end of the load (`RipFits`, a precondition): for every legacy `%xmm` register
-and every constant, bits 31:0 (`float`) or 63:0 (`double`) of `%xmm{dst}` hold the pattern and the rest of bits 127:0 are
-cleared; bits 511:128 of `%zmm{dst}` are unchanged (legacy SSE encoding); every other vector
-register, every general-purpose register, the flags, DF, the segment bases and memory are
-unchanged.
+**Contract** (`loadFloatAt_loads`, `loadFloat_post`, `loadFloat_pre`), linked against every
+resolver: for every legacy `%xmm` register and every constant, bits 31:0 (`float`) or 63:0
+(`double`) of `%xmm{dst}` hold the pattern and the rest of bits 127:0 are cleared; bits 511:128
+of `%zmm{dst}` are unchanged (legacy SSE encoding); every other vector register, every
+general-purpose register, the flags, DF, the segment bases and memory are unchanged. The pool
+load needs the entry's bytes at its label, within `± 2 GiB` of the end of the load (`RipFits`);
+the `xorps` form needs nothing (its precondition is `True`).
 -/
 
 open Kraken (Layout WellFormedLayout Labels label! label?)
@@ -171,15 +169,101 @@ def loadFloatAt (l : Kraken.Label) (c : FloatConst) (dst : LegacyXmm) :
     rw [he]
     exact loadDir_runs Rs c l dst.1 W i (hsub.get 0 (Nat.zero_lt_one)) A hres R s hs.2
 
-/-- **`Const.loadFloat`**: intern `c` in the pool and load it into `%xmm{dst}`. Returns the
-fragment and the new pool; emit `Pool.sections` of the final pool once per program. -/
-def loadFloat (pool : Pool) (c : FloatConst) (dst : LegacyXmm) :
-    Linked (Mem 64 → Prop) × Pool :=
-  let (l, pool') := pool.intern c
-  (loadFloatAt l c dst, pool')
-
 theorem loadFloatAt_fallsThrough (l : Kraken.Label) (c : FloatConst) (dst : LegacyXmm) :
     (loadFloatAt l c dst).FallsThrough := fun _ _ _ _ _ h => h.1
+
+/-- `Const.zero`'s result is what loading +0.0 from the pool gives, at either width. -/
+theorem zero_loaded (c : FloatConst) (hc : isPosZero c = true) (old : BitVec 512) :
+    c.Loaded old (zeroed old) := by
+  cases c with
+  | f32 b =>
+    have hb : b = 0 := by simpa [isPosZero] using hc
+    subst hb
+    exact loaded_replaceLow (.f32 0) old
+  | f64 b =>
+    have hb : b = 0 := by simpa [isPosZero] using hc
+    subst hb
+    exact loaded_replaceLow (.f64 0) old
+
+/-- Load +0.0 (`isPosZero c`) into `%xmm{dst}` by `xorps`, with `loadFloatAt`'s postcondition
+(`Post`) and clobbers, and the precondition `True`: no externals, no memory. -/
+def zeroAt (c : FloatConst) (dst : LegacyXmm) (hc : isPosZero c = true) :
+    Linked (Mem 64 → Prop) :=
+  ((zeroLinked dst).comap (fun _ => ())).weaken (fun _ _ _ _ => True)
+    (fun lv _ _ s st => Post c dst.1 (addrIn (zeroProg dst.1) lv 1) s st) { vecs := [dst.1] }
+    (fun _ _ _ _ _ => trivial)
+    (fun _ _ _ s _ _ ⟨hpc, hz, hm⟩ => ⟨hpc, by rw [hz]; exact zero_loaded c hc _, hm⟩)
+    ⟨fun _ h => h, fun _ h => h, fun h => h, fun h => h⟩
+
+theorem zeroAt_fallsThrough (c : FloatConst) (dst : LegacyXmm) (hc : isPosZero c = true) :
+    (zeroAt c dst hc).FallsThrough := fun _ _ _ _ _ h => h.1
+
+/-- **`Const.loadFloat`**: load `c` into `%xmm{dst}`: by `xorps` for +0.0 (the pool unchanged),
+else from the pool entry of `c` (interned). Returns the fragment and the new pool; emit
+`Pool.sections` of the final pool once per program. -/
+def loadFloat (pool : Pool) (c : FloatConst) (dst : LegacyXmm) :
+    Linked (Mem 64 → Prop) × Pool :=
+  if hc : isPosZero c = true then (zeroAt c dst hc, pool)
+  else
+    let (l, pool') := pool.intern c
+    (loadFloatAt l c dst, pool')
+
+/-- +0.0 is `xorps`, and the pool is unchanged. -/
+theorem loadFloat_zero (pool : Pool) (c : FloatConst) (dst : LegacyXmm)
+    (hc : isPosZero c = true) :
+    loadFloat pool c dst = (zeroAt c dst hc, pool) :=
+  dite_eq_left hc
+
+/-- Any other constant is the pool load of its interned label. -/
+theorem loadFloat_pool (pool : Pool) (c : FloatConst) (dst : LegacyXmm)
+    (hc : isPosZero c = false) :
+    loadFloat pool c dst = (loadFloatAt (pool.intern c).1 c dst, (pool.intern c).2) :=
+  dite_eq_right (by simp [hc])
+
+theorem loadFloat_cases (pool : Pool) (c : FloatConst) (dst : LegacyXmm) :
+    (∃ hc, loadFloat pool c dst = (zeroAt c dst hc, pool)) ∨
+      (isPosZero c = false ∧
+        loadFloat pool c dst = (loadFloatAt (pool.intern c).1 c dst, (pool.intern c).2)) := by
+  by_cases hc : isPosZero c = true
+  · exact .inl ⟨hc, loadFloat_zero pool c dst hc⟩
+  · have hf : isPosZero c = false := by simpa using hc
+    exact .inr ⟨hf, loadFloat_pool pool c dst hf⟩
+
+/-- **The postcondition of `Const.loadFloat`**, in either form: it falls through to the end of
+the one-instruction fragment with `%zmm{dst}` as `FloatConst.Loaded` says and memory unchanged
+(everything else outside `{ vecs := [dst] }`: the clobbers, which are the same in both
+forms). -/
+theorem loadFloat_post (pool : Pool) (c : FloatConst) (dst : LegacyXmm)
+    (lv : WellFormedLayout (loadFloat pool c dst).1.prog) (A : Kraken.Label → Int64)
+    (R : Mem 64 → Prop) (s : MachineData) (st : MachineState)
+    (h : (loadFloat pool c dst).1.post lv A R s st) :
+    st.pc = addrIn _ lv 1 ∧ c.Loaded (s.zmms.get512 dst.1) (st.data.zmms.get512 dst.1) ∧
+      st.data.dmem = s.dmem := by
+  revert lv h
+  rcases loadFloat_cases pool c dst with ⟨_, he⟩ | ⟨_, he⟩ <;> rw [he] <;> exact fun _ h => h
+
+theorem loadFloat_clobbers (pool : Pool) (c : FloatConst) (dst : LegacyXmm) :
+    (loadFloat pool c dst).1.clobbers = { vecs := [dst.1] } := by
+  rcases loadFloat_cases pool c dst with ⟨_, he⟩ | ⟨_, he⟩ <;> rw [he] <;> rfl
+
+theorem loadFloat_fallsThrough (pool : Pool) (c : FloatConst) (dst : LegacyXmm) :
+    (loadFloat pool c dst).1.FallsThrough := by
+  rcases loadFloat_cases pool c dst with ⟨hc, he⟩ | ⟨_, he⟩ <;> rw [he]
+  · exact zeroAt_fallsThrough c dst hc
+  · exact loadFloatAt_fallsThrough _ c dst
+
+/-- **The precondition of `Const.loadFloat`**: nothing for +0.0; for any other constant, the
+pool load's (the entry's bytes at its label `l`, within `± 2 GiB` of the end of the load). -/
+theorem loadFloat_pre (pool : Pool) (c : FloatConst) (dst : LegacyXmm)
+    (lv : WellFormedLayout (loadFloat pool c dst).1.prog) (A : Kraken.Label → Int64)
+    (R : Mem 64 → Prop) (s : MachineData)
+    (h : isPosZero c = true ∨ (RipFits (A (pool.intern c).1) (addrIn _ lv 1) ∧
+      s.dmem =⋆ DataImage A [c.dir] (A (pool.intern c).1) ⋆ R)) :
+    (loadFloat pool c dst).1.pre lv A R s := by
+  revert lv h
+  rcases loadFloat_cases pool c dst with ⟨_, he⟩ | ⟨hc, he⟩ <;> rw [he]
+  · exact fun _ _ => trivial
+  · exact fun _ h => h.resolve_left (by simp [hc])
 
 /-- **`Const.loadFloat` loads the specified bits**, for every legacy `%xmm` register, every
 constant, every position in every link unit, and linked against every resolver: with the pool
@@ -199,8 +283,8 @@ theorem loadFloatAt_loads (Rs : SymbolResolver) (l : Kraken.Label) (c : FloatCon
           (pfx.length + 1) ∧
         c.Loaded (s.zmms.get512 dst.1) (st.data.zmms.get512 dst.1) ∧ st.data.dmem = s.dmem ∧
         (∀ v, v ≠ dst.1 → st.data.zmms.get512 v = s.zmms.get512 v) ∧
-        (∀ r, st.data.regs.get64 r = s.regs.get64 r) ∧ st.data.status = s.status ∧ st.data.df = s.df ∧
-        st.data.fsBase = s.fsBase ∧ st.data.gsBase = s.gsBase)
+        (∀ r, st.data.regs.get64 r = s.regs.get64 r) ∧ st.data.status = s.status ∧
+        st.data.df = s.df ∧ st.data.fsBase = s.fsBase ∧ st.data.gsBase = s.gsBase)
       ⟨s, (pfx ++ ((loadFloatAt l c dst).prog ++ rest)).toExecutable.addrOf pfx.length⟩ := by
   have hsub := Sub.middle pfx (loadFloatAt l c dst).prog rest
   have he : addrIn [loadDir c l dst.1] (midLayout pfx (loadFloatAt l c dst).prog rest) 1 = _ :=

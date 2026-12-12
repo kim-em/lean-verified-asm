@@ -142,13 +142,20 @@ def main (args : List String) : IO UInt32 := do
     unless errs.isEmpty do
       IO.eprintln s!"FAIL pool: checker errors: {errs.take 5}"
       bad := true
+    -- +0.0 is `xorps %x, %x`, not a pool load.
+    let nz := (loads.filter (Const.isPosZero ·.c)).length
+    let nx := ((p.print { cet }).splitOn "\txorps ").length - 1
+    unless nx == nz do
+      IO.eprintln s!"FAIL pool: {nx} xorps for {nz} loads of +0.0"
+      bad := true
     IO.FS.writeFile s!"{dir}/pool{if cet then "-cet" else ""}.s" (p.print { cet })
   IO.FS.writeFile s!"{dir}/pool-harness.c" (poolHarness loads)
   let pool := poolOf loads
   let n4 := (pool.consts.filter (·.size == 4)).length
   let n8 := (pool.consts.filter (·.size == 8)).length
-  -- Deduplication, independently: the distinct constants loaded.
-  let distinct (n : Nat) := (loads.map (·.c) |>.filter (·.size == n)).eraseDups.length
+  -- Deduplication, independently: the distinct constants loaded from the pool (all but +0.0).
+  let distinct (n : Nat) :=
+    (loads.map (·.c) |>.filter (fun c => c.size == n && !Const.isPosZero c)).eraseDups.length
   unless n4 == distinct 4 && n8 == distinct 8 do
     IO.eprintln s!"FAIL pool: {n4} + {n8} constants in the pool, {distinct 4} + {distinct 8} distinct"
     bad := true

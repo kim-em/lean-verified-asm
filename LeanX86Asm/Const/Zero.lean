@@ -4,7 +4,8 @@ Released under the MIT licence, see the LICENSE file.
 -/
 module
 
-public import LeanX86Asm.Const.LoadFloat
+public import LeanX86Asm.Const.Pool
+public import LeanX86Asm.Linked
 public import LeanX86Asm.Builtin.Float
 
 /-!
@@ -16,13 +17,14 @@ and as a `double`, without the constant pool, a scratch register or memory. Bits
 unlike `xorl %eax, %eax`).
 
 **Contract** (`zero_spec`): for every legacy `%xmm` register, `%zmm{dst}` becomes `zeroed old`
-(bits 127:0 cleared); that is `FloatConst.Loaded` for `f32 0` and for `f64 0` (`zero_loaded`),
-the contract `Const.loadFloat` has for a pool load of the same constant. Only `dst` changes. The
-fragment is closed and does not depend on the symbol resolver, so a `Linked` view is the
-`Verified.toLinked` of `zero`.
+(bits 127:0 cleared). Only `dst` changes. The fragment is closed and does not depend on the
+symbol resolver (`zeroProg_resolverFree`), so it runs linked against every resolver at every
+position of every unit (`zeroLinked`, `Verified.toLinked`). `Const.loadFloat`
+(`LeanX86Asm.Const.LoadFloat`) emits it for +0.0, where `zeroed` is `FloatConst.Loaded`
+(`zero_loaded`).
 
-`isPosZero c`: whether `c` is +0.0 (all bits clear), the case to load with `zero` rather than
-from the pool. -0.0 (`0x80000000`, `0x8000000000000000`) is not.
+`isPosZero c`: whether `c` is +0.0 (all bits clear). -0.0 (`0x80000000`, `0x8000000000000000`)
+is not, and is loaded from the pool.
 -/
 
 open Kraken (WellFormedLayout)
@@ -66,17 +68,16 @@ def zero (dst : LegacyXmm) : Verified Unit where
   closed := Builtin.closed_of_nil rfl
   spec l _ := @zero_spec dst.1 l
 
-/-- `zero`'s result is what loading +0.0 from the pool gives, at either width. -/
-theorem zero_loaded (c : FloatConst) (hc : isPosZero c = true) (old : BitVec 512) :
-    c.Loaded old (zeroed old) := by
-  cases c with
-  | f32 b =>
-    have hb : b = 0 := by simpa [isPosZero] using hc
-    subst hb
-    exact loaded_replaceLow (.f32 0) old
-  | f64 b =>
-    have hb : b = 0 := by simpa [isPosZero] using hc
-    subst hb
-    exact loaded_replaceLow (.f64 0) old
+/-- `xorps` does not depend on the symbol resolver. -/
+theorem zeroProg_resolverFree (r : RegMm) : ResolverFree (zeroProg r) := by
+  intro d hd L R₁ R₂
+  simp only [zeroProg, List.mem_cons, List.mem_nil_iff, or_false] at hd
+  subst hd
+  rfl
+
+/-- `zero` as a linked fragment: no externals, the same contract at the layout the unit induces,
+linked against every resolver. -/
+def zeroLinked (dst : LegacyXmm) : Linked Unit :=
+  (zero dst).toLinked (zeroProg_resolverFree dst.1)
 
 end LeanX86Asm.Const

@@ -126,9 +126,15 @@ def lds : List Load :=
 -- `-0.0` and `+0.0` are different constants; so are a `float` and a `double` of equal bits.
 #guard (Pool.internAll {} [.f32 0, .f32 0x80000000, .f64 0, .f32 0]).1 ==
   [".LCP0", ".LCP1", ".LCP2", ".LCP0"]
--- The special values, plus `-0.0f` again: one entry each, each label followed by its bytes
--- (`Pool.labelOf?_mem_sections` proves it in general).
-#guard (poolOf lds).consts.length == special.length
+-- The special values, plus `-0.0f` again: one entry each except +0.0 (`xorps`, no entry), each
+-- label followed by its bytes (`Pool.labelOf?_mem_sections` proves it in general).
+#guard (poolOf lds).consts.length == (special.filter (!Const.isPosZero ·.1)).length
+#guard (poolOf lds).consts.all (!Const.isPosZero ·)
+-- +0.0 is `xorps` and leaves the pool alone; -0.0 is a pool load.
+#guard let (f, p) := loadFloat {} (.f64 0) ⟨.mm3, rfl⟩
+  f.prog == zeroProg .mm3 && f.externs.isEmpty && p.consts.isEmpty
+#guard let (f, p) := loadFloat {} (.f32 0x80000000) ⟨.mm3, rfl⟩
+  f.externs.length == 1 && p.consts.length == 1
 #guard let p := poolOf lds
   p.consts.all fun c => match p.labelOf? c with
     | some l => ((p.sectionItems c.size).zip ((p.sectionItems c.size).drop 1)).any fun (a, b) =>
