@@ -173,59 +173,82 @@ Numbered after the feasibility gaps. The `FragmentSpec` composition lemma from f
     first return to `ra'` at the caller's `%rsp + 8` (`Returned`). Kraken has no lemma that
     steps a `ret` under such a run. `ret_stepUntil` here builds one.
 
+## Kraken gaps found by milestone 6: summary
+
+The three sections below are by area. The distinct gaps, as candidates for fork changes:
+
+- **Symbolic registers** (B1, C1, J3; frames gap 8, link-model gap 2): `kstep` cannot step an
+  instruction whose register is a variable, and Kraken has no `get64`/`set64` simp set for
+  distinct symbolic registers. `LeanX86Asm/Step.lean` and `LeanX86Asm/Block/Spec.lean` step by
+  hand.
+- **Legacy SSE bitwise operations** (B2, J1): no `andps`/`andnps`/`orps`/`xorps`, the `pd`
+  forms, `pand`/`pandn`/`por`/`pxor`, `vxorps`/`vpxor`. Blocks `fabs`/`fneg` and the `xorps`
+  zero.
+- **Scalar SSE arithmetic, comparisons and conversions** (B3; encoder gap 12): blocks
+  `fmin`/`fmax` and the unsigned conversions (kim-em/lean-x86-float#1).
+- **Non-closed fragments at a symbolic position** (J2, feasibility gaps 4 and 6) and **data
+  outside the program** (J4): `Linked` works around them by stepping each instruction.
+- **`rep` string instructions** (C2, C3): no lemma about `repeatString`; an unreduced width
+  test after `simp`.
+- **Unlawful `BEq` on `Reg64`/`Width`** (C4), **no register-write frame lemma** (C5).
+- **Not modelled:** CET (J5), faults as contracts (B6), the flags register as data (B7: no
+  `pushf`/`popf`), `bsr`/`bsf` at zero left as AMD documents (B5), vector blend on flags (B4).
+
 ## Kraken gaps found by milestone 6 (builtins and select)
 
-Numbered separately (other milestone-6 areas add their own sections).
+Lettered B1–B7.
 
-1. **`kstep` with symbolic registers.** On an instruction whose register is a variable,
+B1. **`kstep` with symbolic registers.** On an instruction whose register is a variable,
    `kstep` unfolds `Reg64s.get64`/`set64` into 16-way `match`es, nested once per write, so a
    four-instruction sequence with three register parameters gives a term too large to reason
    about (gap 8 is the related failure to step at all). Kraken also has no
    `get64_set64_self`/`get64_set64_ne` simp lemmas. `LeanX86Asm/Step.lean` adds those and one
    stepping lemma per instruction form used (from `step_at` and `simp` on the
    interpretation), stating the next state with `set64` and `mergeLow`.
-2. **No legacy SSE bitwise operations.** `AvxOperation` has no `andps`/`andnps`/`orps`/`xorps`,
+B2. **No legacy SSE bitwise operations.** `AvxOperation` has no `andps`/`andnps`/`orps`/`xorps`,
    `andpd`/`andnpd`/`orpd`/`xorpd` or `pand`/`pandn`/`por`/`pxor`, so `fabs`/`fneg` (and
    register clears with `xorps`) cannot be expressed. `fabs`/`fneg` are deferred.
-3. **No scalar SSE arithmetic, comparisons or conversions** (`minsd`/`maxsd`, `ucomisd`/
+B3. **No scalar SSE arithmetic, comparisons or conversions** (`minsd`/`maxsd`, `ucomisd`/
    `comisd`, `cvtsi2sd`/`cvttsd2si`, `addsd`, …, and their `ss` forms; the existing plan item
    for milestone 3, waiting on kim-em/lean-x86-float#1). `fmin`/`fmax` and the unsigned
    conversions are deferred.
-4. **No SSE blend on flags and no `cmov` for vector registers.** `Select.xmm` branches around a
+B4. **No SSE blend on flags and no `cmov` for vector registers.** `Select.xmm` branches around a
    `movaps`. (Kraken has the SSE4.1 `pblendw` with an immediate mask only, which cannot select
    on the flags; the encoder does not take SSE4.1.)
-5. **`bsr`/`bsf` at zero.** Kraken leaves the destination unchanged (what AMD documents; the
+B5. **`bsr`/`bsf` at zero.** Kraken leaves the destination unchanged (what AMD documents; the
    SDM says undefined). The 32- and 64-bit `clz`/`ctz` sequences do not depend on it; the 16-bit
    ones use it for bits 63:16 of the destination.
-6. **Faults are not specifiable.** `Effects.All` is `False` on `.invalid_opcode` (and every
+B6. **Faults are not specifiable.** `Effects.All` is `False` on `.invalid_opcode` (and every
    other fault), so `Eventually`/`FragmentSpec` cannot state "this code raises `#UD`" as a
    postcondition, and `ud2` cannot be told apart from other stuck states (`unimplemented`,
    unmapped loads) through them. `step_ud2` here states the fault directly on
    `Executable.step`; `trap_no_fallthrough` states what the specification layer can.
-7. **No `pushf`/`popf`.** The harness's trampoline (outside Kraken's AST) loads and reads the
+B7. **No `pushf`/`popf`.** The harness's trampoline (outside Kraken's AST) loads and reads the
    flags with them; Kraken programs cannot save or restore the flags.
 
 ## Kraken gaps found by milestone 6 (block copy and set)
 
-16. Gap 8 again, in a stronger form: a block's base, scratch and fill registers are
+Lettered C1–C5.
+
+C1. Gap 8 again, in a stronger form: a block's base, scratch and fill registers are
     arbitrary `Reg64` variables, so `@[kstep]` on a register function doesn't help. Every
     instruction of `Block.copy`/`Block.set` is stepped by hand (`step_at` with the directive
     given explicitly, then `load_sep`/`store_sep`), with local lemmas for reading a register
     after writing another (`get64_set_ne`, `get_set_self`, `get_low` in
     `LeanX86Asm/Block/Spec.lean`). Kraken has no simp set for `Reg64s.get64`/`set` at distinct
     symbolic registers.
-17. `rep movs`/`rep stos` are a single step whose effect is `MachineData.repeatString`, a
+C2. `rep movs`/`rep stos` are a single step whose effect is `MachineData.repeatString`, a
     recursion on the count whose per-iteration step is an inline lambda. Kraken has no lemma
     about it. To induct on the count, the lambda has to be restated as a definitionally equal
     named function (`movsStep`/`stosStep`). The register updates of one iteration
     (`stringPtr`, `stepString` at 64-bit addresses) also need local lemmas.
-18. After `simp only [Operation.interp, MachineData.repString]`, the operand-size test of the
+C3. After `simp only [Operation.interp, MachineData.repString]`, the operand-size test of the
     count register is left as `Width.W64 == Width.W32`, which `simp` doesn't reduce. It has to be
     given as `show (Width.W64 == Width.W32) = false from rfl`.
-19. The derived `BEq` instances on `Reg64` and `Width` are not `LawfulBEq`, so a checker
+C4. The derived `BEq` instances on `Reg64` and `Width` are not `LawfulBEq`, so a checker
     written with `==` on registers can't be connected to equality in proofs. The block
     checkers use `decide (r = r')` instead.
-20. There is no `Effects.All` monotonicity or `Clobbers`-style frame lemma for register writes,
+C5. There is no `Effects.All` monotonicity or `Clobbers`-style frame lemma for register writes,
     so each instruction's `Clobbers.Agree` is built from `agree_gprs`/`agree_trans_gprs` here.
     `ecancel` was not needed: rearranging separating conjunctions is `ac_rfl` under a
     `cast (congrFun ...)` (the local `sep_ac` macro).

@@ -89,7 +89,7 @@
 Every block is a Lean function returning a `Verified` fragment (label-closed) or a `Linked`
 fragment (refers to outside labels: tables, pool entries, case labels), with explicit
 clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/ASM.md`,
-"Building blocks". Kraken gaps found: `docs/KRAKEN.md`, the three "milestone 6" sections.
+"Building blocks". Kraken gaps found: `docs/KRAKEN.md`, "Kraken gaps found by milestone 6" (a summary and three sections).
 
 - **Block copy and set** (`import LeanX86Asm.Block.Spec`; see `docs/ASM.md`,
   "Block.copy and Block.set"). `Block.copy : CopyArgs → Except String (Verified CopyGhost)`

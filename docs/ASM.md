@@ -775,6 +775,20 @@ The contract's postcondition comes with `Clobbers.Agree c s s'`: every general-p
 register, vector register (whole `%zmm`), the status flags and DF not named in `c` are as
 before, and so are the `%fs`/`%gs` bases.
 
+A block that refers to labels outside itself (a jump table in `.rodata`, a constant-pool entry
+in `.rodata.cst*`, the case labels a dispatch jumps to) is a `Linked G` fragment instead
+(`LeanX86Asm/Linked.lean`, "Linked fragments" below): its contract holds at every position of
+every link unit that resolves those labels, with the table or pool bytes an explicit
+memory-image conjunct of the precondition. Fragments compose with `Verified.seq` and, for
+linked ones, `Linked.seq`, `Verified.thenLinked` and `Linked.thenVerified`.
+
+Blocks in this section: `Block.copy`/`Block.set`, `Jump.table`, `Const.loadFloat` and the
+constant pool, the builtins (`bswap`, `clz`, `ctz`, `trap`) and `Select`. Not available yet:
+`fabs`, `fneg`, `fmin`, `fmax` and the unsigned integer/floating-point conversions, which need
+SSE instructions Kraken lacks (`STATUS.md`, milestone 6). When floating-point blocks arrive,
+their theorems assume the default environment (round to nearest even, exceptions masked, no
+DAZ or FTZ), as Kraken has no MXCSR state.
+
 ### Builtins
 
 `import LeanX86Asm.Builtin.Spec` (code in `LeanX86Asm.Builtin`). Integer builtins on

@@ -11,7 +11,7 @@ public import LeanX86Asm.Builtin
 # Stepping instructions with symbolic registers
 
 `kstep` unfolds `Reg64s.get64`/`set64` into a 16-way `match` when the register is a variable
-(`docs/KRAKEN.md`, gap 8, and milestone-6 builtins gap 1). These lemmas step one
+(`docs/KRAKEN.md`, gap 8, and milestone-6 gap B1). These lemmas step one
 register-to-register instruction at index `k` of any program, for any registers and (where
 the instruction allows) any operand width, and describe the next state with `Reg64s.set64` and
 `mergeLow`, so later reads reduce by `get64_set64_self`/`get64_set64_ne`. Each is proved once

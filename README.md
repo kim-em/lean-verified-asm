@@ -21,10 +21,18 @@ lake test             # unit tests
 tests/cli-smoke.sh    # CLI exit-code smoke test
 tests/data-oracle.sh [quick|large] [SEED]   # data oracle against GNU as (binutils)
 tests/calls-harness.sh [quick|long] [SEED]   # classifier and varargs against GCC
+tests/encoding-oracle.sh [quick|large] [SEED] # encoder against GNU as and objdump
+tests/link-oracle.sh                        # code-model samples linked and run
+tests/pic-harness.sh [quick|long] [SEED]    # PIC shared libraries and interposition
+tests/frames/run.sh [COUNT] [SEED...]       # frames, CFI and unwinding against GCC
+tests/blocks/run.sh [quick|full] [SEED...]  # Block.copy/Block.set against memcpy/memset
+tests/builtins/run.sh [COUNT] [ITERS] [SEED...]  # builtins and Select against GCC
+tests/jump-harness.sh [quick|long] [SEED]   # jump tables and the constant pool against GCC
 ```
 
 The calling convention (the shared classifier `Call.classify` and varargs) is described in
-[`docs/CALLS.md`](docs/CALLS.md).
+[`docs/CALLS.md`](docs/CALLS.md), frames in [`docs/FRAMES.md`](docs/FRAMES.md), and the
+building blocks in [`docs/ASM.md`](docs/ASM.md).
 
 ## Running
 
