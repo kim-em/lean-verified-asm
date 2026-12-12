@@ -22,6 +22,9 @@ def parseHexBytes (s : String) : List UInt8 :=
 
 def absMem (d : Int) : AddrExpr := { base := none, idx := none, disp := i64 d }
 
+def memE (b : Reg64) (d : ConstExpr) : AddrExpr := { base := some (.reg b), idx := none, disp := d }
+def absE (d : ConstExpr) : AddrExpr := { base := none, idx := none, disp := d }
+
 def mem (b : Reg64) (d : Int := 0) : AddrExpr := { base := some (.reg b), idx := none, disp := i64 d }
 
 /-- `(instruction, branch form, expected bytes, expected fixups)`. Fixups on `SELF` are resolved
@@ -173,6 +176,9 @@ def edgeFailures : List String :=
   let res8 (a : Int) : Option (List UInt8) :=
     (({ bytes := [0], fixups := [{ offset := 0, kind := .abs8, symbol := "s", addend := 0 }] }
       : Fragment).resolve (fun _ => some a) 0).toOption
+  let res16 (a : Int) : Option (List UInt8) :=
+    (({ bytes := [0, 0], fixups := [{ offset := 0, kind := .abs16, symbol := "s", addend := 0 }] }
+      : Fragment).resolve (fun _ => some a) 0).toOption
   let bytesOf (i : Instr) : Option (List UInt8) := (encode i).toOption.map (·.bytes)
   let far : Mem Value := { base := none, index := none, disp := .const (2 ^ 63) }
   let checks : List (String × Bool) := [
@@ -240,6 +246,42 @@ def edgeFailures : List String :=
     ("a symbolic mov defaults to the small code model",
       (encode (ins .W64 (.mov (.reg (r64 .r11)) (.imm sym)))).toOption.map (·.bytes) ==
         some [0x49, 0xc7, 0xc3, 0, 0, 0, 0]),
+    ("32-bit lea displacement 2^32 is rejected",
+      encode (ins .W32 (.lea (r32 .rcx) { base := some (.reg .rax), idx := none, disp := i64 (2 ^ 32) }))
+        matches .error (.dispOutOfRange _)),
+    ("32-bit lea displacement given as a sum",
+      bytesOf (ins .W32 (.lea (r32 .rcx) (memE .rax (.add (i64 0x7fffffff) (i64 0x80000000)))))
+        == some [0x8d, 0x48, 0xff]),
+    ("a negated 32-bit address displacement",
+      bytesOf (ins .W32 (.mov (.reg (r32 .rbx)) (.regOrMem (.mem (memE .rax (i64 (-2147483649))))))
+        (aw := .W32)) == some [0x67, 0x8b, 0x98, 0xff, 0xff, 0xff, 0x7f]),
+    ("movb $-129", bytesOf (ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-129))))) == some [0xb0, 0x7f]),
+    ("movb $-256 is rejected", encode (ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-256)))))
+      matches .error (.immOutOfRange ..)),
+    ("pshufd $-1", bytesOf (sse (.pshufd (.avx (.xmm .mm1)) (.avx (.xmm .mm0)) (i64 (-1)))) ==
+      some [0x66, 0x0f, 0x70, 0xc8, 0xff]),
+    ("pshufd $-129 is rejected", encode (sse (.pshufd (.avx (.xmm .mm1)) (.avx (.xmm .mm0)) (i64 (-129))))
+      matches .error (.immOutOfRange ..)),
+    ("shl $-1 is rejected", encode (ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 (-1)))))
+      matches .error (.immOutOfRange ..)),
+    ("R_X86_64_8 bit-field range", res8 (-256) == some [0] ∧ res8 (-257) == none ∧ res8 (-129) == some [0x7f]),
+    ("R_X86_64_16 bit-field range", res16 (-65536) == some [0, 0] ∧ res16 (-65537) == none ∧
+      res16 (-32769) == some [0xff, 0x7f] ∧ res16 65536 == none),
+    ("movabs of a symbolic absolute load",
+      (encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absE sym)))))
+        .near (movabs := true)).toOption.map (fun f => (f.bytes, f.fixups)) ==
+        some ([0x48, 0xa1, 0, 0, 0, 0, 0, 0, 0, 0], [{ offset := 2, kind := .abs64, symbol := "sym", addend := 0 }])),
+    ("a symbolic absolute load defaults to the small code model",
+      (encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absE sym)))))).toOption.map
+        (·.fixups) == some [{ offset := 4, kind := .abs32s, symbol := "sym", addend := 0 }]),
+    ("a symbolic moffs address normalises to 64 bits",
+      (LeanX86Asm.Decode.normalise (fun _ => some 0x123456789) 0
+        (ins .W64 (.mov (.mem (absE sym)) (.reg (r64 .rax)))) .near (movabs := true)).toOption ==
+        some { mnem := .mov, args := [.mem { base := none, index := none, disp := 0x123456789 }, .reg ⟨.W64, .low .rax .W64⟩] }),
+    ("0F 1F /0 with a register is a 3-byte nop", dec "0f 1f c0" == some ({ mnem := .nop 3 }, 3)),
+    ("push and pop through ModRM with a register",
+      insn "ff f0" == insn "50" ∧ insn "8f c0" == insn "58" ∧ insn "66 41 ff f1" == insn "66 41 51" ∧
+        insn "50" != none ∧ insn "66 41 51" != none),
     ("a redundant REX on nop counts in its length",
       dec "40 90 c3" == some ({ mnem := .nop 2 }, 2)),
     ("a 16-bit bswap doesn't decode", dec "66 0f c8" == none),

@@ -52,7 +52,7 @@ def Value.eval (L : Kraken.Label → Option Int) (start finish : Int) :
 
 /-- Evaluate the fields of a normalised instruction and make them canonical. -/
 def NormInstr.resolve (L : Kraken.Label → Option Int) (start finish : Int)
-    (n : NormInstr Value) : Except NormaliseError (NormInstr Int) := do
+    (n : NormInstr Value) (wideDisp : Bool := false) : Except NormaliseError (NormInstr Int) := do
   let k := immKind n.mnem n.size
   let arg : Arg Value → Except NormaliseError (Arg Int)
     | .reg r => .ok (.reg r)
@@ -60,10 +60,12 @@ def NormInstr.resolve (L : Kraken.Label → Option Int) (start finish : Int)
     | .imm v => do return .imm (k.canon (← Value.eval L start finish v))
     | .mem m => do
       -- Constant displacements are canonical already (`lower`); a symbolic one fills a 32-bit
-      -- field.
+      -- field, or a 64-bit one in a `moffs` form (`wideDisp`).
       let disp ← match m.disp with
         | .const v => pure v
-        | v => do pure (signed 32 (← Value.eval L start finish v))
+        | v => do
+          let x ← Value.eval L start finish v
+          pure (if wideDisp then x else signed 32 x)
       return .mem { m with disp }
   return { n with args := ← n.args.mapM arg }
 
@@ -74,6 +76,6 @@ def normalise (L : Kraken.Label → Option Int) (pc : Int) (i : Instr)
     Except NormaliseError (NormInstr Int) := do
   let n ← (lower i).mapError .encode
   let e ← (encodeNorm bs n movabs).mapError .encode
-  NormInstr.resolve L pc (pc + e.size) n
+  NormInstr.resolve L pc (pc + e.size) n (wideDisp := n.usesMoffs movabs)
 
 end LeanX86Asm.Decode

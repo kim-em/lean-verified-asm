@@ -249,7 +249,8 @@ def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
   | 0x1F =>
     let m ← ModRM.read
     unless m.reg = 0 do fail "0F 1F /1-/7"
-    discard <| rmMem c m
+    -- The operand has no effect; GNU `as` also accepts a register (`nopl %eax`).
+    discard <| rmGpr c .W32 m
     let len := total - (← get).length
     done c { opsize := true } (.nop len) .W64 []
   | 0x28 | 0x29 =>
@@ -412,7 +413,7 @@ def decode1 (c : Ctx) (total : Nat) : D (NormInstr Int) := do
   | 0x8F =>
     let m ← ModRM.read
     unless m.reg = 0 do fail "8F /1-/7"
-    done c { opsize := true } .pop c.size64 [← rmMem c m]
+    done c { opsize := true } .pop c.size64 [← rmGpr c c.size64 m]
   | 0x90 =>
     -- The length counts every prefix consumed (`66`, a redundant REX).
     let len := total - (← get).length
@@ -472,7 +473,7 @@ def decode1 (c : Ctx) (total : Nat) : D (NormInstr Int) := do
       done c sized (if m.reg = 0 then .inc else .dec) w [← rmGpr c w m]
     | 0xFF, 2 => done c {} .call .W64 [← rmGpr c .W64 m]
     | 0xFF, 4 => done c {} .jmp .W64 [← rmGpr c .W64 m]
-    | 0xFF, 6 => done c { opsize := true } .push c.size64 [← rmMem c m]
+    | 0xFF, 6 => done c { opsize := true } .push c.size64 [← rmGpr c c.size64 m]
     | _, _ => fail "an unsupported FE/FF form"
   | _ => fail s!"opcode {o}"
 

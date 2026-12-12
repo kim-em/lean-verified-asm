@@ -29,8 +29,10 @@ instance : ToString ResolveError where
 
 /-- The values a relocated field of this kind can hold (as the linker checks them). -/
 def RelocKind.range : RelocKind → Option (Int × Int)
-  | .abs8 => some (-2 ^ 7, 2 ^ 8 - 1)
-  | .abs16 => some (-2 ^ 15, 2 ^ 16 - 1)
+  -- `R_X86_64_8`/`_16`: GNU `ld` (run as a black box) applies its bit-field overflow rule,
+  -- accepting `[-2^n, 2^n)`: the low bits of any `n`-bit signed or unsigned value.
+  | .abs8 => some (-2 ^ 8, 2 ^ 8 - 1)
+  | .abs16 => some (-2 ^ 16, 2 ^ 16 - 1)
   | .abs32 => some (0, 2 ^ 32 - 1)
   | .abs32s => some (-2 ^ 31, 2 ^ 31 - 1)
   | .pc8 => some (-2 ^ 7, 2 ^ 7 - 1)

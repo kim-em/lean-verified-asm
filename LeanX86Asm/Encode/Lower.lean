@@ -29,26 +29,38 @@ namespace LeanX86Asm.Encode
 /-- A field value, from a constant expression. -/
 def cexpr (e : ConstExpr) : Except EncodeError Value := Value.ofConstExpr e
 
-/-- A constant immediate of kind `k`, checked against the range GNU `as` accepts and made
-canonical. Symbolic immediates are left to their relocation. -/
-def lowerImm (k : ImmKind) (e : ConstExpr) : Except EncodeError Value := do
+/-- Whether a constant fits an `n`-bit field that the processor doesn't extend: its magnitude is
+below `2^n`, so it is either an unsigned or a negated `n`-bit value and its low `n` bits are
+meant (the range GNU `as` accepts; it warns that it shortens anything wider). -/
+def fitsNarrow (n : Nat) (v : Int) : Bool := -2 ^ n < v ∧ v < 2 ^ n
+
+/-- A constant immediate of kind `k`, checked against the range GNU `as` accepts for its field
+and made canonical: `(-2^w, 2^w)` for a `w`-bit operand-size immediate (`w < 64`; the 64-bit
+ranges depend on the encoding, so `encodeNorm` checks them), `[0, 255]` for a count, and
+`[-128, 255]` for a selector (`sel`, the `pshufd` order). Symbolic immediates are left to their
+relocation. -/
+def lowerImm (k : ImmKind) (e : ConstExpr) (sel := false) : Except EncodeError Value := do
   match ← cexpr e with
   | .const v =>
     match k with
     | .opsize .W64 | .rel => return .const v
     | .opsize w =>
-      let lo := -2 ^ (w.bits - 1)
-      let hi := 2 ^ w.bits - 1
-      if lo ≤ v ∧ v ≤ hi then return .const (k.canon v) else throw (.immOutOfRange v lo hi)
-    | .u8 => if 0 ≤ v ∧ v ≤ 255 then return .const v else throw (.immOutOfRange v 0 255)
+      if fitsNarrow w.bits v then return .const (k.canon v)
+      else throw (.immOutOfRange v (1 - 2 ^ w.bits) (2 ^ w.bits - 1))
+    | .u8 =>
+      let lo : Int := if sel then -128 else 0
+      if lo ≤ v ∧ v ≤ 255 then return .const (k.canon v) else throw (.immOutOfRange v lo 255)
   | v => return v
 
-/-- A memory operand. At a 32-bit address size a constant displacement in `[2^31, 2^32)` is
-the same address as its signed 32-bit counterpart. -/
-def lowerMem (aw : Width) (a : AddrExpr) : Except EncodeError (Mem Value) := do
-  let disp ← match aw, ← cexpr a.disp with
-    | .W32, .const v =>
-      if -2 ^ 31 ≤ v ∧ v < 2 ^ 32 then pure (.const (signed 32 v)) else throw (.dispOutOfRange v)
+/-- A memory operand. When only the low 32 bits of the address count (`narrow`: a 32-bit
+address size, or a `lea` into a 16- or 32-bit register), a constant displacement of magnitude
+below `2^32` is the same as its signed 32-bit counterpart; otherwise it must be signed 32-bit
+(checked by `encodeNorm`, which also allows the 64-bit `moffs` forms). -/
+def lowerMem (aw : Width) (a : AddrExpr) (narrow : Bool := aw == .W32) :
+    Except EncodeError (Mem Value) := do
+  let disp ← match narrow, ← cexpr a.disp with
+    | true, .const v =>
+      if fitsNarrow 32 v then pure (.const (signed 32 v)) else throw (.dispOutOfRange v)
     | _, v => pure v
   return { base := a.base, index := a.idx, disp, seg := a.seg }
 
@@ -108,13 +120,8 @@ def lowerOp (aw : Width) (w : Width) (op : Operation w) :
   | .movs rep => return { mk .movs [] with rep }
   | .stos rep => return { mk .stos [] with rep }
   | .lea d a =>
-    -- A 16- or 32-bit destination keeps only the low bits of the address, so a displacement
-    -- in `[2^31, 2^32)` is the same as its signed 32-bit counterpart (as GNU `as` treats it).
-    let a := match aw, w, a.disp with
-      | .W64, .W16, .int64 v | .W64, .W32, .int64 v =>
-        if 2 ^ 31 ≤ v.toInt then { a with disp := .int64 (Int64.ofInt (signed 32 v.toInt)) } else a
-      | _, _, _ => a
-    return mk .lea [.reg ⟨w, d⟩, .mem (← lowerMem aw a)]
+    -- A 16- or 32-bit destination keeps only the low bits of the address.
+    return mk .lea [.reg ⟨w, d⟩, .mem (← lowerMem aw a (narrow := aw == .W32 || w == .W16 || w == .W32))]
   | .add d x => return mk (.alu .add) [← lowerRm aw d, ← lowerOperand aw (imm (.alu .add) w) x]
   | .adc d x => return mk (.alu .adc) [← lowerRm aw d, ← lowerOperand aw (imm (.alu .adc) w) x]
   | .sub d x => return mk (.alu .sub) [← lowerRm aw d, ← lowerOperand aw (imm (.alu .sub) w) x]
@@ -211,7 +218,7 @@ def lowerAvxOp (aw : Width) (w : AvxWidth) (op : AvxOperation w) :
   | .addps d x => return mk (.sseOp .addps) [← rm d, ← rm x]
   | .subps d x => return mk (.sseOp .subps) [← rm d, ← rm x]
   | .paddd d x => return mk (.sseOp .paddd) [← rm d, ← rm x]
-  | .pshufd d x i => return mk .pshufd [← rm d, ← rm x, .imm (← lowerImm .u8 i)]
+  | .pshufd d x i => return mk .pshufd [← rm d, ← rm x, .imm (← lowerImm .u8 i (sel := true))]
   | .movIn n d x => return mk .movdIn [← lowerXmm d, ← lowerRm aw x] (size := n)
   | .movOut n d x => return mk .movdOut [← lowerRm aw d, ← lowerXmm x] (size := n)
   | .movq d x => return mk .movqXX [← lowerXmm d, ← lowerXmm x]

@@ -273,19 +273,32 @@ def Arg.isMem {V} : Arg V → Bool
   | .mem _ => true
   | _ => false
 
-/-- The address of a `moffs` operand (`A0`–`A3`): a constant absolute address, at a 64-bit
-address size, that a ModRM displacement can't hold. -/
-def moffs? (aw : Width) (m : Mem Value) : Option Int :=
+/-- The address of a `moffs` operand (`A0`–`A3`), for a `mov` between memory `m` and a register
+(`acc`: the accumulator) at a 64-bit address size with neither base nor index: a constant that a
+ModRM displacement can't hold, or, with `movabs` and the accumulator, any address (a symbol then
+gets `R_X86_64_64`, as for GNU `as`'s `movabsq sym, %rax`). -/
+def moffs? (aw : Width) (movabs acc : Bool) (m : Mem Value) : Option Value :=
   match aw, m.base, m.index, m.disp with
-  | .W64, none, none, .const v => if -2 ^ 31 ≤ v ∧ v < 2 ^ 31 then none else some v
+  | .W64, none, none, .const v =>
+    if -2 ^ 31 ≤ v ∧ v < 2 ^ 31 ∧ !(movabs && acc) then none else some (.const v)
+  | .W64, none, none, v => if movabs && acc then some v else none
   | _, _, _, _ => none
+
+/-- Whether `encodeNorm` (with `movabs`) encodes `i` with a `moffs` operand, whose address is a
+full 64 bits. -/
+def NormInstr.usesMoffs (movabs : Bool) (i : NormInstr Value) : Bool :=
+  match i.mnem, i.args with
+  | .mov, [.reg d, .mem m] | .mov, [.mem m, .reg d] => (moffs? i.addr movabs (isAcc d) m).isSome
+  | _, _ => false
 
 /-! ## The encoder -/
 
 /-- Encode one canonical normalised instruction. With `movabs`, a 64-bit `mov` of an immediate to
 a register always takes the 10-byte form `REX.W B8+r imm64` (`R_X86_64_64` for a symbol, as for
-GNU `as`'s `movabsq $sym, %r`), for symbols outside the small code model's signed 32-bit range;
-by default it takes the shortest form. -/
+GNU `as`'s `movabsq $sym, %r`), and a `mov` between the accumulator and an absolute address
+always takes the `moffs64` form (`A0`–`A3`, `R_X86_64_64` for a symbol, as for `movabsq sym,
+%rax`), for symbols outside the small code model's signed 32-bit range; by default each takes
+the shortest form. -/
 def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) :
     Except EncodeError Encoding := do
   let w := i.size
@@ -345,12 +358,16 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
   -- outside the signed 32-bit range of a ModRM displacement.
   | .mov, [.reg d, .mem m] | .mov, [.mem m, .reg d] => do
     let load := i.args.head? matches some (.reg _)
-    match moffs? aw m with
+    match moffs? aw movabs (isAcc d) m with
     | some v =>
       let d ← gprOf w (.reg d)
-      unless isAcc d ∧ -2 ^ 63 ≤ v ∧ v < 2 ^ 63 do throw (.dispOutOfRange v)
+      let disp ← match v with
+        | .const v =>
+          unless isAcc d ∧ -2 ^ 63 ≤ v ∧ v < 2 ^ 63 do throw (.dispOutOfRange v)
+          pure (Field.const 8 v)
+        | .sym s k a => pure (.sym (.ofField 8 a.isSome false) s k a)
       return { pfx := { pfx with seg := m.seg }, rex := if rw then some { w := true } else none,
-               opcode := [opc8 w (if load then 0xA0 else 0xA2)], disp := .const 8 v }
+               opcode := [opc8 w (if load then 0xA0 else 0xA2)], disp }
     | none =>
       let d ← gprOf w (.reg d)
       if load then withModRM pfx rw [opc8 w 0x8A] (.ofReg d) (← encodeRm aw (.mem m))
