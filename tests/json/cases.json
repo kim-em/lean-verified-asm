@@ -5,7 +5,7 @@
   {"file": "valid/data.json", "flags": []},
   {"file": "valid/data.json", "flags": ["--pie"]},
   {"file": "valid/debug_lines.json", "flags": [], "checks": ["lines"]},
-  {"file": "valid/cet.json", "flags": ["--cet"], "checks": ["ibt", "shstk"]},
+  {"file": "valid/cet.json", "flags": ["--cet"], "checks": ["ibt", "noshstk"]},
   {"file": "valid/cet.json", "flags": []},
   {"file": "valid/features.json", "flags": ["--features=popcnt,bmi1"]},
   {"file": "valid/features.json", "flags": ["--features=popcnt"], "exit": 4, "stderr": "needs CPU feature bmi1"},
