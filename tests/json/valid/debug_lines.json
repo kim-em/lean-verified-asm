@@ -1,0 +1,45 @@
+{
+  "format": "lean-x86-64-asm",
+  "version": 1,
+  "arch": "x86_64",
+  "files": ["src/add.c", "include/util.h"],
+  "symbols": [
+    {"name": "add3", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Ladd3_end"}}}},
+    {"name": "twice", "binding": "local", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Ltwice_end"}}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "twice"},
+      {"cfi": {"op": "startproc"}},
+      {"loc": {"file": 2, "line": 7, "column": 3}},
+      {"instr": {"op": "lea", "size": 64, "dst": "rax",
+                 "addr": {"base": "rdi", "index": {"reg": "rdi", "scale": 1}}}},
+      {"loc": {"file": 2, "line": 8}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"cfi": {"op": "endproc"}},
+      {"label": ".Ltwice_end"},
+      {"label": "add3"},
+      {"cfi": {"op": "startproc"}},
+      {"loc": {"file": 1, "line": 10, "column": 1}},
+      {"instr": {"op": "push", "size": 64, "src": "rbx"}},
+      {"cfi": {"op": "defCfaOffset", "offset": 16}},
+      {"cfi": {"op": "offset", "reg": 3, "offset": -16}},
+      {"loc": {"file": 1, "line": 11, "column": 5}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rbx", "src": "rdx"}},
+      {"instr": {"op": "add", "size": 64, "dst": "rdi", "src": "rsi"}},
+      {"loc": {"file": 1, "line": 12, "column": 12}},
+      {"instr": {"op": "call", "size": 64,
+                 "target": {"rel": ["sub", {"label": "twice"}, "after_current_instruction"]}}},
+      {"loc": {"file": 1, "line": 13, "column": 5}},
+      {"instr": {"op": "add", "size": 64, "dst": "rax", "src": "rbx"}},
+      {"loc": {"file": 1, "line": 14, "column": 1}},
+      {"instr": {"op": "pop", "size": 64, "dst": "rbx"}},
+      {"cfi": {"op": "defCfaOffset", "offset": 8}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"cfi": {"op": "endproc"}},
+      {"label": ".Ladd3_end"}
+    ]}
+  ]
+}

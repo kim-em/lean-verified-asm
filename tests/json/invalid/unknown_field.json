@@ -1,0 +1,2 @@
+{"format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+ "symbols": [{"name": "x", "bindng": "local"}]}

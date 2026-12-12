@@ -1,6 +1,6 @@
 name = "lean-x86-64-asm"
 version = "0.1.0"
-defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests", "JumpTests"]
+defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests", "JumpTests", "JsonTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -119,4 +119,13 @@ globs = ["JumpSample", "JumpTests"]
 [[lean_exe]]
 name = "jump-harness"
 root = "JumpHarness"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "JsonTests"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "json-gen"
+root = "JsonGen"
 srcDir = "tests"

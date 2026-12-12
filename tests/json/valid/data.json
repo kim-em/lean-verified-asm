@@ -1,0 +1,36 @@
+{
+  "format": "lean-x86-64-asm",
+  "version": 1,
+  "arch": "x86_64",
+  "symbols": [
+    {"name": "counter", "type": "object", "definition": {"atLabel": {"size": {"bytes": 4}, "log2Align": 2}}},
+    {"name": "table", "binding": "local", "type": "object",
+     "definition": {"atLabel": {"size": {"bytes": 24}, "log2Align": 3}}},
+    {"name": "pi", "visibility": "hidden", "type": "object",
+     "definition": {"atLabel": {"size": {"bytes": 12}, "log2Align": 3}}},
+    {"name": "buffer", "type": "object", "definition": {"atLabel": {"size": {"bytes": 4096}, "log2Align": 6}}},
+    {"name": "scratch", "type": "object", "definition": {"common": {"size": 64, "align": 16}}},
+    {"name": "tls_counter", "type": "tls_object",
+     "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},
+    {"name": "message", "type": "object", "definition": {"atLabel": {"size": {"bytes": 9}}}},
+    {"name": "external", "binding": "weak", "type": "object"}
+  ],
+  "sections": [
+    {"name": ".data", "items": [
+      {"align": 2}, {"label": "counter"}, {"int": {"size": 4, "value": -1}},
+      {"align": 3}, {"label": "table"},
+      {"word": {"size": 8, "value": ["add", {"label": "buffer"}, 16]}},
+      {"word": {"size": 8, "value": {"label": "external"}}},
+      {"word": {"size": 4, "value": ["sub", {"label": "counter"}, "before_current_instruction"]}},
+      {"int": {"size": 4, "value": 4294967295}},
+      {"label": "message"}, {"string": "tab\there"}
+    ]},
+    {"name": ".rodata", "items": [
+      {"align": 3}, {"label": "pi"}, {"float64": 4614256656552045848}, {"float32": 1078530011}
+    ]},
+    {"name": ".bss", "items": [{"align": 6}, {"label": "buffer"}, {"zero": 4096}]},
+    {"name": ".tdata", "items": [{"align": 3}, {"label": "tls_counter"}, {"int": {"size": 8, "value": 42}}]},
+    {"name": {"custom": ".rodata.mine", "flags": {"merge": true, "entsize": 4}},
+     "items": [{"bytes": [1, 2, 3, 4]}, {"bytes": [255, 0, 0, 0]}]}
+  ]
+}
