@@ -9,3 +9,4 @@ import LeanX86Asm.Feasibility.ConstPool
 import LeanX86Asm.Feasibility.JumpTable
 import LeanX86Asm.Program.Basic
 import LeanX86Asm.Program.Names
+import LeanX86Asm.Program.Print
