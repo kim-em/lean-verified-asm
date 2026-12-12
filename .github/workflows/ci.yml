@@ -69,6 +69,9 @@ jobs:
       - name: CLI smoke test
         run: tests/cli-smoke.sh
 
+      - name: Encoding oracle (quick)
+        run: tests/encoding-oracle.sh quick
+
       - name: Audit theorem dependencies
         run: |
           lake build audit tests

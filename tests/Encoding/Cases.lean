@@ -1,0 +1,467 @@
+/-
+Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+Released under the MIT licence, see the LICENSE file.
+-/
+import LeanX86Asm.Encode.Lower
+import LeanX86Asm.Check
+
+/-!
+# Generated instruction instances
+
+Instances of every supported instruction form, for the round-trip tests (`lake test`) and the
+encoding oracle (`tests/encoding-oracle.sh`). Registers are enumerated exhaustively in each
+operand position (in `large` mode, over every combination of positions); immediates and
+displacements are boundary values plus values from a deterministic pseudo-random generator.
+
+Also the three kinds of rejection samples: unencodable forms (GNU `as` rejects them too),
+forms that need a disabled CPU feature, and unsupported forms (`as` accepts both of these).
+
+Branch instances may target the label `SELF`, which stands for the instance's own label
+(renamed by the oracle, resolved to the instance's address by the round-trip test).
+-/
+
+namespace Encoding
+
+open LeanX86Asm LeanX86Asm.Encode
+
+/-- `quick` for CI and `lake test`, `large` for the nightly run. -/
+inductive Mode where
+  | quick
+  | large
+  deriving DecidableEq, Repr
+
+/-- An instance: the instruction, the branch form, and whether the oracle can check it with
+GNU `as` (Kraken's printer can't express a few forms, such as `%rip` at a 32-bit address size,
+or `nop` of a given length). -/
+structure Case where
+  instr : Instr
+  bs : BranchSize := .near
+  oracle : Bool := true
+
+/-- A deterministic pseudo-random generator (a 64-bit linear congruential generator). -/
+abbrev G := StateM Nat
+
+def rand (lo hi : Int) : G Int := do
+  let s ← get
+  let s' := (6364136223846793005 * s + 1442695040888963407) % 2 ^ 64
+  set s'
+  return lo + ((s' / 2 ^ 16 : Nat) : Int) % (hi - lo + 1)
+
+def rands (n : Nat) (lo hi : Int) : G (List Int) := (List.range n).mapM fun _ => rand lo hi
+
+def i64 (v : Int) : ConstExpr := .int64 (Int64.ofInt v)
+
+def ins (w : Width) (op : Operation w) (aw : Width := .W64) (lock := false) : Instr :=
+  .regular aw w op lock
+
+def sse (op : AvxOperation .W128) (aw : Width := .W64) : Instr := .avx aw .W128 op
+
+def regsOf : (w : Width) → List (Reg w)
+  | .W8 => Reg64.all.map (Reg.low · .W8) ++ [.ah, .ch, .dh, .bh]
+  | w => Reg64.all.map (Reg.low · w)
+
+def widths : List Width := [.W8, .W16, .W32, .W64]
+
+/-- Pairs covering every `x` and every `y` (in `quick` mode), or all pairs (`large`). -/
+def pairs {α β : Type} (m : Mode) (xs : List α) (ys : List β) : List (α × β) :=
+  match m with
+  | .large => xs.flatMap fun x => ys.map (x, ·)
+  | .quick =>
+    if xs.isEmpty || ys.isEmpty then [] else
+    let n := max xs.length ys.length
+    (List.range n).filterMap fun i => do
+      let x ← xs[i % xs.length]?
+      let y ← ys[(i * 7 + 3) % ys.length]?
+      return (x, y)
+
+def regOfs {w} (rs : List (Reg w)) : List (RegOrMem w) := rs.map .reg
+
+def sym : ConstExpr := .label "sym"
+def symPlus (k : Int) : ConstExpr := .add (.label "sym") (i64 k)
+def ripRel (e : ConstExpr) : ConstExpr := .sub e .after_current_instruction
+
+def scaleOf : Nat → Width
+  | 0 => .W8 | 1 => .W16 | 2 => .W32 | _ => .W64
+
+/-- Boundary and random displacements. -/
+def dispSamples (m : Mode) : G (List Int) := do
+  let r ← rands (if m = .large then 24 else 4) (-2 ^ 31) (2 ^ 31 - 1)
+  let r8 ← rands (if m = .large then 8 else 2) (-128) 127
+  return [0, 1, -1, 127, -128, 128, -129, 255, 256, 32767, -32768, 2 ^ 31 - 1, -2 ^ 31] ++ r ++ r8
+
+/-- Memory operands: every base, every index and scale, displacement sweeps, `%rip`, absolute
+and index-only forms, symbolic displacements and segment overrides. -/
+def memSamples (m : Mode) (aw : Width) : G (List AddrExpr) := do
+  let ds ← dispSamples m
+  let bases := Reg64.all.map fun b => ({ base := some (.reg b), idx := none } : AddrExpr)
+  let idxs := (Reg64.all.filter (· ≠ .rsp)).zipIdx.map fun (r, i) =>
+    ({ base := some (.reg (Reg64.ofNum (i * 5))), idx := some ⟨r, scaleOf (i % 4)⟩,
+       disp := i64 (if i % 3 = 0 then 0 else if i % 3 = 1 then 8 else 4096) } : AddrExpr)
+  let scales := [Width.W8, .W16, .W32, .W64].map fun s =>
+    ({ base := some (.reg .rbx), idx := some ⟨.r12, s⟩ } : AddrExpr)
+  let dispsBase := ds.map fun d => ({ base := some (.reg .rax), idx := none, disp := i64 d } : AddrExpr)
+  let dispsEdge := [Reg64.rbp, .r13, .rsp, .r12].flatMap fun b =>
+    [0, 1, -200].map fun d => ({ base := some (.reg b), idx := none, disp := i64 d } : AddrExpr)
+  let noBase := [({ base := none, idx := some ⟨.rcx, .W64⟩, disp := i64 0 } : AddrExpr),
+    { base := none, idx := some ⟨.r9, .W16⟩, disp := i64 (-8) },
+    { base := none, idx := some ⟨.rbp, .W32⟩, disp := i64 100000 },
+    { base := none, idx := none, disp := i64 0x1234 },
+    { base := none, idx := none, disp := i64 (-4) },
+    { base := none, idx := none, disp := i64 (2 ^ 31 - 1) },
+    { base := none, idx := none, disp := i64 (-2 ^ 31) }]
+  let rip := if aw = .W64 then
+      ([0, 16, -16, 2 ^ 31 - 1, -2 ^ 31].map fun d =>
+        ({ base := some .rip, idx := none, disp := i64 d } : AddrExpr)) ++
+      [{ base := some .rip, idx := none, disp := ripRel sym },
+       { base := some .rip, idx := none, disp := ripRel (symPlus 8) },
+       { base := some .rip, idx := none, disp := ripRel (symPlus (-100)) }]
+    else []
+  let syms := [({ base := some (.reg .rax), idx := none, disp := sym } : AddrExpr),
+    { base := some (.reg .rbx), idx := some ⟨.rcx, .W16⟩, disp := symPlus 8 },
+    { base := none, idx := none, disp := sym },
+    { base := none, idx := some ⟨.rdx, .W64⟩, disp := symPlus 16 }]
+  let segs := [({ base := some (.reg .rax), idx := none, seg := some .fs } : AddrExpr),
+    { base := none, idx := none, disp := i64 0x28, seg := some .fs },
+    { base := some (.reg .r8), idx := some ⟨.r9, .W64⟩, disp := i64 (-8), seg := some .gs },
+    { base := none, idx := none, disp := sym, seg := some .fs }]
+  -- At a 32-bit address size, also displacements in [2^31, 2^32).
+  let unsigned := if aw = .W32 then
+      [({ base := some (.reg .rax), idx := none, disp := i64 0xFFFFFFFF } : AddrExpr),
+       { base := some (.reg .rcx), idx := none, disp := i64 0x80000000 }]
+    else []
+  let all := bases ++ idxs ++ scales ++ dispsBase ++ dispsEdge ++ noBase ++ rip ++ syms ++ segs ++
+    unsigned
+  return match m with
+    | .large => all
+    | .quick => all
+
+/-- A short list of memory operands, for families where the full list would be redundant. -/
+def fewMems : List AddrExpr :=
+  [{ base := some (.reg .rax), idx := none }, { base := some (.reg .r13), idx := none },
+   { base := some (.reg .rsp), idx := none, disp := i64 8 },
+   { base := some (.reg .rbx), idx := some ⟨.r12, .W32⟩, disp := i64 (-1000) },
+   { base := some .rip, idx := none, disp := ripRel sym },
+   { base := none, idx := none, disp := i64 64, seg := some .fs }]
+
+/-- Immediates of operand width `w` accepted by the encoder: boundaries and random values. -/
+def immSamples (m : Mode) (w : Width) : G (List Int) := do
+  let n := if m = .large then 16 else 3
+  match w with
+  | .W64 =>
+    let r ← rands n (-2 ^ 31) (2 ^ 31 - 1)
+    return [0, 1, -1, 127, -128, 128, -129, 2 ^ 31 - 1, -2 ^ 31] ++ r
+  | w =>
+    let b := w.bits
+    let r ← rands n (-2 ^ (b - 1)) (2 ^ b - 1)
+    return ([0, 1, -1, 127, -128, 128, -129, 255, 2 ^ (b - 1) - 1, -2 ^ (b - 1), 2 ^ b - 1] ++ r).filter
+      fun v => -2 ^ (b - 1) ≤ v ∧ v ≤ 2 ^ b - 1
+
+/-- 64-bit `mov` immediates, including those that need `movabs`. -/
+def movabsSamples (m : Mode) : G (List Int) := do
+  let r ← rands (if m = .large then 16 else 3) (-2 ^ 63) (2 ^ 63 - 1)
+  return [2 ^ 31, 2 ^ 32, -2 ^ 31 - 1, 2 ^ 63 - 1, -2 ^ 63, 0xFFFFFFFF] ++ r
+
+def u8Samples (m : Mode) : G (List Int) := do
+  let r ← rands (if m = .large then 8 else 2) 0 255
+  return [0, 1, 2, 7, 31, 63, 127, 128, 255] ++ r
+
+def symImms (w : Width) : List ConstExpr :=
+  if w = .W8 then [sym] else [sym, symPlus 8, symPlus (-4)]
+
+def ccs : List CondCode := [.o, .no, .c, .nc, .z, .nz, .be, .a, .s, .ns, .p, .np, .l, .ge, .le, .g]
+
+/-- Register/memory operands of width `w`: every register and the memory samples. -/
+def rmsOf (w : Width) (mems : List AddrExpr) : List (RegOrMem w) :=
+  regOfs (regsOf w) ++ mems.map .mem
+
+/-- The binary-operation shapes `op rm, reg`, `op reg, mem`, `op rm, imm`. -/
+def binary (m : Mode) (w : Width) (mems : List AddrExpr) (mk : Dst w → Operand w → Operation w) :
+    G (List Instr) := do
+  let imms ← immSamples m w
+  let rr := pairs m (regsOf w) (regsOf w)
+  let rm := pairs m mems (regsOf w)
+  let mr := pairs m (regsOf w) mems
+  let ri := pairs m (regsOf w) imms
+  let mi := pairs m mems imms
+  let symI := pairs m (regsOf w) (symImms w)
+  return (rr.map fun (d, s) => ins w (mk (.reg d) (.reg s))) ++
+    (rm.map fun (a, s) => ins w (mk (.mem a) (.reg s))) ++
+    (mr.map fun (d, a) => ins w (mk (.reg d) (.mem a))) ++
+    (ri.map fun (d, v) => ins w (mk (.reg d) (.imm (i64 v)))) ++
+    (mi.map fun (a, v) => ins w (mk (.mem a) (.imm (i64 v)))) ++
+    (symI.map fun (d, e) => ins w (mk (.reg d) (.imm e))) ++
+    (fewMems.flatMap fun a => (symImms w).map fun e => ins w (mk (.mem a) (.imm e)))
+
+def aluMks (w : Width) : List (Dst w → Operand w → Operation w) :=
+  [.add, .or, .adc, .sbb, .and, .sub, .xor, .cmp]
+
+/-- `op rm` for a unary operation. -/
+def unaryCases (m : Mode) (w : Width) (mems : List AddrExpr) (mk : RegOrMem w → Operation w) :
+    List Instr :=
+  (rmsOf w (match m with | .large => mems | .quick => fewMems)).map fun x => ins w (mk x)
+
+/-- `op reg, rm` for a two-operand form with a register destination. -/
+def regRm (m : Mode) (w : Width) (mems : List AddrExpr) (mk : Reg w → RegOrMem w → Operation w) :
+    List Instr :=
+  (pairs m (regsOf w) (regOfs (regsOf w))).map (fun (d, s) => ins w (mk d s)) ++
+    (pairs m (regsOf w) mems).map fun (d, a) => ins w (mk d (.mem a))
+
+/-- The accepted instances of every supported form. -/
+def accepted (m : Mode) : G (List Case) := do
+  let mems ← memSamples m .W64
+  let mems32 ← memSamples m .W32
+  let few := match m with | .large => mems | .quick => fewMems
+  let mut out : Array Case := #[]
+  let add (xs : List Instr) (out : Array Case) : Array Case := out ++ xs.map fun i => ({ instr := i } : Case)
+  -- Binary ALU, test, mov.
+  for w in widths do
+    for (mk, k) in (aluMks w).zipIdx do
+      out := add (← binary m w (if k = 0 then mems else few) mk) out
+    out := add ((← binary m w few fun d x => .test d x)) out
+    -- `test reg, mem` (the alias of `test mem, reg`).
+    out := add ((pairs m (regsOf w) fewMems).map fun (r, a) => ins w (.test (.reg r) (.mem a))) out
+    let movs ← binary m w mems .mov
+    out := add (movs.filter fun i => match i with
+      | .regular _ _ (.mov (.mem _) (.regOrMem (.mem _))) _ => false | _ => true) out
+  out := add ((← movabsSamples m).flatMap fun v =>
+    (regsOf .W64).map fun r => ins .W64 (.mov (.reg r) (.imm (i64 v)))) out
+  -- 32-bit address size.
+  -- (Without a register, Kraken's printer can't show the address size.)
+  let add32 (xs : List (AddrExpr × Instr)) (out : Array Case) : Array Case :=
+    out ++ xs.map fun (a, i) => ({ instr := i, oracle := a.base.isSome || a.idx.isSome } : Case)
+  out := add32 ((pairs m mems32 (regsOf .W32)).map fun (a, r) =>
+    (a, ins .W32 (.mov (.reg r) (.regOrMem (.mem a))) (aw := .W32))) out
+  out := add32 (mems32.map fun a => (a, ins .W64 (.lea (.low .rax .W64) a) (aw := .W32))) out
+  out := add32 (mems32.map fun a => (a, ins .W8 (.add (.mem a) (.imm (i64 1))) (aw := .W32))) out
+  -- Extensions.
+  for (sw, dw, sx) in [(Width.W8, Width.W16, true), (.W8, .W32, true), (.W8, .W64, true),
+      (.W16, .W32, true), (.W16, .W64, true), (.W32, .W64, true), (.W8, .W16, false),
+      (.W8, .W32, false), (.W8, .W64, false), (.W16, .W32, false), (.W16, .W64, false)] do
+    let srcs := rmsOf sw few
+    out := add ((pairs m (regsOf dw) srcs).map fun (d, s) =>
+      ins dw (if sx then Operation.movsx (.reg d) s else .movzx (.reg d) s)) out
+  -- lea.
+  for w in [Width.W16, .W32, .W64] do
+    out := add ((pairs m (regsOf w) (mems.filter (·.seg.isNone))).map fun (d, a) => ins w (.lea d a)) out
+  -- xchg, xadd, cmpxchg.
+  for w in widths do
+    for mk in [Operation.xchg (w := w), .xadd, .cmpxchg] do
+      out := add ((pairs m (regsOf w) (regsOf w)).map fun (d, s) => ins w (mk (.reg d) s)) out
+      out := add ((pairs m few (regsOf w)).map fun (a, s) => ins w (mk (.mem a) s)) out
+    -- The accumulator forms of xchg, both ways round.
+    out := add ((regsOf w).flatMap fun r =>
+      [ins w (.xchg (.reg r) (.low .rax w)), ins w (.xchg (.reg (.low .rax w)) r)]) out
+  out := add (few.map fun a => ins .W64 (.cmpxchg16b a)) out
+  -- Unary.
+  for w in widths do
+    for mk in [Operation.inc (w := w), .dec, .neg, .not, .mul, .imul1, .div, .idiv] do
+      out := add (unaryCases m w mems mk) out
+  -- imul.
+  for w in [Width.W16, .W32, .W64] do
+    out := add (regRm m w few fun d s => .imul none (.reg d) (.regOrMem s)) out
+    let imms ← immSamples m w
+    out := add ((pairs m (regsOf w) imms).map fun (d, v) =>
+      ins w (.imul none (.reg d) (.imm (i64 v)))) out
+    out := add ((pairs m (pairs m (regsOf w) (rmsOf w few)) imms).map fun ((d, s), v) =>
+      ins w (.imul (some (.reg d)) s (.imm (i64 v)))) out
+  -- Shifts and rotates.
+  for w in widths do
+    let counts := ShiftCountExpr.cl :: (← u8Samples m).map (.imm8 ∘ i64)
+    for mk in [Operation.shl (w := w), .shr, .sar, .rol, .ror, .rcl, .rcr] do
+      out := add ((pairs m (rmsOf w few) counts).map fun (d, c) => ins w (mk d c)) out
+  for w in [Width.W16, .W32, .W64] do
+    let counts := ShiftCountExpr.cl :: (← u8Samples m).map (.imm8 ∘ i64)
+    for mk in [Operation.shld (w := w), .shrd] do
+      out := add ((pairs m (pairs m (rmsOf w few) (regsOf w)) counts).map fun ((d, s), c) =>
+        ins w (mk d s c)) out
+    -- btc
+    out := add ((pairs m (rmsOf w few) (regsOf w)).map fun (d, s) => ins w (.btc d (.reg s))) out
+    out := add ((pairs m (rmsOf w few) (← u8Samples m)).map fun (d, v) =>
+      ins w (.btc d (.imm (i64 v)))) out
+    -- Bit scans and counts.
+    for mk in [Operation.bsf (w := w), .bsr, .popcnt, .lzcnt, .tzcnt] do
+      out := add (regRm m w few mk) out
+    -- cmov
+    for cc in ccs do
+      out := add (regRm m w (match m with | .large => few | .quick => fewMems.take 1) (.cmovcc cc)) out
+  for w in [Width.W32, .W64] do
+    out := add ((regsOf w).map fun r => ins w (.bswap r)) out
+  for cc in ccs do
+    out := add ((rmsOf .W8 (match m with | .large => few | .quick => (fewMems.drop 1).take 1)).map fun d =>
+      ins .W8 (.setcc cc d)) out
+  -- Branches.
+  let rels := [ripRel sym, ripRel (symPlus 4), ripRel (.label "ext2")]
+  for cc in ccs do
+    out := out.push { instr := ins .W64 (.jcc cc "sym") }
+    out := out.push { instr := ins .W64 (.jcc cc "SELF"), bs := .short }
+    out := out.push { instr := ins .W64 (.jcc cc "SELF"), bs := .near, oracle := false }
+  for e in rels do
+    out := out.push { instr := ins .W64 (.jmp (.rel e)) }
+    out := out.push { instr := ins .W64 (.call (.rel e)) }
+  out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), bs := .short }
+  out := out.push { instr := ins .W64 (.jrcxz "sym"), bs := .short }
+  out := out.push { instr := ins .W64 (.jrcxz "SELF"), bs := .short }
+  out := out.push { instr := ins .W64 (.jrcxz "sym") (aw := .W32), bs := .short }
+  out := add ((regsOf .W64).flatMap fun r => [ins .W64 (.jmp (.reg r)), ins .W64 (.call (.reg r))]) out
+  out := add (few.flatMap fun a => [ins .W64 (.jmp (.mem a)), ins .W64 (.call (.mem a))]) out
+  -- Stack.
+  for w in [Width.W16, .W64] do
+    out := add ((regsOf w).flatMap fun r => [ins w (.push (.reg r)), ins w (.pop (.reg r))]) out
+    out := add (few.flatMap fun a => [ins w (.push (.mem a)), ins w (.pop (.mem a))]) out
+    out := add ((← immSamples m w).map fun v => ins w (.push (.imm (i64 v)))) out
+    out := add ([sym, symPlus 8].map fun e => ins w (.push (.imm e))) out
+  -- Nullary.
+  out := add [ins .W64 .ret, ins .W64 .leave, ins .W64 .ud2, ins .W64 .hlt, ins .W64 .endbr64,
+    ins .W64 .mfence, ins .W64 .cld, ins .W64 .std, ins .W64 (.nop 1)] out
+  out := out ++ ((List.range 9).map fun n => ({ instr := ins .W64 (.nop (n + 1)), oracle := false } : Case))
+  for w in [Width.W16, .W32, .W64] do
+    out := add [ins w .cbw, ins w .cwd] out
+  for w in widths do
+    for aw in [Width.W64, .W32] do
+      for rep in [false, true] do
+        out := add [ins w (.movs rep) (aw := aw), ins w (.stos rep) (aw := aw)] out
+  for h in [PrefetchLevel.t0, .t1, .t2, .nta] do
+    out := add (few.map fun a => ins .W64 (.prefetch h a)) out
+  -- lock.
+  for w in widths do
+    for mk in [Operation.add (w := w), .or, .adc, .sbb, .and, .sub, .xor] do
+      out := add (few.flatMap fun a =>
+        [ins w (mk (.mem a) (.reg (.low .rcx w))) (lock := true),
+         ins w (mk (.mem a) (.imm (i64 1))) (lock := true)]) out
+    for mk in [Operation.inc (w := w), .dec, .neg, .not] do
+      out := add (few.map fun a => ins w (mk (.mem a)) (lock := true)) out
+    for mk in [Operation.xchg (w := w), .xadd, .cmpxchg] do
+      out := add (few.map fun a => ins w (mk (.mem a) (.low .rdx w)) (lock := true)) out
+  for w in [Width.W16, .W32, .W64] do
+    out := add (few.flatMap fun a =>
+      [ins w (.btc (.mem a) (.reg (.low .rsi w))) (lock := true),
+       ins w (.btc (.mem a) (.imm (i64 5))) (lock := true)]) out
+  out := add (few.map fun a => ins .W64 (.cmpxchg16b a) (lock := true)) out
+  -- Legacy SSE.
+  let xmms : List (AvxReg .W128) := (List.range 16).map fun n => .xmm (RegMm.ofNum n)
+  let xs : List (AvxRegOrMem .W128) := xmms.map .avx
+  let xpairs := pairs m xmms xmms
+  let xmemPairs := pairs m xmms few
+  let movOps : List (AvxRegOrMem .W128 → AvxRegOrMem .W128 → AvxOperation .W128) :=
+    [.movups, .movaps, .movapd, .movdqa, .movdqu, .movss, .movsd]
+  for mk in movOps do
+    out := add (xpairs.map fun (d, s) => sse (mk (.avx d) (.avx s))) out
+    out := add (xmemPairs.flatMap fun (x, a) => [sse (mk (.avx x) (.mem a)), sse (mk (.mem a) (.avx x))]) out
+  for mk in [AvxOperation.addps (w := .W128), .subps, .paddd] do
+    out := add (xpairs.map fun (d, s) => sse (mk (.avx d) (.avx s))) out
+    out := add (xmemPairs.map fun (x, a) => sse (mk (.avx x) (.mem a))) out
+  out := add ((pairs m (pairs m xmms (xs ++ few.map .mem)) (← u8Samples m)).map fun ((d, s), v) =>
+    sse (.pshufd (.avx d) s (i64 v))) out
+  for n in [Width.W32, .W64] do
+    out := add ((pairs m xmms (rmsOf n few)).flatMap fun (x, r) =>
+      [sse (.movIn n x r), sse (.movOut n r x)]) out
+  out := add (xpairs.map fun (d, s) => sse (.movq d s)) out
+  -- `%rip` at a 32-bit address size: encodable, but Kraken's printer can't express it.
+  out := out.push { instr := ins .W32 (.mov (.reg (.low .rax .W32)) (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := i64 16 }))) (aw := .W32), oracle := false }
+  return out.toList
+
+/-- Every instance, with `seed`; candidates that the encoder rejects are dropped. -/
+def acceptedCases (m : Mode) (seed : Nat) : List Case :=
+  ((accepted m).run' seed).filter fun c => (encode c.instr c.bs) matches .ok _
+
+/-- Candidates whose only problem is a high-byte register next to a REX prefix: unencodable,
+and rejected by GNU `as` too. -/
+def highByteCases (m : Mode) (seed : Nat) : List Instr :=
+  ((accepted m).run' seed).filterMap fun c =>
+    match encode c.instr c.bs with
+    | .error .highByteWithRex => some c.instr
+    | _ => none
+
+def r32 (r : Reg64) : Reg .W32 := .low r .W32
+def r64 (r : Reg64) : Reg .W64 := .low r .W64
+def r8 (r : Reg64) : Reg .W8 := .low r .W8
+def memR (b : Reg64) : AddrExpr := { base := some (.reg b), idx := none }
+
+/-- Unencodable forms, each rejected by GNU `as` too, with a description. -/
+def unencodable : List (String × Instr) := [
+  ("%ah with REX (spl)", ins .W8 (.mov (.reg .ah) (.reg (r8 .rsp)))),
+  ("%bh with REX.B memory", ins .W8 (.mov (.mem (memR .r8)) (.reg .bh))),
+  ("%ch with r9b", ins .W8 (.add (.reg (r8 .r9)) (.reg .ch))),
+  ("%rsp as index", ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem
+    { base := some (.reg .rax), idx := some ⟨.rsp, .W16⟩ })))),
+  ("%rsp as index, no base", ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem
+    { base := none, idx := some ⟨.rsp, .W8⟩ })))),
+  ("8-bit lea", ins .W8 (.lea (r8 .rax) (memR .rbx))),
+  ("8-bit cmov", ins .W8 (.cmovcc .z (r8 .rax) (.reg (r8 .rbx)))),
+  ("memory-to-memory mov", ins .W32 (.mov (.mem (memR .rax)) (.regOrMem (.mem (memR .rbx))))),
+  ("memory-to-memory add", ins .W64 (.add (.mem (memR .rax)) (.regOrMem (.mem (memR .rbx))))),
+  ("lock on a register destination", ins .W32 (.add (.reg (r32 .rax)) (.reg (r32 .rbx))) (lock := true)),
+  ("lock on cmp", ins .W32 (.cmp (.mem (memR .rax)) (.reg (r32 .rbx))) (lock := true)),
+  ("lock on mov", ins .W32 (.mov (.mem (memR .rax)) (.reg (r32 .rbx))) (lock := true)),
+  ("lock on test", ins .W32 (.test (.mem (memR .rax)) (.reg (r32 .rbx))) (lock := true)),
+  ("lock on lea", ins .W64 (.lea (r64 .rax) (memR .rbx)) (lock := true)),
+  ("lock on xadd to a register", ins .W64 (.xadd (.reg (r64 .rax)) (r64 .rbx)) (lock := true)),
+  ("8-bit immediate out of range", ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 256)))),
+  ("16-bit immediate out of range", ins .W16 (.add (.reg (.low .rax .W16)) (.imm (i64 65536)))),
+  ("32-bit immediate out of range", ins .W32 (.mov (.reg (r32 .rax)) (.imm (i64 (2 ^ 32))))),
+  ("64-bit add immediate beyond imm32", ins .W64 (.add (.reg (r64 .rax)) (.imm (i64 (2 ^ 31))))),
+  ("64-bit store immediate beyond imm32", ins .W64 (.mov (.mem (memR .rax)) (.imm (i64 (2 ^ 31))))),
+  ("64-bit push immediate beyond imm32", ins .W64 (.push (.imm (i64 (-2 ^ 31 - 1))))),
+  ("shift count out of range", ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 256)))),
+  ("negative shift count", ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 (-1))))),
+  ("displacement beyond 32 bits", ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem
+    { base := some (.reg .rax), idx := none, disp := i64 (2 ^ 31) })))),
+  ("lea with a segment override", ins .W64 (.lea (r64 .rax) { base := some (.reg .rbx), idx := none, seg := some .fs })),
+  ("16-bit address size", ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem (memR .rbx)))) (aw := .W16)),
+  ("%rip with an index", ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem
+    { base := some .rip, idx := some ⟨.rbx, .W8⟩ })))),
+  ("8-bit imul", ins .W8 (.imul none (.reg (r8 .rax)) (.regOrMem (.reg (r8 .rbx))))),
+  ("8-bit popcnt", ins .W8 (.popcnt (r8 .rax) (.reg (r8 .rbx)))),
+  ("8-bit bsf", ins .W8 (.bsf (r8 .rax) (.reg (r8 .rbx)))),
+  ("16-bit bswap", ins .W16 (.bswap (.low .rax .W16))),
+  ("32-bit push", ins .W32 (.push (.reg (r32 .rax)))),
+  ("32-bit pop", ins .W32 (.pop (.reg (r32 .rax)))),
+  ("movzx from 32 bits", ins .W64 (.movzx (.reg (r64 .rax)) (.reg (r32 .rbx)))),
+  ("16-bit setcc", ins .W16 (.setcc .z (.reg (.low .rax .W16)))),
+  ("8-bit shld", ins .W8 (.shld (.reg (r8 .rax)) (r8 .rbx) .cl)),
+  ("8-bit btc", ins .W8 (.btc (.reg (r8 .rax)) (.reg (r8 .rbx)))),
+  ("movaps with ymm registers", .avx .W64 .W256 (.movaps (.avx (.ymm .mm0)) (.avx (.ymm .mm1)))),
+  ("movaps with xmm16", sse (.movaps (.avx (.xmm .mm16)) (.avx (.xmm .mm1)))),
+  ("movaps memory to memory", sse (.movaps (.mem (memR .rax)) (.mem (memR .rbx)))),
+  ("movd with a 16-bit register", .avx .W64 .W128 (.movIn .W16 (.xmm .mm0) (.reg (.low .rax .W16)))),
+  ("addps to memory", sse (.addps (.mem (memR .rax)) (.avx (.xmm .mm0))))
+]
+
+/-- Forms that need a CPU feature, as `(feature, instruction)`. -/
+def featureGated : List (Feature × Instr) := [
+  (.popcnt, ins .W32 (.popcnt (r32 .rax) (.reg (r32 .rbx)))),
+  (.popcnt, ins .W16 (.popcnt (.low .rax .W16) (.mem (memR .rbx)))),
+  (.lzcnt, ins .W64 (.lzcnt (r64 .rax) (.reg (r64 .r9)))),
+  (.bmi1, ins .W64 (.tzcnt (r64 .rax) (.reg (r64 .rbx)))),
+  (.cx16, ins .W64 (.cmpxchg16b (memR .rdi)) (lock := true))
+]
+
+/-- Forms outside the supported set (GNU `as` accepts them). -/
+def unsupported : List (String × Instr) := [
+  ("adcx (ADX)", ins .W64 (.adcx (r64 .rax) (.reg (r64 .rbx)))),
+  ("adox (ADX)", ins .W32 (.adox (r32 .rax) (.reg (r32 .rbx)))),
+  ("mulx (BMI2)", ins .W64 (.mulx (r64 .rax) (r64 .rbx) (.reg (r64 .rcx)))),
+  ("rorx (BMI2)", ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 3))),
+  ("shlx (BMI2)", ins .W64 (.shlx (r64 .rax) (.reg (r64 .rbx)) (r64 .rcx))),
+  ("vmovdqu (AVX)", .avx .W64 .W256 (.vmovdqu (.avx (.ymm .mm0)) (.avx (.ymm .mm1)))),
+  ("vzeroupper (AVX)", .avx .W64 .W128 .vzeroupper),
+  ("vpaddd (AVX-512)", .avx .W64 .W512 (.vpaddd (.avx (.zmm .mm0)) (.avx (.zmm .mm1)) (.avx (.zmm .mm2)))),
+  ("pshufb (SSSE3)", sse (.pshufb (.avx (.xmm .mm0)) (.avx (.xmm .mm1)))),
+  ("pblendw (SSE4.1)", sse (.pblendw (.avx (.xmm .mm0)) (.avx (.xmm .mm1)) (i64 3))),
+  ("sha256msg1 (SHA)", sse (.sha256msg1 (.avx (.xmm .mm0)) (.avx (.xmm .mm1)))),
+  (".align padding", ins .W64 (.nopalign 16 none)),
+  ("a label difference as an immediate", ins .W64 (.mov (.reg (r64 .rax)) (.imm (.sub (.label "a") (.label "b"))))),
+  ("leave with a 16-bit operand size", ins .W16 .leave),
+  ("movsx to the same width", ins .W32 (.movsx (.reg (r32 .rax)) (.reg (r32 .rbx)))),
+  ("movzx to the same width", ins .W16 (.movzx (.reg (.low .rax .W16)) (.reg (.low .rbx .W16))))
+]
+
+/-- Unencodable forms that Kraken's AT&T printer can't express faithfully, so are checked
+against the encoder only. -/
+def unencodableUnprintable : List (String × Instr) := [
+  ("cbw at 8 bits (printed as cltq)", ins .W8 .cbw),
+  ("cwd at 8 bits (printed as cqto)", ins .W8 .cwd)
+]
+
+end Encoding

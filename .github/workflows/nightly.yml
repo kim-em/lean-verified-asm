@@ -36,5 +36,7 @@ jobs:
         run: lake build
       - name: Tests
         run: lake test && tests/cli-smoke.sh
+      - name: Encoding oracle (large, seed = run number)
+        run: tests/encoding-oracle.sh large ${{ github.run_number }}
       - name: Audit
         run: lake build audit && lake exe audit && scripts/audit_source.py

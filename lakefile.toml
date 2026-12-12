@@ -44,3 +44,13 @@ rev = "5b766f986522444b2b51ffe829b71bb33c7208da"
 [[lean_lib]]
 name = "ModuleUse"
 srcDir = "tests"
+
+[[lean_lib]]
+name = "Encoding"
+srcDir = "tests"
+globs = ["Encoding.+"]
+
+[[lean_exe]]
+name = "encoding-oracle"
+root = "EncodingOracle"
+srcDir = "tests"

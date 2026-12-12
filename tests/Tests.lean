@@ -3,6 +3,7 @@ Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm
+import Encoding.Unit
 
 /-!
 # Test driver (`lake test`)
@@ -61,8 +62,13 @@ def cliTests : TestM Unit := do
   check "-o dash file" <| parses ["a.json", "-o", "./-x.s"] (·.output == "./-x.s")
   check "empty input" <| rejects ["", "-o", "o"]
 
+def encodingTests : TestM Unit := do
+  for f in Encoding.byteFailures do check "encoding bytes" false f
+  for f in Encoding.classificationFailures .quick 1 do check "encoding classification" false f
+  for f in Encoding.roundTripFailures .quick 1 do check "encoding round trip" false f
+
 def main : IO UInt32 := do
-  let ((), failures) ← cliTests.run #[]
+  let ((), failures) ← (cliTests *> encodingTests).run #[]
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then
