@@ -243,6 +243,9 @@ outgoing-argument slot (those move with `%rsp`), in a dynamic frame. -/
 def checkMarkSlot (c : CheckedFrameConfig) (i : Nat) : Except String Unit := do
   let cfg := c.cfg
   unless cfg.dynamic do throw "Frame.mark/release: the frame has no dynamic area"
+  if cfg.alloca then
+    throw "Frame.mark/release: the frame uses Frame.alloca (FrameConfig.alloca), whose blocks \
+      a release could free"
   unless i < cfg.slots.length do throw s!"Frame.mark/release: no slot {i}"
   let sl := slotAt cfg.slots i
   unless 8 ≤ sl.size do throw s!"Frame.mark/release: slot {i} is smaller than 8 bytes"
@@ -383,9 +386,12 @@ def dynAlloc (c : CheckedFrameConfig) (size : DynSize) (dst : Reg64) (lbl : Stri
 
 /-- `Frame.alloca`: `dynAlloc` without a mark, for `alloca`: the block lives until the function
 returns, when `Frame.leave` (which restores `%rsp` from `%rbp` in a dynamic frame) frees it with
-everything else the function allocated. -/
+everything else the function allocated. The frame must have `FrameConfig.alloca`, which makes
+`Frame.mark`/`Frame.release` fail, so no release can free the block early. -/
 def alloca (c : CheckedFrameConfig) (size : DynSize) (dst : Reg64) (lbl : String)
-    (log2Align : Nat := 4) : Except String Fragment :=
+    (log2Align : Nat := 4) : Except String Fragment := do
+  unless c.cfg.alloca do
+    throw "Frame.alloca: the frame does not have FrameConfig.alloca (which rules out releases)"
   dynAlloc c size dst lbl log2Align
 
 /-! ## The stack protector

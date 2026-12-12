@@ -32,6 +32,7 @@ Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a proced
 | `leaf` | the body makes no calls |
 | `framePointer` | keep `%rbp` as a frame pointer |
 | `dynamic` | the body allocates on the stack at run time (`Frame.dynAlloc`) |
+| `alloca` | the body uses `Frame.alloca` (with `dynamic`); `Frame.mark`/`Frame.release` are then refused |
 | `redZone` (default `true`) | a leaf may keep its frame in the 128-byte red zone |
 | `stackProtector` | a canary between the slots and the saved registers, checked in every epilogue (`--stack-protector`) |
 
@@ -177,7 +178,11 @@ configuration that `Frame.function` would reject (for example a dynamic, over-al
   stays 16-byte aligned. The scratch register is `%r11` (`dynScratch`). `%dst` must not be
   `%rsp` or `%rbp` (the frame pointer and CFA base); it may be the size register or `%r11`, as
   it is written last. A size register must not be `%rsp` or `%r11`. Probing is described
-  above. `Frame.alloca` is `dynAlloc` without a mark: `Frame.leave` frees the block.
+  above. `Frame.alloca` is `dynAlloc` without a mark: `Frame.leave` frees the block. It needs
+  `FrameConfig.alloca`, and in such a frame `Frame.mark` and `Frame.release` fail: a release to
+  a mark taken before an `alloca` would free the block while it is live. Unreleased `dynAlloc`s
+  may be mixed with `alloca` (the dynamic-stack harness checks that the `alloca` blocks
+  survive them).
 
   The target is computed in `%r11` before `%rsp` moves:
 

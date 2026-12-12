@@ -498,7 +498,8 @@ def scenario (c : CheckedFrameConfig) (t : Nat) : G (List String) := do
       out := out ++ tag "release" (ps ++ need (s4.map (gpr · .rsp) == some rspB) "%rsp not restored")
     -- dynAlloc and alloca, from a %rsp lowered by earlier allocations
     let allocs : List (String × (DynSize → Reg64 → String → Nat → Except String Fragment)) :=
-      [("dynAlloc", fun s d l k => dynAlloc c s d l k), ("alloca", fun s d l k => alloca c s d l k)]
+      [("dynAlloc", fun s d l k => dynAlloc c s d l k),
+       ("alloca", fun s d l k => do alloca (← { cfg with alloca := true }.checked) s d l k)]
     for (name, alloc) in allocs do
       let a ← randDyn cfg
       let low := rspB - 16 * (← below 65).toUInt64

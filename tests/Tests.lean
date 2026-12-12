@@ -114,6 +114,13 @@ def frameTests : TestM Unit := do
   check "dynAlloc: constant" <| isOk (withChecked dyn (dynAlloc · (.imm 100000) .rax ".L"))
   check "dynAlloc: large constant" <| !isOk (withChecked dyn (dynAlloc · (.imm (2 ^ 31)) .rax ".L"))
   check "dynAlloc: alignment" <| !isOk (withChecked dyn (dynAlloc · (.reg .r10) .r11 ".L" 31))
+  -- `Frame.alloca` needs `FrameConfig.alloca`, which refuses marks and releases.
+  let dynA := { dyn with alloca := true }
+  check "alloca: needs FrameConfig.alloca" <| !isOk (withChecked dyn (alloca · (.reg .r10) .rax ".L"))
+  check "alloca: valid" <| isOk (withChecked dynA (alloca · (.reg .r10) .rax ".L"))
+  check "alloca: dynAlloc mixes" <| isOk (withChecked dynA (dynAlloc · (.reg .r10) .rax ".L"))
+  check "mark: alloca frame" <| !isOk (withChecked dynA (mark · 0))
+  check "release: alloca frame" <| !isOk (withChecked dynA (release · 0))
   check "checked: rejects" <|
     !isOk ({ dynamic := true, slots := [{ size := 8, log2Align := 5 }] } : FrameConfig).checked
   check "checked: accepts" <| isOk dyn.checked

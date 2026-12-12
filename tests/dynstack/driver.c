@@ -12,7 +12,8 @@
  *     block holds the iteration's bytes and is aligned, and the CFA is the same for N = 1 and
  *     N = 1000 (the stack does not grow with N).
  *  2. alloca (dyn_alloca_r, dyn_alloca_c): K blocks, filled, with stack-hungry calls
- *     (dyn_scribble, 16 KiB of locals) in between; at the end every block still holds its
+ *     (dyn_scribble, 16 KiB of locals) in between (in dyn_alloca_c also an unreleased
+ *     dynAlloc block filled with 0xee after each alloca, the mixed case); at the end every block still holds its
  *     pattern, is aligned, lies above the calls' stack and between the function's frame and
  *     %rsp, and no two overlap; after the return %rsp and the callee-saved registers are as
  *     before.

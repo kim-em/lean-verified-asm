@@ -88,6 +88,11 @@ structure FrameConfig where
   framePointer : Bool := false
   /-- The function allocates stack dynamically (`Frame.dynAlloc`); forces a frame pointer. -/
   dynamic : Bool := false
+  /-- The function uses `Frame.alloca` (which requires this flag and `dynamic`). Its blocks live
+  until the function returns, so `Frame.mark` and `Frame.release` are refused in such a frame:
+  a release to a mark taken before an `alloca` would free the block while it is live. A
+  `Frame.dynAlloc` that is never released may still be mixed with `alloca`. -/
+  alloca : Bool := false
   /-- A leaf function whose frame fits in 128 bytes may keep it in the red zone. -/
   redZone : Bool := true
   /-- Stack protector: the frame holds a canary slot above every other slot, just below the

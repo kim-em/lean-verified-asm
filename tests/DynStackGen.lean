@@ -25,7 +25,11 @@ The functions (C prototypes in `driver.c`):
   each filled with `0x11 + i`, stored in `out[i]`, with a call `dyn_scribble(i)` (which uses a
   lot of stack) after each; then `dyn_alloca_check(out, k, size)`, and return.
 * `dyn_alloca_c(out)`: the same, unrolled, with constant sizes and alignments
-  (`allocaMix`), then `dyn_alloca_check_mix(out)`.
+  (`allocaMix`), then `dyn_alloca_check_mix(out)`. After each `alloca` comes a `dynAlloc`
+  (never released, as `FrameConfig.alloca` requires) of half the size, filled with `0xee`: the
+  mixed case, where the `alloca` blocks must survive the other allocations.
+* The generator also checks that `Frame.mark` and `Frame.release` are refused in an `alloca`
+  frame (`FrameConfig.alloca`).
 * `dyn_unwind(size)`: `Frame.mark`, a `dynAlloc` of `size` bytes (a register), one of 40000
   bytes (a constant) and one of 24 bytes aligned to 64; the callee-saved registers it saved
   are overwritten; `dyn_unwind_probe(b1, b2, b3)` (which unwinds); `Frame.release`;
@@ -128,7 +132,7 @@ def loopFn (t : Target) (name : String) (lc : LoopCase) : Except String (List (I
   function t loopCfg name body
 
 def allocaCfg : FrameConfig :=
-  { dynamic := true, saved := [.rbx, .r12, .r13, .r14, .r15] }
+  { dynamic := true, alloca := true, saved := [.rbx, .r12, .r13, .r14, .r15] }
 
 /-- `dyn_alloca_r(k, size, out)`. -/
 def allocaFn (t : Target) : Except String (List (Item x86_64)) :=
@@ -165,7 +169,7 @@ def allocaMix : List (Nat × Nat) :=
   [(24, 4), (5000, 4), (100, 6), (70000, 12), (1, 4), (4095, 5), (4097, 4), (12288, 8)]
 
 def allocaMixFn (t : Target) : Except String (List (Item x86_64)) :=
-  let cfg : FrameConfig := { dynamic := true, saved := [.rbx] }
+  let cfg : FrameConfig := { dynamic := true, alloca := true, saved := [.rbx] }
   let c := checked cfg
   let body := frag ⸨prog| movq %rdi, %rbx ⸩ ++ (allocaMix.zipIdx.foldl (init := frag [])
     fun acc ((n, k), j) =>
@@ -175,6 +179,12 @@ def allocaMixFn (t : Target) : Except String (List (Item x86_64)) :=
         movq %rax, %rdi
         movq $❰.int64 (.ofNat n)❱, %rcx
         movl $❰.int64 (.ofNat (0x60 + j))❱, %eax
+        rep stosb
+      ⸩ ++ orFail (dynAlloc c (.imm (n / 2 + 1)) .rax s!".Ldyn_alloca_c_v{j}") ++
+      frag ⸨prog|
+        movq %rax, %rdi
+        movq $❰.int64 (.ofNat (n / 2 + 1))❱, %rcx
+        movl $0xee, %eax
         rep stosb
         movq $❰.int64 (.ofNat j)❱, %rdi
       ⸩ ++ callC t.codeModel "dyn_scribble") ++
@@ -208,7 +218,7 @@ def unwindFn (t : Target) : Except String (List (Item x86_64)) :=
     ⸩ ++ callC t.codeModel "dyn_unwind_probe"
   function t unwindCfg "dyn_unwind" body
 
-def bigCfg : FrameConfig := { dynamic := true, saved := [.rbx] }
+def bigCfg : FrameConfig := { dynamic := true, alloca := true, saved := [.rbx] }
 
 /-- A big allocation: `size` from `%rdi` or a constant, alignment `2 ^ k`. -/
 def bigFn (t : Target) (name : String) (imm : Option Nat) (k : Nat) (cfg : FrameConfig := bigCfg) :
@@ -229,7 +239,8 @@ def bigFn (t : Target) (name : String) (imm : Option Nat) (k : Nat) (cfg : Frame
 /-- A big allocation below a static slot of 4000 bytes: the prologue moves `%rsp` almost a page
 below the last word it touched, so `dynAlloc`'s first probe (of the word below `%rsp`) is what
 keeps the pages contiguous. -/
-def bigSlotCfg : FrameConfig := { dynamic := true, saved := [.rbx], slots := [{ size := 4000 }] }
+def bigSlotCfg : FrameConfig :=
+  { dynamic := true, alloca := true, saved := [.rbx], slots := [{ size := 4000 }] }
 
 /-- The constant big sizes: around page multiples (just under, at, just over), 64 KiB, 1 MiB.
 The distance `%rsp` moves is the size rounded up to the alignment plus `%rsp`'s offset from it
@@ -290,6 +301,12 @@ def main (args : List String) : IO UInt32 := do
     "};\n" ++ s!"#define NBIGIMM {bigImms.length}\n"
   let mut items : List (Item x86_64) := []
   let mut bad := false
+  -- An `alloca` frame refuses marks and releases.
+  let ac := checked { allocaCfg with slots := [{ size := 8 }] }
+  for (what, r) in [("mark", mark ac 0), ("release", release ac 0)] do
+    if r matches .ok _ then
+      IO.eprintln s!"dynstack-gen: Frame.{what} accepted in an alloca frame"
+      bad := true
   for (n, r) in fns do
     match r with
     | .ok its => items := items ++ its
