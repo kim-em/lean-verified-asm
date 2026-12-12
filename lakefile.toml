@@ -133,3 +133,13 @@ srcDir = "tests"
 name = "json-gen"
 root = "JsonGen"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "dynstack-gen"
+root = "DynStackGen"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "hardening-gen"
+root = "HardeningGen"
+srcDir = "tests"
