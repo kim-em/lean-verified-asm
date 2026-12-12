@@ -84,7 +84,12 @@ over Kraken's AArch64 semantics is a late milestone.
 - **Proofs:** `sorry`, `axiom`, `@[extern]` and `@[implemented_by]` are
   forbidden in this repository's code, except for `IO` primitives from
   core. The ban also covers the transitive dependencies of every theorem
-  listed in *Proofs*; audit those dependencies in CI. Kraken's runtime
+  listed in *Proofs*; audit those dependencies in CI. Lean core (`Init`,
+  `Std`, `Lean`) is trusted: its own `@[extern]` and `@[implemented_by]`
+  definitions (such as `Nat.add`) may appear in a theorem's dependencies,
+  since the kernel checks proofs against their Lean definitions. Only
+  Lean's built-in axioms (`propext`, `Classical.choice`, `Quot.sound`) are
+  allowed, which also excludes `native_decide`. Kraken's runtime
   parser uses `@[implemented_by]`. It is permitted in test-only parsing,
   never in a theorem's dependencies.
 - **CI.** Set it up in milestone 1, before other work:

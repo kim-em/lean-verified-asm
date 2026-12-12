@@ -1,0 +1,37 @@
+name = "lean-x86-64-asm"
+version = "0.1.0"
+defaultTargets = ["LeanX86Asm", "lean-x86asm"]
+testDriver = "tests"
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[lean_lib]]
+name = "LeanX86Asm"
+# Every module is built (and audited), whether or not the umbrella imports it.
+globs = ["LeanX86Asm", "LeanX86Asm.+"]
+
+[[lean_exe]]
+name = "lean-x86asm"
+root = "Main"
+
+[[lean_lib]]
+name = "Audit"
+srcDir = "scripts"
+
+[[lean_exe]]
+name = "audit"
+root = "Audit"
+srcDir = "scripts"
+supportInterpreter = true
+
+[[lean_exe]]
+name = "tests"
+root = "Tests"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "AuditFixture"
+srcDir = "tests"
+globs = ["AuditFixture.Good"]
