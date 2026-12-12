@@ -247,13 +247,30 @@ accepted. -/
 def fillIsBaseExpected (a : SetArgs) : Bool × Bool :=
   if a.repThreshold == 0 then (true, a.dst.base != .rdi) else (false, true)
 
+/-- The 12 rejected inputs, written out independently of `fillIsBaseInputs` and `SetArgs.ok`: for
+each directed size, the threshold-0 (rep) request with `%rdi` as both fill and base, with fill 0
+(bias 0) and fill `0xff` (bias 1). -/
+def fillIsBaseRejected : List SetArgs :=
+  [0, 1, 7, 24, 129, 300].flatMap fun n => [0, 1].map fun (bias : Int) =>
+    { n, dst := ⟨.rdi, lowArena + 2112 + bias⟩, fill := .reg .rdi, scratch := .r9
+      repThreshold := 0 }
+
+/-- Every rejected input is among the directed inputs and `Block.set` rejects it. -/
+def fillIsBaseRejections : Bool :=
+  fillIsBaseRejected.length == 12 &&
+  fillIsBaseRejected.all fun a =>
+    fillIsBaseInputs.any (fun (a0, _, a1, _) => a0 == a || a1 == a) &&
+    (Block.set a matches .error _)
+
 /-- The directed coverage is asserted, not just run: for every size, threshold and register,
 and both fills, `Block.set` accepts or rejects the request exactly as expected (as does
 `SetArgs.ok`, which selects the harness cases), and what it accepts has the expected form
 (`setHasForm`); so there are 36 rep and 42 unrolled cases of each fill. At the default
 threshold, the 127-byte sets are accepted and unrolled and the 128-byte ones accepted in the rep
-form. `main` fails (exit 1) otherwise. -/
+form. The 12 rejected inputs are present (`fillIsBaseRejections`). `main` fails (exit 1)
+otherwise. -/
 def fillIsBaseCoverage : Bool :=
+  fillIsBaseRejections &&
   defaultThresholdSets.all (fun a => setHasForm a (a.n == 128) true) &&
   fillIsBaseInputs.all (fun (a0, ok0, a1, ok1) =>
       [(a0, ok0), (a1, ok1)].all fun (a, ok) =>
