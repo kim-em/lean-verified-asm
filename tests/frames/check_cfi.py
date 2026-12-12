@@ -7,8 +7,8 @@ For every function `gen_f*` in a linked executable, this script interprets the
 disassembly (`objdump -d`) abstractly: it tracks `%rsp` and `%rbp` relative to
 the CFA, which registers still hold their entry values, and which stack words
 (CFA-relative) hold the entry value of which register. At every instruction
-address it then checks that the unwind row printed by
-`readelf --debug-dump=frames-interp` is correct there: the CFA rule computes
+address it then checks that the unwind row (computed from the raw CFA instructions
+of `readelf --debug-dump=frames`) is correct there: the CFA rule computes
 the CFA, each callee-saved register rule recovers the entry value, and the
 return address is at CFA-8.
 
@@ -100,36 +100,97 @@ def disassemble(exe):
     return funcs
 
 
+DWARF_NAMES = {3: "rbx", 6: "rbp", 7: "rsp", 12: "r12", 13: "r13", 14: "r14", 15: "r15",
+               16: "ra"}
+
+
 def unwind_rows(exe):
-    """Return a list of FDEs: (lo, hi, [(loc, {column: rule})])."""
+    """Return a list of FDEs: (lo, hi, [(loc, {column: rule})]).
+
+    The rows are computed here from the raw CFA instructions (`readelf --debug-dump=frames`),
+    not taken from `frames-interp`, whose `u` conflates a register with no rule (unchanged:
+    the unwinder uses the current value) and an explicit `DW_CFA_undefined` (the caller's
+    value is unavailable). Rules: `rsp+N`/`rbp+N` for the CFA, `c-N` for a register saved at
+    CFA-N, `u` for no rule or `DW_CFA_same_value`, `undef` for `DW_CFA_undefined`; anything
+    else is recorded as `?` and fails the check."""
     out = subprocess.run(
-        ["readelf", "--debug-dump=frames-interp", exe],
+        ["readelf", "--debug-dump=frames", exe],
         check=True, capture_output=True, text=True).stdout
-    # readelf prints no rows for an FDE without instructions; its rule is the CIE's
-    # initial row, which is the first row printed for the CIE.
-    fdes, cur, cols, cie = [], None, None, None
+    fdes, cies = [], {}
+    cur = None  # ("cie", offset, state) or ("fde", lo, hi, rows, state, cie_state, stack)
+
+    def reg_of(text):
+        m = re.match(r"r(\d+)", text)
+        return DWARF_NAMES.get(int(m.group(1)), "r" + m.group(1)) if m else "?"
+
+    def snapshot(st):
+        row = {"CFA": st["cfa"]}
+        row.update(st["regs"])
+        return row
+
     for line in out.splitlines():
-        m = re.search(r"FDE .*pc=([0-9a-f]+)\.\.([0-9a-f]+)", line)
+        m = re.match(r"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ CIE", line)
         if m:
-            lo = int(m.group(1), 16)
-            cur = (lo, int(m.group(2), 16), [] if not (cie and cie[2]) else [(lo, cie[2][0][1])])
-            fdes.append(cur)
-            cols = None
+            cur = {"kind": "cie", "st": {"cfa": "?", "regs": {}}}
+            cies[int(m.group(1), 16)] = cur
             continue
-        if re.search(r" CIE ", line):
-            cie = cur = (0, 0, [])
-            cols = None
+        m = re.search(r"FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+)", line)
+        if m:
+            cie = cies.get(int(m.group(1), 16))
+            init = cie["st"] if cie else {"cfa": "?", "regs": {}}
+            st = {"cfa": init["cfa"], "regs": dict(init["regs"])}
+            lo = int(m.group(2), 16)
+            cur = {"kind": "fde", "st": st, "init": init, "stack": [], "loc": lo,
+                   "rows": [(lo, snapshot(st))]}
+            fdes.append((lo, int(m.group(3), 16), cur["rows"]))
             continue
-        if cur is None:
+        m = re.match(r"^\s+DW_CFA_(\w+)(?::\s*(.*))?$", line)
+        if not m or cur is None:
             continue
-        fields = line.split()
-        if not fields:
+        op, arg = m.group(1), (m.group(2) or "")
+        st = cur["st"]
+        if op.startswith("advance_loc"):
+            loc = int(re.search(r"to ([0-9a-f]+)", arg).group(1), 16)
+            cur["loc"] = loc
             continue
-        if fields[0] == "LOC":
-            cols = fields[1:]
+        if op == "nop":
             continue
-        if cols and re.match(r"^[0-9a-f]{16}$", fields[0]):
-            cur[2].append((int(fields[0], 16), dict(zip(cols, fields[1:]))))
+        if op == "def_cfa":
+            mm = re.match(r"(r\d+) \(\w+\) ofs (\d+)", arg)
+            st["cfa"] = f"{reg_of(mm.group(1))}+{mm.group(2)}" if mm else "?"
+        elif op == "def_cfa_offset":
+            base = st["cfa"].split("+")[0]
+            st["cfa"] = f"{base}+{int(arg)}"
+        elif op == "def_cfa_register":
+            off = st["cfa"].split("+")[1] if "+" in st["cfa"] else "?"
+            st["cfa"] = f"{reg_of(arg)}+{off}"
+        elif op == "offset":
+            mm = re.match(r"(r\d+) \(\w+\) at cfa(-\d+)", arg)
+            if mm:
+                st["regs"][reg_of(mm.group(1))] = "c" + mm.group(2)
+        elif op == "restore":
+            r = reg_of(arg)
+            init = cur.get("init", {"regs": {}})["regs"]
+            if r in init:
+                st["regs"][r] = init[r]
+            else:
+                st["regs"].pop(r, None)
+        elif op == "undefined":
+            st["regs"][reg_of(arg)] = "undef"
+        elif op == "same_value":
+            st["regs"][reg_of(arg)] = "u"
+        elif op == "remember_state":
+            cur["stack"].append({"cfa": st["cfa"], "regs": dict(st["regs"])})
+            continue
+        elif op == "restore_state":
+            if cur["stack"]:
+                saved = cur["stack"].pop()
+                st["cfa"], st["regs"] = saved["cfa"], saved["regs"]
+                cur["st"] = st
+        else:
+            st["cfa"] = "?"
+        if cur["kind"] == "fde":
+            cur["rows"].append((cur["loc"], snapshot(st)))
     return fdes
 
 
@@ -288,7 +349,9 @@ def check_row(st, row, errors, where):
         errors.append(f"{where}: return-address rule {row.get('ra')}")
     for reg in CALLEE:
         rule = row.get(reg, "u")
-        if rule == "u":
+        if rule == "undef":
+            errors.append(f"{where}: {reg} rule undefined: the caller's value is lost")
+        elif rule == "u":
             if reg not in st.holds:
                 errors.append(f"{where}: {reg} rule u but its entry value is lost")
         else:
