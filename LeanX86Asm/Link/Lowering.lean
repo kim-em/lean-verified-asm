@@ -530,10 +530,10 @@ indirect one.
 
 The return address is that of the six-byte `call *sym@GOTPCREL(%rip)` as assembled. When `sym`
 binds locally, GNU `ld` relaxes it to a five-byte direct call padded to six bytes, as selected
-by `-z call-nop=…`: the supported modes put the padding before the call (`prefix-addr`, an
-`addr32` prefix, which is `ld`'s default on x86-64, and `prefix-BYTE`), so the call still ends
-at `ret`. The `suffix-nop` and `suffix-BYTE` modes put a one-byte `nop` after the call, so the
-pushed address is one byte before `ret`; they are not covered. -/
+by `-z call-nop=…`. Only `ld`'s x86-64 default, `prefix-addr` (`addr32 call`, which still ends
+at `ret`), is covered. Not covered: `suffix-nop` and `suffix-BYTE` (`call; nop`: the pushed
+address is one byte before `ret`), and `prefix-BYTE` in general, since `ld` writes whatever byte
+is requested (`prefix-0xf0` gives `lock call`, which faults before pushing anything). -/
 theorem call_correct (cm : CodeModel) [l : WellFormedLayout (cm.call pre sym ++ rest)]
     (hplace : ∀ x, (cm.call pre sym ++ rest).toExecutable.labels.label? x = M.defAddr x)
     (a : Int64) (hbind : M.bind sym = some a)

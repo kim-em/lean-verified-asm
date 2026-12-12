@@ -6,6 +6,7 @@ module
 
 public import LeanX86Asm.Program.X86
 public import LeanX86Asm.Program.Check
+public import Std.Data.HashMap.Lemmas
 
 /-!
 # Code models
@@ -542,6 +543,43 @@ def SymInfo.of (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol) (
   { pre := cm.indirectName syms l, nullable := nullableName syms l,
     here := defs[l]?.any (·.sec == sec), global := globalName syms l, weak := weakName syms l }
 
+/-- What the checker knows of `l` given its symbol-table entry `o` (the first symbol named `l`,
+if any): the same as `SymInfo.of`, without searching the table (`SymInfo.of_eq_ofEntry`). -/
+def SymInfo.ofEntry (defs : Std.HashMap String Check.LabelDef) (cm : CodeModel)
+    (sec : SectionName) (l : Kraken.Label) (o : Option Symbol) : SymInfo :=
+  { pre := (o.any (·.preemptible cm)) || o.any (·.nullable), nullable := o.any (·.nullable),
+    here := defs[l]?.any (·.sec == sec), global := o.any (·.binding != .local),
+    weak := o.any (·.binding == .weak) }
+
+theorem SymInfo.of_eq_ofEntry (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol)
+    (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
+    SymInfo.of defs syms cm sec l = SymInfo.ofEntry defs cm sec l (syms.find? (·.name == l)) := by
+  simp only [SymInfo.of, SymInfo.ofEntry, CodeModel.indirectName, CodeModel.preemptibleName,
+    nullableName, globalName, weakName]
+  cases syms.find? (·.name == l) <;> rfl
+
+/-- The symbol table indexed by name, built once: each name maps to its first entry. -/
+def symIndex (syms : List Symbol) : Std.HashMap String Symbol :=
+  syms.foldr (fun s m => m.insert s.name s) {}
+
+theorem symIndex_get (syms : List Symbol) (l : String) :
+    (symIndex syms)[l]? = syms.find? (·.name == l) := by
+  induction syms with
+  | nil => simp [symIndex]
+  | cons s ss ih =>
+    simp only [symIndex, List.foldr_cons] at ih ⊢
+    rw [Std.HashMap.getElem?_insert, ih, List.find?_cons]
+    by_cases h : s.name = l
+    · simp [h]
+    · have h' : (s.name == l) = false := by simpa using h
+      simp [h']
+
+/-- `SymInfo.of` through the index. -/
+theorem SymInfo.of_eq_index (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol)
+    (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
+    SymInfo.of defs syms cm sec l = SymInfo.ofEntry defs cm sec l (symIndex syms)[l]? := by
+  rw [symIndex_get, SymInfo.of_eq_ofEntry]
+
 /-- What the checker knows of `l` for a reference in section `sec` of `p` under `cm`. -/
 def Program.symInfo (p : Program x86_64) (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
     SymInfo :=
@@ -598,9 +636,11 @@ def narrowInRange (cum : Array (Option Nat)) (si i n : Nat) (ldef : Option Check
 
 /-- Whether the folded difference `a - b` in field `f` provably fits: with both labels in the
 same fragment, by the span between them (and its sign); otherwise by the bound on their
-section's size (`bounds`, from `Check.sectionBounds`). -/
+section's size (`bounds`, from `Check.sectionBounds`). With `nonneg`, the difference must also
+be provably non-negative (`a` at or after `b` in one fragment). -/
 def diffFits (cums : Array (Array (Option Nat))) (bounds : Std.HashMap String Nat)
-    (defs : Std.HashMap String Check.LabelDef) (f : Field) (a b : Kraken.Label) : Bool :=
+    (defs : Std.HashMap String Check.LabelDef) (f : Field) (a b : Kraken.Label)
+    (nonneg : Bool := false) : Bool :=
   match defs[a]?, defs[b]? with
   | some da, some db =>
     match da.pos, db.pos with
@@ -608,10 +648,10 @@ def diffFits (cums : Array (Array (Option Nat))) (bounds : Std.HashMap String Na
       if sa == sb then
         let cum := cums[sa]?.getD #[]
         if ja ≥ jb then (spanBound cum jb ja).any fun d => f.fits 0 d
-        else (spanBound cum ja jb).any fun d => f.fits (-(d : Int)) 0
+        else !nonneg && (spanBound cum ja jb).any fun d => f.fits (-(d : Int)) 0
       else
         let d : Int := bounds.getD da.sec.name 0
-        f.fits (-d) d
+        !nonneg && f.fits (-d) d
     | _, _ => false
   | _, _ => false
 
@@ -622,6 +662,7 @@ hold. -/
 def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool := false) :
     List CheckError :=
   let defs := (labelDefs p).1
+  let idx := symIndex p.symbols
   let cums : Array (Array (Option Nat)) := (p.sections.map fun s => cumBounds s.items).toArray
   let bounds := sectionBounds p
   p.sections.zipIdx.flatMap fun (s, si) =>
@@ -629,7 +670,7 @@ def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool :
     let cum := cums[si]?.getD #[]
     s.items.zipIdx.flatMap fun (it, ii) =>
       let pos := Pos.item si ii
-      let info := SymInfo.of defs p.symbols cm s.name
+      let info := fun l => SymInfo.ofEntry defs cm s.name l idx[l]?
       let refs : List Ref := match it with
         | .kraken (.instr i) => X86.instrRefList i
         | .kraken (.word n e) => (X86.wordRef n e).toList
@@ -653,13 +694,16 @@ def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool :
           | .abs .. => none
         | _ => []
       -- A label difference `as` folds into an instruction field must fit it (data words: the
-      -- structural checker).
+      -- structural checker). In the 8-bit immediates of shifts, `bt` and the like (`Ctx.imm8`)
+      -- `as` rejects a negative value it knows when parsing ("operand type mismatch for `shl`"),
+      -- so there the difference must be provably non-negative.
       let foldedRange : List CheckError := match it with
         | .kraken (.instr i) =>
           let aw := match i with | .regular aw .. | .avx aw .. => aw
           (X86.instrConsts i).filterMap fun
             | (c, .sub (.label a) (.label b)) =>
-              if diffFits cums bounds defs (X86.ctxField aw (X86.isNarrowLea i) c) a b then none
+              if diffFits cums bounds defs (X86.ctxField aw (X86.isNarrowLea i) c) a b
+                  (nonneg := c == .imm8) then none
               else some ⟨pos, .foldedOutOfRange a b⟩
             | _ => none
         | _ => []

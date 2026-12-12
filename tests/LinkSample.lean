@@ -206,11 +206,13 @@ def nops (n : Nat) : Item x86_64 := .kraken (.byteArray ⟨Array.replicate n 0x9
 def gottpoffLea (l : String) : Item x86_64 :=
   ins (.lea (.low .rax .W64) (Emit.ripRel (.sym .gottpoff l)))
 
-/-- `n` adjacent `jrcxz .Lk; .Lk:` pairs, each branch to the next item: a performance smoke test
-of the short-branch check (linear in the program size). -/
+/-- `n` adjacent `jrcxz .Lk; .Lk:` pairs, each branch to the next item, and one (unrelated,
+undefined) symbol declaration per branch: a performance smoke test of the short-branch check
+(linear in the program size, symbol table included). -/
 def branchPairs (n : Nat) : Program x86_64 :=
   { sections := [⟨.text, (List.range n).flatMap (fun k => [jrcxz s!".Lp{k}", Item.label s!".Lp{k}"])
-      ++ [ret]⟩], symbols := [] }
+      ++ [ret]⟩],
+    symbols := (List.range n).map fun k => { name := s!"lx_s{k}", type := .object } }
 
 /-- One-reference programs `checkCodeModel cm` rejects, with the error and a name; the linker
 must reject them too. -/

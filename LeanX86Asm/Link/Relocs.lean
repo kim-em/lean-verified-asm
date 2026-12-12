@@ -82,11 +82,13 @@ def unencoded (it : Item x86_64) : List ErrorKind :=
 whose relocations are unknown, as errors at their items. -/
 def Program.relocErrors (p : Program x86_64) (cm : CodeModel) : List CheckError :=
   let defs := (Check.labelDefs p).1
+  let idx := symIndex p.symbols
   p.sections.zipIdx.flatMap fun (s, si) =>
     s.items.zipIdx.flatMap fun (it, ii) =>
       (unencoded it).map (⟨.item si ii, ·⟩) ++
       (itemFixups it).filterMap fun f =>
-        if f.allowed cm it.isInstr (SymInfo.of defs p.symbols cm s.name f.symbol) then none
+        if f.allowed cm it.isInstr (SymInfo.ofEntry defs cm s.name f.symbol idx[f.symbol]?) then
+          none
         else some ⟨.item si ii, .relocKind f.symbol f.kind.elfName⟩
 
 /-- The link checker: the code-model errors and, at other positions, the emitted relocations the
@@ -123,7 +125,7 @@ theorem Program.allowed_of_relocErrors {p : Program x86_64} {cm : CodeModel}
   obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hit
   have := List.filterMap_eq_nil_iff.mp (List.append_eq_nil_iff.mp h).2 f hf
   simp only [ite_eq_left_iff, reduceCtorEq, imp_false, Bool.not_eq_true] at this
-  simpa [Program.symInfo] using this
+  simpa [Program.symInfo, SymInfo.of_eq_index] using this
 
 /-- If the link checker finds nothing, every instruction of the program with a symbolic operand
 is encoded, so `itemFixups` has all its relocations. -/

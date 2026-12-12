@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # Mutation check of the code-model rules: disables each rule (or emitter choice) in turn and
-# checks that a `#guard` of tests/LinkTests.lean fails. A mutation counts as caught only then;
-# any other build error (compilation, dependency, toolchain) is reported as a build failure, and
-# both a surviving mutation and a build failure fail the script. Restores every file.
+# checks that a `#guard` of tests/LinkTests.lean fails. A mutation counts as caught only when
+# Lake exits normally with status 1 and only guard failures are reported. A signal, another
+# exit status, any other error (compilation, dependency, toolchain) or a failure without a
+# reported guard is a build failure; a mutation survives only if the build succeeds. Surviving
+# mutations and build failures both fail the script. Restores every file.
 # Usage: tests/link-mutations.py (from anywhere in the repository).
 import os, re, subprocess, sys
 W=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -20,7 +22,8 @@ muts=[
  ('merge-pcrel', CM, '(if sec.flags.merge then some (.mergeFolded l) else none)', 'none'),
  ('rel8-range', CM, '!narrowInRange cum si ii n defs[r.sym]? r.addend', 'false'),
  ('align-unbounded', CM, 'if k ≤ maxLog2Align then some (2 ^ k - 1) else none', 'if k ≤ maxLog2Align then some (2 ^ k - 1) else some 0'),
- ('folded-range', CM, 'if diffFits cums bounds defs (X86.ctxField aw (X86.isNarrowLea i) c) a b then none', 'if true then none'),
+ ('folded-range', CM, 'if diffFits cums bounds defs (X86.ctxField aw (X86.isNarrowLea i) c) a b\n', 'if true || diffFits cums bounds defs (X86.ctxField aw (X86.isNarrowLea i) c) a b\n'),
+ ('imm8-nonneg', CM, '(nonneg := c == .imm8)', '(nonneg := false)'),
  ('nullable-plt', CM, 'else if si.nullable then some (.nullableDirect l)\n    else if r.addend', 'else if false then some (.nullableDirect l)\n    else if r.addend'),
  ('got-call', CM, '  | .got => [callMem (ripRel (.sym .got sym))]', '  | .got => [callq (.sym .plt sym)]'),
 ]
@@ -39,7 +42,7 @@ def build():
 
 # The unmutated tree must build and pass, or nothing below means anything.
 rc, guards, other = build()
-if rc != 0 or guards or other:
+if rc != 0 or guards or other:  # including a signal (negative exit)
     print(f'link-mutations: FAIL, the unmutated build fails (exit {rc}):')
     for l in (guards + other)[:10]: print('  ' + l)
     sys.exit(2)
@@ -55,15 +58,22 @@ for name, f, old, new in muts:
         rc, guards, other = build()
     finally:
         open(f, 'w').write(src)
-    if other:
-        # A compile, dependency or toolchain failure: no evidence that a test caught it.
-        print(f'{name}: BUILD-FAILURE (exit {rc}; {len(other)} non-guard errors, e.g. {other[0]})')
+    if rc not in (0, 1) or other or (rc == 1 and not guards) or (rc == 0 and guards):
+        # A signal, an abnormal exit, a compile, dependency or toolchain failure, or an
+        # unexplained one: no evidence that a test caught the mutation.
+        why = (f'terminated by signal {-rc}' if rc < 0 else
+               other[0] if other else
+               f'unexpected exit status {rc}' if rc not in (0, 1) else
+               'guard failures with exit 0' if rc == 0 else
+               'failed without a LinkTests guard failure')
+        print(f'{name}: BUILD-FAILURE (exit {rc}; {why})')
         broken.append(name)
     elif guards:
         print(f'{name}: caught by {len(guards)} LinkTests guard(s), e.g. {guards[0][7:].split(": ")[0]}')
         caught.append(name)
     else:
-        print(f'{name}: NOT CAUGHT (exit {rc}, no LinkTests guard failed)')
+        # Only reached for a successful build (exit 0, no errors).
+        print(f'{name}: NOT CAUGHT (the build succeeded)')
         survived.append(name)
     sys.stdout.flush()
 

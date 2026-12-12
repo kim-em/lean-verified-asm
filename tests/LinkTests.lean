@@ -358,23 +358,36 @@ def weakF (v : Visibility) : Symbol := { name := "wf", binding := .weak, visibil
   [.narrowReference ".Lf"]
 
 -- A folded label difference in an instruction field must fit it: `as` accepts
--- `shlq $.Lb-.La, %rax` with the labels 255 bytes apart and rejects it at 256. Negative values
--- are checked against the signed range: `-128` is accepted, `-129` rejected (an over-rejection:
--- `as` accepts down to `-255` in a 1-byte field).
+-- `shlq $.Lb-.La, %rax` with the labels 255 bytes apart and rejects it at 256, with the labels
+-- before or after the instruction. In the 8-bit immediates of shifts and `bt` (`Ctx.imm8`) it
+-- also rejects a negative difference it knows while parsing (labels before the instruction:
+-- "operand type mismatch"), so the checker requires a provably non-negative one there, in
+-- either order (an over-rejection when the labels follow).
 def shlDiff (a b : String) : Item x86_64 :=
   ins (.shl (.reg (.low .rax .W64)) (.imm8 (.sub (.label a) (.label b))))
 def apart (n : Nat) : Section x86_64 := ⟨.data, [Item.label ".La", Item.zero n, Item.label ".Lb"]⟩
-#guard kindsCM .pie [⟨.text, [shlDiff ".Lb" ".La"]⟩, apart 255] [] == []
-#guard kindsCM .pie [⟨.text, [shlDiff ".Lb" ".La"]⟩, apart 256] [] ==
-  [.foldedOutOfRange ".Lb" ".La"]
-#guard kindsCM .pie [⟨.text, [shlDiff ".La" ".Lb"]⟩, apart 128] [] == []
-#guard kindsCM .pie [⟨.text, [shlDiff ".La" ".Lb"]⟩, apart 129] [] ==
+def shlProg (a b : String) (n : Nat) (labelsFirst : Bool) : List (Section x86_64) :=
+  if labelsFirst then [apart n, ⟨.text, [shlDiff a b]⟩] else [⟨.text, [shlDiff a b]⟩, apart n]
+#guard [true, false].all fun first =>
+  kindsCM .pie (shlProg ".Lb" ".La" 255 first) [] == [] &&
+  kindsCM .pie (shlProg ".Lb" ".La" 256 first) [] == [.foldedOutOfRange ".Lb" ".La"] &&
+  kindsCM .pie (shlProg ".La" ".Lb" 1 first) [] == [.foldedOutOfRange ".La" ".Lb"] &&
+  kindsCM .pie (shlProg ".La" ".Lb" 128 first) [] == [.foldedOutOfRange ".La" ".Lb"]
+-- In other narrow immediates a negative difference is fine (`movb $.La-.Lb, %al` assembles in
+-- both orders), within the signed range.
+def movbDiff (a b : String) : Item x86_64 :=
+  .instr (.regular .W64 .W8 (.mov (.reg (.low .rax .W8)) (.imm (.sub (.label a) (.label b)))) false)
+#guard kindsCM .pie [apart 128, ⟨.text, [movbDiff ".La" ".Lb"]⟩] [] == []
+#guard kindsCM .pie [apart 129, ⟨.text, [movbDiff ".La" ".Lb"]⟩] [] ==
   [.foldedOutOfRange ".La" ".Lb"]
--- Labels in different fragments of a section: bounded by the section's size.
-#guard kindsCM .pie [⟨.text, [shlDiff ".Lb" ".La"]⟩, ⟨.data, [Item.label ".La", Item.zero 60]⟩,
+-- Labels in different fragments of a section: bounded by the section's size, with unknown sign
+-- (so rejected in an `imm8`).
+#guard kindsCM .pie [⟨.text, [movbDiff ".Lb" ".La"]⟩, ⟨.data, [Item.label ".La", Item.zero 60]⟩,
     ⟨.text, []⟩, ⟨.data, [Item.label ".Lb"]⟩] [] == []
-#guard kindsCM .pie [⟨.text, [shlDiff ".Lb" ".La"]⟩, ⟨.data, [Item.label ".La", Item.zero 100]⟩,
+#guard kindsCM .pie [⟨.text, [movbDiff ".Lb" ".La"]⟩, ⟨.data, [Item.label ".La", Item.zero 100]⟩,
     ⟨.text, []⟩, ⟨.data, [Item.label ".Lb", Item.zero 100]⟩] [] == [.foldedOutOfRange ".Lb" ".La"]
+#guard kindsCM .pie [⟨.text, [shlDiff ".Lb" ".La"]⟩, ⟨.data, [Item.label ".La", Item.zero 60]⟩,
+    ⟨.text, []⟩, ⟨.data, [Item.label ".Lb"]⟩] [] == [.foldedOutOfRange ".Lb" ".La"]
 -- 32-bit fields hold any small-model difference.
 #guard kindsCM .pie [⟨.text, [ins (.mov (.reg (.low .rax .W64)) (.imm (.sub (.label ".Lb")
     (.label ".La"))))]⟩, apart 100000] [] == []
