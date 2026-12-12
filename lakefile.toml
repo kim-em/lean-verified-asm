@@ -1,6 +1,6 @@
 name = "lean-x86-64-asm"
 version = "0.1.0"
-defaultTargets = ["LeanX86Asm", "lean-x86asm"]
+defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse"]
 testDriver = "tests"
 
 [leanOptions]
@@ -40,3 +40,7 @@ globs = ["AuditFixture.Good"]
 name = "Kraken"
 git = "https://github.com/kim-em/kraken.git"
 rev = "5b766f986522444b2b51ffe829b71bb33c7208da"
+
+[[lean_lib]]
+name = "ModuleUse"
+srcDir = "tests"

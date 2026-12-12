@@ -12,7 +12,7 @@ public import Kraken.X64.Sep
 open Kraken (WellFormedLayout Labels label! label?_eq_some_addrOf)
 open Kraken.X64.Parser
 
-public section
+@[expose] public section
 
 /-!
 # Loading a constant-pool entry into an `xmm` register
@@ -34,13 +34,16 @@ namespace LeanX86Asm.Feasibility.ConstPool
 attribute [kstep] AvxOperation.interp MachineData.movScalar
 
 /-- The vector registers a legacy SSE (non-EVEX) encoding can name: `%xmm0`–`%xmm15`. -/
-def LegacyXmm : RegMm → Prop
+def isLegacyXmm : RegMm → Bool
   | .mm0 | .mm1 | .mm2 | .mm3 | .mm4 | .mm5 | .mm6 | .mm7
-  | .mm8 | .mm9 | .mm10 | .mm11 | .mm12 | .mm13 | .mm14 | .mm15 => True
-  | _ => False
+  | .mm8 | .mm9 | .mm10 | .mm11 | .mm12 | .mm13 | .mm14 | .mm15 => true
+  | _ => false
 
-/-- Load the constant `c` into `%xmm{r}` from a one-entry pool. -/
-def constLoad (r : RegMm) (c : Int64) : Program := ⸨prog|
+/-- A register `%xmm0`–`%xmm15`, the only ones legacy `movsd` can encode. -/
+abbrev LegacyXmm := { r : RegMm // isLegacyXmm r = true }
+
+/-- The pool load for any vector register index; `constLoad` restricts it to encodable ones. -/
+def constLoadAt (r : RegMm) (c : Int64) : Program := ⸨prog|
 start:
   movsd .LC0(%rip), %❰AvxReg.xmm r❱
   jmp done
@@ -89,10 +92,10 @@ theorem replaceLow_hi (o : BitVec 512) (v : BitVec 128) :
 /-- `%xmm{r}`'s bits 63:0 hold the pool's 64 bits and bits 127:64 are cleared; bits 511:128 of
 `%zmm{r}` and every other vector register are unchanged; so are the general-purpose registers,
 the flags, DF, the segment bases and memory. -/
-theorem constLoad_correct (r : RegMm) (_hr : LegacyXmm r) (c : Int64)
-    [WellFormedLayout (constLoad r c)] (R : DataMem → Prop) :
-    FragmentSpec (constLoad r c)
-      (fun s => let := (constLoad r c).toExecutable.labels
+theorem constLoadAt_correct (r : RegMm) (c : Int64)
+    [WellFormedLayout (constLoadAt r c)] (R : DataMem → Prop) :
+    FragmentSpec (constLoadAt r c)
+      (fun s => let := (constLoadAt r c).toExecutable.labels
         s.dmem =⋆ Eq ((Int.toBytes 8 c.toInt).At (label! ".LC0").toBitVec) ⋆ R)
       (fun s s' =>
         (s'.zmms.get512 r).extractLsb' 0 64 = c.toBitVec ∧
@@ -101,11 +104,10 @@ theorem constLoad_correct (r : RegMm) (_hr : LegacyXmm r) (c : Int64)
         (∀ r', r' ≠ r → s'.zmms.get512 r' = s.zmms.get512 r') ∧
         s'.regs = s.regs ∧ s'.status = s.status ∧ s'.df = s.df ∧
         s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) := by
-  -- `_hr` is an encodability condition only: Kraken's semantics accepts any `RegMm` here.
   intro s h_mem
   -- Run to the exact final state first (`kstep` would unfold `extractLsb'` in the postcondition).
   refine eventually_weaken _
-    (fun st => st.pc = (constLoad r c).toExecutable.addrOf (constLoad r c).length ∧
+    (fun st => st.pc = (constLoadAt r c).toExecutable.addrOf (constLoadAt r c).length ∧
       st.data = s.setAvxLegacyReg (.xmm r) (c.toBitVec.setWidth 128)) _ _ ?_ ?_
   · rintro ⟨_, _⟩ ⟨hpc, rfl⟩
     refine ⟨hpc, ?_, ?_, ?_, fun r' h => get512_set512_ne _ _ h, rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -118,8 +120,8 @@ theorem constLoad_correct (r : RegMm) (_hr : LegacyXmm r) (c : Int64)
       (BitVec.ofInt 64 X.toInt + BitVec.ofInt 64 0 + BitVec.ofInt 64 (Y - X).toInt).setWidth 64 =
         Y.toBitVec := by
     grind
-  change Eventually (step1 (constLoad r c).toExecutable) _
-    ⟨s, (constLoad r c).toExecutable.startAddr⟩
+  change Eventually (step1 (constLoadAt r c).toExecutable) _
+    ⟨s, (constLoadAt r c).toExecutable.startAddr⟩
   rw [← Kraken.Executable.addrOf_zero]
   sym =>
   kstep
@@ -127,12 +129,31 @@ theorem constLoad_correct (r : RegMm) (_hr : LegacyXmm r) (c : Int64)
     tactic =>
       dsimp only [AddressSize.address_size, Width.bits]
       rw [h_addr, ← Labels.label!_of_label?
-        (label?_eq_some_addrOf (p := constLoad r c) (lbl := ".LC0") rfl)]
+        (label?_eq_some_addrOf (p := constLoadAt r c) (lbl := ".LC0") rfl)]
       exact h_mem
   case h_len => exact Int.toBytes_length 8 _
   kstep
   tactic =>
   refine .done _ ⟨rfl, ?_⟩
   rw [show c.toInt = c.toBitVec.toInt from rfl, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
+
+/-- Load the constant `c` into `%xmm{r}` (`%xmm0`–`%xmm15`) from a one-entry pool. -/
+def constLoad (r : LegacyXmm) (c : Int64) : Program := constLoadAt r.1 c
+
+/-- `constLoad` loads exactly the constant's bits: bits 63:0 of `%xmm{r}` hold `c`, bits 127:64
+are cleared, bits 511:128 and every other register, flag and memory byte are unchanged. -/
+theorem constLoad_correct (r : LegacyXmm) (c : Int64)
+    [l : WellFormedLayout (constLoad r c)] (R : DataMem → Prop) :
+    FragmentSpec (constLoad r c)
+      (fun s => let := (constLoad r c).toExecutable.labels
+        s.dmem =⋆ Eq ((Int.toBytes 8 c.toInt).At (label! ".LC0").toBitVec) ⋆ R)
+      (fun s s' =>
+        (s'.zmms.get512 r.1).extractLsb' 0 64 = c.toBitVec ∧
+        (s'.zmms.get512 r.1).extractLsb' 64 64 = 0 ∧
+        (s'.zmms.get512 r.1).extractLsb' 128 384 = (s.zmms.get512 r.1).extractLsb' 128 384 ∧
+        (∀ r', r' ≠ r.1 → s'.zmms.get512 r' = s.zmms.get512 r') ∧
+        s'.regs = s.regs ∧ s'.status = s.status ∧ s'.df = s.df ∧
+        s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) :=
+  @constLoadAt_correct r.1 c l R
 
 end LeanX86Asm.Feasibility.ConstPool

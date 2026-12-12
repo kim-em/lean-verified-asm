@@ -11,6 +11,9 @@
 ## Available
 
 - `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
+- Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
+  `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit.
+  The structured program type with sections and symbols comes in milestone 4.
 
 ## Waiting on
 

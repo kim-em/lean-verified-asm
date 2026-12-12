@@ -24,6 +24,13 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | `%fs:`/`%gs:` segment overrides, `fsBase`/`gsBase` | `x64-fs-segment` | on the fork | `lea` ignores the base; asm runner sets bases with `arch_prctl` |
 | legacy `movd`/`movq`/`movss`/`movsd`/`movapd` | `x64-sse-moves` | on the fork | upper lanes kept (legacy SSE) |
 
+Commits made directly on `integration` (interactions between topic branches, carried by the
+second of the two branches when that one is offered upstream):
+
+| Change | Commit | Carried by | Status |
+|---|---|---|---|
+| `cmpxchg16b` uses `MachineData.linear` (segment base) for its alignment check, load and store | `5b766f986` | whichever of `x64-xadd-cmpxchg` / `x64-fs-segment` is offered second (its `lock` tests also need `x64-lock-prefix`) | on the fork |
+
 All branches are based on `bump/v4.37.0-rc2` and run Kraken's CI on the fork. None has been offered upstream yet.
 
 ## Kraken gaps found by the feasibility proofs

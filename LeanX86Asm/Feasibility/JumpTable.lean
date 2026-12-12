@@ -13,7 +13,7 @@ open Kraken (WellFormedLayout Labels label! label? label?_eq_some_addrOf)
 open Kraken.X64.Parser
 open Std.ExtHashMap
 
-public section
+@[expose] public section
 
 /-!
 # Relative jump-table dispatch

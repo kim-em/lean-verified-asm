@@ -17,7 +17,7 @@ transported.
 
 open Kraken (Layout WellFormedLayout)
 
-public section
+@[expose] public section
 
 namespace LeanX86Asm.Feasibility
 

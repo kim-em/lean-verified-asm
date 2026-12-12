@@ -52,7 +52,7 @@ open Kraken.X64.Stack
 open Kraken.X64.SysV
 open Std.ExtHashMap
 
-public section
+@[expose] public section
 
 namespace LeanX86Asm.Feasibility.Frame
 
