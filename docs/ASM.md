@@ -1348,8 +1348,9 @@ theorems about the code.
   or `DynSize.imm n`, `n < 2^31`) bytes aligned to `2^k`, `k = max 4 log2Align ≤ 30`, below
   `%rsp`; `%dst` gets the block. The new `%rsp` is `dynTarget C N k O = ((C - N) & -2^k) - O`
   (`C` the old `%rsp`, `O` the outgoing-argument area), so it stays 16-aligned and later calls
-  find their stack arguments below the block. The word below `%rsp` is read first and every
-  page moved past is probed (stack-clash protection); a size that would wrap the stack pointer
+  find their stack arguments below the block. Unless the distance moved is zero (then nothing is
+  touched), the byte below `%rsp` is read first and every page moved past is probed
+  (stack-clash protection); a size that would wrap the stack pointer
   traps (`ud2`) before `%rsp` moves. Clobbers `%rsp`, `%r11`, `%dst` and the flags. `lbl` is a
   fresh label prefix.
 * `Frame.alloca`: `dynAlloc` without a mark; the epilogue frees the block.

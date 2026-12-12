@@ -10,6 +10,7 @@ import Kraken.X64.Parser
 public import Kraken.X64.Sep
 public import LeanX86Asm.Frame.Spec
 public import LeanX86Asm.Step
+public import LeanX86Asm.Feasibility.JumpTable
 
 /-!
 # The dynamic area: contracts
@@ -106,70 +107,74 @@ theorem addrM8u (v : UInt64) : BitVec.setWidth 64 (BitVec.ofInt 64 (BitVec.ofNat
 theorem imm_val (n : Nat) : BitVec.setWidth 64 (Int64.ofNat n).toBitVec = BitVec.ofNat 64 n := by
   simp
 
-theorem probe_split {m : Mem 64} {d : Nat} {C P : BitVec 64} {F : Mem 64 → Prop}
+theorem probe_splitN {m : Mem 64} {d w : Nat} {C P : BitVec 64} {F : Mem 64 → Prop}
     (hm : m =⋆ Reserve d C ⋆ F) (hdC : d ≤ C.toNat) (hlo : C.toNat - d ≤ P.toNat)
-    (hhi : P.toNat + 8 ≤ C.toNat) :
-    ∃ bs : List UInt8, ∃ G : Mem 64 → Prop, bs.length = 8 ∧ (m =⋆ Eq (bs.At P) ⋆ G) ∧
-      ∀ m', (m' =⋆ Owned 8 P ⋆ G) → (m' =⋆ Reserve d C ⋆ F) := by
+    (hhi : P.toNat + w ≤ C.toNat) :
+    ∃ bs : List UInt8, ∃ G : Mem 64 → Prop, bs.length = w ∧ (m =⋆ Eq (bs.At P) ⋆ G) ∧
+      ∀ m', (m' =⋆ Owned w P ⋆ G) → (m' =⋆ Reserve d C ⋆ F) := by
   have hC := C.isLt
   obtain ⟨a, ha⟩ : ∃ a, a = P.toNat - (C.toNat - d) := ⟨_, rfl⟩
-  obtain ⟨b, hb⟩ : ∃ b, b = C.toNat - P.toNat - 8 := ⟨_, rfl⟩
-  have hd : d = a + (8 + b) := by omega
-  have hsplit : Reserve d C = Owned a (C - .ofNat 64 d) ⋆ (Owned 8 P ⋆ Owned b (P + 8)) := by
-    have e0 : Owned d (C - .ofNat 64 d) = Owned (a + (8 + b)) (C - .ofNat 64 d) := by rw [← hd]
+  obtain ⟨b, hb⟩ : ∃ b, b = C.toNat - P.toNat - w := ⟨_, rfl⟩
+  have hd : d = a + (w + b) := by omega
+  have hsplit : Reserve d C = Owned a (C - .ofNat 64 d) ⋆ (Owned w P ⋆ Owned b (P + .ofNat 64 w)) := by
+    have e0 : Owned d (C - .ofNat 64 d) = Owned (a + (w + b)) (C - .ofNat 64 d) := by rw [← hd]
     rw [Reserve, e0, Owned.split _ _ _ (by omega), Owned.split _ _ _ (by omega)]
     have e1 : C - BitVec.ofNat 64 d + BitVec.ofNat 64 a = P := by
       apply BitVec.eq_of_toNat_eq
       simp only [BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat]
       omega
-    rw [e1]; rfl
+    rw [e1]
   rw [hsplit] at hm
-  let G := Owned a (C - .ofNat 64 d) ⋆ (Owned b (P + 8) ⋆ F)
-  have hm' : m =⋆ Owned 8 P ⋆ G := by simp only [G]; ecancel
+  let G := Owned a (C - .ofNat 64 d) ⋆ (Owned b (P + .ofNat 64 w) ⋆ F)
+  have hm' : m =⋆ Owned w P ⋆ G := by simp only [G]; ecancel
   obtain ⟨bs, hbs, h1⟩ := Owned.elim hm'
   refine ⟨bs, G, hbs, h1, fun m' h' => ?_⟩
   rw [hsplit]
   simp only [G] at h'
   ecancel
 
+theorem probe_split {m : Mem 64} {d : Nat} {C P : BitVec 64} {F : Mem 64 → Prop}
+    (hm : m =⋆ Reserve d C ⋆ F) (hdC : d ≤ C.toNat) (hlo : C.toNat - d ≤ P.toNat)
+    (hhi : P.toNat + 8 ≤ C.toNat) :
+    ∃ bs : List UInt8, ∃ G : Mem 64 → Prop, bs.length = 8 ∧ (m =⋆ Eq (bs.At P) ⋆ G) ∧
+      ∀ m', (m' =⋆ Owned 8 P ⋆ G) → (m' =⋆ Reserve d C ⋆ F) :=
+  probe_splitN hm hdC hlo hhi
+
 set_option maxHeartbeats 1000000 in
-theorem dynLoop_run (size : DynSize) (k O : Nat) (lbl : String)
+/-- The probe loop from its conditional branch (index 12), with the flags of
+`cmpq $4096, %r11` (`R` the remaining distance). -/
+theorem dynLoop_run12 (size : DynSize) (k O : Nat) (lbl : String)
     [WellFormedLayout (dynAllocProg size k O lbl)]
     (C T : BitVec 64) (d : Nat) (F : Mem 64 → Prop) (post : MachineState → Prop)
     (hTd : C.toNat - d ≤ T.toNat) (hdC : d ≤ C.toNat) :
     ∀ R : Nat, ∀ s : MachineData, ∀ X : BitVec 64,
       s.regs.rsp.toBitVec = X → s.regs.r11.toBitVec = BitVec.ofNat 64 R → R ≤ X.toNat →
       X.toNat - R = T.toNat → X.toNat ≤ C.toNat → (s.dmem =⋆ Reserve d C ⋆ F) →
+      s.status.cf = decide (R < 4096) →
       (∀ s' : MachineData, (∃ v, s'.regs = { s.regs with rsp := .ofBitVec T, r11 := v }) →
         s'.zmms = s.zmms → s'.df = s.df → s'.fsBase = s.fsBase → s'.gsBase = s.gsBase →
         (s'.dmem =⋆ Reserve d C ⋆ F) →
-        post ⟨s', (dynAllocProg size k O lbl).toExecutable.addrOf 20⟩) →
+        post ⟨s', (dynAllocProg size k O lbl).toExecutable.addrOf 22⟩) →
       Eventually (step1 (dynAllocProg size k O lbl).toExecutable) post
-        ⟨s, (dynAllocProg size k O lbl).toExecutable.addrOf 9⟩ := by
+        ⟨s, (dynAllocProg size k O lbl).toExecutable.addrOf 12⟩ := by
   intro R
   induction R using Nat.strongRecOn with
   | _ R ih =>
-  intro s X hX hR hRX hXT hXC hm hpost
+  intro s X hX hR hRX hXT hXC hm hcf hpost
   have hXlt := X.isLt
   have hXn : s.regs.rsp.toNat = X.toNat := by rw [← UInt64.toNat_toBitVec, hX]
-  cases size
-  all_goals
-    have hih := Hide.mk ih
+  refine step1_jcc (k := 12) (j := 20) (cc := .c) (lbl := lbl ++ "_last") ?_ ?_ ?_
+  · cases size <;> rfl
+  · cases size <;>
+      simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
+  simp only [CondCode.interp, hcf]
+  split
+  next hc =>
+    have hR4 : R < 4096 := by simpa using hc
     have hp := Hide.mk hpost
     clear ih hpost
-    sym =>
-    kstep 1
-    tactic =>
-    refine step1_jcc (k := 11) (j := 18) (cc := .c) (lbl := lbl ++ "_done") ?_ ?_ ?_
-    · rfl
-    · simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
-    simp (config := { zetaDelta := true }) only [CondCode.interp, sub_borrow, ofNat_shift0, hR]
-    have h4 : (BitVec.setWidth 64 (Int64.ofNat probeInterval).toBitVec) = 4096#64 := rfl
-    rw [h4]
-    split
-    next hc =>
-      have hR4 : R < 4096 := by
-        simp only [decide_eq_true_eq, BitVec.toNat_ofNat] at hc; omega
+    cases size
+    all_goals
       sym =>
       kstep 1
       tactic =>
@@ -181,14 +186,17 @@ theorem dynLoop_run (size : DynSize) (k O : Nat) (lbl : String)
       apply BitVec.eq_of_toNat_eq
       simp only [BitVec.toNat_sub, BitVec.toNat_ofNat]
       omega
-    next hc =>
-      have hR4 : 4096 ≤ R := by
-        simp only [decide_eq_true_eq, BitVec.toNat_ofNat] at hc
-        omega
-      have hX4 : 4096 ≤ X.toNat := by omega
-      have hP : (X - 4096#64).toNat = X.toNat - 4096 := by
-        rw [BitVec.toNat_sub]; simp only [BitVec.toNat_ofNat]; omega
-      obtain ⟨bs, G, hbs, hmem1, hback⟩ := probe_split (P := X - 4096#64) hm hdC (by omega) (by omega)
+  next hc =>
+    have hR4 : 4096 ≤ R := by simp only [decide_eq_true_eq] at hc; omega
+    have hX4 : 4096 ≤ X.toNat := by omega
+    have hP : (X - 4096#64).toNat = X.toNat - 4096 := by
+      rw [BitVec.toNat_sub]; simp only [BitVec.toNat_ofNat]; omega
+    obtain ⟨bs, G, hbs, hmem1, hback⟩ := probe_split (P := X - 4096#64) hm hdC (by omega) (by omega)
+    have hih := Hide.mk ih
+    have hp := Hide.mk hpost
+    clear ih hpost
+    cases size
+    all_goals
       sym =>
       kstep 1
       kstep
@@ -205,11 +213,14 @@ theorem dynLoop_run (size : DynSize) (k O : Nat) (lbl : String)
       case h_len => exact hbs
       kstep 1
       tactic =>
-      refine step1_jmp (k := 15) (j := 9) (lbl := lbl ++ "_probe") (b := false) ?_ ?_ ?_
+      refine step1_jmp (k := 16) (j := 10) (lbl := lbl ++ "_probe") (b := false) ?_ ?_ ?_
       · rfl
       · simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
+      sym =>
+      kstep 1
+      tactic =>
       simp (config := { zetaDelta := true }) only [addr0', ofNat_shift0, sw4096]
-      refine hih.get (R - 4096) (by omega) _ (X - 4096#64) ?_ ?_ (by omega) (by omega) (by omega) ?_ ?_
+      refine hih.get (R - 4096) (by omega) _ (X - 4096#64) ?_ ?_ (by omega) (by omega) (by omega) ?_ ?_ ?_
       · show s.regs.rsp.toBitVec - 4096#64 = X - 4096#64
         rw [hX]
       · show s.regs.r11.toBitVec - 4096#64 = BitVec.ofNat 64 (R - 4096)
@@ -219,8 +230,42 @@ theorem dynLoop_run (size : DynSize) (k O : Nat) (lbl : String)
         omega
       · rw [hX]
         exact hback _ (Owned.intro (Mem.storeInt_sep _ 8 bs _ _ ⟨hmem1, hbs⟩ _) (Int.toBytes_length _ _))
+      · simp (config := { zetaDelta := true }) only [sub_borrow, ofNat_shift0, sw4096, hR, hX]
+        have hRlt : R < 2 ^ 64 := by have := X.isLt; omega
+        simp only [decide_eq_decide, BitVec.toNat_sub, BitVec.toNat_ofNat]
+        omega
       · rintro s' ⟨v, hv⟩ hz hd hf hg hm'
         exact hp.get s' ⟨v, by rw [hv]⟩ hz hd hf hg hm'
+
+set_option maxHeartbeats 1000000 in
+theorem dynLoop_run (size : DynSize) (k O : Nat) (lbl : String)
+    [WellFormedLayout (dynAllocProg size k O lbl)]
+    (C T : BitVec 64) (d : Nat) (F : Mem 64 → Prop) (post : MachineState → Prop)
+    (hTd : C.toNat - d ≤ T.toNat) (hdC : d ≤ C.toNat) :
+    ∀ R : Nat, ∀ s : MachineData, ∀ X : BitVec 64,
+      s.regs.rsp.toBitVec = X → s.regs.r11.toBitVec = BitVec.ofNat 64 R → R ≤ X.toNat →
+      X.toNat - R = T.toNat → X.toNat ≤ C.toNat → (s.dmem =⋆ Reserve d C ⋆ F) →
+      (∀ s' : MachineData, (∃ v, s'.regs = { s.regs with rsp := .ofBitVec T, r11 := v }) →
+        s'.zmms = s.zmms → s'.df = s.df → s'.fsBase = s.fsBase → s'.gsBase = s.gsBase →
+        (s'.dmem =⋆ Reserve d C ⋆ F) →
+        post ⟨s', (dynAllocProg size k O lbl).toExecutable.addrOf 22⟩) →
+      Eventually (step1 (dynAllocProg size k O lbl).toExecutable) post
+        ⟨s, (dynAllocProg size k O lbl).toExecutable.addrOf 10⟩ := by
+  intro R s X hX hR hRX hXT hXC hm hpost
+  have hp := Hide.mk hpost
+  clear hpost
+  have hRlt : R < 2 ^ 64 := by have := X.isLt; omega
+  cases size
+  all_goals
+    sym =>
+    kstep 1
+    tactic =>
+    refine dynLoop_run12 _ k O lbl C T d F post hTd hdC R _ X hX hR hRX hXT hXC hm ?_ ?_
+    · simp (config := { zetaDelta := true }) only [sub_borrow, ofNat_shift0, sw4096, hR]
+      simp only [decide_eq_decide, BitVec.toNat_ofNat]
+      omega
+    · intro s' h1 h2 h3 h4 h5 h6
+      exact hp.get s' h1 h2 h3 h4 h5 h6
 
 /-- The value of a dynamic size in a register file. -/
 def DynSize.value : DynSize → Reg64s → BitVec 64
@@ -240,39 +285,28 @@ theorem mask_val (k : Nat) : BitVec.setWidth 64 (-Int64.ofNat (2 ^ k)).toBitVec 
 set_option maxHeartbeats 1000000 in
 theorem dynHead_run_imm (n k O : Nat) (lbl : String)
     [WellFormedLayout (dynAllocProg (.imm n) k O lbl)]
-    (C : BitVec 64) (d : Nat) (F : Mem 64 → Prop) (post : MachineState → Prop)
+    (C : BitVec 64) (post : MachineState → Prop)
     (hn : n < 2 ^ 31) (hO : O < 2 ^ 31)
     (hN : n ≤ C.toNat) (hA : O ≤ ((C - BitVec.ofNat 64 n) &&& dynMask k).toNat)
-    (h8 : 8 ≤ d) (hdC : d ≤ C.toNat)
-    (s : MachineData) (hC : s.regs.rsp.toBitVec = C) (hm : s.dmem =⋆ Reserve d C ⋆ F)
+    (s : MachineData) (hC : s.regs.rsp.toBitVec = C)
     (hpost : ∀ s' : MachineData,
       s'.regs = { s.regs with r11 := .ofBitVec (C - dynTarget C (BitVec.ofNat 64 n) k O) } →
+      s'.status.zf = (C - dynTarget C (BitVec.ofNat 64 n) k O == 0#64) →
       s'.zmms = s.zmms → s'.df = s.df → s'.fsBase = s.fsBase → s'.gsBase = s.gsBase →
-      (s'.dmem =⋆ Reserve d C ⋆ F) →
+      s'.dmem = s.dmem →
       Eventually (step1 (dynAllocProg (.imm n) k O lbl).toExecutable) post
-        ⟨s', (dynAllocProg (.imm n) k O lbl).toExecutable.addrOf 9⟩) :
+        ⟨s', (dynAllocProg (.imm n) k O lbl).toExecutable.addrOf 8⟩) :
     Eventually (step1 (dynAllocProg (.imm n) k O lbl).toExecutable) post
       ⟨s, (dynAllocProg (.imm n) k O lbl).toExecutable.addrOf 0⟩ := by
   have hCn : s.regs.rsp.toNat = C.toNat := by rw [← UInt64.toNat_toBitVec, hC]
   have hClt := C.isLt
-  obtain ⟨bs, G, hbs, hmem1, hback⟩ := probe_split (P := C - 8#64) hm hdC
-    (by rw [BitVec.toNat_sub]; simp only [BitVec.toNat_ofNat]; omega)
-    (by rw [BitVec.toNat_sub]; simp only [BitVec.toNat_ofNat]; omega)
   have hp := Hide.mk hpost
-  have hb := Hide.mk hback
   have hh := Hide.mk (And.intro hn (And.intro hO (And.intro hN hA)))
-  have hm' := Hide.mk hm
-  clear hpost hback hn hO hN hA hm
+  clear hpost hn hO hN hA
   sym =>
-  kstep
-  case h_mem => tactic =>
-    simp (config := { zetaDelta := true })
-    rw [hC, show C + 18446744073709551608#64 = C - 8 by bv_omega]
-    exact hmem1
-  case h_len => exact hbs
   kstep 2
   tactic =>
-  refine step1_jcc (k := 3) (j := 16) (cc := .c) (lbl := lbl ++ "_overflow") ?_ ?_ ?_
+  refine step1_jcc (k := 2) (j := 17) (cc := .c) (lbl := lbl ++ "_overflow") ?_ ?_ ?_
   · rfl
   · simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
   simp (config := { zetaDelta := true }) only [CondCode.interp, sub_borrow, ofNat_shift0, imm_val, hC]
@@ -280,7 +314,7 @@ theorem dynHead_run_imm (n k O : Nat) (lbl : String)
   sym =>
   kstep 2
   tactic =>
-  refine step1_jcc (k := 6) (j := 16) (cc := .c) (lbl := lbl ++ "_overflow") ?_ ?_ ?_
+  refine step1_jcc (k := 5) (j := 17) (cc := .c) (lbl := lbl ++ "_overflow") ?_ ?_ ?_
   · rfl
   · simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
   simp (config := { zetaDelta := true }) only [CondCode.interp, sub_borrow, ofNat_shift0, imm_val,
@@ -291,39 +325,37 @@ theorem dynHead_run_imm (n k O : Nat) (lbl : String)
   sym =>
   kstep 2
   tactic =>
-  refine hp.get _ ?_ rfl rfl rfl rfl hm'.get
-  simp (config := { zetaDelta := true }) only [ofNat_shift0]
-  congr 1
-  apply UInt64.toBitVec_inj.mp
-  simp only [hC, dynTarget]
-  exact (BitVec.sub_eq_add_neg _ _).symm
+  refine hp.get _ ?_ ?_ rfl rfl rfl rfl rfl
+  · simp (config := { zetaDelta := true }) only [ofNat_shift0]
+    congr 1
+    apply UInt64.toBitVec_inj.mp
+    simp only [hC, dynTarget]
+    exact (BitVec.sub_eq_add_neg _ _).symm
+  · simp (config := { zetaDelta := true }) only [ofNat_shift0]
+    rw [hC, dynTarget, ← BitVec.sub_eq_add_neg]
+    rfl
 
 set_option maxHeartbeats 4000000 in
 theorem dynHead_run_reg (r : Reg64) (k O : Nat) (lbl : String)
     [WellFormedLayout (dynAllocProg (.reg r) k O lbl)]
-    (C N : BitVec 64) (d : Nat) (F : Mem 64 → Prop) (post : MachineState → Prop)
+    (C N : BitVec 64) (post : MachineState → Prop)
     (hr : r ≠ .rsp) (hr' : r ≠ .r11) (hO : O < 2 ^ 31)
     (hN : N.toNat ≤ C.toNat) (hA : O ≤ ((C - N) &&& dynMask k).toNat)
-    (h8 : 8 ≤ d) (hdC : d ≤ C.toNat)
     (s : MachineData) (hC : s.regs.rsp.toBitVec = C) (hNv : s.regs.get64 r = N)
-    (hm : s.dmem =⋆ Reserve d C ⋆ F)
     (hpost : ∀ s' : MachineData,
       s'.regs = { s.regs with r11 := .ofBitVec (C - dynTarget C N k O) } →
+      s'.status.zf = (C - dynTarget C N k O == 0#64) →
       s'.zmms = s.zmms → s'.df = s.df → s'.fsBase = s.fsBase → s'.gsBase = s.gsBase →
-      (s'.dmem =⋆ Reserve d C ⋆ F) →
+      s'.dmem = s.dmem →
       Eventually (step1 (dynAllocProg (.reg r) k O lbl).toExecutable) post
-        ⟨s', (dynAllocProg (.reg r) k O lbl).toExecutable.addrOf 9⟩) :
+        ⟨s', (dynAllocProg (.reg r) k O lbl).toExecutable.addrOf 8⟩) :
     Eventually (step1 (dynAllocProg (.reg r) k O lbl).toExecutable) post
       ⟨s, (dynAllocProg (.reg r) k O lbl).toExecutable.addrOf 0⟩ := by
   have hCn : s.regs.rsp.toNat = C.toNat := by rw [← UInt64.toNat_toBitVec, hC]
   have hClt := C.isLt
-  obtain ⟨bs, G, hbs, hmem1, -⟩ := probe_split (P := C - 8#64) hm hdC
-    (by rw [BitVec.toNat_sub]; simp only [BitVec.toNat_ofNat]; omega)
-    (by rw [BitVec.toNat_sub]; simp only [BitVec.toNat_ofNat]; omega)
   have hp := Hide.mk hpost
   have hh := Hide.mk (And.intro hO (And.intro hN hA))
-  have hm' := Hide.mk hm
-  clear hpost hO hN hA hm
+  clear hpost hO hN hA
   cases r
   all_goals first
     | exact absurd rfl hr
@@ -333,15 +365,9 @@ theorem dynHead_run_reg (r : Reg64) (k O : Nat) (lbl : String)
     clear hr hr'
     simp only [Reg64s.get64] at hNv
     sym =>
-    kstep
-    case h_mem => tactic =>
-      simp (config := { zetaDelta := true })
-      rw [hC, show C + 18446744073709551608#64 = C - 8 by bv_omega]
-      exact hmem1
-    case h_len => exact hbs
     kstep 2
     tactic =>
-    refine step1_jcc (k := 3) (j := 16) (cc := .c) (lbl := lbl ++ "_overflow") ?_ ?_ ?_
+    refine step1_jcc (k := 2) (j := 17) (cc := .c) (lbl := lbl ++ "_overflow") ?_ ?_ ?_
     · rfl
     · simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
     simp (config := { zetaDelta := true }) only [CondCode.interp, sub_borrow, ofNat_shift0, hC, hNv]
@@ -349,7 +375,7 @@ theorem dynHead_run_reg (r : Reg64) (k O : Nat) (lbl : String)
     sym =>
     kstep 2
     tactic =>
-    refine step1_jcc (k := 6) (j := 16) (cc := .c) (lbl := lbl ++ "_overflow") ?_ ?_ ?_
+    refine step1_jcc (k := 5) (j := 17) (cc := .c) (lbl := lbl ++ "_overflow") ?_ ?_ ?_
     · rfl
     · simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
     simp (config := { zetaDelta := true }) only [CondCode.interp, sub_borrow, ofNat_shift0,
@@ -360,15 +386,18 @@ theorem dynHead_run_reg (r : Reg64) (k O : Nat) (lbl : String)
     sym =>
     kstep 2
     tactic =>
-    refine hp.get _ ?_ rfl rfl rfl rfl hm'.get
-    simp (config := { zetaDelta := true }) only [ofNat_shift0]
-    congr 1
-    apply UInt64.toBitVec_inj.mp
-    simp only [hC, dynTarget]
-    exact (BitVec.sub_eq_add_neg _ _).symm
+    refine hp.get _ ?_ ?_ rfl rfl rfl rfl rfl
+    · simp (config := { zetaDelta := true }) only [ofNat_shift0]
+      congr 1
+      apply UInt64.toBitVec_inj.mp
+      simp only [hC, dynTarget]
+      exact (BitVec.sub_eq_add_neg _ _).symm
+    · simp (config := { zetaDelta := true }) only [ofNat_shift0]
+      rw [hC, dynTarget, ← BitVec.sub_eq_add_neg]
+      rfl
 
 theorem dynAllocProg_length (size : DynSize) (k O : Nat) (lbl : String) :
-    (dynAllocProg size k O lbl).length = 20 := by cases size <;> rfl
+    (dynAllocProg size k O lbl).length = 23 := by cases size <;> rfl
 
 /-- The side conditions on a size operand (`Frame.dynAlloc` checks them). -/
 def DynSize.ok : DynSize → Prop
@@ -396,15 +425,32 @@ theorem dynTarget_toNat (C N : BitVec 64) (k O : Nat) (hO : O < 2 ^ 31)
   have : O % 2 ^ 64 = O := Nat.mod_eq_of_lt (by omega)
   omega
 
-set_option maxHeartbeats 1000000 in
+theorem addrM1 (v : BitVec 64) : BitVec.setWidth 64 (BitVec.ofInt 64 (BitVec.ofNat 64 v.toNat).toInt +
+    BitVec.ofInt 64 0 + BitVec.ofInt 64 (-1 : Int64).toInt) = v - 1#64 := by
+  have : (-1 : Int64).toInt = -1 := by decide
+  rw [this]; simp; bv_omega
+
+/-- The final label of `dynAllocProg` takes no space. -/
+theorem dynAllocProg_addr22 (size : DynSize) (k O : Nat) (lbl : String)
+    [l : WellFormedLayout (dynAllocProg size k O lbl)] :
+    (dynAllocProg size k O lbl).toExecutable.addrOf 22 =
+      (dynAllocProg size k O lbl).toExecutable.addrOf (dynAllocProg size k O lbl).length := by
+  rw [dynAllocProg_length]
+  refine (Feasibility.JumpTable.addrOf_eq_of_zeroSize _ (a := 22) (b := 23) (by omega) ?_).symm
+  intro j h1 h2
+  obtain rfl : j = 22 := by omega
+  cases size <;> exact ⟨_, rfl, rfl⟩
+
+set_option maxHeartbeats 2000000 in
 /-- **`dynAlloc`'s allocation sequence.** From `%rsp = C` and a size `N` (register or
 constant) with no overflow, it ends with `%rsp = dynTarget C N k O`, changing only `%rsp`,
 `%r11` and the flags, and keeping the memory assertion `Reserve d C ⋆ F` for every `F` (the
-probes read or rewrite words of the reservation with their own values). -/
+probes read or rewrite bytes of `[T, C)` with their own values; a zero distance, `T = C`,
+touches nothing). -/
 theorem dynAllocProg_spec (size : DynSize) (k O : Nat) (lbl : String)
     [WellFormedLayout (dynAllocProg size k O lbl)]
     (C N : BitVec 64) (d : Nat) (F : Mem 64 → Prop) (hsz : size.ok) (hO : O < 2 ^ 31)
-    (hN : N.toNat ≤ C.toNat) (hA : O ≤ (dynBlock C N k).toNat) (h8 : 8 ≤ d) (hdC : d ≤ C.toNat)
+    (hN : N.toNat ≤ C.toNat) (hA : O ≤ (dynBlock C N k).toNat) (hdC : d ≤ C.toNat)
     (hTd : C.toNat - d ≤ (dynTarget C N k O).toNat) :
     FragmentSpec (dynAllocProg size k O lbl)
       (fun s => s.regs.rsp.toBitVec = C ∧ size.value s.regs = N ∧ (s.dmem =⋆ Reserve d C ⋆ F))
@@ -417,35 +463,92 @@ theorem dynAllocProg_spec (size : DynSize) (k O : Nat) (lbl : String)
   rw [← Kraken.Executable.addrOf_zero]
   have hT := dynTarget_toNat C N k O hO hA
   have hB := dynBlock_le C N k hN
+  have hClt := C.isLt
+  have hTC : (dynTarget C N k O).toNat ≤ C.toNat := by unfold dynBlock at hB hT; omega
+  have hCT : (C - dynTarget C N k O).toNat = C.toNat - (dynTarget C N k O).toNat := by
+    rw [BitVec.toNat_sub]; omega
   have key : ∀ s' : MachineData,
       s'.regs = { s.regs with r11 := .ofBitVec (C - dynTarget C N k O) } →
+      s'.status.zf = (C - dynTarget C N k O == 0#64) →
       s'.zmms = s.zmms → s'.df = s.df → s'.fsBase = s.fsBase → s'.gsBase = s.gsBase →
-      (s'.dmem =⋆ Reserve d C ⋆ F) →
+      s'.dmem = s.dmem →
       Eventually (step1 (dynAllocProg size k O lbl).toExecutable)
         (fun st => st.pc = (dynAllocProg size k O lbl).toExecutable.addrOf
             (dynAllocProg size k O lbl).length ∧
           (∃ v, st.data.regs = { s.regs with rsp := .ofBitVec (dynTarget C N k O), r11 := v }) ∧
           st.data.zmms = s.zmms ∧ st.data.df = s.df ∧ st.data.fsBase = s.fsBase ∧
           st.data.gsBase = s.gsBase ∧ (st.data.dmem =⋆ Reserve d C ⋆ F))
-        ⟨s', (dynAllocProg size k O lbl).toExecutable.addrOf 9⟩ := by
-    intro s' hr hz hd hf hg hm'
-    have hCT : (C - dynTarget C N k O).toNat = C.toNat - (dynTarget C N k O).toNat := by
-      rw [BitVec.toNat_sub]; have := C.isLt; omega
-    refine dynLoop_run size k O lbl C (dynTarget C N k O) d F _ hTd hdC
-      (C - dynTarget C N k O).toNat s' C (by rw [hr, hC]) (by rw [hr]; apply BitVec.eq_of_toNat_eq; simp) (by omega)
-      (by omega) (Nat.le_refl _) hm' ?_
-    rintro s'' ⟨v, hv⟩ hz' hd' hf' hg' hm''
-    refine ⟨by rw [dynAllocProg_length], ⟨v, by rw [hv, hr]⟩, hz'.trans hz, hd'.trans hd,
-      hf'.trans hf, hg'.trans hg, hm''⟩
+        ⟨s', (dynAllocProg size k O lbl).toExecutable.addrOf 8⟩ := by
+    intro s' hr hz hzm hd hf hg hm'
+    refine step1_jcc (k := 8) (j := 22) (cc := .z) (lbl := lbl ++ "_done") ?_ ?_ ?_
+    · cases size <;> rfl
+    · cases size <;>
+        simp [dynAllocProg, dynHead, dynLoop, subSize, List.findIdx?_cons, Kraken.Directive.isLabel]
+    simp only [CondCode.interp, hz]
+    split
+    next h0 =>
+      -- Zero distance: `T = C`, nothing moves.
+      have hTe : dynTarget C N k O = C := by
+        have := beq_iff_eq.mp h0
+        apply BitVec.eq_of_toNat_eq
+        have h' := congrArg BitVec.toNat this
+        simp only [BitVec.toNat_ofNat] at h'
+        omega
+      refine .done _ ⟨dynAllocProg_addr22 size k O lbl, ⟨s'.regs.r11, ?_⟩, hzm, hd, hf, hg,
+        (by rw [hm']; exact hm)⟩
+      show s'.regs = _
+      rw [hr, hTe, ← hC]
+    next h0 =>
+      have hlt : (dynTarget C N k O).toNat < C.toNat := by
+        have hne : C - dynTarget C N k O ≠ 0#64 := fun h => by simp [h] at h0
+        have : (C - dynTarget C N k O).toNat ≠ 0 := fun h => hne (BitVec.eq_of_toNat_eq (by simp [h]))
+        omega
+      have hP : (C - 1#64).toNat = C.toNat - 1 := by
+        rw [BitVec.toNat_sub]; simp only [BitVec.toNat_ofNat]; omega
+      have hm'' : s'.dmem =⋆ Reserve d C ⋆ F := by rw [hm']; exact hm
+      obtain ⟨bs, G, hbs, hmem1, -⟩ := probe_splitN (w := 1) (P := C - 1#64)
+        hm'' hdC (by omega) (by omega)
+      have hC' : s'.regs.rsp.toBitVec = C := by rw [hr]; exact hC
+      have hr11 : s'.regs.r11.toBitVec = BitVec.ofNat 64 (C - dynTarget C N k O).toNat := by
+        rw [hr]
+        show C - dynTarget C N k O = _
+        apply BitVec.eq_of_toNat_eq
+        rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (BitVec.isLt _)]
+      have hrr := Hide.mk hr
+      clear hr hm' hz h0
+      cases size
+      all_goals
+        sym =>
+        kstep
+        case h_mem => tactic =>
+          simp (config := { zetaDelta := true })
+          rw [hC', show C + 18446744073709551615#64 = C - 1#64 by bv_omega]
+          exact hmem1
+        case h_len => exact hbs
+        kstep 1
+        tactic =>
+        simp (config := { zetaDelta := true }) only [ofNat_shift0, sw4096]
+        refine dynLoop_run12 _ k O lbl C (dynTarget C N k O) d F _ hTd hdC
+          (C - dynTarget C N k O).toNat _ C hC' hr11 (by omega) (by omega) (Nat.le_refl _) hm''
+          ?_ ?_
+        · simp (config := { zetaDelta := true }) only [sub_borrow, ofNat_shift0, sw4096, hr11]
+          simp only [decide_eq_decide, BitVec.toNat_ofNat]
+          omega
+        rintro s3 ⟨v, hv⟩ hz3 hd3 hf3 hg3 hm3
+        refine ⟨dynAllocProg_addr22 _ k O lbl, ⟨v, ?_⟩, hz3.trans hzm, hd3.trans hd,
+          hf3.trans hf, hg3.trans hg, hm3⟩
+        show s3.regs = _
+        rw [hv, hrr.get]
   cases size with
   | reg r =>
-    exact dynHead_run_reg r k O lbl C N d F _ hsz.1 hsz.2 hO hN hA h8 hdC s hC hNv hm key
+    exact dynHead_run_reg r k O lbl C N _ hsz.1 hsz.2 hO hN hA s hC hNv key
   | imm n =>
     simp only [DynSize.value] at hNv
     subst hNv
     have hn' : (BitVec.ofNat 64 n).toNat = n := by
       simp only [DynSize.ok] at hsz; rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
-    exact dynHead_run_imm n k O lbl C d F _ hsz hO (hn' ▸ hN) hA h8 hdC s hC hm key
+    exact dynHead_run_imm n k O lbl C _ hsz hO (hn' ▸ hN) hA s hC key
+
 theorem mask_toNat (k : Nat) (hk : k < 64) : (-(Int64.ofNat (2 ^ k))).toBitVec.toNat = 2 ^ 64 - 2 ^ k := by
   simp only [Int64.toBitVec_neg, BitVec.toNat_neg]
   have h1 : (Int64.ofNat (2 ^ k)).toBitVec.toNat = 2 ^ k := by
@@ -573,7 +676,7 @@ theorem mark_dynAlloc_release (off : Int) (size : DynSize) (k O : Nat) (lbl : St
     [l : WellFormedLayout (markProg off ++ (dynAllocProg size k O lbl ++
       (dynResult O dst ++ releaseProg off)))]
     (C N A : BitVec 64) (d : Nat) (F : Mem 64 → Prop) (hsz : size.ok) (hO : O < 2 ^ 31)
-    (hN : N.toNat ≤ C.toNat) (hA : O ≤ (dynBlock C N k).toNat) (h8 : 8 ≤ d) (hdC : d ≤ C.toNat)
+    (hN : N.toNat ≤ C.toNat) (hA : O ≤ (dynBlock C N k).toNat) (hdC : d ≤ C.toNat)
     (hTd : C.toNat - d ≤ (dynTarget C N k O).toNat) (hdst : dst ≠ .rbp) :
     FragmentSpec (markProg off ++ (dynAllocProg size k O lbl ++ (dynResult O dst ++ releaseProg off)))
       (fun s => s.regs.rsp.toBitVec = C ∧ size.value s.regs = N ∧
@@ -599,7 +702,7 @@ theorem mark_dynAlloc_release (off : Int) (size : DynSize) (k O : Nat) (lbl : St
   refine FragmentSpec.seq (l := layoutRight l) (dynAllocProg_closed size k O lbl)
     (closed_of_nil rfl)
     (FragmentSpec.weaken (@dynAllocProg_spec size k O lbl (layoutLeft (layoutRight l)) C N d
-        (Slot s.regs.rsp A ⋆ F) hsz hO hN hA h8 hdC hTd) ?_ (fun _ _ _ h => h)) ?_
+        (Slot s.regs.rsp A ⋆ F) hsz hO hN hA hdC hTd) ?_ (fun _ _ _ h => h)) ?_
   · rintro s1 ⟨hr1, -, -, -, -, -, hm1⟩
     refine ⟨by rw [hr1, hC], by rw [hr1, hNv], ?_⟩
     ecancel
@@ -707,8 +810,7 @@ theorem FrameInvD.dynAllocProg (cfg : FrameConfig) (e : Nat) (S R : Mem 64 → P
     (t : MachineData) (size : DynSize) (k O : Nat) (lbl : String)
     [WellFormedLayout (dynAllocProg size k O lbl)] (C N : BitVec 64) (hsz : size.ok)
     (hO : O < 2 ^ 31) (hN : N.toNat ≤ C.toNat) (hA : O ≤ (dynBlock C N k).toNat)
-    (hTd : (slotBase cfg t).toNat - e ≤ (dynTarget C N k O).toNat)
-    (h8 : 8 ≤ C.toNat - ((slotBase cfg t).toNat - e)) :
+    (hTd : (slotBase cfg t).toNat - e ≤ (dynTarget C N k O).toNat) :
     FragmentSpec (dynAllocProg size k O lbl)
       (fun s => FrameInvD cfg e S R ra t s ∧ s.regs.rsp.toBitVec = C ∧ size.value s.regs = N)
       (fun s s' => FrameInvD cfg e S R ra t s' ∧
@@ -725,7 +827,7 @@ theorem FrameInvD.dynAllocProg (cfg : FrameConfig) (e : Nat) (S R : Mem 64 → P
     (SaveArea cfg.saveList t.regs t.regs.rsp.toBitVec ⋆ (S ⋆ R)))
   have hm' : s.dmem =⋆ Reserve (C.toNat - (B.toNat - e)) C ⋆ F := by simp only [F]; ecancel
   refine eventually_weaken _ _ _ _ ?_ (dynAllocProg_spec size k O lbl C N (C.toNat - (B.toNat - e)) F
-    hsz hO hN hA h8 (by omega) (by omega) s ⟨hC, hNv, hm'⟩)
+    hsz hO hN hA (by omega) (by omega) s ⟨hC, hNv, hm'⟩)
   rintro ⟨s'', pc⟩ ⟨hpc, ⟨v, hv⟩, hz, hd, hf, hg, hm''⟩
   refine ⟨hpc, ?_⟩
   dsimp only at hv hz hd hf hg hm'' ⊢

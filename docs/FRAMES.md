@@ -118,10 +118,11 @@ new `%rsp`:
   `orq $0, (%rsp)`. The remainder (less than a page) is not probed. Unrolled code is
   straight-line and needs no scratch register.
 - The realignment gap is less than a page (alignments are at most a page), and it is probed.
-- `dynAlloc` first reads the word just below the current `%rsp` (`movq -8(%rsp), %r11`: a
-  load faults on a guard page as a store does), then probes every page it moves `%rsp` down by
-  (`orq $0, (%rsp)`). The remainder (less than a page) is not probed: the next `dynAlloc` reads
-  below `%rsp` first, and a call pushes at `%rsp - 8`.
+- `dynAlloc` first computes the distance it moves `%rsp`. A zero distance touches nothing.
+  Otherwise it reads the byte just below the current `%rsp` (`cmpb $0, -1(%rsp)`: a load
+  faults on a guard page as a store does), then probes every page it moves `%rsp` down by
+  (`orq $0, (%rsp)`). The remainder (less than a page) is not probed: the next `dynAlloc` that
+  moves reads below `%rsp` first, and a call pushes at `%rsp - 8`.
 
 So the body's first access, a call's return address, or the next `dynAlloc` cannot skip a guard
 page. The realignment probe is redundant, and kept so that the word at `%rsp` is touched after
@@ -180,15 +181,15 @@ configuration that `Frame.function` would reject (for example a dynamic, over-al
 
   The target is computed in `%r11` before `%rsp` moves:
 
-      movq -8(%rsp), %r11                            (probe below %rsp)
       movq %rsp, %r11; subq size, %r11; jb ovf       (the block start, unless it wraps)
       andq $-2^k, %r11; subq $O, %r11; jb ovf        (the new %rsp, unless it wraps)
-      negq %r11; addq %rsp, %r11                     (the distance %rsp - new %rsp)
-    probe: cmpq $4096, %r11; jb done
+      negq %r11; addq %rsp, %r11; je done            (the distance %rsp - new %rsp)
+      cmpb $0, -1(%rsp)                              (probe below %rsp)
+    probe: cmpq $4096, %r11; jb last
       subq $4096, %rsp; orq $0, (%rsp); subq $4096, %r11; jmp probe
-    ovf: ud2
-    done: subq %r11, %rsp
-      leaq O(%rsp), %dst
+    ovf: ud2; jmp ovf
+    last: subq %r11, %rsp
+    done: leaq O(%rsp), %dst
 
   If either subtraction borrows (a size above `%rsp`, or a block too close to address 0 for the
   outgoing area), the code branches to the `ud2` before `%rsp` has moved, so the stack pointer
@@ -350,9 +351,10 @@ configuration without realignment whose slot area is below a page, dynamic ones 
 - `dynAllocProg_spec`: from `%rsp = C` and `Reserve d C ⋆ F`, the allocation sequence ends with
   `%rsp = dynTarget C N k O = ((C - N) & -2^k) - O`, only `%r11` and the flags changed, and
   memory still `Reserve d C ⋆ F` (the probes are inside it and change nothing). The probe loop
-  is proved by strong induction on the remaining distance (`dynLoop_run`). Side conditions: no
-  borrow (`N ≤ C` and `O ≤ (C - N) & -2^k`), and the target at least 8 bytes into the
-  reservation (`d`) for the first probe.
+  is proved by strong induction on the remaining distance (`dynLoop_run12`, from the loop's
+  `jb` with the flags of its `cmpq`; `dynLoop_run` from the loop label). Side conditions: no
+  borrow (`N ≤ C` and `O ≤ (C - N) & -2^k`), and the target inside the reservation `d`. A
+  zero distance (`T = C`) is covered: the `je` skips every probe.
 - `dynBlock_le`, `dynBlock_aligned`, `dynTarget_aligned`: the block `[T + O, T + O + N)` lies
   below the old `%rsp`, is `2^k`-aligned, and `%rsp` stays 16-aligned (`k ≥ 4`, `O % 16 = 0`).
   `dynResult_spec`: `leaq O(%rsp), %dst` gives the block.

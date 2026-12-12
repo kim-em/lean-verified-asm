@@ -292,29 +292,32 @@ def subSize : DynSize → _root_.Program
   | .imm n => ⸨prog| subq $❰.int64 (.ofNat n)❱, %r11 ⸩
 
 /-- The probe loop of `dynAlloc` with the remaining distance in `%r11`: while it is at least a
-page, move `%rsp` down a page and probe it; then move `%rsp` down by the rest. `ovf` (a `ud2`)
-is the overflow trap the computation before it branches to. -/
-def dynLoop (loop ovf done : Kraken.Label) : _root_.Program := ⸨prog|
+page, move `%rsp` down a page and probe it; then move `%rsp` down by the rest (at `last`). `ovf`
+(a `ud2`, followed by a jump back to it so that nothing after it is reached by fall-through) is
+the overflow trap the computation before it branches to. -/
+def dynLoop (loop ovf last done : Kraken.Label) : _root_.Program := ⸨prog|
   ❰loop❱:
     cmpq $❰.int64 (.ofNat probeInterval)❱, %r11
-    jb ❰done❱
+    jb ❰last❱
     subq $❰.int64 (.ofNat probeInterval)❱, %rsp
     orq $0, (%rsp)
     subq $❰.int64 (.ofNat probeInterval)❱, %r11
     jmp ❰RelRegOrMem.rel (.sub (.label loop) .after_current_instruction)❱
   ❰ovf❱:
     ud2
-  ❰done❱:
+    jmp ❰RelRegOrMem.rel (.sub (.label ovf) .after_current_instruction)❱
+  ❰last❱:
     subq %r11, %rsp
+  ❰done❱:
 ⸩
 
-/-- The computation of the distance: probe the word below `%rsp` (a load into `%r11`, which
-faults on a guard page like a store), then `%r11 := %rsp - size`
-(trap on a borrow), rounded down to `2 ^ k`, minus the outgoing area `O` (trap on a borrow),
-and finally `%r11 := %rsp - %r11`, the distance to the new `%rsp`. -/
-def dynHead (size : DynSize) (k O : Nat) (ovf : Kraken.Label) : _root_.Program :=
+/-- The computation of the distance: `%r11 := %rsp - size` (trap on a borrow), rounded down
+to `2 ^ k`, minus the outgoing area `O` (trap on a borrow), then `%r11 := %rsp - %r11`, the
+distance to the new `%rsp`. A zero distance skips the rest (nothing moves, nothing is probed);
+otherwise the byte just below `%rsp` is read (`cmpb $0, -1(%rsp)`, which faults on a guard
+page as a store does) before the probe loop. -/
+def dynHead (size : DynSize) (k O : Nat) (ovf done : Kraken.Label) : _root_.Program :=
   ⸨prog|
-    movq -8(%rsp), %r11
     movq %rsp, %r11
   ⸩ ++ subSize size ++ ⸨prog|
     jb ❰ovf❱
@@ -323,12 +326,14 @@ def dynHead (size : DynSize) (k O : Nat) (ovf : Kraken.Label) : _root_.Program :
     jb ❰ovf❱
     negq %r11
     addq %rsp, %r11
+    je ❰done❱
+    cmpb $0, -1(%rsp)
   ⸩
 
 /-- The whole allocation sequence, without the result (`dynAllocProg ++ leaq O(%rsp), %dst`). -/
 def dynAllocProg (size : DynSize) (k O : Nat) (lbl : String) : _root_.Program :=
-  dynHead size k O (lbl ++ "_overflow") ++
-    dynLoop (lbl ++ "_probe") (lbl ++ "_overflow") (lbl ++ "_done")
+  dynHead size k O (lbl ++ "_overflow") (lbl ++ "_done") ++
+    dynLoop (lbl ++ "_probe") (lbl ++ "_overflow") (lbl ++ "_last") (lbl ++ "_done")
 
 /-- `leaq O(%rsp), %dst`: the block's address. -/
 def dynResult (O : Nat) (dst : Reg64) : _root_.Program :=
@@ -346,15 +351,16 @@ subtraction of `O` would wrap below address 0 (an oversized request), the code t
 with `%rsp` unchanged. Otherwise the distance `%rsp - target` is an unsigned count, so it cannot
 be mistaken for a move up.
 
-Stack-clash protection: the word just below the current `%rsp` is read first, then `%rsp`
-moves down a page at a time, each page probed, then by the rest (less than a page). So no word
-is ever more than a page below a touched one, and the memory the probes touch is all below the
-old `%rsp`: `orq $0` rewrites each probed word with its own value.
+Stack-clash protection: unless the distance is zero, the byte just below the current `%rsp` is
+read first, then `%rsp` moves down a page at a time, each page probed, then by the rest (less
+than a page). So no word is ever more than a page below a touched one, and the memory the probes
+touch is all below the old `%rsp` and above the new one: `orq $0` rewrites each probed word with
+its own value. A zero-distance allocation touches nothing.
 
 Clobbers: `%rsp`, `%r11`, `%dst` and the flags. `%dst` must not be `%rsp` or `%rbp` (the
 frame pointer and CFA base); it may be the size register or `%r11` (it is written last). A size
 register must not be `%rsp` or `%r11`; a constant size must be below `2 ^ 31`. `lbl` must be a
-fresh label prefix (`lbl_probe`, `lbl_overflow`, `lbl_done`). -/
+fresh label prefix (`lbl_probe`, `lbl_overflow`, `lbl_last`, `lbl_done`). -/
 def dynAlloc (c : CheckedFrameConfig) (size : DynSize) (dst : Reg64) (lbl : String)
     (log2Align : Nat := 4) : Except String Fragment := do
   let cfg := c.cfg
