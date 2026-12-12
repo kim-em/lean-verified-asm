@@ -25,6 +25,8 @@ def absMem (d : Int) : AddrExpr := { base := none, idx := none, disp := i64 d }
 def memE (b : Reg64) (d : ConstExpr) : AddrExpr := { base := some (.reg b), idx := none, disp := d }
 def absE (d : ConstExpr) : AddrExpr := { base := none, idx := none, disp := d }
 
+def ripE (d : ConstExpr) : AddrExpr := { base := some .rip, idx := none, disp := ripRel d }
+
 def mem (b : Reg64) (d : Int := 0) : AddrExpr := { base := some (.reg b), idx := none, disp := i64 d }
 
 /-- `(instruction, branch form, expected bytes, expected fixups)`. Fixups on `SELF` are resolved
@@ -149,7 +151,47 @@ def byteTests : List (Instr × BranchSize × String × List Fixup) :=
     -- A branch displacement given as an unanchored symbol is an absolute value.
     (ins .W64 (.jmp (.rel sym) false), .near, "e9 00 00 00 00", [fx 1 .abs32s 0]),
     (ins .W64 (.call (.rel (symPlus 4)) false), .near, "e8 00 00 00 00", [fx 1 .abs32s 4]),
-    (ins .W64 (.jmp (.rel (ripRel sym)) false), .near, "e9 00 00 00 00", [fx 1 .pc32 (-4)]) ]
+    (ins .W64 (.jmp (.rel (ripRel sym)) false), .near, "e9 00 00 00 00", [fx 1 .pc32 (-4)]),
+    -- Bit tests.
+    (ins .W16 (.bt (.reg (.low .rbx .W16)) (.reg (.low .rax .W16))), .near, "66 0f a3 c3", []),
+    (ins .W32 (.bts (.mem (mem .rax)) (.reg (r32 .rax))), .near, "0f ab 00", []),
+    (ins .W64 (.btr (.mem (mem .r8)) (.reg (r64 .rax))), .near, "49 0f b3 00", []),
+    (ins .W16 (.bt (.reg (.low .rax .W16)) (.imm (i64 3))), .near, "66 0f ba e0 03", []),
+    (ins .W32 (.bts (.mem (mem .rax)) (.imm (i64 255))), .near, "0f ba 28 ff", []),
+    (ins .W64 (.btr (.mem (mem .rax)) (.imm (i64 7))), .near, "48 0f ba 30 07", []),
+    (ins .W32 (.bts (.mem (mem .rax)) (.imm (i64 1))) (lock := true), .near, "f0 0f ba 28 01", []),
+    (ins .W32 (.btr (.mem (mem .rax)) (.reg (r32 .rax))) (lock := true), .near, "f0 0f b3 00", []),
+    -- notrack (`3E`, before `67`).
+    (ins .W64 (.jmp (.reg (r64 .rax)) true), .near, "3e ff e0", []),
+    (ins .W64 (.call (.reg (r64 .r11)) true), .near, "3e 41 ff d3", []),
+    (ins .W64 (.jmp (.mem (mem .rax)) true) (aw := .W32), .near, "3e 67 ff 20", []),
+    -- Relocation modifiers (bytes and relocations as GNU `as` emits them).
+    (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (ripE (.sym .got "sym"))))), .near,
+      "48 8b 05 00 00 00 00", [fx 3 .rexGotpcrelx (-4)]),
+    (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem (ripE (.sym .got "sym"))))), .near,
+      "8b 05 00 00 00 00", [fx 2 .gotpcrelx (-4)]),
+    (ins .W32 (.mov (.reg (r32 .r8)) (.regOrMem (.mem (ripE (.sym .got "sym"))))), .near,
+      "44 8b 05 00 00 00 00", [fx 3 .rexGotpcrelx (-4)]),
+    (ins .W64 (.lea (r64 .rax) (ripE (.sym .got "sym"))), .near, "48 8d 05 00 00 00 00", [fx 3 .gotpcrel (-4)]),
+    (ins .W64 (.mov (.mem (ripE (.sym .got "sym"))) (.reg (r64 .rax))), .near, "48 89 05 00 00 00 00", [fx 3 .gotpcrel (-4)]),
+    (ins .W16 (.add (.reg (.low .rax .W16)) (.regOrMem (.mem (ripE (.sym .got "sym"))))), .near,
+      "66 03 05 00 00 00 00", [fx 3 .gotpcrel (-4)]),
+    (ins .W64 (.call (.mem (ripE (.sym .got "sym"))) false), .near, "ff 15 00 00 00 00", [fx 2 .gotpcrelx (-4)]),
+    (ins .W64 (.jmp (.mem (ripE (.sym .got "sym"))) true), .near, "3e ff 25 00 00 00 00", [fx 3 .gotpcrelx (-4)]),
+    (ins .W64 (.push (.regOrMem (.mem (ripE (.sym .got "sym"))))), .near, "ff 35 00 00 00 00", [fx 2 .gotpcrel (-4)]),
+    (ins .W64 (.add (.mem (ripE (.sym .got "sym"))) (.imm (i64 1))), .near, "48 83 05 00 00 00 00 01", [fx 3 .gotpcrel (-5)]),
+    (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (ripE (.add (.sym .got "sym") (i64 4)))))), .near,
+      "48 8b 05 00 00 00 00", [fx 3 .rexGotpcrelx 0]),
+    (ins .W64 (.call (.rel (ripRel (.sym .plt "sym"))) false), .near, "e8 00 00 00 00", [fx 1 .plt32 (-4)]),
+    (ins .W64 (.jmp (.rel (ripRel (.add (.sym .plt "sym") (i64 4)))) false), .near, "e9 00 00 00 00", [fx 1 .plt32 0]),
+    (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (ripE (.sym .gottpoff "sym"))))), .near,
+      "48 8b 05 00 00 00 00", [fx 3 .gottpoff (-4)]),
+    (ins .W64 (.lea (r64 .rdi) (ripE (.sym .tlsgd "sym"))), .near, "48 8d 3d 00 00 00 00", [fx 3 .tlsgd (-4)]),
+    (ins .W64 (.lea (r64 .rdi) (ripE (.sym .tlsld "sym"))), .near, "48 8d 3d 00 00 00 00", [fx 3 .tlsld (-4)]),
+    (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem { absE (.sym .tpoff "sym") with seg := some .fs }))), .near,
+      "64 48 8b 04 25 00 00 00 00", [fx 5 .tpoff32 0]),
+    (ins .W64 (.mov (.reg (r64 .rax)) (.imm (.sym .tpoff "sym"))), .near, "48 c7 c0 00 00 00 00", [fx 3 .tpoff32 0]),
+    (ins .W64 (.lea (r64 .rdx) (memE .rax (.sym .dtpoff "sym"))), .near, "48 8d 90 00 00 00 00", [fx 3 .dtpoff32 0]) ]
 
 /-- Failures of the byte tests. -/
 def byteFailures : List String :=
@@ -311,6 +353,43 @@ def edgeFailures : List String :=
     ("a redundant REX on nop counts in its length",
       dec "40 90 c3" == some ({ mnem := .nop 2 }, 2)),
     ("a 16-bit bswap doesn't decode", dec "66 0f c8" == none),
+    ("lock bt doesn't decode", dec "f0 0f a3 00" == none ∧ dec "f0 0f ba 20 01" == none),
+    ("0F BA /0-/3 don't decode", dec "0f ba 00 01" == none ∧ dec "0f ba 18 01" == none),
+    ("bt family decodes",
+      let m0 : Arg Int := .mem { base := some (.reg .rax), index := none, disp := 0 }
+      let bts : NormInstr Int := { mnem := .bt .bts, size := .W32, args := [m0, .imm 255] }
+      let btr : NormInstr Int := { mnem := .bt .btr, args := [.reg ⟨.W64, .low .rax .W64⟩, .reg ⟨.W64, .low .rcx .W64⟩] }
+      insn "0f ba 28 ff" == some bts ∧ insn "48 0f b3 c8" == some btr),
+    ("notrack decodes on indirect branches only",
+      insn "3e ff e0" == some { mnem := .jmp, notrack := true, args := [.reg ⟨.W64, .low .rax .W64⟩] } ∧
+      dec "3e e9 00 00 00 00" == none ∧ dec "3e 01 c0" == none ∧ dec "3e 8b 00" == none ∧
+      dec "64 3e ff 20" == none),
+    ("notrack on a direct branch is rejected",
+      encode (ins .W64 (.jmp (.rel (ripRel sym)) true)) matches .error (.notrackNotAllowed _)),
+    ("notrack with a segment override is rejected",
+      encode (ins .W64 (.call (.mem { mem .rax with seg := some .fs }) true)) matches .error (.notrackNotAllowed _)),
+    ("@PLT has no short branch", encode (ins .W64 (.jmp (.rel (ripRel (.sym .plt "s"))) false)) .short
+      matches .error (.modifierField ..)),
+    ("@tpoff in a zero-extended 32-bit immediate is rejected",
+      encode (ins .W32 (.mov (.reg (r32 .rax)) (.imm (.sym .tpoff "s")))) matches .error (.modifierField ..)),
+    ("@GOTPCREL outside %rip is unsupported",
+      encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (memE .rax (ripRel (.sym .got "s")))))))
+        matches .error (.unsupported _) ∧
+      encode (ins .W64 (.mov (.reg (r64 .rax)) (.imm (.sym .got "s")))) matches .error (.unsupportedExpr _)),
+    ("@tpoff anchored is unsupported",
+      encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (ripE (.sym .tpoff "s")))))) matches .error (.unsupportedExpr _)),
+    ("a GOT reference resolves to the slot, not the symbol",
+      (do
+        let f ← (encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (ripE (.sym .got "s"))))))).toOption
+        (f.resolve (fun _ => some 0x9999) 0x1000 (fun m _ => if m == .got then some 0x2007 else none)).toOption)
+        == some [0x48, 0x8b, 0x05, 0, 0x10, 0, 0]),
+    ("a GOT reference without a GOT value doesn't resolve",
+      (do
+        let f ← (encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (ripE (.sym .got "s"))))))).toOption
+        pure (f.resolve (fun _ => some 0x9999) 0x1000 matches .error (.undefinedModifier ..))) == some true),
+    ("TPOFF64 through movabs",
+      (encode (ins .W64 (.mov (.reg (r64 .rax)) (.imm (.sym .tpoff "s")))) .near (movabs := true)).toOption.map
+        (·.fixups) == some [{ offset := 2, kind := .tpoff64, symbol := "s", addend := 0 }]),
     ("an unanchored branch displacement resolves to its value",
       (do
         let f ← (encode (ins .W64 (.jmp (.rel (.label "offset")) false))).toOption
@@ -321,7 +400,7 @@ def edgeFailures : List String :=
 /-- Failures of the three-way classification. -/
 def classificationFailures (m : Mode) (seed : Nat) : List String :=
   let all : FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16]
-  let unenc := (unencodable ++ unencodableUnprintable).map (fun (d, i) => (d, i)) ++
+  let unenc := unencodable ++
     (highByteCases m seed).map fun i => ("high byte with REX", i)
   (unenc.filterMap fun (d, i) =>
     match checkInstr all i with
