@@ -47,3 +47,16 @@ Candidates for further fork changes (see `LeanX86Asm/Feasibility/`):
 6. Specs can only be stepped at literal instruction indices, so a fragment can't be proved once
    and reused at any position.
 7. Kraken's `assert!`-in-`run_meta` tests only log a PANIC and never fail the build.
+
+## Kraken gaps found by the program layer
+
+Candidates for further fork changes (see `LeanX86Asm/Program/`):
+
+1. The AT&T printer writes labels raw in instruction operands (`ATT.const`, `jcc`, `jrcxz`), so
+   names that GNU `as` needs quoted (spaces, `$`, `@`, non-ASCII, leading digit, …) print as
+   invalid source. Workaround here: the checker rejects non-plain names in instruction operands
+   (`quotedNameInInstr`); data words are printed by this library and quote names. Fix on the
+   fork: quote names in `ATT.const` and in the branch-target printers.
+2. `ATT.const` ignores precedence: `.sub a (.add b c)` prints as `a-b+c`. It also prints
+   `after_current_instruction` as `.` outside the RIP-relative and branch-target special cases.
+   Workaround here: data words use this library's printer (`Print.const`), which parenthesises.

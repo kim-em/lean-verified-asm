@@ -13,7 +13,13 @@
 - `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit.
-  The structured program type with sections and symbols comes in milestone 4.
+  The structured program type with sections and symbols is below.
+- Program layer (branch `m4-program`, milestone 4 in progress), documented in `docs/ASM.md`:
+  `LeanX86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
+  table with binding/visibility/type/definition), `Names` (validity, quoting, `LabelGen` local
+  labels), `Program.print : Program x86_64 → PrintOptions → String` (GNU `as` source with
+  `.note.GNU-stack` and the optional CET note), `Program.check : Program x86_64 → List
+  CheckError` (structural checks). Code models and the link model are not done yet.
 
 ## Waiting on
 
