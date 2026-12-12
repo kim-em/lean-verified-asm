@@ -27,6 +27,7 @@ int cmpmask(const void *a, const void *b, size_t n, const unsigned char *mask) {
 int run_all(void);
 
 int main(void) {
+  setvbuf(stdout, NULL, _IOLBF, 0); /* keep the output of a run that crashes */
   trace = getenv("CALLS_TRACE") != NULL;
   run_all();
   printf("%d checks, %d failures\n", checks, failures);

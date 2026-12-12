@@ -14,16 +14,15 @@ whole signature and returns a `CallLayout`: the class of every eightbyte of ever
 of the return value, the registers and stack slots they are passed in, the hidden
 struct-return pointer, and the `%al` value of a variadic call.
 
-* **Classification** (`classifyType`). Every scalar inside an aggregate contributes its class
-  to the eightbytes its bytes overlap, and classes are merged with the psABI rules. Then the
-  post-merger cleanup: any MEMORY eightbyte, an X87UP not preceded by X87, or a size above two
-  eightbytes that isn't SSE followed by SSEUPs makes the whole aggregate MEMORY, and an SSEUP
-  not preceded by SSE or SSEUP becomes SSE. Aggregates larger than eight eightbytes, or with a
-  scalar member at an offset that is not a multiple of its alignment, are MEMORY. Bit-fields
-  are INTEGER on the bytes they touch and are never "unaligned". Zero-length arrays and
-  zero-width bit-fields contribute to the eightbyte they fall strictly inside (see
-  `Member.leavesList`). These are GCC's behaviour where the psABI is silent, observed by
-  the harness. Size-0 aggregates have no eightbytes and take neither registers nor stack.
+* **Classification** (`classifyType`). Every member of an aggregate contributes classes to
+  the eightbytes it overlaps, merged in member order with the psABI rules; a nested aggregate
+  is classified on its own first (`CType.contribs`). Then the post-merger cleanup
+  (`cleanup`): more than eight eightbytes, a misaligned scalar, a MEMORY eightbyte, an X87UP
+  not preceded by X87, or more than two eightbytes that aren't SSE followed by SSEUPs make the
+  whole aggregate MEMORY, and an SSEUP not preceded by SSE or SSEUP becomes SSE. Where the
+  psABI is silent (bit-fields, zero-length arrays, zero-width bit-fields, array elements) the
+  rules are GCC's, observed by the harness (`docs/CALLS.md`). Size-0 aggregates have no
+  eightbytes and take neither registers nor stack.
 * **Assignment** (`placeArgs`). Arguments are assigned left to right. An argument whose
   eightbytes are all INTEGER, SSE, SSEUP or NO_CLASS goes in registers if enough remain for
   *all* of its eightbytes; otherwise the whole argument goes on the stack and the registers

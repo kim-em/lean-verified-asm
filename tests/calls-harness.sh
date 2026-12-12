@@ -17,8 +17,11 @@ esac
 # CALLS_HARNESS_DIR keeps the generated files for debugging.
 if [ -n "${CALLS_HARNESS_DIR:-}" ]; then tmp=$CALLS_HARNESS_DIR; rm -rf "$tmp"; mkdir -p "$tmp"
 else tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; fi
-lake exe calls-harness "$tmp" "$seed" "$count" "$vcount"
 cflags=(-O2 -w -Wno-psabi -std=gnu11 -fno-strict-aliasing -Itests/calls)
+# build DIR [--mutate]: generate and link DIR/harness.
+build() {
+  local tmp=$1; shift
+  lake exe calls-harness "$@" "$tmp" "$seed" "$count" "$vcount"
 objs=(); pids=()
 for c in "$tmp"/*.c tests/calls/harness.c; do
   o="$tmp/$(basename "$c" .c).o"
@@ -33,4 +36,20 @@ done
 as --fatal-warnings "$tmp/vfuns.s" -o "$tmp/vfuns.o"
 gcc -c tests/calls/stubs.S -o "$tmp/stubs.o"
 gcc "${objs[@]}" "$tmp/vfuns.o" "$tmp/stubs.o" -o "$tmp/harness"
+}
+# The checks must catch a wrong layout in every direction.
+if [ "$mode" = quick ]; then
+  count=20; vcount=20
+  mkdir -p "$tmp/mutated"
+  build "$tmp/mutated" --mutate
+  out=$("$tmp/mutated/harness" || true)
+  for d in 'A:' 'B:' 'va[0-9]*:'; do
+    if ! grep -q "^FAIL call[0-9]*$d\|^FAIL $d" <<<"$out"; then
+      echo "calls-harness: the mutated layout went undetected ($d)" >&2; exit 1
+    fi
+  done
+  echo "calls-harness: mutated layout detected ($(grep -c '^FAIL' <<<"$out") failures)"
+  count=300; vcount=150
+fi
+build "$tmp"
 "$tmp/harness"
