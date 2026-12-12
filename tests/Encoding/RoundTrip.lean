@@ -27,10 +27,10 @@ def symbols (pc : Int) (base : Int) : Kraken.Label → Option Int := fun s =>
   if s = "SELF" then some pc else if s = "ext2" then some (base + 16) else some base
 
 /-- Values for the relocation modifiers: GOT, PLT and TLS GOT entries near `pc`, and TLS
-offsets. -/
-def modifierValues (pc : Int) : SymModifier → Kraken.Label → Option Int := fun m _ =>
+offsets (`far@PLT` `2^63` bytes away, for the addend `-2^63`). -/
+def modifierValues (pc : Int) : SymModifier → Kraken.Label → Option Int := fun m s =>
   some <| match m with
-    | .got => pc + 0x100 | .plt => pc - 0x200 | .gottpoff => pc + 0x308 | .tlsgd => pc - 0x410
+    | .got => pc + 0x100 | .plt => if s = "far" then pc + 2 ^ 63 else pc - 0x200 | .gottpoff => pc + 0x308 | .tlsgd => pc - 0x410
     | .tlsld => pc + 0x520 | .tpoff => -0x1238 | .dtpoff => 0x4320
 
 /-- Check one instance; `none` if it passes. `allowOverflow` skips instances whose fixups

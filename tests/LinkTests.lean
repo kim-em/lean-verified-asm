@@ -237,6 +237,9 @@ def agreeSamples : List Instr :=
    i (.lea (r64 .rdi) (Emit.ripRel (.sym .tlsgd "t"))),
    i (.lea (r64 .rdi) (Emit.ripRel (.sym .tlsld "t"))),
    i (.lea (r64 .rax) (Emit.regAt .rax (.sym .dtpoff "t"))),
-   i (.mov (.reg (r64 .rax)) (.imm (.sym .tpoff "t")))]
+   i (.mov (.reg (r64 .rax)) (.imm (.sym .tpoff "t"))),
+   -- A `lea` into a 16- or 32-bit register: `as` emits `R_X86_64_32`, not `_32S`.
+   .regular .W64 .W32 (.lea (.low .rax .W32) (Emit.absAt (.label "d"))) false,
+   .regular .W64 .W16 (.lea (.low .rax .W16) (Emit.regAt .rbx (.label "d"))) false]
 
 #guard agreeSamples.all agree

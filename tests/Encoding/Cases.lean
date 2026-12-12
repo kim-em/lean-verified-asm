@@ -279,12 +279,39 @@ def modifierCases (m : Mode) : G (List Instr) := do
   let got := [.sym .got "ext", .add (.sym .got "ext") (i64 4), .add (.sym .got "sym") (i64 (-8))]
   let others := [SymModifier.gottpoff, .tlsgd, .tlsld, .plt].map fun md => ConstExpr.sym md "tls"
   let ripMems := (got ++ others).map rip ++
-    [{ rip (.sym .got "ext") with seg := some .fs }, rip (.add (.sym .gottpoff "tls") (i64 k))]
+    [rip (.add (.sym .gottpoff "tls") (i64 k))]
+  -- (No `@GOTPCREL` with a segment override: the encoder refuses it; see `unsupported`.)
+  -- A GOT reference to a symbol the file defines (the first instance's label): `as` keeps the
+  -- relocation.
+  let gotLocal := rip (.add (.sym .got "i_0") (i64 8))
   let uses := ripMems.flatMap memUses ++
+    [ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem gotLocal))),
+     ins .W32 (.add (.reg (r32 .rdx)) (.regOrMem (.mem gotLocal))),
+     ins .W64 (.mov (.mem gotLocal) (.reg (r64 .rcx))), ins .W64 (.call (.mem gotLocal) false),
+     -- `@PLT` of a label in the same section: `as` resolves it, with no relocation.
+     -- The instance's own label (`SELF`, renamed `i_k` by the oracle): nonzero, different in
+     -- `as`'s layout and ours, and within rel8 reach, so that `as` relaxes the `jmp` to `EB`
+     -- (our near `E9` is then an alternative encoding).
+     ins .W64 (.call (.rel (ripRel (.sym .plt "SELF"))) false),
+     ins .W64 (.lea (r64 .rax) (rip (.sym .plt "SELF"))),
+     ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (rip (.add (.sym .plt "SELF") (i64 8)))))),
+     ins .W64 (.jmp (.rel (ripRel (.add (.sym .plt "SELF") (i64 4)))) false),
+     ins .W64 (.jmp (.rel (ripRel (.add (.sym .plt "SELF") (i64 (-100))))) false),
+     -- The label of the instance before (`PREV`, renamed `i_{k-1}`): a different label, also
+     -- nonzero, different in the two layouts and within rel8 reach.
+     ins .W64 (.call (.rel (ripRel (.sym .plt "PREV"))) false),
+     ins .W64 (.lea (r64 .rcx) (rip (.add (.sym .plt "PREV") (i64 4)))),
+     ins .W64 (.jmp (.rel (ripRel (.sym .plt "PREV"))) false),
+     -- Two modifier fixups in one instruction: a GOT displacement and a TLS immediate.
+     ins .W64 (.mov (.mem (rip (.sym .got "slot"))) (.imm (.sym .tpoff "tls"))),
+     ins .W64 (.add (.mem (rip (.add (.sym .got "ext") (i64 (-4))))) (.imm (.add (.sym .dtpoff "tls") (i64 k))))] ++
     (match m with | .large => [rip (.sym .got "ext"), rip (.sym .tlsgd "tls")] | .quick => [rip (.sym .got "ext")]).flatMap
       (memUses · (aw := .W32))
   -- Branches through the PLT.
-  let plt := [ConstExpr.sym .plt "ext", .add (.sym .plt "ext") (i64 4), .add (.sym .plt "sym") (i64 k)]
+  -- (`far` with `-2^63`: the addend wraps to `2^63 - 4` after the PC adjustment; the oracle and
+  -- the round trip place `far@PLT` `2^63` bytes from the instance, where the field reaches.)
+  let plt := [ConstExpr.sym .plt "ext", .add (.sym .plt "ext") (i64 4), .add (.sym .plt "sym") (i64 k),
+    .add (.sym .plt "far") (i64 (-2 ^ 63))]
   let branches := plt.flatMap fun e =>
     [ins .W64 (.jmp (.rel (ripRel e)) false), ins .W64 (.call (.rel (ripRel e)) false)]
   -- `@tpoff`/`@dtpoff`: sign-extended 32-bit displacements and immediates.
@@ -637,6 +664,8 @@ def unencodable : List (String × Instr) := [
     { base := some .rip, idx := none, disp := ripRel (.sym .gottpoff "tls") }))),
   ("@tlsld in an SSE instruction", sse (.movIn .W64 (.xmm .mm9) (.mem
     { base := some .rip, idx := none, disp := ripRel (.sym .tlsld "tls") }))),
+  ("jmp to @GOTPCREL", ins .W64 (.jmp (.rel (ripRel (.sym .got "ext"))) false)),
+  ("jmp to @GOTPCREL with an addend", ins .W64 (.jmp (.rel (ripRel (.add (.sym .got "ext") (i64 4)))) false)),
   ("cbw at 8 bits", ins .W8 .cbw),
   ("cwd at 8 bits", ins .W8 .cwd),
   ("leave at 32 bits", ins .W32 .leave),
@@ -672,7 +701,17 @@ def unsupported : List (String × Instr) := [
   (".align padding", ins .W64 (.nopalign 16 none)),
   ("a label difference as an immediate", ins .W64 (.mov (.reg (r64 .rax)) (.imm (.sub (.label "a") (.label "b"))))),
   ("movsx to the same width", ins .W32 (.movsx (.reg (r32 .rax)) (.reg (r32 .rbx)))),
-  ("movzx to the same width", ins .W16 (.movzx (.reg (.low .rax .W16)) (.reg (.low .rbx .W16))))
+  ("movzx to the same width", ins .W16 (.movzx (.reg (.low .rax .W16)) (.reg (.low .rbx .W16)))),
+  ("a @GOTPCREL load with %fs", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .fs })))),
+  ("a 16-bit @GOTPCREL load with %fs", ins .W16 (.mov (.reg (.low .rax .W16)) (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .fs })))),
+  ("a @GOTPCREL+8 load with %gs", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := ripRel (.add (.sym .got "ext") (i64 8)), seg := some .gs })))),
+  ("a @GOTPCREL store with %fs", ins .W32 (.mov (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .fs }) (.reg (r32 .rcx)))),
+  ("a @GOTPCREL indirect call with %gs", ins .W64 (.call (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .gs }) false))
 ]
 
 end Encoding

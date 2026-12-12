@@ -46,20 +46,6 @@ name = "ModuleUse"
 srcDir = "tests"
 
 [[lean_lib]]
-name = "ProgramTests"
-srcDir = "tests"
-
-[[lean_lib]]
-name = "LinkTests"
-srcDir = "tests"
-globs = ["LinkSample", "LinkTests"]
-
-[[lean_exe]]
-name = "data-oracle"
-root = "DataOracle"
-srcDir = "tests"
-
-[[lean_lib]]
 name = "Encoding"
 srcDir = "tests"
 globs = ["Encoding.+"]
@@ -68,6 +54,20 @@ globs = ["Encoding.+"]
 name = "encoding-oracle"
 root = "EncodingOracle"
 srcDir = "tests"
+
+[[lean_lib]]
+name = "ProgramTests"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "data-oracle"
+root = "DataOracle"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "LinkTests"
+srcDir = "tests"
+globs = ["LinkSample", "LinkTests"]
 
 [[lean_exe]]
 name = "link-oracle"

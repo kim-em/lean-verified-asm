@@ -32,8 +32,9 @@ code-model rules are separate checks (milestones 3 and 4).
   ends with a zero entry.
 * **Items.** `@nobits` sections contain only zero fill, alignment and labels. Instructions, `.loc`
   and CFI appear only in code (`exec`) sections, and `.loc` only in allocated ones, as does the
-  next instruction after a `.loc` in program order (which `as` attaches it to). `.loc` names
-  a file of `p.files` (numbered from 1), with line below `2 ^ 31` (`as` reads it as signed) and
+  next instruction after a `.loc` in program order (which `as` attaches it to); every `.loc`
+  is followed by an instruction before the next `.loc`. `.loc` names
+  a file of `p.files` (numbered from 1), with line from 1 (`as` emits no row for line 0) and below `2 ^ 31` (`as` reads it as signed) and
   column below `2 ^ 32`. Alignments are at most `2 ^ maxLog2Align`; `.zero` counts are below
   `2 ^ 63`. Within each section fragment, `.cfi_startproc`/`.cfi_endproc` alternate, starting
   with `startproc` and ending closed; other CFI directives are between them;
@@ -58,8 +59,10 @@ code-model rules are separate checks (milestones 3 and 4).
   symbol of `p`, and is not reserved; a name under a relocation modifier is a plain-named symbol
   of `p`, of type `tlsObject` exactly when the modifier is a TLS one (`@tpoff`, `@gottpoff`,
   `@tlsgd`, `@tlsld`, `@dtpoff`); a name under `@PLT` (`Arch.instrPltRefs`) is a global or weak
-  symbol, undefined or of default visibility; a thread-local name (a label in a TLS section or
-  a `tlsObject` symbol) appears only under a TLS modifier or in a label difference.
+  symbol, and the target of a direct `jmp` under `@PLT` is not a global (non-weak) symbol of
+  non-default visibility defined in the jump's section; a thread-local name (a label in a TLS
+  section or a `tlsObject` symbol) appears only under a TLS modifier or in a label difference,
+  in each operand where it appears (`Arch.instrPlainRefs`).
 * **Symbols.** Names are valid, unique, not reserved, not local labels (`.L…`), and not section
   names. Local
   symbols have default visibility and are defined here. A symbol defined at a label has exactly
@@ -110,6 +113,7 @@ inductive ErrorKind where
   | instrOutsideCode
   | locOutsideCode
   | badLocFile (file : Nat)
+  /-- A `.loc` line of 0 (`as` emits no row) or from `2 ^ 31`, or a column from `2 ^ 32`. -/
   | badLocLine
   | cfiOutsideCode
   | cfiUnbalanced
@@ -141,8 +145,9 @@ inductive ErrorKind where
   /-- A TLS modifier on a symbol that is not a `tlsObject`, or another modifier on one that is
   (`tls` says which). -/
   | modifierSymbolType (l : String) (tls : Bool)
-  /-- `sym@PLT` with `sym` local, or defined here with non-default visibility: `as` resolves the
-  reference itself or makes it section-relative, dropping the PLT relocation. -/
+  /-- `sym@PLT` with `sym` local, or a direct `jmp sym@PLT` to a global (not weak) `sym` of
+  non-default visibility defined in the jump's section: `as` resolves the reference itself or
+  makes it section-relative, dropping the PLT relocation. -/
   | pltTarget (l : String)
   /-- A reference without a TLS modifier to a thread-local name (a label in a TLS section or a
   `tlsObject` symbol): its address is per thread, so only label differences within TLS sections
@@ -151,6 +156,10 @@ inductive ErrorKind where
   /-- A pending `.loc` consumed by an instruction in a section that takes no line information
   (`as` carries `.loc` across section switches to the next instruction). -/
   | locConsumedOutsideCode
+  /-- A `.loc` no instruction consumes: another `.loc` comes first (`as` then emits this row at
+  the later directive's address, not at an instruction), or no instruction follows (`as` drops
+  the row). -/
+  | locNotConsumed
   /-- A name `as` gives a special meaning (`reservedNames`), as a label, symbol or reference. -/
   | reservedName (l : String)
   /-- An instruction refers to a name needing quotes, which Kraken's printer cannot emit. -/
@@ -362,7 +371,7 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
       | .loc f l c =>
         if !code || !s.name.flags.alloc then errs := errs.push ⟨pos, .locOutsideCode⟩
         if f == 0 || f > p.files.length then errs := errs.push ⟨pos, .badLocFile f⟩
-        if l ≥ 2 ^ 31 || c ≥ 2 ^ 32 then errs := errs.push ⟨pos, .badLocLine⟩
+        if l == 0 || l ≥ 2 ^ 31 || c ≥ 2 ^ 32 then errs := errs.push ⟨pos, .badLocLine⟩
       | .cfi c =>
         if !code then errs := errs.push ⟨pos, .cfiOutsideCode⟩
         let (regs, offs, negAligned) : List Nat × List Int × List Int := match c with
@@ -491,11 +500,17 @@ def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List 
         | some s => if (s.type == .tlsObject) == tls then [] else [⟨pos, .modifierSymbolType l tls⟩]) ++
       (if isPlain l then [] else [⟨pos, .quotedNameUnderModifier l⟩]) ++
       (if reservedNames.contains l then [⟨pos, .reservedName l⟩] else [])
-  let pltErrs (pos : Pos) (ls : List String) : List CheckError :=
-    ls.filterMap fun l => match declared[l]? with
+  -- `as` 2.41 keeps `R_X86_64_PLT32` for every form except these: a local symbol (resolved,
+  -- or `R_X86_64_PC32` against its section), and a direct `jmp` (not `call`, nor a `(%rip)`
+  -- operand) to a global, non-weak symbol of non-default visibility defined in the jump's own
+  -- section (resolved; in another section, or weak, the relocation is kept).
+  let pltErrs (pos : Pos) (sec : SectionName) (ls : List (String × Bool)) : List CheckError :=
+    ls.filterMap fun (l, jmp) => match declared[l]? with
       | some s =>
-        if s.binding == .local || (s.definition.isSome && s.visibility != .default) then
-          some ⟨pos, .pltTarget l⟩ else none
+        let resolved := jmp && s.binding == .global && s.visibility != .default &&
+          (match s.definition with | some (.atLabel ..) => true | _ => false) &&
+          defs[l]?.any (·.sec.name == sec.name)
+        if s.binding == .local || resolved then some ⟨pos, .pltTarget l⟩ else none
       | none => none  -- `modifierNotSymbol`
   let isTlsName (l : String) : Bool :=
     (defs[l]?.any (·.sec.isTls)) || (declared[l]?.any (·.type == .tlsObject))
@@ -512,12 +527,11 @@ def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List 
     let bound := bounds.getD sec.name 0
     match it with
     | .kraken (.instr i) =>
-      undef pos (A.instrRefs i) ++ modErrs pos (A.instrModRefs i) ++ pltErrs pos (A.instrPltRefs i) ++
+      undef pos (A.instrRefs i) ++ modErrs pos (A.instrModRefs i) ++
+        pltErrs pos sec (A.instrPltRefs i) ++
         (A.instrDiffs i).flatMap (fun (a, b) => sameSection pos a b) ++
-        -- Plain references: neither under a modifier nor in a label difference.
-        (let mods := (A.instrModRefs i).map (·.1)
-         let diffs := (A.instrDiffs i).flatMap fun (a, b) => [a, b]
-         plainTls pos ((A.instrRefs i).filter fun l => !mods.contains l && !diffs.contains l)) ++
+        -- Plain references, classified per occurrence.
+        plainTls pos (A.instrPlainRefs i) ++
         (A.instrRefs i).filterMap fun l =>
           if isPlain l then none else some ⟨pos, .quotedNameInInstr l⟩
     | .kraken (.word n e) =>
@@ -551,18 +565,23 @@ def fileErrors (p : Program A) : List CheckError :=
     else none
 
 /-- `.loc` consumption: `as` attaches a pending `.loc` to the next instruction in program order,
-in whatever section; that section must take line information (allocated code). -/
+in whatever section; that section must take line information (allocated code). Every `.loc`
+must be consumed so: a second `.loc` emits the pending row at its own address (after any
+padding or in another section), and a `.loc` after the last instruction is dropped. -/
 def locErrors (p : Program A) : List CheckError := Id.run do
   let mut errs := #[]
   let mut pending : Option Pos := none
   for (pos, sec, it) in items p do
     match it with
-    | .loc .. => pending := some pos
+    | .loc .. =>
+      if let some lp := pending then errs := errs.push ⟨lp, .locNotConsumed⟩
+      pending := some pos
     | .kraken (.instr _) =>
       if let some lp := pending then
         if !sec.isCode || !sec.flags.alloc then errs := errs.push ⟨lp, .locConsumedOutsideCode⟩
       pending := none
     | _ => pure ()
+  if let some lp := pending then errs := errs.push ⟨lp, .locNotConsumed⟩
   return errs.toList
 
 end Check

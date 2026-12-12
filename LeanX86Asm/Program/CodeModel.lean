@@ -352,11 +352,18 @@ def atomOf (t : ConstExpr) : Option (Kraken.Label × Option SymModifier × Int) 
   | none, some (m, l, a) => some (l, some m, a)
   | none, none => none
 
+/-- A `lea` into a 16- or 32-bit register: it keeps only the low bits of the address, so `as`
+emits its displacement as an unsigned field (`R_X86_64_32`, as for `X86.fieldIssues`). -/
+def isNarrowLea : Instr → Bool
+  | .regular _ .W16 (.lea ..) _ | .regular _ .W32 (.lea ..) _ => true
+  | _ => false
+
 /-- The field of a non-PC-relative operand constant: displacements are signed 32 bits at a
-64-bit address size and zero-extended at 32 bits; immediates of 64-bit operations are signed 32
-bits, and the others their operand's width (`imm8`: 8 bits). -/
-def ctxField (aw : Width) : Ctx → Field
-  | .disp | .absMem => .abs 4 (aw == .W64)
+64-bit address size (except in a `lea` into a 16- or 32-bit register, `narrow`) and
+zero-extended otherwise; immediates of 64-bit operations are signed 32 bits, and the others
+their operand's width (`imm8`: 8 bits). -/
+def ctxField (aw : Width) (narrow : Bool := false) : Ctx → Field
+  | .disp | .absMem => .abs 4 (aw == .W64 && !narrow)
   | .imm .W64 => .abs 4 true
   | .imm .W32 => .abs 4 false
   | .imm .W16 => .abs 2 false
@@ -365,7 +372,7 @@ def ctxField (aw : Width) : Ctx → Field
 
 /-- The reference of one operand constant, if it has one: label-free constants and label
 differences (`l₁ - l₂`, resolved by `as` within a section) have none. -/
-def ctxRef (aw : Width) : Ctx × ConstExpr → Option Ref
+def ctxRef (aw : Width) (narrow : Bool := false) : Ctx × ConstExpr → Option Ref
   | (c, e) =>
     if (constValue e).isSome then none else
     match c, e with
@@ -375,7 +382,7 @@ def ctxRef (aw : Width) : Ctx × ConstExpr → Option Ref
           addend := a, eip := c == .rip && aw != .W64 }
     | _, .sub (.label _) (.label _) => none
     | c, e => (atomOf e).map fun (l, m, a) =>
-      { sym := l, mod := m, field := ctxField aw c, inCode := true, addend := a }
+      { sym := l, mod := m, field := ctxField aw narrow c, inCode := true, addend := a }
 
 /-- The references of an instruction. -/
 def instrRefList (i : Instr) : List Ref :=
@@ -386,7 +393,7 @@ def instrRefList (i : Instr) : List Ref :=
     | .regular _ _ (.jrcxz l) _ =>
       [{ sym := l, mod := none, field := .pcrel 1, inCode := true, branch := true }]
     | _ => []
-  br ++ (instrConsts i).filterMap (ctxRef aw)
+  br ++ (instrConsts i).filterMap (ctxRef aw (isNarrowLea i))
 
 /-- The reference of a data word of `n` bytes, if it has one (by `wordShape`). -/
 def wordRef (n : Nat) (e : ConstExpr) : Option Ref :=

@@ -7,12 +7,6 @@ import LeanX86Asm.Kraken
 import LeanX86Asm.Feasibility.Frame
 import LeanX86Asm.Feasibility.ConstPool
 import LeanX86Asm.Feasibility.JumpTable
-import LeanX86Asm.Program.Basic
-import LeanX86Asm.Program.Names
-import LeanX86Asm.Program.Print
-import LeanX86Asm.Program.X86
-import LeanX86Asm.Program.Check
-import LeanX86Asm.Program.CodeModel
 import LeanX86Asm.Feature
 import LeanX86Asm.Encode.Basic
 import LeanX86Asm.Encode.NormInstr
@@ -24,6 +18,12 @@ import LeanX86Asm.Decode.Decode
 import LeanX86Asm.Decode.Normalise
 import LeanX86Asm.Decode.Proofs
 import LeanX86Asm.Check
+import LeanX86Asm.Program.Basic
+import LeanX86Asm.Program.Names
+import LeanX86Asm.Program.Print
+import LeanX86Asm.Program.X86
+import LeanX86Asm.Program.Check
+import LeanX86Asm.Program.CodeModel
 import LeanX86Asm.Link.Kraken
 import LeanX86Asm.Link.Model
 import LeanX86Asm.Link.Range

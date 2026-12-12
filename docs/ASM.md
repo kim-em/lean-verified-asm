@@ -47,6 +47,8 @@ structure Arch where
   label : Kraken.Label → Const              -- the constant naming a label
   instrRefs : Instr → List Kraken.Label     -- every name an instruction refers to
   instrModRefs : Instr → List (Kraken.Label × Bool)  -- names under a modifier, and whether it is TLS
+  instrPltRefs : Instr → List (Kraken.Label × Bool)  -- names under `@PLT`, and whether in a direct `jmp`
+  instrPlainRefs : Instr → List Kraken.Label  -- plain references, one per occurrence (no modifier, no difference)
   instrDiffs : Instr → List (Kraken.Label × Kraken.Label)  -- label differences `a - b` in operands
   maxInstrSize : Nat                        -- bound on an instruction's length (15 on x86-64)
   instrIssues : Instr → List FormIssue      -- why printInstr would be unfaithful (empty: fine)
@@ -324,8 +326,14 @@ satisfies:
   Instructions only in code sections (`instrOutsideCode`); `.loc` only in allocated code
   sections (`locOutsideCode`), and consumed there: `as` attaches a pending `.loc` to the next
   instruction in program order, across section switches, so that instruction is in an allocated
-  code section too (`locConsumedOutsideCode`); naming a file of `files` (`badLocFile`), with line below `2^31`
-  and column below `2^32` (`badLocLine`; `as` reads lines as signed and truncates columns);
+  code section too (`locConsumedOutsideCode`). Every `.loc` is consumed by an instruction
+  (`locNotConsumed`): a `.loc` after the last instruction is dropped silently, and a second
+  `.loc` before the next instruction makes `as` emit the pending row at the second directive's
+  address, which padding or a section switch in between moves away from any instruction (two
+  consecutive `.loc`s are rejected too, though their rows share the instruction's address);
+  naming a file of `files` (`badLocFile`), with line from 1 and below `2^31`
+  and column below `2^32` (`badLocLine`; `as` silently emits no row for line 0, even in
+  allocated code, reads lines as signed and truncates columns);
   CFI only in code sections (`cfiOutsideCode`). Alignments are at most `2^16` (`maxLog2Align`;
   `alignTooLarge`); `.zero` counts are below `2^63` (`zeroTooLarge`; `as` reads larger counts
   as negative and ignores them). In each
@@ -358,12 +366,17 @@ satisfies:
   (`modifierNotSymbol`) with a plain name (`quotedNameUnderModifier`), of type `tlsObject`
   exactly when the modifier is a TLS one — `@tpoff`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@dtpoff`
   (`modifierSymbolType`; `as` rejects TLS access to other symbols). A name under `@PLT` is a
-  global or weak symbol, undefined or of default visibility (`pltTarget`): for a local symbol
-  `as` emits a section-relative `R_X86_64_PC32` (or resolves it), and it resolves `jmp h@PLT`
-  to a non-default-visibility `h` in the same section. A thread-local name (a label in a TLS
+  global or weak symbol (`pltTarget`): for a local symbol `as` emits a section-relative
+  `R_X86_64_PC32` (or resolves it). For global and weak symbols `as` keeps `R_X86_64_PLT32` in
+  every form (`call`, `(%rip)` operands, indirect jumps, any visibility) except one, which is
+  also `pltTarget`: a direct `jmp h@PLT` to a global, non-weak `h` of hidden, protected or
+  internal visibility defined in the jump's own section (any fragment of it), which `as`
+  resolves. A thread-local name (a label in a TLS
   section, or a `tlsObject` symbol) is referred to only under a TLS modifier or in a label
   difference (`plainTlsReference`; `as` accepts `.quad t` and `movq $t, %rax`, which have no
-  meaning for a per-thread address).
+  meaning for a per-thread address). Each operand is classified on its own
+  (`Arch.instrPlainRefs`): in `movq $t@tpoff, t(%rax)` the displacement is a plain reference
+  (`as` makes it an ordinary `R_X86_64_32S`), whatever the immediate says.
 * **Symbols.** Valid (`invalidSymbolName`), unique (`duplicateSymbol`), not local labels
   (`localLabelSymbol`), not section names (`symbolIsSectionName`); local symbols are defined
   here (`localUndefined`) and have default visibility (`localVisibility`). A symbol defined at
@@ -420,7 +433,8 @@ gap restriction is lifted when the Kraken gap named is fixed on the pinned fork 
 | `leave` is 16- or 64-bit (`leavew`, `leave`) | `leaveWidth` | 7 (fixed; other widths print as rejected spellings) |
 | `cbw`/`cwd` are not 8-bit (printed as the rejected `cbwb`/`cwdb`) | `signExtendWidth` | none (no such instruction) |
 | `notrack` only on indirect branches (`as` rejects it on direct ones) | `notrackDirect` | none (no such instruction) |
-| `@tpoff`/`@dtpoff` only in signed 32-bit fields: displacements at 64-bit address size and immediates of 64-bit operations (`as`: "relocated field and relocation type differ in signedness" for 32-bit ones, operand mismatch for 8/16-bit ones and 8-bit immediates such as shift counts, `bt` indices and AVX selectors) | `modifierField` | none (no such relocation) |
+| `@tpoff`/`@dtpoff` only in signed 32-bit fields: displacements at 64-bit address size (except in a `lea` into a 16- or 32-bit register, which keeps only the low address bits) and immediates of 64-bit operations (`as`: "relocated field and relocation type differ in signedness" for 32-bit ones and narrow `lea`, operand mismatch for 8/16-bit ones and 8-bit immediates such as shift counts, `bt` indices and AVX selectors) | `modifierField` | none (no such relocation) |
+| `@gottpoff`/`@tlsld` not in SSE/AVX instructions nor in the VEX-encoded `mulx`, `shlx`, `shrx`, `sarx`, `rorx` (`as`: "TLS relocation cannot be used with …", since the linker's TLS relaxations rewrite only the general-purpose forms); `@tlsgd`, `@GOTPCREL` and `@PLT` are accepted in every instruction | `modifierInstr` | none (no such relocation) |
 | No `lea` with a segment override (`lea` ignores it; `as` warns that it is ineffectual) | `leaSegment` | none (rejected to keep the printed text equal to the AST) |
 | No `notrack` with a `%fs`/`%gs` override (`notrack` is the `%ds` prefix; `as`: "same type of prefix used twice") | `notrackSegment` | none (not encodable) |
 | No `nopalign` pseudo-instruction: it prints as `.align`, whose fill need not be a no-op; use `Item.align` | `nopAlign` | 8 (`nopalign`) |
@@ -445,18 +459,28 @@ the word). Anything else, such as the sum of two addresses, `after_current_instr
 Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41:
 
 * `call f@PLT` for a local `f` becomes `R_X86_64_PC32` against `f`'s section (or is resolved
-  in the same section); `jmp h@PLT` to a hidden or protected `h` in the same section is
-  resolved, while `call h@PLT` keeps `R_X86_64_PLT32`. A direct `call u` without `@PLT` to an
+  in the same section); `jmp h@PLT` to a global hidden, protected or internal `h` in the same
+  section is resolved (a short `jmp`), while `call h@PLT`, `leaq h@PLT(%rip)`,
+  `jmp *h@PLT(%rip)`, `jmp h@PLT` to such an `h` in another section, and `jmp w@PLT` to a weak
+  `w` of any visibility keep `R_X86_64_PLT32`. A direct `call u` without `@PLT` to an
   undefined `u` is `R_X86_64_PLT32` anyway.
 * `@tpoff`/`@dtpoff` (`R_X86_64_TPOFF32`/`DTPOFF32`, signed) are rejected in 32-bit
-  immediates and 32-bit-address displacements; `@gottpoff`, `@tlsgd`, `@tlsld`, `@GOTPCREL`
-  and `@PLT` are accepted with `%eip`.
+  immediates, 32-bit-address displacements and the displacement of `leal`/`leaw`;
+  `@gottpoff`, `@tlsgd`, `@tlsld`, `@GOTPCREL` and `@PLT` are accepted with `%eip` and in
+  `leal`.
+* `@gottpoff` and `@tlsld` are rejected in every SSE, AVX and AVX-512 instruction and in
+  `mulx`/`shlx`/`shrx`/`sarx`/`rorx`, but accepted in `adcx`/`adox` (legacy encoding) and every
+  other general-purpose instruction; `@tlsgd` is accepted everywhere.
 * An undefined symbol gets `STT_TLS` from `.type …, @tls_object` or from a TLS relocation
   against it; a weak undefined one that nothing refers to is dropped even with `.type`.
 * `.section .text.x,"a"` silently becomes `"ax"`, `.persistent…` with `"a"` becomes `"aw"`,
   and `.ctf` warns about its attributes whatever the flags.
 * A `.file` name ending in `/` gives an empty basename, which ends the DWARF file table.
-* A `.loc` stays pending across section switches until the next instruction.
+* `.loc f 0 c` emits no line row: the instruction it precedes gets none (it stays in the
+  previous row's range).
+* A `.loc` stays pending across section switches until the next instruction. A second `.loc`
+  emits the pending row at its own address (after `.p2align` padding, or at the current offset
+  of the section it is in), and a `.loc` with no later instruction is dropped.
 * `addr32 nop` is two bytes; `lea %fs:8(%rax), %rax` warns that the override is ineffectual;
   `notrack` with `%fs`/`%gs` is "same type of prefix used twice".
 
@@ -593,7 +617,8 @@ At positions where `checkCodeModel` already reports an error, `checkLink` does n
 
 **Tests.** `tests/LinkTests.lean` has unit tests of access selection, the emitted text and the
 checker rules. It also checks that the checker's relocation kinds (`Ref.kind?`) agree with the
-encoder's fixups. The link oracle (`tests/link-oracle.sh`) assembles a sample program per code
+encoder's fixups (including `R_X86_64_32`, not `_32S`, for the displacement of a `lea` into a
+16- or 32-bit register, which `as` treats as unsigned). The link oracle (`tests/link-oracle.sh`) assembles a sample program per code
 model (`tests/LinkSample.lean`) that reaches undefined, global, hidden, local and hidden
 undefined weak data, functions and thread-local symbols by every reference kind. It links them with
 `gcc -no-pie`, with `gcc -pie -Wl,-z,text`, and as a shared library with
