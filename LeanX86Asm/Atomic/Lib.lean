@@ -283,12 +283,18 @@ def ordersOk : LibSpec → Bool
   | .exchange .. | .exchange16 .. | .fetch16 .. => true
   | .compareExchange _ _ _ _ o f | .compareExchange16 _ _ _ o f => Order.casOk o f
 
-/-- The expected slot visibly overlaps the object (same base register, displacements less than
-the object's size apart). Overlap through different base registers cannot be seen here; the
-contracts require the slot to be separate (`⋆`). -/
+/-- The `n` bytes at `a` and at `b` visibly overlap: the same base register, and the
+displacements, taken modulo `2 ^ 64` as the address computation does (`Addr.val`), less than `n`
+apart in either direction (so displacements 0 and `2^64` overlap). -/
+def visiblyOverlap (a b : Addr) (n : Nat) : Bool :=
+  let δ := (BitVec.ofInt 64 a.disp - BitVec.ofInt 64 b.disp).toNat
+  a.base == b.base && (decide (δ < n) || decide (2 ^ 64 - δ < n))
+
+/-- The expected slot visibly overlaps the object (`visiblyOverlap`). Overlap through different
+base registers cannot be seen here; the contracts require the slot to be separate (`⋆`). -/
 def casOverlap : LibSpec → Bool
-  | .compareExchange n obj exp _ _ _ => obj.base == exp.base && (obj.disp - exp.disp).natAbs < n
-  | .compareExchange16 obj exp _ _ _ => obj.base == exp.base && (obj.disp - exp.disp).natAbs < 16
+  | .compareExchange n obj exp _ _ _ => visiblyOverlap obj exp n
+  | .compareExchange16 obj exp _ _ _ => visiblyOverlap obj exp 16
   | _ => false
 
 /-- The size of a generic entry point fits `size_t` (the call passes it in `%rdi`): `n < 2^64`. -/
@@ -296,9 +302,11 @@ def sizeOk : LibSpec → Bool
   | .load n .. | .store n .. | .exchange n .. | .compareExchange n .. => decide (n < 2 ^ 64)
   | _ => true
 
-/-- The operands are well-formed: a generic size that fits `size_t` (`sizeOk`), and no
-compare-exchange whose expected slot visibly overlaps the object (`casOverlap`). -/
-def shapeOk (sp : LibSpec) : Bool := sp.sizeOk && !sp.casOverlap
+/-- The operands are well-formed: every displacement fits the 32-bit field (`Addr.dispOk`), a
+generic size fits `size_t` (`sizeOk`), and no compare-exchange's expected slot visibly
+overlaps the object (`casOverlap`). -/
+def shapeOk (sp : LibSpec) : Bool :=
+  sp.addrs.all (·.dispOk 0) && sp.sizeOk && !sp.casOverlap
 
 end LibSpec
 

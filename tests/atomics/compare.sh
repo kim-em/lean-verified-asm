@@ -16,7 +16,9 @@
 # driver's table) must be exactly an independently computed expected set, including those
 # without a gcc counterpart. Then the comparison is run on mutated copies, each of which must
 # fail: `lxa_load_16_seq_cst` passing order 0, not 5; the same with `movb $0, %sil` after the
-# order is set (a partial write of an argument register); `lxa_libload_16_consume` dropped.
+# order is set (a partial write of an argument register); `lxa_libload_16_consume` dropped; a
+# row dropped from the driver's table alone; the order unknown on both sides (it must not
+# match). And `movslq %eax, %rax` must not make the order in `%rsi` unknown.
 #
 # Usage: tests/atomics/compare.sh [GCC]   (default gcc)
 set -euo pipefail
@@ -95,9 +97,16 @@ ALIASES = {
 ALIAS = {a: (r, w) for r, names in ALIASES.items() for a, w in names.items()}
 def alias(o):
     return ALIAS.get(o.strip().lstrip("%"))
-# Instructions that write argument registers implicitly: everything tracked is forgotten.
-IMPLICIT = ("cqto", "cltd", "cwtd", "cpuid", "rdtsc", "syscall", "mul", "div", "idiv", "rep",
-            "movs", "stos", "lods", "cmps", "scas", "xgetbv", "rdrand", "rdseed")
+# Instructions that write argument registers implicitly (everything tracked is forgotten): a
+# `rep` prefix, the string instructions (`movsb`/`w`/`l`/`q` and the like, without operands;
+# not `movslq` or `movsbl`, which write only their destination), `cqto` and the like, the
+# one-operand multiply and divide, `cpuid`, `rdtsc`, `syscall`, `xgetbv`.
+def implicit(mnemonic, args):
+    if mnemonic in ("rep", "repe", "repz", "repne", "repnz"): return True
+    if re.fullmatch(r"(movs|stos|lods|cmps|scas)[bwlq]", mnemonic) and not args: return True
+    if mnemonic in ("cqto", "cltd", "cwtd", "cpuid", "rdtsc", "rdtscp", "syscall", "xgetbv"):
+        return True
+    return bool(re.fullmatch(r"i?(mul|div)[bwlq]?", mnemonic)) and len(args) == 1
 # The argument registers of each entry point holding an order (or the size), in order.
 def order_regs(callee):
     if callee == "__atomic_load_16": return ["rsi"]
@@ -107,6 +116,7 @@ def order_regs(callee):
     if callee == "__atomic_exchange": return ["rdi", "r8"]
     if callee == "__atomic_compare_exchange": return ["rdi", "r8", "r9"]
     return []
+UNKNOWN = iter(range(10 ** 9))
 def key(body):
     k, imm = [], {}
     for ins in body:
@@ -119,7 +129,7 @@ def key(body):
         args = [a.strip() for a in o.split(",")] if o else []
         # Track immediates moved into the argument registers (`mov $k, %r` at 32 or 64 bits,
         # `xor %r, %r` = 0); any other write to an alias of one forgets it.
-        if parts[0].startswith(IMPLICIT):
+        if implicit(parts[0], args if parts[0] != "lock" else []):
             imm.clear()
         dst = alias(args[-1]) if args else None
         if mn == "mov" and len(args) == 2 and args[0].startswith("$") and dst and dst[1] >= 32:
@@ -136,7 +146,9 @@ def key(body):
         elif mn in ("call", "jmp") and "__atomic" in o:
             callee = o.split("@")[0]
             k.append("call " + callee + "(" + ", ".join(
-                f"{r}={imm.get(r, '?')}" for r in order_regs(callee)) + ")")
+                f"{r}={imm[r]}" if r in imm else f"{r}=unknown#{next(UNKNOWN)}"
+                for r in order_regs(callee)) + ")")
+            # (an argument unknown here never matches, even if also unknown in gcc's code)
     return k
 ORDERS = ["relaxed", "consume", "acquire", "release", "acq_rel", "seq_cst"]
 LOAD_OK = {"relaxed", "consume", "acquire", "seq_cst"}
@@ -227,3 +239,32 @@ fi
 grep -q "UNEXPECTED: lxa_libload_16_consume: no generated function" "$tmp/mutated.out" ||
   { echo "compare: mutation 3 failed for another reason"; cat "$tmp/mutated.out"; exit 1; }
 echo "compare: dropping lxa_libload_16_consume is detected"
+# 4: a row dropped from the driver's table alone (the assembly intact).
+grep -v '"lxa_libxchg_24_acquire"' "$tmp/atomics_table.h" > "$tmp/mutated4.h"
+cmp -s "$tmp/atomics_table.h" "$tmp/mutated4.h" && { echo "compare: mutation 4 did not apply"; exit 1; }
+if python3 "$tmp/cmp.py" "$tmp/atomics.s" "$tmp/gcc.s" "$tmp/mutated4.h" > "$tmp/mutated.out"; then
+  echo "compare: dropping lxa_libxchg_24_acquire from the table was not detected"; exit 1
+fi
+grep -q "UNEXPECTED: lxa_libxchg_24_acquire: the driver's table disagrees" "$tmp/mutated.out" ||
+  { echo "compare: mutation 4 failed for another reason"; cat "$tmp/mutated.out"; exit 1; }
+[ "$(grep -c UNEXPECTED "$tmp/mutated.out")" = 1 ] ||
+  { echo "compare: mutation 4 gave other failures"; cat "$tmp/mutated.out"; exit 1; }
+echo "compare: dropping a row from the driver's table alone is detected"
+# 5: an unknown order argument on both sides (`movslq %eax, %rsi` after the order is set, here
+# and in gcc's code) must not match.
+awk '/^lxa_load_16_seq_cst:/ {m = 1} {print} m && /movq \$5, %rsi/ {print "\tmovslq %eax, %rsi"; m = 0}' \
+  "$tmp/atomics.s" > "$tmp/mutated5.s"
+awk '/^lxa_load_16_seq_cst:/ {m = 1} m && /__atomic_load_16/ {print "\tmovslq %eax, %rsi"; m = 0} {print}' \
+  "$tmp/gcc.s" > "$tmp/mutated5g.s"
+if python3 "$tmp/cmp.py" "$tmp/mutated5.s" "$tmp/mutated5g.s" "$tmp/atomics_table.h" > "$tmp/mutated.out"; then
+  echo "compare: an order argument unknown on both sides was taken for a match"; exit 1
+fi
+grep -q "UNEXPECTED: lxa_load_16_seq_cst" "$tmp/mutated.out" ||
+  { echo "compare: mutation 5 failed for another reason"; cat "$tmp/mutated.out"; exit 1; }
+echo "compare: an order argument unknown on both sides is a mismatch"
+# 6: a sign-extending move of another register (`movslq %eax, %rax`) keeps the known order.
+awk '/^lxa_load_16_seq_cst:/ {m = 1} {print} m && /movq \$5, %rsi/ {print "\tmovslq %eax, %rax"; m = 0}' \
+  "$tmp/atomics.s" > "$tmp/mutated6.s"
+python3 "$tmp/cmp.py" "$tmp/mutated6.s" "$tmp/gcc.s" "$tmp/atomics_table.h" > "$tmp/mutated.out" ||
+  { echo "compare: movslq %eax, %rax wrongly forgot the order in %rsi"; cat "$tmp/mutated.out"; exit 1; }
+echo "compare: movslq %eax, %rax keeps the order in %rsi"

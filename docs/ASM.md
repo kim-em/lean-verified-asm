@@ -1442,10 +1442,12 @@ It is rejected for a displacement out of range, memory orders C11 does not allow
 (`LibSpec.ordersOk`: a release or acq_rel load; a consume, acquire or acq_rel store; a
 compare-exchange failure order that is release or acq_rel or stronger than the success order,
 `Order.casOk`), an expected slot that visibly overlaps the object (same base register,
-`casOverlap`; overlap through different registers cannot be seen, and the contracts require the
-slot separate), a generic size of `2^64` or more (`sizeOk`), or a base or value register that is
-an argument register (`SetupOk`). A `LibCall` carries the proofs of `SetupOk`, `ordersOk` and
-`shapeOk` (`sizeOk` and no visible overlap), so a directly constructed one meets them too.
+`casOverlap`, comparing the displacements modulo `2^64` as the address computation does, so 0
+and `2^64` overlap; overlap through different registers cannot be seen, and the contracts
+require the slot separate), a generic size of `2^64` or more (`sizeOk`; `2^64 - 1` is
+accepted), or a base or value register that is an argument register (`SetupOk`). A `LibCall`
+carries the proofs of `SetupOk`, `ordersOk` and `shapeOk` (displacements in range, `sizeOk` and
+no visible overlap), so a directly constructed one meets them too.
 
 The consumer places the call where `%rsp` is 16-byte aligned; it clobbers every caller-saved
 register. The whole call is proved at the call boundary (`LeanX86Asm.Link.LibAtomic`):
@@ -1474,7 +1476,8 @@ registers at the call, of 443 of 444 functions are the same, including the 74 li
 invalidating its tracked value; the generated wrappers, and the driver's table, must be exactly
 an independently computed set of every operation and C11-allowed order, including the inline
 16-byte and generic ones; mutations of an order argument, a partial-register write and a dropped
-wrapper are self-tests that must be caught): the register choice differs (e.g. our
+wrapper, a row dropped from the driver's table alone, and an order unknown on both sides (which
+never counts as a match) are self-tests that must be caught): the register choice differs (e.g. our
 `fetch_add` returns the old value in `src`, gcc moves it to `%eax`; our loop's old value is in
 `%rax`); the seq_cst thread fence is `mfence` here (the script checks it) and
 `lock orq $0, (%rsp)` in gcc (both full barriers; PLAN.md asks for `mfence`).

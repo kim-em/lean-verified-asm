@@ -293,9 +293,23 @@ def mustReject : List (String × Bool) :=
    ("inline store consume", isErr (store .W64 .consume obj .rsi)),
    ("inline store acq_rel", isErr (store .W64 .acqRel obj .rsi)),
    ("generic size 2^64", isErr (libCall (.load (2 ^ 64 + 24) o e .relaxed))),
-   ("generic cas size 2^64", isErr (libCall (.compareExchange (2 ^ 64) o e d .relaxed .relaxed)))] ++
+   ("generic cas size 2^64", isErr (libCall (.compareExchange (2 ^ 64) o e d .relaxed .relaxed))),
+   ("cas16 slot at displacement 2^64 (the object's address)",
+     !(LibSpec.compareExchange16 o ⟨.rax, 2 ^ 64⟩ (.r11, .rbx) .seqCst .seqCst).shapeOk),
+   ("cas16 slot 8 below the object, modulo 2^64",
+     !(LibSpec.compareExchange16 ⟨.rax, 2 ^ 64⟩ ⟨.rax, -8⟩ (.r11, .rbx) .seqCst .seqCst).shapeOk),
+   ("overlap modulo 2^64: displacements 0 and 2^64", LibSpec.visiblyOverlap o ⟨.rax, 2 ^ 64⟩ 16),
+   ("overlap modulo 2^64: displacements 0 and 2^64 - 8",
+     LibSpec.visiblyOverlap o ⟨.rax, 2 ^ 64 - 8⟩ 16),
+   ("overlap: slot 8 below", LibSpec.visiblyOverlap o ⟨.rax, -8⟩ 16),
+   ("no overlap: slot 16 above", !LibSpec.visiblyOverlap o ⟨.rax, 16⟩ 16),
+   ("no overlap: slot 16 below", !LibSpec.visiblyOverlap o ⟨.rax, -16⟩ 16),
+   ("displacement 2^31 in the shape proof", !(LibSpec.load16 ⟨.rax, 2 ^ 31⟩ .relaxed).shapeOk)] ++
   -- and the valid ones are accepted
-  [("cas16 acq_rel/acquire accepted", !isErr (libCall (.compareExchange16 o e (.r11, .rbx) .acqRel .acquire))),
+  [("generic size 2^64 - 1 accepted", !isErr (libCall (.load (2 ^ 64 - 1) o e .relaxed))),
+   ("generic cas size 2^64 - 1 accepted",
+     !isErr (libCall (.compareExchange (2 ^ 64 - 1) o e d .relaxed .relaxed))),
+   ("cas16 acq_rel/acquire accepted", !isErr (libCall (.compareExchange16 o e (.r11, .rbx) .acqRel .acquire))),
    ("cas16 slot after object accepted", !isErr (libCall (.compareExchange16 o ⟨.rax, 16⟩ (.r11, .rbx) .seqCst .relaxed)))]
 
 def main (args : List String) : IO UInt32 := do

@@ -427,7 +427,7 @@ theorem generic_pre {c : LibCall} {d : Nat} {R : DataMem → Prop} {ra : Int64} 
   simp [Arg.val, Nat.mod_eq_of_lt hn]
 
 theorem sizeOk_of_shape {sp : LibSpec} (h : sp.shapeOk = true) : sp.sizeOk = true := by
-  simp only [LibSpec.shapeOk, Bool.and_eq_true] at h; exact h.1
+  simp only [LibSpec.shapeOk, Bool.and_eq_true] at h; exact h.1.2
 
 /-- A generic call's size fits `size_t` (`LibCall.shape`). -/
 theorem size_lt {c : LibCall} {n : Nat} (h : ∀ sp, c.spec = sp → sp.sizeOk = true → n < 2 ^ 64) :
