@@ -47,6 +47,7 @@ import LeanX86Asm.Frame.Layout
 import LeanX86Asm.Frame.Code
 import LeanX86Asm.Frame.Spec
 import LeanX86Asm.Frame.Body
+import LeanX86Asm.Frame.Dynamic
 import LeanX86Asm.Frame.CallExample
 import LeanX86Asm.Guarded
 import LeanX86Asm.Step

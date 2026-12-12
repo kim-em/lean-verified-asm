@@ -250,19 +250,21 @@ def checkMarkSlot (c : CheckedFrameConfig) (i : Nat) : Except String Unit := do
   if sl.purpose == .outgoingArgs then
     throw s!"Frame.mark/release: slot {i} is an outgoing-argument slot"
 
+/-- `movq %rsp, off(%rbp)`. -/
+def markProg (off : Int) : _root_.Program := ⸨prog| movq %rsp, ❰.int64 (.ofInt off)❱(%rbp) ⸩
+/-- `movq off(%rbp), %rsp`. -/
+def releaseProg (off : Int) : _root_.Program := ⸨prog| movq ❰.int64 (.ofInt off)❱(%rbp), %rsp ⸩
+
 /-- `Frame.mark`: save `%rsp` in slot `i`. -/
 def mark (c : CheckedFrameConfig) (i : Nat) : Except String Fragment := do
   checkMarkSlot c i
-  let cfg := c.cfg
-  return { prog := ⸨prog| movq %rsp, ❰.int64 (.ofInt (cfg.rbpOffset i))❱(%rbp) ⸩ }
+  return { prog := markProg (c.cfg.rbpOffset i) }
 
 /-- `Frame.release`: restore `%rsp` from the mark in slot `i`, freeing everything allocated
 since. -/
 def release (c : CheckedFrameConfig) (i : Nat) : Except String Fragment := do
   checkMarkSlot c i
-  let cfg := c.cfg
-  return { prog := ⸨prog| movq ❰.int64 (.ofInt (cfg.rbpOffset i))❱(%rbp), %rsp ⸩
-           clobbers := { gprs := [.rsp] } }
+  return { prog := releaseProg (c.cfg.rbpOffset i), clobbers := { gprs := [.rsp] } }
 
 /-- The bytes at the bottom of the frame for outgoing arguments, rounded to 16. -/
 def outgoingArea (cfg : FrameConfig) : Nat :=
