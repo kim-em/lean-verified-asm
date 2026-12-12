@@ -34,8 +34,11 @@ left to a later milestone.
 
 * `prologue_spec`: `SysV.Call` to `FrameInv` (and the arguments unchanged);
 * `epilogue_spec`: `FrameInv` to `SysV.Ret` (and the result registers unchanged);
-* `frame_correct`: for any label-closed `body` whose `FragmentSpec` (under every layout) takes
-  `FrameInv` back to `FrameInv`, the whole procedure goes from `SysV.Call` to `SysV.Ret`.
+* `frame_correct`: for any label-closed `body` whose `FragmentSpec`, under the layout of `body`
+  induced by that of the whole procedure, takes `FrameInv` back to `FrameInv`, the whole
+  procedure goes from `SysV.Call` to `SysV.Ret`. Only the induced layout is required, so a body
+  whose behaviour depends on where things are placed (e.g. one reading a constant pool at its
+  resolved address) can be composed.
 
 The parts are proved standalone, under arbitrary layouts, and lifted into the whole program with
 Kraken's `Eventually.append_left`/`append_right` (`Feasibility.Seq`). Those need the lifted part's
@@ -239,19 +242,22 @@ theorem epilogue_spec (N e : Nat) (_hN32 : N < 2 ^ 31) (hsz : N + 16 + e < 2 ^ 6
 /-! ## Composition -/
 
 /-- A procedure: prologue, body, epilogue. -/
-def frameFn (N : Nat) (body : Program) : Program := prologue N ++ (body ++ epilogue N)
+@[expose] def frameFn (N : Nat) (body : Program) : Program := prologue N ++ (body ++ epilogue N)
 
 /-- Any body that, run from a state satisfying the frame invariant (and with the arguments as on
 entry), falls through to its end with the frame invariant re-established (with the rest of
 memory now `R'`) and `Q`, makes `frameFn N body` a SysV procedure: `SysV.Call` to `SysV.Ret`,
-with `Q` (a property of the results) holding on return. The body must be label-closed. -/
+with `Q` (a property of the results) holding on return. The body must be label-closed. `hbody` is
+needed only under the layout `(l.drop (prologue N)).take body` that `l` induces on `body`. -/
 theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
     (hsz : N + 16 + e < 2 ^ 64)
     (body : Program) (hlbl : body.usedLabels ⊆ Kraken.Program.labels body)
     [l : WellFormedLayout (frameFn N body)]
     (R R' : Mem 64 → Prop) (ra : Int64) (Q : MachineData → MachineData → Prop)
     (hQ : ∀ t s s', Q t s → SameResults s s' → Q t s')
-    (hbody : ∀ (_ : WellFormedLayout body) (t : MachineData),
+    (hbody : ∀ t : MachineData,
+      letI : WellFormedLayout body :=
+        (WellFormedLayout.drop (p₂ := body ++ epilogue N) (l := l) (prologue N)).take body
       FragmentSpec body (fun s => FrameInv N e R ra t s ∧ SameArgs t s)
         (fun _ s => FrameInv N e R' ra t s ∧ Q t s))
     (t : MachineData) (hcall : SysV.Call (N + 16 + e) R ra t) :
@@ -279,7 +285,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
   -- The body, run inside `body ++ epilogue N`, then inside the whole procedure.
   have hb := Eventually.lift_left (p₁ := body) (p₂ := epilogue N) (l := l₂) hlbl
     (Q := fun s' => FrameInv N e R' ra t s' ∧ Q t s') (s := s)
-    (hbody (l₂.take body) t s ⟨hinv, hargs⟩)
+    (hbody t s ⟨hinv, hargs⟩)
   have hb' := Eventually.append_right (prologue N) (body ++ epilogue N) (layout := l) hlbl₂ _ _ hb
   have hstart := addrOf_drop (prologue N) (body ++ epilogue N) (l := l.toLayout) 0
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at hstart
@@ -367,16 +373,17 @@ theorem incBody_spec (N e : Nat) (hN : N % 16 = 8) (hsz : N + 16 + e < 2 ^ 64)
 needing `N + 16 + e` bytes of stack. -/
 theorem incFn_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
     (hsz : N + 16 + e < 2 ^ 64)
-    [WellFormedLayout (frameFn N incBody)] (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
+    [l : WellFormedLayout (frameFn N incBody)] (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (hcall : SysV.Call (N + 16 + e) R ra t) :
     Eventually (step1 (frameFn N incBody).toExecutable)
       (fun st => st.pc = ra ∧ SysV.Ret (N + 16 + e) R ra t st.data ∧
         SysV.RetU64 st.data (t.regs.rdi.toBitVec + 1))
       ⟨t, (frameFn N incBody).toExecutable.startAddr⟩ :=
-  frame_correct N e hN hN32 hsz incBody (fun _ h => by cases h) R R ra
+  frame_correct (l := l) N e hN hN32 hsz incBody (fun _ h => by cases h) R R ra
     (fun t s => s.regs.rax.toBitVec = t.regs.rdi.toBitVec + 1)
     (fun _ _ _ hq ⟨hax, _⟩ => by rw [← hq, hax])
-    (fun _ t => incBody_spec N e hN hsz R ra t) t hcall
+    (fun t => @incBody_spec N e hN hsz R ra
+      ((WellFormedLayout.drop (p₂ := incBody ++ epilogue N) (l := l) (prologue N)).take incBody) t) t hcall
 
 /-- The smallest instance: 8 bytes of locals, a leaf (no reservation for callees). -/
 example [WellFormedLayout (frameFn 8 incBody)] (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)

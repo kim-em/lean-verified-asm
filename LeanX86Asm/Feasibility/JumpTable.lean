@@ -24,10 +24,13 @@ next instruction executed is the one at `.Lcase_i`. The table being in memory (`
 each offset fitting in 32 bits (which the assembler checks for `.long`) are explicit hypotheses.
 This checkout parses `jmp %rax`, not `jmp *%rax`.
 
-"Jumps to the case" is formalised as: every case label is defined in `body`, and the final `pc`
-is the address of the `.label cases[i]` directive at some index `k` of `body` (index
-`dispatch.length + k` of the whole program), which is also what `label? cases[i]` resolves to.
-So the target is neither an unresolved label nor the table.
+"Jumps to the case" is formalised as: every case label is defined in `body`, and each definition
+`.label c` (at index `k` of `body`) is followed in `body`, past only zero-size directives (other
+labels, empty byte arrays, zero-byte words), by an instruction at index `k'`. The final `pc` is
+then the address of that instruction (index `dispatch.length + k'` of the whole program), which is
+also what `label? cases[i]` resolves to. So the target is an instruction: neither an unresolved
+label, nor the table (which a case label at the end of `body` would share an address with), nor
+other data. The side condition is decidable and discharged by `decide` for a concrete `body`.
 
 Two encodability conditions are explicit hypotheses: each used `.long` offset fits in a signed
 32-bit field, and so does the `rel32` displacement of `leaq .LJT(%rip), %rcx` (`.LJT` minus the
@@ -100,6 +103,52 @@ theorem caseLabel_addr (body : Program) (cases : List Label) [Kraken.Layout (pro
       show dispatch.findIdx? (·.isLabel c) = none from rfl]
     simp [Nat.add_comm]
 
+/-- Directives that occupy no bytes under every layout: labels, empty byte arrays and zero-byte
+words. (Instructions have positive size.) -/
+def zeroSize : Directive → Bool
+  | .instr _ => false
+  | .label _ => true
+  | .byteArray arr => arr.size == 0
+  | .word bytes _ => bytes == 0
+
+/-- The first directive of `ds` that is not zero-size exists and is an instruction. -/
+def startsWithInstr : Program → Bool
+  | [] => false
+  | .instr _ :: _ => true
+  | d :: ds => zeroSize d && startsWithInstr ds
+
+theorem startsWithInstr_spec : ∀ {ds : Program}, startsWithInstr ds = true →
+    ∃ (n : Nat) (ins : Instr), ds[n]? = some (Kraken.Directive.instr ins) ∧
+      ∀ j, j < n → ∃ d, ds[j]? = some d ∧ zeroSize d = true
+  | .instr ins :: _, _ => ⟨0, ins, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
+  | .label _ :: ds, h | .byteArray _ :: ds, h | .word _ _ :: ds, h => by
+    simp only [startsWithInstr, Bool.and_eq_true] at h
+    obtain ⟨n, ins, hn, hz⟩ := startsWithInstr_spec h.2
+    refine ⟨n + 1, ins, hn, fun j hj => ?_⟩
+    cases j with
+    | zero => exact ⟨_, rfl, h.1⟩
+    | succ j => exact hz j (by omega)
+
+/-- Zero-size directives do not advance the address. -/
+theorem addrOf_eq_of_zeroSize (p : Program) [l : Kraken.Layout p] {a : Nat} :
+    ∀ {b : Nat}, a ≤ b → (∀ j, a ≤ j → j < b → ∃ d, p[j]? = some d ∧ zeroSize d = true) →
+      p.toExecutable.addrOf b = p.toExecutable.addrOf a
+  | b, hab, hz => by
+    induction b with
+    | zero => rw [Nat.le_zero.mp hab]
+    | succ b ih =>
+      rcases Nat.lt_or_eq_of_le hab with hab | hab
+      · obtain ⟨d, hd, hdz⟩ := hz b (by omega) (by omega)
+        rw [Kraken.Executable.addrOf_succ _ (c := {directive := d, size := l.size b})
+          (by simp [Kraken.Layout.apply, List.getElem?_mapIdx, hd]),
+          ih (by omega) (fun j h1 h2 => hz j h1 (by omega))]
+        have : l.size b = 0 := by
+          unfold Kraken.Layout.size
+          rw [hd]
+          cases d <;> simp_all [zeroSize]
+        simp [this]
+      · rw [hab]
+
 /-- A `.long` holding `d` reads back, sign-extended by `movslq`, as `d` when `d` fits in 32 bits. -/
 theorem sext_long (d : Int64) (hlo : -2^31 ≤ d.toInt) (hhi : d.toInt < 2^31) :
     BitVec.signExtend 64 (BitVec.ofInt 32 (Int.ofBytes (Int.toBytes 4 d.toInt))) = d.toBitVec := by
@@ -110,13 +159,25 @@ theorem sext_long (d : Int64) (hlo : -2^31 ≤ d.toInt) (hhi : d.toInt < 2^31) :
   rw [BitVec.toInt_signExtend_of_le (by decide), ← h32]
   rfl
 
+/-- Index `dispatch.length + j` of `prog body cases` is index `j` of `body`. -/
+theorem prog_getElem? (body : Program) (cases : List Label) {j : Nat} (hj : j < body.length) :
+    (prog body cases)[dispatch.length + j]? = body[j]? := by
+  rw [prog, List.getElem?_append_left (by simp; omega), List.getElem?_append_right (by omega),
+    Nat.add_sub_cancel_left]
+
 /-- For any case bodies `body` defining every case label, an index `i < cases.length` in `%rax`
-sends control to the definition of `cases[i]` in `body` (index `dispatch.length + k` of the
-program); only `%rax`, `%rcx` and the status flags change. -/
+sends control to an instruction: the first one after the definition of `cases[i]` in `body`
+(at index `k`), provided only zero-size directives come between (`hentry`; otherwise the case
+would run into the next nonzero-size directive, e.g. the table itself when `cases[i]` ends
+`body`). The instruction is at index `k'` of `body` (index `dispatch.length + k'` of the
+program), at the address `label? cases[i]` resolves to. Only `%rax`, `%rcx` and the status
+flags change. -/
 theorem dispatch_correct (body : Program) (cases : List Label)
     [WellFormedLayout (prog body cases)] (i : Nat) (hi : i < cases.length)
-    (hcases : ∀ c ∈ cases, c ∈ Kraken.Program.labels body) (R : Mem 64 → Prop)
-    (s : MachineData) :
+    (hcases : ∀ c ∈ cases, c ∈ Kraken.Program.labels body)
+    (hentry : ∀ k, k < body.length → ∀ c ∈ cases, body[k]? = some (.label c) →
+      startsWithInstr (body.drop (k + 1)) = true)
+    (R : Mem 64 → Prop) (s : MachineData) :
     letI := (prog body cases).toExecutable.labels
     s.regs.rax.toNat = i →
     -2^31 ≤ (label! ".LJT" - (prog body cases).toExecutable.addrOf 1).toInt →
@@ -124,15 +185,37 @@ theorem dispatch_correct (body : Program) (cases : List Label)
     (s.dmem =⋆ TableImage (label! ".LJT") cases (label! ".LJT").toBitVec ⋆ R) →
     -2^31 ≤ (label! cases[i] - label! ".LJT").toInt →
     (label! cases[i] - label! ".LJT").toInt < 2^31 →
-    ∃ k, k < body.length ∧ body[k]? = some (.label cases[i]) ∧
-      label? cases[i] = some ((prog body cases).toExecutable.addrOf (dispatch.length + k)) ∧
+    ∃ k k' ins, k < k' ∧ k' < body.length ∧ body[k]? = some (.label cases[i]) ∧
+      body[k']? = some (.instr ins) ∧
+      (∀ j, k < j → j < k' → ∃ d, body[j]? = some d ∧ zeroSize d = true) ∧
+      label? cases[i] = some ((prog body cases).toExecutable.addrOf (dispatch.length + k')) ∧
       Eventually (step1 (prog body cases).toExecutable)
-        (fun st => st.pc = (prog body cases).toExecutable.addrOf (dispatch.length + k) ∧
+        (fun st => st.pc = (prog body cases).toExecutable.addrOf (dispatch.length + k') ∧
           st.data.dmem = s.dmem ∧ st.data.df = s.df ∧ Preserves s st.data)
         ⟨s, (prog body cases).toExecutable.startAddr⟩ := by
   intro hrax _ _ hmem hlo hhi
   obtain ⟨k, hk, hbody, hlbl⟩ := caseLabel_addr body cases (hcases _ (List.getElem_mem hi))
-  refine ⟨k, hk, hbody, hlbl, ?_⟩
+  obtain ⟨n, ins, hn, hz⟩ := startsWithInstr_spec (hentry k hk _ (List.getElem_mem hi) hbody)
+  rw [List.getElem?_drop] at hn
+  have hk' : k + 1 + n < body.length := by
+    rcases Nat.lt_or_ge (k + 1 + n) body.length with h | h
+    · exact h
+    · rw [List.getElem?_eq_none h] at hn; cases hn
+  have hz' (j : Nat) (h1 : k < j) (h2 : j < k + 1 + n) :
+      ∃ d, body[j]? = some d ∧ zeroSize d = true := by
+    obtain ⟨d, hd, hdz⟩ := hz (j - (k + 1)) (by omega)
+    rw [List.getElem?_drop, show k + 1 + (j - (k + 1)) = j by omega] at hd
+    exact ⟨d, hd, hdz⟩
+  have haddr := addrOf_eq_of_zeroSize (prog body cases)
+    (a := dispatch.length + k) (b := dispatch.length + (k + 1 + n)) (by omega) fun j h1 h2 => by
+      rcases Nat.lt_or_eq_of_le h1 with h1 | h1
+      · obtain ⟨d, hd, hdz⟩ := hz' (j - dispatch.length) (by omega) (by omega)
+        refine ⟨d, ?_, hdz⟩
+        rw [show j = dispatch.length + (j - dispatch.length) by omega,
+          prog_getElem? body cases (by omega), hd]
+      · exact ⟨_, h1 ▸ (prog_getElem? body cases hk).trans hbody, rfl⟩
+  refine ⟨k, k + 1 + n, ins, by omega, hk', hbody, hn, hz', haddr ▸ hlbl, ?_⟩
+  rw [haddr]
   rw [← Labels.label!_of_label? hlbl]
   letI := (prog body cases).toExecutable.labels
   obtain ⟨R', hent⟩ := TableImage.entry hi hmem
@@ -221,12 +304,14 @@ theorem clangSwitch_dispatch [l : WellFormedLayout clangSwitch] (i : Nat) (hi : 
     (s.dmem =⋆ TableImage (label! ".LJT") clangLabels (label! ".LJT").toBitVec ⋆ R) →
     -2^31 ≤ (label! clangLabels[i] - label! ".LJT").toInt →
     (label! clangLabels[i] - label! ".LJT").toInt < 2^31 →
-    ∃ k, k < clangCases.length ∧ clangCases[k]? = some (.label clangLabels[i]) ∧
-      label? clangLabels[i] = some (clangSwitch.toExecutable.addrOf (dispatch.length + k)) ∧
+    ∃ k k' ins, k < k' ∧ k' < clangCases.length ∧ clangCases[k]? = some (.label clangLabels[i]) ∧
+      clangCases[k']? = some (.instr ins) ∧
+      (∀ j, k < j → j < k' → ∃ d, clangCases[j]? = some d ∧ zeroSize d = true) ∧
+      label? clangLabels[i] = some (clangSwitch.toExecutable.addrOf (dispatch.length + k')) ∧
       Eventually (step1 clangSwitch.toExecutable)
-        (fun st => st.pc = clangSwitch.toExecutable.addrOf (dispatch.length + k) ∧
+        (fun st => st.pc = clangSwitch.toExecutable.addrOf (dispatch.length + k') ∧
           st.data.dmem = s.dmem ∧ st.data.df = s.df ∧ Preserves s st.data)
         ⟨s, clangSwitch.toExecutable.startAddr⟩ :=
-  @dispatch_correct clangCases clangLabels l i hi (by decide) R s
+  @dispatch_correct clangCases clangLabels l i hi (by decide) (by decide) R s
 
 end LeanX86Asm.Feasibility.JumpTable
