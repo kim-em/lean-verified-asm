@@ -1,6 +1,6 @@
 name = "lean-x86-64-asm"
 version = "0.1.0"
-defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests"]
+defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests", "JumpTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -109,4 +109,14 @@ srcDir = "tests"
 [[lean_exe]]
 name = "blocks-gen"
 root = "BlockGen"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "JumpTests"
+srcDir = "tests"
+globs = ["JumpSample", "JumpTests"]
+
+[[lean_exe]]
+name = "jump-harness"
+root = "JumpHarness"
 srcDir = "tests"

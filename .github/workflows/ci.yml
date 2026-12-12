@@ -94,9 +94,12 @@ jobs:
         # Every size 0-512 at every alignment 1-16 (one seed: a few seconds).
         run: tests/blocks/run.sh full 1
 
+      - name: Jump-table and constant-pool harness (quick)
+        run: tests/jump-harness.sh quick
+
       - name: Audit theorem dependencies
         run: |
-          lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen
+          lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
           lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
@@ -109,6 +112,7 @@ jobs:
           lake exe audit FramesGen
           lake exe audit BuiltinsGen
           lake exe audit BlockGen
+          lake exe audit JumpSample JumpTests JumpHarness
           lake exe audit Audit
 
       - name: Audit sources for forbidden constructs

@@ -1013,6 +1013,117 @@ seed, and the nightly job with ten.
 Not done: 16-byte SSE moves in the unrolled form (only general-purpose registers are used),
 and overlapping copies.
 
+### Linked fragments
+
+`LeanX86Asm.Linked` (`Linked G`) is the form of a building block that is not label-closed: it
+refers to labels defined elsewhere (a table in `.rodata`, case labels in the function body, a
+constant-pool entry). A `Linked G` has
+
+* the `Fragment` for the code section (`prog`, `cfi`, `clobbers`), emitted with `items`;
+* `data : List DataBlock`: out-of-line data the block owns, each a section, an alignment, a
+  label and Kraken data directives (`dataSections` emits them). Data shared between blocks,
+  such as the deduplicated constant pool, is emitted once by its owner and is not listed;
+* `externs`: the labels it refers to that are defined outside it;
+* `pre A g s` and `post A g e s st`, over an assignment `A : Label → Int64` of addresses to
+  labels. `post` relates the initial machine data `s` to the final machine *state* `st` (pc
+  included); `e` is the address of the fragment's end. A falling-through block says
+  `st.pc = e` (`Linked.FallsThrough`); a jump-table dispatch says `st.pc = A case`.
+* `spec`: for every `pfx` and `rest`, in the unit `W = pfx ++ (prog ++ rest)` with a
+  well-formed layout that resolves every extern `l` to `A l` (`Resolves`), from every state
+  satisfying `pre` at `W.addrOf pfx.length`, the run reaches a state satisfying `post` at
+  `e = W.addrOf (pfx.length + prog.length)`, and everything `clobbers` does not name is
+  unchanged (`Clobbers.Agree`, as in `Verified`).
+
+Memory images are explicit separation conjuncts of the precondition: `DataImage A ds a` is the
+bytes of the data directives `ds` laid out from `a` (a `.byteArray` as its bytes, a `.word n e`
+as the little-endian value of `e` with labels at `A` and `.` at the word), `emp` for none.
+The run uses Kraken's plain `toExecutable`; `Link.Runs` is `spec` at `pfx = []`
+(`Linked.spec_start`).
+
+Kraken can run a non-closed fragment neither at a symbolic position nor with `kstep` (see
+`docs/KRAKEN.md`, milestone 6 gaps), so the linked blocks are proved by stepping each
+instruction by hand at index `pfx.length + k`; that is why the contract holds at every
+position. Composition: `Verified.toLinked` (a closed fragment is linked with no externs; it
+is lifted into the unit with `Sub`), `Linked.seq a b hft h` (`a` falls through and its post
+implies `b`'s pre: `Linked.Chains`; clobbers, data and externs are unions/appends),
+`Linked.thenVerified` and `Verified.thenLinked`; `Linked.weaken` and `Linked.comap` as for
+`Verified`.
+
+### Jump.table
+
+`LeanX86Asm.Jump`: `table form cet jt cases r : Linked (Mem 64 → Prop)` is an indexed jump
+through a table of labels; the ghost is the rest of memory.
+
+* **Inputs.** `r : Regs`: the index register `r.idx` and a scratch register `r.tmp` (distinct,
+  neither `%rsp`; `Regs.mk?` checks at run time). The index is the whole 64-bit value of
+  `r.idx`: a 32-bit index must be zero-extended first (every 32-bit operation does).
+  `jt` is the table's label (a local label, `.LJT…`); `cases` the case labels, entry `i` for
+  index `i`; holes point at the default label. `form` and `cet` as below.
+* **Code.** `form = .abs` (position-dependent code only, `Form.ofCodeModel .nonPic`):
+  `jmp *jt(,%idx,8)`; the table is `.quad case` entries, 8-aligned. `form = .rel` (any code
+  model; required for `pie` and `pic`): `lea jt(%rip), %tmp; movslq (%tmp,%idx,4), %idx;
+  lea (%tmp,%idx,1), %idx; jmp *%idx`; the table is `.long case+4k-.` entries (`k` the entry's
+  index, so `case+4k-.` is `case - jt`), 4-aligned. The word is written relative to itself
+  (`Item.symPcRel32`'s shape) because the checker rejects a difference of labels in two
+  sections (`c - .LJT`). The table is a `DataBlock` in `.rodata`.
+  The code-model checker accepts the absolute form under `nonPic` and rejects it under
+  `pie`/`pic` (`absoluteInPic`: the `jmp`'s 32-bit absolute displacement and the table's
+  words); the relative form passes under all three.
+* **CET.** `Cet.off`: plain `jmp`. `Cet.notrack`: `notrack jmp` (the jump is exempt from IBT,
+  the usual choice for switch tables). `Cet.endbr`: plain `jmp`, and every case label's code
+  must start with `endbr64` (`caseEntry cet` is the items to put there). Kraken ignores
+  `notrack` and treats `endbr64` as a no-op, so the theorems are the same for all three; the
+  CET properties are tested by the harness only.
+* **Clobbers.** `.abs`: none. `.rel`: `r.idx` and `r.tmp`. Flags are not changed (`lea`, not
+  `add`).
+* **Precondition** (`Pre`): `(get64 idx).toNat < cases.length`; for `.rel`, each
+  `A c - A jt` fits in signed 32 bits (`EntriesFit`; the assembler and linker check it under the
+  small code model); `dmem =⋆ DataImage A (entries form cases) (A jt) ⋆ R`.
+* **Effect** (`Post`): the next pc is `A cases[i]` for `i` the index, memory is unchanged, and
+  every register and flag outside the clobbers is unchanged.
+* **Theorems.** `Jump.table_jumps` (explicit statement for both forms, every register choice,
+  every table length and every position in every unit), from `Jump.code_runs`,
+  `Jump.abs_runs` and `Jump.rel_runs`.
+* **Bounds-checked variant.** `tableChecked form cet jt dflt cases r`: `cmpq $n, %idx;
+  jae dflt` before the dispatch, with `n = cases.length < 2^31`. Any index is allowed; the next
+  pc is `A cases[i]` if `i < n` (unsigned) and `A dflt` otherwise (`CheckedPost`); the flags are
+  clobbered as well (`checkedClobbers`). Theorem `Jump.checked_runs`.
+
+### Const.loadFloat and the constant pool
+
+`LeanX86Asm.Const`: `FloatConst` is a `float` (`.f32 bits`) or `double` (`.f64 bits`) bit
+pattern; there is no arithmetic, so NaN payloads, signalling NaNs, signed zeros and subnormals
+are exact.
+
+* **The pool.** `Pool` holds the constants interned so far and a label prefix (`.LCP`);
+  `Pool.intern p c` returns `c`'s label (`.LCP{i}`, `i` its index) and the pool with `c`
+  appended if it was new; `internAll` interns a list. `Pool.sections` emits the pool once per
+  program: `.rodata.cst4` (`float`s, 4-aligned) and `.rodata.cst8` (`double`s, 8-aligned), each
+  mergeable with the entry size set (`"aM",@progbits,4` / `,8`), so the linker also merges equal
+  constants across objects; an empty one is omitted. Entries are a label followed by the bytes
+  (`.byte`: mergeable sections allow only bytes, zero fill, labels and alignment).
+  `SectionName` has no `.rodata.cst4`, so it is `FloatConst.rodataCst4`, a `.custom` section.
+  `Pool.intern_intern` (interning again returns the same label and leaves the pool unchanged),
+  `Pool.labelOf?_intern_self` (after interning, `c` is in the pool at the label returned),
+  `Pool.labelOf?_intern` (interning never moves a constant) and `Pool.labelOf?_mem_sections`
+  (every interned constant is in its section's items, its label directly followed by its
+  bytes). That distinct indices give distinct labels is not proved (core Lean has no
+  `Nat.toString` injectivity); `Program.check` rejects duplicate labels.
+* **The load.** `loadFloat pool c dst` interns `c` and returns `loadFloatAt l c dst`, which is
+  `movss l(%rip), %xmm{dst}` for a `float` and `movsd l(%rip), %xmm{dst}` for a `double`, for
+  `dst : LegacyXmm` (`%xmm0`–`%xmm15`). The load is PC-relative and the label local, so it is
+  the same under every code model. +0.0 is loaded from the pool too: Kraken has no
+  `xorps`/`pxor` (`docs/KRAKEN.md`). MXCSR plays no part in a load.
+* **Clobbers.** `%xmm{dst}` only (`{ vecs := [dst] }`).
+* **Precondition.** `dmem =⋆ DataImage A [c.dir] (A l) ⋆ R`: the entry's bytes at the label.
+* **Effect** (`Post`, `FloatConst.Loaded`): falls through; bits 31:0 (`float`) or 63:0
+  (`double`) of `%xmm{dst}` hold the pattern, the rest of bits 127:0 are zero, bits 511:128 of
+  `%zmm{dst}` are unchanged (legacy SSE encoding); every other vector register, the
+  general-purpose registers, flags, DF, segment bases and memory are unchanged.
+* **Theorem.** `Const.loadFloatAt_loads` (explicit statement for every legacy register, every
+  constant and every position in every unit), from `Const.loadDir_runs`;
+  `Const.loadFloatAt_fallsThrough`.
+
 ## Building blocks, encoder, peephole, JSON
 
 TODO (milestones 3, 5–11): each building block's contract, the instruction forms the encoder

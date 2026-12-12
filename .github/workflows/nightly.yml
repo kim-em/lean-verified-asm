@@ -55,8 +55,12 @@ jobs:
       - name: Builtins and Select harness (long)
         # Ten fresh seeds a night (from the run number), 2000 random cases and 1000 random inputs each.
         run: tests/builtins/run.sh 2000 1000 $(seq $((${{ github.run_number }} * 10)) $((${{ github.run_number }} * 10 + 9)))
+
       - name: Blocks harness (full, several seeds)
         run: tests/blocks/run.sh full $(seq $((${{ github.run_number }} * 10)) $((${{ github.run_number }} * 10 + 9)))
+
+      - name: Jump-table and constant-pool harness (long, several seeds)
+        run: for seed in 1 2 $(date +%j); do tests/jump-harness.sh long "$seed"; done
 
       - name: Audit
         run: lake build audit && lake exe audit && scripts/audit_source.py

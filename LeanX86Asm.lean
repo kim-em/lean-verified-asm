@@ -48,3 +48,7 @@ import LeanX86Asm.Select
 import LeanX86Asm.Select.Spec
 import LeanX86Asm.Block.Code
 import LeanX86Asm.Block.Spec
+import LeanX86Asm.Linked
+import LeanX86Asm.Jump.Table
+import LeanX86Asm.Const.Pool
+import LeanX86Asm.Const.LoadFloat

@@ -1,0 +1,147 @@
+/-
+Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+Released under the MIT licence, see the LICENSE file.
+-/
+import JumpSample
+import LeanX86Asm.Program.Check
+import LeanX86Asm.Link.Relocs
+
+/-!
+# The jump-table and constant-pool harness
+
+`jump-harness DIR SEED COUNT` writes into `DIR`:
+
+* `sw-{form}-{cet}.s` for both table forms (`abs`, `rel`) and the three CET modes (`off`,
+  `notrack`, `endbr`): `COUNT` random dense switches (`JumpSample.switchProgram`, random index
+  and scratch registers among the caller-saved ones, random lengths, holes and 32-bit values),
+  printed with the CET note unless `off`; `sw-harness.c`, the same switches in C; and
+  `sw-tables.txt`, each table's label and length;
+* `pool.s` and `pool-cet.s`: loads of the special `float`/`double` values (signed zeros,
+  infinities, NaNs with payloads, quiet and signalling, subnormals, extremes), each twice, and
+  `COUNT` random bit patterns, into every `%xmm` register; `pool-harness.c`; and
+  `pool-expect.txt`, the number of distinct `float` and `double` constants (the sizes of
+  `.rodata.cst4` and `.rodata.cst8` after deduplication).
+
+Each program is checked first: `Program.check`, and `Program.checkLink` under every code model
+it is meant for (the absolute form: `nonPic` only, and it must be rejected under `pie` and
+`pic`; everything else: all three). `tests/jump-harness.sh` assembles, links and runs them.
+-/
+
+open LeanX86Asm LeanX86Asm.Jump LeanX86Asm.Const JumpSample
+
+namespace JumpHarness
+
+/-- A linear congruential generator (Knuth's MMIX constants). -/
+def next (s : Nat) : Nat := (s * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
+
+/-- A random number below `n`, and the new state. -/
+def rand (s n : Nat) : Nat × Nat := let s := next s; ((s >>> 33) % n, s)
+
+def scratchRegs : List Reg64 := [.rax, .rcx, .rdx, .rsi, .rdi, .r8, .r9, .r10, .r11]
+
+/-- A random signed 32-bit value, often an extreme one. -/
+def randVal (s : Nat) : Int × Nat :=
+  let (k, s) := rand s 8
+  let (v, s) := rand s (2 ^ 32)
+  (match k with
+    | 0 => -2 ^ 31 | 1 => 2 ^ 31 - 1 | 2 => 0 | 3 => -1
+    | _ => (v : Int) - 2 ^ 31, s)
+
+def randSwitch (s maxLen : Nat) : Switch × Nat := Id.run do
+  let (i, s) := rand s scratchRegs.length
+  let (j, s) := rand s (scratchRegs.length - 1)
+  let idx := scratchRegs.getD i .rax
+  let tmp := (scratchRegs.filter (· != idx)).getD j .rcx
+  let (len, s0) := rand s maxLen
+  let mut s := s0
+  let mut cases := #[]
+  for _ in [0:len + 1] do
+    let (h, s') := rand s 4
+    let (v, s') := randVal s'
+    s := s'
+    cases := cases.push (if h == 0 then none else some v)
+  let (d, s1) := randVal s
+  return ({ idx, tmp, cases := cases.toList, dflt := d }, s1)
+
+def randSwitches (seed count : Nat) : List Switch := Id.run do
+  let mut s := seed
+  let mut out := #[]
+  for k in [0:count] do
+    -- Mostly short tables, some long ones.
+    let (sw, s') := randSwitch s (if k % 8 == 7 then 600 else 40)
+    s := s'
+    out := out.push sw
+  return out.toList
+
+def randLoads (seed count : Nat) : List Load := Id.run do
+  let mut s := next (seed + 1)
+  let mut out := #[]
+  for _ in [0:count] do
+    let (k, s1) := rand s 2
+    let (hi, s2) := rand s1 (2 ^ 32)
+    let (lo, s3) := rand s2 (2 ^ 32)
+    let (r, s4) := rand s3 16
+    s := s4
+    let c : FloatConst := if k == 0 then .f32 lo.toUInt32 else .f64 (hi * 2 ^ 32 + lo).toUInt64
+    -- C reads the value back from its bits.
+    let e := match c with
+      | .f32 b => s!"((union \{ uint32_t u; float f; }) \{ .u = 0x{hex b.toNat 8}u }).f"
+      | .f64 b => s!"((union \{ uint64_t u; double f; }) \{ .u = 0x{hex b.toNat 16}ull }).f"
+    out := out.push ⟨c, e, r⟩
+  return out.toList
+
+def cetName : Cet → String
+  | .off => "off" | .notrack => "notrack" | .endbr => "endbr"
+
+def formName : Form → String
+  | .abs => "abs" | .rel => "rel"
+
+def cms : List CodeModel := [.nonPic, .pie, .pic]
+
+end JumpHarness
+
+open JumpHarness in
+def main (args : List String) : IO UInt32 := do
+  let [dir, seed, count] := args | IO.eprintln "usage: jump-harness DIR SEED COUNT"; return 2
+  let seed := seed.toNat!
+  let count := count.toNat!
+  let mut bad := false
+  let sws := randSwitches seed count
+  for form in [Form.abs, .rel] do
+    for cet in [Cet.off, .notrack, .endbr] do
+      let p := switchProgram form cet sws
+      let name := s!"sw-{formName form}-{cetName cet}"
+      let errs := p.check ++ match form with
+        | .abs => p.checkLink .nonPic
+        | .rel => cms.flatMap p.checkLink
+      unless errs.isEmpty do
+        IO.eprintln s!"FAIL {name}: checker errors: {errs.take 5}"
+        bad := true
+      if form == .abs && [CodeModel.pie, .pic].any (p.checkLink · |>.isEmpty) then
+        IO.eprintln s!"FAIL {name}: the absolute form is accepted under pie or pic"
+        bad := true
+      IO.FS.writeFile s!"{dir}/{name}.s" (p.print { cet := cet != .off })
+  IO.FS.writeFile s!"{dir}/sw-harness.c" (switchHarness sws)
+  IO.FS.writeFile s!"{dir}/sw-tables.txt" <| String.join <|
+    sws.zipIdx.map fun (sw, k) => s!"{tableLabel k} {sw.cases.length}\n"
+  let spec := special.zipIdx.map fun ((c, e), i) => (⟨c, e, i⟩ : Load)
+  -- Each special value twice, into other registers: loaded from the same pool entry.
+  let loads := spec ++ spec.map (fun ld => { ld with reg := ld.reg + 5 }) ++ randLoads seed count
+  for cet in [false, true] do
+    let p := poolProgram cet loads
+    let errs := p.check ++ cms.flatMap p.checkLink
+    unless errs.isEmpty do
+      IO.eprintln s!"FAIL pool: checker errors: {errs.take 5}"
+      bad := true
+    IO.FS.writeFile s!"{dir}/pool{if cet then "-cet" else ""}.s" (p.print { cet })
+  IO.FS.writeFile s!"{dir}/pool-harness.c" (poolHarness loads)
+  let pool := poolOf loads
+  let n4 := (pool.consts.filter (·.size == 4)).length
+  let n8 := (pool.consts.filter (·.size == 8)).length
+  -- Deduplication, independently: the distinct constants loaded.
+  let distinct (n : Nat) := (loads.map (·.c) |>.filter (·.size == n)).eraseDups.length
+  unless n4 == distinct 4 && n8 == distinct 8 do
+    IO.eprintln s!"FAIL pool: {n4} + {n8} constants in the pool, {distinct 4} + {distinct 8} distinct"
+    bad := true
+  IO.FS.writeFile s!"{dir}/pool-expect.txt" s!"{n4} {n8} {loads.length}\n"
+  return if bad then 1 else 0
