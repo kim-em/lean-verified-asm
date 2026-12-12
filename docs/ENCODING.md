@@ -4,7 +4,8 @@
 branch has is covered, including `bt`/`bts`/`btr`, `notrack` and the GOT, PLT and TLS
 relocation modifiers, and the legacy SSE packed bitwise operations. Scalar SSE arithmetic,
 comparisons and conversions wait on their Kraken semantics (kim-em/lean-x86-float#1). The full
-encode–resolve–decode inverse is not proved yet (see *Tests*; tracked for milestone 8).
+encode–resolve–decode inverse is proved for every family (milestone 8; see *The inverse
+theorem*).
 
 This document describes the x86-64 encoder (`LeanX86Asm.Encode`), the decoder
 (`LeanX86Asm.Decode`), the checker (`LeanX86Asm.Check`) and how they are tested. Everything here
@@ -261,6 +262,50 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   of theirs fills (`modifierField`, see *Relocation kinds*).
 
 `checkInstr_ok_iff`: `checkInstr fs i bs movabs = .ok f ↔ encode i bs movabs = .ok f ∧ ∀ f ∈ features i, f ∈ fs`.
+Each rejection class is exact too: `checkInstr_unsupported_iff` (`.unsupported e` iff `encode`
+fails with `e` and `e.isUnsupported`), `checkInstr_unencodable_iff` (iff `encode` fails with `e`
+and `!e.isUnsupported`) and `checkInstr_featureDisabled_iff` (iff `encode` succeeds and `f` is
+the first feature of `features i` not in `fs`).
+
+## The inverse theorem
+
+`LeanX86Asm.Decode.encode_resolve_decode` (`LeanX86Asm/Decode/Inverse/Main.lean`):
+
+```
+encode i bs movabs = .ok f → f.resolve L pc R = .ok bytes →
+  ∃ n', normalise L pc i bs movabs R = .ok n' ∧ decodeList bytes = .ok (n', bytes.length)
+```
+
+for every Kraken instruction `i`, branch size, `movabs` choice, layout `L`, address `pc` and
+modifier resolution `R`; `checkInstr_resolve_decode` is the same for the checker. It depends only
+on `propext`, `Classical.choice` and `Quot.sound`. The proof is in layers:
+
+* `encodeNorm_resolve_decode`, the same statement after `lower`, from `encodeNorm_inverse`:
+  every encoding `encodeNorm` produces satisfies `Inverse` (it decodes back from any field
+  contents, `Decodes`; every symbolic displacement and immediate is in a relocated field that
+  measures it as `Value.eval` does and is wide enough for its canonical value, `FieldsOK`; and it
+  is at most 15 bytes);
+* `resolve_decode` (`Inverse/Resolve.lean`): from `Inverse` to resolution and decoding, through
+  `Fragment.resolve`, each relocation kind's value and range, and `NormInstr.resolve`;
+* the shared parts: prefixes, REX, ModRM, SIB, the six memory-operand shapes and their
+  displacements (`Inverse/Parse.lean`, `Inverse/Operand.lean`), the instruction-wide checks and
+  `done` (`Inverse/Frame.lean`), the immediates (`immZ`, `imm8s`, `immU8`, `relField`;
+  `Inverse/Imm.lean`) and frames for ModRM, `plain` and register-in-opcode encodings
+  (`Inverse/Arm.lean`);
+* one theorem per arm of `encodeBody` (`encodeBody_inverse` splits on all 61):
+  `Inverse/Alu.lean` (ALU, all forms), `Mov.lean` (`test`, `mov` with `moffs`, `movabs`, `B0`/`B8`,
+  `C6`/`C7`), `Mov2.lean` (`movsx`/`movzx`/`movslq`, `lea`, `xchg`, `xadd`), `Group.lean`
+  (`cmpxchg`, `cmpxchg16b`, group 3, `inc`/`dec`, `imul`, shifts, `shld`/`shrd`, bit tests, bit
+  scans and counts, `bswap`, `cmov`, `set`), `Branch.lean` (relative and indirect branches,
+  `ret`, `leave`, `push`/`pop`, `cbw`/`cwd`, `movs`/`stos` with `rep`, the operandless forms,
+  every `nop` length, `prefetch`) and `Sse.lean` (the legacy SSE moves and operations,
+  `pshufd`, `movd`/`movq`).
+
+No family is left unproved. What the theorem does not cover: `lower` is a part of `normalise`,
+so the theorem says nothing about whether `normalise` is the intended reading of a Kraken
+instruction (the round-trip test and the oracle check that against GNU `as`); and resolution's
+own faithfulness to the linker (each relocation's formula and range) is the specification in
+`Encode/Resolve.lean`, checked by the oracle.
 
 ## Tests
 
@@ -330,8 +375,7 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   instruction, emits no fixups, and `decodeList` of its bytes gives back the instruction and its
   length) for `jcc`, `jmp` and `call` to every in-range constant displacement in both branch
   forms, for the instructions without operands (including `nop` of every length), and for
-  `push`/`pop` of every register at both operand sizes (`inverts_nullary` is at the 64-bit size;
-  `inverts_leave` adds the 16-bit `leave`). **The full inverse is outstanding**
-  (milestone 8): `decodeList (f.resolve L pc) = normalise L pc i` for every `i` that `encode`
-  accepts, through `lower` and symbol resolution, and for every family. Until then the other
-  families, `lower` and resolution are checked only by the round-trip test and the oracle.
+  `push`/`pop` of every register at both operand sizes. The full inverse, for every family and
+  through `lower` and resolution, is `encode_resolve_decode` (*The inverse theorem*); the
+  round-trip test and the oracle keep checking it, and `normalise` itself, on generated
+  instances.
