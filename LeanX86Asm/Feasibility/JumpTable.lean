@@ -77,7 +77,6 @@ theorem sext_long (d : Int64) (hlo : -2^31 ≤ d.toInt) (hhi : d.toInt < 2^31) :
   rw [BitVec.toInt_signExtend_of_le (by decide), ← h32]
   rfl
 
-set_option maxRecDepth 8192 in
 /-- For any case bodies `body` and case labels `cases`, an index `i < cases.length` in `%rax`
 sends control to `cases[i]`; only `%rax`, `%rcx` and the flags change. -/
 theorem dispatch_correct (body : Program) (cases : List Label)
@@ -115,7 +114,8 @@ theorem dispatch_correct (body : Program) (cases : List Label)
   case h_len => exact Int.toBytes_length 4 _
   kstep
   tactic =>
-  refine .done _ ⟨?_, rfl, rfl, fun r h1 h2 => by cases r <;> first | contradiction | (simp only [Reg64s.get64]; done) | simp [Reg64s.get64]⟩
+  refine .done _ ⟨?_, rfl, rfl, fun r h1 h2 => by
+    cases r <;> first | exact absurd rfl h1 | exact absurd rfl h2 | rfl⟩
   simp (config := { zetaDelta := true }) only [Nat.shiftRight_zero, BitVec.ofNat_toNat,
     BitVec.setWidth_eq, h_addr', Int64.toBitVec_sub,
     sext_long _ hlo hhi]
