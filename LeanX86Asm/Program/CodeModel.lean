@@ -637,7 +637,8 @@ def narrowInRange (cum : Array (Option Nat)) (si i n : Nat) (ldef : Option Check
 /-- Whether the folded difference `a - b` in field `f` provably fits: with both labels in the
 same fragment, by the span between them (and its sign); otherwise by the bound on their
 section's size (`bounds`, from `Check.sectionBounds`). With `nonneg`, the difference must also
-be provably non-negative (`a` at or after `b` in one fragment). -/
+be provably non-negative: `a` at or after `b` in one fragment, or the span between them provably
+empty (adjacent labels, difference zero). -/
 def diffFits (cums : Array (Array (Option Nat))) (bounds : Std.HashMap String Nat)
     (defs : Std.HashMap String Check.LabelDef) (f : Field) (a b : Kraken.Label)
     (nonneg : Bool := false) : Bool :=
@@ -648,7 +649,8 @@ def diffFits (cums : Array (Array (Option Nat))) (bounds : Std.HashMap String Na
       if sa == sb then
         let cum := cums[sa]?.getD #[]
         if ja ≥ jb then (spanBound cum jb ja).any fun d => f.fits 0 d
-        else !nonneg && (spanBound cum ja jb).any fun d => f.fits (-(d : Int)) 0
+        -- `a` before `b`: `a - b ≤ 0`, so with `nonneg` only a provably zero span (adjacent labels).
+        else (spanBound cum ja jb).any fun d => if nonneg then d == 0 else f.fits (-(d : Int)) 0
       else
         let d : Int := bounds.getD da.sec.name 0
         !nonneg && f.fits (-d) d

@@ -372,7 +372,10 @@ def shlProg (a b : String) (n : Nat) (labelsFirst : Bool) : List (Section x86_64
   kindsCM .pie (shlProg ".Lb" ".La" 255 first) [] == [] &&
   kindsCM .pie (shlProg ".Lb" ".La" 256 first) [] == [.foldedOutOfRange ".Lb" ".La"] &&
   kindsCM .pie (shlProg ".La" ".Lb" 1 first) [] == [.foldedOutOfRange ".La" ".Lb"] &&
-  kindsCM .pie (shlProg ".La" ".Lb" 128 first) [] == [.foldedOutOfRange ".La" ".Lb"]
+  kindsCM .pie (shlProg ".La" ".Lb" 128 first) [] == [.foldedOutOfRange ".La" ".Lb"] &&
+  -- Adjacent labels: the difference is provably zero in either order (`as` emits `$0`).
+  kindsCM .pie (shlProg ".La" ".Lb" 0 first) [] == [] &&
+  kindsCM .pie (shlProg ".Lb" ".La" 0 first) [] == []
 -- In other narrow immediates a negative difference is fine (`movb $.La-.Lb, %al` assembles in
 -- both orders), within the signed range.
 def movbDiff (a b : String) : Item x86_64 :=

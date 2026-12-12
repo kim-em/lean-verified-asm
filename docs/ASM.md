@@ -618,7 +618,8 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
   range, an over-rejection for unsigned fields (`as` accepts down to `−255` in one byte). In
   the 8-bit immediates of shifts, `bt` and similar (`Ctx.imm8`) the difference must be provably
   non-negative, that is, both labels in one fragment with the minuend at or after the
-  subtrahend: when the labels precede the instruction `as` knows the value while parsing and
+  subtrahend, or adjacent (nothing of nonzero size between them, so the difference is 0 in
+  either order): when the labels precede the instruction `as` knows the value while parsing and
   rejects a negative one ("operand type mismatch for `shl`", also `sar` and `bt`), while with
   the labels after it `as` accepts it. Negative or unknown-sign differences there are rejected in
   either order (an over-rejection for the forward case and for `rol`/`ror`, which accept them).
@@ -696,7 +697,12 @@ common symbol), with the harnesses compiled `-fPIC`: the oracle checks that ther
 checks that each negative sample, which the checker rejects, fails to link: absolute
 references in PIE/PIC, a direct reference to a preemptible or undefined weak symbol, `jrcxz` to
 a global symbol out of reach, `leaq s@gottpoff(%rip)` in a PIE, and a `.quad t@dtpoff` in code.
-`tests/link-mutations.py` disables each code-model rule in turn and checks that a `LinkTests`
+Two assembler fixtures: folded `bt` immediates in both section orders (`btFixtures`: `as`
+rejects `btq $.La-.Lb, %rax` with a negative difference only when the labels precede it, the
+checker in both orders, and both accept a positive one), and the return address after a GOT
+call that `ld` relaxes (`retAddr`: the callee compares the pushed address with the label after
+the call; it matches with `ld`'s default and with `-z call-nop=prefix-addr`, and the script
+checks that `suffix-nop` makes the fixture fail). `tests/link-mutations.py` disables each code-model rule in turn and checks that a `LinkTests`
 guard fails (run nightly). It counts a mutation as caught only when Lake exits normally with
 status 1 reporting only guard failures, and as surviving only when the build succeeds; a signal,
 another exit status, any other error, or a failing unmutated build is a build failure, which

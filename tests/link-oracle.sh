@@ -63,6 +63,32 @@ if asm pic-ie && gcc -shared -Wl,-z,text -o liblx-ie.so pic-ie.o 2> pic-ie.ld &&
   run ./pic-ie
 else note "linking pic-ie failed"; head -5 pic-ie.ld; fi
 
+# Folded `bt` immediates: `as` accepts `*.s` and rejects `*.rej.s` (a negative difference whose
+# labels precede the instruction); the oracle binary checked the checker's verdicts.
+nbt=0
+for s in bt-*.s; do
+  nbt=$((nbt + 1))
+  case $s in
+    *.rej.s) if as --64 --fatal-warnings "$s" -o bt.o 2>/dev/null; then note "as accepts $s"; fi ;;
+    *) as --64 --fatal-warnings "$s" -o bt.o 2> bt.err || { note "as rejects $s"; head -3 bt.err; } ;;
+  esac
+done
+[ "$nbt" -eq 4 ] || note "expected 4 bt fixtures, found $nbt"
+# The return address after a relaxed GOT call: the call's successor with ld's default
+# (prefix-addr), one byte early with suffix-nop (which call_correct does not cover).
+if asm ret-addr; then
+  for mode in default prefix-addr suffix-nop; do
+    if [ $mode = default ]; then z=(); else z=(-Wl,-z,call-nop=$mode); fi
+    if gcc -pie -Wl,-z,text "${z[@]}" -o "ra-$mode" ret-addr-harness.c ret-addr.o 2> ra.ld; then
+      objdump -d "ra-$mode" | grep -A2 '<lx_ra_test>:' | grep -q 'call.*<lx_ra_callee>' ||
+        note "ra-$mode: the GOT call was not relaxed to a direct call"
+      if [ $mode = suffix-nop ]; then
+        if "./ra-$mode"; then note "ra-$mode: the fixture does not detect the moved return address"; fi
+      else run "./ra-$mode"; fi
+    else note "linking ra-$mode failed"; head -5 ra.ld; fi
+  done
+fi
+
 # Negative samples: the checker rejects them, and so must the linker with -z text.
 nneg=0
 for s in neg-*.s; do
@@ -76,6 +102,6 @@ for s in neg-*.s; do
 done
 
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; $nneg rejected samples fail to link)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link)"
 fi
 exit $fail

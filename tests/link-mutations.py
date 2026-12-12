@@ -24,6 +24,7 @@ muts=[
  ('align-unbounded', CM, 'if k ≤ maxLog2Align then some (2 ^ k - 1) else none', 'if k ≤ maxLog2Align then some (2 ^ k - 1) else some 0'),
  ('folded-range', CM, 'if diffFits cums bounds defs (X86.ctxField aw (X86.isNarrowLea i) c) a b\n', 'if true || diffFits cums bounds defs (X86.ctxField aw (X86.isNarrowLea i) c) a b\n'),
  ('imm8-nonneg', CM, '(nonneg := c == .imm8)', '(nonneg := false)'),
+ ('imm8-zero', CM, 'if nonneg then d == 0 else', 'if nonneg then false else'),
  ('nullable-plt', CM, 'else if si.nullable then some (.nullableDirect l)\n    else if r.addend', 'else if false then some (.nullableDirect l)\n    else if r.addend'),
  ('got-call', CM, '  | .got => [callMem (ripRel (.sym .got sym))]', '  | .got => [callq (.sym .plt sym)]'),
 ]

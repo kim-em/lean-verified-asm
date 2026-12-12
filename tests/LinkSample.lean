@@ -214,6 +214,41 @@ def branchPairs (n : Nat) : Program x86_64 :=
       ++ [ret]⟩],
     symbols := (List.range n).map fun k => { name := s!"lx_s{k}", type := .object } }
 
+/-! ## Assembler fixtures -/
+
+/-- `btq $a-b, %rax` with `.La` one byte before `.Lb` in `.data`, the data before the code
+(`labelsFirst`) or after it. -/
+def btDiff (a b : String) (labelsFirst : Bool) : Program x86_64 :=
+  let bt : Item x86_64 := ins (.bt (.reg (.low .rax .W64)) (.imm (.sub (.label a) (.label b))))
+  let data : Section x86_64 := ⟨.data, [Item.label ".La", Item.int 1 0, Item.label ".Lb"]⟩
+  let text : Section x86_64 := ⟨.text, [bt]⟩
+  { sections := if labelsFirst then [data, text] else [text, data], symbols := [] }
+
+/-- The `bt` fixtures: name, program, whether the code-model checker accepts it, and whether
+GNU `as` does. A negative difference (`.La-.Lb`, −1) is rejected by `as` only when the labels
+precede the instruction; the checker rejects it in both orders. -/
+def btFixtures : List (String × Program x86_64 × Bool × Bool) :=
+  [("bt-pos-before", btDiff ".Lb" ".La" true, true, true),
+   ("bt-pos-after", btDiff ".Lb" ".La" false, true, true),
+   ("bt-neg-before", btDiff ".La" ".Lb" true, false, false),
+   ("bt-neg-after", btDiff ".La" ".Lb" false, false, true)]
+
+/-- The return-address fixture (PIE): `lx_ra_test` calls the global `lx_ra_callee` through its
+GOT slot (the emitter's indirect form, so `ld` relaxes it to a direct call), the callee returns
+the address it was called from (`movq (%rsp), %rax`), and the caller returns that minus the
+address of the label right after the call: 0 exactly when the pushed return address is the
+call's successor, as `call_correct` states. -/
+def retAddr : Program x86_64 :=
+  let text := fn "lx_ra_callee" [ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (Emit.regAt .rsp)))),
+      ret] ++
+    fn "lx_ra_test" (Emit.items (CodeModel.pie.call true "lx_ra_callee") ++
+      [Item.label ".Lra_after", ins (.lea (.low .rcx .W64) (Emit.ripRel (.label ".Lra_after"))),
+       ins (.sub (.reg (.low .rax .W64)) (.regOrMem (.reg (.low .rcx .W64)))), ret])
+  { sections := [⟨.text, text⟩], symbols := [fnSym "lx_ra_callee", fnSym "lx_ra_test"] }
+
+def retAddrHarness : String :=
+  "extern long lx_ra_test(void);\nint main(void) { return lx_ra_test() != 0; }\n"
+
 /-- One-reference programs `checkCodeModel cm` rejects, with the error and a name; the linker
 must reject them too. -/
 def negatives (cm : CodeModel) : List (String × ErrorKind × Program x86_64) :=
