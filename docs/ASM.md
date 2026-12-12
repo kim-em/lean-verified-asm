@@ -815,7 +815,8 @@ when it does not hold:
    canary's, drops a mark or the canary fact.
 4. **Stores the check does not model**, refused wherever they are: `pop` to memory, `bts`,
    `btr` and `btc` to memory with a register bit offset (the offset can reach any address), and
-   any store at a 32- or 16-bit address size. Each also forgets every mark and the canary (so
+   any store at a 32- or 16-bit address size, the implicit destination of `stos` and `movs`
+   (with `rep` or not) included. Each also forgets every mark and the canary (so
    under `--stack-protector` the next `ret` is refused too).
 5. **Pointers to the return address's slot.** A `lea` from `%rsp` (or the frame pointer) whose
    address may lie in the slot (by the same overlap test, so an indexed one or one at an
@@ -909,9 +910,11 @@ item in between: `cmpq $n, %idx; jae dflt`, then `jmp *T(,%idx,8)` (absolute) or
 defined once, in `.rodata`, followed by entries of the dispatch's form in the same entry), whose
 case labels (local to the section, none a function entry) get the dispatch's state. A dispatch
 whose table is not found, too short, or has a case outside the section is a protector error at
-the dispatch. Any other reachable indirect jump (or relative jump to an unnamed address) is a
-protector error unless it is a tail call: at the entry depth `d = 8`, with the canary check
-done on that path (the check, then only epilogue instructions, then the jump). Whenever the scan loses the
+the dispatch. Any other reachable indirect jump, or relative jump to an unnamed address, is a
+protector error at the jump, with no exception (also after lost stack facts): the check does
+not know where it goes. A protected function makes an indirect tail call as `call *%r` +
+`ret` (after the canary check); a direct `jmp f` to a named function or external symbol at
+`d = 8` is accepted as a tail call (rule 2) and not checked. Whenever the scan loses the
 stack facts on a reachable path (rules 1 and 10: a refused move of `%rsp`, a conflicting join),
 that is a protector error too, even if no `ret` follows. Bytes, words and zero fill the check cannot interpret are a protector error when
 the scan reaches them (and, reachable or not, forget the guard register and the saved canary);

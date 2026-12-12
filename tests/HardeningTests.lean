@@ -208,7 +208,7 @@ def run : T Unit := do
   let pdisp (form : Jump.Form) (cet : Jump.Cet) : _root_.Program :=
     Jump.checkCode r.idx 2 ".Ld" ++ Jump.code form ".LT" r cet
   let pn (p : Program x86_64) : Nat := (Hardening.protectorIssues p).length
-  let notTail := "not a tail call after the canary check"
+  let notTail := "the stack-protector check does not follow it"
   for form in [Jump.Form.abs, .rel] do
     for cet in [Jump.Cet.off, .notrack, .endbr] do
       let p := protSwitch (pdisp form cet) (tbl form)
@@ -254,12 +254,12 @@ def run : T Unit := do
         jmp *%rdi ⸩) (tbl .rel))) notTail)
   let as32 : Instr := .regular .W32 .W64 (.lea (.low .rdi .W64)
     ⟨some (.reg .rax), some ⟨.rdi, .W8⟩, .int64 0, none⟩) false
-  check "protector: relative dispatch, 32-bit address size" (pn (protSwitch (⸨prog|
+  check "protector: relative dispatch, 32-bit address size" (has (atJmp (protSwitch (⸨prog|
       cmpq $2, %rdi
       jae .Ld
       leaq .LT(%rip), %rax
       movslq (%rax,%rdi,4), %rdi ⸩ ++ [.instr as32] ++ ⸨prog|
-      jmp *%rdi ⸩) (tbl .rel)) > 0)
+      jmp *%rdi ⸩) (tbl .rel))) notTail)
   -- (P2) The shadow-stack refusals of indirect jumps and calls, local calls and unmodelled
   -- stores are syntactic: also in code the scan never reaches (here between a `ret` and the
   -- label the `je` reaches).
@@ -267,7 +267,13 @@ def run : T Unit := do
       ("indirect call", ⸨prog| call *%rax ⸩, "an indirect call"),
       ("pop to memory", ⸨prog| popq (%rdi) ⸩, "pops to memory"),
       ("local call", ⸨prog| call .Lx ⸩, "a code label that is not a function entry"),
-      ("bit-string store", ⸨prog| btsq %rax, (%rdi) ⸩, "a bit-string store")] do
+      ("bit-string store", ⸨prog| btsq %rax, (%rdi) ⸩, "a bit-string store"),
+      ("32-bit stos", [.instr (.regular .W32 .W8 (.stos false) false)], "a string store"),
+      ("32-bit rep stos", [.instr (.regular .W32 .W64 (.stos true) false)], "a string store"),
+      ("32-bit movs", [.instr (.regular .W32 .W32 (.movs false) false)], "a string store"),
+      ("32-bit rep movs", [.instr (.regular .W32 .W8 (.movs true) false)], "a string store"),
+      ("unnamed relative jump", [.instr (.regular .W64 .W64 (.jmp (.rel (.int64 16)) false) false)],
+        "a relative jump to an unnamed address")] do
     let p := raw "g" (⸨prog|
         testq %rdi, %rdi
         je .Lx
@@ -277,8 +283,16 @@ def run : T Unit := do
     check s!"shstk: unreached {what}" (refuses p reason)
     -- (A `pop` also moves `%rsp` at no known state.)
     check s!"shstk: unreached {what}, only that" ((why p).length == if what == "pop to memory" then 2 else 1)
-  -- (P1) The protector accepts an unrecognised indirect jump only as a tail call after the
-  -- canary check.
+  check "shstk: 16-bit rep stos, reached" (refuses (raw "g"
+    ([.instr (.regular .W16 .W8 (.stos true) false)] ++ ⸨prog| ret ⸩)) "a string store")
+  check "shstk: 64-bit rep stos" (why (raw "g" (⸨prog| rep stosb ⸩ ++ ⸨prog| ret ⸩)) == [])
+  -- (P3) A reached unnamed relative jump: one shadow-stack issue, and a protector issue.
+  let unnamed := raw "g" [.instr (.regular .W64 .W64 (.jmp (.rel (.int64 16)) false) false)]
+  check "shstk: unnamed relative jump reported once"
+    (((why unnamed).filter (· == "a relative jump to an unnamed address")).length == 1)
+  check "protector: unnamed relative jump" (has (atJmp unnamed) notTail)
+  -- (P1) The protector follows no indirect jump but a recognised dispatch: an indirect tail
+  -- call is an error even after the canary check at the entry depth (make it call + ret).
   let ptail (pre : _root_.Program) : Program x86_64 := raw "g" (⸨prog|
       subq $24, %rsp
       movq %fs:40, %r11
@@ -287,14 +301,18 @@ def run : T Unit := do
       addq $24, %rsp
       jmp *%rax
     .Lf: ⸩ ++ callFail)
-  check "protector: indirect tail call after the check" ((Hardening.protectorIssues (ptail ⸨prog|
+  check "protector: indirect tail call after the check" (has (atJmp (ptail ⸨prog|
       movq 8(%rsp), %r11
       xorq %fs:40, %r11
-      jne .Lf ⸩)).isEmpty)
+      jne .Lf ⸩)) notTail)
   check "protector: indirect jump without the check" (has (atJmp (ptail [])) notTail)
   check "protector: indirect jump in a frame" (has (atJmp (raw "g" ⸨prog|
       pushq %rbx
       jmp *%rax ⸩)) notTail)
+  -- (P3) A jump-site issue also after the stack facts are lost.
+  check "protector: indirect jump after lost facts" (has (atJmp (raw "g" ⸨prog|
+      movq %rdi, %rsp
+      jmp *%rax ⸩)) "after the stack facts were lost")
   -- (P1) Indirect calls and other indirect jumps: refused.
   check "shstk: indirect call" (refuses (raw "g" ⸨prog| pushq %rbx; call *%rax; popq %rbx; ret ⸩)
     "an indirect call")

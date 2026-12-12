@@ -52,8 +52,8 @@ that a call keeps the marks at or above `%rsp` (it trusts the callee to write on
 arguments); bytes it cannot interpret are an issue when reached and forget the guard register
 and the saved canary, an unmodelled store forgets the canary, and a code label
 `__stack_chk_fail` defined in the program is an ordinary function, not the failure call. It also
-follows `Jump.tableChecked`'s exact dispatch (`dispatch`, `tableIndex`) into its cases, accepts
-any other reachable indirect jump only as a tail call after the canary check, and losing the
+follows `Jump.tableChecked`'s exact dispatch (`dispatch`, `tableIndex`) into its cases, reports
+every other reachable indirect jump (an indirect tail call is made as `call` + `ret`), and losing the
 stack facts on a reachable path is an issue. The shadow-stack refusals that do not depend on
 the state (indirect jumps and calls, unnamed or local-label call targets, unmodelled stores)
 are syntactic (`syntaxIssues`), over every instruction of every code section.
@@ -663,31 +663,46 @@ def copiesRsp : Instr → Bool
 
 /-- A store the scan does not model: `pop` to memory, a bit-string store (`bts`, `btr`, `btc`)
 to memory with a register bit offset (it may reach any address), or a store at a 32- or 16-bit
-address size. -/
+address size (an explicit destination, or the implicit one of `stos` and `movs`). -/
 def unmodelledStore (i : Instr) : Option String :=
   match i with
   | .regular _ _ (.pop (.mem _)) _ => some "pops to memory"
   | .regular _ _ (.bts (.mem _) (.regOrMem _)) _ | .regular _ _ (.btr (.mem _) (.regOrMem _)) _
   | .regular _ _ (.btc (.mem _) (.regOrMem _)) _ =>
     some "a bit-string store to memory with a register bit offset"
+  | .regular as _ (.stos _) _ | .regular as _ (.movs _) _ =>
+    -- The implicit destination `(%edi)` (`memWrites` lists only explicit ones), `rep` or not.
+    if as != .W64 then some "a string store at a 32- or 16-bit address size" else none
   | .regular as _ _ _ | .avx as _ _ =>
     if as != .W64 && !(memWrites i).isEmpty then some "a store at a 32- or 16-bit address size"
     else none
 
+/-- The protector issue of a jump whose targets the scan does not follow. -/
+def untrackedJump (w : String) : String :=
+  s!"{w}: the stack-protector check does not follow it (make an indirect tail call as call + \
+    ret)"
+
+/-- A jump the scan follows only as a recognised dispatch, if any: an indirect jump, or a
+relative jump to an unnamed address. -/
+def untrackedJumpKind : Instr → Option String
+  | .regular _ _ (.jmp (.rel e) _) _ =>
+    if (relTarget e).isSome then none else some "a relative jump to an unnamed address"
+  | .regular _ _ (.jmp _ _) _ => some "an indirect jump"
+  | _ => none
+
 /-- One instruction at a known state `st` (shadow-stack part; the protector automaton is
 `protStep`). -/
 def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Scan) (st : St)
-    (chkBefore : Chk) (i : Instr) : Scan :=
+    (i : Instr) : Scan :=
   let err (sc : Scan) (w : String) : Scan := { sc with issues := sc.issues.push (pos, w) }
   -- An issue of both scans (the protector scan loses track of a reachable edge).
   let lost (sc : Scan) (w : String) : Scan :=
     { (err sc w) with prot := sc.prot.push (pos, w) }
-  -- A jump whose targets the scan does not follow: for the protector, accepted only as a tail
-  -- call, at the entry depth with the canary check done on this path (`chkBefore`).
+  -- A jump whose targets the scan does not follow: a protector issue, with no exception (an
+  -- indirect tail call is made as `call` + `ret`). The shadow-stack issue is syntactic
+  -- (`syntaxIssues`).
   let untracked (sc : Scan) (w : String) : Scan :=
-    if cx.prot && !(st.d == some 8 && chkBefore == .checked) then
-      lost sc s!"{w}, not a tail call after the canary check (its targets are not followed)"
-    else err sc w
+    if cx.prot then { sc with prot := sc.prot.push (pos, untrackedJump w) } else sc
   let local_ (l : Kraken.Label) := defs.contains l && !cx.entries.contains l
   -- Implicit pushes (`push`, `call`) write below `%rsp`: they cannot hit the return address
   -- when the depth is bounded below.
@@ -912,13 +927,21 @@ where
       let sc' := protStep fails pos sc sc.cur i
       let sc' := match sc.cur with
         | none =>
-          -- Unreachable, or the stack facts are lost: no `ret`, no change of `%rsp`.
+          -- Unreachable, or the stack facts are lost: no `ret`, no change of `%rsp`; and for the
+          -- protector, at a reachable point, no jump it does not follow (with the facts lost it
+          -- follows none but a direct one).
+          let sc' := match untrackedJumpKind i with
+            | some w => if cx.prot && sc.live then
+                { sc' with prot := sc'.prot.push (pos, untrackedJump s!"{w} after the stack \
+                  facts were lost") }
+              else sc'
+            | none => sc'
           if i matches .regular _ _ .ret _ then err sc' "ret at an unknown stack depth"
           else if (writes i).contains .rsp && !(i matches .regular _ _ (.call ..) _) then
             err sc' "moves %rsp at an unknown stack depth"
           else sc'
         | some st =>
-          let sc' := shstkStep cx defs pos sc' st sc.chk i
+          let sc' := shstkStep cx defs pos sc' st i
           match guardStore sc st i, sc'.cur with
           | some c, some st' => { sc' with cur := some { st' with canary := some c } }
           | _, _ => sc'

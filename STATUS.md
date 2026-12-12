@@ -108,6 +108,16 @@
       targets, and unmodelled stores.
     - The invalid-dispatch tests assert the diagnostic at the dispatch. Disabling the
       protector error for lost edges fails 17 tests.
+  - **Review fixes, round 6 (after 6a75144):**
+    - The tail-jump exception is gone. Every reachable indirect jump, or relative jump to an
+      unnamed address, that is not a recognised dispatch is a protector error at the jump,
+      also after lost stack facts. Protected functions make indirect tail calls as call +
+      ret.
+    - `stos` and `movs` at a 32- or 16-bit address size, with `rep` or not, are syntactic
+      SHSTK refusals.
+    - An unnamed relative jump gives one SHSTK issue. The 32-bit dispatch test asserts the
+      error at the jump. Disabling the lost-edge or the untracked-jump protector error fails
+      7 and 13 tests.
 
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):
