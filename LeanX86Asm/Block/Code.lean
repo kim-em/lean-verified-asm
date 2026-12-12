@@ -34,8 +34,9 @@ Two expansions, chosen by size (`n < repThreshold`, default 128, gives the unrol
 No form touches the status flags or the direction flag; the rep forms need DF clear (a
 precondition: the System V ABI guarantees DF clear at calls and returns).
 
-The checked constructors (`CopyArgs.check`, `SetArgs.check`) reject register aliasing that
-would break the code; see `docs/ASM.md`, "Block.copy and Block.set".
+The checked constructors (`Block.copy` and `Block.set`, in `Block/Spec.lean`; the reasons are
+`CopyArgs.errors` and `SetArgs.errors`) reject register aliasing that would break the code; see
+`docs/ASM.md`, "Block.copy and Block.set".
 -/
 
 @[expose] public section
