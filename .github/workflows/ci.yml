@@ -75,14 +75,18 @@ jobs:
       - name: Data oracle (quick)
         run: tests/data-oracle.sh quick
 
+      - name: Link oracle
+        run: tests/link-oracle.sh
+
       - name: Audit theorem dependencies
         run: |
-          lake build audit tests data-oracle
+          lake build audit tests data-oracle link-oracle
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
           lake exe audit --theorems-only Tests
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
           lake exe audit ModuleUse
           lake exe audit ProgramTests
+          lake exe audit LinkSample LinkTests LinkOracle
           lake exe audit DataOracle
           lake exe audit Audit
 

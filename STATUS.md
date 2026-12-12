@@ -15,14 +15,33 @@
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
   (`b20d11486`).
   The structured program type with sections and symbols is below.
-- Program layer (branch `m4-program`, milestone 4 in progress), documented in `docs/ASM.md`:
+- Program layer (milestone 4 part 1, PR #4), documented in `docs/ASM.md`:
   `LeanX86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
   table with binding/visibility/type/definition), `Names` (validity, quoting, `LabelGen` local
   labels), `x86_64 : Arch` (`LeanX86Asm.Program.X86`: rendering hooks, operand-form checks,
   `Item.symModified` for `@GOTPCREL`/TLS data words), `Program.print : Program A →
   PrintOptions → String` (GNU `as` source with `.note.GNU-stack` and the optional CET/IBT note),
-  `Program.check : Program A → List CheckError` (structural checks). Code models and the link
-  model are not done yet.
+  `Program.check : Program A → List CheckError` (structural checks).
+- Code models and link model (milestone 4 part 2, branch `m4-link`), documented in `docs/ASM.md`:
+  `CodeModel.access`/`tlsModel` and the emitters `CodeModel.dataAddr`, `dataLoad`, `call`,
+  `funcAddr`, `tlsAddr` (`LeanX86Asm.Program.CodeModel`: direct, PC-relative, or through the
+  GOT, calls included; local-exec, initial-exec, general- and local-dynamic TLS),
+  `Program.checkCodeModel` (the code-model rules: no direct references to preemptible, common or
+  undefined weak symbols, no absolute references in PIE/PIC code or read-only data, dynamic
+  relocations only in allocated writable data, no folded references to weak symbols or into
+  mergeable sections, narrow branches bounded, TLS models and the flags-preserving
+  initial-exec form, local-dynamic only in shared libraries, no dynamic TLS for undefined weak
+  symbols, the dynamic TLS sequences, `@PLT` only on branches to present symbols) and
+  `Program.checkLink` (also the emitted relocations);
+  `LeanX86Asm.Link.LinkModel` (bindings and interposition including TLS, GOT, PLT entries, TLS
+  blocks, the Kraken `SymbolResolver`), the lowering theorems for every destination register
+  (`Link.dataAddr_correct`, `dataLoad_correct`, `call_correct`, `funcAddr_correct`,
+  `tlsAddr_static_correct`) and the range theorem for emitted relocations
+  (`LeanX86Asm.Program.relocs_ok`); the link oracle (`tests/link-oracle.sh`, including the
+  executables against a provider library, with no copy relocations) and a mutation check of
+  the rules (`tests/link-mutations.py`, nightly). Undefined weak thread-local symbols are
+  rejected (no sound access sequence), and narrow branches whose range the checker cannot bound
+  are over-rejected.
 
 - Encoder, decoder and checker (milestone 3 except scalar SSE):
   `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
@@ -43,6 +62,15 @@
   fixup-free encodings of `jcc`/`jmp`/`call` to constant displacements, the instructions without
   operands, and `push`/`pop` of a register; it doesn't cover `lower`, symbol resolution, or the
   other families, which the round-trip test and the oracle check on generated instances.
+
+## Milestone 4: outstanding
+
+- The general-dynamic and local-dynamic TLS sequences are not proved: Kraken does not execute
+  the general-dynamic padding bytes, and local-dynamic needs reasoning across the call to
+  `__tls_get_addr` (`Link.TlsGetAddrSpec` states the assumed contract). The link oracle runs
+  both.
+- The CLI's own `Cli.CodeModel` is not yet tied to the program layer's `CodeModel` (the
+  pipeline is milestone 7).
 
 ## Waiting on
 

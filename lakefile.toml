@@ -1,6 +1,6 @@
 name = "lean-x86-64-asm"
 version = "0.1.0"
-defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests"]
+defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -62,4 +62,14 @@ srcDir = "tests"
 [[lean_exe]]
 name = "data-oracle"
 root = "DataOracle"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "LinkTests"
+srcDir = "tests"
+globs = ["LinkSample", "LinkTests"]
+
+[[lean_exe]]
+name = "link-oracle"
+root = "LinkOracle"
 srcDir = "tests"

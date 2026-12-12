@@ -184,6 +184,58 @@ inductive ErrorKind where
   | commonNotObject (name : String)
   | badCommonAlign (name : String) (align : Nat)
   | badFileName (name : String)
+  -- Code-model errors (`Program.checkCodeModel`, in `LeanX86Asm.Program.CodeModel`).
+  /-- A reference to a preemptible symbol other than through the GOT or PLT (or an absolute
+  64-bit word in writable data): it would bind to the local definition, or need a text
+  relocation. -/
+  | preemptibleDirect (l : String)
+  /-- An absolute reference under `pie`/`pic` that needs a dynamic relocation the code model
+  does not allow: any in code or read-only data, or one narrower than 64 bits. -/
+  | absoluteInPic (l : String)
+  /-- A relocated reference to a symbol in a field of fewer than 4 bytes, or a narrow
+PC-relative one `as` resolves itself whose displacement the checker cannot bound within the
+field. -/
+  | narrowReference (l : String)
+  /-- A TLS modifier the code model or the symbol does not allow (`@tpoff` on a preemptible
+  symbol or in `pic`; `@gottpoff` in `pic` without the opt-in or on an undefined weak symbol;
+  `@tlsgd` on an undefined weak symbol; `@tlsld` outside `pic`; `@dtpoff` in an executable's
+  code or in a data word of an executable section; see `Program.checkCodeModel`). -/
+  | tlsModel (l : String) (m : String)
+  /-- `@tlsgd`/`@tlsld` outside the psABI's general- and local-dynamic sequences. -/
+  | tlsSequence (l : String)
+  /-- A direct (PC-relative or absolute) reference to a nullable symbol (an undefined weak
+  symbol, which may have address zero), other than a 64-bit word in writable data, or a
+  `sym@PLT` branch to one (`ld` resolves it to the image base when `sym` is hidden). -/
+  | nullableDirect (l : String)
+  /-- `@PLT` outside a direct `call`/`jmp` target: `sym@PLT(%rip)` is the address of the local
+  PLT entry, not of the function. -/
+  | pltOutsideBranch (l : String)
+  /-- `@gottpoff` other than in `movq sym@gottpoff(%rip), %r64`, the form the linker can relax to
+  local-exec without changing the flags. -/
+  | gottpoffForm (l : String)
+  /-- A relocation (an encoder fixup or a data word's relocation) of a kind the code model does
+  not allow for its symbol (`CodeModel.kindOk`; see `LeanX86Asm.Link.Relocs`). -/
+  | relocKind (l : String) (kind : String)
+  /-- A symbolic `(%eip)` operand under `pie`/`pic`: the address is truncated to 32 bits, so it
+  is wrong once the image is mapped above 4 GiB. -/
+  | eipReference (l : String)
+  /-- A reference to a weak symbol that `as` resolves itself (a same-section `w - .` word or
+  label difference `w - .Lx`): a strong definition elsewhere may replace `w` at static link
+  time, and the folded value would still reach the weak one. -/
+  | replaceableFolded (l : String)
+  /-- A `sym@PLT` branch with a nonzero addend: it would jump into the PLT stub. -/
+  | pltAddend (l : String)
+  /-- A reference `as` folds (a label difference, or a PC-relative reference to a label of its
+  own section) involving a label in a mergeable (`SHF_MERGE`) section: `ld` may merge or move
+  its entries independently, so the folded value need not hold after linking. -/
+  | mergeFolded (l : String)
+  /-- A label difference `a - b` that `as` folds into an instruction field (an immediate or
+  displacement) which the checker cannot show holds it: `as` rejects the value ("value of 256
+  too large for field of 1 byte"). -/
+  | foldedOutOfRange (a b : String)
+  /-- An instruction with a symbolic operand that the encoder cannot encode, so its relocations
+  are not known (`LeanX86Asm.Link.Relocs`). -/
+  | unencodedReference (l : String)
   deriving DecidableEq, Repr, Inhabited
 
 /-- An error and its position. -/

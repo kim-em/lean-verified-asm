@@ -23,3 +23,9 @@ import LeanX86Asm.Program.Names
 import LeanX86Asm.Program.Print
 import LeanX86Asm.Program.X86
 import LeanX86Asm.Program.Check
+import LeanX86Asm.Program.CodeModel
+import LeanX86Asm.Link.Kraken
+import LeanX86Asm.Link.Model
+import LeanX86Asm.Link.Range
+import LeanX86Asm.Link.Relocs
+import LeanX86Asm.Link.Lowering
