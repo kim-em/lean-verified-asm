@@ -48,16 +48,42 @@ for expect in \
 done
 
 # Source scan: exit status 1 (findings, not a scan failure), one hit per construct.
-set +e; out=$(scripts/audit-source.sh "$tmp/src" 2>&1); rc=$?; set -e
+set +e; out=$(scripts/audit_source.py "$tmp/src" 2>&1); rc=$?; set -e
 [ $rc -eq 1 ] || fail "source scan exited $rc on the negative fixture"$'\n'"$out"
 for expect in ':2:theorem usesSorry' ':3:axiom myAxiom' ':6:@\[implemented_by' \
               ':9:attribute \[implemented_by' ':10:theorem usesNativeDecide'; do
   grep -q "$expect" <<<"$out" || fail "source scan missed: $expect"$'\n'"$out"
 done
-# A file the scanner cannot read is a failure, not a clean result.
-mkdir -p "$tmp/unreadable dir"; echo 'axiom x : False' > "$tmp/unreadable dir/X.lean"
+# Comments and strings are not code: a clean file that mentions the constructs only there.
+mkdir -p "$tmp/clean"
+cat > "$tmp/clean/C.lean" <<'LEAN'
+/- outer /- nested -/ still a comment: sorry axiom -/
+def s : String := "sorry -- @[extern \"x\"] axiom"
+def c : Char := '"'
+-- native_decide
+theorem t : True := trivial
+LEAN
+scripts/audit_source.py "$tmp/clean" >/dev/null || fail "source scan rejected a clean file"
+# A file the scanner cannot read is a scan failure (status 2).
+mkdir -p "$tmp/unreadable dir"; echo 'def ok := 1' > "$tmp/unreadable dir/X.lean"
 chmod 000 "$tmp/unreadable dir/X.lean"
-set +e; scripts/audit-source.sh "$tmp/unreadable dir" >/dev/null 2>&1; rc=$?; set -e
+if ! cat "$tmp/unreadable dir/X.lean" >/dev/null 2>&1; then
+  set +e; scripts/audit_source.py "$tmp/unreadable dir" >/dev/null 2>&1; rc=$?; set -e
+  [ $rc -eq 2 ] || fail "source scan exited $rc on an unreadable file (want 2)"
+else
+  echo "audit-selftest: running as a user who can read mode-000 files; skipping that case"
+fi
 chmod 644 "$tmp/unreadable dir/X.lean"
-[ $rc -ne 0 ] || fail "source scan passed an unreadable file"
+# A missing directory is a scan failure.
+set +e; scripts/audit_source.py "$tmp/does-not-exist" >/dev/null 2>&1; rc=$?; set -e
+[ $rc -eq 2 ] || fail "source scan exited $rc on a missing directory (want 2)"
+# The semantic audit also checks definitions, not only theorems.
+cat > "$tmp/src/AuditDef.lean" <<'LEAN'
+def proofCarrying : { n : Nat // n = 1 } := ⟨1, sorry⟩
+LEAN
+lake env lean --root="$tmp/src" "$tmp/src/AuditDef.lean" -o "$tmp/olean/AuditDef.olean" >/dev/null 2>&1 || fail "AuditDef did not compile"
+if out=$(LEAN_PATH="$tmp/olean:$(lake env printenv LEAN_PATH)" .lake/build/bin/audit AuditDef 2>&1); then
+  fail "a definition depending on sorry passed the semantic audit"
+fi
+grep -q 'declaration proofCarrying depends on axiom sorryAx' <<<"$out" || fail "semantic audit missed the definition"$'\n'"$out"
 echo "audit-selftest: ok"

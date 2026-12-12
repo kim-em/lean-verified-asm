@@ -18,7 +18,10 @@ def main (args : List String) : IO UInt32 := do
     return 1
   | .ok opts =>
     let isFile ← try
-        pure ((← System.FilePath.metadata opts.input).type == .file)
+        let isRegular := (← System.FilePath.metadata opts.input).type == .file
+        -- Opening the file checks that it is readable.
+        if isRegular then discard <| IO.FS.Handle.mk opts.input .read
+        pure isRegular
       catch _ => pure false
     unless isFile do
       IO.eprintln s!"lean-x86asm: '{opts.input}' is not a readable file"

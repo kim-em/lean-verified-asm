@@ -7,8 +7,9 @@ import Lean
 /-!
 # Audit of forbidden constructs in theorem dependencies
 
-For every theorem declared in a module under the requested roots (default `LeanX86Asm.*`), walk the
-transitive closure of constants its type and proof mention, and report:
+For every declaration in a module under the requested roots (default `LeanX86Asm.*`) — every
+theorem, and also every definition, since building blocks carry their proofs in definitions —
+walk the transitive closure of constants its type and value mention, and report:
 
 * any axiom other than Lean's built-in `propext`, `Classical.choice` and `Quot.sound`
   (this catches `sorryAx` and `Lean.ofReduceBool`, i.e. `sorry` and `native_decide`);
@@ -19,7 +20,9 @@ transitive closure of constants its type and proof mention, and report:
 It also reports any constant *declared* in this repository that is an axiom or carries
 `@[extern]`/`@[implemented_by]`.
 
-Usage: `lake exe audit [Module ...]` (defaults to `LeanX86Asm`). Exit code 1 on failure.
+Usage: `lake exe audit [--theorems-only] [Module ...]` (defaults to `LeanX86Asm`).
+`--theorems-only` walks the dependencies of theorems only; it is for test code, which may
+run Kraken's runtime parser. Exit code 1 on failure.
 -/
 
 open Lean
@@ -84,6 +87,8 @@ end Audit
 
 open Audit in
 unsafe def main (args : List String) : IO UInt32 := do
+  let theoremsOnly := args.contains "--theorems-only"
+  let args := args.filter (· != "--theorems-only")
   let mods := if args.isEmpty then [`LeanX86Asm] else args.map String.toName
   -- Declarations are audited when their module shares a root with a requested module.
   let roots := mods.map Name.getRoot
@@ -92,7 +97,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   let env ← importModules (mods.map fun m => { module := m }).toArray {} (trustLevel := 1024)
     (loadExts := true)
   let mut failures := 0
-  let mut theorems := 0
+  let mut checked := 0
   for (n, ci) in env.constants.toList do
     let some m := moduleOf env n | continue
     unless roots.contains m.getRoot do continue
@@ -101,9 +106,11 @@ unsafe def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"{m}: declares axiom {n}"; failures := failures + 1
     if hasRuntimeOverride env n then
       IO.eprintln s!"{m}: {n} has @[extern]/@[implemented_by]"; failures := failures + 1
-    if let .thmInfo _ := ci then
-      theorems := theorems + 1
+    let isThm := ci matches .thmInfo _
+    if isThm || !theoremsOnly then
+      checked := checked + 1
+      let kind := if isThm then "theorem" else "declaration"
       for p in auditTheorem env n do
-        IO.eprintln s!"{m}: theorem {n} depends on {p}"; failures := failures + 1
-  IO.println s!"audit: {theorems} theorems checked, {failures} problems"
+        IO.eprintln s!"{m}: {kind} {n} depends on {p}"; failures := failures + 1
+  IO.println s!"audit: {checked} declarations checked, {failures} problems"
   return if failures == 0 then 0 else 1

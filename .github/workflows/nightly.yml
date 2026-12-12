@@ -37,4 +37,4 @@ jobs:
       - name: Tests
         run: lake test && tests/cli-smoke.sh
       - name: Audit
-        run: lake build audit && lake exe audit && scripts/audit-source.sh
+        run: lake build audit && lake exe audit && scripts/audit_source.py
