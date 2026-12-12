@@ -51,8 +51,10 @@ is the link checker's (`narrowReference`).
 **CET landing pads.** Under `Target.cet` the output declares IBT, so every place a tracked
 (non-`notrack`) indirect `jmp`/`call` can reach must start with `endbr64`. The guarantee is
 syntactic and limited: the checker cannot follow values through registers and memory, so it
-checks that every code address the program writes names a label, and that those labels start
-with `endbr64`; the IBT note means the program passed these checks. First,
+refuses the address forms below and requires `endbr64` at address-taken code labels; the IBT
+note means the program passed these checks. Only labels defined in this program's executable
+sections (`codeLabels`) are checked: references to external symbols, with or without an
+addend, are not. First,
 `unnamedCodeAddresses` refuses the ways of forming a code address without naming its label: a
 `%rip`-relative operand with a literal displacement, `label + k` (`k ≠ 0`) for a code label (in
 an operand or an absolute data word), a PC-relative data word `l + k - .` to a code label unless

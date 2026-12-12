@@ -1524,12 +1524,14 @@ def emitJson : Target → String → Except (Array String) String       -- decod
 
 **CET landing pads.** Under `cet` the output declares IBT, so every place a tracked
 (non-`notrack`) indirect `jmp` or `call` can reach must start with `endbr64`. **The guarantee
-is syntactic and limited**: the checker does not follow values through registers and memory,
-so it checks that every code address the program *writes* names a label (below), and that every
-such label, and every exported symbol in code, starts with `endbr64`. The IBT note means the
-program passed these checks, not that it is IBT-compatible at run time: destinations loaded
-from run-time state, and jump-table dispatches that do not add the table base, are not covered
-(see the end of this section).
+is syntactic and limited**: the checker does not follow values through registers and memory.
+It refuses the specific address forms listed below, and requires `endbr64` at the address-taken
+labels and exported symbols of code sections. **Only labels defined in this program's
+executable sections are checked**: a reference to an external symbol, with or without an addend
+(`.quad ext+4`, `ext+4(%rip)`), is the other object's business and is not checked, and neither
+is a destination loaded from run-time state or a jump-table dispatch that does not add the
+table base (see the end of this section). The IBT note means the program passed these checks,
+not that it is IBT-compatible at run time.
 
 First, a code address must be formed by naming its label (`Interface.unnamedCodeAddresses`,
 `Error.unnamedCodeAddress`). Refused under `cet`:

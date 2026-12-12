@@ -198,9 +198,12 @@ def cli_case(v, tmp, case, idx):
         if at < 0:
             return fail(f"{name}: stderr lacks {w!r} (in order): {r.stderr.strip()}")
         pos = at + len(w)
-    # `line`: a line stderr must contain exactly (e.g. the error-count summary).
-    if "line" in case and case["line"] not in r.stderr.splitlines():
-        return fail(f"{name}: stderr has no line {case['line']!r}: {r.stderr.strip()}")
+    # `line`: a whole line stderr must contain exactly, after the `stderr` matches (e.g. the
+    # error-count summary).
+    if "line" in case:
+        start = r.stderr.rfind("\n", 0, pos) + 1 if pos else 0
+        if case["line"] not in r.stderr[start:].splitlines():
+            return fail(f"{name}: stderr has no line {case['line']!r} after the diagnostics: {r.stderr.strip()}")
     if exp_exit != 0:
         if os.path.exists(out):
             fail(f"{name}: output written despite exit {r.returncode}")

@@ -53,12 +53,7 @@
    "items": [
     {
      "label": ".Ltab"
-    }
-   ]
-  },
-  {
-   "name": ".rodata",
-   "items": [
+    },
     {
      "word": {
       "size": 4,
@@ -70,7 +65,20 @@
        "before_current_instruction"
       ]
      }
-    },
+    }
+   ]
+  },
+  {
+   "name": ".data",
+   "items": [
+    {
+     "zero": 8
+    }
+   ]
+  },
+  {
+   "name": ".rodata",
+   "items": [
     {
      "word": {
       "size": 4,
