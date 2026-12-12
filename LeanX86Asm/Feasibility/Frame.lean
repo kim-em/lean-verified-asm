@@ -25,6 +25,13 @@ public import LeanX86Asm.Feasibility.Seq
 procedure needs `N + 16 + e` bytes of stack: 16 for the saved registers, `N` of locals and `e`
 for the body's callees.
 
+`subq $N, %rsp`/`addq $N, %rsp` (`REX.W 81 /5 id`, `REX.W 81 /0 id`) take a sign-extended imm32,
+so the theorems assume `N < 2^31`. Kraken's semantics uses the 64-bit immediate as written and
+relies on the assembler rejecting oversized ones, so this is an encodability condition the
+encoder will enforce; the proofs do not need it. Larger frames need a different `%rsp`
+adjustment sequence (e.g. through a scratch register, or `movabsq` then `subq %reg, %rsp`),
+left to a later milestone.
+
 * `prologue_spec`: `SysV.Call` to `FrameInv` (and the arguments unchanged);
 * `epilogue_spec`: `FrameInv` to `SysV.Ret` (and the result registers unchanged);
 * `frame_correct`: for any label-closed `body` whose `FragmentSpec` (under every layout) takes
@@ -103,7 +110,8 @@ theorem reserve_split (N e : Nat) (r : BitVec 64) (h : N + 16 + e < 2 ^ 64) :
   have h1 : r - .ofNat 64 (e + (N + (8 + 8))) = r - 16 - .ofNat 64 N - .ofNat 64 e := by bv_omega
   rw [h4, h3, h2, h1]
 
-theorem prologue_spec (N e : Nat) (hN : N % 16 = 8) (hsz : N + 16 + e < 2 ^ 64)
+theorem prologue_spec (N e : Nat) (hN : N % 16 = 8) (_hN32 : N < 2 ^ 31)
+    (hsz : N + 16 + e < 2 ^ 64)
     [WellFormedLayout (prologue N)] (R : Mem 64 → Prop) (ra : Int64) :
     FragmentSpec (prologue N) (SysV.Call (N + 16 + e) R ra)
       (fun t s => FrameInv N e R ra t s ∧ SameArgs t s) := by
@@ -155,7 +163,7 @@ theorem prologue_spec (N e : Nat) (hN : N % 16 = 8) (hsz : N + 16 + e < 2 ^ 64)
 def SameResults (s s' : MachineData) : Prop :=
   s'.regs.rax = s.regs.rax ∧ s'.regs.rdx = s.regs.rdx ∧ s'.zmms = s.zmms
 
-theorem epilogue_spec (N e : Nat) (hsz : N + 16 + e < 2 ^ 64)
+theorem epilogue_spec (N e : Nat) (_hN32 : N < 2 ^ 31) (hsz : N + 16 + e < 2 ^ 64)
     [WellFormedLayout (epilogue N)] (R : Mem 64 → Prop) (ra : Int64) (t s : MachineData)
     (hinv : FrameInv N e R ra t s) :
     Eventually (step1 (epilogue N).toExecutable)
@@ -237,7 +245,8 @@ def frameFn (N : Nat) (body : Program) : Program := prologue N ++ (body ++ epilo
 entry), falls through to its end with the frame invariant re-established (with the rest of
 memory now `R'`) and `Q`, makes `frameFn N body` a SysV procedure: `SysV.Call` to `SysV.Ret`,
 with `Q` (a property of the results) holding on return. The body must be label-closed. -/
-theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hsz : N + 16 + e < 2 ^ 64)
+theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
+    (hsz : N + 16 + e < 2 ^ 64)
     (body : Program) (hlbl : body.usedLabels ⊆ Kraken.Program.labels body)
     [l : WellFormedLayout (frameFn N body)]
     (R R' : Mem 64 → Prop) (ra : Int64) (Q : MachineData → MachineData → Prop)
@@ -252,7 +261,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hsz : N + 16 + e < 2 ^ 64)
   have hpro := Eventually.lift_left (p₁ := prologue N) (p₂ := body ++ epilogue N) (l := l)
     (Q := fun s => FrameInv N e R ra t s ∧ SameArgs t s) (s := t)
     (fun x hx => by rw [show (prologue N).usedLabels = [] from rfl] at hx; cases hx)
-    (@prologue_spec N e hN hsz (l.take (prologue N)) R ra t hcall)
+    (@prologue_spec N e hN hN32 hsz (l.take (prologue N)) R ra t hcall)
   refine eventually_trans _ _ _ _ hpro ?_
   rintro ⟨s, pc⟩ ⟨hpc, hinv, hargs⟩
   dsimp only at hpc hinv hargs
@@ -280,7 +289,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hsz : N + 16 + e < 2 ^ 64)
   subst hpc
   -- The epilogue, run inside `body ++ epilogue N`, then inside the whole procedure.
   have he := Eventually.append_right body (epilogue N) (layout := l₂) hlblE _ _
-    (@epilogue_spec N e hsz (l₂.drop body) R' ra t s' hinv')
+    (@epilogue_spec N e hN32 hsz (l₂.drop body) R' ra t s' hinv')
   have he' := Eventually.append_right (prologue N) (body ++ epilogue N) (layout := l) hlbl₂ _ _ he
   have hstartE := addrOf_drop body (epilogue N) (l := l₂.toLayout) 0
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at hstartE
@@ -356,14 +365,15 @@ theorem incBody_spec (N e : Nat) (hN : N % 16 = 8) (hsz : N + 16 + e < 2 ^ 64)
 
 /-- The whole procedure `frameFn N incBody` returns its argument plus one, as a SysV procedure
 needing `N + 16 + e` bytes of stack. -/
-theorem incFn_correct (N e : Nat) (hN : N % 16 = 8) (hsz : N + 16 + e < 2 ^ 64)
+theorem incFn_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
+    (hsz : N + 16 + e < 2 ^ 64)
     [WellFormedLayout (frameFn N incBody)] (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (hcall : SysV.Call (N + 16 + e) R ra t) :
     Eventually (step1 (frameFn N incBody).toExecutable)
       (fun st => st.pc = ra ∧ SysV.Ret (N + 16 + e) R ra t st.data ∧
         SysV.RetU64 st.data (t.regs.rdi.toBitVec + 1))
       ⟨t, (frameFn N incBody).toExecutable.startAddr⟩ :=
-  frame_correct N e hN hsz incBody (fun _ h => by cases h) R R ra
+  frame_correct N e hN hN32 hsz incBody (fun _ h => by cases h) R R ra
     (fun t s => s.regs.rax.toBitVec = t.regs.rdi.toBitVec + 1)
     (fun _ _ _ hq ⟨hax, _⟩ => by rw [← hq, hax])
     (fun _ t => incBody_spec N e hN hsz R ra t) t hcall
@@ -375,6 +385,6 @@ example [WellFormedLayout (frameFn 8 incBody)] (R : Mem 64 → Prop) (ra : Int64
       (fun st => st.pc = ra ∧ SysV.Ret 24 R ra t st.data ∧
         SysV.RetU64 st.data (t.regs.rdi.toBitVec + 1))
       ⟨t, (frameFn 8 incBody).toExecutable.startAddr⟩ :=
-  incFn_correct 8 0 rfl (by decide) R ra t hcall
+  incFn_correct 8 0 rfl (by decide) (by decide) R ra t hcall
 
 end LeanX86Asm.Feasibility.Frame
