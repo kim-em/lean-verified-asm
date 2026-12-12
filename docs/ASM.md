@@ -46,13 +46,15 @@ structure Arch where
   Const : Type                              -- symbolic constants (operands, data words)
   label : Kraken.Label → Const              -- the constant naming a label
   instrRefs : Instr → List Kraken.Label     -- every name an instruction refers to
-  instrModRefs : Instr → List Kraken.Label  -- the names it uses under a relocation modifier
+  instrModRefs : Instr → List (Kraken.Label × Bool)  -- names under a modifier, and whether it is TLS
+  instrDiffs : Instr → List (Kraken.Label × Kraken.Label)  -- label differences `a - b` in operands
+  maxInstrSize : Nat                        -- bound on an instruction's length (15 on x86-64)
   instrIssues : Instr → List FormIssue      -- why printInstr would be unfaithful (empty: fine)
   wordShape : Nat → Const → Option WordShape  -- what a data word is (none: unsupported)
   printInstr : Instr → String
   printWord : Nat → Const → String          -- `.long e`, …
   printCodeAlign : Nat → String             -- align code, padding with no-ops
-  cfiOffsetAlign : Nat                      -- `.cfi_offset` offsets are multiples of this
+  cfiOffsetAlign : Nat                      -- CFI offsets `as` factors are multiples of this
   cetNote : List String                     -- the control-flow-protection note (`--cet`)
 ```
 
@@ -303,33 +305,51 @@ satisfies:
   `.tdata.…`, `.tbss.…`, to which `as` gives implied flags and types — has exactly that
   family's flags, except that `.rodata.…` may add merge flags (`sectionFamilyFlags`). All
   occurrences of a custom name have the same flags (`inconsistentSectionFlags`); `merge` exactly
-  when `entsize > 0`, `strings` only with `merge`, `nobits` neither with `exec` nor with `merge`
-  (`invalidSectionFlags`).
+  when `entsize > 0`, `entsize < 2^31` (`as` warns at `2^31` and silently writes `1` for larger
+  values), `strings` only with `merge`, `merge` not with `exec` (alignment padding must be
+  zero), `nobits` neither with `exec` nor with `merge` (`invalidSectionFlags`).
 * **Mergeable sections** (`mergeContents`): only bytes, zero fill, labels and alignments that
-  divide the entry size; each fragment is a whole number of entries; labels are at entry
-  boundaries; in string sections a non-empty fragment ends with an all-zero entry. (Otherwise
-  `as` pads silently or the linker merges across entries.)
+  divide the entry size; each fragment, counting the zero padding of its alignments, is a whole
+  number of entries; labels are at entry boundaries; in string sections a non-empty fragment
+  ends with an all-zero entry. (Otherwise `as` pads silently or the linker merges across
+  entries.) The check tracks only the length of the trailing zero run, so it costs nothing per
+  zero byte.
 * **Items.** `@nobits` sections hold only zero fill, alignment and labels (`itemInNobits`).
   Instructions only in code sections (`instrOutsideCode`); `.loc` only in allocated code
-  sections (`locOutsideCode`), naming a file of `files` (`badLocFile`), with line and column
-  below `2^32` (`badLocLine`; `as` truncates larger values silently); CFI only in code sections
-  (`cfiOutsideCode`). Alignments are at most `2^16` (`maxLog2Align`; `alignTooLarge`). In each
+  sections (`locOutsideCode`), naming a file of `files` (`badLocFile`), with line below `2^31`
+  and column below `2^32` (`badLocLine`; `as` reads lines as signed and truncates columns);
+  CFI only in code sections (`cfiOutsideCode`). Alignments are at most `2^16` (`maxLog2Align`;
+  `alignTooLarge`); `.zero` counts are below `2^63` (`zeroTooLarge`; `as` reads larger counts
+  as negative and ignores them). In each
   section fragment, `.cfi_startproc` and `.cfi_endproc` alternate, starting with `startproc`
   and ending closed, with the other CFI directives between them (`cfiUnbalanced`);
   `.cfi_restore_state` needs an earlier `.cfi_remember_state` in the same procedure
-  (`cfiRestoreWithoutRemember`); `.cfi_offset` offsets are multiples of `Arch.cfiOffsetAlign`
-  (8 on x86-64; `badCfiOffset`).
+  (`cfiRestoreWithoutRemember`). CFI register numbers are below `2^16` (`badCfiRegister`) and
+  offsets in `[-2^31, 2^31)`; `.cfi_offset` offsets, and negative `.cfi_def_cfa` and
+  `.cfi_def_cfa_offset` offsets, are multiples of `Arch.cfiOffsetAlign` (8 on x86-64;
+  `badCfiOffset`; `as` factors them by the data alignment and rounds silently).
 * **Instructions.** `Arch.instrIssues` is empty (`form issue`; see *x86-64 instruction and data
-  forms*).
+  forms*); in a label difference `a - b` in an operand (`Arch.instrDiffs`) both labels are
+  defined in the same section (`diffSections`). Whether a value fits its operand field is
+  encodability, the encoder's check.
 * **Data words.** `Arch.wordShape` accepts them (`form .wordShape`); a constant fits the width
   (`wordOutOfRange`); in `a - b` both labels are defined in the same section (`diffSections`).
+  A word that `as` resolves itself — `a - b`, or `l + a - .` with `l` defined in the word's own
+  section — of fewer than 8 bytes must fit whatever the layout (`wordMayOverflow`): the section's
+  size bound (`Check.sectionBounds`: instructions count `Arch.maxInstrSize`, alignments
+  `2^k - 1`, data its size, summed over the section's fragments), plus `|a|`, is below
+  `2^(8·width - 1)`.
+* **Reserved names** (`reservedName`): `_GLOBAL_OFFSET_TABLE_` is no label, symbol or
+  reference (`as` turns any reference to it into a GOT-relative relocation, quoted or not).
 * **Labels.** Valid (`invalidLabelName`), defined at most once in the program
   (`duplicateLabel`), not a section name (`labelIsSectionName`); a label that is not local is
   the label of a symbol defined at it (`labelNotSymbol`).
 * **References.** Every name an instruction or data word refers to is defined in the program or
   is in the symbol table (`undefinedReference`); instruction references are plain names
   (`quotedNameInInstr`); a name under a relocation modifier is a symbol-table entry
-  (`modifierNotSymbol`) with a plain name (`quotedNameUnderModifier`).
+  (`modifierNotSymbol`) with a plain name (`quotedNameUnderModifier`), of type `tlsObject`
+  exactly when the modifier is a TLS one — `@tpoff`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@dtpoff`
+  (`modifierSymbolType`; `as` rejects TLS access to other symbols).
 * **Symbols.** Valid (`invalidSymbolName`), unique (`duplicateSymbol`), not local labels
   (`localLabelSymbol`), not section names (`symbolIsSectionName`); local symbols are defined
   here (`localUndefined`) and have default visibility (`localVisibility`). A symbol defined at
@@ -338,29 +358,35 @@ satisfies:
   alignment is at most `2^16` and is established before the label (`symbolMisaligned`); a
   `bytes n` size has `n < 2^64` (`sizeTooLarge`); an `untilLabel e` size names a label defined
   later in the same section (`badSizeLabel`). A common symbol has no label (`commonHasLabel`), is
-  not weak (`weakCommon`), has type `object` (`commonNotObject`), a size below `2^64`
-  (`sizeTooLarge`), and an alignment that is a power of two of at most `2^16`
+  not weak (`weakCommon`), has type `object` (`commonNotObject`), a size below `2^64`, or
+  `2^63` if local (it is then allocated in `.bss`, whose size `as` reads as signed;
+  `sizeTooLarge`), and an alignment that is a power of two of at most `2^16`
   (`badCommonAlign`).
-* **Files.** No NUL in file names (`badFileName`; `as` rejects it in `.file`).
+* **Files.** File names are non-empty (an empty name ends the DWARF file table) and contain no
+  NUL (`as` rejects it in `.file`) (`badFileName`).
 
 The checker is decidable and executable; its correctness theorems are later work. It does not
 check instruction encodability (the encoder's job) or the code-model rules (below).
 
 ## x86-64 instruction and data forms
 
-Instructions are Kraken's `Instr`. They are printed by Kraken's AT&T printer, except `nop N`
-for `2 ≤ N ≤ 9`, which is printed as the SDM's recommended `N`-byte no-op (one instruction) in
-`.byte` form. Kraken's printer has gaps (see `docs/KRAKEN.md`, *Kraken gaps found by the program
-layer*), so `X86.instrIssues` rejects what it would print unfaithfully. Each restriction is
-lifted when the Kraken gap named is fixed on the pinned fork commit.
+Instructions are Kraken's `Instr`, printed by Kraken's AT&T printer. It has gaps (see
+`docs/KRAKEN.md`, *Kraken gaps found by the program layer*) and prints some instructions in
+spellings `as` rejects, so `X86.instrIssues` rejects what it would print unfaithfully. Each
+gap restriction is lifted when the Kraken gap named is fixed on the pinned fork commit.
 
-| Restriction | `FormIssue` | Lifted with Kraken gap |
+| Restriction | `FormIssue` | Kraken gap |
 |---|---|---|
 | Operand expressions are an integer (not `Int64.minValue`), `l`, `l@m`, `a + i`, `a - i` with `i ≥ 0` (`a` a label or modified symbol), or `l₁ - l₂` | `operandShape` | 2 (grouping) |
-| A direct branch target (`jmp`/`call` `.rel`) is `e - after_current_instruction`, printed `e` | `unanchoredBranch` | 3 (unanchored targets) |
-| A `(%rip)` displacement is an integer, or `e - after_current_instruction` with `e` naming a label or symbol, printed `e(%rip)` | `unanchoredRipDisp` | 3 |
-| `nop N` has `1 ≤ N ≤ 9` and no `lock` | `nopLength` | 4 (`nop N`) |
+| A direct branch target (`jmp`/`call` `.rel`) is `t - after_current_instruction` with `t` an atom plus an optional addend, printed `t`, or an integer `k` in `[-2^31, 2^31)`, printed `jmp .+(2+k)`, `{disp32} jmp .+(5+k)` or `call .+(5+k)` | `unanchoredBranch` | 3 (unanchored targets; integers fixed) |
+| A `(%rip)` displacement is an integer, or `t - after_current_instruction` with `t` an atom plus an optional addend (not, e.g., a label difference, which `as` would read as a displacement), printed `t(%rip)` | `unanchoredRipDisp` | 3 |
+| `nop N` has `1 ≤ N ≤ 9` and no `lock`; lengths 2–9 print as the SDM's recommended single instructions (`data16 nop`, `nopl (%rax)`, `{disp8} nopl 0(%rax)`, …), which take `.loc` rows like any instruction | `nopLength` | 4 (fixed; other lengths have no single-instruction form) |
 | `@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld` only in branch targets and `(%rip)` displacements; `@tpoff`, `@dtpoff` only elsewhere | `misplacedModifier` | 5 (placement; also a semantic rule) |
+| Address size 32 or 64 bits (printed with `addr32` or `%eip` where the operands would not show it); no modifier on a 32-bit absolute address (`as` rejects `addr32 … sym@tpoff`) | `addressSize` | 6 (fixed; 16-bit addressing does not exist in 64-bit mode) |
+| `leave` is 16- or 64-bit (`leavew`, `leave`) | `leaveWidth` | 7 (fixed; other widths print as rejected spellings) |
+| `cbw`/`cwd` are not 8-bit (printed as the rejected `cbwb`/`cwdb`) | `signExtendWidth` | none (no such instruction) |
+| `notrack` only on indirect branches (`as` rejects it on direct ones) | `notrackDirect` | none (no such instruction) |
+| No `nopalign` pseudo-instruction: it prints as `.align`, whose fill need not be a no-op; use `Item.align` | `nopAlign` | 8 (`nopalign`) |
 | Names in instructions are plain | (`quotedNameInInstr`) | 1 (quoting) |
 
 **Relocation modifiers.** A reference with an explicit relocation kind is Kraken's
@@ -394,7 +420,17 @@ Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41:
 * A custom section named `.tdata.x` with flags `"a"` silently becomes `"awT"` and its symbols
   `STT_TLS`; `.init_array…` and similar names change type (hence the reserved names and
   families).
-* `.loc` lines and columns of `2^32` or more are truncated silently.
+* `.loc` lines and columns of `2^32` or more are truncated silently; lines from `2^31` are
+  read as negative.
+* An empty `.file` name ends the DWARF file table, so rows naming it refer to no file.
+* `.cfi_def_cfa_offset -9` is encoded as `-8`: negative CFA offsets are factored by the data
+  alignment and rounded. Numeric CFI register operands wrap (`4294967303` is register 7).
+* `.zero` counts from `2^63` are read as negative and ignored with a warning; a local common
+  symbol of such a size fails with `attempt to move .org backwards`.
+* `sh_entsize` from `2^31` warns (`invalid merge entity size`), and larger values become `1`.
+* Any reference to `_GLOBAL_OFFSET_TABLE_`, quoted or not, becomes `R_X86_64_GOTPC…`.
+* `.byte` expansions are not instructions for `.loc`: a row before one attaches to the next
+  instruction (hence the multi-byte no-ops are printed as instructions).
 
 ## Code models
 

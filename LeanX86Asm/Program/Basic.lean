@@ -129,6 +129,16 @@ inductive FormIssue where
   | nopLength (n : Nat)
   /-- A data-word expression outside the supported shapes (`WordShape`). -/
   | wordShape
+  /-- An address size `as` cannot express for the instruction's operands. -/
+  | addressSize
+  /-- `leave` with an operand size other than 16 or 64 bits. -/
+  | leaveWidth
+  /-- An 8-bit `cbw` or `cwd`. -/
+  | signExtendWidth
+  /-- A `notrack` prefix on a direct branch. -/
+  | notrackDirect
+  /-- An alignment pseudo-instruction (use `Item.align`). -/
+  | nopAlign
   deriving DecidableEq, Repr, Inhabited
 
 /-- What a data word assembles to, as far as the checker needs to know. -/
@@ -142,8 +152,8 @@ inductive WordShape where
   /-- `a - b`, both labels defined in the same section (a constant). -/
   | diff (a b : Kraken.Label)
   /-- A symbol under a relocation modifier (`sym@m + addend`); `sym` must be a symbol-table
-  entry. -/
-  | modified (m : String) (sym : Kraken.Label) (addend : Int)
+  entry, of type `tlsObject` exactly when the modifier is a TLS one (`tls`). -/
+  | modified (m : String) (tls : Bool) (sym : Kraken.Label) (addend : Int)
   deriving DecidableEq, Repr, Inhabited
 
 /-- What a target architecture supplies to the program layer. Later milestones add the encoder,
@@ -157,8 +167,15 @@ structure Arch where
   label : Kraken.Label → Const
   /-- Every name an instruction refers to, plain or under a relocation modifier. -/
   instrRefs : Instr → List Kraken.Label
-  /-- The names an instruction refers to under a relocation modifier (`sym@GOTPCREL`, …). -/
-  instrModRefs : Instr → List Kraken.Label
+  /-- The names an instruction refers to under a relocation modifier (`sym@GOTPCREL`, …), each
+  with whether the modifier is a TLS one (the symbol must then be a `tlsObject`, and otherwise
+  must not be). -/
+  instrModRefs : Instr → List (Kraken.Label × Bool)
+  /-- The label differences `a - b` in an instruction's operands (both must be defined in the
+  same section). -/
+  instrDiffs : Instr → List (Kraken.Label × Kraken.Label)
+  /-- An upper bound on the encoded length of any instruction (bounds section sizes). -/
+  maxInstrSize : Nat
   /-- Why `printInstr` cannot render an instruction faithfully (empty: it can). -/
   instrIssues : Instr → List FormIssue
   /-- The shape of a data word of the given width, or `none` when it is not supported. -/

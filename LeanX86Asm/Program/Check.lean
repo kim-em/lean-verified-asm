@@ -24,39 +24,51 @@ code-model rules are separate checks (milestones 3 and 4).
   family (`.text.…`, `.data.…`, `.rodata.…`, `.bss.…`, `.tdata.…`, `.tbss.…`, to which `as`
   gives implied flags) has exactly the family's flags (for `.rodata.…`, merge flags may be
   added); every occurrence of a custom name has the same flags; flags are consistent (`merge`
-  exactly when `entsize > 0`, `strings` only with `merge`, `nobits` neither with `exec` nor
-  `merge`).
+  exactly when `entsize > 0`, `entsize < 2 ^ 31`, `strings` only with `merge`, `merge` not with
+  `exec`, `nobits` neither with `exec` nor `merge`).
 * **Mergeable sections.** They contain only bytes, zero fill, labels and alignments dividing
-  the entry size; each fragment's contents are a whole number of entries; labels are at entry
-  boundaries; in string sections (`strings`), a non-empty fragment ends with a zero entry.
+  the entry size; each fragment's contents, counting alignment padding, are a whole number of
+  entries; labels are at entry boundaries; in string sections (`strings`), a non-empty fragment
+  ends with a zero entry.
 * **Items.** `@nobits` sections contain only zero fill, alignment and labels. Instructions, `.loc`
   and CFI appear only in code (`exec`) sections, and `.loc` only in allocated ones. `.loc` names
-  a file of `p.files` (numbered from 1), with line and column below `2 ^ 32`. Alignments are at
-  most `2 ^ maxLog2Align`. Within each section fragment, `.cfi_startproc`/`.cfi_endproc`
-  alternate, starting with `startproc` and ending closed; other CFI directives are between them;
-  `.cfi_restore_state` follows a matching `.cfi_remember_state` of the same procedure; and
-  `.cfi_offset` offsets are multiples of `Arch.cfiOffsetAlign`.
+  a file of `p.files` (numbered from 1), with line below `2 ^ 31` (`as` reads it as signed) and
+  column below `2 ^ 32`. Alignments are at most `2 ^ maxLog2Align`; `.zero` counts are below
+  `2 ^ 63`. Within each section fragment, `.cfi_startproc`/`.cfi_endproc` alternate, starting
+  with `startproc` and ending closed; other CFI directives are between them;
+  `.cfi_restore_state` follows a matching `.cfi_remember_state` of the same procedure; CFI
+  register numbers are below `2 ^ 16` and offsets in `[-2 ^ 31, 2 ^ 31)`; `.cfi_offset` offsets
+  and negative `.cfi_def_cfa`/`.cfi_def_cfa_offset` offsets are multiples of
+  `Arch.cfiOffsetAlign` (`as` factors them and rounds).
 * **Instructions.** The architecture's printer renders them faithfully (`Arch.instrIssues` is
   empty); the names they refer to are plain (`Names.isPlain`), since Kraken's printer does not
-  quote.
+  quote; both labels of a label difference `a - b` in an operand (`Arch.instrDiffs`) are
+  defined in the same section. (Whether the value fits the operand is encodability.)
 * **Data words.** Their shape is supported (`Arch.wordShape`): a constant that fits the width,
   `sym + a`, `sym + a - .`, `l₁ - l₂` with both labels defined in the same section, or a
-  modified symbol.
-* **Labels.** Each label is a valid name, is defined at most once in the program, and differs
-  from every section name. A label that is not a local label (`.L…`) is the label of a symbol
+  modified symbol. A word `as` resolves itself (`l₁ - l₂`, or `sym + a - .` with `sym` defined
+  in the word's section) of fewer than 8 bytes has a section size bound (`sectionBounds`; plus
+  `|a|`) below `2 ^ (8 · width - 1)`, so its value fits.
+* **Labels.** Each label is a valid name, not a reserved name (`Check.reservedNames`:
+  `_GLOBAL_OFFSET_TABLE_`), is defined at most once in the program, and differs from every
+  section name. A label that is not a local label (`.L…`) is the label of a symbol
   defined at it.
 * **References.** Every name an instruction or data word refers to is defined in `p` or is a
-  symbol of `p`; a name under a relocation modifier is a plain-named symbol of `p`.
-* **Symbols.** Names are valid, unique, not local labels (`.L…`), and not section names. Local
+  symbol of `p`, and is not reserved; a name under a relocation modifier is a plain-named symbol
+  of `p`, of type `tlsObject` exactly when the modifier is a TLS one (`@tpoff`, `@gottpoff`,
+  `@tlsgd`, `@tlsld`, `@dtpoff`).
+* **Symbols.** Names are valid, unique, not reserved, not local labels (`.L…`), and not section
+  names. Local
   symbols have default visibility and are defined here. A symbol defined at a label has exactly
   one such label; its type matches its section (`function` in a code section, `tlsObject`
   exactly in TLS sections); its alignment, if any, is at most `2 ^ maxLog2Align` and is
   established by an alignment item before the label, with only labels, `.loc`, CFI and other
   alignment items in between; a size `bytes n` has `n < 2 ^ 64`, and a size `untilLabel e`
   names a label `e` defined later in the same section. A common symbol has no label, is not
-  weak, has type `object`, a size below `2 ^ 64`, and an alignment that is a power of two of at
+  weak, has type `object`, a size below `2 ^ 64` (`2 ^ 63` if local: it is allocated), and an
+  alignment that is a power of two of at
   most `2 ^ maxLog2Align` bytes.
-* **Files.** File names contain no NUL.
+* **Files.** File names are non-empty and contain no NUL.
 
 Integer data items fit their width by construction (`Item.int` takes a proof of `intOk`), since
 the item only holds bytes.
@@ -101,12 +113,20 @@ inductive ErrorKind where
   /-- `.cfi_restore_state` without a matching `.cfi_remember_state`. -/
   | cfiRestoreWithoutRemember
   | badCfiOffset (offset : Int)
+  /-- A CFI register number of `2 ^ 16` or more. -/
+  | badCfiRegister (reg : Nat)
+  /-- A `.zero` count of `2 ^ 63` or more, which `as` reads as negative. -/
+  | zeroTooLarge (n : Nat)
   | alignTooLarge (log2 : Nat)
   /-- An instruction or data word the architecture's printer cannot render faithfully. -/
   | form (issue : FormIssue)
   | wordOutOfRange (bytes : Nat) (value : Int)
-  /-- `a - b` in a data word with `a` and `b` not defined in the same section. -/
+  /-- `a - b` in a data word or instruction operand with `a` and `b` not defined in the same
+  section. -/
   | diffSections (a b : String)
+  /-- A data word of the given width that `as` resolves within its section, whose value may not
+  fit the width (the section's size bound allows it). -/
+  | wordMayOverflow (bytes : Nat)
   | invalidLabelName (l : String)
   | duplicateLabel (l : String)
   | labelIsSectionName (l : String)
@@ -115,6 +135,11 @@ inductive ErrorKind where
   | undefinedReference (l : String)
   /-- A name under a relocation modifier that is not a symbol-table entry. -/
   | modifierNotSymbol (l : String)
+  /-- A TLS modifier on a symbol that is not a `tlsObject`, or another modifier on one that is
+  (`tls` says which). -/
+  | modifierSymbolType (l : String) (tls : Bool)
+  /-- A name `as` gives a special meaning (`reservedNames`), as a label, symbol or reference. -/
+  | reservedName (l : String)
   /-- An instruction refers to a name needing quotes, which Kraken's printer cannot emit. -/
   | quotedNameInInstr (l : String)
   /-- A name needing quotes under a relocation modifier: `as` misparses some such names
@@ -158,6 +183,10 @@ def reservedPrefixes : List String :=
    ".shstrtab", ".dyn", ".got", ".plt", ".interp", ".hash", ".comment", ".group", ".lbss",
    ".ldata", ".lrodata", ".sbss", ".sdata", ".tm_clone_table", ".jcr", ".data1", ".rodata1"]
 
+/-- Symbol names `as` treats specially: a reference to `_GLOBAL_OFFSET_TABLE_` becomes a GOT-relative
+relocation (`R_X86_64_GOTPC…`) whatever the expression says. -/
+def reservedNames : List String := ["_GLOBAL_OFFSET_TABLE_"]
+
 /-- Names no custom section may take. -/
 def reservedSection (n : String) : Bool :=
   SectionName.standardNames.contains n || reservedPrefixes.any (fun (q : String) => n.startsWith q)
@@ -176,7 +205,8 @@ def familyFlagsOk (n : String) (f : SectionFlags) : Bool :=
 
 /-- Flags consistency (see the module documentation). -/
 def flagsOk (f : SectionFlags) : Bool :=
-  (f.merge == (f.entsize > 0)) && (!f.strings || f.merge) && (!f.nobits || (!f.exec && !f.merge))
+  (f.merge == (f.entsize > 0)) && f.entsize < 2 ^ 31 && (!f.strings || f.merge) &&
+    (!f.nobits || (!f.exec && !f.merge)) && !(f.merge && f.exec)
 
 /-- A label definition: where, in which section, and its rank in program order. -/
 structure LabelDef where
@@ -207,23 +237,46 @@ def sectionErrors (p : Program A) : List CheckError := Id.run do
     | none => seen := seen.insert n f
   return errs.toList
 
-/-- Errors of the contents of a mergeable section fragment (see the specification). -/
+/-- Whether the contents of a mergeable section fragment are whole entries (see the
+specification). Alignment padding (zero bytes, as merge sections are not code) is counted; only
+the length of the trailing run of zero bytes is tracked, so large `.zero` runs cost nothing. -/
 def mergeErrors (s : SectionName) (items : List (Item A)) : Bool := Id.run do
   let e := s.flags.entsize
   if e == 0 then return true
   let mut off := 0
   let mut ok := true
-  let mut last : List UInt8 := []
+  -- The number of zero bytes at the end of the contents so far.
+  let mut zeros := 0
   for it in items do
     match it with
-    | .kraken (.byteArray b) => off := off + b.size; last := (last ++ b.toList).reverse.take e |>.reverse
-    | .zero n => off := off + n; last := (last ++ List.replicate n 0).reverse.take e |>.reverse
+    | .kraken (.byteArray b) =>
+      off := off + b.size
+      let tz := (b.toList.reverse.takeWhile (· == 0)).length
+      zeros := if tz == b.size then zeros + tz else tz
+    | .zero n => off := off + n; zeros := zeros + n
     | .kraken (.label _) => if off % e != 0 then ok := false
-    | .align k => if e % 2 ^ k != 0 then ok := false
+    | .align k =>
+      if e % 2 ^ k != 0 then ok := false
+      let pad := (2 ^ k - off % 2 ^ k) % 2 ^ k
+      off := off + pad; zeros := zeros + pad
     | _ => ok := false
   if off % e != 0 then ok := false
-  if s.flags.strings && off > 0 && (last.length != e || last.any (· != 0)) then ok := false
+  if s.flags.strings && off > 0 && zeros < e then ok := false
   return ok
+
+/-- An upper bound on the size of each section (by name, over all its fragments): instructions
+count `Arch.maxInstrSize`, alignments `2 ^ k - 1`, data their exact size. -/
+def sectionBounds (p : Program A) : Std.HashMap String Nat :=
+  p.sections.foldl (init := {}) fun m s =>
+    let n := s.items.foldl (init := 0) fun acc it => acc + match it with
+      | .kraken (.instr _) => A.maxInstrSize
+      | .kraken (.byteArray b) => b.size
+      | .kraken (.word w _) => w
+      | .kraken (.label _) => 0
+      | .zero n => n
+      | .align k => 2 ^ k - 1
+      | .loc .. | .cfi _ => 0
+    m.insert s.name.name (m.getD s.name.name 0 + n)
 
 /-- Errors of individual items, other than words and references. -/
 def itemErrors (p : Program A) : List CheckError := Id.run do
@@ -247,12 +300,27 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
         if !code then errs := errs.push ⟨pos, .instrOutsideCode⟩
         for issue in A.instrIssues i do errs := errs.push ⟨pos, .form issue⟩
       | .align k => if k > maxLog2Align then errs := errs.push ⟨pos, .alignTooLarge k⟩
+      | .zero n => if n ≥ 2 ^ 63 then errs := errs.push ⟨pos, .zeroTooLarge n⟩
       | .loc f l c =>
         if !code || !s.name.flags.alloc then errs := errs.push ⟨pos, .locOutsideCode⟩
         if f == 0 || f > p.files.length then errs := errs.push ⟨pos, .badLocFile f⟩
-        if l ≥ 2 ^ 32 || c ≥ 2 ^ 32 then errs := errs.push ⟨pos, .badLocLine⟩
+        if l ≥ 2 ^ 31 || c ≥ 2 ^ 32 then errs := errs.push ⟨pos, .badLocLine⟩
       | .cfi c =>
         if !code then errs := errs.push ⟨pos, .cfiOutsideCode⟩
+        let (regs, offs, negAligned) : List Nat × List Int × List Int := match c with
+          | .defCfa r o => ([r], [o], [o])
+          | .defCfaRegister r | .restore r => ([r], [], [])
+          | .defCfaOffset o => ([], [o], [o])
+          | .offset r o => ([r], [o], [])
+          | _ => ([], [], [])
+        for r in regs do
+          if r ≥ 2 ^ 16 then errs := errs.push ⟨pos, .badCfiRegister r⟩
+        for o in offs do
+          if o < -2 ^ 31 || o ≥ 2 ^ 31 then errs := errs.push ⟨pos, .badCfiOffset o⟩
+        -- `as` encodes negative CFA offsets factored by the data alignment, rounding.
+        for o in negAligned do
+          if o < 0 && o % (A.cfiOffsetAlign : Int) != 0 then
+            errs := errs.push ⟨pos, .badCfiOffset o⟩
         match c, open_ with
         | .startproc, none => open_ := some ii; depth := 0
         | .startproc, some _ => errs := errs.push ⟨pos, .cfiUnbalanced⟩
@@ -277,6 +345,7 @@ def labelDefs (p : Program A) : Std.HashMap String LabelDef × List CheckError :
   for ((pos, sec, it), rank) in (items p).zipIdx do
     if let .kraken (.label l) := it then
       if !validName l then errs := errs.push ⟨pos, .invalidLabelName l⟩
+      if reservedNames.contains l then errs := errs.push ⟨pos, .reservedName l⟩
       if secNames.contains l then errs := errs.push ⟨pos, .labelIsSectionName l⟩
       if defs.contains l then errs := errs.push ⟨pos, .duplicateLabel l⟩
       else defs := defs.insert l { pos, sec, rank }
@@ -303,6 +372,7 @@ def symbolErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List Che
     let pos := Pos.symbol i
     let n := s.name
     if !validName n then errs := errs.push ⟨pos, .invalidSymbolName n⟩
+    if reservedNames.contains n then errs := errs.push ⟨pos, .reservedName n⟩
     if isLocalLabel n then errs := errs.push ⟨pos, .localLabelSymbol n⟩
     if secNames.contains n then errs := errs.push ⟨pos, .symbolIsSectionName n⟩
     if syms.contains n then errs := errs.push ⟨pos, .duplicateSymbol n⟩
@@ -315,7 +385,10 @@ def symbolErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List Che
       if defs.contains n then errs := errs.push ⟨pos, .commonHasLabel n⟩
       if s.binding == .weak then errs := errs.push ⟨pos, .weakCommon n⟩
       if s.type != .object then errs := errs.push ⟨pos, .commonNotObject n⟩
-      if size ≥ 2 ^ 64 then errs := errs.push ⟨pos, .sizeTooLarge n⟩
+      -- A local common symbol is allocated in `.bss` (`.local` + `.comm`), whose size `as` reads as
+      -- signed; a global one is only a size in the symbol table.
+      let limit := if s.binding == .local then 2 ^ 63 else 2 ^ 64
+      if size ≥ limit then errs := errs.push ⟨pos, .sizeTooLarge n⟩
       if align == 0 || align &&& (align - 1) != 0 || align > 2 ^ maxLog2Align then
         errs := errs.push ⟨pos, .badCommonAlign n align⟩
     | some (.atLabel size k) =>
@@ -349,38 +422,61 @@ def symbolErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List Che
 
 /-- Errors of instruction and data-word references and shapes. -/
 def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List CheckError :=
-  let declared := p.symbols.map (·.name)
+  let declared : Std.HashMap String Symbol := p.symbols.foldl (init := {}) fun m s =>
+    if m.contains s.name then m else m.insert s.name s
+  let bounds := sectionBounds p
   let known (l : String) := defs.contains l || declared.contains l
   let undef (pos : Pos) (ls : List String) : List CheckError :=
-    ls.filterMap fun l => if known l then none else some ⟨pos, .undefinedReference l⟩
-  let modErrs (pos : Pos) (ls : List String) : List CheckError :=
     ls.flatMap fun l =>
-      (if declared.contains l then [] else [⟨pos, .modifierNotSymbol l⟩]) ++
-      (if isPlain l then [] else [⟨pos, .quotedNameUnderModifier l⟩])
-  (items p).flatMap fun (pos, _, it) =>
+      (if known l then [] else [⟨pos, .undefinedReference l⟩]) ++
+      (if reservedNames.contains l then [⟨pos, .reservedName l⟩] else [])
+  let modErrs (pos : Pos) (ls : List (String × Bool)) : List CheckError :=
+    ls.flatMap fun (l, tls) =>
+      (match declared[l]? with
+        | none => [⟨pos, .modifierNotSymbol l⟩]
+        | some s => if (s.type == .tlsObject) == tls then [] else [⟨pos, .modifierSymbolType l tls⟩]) ++
+      (if isPlain l then [] else [⟨pos, .quotedNameUnderModifier l⟩]) ++
+      (if reservedNames.contains l then [⟨pos, .reservedName l⟩] else [])
+  let sameSection (pos : Pos) (a b : String) : List CheckError :=
+    match defs[a]?, defs[b]? with
+    | some da, some db => if da.sec == db.sec then [] else [⟨pos, .diffSections a b⟩]
+    | _, _ => [⟨pos, .diffSections a b⟩]
+  -- A word of `n` bytes whose value `as` computes: it fits if `bound` does (signed, to be safe).
+  let fits (pos : Pos) (n : Nat) (bound : Nat) : List CheckError :=
+    if n ≥ 8 || bound < 2 ^ (8 * n - 1) then [] else [⟨pos, .wordMayOverflow n⟩]
+  (items p).flatMap fun (pos, sec, it) =>
+    let bound := bounds.getD sec.name 0
     match it with
     | .kraken (.instr i) =>
       undef pos (A.instrRefs i) ++ modErrs pos (A.instrModRefs i) ++
+        (A.instrDiffs i).flatMap (fun (a, b) => sameSection pos a b) ++
         (A.instrRefs i).filterMap fun l =>
           if isPlain l then none else some ⟨pos, .quotedNameInInstr l⟩
     | .kraken (.word n e) =>
       match A.wordShape n e with
       | none => [⟨pos, .form .wordShape⟩]
       | some (.constant v) => if intFits n v then [] else [⟨pos, .wordOutOfRange n v⟩]
-      | some (.abs l _) | some (.pcRel l _) => undef pos [l]
-      | some (.modified _ l _) => modErrs pos [l]
+      | some (.abs l _) => undef pos [l]
+      | some (.pcRel l a) =>
+        let u := undef pos [l]
+        -- `as` resolves a PC-relative word to a label of its own section, even a global one.
+        if !u.isEmpty then u
+        else match defs[l]? with
+          | some d => if d.sec == sec then fits pos n (bound + a.natAbs) else []
+          | none => []
+      | some (.modified _ tls l _) => modErrs pos [(l, tls)]
       | some (.diff a b) =>
         let u := undef pos [a, b]
         if !u.isEmpty then u
-        else match defs[a]?, defs[b]? with
-          | some da, some db => if da.sec == db.sec then [] else [⟨pos, .diffSections a b⟩]
-          | _, _ => [⟨pos, .diffSections a b⟩]
+        else
+          let s := sameSection pos a b
+          if !s.isEmpty then s else fits pos n bound
     | _ => []
 
 /-- File-name errors. -/
 def fileErrors (p : Program A) : List CheckError :=
   p.files.zipIdx.filterMap fun (f, i) =>
-    if f.toList.contains '\x00' then some ⟨.file i, .badFileName f⟩ else none
+    if f.isEmpty || f.toList.contains '\x00' then some ⟨.file i, .badFileName f⟩ else none
 
 end Check
 

@@ -132,7 +132,7 @@ def kinds (secs : List (Section x86_64)) (syms : List Symbol) (files : List Stri
   (Program.check { sections := secs, symbols := syms, files }).map (·.kind)
 
 def jmpTo (l : String) : Item x86_64 :=
-  .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.label l) .after_current_instruction))) false)
+  .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.label l) .after_current_instruction)) false) false)
 
 #guard kinds [⟨.bss, [Item.int 1 1, Item.label ".L1", Item.zero 2, Item.align 2]⟩] [] ==
   [.itemInNobits]
@@ -189,17 +189,47 @@ def after (e : ConstExpr) : ConstExpr := .sub e .after_current_instruction
 def ripMem (d : ConstExpr) : RegOrMem .W64 := .mem { base := some .rip, idx := none, disp := d }
 def issues (i : Instr) : List FormIssue := X86.instrIssues i
 
--- Branch targets must be anchored at the end of the instruction.
-#guard issues (op (.jmp (.rel (.int64 0)))) == [.unanchoredBranch]
-#guard issues (op (.jmp (.rel (after (.label "f"))))) == []
-#guard issues (op (.call (.rel (after (.sym .plt "f"))))) == []
-#guard issues (op (.call (.rel (after (.sym .tpoff "f"))))) == [.misplacedModifier "tpoff"]
+-- Branch targets: anchored at the end of the instruction, or integers in the rel32 range.
+#guard issues (op (.jmp (.rel (.label "f")) false)) == [.unanchoredBranch]
+#guard issues (op (.jmp (.rel (after (.sub (.label "f") (.label "g")))) false)) == [.unanchoredBranch]
+#guard issues (op (.jmp (.rel (.int64 0)) false)) == []
+#guard issues (op (.call (.rel (.int64 (-2 ^ 31))) false)) == []
+#guard issues (op (.jmp (.rel (.int64 (2 ^ 31))) false)) == [.unanchoredBranch]
+#guard x86_64.printInstr (op (.jmp (.rel (.int64 3)) false)) == "jmp .+5"
+#guard x86_64.printInstr (op (.call (.rel (.int64 3)) false)) == "call .+8"
+#guard issues (op (.jmp (.rel (after (.label "f"))) false)) == []
+#guard issues (op (.call (.rel (after (.sym .plt "f"))) false)) == []
+#guard issues (op (.call (.rel (after (.sym .tpoff "f"))) false)) == [.misplacedModifier "tpoff"]
 -- `(%rip)` displacements: anchored symbolic targets or plain integers.
 #guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (.label "x"))))) == [.unanchoredRipDisp]
 #guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.int64 8)))))) == [.unanchoredRipDisp]
 #guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (.int64 8))))) == []
 #guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.sym .got "x")))))) == []
 #guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.add (.label "x") (.int64 4))))))) == []
+-- A difference is no target: `as` would read `.Lb-.La(%rip)` as a displacement.
+#guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.sub (.label "b") (.label "a"))))))) ==
+  [.unanchoredRipDisp]
+-- Address sizes: 32-bit absolute and `%eip` forms print faithfully (`addr32`, `%eip`); 16-bit
+-- addressing and modifiers on 32-bit absolute addresses do not.
+def mov32 (a : AddrExpr) : Instr := .regular .W32 .W64 (.mov (.reg .rax) (.regOrMem (.mem a))) false
+#guard issues (mov32 { base := none, idx := none, disp := .int64 (-2 ^ 31) }) == []
+#guard x86_64.printInstr (mov32 { base := none, idx := none, disp := .int64 16 }) ==
+  "addr32 movq 16, %rax"
+#guard x86_64.printInstr (mov32 { base := some .rip, idx := none, disp := after (.label "x") }) ==
+  "movq x(%eip), %rax"
+#guard issues (mov32 { base := none, idx := none, disp := .sym .tpoff "t" }) == [.addressSize]
+#guard issues (.regular .W16 .W64 (.mov (.reg .rax) (.regOrMem (.mem
+  { base := some (.reg .rbx), idx := none, disp := .int64 0 }))) false) == [.addressSize]
+-- Instructions Kraken prints in spellings `as` rejects or misreads.
+#guard issues (.regular .W64 .W16 .leave false) == [] &&
+  x86_64.printInstr (.regular .W64 .W16 .leave false) == "leavew"
+#guard issues (.regular .W64 .W32 .leave false) == [.leaveWidth]
+#guard issues (.regular .W64 .W8 .cbw false) == [.signExtendWidth]
+#guard issues (.regular .W64 .W16 .cbw false) == []
+#guard issues (op (.jmp (.rel (after (.label "f"))) true)) == [.notrackDirect]
+#guard issues (op (.jmp (.reg .rax) true)) == []
+#guard issues (op (.nopalign 4 none)) == [.nopAlign]
+#guard X86.instrDiffs (op (.mov (.reg .rax) (.imm (.sub (.label "x") (.label "y"))))) == [("x", "y")]
 -- Immediates: only shapes printed without grouping loss.
 #guard issues (op (.mov (.reg .rax) (.imm (.sub (.int64 9) (.sub (.int64 4) (.int64 1)))))) ==
   [.operandShape]
@@ -208,15 +238,17 @@ def issues (i : Instr) : List FormIssue := X86.instrIssues i
 #guard issues (op (.mov (.reg .rax) (.imm (.sym .tpoff "t")))) == []
 #guard issues (op (.mov (.reg .rax) (.imm (.sym .got "t")))) == [.misplacedModifier "GOTPCREL"]
 #guard issues (op (.mov (.reg .rax) (.imm (.int64 Int64.minValue)))) == [.operandShape]
--- `nop N`: 1 ≤ N ≤ 9, printed as the SDM's sequences.
+-- `nop N`: 1 ≤ N ≤ 9, printed (by Kraken) as the SDM's recommended single instructions.
 #guard issues (op (.nop 0)) == [.nopLength 0] && issues (op (.nop 10)) == [.nopLength 10]
 #guard issues (.regular .W64 .W64 (.nop 1) true) == [.nopLength 1]
 #guard (List.range 9).all fun n => issues (op (.nop (n + 1))) == []
-#guard X86.printInstr (op (.nop 1)) == "nop"
-#guard X86.printInstr (op (.nop 5)) == ".byte 0x0f, 0x1f, 0x44, 0x00, 0x00  # nop 5"
-#guard (List.range 8).all fun n => (X86.nopBytes (n + 2)).length == n + 2
-#guard X86.instrRefs (op (.call (.rel (after (.sym .plt "f"))))) == ["f"]
-#guard X86.instrModRefs (op (.call (.rel (after (.sym .plt "f"))))) == ["f"]
+#guard x86_64.printInstr (op (.nop 1)) == "nop"
+#guard x86_64.printInstr (op (.nop 2)) == "data16 nop"
+#guard x86_64.printInstr (op (.nop 9)) == "{disp32} nopw 0(%rax,%rax,1)"
+#guard X86.instrRefs (op (.call (.rel (after (.sym .plt "f"))) false)) == ["f"]
+#guard X86.instrModRefs (op (.call (.rel (after (.sym .plt "f"))) false)) == [("f", false)]
+#guard X86.instrModRefs (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.sym .gottpoff "t")))))) ==
+  [("t", true)]
 #guard X86.instrRefs (op (.jcc .e "l")) == ["l"]
 
 /-! ## Data words with modifiers -/
@@ -258,9 +290,9 @@ def issues (i : Instr) : List FormIssue := X86.instrIssues i
     Item.cfi .endproc]⟩] [] ==
   [.cfiRestoreWithoutRemember, .badCfiOffset (-12)]
 #guard kinds [⟨.custom ".x" { alloc := false, exec := true }, [Item.loc 1 1 1, ret]⟩,
-    ⟨.text, [Item.loc 1 (2 ^ 32) 0, Item.loc 1 1 (2 ^ 32), Item.loc 1 (2 ^ 32 - 1) (2 ^ 32 - 1)]⟩]
-    [] ["a.c", "b\x00.c"] ==
-  [.locOutsideCode, .badLocLine, .badLocLine, .badFileName "b\x00.c"]
+    ⟨.text, [Item.loc 1 (2 ^ 31) 0, Item.loc 1 1 (2 ^ 32), Item.loc 1 (2 ^ 31 - 1) (2 ^ 32 - 1)]⟩]
+    [] ["a.c", "b\x00.c", ""] ==
+  [.locOutsideCode, .badLocLine, .badLocLine, .badFileName "b\x00.c", .badFileName ""]
 #guard kinds [⟨.data, [Item.label "x"]⟩]
     [{ name := "x", definition := some (.atLabel (.bytes (2 ^ 64))) },
      { name := "c", type := .object, definition := some (.common (2 ^ 64) 8) },
@@ -272,6 +304,50 @@ def issues (i : Instr) : List FormIssue := X86.instrIssues i
     ⟨.custom ".init_array" {}, []⟩, ⟨.custom ".note.x" {}, []⟩, ⟨.custom ".datax" {}, []⟩] [] ==
   [.sectionFamilyFlags ".tdata.x", .sectionFamilyFlags ".text.y", .reservedSectionName ".init_array",
    .reservedSectionName ".note.x"]
-#guard kinds [⟨.text, [Item.instr (op (.jmp (.rel (.int64 0)))), Item.instr (op (.nop 12))]⟩] [] ==
+#guard kinds [⟨.text, [Item.instr (op (.jmp (.rel (.int64 (2 ^ 31))) false)), Item.instr (op (.nop 12))]⟩] [] ==
   [.form .unanchoredBranch, .form (.nopLength 12)]
 #guard !validName "x@GOTPCREL" && !validName "f@@V1"
+
+-- TLS modifiers need `tlsObject` symbols, other modifiers others.
+#guard kinds [⟨.data, [Item.symModified 4 .tlsgd "x" 0, Item.symModified 8 .tpoff "t" 0,
+    Item.symModified 4 .got "t" 0, Item.symModified 4 .got "x" 0]⟩,
+    ⟨.text, [Item.instr (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.sym .gottpoff "x"))))))]⟩]
+    [{ name := "x", type := .object }, { name := "t", type := .tlsObject }] ==
+  [.modifierSymbolType "x" true, .modifierSymbolType "t" false, .modifierSymbolType "x" true]
+-- `_GLOBAL_OFFSET_TABLE_` is reserved.
+#guard kinds [⟨.data, [Item.label "_GLOBAL_OFFSET_TABLE_", Item.symAbs 8 "_GLOBAL_OFFSET_TABLE_" 0]⟩]
+    [{ name := "_GLOBAL_OFFSET_TABLE_", definition := some (.atLabel (.bytes 0)) }] ==
+  [.reservedName "_GLOBAL_OFFSET_TABLE_", .reservedName "_GLOBAL_OFFSET_TABLE_",
+   .reservedName "_GLOBAL_OFFSET_TABLE_"]
+-- Merge sections count alignment padding; zero runs are tracked by length only.
+def m2 : SectionName := .custom ".rodata.m" { merge := true, entsize := 2 }
+def s2 : SectionName := .custom ".rodata.s" { merge := true, strings := true, entsize := 2 }
+#guard kinds [⟨m2, [Item.bytes ⟨#[65]⟩, Item.align 1, Item.bytes ⟨#[66]⟩]⟩,
+    ⟨m2, [Item.bytes ⟨#[65]⟩, Item.align 1, Item.label ".La"]⟩,
+    ⟨s2, [Item.bytes ⟨#[65]⟩, Item.align 1]⟩, ⟨s2, [Item.bytes ⟨#[65, 66]⟩, Item.zero 1, Item.align 1]⟩,
+    ⟨.rodataCst8, [Item.zero (2 ^ 62)]⟩, ⟨s2, [Item.zero 1, Item.bytes ⟨#[0]⟩]⟩] [] ==
+  [.mergeContents ".rodata.m", .mergeContents ".rodata.s"]
+-- Words `as` resolves must fit; the section's size bound decides.
+#guard kinds [⟨.data, [Item.label ".La", Item.zero 255, Item.label ".Lb",
+    Item.kraken (.word 1 (.sub (.label ".Lb") (.label ".La")))]⟩] [] == [.wordMayOverflow 1]
+#guard kinds [⟨.data, [Item.label ".La", Item.zero 100, Item.label ".Lb",
+    Item.kraken (.word 1 (.sub (.label ".Lb") (.label ".La")))]⟩] [] == []
+#guard kinds [⟨.data, [Item.label ".La", Item.zero (2 ^ 31), Item.symPcRel32 ".La" 0]⟩,
+    ⟨.data, [Item.symPcRel32 "x" 0]⟩, ⟨.text, [Item.label "x", Item.instr (op (.nop 1))]⟩]
+    [{ name := "x", type := .function, definition := some (.atLabel (.bytes 1)) }] ==
+  [.wordMayOverflow 4]
+-- Label differences in operands need one section.
+#guard kinds [⟨.text, [Item.label ".La",
+    Item.instr (op (.mov (.reg .rax) (.imm (.sub (.label ".La") (.label ".Lb")))))]⟩,
+    ⟨.data, [Item.label ".Lb"]⟩] [] == [.diffSections ".La" ".Lb"]
+-- CFI operands `as` would round or truncate.
+#guard kinds [⟨.text, [Item.cfi .startproc, Item.cfi (.defCfaOffset (-9)), Item.cfi (.defCfaOffset 9),
+    Item.cfi (.defCfa 7 (-12)), Item.cfi (.defCfa 7 16), Item.cfi (.offset 6 (-2 ^ 32)),
+    Item.cfi (.defCfaRegister (2 ^ 16)), Item.cfi (.restore (2 ^ 16 - 1)), Item.cfi .endproc]⟩] [] ==
+  [.badCfiOffset (-9), .badCfiOffset (-12), .badCfiOffset (-2 ^ 32), .badCfiRegister (2 ^ 16)]
+-- Sizes `as` reads as signed.
+#guard kinds [⟨.bss, [Item.zero (2 ^ 63), Item.zero (2 ^ 63 - 1)]⟩, 
+    ⟨.custom ".m" { merge := true, entsize := 2 ^ 31 }, []⟩, ⟨.custom ".n" { merge := true, entsize := 2 ^ 31 - 1 }, []⟩]
+    [{ name := "c", binding := .«local», type := .object, definition := some (.common (2 ^ 63) 8) },
+     { name := "d", type := .object, definition := some (.common (2 ^ 63) 8) }] ==
+  [.invalidSectionFlags ".m", .zeroTooLarge (2 ^ 63), .sizeTooLarge "c"]
