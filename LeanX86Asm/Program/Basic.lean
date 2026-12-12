@@ -139,6 +139,11 @@ inductive FormIssue where
   | notrackDirect
   /-- A `notrack` prefix with a segment override. -/
   | notrackSegment
+  /-- `lea` with a segment override (which `lea` ignores). -/
+  | leaSegment
+  /-- A relocation modifier in an operand field whose size or signedness its relocation does not
+  fit. -/
+  | modifierField (m : String)
   /-- An alignment pseudo-instruction (use `Item.align`). -/
   | nopAlign
   deriving DecidableEq, Repr, Inhabited
@@ -173,6 +178,9 @@ structure Arch where
   with whether the modifier is a TLS one (the symbol must then be a `tlsObject`, and otherwise
   must not be). -/
   instrModRefs : Instr → List (Kraken.Label × Bool)
+  /-- The names an instruction refers to through the PLT (`sym@PLT`): `as` keeps the PLT
+  relocation only for a global or weak symbol that is undefined or of default visibility. -/
+  instrPltRefs : Instr → List Kraken.Label
   /-- The label differences `a - b` in an instruction's operands (both must be defined in the
   same section). -/
   instrDiffs : Instr → List (Kraken.Label × Kraken.Label)

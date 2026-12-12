@@ -31,7 +31,8 @@ code-model rules are separate checks (milestones 3 and 4).
   entries; labels are at entry boundaries; in string sections (`strings`), a non-empty fragment
   ends with a zero entry.
 * **Items.** `@nobits` sections contain only zero fill, alignment and labels. Instructions, `.loc`
-  and CFI appear only in code (`exec`) sections, and `.loc` only in allocated ones. `.loc` names
+  and CFI appear only in code (`exec`) sections, and `.loc` only in allocated ones, as does the
+  next instruction after a `.loc` in program order (which `as` attaches it to). `.loc` names
   a file of `p.files` (numbered from 1), with line below `2 ^ 31` (`as` reads it as signed) and
   column below `2 ^ 32`. Alignments are at most `2 ^ maxLog2Align`; `.zero` counts are below
   `2 ^ 63`. Within each section fragment, `.cfi_startproc`/`.cfi_endproc` alternate, starting
@@ -47,8 +48,8 @@ code-model rules are separate checks (milestones 3 and 4).
 * **Data words.** Their shape is supported (`Arch.wordShape`): a constant that fits the width,
   `sym + a`, `sym + a - .`, `l₁ - l₂` with both labels defined in the same section, or a
   modified symbol. A word `as` resolves itself (`l₁ - l₂`, or `sym + a - .` with `sym` defined
-  in the word's section) of fewer than 8 bytes has a section size bound (`sectionBounds`; plus
-  `|a|`) below `2 ^ (8 · width - 1)`, so its value fits.
+  in the word's section) of fewer than 8 bytes has a section size bound (`sectionBounds`, of the
+  labels' section; plus `|a|`) below `2 ^ (8 · width - 1)`, so its value fits.
 * **Labels.** Each label is a valid name, not a reserved name (`Check.reservedNames`:
   `_GLOBAL_OFFSET_TABLE_`), is defined at most once in the program, and differs from every
   section name. A label that is not a local label (`.L…`) is the label of a symbol
@@ -56,7 +57,9 @@ code-model rules are separate checks (milestones 3 and 4).
 * **References.** Every name an instruction or data word refers to is defined in `p` or is a
   symbol of `p`, and is not reserved; a name under a relocation modifier is a plain-named symbol
   of `p`, of type `tlsObject` exactly when the modifier is a TLS one (`@tpoff`, `@gottpoff`,
-  `@tlsgd`, `@tlsld`, `@dtpoff`).
+  `@tlsgd`, `@tlsld`, `@dtpoff`); a name under `@PLT` (`Arch.instrPltRefs`) is a global or weak
+  symbol, undefined or of default visibility; a thread-local name (a label in a TLS section or
+  a `tlsObject` symbol) appears only under a TLS modifier or in a label difference.
 * **Symbols.** Names are valid, unique, not reserved, not local labels (`.L…`), and not section
   names. Local
   symbols have default visibility and are defined here. A symbol defined at a label has exactly
@@ -68,7 +71,7 @@ code-model rules are separate checks (milestones 3 and 4).
   weak, has type `object`, a size below `2 ^ 64` (`2 ^ 63` if local: it is allocated), and an
   alignment that is a power of two of at
   most `2 ^ maxLog2Align` bytes.
-* **Files.** File names are non-empty and contain no NUL.
+* **Files.** File names are non-empty, do not end in `/`, and contain no NUL.
 
 Integer data items fit their width by construction (`Item.int` takes a proof of `intOk`), since
 the item only holds bytes.
@@ -138,6 +141,16 @@ inductive ErrorKind where
   /-- A TLS modifier on a symbol that is not a `tlsObject`, or another modifier on one that is
   (`tls` says which). -/
   | modifierSymbolType (l : String) (tls : Bool)
+  /-- `sym@PLT` with `sym` local, or defined here with non-default visibility: `as` resolves the
+  reference itself or makes it section-relative, dropping the PLT relocation. -/
+  | pltTarget (l : String)
+  /-- A reference without a TLS modifier to a thread-local name (a label in a TLS section or a
+  `tlsObject` symbol): its address is per thread, so only label differences within TLS sections
+  and TLS modifiers are meaningful (`as` accepts the reference; the linker does not). -/
+  | plainTlsReference (l : String)
+  /-- A pending `.loc` consumed by an instruction in a section that takes no line information
+  (`as` carries `.loc` across section switches to the next instruction). -/
+  | locConsumedOutsideCode
   /-- A name `as` gives a special meaning (`reservedNames`), as a label, symbol or reference. -/
   | reservedName (l : String)
   /-- An instruction refers to a name needing quotes, which Kraken's printer cannot emit. -/
@@ -181,7 +194,8 @@ def reservedPrefixes : List String :=
   [".note", ".init", ".fini", ".preinit", ".ctors", ".dtors", ".debug", ".zdebug", ".line",
    ".stab", ".eh_frame", ".gcc_except_table", ".rel", ".gnu", ".symtab", ".strtab",
    ".shstrtab", ".dyn", ".got", ".plt", ".interp", ".hash", ".comment", ".group", ".lbss",
-   ".ldata", ".lrodata", ".sbss", ".sdata", ".tm_clone_table", ".jcr", ".data1", ".rodata1"]
+   ".ldata", ".lrodata", ".sbss", ".sdata", ".tm_clone_table", ".jcr", ".data1", ".rodata1",
+   ".persistent", ".noinit", ".ctf", ".sframe", ".ltext"]
 
 /-- Symbol names `as` treats specially: a reference to `_GLOBAL_OFFSET_TABLE_` becomes a GOT-relative
 relocation (`R_X86_64_GOTPC…`) whatever the expression says. -/
@@ -438,6 +452,16 @@ def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List 
         | some s => if (s.type == .tlsObject) == tls then [] else [⟨pos, .modifierSymbolType l tls⟩]) ++
       (if isPlain l then [] else [⟨pos, .quotedNameUnderModifier l⟩]) ++
       (if reservedNames.contains l then [⟨pos, .reservedName l⟩] else [])
+  let pltErrs (pos : Pos) (ls : List String) : List CheckError :=
+    ls.filterMap fun l => match declared[l]? with
+      | some s =>
+        if s.binding == .local || (s.definition.isSome && s.visibility != .default) then
+          some ⟨pos, .pltTarget l⟩ else none
+      | none => none  -- `modifierNotSymbol`
+  let isTlsName (l : String) : Bool :=
+    (defs[l]?.any (·.sec.isTls)) || (declared[l]?.any (·.type == .tlsObject))
+  let plainTls (pos : Pos) (ls : List String) : List CheckError :=
+    ls.filterMap fun l => if isTlsName l then some ⟨pos, .plainTlsReference l⟩ else none
   let sameSection (pos : Pos) (a b : String) : List CheckError :=
     match defs[a]?, defs[b]? with
     | some da, some db => if da.sec == db.sec then [] else [⟨pos, .diffSections a b⟩]
@@ -449,17 +473,21 @@ def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List 
     let bound := bounds.getD sec.name 0
     match it with
     | .kraken (.instr i) =>
-      undef pos (A.instrRefs i) ++ modErrs pos (A.instrModRefs i) ++
+      undef pos (A.instrRefs i) ++ modErrs pos (A.instrModRefs i) ++ pltErrs pos (A.instrPltRefs i) ++
         (A.instrDiffs i).flatMap (fun (a, b) => sameSection pos a b) ++
+        -- Plain references: neither under a modifier nor in a label difference.
+        (let mods := (A.instrModRefs i).map (·.1)
+         let diffs := (A.instrDiffs i).flatMap fun (a, b) => [a, b]
+         plainTls pos ((A.instrRefs i).filter fun l => !mods.contains l && !diffs.contains l)) ++
         (A.instrRefs i).filterMap fun l =>
           if isPlain l then none else some ⟨pos, .quotedNameInInstr l⟩
     | .kraken (.word n e) =>
       match A.wordShape n e with
       | none => [⟨pos, .form .wordShape⟩]
       | some (.constant v) => if intFits n v then [] else [⟨pos, .wordOutOfRange n v⟩]
-      | some (.abs l _) => undef pos [l]
+      | some (.abs l _) => undef pos [l] ++ plainTls pos [l]
       | some (.pcRel l a) =>
-        let u := undef pos [l]
+        let u := undef pos [l] ++ plainTls pos [l]
         -- `as` resolves a PC-relative word to a label of its own section, even a global one.
         if !u.isEmpty then u
         else match defs[l]? with
@@ -471,13 +499,32 @@ def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List 
         if !u.isEmpty then u
         else
           let s := sameSection pos a b
-          if !s.isEmpty then s else fits pos n bound
+          -- The difference is bounded by the size of the labels' own section.
+          let labelSec := (defs[a]?.map (·.sec.name)).getD sec.name
+          if !s.isEmpty then s else fits pos n (bounds.getD labelSec 0)
     | _ => []
 
 /-- File-name errors. -/
 def fileErrors (p : Program A) : List CheckError :=
   p.files.zipIdx.filterMap fun (f, i) =>
-    if f.isEmpty || f.toList.contains '\x00' then some ⟨.file i, .badFileName f⟩ else none
+    -- `as` splits a name at its last `/`; an empty basename ends the DWARF file table.
+    if f.isEmpty || f.endsWith "/" || f.toList.contains '\x00' then some ⟨.file i, .badFileName f⟩
+    else none
+
+/-- `.loc` consumption: `as` attaches a pending `.loc` to the next instruction in program order,
+in whatever section; that section must take line information (allocated code). -/
+def locErrors (p : Program A) : List CheckError := Id.run do
+  let mut errs := #[]
+  let mut pending : Option Pos := none
+  for (pos, sec, it) in items p do
+    match it with
+    | .loc .. => pending := some pos
+    | .kraken (.instr _) =>
+      if let some lp := pending then
+        if !sec.isCode || !sec.flags.alloc then errs := errs.push ⟨lp, .locConsumedOutsideCode⟩
+      pending := none
+    | _ => pure ()
+  return errs.toList
 
 end Check
 
@@ -486,7 +533,7 @@ Errors are grouped by kind of check: sections, items, labels, symbols, reference
 def Program.check {A : Arch} (p : Program A) : List CheckError :=
   let (defs, labelErrs) := Check.labelDefs p
   Check.sectionErrors p ++ Check.itemErrors p ++ labelErrs ++ Check.symbolErrors p defs ++
-    Check.referenceErrors p defs ++ Check.fileErrors p
+    Check.referenceErrors p defs ++ Check.fileErrors p ++ Check.locErrors p
 
 /-- The program has no structural errors. -/
 def Program.wellFormed {A : Arch} (p : Program A) : Bool := p.check.isEmpty

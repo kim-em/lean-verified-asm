@@ -150,7 +150,10 @@ def symbolDecls (s : Symbol) : List String :=
     | .protected => [s!"\t.protected {n}"]
     | .hidden => [s!"\t.hidden {n}"]
     | .internal => [s!"\t.internal {n}"]
+  -- An undefined symbol's type is only declared when it is TLS (part of how it is accessed);
+  -- otherwise it stays `NOTYPE`, as compilers emit it.
   let ty := match s.definition, s.type with
+    | none, .tlsObject => [s!"\t.type {n}, @tls_object"]
     | none, _ | _, .notype => []
     | some _, .function => [s!"\t.type {n}, @function"]
     | some _, .object => [s!"\t.type {n}, @object"]

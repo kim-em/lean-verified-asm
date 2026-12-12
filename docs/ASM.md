@@ -213,9 +213,10 @@ structure Symbol where
 **What is printed.** Before the sections, for each symbol in table order: `.globl` (global) or
 `.weak` (weak), or `.local` for a local common symbol; `.hidden`/`.protected`/`.internal` for
 non-default visibility; and `.type name, @function|@object|@tls_object` for symbols defined
-here whose type is not `notype`. After the sections: `.size` for every symbol defined at a
-label and `.comm` for every common symbol. Local labels and undefined symbols never get
-`.type` or `.size`. Symbols in TLS sections have ELF type `STT_TLS` whatever their declared
+here whose type is not `notype`, and for undefined `tlsObject` symbols (imports), which are
+then `STT_TLS` in the object as the TLS relocations against them require. After the sections:
+`.size` for every symbol defined at a label and `.comm` for every common symbol. Local labels
+never get `.type` or `.size`; other undefined symbols get neither and are `NOTYPE`. Symbols in TLS sections have ELF type `STT_TLS` whatever their declared
 type, so the checker requires `tlsObject` there.
 
 **Preemption.** `Symbol.preemptible cm s`: a reference to `s` may bind, at link or load time,
@@ -302,7 +303,11 @@ satisfies:
   `.zdebug`, `.line`, `.stab`, `.eh_frame`, `.gcc_except_table`, `.rel`, `.gnu`, `.symtab`,
   `.strtab`, `.shstrtab`, `.dyn`, `.got`, `.plt`, `.interp`, `.hash`, `.comment`, `.group`,
   `.lbss`, `.ldata`, `.lrodata`, `.sbss`, `.sdata`, `.tm_clone_table`, `.jcr`, `.data1`,
-  `.rodata1`). A name in a standard family — `.text.…`, `.data.…`, `.rodata.…`, `.bss.…`,
+  `.rodata1`, `.persistent`, `.noinit`, `.ctf`, `.sframe`, `.ltext`). The manual gives no list
+  of the names `as` treats specially; this one comes from the ELF special sections and from
+  probing GNU `as` 2.41 with about 150 candidate names and their `.x`/`x`/`_x`/`-x` variants
+  under `"a"`, `"aw"`, `"ax"` and `@nobits`, keeping every name whose type or flags changed or
+  which warned (for example `.persistent…` becomes writable and `.ctf` warns). A name in a standard family — `.text.…`, `.data.…`, `.rodata.…`, `.bss.…`,
   `.tdata.…`, `.tbss.…`, to which `as` gives implied flags and types — has exactly that
   family's flags, except that `.rodata.…` may add merge flags (`sectionFamilyFlags`). All
   occurrences of a custom name have the same flags (`inconsistentSectionFlags`); `merge` exactly
@@ -317,7 +322,9 @@ satisfies:
   zero byte.
 * **Items.** `@nobits` sections hold only zero fill, alignment and labels (`itemInNobits`).
   Instructions only in code sections (`instrOutsideCode`); `.loc` only in allocated code
-  sections (`locOutsideCode`), naming a file of `files` (`badLocFile`), with line below `2^31`
+  sections (`locOutsideCode`), and consumed there: `as` attaches a pending `.loc` to the next
+  instruction in program order, across section switches, so that instruction is in an allocated
+  code section too (`locConsumedOutsideCode`); naming a file of `files` (`badLocFile`), with line below `2^31`
   and column below `2^32` (`badLocLine`; `as` reads lines as signed and truncates columns);
   CFI only in code sections (`cfiOutsideCode`). Alignments are at most `2^16` (`maxLog2Align`;
   `alignTooLarge`); `.zero` counts are below `2^63` (`zeroTooLarge`; `as` reads larger counts
@@ -336,8 +343,8 @@ satisfies:
 * **Data words.** `Arch.wordShape` accepts them (`form .wordShape`); a constant fits the width
   (`wordOutOfRange`); in `a - b` both labels are defined in the same section (`diffSections`).
   A word that `as` resolves itself — `a - b`, or `l + a - .` with `l` defined in the word's own
-  section — of fewer than 8 bytes must fit whatever the layout (`wordMayOverflow`): the section's
-  size bound (`Check.sectionBounds`: instructions count `Arch.maxInstrSize`, alignments
+  section — of fewer than 8 bytes must fit whatever the layout (`wordMayOverflow`): the size
+  bound of the section holding the labels (for `a - b`, wherever the word is) (`Check.sectionBounds`: instructions count `Arch.maxInstrSize`, alignments
   `2^k - 1`, data its size, summed over the section's fragments), plus `|a|`, is below
   `2^(8·width - 1)`.
 * **Reserved names** (`reservedName`): `_GLOBAL_OFFSET_TABLE_` is no label, symbol or
@@ -350,7 +357,13 @@ satisfies:
   (`quotedNameInInstr`); a name under a relocation modifier is a symbol-table entry
   (`modifierNotSymbol`) with a plain name (`quotedNameUnderModifier`), of type `tlsObject`
   exactly when the modifier is a TLS one — `@tpoff`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@dtpoff`
-  (`modifierSymbolType`; `as` rejects TLS access to other symbols).
+  (`modifierSymbolType`; `as` rejects TLS access to other symbols). A name under `@PLT` is a
+  global or weak symbol, undefined or of default visibility (`pltTarget`): for a local symbol
+  `as` emits a section-relative `R_X86_64_PC32` (or resolves it), and it resolves `jmp h@PLT`
+  to a non-default-visibility `h` in the same section. A thread-local name (a label in a TLS
+  section, or a `tlsObject` symbol) is referred to only under a TLS modifier or in a label
+  difference (`plainTlsReference`; `as` accepts `.quad t` and `movq $t, %rax`, which have no
+  meaning for a per-thread address).
 * **Symbols.** Valid (`invalidSymbolName`), unique (`duplicateSymbol`), not local labels
   (`localLabelSymbol`), not section names (`symbolIsSectionName`); local symbols are defined
   here (`localUndefined`) and have default visibility (`localVisibility`). A symbol defined at
@@ -363,11 +376,30 @@ satisfies:
   `2^63` if local (it is then allocated in `.bss`, whose size `as` reads as signed;
   `sizeTooLarge`), and an alignment that is a power of two of at most `2^16`
   (`badCommonAlign`).
-* **Files.** File names are non-empty (an empty name ends the DWARF file table) and contain no
-  NUL (`as` rejects it in `.file`) (`badFileName`).
+* **Files.** File names are non-empty and do not end in `/` (an empty basename ends the DWARF
+  file table, losing every later file) and contain no NUL (`as` rejects it in `.file`)
+  (`badFileName`).
 
 The checker is decidable and executable; its correctness theorems are later work. It does not
 check instruction encodability (the encoder's job) or the code-model rules (below).
+
+**Guarantee and known limits.** For a program `Program.check` accepts, the printed text
+assembles with GNU `as` 2.41 `--fatal-warnings`, and the object has exactly the sections,
+flags, symbols, data bytes, padding and relocations the program describes, and the `.loc` rows
+and CFA rules it asks for. That is tested, not proved: by the data oracle on fixed and random
+programs, and by the black-box probes recorded here. The limits:
+
+* instruction encodability (whether an operand value fits its field, and Kraken's encoding
+  choices) is the encoder's check, and Kraken's AT&T printer is trusted for the forms
+  `X86.instrIssues` allows;
+* relocation choices that only matter at link time are the code-model checker's: `as` emits
+  `R_X86_64_PLT32` for a direct `call`/`jmp` to a global or undefined symbol even without
+  `@PLT`, the relaxable `R_X86_64_REX_GOTPCRELX`/`GOTPCRELX` for `@GOTPCREL` loads, and
+  resolves same-section references to global symbols itself (see below);
+* other assemblers and other versions of GNU `as` may treat further section names specially
+  or choose other relocations;
+* names, flags and attributes are checked against the rules above, not against what a linker
+  or loader will accept (link model, later).
 
 ## x86-64 instruction and data forms
 
@@ -383,10 +415,12 @@ gap restriction is lifted when the Kraken gap named is fixed on the pinned fork 
 | A `(%rip)` displacement is an integer, or `t - after_current_instruction` with `t` an atom plus an optional addend (not, e.g., a label difference, which `as` would read as a displacement), printed `t(%rip)` | `unanchoredRipDisp` | 3 |
 | `nop N` has `1 ≤ N ≤ 9` and no `lock`; lengths 2–9 print as the SDM's recommended single instructions (`data16 nop`, `nopl (%rax)`, `{disp8} nopl 0(%rax)`, …), which take `.loc` rows like any instruction | `nopLength` | 4 (fixed; other lengths have no single-instruction form) |
 | `@GOTPCREL`, `@gottpoff`, `@tlsgd`, `@tlsld` only in `(%rip)` displacements, `@PLT` in those and direct branch targets (`as` rejects `jmp x@GOTPCREL`); `@tpoff`, `@dtpoff` only elsewhere | `misplacedModifier` | 5 (placement; also a semantic rule) |
-| Address size 32 or 64 bits (printed with `addr32` or `%eip` where the operands would not show it); no modifier on a 32-bit absolute address (`as` rejects `addr32 … sym@tpoff`); no 32-bit address size on direct `jmp`/`call`/`jcc` (`as` skips `addr32` with a warning; `jecxz` is fine) | `addressSize` | 6 (fixed; 16-bit addressing does not exist in 64-bit mode) |
+| Address size 32 or 64 bits (printed with `addr32` or `%eip` where the operands would not show it); no 32-bit address size on direct `jmp`/`call`/`jcc` (`as` skips `addr32` with a warning; `jecxz` is fine) or on `nop N` (`as` lengthens it by the prefix, or rejects the memory forms) | `addressSize` | 6 (fixed; 16-bit addressing does not exist in 64-bit mode) |
 | `leave` is 16- or 64-bit (`leavew`, `leave`) | `leaveWidth` | 7 (fixed; other widths print as rejected spellings) |
 | `cbw`/`cwd` are not 8-bit (printed as the rejected `cbwb`/`cwdb`) | `signExtendWidth` | none (no such instruction) |
 | `notrack` only on indirect branches (`as` rejects it on direct ones) | `notrackDirect` | none (no such instruction) |
+| `@tpoff`/`@dtpoff` only in signed 32-bit fields: displacements at 64-bit address size and immediates of 64-bit operations (`as`: "relocated field and relocation type differ in signedness" for 32-bit ones, operand mismatch for 8/16-bit ones and 8-bit immediates such as shift counts, `bt` indices and AVX selectors) | `modifierField` | none (no such relocation) |
+| No `lea` with a segment override (`lea` ignores it; `as` warns that it is ineffectual) | `leaSegment` | none (rejected to keep the printed text equal to the AST) |
 | No `notrack` with a `%fs`/`%gs` override (`notrack` is the `%ds` prefix; `as`: "same type of prefix used twice") | `notrackSegment` | none (not encodable) |
 | No `nopalign` pseudo-instruction: it prints as `.align`, whose fill need not be a no-op; use `Item.align` | `nopAlign` | 8 (`nopalign`) |
 | Names in instructions are plain | (`quotedNameInInstr`) | 1 (quoting) |
@@ -408,6 +442,22 @@ the word). Anything else, such as the sum of two addresses, `after_current_instr
 ## Observed `as` behaviour worth knowing
 
 Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41:
+
+* `call f@PLT` for a local `f` becomes `R_X86_64_PC32` against `f`'s section (or is resolved
+  in the same section); `jmp h@PLT` to a hidden or protected `h` in the same section is
+  resolved, while `call h@PLT` keeps `R_X86_64_PLT32`. A direct `call u` without `@PLT` to an
+  undefined `u` is `R_X86_64_PLT32` anyway.
+* `@tpoff`/`@dtpoff` (`R_X86_64_TPOFF32`/`DTPOFF32`, signed) are rejected in 32-bit
+  immediates and 32-bit-address displacements; `@gottpoff`, `@tlsgd`, `@tlsld`, `@GOTPCREL`
+  and `@PLT` are accepted with `%eip`.
+* An undefined symbol gets `STT_TLS` from `.type …, @tls_object` or from a TLS relocation
+  against it; a weak undefined one that nothing refers to is dropped even with `.type`.
+* `.section .text.x,"a"` silently becomes `"ax"`, `.persistent…` with `"a"` becomes `"aw"`,
+  and `.ctf` warns about its attributes whatever the flags.
+* A `.file` name ending in `/` gives an empty basename, which ends the DWARF file table.
+* A `.loc` stays pending across section switches until the next instruction.
+* `addr32 nop` is two bytes; `lea %fs:8(%rax), %rax` warns that the override is ineffectual;
+  `notrack` with `%fs`/`%gs` is "same type of prefix used twice".
 
 * `.p2align k` in code fills with multi-byte no-ops, but for paddings of about 89 bytes or more
   it starts with a short `jmp` over the rest; an explicit `0x90` fill changes nothing. Literal

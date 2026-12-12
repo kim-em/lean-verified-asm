@@ -32,14 +32,17 @@ renders exactly (each item names its Kraken gap, if any):
   branch targets and `(%rip)` displacements, and the others (`@tpoff`, `@dtpoff`) only outside
   them (`misplacedModifier`, gap 5); in direct branch targets only `@PLT` (`as` rejects
   `jmp x@GOTPCREL`, and puts GOT and TLS relocations on a branch displacement);
-* the address size is 32 or 64 bits; a 32-bit absolute address carries no modifier, and direct
-  `jmp`/`call`/`jcc` have a 64-bit address size (`addressSize`: 16-bit addressing does not
-  exist in 64-bit mode, `as` rejects `addr32 … sym@tpoff`, and skips `addr32` on a direct
-  branch with a warning); `jecxz` is the 32-bit `jrcxz`; gap 6, the lost 32-bit address size,
-  is fixed;
+* the address size is 32 or 64 bits, and direct `jmp`/`call`/`jcc` have a 64-bit address size
+  (`addressSize`: 16-bit addressing does not exist in 64-bit mode, and `as` skips `addr32` on
+  a direct branch with a warning); `jecxz` is the 32-bit `jrcxz`; gap 6, the lost 32-bit
+  address size, is fixed;
 * `leave` has a 16- or 64-bit operand size (`leaveWidth`; gap 7, `leavew`, is fixed, and the
   other widths print as spellings `as` rejects), and `cbw`/`cwd` are not 8-bit
   (`signExtendWidth`, printed as the rejected `cbwb`/`cwdb`);
+* `@tpoff`/`@dtpoff` only in signed 32-bit fields: displacements at 64-bit address size and
+  immediates of 64-bit operations (`modifierField`);
+* no 32-bit address size on `nop N` (`addressSize`: `as` lengthens it by the prefix);
+* no `lea` with a segment override (`leaSegment`; `lea` ignores it and `as` warns);
 * `notrack` only on indirect branches (`notrackDirect`; `as` rejects it on direct ones), and
   not with a segment override (`notrackSegment`; `notrack` is the `%ds` prefix, and `as`
   rejects two segment prefixes);
@@ -158,9 +161,12 @@ def printWord (n : Nat) (e : ConstExpr) : String :=
 
 /-- Where a constant appears in an instruction. -/
 inductive Ctx where
-  /-- An immediate, or the displacement of a memory operand with a base or index register
-  other than `%rip`. -/
-  | plain
+  /-- The displacement of a memory operand with a base or index register other than `%rip`. -/
+  | disp
+  /-- An immediate of an operand of width `w` (a 32-bit field, sign-extended, at 64 bits). -/
+  | imm (w : Width)
+  /-- An 8-bit immediate (shift counts, bit indices, AVX and `rorx` selectors). -/
+  | imm8
   /-- The displacement of a memory operand without base or index (an absolute address). -/
   | absMem
   /-- The displacement of a `(%rip)` operand. -/
@@ -173,7 +179,7 @@ def addr (a : AddrExpr) : List (Ctx × ConstExpr) :=
   match a.base, a.idx with
   | some .rip, _ => [(.rip, a.disp)]
   | none, none => [(.absMem, a.disp)]
-  | _, _ => [(.plain, a.disp)]
+  | _, _ => [(.disp, a.disp)]
 
 def rm {w} : RegOrMem w → List (Ctx × ConstExpr)
   | .reg _ => []
@@ -183,25 +189,31 @@ def avxRm {w} : AvxRegOrMem w → List (Ctx × ConstExpr)
   | .avx _ => []
   | .mem a => addr a
 
-def operand {w} : Operand w → List (Ctx × ConstExpr)
+def operand {w : Width} : Operand w → List (Ctx × ConstExpr)
   | .regOrMem o => rm o
-  | .imm c => [(.plain, c)]
+  | .imm c => [(.imm w, c)]
+
+/-- An operand whose immediate form is 8 bits (`bt` and family). -/
+def operand8 {w} : Operand w → List (Ctx × ConstExpr)
+  | .regOrMem o => rm o
+  | .imm c => [(.imm8, c)]
 
 def count : ShiftCountExpr → List (Ctx × ConstExpr)
   | .cl => []
-  | .imm8 c => [(.plain, c)]
+  | .imm8 c => [(.imm8, c)]
 
 def target : RelRegOrMem → List (Ctx × ConstExpr)
   | .rel c => [(.branch, c)]
   | .reg _ => []
   | .mem a => addr a
 
-def imm (c : ConstExpr) : List (Ctx × ConstExpr) := [(.plain, c)]
+def imm (c : ConstExpr) : List (Ctx × ConstExpr) := [(.imm8, c)]
 
 /-- The constants of an operation, with where they appear. -/
 def operation {w} : Operation w → List (Ctx × ConstExpr)
   | .mov d o | .add d o | .adc d o | .sub d o | .sbb d o | .and d o | .or d o | .xor d o
-  | .cmp d o | .test d o | .bt d o | .bts d o | .btr d o | .btc d o => rm d ++ operand o
+  | .cmp d o | .test d o => rm d ++ operand o
+  | .bt d o | .bts d o | .btr d o | .btc d o => rm d ++ operand8 o
   | .movsx d m | .movzx d m => rm d ++ rm m
   | .push o => operand o
   | .pop d | .setcc _ d | .inc d | .dec d | .neg d | .not d | .mul d | .imul1 d
@@ -258,6 +270,11 @@ def instrRefs (i : Instr) : List Kraken.Label :=
 def instrModRefs (i : Instr) : List (Kraken.Label × Bool) :=
   (instrConsts i).flatMap fun (_, c) => (constMods c).map fun (m, l) => (l, isTls m)
 
+/-- The names an instruction refers to under `@PLT`. -/
+def instrPltRefs (i : Instr) : List Kraken.Label :=
+  (instrConsts i).flatMap fun (_, c) => (constMods c).filterMap fun (m, l) =>
+    if m == .plt then some l else none
+
 /-- The label differences in an instruction's operands. -/
 def instrDiffs (i : Instr) : List (Kraken.Label × Kraken.Label) :=
   (instrConsts i).filterMap fun
@@ -301,12 +318,29 @@ def constIssues : Ctx × ConstExpr → List FormIssue
   | (.rip, .sub e .after_current_instruction) =>
     if isTarget e then modIssues true e else [.unanchoredRipDisp]
   | (.rip, e) => if (constRefs e).isEmpty && simpleShape e then [] else [.unanchoredRipDisp]
-  | (.plain, e) | (.absMem, e) => if simpleShape e then modIssues false e else [.operandShape]
+  | (.disp, e) | (.absMem, e) | (.imm _, e) | (.imm8, e) =>
+    if simpleShape e then modIssues false e else [.operandShape]
+
+/-- `@tpoff`/`@dtpoff` make signed 32-bit relocations, which `as` accepts only in signed 32-bit
+fields: a displacement at 64-bit address size, or the immediate of a 64-bit operation. It
+rejects them in 32-bit-address displacements and 32-bit immediates ("differ in signedness") and
+in 8- and 16-bit immediates. -/
+def fieldIssues (aw : Width) : Ctx × ConstExpr → List FormIssue
+  | (c, e) => (constMods e).filterMap fun (m, _) =>
+    if m.pcRelative then none
+    else match c with
+      | .imm .W64 => none
+      | .disp | .absMem => if aw == .W64 then none else some (.modifierField (toString m))
+      | .imm _ | .imm8 => some (.modifierField (toString m))
+      | .rip | .branch => none  -- `misplacedModifier`
 
 /-- Why an instruction would not print faithfully (see the module documentation). -/
 def instrIssues (i : Instr) : List FormIssue :=
   let special := match i with
-    | .regular _ _ (.nop n) lock => if 1 ≤ n && n ≤ 9 && !lock then [] else [.nopLength n]
+    | .regular aw _ (.nop n) lock =>
+      (if 1 ≤ n && n ≤ 9 && !lock then [] else [.nopLength n]) ++
+      -- With `addr32`, `as` lengthens the no-op by the prefix (and rejects the memory forms).
+      (if aw == .W32 then [.addressSize] else [])
     | .regular _ .W8 .leave _ | .regular _ .W32 .leave _ => [.leaveWidth]
     | .regular _ .W8 .cbw _ | .regular _ .W8 .cwd _ => [.signExtendWidth]
     | .regular _ _ (.nopalign ..) _ => [.nopAlign]
@@ -315,6 +349,8 @@ def instrIssues (i : Instr) : List FormIssue :=
     -- `notrack` is the `%ds` prefix: `as` rejects it with another segment override.
     | .regular _ _ (.jmp (.mem a) true) _ | .regular _ _ (.call (.mem a) true) _ =>
       if a.seg.isSome then [.notrackSegment] else []
+    -- `lea` computes the offset only; `as` warns that a segment override is ineffectual.
+    | .regular _ _ (.lea _ a) _ => if a.seg.isSome then [.leaSegment] else []
     | _ => []
   let aw := match i with | .regular aw .. | .avx aw .. => aw
   let consts := instrConsts i
@@ -325,11 +361,8 @@ def instrIssues (i : Instr) : List FormIssue :=
     | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.call (.rel _) _) _
     | .regular _ _ (.jcc ..) _ => true
     | _ => false
-  let size := if aw == .W8 || aw == .W16 then [.addressSize]
-    else if aw == .W32 && (direct ||
-      consts.any (fun (c, e) => c == .absMem && !(constMods e).isEmpty))
-    then [.addressSize] else []
-  special ++ size ++ consts.flatMap constIssues
+  let size := if aw == .W8 || aw == .W16 || (aw == .W32 && direct) then [.addressSize] else []
+  special ++ size ++ consts.flatMap constIssues ++ consts.flatMap (fieldIssues aw)
 
 
 
@@ -369,6 +402,7 @@ def x86_64 : Arch where
   label := .label
   instrRefs := X86.instrRefs
   instrModRefs := X86.instrModRefs
+  instrPltRefs := X86.instrPltRefs
   instrDiffs := X86.instrDiffs
   maxInstrSize := 15
   instrIssues := X86.instrIssues

@@ -221,7 +221,7 @@ def mov32 (a : AddrExpr) : Instr := .regular .W32 .W64 (.mov (.reg .rax) (.regOr
   "addr32 movq 16, %rax"
 #guard x86_64.printInstr (mov32 { base := some .rip, idx := none, disp := after (.label "x") }) ==
   "movq x(%eip), %rax"
-#guard issues (mov32 { base := none, idx := none, disp := .sym .tpoff "t" }) == [.addressSize]
+#guard issues (mov32 { base := none, idx := none, disp := .sym .tpoff "t" }) == [.modifierField "tpoff"]
 #guard issues (.regular .W16 .W64 (.mov (.reg .rax) (.regOrMem (.mem
   { base := some (.reg .rbx), idx := none, disp := .int64 0 }))) false) == [.addressSize]
 -- Instructions Kraken prints in spellings `as` rejects or misreads.
@@ -296,7 +296,8 @@ def mov32 (a : AddrExpr) : Instr := .regular .W32 .W64 (.mov (.reg .rax) (.regOr
 #guard kinds [⟨.custom ".x" { alloc := false, exec := true }, [Item.loc 1 1 1, ret]⟩,
     ⟨.text, [Item.loc 1 (2 ^ 31) 0, Item.loc 1 1 (2 ^ 32), Item.loc 1 (2 ^ 31 - 1) (2 ^ 32 - 1)]⟩]
     [] ["a.c", "b\x00.c", ""] ==
-  [.locOutsideCode, .badLocLine, .badLocLine, .badFileName "b\x00.c", .badFileName ""]
+  [.locOutsideCode, .badLocLine, .badLocLine, .badFileName "b\x00.c", .badFileName "",
+   .locConsumedOutsideCode]
 #guard kinds [⟨.data, [Item.label "x"]⟩]
     [{ name := "x", definition := some (.atLabel (.bytes (2 ^ 64))) },
      { name := "c", type := .object, definition := some (.common (2 ^ 64) 8) },
@@ -381,3 +382,59 @@ def fsRax : AddrExpr := { base := some (.reg .rax), idx := none, disp := .int64 
      { name := "c", type := .object, definition := some (.atLabel (.bytes 0) 1) },
      { name := "d", type := .object, definition := some (.atLabel (.bytes 0) 1) }] ==
   [.symbolMisaligned "c", .symbolMisaligned "d"]
+-- `addr32` no-ops change length: rejected. Other register-only `addr32` forms print faithfully.
+#guard issues (.regular .W32 .W64 (.nop 1) false) == [.addressSize]
+#guard issues (.regular .W32 .W64 (.nop 5) false) == [.addressSize]
+#guard issues (.regular .W32 .W64 .ret false) == [] &&
+  x86_64.printInstr (.regular .W32 .W64 .ret false) == "addr32 ret"
+-- `@tpoff`/`@dtpoff` only in signed 32-bit fields.
+def immOp (w : Width) (o : Operation w) : Instr := .regular .W64 w o false
+#guard issues (op (.mov (.reg .rax) (.imm (.sym .tpoff "t")))) == []
+#guard issues (immOp .W32 (.mov (.reg .eax) (.imm (.sym .tpoff "t")))) == [.modifierField "tpoff"]
+#guard issues (immOp .W16 (.add (.reg .ax) (.imm (.sym .dtpoff "t")))) == [.modifierField "dtpoff"]
+#guard issues (op (.bt (.reg .rax) (.imm (.sym .tpoff "t")))) == [.modifierField "tpoff"]
+#guard issues (op (.shl (.reg .rax) (.imm8 (.sym .tpoff "t")))) == [.modifierField "tpoff"]
+#guard issues (op (.mov (.reg .rax) (.regOrMem (.mem
+  { base := some (.reg .rbx), idx := none, disp := .sym .tpoff "t" })))) == []
+#guard issues (mov32 { base := some (.reg .rbx), idx := none, disp := .sym .dtpoff "t" }) ==
+  [.modifierField "dtpoff"]
+-- `lea` ignores segments; `as` warns about the override.
+#guard issues (op (.lea .rax fsRax)) == [.leaSegment]
+#guard X86.instrPltRefs (op (.call (.rel (after (.sym .plt "f"))) false)) == ["f"]
+-- `@PLT` needs a global or weak symbol, undefined or of default visibility.
+def callPlt (f : String) : Item x86_64 := .instr (op (.call (.rel (after (.sym .plt f))) false))
+#guard kinds [⟨.text, [Item.label "l", Item.label "h", Item.label "g", callPlt "l", callPlt "h",
+    callPlt "g", callPlt "u", callPlt "uh"]⟩]
+    [{ name := "l", binding := .«local», type := .function, definition := some (.atLabel (.bytes 0)) },
+     { name := "h", visibility := .hidden, type := .function, definition := some (.atLabel (.bytes 0)) },
+     { name := "g", type := .function, definition := some (.atLabel (.bytes 0)) },
+     { name := "u" }, { name := "uh", visibility := .hidden }] ==
+  [.pltTarget "l", .pltTarget "h"]
+-- A label difference is bounded by the labels' section, wherever the word is.
+#guard kinds [⟨.bss, [Item.label ".La", Item.zero 256, Item.label ".Lb"]⟩,
+    ⟨.data, [Item.kraken (.word 1 (.sub (.label ".Lb") (.label ".La")))]⟩] [] == [.wordMayOverflow 1]
+#guard kinds [⟨.bss, [Item.label ".La", Item.zero 100, Item.label ".Lb"]⟩,
+    ⟨.data, [Item.zero 1000, Item.kraken (.word 1 (.sub (.label ".Lb") (.label ".La")))]⟩] [] == []
+-- Section names `as` gives special attributes (probed with GNU as 2.41).
+#guard kinds [⟨.custom ".persistent.settings" {}, []⟩, ⟨.custom ".ctf" {}, []⟩,
+    ⟨.custom ".noinit" { write := true }, []⟩, ⟨.custom ".sframe" {}, []⟩] [] ==
+  [.reservedSectionName ".persistent.settings", .reservedSectionName ".ctf",
+   .reservedSectionName ".noinit", .reservedSectionName ".sframe"]
+-- Directory-shaped file names leave an empty DWARF basename.
+#guard kinds [] [] ["src/", "real.c", "a/b.c"] == [.badFileName "src/"]
+-- A pending `.loc` is consumed by the next instruction, in whatever section.
+#guard kinds [⟨.text, [ret, Item.loc 1 1 0]⟩, ⟨.custom ".x" { alloc := false, exec := true }, [ret]⟩,
+    ⟨.text, [Item.loc 1 2 0]⟩, ⟨.data, [Item.int 1 0]⟩, ⟨.text, [ret]⟩] [] ["a.c"] ==
+  [.locConsumedOutsideCode]
+-- Imported TLS symbols declare their type.
+#guard (({ sections := [], symbols := [{ name := "u", type := .tlsObject }, { name := "v", type := .function }] }
+    : Program x86_64).print).startsWith "\t.globl u\n\t.type u, @tls_object\n\t.globl v\n\t.section"
+-- Thread-local names only under TLS modifiers or in label differences.
+#guard kinds [⟨.tdata, [Item.label "t", Item.int 4 0, Item.label ".Lt2", Item.int 4 0]⟩,
+    ⟨.data, [Item.symAbs 8 "t" 0, Item.symPcRel32 "u" 0, Item.symModified 8 .tpoff "u" 0,
+      Item.kraken (.word 4 (.sub (.label ".Lt2") (.label "t")))]⟩,
+    ⟨.text, [Item.instr (op (.mov (.reg .rax) (.imm (.label "t")))),
+      Item.instr (op (.mov (.reg .rax) (.imm (.sub (.label ".Lt2") (.label "t")))))]⟩]
+    [{ name := "t", type := .tlsObject, definition := some (.atLabel (.bytes 4)) },
+     { name := "u", type := .tlsObject }] ==
+  [.plainTlsReference "t", .plainTlsReference "u", .plainTlsReference "t"]
