@@ -554,6 +554,11 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
   section, which in an instruction must not be a global or weak symbol. `as` keeps a
   relocation against a global even in its own section, so `jrcxz g` to a global `g` gets an
   `R_X86_64_PC8`, which fails to link once `g` is out of reach.
+* `replaceableFolded`: no same-section `w - .` word or label difference `w - .Lx` for a weak
+  `w`. `as` folds them, but a strong definition in another object may replace `w` at static
+  link time. A local label at the same place still names the weak storage itself.
+* `eipReference`: no symbolic `(%eip)` operand under `pie` and `pic`. The CPU truncates the
+  address to 32 bits, which is wrong once the image is mapped above 4 GiB.
 * `absoluteInPic`: under `pie` and `pic`, an absolute reference (`R_X86_64_32`, `_32S`, `_64`)
   appears only as a 64-bit word in writable, non-TLS data. There `R_X86_64_64` becomes
   `R_X86_64_RELATIVE` or a symbolic dynamic relocation. In code and read-only data it would be
@@ -561,8 +566,11 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
   address. PIC data with absolute pointers is therefore allowed in `.data` (and custom
   writable sections) but not in `.text`, `.rodata` or the TLS sections.
 * `tlsModel`: `@tpoff` only on non-preemptible symbols and not under `pic`; `@gottpoff` not
-  under `pic` without `iePic`; `@tlsld` and `@dtpoff` only on non-preemptible symbols (the
-  local-dynamic sequence finds this module's block, so it would miss an interposed definition).
+  under `pic` without `iePic`, and never for an undefined weak symbol (initial-exec needs a
+  real static TLS allocation: `ld` emits a symbol-less `R_X86_64_TPOFF64` and the loader
+  fails); `@tlsld` and `@dtpoff` only on non-preemptible symbols (the local-dynamic sequence
+  finds this module's block, so it would miss an interposed definition); `@dtpoff` in code only
+  under `pic` (in an executable `ld` rewrites it to the offset from the thread pointer).
 * `gottpoffForm`: `@gottpoff` only in `movq s@gottpoff(%rip), %r64` and
   `addq s@gottpoff(%rip), %r64`. In an executable `ld` relaxes initial-exec to local-exec, and
   fails on any other instruction ("TLS transition from R_X86_64_GOTTPOFF to R_X86_64_TPOFF32
@@ -571,6 +579,7 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
   above, and never in data.
 * `pltOutsideBranch`: `@PLT` only as the target of a direct `call` or `jmp`.
   `leaq f@PLT(%rip), %r` links, but gives the PLT entry's address rather than the function's.
+  `pltAddend`: and without addend (`f@PLT+1` jumps into the stub).
 
 `@GOTPCREL` is allowed under every model.
 
@@ -578,6 +587,8 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
 (`LeanX86Asm/Link/Relocs.lean`) adds `relocKind` errors for the relocations actually emitted:
 each encoder fixup of an instruction (`Encode.encode`) and each data word's relocation, other
 than those `as` resolves itself, must have a kind `CodeModel.kindOk` allows for its symbol.
+An instruction with a symbolic operand that the encoder does not encode (AVX, for example) is
+rejected (`unencodedReference`), since its relocations would be unknown.
 At positions where `checkCodeModel` already reports an error, `checkLink` does not repeat it.
 
 **Tests.** `tests/LinkTests.lean` has unit tests of access selection, the emitted text and the
@@ -605,21 +616,24 @@ theorems against it.
 
 * `pre`: whether each name is indirect, agreeing with `CodeModel.indirectName`
   (`LinkModel.Agrees`);
-* `defAddr`: where the link unit (the executable or shared library) defines each name;
-* `bind`: the definition each reference binds to at run time (0 for an absent weak name);
+* `localDef`: the link unit's (the executable's or shared library's) own definition of each
+  name (`LinkModel.Def`: its address and, for TLS, its module, block offset and static
+  offset), and `defAddr`, its address;
+* `sel`: the definition the dynamic linker selects for each name. `bind` (what each reference
+  binds to at run time, 0 for an absent weak name) and the TLS `module`, `dtpoff` and `tpoff`
+  are all this one definition's;
 * `got`: each name's GOT slot;
 * `plt`: the target of each name's `R_X86_64_PLT32`, its PLT entry (or the local definition
   when the linker binds the call locally);
-* the thread pointer `tp` and, per symbol, `tpoff` (offset from `tp`, variant II), the
-  `gottpoff` slot, the `tlsgd`/`tlsld` GOT pairs, the module id, `dtpoff`, and each module's
-  TLS block in this thread (`tlsBlock`).
+* the thread pointer `tp` and, per symbol, the `gottpoff` slot and the `tlsgd`/`tlsld` GOT
+  pairs, and each module's TLS block in this thread (`tlsBlock`).
 
-`LinkModel.Wf` holds of every link and load. A non-preemptible name binds to the unit's own
-definition (`bind_local`). For static TLS, `tp + tpoff` is the symbol's address through its
+`LinkModel.Wf` holds of every link and load. A direct name selects the unit's own definition
+(`sel_local`), so it binds to it (`Wf.bind_local`) and, if thread-local, is the unit's own
+object (`Wf.tlsAddr_local`). For static TLS, `tp + tpoff` is the symbol's address through its
 module's block (`tls_static`, with `LinkModel.tlsAddr`). Preemptible names bind anywhere:
-`LinkModel.interpose l d` rebinds a preemptible `l` to a definition `d` (`LinkModel.Def`: its
-address and, for TLS, its module, block offset and static offset), so the TLS module and
-offsets follow the binding. With a consistent `d` it keeps the model well formed
+`LinkModel.interpose l d` selects the definition `d` for a preemptible `l`, so the TLS module
+and offsets follow the binding. With a consistent `d` it keeps the model well formed
 (`interpose_wf`), and the interposed definition wins, for the address (`interpose_bind`) and
 for the thread-local object (`interpose_tlsAddr`).
 

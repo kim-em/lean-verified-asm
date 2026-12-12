@@ -202,6 +202,18 @@ inductive ErrorKind where
   /-- A relocation (an encoder fixup or a data word's relocation) of a kind the code model does
   not allow for its symbol (`CodeModel.kindOk`; see `LeanX86Asm.Link.Relocs`). -/
   | relocKind (l : String) (kind : String)
+  /-- A symbolic `(%eip)` operand under `pie`/`pic`: the address is truncated to 32 bits, so it
+  is wrong once the image is mapped above 4 GiB. -/
+  | eipReference (l : String)
+  /-- A reference to a weak symbol that `as` resolves itself (a same-section `w - .` word or
+  label difference `w - .Lx`): a strong definition elsewhere may replace `w` at static link
+  time, and the folded value would still reach the weak one. -/
+  | replaceableFolded (l : String)
+  /-- A `sym@PLT` branch with a nonzero addend: it would jump into the PLT stub. -/
+  | pltAddend (l : String)
+  /-- An instruction with a symbolic operand that the encoder cannot encode, so its relocations
+  are not known (`LeanX86Asm.Link.Relocs`). -/
+  | unencodedReference (l : String)
   deriving DecidableEq, Repr, Inhabited
 
 /-- An error and its position. -/

@@ -59,20 +59,27 @@ data word (`Ref`) is classified by its field; the rules are:
   `as` resolves itself (`Ref.resolvedByAs`): PC-relative ones to a direct label of their own
   section, which in an instruction must not be a global or weak symbol (`as` keeps a
   relocation against those, e.g. `R_X86_64_PC8` for a `jrcxz`);
+* no folded same-section `w - .` word or difference `w - .Lx` for a weak `w`, which a strong
+  definition elsewhere may replace at static link time (`replaceableFolded`);
+* no symbolic `(%eip)` operand under `pie` and `pic`: the address is truncated to 32 bits
+  (`eipReference`);
 * under `pie` and `pic`, absolute references (`R_X86_64_32`, `_32S`, `_64`, and the narrow ones)
   appear only as 64-bit data words in writable, non-TLS sections, where `R_X86_64_64` becomes a
   relative or symbolic dynamic relocation (`absoluteInPic`). In code and read-only data they
   would need text relocations (`-z text` rejects them), and narrower ones cannot hold a
   run-time address;
 * `@tpoff` only on non-preemptible symbols and not in `pic`; `@gottpoff` not in `pic` unless
-  initial-exec is allowed there; `@tlsld` and `@dtpoff` only on non-preemptible symbols (the
-  local-dynamic sequence finds the unit's own module, not an interposed definition) (`tlsModel`);
+  initial-exec is allowed there, and never for an undefined weak symbol (it needs a static TLS
+  allocation); `@tlsld` and `@dtpoff` only on non-preemptible symbols (the local-dynamic
+  sequence finds the unit's own module, not an interposed definition), and `@dtpoff` in code
+  only in `pic` (an executable's `ld` rewrites it to the thread-pointer offset) (`tlsModel`);
 * `@gottpoff` only in `movq`/`addq s@gottpoff(%rip), %r64`, the forms the linker can relax to
   local-exec in an executable (`gottpoffForm`);
 * `@tlsgd` and `@tlsld` only in the sequences above (`tlsSequence`), which the linker may
   rewrite;
 * `@PLT` only as the target of a direct `call` or `jmp` (`pltOutsideBranch`):
-  `leaq s@PLT(%rip)` is the PLT entry's address, not the function's.
+  `leaq s@PLT(%rip)` is the PLT entry's address, not the function's; and without addend
+  (`pltAddend`: `s@PLT+1` jumps into the stub).
 
 `@GOTPCREL` is allowed everywhere. The rules are about references as written; the relocations
 actually emitted are checked against the same code model by `Program.checkLink`
@@ -143,6 +150,12 @@ def CodeModel.indirectName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Lab
 def globalName (syms : List Symbol) (l : Kraken.Label) : Bool :=
   match syms.find? (·.name == l) with
   | some s => s.binding != .local
+  | none => false
+
+/-- Whether `l` is a weak symbol of the table. -/
+def weakName (syms : List Symbol) (l : Kraken.Label) : Bool :=
+  match syms.find? (·.name == l) with
+  | some s => s.binding == .weak
   | none => false
 
 namespace CodeModel
@@ -303,6 +316,11 @@ structure Ref where
   field : Field
   inCode : Bool
   branch : Bool := false
+  /-- The addend (`sym + addend`). -/
+  addend : Int := 0
+  /-- A `(%eip)` operand: PC-relative at a 32-bit address size, so the address is truncated
+  to 32 bits. -/
+  eip : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- What the checker knows of a reference's symbol: it needs indirect access (preemptible or
@@ -313,6 +331,8 @@ structure SymInfo where
   nullable : Bool
   here : Bool
   global : Bool
+  /-- A weak symbol: a definition here may be replaced at static link time by a strong one. -/
+  weak : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `as` resolves a reference itself, with no relocation: a PC-relative one to a label of its
@@ -320,16 +340,16 @@ own section, which for an instruction must not be a global or weak symbol (`as` 
 relocation against those, even in the same section; a data word `sym - .` it resolves). -/
 def Ref.resolvedByAs (r : Ref) (si : SymInfo) : Bool :=
   match r.field with
-  | .pcrel _ => si.here && !si.pre && !(r.inCode && si.global)
+  | .pcrel _ => si.here && !si.pre && !si.weak && !(r.inCode && si.global)
   | .abs .. => false
 
 namespace X86
 
-/-- `t` with its addend dropped, as a label or a modified symbol. -/
-def atomOf (t : ConstExpr) : Option (Kraken.Label × Option SymModifier) :=
+/-- `t` as a label or a modified symbol, and its addend. -/
+def atomOf (t : ConstExpr) : Option (Kraken.Label × Option SymModifier × Int) :=
   match labelAddend t, modAddend t with
-  | some (l, _), _ => some (l, none)
-  | none, some (m, l, _) => some (l, some m)
+  | some (l, a), _ => some (l, none, a)
+  | none, some (m, l, a) => some (l, some m, a)
   | none, none => none
 
 /-- The field of a non-PC-relative operand constant: displacements are signed 32 bits at a
@@ -350,10 +370,12 @@ def ctxRef (aw : Width) : Ctx × ConstExpr → Option Ref
     if (constValue e).isSome then none else
     match c, e with
     | .rip, .sub t .after_current_instruction | .branch, .sub t .after_current_instruction =>
-      (atomOf t).map fun (l, m) =>
-        { sym := l, mod := m, field := .pcrel 4, inCode := true, branch := c == .branch }
+      (atomOf t).map fun (l, m, a) =>
+        { sym := l, mod := m, field := .pcrel 4, inCode := true, branch := c == .branch,
+          addend := a, eip := c == .rip && aw != .W64 }
     | _, .sub (.label _) (.label _) => none
-    | c, e => (atomOf e).map fun (l, m) => { sym := l, mod := m, field := ctxField aw c, inCode := true }
+    | c, e => (atomOf e).map fun (l, m, a) =>
+      { sym := l, mod := m, field := ctxField aw c, inCode := true, addend := a }
 
 /-- The references of an instruction. -/
 def instrRefList (i : Instr) : List Ref :=
@@ -424,25 +446,35 @@ def refError? (cm : CodeModel) (iePic writable : Bool) (si : SymInfo) (r : Ref) 
   let l := r.sym
   -- An absolute 64-bit data word in writable data: a dynamic relocation is allowed there.
   let dynWord := r.field == .abs 8 false && !r.inCode && writable
+  if r.eip && cm != .nonPic then some (.eipReference l) else
   match r.mod with
   | none =>
     if si.pre then
       if dynWord then none
       else some (if si.nullable then .nullableDirect l else .preemptibleDirect l)
+    -- `as` folds a same-section `w - .` word even for a weak `w`, which a strong definition
+    -- elsewhere may replace at static link time.
+    else if !r.inCode && r.field matches .pcrel _ && si.here && si.weak then
+      some (.replaceableFolded l)
     else if r.resolvedByAs si then none
     else if r.field.bytes < 4 then some (.narrowReference l)
     else if cm != .nonPic && r.field.isAbs && !dynWord then some (.absoluteInPic l)
     else none
   | some .tpoff => if si.pre || cm == .pic then some (.tlsModel l "tpoff") else none
   | some .gottpoff =>
-    if cm == .pic && !iePic then some (.tlsModel l "gottpoff")
+    -- Initial-exec needs a real static TLS allocation: not for a possibly absent weak symbol.
+    if (cm == .pic && !iePic) || si.nullable then some (.tlsModel l "gottpoff")
     else if !r.inCode then some (.gottpoffForm l) else none
   | some .tlsgd => if r.inCode then none else some (.tlsSequence l)
   | some .tlsld =>
     if si.pre then some (.tlsModel l "tlsld")
     else if r.inCode then none else some (.tlsSequence l)
-  | some .dtpoff => if si.pre then some (.tlsModel l "dtpoff") else none
-  | some .plt => if r.branch then none else some (.pltOutsideBranch l)
+  | some .dtpoff =>
+    -- In an executable `ld` rewrites `@dtpoff` in code to the offset from the thread pointer.
+    if si.pre || (r.inCode && cm != .pic) then some (.tlsModel l "dtpoff") else none
+  | some .plt =>
+    if !r.branch then some (.pltOutsideBranch l)
+    else if r.addend != 0 then some (.pltAddend l) else none
   | some .got => none
 
 /-- The code-model errors of one reference in section `sec`, at `pos`. -/
@@ -457,7 +489,7 @@ and the symbol table. -/
 def SymInfo.of (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol) (cm : CodeModel)
     (sec : SectionName) (l : Kraken.Label) : SymInfo :=
   { pre := cm.indirectName syms l, nullable := nullableName syms l,
-    here := defs[l]?.any (·.sec == sec), global := globalName syms l }
+    here := defs[l]?.any (·.sec == sec), global := globalName syms l, weak := weakName syms l }
 
 /-- What the checker knows of `l` for a reference in section `sec` of `p` under `cm`. -/
 def Program.symInfo (p : Program x86_64) (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
@@ -504,6 +536,7 @@ def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool :
       diffs.filterMap fun a =>
         if (info a).pre then
           some ⟨pos, if (info a).nullable then .nullableDirect a else .preemptibleDirect a⟩
+        else if (info a).weak then some ⟨pos, .replaceableFolded a⟩
         else none
 
 /-- `checkCodeModel` finds nothing. -/
