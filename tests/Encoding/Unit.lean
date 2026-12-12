@@ -394,11 +394,15 @@ def edgeFailures : List String :=
         encodeNorm .short { mnem := .jrcxz, args := [.imm (tgt m)] } matches .error (.modifierField ..) ∧
         encodeNorm .short { mnem := .jmp, args := [.imm (tgt m)] } matches .error (.modifierField ..) ∧
         encodeNorm .short { mnem := .jcc .z, args := [.imm (tgt m)] } matches .error (.modifierField ..)),
-    ("an unanchored TLS displacement in a rel8 branch is unencodable",
+    ("an unanchored TLS displacement is unencodable in a rel8 branch, unsupported in a near one",
       [SymModifier.tpoff, .dtpoff].all fun m =>
         encode (ins .W64 (.jmp (.rel (.sym m "tls")) false)) .short matches .error (.modifierField ..) ∧
         checkInstr [] (ins .W64 (.jmp (.rel (.sym m "tls")) false)) .short matches .error (.unencodable (.modifierField ..)) ∧
-        encodeNorm .short { mnem := .jrcxz, args := [.imm (.sym "tls" 0 none (some m))] } matches .error (.modifierField ..)),
+        encodeNorm .short { mnem := .jrcxz, args := [.imm (.sym "tls" 0 none (some m))] } matches .error (.modifierField ..) ∧
+        -- In a near branch (rel32) they are only unsupported.
+        encode (ins .W64 (.jmp (.rel (.sym m "tls")) false)) .near matches .error (.unsupported _) ∧
+        checkInstr [] (ins .W64 (.call (.rel (.sym m "tls")) false)) .near matches .error (.unsupported (.unsupported _)) ∧
+        encodeNorm .near { mnem := .jmp, args := [.imm (.sym "tls" 0 none (some m))] } matches .error (.unsupported _)),
     ("a PC-relative addend wraps to signed 64 bits after the PC adjustment",
       (encode (ins .W64 (.call (.rel (ripRel (.add (.sym .plt "f") (i64 (-2 ^ 63))))) false))).toOption.map (·.fixups) ==
         some [{ offset := 1, kind := .plt32, symbol := "f", addend := 2 ^ 63 - 4 }] ∧
