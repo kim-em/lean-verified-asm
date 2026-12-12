@@ -7,7 +7,9 @@
  *   - compute the expected arena with GCC's memcpy or memset;
  *   - set every register but %rsp to a random value, the base registers to the operand
  *     addresses minus the displacements, a fill register to the fill byte replicated eight
- *     times, and the status flags to random values with DF clear;
+ *     times, and the status flags to random values with DF clear (a fill register that is
+ *     also the destination base holds 0 and addresses the low arena, mapped at a fixed
+ *     address, with an absolute displacement);
  *   - run the block (through blocks_call, tests/blocks/trampoline.S);
  *   - check the arena equals the expected one (destination written, source unchanged, every
  *     other byte intact), every register outside the block's clobbers is unchanged, the status
@@ -19,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 struct blocks_case {
   void (*fn)(void);
@@ -34,6 +37,7 @@ struct blocks_case {
   int fill;
   unsigned clobbers; /* bit i: register i (driver order) */
   int clobbers_flags;
+  int low; /* the destination is in the low arena (base register 0, absolute displacement) */
   const char *desc;
 };
 
@@ -49,7 +53,9 @@ uint64_t blocks_in[NREGS], blocks_out[NREGS], blocks_flags_in, blocks_flags_out,
 unsigned char blocks_rsp_bad;
 
 #define ARENA 4096
-static unsigned char arena[ARENA] __attribute__((aligned(64)));
+static unsigned char static_arena[ARENA] __attribute__((aligned(64)));
+/* The low arena, at a fixed address below 2^31 (BlockGen.lowArena). */
+#define LOW_ARENA 0x10000000UL
 static unsigned char expected[ARENA] __attribute__((aligned(64)));
 
 static uint64_t rng;
@@ -67,8 +73,17 @@ static uint64_t next(void) {
 int main(int argc, char **argv) {
   uint64_t seed = argc > 1 ? strtoull(argv[1], 0, 10) : 1;
   int bad = 0;
+  unsigned char *low = mmap((void *)LOW_ARENA, ARENA, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (low != (unsigned char *)LOW_ARENA) {
+    printf("FAIL: cannot map the low arena at %#lx\n", LOW_ARENA);
+    return 1;
+  }
+  int nlow = 0;
   for (int i = 0; i < BLOCKS_NCASES; i++) {
     const struct blocks_case *c = &blocks_cases[i];
+    unsigned char *arena = c->low ? low : static_arena;
+    nlow += c->low;
     rng = (seed * 1000003ULL + (uint64_t)i) * 2 + 1;
     for (int k = 0; k < 20; k++) next();
     for (int k = 0; k < ARENA; k++) arena[k] = (unsigned char)next();
@@ -85,6 +100,13 @@ int main(int argc, char **argv) {
     if (c->kind == 0)
       blocks_in[c->src_reg] = (uint64_t)(uintptr_t)(arena + c->src_off) - (uint64_t)c->src_disp;
     blocks_in[c->dst_reg] = (uint64_t)(uintptr_t)(arena + c->dst_off) - (uint64_t)c->dst_disp;
+    /* A fill register that is the destination base must hold both values (both 0). */
+    if (c->kind == 1 && c->fill_reg == c->dst_reg &&
+        blocks_in[c->dst_reg] != 0x0101010101010101ULL * (uint64_t)c->fill) {
+      printf("FAIL case %d (%s): inconsistent fill/base register\n", i, c->desc);
+      bad = 1;
+      continue;
+    }
     blocks_flags_in = (next() & STATUS) | 0x202ULL; /* reserved bit 1, IF */
     blocks_fn = c->fn;
     blocks_rsp_bad = 0;
@@ -116,6 +138,7 @@ int main(int argc, char **argv) {
     }
     bad |= fail;
   }
-  printf("%d cases: %s\n", BLOCKS_NCASES, bad ? "FAILED" : "all passed");
+  printf("%d cases (%d with the fill register as the base): %s\n", BLOCKS_NCASES, nlow,
+         bad ? "FAILED" : "all passed");
   return bad;
 }

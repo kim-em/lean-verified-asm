@@ -23,7 +23,8 @@ forms use), the displacements (zero, small, large, near the ends of the 32-bit r
 scratch register, the fill (immediate or register), and where the operands lie in the driver's
 arena (apart, or adjacent in either order). Each case is built with the checked constructor; a
 rejected draw is drawn again. After the generated cases come directed ones for every permitted
-register aliasing (`directed`).
+register aliasing (`directed`), and the sets whose fill register is the destination base
+(`fillIsBase`: zero fill, destination at an absolute address in the driver's low arena).
 
 Every function is a `Program x86_64` (from `Fragment.items`), checked with `Program.check` and
 printed with `Program.print`; a chunk of functions makes one file.
@@ -77,6 +78,10 @@ structure Case where
   srcOff : Nat
   dstOff : Nat
   fill : UInt8
+  /-- The destination is in the driver's low arena at the fixed address `lowArena`, so a base
+  register holding 0 can address it with a displacement (the case of a fill register that is
+  also the destination base, with a zero fill). -/
+  low : Bool := false
   deriving Inhabited
 
 def Case.n : Case → Nat
@@ -178,6 +183,25 @@ def directed : List Case := Id.run do
           cs := cs ++ [{ op := .set a, srcOff := 0, dstOff := 2112, fill := b }]
   return cs
 
+/-- The fixed address of the driver's low arena (`LOW_ARENA` in `driver.c`). -/
+def lowArena : Int := 0x10000000
+
+/-- A fill register that is also the destination's base register: the register holds the
+replicated fill byte and is the address base, so the fill must be 0 and the destination an
+absolute displacement (in the driver's low arena). Both forms, a few sizes and registers; the
+rep form accepts it only for `0(%rdi)`, which this cannot be, so the checker leaves unrolled
+cases and rep cases whose base is not `%rdi`. -/
+def fillIsBase : List Case := Id.run do
+  let mut cs : List Case := []
+  for n in [0, 1, 7, 24, 129, 300] do
+    for t in [0, 100000] do
+      for r in [Reg64.rax, .rcx, .rsi, .rdx, .rbx, .r11, .rdi] do
+        let a : SetArgs := { n, dst := ⟨r, lowArena + 2112⟩, fill := .reg r, scratch := .r9
+                             repThreshold := t }
+        if a.ok then
+          cs := cs ++ [{ op := .set a, srcOff := 0, dstOff := 2112, fill := 0, low := true }]
+  return cs
+
 def sizes (full : Bool) : List Nat :=
   if full then List.range 513
   else List.range 34 ++ [47, 63, 64, 65, 99, 127, 128, 129, 200, 255, 256, 257, 383, 511, 512]
@@ -243,7 +267,7 @@ def Case.row (c : Case) (i : Nat) : String :=
   let srcReg : Int := if kind = 0 then regIdx src.base else -1
   s!"  \{blk{i}, {kind}, {c.n}, {srcReg}, {cInt src.disp}, {c.srcOff}, {regIdx dst.base}, " ++
     s!"{cInt dst.disp}, {c.dstOff}, {fillReg}, {c.fill.toNat}, {mask cl.gprs}u, " ++
-    s!"{if cl.flags then 1 else 0}, \"{c.describe}\"},\n"
+    s!"{if cl.flags then 1 else 0}, {if c.low then 1 else 0}, \"{c.describe}\"},\n"
 
 def chunk : Nat := 256
 
@@ -255,7 +279,8 @@ def main (args : List String) : IO UInt32 := do
     | "quick" => pure false
     | _ => IO.eprintln "blocks-gen: MODE is quick or full"; return 2
   let some seed := seedS.toNat? | IO.eprintln "blocks-gen: bad seed"; return 2
-  let cases := (Id.run ((genAll full).run' (UInt64.ofNat (2 * seed + 1)))) ++ directed
+  let cases := (Id.run ((genAll full).run' (UInt64.ofNat (2 * seed + 1)))) ++ directed ++
+    fillIsBase
   IO.FS.createDirAll out
   let indexed := cases.zipIdx
   let mut files := 0
