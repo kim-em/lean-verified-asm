@@ -175,6 +175,21 @@ inductive ErrorKind where
   | commonNotObject (name : String)
   | badCommonAlign (name : String) (align : Nat)
   | badFileName (name : String)
+  -- Code-model errors (`Program.checkCodeModel`, in `LeanX86Asm.Program.CodeModel`).
+  /-- A reference to a preemptible symbol other than through the GOT or PLT (or an absolute
+  64-bit word in writable data): it would bind to the local definition, or need a text
+  relocation. -/
+  | preemptibleDirect (l : String)
+  /-- An absolute reference under `pie`/`pic` that needs a dynamic relocation the code model
+  does not allow: any in code or read-only data, or one narrower than 64 bits. -/
+  | absoluteInPic (l : String)
+  /-- A relocated reference to a symbol in a field of fewer than 4 bytes. -/
+  | narrowReference (l : String)
+  /-- A TLS modifier the code model or the symbol does not allow (`@tpoff` on a preemptible
+  symbol or in `pic`; `@gottpoff` in `pic` without the opt-in). -/
+  | tlsModel (l : String) (m : String)
+  /-- `@tlsgd`/`@tlsld` outside the psABI's general- and local-dynamic sequences. -/
+  | tlsSequence (l : String)
   deriving DecidableEq, Repr, Inhabited
 
 /-- An error and its position. -/
