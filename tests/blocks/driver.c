@@ -8,8 +8,8 @@
  *   - set every register but %rsp to a random value, the base registers to the operand
  *     addresses minus the displacements, a fill register to the fill byte replicated eight
  *     times, and the status flags to random values with DF clear (a fill register that is
- *     also the destination base holds 0 and addresses the low arena, mapped at a fixed
- *     address, with an absolute displacement);
+ *     also the destination base holds 0 or all ones and addresses the low arena, mapped at a
+ *     fixed address, with the displacement the address or one more);
  *   - run the block (through blocks_call, tests/blocks/trampoline.S);
  *   - check the arena equals the expected one (destination written, source unchanged, every
  *     other byte intact), every register outside the block's clobbers is unchanged, the status
@@ -100,7 +100,8 @@ int main(int argc, char **argv) {
     if (c->kind == 0)
       blocks_in[c->src_reg] = (uint64_t)(uintptr_t)(arena + c->src_off) - (uint64_t)c->src_disp;
     blocks_in[c->dst_reg] = (uint64_t)(uintptr_t)(arena + c->dst_off) - (uint64_t)c->dst_disp;
-    /* A fill register that is the destination base must hold both values (both 0). */
+    /* A fill register that is the destination base must hold both values (0 with an absolute
+       displacement, or all ones with the displacement one more). */
     if (c->kind == 1 && c->fill_reg == c->dst_reg &&
         blocks_in[c->dst_reg] != 0x0101010101010101ULL * (uint64_t)c->fill) {
       printf("FAIL case %d (%s): inconsistent fill/base register\n", i, c->desc);

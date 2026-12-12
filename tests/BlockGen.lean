@@ -24,7 +24,7 @@ scratch register, the fill (immediate or register), and where the operands lie i
 arena (apart, or adjacent in either order). Each case is built with the checked constructor; a
 rejected draw is drawn again. After the generated cases come directed ones for every permitted
 register aliasing (`directed`), and the sets whose fill register is the destination base
-(`fillIsBase`: zero fill, destination at an absolute address in the driver's low arena).
+(`fillIsBase`: fill 0 or `0xff`, destination in the driver's low arena).
 
 Every function is a `Program x86_64` (from `Fragment.items`), checked with `Program.check` and
 printed with `Program.print`; a chunk of functions makes one file.
@@ -187,8 +187,11 @@ def directed : List Case := Id.run do
 def lowArena : Int := 0x10000000
 
 /-- A fill register that is also the destination's base register: the register holds the
-replicated fill byte and is the address base, so the fill must be 0 and the destination an
-absolute displacement (in the driver's low arena). Both forms, a few sizes and registers; the
+replicated fill byte and is the address base, so the destination is that value plus the
+displacement, in the driver's low arena. With fill 0 the register is 0 and the displacement the
+absolute address; with fill `0xff` it is all ones (`-1`) and the displacement one more, so the
+destination is the same and the fill bytes are nonzero (a block that addressed correctly but
+stored the wrong value would fail). Both forms, a few sizes and registers; the
 rep form accepts it only for `0(%rdi)`, which this cannot be, so the checker leaves unrolled
 cases and rep cases whose base is not `%rdi`. -/
 def fillIsBase : List Case := Id.run do
@@ -196,10 +199,12 @@ def fillIsBase : List Case := Id.run do
   for n in [0, 1, 7, 24, 129, 300] do
     for t in [0, 100000] do
       for r in [Reg64.rax, .rcx, .rsi, .rdx, .rbx, .r11, .rdi] do
-        let a : SetArgs := { n, dst := ⟨r, lowArena + 2112⟩, fill := .reg r, scratch := .r9
-                             repThreshold := t }
-        if a.ok then
-          cs := cs ++ [{ op := .set a, srcOff := 0, dstOff := 2112, fill := 0, low := true }]
+        for (fill, bias) in [((0 : Nat), (0 : Int)), (0xff, 1)] do
+          let a : SetArgs := { n, dst := ⟨r, lowArena + 2112 + bias⟩, fill := .reg r
+                               scratch := .r9, repThreshold := t }
+          if a.ok then
+            cs := cs ++ [{ op := .set a, srcOff := 0, dstOff := 2112, fill := .ofNat fill
+                           low := true }]
   return cs
 
 def sizes (full : Bool) : List Nat :=
