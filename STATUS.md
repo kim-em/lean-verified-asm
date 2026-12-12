@@ -24,16 +24,19 @@
   `LeanX86Asm.Call.Varargs`: save-area and `va_list` layout, `Varargs.Start.ofSignature`,
   and the `Varargs.spill` and `Varargs.start` instruction sequences. See `docs/CALLS.md`.
 
-- Encoder, decoder and checker (milestone 3 part 1, merged on `main`):
+- Encoder, decoder and checker (milestone 3 except scalar SSE):
   `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
-  `LeanX86Asm.Decode.decode`, `LeanX86Asm.Check.checkInstr`; forms and rejection rules in
+  `LeanX86Asm.Decode.decode`, `LeanX86Asm.Check.checkInstr`; every integer family including
+  `bt`/`bts`/`btr` and `notrack`, the legacy SSE moves and packed operations, and the GOT, PLT
+  and TLS relocations (`@GOTPCREL` as `GOTPCREL`/`GOTPCRELX`/`REX_GOTPCRELX` like GNU `as`,
+  `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`); forms and rejection rules in
   `docs/ENCODING.md`.
 
 ## Milestone 3: outstanding
 
-- The missing instruction families on the Kraken fork (`notrack`, `bt`/`bts`/`btr`, scalar
-  SSE arithmetic, comparisons, conversions and bitwise operations; in progress on fork
-  branches), then their encodings and oracle coverage. Milestone 3 stays open until they land.
+- Scalar SSE arithmetic, comparisons, conversions and bitwise operations: their encodings and
+  oracle coverage wait on the Kraken semantics (kim-em/lean-x86-float#1). Milestone 3 stays
+  open until they land; it lacks nothing else.
 - The full encode–resolve–decode inverse (`decodeList` of `f.resolve L pc` is
   `normalise L pc i` for every `i` that `encode` accepts) is not proved; it is tracked for
   milestone 8. `LeanX86Asm/Decode/Proofs.lean` proves `decodeList ∘ encodeNorm` inverse only for
@@ -50,7 +53,7 @@
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`5b766f986`) of `kim-em/kraken`; see `docs/KRAKEN.md`.
+- Kraken is pinned to the `integration` branch (`b20d11486`) of `kim-em/kraken`; see `docs/KRAKEN.md`.
 - Milestone 2's three feasibility theorems are proved (`LeanX86Asm/Feasibility/`); the
   integration gate waits on kim-em/lean-verified-c-compiler#2.
 
