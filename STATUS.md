@@ -15,6 +15,21 @@
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit.
   The structured program type with sections and symbols comes in milestone 4.
 
+- Frames (milestone 5, `import LeanX86Asm.Frame.Spec`; see `docs/FRAMES.md`):
+  - `LeanX86Asm.Verified` provides `Clobbers`, `Fragment` (a program, CFI and clobbers) and
+    `Verified G` (a fragment with a pre and post, label-closed, with a `FragmentSpec` at every
+    layout). It also has the `seq`/`seqFrame` composition lemmas and
+    `FragmentSpec.seq`/`seq_exit`.
+  - `FrameConfig` and `Frame.layout` come with the layout theorems: slots are disjoint,
+    aligned and inside the frame; calls are 16-aligned; the red zone fits; outgoing arguments
+    are at the bottom.
+  - `Frame.enter`/`leave`/`epilogue`/`function` emit the code with CFI.
+  - `enter_spec`, `leave_spec` and `function_correct` (from `SysV.Call` to `SysV.Ret` for
+    any body that keeps `FrameInv`) are proved for every static config: any callee-saved
+    set, with or without a frame pointer, red zone or not.
+  - Realignment, `Frame.dynAlloc`/`mark`/`release` (stack-clash probing) and the CFI are
+    unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh` harness.
+
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2

@@ -47,3 +47,22 @@ Candidates for further fork changes (see `LeanX86Asm/Feasibility/`):
 6. Specs can only be stepped at literal instruction indices, so a fragment can't be proved once
    and reused at any position.
 7. Kraken's `assert!`-in-`run_meta` tests only log a PANIC and never fail the build.
+
+## Kraken gaps found by the frames proofs (milestone 5)
+
+The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_exit` in
+`LeanX86Asm/Verified.lean`.
+
+8. `kstep` does not step an instruction whose register is a variable (e.g. `pushq %❰r.reg❱`
+   for `r : CalleeSaved`) unless the function computing the register is marked `@[kstep]`
+   locally (`attribute [local kstep] CalleeSaved.reg`).
+9. `ecancel` does not reliably use hypotheses whose separating conjuncts mention `let`-bound
+   names, or whose literals differ only up to evaluation (`8 * 2` vs `16`). The workaround is
+   to unfold the names, or `refine cast (congrFun ?_ _) h; ecancel`, or explicit `sep_assoc`
+   rewriting.
+10. `bv_omega` is very slow, or never terminates, on goals with several `BitVec.ofNat` sums. The
+    workaround is `simp only [BitVec.ofNat_add]` and then `grind`.
+11. No specifications for `andq $imm, %rsp` and `leaq disp(%rbp), %rsp` in the stack
+    separation logic (realignment), and no loop rule for the stack-probe loop. So realigned
+    and dynamic frames are not verified yet.
+12. `kstep` logs a `BEGIN/END KSTEP` info message per use, which floods the build output.
