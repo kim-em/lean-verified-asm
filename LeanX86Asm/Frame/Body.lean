@@ -18,7 +18,8 @@ procedures it calls, and covers every call:
 
 * A body is a list of `BodyPart`s. A `seg p` part is label-closed code with no `call`
   instruction, checked syntactically (`BodyPart.ok`, decidable). A `call target` part is a
-  single `call` (`Frame.callLabel f`, `Frame.call target`).
+  single `call` (`Frame.callLabel f`, `Frame.call target`); `ok` rejects an unanchored
+  symbolic target, which `Frame.call` anchors (`anchorTarget`).
 * `calls_in_call_parts`: every `call` instruction of the emitted body is a call part.
 * `call_rule`: a `call` at index `j` of the whole program `W`, from `FrameInvS` (the frame
   invariant with live slot contents `S`), given the target (`TargetIs`: the operand evaluates,
@@ -93,6 +94,16 @@ inductive BodyPart where
   | seg (p : _root_.Program)
   | call (target : RelRegOrMem)
 
+/-- A call target with its symbolic displacement anchored. Kraken's `.rel e` adds `e` to the
+end of the instruction, so a direct call to `f` is `.rel (f - after_current_instruction)`; the
+pre-`b20d11486` spelling `.rel f` (an unanchored symbolic displacement, which the printer
+renders as `.+5+f` and GNU `as` rejects) is rewritten to it. Integer displacements, register
+and memory targets are left alone. -/
+def anchorTarget : RelRegOrMem → RelRegOrMem
+  | .rel (.sub e .after_current_instruction) => .rel (.sub e .after_current_instruction)
+  | .rel e => if (X86.constRefs e).isEmpty then .rel e else .rel (.sub e .after_current_instruction)
+  | t => t
+
 namespace BodyPart
 
 def prog : BodyPart → _root_.Program
@@ -102,7 +113,7 @@ def prog : BodyPart → _root_.Program
 /-- The syntactic check: segments contain no `call` instruction and are label-closed. -/
 def ok : BodyPart → Bool
   | seg p => noCalls p && closedB p
-  | call _ => true
+  | call t => decide (anchorTarget t = t)
 
 def isCallPart : BodyPart → Bool
   | seg _ => false
@@ -110,8 +121,10 @@ def isCallPart : BodyPart → Bool
 
 end BodyPart
 
-/-- `Frame.call`: a single direct or indirect (`call *%reg`, `call *mem`) call. -/
-def call (target : RelRegOrMem) : BodyPart := .call target
+/-- `Frame.call`: a single direct or indirect (`call *%reg`, `call *mem`) call. A symbolic
+`.rel` target is anchored (`anchorTarget`), so `Frame.call (.rel (.label f))` is
+`Frame.callLabel f`. -/
+def call (target : RelRegOrMem) : BodyPart := .call (anchorTarget target)
 
 /-- `Frame.callLabel f`: `call f`, a direct call to the label `f`. -/
 def callLabel (f : Kraken.Label) : BodyPart :=

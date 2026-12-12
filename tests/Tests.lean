@@ -126,6 +126,15 @@ def frameTests : TestM Unit := do
   check "body: open segment" !(BodyPart.seg ⸨prog| jmp elsewhere ⸩).ok
   check "body: closed segment" (BodyPart.seg ⸨prog| back: jmp back ⸩).ok
   check "body: callLabel" ((Frame.callLabel "f").ok && (Frame.callLabel "f").isCallPart)
+  -- The pre-b20d11486 spelling of a direct call is anchored, and rejected when given raw.
+  check "body: Frame.call anchors .rel label" ((Frame.call (.rel (.label "f"))).prog ==
+    (Frame.callLabel "f").prog && (Frame.call (.rel (.label "f"))).ok)
+  check "body: raw unanchored call rejected" !(BodyPart.call (.rel (.label "f"))).ok
+  check "body: integer displacement kept" ((Frame.call (.rel (.int64 0))).prog ==
+    [callDir (.rel (.int64 0))])
+  check "body: Frame.call prints call f" <|
+    let t := Kraken.X64.toATT (Frame.call (.rel (.label "helper"))).prog
+    (t.splitOn "call helper").length == 2 && (t.splitOn ".+").length == 1
   -- Linear-time items: a frame of 64 MiB (16384 probe steps) in well under a second.
   let huge : FrameConfig := { slots := [{ size := 2 ^ 26 }] }
   let t0 ← IO.monoMsNow

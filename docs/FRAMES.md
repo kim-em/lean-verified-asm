@@ -250,7 +250,8 @@ it calls, and constrains every `call` executed:
   `%rsp` does not stop it. `ret_stepUntil` steps a `ret` under such a run.
 - A structured body is a `List BodyPart`. A `.seg p` part is label-closed code with no calls
   (`BodyPart.ok` checks both). A `.call target` part is a single `call`: `Frame.callLabel f`
-  for `call f`, `Frame.call target` in general. `calls_in_call_parts`: if every part is `ok`,
+  for `call f`, `Frame.call target` in general (it anchors a symbolic `.rel f` target, and
+  `ok` rejects an unanchored one). `calls_in_call_parts`: if every part is `ok`,
   every `call` instruction of `bodyProg parts` is a call part.
 - `PartsSpec cfg e ra t W parts i l P M` chains the parts' specifications, with the parts at
   index `i` of `W` and `l` the layout `W` induces on `bodyProg parts`, threaded through to each
