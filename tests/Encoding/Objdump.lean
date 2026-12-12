@@ -221,11 +221,13 @@ def checkText (txt : String) (n : NormInstr Int) (symbolic : List Bool) (relocSy
   let di := gprName n.addr 7
   match n.mnem with
   | .nop _ => pure ()
+  -- Newer `objdump` versions omit the implicit default segments `%ds:`/`%es:`; accept both.
   | .movs =>
-    unless ops == [.mem (some "ds") 0 (some si) none 1, .mem (some "es") 0 (some di) none 1] do
+    unless [some "ds", none].any (fun sd => [some "es", none].any fun se =>
+        ops == [.mem sd 0 (some si) none 1, .mem se 0 (some di) none 1]) do
       throw s!"operands {repr ops}, want %ds:(%{si}),%es:(%{di})"
   | .stos =>
-    unless ops == [.reg (gprName n.size 0), .mem (some "es") 0 (some di) none 1] do
+    unless [some "es", none].any fun se => ops == [.reg (gprName n.size 0), .mem se 0 (some di) none 1] do
       throw s!"operands {repr ops}, want %{gprName n.size 0},%es:(%{di})"
   | _ =>
   let args := n.args.zip (symbolic ++ List.replicate n.args.length false)
