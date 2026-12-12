@@ -144,6 +144,9 @@ inductive FormIssue where
   /-- A relocation modifier in an operand field whose size or signedness its relocation does not
   fit. -/
   | modifierField (m : String)
+  /-- `@gottpoff` or `@tlsld` in an instruction the linker's TLS relaxations cannot rewrite
+  (SSE/AVX and VEX-encoded instructions), which `as` rejects. -/
+  | modifierInstr (m : String)
   /-- An alignment pseudo-instruction (use `Item.align`). -/
   | nopAlign
   deriving DecidableEq, Repr, Inhabited
@@ -178,9 +181,14 @@ structure Arch where
   with whether the modifier is a TLS one (the symbol must then be a `tlsObject`, and otherwise
   must not be). -/
   instrModRefs : Instr → List (Kraken.Label × Bool)
-  /-- The names an instruction refers to through the PLT (`sym@PLT`): `as` keeps the PLT
-  relocation only for a global or weak symbol that is undefined or of default visibility. -/
-  instrPltRefs : Instr → List Kraken.Label
+  /-- The names an instruction refers to through the PLT (`sym@PLT`), each with whether the
+  reference is the target of a direct jump. `as` keeps the PLT relocation for a global or weak
+  symbol, except for a direct jump to a global (not weak) symbol of non-default visibility
+  defined in the jump's own section, which it resolves. -/
+  instrPltRefs : Instr → List (Kraken.Label × Bool)
+  /-- The names an instruction refers to plainly, one entry per occurrence: not under a
+  modifier and not in a label difference (a thread-local name must not appear here). -/
+  instrPlainRefs : Instr → List Kraken.Label
   /-- The label differences `a - b` in an instruction's operands (both must be defined in the
   same section). -/
   instrDiffs : Instr → List (Kraken.Label × Kraken.Label)
