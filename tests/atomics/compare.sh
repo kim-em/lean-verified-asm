@@ -18,7 +18,8 @@
 # fail: `lxa_load_16_seq_cst` passing order 0, not 5; the same with `movb $0, %sil` after the
 # order is set (a partial write of an argument register); `lxa_libload_16_consume` dropped; a
 # row dropped from the driver's table alone; the order unknown on both sides (it must not
-# match). And `movslq %eax, %rax` must not make the order in `%rsi` unknown.
+# match); string instructions, with explicit operands, after the order is set. And
+# `movslq %eax, %rax` must not make the order in `%rsi` unknown.
 #
 # Usage: tests/atomics/compare.sh [GCC]   (default gcc)
 set -euo pipefail
@@ -98,12 +99,13 @@ ALIAS = {a: (r, w) for r, names in ALIASES.items() for a, w in names.items()}
 def alias(o):
     return ALIAS.get(o.strip().lstrip("%"))
 # Instructions that write argument registers implicitly (everything tracked is forgotten): a
-# `rep` prefix, the string instructions (`movsb`/`w`/`l`/`q` and the like, without operands;
-# not `movslq` or `movsbl`, which write only their destination), `cqto` and the like, the
-# one-operand multiply and divide, `cpuid`, `rdtsc`, `syscall`, `xgetbv`.
+# `rep` prefix; the string instructions `movs`, `stos`, `lods`, `cmps`, `scas`, with or without
+# a b/w/l/q suffix and whatever their operands (they move %rsi/%rdi, and `lods` writes %rax;
+# not `movslq` or `movsbl`, which write only their destination); `cqto` and the like; the
+# one-operand multiply and divide; `cpuid`, `rdtsc`, `syscall`, `xgetbv`.
 def implicit(mnemonic, args):
     if mnemonic in ("rep", "repe", "repz", "repne", "repnz"): return True
-    if re.fullmatch(r"(movs|stos|lods|cmps|scas)[bwlq]", mnemonic) and not args: return True
+    if re.fullmatch(r"(movs|stos|lods|cmps|scas)[bwlq]?", mnemonic): return True
     if mnemonic in ("cqto", "cltd", "cwtd", "cpuid", "rdtsc", "rdtscp", "syscall", "xgetbv"):
         return True
     return bool(re.fullmatch(r"i?(mul|div)[bwlq]?", mnemonic)) and len(args) == 1
@@ -259,8 +261,9 @@ awk '/^lxa_load_16_seq_cst:/ {m = 1} m && /__atomic_load_16/ {print "\tmovslq %e
 if python3 "$tmp/cmp.py" "$tmp/mutated5.s" "$tmp/mutated5g.s" "$tmp/atomics_table.h" > "$tmp/mutated.out"; then
   echo "compare: an order argument unknown on both sides was taken for a match"; exit 1
 fi
-grep -q "UNEXPECTED: lxa_load_16_seq_cst" "$tmp/mutated.out" ||
-  { echo "compare: mutation 5 failed for another reason"; cat "$tmp/mutated.out"; exit 1; }
+grep -Eq "UNEXPECTED: lxa_load_16_seq_cst: ours \[.*rsi=unknown#[0-9]+.*\], gcc \[.*rsi=unknown#[0-9]+" \
+  "$tmp/mutated.out" ||
+  { echo "compare: mutation 5 did not show %rsi unknown on both sides"; cat "$tmp/mutated.out"; exit 1; }
 echo "compare: an order argument unknown on both sides is a mismatch"
 # 6: a sign-extending move of another register (`movslq %eax, %rax`) keeps the known order.
 awk '/^lxa_load_16_seq_cst:/ {m = 1} {print} m && /movq \$5, %rsi/ {print "\tmovslq %eax, %rax"; m = 0}' \
@@ -268,3 +271,14 @@ awk '/^lxa_load_16_seq_cst:/ {m = 1} {print} m && /movq \$5, %rsi/ {print "\tmov
 python3 "$tmp/cmp.py" "$tmp/mutated6.s" "$tmp/gcc.s" "$tmp/atomics_table.h" > "$tmp/mutated.out" ||
   { echo "compare: movslq %eax, %rax wrongly forgot the order in %rsi"; cat "$tmp/mutated.out"; exit 1; }
 echo "compare: movslq %eax, %rax keeps the order in %rsi"
+# 7: string instructions with explicit operands after the order is set move %rsi: caught.
+for ins in 'lodsq (%rsi), %rax' 'movsb (%rsi), (%rdi)' 'stos %al, (%rdi)' 'lods' 'cmpsb (%rdi), (%rsi)'; do
+  awk -v ins="$ins" '/^lxa_load_16_seq_cst:/ {m = 1} {print} m && /movq \$5, %rsi/ {print "\t" ins; m = 0}' \
+    "$tmp/atomics.s" > "$tmp/mutated7.s"
+  if python3 "$tmp/cmp.py" "$tmp/mutated7.s" "$tmp/gcc.s" "$tmp/atomics_table.h" > "$tmp/mutated.out"; then
+    echo "compare: '$ins' after the order was set was not detected"; exit 1
+  fi
+  grep -q "UNEXPECTED: lxa_load_16_seq_cst: ours \[.*rsi=unknown#" "$tmp/mutated.out" ||
+    { echo "compare: mutation 7 ($ins) failed for another reason"; cat "$tmp/mutated.out"; exit 1; }
+done
+echo "compare: string instructions with explicit operands invalidate the argument registers"

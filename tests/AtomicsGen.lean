@@ -304,6 +304,11 @@ def mustReject : List (String × Bool) :=
    ("overlap: slot 8 below", LibSpec.visiblyOverlap o ⟨.rax, -8⟩ 16),
    ("no overlap: slot 16 above", !LibSpec.visiblyOverlap o ⟨.rax, 16⟩ 16),
    ("no overlap: slot 16 below", !LibSpec.visiblyOverlap o ⟨.rax, -16⟩ 16),
+   ("shape proof: slot displacement 2^40 (out of range, not overlapping), object encodable",
+     !(LibSpec.compareExchange16 o ⟨.rax, 2 ^ 40⟩ (.r11, .rbx) .seqCst .seqCst).shapeOk),
+   ("  ... the same pair does not overlap", !LibSpec.visiblyOverlap o ⟨.rax, 2 ^ 40⟩ 16),
+   ("shape proof: generic cas, desired value at displacement -2^31 - 1",
+     !(LibSpec.compareExchange 24 o e ⟨.r11, -2 ^ 31 - 1⟩ .seqCst .seqCst).shapeOk),
    ("displacement 2^31 in the shape proof", !(LibSpec.load16 ⟨.rax, 2 ^ 31⟩ .relaxed).shapeOk)] ++
   -- and the valid ones are accepted
   [("generic size 2^64 - 1 accepted", !isErr (libCall (.load (2 ^ 64 - 1) o e .relaxed))),
