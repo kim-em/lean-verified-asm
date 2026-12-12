@@ -6,6 +6,7 @@ import LinkSample
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Encode.Lower
 import LeanX86Asm.Link.Relocs
+import LeanX86Asm.Link.Chain
 
 /-!
 # Unit tests of the code-model layer
@@ -240,3 +241,56 @@ def agreeSamples : List Instr :=
    i (.mov (.reg (r64 .rax)) (.imm (.sym .tpoff "t")))]
 
 #guard agreeSamples.all agree
+
+/-! ## A GOT load, then a pool load, on a concrete layout
+
+`Link.gotLoad_then_loadFloat` at `0x10000` with instruction sizes 7, 3 and 8: the first `movq`
+ends at `0x10007`, the pool load at `0x10012`, where the pool label is. The GOT slot at
+`0x10007 + (2 ^ 31 - 1)` is accepted (it would not be if the fit were measured from the start of
+the `movq`), one byte further is not, and bits 511:128 of `%zmm0` end as they began. -/
+
+section Chain
+
+open LeanX86Asm.Link LeanX86Asm.Link.LinkModel
+open Kraken (WellFormedLayout)
+set_option warn.classDefReducibility false
+
+abbrev chainP : _root_.Program :=
+  Seq.gotLoad "sym" .rax ++ ((Const.loadFloatAt "l" (.f64 1) ⟨.mm0, rfl⟩).prog ++ [.label "l"])
+
+def chainLay : WellFormedLayout chainP where
+  start := 0x10000
+  instrSize i := [7, 3, 8].getD i 1
+  instrSize_pos i := by
+    simp only [List.getD_eq_getElem?_getD]
+    rcases i with _ | _ | _ | i <;> simp
+  no_overflow := by decide
+  unique_labels := by decide
+
+example : addrIn chainP chainLay 1 = 0x10007 ∧ addrIn chainP chainLay 3 = 0x10012 := by decide
+theorem chain_l : @Kraken.Labels.label?
+    (@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).labels "l" = some 0x10012 := by
+  rw [@Kraken.label?_eq_some_addrOf _ _ _ chainLay.toLayout "l" 3 (by decide)]
+  decide
+
+/-- The chained theorem on a concrete layout: the GOT slot `2 ^ 31 - 1` past the end of the
+first `movq` (`0x10007`) is accepted, and bits 511:128 of `%zmm0` end as they began. -/
+example (R : SymbolResolver) (v : UInt64)
+    (hslot : R.symbol? .got "sym" = some (0x80010006 : Int64))
+    (a : Int64) (Rest : DataMem → Prop) (s : MachineData)
+    (hmem : s.dmem =⋆ GotFilled (0x80010006 : Int64) a ⋆ Eq (v.At a.toBitVec) ⋆
+      (DataImage (fun _ => 0x10012) [(Const.FloatConst.f64 1).dir] 0x10012 ⋆ Rest)) :
+    Eventually (step1 ((@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).withResolver R))
+      (fun st => regVal st.data.regs .rax = v ∧
+        (st.data.zmms.get512 .mm0).extractLsb' 128 384 = (s.zmms.get512 .mm0).extractLsb' 128 384)
+      ⟨s, (@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).startAddr⟩ :=
+  eventually_weaken _ _ _ _ (fun _ ⟨_, hv, hld, _⟩ => ⟨hv, hld.2.2⟩)
+    (@gotLoad_then_loadFloat R "sym" [.label "l"] .rax "l" (.f64 1) ⟨.mm0, rfl⟩ chainLay
+      (0x80010006 : Int64) a hslot (by unfold RipFits Fits32; decide) v (fun _ => 0x10012)
+      chain_l (by unfold RipFits Fits32; decide) Rest s hmem)
+
+/-- One byte further is out of range: the hypothesis cannot be met. -/
+example : ¬ RipFits (0x80010007 : Int64) (addrIn chainP chainLay 1) := by
+  unfold RipFits Fits32; decide
+
+end Chain
