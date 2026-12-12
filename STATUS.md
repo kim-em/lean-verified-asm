@@ -105,6 +105,23 @@
     CFI are unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh`
     harness.
 
+- **Block copy and set** (milestone 6, `import LeanX86Asm.Block.Spec`; see `docs/ASM.md`,
+  "Block.copy and Block.set"). `Block.copy : CopyArgs → Except String (Verified CopyGhost)`
+  and `Block.set : SetArgs → Except String (Verified SetGhost)` take a known size and
+  alignment between `disp(%base)` operands. Below `repThreshold` (default 128) they emit an
+  unrolled list of 8/4/2/1-byte moves through a scratch register (`moves`, proved to tile
+  `[0, n)` and, without misaligned accesses, to be naturally aligned). From the threshold up
+  they emit `rep movsq/movsb` or `rep stosq/stosb`. A set's fill is an immediate byte or a
+  register holding the byte replicated eight times. `CopyArgs.spec`/`SetArgs.spec` are proved
+  for both forms at every size below 2 GiB: Kraken separation logic with source and
+  destination disjoint, DF clear as a precondition, the rest of memory unchanged, and
+  `Clobbers.Agree` (scratch only, or `%rsi %rdi %rcx` (+`%rax` for a set); no flags). The
+  checked constructors reject register aliasing that breaks the code. Tests: `lake test`
+  (`tests/BlockTests.lean`) and the GCC-linked harness `tests/blocks/run.sh` (every size 0 to
+  512 at every alignment 1 to 16 against `memcpy`/`memset`, with canaries and register, flag
+  and DF checks). 16-byte SSE moves are not used, and overlapping copies are outside the
+  contract.
+
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2

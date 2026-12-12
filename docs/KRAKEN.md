@@ -172,3 +172,28 @@ Numbered after the feasibility gaps. The `FragmentSpec` composition lemma from f
     must not pass a stop condition before it ends), and callee contracts here stop at the
     first return to `ra'` at the caller's `%rsp + 8` (`Returned`). Kraken has no lemma that
     steps a `ret` under such a run. `ret_stepUntil` here builds one.
+
+## Kraken gaps found by milestone 6 (block copy and set)
+
+16. Gap 8 again, in a stronger form: a block's base, scratch and fill registers are
+    arbitrary `Reg64` variables, so `@[kstep]` on a register function doesn't help. Every
+    instruction of `Block.copy`/`Block.set` is stepped by hand (`step_at` with the directive
+    given explicitly, then `load_sep`/`store_sep`), with local lemmas for reading a register
+    after writing another (`get64_set_ne`, `get_set_self`, `get_low` in
+    `LeanX86Asm/Block/Spec.lean`). Kraken has no simp set for `Reg64s.get64`/`set` at distinct
+    symbolic registers.
+17. `rep movs`/`rep stos` are a single step whose effect is `MachineData.repeatString`, a
+    recursion on the count whose per-iteration step is an inline lambda. Kraken has no lemma
+    about it. To induct on the count, the lambda has to be restated as a definitionally equal
+    named function (`movsStep`/`stosStep`). The register updates of one iteration
+    (`stringPtr`, `stepString` at 64-bit addresses) also need local lemmas.
+18. After `simp only [Operation.interp, MachineData.repString]`, the operand-size test of the
+    count register is left as `Width.W64 == Width.W32`, which `simp` doesn't reduce. It has to be
+    given as `show (Width.W64 == Width.W32) = false from rfl`.
+19. The derived `BEq` instances on `Reg64` and `Width` are not `LawfulBEq`, so a checker
+    written with `==` on registers can't be connected to equality in proofs. The block
+    checkers use `decide (r = r')` instead.
+20. There is no `Effects.All` monotonicity or `Clobbers`-style frame lemma for register writes,
+    so each instruction's `Clobbers.Agree` is built from `agree_gprs`/`agree_trans_gprs` here.
+    `ecancel` was not needed: rearranging separating conjunctions is `ac_rfl` under a
+    `cast (congrFun ...)` (the local `sep_ac` macro).
