@@ -120,3 +120,13 @@ globs = ["JumpSample", "JumpTests"]
 name = "jump-harness"
 root = "JumpHarness"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "atomics-gen"
+root = "AtomicsGen"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "tls-gen"
+root = "TlsGen"
+srcDir = "tests"
