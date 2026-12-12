@@ -75,7 +75,10 @@
     calls), for any body with a guarded run (`GRun`) from the frame invariant to the frame
     invariant. Calls go through `call_rule`, against the callee's contract in the whole
     program up to its first return, with live slot contents `FrameInvS` carried across;
-    direct, register and memory-indirect targets are covered. Every `call` executed has
+    direct, register and memory-indirect targets are covered; `BodyPart.ok` rejects targets
+    with relocation modifiers (`f@PLT`, `*f@GOTPCREL(%rip)`: the frame rules use the default
+    resolver) and relative forms other than `f - after_current_instruction` and integer
+    displacements (`normTarget`). Every `call` executed has
     `%rsp ≡ 0 (mod 16)`. `function_correct_calls` is the form for bodies built from
     call-free segments and calls (`PartsSpec`). `LeanX86Asm.Frame.CallExample` proves a
     procedure that spills its argument across a call to a local helper, one that calls
@@ -128,7 +131,8 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
       length, with the `jmp`'s/`lea`'s displacement fitting as a precondition. The
       bounds-checked `Jump.tableChecked` (`cmpq`/`jae` to a default): `Jump.checked_runs`.
       Under `Cet.endbr` the cases are the fragment's `landingPads`, checked by
-      `Program.checkLandingPads` (`missingLandingPad`; tested positively and negatively in
+      `Program.checkLandingPads` (`missingLandingPad`; linear, one index of the labels;
+      `lock endbr64` is not a pad; tested positively and negatively in
       `tests/JumpTests.lean` and by the harness).
     - `Const.loadFloat` (`movss`/`movsd .LCPn(%rip)`): `Const.loadFloatAt_loads`, low 32/64 bits
       the pattern, the rest of 127:0 zero, 511:128 and every other register and memory unchanged,

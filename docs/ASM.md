@@ -1060,8 +1060,9 @@ case):
   `0(%rdi)`), or whose destination is based on `%rax` or `%rcx`;
 * a set whose fill register is its destination's base register. It is accepted because the
   code is correct; the precondition then requires the address (base plus displacement) to be
-  computed from the fill pattern. The harness runs it with a zero fill, the register 0 and an
-  absolute displacement into a low arena the driver maps at a fixed address (`fillIsBase`);
+  computed from the fill pattern. The harness runs it into a low arena the driver maps at a
+  fixed address (`fillIsBase`), with fill 0 (the register 0, the displacement the absolute
+  address) and with fill `0xff` (the register all ones, the displacement one more);
 * an operand based on `%rsp` (`-16(%rsp)`; in the unit tests).
 
 **Contracts** (`CopyArgs.spec`, `SetArgs.spec`; proved for both forms, every size below
@@ -1158,7 +1159,11 @@ as the little-endian value of `e` with labels at `A` and `.` at the word), `emp`
 same execution as code proved with `Link.Runs R` (in a PIC body, `R` is the link model's
 `M.resolver`). `Link.Runs.thenLinked` (`LeanX86Asm.Link.Chain`) runs `Link.Runs` code and then
 a linked fragment in one unit; `Link.gotLoad_then_loadFloat` is the example of a GOT load
-(`CodeModel.dataLoad` of a preemptible symbol) followed by `Const.loadFloat`. The linked blocks
+(`CodeModel.dataLoad` of a preemptible symbol) followed by `Const.loadFloat`: both
+`%rip`-relative references must fit from the ends of their instructions (the GOT slot from
+directive 0's, the pool entry from directive 2's), and `%zmm{dst}` ends `FloatConst.Loaded`
+relative to its value at the start (the GOT load keeps the vector registers,
+`gotLoad_runs_mem`), so bits 511:128 are the initial ones. The linked blocks
 use no relocation modifiers and are proved under an arbitrary `R`. A closed `Verified` fragment
 is proved under the default resolver; `step1_withResolver_of_free` lifts its runs to every
 resolver when its directives are `ResolverFree` (their semantics do not read the resolver:
@@ -1186,7 +1191,9 @@ Linked.Chains a b`); clobbers, data, externs and landing pads are unions/appends
 **CET landing pads.** `Program.checkLandingPads p pads` (`LeanX86Asm.Program.LandingPads`)
 reports `missingLandingPad l` for each `l ∈ pads` not defined in a code section of `p` with
 `endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
-`.p2align 0` may come between, in the same `Section` entry). `Program.check` and
+`.p2align 0` may come between, in the same `Section` entry); a `lock endbr64` does not count
+(`as` rejects it). It indexes every label's first definition in one traversal
+(`Program.padIndex`), so it is linear in the program and the pads. `Program.check` and
 `Program.checkLink` do not know which labels are indirect-branch targets, so a backend emitting
 `Linked` fragments under CET runs this check with the union of their `landingPads`.
 
