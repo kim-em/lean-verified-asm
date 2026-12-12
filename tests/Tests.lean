@@ -163,7 +163,9 @@ def frameTests : TestM Unit := do
   -- Linear-time landing-pad check: 200000 pads (each twice) and 200000 missing ones. Linear,
   -- this is well under a second; the earlier per-pad scan, or any quadratic pass such as
   -- `eraseDups` over the 400000 requested labels (about 8·10^10 comparisons), takes minutes.
-  let np := 200000
+  -- `np` is read at run time (an unset variable) so that the compiler cannot evaluate the
+  -- program, its pad index or the checks once, as closed terms, before the clock starts.
+  let np := ((← IO.getEnv "LXA_TEST_PADS").bind String.toNat?).getD 200000
   let padItems := (List.range np).flatMap fun k =>
     [(Item.label s!".Lp{k}" : Item x86_64),
      .kraken (.instr (Instr.regular .W64 .W64 .endbr64 false)),
@@ -179,6 +181,15 @@ def frameTests : TestM Unit := do
   let t1 ← IO.monoMsNow
   check "landing pads: 200000 in linear time"
     (pre == 5 * np && e1 == 0 && e2 == np && t1 - t0 < 5000) s!"{e1}, {e2}, {t1 - t0} ms"
+  -- An empty request costs nothing, however large the program: 100 empty requests on the
+  -- 200000-pad program. Each would otherwise build the 200000-entry pad index (about 100 ms).
+  -- The request is `pads.take (k - k)` so that the compiler cannot share one call across rounds.
+  let t0 ← IO.monoMsNow
+  let mut e3 := 0
+  for k in List.range 100 do
+    e3 := e3 + (padP.checkLandingPads (pads.take (k - k))).length
+  let t1 ← IO.monoMsNow
+  check "landing pads: empty request is free" (e3 == 0 && t1 - t0 < 500) s!"{e3}, {t1 - t0} ms"
   check "function: rejects" <|
     !isOk (function { dynamic := true, slots := [{ size := 8, log2Align := 5 }] } "f" { prog := [] })
   -- The exact red-zone extent: one 120-byte, 16-aligned slot fits below the entry %rsp.
