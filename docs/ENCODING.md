@@ -325,7 +325,9 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   with `%fs:` and `%gs:` in the roles a linker can't relax (`relaxableGotUse`); `@GOTPCREL` of a
   symbol the file defines (`i_0`, whose relocation `as` keeps: `compare` resolves only the plain
   references to defined labels, and the text check expects a relocation for every modifier);
-  `@PLT` branch targets with addends, including `far@PLT-2^63` (addend
+  two modifier fixups in one instruction (`movq $tls@tpoff, slot@GOTPCREL(%rip)`, whose second
+  relocation `objdump -w` prints on a continuation line, which `parseObjdump` attributes to the
+  instruction before it); `@PLT` branch targets with addends, including `far@PLT-2^63` (addend
   `2^63-4` after wrapping, with `far@PLT` placed `2^63` bytes away so the field reaches); and
   `@tpoff`/`@dtpoff` in absolute, based and index-only displacements, sign-extended immediates
   and `movabs`. The unencodable samples include `jmp sym@GOTPCREL`, and the unsupported ones

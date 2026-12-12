@@ -372,11 +372,27 @@ def normInsnText (s : String) : String :=
     | ws => ws
   " ".intercalate (go ws)
 
-/-- Parse `objdump -drz --no-show-raw-insn -w` output, line by line. -/
+/-- The relocations of `objdump -w` text after the instruction, `off: TYPE` and `target` fields,
+with offsets relative to the instruction at `insnAddr`. -/
+def relocPairs (insnAddr : Nat) : List String → List (Nat × String × String)
+  | r :: t :: rest =>
+    match r.trimAscii.toString.splitOn ": " with
+    | [o, ty] =>
+      let ty := if ty = "R_X86_64_PLT32" then "R_X86_64_PC32" else ty
+      ((parseHex o).getD 0 - insnAddr, ty, t) :: relocPairs insnAddr rest
+    | _ => relocPairs insnAddr rest
+  | _ => []
+
+/-- Parse `objdump -drz --no-show-raw-insn -w` output, line by line. With `-w`, the first
+relocation of an instruction follows its text on the same line, and each further one is on a
+continuation line of its own (a tab, `off: TYPE`, a tab and the target), which belongs to the
+last instruction. -/
 def parseObjdump (path : System.FilePath) : IO (Array DisInstance) := do
   let h ← IO.FS.Handle.mk path .read
   let mut out : Array DisInstance := #[]
   let mut cur : Option DisInstance := none
+  -- The address of the last instruction.
+  let mut insnAddr : Nat := 0
   repeat
     let line ← h.getLine
     if line.isEmpty then break
@@ -390,18 +406,14 @@ def parseObjdump (path : System.FilePath) : IO (Array DisInstance) := do
     else if let some c := cur then
       match line.splitOn "\t" with
       | a :: txt :: rels =>
-        if let some addr := parseHex (a.trimAscii.toString.dropEnd 1).toString then
-          let insnOff := addr - c.addr
-          let rec pairs : List String → List (Nat × String × String)
-            | r :: t :: rest =>
-              match r.splitOn ": " with
-              | [o, ty] =>
-                let ty := if ty = "R_X86_64_PLT32" then "R_X86_64_PC32" else ty
-                ((parseHex o).getD 0 - c.addr - insnOff, ty, t) :: pairs rest
-              | _ => pairs rest
-            | _ => []
+        if a.trimAscii.isEmpty then
+          -- A continuation line: another relocation of the last instruction.
+          if !c.insns.isEmpty then
+            cur := some { c with relocs := c.relocs ++ (relocPairs insnAddr (txt :: rels)).toArray }
+        else if let some addr := parseHex (a.trimAscii.toString.dropEnd 1).toString then
+          insnAddr := addr
           cur := some { c with insns := c.insns.push (normInsnText txt), raw := c.raw.push txt,
-                               relocs := c.relocs ++ (pairs rels).toArray }
+                               relocs := c.relocs ++ (relocPairs addr rels).toArray }
       | _ => pure ()
   if let some c := cur then out := out.push c
   return out

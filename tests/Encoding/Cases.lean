@@ -306,7 +306,10 @@ def modifierCases (m : Mode) : G (List Instr) := do
     (gotSeg.flatMap memUses).filter (!relaxableGotUse ·) ++
     [ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem gotLocal))),
      ins .W32 (.add (.reg (r32 .rdx)) (.regOrMem (.mem gotLocal))),
-     ins .W64 (.mov (.mem gotLocal) (.reg (r64 .rcx))), ins .W64 (.call (.mem gotLocal) false)] ++
+     ins .W64 (.mov (.mem gotLocal) (.reg (r64 .rcx))), ins .W64 (.call (.mem gotLocal) false),
+     -- Two modifier fixups in one instruction: a GOT displacement and a TLS immediate.
+     ins .W64 (.mov (.mem (rip (.sym .got "slot"))) (.imm (.sym .tpoff "tls"))),
+     ins .W64 (.add (.mem (rip (.add (.sym .got "ext") (i64 (-4))))) (.imm (.add (.sym .dtpoff "tls") (i64 k))))] ++
     (match m with | .large => [rip (.sym .got "ext"), rip (.sym .tlsgd "tls")] | .quick => [rip (.sym .got "ext")]).flatMap
       (memUses · (aw := .W32))
   -- Branches through the PLT.
