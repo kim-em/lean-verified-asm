@@ -26,8 +26,10 @@ shared description of C types for classification.
   though the rest of this library does not operate on x87 values.
 * `__int128` is two INTEGER eightbytes with 16-byte alignment.
 * Bit-fields are members with a bit offset and width (`Member.bitfield`); they occupy the
-  bytes their bits touch. Flexible array members and GNU zero-length arrays are arrays of
-  count `0`; GNU empty structs have size `0`.
+  bytes their bits touch. GNU zero-length arrays are arrays of count `0`. Flexible array
+  members are not members: GCC ignores them in classification, so they appear only through
+  the aggregate's size and alignment (`Decl.flexible` lays one out). GNU empty structs have
+  size `0`.
 -/
 
 @[expose] public section
@@ -161,6 +163,9 @@ inductive Decl where
   /-- A bit-field `unit name : width`. Width `0` (always unnamed) closes the current
   storage unit. -/
   | bitfield (unit : IntSize) (signed : Bool) (width : Nat) (named : Bool := true)
+  /-- A flexible array member `elem name[]`, last. It affects the layout (alignment, and the
+  size through padding) but is not a member for classification. -/
+  | flexible (elem : CType)
   deriving Repr, BEq, Inhabited
 
 namespace Layout
@@ -179,18 +184,25 @@ structure State where
 the next offset that is a multiple of their alignment; a bit-field at the next bit if it then
 stays within one storage unit of its declared type (a `unit`-aligned, `unit`-sized block),
 otherwise at the start of the next unit; a zero-width bit-field moves to the next unit
-boundary; unnamed bit-fields don't affect the structure's alignment. `packed` makes every
-member's alignment 1 and places bit-fields at the next bit. -/
+boundary (even in a packed structure, as GCC does); unnamed bit-fields don't affect the
+structure's alignment. `packed` makes every member's alignment 1 and places bit-fields at the
+next bit. Every declaration yields one
+member, in order (a zero-width bit-field yields a width-0 member), except a flexible array
+member, which yields none. -/
 def placeStruct (packed : Bool) (st : State) : Decl → State
   | .field t =>
       let a := if packed then 1 else t.align
       let off := alignUp ((st.bit + 7) / 8) a
       { bit := 8 * (off + t.size), align := max st.align a,
         members := st.members ++ [.field off t] }
+  | .flexible e =>
+      let a := if packed then 1 else e.align
+      { st with bit := 8 * alignUp ((st.bit + 7) / 8) a, align := max st.align a }
   | .bitfield u s w named =>
       let ub := 8 * u.bytes
       if w = 0 then
-        { st with bit := if packed then st.bit else alignUp st.bit ub }
+        let pos := alignUp st.bit ub
+        { st with bit := pos, members := st.members ++ [.bitfield u s pos 0 false] }
       else
         let pos :=
           if packed || st.bit / ub = (st.bit + w - 1) / ub then st.bit else alignUp st.bit ub
@@ -209,8 +221,9 @@ def union (decls : List Decl) (packed : Bool := false) (minAlign : Nat := 1) : C
   let step (st : Nat × Nat × List Member) : Decl → Nat × Nat × List Member
     | .field t => (max st.1 t.size, (if packed then st.2.1 else max st.2.1 t.align),
         st.2.2 ++ [.field 0 t])
+    | .flexible _ => st
     | .bitfield u s w named =>
-        if w = 0 then st else
+        if w = 0 then (st.1, st.2.1, st.2.2 ++ [.bitfield u s 0 0 false]) else
         ((max st.1 ((w + 7) / 8)),
          (if named && !packed then max st.2.1 u.bytes else st.2.1),
          st.2.2 ++ [.bitfield u s 0 w named])

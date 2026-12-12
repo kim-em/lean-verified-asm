@@ -20,8 +20,10 @@ struct-return pointer, and the `%al` value of a variadic call.
   eightbytes that isn't SSE followed by SSEUPs makes the whole aggregate MEMORY, and an SSEUP
   not preceded by SSE or SSEUP becomes SSE. Aggregates larger than eight eightbytes, or with a
   scalar member at an offset that is not a multiple of its alignment, are MEMORY. Bit-fields
-  are INTEGER on the bytes they touch and are never "unaligned" (GCC's behaviour, checked by
-  the harness). Size-0 aggregates have no eightbytes and take neither registers nor stack.
+  are INTEGER on the bytes they touch and are never "unaligned". Zero-length arrays and
+  zero-width bit-fields contribute to the eightbyte they fall strictly inside (see
+  `Member.leavesList`). These are GCC's behaviour where the psABI is silent, observed by
+  the harness. Size-0 aggregates have no eightbytes and take neither registers nor stack.
 * **Assignment** (`placeArgs`). Arguments are assigned left to right. An argument whose
   eightbytes are all INTEGER, SSE, SSEUP or NO_CLASS goes in registers if enough remain for
   *all* of its eightbytes; otherwise the whole argument goes on the stack and the registers
@@ -72,8 +74,9 @@ def regPassable : ArgClass → Bool
 
 end ArgClass
 
-/-- A scalar (or bit-field) inside an object: bytes `[offset, offset + size)` have class
-`cls`; `aligned` records whether the scalar sits at a multiple of its alignment. -/
+/-- A contribution to the classification of an aggregate: bytes `[offset, offset + size)`
+(relative to the aggregate) have class `cls`. It comes from a scalar, a bit-field, or an
+eightbyte of a nested aggregate; `aligned` is false for a misaligned scalar. -/
 structure Leaf where
   offset : Nat
   size : Nat
@@ -81,9 +84,12 @@ structure Leaf where
   aligned : Bool
   deriving Repr, DecidableEq, Inhabited
 
-/-- The leaves of a scalar at offset `off`. Two-part types are split into their eightbytes. -/
-def Scalar.leaves (s : Scalar) (off : Nat) : List Leaf :=
-  let al := off % s.align == 0
+/-- The leaves of a scalar at offset `off` within its aggregate and `abs` within the whole
+argument. Two-part types are split into their eightbytes. Alignment is judged on the
+absolute offset (a packed structure may hold an over-aligned structure of `char`s at an odd
+offset, and its `char`s are still aligned). -/
+def Scalar.leaves (s : Scalar) (off abs : Nat) : List Leaf :=
+  let al := abs % s.align == 0
   match s with
   | .bool | .int _ _ | .ptr => [⟨off, s.size, .integer, al⟩]
   | .int128 _ => [⟨off, 8, .integer, al⟩, ⟨off + 8, 8, .integer, al⟩]
@@ -94,32 +100,33 @@ def Scalar.leaves (s : Scalar) (off : Nat) : List Leaf :=
   | .longDouble => [⟨off, 8, .x87, al⟩, ⟨off + 8, 8, .x87Up, al⟩]
   | .complexLongDouble => [⟨off, 32, .complexX87, al⟩]
 
-mutual
-/-- Every scalar leaf of an object placed at `off`. -/
-def CType.leaves : CType → Nat → List Leaf
-  | .scalar s, off => s.leaves off
-  | .array e n, off => (List.range n).flatMap fun i => CType.leaves e (off + i * e.size)
-  | .agg _ _ _ ms, off => Member.leavesList ms off
+/-- The smallest power of two that is at least `n`. -/
+def pow2Ceil (n : Nat) : Nat := if n ≤ 1 then 1 else if n ≤ 2 then 2 else if n ≤ 4 then 4 else 8
 
-def Member.leavesList : List Member → Nat → List Leaf
-  | [], _ => []
-  | .field o t :: ms, off => CType.leaves t (off + o) ++ Member.leavesList ms off
-  | .bitfield _ _ bo w _ :: ms, off =>
-      (if w = 0 then [] else
-        [⟨off + bo / 8, (bo + w + 7) / 8 - bo / 8, .integer, true⟩]) ++
-      Member.leavesList ms off
-end
+/-- Whether a bit-field of a union occupying `n` bytes from absolute byte `first` counts as
+aligned. The psABI doesn't say; this is GCC's behaviour, measured for every width and offset
+within an eightbyte: the bytes must not cross an eightbyte boundary, and must start at a
+multiple of `pow2Ceil n` or end at the eightbyte boundary. Bit-fields of structures are
+always aligned. -/
+def unionBitfieldAligned (first n : Nat) : Bool :=
+  let o := first % 8
+  o + n ≤ 8 && (o % pow2Ceil n == 0 || o + n == 8)
 
 /-- The number of eightbytes of an object of `size` bytes. -/
 def numEightbytes (size : Nat) : Nat := (size + 7) / 8
 
-/-- The merged class of eightbyte `i`, from the leaves overlapping it. -/
-def eightbyteClass (ls : List Leaf) (i : Nat) : ArgClass :=
-  ls.foldl (fun c l =>
-    if l.size > 0 && l.offset < 8 * i + 8 && 8 * i < l.offset + l.size then c.merge l.cls
-    else c) .noClass
+/-- Whether a leaf contributes to eightbyte `i`: it overlaps it, or it has size 0 and lies
+strictly inside it. (Size-0 leaves come from zero-length arrays and zero-width bit-fields; GCC
+classifies them with the eightbyte they fall in unless they are on an eightbyte boundary.) -/
+def Leaf.touches (l : Leaf) (i : Nat) : Bool :=
+  if l.size = 0 then l.offset % 8 != 0 && l.offset / 8 == i
+  else l.offset < 8 * i + 8 && 8 * i < l.offset + l.size
 
-/-- Post-merger cleanup rules (d): SSEUP not preceded by SSE or SSEUP becomes SSE. -/
+/-- The merged class of eightbyte `i`, merging the leaves touching it in order. -/
+def eightbyteClass (ls : List Leaf) (i : Nat) : ArgClass :=
+  ls.foldl (fun c l => if l.touches i then c.merge l.cls else c) .noClass
+
+/-- Post-merger cleanup rule (d): SSEUP not preceded by SSE or SSEUP becomes SSE. -/
 def fixSseUp : List ArgClass → (prev : ArgClass) → List ArgClass
   | [], _ => []
   | c :: cs, prev =>
@@ -131,24 +138,91 @@ def orphanX87Up : List ArgClass → (prev : ArgClass) → Bool
   | [], _ => false
   | c :: cs, prev => (c = .x87Up && prev ≠ .x87) || orphanX87Up cs c
 
-/-- The classes of the eightbytes of an aggregate of `size` bytes with these leaves, after
-the post-merger cleanup. -/
-def classifyAggregate (size : Nat) (ls : List Leaf) : List ArgClass :=
-  let n := numEightbytes size
-  let mem := List.replicate n ArgClass.memory
-  if size > 64 || ls.any (!·.aligned) then mem else
-  let cs := (List.range n).map (eightbyteClass ls)
-  if cs.contains .memory || orphanX87Up cs .noClass then mem
-  else if size > 16 && !(cs.head? = some .sse && cs.tail.all (· = .sseUp)) then mem
+/-- The post-merger cleanup of the classes `cs` of an aggregate whose leaves are `ls`:
+MEMORY throughout if it spans more than eight eightbytes, has a misaligned scalar, has a
+MEMORY eightbyte or an X87UP not preceded by X87, or spans more than two eightbytes without
+being SSE followed by SSEUPs; otherwise SSEUPs not preceded by SSE or SSEUP become SSE.
+
+The eightbytes counted are those of the whole argument that the aggregate overlaps. At top
+level that is the psABI's "size larger than eight (two) eightbytes"; for a nested aggregate at
+an offset that is not a multiple of 8 it can be one more. (This is what GCC does: a 16-byte
+element of a zero-length array at offset 4 makes its structure MEMORY.) -/
+def cleanup (ls : List Leaf) (cs : List ArgClass) : List ArgClass :=
+  let mem := List.replicate cs.length ArgClass.memory
+  if cs.length > 8 || ls.any (!·.aligned) then mem
+  else if cs.contains .memory || orphanX87Up cs .noClass then mem
+  else if cs.length > 2 && !(cs.head? = some .sse && cs.tail.all (· = .sseUp)) then mem
   else fixSseUp cs .noClass
+
+/-- The classes of an aggregate of `size` bytes at absolute offset `abs` whose leaves (at
+absolute offsets) are `ls`: one per eightbyte of the *whole argument* that the aggregate
+overlaps, after cleanup. A nested aggregate at an offset that is not a multiple of 8 is thus
+classified on its parent's eightbyte grid. -/
+def classifyAt (size abs : Nat) (ls : List Leaf) : List ArgClass :=
+  let base := abs / 8
+  let n := numEightbytes (abs % 8 + size)
+  cleanup ls ((List.range n).map fun j => eightbyteClass ls (base + j))
+
+mutual
+/-- The leaves, at absolute offsets, of an object of type `t` at absolute offset `abs`.
+
+* A scalar contributes its leaves.
+* A nested aggregate is classified *on its own*, with its post-merger cleanup (as the psABI's
+  "each field is classified recursively"), and contributes one leaf per eightbyte it
+  overlaps, clipped to its bytes. So a nested aggregate that is MEMORY makes its parent
+  MEMORY; merging is not associative, so this differs from merging the nested scalars
+  directly.
+* An array contributes its elements, each classified as the first one is: the element type
+  is classified once, at the array's offset, and repeated at each element's offset. (GCC's
+  behaviour: it differs from classifying each element in place when the classification
+  depends on the position, as for union bit-fields and zero-width bit-fields.)
+* A zero-length array on an eightbyte boundary contributes nothing. Elsewhere it contributes
+  the classes (other than NO_CLASS) of its element type as size-0 leaves at the array's
+  offset, aligned if that offset is a multiple of the element's alignment (see
+  `Leaf.touches`). -/
+def CType.contribs : CType → (abs : Nat) → List Leaf
+  | .scalar s, abs => s.leaves abs abs
+  | .array e 0, abs =>
+      if abs % 8 = 0 then [] else
+      ((CType.contribs e abs).filter (·.cls ≠ .noClass)).map fun l =>
+        { l with offset := abs, size := 0, aligned := abs % e.align == 0 }
+  | .array e n, abs =>
+      let first := CType.contribs e abs
+      (List.range n).flatMap fun i => first.map fun l => { l with offset := l.offset + i * e.size }
+  | .agg k sz _ ms, abs =>
+      (classifyAt sz abs (Member.contribsList k sz ms abs)).zipIdx.map fun (c, j) =>
+        let lo := max abs (8 * (abs / 8 + j))
+        let hi := min (abs + sz) (8 * (abs / 8 + j + 1))
+        ⟨lo, hi - lo, c, true⟩
+
+/-- The leaves of the members of an aggregate of kind `k` and size `sz` at absolute offset
+`abs`. A bit-field is INTEGER on the bytes its bits touch. A zero-width bit-field is a size-0
+INTEGER leaf at its position in a structure, and an INTEGER leaf on the first byte of a
+union (GCC's behaviour where the psABI is silent). -/
+def Member.contribsList (k : AggKind) (sz : Nat) : List Member → (abs : Nat) → List Leaf
+  | [], _ => []
+  | .field o t :: ms, abs => CType.contribs t (abs + o) ++ Member.contribsList k sz ms abs
+  | .bitfield _ _ bo w _ :: ms, abs =>
+      (if w = 0 then
+        (match k with
+         | .struct => [⟨abs + bo / 8, 0, .integer, true⟩]
+         | .union => [⟨abs, min 1 sz, .integer, true⟩])
+      else
+        let first := abs + bo / 8
+        let n := (bo + w + 7) / 8 - bo / 8
+        [⟨first, n, .integer,
+          match k with | .struct => true | .union => unionBitfieldAligned first n⟩]) ++
+      Member.contribsList k sz ms abs
+end
 
 /-- The psABI classification of an object of type `t`, one class per eightbyte. A scalar is
 classified on its own (so `_Complex long double` is COMPLEX_X87 rather than an over-sized
 aggregate); arrays and aggregates go through the aggregate rules. -/
 def classifyType : CType → List ArgClass
   | .scalar .complexLongDouble => List.replicate 4 .complexX87
-  | .scalar s => (List.range (numEightbytes s.size)).map (eightbyteClass (s.leaves 0))
-  | t => classifyAggregate t.size (t.leaves 0)
+  | .scalar s => (List.range (numEightbytes s.size)).map (eightbyteClass (s.leaves 0 0))
+  | .agg k sz _ ms => classifyAt sz 0 (Member.contribsList k sz ms 0)
+  | t => classifyAt t.size 0 (t.contribs 0)
 
 /-! ## Locations -/
 

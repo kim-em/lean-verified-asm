@@ -48,7 +48,43 @@ def classCases : List (String × CType × List ArgClass) :=
     ("struct _Float128,double", s [.field .float128, .field .double], [memory, memory, memory, memory]),
     ("_Complex float", .complexFloat, [sse]),
     ("_Complex double", .complexDouble, [sse, sse]),
-    ("union _Complex float,double", Layout.union [.field .complexFloat, .field .double], [sse]) ]
+    ("union _Complex float,double", Layout.union [.field .complexFloat, .field .double], [sse]),
+    -- Zero-width bit-fields and zero-length arrays inside an eightbyte count; on a boundary
+    -- they don't. In a union a zero-width bit-field makes the first eightbyte INTEGER.
+    ("union short:0,float", Layout.union [.bitfield .b2 true 0 false, .field .float], [integer]),
+    ("float,int:0,float", s [.field .float, .bitfield .b4 true 0 false, .field .float], [integer]),
+    ("int:0,double", s [.bitfield .b4 true 0 false, .field .double], [sse]),
+    ("double,long:0,double", s [.field .double, .bitfield .b8 true 0 false, .field .double],
+      [sse, sse]),
+    ("float,char[0],float", s [.field .float, .field (.array .char 0), .field .float], [integer]),
+    ("double,int[0]", s [.field .double, .field (.array .int 0)], [sse]),
+    ("float,{int,float}[0]", s [.field .float,
+      .field (.array (s [.field .int, .field .float]) 0)], [integer]),
+    ("packed char,int[0]", Layout.struct [.field .char, .field (.array .int 0)] (packed := true),
+      [memory]),
+    ("float,{float[4]}[0]", s [.field .float,
+      .field (.array (Layout.union [.field (.array .float 4)]) 0)], [memory]),
+    ("float,{float[3]}[0]", s [.field .float,
+      .field (.array (s [.field (.array .float 3)]) 0)], [sse]),
+    -- Union bit-fields must not straddle and must be aligned (or end at the eightbyte).
+    ("short,union{int:24}", s [.field .short, .field (Layout.union [.bitfield .b4 true 24 false])],
+      [memory]),
+    ("short,union{int:16}", s [.field .short, .field (Layout.union [.bitfield .b4 true 16 false])],
+      [integer]),
+    ("packed char[3],union{long:40}", Layout.struct [.field (.array .char 3),
+      .field (Layout.union [.bitfield .b8 true 40 false])] (packed := true), [integer]),
+    ("packed char[1],union{long:40}", Layout.struct [.field (.array .char 1),
+      .field (Layout.union [.bitfield .b8 true 40 false])] (packed := true), [memory]),
+    -- Array elements are classified as the first one is.
+    ("{union packed{int x:24}[2]}", s [.field (.array
+      (Layout.union [.bitfield .b4 true 24] (packed := true)) 2)], [integer]),
+    -- A nested aggregate is classified on its own: a MEMORY member makes its parent MEMORY,
+    -- although merging its scalars directly would give INTEGER, INTEGER.
+    ("union with MEMORY member", Layout.union [.field (s [.field .long, .field .int]),
+      .field (s [.field .double, .field .float]),
+      .field (Layout.union [.field .int, .field .longDouble])], [memory, memory]),
+    -- A flexible array member is not a member.
+    ("float,int[]", s [.field .float, .flexible .int], [sse]) ]
 
 def check (name : String) (ok : Bool) : StateT (Array String) IO Unit :=
   unless ok do modify (·.push name)
