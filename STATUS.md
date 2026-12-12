@@ -6,11 +6,11 @@
 
 ## Milestones complete
 
-(none yet; milestones 1 and 2 in progress)
+- 1 (skeleton, CI, CLI stub, Kraken dependency, the indirect-branch `*` fix on the fork)
 
 ## Available
 
-(nothing yet)
+- `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
 
 ## Waiting on
 
