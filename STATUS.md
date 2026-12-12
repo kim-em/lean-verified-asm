@@ -21,8 +21,17 @@
   labels), `x86_64 : Arch` (`LeanX86Asm.Program.X86`: rendering hooks, operand-form checks,
   `Item.symModified` for `@GOTPCREL`/TLS data words), `Program.print : Program A →
   PrintOptions → String` (GNU `as` source with `.note.GNU-stack` and the optional CET/IBT note),
-  `Program.check : Program A → List CheckError` (structural checks). Code models and the link
-  model are not done yet.
+  `Program.check : Program A → List CheckError` (structural checks).
+- Code models and link model (branch `m4-link`, milestone 4), documented in `docs/ASM.md`:
+  `CodeModel.access`/`tlsModel` and the emitters `CodeModel.dataAddr`, `dataLoad`, `call`,
+  `funcAddr`, `tlsAddr` (`LeanX86Asm.Program.CodeModel`: direct, PC-relative, GOT, PLT;
+  local-exec, initial-exec, general- and local-dynamic TLS), `Program.checkCodeModel` (the
+  code-model rules: no direct references to preemptible symbols, no absolute references in
+  PIE/PIC code or read-only data, TLS models, the dynamic TLS sequences);
+  `LeanX86Asm.Link.LinkModel` (bindings and interposition, GOT, PLT, TLS blocks, the Kraken
+  `SymbolResolver`), the lowering theorems (`Link.dataAddr_correct`, `dataLoad_correct`,
+  `call_correct`, `funcAddr_correct`, `tlsAddr_exec_correct`) and the range theorem
+  (`LeanX86Asm.representable`); the link oracle (`tests/link-oracle.sh`).
 
 - Encoder, decoder and checker (milestone 3 except scalar SSE):
   `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
@@ -43,6 +52,15 @@
   fixup-free encodings of `jcc`/`jmp`/`call` to constant displacements, the instructions without
   operands, and `push`/`pop` of a register; it doesn't cover `lower`, symbol resolution, or the
   other families, which the round-trip test and the oracle check on generated instances.
+
+## Milestone 4: outstanding
+
+- The general-dynamic and local-dynamic TLS sequences are not proved: Kraken does not execute
+  the general-dynamic padding bytes, and local-dynamic needs reasoning across the call to
+  `__tls_get_addr` (`Link.TlsGetAddrSpec` states the assumed contract). The link oracle runs
+  both. The lowering theorems are about `%rax` (see `docs/KRAKEN.md`, link-model gaps).
+- The CLI's own `Cli.CodeModel` is not yet tied to the program layer's `CodeModel` (the
+  pipeline is milestone 7).
 
 ## Waiting on
 

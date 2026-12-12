@@ -111,3 +111,22 @@ Status at the pinned `b20d11486`:
     rejects; the oracle leaves those to the round-trip test.
 12. Missing: scalar SSE arithmetic/compares/conversions, `andps`-family bitwise ops (waiting on
     kim-em/lean-x86-float#1). ~~`notrack`, `bt`/`bts`/`btr`~~ added.
+
+## Kraken gaps found by the link model (milestone 4)
+
+At the pinned `b20d11486`:
+
+1. **`kstep` and symbolic label names.** For a label whose name is a variable, `kstep` finds
+   the label in a literal program and proves its address with `Eq.refl` of the
+   `findIdx?` lookup, which the kernel rejects: deciding `sym == sym` for a free `String` does
+   not reduce. The lowering theorems therefore put the definitions in an arbitrary rest of the
+   program (`code ++ rest`), where `kstep` does not look, and take the labels' addresses as
+   hypotheses.
+2. **`kstep` and symbolic registers.** `kstep` does not compute with a register given as a
+   variable (`get64 r`), so the lowering theorems are about `%rax`.
+3. **Prefix bytes.** Execution stops at a `.byteArray` directive, so the psABI's
+   general-dynamic TLS sequence (`.byte 0x66; leaq …; .byte 0x66, 0x66, 0x48; call …`) cannot
+   be run; Kraken has no `data16`/`rex64` prefixes on `Instr`.
+4. **`ecancel` and separated loads.** `ecancel` times out matching a load against a
+   non-leading conjunct when the addresses are distinct `Int64` variables; the proofs reorder
+   with `sep_comm` first.
