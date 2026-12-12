@@ -5,6 +5,7 @@ Released under the MIT licence, see the LICENSE file.
 import LeanX86Asm
 import Encoding.Unit
 import CallTests
+import BuiltinTests
 
 /-!
 # Test driver (`lake test`)
@@ -148,7 +149,8 @@ end Frames
 def main : IO UInt32 := do
   let ((), failures) ← (cliTests *> encodingTests *> frameTests).run #[]
   let ((), callFailures) ← CallTests.run.run #[]
-  let failures := failures ++ callFailures.map ({ name := ·, msg := "" })
+  let ((), builtinFailures) ← BuiltinTests.run_.run #[]
+  let failures := failures ++ (callFailures ++ builtinFailures).map ({ name := ·, msg := "" })
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then
