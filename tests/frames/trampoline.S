@@ -41,6 +41,7 @@ frames_call:
 	movq 24(%rsi), %r13
 	movq 32(%rsi), %r14
 	movq 40(%rsi), %r15
+	movq %rsp, frames_top(%rip)	/* the generated function's entry %rsp is this - 8 */
 	call *%rax
 	movq (%rsp), %rdx
 	movq %rbx, 0(%rdx)

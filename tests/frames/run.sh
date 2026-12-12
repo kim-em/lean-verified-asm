@@ -4,7 +4,8 @@
 #
 # Frames harness: generate COUNT random frame functions per seed with frames-gen, link them
 # with the C driver (gcc), run them (callee-saved preservation, slot contents and alignment,
-# call-site alignment, unwinding with _Unwind_Backtrace), and check every unwind row against
+# call-site alignment, unwinding with _Unwind_Backtrace, stack-clash probes on fresh stacks with
+# guard pages, oversized-allocation traps), and check every unwind row against
 # the instructions (check_cfi.py).
 #
 # Usage: tests/frames/run.sh [COUNT] [SEED...]   (default: 300 cases, seed 1)

@@ -7,15 +7,26 @@
  *   - the callee-saved registers survive the call;
  *   - the function's own checks (slot patterns and alignment, dynamic allocations and their
  *     alignment, %rsp after each release against an independent copy) pass;
- *   - frames_helper is reached the expected number of times, with a 16-byte aligned stack and
- *     the expected stack-passed arguments;
+ *   - the helpers frames_helper0..4 (taking exactly 0..4 stack arguments) are reached the
+ *     expected number of times, with a 16-byte aligned stack and the expected stack arguments;
  *   - _Unwind_Backtrace unwinds through the generated function into frames_call (with the
  *     callee-saved registers recovered there through the generated CFI) and on to main, both
  *     from frames_helper and from a SIGILL handler for the generated `ud2` traps (so leaf and
- *     red-zone frames are unwound at run time too).
+ *     red-zone frames are unwound at run time too);
+ *   - stack-clash probing: each case runs again on a fresh mmap'd stack. Every page between
+ *     the deepest stack address the generated function uses (frames_low, which it records)
+ *     and its entry must have been touched (mincore), so no page was skipped. Then, for each
+ *     such page, the case runs once more on a fresh stack with that page made a guard page
+ *     (PROT_NONE): the guard must fault before any page below it has been touched, so the
+ *     stack is touched in order, a page at a time, as probing requires;
+ *   - oversized dynamic allocations (gen_ovf0, gen_ovf1) trap before moving %rsp.
  */
 #define _GNU_SOURCE
+#include <alloca.h>
+#include <setjmp.h>
 #include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,12 +45,16 @@ extern void frames_call(void (*fn)(void), const uint64_t vals[6], uint64_t out[6
 
 unsigned char frames_bad;
 unsigned char frames_zero;
-uint64_t frames_sp, frames_blk;
+uint64_t frames_sp, frames_blk, frames_low, frames_top;
 
 static uint64_t cur_vals[6];
 static int cur_case;
 static int helper_calls, trap_count;
 static int failures;
+static void *outer_fn; /* the function the unwinder must reach after frames_call */
+static int ovf_mode;
+static void *ovf_fn;
+static sigjmp_buf ovf_jmp;
 
 /* DWARF numbers of %rbx, %rbp, %r12-%r15, in the order of vals. */
 static const int dwarf_regs[6] = {3, 6, 12, 13, 14, 15};
@@ -70,7 +85,7 @@ static _Unwind_Reason_Code unwind_cb(struct _Unwind_Context *ctx, void *arg) {
     } else {
       st->saw_call = -1;
     }
-  } else if (fn == (void *)main) {
+  } else if (fn == outer_fn) {
     st->saw_main = 1;
   }
   st->frame++;
@@ -89,34 +104,212 @@ static void check_unwind(const char *from) {
 
 static uint64_t arg_value(long id, int i) { return 0x5a000000u + (uint64_t)id * 16 + i; }
 
-void frames_helper(long id, long nargs, long r2, long r3, long r4, long r5, long s0, long s1,
-                   long s2, long s3) {
-  (void)r2; (void)r3; (void)r4; (void)r5;
+static void helper_common(long id, int n, const long *s, uintptr_t cfa) {
   helper_calls++;
   if (id != cur_case) {
     printf("case %d: helper called with id %ld\n", cur_case, id);
     failures++;
   }
-  long s[4] = {s0, s1, s2, s3};
-  for (int i = 0; i < nargs && i < 4; i++)
+  for (int i = 0; i < n; i++)
     if ((uint64_t)s[i] != arg_value(id, i)) {
       printf("case %d: stack argument %d is %#lx\n", cur_case, i, (unsigned long)s[i]);
       failures++;
     }
   /* The CFA is %rsp at the call site. */
-  if ((uintptr_t)__builtin_dwarf_cfa() % 16 != 0) {
+  if (cfa % 16 != 0) {
     printf("case %d: misaligned stack at call\n", cur_case);
     failures++;
   }
-  check_unwind("frames_helper");
+  check_unwind("a helper");
+}
+
+/* One helper per number of stack arguments, so every call passes exactly the arguments the
+   callee's prototype declares (six register arguments, then n on the stack). */
+#define REGS long id, long r1, long r2, long r3, long r4, long r5
+#define UNUSED (void)r1; (void)r2; (void)r3; (void)r4; (void)r5
+#define CFA ((uintptr_t)__builtin_dwarf_cfa())
+void frames_helper0(REGS) { UNUSED; helper_common(id, 0, NULL, CFA); }
+void frames_helper1(REGS, long s0) { UNUSED; long s[] = {s0}; helper_common(id, 1, s, CFA); }
+void frames_helper2(REGS, long s0, long s1) {
+  UNUSED; long s[] = {s0, s1}; helper_common(id, 2, s, CFA);
+}
+void frames_helper3(REGS, long s0, long s1, long s2) {
+  UNUSED; long s[] = {s0, s1, s2}; helper_common(id, 3, s, CFA);
+}
+void frames_helper4(REGS, long s0, long s1, long s2, long s3) {
+  UNUSED; long s[] = {s0, s1, s2, s3}; helper_common(id, 4, s, CFA);
 }
 
 static void on_sigill(int sig, siginfo_t *info, void *uctx) {
   (void)sig; (void)info;
   ucontext_t *uc = uctx;
+  if (ovf_mode) {
+    /* An oversized dynAlloc must trap in the function, with %rsp not yet moved. */
+    void *fn = _Unwind_FindEnclosingFunction((void *)uc->uc_mcontext.gregs[REG_RIP]);
+    if (fn != ovf_fn || (uint64_t)uc->uc_mcontext.gregs[REG_RSP] != frames_sp) {
+      printf("%s: trapped at the wrong place or with %%rsp moved\n",
+             ovf_mode == 1 ? "gen_ovf0" : "gen_ovf1");
+      failures++;
+    }
+    siglongjmp(ovf_jmp, 1);
+  }
   trap_count++;
   check_unwind("a trap");
   uc->uc_mcontext.gregs[REG_RIP] += 2; /* skip the ud2 */
+}
+
+static void run_case(int i, uint64_t *out) {
+  frames_bad = 0;
+  helper_calls = 0;
+  trap_count = 0;
+  frames_low = UINT64_MAX;
+  frames_call(frames_cases[i].fn, cur_vals, out);
+}
+
+static void check_case(int i, const uint64_t *out, const char *mode) {
+  for (int r = 0; r < 6; r++)
+    if (out[r] != cur_vals[r]) {
+      printf("case %d%s: callee-saved register (dwarf %d) not preserved\n", i, mode,
+             dwarf_regs[r]);
+      failures++;
+    }
+  if (frames_bad) {
+    printf("case %d%s: slot, allocation or release check failed\n", i, mode);
+    failures++;
+  }
+  if (helper_calls != frames_cases[i].calls) {
+    printf("case %d%s: helper called %d times, expected %d\n", i, mode, helper_calls,
+           frames_cases[i].calls);
+    failures++;
+  }
+  if (trap_count != frames_cases[i].traps) {
+    printf("case %d%s: %d traps, expected %d\n", i, mode, trap_count, frames_cases[i].traps);
+    failures++;
+  }
+}
+
+/* Running a case on a fresh stack. */
+#define STACK_SIZE (1 << 20)
+static ucontext_t main_ctx, case_ctx;
+static int ctx_case;
+static uint64_t ctx_out[6];
+static size_t ctx_pad; /* bytes of stack used before the case, to vary the entry's page offset */
+static void ctx_entry(void) {
+  char *volatile pad = alloca(ctx_pad);
+  (void)pad;
+  run_case(ctx_case, ctx_out);
+}
+
+static long page_size;
+static char *stk;
+static volatile int guard_mode;
+static uintptr_t guard_lo;
+static sigjmp_buf guard_jmp;
+static int guard_result; /* 1 ok, 2 pages below touched, 3 fault elsewhere */
+
+static int resident_below(uintptr_t hi) {
+  size_t n = (hi - (uintptr_t)stk) / page_size;
+  static unsigned char vec[STACK_SIZE / 4096 + 1];
+  if (n == 0) return 0;
+  if (mincore(stk, n * page_size, vec) != 0) { perror("mincore"); exit(2); }
+  for (size_t k = 0; k < n; k++)
+    if (vec[k] & 1) return 1;
+  return 0;
+}
+
+static void on_sigsegv(int sig, siginfo_t *si, void *uctx) {
+  (void)uctx;
+  if (!guard_mode) {
+    signal(sig, SIG_DFL);
+    raise(sig);
+    return;
+  }
+  uintptr_t a = (uintptr_t)si->si_addr;
+  /* SI_KERNEL: the kernel could not write a signal frame (it would have hit the guard). */
+  int at_guard = (a >= guard_lo && a < guard_lo + page_size) || si->si_code == SI_KERNEL;
+  guard_result = !at_guard ? 3 : resident_below(guard_lo) ? 2 : 1;
+  siglongjmp(guard_jmp, 1);
+}
+
+static void fresh_stack(void) {
+  char *p = mmap(stk, STACK_SIZE, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (stk ? MAP_FIXED : 0), -1, 0);
+  if (p == MAP_FAILED) { perror("mmap"); exit(2); }
+  stk = p;
+  madvise(stk, STACK_SIZE, MADV_NOHUGEPAGE);
+  getcontext(&case_ctx);
+  case_ctx.uc_stack.ss_sp = stk;
+  case_ctx.uc_stack.ss_size = STACK_SIZE;
+  case_ctx.uc_link = &main_ctx;
+  makecontext(&case_ctx, ctx_entry, 0);
+}
+
+static void probe_check_pad(int i, size_t pad) {
+  long page = page_size;
+  ctx_pad = pad;
+  fresh_stack();
+  ctx_case = i;
+  outer_fn = (void *)ctx_entry;
+  swapcontext(&main_ctx, &case_ctx);
+  check_case(i, ctx_out, " (fresh stack)");
+  uintptr_t base = (uintptr_t)stk, low = frames_low, top = frames_top - 8;
+  if (low < base || top >= base + STACK_SIZE || low > top) {
+    printf("case %d: stack bounds out of range\n", i);
+    failures++;
+    return;
+  }
+  /* Every page strictly above the page of `low`, up to the page of the entry %rsp, must have
+     been touched: the probes leave no untouched page. */
+  uintptr_t first = (low / page + 1) * page, last = top / page * page;
+  if (first > last) return;
+  size_t n = (last - first) / page + 1;
+  unsigned char vec[STACK_SIZE / 4096 + 1];
+  if (mincore((void *)first, n * page, vec) != 0) { perror("mincore"); exit(2); }
+  for (size_t k = 0; k < n; k++)
+    if (!(vec[k] & 1)) {
+      printf("case %d (pad %zu): stack page at entry-%lu untouched (probe skipped)\n", i, pad,
+             (unsigned long)(top - (first + k * page)));
+      failures++;
+      return;
+    }
+  /* Guard each of those pages (below the entry's page) in turn. */
+  for (uintptr_t g = first; g < last; g += page) {
+    fresh_stack();
+    if (mprotect((void *)g, page, PROT_NONE) != 0) { perror("mprotect"); exit(2); }
+    guard_lo = g;
+    guard_result = 0;
+    guard_mode = 1;
+    if (sigsetjmp(guard_jmp, 1) == 0) swapcontext(&main_ctx, &case_ctx);
+    guard_mode = 0;
+    if (guard_result != 1) {
+      printf("case %d (pad %zu): guard page at entry-%lu: %s\n", i, pad,
+             (unsigned long)(top - g),
+             guard_result == 0 ? "never touched" :
+             guard_result == 2 ? "a page below it was touched first (probe skipped)" :
+                                 "fault outside the guard page");
+      failures++;
+      return;
+    }
+  }
+}
+
+/* The probe checks with the entry %rsp at four different offsets within its page. */
+static void probe_check(int i) {
+  int before = failures;
+  for (size_t pad = 0; pad < 4096 && failures == before; pad += 1024)
+    probe_check_pad(i, pad);
+}
+
+static void ovf_check(int which, void (*fn)(void)) {
+  uint64_t out[6];
+  ovf_mode = which;
+  ovf_fn = (void *)fn;
+  if (sigsetjmp(ovf_jmp, 1) == 0) {
+    frames_call(fn, cur_vals, out);
+    printf("gen_ovf%d: the oversized allocation did not trap\n", which - 1);
+    failures++;
+  }
+  ovf_mode = 0;
 }
 
 int main(int argc, char **argv) {
@@ -124,8 +317,19 @@ int main(int argc, char **argv) {
   struct sigaction sa;
   memset(&sa, 0, sizeof sa);
   sa.sa_sigaction = on_sigill;
-  sa.sa_flags = SA_SIGINFO;
+  /* On the alternate stack, so the kernel's signal frames do not touch the case's stack (and
+     hide a skipped probe from the probe checks). */
+  sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
+  page_size = sysconf(_SC_PAGESIZE);
+  static char altstack[1 << 16];
+  stack_t ss = {.ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0};
+  sigaltstack(&ss, NULL);
   sigaction(SIGILL, &sa, NULL);
+  struct sigaction sv;
+  memset(&sv, 0, sizeof sv);
+  sv.sa_sigaction = on_sigsegv;
+  sv.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+  sigaction(SIGSEGV, &sv, NULL);
   uint64_t seed = 0x9e3779b97f4a7c15ull;
   for (int i = 0; i < FRAMES_NCASES; i++) {
     cur_case = i;
@@ -134,29 +338,14 @@ int main(int argc, char **argv) {
       cur_vals[r] = seed;
     }
     uint64_t out[6];
-    frames_bad = 0;
-    helper_calls = 0;
-    trap_count = 0;
-    frames_call(frames_cases[i].fn, cur_vals, out);
-    for (int r = 0; r < 6; r++)
-      if (out[r] != cur_vals[r]) {
-        printf("case %d: callee-saved register (dwarf %d) not preserved\n", i, dwarf_regs[r]);
-        failures++;
-      }
-    if (frames_bad) {
-      printf("case %d: slot, allocation or release check failed\n", i);
-      failures++;
-    }
-    if (helper_calls != frames_cases[i].calls) {
-      printf("case %d: helper called %d times, expected %d\n", i, helper_calls,
-             frames_cases[i].calls);
-      failures++;
-    }
-    if (trap_count != frames_cases[i].traps) {
-      printf("case %d: %d traps, expected %d\n", i, trap_count, frames_cases[i].traps);
-      failures++;
-    }
+    outer_fn = (void *)main;
+    run_case(i, out);
+    check_case(i, out, "");
+    probe_check(i);
   }
+  if (stk) munmap(stk, STACK_SIZE);
+  ovf_check(1, gen_ovf0);
+  ovf_check(2, gen_ovf1);
   printf("frames: %d cases, %d failures\n", FRAMES_NCASES, failures);
   return failures != 0;
 }

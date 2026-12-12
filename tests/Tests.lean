@@ -68,6 +68,14 @@ def isOk {α : Type} : Except String α → Bool
   | .ok _ => true
   | .error _ => false
 
+/-- Run a dynamic-area operation on a configuration, which must pass the check. -/
+def withChecked {α : Type} (cfg : FrameConfig) (f : CheckedFrameConfig → Except String α) :
+    Except String α :=
+  cfg.checked >>= f
+
+def hasInstr (p : _root_.Program) (pred : Instr → Bool) : Bool :=
+  p.any fun | .instr i => pred i | _ => false
+
 def frameTests : TestM Unit := do
   let dyn : FrameConfig := { dynamic := true, slots := [{ size := 8 }, { size := 4 },
     { size := 16, purpose := .outgoingArgs }] }
@@ -78,17 +86,41 @@ def frameTests : TestM Unit := do
     !isOk ({ dynamic := true, slots := [{ size := 8, log2Align := 5 }] } : FrameConfig).check
   check "check: 2 GiB slot" <| !isOk ({ slots := [{ size := 2 ^ 31 }] } : FrameConfig).check
   check "check: 1 MiB slot" <| isOk ({ slots := [{ size := 2 ^ 20 }] } : FrameConfig).check
-  check "mark: valid" <| isOk (mark dyn 0)
-  check "mark: small slot" <| !isOk (mark dyn 1)
-  check "mark: outgoing slot" <| !isOk (mark dyn 2)
-  check "mark: out of range" <| !isOk (mark dyn 3)
-  check "release: out of range" <| !isOk (release dyn 7)
-  check "mark: static frame" <| !isOk (mark { slots := [{ size := 8 }] } 0)
-  check "dynAlloc: valid" <| isOk (dynAlloc dyn .r10 .r11 ".L" 5)
-  check "dynAlloc: %rbp destination" <| !isOk (dynAlloc dyn .r10 .rbp ".L")
-  check "dynAlloc: %rsp destination" <| !isOk (dynAlloc dyn .r10 .rsp ".L")
-  check "dynAlloc: same registers" <| !isOk (dynAlloc dyn .r10 .r10 ".L")
-  check "dynAlloc: alignment" <| !isOk (dynAlloc dyn .r10 .r11 ".L" 31)
+  check "mark: valid" <| isOk (withChecked dyn (mark · 0))
+  check "mark: small slot" <| !isOk (withChecked dyn (mark · 1))
+  check "mark: outgoing slot" <| !isOk (withChecked dyn (mark · 2))
+  check "mark: out of range" <| !isOk (withChecked dyn (mark · 3))
+  check "release: out of range" <| !isOk (withChecked dyn (release · 7))
+  check "mark: static frame" <| !isOk (withChecked { slots := [{ size := 8 }] } (mark · 0))
+  check "dynAlloc: valid" <| isOk (withChecked dyn (dynAlloc · .r10 .r11 ".L" 5))
+  check "dynAlloc: %rbp destination" <| !isOk (withChecked dyn (dynAlloc · .r10 .rbp ".L"))
+  check "dynAlloc: %rsp destination" <| !isOk (withChecked dyn (dynAlloc · .r10 .rsp ".L"))
+  check "dynAlloc: same registers" <| !isOk (withChecked dyn (dynAlloc · .r10 .r10 ".L"))
+  check "dynAlloc: alignment" <| !isOk (withChecked dyn (dynAlloc · .r10 .r11 ".L" 31))
+  check "checked: rejects" <|
+    !isOk ({ dynamic := true, slots := [{ size := 8, log2Align := 5 }] } : FrameConfig).checked
+  check "checked: accepts" <| isOk dyn.checked
+  -- The allocation checks for wraparound (`jb` to a `ud2`) before %rsp moves.
+  check "dynAlloc: overflow trap" <| match withChecked dyn (dynAlloc · .r10 .r11 ".L") with
+    | .ok f => hasInstr f.prog (· matches .regular _ _ .ud2 _) &&
+        hasInstr f.prog (· matches .regular _ _ (.jcc .c _) _)
+    | .error _ => false
+  -- Structured bodies: calls only in call parts.
+  let seg : BodyPart := .seg ⸨prog| movq %rax, %rbx ⸩
+  let bad : BodyPart := .seg [.instr (.regular .W64 .W64 (.call (.reg .rax)) false)]
+  check "body: segment ok" seg.ok
+  check "body: call in a segment" !bad.ok
+  check "body: Frame.call" ((Frame.call (.reg .rax)).ok && (Frame.call (.reg .rax)).isCallPart &&
+    noCalls (Frame.call (.reg .rax)).prog == false)
+  check "body: bodyProg" ((bodyProg [seg, Frame.call (.reg .rax), seg]).length == 3)
+  -- Linear-time items: a frame of 64 MiB (16384 probe steps) in well under a second.
+  let huge : FrameConfig := { slots := [{ size := 2 ^ 26 }] }
+  let t0 ← IO.monoMsNow
+  let n := match function huge "f" { prog := [] } with
+    | .ok f => f.length
+    | .error _ => 0
+  let t1 ← IO.monoMsNow
+  check "items: 64 MiB frame" (n > 2 * 16384 && t1 - t0 < 5000) s!"{n} items, {t1 - t0} ms"
   check "function: rejects" <|
     !isOk (function { dynamic := true, slots := [{ size := 8, log2Align := 5 }] } "f" { prog := [] })
   -- The exact red-zone extent: one 120-byte, 16-aligned slot fits below the entry %rsp.

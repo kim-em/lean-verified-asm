@@ -15,20 +15,28 @@ random `FrameConfig`s, built with `Frame.function`) and `OUTDIR/frames_cases.h` 
 driver `tests/frames/driver.c` runs).
 
 Each body:
+* records the deepest stack address it uses in `frames_low` (at entry, the red-zone frame
+  included, and after each dynamic allocation), for the driver's probe checks;
 * overwrites every callee-saved register the prologue saved;
 * writes a distinct byte pattern to every slot (both ends of a big one), through the layout's
   offsets, and checks each slot's address is aligned;
-* executes a `ud2` trap (the driver's `SIGILL` handler unwinds from it and skips it), then
-  checks the slot patterns, so a signal frame over the red zone would be caught;
 * in some functions, contains a never-taken early epilogue (`epilogue (last := false)`), so the
   remember/restore CFI is exercised;
 * in a dynamic frame, saves `%rsp` in `frames_sp`, then runs one to three cycles: `Frame.mark`,
   `Frame.dynAlloc` (sometimes over a page, at alignments up to 4096), an alignment check, writes
   to the block's ends, a helper call (or a trap in a leaf), a check of the block's ends,
   `Frame.release`, and a check that `%rsp` equals `frames_sp` again;
-* if not a leaf, calls `frames_helper(id, n, ...)` with `n` stack arguments written at `%rsp`
-  (the helper checks them, the call-site alignment, and unwinds with `_Unwind_Backtrace`);
+* executes a `ud2` trap (the driver's `SIGILL` handler unwinds from it and skips it), then
+  checks the slot patterns, so a signal frame over the red zone would be caught;
+* if not a leaf, calls `frames_helper{n}(id, ...)`, which takes exactly the `n` stack arguments
+  written at `%rsp` (it checks them, the call-site alignment, and unwinds with
+  `_Unwind_Backtrace`);
 * checks the slot patterns again.
+
+After the random cases come directed ones (`directedCases`): quiet dynamic leaf frames of about
+a page, whose allocations are where a skipped probe shows. Then `gen_ovf0` and `gen_ovf1` ask
+`Frame.dynAlloc` for sizes that would wrap `%rsp` (all ones, and `%rsp - 8` with a 32-byte
+offset); they must trap before `%rsp` moves.
 
 Failures are recorded by `orb`-ing into the C byte `frames_bad`. Printing uses Kraken's
 `toATT` plus `.cfi_*` lines (the program printer is separate work).
@@ -82,6 +90,8 @@ structure Case where
   /-- The mark/allocate/release cycles of a dynamic frame. -/
   cycles : List Cycle
   early : Bool
+  /-- Write and check no slots (directed probe cases). -/
+  quiet : Bool := false
 
 def genCase : Rand Case := do
   let leaf ← chance 1 3
@@ -99,8 +109,10 @@ def genCase : Rand Case := do
   if !leaf && (← chance 1 2) then
     slots := slots ++ [({ size := ← pick [8, 16, 24, 32], purpose := .outgoingArgs } : SlotSpec)]
   -- Frames of more than a page, so the prologue probes.
-  if ← chance 1 10 then
-    slots := slots ++ [({ size := ← pick [3000, 4090, 5000, 9000, 20000] } : SlotSpec)]
+  if ← chance 1 (if dynamic then 3 else 10) then
+    -- Sometimes page-aligned too (unless dynamic), so the realignment gap is large.
+    let log2Align ← if dynamic then pure 3 else pick [3, 3, 10, 11, 12]
+    slots := slots ++ [({ size := ← pick [3000, 4090, 5000, 9000, 20000], log2Align } : SlotSpec)]
   let markSlot := if dynamic then some slots.length else none
   if dynamic then slots := slots ++ [({ size := 8, log2Align := 3, purpose := .spill } : SlotSpec)]
   let mut saved : List CalleeSaved := []
@@ -115,7 +127,7 @@ def genCase : Rand Case := do
   let mut cycles : List Cycle := []
   if dynamic then
     for _ in [0:1 + (← below 3)] do
-      let size ← if (← chance 1 3) then pick [5000, 9000, 13000] else pick [1, 8, 17, 100, 333]
+      let size ← if (← chance 1 2) then pick [5000, 9000, 13000] else pick [1, 8, 17, 100, 333]
       cycles := cycles ++ [{ size, log2Align := ← pick [0, 4, 5, 6, 12] }]
   return { cfg, markSlot, cycles, early := ← chance 1 4 }
 
@@ -149,6 +161,7 @@ def slotBytes (s : SlotSpec) : List Nat :=
 
 def writeSlots (c : Case) (id : Nat) : _root_.Program := Id.run do
   let mut p : _root_.Program := []
+  if c.quiet then return p
   for i in [0:c.cfg.slots.length] do
     if some i == c.markSlot then continue
     let s := slotAt c.cfg.slots i
@@ -163,6 +176,7 @@ def writeSlots (c : Case) (id : Nat) : _root_.Program := Id.run do
 
 def checkSlots (c : Case) (id : Nat) (afterCall : Bool) : _root_.Program := Id.run do
   let mut p : _root_.Program := []
+  if c.quiet then return p
   for i in [0:c.cfg.slots.length] do
     if some i == c.markSlot then continue
     let s := slotAt c.cfg.slots i
@@ -185,15 +199,15 @@ def nStackArgs (c : Case) : Nat :=
   | some i => min 4 ((slotAt c.cfg.slots i).size / 8)
   | none => 0
 
-/-- `frames_helper(id, nargs, 0, 0, 0, 0, s0, s1, s2, s3)`, with the first `nargs` stack
+/-- `frames_helper{n}(id, 0, 0, 0, 0, 0, s0, ..., s{n-1})`: the helper with exactly `n` stack
+parameters, with the `n` stack
 arguments written at `%rsp`. -/
 def callHelper (c : Case) (id : Nat) : _root_.Program :=
   let n := nStackArgs c
   ((List.range n).flatMap fun i =>
     ⸨prog| movq $❰imm (argValue id i)❱, ❰imm (8 * i)❱(%rsp) ⸩) ++ ⸨prog|
     movl $❰imm id❱, %edi
-    movl $❰imm n❱, %esi
-    call frames_helper
+    call ❰RelRegOrMem.rel (.label s!"frames_helper{n}")❱
   ⸩
 
 /-- A trap: the driver's `SIGILL` handler unwinds from it and resumes after it (so leaves,
@@ -215,6 +229,18 @@ instance : Inhabited Fragment := ⟨{ prog := [] }⟩
 
 def orFail (e : Except String Fragment) : Fragment := throwE e
 
+def checked (cfg : FrameConfig) : CheckedFrameConfig := throwE cfg.checked
+
+/-- Record `%rsp - below` in `frames_low` if it is lower than the value there: the deepest
+stack address the function itself uses (the driver checks every page above it was touched). -/
+def recordLow (lbl : String) (below : Nat) : _root_.Program := ⸨prog|
+  leaq ❰imm (-(below : Int))❱(%rsp), %rax
+  cmpq frames_low(%rip), %rax
+  jae ❰lbl❱
+  movq %rax, frames_low(%rip)
+❰lbl❱:
+⸩
+
 /-- The pattern for a block's last byte (the first is 90). -/
 def lastByte (cy : Cycle) : Nat := if cy.size = 1 then 90 else 91
 
@@ -230,9 +256,9 @@ def dynPart (c : Case) (id : Nat) : Fragment :=
     (c.cycles.zipIdx).foldl (init := save) fun acc (cy, k) =>
       let lbl := s!".Ldyn{id}_{k}"
       let a := 2 ^ (max 4 cy.log2Align)
-      acc ++ orFail (mark c.cfg m) ++ { prog := ⸨prog| movq $❰imm cy.size❱, %r10 ⸩ } ++
-        orFail (dynAlloc c.cfg .r10 .r11 lbl cy.log2Align) ++
-        { prog := ⸨prog|
+      acc ++ orFail (mark (checked c.cfg) m) ++ { prog := ⸨prog| movq $❰imm cy.size❱, %r10 ⸩ } ++
+        orFail (dynAlloc (checked c.cfg) .r10 .r11 lbl cy.log2Align) ++
+        { prog := recordLow s!".Llow{id}_{k}" 0 ++ ⸨prog|
             testq $❰imm (a - 1)❱, %r11
           ⸩ ++ recordNe ++ ⸨prog|
             movb $90, (%r11)
@@ -244,7 +270,7 @@ def dynPart (c : Case) (id : Nat) : Fragment :=
           ⸩ ++ recordNe ++ ⸨prog|
             cmpb $❰imm (lastByte cy)❱, ❰imm (cy.size - 1)❱(%r11)
           ⸩ ++ recordNe } ++
-        orFail (release c.cfg m) ++ { prog := ⸨prog|
+        orFail (release (checked c.cfg) m) ++ { prog := ⸨prog|
           cmpq frames_sp(%rip), %rsp
         ⸩ ++ recordNe }
 
@@ -264,9 +290,13 @@ def traps (c : Case) : Nat :=
   1 + (if c.cfg.leaf && c.cfg.dynamic then c.cycles.length else 0)
 
 def body (c : Case) (id : Nat) : Fragment :=
-  { prog := clobber c ++ writeSlots c id ++ trap ++ checkSlots c id false } ++
+  -- The first trap and call come after the dynamic cycles, so nothing below `%rsp` is touched
+  -- before the first `dynAlloc` (whose own probes the fresh-stack check then sees alone).
+  { prog := recordLow s!".Llow{id}" (if c.cfg.useRedZone then c.cfg.frameSize else 0) ++
+      clobber c ++ writeSlots c id } ++
     earlyPart c id ++ dynPart c id ++
-    { prog := (if c.cfg.leaf then [] else callHelper c id) ++ checkSlots c id !c.cfg.leaf }
+    { prog := trap ++ checkSlots c id false ++
+        (if c.cfg.leaf then [] else callHelper c id) ++ checkSlots c id !c.cfg.leaf }
 
 /-! ## Printing -/
 
@@ -303,19 +333,55 @@ def emitFunction (c : Case) (id : Nat) : String :=
   s!"# {(describe c).replace "\n" " "}\n\t.globl {name}\n\t.type {name}, @function\n\t.p2align 4\n" ++
     "\n".intercalate lines ++ s!"\n\t.size {name}, .-{name}\n"
 
+/-- `gen_ovf{k}`: a dynamic frame whose allocation request is oversized, so `dynAlloc` must
+trap before moving `%rsp` (the driver checks `%rsp` at the trap equals `frames_sp`).
+`gen_ovf0` asks for `2^64 - 1` bytes (`%rsp - size` wraps); `gen_ovf1` for `%rsp - 8` bytes, so
+subtracting the 32-byte outgoing area wraps. -/
+def ovfFunction (k : Nat) : String :=
+  let slots : List SlotSpec := [{ size := 8 }, { size := 32, purpose := SlotPurpose.outgoingArgs }]
+  let saved : List CalleeSaved := [CalleeSaved.rbx]
+  let cfg : FrameConfig := { dynamic := true, saved, slots }
+  let size : _root_.Program := if k = 0 then ⸨prog| movq $-1, %r10 ⸩ else ⸨prog|
+      movq %rsp, %r10
+      subq $8, %r10
+    ⸩
+  let body := { prog := ⸨prog| movq %rsp, frames_sp(%rip) ⸩ ++ size } ++
+    orFail (dynAlloc (checked cfg) .r10 .r11 s!".Lovf{k}")
+  let name := s!"gen_ovf{k}"
+  let lines := (throwE (Frame.function cfg name body)).map itemLine
+  s!"\t.globl {name}\n\t.type {name}, @function\n\t.p2align 4\n" ++
+    "\n".intercalate lines ++ s!"\n\t.size {name}, .-{name}\n"
+
+/-- Directed cases for the probes: dynamic frames of more than a page with nothing below the
+slot area base touched before the first `dynAlloc`, so only the probes (the prologue's, then
+`dynAlloc`'s first one at the current `%rsp`) keep the stack pages contiguous. -/
+def directedCases : List Case :=
+  (List.range 16).map fun k =>
+    -- Frames just under and just over a page, the mark slot on either side of the big slot.
+    let big : SlotSpec := { size := 2900 + 617 * (k / 2) }
+    let mk : SlotSpec := { size := 8, purpose := .spill }
+    let slots := if k % 2 = 0 then [big, mk] else [mk, big]
+    let cfg : FrameConfig := { dynamic := true, leaf := true, slots }
+    let cy : Cycle := { size := 1000 + 1700 * (k / 2), log2Align := 4 }
+    { cfg, markSlot := some (if k % 2 = 0 then 1 else 0), cycles := [cy], early := false,
+      quiet := true }
+
 def main (args : List String) : IO UInt32 := do
   let [seedS, countS, out] := args
     | IO.eprintln "usage: frames-gen SEED COUNT OUTDIR"; return 2
   let some seed := seedS.toNat? | IO.eprintln "bad seed"; return 2
   let some count := countS.toNat? | IO.eprintln "bad count"; return 2
-  let cases := (List.range count).mapM (fun _ => genCase) |>.run' (UInt64.ofNat (2 * seed + 1))
+  let random : List Case := (List.range count).mapM (fun _ => genCase) |>.run' (UInt64.ofNat (2 * seed + 1))
+  let cases := random ++ directedCases
   let mut asm := "\t.text\n"
   let mut hdr := "/* Generated by frames-gen. */\n"
   for (c, i) in cases.zipIdx do
     asm := asm ++ emitFunction c i ++ "\n"
     hdr := hdr ++ s!"extern void gen_f{i}(void);\n"
+  asm := asm ++ ovfFunction 0 ++ "\n" ++ ovfFunction 1 ++ "\n"
+  hdr := hdr ++ "extern void gen_ovf0(void);\nextern void gen_ovf1(void);\n"
   asm := asm ++ "\t.section .note.GNU-stack,\"\",@progbits\n"
-  hdr := hdr ++ s!"#define FRAMES_NCASES {count}\n"
+  hdr := hdr ++ s!"#define FRAMES_NCASES {cases.length}\n"
   hdr := hdr ++ "static const struct frames_case frames_cases[] = {\n"
   for (c, i) in cases.zipIdx do
     hdr := hdr ++ s!"  \{gen_f{i}, {calls c}, {traps c}},\n"

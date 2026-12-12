@@ -189,7 +189,27 @@ def check : Except String Unit := do
   unless cfg.frameBytes + 2 ^ cfg.maxLog2Align + 16 < 2 ^ 31 do
     throw s!"FrameConfig: the frame ({cfg.frameBytes} bytes) is too large for 32-bit displacements"
 
+/-- `check` passes. -/
+def valid : Bool := match cfg.check with
+  | .ok _ => true
+  | .error _ => false
+
 end FrameConfig
+
+/-- A frame configuration that passed `FrameConfig.check`. The dynamic-area operations take one,
+so they cannot be used with a configuration `Frame.function` would reject. -/
+structure CheckedFrameConfig where
+  cfg : FrameConfig
+  valid : cfg.valid = true
+
+/-- The empty configuration, which is valid. -/
+instance : Inhabited CheckedFrameConfig := ⟨⟨{}, by decide⟩⟩
+
+/-- Check a configuration. -/
+def FrameConfig.checked (cfg : FrameConfig) : Except String CheckedFrameConfig :=
+  match h : cfg.check with
+  | .ok _ => .ok ⟨cfg, by simp [FrameConfig.valid, h]⟩
+  | .error e => .error e
 
 /-- The prologue fragment. -/
 def enter (cfg : FrameConfig) : Fragment where
@@ -226,7 +246,8 @@ then be addressed from `%rbp` (`FrameConfig.rbpOffset`), outgoing arguments from
 
 /-- A slot that can hold a mark: in range, at least 8 bytes, 8-byte aligned, and not an
 outgoing-argument slot (those move with `%rsp`), in a dynamic frame. -/
-def checkMarkSlot (cfg : FrameConfig) (i : Nat) : Except String Unit := do
+def checkMarkSlot (c : CheckedFrameConfig) (i : Nat) : Except String Unit := do
+  let cfg := c.cfg
   unless cfg.dynamic do throw "Frame.mark/release: the frame has no dynamic area"
   unless i < cfg.slots.length do throw s!"Frame.mark/release: no slot {i}"
   let sl := slotAt cfg.slots i
@@ -236,14 +257,16 @@ def checkMarkSlot (cfg : FrameConfig) (i : Nat) : Except String Unit := do
     throw s!"Frame.mark/release: slot {i} is an outgoing-argument slot"
 
 /-- `Frame.mark`: save `%rsp` in slot `i`. -/
-def mark (cfg : FrameConfig) (i : Nat) : Except String Fragment := do
-  checkMarkSlot cfg i
+def mark (c : CheckedFrameConfig) (i : Nat) : Except String Fragment := do
+  checkMarkSlot c i
+  let cfg := c.cfg
   return { prog := ⸨prog| movq %rsp, ❰.int64 (.ofInt (cfg.rbpOffset i))❱(%rbp) ⸩ }
 
 /-- `Frame.release`: restore `%rsp` from the mark in slot `i`, freeing everything allocated
 since. -/
-def release (cfg : FrameConfig) (i : Nat) : Except String Fragment := do
-  checkMarkSlot cfg i
+def release (c : CheckedFrameConfig) (i : Nat) : Except String Fragment := do
+  checkMarkSlot c i
+  let cfg := c.cfg
   return { prog := ⸨prog| movq ❰.int64 (.ofInt (cfg.rbpOffset i))❱(%rbp), %rsp ⸩
            clobbers := { gprs := [.rsp] } }
 
@@ -264,6 +287,11 @@ The block is `(%rsp - %size)` rounded down to the alignment, and the new `%rsp` 
 minus the outgoing-argument area `O` (a multiple of 16). So the block is below every slot, the
 outgoing arguments of later calls are at `%rsp` below it, and `%rsp` stays 16-byte aligned.
 
+The target is computed and checked before `%rsp` moves: if `%rsp - %size` or the subtraction
+of `O` would wrap below address 0 (an oversized request), the code traps (`ud2`) with `%rsp`
+unchanged. Otherwise the distance `%rsp - target` is an unsigned count, so it cannot be
+mistaken for a move up.
+
 Stack-clash protection: the current `%rsp` is probed first, then `%rsp` moves down a page at a
 time, each page probed, and the final `%rsp` (less than a page further down, the alignment
 padding included) is probed too. So no word is ever more than a page below a touched one, and
@@ -271,8 +299,9 @@ the next `dynAlloc` or call starts from a touched `%rsp`.
 
 `%dst` must differ from `%size`, `%rsp` and `%rbp` (the frame pointer and CFA base); `%size`
 must not be `%rsp`. `lbl` must be a fresh label prefix. -/
-def dynAlloc (cfg : FrameConfig) (size dst : Reg64) (lbl : String) (log2Align : Nat := 4) :
+def dynAlloc (c : CheckedFrameConfig) (size dst : Reg64) (lbl : String) (log2Align : Nat := 4) :
     Except String Fragment := do
+  let cfg := c.cfg
   unless cfg.dynamic do throw "Frame.dynAlloc: the frame has no dynamic area"
   if dst == .rsp || dst == .rbp then
     throw "Frame.dynAlloc: the destination must not be %rsp or %rbp"
@@ -285,24 +314,30 @@ def dynAlloc (cfg : FrameConfig) (size dst : Reg64) (lbl : String) (log2Align : 
   let sz : Reg .W64 := .low size .W64
   let loop := lbl ++ "_probe"
   let done := lbl ++ "_done"
+  let ovf := lbl ++ "_overflow"
   let O := outgoingArea cfg
   return {
     prog := ⸨prog|
         orq $0, (%rsp)
         movq %rsp, %❰d❱
         subq %❰sz❱, %❰d❱
+        jb ❰ovf❱
         andq $❰.int64 (-(.ofNat (2 ^ k)))❱, %❰d❱
         subq $❰.int64 (.ofNat O)❱, %❰d❱
-        subq %rsp, %❰d❱
+        jb ❰ovf❱
+        negq %❰d❱
+        addq %rsp, %❰d❱
       ❰loop❱:
-        cmpq $❰.int64 (-(.ofNat probeInterval))❱, %❰d❱
-        jg ❰done❱
+        cmpq $❰.int64 (.ofNat probeInterval)❱, %❰d❱
+        jb ❰done❱
         subq $❰.int64 (.ofNat probeInterval)❱, %rsp
         orq $0, (%rsp)
-        addq $❰.int64 (.ofNat probeInterval)❱, %❰d❱
+        subq $❰.int64 (.ofNat probeInterval)❱, %❰d❱
         jmp ❰RelRegOrMem.rel (.label loop)❱
+      ❰ovf❱:
+        ud2
       ❰done❱:
-        addq %❰d❱, %rsp
+        subq %❰d❱, %rsp
         orq $0, (%rsp)
         leaq ❰.int64 (.ofNat O)❱(%rsp), %❰d❱
       ⸩
