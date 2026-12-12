@@ -126,12 +126,16 @@ The CFI comes from the same numbers:
 - With one, `movq %rsp, %rbp` is followed by `.cfi_def_cfa_register 6`, and `popq %rbp` by
   `.cfi_def_cfa 7, 8` and `.cfi_restore 6`.
 - Each push is followed by `.cfi_offset`, and each pop by `.cfi_restore`.
-- `Frame.epilogue cfg (last := false)` is an epilogue in the middle of the body. It is
+- `Frame.epilogue c (last := false)` is an epilogue in the middle of the body. It is
   bracketed by `.cfi_remember_state` and `.cfi_restore_state`.
-- `Frame.function cfg name body` checks the configuration (`FrameConfig.check`) and gives the
-  complete item list: label, `.cfi_startproc`, enter, body, epilogue and `.cfi_endproc`.
+- `Frame.function cfg name body` checks the configuration (`FrameConfig.checked`) and gives
+  the complete item list: label, `.cfi_startproc`, enter, body, epilogue and `.cfi_endproc`.
+- The standalone emitters `Frame.enter`, `Frame.leave` and `Frame.epilogue` take a
+  `CheckedFrameConfig` (below), so composing them by hand cannot bypass the check: they never
+  emit an out-of-range immediate (`addq $2147483656, %rsp` for a 2 GiB slot) or a realignment
+  above a page, which the single realignment probe would not cover.
 
-The dynamic area is unverified (TODO, milestone 8). Its operations take a
+The dynamic area is unverified (TODO, milestone 8). Its operations, like the emitters, take a
 `CheckedFrameConfig`: a configuration with a proof that it passes `FrameConfig.check`, built by
 `FrameConfig.checked cfg : Except String CheckedFrameConfig`. So they cannot be used with a
 configuration that `Frame.function` would reject (for example a dynamic, over-aligned one, whose
@@ -195,39 +199,78 @@ covers them now. `e` is the stack the body reserves for callees. `hd` requires
     frame itself is the callee's untouched rest of memory.
   - `FrameInv.of_ret`: the callee's `SysV.Ret` gives back the frame invariant, with the
     callee's update `R'` of the rest of memory.
+- Live slots across calls: `FrameInvS cfg e S R ra t s` is the frame invariant with a
+  caller-chosen separation predicate `S` for the slot area in place of `Owned frameSize B`
+  (`FrameInv` is the instance `S = Owned frameSize B`, by `rfl`: `frameInv_eq`). `S` is
+  typically `Owned k B ⋆ L`: the first `k` bytes the writable outgoing-argument area, `L` the
+  contents of the live spills and locals. `FrameInvS.call_entry` hands the frame, `S` included,
+  to the callee as `FrameMemS cfg S R ra t`, the memory its `SysV.Call` must leave alone, and
+  `FrameInvS.of_ret` takes the callee's `SysV.Ret … (FrameMemS cfg S' R' ra t)` back to
+  `FrameInvS cfg e S' R'`. So a callee whose contract preserves the rest of memory preserves
+  `L`. `FrameInvS.toFrameInv` forgets the contents (given `S ⊢ Owned frameSize B`).
 - `enterVerified` and `leaveVerified` package these as `Verified FrameGhost` fragments.
 
-**Alignment at every call (`LeanX86Asm.Frame.Body`, `LeanX86Asm.Guarded`).**
-`function_correct` constrains only the body's end states. `function_correct_calls` also
-constrains every `call` the procedure executes, as a theorem about the composed program:
+**Calls in the whole program, aligned (`LeanX86Asm.Frame.Body`, `LeanX86Asm.Guarded`).**
+`function_correct` constrains only the body's end states, and is about the procedure on its
+own. `function_correct_calls` is about the procedure inside a whole program, with the procedures
+it calls, and constrains every `call` executed:
 
 - A *guarded run* (`Guarded.lean`) is `Eventually (gstep A e) post init`. Here
   `gstep A e st P` is `step1 e st P` together with `CallGuard A e st`: if the directive at
   `st.pc` is a `call` instruction, `A st.data` holds. So every call executed on the way to
-  `post` satisfies `A`. `GSpec A p P Q` is `FragmentSpec` with guarded runs. It has `seq`,
-  `seq_exit` and `weaken`, and Kraken's `mono_of_zeroSizePrefix`, `append_left` and
-  `append_right` are redone for guarded runs. `GSpec.of_noCalls` turns a `FragmentSpec` of a
-  program with no `call` (`noCalls`, decidable) into a `GSpec`, since the guard is then vacuous.
-- A structured body is a `List BodyPart`. A `.seg p` part is code with no calls, which
-  `BodyPart.ok` checks syntactically. A `.call p` part contains calls. `Frame.call target` is
-  the part for a single direct or indirect `call`. `bodyProg` concatenates the parts.
-- `calls_in_call_parts`: if every part is `ok`, every `call` instruction of `bodyProg parts`
-  lies in a call part.
-- `PartsSpec` chains the parts' specifications through intermediate conditions. A segment
-  needs a `FragmentSpec`. A call part needs a non-leaf configuration, a precondition that
-  implies `FrameInv` (so the segment before it re-establishes the frame invariant), and a
-  `GSpec RspAligned`. `FrameInv.rsp_aligned` gives `%rsp ≡ 0 (mod 16)` at a call that starts
-  the part, and the call rule (`FrameInv.call_entry`/`of_ret`) gives the callee's `SysV.Call`
-  and takes its `SysV.Ret` back to `FrameInv`.
-- `function_correct_calls`: under the hypotheses of `function_correct`, with
-  `PartsSpec … parts (FrameInv R ∧ enterClobbers.Agree t) (FrameInv R' ∧ Q t)` as the body
-  contract, `fnProg cfg (bodyProg parts)` reaches `pc = ra ∧ SysV.Ret … ∧ Q t` by a guarded run
-  `Eventually (gstep RspAligned …)`. The prologue, epilogue, `ret` and segments make no calls
-  (`noCalls_enterProg`, `noCalls_leaveProg`), so `CallGuard.aligned` gives
-  `%rsp ≡ 0 (mod 16)` at every `call` the procedure executes before it returns.
+  `post` satisfies `A`. `GSpec A p P Q` is `FragmentSpec` with guarded runs, with `seq`,
+  `seq_exit`, `weaken` and guarded versions of Kraken's `mono_of_zeroSizePrefix`,
+  `append_left` and `append_right`. `GSpec.of_noCalls` turns a `FragmentSpec` of a program
+  with no `call` (`noCalls`, decidable) into a `GSpec`.
+- `Sub p W i` says `p`, at its layout, is the part of the whole program `W` from index `i`
+  (same labels, directives and addresses). `Sub.left`/`Sub.right` give the layouts an append
+  induces on its parts (`layoutLeft`/`layoutRight`), and `Sub.trans` composes them, so every
+  part of a nested append is a `Sub` of the whole program at its induced layout.
+  `GEventually.of_sub` lifts a guarded run of a label-closed `p` into `W`.
+- `GRun A e a b P Q` is a guarded run of the whole executable `e` from address `a` to address
+  `b`. The code in between need not be label-closed, and the run may leave it (to call a
+  procedure elsewhere in `e`). `GRun.trans` sequences runs. `GRun.of_fragmentSpec` turns the
+  `FragmentSpec` of a label-closed, call-free part (at its induced layout) into a `GRun` of
+  `W` between the part's addresses.
+- The call rule in the whole program. `call_step` steps a `call` at index `j` of any `W`
+  (`geventually_of_interp`): it pushes `ra' = addrOf (j + 1)` and jumps to the target
+  (`interp_callLabel` for `call f`, `interp_callReg` for `call *%r`). The post-call state is
+  `AfterCall ra' s s'`. `call_rule`: from `FrameInvS cfg e S R ra t`, given the callee's
+  contract as a guarded run of `W` from the target to `ra'` (from every `AfterCall` state
+  satisfying its `SysV.Call (e - 8) (FrameMemS cfg S R ra t) ra'`, to its `SysV.Ret` with
+  `FrameMemS cfg S' R' ra t`), the call is a `GRun` from `addrOf j` to `ra'`, ending in
+  `FrameInvS cfg e S' R'`. The call itself is aligned (`FrameInvS.rsp_aligned`).
+- A structured body is a `List BodyPart`. A `.seg p` part is label-closed code with no calls
+  (`BodyPart.ok` checks both). A `.call target` part is a single `call`: `Frame.callLabel f`
+  for `call f`, `Frame.call target` in general. `calls_in_call_parts`: if every part is `ok`,
+  every `call` instruction of `bodyProg parts` is a call part.
+- `PartsSpec cfg e ra t W parts i l P M` chains the parts' specifications, with the parts at
+  index `i` of `W` and `l` the layout `W` induces on `bodyProg parts`, threaded through to each
+  part (as `function_correct` does for an unstructured body). A segment needs a `FragmentSpec`
+  at its induced layout. A call needs a non-leaf frame, a precondition implying `FrameInvS`
+  with some `S` and `R`, its target, and its callee's contract in `W`.
+- `function_correct_calls`: for `W = X ++ (fnProg cfg (bodyProg parts) ++ Y)` at any layout
+  `l`, with `PartsSpec … W parts (X.length + enterProg.length) (bodyLayout l)
+  (FrameInv R ∧ enterClobbers.Agree t) (FrameInv R' ∧ Q t)` as the body contract, the
+  procedure reaches `pc = ra ∧ SysV.Ret … ∧ Q t` by a guarded run of `W`,
+  `Eventually (gstep RspAligned W.toExecutable)`. The prologue, epilogue, `ret` and segments
+  make no calls (`noCalls_enterProg`, `noCalls_leaveProg`), and every call part goes through
+  `call_rule`, so `CallGuard.aligned` gives `%rsp ≡ 0 (mod 16)` at every `call` executed
+  before the procedure returns, its callees' calls included.
 
-Limits: `kstep` drives `step1`, not `gstep`, so a call part's `GSpec` needs its guard proved
-by hand at each call (`CallGuard`). A call to code outside the program is Kraken gap 4.
+`LeanX86Asm/Frame/CallExample.lean` is a complete example. The whole program is a procedure
+with one spill slot followed by a local helper (`frames_ex_helper: ret`). The body is
+
+    movq %rdi, (%rsp); call frames_ex_helper; movq (%rsp), %rax
+
+`ex_correct` proves the procedure returns its argument in `%rax`, with every call aligned. The
+spill survives the call because the slot predicate `Slot rdi B ⋆ Owned 16 (B + 8)` goes to the
+helper inside `FrameMemS` and comes back unchanged. The helper's run (`helper_spec`) is
+Kraken's `ret` step lifted into the whole program through `Sub`.
+
+Limits: `kstep` drives `step1`, not `gstep`. Call-free code gets its guard from
+`GSpec.of_noCalls`, and calls get theirs from `call_rule`. Code in a callee that itself calls
+needs the same structure. A call to code outside the program is Kraken gap 4.
 
 The proofs step each instruction once with `kstep` for an arbitrary register (`push_spec`,
 `pop_spec` and others). They compose these with `FragmentSpec.seq`, by induction over the
@@ -267,10 +310,16 @@ directory):
    ones: quiet dynamic leaf frames of about a page, where a skipped probe would show. Then
    `gen_ovf0` and `gen_ovf1` request sizes that would wrap `%rsp`: all ones, and `%rsp - 8`
    with a 32-byte outgoing area.
+
+   A third of the dynamic frames, and two directed cases, are `live`. They allocate two blocks
+   with no mark or release, write both blocks' ends, and check that the second lies wholly
+   below the first. Then they call the helper (or trap) with both blocks live, check both
+   again, and return without releasing them, so the epilogue must free them.
 2. The functions are linked with `driver.c` and `trampoline.S` using gcc.
 3. The driver checks:
    - Callee-saved preservation. The trampoline loads known values and compares them after
-     the call.
+     the call. It also checks that `%rsp` after the call equals `%rsp` before it, which
+     includes the live cases that return with blocks still allocated.
    - The body's own checks: slot contents and alignment, block alignment and contents, and
      `%rsp` after each release.
    - The helper call count. At each call it checks 16-byte alignment (`__builtin_dwarf_cfa`)

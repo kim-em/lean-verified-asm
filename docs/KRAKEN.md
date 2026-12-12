@@ -73,5 +73,11 @@ The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_e
     `LeanX86Asm/Guarded.lean` defines guarded runs (`gstep`, with a condition at every
     executed `call`) and redoes `mono_of_zeroSizePrefix`, `append_left` and `append_right`
     for them. `function_correct_calls` uses them. Still missing in Kraken: `kstep` drives only
-    `step1`, so a part that makes calls needs its guard proved by hand, and calls out of a
-    fragment are still gap 4.
+    `step1`, so guarded runs are built from call-free pieces (`GSpec.of_noCalls`) and
+    `call_rule`, and calls out of the program are still gap 4.
+14. Kraken has no notion of a program inside a larger one beyond one level of `++`
+    (`append_left`/`append_right` need the *other* part to be label-closed). A part that
+    calls a procedure elsewhere in the program, or a deeply nested part, needs `Sub` (here, in
+    `Guarded.lean`: a program at its induced layout inside a larger one, closed under
+    composition). Kraken also has no lemma that steps a `call` in an abstract program.
+    `call_step` here builds one from `eventually_of_interp` and `store_sep`.
