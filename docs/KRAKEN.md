@@ -23,10 +23,10 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | `lock` prefix | `x64-lock-prefix` | on the fork | stacked on `x64-xadd-cmpxchg`; `lock : Bool` on `Instr.regular` |
 | `%fs:`/`%gs:` segment overrides, `fsBase`/`gsBase` | `x64-fs-segment` | on the fork | `lea` ignores the base; asm runner sets bases with `arch_prctl` |
 | legacy `movd`/`movq`/`movss`/`movsd`/`movapd` | `x64-sse-moves` | on the fork | upper lanes kept (legacy SSE) |
-| symbol modifiers `ConstExpr.sym` (`@GOTPCREL`, `@PLT`, `@tpoff`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@dtpoff`) | `x64-sym-modifiers` | on the fork | merged into `integration` at `4f75e209d`; `usedLabels` excludes modified symbols |
-| AT&T printing `as` assembles to the intended instruction: SDM `nop 2..9`, `%eip` and `addr32`, `.rel k` branches relative to `.` | `fix/att-printer-encodability` | on the fork | `6dc6cf042`, merged at `95c6f418d`; fixes gaps 4 and 6 and integer branch targets (gap 3) |
-| `bt`, `bts`, `btr` | `x64-bt-family` | on the fork | `bbad0b3d0` |
-| `notrack` prefix on `jmp`/`call` | `x64-notrack` | on the fork | `notrack : Bool` on `Operation.jmp`/`call`; the parser rejects it on direct branches (`245316d6e`), the AST does not |
+| symbol modifiers `ConstExpr.sym` (`@GOTPCREL`, `@PLT`, `@tpoff`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@dtpoff`) and `SymbolResolver` | `x64-sym-modifiers`, `x64-resolver-step` | on the fork | merged into `integration` at `4f75e209d` and `02e34ac`; the parser admits PC-relative modifiers only in `(%rip)` displacements and branch targets |
+| AT&T printing `as` assembles to the intended instruction: SDM `nop 2..9`, `%eip` and `addr32`, `.rel k` branches relative to `.` | `fix/att-printer-encodability` | on the fork | `6dc6cf042`, merged at `95c6f418d`; fixes encoder gaps 8, 9 and 11, program-layer gaps 4 and 6, and integer branch targets (program-layer gap 3) |
+| `bt`, `bts`, `btr` | `x64-bt-family` | on the fork | `bbad0b3d0`; shares `MachineData.bitTest` with `btc` |
+| `notrack` prefix on `jmp`/`call` | `x64-notrack` | on the fork | `notrack : Bool` on `Operation.jmp`/`call`; the parser rejects it on direct branches (`245316d6e`), the AST does not (the encoder does) |
 
 Commits made directly on `integration` (interactions between topic branches, carried by the
 second of the two branches when that one is offered upstream):
@@ -52,9 +52,26 @@ Candidates for further fork changes (see `LeanX86Asm/Feasibility/`):
    and reused at any position.
 7. Kraken's `assert!`-in-`run_meta` tests only log a PANIC and never fail the build.
 
+## Kraken gaps found by the encoder (milestone 3)
+
+Status at the pinned `b20d11486`:
+
+8. ~~Printer: `nop N` is read by GNU `as` as a memory operand.~~ Fixed for 1–9 bytes (the SDM's
+   forms); 10 and 11 bytes (GNU `as`'s padding `nop`s) still print as `nop N`, and the oracle
+   spells them itself.
+9. ~~Printer: `%rip`-relative and absolute addresses at 32-bit address size are not
+   expressible.~~ Fixed (`%eip`, `addr32`).
+10. ~~Printer: 8-bit `cbw`/`cwd` print as `cltq`/`cqto`.~~ Fixed (`cbwb`/`cwdb`, which `as`
+    rejects; likewise `leavel`).
+11. ~~Printer: `jmp`/`call` to `.rel (.int64 k)` prints `jmp k`.~~ Fixed (`.`-relative). A
+    `.rel` displacement that is an unanchored symbol prints as `jmp .+5+sym`, which `as`
+    rejects; the oracle leaves those to the round-trip test.
+12. Missing: scalar SSE arithmetic/compares/conversions, `andps`-family bitwise ops (waiting on
+    kim-em/lean-x86-float#1). ~~`notrack`, `bt`/`bts`/`btr`~~ added.
+
 ## Kraken gaps found by the program layer
 
-Candidates for further fork changes (see `LeanX86Asm/Program/X86.lean`). Until each is fixed,
+Numbered separately from the lists above ("program-layer gap N"). Candidates for further fork changes (see `LeanX86Asm/Program/X86.lean`). Until each is fixed,
 `X86.instrIssues` and the checker reject the forms the AT&T printer would print unfaithfully;
 each restriction is lifted when its gap is fixed on the pinned fork commit. Status at the
 pinned `b20d11486`: gaps 4, 6 and 7 fixed (restrictions lifted, checked with `as`/`objdump`),

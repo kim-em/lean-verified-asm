@@ -24,6 +24,26 @@
   `Program.check : Program A → List CheckError` (structural checks). Code models and the link
   model are not done yet.
 
+- Encoder, decoder and checker (milestone 3 except scalar SSE):
+  `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
+  `LeanX86Asm.Decode.decode`, `LeanX86Asm.Check.checkInstr`; every integer family including
+  `bt`/`bts`/`btr` and `notrack`, the legacy SSE moves and packed operations, and the GOT, PLT
+  and TLS relocations (`@GOTPCREL` as `GOTPCREL`/`GOTPCRELX`/`REX_GOTPCRELX` like GNU `as`,
+  `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`); forms and rejection rules in
+  `docs/ENCODING.md`.
+
+## Milestone 3: outstanding
+
+- Scalar SSE arithmetic, comparisons, conversions and bitwise operations: their encodings and
+  oracle coverage wait on the Kraken semantics (kim-em/lean-x86-float#1). Milestone 3 stays
+  open until they land; it lacks nothing else.
+- The full encode–resolve–decode inverse (`decodeList` of `f.resolve L pc` is
+  `normalise L pc i` for every `i` that `encode` accepts) is not proved; it is tracked for
+  milestone 8. `LeanX86Asm/Decode/Proofs.lean` proves `decodeList ∘ encodeNorm` inverse only for
+  fixup-free encodings of `jcc`/`jmp`/`call` to constant displacements, the instructions without
+  operands, and `push`/`pop` of a register; it doesn't cover `lower`, symbol resolution, or the
+  other families, which the round-trip test and the oracle check on generated instances.
+
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
