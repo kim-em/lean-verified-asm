@@ -15,6 +15,10 @@
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit.
   The structured program type with sections and symbols comes in milestone 4.
 
+- Encoder, decoder and checker (this PR): `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …`
+  (bytes plus fixups), `LeanX86Asm.Decode.decode`, `LeanX86Asm.Check.checkInstr`; forms and
+  rejection rules in `docs/ENCODING.md`.
+
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
