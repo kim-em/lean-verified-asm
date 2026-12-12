@@ -138,3 +138,8 @@ srcDir = "tests"
 name = "dynstack-gen"
 root = "DynStackGen"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "hardening-gen"
+root = "HardeningGen"
+srcDir = "tests"
