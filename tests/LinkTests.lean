@@ -346,6 +346,23 @@ example (R : SymbolResolver) (v : UInt64)
       (ChainEnd v s) ⟨s, (@Kraken.Program.toExecutable _ _ chainP chainLay.toLayout).startAddr⟩ :=
   chain_runs R v _ hslot (by unfold RipFits Fits32; decide) chain_pool_fits a Rest s hmem
 
+/-- The encoded pool load at the fixture's PC (`addrOf 2 = 0x1000a`): 8 bytes, as the layout
+says, and its `rip`-relative fixup resolves with the pool label `0x7fffffff` past its end
+(`0x80010011`, displacement bytes `ff ff ff 7f`) and is rejected one byte further, the signed
+32-bit limit of `Encode.RelocKind.range`. -/
+def chainPoolLoad (pool : Int) : Option (Except Encode.ResolveError (List UInt8)) :=
+  match Encode.encode (match Const.loadDir one "l" .mm0 with
+      | .instr i => i | _ => .regular .W64 .W64 .ret false) with
+  | .ok f => some (f.resolve (fun l => if l == "l" then some pool else none) 0x1000a)
+  | .error _ => none
+
+#guard (match chainPoolLoad 0x80010011 with
+  | some (.ok bs) => bs == [0xf2, 0x0f, 0x10, 0x05, 0xff, 0xff, 0xff, 0x7f]
+  | _ => false)
+#guard (match chainPoolLoad 0x80010012 with
+  | some (.error (.overflow ..)) => true
+  | _ => false)
+
 /-- One byte beyond either end of the GOT range is out of range, and the pool label is out of
 range from the start of the pool load: the premises cannot be met from the wrong anchors. -/
 example : ¬ RipFits (0x80010007 : Int64) (addrIn chainP chainLay 1) ∧
