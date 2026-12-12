@@ -48,3 +48,8 @@ srcDir = "tests"
 [[lean_lib]]
 name = "ProgramTests"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "data-oracle"
+root = "DataOracle"
+srcDir = "tests"

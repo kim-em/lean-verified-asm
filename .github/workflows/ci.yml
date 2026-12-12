@@ -69,13 +69,17 @@ jobs:
       - name: CLI smoke test
         run: tests/cli-smoke.sh
 
+      - name: Data oracle (quick)
+        run: tests/data-oracle.sh quick
+
       - name: Audit theorem dependencies
         run: |
-          lake build audit tests
+          lake build audit tests data-oracle
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
           lake exe audit --theorems-only Tests
           lake exe audit ModuleUse
           lake exe audit ProgramTests
+          lake exe audit DataOracle
           lake exe audit Audit
 
       - name: Audit sources for forbidden constructs
