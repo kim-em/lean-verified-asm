@@ -42,5 +42,7 @@ jobs:
         run: tests/data-oracle.sh large "$(date -u +%Y%m%d)"
       - name: Link oracle
         run: tests/link-oracle.sh
+      - name: Code-model mutation check
+        run: tests/link-mutations.py
       - name: Audit
         run: lake build audit && lake exe audit && scripts/audit_source.py

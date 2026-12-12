@@ -15,7 +15,10 @@ TLS (`iePic`), and the negative samples, into a directory. `tests/link-oracle.sh
 linked against it, which interposes its global symbols; the same for the initial-exec library,
 whose `R_X86_64_TPOFF64` GOT relocations must survive linking, so the harness reads
 loader-filled offsets), checks with `readelf -d` that no output has `TEXTREL`, runs the
-harnesses (every access must agree with C), and checks that each
+harnesses (every access must agree with C). The executables are also linked against a provider
+library defining their imports (`provider`; the common symbol is defined there protected), with
+harnesses compiled `-fPIC` so that only the sample can create copy relocations: there must be
+none, and the imports must stay dynamic (`R_X86_64_GLOB_DAT`, `R_X86_64_TPOFF64`). It checks that each
 negative sample, which the checker rejects, also fails to link with `-z text`.
 
 Usage: `link-oracle DIR`.
@@ -38,6 +41,8 @@ def main (args : List String) : IO UInt32 := do
       bad := true
     IO.FS.writeFile s!"{dir}/{name}.s" p.print
     IO.FS.writeFile s!"{dir}/{name}-harness.c" (harness cm)
+    if cm != .pic then IO.FS.writeFile s!"{dir}/{name}-dso-harness.c" (harness cm true)
+  IO.FS.writeFile s!"{dir}/provider.c" provider
   for cm in [CodeModel.pie, .pic] do
     for (name, k, q) in negatives cm do
       unless (q.checkLink cm).map (·.kind) == [k] && q.check.isEmpty do

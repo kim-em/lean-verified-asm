@@ -24,16 +24,24 @@
   `Program.check : Program A → List CheckError` (structural checks).
 - Code models and link model (milestone 4 part 2, branch `m4-link`), documented in `docs/ASM.md`:
   `CodeModel.access`/`tlsModel` and the emitters `CodeModel.dataAddr`, `dataLoad`, `call`,
-  `funcAddr`, `tlsAddr` (`LeanX86Asm.Program.CodeModel`: direct, PC-relative, GOT, PLT;
-  local-exec, initial-exec, general- and local-dynamic TLS), `Program.checkCodeModel` (the
-  code-model rules: no direct references to preemptible or undefined weak symbols, no absolute
-  references in PIE/PIC code or read-only data, TLS models and relaxable forms, the dynamic TLS
-  sequences, `@PLT` only on branches) and `Program.checkLink` (also the emitted relocations);
+  `funcAddr`, `tlsAddr` (`LeanX86Asm.Program.CodeModel`: direct, PC-relative, or through the
+  GOT, calls included; local-exec, initial-exec, general- and local-dynamic TLS),
+  `Program.checkCodeModel` (the code-model rules: no direct references to preemptible, common or
+  undefined weak symbols, no absolute references in PIE/PIC code or read-only data, dynamic
+  relocations only in allocated writable data, no folded references to weak symbols or into
+  mergeable sections, narrow branches bounded, TLS models and the flags-preserving
+  initial-exec form, local-dynamic only in shared libraries, no dynamic TLS for undefined weak
+  symbols, the dynamic TLS sequences, `@PLT` only on branches to present symbols) and
+  `Program.checkLink` (also the emitted relocations);
   `LeanX86Asm.Link.LinkModel` (bindings and interposition including TLS, GOT, PLT entries, TLS
   blocks, the Kraken `SymbolResolver`), the lowering theorems for every destination register
   (`Link.dataAddr_correct`, `dataLoad_correct`, `call_correct`, `funcAddr_correct`,
   `tlsAddr_static_correct`) and the range theorem for emitted relocations
-  (`LeanX86Asm.Program.relocs_ok`); the link oracle (`tests/link-oracle.sh`).
+  (`LeanX86Asm.Program.relocs_ok`); the link oracle (`tests/link-oracle.sh`, including the
+  executables against a provider library, with no copy relocations) and a mutation check of
+  the rules (`tests/link-mutations.py`, nightly). Undefined weak thread-local symbols are
+  rejected (no sound access sequence), and narrow branches whose range the checker cannot bound
+  are over-rejected.
 
 - Encoder, decoder and checker (milestone 3 except scalar SSE):
   `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),

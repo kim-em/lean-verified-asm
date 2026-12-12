@@ -30,6 +30,25 @@ else note "linking nonpic failed"; head -5 nonpic.ld; fi
 if asm pie && gcc -pie -fPIE -Wl,-z,text -o pie pie-harness.c pie.o 2> pie.ld; then
   notextrel pie; run ./pie
 else note "linking pie failed"; head -5 pie.ld; fi
+# The executables again, with their imports from a provider library: no copy relocations, and
+# the imports stay dynamic.
+dynamic() {
+  local r; r=$(readelf -rW "$1")
+  if grep -q R_X86_64_COPY <<< "$r"; then note "$1 has copy relocations"; fi
+  for s in lx_ext_data lx_ext_fn lx_comm; do
+    grep -Eq "R_X86_64_(GLOB_DAT|64) .* $s \+" <<< "$r" || note "$1: no dynamic relocation for $s"
+  done
+  grep -Eq "R_X86_64_TPOFF64 .* lx_tls_ext \+" <<< "$r" || note "$1: no R_X86_64_TPOFF64 for lx_tls_ext"
+}
+if gcc -shared -fPIC -o libprov.so provider.c 2> prov.ld; then
+  for m in nonpic pie; do
+    if [ "$m" = nonpic ]; then fl=(-no-pie); else fl=(-pie); fi
+    if gcc "${fl[@]}" -fPIC -Wl,-z,text -o "$m-dso" "$m-dso-harness.c" "$m.o" -L. -lprov \
+        -Wl,-rpath,"$tmp" 2> "$m-dso.ld"; then
+      dynamic "$m-dso"; run "./$m-dso"
+    else note "linking $m-dso failed"; head -5 "$m-dso.ld"; fi
+  done
+else note "building libprov.so failed"; head -5 prov.ld; fi
 # PIC: a shared library, and a PIE harness linked against it that interposes its globals.
 if asm pic && gcc -shared -Wl,-z,text -o liblx.so pic.o 2> pic.ld &&
     gcc -pie -fPIE -Wl,-z,text -o pic pic-harness.c -L. -llx -Wl,-rpath,"$tmp" 2>> pic.ld; then
@@ -57,6 +76,6 @@ for s in neg-*.s; do
 done
 
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; $nneg rejected samples fail to link)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; $nneg rejected samples fail to link)"
 fi
 exit $fail
