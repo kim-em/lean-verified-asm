@@ -188,3 +188,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 * Instances the printer can't express are round-tripped but not given to `as`: `%rip` and absolute
   addresses at a 32-bit address size, and `nop` of length > 1 (Kraken prints `nop 5`, which GNU
   `as` reads as a memory operand).
+* `LeanX86Asm/Decode/Proofs.lean` proves `Inverts` (the encoder accepts the instruction, emits no
+  fixups, and `decodeList` of its bytes gives back the instruction and its length) for `jcc`, `jmp`
+  and `call` to every in-range constant displacement in both branch forms, for the instructions
+  without operands (including `nop` of every length), and for `push`/`pop` of every register at
+  both operand sizes. The other families are covered by the round-trip test and the oracle only.
