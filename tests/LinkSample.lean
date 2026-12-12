@@ -1,0 +1,190 @@
+/-
+Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+Released under the MIT licence, see the LICENSE file.
+-/
+import LeanX86Asm.Program.CodeModel
+import LeanX86Asm.Program.Print
+
+/-!
+# Code-model sample programs
+
+`sample cm` is a program that reaches every kind of symbol (undefined, global, hidden, local;
+data, functions, thread-local) by every reference kind, using the `CodeModel` constructors for
+`cm`, plus absolute data words in writable data. Each access is a function returning its result
+in `%rax`, which a C harness (`harness cm`) calls and compares with what C computes. Under `pic`
+the harness, an executable linked against the shared library, also defines (interposes) the
+library's global symbols. Used by `tests/LinkTests.lean` (checker) and the link oracle
+(`tests/LinkOracle.lean`, run by `tests/link-oracle.sh`).
+
+`negatives cm` are single-reference programs the code-model checker rejects under `pie` or `pic`,
+which the linker must also reject (`-z text`, or a relocation it cannot use).
+-/
+
+open LeanX86Asm
+
+namespace LinkSample
+
+def ins (op : Operation .W64) : Item x86_64 := .instr (.regular .W64 .W64 op false)
+def ret : Item x86_64 := ins .ret
+def rsp (k : Int64) (add : Bool) : Item x86_64 :=
+  if add then ins (.add (.reg (.low .rsp .W64)) (.imm (.int64 k)))
+  else ins (.sub (.reg (.low .rsp .W64)) (.imm (.int64 k)))
+
+def fnSym (n : String) (b : Binding := .global) (v : Visibility := .default) : Symbol :=
+  { name := n, binding := b, visibility := v, type := .function,
+    definition := some (.atLabel (.untilLabel s!".Lend_{n}")) }
+
+/-- A function `n` with body `body` (ending in `ret`). -/
+def fn (n : String) (body : List (Item x86_64)) : List (Item x86_64) :=
+  [Item.align 4, Item.label n] ++ body ++ [Item.label s!".Lend_{n}"]
+
+/-- The data symbols: name, binding, visibility, defined here (in `.data`, with this value). -/
+def dataSyms : List (String × Binding × Visibility × Option Int) :=
+  [("lx_ext_data", .global, .default, none),
+   ("lx_glob_data", .global, .default, some 0x1111),
+   ("lx_hid_data", .global, .hidden, some 0x2222),
+   ("lx_loc_data", .«local», .default, some 0x3333)]
+
+/-- The functions called: name, binding, visibility, defined here (returning this value). -/
+def fnSyms : List (String × Binding × Visibility × Option Int64) :=
+  [("lx_ext_fn", .global, .default, none),
+   ("lx_glob_fn", .global, .default, some 7),
+   ("lx_hid_fn", .global, .hidden, some 8),
+   ("lx_loc_fn", .«local», .default, some 9)]
+
+/-- The thread-local symbols: name, binding, visibility, defined here (in `.tdata`). -/
+def tlsSyms : List (String × Binding × Visibility × Option Int) :=
+  [("lx_tls_ext", .global, .default, none),
+   ("lx_tls_glob", .global, .default, some 0x55),
+   ("lx_tls_hid", .global, .hidden, some 0x66),
+   ("lx_tls_loc", .«local», .default, some 0x77)]
+
+def symbols (cm : CodeModel) : List Symbol :=
+  dataSyms.map (fun (n, b, v, d) =>
+    { name := n, binding := b, visibility := v, type := .object,
+      definition := d.map fun _ => .atLabel (.bytes 8) 3 }) ++
+  fnSyms.map (fun (n, b, v, d) => match d with
+    | some _ => fnSym n b v
+    | none => { name := n, binding := b, visibility := v, type := .function }) ++
+  tlsSyms.map (fun (n, b, v, d) =>
+    { name := n, binding := b, visibility := v, type := .tlsObject,
+      definition := d.map fun _ => .atLabel (.bytes 8) 3 }) ++
+  [{ name := "lx_ptrs", type := .object, definition := some (.atLabel (.bytes 24) 3) }] ++
+  (if cm == .pic then [{ name := Emit.tlsGetAddr, type := .function }] else []) ++
+  -- The access functions.
+  (accessors.map fun n => fnSym n)
+where
+  accessors : List String :=
+    dataSyms.flatMap (fun (n, _) => [s!"{n}_addr", s!"{n}_load"]) ++
+    fnSyms.flatMap (fun (n, _) => [s!"{n}_addr", s!"{n}_call"]) ++
+    tlsSyms.map (fun (n, _) => s!"{n}_tls")
+
+/-- Calls keep the stack 16-byte aligned. -/
+def aligned (body : List (Item x86_64)) : List (Item x86_64) :=
+  [rsp 8 false] ++ body ++ [rsp 8 true, ret]
+
+def text (cm : CodeModel) : List (Item x86_64) :=
+  let syms := symbols cm
+  let pre := cm.preemptibleName syms
+  (fnSyms.flatMap fun (n, _, _, d) => match d with
+    | some v => fn n [ins (.mov (.reg (.low .rax .W64)) (.imm (.int64 v))), ret]
+    | none => []) ++
+  (dataSyms.flatMap fun (n, _) =>
+    fn s!"{n}_addr" (Emit.items (cm.dataAddr (pre n) n .rax) ++ [ret]) ++
+    fn s!"{n}_load" (Emit.items (cm.dataLoad (pre n) n .rax) ++ [ret])) ++
+  (fnSyms.flatMap fun (n, _) =>
+    fn s!"{n}_addr" (Emit.items (cm.funcAddr (pre n) n .rax) ++ [ret]) ++
+    fn s!"{n}_call" (aligned (Emit.items (cm.call (pre n) n)))) ++
+  (tlsSyms.flatMap fun (n, _) =>
+    let m := cm.tlsModel (pre n)
+    let body := Emit.items (cm.tlsAddr (pre n) n .rax)
+    fn s!"{n}_tls" (match m with
+      | .localExec | .initialExec => body ++ [ret]
+      | .generalDynamic | .localDynamic => aligned body))
+
+def data : List (Item x86_64) :=
+  (dataSyms.flatMap fun (n, _, _, d) => match d with
+    | some v => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList
+    | none => []) ++
+  -- Absolute 64-bit words in writable data: dynamic relocations in `pie` and `pic`.
+  [Item.align 3, Item.label "lx_ptrs", Item.symAbs 8 "lx_ext_data" 0, Item.symAbs 8 "lx_glob_fn" 0,
+   Item.symAbs 8 "lx_loc_data" 0]
+
+def tdata : List (Item x86_64) :=
+  tlsSyms.flatMap fun (n, _, _, d) => match d with
+    | some v => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList
+    | none => []
+
+def sample (cm : CodeModel) : Program x86_64 :=
+  { sections := [⟨.text, text cm⟩, ⟨.data, data⟩, ⟨.tdata, tdata⟩], symbols := symbols cm }
+
+/-! ## The C harness -/
+
+/-- The harness: defines the undefined symbols (and, under `pic`, interposes the global ones),
+calls every accessor and compares. Exits 0 when all agree. -/
+def harness (cm : CodeModel) : String :=
+  let pic := cm == .pic
+  let decls := String.join <|
+    (dataSyms.map fun (n, _) => s!"extern long *{n}_addr(void); extern long {n}_load(void);\n") ++
+    (fnSyms.map fun (n, _) => s!"extern void *{n}_addr(void); extern long {n}_call(void);\n") ++
+    (tlsSyms.map fun (n, _) => s!"extern long *{n}_tls(void);\n") ++
+    ["extern void *lx_ptrs[3];\n"]
+  -- Definitions in the executable: the undefined symbols, and the interposed globals in `pic`.
+  let defs := String.join <|
+    ["long lx_ext_data = 0x4444;\n", "long lx_ext_fn(void) { return 42; }\n",
+     "__thread long lx_tls_ext = 0x88;\n"] ++
+    (if pic then ["long lx_glob_data = 0x5555;\n", "long lx_glob_fn(void) { return 1007; }\n",
+       "__thread long lx_tls_glob = 0x99;\n"]
+     else ["extern long lx_glob_data;\n", "extern long lx_glob_fn(void);\n",
+       "extern __thread long lx_tls_glob;\n"])
+  let check (c : String) : String := s!"  if (!({c})) \{ printf(\"FAIL: %s\\n\", \"{c}\"); bad = 1; }\n"
+  let checks := String.join <|
+    [check "lx_ext_data_addr() == &lx_ext_data", check "lx_ext_data_load() == lx_ext_data",
+     check "lx_glob_data_addr() == &lx_glob_data", check "lx_glob_data_load() == lx_glob_data",
+     check "*lx_hid_data_addr() == 0x2222", check "lx_hid_data_load() == 0x2222",
+     check "*lx_loc_data_addr() == 0x3333", check "lx_loc_data_load() == 0x3333",
+     check "lx_ext_fn_call() == 42", check "lx_ext_fn_addr() == (void *)lx_ext_fn",
+     check "lx_glob_fn_addr() == (void *)lx_glob_fn",
+     check s!"lx_glob_fn_call() == {if pic then 1007 else 7}",
+     check "lx_hid_fn_call() == 8", check "lx_loc_fn_call() == 9",
+     check "((long (*)(void))lx_hid_fn_addr())() == 8",
+     check "((long (*)(void))lx_loc_fn_addr())() == 9",
+     check "lx_ptrs[0] == (void *)&lx_ext_data", check "lx_ptrs[1] == lx_glob_fn_addr()",
+     check "lx_ptrs[2] == (void *)lx_loc_data_addr()",
+     check "lx_tls_ext_tls() == &lx_tls_ext", check "lx_tls_glob_tls() == &lx_tls_glob",
+     check "*lx_tls_hid_tls() == 0x66", check "*lx_tls_loc_tls() == 0x77"] ++
+    (if pic then [check "lx_glob_data == 0x5555", check "lx_tls_glob == 0x99"]
+     else [check "lx_glob_data == 0x1111", check "lx_tls_glob == 0x55"])
+  "#include <stdio.h>\n" ++ decls ++ defs ++
+  "int main(void) {\n  int bad = 0;\n" ++ checks ++ "  return bad;\n}\n"
+
+/-! ## Rejected references -/
+
+def movAbs (l : String) : Item x86_64 := ins (.mov (.reg (.low .rax .W64)) (.imm (.label l)))
+def leaRip (l : String) : Item x86_64 :=
+  ins (.lea (.low .rax .W64) (Emit.ripRel (.label l)))
+
+/-- One-reference programs `checkCodeModel cm` rejects, with the error and a name. -/
+def negatives (cm : CodeModel) : List (String × ErrorKind × Program x86_64) :=
+  let d : Symbol :=
+    { name := "lx_d", binding := .«local», type := .object, definition := some (.atLabel (.bytes 8)) }
+  let g : Symbol := { name := "lx_g", type := .object, definition := some (.atLabel (.bytes 8)) }
+  let base : List Symbol := [d, g, fnSym "lx_f"]
+  let prog (text other : List (Item x86_64)) (sec : SectionName := .data) : Program x86_64 :=
+    { sections := [⟨.text, fn "lx_f" (text ++ [ret])⟩,
+        ⟨.data, [Item.align 3, Item.label "lx_d", Item.int 8 1, Item.label "lx_g", Item.int 8 2]⟩,
+        ⟨sec, other⟩],
+      symbols := base }
+  match cm with
+  | .nonPic => []
+  | .pie =>
+    [("abs-imm", .absoluteInPic "lx_d", prog [movAbs "lx_d"] []),
+     ("abs-rodata", .absoluteInPic "lx_d", prog [] [Item.symAbs 8 "lx_d" 0] .rodata),
+     ("abs32-data", .absoluteInPic "lx_d", prog [] [Item.symAbs 4 "lx_d" 0])]
+  | .pic =>
+    [("abs-imm", .absoluteInPic "lx_d", prog [movAbs "lx_d"] []),
+     ("direct-preemptible", .preemptibleDirect "lx_g", prog [leaRip "lx_g"] []),
+     ("abs32-data", .absoluteInPic "lx_d", prog [] [Item.symAbs 4 "lx_d" 0]),
+     ("abs-rodata", .absoluteInPic "lx_d", prog [] [Item.symAbs 8 "lx_d" 0] .rodata)]
+
+end LinkSample
