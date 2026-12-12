@@ -73,6 +73,9 @@ data word (`Ref`) is classified by its field; the rules are:
   label at the same place names the original storage);
 * no folded reference (a label difference, or a PC-relative reference `as` resolves) to a label
   in a mergeable section, whose entries `ld` may merge or move (`mergeFolded`);
+* a label difference folded into an instruction field provably fits it (`foldedOutOfRange`,
+  `diffFits`; the span bounds are cumulative per fragment, `cumBounds`, so the checks are
+  linear);
 * no symbolic `(%eip)` operand under `pie` and `pic`: the address is truncated to 32 bits
   (`eipReference`);
 * under `pie` and `pic`, absolute references (`R_X86_64_32`, `_32S`, `_64`, and the narrow ones)
@@ -544,30 +547,73 @@ def Program.symInfo (p : Program x86_64) (cm : CodeModel) (sec : SectionName) (l
     SymInfo :=
   SymInfo.of (Check.labelDefs p).1 p.symbols cm sec l
 
-/-- An upper bound on the encoded size of an item (as in `Check.sectionBounds`). -/
-def Item.maxSize : Item x86_64 → Nat
-  | .kraken (.instr _) => x86_64.maxInstrSize
-  | .kraken (.byteArray b) => b.size
-  | .kraken (.word w _) => w
-  | .kraken (.label _) => 0
-  | .zero n => n
-  | .align k => 2 ^ k - 1
-  | .loc .. | .cfi _ => 0
+/-- An upper bound on the encoded size of an item (as in `Check.sectionBounds`), or `none` for
+an alignment beyond `maxLog2Align` (which `Program.check` rejects; its span is unbounded). -/
+def Item.maxSize : Item x86_64 → Option Nat
+  | .kraken (.instr _) => some x86_64.maxInstrSize
+  | .kraken (.byteArray b) => some b.size
+  | .kraken (.word w _) => some w
+  | .kraken (.label _) => some 0
+  | .zero n => some n
+  | .align k => if k ≤ maxLog2Align then some (2 ^ k - 1) else none
+  | .loc .. | .cfi _ => some 0
 
-/-- Whether the narrow PC-relative field (`n` bytes) of the instruction at index `i` of `items`,
-which `as` resolves to the label `l` with addend `a`, provably holds the displacement: `l` is
-in the same list of items, and the largest distance the items in between allow (each
-instruction counting `maxInstrSize`, the referring one included for a backward reference) is
-within the signed `n`-byte range. -/
-def narrowInRange (items : List (Item x86_64)) (i n : Nat) (l : Kraken.Label) (a : Int) : Bool :=
-  let sizes := items.map Item.maxSize
-  let sum (lo hi : Nat) : Nat := ((sizes.drop lo).take (hi - lo)).sum
-  let lim : Int := 2 ^ (8 * n - 1)
-  match items.findIdx? (fun it => match it with | .kraken (.label l') => l' == l | _ => false) with
-  | none => false
-  | some j =>
-    if j > i then (sum (i + 1) j : Int) + a.natAbs < lim
-    else (sum j (i + 1) : Int) + a.natAbs ≤ lim
+/-- Cumulative size bounds of a list of items: entry `k` bounds the size of the first `k` items
+(`none` from an unbounded alignment on). One pass, so that span bounds are constant-time. -/
+def cumBounds (items : List (Item x86_64)) : Array (Option Nat) :=
+  items.foldl (init := #[some 0]) fun acc it =>
+    acc.push (do let c ← acc.back?.join; let n ← it.maxSize; return c + n)
+
+/-- A bound on the size of the items from index `lo` (inclusive) to `hi` (exclusive). -/
+def spanBound (cum : Array (Option Nat)) (lo hi : Nat) : Option Nat := do
+  let a ← cum[lo]?.join
+  let b ← cum[hi]?.join
+  return b - a
+
+/-- Whether a value in `[lo, hi]` fits field `f` as `as` checks it: a signed field of `n` bytes
+holds `[-2 ^ (8n-1), 2 ^ (8n-1))`, an unsigned one also up to `2 ^ (8n) - 1` (`as` accepts
+both signs there); a PC-relative one is signed. -/
+def Field.fits (f : Field) (lo hi : Int) : Bool :=
+  let (n, signed) := match f with
+    | .abs n s => (n, s)
+    | .pcrel n => (n, true)
+  let h : Int := if signed then 2 ^ (8 * n - 1) - 1 else 2 ^ (8 * n) - 1
+  let l : Int := -(2 ^ (8 * n - 1) : Int)
+  decide (l ≤ lo) && decide (hi ≤ h)
+
+/-- Whether the narrow PC-relative field (`n` bytes) of the instruction at index `i` of section
+fragment `si`, which `as` resolves to the label `l` (defined at `ldef`) with addend `a`,
+provably holds the displacement: `l` is in the same fragment, and the largest distance the
+items in between allow (`cum`; each instruction counting `maxInstrSize`, the referring one
+included for a backward reference) is within the signed `n`-byte range. -/
+def narrowInRange (cum : Array (Option Nat)) (si i n : Nat) (ldef : Option Check.LabelDef)
+    (a : Int) : Bool :=
+  match ldef.map (·.pos) with
+  | some (Pos.item si' j) =>
+    si' == si && match (if j > i then spanBound cum (i + 1) j else spanBound cum j (i + 1)) with
+      | some d => if j > i then Field.fits (.pcrel n) 0 (d + a.natAbs)
+                  else Field.fits (.pcrel n) (-(d + a.natAbs : Int)) 0
+      | none => false
+  | _ => false
+
+/-- Whether the folded difference `a - b` in field `f` provably fits: with both labels in the
+same fragment, by the span between them (and its sign); otherwise by the bound on their
+section's size (`bounds`, from `Check.sectionBounds`). -/
+def diffFits (cums : Array (Array (Option Nat))) (bounds : Std.HashMap String Nat)
+    (defs : Std.HashMap String Check.LabelDef) (f : Field) (a b : Kraken.Label) : Bool :=
+  match defs[a]?, defs[b]? with
+  | some da, some db =>
+    match da.pos, db.pos with
+    | .item sa ja, .item sb jb =>
+      if sa == sb then
+        let cum := cums[sa]?.getD #[]
+        if ja ≥ jb then (spanBound cum jb ja).any fun d => f.fits 0 d
+        else (spanBound cum ja jb).any fun d => f.fits (-(d : Int)) 0
+      else
+        let d : Int := bounds.getD da.sec.name 0
+        f.fits (-d) d
+    | _, _ => false
+  | _, _ => false
 
 open Check in
 /-- The code-model errors of a program under `cm` (see the module documentation); `iePic`
@@ -576,8 +622,11 @@ hold. -/
 def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool := false) :
     List CheckError :=
   let defs := (labelDefs p).1
+  let cums : Array (Array (Option Nat)) := (p.sections.map fun s => cumBounds s.items).toArray
+  let bounds := sectionBounds p
   p.sections.zipIdx.flatMap fun (s, si) =>
     let arr := s.items.toArray
+    let cum := cums[si]?.getD #[]
     s.items.zipIdx.flatMap fun (it, ii) =>
       let pos := Pos.item si ii
       let info := SymInfo.of defs p.symbols cm s.name
@@ -598,10 +647,21 @@ def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool :
           match r.field with
           | .pcrel n =>
             if n < 4 && r.mod.isNone && r.resolvedByAs (info r.sym) &&
-                !narrowInRange s.items ii n r.sym r.addend then
+                !narrowInRange cum si ii n defs[r.sym]? r.addend then
               some ⟨pos, .narrowReference r.sym⟩
             else none
           | .abs .. => none
+        | _ => []
+      -- A label difference `as` folds into an instruction field must fit it (data words: the
+      -- structural checker).
+      let foldedRange : List CheckError := match it with
+        | .kraken (.instr i) =>
+          let aw := match i with | .regular aw .. | .avx aw .. => aw
+          (X86.instrConsts i).filterMap fun
+            | (c, .sub (.label a) (.label b)) =>
+              if diffFits cums bounds defs (X86.ctxField aw (X86.isNarrowLea i) c) a b then none
+              else some ⟨pos, .foldedOutOfRange a b⟩
+            | _ => none
         | _ => []
       let ieForm : List CheckError := match it with
         | .kraken (.instr i) =>
@@ -616,7 +676,7 @@ def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool :
         | some m@(.tlsgd) | some m@(.tlsld) =>
           if r.inCode && !X86.tlsSequenceAt arr ii m then [⟨pos, .tlsSequence r.sym⟩] else []
         | _ => []) ++
-      ieForm ++ narrow ++
+      ieForm ++ narrow ++ foldedRange ++
       diffs.flatMap fun (a, b) =>
         [a, b].filterMap (fun x =>
           if (info x).pre then

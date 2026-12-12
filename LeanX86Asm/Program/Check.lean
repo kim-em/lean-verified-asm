@@ -229,6 +229,10 @@ field. -/
   own section) involving a label in a mergeable (`SHF_MERGE`) section: `ld` may merge or move
   its entries independently, so the folded value need not hold after linking. -/
   | mergeFolded (l : String)
+  /-- A label difference `a - b` that `as` folds into an instruction field (an immediate or
+  displacement) which the checker cannot show holds it: `as` rejects the value ("value of 256
+  too large for field of 1 byte"). -/
+  | foldedOutOfRange (a b : String)
   /-- An instruction with a symbolic operand that the encoder cannot encode, so its relocations
   are not known (`LeanX86Asm.Link.Relocs`). -/
   | unencodedReference (l : String)

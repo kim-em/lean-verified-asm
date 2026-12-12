@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # Mutation check of the code-model rules: disables each rule (or emitter choice) in turn and
-# checks that `lake build LinkTests` fails, i.e. that the unit tests catch it. Restores every
-# file. Usage: tests/link-mutations.py (from anywhere in the repository).
-import subprocess, sys, os
+# checks that a `#guard` of tests/LinkTests.lean fails. A mutation counts as caught only then;
+# any other build error (compilation, dependency, toolchain) is reported as a build failure, and
+# both a surviving mutation and a build failure fail the script. Restores every file.
+# Usage: tests/link-mutations.py (from anywhere in the repository).
+import os, re, subprocess, sys
 W=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CM=W+'/LeanX86Asm/Program/CodeModel.lean'; B=W+'/LeanX86Asm/Program/Basic.lean'
 muts=[
@@ -16,23 +18,57 @@ muts=[
  ('diff-subtrahend', CM, '[a, b].filterMap (fun x =>', '[a].filterMap (fun x =>'),
  ('merge-diff', CM, 'if defs[a]?.any (·.sec.flags.merge) || defs[b]?.any (·.sec.flags.merge) then', 'if false then'),
  ('merge-pcrel', CM, '(if sec.flags.merge then some (.mergeFolded l) else none)', 'none'),
- ('rel8-range', CM, '!narrowInRange s.items ii n r.sym r.addend', 'false'),
+ ('rel8-range', CM, '!narrowInRange cum si ii n defs[r.sym]? r.addend', 'false'),
+ ('align-unbounded', CM, 'if k ≤ maxLog2Align then some (2 ^ k - 1) else none', 'if k ≤ maxLog2Align then some (2 ^ k - 1) else some 0'),
+ ('folded-range', CM, 'if diffFits cums bounds defs (X86.ctxField aw (X86.isNarrowLea i) c) a b then none', 'if true then none'),
  ('nullable-plt', CM, 'else if si.nullable then some (.nullableDirect l)\n    else if r.addend', 'else if false then some (.nullableDirect l)\n    else if r.addend'),
  ('got-call', CM, '  | .got => [callMem (ripRel (.sym .got sym))]', '  | .got => [callq (.sym .plt sym)]'),
 ]
 env=dict(os.environ)
-ok=True
-for name,f,old,new in muts:
-    src=open(f).read()
-    assert src.count(old)==1, name
-    open(f,'w').write(src.replace(old,new))
+GUARD=re.compile(r'^error: tests/LinkTests\.lean:\d+:\d+: Expression$')
+
+def build():
+    """Builds LinkTests; returns (return code, failed guards, other errors)."""
+    r = subprocess.run(['lake', 'build', 'LinkTests'], cwd=W, env=env, capture_output=True,
+                       text=True)
+    lines = (r.stdout + r.stderr).splitlines()
+    guards = [l for l in lines if GUARD.match(l)]
+    other = [l for l in lines if l.startswith('error:') and not GUARD.match(l)
+             and l not in ('error: build failed',)]
+    return r.returncode, guards, other
+
+# The unmutated tree must build and pass, or nothing below means anything.
+rc, guards, other = build()
+if rc != 0 or guards or other:
+    print(f'link-mutations: FAIL, the unmutated build fails (exit {rc}):')
+    for l in (guards + other)[:10]: print('  ' + l)
+    sys.exit(2)
+
+caught, survived, broken = [], [], []
+for name, f, old, new in muts:
+    src = open(f).read()
+    if src.count(old) != 1:
+        print(f'{name}: BUILD-FAILURE (mutation site not found once in {os.path.relpath(f, W)})')
+        broken.append(name); continue
+    open(f, 'w').write(src.replace(old, new))
     try:
-        r=subprocess.run(['lake','build','LinkTests'],cwd=W,env=env,capture_output=True,text=True)
-        caught = r.returncode!=0
-        guards=[l for l in r.stdout.splitlines() if l.startswith('error: tests/')]
-        print(f'{name}: {"caught" if caught else "NOT CAUGHT"} ({len(guards)} test errors)', flush=True)
-        ok = ok and caught
+        rc, guards, other = build()
     finally:
-        open(f,'w').write(src)
-print(f'link-mutations: {"ok, all " + str(len(muts)) + " mutations caught" if ok else "FAIL, a mutation survived"}')
-sys.exit(0 if ok else 1)
+        open(f, 'w').write(src)
+    if other:
+        # A compile, dependency or toolchain failure: no evidence that a test caught it.
+        print(f'{name}: BUILD-FAILURE (exit {rc}; {len(other)} non-guard errors, e.g. {other[0]})')
+        broken.append(name)
+    elif guards:
+        print(f'{name}: caught by {len(guards)} LinkTests guard(s), e.g. {guards[0][7:].split(": ")[0]}')
+        caught.append(name)
+    else:
+        print(f'{name}: NOT CAUGHT (exit {rc}, no LinkTests guard failed)')
+        survived.append(name)
+    sys.stdout.flush()
+
+if survived or broken:
+    print(f'link-mutations: FAIL, {len(survived)} survived, {len(broken)} build failures, '
+          f'{len(caught)} caught')
+    sys.exit(1)
+print(f'link-mutations: ok, all {len(caught)} mutations caught by LinkTests guards')

@@ -604,8 +604,18 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
   items and the largest distance the items in between allow fits the signed field
   (`narrowInRange`: instructions count `maxInstrSize`, 15 bytes, the branch itself included for
   a backward one; alignments `2 ^ k − 1`). It over-rejects branches that are in range but whose
-  bound is not, and branches to a label in another fragment of the same section. For data words
-  the structural checker already bounds the displacement by the section size.
+  bound is not, and branches to a label in another fragment of the same section, or across an
+  alignment beyond `maxLog2Align` (an unbounded span; `Program.check` rejects such alignments
+  anyway). The bounds are cumulative per section fragment (`cumBounds`), so the check is linear
+  in the program size (the link oracle times 16000 adjacent branches). For data words the
+  structural checker already bounds the displacement by the section size.
+* `foldedOutOfRange`: a label difference `a - b` that `as` folds into an instruction field (an
+  immediate or displacement) must provably fit it: by the cumulative bounds when both labels
+  are in one fragment (with the sign their order gives), else by their section's size bound.
+  `as` rejects `shlq $.Lb-.La, %rax` with the labels 256 bytes apart ("value of 256 too large
+  for field of 1 byte"; 255 is accepted). A negative difference is checked against the signed
+  range, an over-rejection for unsigned fields (`as` accepts down to `−255` in one byte).
+  Folded data words are the structural checker's (`wordOutOfRange`).
 * `replaceableFolded`: no same-section `w - .` word or label difference `w - .Lx` or `.Lx - w`
   for a weak `w`. `as` folds them, but a strong definition in another object may replace `w`
   at static link time (with a strong `w` in a second object, `.quad .Lobj - w` kept its folded
@@ -679,8 +689,9 @@ common symbol), with the harnesses compiled `-fPIC`: the oracle checks that ther
 checks that each negative sample, which the checker rejects, fails to link: absolute
 references in PIE/PIC, a direct reference to a preemptible or undefined weak symbol, `jrcxz` to
 a global symbol out of reach, `leaq s@gottpoff(%rip)` in a PIE, and a `.quad t@dtpoff` in code.
-`tests/link-mutations.py` disables each code-model rule in turn and checks that the unit tests
-catch it (run nightly).
+`tests/link-mutations.py` disables each code-model rule in turn and checks that a `LinkTests`
+guard fails (run nightly). It counts a mutation as caught only when a guard fails; any other
+build error, or a failing unmutated build, is a separate failure of the script.
 
 ## Link model
 
@@ -745,7 +756,12 @@ is register `r`'s value) hold under `Wf` and the loader assumptions:
 * `call_correct`: the code jumps to `bind sym` (through the GOT slot for an indirect `sym`),
   with `%rsp` decremented by 8, the return address (`ret`, the address after the call) in the
   8 bytes at the new `%rsp` (`retBytes ret`), and the rest of memory as it was (the frame
-  `Rest`, and the GOT slot);
+  `Rest`, and the GOT slot). The return address assumes `ld`'s call relaxation keeps the call
+  at the end of the six bytes: when `sym` binds locally `ld` rewrites
+  `call *sym@GOTPCREL(%rip)` to a five-byte direct call plus one byte of padding, chosen by
+  `-z call-nop=…`. Supported: `prefix-addr` (`addr32 call`, the x86-64 default) and
+  `prefix-BYTE` (e.g. `cs call`). Not supported: `suffix-nop` and `suffix-BYTE`
+  (`call; nop`), where the pushed address is one byte before `ret` (probed with GNU `ld` 2.41);
 * `tlsAddr_static_correct`: whenever the TLS model is static (local-exec or initial-exec:
   under `nonPic` and `pie`, `tlsModel_exec`, and under `pic` with `iePic`), the code leaves the
   symbol's address in this thread, `tlsAddr sym`, in `dst`. It is stated for the sequence of the

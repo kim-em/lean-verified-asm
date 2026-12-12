@@ -43,6 +43,18 @@ def main (args : List String) : IO UInt32 := do
     IO.FS.writeFile s!"{dir}/{name}-harness.c" (harness cm)
     if cm != .pic then IO.FS.writeFile s!"{dir}/{name}-dso-harness.c" (harness cm true)
   IO.FS.writeFile s!"{dir}/provider.c" provider
+  -- Performance smoke test: 16000 short branches, each to the next item, checked quickly.
+  let n := 16000 + (args.length - args.length)
+  let t0 ← IO.monoMsNow
+  let errs ← IO.lazyPure fun _ => (branchPairs n).check ++ (branchPairs n).checkLink .pie
+  let t1 ← IO.monoMsNow
+  unless errs.isEmpty do
+    IO.eprintln s!"FAIL branch pairs: checker errors {errs.take 3}"
+    bad := true
+  if t1 - t0 > 2000 then
+    IO.eprintln s!"FAIL branch pairs: checking {n} short branches took {t1 - t0} ms"
+    bad := true
+  IO.println s!"link-oracle: checked {n} short branches in {t1 - t0} ms"
   for cm in [CodeModel.pie, .pic] do
     for (name, k, q) in negatives cm do
       unless (q.checkLink cm).map (·.kind) == [k] && q.check.isEmpty do

@@ -343,3 +343,38 @@ def weakF (v : Visibility) : Symbol := { name := "wf", binding := .weak, visibil
 -- A PC-relative word `as` folds within a mergeable section.
 #guard kindsCM .pie [⟨.rodataCst8, [Item.label ".Lc", Item.int 8 0, Item.symPcRel32 ".Lc" 0]⟩] [] ==
   [.mergeFolded ".Lc"]
+
+/-! ## Review round 4 -/
+
+-- The short-branch check is linear: 16000 adjacent branch/label pairs (the link oracle also
+-- times the compiled checker).
+#guard ((branchPairs 16000).checkCodeModel .pie).isEmpty
+
+-- An alignment beyond `maxLog2Align` is an unbounded span: the branch over it is rejected (and
+-- `2 ^ k` is never computed).
+#guard kindsCM .pie [⟨.text, [jrcxz ".Lf", Item.align 1000000000000, Item.label ".Lf", ret]⟩] [] ==
+  [.narrowReference ".Lf"]
+#guard kindsCM .pie [⟨.text, [Item.align 1000000000000, jrcxz ".Lf", Item.label ".Lf", ret]⟩] [] ==
+  [.narrowReference ".Lf"]
+
+-- A folded label difference in an instruction field must fit it: `as` accepts
+-- `shlq $.Lb-.La, %rax` with the labels 255 bytes apart and rejects it at 256. Negative values
+-- are checked against the signed range: `-128` is accepted, `-129` rejected (an over-rejection:
+-- `as` accepts down to `-255` in a 1-byte field).
+def shlDiff (a b : String) : Item x86_64 :=
+  ins (.shl (.reg (.low .rax .W64)) (.imm8 (.sub (.label a) (.label b))))
+def apart (n : Nat) : Section x86_64 := ⟨.data, [Item.label ".La", Item.zero n, Item.label ".Lb"]⟩
+#guard kindsCM .pie [⟨.text, [shlDiff ".Lb" ".La"]⟩, apart 255] [] == []
+#guard kindsCM .pie [⟨.text, [shlDiff ".Lb" ".La"]⟩, apart 256] [] ==
+  [.foldedOutOfRange ".Lb" ".La"]
+#guard kindsCM .pie [⟨.text, [shlDiff ".La" ".Lb"]⟩, apart 128] [] == []
+#guard kindsCM .pie [⟨.text, [shlDiff ".La" ".Lb"]⟩, apart 129] [] ==
+  [.foldedOutOfRange ".La" ".Lb"]
+-- Labels in different fragments of a section: bounded by the section's size.
+#guard kindsCM .pie [⟨.text, [shlDiff ".Lb" ".La"]⟩, ⟨.data, [Item.label ".La", Item.zero 60]⟩,
+    ⟨.text, []⟩, ⟨.data, [Item.label ".Lb"]⟩] [] == []
+#guard kindsCM .pie [⟨.text, [shlDiff ".Lb" ".La"]⟩, ⟨.data, [Item.label ".La", Item.zero 100]⟩,
+    ⟨.text, []⟩, ⟨.data, [Item.label ".Lb", Item.zero 100]⟩] [] == [.foldedOutOfRange ".Lb" ".La"]
+-- 32-bit fields hold any small-model difference.
+#guard kindsCM .pie [⟨.text, [ins (.mov (.reg (.low .rax .W64)) (.imm (.sub (.label ".Lb")
+    (.label ".La"))))]⟩, apart 100000] [] == []

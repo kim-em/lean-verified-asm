@@ -526,7 +526,14 @@ include hwf hpre in
 `ret` after the call) into the 8 bytes below `%rsp`, leaves the rest of memory as it was, and
 transfers control to the definition `sym` binds to: directly for a direct `sym`, and through
 its GOT slot (filled by the loader) to the possibly interposed, or null, definition for an
-indirect one. -/
+indirect one.
+
+The return address is that of the six-byte `call *sym@GOTPCREL(%rip)` as assembled. When `sym`
+binds locally, GNU `ld` relaxes it to a five-byte direct call padded to six bytes, as selected
+by `-z call-nop=…`: the supported modes put the padding before the call (`prefix-addr`, an
+`addr32` prefix, which is `ld`'s default on x86-64, and `prefix-BYTE`), so the call still ends
+at `ret`. The `suffix-nop` and `suffix-BYTE` modes put a one-byte `nop` after the call, so the
+pushed address is one byte before `ret`; they are not covered. -/
 theorem call_correct (cm : CodeModel) [l : WellFormedLayout (cm.call pre sym ++ rest)]
     (hplace : ∀ x, (cm.call pre sym ++ rest).toExecutable.labels.label? x = M.defAddr x)
     (a : Int64) (hbind : M.bind sym = some a)
