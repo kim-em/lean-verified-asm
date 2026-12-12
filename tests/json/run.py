@@ -181,6 +181,44 @@ def check_ibt(obj):
     return None if "IBT" in notes else "no IBT property note"
 
 
+def stderr_mismatch(stderr, want, line):
+    """Why `stderr` does not match a case, or None. `want`: a substring, or a list of substrings
+    that must appear in this order; `line`: a whole line that must come after the line of the
+    last match (e.g. the error-count summary)."""
+    pos = 0
+    for w in [want] if isinstance(want, str) else want:
+        at = stderr.find(w, pos)
+        if at < 0:
+            return f"stderr lacks {w!r} (in order)"
+        pos = at + len(w)
+    if line is not None:
+        # Strictly after the line of the last match.
+        if pos == 0 or stderr[pos - 1] == "\n":
+            start = pos  # the last match ended its line: the next line starts here
+        else:
+            start = stderr.find("\n", pos) + 1
+        if start == 0 and pos or line not in stderr[start:].splitlines():
+            return f"stderr has no line {line!r} after the diagnostics"
+    return None
+
+
+def stderr_selftest():
+    """The matcher itself: accepted and rejected synthetic outputs."""
+    s = "lean-x86asm: 1 error(s); no output written"
+    cases = [
+        ("d1\nd2\n" + s + "\n", ["d1", "d2"], s, True),
+        ("d1\n" + s + "\n", "d1\n", s, True),         # the match ends its line
+        ("d1 " + s + "\n", "d1", s, False),             # summary on the matched line
+        ("d1 " + s + "\n", "d1 ", s, False),
+        (s + "\nd1\n", "d1", s, False),                # summary before the diagnostic
+        ("d1\nx" + s + "\n", "d1", s, False),           # not a whole line
+        ("d2\nd1\n", ["d1", "d2"], None, False),        # out of order
+    ]
+    for text, want, line, ok in cases:
+        if (stderr_mismatch(text, want, line) is None) != ok:
+            fail(f"stderr matcher self-test: {text!r} with {want!r}: expected {'match' if ok else 'mismatch'}")
+
+
 def cli_case(v, tmp, case, idx):
     path = os.path.join(HERE, case["file"])
     name = f'{case["file"]} {" ".join(case.get("flags", []))}'.strip()
@@ -190,24 +228,9 @@ def cli_case(v, tmp, case, idx):
     r = run([CLI, path, "-o", out] + flags)
     if r.returncode != exp_exit:
         return fail(f"{name}: exit {r.returncode}, expected {exp_exit}: {r.stderr.strip()}")
-    # `stderr`: a substring, or a list of substrings that must appear in this order.
-    want = case.get("stderr", [])
-    pos = 0
-    for w in [want] if isinstance(want, str) else want:
-        at = r.stderr.find(w, pos)
-        if at < 0:
-            return fail(f"{name}: stderr lacks {w!r} (in order): {r.stderr.strip()}")
-        pos = at + len(w)
-    # `line`: a whole line stderr must contain exactly, after the `stderr` matches (e.g. the
-    # error-count summary).
-    if "line" in case:
-        # Strictly after the line of the last match.
-        if pos == 0 or r.stderr[pos - 1] == "\n":
-            start = pos  # the last match ended its line: the next line starts here
-        else:
-            start = r.stderr.find("\n", pos) + 1
-        if start == 0 and pos or case["line"] not in r.stderr[start:].splitlines():
-            return fail(f"{name}: stderr has no line {case['line']!r} after the diagnostics: {r.stderr.strip()}")
+    err = stderr_mismatch(r.stderr, case.get("stderr", []), case.get("line"))
+    if err:
+        return fail(f"{name}: {err}: {r.stderr.strip()}")
     if exp_exit != 0:
         if os.path.exists(out):
             fail(f"{name}: output written despite exit {r.returncode}")
@@ -260,6 +283,7 @@ def write_failures(tmp):
 
 
 def main():
+    stderr_selftest()
     v = validator()
     with open(os.path.join(HERE, "cases.json")) as f:
         cases = json.load(f)
