@@ -834,43 +834,48 @@ when it does not hold:
    above `%rsp`, so **a call forgets every mark**: a release after a call restores an unknown
    depth (and the stack operations after it are then refused until `%rsp` is set from the
    frame pointer).
-7. **Indirect jumps.** Only `Jump.tableChecked`'s dispatch, instruction for instruction (its
-   exact operand forms, scales, load width and address size), consecutive with no label or
-   other item in between: the bounds check `cmpq $n, %idx; jae dflt`, then `jmp *T(,%idx,8)`
-   (absolute) or `leaq T(%rip), %tmp; movslq (%tmp,%idx,4), %idx; leaq (%tmp,%idx), %idx;
-   jmp *%idx` (relative), with or without `notrack`. `T` must be a label defined once in the
-   program, in `.rodata` (not writable), followed by at least `n` entries of the dispatch's form
-   (`.quad c`, or `.long c + 4k - .` at offset `4k`) in the same `.rodata` entry (a table split
-   across `.rodata` entries is not recognised, though `as` would concatenate them). The bounds check makes the first `n`
-   entries the only ones read, so their case labels (all local to the section, none a function
-   entry) receive the dispatch's state, and `dflt` the `jae`'s. Any other indirect jump
-   (a hand-written dispatch, a tail call through a pointer) is refused.
-8. **Escaping code addresses.** Any reference (in an instruction other than as a direct branch
-   or call target, or in a data word in any section) to a code label that is not a function
-   entry, or to any code label other than as its plain address (`f + 4`, a difference of
-   labels, so also exception tables), is refused: code the address escapes to could enter it
-   with any stack state. The entries of a table right after its label are exempt, but a table
-   whose entries include such labels must be referenced only by its recognised dispatches (one
-   reference each; a reference from anywhere else, or from a dispatch the scan does not reach,
-   is refused).
+7. **Indirect jumps.** **Every indirect jump is refused**, `Jump.tableChecked`'s bounds-checked
+   dispatch included (`jmp *T(,%idx,8)`, `jmp *%r`, with or without `notrack`): code with
+   switch tables does not get SHSTK. A compiler that wants SHSTK lowers its switches without
+   tables (compare-and-branch trees, direct jumps).
+8. **Escaping code addresses.** The only references to a code label other than as a direct
+   branch or call target (`call f`, `call f@PLT`, `jmp f`, `jcc l`) are, classified by the
+   whole operand or data word: `leaq f(%rip), %r` (no index, no other base, no segment, 64-bit
+   address size, addend 0), `movq $f, %r` and `movl $f, %r` (addend 0, under `nonPic` only;
+   `shstkIssues` takes the code model, `pic` by default), and the data word `.quad f` (addend
+   0, in any section), where `f` is a function entry (a global or weak symbol, or a local one
+   of type `@function`, defined at a label). Anything else naming a code label is refused: an
+   indexed or based operand (`leaq f(,%r,1)`, `movq f(%r)`), a load from it (`movq f(%rip)`),
+   `@GOTPCREL`, an offset (`f + 4`), a label difference (so also exception tables and
+   `.long c - .` table entries), and any reference to a local label that is not a function
+   entry (so every switch table): code the address escapes to could enter it with any stack
+   state.
 9. **Entry markers.** A fall-through into a function entry label or a `.cfi_startproc` must
-   arrive at `d = 8`.
-10. **Labels.** The state at a label is the fall-through state joined with every direct jump and
-   table dispatch to it (a fixed point over loops; if it does not converge within the fuel,
-   refused). States with different frame-pointer facts, or different depths without a frame
-   pointer, are refused; otherwise the join keeps the common facts (`d` if equal, the smaller
-   `lo`, the marks both have).
-11. **Uninterpreted bytes.** Bytes, data words and zero fill reached by the scan are refused,
-    except the TLS general-dynamic padding (`data16`, `data16 data16 rex64`) of a recognised
-    `__tls_get_addr` sequence; after them nothing is known of the stack (no depth, no frame
-    pointer, no marks). Code at no known state (after a jump, at a label nothing jumps
-    to) may not `ret` or move `%rsp`. `ud2` and `hlt` are assumed to fall through (stricter than
-    needed).
+   arrive at `d = 8` (with its stack facts known).
+10. **Labels.** The state at a label is the fall-through state joined with every direct jump to
+   it (a fixed point over loops; if it does not converge within the fuel, refused). States with
+   different frame-pointer facts, or different depths without a frame pointer, are refused;
+   otherwise the join keeps the common facts (`d` if equal, the smaller `lo`, the marks both
+   have). A point is *reachable* when it is reached by falling through from a reachable point,
+   is a function entry, or is the target of a jump the scan follows; reachability is tracked
+   separately from the state, so a reachable point whose stack facts were lost (after a refused
+   move of `%rsp`, or a conflicting join) is never treated as unreachable: its fall-through
+   into a label is joined as a conflict, not ignored.
+11. **Marks.** A mark is recorded only from a fully modelled store `movq %rsp, m`: 64-bit
+   address size, `m` with base `%rsp` at a known depth or the frame pointer, a constant
+   displacement, no index and no segment. Every write of `%rsp` at a 32- or 16-bit address size
+   (a release or `lea` whose address is truncated) is refused.
+12. **Uninterpreted bytes.** Bytes, data words and zero fill reached by the scan (at a
+    reachable point) are refused, except the TLS general-dynamic padding (`data16`,
+    `data16 data16 rex64`) of a recognised `__tls_get_addr` sequence; after them nothing is
+    known of the stack (no depth, no frame pointer, no marks). Code at no known state
+    (unreachable, or after lost facts) may not `ret` or move `%rsp`. `ud2` and `hlt` are
+    assumed to fall through (stricter than needed).
 
 Every frame `Frame.function` emits (static, realigned, dynamic, `alloca`, protected) passes, as
-do `Jump.tableChecked` dispatches and the TLS sequences of every code model, except that a
-`Frame.release` after a call (rule 6), any call through a function pointer, and any taken
-address of a local code label turn the bit off.
+do the TLS sequences of every code model, except that a `Frame.release` after a call (rule 6),
+any call through a function pointer, any switch table (rule 7), and any taken address of a
+local code label turn the bit off.
 
 **The stack-protector shape** (`protectorIssues`, under `Target.stackProtector`). The canary
 must be saved in the frame, and checked against the saved copy before every `ret`:
@@ -888,10 +893,20 @@ must be saved in the frame, and checked against the saved copy before every `ret
 
 `Frame.functionWith` emits exactly this for a protected frame. Tail calls are not checked; the
 frame layer emits none. The canary slot and the marks are tracked by the same scan as the
-shadow-stack check, with two differences: a call keeps the marks at or above `%rsp` (the
+shadow-stack check, with three differences: a call keeps the marks at or above `%rsp` (the
 protector check trusts a callee to write only its own stack arguments, so a release after a
 call keeps its depth), and the canary survives calls (an overwrite by the callee is what the
-check detects). Bytes, words and zero fill the check cannot interpret are a protector error when
+check detects); and it follows `Jump.tableChecked`'s dispatch, instruction for instruction (its
+exact operand forms, scales, load width and address size, consecutive with no label or other
+item in between: `cmpq $n, %idx; jae dflt`, then `jmp *T(,%idx,8)` (absolute) or
+`leaq T(%rip), %tmp; movslq (%tmp,%idx,4), %idx; leaq (%tmp,%idx), %idx; jmp *%idx`
+(relative), with or without `notrack`), into the first `n` entries of the table `T` (a label
+defined once, in `.rodata`, followed by entries of the dispatch's form in the same entry), whose
+case labels (local to the section, none a function entry) get the dispatch's state. A dispatch
+whose table is not found, too short, or has a case outside the section is a protector error;
+any other indirect jump ends the path (an indirect tail call). Whenever the scan loses the
+stack facts on a reachable path (rules 1 and 10: a refused move of `%rsp`, a conflicting join),
+that is a protector error too, even if no `ret` follows. Bytes, words and zero fill the check cannot interpret are a protector error when
 the scan reaches them (and, reachable or not, forget the guard register and the saved canary);
 a store the scan does not model (rule 4) forgets the canary. A code label `__stack_chk_fail`
 defined in the program is not the runtime's failure handler: a `jne` to a call of it does not
@@ -1384,9 +1399,10 @@ through a table of labels; the ghost is the rest of memory.
   clobbered as well (`checkedClobbers`). The precondition also requires the `jae`'s 32-bit
   displacement from its end (directive 2) to `dflt` to fit (`RipFits`) and the dispatch's
   `CodeFits` at directives `2 + k`. Theorem `Jump.checked_runs`.
-* **Shadow stacks.** The shadow-stack check follows only the bounds-checked dispatch (it relies
-  on the check to know which entries are read); an object with an unchecked `Jump.table`
-  dispatch does not get the SHSTK bit ("Hardening", rule 7).
+* **Shadow stacks.** An object with any table dispatch, checked or not, does not get the SHSTK
+  bit ("Hardening", rules 7 and 8); a compiler that wants SHSTK lowers its switches without
+  tables. The stack-protector check follows the bounds-checked dispatch into its cases (it
+  relies on the check to know which entries are read), but not an unchecked `Jump.table`.
 
 ### Const.loadFloat and the constant pool
 

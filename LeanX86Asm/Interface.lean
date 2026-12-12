@@ -387,7 +387,7 @@ def check (t : Target) (p : Program x86_64) : Except (Array Error) CheckedProgra
 /-- The checked program as GNU `as` source, with the CET note under `Target.cet`: IBT, and
 SHSTK when `Hardening.shstkCompatible` holds. -/
 def print (c : CheckedProgram) : String :=
-  c.program.print { cet := c.target.cet, shstk := Hardening.shstkCompatible c.program }
+  c.program.print { cet := c.target.cet, shstk := Hardening.shstkCompatible c.program c.target.codeModel }
 
 /-- A frame description for the target: protected under `Target.stackProtector`. -/
 def Target.frame (t : Target) (cfg : Frame.FrameConfig) : Frame.FrameConfig :=

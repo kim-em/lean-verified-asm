@@ -14,15 +14,15 @@ printed by `emit` (so they passed every checker for their target):
 
 * `cet-{cm}.s`, under `{ cet := true, codeModel := cm }`: frame functions built with
   `Target.frame`/`Target.fnOptions` (so each starts with `endbr64`), unprotected and protected
-  (`FrameConfig.stackProtector`), static and dynamic, one calling C directly, and two dense
-  switches through `Jump.tableChecked` (form `Form.ofCodeModel cm`;
-  one `Cet.notrack`, one `Cet.endbr`; under CET every case label starts with `endbr64`, as the
-  landing-pad check requires of address-taken labels). Every function is shadow-stack
-  compatible, so the note declares IBT and SHSTK. `cet-tables-{cm}.txt` lists the tables (label,
-  length, form, whether the dispatch is `notrack`).
-* `incompat-{cm}.s`: the same plus `h_frame` (a call through a function pointer, which the
-  shadow-stack check refuses: it does not follow indirect calls) and `h_bad` (`endbr64;
-  pushq %rdi; ret`), so the note declares IBT only.
+  (`FrameConfig.stackProtector`), static and dynamic, one calling C directly. Every function is
+  shadow-stack compatible, so the note declares IBT and SHSTK.
+* `incompat-{cm}.s`: the same plus two dense switches through `Jump.tableChecked` (form
+  `Form.ofCodeModel cm`; one `Cet.notrack`, one `Cet.endbr`; under CET every case label starts
+  with `endbr64`, as the landing-pad check requires of address-taken labels), `h_frame` (a call
+  through a function pointer) and `h_bad` (`endbr64; pushq %rdi; ret`): the shadow-stack check
+  refuses indirect jumps (switch tables included) and calls, and `h_bad`, so the note declares
+  IBT only. `cet-tables-{cm}.txt` lists the tables (label, length, form, whether the dispatch is
+  `notrack`).
 * `nocet-{cm}.s`: the same functions as `incompat-{cm}.s` but `h_bad`, under
   `{ codeModel := cm }`: no `endbr64`, plain dispatches, and no `.note.gnu.property`.
 * `prot-{cm}.s`, under `{ stackProtector := true, cet := true, codeModel := cm }`:
@@ -32,7 +32,8 @@ printed by `emit` (so they passed every checker for their target):
   `sp_observe(buf, canary, canary_addr)`, copies `len` bytes from `src` into the buffer
   (`rep movsb`) and returns the buffer's first 8 bytes. A `len` above 32 overwrites the canary.
 
-`cet-names.txt` lists the generated functions of `cet-{cm}.s`. The generator itself checks
+`cet-names.txt` lists the generated functions of `cet-{cm}.s`, `ibt-names.txt` those of
+`incompat-{cm}.s` but `h_bad`. The generator itself checks
 `Hardening.shstkCompatible` (true for `cet` and `prot`, false for `incompat` and `nocet`) and that
 the note is present (with the right bits) or absent in the text; it exits with status 1
 otherwise. `tests/hardening/run.sh` assembles, links, inspects and runs them.
@@ -132,13 +133,17 @@ def switchFn (t : Target) (name : String) (cet : Jump.Cet) (n : Nat) :
     frag [.label dflt] ++ entry ++ frag ⸨prog| movq $-1, %rax ⸩
   (function t {} name body, block.dataSections)
 
-/-- The CET-program functions and their data sections. -/
-def cetFns (t : Target) : List (String × Except String (List (Item x86_64))) × List (Section x86_64) :=
+/-- The CET-program functions (all shadow-stack compatible). -/
+def cetFns (t : Target) : List (String × Except String (List (Item x86_64))) :=
+  [("h_leaf", leafFn t), ("h_callc", callcFn t),
+    ("h_dyn", dynFn t "h_dyn" false), ("h_prot", protFn t), ("h_prot_dyn", dynFn t "h_prot_dyn" true)]
+
+/-- The switch functions and their data sections (IBT only: no SHSTK with a switch table). -/
+def switchFns (t : Target) :
+    List (String × Except String (List (Item x86_64))) × List (Section x86_64) :=
   let (sn, dn) := switchFn t "h_switch_n" (if t.cet then .notrack else .off) 9
   let (se, de) := switchFn t "h_switch_e" (if t.cet then .endbr else .off) 6
-  ([("h_leaf", leafFn t), ("h_callc", callcFn t),
-    ("h_dyn", dynFn t "h_dyn" false), ("h_prot", protFn t), ("h_prot_dyn", dynFn t "h_prot_dyn" true),
-    ("h_switch_n", sn), ("h_switch_e", se)], dn ++ de)
+  ([("h_switch_n", sn), ("h_switch_e", se)], dn ++ de)
 
 /-- `h_bad`: `endbr64; pushq %rdi; ret` (returns to `%rdi`: not shadow-stack compatible). -/
 def badItems : List (Item x86_64) :=
@@ -209,19 +214,25 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.createDirAll out
   let mut bad := false
   let mut names := ""
+  let mut ibtNames := ""
   for (mn, cm) in models do
     let tc : Target := { cet := true, codeModel := cm }
     let tn : Target := { codeModel := cm }
     let tp : Target := { stackProtector := true, cet := true, codeModel := cm }
-    let (fc, dc) := cetFns tc
-    let (fnc, dnc) := cetFns tn
-    if mn == "nonpic" then names := String.join (fc.map (·.1 ++ "\n"))
+    let fc := cetFns tc
+    let (swc, dc) := switchFns tc
+    let fnc := cetFns tn ++ (switchFns tn).1
+    let dnc := (switchFns tn).2
+    let ic := fc ++ swc ++ [("h_frame", frameFn tc)]
+    if mn == "nonpic" then
+      names := String.join (fc.map (·.1 ++ "\n"))
+      ibtNames := String.join (ic.map (·.1 ++ "\n"))
     let form := match Jump.Form.ofCodeModel cm with | .abs => "abs" | .rel => "rel"
     IO.FS.writeFile s!"{out}/cet-tables-{mn}.txt"
       s!".LJT_h_switch_n 9 {form} notrack\n.LJT_h_switch_e 6 {form} plain\n"
     let progs : List (String × Target × Except String (Program x86_64) × Bool × Option String) := [
-      ("cet", tc, program fc [] [] dc cetExterns, true, some "\t.long 3\n"),
-      ("incompat", tc, program (fc ++ [("h_frame", frameFn tc)]) badItems ["h_bad"] dc cetExterns,
+      ("cet", tc, program fc [] [] [] cetExterns, true, some "\t.long 3\n"),
+      ("incompat", tc, program ic badItems ["h_bad"] dc cetExterns,
         false, some "\t.long 1\n"),
       ("nocet", tn, program (fnc ++ [("h_frame", frameFn tn)]) [] [] dnc cetExterns, false, none),
       ("prot", tp, program (copyCfgs.map fun (n, cfg) => (n, copyFn tp n cfg)) [] [] []
@@ -233,7 +244,7 @@ def main (args : List String) : IO UInt32 := do
         IO.eprintln s!"hardening-gen: {pn}-{mn}: {e}"
         bad := true
       | .ok p =>
-        if Hardening.shstkCompatible p != compat then
+        if Hardening.shstkCompatible p cm != compat then
           IO.eprintln s!"hardening-gen: {pn}-{mn}: shstkCompatible is {!compat}"
           bad := true
         match emit t p with
@@ -249,6 +260,7 @@ def main (args : List String) : IO UInt32 := do
             bad := true
           IO.FS.writeFile s!"{out}/{pn}-{mn}.s" s
   IO.FS.writeFile s!"{out}/cet-names.txt" names
+  IO.FS.writeFile s!"{out}/ibt-names.txt" ibtNames
   return if bad then 1 else 0
 
 end HardeningGen

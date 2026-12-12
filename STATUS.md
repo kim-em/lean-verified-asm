@@ -86,6 +86,20 @@
     - Tables split across `.rodata` entries are documented as unrecognised.
     - The local `__stack_chk_fail` fixtures have valid symbol tables and are checked through
       `emit`.
+  - **Review fixes, round 4 (after f645959):**
+    - Every indirect jump turns SHSTK off, `Jump.tableChecked`'s dispatch included, so code
+      with switch tables gets no SHSTK. The table machinery is now used only by the protector
+      scan, which follows the dispatch into its cases.
+    - Code addresses: the only accepted non-branch references to a code label are
+      `leaq f(%rip)`, `movq $f`/`movl $f` (non-PIC) and `.quad f`, with addend 0 and `f` a
+      function entry. They are classified by the whole operand.
+    - Reachability is tracked apart from the stack state. Lost stack facts on a reachable path
+      are a protector error, and a lost fall-through is not joined away at a label.
+    - Marks come only from 64-bit-address-size stores with base `%rsp` or the frame pointer
+      and no index. A write of `%rsp` at a narrow address size is refused.
+    - `codeGroups` gathers section indices and flattens each group once.
+    - The hardening harness's switches moved to the IBT-only objects. Their IBT check runs on
+      the linked incompatible outputs.
 
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):
