@@ -43,7 +43,11 @@ frames_call:
 	movq 40(%rsi), %r15
 	movq %rsp, frames_top(%rip)	/* the generated function's entry %rsp is this - 8 */
 	call *%rax
-	movq (%rsp), %rdx
+	/* The callee must return with %rsp as before the call (dynamic blocks freed). */
+	cmpq frames_top(%rip), %rsp
+	je 1f
+	movb $1, frames_bad(%rip)
+1:	movq (%rsp), %rdx
 	movq %rbx, 0(%rdx)
 	movq %rbp, 8(%rdx)
 	movq %r12, 16(%rdx)

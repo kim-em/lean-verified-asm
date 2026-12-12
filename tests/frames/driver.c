@@ -19,7 +19,9 @@
  *     such page, the case runs once more on a fresh stack with that page made a guard page
  *     (PROT_NONE): the guard must fault before any page below it has been touched, so the
  *     stack is touched in order, a page at a time, as probing requires;
- *   - oversized dynamic allocations (gen_ovf0, gen_ovf1) trap before moving %rsp.
+ *   - oversized dynamic allocations (gen_ovf0, gen_ovf1) trap before moving %rsp;
+ *   - the function returns with %rsp as before the call (trampoline), also when it returns
+ *     with dynamic blocks still allocated (the generator's live cases).
  */
 #define _GNU_SOURCE
 #include <alloca.h>
@@ -45,7 +47,7 @@ extern void frames_call(void (*fn)(void), const uint64_t vals[6], uint64_t out[6
 
 unsigned char frames_bad;
 unsigned char frames_zero;
-uint64_t frames_sp, frames_blk, frames_low, frames_top;
+uint64_t frames_sp, frames_blk, frames_blk2, frames_low, frames_top;
 
 static uint64_t cur_vals[6];
 static int cur_case;

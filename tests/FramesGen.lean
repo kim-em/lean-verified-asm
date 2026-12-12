@@ -92,6 +92,9 @@ structure Case where
   early : Bool
   /-- Write and check no slots (directed probe cases). -/
   quiet : Bool := false
+  /-- Keep two blocks live (the first two cycles' sizes) across the call or trap, and return
+  without releasing them. -/
+  live : Bool := false
 
 def genCase : Rand Case := do
   let leaf ← chance 1 3
@@ -129,7 +132,10 @@ def genCase : Rand Case := do
     for _ in [0:1 + (← below 3)] do
       let size ← if (← chance 1 2) then pick [5000, 9000, 13000] else pick [1, 8, 17, 100, 333]
       cycles := cycles ++ [{ size, log2Align := ← pick [0, 4, 5, 6, 12] }]
-  return { cfg, markSlot, cycles, early := ← chance 1 4 }
+  let live ← if dynamic then chance 1 3 else pure false
+  if live && cycles.length < 2 then
+    cycles := cycles ++ [{ size := ← pick [1, 24, 4100, 9000], log2Align := ← pick [0, 4, 6] }]
+  return { cfg, markSlot, cycles, early := ← chance 1 4, live }
 
 /-! ## Bodies -/
 
@@ -244,11 +250,47 @@ def recordLow (lbl : String) (below : Nat) : _root_.Program := ⸨prog|
 /-- The pattern for a block's last byte (the first is 90). -/
 def lastByte (cy : Cycle) : Nat := if cy.size = 1 then 90 else 91
 
+/-- Two live blocks: allocate two (the first two cycles' sizes and alignments), write both
+blocks' ends and check the second lies wholly below the first, make the call (or trap), check
+both blocks again, and leave them allocated: the epilogue must free them. -/
+def livePart (c : Case) (id : Nat) : Fragment :=
+  match c.cycles with
+  | cy1 :: cy2 :: _ =>
+    let alloc (cy : Cycle) (k : Nat) (glob : String) : Fragment :=
+      let a := 2 ^ (max 4 cy.log2Align)
+      { prog := ⸨prog| movq $❰imm cy.size❱, %r10 ⸩ } ++
+        orFail (dynAlloc (checked c.cfg) .r10 .r11 s!".Ldyn{id}_{k}" cy.log2Align) ++
+        { prog := recordLow s!".Llow{id}_{k}" 0 ++ ⸨prog|
+            testq $❰imm (a - 1)❱, %r11
+          ⸩ ++ recordNe ++ ⸨prog|
+            movb $90, (%r11)
+            movb $❰imm (lastByte cy)❱, ❰imm (cy.size - 1)❱(%r11)
+            movq %r11, ❰glob❱(%rip)
+          ⸩ }
+    let check (cy : Cycle) (glob : String) : _root_.Program := ⸨prog|
+        movq ❰glob❱(%rip), %r11
+        cmpb $90, (%r11)
+      ⸩ ++ recordNe ++ ⸨prog|
+        cmpb $❰imm (lastByte cy)❱, ❰imm (cy.size - 1)❱(%r11)
+      ⸩ ++ recordNe
+    alloc cy1 0 "frames_blk" ++ alloc cy2 1 "frames_blk2" ++
+      { prog := ⸨prog|
+          movq frames_blk2(%rip), %r11
+          addq $❰imm cy2.size❱, %r11
+          cmpq frames_blk(%rip), %r11
+          seta %al
+          orb %al, frames_bad(%rip)
+        ⸩ ++ check cy1 "frames_blk" ++ check cy2 "frames_blk2" ++
+        (if c.cfg.leaf then trap else callHelper c id) ++
+        check cy1 "frames_blk" ++ check cy2 "frames_blk2" }
+  | _ => {prog := []}
+
 /-- Mark/allocate/release cycles. Before the first, `%rsp` is saved in `frames_sp`; after each
 release `%rsp` must equal it again (so a wrong mark, or a leak per cycle, is caught). Each
 block's ends are written, and checked again after the helper call (whose stack arguments sit
-just below the block) or the trap. -/
+just below the block) or the trap. A `live` case runs `livePart` instead. -/
 def dynPart (c : Case) (id : Nat) : Fragment :=
+  if c.live then livePart c id else
   match c.markSlot with
   | none => {prog := []}
   | some m =>
@@ -284,10 +326,12 @@ def earlyPart (c : Case) (id : Nat) : Fragment :=
   else {prog := []}
 
 /-- The helper calls and traps a case makes. -/
+def dynEvents (c : Case) : Nat :=
+  if !c.cfg.dynamic then 0 else if c.live then 1 else c.cycles.length
 def calls (c : Case) : Nat :=
-  if c.cfg.leaf then 0 else 1 + (if c.cfg.dynamic then c.cycles.length else 0)
+  if c.cfg.leaf then 0 else 1 + dynEvents c
 def traps (c : Case) : Nat :=
-  1 + (if c.cfg.leaf && c.cfg.dynamic then c.cycles.length else 0)
+  1 + (if c.cfg.leaf then dynEvents c else 0)
 
 def body (c : Case) (id : Nat) : Fragment :=
   -- The first trap and call come after the dynamic cycles, so nothing below `%rsp` is touched
@@ -323,7 +367,7 @@ def itemLine : Item x86_64 → String
 def describe (c : Case) : String :=
   s!"slots={repr c.cfg.slots} saved={repr c.cfg.saved} leaf={c.cfg.leaf} " ++
   s!"fp={c.cfg.framePointer} dynamic={c.cfg.dynamic} redZone={c.cfg.redZone} " ++
-  s!"early={c.early} cycles={repr (c.cycles.map fun cy => (cy.size, cy.log2Align))} -> fp={c.cfg.fp} realign={c.cfg.realign} " ++
+  s!"early={c.early} live={c.live} cycles={repr (c.cycles.map fun cy => (cy.size, cy.log2Align))} -> fp={c.cfg.fp} realign={c.cfg.realign} " ++
   s!"useRedZone={c.cfg.useRedZone} pushes={repr c.cfg.pushes} frameSize={c.cfg.frameSize} " ++
   s!"offsets={repr ((List.range c.cfg.slots.length).map c.cfg.spOffset)}"
 
@@ -356,7 +400,18 @@ def ovfFunction (k : Nat) : String :=
 slot area base touched before the first `dynAlloc`, so only the probes (the prologue's, then
 `dynAlloc`'s first one at the current `%rsp`) keep the stack pages contiguous. -/
 def directedCases : List Case :=
-  (List.range 16).map fun k =>
+  -- Two live blocks across a call with stack arguments, and across a trap in a leaf.
+  let liveCy1 : Cycle := { size := 5000, log2Align := 6 }
+  let liveCy2 : Cycle := { size := 100, log2Align := 4 }
+  let liveSlots : List SlotSpec := [{ size := 8 }, { size := 16, purpose := .outgoingArgs }]
+  let live1 : FrameConfig := { dynamic := true, saved := [CalleeSaved.rbx], slots := liveSlots }
+  let live2 : FrameConfig := { dynamic := true, leaf := true, slots := [{ size := 8 }] }
+  let lives : List Case := [
+    { cfg := live1, markSlot := some 0, cycles := [liveCy1, liveCy2], early := false,
+      live := true },
+    { cfg := live2, markSlot := some 0, cycles := [liveCy2, liveCy1], early := false,
+      live := true }]
+  lives ++ (List.range 16).map fun k =>
     -- Frames just under and just over a page, the mark slot on either side of the big slot.
     let big : SlotSpec := { size := 2900 + 617 * (k / 2) }
     let mk : SlotSpec := { size := 8, purpose := .spill }
