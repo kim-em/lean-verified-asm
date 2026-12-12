@@ -1,6 +1,16 @@
 {"version": "1.3.0",
  "packagesDir": ".lake/packages",
- "packages": [],
+ "packages":
+ [{"url": "https://github.com/kim-em/kraken.git",
+   "type": "git",
+   "subDir": null,
+   "scope": "",
+   "rev": "75260379d082e8ceb7d87a13bfc7427e9c615609",
+   "name": "Kraken",
+   "manifestFile": "lake-manifest.json",
+   "inputRev": "75260379d082e8ceb7d87a13bfc7427e9c615609",
+   "inherited": false,
+   "configFile": "lakefile.toml"}],
  "name": "«lean-x86-64-asm»",
  "lakeDir": ".lake",
  "fixedToolchain": false}

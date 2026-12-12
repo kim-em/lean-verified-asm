@@ -35,3 +35,8 @@ srcDir = "tests"
 name = "AuditFixture"
 srcDir = "tests"
 globs = ["AuditFixture.Good"]
+
+[[require]]
+name = "Kraken"
+git = "https://github.com/kim-em/kraken.git"
+rev = "75260379d082e8ceb7d87a13bfc7427e9c615609"
