@@ -5,6 +5,7 @@ Released under the MIT licence, see the LICENSE file.
 module
 
 public import LeanX86Asm.Linked
+public import LeanX86Asm.Program.LandingPads
 import LeanX86Asm.Feasibility.JumpTable
 import Kraken.Tactics
 import Kraken.SeparationTactics
@@ -212,21 +213,21 @@ theorem absEntries_entry (A : Kraken.Label → Int64) :
 
 /-- The absolute dispatch `jmp *.LJT(,%idx,8)` reaches the indexed case label, and changes
 nothing else. -/
-theorem abs_runs (jt : Kraken.Label) (cases : List Kraken.Label) (idx : Reg64) (nt : Bool)
-    (pfx rest : _root_.Program) [WellFormedLayout (pfx ++ ([absJmp jt idx nt] ++ rest))]
-    (A : Kraken.Label → Int64)
-    (hres : Resolves (pfx ++ ([absJmp jt idx nt] ++ rest)) (jt :: cases) A) (R : Mem 64 → Prop) :
-    LRuns pfx [absJmp jt idx nt] rest
+theorem abs_runs (Rs : SymbolResolver) (jt : Kraken.Label) (cases : List Kraken.Label)
+    (idx : Reg64) (nt : Bool) (W : _root_.Program) [WellFormedLayout W] (i : Nat)
+    (hget : W[i]? = some (absJmp jt idx nt)) (A : Kraken.Label → Int64)
+    (hres : Resolves W (jt :: cases) A) (R : Mem 64 → Prop) :
+    LRuns Rs W i
       (fun s => (s.regs.get64 idx).toNat < cases.length ∧
         s.dmem =⋆ DataImage A (absEntries cases) (A jt) ⋆ R)
-      (fun _ s st => (st.pc = A (cases.getD (s.regs.get64 idx).toNat "") ∧
+      (fun s st => (st.pc = A (cases.getD (s.regs.get64 idx).toNat "") ∧
         st.data.dmem = s.dmem) ∧ ({} : Clobbers).Agree s st.data) := by
   intro s ⟨hi, hmem⟩
-  have hjt : @label! (pfx ++ ([absJmp jt idx nt] ++ rest)).toExecutable.labels jt = A jt :=
+  have hjt : @label! W.toExecutable.labels jt = A jt :=
     Labels.label!_of_label? (hres jt List.mem_cons_self)
   have hx := toNat_eq_ofNat (rfl : (s.regs.get64 idx).toNat = _)
   obtain ⟨R', hent⟩ := absEntries_entry A hi hmem
-  refine step_at (k := pfx.length) (d := absJmp jt idx nt) (getElem?_mid _ _ _ 0 (by simp)) ?_
+  refine step_at_withResolver Rs (k := i) (d := absJmp jt idx nt) hget ?_
   rw [absJmp_all jt idx nt _ R' ?hm (Int.toBytes_length _ _)]
   case hm =>
     rw [hjt]
@@ -245,28 +246,29 @@ theorem abs_runs (jt : Kraken.Label) (cases : List Kraken.Label) (idx : Reg64) (
 /-! ## The relative dispatch, hand-stepped -/
 
 /-- The relative dispatch reaches the indexed case label. -/
-theorem rel_runs (jt : Kraken.Label) (cases : List Kraken.Label) (idx tmp : Reg64) (nt : Bool)
-    (hne : tmp ≠ idx) (pfx rest : _root_.Program)
-    [WellFormedLayout (pfx ++ (relCode jt idx tmp nt ++ rest))] (A : Kraken.Label → Int64)
-    (hres : Resolves (pfx ++ (relCode jt idx tmp nt ++ rest)) (jt :: cases) A)
-    (R : Mem 64 → Prop) :
-    LRuns pfx (relCode jt idx tmp nt) rest
+theorem rel_runs (Rs : SymbolResolver) (jt : Kraken.Label) (cases : List Kraken.Label)
+    (idx tmp : Reg64) (nt : Bool) (hne : tmp ≠ idx) (W : _root_.Program) [WellFormedLayout W]
+    (i : Nat) (hget : ∀ k < (relCode jt idx tmp nt).length,
+      W[i + k]? = (relCode jt idx tmp nt)[k]?) (A : Kraken.Label → Int64)
+    (hres : Resolves W (jt :: cases) A) (R : Mem 64 → Prop) :
+    LRuns Rs W i
       (fun s => (s.regs.get64 idx).toNat < cases.length ∧
         (∀ c ∈ cases, -2^31 ≤ (A c - A jt).toInt ∧ (A c - A jt).toInt < 2^31) ∧
         s.dmem =⋆ DataImage A (relEntries cases 0) (A jt) ⋆ R)
-      (fun _ s st => (st.pc = A (cases.getD (s.regs.get64 idx).toNat "") ∧
+      (fun s st => (st.pc = A (cases.getD (s.regs.get64 idx).toNat "") ∧
         st.data.dmem = s.dmem) ∧ ({ gprs := [idx, tmp] } : Clobbers).Agree s st.data) := by
   intro s ⟨hi, hfit, hmem⟩
-  have hjt : @label! (pfx ++ (relCode jt idx tmp nt ++ rest)).toExecutable.labels jt = A jt :=
+  have hjt : @label! W.toExecutable.labels jt = A jt :=
     Labels.label!_of_label? (hres jt List.mem_cons_self)
-  generalize hi' : (s.regs.get64 idx).toNat = i at hi ⊢
+  generalize hi' : (s.regs.get64 idx).toNat = j at hi ⊢
   have hx := toNat_eq_ofNat hi'
   obtain ⟨hlo, hhi⟩ := hfit _ (List.getElem_mem hi)
   obtain ⟨R', hent⟩ := relEntries_entry A (A jt) (k := 0) hi (by simpa using hmem)
-  refine step_at (k := pfx.length) (d := ripLea jt tmp) (getElem?_mid _ _ _ 0 (by simp [relCode])) ?_
+  refine step_at_withResolver Rs (k := i) (d := ripLea jt tmp) (hget 0 (by simp [relCode])) ?_
   rw [ripLea_all]
   simp only [Kraken.Effects.All]
-  refine step_at (k := pfx.length + 1) (d := loadEntry idx tmp) (getElem?_mid _ _ _ 1 (by simp [relCode])) ?_
+  refine step_at_withResolver Rs (k := i + 1) (d := loadEntry idx tmp)
+    (hget 1 (by simp [relCode])) ?_
   rw [loadEntry_all idx tmp _ R' ?hm (Int.toBytes_length _ _)]
   case hm =>
     simp only [MachineData.withReg, get64_set64_self, get64_set64_ne _ _ (Ne.symm hne), hjt, hx]
@@ -275,10 +277,12 @@ theorem rel_runs (jt : Kraken.Label) (cases : List Kraken.Label) (idx tmp : Reg6
       Int64.toBitVec_mul, Int64.toBitVec_ofNat, BitVec.ofNat_eq_ofNat, Int64.toBitVec_ofNat']
     rw [BitVec.mul_comm]
   simp only [Kraken.Effects.All]
-  refine step_at (k := pfx.length + 2) (d := addBase idx tmp) (getElem?_mid _ _ _ 2 (by simp [relCode])) ?_
+  refine step_at_withResolver Rs (k := i + 2) (d := addBase idx tmp)
+    (hget 2 (by simp [relCode])) ?_
   rw [addBase_all]
   simp only [Kraken.Effects.All]
-  refine step_at (k := pfx.length + 3) (d := regJmp idx nt) (getElem?_mid _ _ _ 3 (by simp [relCode])) ?_
+  refine step_at_withResolver Rs (k := i + 3) (d := regJmp idx nt)
+    (hget 3 (by simp [relCode])) ?_
   rw [regJmp_all]
   simp only [Kraken.Effects.All]
   refine .done _ ⟨⟨?_, rfl⟩, ?_⟩
@@ -383,52 +387,85 @@ def Post (cases : List Kraken.Label) (r : Regs) (A : Kraken.Label → Int64) (s 
     (st : MachineState) : Prop :=
   st.pc = A (cases.getD (s.regs.get64 r.idx).toNat "") ∧ st.data.dmem = s.dmem
 
-theorem code_runs (form : Form) (jt : Kraken.Label) (cases : List Kraken.Label) (r : Regs)
-    (cet : Cet) (pfx rest : _root_.Program)
-    [l : WellFormedLayout (pfx ++ (code form jt r cet ++ rest))] (A : Kraken.Label → Int64)
-    (hres : Resolves (pfx ++ (code form jt r cet ++ rest)) (jt :: cases) A) (R : Mem 64 → Prop) :
-    LRuns pfx (code form jt r cet) rest (Pre form jt cases r A R)
-      (fun _ s st => Post cases r A s st ∧ (clobbers form r).Agree s st.data) := by
+/-- The dispatch's encoded references fit, with `addr k` the address of its directive `k` in the
+unit: the absolute form's `jmp *.LJT(,%idx,8)` holds `.LJT`'s address in a sign-extended 32-bit
+displacement (`AbsFits`); the relative form's `leaq .LJT(%rip), %tmp` holds `.LJT` relative to
+the end of the `lea` (`RipFits`, the end being directive 1's address). -/
+def CodeFits (form : Form) (jt : Kraken.Label) (A : Kraken.Label → Int64)
+    (addr : Nat → Int64) : Prop :=
+  match form with
+  | .abs => AbsFits (A jt)
+  | .rel => RipFits (A jt) (addr 1)
+
+theorem code_runs (Rs : SymbolResolver) (form : Form) (jt : Kraken.Label)
+    (cases : List Kraken.Label) (r : Regs) (cet : Cet) (W : _root_.Program) [WellFormedLayout W]
+    (i : Nat) (hget : ∀ k < (code form jt r cet).length, W[i + k]? = (code form jt r cet)[k]?)
+    (A : Kraken.Label → Int64) (hres : Resolves W (jt :: cases) A) (R : Mem 64 → Prop) :
+    LRuns Rs W i (Pre form jt cases r A R)
+      (fun s st => Post cases r A s st ∧ (clobbers form r).Agree s st.data) := by
   cases form
   · intro s ⟨hi, _, hm⟩
-    letI : WellFormedLayout (pfx ++ ([absJmp jt r.idx cet.notrackFlag] ++ rest)) := l
-    exact abs_runs jt cases r.idx cet.notrackFlag pfx rest A hres R s ⟨hi, hm⟩
+    exact abs_runs Rs jt cases r.idx cet.notrackFlag W i (hget 0 (by simp [code])) A hres R s
+      ⟨hi, hm⟩
   · intro s ⟨hi, hfit, hm⟩
-    letI : WellFormedLayout (pfx ++ (relCode jt r.idx r.tmp cet.notrackFlag ++ rest)) := l
-    exact rel_runs jt cases r.idx r.tmp cet.notrackFlag r.tmp_ne_idx pfx rest A hres R s
+    exact rel_runs Rs jt cases r.idx r.tmp cet.notrackFlag r.tmp_ne_idx W i hget A hres R s
       ⟨hi, hfit rfl, hm⟩
 
+/-- The labels a dispatch reaches by a tracked indirect jump: the cases under `Cet.endbr`. -/
+def Cet.landingPads (cet : Cet) (cases : List Kraken.Label) : List Kraken.Label :=
+  match cet with
+  | .endbr => cases
+  | _ => []
+
 /-- **`Jump.table`**: an indexed jump through a table of labels (see `docs/ASM.md`). The ghost
-is the rest of memory. -/
+is the rest of memory. The precondition includes the encodability of the dispatch's references
+at its actual addresses (`CodeFits`, unused by the proof). Under `Cet.endbr` the cases are
+landing pads (`Program.checkLandingPads`). -/
 def table (form : Form) (cet : Cet) (jt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) :
     Linked (Mem 64 → Prop) where
   prog := code form jt r cet
   clobbers := clobbers form r
   data := [tableBlock form jt cases]
   externs := jt :: cases
-  pre A R := Pre form jt cases r A R
-  post A _ _ s st := Post cases r A s st
-  spec pfx rest _ A R hres := code_runs form jt cases r cet pfx rest A hres R
+  landingPads := cet.landingPads cases
+  pre lv A R s := Pre form jt cases r A R s ∧ CodeFits form jt A (addrIn _ lv)
+  post _ A _ s st := Post cases r A s st
+  spec Rs W _ i _ hsub A R hres s hs :=
+    code_runs Rs form jt cases r cet W i hsub.get A hres R s hs.1
 
 /-- **`Jump.table` jumps to the indexed label**, in both the absolute and the relative form, for
-every index and scratch register, every table length, and every position in every link unit:
-from an in-bounds index `i` with the table's bytes at `jt`, the next instruction executed is at
-the address of `cases[i]`; memory is unchanged, and so is every register and flag the form does
-not clobber. -/
-theorem table_jumps (form : Form) (cet : Cet) (jt : Kraken.Label) (cases : List Kraken.Label)
-    (r : Regs) (pfx rest : _root_.Program)
+every index and scratch register, every table length, every position in every link unit, and
+linked against every resolver: from an in-bounds index `i` with the table's bytes at `jt` and
+the references encodable at the dispatch's addresses (for the relative form, `.LJT` within
+`± 2 GiB` of the end of the `lea`, directive `pfx.length + 1`), the next instruction executed is
+at the address of `cases[i]`; memory is unchanged, and so is every register and flag the form
+does not clobber. -/
+theorem table_jumps (Rs : SymbolResolver) (form : Form) (cet : Cet) (jt : Kraken.Label)
+    (cases : List Kraken.Label) (r : Regs) (pfx rest : _root_.Program)
     [WellFormedLayout (pfx ++ ((table form cet jt cases r).prog ++ rest))]
     (A : Kraken.Label → Int64)
     (hres : Resolves (pfx ++ ((table form cet jt cases r).prog ++ rest)) (jt :: cases) A)
     (R : Mem 64 → Prop) (s : MachineData) (i : Nat) (hidx : (s.regs.get64 r.idx).toNat = i)
     (hi : i < cases.length) (hfit : EntriesFit form A jt cases)
+    (hcode : CodeFits form jt A fun k =>
+      (pfx ++ ((table form cet jt cases r).prog ++ rest)).toExecutable.addrOf (pfx.length + k))
     (hmem : s.dmem =⋆ DataImage A (entries form cases) (A jt) ⋆ R) :
-    Eventually (step1 (pfx ++ ((table form cet jt cases r).prog ++ rest)).toExecutable)
+    Eventually (step1 ((pfx ++ ((table form cet jt cases r).prog ++ rest)).toExecutable.withResolver
+        Rs))
       (fun st => st.pc = A cases[i] ∧ st.data.dmem = s.dmem ∧
         (clobbers form r).Agree s st.data)
       ⟨s, (pfx ++ ((table form cet jt cases r).prog ++ rest)).toExecutable.addrOf pfx.length⟩ := by
+  have hsub := Sub.middle pfx (table form cet jt cases r).prog rest
+  have hcode' :
+      CodeFits form jt A (addrIn _ (midLayout pfx (table form cet jt cases r).prog rest)) := by
+    cases form
+    · exact hcode
+    · show RipFits _ (addrIn _ _ 1)
+      rw [show addrIn _ _ 1 = _ from @Sub.addr _ (midLayout pfx _ rest).toLayout _ _ _ hsub 1
+        (by simp [table, code, relCode])]
+      exact hcode
   refine eventually_weaken _ _ _ _ ?_
-    ((table form cet jt cases r).spec pfx rest A R hres s ⟨hidx ▸ hi, hfit, hmem⟩)
+    ((table form cet jt cases r).spec_mid Rs pfx rest A R hres s ⟨⟨hidx ▸ hi, hfit, hmem⟩, hcode'⟩)
   rintro st ⟨⟨hpc, hm⟩, ha⟩
   refine ⟨?_, hm, ha⟩
   rw [hpc, hidx]
@@ -502,37 +539,30 @@ def CheckedPost (cases : List Kraken.Label) (dflt : Kraken.Label) (r : Regs)
 /-- The bounds-checked dispatch's clobbers: the dispatch's, and the flags. -/
 def checkedClobbers (form : Form) (r : Regs) : Clobbers := { flags := true } ∪ clobbers form r
 
-theorem checked_runs (form : Form) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Regs)
-    (cet : Cet) (hn : cases.length < 2 ^ 64) (pfx rest : _root_.Program)
-    [l : WellFormedLayout (pfx ++ ((checkCode r.idx cases.length dflt ++ code form jt r cet) ++
-      rest))] (A : Kraken.Label → Int64)
-    (hres : Resolves (pfx ++ ((checkCode r.idx cases.length dflt ++ code form jt r cet) ++ rest))
-      (dflt :: jt :: cases) A) (R : Mem 64 → Prop) :
-    LRuns pfx (checkCode r.idx cases.length dflt ++ code form jt r cet) rest
+theorem checked_runs (Rs : SymbolResolver) (form : Form) (jt dflt : Kraken.Label)
+    (cases : List Kraken.Label) (r : Regs) (cet : Cet) (hn : cases.length < 2 ^ 64)
+    (W : _root_.Program) [WellFormedLayout W] (i : Nat)
+    (hget : ∀ k < (checkCode r.idx cases.length dflt ++ code form jt r cet).length,
+      W[i + k]? = (checkCode r.idx cases.length dflt ++ code form jt r cet)[k]?)
+    (A : Kraken.Label → Int64) (hres : Resolves W (dflt :: jt :: cases) A) (R : Mem 64 → Prop) :
+    LRuns Rs W i
       (fun s => EntriesFit form A jt cases ∧
         s.dmem =⋆ DataImage A (entries form cases) (A jt) ⋆ R)
-      (fun _ s st => CheckedPost cases dflt r A s st ∧ (checkedClobbers form r).Agree s st.data) := by
+      (fun s st => CheckedPost cases dflt r A s st ∧ (checkedClobbers form r).Agree s st.data) := by
   intro s ⟨hfit, hmem⟩
-  revert l hres
-  generalize hW : pfx ++ ((checkCode r.idx cases.length dflt ++ code form jt r cet) ++ rest) = W
-  intro l hres
-  have hW' : W = (pfx ++ checkCode r.idx cases.length dflt) ++ (code form jt r cet ++ rest) := by
-    rw [← hW]; simp only [List.append_assoc]
-  have hget (k : Nat) (hk : k < 2) :
-      W[pfx.length + k]? = (checkCode r.idx cases.length dflt)[k]? := by
-    rw [← hW, List.append_assoc (checkCode _ _ _), getElem?_mid _ _ _ k (by simpa [checkCode] using hk)]
   have hdflt : @label! W.toExecutable.labels dflt = A dflt :=
     Labels.label!_of_label? (hres dflt List.mem_cons_self)
-  refine step_at (k := pfx.length) (d := cmpDir r.idx cases.length) (hget 0 (by decide)) ?_
+  refine step_at_withResolver Rs (k := i) (d := cmpDir r.idx cases.length)
+    (hget 0 (by simp [checkCode])) ?_
   obtain ⟨f, hcf, he⟩ := cmpDir_all (s := s) (next := fun s' => Kraken.Effects.done
-    ⟨s', W.toExecutable.addrOf (pfx.length + 1)⟩) (p := ⟨W.toExecutable.addrOf pfx.length,
-      W.toExecutable.addrOf (pfx.length + 1)⟩)
+    ⟨s', W.toExecutable.addrOf (i + 1)⟩) (p := ⟨W.toExecutable.addrOf i,
+      W.toExecutable.addrOf (i + 1)⟩)
     (jmp := fun a s' => Kraken.Effects.done ⟨s', a⟩)
-    (post := Eventually (step1 W.toExecutable) _) (_L := W.toExecutable.labels) r.idx
-    cases.length hn
+    (post := Eventually (step1 (W.toExecutable.withResolver Rs)) _) (_L := W.toExecutable.labels)
+    (_R := Rs) r.idx cases.length hn
   rw [he]
   simp only [Kraken.Effects.All]
-  refine step_at (k := pfx.length + 1) (d := jaeDir dflt) (hget 1 (by decide)) ?_
+  refine step_at_withResolver Rs (k := i + 1) (d := jaeDir dflt) (hget 1 (by simp [checkCode])) ?_
   rw [jaeDir_all]
   have hagree : ({ flags := true } : Clobbers).Agree s { s with status := f } :=
     ⟨fun _ _ => rfl, fun _ _ => rfl, fun h => absurd h (by simp), fun _ => rfl, rfl, rfl⟩
@@ -540,10 +570,11 @@ theorem checked_runs (form : Form) (jt dflt : Kraken.Label) (cases : List Kraken
   · -- In bounds: on to the dispatch.
     have hcf' : f.cf = true := by rw [hcf]; simp [hi]
     simp only [hcf', Bool.not_true, Bool.false_eq_true, ↓reduceIte, Kraken.Effects.All]
-    subst hW'
-    have hd := code_runs form jt cases r cet (pfx ++ checkCode r.idx cases.length dflt) rest A
-      (fun x hx => hres x (List.mem_cons_of_mem _ hx)) R { s with status := f } ⟨hi, hfit, hmem⟩
-    rw [List.length_append, show (checkCode r.idx cases.length dflt).length = 2 from rfl] at hd
+    have hd := code_runs Rs form jt cases r cet W (i + 2) (fun k hk => by
+        rw [Nat.add_assoc, hget (2 + k) (by simp only [List.length_append]; simp [checkCode]; omega),
+          List.getElem?_append_right (by simp [checkCode])]
+        simp [checkCode])
+      A (fun x hx => hres x (List.mem_cons_of_mem _ hx)) R { s with status := f } ⟨hi, hfit, hmem⟩
     refine eventually_weaken _ _ _ _ ?_ hd
     rintro st ⟨⟨hpc, hm⟩, ha⟩
     refine ⟨⟨?_, hm⟩, hagree.trans ha⟩
@@ -551,21 +582,28 @@ theorem checked_runs (form : Form) (jt dflt : Kraken.Label) (cases : List Kraken
   · -- Out of bounds: to `dflt`.
     have hcf' : f.cf = false := by rw [hcf]; simp [hi]
     simp only [hcf', Bool.not_false, ↓reduceIte, Kraken.Effects.All]
-    exact .done _ ⟨⟨by simp [hi, hdflt], rfl⟩, hagree.mono ⟨by simp, by simp, fun _ => by simp [checkedClobbers], by simp⟩⟩
+    exact .done _ ⟨⟨by simp [hi, hdflt], rfl⟩, hagree.mono ⟨by simp, by simp,
+      fun _ => by simp [checkedClobbers], by simp⟩⟩
 
 /-- **`Jump.tableChecked`**: `Jump.table` behind a bounds check, `cmpq $n, %idx; jae dflt` with
 `n` the table's length: any index is allowed, and an index `≥ n` (unsigned) goes to `dflt`. The
-flags are clobbered as well. The length must be below `2 ^ 31` (a signed 32-bit immediate). -/
+flags are clobbered as well. The length must be below `2 ^ 31` (a signed 32-bit immediate), the
+`jae`'s 32-bit displacement to `dflt` (from its end, directive 2) must fit, and so must the
+dispatch's (`CodeFits` at directives `2 + k`); these encodability conditions are not used by the
+proof. -/
 def tableChecked (form : Form) (cet : Cet) (jt dflt : Kraken.Label) (cases : List Kraken.Label)
     (r : Regs) : Linked (Mem 64 → Prop) where
   prog := checkCode r.idx cases.length dflt ++ code form jt r cet
   clobbers := checkedClobbers form r
   data := [tableBlock form jt cases]
   externs := dflt :: jt :: cases
-  pre A R s := cases.length < 2 ^ 31 ∧ EntriesFit form A jt cases ∧
+  landingPads := cet.landingPads cases
+  pre lv A R s := cases.length < 2 ^ 31 ∧ RipFits (A dflt) (addrIn _ lv 2) ∧
+    CodeFits form jt A (fun k => addrIn _ lv (2 + k)) ∧ EntriesFit form A jt cases ∧
     s.dmem =⋆ DataImage A (entries form cases) (A jt) ⋆ R
-  post A _ _ s st := CheckedPost cases dflt r A s st
-  spec pfx rest _ A R hres s hs :=
-    checked_runs form jt dflt cases r cet (by have := hs.1; omega) pfx rest A hres R s hs.2
+  post _ A _ s st := CheckedPost cases dflt r A s st
+  spec Rs W _ i _ hsub A R hres s hs :=
+    checked_runs Rs form jt dflt cases r cet (by have := hs.1; omega) W i hsub.get A hres R s
+      hs.2.2.2
 
 end LeanX86Asm.Jump

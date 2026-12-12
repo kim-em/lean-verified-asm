@@ -24,8 +24,9 @@ memory-image condition (`DataImage A [c.dir] (A l)`).
 pool like every other constant (`docs/KRAKEN.md`, milestone 6 gaps). The alternative,
 `xorl %eax, %eax; movd %eax, %xmm0`, would need a scratch register and clobber the flags.
 
-**Contract** (`loadFloatAt_loads`): for every legacy `%xmm` register and every constant, bits
-31:0 (`float`) or 63:0 (`double`) of `%xmm{dst}` hold the pattern and the rest of bits 127:0 are
+**Contract** (`loadFloatAt_loads`), linked against every resolver, with the pool entry within
+`± 2 GiB` of the end of the load (`RipFits`, a precondition): for every legacy `%xmm` register
+and every constant, bits 31:0 (`float`) or 63:0 (`double`) of `%xmm{dst}` hold the pattern and the rest of bits 127:0 are
 cleared; bits 511:128 of `%zmm{dst}` are unchanged (legacy SSE encoding); every other vector
 register, every general-purpose register, the flags, DF, the segment bases and memory are
 unchanged.
@@ -131,17 +132,18 @@ is unchanged (other registers: `Clobbers.Agree` with `{ vecs := [r] }`). -/
 def Post (c : FloatConst) (r : RegMm) (e : Int64) (s : MachineData) (st : MachineState) : Prop :=
   st.pc = e ∧ c.Loaded (s.zmms.get512 r) (st.data.zmms.get512 r) ∧ st.data.dmem = s.dmem
 
-theorem loadDir_runs (c : FloatConst) (l : Kraken.Label) (r : RegMm) (pfx rest : _root_.Program)
-    [WellFormedLayout (pfx ++ ([loadDir c l r] ++ rest))] (A : Kraken.Label → Int64)
-    (hres : Resolves (pfx ++ ([loadDir c l r] ++ rest)) [l] A) (R : Mem 64 → Prop) :
-    LRuns pfx [loadDir c l r] rest (fun s => s.dmem =⋆ DataImage A [c.dir] (A l) ⋆ R)
-      (fun e s st => Post c r e s st ∧ ({ vecs := [r] } : Clobbers).Agree s st.data) := by
+theorem loadDir_runs (Rs : SymbolResolver) (c : FloatConst) (l : Kraken.Label) (r : RegMm)
+    (W : _root_.Program) [WellFormedLayout W] (i : Nat) (hget : W[i]? = some (loadDir c l r))
+    (A : Kraken.Label → Int64) (hres : Resolves W [l] A) (R : Mem 64 → Prop) :
+    LRuns Rs W i (fun s => s.dmem =⋆ DataImage A [c.dir] (A l) ⋆ R)
+      (fun s st => Post c r (W.toExecutable.addrOf (i + 1)) s st ∧
+        ({ vecs := [r] } : Clobbers).Agree s st.data) := by
   intro s hmem
-  have hl : @label! (pfx ++ ([loadDir c l r] ++ rest)).toExecutable.labels l = A l :=
+  have hl : @label! W.toExecutable.labels l = A l :=
     Labels.label!_of_label? (hres l List.mem_cons_self)
   have hm := dataImage_dir A c (A l) R _ hmem
   rw [← hl] at hm
-  refine step_at (k := pfx.length) (d := loadDir c l r) (Jump.getElem?_mid _ _ _ 0 (by simp)) ?_
+  refine step_at_withResolver Rs (k := i) (d := loadDir c l r) hget ?_
   rw [loadDir_all c l r _ hm]
   simp only [Kraken.Effects.All]
   refine .done _ ⟨⟨rfl, ?_, rfl⟩, fun _ _ => rfl, fun v hv => ?_, fun _ => rfl, fun _ => rfl,
@@ -152,15 +154,22 @@ theorem loadDir_runs (c : FloatConst) (l : Kraken.Label) (r : RegMm) (pfx rest :
     exact get512_set512_ne _ _ (by simpa using hv)
 
 /-- Load `c` into `%xmm{dst}` from the pool entry at the label `l` (see the module
-documentation). The ghost is the rest of memory. -/
+documentation). The ghost is the rest of memory. The precondition includes the encodability of
+the `%rip`-relative displacement to `l` from the end of the load, at its actual address
+(`RipFits`, unused by the proof). -/
 def loadFloatAt (l : Kraken.Label) (c : FloatConst) (dst : LegacyXmm) :
     Linked (Mem 64 → Prop) where
   prog := [loadDir c l dst.1]
   clobbers := { vecs := [dst.1] }
   externs := [l]
-  pre A R s := s.dmem =⋆ DataImage A [c.dir] (A l) ⋆ R
-  post _ _ e s st := Post c dst.1 e s st
-  spec pfx rest _ A R hres := loadDir_runs c l dst.1 pfx rest A hres R
+  pre lv A R s := RipFits (A l) (addrIn [loadDir c l dst.1] lv 1) ∧
+    s.dmem =⋆ DataImage A [c.dir] (A l) ⋆ R
+  post lv _ _ s st := Post c dst.1 (addrIn [loadDir c l dst.1] lv 1) s st
+  spec Rs W _ i lv hsub A R hres s hs := by
+    have he : addrIn [loadDir c l dst.1] lv 1 = _ :=
+      @Sub.addr _ lv.toLayout _ _ _ hsub 1 (Nat.le_refl _)
+    rw [he]
+    exact loadDir_runs Rs c l dst.1 W i (hsub.get 0 (Nat.zero_lt_one)) A hres R s hs.2
 
 /-- **`Const.loadFloat`**: intern `c` in the pool and load it into `%xmm{dst}`. Returns the
 fragment and the new pool; emit `Pool.sections` of the final pool once per program. -/
@@ -173,15 +182,19 @@ theorem loadFloatAt_fallsThrough (l : Kraken.Label) (c : FloatConst) (dst : Lega
     (loadFloatAt l c dst).FallsThrough := fun _ _ _ _ _ h => h.1
 
 /-- **`Const.loadFloat` loads the specified bits**, for every legacy `%xmm` register, every
-constant and every position in every link unit: with the pool entry's bytes at the label, the
-load falls through with `%zmm{dst}` as `FloatConst.Loaded` says and everything else (other
-vector registers, general-purpose registers, flags, DF, segment bases, memory) unchanged. -/
-theorem loadFloatAt_loads (l : Kraken.Label) (c : FloatConst) (dst : LegacyXmm)
-    (pfx rest : _root_.Program)
+constant, every position in every link unit, and linked against every resolver: with the pool
+entry's bytes at the label, and the label within `± 2 GiB` of the end of the load
+(`RipFits`), the load falls through with `%zmm{dst}` as `FloatConst.Loaded` says and everything
+else (other vector registers, general-purpose registers, flags, DF, segment bases, memory)
+unchanged. -/
+theorem loadFloatAt_loads (Rs : SymbolResolver) (l : Kraken.Label) (c : FloatConst)
+    (dst : LegacyXmm) (pfx rest : _root_.Program)
     [WellFormedLayout (pfx ++ ((loadFloatAt l c dst).prog ++ rest))] (A : Kraken.Label → Int64)
     (hl : (pfx ++ ((loadFloatAt l c dst).prog ++ rest)).toExecutable.labels.label? l = some (A l))
+    (hfit : RipFits (A l)
+      ((pfx ++ ((loadFloatAt l c dst).prog ++ rest)).toExecutable.addrOf (pfx.length + 1)))
     (R : Mem 64 → Prop) (s : MachineData) (hmem : s.dmem =⋆ DataImage A [c.dir] (A l) ⋆ R) :
-    Eventually (step1 (pfx ++ ((loadFloatAt l c dst).prog ++ rest)).toExecutable)
+    Eventually (step1 ((pfx ++ ((loadFloatAt l c dst).prog ++ rest)).toExecutable.withResolver Rs))
       (fun st => st.pc = (pfx ++ ((loadFloatAt l c dst).prog ++ rest)).toExecutable.addrOf
           (pfx.length + 1) ∧
         c.Loaded (s.zmms.get512 dst.1) (st.data.zmms.get512 dst.1) ∧ st.data.dmem = s.dmem ∧
@@ -189,10 +202,15 @@ theorem loadFloatAt_loads (l : Kraken.Label) (c : FloatConst) (dst : LegacyXmm)
         (∀ r, st.data.regs.get64 r = s.regs.get64 r) ∧ st.data.status = s.status ∧ st.data.df = s.df ∧
         st.data.fsBase = s.fsBase ∧ st.data.gsBase = s.gsBase)
       ⟨s, (pfx ++ ((loadFloatAt l c dst).prog ++ rest)).toExecutable.addrOf pfx.length⟩ := by
-  refine eventually_weaken _ _ _ _ ?_ ((loadFloatAt l c dst).spec pfx rest A R
-    (fun x hx => by simp only [loadFloatAt, List.mem_singleton] at hx; subst hx; exact hl) s hmem)
+  have hsub := Sub.middle pfx (loadFloatAt l c dst).prog rest
+  have he : addrIn [loadDir c l dst.1] (midLayout pfx (loadFloatAt l c dst).prog rest) 1 = _ :=
+    @Sub.addr _ (midLayout pfx (loadFloatAt l c dst).prog rest).toLayout _ _ _ hsub 1
+      (Nat.le_refl _)
+  refine eventually_weaken _ _ _ _ ?_ ((loadFloatAt l c dst).spec_mid Rs pfx rest A R
+    (fun x hx => by simp only [loadFloatAt, List.mem_singleton] at hx; subst hx; exact hl) s
+    ⟨by rw [he]; exact hfit, hmem⟩)
   rintro st ⟨⟨hpc, hld, hm⟩, hg, hv, hf, hd, hfs, hgs⟩
-  exact ⟨hpc, hld, hm, fun v h => hv v (by simpa [loadFloatAt] using h),
+  exact ⟨hpc.trans he, hld, hm, fun v h => hv v (by simpa [loadFloatAt] using h),
     fun r => hg r (by simp [loadFloatAt]), hf rfl, hd rfl, hfs, hgs⟩
 
 end LeanX86Asm.Const
