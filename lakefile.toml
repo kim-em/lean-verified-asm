@@ -78,6 +78,10 @@ srcDir = "tests"
 name = "CallTests"
 srcDir = "tests"
 
+[[lean_lib]]
+name = "BuiltinTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "calls-harness"
 root = "CallsHarness"
@@ -91,4 +95,9 @@ srcDir = "tests"
 [[lean_exe]]
 name = "pic-harness"
 root = "PicHarness"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "builtins-gen"
+root = "BuiltinsGen"
 srcDir = "tests"

@@ -767,6 +767,135 @@ invariant, CFI, the dynamic area) are specified in [`FRAMES.md`](FRAMES.md), and
 convention (`Call.classify`, varargs) in [`CALLS.md`](CALLS.md). The stack protector is
 milestone 11.
 
+## Building blocks
+
+Each building block is a `Verified G` fragment (`LeanX86Asm/Verified.lean`): Kraken directives,
+CFI, explicit `Clobbers`, and a contract proved as a Kraken `FragmentSpec` for every layout.
+The contract's postcondition comes with `Clobbers.Agree c s s'`: every general-purpose
+register, vector register (whole `%zmm`), the status flags and DF not named in `c` are as
+before, and so are the `%fs`/`%gs` bases.
+
+### Builtins
+
+`import LeanX86Asm.Builtin.Spec` (code in `LeanX86Asm.Builtin`). Integer builtins on
+general-purpose registers at width `w : OpWidth` (`.w16`, `.w32`, `.w64`; `cmov`, the bit scans
+and the counts have no 8-bit form), and `trap`.
+
+```lean
+Builtin.bswap    (w : OpWidth) (r : Reg64) : Verified Unit
+Builtin.clz      (lzcnt : Bool) (w : OpWidth) (dst src tmp : Reg64) : Except String (Verified Unit)
+Builtin.ctz      (bmi1 : Bool)  (w : OpWidth) (dst src tmp : Reg64) : Except String (Verified Unit)
+Builtin.clzLzcnt (w) (dst src)            Builtin.clzBsr (w) (dst src tmp) (h : tmp ≠ dst)
+Builtin.ctzTzcnt (w) (dst src)            Builtin.ctzBsf (w) (dst src tmp) (h : tmp ≠ dst)
+Builtin.trap     : Fragment
+```
+
+`clz`/`ctz` pick the one-instruction form when the feature is enabled (pass whether
+`Feature.lzcnt`/`Feature.bmi1` is in the compilation's feature set: on a CPU without it,
+`lzcnt`/`tzcnt` silently execute as `bsr`/`bsf`), else the baseline form, and fail (`.error`)
+if the baseline form's scratch register is the destination.
+
+**Common contract.** The ghost is `Unit`, the precondition `True` (no memory is accessed;
+`%rsp` is not special, but using it as `dst` or `tmp` is the caller's problem). The
+postcondition is `Builtin.Result w dst v s s'`:
+
+* `s'.regs.get64 dst = mergeLow w (s.regs.get64 dst) v`: `dst` is written as a `w`-bit
+  register: at 64 bits it is `v`; at 32 bits `v` zero-extended (bits 63:32 cleared); at 16 bits
+  bits 63:16 keep their value from before the block;
+* memory is unchanged (`s'.dmem = s.dmem`);
+
+plus `Clobbers.Agree` for the clobbers below. `lowBits w x` is the low `w` bits of `x`.
+
+| Block | Code | `v` (the result's low `w` bits) | Clobbers | Theorem |
+|---|---|---|---|---|
+| `bswap .w16 r` | `rolw $8, %r16` | `byteSwap .w16 (lowBits w r)` | `r`, flags | `bswap_spec` |
+| `bswap .w32/.w64 r` | `bswap %r` | `byteSwap w (lowBits w r)` | `r` (flags unchanged) | `bswap_spec` |
+| `clzLzcnt w dst src` | `lzcnt %src, %dst` | `(lowBits w src).clz` | `dst`, flags | `clzLzcnt_spec` |
+| `ctzTzcnt w dst src` | `tzcnt %src, %dst` | `(lowBits w src).ctz` | `dst`, flags | `ctzTzcnt_spec` |
+| `clzBsr w dst src tmp` | `bsr %src, %dst; movl $(2w-1), %tmp32; cmovz %tmp, %dst; xor $(w-1), %dst` | `(lowBits w src).clz` | `dst`, `tmp`, flags | `clzBsr_spec` |
+| `ctzBsf w dst src tmp` | `bsf %src, %dst; movl $w, %tmp32; cmovz %tmp, %dst` | `(lowBits w src).ctz` | `dst`, `tmp`, flags | `ctzBsf_spec` |
+
+(`src`, `r` and so on stand for the registers' values before the block.)
+
+* `byteSwap w x` reverses the bytes of `x` (`__builtin_bswap16/32/64`). Kraken's 16-bit `bswap`
+  is undefined, as in the SDM, so 16 bits use a rotate. `rolw $8` sets CF to bit 0 of the
+  result and leaves OF undefined (SF, ZF, AF and PF are unchanged, but the contract clobbers all
+  the status flags).
+* `BitVec.clz`/`BitVec.ctz` (Lean core) are the leading/trailing zero counts with **the operand
+  width `w` at zero** (`BitVec.clz_def`, `BitVec.ctz_zero`); GCC's `__builtin_clz`/`ctz` are
+  undefined there.
+* **Aliasing.** `src` may equal `dst` and, in the baseline forms, `tmp` (it is read first);
+  `tmp` must differ from `dst` (the `h` argument). `tmp` is unused (and unchanged) in the
+  `lzcnt`/`tzcnt` forms.
+* **Features.** `lzcnt` needs `Feature.lzcnt` and `tzcnt` needs `Feature.bmi1`; the checker
+  rejects them otherwise (`featureDisabled`). The baseline forms need none.
+* **The baseline forms at zero.** `bsr`/`bsf` set ZF exactly when the source is zero; `movl`
+  does not change the flags, so `cmovz` copies the scratch register (`2w - 1` for clz, then
+  `xor (w - 1)` gives `w`; `w` for ctz). At 32 and 64 bits the result does not depend on what
+  `bsr`/`bsf` leave in `dst` at zero (the SDM: undefined; Kraken: unchanged), since `cmovz`
+  writes all of it; at 16 bits `cmovz` writes only bits 15:0, and the proof uses Kraken's
+  "unchanged" for bits 63:16.
+
+**`trap`** is `ud2`. It has no fall-through, so no `Verified` contract: its theorems are
+`step_ud2` (the step at a `ud2`, at any index of any program, is Kraken's `#UD` fault,
+`Effects.invalid_opcode`, behind the execute-permission check), `ud2_stuck` (so it has no
+successor state in the step relation), `eventually_of_ud2` (a run at a `ud2` has ended:
+anything it eventually reaches holds there) and `trap_no_fallthrough` (no `FragmentSpec` of
+the trap has a satisfiable precondition). Its clobbers are empty: nothing changes before the
+fault. On Linux the fault is delivered as `SIGILL`.
+
+**Not provided yet** (see `STATUS.md`): `fabs`/`fneg` need `andps`/`xorps`-style masks, which
+Kraken does not have (no legacy SSE bitwise operation); `fmin`/`fmax` and the conversions
+between `uint32`/`uint64` and `float`/`double` need scalar SSE arithmetic, comparisons and
+conversions, which neither Kraken nor the encoder has (kim-em/lean-x86-float#1).
+
+### Select
+
+`import LeanX86Asm.Select.Spec` (code in `LeanX86Asm.Select`). A conditional move on the flags
+as they are before the block, for every condition code `cc : CondCode`.
+
+```lean
+Select.gpr (cc : CondCode) (w : OpWidth) (dst src : Reg64) : Verified Unit
+Select.xmm (cc : CondCode) (dst src : LegacyXmm) (skip : Kraken.Label) : Verified Unit
+```
+
+**`Select.gpr cc w dst src`** is `cmov<cc> %src, %dst` at width `w` (16, 32 or 64 bits). The
+postcondition is `Result w dst (gprValue cc w dst src s) s s'` with
+
+    gprValue = if cc.interp s.status then lowBits w src else lowBits w dst
+
+so `dst` is written as a `w`-bit register *whether or not the condition holds*: at 32 bits
+bits 63:32 of `dst` are cleared even when it fails, at 16 bits they are kept. Clobbers: `dst`
+only; the flags are unchanged. `dst = src` is allowed. There is no 8-bit `cmov`: select bytes
+with the 16- or 32-bit form (the low byte of the result is the selected byte).
+
+**`Select.xmm cc dst src skip`** is
+
+    j<!cc> skip
+    movaps %xmm{src}, %xmm{dst}
+    skip:
+
+since Kraken has no SSE blend. `skip` must be a fresh local label (it is defined by the
+fragment, so the fragment is label-closed; the program checker rejects a label defined twice).
+Postcondition: `s'.zmms.get512 dst = xmmValue cc dst src s` and memory unchanged, where
+`xmmValue` is, if `cc` holds, `%zmm{dst}` with bits 127:0 replaced by bits 127:0 of
+`%xmm{src}`, and otherwise `%zmm{dst}` unchanged: `movaps` copies all 128 bits (both `double`
+lanes, all four `float` lanes), and, being legacy SSE, keeps bits 511:128 of `%zmm{dst}`.
+Clobbers: `%zmm{dst}` only; the flags are unchanged. Only `%xmm0`–`%xmm15` (`LegacyXmm`: no EVEX
+encodings). It branches, so it is not constant-time.
+
+Theorems: `Select.gpr_spec`, `Select.xmm_spec`, and `CondCode.negate_interp` (`cc.negate`
+holds exactly when `cc` does not). They hold for symbolic condition codes and registers (no
+case split on either): the proofs step the instructions with `LeanX86Asm.Step`, which describes
+each instruction's next state through `Reg64s.set64` and `mergeLow`.
+
+**Tests** (both blocks): `lake test` (printed forms, feature gating, runs in Kraken's
+semantics) and `tests/builtins/run.sh`, linked with GCC: every builtin against GCC's builtins
+(and the defined result at zero) on edge and random values at every width, `Select` against C
+ternaries for every condition code with the flags set by the trampoline or by a `cmp` of two
+values, every register outside the clobbers (all general-purpose and `xmm` registers) and the
+unclobbered flags preserved, `trap` raising `SIGILL`.
+
 ## Building blocks, encoder, peephole, JSON
 
 TODO (milestones 3, 5–11): each building block's contract, the instruction forms the encoder

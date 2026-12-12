@@ -95,6 +95,37 @@
     CFI are unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh`
     harness.
 
+- Builtins and Select (milestone 6, branch `m6-builtins`; `import LeanX86Asm.Builtin.Spec`,
+  `LeanX86Asm.Select.Spec`; see `docs/ASM.md`, "Builtins" and "Select"):
+  - `Builtin.bswap` (16 bits by `rolw $8`, 32/64 by `bswap`), `Builtin.clz`/`ctz` (by
+    `lzcnt`/`tzcnt` under the `lzcnt`/`bmi1` features, else by `bsr`/`bsf` + `cmovz` with a
+    scratch register), 16/32/64 bits, defined result `w` at zero; `Builtin.trap` (`ud2`);
+    `Select.gpr` (`cmov<cc>`, 16/32/64 bits) and `Select.xmm` (a branch around `movaps`,
+    `%xmm0`–`%xmm15`), every condition code.
+  - Proved, for any registers, every width and condition code and every layout, as `Verified`
+    fragments with explicit clobbers: each computes the specified function (`BitVec.clz`/`ctz`,
+    the byte swap, the selected value, with the exact effect on the destination's upper bits)
+    and changes nothing outside its clobbers (`bswap_spec`, `clzBsr_spec`, `ctzBsf_spec`,
+    `clzLzcnt_spec`, `ctzTzcnt_spec`, `Select.gpr_spec`, `Select.xmm_spec`). `trap`: the step at
+    a `ud2` is the `#UD` fault, it has no successor, and the fragment has no fall-through
+    contract (`step_ud2`, `ud2_stuck`, `eventually_of_ud2`, `trap_no_fallthrough`).
+  - `LeanX86Asm.Step`: lemmas stepping register-to-register instructions with symbolic
+    registers, for later blocks.
+  - Tested by `lake test` and `tests/builtins/run.sh` (GCC-linked: GCC's builtins, C ternaries
+    for every condition code, preserved registers and flags, `SIGILL`).
+  - **Deferred** (Kraken gaps; `docs/KRAKEN.md`, "Kraken gaps found by milestone 6 (builtins
+    and select)"):
+    - `fabs`/`fneg`: they need `andps`/`xorps` (or `andpd`/`xorpd`, `pand`/`pxor`) with a mask
+      constant; Kraken's `AvxOperation` (pinned `b20d11486`) has no legacy SSE bitwise
+      operation, so neither the semantics nor the encoder can express them. Not implemented
+      by other means.
+    - `fmin`/`fmax` (C99 NaN and signed-zero handling) and the `uint32`/`uint64` ↔
+      `float`/`double` conversions: they need `minss`/`minsd`/`maxss`/`maxsd`,
+      `ucomiss`/`ucomisd`, `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, scalar
+      `addss`/`addsd`/`subsd`/`mulsd`, which are neither in Kraken's AST nor in the encoder and
+      printer (milestone 3's outstanding scalar SSE, waiting on kim-em/lean-x86-float#1). So
+      not even an unverified sequence can be emitted; they are deferred whole.
+
 ## Milestone 3: outstanding
 
 - Scalar SSE arithmetic, comparisons, conversions and bitwise operations: their encodings and
