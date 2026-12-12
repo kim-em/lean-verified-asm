@@ -66,8 +66,6 @@ inductive Exp where
   | diffW (n : Nat) (l1 l2 : String)
   /-- `sym@m + a`: a relocation of the modifier's type. -/
   | modW (n : Nat) (m : SymModifier) (sym : String) (a : Int)
-  /-- `n` bytes the assembler chooses (multi-byte no-ops). -/
-  | pad (n : Nat)
   | nothing
   deriving Inhabited
 
@@ -154,8 +152,12 @@ def genBytes (len : Nat) (text : Bool) : Gen (List UInt8) := do
 def genDataItem : Gen PItem := do
   match ← below 12 with
   | 0 | 1 => let n ← pick [1, 2, 4, 8]; return pInt n (← intValue n)
-  | 2 => return .ready (Item.float32Bits (← next).toUInt32) .nothing  -- expectation fixed below
-  | 3 => return .ready (Item.float64Bits (← next)) .nothing
+  | 2 =>
+    let b := (← next).toUInt32
+    return .ready (Item.float32Bits b) (.bytes (expectLE 4 b.toNat))
+  | 3 =>
+    let b ← next
+    return .ready (Item.float64Bits b) (.bytes (expectLE 8 b.toNat))
   | 4 => return pBytes (← genBytes (← below 40) (← chance 1 2))
   | 5 =>
     let s ← genBytes (← below 30) true
@@ -170,10 +172,18 @@ def genDataItem : Gen PItem := do
     return .modW n m (← below 1000) ((← below 17 : Nat) - 8 : Int)
   | _ => let n ← pick [1, 2, 4, 8]; return pConstWord n (Int64.ofInt (← intValue n))
 
-/-- Fixes the expectation of float items (whose bits are only known inside the item). -/
-def fixFloat : PItem → PItem
-  | .ready it@(.kraken (.byteArray b)) .nothing => .ready it (.bytes b.toList)
-  | p => p
+/-- The SDM's recommended multi-byte `NOP` sequences (Vol. 2B, `NOP`, Table 4-12), as the
+expected bytes of `nop n`, written down independently of the printer. -/
+def sdmNop : Nat → List UInt8
+  | 2 => [0x66, 0x90]
+  | 3 => [0x0f, 0x1f, 0x00]
+  | 4 => [0x0f, 0x1f, 0x40, 0x00]
+  | 5 => [0x0f, 0x1f, 0x44, 0x00, 0x00]
+  | 6 => [0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00]
+  | 7 => [0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00]
+  | 8 => [0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00]
+  | 9 => [0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00]
+  | _ => [0x90]
 
 structure St where
   draft : Draft := {}
@@ -225,7 +235,7 @@ def genFragment (s : SectionName) : GenP (Array PItem) := do
       for _ in [0:← liftG (below 4)] do out := out.push pNop
       if ← liftG (chance 1 2) then
         let n := (← liftG (below 9)) + 1
-        out := out.push (.ready (instrItem (.nop n)) (if n == 1 then .bytes [0x90] else .pad n))
+        out := out.push (.ready (instrItem (.nop n)) (.bytes (sdmNop n)))
       if ← liftG (chance 1 3) then out := out.push (pLoc 1 (← liftG (below 1000)) (← liftG (below 80)))
       out := out.push pRet
       out := out.push (pLabel endL)
@@ -250,7 +260,7 @@ def genFragment (s : SectionName) : GenP (Array PItem) := do
             -- No relocations in TLS data.
             let it := if s.isTls then match it with
               | .abs .. | .pc .. | .modW .. => pInt 4 7 | i => i else it
-            items := items.push (fixFloat it)
+            items := items.push it
           pure items
       let size := (body.toList.map PItem.size).sum
       if ← liftG (chance 1 5) then
@@ -521,7 +531,6 @@ def layout (f : Final) : Model := Id.run do
       | .label l => m := { m with labels := m.labels.insert l (s.name, e.bytes.size) }
       -- Relocated fields are zero; resolved words are checked separately.
       | .absW n .. | .modW n .. => e := { e with bytes := e.bytes ++ Array.replicate n (some 0) }
-      | .pad n => e := { e with bytes := e.bytes ++ Array.replicate n none }
       | .pcW n .. | .diffW n .. => e := { e with bytes := e.bytes ++ Array.replicate n none }
       | .nothing => pure ()
     m := { m with secs := m.secs.set! idx e }
@@ -809,7 +818,6 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
     for x in es do
       match x with
       | .bytes bs => off := off + bs.length
-      | .pad n => off := off + n
       | .modW n m t a =>
         let (tg, ad) := normExpected t a
         expRels := expRels.push (s.name, off, modRelocType m n, tg, ad)
