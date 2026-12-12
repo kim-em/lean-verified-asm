@@ -49,5 +49,9 @@ jobs:
         # Ten fresh seeds a night (from the run number), 2000 random frames each.
         run: tests/frames/run.sh 2000 $(seq $((${{ github.run_number }} * 10)) $((${{ github.run_number }} * 10 + 9)))
 
+      - name: Builtins and Select harness (long)
+        # Ten fresh seeds a night (from the run number), 2000 random cases and 1000 random inputs each.
+        run: tests/builtins/run.sh 2000 1000 $(seq $((${{ github.run_number }} * 10)) $((${{ github.run_number }} * 10 + 9)))
+
       - name: Audit
         run: lake build audit && lake exe audit && scripts/audit_source.py

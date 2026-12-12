@@ -91,3 +91,8 @@ srcDir = "tests"
 name = "frames-gen"
 root = "FramesGen"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "builtins-gen"
+root = "BuiltinsGen"
+srcDir = "tests"

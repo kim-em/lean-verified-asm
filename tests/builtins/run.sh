@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+# Released under the MIT licence, see the LICENSE file.
+#
+# Builtins and Select harness: generate the directed cases and COUNT random ones per seed
+# with builtins-gen (checked by the program, code-model and instruction checkers), assemble
+# them with `as --fatal-warnings`, link with the C driver (gcc) and run each case on edge and
+# ITERS random inputs (bswap/clz/ctz against GCC's builtins and the defined result at zero,
+# Select against C ternaries for every condition code, preserved registers and flags, trap
+# raising SIGILL).
+#
+# Usage: tests/builtins/run.sh [COUNT] [ITERS] [SEED...]   (default: 200 cases, 32, seed 1)
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+count=${1:-200}; shift || true
+iters=${1:-32}; shift || true
+seeds=("$@"); [ ${#seeds[@]} -eq 0 ] && seeds=(1)
+lake build builtins-gen >/dev/null
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+fail=0
+for seed in "${seeds[@]}"; do
+  out="$tmp/$seed"
+  .lake/build/bin/builtins-gen "$seed" "$count" "$out"
+  as --fatal-warnings "$out/builtins.s" -o "$out/builtins.o"
+  gcc -O1 -Wall -Werror -I"$out" tests/builtins/driver.c tests/builtins/trampoline.S \
+    "$out/builtins.o" -o "$out/builtins_test"
+  echo -n "seed $seed: "
+  "$out/builtins_test" "$iters" || fail=1
+done
+exit $fail
