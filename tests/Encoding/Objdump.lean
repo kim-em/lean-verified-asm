@@ -67,7 +67,9 @@ def parseOperand (s : String) : Option DOp :=
       | _ => (none, s)
     if seg.isNone ∧ rest.startsWith "%" ∧ (rest.splitOn "(").length = 1 then some (.reg (dropFirst rest))
     else
-      let reg (x : String) : Option String := if x.isEmpty then none else some (dropFirst x)
+      -- `%eiz`/`%riz` is objdump's name for "no index" in a SIB byte.
+      let reg (x : String) : Option String :=
+        if x.isEmpty || x = "%eiz" || x = "%riz" then none else some (dropFirst x)
       match rest.splitOn "(" with
       | [d] => do return .mem seg (← parseNum d) none none 1
       | [d, inner] => do
@@ -201,11 +203,12 @@ def immBits (n : NormInstr Int) : Nat :=
 
 /-- Check `objdump`'s text `txt` of an instance at `start`, `len` bytes long (in the object
 `objdump` read), against the instance's normalised form `n`, resolved with its encoding of
-`ourLen` bytes. `symbolic` marks the arguments whose value comes from an undefined symbol
+`ourLen` bytes (`ripTarget`: a `%rip`-relative operand names a target, rather than giving a
+constant displacement). `symbolic` marks the arguments whose value comes from an undefined symbol
 (checked through the relocation instead); `relocSyms` are the symbols of `objdump`'s
 relocations for the instance. Fails with a description of the first mismatch. -/
 def checkText (txt : String) (n : NormInstr Int) (symbolic : List Bool) (relocSyms : List String)
-    (symbols : List String) (start len ourLen : Int) : Except String Unit := do
+    (symbols : List String) (start len ourLen : Int) (ripTarget : Bool) : Except String Unit := do
   let some (pfx, mnem, ops) := parseInsn txt | throw s!"can't parse '{txt}'"
   unless mnem ∈ expectedMnems n do throw s!"mnemonic {mnem}, want one of {expectedMnems n}"
   unless ("lock" ∈ pfx) = n.lock do throw s!"lock prefix {pfx}, want {n.lock}"
@@ -235,7 +238,7 @@ def checkText (txt : String) (n : NormInstr Int) (symbolic : List Bool) (relocSy
     let ok : Bool := match a, d with
       | .reg r, .reg s => regWName r = s
       | .xmm x, .reg s => s!"xmm{x}" = s
-      | .imm v, .target t => sym || (isBranchMnem n.mnem && t = start + ourLen + v)
+      | .imm v, .target t => sym || (isBranchMnem n.mnem && (t - (start + ourLen + v)) % 2 ^ 64 = 0)
       | .imm v, .imm p => sym || (!isBranchMnem n.mnem && (p - v) % 2 ^ immBits n = 0)
       | .mem m, .mem seg disp b i sc =>
         let regName (r : Reg64) : String := gprName n.addr r.num
@@ -247,7 +250,9 @@ def checkText (txt : String) (n : NormInstr Int) (symbolic : List Bool) (relocSy
           | none => i.isNone
           | some ix => i = some (regName ix.reg) && sc = scaleNum ix.scale
         let dispOk := sym || match m.base with
-          | some .rip => (disp - (m.disp + ourLen - len)) % 2 ^ 32 = 0
+          -- A `%rip` operand naming a target keeps it whatever the encoding's length; a
+          -- constant displacement is the displacement.
+          | some .rip => (disp - (if ripTarget then m.disp + ourLen - len else m.disp)) % 2 ^ 32 = 0
           | _ => (disp - m.disp) % 2 ^ (if mnem.startsWith "movabs" then 64 else 32) = 0
         segOk && baseOk && idxOk && dispOk
       | _, _ => false

@@ -53,6 +53,8 @@ def renameSelf (l : String) (i : Instr) : Instr :=
   let r (x : String) := if x = "SELF" then l else x
   let re : ConstExpr → ConstExpr
     | .sub (.label x) .after_current_instruction => .sub (.label (r x)) .after_current_instruction
+    | .sub (.add (.label x) k) .after_current_instruction =>
+      .sub (.add (.label (r x)) k) .after_current_instruction
     | e => e
   match i with
   | .regular aw w (.jcc cc x) lk => .regular aw w (.jcc cc (r x)) lk
@@ -157,15 +159,26 @@ def knownAlt (i : Instr) : Option KnownAlt :=
     some ⟨[0x48, 0x87, 0xC0], [0x90], "xchg %rax,%rax", "nop"⟩
   | _ => none
 
-/-- Branch and `%rip`-relative displacements replaced by their targets, for an instruction at
-`start` of `len` bytes, so that encodings of different lengths of the same instruction (a short
-and a near branch, or two SSE move forms with a `%rip`-relative operand) compare equal. -/
-def withTargets (start len : Int) (n : NormInstr Int) : NormInstr Int :=
+/-- Whether an instance's `%rip`-relative operand names a target (`sym - .`) rather than a
+constant displacement. Only then is its target the same in encodings of different lengths. -/
+def ripTargeted (i : Instr) : Bool :=
+  match lower i with
+  | .ok n => n.args.any fun
+    | .mem m => m.base = some .rip && !(m.disp matches .const _)
+    | _ => false
+  | .error _ => false
+
+/-- Branch displacements, and with `rip` `%rip`-relative ones, replaced by their targets, for an
+instruction at `start` of `len` bytes, so that encodings of different lengths of the same
+instruction (a short and a near branch, or two forms with a `%rip`-relative operand naming a
+symbol) compare equal. -/
+def withTargets (start len : Int) (n : NormInstr Int) (rip := true) : NormInstr Int :=
   match n.mnem, n.args with
   | .jcc _, [.imm d] | .jmp, [.imm d] | .call, [.imm d] | .jrcxz, [.imm d] =>
     { n with args := [.imm (start + len + d)] }
   | _, args => { n with args := args.map fun
-    | .mem m => if m.base = some .rip then .mem { m with disp := start + len + m.disp } else .mem m
+    | .mem m =>
+      if rip && m.base = some .rip then .mem { m with disp := start + len + m.disp } else .mem m
     | a => a }
 
 def relocKindOfElf : String → Option RelocKind
@@ -240,6 +253,7 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         let pltOk := asRel.all fun r => r.type ≠ "R_X86_64_PLT32" || isBranch c.instr
         let sameOffsets := extern.map (·.offset) == asRel.map (·.offset)
         let known := knownAlt c.instr
+        let rip := ripTargeted c.instr
         if oursKeys != asKeys || !pltOk then
           failures := failures.push (fail s!"relocations differ: ours {repr extern} as {repr asRel}")
         else if let some ka := known then
@@ -248,10 +262,13 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         else if ours == asBytes then
           if !sameOffsets then failures := failures.push (fail "relocation offsets differ")
           else exact := exact + 1
+        else if !extern.isEmpty then
+          -- Different bytes with unresolved fields: the resolved check below compares them.
+          alts := alts + 1; altIdx := altIdx.push k
         else
           match decAs, decOurs with
           | .ok (a, la), .ok (b, lb) =>
-            if withTargets start la a == withTargets start lb b && la == asBytes.length &&
+            if withTargets start la a rip == withTargets start lb b rip && la == asBytes.length &&
                 lb == ours.length then
               alts := alts + 1; altIdx := altIdx.push k
             else failures := failures.push (fail s!"bytes differ: ours [{hex ours}] as [{hex asBytes}]; decoded {repr b} vs {repr a}")
@@ -275,10 +292,10 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
             resolved := true
             match normalise L' start c.instr c.bs c.movabs, decodeList o, decodeList t with
             | .ok n, .ok (d, ld), .ok (e, le) =>
-              let want := withTargets start f.size n
-              unless withTargets start ld d == want && ld == o.length do
+              let want := withTargets start f.size n rip
+              unless withTargets start ld d rip == want && ld == o.length do
                 failures := failures.push (fail s!"our resolved bytes [{hex o}] decode to {repr d}, want {repr n}")
-              unless known.isSome || (withTargets start le e == want && le == t.length) do
+              unless known.isSome || (withTargets start le e rip == want && le == t.length) do
                 failures := failures.push (fail s!"as's resolved bytes [{hex t}] decode to {repr e}, want {repr n}")
             | .error e, _, _ => failures := failures.push (fail s!"normalise failed: {e}")
             | _, .error e, _ => failures := failures.push (fail s!"our resolved bytes [{hex o}] don't decode: {e}")
@@ -305,13 +322,14 @@ structure DisInstance where
   relocs : Array (Nat × String × String) := #[]
 
 /-- Normalise `objdump`'s text of one instruction: drop the `#` comment, collapse spaces, and
-drop the address before a `<label>` (which depends on the layout). -/
+drop a branch target (`addr <label+off>`, which depends on the layout; `checkText` checks the
+target against the instance). -/
 def normInsnText (s : String) : String :=
   let s := (s.splitOn "#").headD ""
   let ws := (s.splitOn " ").filter (· ≠ "")
   let rec go : List String → List String
     | w :: v :: rest =>
-      if v.startsWith "<" && w.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) then go (v :: rest)
+      if v.startsWith "<" && w.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) then go rest
       else w :: go (v :: rest)
     | ws => ws
   " ".intercalate (go ws)
@@ -369,8 +387,8 @@ def externArgs (i : Instr) : List Bool × List String :=
 (`DIR/dis_ours.txt`, from `ours.s`). For every instance, `objdump` must show one instruction in
 each, which must match the original instance (`checkText`: mnemonic, prefixes, registers,
 immediates, memory operands, branch targets; `as`'s object is not checked for the documented
-alternatives, where `as` emits a different instruction). Our disassembly must equal `as`'s, or
-the documented alternative's texts; relocations must be the same, at the same offsets unless
+alternatives, where `as` emits a different instruction). Where the bytes are identical, our
+disassembly must equal `as`'s; for the documented alternatives, the listed texts; relocations must be the same, at the same offsets unless
 the encodings differ (`DIR/alts.txt`), where each is checked at its own field by `compare`. -/
 def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let cases := oracleCases m seed
@@ -402,8 +420,8 @@ def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         failures := failures.push (fail s!"objdump can't decode: {a.insns} / {o.insns}")
       else
         if let some t := localTarget c.instr then
-          unless a.insns[0]!.endsWith s!"<{t}>" do
-            failures := failures.push (fail s!"as's branch reaches {a.insns[0]!}, want <{t}>")
+          unless a.raw[0]!.endsWith s!"<{t}>" do
+            failures := failures.push (fail s!"as's branch reaches {a.raw[0]!}, want <{t}>")
         -- Against the original instance.
         let (symbolic, syms) := externArgs c.instr
         let check (d : DisInstance) (len : Option Nat) (L : Kraken.Label → Option Int) (who : String) :
@@ -412,7 +430,7 @@ def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
           | .error e => some s!"normalise failed: {e}"
           | .ok n =>
             match checkText d.raw[0]! n symbolic (d.relocs.toList.map (·.2.2)) syms d.addr
-                (len.getD f.size) f.size with
+                (len.getD f.size) f.size (ripTargeted c.instr) with
             | .ok () => none
             | .error e => some s!"objdump of {who} '{d.raw[0]!}': {e}"
         let known := knownAlt c.instr
@@ -425,9 +443,16 @@ def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
           unless o.insns[0]! = ka.oursText && a.insns[0]! = ka.theirsText do
             failures := failures.push (fail s!"objdump shows '{o.insns[0]!}' / '{a.insns[0]!}', want '{ka.oursText}' / '{ka.theirsText}'")
         | none =>
-          unless o.insns == a.insns do
+          -- An alternative encoding may print differently (`shl $1` for `C1 /4 01`, `shl` for
+          -- `D1 /4`); both texts have been checked against the instance above.
+          unless altSet.contains k || o.insns == a.insns do
             failures := failures.push (fail s!"objdump shows '{o.insns[0]!}' for ours, '{a.insns[0]!}' for as")
-          let relocKey (r : Nat × String × String) := if altSet.contains k then (0, r.2) else r
+          -- For an alternative encoding the field may move and a PC-relative addend change with
+          -- it (`compare` checks each at its own field); compare types and symbols.
+          let relocKey (r : Nat × String × String) : Nat × String × String :=
+            if altSet.contains k then
+              (0, r.2.1, String.ofList (r.2.2.toList.takeWhile fun c => c ≠ '+' && c ≠ '-'))
+            else r
           unless o.relocs.map relocKey == a.relocs.map relocKey do
             failures := failures.push (fail s!"objdump shows relocations {o.relocs} for ours, {a.relocs} for as")
     | _, _, .error e => failures := failures.push (fail s!"encode failed: {e}")

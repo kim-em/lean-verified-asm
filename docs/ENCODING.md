@@ -39,7 +39,8 @@ Kraken Instr ──lower──▶ NormInstr Value ──encodeNorm bs──▶ E
   `-(n - o)` (so `call sym` gets `PC32 sym-4`, `movl $5, sym(%rip)` gets `PC32 sym-8`), and
   `sym - start` has addend `+o`.
 * `Fragment.resolve L pc` applies the fixups like a static linker, with overflow checks
-  (`abs8` `[-128,255]`, `abs16` `[-2^15,2^16)`, `abs32` `[0,2^32)`, `abs32s`/`pc32` signed 32,
+  (`abs8` `[-2^8,2^8)`, `abs16` `[-2^16,2^16)` (GNU `ld`'s bit-field rule, observed as a black
+  box: the low bits of any signed or unsigned value of the width), `abs32` `[0,2^32)`, `abs32s`/`pc32` signed 32,
   `pc8` signed 8, 64-bit kinds wrap). As the linker computes modulo 2^64, `abs32` checks the
   unsigned 64-bit bit pattern of the value and every other kind the signed one: an address
   spelled `0xffffffff80000000` or `-2^31` fits `R_X86_64_32S` either way, `0xffffffffffffffff`
@@ -78,12 +79,17 @@ Canonical conventions:
   source width in the mnemonic.
 * `addr` is `W32` only when `0x67` is emitted (a memory operand, a string instruction or `jecxz`
   at a 32-bit address size), otherwise `W64`.
-* A `lea` into a 16- or 32-bit register keeps only the low bits of the address, so `lower`
-  reduces a constant displacement in `[2^31, 2^32)` to signed 32 bits, as GNU `as` does
-  (`lea 0xffffffff(%rax), %ecx` is `lea -1(%rax), %ecx`); a 64-bit `lea` rejects it.
-* Immediates of the operand size are signed values of that width (`$255` and `$-1` are the same
-  8-bit immediate); 8-bit counts/selectors (shifts, `shld`/`shrd`, `btc $i`, `pshufd`) are unsigned
-  `0..255`; displacements are signed 32-bit; branch targets are the displacement from the end of
+* Where only the low 32 bits of the address count (a 32-bit address size, or a `lea` into a
+  16- or 32-bit register), `lower` accepts a constant displacement (after evaluating the
+  expression) of magnitude below `2^32` and reduces it to signed 32 bits, as GNU `as` does
+  (`lea 0xffffffff(%rax), %ecx` is `lea -1(%rax), %ecx`, `-2147483649(%eax)` is
+  `0x7fffffff(%eax)`); otherwise displacements must be signed 32-bit.
+* Immediates of the operand size are signed values of that width: a `w`-bit immediate (`w <
+  64`) may be written as any value of magnitude below `2^w`, whose low `w` bits are meant
+  (`$255` and `$-1` are the same 8-bit immediate, and `$-129` is `$127`; `$-256` is rejected, as
+  GNU `as` warns about it); 8-bit counts (shifts,
+  `shld`/`shrd`, `btc $i`) are unsigned `0..255`, and the `pshufd` selector is `-128..255`, kept
+  unsigned; displacements are signed 32-bit (64-bit for `moffs`); branch targets are the displacement from the end of
   the instruction (Kraken's `.rel` convention).
 * Aliases merged by `lower`: `imul $i, r` = `imul $i, r, r`; `test r, m` = `test m, r`;
   `xchg acc, r` = `xchg r, acc` (16/32/64 bits, `r` ≠ accumulator).
@@ -153,7 +159,13 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   small code model), and `REX.W B8`+r imm64 (`movabs`) for other constants. A caller can ask for
   `movabs` explicitly (`encode i bs (movabs := true)`, likewise `encodeNorm`, `normalise` and
   `checkInstr`): every 64-bit `mov` of an immediate to a register then takes `REX.W B8`+r imm64,
-  with `R_X86_64_64` for a symbol (GNU `as`'s `movabsq $sym, %r`);
+  with `R_X86_64_64` for a symbol (GNU `as`'s `movabsq $sym, %r`), and every `mov` between the
+  accumulator and an absolute address takes `moffs64` (`A0`–`A3`), with `R_X86_64_64` for a
+  symbol (`movabsq sym, %rax`; `normalise` keeps its address at 64 bits);
+* GNU `as` picks a field's width from the value as written, so for a negated spelling it may
+  use a wider field than ours (`addw $-65535, %ax`, which is `$1`: `as` uses `imm16`, we use
+  `imm8`; `-4294967295(%rax)` for a 32-bit `lea`: `as` uses `disp32`, we use `disp8`); the
+  oracle checks these as decoded-equal alternatives;
 * shifts by the constant 1 use `D0`/`D1`;
 * `xchg` with the accumulator uses `90`+r; **except** that `xchg` of the accumulator with itself
   uses `87 /r` (`87 c0`, `66 87 c0`, `48 87 c0`), because `90` is `nop` (and as `xchg %eax,%eax`
@@ -163,7 +175,9 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   `66 REX.W 0F 7E`), `movq %xmm, %xmm` is `F3 0F 7E` (not `66 0F D6`, which the decoder also
   reads as `movq`); register-to-register SSE moves use the load form;
 * the decoder reads `nop` (`90`) with a redundant REX prefix as a `nop` of the length consumed,
-  and rejects a 16-bit `bswap` (undefined in the SDM), as the encoder does;
+  `0F 1F /0` with a register operand (`nopl %eax`) as a `nop` too, `FF /6` and `8F /0` with a
+  register operand as `push`/`pop` of that register, and rejects a 16-bit `bswap` (undefined in
+  the SDM), as the encoder does;
 * the decoder reads `87 /r` with the accumulator in r/m as `xchg r, acc` too, so every
   register-to-register `xchg` decodes to the canonical operand order;
 * legacy prefixes are emitted in the order segment, `67`, `66`, `F0`, `F2`/`F3`; the decoder
@@ -191,13 +205,13 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   invalid extension widths; three-operand `imul` without an immediate (GNU 2.41 accepts it as an
   APX encoding); `lock` on a non-lockable instruction or a register destination (the decoder
   rejects these too); segment override
-  on `lea`; immediates out of range (operand-size immediates `[-2^(w-1), 2^w)`, 64-bit operations
-  other than `mov reg` signed 32-bit, `movabs` signed 64-bit, counts `[0, 255]`); displacements out of the signed 32-bit
-  range (unsigned 32-bit too at a 32-bit address size), except `moffs64` accumulator moves; constant branch displacements out of the
+  on `lea`; immediates out of range (operand-size immediates of magnitude `2^w` or more, 64-bit operations
+  other than `mov reg` signed 32-bit, `movabs` signed 64-bit, counts `[0, 255]`, the `pshufd` selector `[-128, 255]`); displacements out of the signed 32-bit
+  range (of magnitude `2^32` or more where only the low 32 bits count), except `moffs64` accumulator moves; constant branch displacements out of the
   chosen form's range; `nop` lengths outside 1–9; `ymm`/`zmm`/`xmm16`–`xmm31` and memory
   destinations in legacy SSE instructions.
 
-`checkInstr_ok_iff`: `checkInstr fs i bs = .ok f ↔ encode i bs = .ok f ∧ ∀ f ∈ features i, f ∈ fs`.
+`checkInstr_ok_iff`: `checkInstr fs i bs movabs = .ok f ↔ encode i bs movabs = .ok f ∧ ∀ f ∈ features i, f ∈ fs`.
 
 ## Tests
 
@@ -219,8 +233,9 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   nopw 0(%rax,%rax,1)`), assembles with `as --fatal-warnings`, and checks each instance:
   - **bytes**: ours (local labels resolved at `as`'s addresses) equal `as`'s, or are a documented
     alternative (`knownAlt`, the self-`xchg` above: exactly the listed bytes on both sides), or
-    else both decode with our decoder to the same instruction, with branch and `%rip`-relative
-    displacements compared by their targets (so a near `jcc` to a local label, which `as`
+    else both decode with our decoder to the same instruction, with branch displacements and
+    `%rip`-relative operands that name a symbol compared by their targets (a constant `%rip`
+    displacement is relative to each encoding's own end, so it is compared as written) (so a near `jcc` to a local label, which `as`
     relaxes to the short form, is checked too, as would be two SSE move forms of different
     lengths with a `%rip`-relative operand);
   - **relocations** (`readelf -rW`): same symbol, type and addend (measured from the field's
@@ -242,9 +257,15 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   `as` must reject every unencodable sample (including every generated high-byte/REX conflict)
   and accept the feature-gated and unsupported ones. Quick mode (CI) has ~13k instances, large
   mode (nightly, seed = run number) ~1.07M, with every register combination in each family.
-* Instances the printer can't express are round-tripped but not given to `as`: `%rip` and absolute
-  addresses at a 32-bit address size, and branches whose `.rel` displacement is an unanchored
-  symbol (Kraken prints `jmp sym`, which `as` reads as a branch to `sym`).
+* Absolute addresses at a 32-bit address size are spelled `addr32 …` and `%rip` at a 32-bit
+  address size `%eip` (Kraken's printer shows neither); `objdump`'s `%eiz` counts as no index.
+  Only branches whose `.rel` displacement is an unanchored symbol are round-tripped but not
+  given to `as` (Kraken prints `jmp sym`, which `as` reads as a branch to `sym`).
+* Branch distances: `jmp`/`call SELF+k` for `k` at and around the rel8 limits (`-126…-129`,
+  `128…131`), small values, and random forward and backward distances up to `2^20`, with
+  `jmp`'s form the one GNU `as` picks; `objdump`'s target address must be the instance's. (`jcc`
+  takes only a label in Kraken, so it is checked at its own label, short and near; it shares the
+  displacement code with `jmp`.)
 * `LeanX86Asm/Decode/Proofs.lean` proves `Inverts` (`encodeNorm` accepts the normalised
   instruction, emits no fixups, and `decodeList` of its bytes gives back the instruction and its
   length) for `jcc`, `jmp` and `call` to every in-range constant displacement in both branch

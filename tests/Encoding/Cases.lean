@@ -31,8 +31,8 @@ inductive Mode where
   deriving DecidableEq, Repr
 
 /-- An instance: the instruction, the branch form, and whether the oracle can check it with
-GNU `as` (Kraken's printer can't express a few forms, such as `%rip` at a 32-bit address size,
-or `nop` of a given length). -/
+GNU `as` (Kraken's printer can't express a few forms, such as a `.rel` displacement given as
+an unanchored symbol). -/
 structure Case where
   instr : Instr
   bs : BranchSize := .near
@@ -40,7 +40,7 @@ structure Case where
   movabs : Bool := false
   oracle : Bool := true
   /-- How to spell the instance for GNU `as`, where Kraken's printer doesn't say which encoding
-  is meant (`nop N`, `leavew`, `movabsq`). -/
+  is meant (`nop N`, `leavew`, `movabsq`, `addr32`, `%eip`). -/
   spelling : Option String := none
 
 /-- A deterministic pseudo-random generator (a 64-bit linear congruential generator). -/
@@ -146,7 +146,10 @@ def memSamples (m : Mode) (aw : Width) : G (List AddrExpr) := do
   -- At a 32-bit address size, also displacements in [2^31, 2^32).
   let unsigned := if aw = .W32 then
       [({ base := some (.reg .rax), idx := none, disp := i64 0xFFFFFFFF } : AddrExpr),
-       { base := some (.reg .rcx), idx := none, disp := i64 0x80000000 }]
+       { base := some (.reg .rcx), idx := none, disp := i64 0x80000000 },
+       { base := some (.reg .rdx), idx := none, disp := i64 (-0x80000001) },
+       { base := some (.reg .rbx), idx := none, disp := i64 (1 - 2 ^ 32) },
+       { base := some (.reg .rsi), idx := none, disp := .add (i64 0x7FFFFFFF) (i64 0x80000000) }]
     else []
   let all := bases ++ idxs ++ scales ++ dispsBase ++ dispsEdge ++ noBase ++ rip ++ syms ++ segs ++
     unsigned
@@ -171,9 +174,10 @@ def immSamples (m : Mode) (w : Width) : G (List Int) := do
     return [0, 1, -1, 127, -128, 128, -129, 2 ^ 31 - 1, -2 ^ 31] ++ r
   | w =>
     let b := w.bits
-    let r ← rands n (-2 ^ (b - 1)) (2 ^ b - 1)
-    return ([0, 1, -1, 127, -128, 128, -129, 255, 2 ^ (b - 1) - 1, -2 ^ (b - 1), 2 ^ b - 1] ++ r).filter
-      fun v => -2 ^ (b - 1) ≤ v ∧ v ≤ 2 ^ b - 1
+    let r ← rands n (1 - 2 ^ b) (2 ^ b - 1)
+    -- Every value of magnitude below `2^b` (GNU `as` keeps the low `b` bits).
+    return ([0, 1, -1, 127, -128, 128, -129, 255, 2 ^ (b - 1) - 1, -2 ^ (b - 1), -2 ^ (b - 1) - 1,
+      2 ^ b - 1, 1 - 2 ^ b] ++ r).filter fun v => 1 - 2 ^ b ≤ v ∧ v ≤ 2 ^ b - 1
 
 /-- 64-bit `mov` immediates, including those that need `movabs`. -/
 def movabsSamples (m : Mode) : G (List Int) := do
@@ -262,8 +266,12 @@ def accepted (m : Mode) : G (List Case) := do
       [ins w (.mov (.reg (.low .rax w)) (.regOrMem (.mem a))), ins w (.mov (.mem a) (.reg (.low .rax w)))]) out
   -- 32-bit address size.
   -- (Without a register, Kraken's printer can't show the address size.)
+  -- (Without a register, Kraken's printer can't show the address size, so these are spelled
+  -- with `addr32`.)
   let add32 (xs : List (AddrExpr × Instr)) (out : Array Case) : Array Case :=
-    out ++ xs.map fun (a, i) => ({ instr := i, oracle := a.base.isSome || a.idx.isSome } : Case)
+    out ++ xs.map fun (a, i) =>
+      ({ instr := i, spelling := if a.base.isSome || a.idx.isSome then none
+           else some ("addr32 " ++ Kraken.X64.ATT.instr i) } : Case)
   out := add32 ((pairs m mems32 (regsOf .W32)).map fun (a, r) =>
     (a, ins .W32 (.mov (.reg r) (.regOrMem (.mem a))) (aw := .W32))) out
   out := add32 ((mems32.filter (·.seg.isNone)).map fun a =>
@@ -279,11 +287,13 @@ def accepted (m : Mode) : G (List Case) := do
   -- lea.
   for w in [Width.W16, .W32, .W64] do
     out := add ((pairs m (regsOf w) (mems.filter (·.seg.isNone))).map fun (d, a) => ins w (.lea d a)) out
-  -- A 16- or 32-bit lea with an unsigned 32-bit displacement.
+  -- A 16- or 32-bit lea with a displacement of magnitude below 2^32 (as given or as a sum).
   for w in [Width.W16, .W32] do
-    out := add ([0x80000000, 0xFFFFFFFF, 0xFFFFFF80, 0xFFFFFF7F].flatMap fun d =>
-      [ins w (.lea (.low .rcx w) { base := some (.reg .rax), idx := none, disp := i64 d }),
-       ins w (.lea (.low .r9 w) { base := some (.reg .rbx), idx := some ⟨.r12, .W32⟩, disp := i64 d })]) out
+    let ds : List ConstExpr := ([0x80000000, 0xFFFFFFFF, 0xFFFFFF80, 0xFFFFFF7F, -0x80000001,
+      1 - 2 ^ 32].map i64) ++ [.add (i64 0x7FFFFFFF) (i64 0x80000000), .sub (i64 (-0x7FFFFFFF)) (i64 2)]
+    out := add (ds.flatMap fun d =>
+      [ins w (.lea (.low .rcx w) { base := some (.reg .rax), idx := none, disp := d }),
+       ins w (.lea (.low .r9 w) { base := some (.reg .rbx), idx := some ⟨.r12, .W32⟩, disp := d })]) out
   -- xchg, xadd, cmpxchg.
   for w in widths do
     for mk in [Operation.xchg (w := w), .xadd, .cmpxchg] do
@@ -341,6 +351,16 @@ def accepted (m : Mode) : G (List Case) := do
     out := out.push { instr := ins .W64 (.call (.rel e)) }
   out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), bs := .short }
   out := out.push { instr := ins .W64 (.jmp (.rel (ripRel (.label "SELF")))), bs := .near }
+  -- Branches to known distances from the instance: `jmp SELF+k`, forward and backward, at the
+  -- rel8 limits (where GNU `as` switches to the near form) and beyond, and random distances.
+  -- The branch form is the one `as` chooses: short when `k - 2` fits rel8.
+  let far ← rands (if m = .large then 32 else 4) (-2 ^ 20) (2 ^ 20)
+  let near ← rands (if m = .large then 16 else 4) (-130) 133
+  for k in [-126, -127, -128, -129, -1, 0, 1, 2, 128, 129, 130, 131] ++ near ++ far do
+    let e := ripRel (.add (.label "SELF") (i64 k))
+    let bs : BranchSize := if -128 ≤ k - 2 ∧ k - 2 ≤ 127 then .short else .near
+    out := out.push { instr := ins .W64 (.jmp (.rel e)), bs }
+    out := out.push { instr := ins .W64 (.call (.rel e)) }
   -- A displacement given as an unanchored symbol (Kraken's printer shows it as a target, so
   -- the oracle can't check these).
   for e in [sym, symPlus 4, .label "ext2"] do
@@ -403,15 +423,26 @@ def accepted (m : Mode) : G (List Case) := do
   for mk in [AvxOperation.addps (w := .W128), .subps, .paddd] do
     out := add (xpairs.map fun (d, s) => sse (mk (.avx d) (.avx s))) out
     out := add (xmemPairs.map fun (x, a) => sse (mk (.avx x) (.mem a))) out
-  out := add ((pairs m (pairs m xmms (xs ++ few.map .mem)) (← u8Samples m)).map fun ((d, s), v) =>
-    sse (.pshufd (.avx d) s (i64 v))) out
+  out := add ((pairs m (pairs m xmms (xs ++ few.map .mem)) ((← u8Samples m) ++ [-1, -128])).map
+    fun ((d, s), v) => sse (.pshufd (.avx d) s (i64 v))) out
   for n in [Width.W32, .W64] do
     out := add ((pairs m xmms (rmsOf n few)).flatMap fun (x, r) =>
       [sse (.movIn n x r), sse (.movOut n r x)]) out
   out := add (xpairs.map fun (d, s) => sse (.movq d s)) out
-  -- `%rip` at a 32-bit address size: encodable, but Kraken's printer can't express it.
-  out := out.push { instr := ins .W32 (.mov (.reg (.low .rax .W32)) (.regOrMem (.mem
-    { base := some .rip, idx := none, disp := i64 16 }))) (aw := .W32), oracle := false }
+  -- `%rip` at a 32-bit address size is `%eip` (Kraken's printer shows `%rip`).
+  for d in [16, -16, 2 ^ 31 - 1, -2 ^ 31] do
+    let i := ins .W32 (.mov (.reg (.low .rax .W32)) (.regOrMem (.mem
+      { base := some .rip, idx := none, disp := i64 d }))) (aw := .W32)
+    let sp := (Kraken.X64.ATT.instr i).replace "(%rip)" "(%eip)"
+    out := out.push { instr := i, spelling := some sp }
+  -- `movabs` on request for the accumulator and an absolute address.
+  for w in widths do
+    for a in ([sym, symPlus 8, i64 0x10, i64 (2 ^ 40)].map fun e =>
+        ({ base := none, idx := none, disp := e } : AddrExpr)) ++
+        [{ base := none, idx := none, disp := sym, seg := some .fs }] do
+      for i in [ins w (.mov (.reg (.low .rax w)) (.regOrMem (.mem a))), ins w (.mov (.mem a) (.reg (.low .rax w)))] do
+        let sp := "movabs" ++ ((Kraken.X64.ATT.instr i).drop 3).toString
+        out := out.push { instr := i, movabs := true, spelling := some sp }
   return out.toList
 
 def mentions (s : String) (subs : List String) : Bool :=
@@ -463,6 +494,16 @@ def unencodable : List (String × Instr) := [
   ("lock on lea", ins .W64 (.lea (r64 .rax) (memR .rbx)) (lock := true)),
   ("lock on xadd to a register", ins .W64 (.xadd (.reg (r64 .rax)) (r64 .rbx)) (lock := true)),
   ("8-bit immediate out of range", ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 256)))),
+  ("8-bit immediate -256", ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-256))))),
+  ("16-bit immediate -65536", ins .W16 (.add (.reg (.low .rax .W16)) (.imm (i64 (-65536))))),
+  ("32-bit immediate -2^32", ins .W32 (.mov (.reg (r32 .rax)) (.imm (i64 (-2 ^ 32))))),
+  ("pshufd selector -129", sse (.pshufd (.avx (.xmm .mm0)) (.avx (.xmm .mm1)) (i64 (-129)))),
+  ("32-bit lea displacement 2^32", ins .W32 (.lea (r32 .rcx)
+    { base := some (.reg .rax), idx := none, disp := i64 (2 ^ 32) })),
+  ("16-bit lea displacement -2^32", ins .W16 (.lea (.low .rcx .W16)
+    { base := some (.reg .rax), idx := none, disp := i64 (-2 ^ 32) })),
+  ("32-bit address displacement -2^32", ins .W32 (.mov (.reg (r32 .rbx)) (.regOrMem (.mem
+    { base := some (.reg .rax), idx := none, disp := i64 (-2 ^ 32) }))) (aw := .W32)),
   ("16-bit immediate out of range", ins .W16 (.add (.reg (.low .rax .W16)) (.imm (i64 65536)))),
   ("32-bit immediate out of range", ins .W32 (.mov (.reg (r32 .rax)) (.imm (i64 (2 ^ 32))))),
   ("64-bit add immediate beyond imm32", ins .W64 (.add (.reg (r64 .rax)) (.imm (i64 (2 ^ 31))))),
