@@ -1534,8 +1534,8 @@ First, a code address must be formed by naming its label (`Interface.unnamedCode
 * a `%rip`-relative operand with a literal displacement (`7(%rip)`);
 * `label + k` with `k ≠ 0` for a label of a code section, in an instruction operand or an
   absolute data word (`.Lt+4(%rip)`, `.quad .Lt+4`);
-* a PC-relative data word `l + k - .` to a code label with `k ≠ 0`, unless it is exactly `k`
-  bytes past the last label `L` before it with only data, zero-size items and `.p2align 0` in
+* a PC-relative data word `l + k - .` to a code label (`k = 0` included), unless it is exactly
+  `k` bytes past the last label `L` before it with only data, zero-size items and `.p2align 0` in
   between (it is then `l - L`, the jump-table entry form `Jump.table` writes);
 * a tracked indirect `jmp`/`call` through a numeric absolute address (`jmp *0x1000`; a
   `%fs:`/`%gs:`-relative slot is not one).
@@ -1544,8 +1544,11 @@ First, a code address must be formed by naming its label (`Interface.unnamedCode
 checker cannot verify the dispatch code of a program given as JSON; a dispatch that added the
 word's own address instead would reach `l + k`, which is not checked. `Jump.table` dispatches
 satisfy the assumption by construction (its proved contract, `Jump.table_jumps`: the dispatch
-jumps to the indexed label). `CheckedProgram.namedCodeAddresses` states the syntactic property
-only (`unnamedCodeAddresses = []`).
+jumps to the indexed label). **Not covered:** a destination loaded from run-time state (a
+`%fs:`/`%gs:`-relative callback slot, a function pointer stored at run time) names no label, so
+no landing pad is checked for it. `CheckedProgram.namedCodeAddresses` states exactly the
+syntactic property (`unnamedCodeAddresses = []`), not that every tracked destination is
+covered.
 
 Integer constants are not taken for addresses: code that makes a code address from a number,
 or by arithmetic on an address (`lea .La(%rip), %rax; add $16, %rax`), is outside the check.

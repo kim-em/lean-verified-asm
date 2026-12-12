@@ -56,7 +56,9 @@ tracked branch can reach is a named label, and every such label is checked. Firs
 `%rip`-relative operand with a literal displacement, `label + k` (`k ≠ 0`) for a code label (in
 an operand or an absolute data word), a PC-relative data word `l + k - .` to a code label unless
 it is `k` bytes past the last label `L` before it (then it is the jump-table entry `l - L`), and
-a tracked indirect branch through a numeric absolute address (not `%fs:`/`%gs:`-relative).
+a tracked indirect branch through a numeric absolute address (not `%fs:`/`%gs:`-relative). Not
+covered: destinations loaded from run-time state (a `%fs:`/`%gs:` callback slot, memory
+written at run time), which name no label.
 **Assumption:** a jump-table word `l - L` is dispatched as `L + word`, reaching `l`; the checker
 cannot verify the dispatch code of a program given as JSON (a dispatch that added the word's own
 address would reach `l + k`). `Jump.table` dispatches satisfy it by construction: its proved
@@ -291,7 +293,7 @@ where
     | none => none
 
 /-- The unnamed code addresses of one section entry. A PC-relative data word `l + k - .` to a
-code label `l` with `k ≠ 0` is allowed exactly when it is `k` bytes past the last label `L`
+code label `l` (`k = 0` included) is allowed exactly when it is `k` bytes past the last label `L`
 before it (nothing but data, zero-size items and `.p2align 0` in between): its value is then
 `l - L`, the jump-table entry form `Jump.table` writes. That the dispatch adds `L` to it is an
 assumption, not checked here (see the module documentation). -/
@@ -311,8 +313,7 @@ def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x
         | .kraken (.word n e) => match X86.wordShape n e with
           | some (.abs l a) => if a != 0 && code.contains l then
               [s!"the address {repr l} + {a} in code, not a label"] else []
-          | some (.pcRel l a) => if a != 0 && code.contains l && since != some a.toNat ||
-              a < 0 && code.contains l then
+          | some (.pcRel l a) => if code.contains l && (a < 0 || since != some a.toNat) then
               [s!"the relative address {repr l} + {a} - . in code, not a label"] else []
           | _ => []
         | _ => []
@@ -442,13 +443,15 @@ theorem instr_ok {pos : Pos} {i : Instr} (h : (pos, i) ∈ Interface.instrs c.pr
 theorem landingPads (hc : c.target.cet = true) :
     c.program.checkLandingPads (c.target.cetLandingPads c.program) = [] := (c.parts.2.2.2.2.2 hc).1
 
-/-- Under CET, the code addresses a checked program writes are all named (a syntactic property,
-`unnamedCodeAddresses`): no literal `%rip` displacement, no `label + k` into code in an operand
-or an absolute data word, no tracked branch through a numeric absolute address, and a
-PC-relative data word into code only as a jump-table entry `l - L` (`L` the last label before
-it). With `landingPads`, this covers every destination a tracked branch can reach **under the
-assumption that a word `l - L` is dispatched as `L + word`**; that is not checked for a program
-given as JSON. `Jump.table`'s dispatch satisfies it by construction (`Jump.table_jumps`). -/
+/-- Under CET, the code addresses a checked program writes are all named: exactly the syntactic
+property `unnamedCodeAddresses = []`, that is, no literal `%rip` displacement, no `label + k`
+into code in an operand or an absolute data word, no tracked branch through a numeric absolute
+address, and a PC-relative data word into code only as a jump-table entry `l - L` (`L` the last
+label before it, `l - .` included). It does not say that every tracked destination is covered:
+a destination loaded from run-time state (a `%fs:`/`%gs:` callback slot, memory written at run
+time, arithmetic on an address) names no label and is not checked, and a word `l - L` reaches
+`l` only if it is dispatched as `L + word`, which is not checked for a program given as JSON
+(`Jump.table`'s dispatch does, by `Jump.table_jumps`). -/
 theorem namedCodeAddresses (hc : c.target.cet = true) :
     Interface.unnamedCodeAddresses c.program = [] := (c.parts.2.2.2.2.2 hc).2
 

@@ -190,8 +190,14 @@ def cli_case(v, tmp, case, idx):
     r = run([CLI, path, "-o", out] + flags)
     if r.returncode != exp_exit:
         return fail(f"{name}: exit {r.returncode}, expected {exp_exit}: {r.stderr.strip()}")
-    if "stderr" in case and case["stderr"] not in r.stderr:
-        return fail(f"{name}: stderr lacks {case['stderr']!r}: {r.stderr.strip()}")
+    # `stderr`: a substring, or a list of substrings that must appear in this order.
+    want = case.get("stderr", [])
+    pos = 0
+    for w in [want] if isinstance(want, str) else want:
+        at = r.stderr.find(w, pos)
+        if at < 0:
+            return fail(f"{name}: stderr lacks {w!r} (in order): {r.stderr.strip()}")
+        pos = at + len(w)
     if exp_exit != 0:
         if os.path.exists(out):
             fail(f"{name}: output written despite exit {r.returncode}")
@@ -224,20 +230,42 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
             fail(f"{name}: ran with exit {x.returncode}, stdout {x.stdout!r}")
 
 
+def no_dumps():
+    """A function that makes the calling process non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`), so
+    that no core handler runs for it, piped ones included; None where that is not available."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        prctl = libc.prctl
+    except (OSError, AttributeError, ImportError):
+        return None
+    PR_SET_DUMPABLE = 4
+
+    def f():
+        if prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0)")
+    return f
+
+
 def write_failures(tmp):
     """Exit 5 on a failed flush (`/dev/full`) or write (a file-size limit with `SIGXFSZ`
-    ignored); under the default disposition the limit kills the process with `SIGXFSZ`."""
+    ignored); under the default disposition the limit kills the process with `SIGXFSZ` (run
+    non-dumpable, so no core handler delays it; skipped where that cannot be arranged)."""
     src = os.path.join(HERE, "valid", "debug_lines.json")
     r = run([CLI, src, "-o", "/dev/full"])
     if r.returncode != 5:
         fail(f"/dev/full: exit {r.returncode}, expected 5: {r.stderr.strip()}")
     out = os.path.join(tmp, "limited.s")
+    undumpable = no_dumps()
 
     def limit(ignore):
         def f():
             if ignore:
                 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-            # No core dump for the SIGXFSZ kill (the handler can take long).
+            else:
+                undumpable()
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
         return f
@@ -245,6 +273,9 @@ def write_failures(tmp):
                        preexec_fn=limit(True), timeout=60)
     if r.returncode != 5:
         fail(f"file-size limit, SIGXFSZ ignored: exit {r.returncode}, expected 5: {r.stderr.strip()}")
+    if undumpable is None:
+        print("json: skipped the default-SIGXFSZ case: prctl(PR_SET_DUMPABLE) is not available")
+        return
     r = subprocess.run([CLI, src, "-o", out], capture_output=True, text=True,
                        preexec_fn=limit(False), timeout=60)
     if r.returncode != -signal.SIGXFSZ:

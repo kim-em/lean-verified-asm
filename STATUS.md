@@ -36,8 +36,8 @@
     (exit 2). The output is written only after `check` passes, flushed explicitly, every
     write and the flush checked; a failure is exit 5, and the output may then be partial.
   - **Tests:** `tests/json/run.py` (CI): schema validation, with exact numbers, of 10 valid and
-    37 invalid fixtures (each invalid one with its expected exit code and error, from the
-    schema, the decoder or the checker) and of 30 generated programs; the CLI on 58 fixture
+    39 invalid fixtures (each invalid one with its expected exit code and error, from the
+    schema, the decoder or the checker) and of 30 generated programs; the CLI on 61 fixture
     cases and the checkable generated programs (jump tables and constant pools in every code
     model and CET mode), each run twice and compared byte for byte, assembled with
     `as --fatal-warnings`; `hello.json` linked and run (PIE and non-PIE); the DWARF line table
@@ -333,7 +333,9 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   Code addresses must name their label under `--cet`: no literal `%rip` displacements, no
   `label + k` into code, no tracked branch through a numeric address. A relative jump-table
   word `l - L` is **assumed** to be dispatched as `L + word` (unchecked for JSON input;
-  `Jump.table` satisfies it, `Jump.table_jumps`).
+  `Jump.table` satisfies it, `Jump.table_jumps`), and `l - .` needs a label right before it
+  too. Destinations loaded from run-time state (a `%fs:`/`%gs:` callback slot, a stored
+  function pointer) are not covered: `namedCodeAddresses` is a syntactic property only.
 - `jrcxz` reaches only -128..127 bytes; `check` refuses one whose target may be farther at the
   largest layout (15 bytes per instruction in between, full alignment padding) or is in another entry of
   the same section.
