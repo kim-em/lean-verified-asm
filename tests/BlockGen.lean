@@ -224,13 +224,15 @@ def isBareStos : _root_.Directive → Bool
   | .instr (.regular _ _ (.stos false) _) => true
   | _ => false
 
-/-- The emitted form is the expected one, in the fragment `Block.set` returns (the one the
-harness emits, `Case.fragment`), which must exist: a `rep stos` exactly when `rep` and `n > 0`
-(`n = 0` stores nothing), and never a bare `stos`. -/
-def setHasForm (a : SetArgs) (rep : Bool) : Bool :=
+/-- `Block.set a` gives the expected verdict `acc` (accepted or rejected) and, when it accepts,
+the expected form, in the fragment it returns (the one the harness emits, `Case.fragment`): a
+`rep stos` exactly when `rep` and `n > 0` (`n = 0` stores nothing), and never a bare `stos`.
+The request's `useRep` is `rep` either way. -/
+def setHasForm (a : SetArgs) (rep acc : Bool) : Bool :=
+  a.useRep == rep &&
   match (Block.set a).map (·.toFragment) with
-  | .ok f => a.useRep == rep && f.prog.any isRepStos == (rep && a.n > 0) && !f.prog.any isBareStos
-  | .error _ => false
+  | .ok f => acc && f.prog.any isRepStos == (rep && a.n > 0) && !f.prog.any isBareStos
+  | .error _ => !acc
 
 /-- Sets at the default threshold (128) on either side of it, 127 and 128 bytes, with an
 immediate and a register fill: 127 bytes is unrolled, 128 the rep form. -/
@@ -246,18 +248,17 @@ def fillIsBaseExpected (a : SetArgs) : Bool × Bool :=
   if a.repThreshold == 0 then (true, a.dst.base != .rdi) else (false, true)
 
 /-- The directed coverage is asserted, not just run: for every size, threshold and register,
-and both fills, the request is accepted exactly as expected and has the expected form
-(`useRep`; for accepted requests also `setHasForm`, on the returned fragment: a `rep stos`
-exactly in the rep form with a nonzero size); so there are 36 rep and 42 unrolled cases of
-each fill. At the default threshold, the 127-byte
-sets are accepted and unrolled and the 128-byte ones accepted in the rep form. `main` fails
-(exit 1) otherwise. -/
+and both fills, `Block.set` accepts or rejects the request exactly as expected (as does
+`SetArgs.ok`, which selects the harness cases), and what it accepts has the expected form
+(`setHasForm`); so there are 36 rep and 42 unrolled cases of each fill. At the default
+threshold, the 127-byte sets are accepted and unrolled and the 128-byte ones accepted in the rep
+form. `main` fails (exit 1) otherwise. -/
 def fillIsBaseCoverage : Bool :=
-  defaultThresholdSets.all (fun a => a.ok && setHasForm a (a.n == 128)) &&
+  defaultThresholdSets.all (fun a => setHasForm a (a.n == 128) true) &&
   fillIsBaseInputs.all (fun (a0, ok0, a1, ok1) =>
       [(a0, ok0), (a1, ok1)].all fun (a, ok) =>
         let (rep, acc) := fillIsBaseExpected a
-        ok == acc && if ok then setHasForm a rep else a.useRep == rep)
+        ok == acc && setHasForm a rep acc)
     && [(0 : UInt8), 0xff].all fun f =>
       let cs := fillIsBase.filter (·.fill == f)
       let rep := cs.filter fun c => match c.op with | .set a => a.useRep | _ => false
