@@ -169,25 +169,24 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
     let mut open_ : Option Nat := none
     for (it, ii) in s.items.zipIdx do
       let pos := Pos.item si ii
-      let err := fun k => errs.push ⟨pos, k⟩
       if nobits then
         match it with
         | .zero _ | .align _ | .kraken (.label _) => pure ()
-        | _ => errs := err .itemInNobits
+        | _ => errs := errs.push ⟨pos, .itemInNobits⟩
       match it with
-      | .kraken (.instr _) => if !code then errs := err .instrOutsideCode
-      | .kraken (.word n _) => if !validWidth n then errs := err (.badWordWidth n)
-      | .align k => if k > maxLog2Align then errs := err (.alignTooLarge k)
+      | .kraken (.instr _) => if !code then errs := errs.push ⟨pos, .instrOutsideCode⟩
+      | .kraken (.word n _) => if !validWidth n then errs := errs.push ⟨pos, .badWordWidth n⟩
+      | .align k => if k > maxLog2Align then errs := errs.push ⟨pos, .alignTooLarge k⟩
       | .loc f _ _ =>
-        if !code then errs := err .locOutsideCode
-        if f == 0 || f > p.files.length then errs := err (.badLocFile f)
+        if !code then errs := errs.push ⟨pos, .locOutsideCode⟩
+        if f == 0 || f > p.files.length then errs := errs.push ⟨pos, .badLocFile f⟩
       | .cfi c =>
-        if !code then errs := err .cfiOutsideCode
+        if !code then errs := errs.push ⟨pos, .cfiOutsideCode⟩
         match c, open_ with
         | .startproc, none => open_ := some ii
-        | .startproc, some _ => errs := err .cfiUnbalanced
+        | .startproc, some _ => errs := errs.push ⟨pos, .cfiUnbalanced⟩
         | .endproc, some _ => open_ := none
-        | _, none => errs := err .cfiUnbalanced
+        | _, none => errs := errs.push ⟨pos, .cfiUnbalanced⟩
         | _, some _ => pure ()
       | _ => pure ()
     if let some ii := open_ then errs := errs.push ⟨.item si ii, .cfiUnbalanced⟩
@@ -239,38 +238,37 @@ def symbolErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List Che
   let mut syms : Std.HashMap String Symbol := {}
   for (s, i) in p.symbols.zipIdx do
     let pos := Pos.symbol i
-    let err := fun k => errs.push ⟨pos, k⟩
     let n := s.name
-    if !validName n then errs := err (.invalidSymbolName n)
-    if isLocalLabel n then errs := err (.localLabelSymbol n)
-    if secNames.contains n then errs := err (.symbolIsSectionName n)
-    if syms.contains n then errs := err (.duplicateSymbol n) else syms := syms.insert n s
-    if s.binding == .local && s.visibility != .default then errs := err (.localVisibility n)
+    if !validName n then errs := errs.push ⟨pos, .invalidSymbolName n⟩
+    if isLocalLabel n then errs := errs.push ⟨pos, .localLabelSymbol n⟩
+    if secNames.contains n then errs := errs.push ⟨pos, .symbolIsSectionName n⟩
+    if syms.contains n then errs := errs.push ⟨pos, .duplicateSymbol n⟩ else syms := syms.insert n s
+    if s.binding == .local && s.visibility != .default then errs := errs.push ⟨pos, .localVisibility n⟩
     match s.definition with
-    | none => if s.binding == .local then errs := err (.localUndefined n)
+    | none => if s.binding == .local then errs := errs.push ⟨pos, .localUndefined n⟩
     | some (.common _ align) =>
-      if defs.contains n then errs := err (.commonHasLabel n)
-      if s.binding == .weak then errs := err (.weakCommon n)
-      if s.type != .object then errs := err (.commonNotObject n)
+      if defs.contains n then errs := errs.push ⟨pos, .commonHasLabel n⟩
+      if s.binding == .weak then errs := errs.push ⟨pos, .weakCommon n⟩
+      if s.type != .object then errs := errs.push ⟨pos, .commonNotObject n⟩
       if align == 0 || align &&& (align - 1) != 0 || align > 2 ^ maxLog2Align then
-        errs := err (.badCommonAlign n align)
+        errs := errs.push ⟨pos, .badCommonAlign n align⟩
     | some (.atLabel size k) =>
       match defs[n]? with
-      | none => errs := err (.missingLabel n)
+      | none => errs := errs.push ⟨pos, .missingLabel n⟩
       | some d =>
         let typeOk := match s.type with
           | .function => d.sec.isCode && !d.sec.isTls
           | .tlsObject => d.sec.isTls
           | .object | .notype => !d.sec.isTls
-        if !typeOk then errs := err (.typeSectionMismatch n)
-        if k > maxLog2Align then errs := err (.alignTooLarge k)
+        if !typeOk then errs := errs.push ⟨pos, .typeSectionMismatch n⟩
+        if k > maxLog2Align then errs := errs.push ⟨pos, .alignTooLarge k⟩
         else if let .item si ii := d.pos then
           let its := (p.sections[si]?.map (·.items)).getD []
-          if !alignedBefore its ii k then errs := err (.symbolMisaligned n)
+          if !alignedBefore its ii k then errs := errs.push ⟨pos, .symbolMisaligned n⟩
         if let .untilLabel e := size then
           match defs[e]? with
-          | some de => if de.sec != d.sec || de.rank < d.rank then errs := err (.badSizeLabel n e)
-          | none => errs := err (.badSizeLabel n e)
+          | some de => if de.sec != d.sec || de.rank < d.rank then errs := errs.push ⟨pos, .badSizeLabel n e⟩
+          | none => errs := errs.push ⟨pos, .badSizeLabel n e⟩
   -- Labels that are not local must be symbols defined at them.
   for (pos, _, it) in items p do
     if let .kraken (.label l) := it then

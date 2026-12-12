@@ -1,6 +1,6 @@
 name = "lean-x86-64-asm"
 version = "0.1.0"
-defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse"]
+defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -43,4 +43,8 @@ rev = "5b766f986522444b2b51ffe829b71bb33c7208da"
 
 [[lean_lib]]
 name = "ModuleUse"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "ProgramTests"
 srcDir = "tests"
