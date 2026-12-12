@@ -17,6 +17,8 @@ random programs.
 
 open LeanX86Asm LeanX86Asm.Jump LeanX86Asm.Const JumpSample
 
+namespace JumpTests
+
 def printCode (c : List (Item x86_64)) : List String := c.filterMap fun
   | .instr i => some (x86_64.printInstr i)
   | _ => none
@@ -105,3 +107,5 @@ def lds : List Load :=
       let pr := Print.item (A := x86_64) .rodata
       pr a == pr (Item.label l) && pr b == pr (Item.kraken c.dir)
     | none => false
+
+end JumpTests

@@ -29,6 +29,8 @@ it is meant for (the absolute form: `nonPic` only, and it must be rejected under
 
 open LeanX86Asm LeanX86Asm.Jump LeanX86Asm.Const JumpSample
 
+namespace JumpHarness
+
 /-- A linear congruential generator (Knuth's MMIX constants). -/
 def next (s : Nat) : Nat := (s * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
 
@@ -96,6 +98,9 @@ def formName : Form → String
 
 def cms : List CodeModel := [.nonPic, .pie, .pic]
 
+end JumpHarness
+
+open JumpHarness in
 def main (args : List String) : IO UInt32 := do
   let [dir, seed, count] := args | IO.eprintln "usage: jump-harness DIR SEED COUNT"; return 2
   let seed := seed.toNat!
