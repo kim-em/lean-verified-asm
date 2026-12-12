@@ -1,0 +1,61 @@
+/-
+Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+Released under the MIT licence, see the LICENSE file.
+-/
+import LeanX86Asm.Encode.Format
+
+/-!
+# Resolving fixups
+
+`Fragment.resolve L pc f` places the fragment `f` at address `pc` and patches each fixup with
+the address of its symbol under `L`, as a static linker would apply the corresponding ELF
+relocation (`S + A`, or `S + A - P` for the PC-relative kinds, with `P` the field's address). It
+fails if a symbol is undefined or a value overflows its field. A layout pass will use it for
+local labels; tests use it to compare resolved bytes with resolved instructions.
+-/
+
+namespace LeanX86Asm.Encode
+
+/-- Why a fixup can't be applied. -/
+inductive ResolveError where
+  | undefined (sym : Kraken.Label)
+  | overflow (f : Fixup) (value : Int)
+  deriving Repr
+
+instance : ToString ResolveError where
+  toString
+    | .undefined s => s!"undefined symbol {s}"
+    | .overflow f v => s!"value {v} overflows {f.kind.elfName} at offset {f.offset}"
+
+/-- The values a relocated field of this kind can hold (as the linker checks them). -/
+def RelocKind.range : RelocKind → Option (Int × Int)
+  | .abs8 => some (-2 ^ 7, 2 ^ 8 - 1)
+  | .abs16 => some (-2 ^ 15, 2 ^ 16 - 1)
+  | .abs32 => some (0, 2 ^ 32 - 1)
+  | .abs32s => some (-2 ^ 31, 2 ^ 31 - 1)
+  | .pc8 => some (-2 ^ 7, 2 ^ 7 - 1)
+  | .pc16 => some (-2 ^ 15, 2 ^ 15 - 1)
+  | .pc32 => some (-2 ^ 31, 2 ^ 31 - 1)
+  | .abs64 | .pc64 => none
+
+/-- Replace the bytes of `bs` from `off` by `new`. -/
+def patch (bs : List UInt8) (off : Nat) (new : List UInt8) : List UInt8 :=
+  bs.take off ++ new ++ bs.drop (off + new.length)
+
+/-- The value a fixup puts in its field, for a fragment at `pc`. -/
+def Fixup.value (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup) :
+    Except ResolveError Int := do
+  let some s := L f.symbol | throw (.undefined f.symbol)
+  let v := s + f.addend - (if f.kind.pcrel then pc + f.offset else 0)
+  -- 64-bit fields wrap, as the linker computes them modulo 2^64.
+  match f.kind.range with
+  | some (lo, hi) => if lo ≤ v ∧ v ≤ hi then return v else throw (.overflow f v)
+  | none => return signed 64 v
+
+/-- Apply every fixup of `f`, placed at `pc`. -/
+def Fragment.resolve (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment) :
+    Except ResolveError (List UInt8) :=
+  f.fixups.foldlM (fun bs x => do
+    return patch bs x.offset (leBytes x.kind.bytes (← x.value L pc))) f.bytes
+
+end LeanX86Asm.Encode

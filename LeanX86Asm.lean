@@ -7,3 +7,13 @@ import LeanX86Asm.Kraken
 import LeanX86Asm.Feasibility.Frame
 import LeanX86Asm.Feasibility.ConstPool
 import LeanX86Asm.Feasibility.JumpTable
+import LeanX86Asm.Feature
+import LeanX86Asm.Encode.Basic
+import LeanX86Asm.Encode.NormInstr
+import LeanX86Asm.Encode.Format
+import LeanX86Asm.Encode.Encode
+import LeanX86Asm.Encode.Lower
+import LeanX86Asm.Encode.Resolve
+import LeanX86Asm.Decode.Decode
+import LeanX86Asm.Decode.Normalise
+import LeanX86Asm.Check

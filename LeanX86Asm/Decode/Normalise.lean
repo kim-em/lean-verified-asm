@@ -1,0 +1,71 @@
+/-
+Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+Released under the MIT licence, see the LICENSE file.
+-/
+import LeanX86Asm.Decode.Decode
+import LeanX86Asm.Encode.Resolve
+
+/-!
+# Normalisation
+
+`normalise L pc i` is the normalised, resolved instruction that decoding the resolved encoding
+of `i` at address `pc` must give: `i`'s canonical `NormInstr` (`lower`) with every field value
+evaluated (labels by `L`, the instruction's start as `pc` and its end as `pc` plus its encoded
+length) and reduced to the canonical representation of its field.
+
+The encoder/decoder agreement is then
+
+  `encode i bs = .ok f → f.resolve L pc = .ok bytes →
+     decodeList bytes = .ok (normalise L pc i bs, f.size)`
+
+(`LeanX86Asm.Decode.Proofs` proves it for some instruction families; the tests check it on
+generated instances of every family).
+-/
+
+namespace LeanX86Asm.Decode
+
+open LeanX86Asm.Encode
+
+/-- Why an instruction can't be normalised. -/
+inductive NormaliseError where
+  | encode (e : EncodeError)
+  | undefined (sym : Kraken.Label)
+  deriving Repr
+
+instance : ToString NormaliseError where
+  toString
+    | .encode e => toString e
+    | .undefined s => s!"undefined symbol {s}"
+
+/-- The value of a field, for an instruction from `start` to `finish`. -/
+def Value.eval (L : Kraken.Label → Option Int) (start finish : Int) :
+    Value → Except NormaliseError Int
+  | .const v => .ok v
+  | .sym s k a => do
+    let some x := L s | throw (.undefined s)
+    let base : Int := match a with
+      | none => 0
+      | some .start => start
+      | some .finish => finish
+    return signed 64 (x + k - base)
+
+/-- Evaluate the fields of a normalised instruction and make them canonical. -/
+def NormInstr.resolve (L : Kraken.Label → Option Int) (start finish : Int)
+    (n : NormInstr Value) : Except NormaliseError (NormInstr Int) := do
+  let k := immKind n.mnem n.size
+  let arg : Arg Value → Except NormaliseError (Arg Int)
+    | .reg r => .ok (.reg r)
+    | .xmm x => .ok (.xmm x)
+    | .imm v => do return .imm (k.canon (← Value.eval L start finish v))
+    | .mem m => do return .mem { m with disp := signed 32 (← Value.eval L start finish m.disp) }
+  return { n with args := ← n.args.mapM arg }
+
+/-- The normalised, resolved form of `i` at address `pc`, with branches to labels in form
+`bs`. -/
+def normalise (L : Kraken.Label → Option Int) (pc : Int) (i : Instr)
+    (bs : BranchSize := .near) : Except NormaliseError (NormInstr Int) := do
+  let n ← (lower i).mapError .encode
+  let e ← (encodeNorm bs n).mapError .encode
+  NormInstr.resolve L pc (pc + e.size) n
+
+end LeanX86Asm.Decode
