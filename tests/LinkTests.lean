@@ -172,6 +172,39 @@ def fnG : Symbol := fnSym "g"
 #guard kindsRel .pic [⟨.text, [leaRip "e", Item.kraken (Emit.callq (.sym .plt "f"))]⟩] [ext, fnE] ==
   [.relocKind "e" Encode.RelocKind.pc32.elfName]
 
+-- `(%eip)` truncates the address to 32 bits: only under `nonPic`.
+def eipLoad (l : String) : Item x86_64 :=
+  .instr (.regular .W32 .W64 (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (Emit.ripRel (.label l)))))
+    false)
+#guard kindsCM .pie [⟨.text, [eipLoad "d"]⟩, ⟨.data, [Item.label "d", Item.int 8 0]⟩] [loc] ==
+  [.eipReference "d"]
+#guard kindsCM .nonPic [⟨.text, [eipLoad "d"]⟩, ⟨.data, [Item.label "d", Item.int 8 0]⟩] [loc] == []
+-- Initial-exec needs a static TLS allocation: not for an undefined weak TLS symbol.
+def tlsW : Symbol := { name := "tw", binding := .weak, visibility := .hidden, type := .tlsObject }
+#guard kindsCM .pic [⟨.text, [ieAdd "tw"]⟩] [tlsW] (iePic := true) == [.tlsModel "tw" "gottpoff"]
+#guard kindsCM .pie [⟨.text, [ieAdd "tw"]⟩] [tlsW] == [.tlsModel "tw" "gottpoff"]
+-- A weak definition may be replaced at static link time: no folded `w - .` or `w - .Lx`.
+def weakD : Symbol :=
+  { name := "w", binding := .weak, visibility := .hidden, type := .object,
+    definition := some (.atLabel (.bytes 8)) }
+#guard kindsCM .pie [⟨.data, [Item.label "w", Item.int 8 0, Item.label ".Lt",
+    Item.symPcRel32 "w" 0, word 4 (.sub (.label "w") (.label ".Lt"))]⟩] [weakD] ==
+  [.replaceableFolded "w", .replaceableFolded "w"]
+#guard kindsCM .pie [⟨.data, [Item.label "w", Item.label ".Lw", Item.int 8 0,
+    Item.symPcRel32 ".Lw" 0]⟩, ⟨.text, [leaRip "w"]⟩] [weakD] == []
+-- `@dtpoff` in executable code: `ld` rewrites it to the offset from the thread pointer.
+def dtpoffImm (l : String) : Item x86_64 := ins (.mov (.reg (.low .rax .W64)) (.imm (.sym .dtpoff l)))
+#guard kindsCM .pie [⟨.text, [dtpoffImm "u"]⟩, ⟨.tdata, [Item.label "u"]⟩] [tlsL] ==
+  [.tlsModel "u" "dtpoff"]
+#guard kindsCM .pic [⟨.text, [dtpoffImm "u"]⟩, ⟨.tdata, [Item.label "u"]⟩] [tlsL] == []
+-- `@PLT` branches without addend: `f@PLT+1` would jump into the stub.
+#guard kindsCM .pic [⟨.text, [ins (.jmp (.rel (.sub (.add (.sym .plt "f") (.int64 1))
+    .after_current_instruction)) false)]⟩] [fnE] == [.pltAddend "f"]
+-- An instruction with a symbolic operand the encoder does not encode: its relocations are unknown.
+def vload : Instr := .avx .W64 .W256 (.vmovups (.avx (.ymm .mm0)) (.mem (Emit.ripRel (.label "d"))))
+#guard kindsRel .pie [⟨.text, [.instr vload]⟩, ⟨.data, [Item.label "d", Item.int 8 0]⟩] [loc] ==
+  [.unencodedReference "d"]
+
 /-! ## Relocation kinds agree with the encoder -/
 
 /-- The kinds of `i`'s fixups, and the kinds `Ref.kind?` predicts for its references (references
