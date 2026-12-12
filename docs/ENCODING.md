@@ -328,9 +328,12 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   mode (nightly, seed = run number) ~1.1M, with every register combination in each family.
 * The modifier families put `@GOTPCREL` in every role (so all three GOT kinds occur), and
   `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes (no
-  `@GOTPCREL` with a segment override); `@GOTPCREL` of a symbol the file defines
-  (`i_0`, whose relocation `as` keeps: `compare` resolves only the plain references to defined
-  labels, and the text check expects a relocation for every modifier);
+  `@GOTPCREL` with a segment override); `@GOTPCREL` and `@PLT` of a symbol the file defines
+  (`i_0`): `as` keeps the GOT relocation but resolves `i_0@PLT` (same section) with none, so
+  `compare` resolves the plain and `@PLT` references to defined labels itself, with `i_k@PLT`
+  at `i_k`, and the text check expects a relocation for every other modifier (and, as for any
+  `%rip` operand naming a local label, checks each object's displacement against the instance
+  in its own layout rather than the two texts against each other);
   two modifier fixups in one instruction (`movq $tls@tpoff, slot@GOTPCREL(%rip)`, whose second
   relocation `objdump -w` prints on a continuation line, which `parseObjdump` attributes to the
   instruction before it); `@PLT` branch targets with addends, including `far@PLT-2^63` (addend

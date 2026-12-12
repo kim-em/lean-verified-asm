@@ -209,10 +209,14 @@ def usesModifier (md : SymModifier) (i : Instr) : Bool :=
 /-- Values for the relocation modifiers, for an instance at `start`: GOT slots and PLT entries
 near the instance (within reach of a 32-bit PC-relative field), and thread-pointer and
 module offsets (negative for `@tpoff`, as in the local-exec model). `far@PLT` is `2^63` bytes
-away, where a branch to `far@PLT-2^63` reaches. -/
-def oracleModifierValues (start : Int) : SymModifier → Kraken.Label → Option Int
+away, where a branch to `far@PLT-2^63` reaches. `i_k@PLT`, of a label in the same section, is
+the label itself at `L` (GNU `as` resolves it so, with no relocation). -/
+def oracleModifierValues (L : Kraken.Label → Option Int) (start : Int) :
+    SymModifier → Kraken.Label → Option Int
   | .got, s => some (start + 0x1000 + (if s = "ext" then 0 else 8))
-  | .plt, s => some (if s = "far" then start + 2 ^ 63 else start - 0x2000 + (if s = "ext" then 0 else 16))
+  | .plt, s =>
+    if s.startsWith "i_" then L s
+    else some (if s = "far" then start + 2 ^ 63 else start - 0x2000 + (if s = "ext" then 0 else 16))
   | .gottpoff, _ => some (start + 0x3008)
   | .tlsgd, _ => some (start - 0x4010)
   | .tlsld, _ => some (start + 0x5020)
@@ -265,14 +269,17 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     match frags[k]! with
     | .error e => failures := failures.push (fail s!"encode failed: {e}")
     | .ok f =>
-      -- Resolve the fixups `as` resolved itself (plain references to labels it defined); the
-      -- others must match its relocations. A modifier keeps its relocation even against a
-      -- defined symbol (`movq i_0@GOTPCREL(%rip), %rax` gets `REX_GOTPCRELX i_0-4`).
-      let asResolved (x : Fixup) : Bool := (syms.get? x.symbol).isSome && x.kind.modifier?.isNone
+      -- Resolve the fixups `as` resolved itself (plain and `@PLT` references to labels it
+      -- defined, all in `.text`); the others must match its relocations. The other modifiers
+      -- keep their relocation even against a defined symbol (`movq i_0@GOTPCREL(%rip), %rax`
+      -- gets `REX_GOTPCRELX i_0-4`).
+      let asResolved (x : Fixup) : Bool :=
+        (syms.get? x.symbol).isSome && (x.kind.modifier?.isNone || x.kind == .plt32)
       let local_ := f.fixups.filter asResolved
       let extern := f.fixups.filter (!asResolved ·)
-      match ({ f with fixups := local_ } : Fragment).resolve L start,
-          ({ f with fixups := local_ } : Fragment).resolve ourL (ourAddrs[k]!) with
+      match ({ f with fixups := local_ } : Fragment).resolve L start (oracleModifierValues L start),
+          ({ f with fixups := local_ } : Fragment).resolve ourL (ourAddrs[k]!)
+            (oracleModifierValues ourL (ourAddrs[k]!)) with
       | .error e, _ | _, .error e => failures := failures.push (fail s!"resolve failed: {e}")
       | .ok ours, .ok oursHere =>
         ours_s := ours_s ++ s!"i_{k}:\n" ++ byteDirective oursHere ++ String.join (extern.map fun x =>
@@ -322,7 +329,7 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
           [fun s => if s = "ext2" then some 0x60 else some 0x40,
            fun s => if s = "ext2" then some (start + 0x50) else some (start + 0x40)]
         let mut resolved := false
-        let R := oracleModifierValues start
+        let R := oracleModifierValues L start
         for P in placements do
           let L' : Kraken.Label → Option Int := fun s => (L s).orElse fun _ => P s
           match f.resolve L' start R, ({ bytes := asBytes, fixups := asFixups } : Fragment).resolve L' start R with
@@ -418,12 +425,24 @@ def parseObjdump (path : System.FilePath) : IO (Array DisInstance) := do
   if let some c := cur then out := out.push c
   return out
 
+/-- Whether a `%rip`-relative operand of the instance names a local label `i_k` (plainly or with
+`@PLT`), which `as` resolves: `objdump` then prints a displacement that depends on the layout,
+which differs between `as`'s object and ours wherever an earlier instance has another length. -/
+def localRip (i : Instr) : Bool :=
+  match lower i with
+  | .ok n => n.args.any fun
+    | .mem { base := some .rip, disp := .sym s _ _ none, .. }
+    | .mem { base := some .rip, disp := .sym s _ _ (some .plt), .. } => s.startsWith "i_"
+    | _ => false
+  | .error _ => false
+
 /-- The arguments of `lower i` whose value comes from a relocation (their values are checked
-through it): a symbol other than a local label `i_k`, or any symbol with a modifier (which keeps
-its relocation even against a label `as` defined); and those symbols. -/
+through it): a symbol other than a local label `i_k`, or any symbol with a modifier other than
+`@PLT` (which keeps its relocation even against a label `as` defined; `as` resolves `i_k@PLT`);
+and those symbols. -/
 def externArgs (i : Instr) : List Bool × List String :=
   let ext (v : Value) : Option String := match v with
-    | .sym s _ _ none => if s.startsWith "i_" then none else some s
+    | .sym s _ _ none | .sym s _ _ (some .plt) => if s.startsWith "i_" then none else some s
     | .sym s _ _ (some _) => some s
     | .const _ => none
   match lower i with
@@ -478,7 +497,7 @@ def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         let (symbolic, syms) := externArgs c.instr
         let check (d : DisInstance) (len : Option Nat) (L : Kraken.Label → Option Int) (who : String) :
             Option String :=
-          match normalise L d.addr c.instr c.bs c.movabs (oracleModifierValues d.addr) with
+          match normalise L d.addr c.instr c.bs c.movabs (oracleModifierValues L d.addr) with
           | .error e => some s!"normalise failed: {e}"
           | .ok n =>
             match checkText d.raw[0]! n symbolic (d.relocs.toList.map (·.2.2)) syms d.addr
@@ -496,8 +515,9 @@ def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
             failures := failures.push (fail s!"objdump shows '{o.insns[0]!}' / '{a.insns[0]!}', want '{ka.oursText}' / '{ka.theirsText}'")
         | none =>
           -- An alternative encoding may print differently (`shl $1` for `C1 /4 01`, `shl` for
-          -- `D1 /4`); both texts have been checked against the instance above.
-          unless altSet.contains k || o.insns == a.insns do
+          -- `D1 /4`), and so may a `%rip` displacement to a local label (`localRip`); both texts
+          -- have been checked against the instance above.
+          unless altSet.contains k || localRip c.instr || o.insns == a.insns do
             failures := failures.push (fail s!"objdump shows '{o.insns[0]!}' for ours, '{a.insns[0]!}' for as")
           -- For an alternative encoding the field may move and a PC-relative addend change with
           -- it (`compare` checks each at its own field); compare types and symbols.

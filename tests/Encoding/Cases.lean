@@ -288,6 +288,13 @@ def modifierCases (m : Mode) : G (List Instr) := do
     [ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem gotLocal))),
      ins .W32 (.add (.reg (r32 .rdx)) (.regOrMem (.mem gotLocal))),
      ins .W64 (.mov (.mem gotLocal) (.reg (r64 .rcx))), ins .W64 (.call (.mem gotLocal) false),
+     -- `@PLT` of a label in the same section: `as` resolves it, with no relocation.
+     -- (The `jmp` last: `as` relaxes it to the short form, which moves the instances after it
+     -- relative to `i_0` in its layout, and `objdump` prints `%rip` displacements.)
+     ins .W64 (.call (.rel (ripRel (.sym .plt "i_0"))) false),
+     ins .W64 (.lea (r64 .rax) (rip (.sym .plt "i_0"))),
+     ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (rip (.add (.sym .plt "i_0") (i64 8)))))),
+     ins .W64 (.jmp (.rel (ripRel (.add (.sym .plt "i_0") (i64 4)))) false),
      -- Two modifier fixups in one instruction: a GOT displacement and a TLS immediate.
      ins .W64 (.mov (.mem (rip (.sym .got "slot"))) (.imm (.sym .tpoff "tls"))),
      ins .W64 (.add (.mem (rip (.add (.sym .got "ext") (i64 (-4))))) (.imm (.add (.sym .dtpoff "tls") (i64 k))))] ++
