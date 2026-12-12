@@ -58,7 +58,11 @@ def printItems (s : SectionName) (items : List (Item x86_64)) : String :=
   "0x00, 0x00\n\t.byte 0x00\n"
 #guard printItems .data [Item.bytes .empty, Item.zero 0, Item.zero 5] == "\t.zero 5\n"
 #guard printItems .data [Item.align 3] == "\t.p2align 3,0\n"
-#guard printItems .text [Item.align 4, ret] == "\t.p2align 4\n\tret\n"
+-- Code alignment: explicit no-op fill, never a jump.
+#guard printItems .text [Item.align 4, ret] ==
+  "\t.p2align 1, 0x90\n\t.p2alignw 2, 0x9066\n\t.p2alignl 4, 0x00401f0f\n\tret\n"
+#guard printItems .text [Item.align 0, Item.align 1, Item.align 2] ==
+  "\t.p2align 1, 0x90\n\t.p2align 1, 0x90\n\t.p2alignw 2, 0x9066\n"
 #guard printItems .bss [Item.align 5] == "\t.p2align 5\n"
 #guard printItems .tbss [Item.align 2] == "\t.p2align 2\n"
 #guard printItems .data [Item.symAbs 8 "f" 0, Item.symAbs 4 "a b" (-8), Item.symPcRel32 "g" 4] ==
@@ -114,7 +118,7 @@ def sample : Program x86_64 where
   "\t.globl g\n\t.protected g\n\t.type g, @object\n" ++
   "\t.globl ext\n" ++
   "\t.globl i\n\t.internal i\n" ++
-  "\t.section .text,\"ax\",@progbits\n\t.p2align 4\nmain:\n\tret\n.L0_0:\n" ++
+  "\t.section .text,\"ax\",@progbits\n\t.p2align 1, 0x90\n\t.p2alignw 2, 0x9066\n\t.p2alignl 4, 0x00401f0f\nmain:\n\tret\n.L0_0:\n" ++
   "\t.section .data,\"aw\",@progbits\n\t.p2align 3,0\n\"x y\":\n\t.quad main+0\n" ++
   "\t.section .tbss,\"awT\",@nobits\nt:\n\t.zero 4\n" ++
   "\t.size main, .L0_0-main\n\t.size \"x y\", 8\n\t.size t, 4\n\t.comm c, 8, 8\n\t.comm g, 4, 4\n" ++
@@ -351,3 +355,29 @@ def s2 : SectionName := .custom ".rodata.s" { merge := true, strings := true, en
     [{ name := "c", binding := .«local», type := .object, definition := some (.common (2 ^ 63) 8) },
      { name := "d", type := .object, definition := some (.common (2 ^ 63) 8) }] ==
   [.invalidSectionFlags ".m", .zeroTooLarge (2 ^ 63), .sizeTooLarge "c"]
+-- Direct branches take only `@PLT` (`as` rejects `jmp x@GOTPCREL`).
+#guard issues (op (.jmp (.rel (after (.sym .got "x"))) false)) == [.misplacedModifier "GOTPCREL"]
+#guard issues (op (.call (.rel (after (.sym .tlsgd "x"))) false)) == [.misplacedModifier "tlsgd"]
+#guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.sym .tlsgd "x")))))) == []
+-- `notrack` with a segment override, and `addr32` on direct branches, do not assemble.
+def fsRax : AddrExpr := { base := some (.reg .rax), idx := none, disp := .int64 0, seg := some .fs }
+#guard issues (op (.jmp (.mem fsRax) true)) == [.notrackSegment]
+#guard issues (op (.jmp (.mem fsRax) false)) == []
+#guard issues (op (.jmp (.mem { base := some (.reg .rax), idx := none, disp := .int64 0 }) true)) == []
+#guard issues (.regular .W32 .W64 (.jmp (.rel (.int64 0)) false) false) == [.addressSize]
+#guard issues (.regular .W32 .W64 (.call (.rel (after (.label "f"))) false) false) == [.addressSize]
+#guard issues (.regular .W32 .W64 (.jcc .e "f") false) == [.addressSize]
+#guard issues (.regular .W32 .W64 (.jrcxz "f") false) == [] &&
+  x86_64.printInstr (.regular .W32 .W64 (.jrcxz "f") false) == "jecxz f"
+-- Huge alignments are reported, not computed.
+#guard kinds [⟨.rodataCst8, [Item.align 100000000]⟩, ⟨.text, [Item.align 100000000]⟩] [] ==
+  [.mergeContents ".rodata.cst8", .alignTooLarge 100000000, .alignTooLarge 100000000]
+-- The alignment before a label: carried across labels, `.loc`, CFI and alignments, reset by
+-- anything else and at each fragment.
+#guard kinds [⟨.data, [Item.align 3, Item.label "a", Item.align 2, Item.label "b", Item.int 1 0,
+    Item.label "c"]⟩, ⟨.data, [Item.label "d"]⟩]
+    [{ name := "a", type := .object, definition := some (.atLabel (.bytes 0) 3) },
+     { name := "b", type := .object, definition := some (.atLabel (.bytes 1) 3) },
+     { name := "c", type := .object, definition := some (.atLabel (.bytes 0) 1) },
+     { name := "d", type := .object, definition := some (.atLabel (.bytes 0) 1) }] ==
+  [.symbolMisaligned "c", .symbolMisaligned "d"]

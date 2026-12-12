@@ -137,6 +137,8 @@ inductive FormIssue where
   | signExtendWidth
   /-- A `notrack` prefix on a direct branch. -/
   | notrackDirect
+  /-- A `notrack` prefix with a segment override. -/
+  | notrackSegment
   /-- An alignment pseudo-instruction (use `Item.align`). -/
   | nopAlign
   deriving DecidableEq, Repr, Inhabited
@@ -184,8 +186,8 @@ structure Arch where
   printInstr : Instr → String
   /-- The assembler text of a data word of the given width (directive and operand). -/
   printWord : Nat → Const → String
-  /-- The directive aligning a code section to `2 ^ k`, padding with no-ops. -/
-  printCodeAlign : Nat → String
+  /-- The directives aligning a code section to `2 ^ k`, padding with no-ops only. -/
+  printCodeAlign : Nat → List String
   /-- `.cfi_offset` offsets must be multiples of this (the CIE's data alignment factor). -/
   cfiOffsetAlign : Nat
   /-- The lines of the property note declaring control-flow protection (`--cet`). -/
@@ -197,8 +199,8 @@ inductive Item (A : Arch) where
   | kraken (d : Kraken.Directive A.Instr A.Const)
   /-- `n` zero bytes. The only data allowed in `@nobits` sections. -/
   | zero (n : Nat)
-  /-- Pad to a multiple of `2 ^ log2`, with the architecture's no-op in code sections and with
-  zero bytes elsewhere. Resolved to explicit padding by the layout. -/
+  /-- Pad to a multiple of `2 ^ log2`, with the architecture's no-ops in code sections (never a
+  jump over the padding) and with zero bytes elsewhere. -/
   | align (log2 : Nat)
   /-- `.loc file line column`: the following instructions come from this source line. -/
   | loc (file line column : Nat)

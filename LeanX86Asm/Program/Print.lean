@@ -128,8 +128,8 @@ def item {A : Arch} (s : SectionName) : Item A → List String
   | .zero n => [s!"\t.zero {n}"]
   -- In code sections the architecture pads with no-ops; in `@nobits` sections there is nothing
   -- to fill.
-  | .align k => [if s.isCode then "\t" ++ A.printCodeAlign k
-      else if s.isNobits then s!"\t.p2align {k}" else s!"\t.p2align {k},0"]
+  | .align k => if s.isCode then (A.printCodeAlign k).map ("\t" ++ ·)
+      else [if s.isNobits then s!"\t.p2align {k}" else s!"\t.p2align {k},0"]
   | .loc f l c => [s!"\t.loc {f} {l} {c}"]
   | .cfi c => [cfi c]
 

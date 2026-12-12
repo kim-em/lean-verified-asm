@@ -208,11 +208,14 @@ def flagsOk (f : SectionFlags) : Bool :=
   (f.merge == (f.entsize > 0)) && f.entsize < 2 ^ 31 && (!f.strings || f.merge) &&
     (!f.nobits || (!f.exec && !f.merge)) && !(f.merge && f.exec)
 
-/-- A label definition: where, in which section, and its rank in program order. -/
+/-- A label definition: where, in which section, its rank in program order, and the alignment
+(as a power of two) established just before it: the largest alignment item among the labels,
+`.loc`, CFI, empty zero fill and alignment items immediately preceding it in its fragment. -/
 structure LabelDef where
   pos : Pos
   sec : SectionName
   rank : Nat
+  align : Nat
 
 variable {A : Arch}
 
@@ -256,6 +259,8 @@ def mergeErrors (s : SectionName) (items : List (Item A)) : Bool := Id.run do
     | .zero n => off := off + n; zeros := zeros + n
     | .kraken (.label _) => if off % e != 0 then ok := false
     | .align k =>
+      -- Too large an alignment is an error anyway (`alignTooLarge`); don't compute `2 ^ k`.
+      if k > maxLog2Align then return false
       if e % 2 ^ k != 0 then ok := false
       let pad := (2 ^ k - off % 2 ^ k) % 2 ^ k
       off := off + pad; zeros := zeros + pad
@@ -274,7 +279,7 @@ def sectionBounds (p : Program A) : Std.HashMap String Nat :=
       | .kraken (.word w _) => w
       | .kraken (.label _) => 0
       | .zero n => n
-      | .align k => 2 ^ k - 1
+      | .align k => if k ≤ maxLog2Align then 2 ^ k - 1 else 0  -- else `alignTooLarge`
       | .loc .. | .cfi _ => 0
     m.insert s.name.name (m.getD s.name.name 0 + n)
 
@@ -342,25 +347,23 @@ def labelDefs (p : Program A) : Std.HashMap String LabelDef × List CheckError :
   let mut defs : Std.HashMap String LabelDef := {}
   let mut errs := #[]
   let secNames := p.sections.map (·.name.name) ++ SectionName.standardNames
+  -- The alignment established so far in the current fragment, and that fragment.
+  let mut align := 0
+  let mut frag := none
   for ((pos, sec, it), rank) in (items p).zipIdx do
+    let fragHere := match pos with | .item si _ => some si | _ => none
+    if fragHere != frag then align := 0; frag := fragHere
+    match it with
+    | .align j => align := max align j
+    | .kraken (.label _) | .loc .. | .cfi _ | .zero 0 => pure ()
+    | _ => align := 0
     if let .kraken (.label l) := it then
       if !validName l then errs := errs.push ⟨pos, .invalidLabelName l⟩
       if reservedNames.contains l then errs := errs.push ⟨pos, .reservedName l⟩
       if secNames.contains l then errs := errs.push ⟨pos, .labelIsSectionName l⟩
       if defs.contains l then errs := errs.push ⟨pos, .duplicateLabel l⟩
-      else defs := defs.insert l { pos, sec, rank }
+      else defs := defs.insert l { pos, sec, rank, align }
   return (defs, errs.toList)
-
-/-- Whether an alignment of `2 ^ k` is established before item `ii` of `items`: scanning back
-over labels, `.loc`, CFI and alignment items, an alignment item of at least `k` is found. -/
-def alignedBefore (items : List (Item A)) (ii k : Nat) : Bool :=
-  k == 0 || go ((items.take ii).reverse)
-where
-  go : List (Item A) → Bool
-    | [] => false
-    | .align j :: rest => j ≥ k || go rest
-    | .kraken (.label _) :: rest | .loc .. :: rest | .cfi _ :: rest | .zero 0 :: rest => go rest
-    | _ => false
 
 /-- Symbol and label errors. -/
 def symbolErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List CheckError := Id.run do
@@ -401,9 +404,7 @@ def symbolErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List Che
           | .object | .notype => !d.sec.isTls
         if !typeOk then errs := errs.push ⟨pos, .typeSectionMismatch n⟩
         if k > maxLog2Align then errs := errs.push ⟨pos, .alignTooLarge k⟩
-        else if let .item si ii := d.pos then
-          let its := (p.sections[si]?.map (·.items)).getD []
-          if !alignedBefore its ii k then errs := errs.push ⟨pos, .symbolMisaligned n⟩
+        else if d.align < k then errs := errs.push ⟨pos, .symbolMisaligned n⟩
         match size with
         | .bytes b => if b ≥ 2 ^ 64 then errs := errs.push ⟨pos, .sizeTooLarge n⟩
         | .untilLabel e =>

@@ -53,7 +53,7 @@ structure Arch where
   wordShape : Nat → Const → Option WordShape  -- what a data word is (none: unsupported)
   printInstr : Instr → String
   printWord : Nat → Const → String          -- `.long e`, …
-  printCodeAlign : Nat → String             -- align code, padding with no-ops
+  printCodeAlign : Nat → List String        -- align code, padding with no-ops only (no jumps)
   cfiOffsetAlign : Nat                      -- CFI offsets `as` factors are multiples of this
   cetNote : List String                     -- the control-flow-protection note (`--cet`)
 ```
@@ -131,7 +131,7 @@ inductive Item (A : Arch) where
 | `kraken (.byteArray b)` | the bytes of `b`, exactly | `.ascii "…"` lines (64 bytes each) when at least half the bytes are printable ASCII, else `.byte 0x..` lines (16 each) |
 | `kraken (.word n e)` | an `n`-byte data word with value `e` (1, 2, 4 or 8 bytes) | `Arch.printWord`: `.byte`/`.short`/`.long`/`.quad e` |
 | `zero n` | `n` zero bytes | `.zero n` (nothing for `n = 0`) |
-| `align k` | pad to a multiple of `2^k` | in code, `Arch.printCodeAlign k` (x86-64: `.p2align k`, no-op fill chosen by `as`); `.p2align k` in `@nobits` sections; `.p2align k,0` elsewhere |
+| `align k` | pad to a multiple of `2^k` | in code, `Arch.printCodeAlign k` (x86-64: `.p2align 1, 0x90`, `.p2alignw 2, 0x9066`, `.p2alignl k, 0x00401f0f`, as far as `k` needs: at most one `nop`, at most one `xchg %ax, %ax`, then 4-byte `nopl 0(%rax)`; never `as`'s own fill, which jumps over large paddings); `.p2align k` in `@nobits` sections; `.p2align k,0` elsewhere |
 | `loc f l c` | the following instructions come from line `l`, column `c` of file `f` | `.loc f l c` |
 | `cfi c` | a call-frame directive | `.cfi_*` |
 
@@ -199,7 +199,8 @@ structure Symbol where
   normally use `untilLabel` with a local end label placed after their last instruction (their
   encoded size is only known to the assembler); data uses `bytes n`. `log2Align` is the
   symbol's alignment; the label must be preceded by an `align` item at least as large (only
-  labels, `.loc`, CFI and alignment items in between).
+  labels, `.loc`, CFI, empty zero fill and alignment items in between; the checker carries
+  this alignment forward in one pass).
 * **Common** (`common size align`): a tentative definition, `.comm name, size, align`; with
   local binding it is preceded by `.local name` and `as` allocates it in `.bss` (after the
   `.bss` contents, in symbol-table order). `.lcomm` is not used: on x86-64 ELF it takes no
@@ -381,11 +382,12 @@ gap restriction is lifted when the Kraken gap named is fixed on the pinned fork 
 | A direct branch target (`jmp`/`call` `.rel`) is `t - after_current_instruction` with `t` an atom plus an optional addend, printed `t`, or an integer `k` in `[-2^31, 2^31)`, printed `jmp .+(2+k)`, `{disp32} jmp .+(5+k)` or `call .+(5+k)` | `unanchoredBranch` | 3 (unanchored targets; integers fixed) |
 | A `(%rip)` displacement is an integer, or `t - after_current_instruction` with `t` an atom plus an optional addend (not, e.g., a label difference, which `as` would read as a displacement), printed `t(%rip)` | `unanchoredRipDisp` | 3 |
 | `nop N` has `1 ≤ N ≤ 9` and no `lock`; lengths 2–9 print as the SDM's recommended single instructions (`data16 nop`, `nopl (%rax)`, `{disp8} nopl 0(%rax)`, …), which take `.loc` rows like any instruction | `nopLength` | 4 (fixed; other lengths have no single-instruction form) |
-| `@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld` only in branch targets and `(%rip)` displacements; `@tpoff`, `@dtpoff` only elsewhere | `misplacedModifier` | 5 (placement; also a semantic rule) |
-| Address size 32 or 64 bits (printed with `addr32` or `%eip` where the operands would not show it); no modifier on a 32-bit absolute address (`as` rejects `addr32 … sym@tpoff`) | `addressSize` | 6 (fixed; 16-bit addressing does not exist in 64-bit mode) |
+| `@GOTPCREL`, `@gottpoff`, `@tlsgd`, `@tlsld` only in `(%rip)` displacements, `@PLT` in those and direct branch targets (`as` rejects `jmp x@GOTPCREL`); `@tpoff`, `@dtpoff` only elsewhere | `misplacedModifier` | 5 (placement; also a semantic rule) |
+| Address size 32 or 64 bits (printed with `addr32` or `%eip` where the operands would not show it); no modifier on a 32-bit absolute address (`as` rejects `addr32 … sym@tpoff`); no 32-bit address size on direct `jmp`/`call`/`jcc` (`as` skips `addr32` with a warning; `jecxz` is fine) | `addressSize` | 6 (fixed; 16-bit addressing does not exist in 64-bit mode) |
 | `leave` is 16- or 64-bit (`leavew`, `leave`) | `leaveWidth` | 7 (fixed; other widths print as rejected spellings) |
 | `cbw`/`cwd` are not 8-bit (printed as the rejected `cbwb`/`cwdb`) | `signExtendWidth` | none (no such instruction) |
 | `notrack` only on indirect branches (`as` rejects it on direct ones) | `notrackDirect` | none (no such instruction) |
+| No `notrack` with a `%fs`/`%gs` override (`notrack` is the `%ds` prefix; `as`: "same type of prefix used twice") | `notrackSegment` | none (not encodable) |
 | No `nopalign` pseudo-instruction: it prints as `.align`, whose fill need not be a no-op; use `Item.align` | `nopAlign` | 8 (`nopalign`) |
 | Names in instructions are plain | (`quotedNameInInstr`) | 1 (quoting) |
 
@@ -406,6 +408,11 @@ the word). Anything else, such as the sum of two addresses, `after_current_instr
 ## Observed `as` behaviour worth knowing
 
 Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41:
+
+* `.p2align k` in code fills with multi-byte no-ops, but for paddings of about 89 bytes or more
+  it starts with a short `jmp` over the rest; an explicit `0x90` fill changes nothing. Literal
+  `.p2alignw`/`.p2alignl` fills are copied as given (and the padding must be a multiple of
+  their size), hence the three-step code alignment.
 
 * A PC-relative data word to a label in the *same* section (`.long sym-.`) is resolved by `as`,
   with no relocation, even when `sym` is global or weak. Under `pic` that is wrong for a

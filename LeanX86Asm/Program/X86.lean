@@ -30,14 +30,19 @@ renders exactly (each item names its Kraken gap, if any):
   an atom plus an optional addend (`unanchoredRipDisp`, gap 3), printed as `t(%rip)`;
 * PC-relative modifiers (`@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`) appear only in
   branch targets and `(%rip)` displacements, and the others (`@tpoff`, `@dtpoff`) only outside
-  them (`misplacedModifier`, gap 5);
-* the address size is 32 or 64 bits, and a 32-bit absolute address carries no modifier
-  (`addressSize`: 16-bit addressing does not exist in 64-bit mode, and `as` rejects
-  `addr32 … sym@tpoff`); gap 6, the lost 32-bit address size, is fixed;
+  them (`misplacedModifier`, gap 5); in direct branch targets only `@PLT` (`as` rejects
+  `jmp x@GOTPCREL`, and puts GOT and TLS relocations on a branch displacement);
+* the address size is 32 or 64 bits; a 32-bit absolute address carries no modifier, and direct
+  `jmp`/`call`/`jcc` have a 64-bit address size (`addressSize`: 16-bit addressing does not
+  exist in 64-bit mode, `as` rejects `addr32 … sym@tpoff`, and skips `addr32` on a direct
+  branch with a warning); `jecxz` is the 32-bit `jrcxz`; gap 6, the lost 32-bit address size,
+  is fixed;
 * `leave` has a 16- or 64-bit operand size (`leaveWidth`; gap 7, `leavew`, is fixed, and the
   other widths print as spellings `as` rejects), and `cbw`/`cwd` are not 8-bit
   (`signExtendWidth`, printed as the rejected `cbwb`/`cwdb`);
-* `notrack` only on indirect branches (`notrackDirect`; `as` rejects it on direct ones);
+* `notrack` only on indirect branches (`notrackDirect`; `as` rejects it on direct ones), and
+  not with a segment override (`notrackSegment`; `notrack` is the `%ds` prefix, and `as`
+  rejects two segment prefixes);
 * no `nopalign` pseudo-instruction (`nopAlign`, gap 8: printed as `.align`, whose fill need not
   be a no-op); use `Item.align`;
 * `nop N` has `1 ≤ N ≤ 9` and no `lock` (`nopLength`; gap 4 is fixed: lengths 2–9 print as the
@@ -281,10 +286,16 @@ def modIssues (pcCtx : Bool) (e : ConstExpr) : List FormIssue :=
   (constMods e).filterMap fun (m, _) =>
     if m.pcRelative == pcCtx then none else some (.misplacedModifier (toString m))
 
+/-- Modifiers in a direct branch target: only `@PLT` (`as` rejects `jmp x@GOTPCREL`, and makes
+the GOT and TLS relocations of the others against a branch displacement). -/
+def branchModIssues (e : ConstExpr) : List FormIssue :=
+  (constMods e).filterMap fun (m, _) =>
+    if m == .plt then none else some (.misplacedModifier (toString m))
+
 /-- Why one operand constant would not print faithfully. -/
 def constIssues : Ctx × ConstExpr → List FormIssue
   | (.branch, .sub e .after_current_instruction) =>
-    if isTarget e then modIssues true e else [.unanchoredBranch]
+    if isTarget e then branchModIssues e else [.unanchoredBranch]
   | (.branch, .int64 k) => if -2^31 ≤ k.toInt && k.toInt < 2^31 then [] else [.unanchoredBranch]
   | (.branch, _) => [.unanchoredBranch]
   | (.rip, .sub e .after_current_instruction) =>
@@ -301,17 +312,36 @@ def instrIssues (i : Instr) : List FormIssue :=
     | .regular _ _ (.nopalign ..) _ => [.nopAlign]
     | .regular _ _ (.jmp (.rel _) true) _ | .regular _ _ (.call (.rel _) true) _ =>
       [.notrackDirect]
+    -- `notrack` is the `%ds` prefix: `as` rejects it with another segment override.
+    | .regular _ _ (.jmp (.mem a) true) _ | .regular _ _ (.call (.mem a) true) _ =>
+      if a.seg.isSome then [.notrackSegment] else []
     | _ => []
   let aw := match i with | .regular aw .. | .avx aw .. => aw
   let consts := instrConsts i
   -- 16-bit addressing does not exist in 64-bit mode, and GNU as rejects modifiers on a 32-bit
   -- absolute address (`R_X86_64_32` against a signed field).
+  -- A direct `jmp`/`call`/`jcc` has no address operand: `as` skips (and warns about) `addr32`.
+  let direct := match i with
+    | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.call (.rel _) _) _
+    | .regular _ _ (.jcc ..) _ => true
+    | _ => false
   let size := if aw == .W8 || aw == .W16 then [.addressSize]
-    else if aw == .W32 && consts.any (fun (c, e) => c == .absMem && !(constMods e).isEmpty)
+    else if aw == .W32 && (direct ||
+      consts.any (fun (c, e) => c == .absMem && !(constMods e).isEmpty))
     then [.addressSize] else []
   special ++ size ++ consts.flatMap constIssues
 
 
+
+/-- Code alignment to `2 ^ k` with explicit no-op fill, never a jump: `.p2align k` lets `as`
+choose the padding, and for large paddings it emits a short `jmp` over the rest. Instead, one
+`nop` (`90`) aligns to 2, one `xchg %ax, %ax` (`66 90`, `.p2alignw` fill) to 4, and repeated
+4-byte `nopl 0(%rax)` (`0f 1f 40 00`, `.p2alignl` fill) to `2 ^ k`; each step's padding is a
+multiple of its fill's length, and the last step sets the section's alignment to `2 ^ k`. -/
+def codeAlign (k : Nat) : List String :=
+  (if k ≥ 1 then [".p2align 1, 0x90"] else []) ++
+  (if k ≥ 2 then [".p2alignw 2, 0x9066"] else []) ++
+  (if k ≥ 3 then [s!".p2alignl {k}, 0x00401f0f"] else [])
 
 /-- The `.note.gnu.property` note (x86-64 psABI, *Program Property*): one
 `NT_GNU_PROPERTY_TYPE_0` note owned by `"GNU"` holding `GNU_PROPERTY_X86_FEATURE_1_AND`
@@ -345,7 +375,7 @@ def x86_64 : Arch where
   wordShape := X86.wordShape
   printInstr := Kraken.X64.ATT.instr
   printWord := X86.printWord
-  printCodeAlign k := s!".p2align {k}"
+  printCodeAlign := X86.codeAlign
   cfiOffsetAlign := 8
   cetNote := X86.cetNote
 
