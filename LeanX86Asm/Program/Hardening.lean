@@ -232,12 +232,6 @@ where
     else if w.contains .rbp then .ok { st with fp := false }
     else .ok st
 
-/-- What a control transfer leaves: `none` when the next item is not reached by fall-through. -/
-inductive Flow where
-  | next (st : St)
-  | stop
-  deriving Inhabited
-
 /-! ## The scan -/
 
 /-- The labels that start a function: labels of function, global or weak symbols defined at a
