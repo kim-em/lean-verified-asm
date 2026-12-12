@@ -44,6 +44,8 @@ import LeanX86Asm.Guarded
 import LeanX86Asm.Step
 import LeanX86Asm.Builtin
 import LeanX86Asm.Builtin.Spec
+import LeanX86Asm.Builtin.Float
+import LeanX86Asm.Const.Zero
 import LeanX86Asm.Select
 import LeanX86Asm.Select.Spec
 import LeanX86Asm.Block.Code

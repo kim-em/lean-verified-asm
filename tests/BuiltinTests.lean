@@ -3,12 +3,14 @@ Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Builtin.Spec
+import LeanX86Asm.Builtin.Float
+import LeanX86Asm.Const.Zero
 import LeanX86Asm.Select.Spec
 import LeanX86Asm.Check
 import LeanX86Asm.Program.Print
 
 /-!
-# Unit tests of the builtins and Select
+# Unit tests of the builtins, `fabs`/`fneg`, `Const.zero` and Select
 
 The printed instructions, the instruction checker's verdicts (feature gating of `lzcnt` and
 `tzcnt`), the checked constructors, and runs of the blocks in Kraken's executable semantics
@@ -147,6 +149,52 @@ def run_ : StateT (Array String) IO Unit := do
     (run (Select.xmmProg cc .mm1 .mm2 ".Ls") x).map (·.zmms.get512 .mm1 |>.toNat)
   check "select xmm c taken" <| xmm .c == some (2 ^ 200 + 5)
   check "select xmm nc not taken" <| xmm .nc == some (2 ^ 200 + 7)
+  -- fabs/fneg and Const.zero.
+  check "print fabs f32" <| text (Builtin.fabsProg .f32 .mm0 .rax .mm1) ==
+    "\tmovl $2147483647, %eax\n\tmovd %eax, %xmm1\n\tandps %xmm1, %xmm0\n"
+  check "print fneg f32" <| text (Builtin.fnegProg .f32 .mm3 .r9 .mm12) ==
+    "\tmovl $-2147483648, %r9d\n\tmovd %r9d, %xmm12\n\txorps %xmm12, %xmm3\n"
+  check "print fabs f64" <| text (Builtin.fabsProg .f64 .mm15 .r11 .mm8) ==
+    "\tmovq $-129, %r11\n\tbswap %r11\n\tmovq %r11, %xmm8\n\tandpd %xmm8, %xmm15\n"
+  check "print fneg f64" <| text (Builtin.fnegProg .f64 .mm0 .rdx .mm2) ==
+    "\tmovl $128, %edx\n\tbswap %rdx\n\tmovq %rdx, %xmm2\n\txorpd %xmm2, %xmm0\n"
+  check "print zero" <| text (Const.zeroProg .mm7) == "\txorps %xmm7, %xmm7\n"
+  for fw in Builtin.FloatWidth.all do
+    for p in [Builtin.fabsProg fw .mm0 .rax .mm1, Builtin.fnegProg fw .mm9 .r15 .mm15,
+        Const.zeroProg .mm15] do
+      check s!"check float {repr fw} {text p}" <| (verdicts [] p).all (· == "ok")
+  let x0 : Feasibility.ConstPool.LegacyXmm := ⟨.mm0, rfl⟩
+  let x1 : Feasibility.ConstPool.LegacyXmm := ⟨.mm1, rfl⟩
+  check "fabs scr = dst" <| match Builtin.fabs .f64 x0 .rax x0 with
+    | .error _ => true | .ok _ => false
+  check "fneg tmp = %rsp" <| match Builtin.fneg .f32 x0 .rsp x1 with
+    | .error _ => true | .ok _ => false
+  check "fneg ok" <| match Builtin.fneg .f32 x0 .rcx x1 with
+    | .ok v => v.prog == Builtin.fnegProg .f32 .mm0 .rcx .mm1 | .error _ => false
+  check "isPosZero" <| Const.isPosZero (.f64 0) && Const.isPosZero (.f32 0) &&
+    !Const.isPosZero (.f64 0x8000000000000000) && !Const.isPosZero (.f32 0x80000000)
+  -- Runs: the low lane of %xmm0 (with garbage in bits 127:lane and 511:128), scratch %xmm1.
+  let hiGarbage : Nat := 0xdeadbeef * 2 ^ 400 + 0x1234 * 2 ^ 130
+  let floats : List (Builtin.FloatWidth × Nat) :=
+    [(.f32, 0), (.f32, 0x80000000), (.f32, 0x7fc00000), (.f32, 0xffc00001), (.f32, 0xbf800000),
+     (.f64, 0), (.f64, 0x8000000000000000), (.f64, 0xfff8000000000001), (.f64, 0x3ff0000000000000),
+     (.f64, 0xffefffffffffffff)]
+  for (fw, bits) in floats do
+    let n := match fw with | .f32 => 32 | .f64 => 64
+    let mid : Nat := (0x55aa55aa55aa55aa55aa55aa * 2 ^ n) % 2 ^ 128
+    let v := hiGarbage + mid + bits
+    let s : MachineData := { (start [(.rax, 0x1234)]) with
+      zmms := ({} : RegZmms).set512 .mm0 (.ofNat 512 v) |>.set512 .mm1 (.ofNat 512 (2 ^ 500)) }
+    let out (p : _root_.Program) := (run p s).map (·.zmms.get512 .mm0 |>.toNat)
+    let sign := 2 ^ (n - 1)
+    let absBits := bits % sign
+    let negBits := if bits ≥ sign then bits - sign else bits + sign
+    check s!"fabs {repr fw} {bits}" <|
+      out (Builtin.fabsProg fw .mm0 .rax .mm1) == some (hiGarbage / 2 ^ 128 * 2 ^ 128 + absBits)
+    check s!"fneg {repr fw} {bits}" <|
+      out (Builtin.fnegProg fw .mm0 .rax .mm1) == some (hiGarbage + mid + negBits)
+    check s!"zero {repr fw} {bits}" <|
+      out (Const.zeroProg .mm0) == some (hiGarbage / 2 ^ 128 * 2 ^ 128)
   -- trap: Kraken stops with #UD.
   let e := Builtin.trapProg.fakeLayout
   check "trap #UD" <| match e.eval { data := {}, pc := e.startAddr } (fun _ => false) with

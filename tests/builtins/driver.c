@@ -16,12 +16,17 @@
  *   - the destination's bits above the operand width (kept at 16 bits, cleared at 32);
  *   - every register outside the block's clobbers keeps its value (all 16 GPRs including
  *     %rsp, all 16 xmm registers), and so do the status flags unless clobbered;
+ *   - fabs/fneg against C's fabsf/fabs and unary minus on the bit patterns (edge values: zeros,
+ *     infinities, quiet and signalling NaNs of both signs, subnormals, extremes; then random
+ *     ones), with the rest of bits 127:0 cleared (fabs, as andps/andpd with a zero-extended
+ *     mask) or kept (fneg), and Const.zero (xorps) clearing bits 127:0; the flags are kept;
  *   - trap raises SIGILL (in a forked child) and does not fall through.
  *
  * Usage: builtins_test [ITERS]   (random inputs per case besides the edge values; default 32)
  */
 #define _GNU_SOURCE
 #include <cpuid.h>
+#include <math.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -36,8 +41,9 @@ struct bt_case {
 };
 #include "builtins_cases.h"
 
-enum { K_BSWAP, K_CLZ, K_CTZ, K_SELGPR, K_SELXMM, K_TRAP };
-static const char *kind_names[] = {"bswap", "clz", "ctz", "select.gpr", "select.xmm", "trap"};
+enum { K_BSWAP, K_CLZ, K_CTZ, K_SELGPR, K_SELXMM, K_TRAP, K_FABS, K_FNEG, K_ZERO };
+static const char *kind_names[] = {"bswap", "clz", "ctz", "select.gpr", "select.xmm", "trap",
+                                   "fabs", "fneg", "zero"};
 static const char *cc_names[] = {"o", "no", "c", "nc", "z", "nz", "be", "a",
                                  "s", "ns", "p", "np", "l", "ge", "le", "g"};
 static const char *reg_names[] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rsp", "rbp",
@@ -157,6 +163,50 @@ static uint64_t ref_ctz(int w, uint64_t x) {
   return x == 0 ? (uint64_t)w : (uint64_t)__builtin_ctzll(x);
 }
 
+/* C's fabs and negation on bit patterns (GCC compiles them to the same bit operations, so NaN
+   payloads and signs are as the hardware leaves them). */
+static uint32_t ref_fabs32(uint32_t b) {
+  float x;
+  memcpy(&x, &b, 4);
+  x = fabsf(x);
+  memcpy(&b, &x, 4);
+  return b;
+}
+static uint32_t ref_fneg32(uint32_t b) {
+  float x;
+  memcpy(&x, &b, 4);
+  x = -x;
+  memcpy(&b, &x, 4);
+  return b;
+}
+static uint64_t ref_fabs64(uint64_t b) {
+  double x;
+  memcpy(&x, &b, 8);
+  x = fabs(x);
+  memcpy(&b, &x, 8);
+  return b;
+}
+static uint64_t ref_fneg64(uint64_t b) {
+  double x;
+  memcpy(&x, &b, 8);
+  x = -x;
+  memcpy(&b, &x, 8);
+  return b;
+}
+
+/* Edge bit patterns: +-0, +-1, +-inf, quiet and signalling NaNs (both signs), the smallest and
+   largest subnormals, the smallest normal and the largest finite value. */
+static const uint32_t edges32[] = {0, 0x80000000u, 0x3f800000u, 0xbf800000u, 0x7f800000u,
+                                   0xff800000u, 0x7fc00000u, 0xffc00001u, 0x7f800001u,
+                                   0xffa00000u, 1, 0x807fffffu, 0x00800000u, 0xff7fffffu};
+static const uint64_t edges64[] = {0, 0x8000000000000000ULL, 0x3ff0000000000000ULL,
+                                   0xbff0000000000000ULL, 0x7ff0000000000000ULL,
+                                   0xfff0000000000000ULL, 0x7ff8000000000000ULL,
+                                   0xfff8000000000001ULL, 0x7ff0000000000001ULL,
+                                   0xfff4000000000000ULL, 1, 0x800fffffffffffffULL,
+                                   0x0010000000000000ULL, 0xffefffffffffffffULL};
+#define NEDGES_F 14
+
 static int have_lzcnt, have_bmi1;
 
 static void cpu_features(void) {
@@ -242,7 +292,8 @@ static void run_case(int i, const struct bt_case *c, int iters) {
     return;
   }
   int w = c->w;
-  int n = (c->kind == K_SELGPR || c->kind == K_SELXMM ? 8 : nedges(w)) + iters;
+  int isf = c->kind == K_FABS || c->kind == K_FNEG || c->kind == K_ZERO;
+  int n = (c->kind == K_SELGPR || c->kind == K_SELXMM ? 8 : isf ? NEDGES_F : nedges(w)) + iters;
   for (int k = 0; k < n; k++) {
     for (int r = 0; r < 16; r++) bt_in_regs[r] = next();
     for (int r = 0; r < 32; r++) bt_in_xmm[r] = next();
@@ -255,7 +306,7 @@ static void run_case(int i, const struct bt_case *c, int iters) {
       if (c->b != c->a) bt_in_regs[c->b] = b;
       flags_before = cmp_flags(bt_in_regs[c->a], bt_in_regs[c->b]);
     }
-    int clob_flags = 0, clob[16] = {0}, clob_x = -1;
+    int clob_flags = 0, clob[16] = {0}, clob_x = -1, clob_x2 = -1;
     switch (c->kind) {
     case K_BSWAP: {
       uint64_t x = operand(w, k);
@@ -301,13 +352,46 @@ static void run_case(int i, const struct bt_case *c, int iters) {
       clob_x = c->dst;
       break;
     }
+    case K_FABS:
+    case K_FNEG: {
+      uint64_t lo = bt_in_xmm[2 * c->dst], hi = bt_in_xmm[2 * c->dst + 1];
+      if (k < NEDGES_F) { /* an edge pattern in the low lane, garbage above it */
+        if (w == 32) lo = (lo & ~0xffffffffULL) | edges32[k];
+        else lo = edges64[k];
+        bt_in_xmm[2 * c->dst] = lo;
+      }
+      bt_call(c->fn);
+      uint64_t want_lo, want_hi;
+      if (w == 32) {
+        uint32_t x = (uint32_t)lo;
+        if (c->kind == K_FABS) want_lo = ref_fabs32(x), want_hi = 0;
+        else want_lo = (lo & ~0xffffffffULL) | ref_fneg32(x), want_hi = hi;
+      } else {
+        if (c->kind == K_FABS) want_lo = ref_fabs64(lo), want_hi = 0;
+        else want_lo = ref_fneg64(lo), want_hi = hi;
+      }
+      expect(i, c, c->kind == K_FABS ? "fabs low" : "fneg low", bt_out_xmm[2 * c->dst], want_lo);
+      expect(i, c, c->kind == K_FABS ? "fabs high" : "fneg high", bt_out_xmm[2 * c->dst + 1],
+             want_hi);
+      clob_x = c->dst;
+      clob_x2 = c->src;
+      clob[c->tmp] = 1;
+      break;
+    }
+    case K_ZERO: {
+      bt_call(c->fn);
+      expect(i, c, "zero low", bt_out_xmm[2 * c->dst], 0);
+      expect(i, c, "zero high", bt_out_xmm[2 * c->dst + 1], 0);
+      clob_x = c->dst;
+      break;
+    }
     }
     for (int r = 0; r < 16; r++) {
       if (r == 6) expect(i, c, "%rsp", bt_out_regs[6], bt_saved_rsp);
       else if (!clob[r]) expect(i, c, reg_names[r], bt_out_regs[r], bt_in_regs[r]);
     }
     for (int x = 0; x < 16; x++)
-      if (x != clob_x) {
+      if (x != clob_x && x != clob_x2) {
         expect(i, c, "xmm low (unclobbered)", bt_out_xmm[2 * x], bt_in_xmm[2 * x]);
         expect(i, c, "xmm high (unclobbered)", bt_out_xmm[2 * x + 1], bt_in_xmm[2 * x + 1]);
       }

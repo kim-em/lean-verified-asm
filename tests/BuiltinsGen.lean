@@ -3,6 +3,8 @@ Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Builtin.Spec
+import LeanX86Asm.Builtin.Float
+import LeanX86Asm.Const.Zero
 import LeanX86Asm.Select.Spec
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Program.CodeModel
@@ -22,6 +24,9 @@ Cases (directed ones first, then COUNT random ones):
 * `Select.gpr` for every condition code and width, and `Select.xmm` for every condition code;
   the flags come either from the trampoline (random status flags) or from a `cmpq %rb, %ra` of
   two of the input registers emitted before the fragment (`cmp` cases);
+* `fabs`/`fneg` (`Builtin.fabs`, `Builtin.fneg`) for `float` and `double`, with random
+  destination, vector scratch (`≠` the destination) and general-purpose scratch registers, and
+  `Const.zero` (`xorps`) for random registers;
 * `trap`.
 
 The program is built in the program layer (`Program x86_64`), checked with `Program.check`, the
@@ -80,11 +85,12 @@ def legacy (r : RegMm) : Feasibility.ConstPool.LegacyXmm :=
   if h : Feasibility.ConstPool.isLegacyXmm r = true then ⟨r, h⟩ else ⟨.mm0, rfl⟩
 
 inductive Kind where
-  | bswap | clz | ctz | selGpr | selXmm | trap
+  | bswap | clz | ctz | selGpr | selXmm | trap | fabs | fneg | zero
   deriving Inhabited, BEq
 
 def Kind.code : Kind → Nat
   | .bswap => 0 | .clz => 1 | .ctz => 2 | .selGpr => 3 | .selXmm => 4 | .trap => 5
+  | .fabs => 6 | .fneg => 7 | .zero => 8
 
 structure Case where
   kind : Kind
@@ -117,6 +123,14 @@ def Case.fragment (c : Case) (i : Nat) : Fragment :=
   | .selXmm =>
     (Select.xmm c.cc (legacy xmms[c.dst]!) (legacy xmms[c.src]!) s!".Lskip{i}").toFragment
   | .trap => Builtin.trap
+  | .fabs => throwE ((Builtin.fabs (fw c) (legacy xmms[c.dst]!) (r c.tmp)
+      (legacy xmms[c.src]!)).map (·.toFragment))
+  | .fneg => throwE ((Builtin.fneg (fw c) (legacy xmms[c.dst]!) (r c.tmp)
+      (legacy xmms[c.src]!)).map (·.toFragment))
+  | .zero => (Const.zero (legacy xmms[c.dst]!)).toFragment
+where
+  /-- `fabs`/`fneg` cases use `w` for the precision: `w32` is `float`, else `double`. -/
+  fw (c : Case) : Builtin.FloatWidth := if c.w == .w32 then .f32 else .f64
 
 def widths : List OpWidth := OpWidth.all
 
@@ -129,7 +143,14 @@ def genCase : Rand Case := do
   let dst ← genGpr
   -- `src` aliases `dst` or (below) `tmp` now and then.
   let src ← if (← below 5) == 0 then pure dst else genGpr
-  if k < 12 then return { kind := .bswap, w, dst }
+  if k < 10 then return { kind := .bswap, w, dst }
+  else if k < 20 then
+    let kind := if k < 15 then Kind.fabs else .fneg
+    let d ← below 16
+    let mut x ← below 16
+    while x == d do x ← below 16
+    return { kind, w := if (← below 2) == 0 then .w32 else .w64, dst := d, src := x, tmp := dst }
+  else if k < 23 then return { kind := .zero, dst := ← below 16 }
   else if k < 50 then
     let kind := if k < 31 then Kind.clz else .ctz
     let feature := (← below 2) == 0
@@ -168,6 +189,12 @@ def directed : List Case := Id.run do
     cs := cs ++ [{ kind := .selXmm, cc, dst := 1, src := 15 },
       { kind := .selXmm, cc, dst := 15, src := 0, cmp := true, a := ax, b := di },
       { kind := .selXmm, cc, dst := 3, src := 3 }]
+  for kind in [Kind.fabs, .fneg] do
+    for w in [OpWidth.w32, .w64] do
+      cs := cs ++ [{ kind, w, dst := 0, src := 1, tmp := ax },
+        { kind, w, dst := 15, src := 8, tmp := r15 }, { kind, w, dst := 7, src := 15, tmp := di }]
+  cs := cs ++ [{ kind := .zero, dst := 0 }, { kind := .zero, dst := 9 },
+    { kind := .zero, dst := 15 }]
   cs := cs ++ [{ kind := .trap }]
   return cs
 

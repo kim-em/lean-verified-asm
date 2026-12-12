@@ -312,6 +312,106 @@ theorem movaps {dst src : RegMm}
   refine cast (congrArg _ ?_) h
   congr
 
+/-- `movq $c, %dst` (a sign-extended 32-bit immediate; the flags are unchanged). -/
+theorem movImm64 {dst : Reg64} {c : Int64}
+    (hk : p[k]? = some (Builtin.op .W64 (.mov (.reg (.low dst .W64)) (.imm (.int64 c)))))
+    (h : Eventually (step1 p.toExecutable) post
+      ⟨{ s with regs := s.regs.set64 dst c.toBitVec }, p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine step_at hk ?_
+  simp only [Builtin.op, Directive.interp, Instr.interp, Operation.interp, Operand.interp,
+    MachineData.set, ConstExpr.interp!, Kraken.Effects.All, MachineData.setReg, set_low,
+    mergeLow, BitVec.truncate, BitVec.setWidth_eq]
+  exact h
+
+/-- `movd %src32, %xmm{dst}` (`n = W32`) or `movq %src, %xmm{dst}` (`n = W64`): bits 127:0 of
+`%xmm{dst}` get the low `n` bits of `src`, zero-extended; bits 511:128 are unchanged (legacy
+SSE). The flags are unchanged. -/
+theorem movIn {n : Width} {dst : RegMm} {src : Reg64}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.movIn n (.xmm dst) (.reg (.low src n))))))
+    (h : Eventually (step1 p.toExecutable) post
+      ⟨{ s with
+          zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
+            (((s.regs.get64 src).setWidth n.bits).zeroExtend 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine step_at hk ?_
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp,
+    MachineData.setAvxLegacyReg, RegZmms.setLegacy, get_low, Kraken.Effects.All]
+  exact h
+
+/-- `andps` `%xmm{src}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become their bitwise
+AND with those of `%xmm{src}`; bits 511:128 are unchanged (legacy SSE). The flags are
+unchanged. -/
+theorem andps {dst src : RegMm}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.andps (.avx (.xmm dst)) (.avx (.xmm src))))))
+    (h : Eventually (step1 p.toExecutable) post
+      ⟨{ s with
+          zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
+            ((s.zmms.get512 dst).setWidth 128 &&& (s.zmms.get512 src).setWidth 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine step_at hk ?_
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interp,
+    MachineData.setAvxLegacy, MachineData.setAvxLegacyReg, RegZmms.setLegacy, RegZmms.get,
+    AvxReg.base, BitVec.take, Kraken.Effects.All]
+  refine cast (congrArg _ ?_) h
+  congr
+
+/-- `andpd` `%xmm{src}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become their bitwise
+AND with those of `%xmm{src}`; bits 511:128 are unchanged (legacy SSE). The flags are
+unchanged. -/
+theorem andpd {dst src : RegMm}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.andpd (.avx (.xmm dst)) (.avx (.xmm src))))))
+    (h : Eventually (step1 p.toExecutable) post
+      ⟨{ s with
+          zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
+            ((s.zmms.get512 dst).setWidth 128 &&& (s.zmms.get512 src).setWidth 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine step_at hk ?_
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interp,
+    MachineData.setAvxLegacy, MachineData.setAvxLegacyReg, RegZmms.setLegacy, RegZmms.get,
+    AvxReg.base, BitVec.take, Kraken.Effects.All]
+  refine cast (congrArg _ ?_) h
+  congr
+
+/-- `xorps` `%xmm{src}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become their bitwise
+XOR with those of `%xmm{src}`; bits 511:128 are unchanged (legacy SSE). The flags are
+unchanged. -/
+theorem xorps {dst src : RegMm}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.xorps (.avx (.xmm dst)) (.avx (.xmm src))))))
+    (h : Eventually (step1 p.toExecutable) post
+      ⟨{ s with
+          zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
+            ((s.zmms.get512 dst).setWidth 128 ^^^ (s.zmms.get512 src).setWidth 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine step_at hk ?_
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interp,
+    MachineData.setAvxLegacy, MachineData.setAvxLegacyReg, RegZmms.setLegacy, RegZmms.get,
+    AvxReg.base, BitVec.take, Kraken.Effects.All]
+  refine cast (congrArg _ ?_) h
+  congr
+
+/-- `xorpd` `%xmm{src}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become their bitwise
+XOR with those of `%xmm{src}`; bits 511:128 are unchanged (legacy SSE). The flags are
+unchanged. -/
+theorem xorpd {dst src : RegMm}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.xorpd (.avx (.xmm dst)) (.avx (.xmm src))))))
+    (h : Eventually (step1 p.toExecutable) post
+      ⟨{ s with
+          zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
+            ((s.zmms.get512 dst).setWidth 128 ^^^ (s.zmms.get512 src).setWidth 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine step_at hk ?_
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interp,
+    MachineData.setAvxLegacy, MachineData.setAvxLegacyReg, RegZmms.setLegacy, RegZmms.get,
+    AvxReg.base, BitVec.take, Kraken.Effects.All]
+  refine cast (congrArg _ ?_) h
+  congr
+
 /-- `j<cc> l`: to `l` if the condition holds, else to the next directive. -/
 theorem jcc {cc : CondCode} {l : Kraken.Label}
     (hk : p[k]? = some (Builtin.op .W64 (.jcc cc l)))

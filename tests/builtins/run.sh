@@ -6,8 +6,9 @@
 # with builtins-gen (checked by the program, code-model and instruction checkers), assemble
 # them with `as --fatal-warnings`, link with the C driver (gcc) and run each case on edge and
 # ITERS random inputs (bswap/clz/ctz against GCC's builtins and the defined result at zero,
-# Select against C ternaries for every condition code, preserved registers and flags, trap
-# raising SIGILL).
+# Select against C ternaries for every condition code, fabs/fneg against C's fabs and negation
+# on float and double bit patterns, Const.zero, preserved registers and flags, trap raising
+# SIGILL).
 #
 # Usage: tests/builtins/run.sh [COUNT] [ITERS] [SEED...]   (default: 200 cases, 32, seed 1)
 set -euo pipefail
@@ -23,7 +24,7 @@ for seed in "${seeds[@]}"; do
   .lake/build/bin/builtins-gen "$seed" "$count" "$out"
   as --fatal-warnings "$out/builtins.s" -o "$out/builtins.o"
   gcc -O1 -Wall -Werror -I"$out" tests/builtins/driver.c tests/builtins/trampoline.S \
-    "$out/builtins.o" -o "$out/builtins_test"
+    "$out/builtins.o" -lm -o "$out/builtins_test"
   echo -n "seed $seed: "
   "$out/builtins_test" "$iters" || fail=1
 done
