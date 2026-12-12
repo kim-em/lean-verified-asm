@@ -393,9 +393,11 @@ slot area with its own value).
   `Frame.functionWith` emits). The guard `Slot g (guardLoc t)` is in the caller's memory `R`;
   the body starts with the canary slot holding `g` (and the rest of the slot area owned,
   `CanaryRest`), may change the canary to any `c`, and must keep the guard cell and the `%fs`
-  base. If `c = g` the procedure returns with `SysV.Ret` and the body's `Q`; otherwise it
-  reaches the address of `fail`. What happens after (`__stack_chk_fail` does not return) is
-  outside the theorem.
+  base, establishing `K c` of the canary `c` it leaves. Then for some `c` with `K c`: if `c = g`
+  the procedure returns with `SysV.Ret` and the body's `Q`; otherwise it reaches the address of
+  `fail`. `function_correct_dyn_sp_intact` is the case `K c := c = g` (the body keeps the
+  canary): the procedure returns. What happens after the failure label (`__stack_chk_fail`
+  does not return) is outside the theorem.
 
 Not proved yet: the realigned prologue and epilogue (`andq`, and `leaq` from `%rbp`), the
 static theorems (`enter_spec`, `function_correct`) for frames of a page or more (the probed

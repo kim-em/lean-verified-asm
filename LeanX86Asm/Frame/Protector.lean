@@ -532,9 +532,10 @@ def fnProgSP (cfg : FrameConfig) (body : _root_.Program) (fail : Kraken.Label) (
 /-- **Prologue, canary store, body, canary check and epilogue compose for a protected dynamic
 frame.** As `function_correct_dyn`, for a configuration with `cfg.stackProtector`: the guard `g`
 is at `%fs:0x28` (in `R`, as `Slot g (guardLoc t)`), the body starts with the canary slot holding
-`g` and must keep the guard and `%fs` base; it may change the canary slot to any `c`. If `c = g`
-the procedure returns with `SysV.Ret` and `Q`; otherwise it reaches the failure label, whose
-next instruction calls `__stack_chk_fail`. -/
+`g` and must keep the guard and `%fs` base; it may change the canary slot to any `c`, about
+which it establishes `K c`. Then for some such `c`: if `c = g` the procedure returns with
+`SysV.Ret` and `Q`, and otherwise it reaches the failure label, whose next instruction calls
+`__stack_chk_fail`. (`function_correct_dyn_sp_intact`: a body that keeps the canary returns.) -/
 theorem function_correct_dyn_sp (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
     (hre : cfg.realign = false) (hsp : cfg.stackProtector = true) (e : Nat)
     (hd : cfg.frameBytes + e < 2 ^ 64) (body : _root_.Program)
@@ -543,18 +544,21 @@ theorem function_correct_dyn_sp (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
     (ra : Int64) (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData)
     (he : e ≤ (slotBase cfg t).toNat)
     (SR : UInt64 → Mem 64 → Prop) (hSR : ∀ c m, SR c m → CanaryRest cfg t m)
+    (K : UInt64 → Prop)
     (hdisj : d.disjoint (checkClobbers ∪ cfg.leaveClobbers) = true) (hQ : ReadsOnly d (Q t))
     (hbody : @FragmentSpec body (layoutLeft (layoutRight (layoutRight l)))
         (fun s => FrameInvD cfg e (Slot g (canarySlot cfg t) ⋆ CanaryRest cfg t)
             (Slot g (guardLoc t) ⋆ R0) ra t s ∧ (cfg.enterClobbers ∪ checkClobbers).Agree t s)
-        (fun _ s => ∃ c, FrameInvD cfg e (Slot c (canarySlot cfg t) ⋆ SR c)
+        (fun _ s => ∃ c, K c ∧ FrameInvD cfg e (Slot c (canarySlot cfg t) ⋆ SR c)
             (Slot g (guardLoc t) ⋆ R0') ra t s ∧ s.fsBase = t.fsBase ∧ Q t s))
     (hcall : SysV.Call (cfg.frameBytes + e) (Slot g (guardLoc t) ⋆ R0) ra t) :
     Eventually (step1 (fnProgSP cfg body fail cm).toExecutable)
-      (fun st => (st.pc = ra ∧ SysV.Ret (cfg.frameBytes + e) (Slot g (guardLoc t) ⋆ R0') ra t st.data ∧
-          Q t st.data) ∨
-        st.pc = (fnProgSP cfg body fail cm).toExecutable.addrOf (cfg.enterProg.length +
-          ((canaryStoreProg cfg.canaryOffset).length + (body.length + (3 + (cfg.leaveProg.length + 1))))))
+      (fun st => ∃ c, K c ∧
+        ((c = g ∧ st.pc = ra ∧
+            SysV.Ret (cfg.frameBytes + e) (Slot g (guardLoc t) ⋆ R0') ra t st.data ∧ Q t st.data) ∨
+          (c ≠ g ∧ st.pc = (fnProgSP cfg body fail cm).toExecutable.addrOf (cfg.enterProg.length +
+            ((canaryStoreProg cfg.canaryOffset).length +
+              (body.length + (3 + (cfg.leaveProg.length + 1))))))))
       ⟨t, (fnProgSP cfg body fail cm).toExecutable.startAddr⟩ := by
   have hct : (spTail cfg fail cm).usedLabels ⊆ Kraken.Program.labels (spTail cfg fail cm) := by
     intro x hx
@@ -594,17 +598,45 @@ theorem function_correct_dyn_sp (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
   rintro s2 ⟨hinv2, hag2⟩
   refine FragmentSpec.seq_exit (l := layoutRight (layoutRight l)) hlbl hct
     hbody ⟨hinv2.toD hdyn he, hag1.trans hag2⟩ ?_
-  rintro s3 ⟨c, hinv3, hfs3, hq3⟩
+  rintro s3 ⟨c, hk, hinv3, hfs3, hq3⟩
   refine eventually_weaken _ _ _ _ ?_
     (@spTail_spec cfg hdyn hsp e hd fail cm (layoutRight (layoutRight (layoutRight l))) R0' g c ra
       t s3 SR hSR hinv3 hfs3)
-  rintro st (⟨rfl, hpc, hret, hag⟩ | ⟨_, hpc⟩)
-  · refine .inl ⟨hpc, hret, Clobbers.frame hdisj hQ (Clobbers.Agree.mono ?_ hag) hq3⟩
+  rintro st (⟨rfl, hpc, hret, hag⟩ | ⟨hne, hpc⟩)
+  · refine ⟨c, hk, .inl ⟨rfl, hpc, hret, Clobbers.frame hdisj hQ (Clobbers.Agree.mono ?_ hag) hq3⟩⟩
     refine ⟨fun r hr => ?_, fun v hv => ?_, fun h => ?_, fun h => ?_⟩ <;>
       simp_all [List.mem_append]
-  · refine .inr (hpc.trans ?_)
+  · refine ⟨c, hk, .inr ⟨hne, hpc.trans ?_⟩⟩
     exact (Feasibility.addrOf_drop (l := (l.toLayout.drop _).drop _) body (spTail cfg fail cm) _).trans
       ((Feasibility.addrOf_drop (l := l.toLayout.drop _) (canaryStoreProg cfg.canaryOffset) _ _).trans
         (Feasibility.addrOf_drop (l := l.toLayout) cfg.enterProg _ _))
+
+/-- **A body that keeps the canary returns.** `function_correct_dyn_sp` with the body leaving the
+canary slot holding the guard `g`: the procedure goes from `SysV.Call` to `SysV.Ret` with `Q`. -/
+theorem function_correct_dyn_sp_intact (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
+    (hre : cfg.realign = false) (hsp : cfg.stackProtector = true) (e : Nat)
+    (hd : cfg.frameBytes + e < 2 ^ 64) (body : _root_.Program)
+    (hlbl : body.usedLabels ⊆ Kraken.Program.labels body) (fail : Kraken.Label) (cm : CodeModel)
+    [l : WellFormedLayout (fnProgSP cfg body fail cm)] (R0 R0' : Mem 64 → Prop) (g : UInt64)
+    (ra : Int64) (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData)
+    (he : e ≤ (slotBase cfg t).toNat)
+    (SR : UInt64 → Mem 64 → Prop) (hSR : ∀ c m, SR c m → CanaryRest cfg t m)
+    (hdisj : d.disjoint (checkClobbers ∪ cfg.leaveClobbers) = true) (hQ : ReadsOnly d (Q t))
+    (hbody : @FragmentSpec body (layoutLeft (layoutRight (layoutRight l)))
+        (fun s => FrameInvD cfg e (Slot g (canarySlot cfg t) ⋆ CanaryRest cfg t)
+            (Slot g (guardLoc t) ⋆ R0) ra t s ∧ (cfg.enterClobbers ∪ checkClobbers).Agree t s)
+        (fun _ s => FrameInvD cfg e (Slot g (canarySlot cfg t) ⋆ SR g)
+            (Slot g (guardLoc t) ⋆ R0') ra t s ∧ s.fsBase = t.fsBase ∧ Q t s))
+    (hcall : SysV.Call (cfg.frameBytes + e) (Slot g (guardLoc t) ⋆ R0) ra t) :
+    Eventually (step1 (fnProgSP cfg body fail cm).toExecutable)
+      (fun st => st.pc = ra ∧
+        SysV.Ret (cfg.frameBytes + e) (Slot g (guardLoc t) ⋆ R0') ra t st.data ∧ Q t st.data)
+      ⟨t, (fnProgSP cfg body fail cm).toExecutable.startAddr⟩ := by
+  refine eventually_weaken _ _ _ _ ?_ (function_correct_dyn_sp cfg hdyn hre hsp e hd body hlbl
+    fail cm R0 R0' g ra Q d t he SR hSR (· = g) hdisj hQ
+    (FragmentSpec.weaken hbody (fun _ h => h) fun _ _ _ h => ⟨g, rfl, h⟩) hcall)
+  rintro st ⟨c, rfl, ⟨_, h⟩ | ⟨hne, _⟩⟩
+  · exact h
+  · exact absurd rfl hne
 
 end LeanX86Asm.Frame
