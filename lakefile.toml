@@ -82,6 +82,10 @@ srcDir = "tests"
 name = "BuiltinTests"
 srcDir = "tests"
 
+[[lean_lib]]
+name = "BlockTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "calls-harness"
 root = "CallsHarness"
@@ -100,4 +104,9 @@ srcDir = "tests"
 [[lean_exe]]
 name = "builtins-gen"
 root = "BuiltinsGen"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "blocks-gen"
+root = "BlockGen"
 srcDir = "tests"

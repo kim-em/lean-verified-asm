@@ -896,6 +896,123 @@ ternaries for every condition code with the flags set by the trampoline or by a 
 values, every register outside the clobbers (all general-purpose and `xmm` registers) and the
 unclobbered flags preserved, `trap` raising `SIGILL`.
 
+### Block.copy and Block.set
+
+`LeanX86Asm.Block.Code` (code) and `LeanX86Asm.Block.Spec` (contracts). `Block.copy` copies
+`n` bytes between two memory operands; `Block.set` fills `n` bytes with one byte value. Both
+take a request and return `Except String (Verified G)`: an error lists every reason the
+request is rejected.
+
+```lean
+structure Addr where base : Reg64; disp : Int := 0          -- disp(%base)
+inductive Fill | imm (b : UInt8) | reg (r : Reg64)
+structure CopyArgs where
+  n : Nat; align : Nat := 1; src : Addr; dst : Addr
+  scratch : Reg64 := .rax; repThreshold : Nat := 128; misaligned : Bool := true
+structure SetArgs where
+  n : Nat; align : Nat := 1; dst : Addr; fill : Fill
+  scratch : Reg64 := .rax; repThreshold : Nat := 128; misaligned : Bool := true
+def Block.copy (a : CopyArgs) : Except String (Verified CopyGhost)
+def Block.set (a : SetArgs) : Except String (Verified SetGhost)
+```
+
+`align` is the known common alignment of the operand addresses. It matters only when
+`misaligned` is false.
+
+**Forms.** Sizes below `repThreshold` use the unrolled form. Larger sizes use the rep form.
+
+* Unrolled. The move list `moves n align misaligned : List (Nat × Width)` gives offsets and
+  widths in increasing order. `moves_tiles` proves it tiles `[0, n)`. Each move takes the
+  widest of 8, 4, 2 and 1 bytes that fits in what is left. When `misaligned` is false, the
+  width must also divide `align` and the offset, so every access is naturally aligned
+  (`moves_aligned`). For example, 15 bytes are moved as 8, 4, 2 and 1 bytes. A copy is
+  `mov sd+o(%src), %scratch` followed by `mov %scratch, dd+o(%dst)` per move. A set is one
+  store per move, from the fill register or, for an immediate, from the scratch register,
+  loaded first with `movq $(0x0101010101010101 * b), %scratch` (GNU `as` encodes it as
+  `movabs`). `n = 0` emits nothing.
+* Rep. `leaq sd(%src), %rsi` and `leaq dd(%dst), %rdi` come first. Each is omitted when the
+  operand is already `0(%rsi)` or `0(%rdi)`. Then come `movl $(n/8), %ecx; rep movsq` and
+  `movl $(n%8), %ecx; rep movsb`, each pair omitted when its count is 0. A set loads the
+  replicated fill into `%rax` (`movq %fill, %rax` unless the fill is already in `%rax`, or
+  `movq $imm64` for an immediate), then uses `rep stosq`/`rep stosb`.
+
+**Fill.** `Fill.reg r` requires `r` to hold the byte replicated eight times (`rep8 b`,
+`rep8_eq : rep8 b = b * 0x0101010101010101`), and the contract's precondition says so
+(`Fill.Holds`). The block does not do the replication. A caller holding a single byte
+multiplies it by `0x0101010101010101` (or uses an immediate fill).
+
+**Clobbers.** The unrolled copy clobbers `[scratch]`. The unrolled set clobbers `[scratch]`
+with an immediate fill and nothing with a register fill. The rep copy clobbers
+`[%rsi, %rdi, %rcx]` and the rep set `[%rdi, %rcx, %rax]`. No form touches the status flags
+or DF.
+
+**Rejected requests** (`CopyArgs.errors`, `SetArgs.errors`):
+
+* `align = 0`, `n ≥ 2^31`, or a displacement `disp + o` (for `o ≤ n`) outside the signed
+  32-bit range;
+* unrolled forms: a scratch register that is `%rsp` or the base register of an operand (for a
+  set, only with an immediate fill, since a register fill uses no scratch register);
+* rep copy: a destination based on `%rsi` when the source setup writes `%rsi` (that is, the
+  source is not `0(%rsi)`);
+* rep set: a fill in `%rdi` when the destination setup writes `%rdi`.
+
+**Allowed register aliasing** (all accepted, and the unit tests and the harness run each
+case):
+
+* the source and destination share a base register (different displacements);
+* the scratch register is `%rsi`, `%rdi`, `%rcx`, or any other register except the bases and
+  `%rsp`;
+* a rep copy with the source based on `%rdi` or `%rcx`, or with the destination based on
+  `%rsi` when the source is `0(%rsi)`;
+* a rep set whose fill is in `%rax`, `%rcx` or `%rsi` (or in `%rdi` when the destination is
+  `0(%rdi)`), or whose destination is based on `%rax` or `%rcx`;
+* a set whose fill register is its destination's base register. It is accepted because the
+  code is correct, but the precondition then requires the address to equal the fill pattern,
+  so the harness doesn't run it;
+* an operand based on `%rsp` (`-16(%rsp)`; in the unit tests).
+
+**Contracts** (`CopyArgs.spec`, `SetArgs.spec`; proved for both forms, every size below
+`2^31`, every alignment, every accepted register assignment and every layout):
+
+```lean
+structure CopyGhost where bs : List UInt8; R : Mem → Prop
+def CopyArgs.pre (g) (s) := s.df = false ∧ g.bs.length = a.n ∧
+  (s.dmem =⋆ Eq (g.bs.At (a.src.val s)) ⋆ Owned a.n (a.dst.val s) ⋆ g.R)
+def CopyArgs.post (g) (s s') :=
+  s'.dmem =⋆ Eq (g.bs.At (a.src.val s)) ⋆ Eq (g.bs.At (a.dst.val s)) ⋆ g.R
+theorem CopyArgs.spec (h : a.ok = true) [WellFormedLayout a.prog] (g : CopyGhost) :
+    FragmentSpec a.prog (a.pre g) (fun s s' => a.post g s s' ∧ a.clobbers.Agree s s')
+
+structure SetGhost where b : UInt8; R : Mem → Prop
+def SetArgs.pre (g) (s) := s.df = false ∧ a.fill.Holds g.b s ∧
+  (s.dmem =⋆ Owned a.n (a.dst.val s) ⋆ g.R)
+def SetArgs.post (g) (s s') := s'.dmem =⋆ Eq ((List.replicate a.n g.b).At (a.dst.val s)) ⋆ g.R
+theorem SetArgs.spec (h : a.ok = true) [WellFormedLayout a.prog] (g : SetGhost) :
+    FragmentSpec a.prog (a.pre g) (fun s s' => a.post g s s' ∧ a.clobbers.Agree s s')
+```
+
+`Addr.val a s` is `%base + disp` in `s`. The separating conjunction makes the source and
+destination disjoint, so overlapping copies (`memmove`) are outside the contract. Adjacent
+operands are fine and the harness runs them. The DF-clear precondition holds at every call
+and return under the System V ABI. Memory outside the operands (`R`) is unchanged, and
+`Clobbers.Agree` says every register outside the clobbers, the flags and DF are unchanged.
+
+**Tests.** The unit tests (`tests/BlockTests.lean`) cover the move lists and their tiling for
+every `n < 600` and alignment up to 16, the exact text of sample sequences, the clobbers,
+`rep8`, every aliasing rule, and `Program.check` on each form. The GCC-linked harness
+(`tests/blocks/run.sh [quick|full] SEED...`, generator `blocks-gen`) prints every block as a
+function through `Program.print` after `Program.check`, assembles it with
+`as --fatal-warnings`, and runs it from an assembly trampoline that sets every register and
+the status flags. It compares the 4096-byte arena with GCC's `memcpy`/`memset` result, which
+checks the destination, the unchanged source and the canaries. It also checks every
+non-clobbered register, the status flags, DF and `%rsp`. Full mode runs every size 0 to 512
+at every alignment 1 to 16 (one copy and one set each, with random forms, registers,
+displacements and placement), plus the directed aliasing cases. CI runs full mode with one
+seed, and the nightly job with ten.
+
+Not done: 16-byte SSE moves in the unrolled form (only general-purpose registers are used),
+and overlapping copies.
+
 ## Building blocks, encoder, peephole, JSON
 
 TODO (milestones 3, 5–11): each building block's contract, the instruction forms the encoder

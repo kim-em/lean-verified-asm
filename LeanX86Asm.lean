@@ -46,3 +46,5 @@ import LeanX86Asm.Builtin
 import LeanX86Asm.Builtin.Spec
 import LeanX86Asm.Select
 import LeanX86Asm.Select.Spec
+import LeanX86Asm.Block.Code
+import LeanX86Asm.Block.Spec

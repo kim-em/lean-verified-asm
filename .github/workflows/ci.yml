@@ -90,11 +90,15 @@ jobs:
       - name: Builtins and Select harness (quick)
         run: tests/builtins/run.sh 200 32 1 2
 
+      - name: Blocks harness
+        # Every size 0-512 at every alignment 1-16 (one seed: a few seconds).
+        run: tests/blocks/run.sh full 1
+
       - name: Audit theorem dependencies
         run: |
-          lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen
+          lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
-          lake exe audit --theorems-only Tests CallTests BuiltinTests
+          lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
           lake exe audit ModuleUse
           lake exe audit ProgramTests
@@ -104,6 +108,7 @@ jobs:
           lake exe audit CallsHarness
           lake exe audit FramesGen
           lake exe audit BuiltinsGen
+          lake exe audit BlockGen
           lake exe audit Audit
 
       - name: Audit sources for forbidden constructs

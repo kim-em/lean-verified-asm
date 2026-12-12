@@ -1,0 +1,286 @@
+/-
+Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+Released under the MIT licence, see the LICENSE file.
+-/
+module
+
+import LeanX86Asm.Block.Spec
+import LeanX86Asm.Program.Check
+import LeanX86Asm.Program.Print
+
+/-!
+# Blocks harness: generator
+
+`blocks-gen MODE SEED OUTDIR` writes `OUTDIR/blocks{k}.s` (functions `blk0`, `blk1`, ... each
+one `Block.copy` or `Block.set` fragment followed by `ret`) and `OUTDIR/blocks_cases.h` (the
+table the C driver `tests/blocks/driver.c` runs).
+
+`MODE` is `full` (every size 0 to 512 at every alignment 1 to 16, one copy and one set each) or
+`quick` (a sample of sizes and alignments). The other parameters of each case are random (from
+`SEED`): the form (the default threshold, always rep, never rep), whether misaligned accesses
+are allowed, the base registers (biased towards `%rsi`, `%rdi`, `%rcx`, `%rax`, which the rep
+forms use), the displacements (zero, small, large, near the ends of the 32-bit range), the
+scratch register, the fill (immediate or register), and where the operands lie in the driver's
+arena (apart, or adjacent in either order). Each case is built with the checked constructor; a
+rejected draw is drawn again. After the generated cases come directed ones for every permitted
+register aliasing (`directed`).
+
+Every function is a `Program x86_64` (from `Fragment.items`), checked with `Program.check` and
+printed with `Program.print`; a chunk of functions makes one file.
+
+Registers are numbered in the driver's order: `%rax %rbx %rcx %rdx %rsi %rdi %rbp %r8`–`%r15`.
+-/
+
+open LeanX86Asm LeanX86Asm.Block
+
+namespace BlockGen
+
+/-! ## Random numbers (xorshift64) -/
+
+abbrev Rand := StateM UInt64
+
+def next : Rand UInt64 := do
+  let mut x ← get
+  x := x ^^^ (x <<< 13)
+  x := x ^^^ (x >>> 7)
+  x := x ^^^ (x <<< 17)
+  set x
+  return x
+
+def below (n : Nat) : Rand Nat := do
+  if n == 0 then return 0
+  return (← next).toNat % n
+
+def chance (num den : Nat) : Rand Bool := do return (← below den) < num
+
+def pick {α : Type} [Inhabited α] (xs : List α) : Rand α := do
+  return xs[← below xs.length]!
+
+/-! ## Cases -/
+
+/-- The registers the driver sets, in its order (all but `%rsp`). -/
+def regs : List Reg64 :=
+  [.rax, .rbx, .rcx, .rdx, .rsi, .rdi, .rbp, .r8, .r9, .r10, .r11, .r12, .r13, .r14, .r15]
+
+def regIdx (r : Reg64) : Nat := (regs.idxOf? r).getD 99
+
+inductive Op where
+  | copy (a : CopyArgs)
+  | set (a : SetArgs)
+
+instance : Inhabited Op := ⟨.set { n := 0, dst := ⟨.rdi, 0⟩, fill := .imm 0 }⟩
+
+structure Case where
+  op : Op
+  /-- Offsets of the source and destination in the driver's arena (multiples of the
+  alignment). -/
+  srcOff : Nat
+  dstOff : Nat
+  fill : UInt8
+  deriving Inhabited
+
+def Case.n : Case → Nat
+  | { op := .copy a, .. } => a.n
+  | { op := .set a, .. } => a.n
+
+def Case.align : Case → Nat
+  | { op := .copy a, .. } => a.align
+  | { op := .set a, .. } => a.align
+
+instance : Inhabited Reg64 := ⟨.rax⟩
+
+def anyReg : Rand Reg64 := do
+  if ← chance 1 2 then pick [.rsi, .rdi, .rcx, .rax] else pick regs
+
+def disp (n : Nat) : Rand Int := do
+  match ← below 6 with
+  | 0 | 1 => return 0
+  | 2 => return (← below 129 : Nat) - 64
+  | 3 => return (← below (1 <<< 21) : Nat) - (1 <<< 20)
+  | 4 => return -2 ^ 31 + (← below 16 : Nat)
+  | _ => return 2 ^ 31 - 1 - n - (← below 16 : Nat)
+
+def roundUp (n a : Nat) : Nat := (n + a - 1) / a * a
+
+/-- Source and destination offsets in the arena (4096 bytes): apart (source in the first
+half, destination in the second), or adjacent with the destination after or before the
+source. Both are multiples of `a`, in `[64, 64 + 64 + a)` for the first one. -/
+def offsets (n a : Nat) : Rand (Nat × Nat) := do
+  let first := roundUp 64 a + a * (← below (64 / a + 1))
+  match ← below 4 with
+  | 0 => return (first, first + roundUp n a)
+  | 1 => return (first + roundUp n a, first)
+  | _ => return (first, roundUp 2048 a + a * (← below (64 / a + 1)))
+
+def threshold : Rand Nat := pick [128, 128, 0, 100000]
+
+/-- A random copy of `n` bytes at alignment `a`, redrawn until `Block.copy` accepts it. -/
+def genCopy (n a : Nat) : (fuel : Nat) → Rand Case
+  | 0 => panic! "blocks-gen: no accepted copy drawn"
+  | fuel + 1 => do
+  let sb ← anyReg
+  let db ← if ← chance 1 6 then pure sb else anyReg
+  let sd ← disp n
+  let (srcOff, dstOff) ← offsets n a
+  -- With one base register, the displacements differ by the distance between the operands.
+  let dd ← if sb = db then pure (sd + dstOff - srcOff) else disp n
+  let args : CopyArgs := {
+    n, align := a, src := ⟨sb, sd⟩, dst := ⟨db, dd⟩, scratch := ← anyReg
+    repThreshold := ← threshold, misaligned := ← chance 1 2 }
+  if args.ok then return { op := .copy args, srcOff, dstOff, fill := 0 } else genCopy n a fuel
+
+/-- A random set, redrawn until `Block.set` accepts it (and the fill register is not the base
+register, whose value is the address). -/
+def genSet (n a : Nat) : (fuel : Nat) → Rand Case
+  | 0 => panic! "blocks-gen: no accepted set drawn"
+  | fuel + 1 => do
+  let db ← anyReg
+  let (_, dstOff) ← offsets n a
+  let fill : Fill ← if ← chance 1 2 then pure (.imm 0) else pure (.reg (← anyReg))
+  let b : UInt8 := .ofNat (← below 256)
+  let fill := match fill with | .imm _ => .imm b | f => f
+  let args : SetArgs := {
+    n, align := a, dst := ⟨db, ← disp n⟩, fill, scratch := ← anyReg
+    repThreshold := ← threshold, misaligned := ← chance 1 2 }
+  let fillOk := match fill with | .reg r => r != db | .imm _ => true
+  if args.ok && fillOk then return { op := .set args, srcOff := 0, dstOff, fill := b }
+  else genSet n a fuel
+
+/-- The permitted register aliasing, each at a few sizes and both forms. -/
+def directed : List Case := Id.run do
+  let mut cs : List Case := []
+  for n in [0, 1, 7, 24, 129, 300] do
+    for t in [0, 100000] do
+      let copies : List (Addr × Addr × Reg64) :=
+        [(⟨.rsi, 0⟩, ⟨.rdi, 0⟩, .rcx),       -- rep form without leas
+         (⟨.rdi, 8⟩, ⟨.rsi, 0⟩, .rsi),       -- swapped
+         (⟨.rsi, 0⟩, ⟨.rsi, 2048⟩, .rdi),    -- one base register, no source lea
+         (⟨.rbx, -16⟩, ⟨.rbx, 2032⟩, .rsi),  -- one base register
+         (⟨.rcx, 0⟩, ⟨.rax, 0⟩, .rdi),       -- the count register as the source
+         (⟨.rdi, 0⟩, ⟨.rcx, 0⟩, .r11)]
+      for (src, dst, scratch) in copies do
+        let a : CopyArgs := { n, src, dst, scratch, repThreshold := t }
+        if a.ok then cs := cs ++ [{ op := .copy a, srcOff := 64, dstOff := 2112, fill := 0x5a }]
+      let sets : List (Addr × Fill × Reg64) :=
+        [(⟨.rdi, 0⟩, .reg .rsi, .rax),       -- rep form without the lea
+         (⟨.rdi, 0⟩, .reg .rax, .rax),       -- the fill already in %rax
+         (⟨.rdi, 0⟩, .reg .rcx, .rax),       -- the fill in the count register
+         (⟨.rax, 0⟩, .reg .rsi, .rax),       -- the destination base overwritten by the fill
+         (⟨.rcx, 4⟩, .reg .rdx, .rax),       -- the destination base is the count register
+         (⟨.rdi, 0⟩, .imm 0xc3, .rsi),
+         (⟨.rsi, 0⟩, .imm 0x00, .rcx),
+         (⟨.rdx, 0⟩, .imm 0xff, .rax)]
+      for (dst, fill, scratch) in sets do
+        let a : SetArgs := { n, dst, fill, scratch, repThreshold := t }
+        let fillOk := match fill with | .reg r => r != dst.base | .imm _ => true
+        if a.ok && fillOk then
+          let b : UInt8 := match fill with | .imm b => b | .reg _ => 0xa7
+          cs := cs ++ [{ op := .set a, srcOff := 0, dstOff := 2112, fill := b }]
+  return cs
+
+def sizes (full : Bool) : List Nat :=
+  if full then List.range 513
+  else List.range 34 ++ [47, 63, 64, 65, 99, 127, 128, 129, 200, 255, 256, 257, 383, 511, 512]
+
+def aligns (full : Bool) : List Nat :=
+  if full then (List.range 16).map (· + 1) else [1, 2, 3, 4, 8, 16]
+
+def genAll (full : Bool) : Rand (List Case) := do
+  let mut cs := #[]
+  for n in sizes full do
+    for a in aligns full do
+      cs := cs.push (← genCopy n a 1000)
+      cs := cs.push (← genSet n a 1000)
+  return cs.toList
+
+/-! ## Output -/
+
+instance : Inhabited Fragment := ⟨{ prog := [] }⟩
+
+def Case.fragment (c : Case) : Fragment :=
+  let r : Except String Fragment := match c.op with
+    | .copy a => (Block.copy a).map (·.toFragment)
+    | .set a => (Block.set a).map (·.toFragment)
+  match r with
+  | .ok f => f
+  | .error e => panic! s!"blocks-gen: a block was rejected: {e}"
+
+def fnSym (name : String) : Symbol :=
+  { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{name}") 4) }
+
+def ret : Item x86_64 := Item.instr (A := x86_64) (.regular .W64 .W64 .ret false)
+
+/-- The functions `blk{i}` of a chunk as one program. -/
+def program (cs : List (Case × Nat)) : Program x86_64 :=
+  let body := cs.flatMap fun (c, i) =>
+    [Item.align 4, Item.label s!"blk{i}"] ++ c.fragment.items ++ [ret, Item.label s!".Lend_blk{i}"]
+  { sections := [⟨.text, body⟩], symbols := cs.map fun (_, i) => fnSym s!"blk{i}" }
+
+def mask (rs : List Reg64) : Nat := rs.foldl (fun m r => m ||| (1 <<< regIdx r)) 0
+
+def cInt (i : Int) : String := if i < 0 then s!"({i}LL)" else s!"{i}LL"
+
+def regName (r : Reg64) : String := (toString (repr r)).replace "Reg64." "%"
+
+def addrText (a : Addr) : String := s!"{a.disp}({regName a.base})"
+
+def Case.describe (c : Case) : String :=
+  match c.op with
+  | .copy a => s!"copy n={a.n} align={a.align} {addrText a.src} -> {addrText a.dst} " ++
+      s!"scratch={regName a.scratch} rep={a.useRep} misaligned={a.misaligned}"
+  | .set a =>
+    let f := match a.fill with | .imm b => s!"${b.toNat}" | .reg r => regName r
+    s!"set n={a.n} align={a.align} {addrText a.dst} fill={f} " ++
+      s!"scratch={regName a.scratch} rep={a.useRep} misaligned={a.misaligned}"
+
+/-- `{fn, kind, n, src reg, src disp, src offset, dst reg, dst disp, dst offset, fill reg
+(-1: immediate), fill byte, clobber mask, description}`. -/
+def Case.row (c : Case) (i : Nat) : String :=
+  let (kind, src, dst, fillReg, cl) := match c.op with
+    | .copy a => (0, a.src, a.dst, (-1 : Int), a.clobbers)
+    | .set a => (1, ⟨.rax, 0⟩, a.dst,
+        (match a.fill with | .reg r => (regIdx r : Int) | .imm _ => -1), a.clobbers)
+  let srcReg : Int := if kind = 0 then regIdx src.base else -1
+  s!"  \{blk{i}, {kind}, {c.n}, {srcReg}, {cInt src.disp}, {c.srcOff}, {regIdx dst.base}, " ++
+    s!"{cInt dst.disp}, {c.dstOff}, {fillReg}, {c.fill.toNat}, {mask cl.gprs}u, " ++
+    s!"{if cl.flags then 1 else 0}, \"{c.describe}\"},\n"
+
+def chunk : Nat := 256
+
+def main (args : List String) : IO UInt32 := do
+  let [mode, seedS, out] := args
+    | IO.eprintln "usage: blocks-gen quick|full SEED OUTDIR"; return 2
+  let full ← match mode with
+    | "full" => pure true
+    | "quick" => pure false
+    | _ => IO.eprintln "blocks-gen: MODE is quick or full"; return 2
+  let some seed := seedS.toNat? | IO.eprintln "blocks-gen: bad seed"; return 2
+  let cases := (Id.run ((genAll full).run' (UInt64.ofNat (2 * seed + 1)))) ++ directed
+  IO.FS.createDirAll out
+  let indexed := cases.zipIdx
+  let mut files := 0
+  let mut rest := indexed
+  while !rest.isEmpty do
+    let p := program (rest.take chunk)
+    let errs := p.check
+    unless errs.isEmpty do
+      IO.eprintln s!"blocks-gen: Program.check rejected chunk {files}: {repr (errs.take 3)}"
+      return 1
+    IO.FS.writeFile (out ++ s!"/blocks{files}.s") p.print
+    files := files + 1
+    rest := rest.drop chunk
+  let mut hdr := "/* Generated by blocks-gen. */\n"
+  for (_, i) in indexed do
+    hdr := hdr ++ s!"extern void blk{i}(void);\n"
+  hdr := hdr ++ s!"#define BLOCKS_NCASES {cases.length}\n"
+  hdr := hdr ++ "static const struct blocks_case blocks_cases[] = {\n"
+  for (c, i) in indexed do
+    hdr := hdr ++ c.row i
+  hdr := hdr ++ "};\n"
+  IO.FS.writeFile (out ++ "/blocks_cases.h") hdr
+  IO.println s!"{files}"
+  return 0
+
+end BlockGen
+
+public def main (args : List String) : IO UInt32 := BlockGen.main args

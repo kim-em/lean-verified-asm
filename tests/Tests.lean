@@ -6,6 +6,7 @@ import LeanX86Asm
 import Encoding.Unit
 import CallTests
 import BuiltinTests
+import BlockTests
 
 /-!
 # Test driver (`lake test`)
@@ -150,7 +151,9 @@ def main : IO UInt32 := do
   let ((), failures) ← (cliTests *> encodingTests *> frameTests).run #[]
   let ((), callFailures) ← CallTests.run.run #[]
   let ((), builtinFailures) ← BuiltinTests.run_.run #[]
-  let failures := failures ++ (callFailures ++ builtinFailures).map ({ name := ·, msg := "" })
+  let ((), blockFailures) ← BlockTests.run.run #[]
+  let failures := failures ++
+    (callFailures ++ builtinFailures ++ blockFailures).map ({ name := ·, msg := "" })
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then
