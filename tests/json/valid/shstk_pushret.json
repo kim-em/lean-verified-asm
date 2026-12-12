@@ -1,0 +1,21 @@
+{"version": 1,
+ "symbols":
+ [{"visibility": "default",
+   "type": "function",
+   "name": "jump_to",
+   "definition":
+   {"atLabel": {"size": {"untilLabel": ".Ljump_to_end"}, "log2Align": 0}},
+   "binding": "global"}],
+ "sections":
+ [{"name": ".text",
+   "items":
+   [{"label": "jump_to"},
+    {"instr": {"size": 64, "op": "endbr64", "lock": false, "addrSize": 64}},
+    {"instr":
+     {"src": "rdi", "size": 64, "op": "push", "lock": false, "addrSize": 64}},
+    {"instr": {"size": 64, "op": "ret", "lock": false, "addrSize": 64}},
+    {"label": ".Ljump_to_end"}]}],
+ "format": "lean-x86-64-asm",
+ "files": [],
+ "arch": "x86_64"}
+

@@ -10,7 +10,8 @@
    runs the CLI a second time and compares the outputs byte for byte (determinism), assembles
    the output with `as --fatal-warnings`, and does the case's extra checks: `run` (link with
    GCC, run, compare stdout), `lines` (the DWARF line table maps every instruction after a
-   `.loc` to that file's full path, line and column), `ibt` (the IBT property note).
+   `.loc` to that file's full path, line and column), `ibt` (the IBT property note), `shstk` /
+   `noshstk` (the x86 feature property declares SHSTK, or does not).
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
    and runs the CLI on those that should pass `check`, assembling and comparing repeat runs.
 4. Output failures: writing to `/dev/full` (the flush fails) and past a file-size limit with
@@ -181,6 +182,18 @@ def check_ibt(obj):
     return None if "IBT" in notes else "no IBT property note"
 
 
+def check_shstk(obj, want):
+    """The x86 feature property declares SHSTK exactly when `want`."""
+    notes = run(["readelf", "-n", obj]).stdout
+    feat = [l for l in notes.splitlines() if "x86 feature:" in l]
+    if len(feat) != 1:
+        return f"expected one x86 feature property, got {feat}"
+    has = "SHSTK" in feat[0]
+    if has != want:
+        return f"SHSTK {'missing from' if want else 'declared in'} {feat[0].strip()!r}"
+    return None
+
+
 def stderr_mismatch(stderr, want, line):
     """Why `stderr` does not match a case, or None. `want`: a substring, or a list of substrings
     that must appear in this order; `line`: a whole line that must come after the line of the
@@ -250,7 +263,14 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
     for c in case.get("checks", []):
         with open(path) as f:
             doc = load_exact(f)
-        err = check_lines(tmp, obj, doc) if c == "lines" else check_ibt(obj)
+        if c == "lines":
+            err = check_lines(tmp, obj, doc)
+        elif c == "ibt":
+            err = check_ibt(obj)
+        elif c in ("shstk", "noshstk"):
+            err = check_shstk(obj, c == "shstk")
+        else:
+            err = f"unknown check {c!r}"
         if err:
             fail(f"{name}: {c}: {err}")
     if "run" in case:

@@ -6,6 +6,8 @@ import LeanX86Asm.Check
 import LeanX86Asm.Link.Relocs
 import LeanX86Asm.Program.LandingPads
 import LeanX86Asm.Json.Program
+import LeanX86Asm.Program.Hardening
+import LeanX86Asm.Frame.Code
 
 /-!
 # The phase-safe API
@@ -34,8 +36,15 @@ proof that `checkErrors` found nothing); `print` writes it as GNU `as` source. D
 4. the link checker `Program.checkLink` under `Target.codeModel` (code-model rules and the
    emitted relocations; `Target.iePic` allows initial-exec TLS in shared libraries);
 5. under `Target.cet`, the landing-pad check `Program.checkLandingPads` for `cetLandingPads`;
-6. `Target.stackProtector` is refused (`Error.unsupported`): the stack protector is milestone 11,
-   and silently emitting unprotected code would be wrong.
+6. under `Target.stackProtector`, the stack-protector shape check `Hardening.protectorIssues`:
+   every `ret` is guarded by a canary check that branches to a call of `__stack_chk_fail`
+   (`Error.stackProtector`). The library cannot add protection to code it is given; a Lean
+   backend gets it by building its frames with `Target.frame` (which sets
+   `FrameConfig.stackProtector`) and `Frame.functionWith` with `Target.fnOptions`.
+
+`print` declares IBT in the `.note.gnu.property` note under `Target.cet`, and SHSTK as well
+exactly when the shadow-stack check `Hardening.shstkCompatible` finds every function
+compatible (`docs/ASM.md`, "Hardening").
 
 **Short branches.** `as` picks the short or near form of every `jmp`/`jcc` to a label (it
 relaxes them), but `jrcxz` has only the short form, and `as` rejects it when the target is out of
@@ -94,14 +103,15 @@ structure Target where
   codeModel : CodeModel := .nonPic
   /-- The optional CPU features instructions may use (`--features=`). -/
   features : FeatureSet := []
-  /-- Intel CET (`--cet`): emit the IBT property note, and require landing pads
-  (`cetLandingPads`). Shadow-stack compatibility is never declared (milestone 11). -/
+  /-- Intel CET (`--cet`): emit the property note (IBT, and SHSTK when the shadow-stack check
+  passes), and require landing pads (`cetLandingPads`). -/
   cet : Bool := false
   /-- Labels the program's tracked indirect branches reach (checked under `cet`). -/
   landingPads : List Kraken.Label := []
   /-- Allow initial-exec TLS in shared libraries (it needs static TLS space). -/
   iePic : Bool := false
-  /-- Require stack-protector code (`--stack-protector`). Not supported yet: `check` refuses it. -/
+  /-- Require stack-protector code (`--stack-protector`): every `ret` must be guarded by a
+  canary check (`Hardening.protectorIssues`). -/
   stackProtector : Bool := false
   deriving Repr, Inhabited
 
@@ -118,6 +128,8 @@ inductive Error where
   | unnamedCodeAddress (pos : Pos) (what : String)
   /-- A target option the library does not support yet. -/
   | unsupported (what : String)
+  /-- Under `Target.stackProtector`, code without the canary check (`what` says which). -/
+  | stackProtector (pos : Pos) (what : String)
   deriving Repr
 
 /-- A position as a JSON path (`sections[2].items[5]`, `symbols[0]`, `files[1]`). -/
@@ -157,6 +169,7 @@ instance : ToString Error where
     | .unnamedCodeAddress p w => s!"{p.describe}: under CET, {w}; the landing-pad check \
         cannot tell what a tracked indirect branch reaches through it"
     | .unsupported w => s!"not yet supported: {w}"
+    | .stackProtector p w => s!"{p.describe}: under --stack-protector, {w}"
 
 namespace Interface
 
@@ -212,7 +225,7 @@ def maxSize : Item x86_64 → Nat
   | .kraken (.byteArray b) => b.size
   | .kraken (.word n _) => n
   | .zero n => n
-  | .align k => if k ≤ maxLog2Align then 2 ^ k - 1 else 2 ^ maxLog2Align
+  | Item.align k => if k ≤ maxLog2Align then 2 ^ k - 1 else 2 ^ maxLog2Align
 
 /-- The short-branch errors of one section entry (`si`); `defined l` is the section entry and
 item index of `l`'s first definition. -/
@@ -308,8 +321,8 @@ def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x
     | .kraken (.byteArray b) => since.map (· + b.size)
     | .kraken (.word n _) => since.map (· + n)
     | .zero n => since.map (· + n)
-    | .loc .. | .cfi _ | .align 0 => since
-    | .kraken (.instr _) | .align _ => none
+    | .loc .. | .cfi _ | Item.align 0 => since
+    | .kraken (.instr _) | Item.align _ => none
   sec.items.zipIdx.foldl (init := (since₀, (#[] : Array Error)))
     fun (since, out) (it, ii) =>
       let errs : List String := match it with
@@ -355,8 +368,8 @@ def checkErrors (t : Target) (p : Program x86_64) : Array Error :=
   let pads := if t.cet then (p.checkLandingPads (t.cetLandingPads p)).map .program else []
   let unnamed := if t.cet then unnamedCodeAddresses p else []
   let sp := if t.stackProtector then
-      [.unsupported "--stack-protector (the stack protector is milestone 11)"] else []
-  (sp ++ structural ++ instr ++ branch ++ link ++ pads ++ unnamed).toArray
+      (Hardening.protectorIssues p).map fun (pos, w) => Error.stackProtector pos w else []
+  (structural ++ instr ++ branch ++ link ++ pads ++ unnamed ++ sp).toArray
 
 /-- A program that passed `check` for its target. Only `check` builds one. -/
 structure CheckedProgram where
@@ -371,9 +384,19 @@ reports anything. -/
 def check (t : Target) (p : Program x86_64) : Except (Array Error) CheckedProgram :=
   if h : (checkErrors t p).isEmpty = true then .ok ⟨t, p, h⟩ else .error (checkErrors t p)
 
-/-- The checked program as GNU `as` source, with the CET note under `Target.cet`. -/
+/-- The checked program as GNU `as` source, with the CET note under `Target.cet`: IBT, and
+SHSTK when `Hardening.shstkCompatible` holds. -/
 def print (c : CheckedProgram) : String :=
-  c.program.print { cet := c.target.cet }
+  c.program.print { cet := c.target.cet, shstk := Hardening.shstkCompatible c.program }
+
+/-- A frame description for the target: protected under `Target.stackProtector`. -/
+def Target.frame (t : Target) (cfg : Frame.FrameConfig) : Frame.FrameConfig :=
+  { cfg with stackProtector := cfg.stackProtector || t.stackProtector }
+
+/-- The function options for the target: `endbr64` under `Target.cet`, the target's code model
+for the failure call. -/
+def Target.fnOptions (t : Target) : Frame.FnOptions :=
+  { endbr := t.cet, codeModel := t.codeModel }
 
 /-- `check`, then `print`. -/
 def emit (t : Target) (p : Program x86_64) : Except (Array Error) String :=
@@ -413,35 +436,36 @@ theorem errors_empty : checkErrors c.target c.program = #[] := by
   have := c.valid
   simpa [Array.isEmpty_iff] using this
 
-theorem parts : c.target.stackProtector = false ∧ c.program.check = [] ∧
+theorem parts : c.program.check = [] ∧
     Interface.instrErrors c.target.features c.program = [] ∧
     Interface.branchRangeErrors c.program = [] ∧
     c.program.checkLink c.target.codeModel c.target.iePic = [] ∧
     (c.target.cet = true → c.program.checkLandingPads (c.target.cetLandingPads c.program) = [] ∧
-      Interface.unnamedCodeAddresses c.program = []) := by
+      Interface.unnamedCodeAddresses c.program = []) ∧
+    (c.target.stackProtector = true → Hardening.protectorIssues c.program = []) := by
   have h := c.errors_empty
   simp only [checkErrors, List.toArray_eq_iff, List.append_eq_nil_iff, List.map_eq_nil_iff] at h
-  obtain ⟨⟨⟨⟨⟨⟨hsp, hs⟩, hi⟩, hb⟩, hl⟩, hp⟩, hu⟩ := h
-  refine ⟨?_, hs, hi, hb, hl, fun hc => ⟨by simpa [hc] using hp, by simpa [hc] using hu⟩⟩
-  cases h : c.target.stackProtector <;> simp_all
+  obtain ⟨⟨⟨⟨⟨⟨hs, hi⟩, hb⟩, hl⟩, hp⟩, hu⟩, hsp⟩ := h
+  refine ⟨hs, hi, hb, hl, fun hc => ⟨by simpa [hc] using hp, by simpa [hc] using hu⟩,
+    fun h => by simpa [h] using hsp⟩
 
 /-- A checked program passes the structural checker. -/
-theorem wellFormed : c.program.check = [] := c.parts.2.1
+theorem wellFormed : c.program.check = [] := c.parts.1
 
 /-- A checked program passes the link checker for its code model, so `Program.relocs_ok` and
 `Program.encode_ok_of_checkLink` apply to it. -/
 theorem checkLink : c.program.checkLink c.target.codeModel c.target.iePic = [] :=
-  c.parts.2.2.2.2.1
+  c.parts.2.2.2.1
 
 /-- Every `jrcxz` of a checked program to a label of its own section entry reaches it at the
 largest layout (see the module documentation). -/
-theorem branchRange : Interface.branchRangeErrors c.program = [] := c.parts.2.2.2.1
+theorem branchRange : Interface.branchRangeErrors c.program = [] := c.parts.2.2.1
 
 /-- Every instruction of a checked program is accepted by the instruction checker: it encodes,
 and its CPU features are enabled. -/
 theorem instr_ok {pos : Pos} {i : Instr} (h : (pos, i) ∈ Interface.instrs c.program) :
     ∃ frag, checkInstr c.target.features i = .ok frag := by
-  have hn := c.parts.2.2.1
+  have hn := c.parts.2.1
   simp only [Interface.instrErrors, List.filterMap_eq_nil_iff] at hn
   have := hn _ h
   revert this
@@ -451,7 +475,7 @@ theorem instr_ok {pos : Pos} {i : Instr} (h : (pos, i) ∈ Interface.instrs c.pr
 
 /-- Under CET, every required landing pad of a checked program starts with `endbr64`. -/
 theorem landingPads (hc : c.target.cet = true) :
-    c.program.checkLandingPads (c.target.cetLandingPads c.program) = [] := (c.parts.2.2.2.2.2 hc).1
+    c.program.checkLandingPads (c.target.cetLandingPads c.program) = [] := (c.parts.2.2.2.2.1 hc).1
 
 /-- Under CET, the code addresses a checked program writes are all named: exactly the syntactic
 property `unnamedCodeAddresses = []`, that is, no literal `%rip` displacement, no `label + k`
@@ -463,10 +487,12 @@ time, arithmetic on an address) names no label and is not checked, and a word `l
 `l` only if it is dispatched as `L + word`, which is not checked for a program given as JSON
 (`Jump.table`'s dispatch does, by `Jump.table_jumps`). -/
 theorem namedCodeAddresses (hc : c.target.cet = true) :
-    Interface.unnamedCodeAddresses c.program = [] := (c.parts.2.2.2.2.2 hc).2
+    Interface.unnamedCodeAddresses c.program = [] := (c.parts.2.2.2.2.1 hc).2
 
-/-- A checked program was not asked for a stack protector. -/
-theorem noStackProtector : c.target.stackProtector = false := c.parts.1
+/-- Under `Target.stackProtector`, every `ret` of a checked program is guarded by a canary check
+that branches to a call of `__stack_chk_fail` (`Hardening.protectorIssues`). -/
+theorem stackProtected (h : c.target.stackProtector = true) :
+    Hardening.protectorIssues c.program = [] := c.parts.2.2.2.2.2 h
 
 end CheckedProgram
 

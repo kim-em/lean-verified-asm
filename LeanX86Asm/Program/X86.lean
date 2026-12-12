@@ -381,9 +381,10 @@ def codeAlign (k : Nat) : List String :=
 
 /-- The `.note.gnu.property` note (x86-64 psABI, *Program Property*): one
 `NT_GNU_PROPERTY_TYPE_0` note owned by `"GNU"` holding `GNU_PROPERTY_X86_FEATURE_1_AND`
-(`0xc0000002`) with bit 0 (IBT), padded to 8 bytes. SHSTK (bit 1) is never declared until the
-checker can establish shadow-stack compatibility (milestone 11). -/
-def cetNote : List String :=
+(`0xc0000002`) with bit 0 (IBT) and, when `shstk`, bit 1 (SHSTK), padded to 8 bytes. SHSTK is
+declared only when the shadow-stack check (`Hardening.shstkCompatible`) finds every function
+compatible. -/
+def cetNote (shstk : Bool) : List String :=
   [ "\t.section .note.gnu.property,\"a\",@note",
     "\t.p2align 3",
     "\t.long 4",            -- n_namesz: "GNU\0"
@@ -392,7 +393,7 @@ def cetNote : List String :=
     "\t.ascii \"GNU\\000\"",
     "\t.long 0xc0000002",   -- pr_type: GNU_PROPERTY_X86_FEATURE_1_AND
     "\t.long 4",            -- pr_datasz
-    "\t.long 1",            -- IBT
+    if shstk then "\t.long 3" else "\t.long 1",  -- IBT, and SHSTK when compatible
     "\t.long 0" ]           -- padding to 8 bytes
 
 end X86

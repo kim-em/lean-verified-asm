@@ -441,8 +441,8 @@ end FrameConfig
 structure FnOptions where
   /-- Start the function with `endbr64` (CET indirect branch tracking, `--cet`). -/
   endbr : Bool := false
-  /-- The code model, for the call to `__stack_chk_fail` (direct in non-PIC code, `@PLT`
-  otherwise). -/
+  /-- The code model, for the call to `__stack_chk_fail` (`CodeModel.call`: an undefined
+  function is called through the PLT, `call __stack_chk_fail@PLT`, in every model). -/
   codeModel : CodeModel := .nonPic
   /-- The label of the stack-protector failure call (default `.Lssp_fail.<name>`). Every
   epilogue of a protected function branches there on a mismatch. -/
@@ -463,10 +463,10 @@ def protectedEpilogue (c : CheckedFrameConfig) (fail : Kraken.Label) (last : Boo
     Fragment :=
   canaryCheck c fail ++ epilogue c last
 
-/-- The failure path: `fail: call __stack_chk_fail` (`@PLT` outside non-PIC code). It does not
-return. -/
+/-- The failure path: `fail: call __stack_chk_fail@PLT` (`CodeModel.call` for a symbol defined
+elsewhere). It does not return. -/
 def failPath (fail : Kraken.Label) (cm : CodeModel) : Fragment where
-  prog := .label fail :: CodeModel.call cm (cm != .nonPic) stackChkFail
+  prog := .label fail :: CodeModel.call cm true stackChkFail
 
 /-- `endbr64`. -/
 def endbrProg : _root_.Program := ⸨prog| endbr64 ⸩

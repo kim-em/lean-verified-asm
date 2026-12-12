@@ -26,7 +26,7 @@ The output has this shape, in this order:
 4. `.size` for each symbol defined at a label, and `.comm` for each common symbol;
 5. `.section .note.GNU-stack,"",@progbits` (always);
 6. with `cet`, the architecture's CET note (for x86-64, a `.note.gnu.property` note declaring
-   IBT; SHSTK is never declared until the milestone-11 checker can establish it).
+   IBT, and SHSTK when `shstk`).
 
 The printer does not check the program; it is faithful on programs `Program.check` accepts.
 -/
@@ -41,6 +41,9 @@ open Names
 structure PrintOptions where
   /-- Emit the architecture's note declaring control-flow protection (`--cet`: IBT). -/
   cet : Bool := false
+  /-- With `cet`, declare shadow-stack compatibility (SHSTK) in the note too. `print` in
+  `LeanX86Asm.Interface` sets it exactly when `Hardening.shstkCompatible` holds. -/
+  shstk : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 namespace Print
@@ -176,7 +179,7 @@ def Program.print {A : Arch} (p : Program A) (opts : PrintOptions := {}) : Strin
   let files := p.files.zipIdx.map fun (f, i) => s!"\t.file {i + 1} {Print.stringLit f.toUTF8.toList}"
   let lines := files ++ p.symbols.flatMap Print.symbolDecls ++ p.sections.flatMap Print.section ++
     p.symbols.flatMap Print.symbolDefs ++ ["\t.section .note.GNU-stack,\"\",@progbits"] ++
-    (if opts.cet then A.cetNote else [])
+    (if opts.cet then A.cetNote opts.shstk else [])
   String.join (lines.map (· ++ "\n"))
 
 end LeanX86Asm
