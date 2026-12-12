@@ -27,7 +27,9 @@ asm() {
     { note "as rejects $1.s"; head -5 "$1.err"; return 1; }
 }
 notextrel() { if readelf -dW "$1" | grep -q TEXTREL; then note "$1 has TEXTREL"; fi; }
-ibt() { readelf -nW "$1" 2>/dev/null | grep -q "x86 feature: IBT"; }
+# (The notes are read in full first: with `pipefail`, `grep -q` exiting early would make a
+# still-writing `readelf` fail with SIGPIPE, and the check with it.)
+ibt() { local n; n=$(readelf -nW "$1" 2>/dev/null); grep -q "x86 feature: IBT" <<< "$n"; }
 run() {
   if "$@" > run.out 2>&1; then tail -1 run.out | sed "s|^|  $*: |"
   else note "running $* failed:"; head -20 run.out; fi
