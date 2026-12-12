@@ -41,7 +41,7 @@ def features : Instr → List Feature
   | .avx .. => []
 
 /-- Why the checker rejects an instruction. -/
-inductive CheckError where
+inductive InstrCheckError where
   /-- Outside the supported instruction set. -/
   | unsupported (e : EncodeError)
   /-- Not encodable. -/
@@ -50,7 +50,7 @@ inductive CheckError where
   | featureDisabled (f : Feature)
   deriving Repr
 
-instance : ToString CheckError where
+instance : ToString InstrCheckError where
   toString
     | .unsupported e => s!"unsupported: {e}"
     | .unencodable e => s!"unencodable: {e}"
@@ -58,7 +58,7 @@ instance : ToString CheckError where
 
 /-- Check an instruction against the enabled features, returning its encoding. -/
 def checkInstr (fs : FeatureSet) (i : Instr) (bs : BranchSize := .near) (movabs : Bool := false) :
-    Except CheckError Fragment :=
+    Except InstrCheckError Fragment :=
   match encode i bs movabs with
   | .error e => .error (if e.isUnsupported then .unsupported e else .unencodable e)
   | .ok frag =>

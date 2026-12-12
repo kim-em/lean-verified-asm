@@ -12,8 +12,17 @@
 
 - `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
-  `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit.
-  The structured program type with sections and symbols comes in milestone 4.
+  `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
+  (`b20d11486`).
+  The structured program type with sections and symbols is below.
+- Program layer (branch `m4-program`, milestone 4 in progress), documented in `docs/ASM.md`:
+  `LeanX86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
+  table with binding/visibility/type/definition), `Names` (validity, quoting, `LabelGen` local
+  labels), `x86_64 : Arch` (`LeanX86Asm.Program.X86`: rendering hooks, operand-form checks,
+  `Item.symModified` for `@GOTPCREL`/TLS data words), `Program.print : Program A →
+  PrintOptions → String` (GNU `as` source with `.note.GNU-stack` and the optional CET/IBT note),
+  `Program.check : Program A → List CheckError` (structural checks). Code models and the link
+  model are not done yet.
 
 - Encoder, decoder and checker (milestone 3 except scalar SSE):
   `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
@@ -44,7 +53,11 @@
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`b20d11486`) of `kim-em/kraken`; see `docs/KRAKEN.md`.
+- Kraken is pinned to the `integration` branch (`b20d11486`: `ConstExpr.sym` symbol modifiers,
+  the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`) of
+  `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
+  (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
+  `nopalign` (8); the checker rejects those forms.
 - Milestone 2's three feasibility theorems are proved (`LeanX86Asm/Feasibility/`); the
   integration gate waits on kim-em/lean-verified-c-compiler#2.
 

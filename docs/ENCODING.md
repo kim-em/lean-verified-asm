@@ -246,7 +246,7 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 
 ## Rejection rules
 
-`EncodeError` and the checker's three classes (`CheckError`):
+`EncodeError` and the checker's three classes (`InstrCheckError`):
 
 * **unsupported** (`EncodeError.unsupported`, `unsupportedExpr`): AVX (`v*`, `vzeroupper`),
   AVX-512, SHA, SSSE3 (`pshufb`, `palignr`), SSE4.1 (`pblendw`), BMI2 (`mulx`, `rorx`, `shlx`,
