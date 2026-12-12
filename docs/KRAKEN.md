@@ -7,9 +7,8 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (being assembled): `bump/v4.37.0-rc2` with every
-  topic branch below merged. This repository currently pins `bump/v4.37.0-rc2` itself and
-  moves to `integration` once it exists.
+- **Integration branch:** `integration` (`3239f70e3`): `bump/v4.37.0-rc2` with every topic
+  branch below merged (`--no-ff`). This repository pins it.
 
 Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the human),
 *merged*.
@@ -25,7 +24,7 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | `%fs:`/`%gs:` segment overrides, `fsBase`/`gsBase` | `x64-fs-segment` | on the fork | `lea` ignores the base; asm runner sets bases with `arch_prctl` |
 | legacy `movd`/`movq`/`movss`/`movsd`/`movapd` | `x64-sse-moves` | on the fork | upper lanes kept (legacy SSE) |
 
-All branches are being rebased onto `bump/v4.37.0-rc2`. None has been offered upstream yet.
+All branches are based on `bump/v4.37.0-rc2` and run Kraken's CI on the fork. None has been offered upstream yet.
 
 ## Kraken gaps found by the feasibility proofs
 

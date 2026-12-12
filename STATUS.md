@@ -21,7 +21,7 @@
 
 ## Notes
 
-- Kraken is pinned to `bump/v4.37.0-rc2` (`75260379d`) of `kim-em/kraken`; see `docs/KRAKEN.md`.
+- Kraken is pinned to the `integration` branch (`3239f70e3`) of `kim-em/kraken`; see `docs/KRAKEN.md`.
 - Milestone 2's three feasibility theorems are proved (`LeanX86Asm/Feasibility/`); the
   integration gate waits on kim-em/lean-verified-c-compiler#2.
 
