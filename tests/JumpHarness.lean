@@ -22,7 +22,9 @@ import LeanX86Asm.Link.Relocs
   `pool-expect.txt`, the number of distinct `float` and `double` constants (the sizes of
   `.rodata.cst4` and `.rodata.cst8` after deduplication).
 
-Each program is checked first: `Program.check`, and `Program.checkLink` under every code model
+Each program is checked first: `Program.check`, `Program.checkLandingPads` with the dispatches'
+landing pads (under `Cet.endbr`, the same program without the pads must be rejected), and
+`Program.checkLink` under every code model
 it is meant for (the absolute form: `nonPic` only, and it must be rejected under `pie` and
 `pic`; everything else: all three). `tests/jump-harness.sh` assembles, links and runs them.
 -/
@@ -111,12 +113,19 @@ def main (args : List String) : IO UInt32 := do
     for cet in [Cet.off, .notrack, .endbr] do
       let p := switchProgram form cet sws
       let name := s!"sw-{formName form}-{cetName cet}"
-      let errs := p.check ++ match form with
+      let pads := switchPads form cet sws
+      let errs := p.check ++ p.checkLandingPads pads ++ match form with
         | .abs => p.checkLink .nonPic
         | .rel => cms.flatMap p.checkLink
       unless errs.isEmpty do
         IO.eprintln s!"FAIL {name}: checker errors: {errs.take 5}"
         bad := true
+      -- Without the `endbr64` pads, the landing-pad check must reject the program.
+      if cet == .endbr then
+        let q := switchProgram form cet sws (pads := false)
+        if (q.checkLandingPads pads).length != pads.eraseDups.length then
+          IO.eprintln s!"FAIL {name}: the landing-pad check accepts missing pads"
+          bad := true
       if form == .abs && [CodeModel.pie, .pic].any (p.checkLink · |>.isEmpty) then
         IO.eprintln s!"FAIL {name}: the absolute form is accepted under pie or pic"
         bad := true

@@ -5,6 +5,7 @@ Released under the MIT licence, see the LICENSE file.
 import JumpSample
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Link.Relocs
+import LeanX86Asm.Select.Spec
 
 /-!
 # Unit tests of `Jump.table` and `Const.loadFloat`
@@ -80,6 +81,33 @@ def cms : List CodeModel := [.nonPic, .pie, .pic]
 #guard Form.ofCodeModel .nonPic == .abs && Form.ofCodeModel .pie == .rel &&
   Form.ofCodeModel .pic == .rel
 
+-- CET landing pads: under `Cet.endbr` every case label must start with `endbr64`.
+-- `Program.check` and `Program.checkLink` do not see it; `Program.checkLandingPads` does.
+#guard [Form.abs, .rel].all fun form =>
+  (switchProgram form .endbr sws).checkLandingPads (switchPads form .endbr sws) == [] &&
+    !(switchPads form .endbr sws).isEmpty
+#guard (switchPads .rel .notrack sws).isEmpty && (switchPads .abs .off sws).isEmpty
+-- Without the pads: accepted by the other checkers, rejected by the landing-pad check, once
+-- per distinct case label.
+#guard [Form.abs, .rel].all fun form =>
+  let p := switchProgram form .endbr sws (pads := false)
+  let pads := switchPads form .endbr sws
+  p.check.isEmpty && p.checkLink .nonPic == [] &&
+    (p.checkLandingPads pads).map (·.kind) == pads.eraseDups.map .missingLandingPad
+
+def padProg (its : List (Item x86_64)) (sec : SectionName := .text) : Program x86_64 :=
+  { sections := [⟨sec, its⟩], symbols := [] }
+-- Labels, `.loc` and `.p2align 0` may come between; other alignment, another instruction, a
+-- data section or no definition may not.
+#guard (padProg [Item.label ".La", Item.label ".Lb", Item.loc 1 1 0, Item.align 0, endbr,
+  ret]).checkLandingPads [".La", ".Lb"] == []
+#guard ((padProg [Item.label ".La", Item.align 4, endbr]).checkLandingPads [".La"]).map (·.pos) ==
+  [.item 0 0]
+#guard ((padProg [Item.label ".La", ret, endbr]).checkLandingPads [".La"]).length == 1
+#guard ((padProg [Item.label ".La", endbr] .data).checkLandingPads [".La"]).length == 1
+#guard ((padProg [Item.label ".La"]).checkLandingPads [".La"]).length == 1
+#guard (padProg [endbr]).checkLandingPads [".Lx"] == [⟨.section 0, .missingLandingPad ".Lx"⟩]
+
 def lds : List Load :=
   special.zipIdx.map (fun ((c, e), i) => ⟨c, e, i⟩) ++ [⟨.f32 0x80000000, "-0.0f", 3⟩]
 -- The pool sections are mergeable, and pass every checker.
@@ -107,5 +135,34 @@ def lds : List Load :=
       let pr := Print.item (A := x86_64) .rodata
       pr a == pr (Item.label l) && pr b == pr (Item.kraken c.dir)
     | none => false
+
+/-! ## Composition with a closed fragment
+
+A conditional `%xmm` move (`Select.xmm`, a closed `Verified` fragment with a local label) and
+then a constant load, as one linked fragment: the select is resolver-free (`rfl` per
+directive), and the whole fragment's precondition states the load's encodability, at the load's
+address in the whole (directive 3), which the select's postcondition cannot give. -/
+
+open Kraken (WellFormedLayout) in
+theorem xmmProg_resolverFree (cc : CondCode) (dst src : RegMm) (skip : Kraken.Label) :
+    ResolverFree (Select.xmmProg cc dst src skip) := by
+  intro d hd L R₁ R₂
+  simp only [Select.xmmProg, List.mem_cons, List.mem_nil_iff, or_false] at hd
+  rcases hd with rfl | rfl | rfl <;> rfl
+
+open Kraken (WellFormedLayout) in
+def selectThenLoad (cc : CondCode) (dst src : Feasibility.ConstPool.LegacyXmm)
+    (skip l : Kraken.Label) (c : FloatConst) (x : Feasibility.ConstPool.LegacyXmm) : Linked (Mem 64 → Prop) :=
+  ((Select.xmm cc dst src skip).comap fun _ => ()).thenLinked
+    (xmmProg_resolverFree cc dst.1 src.1 skip) (loadFloatAt l c x)
+    (fun lv A R s => RipFits (A l) (addrIn _ lv 4) ∧ s.dmem =⋆ DataImage A [c.dir] (A l) ⋆ R)
+    (fun _ _ _ _ _ => trivial)
+    (fun lv A R s s' ⟨hfit, hm⟩ ⟨_, hmem⟩ _ => ⟨by
+      show RipFits (A l) (addrIn (loadFloatAt l c x).prog (layoutRight lv) 1)
+      rw [Linked.addrIn_right _ _ lv 1 (Nat.le_refl _)]; exact hfit, by rw [hmem]; exact hm⟩)
+
+#guard printCode (selectThenLoad .z ⟨.mm1, rfl⟩ ⟨.mm2, rfl⟩ ".Lskip" ".LCP0" (.f64 0)
+    ⟨.mm3, rfl⟩).items ==
+  ["jne .Lskip", "movaps %xmm2, %xmm1", "movsd .LCP0(%rip), %xmm3"]
 
 end JumpTests

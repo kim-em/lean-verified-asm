@@ -13,6 +13,7 @@ import LeanX86Asm.Program.Print
 import LeanX86Asm.Program.X86
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Program.CodeModel
+import LeanX86Asm.Program.LandingPads
 import LeanX86Asm.Feature
 import LeanX86Asm.Encode.Basic
 import LeanX86Asm.Encode.NormInstr
@@ -54,3 +55,4 @@ import LeanX86Asm.Linked
 import LeanX86Asm.Jump.Table
 import LeanX86Asm.Const.Pool
 import LeanX86Asm.Const.LoadFloat
+import LeanX86Asm.Link.Chain

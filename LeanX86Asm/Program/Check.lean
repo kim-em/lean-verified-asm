@@ -214,6 +214,10 @@ inductive ErrorKind where
   /-- An instruction with a symbolic operand that the encoder cannot encode, so its relocations
   are not known (`LeanX86Asm.Link.Relocs`). -/
   | unencodedReference (l : String)
+  -- CET landing-pad errors (`Program.checkLandingPads`, in `LeanX86Asm.Program.LandingPads`).
+  /-- A label reached by a CET-tracked indirect branch that is not defined in a code section
+  followed (past zero-size items) by `endbr64`. -/
+  | missingLandingPad (l : String)
   deriving DecidableEq, Repr, Inhabited
 
 /-- An error and its position. -/

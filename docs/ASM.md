@@ -1116,30 +1116,78 @@ constant-pool entry). A `Linked G` has
   label and Kraken data directives (`dataSections` emits them). Data shared between blocks,
   such as the deduplicated constant pool, is emitted once by its owner and is not listed;
 * `externs`: the labels it refers to that are defined outside it;
-* `pre A g s` and `post A g e s st`, over an assignment `A : Label → Int64` of addresses to
-  labels. `post` relates the initial machine data `s` to the final machine *state* `st` (pc
-  included); `e` is the address of the fragment's end. A falling-through block says
-  `st.pc = e` (`Linked.FallsThrough`); a jump-table dispatch says `st.pc = A case`.
-* `spec`: for every `pfx` and `rest`, in the unit `W = pfx ++ (prog ++ rest)` with a
-  well-formed layout that resolves every extern `l` to `A l` (`Resolves`), from every state
-  satisfying `pre` at `W.addrOf pfx.length`, the run reaches a state satisfying `post` at
-  `e = W.addrOf (pfx.length + prog.length)`, and everything `clobbers` does not name is
-  unchanged (`Clobbers.Agree`, as in `Verified`).
+* `landingPads`: the labels it may reach by a CET-tracked indirect branch (a `Jump.table` under
+  `Cet.endbr`: its cases). Each must start with `endbr64`; `Program.checkLandingPads` checks it
+  (see "CET landing pads" below);
+* `pre lv A g s` and `post lv A g s st`, over the layout `lv : WellFormedLayout prog` that the
+  link unit induces on the fragment and an assignment `A : Label → Int64` of addresses to the
+  external labels. `post` relates the initial machine data `s` to the final machine *state*
+  `st` (pc included). A falling-through block says that `st.pc` is the address of its end at
+  `lv`, `addrIn prog lv prog.length` (`Linked.FallsThrough`); a jump-table dispatch says
+  `st.pc = A case`.
+* `spec`: for every symbol resolver `R`, every unit `W` with a well-formed layout, every index
+  `i` and layout `lv` with `Sub prog W i` (`prog` is `W`'s directives from `i`, at the same
+  addresses: `lv` is the layout `W` induces), and every `A` such that `W` resolves each extern
+  `l` to `A l` (`Resolves`): from every state satisfying `pre lv A g` at `W.addrOf i`, the unit
+  linked against `R` (Kraken's `step1 (W.toExecutable.withResolver R)`, as in `Link.Runs`)
+  reaches a state satisfying `post lv A g`, and everything `clobbers` does not name is
+  unchanged (`Clobbers.Agree`, as in `Verified`). This is `LRuns R W i`.
+
+`Linked.spec_mid` is the contract in a unit `pfx ++ (prog ++ rest)` at the induced layout
+`midLayout pfx prog rest` (`Sub.middle`), `Linked.spec_start` at the start of `prog ++ rest`
+(`Link.Runs`'s setting), and `Linked.spec_default` under the unit's own (default) resolver,
+Kraken's plain `step1 W.toExecutable`. `addrIn p lv k` is the address of directive `k` of `p`
+at `lv`; `Linked.addrIn_left`/`addrIn_right` relate the parts of an append to the whole.
+
+**Encodability.** Kraken computes a displacement such as `l - .` in 64 bits; the instruction
+encodes it in 32. So the linked blocks' preconditions require every encoded reference to fit
+at the block's actual addresses in the unit (those of `lv`): `RipFits target next` for a
+`%rip`-relative displacement (`target - next` a signed 32-bit value, `Fits32`, with `next` the
+address of the end of the instruction: exactly the linker's `R_X86_64_PC32` check in
+`Fixup.value`/`RelocKind.range`, `LeanX86Asm.Link.Range`, for a displacement that ends its
+instruction), and `AbsFits a` for an absolute address held in a sign-extended 32-bit
+displacement (`R_X86_64_32S`). The proofs do not use these conditions; they are in the
+contracts so that a contract only covers layouts the assembler and linker can encode.
 
 Memory images are explicit separation conjuncts of the precondition: `DataImage A ds a` is the
 bytes of the data directives `ds` laid out from `a` (a `.byteArray` as its bytes, a `.word n e`
 as the little-endian value of `e` with labels at `A` and `.` at the word), `emp` for none.
-The run uses Kraken's plain `toExecutable`; `Link.Runs` is `spec` at `pfx = []`
-(`Linked.spec_start`).
+
+**Resolvers.** The contract holds linked against every resolver, so linked blocks run in the
+same execution as code proved with `Link.Runs R` (in a PIC body, `R` is the link model's
+`M.resolver`). `Link.Runs.thenLinked` (`LeanX86Asm.Link.Chain`) runs `Link.Runs` code and then
+a linked fragment in one unit; `Link.gotLoad_then_loadFloat` is the example of a GOT load
+(`CodeModel.dataLoad` of a preemptible symbol) followed by `Const.loadFloat`. The linked blocks
+use no relocation modifiers and are proved under an arbitrary `R`. A closed `Verified` fragment
+is proved under the default resolver; `step1_withResolver_of_free` lifts its runs to every
+resolver when its directives are `ResolverFree` (their semantics do not read the resolver:
+true of every directive without a `.sym` modifier, and proved by `rfl` per directive for a
+concrete instruction shape, registers and labels may be variables).
 
 Kraken can run a non-closed fragment neither at a symbolic position nor with `kstep` (see
 `docs/KRAKEN.md`, milestone 6 gaps), so the linked blocks are proved by stepping each
-instruction by hand at index `pfx.length + k`; that is why the contract holds at every
-position. Composition: `Verified.toLinked` (a closed fragment is linked with no externs; it
-is lifted into the unit with `Sub`), `Linked.seq a b hft h` (`a` falls through and its post
-implies `b`'s pre: `Linked.Chains`; clobbers, data and externs are unions/appends),
-`Linked.thenVerified` and `Verified.thenLinked`; `Linked.weaken` and `Linked.comap` as for
-`Verified`.
+instruction by hand at index `i + k` (`step_at_withResolver`); that is why the contract holds
+at every position.
+
+**Composition.** `Verified.toLinked v hrf` (`hrf : ResolverFree v.prog`): a closed fragment as
+a linked one with no externs, whose `pre lv` and `post lv` are `v`'s at the induced layout `lv`
+(so a precondition may mention `v`'s own label addresses), lifted into the unit with `Sub`.
+`Linked.seqWith a b P hP hft h`: `a` falls through (`hft`); `P`, a precondition at the whole
+fragment's layout, gives `a`'s (`hP`) and, with `a`'s postcondition, `b`'s (`h`), each part at
+the layout the whole induces on it (`layoutLeft lv`, `layoutRight lv`). `P` can state `b`'s
+encodability conditions, which are about the layout and so cannot follow from `a`'s
+postcondition. `Linked.seq a b hft h` is `seqWith` with `P` `a`'s precondition (`h :
+Linked.Chains a b`); clobbers, data, externs and landing pads are unions/appends;
+`seqWith_fallsThrough`. `Linked.thenVerified` and `Verified.thenLinked` take `P` likewise;
+`Linked.weaken` and `Linked.comap` as for `Verified`. `tests/JumpTests.lean` has a select
+(`Select.xmm`, resolver-free by `rfl`) followed by a constant load (`selectThenLoad`).
+
+**CET landing pads.** `Program.checkLandingPads p pads` (`LeanX86Asm.Program.LandingPads`)
+reports `missingLandingPad l` for each `l ∈ pads` not defined in a code section of `p` with
+`endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
+`.p2align 0` may come between, in the same `Section` entry). `Program.check` and
+`Program.checkLink` do not know which labels are indirect-branch targets, so a backend emitting
+`Linked` fragments under CET runs this check with the union of their `landingPads`.
 
 ### Jump.table
 
@@ -1163,23 +1211,33 @@ through a table of labels; the ghost is the rest of memory.
   words); the relative form passes under all three.
 * **CET.** `Cet.off`: plain `jmp`. `Cet.notrack`: `notrack jmp` (the jump is exempt from IBT,
   the usual choice for switch tables). `Cet.endbr`: plain `jmp`, and every case label's code
-  must start with `endbr64` (`caseEntry cet` is the items to put there). Kraken ignores
-  `notrack` and treats `endbr64` as a no-op, so the theorems are the same for all three; the
-  CET properties are tested by the harness only.
+  must start with `endbr64` (`caseEntry cet` is the items to put there). Under `Cet.endbr` the
+  cases are the fragment's `landingPads` (`Cet.landingPads`), and `Program.checkLandingPads`
+  rejects a program in which one of them does not start with `endbr64` (the structural and
+  link checkers accept it). Kraken ignores `notrack` and treats `endbr64` as a no-op, so the
+  theorems are the same for all three; that a tracked jump lands on `endbr64` at run time is
+  tested by the harness only.
 * **Clobbers.** `.abs`: none. `.rel`: `r.idx` and `r.tmp`. Flags are not changed (`lea`, not
   `add`).
-* **Precondition** (`Pre`): `(get64 idx).toNat < cases.length`; for `.rel`, each
-  `A c - A jt` fits in signed 32 bits (`EntriesFit`; the assembler and linker check it under the
-  small code model); `dmem =⋆ DataImage A (entries form cases) (A jt) ⋆ R`.
+* **Precondition** (`Pre`, and `CodeFits` at the induced layout): `(get64 idx).toNat <
+  cases.length`; for `.rel`, each `A c - A jt` fits in signed 32 bits (`EntriesFit`; the
+  assembler and linker check it under the small code model); `dmem =⋆ DataImage A (entries
+  form cases) (A jt) ⋆ R`; and the dispatch's references are encodable at its addresses
+  (`CodeFits`): for `.abs`, `jt`'s address fits the `jmp`'s sign-extended 32-bit displacement
+  (`AbsFits (A jt)`), for `.rel`, the `lea`'s displacement from its end (directive 1) to `jt`
+  fits (`RipFits (A jt) (addrIn prog lv 1)`).
 * **Effect** (`Post`): the next pc is `A cases[i]` for `i` the index, memory is unchanged, and
   every register and flag outside the clobbers is unchanged.
 * **Theorems.** `Jump.table_jumps` (explicit statement for both forms, every register choice,
-  every table length and every position in every unit), from `Jump.code_runs`,
-  `Jump.abs_runs` and `Jump.rel_runs`.
+  every table length, every position in every unit and every resolver, with `CodeFits` at the
+  unit's addresses as a hypothesis), from `Jump.code_runs`, `Jump.abs_runs` and
+  `Jump.rel_runs`.
 * **Bounds-checked variant.** `tableChecked form cet jt dflt cases r`: `cmpq $n, %idx;
   jae dflt` before the dispatch, with `n = cases.length < 2^31`. Any index is allowed; the next
   pc is `A cases[i]` if `i < n` (unsigned) and `A dflt` otherwise (`CheckedPost`); the flags are
-  clobbered as well (`checkedClobbers`). Theorem `Jump.checked_runs`.
+  clobbered as well (`checkedClobbers`). The precondition also requires the `jae`'s 32-bit
+  displacement from its end (directive 2) to `dflt` to fit (`RipFits`) and the dispatch's
+  `CodeFits` at directives `2 + k`. Theorem `Jump.checked_runs`.
 
 ### Const.loadFloat and the constant pool
 
@@ -1208,13 +1266,17 @@ are exact.
   (`xorps`, above) is the pool-free alternative, with the same effect (`Const.zero_loaded`).
   MXCSR plays no part in a load.
 * **Clobbers.** `%xmm{dst}` only (`{ vecs := [dst] }`).
-* **Precondition.** `dmem =⋆ DataImage A [c.dir] (A l) ⋆ R`: the entry's bytes at the label.
+* **Precondition.** `dmem =⋆ DataImage A [c.dir] (A l) ⋆ R`: the entry's bytes at the label;
+  and `RipFits (A l) (addrIn prog lv 1)`: the label is within the signed 32-bit displacement of
+  the end of the load, at its actual address in the unit (the linker would reject the
+  relocation otherwise; the proof does not use it).
 * **Effect** (`Post`, `FloatConst.Loaded`): falls through; bits 31:0 (`float`) or 63:0
   (`double`) of `%xmm{dst}` hold the pattern, the rest of bits 127:0 are zero, bits 511:128 of
   `%zmm{dst}` are unchanged (legacy SSE encoding); every other vector register, the
   general-purpose registers, flags, DF, segment bases and memory are unchanged.
 * **Theorem.** `Const.loadFloatAt_loads` (explicit statement for every legacy register, every
-  constant and every position in every unit), from `Const.loadDir_runs`;
+  constant, every position in every unit and every resolver, with `RipFits` at the unit's
+  address of the load's end as a hypothesis), from `Const.loadDir_runs`;
   `Const.loadFloatAt_fallsThrough`.
 
 ## Building blocks, encoder, peephole, JSON

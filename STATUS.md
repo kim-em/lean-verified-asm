@@ -112,18 +112,28 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   - **Proved.**
     - `LeanX86Asm.Linked`: `Linked G`, building blocks that refer to labels outside themselves
       (externs, out-of-line `DataBlock`s, label addresses from a `Resolves` hypothesis, memory
-      images as explicit `DataImage` conjuncts), with a contract at every position
-      `pfx ++ (prog ++ rest)` of every unit; composition with `Verified` fragments both ways
-      (`Verified.toLinked`, `Linked.seq`, `thenVerified`, `thenLinked`).
+      images as explicit `DataImage` conjuncts), with a contract at every position of every
+      unit (`Sub prog W i`), whose assertions see the layout the unit induces on the fragment,
+      linked against every symbol resolver; contracts require every encoded displacement to
+      fit at the fragment's actual addresses (`RipFits`, `AbsFits`); composition with
+      `Verified` fragments both ways at the induced layouts (`Verified.toLinked`,
+      `Linked.seqWith`/`seq`, `thenVerified`, `thenLinked`; a `Verified` fragment must be
+      `ResolverFree`, `rfl` per directive, and `step1_withResolver_of_free` lifts its runs to
+      every resolver). `Link.Runs.thenLinked` chains `Link.Runs` code and a linked fragment in
+      one execution (`Link.gotLoad_then_loadFloat`: a GOT load, then a pool load).
     - `Jump.table` (absolute `.quad` table and `jmp *jt(,%idx,8)` for `nonPic`; relative `.long`
       table and `lea`/`movslq`/`lea`/`jmp *%reg` for every code model; CET `off`/`notrack`/
       `endbr`): `Jump.table_jumps`, the next pc is the indexed case label, memory and everything
       outside the clobbers unchanged, for symbolic index and scratch registers and every table
-      length. The bounds-checked `Jump.tableChecked` (`cmpq`/`jae` to a default):
-      `Jump.checked_runs`.
+      length, with the `jmp`'s/`lea`'s displacement fitting as a precondition. The
+      bounds-checked `Jump.tableChecked` (`cmpq`/`jae` to a default): `Jump.checked_runs`.
+      Under `Cet.endbr` the cases are the fragment's `landingPads`, checked by
+      `Program.checkLandingPads` (`missingLandingPad`; tested positively and negatively in
+      `tests/JumpTests.lean` and by the harness).
     - `Const.loadFloat` (`movss`/`movsd .LCPn(%rip)`): `Const.loadFloatAt_loads`, low 32/64 bits
       the pattern, the rest of 127:0 zero, 511:128 and every other register and memory unchanged,
-      for every legacy `%xmm` register and every constant. The pool (`Const.Pool`, mergeable
+      for every legacy `%xmm` register and every constant, with the pool entry within the
+      `movss`/`movsd` displacement's range as a precondition. The pool (`Const.Pool`, mergeable
       `.rodata.cst4`/`.rodata.cst8`): `Pool.intern_intern`, `labelOf?_intern_self`,
       `labelOf?_intern`, `labelOf?_mem_sections`.
   - **Tested only.**
@@ -131,8 +141,8 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
       cannot be stated. `tests/jump-harness.sh` checks the IBT property note (objects and linked
       outputs), `notrack` on every indirect `jmp`, and that every table entry of the linked
       outputs lands on `endbr64` under `Cet.endbr`.
-    - The relative entries fitting in 32 bits (`EntriesFit` is a hypothesis; the assembler and
-      linker check it).
+    - The relative entries and the displacements fitting in 32 bits (`EntriesFit`, `CodeFits`,
+      `RipFits` are hypotheses of the contracts; the assembler and linker check them).
     - Differential runs against GCC-compiled C switches (abs: `nonpic`; rel: `nonpic`, `pie`,
       shared library; all CET modes) and bit-exact loads of special and random constants
       against C (all three code models, with and without CET); deduplication by section sizes;
@@ -204,8 +214,13 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     compares or conversions in Kraken or the encoder; kim-em/lean-x86-float#1). Not emitted
     at all.
   - `Const.loadFloat` choosing `Const.zero` for +0.0: after the linked-fragment revision.
-  - The CET properties of `Jump.table` (Kraken does not model IBT) and the 32-bit fit of
-    relative entries (a hypothesis): tested only.
+  - The CET properties of `Jump.table` at run time (Kraken does not model IBT): tested only;
+    the landing pads' presence is checked (`Program.checkLandingPads`) but not part of the
+    contract. The 32-bit fit of relative entries and of the displacements is a hypothesis of
+    the contracts (the linker checks it).
+  - A syntactic criterion for `ResolverFree` (no `.sym` modifier implies resolver
+    independence) is not proved: it needs a case analysis of all of Kraken's instruction
+    semantics; `ResolverFree` is proved per directive by `rfl` instead.
   - 16-byte SSE moves in `Block.copy`/`Block.set`; overlapping copies (outside the contract).
 
 ## Milestone 3: outstanding

@@ -72,19 +72,28 @@ def Switch.block (sw : Switch) (form : Form) (cet : Cet) (k : Nat) : Linked (Mem
   tableChecked form cet (tableLabel k) (dfltLabel k) (sw.targets k) sw.regs
 
 /-- The function of switch `k`: copy the argument to the index register, dispatch, and return
-the case's value. -/
-def Switch.text (sw : Switch) (form : Form) (cet : Cet) (k : Nat) : List (Item x86_64) :=
+the case's value. Each case label starts with `caseEntry cet` unless `pads` is false (a negative
+test of the landing-pad check). -/
+def Switch.text (sw : Switch) (form : Form) (cet : Cet) (k : Nat) (pads : Bool := true) :
+    List (Item x86_64) :=
+  let entry := if pads then caseEntry cet else []
   fn (cet != .off) s!"lx_sw{k}" <|
     [movReg sw.idx .rdi] ++ (sw.block form cet k).items ++
     (sw.cases.zipIdx.flatMap fun (c, j) => match c with
-      | some v => [Item.label (caseLabel k j)] ++ caseEntry cet ++ [movImm .rax v, ret]
+      | some v => [Item.label (caseLabel k j)] ++ entry ++ [movImm .rax v, ret]
       | none => []) ++
-    [Item.label (dfltLabel k)] ++ caseEntry cet ++ [movImm .rax sw.dflt, ret]
+    [Item.label (dfltLabel k)] ++ entry ++ [movImm .rax sw.dflt, ret]
 
-def switchProgram (form : Form) (cet : Cet) (sws : List Switch) : Program x86_64 :=
-  { sections := [⟨.text, sws.zipIdx.flatMap fun (sw, k) => sw.text form cet k⟩] ++
+def switchProgram (form : Form) (cet : Cet) (sws : List Switch) (pads : Bool := true) :
+    Program x86_64 :=
+  { sections := [⟨.text, sws.zipIdx.flatMap fun (sw, k) => sw.text form cet k pads⟩] ++
       sws.zipIdx.flatMap (fun (sw, k) => (sw.block form cet k).dataSections)
     symbols := sws.zipIdx.map fun (_, k) => fnSym s!"lx_sw{k}" }
+
+/-- The landing pads the dispatches require (`Linked.landingPads`): the case labels under
+`Cet.endbr`. -/
+def switchPads (form : Form) (cet : Cet) (sws : List Switch) : List Kraken.Label :=
+  sws.zipIdx.flatMap fun (sw, k) => (sw.block form cet k).landingPads
 
 /-- The C harness: the reference switches, and a comparison on indices in and out of bounds
 (negative, past the end, and with high bits set). Exits 0 when all agree. -/
