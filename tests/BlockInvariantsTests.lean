@@ -561,6 +561,37 @@ def configs : List (String × FrameConfig) :=
    ("protected big", { stackProtector := true, saved := [.r15], slots := [{ size := 10000 }] }),
    ("protected realigned", { stackProtector := true, saved := [.rbx], slots := [{ size := 64, log2Align := 6 }] })]
 
+/-- A zero-size `dynAlloc` from a 16-byte-aligned `%rsp` with no outgoing area touches no
+memory: the state maps nothing below `%rsp`, so the byte probe (`cmpb $0, -1(%rsp)`) that a
+nonzero distance makes would fault, and the run would fail (checked: with the `je` removed it
+does). Register and constant sizes. -/
+def zeroDistance : G (List String) := do
+  let cfg : FrameConfig := { dynamic := true, leaf := true, slots := [{ size := 8 }] }
+  let some c := checked cfg | return ["zero distance: configuration rejected"]
+  let (ctx, m0, _) ← entry cfg
+  let en := enter c
+  let row := match interp cie en.cfi en.prog.length with
+    | .ok rows => rows[rows.size - 1]!
+    | .error _ => cie
+  let (pe, s1?) := checkEnter cfg ctx m0 en
+  let some s1 := s1? | return pe.map ("zero distance: enter: " ++ ·)
+  -- `%rsp` is the slot area's base, 16-byte aligned; forget every byte below it.
+  let rsp := gpr s1 .rsp
+  let mut mem := s1.dmem
+  for i in [0:(rsp - m0.lo).toNat] do mem := mem.erase (m0.lo + i.toUInt64).toBitVec
+  let m : Mach := { s := setGpr { s1 with dmem := mem } .rdi 0, lo := rsp, hi := m0.hi }
+  let mut out : List String := []
+  if rsp % 16 != 0 then out := out ++ ["zero distance: %rsp is not 16-byte aligned"]
+  for (what, size) in [("constant", DynSize.imm 0), ("register", DynSize.reg .rdi)] do
+    let f := frag (dynAlloc c size .rax ".Lbi_z" 4)
+    let ps := checkDyn ctx row m f 0 4 0 .rax
+    out := out ++ ps.map (s!"zero distance ({what}): " ++ ·)
+    -- Without the `je` that skips the probes, the run must fail.
+    let noJe := { f with prog := f.prog.filter fun x => !(x matches .instr (.regular _ _ (.jcc .e _) _)) }
+    if noJe.prog.length == f.prog.length || (checkDyn ctx row m noJe 0 4 0 .rax).isEmpty then
+      out := out ++ [s!"zero distance ({what}): an allocation that probes anyway is not caught"]
+  return out
+
 /-! ## Deliberately broken blocks: each must be reported -/
 
 /-- The checks report problems for a broken block on at least one of a few states. -/
@@ -663,6 +694,8 @@ def run : StateT (Array String) IO Unit := do
       for p in ps do
         if failures.size < 40 then failures := failures.push s!"block invariants: {name} #{t}: {p}"
         else more := more + 1
+  let (zd, _) := zeroDistance.run seed
+  for p in zd do failures := failures.push s!"block invariants: {p}"
   let (neg, _) := negatives.run seed
   for (name, hit) in neg do
     unless hit do failures := failures.push s!"block invariants: negative test not detected: {name}"
