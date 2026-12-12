@@ -3,16 +3,19 @@ Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import LinkSample
+import LeanX86Asm.Link.Relocs
 
 /-!
 # The link oracle
 
 Writes, for each code model, the sample program (`LinkSample.sample`, checked by
-`Program.check` and `Program.checkCodeModel`) and its C harness, and the negative samples,
-into a directory. `tests/link-oracle.sh` then assembles the samples, links them (`gcc -no-pie`;
+`Program.check` and `Program.checkLink`) and its C harness, the `pic` sample with initial-exec
+TLS (`iePic`), and the negative samples, into a directory. `tests/link-oracle.sh` then assembles the samples, links them (`gcc -no-pie`;
 `gcc -pie -Wl,-z,text`; a shared library with `gcc -shared -Wl,-z,text` and a PIE harness
-linked against it, which interposes its global symbols), checks with `readelf -d` that no
-output has `TEXTREL`, runs the harnesses (every access must agree with C), and checks that each
+linked against it, which interposes its global symbols; the same for the initial-exec library,
+whose `R_X86_64_TPOFF64` GOT relocations must survive linking, so the harness reads
+loader-filled offsets), checks with `readelf -d` that no output has `TEXTREL`, runs the
+harnesses (every access must agree with C), and checks that each
 negative sample, which the checker rejects, also fails to link with `-z text`.
 
 Usage: `link-oracle DIR`.
@@ -26,16 +29,18 @@ def cmName : CodeModel → String
 def main (args : List String) : IO UInt32 := do
   let some dir := args[0]? | IO.eprintln "usage: link-oracle DIR"; return 2
   let mut bad := false
-  for cm in [CodeModel.nonPic, .pie, .pic] do
-    let p := sample cm
-    let errs := p.check ++ p.checkCodeModel cm
+  for (cm, iePic, name) in [(CodeModel.nonPic, false, "nonpic"), (.pie, false, "pie"),
+      (.pic, false, "pic"), (.pic, true, "pic-ie")] do
+    let p := sample cm iePic
+    let errs := p.check ++ p.checkLink cm iePic
     unless errs.isEmpty do
-      IO.eprintln s!"FAIL {cmName cm}: the sample has checker errors: {errs.take 5}"
+      IO.eprintln s!"FAIL {name}: the sample has checker errors: {errs.take 5}"
       bad := true
-    IO.FS.writeFile s!"{dir}/{cmName cm}.s" p.print
-    IO.FS.writeFile s!"{dir}/{cmName cm}-harness.c" (harness cm)
+    IO.FS.writeFile s!"{dir}/{name}.s" p.print
+    IO.FS.writeFile s!"{dir}/{name}-harness.c" (harness cm)
+  for cm in [CodeModel.pie, .pic] do
     for (name, k, q) in negatives cm do
-      unless (q.checkCodeModel cm).map (·.kind) == [k] && q.check.isEmpty do
+      unless (q.checkLink cm).map (·.kind) == [k] && q.check.isEmpty do
         IO.eprintln s!"FAIL {cmName cm}/{name}: the checker does not report exactly {repr k}"
         bad := true
       IO.FS.writeFile s!"{dir}/neg-{cmName cm}-{name}.s" q.print

@@ -8,9 +8,10 @@ import LeanX86Asm.Program.Print
 /-!
 # Code-model sample programs
 
-`sample cm` is a program that reaches every kind of symbol (undefined, global, hidden, local;
-data, functions, thread-local) by every reference kind, using the `CodeModel` constructors for
-`cm`, plus absolute data words in writable data. Each access is a function returning its result
+`sample cm iePic` is a program that reaches every kind of symbol (undefined, global, hidden,
+local, hidden undefined weak; data, functions, thread-local) by every reference kind, using the
+`CodeModel` constructors for `cm` (`iePic`: initial-exec TLS in the shared library, whose GOT
+loads of the thread-pointer offsets survive linking), plus absolute data words in writable data. Each access is a function returning its result
 in `%rax`, which a C harness (`harness cm`) calls and compares with what C computes. Under `pic`
 the harness, an executable linked against the shared library, also defines (interposes) the
 library's global symbols. Used by `tests/LinkTests.lean` (checker) and the link oracle
@@ -45,6 +46,10 @@ def dataSyms : List (String × Binding × Visibility × Option Int) :=
    ("lx_hid_data", .global, .hidden, some 0x2222),
    ("lx_loc_data", .«local», .default, some 0x3333)]
 
+/-- Undefined weak data symbols, which resolve to 0 (only their address is taken). -/
+def weakSyms : List (String × Visibility) :=
+  [("lx_weak_hid", .hidden)]
+
 /-- The functions called: name, binding, visibility, defined here (returning this value). -/
 def fnSyms : List (String × Binding × Visibility × Option Int64) :=
   [("lx_ext_fn", .global, .default, none),
@@ -63,6 +68,7 @@ def symbols (cm : CodeModel) : List Symbol :=
   dataSyms.map (fun (n, b, v, d) =>
     { name := n, binding := b, visibility := v, type := .object,
       definition := d.map fun _ => .atLabel (.bytes 8) 3 }) ++
+  weakSyms.map (fun (n, v) => { name := n, binding := .weak, visibility := v, type := .object }) ++
   fnSyms.map (fun (n, b, v, d) => match d with
     | some _ => fnSym n b v
     | none => { name := n, binding := b, visibility := v, type := .function }) ++
@@ -76,6 +82,7 @@ def symbols (cm : CodeModel) : List Symbol :=
 where
   accessors : List String :=
     dataSyms.flatMap (fun (n, _) => [s!"{n}_addr", s!"{n}_load"]) ++
+    weakSyms.map (fun (n, _) => s!"{n}_addr") ++
     fnSyms.flatMap (fun (n, _) => [s!"{n}_addr", s!"{n}_call"]) ++
     tlsSyms.map (fun (n, _) => s!"{n}_tls")
 
@@ -83,21 +90,23 @@ where
 def aligned (body : List (Item x86_64)) : List (Item x86_64) :=
   [rsp 8 false] ++ body ++ [rsp 8 true, ret]
 
-def text (cm : CodeModel) : List (Item x86_64) :=
+def text (cm : CodeModel) (iePic : Bool := false) : List (Item x86_64) :=
   let syms := symbols cm
-  let pre := cm.preemptibleName syms
+  let pre := cm.indirectName syms
   (fnSyms.flatMap fun (n, _, _, d) => match d with
     | some v => fn n [ins (.mov (.reg (.low .rax .W64)) (.imm (.int64 v))), ret]
     | none => []) ++
   (dataSyms.flatMap fun (n, _) =>
     fn s!"{n}_addr" (Emit.items (cm.dataAddr (pre n) n .rax) ++ [ret]) ++
     fn s!"{n}_load" (Emit.items (cm.dataLoad (pre n) n .rax) ++ [ret])) ++
+  (weakSyms.flatMap fun (n, _) =>
+    fn s!"{n}_addr" (Emit.items (cm.dataAddr (pre n) n .rax) ++ [ret])) ++
   (fnSyms.flatMap fun (n, _) =>
     fn s!"{n}_addr" (Emit.items (cm.funcAddr (pre n) n .rax) ++ [ret]) ++
     fn s!"{n}_call" (aligned (Emit.items (cm.call (pre n) n)))) ++
   (tlsSyms.flatMap fun (n, _) =>
-    let m := cm.tlsModel (pre n)
-    let body := Emit.items (cm.tlsAddr (pre n) n .rax)
+    let m := cm.tlsModel (pre n) iePic
+    let body := Emit.items (cm.tlsAddr (pre n) n .rax iePic)
     fn s!"{n}_tls" (match m with
       | .localExec | .initialExec => body ++ [ret]
       | .generalDynamic | .localDynamic => aligned body))
@@ -115,8 +124,8 @@ def tdata : List (Item x86_64) :=
     | some v => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList
     | none => []
 
-def sample (cm : CodeModel) : Program x86_64 :=
-  { sections := [⟨.text, text cm⟩, ⟨.data, data⟩, ⟨.tdata, tdata⟩], symbols := symbols cm }
+def sample (cm : CodeModel) (iePic : Bool := false) : Program x86_64 :=
+  { sections := [⟨.text, text cm iePic⟩, ⟨.data, data⟩, ⟨.tdata, tdata⟩], symbols := symbols cm }
 
 /-! ## The C harness -/
 
@@ -126,6 +135,7 @@ def harness (cm : CodeModel) : String :=
   let pic := cm == .pic
   let decls := String.join <|
     (dataSyms.map fun (n, _) => s!"extern long *{n}_addr(void); extern long {n}_load(void);\n") ++
+    (weakSyms.map fun (n, _) => s!"extern long *{n}_addr(void);\n") ++
     (fnSyms.map fun (n, _) => s!"extern void *{n}_addr(void); extern long {n}_call(void);\n") ++
     (tlsSyms.map fun (n, _) => s!"extern long *{n}_tls(void);\n") ++
     ["extern void *lx_ptrs[3];\n"]
@@ -141,6 +151,7 @@ def harness (cm : CodeModel) : String :=
   let checks := String.join <|
     [check "lx_ext_data_addr() == &lx_ext_data", check "lx_ext_data_load() == lx_ext_data",
      check "lx_glob_data_addr() == &lx_glob_data", check "lx_glob_data_load() == lx_glob_data",
+     check "lx_weak_hid_addr() == 0",
      check "*lx_hid_data_addr() == 0x2222", check "lx_hid_data_load() == 0x2222",
      check "*lx_loc_data_addr() == 0x3333", check "lx_loc_data_load() == 0x3333",
      check "lx_ext_fn_call() == 42", check "lx_ext_fn_addr() == (void *)lx_ext_fn",
@@ -164,27 +175,45 @@ def movAbs (l : String) : Item x86_64 := ins (.mov (.reg (.low .rax .W64)) (.imm
 def leaRip (l : String) : Item x86_64 :=
   ins (.lea (.low .rax .W64) (Emit.ripRel (.label l)))
 
-/-- One-reference programs `checkCodeModel cm` rejects, with the error and a name. -/
+def jrcxz (l : String) : Item x86_64 := .instr (.regular .W64 .W64 (.jrcxz l) false)
+def nops (n : Nat) : Item x86_64 := .kraken (.byteArray ⟨Array.replicate n 0x90⟩)
+def gottpoffLea (l : String) : Item x86_64 :=
+  ins (.lea (.low .rax .W64) (Emit.ripRel (.sym .gottpoff l)))
+
+/-- One-reference programs `checkCodeModel cm` rejects, with the error and a name; the linker
+must reject them too. -/
 def negatives (cm : CodeModel) : List (String × ErrorKind × Program x86_64) :=
   let d : Symbol :=
     { name := "lx_d", binding := .«local», type := .object, definition := some (.atLabel (.bytes 8)) }
   let g : Symbol := { name := "lx_g", type := .object, definition := some (.atLabel (.bytes 8)) }
-  let base : List Symbol := [d, g, fnSym "lx_f"]
-  let prog (text other : List (Item x86_64)) (sec : SectionName := .data) : Program x86_64 :=
+  let w : Symbol := { name := "lx_w", binding := .weak, visibility := .hidden, type := .object }
+  let t : Symbol := { name := "lx_t", type := .tlsObject, definition := some (.atLabel (.bytes 8)) }
+  let base : List Symbol := [d, g, w, fnSym "lx_f"]
+  let prog (text other : List (Item x86_64)) (sec : SectionName := .data) (extra : List Symbol := [])
+      : Program x86_64 :=
     { sections := [⟨.text, fn "lx_f" (text ++ [ret])⟩,
         ⟨.data, [Item.align 3, Item.label "lx_d", Item.int 8 1, Item.label "lx_g", Item.int 8 2]⟩,
         ⟨sec, other⟩],
-      symbols := base }
+      symbols := base ++ extra }
+  -- A hidden undefined weak symbol may be 0: `ld` rejects the PC-relative reference.
+  let weak := ("weak-direct", ErrorKind.nullableDirect "lx_w", prog [leaRip "lx_w"] [])
   match cm with
   | .nonPic => []
   | .pie =>
     [("abs-imm", .absoluteInPic "lx_d", prog [movAbs "lx_d"] []),
      ("abs-rodata", .absoluteInPic "lx_d", prog [] [Item.symAbs 8 "lx_d" 0] .rodata),
-     ("abs32-data", .absoluteInPic "lx_d", prog [] [Item.symAbs 4 "lx_d" 0])]
+     ("abs32-data", .absoluteInPic "lx_d", prog [] [Item.symAbs 4 "lx_d" 0]),
+     -- `as` keeps an `R_X86_64_PC8` against a global symbol even in its own section.
+     ("jrcxz-global", .narrowReference "lx_f", prog [nops 150, jrcxz "lx_f"] []),
+     -- `ld` relaxes initial-exec to local-exec only in the `movq`/`addq` forms.
+     ("gottpoff-lea", .gottpoffForm "lx_t",
+       prog [gottpoffLea "lx_t"] [Item.align 3, Item.label "lx_t", Item.int 8 0] .tdata [t]),
+     weak]
   | .pic =>
     [("abs-imm", .absoluteInPic "lx_d", prog [movAbs "lx_d"] []),
      ("direct-preemptible", .preemptibleDirect "lx_g", prog [leaRip "lx_g"] []),
      ("abs32-data", .absoluteInPic "lx_d", prog [] [Item.symAbs 4 "lx_d" 0]),
-     ("abs-rodata", .absoluteInPic "lx_d", prog [] [Item.symAbs 8 "lx_d" 0] .rodata)]
+     ("abs-rodata", .absoluteInPic "lx_d", prog [] [Item.symAbs 8 "lx_d" 0] .rodata),
+     weak]
 
 end LinkSample

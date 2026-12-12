@@ -35,6 +35,14 @@ if asm pic && gcc -shared -Wl,-z,text -o liblx.so pic.o 2> pic.ld &&
     gcc -pie -fPIE -Wl,-z,text -o pic pic-harness.c -L. -llx -Wl,-rpath,"$tmp" 2>> pic.ld; then
   notextrel liblx.so; notextrel pic; run ./pic
 else note "linking pic failed"; head -5 pic.ld; fi
+# PIC with initial-exec TLS: the GOT slots of the thread-pointer offsets are filled by the loader.
+if asm pic-ie && gcc -shared -Wl,-z,text -o liblx-ie.so pic-ie.o 2> pic-ie.ld &&
+    gcc -pie -fPIE -Wl,-z,text -o pic-ie pic-ie-harness.c -L. -llx-ie -Wl,-rpath,"$tmp" 2>> pic-ie.ld; then
+  notextrel liblx-ie.so; notextrel pic-ie
+  ntp=$(readelf -rW liblx-ie.so | grep -c R_X86_64_TPOFF64)
+  [ "$ntp" -ge 4 ] || note "liblx-ie.so has $ntp R_X86_64_TPOFF64 relocations, expected 4"
+  run ./pic-ie
+else note "linking pic-ie failed"; head -5 pic-ie.ld; fi
 
 # Negative samples: the checker rejects them, and so must the linker with -z text.
 nneg=0
@@ -49,6 +57,6 @@ for s in neg-*.s; do
 done
 
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic samples linked and run, no TEXTREL; $nneg rejected samples fail to link)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; $nneg rejected samples fail to link)"
 fi
 exit $fail

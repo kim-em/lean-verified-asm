@@ -5,7 +5,7 @@ Released under the MIT licence, see the LICENSE file.
 import LinkSample
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Encode.Lower
-import LeanX86Asm.Link.Range
+import LeanX86Asm.Link.Relocs
 
 /-!
 # Unit tests of the code-model layer
@@ -29,13 +29,14 @@ open LeanX86Asm LinkSample
 #guard CodeModel.pic.tlsModel false == .localDynamic && CodeModel.pic.tlsModel true == .generalDynamic
 #guard CodeModel.pic.tlsModel true (iePic := true) == .initialExec
 
--- Preemptibility, from the sample's symbol table.
+-- Preemptibility and indirection, from the sample's symbol table: the hidden undefined weak
+-- symbol is not preemptible, but may be 0, so it is indirect.
 #guard let syms := symbols .pic
-  ["lx_ext_data", "lx_glob_data", "lx_hid_data", "lx_loc_data", ".Lx"].map
-    (CodeModel.pic.preemptibleName syms) == [true, true, false, false, false]
+  ["lx_ext_data", "lx_glob_data", "lx_hid_data", "lx_loc_data", "lx_weak_hid", ".Lx"].map
+    (CodeModel.pic.preemptibleName syms) == [true, true, false, false, false, false]
 #guard let syms := symbols .pie
-  ["lx_ext_data", "lx_glob_data", "lx_hid_data", "lx_loc_data"].map
-    (CodeModel.pie.preemptibleName syms) == [true, false, false, false]
+  ["lx_ext_data", "lx_glob_data", "lx_hid_data", "lx_loc_data", "lx_weak_hid"].map
+    (CodeModel.pie.indirectName syms) == [true, false, false, false, true]
 
 /-! ## Emitted text -/
 
@@ -58,9 +59,12 @@ def printCode (c : Code) : List String := c.filterMap fun
 
 /-! ## The checker -/
 
--- The samples are well formed and satisfy their code model.
-#guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
-  (sample cm).check.isEmpty && (sample cm).codeModelOk cm
+-- The samples are well formed and satisfy their code model, also by their emitted relocations.
+#guard [(CodeModel.nonPic, false), (.pie, false), (.pic, false), (.pic, true)].all fun (cm, ie) =>
+  (sample cm ie).check.isEmpty && (sample cm ie).codeModelOk cm ie &&
+    (sample cm ie).relocErrors cm == [] && (sample cm ie).checkLink cm ie == []
+-- The `iePic` sample uses initial-exec in the library, which needs the opt-in.
+#guard !(sample .pic true).codeModelOk .pic && (sample .pic).codeModelOk .pic true
 
 -- The `nonPic` sample uses absolute references, which `pie` and `pic` reject; the `pie` sample
 -- reaches its own global symbols directly and uses local-exec TLS, which `pic` rejects.
@@ -69,11 +73,16 @@ def printCode (c : Code) : List String := c.filterMap fun
 
 -- Each negative sample is well formed and has exactly its error.
 #guard [CodeModel.pie, .pic].all fun cm => (negatives cm).all fun (_, k, p) =>
-  p.check.isEmpty && (p.checkCodeModel cm).map (·.kind) == [k]
+  p.check.isEmpty && (p.checkCodeModel cm).map (·.kind) == [k] &&
+    (p.checkLink cm).map (·.kind) == [k]
 
 def kindsCM (cm : CodeModel) (secs : List (Section x86_64)) (syms : List Symbol)
     (iePic := false) : List ErrorKind :=
   ((Program.mk secs syms []).checkCodeModel cm iePic).map (·.kind)
+
+def kindsRel (cm : CodeModel) (secs : List (Section x86_64)) (syms : List Symbol) :
+    List ErrorKind :=
+  ((Program.mk secs syms []).relocErrors cm).map (·.kind)
 
 def ext : Symbol := { name := "e", type := .object }
 def loc : Symbol :=
@@ -123,6 +132,45 @@ def tlsGetAddr : Symbol := { name := "__tls_get_addr", type := .function }
     [Item.kraken (Emit.tlsArg .tlsld "u")]⟩, ⟨.tdata, [Item.label "u"]⟩]
     [tlsE, tlsL, tlsGetAddr] == [.tlsSequence "t", .tlsSequence "u"]
 #guard kindsCM .pic [⟨.data, [Item.symModified 4 .tlsgd "t" 0]⟩] [tlsE] == [.tlsSequence "t"]
+
+-- `@tlsld`/`@dtpoff` only for non-preemptible symbols: local-dynamic finds this module's copy.
+#guard kindsCM .pic [⟨.text, Emit.items (CodeModel.pic.tlsAddr false "t" .rax)⟩]
+    [tlsE, tlsGetAddr] == [.tlsModel "t" "tlsld", .tlsModel "t" "dtpoff"]
+-- `@gottpoff` only in the relaxable `movq`/`addq` forms.
+#guard kindsCM .pie [⟨.text, [gottpoffLea "t", ieAdd "t",
+    ins (.mov (.reg (.low .rcx .W64)) (.regOrMem (.mem (Emit.ripRel (.sym .gottpoff "t")))))]⟩]
+    [tlsE] == [.gottpoffForm "t"]
+-- `@PLT` only on direct `call`/`jmp`.
+def fnE : Symbol := { name := "f", type := .function }
+#guard kindsCM .pie [⟨.text, [ins (.lea (.low .rax .W64) (Emit.ripRel (.sym .plt "f"))),
+    Item.kraken (Emit.callq (.sym .plt "f")),
+    ins (.jmp (.rel (.sub (.sym .plt "f") .after_current_instruction)) false)]⟩] [fnE] ==
+  [.pltOutsideBranch "f"]
+-- Undefined weak symbols may be 0: only through the GOT (or an absolute word in writable data).
+def weakH : Symbol := { name := "w", binding := .weak, visibility := .hidden, type := .object }
+#guard kindsCM .pie [⟨.text, [leaRip "w", movAbs "w"] ++ Emit.items (CodeModel.pie.dataAddr true "w" .rax)⟩,
+    ⟨.data, [Item.symAbs 8 "w" 0]⟩] [weakH] == [.nullableDirect "w", .nullableDirect "w"]
+#guard kindsCM .nonPic [⟨.text, [movAbs "w"]⟩] [weakH] == [.nullableDirect "w"]
+-- A label difference whose minuend is preemptible, even when the subtrahend labels the word
+-- itself (which `as` turns into a PC-relative reference resolved locally).
+def globD : Symbol := { name := "g", type := .object, definition := some (.atLabel (.bytes 8)) }
+#guard kindsCM .pic [⟨.data, [Item.label "g", Item.int 8 0, Item.label ".Lt",
+    word 4 (.sub (.label "g") (.label ".Lt"))]⟩] [globD] == [.preemptibleDirect "g"]
+#guard kindsCM .pie [⟨.data, [Item.label "g", Item.int 8 0, Item.label ".Lt",
+    word 4 (.sub (.label "g") (.label ".Lt"))]⟩] [globD] == []
+-- `as` resolves a narrow branch to a local label of its section, but not to a global symbol.
+def fnG : Symbol := fnSym "g"
+#guard kindsCM .pie [⟨.text, fn "g" [jrcxz "g", jrcxz ".Lend_g", ret]⟩] [fnG] ==
+  [.narrowReference "g"]
+-- The emitted relocations: the encoder's `R_X86_64_PC8` for the `jrcxz`, and the 32-bit absolute
+-- kinds only in `nonPic`.
+#guard kindsRel .pie [⟨.text, fn "g" [jrcxz "g", jrcxz ".Lend_g", ret]⟩] [fnG] ==
+  [.relocKind "g" Encode.RelocKind.pc8.elfName]
+#guard kindsRel .pie [⟨.text, [movAbs "d"]⟩, ⟨.data, [Item.label "d", Item.int 8 0]⟩] [loc] ==
+  [.relocKind "d" Encode.RelocKind.abs32s.elfName]
+#guard kindsRel .nonPic [⟨.text, [movAbs "d"]⟩, ⟨.data, [Item.label "d", Item.int 8 0]⟩] [loc] == []
+#guard kindsRel .pic [⟨.text, [leaRip "e", Item.kraken (Emit.callq (.sym .plt "f"))]⟩] [ext, fnE] ==
+  [.relocKind "e" Encode.RelocKind.pc32.elfName]
 
 /-! ## Relocation kinds agree with the encoder -/
 
