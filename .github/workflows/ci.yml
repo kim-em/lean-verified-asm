@@ -41,9 +41,9 @@ jobs:
           path: |
             ~/.elan
             .lake
-          key: lean-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
           restore-keys: |
-            lean-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+            lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
 
       - name: Install elan
         run: |
@@ -158,31 +158,62 @@ jobs:
           tests/elf/run.sh quick
 
       - name: Audit theorem dependencies
+        run: scripts/audit-all.sh
+
+      - name: Audit sources for forbidden constructs
+        run: scripts/audit_source.py
+
+      - name: Copyright headers
+        run: scripts/check-headers.sh
+
+      - name: Audit self-test
+        run: scripts/audit-selftest.sh
+
+  # The architecture-neutral steps on AArch64 (PLAN.md, milestone 13): the build, the unit
+  # tests and the audits. The harnesses need x86-64 binutils and an x86-64 machine; the
+  # AArch64 harnesses come with later milestones.
+  arm:
+    name: build and test (arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache elan and .lake
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            .lake
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+
+      - name: Install elan
         run: |
-          lake build audit statements tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep ElfTests ElfOut ElfOutChecked
-          lake exe audit $(scripts/lean-modules.sh X86Asm) Main
-          lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests
-          lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
-          lake exe audit ModuleUse
-          lake exe audit ProgramTests
-          lake exe audit LinkSample LinkTests ChainTests LinkOracle
-          lake exe audit PicHarness
-          lake exe audit DataOracle
-          lake exe audit CallsHarness
-          lake exe audit FramesGen
-          lake exe audit BuiltinsGen
-          lake exe audit BlockGen
-          lake exe audit JumpSample JumpTests JumpHarness
-          lake exe audit JsonTests
-          lake exe audit JsonGen
-          lake exe audit AtomicsGen
-          lake exe audit TlsGen
-          lake exe audit DynStackGen
-          lake exe audit HardeningGen
-          lake exe audit ElfTests ElfOut ElfOutChecked
-          lake exe audit DispSweep
-          lake exe audit Audit
-          lake exe audit Statements
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Tool versions
+        run: |
+          uname -m
+          lean --version
+          lake --version
+
+      - name: Build
+        run: lake build
+
+      - name: Unit tests
+        run: lake test
+
+      - name: Audit theorem dependencies
+        run: scripts/audit-all.sh
 
       - name: Audit sources for forbidden constructs
         run: scripts/audit_source.py

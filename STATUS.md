@@ -11,6 +11,28 @@
 
 ## Available
 
+- **Milestone 13 (in progress): the rename and the early AArch64 CI job** (branch `m13-rename`;
+  steps 13.0, 13.1 and 13.1b of the milestone-13 plan):
+  - **Renamed:** module prefix `X86Asm` (was `LeanX86Asm`), Lake package and CLI
+    `lean-verified-asm`, DWARF producer `lean-verified-asm`; see "Notes for consumers".
+  - **Tooling for the refactor:** `lake exe statements` (every theorem's statement, sorted),
+    `scripts/golden.sh` (hashes of every `.s` and `.o` the CLI and the generators produce from
+    fixed seeds, and the CLI's stderr), a stub `scripts/check-layering.sh`, and
+    `scripts/audit-all.sh` (the audit step, shared by both CI jobs).
+  - **Checked unchanged in meaning:** the statement dump equals the one before the rename after
+    `s/LeanX86Asm/X86Asm/` (2711 library and 35 test theorems); the audit checks the same 19168
+    declarations with 0 problems; the golden corpus (2450 files) is byte-identical before the
+    producer change, and after it only the 142 direct objects with debug information differ,
+    all equal under `tests/elf/compare.py`; the CLI's stderr differs only in the program name
+    and in encoder messages that print Lean-qualified mnemonics
+    (`X86Asm.Encode.Mnem.lea`, was `LeanX86Asm.Encode.Mnem.lea`).
+  - **CI:** a second job, `ubuntu-24.04-arm`: build, `lake test`, the audits, the source audit,
+    the headers and the audit self-test (the harnesses need x86-64). Cache keys include
+    `runner.arch`.
+  - **Not done yet (later steps of milestone 13):** the `VerifiedAsm` core and `AArch64Asm`
+    libraries, the layering rules, `--target` and JSON v2, the AArch64 harness steps, the docs
+    split.
+
 - **Milestone 3 complete: scalar SSE in the encoder** (branch `m3c-sse-port`;
   `docs/ENCODING.md`, `docs/ASM.md` "Floating point"; Kraken pin and branches:
   `docs/KRAKEN.md`). Kraken is repinned to the fork's `integration` at `3c7208bc7`, which adds

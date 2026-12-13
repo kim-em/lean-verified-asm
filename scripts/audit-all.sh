@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
+#
+# The theorem-dependency audit of every library, executable and test module (`lake exe audit`;
+# see scripts/Audit.lean), as CI runs it on both architectures.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+lake build audit statements tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep ElfTests ElfOut ElfOutChecked
+lake exe audit $(scripts/lean-modules.sh X86Asm) Main
+lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests
+lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
+lake exe audit ModuleUse
+lake exe audit ProgramTests
+lake exe audit LinkSample LinkTests ChainTests LinkOracle
+lake exe audit PicHarness
+lake exe audit DataOracle
+lake exe audit CallsHarness
+lake exe audit FramesGen
+lake exe audit BuiltinsGen
+lake exe audit BlockGen
+lake exe audit JumpSample JumpTests JumpHarness
+lake exe audit JsonTests
+lake exe audit JsonGen
+lake exe audit AtomicsGen
+lake exe audit TlsGen
+lake exe audit DynStackGen
+lake exe audit HardeningGen
+lake exe audit ElfTests ElfOut ElfOutChecked
+lake exe audit DispSweep
+lake exe audit Audit
+lake exe audit Statements
