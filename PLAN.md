@@ -555,15 +555,21 @@ Intel manual allows)
     indirectly has a compatible landing instruction (`bti c`/`bti jc`
     or `paciasp` at every function entry that escapes, `bti j` at every
     jump-table target); PAC, that every function in every executable
-    section signs its return address and, on every return path, the
-    operand of the `ret` (whatever register it names) holds the incoming
-    return address, traced through its saves and restores, authenticated
-    with the signing key and the same modifier (the `sp` at signing),
-    which the check establishes by tracking `sp` and that value through
-    the path (a syntactic check over the function's control flow, like
-    the SHSTK check on x86-64). FEAT_PAuth_LR's second modifier
-    (`PSTATE.PACM`) is excluded: the library never sets it, `docs/ASM.md`
-    says so, and the frame contracts assume it is clear. Otherwise the bit is omitted
+    section signs its return address and every exit uses it only after
+    authenticating it with the signing key and the same modifier (the
+    `sp` at signing). The check traces the incoming return address
+    through its saves and restores, tracking `sp`, to each exit: a `ret`
+    (whatever register it names) must branch through the authenticated
+    value; a `retaa`/`retab` must find the still-signed value in `x30`
+    with `sp` equal to the signing `sp`, since the instruction itself
+    authenticates; and a tail exit (`b` or `br` out of the function)
+    must leave the authenticated incoming return address in `x30`, as
+    AAPCS64 requires a tail call to forward it. It is a syntactic check
+    over the function's control flow, like the SHSTK check on x86-64.
+    FEAT_PAuth_LR's second modifier is out of scope: the whole-object
+    PAC guarantee, and the frame contracts, have `PSTATE.PACM` clear as
+    an execution precondition (on entry, and across every external
+    call), which `docs/ASM.md` states; the library never sets it. Otherwise the bit is omitted
     (signing without the bit is allowed) and the checker reports why;
   - PIC and PIE output never needs text relocations.
 - **Debug information.** CFI is derived from the frame description (see
