@@ -139,11 +139,29 @@ jobs:
         # The data oracle and the JSON fixtures compare their objects in their own steps.
         run: tests/elf/run.sh quick
 
+      - name: Harnesses with --peephole
+        # PLAN, Testing item 5: every program harness and the JSON/CLI test again, their
+        # programs through `check` and the checked entry point `peephole`, as `--peephole`
+        # does (`LXA_PEEPHOLE=1`: `--peephole`'s configuration; `noabi` for the blocks
+        # harness, which checks that the status flags survive a call of a global function,
+        # more than the System V ABI asks). The JSON fixtures and the data oracle write both
+        # objects of every optimised program and compare them; the linking harnesses run on the
+        # object path (`tests/elf/run.sh`, `LXA_EMIT=obj`): they link and run the direct
+        # objects of the optimised programs, and `tests/elf/compare.py` compares each with
+        # `as`'s object for the optimised source. The encoding oracle has no programs to
+        # optimise; the atomics comparison with gcc (`compare.sh`) checks the generator's text,
+        # not a program's behaviour, so it runs only above.
+        run: |
+          export LXA_PEEPHOLE=1
+          python3 tests/json/run.py
+          tests/data-oracle.sh quick
+          tests/elf/run.sh quick
+
       - name: Audit theorem dependencies
         run: |
           lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep ElfTests ElfOut ElfOutChecked
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
-          lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests
+          lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
           lake exe audit ModuleUse
           lake exe audit ProgramTests

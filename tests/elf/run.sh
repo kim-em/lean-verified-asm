@@ -11,6 +11,8 @@
 #   tests/elf/run.sh [quick|long] [SEED]
 # quick: the CI sizes of each harness; long: their nightly sizes with one SEED (default: the
 # day of the year). Prints the comparison summary of every harness and their totals.
+# Under LXA_PEEPHOLE=1 (CI step "Harnesses with --peephole") every program goes through the
+# checked peephole pass first, the blocks harness's with `noabi` (see ci.yml).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-quick}
@@ -30,7 +32,7 @@ case "$mode" in
     step tests/calls-harness.sh quick
     step tests/frames/run.sh 300 1 2
     step tests/builtins/run.sh 200 32 1 2
-    step tests/blocks/run.sh full 1
+    step env LXA_PEEPHOLE="${LXA_PEEPHOLE:+noabi}" tests/blocks/run.sh full 1
     step tests/jump-harness.sh quick
     step tests/dynstack/run.sh quick
     step tests/hardening/run.sh
@@ -43,7 +45,7 @@ case "$mode" in
     step tests/calls-harness.sh long "$seed"
     step tests/frames/run.sh 2000 "$seed"
     step tests/builtins/run.sh 2000 1000 "$seed"
-    step tests/blocks/run.sh full "$seed"
+    step env LXA_PEEPHOLE="${LXA_PEEPHOLE:+noabi}" tests/blocks/run.sh full "$seed"
     step tests/jump-harness.sh long "$seed"
     step tests/dynstack/run.sh long "$seed"
     step tests/hardening/run.sh

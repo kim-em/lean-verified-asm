@@ -6,6 +6,7 @@ import LeanX86Asm.Atomic.Wide
 import LeanX86Asm.Atomic.Lib
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Check
+import LeanX86Asm.Interface
 import ElfOut
 
 /-!
@@ -361,7 +362,8 @@ def main (args : List String) : IO UInt32 := do
       s!"{RmwOp.code f.op}, {f.lib}, (void (*)(void)){f.name}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
-  ElfOut.writeProgram (out ++ "/atomics") p
+  -- Under `LXA_PEEPHOLE`, through the checked peephole pass (`check` for the same target).
+  ElfOut.writeProgram (out ++ "/atomics") (← peepholeChecked { codeModel := cm, features := [.cx16] } p)
   IO.FS.writeFile (out ++ "/atomics_table.h") hdr
   return 0
 

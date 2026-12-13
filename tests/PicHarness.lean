@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import LinkSample
 import ElfOut
 import LeanX86Asm.Link.Relocs
+import LeanX86Asm.Interface
 
 /-!
 # The PIC and interposition harness
@@ -458,7 +459,7 @@ def main (args : List String) : IO UInt32 := do
         bad := true
     let d := s!"{dir}/v{i}"
     IO.FS.createDirAll d
-    ElfOut.writeProgram s!"{d}/gen" p
+    ElfOut.writeProgram s!"{d}/gen" (← peepholeChecked { codeModel := .pic } p)
     IO.FS.writeFile s!"{d}/main.c" (main_c v)
     IO.FS.writeFile s!"{d}/int.c" (intC v)
     IO.FS.writeFile s!"{d}/oth.c" (othC v)

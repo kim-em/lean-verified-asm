@@ -10,6 +10,7 @@ import BlockTests
 import HardeningTests
 import BlockInvariantsTests
 import JsonTests
+import PeepholeTests
 import ElfTests
 
 /-!
@@ -246,10 +247,11 @@ def main : IO UInt32 := do
   let ((), blockFailures) ← BlockTests.run.run #[]
   let ((), hardeningFailures) ← HardeningTests.run.run #[]
   let ((), invariantFailures) ← BlockInvariantsTests.run.run #[]
+  let ((), peepholeFailures) ← PeepholeTests.run.run #[]
   let ((), elfFailures) ← ElfTests.run.run #[]
   let failures := failures ++
     (callFailures ++ builtinFailures ++ blockFailures ++ hardeningFailures ++
-      invariantFailures ++ elfFailures).map
+      invariantFailures ++ peepholeFailures ++ elfFailures).map
       ({ name := ·, msg := "" }) ++
     (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray
   for f in failures do

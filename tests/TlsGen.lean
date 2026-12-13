@@ -7,6 +7,7 @@ import LeanX86Asm.Program.Check
 import LeanX86Asm.Link.Relocs
 import ElfOut
 import LeanX86Asm.Block.Code
+import LeanX86Asm.Interface
 
 /-!
 # The TLS harness generator
@@ -107,6 +108,20 @@ def program (cm : CodeModel) (withIe : Bool := true) : Program x86_64 × List (S
      symbols := tlsSymbols cm ++ fs.map (fnSym ·.1) ++ [Tls.tlsGetAddrSymbol] },
    fs.map fun (n, _, a) => (n, a.model))
 
+/-- The local-dynamic fixture for the peephole pass (`gen_ld.s`): under `pic`, the accessors of
+the local-dynamic symbols only, each starting with `movq %rbx, %rbx`, outside the TLS sequence,
+which the pass deletes (the other programs are refused: `%fs:` absolute operands are allowed,
+but the general-dynamic sequence's padding prefixes are opaque bytes). -/
+def ldProgram : Program x86_64 × List (String × TlsModel) :=
+  let fs := (["lx_own_loc", "lx_own_hid"].flatMap fun s =>
+    let (ba, aa) := body .pic s false []
+    let (bi, ai) := body .pic s false incTail
+    [(s!"{s}_addr", ba, aa), (s!"{s}_inc", bi, ai)]).map fun (n, b, a) => (n, movq .rbx .rbx :: b, a)
+  ({ sections := [⟨.text, fs.flatMap fun (n, b, _) => fn n b⟩, ⟨.tdata, (owns .pic).flatMap
+        fun (n, _, _, v) => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList⟩],
+     symbols := tlsSymbols .pic ++ fs.map (fnSym ·.1) ++ [Tls.tlsGetAddrSymbol] },
+   fs.map fun (n, _, a) => (n, a.model))
+
 /-- An undefined weak thread-local symbol (it may be absent at run time). -/
 def weakSym : Symbol := { name := "lx_weak", binding := .weak, type := .tlsObject }
 
@@ -127,7 +142,9 @@ def main (args : List String) : IO UInt32 := do
     unless errs.isEmpty do
       IO.eprintln s!"tls-gen ({cmName cm}): {errs.take 5}"
       bad := true
-    ElfOut.writeProgram s!"{out}/gen_{cmName cm}" p
+    -- Under `LXA_PEEPHOLE`, through the checked peephole pass.
+    ElfOut.writeProgram s!"{out}/gen_{cmName cm}"
+      (← peepholeChecked { codeModel := cm, iePic := cm == .pic } p)
     for (f, m) in ms do models := models ++ s!"{cmName cm} {f} {modelName m}\n"
     for ie in [false, true] do
       if let .ok _ := Tls.address cm (tlsSymbols cm ++ [weakSym]) "lx_weak" .rdx ie then
@@ -139,7 +156,19 @@ def main (args : List String) : IO UInt32 := do
   unless errs.isEmpty do
     IO.eprintln s!"tls-gen (dyn): {errs.take 5}"
     bad := true
-  ElfOut.writeProgram s!"{out}/gen_dyn" dyn
+  ElfOut.writeProgram s!"{out}/gen_dyn" (← peepholeChecked { codeModel := .pic } dyn)
+  -- The local-dynamic fixture: under `LXA_PEEPHOLE`, every self-move must be deleted.
+  let (ld, ms) := ldProgram
+  for (f, m) in ms do models := models ++ s!"ld {f} {modelName m}\n"
+  let errs := ld.check ++ ld.checkLink .pic
+  unless errs.isEmpty do
+    IO.eprintln s!"tls-gen (ld): {errs.take 5}"
+    bad := true
+  let ldOut ← peepholeChecked { codeModel := .pic } ld
+  if (← peepholeFromEnv).isSome && (ldOut.print.splitOn "movq %rbx, %rbx").length > 1 then
+    IO.eprintln "tls-gen (ld): the peephole pass kept a self-move"
+    bad := true
+  ElfOut.writeProgram s!"{out}/gen_ld" ldOut
   IO.FS.writeFile s!"{out}/models.txt" models
   return if bad then 1 else 0
 

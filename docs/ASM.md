@@ -2226,11 +2226,14 @@ structure Target where
 
 def check : Target → Program x86_64 → Except (Array Error) CheckedProgram
 def print : CheckedProgram → String
-def emit : Target → Program x86_64 → Except (Array Error) String   -- check, then print
-def emitJson : Target → String → Except (Array String) String       -- decode, check, print
+def emit : Target → Program x86_64 → (peephole : Bool := false) →
+    Except (Array Error) String                                     -- check, then print
+def emitJson : Target → String → (peephole : Bool := false) →
+    Except (Array String) String                                    -- decode, check, print
+def peephole : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgram
 def encodeObject : CheckedProgram → (compDir : Option String := none) → Except Error ByteArray
 def emitObject : Target → Program x86_64 → (compDir : Option String := none) →
-    Except (Array Error) ByteArray                                -- check, then encodeObject
+    (peephole : Bool := false) → Except (Array Error) ByteArray  -- check, then encodeObject
 ```
 
 `check` runs every checker, reusing them as they are, and reports all errors
@@ -2345,7 +2348,8 @@ GNU `as` source (`print`), or with `--emit=obj` an ELF relocatable object (`enco
 recording the working directory as `DW_AT_comp_dir`, as `as` does; see "Direct ELF output").
 Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`), `cx16`, `adx` (`adcx`,
 `adox`) and `bmi2` (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`). `--peephole`
-(milestone 9) is parsed and refused with "not yet supported"; `--emit=asm` is the default. Under `--stack-protector` a `ret` without
+runs the peephole pass ("The peephole pass") on the checked program, before either output;
+`--emit=asm` is the default. Under `--stack-protector` a `ret` without
 the canary check is a checker error (exit 4).
 The CLI's target has no `landingPads`; under `--cet` the address-taken code labels must be
 landing pads (see "CET landing pads").
@@ -2365,7 +2369,10 @@ and keeping its permissions; `/dev/stdout` and pipes work), flushed explicitly, 
 and the flush are checked: any failure is exit 5. **On exit 5 the output may be truncated or
 partly written and must not be used.** A file-size limit (`ulimit -f`) gives exit 5 when
 `SIGXFSZ` is ignored; under the default disposition the kernel terminates the process with
-`SIGXFSZ`, as for any Unix program. `tests/cli-smoke.sh` checks the exit codes, and
+`SIGXFSZ`, as for any Unix program. `tests/cli-smoke.sh` checks the exit codes, and that
+`--peephole` reaches both outputs: on `tests/json/valid/peephole.json` (a self-move and a
+`movl $0` at a global function's `ret`) the object with `--emit=obj --peephole` must differ from
+the one without and disassemble to the rewritten code, as must the source; and
 `tests/json/run.py` runs the CLI on every fixture and assembles its output (and writes the
 object with `--emit=obj` and compares it with `as`'s), and checks exit 5 with `/dev/full` and
 under a file-size limit with `SIGXFSZ` ignored.
@@ -2386,7 +2393,7 @@ structure Elf.ObjOptions where
 
 def encodeObject : CheckedProgram → (compDir : Option String := none) → Except Error ByteArray
 def emitObject : Target → Program x86_64 → (compDir : Option String := none) →
-    Except (Array Error) ByteArray                                -- check, then encodeObject
+    (peephole : Bool := false) → Except (Array Error) ByteArray  -- check, then encodeObject
 ```
 
 `encodeObject` sets the CET note exactly as `print` does (IBT under `cet`, SHSTK when the
@@ -2553,7 +2560,13 @@ that an `R_X86_64_32` leaves alone, a DWARF 5 file name relocation moved to anot
 payload byte of a section whose name has a space, a payload byte of a section `"foo "` or
 `" foo"` or the UTF-8 `café` (which `readelf -SW` shows truncated) beside one named `foo`
 (names are read exactly, by index from the section header string table), a `@nobits`
-section `"foo "` renamed `foo`, the unit header's abbreviation-table relocation dropped (in 32-bit
+section `"foo "` renamed `foo`, a relocation against `g1` or `g2` in a section named
+`data'quote` (whose relocation section `readelf -rW` quotes ambiguously: relocation sections are
+found by their file offset, kept by section index, applied through `sh_info`, and each must have
+as many entries as its header says), a changed call in the second of two COMDAT groups' `.text.foo`
+(two relocation sections `.rela.text.foo`; the object also compares equal to its copy), `ext1`
+and `ext2` swapped between the two groups (the relocations of grouped sections are also compared
+per group signature, since the linker keeps or discards each group on its own), the unit header's abbreviation-table relocation dropped (in 32-bit
 DWARF 3, and in 64-bit DWARF 4 and 5 objects from `gcc -gdwarf64`) or preceded by an
 overflowing `R_X86_64_32` at the same offset, `.symtab`'s `sh_info` set to 0, and
 `default_is_stmt` flipped. Each pair must be told apart. It also requires one line table written in two DWARF versions, with its
@@ -2631,7 +2644,543 @@ Every program the harnesses build goes through the comparison.
 the writer is tested, not proved. PLAN.md asks for no writer proofs: ELF loading and CFI
 correctness are covered by the link model's loader assumptions and by tests.
 
-## Encoder, peephole
+## Encoder
 
-TODO (milestones 3, 9): the instruction forms the encoder accepts (see `docs/ENCODING.md`
-meanwhile) and the observation relation of the peephole pass.
+TODO (milestone 3): the instruction forms the encoder accepts (see `docs/ENCODING.md`
+meanwhile).
+
+## The peephole pass
+
+`--peephole`, or from Lean (`LeanX86Asm.Interface`):
+
+```lean
+def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram
+def emit (t : Target) (p : Program x86_64) (peephole : Bool := false) : Except (Array Error) String
+
+structure Peephole.Config where
+  abiFlags : Bool := true        -- the System V ABI's rule for the status flags (below)
+  abiCallees : Std.HashSet Label := {}  -- set per chunk by the pass: callees whose `call` ignores the flags
+  abiRet : Bool := false         -- set per chunk by the pass: `ret` ignores the flags
+  size : Bool := false           -- also the size rules (add/sub $±1 to inc/dec)
+```
+
+`peephole c` optimises the program chunk by chunk (`Peephole.optimiseProgram`, below) and runs
+`check` again for the same target; it returns `c` unchanged when the whole program is refused
+(`peepholeEscapes`, below) or when the optimised program does not pass `check` (a rewrite may
+change a shape a checker looks for, e.g. the stack-protector check's). `peephole_target`: the
+target is kept; `peephole_program`: the program is `c.program` or `optimiseProgram cfg
+c.program c.target.codeModel` (the code model decides which names bind locally, below).
+
+### Regions, chunks and refusals
+
+**Programs with jump tables or address-taken code are left unchanged.** The pass either
+optimises the whole program or returns it as it is (`Peephole.analyse`, `Analysis.refuseAll`);
+refusing is always safe. The one reference to a code label the pass allows is a direct `jmp`,
+`jcc` or `call` to it (the relative target `l - .`, or `l@PLT - .`, with no addend). Any other
+reference to a code label anywhere in the program (`Peephole.Use`) refuses the whole program:
+`lea l(%rip)`, `$l`, a memory operand (so a read of code bytes, `movzbl l(%rip)`), `l@GOTPCREL`,
+every data word naming one (`.quad l`, a PC-relative word `.long l - .`, a jump-table entry
+`.long l + 4k - .`, a difference of labels), an addend (`jmp l+1`), other arithmetic, `.`
+outside a branch, a literal `%rip` displacement and a branch to a numeric offset. This holds for
+every code label, so for an alias of any kind (a label just before another's bytes, across
+`.align` padding, at the end of a section fragment) as well. **Opaque bytes** in code (`.byte`/
+`.ascii` data, a data word or `.zero`) refuse the whole program too: they may encode a branch
+anywhere. The unnamed code addresses `unnamedCodeAddresses` reports refuse it as well
+(`peepholeEscapes`). So a program with a jump table, with a function whose address is taken,
+or with data in code is not optimised at all.
+
+The pass also refuses the program where a computed address may be in code and that is cheap to
+tell: an absolute memory operand with no label, unless it is `%fs:`/`%gs:`-relative with a
+number or `@tpoff` symbols as its displacement (`Peephole.tlsOffset`: a heuristic resting on the
+contract that the segment base is a nonzero thread pointer outside the image, not a guarantee;
+with a zero `%gs` base `%gs:0x401000` would address the image, and a program reading code so
+breaks precondition 1; a plain label, `%gs:.Lanchor-256`, is bounds-checked, and any other
+symbol, `%gs:x@dtpoff` say, a module offset rather than a thread-pointer offset, refuses the
+program, as it would without the segment) (`movzbl 0x401000,
+%eax`, which in a non-PIE image may read `f` itself), and an address with an offset from a data label, or from `.` in a data
+word, that may leave the label's section fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`).
+For the latter the analysis bounds each data label's offset in its fragment, and the fragment's
+size, counting each `.align` as anywhere from no padding to the most (`Peephole.placed`); the
+address must be inside the fragment for every padding. A distance (a difference of labels, a
+PC-relative word `.quad .Ldata - .`) must have both ends in one data section: a distance from
+`.rodata` to `.data`, say, may change with the code's size (with GNU ld's `-z noseparate-code`
+`.rodata` follows the code, `.data` need not move), so it refuses the program, as does a distance
+with an end in code or outside the program. An address expression of any other shape (two labels
+added, a label negated) refuses the program too.
+
+**Preconditions.** The correctness claim assumes, and the pass does not check, that
+
+1. **the program never reads its own code bytes, and never observes any address as a number,
+   except the difference of two addresses in the same data section** (as C allows only for
+   pointers into one object). Code addresses (return addresses read from the stack included),
+   distances between sections and absolute address values are all excluded, whether they are
+   written symbolically or computed at run time; a code address may only be passed back, as an
+   opaque value, to a branch or call;
+2. **every `ret` returns to the instruction after the `call` that pushed its return address**
+   (the shadow-stack discipline);
+3. **every code address that comes from outside the program is the address of a label of the
+   program** (a symbol or label; the pass deletes and rewrites only instructions, so every label
+   stays, at the start of the corresponding code). A linker-defined `entry = g+3`, say, names the
+   middle of `g`'s code, which a deletion may move to another instruction; and
+4. **any alignment the program relies on for data is declared**: with `.align` in its section
+   before the data (which `check` checks for a symbol's declared alignment, `Definition.atLabel`'s
+   `log2Align`), and so by the section's alignment, which GNU `as` sets to its largest `.align`. An
+   aligned access (`movaps .Lvec(%rip), %xmm0`) to data with no such `.align` may be aligned only
+   by the accident of the code's size (with GNU ld's `-z noseparate-code`, `.rodata` follows the
+   code), and fault once the code shrinks; and
+5. **other linked objects enter this program's code only through ABI edges**: a `call` (or an
+   ABI tail call) of one of its global or weak functions, and a return to the instruction after
+   one of its `call`s. They do not fall through into its first section (an object whose last
+   function falls off its end, placed just before this one's `.text`), and do not jump into its
+   functions from code whose caller may read the status flags afterwards. The analysis sees
+   only this program's sections (`Region.clean`, the fall-through between its own code
+   sections), so this is assumed. It matters only under `Config.abiFlags`: `simulation` and
+   `refines` take `Config.abiRet` as given and leave the status flags out at such a `ret`
+   (`exitLive`); that those flags are dead there is the ABI argument (below), not part of either
+   theorem, and it rests on this precondition; and
+6. **every call the analysis classifies as an ABI call follows the ABI's flag convention**: a
+   function `Analysis.abiCallee` accepts (a global or weak function, or a name defined
+   elsewhere, below) does not read the status flags on entry, and the flags it returns are not
+   observed by its callers outside this program, even when forwarded (a caller that returns
+   them, unchanged, to its own caller that reads them; psABI: they are not preserved across
+   calls). This includes helpers in this program: a global function of the program that reads
+   a flag its caller set, outside the ABI, may see a different one after the pass. The pass
+   does not check the entry side (it could only do so for code it sees, and only by a liveness
+   analysis at the entry that the theorems do not cover). The return side it checks for the
+   calls in this program (`Peephole.refineAbiRet`, below), so the assumption is only about
+   callers elsewhere. Like `Config.abiRet`, `simulation` and `refines` take
+   `Config.abiCallees` as given and leave the status flags out at such a `call`.
+
+None of these can be decided statically in general: a function may read the bytes at its saved return
+address (`call .Lpeek`, `.Lpeek: movq (%rsp), %rax; movzbl (%rax), %eax`), or at an address
+computed at run time from numbers; a helper that loads `(%rsp)` may be called twice and the two
+return addresses subtracted (their distance changes when code between the calls is deleted);
+two `lea`s of addresses in `.rodata` and `.data` may be subtracted (with GNU ld's
+`-z noseparate-code` `.rodata` follows the code and moves when it shrinks, while a page-aligned
+`.data` may not); and a return address may be overwritten before a `ret`. The refusals above,
+and the `ret` check below, are a **best effort**: they catch the symbolic cases that are cheap
+to detect, and a program they accept may still break a precondition. The proof's model has the same split:
+Kraken's machine state keeps the data memory `dmem` apart from the program. Instructions are
+fetched from the program by address (`directivesAtAddress`), loads and stores read and write
+`dmem`, a load from an address `dmem` does not hold is a fault (`nonmem_load`, which
+`Effects.All` excludes), and nothing ties `dmem` at a code address to the code's encoding.
+`simulation` relates the two runs' memories by `AgreeD`, which lets them differ (so the stacks may
+hold different return addresses), windows do not touch memory, and every instruction that reads
+memory is a stop where the segment ends; so it says nothing about the bytes at code addresses or
+about addresses read as numbers, and a program that reads them is outside what it proves.
+
+**What is proved, and what is argued.** `simulation` is stated for any layouts of a chunk and of
+its output, with labels symbolic: the direct jumps and conditional branches within the chunk
+that `classify` recognises (`jmp l`, `jcc l` to a label of the chunk) go to that label's address
+in each run's own layout. Every other branch and every `call` (a direct jump to another chunk,
+a `call` even of a label in the same chunk, an indirect branch, `ret`) is a stop: `simulation`
+relates the states just before it and says nothing about where it goes. The two runs' states
+are related by `AgreeD`, which requires **equal registers** (memory may differ), so the theorem
+cannot relate states in which a register holds different pointer values in the two runs (a code
+pointer `&g` in `%rdi` whose target moved, say; if alignment padding absorbs the deletion before
+`g`, the values may still be equal, and then it does). The end-to-end claim across stops, and for
+code pointers whose values differ, rests on preconditions 1 to 3: such a pointer is only used as
+a branch or call target, and names a label, which in each layout starts the corresponding code.
+That step is argued informally here, not proved.
+
+The pass still cuts every code section entry into **regions** at the labels that define
+symbols (`Peephole.sectionRegions`: a function, from its symbol's label to the next symbol's, or
+the code before the entry's first symbol), but only for the status flags at returns (below).
+
+In a program the pass optimises, every **chunk** is optimised on its own: a maximal run of Kraken
+directives, `.loc` and `.cfi` items, separated by `.align` items and the ends of regions. Each
+chunk is a Kraken program of its own (`Peephole.chunkProgram`); a jump to a label outside it is
+a stop (below), and its end is an exit where everything is observed. In a chunk every directive
+has a kind (`Peephole.classify`): a label; a **recognised instruction** (`RInstr`: `mov`,
+`add`, `sub`, `and`, `or`, `xor`, `cmp`, `test` between registers or with an immediate, `inc`,
+`dec`, `lea` with a base register and 64-bit addressing, `shl $k`, `nop`, `endbr64`, at any
+operand width, all with 64-bit address size and without `lock`); a `jcc` or direct `jmp` to a
+label of the chunk; or a **stop**: everything else (`call`, `ret`, indirect jumps, jumps out of
+the chunk, every memory access, every instruction that reads `%rip`, a label or `.`, and every
+instruction the pass does not model, such as the ADX and BMI2 forms (`adcx` and `adox` read
+CF and OF), and data). A recognised instruction is checked against
+the instruction it stands for (`recognise_sound`).
+
+**The status flags at calls and returns** (`Config.abiFlags`, the default and `--peephole`).
+psABI 3.2.1 gives the status flags no role across calls and returns ("Other user flags have no
+specified role in the standard calling sequence and are not preserved across calls"), but only
+for calls that follow the ABI. The pass therefore treats the flags as dead only
+
+* at a `call` of a global function (a global or weak symbol of type `function`) or of a symbol
+  defined elsewhere (`Analysis.abiCallee`), directly or through its GOT slot. Whether a call is
+  an ABI call depends on its target, not on its form: a `call *f@GOTPCREL(%rip)` is treated as
+  a call of `f` (`callTarget?`), so the flags are dead at it only when `Analysis.abiCallee`
+  holds for `f`. The emitter (`CodeModel.call`) chooses the GOT form for preemptible or nullable
+  names only, but checked input may also write it for a local definition
+  (`CodeModel.refError?` allows explicit GOT references to local definitions): a GOT call of a
+  local helper keeps the flags live, as a direct one does; and
+* at a `ret` of a region that is a global function only its entry is called by and that nothing
+  else enters: no label in it is the target of a `call` other than its entry or of a jump from
+  outside it, and nothing before it in its section can fall into it (the code before it ends with
+  a `jmp`, `ret`, `ud2` or `hlt`, followed by nothing but labels nothing refers to and that are
+  not global or weak symbols, alignment, `.loc` and `.cfi`: `Region.clean`; an exported label
+  just before it, of any type, is an entry another object may call; at the start of a section,
+  nothing at all may fall into it if any code section of the program can fall through its end,
+  since the linker may place one code section right after another, `.text.g` after `.text`),
+  provided the program has no indirect `jmp` or `call` anywhere: an indirect branch may enter
+  any region (a local helper ending in `jmp *%rdi`, with `%rdi` holding `g` from another
+  object, enters `g` from a caller that called the helper, not `g`, and may read the flags after
+  it), so with one every `ret` keeps the flags. A `jmp` through a name's GOT slot
+  (`jmp *h@GOTPCREL(%rip)`) counts as indirect, whatever `h` is: the linker may bind a
+  preemptible or undefined `h` to any function of the program (an alias `h = g`), and the
+  analysis does not tell those apart from a GOT reference to a local definition. So does a
+  direct jump to a name that does not bind locally (`Analysis.bindsLocally`): one that is not a
+  code label of the program (`jmp h@PLT`, `jmp h`, with `h` undefined here), or whose definition
+  here may be replaced or preempted, a weak symbol under every code model and a preemptible one
+  (default visibility, under `pic`, `Symbol.preemptible`). The linker or loader may bind it to
+  one of the program's functions the same way (a strong `h = g` elsewhere replacing a weak `h`),
+  or to code elsewhere that does not return through this program's flags convention. A name binds
+  locally if it is a code label of the program and either has no symbol (a `.L` label), is
+  local, or is a global of hidden, internal or protected visibility or of default visibility
+  outside `pic`; weak never does. It is the one test for whether a branch's target is known: a
+  jump or call whose name does not bind locally is unresolved. A region with a plain
+  `jmp`/`jcc` to such a name is also left as it is, so the planner, which resolves branches to
+  labels of its chunk, never treats it as a branch to the local copy. A `call` of a name that
+  does not bind locally counts as indirect too unless it is an ABI call (`Analysis.abiCallee`):
+  a call of a weak `.notype` `h` defined here may be bound to `g`, and its caller may read the
+  flags after the return (`call h; setb %al`). A `call` through a GOT slot, or of an undefined
+  name or of a replaceable function, that `abiCallee` accepts does not count: it is an ABI call
+  of whatever the name binds to, which returns to the caller after the call. A `ret` that may
+  return to a pushed value (`Peephole.pushedRet`: reading a code section's items in order, a
+  `ret` reached with more `push`es than `pop`s since the last `ret`, `jmp` or `leave`, as in
+  `pushq %rdi; ret`) does count as indirect: when the analysis detects one, every `ret` keeps
+  the flags. This is a defensive check, not an exception to the second precondition, which
+  already excludes such returns; other ways of forging a return address (a store to the return
+  slot) are not detected and rest on that precondition alone.
+
+**Calls in the program** (`Peephole.refineAbiRet`): a region keeps `abiRet` only if, at every
+`call` of its entry in the program (direct or through the GOT), the status flags are dead at the
+return point, by the planner's own liveness (`liveness`) for the calling chunk under the current
+`abiRet`. A `call g; ret` in a private helper, whose `ret` keeps the flags, forwards `g`'s flags,
+so `g` loses `abiRet`; and since a region that loses `abiRet` makes the flags live after the
+calls it makes, the analysis iterates to a fixed point (`.Lh: call g2; ret` with `g2: call g;
+ret` clears `g2` and then `g`). A `call` with live flags after it whose name does not bind
+locally may reach any region (an undefined `h` bound to `g`, `h = g`), so it clears `abiRet`
+everywhere (and ends the round: nothing is left to clear).
+
+**ABI calls whose flags are live after them** (the planner's `livenessPass`): an ABI callee may
+return the flags it was called with (`h: ret`), so in `call g; call h; setb %al` the flags
+`setb` reads may be `g`'s. So at every `call`, the liveness transfer makes the flags live after
+it live before it as well (`stopLive ∪` the flags live after it): for an ABI callee, whose
+`stopLive` is no flags, only those that something after the call observes. `Plan.ok` checks only
+that a stop's live flags include `stopLive`, so it accepts this larger liveness, and the
+theorems are unchanged. It is one transfer function in the backward fixed point, so a chain of
+`n` such calls costs one liveness computation, not one per call (an earlier version dropped
+forwarding callees one round at a time, cubic: 120 s for 800 calls in a chunk, against 50 ms
+now). The narrower condition, that the callee does not bind locally or its region has no
+`abiRet`, comes to the same thing: a locally bound callee with flags live after one of its
+`call`s loses `abiRet` in `refineAbiRet`. Refinement and optimisation use the same liveness and
+configuration (`Peephole.chunkConfig`); `Config.abiCallees` is a hash set.
+
+**Monotone liveness.** The planner's liveness (`liveness`) is the least fixed point from no
+live flags, with an all-live fallback when the fixed point is not reached within its passes.
+That fallback would make the liveness non-monotone in `abiRet`, which costs precision: a chunk
+that runs out of passes under one `abiRet` and converges under a smaller one may make a `call`
+live, and so clear a region, that is dead at the fixed point. The pass makes the fallback
+unreachable rather than documenting the loss: `Peephole.liveRounds n = 6 n + 2` passes always
+reach the fixed point on `n` directives (each pass before it makes one of the six flags live
+at one more directive), so the liveness is monotone, and `refineAbiRet`, started from the
+analysis's `abiRet` and clearing bits only, reaches the greatest fixed point below it.
+
+`entered` tracks the possible local targets: a region is entered if some `call` or `jump` names
+one of its labels (looked up in the region map, `regionOf`, whether or not the name binds
+locally, so a replaceable definition's region counts as a possible target too), except a jump
+from within the region itself and a `call` of the region's entry label, which is the ABI call
+the region's `ret` returns to (an entry label of a region that can have `abiRet` is a global or
+weak function, which `abiCallee` accepts). For unresolved jumps this changes nothing, since they
+make the program indirect anyway.
+
+**The rule** these conditions instantiate: a region's `ret` may ignore the flags only if every
+edge that can reach the region from outside the program's locally bound control flow is an ABI
+call, made by a caller that does not observe the flags after the return, even when forwarded;
+for the targets the pass knows, also a call of the region's entry. The entry label is a
+condition on known targets, not a guarantee about every linked call. The pass checks it only
+for edges it can resolve: a `call` whose name is a label of the program (`regionOf`) and is
+not the region's entry marks the region `entered`. An unresolved ABI call (a name that does not
+bind locally) may be bound, under another name, to an interior label of a region. The pass does
+not see that edge. It assumes that such a call, being an ABI call, does not observe the returned
+flags: from this program, `refineAbiRet` checks that (it clears `abiRet` everywhere if the
+flags are live after one); from elsewhere, it is precondition 6. Each edge kind against the
+rule:
+
+| edge into a region | handled by |
+|---|---|
+| a `call` of its entry label, binding locally | an ABI call (the entry is a global or weak function); flags dead after it (`refineAbiRet`) |
+| a `call` of another of its labels | `entered` |
+| a `call` of a name that does not bind locally, an `abiCallee` | an ABI call of whatever it binds to, entry or interior label (assumed); flags dead after it, or `abiRet` cleared everywhere (`refineAbiRet`) |
+| a `call` of a name that does not bind locally, not an `abiCallee` | `indirect` |
+| a `call` through a GOT slot | as a direct `call` of its name (`callTarget?`) |
+| an indirect `call`, `call *%rax` | `indirect` |
+| a `jmp`/`jcc` from another region to a name that binds locally | `entered` |
+| a `jmp` to a name that does not bind locally, direct or through the GOT | `indirect` |
+| an indirect `jmp` | `indirect` |
+| a `ret` to a pushed value | excluded (precondition 2); also detected, defensively, as `indirect` (`pushedRet`) |
+| a `ret` to a forged return address | excluded (precondition 2) |
+| falling into it in its section, or from another code section | `Region.clean` |
+| another object's code | ABI edges only (precondition 5) |
+| an ABI call whose callee reads the flags on entry, or whose caller elsewhere observes the returned flags | excluded (precondition 6) |
+
+Every other `call` (of a local label or a local function) and every other `ret` (of a local
+helper, or of code reached by a `call` of a local label) keeps every flag live. For each chunk the
+pass turns this into `Config.abiCallees` and `Config.abiRet` (`Peephole.chunkConfig`); at the
+level of a Kraken program they are what `stopLive` reads, and both are empty by default.
+
+### What it rewrites
+
+The rules rewrite **windows** of one or two recognised instructions or jumps, never a label, a
+stop, or a `.loc`/`.cfi` between them. `out` is the set of flags live after the window, `next`
+the directive after it:
+
+| rule | window | becomes | side condition |
+|------|--------|---------|----------------|
+| `movZero` | `mov $0, %r` (32 or 64 bits) | `xorl %r32, %r32` | every flag dead |
+| `cmpZero` | `cmp $0, %r` | `test %r, %r` | AF dead |
+| `incDec` (`size` only) | `add $1`/`sub $1` | `inc`/`dec` | CF dead |
+| `incDec` (`size` only) | `add $-1`/`sub $-1` | `dec`/`inc` | CF and AF dead |
+| `leaAdd` | `mov %a, %d; add %b, %d` (64 bits, `d ≠ b`) | `lea (%a,%b), %d` (`(%b,%a)` if `b` is `%rsp`) | every flag dead |
+| `leaImm` | `mov %a, %d; add $k, %d` (64 bits, `k` a 32-bit displacement) | `lea k(%a), %d` | every flag dead |
+| `leaScaled` | `shl $k, %d; add %b, %d` (64 bits, `k ∈ 1..3`, `d ≠ b`, `d ≠ %rsp`) | `lea (%b,%d,2^k), %d` | every flag dead |
+| `leaAdd32`, `leaImm32`, `leaScaled32` | the same three with `movl`, `addl`, `shll` | `leal` with the 64-bit registers as base and index | every flag dead |
+| `movSelf` | `movq %r, %r` | nothing | none |
+| `movZext` | a 32-bit write of `%r32`, then `movl %r32, %r32` | the write | none |
+| `jmpNext` | `jmp l`, `next` is `l:` | nothing | none |
+| `jccJmp` | `jcc l₁; jmp l₂`, `next` is `l₁:` | `j¬cc l₂` | none |
+
+`add $-1`/`sub $-1` need AF dead as well as CF: `dec` sets AF on a borrow out of bit 4, `add $-1`
+on a carry out of bit 3 (SDM Vol. 1, 3.4.3.1); on `0x10` `dec` sets AF and `add $-1` clears it.
+(`PLAN.md` asks for CF dead only; the condition here is the exact one.) `cmp $0` clears AF and
+`test` leaves it undefined, hence `cmpZero`'s condition. `lea` writes no flag, and the `add` (and
+`shl`) it replaces write all six. `movl %r32, %r32` is not a no-op (it clears the upper half), so
+it is deleted only after a 32-bit write of the same register, which has cleared it already.
+The 32-bit `lea` forms compute the 64-bit address and keep its low 32 bits, which are the
+32-bit sum (`setWidth32_add`, `setWidth32_shl`), and write the register as every 32-bit write
+does (zero-extended).
+
+**Flag liveness** is tracked for every flag separately, AF and PF included. The planner
+(`Peephole.plan`, not trusted) computes it by a backward fixed point and chooses the windows
+greedily; the checker `Plan.ok` then verifies, at every directive, the liveness constraint of
+its kind (`KindLive`: a recognised instruction's live-in includes its live-out minus what it
+writes; a `jcc`'s includes the flags its condition reads, the fall-through's and the target's;
+a stop's includes the flags observed there), that every jump target's label is where the plan
+says, that every window is the rule's output, and that no label is defined twice (the plan's
+label indices name one definition each). Only a plan that passes is used
+(`Peephole.optimise`); `Plan.ok_valid` turns the checker's verdict into the propositions the
+proof uses.
+
+### The observation relation
+
+The theorems are about **runs to the next stop**: `Eventually (cstep S e) post init` is
+Kraken's `Eventually (step1 e) post init`, except that each step must execute a directive of
+positive size that is not a stop (`S`). Such a run executes no `call`, `ret`, memory access or
+other stop; it ends at an **exit**: a stop of positive size, or the end of the chunk.
+
+The **observation** at an exit compares states on everything (registers, vector registers,
+DF, the segment bases, the status flags, and, in `refines`, memory), except the flags `stopLive`
+leaves out: none, except all six status flags at a `call` of one of `Config.abiCallees` and at a
+`ret` under `Config.abiRet` (above; DF, which must be clear there, is always compared).
+
+The two theorems say different things about **memory**. `refines` starts both programs in the
+same state, so its conclusion includes memory: at the exit the output's state agrees with one
+the original reaches on memory too. `simulation` starts from states related by `AgreeD`, which
+lets the memories differ, and concludes `AgreeD` again at exits: it does not prove that the two
+memories agree, only that each run leaves its own memory unchanged on the way (`s'.dmem =
+s.dmem` and `st.data.dmem = m` in `SimPost`), since a run to the next stop makes no memory
+access. Dead flags
+elsewhere, and dead registers, are not ignored at exits: inside the chunk a rewrite may change
+flags that are dead, but at an exit the state is the one the original reaches, up to `stopLive`.
+
+**Code addresses are abstract**: the original and the output have any layouts (Kraken's
+`WellFormedLayout`: any positive instruction sizes), and the theorems relate them only at
+corresponding blocks (`Peephole.oStart`/`nStart`: the plan's blocks are the kept directives and
+the rewritten windows), in particular at every label.
+
+**The simulation** (`Peephole.simulation`, `LeanX86Asm/Peephole/Simulation.lean`) is the main
+statement. It needs no assumption that the original's runs terminate, and it allows the two
+runs' memories to differ:
+
+```lean
+theorem Peephole.simulation (hok : pl.ok cfg p = true) [WellFormedLayout p]
+    [WellFormedLayout pl.output] {j : Nat} (hj : j ≤ pl.blocks.length) (s u : MachineData)
+    (h : AgreeD (pl.L p.length (oStart pl.blocks j)) s u) :
+    Eventually (cstep (isStop pl.output) pl.output.toExecutable)
+      (SimPost cfg p pl j s u.dmem) ⟨u, pl.output.toExecutable.addrOf (nStart pl.blocks j)⟩
+
+-- AgreeD L s t: s and t are equal except for memory and the status flags outside L.
+-- SimPost cfg p pl j s m st: ∃ j' s' n, j' ≤ pl.blocks.length ∧
+--   Reach (isStop p) p.toExecutable n ⟨s, addrOf (oStart j)⟩ ⟨s', addrOf (oStart j')⟩ ∧
+--   st.pc = addrOf' (nStart j') ∧ s'.dmem = s.dmem ∧ st.data.dmem = m ∧
+--   ((IsExit p pl.blocks j' ∧ AgreeD (exitLive cfg pl.blocks j') s' st.data) ∨
+--    (0 < n ∧ AgreeD (pl.L p.length (oStart j')) s' st.data))
+```
+
+In words: put the original at the start of a block `j` in state `s` and the output at its block
+`j` in a state `u` that agrees with `s` on every register and on the flags live there, with any
+memory. Then every run of the output reaches (in finitely many steps: `Eventually`) the start of
+a block `j'` where the original has a run (`Reach`: `n` Kraken steps, each to a state that has
+every property all the successors of its step have) from block `j` to block `j'`, neither run has
+changed its memory (and no step of the original's run faults: `PStep` requires a step all of
+whose branches have successors), and either `j'` is an exit and the states agree there on everything observed
+there (memory apart: each run has its own), or the original's run took at least one step and the
+states are related again. Iterating it, every run of the output from related states is matched,
+segment by segment, by a run of the original: one that reaches the same exit in a state that
+agrees on what is observed there, or (if the output's run never reaches an exit) one that never
+does either, since every segment takes the original at least one step. In particular the two
+programs may be entered with different return addresses on the stack (each layout's own), as
+they are when the code before them has moved.
+
+`Peephole.refines` is the earlier, Eventually-to-Eventually form (from the same state, and only
+for runs of the original that all reach an exit):
+
+```lean
+theorem Peephole.refines {cfg : Config} {p : Program} {pl : Plan} (hok : pl.ok cfg p = true)
+    [WellFormedLayout p] [WellFormedLayout pl.output] (Q : Nat → MachineData → Prop)
+    {j₀ : Nat} (hj₀ : j₀ ≤ pl.blocks.length) (s : MachineData)
+    (h : Eventually (cstep (isStop p) p.toExecutable) (PostOld p pl.blocks Q)
+      ⟨s, p.toExecutable.addrOf (oStart pl.blocks j₀)⟩) :
+    Eventually (cstep (isStop pl.output) pl.output.toExecutable)
+      (PostNew cfg p pl.output pl.blocks Q)
+      ⟨s, pl.output.toExecutable.addrOf (nStart pl.blocks j₀)⟩
+```
+
+If every run of the original from block `j₀` in state `s` reaches an exit `j` in a state
+satisfying `Q j`, then every run of the output from its block `j₀` in the same state reaches the
+same exit `j` in a state that agrees with one satisfying `Q j` on everything observed there.
+`refines_label` is the same from a label `l` of the program to `l` in the output;
+`optimise_spec` says `Peephole.optimise` returns the program or the output of a plan the
+checker accepted; `optimiseChunk_spec` says the same of a chunk's Kraken program. Every rule
+is proved (`rewrite_sound`), and nothing is disabled; `simulation`, `refines` and
+`rewrite_sound` depend on `propext`, `Classical.choice` and `Quot.sound` only.
+
+What is **not** proved (PLAN's observation relation asks for more):
+
+* **Executing the stops.** The statements are about the runs between stops; they relate the
+  states at a stop, and the runs from the blocks after it, but not the step that executes the
+  stop. Chaining the segments of a function across its `call`s, `ret`s and memory accesses into a
+  whole-function statement would need, for every stop, that executing the same instruction at
+  different addresses, from states that agree but for memory holding each layout's code
+  addresses, gives states that agree in the same way; and, for `ret`, a memory relation that
+  tracks which stack slots hold corresponding return addresses. Kraken has neither lemma (it has
+  no statement that an instruction's semantics depends on its address only through `.`, labels
+  and `%rip`; `docs/KRAKEN.md`, milestone 9), and proving it for every instruction is outside
+  this milestone. So the composition of segments across stops is not proved.
+* **Code addresses in registers.** The relation lets memory differ but requires the registers to
+  be equal, so the theorem cannot relate states in which a register holds different values in
+  the two runs, for instance a code pointer (passed in from another object, or loaded from
+  memory) to code that the pass moved. The refusals above keep the program itself from forming
+  code addresses, but they do not stop a caller from passing one in, and the theorem does not
+  model the relocation of addresses in registers. The claim for such pointers (used only as a
+  branch or call target, naming a label, each reaches the corresponding code) is argued
+  informally, not proved (above).
+* **The ABI's flags.** With `Config.abiFlags`, the status flags at the calls and returns above may
+  differ: a callee that reads flags it did not set, or a caller that reads flags after such a
+  call, is outside the ABI and may see a difference. A function contract that promises more than
+  the ABI (the building blocks keep the status flags, for instance) is kept only with
+  `abiFlags := false`.
+* **The refusals** are a syntactic analysis, not a theorem: `simulation` is about one chunk's
+  Kraken program, and the claim that no other code depends on the chunk's layout rests on the
+  analysis above and on the six preconditions (no reads of code bytes and no addresses observed
+  as numbers but same-section differences, every `ret` to its `call`, outside code addresses
+  naming labels, declared data alignment, other objects entering only through ABI edges, ABI
+  callees not reading the flags on entry;
+  Kraken's data memory is apart from the program; above).
+
+### Tests
+
+`tests/PeepholeTests.lean` (`lake test`): every rule fires on a small function and is refused
+when its condition fails (a live flag, `d = b`, a `.loc` in the window, an escaping address);
+the refusals: the flags stay live at the `ret` of a local function, of a function another falls
+into or jumps into, and at a `call` of a local label, and are dead at a `call` of an external
+function and at the `ret` of a global one; each refusal is checked on a program that passes
+`check` and has another function with a rewritable self-move, so the refusal is observable: a
+jump table, `lea` of a code label, a data word or PC-relative word naming one, a read of code
+bytes, two code labels' addresses compared, an addend on a code label, a PC-relative word not at
+its table's offset, a `.long` difference of code labels within one function and opaque bytes
+in code (a raw short jump) each leave the whole program unchanged, and without them the control
+function's self-move is deleted. Codex's counterexamples, each refusing the program: a read
+through an alias just before a function, an alias across zero-padding `.align`, an alias across
+same-named `.text` fragments with another executable section between them, a `.long g - .` read
+as a value (`movl .Ltab(%rip)`), and a two-byte read (`movzwl`) through a one-byte `nop` into the
+next function; Codex's round 4: an absolute numeric load, a data word `.Lslot-256` pointing out
+of `.rodata`, `. - 256` in data and `.Lslot-1(%rip)` refuse the program (and `.Lslot+8`,
+`.Lslot+15(%rip)`, inside the fragment, do not), an indirect `jmp *%rdi` in a local helper or an
+indirect `call` keeps the flags live at `g`'s `ret` (and a direct return does not), and a read of
+the code bytes at a return address is, as documented, not detected (the precondition); Codex's
+round 5: a `pushq %rdi; ret` trampoline keeps the flags live at `g`'s `ret` (and a balanced
+`push`/`pop` does not), a distance from `.rodata` to `.data` refuses the program (and one within
+`.rodata` does not), and return-address arithmetic is, as documented, not detected; Codex's
+PR #20 review: a GOT `jmp` through an undefined name (`h = g` at link time) and a fall-through
+from the end of `.text` into `.text.g` keep the flags live at `g`'s `ret` (and a section ending
+in `ret` does not), as does a direct `jmp h@PLT` to an undefined name (and a `call h@PLT`
+does not), a `%fs:40` load does not refuse the program and `%gs:.Lanchor-256` does;
+Codex's PR #20 round 4: a direct jump to a weak `h` defined in the program, and to a
+default-visibility `h` under `pic`, keep the flags live at `g`'s `ret` (and the global `h` in
+an executable does not), a region with `jmp h` to a weak `h` is left as it is (and with a global
+`h` its self-move is deleted), and `%gs:x@dtpoff` refuses the program;
+Codex's PR #20 round 5: a `call` of a weak `.notype` `h` defined in the program (which the
+linker may bind to `g`) keeps the flags live at `g`'s `ret` (and a weak function `h` does not);
+Codex's PR #20 round 6: `g`'s flags forwarded to a caller that reads CF, through a private
+helper (`.Lh: call g; ret`), through a global `g2` only such a helper calls (two rounds of
+`refineAbiRet`), and through a helper's `call h@PLT` of an undefined name, keep the flags live
+at `g`'s `ret` (and a caller that returns at once does not);
+Codex's PR #20 round 7: `call g; call h; setb` with `h: ret` in the program, or `h` elsewhere,
+keeps the flags live at `g`'s `ret` (and `call g; call h; ret` does not);
+Codex's PR #20 round 8: with `h` elsewhere, a `movl $0, %ecx` before `call h@PLT; setb` is kept
+(the flags propagate across the call), and a chunk with `call g; ret` beside a chain of 70
+backward jumps to a flag read (past the old 64-pass limit) still lets `g`'s `ret` ignore the
+flags;
+Codex's round 6: two `lea`s of `.rodata` and `.data` addresses subtracted are, as documented, not
+detected (outside precondition 1); Codex's round 7: a `movaps .Lvec(%rip)` from `.rodata` with no
+`.align` is, as documented, not detected (outside precondition 4); and an exported label just before a function keeps the flags live at its `ret`. The positive controls
+match a successful `check` before asserting that the rewrite occurred, the alias-across-`.align`
+fixture uses an alignment that adds no padding, and the label difference within one function is
+a word in `.rodata` whose distance spans a deletable instruction. The
+**differential test** (PLAN, Testing item 5): 6000 random functions (forward jumps, labels, the
+rules' patterns in 32 and 64 bits, other register instructions, stack loads and stores as
+stops, a final `ret`), in four configurations (with and without `abiRet` and the size rules),
+run under Kraken's semantics (`Executable.step`, at `Program.fakeLayout`, so the two programs
+have different layouts) from random states, before and after the planner's plan: the stops
+reached must be the same stop sites (the original's directive index, the output's mapped back
+through the plan's blocks), in the same order, with states that agree on what is observed there,
+and both runs must return; most functions must change. Every program harness also runs its
+programs through the checked entry point `peephole`, as `--peephole` does (`LXA_PEEPHOLE=1`,
+`peepholeChecked` and `peepholeItems` in `LeanX86Asm.Interface`; `noabi` for the blocks harness,
+which checks that the status flags survive a call of a global function, more than the ABI asks;
+the data oracle's programs that do not pass the code-model check are left as they are, as
+`--peephole` would not see them, and the link oracle's negative samples likewise; the frames
+harness runs the whole program it prints, for a PIE, and its per-function hardening checks on
+the items as emitted; its generated functions contain nothing the rules rewrite, so one
+directed protected frame (dynamic, with an early return and `endbr64`) starts with a
+`movq %rbx, %rbx` outside every hardening pattern, which the pass must delete while the
+hardening checks still pass on what it emits; the atomics and TLS harnesses too, but not the atomics comparison with gcc, which checks
+the generator's text rather than a program's behaviour; the TLS programs other than `gen_ld.s`
+are unchanged (the general-dynamic padding prefixes are opaque bytes, and the static models
+have nothing to rewrite), so `gen_ld.s`, the local-dynamic accessors each starting with a
+self-move outside the TLS sequence, must lose every self-move, have its relocations and run,
+dlopen'ed), as does
+`tests/json/run.py` (every fixture and generated program again with `--peephole`, both as
+source and with `--emit=obj`); CI step "Harnesses with --peephole". There the linking harnesses
+run on the object path (`LXA_PEEPHOLE=1 tests/elf/run.sh quick`): every optimised program is
+written as source and as a direct object (`ElfOut.writeProgram`), the direct objects are linked
+and run, and `tests/elf/compare.py` compares each with `as`'s object for the optimised source,
+so the pass's output passes the ELF comparator as well; the data oracle compares both objects of
+each optimised program with its model. The jump harness checks each switch sample with its own target
+(CET and its landing pads where it prints the CET note): `off` and `endbr` samples must pass and
+go through `peephole`; `notrack` samples, whose tables reach labels without landing pads, must be
+rejected (a negative test) and are printed unchanged. Since their tables refuse the programs,
+the harness also checks one CET program with no table, an exported helper `jh_helper: endbr64;
+movq %rbx, %rbx; movq %rdi, %rax; addq %rsi, %rax; ret`: it must pass `check`, and under
+`LXA_PEEPHOLE` `peephole` must delete the self-move (it also folds the `mov; add` into a `lea`),
+so a `peephole` that silently does nothing fails. The helper is printed, assembled (it must have
+the IBT property and start with `endbr64`), linked under every code model with
+`-fcf-protection=full` and run, called directly and through a pointer, on edge cases and 1000
+pairs, `a` from a 64-bit LCG and `b` from splitmix64 (about half of the sums carry out of bit
+63, and the run requires some to). Under `LXA_PEEPHOLE` the harness also requires the printed
+helper to contain the folded `lea (%rdi,%rsi,1), %rax` and no `addq`, so the sums exercise the
+fold, and under `LXA_PEEPHOLE=noabi` (where the `ret` observes the flags `addq` sets) to keep
+`movq %rdi, %rax; addq %rsi, %rax` while still deleting the self-move. The encoding oracle has no programs
+to optimise.

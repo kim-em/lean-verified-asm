@@ -109,10 +109,30 @@ for name in pool pool-cet; do
   done
 done
 
+# The CET helper sample (a table-free program `peephole` changes under LXA_PEEPHOLE): it must
+# carry the IBT property, start with endbr64 and compute its sums, called directly and through a
+# pointer, in every code model.
+nhelper=0
+if asm helper; then
+  ibt helper.o || note "helper.o has no IBT property"
+  objdump -d helper.o | grep -A1 '<jh_helper>:' | grep -q endbr64 ||
+    note "jh_helper does not start with endbr64"
+  for cm in nonpic pie pic; do
+    if outs=$(link helper helper.o "$cm" helper-harness.c 1); then
+      for o in $outs; do notextrel "$o"; done
+      if [ $crtibt = 1 ]; then
+        for o in $outs; do ibt "$o" || note "$o has no IBT property"; done
+      fi
+      run "./${outs##* }"; nhelper=$((nhelper + 1))
+    else note "linking helper ($cm) failed"; head -5 ld.err; fi
+  done
+fi
+
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
   echo "jump-harness: ok ($mode, seed $seed: $count switches in $nsw linked programs" \
     "(abs: nonpic; rel: nonpic, pie, pic; CET off/notrack/endbr); $nloads constant loads" \
-    "($n4 float + $n8 double pool entries) in $npool linked programs; no TEXTREL)"
+    "($n4 float + $n8 double pool entries) in $npool linked programs; the CET helper in" \
+    "$nhelper; no TEXTREL)"
 fi
 exit $fail

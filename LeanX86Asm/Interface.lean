@@ -8,6 +8,7 @@ import LeanX86Asm.Program.LandingPads
 import LeanX86Asm.Json.Program
 import LeanX86Asm.Program.Hardening
 import LeanX86Asm.Frame.Code
+import LeanX86Asm.Peephole.Pass
 import LeanX86Asm.Elf.Object
 
 /-!
@@ -16,9 +17,10 @@ import LeanX86Asm.Elf.Object
 ```
 check        : Target → Program x86_64 → Except (Array Error) CheckedProgram
 print        : CheckedProgram → String
-emit         : Target → Program x86_64 → Except (Array Error) String
+emit         : Target → Program x86_64 → (peephole : Bool := false) → Except (Array Error) String
 encodeObject : CheckedProgram → Except Error ByteArray
-emitObject   : Target → Program x86_64 → Except (Array Error) ByteArray
+emitObject   : Target → Program x86_64 → (peephole : Bool := false) → Except (Array Error) ByteArray
+peephole     : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgram
 ```
 
 A `Target` says what the output is for: the code model, the enabled CPU features, CET, and
@@ -423,23 +425,89 @@ for the failure call. -/
 def Target.fnOptions (t : Target) : Frame.FnOptions :=
   { endbr := t.cet, codeModel := t.codeModel }
 
-/-- `check`, then `print`. -/
-def emit (t : Target) (p : Program x86_64) : Except (Array Error) String :=
-  print <$> check t p
+/-! ## The peephole pass -/
 
-/-- `check`, then `encodeObject`. -/
-def emitObject (t : Target) (p : Program x86_64) (compDir : Option String := none) :
-    Except (Array Error) ByteArray := do
+open Interface in
+/-- **Code whose numeric address escapes**, for which the peephole pass leaves the whole program
+unchanged: the unnamed code addresses `unnamedCodeAddresses` reports, and `Peephole.refusesAll`:
+any reference to a code label other than as the direct target of a `jmp`, `jcc` or `call` (data
+words of every shape, jump tables, `lea`, immediates, memory operands, GOT references,
+arithmetic), and opaque bytes in code. -/
+def peepholeEscapes (p : Program x86_64) : Bool :=
+  !(unnamedCodeAddresses p).isEmpty || Peephole.refusesAll p
+
+/-- **The peephole pass** (`--peephole`; `docs/ASM.md`, "The peephole pass"): the program with
+every code chunk optimised (`Peephole.optimiseProgram`), checked again for the same target. The program is returned
+unchanged when the whole program is refused (`peepholeEscapes`) or when the
+optimised program does not pass `check` (a rewrite can, for instance, change the shape the
+stack-protector check looks for). -/
+def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram :=
+  if peepholeEscapes c.program then c else
+  match check c.target (Peephole.optimiseProgram cfg c.program c.target.codeModel) with
+  | .ok c' => c'
+  | .error _ => c
+
+/-- **The peephole pass for the test harnesses**: under `LXA_PEEPHOLE` (`peepholeFromEnv`), the
+program after `check` and `peephole`, the path `--peephole` takes; the program unchanged
+otherwise. It is an error for the program not to pass `check`, unless `lenient` (then, as
+`--peephole` would not see it, the program is returned unchanged). -/
+def peepholeChecked (t : Target) (p : Program x86_64) (lenient : Bool := false) :
+    IO (Program x86_64) := do
+  match ← peepholeFromEnv with
+  | none => return p
+  | some cfg =>
+    match check t p with
+    | .ok c => return (peephole c cfg).program
+    | .error es =>
+      if lenient then return p else
+      throw <| IO.userError s!"LXA_PEEPHOLE: the program does not pass check: {es.toList.take 3 |>.map toString}"
+
+/-- `peepholeChecked` on the items of one function `name` (global, of type `function`), for the
+harnesses that print functions on their own: the program has the items and the function's
+symbol, and every name the items refer to without defining it is an external symbol (hidden, so
+that direct references to it pass the code-model check, as they link in the harnesses). -/
+def peepholeItems (t : Target) (name : String) (items : List (Item x86_64)) :
+    IO (List (Item x86_64)) := do
+  if (← peepholeFromEnv).isNone then return items
+  let endL := s!".Lpeephole_end_{name}"
+  let defined := items.filterMap fun it => match it with
+    | .kraken (.label l) => some l
+    | _ => none
+  let refs := items.flatMap fun it => match it with
+    | .kraken (.instr i) => X86.instrRefs i
+    | .kraken (.word _ e) => X86.constRefs e
+    | _ => []
+  let ext := (refs.filter (!defined.contains ·)).eraseDups.map fun l =>
+    ({ name := l, visibility := .hidden } : Symbol)
+  let fn : Symbol := { name, type := .function, definition := some (.atLabel (.untilLabel endL)) }
+  let p : Program x86_64 :=
+    { sections := [{ name := .text, items := items ++ [.kraken (.label endL)] }],
+      symbols := fn :: ext }
+  match (← peepholeChecked t p).sections with
+  | [s] => return s.items.filter fun
+    | .kraken (.label l) => l != endL
+    | _ => true
+  | _ => throw <| IO.userError "peepholeItems: the pass changed the sections"
+
+/-- `check`, then `print` (after the peephole pass under `peephole`). -/
+def emit (t : Target) (p : Program x86_64) (peephole : Bool := false) :
+    Except (Array Error) String :=
+  (fun c => print (if peephole then LeanX86Asm.peephole c else c)) <$> check t p
+
+/-- `check`, then `encodeObject` (after the peephole pass under `peephole`). -/
+def emitObject (t : Target) (p : Program x86_64) (compDir : Option String := none)
+    (peephole : Bool := false) : Except (Array Error) ByteArray := do
   let c ← check t p
+  let c := if peephole then LeanX86Asm.peephole c else c
   match encodeObject c compDir with
   | .ok b => .ok b
   | .error e => .error #[e]
 
 /-- Decode JSON text, then `emit`. Decoding errors are a single message. -/
-def emitJson (t : Target) (s : String) : Except (Array String) String :=
+def emitJson (t : Target) (s : String) (peephole : Bool := false) : Except (Array String) String :=
   match Program.fromJsonString s with
   | .error e => .error #[e]
-  | .ok p => match emit t p with
+  | .ok p => match emit t p peephole with
     | .ok out => .ok out
     | .error es => .error (es.map toString)
 
@@ -460,6 +528,34 @@ theorem check_ok {t : Target} {p : Program x86_64} {c : CheckedProgram} (h : che
   split at h
   · cases h; exact ⟨rfl, rfl⟩
   · cases h
+
+/-- The pass keeps the target. -/
+theorem peephole_target (c : CheckedProgram) (cfg : Peephole.Config) :
+    (peephole c cfg).target = c.target := by
+  unfold peephole
+  split
+  · rfl
+  · split
+    · rename_i hc
+      exact (check_ok hc).1
+    · rfl
+
+/-- The pass returns the program, or the program optimised chunk by chunk, when the whole
+program is not refused: each chunk's Kraken program is then the input's or a checked plan's
+output (`Peephole.optimiseChunk_spec`), which simulates it (`Peephole.simulation`,
+`Peephole.refines`). -/
+theorem peephole_program (c : CheckedProgram) (cfg : Peephole.Config) :
+    (peephole c cfg).program = c.program ∨
+      (peepholeEscapes c.program = false ∧
+        (peephole c cfg).program = Peephole.optimiseProgram cfg c.program c.target.codeModel) := by
+  unfold peephole
+  split
+  · exact .inl rfl
+  · split
+    · rename_i hne _ _ hc
+      exact .inr ⟨Bool.eq_false_iff.mpr hne, (check_ok hc).2⟩
+    · exact .inl rfl
+
 
 namespace CheckedProgram
 

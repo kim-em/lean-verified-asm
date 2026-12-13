@@ -370,6 +370,69 @@ H7. **No TCB model.** `%fs`-relative accesses are plain memory at `fsBase + disp
     a separation-logic cell the contracts take as a hypothesis (`Slot g (fsBase + 0x28)`), and
     nothing says it is constant for the thread.
 
+## Kraken gaps found by milestone 9
+
+The peephole pass and its refinement theorem (`LeanX86Asm.Peephole`). None blocked a theorem;
+each is a candidate fork change.
+
+P1. **No inversion of a step.** Kraken has `step_at`/`eventually_of_interp` (a step *from* the
+    address of directive `k` is that directive's semantics) but nothing in the other direction:
+    given `step1 e st P`, which directive ran. A simulation between two programs needs it.
+    `Peephole.cstep_inv` derives it from `Program.mem_directivesAtAddress` and
+    `Program.directivesAtAddress_addrOf`; a fork lemma `step1_inv` (a step from `pc` either
+    executes the unique directive of positive size at `pc`, or, when there is none, stays
+    where it is) would serve every such proof.
+P2. **A step where no directive of positive size starts is a stutter.** `Directives.interp []`
+    returns to the same state (at the end of a program, or between directives), so `step1`
+    holds there with `P` the current state. `Eventually` cannot be proved through it (the
+    relation is inductive), but a relation on runs cannot tell "stuck" from "stepped". The
+    pass's runs (`cstep`) require a directive of positive size, not a stop. Candidate:
+    `unimplemented` (or an explicit fault) when no directive starts at `pc`.
+P3. **`BEq` instances that are not lawful.** `Reg64`, `Directive` and others derive `BEq`
+    separately from `DecidableEq`, so `a == b = true` does not give `a = b` (`eq_of_beq` has no
+    `LawfulBEq` instance); the pass's checks use `decide (a = b)`. Candidate: derive only
+    `DecidableEq` (whose `BEq` is lawful), or add `LawfulBEq` instances.
+P4. **Shift counts through a private matcher.** `ShiftCountExpr.interpMasked` matches on the
+    width with its own matcher, so a definition with the same `match` does not unfold to it;
+    `Peephole.shiftCount` is defined through Kraken's function (with an `rfl` lemma). The same
+    holds for `AddrExpr.interp` (`Peephole.leaValue`). Candidate: equation lemmas for
+    immediate shift counts and register-only addresses.
+P5. **No evaluator with fuel.** `Executable.eval` is `partial` and stops only on a predicate,
+    so a test cannot observe the states at intermediate stops or bound a run. The differential
+    test steps with `Executable.step` and `Effects.run` itself. Candidate: `Executable.evalN`
+    returning the trace, with fuel.
+P6. **No position independence of an instruction's semantics.** Nothing says that
+    `Directives.interp (.instr i) s ⟨a, b⟩` depends on the instruction's address range
+    `⟨a, b⟩` and on the labels only through `.`, the labels `i` names and `%rip`-relative
+    operands. Chaining the pass's segments across a stop (the stop runs at different addresses
+    in the two layouts, from states whose memories hold each layout's return addresses) needs
+    it for every instruction, together with a memory relation that tracks which stack slots
+    hold corresponding code addresses. `Peephole.simulation` therefore stops at stops
+    (`docs/ASM.md`, "The observation relation"). Candidate: a congruence lemma for
+    `Instr.interp` under a change of address and labels for instructions without `.` or
+    labels, and a `call`/`ret` pair lemma (`ret` after `call` returns to `b`).
+P7. **Parser tokens that capture identifiers.** `Kraken.X64.Parser` declares `.long` and
+    `.align` as tokens, so in any file that imports it (transitively, e.g. through
+    `LeanX86Asm.Interface`) `.longDouble` and `.align k` (constructors in dot notation) stop
+    parsing as identifiers. The calls harness and the data oracle spell those
+    constructors with their type (`Scalar.longDouble`, `Exp.align`). Candidate: scoped syntax
+    for the assembler parser.
+P8. **Code is not in data memory.** Instructions are fetched from the program by address
+    (`directivesAtAddress`), loads and stores use `dmem`, and nothing ties `dmem` at a code
+    address to the code's encoding (a load there is `nonmem_load` unless `dmem` holds the
+    address, with arbitrary contents). A rewrite that changes code bytes or code addresses is
+    invisible to the model where the program reads them, so the pass's claim assumes the
+    program never reads its own code bytes and never observes any address as a number except
+    the difference of two addresses in one data section (code addresses, return addresses read
+    from the stack, cross-section distances and absolute values excluded; a code address may
+    only be passed back, opaque, to a branch or call), that every `ret` returns after its
+    `call`, that every code address from outside names a label of the program, and that data
+    alignment the program relies on is declared with `.align` (`docs/ASM.md`, "Regions, chunks
+    and refusals"). The simulation relates only equal registers, so it cannot relate states
+    whose pointer values differ (a code pointer to code the pass moved); that case is argued
+    informally. Candidate: an option to place a layout's encoding in `dmem`
+    (read-only), with the encoder's bytes, and P6's memory relation for return addresses.
+
 ## Kraken gaps found by milestone 12
 
 None. The object writer (`LeanX86Asm.Elf`) uses Kraken's AST, through this repository's
