@@ -32,6 +32,10 @@
       and running the direct objects, unwinding included. The nightly job runs it in `long`
       mode.
 
+    `tests/elf/selftest.py` checks that the comparator tells apart objects that link
+    differently: RELA linkage, GOT targets, DWARF relocations, the CET note flags, the CIE
+    pointer encoding, and section order.
+
     With `as` 2.41 every compared section is byte-identical, `.eh_frame`, `.debug_line` and
     `.debug_aranges` included. Relocation lists match in order, and so do the section
     headers.
@@ -43,7 +47,9 @@
     - no `DW_TAG_subprogram` DIEs, which `as` 2.41 adds;
     - the producer string, and `DW_AT_comp_dir` only when given (the CLI gives its working
       directory);
-    - no `x86 ISA used` property note.
+    - no `x86 ISA used` property note;
+    - branch sizes in rare layouts dense with relaxable branches and alignments (8 of 4100
+      random programs; `as` widens one branch that fits; docs/ASM.md, "Known differences").
   - **Not covered:** the encoding oracle's single-instruction cases are compared with `as` by
     that oracle, not through objects. `as` stays the default path (`--emit=asm`).
 
