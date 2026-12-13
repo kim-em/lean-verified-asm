@@ -14,10 +14,14 @@
 #     non-CET one. Linked with C compiled -fcf-protection=full the outputs keep exactly those
 #     bits; adding one C object compiled -fcf-protection=none clears IBT and SHSTK (the property
 #     is ANDed over the inputs, as the psABI says). The linked-output checks need a C runtime
-#     carrying the property and are skipped (with a note) otherwise.
+#     carrying the property and are skipped (with a note) otherwise; the clearing check is
+#     skipped (with a note) when the same link without the -fcf-protection=none object lacks
+#     the bits.
 #  3. Indirect branch targets (check.py ibt, on the linked CET and incompatible outputs, the
 #     tables in the latter): every generated
-#     function and the C function passed by pointer start with endbr64, every indirect branch
+#     function and the C function passed by pointer (in the executable that defines it, in
+#     every model; a copy compiled without endbr64 must be refused) start with endbr64, every
+#     indirect branch
 #     in generated code is notrack, a function-pointer call, or the dispatch of a table whose
 #     entries all land on endbr64, and IBT PLT entries start with endbr64. The programs run
 #     (CET or not, -fcf-protection or not; endbr64 is a NOP without CET).
@@ -102,24 +106,41 @@ for cm in nonpic pie pic; do
   feature incompat-$cm.o "IBT"
   feature nocet-$cm.o none
   # 2, 3: CET program, linked with -fcf-protection=full C.
+  base=none
   if outs=$(link $cm cet-$cm cet-$cm.o ${drv}nofp_full.o); then
     for o in $outs; do
       check "$o: GNU_STACK" $chk gnu-stack-bin "$o"
     done
     lib=${outs%% *}
+    base=$($chk feature "$lib")
     [ "$crt" = "IBT, SHSTK" ] && feature "$lib" "IBT, SHSTK"
     check "$lib: indirect branch targets" $chk ibt "$lib" cet-names.txt /dev/null
-    if [ $cm != pic ]; then
-      check "cet-$cm: C function passed by pointer" $chk ibt "$lib" /dev/null /dev/null c_twice
-    fi
+    # The C function the generated code calls by pointer (in pic, through its GOT slot from
+    # the library): checked in the binary that defines it, the executable in every model.
+    exe=${outs##* }
+    check "$exe: C function passed by pointer" $chk ibt "$exe" /dev/null /dev/null c_twice
     driver cet "./cet-$cm"
   else bad "linking cet-$cm"; fi
-  # ... with one -fcf-protection=none object: the bits are cleared.
+  # ... and the same check refuses a c_twice without endbr64 (C compiled -fcf-protection=none).
+  if outs=$(link $cm cetc0-$cm cet-$cm.o ${drv}nofp_none.o); then
+    exe=${outs##* }
+    if $chk ibt "$exe" /dev/null /dev/null c_twice >/dev/null 2>&1; then
+      bad "$exe: c_twice compiled without endbr64 passed the landing-pad check"
+    else ok; fi
+  else bad "linking cetc0-$cm"; fi
+  # ... with one -fcf-protection=none object: the bits are cleared. Meaningful only when the
+  # same link without it (the baseline, the output holding the generated code: the library in
+  # pic) has both bits; otherwise it is skipped (the C runtime or startup objects already
+  # clear them).
   if [ $cm = pic ]; then outs=$(LIBEXTRA=cf_none.o link $cm cetnone-$cm cet-$cm.o ${drv}nofp_full.o)
   else outs=$(link $cm cetnone-$cm cet-$cm.o ${drv}nofp_full.o cf_none.o); fi || bad "linking cetnone-$cm"
   if [ -n "$outs" ]; then
     f=$($chk feature "${outs%% *}")
-    case $f in *IBT*|*SHSTK*) bad "${outs%% *}: x86 feature '$f' with a -fcf-protection=none input" ;; *) ok ;; esac
+    if [ "$base" != "IBT, SHSTK" ]; then
+      echo "note: cetnone-$cm: skipped (the baseline ${lib:-?} has x86 feature '$base', not IBT, SHSTK)"
+    else
+      case $f in *IBT*|*SHSTK*) bad "${outs%% *}: x86 feature '$f' with a -fcf-protection=none input" ;; *) ok ;; esac
+    fi
   fi
   [ -n "$outs" ] && driver cet "./cetnone-$cm"
   # The incompatible function: IBT only, also when linked.

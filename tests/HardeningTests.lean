@@ -90,6 +90,10 @@ def callFail : _root_.Program :=
 /-- A call through `f`'s GOT slot, `call *f@GOTPCREL(%rip)` (`CodeModel.call` for a name defined
 elsewhere). -/
 def callGot (f : Kraken.Label) : _root_.Program := CodeModel.call .pie true f
+/-- `call *f@GOTPCREL(%eip)`: the GOT form at a 32-bit address size (the slot's address is
+truncated). -/
+def callGotEip (f : Kraken.Label) : _root_.Program :=
+  [.instr (.regular .W32 .W64 (.call (.mem (Emit.ripRel (.sym .got f))) false) false)]
 
 /-- The protector issues' reasons at the first `jmp` of the first section. -/
 def atJmp (p : Program x86_64) : List String :=
@@ -390,13 +394,56 @@ def run : T Unit := do
   -- the GOT to `__stack_chk_fail` is the failure call (it does not return).
   check "shstk: call through the GOT" (why (raw "g" (⸨prog| pushq %rbx ⸩ ++ callGot "ext" ++
     ⸨prog| popq %rbx; ret ⸩)) == [])
-  check "shstk: call through the GOT to a local label" (refuses (raw "g" (callGot ".Lhelper" ++
-    ⸨prog|
+  -- The call-site issue, and no code-reference issue for its `@GOTPCREL` as well.
+  let gotLocal := why (raw "g" (callGot ".Lhelper" ++ ⸨prog|
       ret
     .Lhelper:
-      ret ⸩)) "a code label that is not a function entry")
-  check "shstk: call through the GOT to __stack_chk_fail does not return" (why (raw "g"
-    (⸨prog| subq $8, %rsp ⸩ ++ callGot "__stack_chk_fail")) == [])
+      ret ⸩))
+  check "shstk: call through the GOT to a local label"
+    (has gotLocal "a code label that is not a function entry" &&
+      !has gotLocal "refers to the code address")
+  -- Both sides of the code-reference filter, for a function entry `h` of this program: a call
+  -- through its GOT slot is a named call (accepted); a load of its GOT slot takes its address
+  -- by a form `entryRef` does not accept (refused).
+  check "shstk: call through the GOT to a local function entry" (why (rawWith "g" (⸨prog|
+      pushq %rbx ⸩ ++ callGot "h" ++ ⸨prog|
+      popq %rbx
+      ret
+    h:
+      ret ⸩) [] ["h"]) == [])
+  check "shstk: a GOT load of a local function entry" (refuses (rawWith "g" (Emit.loadSeq .got "h" .rax ++
+    ⸨prog|
+      ret
+    h:
+      ret ⸩) [] ["h"]) "refers to the code address")
+  -- At a 32-bit address size the GOT form is an unknown indirect call (the truncated slot
+  -- address need not be `f`'s slot), also for `__stack_chk_fail`.
+  check "shstk: call through the GOT at a 32-bit address size" (refuses (raw "g" (⸨prog|
+      pushq %rbx ⸩ ++ callGotEip "ext" ++ ⸨prog| popq %rbx; ret ⸩)) "an indirect call")
+  check "protector: no failure call through the GOT at a 32-bit address size"
+    ((Hardening.protectorIssues (raw "g" (⸨prog|
+      subq $24, %rsp
+      movq %fs:40, %r11
+      movq %r11, 8(%rsp)
+      xorl %r11d, %r11d
+      movq 8(%rsp), %r11
+      xorq %fs:40, %r11
+      jne .Lf
+      addq $24, %rsp
+      ret
+    .Lf: ⸩ ++ callGotEip "__stack_chk_fail"))).length == 1)
+  -- The failure call does not return: `.Lok` is reached only by the jump, at the entry depth,
+  -- and its `ret` is accepted. The same code with a returning call (`ext`) also falls into
+  -- `.Lok` with `%rsp` 8 bytes lower, a conflicting join: refused.
+  let afterCall (f : Kraken.Label) : Program x86_64 := raw "g" (⸨prog|
+      testq %rdi, %rdi
+      je .Lok
+      subq $8, %rsp ⸩ ++ callGot f ++ ⸨prog|
+    .Lok:
+      ret ⸩)
+  check "shstk: call through the GOT to __stack_chk_fail does not return"
+    (why (afterCall "__stack_chk_fail") == [])
+  check "shstk: a returning call through the GOT falls through" (why (afterCall "ext") != [])
   check "protector: the failure call through the GOT" ((Hardening.protectorIssues (raw "g" (⸨prog|
       subq $24, %rsp
       movq %fs:40, %r11
@@ -541,7 +588,26 @@ def run : T Unit := do
       movq %rax, 8(%rsp)
       leave
       ret ⸩)) "writes the return-address slot, or may")
+  -- The subtraction is bounded (`cmpq $N, %rdi; jb`), so `%rsp` only moves down and the
+  -- mark's slot stays in the live frame.
   check "shstk: release of an intact mark" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rdi
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      subq %rdi, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) == [])
+  -- An unbounded subtraction may move `%rsp` anywhere, above the mark's slot included: the
+  -- mark is dropped and the release restores an unknown depth.
+  check "shstk: release after an unbounded subtraction" (refuses (raw "g" ⸨prog|
       pushq %rbp
       movq %rsp, %rbp
       subq $48, %rsp
@@ -550,7 +616,20 @@ def run : T Unit := do
       movq -48(%rbp), %rsp
       movq %rax, 8(%rsp)
       leave
-      ret ⸩) == [])
+      ret ⸩) "writes the return-address slot, or may")
+  -- A mark whose slot an upward move of `%rsp` deallocates is stale (a signal frame may
+  -- overwrite the slot): the release from it restores an unknown depth, so the final
+  -- `addq`/`popq`/`ret` are refused instead of passing at the depth the mark recorded.
+  check "shstk: release of a mark whose slot was deallocated" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $16, %rsp
+      movq %rsp, -8(%rbp)
+      addq $16, %rsp
+      movq -8(%rbp), %rsp
+      addq $16, %rsp
+      popq %rbp
+      ret ⸩) != [])
   -- (P1) A call may write the caller's outgoing arguments: every mark is forgotten (here one
   -- saved in the first outgoing-argument slot, `(%rsp)` = `-40(%rbp)`).
   check "shstk: mark in an outgoing-argument slot across a call" (refuses (raw "g" (⸨prog|
@@ -810,8 +889,13 @@ def run : T Unit := do
       subq $48, %rsp ⸩ ++ save.map .instr ++ ⸨prog|
       movq %fs:40, %r11
       movq %r11, 8(%rsp)
+      cmpq $4096, %rdi
+      jb .Lsub
+      jmp .Lchk
+    .Lsub:
       subq %rdi, %rsp
       movq -48(%rbp), %rsp
+    .Lchk:
       movq 8(%rsp), %r11
       xorq %fs:40, %r11
       jne .Lf
@@ -820,6 +904,30 @@ def run : T Unit := do
   let saveAt (as : Width) : Instr := .regular as .W64 (.mov
     (.mem ⟨some (.reg .rbp), none, .int64 (-48), none⟩) (.regOrMem (.reg (.low .rsp .W64)))) false
   check "protector: mark from a 64-bit store" (pissues (markProt [saveAt .W64]) == 0)
+  -- A call into local code that is not a function entry (here just before a valid check) is
+  -- not followed by the protector scan, which would otherwise credit the `ret` there with the
+  -- caller's state: an issue, also when the call goes through the GOT.
+  let localCheck (call : _root_.Program) : Program x86_64 := raw "g" (⸨prog|
+      subq $24, %rsp
+      movq %fs:40, %r11
+      movq %r11, 8(%rsp)
+      xorl %r11d, %r11d ⸩ ++ call ++ ⸨prog|
+    .Lx:
+      movq 8(%rsp), %r11
+      xorq %fs:40, %r11
+      jne .Lf
+      addq $24, %rsp
+      ret
+    .Lf: ⸩ ++ callFail)
+  let intoLocal (p : Program x86_64) : Bool :=
+    has ((Hardening.protectorIssues p).map (·.2)) "a call into local code"
+  check "protector: a call into local non-entry code" (intoLocal (localCheck ⸨prog| call .Lx ⸩))
+  check "protector: a GOT call into local non-entry code" (intoLocal (localCheck (callGot ".Lx")))
+  check "protector: a call to an unnamed address"
+    (intoLocal (localCheck [.instr (.regular .W64 .W64 (.call (.rel (.sub (.add (.label ".Lx")
+      (.int64 1)) .after_current_instruction)) false) false)]))
+  check "protector: a call to a function defined elsewhere is not into local code"
+    (!intoLocal (localCheck callExt))
   check "protector: no mark from a 32-bit address-size store"
     (pissues (markProt [saveAt .W32]) == 1)
   let rel32 : Instr := .regular .W32 .W64 (.mov (.reg (.low .rsp .W64))

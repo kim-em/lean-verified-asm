@@ -38,8 +38,9 @@ Each body:
 
 After the random cases come directed ones (`directedCases`): two live cases, two nested-mark
 cases (a second mark taken with an allocation live, checked against the slot located from the
-body's `%rsp` saved in `frames_sp`), four early-return cases with nontrivial frames (so early
-returns run whatever the count and seed; the dynamic one returns with a block live), and quiet dynamic leaf frames of about a page, whose
+body's `%rsp` saved in `frames_sp`), five early-return cases with nontrivial frames (so early
+returns run whatever the count and seed; the two dynamic ones return with a block live, the
+second protected), and quiet dynamic leaf frames of about a page, whose
 allocations are where a skipped probe shows. Then `gen_ovf0` and `gen_ovf1` ask
 `Frame.dynAlloc` for sizes that would wrap `%rsp` (all ones, and `%rsp - 8` with a 32-byte
 offset); they must trap before `%rsp` moves.
@@ -546,7 +547,13 @@ def directedCases : List Case :=
     { cfg := { dynamic := true, saved := [CalleeSaved.r13],
                slots := [{ size := 16 }, { size := 8, purpose := .spill }] }
       markSlot := some 1, cycles := [{ size := 300, log2Align := 4 }], early := true,
-      earlyLive := true }]
+      earlyLive := true },
+    -- The same, protected (its early epilogue checks the canary with the block live, and
+    -- branches to the shared failure call) and starting with `endbr64`.
+    { cfg := { dynamic := true, saved := [CalleeSaved.r13], stackProtector := true,
+               slots := [{ size := 16 }, { size := 8, purpose := .spill }] }
+      markSlot := some 1, cycles := [{ size := 300, log2Align := 4 }], early := true,
+      earlyLive := true, endbr := true }]
   lives ++ nests ++ earlies ++ (List.range 16).map fun k =>
     -- Frames just under and just over a page, the mark slot on either side of the big slot.
     let big : SlotSpec := { size := 2900 + 617 * (k / 2) }

@@ -157,17 +157,72 @@ def parse_int(text):
     return -value if neg else value
 
 
-def disassemble(exe):
-    """Return {function: [(addr, mnemonic, operands)]} for the generated functions."""
+def generated(name):
+    return name.startswith("gen_f") or name in ("gen_ovf0", "gen_ovf1")
+
+
+# Instruction prefixes objdump prints as separate tokens. They do not change what these
+# instructions do to the tracked state, except `addr32`, which is only stripped before a
+# `call` or `jmp` (where ld writes it when it relaxes a GOT call to a direct one).
+PREFIXES = ("notrack", "bnd", "data16", "cs", "ds")
+CALL_RELOCS = ("R_X86_64_PLT32", "R_X86_64_PC32", "R_X86_64_GOTPCRELX",
+               "R_X86_64_REX_GOTPCRELX", "R_X86_64_GOTPCREL")
+
+
+def strip_prefixes(mnem, rest):
+    while True:
+        if mnem in PREFIXES or (mnem == "addr32" and re.match(r"(call|jmp)", rest)):
+            parts = rest.split(None, 1)
+            if not parts:
+                return mnem, rest
+            mnem, rest = parts[0], parts[1] if len(parts) > 1 else ""
+        else:
+            return mnem, rest
+
+
+def call_relocs(obj):
+    """{(function, offset): symbol} for the calls of the generated functions in the object file
+    `obj`, from its relocations: a call's callee is the symbol of a call relocation (PC32,
+    PLT32, or GOTPCREL[X] for a call through the GOT slot) with addend -4 in it. This is the
+    callee as assembled, which the linker's relaxations (`addr32 call f`) keep."""
+    out = subprocess.run(["objdump", "-dr", "--no-show-raw-insn", obj],
+                         check=True, capture_output=True, text=True).stdout
+    callees, cur, start, last = {}, None, 0, None
+    for line in out.splitlines():
+        m = re.match(r"^([0-9a-f]+) <(.*)>:$", line)
+        if m:
+            cur = m.group(2) if generated(m.group(2)) else None
+            start, last = int(m.group(1), 16), None
+            continue
+        if cur is None:
+            continue
+        r = re.match(r"^\s+[0-9a-f]+:\s+(R_X86_64_\w+)\s+(\S+)$", line)
+        if r:
+            sym = re.fullmatch(r"([A-Za-z_.][\w.]*)-0x4", r.group(2))
+            if last is not None and last[1] and r.group(1) in CALL_RELOCS and sym:
+                callees[(cur, last[0])] = sym.group(1)
+            continue
+        m = re.match(r"^\s+([0-9a-f]+):\s+(\S+)\s*(.*)$", line)
+        if m:
+            mnem, _ = strip_prefixes(m.group(2), m.group(3).split("#")[0].strip())
+            last = (int(m.group(1), 16) - start, mnem.startswith("call"))
+    return callees
+
+
+def disassemble(exe, callees):
+    """Return {function: [(addr, mnemonic, operands)]} for the generated functions. A call's
+    operands end with `;callee=f` when the object file's relocations name its callee
+    (`call_relocs`)."""
     out = subprocess.run(
         ["objdump", "-d", "--no-show-raw-insn", exe],
         check=True, capture_output=True, text=True).stdout
-    funcs, cur = {}, None
+    funcs, cur, start = {}, None, 0
     for line in out.splitlines():
         m = re.match(r"^([0-9a-f]+) <(.*)>:$", line)
         if m:
             name = m.group(2)
-            cur = name if name.startswith("gen_f") or name in ("gen_ovf0", "gen_ovf1") else None
+            cur = name if generated(name) else None
+            start = int(m.group(1), 16)
             if cur:
                 funcs[cur] = []
             continue
@@ -176,6 +231,7 @@ def disassemble(exe):
         m = re.match(r"^\s+([0-9a-f]+):\s+(\S+)\s*(.*)$", line)
         if m:
             text = m.group(3)
+            mnem, text = strip_prefixes(m.group(2), text)
             ops = text.split("#")[0].strip()
             # A %rip-relative operand: `@ADDR(%rip)`, with the effective address from objdump's
             # comment, so stores to C globals can be tracked by address. Without the comment
@@ -183,13 +239,11 @@ def disassemble(exe):
             eff = re.search(r"#\s*([0-9a-f]+) <", text)
             if eff and "(%rip)" in ops:
                 ops = re.sub(r"-?(?:0x)?[0-9a-f]*\(%rip\)", "@" + eff.group(1) + "(%rip)", ops)
-            # A call through a GOT slot (`call *f@GOTPCREL(%rip)`, as `CodeModel.call` emits a
-            # call to a name defined elsewhere): objdump's comment names the slot's symbol
-            # (`<__stack_chk_fail@GLIBC_2.4>`), which is appended as the callee (`<f>`).
-            slot = re.search(r"#\s*[0-9a-f]+ <([A-Za-z_][\w.]*)", text)
-            if m.group(2).startswith("call") and ops.startswith("*") and "(%rip)" in ops and slot:
-                ops += f" <{slot.group(1)}>"
-            funcs[cur].append((int(m.group(1), 16), m.group(2), ops))
+            addr = int(m.group(1), 16)
+            callee = callees.get((cur, addr - start))
+            if mnem.startswith("call") and callee:
+                ops += f" ;callee={callee}"
+            funcs[cur].append((addr, mnem, ops))
     return funcs
 
 
@@ -476,16 +530,19 @@ def step_raw(st, mnem, ops, errors, where):
     if mnem.startswith("jmp"):
         return False
     if mnem.startswith("call"):
-        # `__stack_chk_fail` (the stack protector's failure call) does not return.
-        if "<__stack_chk_fail" in ops:
+        # The callee named by the relocations (`call_relocs`), if any.
+        callee = re.search(r";callee=(\S+)$", ops)
+        callee = callee.group(1) if callee else None
+        # `__stack_chk_fail` (the stack protector's failure call; this exact name, direct or
+        # through the PLT or the GOT) does not return.
+        if callee == "__stack_chk_fail":
             return False
         # The callee returns with %rsp restored; it pushes the return address below %rsp, may
         # write its stack arguments (8 * n bytes at %rsp: the driver's frames_helper{n} takes
         # n), and may change the caller-saved registers and the C globals. Only the words at
         # or above %rsp's upper bound plus the argument area are known to survive (none for
         # another callee, whose arguments are unknown).
-        callee = re.search(r"<(\w+)>", ops)
-        m = re.fullmatch(r"frames_helper(\d)", callee.group(1)) if callee else None
+        m = re.fullmatch(r"frames_helper(\d)", callee) if callee else None
         if m:
             keep_above(st, 8 * int(m.group(1)))
         else:
@@ -690,8 +747,10 @@ def check_function(name, insns, fdes):
 
 
 def main():
-    exe = sys.argv[1]
-    funcs = disassemble(exe)
+    if len(sys.argv) != 3:
+        sys.exit("usage: check_cfi.py EXE OBJ (OBJ: the generated functions' object file)")
+    exe, obj = sys.argv[1], sys.argv[2]
+    funcs = disassemble(exe, call_relocs(obj))
     fdes = unwind_rows(exe)
     errors = []
     for name, insns in sorted(funcs.items()):

@@ -953,11 +953,13 @@ when it does not hold:
    is not known to be balanced; this covers the `call 1f; 1: pop` PC idiom), as is a call to an
    address that is not a plain name. **Every indirect call is refused** (`call *%r`,
    `call *m`): its target is not known to be a function entry. The exception is a call through
-   a name's GOT slot, `call *f@GOTPCREL(%rip)` (`gotCallTarget`), the form `CodeModel.call`
-   emits for a preemptible or nullable name: its target is `f`'s binding, as for `call f@PLT`,
-   so it is a direct call to `f` under the rules above. A call to `__stack_chk_fail`
-   does not return, unless the program defines a code label of that name (then it is an
-   ordinary call). A call may write the caller's outgoing stack arguments, which lie at and
+   a name's GOT slot, `call *f@GOTPCREL(%rip)` at the 64-bit address size (`gotCallTarget`),
+   the form `CodeModel.call` emits for a preemptible or nullable name: its target is `f`'s
+   binding, as for `call f@PLT`, so it is a direct call to `f` under the rules above. At a
+   32-bit address size (`call *f@GOTPCREL(%eip)`) the slot's address is truncated, and the
+   call is an ordinary indirect call (refused). A call to `__stack_chk_fail` (direct, through
+   the PLT or through the GOT) does not return, unless the program defines a code label of
+   that name (then it is an ordinary call); see the trust assumption below. A call may write the caller's outgoing stack arguments, which lie at and
    above `%rsp`, so **a call forgets every mark**: a release after a call restores an unknown
    depth (and the stack operations after it are then refused until `%rsp` is set from the
    frame pointer).
@@ -991,13 +993,24 @@ when it does not hold:
 11. **Marks.** A mark is recorded only from a fully modelled store `movq %rsp, m`: 64-bit
    address size, `m` with base `%rsp` at a known depth or the frame pointer, a constant
    displacement, no index and no segment. Every write of `%rsp` at a 32- or 16-bit address size
-   (a release or `lea` whose address is truncated) is refused.
+   (a release or `lea` whose address is truncated) is refused. A mark is dropped as soon as its
+   slot is not known to be at or above `%rsp` (after a move of `%rsp` up past it, or one by an
+   unbounded amount): the slot is no longer in the live frame, a signal frame may overwrite
+   it, and a release from it would restore a stale depth.
 12. **Uninterpreted bytes.** Bytes, data words and zero fill reached by the scan (at a
     reachable point) are refused, except the TLS general-dynamic padding (`data16`,
     `data16 data16 rex64`) of a recognised `__tls_get_addr` sequence; after them nothing is
     known of the stack (no depth, no frame pointer, no marks). Code at no known state
     (unreachable, or after lost facts) may not `ret` or move `%rsp`. `ud2` and `hlt` are
     assumed to fall through (stricter than needed).
+
+**Trust assumption: `__stack_chk_fail`.** Both checks take a call to `__stack_chk_fail` (not
+defined in the program) not to return, so the code after it is not scanned. This holds when
+the name binds to the C runtime's handler (glibc's aborts the process); a definition supplied
+by another object, a preloaded library or an interposer that returns would make the code after
+the call reachable unchecked. The checks cannot see the binding: this is the same trust as in
+the C runtime itself, and a program that cannot extend it should not rely on the SHSTK bit or
+the protector check.
 
 Rules 4, 6 and 7 (unmodelled stores; calls to unnamed addresses, to local labels that are not
 function entries, and indirect calls; indirect jumps and relative jumps to unnamed addresses)
@@ -1025,7 +1038,11 @@ must be saved in the frame, and checked against the saved copy before every `ret
   `movq %rbp, %rsp`, `leave`).
 
 `Frame.functionWith` emits exactly this for a protected frame. Tail calls are not checked; the
-frame layer emits none. The canary slot and the marks are tracked by the same scan as the
+frame layer emits none. A call into local code that is not a function entry (named, through
+the GOT, or to an unnamed address) is a protector issue: the scan does not follow it, and the
+code it enters runs at another stack state, whose `ret` the scan would otherwise credit with
+the caller's facts. Calls to function entries and to names defined elsewhere are trusted to
+return balanced. The canary slot and the marks are tracked by the same scan as the
 shadow-stack check, with three differences: a call keeps the marks at or above `%rsp` (the
 protector check trusts a callee to write only its own stack arguments, so a release after a
 call keeps its depth), and the canary survives calls (an overwrite by the callee is what the

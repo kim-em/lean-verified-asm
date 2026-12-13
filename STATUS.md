@@ -143,6 +143,21 @@
     milestone 6) knows that the `je` of `dynAlloc`'s zero-distance skip is not taken after a
     distance that is certainly nonzero, and that a GOT call to `__stack_chk_fail` does not
     return.
+  - **Review fixes (PR #19, after 5023262):**
+    - A GOT call is a named call only at the 64-bit address size (`call *f@GOTPCREL(%eip)` is
+      an unknown indirect call).
+    - That `__stack_chk_fail` binds to the C runtime's non-returning handler is an explicit
+      trust assumption (`docs/ASM.md`, "Hardening"; Notes for consumers).
+    - The protector check refuses calls into local non-entry code (named, through the GOT, or
+      to an unnamed address), which it does not follow.
+    - Marks are dropped once their slot is not known to be at or above `%rsp`.
+    - `check_cfi.py` takes callees from the object file's relocations, accepts only the exact
+      `__stack_chk_fail` as non-returning, and drops prefixes (`addr32 call`); two self-tests.
+    - New tests: GOT calls at a 32-bit address size, the GOT noreturn call against a
+      returning one at a join, a GOT call to a local function entry against a GOT load of it,
+      the protector's local calls, stale and unbounded marks; a protected early-live directed
+      frame; `c_twice`'s `endbr64` in the executable that defines it (with a negative
+      control); the note-clearing check against a positive baseline (skipped otherwise).
 
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):
@@ -501,6 +516,10 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   checker error with its JSON path. From Lean, call `LeanX86Asm.check`/`print` (or `emit`)
   with a `Target`. Integers in the JSON are exact: do not round 64-bit values through
   doubles.
+- The SHSTK and stack-protector checks trust that `__stack_chk_fail` binds to the C runtime's
+  non-returning handler (`docs/ASM.md`, "Hardening", "Trust assumption"): neither scans the code
+  after a call to it. Do not link a returning replacement (or interposer) into a program that
+  relies on the SHSTK bit or `--stack-protector`.
 - Under `--cet` the checker requires `endbr64` at every global or weak symbol defined in code
   and at every code label whose address is taken (data words, `lea`, ...), since it cannot
   tell which of them tracked indirect branches reach: jump-table cases need `endbr64` even

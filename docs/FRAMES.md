@@ -470,9 +470,9 @@ directory):
    ones, so these paths run whatever the count and seed: two live cases (below); two
    nested-mark cases, whose second mark is taken with the first block live, at a lower `%rsp`
    (each allocation must move `%rsp` down), and whose releases are checked innermost first;
-   four early returns from nontrivial frames (saves and a frame pointer, a realigned frame, a
+   five early returns from nontrivial frames (saves and a frame pointer, a realigned frame, a
    probed frame of more than a page, and a dynamic frame that returns early with a block
-   live, so the non-final epilogue must free it); and quiet dynamic leaf frames of about a page, where a skipped probe would
+   live, so the non-final epilogue must free it, unprotected and protected with `endbr64`); and quiet dynamic leaf frames of about a page, where a skipped probe would
    show. Then
    `gen_ovf0` and `gen_ovf1` request sizes that would wrap `%rsp`: all ones, and `%rsp - 8`
    with a 32-byte outgoing area.
@@ -542,8 +542,15 @@ directory):
      caller-saved registers. `ud2` falls through only after `xorl %eax, %eax`, as in the
      driver; a `jb` after a subtraction that certainly borrows is always taken, and a `je`
      after an addition whose result is certainly nonzero (`dynAlloc`'s zero-distance skip) never
-     is. A call to `__stack_chk_fail`, direct or through its GOT slot (named by objdump's
-     comment), does not return.
+     is. A call's callee is the symbol of its call relocation in the object file
+     (`frames.o`, matched by function and offset: `R_X86_64_PLT32`/`PC32`, or
+     `GOTPCREL[X]` for a call through the GOT slot, addend -4), not objdump's address
+     comment; only a call to exactly `__stack_chk_fail` does not return. Prefixes objdump
+     prints as tokens (`notrack`, `bnd`, `data16`, `cs`, `ds`, and `addr32` before a call or
+     jump, as in ld's relaxation of a GOT call) are dropped before an instruction is
+     classified. `run.sh` first runs two self-tests: a GOT call to a returning
+     `__stack_chk_failx` must be checked through (errors expected), and a GOT call to a local
+     `__stack_chk_fail` that ld relaxes to `addr32 call` must not be.
    - The rows are computed from the raw CFA instructions (`readelf --debug-dump=frames`).
      This keeps a register with no rule (unchanged) distinct from an explicit
      `DW_CFA_undefined`, which is an error; `frames-interp` prints `u` for both.
