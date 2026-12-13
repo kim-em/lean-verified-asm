@@ -15,7 +15,8 @@
  *   - the first run of each case is on the main stack with the SIGILL handler on that stack
  *     too, so the kernel writes its signal frame just below the 128-byte red zone: a red-zone
  *     frame whose slots survive the trap is really outside the signal frame. The probe runs
- *     use an alternate signal stack;
+ *     use an alternate signal stack. The handler checks which stack it runs on against the
+ *     mode;
  *   - _Unwind_Backtrace unwinds through the generated function into frames_call (with the
  *     callee-saved registers recovered there through the generated CFI) and on to main, both
  *     from frames_helper and from a SIGILL handler for the generated `ud2` traps (so leaf and
@@ -150,9 +151,23 @@ void frames_helper4(REGS, long s0, long s1, long s2, long s3) {
   UNUSED; long s[] = {s0, s1, s2, s3}; helper_common(id, 4, s, CFA);
 }
 
+static char altstack[1 << 16];
+/* Which stack the SIGILL handler must run on, set by each kind of run independently of
+   set_sigill: the interrupted stack in the main-stack runs, the alternate one in the probe
+   runs (fresh stacks) and the overflow checks. */
+static int expect_alt;
+
 static void on_sigill(int sig, siginfo_t *info, void *uctx) {
   (void)sig; (void)info;
   ucontext_t *uc = uctx;
+  /* The stack the handler actually runs on, from the address of a local. */
+  char here;
+  int on_alt = &here >= altstack && &here < altstack + sizeof altstack;
+  if (on_alt != expect_alt) {
+    printf("case %d: SIGILL handler ran on the %s stack, expected the %s one\n", cur_case,
+           on_alt ? "alternate" : "interrupted", expect_alt ? "alternate" : "interrupted");
+    failures++;
+  }
   if (ovf_mode) {
     /* An oversized dynAlloc must trap in the function, with %rsp not yet moved. */
     void *fn = _Unwind_FindEnclosingFunction((void *)uc->uc_mcontext.gregs[REG_RIP]);
@@ -259,6 +274,7 @@ static void fresh_stack(void) {
 
 static void probe_check_pad(int i, size_t pad) {
   long page = page_size;
+  expect_alt = 1;
   ctx_pad = pad;
   fresh_stack();
   ctx_case = i;
@@ -338,8 +354,8 @@ static void set_sigill(int onstack) {
 
 int main(int argc, char **argv) {
   (void)argc; (void)argv;
+  setvbuf(stdout, NULL, _IOLBF, 0); /* keep the report if a case crashes */
   page_size = sysconf(_SC_PAGESIZE);
-  static char altstack[1 << 16];
   stack_t ss = {.ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0};
   sigaltstack(&ss, NULL);
   struct sigaction sv;
@@ -357,6 +373,7 @@ int main(int argc, char **argv) {
     uint64_t out[6];
     outer_fn = (void *)main;
     set_sigill(0);
+    expect_alt = 0;
     run_case(i, out);
     check_case(i, out, "");
     if (frames_cases[i].early) {
@@ -370,6 +387,7 @@ int main(int argc, char **argv) {
     probe_check(i);
   }
   if (stk) munmap(stk, STACK_SIZE);
+  expect_alt = 1;
   ovf_check(1, gen_ovf0);
   ovf_check(2, gen_ovf1);
   printf("frames: %d cases, %d failures\n", FRAMES_NCASES, failures);

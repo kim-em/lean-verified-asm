@@ -25,7 +25,7 @@ Each body:
   driver sets `frames_zero` (the driver runs those functions both ways), so the
   remember/restore CFI is exercised and the early return is checked at run time;
 * in a dynamic frame, saves `%rsp` in `frames_sp`, then runs one to three cycles: `Frame.mark`
-  (and a check that the declared slot holds `%rsp`, read `%rsp`-relative), `Frame.dynAlloc` (sometimes over a page, at alignments up to 4096), an alignment check, writes
+  (the declared slot poisoned before and checked after, located from `frames_sp`), `Frame.dynAlloc` (sometimes over a page, at alignments up to 4096), an alignment check, writes
   to the block's ends, a helper call (or a trap in a leaf), a check of the block's ends,
   `Frame.release`, and a check that `%rsp` equals `frames_sp` again;
 * executes a `ud2` trap (the driver's `SIGILL` handler unwinds from it and skips it), then
@@ -35,8 +35,11 @@ Each body:
   `_Unwind_Backtrace`);
 * checks the slot patterns again.
 
-After the random cases come directed ones (`directedCases`): quiet dynamic leaf frames of about
-a page, whose allocations are where a skipped probe shows. Then `gen_ovf0` and `gen_ovf1` ask
+After the random cases come directed ones (`directedCases`): two live cases, two nested-mark
+cases (a second mark taken with an allocation live, checked against the slot located from the
+body's `%rsp` saved in `frames_sp`), four early-return cases with nontrivial frames (so early
+returns run whatever the count and seed), and quiet dynamic leaf frames of about a page, whose
+allocations are where a skipped probe shows. Then `gen_ovf0` and `gen_ovf1` ask
 `Frame.dynAlloc` for sizes that would wrap `%rsp` (all ones, and `%rsp - 8` with a 32-byte
 offset); they must trap before `%rsp` moves.
 
@@ -99,6 +102,9 @@ structure Case where
   /-- Keep two blocks live (the first two cycles' sizes) across the call or trap, and return
   without releasing them. -/
   live : Bool := false
+  /-- A nested mark: `markSlot`'s mark, an allocation, a second mark in `mark2` with that
+  allocation live, a second allocation, then both releases (innermost first). -/
+  mark2 : Option Nat := none
 
 def genCase : Rand Case := do
   let leaf ← chance 1 3
@@ -173,7 +179,7 @@ def writeSlots (c : Case) (id : Nat) : _root_.Program := Id.run do
   let mut p : _root_.Program := []
   if c.quiet then return p
   for i in [0:c.cfg.slots.length] do
-    if some i == c.markSlot then continue
+    if some i == c.markSlot || some i == c.mark2 then continue
     let s := slotAt c.cfg.slots i
     let (b, off) := slotBase c i
     for j in slotBytes s do
@@ -188,7 +194,7 @@ def checkSlots (c : Case) (id : Nat) (afterCall : Bool) : _root_.Program := Id.r
   let mut p : _root_.Program := []
   if c.quiet then return p
   for i in [0:c.cfg.slots.length] do
-    if some i == c.markSlot then continue
+    if some i == c.markSlot || some i == c.mark2 then continue
     let s := slotAt c.cfg.slots i
     -- A callee may overwrite its stack arguments, and a dynamic allocation moves them.
     if (afterCall || c.cfg.dynamic) && s.purpose == .outgoingArgs then continue
@@ -289,19 +295,57 @@ def livePart (c : Case) (id : Nat) : Fragment :=
         check cy1 "frames_blk" ++ check cy2 "frames_blk2" }
   | _ => {prog := []}
 
-/-- Check that `Frame.mark` stored `%rsp` in the declared slot `m`, read independently of
-`mark`'s own addressing: `%rsp`-relative at the slot's layout offset (`spOffset`), where
-`mark`/`release` use `%rbp`. Each mark is taken at the body's `%rsp` (the first before any
-allocation, the others after a checked release), where `%rsp + spOffset m` is the slot. -/
+/-- Before a checked mark: poison mark slot `m` with `%rsp - 16`, so a mark that writes
+nothing (or writes elsewhere) leaves a value the check rejects, and a release from it leaves
+`%rsp` 16 bytes low (still a valid, aligned stack), which the release check catches. The slot is
+located independently of `mark`'s own addressing (`%rbp`-relative), at the slot's layout offset
+(`spOffset`) from the body's `%rsp`: `%rsp` itself when no allocation is live (`atBody`; the
+cycles' release checks establish it), else the copy saved in `frames_sp` before any
+allocation. -/
+def markPoison (c : Case) (m : Nat) (atBody : Bool) : Fragment :=
+  { prog := ⸨prog| leaq -16(%rsp), %rcx ⸩ ++
+      if atBody then ⸨prog| movq %rcx, ❰imm (c.cfg.spOffset m)❱(%rsp) ⸩ else ⸨prog|
+        movq frames_sp(%rip), %rax
+        movq %rcx, ❰imm (c.cfg.spOffset m)❱(%rax)
+      ⸩ }
+
+/-- After `Frame.mark`: slot `m`, located as in `markPoison`, must hold `%rsp`. -/
 def markCheck (c : Case) (m : Nat) : Fragment :=
-  { prog := ⸨prog| cmpq %rsp, ❰imm (c.cfg.spOffset m)❱(%rsp) ⸩ ++ recordNe }
+  { prog := ⸨prog|
+      movq frames_sp(%rip), %rax
+      cmpq %rsp, ❰imm (c.cfg.spOffset m)❱(%rax)
+    ⸩ ++ recordNe }
+
+/-- A checked mark in slot `m`. -/
+def checkedMark (c : Case) (m : Nat) (atBody : Bool := true) : Fragment :=
+  markPoison c m atBody ++ orFail (mark (checked c.cfg) m) ++ markCheck c m
 
 /-- Mark/allocate/release cycles. Before the first, `%rsp` is saved in `frames_sp`; after each
 release `%rsp` must equal it again (so a wrong mark, or a leak per cycle, is caught). Each
 block's ends are written, and checked again after the helper call (whose stack arguments sit
 just below the block) or the trap. A `live` case runs `livePart` instead. -/
+def nestedPart (c : Case) (id : Nat) (m1 m2 : Nat) : Fragment :=
+  match c.cycles with
+  | cy1 :: cy2 :: _ =>
+    let alloc (cy : Cycle) (k : Nat) : Fragment :=
+      { prog := ⸨prog| movq $❰imm cy.size❱, %r10 ⸩ } ++
+        orFail (dynAlloc (checked c.cfg) .r10 .r11 s!".Ldyn{id}_{k}" cy.log2Align) ++
+        { prog := recordLow s!".Llow{id}_{k}" 0 ++ ⸨prog| movb $90, (%r11) ⸩ }
+    { prog := ⸨prog| movq %rsp, frames_sp(%rip) ⸩ } ++
+      checkedMark c m1 ++ alloc cy1 0 ++
+      -- The second mark is taken with the first allocation live, at a lower %rsp.
+      { prog := ⸨prog| movq %rsp, frames_blk2(%rip) ⸩ } ++
+      checkedMark c m2 (atBody := false) ++ alloc cy2 1 ++
+      { prog := if c.cfg.leaf then trap else callHelper c id } ++
+      orFail (release (checked c.cfg) m2) ++
+      { prog := ⸨prog| cmpq frames_blk2(%rip), %rsp ⸩ ++ recordNe } ++
+      orFail (release (checked c.cfg) m1) ++
+      { prog := ⸨prog| cmpq frames_sp(%rip), %rsp ⸩ ++ recordNe }
+  | _ => {prog := []}
+
 def dynPart (c : Case) (id : Nat) : Fragment :=
   if c.live then livePart c id else
+  if let (some m1, some m2) := (c.markSlot, c.mark2) then nestedPart c id m1 m2 else
   match c.markSlot with
   | none => {prog := []}
   | some m =>
@@ -309,7 +353,7 @@ def dynPart (c : Case) (id : Nat) : Fragment :=
     (c.cycles.zipIdx).foldl (init := save) fun acc (cy, k) =>
       let lbl := s!".Ldyn{id}_{k}"
       let a := 2 ^ (max 4 cy.log2Align)
-      acc ++ orFail (mark (checked c.cfg) m) ++ markCheck c m ++
+      acc ++ checkedMark c m ++
         { prog := ⸨prog| movq $❰imm cy.size❱, %r10 ⸩ } ++
         orFail (dynAlloc (checked c.cfg) .r10 .r11 lbl cy.log2Align) ++
         { prog := recordLow s!".Llow{id}_{k}" 0 ++ ⸨prog|
@@ -339,7 +383,7 @@ def earlyPart (c : Case) (id : Nat) : Fragment :=
 
 /-- The helper calls and traps a case makes. -/
 def dynEvents (c : Case) : Nat :=
-  if !c.cfg.dynamic then 0 else if c.live then 1 else c.cycles.length
+  if !c.cfg.dynamic then 0 else if c.live || c.mark2.isSome then 1 else c.cycles.length
 def calls (c : Case) : Nat :=
   if c.cfg.leaf then 0 else 1 + dynEvents c
 def traps (c : Case) : Nat :=
@@ -409,7 +453,28 @@ def directedCases : List Case :=
       live := true },
     { cfg := live2, markSlot := some 0, cycles := [liveCy2, liveCy1], early := false,
       live := true }]
-  lives ++ (List.range 16).map fun k =>
+  -- Nested marks: the second mark with the first block live, in a non-leaf and in a leaf.
+  let nestSlots : List SlotSpec :=
+    [{ size := 8, purpose := .spill }, { size := 24 }, { size := 8, purpose := .spill },
+     { size := 16, purpose := .outgoingArgs }]
+  let nests : List Case := [false, true].map fun leaf =>
+    { cfg := { dynamic := true, leaf, saved := [CalleeSaved.rbx, .r12], slots := nestSlots }
+      markSlot := some 0, mark2 := some 2, early := false
+      cycles := [{ size := 5000, log2Align := 5 }, { size := 200, log2Align := 4 }] }
+  -- Early returns from nontrivial frames: saves, slots, a frame pointer, a realigned frame, a
+  -- probed frame of more than a page, and a dynamic one.
+  let earlies : List Case := [
+    { cfg := { saved := [CalleeSaved.rbx, .r12, .r13, .r15], framePointer := true,
+               slots := [{ size := 24 }, { size := 16, purpose := .outgoingArgs }] }
+      markSlot := none, cycles := [], early := true },
+    { cfg := { saved := [CalleeSaved.r14], slots := [{ size := 40, log2Align := 6 }] }
+      markSlot := none, cycles := [], early := true },
+    { cfg := { leaf := true, saved := [CalleeSaved.rbx], slots := [{ size := 9000 }] }
+      markSlot := none, cycles := [], early := true },
+    { cfg := { dynamic := true, saved := [CalleeSaved.r13],
+               slots := [{ size := 16 }, { size := 8, purpose := .spill }] }
+      markSlot := some 1, cycles := [{ size := 300, log2Align := 4 }], early := true }]
+  lives ++ nests ++ earlies ++ (List.range 16).map fun k =>
     -- Frames just under and just over a page, the mark slot on either side of the big slot.
     let big : SlotSpec := { size := 2900 + 617 * (k / 2) }
     let mk : SlotSpec := { size := 8, purpose := .spill }

@@ -216,8 +216,10 @@ covers them now. `e` is the stack the body reserves for callees. `hd` requires
   takes the callee's `SysV.Ret … (FrameMemS cfg S' R' ra t)` back to `FrameInvS cfg e S' R'`.
   These carry predicates, not bytes: the rule does not require the callee to leave the slot
   bytes alone. Even with `S' = S`, `Owned k B` lets it write the first `k` bytes, and a precise
-  `L` only says that the specified contents are there again at the return. So `L` is preserved
-  exactly when the callee's contract gives `S` back. `FrameInvS.toFrameInv` forgets the contents (given `S ⊢ Owned frameSize B`).
+  `L` only says that the specified contents are there again at the return. So `L` holds after
+  the call when the callee's postcondition guarantees it, through `S'`. Giving all of `S` back
+  is sufficient, not necessary: a callee may change what holds of the outgoing-argument area
+  (`Owned k B`) while its postcondition still guarantees `L`. `FrameInvS.toFrameInv` forgets the contents (given `S ⊢ Owned frameSize B`).
 - `enterVerified` and `leaveVerified` package these as `Verified FrameGhost` fragments.
 
 **Calls in the whole program, aligned (`LeanX86Asm.Frame.Body`, `LeanX86Asm.Guarded`).**
@@ -228,7 +230,11 @@ it calls, and constrains every `call` executed:
 - A *guarded run* (`Guarded.lean`) is `Eventually (gstep A e) post init`. Here
   `gstep A e st P` is `step1 e st P` together with `CallGuard A e st`: if the directive at
   `st.pc` is a `call` instruction, `A st.data` holds. So every call executed on the way to
-  `post` satisfies `A`. `GSpec A p P Q` is `FragmentSpec` with guarded runs, with `seq`,
+  `post` satisfies `A`, for executables whose instructions have positive sizes
+  (`InstrSizesPos`, which `toExecutable_instrSizesPos` gives for every `Program.toExecutable`):
+  the guard is about the state at the start of the step, and only zero-size labels and data,
+  which change nothing, can run before the call in that step. In a raw `Executable` with a
+  zero-size instruction before the call, the guarantee does not hold. `GSpec A p P Q` is `FragmentSpec` with guarded runs, with `seq`,
   `seq_exit`, `weaken` and guarded versions of Kraken's `mono_of_zeroSizePrefix`,
   `append_left` and `append_right`. `GSpec.of_noCalls` turns a `FragmentSpec` of a program
   with no `call` (`noCalls`, decidable) into a `GSpec`.
@@ -260,10 +266,13 @@ it calls, and constrains every `call` executed:
   lower `%rsp` does not stop it. This is not "the first transfer back to the caller": a callee
   that jumps to `ra'` with some other `%rsp` does not stop the run, which may go on through
   the caller's continuation and meet the contract at a later state matching `Returned`, after
-  `%rsp` has been repaired. Ruling that out would need the guard to require the expected `%rsp`
-  at every transfer to `ra'`, and every callee proof to show that it never reaches `ra'`
-  before its `ret` (address disjointness of the callee's code and the continuation); that is
-  left for milestone 8. `ret_stepUntil` steps a `ret` under such a run.
+  `%rsp` has been repaired. Ruling that out needs a contract that distinguishes activations.
+  Requiring the outer call's `%rsp` at every transfer to `ra'` would be wrong: a recursive
+  activation legitimately returns to `ra'` at a lower `%rsp`, as above. Address disjointness of
+  the callee's code and the continuation would not do either, since a jump can still enter the
+  continuation. A sound version would have to tie each transfer to `ra'` to the activation
+  that makes it (for instance, the return-address slot it returns through), or be limited to
+  calls whose continuation no nested activation can reach. That is left for milestone 8. `ret_stepUntil` steps a `ret` under such a run.
 - A structured body is a `List BodyPart`. A `.seg p` part is label-closed code with no calls
   (`BodyPart.ok` checks both). A `.call target` part is a single `call`: `Frame.callLabel f`
   for `call f`, `Frame.call target` in general. `calls_in_call_parts`: if every part is `ok`,
@@ -338,9 +347,13 @@ directory):
    handler runs on the interrupted stack, so the kernel writes its signal frame just below
    `%rsp - 128`, and a red-zone frame reaching into it would be caught. In a dynamic frame,
    `%rsp` is saved in a C global before the cycles, and must equal it after each release.
-   After each `Frame.mark` the declared slot must hold `%rsp`, read `%rsp`-relative at the
-   slot's layout offset (`mark` and `release` address it from `%rbp`), so `mark` and `release`
-   sharing a wrong address is caught too. Each block's alignment is checked, and its ends are checked across
+   Before each `Frame.mark` the declared slot is poisoned with `%rsp - 16`, and after it the
+   slot must hold `%rsp`. The slot is located independently of `mark` and `release` (which
+   address it from `%rbp`): at its layout offset from the body's `%rsp`, which is `%rsp` itself
+   in the cycles (no allocation live) and the copy saved in `frames_sp` for a nested mark. So
+   a mark that writes nothing, or a wrong address shared by `mark` and `release`, is caught; a
+   release from a poisoned slot leaves `%rsp` 16 bytes low, which the release check catches
+   without crashing. Each block's alignment is checked, and its ends are checked across
    the cycle's helper call or trap. A non-leaf calls `frames_helper` with up to four
    stack-passed arguments, written at `%rsp` (in a dynamic frame, below a live block). The
    helper it calls, `frames_helper{n}`, takes exactly `n` stack arguments, so the C caller and
@@ -348,7 +361,12 @@ directory):
 
    Each body records in `frames_low` the deepest stack address it uses: on entry (with the
    red-zone frame) and after each dynamic allocation. After the random cases come directed
-   ones: quiet dynamic leaf frames of about a page, where a skipped probe would show. Then
+   ones, so these paths run whatever the count and seed: two live cases (below); two
+   nested-mark cases, whose second mark is taken with the first block live, at a lower `%rsp`,
+   and whose releases are checked innermost first; four early returns from nontrivial frames
+   (saves and a frame pointer, a realigned frame, a probed frame of more than a page, a
+   dynamic frame); and quiet dynamic leaf frames of about a page, where a skipped probe would
+   show. Then
    `gen_ovf0` and `gen_ovf1` request sizes that would wrap `%rsp`: all ones, and `%rsp - 8`
    with a 32-byte outgoing area.
 
@@ -378,7 +396,8 @@ directory):
      `%r12`–`%r15` in the trampoline's frame through the generated CFI. In the first run of
      each case the `SIGILL` handler runs on the case's stack (see above); in the probe runs
      it runs on an alternate signal stack, so signal frames never touch the case's fresh
-     stack.
+     stack. The handler checks which stack it runs on (the address of a local) against what
+     the kind of run expects, so neither mode can silently run in the other.
    - Stack-clash probes, by running each case again on a fresh `mmap`'d 1 MiB stack
      (`makecontext`), at four entry offsets within a page:
      - Every page from the one above `frames_low`'s page up to the entry's page must be
@@ -396,12 +415,24 @@ directory):
 4. `check_cfi.py` checks the unwind rows at every instruction of every generated function
    (`gen_f*`, `gen_ovf0` and `gen_ovf1`) against an independent abstract interpretation of the
    disassembly. It checks the CFA rule, each callee-saved register rule, and the return
-   address: the rule must be CFA-8, and the abstract memory must still hold the entry return
-   address there (overwriting it, even if restored before the next run-time unwind, fails).
+   address: the CIE's return-address column must be 16, its rule CFA-8, and the abstract
+   memory must still hold the entry return address there (overwriting it, even if restored
+   before the next run-time unwind, fails).
+   - Registers hold abstract values: CFA plus an interval, a plain integer interval, or a
+     distance from `%rsp` (which keeps `dynAlloc`'s loop exact, so the block's address is
+     bounded). Stores invalidate every tracked word they may overlap: an exact address only
+     the words it covers, an interval address every word in reach, an unknown address (any
+     base register whose value is unknown) every word, the return address included. Stores
+     to `%rip`-relative C globals do not touch the stack; the 8-byte values stored there are
+     tracked by name until the next call. A `call` keeps the words at and above `%rsp` (the
+     ABI) and forgets the caller-saved registers. `ud2` falls through (the driver resumes
+     after the in-line traps) unless it is out of line, after an unconditional jump, like
+     `dynAlloc`'s overflow trap.
    - The rows are computed from the raw CFA instructions (`readelf --debug-dump=frames`).
      This keeps a register with no rule (unchanged) distinct from an explicit
      `DW_CFA_undefined`, which is an error; `frames-interp` prints `u` for both.
    - It catches mutated CFI: a wrong offset, a missing `.cfi_restore`, a wrong CFA register
-     (also in `gen_ovf0`), an added `.cfi_undefined`, or an overwritten return address.
+     (also in `gen_ovf0`), an added `.cfi_undefined`, a return-address column other than 16,
+     or an overwritten return address (also through a register the checker cannot resolve).
 
 CI runs 300 cases × 2 seeds. Nightly runs ten fresh seeds of 2000 cases.
