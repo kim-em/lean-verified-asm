@@ -209,12 +209,14 @@ def relocKindOfElf (plt : Bool) : String → Option RelocKind
   | "R_X86_64_TPOFF64" => some .tpoff64 | "R_X86_64_DTPOFF32" => some .dtpoff32
   | "R_X86_64_DTPOFF64" => some .dtpoff64 | _ => none
 
-/-- The ADX and BMI2 forms must match GNU `as`'s bytes exactly, with no decoded-equal fallback,
-unless the object writer refuses them as a documented length difference (`asLengthDiffers`). -/
+/-- The ADX and BMI2 forms, and the legacy SSE operations (packed and scalar) and conversions,
+must match GNU `as`'s bytes exactly, with no decoded-equal fallback, unless the object writer
+refuses them as a documented length difference (`asLengthDiffers`). -/
 def exactRequired (i : Instr) : Bool :=
   let family := match lower i with
     | .ok n => match n.mnem with
       | .adx _ | .mulx | .rorx | .shiftx _ => true
+      | .sseOp _ | .cvtsi2ss | .cvtsi2sd | .cvttss2si | .cvttsd2si => true
       | _ => false
     | .error _ => false
   family && (LeanX86Asm.Elf.asLengthDiffers i).isNone

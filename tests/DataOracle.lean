@@ -486,14 +486,16 @@ def tlsImportProgram : Draft :=
 /-- Relocated instructions the checker accepts (black-box behaviour of GNU `as` 2.41): `@tpoff`
 and `@dtpoff` in 64-bit `lea` and in both fields of one `mov` (each operand its own
 `R_X86_64_TPOFF32`); `@gottpoff`/`@tlsld` in general-purpose instructions (including the legacy
-`adcx` and a 32-bit `lea`), `@tlsgd` in SSE and VEX ones; and `@PLT` forms that keep
+`adcx` and a 32-bit `lea`), `@tlsgd` in SSE (scalar ones and `cvtsi2ssq` included) and VEX
+ones, `@GOTPCREL` in scalar SSE and conversions (`R_X86_64_GOTPCREL`, never relaxable); and
+`@PLT` forms that keep
 `R_X86_64_PLT32` to non-default-visibility symbols: `call`, `(%rip)` operands and indirect
 jumps in the same section, a direct `jmp` to a weak one, or to one in another section; and a
 label difference as an immediate (`btq $.Ld1-.Ld0, %rax`, which `as` folds). Bytes from the SDM
 (opcode, ModRM, SIB-free `disp32`, VEX for `rorx`). The items whose case `keep` selects:
 `some "base"` for the functions the `@PLT` references name, `none` for the instructions every
-fixture has, `some "adcx"`/`some "rorx"` for the ADX and BMI2 ones (also fixtures of their own,
-`relocinstr-adcx`/`-rorx`), and `some "labeldiff"` for the one the object writer refuses (the
+fixture has, `some "adcx"`/`some "rorx"`/`some "sse"` for the ADX, BMI2 and scalar SSE ones
+(also fixtures of their own, `relocinstr-adcx`/`-rorx`/`-sse`), and `some "labeldiff"` for the one the object writer refuses (the
 encoder has no label differences). -/
 def relocInstrCases (keep : Option String → Bool) : Draft :=
   let rax : AddrExpr := { base := some (.reg .rax), idx := none }
@@ -530,6 +532,16 @@ def relocInstrCases (keep : Option String → Bool) : Draft :=
           ([0xf3, 0x0f, 0x6f, 0x0d] ++ z4) [(4, "R_X86_64_TLSGD", "tv", -4)]),
         (some "rorx", i (o (.rorx .rax (.mem (rip (.sym .tlsgd "tv"))) (.int64 1)))
           ([0xc4, 0xe3, 0xfb, 0xf0, 0x05] ++ z4 ++ [0x01]) [(5, "R_X86_64_TLSGD", "tv", -5)]),
+        (some "sse", i (.avx .W64 .W128 (.addsd (.xmm .mm1) (.mem (rip (.sym .tlsgd "tv")))))
+          ([0xf2, 0x0f, 0x58, 0x0d] ++ z4) [(4, "R_X86_64_TLSGD", "tv", -4)]),
+        (some "sse", i (.avx .W64 .W128 (.cvtsi2ss .W64 (.xmm .mm3) (.mem (rip (.sym .tlsgd "tv")))))
+          ([0xf3, 0x48, 0x0f, 0x2a, 0x1d] ++ z4) [(5, "R_X86_64_TLSGD", "tv", -4)]),
+        (some "sse", i (.avx .W64 .W128 (.cvtsi2sd .W64 (.xmm .mm0) (.mem (rip (.sym .got "h")))))
+          ([0xf2, 0x48, 0x0f, 0x2a, 0x05] ++ z4) [(5, "R_X86_64_GOTPCREL", "h", -4)]),
+        (some "sse", i (.avx .W64 .W128 (.cvttsd2si .W64 .rax (.mem (rip (.sym .got "h")))))
+          ([0xf2, 0x48, 0x0f, 0x2c, 0x05] ++ z4) [(5, "R_X86_64_GOTPCREL", "h", -4)]),
+        (some "sse", i (.avx .W64 .W128 (.ucomiss (.xmm .mm9) (.mem (rip (.sym .got "h")))))
+          ([0x44, 0x0f, 0x2e, 0x0d] ++ z4) [(4, "R_X86_64_GOTPCREL", "h", -4)]),
         (some "labeldiff", pLabel ".Ld0"),
         (some "labeldiff", i (o (.bt (.reg .rax) (.imm (.sub (.label ".Ld1") (.label ".Ld0")))))
           [0x48, 0x0f, 0xba, 0xe0, 0x05] []),
@@ -1159,7 +1171,8 @@ def main (args : List String) : IO UInt32 := do
   let fixed : List (String × Draft) :=
     [("combos", comboProgram), ("strings", stringProgram), ("names", nameProgram),
      ("addr", addrProgram), ("tlsimport", tlsImportProgram), ("relocinstr", relocInstrProgram),
-     ("relocinstr-adcx", relocInstrOnly "adcx"), ("relocinstr-rorx", relocInstrOnly "rorx")]
+     ("relocinstr-adcx", relocInstrOnly "adcx"), ("relocinstr-rorx", relocInstrOnly "rorx"),
+     ("relocinstr-sse", relocInstrOnly "sse")]
   -- The instructions the object writer refuses (the encoder has no label differences): `as`'s
   -- object is checked, and the writer must refuse exactly that instruction.
   let refusedFixtures : List (String × Draft × String) :=

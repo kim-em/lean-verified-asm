@@ -168,6 +168,19 @@ def ruleTests : T Unit := do
     rorxq $3, %rbx, %rcx; movl $0, %eax; ret ⸩))
   expect "mov $0 after shlx -> xor" (yieldsFor adxBmi2 "xorl %eax, %eax" (fn ⸨prog|
     shlxl %ebx, %ecx, %esi; movl $0, %eax; ret ⸩))
+  -- The scalar SSE forms are not `RInstr`s: each is a stop (every flag live before it), and
+  -- windows on either side are still rewritten. `ucomisd` writes the flags, `cvttsd2si` a
+  -- general-purpose register: no window spans them.
+  expect "mov $0 kept before ucomisd (a stop)" (same (fn ⸨prog|
+    movl $0, %eax; ucomisd %xmm0, %xmm1; ret ⸩))
+  expect "mov $0 kept before ucomisd, rewritten after it" (keepsYields {} "movl $0, %eax"
+    "xorl %edx, %edx" (fn ⸨prog| movl $0, %eax; ucomisd %xmm0, %xmm1; movl $0, %edx; ret ⸩))
+  expect "mov $0 kept before ja after comiss" (same (fn ⸨prog|
+    comiss %xmm0, %xmm1; movl $0, %eax; ja .L1; .L1: ret ⸩))
+  expect "mov; add kept across cvttsd2si" (same (fn ⸨prog|
+    movq %rsi, %rax; cvttsd2si %xmm0, %rax; addq %rdi, %rax; ret ⸩))
+  expect "mov; add kept across cvtsi2sd and addsd" (same (fn ⸨prog|
+    movq %rsi, %rax; cvtsi2sdq %rax, %xmm0; addsd %xmm0, %xmm0; addq %rdi, %rax; ret ⸩))
   expect "jmp to the next label deleted" (drops "jmp" (fn ⸨prog| jmp .L1; .L1: ret ⸩))
   expect "jcc over jmp inverted" (yields "jne .L2" (fn ⸨prog|
     testq %rdi, %rdi; je .L1; jmp .L2; .L1: movl $1, %eax; .L2: ret ⸩))

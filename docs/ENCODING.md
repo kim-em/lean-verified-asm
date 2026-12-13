@@ -1,10 +1,10 @@
 # Instruction encoding
 
-**Status: milestone 3 except scalar SSE.** Every family of `PLAN.md` that Kraken's integration
-branch has is covered, including `bt`/`bts`/`btr`, `notrack` and the GOT, PLT and TLS
-relocation modifiers, the legacy SSE packed bitwise operations, ADX (`adcx`, `adox`) and the
-general-purpose BMI2 forms (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`, VEX-encoded). Scalar SSE arithmetic,
-comparisons and conversions wait on their Kraken semantics (kim-em/lean-x86-float#1). The full
+**Status: milestone 3 complete.** Every family of `PLAN.md` is covered, including
+`bt`/`bts`/`btr`, `notrack` and the GOT, PLT and TLS relocation modifiers, the legacy SSE packed
+bitwise operations, the scalar SSE/SSE2 arithmetic, comparisons and conversions, ADX (`adcx`,
+`adox`) and the general-purpose BMI2 forms (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`,
+VEX-encoded). The full
 encode–resolve–decode inverse is proved for every family (milestone 8; see *The inverse
 theorem*).
 
@@ -168,7 +168,7 @@ on every instruction it accepts.
 
 ## Covered forms
 
-All integer instruction forms of `PLAN.md`, the legacy SSE moves, and the packed SSE operations
+All integer instruction forms of `PLAN.md`, the legacy SSE moves, and the packed and scalar SSE operations
 Kraken has:
 
 | Family | Forms |
@@ -196,12 +196,20 @@ Kraken has:
 | SSE moves | `movups movaps movapd movdqa movdqu movss movsd` (load `0F 10/28/6F`, store `0F 11/29/7F`), `movd/movq` (`66 [REX.W] 0F 6E/7E`, `F3 0F 7E`, `66 0F D6`) |
 | SSE arithmetic | `addps subps paddd pshufd` |
 | SSE bitwise | `andps andnps orps xorps` (`0F 54`–`57`), `andpd andnpd orpd xorpd` (`66 0F 54`–`57`), `pand pandn por pxor` (`66 0F DB/DF/EB/EF`); a memory source must be 16-byte aligned (`#GP` otherwise, as Kraken checks), which the encoder does not check |
+| SSE scalar arithmetic | `addss/sd subss/sd mulss/sd divss/sd sqrtss/sd minss/sd maxss/sd` (`F3`/`F2 0F 58/5C/59/5E/51/5D/5F`), `cvtss2sd cvtsd2ss` (`F3`/`F2 0F 5A`); `xmm, xmm/m32` (`ss`) or `xmm/m64` (`sd`) |
+| SSE scalar comparisons | `ucomiss ucomisd comiss comisd` (`[66] 0F 2E/2F`); `xmm, xmm/m32` or `xmm/m64`; they write ZF, PF and CF and clear OF, SF and AF |
+| SSE scalar conversions | `cvtsi2ss cvtsi2sd` (`F3`/`F2 [REX.W] 0F 2A`: `xmm, r/m32` or `r/m64`), `cvttss2si cvttsd2si` (`F3`/`F2 [REX.W] 0F 2C`: `r32`/`r64, xmm/m32` or `xmm/m64`); `REX.W` exactly for a 64-bit integer |
 | Prefixes | `lock` on the SDM's lockable forms with a memory destination, `%fs:`/`%gs:` on any memory operand except `lea`, `0x67` for a 32-bit address size, `notrack` on indirect branches without a segment override |
 | Relocation modifiers | `@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff` (see *Relocation kinds*) |
 
-Not covered, because Kraken doesn't have their semantics yet (kim-em/lean-x86-float#1): scalar
-SSE arithmetic, comparisons and conversions. (The packed bitwise families arrived with Kraken's
-`x64-sse-bitwise` branch.)
+Legacy SSE encodings name only `%xmm0`–`%xmm15`, so an SSE operand among `%xmm16`–`%xmm31` is
+unencodable, as for the moves. The scalar conversions take a 32- or 64-bit integer only; Kraken
+also has 8- and 16-bit forms, which have no encoding, and the encoder rejects them
+(`invalidOperands`). The mandatory prefix comes after a segment override and `67`, before `REX`
+(`64 67 F2 0F 58 …`, `64 F2 4D 0F 2A …`), as GNU `as` writes them. They are SSE mnemonics for
+`tlsModCheck`: `@gottpoff`/`@tlsld` in them are refused, as `as` refuses them; `@GOTPCREL` gets
+plain `R_X86_64_GOTPCREL` (no relaxable form), `@tlsgd` `R_X86_64_TLSGD`. The scalar semantics
+(lean-x86-float, default floating-point environment) are described in `docs/ASM.md`.
 
 ## Canonical choices and alternatives
 
@@ -340,14 +348,16 @@ on `propext`, `Classical.choice` and `Quot.sound`. The proof is in layers:
   `done` (`Inverse/Frame.lean`), the immediates (`immZ`, `imm8s`, `immU8`, `relField`;
   `Inverse/Imm.lean`) and frames for ModRM, `plain` and register-in-opcode encodings
   (`Inverse/Arm.lean`);
-* one theorem per accepting arm of `encodeBody` (`encodeBody_inverse` splits on all 65 arms; 64 use a per-form theorem, and the last, which always returns an error, is closed by contradiction):
+* one theorem per accepting arm of `encodeBody` (`encodeBody_inverse` splits on all 69 arms; 68 use a per-form theorem, and the last, which always returns an error, is closed by contradiction):
   `Inverse/Alu.lean` (ALU, all forms), `Mov.lean` (`test`, `mov` with `moffs`, `movabs`, `B0`/`B8`,
   `C6`/`C7`), `Mov2.lean` (`movsx`/`movzx`/`movslq`, `lea`, `xchg`, `xadd`), `Group.lean`
   (`cmpxchg`, `cmpxchg16b`, group 3, `inc`/`dec`, `imul`, shifts, `shld`/`shrd`, bit tests, bit
   scans and counts, `bswap`, `cmov`, `set`), `Branch.lean` (relative and indirect branches,
   `ret`, `leave`, `push`/`pop`, `cbw`/`cwd`, `movs`/`stos` with `rep`, the operandless forms,
-  every `nop` length, `prefetch`), `Sse.lean` (the legacy SSE moves and operations,
-  `pshufd`, `movd`/`movq`) and `Bmi2.lean` (`adcx`/`adox`; and `mulx`, `rorx`, `shlx`/`sarx`/`shrx`
+  every `nop` length, `prefetch`), `Sse.lean` (the legacy SSE moves, the packed and scalar
+  operations with their `66`/`F3`/`F2` prefix (`sse_opP`), `pshufd`, `movd`/`movq`, and the
+  conversions `cvtsi2ss`/`cvtsi2sd` (`inv_cvtsi2s`) and `cvttss2si`/`cvttsd2si`
+  (`inv_cvtts2si`)) and `Bmi2.lean` (`adcx`/`adox`; and `mulx`, `rorx`, `shlx`/`sarx`/`shrx`
   through `inv_vex`, the frame for VEX encodings: `decode1_C4` reads the two VEX bytes into a
   decoding context whose REX bits are VEX's `W`, `R`, `X`, `B` (`vex_p1`, `vex_p2`), so the
   ModRM operand lemmas apply unchanged, and `regOfNum_vvvv` reads the `vvvv` register).
@@ -367,10 +377,10 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
 
 ## Tests
 
-* `lake test`: exact bytes for ~165 representative forms (`tests/Encoding/Unit.lean`, including
-  the bit tests, ADX and BMI2, `notrack` and each relocation modifier with `as`'s bytes and relocations);
+* `lake test`: exact bytes for ~170 representative forms (`tests/Encoding/Unit.lean`, including
+  the bit tests, ADX and BMI2, scalar SSE and the conversions, `notrack` and each relocation modifier with `as`'s bytes and relocations);
   decoder, resolver and range edge cases; the three-way classification of every rejection
-  sample; and the round trip above on all generated instances (quick mode, ~18.5k), with two
+  sample; and the round trip above on all generated instances (quick mode, ~24k), with two
   symbol layouts and values for every modifier.
 * The instances (`tests/Encoding/Cases.lean`) are generated without consulting the encoder: the
   only invalid candidates the generator produces are high-byte/REX conflicts, which
@@ -393,8 +403,8 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
     `%rip`-relative operands that name a symbol compared by their targets (a constant `%rip`
     displacement is relative to each encoding's own end, so it is compared as written) (so a near `jcc` to a local label, which `as`
     relaxes to the short form, is checked too, as would be two SSE move forms of different
-    lengths with a `%rip`-relative operand). The ADX and BMI2 forms have no such fallback
-    (`exactRequired`): their bytes must equal `as`'s, unless the object writer refuses the
+    lengths with a `%rip`-relative operand). The ADX and BMI2 forms and the legacy SSE operations
+    (packed and scalar) and conversions have no such fallback (`exactRequired`): their bytes must equal `as`'s, unless the object writer refuses the
     instance as a documented length difference (`asLengthDiffers`);
   - **relocations** (`readelf -rW`): same symbol, type and addend (measured from the field's
     end), at the same offsets when the bytes are identical; and, fully resolved with the
@@ -414,8 +424,8 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
     must agree in text and relocations, with relocation offsets compared only where the bytes
     are identical (the documented alternatives in their listed texts).
   `as` must reject every unencodable sample (including every generated high-byte/REX conflict)
-  and accept the feature-gated and unsupported ones. Quick mode (CI) has ~18.5k instances, large
-  mode (nightly, seed = run number) ~1.27M, with every register combination in each family.
+  and accept the feature-gated and unsupported ones. Quick mode (CI) has ~24k instances, large
+  mode (nightly, seed = run number) ~1.29M, with every register combination in each family.
 * The modifier families put `@GOTPCREL` in every role (so all three GOT kinds occur), and
   `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes (no
   `@GOTPCREL` with a segment override); `@GOTPCREL` of a symbol the file defines (`i_0`) and

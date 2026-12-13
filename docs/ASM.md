@@ -443,6 +443,18 @@ gap restriction is lifted when the Kraken gap named is fixed on the pinned fork 
 | No `nopalign` pseudo-instruction: it prints as `.align`, whose fill need not be a no-op; use `Item.align` | `nopAlign` | 8 (`nopalign`) |
 | Names in instructions are plain | (`quotedNameInInstr`) | 1 (quoting) |
 
+**Floating point.** Kraken's semantics of the scalar SSE instructions are lean-x86-float's
+default-environment functions (`X86Float.F64.add`, `X86Float.F64.cvtt32`, …): round to nearest
+even, no flush-to-zero or denormals-are-zero, all exceptions masked, the exception flags not
+recorded. Kraken does not model MXCSR, so every theorem about floating-point code here
+(`LeanX86Asm/Feasibility/Float.lean`: `addsd`, `addss`, `addsd` from a constant pool, over
+`%xmm0`–`%xmm15` as `ConstPool.constLoad_correct` is, and `cvttsd2si`) assumes that environment, which is the one the System V ABI sets up at process
+start. Code that changes MXCSR (or calls code that does) is outside them. `comiss`/`comisd` and
+`ucomiss`/`ucomisd` therefore have the same semantics: they differ only in which NaNs raise
+invalid. The comparisons write the status flags (ZF, PF, CF; OF, SF and AF cleared) and
+`cvttss2si`/`cvttsd2si` a general-purpose register; the hardening scan and the peephole pass
+treat them so (`Hardening.writes`; the pass takes every SSE instruction as a stop).
+
 **Relocation modifiers.** A reference with an explicit relocation kind is Kraken's
 `ConstExpr.sym m sym` (`SymModifier`: `got` = `@GOTPCREL`, `plt` = `@PLT`, `tpoff`, `gottpoff`,
 `tlsgd`, `tlsld`, `dtpoff`), for example `call (.rel (.sym .plt "f" - after))` (`call f@PLT`)
@@ -2123,6 +2135,9 @@ An instruction is an object whose `op` is the Kraken constructor's name. A regul
 | `pshufd palignr pblendw vprord vpsrld` | `dst`, `src`, `imm` |
 | `movIn vmovIn` / `movOut vmovOut` | `srcSize`, `dst` (vector register), `src` (reg/mem) / `dstSize`, `dst` (reg/mem), `src` (vector register) |
 | `movq vmovq` | `dst`, `src` (vector registers) |
+| `addss addsd subss subsd mulss mulsd divss divsd sqrtss sqrtsd minss minsd maxss maxsd cvtss2sd cvtsd2ss` | `dst` (xmm register), `src` (xmm register or memory) |
+| `ucomiss ucomisd comiss comisd` | `a` (xmm register), `b` (xmm register or memory): the flags from comparing `a` with `b` |
+| `cvtsi2ss cvtsi2sd` / `cvttss2si cvttsd2si` | `srcSize`, `dst` (xmm register), `src` (reg/mem) / `dstSize`, `dst` (register), `src` (xmm register or memory) |
 | `vpaddd vpshufb vpermi2q vpermi2d` / `vpternlogd` / `vshufps vinserti64x4` | `dst`, `src1`, `src2` / `dst`, `src2`, `src3`, `imm` / `dst`, `src1`, `src2`, `imm` |
 | `vzeroupper` | none |
 

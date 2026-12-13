@@ -460,6 +460,27 @@ def run : T Unit := do
   check "shstk: pop return address" (refuses (raw "g" ⸨prog| popq %rax; jmp *%rax ⸩) "pops the return address")
   check "shstk: mov to %rsp" (refuses (raw "g" ⸨prog| movq %rdi, %rsp; ret ⸩) "stack switching")
   check "shstk: xchg %rsp" (refuses (raw "g" ⸨prog| xchgq %rdi, %rsp; ret ⸩) "stack switching")
+  -- The conversions to an integer write a general-purpose register (`Hardening.writes`).
+  check "shstk: cvttsd2si to %rsp" (refuses (raw "g" ⸨prog| cvttsd2si %xmm0, %rsp; ret ⸩)
+    "stack switching")
+  check "shstk: cvttss2si to %rsp" (refuses (raw "g" ⸨prog| cvttss2si (%rdi), %rsp; ret ⸩)
+    "stack switching")
+  check "shstk: cvttsd2si to %rbp drops the frame pointer" (refuses (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      cvttsd2si %xmm0, %rbp
+      leave
+      ret ⸩) "leave without a frame pointer")
+  check "shstk: scalar SSE and conversions to other registers" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      addsd %xmm1, %xmm0
+      ucomisd 16(%rsp), %xmm0
+      cvtsi2sdq %rsp, %xmm2
+      cvttsd2si %xmm0, %eax
+      cvttss2siq -8(%rbp), %rcx
+      leave
+      ret ⸩) == [])
   check "shstk: longjmp" (refuses (raw "g" ⸨prog| movq (%rdi), %rsp; jmp *8(%rdi) ⸩) "longjmp-like")
   check "shstk: write return address" (refuses (raw "g" ⸨prog| movq %rdi, (%rsp); ret ⸩)
     "writes the return-address slot")
@@ -605,6 +626,40 @@ def run : T Unit := do
       movq %rax, 8(%rsp)
       leave
       ret ⸩) == [])
+  -- The bound is lost when a conversion overwrites the bounded register, and a comparison of
+  -- scalars between the `cmpq` and the `jb` replaces its flags.
+  check "shstk: bound lost to cvttsd2si" (refuses (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rdi
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      cvttsd2si %xmm0, %rdi
+      subq %rdi, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) "writes the return-address slot, or may")
+  check "shstk: bound lost to ucomisd" (refuses (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rdi
+      ucomisd %xmm1, %xmm0
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      subq %rdi, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) "writes the return-address slot, or may")
   -- An unbounded subtraction may move `%rsp` anywhere, above the mark's slot included: the
   -- mark is dropped and the release restores an unknown depth.
   check "shstk: release after an unbounded subtraction" (refuses (raw "g" ⸨prog|
@@ -681,6 +736,24 @@ def run : T Unit := do
     "copies %rsp")
   check "shstk: push of %rsp at the entry" (refuses (raw "g" ⸨prog| pushq %rsp; popq %rax; ret ⸩)
     "copies %rsp")
+  -- A general-register source of a vector operation is a copy (`Hardening.copiesRsp`); a
+  -- memory source based on `%rsp` is a load.
+  check "shstk: cvtsi2sdq %rsp at the entry" (refuses (raw "g" ⸨prog| cvtsi2sdq %rsp, %xmm0; ret ⸩)
+    "copies %rsp")
+  check "shstk: cvtsi2ssq %rsp at the entry" (refuses (raw "g" ⸨prog| cvtsi2ssq %rsp, %xmm9; ret ⸩)
+    "copies %rsp")
+  check "shstk: movq %rsp, %xmm at the entry" (refuses (raw "g" ⸨prog| movq %rsp, %xmm1; ret ⸩)
+    "copies %rsp")
+  check "shstk: cvtsi2sdq from the stack is a load" (why (raw "g" ⸨prog|
+      cvtsi2sdq (%rsp), %xmm0
+      cvtsi2ssl 8(%rsp), %xmm1
+      ucomisd (%rsp), %xmm0
+      ret ⸩) == [])
+  check "shstk: cvtsi2sdq %rsp below the slot" (why (raw "g" ⸨prog|
+      subq $8, %rsp
+      cvtsi2sdq %rsp, %xmm0
+      addq $8, %rsp
+      ret ⸩) == [])
   -- (P1) Entries of one section are one stream: a fall-through crosses them.
   check "shstk: fall-through between section entries" (refuses
     { sections := [{ name := .text, items := .kraken (.label "g") :: kr ⸨prog| pushq %rbx ⸩ },

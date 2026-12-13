@@ -399,7 +399,8 @@ def Mnem.isVex : Mnem → Bool
 
 /-- The legacy SSE mnemonics. -/
 def Mnem.isSse : Mnem → Bool
-  | .sseMov _ | .sseOp _ | .pshufd | .movdIn | .movdOut | .movqXX => true
+  | .sseMov _ | .sseOp _ | .pshufd | .movdIn | .movdOut | .movqXX
+  | .cvtsi2ss | .cvtsi2sd | .cvttss2si | .cvttsd2si => true
   | _ => false
 
 /-- GNU `as` refuses the initial-exec and local-dynamic TLS relocations (`@gottpoff`, `@tlsld`)
@@ -694,14 +695,39 @@ def encodeBody (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
       withModRM pfx false [0x0F, st] { num := ← xmmOf (.xmm s) } (← encodeRm aw (.mem m))
     | _, _ => throw (.invalidOperands s!"{repr op} operands")
   | .sseOp op, [.xmm d, s] => do
-    let (mp, b) : Bool × UInt8 := match op with
-      | .addps => (false, 0x58) | .subps => (false, 0x5C) | .paddd => (true, 0xFE)
-      | .andps => (false, 0x54) | .andpd => (true, 0x54) | .andnps => (false, 0x55)
-      | .andnpd => (true, 0x55) | .orps => (false, 0x56) | .orpd => (true, 0x56)
-      | .xorps => (false, 0x57) | .xorpd => (true, 0x57) | .pand => (true, 0xDB)
-      | .pandn => (true, 0xDF) | .por => (true, 0xEB) | .pxor => (true, 0xEF)
-    withModRM { pfx0 with opsize := mp } false [0x0F, b] { num := ← xmmOf (.xmm d) }
+    -- The mandatory prefix (`66`, `F3` or `F2`) and the opcode `0F b`.
+    let (mp, rep, b) : Bool × Option RepPfx × UInt8 := match op with
+      | .addps => (false, none, 0x58) | .subps => (false, none, 0x5C)
+      | .paddd => (true, none, 0xFE) | .andps => (false, none, 0x54)
+      | .andpd => (true, none, 0x54) | .andnps => (false, none, 0x55)
+      | .andnpd => (true, none, 0x55) | .orps => (false, none, 0x56)
+      | .orpd => (true, none, 0x56) | .xorps => (false, none, 0x57)
+      | .xorpd => (true, none, 0x57) | .pand => (true, none, 0xDB)
+      | .pandn => (true, none, 0xDF) | .por => (true, none, 0xEB) | .pxor => (true, none, 0xEF)
+      | .addss => (false, some .f3, 0x58) | .addsd => (false, some .f2, 0x58)
+      | .subss => (false, some .f3, 0x5C) | .subsd => (false, some .f2, 0x5C)
+      | .mulss => (false, some .f3, 0x59) | .mulsd => (false, some .f2, 0x59)
+      | .divss => (false, some .f3, 0x5E) | .divsd => (false, some .f2, 0x5E)
+      | .sqrtss => (false, some .f3, 0x51) | .sqrtsd => (false, some .f2, 0x51)
+      | .minss => (false, some .f3, 0x5D) | .minsd => (false, some .f2, 0x5D)
+      | .maxss => (false, some .f3, 0x5F) | .maxsd => (false, some .f2, 0x5F)
+      | .cvtss2sd => (false, some .f3, 0x5A) | .cvtsd2ss => (false, some .f2, 0x5A)
+      | .ucomiss => (false, none, 0x2E) | .ucomisd => (true, none, 0x2E)
+      | .comiss => (false, none, 0x2F) | .comisd => (true, none, 0x2F)
+    withModRM { pfx0 with opsize := mp, rep } false [0x0F, b] { num := ← xmmOf (.xmm d) }
       (← encodeRm aw (← xmmRmOf s))
+  -- `cvtsi2ss`/`cvtsi2sd`: `F3`/`F2 [REX.W] 0F 2A /r`; `cvttss2si`/`cvttsd2si`: `F3`/`F2
+  -- [REX.W] 0F 2C /r`. `REX.W` for a 64-bit integer.
+  | .cvtsi2ss, [.xmm d, src] | .cvtsi2sd, [.xmm d, src] => do
+    unless w = .W32 ∨ w = .W64 do throw (.invalidOperands s!"{repr i.mnem} from a {w} integer")
+    let rep := if i.mnem = .cvtsi2ss then RepPfx.f3 else .f2
+    withModRM { pfx0 with rep := some rep } rw [0x0F, 0x2A] { num := ← xmmOf (.xmm d) }
+      (← encodeRm aw (← rmOf w src))
+  | .cvttss2si, [.reg r, src] | .cvttsd2si, [.reg r, src] => do
+    unless w = .W32 ∨ w = .W64 do throw (.invalidOperands s!"{repr i.mnem} to a {w} register")
+    let rep := if i.mnem = .cvttss2si then RepPfx.f3 else .f2
+    withModRM { pfx0 with rep := some rep } rw [0x0F, 0x2C] (.ofReg (← gprOf w (.reg r)))
+      (← encodeRm aw (← xmmRmOf src))
   | .pshufd, [.xmm d, s, .imm v] =>
     withModRM { pfx0 with opsize := true } false [0x0F, 0x70] { num := ← xmmOf (.xmm d) }
       (← encodeRm aw (← xmmRmOf s)) (← immU8 v)

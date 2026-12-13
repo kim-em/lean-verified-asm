@@ -585,6 +585,30 @@ def encAvxOperation {w} : AvxOperation w → String × List (String × Json)
   | .movq d s => ("movq", [("dst", encAvxReg d), ("src", encAvxReg s)])
   | .movss d s => ("movss", [("dst", encAvxRm d), ("src", encAvxRm s)])
   | .movsd d s => ("movsd", [("dst", encAvxRm d), ("src", encAvxRm s)])
+  | .addss d s => ("addss", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .addsd d s => ("addsd", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .subss d s => ("subss", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .subsd d s => ("subsd", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .mulss d s => ("mulss", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .mulsd d s => ("mulsd", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .divss d s => ("divss", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .divsd d s => ("divsd", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .sqrtss d s => ("sqrtss", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .sqrtsd d s => ("sqrtsd", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .minss d s => ("minss", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .minsd d s => ("minsd", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .maxss d s => ("maxss", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .maxsd d s => ("maxsd", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .cvtss2sd d s => ("cvtss2sd", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .cvtsd2ss d s => ("cvtsd2ss", [("dst", encAvxReg d), ("src", encAvxRm s)])
+  | .ucomiss a b => ("ucomiss", [("a", encAvxReg a), ("b", encAvxRm b)])
+  | .ucomisd a b => ("ucomisd", [("a", encAvxReg a), ("b", encAvxRm b)])
+  | .comiss a b => ("comiss", [("a", encAvxReg a), ("b", encAvxRm b)])
+  | .comisd a b => ("comisd", [("a", encAvxReg a), ("b", encAvxRm b)])
+  | .cvtsi2ss n d s => ("cvtsi2ss", [("srcSize", encWidth n), ("dst", encAvxReg d), ("src", encRm s)])
+  | .cvtsi2sd n d s => ("cvtsi2sd", [("srcSize", encWidth n), ("dst", encAvxReg d), ("src", encRm s)])
+  | .cvttss2si n d s => ("cvttss2si", [("dstSize", encWidth n), ("dst", encReg d), ("src", encAvxRm s)])
+  | .cvttsd2si n d s => ("cvttsd2si", [("dstSize", encWidth n), ("dst", encReg d), ("src", encAvxRm s)])
   | .vmovdqu d s => ("vmovdqu", [("dst", encAvxRm d), ("src", encAvxRm s)])
   | .vmovIn n d s => ("vmovIn", [("srcSize", encWidth n), ("dst", encAvxReg d), ("src", encRm s)])
   | .vmovOut n d s => ("vmovOut", [("dstSize", encWidth n), ("dst", encRm d), ("src", encAvxReg s)])
@@ -908,6 +932,25 @@ def decAvxOperation (w : AvxWidth) (m : String) : Except String (AvxOperation w)
   let regReg (f : AvxReg w → AvxReg w → AvxOperation w) : Except String (AvxOperation w) := do
     keys ["dst", "src"]
     return f (← fieldAs j "dst" (decAvxReg w)) (← fieldAs j "src" (decAvxReg w))
+  -- The scalar SSE operations and conversions: 128-bit registers whatever `w`.
+  let scalar (f : AvxReg .W128 → AvxRegOrMem .W128 → AvxOperation w) :
+      Except String (AvxOperation w) := do
+    keys ["dst", "src"]
+    return f (← fieldAs j "dst" (decAvxReg .W128)) (← fieldAs j "src" (decAvxRm .W128))
+  let compare (f : AvxReg .W128 → AvxRegOrMem .W128 → AvxOperation w) :
+      Except String (AvxOperation w) := do
+    keys ["a", "b"]
+    return f (← fieldAs j "a" (decAvxReg .W128)) (← fieldAs j "b" (decAvxRm .W128))
+  let cvtIn (f : (n : Width) → AvxReg .W128 → RegOrMem n → AvxOperation w) :
+      Except String (AvxOperation w) := do
+    keys ["srcSize", "dst", "src"]
+    let n ← fieldAs j "srcSize" decWidth
+    return f n (← fieldAs j "dst" (decAvxReg .W128)) (← fieldAs j "src" (decRm n))
+  let cvtOut (f : (n : Width) → Reg n → AvxRegOrMem .W128 → AvxOperation w) :
+      Except String (AvxOperation w) := do
+    keys ["dstSize", "dst", "src"]
+    let n ← fieldAs j "dstSize" decWidth
+    return f n (← fieldAs j "dst" (decReg n)) (← fieldAs j "src" (decAvxRm .W128))
   match m with
   | "movups" => two .movups
   | "vmovups" => two .vmovups
@@ -941,6 +984,30 @@ def decAvxOperation (w : AvxWidth) (m : String) : Except String (AvxOperation w)
   | "movq" => regReg .movq
   | "movss" => two .movss
   | "movsd" => two .movsd
+  | "addss" => scalar .addss
+  | "addsd" => scalar .addsd
+  | "subss" => scalar .subss
+  | "subsd" => scalar .subsd
+  | "mulss" => scalar .mulss
+  | "mulsd" => scalar .mulsd
+  | "divss" => scalar .divss
+  | "divsd" => scalar .divsd
+  | "sqrtss" => scalar .sqrtss
+  | "sqrtsd" => scalar .sqrtsd
+  | "minss" => scalar .minss
+  | "minsd" => scalar .minsd
+  | "maxss" => scalar .maxss
+  | "maxsd" => scalar .maxsd
+  | "cvtss2sd" => scalar .cvtss2sd
+  | "cvtsd2ss" => scalar .cvtsd2ss
+  | "ucomiss" => compare .ucomiss
+  | "ucomisd" => compare .ucomisd
+  | "comiss" => compare .comiss
+  | "comisd" => compare .comisd
+  | "cvtsi2ss" => cvtIn .cvtsi2ss
+  | "cvtsi2sd" => cvtIn .cvtsi2sd
+  | "cvttss2si" => cvtOut .cvttss2si
+  | "cvttsd2si" => cvtOut .cvttsd2si
   | "vmovdqu" => two .vmovdqu
   | "vmovIn" => moveIn .vmovIn
   | "vmovOut" => moveOut .vmovOut

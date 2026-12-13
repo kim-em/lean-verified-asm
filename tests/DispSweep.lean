@@ -10,8 +10,9 @@ import Std.Data.HashMap
 
 Every memory operand form whose length `as` might pick differently from the encoder: loads,
 stores, `lea` into 16-, 32- and 64-bit registers, an immediate after the displacement,
-accumulator moves (the `moffs` forms), and the ADX and VEX-encoded BMI2 forms (`adcx`, `rorx`
-with its immediate, `shlx`, `mulx`), at 64- and 32-bit address sizes, with every base (none
+accumulator moves (the `moffs` forms), the ADX and VEX-encoded BMI2 forms (`adcx`, `rorx`
+with its immediate, `shlx`, `mulx`), and scalar SSE (`addsd`, `ucomiss`, `cvtsi2sdq`,
+`cvttss2si`), at 64- and 32-bit address sizes, with every base (none
 with and without an index, `%rax`, `%rsp`, `%rbp`, `%r12`, `%r13`, `%rip`), every displacement
 at the boundaries of the `disp8`, `disp32` and narrowing ranges (written signed and unsigned),
 and symbolic displacements, with and without a `%fs:` override. (64-bit mode has no 16-bit
@@ -43,6 +44,8 @@ open LeanX86Asm Kraken.X64
 namespace DispSweep
 
 def ins (aw w : Width) (op : Operation w) : Item x86_64 := .instr (.regular aw w op false)
+
+def sse (aw : Width) (op : AvxOperation .W128) : Item x86_64 := .instr (.avx aw .W128 op)
 
 def solo (it : Item x86_64) : Program x86_64 where
   sections := [{ name := .text, items := [it, ins .W64 .W64 .ret] },
@@ -85,7 +88,11 @@ def forms (aw : Width) (a : AddrExpr) : List (Item x86_64) :=
    ins aw .W64 (.adcx (r .r9 .W64) (.mem a)),
    ins aw .W32 (.rorx (r .rcx .W32) (.mem a) (.int64 3)),
    ins aw .W64 (.shlx (r .rdx .W64) (.mem a) (r .r10 .W64)),
-   ins aw .W32 (.mulx (r .rax .W32) (r .rcx .W32) (.mem a))]
+   ins aw .W32 (.mulx (r .rax .W32) (r .rcx .W32) (.mem a)),
+   -- Scalar SSE (mandatory `F2`/`F3`/`66`, after a segment and `addr32` prefix), with and
+   -- without `REX.W`.
+   sse aw (.addsd (.xmm .mm9) (.mem a)), sse aw (.ucomiss (.xmm .mm1) (.mem a)),
+   sse aw (.cvtsi2sd .W64 (.xmm .mm2) (.mem a)), sse aw (.cvttss2si .W32 (r .r10 .W32) (.mem a))]
 
 /-- Every case: its address size, its form (an index into `forms`) and the instruction. -/
 def cases : List (Width × Nat × Item x86_64) := Id.run do
@@ -125,7 +132,11 @@ def representatives : List (String × Item x86_64 × Bool) :=
    ("addr32 rorx $3, 4294967295(%eax), %ecx", ins .W32 .W32 (.rorx (r .rcx .W32)
       (.mem { base := some (.reg .rax), idx := none, disp := .int64 4294967295 }) (.int64 3)), true),
    ("addr32 shlx %r10, -4294967295(%eax), %rdx", ins .W32 .W64 (.shlx (r .rdx .W64)
-      (.mem { base := some (.reg .rax), idx := none, disp := .int64 (-4294967295) }) (r .r10 .W64)), false)]
+      (.mem { base := some (.reg .rax), idx := none, disp := .int64 (-4294967295) }) (r .r10 .W64)), false),
+   ("addsd -128(%rbp), %xmm9", sse .W64 (.addsd (.xmm .mm9)
+      (.mem { base := some (.reg .rbp), idx := none, disp := .int64 (-128) })), true),
+   ("addr32 cvtsi2sdq %fs:4294967168, %xmm2", sse .W32 (.cvtsi2sd .W64 (.xmm .mm2)
+      (.mem { base := none, idx := none, disp := .int64 4294967168, seg := some .fs })), true)]
 
 /-- The least number of cases of each address size and form that must pass `check`, and of
 those the writer must accept, so that the sweep cannot pass after losing its cases. -/

@@ -546,6 +546,29 @@ def accepted (m : Mode) : G (List Case) := do
     out := add (xmemPairs.map fun (x, a) => sse (mk (.avx x) (.mem a))) out
   out := add ((pairs m (pairs m xmms (xs ++ few.map .mem)) ((← u8Samples m) ++ [-1, -128])).map
     fun ((d, s), v) => sse (.pshufd (.avx d) s (i64 v))) out
+  -- Scalar floating point: an xmm destination and an xmm or memory source; every pair of xmm
+  -- registers (sampled in `quick` mode), and every memory operand of `memSamples` at both
+  -- address sizes, each with every xmm register at least once.
+  let scalarOps : List (AvxReg .W128 → AvxRegOrMem .W128 → AvxOperation .W128) :=
+    [.addss, .addsd, .subss, .subsd, .mulss, .mulsd, .divss, .divsd, .sqrtss, .sqrtsd, .minss,
+     .minsd, .maxss, .maxsd, .cvtss2sd, .cvtsd2ss, .ucomiss, .ucomisd, .comiss, .comisd]
+  for mk in scalarOps do
+    out := add (xpairs.map fun (d, s) => sse (mk d (.avx s))) out
+    out := add ((pairs .quick xmms mems).map fun (x, a) => sse (mk x (.mem a))) out
+    out := add ((pairs .quick xmms mems32).map fun (x, a) => sse (mk x (.mem a)) (aw := .W32)) out
+  -- Conversions between 32- and 64-bit integers and scalars: every xmm register with every
+  -- general-purpose register (every pair in `large` mode), and every memory operand.
+  for n in [Width.W32, .W64] do
+    let rs := regsOf n
+    out := add ((pairs m xmms (regOfs rs)).flatMap fun (x, r) =>
+      [sse (.cvtsi2ss n x r), sse (.cvtsi2sd n x r)]) out
+    out := add ((pairs m rs xs).flatMap fun (r, x) =>
+      [sse (.cvttss2si n r x), sse (.cvttsd2si n r x)]) out
+    for (ms, aw) in [(mems, Width.W64), (mems32, .W32)] do
+      out := add ((pairs .quick xmms ms).flatMap fun (x, a) =>
+        [sse (.cvtsi2ss n x (.mem a)) (aw := aw), sse (.cvtsi2sd n x (.mem a)) (aw := aw)]) out
+      out := add ((pairs .quick rs ms).flatMap fun (r, a) =>
+        [sse (.cvttss2si n r (.mem a)) (aw := aw), sse (.cvttsd2si n r (.mem a)) (aw := aw)]) out
   for n in [Width.W32, .W64] do
     out := add ((pairs m xmms (rmsOf n few)).flatMap fun (x, r) =>
       [sse (.movIn n x r), sse (.movOut n r x)]) out
@@ -710,6 +733,20 @@ def unencodable : List (String × Instr) := [
   ("movaps memory to memory", sse (.movaps (.mem (memR .rax)) (.mem (memR .rbx)))),
   ("movd with a 16-bit register", .avx .W64 .W128 (.movIn .W16 (.xmm .mm0) (.reg (.low .rax .W16)))),
   ("addps to memory", sse (.addps (.mem (memR .rax)) (.avx (.xmm .mm0)))),
+  ("addsd with xmm16", sse (.addsd (.xmm .mm16) (.avx (.xmm .mm1)))),
+  ("ucomisd with xmm17 as the source", sse (.ucomisd (.xmm .mm0) (.avx (.xmm .mm17)))),
+  ("cvtsi2sd with xmm16", sse (.cvtsi2sd .W32 (.xmm .mm16) (.reg (r32 .rax)))),
+  ("cvttss2si from xmm31", sse (.cvttss2si .W64 (r64 .rax) (.avx (.xmm .mm31)))),
+  ("cvtsi2sd from a 16-bit register", sse (.cvtsi2sd .W16 (.xmm .mm0) (.reg (.low .rax .W16)))),
+  ("cvtsi2ss from an 8-bit register", sse (.cvtsi2ss .W8 (.xmm .mm0) (.reg (.low .rax .W8)))),
+  ("cvttsd2si to a 16-bit register", sse (.cvttsd2si .W16 (.low .rax .W16) (.avx (.xmm .mm0)))),
+  ("cvttss2si to an 8-bit register", sse (.cvttss2si .W8 (.low .rax .W8) (.avx (.xmm .mm0)))),
+  ("@gottpoff in cvtsi2sd", sse (.cvtsi2sd .W64 (.xmm .mm0) (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .gottpoff "tls") }))),
+  ("@tlsld in ucomisd", sse (.ucomisd (.xmm .mm3) (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .tlsld "tls") }))),
+  ("@gottpoff in cvttsd2si", sse (.cvttsd2si .W32 (r32 .rax) (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .gottpoff "tls") }))),
   ("16-bit adcx", ins .W16 (.adcx (.low .rax .W16) (.reg (.low .rbx .W16)))),
   ("8-bit adox", ins .W8 (.adox (r8 .rax) (.reg (r8 .rbx)))),
   ("lock adcx", ins .W32 (.adcx (r32 .rax) (.mem (memR .rbx))) (lock := true)),

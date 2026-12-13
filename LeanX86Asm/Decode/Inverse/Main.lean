@@ -93,6 +93,10 @@ theorem encodeBody_inverse {bs : BranchSize} {mv : Bool} {n : NormInstr Value} {
   next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_prefetch hc h0
   next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_sseMov hc h0
   next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_sseOp hc h0
+  next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_cvtsi2s (Or.inl rfl) hc h0
+  next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_cvtsi2s (Or.inr rfl) hc h0
+  next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_cvtts2si (Or.inl rfl) hc h0
+  next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_cvtts2si (Or.inr rfl) hc h0
   next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_pshufd hc h0
   next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_movdIn hc h0
   next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_movdOut hc h0

@@ -7,8 +7,12 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`bc1dada04`): `bump/v4.37.0-rc2` with every topic
-  branch below merged (`--no-ff`). This repository pins it.
+- **Integration branch:** `integration` (`3c7208bc7`): `bump/v4.37.0-rc2` with every topic
+  branch below merged (`--no-ff`). This repository pins it, by its GitHub URL.
+- **lean-x86-float:** `x64-sse-scalar` makes Kraken require
+  [`kim-em/lean-x86-float`](https://github.com/kim-em/lean-x86-float) at `6e4f0bc52` (a
+  module-system revision, which Kraken, built with the module system, can import); this
+  repository gets it through Kraken's manifest.
 
 Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the human),
 *merged*.
@@ -28,6 +32,7 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | `bt`, `bts`, `btr` | `x64-bt-family` | on the fork | `bbad0b3d0`; shares `MachineData.bitTest` with `btc` |
 | `notrack` prefix on `jmp`/`call` | `x64-notrack` | on the fork | `notrack : Bool` on `Operation.jmp`/`call`; the parser rejects it on direct branches (`245316d6e`), the AST does not (the encoder and the program checker do) |
 | legacy SSE/SSE2 packed bitwise `andps`/`andpd`/`andnps`/`andnpd`/`orps`/`orpd`/`xorps`/`xorpd`/`pand`/`pandn`/`por`/`pxor` | `x64-sse-bitwise` | on the fork | `40388ac62`, merged into `integration` at `bc1dada04`; 128-bit AND, `(NOT dst) AND src`, OR, XOR; bits 128 and up of the destination kept (legacy SSE); a memory source must be 16-byte aligned (`#GP` otherwise); flags unchanged. Fixes milestone-6 gaps B2 and J1 (`fabs`/`fneg`, the `xorps` zero) and the bitwise part of encoder gap 12 |
+| legacy scalar SSE/SSE2: `add`/`sub`/`mul`/`div`/`sqrt`/`min`/`max` `ss`/`sd`, `ucomiss`/`ucomisd`/`comiss`/`comisd`, `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, `cvtss2sd`/`cvtsd2ss` | `x64-sse-scalar` | on the fork | `c47a25407`, stacked on `x64-sse-moves`, merged into `integration` at `3770723e5`; semantics are lean-x86-float's default-environment functions (round to nearest even, no FTZ/DAZ, exceptions masked; MXCSR not modelled), bits above the scalar kept (legacy SSE); the comparisons set ZF/PF/CF and clear OF/SF/AF; 8/16-bit integer forms exist in the AST (no encoding); requires lean-x86-float. Fixes encoder gap 12 and milestone-6 gap B3 |
 
 Commits made directly on `integration` (interactions between topic branches, carried by the
 second of the two branches when that one is offered upstream):
@@ -35,6 +40,7 @@ second of the two branches when that one is offered upstream):
 | Change | Commit | Carried by | Status |
 |---|---|---|---|
 | `cmpxchg16b` uses `MachineData.linear` (segment base) for its alignment check, load and store | `5b766f986` | whichever of `x64-xadd-cmpxchg` / `x64-fs-segment` is offered second (its `lock` tests also need `x64-lock-prefix`) | on the fork |
+| the scalar SSE source/destination helpers take the `SymbolResolver`; parser tests spell `AddrExpr` with its segment field | `3c7208bc7` | `x64-sse-scalar` (offered after `x64-resolver-step` and `x64-fs-segment`) | on the fork |
 
 All branches are based on `bump/v4.37.0-rc2` and run Kraken's CI on the fork. None has been offered upstream yet.
 
@@ -42,7 +48,9 @@ All branches are based on `bump/v4.37.0-rc2` and run Kraken's CI on the fork. No
 
 Candidates for further fork changes (see `LeanX86Asm/Feasibility/`):
 
-1. `kstep` does not step AVX instructions (`AvxOperation.interp` is not `@[kstep]`).
+1. `kstep` does not step AVX instructions (`AvxOperation.interp` is not `@[kstep]`; nor are
+   the scalar SSE helpers `MachineData.sseScalar` and `AvxRegOrMem.interpScalar`, which
+   `Feasibility/Float.lean` marks locally).
 2. `kstep` leaves `AddressSize.address_size` terms unsimplified in memory addresses.
 3. No sequencing lemma for program fragments (here: `LeanX86Asm/Feasibility/Seq.lean`) and no
    `FragmentSpec` composition lemma.
@@ -55,7 +63,7 @@ Candidates for further fork changes (see `LeanX86Asm/Feasibility/`):
 
 ## Kraken gaps found by the encoder (milestone 3)
 
-Status at the pinned `bc1dada04`:
+Status at the pinned `3c7208bc7`:
 
 8. ~~Printer: `nop N` is read by GNU `as` as a memory operand.~~ Fixed for 1–9 bytes (the SDM's
    forms); 10 and 11 bytes (GNU `as`'s padding `nop`s) still print as `nop N`, and the oracle
@@ -67,9 +75,9 @@ Status at the pinned `bc1dada04`:
 11. ~~Printer: `jmp`/`call` to `.rel (.int64 k)` prints `jmp k`.~~ Fixed (`.`-relative). A
     `.rel` displacement that is an unanchored symbol prints as `jmp .+5+sym`, which `as`
     rejects; the oracle leaves those to the round-trip test.
-12. Missing: scalar SSE arithmetic/compares/conversions (waiting on
-    kim-em/lean-x86-float#1). ~~`notrack`, `bt`/`bts`/`btr`, the `andps`-family bitwise
-    ops~~ added (the bitwise ops by `x64-sse-bitwise`, pinned `bc1dada04`).
+12. ~~Missing: scalar SSE arithmetic/compares/conversions, `notrack`, `bt`/`bts`/`btr`, the
+    `andps`-family bitwise ops.~~ All added (the bitwise ops by `x64-sse-bitwise` at
+    `bc1dada04`, the scalar operations by `x64-sse-scalar` at `3c7208bc7`).
 
 ## Kraken gaps found by the program layer
 
@@ -189,8 +197,9 @@ The three sections below are by area. The distinct gaps, as candidates for fork 
 - ~~**Legacy SSE bitwise operations** (B2, J1)~~: fixed by `x64-sse-bitwise` (pinned
   `bc1dada04`); `fabs`/`fneg` and the `xorps` zero are implemented. The VEX forms
   (`vxorps`/`vpxor`) are still missing, and not needed.
-- **Scalar SSE arithmetic, comparisons and conversions** (B3; encoder gap 12): blocks
-  `fmin`/`fmax` and the unsigned conversions (kim-em/lean-x86-float#1).
+- ~~**Scalar SSE arithmetic, comparisons and conversions** (B3; encoder gap 12)~~: fixed by
+  `x64-sse-scalar` (pinned `3c7208bc7`); `fmin`/`fmax` and the unsigned conversions can now be
+  built (milestone 6 follow-up).
 - **Non-closed fragments at a symbolic position** (J2, feasibility gaps 4 and 6) and **data
   outside the program** (J4): `Linked` works around them by stepping each instruction.
 - **Resolver independence** (J6): no lemma that code without `.sym` modifiers runs the same
@@ -216,10 +225,10 @@ B2. ~~**No legacy SSE bitwise operations.**~~ Fixed by `x64-sse-bitwise` (pinned
    `fabs`/`fneg` (`LeanX86Asm/Builtin/Float.lean`) use `andps`/`andpd`/`xorps`/`xorpd`, with the
    mask built in a general-purpose register (no pool, so the fragments stay closed). Stepping
    them needed one lemma per form in `LeanX86Asm/Step.lean` (B1).
-B3. **No scalar SSE arithmetic, comparisons or conversions** (`minsd`/`maxsd`, `ucomisd`/
-   `comisd`, `cvtsi2sd`/`cvttsd2si`, `addsd`, …, and their `ss` forms; the existing plan item
-   for milestone 3, waiting on kim-em/lean-x86-float#1). `fmin`/`fmax` and the unsigned
-   conversions are deferred.
+B3. ~~**No scalar SSE arithmetic, comparisons or conversions**~~ (`minsd`/`maxsd`, `ucomisd`/
+   `comisd`, `cvtsi2sd`/`cvttsd2si`, `addsd`, …, and their `ss` forms). Fixed by
+   `x64-sse-scalar` (pinned `3c7208bc7`), with lean-x86-float semantics; the encoder covers
+   them (milestone 3). `fmin`/`fmax` and the unsigned conversions are still to be built.
 B4. **No SSE blend on flags and no `cmov` for vector registers.** `Select.xmm` branches around a
    `movaps`. (Kraken has the SSE4.1 `pblendw` with an immediate mask only, which cannot select
    on the flags; the encoder does not take SSE4.1.)

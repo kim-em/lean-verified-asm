@@ -81,11 +81,15 @@ inductive SseMov where
   | movups | movaps | movapd | movdqa | movdqu | movss | movsd
   deriving DecidableEq, Repr, Inhabited
 
-/-- Legacy SSE/SSE2 packed operations `xmm, xmm/m128`. -/
+/-- Legacy SSE/SSE2 operations `xmm, xmm/m`: packed arithmetic and bitwise operations (`m128`),
+and the scalar floating-point arithmetic, conversions between `ss` and `sd`, and comparisons
+(`m32` for `ss`, `m64` for `sd`). -/
 inductive SseOp where
   | addps | subps | paddd
   | andps | andpd | andnps | andnpd | orps | orpd | xorps | xorpd
   | pand | pandn | por | pxor
+  | addss | addsd | subss | subsd | mulss | mulsd | divss | divsd | sqrtss | sqrtsd
+  | minss | minsd | maxss | maxsd | cvtss2sd | cvtsd2ss | ucomiss | ucomisd | comiss | comisd
   deriving DecidableEq, Repr, Inhabited
 
 /-- The ADX additions with carry (`66`/`F3 0F 38 F6`): `adcx` through CF, `adox` through OF. -/
@@ -157,6 +161,12 @@ inductive Mnem where
   | movdOut
   /-- `movq` between xmm registers. -/
   | movqXX
+  /-- `cvtsi2ss`/`cvtsi2sd xmm, r/m32|64`: `size` is the integer width. -/
+  | cvtsi2ss
+  | cvtsi2sd
+  /-- `cvttss2si`/`cvttsd2si r32|64, xmm/m`: `size` is the integer width. -/
+  | cvttss2si
+  | cvttsd2si
   /-- `adcx`/`adox r, r/m` (32 or 64 bits). -/
   | adx (op : AdxOp)
   /-- `mulx hi, lo, r/m` (BMI2, VEX; `lo` in `VEX.vvvv`). -/

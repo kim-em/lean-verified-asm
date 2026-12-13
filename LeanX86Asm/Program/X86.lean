@@ -249,6 +249,11 @@ def avxOperation {w} : AvxOperation w → List (Ctx × ConstExpr)
     avxRm d ++ avxRm m₁ ++ avxRm m₂
   | .vpternlogd d m₁ m₂ i | .vshufps d m₁ m₂ i | .vinserti64x4 d m₁ m₂ i =>
     avxRm d ++ avxRm m₁ ++ avxRm m₂ ++ imm i
+  | .addss _ m | .addsd _ m | .subss _ m | .subsd _ m | .mulss _ m | .mulsd _ m | .divss _ m
+  | .divsd _ m | .sqrtss _ m | .sqrtsd _ m | .minss _ m | .minsd _ m | .maxss _ m | .maxsd _ m
+  | .cvtss2sd _ m | .cvtsd2ss _ m | .ucomiss _ m | .ucomisd _ m | .comiss _ m | .comisd _ m
+  | .cvttss2si _ _ m | .cvttsd2si _ _ m => avxRm m
+  | .cvtsi2ss _ _ m | .cvtsi2sd _ _ m => rm m
   | .vmovIn _ _ m | .movIn _ _ m => rm m
   | .vmovOut _ d _ | .movOut _ d _ => rm d
   | .vmovq _ _ | .movq _ _ | .vzeroupper => []

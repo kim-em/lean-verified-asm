@@ -308,6 +308,23 @@ def adxBmi2Program : Program x86_64 where
   some [102, 72, 15, 56, 246, 195, 243, 69, 15, 56, 246, 12, 36, 196, 98, 131, 246, 193, 196, 195,
     123, 240, 197, 7, 196, 226, 169, 247, 195, 196, 226, 114, 247, 195, 196, 98, 235, 247, 28, 36, 195]
 
+/-- Scalar SSE and the conversions are written directly, with GNU `as`'s bytes. -/
+def sseScalarProgram : Program x86_64 where
+  sections := [{ name := .text, items := [
+    .instr (.avx .W64 .W128 (.addsd (.xmm .mm1) (.avx (.xmm .mm2)))),
+    .instr (.avx .W64 .W128 (.cvtsi2sd .W64 (.xmm .mm0) (.reg .rax))),
+    .instr (.avx .W64 .W128 (.cvttss2si .W64 .r8 (.mem { base := some (.reg .rax), idx := none }))),
+    .instr (.avx .W64 .W128 (.comisd (.xmm .mm12) (.avx (.xmm .mm11)))),
+    .instr (.avx .W64 .W128 (.sqrtsd (.xmm .mm0) (.avx (.xmm .mm15)))),
+    ret] }]
+  symbols := []
+
+#guard sseScalarProgram.check == []
+-- GNU `as` 2.41's `.text` for the same instructions.
+#guard (sectionData ((sseScalarProgram.encodeObject).toOption.getD .empty) ".text") ==
+  some [0xf2, 0x0f, 0x58, 0xca, 0xf2, 0x48, 0x0f, 0x2a, 0xc0, 0xf3, 0x4c, 0x0f, 0x2c, 0x00,
+    0x66, 0x45, 0x0f, 0x2f, 0xe3, 0xf2, 0x41, 0x0f, 0x51, 0xc7, 0xc3]
+
 /-! ## Relative jump tables -/
 
 /-- `.long c + k - .`. -/

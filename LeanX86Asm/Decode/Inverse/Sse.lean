@@ -7,8 +7,10 @@ import LeanX86Asm.Decode.Inverse.Alu
 /-!
 # The inverse theorem: SSE forms
 
-The legacy SSE moves and packed operations, `pshufd`, and the `movd`/`movq` forms. Their
-decoding goes through `decode0F` and the mandatory prefix (`Ctx.mand`).
+The legacy SSE moves, the packed and scalar operations (`SseOp`, with their `66`, `F3` or
+`F2` prefix), `pshufd`, the `movd`/`movq` forms, and the conversions between integers and
+scalars (`cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, `REX.W` for 64 bits). Their decoding
+goes through `decode0F` and the mandatory prefix (`Ctx.mand`).
 -/
 
 namespace LeanX86Asm.Decode
@@ -25,13 +27,26 @@ def sse_movP : SseMov → Bool × Option RepPfx × UInt8 × UInt8
   | .movdqu => (false, some .f3, 0x6F, 0x7F) | .movss => (false, some .f3, 0x10, 0x11)
   | .movsd => (false, some .f2, 0x10, 0x11)
 
-/-- The prefix and opcode of a packed SSE operation, as `encodeBody` chooses them. -/
-def sse_opP : SseOp → Bool × UInt8
-  | .addps => (false, 0x58) | .subps => (false, 0x5C) | .paddd => (true, 0xFE)
-  | .andps => (false, 0x54) | .andpd => (true, 0x54) | .andnps => (false, 0x55)
-  | .andnpd => (true, 0x55) | .orps => (false, 0x56) | .orpd => (true, 0x56)
-  | .xorps => (false, 0x57) | .xorpd => (true, 0x57) | .pand => (true, 0xDB)
-  | .pandn => (true, 0xDF) | .por => (true, 0xEB) | .pxor => (true, 0xEF)
+/-- The mandatory prefix (`66`, `F3`/`F2`) and the opcode of an `SseOp` (packed or scalar), as
+`encodeBody` chooses them. -/
+def sse_opP : SseOp → Bool × Option RepPfx × UInt8
+  | .addps => (false, none, 0x58) | .subps => (false, none, 0x5C)
+  | .paddd => (true, none, 0xFE) | .andps => (false, none, 0x54)
+  | .andpd => (true, none, 0x54) | .andnps => (false, none, 0x55)
+  | .andnpd => (true, none, 0x55) | .orps => (false, none, 0x56)
+  | .orpd => (true, none, 0x56) | .xorps => (false, none, 0x57)
+  | .xorpd => (true, none, 0x57) | .pand => (true, none, 0xDB)
+  | .pandn => (true, none, 0xDF) | .por => (true, none, 0xEB) | .pxor => (true, none, 0xEF)
+  | .addss => (false, some .f3, 0x58) | .addsd => (false, some .f2, 0x58)
+  | .subss => (false, some .f3, 0x5C) | .subsd => (false, some .f2, 0x5C)
+  | .mulss => (false, some .f3, 0x59) | .mulsd => (false, some .f2, 0x59)
+  | .divss => (false, some .f3, 0x5E) | .divsd => (false, some .f2, 0x5E)
+  | .sqrtss => (false, some .f3, 0x51) | .sqrtsd => (false, some .f2, 0x51)
+  | .minss => (false, some .f3, 0x5D) | .minsd => (false, some .f2, 0x5D)
+  | .maxss => (false, some .f3, 0x5F) | .maxsd => (false, some .f2, 0x5F)
+  | .cvtss2sd => (false, some .f3, 0x5A) | .cvtsd2ss => (false, some .f2, 0x5A)
+  | .ucomiss => (false, none, 0x2E) | .ucomisd => (true, none, 0x2E)
+  | .comiss => (false, none, 0x2F) | .comisd => (true, none, 0x2F)
 
 theorem sse_dec_ld (c : Ctx) (N : Nat) (op : SseMov) (rest : List UInt8)
     (hp : c.pfx.opsize = (sse_movP op).1) (hr : c.pfx.rep = (sse_movP op).2.1) :
@@ -56,8 +71,8 @@ theorem sse_dec_st (c : Ctx) (N : Nat) (op : SseMov) (rest : List UInt8)
   cases op <;> rfl
 
 theorem sse_dec_op (c : Ctx) (N : Nat) (op : SseOp) (rest : List UInt8)
-    (hp : c.pfx.opsize = (sse_opP op).1) (hr : c.pfx.rep = none) :
-    (decode1 c N).run (0x0F :: (sse_opP op).2 :: rest) =
+    (hp : c.pfx.opsize = (sse_opP op).1) (hr : c.pfx.rep = (sse_opP op).2.1) :
+    (decode1 c N).run (0x0F :: (sse_opP op).2.2 :: rest) =
       (do
         let m ← ModRM.read
         let s ← rmXmm c m
@@ -217,7 +232,7 @@ theorem inv_sseMov {bs : BranchSize} {mv : Bool} {op : SseMov} {w aw : Width} {l
     | _ => cases h
   | _ => cases h
 
-/-- The packed SSE operations. -/
+/-- The packed and scalar SSE operations (`SseOp`), with their `66`, `F3` or `F2` prefix. -/
 theorem inv_sseOp {bs : BranchSize} {mv : Bool} {op : SseOp} {w aw : Width} {lk rp nt : Bool}
     {d : Nat} {s : Arg Value} {e : Encoding}
     (hc : Checked ⟨.sseOp op, w, aw, lk, rp, nt, [.xmm d, s]⟩)
@@ -237,16 +252,16 @@ theorem inv_sseOp {bs : BranchSize} {mv : Bool} {op : SseOp} {w aw : Width} {lk 
   obtain ⟨rfl, hshape⟩ := xmmRmOf_ok hs'
   obtain ⟨r, hr, he⟩ := bind_ok' h
   have hrm := encodeRm_ok hr
-  have he' : withModRM (sse_pfx (decide (aw = .W32)) (sse_opP op).1 none) false
-      [0x0F, (sse_opP op).2] { num := d } r = .ok e := by
+  have he' : withModRM (sse_pfx (decide (aw = .W32)) (sse_opP op).1 (sse_opP op).2.1) false
+      [0x0F, (sse_opP op).2.2] { num := d } r = .ok e := by
     cases op <;> exact he
   refine inv_modrm he' hrm rfl rfl rfl (by decide) (by decide) ?_ rfl ?_ rfl ?_ ?_
   · intro m hm; simp at hm; exact hm.symm
   · rcases hshape with ⟨_, rfl, _⟩ | ⟨_, rfl⟩ <;> simp
-  · exact sse_size _ _ _ _ 0 (by omega) (by simp)
+  · exact sse_size _ _ _ _ 0 (by omega) (by cases op <;> decide)
   · intro c hctx dx ix hd hi N
     have h1 : c.pfx.opsize = (sse_opP op).1 := by rw [hctx.pfx]; rfl
-    have h2 : c.pfx.rep = none := by rw [hctx.pfx]; rfl
+    have h2 : c.pfx.rep = (sse_opP op).2.1 := by rw [hctx.pfx]; rfl
     simp only [List.cons_append, List.nil_append]
     rw [sse_dec_op c N op _ h1 h2]
     mr_tac
@@ -550,5 +565,128 @@ theorem inv_movdOut {bs : BranchSize} {mv : Bool} {w aw : Width} {lk rp nt : Boo
   | imm y =>
     obtain ⟨y', hy, -⟩ := bind_ok' h
     cases hy
+
+/-! ## Conversions between integers and scalars -/
+
+/-- The mandatory prefix of a conversion: `F3` for the `ss` forms, `F2` for the `sd` forms. -/
+def cvt_rep : Mnem → Option RepPfx
+  | .cvtsi2ss | .cvttss2si => some .f3
+  | _ => some .f2
+
+theorem sse_dec_2A (c : Ctx) (N : Nat) (mn : Mnem) (rest : List UInt8)
+    (hm : mn = .cvtsi2ss ∨ mn = .cvtsi2sd)
+    (hp : c.pfx.opsize = false) (hr : c.pfx.rep = cvt_rep mn) :
+    (decode1 c N).run (0x0F :: 0x2A :: rest) =
+      (do
+        let m ← ModRM.read
+        let s ← rmGpr c (if c.w then Width.W64 else .W32) m
+        done c { sse_mand with w := true } mn (if c.w then Width.W64 else .W32)
+          [regXmm c m, s]).run rest := by
+  obtain ⟨⟨seg, a, os, l, rp, cs, e66, nt⟩, rex⟩ := c
+  simp only at hp hr; subst hp hr
+  rcases hm with rfl | rfl <;> rfl
+
+theorem sse_dec_2C (c : Ctx) (N : Nat) (mn : Mnem) (rest : List UInt8)
+    (hm : mn = .cvttss2si ∨ mn = .cvttsd2si)
+    (hp : c.pfx.opsize = false) (hr : c.pfx.rep = cvt_rep mn) :
+    (decode1 c N).run (0x0F :: 0x2C :: rest) =
+      (do
+        let m ← ModRM.read
+        let s ← rmXmm c m
+        done c { sse_mand with w := true } mn (if c.w then Width.W64 else .W32)
+          [regGpr c (if c.w then Width.W64 else .W32) m, s]).run rest := by
+  obtain ⟨⟨seg, a, os, l, rp, cs, e66, nt⟩, rex⟩ := c
+  simp only at hp hr; subst hp hr
+  rcases hm with rfl | rfl <;> rfl
+
+/-- `cvtsi2ss`/`cvtsi2sd xmm, r/m32|64` (`F3`/`F2 [REX.W] 0F 2A`). -/
+theorem inv_cvtsi2s {bs : BranchSize} {mv : Bool} {mn : Mnem} {w aw : Width} {lk rp nt : Bool}
+    {d : Nat} {src : Arg Value} {e : Encoding} (hm : mn = .cvtsi2ss ∨ mn = .cvtsi2sd)
+    (hc : Checked ⟨mn, w, aw, lk, rp, nt, [.xmm d, src]⟩)
+    (h : encodeBody bs ⟨mn, w, aw, lk, rp, nt, [.xmm d, src]⟩ mv = .ok e) :
+    Inverse false ⟨mn, w, aw, lk, rp, nt, [.xmm d, src]⟩ e := by
+  have hrp := hc.rep_false (by rcases hm with rfl | rfl <;> simp) (by rcases hm with rfl | rfl <;> simp)
+  have hlk := sse_lock_false hc (by rcases hm with rfl | rfl <;> rfl)
+  have hnt := hc.nt_false (by rcases hm with rfl | rfl <;> simp) (by rcases hm with rfl | rfl <;> simp)
+  simp only at hrp hlk hnt
+  subst hrp hlk hnt
+  have hw : w = .W32 ∨ w = .W64 := by
+    cases w
+    case W32 | W64 => simp
+    all_goals (rcases hm with rfl | rfl <;> (simp only [encodeBody] at h; cases h))
+  have h' : (do
+      let x ← xmmOf (.xmm d)
+      let src ← rmOf w src
+      let r ← encodeRm aw src
+      withModRM (sse_pfx (decide (aw = .W32)) false (cvt_rep mn)) (sizeBits w).2 [0x0F, 0x2A]
+        { num := x } r :
+      Except EncodeError Encoding) = .ok e := by
+    simp only [encodeBody] at h
+    rcases hw with rfl | rfl <;> rcases hm with rfl | rfl <;> exact h
+  clear h
+  obtain ⟨x, hx, h⟩ := bind_ok' h'
+  obtain ⟨hxe, hxn⟩ := xmmOf_ok hx
+  cases hxe
+  obtain ⟨src', hsrc, h⟩ := bind_ok' h
+  obtain ⟨r, hr, he⟩ := bind_ok' h
+  obtain ⟨rfl, hshape⟩ := rmOf_ok hsrc
+  have hrm := encodeRm_ok hr
+  refine inv_modrm he hrm rfl rfl rfl (by decide) (by decide) ?_ rfl ?_ rfl ?_ ?_
+  · intro m hm'; simp at hm'; exact hm'.symm
+  · rcases hshape with ⟨x, rfl, -⟩ | ⟨m, rfl⟩ <;> simp
+  · exact sse_size _ _ _ _ 0 (by omega) (by simp)
+  · intro c hctx dx ix hd hi N
+    have h1 : c.pfx.opsize = false := by rw [hctx.pfx]; rfl
+    have h2 : c.pfx.rep = cvt_rep mn := by rw [hctx.pfx]; rfl
+    simp only [List.cons_append, List.nil_append]
+    rw [sse_dec_2A c N mn _ hm h1 h2, sse_w hw hctx.w]
+    mr_tac
+    exact done_modrm hc hctx hrm (by simp) rfl rfl rfl rfl rfl (by simp [sse_mand])
+      (by simp [sse_mand]) (by simp) _ _ _ rfl _
+
+/-- `cvttss2si`/`cvttsd2si r32|64, xmm/m` (`F3`/`F2 [REX.W] 0F 2C`). -/
+theorem inv_cvtts2si {bs : BranchSize} {mv : Bool} {mn : Mnem} {w aw : Width} {lk rp nt : Bool}
+    {d : RegW} {src : Arg Value} {e : Encoding} (hm : mn = .cvttss2si ∨ mn = .cvttsd2si)
+    (hc : Checked ⟨mn, w, aw, lk, rp, nt, [.reg d, src]⟩)
+    (h : encodeBody bs ⟨mn, w, aw, lk, rp, nt, [.reg d, src]⟩ mv = .ok e) :
+    Inverse false ⟨mn, w, aw, lk, rp, nt, [.reg d, src]⟩ e := by
+  have hrp := hc.rep_false (by rcases hm with rfl | rfl <;> simp) (by rcases hm with rfl | rfl <;> simp)
+  have hlk := sse_lock_false hc (by rcases hm with rfl | rfl <;> rfl)
+  have hnt := hc.nt_false (by rcases hm with rfl | rfl <;> simp) (by rcases hm with rfl | rfl <;> simp)
+  simp only at hrp hlk hnt
+  subst hrp hlk hnt
+  have hw : w = .W32 ∨ w = .W64 := by
+    cases w
+    case W32 | W64 => simp
+    all_goals (rcases hm with rfl | rfl <;> (simp only [encodeBody] at h; cases h))
+  have h' : (do
+      let d' ← gprOf w (.reg d)
+      let src ← xmmRmOf src
+      let r ← encodeRm aw src
+      withModRM (sse_pfx (decide (aw = .W32)) false (cvt_rep mn)) (sizeBits w).2 [0x0F, 0x2C]
+        (.ofReg d') r :
+      Except EncodeError Encoding) = .ok e := by
+    simp only [encodeBody] at h
+    rcases hw with rfl | rfl <;> rcases hm with rfl | rfl <;> exact h
+  clear h
+  obtain ⟨d', hs, h⟩ := bind_ok' h'
+  obtain ⟨hs, hsw⟩ := gprOf_ok hs
+  cases hs
+  obtain ⟨src', hsrc, h⟩ := bind_ok' h
+  obtain ⟨r, hr, he⟩ := bind_ok' h
+  obtain ⟨rfl, hshape⟩ := xmmRmOf_ok hsrc
+  have hrm := encodeRm_ok hr
+  refine inv_modrm he hrm rfl rfl rfl (by decide) (by decide) ?_ rfl ?_ rfl ?_ ?_
+  · intro m hm'; simp at hm'; exact hm'.symm
+  · rcases hshape with ⟨_, rfl, _⟩ | ⟨_, rfl⟩ <;> simp
+  · exact sse_size _ _ _ _ 0 (by omega) (by simp)
+  · intro c hctx dx ix hd hi N
+    have h1 : c.pfx.opsize = false := by rw [hctx.pfx]; rfl
+    have h2 : c.pfx.rep = cvt_rep mn := by rw [hctx.pfx]; rfl
+    simp only [List.cons_append, List.nil_append]
+    rw [sse_dec_2C c N mn _ hm h1 h2, sse_w hw hctx.w]
+    mr_tac
+    exact done_modrm hc hctx hrm (by simp) rfl rfl rfl rfl rfl (by simp [sse_mand])
+      (by simp [sse_mand]) (by simp) _ _ _ rfl _
 
 end LeanX86Asm.Decode

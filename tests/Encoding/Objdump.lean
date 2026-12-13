@@ -185,7 +185,17 @@ def expectedMnems (n : NormInstr Int) : List String :=
     | .addps => "addps" | .subps => "subps" | .paddd => "paddd" | .andps => "andps"
     | .andpd => "andpd" | .andnps => "andnps" | .andnpd => "andnpd" | .orps => "orps"
     | .orpd => "orpd" | .xorps => "xorps" | .xorpd => "xorpd" | .pand => "pand"
-    | .pandn => "pandn" | .por => "por" | .pxor => "pxor"]
+    | .pandn => "pandn" | .por => "por" | .pxor => "pxor" | .addss => "addss"
+    | .addsd => "addsd" | .subss => "subss" | .subsd => "subsd" | .mulss => "mulss"
+    | .mulsd => "mulsd" | .divss => "divss" | .divsd => "divsd" | .sqrtss => "sqrtss"
+    | .sqrtsd => "sqrtsd" | .minss => "minss" | .minsd => "minsd" | .maxss => "maxss"
+    | .maxsd => "maxsd" | .cvtss2sd => "cvtss2sd" | .cvtsd2ss => "cvtsd2ss"
+    | .ucomiss => "ucomiss" | .ucomisd => "ucomisd" | .comiss => "comiss" | .comisd => "comisd"]
+  -- `objdump` suffixes the integer width only for a memory source.
+  | .cvtsi2ss => sized "cvtsi2ss"
+  | .cvtsi2sd => sized "cvtsi2sd"
+  | .cvttss2si => sized "cvttss2si"
+  | .cvttsd2si => sized "cvttsd2si"
   | .pshufd => ["pshufd"]
   | .movdIn | .movdOut => [if w = .W64 then "movq" else "movd"]
   | .movqXX => ["movq"]
