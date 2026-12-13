@@ -1950,11 +1950,21 @@ added, a label negated) refuses the program too.
    pointers into one object). Code addresses (return addresses read from the stack included),
    distances between sections and absolute address values are all excluded, whether they are
    written symbolically or computed at run time; a code address may only be passed back, as an
-   opaque value, to a branch or call; and
+   opaque value, to a branch or call;
 2. **every `ret` returns to the instruction after the `call` that pushed its return address**
-   (the shadow-stack discipline).
+   (the shadow-stack discipline);
+3. **every code address that comes from outside the program is the address of a label of the
+   program** (a symbol or label; the pass deletes and rewrites only instructions, so every label
+   stays, at the start of the corresponding code). A linker-defined `entry = g+3`, say, names the
+   middle of `g`'s code, which a deletion may move to another instruction; and
+4. **any alignment the program relies on for data is declared**: with `.align` in its section
+   before the data (which `check` checks for a symbol's declared alignment, `Definition.atLabel`'s
+   `log2Align`), and so by the section's alignment, which GNU `as` sets to its largest `.align`. An
+   aligned access (`movaps .Lvec(%rip), %xmm0`) to data with no such `.align` may be aligned only
+   by the accident of the code's size (with GNU ld's `-z noseparate-code`, `.rodata` follows the
+   code), and fault once the code shrinks.
 
-Neither can be decided statically in general: a function may read the bytes at its saved return
+None of these can be decided statically in general: a function may read the bytes at its saved return
 address (`call .Lpeek`, `.Lpeek: movq (%rsp), %rax; movzbl (%rax), %eax`), or at an address
 computed at run time from numbers; a helper that loads `(%rsp)` may be called twice and the two
 return addresses subtracted (their distance changes when code between the calls is deleted);
@@ -1973,15 +1983,18 @@ memory is a stop where the segment ends; so it says nothing about the bytes at c
 about addresses read as numbers, and a program that reads them is outside what it proves.
 
 **What is proved, and what is argued.** `simulation` is stated for any layouts of a chunk and of
-its output, with labels symbolic: a direct branch to a label goes to that label's address in
-each run's own layout. The two runs start from states that `AgreeD` relates, which requires
-**equal registers** (memory may differ). A code address that comes from outside the chunk in a
-register (a caller passing `&g` in `%rdi` to a function that does `call *%rdi`, say) differs
-between the two layouts once the pass deletes code before `g`, so such states are not related by
-`AgreeD`, and `simulation` does not cover them. The end-to-end claim for code pointers from
-outside relies on their being used only as branch or call targets, so that each resolves to the
-corresponding label in each layout (precondition 1); that step is argued informally here, not
-proved.
+its output, with labels symbolic: the direct jumps and conditional branches within the chunk
+that `classify` recognises (`jmp l`, `jcc l` to a label of the chunk) go to that label's address
+in each run's own layout. Every other branch and every `call` (a direct jump to another chunk,
+a `call` even of a label in the same chunk, an indirect branch, `ret`) is a stop: `simulation`
+relates the states just before it and says nothing about where it goes. The two runs' states
+are related by `AgreeD`, which requires **equal registers** (memory may differ), so the theorem
+cannot relate states in which a register holds different pointer values in the two runs (a code
+pointer `&g` in `%rdi` whose target moved, say; if alignment padding absorbs the deletion before
+`g`, the values may still be equal, and then it does). The end-to-end claim across stops, and for
+code pointers whose values differ, rests on preconditions 1 to 3: such a pointer is only used as
+a branch or call target, and names a label, which in each layout starts the corresponding code.
+That step is argued informally here, not proved.
 
 The pass still cuts every code section entry into **regions** at the labels that define
 symbols (`Peephole.sectionRegions`: a function, from its symbol's label to the next symbol's, or
@@ -2158,13 +2171,13 @@ What is **not** proved (PLAN's observation relation asks for more):
   and `%rip`; `docs/KRAKEN.md`, milestone 9), and proving it for every instruction is outside
   this milestone. So the composition of segments across stops is not proved.
 * **Code addresses in registers.** The relation lets memory differ but requires the registers to
-  be equal; a code address held in a register at a block (a function pointer passed in from
-  another object, or loaded from memory) has the same value in both runs only if it names code
-  before every change. The refusals above keep the program itself from forming code addresses,
-  but they do not stop a caller from passing one in, and the theorem does not model the
-  relocation of addresses in registers: such states fall outside the proved relation, and the
-  claim for them (that an opaque code pointer used only as a branch or call target reaches the
-  corresponding code) is argued informally, not proved (above).
+  be equal, so the theorem cannot relate states in which a register holds different values in
+  the two runs, for instance a code pointer (passed in from another object, or loaded from
+  memory) to code that the pass moved. The refusals above keep the program itself from forming
+  code addresses, but they do not stop a caller from passing one in, and the theorem does not
+  model the relocation of addresses in registers. The claim for such pointers (used only as a
+  branch or call target, naming a label, each reaches the corresponding code) is argued
+  informally, not proved (above).
 * **The ABI's flags.** With `Config.abiFlags`, the status flags at the calls and returns above may
   differ: a callee that reads flags it did not set, or a caller that reads flags after such a
   call, is outside the ABI and may see a difference. A function contract that promises more than
@@ -2172,8 +2185,9 @@ What is **not** proved (PLAN's observation relation asks for more):
   `abiFlags := false`.
 * **The refusals** are a syntactic analysis, not a theorem: `simulation` is about one chunk's
   Kraken program, and the claim that no other code depends on the chunk's layout rests on the
-  analysis above and on the preconditions (no reads of code bytes, no code addresses observed as
-  numbers, every `ret` to its `call`; Kraken's data memory is apart from the program; above).
+  analysis above and on the four preconditions (no reads of code bytes and no addresses observed
+  as numbers but same-section differences, every `ret` to its `call`, outside code addresses
+  naming labels, declared data alignment; Kraken's data memory is apart from the program; above).
 
 ### Tests
 
@@ -2200,7 +2214,8 @@ round 5: a `pushq %rdi; ret` trampoline keeps the flags live at `g`'s `ret` (and
 `push`/`pop` does not), a distance from `.rodata` to `.data` refuses the program (and one within
 `.rodata` does not), and return-address arithmetic is, as documented, not detected; Codex's
 round 6: two `lea`s of `.rodata` and `.data` addresses subtracted are, as documented, not
-detected (outside precondition 1); and an exported label just before a function keeps the flags live at its `ret`. The positive controls
+detected (outside precondition 1); Codex's round 7: a `movaps .Lvec(%rip)` from `.rodata` with no
+`.align` is, as documented, not detected (outside precondition 4); and an exported label just before a function keeps the flags live at its `ret`. The positive controls
 match a successful `check` before asserting that the rewrite occurred, the alias-across-`.align`
 fixture uses an alignment that adds no padding, and the label difference within one function is
 a word in `.rodata` whose distance spans a deletable instruction. The
@@ -2231,5 +2246,6 @@ the IBT property and start with `endbr64`), linked under every code model with
 pairs, `a` from a 64-bit LCG and `b` from splitmix64 (about half of the sums carry out of bit
 63, and the run requires some to). Under `LXA_PEEPHOLE` the harness also requires the printed
 helper to contain the folded `lea (%rdi,%rsi,1), %rax` and no `addq`, so the sums exercise the
-fold. The encoding oracle has no programs
+fold, and under `LXA_PEEPHOLE=noabi` (where the `ret` observes the flags `addq` sets) to keep
+`movq %rdi, %rax; addq %rsi, %rax` while still deleting the self-move. The encoding oracle has no programs
 to optimise.

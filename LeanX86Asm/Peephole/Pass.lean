@@ -166,21 +166,30 @@ move `.rodata` with the code's size and not `.data`), or an address expression o
   address read from the stack and compared, subtracted or returned, say), distances between
   sections (two `lea`s of `.rodata` and `.data` subtracted: the linker may move `.rodata` with
   the code's size) and absolute values are excluded, symbolic or computed at run time; a code
-  address may only be passed back, opaque, to a branch or call; and
+  address may only be passed back, opaque, to a branch or call;
 * every `ret` returns to the instruction after the `call` that pushed its return address (the
-  shadow-stack discipline).
+  shadow-stack discipline);
+* every code address that comes from outside the program is the address of a label of the
+  program (the pass rewrites only instructions, so every label stays; a linker-defined
+  `entry = g+3` names the middle of `g`'s code, which a deletion may move); and
+* any alignment the program relies on for data is declared with `.align` in its section (and so
+  by the section's alignment): an aligned access such as `movaps .Lvec(%rip)` to undeclared
+  alignment may hold only by the accident of the code's size.
 
-Neither can be decided statically in general (a function may read the bytes at, or the value
+None can be decided statically in general (a function may read the bytes at, or the value
 of, its saved return address, or compute an address at run time), so the refusals here are only
 the cases that are cheap to tell, a best effort. Kraken's model makes the same split: instructions are fetched
 from the program by address (`directivesAtAddress`), loads and stores use the data memory
 `dmem`, and nothing ties `dmem` at a code address to the code's encoding; `simulation` relates
 memories by `AgreeD`, which lets them differ (so the stacks may hold different return
 addresses), and stops at every instruction that reads memory, so it says nothing about the bytes
-at code addresses or about addresses read as numbers. It requires equal registers, with labels
-symbolic in each layout: a code pointer passed in from outside (in `%rdi`, for `call *%rdi`)
-differs between the layouts, so such states are outside it; that the pointer, used only as a
-branch or call target, reaches the corresponding code is argued informally, not proved.
+at code addresses or about addresses read as numbers. Labels are symbolic in each layout, but
+only the direct `jmp`/`jcc` within the chunk that `classify` recognises are followed; every
+other branch and every `call` is a stop, and `simulation` relates the states before it. It
+requires equal registers, so it cannot relate states whose pointer values differ (a code pointer
+in `%rdi`, for `call *%rdi`, to code the pass moved); that such a pointer, used only as a branch
+or call target and naming a label, reaches the corresponding code is argued informally, not
+proved.
 
 **The status flags at calls and returns** (`Config.abiFlags`): they are dead at a `call` of a
 global function or of a symbol defined elsewhere (`abiCallee`), and at a `ret` of a region that

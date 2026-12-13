@@ -31,12 +31,15 @@
     effort): the program never reads its own code bytes and never observes any address as a
     number except the difference of two addresses in the same data section (code addresses,
     return addresses read from the stack, cross-section distances and absolute values excluded,
-    symbolic or computed; a code address may only be passed back to a branch or call); and every
-    `ret` returns to the instruction after the `call` that pushed its return address. Kraken's
-    model keeps data memory apart from the program, so `simulation` says nothing about such
-    reads. `simulation` requires equal registers, so a code pointer passed in from outside
-    (which differs between the layouts) is outside the proved relation; that it reaches the
-    corresponding code when used only as a branch target is argued informally.
+    symbolic or computed; a code address may only be passed back to a branch or call); every
+    `ret` returns to the instruction after the `call` that pushed its return address; every code
+    address from outside the program is the address of one of its labels (all kept by the pass;
+    not, say, a linker-defined `g+3`); and any alignment relied on for data is declared with
+    `.align` in its section. Kraken's model keeps data memory apart from the program, so
+    `simulation` says nothing about such reads. `simulation` follows only the direct `jmp`/`jcc`
+    within a chunk (other branches and calls are stops) and requires equal registers, so it
+    cannot relate states whose pointer values differ; that a code pointer used only as a branch
+    target reaches the corresponding code is argued informally.
   - **Flags at calls and returns** (`abiFlags`): dead only at a `call` of a global function or
     of a symbol defined elsewhere, and at a `ret` of a global function (global or weak symbol of
     type `function`) that is entered only at its entry by a `call` and that nothing falls into
@@ -514,10 +517,15 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   its return address. The pass refuses only, as a best effort, the cases it can tell cheaply
   (an absolute memory operand with no label, an offset that may leave a data label's section
   fragment, a symbolic distance across sections; a `pushq; ret` keeps the flags). Kraken's
-  model, which keeps data memory apart from the program, does not cover such reads, and the
-  proof relates only states with equal registers: a code pointer passed in from outside is
-  covered by an informal argument (it resolves to the corresponding label in each layout when
-  used only as a branch or call target), not by the theorem.
+  model, which keeps data memory apart from the program, does not cover such reads. Also
+  required: every code address passed in from outside names a label of the program (the pass
+  keeps every label; a linker-defined `g+3` is not one), and any alignment the program relies
+  on for data is declared with `.align` in its section (otherwise, e.g. for `movaps` from
+  `.rodata`, it may depend on the code's size). The proof follows only the direct jumps within
+  a chunk, treats every other branch and call as a stop, and cannot relate states whose pointer
+  values differ: a code pointer whose target moved is covered by an informal argument (used
+  only as a branch or call target and naming a label, it reaches the corresponding code), not
+  by the theorem.
 - `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and

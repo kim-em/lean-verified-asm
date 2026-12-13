@@ -391,8 +391,10 @@ P8. **Code is not in data memory.** Instructions are fetched from the program by
     program never reads its own code bytes and never observes any address as a number except
     the difference of two addresses in one data section (code addresses, return addresses read
     from the stack, cross-section distances and absolute values excluded; a code address may
-    only be passed back, opaque, to a branch or call), and that every `ret` returns after its
-    `call` (`docs/ASM.md`, "Regions, chunks and refusals"). A code pointer passed in from
-    outside differs between the layouts, and the simulation relates only equal registers, so
-    that case is argued informally. Candidate: an option to place a layout's encoding in `dmem`
+    only be passed back, opaque, to a branch or call), that every `ret` returns after its
+    `call`, that every code address from outside names a label of the program, and that data
+    alignment the program relies on is declared with `.align` (`docs/ASM.md`, "Regions, chunks
+    and refusals"). The simulation relates only equal registers, so it cannot relate states
+    whose pointer values differ (a code pointer to code the pass moved); that case is argued
+    informally. Candidate: an option to place a layout's encoding in `dmem`
     (read-only), with the encoder's bytes, and P6's memory relation for return addresses.

@@ -277,6 +277,12 @@ def refusalTests : T Unit := do
     ({ base with sections := base.sections ++ [dat] } : Program x86_64)
   expect "precondition: a distance between sections computed at run time is not detected"
     (rewritten leas "movq %rbx" { abiFlags := false })
+  -- Codex round 7: an aligned load from `.rodata` with no `.align` (outside the precondition: the
+  -- alignment it relies on is not declared, so it depends on the code's size); not detected.
+  expect "precondition: undeclared data alignment is not detected"
+    (rewritten (fns (kr ⸨prog| movq %rbx, %rbx; movaps .Lvec(%rip), %xmm0; ret ⸩) g
+      [.kraken (.label ".Lvec"), .kraken (.word 8 (ConstExpr.int64 0)),
+        .kraken (.word 8 (ConstExpr.int64 0))]) "movq %rbx" { abiFlags := false })
   -- Codex round 4: a function that reads the code bytes at its saved return address is outside
   -- the precondition (the program never reads its own code bytes as data); the pass does not
   -- detect it and rewrites.
