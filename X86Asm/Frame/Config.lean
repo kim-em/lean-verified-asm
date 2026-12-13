@@ -5,41 +5,23 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import X86Asm.Kraken
+public import VerifiedAsm.Frame.Slots
 
 /-!
 # Frame descriptions
 
 A `FrameConfig` describes a function's stack frame declaratively: its stack slots (size,
 alignment, purpose), the callee-saved registers it uses, and whether it is a leaf, needs a frame
-pointer, or has a dynamic area. `Frame.layout` (in `X86Asm.Frame.Layout`) turns it into
-offsets; the prologue, epilogue and CFI are all generated from the layout, so there is a single
-source of truth. See `docs/FRAMES.md`.
+pointer, or has a dynamic area; the slots (`SlotSpec`) are the core's, in
+`VerifiedAsm.Frame.Slots`. `Frame.layout` (in `X86Asm.Frame.Layout`) turns it into offsets; the
+prologue, epilogue and CFI are all generated from the layout, so there is a single source of
+truth. See `docs/FRAMES.md`.
 -/
 
 @[expose] public section
+open VerifiedAsm.Frame
 
 namespace X86Asm.Frame
-
-/-- What a stack slot is for. The layout places `outgoingArgs` slots at the bottom of the frame
-(the first one at offset 0 from `%rsp`), where the System V ABI puts a call's stack arguments;
-the other purposes are informational. -/
-inductive SlotPurpose where
-  | «local» | spill | outgoingArgs
-  /-- The register save area of a variadic function. -/
-  | regSaveArea
-  deriving DecidableEq, Repr, Inhabited
-
-/-- A stack slot: `size` bytes aligned to `2 ^ log2Align`. -/
-structure SlotSpec where
-  size : Nat
-  log2Align : Nat := 3
-  purpose : SlotPurpose := .local
-  deriving DecidableEq, Repr, Inhabited
-
-/-- The slot's alignment in bytes. -/
-def SlotSpec.align (s : SlotSpec) : Nat := 2 ^ s.log2Align
-
-theorem SlotSpec.align_pos (s : SlotSpec) : 0 < s.align := Nat.two_pow_pos _
 
 /-- The callee-saved general-purpose registers of the System V ABI (`%rsp` aside). -/
 inductive CalleeSaved where

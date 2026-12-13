@@ -203,7 +203,7 @@ theorem FragmentSpec.seq {p₁ p₂ : _root_.Program} [l : WellFormedLayout (p�
   rintro st ⟨hpc, hR⟩
   refine ⟨?_, hR⟩
   rw [hpc]
-  exact (Feasibility.addrOf_drop p₁ p₂ (l := l.toLayout) p₂.length).trans
+  exact (VerifiedAsm.Layout.addrOf_drop p₁ p₂ (l := l.toLayout) p₂.length).trans
     (by rw [List.length_append])
 
 /-- Sequencing into a part that does not fall through (it returns or jumps away): a run of

@@ -287,7 +287,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
     (Q := fun s' => FrameInv N e R' ra t s' ∧ Q t s') (s := s)
     (hbody t s ⟨hinv, hargs⟩)
   have hb' := Eventually.append_right (prologue N) (body ++ epilogue N) (layout := l) hlbl₂ _ _ hb
-  have hstart := addrOf_drop (prologue N) (body ++ epilogue N) (l := l.toLayout) 0
+  have hstart := VerifiedAsm.Layout.addrOf_drop (prologue N) (body ++ epilogue N) (l := l.toLayout) 0
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at hstart
   refine eventually_trans _ _ _ _ (hstart ▸ hb') ?_
   rintro ⟨s', pc⟩ ⟨hpc, hinv', hq⟩
@@ -297,7 +297,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
   have he := Eventually.append_right body (epilogue N) (layout := l₂) hlblE _ _
     (@epilogue_spec N e hN32 hsz (l₂.drop body) R' ra t s' hinv')
   have he' := Eventually.append_right (prologue N) (body ++ epilogue N) (layout := l) hlbl₂ _ _ he
-  have hstartE := addrOf_drop body (epilogue N) (l := l₂.toLayout) 0
+  have hstartE := VerifiedAsm.Layout.addrOf_drop body (epilogue N) (l := l₂.toLayout) 0
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at hstartE
   refine eventually_weaken _ _ _ _ ?_ (hstartE ▸ he')
   rintro st ⟨h1, h2, h3⟩

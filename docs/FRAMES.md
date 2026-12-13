@@ -27,7 +27,7 @@ Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a proced
 
 | field | meaning |
 |---|---|
-| `slots : List SlotSpec` | size, `log2Align` (default 3) and purpose (`local`, `spill`, `outgoingArgs`, `regSaveArea`) |
+| `slots : List SlotSpec` | size, `log2Align` (default 3) and purpose (`local`, `spill`, `outgoingArgs`, `regSaveArea`); `SlotSpec` is the core's (`VerifiedAsm.Frame.Slots`) |
 | `saved : List CalleeSaved` | callee-saved registers the body uses (any order; duplicates are ignored) |
 | `leaf` | the body makes no calls |
 | `framePointer` | keep `%rbp` as a frame pointer |
@@ -54,7 +54,8 @@ Every static configuration passes.
 
 From the CFA down: the return address, `%rbp` (if `fp`), the `pushes` in order, then
 `frameSize` bytes of slots. Outgoing-argument slots come first (at the bottom). The others
-follow in declaration order, each placed at the next offset aligned for it. `frameSize` is:
+follow in declaration order, each placed at the next offset aligned for it (`place`, with
+`alignUp`, in the core's `VerifiedAsm.Frame.Slots`). `frameSize` is:
 
 - in the red zone, `rzSize`: the smallest extent of at least `slotArea` bytes that puts the slot
   base on the largest slot alignment. For example, one 120-byte, 16-aligned slot in a leaf with

@@ -1,0 +1,170 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import VerifiedAsm.Program.Check
+public import Std.Data.HashMap.Lemmas
+
+/-!
+# Code models: what the checker knows of a symbol
+
+The architecture-neutral part of the code-model rules: which symbols are *preemptible* (a
+definition elsewhere may take its place at link or load time) or *nullable* (an undefined weak
+symbol, which may resolve to 0), so that references to them must be indirect; the kinds of
+reference a backend emits (`RefKind`) and the thread-local access models (`TlsModel`); the
+relocated fields a reference is stored in (`Field`); and `SymInfo`, what the code-model checker
+knows of a reference's symbol. How each architecture reaches a symbol under each `CodeModel`,
+and its checker rules, are in the architecture's library (for x86-64,
+`X86Asm.Program.CodeModel`).
+-/
+
+@[expose] public section
+
+namespace VerifiedAsm
+
+/-- What a reference to a symbol does. -/
+inductive RefKind where
+  /-- Put the address of a data symbol in a register. -/
+  | dataAddr
+  /-- Load 64 bits from a data symbol into a register. -/
+  | dataLoad
+  /-- Call a function. -/
+  | call
+  /-- Put the address of a function in a register. -/
+  | funcAddr
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The thread-local storage access models of the ELF TLS ABI. -/
+inductive TlsModel where
+  | localExec | initialExec | localDynamic | generalDynamic
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Whether `l` is preemptible under `cm` given the symbol table: a symbol by
+`Symbol.preemptible`; a name not in the table (a local label) is not. -/
+def CodeModel.preemptibleName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Label) : Bool :=
+  match syms.find? (·.name == l) with
+  | some s => s.preemptible cm
+  | none => false
+
+/-- A symbol that may stay undefined at run time, with address zero: an undefined weak symbol.
+(With default visibility it is also preemptible.) -/
+def Symbol.nullable (s : Symbol) : Bool := s.binding == .weak && !s.definedHere
+
+/-- Whether `l` is nullable (`Symbol.nullable`) given the symbol table. -/
+def nullableName (syms : List Symbol) (l : Kraken.Label) : Bool :=
+  match syms.find? (·.name == l) with
+  | some s => Symbol.nullable s
+  | none => false
+
+/-- Whether references to `l` must be indirect (through the GOT): `l` is preemptible, or
+nullable (a direct PC-relative or absolute reference to an absent symbol does not link, and
+a GOT slot holds zero). This is the `pre` the emitters take. -/
+def CodeModel.indirectName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Label) : Bool :=
+  CodeModel.preemptibleName cm syms l || nullableName syms l
+
+/-- Whether `l` is a global or weak symbol of the table. -/
+def globalName (syms : List Symbol) (l : Kraken.Label) : Bool :=
+  match syms.find? (·.name == l) with
+  | some s => s.binding != .local
+  | none => false
+
+/-- Whether `l` is a weak symbol of the table. -/
+def weakName (syms : List Symbol) (l : Kraken.Label) : Bool :=
+  match syms.find? (·.name == l) with
+  | some s => s.binding == .weak
+  | none => false
+
+/-! ## Relocated fields -/
+
+/-- The field a reference is stored in: an absolute field of `bytes` bytes, sign-extended to 64
+bits or not, or a PC-relative one. -/
+inductive Field where
+  | abs (bytes : Nat) (signed : Bool)
+  | pcrel (bytes : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+def Field.bytes : Field → Nat
+  | .abs n _ | .pcrel n => n
+
+def Field.isAbs : Field → Bool
+  | .abs .. => true
+  | .pcrel _ => false
+
+/-- Whether a value in `[lo, hi]` fits field `f` as `as` checks it: a signed field of `n` bytes
+holds `[-2 ^ (8n-1), 2 ^ (8n-1))`, an unsigned one also up to `2 ^ (8n) - 1` (`as` accepts
+both signs there); a PC-relative one is signed. -/
+def Field.fits (f : Field) (lo hi : Int) : Bool :=
+  let (n, signed) := match f with
+    | .abs n s => (n, s)
+    | .pcrel n => (n, true)
+  let h : Int := if signed then 2 ^ (8 * n - 1) - 1 else 2 ^ (8 * n) - 1
+  let l : Int := -(2 ^ (8 * n - 1) : Int)
+  decide (l ≤ lo) && decide (hi ≤ h)
+
+/-! ## What the checker knows of a symbol -/
+
+/-- What the checker knows of a reference's symbol: it needs indirect access (preemptible or
+nullable), it is nullable, it is defined in the reference's section, it is a global or weak
+symbol. -/
+structure SymInfo where
+  pre : Bool
+  nullable : Bool
+  here : Bool
+  global : Bool
+  /-- A weak symbol: a definition here may be replaced at static link time by a strong one. -/
+  weak : Bool := false
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What the checker knows of `l` for a reference in section `sec`, given the label definitions
+and the symbol table. -/
+def SymInfo.of (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol) (cm : CodeModel)
+    (sec : SectionName) (l : Kraken.Label) : SymInfo :=
+  { pre := CodeModel.indirectName cm syms l, nullable := nullableName syms l,
+    here := defs[l]?.any (·.sec == sec), global := globalName syms l, weak := weakName syms l }
+
+/-- What the checker knows of `l` given its symbol-table entry `o` (the first symbol named `l`,
+if any): the same as `SymInfo.of`, without searching the table (`SymInfo.of_eq_ofEntry`). -/
+def SymInfo.ofEntry (defs : Std.HashMap String Check.LabelDef) (cm : CodeModel)
+    (sec : SectionName) (l : Kraken.Label) (o : Option Symbol) : SymInfo :=
+  { pre := (o.any (·.preemptible cm)) || o.any (Symbol.nullable ·),
+    nullable := o.any (Symbol.nullable ·),
+    here := defs[l]?.any (·.sec == sec), global := o.any (·.binding != .local),
+    weak := o.any (·.binding == .weak) }
+
+theorem SymInfo.of_eq_ofEntry (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol)
+    (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
+    SymInfo.of defs syms cm sec l = SymInfo.ofEntry defs cm sec l (syms.find? (·.name == l)) := by
+  simp only [SymInfo.of, SymInfo.ofEntry, CodeModel.indirectName, CodeModel.preemptibleName,
+    nullableName, globalName, weakName]
+  cases syms.find? (·.name == l) <;> rfl
+
+/-- The symbol table indexed by name, built once: each name maps to its first entry. -/
+def symIndex (syms : List Symbol) : Std.HashMap String Symbol :=
+  syms.foldr (fun s m => m.insert s.name s) {}
+
+theorem symIndex_get (syms : List Symbol) (l : String) :
+    (symIndex syms)[l]? = syms.find? (·.name == l) := by
+  induction syms with
+  | nil => simp [symIndex]
+  | cons s ss ih =>
+    simp only [symIndex, List.foldr_cons] at ih ⊢
+    rw [Std.HashMap.getElem?_insert, ih, List.find?_cons]
+    by_cases h : s.name = l
+    · simp [h]
+    · have h' : (s.name == l) = false := by simpa using h
+      simp [h']
+
+/-- `SymInfo.of` through the index. -/
+theorem SymInfo.of_eq_index (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol)
+    (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
+    SymInfo.of defs syms cm sec l = SymInfo.ofEntry defs cm sec l (symIndex syms)[l]? := by
+  rw [symIndex_get, SymInfo.of_eq_ofEntry]
+
+/-- What the checker knows of `l` for a reference in section `sec` of `p` under `cm`. -/
+def Program.symInfo {A : Arch} (p : Program A) (cm : CodeModel) (sec : SectionName)
+    (l : Kraken.Label) : SymInfo :=
+  SymInfo.of (Check.labelDefs p).1 p.symbols cm sec l
+
+end VerifiedAsm

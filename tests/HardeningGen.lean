@@ -41,7 +41,7 @@ otherwise. `tests/hardening/run.sh` assembles, links, inspects and runs them.
 -/
 
 open Kraken.X64.Parser
-open X86Asm VerifiedAsm X86Asm.Frame
+open X86Asm VerifiedAsm X86Asm.Frame VerifiedAsm.Frame
 
 namespace HardeningGen
 

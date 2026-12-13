@@ -236,7 +236,7 @@ field. -/
   /-- An instruction with a symbolic operand that the encoder cannot encode, so its relocations
   are not known (`X86Asm.Link.Relocs`). -/
   | unencodedReference (l : String)
-  -- CET landing-pad errors (`Program.checkLandingPads`, in `X86Asm.Program.LandingPads`).
+  -- CET landing-pad errors (`Program.checkLandingPads`, in `VerifiedAsm.Program.LandingPads`).
   /-- A label reached by a CET-tracked indirect branch that is not defined in a code section
   followed (past zero-size items) by `endbr64`. -/
   | missingLandingPad (l : String)
