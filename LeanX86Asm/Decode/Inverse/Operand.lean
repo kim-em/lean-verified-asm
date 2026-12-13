@@ -214,9 +214,18 @@ macro "mem_read" "[" args:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tacti
     show ¬((1 : Nat) = 0) by decide, show ¬((2 : Nat) = 0) by decide,
     show ¬((5 : Nat) = 4) by decide, show ¬((4 : Nat) = 5) by decide, $args,*]))
 
+/-- An accepted memory operand is `encodeMemBody`'s (the segment/`@GOTPCREL` check passed). -/
+theorem encodeMem_body {sx} {m : Mem Value} {r : RmEnc} (h : encodeMem sx m = .ok r) :
+    encodeMemBody sx m = .ok r := by
+  unfold encodeMem at h
+  cases hg : m.segGot <;> simp only [hg] at h
+  · exact h
+  · cases h
+
 theorem encodeMem_ok {sx} {m : Mem Value} {r : RmEnc} (h : encodeMem sx m = .ok r) : MemOK m r := by
   obtain ⟨base, index, disp, seg⟩ := m
-  unfold encodeMem at h
+  replace h := encodeMem_body h
+  unfold encodeMemBody at h
   rcases base with _ | ⟨b | _⟩ <;> rcases index with _ | ⟨ir, sc⟩ <;> simp only at h
   · -- absolute
     simp only [bind_eq_ok, pure_eq_ok] at h
@@ -338,7 +347,8 @@ theorem encodeMem_ok {sx} {m : Mem Value} {r : RmEnc} (h : encodeMem sx m = .ok 
 theorem encodeMem_dsize {sx} {m : Mem Value} {r : RmEnc} (h : encodeMem sx m = .ok r) :
     r.disp.size ≤ 4 := by
   obtain ⟨base, index, disp, seg⟩ := m
-  unfold encodeMem at h
+  replace h := encodeMem_body h
+  unfold encodeMemBody at h
   rcases base with _ | ⟨b | _⟩ <;> rcases index with _ | ⟨ir, sc⟩ <;> simp only at h
   · simp only [bind_eq_ok, pure_eq_ok] at h
     obtain ⟨f, hf, rfl⟩ := h

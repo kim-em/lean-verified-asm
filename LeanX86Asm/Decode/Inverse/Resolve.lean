@@ -225,6 +225,16 @@ theorem signed64_emod (V : Int) : signed 64 V % 2 ^ 64 = V % 2 ^ 64 := by
   unfold signed
   exact Int.bmod_emod
 
+/-- `Field.fixups` reduces the addend to the signed 64-bit range; resolution computes modulo
+`2 ^ 64`, so the reduction does not change the value. -/
+theorem emod64_add_signed (S a P : Int) : (S + signed 64 a - P) % 2 ^ 64 = (S + a - P) % 2 ^ 64 := by
+  have h := signed64_emod a
+  omega
+
+theorem signed64_add_signed (S a P : Int) : signed 64 (S + signed 64 a - P) = signed 64 (S + a - P) := by
+  rw [← signed_emod64 64 (Nat.le_refl _) (S + signed 64 a - P), emod64_add_signed,
+    signed_emod64 64 (Nat.le_refl _)]
+
 /-- Where `Value.eval` measures an anchored value from. -/
 def anchorBase (pc : Int) (len : Nat) : Option Anchor → Int
   | none => 0
@@ -248,6 +258,7 @@ theorem field_res_sym {L R} {pc : Int} {off len : Nat} {kind : RelocKind} {s : K
   simp only [Field.res, Field.fixups] at h
   obtain ⟨S, hS, hx, hr⟩ := Fixup.value_ok h
   simp only at hS hx hr
+  simp only [emod64_add_signed, signed64_add_signed] at hx
   refine ⟨signed 64 (S + k - anchorBase pc len a), ?_, signed_signed 64 64 (Nat.le_refl _) _, ?_, hr⟩
   · simp only [Fixup.sval] at hS
     simp only [Value.eval]

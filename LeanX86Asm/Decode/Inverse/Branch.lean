@@ -274,10 +274,10 @@ theorem br_decode1_jcc_near (c : Ctx) (N : Nat) (cc : CondCode) (rest : List UIn
   cases cc <;> rfl
 
 /-- A relative branch: `plain` with a `relField` immediate. -/
-theorem br_inv_rel {n : NormInstr Value} {aw : Width} {v : Value} {f : Field} {b : Nat} {o : UInt8}
+theorem br_inv_rel {n : NormInstr Value} {aw : Width} {v : Value} {f : Field} {b : Nat} {o : UInt8} {g : Bool}
     {ops : List UInt8} (hc : Checked n) (hargs : n.args = [.imm v]) (hk : immKind n.mnem n.size = .rel)
     (ha : n.addr = aw) (hl : n.lock = false) (hn : n.notrack = false)
-    (hb : b = 1 ∨ b = 4) (hf : relField b v = .ok f)
+    (hb : b = 1 ∨ b = 4) (hf : relField b v g = .ok f)
     (ho : isPfx o.toNat = false) (hrx : ¬(0x40 ≤ o.toNat ∧ o.toNat < 0x50)) (hops : ops.length ≤ 1)
     (hdec : ∀ c N rest, (decode1 c N).run (o :: (ops ++ rest)) =
       (do let x ← leInt b; done c {} n.mnem n.size [.imm x] n.rep).run rest) :

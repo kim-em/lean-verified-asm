@@ -106,10 +106,10 @@ A `@GOTPCREL` displacement with an `%fs:` or `%gs:` override is rejected (unsupp
 GNU `as` accepts it), on every instruction and with every addend: a linker may relax a GOT
 reference, depending on the instruction and the addend, into one that uses the symbol's address
 directly (GNU `ld`, as a black box, rewrites such a load to an immediate move or a `lea`), and
-the segment override would then be lost. Compiler output doesn't need the combination. -/
-def encodeMem (sx : Bool) (m : Mem Value) : Except EncodeError RmEnc := do
-  if m.seg.isSome ∧ m.disp matches .sym _ _ _ (some .got) then
-    throw (.unsupported "a @GOTPCREL displacement with a segment override")
+the segment override would then be lost. Compiler output doesn't need the combination.
+
+`encodeMemBody` is the encoding proper, without that check (split out for the inverse proof). -/
+def encodeMemBody (sx : Bool) (m : Mem Value) : Except EncodeError RmEnc := do
   match m.base, m.index with
   | some .rip, some _ => .error .ripWithIndex
   | some .rip, none => return { md := 0, rm := 5, disp := ← disp32 sx m.disp, seg := m.seg }
@@ -130,6 +130,15 @@ def encodeMem (sx : Bool) (m : Mem Value) : Except EncodeError RmEnc := do
       if r = .rsp then .error .rspIndex else
       return { md, rm := 4, sib := some ⟨s.scaleBits, r.num % 8, b.num % 8⟩, disp,
                rexX := 8 ≤ r.num, rexB := 8 ≤ b.num, seg := m.seg }
+
+/-- A `@GOTPCREL` displacement with a segment override (rejected by `encodeMem`). -/
+def Mem.segGot (m : Mem Value) : Bool := m.seg.isSome && m.disp matches .sym _ _ _ (some .got)
+
+@[inherit_doc encodeMemBody]
+def encodeMem (sx : Bool) (m : Mem Value) : Except EncodeError RmEnc :=
+  if m.segGot then
+    .error (.unsupported "a @GOTPCREL displacement with a segment override")
+  else encodeMemBody sx m
 
 /-- Encode a register or memory operand. A symbolic displacement gets `R_X86_64_32S` at a 64-bit
 address size unless `sx` is false (GNU `as` uses `R_X86_64_32` for a 16- or 32-bit `lea`,

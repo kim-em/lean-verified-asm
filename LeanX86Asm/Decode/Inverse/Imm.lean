@@ -117,8 +117,8 @@ theorem immU8_ok {v : Value} {f : Field} (h : immU8 v = .ok f) :
       simp only [ImmWide, hb]
       cases a.isSome <;> rfl
 
-theorem relField_imm {b : Nat} {v : Value} {f : Field} (hb : b = 1 ∨ b = 4)
-    (h : relField b v = .ok f) : ImmOK .rel v f (leInt b) ∧ f.size = b := by
+theorem relField_imm {b : Nat} {v : Value} {f : Field} {g : Bool} (hb : b = 1 ∨ b = 4)
+    (h : relField b v g = .ok f) : ImmOK .rel v f (leInt b) ∧ f.size = b := by
   cases v with
   | const c =>
     simp only [relField] at h
@@ -149,8 +149,14 @@ theorem relField_imm {b : Nat} {v : Value} {f : Field} (hb : b = 1 ∨ b = 4)
           · intro _
             exact ⟨⟨.abs32s, s, k, none, rfl, rfl, rfl⟩, Or.inr ⟨rfl, rfl⟩⟩
         · cases h
-      · cases h
-    · have hs : symField b false s k (some a) m = .ok f := h
+      · simp only [relField] at h
+        split at h <;> cases h
+    · have hs : symField b false s k (some a) m = .ok f := by
+        rcases m with _ | m
+        · exact h
+        · cases m <;> first
+            | exact h
+            | (simp only [relField] at h; split at h <;> (try split at h) <;> cases h)
       have hsz : f.size = b := symField_size hs (by omega)
       refine ⟨⟨?_, ?_, by rw [hsz]; omega⟩, hsz⟩
       · intro ix _ rest
