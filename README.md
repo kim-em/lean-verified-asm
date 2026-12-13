@@ -1,6 +1,6 @@
-# lean-x86-64-asm
+# lean-verified-asm
 
-[![CI](https://github.com/kim-em/lean-x86-64-asm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-x86-64-asm/actions/workflows/ci.yml)
+[![CI](https://github.com/kim-em/lean-verified-asm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-verified-asm/actions/workflows/ci.yml)
 
 An x86-64 assembly layer in Lean 4, for the end of a C compiler targeting Linux
 x86-64 (System V ABI, ELF). It is a thin layer over
