@@ -20,8 +20,9 @@ canonical normalised form:
   memory operand, a string instruction, `jrcxz`);
 * the `rorx` count is an 8-bit selector, `[-128, 255]` as for `pshufd` (GNU `as`'s range,
   observed as a black box), kept unsigned;
-* GNU `as` refuses `@gottpoff` and `@tlsld` in SSE and VEX-encoded instructions (`mulx`,
-  `rorx`, `shlx`, `sarx`, `shrx`; `modifierField`);
+* the PC-relative TLS modifiers are allowed only in their psABI forms, `movq`/`addq
+  sym@gottpoff(%rip), %r64` and `leaq sym@tlsgd(%rip), %rdi` (or `@tlsld`), and a 64-bit `push`
+  of a GOT slot is refused (`modifierCheck`, which `encodeNorm` makes too);
 * instructions outside the supported set (AVX, AVX-512, SHA, SSSE3, SSE4.1, and `.align`
   padding) are rejected with `EncodeError.unsupported`.
 
@@ -304,15 +305,16 @@ def normAddr (n : NormInstr Value) : NormInstr Value :=
 /-- The canonical normalised form of a Kraken instruction. -/
 def lower : Instr → Except EncodeError (NormInstr Value)
   | .regular aw w op lock => do
-    let n ← lowerOp aw w op
-    tlsModCheck n
-    return normAddr { n with lock }
+    let n := normAddr { (← lowerOp aw w op) with lock }
+    modifierCheck n
+    return n
   | .avx aw w op => do
     -- Legacy SSE instructions take only 128-bit registers.
     let n ← lowerAvxOp aw w op
     if w ≠ .W128 then throw (.invalidRegister s!"{w} operands in a legacy SSE instruction")
-    tlsModCheck n
-    return normAddr n
+    let n := normAddr n
+    modifierCheck n
+    return n
 
 /-- Encode a Kraken instruction, with branches to labels in the given form. -/
 def encode (i : Instr) (bs : BranchSize := .near) (movabs : Bool := false) :

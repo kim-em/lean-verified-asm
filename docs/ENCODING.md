@@ -76,8 +76,8 @@ modifier gets the kind its field would have without one, mapped by `RelocKind.wi
 |---|---|---|
 | `sym@GOTPCREL(%rip)` | `%rip` disp32 | `R_X86_64_GOTPCREL`, or the relaxable `R_X86_64_GOTPCRELX` / `R_X86_64_REX_GOTPCRELX` (below) |
 | `call`/`jmp sym@PLT`, `sym@PLT(%rip)` | rel32, `%rip` disp32 | `R_X86_64_PLT32` |
-| `sym@gottpoff(%rip)` | `%rip` disp32 | `R_X86_64_GOTTPOFF` |
-| `sym@tlsgd(%rip)`, `sym@tlsld(%rip)` | `%rip` disp32 | `R_X86_64_TLSGD`, `R_X86_64_TLSLD` |
+| `movq`/`addq sym@gottpoff(%rip), %r64` | `%rip` disp32 | `R_X86_64_GOTTPOFF` |
+| `leaq sym@tlsgd(%rip), %rdi`, `leaq sym@tlsld(%rip), %rdi` | `%rip` disp32 | `R_X86_64_TLSGD`, `R_X86_64_TLSLD` |
 | `$sym@tpoff`, `sym@tpoff(...)` | sign-extended imm32/disp32 | `R_X86_64_TPOFF32` |
 | `movabs $sym@tpoff`, `movabs sym@tpoff, %rax` | imm64, `moffs64` | `R_X86_64_TPOFF64` |
 | `$sym@dtpoff`, `sym@dtpoff(...)` | sign-extended imm32/disp32; imm64, `moffs64` | `R_X86_64_DTPOFF32`; `R_X86_64_DTPOFF64` |
@@ -88,26 +88,45 @@ The addend follows the same `-(n - o)` rule as `PC32` for the PC-relative kinds
 `@tlsld`) are supported only in a `%rip`-relative displacement, where Kraken's parser admits
 them (elsewhere `unsupported`), and a direct branch target takes only `@PLT`: GNU `as` rejects
 `jmp`/`jcc sym@GOTPCREL` (unencodable, `modifierField`; the GOT-indirect branch is
-`jmp *sym@GOTPCREL(%rip)`), and the other modifiers on a direct branch (`call sym@GOTPCREL`,
-`jmp sym@gottpoff`, ..., which `as` accepts and which branch into data) are `unsupported`;
-any modifier, anchored or not, in a rel8 branch field (`jrcxz`, a short `jmp` or `jcc`),
-`@tpoff` or `@dtpoff` in a zero-extended 32-bit field (an imm32 of a 32-bit operation, a disp32
-at a 32-bit address size or of a 16- or 32-bit `lea`), an 8- or 16-bit field or a
-`%rip`-relative one, and `@gottpoff`/`@tlsld` in an SSE or VEX-encoded instruction (`mulx`, `rorx`,
-`shlx`, `sarx`, `shrx`; `adcx`/`adox` take them) are unencodable (`modifierField`); GNU `as` rejects
-each of them too. The SSE and VEX restriction is part of `encodeChecks` (`tlsModCheck`), so it
-holds for a `NormInstr` built directly as well as for one from `lower`. The 64-bit kinds are reachable from instructions through `movabs`; as data
+`jmp *sym@GOTPCREL(%rip)`), and `call sym@GOTPCREL` (which `as` accepts and which branches into
+data) is `unsupported`; any modifier, anchored or not, in a rel8 branch field (`jrcxz`, a short
+`jmp` or `jcc`), and `@tpoff` or `@dtpoff` in a zero-extended 32-bit field (an imm32 of a 32-bit
+operation, a disp32 at a 32-bit address size or of a 16- or 32-bit `lea`), an 8- or 16-bit field
+or a `%rip`-relative one are unencodable (`modifierField`); GNU `as` rejects each of them too.
+
+**The TLS forms.** The PC-relative TLS modifiers are encodable only in the code sequences of the
+psABI TLS supplement, which the linker's TLS relaxations rewrite (`tlsForm`):
+
+* `@gottpoff` (initial exec): `movq` or `addq sym@gottpoff+k(%rip), %r64`, into any 64-bit
+  register, with any addend;
+* `@tlsgd` and `@tlsld` (general and local dynamic): `leaq sym@tlsgd+k(%rip), %rdi` (the
+  general-dynamic sequence's `data16` padding is emitted as bytes, `Emit.gdPrefix`).
+
+Every other use is unencodable (`modifierField`): 8-, 16- and 32-bit forms, stores, other
+mnemonics (`lea` with `@gottpoff`, `cmp`, `adcx`, `push`, indirect branches, ...), SSE and VEX
+instructions, `(%eip)`, other destinations of the `lea`, and direct branches to them. GNU `as`
+2.46, the runner's assembler, rejects exactly these ("@GOTTPOFF operator cannot be used with
+`lea'", "requires 64-bit dest register", "requires `%rdi' as dest register", "requires `%rip' as
+base register"; observed as a black box). 2.41 rejected only `@gottpoff` and `@tlsld` in SSE and
+VEX instructions and accepted the rest; no form is accepted by 2.46 alone, so refusing what
+either version rejects is 2.46's rule. A `@gottpoff` load with an `%fs:`/`%gs:` override, which
+both accept, is `unsupported`: the linker's initial-exec relaxation rewrites the load to an
+immediate move, where the override means nothing. The rule is part of `encodeChecks`
+(`modifierCheck`), so it holds for a `NormInstr` built directly (with a TLS immediate, branch
+target, base or index that `lower` doesn't produce) as well as for one from `lower`. The 64-bit kinds are reachable from instructions through `movabs`; as data
 (`.quad sym@tpoff`) they wait for the data-directive encoder of the program layer.
 
-**Relaxable GOT relocations.** GNU `as` (2.41, default `-mrelax-relocations=yes`; observed as a
+**Relaxable GOT relocations.** GNU `as` (2.41 and 2.46, default `-mrelax-relocations=yes`; observed as a
 black box) emits `R_X86_64_GOTPCRELX` (no REX prefix) or `R_X86_64_REX_GOTPCRELX` (with one) for
 `@GOTPCREL` in the instructions a linker may rewrite (as the psABI allows): a 32- or 64-bit `mov` load
 (`8B`), the ALU loads (`03 0B 13 1B 23 2B 33 3B`), `test` (`85`), and indirect `call`/`jmp`
 (`FF /2`, `FF /4`); plain `R_X86_64_GOTPCREL` everywhere else (`lea`, stores, 8- and 16-bit
-operands, `push`, `imul`, extensions, SSE, ALU with an immediate, `adcx`/`adox`, and the VEX
-forms). We emit the same
-(`gotRelaxable` in `withModRM`), so that our objects match `as`'s byte for byte and a linker
-may relax them.
+operands, a 16-bit `push`, `pop`, `imul`, extensions, SSE, ALU with an immediate,
+`adcx`/`adox`, and the VEX forms). We emit the same (`gotRelaxable` in `withModRM`), so that our
+objects match `as`'s byte for byte and a linker may relax them. The two versions differ on one
+form: a 64-bit `push` of a GOT slot (`pushq sym@GOTPCREL(%rip)`, `FF /6`) gets
+`R_X86_64_GOTPCREL` from 2.41 and `R_X86_64_GOTPCRELX` from 2.46 (same bytes and addend). It is
+`unsupported` (`NormInstr.pushGot`, in `encodeChecks`); no emitter produces it.
 
 **No `@GOTPCREL` with a segment override.** A `@GOTPCREL` displacement with an `%fs:` or `%gs:`
 override is `unsupported` (`encodeMem`), on every instruction, at every width and with every
@@ -206,9 +225,8 @@ Legacy SSE encodings name only `%xmm0`–`%xmm15`, so an SSE operand among `%xmm
 unencodable, as for the moves. The scalar conversions take a 32- or 64-bit integer only; Kraken
 also has 8- and 16-bit forms, which have no encoding, and the encoder rejects them
 (`invalidOperands`). The mandatory prefix comes after a segment override and `67`, before `REX`
-(`64 67 F2 0F 58 …`, `64 F2 4D 0F 2A …`), as GNU `as` writes them. They are SSE mnemonics for
-`tlsModCheck`: `@gottpoff`/`@tlsld` in them are refused, as `as` refuses them; `@GOTPCREL` gets
-plain `R_X86_64_GOTPCREL` (no relaxable form), `@tlsgd` `R_X86_64_TLSGD`. The scalar semantics
+(`64 67 F2 0F 58 …`, `64 F2 4D 0F 2A …`), as GNU `as` writes them. They take no TLS modifier
+(*The TLS forms*); `@GOTPCREL` gets plain `R_X86_64_GOTPCREL` (no relaxable form). The scalar semantics
 (lean-x86-float, default floating-point environment) are described in `docs/ASM.md`.
 
 ## Canonical choices and alternatives
@@ -292,7 +310,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   short branches with an absolute symbolic displacement (see above), a near branch displacement
   with `@tpoff`/`@dtpoff`, a PC-relative modifier outside a `%rip`-relative displacement or a branch
   target, a direct branch to a modifier other than `@PLT` (except `jmp`/`jcc @GOTPCREL`,
-  unencodable), a `@GOTPCREL` displacement with an `%fs:`/`%gs:` override, `movsx`/`movzx`
+  unencodable), a `@GOTPCREL` displacement with an `%fs:`/`%gs:` override, a 64-bit `push` of a
+  GOT slot, a `@gottpoff` load with an `%fs:`/`%gs:` override, `movsx`/`movzx`
   between operands of the same width (a discouraged alias of `mov` that GNU `as` accepts), and
   expressions that are not a single relocation, such as a label difference as an immediate
   (`btq $.Lb-.La, %rax`, whose value depends on the layout). GNU `as` accepts all of these.
@@ -313,8 +332,9 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   chosen form's range; `nop` lengths outside 1–11; `ymm`/`zmm`/`xmm16`–`xmm31` and memory
   destinations in legacy SSE instructions; `notrack` on anything but an indirect `jmp`/`call`,
   or with a segment override (`notrackNotAllowed`); relocation modifiers in fields no relocation
-  of theirs fills (a rel8 branch field takes none), and `jmp`/`jcc` to `sym@GOTPCREL`
-  (`modifierField`, see *Relocation kinds*).
+  of theirs fills (a rel8 branch field takes none), `@gottpoff`, `@tlsgd` and `@tlsld` outside
+  their psABI forms, and `jmp`/`jcc` to `sym@GOTPCREL` (`modifierField`, see *Relocation
+  kinds*).
 
 `checkInstr_ok_iff`: `checkInstr fs i bs movabs = .ok f ↔ encode i bs movabs = .ok f ∧ ∀ f ∈ features i, f ∈ fs`.
 Each rejection class is exact too: `checkInstr_unsupported_iff` (`.unsupported e` iff `encode`
@@ -426,9 +446,10 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
   `as` must reject every unencodable sample (including every generated high-byte/REX conflict)
   and accept the feature-gated and unsupported ones. Quick mode (CI) has ~24k instances, large
   mode (nightly, seed = run number) ~1.29M, with every register combination in each family.
-* The modifier families put `@GOTPCREL` in every role (so all three GOT kinds occur), and
-  `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes (no
-  `@GOTPCREL` with a segment override); `@GOTPCREL` of a symbol the file defines (`i_0`) and
+* The modifier families put `@GOTPCREL` in every role (so all three GOT kinds occur; a 16-bit
+  `push` in place of the unsupported 64-bit one), and `@PLT` in the same roles, at both address
+  sizes (no `@GOTPCREL` with a segment override); `@gottpoff`, `@tlsgd` and `@tlsld` in their
+  psABI forms, with and without an addend, into several registers (`memUses`); `@GOTPCREL` of a symbol the file defines (`i_0`) and
   `@PLT` of one nearby (the instance's own label `SELF`, renamed `i_k`, which is nonzero and
   differs between the two layouts, and which a `jmp` reaches in rel8, so that `as` emits `EB`;
   and the label `PREV` of the instance before, renamed `i_{k-1}`, so that a resolution that
@@ -443,9 +464,14 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
   instruction before it); `@PLT` branch targets with addends, including `far@PLT-2^63` (addend
   `2^63-4` after wrapping, with `far@PLT` placed `2^63` bytes away so the field reaches); and
   `@tpoff`/`@dtpoff` in absolute, based and index-only displacements, sign-extended immediates
-  and `movabs`. The unencodable samples include `jmp sym@GOTPCREL`, and the unsupported ones
-  (which `as` must accept) `%fs:`/`%gs:` GOT loads (64- and 16-bit, with an addend), stores and
-  indirect calls.
+  and `movabs`. The unencodable samples include `jmp sym@GOTPCREL` and the TLS modifiers in SSE
+  and VEX instructions, and the unsupported ones (which `as` must accept) `%fs:`/`%gs:` GOT
+  loads (64- and 16-bit, with an addend), stores and indirect calls, 64-bit pushes of a GOT slot
+  and `%fs:`/`%gs:` `@gottpoff` loads. `unencodable246` holds the TLS forms only `as` 2.46
+  rejects (2.41 accepts them: `adcx`, `lea` with `@gottpoff`, 32-bit loads, stores, `(%eip)`,
+  `leaq sym@tlsgd(%rip), %rax`, SSE and VEX forms with `@tlsgd`, branches, ...); the oracle
+  checks that the checker refuses every unencodable sample, and that `as` rejects those of
+  `unencodable246` when it is 2.46 or later (with 2.41 it reports them unchecked).
 * The text check keeps the address size
   of an absolute address: at 32 bits `objdump` must show `disp(,%eiz,1)` or (for `as`'s
   `moffs32`) `addr32`, with a 32-bit address; at 64 bits neither, with the 64-bit address.

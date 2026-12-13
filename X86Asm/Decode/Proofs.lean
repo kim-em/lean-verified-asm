@@ -127,7 +127,8 @@ theorem relField_ok (bs : BranchSize) (v : Int) (hle : -(2 ^ (8 * bs.bytes) : In
 /-- What the branch proofs unfold. -/
 macro "branch_simp" h:ident hr:ident : tactic => `(tactic|
   simp [encodeNorm, encodeChecks, encodeBody, NormInstr.lift, Arg.map, $hr:ident, plain, Mnem.sizeless, NormInstr.hasMem,
-    Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, tlsModCheck, Mnem.isVex, Mnem.isSse, relEnc,
+    Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, modifierCheck, Arg.pcTls, Value.pcTls,
+    NormInstr.pushGot, relEnc,
     BranchSize.bytes, CondCode.num, jccOpcode, jmpOpcode,
     Encoding.serialize, Encoding.head, Prefixes.bytes, Field.bytes, Field.fixups, Field.size,
     Encoding.size, decodeList, decodeCore, List.take_of_length_le, leBytes_length, parsePrefixes,
@@ -206,10 +207,12 @@ theorem inverts_jcc (bs : BranchSize) (cc : CondCode) (v : Int)
   refine ⟨relEnc bs (jccOpcode bs cc) v, ?_, ?_⟩ <;> cases bs <;>
     simp only [BranchSize.bytes] at h hr
   · simp [encodeNorm, encodeChecks, encodeBody, NormInstr.lift, Arg.map, hr, plain, Mnem.sizeless, NormInstr.hasMem,
-      Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, tlsModCheck, Mnem.isVex, Mnem.isSse, relEnc,
+      Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, modifierCheck, Arg.pcTls, Value.pcTls,
+    NormInstr.pushGot, relEnc,
       BranchSize.bytes, jccOpcode]
   · simp [encodeNorm, encodeChecks, encodeBody, NormInstr.lift, Arg.map, hr, plain, Mnem.sizeless, NormInstr.hasMem,
-      Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, tlsModCheck, Mnem.isVex, Mnem.isSse, relEnc,
+      Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, modifierCheck, Arg.pcTls, Value.pcTls,
+    NormInstr.pushGot, relEnc,
       BranchSize.bytes, jccOpcode]
   · have e : (0x70 : UInt8) + UInt8.ofNat cc.num = UInt8.ofNat (112 + cc.num) := by
       rw [UInt8.ofNat_add]; rfl

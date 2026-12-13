@@ -87,5 +87,7 @@ def main (args : List String) : IO UInt32 := do
         IO.eprintln s!"FAIL {cmName cm}/{name}: the checker does not report exactly {repr k}"
         bad := true
       -- The negative samples do not pass `check`, so the peephole pass does not see them.
+      -- The encoder refuses `gottpoff-lea`'s `lea` (`as` 2.46 too), so it has no direct object.
       ElfOut.writeProgram s!"{dir}/neg-{cmName cm}-{name}" q
+        (allowRefusal := if name == "gottpoff-lea" then some "no relocation for @gottpoff" else none)
   return if bad then 1 else 0

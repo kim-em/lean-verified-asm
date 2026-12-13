@@ -27,3 +27,13 @@ lxa_compare() {
   [ "${LXA_EMIT:-asm}" = obj ] || return 0
   python3 "$LXA_ELF_DIR/compare.py" --pairs --quiet ${LXA_STATS:+--stats "$LXA_STATS"} "$@"
 }
+
+# lxa_as_version: the MAJOR.MINOR version of the `as` on PATH (e.g. `2.46`).
+lxa_as_version() {
+  as --version | head -1 | sed -E 's/\([^)]*\)//g' | grep -oE '[0-9]+\.[0-9]+' | head -1
+}
+
+# lxa_version_ge A B: whether version A (MAJOR.MINOR) is at least B.
+lxa_version_ge() {
+  [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]
+}

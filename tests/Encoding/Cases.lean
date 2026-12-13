@@ -237,57 +237,72 @@ def btMks (w : Width) : List (Dst w → Operand w → Operation w) := [.bt, .bts
 
 def memR (b : Reg64) : AddrExpr := { base := some (.reg b), idx := none }
 
-/-- Instructions with the memory operand `a` (`a` names a symbol), in every role a GOT, TLS or
-PLT reference takes: loads and stores of every width (with and without REX), ALU loads and
-stores, `test`, `lea`, `push`, indirect branches, `imul`, extensions, SSE, bit tests, ADX and
-BMI2. -/
+/-- The modifier of a `%rip`-relative displacement `sym@MOD + k - .`, if any. -/
+def ripModifier : ConstExpr → Option SymModifier
+  | .sub (.sym m _) _ | .sub (.add (.sym m _) _) _ => some m
+  | _ => none
+
+/-- Instructions with the memory operand `a` (`a` names a symbol), in every role a GOT or PLT
+reference takes: loads and stores of every width (with and without REX), ALU loads and stores,
+`test`, `lea`, `push` (but not a 64-bit `push` of a GOT slot, which `as` 2.41 and 2.46 relocate
+differently: unsupported), `pop`, indirect branches, `imul`, extensions, SSE, bit tests, ADX and
+BMI2. A PC-relative TLS reference (`@gottpoff`, `@tlsgd`, `@tlsld`) takes only its psABI forms,
+the only ones GNU `as` 2.46 accepts (`Encode.tlsForm`; the others are in `unencodable246`):
+`movq`/`addq sym@gottpoff(%rip), %r64` and `leaq sym@tlsgd(%rip), %rdi`. -/
 def memUses (a : AddrExpr) (aw : Width := .W64) : List Instr :=
   let r (w : Width) (n : Reg64) : Reg w := .low n w
-  let ld (w : Width) (n : Reg64) := ins w (.mov (.reg (r w n)) (.regOrMem (.mem a))) (aw := aw)
-  (widths.flatMap fun w => [ld w .rax, ld w .r9, ld w .rsp,
-      ins w (.mov (.mem a) (.reg (r w .rcx))) (aw := aw)]) ++
-  ([Width.W16, .W32, .W64].flatMap fun w => (aluMks w).flatMap fun mk =>
-    [ins w (mk (.reg (r w .rdx)) (.regOrMem (.mem a))) (aw := aw),
-     ins w (mk (.reg (r w .r12)) (.regOrMem (.mem a))) (aw := aw),
-     ins w (mk (.mem a) (.reg (r w .rbx))) (aw := aw)]) ++
-  ([Width.W8, .W32, .W64].flatMap fun w =>
-    [ins w (.test (.mem a) (.reg (r w .rsi))) (aw := aw), ins w (.test (.reg (r w .r10)) (.regOrMem (.mem a))) (aw := aw),
-     ins w (.add (.mem a) (.imm (i64 1))) (aw := aw), ins w (.inc (.mem a)) (aw := aw)]) ++
-  ([Width.W16, .W32, .W64].flatMap fun w =>
-    (if a.seg.isNone then [ins w (.lea (r w .rdi) a) (aw := aw)] else []) ++
-    [ins w (.imul none (.reg (r w .rax)) (.regOrMem (.mem a))) (aw := aw),
-     ins w (.bt (.mem a) (.imm (i64 3))) (aw := aw)]) ++
-  [ins .W64 (.push (.regOrMem (.mem a))) (aw := aw), ins .W64 (.pop (.mem a)) (aw := aw),
-   ins .W64 (.jmp (.mem a) false) (aw := aw), ins .W64 (.call (.mem a) false) (aw := aw),
-   ins .W64 (.movsx (.reg (r .W64 .rax)) (.mem a) (w' := .W32)) (aw := aw),
-   ins .W32 (.movzx (.reg (r .W32 .r8)) (.mem a) (w' := .W8)) (aw := aw),
-   ins .W64 (.cmpxchg (.mem a) (r .W64 .rcx)) (aw := aw) (lock := true),
-   ins .W64 (.prefetch .t0 a) (aw := aw)] ++
-  -- (GNU `as` refuses `@gottpoff` and `@tlsld` in SSE instructions; see `unencodable`.)
-  (if a.disp matches .sub (.sym .gottpoff _) _ | .sub (.add (.sym .gottpoff _) _) _ | .sub (.sym .tlsld _) _ then []
-   else [sse (.movdqu (.avx (.xmm .mm1)) (.mem a)) (aw := aw), sse (.movIn .W64 (.xmm .mm9) (.mem a)) (aw := aw),
-     sse (.movOut .W32 (.mem a) (.xmm .mm2)) (aw := aw)]) ++
-  (if a.seg.isNone then [ins .W64 (.jmp (.mem a) true) (aw := aw), ins .W64 (.call (.mem a) true) (aw := aw)]
-   else []) ++
-  -- ADX (legacy, every modifier) and BMI2 (VEX: not `@gottpoff`/`@tlsld`, which `as` refuses
-  -- there as in SSE).
-  [ins .W64 (.adcx (r .W64 .r11) (.mem a)) (aw := aw), ins .W32 (.adox (r .W32 .rax) (.mem a)) (aw := aw)] ++
-  (if a.disp matches .sub (.sym .gottpoff _) _ | .sub (.add (.sym .gottpoff _) _) _ | .sub (.sym .tlsld _) _ then []
-   else [ins .W64 (.mulx (r .W64 .rax) (r .W64 .r9) (.mem a)) (aw := aw),
+  match ripModifier a.disp with
+  | some .gottpoff =>
+    if aw = .W64 ∧ a.base = some .rip ∧ a.seg.isNone then
+      [Reg64.rax, .r9, .rsp, .rdi, .r15].map (fun n => ins .W64 (.mov (.reg (r .W64 n)) (.regOrMem (.mem a)))) ++
+      [Reg64.rax, .r12, .rsp].map (fun n => ins .W64 (.add (.reg (r .W64 n)) (.regOrMem (.mem a))))
+    else []
+  | some .tlsgd | some .tlsld =>
+    if aw = .W64 ∧ a.base = some .rip ∧ a.seg.isNone then [ins .W64 (.lea (r .W64 .rdi) a)] else []
+  | md =>
+    let ld (w : Width) (n : Reg64) := ins w (.mov (.reg (r w n)) (.regOrMem (.mem a))) (aw := aw)
+    (widths.flatMap fun w => [ld w .rax, ld w .r9, ld w .rsp,
+        ins w (.mov (.mem a) (.reg (r w .rcx))) (aw := aw)]) ++
+    ([Width.W16, .W32, .W64].flatMap fun w => (aluMks w).flatMap fun mk =>
+      [ins w (mk (.reg (r w .rdx)) (.regOrMem (.mem a))) (aw := aw),
+       ins w (mk (.reg (r w .r12)) (.regOrMem (.mem a))) (aw := aw),
+       ins w (mk (.mem a) (.reg (r w .rbx))) (aw := aw)]) ++
+    ([Width.W8, .W32, .W64].flatMap fun w =>
+      [ins w (.test (.mem a) (.reg (r w .rsi))) (aw := aw), ins w (.test (.reg (r w .r10)) (.regOrMem (.mem a))) (aw := aw),
+       ins w (.add (.mem a) (.imm (i64 1))) (aw := aw), ins w (.inc (.mem a)) (aw := aw)]) ++
+    ([Width.W16, .W32, .W64].flatMap fun w =>
+      (if a.seg.isNone then [ins w (.lea (r w .rdi) a) (aw := aw)] else []) ++
+      [ins w (.imul none (.reg (r w .rax)) (.regOrMem (.mem a))) (aw := aw),
+       ins w (.bt (.mem a) (.imm (i64 3))) (aw := aw)]) ++
+    (if md = some .got then [ins .W16 (.push (.regOrMem (.mem a))) (aw := aw)]
+     else [ins .W64 (.push (.regOrMem (.mem a))) (aw := aw)]) ++
+    [ins .W64 (.pop (.mem a)) (aw := aw),
+     ins .W64 (.jmp (.mem a) false) (aw := aw), ins .W64 (.call (.mem a) false) (aw := aw),
+     ins .W64 (.movsx (.reg (r .W64 .rax)) (.mem a) (w' := .W32)) (aw := aw),
+     ins .W32 (.movzx (.reg (r .W32 .r8)) (.mem a) (w' := .W8)) (aw := aw),
+     ins .W64 (.cmpxchg (.mem a) (r .W64 .rcx)) (aw := aw) (lock := true),
+     ins .W64 (.prefetch .t0 a) (aw := aw)] ++
+    [sse (.movdqu (.avx (.xmm .mm1)) (.mem a)) (aw := aw), sse (.movIn .W64 (.xmm .mm9) (.mem a)) (aw := aw),
+     sse (.movOut .W32 (.mem a) (.xmm .mm2)) (aw := aw)] ++
+    (if a.seg.isNone then [ins .W64 (.jmp (.mem a) true) (aw := aw), ins .W64 (.call (.mem a) true) (aw := aw)]
+     else []) ++
+    [ins .W64 (.adcx (r .W64 .r11) (.mem a)) (aw := aw), ins .W32 (.adox (r .W32 .rax) (.mem a)) (aw := aw),
+     ins .W64 (.mulx (r .W64 .rax) (r .W64 .r9) (.mem a)) (aw := aw),
      ins .W32 (.rorx (r .W32 .rcx) (.mem a) (i64 5)) (aw := aw),
-     ins .W64 (.shlx (r .W64 .rdx) (.mem a) (r .W64 .r14)) (aw := aw)])
+     ins .W64 (.shlx (r .W64 .rdx) (.mem a) (r .W64 .r14)) (aw := aw)]
 
 /-- Symbol references with relocation modifiers: `@GOTPCREL` (in every role, so that the
-relaxable `GOTPCRELX`/`REX_GOTPCRELX` forms and the plain one all occur), `@gottpoff`, `@tlsgd`,
-`@tlsld` and `@PLT` `%rip`-relative operands and branch targets, and `@tpoff`/`@dtpoff`
-displacements and immediates. -/
+relaxable `GOTPCRELX`/`REX_GOTPCRELX` forms and the plain one all occur), `@PLT` `%rip`-relative
+operands and branch targets, `@gottpoff`, `@tlsgd` and `@tlsld` in their psABI forms (see
+`memUses`), and `@tpoff`/`@dtpoff` displacements and immediates. -/
 def modifierCases (m : Mode) : G (List Instr) := do
   let rip (e : ConstExpr) : AddrExpr := { base := some .rip, idx := none, disp := ripRel e }
   let k ← rand (-2 ^ 20) (2 ^ 20)
   let got := [.sym .got "ext", .add (.sym .got "ext") (i64 4), .add (.sym .got "sym") (i64 (-8))]
   let others := [SymModifier.gottpoff, .tlsgd, .tlsld, .plt].map fun md => ConstExpr.sym md "tls"
   let ripMems := (got ++ others).map rip ++
-    [rip (.add (.sym .gottpoff "tls") (i64 k))]
+    [rip (.add (.sym .gottpoff "tls") (i64 k)), rip (.add (.sym .tlsgd "tls") (i64 k)),
+     rip (.add (.sym .tlsld "tls") (i64 (-k)))]
   -- (No `@GOTPCREL` with a segment override: the encoder refuses it; see `unsupported`.)
   -- A GOT reference to a symbol the file defines (the first instance's label): `as` keeps the
   -- relocation.
@@ -313,7 +328,8 @@ def modifierCases (m : Mode) : G (List Instr) := do
      -- Two modifier fixups in one instruction: a GOT displacement and a TLS immediate.
      ins .W64 (.mov (.mem (rip (.sym .got "slot"))) (.imm (.sym .tpoff "tls"))),
      ins .W64 (.add (.mem (rip (.add (.sym .got "ext") (i64 (-4))))) (.imm (.add (.sym .dtpoff "tls") (i64 k))))] ++
-    (match m with | .large => [rip (.sym .got "ext"), rip (.sym .tlsgd "tls")] | .quick => [rip (.sym .got "ext")]).flatMap
+    -- (At a 32-bit address size, `(%eip)`: no TLS form, which needs `%rip`.)
+    (match m with | .large => [rip (.sym .got "ext"), rip (.sym .plt "ext")] | .quick => [rip (.sym .got "ext")]).flatMap
       (memUses · (aw := .W32))
   -- Branches through the PLT.
   -- (`far` with `-2^63`: the addend wraps to `2^63 - 4` after the PC adjustment; the oracle and
@@ -640,6 +656,10 @@ def highByteCases (m : Mode) (seed : Nat) : List Instr :=
   ((accepted m).run' seed).filterMap fun c => if highByteConflict c.instr then some c.instr else none
 
 
+/-- `sym@MOD + k(%rip)`, on the symbol `tls`. -/
+def tlsRip (m : SymModifier) (k : Int := 0) : AddrExpr :=
+  { base := some .rip, idx := none, disp := ripRel (.add (.sym m "tls") (i64 k)) }
+
 /-- Unencodable forms, each rejected by GNU `as` too, with a description. -/
 def unencodable : List (String × Instr) := [
   ("%ah with REX (spl)", ins .W8 (.mov (.reg .ah) (.reg (r8 .rsp)))),
@@ -763,6 +783,57 @@ def unencodable : List (String × Instr) := [
     { base := some .rip, idx := none, disp := ripRel (.sym .tlsld "tls") }) (r64 .rcx))),
   ("@gottpoff in rorx", ins .W32 (.rorx (r32 .rax) (.mem
     { base := some .rip, idx := none, disp := ripRel (.sym .gottpoff "tls") }) (i64 1))),
+  -- 2.41 rejects these too (TLS relocations in SSE instructions).
+  ("@gottpoff in movdqu", sse (.movdqu (.avx (.xmm .mm1)) (.mem (tlsRip .gottpoff)))),
+  ("@tlsld in movdqu", sse (.movdqu (.avx (.xmm .mm1)) (.mem (tlsRip .tlsld))))
+]
+
+/-- Unencodable forms that GNU `as` 2.46 rejects and 2.41 accepts: the PC-relative TLS modifiers
+outside their psABI forms (`Encode.tlsForm`). The runner's `as`, 2.46, is the authority, and the
+encoder refuses what either version rejects; the encoding oracle checks that `as` rejects these
+from 2.46 on. (2.41 already rejected `@gottpoff` and `@tlsld` in SSE and VEX instructions: those
+are in `unencodable`.) -/
+def unencodable246 : List (String × Instr) := [
+  ("@gottpoff in adcx", ins .W64 (.adcx (r64 .r11) (.mem (tlsRip .gottpoff)))),
+  ("@gottpoff in adox", ins .W32 (.adox (r32 .rax) (.mem (tlsRip .gottpoff 8)))),
+  ("@gottpoff in a 32-bit lea", ins .W32 (.lea (r32 .rdi) (tlsRip .gottpoff))),
+  ("@gottpoff in a 64-bit lea", ins .W64 (.lea (r64 .rax) (tlsRip .gottpoff))),
+  ("@gottpoff in a 32-bit load", ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem (tlsRip .gottpoff))))),
+  ("@gottpoff in an 8-bit load", ins .W8 (.mov (.reg (r8 .r9)) (.regOrMem (.mem (tlsRip .gottpoff))))),
+  ("@gottpoff in a store", ins .W64 (.mov (.mem (tlsRip .gottpoff)) (.reg (r64 .rcx)))),
+  ("@gottpoff in an add to memory", ins .W64 (.add (.mem (tlsRip .gottpoff)) (.reg (r64 .rbx)))),
+  ("@gottpoff in a 16-bit add", ins .W16 (.add (.reg (.low .rdx .W16)) (.regOrMem (.mem (tlsRip .gottpoff))))),
+  ("@gottpoff in cmp", ins .W64 (.cmp (.reg (r64 .rax)) (.regOrMem (.mem (tlsRip .gottpoff))))),
+  ("@gottpoff in xor", ins .W64 (.xor (.reg (r64 .r12)) (.regOrMem (.mem (tlsRip .gottpoff 4))))),
+  ("@gottpoff in test", ins .W64 (.test (.mem (tlsRip .gottpoff)) (.reg (r64 .rsi)))),
+  ("@gottpoff in imul", ins .W64 (.imul none (.reg (r64 .rax)) (.regOrMem (.mem (tlsRip .gottpoff))))),
+  ("@gottpoff in movsx", ins .W64 (.movsx (.reg (r64 .rax)) (.mem (tlsRip .gottpoff)) (w' := .W32))),
+  ("@gottpoff in push", ins .W64 (.push (.regOrMem (.mem (tlsRip .gottpoff))))),
+  ("@gottpoff in an indirect call", ins .W64 (.call (.mem (tlsRip .gottpoff)) false)),
+  ("@gottpoff in lock cmpxchg", ins .W64 (.cmpxchg (.mem (tlsRip .gottpoff)) (r64 .rcx)) (lock := true)),
+  ("@gottpoff in prefetch", ins .W64 (.prefetch .t0 (tlsRip .gottpoff))),
+  ("@gottpoff relative to %eip", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (tlsRip .gottpoff)))) (aw := .W32)),
+  ("@gottpoff in an add relative to %eip", ins .W64 (.add (.reg (r64 .rax)) (.regOrMem (.mem (tlsRip .gottpoff)))) (aw := .W32)),
+  ("jmp to @gottpoff", ins .W64 (.jmp (.rel (ripRel (.sym .gottpoff "tls"))) false)),
+  ("call to @gottpoff", ins .W64 (.call (.rel (ripRel (.sym .gottpoff "tls"))) false)),
+  ("@tlsgd into %rax", ins .W64 (.lea (r64 .rax) (tlsRip .tlsgd))),
+  ("@tlsgd into %edi", ins .W32 (.lea (r32 .rdi) (tlsRip .tlsgd))),
+  ("@tlsgd in a 16-bit lea", ins .W16 (.lea (.low .rdi .W16) (tlsRip .tlsgd))),
+  ("@tlsgd relative to %eip", ins .W64 (.lea (r64 .rdi) (tlsRip .tlsgd)) (aw := .W32)),
+  ("@tlsgd in a load", ins .W64 (.mov (.reg (r64 .rdi)) (.regOrMem (.mem (tlsRip .tlsgd))))),
+  ("@tlsgd in a store", ins .W32 (.mov (.mem (tlsRip .tlsgd)) (.reg (r32 .rcx)))),
+  ("@tlsgd in movdqu", sse (.movdqu (.avx (.xmm .mm1)) (.mem (tlsRip .tlsgd)))),
+  ("@tlsgd in addsd", sse (.addsd (.xmm .mm0) (.mem (tlsRip .tlsgd 8)))),
+  ("@tlsgd in cvtsi2ss", sse (.cvtsi2ss .W64 (.xmm .mm2) (.mem (tlsRip .tlsgd)))),
+  ("@tlsgd in rorx", ins .W64 (.rorx (r64 .rax) (.mem (tlsRip .tlsgd)) (i64 3))),
+  ("@tlsgd in an indirect jmp", ins .W64 (.jmp (.mem (tlsRip .tlsgd)) false)),
+  ("call to @tlsgd", ins .W64 (.call (.rel (ripRel (.sym .tlsgd "tls"))) false)),
+  ("@tlsld into %rsi", ins .W64 (.lea (r64 .rsi) (tlsRip .tlsld))),
+  ("@tlsld relative to %eip", ins .W64 (.lea (r64 .rdi) (tlsRip .tlsld 4)) (aw := .W32)),
+  ("@tlsld in a load", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (tlsRip .tlsld))))),
+  ("@tlsld in an add", ins .W64 (.add (.reg (r64 .rdi)) (.regOrMem (.mem (tlsRip .tlsld))))),
+  ("@tlsld in adcx", ins .W64 (.adcx (r64 .rax) (.mem (tlsRip .tlsld)))),
+  ("jmp to @tlsld", ins .W64 (.jmp (.rel (ripRel (.sym .tlsld "tls"))) false)),
   ("@tpoff as the rorx selector", ins .W64 (.rorx (r64 .rax) (.reg (r64 .rbx)) (.sym .tpoff "tls")))
 ]
 
@@ -813,7 +884,14 @@ def unsupported : List (String × Instr) := [
   ("a @GOTPCREL store with %fs", ins .W32 (.mov (.mem
     { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .fs }) (.reg (r32 .rcx)))),
   ("a @GOTPCREL indirect call with %gs", ins .W64 (.call (.mem
-    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .gs }) false))
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext"), seg := some .gs }) false)),
+  -- `as` 2.41 gives it `R_X86_64_GOTPCREL`, 2.46 `R_X86_64_GOTPCRELX`.
+  ("a 64-bit push of a GOT slot", ins .W64 (.push (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .got "ext") })))),
+  ("a 64-bit push of a GOT slot, %eip-relative", ins .W64 (.push (.regOrMem (.mem
+    { base := some .rip, idx := none, disp := ripRel (.add (.sym .got "ext") (i64 8)) }))) (aw := .W32)),
+  ("a @gottpoff load with %fs", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem { tlsRip .gottpoff with seg := some .fs })))),
+  ("a @gottpoff add with %gs", ins .W64 (.add (.reg (r64 .r9)) (.regOrMem (.mem { tlsRip .gottpoff 8 with seg := some .gs }))))
 ]
 
 end Encoding
