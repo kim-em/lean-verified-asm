@@ -279,17 +279,35 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     semantics; `ResolverFree` is proved per directive by `rfl` instead.
   - 16-byte SSE moves in `Block.copy`/`Block.set`; overlapping copies (outside the contract).
 
+## Milestone 8: proofs (branch `m8-encoder-proofs`), in progress
+
+- **Encoder inverse, proved for every family:** `Decode.encode_resolve_decode`: if
+  `encode i bs movabs = .ok f` and `f.resolve L pc R = .ok bytes`, then `normalise L pc i bs
+  movabs R = .ok n'` and `decodeList bytes = .ok (n', bytes.length)`, for every instruction,
+  layout, address and modifier resolution; `checkInstr_resolve_decode` for the checker. `encodeBody_inverse`
+  covers all 61 `encodeBody` arms: 60 per-form theorems (`LeanX86Asm/Decode/Inverse/`), and the
+  final, always-failing arm closed by contradiction, over shared lemmas for
+  prefixes, REX, ModRM/SIB/displacements, immediates and relocation fields. Only `propext`,
+  `Classical.choice` and `Quot.sound`. See `docs/ENCODING.md`, "The inverse theorem".
+- **Checker exactness:** `checkInstr_ok_iff`, and an iff for each rejection class
+  (`checkInstr_unsupported_iff`, `checkInstr_unencodable_iff`,
+  `checkInstr_featureDisabled_iff`).
+- `encodeNorm` is split into `encodeChecks` and `encodeBody` (behaviour unchanged) for the proof.
+- Not covered by the theorem: whether `lower`/`normalise` is the intended reading of a Kraken
+  instruction (the round-trip test checks only consistency, since both sides use `lower`; the
+  encoding oracle's GNU `as`/`objdump` comparison checks the reading on sampled inputs), and the
+  agreement of the relocation formulas and overflow ranges with the linker's (not validated
+  systematically: the oracle compares relocation metadata with `as`'s and resolves both with our
+  own `Fragment.resolve`; there are spot checks from GNU `ld` probes and the PC16/PC8 boundary
+  unit tests). The other milestone-8 proofs (CFI, the remaining contracts)
+  are not started on this branch.
+
 ## Milestone 3: outstanding
 
 - Scalar SSE arithmetic, comparisons and conversions: their encodings and
   oracle coverage wait on the Kraken semantics (kim-em/lean-x86-float#1). Milestone 3 stays
   open until they land; it lacks nothing else.
-- The full encode–resolve–decode inverse (`decodeList` of `f.resolve L pc` is
-  `normalise L pc i` for every `i` that `encode` accepts) is not proved; it is tracked for
-  milestone 8. `LeanX86Asm/Decode/Proofs.lean` proves `decodeList ∘ encodeNorm` inverse only for
-  fixup-free encodings of `jcc`/`jmp`/`call` to constant displacements, the instructions without
-  operands, and `push`/`pop` of a register; it doesn't cover `lower`, symbol resolution, or the
-  other families, which the round-trip test and the oracle check on generated instances.
+- (The encode–resolve–decode inverse, formerly listed here, is proved: see milestone 8 above.)
 
 ## Milestone 4: outstanding
 
