@@ -232,6 +232,20 @@ def refusalTests : T Unit := do
     { fns (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: call h@PLT; ret ⸩)
         (kr ⸨prog| movl $0, %eax; ret ⸩) with
       symbols := (fns [] []).symbols ++ [{ name := "h" }] })
+  -- Codex (PR #20 round 7): `call g; call h; setb` with `h` an ABI callee that forwards CF
+  -- (`h: ret`, here or elsewhere): the flags live after `call h` are live before it too.
+  let twoCalls := fun (read : Bool) (hHere : Bool) =>
+    let p := fns (match read, hHere with
+      | true, true => kr ⸨prog| cmpq %rsi, %rdx; call g; call h; setb %al; movzbl %al, %eax; ret ⸩
+      | true, false => kr ⸨prog| cmpq %rsi, %rdx; call g; call h@PLT; setb %al; movzbl %al, %eax; ret ⸩
+      | false, _ => kr ⸨prog| cmpq %rsi, %rdx; call g; call h; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩)
+    let text : Section x86_64 := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩
+    let hs : Symbol := if hHere then { name := "h", type := .function, definition := some (.atLabel (.bytes 0)) }
+      else { name := "h" }
+    ({ p with sections := p.sections ++ (if hHere then [text] else []), symbols := p.symbols ++ [hs] } : Program x86_64)
+  expect "call g; call h; setb with h here: flags live at g's ret" (same (twoCalls true true))
+  expect "call g; call h; setb with h elsewhere: flags live at g's ret" (same (twoCalls true false))
+  expect "call g; call h; ret: flags dead at g's ret" (yields "xorl %eax, %eax" (twoCalls false true))
   expect "a call of g whose caller returns at once: flags dead at g's ret"
     (yields "xorl %eax, %eax" (fns (kr ⸨prog| cmpq %rsi, %rdx; call g; ret ⸩)
       (kr ⸨prog| movl $0, %eax; ret ⸩)))

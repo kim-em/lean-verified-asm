@@ -221,11 +221,17 @@ a `call` of one that is, an ABI call of whatever it binds to), no region's `ret`
 indirect branch may enter any region, from code that did not call it under the ABI. Likewise if a `ret` may return to a pushed value (`pushedRet`:
 `pushq %rdi; ret`); other ways of forging a return address are excluded by the second
 precondition. The single rule: a region's `ret` ignores the flags only if every edge that can
-reach it from outside the program's locally bound control flow is an ABI call of its entry
-whose caller does not observe the returned flags, even when forwarded: for the program's own
-calls the analysis checks this with the planner's liveness (`refineAbiRet`, a fixed point, so a
-`call g; ret` in a private helper clears `g`); a `ret` to a pushed value is detected only as a
-defensive check of the second precondition.
+reach it from outside the program's locally bound control flow is an ABI call whose caller
+does not observe the returned flags, even when forwarded. The analysis checks the entry label
+only for the calls it resolves by name (`regionOf`; a resolved `call` of another label marks
+the region `entered`): an unresolved ABI call, of a name that does not bind locally, may be
+bound under another name to an interior label, which the analysis does not see; it relies on
+that call not observing the returned flags (checked for the program's own calls, which clear
+every region otherwise, and precondition 6 for callers elsewhere). For the program's own calls
+the analysis checks the returned flags with the planner's liveness (`refineAbiRet`, a fixed
+point, so a `call g; ret` in a private helper clears `g`), with an ABI callee after a `call` of
+which flags are live treated as forwarding them (`dropForwarding`). A `ret` to a pushed value is
+detected only as a defensive check of the second precondition.
 Every other `call` and `ret` keeps every flag live.
 -/
 
@@ -648,15 +654,48 @@ def analyseRegions (p : Program x86_64) (cm : CodeModel := .pic) : Analysis :=
     !indirect && r.clean && !entered[n]! && (r.entry.map globalFn).getD false
   { regions, regionOf, refuseAll, abiRet, abiCallee, bindsLocally }
 
-/-- A chunk's configuration: the user's, with the ABI's dead flags at its `call`s and `ret`s. -/
+/-- The targets of a chunk's `call`s (direct or through the GOT, `callTarget?`) after which some
+status flag is live, by the planner's own liveness under `cfg` (`liveness`): a `call` followed
+by a `ret` that observes the flags, or by a flag read, forwards or reads the callee's returned
+flags. The liveness is the planner's (`Planner.plan` passes the same `liveRounds`). -/
+def liveAfterCalls (cfg : Config) (items : List (Item x86_64)) : List Label :=
+  let ds := chunkProgram items
+  let a := ds.toArray
+  let mem := (labelSet ds).contains
+  let kinds := a.map (classify mem)
+  let index := labelIndex a
+  let live := liveness cfg a kinds (fun l => index.getD l a.size) (liveRounds a.size)
+  a.toList.zipIdx.filterMap fun (d, k) => match d with
+    | .instr i => match callTarget? i with
+      | some l => if liveAt live a.size (k + 1) != Flags.none then some l else none
+      | none => none
+    | _ => none
+
+/-- The ABI callees of `cfg` with a `call` in the chunk after which some flag is live are
+dropped, until none is (`fuel`: one more than the callees; each round drops at least one).
+Those flags may be the callee's returned flags, and the callee may have forwarded them from
+before the `call` (`h: ret`, or a function the linker binds the name to), so the `call` of a
+dropped callee observes every flag (`stopLive`): what is live after it is live before it. -/
+def dropForwarding (items : List (Item x86_64)) : Nat → Config → Config
+  | 0, cfg => { cfg with abiCallees := [] }
+  | fuel + 1, cfg =>
+    let live := liveAfterCalls cfg items
+    if cfg.abiCallees.any live.contains then
+      dropForwarding items fuel { cfg with abiCallees := cfg.abiCallees.filter (!live.contains ·) }
+    else cfg
+
+/-- A chunk's configuration: the user's, with the ABI's dead flags at its `call`s and `ret`s:
+the `abiCallee` targets of its `call`s, but not those after a `call` of which a flag is live
+(`dropForwarding`). Refinement (`refineAbiRet`) and optimisation use this one configuration. -/
 def chunkConfig (an : Analysis) (cfg : Config) (abiRet : Bool) (items : List (Item x86_64)) :
     Config :=
-  { cfg with
+  let base := { cfg with
     abiRet := cfg.abiFlags && abiRet
     abiCallees := if !cfg.abiFlags then [] else
       (chunkProgram items).filterMap fun d => match d with
         | .instr i => (callTarget? i).filter an.abiCallee
         | _ => none }
+  dropForwarding items (base.abiCallees.length + 1) base
 
 /-- The chunks of a code region's items, cut as `optimiseItems` cuts them (`acc`: the current
 chunk, reversed). -/
@@ -667,35 +706,18 @@ def chunksOf (acc : List (Item x86_64)) : List (Item x86_64) → List (List (Ite
     | .zero _ | .align _ => acc.reverse :: chunksOf [] rest
     | _ => chunksOf (it :: acc) rest
 
-/-- The targets of a chunk's `call`s (direct or through the GOT, `callTarget?`) after which some
-status flag is live, by the planner's own liveness under `cfg` (`liveness`): a `call` followed
-by a `ret` that observes the flags, or by a flag read, forwards or reads the callee's returned
-flags. -/
-def liveAfterCalls (cfg : Config) (items : List (Item x86_64)) : List Label :=
-  let ds := chunkProgram items
-  let a := ds.toArray
-  let mem := (labelSet ds).contains
-  let kinds := a.map (classify mem)
-  let index := labelIndex a
-  let live := liveness cfg a kinds (fun l => index.getD l a.size)
-  a.toList.zipIdx.filterMap fun (d, k) => match d with
-    | .instr i => match callTarget? i with
-      | some l => if liveAt live a.size (k + 1) != Flags.none then some l else none
-      | none => none
-    | _ => none
-
 /-- One round of `refineAbiRet`: a region whose entry some `call` of the program reaches with
 flags live after the return loses `abiRet`; every region does when the callee's name does not
 bind locally (it may be bound to any of them). -/
 def refineStep (an : Analysis) (regs : List (Nat × Region)) (abiRet : Array Bool) : Array Bool :=
   let targets := regs.flatMap fun (n, r) =>
     (chunksOf [] r.items).flatMap fun c => liveAfterCalls (chunkConfig an {} abiRet[n]! c) c
+  -- One live `call` of a name that does not bind locally clears every region: stop there.
+  if targets.any (!an.bindsLocally ·) then abiRet.map fun _ => false else
   targets.foldl (init := abiRet) fun acc l =>
-    if an.bindsLocally l then
-      match an.regionOf[l]? with
-      | some m => acc.set! m false
-      | none => acc
-    else acc.map fun _ => false
+    match an.regionOf[l]? with
+    | some m => acc.set! m false
+    | none => acc
 
 /-- **The flags at in-program call sites**: `abiRet` only for regions every `call` of which in
 the program has the status flags dead at the return point, by the pass's own liveness under the

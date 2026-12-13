@@ -59,6 +59,12 @@ where
       let live' := livenessPass cfg a kinds idx live
       if live' == live then live else go r live'
 
+/-- Enough passes for `liveness` to reach its least fixed point on `n` directives: every pass
+before it makes some flag live at some directive (the transfer functions are monotone, from no
+live flags), and there are `6 n` of those. So the all-live fallback is never taken, and the
+liveness is monotone in the configuration (which `refineAbiRet` relies on). -/
+def liveRounds (n : Nat) : Nat := 6 * n + 2
+
 /-- The windows, greedily from index `k`. -/
 def windows (cfg : Config) (a : Array Directive) (kinds : Array Kind) (mem : Label → Bool)
     (L : Nat → Flags) (noJoin : Nat → Bool) (fuel : Nat) (k : Nat) : List Block :=
@@ -98,7 +104,7 @@ def plan (cfg : Config) (p : _root_.Program) (noJoin : Nat → Bool := fun _ => 
   let kinds := a.map (classify mem)
   let index := labelIndex a
   let idx := fun l => index.getD l a.size
-  let live := liveness cfg a kinds idx
+  let live := liveness cfg a kinds idx (liveRounds a.size)
   let L := liveAt live a.size
   { blocks := windows cfg a kinds mem L noJoin a.size 0, live, index }
 
