@@ -20,7 +20,9 @@ Checked when the library is built (`#guard`), next to the black-box comparison w
 * regressions, each checked against `as` 2.41's object for the printed source:
   - an alignment item at a procedure's start keeps later CFI out of the CIE;
   - `call f + 1` stays `R_X86_64_PC32`;
-  - branch growth absorbed by an alignment leaves a later branch short;
+  - branch growth absorbed by an alignment leaves a later branch short, and growth that
+    pushes an alignment past a boundary moves a later target to the next one;
+  - `Item.align 0` (no directive in code) does not end the directives moved into the CIE;
 * `/root.c` in the line table's file table, and code padding built in linear time;
 * at run time (`lake test`, `run`): the largest object without extended section numbering is
   written, and one more section is refused.
@@ -173,6 +175,33 @@ def relaxAlign : Program x86_64 where
 #guard relaxAlign.check == []
 #guard ((sectionData ((relaxAlign.encodeObject).toOption.getD .empty) ".text").map
   fun d => (d.take 5, (d.drop 0x81).take 2)) == some ([0xe9, 0xc3, 0x01, 0, 0], [0xeb, 0x7d])
+
+/-- Growth that pushes an alignment past a boundary moves the target to the next one: the first
+`jmp` is near, so `.La` (aligned to 32) moves from 224 to 256 and `jmp .La - 128` at `0xdf`
+reaches 128 with a short jump (`eb 9f`), as `as` 2.41 writes it. -/
+def relaxCross : Program x86_64 where
+  sections := [{ name := .text, items := [jmpTo ".La", .zero 218,
+    .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.sub (.label ".La") (.int64 128))
+      .after_current_instruction)) false) false),
+    .zero 2, Item.align 5, .label ".La", ret] }]
+  symbols := []
+
+#guard relaxCross.check == []
+#guard ((sectionData ((relaxCross.encodeObject).toOption.getD .empty) ".text").map
+  fun d => (d.take 5, (d.drop 0xdf).take 2)) == some ([0xe9, 0xfb, 0, 0, 0], [0xeb, 0x9f])
+
+/-- `Item.align 0` prints nothing in a code section, so it does not keep the following CFI out
+of the CIE (`as` 2.41's bytes for the printed source). -/
+def cfiAlign0 : Program x86_64 where
+  sections := [
+    { name := .text, items := [.label ".Lg", .cfi .startproc, Item.align 0, .cfi (.offset 6 (-16)),
+        ret, .cfi .endproc] }]
+  symbols := []
+
+#guard cfiAlign0.check == []
+#guard sectionData ((cfiAlign0.encodeObject).toOption.getD .empty) ".eh_frame" == some (unhex <|
+  "1400000000000000017a5200017810011b0c070890018602140000001c0000000000000001000000000000000000" ++
+  "0000")
 
 /-! ## Paths and padding -/
 

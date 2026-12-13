@@ -27,9 +27,11 @@ or a `jcc` whose label is defined in the same ELF section, and is not a weak sym
 *relaxable*: it takes the short form (`rel8`) when its displacement fits, the near form
 otherwise. The sizes are a fixed point: every relaxable branch starts short, and each round walks
 the branches in order and makes near a short branch whose displacement does not fit at the
-current layout, which includes the branches made near earlier in the round (growth before an
-alignment item may be absorbed by its padding, as in `as`), until none changes (at most one
-round per relaxable branch, plus one). Other branches to labels are near;
+current layout, which includes the branches made near earlier in the round. A later target is
+estimated at its previous address plus the growth so far, carried through each alignment item
+in between (absorbed by its padding, or moving the target to the next boundary:
+`shiftThrough`), as observed from `as`. Rounds repeat until none changes (at most one round per
+relaxable branch, plus one). Other branches to labels are near;
 a `jmp` to a constant displacement `k` is short exactly when `-128 ≤ k < 128` (the printer's
 choice), `call` near and `jrcxz` short. Alignment pads with the printer's no-op fill in code
 sections (`codePad`) and with zeros elsewhere.
@@ -242,6 +244,21 @@ def offsets (shapes : Array Shape) (near : Array Bool) : Array Nat := Id.run do
       | .align k => padding o k
   return out.push o
 
+/-- The growth `g` of the layout at a branch carried to a later item `t`, through the alignment
+items between them (positions `aligns[p]`, `aligns[p+1]`, ... below `t`), on the previous
+layout `old`: an alignment item that started at `old[j]` now starts at `old[j] + g` and ends at
+the next multiple of its alignment, so the items after it move by that end minus their
+previous start. -/
+def shiftThrough (sh : Array Shape) (old aligns : Array Nat) (p t g : Nat) : Nat := Id.run do
+  let mut g := g
+  for q in [p:aligns.size] do
+    let j := aligns[q]!
+    if g == 0 || j ≥ t then break
+    if let .align kk := sh[j]! then
+      let s := old[j]! + g
+      g := s + padding s kk - old[j + 1]!
+  return g
+
 /-- Lay out every section: the shapes, the branch forms (`true`: near) and the offsets, at the
 fixed point described in the module documentation. -/
 def layout (a : Asm) : Except String (Array (Array Shape × Array Bool × Array Nat)) := do
@@ -249,10 +266,24 @@ def layout (a : Asm) : Except String (Array (Array Shape × Array Bool × Array 
   let mut near := shapes.map fun sh => sh.map fun _ => false
   let relaxable := shapes.foldl (fun n sh => n + (sh.filter (· matches .relax ..)).size) 0
   let mut offs := shapes.zipWith (fun sh nr => offsets sh nr) near
+  -- Per section: the positions of its alignment items, and for each item position the index in
+  -- that list of the first alignment item at or after it.
+  let alignsOf : Array (Array Nat) := shapes.map fun sh =>
+    (List.range sh.size).filter (fun j => sh[j]! matches .align _) |>.toArray
+  let firstAlignOf : Array (Array Nat) := (shapes.zip alignsOf).map fun (sh, al) => Id.run do
+    let mut out := Array.replicate (sh.size + 1) al.size
+    let mut p := al.size
+    for j' in [0:sh.size] do
+      let j := sh.size - 1 - j'
+      if sh[j]! matches .align _ then p := p - 1
+      out := out.set! j p
+    return out
   for _ in [0:relaxable + 1] do
     let mut changed := false
     for si in [0:shapes.size] do
       let sh := shapes[si]!
+      let aligns := alignsOf[si]!
+      let firstAlign := firstAlignOf[si]!
       let old := offs[si]!
       let mut nr := near[si]!
       let mut os : Array Nat := Array.mkEmpty (sh.size + 1)
@@ -263,13 +294,12 @@ def layout (a : Asm) : Except String (Array (Array Shape × Array Bool × Array 
         | .relax s n l add =>
           if !nr[k]! then
             let t := (a.labels[l]?.map (·.2)).getD 0
-            -- A later target is estimated at its previous address plus the growth so far, that
-            -- growth rounded down to the alignment of every alignment item in between.
-            let grown := (List.range' (k + 1) (t - (k + 1))).foldl (init := o - old[k]!)
-              fun g j => match sh[j]! with
-                | .align kk => g / 2 ^ kk * 2 ^ kk
-                | _ => g
-            let tgt : Int := if t ≤ k then os[t]! else old[t]! + grown
+            -- A later target is estimated at its previous address plus the growth so far,
+            -- carried through each alignment item in between: from its previous start moved by
+            -- the growth, the padding ends at the next boundary, which may absorb the growth
+            -- or move the rest further (`shiftThrough`).
+            let tgt : Int := if t ≤ k then os[t]! else
+              old[t]! + shiftThrough sh old aligns firstAlign[k + 1]! t (o - old[k]!)
             let d : Int := tgt + add - (o + s.size)
             if d < -128 ∨ d > 127 then
               nr := nr.set! k true
@@ -391,7 +421,9 @@ def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
       | .zero n => if !nobits then buf := buf.pushN n
       | .align kk =>
         align := max align (2 ^ kk)
-        if let some (st, ops, none) := fde then fde := some (st, ops, some ops.length)
+        -- `.p2align 0` (printed in data sections; nothing in code) starts no fragment in `as`.
+        if kk ≥ 1 then
+          if let some (st, ops, none) := fde then fde := some (st, ops, some ops.length)
         if !nobits then
           if code then buf := buf.pushList (codePad o kk)
           else buf := buf.pushN (padding o kk)

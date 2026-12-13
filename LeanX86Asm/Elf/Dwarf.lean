@@ -98,9 +98,9 @@ structure Fde where
   start : Nat
   stop : Nat
   ops : List (Nat × CfiDirective)
-  /-- How many of `ops` come before the procedure's first alignment item, if it has one. `as`
-  starts a new fragment at an alignment, even one that adds no bytes, and moves into the CIE
-  only directives before it. -/
+  /-- How many of `ops` come before the procedure's first alignment item to `2 ^ k`, `k ≥ 1`,
+  if it has one. `as` starts a new fragment at such an alignment, even one that adds no bytes,
+  and moves into the CIE only directives before it (`.p2align 0` starts none). -/
   beforeAlign : Option Nat := none
   deriving Inhabited
 
