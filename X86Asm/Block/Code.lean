@@ -41,6 +41,7 @@ The checked constructors (`Block.copy` and `Block.set`, in `Block/Spec.lean`; th
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Block
 
 /-! ## Operands -/

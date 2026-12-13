@@ -31,6 +31,38 @@
 
 ## Available
 
+- **Milestone 13 (in progress): the core program layer** (branch `m13-core`; step 13.2 of the
+  milestone-13 plan):
+  - **New library `VerifiedAsm`** (the architecture-neutral core, in `defaultTargets`):
+    `VerifiedAsm.Program.{Basic,Names,Print,Check}` (`Arch`, programs, the printer, the
+    structural checker), `VerifiedAsm.Diagnostics` (`Pos.describe`, `ErrorKind.describe`,
+    `mapOutsideStrings`, split out of `X86Asm.Interface`), `VerifiedAsm.Elf.Bytes`,
+    `VerifiedAsm.Json.Basic` and `VerifiedAsm.Call.Types`, moved unchanged apart from the
+    namespace (`X86Asm.Foo` is now `VerifiedAsm.Foo`). `Program.Basic` imports only
+    `Kraken.Layout`. The x86-64 code is written over `abbrev X86Asm.Program :=
+    VerifiedAsm.Program x86_64` (and `Item`, `Section`, in `X86Asm.Program.X86`); the x86-64
+    functions on the other core types are called by name (`CodeModel.dataAddr cm …`, was
+    `cm.dataAddr …`), since field notation on a `VerifiedAsm` type finds only `VerifiedAsm`
+    names.
+  - **`tests/ToyArch.lean`:** an `Arch` whose instructions are strings, printed and checked,
+    importing only `VerifiedAsm`.
+  - **Layering check on** (`scripts/check-layering.sh`, a CI step in both jobs): no
+    `VerifiedAsm` module imports, directly or not, `X86Asm`, `AArch64Asm`, Kraken's X64 or
+    AArch64 modules or the root module `Kraken`; `X86Asm` and `AArch64Asm` don't import each
+    other; no declaration under `X86Asm/` is in namespace `VerifiedAsm`.
+  - **Diagnostics unchanged:** `describe` drops `VerifiedAsm.ErrorKind.` and `VerifiedAsm.`;
+    `qualified_name.json`'s label is now `VerifiedAsm.there`, and `qualified_name_x86.json`
+    (label `X86Asm.there`) is a new case.
+  - **Checked unchanged in meaning** against `ccede04`: the statement dump (2713 library,
+    6 `Main` and 224 test theorems) is hash-for-hash the baseline's under
+    `lake exe statements --rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program --unfold
+    X86Asm.Item --unfold X86Asm.Section` (`--unfold` is new); the audit has 0 problems, with
+    11 more library declarations (19193: the three abbreviations, and 8 more compiler-generated
+    `match_n` functions in five x86-64 definitions over items, some `match_n`/`_sparseCasesOn_n`
+    renumbered), every other name the same after the rename; the golden corpus (2430 files) is byte-identical; the unit tests', CLI smoke test's and JSON
+    test's output is identical apart from the new fixture case; `tests/link-mutations.py`
+    catches every mutation.
+
 - **Milestone 13 (in progress): the rename and the early AArch64 CI job** (branch `m13-rename`;
   steps 13.0, 13.1 and 13.1b of the milestone-13 plan):
   - **Renamed:** module prefix `X86Asm` (was `LeanX86Asm`), Lake package and CLI
@@ -831,9 +863,23 @@ Notes for consumers:
   Unchanged: the
   JSON format name `lean-x86-64-asm` and version 1 (a new version comes with `--target`,
   milestone 13.8), and the `LXA_*` environment variables of the harnesses. **Still planned**
-  (later steps of milestone 13): the shared code moves to a core library `VerifiedAsm`, beside
-  `X86Asm` and an empty `AArch64Asm`, so consumers update their imports again for the moved
-  modules; the CLI and JSON gain a target. AArch64 becomes a first-class target.
+  (later steps of milestone 13): more shared code moves to the core library `VerifiedAsm`
+  (below), beside `X86Asm` and an empty `AArch64Asm`; the CLI and JSON gain a target. AArch64
+  becomes a first-class target.
+- **Core library (milestone 13.2, breaking).** These modules moved, with their namespace
+  (`X86Asm.` becomes `VerifiedAsm.`): `X86Asm.Program.{Basic,Names,Print,Check}` →
+  `VerifiedAsm.Program.*` (`Arch`, `Program`, `Item`, `Section`, `Symbol`, `SectionName`,
+  `CodeModel`, `Program.print`, `Program.check`, `ErrorKind`, `Names.*`, …),
+  `X86Asm.Elf.Bytes` → `VerifiedAsm.Elf.Bytes`, `X86Asm.Json.Basic` →
+  `VerifiedAsm.Json.Basic` (`VerifiedAsm.JsonFmt.*`), `X86Asm.Call.Types` →
+  `VerifiedAsm.Call.Types` (`VerifiedAsm.Call.CType`, …), and from `X86Asm.Interface`,
+  `Pos.describe`, `ErrorKind.describe` and `mapOutsideStrings` → `VerifiedAsm.Diagnostics`.
+  Consumers `open VerifiedAsm` beside `X86Asm` and import the new module names. `X86Asm.Program`
+  (and `Item`, `Section`) is now an `abbrev` for the core type over `x86_64`, so write
+  `X86Asm.Program` for `Program x86_64`. The x86-64 functions on non-parametric core types
+  are no longer reachable by field notation: write `CodeModel.dataAddr cm …` (also
+  `access`, `call`, `dataLoad`, `funcAddr`, `tlsAddr`, `tlsModel`, `kindOk`,
+  `preemptibleName`, `indirectName`), `Symbol.nullable s`, `Call.CType.gccRules t`, and so on.
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the

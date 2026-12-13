@@ -166,12 +166,17 @@ jobs:
       - name: Copyright headers
         run: scripts/check-headers.sh
 
+      - name: Layering check
+        # The core library `VerifiedAsm` imports nothing architecture-specific, and no x86-64
+        # module declares names in its namespace (PLAN.md, milestone 13).
+        run: scripts/check-layering.sh
+
       - name: Audit self-test
         run: scripts/audit-selftest.sh
 
   # The architecture-neutral steps on AArch64 (PLAN.md, milestone 13): the build, the unit
-  # tests and the audits. The harnesses need x86-64 binutils and an x86-64 machine; the
-  # AArch64 harnesses come with later milestones.
+  # tests, the audits and the layering check. The harnesses need x86-64 binutils and an x86-64
+  # machine; the AArch64 harnesses come with later milestones.
   arm:
     name: build and test (arm64)
     runs-on: ubuntu-24.04-arm
@@ -220,6 +225,11 @@ jobs:
 
       - name: Copyright headers
         run: scripts/check-headers.sh
+
+      - name: Layering check
+        # The core library `VerifiedAsm` imports nothing architecture-specific, and no x86-64
+        # module declares names in its namespace (PLAN.md, milestone 13).
+        run: scripts/check-layering.sh
 
       - name: Audit self-test
         run: scripts/audit-selftest.sh

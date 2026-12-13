@@ -15,7 +15,7 @@ objects instead of `as`'s, and `tests/elf/compare.py --pairs` compares every pai
 (PLAN.md, Testing item 8). `ElfOutChecked` has the same for a `CheckedProgram`.
 -/
 
-open X86Asm
+open X86Asm VerifiedAsm
 
 namespace ElfOut
 
@@ -24,7 +24,7 @@ With `allowRefusal := some m`, a refusal whose message contains `m` and names th
 recorded in `base.lxa.refused` (which `compare.py --pairs` lists and counts) instead of failing;
 harnesses use it only for fixtures of forms the writer refuses by design, with `m` naming the
 expected cause. -/
-def writeProgram (base : String) (p : Program x86_64) (opts : PrintOptions := {})
+def writeProgram (base : String) (p : X86Asm.Program) (opts : PrintOptions := {})
     (keepLocals : Bool := false) (allowRefusal : Option String := none) : IO Unit := do
   IO.FS.writeFile (base ++ ".s") (p.print opts)
   let o : Elf.ObjOptions := { cet := opts.cet, shstk := opts.shstk }

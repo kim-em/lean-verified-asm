@@ -5,18 +5,22 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 /-!
-# C types for System V argument classification
+# C types for argument classification
 
-`CType` describes a C object type in exactly the detail the System V x86-64 psABI
+`CType` describes a C object type in exactly the detail a calling convention's argument
 classification needs: the size and alignment of every object and the offset and kind of
-every scalar inside an aggregate. Layout is *explicit*: an aggregate carries its size,
-alignment and member offsets, so a front end with its own layout algorithm (packing,
-`aligned` attributes, bit-fields) states the result and the classifier never recomputes it.
+every scalar inside an aggregate. It is architecture-neutral: the System V x86-64 psABI
+classifier (`X86Asm.Call.Classify`) reads it, and AAPCS64's (homogeneous floating-point
+aggregates included) needs the same information. Layout is *explicit*: an aggregate carries
+its size, alignment and member offsets, so a front end with its own layout algorithm
+(packing, `aligned` attributes, bit-fields) states the result and the classifier never
+recomputes it.
 `Layout.struct` and `Layout.union` compute the psABI layout of ordinary declarations for
 callers that want it (and for the test harnesses).
 
 This module depends only on Lean core, so the compiler core can import it as the one
-shared description of C types for classification.
+shared description of C types for classification. The notes below are about the x86-64
+classes:
 
 * Integer types, `_Bool` and pointers are INTEGER; signedness is kept but does not affect
   classification.
@@ -34,7 +38,7 @@ shared description of C types for classification.
 
 @[expose] public section
 
-namespace X86Asm.Call
+namespace VerifiedAsm.Call
 
 /-- The size of an integer type of at most 8 bytes. -/
 inductive IntSize where
@@ -237,4 +241,4 @@ def union (decls : List Decl) (packed : Bool := false) (minAlign : Nat := 1) : C
 
 end Layout
 
-end X86Asm.Call
+end VerifiedAsm.Call

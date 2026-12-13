@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import X86Asm.Call.Types
+public import VerifiedAsm.Call.Types
 
 /-!
 # System V argument classification and register assignment
@@ -44,6 +44,7 @@ struct-return pointer, and the `%al` value of a variadic call.
 -/
 
 @[expose] public section
+open VerifiedAsm VerifiedAsm.Call
 
 namespace X86Asm.Call
 
@@ -199,7 +200,7 @@ mutual
   `struct E { float f[2]; int i; }`, a `struct E z[0]` at offset 4 contributes SSE only, not
   the INTEGER of `E`'s second eightbyte (GCC's behaviour). -/
 def CType.contribs : CType → (abs : Nat) → List Leaf
-  | .scalar s, abs => s.leaves abs abs
+  | .scalar s, abs => Scalar.leaves s abs abs
   | .array e 0, abs =>
       if abs % 8 = 0 then [] else
       let al := abs % e.align == 0
@@ -245,9 +246,9 @@ classified on its own (so `_Complex long double` is COMPLEX_X87 rather than an o
 aggregate); arrays and aggregates go through the aggregate rules. -/
 def classifyType : CType → List ArgClass
   | .scalar .complexLongDouble => List.replicate 4 .complexX87
-  | .scalar s => (List.range (numEightbytes s.size)).map (eightbyteClass (s.leaves 0 0))
+  | .scalar s => (List.range (numEightbytes s.size)).map (eightbyteClass (Scalar.leaves s 0 0))
   | .agg k sz _ ms => classifyCut sz 0 fun _ => Member.contribsList k sz ms 0
-  | t => classifyCut t.size 0 fun _ => t.contribs 0
+  | t => classifyCut t.size 0 fun _ => CType.contribs t 0
 
 /-! ## GCC-compatibility rules -/
 
@@ -369,7 +370,7 @@ mutual
 bytes of its scalars and the bytes of its named bit-fields. Padding, unnamed bit-fields,
 zero-length arrays and flexible array members hold none. -/
 def CType.dataMask : CType → Nat
-  | .scalar s => s.dataMask
+  | .scalar s => Scalar.dataMask s
   | .array e n =>
       if n = 0 || e.size = 0 then 0 else
       let m := CType.dataMask e
@@ -625,7 +626,7 @@ def placeArgs : PlaceState → List CType → List ArgInfo × PlaceState
 aggregate (a scalar on its own hits none). -/
 def CType.argGccRules : CType → List GccRule
   | .scalar _ => []
-  | t => t.gccRules 0
+  | t => CType.gccRules t 0
 
 /-- Whether an `__int128` argument among `as` goes on the stack while one INTEGER register is
 left, or at an offset past the end `se` of the stack arguments before it (after padding), `gp`

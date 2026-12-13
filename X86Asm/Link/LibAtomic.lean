@@ -35,6 +35,7 @@ change memory and are met the same way by an implementation that does).
 That the C side's libatomic does meet them is tested (`tests/atomics`), not proved.
 -/
 
+open VerifiedAsm
 namespace X86Asm.Link
 
 open Kraken (WellFormedLayout)

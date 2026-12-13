@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import X86Asm.Program.Names
+public import VerifiedAsm.Program.Names
 public import Std.Data.HashMap.Basic
 
 /-!
@@ -82,7 +82,7 @@ the item only holds bytes.
 
 @[expose] public section
 
-namespace X86Asm
+namespace VerifiedAsm
 
 open Names
 
@@ -613,4 +613,4 @@ def Program.check {A : Arch} (p : Program A) : List CheckError :=
 /-- The program has no structural errors. -/
 def Program.wellFormed {A : Arch} (p : Program A) : Bool := p.check.isEmpty
 
-end X86Asm
+end VerifiedAsm

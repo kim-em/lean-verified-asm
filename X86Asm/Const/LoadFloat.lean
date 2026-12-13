@@ -38,6 +38,7 @@ open X86Asm.Feasibility.ConstPool (LegacyXmm get512_set512_ne get512_set512_self
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Const
 
 /-- `movss l(%rip), %xmm{r}` for a `float`, `movsd l(%rip), %xmm{r}` for a `double`. -/

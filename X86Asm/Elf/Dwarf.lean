@@ -5,7 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import X86Asm.Elf.Format
-public import X86Asm.Program.Basic
+public import VerifiedAsm.Program.Basic
 
 /-!
 # Unwind and line information
@@ -39,6 +39,7 @@ call frame information) and the x86-64 psABI (*Unwind Table*, `.eh_frame`):
 -/
 
 @[expose] public section
+open VerifiedAsm VerifiedAsm.Elf
 
 namespace X86Asm.Elf
 

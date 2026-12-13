@@ -62,7 +62,7 @@ example (s : MachineData) (h : CondCode.z.interp s.status = false) :
   simp [X86Asm.Select.xmmValue, h]
 
 -- The JSON round trip, and the decoder's bodies, are usable from a downstream module.
-example (p : X86Asm.Program X86Asm.x86_64) :
+example (p : X86Asm.Program) :
     X86Asm.Program.fromJson p.toJson = .ok p :=
   X86Asm.JsonFmt.fromJson_toJson p
 

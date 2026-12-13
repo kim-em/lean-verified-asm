@@ -6,18 +6,21 @@ modules are:
 
 | Module | Contents |
 |---|---|
-| `X86Asm.Program.Basic` | `Arch`, sections, items, symbols, programs, data constructors |
-| `X86Asm.Program.Names` | name validity, quoting, local labels |
-| `X86Asm.Program.Print` | `Program.print`: GNU `as` source (architecture-neutral) |
+| `VerifiedAsm.Program.Basic` | `Arch`, sections, items, symbols, programs, data constructors |
+| `VerifiedAsm.Program.Names` | name validity, quoting, local labels |
+| `VerifiedAsm.Program.Print` | `Program.print`: GNU `as` source (architecture-neutral) |
 | `X86Asm.Program.X86` | `x86_64 : Arch`: AT&T rendering, operand-form checks, modifier data words |
-| `X86Asm.Program.Check` | `Program.check`: structural errors (architecture-neutral) |
+| `VerifiedAsm.Program.Check` | `Program.check`: structural errors (architecture-neutral) |
+| `VerifiedAsm.Diagnostics` | the text of the structural errors (`Pos.describe`, `ErrorKind.describe`) |
 | `X86Asm.Json.Program` | the JSON format: `Program.toJson`, `Program.fromJson` (see *JSON*) |
 | `X86Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see *The phase-safe API*) |
 
-Everything is in the `X86Asm` namespace (names in `X86Asm.Names`). Instructions,
-registers, operands and constant expressions are Kraken's (`Instr`, `Operand`, `AddrExpr`,
-`ConstExpr`, …, in the root namespace); this library does not define its own instruction
-language.
+The architecture-neutral modules (`VerifiedAsm.*`, the core library) are in the
+`VerifiedAsm` namespace (names in `VerifiedAsm.Names`), the x86-64 ones in `X86Asm`, where
+`X86Asm.Program` abbreviates `VerifiedAsm.Program x86_64` (and `Item`, `Section` likewise).
+Instructions, registers, operands and constant expressions are Kraken's (`Instr`, `Operand`,
+`AddrExpr`, `ConstExpr`, …, in the root namespace); this library does not define its own
+instruction language.
 
 ## Overview
 
@@ -2046,7 +2049,7 @@ types of this document and Kraken's AST one to one: every constructor has a JSON
 
 | Module | Contents |
 |---|---|
-| `X86Asm.Json.Basic` | JSON helpers and their lemmas |
+| `VerifiedAsm.Json.Basic` | JSON helpers and their lemmas |
 | `X86Asm.Json.X86` | instructions, operands, constants: `X64.encInstr` / `X64.decInstr` |
 | `X86Asm.Json.Program` | `Program.toJson`, `Program.fromJson`, `Program.toJsonString`, `Program.fromJsonString` |
 | `X86Asm.Json.RoundTripX86`, `X86Asm.Json.RoundTrip` | the round-trip theorems |

@@ -41,6 +41,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Frame
 
 /-- The condition at every call: `%rsp` is 16-byte aligned. -/

@@ -17,7 +17,7 @@ and consumes exactly its bytes, whatever follows.
 
 @[expose] public section
 
-namespace X86Asm.Elf
+namespace VerifiedAsm.Elf
 
 /-- The low `n` bytes of `v` modulo `2 ^ (8 n)`, little-endian. -/
 def le (n : Nat) (v : Int) : List UInt8 :=
@@ -122,4 +122,4 @@ theorem slebDecode_sleb (i : Int) (rest : List UInt8) :
       · simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq, and_true]
         omega
 
-end X86Asm.Elf
+end VerifiedAsm.Elf

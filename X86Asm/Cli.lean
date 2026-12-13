@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Feature
-import X86Asm.Program.Basic
+import VerifiedAsm.Program.Basic
 
 /-!
 # Command-line options
@@ -18,6 +18,7 @@ lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
 The parser is total and pure, so it is tested directly (see `tests/`). The code model is the
 program layer's `X86Asm.CodeModel`; `Main.lean` turns the options into a `Target`.
 -/
+open VerifiedAsm
 
 namespace X86Asm.Cli
 

@@ -14,7 +14,7 @@ and reading the generated code). The randomised comparison with GCC is `tests/ca
 
 namespace CallTests
 
-open X86Asm.Call X86Asm.Varargs
+open X86Asm.Call VerifiedAsm.Call X86Asm.Varargs
 
 open ArgClass in
 def classCases : List (String × CType × List ArgClass) :=

@@ -26,6 +26,7 @@ open Kraken (WellFormedLayout Labels label!)
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm
 
 /-! ## Registers -/
