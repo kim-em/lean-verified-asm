@@ -315,6 +315,15 @@ def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     -- The register form is `movq %xmm(reg), %xmm(rm)`, the same instruction as `F3 0F 7E`.
     if m.md = 3 then done c mand .movqXX .W64 [← rmXmm c m, regXmm c m]
     else done c mand .movdOut .W64 [← rmMem c m, regXmm c m]
+  | 0x38 =>
+    -- `adcx` (`66 0F 38 F6`) and `adox` (`F3 0F 38 F6`): 32 bits, or 64 with `REX.W`.
+    if (← byte) = 0xF6 then
+      let op ← match ← c.mand with
+        | .p66 => pure AdxOp.adcx | .f3 => pure .adox | _ => fail "0F 38 F6 without 66 or F3"
+      let w := if c.w then Width.W64 else .W32
+      let m ← ModRM.read
+      done c { mand with w := true } (.adx op) w [regGpr c w m, ← rmGpr c w m]
+    else fail "0F 38 other than F6"
   | 0xAE =>
     if (← byte) = 0xF0 then done c {} .mfence .W64 [] else fail "0F AE other than mfence"
   | 0xAF =>
@@ -359,6 +368,32 @@ def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     unless m.reg = 1 ∧ c.w do fail "cmpxchg8b or another 0F C7 form"
     done c { w := true } .cmpxchg16b .W64 [← rmMem c m]
   | _ => fail s!"0F {o}"
+
+/-- The opcode after a three-byte VEX prefix (SDM Vol. 2A, §2.3.5), with the context `c` whose
+REX bits are VEX's `W`, `R`, `X`, `B`, the opcode map `map`, the register `v` of `VEX.vvvv`,
+`VEX.L` and the implied prefix `pp`: the general-purpose BMI2 forms, whose `L` is 0 and whose
+operand size is 32 bits, or 64 with `W`. -/
+def decodeVex (c : Ctx) (map v l pp : Nat) : D (NormInstr Int) := do
+  unless l = 0 do fail "VEX.L = 1 in a general-purpose instruction"
+  let o ← byte
+  let w := if c.w then Width.W64 else .W32
+  let vreg : Arg Int := .reg (regOfNum w v true)
+  match map, o, pp with
+  | 2, 0xF6, 3 =>
+    let m ← ModRM.read
+    let s ← rmGpr c w m
+    done c { w := true } .mulx w [regGpr c w m, vreg, s]
+  | 2, 0xF7, 1 | 2, 0xF7, 2 | 2, 0xF7, 3 =>
+    let op := if pp = 1 then ShiftXOp.shlx else if pp = 2 then .sarx else .shrx
+    let m ← ModRM.read
+    let s ← rmGpr c w m
+    done c { w := true } (.shiftx op) w [regGpr c w m, s, vreg]
+  | 3, 0xF0, 3 =>
+    unless v = 0 do fail "rorx with VEX.vvvv other than 1111"
+    let m ← ModRM.read
+    let s ← rmGpr c w m
+    done c { w := true } .rorx w [regGpr c w m, s, .imm (← leU 1)]
+  | _, _, _ => fail "an unsupported VEX instruction"
 
 /-- One-byte opcodes. -/
 def decode1 (c : Ctx) (total : Nat) : D (NormInstr Int) := do
@@ -459,6 +494,16 @@ def decode1 (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     let cnt ← if o < 0xD0 then Arg.imm <$> leU 1 else if o < 0xD2 then pure (.imm 1) else pure clReg
     done c sized (.shift op) w [dst, cnt]
   | 0xC3 => done c {} .ret .W64 []
+  | 0xC4 =>
+    -- A three-byte VEX prefix: `66`, `F2`, `F3`, `lock` and REX may not precede it (`done`
+    -- also rejects an unused `66`, `F2`/`F3` or `lock`, but not a REX without W).
+    if c.hasRex || c.pfx.opsize || c.pfx.rep.isSome || c.pfx.lock then
+      fail "a VEX prefix after a REX, 66, F2, F3 or F0 prefix"
+    let p1 ← byte
+    let p2 ← byte
+    let vc : Ctx := { pfx := c.pfx, rex := some { w := p2 / 128 = 1, r := p1 / 128 = 0,
+                                                  x := p1 / 64 % 2 = 0, b := p1 / 32 % 2 = 0 } }
+    decodeVex vc (p1 % 32) (15 - p2 / 8 % 16) (p2 / 4 % 2) (p2 % 4)
   | 0xC6 | 0xC7 =>
     let w := c.size (o = 0xC6)
     let m ← ModRM.read

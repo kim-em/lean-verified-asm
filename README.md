@@ -37,7 +37,7 @@ building blocks in [`docs/ASM.md`](docs/ASM.md).
 ## Running
 
 ```bash
-lake exe lean-x86asm input.json -o out.s [--pic|--pie] [--features=popcnt,lzcnt,bmi1,cx16] \
+lake exe lean-x86asm input.json -o out.s [--pic|--pie] [--features=popcnt,lzcnt,bmi1,cx16,adx,bmi2] \
     [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]
 ```
 

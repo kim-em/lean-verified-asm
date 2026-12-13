@@ -2346,7 +2346,8 @@ lean-x86asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
 reads a JSON program, checks it for the target the options describe (`check`), and writes the
 GNU `as` source (`print`), or with `--emit=obj` an ELF relocatable object (`encodeObject`,
 recording the working directory as `DW_AT_comp_dir`, as `as` does; see "Direct ELF output").
-Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`) and `cx16`. `--peephole`
+Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`), `cx16`, `adx` (`adcx`,
+`adox`) and `bmi2` (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`). `--peephole`
 runs the peephole pass ("The peephole pass") on the checked program, before either output;
 `--emit=asm` is the default. Under `--stack-protector` a `ret` without
 the canary check is a checker error (exit 4).
@@ -2398,8 +2399,8 @@ def emitObject : Target → Program x86_64 → (compDir : Option String := none)
 `encodeObject` sets the CET note exactly as `print` does (IBT under `cet`, SHSTK when the
 shadow-stack checker passes). Like `print` it is deterministic. `Error.object` reports what it
 cannot write, and the CLI exits with 4: an instruction the encoder does not have (the
-checker accepts some that `as` assembles: `adcx`/`adox`, `rorx`, and label differences in
-immediates such as `btq $.Lb-.La`), an instruction `as` encodes with another length (`xchg`
+checker accepts some that `as` assembles: label differences in immediates such as
+`btq $.Lb-.La`), an instruction `as` encodes with another length (`xchg`
 of `%ax` or `%rax` with itself, which `as` writes as a `nop`; a `mov` between the accumulator
 and an absolute address at a 32-bit address size, which `as` writes in the `moffs32` form; and
 a displacement whose field the encoder makes narrower than `as`, from the constant it narrows
@@ -2796,7 +2797,8 @@ has a kind (`Peephole.classify`): a label; a **recognised instruction** (`RInstr
 operand width, all with 64-bit address size and without `lock`); a `jcc` or direct `jmp` to a
 label of the chunk; or a **stop**: everything else (`call`, `ret`, indirect jumps, jumps out of
 the chunk, every memory access, every instruction that reads `%rip`, a label or `.`, and every
-instruction the pass does not model, and data). A recognised instruction is checked against
+instruction the pass does not model, such as the ADX and BMI2 forms (`adcx` and `adox` read
+CF and OF), and data). A recognised instruction is checked against
 the instruction it stands for (`recognise_sound`).
 
 **The status flags at calls and returns** (`Config.abiFlags`, the default and `--peephole`).

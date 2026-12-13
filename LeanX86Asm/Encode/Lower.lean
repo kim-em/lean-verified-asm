@@ -18,8 +18,12 @@ canonical normalised form:
   `xchg r, acc` (the operands of `xchg` are symmetric, and `90+r` encodes both);
 * sizeless instructions get size `W64`, and the address size is `W64` unless it matters (a
   memory operand, a string instruction, `jrcxz`);
-* instructions outside the supported set (AVX, AVX-512, SHA, SSSE3, SSE4.1, BMI2, ADX, and
-  `.align` padding) are rejected with `EncodeError.unsupported`.
+* the `rorx` count is an 8-bit selector, `[-128, 255]` as for `pshufd` (GNU `as`'s range,
+  observed as a black box), kept unsigned;
+* GNU `as` refuses `@gottpoff` and `@tlsld` in SSE and VEX-encoded instructions (`mulx`,
+  `rorx`, `shlx`, `sarx`, `shrx`; `modifierField`);
+* instructions outside the supported set (AVX, AVX-512, SHA, SSSE3, SSE4.1, and `.align`
+  padding) are rejected with `EncodeError.unsupported`.
 
 `encode bs i` is `lower` followed by `encodeNorm bs` and `Encoding.serialize`.
 -/
@@ -151,8 +155,8 @@ def lowerOp (aw : Width) (w : Width) (op : Operation w) :
   | .or d x => return mk (.alu .or) [← lowerRm aw d, ← lowerOperand aw (imm (.alu .or) w) x]
   | .xor d x => return mk (.alu .xor) [← lowerRm aw d, ← lowerOperand aw (imm (.alu .xor) w) x]
   | .cmp a b => return mk (.alu .cmp) [← lowerRm aw a, ← lowerOperand aw (imm (.alu .cmp) w) b]
-  | .adcx .. => unsup "adcx (ADX)"
-  | .adox .. => unsup "adox (ADX)"
+  | .adcx d x => return mk (.adx .adcx) [.reg ⟨w, d⟩, ← lowerRm aw x]
+  | .adox d x => return mk (.adx .adox) [.reg ⟨w, d⟩, ← lowerRm aw x]
   | .inc d => return mk .inc [← lowerRm aw d]
   | .dec d => return mk .dec [← lowerRm aw d]
   | .neg d => return mk (.unary .neg) [← lowerRm aw d]
@@ -161,7 +165,7 @@ def lowerOp (aw : Width) (w : Width) (op : Operation w) :
   | .imul1 x => return mk (.unary .imul) [← lowerRm aw x]
   | .div x => return mk (.unary .div) [← lowerRm aw x]
   | .idiv x => return mk (.unary .idiv) [← lowerRm aw x]
-  | .mulx .. => unsup "mulx (BMI2)"
+  | .mulx hi lo x => return mk .mulx [.reg ⟨w, hi⟩, .reg ⟨w, lo⟩, ← lowerRm aw x]
   | .imul none a (.imm e) =>
     let a ← lowerRm aw a
     return mk .imul3 [a, a, .imm (← lowerImm (imm .imul3 w) e)]
@@ -204,10 +208,11 @@ def lowerOp (aw : Width) (w : Width) (op : Operation w) :
   | .xadd d x => return mk .xadd [← lowerRm aw d, .reg ⟨w, x⟩]
   | .cmpxchg d x => return mk .cmpxchg [← lowerRm aw d, .reg ⟨w, x⟩]
   | .cmpxchg16b a => return mk .cmpxchg16b [.mem (← lowerMem aw a)] (size := .W64)
-  | .rorx .. => unsup "rorx (BMI2)"
-  | .shlx .. => unsup "shlx (BMI2)"
-  | .shrx .. => unsup "shrx (BMI2)"
-  | .sarx .. => unsup "sarx (BMI2)"
+  | .rorx d x i =>
+    return mk .rorx [.reg ⟨w, d⟩, ← lowerRm aw x, .imm (← lowerImm .u8 i (sel := true))]
+  | .shlx d x c => return mk (.shiftx .shlx) [.reg ⟨w, d⟩, ← lowerRm aw x, .reg ⟨w, c⟩]
+  | .shrx d x c => return mk (.shiftx .shrx) [.reg ⟨w, d⟩, ← lowerRm aw x, .reg ⟨w, c⟩]
+  | .sarx d x c => return mk (.shiftx .sarx) [.reg ⟨w, d⟩, ← lowerRm aw x, .reg ⟨w, c⟩]
   | .cld => return mk .cld [] (size := .W64)
   | .std => return mk .std [] (size := .W64)
   | .jcc cc l => return mk (.jcc cc) [.imm (labelRel l)] (size := .W64)
@@ -276,18 +281,13 @@ def normAddr (n : NormInstr Value) : NormInstr Value :=
 def lower : Instr → Except EncodeError (NormInstr Value)
   | .regular aw w op lock => do
     let n ← lowerOp aw w op
+    tlsModCheck n
     return normAddr { n with lock }
   | .avx aw w op => do
     -- Legacy SSE instructions take only 128-bit registers.
     let n ← lowerAvxOp aw w op
     if w ≠ .W128 then throw (.invalidRegister s!"{w} operands in a legacy SSE instruction")
-    -- GNU `as` refuses the initial-exec and local-dynamic TLS relocations in SSE instructions
-    -- ("TLS relocation cannot be used with ..."; observed as a black box): the linker's TLS
-    -- relaxations rewrite only general-purpose instructions.
-    for a in n.args do
-      if let .mem { disp := .sym _ _ _ (some md), .. } := a then
-        if md == .gottpoff || md == .tlsld then
-          throw (.modifierField md "an SSE instruction")
+    tlsModCheck n
     return normAddr n
 
 /-- Encode a Kraken instruction, with branches to labels in the given form. -/

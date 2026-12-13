@@ -10,6 +10,23 @@
 
 ## Available
 
+- **ADX and BMI2 in the encoder** (branch `elf-adx`; `docs/ENCODING.md`): `adcx`/`adox`
+  (legacy `66`/`F3 0F 38 F6 /r`) and the general-purpose BMI2 forms `mulx`, `rorx`, `shlx`,
+  `sarx`, `shrx` (three-byte VEX `C4`, `L = 0`; the two-byte `C5` form can't express their
+  opcode maps, and GNU `as` always writes `C4` for them), at 32 and 64 bits, with every
+  register and memory operand. They need the new CPU features `adx` and `bmi2`
+  (`--features=adx,bmi2`).
+  - **Proved:** the decoder reads them back (`inv_adx`, `inv_mulx`, `inv_rorx`, `inv_shiftx`
+    in `Decode/Inverse/Bmi2.lean`, through a VEX frame `inv_vex`), so `encode_resolve_decode`
+    covers them.
+  - **Tested:** the encoding oracle compares about 2700 instances (quick) with `as`, byte for
+    byte; unit tests pin `as`'s bytes; the data oracle's `relocinstr-adcx`/`-rorx` fixtures and
+    `ElfTests` require direct objects identical to `as`'s; the displacement sweep has `adcx`,
+    `rorx`, `shlx` and `mulx` forms.
+  - **Not covered:** label differences as immediates (`btq $.Lb-.La, %rax`) are still refused
+    by the encoder and the object writer (the `as` path works): their value depends on the
+    layout, which the encoder's single-relocation fields can't express.
+
 - **Milestone 9: the verified peephole pass** (branch `m9-peephole`; `docs/ASM.md`, "The
   peephole pass"; Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 9"):
   - **The pass:** `LeanX86Asm.peephole : CheckedProgram → (cfg := {}) → CheckedProgram`
@@ -596,7 +613,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   `encode i bs movabs = .ok f` and `f.resolve L pc R = .ok bytes`, then `normalise L pc i bs
   movabs R = .ok n'` and `decodeList bytes = .ok (n', bytes.length)`, for every instruction,
   layout, address and modifier resolution; `checkInstr_resolve_decode` for the checker. `encodeBody_inverse`
-  covers all 61 `encodeBody` arms: 60 per-form theorems (`LeanX86Asm/Decode/Inverse/`), and the
+  covers all 65 `encodeBody` arms: 64 per-form theorems (`LeanX86Asm/Decode/Inverse/`), and the
   final, always-failing arm closed by contradiction, over shared lemmas for
   prefixes, REX, ModRM/SIB/displacements, immediates and relocation fields. Only `propext`,
   `Classical.choice` and `Quot.sound`. See `docs/ENCODING.md`, "The inverse theorem".

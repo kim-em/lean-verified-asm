@@ -488,11 +488,13 @@ and `@dtpoff` in 64-bit `lea` and in both fields of one `mov` (each operand its 
 `R_X86_64_TPOFF32`); `@gottpoff`/`@tlsld` in general-purpose instructions (including the legacy
 `adcx` and a 32-bit `lea`), `@tlsgd` in SSE and VEX ones; and `@PLT` forms that keep
 `R_X86_64_PLT32` to non-default-visibility symbols: `call`, `(%rip)` operands and indirect
-jumps in the same section, a direct `jmp` to a weak one, or to one in another section. Bytes
-from the SDM (opcode, ModRM, SIB-free `disp32`, VEX for `rorx`). The items whose case `keep`
-selects: `some "base"` for the functions the `@PLT` references name, `none` for the
-instructions the object writer supports, `some m` for those it refuses (`adcx`, `rorx`: the
-encoder has neither). -/
+jumps in the same section, a direct `jmp` to a weak one, or to one in another section; and a
+label difference as an immediate (`btq $.Ld1-.Ld0, %rax`, which `as` folds). Bytes from the SDM
+(opcode, ModRM, SIB-free `disp32`, VEX for `rorx`). The items whose case `keep` selects:
+`some "base"` for the functions the `@PLT` references name, `none` for the instructions every
+fixture has, `some "adcx"`/`some "rorx"` for the ADX and BMI2 ones (also fixtures of their own,
+`relocinstr-adcx`/`-rorx`), and `some "labeldiff"` for the one the object writer refuses (the
+encoder has no label differences). -/
 def relocInstrCases (keep : Option String → Bool) : Draft :=
   let rax : AddrExpr := { base := some (.reg .rax), idx := none }
   let rbx : AddrExpr := { base := some (.reg .rbx), idx := none }
@@ -528,6 +530,10 @@ def relocInstrCases (keep : Option String → Bool) : Draft :=
           ([0xf3, 0x0f, 0x6f, 0x0d] ++ z4) [(4, "R_X86_64_TLSGD", "tv", -4)]),
         (some "rorx", i (o (.rorx .rax (.mem (rip (.sym .tlsgd "tv"))) (.int64 1)))
           ([0xc4, 0xe3, 0xfb, 0xf0, 0x05] ++ z4 ++ [0x01]) [(5, "R_X86_64_TLSGD", "tv", -5)]),
+        (some "labeldiff", pLabel ".Ld0"),
+        (some "labeldiff", i (o (.bt (.reg .rax) (.imm (.sub (.label ".Ld1") (.label ".Ld0")))))
+          [0x48, 0x0f, 0xba, 0xe0, 0x05] []),
+        (some "labeldiff", pLabel ".Ld1"),
         (none, i (o (.call (.rel (.sub (.sym .plt "h") .after_current_instruction)) false)) (0xe8 :: z4)
           [(1, plt, "h", -4)]),
         (none, i (o (.lea .rax (rip (.sym .plt "h")))) ([0x48, 0x8d, 0x05] ++ z4) [(3, plt, "h", -4)]),
@@ -544,10 +550,10 @@ def relocInstrCases (keep : Option String → Bool) : Draft :=
       fn "h" .global .hidden, fn "w" .weak .«protected», fn "x" .global .internal] }
 
 /-- The relocation instructions the object writer supports (it must write the object). -/
-def relocInstrProgram : Draft := relocInstrCases fun t => t.isNone || t == some "base"
+def relocInstrProgram : Draft := relocInstrCases fun t => t != some "labeldiff"
 
-/-- One instruction the writer refuses (`adcx` or `rorx`), with the supporting symbols. -/
-def relocInstrRefused (m : String) : Draft := relocInstrCases fun t => t == some "base" || t == some m
+/-- The cases tagged `m` alone, with the supporting symbols. -/
+def relocInstrOnly (m : String) : Draft := relocInstrCases fun t => t == some "base" || t == some m
 
 /-- The expected line rows of `dwarfProgram` (file, line, address) and its CFA rules (address,
 CFA, `%rbp` rule). -/
@@ -1152,12 +1158,12 @@ def main (args : List String) : IO UInt32 := do
   let n := if mode == "large" then 5000 else 200
   let fixed : List (String × Draft) :=
     [("combos", comboProgram), ("strings", stringProgram), ("names", nameProgram),
-     ("addr", addrProgram), ("tlsimport", tlsImportProgram), ("relocinstr", relocInstrProgram)]
-  -- The instructions the object writer refuses (the encoder has neither): `as`'s object is
-  -- checked, and the writer must refuse exactly that instruction.
+     ("addr", addrProgram), ("tlsimport", tlsImportProgram), ("relocinstr", relocInstrProgram),
+     ("relocinstr-adcx", relocInstrOnly "adcx"), ("relocinstr-rorx", relocInstrOnly "rorx")]
+  -- The instructions the object writer refuses (the encoder has no label differences): `as`'s
+  -- object is checked, and the writer must refuse exactly that instruction.
   let refusedFixtures : List (String × Draft × String) :=
-    [("relocinstr-adcx", relocInstrRefused "adcx", "unsupported instruction: adcx"),
-     ("relocinstr-rorx", relocInstrRefused "rorx", "unsupported instruction: rorx")]
+    [("relocinstr-labeldiff", relocInstrOnly "labeldiff", "unsupported expression")]
   let random := (List.range n).map fun i =>
     let st := ((genProgram.run {}).run (UInt64.ofNat (seed * 1000003 + i))).1.2
     (s!"r{i}", st.draft)

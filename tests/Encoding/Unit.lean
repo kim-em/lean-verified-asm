@@ -114,6 +114,36 @@ def byteTests : List (Instr × BranchSize × String × List Fixup) :=
     (ins .W32 (.xadd (.mem (mem .rbx)) (r32 .rax)) (lock := true), .near, "f0 0f c1 03", []),
     (ins .W32 (.btc (.reg (r32 .rax)) (.imm (i64 255))), .near, "0f ba f8 ff", []),
     (ins .W64 (.prefetch .t0 (mem .rax)), .near, "0f 18 08", []),
+    -- ADX and BMI2 (GNU `as` 2.41's bytes).
+    (ins .W32 (.adcx (r32 .rax) (.reg (r32 .rbx))), .near, "66 0f 38 f6 c3", []),
+    (ins .W64 (.adcx (r64 .rax) (.reg (r64 .rbx))), .near, "66 48 0f 38 f6 c3", []),
+    (ins .W64 (.adox (r64 .r10) (.reg (r64 .r9))), .near, "f3 4d 0f 38 f6 d1", []),
+    (ins .W32 (.adcx (r32 .r8) (.mem (mem .rax))), .near, "66 44 0f 38 f6 00", []),
+    (ins .W64 (.adcx (r64 .rax) (.mem (ripE (.sym .got "sym")))), .near,
+      "66 48 0f 38 f6 05 00 00 00 00", [fx 6 .gotpcrel (-4)]),
+    (ins .W32 (.adcx (r32 .rax) (.mem { base := some (.reg .rbx), idx := none, disp := i64 8, seg := some .fs }))
+      (aw := .W32), .near, "64 67 66 0f 38 f6 43 08", []),
+    (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 3)), .near, "c4 e3 7b f0 c3 03", []),
+    (ins .W64 (.rorx (r64 .rax) (.reg (r64 .rbx)) (i64 3)), .near, "c4 e3 fb f0 c3 03", []),
+    (ins .W64 (.rorx (r64 .rax) (.reg (r64 .r9)) (i64 3)), .near, "c4 c3 fb f0 c1 03", []),
+    (ins .W64 (.rorx (r64 .r9) (.reg (r64 .rbx)) (i64 3)), .near, "c4 63 fb f0 cb 03", []),
+    (ins .W32 (.rorx (r32 .r9) (.mem { base := some (.reg .r12), idx := some ⟨.r13, .W32⟩ }) (i64 255)),
+      .near, "c4 03 7b f0 0c ac ff", []),
+    (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 (-1))), .near, "c4 e3 7b f0 c3 ff", []),
+    (ins .W32 (.rorx (r32 .rcx) (.mem (ripE (.sym .got "sym"))) (i64 1)), .near,
+      "c4 e3 7b f0 0d 00 00 00 00 01", [fx 5 .gotpcrel (-5)]),
+    (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) sym), .near, "c4 e3 7b f0 c3 00", [fx 5 .abs8 0]),
+    (ins .W32 (.shlx (r32 .rax) (.reg (r32 .rbx)) (r32 .rcx)), .near, "c4 e2 71 f7 c3", []),
+    (ins .W64 (.shlx (r64 .rax) (.reg (r64 .rbx)) (r64 .rcx)), .near, "c4 e2 f1 f7 c3", []),
+    (ins .W64 (.shrx (r64 .rax) (.reg (r64 .rbx)) (r64 .r15)), .near, "c4 e2 83 f7 c3", []),
+    (ins .W32 (.sarx (r32 .rax) (.reg (r32 .rbx)) (r32 .rcx)), .near, "c4 e2 72 f7 c3", []),
+    (ins .W32 (.shlx (r32 .rax) (.mem (mem .rbx)) (r32 .rcx)) (aw := .W32), .near, "67 c4 e2 71 f7 03", []),
+    (ins .W32 (.shlx (r32 .rax) (.mem { base := some (.reg .rbx), idx := none, disp := i64 8, seg := some .fs })
+      (r32 .rcx)), .near, "64 c4 e2 71 f7 43 08", []),
+    (ins .W32 (.mulx (r32 .rcx) (r32 .rax) (.reg (r32 .rbx))), .near, "c4 e2 7b f6 cb", []),
+    (ins .W64 (.mulx (r64 .rcx) (r64 .rax) (.reg (r64 .rbx))), .near, "c4 e2 fb f6 cb", []),
+    (ins .W64 (.mulx (r64 .rcx) (r64 .rax) (.mem (ripE (.sym .got "sym")))), .near,
+      "c4 e2 fb f6 0d 00 00 00 00", [fx 5 .gotpcrel (-4)]),
     (ins .W64 .endbr64, .near, "f3 0f 1e fa", []),
     (ins .W64 .mfence, .near, "0f ae f0", []),
     (ins .W64 .ud2, .near, "0f 0b", []),
@@ -255,6 +285,21 @@ def edgeFailures : List String :=
     ("lock add to a register doesn't decode", dec "f0 01 c3" == none),
     ("lock cmp doesn't decode", dec "f0 39 03" == none),
     ("lock add to memory decodes", dec "f0 01 03" != none),
+    -- Malformed VEX (SDM Vol. 2A, 2.3): the encoder never writes these, so only raw bytes test
+    -- the decoder's checks. `c4 e2 72 f7 c3` is `sarx %ecx, %ebx, %eax`, `c4 c3 7b f0 c5 07`
+    -- `rorx $7, %r13d, %eax`.
+    ("VEX sarx and rorx decode", dec "c4 e2 72 f7 c3" != none ∧ dec "c4 c3 7b f0 c5 07" != none),
+    ("VEX.L = 1 doesn't decode", dec "c4 e2 76 f7 c3" == none ∧ dec "c4 c3 7f f0 c5 07" == none),
+    ("rorx with VEX.vvvv ≠ 1111 doesn't decode",
+      dec "c4 c3 73 f0 c5 07" == none ∧ dec "c4 c3 03 f0 c5 07" == none),
+    ("a REX, 66, F2, F3 or lock before VEX doesn't decode",
+      ["40", "48", "41", "66", "f2", "f3", "f0"].all fun p =>
+        dec (p ++ " c4 e2 72 f7 c3") == none ∧ dec (p ++ " c4 c3 7b f0 c5 07") == none),
+    ("a segment or 67 prefix before VEX decodes",
+      dec "64 c4 e2 72 f7 03" != none ∧ dec "67 c4 e2 72 f7 03" != none),
+    ("0F 38 F6 needs 66 or F3",
+      dec "66 0f 38 f6 c3" != none ∧ dec "f3 0f 38 f6 c3" != none ∧ dec "0f 38 f6 c3" == none ∧
+        dec "f2 0f 38 f6 c3" == none),
     ("xchg %rax, %rcx (87 /r) decodes canonically", insn "48 87 c8" == insn "48 91" ∧ insn "48 91" != none),
     ("xchg %ax, %cx (87 /r) decodes canonically", insn "66 87 c8" == insn "66 91" ∧ insn "66 91" != none),
     ("66 0F D6 register form is movq", insn "66 0f d6 c1" == insn "f3 0f 7e c8" ∧ dec "66 0f d6 c1" != none),
@@ -319,6 +364,30 @@ def edgeFailures : List String :=
       some [0x66, 0x0f, 0x70, 0xc8, 0xff]),
     ("pshufd $-129 is rejected", encode (sse (.pshufd (.avx (.xmm .mm1)) (.avx (.xmm .mm0)) (i64 (-129))))
       matches .error (.immOutOfRange ..)),
+    ("rorx $-129 and $256 are rejected",
+      encode (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 (-129)))) matches .error (.immOutOfRange ..) ∧
+      encode (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 256))) matches .error (.immOutOfRange ..)),
+    ("@gottpoff/@tlsld in a VEX instruction, but not in adcx, are unencodable",
+      encode (ins .W64 (.mulx (r64 .rax) (r64 .rbx) (.mem (ripE (.sym .gottpoff "t"))))) matches .error (.modifierField ..) ∧
+      encode (ins .W64 (.shlx (r64 .rax) (.mem (ripE (.sym .tlsld "t"))) (r64 .rcx))) matches .error (.modifierField ..) ∧
+      encode (ins .W64 (.adcx (r64 .rax) (.mem (ripE (.sym .gottpoff "t"))))) matches .ok _),
+    -- The same restriction at the `NormInstr` boundary: `encodeNorm` refuses these forms when
+    -- they are built directly, without `lower`; the forms without the modifier are accepted.
+    ("@gottpoff/@tlsld in a VEX or SSE NormInstr are refused by encodeNorm",
+      [SymModifier.gottpoff, .tlsld].all fun md =>
+        let m : Arg Value := .mem { base := some .rip, index := none, disp := .sym "t" 0 (some .finish) (some md) }
+        let m0 : Arg Value := .mem { base := some .rip, index := none, disp := .sym "t" 0 (some .finish) none }
+        let r : Arg Value := .reg ⟨.W64, .low .rax .W64⟩
+        let r2 : Arg Value := .reg ⟨.W64, .low .rcx .W64⟩
+        let forms : List (Arg Value → NormInstr Value) := [
+          fun a => { mnem := .mulx, args := [r, r2, a] },
+          fun a => { mnem := .rorx, args := [r, a, .imm (.const 3)] },
+          fun a => { mnem := .shiftx .shlx, args := [r, a, r2] },
+          fun a => { mnem := .shiftx .sarx, size := .W32, args := [.reg ⟨.W32, .low .rax .W32⟩, a, .reg ⟨.W32, .low .rcx .W32⟩] },
+          fun a => { mnem := .sseMov .movups, args := [.xmm 0, a] }]
+        forms.all (fun f => (encodeNorm .near (f m) matches .error (.modifierField ..)) &&
+          (encodeNorm .near (f m0) matches .ok _)) &&
+        encodeNorm .near { mnem := .adx .adcx, args := [r, m] } matches .ok _),
     ("shl $-1 is rejected", encode (ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 (-1)))))
       matches .error (.immOutOfRange ..)),
     ("R_X86_64_8 bit-field range", res8 (-256) == some [0] ∧ res8 (-257) == none ∧ res8 (-129) == some [0x7f]),
@@ -445,7 +514,7 @@ def edgeFailures : List String :=
 
 /-- Failures of the three-way classification. -/
 def classificationFailures (m : Mode) (seed : Nat) : List String :=
-  let all : FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16]
+  let all : FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2]
   let unenc := unencodable ++ refused ++
     (highByteCases m seed).map fun i => ("high byte with REX", i)
   (unenc.filterMap fun (d, i) =>

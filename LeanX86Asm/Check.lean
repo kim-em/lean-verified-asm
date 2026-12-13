@@ -14,9 +14,9 @@ is defined by `LeanX86Asm.Encode.encode`.
 
 Rejections fall into three classes, which the tests keep apart:
 
-* `unsupported`: outside the library's instruction set (AVX, AVX-512, BMI2, ADX, SSSE3,
-  SSE4.1, SHA, `.align` padding, constant expressions that are not a single relocation). GNU
-  `as` accepts these.
+* `unsupported`: outside the library's instruction set (AVX, AVX-512, SSSE3, SSE4.1, SHA,
+  `.align` padding, constant expressions that are not a single relocation). GNU `as` accepts
+  these.
 * `unencodable`: no x86-64 encoding (`%ah` with REX, `%rsp` as an index, an 8-bit `lea`, ...).
   GNU `as` rejects these too.
 * `featureDisabled`: encodable, but needs a CPU feature that is not enabled.
@@ -37,6 +37,8 @@ def features : Instr → List Feature
     | .lzcnt .. => [.lzcnt]
     | .tzcnt .. => [.bmi1]
     | .cmpxchg16b .. => [.cx16]
+    | .adcx .. | .adox .. => [.adx]
+    | .mulx .. | .rorx .. | .shlx .. | .sarx .. | .shrx .. => [.bmi2]
     | _ => []
   | .avx .. => []
 

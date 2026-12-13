@@ -189,6 +189,10 @@ def expectedMnems (n : NormInstr Int) : List String :=
   | .pshufd => ["pshufd"]
   | .movdIn | .movdOut => [if w = .W64 then "movq" else "movd"]
   | .movqXX => ["movq"]
+  | .adx op => sized (match op with | .adcx => "adcx" | .adox => "adox")
+  | .mulx => sized "mulx"
+  | .rorx => sized "rorx"
+  | .shiftx op => sized (match op with | .shlx => "shlx" | .sarx => "sarx" | .shrx => "shrx")
 
 def scaleNum : Width → Nat
   | .W8 => 1 | .W16 => 2 | .W32 => 4 | .W64 => 8

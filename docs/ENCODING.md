@@ -2,7 +2,8 @@
 
 **Status: milestone 3 except scalar SSE.** Every family of `PLAN.md` that Kraken's integration
 branch has is covered, including `bt`/`bts`/`btr`, `notrack` and the GOT, PLT and TLS
-relocation modifiers, and the legacy SSE packed bitwise operations. Scalar SSE arithmetic,
+relocation modifiers, the legacy SSE packed bitwise operations, ADX (`adcx`, `adox`) and the
+general-purpose BMI2 forms (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`, VEX-encoded). Scalar SSE arithmetic,
 comparisons and conversions wait on their Kraken semantics (kim-em/lean-x86-float#1). The full
 encode–resolve–decode inverse is proved for every family (milestone 8; see *The inverse
 theorem*).
@@ -34,7 +35,8 @@ Kraken Instr ──lower──▶ NormInstr Value ──encodeNorm bs──▶ E
   instruction, `@tpoff`/`@dtpoff` measured from anywhere) is `unsupportedExpr`.
 * **`Encoding`** (`Encode/Format.lean`): the structured form: `Prefixes` (segment or `notrack`,
   `0x67`, `0x66`, `lock`, `F2`/`F3`), optional `Rex` (W, R, X, B), opcode bytes, optional `ModRM`, optional `Sib`,
-  displacement `Field`, immediate `Field`. A `Field` is absent, a constant of 1/2/4/8 bytes, or a
+  displacement `Field`, immediate `Field`. A VEX-encoded instruction has no `Rex`, and its
+  opcode bytes start with the three-byte VEX prefix (`vexC4`; see *VEX* below). A `Field` is absent, a constant of 1/2/4/8 bytes, or a
   symbolic reference with its `RelocKind`.
 * **`Fragment`** = bytes (`List UInt8`, zero placeholders) + `Fixup`s `(offset, kind, symbol,
   addend)`. The width is `kind.bytes`. For PC-relative kinds the addend already accounts for the
@@ -91,8 +93,10 @@ them (elsewhere `unsupported`), and a direct branch target takes only `@PLT`: GN
 any modifier, anchored or not, in a rel8 branch field (`jrcxz`, a short `jmp` or `jcc`),
 `@tpoff` or `@dtpoff` in a zero-extended 32-bit field (an imm32 of a 32-bit operation, a disp32
 at a 32-bit address size or of a 16- or 32-bit `lea`), an 8- or 16-bit field or a
-`%rip`-relative one, and `@gottpoff`/`@tlsld` in an SSE instruction are unencodable (`modifierField`); GNU `as` rejects
-each of them too. The 64-bit kinds are reachable from instructions through `movabs`; as data
+`%rip`-relative one, and `@gottpoff`/`@tlsld` in an SSE or VEX-encoded instruction (`mulx`, `rorx`,
+`shlx`, `sarx`, `shrx`; `adcx`/`adox` take them) are unencodable (`modifierField`); GNU `as` rejects
+each of them too. The SSE and VEX restriction is part of `encodeChecks` (`tlsModCheck`), so it
+holds for a `NormInstr` built directly as well as for one from `lower`. The 64-bit kinds are reachable from instructions through `movabs`; as data
 (`.quad sym@tpoff`) they wait for the data-directive encoder of the program layer.
 
 **Relaxable GOT relocations.** GNU `as` (2.41, default `-mrelax-relocations=yes`; observed as a
@@ -100,7 +104,8 @@ black box) emits `R_X86_64_GOTPCRELX` (no REX prefix) or `R_X86_64_REX_GOTPCRELX
 `@GOTPCREL` in the instructions a linker may rewrite (as the psABI allows): a 32- or 64-bit `mov` load
 (`8B`), the ALU loads (`03 0B 13 1B 23 2B 33 3B`), `test` (`85`), and indirect `call`/`jmp`
 (`FF /2`, `FF /4`); plain `R_X86_64_GOTPCREL` everywhere else (`lea`, stores, 8- and 16-bit
-operands, `push`, `imul`, extensions, SSE, ALU with an immediate). We emit the same
+operands, `push`, `imul`, extensions, SSE, ALU with an immediate, `adcx`/`adox`, and the VEX
+forms). We emit the same
 (`gotRelaxable` in `withModRM`), so that our objects match `as`'s byte for byte and a linker
 may relax them.
 
@@ -129,6 +134,9 @@ Canonical conventions:
 * `size` is `W64` for instructions without an operand size (branches, `ret`, `nop`, SSE
   moves/arithmetic, `cmpxchg16b`); for `movd`/`movq` it is the GPR width; `movsx`/`movzx` carry the
   source width in the mnemonic.
+* The register `VEX.vvvv` names is an ordinary operand, in Intel order: `mulx hi, lo, src`
+  (`lo` in `vvvv`, Kraken's `.mulx hi lo src`, AT&T `mulx src, lo, hi`), `shlx d, src, count`
+  (`count` in `vvvv`); `rorx d, src, imm` has none (`vvvv = 1111`).
 * `addr` is `W32` only when `0x67` is emitted (a memory operand, a string instruction or `jecxz`
   at a 32-bit address size), otherwise `W64`.
 * Where only the low 32 bits of the address count (a 32-bit address size, or a `lea` into a
@@ -177,6 +185,8 @@ Kraken has:
 | `shld shrd` | `0F A4/A5`, `0F AC/AD` |
 | `bt bts btr btc` | `0F A3`/`AB`/`B3`/`BB` (`rm, r`), `0F BA /4`–`/7 ib` (`rm, imm8`); `lock` on `bts`/`btr`/`btc` with a memory destination |
 | `bsf bsr popcnt lzcnt tzcnt bswap` | `0F BC/BD`, `F3 0F B8/BD/BC`, `0F C8`+r |
+| `adcx adox` (ADX) | `66 0F 38 F6 /r`, `F3 0F 38 F6 /r` (`REX.W` for 64 bits; 32 and 64 bits only) |
+| `mulx rorx shlx sarx shrx` (BMI2) | `VEX.LZ.F2.0F38 F6 /r`, `VEX.LZ.F2.0F3A F0 /r ib`, `VEX.LZ.{66,F3,F2}.0F38 F7 /r` (`W1` for 64 bits; 32 and 64 bits only) |
 | `cmovcc setcc` | `0F 40`+cc, `0F 90`+cc `/0` |
 | `jcc jmp call jrcxz ret` | `70`+cc / `0F 80`+cc, `EB`/`E9`, `E8`, `FF /4`, `FF /2`, `E3`, `C3`; `notrack` (`3E`) on `FF /2`, `FF /4` |
 | `push pop leave` | `50`/`58`+r, `6A`, `68`, `FF /6`, `8F /0` (64 and 16 bits), `C9`/`66 C9` |
@@ -228,6 +238,19 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   accumulator and an absolute address at a 32-bit address size, which `as` writes as
   `moffs32` (`67 A1`) where the encoder uses `67 8B 04 25`;
 * shifts by the constant 1 use `D0`/`D1`;
+* **VEX** (SDM Vol. 2A, §2.3.5): the BMI2 forms always take the three-byte prefix `C4 [R̄ X̄ B̄
+  m-mmmm] [W v̄v̄v̄v̄ L pp]` (`vexC4`), with the inverted `R̄`, `X̄`, `B̄` of the ModRM `reg`, the
+  SIB index and the ModRM `rm`/SIB base, map `0F 38` (`mulx`, `shlx`, `sarx`, `shrx`) or `0F 3A`
+  (`rorx`), `W` for 64 bits, `vvvv` (inverted; `1111` for `rorx`), `L = 0` and `pp` the implied
+  prefix (`66` = 1, `F3` = 2, `F2` = 3). The two-byte form `C5 [R̄ v̄v̄v̄v̄ L pp]` implies map
+  `0F`, `W = 0` and no `X`/`B`, so it can express none of these. GNU `as` 2.41 (black box)
+  writes `C4` for all of them, with and without extended registers, and also under its
+  `{vex2}` pseudo-prefix, which it then ignores. The decoder accepts `C4` only without a
+  preceding REX, `66`, `F2`, `F3` or `lock` prefix (the SDM makes those `#UD`), only with
+  `L = 0`, and `rorx` only with `vvvv = 1111`; it rejects `C5`, which no supported instruction
+  uses;
+* the `rorx` count is an 8-bit selector, `[-128, 255]` as GNU `as` accepts it (observed as a
+  black box: it rejects `$-129` and `$256`), kept unsigned like the `pshufd` selector;
 * `xchg` with the accumulator uses `90`+r; **except** that `xchg` of the accumulator with itself
   uses `87 /r` (`87 c0`, `66 87 c0`, `48 87 c0`), because `90` is `nop` (and as `xchg %eax,%eax`
   it wouldn't clear the upper half of `%rax`). GNU `as` emits `66 90` for `xchg %ax,%ax` and `90`
@@ -257,25 +280,27 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 `EncodeError` and the checker's three classes (`InstrCheckError`):
 
 * **unsupported** (`EncodeError.unsupported`, `unsupportedExpr`): AVX (`v*`, `vzeroupper`),
-  AVX-512, SHA, SSSE3 (`pshufb`, `palignr`), SSE4.1 (`pblendw`), BMI2 (`mulx`, `rorx`, `shlx`,
-  `shrx`, `sarx`), ADX (`adcx`, `adox`), `.align` padding (`nopalign`, a layout directive),
+  AVX-512, SHA, SSSE3 (`pshufb`, `palignr`), SSE4.1 (`pblendw`), `.align` padding (`nopalign`, a layout directive),
   short branches with an absolute symbolic displacement (see above), a near branch displacement
   with `@tpoff`/`@dtpoff`, a PC-relative modifier outside a `%rip`-relative displacement or a branch
   target, a direct branch to a modifier other than `@PLT` (except `jmp`/`jcc @GOTPCREL`,
   unencodable), a `@GOTPCREL` displacement with an `%fs:`/`%gs:` override, `movsx`/`movzx`
   between operands of the same width (a discouraged alias of `mov` that GNU `as` accepts), and
-  expressions that are not a single relocation. GNU `as` accepts all of these.
-* **featureDisabled**: `popcnt` (POPCNT), `lzcnt` (LZCNT/ABM), `tzcnt` (BMI1), `cmpxchg16b` (CX16).
+  expressions that are not a single relocation, such as a label difference as an immediate
+  (`btq $.Lb-.La, %rax`, whose value depends on the layout). GNU `as` accepts all of these.
+* **featureDisabled**: `popcnt` (POPCNT), `lzcnt` (LZCNT/ABM), `tzcnt` (BMI1), `cmpxchg16b` (CX16),
+  `adcx`/`adox` (ADX), `mulx`/`rorx`/`shlx`/`sarx`/`shrx` (BMI2).
 * **unencodable** (every other error): `%ah`/`%bh`/`%ch`/`%dh` in an instruction needing REX
   (64-bit size, `r8`–`r15`, `spl`/`bpl`/`sil`/`dil`) (`%sil`… are fine and force a REX prefix);
   `%rsp` as an index; `%rip` with an index; 16/8-bit address sizes; two memory operands; 8-bit
   `lea`, `cmov`, `imul` (2/3 operands), `bsf`/`bsr`/`popcnt`/`lzcnt`/`tzcnt`, `shld`/`shrd`,
-  `bt`/`bts`/`btr`/`btc`; 8-bit `cbw`/`cwd`; 16-bit `bswap`; 32-bit `push`/`pop`/`leave`; `setcc` of non-byte size; `movzx` from 32 bits, other
+  `bt`/`bts`/`btr`/`btc`; 8- and 16-bit `adcx`/`adox`/`mulx`/`rorx`/`shlx`/`sarx`/`shrx`;
+  8-bit `cbw`/`cwd`; 16-bit `bswap`; 32-bit `push`/`pop`/`leave`; `setcc` of non-byte size; `movzx` from 32 bits, other
   invalid extension widths; three-operand `imul` without an immediate (GNU 2.41 accepts it as an
   APX encoding); `lock` on a non-lockable instruction or a register destination (the decoder
   rejects these too); segment override
   on `lea`; immediates out of range (operand-size immediates of magnitude `2^w` or more, 64-bit operations
-  other than `mov reg` signed 32-bit, `movabs` signed 64-bit, counts `[0, 255]`, the `pshufd` selector `[-128, 255]`); displacements out of the signed 32-bit
+  other than `mov reg` signed 32-bit, `movabs` signed 64-bit, counts `[0, 255]`, the `pshufd` and `rorx` selectors `[-128, 255]`); displacements out of the signed 32-bit
   range (of magnitude `2^32` or more where only the low 32 bits count), except `moffs64` accumulator moves; constant branch displacements out of the
   chosen form's range; `nop` lengths outside 1–11; `ymm`/`zmm`/`xmm16`–`xmm31` and memory
   destinations in legacy SSE instructions; `notrack` on anything but an indirect `jmp`/`call`,
@@ -315,14 +340,17 @@ on `propext`, `Classical.choice` and `Quot.sound`. The proof is in layers:
   `done` (`Inverse/Frame.lean`), the immediates (`immZ`, `imm8s`, `immU8`, `relField`;
   `Inverse/Imm.lean`) and frames for ModRM, `plain` and register-in-opcode encodings
   (`Inverse/Arm.lean`);
-* one theorem per accepting arm of `encodeBody` (`encodeBody_inverse` splits on all 61 arms; 60 use a per-form theorem, and the last, which always returns an error, is closed by contradiction):
+* one theorem per accepting arm of `encodeBody` (`encodeBody_inverse` splits on all 65 arms; 64 use a per-form theorem, and the last, which always returns an error, is closed by contradiction):
   `Inverse/Alu.lean` (ALU, all forms), `Mov.lean` (`test`, `mov` with `moffs`, `movabs`, `B0`/`B8`,
   `C6`/`C7`), `Mov2.lean` (`movsx`/`movzx`/`movslq`, `lea`, `xchg`, `xadd`), `Group.lean`
   (`cmpxchg`, `cmpxchg16b`, group 3, `inc`/`dec`, `imul`, shifts, `shld`/`shrd`, bit tests, bit
   scans and counts, `bswap`, `cmov`, `set`), `Branch.lean` (relative and indirect branches,
   `ret`, `leave`, `push`/`pop`, `cbw`/`cwd`, `movs`/`stos` with `rep`, the operandless forms,
-  every `nop` length, `prefetch`) and `Sse.lean` (the legacy SSE moves and operations,
-  `pshufd`, `movd`/`movq`).
+  every `nop` length, `prefetch`), `Sse.lean` (the legacy SSE moves and operations,
+  `pshufd`, `movd`/`movq`) and `Bmi2.lean` (`adcx`/`adox`; and `mulx`, `rorx`, `shlx`/`sarx`/`shrx`
+  through `inv_vex`, the frame for VEX encodings: `decode1_C4` reads the two VEX bytes into a
+  decoding context whose REX bits are VEX's `W`, `R`, `X`, `B` (`vex_p1`, `vex_p2`), so the
+  ModRM operand lemmas apply unchanged, and `regOfNum_vvvv` reads the `vvvv` register).
 
 No family is left unproved. What the theorem does not cover: `lower` is a part of `normalise`,
 so the theorem says nothing about whether `normalise` is the intended reading of a Kraken
@@ -339,10 +367,10 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
 
 ## Tests
 
-* `lake test`: exact bytes for ~140 representative forms (`tests/Encoding/Unit.lean`, including
-  the bit tests, `notrack` and each relocation modifier with `as`'s bytes and relocations);
+* `lake test`: exact bytes for ~165 representative forms (`tests/Encoding/Unit.lean`, including
+  the bit tests, ADX and BMI2, `notrack` and each relocation modifier with `as`'s bytes and relocations);
   decoder, resolver and range edge cases; the three-way classification of every rejection
-  sample; and the round trip above on all generated instances (quick mode, ~15.5k), with two
+  sample; and the round trip above on all generated instances (quick mode, ~18.5k), with two
   symbol layouts and values for every modifier.
 * The instances (`tests/Encoding/Cases.lean`) are generated without consulting the encoder: the
   only invalid candidates the generator produces are high-byte/REX conflicts, which
@@ -365,7 +393,9 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
     `%rip`-relative operands that name a symbol compared by their targets (a constant `%rip`
     displacement is relative to each encoding's own end, so it is compared as written) (so a near `jcc` to a local label, which `as`
     relaxes to the short form, is checked too, as would be two SSE move forms of different
-    lengths with a `%rip`-relative operand);
+    lengths with a `%rip`-relative operand). The ADX and BMI2 forms have no such fallback
+    (`exactRequired`): their bytes must equal `as`'s, unless the object writer refuses the
+    instance as a documented length difference (`asLengthDiffers`);
   - **relocations** (`readelf -rW`): same symbol, type and addend (measured from the field's
     end), at the same offsets when the bytes are identical; and, fully resolved with the
     external symbols placed at addresses the fields can hold and values for the modifiers (GOT
@@ -384,8 +414,8 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
     must agree in text and relocations, with relocation offsets compared only where the bytes
     are identical (the documented alternatives in their listed texts).
   `as` must reject every unencodable sample (including every generated high-byte/REX conflict)
-  and accept the feature-gated and unsupported ones. Quick mode (CI) has ~15.5k instances, large
-  mode (nightly, seed = run number) ~1.1M, with every register combination in each family.
+  and accept the feature-gated and unsupported ones. Quick mode (CI) has ~18.5k instances, large
+  mode (nightly, seed = run number) ~1.27M, with every register combination in each family.
 * The modifier families put `@GOTPCREL` in every role (so all three GOT kinds occur), and
   `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes (no
   `@GOTPCREL` with a segment override); `@GOTPCREL` of a symbol the file defines (`i_0`) and

@@ -6,7 +6,7 @@ import LeanX86Asm.Decode.Inverse.Mov
 import LeanX86Asm.Decode.Inverse.Mov2
 import LeanX86Asm.Decode.Inverse.Group
 import LeanX86Asm.Decode.Inverse.Branch
-import LeanX86Asm.Decode.Inverse.Sse
+import LeanX86Asm.Decode.Inverse.Bmi2
 import LeanX86Asm.Check
 
 /-!
@@ -97,6 +97,10 @@ theorem encodeBody_inverse {bs : BranchSize} {mv : Bool} {n : NormInstr Value} {
   next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_movdIn hc h0
   next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_movdOut hc h0
   next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_movqXX hc h0
+  next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_adx hc h0
+  next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_mulx hc h0
+  next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_rorx hc h0
+  next heq1 heq2 => simp only at heq1 heq2; subst heq1 heq2; exact inv_shiftx hc h0
   next => cases h
 
 theorem encodeNorm_inverse {bs : BranchSize} {mv : Bool} {n : NormInstr Value} {e : Encoding}

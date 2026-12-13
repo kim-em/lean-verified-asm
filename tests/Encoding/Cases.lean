@@ -239,7 +239,8 @@ def memR (b : Reg64) : AddrExpr := { base := some (.reg b), idx := none }
 
 /-- Instructions with the memory operand `a` (`a` names a symbol), in every role a GOT, TLS or
 PLT reference takes: loads and stores of every width (with and without REX), ALU loads and
-stores, `test`, `lea`, `push`, indirect branches, `imul`, extensions, SSE and bit tests. -/
+stores, `test`, `lea`, `push`, indirect branches, `imul`, extensions, SSE, bit tests, ADX and
+BMI2. -/
 def memUses (a : AddrExpr) (aw : Width := .W64) : List Instr :=
   let r (w : Width) (n : Reg64) : Reg w := .low n w
   let ld (w : Width) (n : Reg64) := ins w (.mov (.reg (r w n)) (.regOrMem (.mem a))) (aw := aw)
@@ -267,7 +268,14 @@ def memUses (a : AddrExpr) (aw : Width := .W64) : List Instr :=
    else [sse (.movdqu (.avx (.xmm .mm1)) (.mem a)) (aw := aw), sse (.movIn .W64 (.xmm .mm9) (.mem a)) (aw := aw),
      sse (.movOut .W32 (.mem a) (.xmm .mm2)) (aw := aw)]) ++
   (if a.seg.isNone then [ins .W64 (.jmp (.mem a) true) (aw := aw), ins .W64 (.call (.mem a) true) (aw := aw)]
-   else [])
+   else []) ++
+  -- ADX (legacy, every modifier) and BMI2 (VEX: not `@gottpoff`/`@tlsld`, which `as` refuses
+  -- there as in SSE).
+  [ins .W64 (.adcx (r .W64 .r11) (.mem a)) (aw := aw), ins .W32 (.adox (r .W32 .rax) (.mem a)) (aw := aw)] ++
+  (if a.disp matches .sub (.sym .gottpoff _) _ | .sub (.add (.sym .gottpoff _) _) _ | .sub (.sym .tlsld _) _ then []
+   else [ins .W64 (.mulx (r .W64 .rax) (r .W64 .r9) (.mem a)) (aw := aw),
+     ins .W32 (.rorx (r .W32 .rcx) (.mem a) (i64 5)) (aw := aw),
+     ins .W64 (.shlx (r .W64 .rdx) (.mem a) (r .W64 .r14)) (aw := aw)])
 
 /-- Symbol references with relocation modifiers: `@GOTPCREL` (in every role, so that the
 relaxable `GOTPCRELX`/`REX_GOTPCRELX` forms and the plain one all occur), `@gottpoff`, `@tlsgd`,
@@ -542,6 +550,33 @@ def accepted (m : Mode) : G (List Case) := do
     out := add ((pairs m xmms (rmsOf n few)).flatMap fun (x, r) =>
       [sse (.movIn n x r), sse (.movOut n r x)]) out
   out := add (xpairs.map fun (d, s) => sse (.movq d s)) out
+  -- ADX and BMI2, 32 and 64 bits: every register in each position (every combination in `large`
+  -- mode), and every memory operand of `memSamples` (each with every register combination at
+  -- least once), at both address sizes.
+  for w in [Width.W32, .W64] do
+    let rs := regsOf w
+    let rpairs := pairs m rs rs
+    let memArgs (ms : List AddrExpr) : List (RegOrMem w) := ms.map .mem
+    let rorxImms := (← u8Samples m) ++ [-1, -128]
+    for mk in [Operation.adcx (w := w), .adox] do
+      out := add (regRm m w mems mk) out
+      out := add ((pairs .quick rs mems32).map fun (d, a) => ins w (mk d (.mem a)) (aw := .W32)) out
+    -- `mulx hi, lo, src`, `shlx`/`shrx`/`sarx d, src, count`, `rorx d, src, imm`.
+    out := add ((pairs m rpairs (regOfs rs)).map fun ((h, l), x) => ins w (.mulx h l x)) out
+    out := add ((pairs .quick rpairs (memArgs mems)).map fun ((h, l), x) => ins w (.mulx h l x)) out
+    out := add ((pairs .quick rpairs (memArgs mems32)).map fun ((h, l), x) =>
+      ins w (.mulx h l x) (aw := .W32)) out
+    for mk in [Operation.shlx (w := w), .shrx, .sarx] do
+      out := add ((pairs m rpairs (regOfs rs)).map fun ((d, c), x) => ins w (mk d x c)) out
+      out := add ((pairs .quick rpairs (memArgs mems)).map fun ((d, c), x) => ins w (mk d x c)) out
+      out := add ((pairs .quick rpairs (memArgs mems32)).map fun ((d, c), x) =>
+        ins w (mk d x c) (aw := .W32)) out
+    out := add ((pairs m (pairs m rs (rmsOf w few)) rorxImms).map fun ((d, x), v) =>
+      ins w (.rorx d x (i64 v))) out
+    out := add ((pairs .quick (pairs m rs (memArgs mems)) rorxImms).map fun ((d, x), v) =>
+      ins w (.rorx d x (i64 v))) out
+    out := add ((pairs .quick rs mems32).map fun (d, a) => ins w (.rorx d (.mem a) (i64 7)) (aw := .W32)) out
+    out := add ((symImms .W8 ++ [symPlus 3]).map fun e => ins w (.rorx (.low .r10 w) (.reg (.low .rbx w)) e)) out
   -- `%rip` at a 32-bit address size is `%eip`.
   for d in [16, -16, 2 ^ 31 - 1, -2 ^ 31] do
     out := add [ins .W32 (.mov (.reg (.low .rax .W32)) (.regOrMem (.mem
@@ -674,7 +709,24 @@ def unencodable : List (String × Instr) := [
   ("movaps with xmm16", sse (.movaps (.avx (.xmm .mm16)) (.avx (.xmm .mm1)))),
   ("movaps memory to memory", sse (.movaps (.mem (memR .rax)) (.mem (memR .rbx)))),
   ("movd with a 16-bit register", .avx .W64 .W128 (.movIn .W16 (.xmm .mm0) (.reg (.low .rax .W16)))),
-  ("addps to memory", sse (.addps (.mem (memR .rax)) (.avx (.xmm .mm0))))
+  ("addps to memory", sse (.addps (.mem (memR .rax)) (.avx (.xmm .mm0)))),
+  ("16-bit adcx", ins .W16 (.adcx (.low .rax .W16) (.reg (.low .rbx .W16)))),
+  ("8-bit adox", ins .W8 (.adox (r8 .rax) (.reg (r8 .rbx)))),
+  ("lock adcx", ins .W32 (.adcx (r32 .rax) (.mem (memR .rbx))) (lock := true)),
+  ("16-bit mulx", ins .W16 (.mulx (.low .rax .W16) (.low .rbx .W16) (.reg (.low .rcx .W16)))),
+  ("16-bit shlx", ins .W16 (.shlx (.low .rax .W16) (.reg (.low .rbx .W16)) (.low .rcx .W16))),
+  ("8-bit sarx", ins .W8 (.sarx (r8 .rax) (.reg (r8 .rbx)) (r8 .rcx))),
+  ("16-bit rorx", ins .W16 (.rorx (.low .rax .W16) (.reg (.low .rbx .W16)) (i64 1))),
+  ("rorx selector 256", ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 256))),
+  ("rorx selector -129", ins .W64 (.rorx (r64 .rax) (.reg (r64 .rbx)) (i64 (-129)))),
+  ("lock shrx", ins .W64 (.shrx (r64 .rax) (.mem (memR .rbx)) (r64 .rcx)) (lock := true)),
+  ("@gottpoff in mulx", ins .W64 (.mulx (r64 .rax) (r64 .rbx) (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .gottpoff "tls") }))),
+  ("@tlsld in shlx", ins .W64 (.shlx (r64 .rdi) (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .tlsld "tls") }) (r64 .rcx))),
+  ("@gottpoff in rorx", ins .W32 (.rorx (r32 .rax) (.mem
+    { base := some .rip, idx := none, disp := ripRel (.sym .gottpoff "tls") }) (i64 1))),
+  ("@tpoff as the rorx selector", ins .W64 (.rorx (r64 .rax) (.reg (r64 .rbx)) (.sym .tpoff "tls")))
 ]
 
 /-- Forms GNU `as` accepts but the encoder refuses as unencodable: negated operand-size
@@ -693,16 +745,18 @@ def featureGated : List (Feature × Instr) := [
   (.popcnt, ins .W16 (.popcnt (.low .rax .W16) (.mem (memR .rbx)))),
   (.lzcnt, ins .W64 (.lzcnt (r64 .rax) (.reg (r64 .r9)))),
   (.bmi1, ins .W64 (.tzcnt (r64 .rax) (.reg (r64 .rbx)))),
-  (.cx16, ins .W64 (.cmpxchg16b (memR .rdi)) (lock := true))
+  (.cx16, ins .W64 (.cmpxchg16b (memR .rdi)) (lock := true)),
+  (.adx, ins .W64 (.adcx (r64 .rax) (.reg (r64 .rbx)))),
+  (.adx, ins .W32 (.adox (r32 .rax) (.mem (memR .r9)))),
+  (.bmi2, ins .W64 (.mulx (r64 .rax) (r64 .rbx) (.reg (r64 .rcx)))),
+  (.bmi2, ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 3))),
+  (.bmi2, ins .W64 (.shlx (r64 .rax) (.reg (r64 .rbx)) (r64 .rcx))),
+  (.bmi2, ins .W32 (.sarx (r32 .r8) (.mem (memR .rsp)) (r32 .r15))),
+  (.bmi2, ins .W64 (.shrx (r64 .rax) (.reg (r64 .r12)) (r64 .rcx)))
 ]
 
 /-- Forms outside the supported set (GNU `as` accepts them). -/
 def unsupported : List (String × Instr) := [
-  ("adcx (ADX)", ins .W64 (.adcx (r64 .rax) (.reg (r64 .rbx)))),
-  ("adox (ADX)", ins .W32 (.adox (r32 .rax) (.reg (r32 .rbx)))),
-  ("mulx (BMI2)", ins .W64 (.mulx (r64 .rax) (r64 .rbx) (.reg (r64 .rcx)))),
-  ("rorx (BMI2)", ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 3))),
-  ("shlx (BMI2)", ins .W64 (.shlx (r64 .rax) (.reg (r64 .rbx)) (r64 .rcx))),
   ("vmovdqu (AVX)", .avx .W64 .W256 (.vmovdqu (.avx (.ymm .mm0)) (.avx (.ymm .mm1)))),
   ("vzeroupper (AVX)", .avx .W64 .W128 .vzeroupper),
   ("vpaddd (AVX-512)", .avx .W64 .W512 (.vpaddd (.avx (.zmm .mm0)) (.avx (.zmm .mm1)) (.avx (.zmm .mm2)))),

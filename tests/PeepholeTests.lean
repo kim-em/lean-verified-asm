@@ -86,6 +86,22 @@ def yields (t : String) (p : Program x86_64) (cfg : Config := {}) : Bool :=
   | .ok c => !has (p.print {}) t && has ((peephole c cfg).program.print {}) t
   | .error _ => false
 
+/-- `yields` for another target. -/
+def yieldsFor (t : Target) (s : String) (p : Program x86_64) : Bool :=
+  match check t p with
+  | .ok c => !has (p.print {}) s && has ((peephole c {}).program.print {}) s
+  | .error _ => false
+
+/-- For target `t`: the output keeps `keep` (in the input too) and gains `t'` (not in the input):
+a rewrite elsewhere in the function, with `keep` untouched. -/
+def keepsYields (t : Target) (keep t' : String) (p : Program x86_64) : Bool :=
+  match check t p with
+  | .ok c =>
+    let i := p.print {}
+    let o := (peephole c {}).program.print {}
+    has i keep && has o keep && !has i t' && has o t'
+  | .error _ => false
+
 /-- `same` for another target. -/
 def sameFor (t : Target) (p : Program x86_64) : Bool :=
   match check t p with
@@ -133,6 +149,25 @@ def ruleTests : T Unit := do
   expect "movl r, r after a 32-bit write deleted" (drops "movl %eax, %eax" (fn ⸨prog|
     movl %edx, %eax; movl %eax, %eax; ret ⸩))
   expect "movl r, r kept alone" (same (fn ⸨prog| movl %eax, %eax; ret ⸩))
+  -- ADX and BMI2 forms are not `RInstr`s: each is a stop, with every flag live before it
+  -- (`adcx`/`adox` read CF/OF), and windows on either side are still rewritten.
+  let adxBmi2 : Target := { features := [.adx, .bmi2] }
+  expect "mov $0 kept before adcx: CF read" (sameFor adxBmi2 (fn ⸨prog|
+    movl $0, %eax; adcxq %rbx, %rcx; ret ⸩))
+  expect "mov $0 kept before adox: OF read" (sameFor adxBmi2 (fn ⸨prog|
+    movl $0, %eax; adoxl %ebx, %ecx; ret ⸩))
+  expect "mov $0 kept before mulx (a stop)" (sameFor adxBmi2 (fn ⸨prog|
+    movl $0, %eax; mulxq %rbx, %rcx, %rsi; ret ⸩))
+  -- In one function: the `mov $0` before `adcx`/`adox` stays (CF/OF live), the one after is
+  -- rewritten, so the pass stops at the ADX instruction rather than skipping the function.
+  expect "mov $0 kept before adcx, rewritten after it" (keepsYields adxBmi2 "movl $0, %eax"
+    "xorl %edx, %edx" (fn ⸨prog| movl $0, %eax; adcxq %rbx, %rcx; movl $0, %edx; ret ⸩))
+  expect "mov $0 kept before adox, rewritten after it" (keepsYields adxBmi2 "movl $0, %eax"
+    "xorl %edx, %edx" (fn ⸨prog| movl $0, %eax; adoxl %ebx, %ecx; movl $0, %edx; ret ⸩))
+  expect "mov $0 after rorx -> xor" (yieldsFor adxBmi2 "xorl %eax, %eax" (fn ⸨prog|
+    rorxq $3, %rbx, %rcx; movl $0, %eax; ret ⸩))
+  expect "mov $0 after shlx -> xor" (yieldsFor adxBmi2 "xorl %eax, %eax" (fn ⸨prog|
+    shlxl %ebx, %ecx, %esi; movl $0, %eax; ret ⸩))
   expect "jmp to the next label deleted" (drops "jmp" (fn ⸨prog| jmp .L1; .L1: ret ⸩))
   expect "jcc over jmp inverted" (yields "jne .L2" (fn ⸨prog|
     testq %rdi, %rdi; je .L1; jmp .L2; .L1: movl $1, %eax; .L2: ret ⸩))

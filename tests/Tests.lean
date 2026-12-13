@@ -54,8 +54,9 @@ def cliTests : TestM Unit := do
     fun o => o.cet && o.stackProtector && o.peephole
   check "emit obj" <| parses ["in.json", "-o", "o", "--emit=obj"] (·.emit == .obj)
   check "emit bad" <| rejects ["in.json", "-o", "o", "--emit=elf"]
-  check "features" <| parses ["in.json", "-o", "o", "--features=popcnt,ABM,bmi1", "--features=cx16"]
-    (·.features == [.popcnt, .lzcnt, .bmi1, .cx16])
+  check "features" <| parses ["in.json", "-o", "o", "--features=popcnt,ABM,bmi1", "--features=cx16",
+      "--features=ADX,bmi2"]
+    (·.features == [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2])
   check "features dedup" <| parses ["in.json", "-o", "o", "--features=lzcnt,abm"]
     (·.features == [.lzcnt])
   check "feature unknown" <| rejects ["in.json", "-o", "o", "--features=avx"]

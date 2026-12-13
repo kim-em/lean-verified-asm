@@ -275,17 +275,38 @@ def diffOverBranch : Program x86_64 where
 #guard [emptyAlignAtEnd, pcRelTarget, diffOverBranch].all (·.check == [])
 #guard [emptyAlignAtEnd, pcRelTarget, diffOverBranch].all refused
 
-/-- An instruction the checker accepts but the encoder does not have (`adcx`, ADX) is refused
-with the `as` path. -/
-def adcxProgram : Program x86_64 where
-  sections := [{ name := .text, items := [.instr (.regular .W64 .W64
-    (.adcx .rax (.reg .rbx)) false), ret] }]
+/-- An instruction the checker accepts but the encoder does not have (a label difference as an
+immediate, `btq $.Lb-.La, %rax`) is refused with the `as` path. -/
+def labelDiffImmProgram : Program x86_64 where
+  sections := [{ name := .text, items := [.label ".La", .instr (.regular .W64 .W64
+    (.bt (.reg .rax) (.imm (.sub (.label ".Lb") (.label ".La")))) false), .label ".Lb", ret] }]
   symbols := []
 
-#guard adcxProgram.encodeObject matches .error _
-#guard match adcxProgram.encodeObject with
+#guard labelDiffImmProgram.check == []
+#guard labelDiffImmProgram.encodeObject matches .error _
+#guard match labelDiffImmProgram.encodeObject with
   | .error e => (e.splitOn "use the `as` path").length == 2
   | .ok _ => false
+
+/-- ADX and BMI2 (`adcx`, `adox`, `mulx`, `rorx`, `shlx`, `sarx`, `shrx`) are written directly,
+with GNU `as`'s bytes. -/
+def adxBmi2Program : Program x86_64 where
+  sections := [{ name := .text, items := [
+    .instr (.regular .W64 .W64 (.adcx .rax (.reg .rbx)) false),
+    .instr (.regular .W64 .W32 (.adox (.low .r9 .W32) (.mem { base := some (.reg .r12), idx := none })) false),
+    .instr (.regular .W64 .W64 (.mulx .r8 .r15 (.reg .rcx)) false),
+    .instr (.regular .W64 .W32 (.rorx (.low .rax .W32) (.reg (.low .r13 .W32)) (.int64 7)) false),
+    .instr (.regular .W64 .W64 (.shlx .rax (.reg .rbx) .r10) false),
+    .instr (.regular .W64 .W32 (.sarx (.low .rax .W32) (.reg (.low .rbx .W32)) (.low .rcx .W32)) false),
+    .instr (.regular .W64 .W64 (.shrx .r11 (.mem { base := some (.reg .rsp), idx := none }) .rdx) false),
+    ret] }]
+  symbols := []
+
+#guard adxBmi2Program.check == []
+-- GNU `as` 2.41's `.text` for the same instructions.
+#guard (sectionData ((adxBmi2Program.encodeObject).toOption.getD .empty) ".text") ==
+  some [102, 72, 15, 56, 246, 195, 243, 69, 15, 56, 246, 12, 36, 196, 98, 131, 246, 193, 196, 195,
+    123, 240, 197, 7, 196, 226, 169, 247, 195, 196, 226, 114, 247, 195, 196, 98, 235, 247, 28, 36, 195]
 
 /-! ## Relative jump tables -/
 
