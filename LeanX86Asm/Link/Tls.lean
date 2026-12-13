@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Link.Lowering
 import LeanX86Asm.Link.CallOut
@@ -328,10 +328,11 @@ theorem sampleModel_hyps (sym : Kraken.Label) :
 
 /-- **`Tls.address`, static models**: whenever it picks local-exec or initial-exec (always in
 an executable for a symbol that is not undefined weak, `Tls.model_exec`), its code leaves the
-symbol's address in this thread in `dst` (`tlsAddr_static_correct`). -/
+symbol's address in this thread in `dst` (`tlsAddr_static_correct`), for a link model that
+agrees with the program on preemptibility (`LinkModel.Agrees`). -/
 theorem address_static_correct {M : LinkModel} (hwf : M.Wf) (cm : CodeModel)
     (syms : List Symbol) (sym : Kraken.Label) (dst : Reg64) (iePic : Bool)
-    (hn : nullableName syms sym = false)
+    (hag : M.Agrees cm syms) (hn : nullableName syms sym = false)
     (hm : (Tls.access cm syms sym dst iePic).model = .localExec ∨
       (Tls.access cm syms sym dst iePic).model = .initialExec)
     {rest : Code} [l : WellFormedLayout ((Tls.access cm syms sym dst iePic).code ++ rest)]
@@ -353,8 +354,12 @@ theorem address_static_correct {M : LinkModel} (hwf : M.Wf) (cm : CodeModel)
   intro l
   rw [hres, hmod]
   rw [hmod] at hm hslot
-  exact tlsAddr_static_correct hwf cm (cm.preemptibleName syms sym) iePic dst hm o ho t ht slot
-    hslot Rest
+  have hpre : cm.preemptibleName syms sym = M.pre sym := by
+    rw [hag sym]; simp [CodeModel.indirectName, hn]
+  revert l hm hslot
+  rw [hpre]
+  intro hm hslot l
+  exact tlsAddr_static_correct hwf cm iePic dst hm o ho t ht slot hslot Rest
 
 /-- **`Tls.address`, local-dynamic**: when it picks local-dynamic, its code is the sequence of
 `localDynamic_correct`. -/

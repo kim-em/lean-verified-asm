@@ -1668,7 +1668,8 @@ calls: they need `%rsp` 16-byte aligned. `iePic` (initial-exec in a shared libra
 library to be loaded at startup or the loader to have static TLS space for it.
 
 * **Static models** (`address_static_correct`, from `tlsAddr_static_correct`, `localExec_runs`,
-  `initialExec_runs`): under `Wf` and the loader assumptions (`%fs:0` holds the thread pointer,
+  `initialExec_runs`): under `Wf`, a link model that agrees with the symbol table on
+  preemptibility (`Agrees`), and the loader assumptions (`%fs:0` holds the thread pointer,
   the GOT slot holds the TP offset), the code leaves `tlsAddr sym` in `dst`; `model_exec`: in an
   executable every accepted symbol gets a static model.
 * **Dynamic models** (`LeanX86Asm/Link/Tls.lean`): `address_localDynamic` and
