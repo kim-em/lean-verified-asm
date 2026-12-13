@@ -293,7 +293,9 @@ inductive GccRule where
   data, at any depth) where another member has data. GCC passes all the union's bytes; Clang
   passes, in an SSE eightbyte, only the bytes of one member's data, losing the others': for
   `union { struct { float f; double d; } a; float p[4]; }` Clang (15) passes and returns
-  only `p[0]` in `%xmm0`, not `p[1]`, which lies in the padding of `a`. -/
+  only `p[0]` in `%xmm0`, not `p[1]`, which lies in the padding of `a`. Reported only when
+  such a byte is in an SSE eightbyte of an argument or return value passed in registers
+  (`unionPaddingInSse`). -/
   | unionPaddingOverlap
   /-- An `__int128` argument passed on the stack while one INTEGER register is left, or in a
   slot that needed padding to be 16-aligned. In the first case GCC still gives later INTEGER
@@ -308,6 +310,12 @@ inductive GccRule where
   } s[1]; }`, SSE, SSE for GCC (two registers), one register for Clang 18. (Clang 15 also
   differs on plain `struct { __float128 q; }`.) -/
   | float128InAggregate
+  /-- An unnamed `_Float128` argument passed in an SSE register (the psABI's SSE, SSEUP
+  classes, which GCC follows). Clang 15's `va_arg(ap, __float128)` reads it from the
+  overflow area instead, so a Clang-compiled variadic callee gets the wrong value: for
+  `f(int, ...)` called with `(1, 7, (void *)p, q)`, GCC's `va_arg` returns `q` and Clang's
+  doesn't. Clang's own calls still pass it in `%xmm`. -/
+  | float128VarArg
   deriving Repr, DecidableEq, Inhabited, Hashable
 
 mutual
@@ -356,7 +364,7 @@ zero-length arrays and flexible array members hold none. -/
 def CType.dataMask : CType → Nat
   | .scalar s => s.dataMask
   | .array e n =>
-      if e.size = 0 then 0 else
+      if n = 0 || e.size = 0 then 0 else
       let m := CType.dataMask e
       (List.range n).foldl (fun acc i => acc ||| (m <<< (i * e.size))) 0
   | .agg _ _ _ ms => Member.dataMaskList ms
@@ -370,16 +378,48 @@ def Member.dataMaskList : List Member → Nat
   | .flexible _ _ :: ms => Member.dataMaskList ms
 end
 
-/-- Whether some member of a union with members `ms` has padding (a byte inside the member
-that holds none of its data) where another member has data. -/
-def Member.paddingOverlap (ms : List Member) : Bool :=
+/-- The bytes (as a mask, relative to the union) where some member of a union with members
+`ms` has padding (a byte inside the member that holds none of its data) and another member has
+data. -/
+def Member.paddingOverlap (ms : List Member) : Nat :=
   let all := Member.dataMaskList ms
-  ms.any fun
+  ms.foldl (fun acc m => match m with
     | .field o t =>
         let ext := ((1 <<< t.size) - 1) <<< o
         let pad := ext ^^^ (ext &&& (CType.dataMask t <<< o))
-        pad &&& all != 0
-    | _ => false
+        acc ||| (pad &&& all)
+    | _ => acc) 0
+
+mutual
+/-- The bytes of an argument (as a mask, bit `i` for byte `i` of the argument) where a union of
+at most 16 bytes inside `t`, at any depth, has padding of one member under data of another, `t`
+being at offset `abs` of the argument. A union of more than 16 bytes makes its argument MEMORY,
+which both compilers copy whole (and its masks could be large). -/
+def CType.paddingOverlapMask : CType → (abs : Nat) → Nat
+  | .scalar _, _ => 0
+  | .array _ 0, _ => 0
+  | .array e n, abs =>
+      if e.size = 0 then 0 else
+      (List.range n).foldl (fun acc i => acc ||| CType.paddingOverlapMask e (abs + i * e.size)) 0
+  | .agg k sz _ ms, abs =>
+      (if k = .union && sz ≤ 16 then Member.paddingOverlap ms <<< abs else 0) |||
+        Member.paddingOverlapMaskList ms abs
+
+def Member.paddingOverlapMaskList : List Member → (abs : Nat) → Nat
+  | [], _ => 0
+  | .field o t :: ms, abs => CType.paddingOverlapMask t (abs + o) ||| Member.paddingOverlapMaskList ms abs
+  | _ :: ms, abs => Member.paddingOverlapMaskList ms abs
+end
+
+/-- Whether a union inside an argument of type `t` with classes `cs`, passed or returned in
+registers, has padding of one member under data of another in an SSE eightbyte. Clang drops
+those bytes there; INTEGER eightbytes it passes whole, and in memory both compilers copy the
+whole object. -/
+def unionPaddingInSse (t : CType) (cs : List ArgClass) : Bool :=
+  if t.size > 16 then false else
+  let sse := (cs.zipIdx.filter fun (c, _) => c = .sse || c = .sseUp).foldl
+    (fun acc (_, i) => acc ||| (0xff <<< (8 * i))) 0
+  sse != 0 && CType.paddingOverlapMask t 0 &&& sse != 0
 
 mutual
 /-- The GCC-compatibility rules that may apply to the classification of a `t` at absolute
@@ -396,10 +436,6 @@ def CType.gccRules : CType → (abs : Nat) → List GccRule
   | .agg k sz al ms, abs =>
       (if sz = 0 then [.emptyAggregate] else []) ++
         (if abs % al != 0 then [.misalignedAggregate] else []) ++
-        -- A union of more than 16 bytes makes its argument MEMORY, which both compilers copy
-        -- whole (and its masks could be large).
-        (if k = .union && sz ≤ 16 && Member.paddingOverlap ms then [.unionPaddingOverlap]
-          else []) ++
         Member.gccRulesList k ms abs
 
 def Member.gccRulesList (k : AggKind) : List Member → (abs : Nat) → List GccRule
@@ -624,7 +660,18 @@ def classify (sig : Signature) (varArgs : List CType := []) : CallLayout :=
   { retClasses, ret, args := r.1, gpUsed := r.2.gp, sseUsed := r.2.sse, stackSize := r.2.stack,
     stackAlign := r.2.stackAlign, al := if sig.variadic then some r.2.sse else none,
     gccRules := ((sig.ret.toList ++ sig.params ++ varArgs).flatMap CType.argGccRules ++
-      if int128Differs (initState ret).gp 0 r.1 then [GccRule.int128OnStack] else []).eraseDups }
+      (if int128Differs (initState ret).gp 0 r.1 then [GccRule.int128OnStack] else []) ++
+      (if (r.1.drop sig.params.length).any (fun a => match a.ty, a.loc with
+            | .scalar .float128, .regs _ => true
+            | _, _ => false)
+        then [GccRule.float128VarArg] else []) ++
+      (if (match sig.ret, ret with
+            | some t, .regs _ => unionPaddingInSse t retClasses
+            | _, _ => false) ||
+          r.1.any (fun a => match a.loc with
+            | .regs _ => unionPaddingInSse a.ty a.classes
+            | _ => false)
+        then [GccRule.unionPaddingOverlap] else [])).eraseDups }
 
 /-! ## Views of a layout -/
 

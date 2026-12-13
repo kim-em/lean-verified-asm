@@ -209,7 +209,7 @@ def run : StateT (Array String) IO Unit := do
   let a16 := Layout.struct [.field .float] (minAlign := 16)
   check "gccRules: union with an over-aligned member"
     (rules [Layout.union [.field a16, .field (.array .float 3)]] ==
-      [.unionPaddingOverlap, .unionOverAlignedMember])
+      [.unionOverAlignedMember, .unionPaddingOverlap])
   check "gccRules: union of plain members"
     (rules [Layout.union [.field .float, .field (.array .float 3)]] == [])
   -- Padding of one union member under data of another (each loses bytes with Clang 15).
@@ -234,8 +234,36 @@ def run : StateT (Array String) IO Unit := do
     rules [Layout.union [.field (Layout.struct [.field .complexFloat, .field .float]),
       .field f4]] == [] &&
     rules [Layout.union [.field fd]] == []
+  -- Only overlaps in SSE eightbytes passed or returned in registers count: Clang passes
+  -- INTEGER eightbytes whole, and both compilers copy a union passed in memory.
+  let il := Layout.union [.field (Layout.struct [.field .int, .field .long]),
+    .field (.array .long 2)]
+  let ufd := Layout.union [.field fd, .field f4]
+  check "gccRules: union padding overlap outside SSE registers" <|
+    rules [il] == [] && (classify ⟨some il, [], false⟩).gccRules == [] &&
+      rules (List.replicate 8 .double ++ [ufd]) == [] &&
+      rules (List.replicate 7 .double ++ [ufd]) == [] &&
+      rules (List.replicate 6 .double ++ [ufd]) == [.unionPaddingOverlap] &&
+      (classify ⟨some ufd, [], false⟩).gccRules == [.unionPaddingOverlap] &&
+      -- An overlap in the INTEGER eightbyte of an INTEGER/SSE union doesn't count; one in
+      -- its SSE eightbyte does.
+      rules [Layout.union [.field (Layout.struct [.field .char, .field .int, .field .double]),
+        .field (Layout.struct [.field .long, .field .double])]] == [] &&
+      rules [Layout.union [.field (Layout.struct [.field .long, .field .float]),
+        .field (Layout.struct [.field .long, .field (.array .float 2)])]] ==
+        [.unionPaddingOverlap]
+  -- A zero-length array contributes no bytes: its element's mask is never built.
+  check "gccRules: zero-length array of a huge element is cheap"
+    (rules [Layout.union [.field (.array (.array .char 262144) 0), .field .int]] ==
+      [.zeroLengthArray])
   check "gccRules: _Float128 in an aggregate"
     (rules [Layout.struct [.field .float128], .float128] == [.float128InAggregate])
+  check "gccRules: unnamed _Float128 in a register" <|
+    (classify ⟨none, [.int], true⟩ [.int, .float128]).gccRules == [.float128VarArg] &&
+      -- On the stack (all eight SSE registers taken), both compilers read the overflow area.
+      (classify ⟨none, [.int], true⟩ (List.replicate 8 .double ++ [.float128])).gccRules == [] &&
+      -- Named: not affected.
+      (classify ⟨none, [.int, .float128], true⟩ []).gccRules == []
   check "gccRules: __int128 on the stack"
     (rules (List.replicate 5 .long ++ [.int128, .long]) == [.int128OnStack] &&
       rules (List.replicate 4 .long ++ [.int128, .long]) == [] &&

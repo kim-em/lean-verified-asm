@@ -383,7 +383,7 @@ def boundary : GenM (List GSig) := do
     -- exhaustion and rollback
     sig none (ls 5 L ++ [ll, L]), sig none (ls 7 D ++ [dd, D]), sig none (ls 6 L ++ [dl, D]),
     sig none (ls 8 D ++ [dl, L]), sig none (ls 5 L ++ [sc (.int128 true), L]),
-    sig none (ls 6 L ++ [I, sc (.int128 true)]), sig none (ls 5 L ++ [dl, ld', D]),
+    sig none (ls 6 L ++ [I, sc (.int128 true)]), sig none (ls 6 L ++ [sc (.int128 true), L]), sig none (ls 5 L ++ [dl, ld', D]),
     sig (some lll) (ls 6 L), sig (some lll) (ls 5 L ++ [ll, L]),
     -- variadic
     sig none [I] true [D, D, L, dl], sig none (ls 7 L) true [L, D, dl],
