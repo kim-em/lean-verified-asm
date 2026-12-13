@@ -477,23 +477,42 @@ def hardeningIssues (name : String) (items : List (Item x86_64)) (sp : Bool) (sh
     else if prot.isEmpty then [s!"{name}: an unprotected function passes the protector check"]
     else [])
 
-/-- A function's items (16-byte aligned, ending at `.Lend_{name}`), its symbol, and the hardening
-checks' complaints about it (`hardeningIssues`, on the function's own items). -/
+/-- The hardening checks of a function: its complaints (`hardeningIssues`) about the items given,
+which are the items emitted for it (after the peephole pass, under `LXA_PEEPHOLE`). -/
+abbrev Checks := List (Item x86_64) → List String
+
+/-- A function's items (16-byte aligned, ending at `.Lend_{name}`), its symbol, and its hardening
+checks (whether the shadow-stack check must accept it is decided on the function's own items). -/
 def functionItems (cfg : FrameConfig) (name : String) (body : Fragment) (opts : FnOptions := {})
-    (shstk : Option Bool := none) : List (Item x86_64) × Symbol × List String :=
+    (shstk : Option Bool := none) : List (Item x86_64) × Symbol × Checks :=
   let fn := throwE (Frame.functionWith cfg name body opts)
+  let sh := shstk.getD !releaseAfterCall fn
   ([Item.align 4] ++ fn ++ [Item.label s!".Lend_{name}"],
    { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{name}") 4) },
-   hardeningIssues name fn cfg.stackProtector (shstk := shstk.getD !releaseAfterCall fn))
+   fun items => hardeningIssues name items cfg.stackProtector (shstk := sh))
 
-def emitFunction (c : Case) (id : Nat) : List (Item x86_64) × Symbol × List String :=
+/-- The items of each function in `items` (the emitted text section), by the end labels of
+`names`: each function's items after its leading `.align`, up to its `.Lend_` label. -/
+def splitFunctions (names : List String) (items : List (Item x86_64)) : List (List (Item x86_64)) :=
+  let rec go (names : List String) (cur : Array (Item x86_64)) (out : Array (List (Item x86_64))) :
+      List (Item x86_64) → List (List (Item x86_64))
+    | [] => out.toList
+    | it :: rest => match names, it with
+      | n :: ns, .kraken (.label l) =>
+        if l == s!".Lend_{n}" then
+          go ns #[] (out.push (match cur.toList with | Item.align _ :: fn => fn | fn => fn)) rest
+        else go names (cur.push it) out rest
+      | _, _ => go names (cur.push it) out rest
+  go names #[] #[] items
+
+def emitFunction (c : Case) (id : Nat) : List (Item x86_64) × Symbol × Checks :=
   functionItems c.cfg s!"gen_f{id}" (body c id) { endbr := c.endbr }
 
 /-- `gen_ovf{k}`: a dynamic frame whose allocation request is oversized, so `dynAlloc` must
 trap before moving `%rsp` (the driver checks `%rsp` at the trap equals `frames_sp`).
 `gen_ovf0` asks for `2^64 - 1` bytes (`%rsp - size` wraps); `gen_ovf1` for `%rsp - 8` bytes, so
 subtracting the 32-byte outgoing area wraps. -/
-def ovfFunction (k : Nat) : List (Item x86_64) × Symbol × List String :=
+def ovfFunction (k : Nat) : List (Item x86_64) × Symbol × Checks :=
   let slots : List SlotSpec := [{ size := 8 }, { size := 32, purpose := SlotPurpose.outgoingArgs }]
   let saved : List CalleeSaved := [CalleeSaved.rbx]
   let cfg : FrameConfig := { dynamic := true, saved, slots }
@@ -505,10 +524,13 @@ def ovfFunction (k : Nat) : List (Item x86_64) × Symbol × List String :=
     orFail (dynAlloc (checked cfg) (.reg .r10) .r11 s!".Lovf{k}")
   functionItems cfg s!"gen_ovf{k}" body (shstk := some true)
 
-/-- The driver's globals and helpers the functions refer to, and `__stack_chk_fail`. -/
+/-- The driver's globals and helpers the functions refer to (hidden: the driver defines them in
+the same executable, so direct references to them pass the PIE code-model check), and
+`__stack_chk_fail` (from the C runtime, default visibility). -/
 def externs : List Symbol :=
-  (["frames_bad", "frames_zero", "frames_sp", "frames_blk", "frames_blk2", "frames_low",
-    stackChkFail] ++ (List.range 5).map (s!"frames_helper{·}")).map fun name => { name }
+  (["frames_bad", "frames_zero", "frames_sp", "frames_blk", "frames_blk2", "frames_low"] ++
+    (List.range 5).map (s!"frames_helper{·}")).map (fun name => { name, visibility := .hidden }) ++
+  [{ name := stackChkFail }]
 
 /-- Directed cases for the probes: dynamic frames of more than a page with nothing below the
 slot area base touched before the first `dynAlloc`, so only the probes (the prologue's, then
@@ -571,17 +593,22 @@ def main (args : List String) : IO UInt32 := do
   let random : List Case := (List.range count).mapM (fun _ => genCase) |>.run' (UInt64.ofNat (2 * seed + 1))
   let cases := random ++ directedCases
   let fns := (cases.zipIdx.map fun (c, i) => emitFunction c i) ++ [ovfFunction 0, ovfFunction 1]
-  -- Under `LXA_PEEPHOLE`, each function through the checked peephole pass (the hardening checks
-  -- above are on the function's own items).
-  let fns ← fns.mapM fun (items, sym, is) => return (← peepholeItems {} sym.name items, sym, is)
   let prog : Program x86_64 :=
     { sections := [{ name := .text, items := fns.flatMap (·.1) }]
       symbols := fns.map (·.2.1) ++ externs }
-  let issues := fns.flatMap (·.2.2)
   let errs := prog.check
   unless errs.isEmpty do
     for e in errs.take 20 do IO.eprintln s!"frames-gen: Program.check: {e}"
     return 1
+  -- Under `LXA_PEEPHOLE`, the whole program through the checked peephole pass (it must pass
+  -- `check` for a PIE, as it is linked), and the hardening checks on each function's items as
+  -- emitted.
+  let prog ← peepholeChecked { codeModel := .pie } prog
+  let emitted := splitFunctions (fns.map (·.2.1.name)) (prog.sections.flatMap (·.items))
+  unless emitted.length == fns.length do
+    IO.eprintln s!"frames-gen: {emitted.length} functions emitted, not {fns.length}"
+    return 1
+  let issues := (fns.zip emitted).flatMap fun ((_, _, chk), items) => chk items
   let mut hdr := "/* Generated by frames-gen. */\n"
   for (c, i) in cases.zipIdx do
     hdr := hdr ++ s!"/* gen_f{i}: {describe c} */\nextern void gen_f{i}(void);\n"
