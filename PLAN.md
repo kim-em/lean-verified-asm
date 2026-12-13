@@ -556,10 +556,14 @@ Intel manual allows)
     or `paciasp` at every function entry that escapes, `bti j` at every
     jump-table target); PAC, that every function in every executable
     section signs its return address and, on every return path, the
-    value it returns through was authenticated with the same key and
-    the same modifier (the `sp` at signing), which the check establishes
-    by tracking `sp` and `x30` through the path (a syntactic check over
-    the function's control flow, like the SHSTK check on x86-64). Otherwise the bit is omitted
+    operand of the `ret` (whatever register it names) holds the incoming
+    return address, traced through its saves and restores, authenticated
+    with the signing key and the same modifier (the `sp` at signing),
+    which the check establishes by tracking `sp` and that value through
+    the path (a syntactic check over the function's control flow, like
+    the SHSTK check on x86-64). FEAT_PAuth_LR's second modifier
+    (`PSTATE.PACM`) is excluded: the library never sets it, `docs/ASM.md`
+    says so, and the frame contracts assume it is clear. Otherwise the bit is omitted
     (signing without the bit is allowed) and the checker reports why;
   - PIC and PIE output never needs text relocations.
 - **Debug information.** CFI is derived from the frame description (see
@@ -706,7 +710,12 @@ layout (stage B), then allocate registers and stack (stage C).
   once: a union of two `float[3]` is an HFA of three `float`s), and whose
   size after layout equals the base type's size times that member count
   (so the same union aligned to 16 as a whole, 16 bytes long, is not an
-  HFA), stays an HFA whatever its size, so a `struct` of three
+  HFA). Each union alternative must itself be homogeneous, without
+  internal padding, before the alternatives' members are combined: a
+  union of `double[2]` and `struct { double a; _Alignas(16) double b;
+  double c; }` is 32 bytes with four distinct `double` offsets, but its
+  second alternative has a hole, so it is not an HFA. An HFA stays one
+  whatever its size, so a `struct` of three
   `double`s goes in `d0`–`d2` and is returned there. Only then do the
   size rules apply to other composites: larger than 16 bytes, passed by
   reference to a copy the caller makes, and returned through memory
@@ -1071,7 +1080,10 @@ Prove these with it:
   AAELF64 defines it: `Page(S + A) − Page(P)` for a direct `adrp`, and
   the page of the GOT slot or TLS descriptor for `:got:`, `:gottprel:`
   and `:tlsdesc:` (so a preemptible symbol far away in another DSO is
-  fine when its slot is in range). Every such delta lies in
+  fine when its slot is in range). The GOT, initial-exec and
+  descriptor kinds (and their `:lo12:` companions) require a zero
+  addend, as AAELF64's `GDAT`, `GTPREL` and `GTLSDESC` operations do,
+  and the checker rejects a nonzero one. Every such delta lies in
   [−2^32, 2^32) and every 32-bit PC-relative word in range, given the
   checker's facts about each reference's addend and the layout spans;
   every branch meets its range or veneer condition; and every `:lo12:`
