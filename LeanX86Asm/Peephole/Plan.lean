@@ -83,6 +83,11 @@ def Kind.inWindow : Kind → Bool
   | .run _ | .jcc .. | .jmp _ => true
   | .label _ | .stop => false
 
+/-- The label a jump kind jumps to. -/
+def Kind.target : Kind → Option Label
+  | .jcc _ l | .jmp l => some l
+  | _ => none
+
 /-- A source operand the pass understands. -/
 def srcOf {w : Width} : Operand w → Option (Src w)
   | .regOrMem (.reg r) => some (.reg r)

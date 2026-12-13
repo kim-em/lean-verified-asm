@@ -17,7 +17,7 @@ public import LeanX86Asm.Peephole.Rules
   (`KindLive`; for a stop, that the flags live at a stop, `stopLive`, are live), and for a jump to a
   label `l`, that the certificate's index of `l` is where `l` is;
 * every rewritten window: it is not empty, its old and new directives are window kinds that
-  `classify` gives back, the rule (`rewrite`) produces the new window from the flags live after the
+  `classify` gives back, the new jumps' labels have their index where they are, the rule (`rewrite`) produces the new window from the flags live after the
   old one and the directive after it, and a label right after the window has its index there.
 
 `Plan.Valid` states the same facts as propositions, and `Plan.ok_valid` derives them from the
@@ -64,6 +64,7 @@ structure RwCond (cfg : Config) (p : _root_.Program) (L : Nat → Flags) (idx : 
   newWin : ∀ K ∈ new, K.inWindow = true
   oldKind : ∀ K ∈ old, classify (labelSet p).contains K.toDirective = K
   newKind : ∀ K ∈ new, classify (labelSet p).contains K.toDirective = K
+  newTarget : ∀ K ∈ new, ∀ l, K.target = some l → p[idx l]? = some (.label l)
   rule : rewrite cfg old (L (o + old.length)) p[o + old.length]? = some new
   next : ∀ l, p[o + old.length]? = some (.label l) → idx l = o + old.length
 
@@ -73,6 +74,9 @@ def rwCheck (cfg : Config) (a : Array Directive) (mem : Label → Bool) (L : Nat
   !old.isEmpty && old.all Kind.inWindow && new.all Kind.inWindow &&
   old.all (fun K => classify mem K.toDirective == K) &&
   new.all (fun K => classify mem K.toDirective == K) &&
+  new.all (fun K => match K.target with
+    | some l => decide (a[idx l]? = some (.label l))
+    | none => true) &&
   rewrite cfg old (L (o + old.length)) a[o + old.length]? == some new &&
   (match a[o + old.length]? with
    | some (.label l) => idx l == o + old.length
@@ -124,8 +128,11 @@ theorem rwCheck_cond {cfg : Config} {p : _root_.Program} {L : Nat → Flags} {id
     RwCond cfg p L idx o old new := by
   simp only [rwCheck, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff,
     List.all_eq_true, beq_iff_eq, List.getElem?_toArray] at h
-  obtain ⟨⟨⟨⟨⟨⟨hne, ho⟩, hn⟩, hok⟩, hnk⟩, hr⟩, hl⟩ := h
-  refine ⟨hne, ho, hn, hok, hnk, hr, fun l hl' => ?_⟩
+  obtain ⟨⟨⟨⟨⟨⟨⟨hne, ho⟩, hn⟩, hok⟩, hnk⟩, ht⟩, hr⟩, hl⟩ := h
+  refine ⟨hne, ho, hn, hok, hnk, fun K hK l hKl => ?_, hr, fun l hl' => ?_⟩
+  · have := ht K hK
+    rw [hKl] at this
+    simpa using this
   rw [hl'] at hl
   exact eq_of_beq hl
 
