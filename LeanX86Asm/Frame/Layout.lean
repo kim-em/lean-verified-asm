@@ -203,23 +203,32 @@ def rzSize : Nat :=
   let c := (8 + 8 * cfg.saves) % A
   alignUp (cfg.slotArea + c) A - c
 
-/-- The frame is kept in the red zone: a leaf, with a frame of at most 128 bytes, no dynamic area
-and no over-aligned slots. `%rsp` is not adjusted for the slots. -/
+/-- The frame is kept in the red zone: a leaf, with a frame of at most 128 bytes, no dynamic area,
+no over-aligned slots and no stack protector. `%rsp` is not adjusted for the slots. -/
 def useRedZone : Bool :=
-  cfg.redZone && cfg.leaf && !cfg.dynamic && !cfg.overAligned && decide (cfg.rzSize ≤ 128)
+  cfg.redZone && cfg.leaf && !cfg.dynamic && !cfg.overAligned && !cfg.stackProtector &&
+    decide (cfg.rzSize ≤ 128)
+
+/-- The offset of the stack-protector canary from the slot area base: the first 8-byte aligned
+offset above every slot. -/
+def canaryOffset : Nat := alignUp cfg.slotArea 8
+
+/-- The bytes the frame's own data spans from the slot area base: the slots, and with a stack
+protector the canary above them. -/
+def extent : Nat := if cfg.stackProtector then cfg.canaryOffset + 8 else cfg.slotArea
 
 /-- The bytes below the save area:
 * in the red zone, `rzSize`, the exact aligned extent of the slots;
-* nothing for a leaf without slots;
-* with realignment, the slot area rounded up to the largest alignment (the prologue rounds
+* nothing for an unprotected leaf without slots;
+* with realignment, the `extent` rounded up to the largest alignment (the prologue rounds
   `%rsp` down to that alignment before allocating);
-* otherwise the slot area padded so that the base is 16-byte aligned
+* otherwise the `extent` padded so that the base is 16-byte aligned
   (`8 * saves + frameSize ≡ 8 mod 16`). -/
 def frameSize : Nat :=
   if cfg.useRedZone then cfg.rzSize
-  else if cfg.leaf && cfg.slots.isEmpty then 0
-  else if cfg.realign then alignUp cfg.slotArea (2 ^ cfg.maxLog2Align)
-  else alignUp cfg.slotArea 16 + (if cfg.saves % 2 = 0 then 8 else 0)
+  else if cfg.leaf && cfg.slots.isEmpty && !cfg.stackProtector then 0
+  else if cfg.realign then alignUp cfg.extent (2 ^ cfg.maxLog2Align)
+  else alignUp cfg.extent 16 + (if cfg.saves % 2 = 0 then 8 else 0)
 
 /-- `%rsp` is moved down by `frameSize` in the prologue. -/
 def allocates : Bool := !cfg.useRedZone && cfg.frameSize != 0
@@ -307,21 +316,69 @@ theorem rzSize_mod : (8 + 8 * cfg.saves + cfg.rzSize) % 2 ^ cfg.maxLog2Align = 0
   exact Nat.mul_mod_right _ _
 
 /-- **The slot area lies within the frame.** -/
-theorem slotArea_le : cfg.slotArea ≤ cfg.frameSize := by
+theorem slotArea_le_extent : cfg.slotArea ≤ cfg.extent := by
+  unfold extent canaryOffset
+  split
+  · exact Nat.le_trans (le_alignUp _ (by decide)) (Nat.le_add_right _ _)
+  · exact Nat.le_refl _
+
+theorem extent_le : cfg.extent ≤ cfg.frameSize ∨ cfg.useRedZone = true := by
   unfold frameSize
   split
-  · exact cfg.rzSize_ge
+  · exact .inr ‹_›
+  refine .inl ?_
   split
   · rename_i h
-    simp only [Bool.and_eq_true, List.isEmpty_iff] at h
-    simp [slotArea, order, h.2, placeEnd]
+    simp only [Bool.and_eq_true, List.isEmpty_iff, Bool.not_eq_true'] at h
+    simp [extent, slotArea, order, h.1.2, h.2, placeEnd]
   split
   · exact le_alignUp _ (Nat.two_pow_pos _)
   · exact Nat.le_trans (le_alignUp _ (by decide)) (Nat.le_add_right _ _)
 
+theorem slotArea_le : cfg.slotArea ≤ cfg.frameSize := by
+  rcases cfg.extent_le with h | h
+  · exact Nat.le_trans cfg.slotArea_le_extent h
+  · simp only [frameSize, h, ↓reduceIte]; exact cfg.rzSize_ge
+
 theorem slot_within_frame {i : Nat} (hi : i < cfg.slots.length) :
     cfg.offset i + (slotAt cfg.slots i).size ≤ cfg.frameSize :=
   Nat.le_trans (cfg.slot_within hi) cfg.slotArea_le
+
+/-! ### The stack-protector canary -/
+
+/-- **The canary is above every slot.** -/
+theorem slot_below_canary {i : Nat} (hi : i < cfg.slots.length) :
+    cfg.offset i + (slotAt cfg.slots i).size ≤ cfg.canaryOffset :=
+  Nat.le_trans (cfg.slot_within hi) (le_alignUp _ (by decide))
+
+/-- The canary slot is 8-byte aligned (from an 8-byte aligned base). -/
+theorem canary_aligned : cfg.canaryOffset % 8 = 0 := alignUp_mod _ _
+
+/-- **The canary is inside the frame**, below the saved registers: its 8 bytes end at or below
+`frameSize`, the end of the slot area (where the save area starts). -/
+theorem canary_within (hsp : cfg.stackProtector = true) :
+    cfg.canaryOffset + 8 ≤ cfg.frameSize := by
+  have hrz : cfg.useRedZone = false := by simp [useRedZone, hsp]
+  rcases cfg.extent_le with h | h
+  · simpa [extent, hsp] using h
+  · rw [hrz] at h; cases h
+
+/-- **The canary lies between the locals and the return address.** For a frame entered with the
+return address at `E` (so the slot area base is `B = E - frameBytes`, without realignment), every
+slot ends at or below the canary, and the canary ends at or below the saved registers, which end
+at the return address: `B + offset i + size ≤ B + canaryOffset < B + canaryOffset + 8 ≤
+E - 8 * saves ≤ E`. A contiguous overflow of a local towards higher addresses therefore
+overwrites the canary before any saved register or the return address. -/
+theorem canary_between (hsp : cfg.stackProtector = true) {E : Nat} (hle : cfg.frameBytes ≤ E)
+    {i : Nat} (hi : i < cfg.slots.length) :
+    (E - cfg.frameBytes) + cfg.offset i + (slotAt cfg.slots i).size ≤
+        (E - cfg.frameBytes) + cfg.canaryOffset ∧
+      (E - cfg.frameBytes) + cfg.canaryOffset + 8 ≤ E - 8 * cfg.saves ∧
+      E - 8 * cfg.saves ≤ E := by
+  have h1 := cfg.slot_below_canary hi
+  have h2 := cfg.canary_within hsp
+  have h3 : cfg.frameBytes = 8 * cfg.saves + cfg.frameSize := rfl
+  omega
 
 theorem slot_log2Align_le {i : Nat} (hi : i < cfg.slots.length) :
     (slotAt cfg.slots i).log2Align ≤ cfg.maxLog2Align := by
@@ -358,12 +415,25 @@ the saves and the frame take `8 mod 16` bytes, so with `%rsp ≡ 8 (mod 16)` on 
 a multiple of 16. -/
 theorem frame_aligned (hrz : cfg.useRedZone = false) (hre : cfg.realign = false)
     (h : cfg.leaf = false ∨ cfg.slots ≠ []) : cfg.frameBytes % 16 = 8 := by
-  have hm := alignUp_mod cfg.slotArea 16
-  have hfs : cfg.frameSize = alignUp cfg.slotArea 16 + (if cfg.saves % 2 = 0 then 8 else 0) := by
-    have hc : (cfg.leaf && cfg.slots.isEmpty) = false := by
+  have hm := alignUp_mod cfg.extent 16
+  have hfs : cfg.frameSize = alignUp cfg.extent 16 + (if cfg.saves % 2 = 0 then 8 else 0) := by
+    have hc : (cfg.leaf && cfg.slots.isEmpty && !cfg.stackProtector) = false := by
       rcases h with h | h
       · simp [h]
       · simp [h]
+    unfold frameSize
+    simp only [hrz, hc, hre, Bool.false_eq_true, ↓reduceIte]
+  rw [frameBytes, hfs]
+  split <;> omega
+
+/-- **A protected frame is aligned**, leaf or not: outside realignment, `8 * saves + frameSize ≡
+8 (mod 16)`, so the body's `%rsp` (and the failure call) is 16-byte aligned. -/
+theorem frame_aligned_sp (hsp : cfg.stackProtector = true) (hre : cfg.realign = false) :
+    cfg.frameBytes % 16 = 8 := by
+  have hrz : cfg.useRedZone = false := by simp [useRedZone, hsp]
+  have hm := alignUp_mod cfg.extent 16
+  have hfs : cfg.frameSize = alignUp cfg.extent 16 + (if cfg.saves % 2 = 0 then 8 else 0) := by
+    have hc : (cfg.leaf && cfg.slots.isEmpty && !cfg.stackProtector) = false := by simp [hsp]
     unfold frameSize
     simp only [hrz, hc, hre, Bool.false_eq_true, ↓reduceIte]
   rw [frameBytes, hfs]
@@ -382,7 +452,7 @@ below `%rsp`. -/
 theorem redZone_fits (h : cfg.useRedZone = true) : cfg.leaf = true ∧ cfg.frameSize ≤ 128 := by
   have h' := h
   simp only [useRedZone, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h'
-  refine ⟨h'.1.1.1.2, ?_⟩
+  refine ⟨h'.1.1.1.1.2, ?_⟩
   simp only [frameSize, h, ↓reduceIte]
   exact h'.2
 
@@ -396,7 +466,7 @@ theorem rz_base_aligned (h : cfg.useRedZone = true) {E : Nat} (hE : E % 16 = 8)
   have hfs : cfg.frameBytes = 8 * cfg.saves + cfg.rzSize := by
     simp only [frameBytes, frameSize, h, ↓reduceIte]
   have hm := cfg.rzSize_mod
-  have hk : cfg.maxLog2Align ≤ 4 := h'.1.2
+  have hk : cfg.maxLog2Align ≤ 4 := h'.1.1.2
   rw [hfs] at hle ⊢
   have hA : 2 ^ cfg.maxLog2Align ∣ 16 := by
     have := Nat.pow_dvd_pow 2 hk; simpa using this

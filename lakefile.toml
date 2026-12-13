@@ -91,6 +91,14 @@ srcDir = "tests"
 name = "BlockTests"
 srcDir = "tests"
 
+[[lean_lib]]
+name = "HardeningTests"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "BlockInvariantsTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "frames-gen"
 root = "FramesGen"
@@ -138,4 +146,14 @@ srcDir = "tests"
 [[lean_exe]]
 name = "tls-gen"
 root = "TlsGen"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "dynstack-gen"
+root = "DynStackGen"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "hardening-gen"
+root = "HardeningGen"
 srcDir = "tests"

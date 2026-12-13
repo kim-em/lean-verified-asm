@@ -7,6 +7,8 @@ import Encoding.Unit
 import CallTests
 import BuiltinTests
 import BlockTests
+import HardeningTests
+import BlockInvariantsTests
 import JsonTests
 
 /-!
@@ -103,16 +105,27 @@ def frameTests : TestM Unit := do
   check "mark: out of range" <| !isOk (withChecked dyn (mark · 3))
   check "release: out of range" <| !isOk (withChecked dyn (release · 7))
   check "mark: static frame" <| !isOk (withChecked { slots := [{ size := 8 }] } (mark · 0))
-  check "dynAlloc: valid" <| isOk (withChecked dyn (dynAlloc · .r10 .r11 ".L" 5))
-  check "dynAlloc: %rbp destination" <| !isOk (withChecked dyn (dynAlloc · .r10 .rbp ".L"))
-  check "dynAlloc: %rsp destination" <| !isOk (withChecked dyn (dynAlloc · .r10 .rsp ".L"))
-  check "dynAlloc: same registers" <| !isOk (withChecked dyn (dynAlloc · .r10 .r10 ".L"))
-  check "dynAlloc: alignment" <| !isOk (withChecked dyn (dynAlloc · .r10 .r11 ".L" 31))
+  check "dynAlloc: valid" <| isOk (withChecked dyn (dynAlloc · (.reg .r10) .r11 ".L" 5))
+  check "dynAlloc: %rbp destination" <| !isOk (withChecked dyn (dynAlloc · (.reg .r10) .rbp ".L"))
+  check "dynAlloc: %rsp destination" <| !isOk (withChecked dyn (dynAlloc · (.reg .r10) .rsp ".L"))
+  check "dynAlloc: same registers" <| isOk (withChecked dyn (dynAlloc · (.reg .r10) .r10 ".L"))
+  check "dynAlloc: scratch size" <| !isOk (withChecked dyn (dynAlloc · (.reg .r11) .rax ".L"))
+  check "dynAlloc: %rsp size" <| !isOk (withChecked dyn (dynAlloc · (.reg .rsp) .rax ".L"))
+  check "dynAlloc: constant" <| isOk (withChecked dyn (dynAlloc · (.imm 100000) .rax ".L"))
+  check "dynAlloc: large constant" <| !isOk (withChecked dyn (dynAlloc · (.imm (2 ^ 31)) .rax ".L"))
+  check "dynAlloc: alignment" <| !isOk (withChecked dyn (dynAlloc · (.reg .r10) .r11 ".L" 31))
+  -- `Frame.alloca` needs `FrameConfig.alloca`, which refuses marks and releases.
+  let dynA := { dyn with alloca := true }
+  check "alloca: needs FrameConfig.alloca" <| !isOk (withChecked dyn (alloca · (.reg .r10) .rax ".L"))
+  check "alloca: valid" <| isOk (withChecked dynA (alloca · (.reg .r10) .rax ".L"))
+  check "alloca: dynAlloc mixes" <| isOk (withChecked dynA (dynAlloc · (.reg .r10) .rax ".L"))
+  check "mark: alloca frame" <| !isOk (withChecked dynA (mark · 0))
+  check "release: alloca frame" <| !isOk (withChecked dynA (release · 0))
   check "checked: rejects" <|
     !isOk ({ dynamic := true, slots := [{ size := 8, log2Align := 5 }] } : FrameConfig).checked
   check "checked: accepts" <| isOk dyn.checked
   -- The allocation checks for wraparound (`jb` to a `ud2`) before %rsp moves.
-  check "dynAlloc: overflow trap" <| match withChecked dyn (dynAlloc · .r10 .r11 ".L") with
+  check "dynAlloc: overflow trap" <| match withChecked dyn (dynAlloc · (.reg .r10) .r11 ".L") with
     | .ok f => hasInstr f.prog (· matches .regular _ _ .ud2 _) &&
         hasInstr f.prog (· matches .regular _ _ (.jcc .c _) _)
     | .error _ => false
@@ -229,8 +242,12 @@ def main : IO UInt32 := do
   let ((), callFailures) ← CallTests.run.run #[]
   let ((), builtinFailures) ← BuiltinTests.run_.run #[]
   let ((), blockFailures) ← BlockTests.run.run #[]
+  let ((), hardeningFailures) ← HardeningTests.run.run #[]
+  let ((), invariantFailures) ← BlockInvariantsTests.run.run #[]
   let failures := failures ++
-    (callFailures ++ builtinFailures ++ blockFailures).map ({ name := ·, msg := "" }) ++
+    (callFailures ++ builtinFailures ++ blockFailures ++ hardeningFailures ++
+      invariantFailures).map
+      ({ name := ·, msg := "" }) ++
     (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"

@@ -97,12 +97,15 @@ class State:
     forgotten at every call. Globals are not on the stack, so stores to them leave `mem` alone.
     """
 
-    def __init__(self, regs, holds, mem, glob=None, borrow=False):
+    def __init__(self, regs, holds, mem, glob=None, borrow=False, nonzero=False):
         self.regs, self.holds, self.mem = regs, holds, mem
         self.glob = glob if glob is not None else {}
         # The last instruction was a subtraction that certainly borrowed (so a following `jb`
         # is certainly taken).
         self.borrow = borrow
+        # The last instruction was an addition or subtraction whose result is certainly not
+        # zero (so a following `je` is never taken: `dynAlloc`'s skip of a zero distance).
+        self.nonzero = nonzero
 
     @property
     def rsp(self):
@@ -114,7 +117,7 @@ class State:
 
     def copy(self):
         return State(dict(self.regs), set(self.holds), dict(self.mem), dict(self.glob),
-                     self.borrow)
+                     self.borrow, self.nonzero)
 
     def join(self, other):
         regs = {r: val_join(self.regs.get(r), other.regs.get(r)) for r in GPRS}
@@ -128,11 +131,12 @@ class State:
                 if j is not None:
                     mem[k] = ("val", j)
         glob = {k: v for k, v in self.glob.items() if other.glob.get(k) == v}
-        return State(regs, self.holds & other.holds, mem, glob, self.borrow and other.borrow)
+        return State(regs, self.holds & other.holds, mem, glob, self.borrow and other.borrow,
+                     self.nonzero and other.nonzero)
 
     def same(self, other):
-        return (self.regs, self.holds, self.mem, self.glob, self.borrow) == (
-            other.regs, other.holds, other.mem, other.glob, other.borrow)
+        return (self.regs, self.holds, self.mem, self.glob, self.borrow, self.nonzero) == (
+            other.regs, other.holds, other.mem, other.glob, other.borrow, other.nonzero)
 
 
 RA = "return address"
@@ -153,17 +157,79 @@ def parse_int(text):
     return -value if neg else value
 
 
-def disassemble(exe):
-    """Return {function: [(addr, mnemonic, operands)]} for the generated functions."""
+def generated(name):
+    return name.startswith("gen_f") or name in ("gen_ovf0", "gen_ovf1")
+
+
+# Instruction prefixes objdump prints as separate tokens. They do not change what these
+# instructions do to the tracked state, except `addr32`, which is only stripped before a
+# `call` or `jmp` (where ld writes it when it relaxes a GOT call to a direct one).
+PREFIXES = ("notrack", "bnd", "data16", "cs", "ds")
+CALL_RELOCS = ("R_X86_64_PLT32", "R_X86_64_PC32", "R_X86_64_GOTPCRELX",
+               "R_X86_64_REX_GOTPCRELX", "R_X86_64_GOTPCREL")
+
+
+def strip_prefixes(mnem, rest):
+    while True:
+        if mnem in PREFIXES or (mnem == "addr32" and re.match(r"(call|jmp)", rest)):
+            parts = rest.split(None, 1)
+            if not parts:
+                return mnem, rest
+            mnem, rest = parts[0], parts[1] if len(parts) > 1 else ""
+        else:
+            return mnem, rest
+
+
+def call_relocs(obj):
+    """{(function, offset): symbol} for the calls of the generated functions in the object file
+    `obj`, from its relocations: a call's callee is the symbol of a call relocation (PC32,
+    PLT32, or GOTPCREL[X] for a call through the GOT slot) with addend -4 in it, provided the
+    call as assembled is direct (`call f`, `call f@PLT`) or exactly `call *f@GOTPCREL(%rip)`:
+    no `addr32` prefix, no `%eip` (whose truncated slot address need not be `f`'s), no segment
+    or other operand. This is the callee as assembled, which the linker's relaxations
+    (`addr32 call f`) keep."""
+    out = subprocess.run(["objdump", "-dr", "--no-show-raw-insn", obj],
+                         check=True, capture_output=True, text=True).stdout
+    callees, cur, start, last = {}, None, 0, None
+    for line in out.splitlines():
+        m = re.match(r"^([0-9a-f]+) <(.*)>:$", line)
+        if m:
+            cur = m.group(2) if generated(m.group(2)) else None
+            start, last = int(m.group(1), 16), None
+            continue
+        if cur is None:
+            continue
+        r = re.match(r"^\s+[0-9a-f]+:\s+(R_X86_64_\w+)\s+(\S+)$", line)
+        if r:
+            sym = re.fullmatch(r"([A-Za-z_.][\w.]*)-0x4", r.group(2))
+            if last is not None and last[1] and r.group(1) in CALL_RELOCS and sym:
+                callees[(cur, last[0])] = sym.group(1)
+            continue
+        m = re.match(r"^\s+([0-9a-f]+):\s+(\S+)\s*(.*)$", line)
+        if m:
+            raw = m.group(2) + " " + m.group(3).split("#")[0]
+            mnem, ops = strip_prefixes(m.group(2), m.group(3).split("#")[0].strip())
+            named = mnem.startswith("call") and "addr32" not in raw.split() and (
+                re.fullmatch(r"[0-9a-f]+(\s+<[^>]*>)?", ops) is not None
+                or re.fullmatch(r"\*(0x0)?\(%rip\)", ops) is not None)
+            last = (int(m.group(1), 16) - start, named)
+    return callees
+
+
+def disassemble(exe, callees):
+    """Return {function: [(addr, mnemonic, operands)]} for the generated functions. A call's
+    operands end with `;callee=f` when the object file's relocations name its callee
+    (`call_relocs`)."""
     out = subprocess.run(
         ["objdump", "-d", "--no-show-raw-insn", exe],
         check=True, capture_output=True, text=True).stdout
-    funcs, cur = {}, None
+    funcs, cur, start = {}, None, 0
     for line in out.splitlines():
         m = re.match(r"^([0-9a-f]+) <(.*)>:$", line)
         if m:
             name = m.group(2)
-            cur = name if name.startswith("gen_f") or name in ("gen_ovf0", "gen_ovf1") else None
+            cur = name if generated(name) else None
+            start = int(m.group(1), 16)
             if cur:
                 funcs[cur] = []
             continue
@@ -172,6 +238,7 @@ def disassemble(exe):
         m = re.match(r"^\s+([0-9a-f]+):\s+(\S+)\s*(.*)$", line)
         if m:
             text = m.group(3)
+            mnem, text = strip_prefixes(m.group(2), text)
             ops = text.split("#")[0].strip()
             # A %rip-relative operand: `@ADDR(%rip)`, with the effective address from objdump's
             # comment, so stores to C globals can be tracked by address. Without the comment
@@ -179,7 +246,11 @@ def disassemble(exe):
             eff = re.search(r"#\s*([0-9a-f]+) <", text)
             if eff and "(%rip)" in ops:
                 ops = re.sub(r"-?(?:0x)?[0-9a-f]*\(%rip\)", "@" + eff.group(1) + "(%rip)", ops)
-            funcs[cur].append((int(m.group(1), 16), m.group(2), ops))
+            addr = int(m.group(1), 16)
+            callee = callees.get((cur, addr - start))
+            if mnem.startswith("call") and callee:
+                ops += f" ;callee={callee}"
+            funcs[cur].append((addr, mnem, ops))
     return funcs
 
 
@@ -324,11 +395,13 @@ def signed64(v):
 
 
 def step(st, mnem, ops, errors, where):
-    """Apply one instruction to the state (in place). Returns False after ret/jmp.
+    """Apply one instruction to the state (in place). Returns False after ret/jmp (and the
+    noreturn call to `__stack_chk_fail`).
 
     Words that may be below the stack pointer are dead (a signal handler may overwrite them),
     so only words at or above its upper bound are kept (none, if that is unknown)."""
     st.borrow = False
+    st.nonzero = False
     falls = step_raw(st, mnem, ops, errors, where)
     keep_above(st, 0)
     return falls
@@ -464,13 +537,19 @@ def step_raw(st, mnem, ops, errors, where):
     if mnem.startswith("jmp"):
         return False
     if mnem.startswith("call"):
+        # The callee named by the relocations (`call_relocs`), if any.
+        callee = re.search(r";callee=(\S+)$", ops)
+        callee = callee.group(1) if callee else None
+        # `__stack_chk_fail` (the stack protector's failure call; this exact name, direct or
+        # through the PLT or the GOT) does not return.
+        if callee == "__stack_chk_fail":
+            return False
         # The callee returns with %rsp restored; it pushes the return address below %rsp, may
         # write its stack arguments (8 * n bytes at %rsp: the driver's frames_helper{n} takes
         # n), and may change the caller-saved registers and the C globals. Only the words at
         # or above %rsp's upper bound plus the argument area are known to survive (none for
         # another callee, whose arguments are unknown).
-        callee = re.search(r"<(\w+)>", ops)
-        m = re.fullmatch(r"frames_helper(\d)", callee.group(1)) if callee else None
+        m = re.fullmatch(r"frames_helper(\d)", callee) if callee else None
         if m:
             keep_above(st, 8 * int(m.group(1)))
         else:
@@ -554,6 +633,12 @@ def step_raw(st, mnem, ops, errors, where):
                         return True
                 elif base == "add" and cur[0] == "neg" and src == "%rsp":
                     new = ("dist", cur[1], cur[2])
+                    # Its value is %rsp - CFA + x, so in [r_lo + lo, r_hi + hi] for
+                    # %rsp = CFA + r, r in [r_lo, r_hi].
+                    sp = st.regs.get("rsp")
+                    if sp is not None and sp[0] == "cfa" and (sp[1] + cur[1] > 0
+                                                              or sp[2] + cur[2] < 0):
+                        st.nonzero = True
                 elif base == "sub" and reg == "rsp" and sv[0] == "dist":
                     new = ("cfa", -sv[2], -sv[1])  # %rsp - (%rsp - CFA + x) = CFA - x
                 elif cur[0] == sv[0] and base == "sub" and cur[0] in ("cfa", "neg"):
@@ -642,7 +727,9 @@ def check_function(name, insns, fdes):
         succs = []
         if falls and i + 1 < len(insns):
             succs.append(insns[i + 1][0])
-        if mnem.startswith("j"):
+        if mnem == "je" and states[addr].nonzero:
+            pass  # the result before it is certainly not zero: never taken
+        elif mnem.startswith("j"):
             m = re.match(r"^([0-9a-f]+)\b", ops)
             if m:
                 target = int(m.group(1), 16)
@@ -667,8 +754,10 @@ def check_function(name, insns, fdes):
 
 
 def main():
-    exe = sys.argv[1]
-    funcs = disassemble(exe)
+    if len(sys.argv) != 3:
+        sys.exit("usage: check_cfi.py EXE OBJ (OBJ: the generated functions' object file)")
+    exe, obj = sys.argv[1], sys.argv[2]
+    funcs = disassemble(exe, call_relocs(obj))
     fdes = unwind_rows(exe)
     errors = []
     for name, insns in sorted(funcs.items()):

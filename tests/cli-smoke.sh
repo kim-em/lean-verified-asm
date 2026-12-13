@@ -24,7 +24,8 @@ good=tests/json/valid/hello.json
 expect 0 "$good" -o "$tmp/out.s" --pie
 expect 2 "$good" -o "$tmp/out.s" --peephole
 expect 2 "$good" -o "$tmp/out.s" --emit=obj
-expect 2 "$good" -o "$tmp/out.s" --stack-protector
+expect 4 "$good" -o "$tmp/out.s" --stack-protector
+expect 0 tests/json/valid/protected.json -o "$tmp/out.s" --stack-protector
 expect 0 "$good" -o "$tmp/out.s" --emit=asm
 expect 4 tests/json/invalid/undefined_label.json -o "$tmp/out.s"
 expect 5 "$good" -o "$tmp/no/such/dir/out.s"

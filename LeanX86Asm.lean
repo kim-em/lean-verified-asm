@@ -20,6 +20,7 @@ import LeanX86Asm.Program.X86
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Program.CodeModel
 import LeanX86Asm.Program.LandingPads
+import LeanX86Asm.Program.Hardening
 import LeanX86Asm.Feature
 import LeanX86Asm.Encode.Basic
 import LeanX86Asm.Encode.NormInstr
@@ -59,6 +60,8 @@ import LeanX86Asm.Frame.Layout
 import LeanX86Asm.Frame.Code
 import LeanX86Asm.Frame.Spec
 import LeanX86Asm.Frame.Body
+import LeanX86Asm.Frame.Dynamic
+import LeanX86Asm.Frame.Protector
 import LeanX86Asm.Frame.CallExample
 import LeanX86Asm.Guarded
 import LeanX86Asm.Step

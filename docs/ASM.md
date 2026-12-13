@@ -278,12 +278,13 @@ The output is, in order:
 6. with `cet`, `Arch.cetNote`; for x86-64 a `.note.gnu.property` section (`"a",@note`, 8-byte
    aligned) holding one `NT_GNU_PROPERTY_TYPE_0` note owned by `GNU` with the property
    `GNU_PROPERTY_X86_FEATURE_1_AND` (`0xc0000002`, 4 bytes, padded to 8) whose value is IBT
-   (bit 0).
+   (bit 0), plus SHSTK (bit 1) when `PrintOptions.shstk`.
 
-SHSTK (bit 1) is never declared: the plan requires the checker to establish that every function
-is shadow-stack compatible, and that check is milestone 11 work. Some `as` builds also add their
-own "x86 ISA used" property note to the same section, so the object then holds two property
-notes.
+`Interface.print` sets `shstk` exactly when the shadow-stack check finds every function
+compatible (`Hardening.shstkCompatible`, see "Hardening"). Some `as` builds also add their own
+"x86 ISA used" property note to the same section, so the object then holds two property notes.
+The linker ANDs the property over its inputs, so one object without it (C compiled without
+`-fcf-protection`) clears IBT and SHSTK in the output.
 
 The printer does not check the program; it is faithful on programs `Program.check` accepts.
 
@@ -908,8 +909,197 @@ are no `R_X86_64_32S` relocations under `pie` or `pic`, and every PC-relative fi
 
 Frames (`FrameConfig`, `Frame.layout`, the red zone, `Frame.enter`/`Frame.leave`, the frame
 invariant, CFI, the dynamic area) are specified in [`FRAMES.md`](FRAMES.md), and the calling
-convention (`Call.classify`, varargs) in [`CALLS.md`](CALLS.md). The stack protector is
-milestone 11.
+convention (`Call.classify`, varargs) in [`CALLS.md`](CALLS.md). The stack protector's layout
+and code are in `FRAMES.md` too; the dynamic area and the protector are building blocks below.
+
+## Hardening
+
+`LeanX86Asm.Program.Hardening` has two syntactic checks of a whole program.
+
+**Shadow-stack compatibility** (`shstkIssues`, `shstkCompatible`), for the SHSTK bit of the CET
+note. With a shadow stack, every `ret` faults unless the return address it pops equals the one
+its `call` pushed, so a function is compatible when it returns only to its caller. The check
+decides whether the bit may be set, so it is sound and deliberately conservative: whenever it
+cannot establish compatibility it reports an issue and the bit stays off. SHSTK is an opt-in
+optimisation, so the check stays small: a form it cannot justify simply turns the bit off, and
+the forms that do are listed below. It is an abstract interpretation of `%rsp` over each code
+section (the section's entries concatenated in program order, as `as` assembles them, so a
+fall-through crosses entries), from every function entry (a label of a function, global or
+weak symbol in code, or a `.cfi_startproc`) at `d = 8`.
+
+The state at a program point: `d`, the distance from `%rsp` up to the CFA, when known; `lo`, a
+lower bound on it (when `d` is unknown); whether `%rbp` is a frame pointer (`%rbp = CFA - 16`,
+the caller's `%rbp` saved there); the marks (`movq %rsp, m`) known intact, with the depth
+they saved; the slot known to hold the stack-protector canary; and a register known to be below
+a bound (`cmpq $N, %r; jb` taken). The rules, each of which refuses (an issue, so no SHSTK)
+when it does not hold:
+
+1. **Moves of `%rsp`.** Only the frame's own operations: `push`/`pop` (`d ± 8`; a `pop` at
+   `d = 8`, or at an unknown depth with `lo < 16`, would pop the return address, and a `pop` or
+   `push` with no lower bound is refused), `subq $k, %rsp`, `addq $k, %rsp` (which must stay at
+   least 8 below the CFA: `d - k ≥ 8`, or `lo - k ≥ 8`), and with a frame pointer `andq $k,
+   %rsp` (`d` unknown, `lo` kept), `subq %r, %rsp` (`lo` kept only when `%r` is below a known
+   bound, which rules out a wrap-around; otherwise no bound), a release `movq m(%rbp), %rsp`
+   (the mark's saved depth if the mark is known intact, else no bound), `leaq k(%rbp), %rsp`,
+   `movq %rbp, %rsp` and `leave` (`d` known again). Any other write of `%rsp` (`mov`, `xchg`, a
+   `pop %rsp`, arithmetic without a frame pointer, a load from other memory) is stack switching
+   or `longjmp`-like and refused.
+2. **Returns and tail calls.** `ret` needs `d = 8`; so does a direct jump to a function entry or
+   to a name outside the code (a tail call). A direct jump to a label of another section that
+   is not a function entry is refused.
+3. **Stores.** No explicit memory destination of any instruction (every scalar destination,
+   `cmpxchg16b` (16 bytes), every vector store at its width, `movss` 4 bytes, `movsd` 8, the SHA
+   instructions 16) may overlap the return-address slot `CFA - 8`. From `%rsp` at a known `d`
+   the overlap is exact; at an unknown depth a store is accepted only when it lies wholly below
+   the slot for every depth `≥ lo` (with no `lo`, never); from `%rbp` with a frame pointer the
+   overlap is exact; a store with `%rsp` or the frame pointer as base and an index register, or
+   a non-constant displacement, is refused. The same test, against the mark's slot or the
+   canary's, drops a mark or the canary fact.
+4. **Stores the check does not model**, refused wherever they are: `pop` to memory, `bts`,
+   `btr` and `btc` to memory with a register bit offset (the offset can reach any address), and
+   any store at a 32- or 16-bit address size, the implicit destination of `stos` and `movs`
+   (with `rep` or not) included. Each also forgets every mark and the canary (so
+   under `--stack-protector` the next `ret` is refused too).
+5. **Pointers to the return address's slot.** A `lea` from `%rsp` (or the frame pointer) whose
+   address may lie in the slot (by the same overlap test, so an indexed one or one at an
+   unknown depth not known to be below the slot is refused, and any at a narrow address size),
+   and a copy of `%rsp` as a value (`mov %rsp, x`, `push %rsp`) while `%rsp` may point at the
+   slot (`d = 8`, or an unknown depth not known to be above 8), are refused (that is how code
+   rewrites its return address). Other pointers into the frame are not followed: a store
+   through them that hits the return address is a memory-safety bug (an overflow), which is
+   what the shadow stack catches at run time.
+6. **Calls.** A direct call to a code label that is not a function entry is refused (its return
+   is not known to be balanced; this covers the `call 1f; 1: pop` PC idiom), as is a call to an
+   address that is not a plain name. **Every indirect call is refused** (`call *%r`,
+   `call *m`): its target is not known to be a function entry. The exception is a call through
+   a name's GOT slot, `call *f@GOTPCREL(%rip)` at the 64-bit address size (`gotCallTarget`),
+   the form `CodeModel.call` emits for a preemptible or nullable name: its target is `f`'s
+   binding, as for `call f@PLT`, so it is a direct call to `f` under the rules above. At a
+   32-bit address size (`call *f@GOTPCREL(%eip)`) the slot's address is truncated, and the
+   call is an ordinary indirect call (refused). A call to `__stack_chk_fail` (direct, through
+   the PLT or through the GOT) does not return, unless the program defines a code label of
+   that name (then it is an ordinary call); see the trust assumption below. A call may write the caller's outgoing stack arguments, which lie at and
+   above `%rsp`, so **a call forgets every mark**: a release after a call restores an unknown
+   depth (and the stack operations after it are then refused until `%rsp` is set from the
+   frame pointer).
+7. **Indirect jumps.** **Every indirect jump is refused**, `Jump.tableChecked`'s bounds-checked
+   dispatch included (`jmp *T(,%idx,8)`, `jmp *%r`, with or without `notrack`): code with
+   switch tables does not get SHSTK. A compiler that wants SHSTK lowers its switches without
+   tables (compare-and-branch trees, direct jumps).
+8. **Escaping code addresses.** The only references to a code label other than as a direct
+   branch or call target (`call f`, `call f@PLT`, `jmp f`, `jcc l`) are, classified by the
+   whole operand or data word: `leaq f(%rip), %r` (no index, no other base, no segment, 64-bit
+   address size, addend 0), `movq $f, %r` and `movl $f, %r` (addend 0, under `nonPic` only;
+   `shstkIssues` takes the code model, `pic` by default), and the data word `.quad f` (addend
+   0, in any section), where `f` is a function entry (a global or weak symbol, or a local one
+   of type `@function`, defined at a label). Anything else naming a code label is refused: an
+   indexed or based operand (`leaq f(,%r,1)`, `movq f(%r)`), a load from it (`movq f(%rip)`),
+   `@GOTPCREL`, an offset (`f + 4`), a label difference (so also exception tables and
+   `.long c - .` table entries), and any reference to a local label that is not a function
+   entry (so every switch table): code the address escapes to could enter it with any stack
+   state.
+9. **Entry markers.** A fall-through into a function entry label or a `.cfi_startproc` must
+   arrive at `d = 8` (with its stack facts known).
+10. **Labels.** The state at a label is the fall-through state joined with every direct jump to
+   it (a fixed point over loops; if it does not converge within the fuel, refused). States with
+   different frame-pointer facts, or different depths without a frame pointer, are refused;
+   otherwise the join keeps the common facts (`d` if equal, the smaller `lo`, the marks both
+   have). A point is *reachable* when it is reached by falling through from a reachable point,
+   is a function entry, or is the target of a jump the scan follows; reachability is tracked
+   separately from the state, so a reachable point whose stack facts were lost (after a refused
+   move of `%rsp`, or a conflicting join) is never treated as unreachable: its fall-through
+   into a label is joined as a conflict, not ignored.
+11. **Marks.** A mark is recorded only from a fully modelled store `movq %rsp, m`: 64-bit
+   address size, `m` with base `%rsp` at a known depth or the frame pointer, a constant
+   displacement, no index and no segment, into a slot known to be at or above `%rsp` (a slot
+   below it is outside the live frame). Every write of `%rsp` at a 32- or 16-bit address size
+   (a release or `lea` whose address is truncated) is refused. A mark is dropped as soon as its
+   slot is not known to be at or above `%rsp` (after a move of `%rsp` up past it, or one by an
+   unbounded amount): the slot is no longer in the live frame, a signal frame may overwrite
+   it, and a release from it would restore a stale depth.
+12. **Uninterpreted bytes.** Bytes, data words and zero fill reached by the scan (at a
+    reachable point) are refused, except the TLS general-dynamic padding (`data16`,
+    `data16 data16 rex64`) of a recognised `__tls_get_addr` sequence; after them nothing is
+    known of the stack (no depth, no frame pointer, no marks). Code at no known state
+    (unreachable, or after lost facts) may not `ret` or move `%rsp`. `ud2` and `hlt` are
+    assumed to fall through (stricter than needed).
+
+**Trust assumption: `__stack_chk_fail`.** Both checks take a call to `__stack_chk_fail` (not
+defined in the program) not to return, so the code after it is not scanned. This holds when
+the name binds to the C runtime's handler (glibc's aborts the process); a definition supplied
+by another object, a preloaded library or an interposer that returns would make the code after
+the call reachable unchecked. The checks cannot see the binding: this is the same trust as in
+the C runtime itself, and a program that cannot extend it should not rely on the SHSTK bit or
+the protector check.
+
+Rules 4, 6 and 7 (unmodelled stores; calls to unnamed addresses, to local labels that are not
+function entries, and indirect calls; indirect jumps and relative jumps to unnamed addresses)
+are syntactic (`syntaxIssues`): they refuse the instruction anywhere in a code section, whether
+the scan reaches it or not.
+
+Every frame `Frame.function` emits (static, realigned, dynamic, `alloca`, protected) passes, as
+do the TLS sequences of every code model, except that a `Frame.release` after a call (rule 6),
+any call through a function pointer, any switch table (rule 7), and any taken address of a
+local code label turn the bit off.
+
+**The stack-protector shape** (`protectorIssues`, under `Target.stackProtector`). The canary
+must be saved in the frame, and checked against the saved copy before every `ret`:
+
+* The save: `movq %fs:0x28, %r` immediately followed by `movq %r, m`, where `m` is a frame slot
+  below the return address (from `%rsp` at a known depth or from the frame pointer; after a
+  realignment, from `%rsp` within the bound `lo`). The slot is tracked like the stack depth
+  (it follows `%rsp` moves, survives joins only when both states agree, and is forgotten when a
+  store may overlap it, when the frame is torn down, and at function entries).
+* The check, after the last label before the `ret`: `movq m, %r` loading the saved canary's
+  slot, `xorq %fs:0x28, %r` (or `cmpq %fs:0x28, %r`), `jne L` with `L` a label of the same
+  section entry whose next instruction is `call __stack_chk_fail` (direct, through the PLT, or
+  through the GOT as `CodeModel.call` emits it),
+  then only epilogue instructions (`pop`, `addq $imm, %rsp`, `leaq k(%rbp), %rsp`,
+  `movq %rbp, %rsp`, `leave`).
+
+`Frame.functionWith` emits exactly this for a protected frame. Tail calls are not checked; the
+frame layer emits none. The protector scan follows no call. A call whose target it recognises
+as local code that is not a function entry (`call l` or `call l@PLT` to such a label, or
+`call *l@GOTPCREL(%rip)` at the 64-bit address size), and a relative call to an unnamed
+address (which may enter such code), are protector issues: the code entered runs at another
+stack state, whose `ret` the scan would otherwise credit with the caller's facts. Every other
+call is accepted as returning balanced: a named call to a function entry or to a name defined
+elsewhere, and every indirect call (`call *%r`, `call *m`, which the protector, unlike the
+SHSTK check, does not refuse) is **assumed to enter a function at its entry**. The canary slot and the marks are tracked by the same scan as the
+shadow-stack check, with three differences: a call keeps the marks at or above `%rsp` (the
+protector check trusts a callee to write only its own stack arguments, so a release after a
+call keeps its depth), and the canary survives calls (an overwrite by the callee is what the
+check detects); and it follows `Jump.tableChecked`'s dispatch, instruction for instruction (its
+exact operand forms, scales, load width and address size, consecutive with no label or other
+item in between: `cmpq $n, %idx; jae dflt`, then `jmp *T(,%idx,8)` (absolute) or
+`leaq T(%rip), %tmp; movslq (%tmp,%idx,4), %idx; leaq (%tmp,%idx), %idx; jmp *%idx`
+(relative), with or without `notrack`), into the first `n` entries of the table `T` (a label
+defined once, in `.rodata`, followed by entries of the dispatch's form in the same entry), whose
+case labels (local to the section, none a function entry) get the dispatch's state. A dispatch
+whose table is not found, too short, or has a case outside the section is a protector error at
+the dispatch. Any other reachable indirect jump, or relative jump to an unnamed address, is a
+protector error at the jump, with no exception (also after lost stack facts, which a direct
+branch from a reachable point carries to its local target): the check does
+not know where it goes. A protected function makes an indirect tail call an ordinary indirect
+call while its frame is live (`call *%r`, which keeps the saved canary), then the canary check,
+the epilogue and `ret`. The call is an ordinary one: stack arguments the tail call would have
+forwarded from the incoming argument area are laid out again in an outgoing argument area of the
+live frame, at `offset(%rsp)` with `%rsp` aligned as the call needs (`docs/CALLS.md`, "Calls":
+`stack offset`, `stackAlign`), below and not overlapping the canary slot; a direct `jmp f` to a named function or external symbol at
+`d = 8` is accepted as a tail call (rule 2) and not checked. Whenever the scan loses the
+stack facts on a reachable path (rules 1 and 10: a refused move of `%rsp`, a conflicting join),
+that is a protector error too, even if no `ret` follows. Bytes, words and zero fill the check cannot interpret are a protector error when
+the scan reaches them (and, reachable or not, forget the guard register and the saved canary);
+a store the scan does not model (rule 4) forgets the canary. A code label `__stack_chk_fail`
+defined in the program is not the runtime's failure handler: a `jne` to a call of it does not
+count as the check.
+
+The library cannot add protection to code it is given: a backend builds its frames with
+`Target.frame` (which sets `FrameConfig.stackProtector`) and `Frame.functionWith` with
+`Target.fnOptions`.
+
+Both checks are executable and tested (`tests/HardeningTests.lean`, the frames and hardening
+harnesses); they have no correctness theorems.
 
 ## Building blocks
 
@@ -928,7 +1118,9 @@ linked ones, `Linked.seq`, `Verified.thenLinked` and `Linked.thenVerified`.
 
 Blocks in this section: `Block.copy`/`Block.set`, `Jump.table`, `Const.loadFloat` and the
 constant pool, `Const.zero`, the builtins (`bswap`, `clz`, `ctz`, `trap`, `fabs`, `fneg`),
-`Select`, the atomics and `Tls.address`. Not available yet: `fmin`, `fmax` and the unsigned integer/floating-point
+`Select`, the dynamic area (`Frame.dynAlloc`, `Frame.alloca`, `Frame.mark`, `Frame.release`),
+the stack protector, the atomics and `Tls.address`. Not available yet: `fmin`, `fmax` and the
+unsigned integer/floating-point
 conversions, which need scalar SSE instructions Kraken lacks (`STATUS.md`, milestone 6). When
 floating-point arithmetic blocks arrive, their theorems assume the default environment (round
 to nearest even, exceptions masked, no DAZ or FTZ), as Kraken has no MXCSR state; `fabs`,
@@ -1411,6 +1603,10 @@ through a table of labels; the ghost is the rest of memory.
   clobbered as well (`checkedClobbers`). The precondition also requires the `jae`'s 32-bit
   displacement from its end (directive 2) to `dflt` to fit (`RipFits`) and the dispatch's
   `CodeFits` at directives `2 + k`. Theorem `Jump.checked_runs`.
+* **Shadow stacks.** An object with any table dispatch, checked or not, does not get the SHSTK
+  bit ("Hardening", rules 7 and 8); a compiler that wants SHSTK lowers its switches without
+  tables. The stack-protector check follows the bounds-checked dispatch into its cases (it
+  relies on the check to know which entries are read), but not an unchecked `Jump.table`.
 
 ### Const.loadFloat and the constant pool
 
@@ -1743,6 +1939,83 @@ library to be loaded at startup or the loader to have static TLS space for it.
   after the join); no TEXTREL; lazy and eager binding. `Tls.address` must reject an undefined
   weak symbol under every code model, with and without `iePic`.
 
+### The dynamic area
+
+`import LeanX86Asm.Frame.Dynamic` (code in `LeanX86Asm.Frame.Code`; the full description is in
+`FRAMES.md`). For a frame with `FrameConfig.dynamic` (which forces the frame pointer; static
+slots are then addressed from `%rbp`). Each takes a `CheckedFrameConfig` and returns
+`Except String Fragment` (code with its `Clobbers`); the contracts are `FragmentSpec`
+theorems about the code.
+
+* `Frame.dynAlloc c size dst lbl (log2Align := 4)`: allocate `size` (`DynSize.reg r`, unchanged,
+  or `DynSize.imm n`, `n < 2^31`) bytes aligned to `2^k`, `k = max 4 log2Align ≤ 30`, below
+  `%rsp`; `%dst` gets the block. The new `%rsp` is `dynTarget C N k O = ((C - N) & -2^k) - O`
+  (`C` the old `%rsp`, `O` the outgoing-argument area), so it stays 16-aligned and later calls
+  find their stack arguments below the block. Unless the distance moved is zero (then nothing is
+  touched), the byte below `%rsp` is read first and every page moved past is probed
+  (stack-clash protection); a size that would wrap the stack pointer
+  traps (`ud2`) before `%rsp` moves. Clobbers `%rsp`, `%r11`, `%dst` and the flags. `lbl` is a
+  fresh label prefix.
+* `Frame.alloca`: `dynAlloc` without a mark; the epilogue frees the block. The frame must have
+  `FrameConfig.alloca`, under which `Frame.mark` and `Frame.release` fail (a release could free
+  a live `alloca` block); unreleased `dynAlloc`s may be mixed in.
+* `Frame.mark c i` / `Frame.release c i`: save `%rsp` in slot `i` / restore it (no flags, only
+  `%rsp` for release). The slot must exist, be at least 8 bytes, 8-aligned, and not outgoing.
+
+Proved (`docs/FRAMES.md`, "Dynamic frames"):
+
+* `dynAllocProg_spec`: the allocation moves `%rsp` from `C` to the target, changes only `%r11`
+  and the flags, and leaves memory satisfying `Reserve d C ⋆ F` (the probes are inside the
+  reservation and rewrite words with their own values); `dynResult_spec` gives `%dst`.
+* `dynBlock_le`, `dynBlock_aligned`, `dynTarget_aligned`: the block lies below the old `%rsp`
+  and is `2^k`-aligned; `%rsp` stays 16-aligned.
+* `FrameInvD.dynAllocProg`: the dynamic frame invariant (static slots from `%rbp`, the slot
+  contents `S`, the save area and return address) holds across an allocation.
+* `mark_spec`, `release_spec`, `mark_dynAlloc_release`: release restores the mark across an
+  allocation, every register but `%r11` and `%dst` as before.
+* `leave_dyn_spec`, `function_correct_dyn`: a dynamic frame's procedure goes from `SysV.Call` to
+  `SysV.Ret` whatever its body left allocated, for any slot area size (a probed allocation of
+  a page or more included, `probedAlloc_spec`).
+* `function_correct_dyn_sp` (in `LeanX86Asm.Frame.Protector`): the same with the stack
+  protector, for `fnProgSP` (prologue, canary store, body, canary check and `jne`, epilogue,
+  `ret`, failure path): an intact canary returns with `SysV.Ret`, an overwritten one reaches
+  the failure label (the outcome is stated for the canary the body leaves, about which the
+  body's postcondition says `K c`); `function_correct_dyn_sp_intact`: a body that keeps the
+  canary returns.
+
+Tested by `tests/BlockInvariantsTests.lean` (registers, memory footprint and results from
+random states), the frames harness and the dynamic-stack harness (VLA loops, `alloca`,
+unwinding, guard pages, three code models).
+
+### The stack protector
+
+`import LeanX86Asm.Frame.Protector` (code in `LeanX86Asm.Frame.Code`). With
+`FrameConfig.stackProtector` the frame has an 8-byte canary above every slot and below the
+saved registers (`canary_between`). The guard is the word at `%fs:0x28` (glibc's thread
+control block `stack_guard`).
+
+* The canary store, at the end of the prologue: `movq %fs:40, %r11; movq %r11,
+  canaryOffset(%rsp); xorl %r11d, %r11d`.
+* `Frame.canaryCheck c fail`: `movq canary, %r11; xorq %fs:40, %r11; jne fail` (the canary
+  from `%rbp` in a dynamic frame, else from `%rsp`). Clobbers `%r11` and the flags.
+* `Frame.protectedEpilogue c fail last`: the check, then `Frame.epilogue`.
+* `Frame.failPath fail cm`: `fail: call __stack_chk_fail` in the code model's form
+  (`CodeModel.call`: through the GOT, `call *__stack_chk_fail@GOTPCREL(%rip)`).
+* `Frame.functionWith cfg name body opts` assembles a protected function: the store after the
+  prologue, a protected final epilogue, and the failure path after it (`FnOptions.failLabel`,
+  default `.Lssp_fail.<name>`; `FnOptions.endbr` for `endbr64`, `FnOptions.codeModel`).
+
+Proved (the guard as a cell `Slot g G`, `G = fsBase + 0x28`): `canaryStore_spec` (the slot gets
+`g`, `%r11 = 0`); `canaryCheckProg_rbp`/`_rsp` (`ZF` iff the canary equals `g`, nothing else
+but `%r11` and the flags changed); and the epilogue contract `canaryCheck_contract`: an intact
+canary falls through to the epilogue proper, an overwritten one reaches `fail`. These compose
+with a dynamic frame in `function_correct_dyn_sp` (the body may change the canary slot, but must
+keep the guard cell and the `%fs` base); for static protected frames the composition is not
+proved (the blocks are). Tested by the
+block-invariants test, the frames harness (protected random frames) and the hardening harness
+(overflows abort in `__stack_chk_fail`, glibc's and a replacement). `Target.stackProtector`
+makes `check` require this shape around every `ret` ("Hardening").
+
 ## JSON
 
 A program can be given as JSON, so that a backend written in any language can target the
@@ -1949,7 +2222,7 @@ structure Target where
   cet : Bool := false                    -- --cet
   landingPads : List Kraken.Label := []  -- tracked indirect branch targets (Linked.landingPads)
   iePic : Bool := false                  -- initial-exec TLS allowed in a shared library
-  stackProtector : Bool := false         -- --stack-protector: refused (milestone 11)
+  stackProtector : Bool := false         -- --stack-protector: every ret guarded by a canary check
 
 def check : Target → Program x86_64 → Except (Array Error) CheckedProgram
 def print : CheckedProgram → String
@@ -1959,7 +2232,7 @@ def emitJson : Target → String → Except (Array String) String       -- decod
 
 `check` runs every checker, reusing them as they are, and reports all errors
 (`Error.program` for a `CheckError` with its position, `Error.instr` for an instruction,
-`Error.branchRange`, `Error.unsupported`):
+`Error.branchRange`, `Error.unsupported`, `Error.stackProtector`):
 
 1. `Program.check` (structural);
 2. `checkInstr t.features` on every instruction (encodable, CPU features enabled);
@@ -1976,8 +2249,13 @@ def emitJson : Target → String → Except (Array String) String       -- decod
    (`narrowReference`);
 4. `Program.checkLink t.codeModel t.iePic` (code-model rules and emitted relocations);
 5. under `cet`, `Program.checkLandingPads` for `Target.cetLandingPads`, below;
-6. `stackProtector` is refused: there is no stack protector before milestone 11, and emitting
-   unprotected code for a protected target would be wrong.
+6. under `stackProtector`, `Hardening.protectorIssues` (see "Hardening"): every `ret` is guarded
+   by a canary check branching to a call of `__stack_chk_fail` (`Error.stackProtector`;
+   `CheckedProgram.stackProtected`).
+
+`print` declares IBT under `cet`, and SHSTK too exactly when `Hardening.shstkCompatible` holds.
+`Target.frame cfg` and `Target.fnOptions` give the frame configuration and function options for
+the target (`stackProtector`, and `endbr64` under `cet`).
 
 **CET landing pads.** Under `cet` the output declares IBT, so every place a tracked
 (non-`notrack`) indirect `jmp` or `call` can reach must start with `endbr64`. **The guarantee
@@ -2061,8 +2339,9 @@ lean-x86asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
 
 reads a JSON program, checks it for the target the options describe (`check`), and writes the
 GNU `as` source (`print`). Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`)
-and `cx16`. `--peephole` (milestone 9), `--emit=obj` (milestone 12) and `--stack-protector`
-(milestone 11) are parsed and refused with "not yet supported"; `--emit=asm` is the default.
+and `cx16`. `--peephole` (milestone 9) and `--emit=obj` (milestone 12) are parsed and refused
+with "not yet supported"; `--emit=asm` is the default. Under `--stack-protector` a `ret` without
+the canary check is a checker error (exit 4).
 The CLI's target has no `landingPads`; under `--cet` the address-taken code labels must be
 landing pads (see "CET landing pads").
 

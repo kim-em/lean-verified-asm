@@ -10,6 +10,158 @@
 
 ## Available
 
+- **Milestone 11: dynamic stack, CET and the stack protector** (branch `m11-hardening`;
+  `docs/FRAMES.md`, `docs/ASM.md` "Hardening", "The dynamic area", "The stack protector";
+  Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 11"):
+  - **Dynamic area:** `Frame.dynAlloc` (register or constant size, alignment up to `2^30`,
+    `%r11` scratch, the word below `%rsp` read first and every page probed, `ud2` on a size
+    that would wrap), `Frame.alloca`, `Frame.mark`/`release`; a dynamic frame forces the frame
+    pointer. **Proved:** `dynAllocProg_spec` (the probe loop by induction; memory in the
+    reservation untouched), `dynBlock_le`/`dynBlock_aligned`/`dynTarget_aligned`,
+    `mark_dynAlloc_release` (release restores the mark), `FrameInvD.dynAllocProg` (static
+    slots from `%rbp` and their contents unaffected), `leave_dyn_spec` and
+    `function_correct_dyn` (prologue, any `FrameInvD`-preserving body, epilogue from `%rbp`,
+    `ret`: `SysV.Call` to `SysV.Ret`), for a slot area of any size (`probedAlloc_spec`).
+    `enter_spec_gen` covers dynamic configurations of any size.
+  - **Stack protector:** `FrameConfig.stackProtector` (canary above every slot, below the
+    saves: `canary_between`), canary store and check from `%fs:0x28`,
+    `Frame.protectedEpilogue`, `Frame.functionWith` with the `__stack_chk_fail` path
+    (`CodeModel.call`: through its GOT slot). **Proved:** `canaryStore_spec`, `canaryCheckProg_rbp`/`_rsp` (`ZF` iff intact),
+    `canaryCheck_contract` (intact: falls through; overwritten: reaches the failure call),
+    and `function_correct_dyn_sp` (a protected dynamic frame with the store, check and
+    failure path in the program: intact returns with `SysV.Ret`, overwritten reaches `fail`).
+    `--stack-protector` / `Target.stackProtector`: `check` requires the canary check before
+    every `ret` (`Hardening.protectorIssues`, `CheckedProgram.stackProtected`).
+  - **CET:** `endbr64` at function entry (`FnOptions.endbr`, `Target.fnOptions`); the
+    shadow-stack checker `Hardening.shstkIssues` (abstract interpretation of `%rsp` with a
+    fixed point at labels), and the SHSTK note bit exactly when every function passes.
+  - **Tests:** `tests/HardeningTests.lean` and `tests/BlockInvariantsTests.lean` (block
+    clobbers, footprints and results from random states, CFI rows) in `lake test`; the frames
+    harness with protected frames, `endbr64` and constant sizes; `tests/dynstack/run.sh`
+    (VLA loops, `alloca`, unwinding, guard pages, three code models; nightly `long`);
+    `tests/hardening/run.sh` (`GNU_STACK`, note bits and their AND at link, IBT targets,
+    stack smashing through glibc's and a replacement `__stack_chk_fail`).
+  - **Deferred:** the protector composition for static frames (`function_correct`; only the
+    dynamic one is proved); the overflow (`ud2`) path of `dynAlloc` is excluded by the contract's
+    side conditions rather than proved to trap; `Verified` wrappers for the dynamic blocks;
+    the hardening checkers have no correctness theorems (tested only); realignment, the static
+    theorems for frames of a page or more and the CFI remain unverified (harness only).
+  - **Review fixes (after 24f87c2):** the SHSTK checker is conservative by design, and every
+    rule is listed in `docs/ASM.md` "Hardening". The protector check needs the saved canary
+    and the full load-and-compare. Indirect jumps are allowed only as a tail call at entry
+    depth or as a validated table dispatch. Local non-entry calls and call/pop turn SHSTK
+    off. A fall-through into an entry needs the entry state. The checker covers every store
+    and treats a store at unknown depth as a possible hit. Unknown bytes or words in code
+    turn SHSTK off. `dynAlloc` with a zero distance touches nothing. `Frame.alloca` needs
+    `FrameConfig.alloca`, which refuses mark and release. The protected composition
+    `function_correct_dyn_sp` is proved. Fixture failures now fail `HardeningTests`.
+  - **Review fixes, round 2 (after c1aebe9):** the SHSTK checker is smaller and more
+    conservative, and `docs/ASM.md` "Hardening" lists every form that turns SHSTK off.
+    - Indirect calls and indirect jumps are refused, except `Jump.tableChecked`'s exact
+      dispatch with its bounds check. The table must be defined once in `.rodata`. The
+      taken-address analysis is gone, and the table index is built in one pass.
+    - A call forgets every mark, so a `Frame.release` after a call turns SHSTK off; the
+      frames harness expects that.
+    - `pop` to memory, register-offset bit-string stores and stores at a narrow address
+      size are refused.
+    - A `lea` that may point into the return-address slot is refused, and so is a copy of
+      `%rsp` while it may point at the slot.
+    - Code sections are scanned as concatenated entries.
+    - Opaque bytes forget the protector facts.
+    - A local `__stack_chk_fail` is an ordinary function.
+    - `movss` and `movsd` stores count as 4 and 8 bytes.
+    - The protector scan keeps marks across calls, trusting callees with their own
+      arguments.
+    - `function_correct_dyn_sp` keeps the canary-dependent outcome (with
+      `function_correct_dyn_sp_intact`).
+    - A deterministic zero-distance `dynAlloc` test runs with nothing readable below
+      `%rsp`.
+    - The hardening harness's function-pointer call `h_frame` moved to the IBT-only objects.
+  - **Review fixes, round 3 (after fb5e3a4):**
+    - A taken address of a local code label, or into a function, turns SHSTK off. So does a
+      reference to a jump table other than by its recognised dispatches.
+    - Unmodelled stores forget the canary and marks.
+    - Reached opaque bytes are a protector error and reset the stack state.
+    - `codeGroups` is a single pass.
+    - Tables split across `.rodata` entries are documented as unrecognised.
+    - The local `__stack_chk_fail` fixtures have valid symbol tables and are checked through
+      `emit`.
+  - **Review fixes, round 4 (after f645959):**
+    - Every indirect jump turns SHSTK off, `Jump.tableChecked`'s dispatch included, so code
+      with switch tables gets no SHSTK. The table machinery is now used only by the protector
+      scan, which follows the dispatch into its cases.
+    - Code addresses: the only accepted non-branch references to a code label are
+      `leaq f(%rip)`, `movq $f`/`movl $f` (non-PIC) and `.quad f`, with addend 0 and `f` a
+      function entry. They are classified by the whole operand.
+    - Reachability is tracked apart from the stack state. Lost stack facts on a reachable path
+      are a protector error, and a lost fall-through is not joined away at a label.
+    - Marks come only from 64-bit-address-size stores with base `%rsp` or the frame pointer
+      and no index. A write of `%rsp` at a narrow address size is refused.
+    - `codeGroups` gathers section indices and flattens each group once.
+    - The hardening harness's switches moved to the IBT-only objects. Their IBT check runs on
+      the linked incompatible outputs.
+  - **Review fixes, round 5 (after 4b8f7e3):**
+    - The protector accepts an unrecognised reachable indirect jump only as a tail call at
+      the entry depth after the canary check; otherwise it reports an error at the jump.
+    - The state-independent SHSTK refusals are a syntactic pass over every instruction of every
+      code section, reached or not: indirect jumps and calls, unnamed or local-label call
+      targets, and unmodelled stores.
+    - The invalid-dispatch tests assert the diagnostic at the dispatch. Disabling the
+      protector error for lost edges fails 17 tests.
+  - **Review fixes, round 6 (after 6a75144):**
+    - The tail-jump exception is gone. Every reachable indirect jump, or relative jump to an
+      unnamed address, that is not a recognised dispatch is a protector error at the jump,
+      also after lost stack facts.
+    - `stos` and `movs` at a 32- or 16-bit address size, with `rep` or not, are syntactic
+      SHSTK refusals.
+    - An unnamed relative jump gives one SHSTK issue. The 32-bit dispatch test asserts the
+      error at the jump. Disabling the lost-edge or the untracked-jump protector error fails
+      7 and 13 tests.
+  - **Review fixes, round 7 (after 02a5f7e):**
+    - The documented replacement for an indirect tail call is an ordinary indirect call while
+      the frame is live, then the canary check, epilogue and `ret`. A positive protector test
+      covers that sequence.
+    - A direct branch from a reachable point with lost stack facts makes its local target
+      reachable with lost facts. So an indirect jump downstream gets its own jump-site error.
+    - A relative jump or call to `label + offset` gives one SHSTK issue, the syntactic one.
+  - **Review fixes, round 8 (after 31956f8):**
+    - The relative-branch suppression in the code-reference check applies only in code
+      sections. Outside them, a branch to `label + offset` is still a code reference.
+    - The documented indirect-tail-call replacement lays out its own aligned outgoing
+      argument area, clear of the canary.
+    - New tests:
+      - a lost jump joining an earlier known jump to the same target;
+      - a `call label + offset` with its only call-site issue;
+      - a branch outside code.
+
+      Mutation-checked: ignoring targets already in `sc.jumps` fails the first; suppressing
+      in every section fails the last.
+  - **Ported to main (milestones 6-8):** `CodeModel.call` now calls a name defined elsewhere
+    through its GOT slot (`call *f@GOTPCREL(%rip)`), so the failure path does too. The
+    hardening checks treat such a call as a direct call to `f` (`gotCallTarget`), including
+    the call to `__stack_chk_fail`. The frames harness's `check_cfi.py` (rewritten in
+    milestone 6) knows that the `je` of `dynAlloc`'s zero-distance skip is not taken after a
+    distance that is certainly nonzero, and that a GOT call to `__stack_chk_fail` does not
+    return.
+  - **Review fixes (PR #19, after 5023262):**
+    - A GOT call is a named call only at the 64-bit address size (`call *f@GOTPCREL(%eip)` is
+      an unknown indirect call).
+    - That `__stack_chk_fail` binds to the C runtime's non-returning handler is an explicit
+      trust assumption (`docs/ASM.md`, "Hardening"; Notes for consumers).
+    - The protector check refuses the calls it recognises as entering local non-entry code
+      (named, or through the GOT at the 64-bit address size) and relative calls to unnamed
+      addresses; it follows no call, and assumes an accepted indirect call enters a
+      function at its entry.
+    - Marks are recorded only into, and dropped once their slot is not known to be at or
+      above, `%rsp`.
+    - `check_cfi.py` takes callees from the object file's relocations, accepts only the exact
+      `__stack_chk_fail` as non-returning, and drops prefixes (`addr32 call`); two self-tests.
+    - New tests: GOT calls at a 32-bit address size, the GOT noreturn call against a
+      returning one at a join, a GOT call to a local function entry against a GOT load of it,
+      the protector's local calls, stale and unbounded marks; a protected early-live directed
+      frame; `c_twice`'s `endbr64` in the executable that defines it (with a negative
+      control); the note-clearing check against a positive baseline (skipped otherwise).
+
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):
   - **JSON format, version 1** (`LeanX86Asm.Json.*`): `Program.toJson`/`fromJson` and
@@ -121,9 +273,9 @@
     call-free segments and calls (`PartsSpec`). `LeanX86Asm.Frame.CallExample` proves a
     procedure that spills its argument across a call to a local helper, one that calls
     through `call *(%rax)`, and one that calls on one side of a `je` only.
-  - Realignment, probed frames of a page or more, `Frame.dynAlloc`/`mark`/`release` and the
-    CFI are unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh`
-    harness.
+  - Realignment, probed frames of a page or more and the CFI are unverified (TODO,
+    milestone 8) and are tested by the `tests/frames/run.sh` harness. The dynamic area is
+    proved in milestone 11 (above).
 
 - Encoder, decoder and checker (milestone 3 except scalar SSE):
   `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
@@ -445,6 +597,10 @@ Notes for consumers:
   checker error with its JSON path. From Lean, call `LeanX86Asm.check`/`print` (or `emit`)
   with a `Target`. Integers in the JSON are exact: do not round 64-bit values through
   doubles.
+- The SHSTK and stack-protector checks trust that `__stack_chk_fail` binds to the C runtime's
+  non-returning handler (`docs/ASM.md`, "Hardening", "Trust assumption"): neither scans the code
+  after a call to it. Do not link a returning replacement (or interposer) into a program that
+  relies on the SHSTK bit or `--stack-protector`.
 - Under `--cet` the checker requires `endbr64` at every global or weak symbol defined in code
   and at every code label whose address is taken (data words, `lea`, ...), since it cannot
   tell which of them tracked indirect branches reach: jump-table cases need `endbr64` even
@@ -463,5 +619,5 @@ Notes for consumers:
   (`[-2^(w-1), 2^w)`); GNU `as`'s silently truncated negated forms (`addl $-4294967295`) are
   refused, since `as` encodes them longer than their value needs.
 - On CLI exit 5 the output file may be truncated or partly written: do not use it.
-- `--stack-protector` is refused until milestone 11 (`Target.stackProtector` makes `check`
-  fail), rather than silently producing unprotected code.
+- `--stack-protector` does not add protection: it makes `check` require the canary check
+  before every `ret` (code built with `Frame.functionWith` and `Target.frame` has it).

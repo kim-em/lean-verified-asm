@@ -88,8 +88,19 @@ structure FrameConfig where
   framePointer : Bool := false
   /-- The function allocates stack dynamically (`Frame.dynAlloc`); forces a frame pointer. -/
   dynamic : Bool := false
+  /-- The function uses `Frame.alloca` (which requires this flag and `dynamic`). Its blocks live
+  until the function returns, so `Frame.mark` and `Frame.release` are refused in such a frame:
+  a release to a mark taken before an `alloca` would free the block while it is live. A
+  `Frame.dynAlloc` that is never released may still be mixed with `alloca`. -/
+  alloca : Bool := false
   /-- A leaf function whose frame fits in 128 bytes may keep it in the red zone. -/
   redZone : Bool := true
+  /-- Stack protector: the frame holds a canary slot above every other slot, just below the
+  saved registers. The prologue copies the guard from `%fs:0x28` (the glibc x86-64 thread
+  control block) into it, and every epilogue compares it with the guard and calls
+  `__stack_chk_fail` on a mismatch. A protected frame never uses the red zone, and its `%rsp`
+  is 16-byte aligned in the body even in a leaf, so the failure call is aligned. -/
+  stackProtector : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 end LeanX86Asm.Frame

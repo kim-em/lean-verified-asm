@@ -206,8 +206,9 @@ structure Arch where
   printCodeAlign : Nat → List String
   /-- `.cfi_offset` offsets must be multiples of this (the CIE's data alignment factor). -/
   cfiOffsetAlign : Nat
-  /-- The lines of the property note declaring control-flow protection (`--cet`). -/
-  cetNote : List String
+  /-- The lines of the property note declaring control-flow protection (`--cet`); the argument
+  says whether shadow-stack compatibility is declared too. -/
+  cetNote : Bool → List String
 
 /-- An item of a section body. -/
 inductive Item (A : Arch) where

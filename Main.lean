@@ -21,10 +21,11 @@ Exit codes (`ExitCode`):
 
 * 0: success; the output file is written;
 * 1: bad command line, or the input cannot be read;
-* 2: an option that is not supported yet (`--peephole`, `--emit=obj`, `--stack-protector`);
+* 2: an option that is not supported yet (`--peephole`, `--emit=obj`);
 * 3: the input is not UTF-8, not valid JSON, or not a valid program (including an unknown
   format version);
-* 4: the program is rejected by the checker; every error is printed;
+* 4: the program is rejected by the checker; every error is printed (under `--stack-protector`
+  this includes every `ret` without a canary check);
 * 5: the output cannot be written (including a failed flush, e.g. to `/dev/full`).
 
 The output file is opened only once the program has passed `check`: on exit codes 1–4 it is
@@ -48,8 +49,7 @@ def ExitCode.toUInt32 : ExitCode → UInt32
 /-- The options that are parsed but not supported yet, with why. -/
 def unsupportedOptions (o : Options) : List String :=
   (if o.peephole then ["--peephole: the peephole pass is milestone 9"] else []) ++
-  (if o.emit == .obj then ["--emit=obj: direct ELF output is milestone 12"] else []) ++
-  (if o.stackProtector then ["--stack-protector: the stack protector is milestone 11"] else [])
+  (if o.emit == .obj then ["--emit=obj: direct ELF output is milestone 12"] else [])
 
 /-- The target the options describe. -/
 def LeanX86Asm.Cli.Options.target (o : Options) : Target :=

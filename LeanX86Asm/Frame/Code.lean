@@ -6,6 +6,7 @@ module
 
 public import LeanX86Asm.Frame.Layout
 public import LeanX86Asm.Verified
+public import LeanX86Asm.Program.CodeModel
 import Kraken.X64.Parser
 
 /-!
@@ -231,25 +232,20 @@ def epilogue (c : CheckedFrameConfig) (last : Bool := true) : Fragment :=
   if last then f
   else { f with cfi := (0, .rememberState) :: f.cfi ++ [(f.prog.length, .restoreState)] }
 
-/-- A whole function as program items: `name:`, `.cfi_startproc`, the prologue, the body, the
-final epilogue and `ret`, `.cfi_endproc`. The body may contain further epilogues
-(`epilogue c (last := false)`). -/
-def function (cfg : FrameConfig) (name : String) (body : Fragment) :
-    Except String (List (Item x86_64)) := do
-  let c ← cfg.checked
-  return [Item.kraken (A := x86_64) (.label name), .cfi .startproc] ++
-    (enter c ++ body ++ epilogue c).items ++ [.cfi .endproc]
-
-/-! ## The dynamic area (unverified, TODO for milestone 8)
+/-! ## The dynamic area
 
 A dynamic frame has a frame pointer and no realignment (`FrameConfig.check`). Static slots must
-then be addressed from `%rbp` (`FrameConfig.rbpOffset`), outgoing arguments from `%rsp`. -/
+then be addressed from `%rbp` (`FrameConfig.rbpOffset`), outgoing arguments from `%rsp`. The
+contracts are in `LeanX86Asm.Frame.Dynamic`. -/
 
 /-- A slot that can hold a mark: in range, at least 8 bytes, 8-byte aligned, and not an
 outgoing-argument slot (those move with `%rsp`), in a dynamic frame. -/
 def checkMarkSlot (c : CheckedFrameConfig) (i : Nat) : Except String Unit := do
   let cfg := c.cfg
   unless cfg.dynamic do throw "Frame.mark/release: the frame has no dynamic area"
+  if cfg.alloca then
+    throw "Frame.mark/release: the frame uses Frame.alloca (FrameConfig.alloca), whose blocks \
+      a release could free"
   unless i < cfg.slots.length do throw s!"Frame.mark/release: no slot {i}"
   let sl := slotAt cfg.slots i
   unless 8 ≤ sl.size do throw s!"Frame.mark/release: slot {i} is smaller than 8 bytes"
@@ -257,19 +253,21 @@ def checkMarkSlot (c : CheckedFrameConfig) (i : Nat) : Except String Unit := do
   if sl.purpose == .outgoingArgs then
     throw s!"Frame.mark/release: slot {i} is an outgoing-argument slot"
 
+/-- `movq %rsp, off(%rbp)`. -/
+def markProg (off : Int) : _root_.Program := ⸨prog| movq %rsp, ❰.int64 (.ofInt off)❱(%rbp) ⸩
+/-- `movq off(%rbp), %rsp`. -/
+def releaseProg (off : Int) : _root_.Program := ⸨prog| movq ❰.int64 (.ofInt off)❱(%rbp), %rsp ⸩
+
 /-- `Frame.mark`: save `%rsp` in slot `i`. -/
 def mark (c : CheckedFrameConfig) (i : Nat) : Except String Fragment := do
   checkMarkSlot c i
-  let cfg := c.cfg
-  return { prog := ⸨prog| movq %rsp, ❰.int64 (.ofInt (cfg.rbpOffset i))❱(%rbp) ⸩ }
+  return { prog := markProg (c.cfg.rbpOffset i) }
 
 /-- `Frame.release`: restore `%rsp` from the mark in slot `i`, freeing everything allocated
 since. -/
 def release (c : CheckedFrameConfig) (i : Nat) : Except String Fragment := do
   checkMarkSlot c i
-  let cfg := c.cfg
-  return { prog := ⸨prog| movq ❰.int64 (.ofInt (cfg.rbpOffset i))❱(%rbp), %rsp ⸩
-           clobbers := { gprs := [.rsp] } }
+  return { prog := releaseProg (c.cfg.rbpOffset i), clobbers := { gprs := [.rsp] } }
 
 /-- The bytes at the bottom of the frame for outgoing arguments, rounded to 16. -/
 def outgoingArea (cfg : FrameConfig) : Nat :=
@@ -281,67 +279,239 @@ def outgoingArea (cfg : FrameConfig) : Nat :=
 32-bit immediate. -/
 def maxDynLog2Align : Nat := 30
 
-/-- `Frame.dynAlloc`: allocate `%size` bytes (a register, unchanged) aligned to
+/-- The size of a dynamic allocation: a register (read once, unchanged), or a constant below
+`2 ^ 31` (an immediate of `subq`). -/
+inductive DynSize where
+  | reg (r : Reg64)
+  | imm (n : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The scratch register of `dynAlloc` (caller-saved, and no argument register). -/
+def dynScratch : Reg64 := .r11
+
+/-- `subq size, %r11`. -/
+def subSize : DynSize → _root_.Program
+  | .reg r => ⸨prog| subq %❰Reg.low r .W64❱, %r11 ⸩
+  | .imm n => ⸨prog| subq $❰.int64 (.ofNat n)❱, %r11 ⸩
+
+/-- The probe loop of `dynAlloc` with the remaining distance in `%r11`: while it is at least a
+page, move `%rsp` down a page and probe it; then move `%rsp` down by the rest (at `last`). `ovf`
+(a `ud2`, followed by a jump back to it so that nothing after it is reached by fall-through) is
+the overflow trap the computation before it branches to. -/
+def dynLoop (loop ovf last done : Kraken.Label) : _root_.Program := ⸨prog|
+  ❰loop❱:
+    cmpq $❰.int64 (.ofNat probeInterval)❱, %r11
+    jb ❰last❱
+    subq $❰.int64 (.ofNat probeInterval)❱, %rsp
+    orq $0, (%rsp)
+    subq $❰.int64 (.ofNat probeInterval)❱, %r11
+    jmp ❰RelRegOrMem.rel (.sub (.label loop) .after_current_instruction)❱
+  ❰ovf❱:
+    ud2
+    jmp ❰RelRegOrMem.rel (.sub (.label ovf) .after_current_instruction)❱
+  ❰last❱:
+    subq %r11, %rsp
+  ❰done❱:
+⸩
+
+/-- The computation of the distance: `%r11 := %rsp - size` (trap on a borrow), rounded down
+to `2 ^ k`, minus the outgoing area `O` (trap on a borrow), then `%r11 := %rsp - %r11`, the
+distance to the new `%rsp`. A zero distance skips the rest (nothing moves, nothing is probed);
+otherwise the byte just below `%rsp` is read (`cmpb $0, -1(%rsp)`, which faults on a guard
+page as a store does) before the probe loop. -/
+def dynHead (size : DynSize) (k O : Nat) (ovf done : Kraken.Label) : _root_.Program :=
+  ⸨prog|
+    movq %rsp, %r11
+  ⸩ ++ subSize size ++ ⸨prog|
+    jb ❰ovf❱
+    andq $❰.int64 (-(.ofNat (2 ^ k)))❱, %r11
+    subq $❰.int64 (.ofNat O)❱, %r11
+    jb ❰ovf❱
+    negq %r11
+    addq %rsp, %r11
+    je ❰done❱
+    cmpb $0, -1(%rsp)
+  ⸩
+
+/-- The whole allocation sequence, without the result (`dynAllocProg ++ leaq O(%rsp), %dst`). -/
+def dynAllocProg (size : DynSize) (k O : Nat) (lbl : String) : _root_.Program :=
+  dynHead size k O (lbl ++ "_overflow") (lbl ++ "_done") ++
+    dynLoop (lbl ++ "_probe") (lbl ++ "_overflow") (lbl ++ "_last") (lbl ++ "_done")
+
+/-- `leaq O(%rsp), %dst`: the block's address. -/
+def dynResult (O : Nat) (dst : Reg64) : _root_.Program :=
+  ⸨prog| leaq ❰.int64 (.ofNat O)❱(%rsp), %❰Reg.low dst .W64❱ ⸩
+
+/-- `Frame.dynAlloc`: allocate `size` bytes (a register, unchanged, or a constant) aligned to
 `2 ^ max 4 log2Align`, and leave the block's address in `%dst`.
 
-The block is `(%rsp - %size)` rounded down to the alignment, and the new `%rsp` is the block
+The block is `(%rsp - size)` rounded down to the alignment, and the new `%rsp` is the block
 minus the outgoing-argument area `O` (a multiple of 16). So the block is below every slot, the
 outgoing arguments of later calls are at `%rsp` below it, and `%rsp` stays 16-byte aligned.
 
-The target is computed and checked before `%rsp` moves: if `%rsp - %size` or the subtraction
-of `O` would wrap below address 0 (an oversized request), the code traps (`ud2`) with `%rsp`
-unchanged. Otherwise the distance `%rsp - target` is an unsigned count, so it cannot be
-mistaken for a move up.
+The target is computed in `%r11` and checked before `%rsp` moves: if `%rsp - size` or the
+subtraction of `O` would wrap below address 0 (an oversized request), the code traps (`ud2`)
+with `%rsp` unchanged. Otherwise the distance `%rsp - target` is an unsigned count, so it cannot
+be mistaken for a move up.
 
-Stack-clash protection: the current `%rsp` is probed first, then `%rsp` moves down a page at a
-time, each page probed, and the final `%rsp` (less than a page further down, the alignment
-padding included) is probed too. So no word is ever more than a page below a touched one, and
-the next `dynAlloc` or call starts from a touched `%rsp`.
+Stack-clash protection: unless the distance is zero, the byte just below the current `%rsp` is
+read first, then `%rsp` moves down a page at a time, each page probed, then by the rest (less
+than a page). So no word is ever more than a page below a touched one, and the memory the probes
+touch is all below the old `%rsp` and above the new one: `orq $0` rewrites each probed word with
+its own value. A zero-distance allocation touches nothing.
 
-`%dst` must differ from `%size`, `%rsp` and `%rbp` (the frame pointer and CFA base); `%size`
-must not be `%rsp`. `lbl` must be a fresh label prefix. -/
-def dynAlloc (c : CheckedFrameConfig) (size dst : Reg64) (lbl : String) (log2Align : Nat := 4) :
-    Except String Fragment := do
+Clobbers: `%rsp`, `%r11`, `%dst` and the flags. `%dst` must not be `%rsp` or `%rbp` (the
+frame pointer and CFA base); it may be the size register or `%r11` (it is written last). A size
+register must not be `%rsp` or `%r11`; a constant size must be below `2 ^ 31`. `lbl` must be a
+fresh label prefix (`lbl_probe`, `lbl_overflow`, `lbl_last`, `lbl_done`). -/
+def dynAlloc (c : CheckedFrameConfig) (size : DynSize) (dst : Reg64) (lbl : String)
+    (log2Align : Nat := 4) : Except String Fragment := do
   let cfg := c.cfg
   unless cfg.dynamic do throw "Frame.dynAlloc: the frame has no dynamic area"
   if dst == .rsp || dst == .rbp then
     throw "Frame.dynAlloc: the destination must not be %rsp or %rbp"
-  if dst == size then throw "Frame.dynAlloc: the destination must differ from the size register"
-  if size == .rsp then throw "Frame.dynAlloc: the size register must not be %rsp"
+  match size with
+  | .reg r =>
+    if r == .rsp || r == dynScratch then
+      throw "Frame.dynAlloc: the size register must not be %rsp or %r11 (the scratch register)"
+  | .imm n =>
+    unless n < 2 ^ 31 do throw s!"Frame.dynAlloc: the constant size {n} is not below 2^31"
   if log2Align > maxDynLog2Align then
     throw s!"Frame.dynAlloc: alignment 2^{log2Align} is above 2^{maxDynLog2Align}"
   let k := max 4 log2Align
-  let d : Reg .W64 := .low dst .W64
-  let sz : Reg .W64 := .low size .W64
-  let loop := lbl ++ "_probe"
-  let done := lbl ++ "_done"
-  let ovf := lbl ++ "_overflow"
   let O := outgoingArea cfg
   return {
-    prog := ⸨prog|
-        orq $0, (%rsp)
-        movq %rsp, %❰d❱
-        subq %❰sz❱, %❰d❱
-        jb ❰ovf❱
-        andq $❰.int64 (-(.ofNat (2 ^ k)))❱, %❰d❱
-        subq $❰.int64 (.ofNat O)❱, %❰d❱
-        jb ❰ovf❱
-        negq %❰d❱
-        addq %rsp, %❰d❱
-      ❰loop❱:
-        cmpq $❰.int64 (.ofNat probeInterval)❱, %❰d❱
-        jb ❰done❱
-        subq $❰.int64 (.ofNat probeInterval)❱, %rsp
-        orq $0, (%rsp)
-        subq $❰.int64 (.ofNat probeInterval)❱, %❰d❱
-        jmp ❰RelRegOrMem.rel (.sub (.label loop) .after_current_instruction)❱
-      ❰ovf❱:
-        ud2
-      ❰done❱:
-        subq %❰d❱, %rsp
-        orq $0, (%rsp)
-        leaq ❰.int64 (.ofNat O)❱(%rsp), %❰d❱
-      ⸩
-    clobbers := { gprs := [.rsp, dst], flags := true } }
+    prog := dynAllocProg size k O lbl ++ dynResult O dst
+    clobbers := { gprs := [.rsp, dynScratch, dst], flags := true } }
+
+/-- `Frame.alloca`: `dynAlloc` without a mark, for `alloca`: the block lives until the function
+returns, when `Frame.leave` (which restores `%rsp` from `%rbp` in a dynamic frame) frees it with
+everything else the function allocated. The frame must have `FrameConfig.alloca`, which makes
+`Frame.mark`/`Frame.release` fail, so no release can free the block early. -/
+def alloca (c : CheckedFrameConfig) (size : DynSize) (dst : Reg64) (lbl : String)
+    (log2Align : Nat := 4) : Except String Fragment := do
+  unless c.cfg.alloca do
+    throw "Frame.alloca: the frame does not have FrameConfig.alloca (which rules out releases)"
+  dynAlloc c size dst lbl log2Align
+
+/-! ## The stack protector
+
+With `FrameConfig.stackProtector`, the canary slot is at `canaryOffset` from the slot area base
+(above every slot, below the saved registers: `FrameConfig.canary_between`). The guard is the
+word at `%fs:0x28`, glibc's x86-64 thread control block convention (`stack_guard`). -/
+
+/-- The guard's offset in the thread control block. -/
+def guardOffset : Nat := 0x28
+
+/-- The function called on a canary mismatch (it does not return). -/
+def stackChkFail : Kraken.Label := "__stack_chk_fail"
+
+/-- The canary's offset from `%rbp` (with a frame pointer, no realignment: `%rbp = CFA - 16`). -/
+def FrameConfig.canaryRbpOffset (cfg : FrameConfig) : Int :=
+  (cfg.canaryOffset : Int) - cfg.frameBytes + 8
+
+/-- The canary's address in the body: from `%rbp` in a dynamic frame (where `%rsp` moves), else
+`canaryOffset(%rsp)`. -/
+def FrameConfig.canaryAddr (cfg : FrameConfig) : AddrExpr :=
+  if cfg.dynamic then
+    { base := some (.reg .rbp), idx := none, disp := .int64 (.ofInt cfg.canaryRbpOffset), seg := none }
+  else
+    { base := some (.reg .rsp), idx := none, disp := .int64 (.ofNat cfg.canaryOffset), seg := none }
+
+/-- The guard, `%fs:0x28`. -/
+def guardAddr : AddrExpr :=
+  { base := none, idx := none, disp := .int64 (.ofNat guardOffset), seg := some .fs }
+
+/-- The prologue's canary store (at the end of the prologue, where `%rsp` is the slot area
+base): `movq %fs:0x28, %r11; movq %r11, canaryOffset(%rsp); xorl %r11d, %r11d` (the guard is
+not left in a register). -/
+def canaryStoreProg (off : Nat) : _root_.Program := ⸨prog|
+  movq %fs:40, %r11
+  movq %r11, ❰.int64 (.ofNat off)❱(%rsp)
+  xorl %r11d, %r11d
+⸩
+
+/-- The canary check: `movq canary, %r11; xorq %fs:0x28, %r11` (ZF set exactly when they are
+equal). -/
+def canaryCheckProg (a : AddrExpr) : _root_.Program :=
+  [.instr (.regular .W64 .W64 (.mov (.reg (.low .r11 .W64)) (.regOrMem (.mem a))) false),
+   .instr (.regular .W64 .W64 (.xor (.reg (.low .r11 .W64)) (.regOrMem (.mem guardAddr))) false)]
+
+/-- `jne fail`. -/
+def jneFail (fail : Kraken.Label) : _root_.Program := ⸨prog| jne ❰fail❱ ⸩
+
+namespace FrameConfig
+variable (cfg : FrameConfig)
+
+/-- The canary store, if protected. -/
+def canaryStore : _root_.Program := if cfg.stackProtector then canaryStoreProg cfg.canaryOffset else []
+
+/-- The canary check and the branch to `fail`, if protected. -/
+def canaryCheck (fail : Kraken.Label) : _root_.Program :=
+  if cfg.stackProtector then canaryCheckProg cfg.canaryAddr ++ jneFail fail else []
+
+end FrameConfig
+
+/-- How `Frame.function` emits a function besides its frame. -/
+structure FnOptions where
+  /-- Start the function with `endbr64` (CET indirect branch tracking, `--cet`). -/
+  endbr : Bool := false
+  /-- The code model, for the call to `__stack_chk_fail` (`CodeModel.call`: a name defined
+  elsewhere is called through its GOT slot, `call *__stack_chk_fail@GOTPCREL(%rip)`, in every
+  model). -/
+  codeModel : CodeModel := .nonPic
+  /-- The label of the stack-protector failure call (default `.Lssp_fail.<name>`). Every
+  epilogue of a protected function branches there on a mismatch. -/
+  failLabel : Option Kraken.Label := none
+  deriving Repr, Inhabited
+
+/-- The failure label of function `name`. -/
+def FnOptions.fail (o : FnOptions) (name : String) : Kraken.Label :=
+  o.failLabel.getD (".Lssp_fail." ++ name)
+
+/-- The canary check of an epilogue (empty when not protected), branching to `fail`. -/
+def canaryCheck (c : CheckedFrameConfig) (fail : Kraken.Label) : Fragment where
+  prog := c.cfg.canaryCheck fail
+  clobbers := if c.cfg.stackProtector then { gprs := [dynScratch], flags := true } else {}
+
+/-- A protected epilogue: the canary check (branching to `fail`), then `Frame.epilogue`. -/
+def protectedEpilogue (c : CheckedFrameConfig) (fail : Kraken.Label) (last : Bool := true) :
+    Fragment :=
+  canaryCheck c fail ++ epilogue c last
+
+/-- The failure path: `fail: call *__stack_chk_fail@GOTPCREL(%rip)` (`CodeModel.call` for a
+symbol defined elsewhere). It does not return. -/
+def failPath (fail : Kraken.Label) (cm : CodeModel) : Fragment where
+  prog := .label fail :: CodeModel.call cm true stackChkFail
+
+/-- `endbr64`. -/
+def endbrProg : _root_.Program := ⸨prog| endbr64 ⸩
+
+/-- A whole function as program items, with options (`FnOptions`): `name:`, `.cfi_startproc`,
+`endbr64` (if `endbr`), the prologue (with the canary store if protected), the body, the final
+epilogue (with the canary check if protected) and `ret`, the failure call if protected (with
+the body's unwind rows, by `.cfi_remember_state`/`.cfi_restore_state` around the final
+epilogue), `.cfi_endproc`. A protected body's own early epilogues must be
+`protectedEpilogue c (opts.fail name) (last := false)`. -/
+def functionWith (cfg : FrameConfig) (name : String) (body : Fragment) (opts : FnOptions) :
+    Except String (List (Item x86_64)) := do
+  let c ← cfg.checked
+  let sp := cfg.stackProtector
+  let fail := opts.fail name
+  let pre : Fragment := if opts.endbr then { prog := endbrProg } else { prog := [] }
+  let tail : Fragment :=
+    if sp then protectedEpilogue c fail (last := false) ++ failPath fail opts.codeModel
+    else epilogue c
+  return [Item.kraken (A := x86_64) (.label name), .cfi .startproc] ++
+    (pre ++ enter c ++ { prog := cfg.canaryStore, clobbers := if sp then
+      { gprs := [dynScratch], flags := true } else {} } ++ body ++ tail).items ++ [.cfi .endproc]
+
+/-- A whole function as program items, with the default options (no `endbr64`, non-PIC failure
+call): `name:`, `.cfi_startproc`, the prologue, the body, the final epilogue and `ret`,
+`.cfi_endproc` (see `functionWith`). The body may contain further epilogues
+(`epilogue c (last := false)`, or `protectedEpilogue` in a protected frame). -/
+def function (cfg : FrameConfig) (name : String) (body : Fragment) :
+    Except String (List (Item x86_64)) :=
+  functionWith cfg name body {}
 
 end LeanX86Asm.Frame
