@@ -403,25 +403,11 @@ def Target.fnOptions (t : Target) : Frame.FnOptions :=
 /-! ## The peephole pass -/
 
 open Interface in
-/-- **Code whose numeric address escapes**, which the peephole pass refuses to change (it would
-change the distances between instructions): an unnamed code address (`unnamedCodeAddresses`: a
-literal `%rip` displacement, `label + k` into code, a PC-relative data word into code other than
-a jump-table entry, a tracked branch through a numeric address), a branch to a numeric offset
-from the instruction (`jmp .+k`), or a difference of labels one of which is in code (in an
-operand or a data word). -/
+/-- **Code whose numeric address escapes**, which the peephole pass refuses to change: the
+unnamed code addresses `unnamedCodeAddresses` reports, and `Peephole.escapes` (a branch to a
+numeric offset, a difference of labels one of which is in code, and the same address forms). -/
 def peepholeEscapes (p : Program x86_64) : Bool :=
-  let code := codeLabels p
-  let codeDiff := fun ((a, b) : Kraken.Label × Kraken.Label) => code.contains a || code.contains b
-  !(unnamedCodeAddresses p).isEmpty ||
-  p.sections.any fun s => s.items.any fun
-    | .kraken (.instr i) =>
-      ((X86.instrConsts i).any fun (c, e) =>
-        c matches .branch && !(e matches .sub _ .after_current_instruction)) ||
-      (X86.instrDiffs i).any codeDiff
-    | .kraken (.word n e) => match X86.wordShape n e with
-      | some (.diff a b) => codeDiff (a, b)
-      | _ => false
-    | _ => false
+  !(unnamedCodeAddresses p).isEmpty || Peephole.escapes p
 
 /-- **The peephole pass** (`--peephole`; `docs/ASM.md`, "The peephole pass"): the program with
 every code chunk optimised (`Peephole.optimiseProgram`), checked again for the same target. The

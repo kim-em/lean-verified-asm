@@ -4,6 +4,7 @@ Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Program.X86
 import LeanX86Asm.Program.Check
+import LeanX86Asm.Peephole.Pass
 
 /-!
 # The data oracle
@@ -969,7 +970,7 @@ def runOne (dir : String) (tag : String) (d : Draft) : IO (Array String × Nat �
     return (#[s!"{tag}: checker rejects the generated program: {errs.take 3}"], 0, 0, 0)
   let src := s!"{dir}/{tag}.s"
   let obj := s!"{dir}/{tag}.o"
-  IO.FS.writeFile src (f.prog.print f.opts)
+  IO.FS.writeFile src ((← peepholeEnv f.prog).print f.opts)
   let (rc, _, err) ← run "as" #["--64", "--fatal-warnings", src, "-o", obj]
   if rc != 0 then return (#[s!"{tag}: as fails ({src}):\n{err}"], 0, 0, 0)
   let mut outs := #[]

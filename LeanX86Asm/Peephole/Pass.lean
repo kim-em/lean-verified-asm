@@ -4,7 +4,7 @@ Released under the MIT licence, see the LICENSE file.
 -/
 module
 
-public import LeanX86Asm.Peephole.Refines
+public import LeanX86Asm.Peephole.Planner
 public import LeanX86Asm.Program.X86
 
 /-!
@@ -137,4 +137,102 @@ theorem optimiseChunk_spec (cfg : Config) (items : List (Item x86_64)) :
     · exact .inl rfl
   · exact .inl rfl
 
+/-! ## Code whose numeric address escapes -/
+
+/-- The labels defined in code sections. -/
+def codeLabelSet (p : Program x86_64) : Std.HashSet Label :=
+  p.sections.foldl (init := {}) fun m s =>
+    if s.name.isCode then
+      s.items.foldl (init := m) fun m it => match it with
+        | .kraken (.label l) => m.insert l
+        | _ => m
+    else m
+
+/-- `l + k` (`k ≠ 0`) for a code label `l`. -/
+def offsetCode (code : Std.HashSet Label) (t : ConstExpr) : Bool :=
+  match X86.labelAddend t with
+  | some (l, a) => a != 0 && code.contains l
+  | none => false
+
+/-- A difference of labels one of which is in code. -/
+def codeDiff (code : Std.HashSet Label) (ab : Label × Label) : Bool :=
+  code.contains ab.1 || code.contains ab.2
+
+/-- An instruction that forms a code address other than by naming its label, or depends on the
+distance between code labels: a branch to a numeric offset from the instruction (`jmp .+k`), a
+literal `%rip` displacement, `l + k` (`k ≠ 0`) for a code label, or a difference of labels one of
+which is in code. -/
+def instrEscapes (code : Std.HashSet Label) (i : Instr) : Bool :=
+  ((X86.instrConsts i).any fun (c, e) =>
+    match c with
+    | .branch => !(e matches .sub _ .after_current_instruction)
+    | .imm8 => false
+    | .rip =>
+      (X86.constRefs e).isEmpty ||
+        match e with
+        | .sub t .after_current_instruction => offsetCode code t
+        | t => offsetCode code t
+    | _ => offsetCode code e) ||
+  (X86.instrDiffs i).any (codeDiff code)
+
+/-- The escaping data words of a section entry: `l + k` (`k ≠ 0`) or a difference of labels for
+code labels, and a PC-relative word `l + k - .` to a code label unless it is `k` bytes past the
+last label before it (then its value is `l - L`, a jump-table entry, which does not depend on the
+code's layout beyond its labels). `since₀`: the distance from the last label at the start. -/
+def sectionEscapes (code : Std.HashSet Label) (sec : Section x86_64) (since₀ : Option Nat) :
+    Option Nat × Bool :=
+  sec.items.foldl (init := (since₀, false)) fun (since, bad) it =>
+    let here : Bool := match it with
+      | .kraken (.instr i) => instrEscapes code i
+      | .kraken (.word n e) => match X86.wordShape n e with
+        | some (.abs l a) => a != 0 && code.contains l
+        | some (.pcRel l a) => code.contains l && (a < 0 || since != some a.toNat)
+        | some (.diff a b) => codeDiff code (a, b)
+        | _ => false
+      | _ => false
+    let since' := match it with
+      | .kraken (.label _) => some 0
+      | .kraken (.byteArray b) => since.map (· + b.size)
+      | .kraken (.word n _) => since.map (· + n)
+      | .zero n => since.map (· + n)
+      | .loc .. | .cfi _ | Item.align 0 => since
+      | .kraken (.instr _) | Item.align _ => none
+    (since', bad || here)
+
+/-- **Code whose numeric address escapes** (see `sectionEscapes`), which the pass refuses to
+change: it would change the distances between instructions. The distance from the last label is
+carried from one entry of a section to the next of the same name, as GNU `as` concatenates
+them. -/
+def escapes (p : Program x86_64) : Bool :=
+  let code := codeLabelSet p
+  (p.sections.foldl (init := (({} : Std.HashMap String (Option Nat)), false)) fun (m, bad) s =>
+    let (since, b) := sectionEscapes code s (m.getD s.name.name none)
+    (m.insert s.name.name since, bad || b)).2
+
 end LeanX86Asm.Peephole
+
+namespace LeanX86Asm
+
+/-- The peephole pass on a program that has not been checked: `Peephole.optimiseProgram` unless
+code addresses escape (`Peephole.escapes`). The test harnesses run it on their programs under
+`LXA_PEEPHOLE` (`peepholeEnv`). -/
+def peepholeProgram (p : Program x86_64) (cfg : Peephole.Config := {}) : Program x86_64 :=
+  if Peephole.escapes p then p else Peephole.optimiseProgram cfg p
+
+/-- Whether, and how, the environment asks the test harnesses to run the peephole pass:
+`LXA_PEEPHOLE=1` for the default configuration (`--peephole`), `LXA_PEEPHOLE=noabi` without
+`Config.abiFlags` (for harnesses that check more than the System V ABI asks: that a function
+keeps the status flags). -/
+def peepholeFromEnv : IO (Option Peephole.Config) := do
+  match ← IO.getEnv "LXA_PEEPHOLE" with
+  | some "1" => return some {}
+  | some "noabi" => return some { abiFlags := false }
+  | _ => return none
+
+/-- `peepholeProgram` when `peepholeFromEnv` says so. -/
+def peepholeEnv (p : Program x86_64) : IO (Program x86_64) := do
+  match ← peepholeFromEnv with
+  | some cfg => return peepholeProgram p cfg
+  | none => return p
+
+end LeanX86Asm

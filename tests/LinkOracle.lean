@@ -4,6 +4,7 @@ Released under the MIT licence, see the LICENSE file.
 -/
 import LinkSample
 import LeanX86Asm.Link.Relocs
+import LeanX86Asm.Peephole.Pass
 
 /-!
 # The link oracle
@@ -36,12 +37,12 @@ def main (args : List String) : IO UInt32 := do
     unless errs.isEmpty do
       IO.eprintln s!"FAIL {name}: the sample has checker errors: {errs.take 5}"
       bad := true
-    IO.FS.writeFile s!"{dir}/{name}.s" p.print
+    IO.FS.writeFile s!"{dir}/{name}.s" (← peepholeEnv p).print
     IO.FS.writeFile s!"{dir}/{name}-harness.c" (harness cm)
   for cm in [CodeModel.pie, .pic] do
     for (name, k, q) in negatives cm do
       unless (q.checkLink cm).map (·.kind) == [k] && q.check.isEmpty do
         IO.eprintln s!"FAIL {cmName cm}/{name}: the checker does not report exactly {repr k}"
         bad := true
-      IO.FS.writeFile s!"{dir}/neg-{cmName cm}-{name}.s" q.print
+      IO.FS.writeFile s!"{dir}/neg-{cmName cm}-{name}.s" (← peepholeEnv q).print
   return if bad then 1 else 0

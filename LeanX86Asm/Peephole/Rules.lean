@@ -5,7 +5,6 @@ Released under the MIT licence, see the LICENSE file.
 module
 
 public import LeanX86Asm.Peephole.Plan
-public import LeanX86Asm.Step
 
 /-!
 # Peephole: the rules and their proofs
@@ -184,7 +183,21 @@ theorem win_two {i j : RInstr} {s : MachineData} {e : Exit} {t : MachineData} :
 
 /-! ## Register and bit-vector facts -/
 
-open LeanX86Asm.Regs
+-- These three are `LeanX86Asm.Regs` lemmas (`LeanX86Asm.Step`), repeated here so that the pass
+-- does not import the builtins (and their assembler syntax).
+theorem get64_set64_self (r : Reg64s) (x : Reg64) (v : BitVec 64) :
+    (r.set64 x v).get64 x = v := by
+  cases x <;> rfl
+
+theorem get64_set64_ne (r : Reg64s) {x y : Reg64} (v : BitVec 64) (h : y ≠ x) :
+    (r.set64 x v).get64 y = r.get64 y := by
+  cases x <;> cases y <;> first | exact absurd rfl h | rfl
+
+theorem get_low (r : Reg64s) (x : Reg64) (w : Width) :
+    r.get (.low x w) = (r.get64 x).setWidth w.bits := by
+  simp only [Reg64s.get, Reg.base, Reg.offset, BitVec.take, BitVec.drop]
+  ext i hi
+  simp
 
 theorem set64_set64 (r : Reg64s) (x : Reg64) (v v' : BitVec 64) :
     (r.set64 x v).set64 x v' = r.set64 x v' := by

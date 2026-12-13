@@ -65,3 +65,10 @@ import LeanX86Asm.Jump.Table
 import LeanX86Asm.Const.Pool
 import LeanX86Asm.Const.LoadFloat
 import LeanX86Asm.Link.Chain
+import LeanX86Asm.Peephole.Basic
+import LeanX86Asm.Peephole.Plan
+import LeanX86Asm.Peephole.Rules
+import LeanX86Asm.Peephole.Check
+import LeanX86Asm.Peephole.Planner
+import LeanX86Asm.Peephole.Refines
+import LeanX86Asm.Peephole.Pass

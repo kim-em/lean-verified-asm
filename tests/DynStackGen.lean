@@ -317,7 +317,7 @@ def main (args : List String) : IO UInt32 := do
     fns.map (fun (n, _) => fnSym n) ++
     callbacks.map fun n => ({ name := n, type := .function } : Symbol)
   let p : Program x86_64 := { sections := [{ name := .text, items }], symbols := syms }
-  match emit t p with
+  match emit t p (← peepholeFromEnv).isSome with
   | .error es =>
     for e in es.toList.take 20 do IO.eprintln s!"dynstack-gen: check: {e}"
     return 1

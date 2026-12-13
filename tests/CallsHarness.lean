@@ -4,6 +4,7 @@ Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Call.Varargs
 import Kraken.X64.PrintATT
+import LeanX86Asm.Peephole.Pass
 
 /-!
 # Generator of the calls and varargs harnesses
@@ -567,7 +568,8 @@ def r64 (r : Reg64) : Reg .W64 := .low r .W64
 
 /-- The assembly of variadic function `vfun{k}`: frame, save area at `-176(%rbp)`, two
 `va_list`s at `-200(%rbp)` and `-224(%rbp)`, the hidden return pointer saved at `-232(%rbp)`. -/
-def vfunAsm (mutated : Bool) (k : Nat) (g : GSig) : String :=
+def vfunAsm (mutated : Bool) (k : Nat) (g : GSig) (pp : Option LeanX86Asm.Peephole.Config := none) :
+    String :=
   let st := Start.ofSignature g.sig
   let st := if mutated then { st with gpOffset := st.gpOffset + 8 } else st
   let sret := (classify g.sig).sret
@@ -591,7 +593,9 @@ def vfunAsm (mutated : Bool) (k : Nat) (g : GSig) : String :=
     (if sret then [ins (.regular .W64 .W64 (.mov (.reg (r64 .rax)) (.mem (rbp.at (-232)))) false)]
       else []) ++
     [ins (.regular .W64 .W64 .leave false), ins (.regular .W64 .W64 .ret false)]
-  let text := Kraken.X64.toATT body
+  let text := Kraken.X64.toATT (match pp with
+    | some cfg => LeanX86Asm.Peephole.optimise cfg body
+    | none => body)
   s!"\t.globl vfun{k}\n\t.type vfun{k}, @function\n{text}\n"
 
 def emitVarargs (k : Nat) (g : GSig) : String := Id.run do
@@ -710,7 +714,7 @@ def main (args : List String) : IO UInt32 := do
   let mut asm := "\t.text\n"
   let mut vbody := header ++ defs
   for (g, k) in vsigs.zipIdx do
-    asm := asm ++ vfunAsm mutated k g
+    asm := asm ++ vfunAsm mutated k g (← LeanX86Asm.peepholeFromEnv)
     vbody := vbody ++ emitVarargs k g
   vbody := vbody ++ "void run_varargs(void) {\n" ++
     String.join (vsigs.zipIdx.map fun (_, k) => s!"  testC{k}();\n") ++ "}\n"

@@ -30,6 +30,8 @@ import jsonschema
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.join(ROOT, "tests", "json")
 CLI = os.path.join(ROOT, ".lake", "build", "bin", "lean-x86asm")
+# `LXA_PEEPHOLE=1`: every case and generated program again with `--peephole` (PLAN, Testing 5).
+EXTRA = ["--peephole"] if os.environ.get("LXA_PEEPHOLE") == "1" else []
 GEN = os.path.join(ROOT, ".lake", "build", "bin", "json-gen")
 
 failures = []
@@ -235,7 +237,7 @@ def stderr_selftest():
 def cli_case(v, tmp, case, idx):
     path = os.path.join(HERE, case["file"])
     name = f'{case["file"]} {" ".join(case.get("flags", []))}'.strip()
-    flags = case.get("flags", [])
+    flags = case.get("flags", []) + EXTRA
     exp_exit = case.get("exit", 0)
     out = os.path.join(tmp, f"case{idx}.s")
     r = run([CLI, path, "-o", out] + flags)
@@ -339,11 +341,11 @@ def main():
                     fail(f'generated {s["name"]}: schema: {errs[0].message[:200]} at {list(errs[0].path)}')
                 if s["checks"]:
                     out = os.path.join(tmp, f"gen{j}.s")
-                    r = run([CLI, p, "-o", out] + s["flags"])
+                    r = run([CLI, p, "-o", out] + s["flags"] + EXTRA)
                     if r.returncode != 0:
                         fail(f'generated {s["name"]}: exit {r.returncode}: {r.stderr.strip()[:300]}')
                     else:
-                        assemble_and_compare(f'generated {s["name"]}', p, out, s["flags"], tmp, j)
+                        assemble_and_compare(f'generated {s["name"]}', p, out, s["flags"] + EXTRA, tmp, j)
             print(f"json: {len(cases)} fixture cases, {len(index)} generated programs")
     if failures:
         print(f"json: {len(failures)} failure(s)")

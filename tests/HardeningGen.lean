@@ -247,7 +247,7 @@ def main (args : List String) : IO UInt32 := do
         if Hardening.shstkCompatible p cm != compat then
           IO.eprintln s!"hardening-gen: {pn}-{mn}: shstkCompatible is {!compat}"
           bad := true
-        match emit t p with
+        match emit t p (← peepholeFromEnv).isSome with
         | .error es =>
           for e in es.toList.take 10 do IO.eprintln s!"hardening-gen: {pn}-{mn}: check: {e}"
           bad := true
