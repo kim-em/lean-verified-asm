@@ -20,8 +20,10 @@ Checked when the library is built (`#guard`), next to the black-box comparison w
 * regressions, each checked against `as` 2.41's object for the printed source:
   - an alignment item at a procedure's start keeps later CFI out of the CIE;
   - `call f + 1` stays `R_X86_64_PC32`;
-  - branch growth absorbed by an alignment leaves a later branch short, and growth that
-    pushes an alignment past a boundary moves a later target to the next one;
+  - branch growth absorbed by an alignment leaves a later branch short, also when the growth
+    reaches that branch's target only through the alignment;
+  - a reference to `label + k` whose target depends on branch sizes is refused, and one over
+    fixed-size items (or alignments before any relaxable branch) is accepted;
   - `Item.align 0` (no directive in code) does not end the directives moved into the CIE;
 * `/root.c` in the line table's file table, and code padding built in linear time;
 * at run time (`lake test`, `run`): the largest object without extended section numbering is
@@ -176,19 +178,61 @@ def relaxAlign : Program x86_64 where
 #guard ((sectionData ((relaxAlign.encodeObject).toOption.getD .empty) ".text").map
   fun d => (d.take 5, (d.drop 0x81).take 2)) == some ([0xe9, 0xc3, 0x01, 0, 0], [0xeb, 0x7d])
 
-/-- Growth that pushes an alignment past a boundary moves the target to the next one: the first
-`jmp` is near, so `.La` (aligned to 32) moves from 224 to 256 and `jmp .La - 128` at `0xdf`
-reaches 128 with a short jump (`eb 9f`), as `as` 2.41 writes it. -/
+/-- Growth carried through an alignment: the first `jmp` is near, and the alignment to 32 that
+started at 220 absorbs the 3 bytes, so `.Lb` stays at 232 and `jmp .Lb` at 105 stays short
+(`eb 7d`), as `as` 2.41 writes it; the previous address plus the growth (235) is out of reach.
+Both layouts are valid: with that `jmp` near, the alignment moves `.Lb` to 264. -/
 def relaxCross : Program x86_64 where
-  sections := [{ name := .text, items := [jmpTo ".La", .zero 218,
-    .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.sub (.label ".La") (.int64 128))
-      .after_current_instruction)) false) false),
-    .zero 2, Item.align 5, .label ".La", ret] }]
+  sections := [{ name := .text, items := [jmpTo ".Lfar", .zero 100, jmpTo ".Lb", .zero 116,
+    Item.align 5, .zero 8, .label ".Lb", .zero 200, .label ".Lfar", ret] }]
   symbols := []
 
 #guard relaxCross.check == []
 #guard ((sectionData ((relaxCross.encodeObject).toOption.getD .empty) ".text").map
-  fun d => (d.take 5, (d.drop 0xdf).take 2)) == some ([0xe9, 0xfb, 0, 0, 0], [0xeb, 0x9f])
+  fun d => (d.take 5, (d.drop 105).take 2)) == some ([0xe9, 0xab, 1, 0, 0], [0xeb, 0x7d])
+
+/-- `jmp label + k` (`k` a constant). -/
+def jmpPlus (l : String) (k : Int64) : Item x86_64 :=
+  .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.add (.label l) (.int64 k))
+    .after_current_instruction)) false) false)
+
+/-- A reference whose target depends on branch sizes is refused (Codex's program: `as` makes
+the `jmp` at `.Lb` near, so `.Lb + 5` is the `ret` after it, while another valid layout makes it
+short and puts `.Lb + 5` in the alignment padding). -/
+def layoutSensitive : Program x86_64 where
+  sections := [{ name := .text, items := [jmpTo ".Lf", .zero 35, ret, .zero 87, .label ".Lb",
+    .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.sub (.label ".Lt") (.int64 216))
+      .after_current_instruction)) false) false),
+    ret, Item.align 7, .label ".Lt", .zero 8, .label ".Lf", jmpPlus ".Lb" 5] }]
+  symbols := []
+
+#guard layoutSensitive.check == []
+#guard match layoutSensitive.encodeObject with
+  | .error e => (e.splitOn "use the `as` path").length == 2
+  | .ok _ => false
+
+/-- `jmp .Lb + 5` alone (no `.Lt - 216`) is refused too: `.Lb .. .Lb + 5` is the relaxable
+branch. -/
+def plusOverBranch : Program x86_64 where
+  sections := [{ name := .text, items := [.label ".Lb", jmpTo ".Lt", ret, Item.align 7,
+    .label ".Lt", jmpPlus ".Lb" 5] }]
+  symbols := []
+
+#guard plusOverBranch.check == []
+#guard plusOverBranch.encodeObject matches .error _
+
+/-- `label + k` over fixed-size items is accepted, as is `.quad .Ld + 16` over an alignment in
+a section without relaxable branches (and over one before the first relaxable branch). -/
+def plusStable : Program x86_64 where
+  sections := [
+    { name := .text, items := [Item.align 4, .label ".Lb", .zero 5, ret, jmpTo ".Lt", jmpPlus ".Lb" 5,
+        .label ".Lt", ret] },
+    { name := .data, items := [.label ".Ld", .zero 3, Item.align 3, .zero 8,
+        .kraken (.word 8 (.add (.label ".Ld") (.int64 16)))] }]
+  symbols := []
+
+#guard plusStable.check == []
+#guard plusStable.encodeObject matches .ok _
 
 /-- `Item.align 0` prints nothing in a code section, so it does not keep the following CFI out
 of the CIE (`as` 2.41's bytes for the printed source). -/

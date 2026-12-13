@@ -1906,9 +1906,10 @@ def emitObject : Target → Program x86_64 → (compDir : Option String := none)
 ```
 
 `encodeObject` sets the CET note exactly as `print` does (IBT under `cet`, SHSTK when the
-shadow-stack checker passes). Like `print` it is deterministic. On a checked program it is not
-expected to fail; `Error.object` reports what it cannot write (an encoder failure, a resolved
-field that does not fit, a label difference across sections), and the CLI exits with 4. `as`
+shadow-stack checker passes). Like `print` it is deterministic. `Error.object` reports what it
+cannot write, and the CLI exits with 4: an encoder failure, a resolved field that does not
+fit, a label difference across sections, or a layout-sensitive reference (see "Branch sizes"
+below; such a program must use the `as` path). `as`
 remains the default path (`--emit=asm`, `print`); the object path is an alternative that every
 harness also runs (see "How it is tested").
 
@@ -1935,6 +1936,21 @@ The rules below were observed with `as` 2.41 as a black box, and the writer foll
   nothing changes. Other
   branches to labels are near. A `jmp` to a constant displacement `k` is short exactly when
   `-128 ≤ k < 128`. `call` is always near, and `jrcxz` always short.
+- **Layout-sensitive references are refused.** Some programs mean different things under
+  different valid branch sizes, so the writer refuses them and names the `as` path. These are
+  programs with an address `label + k` (`k ≠ 0`, in an instruction or a `.quad`), or a
+  constant offset from an instruction (a `jmp` to a displacement, `k(%rip)`), whose span holds
+  either of:
+  - a relaxable branch;
+  - an alignment item to `2 ^ k`, `k ≥ 1`, after the section's first relaxable branch.
+
+  Before a section's first relaxable branch, and between two places with neither in between,
+  every byte is where `as` puts it. A difference `label + k - .` is accepted when either
+  `label .. label + k` or `. - k .. .` is clear: a relative jump-table entry
+  `.long case + 4i - .` in `.rodata` is one. Label differences `a - b` are always accepted.
+  For example, Codex's `jmp .Lb + 5`, with a relaxable `jmp` at `.Lb`, is refused: `as` makes
+  that `jmp` near, so `.Lb + 5` is the `ret` after it. Another valid layout makes it short and
+  puts `.Lb + 5` in alignment padding (`tests/ElfTests.lean`).
 - **Resolved fields and relocations.** Some PC-relative fields without a modifier, whose label
   is defined in the same section, are filled in with no relocation:
   - every data word;
@@ -2048,10 +2064,14 @@ behave as `as`'s do.
   relaxable branches (all to `label + 0`) and alignments. 12 of 4100 such programs differ
   from `as` 2.41 in one branch: in 10, `as` makes the branch near; in 2, the writer does. All
   of these are layouts where growth reaches a target only through several alignments over
-  several rounds. In random single-alignment and two-alignment layouts with target offsets
-  (`jmp label - k`, 4500 programs), the writer matches `as` whenever the target lies inside
-  the section. Either way the layout is valid: every displacement fits. No harness program
-  has hit this.
+  several rounds. Every displacement fits in either layout.
+
+  A different layout is acceptable only because the program means the same under both. Every
+  label names the same instruction, and the references whose target depends on encoding
+  sizes are refused (see "Layout-sensitive references are refused" above). Those include the
+  4500 offset-grid programs (`jmp label - k` across an alignment) used to measure the
+  estimate; the writer matched `as` on them whenever the target lay inside the section. No
+  harness program has hit either case.
 
 The encoding oracle is not part of this comparison. It compares the encoder's bytes and fixups
 for single instructions, which the printer does not print as programs, with `as` directly.

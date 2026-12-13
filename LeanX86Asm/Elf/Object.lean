@@ -36,6 +36,16 @@ a `jmp` to a constant displacement `k` is short exactly when `-128 ≤ k < 128` 
 choice), `call` near and `jrcxz` short. Alignment pads with the printer's no-op fill in code
 sections (`codePad`) and with zeros elsewhere.
 
+**Layout-sensitive references are refused.** In rare layouts the fixed point differs from
+`as`'s (both valid: every displacement fits). Labels name the same items either way, but an
+address `label + k` (`k ≠ 0`) or a constant offset from an instruction (`jmp` to a
+displacement, `k(%rip)`) can land elsewhere when its span holds an item whose start or size may
+differ: a relaxable branch, or an alignment item (to `2 ^ k`, `k ≥ 1`) after the section's
+first relaxable branch (`unstableItems`). `encodeObject` refuses a program with such a
+reference (`refChecks`, `stableSpan`) and names the `as` path. A difference `label + k - .` is
+accepted when either `label .. label + k` or `. - k .. .` is free of those items (a relative
+jump table entry, in another section, is one); label differences are always accepted.
+
 **Fields resolved here.** As `as` does (observed as a black box), a PC-relative field without a
 modifier whose label is defined in the same ELF section is filled in, without a relocation, when
 it is a data word (any binding), or an instruction's field and the label is not a weak symbol and
@@ -334,12 +344,109 @@ def fitsKind (k : RelocKind) (v : Int) : Bool :=
   | some (lo, hi) => lo ≤ v && v ≤ hi
   | none => true
 
+/-- A place a constant refers to: a label, or a position in the item's own section. -/
+inductive Place where
+  | label (l : Kraken.Label)
+  | here (pos : Int)
+  deriving Inhabited
+
+/-- The layout-sensitive references of an item starting at `start` and ending at `stop`
+(`relax`: a relaxable branch), as checks: each is a list of alternatives `(place, delta)`, met
+when one of them is a stable span (`stableSpan`); an empty list is never met. For an
+instruction constant, with `lin` its linear form (and the instruction's end added for a branch
+target or a `(%rip)` displacement, which the processor adds):
+* `label + k` (an address) needs `label .. label + k` stable;
+* a constant `k` from the instruction (`jmp` to a displacement, `k(%rip)`) needs
+  `end .. end + k` stable;
+* `label + k - anchor` (a difference) needs `label .. label + k` or `anchor - k .. anchor`
+  stable.
+Data words likewise: `.quad label + k` is an address, `.long label + k - .` a difference.
+Constants, label differences and modified references are not checked. -/
+def refChecks : Item x86_64 → Nat → Nat → Bool → List (List (Place × Int))
+  | .kraken (.instr i), start, stop, relax =>
+    let size : Int := (stop : Int) - start
+    (X86.instrConsts i).filterMap fun (ctx, c) =>
+      let L := Encode.lin c
+      if L.syms.any (·.1.2.isSome) then none else
+      let a := L.after + if ctx == .branch || ctx == .rip then 1 else 0
+      let b := L.before
+      -- Moving an anchor of a relaxable branch by its size is not checked: refused.
+      let anchored (alts : List (Place × Int)) := if relax && a != 0 then some [] else some alts
+      match L.syms.filter (·.2 != 0) with
+      | [((l, _), 1)] =>
+        if a + b == 0 then anchored [(.label l, L.k + a * size)]
+        else if a + b == -1 then anchored [(.label l, L.k), (.here (start - a * size), -L.k)]
+        else none
+      | [] => if a + b == 1 then anchored [(.here start, L.k + a * size)] else none
+      | _ => none
+  | .kraken (.word n e), start, _, _ =>
+    match X86.wordShape n e with
+    | some (.abs l k) => [[(.label l, k)]]
+    | some (.pcRel l k) => [[(.label l, k), (.here start, -k)]]
+    | _ => []
+  | _, _, _, _ => []
+
+/-- Per section: the items whose start or size may differ from `as`'s layout, as
+`(start, end)` in this layout, in order: the relaxable branches, and the alignment items to
+`2 ^ k`, `k ≥ 1`, after the first of them. Every item before a section's first relaxable
+branch is where `as` puts it, and so are the bytes between two places with none of these
+items in between. -/
+def unstableItems (sh : Array Shape) (offs : Array Nat) : Array (Nat × Nat) := Id.run do
+  let mut out := #[]
+  let mut seen := false
+  for k in [0:sh.size] do
+    match sh[k]! with
+    | .relax .. =>
+      seen := true
+      out := out.push (offs[k]!, offs[k + 1]!)
+    | .align kk => if seen && kk ≥ 1 then out := out.push (offs[k]!, offs[k + 1]!)
+    | .fixed _ => pure ()
+  return out
+
+/-- Whether the bytes from `pos` to `pos + delta` (either way) meet no item of `u` (an
+`unstableItems` list; an empty item at the lower end counts), so that `pos + delta` is at the
+same distance from `pos` in `as`'s layout. -/
+def stableSpan (u : Array (Nat × Nat)) (pos delta : Int) : Bool := Id.run do
+  if delta == 0 then return true
+  let lo := min pos (pos + delta)
+  let hi := max pos (pos + delta)
+  -- The first item ending at or after `lo` (ends are increasing).
+  let mut l := 0
+  let mut r := u.size
+  for _ in [0:64] do
+    if l ≥ r then break
+    let m := (l + r) / 2
+    if (u[m]!.2 : Int) < lo then l := m + 1 else r := m
+  let meets (q : Nat) : Bool := q < u.size &&
+    let (s, e) := u[q]!
+    (s : Int) < hi && ((e : Int) > lo || (s : Int) ≥ lo)
+  return !(meets l || meets (l + 1))
+
 /-- Assemble the program sections (see the module documentation). -/
 def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
   let lay ← a.layout
   let labelOff : Std.HashMap Kraken.Label (Nat × Nat) :=
     a.labels.fold (init := {}) fun m l (si, k) => m.insert l (si, lay[si]!.2.2[k]!)
   let off (l : Kraken.Label) : Option (Nat × Nat) := labelOff[l]?
+  -- Refuse the references whose meaning depends on branch sizes (see the module documentation).
+  let unstable := lay.map fun (sh, _, offs) => unstableItems sh offs
+  for si in [0:a.secs.size] do
+    let (sh, _, offs) := lay[si]!
+    for (it, k) in a.secs[si]!.items.zipIdx do
+      for alts in refChecks it offs[k]! offs[k + 1]! (sh[k]! matches .relax ..) do
+        let ok := alts.any fun
+          | (.here pos, d) => stableSpan unstable[si]! pos d
+          | (.label l, d) => match off l with
+            | some (ts, to) => stableSpan unstable[ts]! to d
+            | none => true
+        unless ok do
+          let what := match it with
+            | .kraken (.instr i) => Kraken.X64.ATT.instr i
+            | .kraken (.word n e) => X86.printWord n e
+            | _ => "an item"
+          throw s!"{what}: refers to an address across a relaxable branch or an alignment after \
+            one, which depends on branch sizes that may differ from `as`'s; use the `as` path \
+            (`print`, `--emit=asm`) for this program"
   let mut data : Array ByteArray := a.secs.map fun _ => .empty
   let mut aligns : Array Nat := a.secs.map fun _ => 1
   let mut pending : Array Pending := #[]
