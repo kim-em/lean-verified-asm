@@ -20,15 +20,16 @@
     (default on) and `Config.size` (default off: `add`/`sub $±1` to `inc`/`dec`).
   - **Refusals (fail closed):** a code label may be referred to only as a direct `jmp`/`jcc`/
     `call` target with no addend. Forming its address (`lea`, `$l`, a memory operand, so a read
-    of code bytes, `@GOTPCREL`, a data word, a PC-relative word, a jump-table entry) or a label
-    difference refuses the function (region) that defines it; an addend or other arithmetic on
-    a code label, `.` outside a branch, a literal `%rip` displacement, a numeric branch, or a
-    difference of code labels in two functions refuses the whole program. A function with
-    opaque bytes (data, `.zero` in code) is refused. So functions with jump tables, or whose
+    of code bytes, `@GOTPCREL`, a data word, a PC-relative word, a jump-table entry) refuses the
+    function (region) whose bytes it names (for an alias at the end of a region, the next one
+    too); a label difference with a code label, an addend or other arithmetic on a code label,
+    `.` outside a branch, a literal `%rip` displacement, a numeric branch, or opaque bytes in
+    code (data, `.zero`) refuse the whole program. So functions with jump tables, or whose
     address is taken, are not optimised.
   - **Flags at calls and returns** (`abiFlags`): dead only at a `call` of a global function or
     of a symbol defined elsewhere, and at a `ret` of a global function (global or weak symbol of
-    type `function`) that is entered only at its entry by a `call` and that nothing falls into;
+    type `function`) that is entered only at its entry by a `call` and that nothing falls into
+    (an exported label just before it counts as an entry);
     calls of local labels and returns of local helpers keep every flag live.
   - **The rules**, all enabled and all proved (`rewrite_sound`): `mov $0` → `xorl` (every flag
     dead), `cmp $0` → `test` (AF dead), `add`/`sub $1` → `inc`/`dec` (size; CF dead),
@@ -488,8 +489,9 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the
   System V ABI) must use `abiFlags := false`. Functions whose code labels are referred to other
-  than as direct branch targets (jump tables, address taken) or that contain data are left
-  unchanged; programs that do arithmetic on code labels are returned unchanged.
+  than as direct branch targets (jump tables, address taken) are left unchanged; programs with
+  data in code, label differences of code labels or arithmetic on code labels are returned
+  unchanged.
 - `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and

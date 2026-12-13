@@ -1928,15 +1928,18 @@ with no addend). Every other reference anywhere in the program (`Peephole.Use`) 
   (so a read of code bytes, `movzbl l(%rip)`), `l@GOTPCREL`, a data word `.quad l`, a PC-relative
   word, a jump-table entry `.long l + 4k - .` (`Jump.Table`'s form: the addend is the word's
   distance from the table's label, so the value is `l - table`);
-* *the regions of its code labels*, for a difference of labels, and *the whole program* when they
-  are two code labels in different regions (the distance between the regions would change);
-* *the whole program*, for a code address formed in a way the pass does not follow: an addend
-  (`jmp l+1`, `.quad l+8`), other arithmetic, `.` outside a branch, a literal `%rip`
-  displacement, a branch to a numeric offset, or a PC-relative word not at its table's offset.
+* *the whole program*, for a difference of labels with a code label in it (even within one
+  refused region, its distances change when the code before it moves across an alignment), and
+  for a code address formed in a way the pass does not follow: an addend (`jmp l+1`,
+  `.quad l+8`), other arithmetic, `.` outside a branch, a literal `%rip` displacement, a branch to
+  a numeric offset, or a PC-relative word not at its table's offset.
 
-A region with **opaque bytes** in it (`.byte`/`.ascii` data, a data word or `.zero` in code) is
-refused too. So a function with a jump table, or whose address is taken, is not optimised; nor
-is one that contains data. The unnamed code addresses `unnamedCodeAddresses` reports refuse the
+A label's address names the bytes after it, so a label with no bytes after it in its region (an
+alias just before the next symbol's label) names the next region's bytes too: forming its address
+refuses the following regions up to the first with bytes. **Opaque bytes** in code (`.byte`/
+`.ascii` data, a data word or `.zero`) refuse the whole program: they may encode a branch into any
+region. So a function with a jump table, or whose address is taken, is not optimised, and a
+program with data in code is not optimised at all. The unnamed code addresses `unnamedCodeAddresses` reports refuse the
 whole program as well (`peepholeEscapes`).
 
 In a region the pass optimises, every **chunk** is optimised on its own: a maximal run of Kraken
@@ -1962,8 +1965,9 @@ for calls that follow the ABI. The pass therefore treats the flags as dead only
 * at a `ret` of a region that is a global function only its entry is called by and that nothing
   else enters: no label in it is the target of a `call` other than its entry or of a jump from
   outside it, and nothing before it in its section can fall into it (the code before it ends with
-  a `jmp`, `ret`, `ud2` or `hlt`, followed by nothing but labels nothing refers to, alignment,
-  `.loc` and `.cfi`: `Region.clean`).
+  a `jmp`, `ret`, `ud2` or `hlt`, followed by nothing but labels nothing refers to and that are
+  not global or weak symbols, alignment, `.loc` and `.cfi`: `Region.clean`; an exported label
+  just before it, of any type, is an entry another object may call).
 
 Every other `call` (of a local label or a local function) and every other `ret` (of a local
 helper, or of code reached by a `call` of a local label) keeps every flag live. For each chunk the
@@ -2055,7 +2059,8 @@ In words: put the original at the start of a block `j` in state `s` and the outp
 memory. Then every run of the output reaches (in finitely many steps: `Eventually`) the start of
 a block `j'` where the original has a run (`Reach`: `n` Kraken steps, each to a state that has
 every property all the successors of its step have) from block `j` to block `j'`, neither run has
-changed its memory, and either `j'` is an exit and the states agree there on everything observed
+changed its memory (and no step of the original's run faults: `PStep` requires a step all of
+whose branches have successors), and either `j'` is an exit and the states agree there on everything observed
 there (memory apart: each run has its own), or the original's run took at least one step and the
 states are related again. Iterating it, every run of the output from related states is matched,
 segment by segment, by a run of the original: one that reaches the same exit in a state that
@@ -2123,7 +2128,10 @@ function and at the `ret` of a global one; a jump table, `lea` of a code label, 
 PC-relative word naming one, a read of code bytes, or two code labels' addresses compared leave
 the function unchanged (and another function in the same program is still optimised); an addend
 on a code label, a PC-relative word not at its table's offset or a difference of code labels in
-two functions refuse the program; opaque bytes leave the function unchanged. The
+two functions refuse the program; and Codex's counterexamples: a read through an alias just
+before a function leaves that function unchanged, a difference of code labels within one
+function and opaque bytes in code (a raw short jump) refuse the program, and an exported label
+just before a function keeps the flags live at its `ret`. The
 **differential test** (PLAN, Testing item 5): 6000 random functions (forward jumps, labels, the
 rules' patterns in 32 and 64 bits, other register instructions, stack loads and stores as
 stops, a final `ret`), in four configurations (with and without `abiRet` and the size rules),
@@ -2138,4 +2146,8 @@ which checks that the status flags survive a call of a global function, more tha
 the data oracle's programs that do not pass the code-model check are left as they are, as
 `--peephole` would not see them, and the link oracle's negative samples likewise), as does
 `tests/json/run.py` (every fixture and generated program again with `--peephole`); CI step
-"Harnesses with --peephole". The encoding oracle has no programs to optimise.
+"Harnesses with --peephole". The jump harness checks each switch sample with its own target
+(CET and its landing pads where it prints the CET note): `off` and `endbr` samples must pass and
+go through `peephole`; `notrack` samples, whose tables reach labels without landing pads, must be
+rejected (a negative test) and are printed unchanged. The encoding oracle has no programs to
+optimise.
