@@ -24,7 +24,8 @@
     outside a branch, a literal `%rip` displacement, a numeric branch, or opaque bytes in code
     (data, `.zero`) refuse the **whole program**. Programs with jump tables or address-taken code
     are left unchanged. So are, where cheap to tell, computed addresses that may be in code: an
-    absolute memory operand with no label, and an offset from a data label (or `.` in data)
+    absolute memory operand with no label (not `%fs:`/`%gs:`-relative), and an offset from a
+    data label (or `.` in data)
     that may leave its section fragment, and a distance whose ends are not both in one data
     section.
   - **Preconditions** (assumed, not checked; not decidable in general; the refusals are a best
@@ -45,8 +46,9 @@
     type `function`) that is entered only at its entry by a `call` and that nothing falls into
     (an exported label just before it counts as an entry);
     calls of local labels and returns of local helpers keep every flag live, and with any
-    indirect `jmp` or `call`, or a `ret` that may return to a pushed value, in the program every
-    `ret` keeps them.
+    indirect `jmp` or `call` (a GOT `jmp` included; a GOT `call` is an ABI call), or a `ret`
+    that may return to a pushed value, in the program every `ret` keeps them; if any code
+    section can fall through its end, so does the first region of every code section.
   - **The rules**, all enabled and all proved (`rewrite_sound`): `mov $0` → `xorl` (every flag
     dead), `cmp $0` → `test` (AF dead), `add`/`sub $1` → `inc`/`dec` (size; CF dead),
     `add`/`sub $-1` → `dec`/`inc` (size; CF **and AF** dead: they differ on AF, so PLAN's "CF

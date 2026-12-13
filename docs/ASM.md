@@ -2414,8 +2414,8 @@ anywhere. The unnamed code addresses `unnamedCodeAddresses` reports refuse it as
 or with data in code is not optimised at all.
 
 The pass also refuses the program where a computed address may be in code and that is cheap to
-tell: an absolute memory operand with no label (`movzbl 0x401000, %eax`, which in a non-PIE image
-may read `f` itself), and an address with an offset from a data label, or from `.` in a data
+tell: an absolute memory operand with no label and no `%fs:`/`%gs:` segment (`movzbl 0x401000,
+%eax`, which in a non-PIE image may read `f` itself), and an address with an offset from a data label, or from `.` in a data
 word, that may leave the label's section fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`).
 For the latter the analysis bounds each data label's offset in its fragment, and the fragment's
 size, counting each `.align` as anywhere from no padding to the most (`Peephole.placed`); the
@@ -2502,17 +2502,23 @@ specified role in the standard calling sequence and are not preserved across cal
 for calls that follow the ABI. The pass therefore treats the flags as dead only
 
 * at a `call` of a global function (a global or weak symbol of type `function`) or of a symbol
-  defined elsewhere (`Analysis.abiCallee`), and
+  defined elsewhere (`Analysis.abiCallee`), directly or through its GOT slot (`call
+  *f@GOTPCREL(%rip)`, `CodeModel.call`'s form for a preemptible or nullable name), and
 * at a `ret` of a region that is a global function only its entry is called by and that nothing
   else enters: no label in it is the target of a `call` other than its entry or of a jump from
   outside it, and nothing before it in its section can fall into it (the code before it ends with
   a `jmp`, `ret`, `ud2` or `hlt`, followed by nothing but labels nothing refers to and that are
   not global or weak symbols, alignment, `.loc` and `.cfi`: `Region.clean`; an exported label
-  just before it, of any type, is an entry another object may call), provided the program has
-  no indirect `jmp` or `call` anywhere: an indirect branch may enter any region (a local helper
-  ending in `jmp *%rdi`, with `%rdi` holding `g` from another object, enters `g` from a caller
-  that called the helper, not `g`, and may read the flags after it), so with one every `ret`
-  keeps the flags. The same holds for a `ret` that may return to a pushed value
+  just before it, of any type, is an entry another object may call; at the start of a section,
+  nothing at all may fall into it if any code section of the program can fall through its end,
+  since the linker may place one code section right after another, `.text.g` after `.text`),
+  provided the program has no indirect `jmp` or `call` anywhere: an indirect branch may enter
+  any region (a local helper ending in `jmp *%rdi`, with `%rdi` holding `g` from another
+  object, enters `g` from a caller that called the helper, not `g`, and may read the flags after
+  it), so with one every `ret` keeps the flags. A `jmp` through a name's GOT slot
+  (`jmp *h@GOTPCREL(%rip)`) counts as indirect: the linker may bind `h` to any function of the
+  program (an alias `h = g`), and a GOT slot is used only for preemptible or undefined names, so
+  its target is never known; a `call` through one is an ABI call and does not count. The same holds for a `ret` that may return to a pushed value
   (`Peephole.pushedRet`: reading a code section's items in order, a `ret` reached with more
   `push`es than `pop`s since the last `ret`, `jmp` or `leave`, as in `pushq %rdi; ret`). Other
   ways of forging a return address (a store to the return slot) are excluded by the second
@@ -2573,9 +2579,17 @@ positive size that is not a stop (`S`). Such a run executes no `call`, `ret`, me
 other stop; it ends at an **exit**: a stop of positive size, or the end of the chunk.
 
 The **observation** at an exit compares states on everything (registers, vector registers,
-memory, DF, the segment bases, the status flags), except the flags `stopLive` leaves out: none,
-except all six status flags at a `call` of one of `Config.abiCallees` and at a `ret` under
-`Config.abiRet` (above; DF, which must be clear there, is always compared). Dead flags
+DF, the segment bases, the status flags, and, in `refines`, memory), except the flags `stopLive`
+leaves out: none, except all six status flags at a `call` of one of `Config.abiCallees` and at a
+`ret` under `Config.abiRet` (above; DF, which must be clear there, is always compared).
+
+The two theorems say different things about **memory**. `refines` starts both programs in the
+same state, so its conclusion includes memory: at the exit the output's state agrees with one
+the original reaches on memory too. `simulation` starts from states related by `AgreeD`, which
+lets the memories differ, and concludes `AgreeD` again at exits: it does not prove that the two
+memories agree, only that each run leaves its own memory unchanged on the way (`s'.dmem =
+s.dmem` and `st.data.dmem = m` in `SimPost`), since a run to the next stop makes no memory
+access. Dead flags
 elsewhere, and dead registers, are not ignored at exits: inside the chunk a rewrite may change
 flags that are dead, but at an exit the state is the one the original reaches, up to `stopLive`.
 
@@ -2714,9 +2728,15 @@ programs through the checked entry point `peephole`, as `--peephole` does (`LXA_
 `peepholeChecked` and `peepholeItems` in `LeanX86Asm.Interface`; `noabi` for the blocks harness,
 which checks that the status flags survive a call of a global function, more than the ABI asks;
 the data oracle's programs that do not pass the code-model check are left as they are, as
-`--peephole` would not see them, and the link oracle's negative samples likewise; the atomics
-and TLS harnesses too, but not the atomics comparison with gcc, which checks the generator's
-text rather than a program's behaviour), as does
+`--peephole` would not see them, and the link oracle's negative samples likewise; the frames
+harness runs the whole program it prints, for a PIE, and its per-function hardening checks on
+the items as emitted (its functions contain nothing the rules rewrite, so the output is the
+same); the atomics and TLS harnesses too, but not the atomics comparison with gcc, which checks
+the generator's text rather than a program's behaviour; the TLS programs other than `gen_ld.s`
+are unchanged (the general-dynamic padding prefixes are opaque bytes, and the static models
+have nothing to rewrite), so `gen_ld.s`, the local-dynamic accessors each starting with a
+self-move outside the TLS sequence, must lose every self-move, have its relocations and run,
+dlopen'ed), as does
 `tests/json/run.py` (every fixture and generated program again with `--peephole`); CI step
 "Harnesses with --peephole". The jump harness checks each switch sample with its own target
 (CET and its landing pads where it prints the CET note): `off` and `endbr` samples must pass and
