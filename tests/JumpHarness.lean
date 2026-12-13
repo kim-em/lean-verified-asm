@@ -103,6 +103,27 @@ def cms : List CodeModel := [.nonPic, .pie, .pic]
 
 end JumpHarness
 
+/-- The C harness of the CET helper sample: calls it directly and through a pointer (an
+indirect call, which under IBT must land on its `endbr64`). -/
+def JumpHarness.helperHarness : String := "#include <stdio.h>
+#include <stdint.h>
+int64_t jh_helper(int64_t, int64_t);
+int64_t (*volatile jh_ptr)(int64_t, int64_t) = jh_helper;
+int main(void) {
+  uint64_t x = 0x9e3779b97f4a7c15u;
+  for (int i = 0; i < 1000; i++) {
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    int64_t a = (int64_t)x, b = (int64_t)(x * 31);
+    int64_t want = (int64_t)((uint64_t)a + (uint64_t)b);
+    if (jh_helper(a, b) != want || jh_ptr(a, b) != want) {
+      printf(\"helper: wrong sum at %d\\n\", i); return 1;
+    }
+  }
+  printf(\"helper: 1000 sums ok\\n\");
+  return 0;
+}
+"
+
 open JumpHarness in
 def main (args : List String) : IO UInt32 := do
   let [dir, seed, count] := args | IO.eprintln "usage: jump-harness DIR SEED COUNT"; return 2
@@ -172,13 +193,17 @@ def main (args : List String) : IO UInt32 := do
     IO.FS.writeFile s!"{dir}/pool{if cet then "-cet" else ""}.s" ((← peepholeChecked { cet } p).print { cet })
   IO.FS.writeFile s!"{dir}/pool-harness.c" (poolHarness loads)
   -- The switch and pool samples name their code labels in tables, so the pass refuses them;
-  -- this CET sample has no table: an exported helper with a self-move, which `peephole` (under
-  -- `LXA_PEEPHOLE`) must delete, so a silent no-op of the checked path is caught.
+  -- this CET sample has no table: an exported helper `jh_helper(a, b) = a + b` with a self-move,
+  -- which `peephole` (under `LXA_PEEPHOLE`) must delete, so a silent no-op of the checked path
+  -- is caught. It is printed to `helper.s`, linked with `helper-harness.c` and run.
   let ins := fun (op : Operation .W64) => Item.kraken (.instr (_root_.Instr.regular .W64 .W64 op false))
-  let rbx : Reg .W64 := .low .rbx .W64
+  let reg := fun (r : Reg64) => (Reg.low r .W64 : Reg .W64)
   let body : List (Item x86_64) := [.kraken (.label "jh_helper"), ins .endbr64,
-    ins (.mov (.reg rbx) (.regOrMem (.reg rbx))), ins Operation.ret]
-  let def0 : Definition := .atLabel (.bytes 0)
+    ins (.mov (.reg (reg .rbx)) (.regOrMem (.reg (reg .rbx)))),
+    ins (.mov (.reg (reg .rax)) (.regOrMem (.reg (reg .rdi)))),
+    ins (.add (.reg (reg .rax)) (.regOrMem (.reg (reg .rsi)))), ins Operation.ret,
+    .kraken (.label ".Ljh_end")]
+  let def0 : Definition := .atLabel (.untilLabel ".Ljh_end")
   let sym : Symbol := { name := "jh_helper", type := .function, definition := some def0 }
   let text : Section x86_64 := ⟨SectionName.text, body⟩
   let helper : Program x86_64 := { sections := [text], symbols := [sym] }
@@ -187,11 +212,14 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln s!"FAIL helper: check rejects it: {(es.toList.take 3).map toString}"
     bad := true
   | .ok c =>
+    let mut out := c
     if let some cfg ← peepholeFromEnv then
-      let out := (peephole c cfg).program.print { cet := true }
-      if (out.splitOn "%rbx, %rbx").length > 1 then
+      out := peephole c cfg
+      if (out.program.print { cet := true }).splitOn "%rbx, %rbx" |>.length |> (· > 1) then
         IO.eprintln "FAIL helper: peephole kept the self-move under CET"
         bad := true
+    IO.FS.writeFile s!"{dir}/helper.s" (out.program.print { cet := true })
+  IO.FS.writeFile s!"{dir}/helper-harness.c" helperHarness
   let pool := poolOf loads
   let n4 := (pool.consts.filter (·.size == 4)).length
   let n8 := (pool.consts.filter (·.size == 8)).length
