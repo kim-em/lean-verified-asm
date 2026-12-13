@@ -24,7 +24,8 @@
     outside a branch, a literal `%rip` displacement, a numeric branch, or opaque bytes in code
     (data, `.zero`) refuse the **whole program**. Programs with jump tables or address-taken code
     are left unchanged. So are, where cheap to tell, computed addresses that may be in code: an
-    absolute memory operand with no label (not `%fs:`/`%gs:`-relative), and an offset from a
+    absolute memory operand with no label (unless `%fs:`/`%gs:`-relative with a number or a
+    TLS-modified symbol; `%gs:.Lanchor-256` is bounds-checked), and an offset from a
     data label (or `.` in data)
     that may leave its section fragment, and a distance whose ends are not both in one data
     section.
@@ -33,7 +34,9 @@
     number except the difference of two addresses in the same data section (code addresses,
     return addresses read from the stack, cross-section distances and absolute values excluded,
     symbolic or computed; a code address may only be passed back to a branch or call); every
-    `ret` returns to the instruction after the `call` that pushed its return address; every code
+    `ret` returns to the instruction after the `call` that pushed its return address; other
+    linked objects enter its code only through ABI edges (calls of its global functions,
+    returns to its calls; no fall-through into its first section); every code
     address from outside the program is the address of one of its labels (all kept by the pass;
     not, say, a linker-defined `g+3`); and any alignment relied on for data is declared with
     `.align` in its section. Kraken's model keeps data memory apart from the program, so
@@ -46,7 +49,8 @@
     type `function`) that is entered only at its entry by a `call` and that nothing falls into
     (an exported label just before it counts as an entry);
     calls of local labels and returns of local helpers keep every flag live, and with any
-    indirect `jmp` or `call` (a GOT `jmp` included; a GOT `call` is an ABI call), or a `ret`
+    indirect `jmp` or `call` (a GOT `jmp` included; a GOT `call` is a call of its name, dead
+    flags only if `abiCallee` holds for it), or a `ret`
     that may return to a pushed value, in the program every `ret` keeps them; if any code
     section can fall through its end, so does the first region of every code section.
   - **The rules**, all enabled and all proved (`rewrite_sound`): `mov $0` → `xorl` (every flag
@@ -668,7 +672,10 @@ Notes for consumers:
   required: every code address passed in from outside names a label of the program (the pass
   keeps every label; a linker-defined `g+3` is not one), and any alignment the program relies
   on for data is declared with `.align` in its section (otherwise, e.g. for `movaps` from
-  `.rodata`, it may depend on the code's size). The proof follows only the direct jumps within
+  `.rodata`, it may depend on the code's size), and, under `abiFlags`, other linked objects must
+  enter the program's code only through ABI edges (calls of its global functions, returns to its
+  calls; not by falling through into its first section), which the analysis cannot see; the
+  theorems take `Config.abiRet` as given. The proof follows only the direct jumps within
   a chunk, treats every other branch and call as a stop, and cannot relate states whose pointer
   values differ: a code pointer whose target moved is covered by an informal argument (used
   only as a branch or call target and naming a label, it reaches the corresponding code), not

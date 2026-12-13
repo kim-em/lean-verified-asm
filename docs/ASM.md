@@ -2414,7 +2414,8 @@ anywhere. The unnamed code addresses `unnamedCodeAddresses` reports refuse it as
 or with data in code is not optimised at all.
 
 The pass also refuses the program where a computed address may be in code and that is cheap to
-tell: an absolute memory operand with no label and no `%fs:`/`%gs:` segment (`movzbl 0x401000,
+tell: an absolute memory operand with no label, unless it is `%fs:`/`%gs:`-relative with a
+thread-local offset (a number or `@tpoff`-style symbols, not a plain label) (`movzbl 0x401000,
 %eax`, which in a non-PIE image may read `f` itself), and an address with an offset from a data label, or from `.` in a data
 word, that may leave the label's section fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`).
 For the latter the analysis bounds each data label's offset in its fragment, and the fragment's
@@ -2445,7 +2446,17 @@ added, a label negated) refuses the program too.
    `log2Align`), and so by the section's alignment, which GNU `as` sets to its largest `.align`. An
    aligned access (`movaps .Lvec(%rip), %xmm0`) to data with no such `.align` may be aligned only
    by the accident of the code's size (with GNU ld's `-z noseparate-code`, `.rodata` follows the
-   code), and fault once the code shrinks.
+   code), and fault once the code shrinks; and
+5. **other linked objects enter this program's code only through ABI edges**: a `call` (or an
+   ABI tail call) of one of its global or weak functions, and a return to the instruction after
+   one of its `call`s. They do not fall through into its first section (an object whose last
+   function falls off its end, placed just before this one's `.text`), and do not jump into its
+   functions from code whose caller may read the status flags afterwards. The analysis sees
+   only this program's sections (`Region.clean`, the fall-through between its own code
+   sections), so this is assumed. It matters only under `Config.abiFlags`: `simulation` and
+   `refines` take `Config.abiRet` as given and leave the status flags out at such a `ret`
+   (`exitLive`); that those flags are dead there is the ABI argument (below), not part of either
+   theorem, and it rests on this precondition.
 
 None of these can be decided statically in general: a function may read the bytes at its saved return
 address (`call .Lpeek`, `.Lpeek: movq (%rsp), %rax; movzbl (%rax), %eax`), or at an address
@@ -2502,8 +2513,13 @@ specified role in the standard calling sequence and are not preserved across cal
 for calls that follow the ABI. The pass therefore treats the flags as dead only
 
 * at a `call` of a global function (a global or weak symbol of type `function`) or of a symbol
-  defined elsewhere (`Analysis.abiCallee`), directly or through its GOT slot (`call
-  *f@GOTPCREL(%rip)`, `CodeModel.call`'s form for a preemptible or nullable name), and
+  defined elsewhere (`Analysis.abiCallee`), directly or through its GOT slot. Whether a call is
+  an ABI call depends on its target, not on its form: a `call *f@GOTPCREL(%rip)` is treated as
+  a call of `f` (`callTarget?`), so the flags are dead at it only when `Analysis.abiCallee`
+  holds for `f`. The emitter (`CodeModel.call`) chooses the GOT form for preemptible or nullable
+  names only, but checked input may also write it for a local definition
+  (`CodeModel.refError?` allows explicit GOT references to local definitions): a GOT call of a
+  local helper keeps the flags live, as a direct one does; and
 * at a `ret` of a region that is a global function only its entry is called by and that nothing
   else enters: no label in it is the target of a `call` other than its entry or of a jump from
   outside it, and nothing before it in its section can fall into it (the code before it ends with
@@ -2516,9 +2532,10 @@ for calls that follow the ABI. The pass therefore treats the flags as dead only
   any region (a local helper ending in `jmp *%rdi`, with `%rdi` holding `g` from another
   object, enters `g` from a caller that called the helper, not `g`, and may read the flags after
   it), so with one every `ret` keeps the flags. A `jmp` through a name's GOT slot
-  (`jmp *h@GOTPCREL(%rip)`) counts as indirect: the linker may bind `h` to any function of the
-  program (an alias `h = g`), and a GOT slot is used only for preemptible or undefined names, so
-  its target is never known; a `call` through one is an ABI call and does not count. The same holds for a `ret` that may return to a pushed value
+  (`jmp *h@GOTPCREL(%rip)`) counts as indirect, whatever `h` is: the linker may bind a
+  preemptible or undefined `h` to any function of the program (an alias `h = g`), and the
+  analysis does not tell those apart from a GOT reference to a local definition. A `call`
+  through one does not count: it is a call of `h` (above), which returns to the caller. The same holds for a `ret` that may return to a pushed value
   (`Peephole.pushedRet`: reading a code section's items in order, a `ret` reached with more
   `push`es than `pop`s since the last `ret`, `jmp` or `leave`, as in `pushq %rdi; ret`). Other
   ways of forging a return address (a store to the return slot) are excluded by the second
@@ -2682,9 +2699,10 @@ What is **not** proved (PLAN's observation relation asks for more):
   `abiFlags := false`.
 * **The refusals** are a syntactic analysis, not a theorem: `simulation` is about one chunk's
   Kraken program, and the claim that no other code depends on the chunk's layout rests on the
-  analysis above and on the four preconditions (no reads of code bytes and no addresses observed
+  analysis above and on the five preconditions (no reads of code bytes and no addresses observed
   as numbers but same-section differences, every `ret` to its `call`, outside code addresses
-  naming labels, declared data alignment; Kraken's data memory is apart from the program; above).
+  naming labels, declared data alignment, other objects entering only through ABI edges;
+  Kraken's data memory is apart from the program; above).
 
 ### Tests
 
@@ -2710,7 +2728,10 @@ the code bytes at a return address is, as documented, not detected (the precondi
 round 5: a `pushq %rdi; ret` trampoline keeps the flags live at `g`'s `ret` (and a balanced
 `push`/`pop` does not), a distance from `.rodata` to `.data` refuses the program (and one within
 `.rodata` does not), and return-address arithmetic is, as documented, not detected; Codex's
-round 6: two `lea`s of `.rodata` and `.data` addresses subtracted are, as documented, not
+PR #20 review: a GOT `jmp` through an undefined name (`h = g` at link time) and a fall-through
+from the end of `.text` into `.text.g` keep the flags live at `g`'s `ret` (and a section ending
+in `ret` does not), a `%fs:40` load does not refuse the program and `%gs:.Lanchor-256` does;
+Codex's round 6: two `lea`s of `.rodata` and `.data` addresses subtracted are, as documented, not
 detected (outside precondition 1); Codex's round 7: a `movaps .Lvec(%rip)` from `.rodata` with no
 `.align` is, as documented, not detected (outside precondition 4); and an exported label just before a function keeps the flags live at its `ret`. The positive controls
 match a successful `check` before asserting that the rewrite occurred, the alias-across-`.align`
@@ -2730,8 +2751,10 @@ which checks that the status flags survive a call of a global function, more tha
 the data oracle's programs that do not pass the code-model check are left as they are, as
 `--peephole` would not see them, and the link oracle's negative samples likewise; the frames
 harness runs the whole program it prints, for a PIE, and its per-function hardening checks on
-the items as emitted (its functions contain nothing the rules rewrite, so the output is the
-same); the atomics and TLS harnesses too, but not the atomics comparison with gcc, which checks
+the items as emitted; its generated functions contain nothing the rules rewrite, so one
+directed protected frame (dynamic, with an early return and `endbr64`) starts with a
+`movq %rbx, %rbx` outside every hardening pattern, which the pass must delete while the
+hardening checks still pass on what it emits; the atomics and TLS harnesses too, but not the atomics comparison with gcc, which checks
 the generator's text rather than a program's behaviour; the TLS programs other than `gen_ld.s`
 are unchanged (the general-dynamic padding prefixes are opaque bytes, and the static models
 have nothing to rewrite), so `gen_ld.s`, the local-dynamic accessors each starting with a
