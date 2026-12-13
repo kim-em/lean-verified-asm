@@ -460,6 +460,27 @@ def run : T Unit := do
   check "shstk: pop return address" (refuses (raw "g" ⸨prog| popq %rax; jmp *%rax ⸩) "pops the return address")
   check "shstk: mov to %rsp" (refuses (raw "g" ⸨prog| movq %rdi, %rsp; ret ⸩) "stack switching")
   check "shstk: xchg %rsp" (refuses (raw "g" ⸨prog| xchgq %rdi, %rsp; ret ⸩) "stack switching")
+  -- The conversions to an integer write a general-purpose register (`Hardening.writes`).
+  check "shstk: cvttsd2si to %rsp" (refuses (raw "g" ⸨prog| cvttsd2si %xmm0, %rsp; ret ⸩)
+    "stack switching")
+  check "shstk: cvttss2si to %rsp" (refuses (raw "g" ⸨prog| cvttss2si (%rdi), %rsp; ret ⸩)
+    "stack switching")
+  check "shstk: cvttsd2si to %rbp drops the frame pointer" (refuses (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      cvttsd2si %xmm0, %rbp
+      leave
+      ret ⸩) "leave without a frame pointer")
+  check "shstk: scalar SSE and conversions to other registers" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      addsd %xmm1, %xmm0
+      ucomisd 16(%rsp), %xmm0
+      cvtsi2sdq %rsp, %xmm2
+      cvttsd2si %xmm0, %eax
+      cvttss2siq -8(%rbp), %rcx
+      leave
+      ret ⸩) == [])
   check "shstk: longjmp" (refuses (raw "g" ⸨prog| movq (%rdi), %rsp; jmp *8(%rdi) ⸩) "longjmp-like")
   check "shstk: write return address" (refuses (raw "g" ⸨prog| movq %rdi, (%rsp); ret ⸩)
     "writes the return-address slot")
@@ -605,6 +626,40 @@ def run : T Unit := do
       movq %rax, 8(%rsp)
       leave
       ret ⸩) == [])
+  -- The bound is lost when a conversion overwrites the bounded register, and a comparison of
+  -- scalars between the `cmpq` and the `jb` replaces its flags.
+  check "shstk: bound lost to cvttsd2si" (refuses (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rdi
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      cvttsd2si %xmm0, %rdi
+      subq %rdi, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) "writes the return-address slot, or may")
+  check "shstk: bound lost to ucomisd" (refuses (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rdi
+      ucomisd %xmm1, %xmm0
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      subq %rdi, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) "writes the return-address slot, or may")
   -- An unbounded subtraction may move `%rsp` anywhere, above the mark's slot included: the
   -- mark is dropped and the release restores an unknown depth.
   check "shstk: release after an unbounded subtraction" (refuses (raw "g" ⸨prog|

@@ -108,7 +108,22 @@ def writes : Instr → List Reg64
     (match dst op with | some (.reg r) => (reg64 r).toList | _ => []) ++ otherwise op
   | .avx _ _ op => match op with
     | .movOut _ (.reg r) _ | .vmovOut _ (.reg r) _ => (reg64 r).toList
-    | _ => []
+    | .cvttss2si _ r _ | .cvttsd2si _ r _ => (reg64 r).toList
+    -- Every other vector operation writes only vector registers, memory and (`ucomiss`,
+    -- `ucomisd`, `comiss`, `comisd`) the status flags. Listed in full, so that a new Kraken
+    -- operation must be classified here.
+    | .movups .. | .vmovups .. | .movaps .. | .vmovaps .. | .movapd .. | .vmovdqa .. | .subps ..
+    | .addps .. | .andps .. | .andpd .. | .andnps .. | .andnpd .. | .orps .. | .orpd ..
+    | .xorps .. | .xorpd .. | .movdqu .. | .movdqa .. | .paddd .. | .pand .. | .pandn ..
+    | .por .. | .pxor .. | .pshufb .. | .pshufd .. | .palignr .. | .pblendw .. | .movIn ..
+    | .movOut .. | .vmovIn .. | .vmovOut .. | .movq .. | .movss .. | .movsd .. | .addss ..
+    | .addsd .. | .subss .. | .subsd .. | .mulss .. | .mulsd .. | .divss .. | .divsd ..
+    | .sqrtss .. | .sqrtsd .. | .minss .. | .minsd .. | .maxss .. | .maxsd .. | .cvtss2sd ..
+    | .cvtsd2ss .. | .ucomiss .. | .ucomisd .. | .comiss .. | .comisd .. | .cvtsi2ss ..
+    | .cvtsi2sd .. | .vmovdqu .. | .vmovq .. | .vzeroupper .. | .sha256rnds2 .. | .sha256msg1 ..
+    | .sha256msg2 .. | .vmovdqu32 .. | .vmovdqa32 .. | .vpaddd .. | .vprord .. | .vpsrld ..
+    | .vpternlogd .. | .vpshufb .. | .vshufps .. | .vpermi2q .. | .vpermi2d ..
+    | .vinserti64x4 .. => []
 where otherwise {w : Width} (op : Operation w) : List Reg64 := otherWrites op
 
 /-- The first operand of a vector operation when it is a destination. -/
