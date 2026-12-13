@@ -2,8 +2,6 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-module
-
 import LeanX86Asm.Frame.Code
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Program.Hardening
@@ -601,4 +599,4 @@ def main (args : List String) : IO UInt32 := do
 
 end FramesGen
 
-public def main (args : List String) : IO UInt32 := FramesGen.main args
+def main (args : List String) : IO UInt32 := FramesGen.main args

@@ -151,6 +151,16 @@ def refusalTests : T Unit := do
     movl $0, %eax; call .Lh; movl $0, %ecx; ret; .Lh: ret ⸩))
   expect "call of an external function: flags dead" (has (opt (fn ⸨prog|
     movl $0, %eax; call g@PLT; ret ⸩ (ext := ["g"]))) "xorl %eax, %eax")
+  -- A call through a name's GOT slot (`CodeModel.call`'s form for a preemptible name) names its
+  -- target: an ABI call of an external function, not an indirect call.
+  expect "GOT call of an external function: flags dead" (has (opt (fn ⸨prog|
+    movl $0, %eax; call *h@GOTPCREL(%rip); ret ⸩ (ext := ["h"]))) "xorl %eax, %eax")
+  expect "GOT call: not an indirect branch, flags dead at g's ret" (has (opt
+    { fns (kr ⸨prog| call *h@GOTPCREL(%rip); ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩) with
+      symbols := (fns [] []).symbols ++ [{ name := "h" }] }) "xorl %eax, %eax")
+  expect "GOT jump into g from a local helper: flags live at g's ret" (same (fns
+    (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: jmp *g@GOTPCREL(%rip) ⸩)
+    (kr ⸨prog| movl $0, %eax; ret ⸩)))
   expect "a function something falls into: flags live at its ret" (same (fns
     (kr ⸨prog| movl %eax, %eax ⸩) (kr ⸨prog| movl $0, %ecx; ret ⸩)))
   expect "a function entered by a jump from another: flags live at its ret" (same (fns

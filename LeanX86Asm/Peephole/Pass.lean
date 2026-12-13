@@ -309,8 +309,18 @@ def isCall : Instr → Bool
   | .regular _ _ (.call _ _) _ => true
   | _ => false
 
-/-- The uses of an instruction. -/
+/-- A `call` or `jmp` through a name's GOT slot (`*l@GOTPCREL(%rip)`, `gotSlot?`): the name, and
+whether it is a call. -/
+def gotBranch? : Instr → Option (Label × Bool)
+  | .regular aw _ (.call t _) _ => (gotSlot? aw t).map (·, true)
+  | .regular aw _ (.jmp t _) _ => (gotSlot? aw t).map (·, false)
+  | _ => none
+
+/-- The uses of an instruction. A branch through a name's GOT slot is a branch to that name. -/
 def instrUses (code : Std.HashMap Label Nat) (i : Instr) : List Use :=
+  match gotBranch? i with
+  | some (l, c) => [if c then .call l else .jump l]
+  | none =>
   (X86.branchLabels i).map .jump ++
   (X86.instrConsts i).flatMap fun (c, e) =>
     match c with
@@ -411,10 +421,11 @@ def placed (items : List (Item x86_64)) : List (Item x86_64 × Int × Int) × In
       ((it, lo, hi) :: out, lo + a, hi + b)
   (out.reverse, lo)
 
-/-- An indirect `jmp` or `call`. -/
-def isIndirect : Instr → Bool
+/-- An indirect `jmp` or `call` (not through a name's GOT slot, which names its target). -/
+def isIndirect (i : Instr) : Bool :=
+  match i with
   | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.call (.rel _) _) _ => false
-  | .regular _ _ (.jmp ..) _ | .regular _ _ (.call ..) _ => true
+  | .regular _ _ (.jmp ..) _ | .regular _ _ (.call ..) _ => (gotBranch? i).isNone
   | _ => false
 
 /-- A `ret` reached, in a straight-line reading of a code section's items, with more `push`es

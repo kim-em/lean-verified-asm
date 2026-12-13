@@ -240,10 +240,24 @@ inductive Win : List Kind → MachineData → Exit → MachineData → Prop wher
 
 /-! ## Liveness -/
 
-/-- The label a direct `call` calls (`call l`, `call l@PLT`). -/
+/-- The label a call through its GOT slot names (`*l@GOTPCREL(%rip)`, at the 64-bit address
+size: `CodeModel.call`'s form for a preemptible or nullable name; its target is `l`'s binding,
+as for `l@PLT`). -/
+def gotSlot? (aw : Width) : RelRegOrMem → Option Label
+  | .mem a =>
+    match a.disp with
+    | .sub (.sym .got l) .after_current_instruction =>
+      if aw == .W64 && a.base == some RegOrRip.rip && a.idx.isNone && a.seg.isNone then some l
+      else none
+    | _ => none
+  | _ => none
+
+/-- The label a `call` names: direct (`call l`, `call l@PLT`) or through its GOT slot
+(`call *l@GOTPCREL(%rip)`, `gotSlot?`). -/
 def callTarget? : Instr → Option Label
   | .regular _ _ (.call (.rel (.sub (.label l) .after_current_instruction)) _) _ => some l
   | .regular _ _ (.call (.rel (.sub (.sym .plt l) .after_current_instruction)) _) _ => some l
+  | .regular aw _ (.call t _) _ => gotSlot? aw t
   | _ => none
 
 /-- `ret`. -/
