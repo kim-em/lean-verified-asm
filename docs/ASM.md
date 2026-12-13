@@ -1930,6 +1930,28 @@ anywhere. The unnamed code addresses `unnamedCodeAddresses` reports refuse it as
 (`peepholeEscapes`). So a program with a jump table, with a function whose address is taken,
 or with data in code is not optimised at all.
 
+The pass also refuses the program where a computed address may be in code and that is cheap to
+tell: an absolute memory operand with no label (`movzbl 0x401000, %eax`, which in a non-PIE image
+may read `f` itself), and an address with an offset from a data label, or from `.` in a data
+word, that may leave the label's section fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`).
+For the latter the analysis bounds each data label's offset in its fragment, and the fragment's
+size, counting each `.align` as anywhere from no padding to the most (`Peephole.placed`); the
+address must be inside the fragment for every padding. An address expression of any other
+shape (two labels added, a label negated) refuses the program too.
+
+**Precondition: the program never reads its own code bytes as data.** That cannot be decided
+statically in general: a function may read the bytes at its saved return address (`call .Lpeek`,
+`.Lpeek: movq (%rsp), %rax; movzbl (%rax), %eax`), or at an address computed at run time from
+numbers. So it is an assumption of the correctness claim, not something the pass checks; the
+refusals above are the cases that are cheap to detect. The proof's model has the same split:
+Kraken's machine state keeps the data memory `dmem` apart from the program. Instructions are
+fetched from the program by address (`directivesAtAddress`), loads and stores read and write
+`dmem`, a load from an address `dmem` does not hold is a fault (`nonmem_load`, which
+`Effects.All` excludes), and nothing ties `dmem` at a code address to the code's encoding.
+`simulation` relates the two runs' memories by `AgreeD`, which lets them differ, and windows do
+not touch memory; so it says nothing about the bytes at code addresses, and a program that reads
+them is outside what it proves.
+
 The pass still cuts every code section entry into **regions** at the labels that define
 symbols (`Peephole.sectionRegions`: a function, from its symbol's label to the next symbol's, or
 the code before the entry's first symbol), but only for the status flags at returns (below).
@@ -1959,7 +1981,11 @@ for calls that follow the ABI. The pass therefore treats the flags as dead only
   outside it, and nothing before it in its section can fall into it (the code before it ends with
   a `jmp`, `ret`, `ud2` or `hlt`, followed by nothing but labels nothing refers to and that are
   not global or weak symbols, alignment, `.loc` and `.cfi`: `Region.clean`; an exported label
-  just before it, of any type, is an entry another object may call).
+  just before it, of any type, is an entry another object may call), provided the program has
+  no indirect `jmp` or `call` anywhere: an indirect branch may enter any region (a local helper
+  ending in `jmp *%rdi`, with `%rdi` holding `g` from another object, enters `g` from a caller
+  that called the helper, not `g`, and may read the flags after it), so with one every `ret`
+  keeps the flags.
 
 Every other `call` (of a local label or a local function) and every other `ret` (of a local
 helper, or of code reached by a `call` of a local label) keeps every flag live. For each chunk the
@@ -2108,7 +2134,8 @@ What is **not** proved (PLAN's observation relation asks for more):
   `abiFlags := false`.
 * **The refusals** are a syntactic analysis, not a theorem: `simulation` is about one chunk's
   Kraken program, and the claim that no other code depends on the chunk's layout rests on the
-  analysis above.
+  analysis above and on the precondition that the program never reads its own code bytes as
+  data (Kraken's data memory is apart from the program; above).
 
 ### Tests
 
@@ -2126,8 +2153,15 @@ function's self-move is deleted. Codex's counterexamples, each refusing the prog
 through an alias just before a function, an alias across zero-padding `.align`, an alias across
 same-named `.text` fragments with another executable section between them, a `.long g - .` read
 as a value (`movl .Ltab(%rip)`), and a two-byte read (`movzwl`) through a one-byte `nop` into the
-next function; and an exported label
-just before a function keeps the flags live at its `ret`. The
+next function; Codex's round 4: an absolute numeric load, a data word `.Lslot-256` pointing out
+of `.rodata`, `. - 256` in data and `.Lslot-1(%rip)` refuse the program (and `.Lslot+8`,
+`.Lslot+15(%rip)`, inside the fragment, do not), an indirect `jmp *%rdi` in a local helper or an
+indirect `call` keeps the flags live at `g`'s `ret` (and a direct return does not), and a read of
+the code bytes at a return address is, as documented, not detected (the precondition); and an
+exported label just before a function keeps the flags live at its `ret`. The positive controls
+match a successful `check` before asserting that the rewrite occurred, the alias-across-`.align`
+fixture uses an alignment that adds no padding, and the label difference within one function is
+a word in `.rodata` whose distance spans a deletable instruction. The
 **differential test** (PLAN, Testing item 5): 6000 random functions (forward jumps, labels, the
 rules' patterns in 32 and 64 bits, other register instructions, stack loads and stores as
 stops, a final `ret`), in four configurations (with and without `abiRet` and the size rules),
@@ -2146,7 +2180,10 @@ the data oracle's programs that do not pass the code-model check are left as the
 (CET and its landing pads where it prints the CET note): `off` and `endbr` samples must pass and
 go through `peephole`; `notrack` samples, whose tables reach labels without landing pads, must be
 rejected (a negative test) and are printed unchanged. Since their tables refuse the programs,
-the harness also checks one CET program with no table, an exported helper `endbr64; movq %rbx,
-%rbx; ret`: it must pass `check`, and under `LXA_PEEPHOLE` `peephole` must delete the
-self-move, so a `peephole` that silently does nothing fails. The encoding oracle has no programs
+the harness also checks one CET program with no table, an exported helper `jh_helper: endbr64;
+movq %rbx, %rbx; movq %rdi, %rax; addq %rsi, %rax; ret`: it must pass `check`, and under
+`LXA_PEEPHOLE` `peephole` must delete the self-move (it also folds the `mov; add` into a `lea`),
+so a `peephole` that silently does nothing fails. The helper is printed, assembled (it must have
+the IBT property and start with `endbr64`), linked under every code model with
+`-fcf-protection=full` and run, called directly and through a pointer, checking 1000 sums. The encoding oracle has no programs
 to optimise.

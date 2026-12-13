@@ -383,3 +383,10 @@ P7. **Parser tokens that capture identifiers.** `Kraken.X64.Parser` declares `.l
     parsing as identifiers. The calls harness and the data oracle spell those
     constructors with their type (`Scalar.longDouble`, `Exp.align`). Candidate: scoped syntax
     for the assembler parser.
+P8. **Code is not in data memory.** Instructions are fetched from the program by address
+    (`directivesAtAddress`), loads and stores use `dmem`, and nothing ties `dmem` at a code
+    address to the code's encoding (a load there is `nonmem_load` unless `dmem` holds the
+    address, with arbitrary contents). A rewrite that changes code bytes is invisible to the
+    model, so the pass's claim assumes the program never reads its own code bytes as data
+    (`docs/ASM.md`, "Regions, chunks and refusals"). Candidate: an option to place a layout's
+    encoding in `dmem` (read-only), with the encoder's bytes.

@@ -23,12 +23,18 @@
     jump-table entry, a label difference; an addend or other arithmetic; aliases included), `.`
     outside a branch, a literal `%rip` displacement, a numeric branch, or opaque bytes in code
     (data, `.zero`) refuse the **whole program**. Programs with jump tables or address-taken code
-    are left unchanged.
+    are left unchanged. So are, where cheap to tell, computed addresses that may be in code: an
+    absolute memory operand with no label, and an offset from a data label (or `.` in data)
+    that may leave its section fragment.
+  - **Precondition:** the program never reads its own code bytes as data (e.g. through a saved
+    return address); not decidable in general, so assumed, not checked. Kraken's model keeps
+    data memory apart from the program, so `simulation` says nothing about such reads.
   - **Flags at calls and returns** (`abiFlags`): dead only at a `call` of a global function or
     of a symbol defined elsewhere, and at a `ret` of a global function (global or weak symbol of
     type `function`) that is entered only at its entry by a `call` and that nothing falls into
     (an exported label just before it counts as an entry);
-    calls of local labels and returns of local helpers keep every flag live.
+    calls of local labels and returns of local helpers keep every flag live, and with any
+    indirect `jmp` or `call` in the program every `ret` keeps them.
   - **The rules**, all enabled and all proved (`rewrite_sound`): `mov $0` → `xorl` (every flag
     dead), `cmp $0` → `test` (AF dead), `add`/`sub $1` → `inc`/`dec` (size; CF dead),
     `add`/`sub $-1` → `dec`/`inc` (size; CF **and AF** dead: they differ on AF, so PLAN's "CF
@@ -62,7 +68,7 @@
     through the checked entry point `peephole` (CI step "Harnesses with --peephole";
     `LXA_PEEPHOLE=1`, `noabi` for the blocks harness, whose contract keeps the flags across a
     call of a global function); the jump harness's CET helper sample must be changed by
-    `peephole`, catching a silent no-op.
+    `peephole`, catching a silent no-op, and is linked (CET, every code model) and run.
   - **Not done:** rewriting `movl %r32, %r32` after anything but the previous instruction;
     windows across `.loc`/`.cfi` (refused by design); optimising any program with a jump table or
     address-taken code (the whole program is refused, by design).
@@ -490,7 +496,11 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   `ret` of a global function, may change: code that reads flags across such a call (outside the
   System V ABI) must use `abiFlags := false`. Programs with jump tables or address-taken code
   (any reference to a code label other than as a direct branch target), or with data in code,
-  are returned unchanged: the whole program, not just the function.
+  are returned unchanged: the whole program, not just the function. **Precondition:** the
+  program must never read its own code bytes as data (through a return address, a computed or
+  absolute address); the pass refuses only the cases it can tell cheaply (an absolute memory
+  operand with no label, an offset that may leave a data label's section fragment), and
+  Kraken's model, which keeps data memory apart from the program, does not cover such reads.
 - `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and
