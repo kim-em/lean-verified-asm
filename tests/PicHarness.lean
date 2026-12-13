@@ -378,7 +378,7 @@ def main_c (v : Variant) : String :=
   decls ++ exeDefs ++
   "int main(void) {\n" ++
   "#ifdef LX_DLOPEN\n" ++
-  "  lib = dlopen(\"libgen.so\", RTLD_NOW);\n" ++
+  "  lib = dlopen(\"libgen.so\", RTLD_LAZY);\n" ++
   "  if (!lib) { printf(\"FAIL: dlopen: %s\\n\", dlerror()); return 1; }\n" ++
   "  void **ptrs = need(\"lx_ptrs\");\n" ++
   "#else\n  void **ptrs = lx_ptrs;\n#endif\n" ++
