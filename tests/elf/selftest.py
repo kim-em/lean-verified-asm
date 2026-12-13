@@ -26,7 +26,7 @@ import compare  # noqa: E402
 
 def assemble(d, name, src):
     s, o = os.path.join(d, name + ".s"), os.path.join(d, name + ".o")
-    open(s, "w").write(src)
+    open(s, "w", encoding="utf-8").write(src)
     subprocess.run(["as", "--64", "--fatal-warnings", s, "-o", o], check=True)
     return o
 
@@ -333,9 +333,17 @@ def leading_space_case(d):
 
 
 def trailing_rename_case(d):
-    """A section named `"foo "` renamed `foo`, its bytes unchanged (`readelf -SW` pads the name
-    column, so the two read the same there)."""
-    return name_patch(d, "trailren", '\t.section "foo ","a"\n\t.byte 1\n', "foo ", "foo")
+    """Codex: a `@nobits` section named `"foo "` renamed `foo` (`readelf -SW` pads the name
+    column, so the two read the same there; with no contents, only the name tells them
+    apart)."""
+    return name_patch(d, "trailren", '\t.section "foo ","aw",@nobits\n\t.zero 4\n', "foo ",
+                      "foo")
+
+
+def utf8_case(d):
+    """Codex: a section named `café` (`readelf -SW` shows it truncated) beside `foo`, one byte
+    of it changed; the object also compares equal to its copy (as every case's does)."""
+    return spaced_byte(d, "utf8", "caf\u00e9")
 
 
 def abbrev_dup_case(d):
@@ -413,7 +421,8 @@ CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target
          ("the line table's default_is_stmt", default_stmt_case),
          ('a byte of section "foo " beside "foo"', trailing_space_case),
          ('a byte of section " foo" beside "foo"', leading_space_case),
-         ('section "foo " renamed "foo"', trailing_rename_case),
+         ('@nobits section "foo " renamed "foo"', trailing_rename_case),
+         ('a byte of section "caf\u00e9" (UTF-8) beside "foo"', utf8_case),
          ("a second relocation at the abbreviation-table offset", abbrev_dup_case),
          ("64-bit DWARF 5 abbreviation-table relocation", dwarf64_v5_case),
          ("64-bit DWARF 4 abbreviation-table relocation", dwarf64_v4_case)]

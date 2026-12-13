@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import ElfOut
+import Std.Data.HashMap
 
 /-!
 # The displacement and `moffs` sweep
@@ -27,6 +28,11 @@ to the instruction's end) are written by the object writer
   encoder's encoding (`-` when it cannot encode it); the script checks that `as` rejects the
   source or encodes the instruction with another length, so that the writer refuses only
   instructions whose length `as` would change.
+
+So that the sweep cannot pass after losing its cases (to a `check` or fixture regression), it
+fails unless representative cases at both address sizes pass `check` and get the expected
+answer from the writer (`representatives`), and unless, for each address size and form, at
+least `minChecked` cases pass `check` and the writer accepts at least `minAccepted`.
 
 Usage: `disp-sweep OUTDIR`.
 -/
@@ -74,7 +80,8 @@ def forms (aw : Width) (a : AddrExpr) : List (Item x86_64) :=
    ins aw .W16 (.mov (.mem a) (.regOrMem (.reg (r .rax .W16)))),
    ins aw .W64 (.mov (.reg (r .rax .W64)) (.regOrMem (.mem a)))]
 
-def cases : List (Item x86_64) := Id.run do
+/-- Every case: its address size, its form (an index into `forms`) and the instruction. -/
+def cases : List (Width × Nat × Item x86_64) := Id.run do
   let mut out := []
   for aw in [Width.W64, .W32] do
     for (base, idx) in bases do
@@ -82,23 +89,64 @@ def cases : List (Item x86_64) := Id.run do
         for seg in [none, some Segment.fs] do
           -- The override only on absolute and symbolic operands, to keep the sweep small.
           if seg.isSome && !(base.isNone || d matches .label _) then continue
-          out := out ++ forms aw { base, idx, disp := d, seg }
+          out := out ++ (forms aw { base, idx, disp := d, seg }).zipIdx.map fun (it, k) => (aw, k, it)
   return out
+
+def lea32 (aw : Width) (base : RegOrRip) (d : Int64) : Item x86_64 :=
+  ins aw .W32 (.lea (r .rcx .W32) { base := some base, idx := none, disp := .int64 d })
+
+def absEax (aw : Width) (d : Int64) : Item x86_64 :=
+  ins aw .W32 (.mov (.reg (r .rax .W32))
+    (.regOrMem (.mem { base := none, idx := none, disp := .int64 d })))
+
+/-- Representative cases and whether the writer must accept them (each must pass `check`):
+plain and narrowed displacements, and `moffs` forms, at both address sizes. -/
+def representatives : List (String × Item x86_64 × Bool) :=
+  [("movl 8(%rax), %ecx", ins .W64 .W32 (.mov (.reg (r .rcx .W32))
+      (.regOrMem (.mem { base := some (.reg .rax), idx := none, disp := .int64 8 }))), true),
+   ("lea 4294967295(%rax), %ecx", lea32 .W64 (.reg .rax) 4294967295, true),
+   ("lea -4294967295(%rax), %ecx", lea32 .W64 (.reg .rax) (-4294967295), false),
+   ("lea -4294967168(%rax), %ecx", lea32 .W64 (.reg .rax) (-4294967168), true),
+   ("movl 15, %eax", absEax .W64 15, true),
+   ("addr32 lea 4294967295(%eax), %ecx", lea32 .W32 (.reg .rax) 4294967295, true),
+   ("addr32 lea -4294967295(%eax), %ecx", lea32 .W32 (.reg .rax) (-4294967295), false),
+   ("addr32 lea -7(%eip), %ecx", lea32 .W32 .rip (-7), true),
+   ("addr32 movl 15, %eax", absEax .W32 15, false)]
+
+/-- The least number of cases of each address size and form that must pass `check`, and of
+those the writer must accept, so that the sweep cannot pass after losing its cases. -/
+def minChecked : Nat := 150
+def minAccepted : Nat := 80
 
 def main (args : List String) : IO UInt32 := do
   let some dir := args.head? | IO.eprintln "usage: disp-sweep OUTDIR"; return 2
   IO.FS.createDirAll (dir ++ "/refused")
+  for (txt, it, ok) in representatives do
+    let p := solo it
+    unless p.check == [] do
+      IO.eprintln s!"disp-sweep: FAIL: `check` rejects the representative `{txt}`"
+      return 1
+    unless (p.encodeObject {} matches .ok _) == ok do
+      IO.eprintln s!"disp-sweep: FAIL: the writer {if ok then "refuses" else "accepts"} `{txt}`"
+      return 1
   let mut acc : Array (Item x86_64) := #[]
   let mut nref := 0
   let mut unchecked := 0
-  for it in cases do
+  -- Per address size and form: cases that pass `check`, and that the writer accepts.
+  let mut counts : Std.HashMap (Bool × Nat) (Nat × Nat) := {}
+  for (aw, k, it) in cases do
     -- Only programs `Program.check` accepts (the writer's precondition).
     if (solo it).check != [] then
       unchecked := unchecked + 1
       continue
+    let key := (aw == .W32, k)
+    let (c, a) := counts.getD key (0, 0)
     match (solo it).encodeObject {} with
-    | .ok _ => acc := acc.push it
+    | .ok _ =>
+      acc := acc.push it
+      counts := counts.insert key (c + 1, a + 1)
     | .error e =>
+      counts := counts.insert key (c + 1, a)
       unless (e.splitOn "use the `as` path").length > 1 do
         IO.eprintln s!"disp-sweep: the writer failed without naming the `as` path: {e}"
         return 1
@@ -111,12 +159,23 @@ def main (args : List String) : IO UInt32 := do
       IO.FS.writeFile (base ++ ".s") ((solo it).print {})
       IO.FS.writeFile (base ++ ".len") (len ++ "\n")
       nref := nref + 1
+  let mut least := (cases.length, cases.length)
+  for a32 in [false, true] do
+    for k in [0:(forms .W64 {base := none, idx := none}).length] do
+      let (c, a) := counts.getD (a32, k) (0, 0)
+      least := (min least.1 c, min least.2 a)
+      if c < minChecked || a < minAccepted then
+        IO.eprintln s!"disp-sweep: FAIL: form {k} at a {if a32 then 32 else 64}-bit address \
+          size: {c} cases pass `check` (at least {minChecked} must), {a} accepted (at least \
+          {minAccepted} must)"
+        return 1
   let p := solo (.label ".Lstart")
   let p := { p with sections := p.sections.map fun s =>
     if s.name == .text then { s with items := acc.toList ++ s.items } else s }
   ElfOut.writeProgram s!"{dir}/accepted" p
   IO.println s!"disp-sweep: {cases.length} instructions, {unchecked} rejected by `check`, \
-    {acc.size} accepted, {nref} refused"
+    {acc.size} accepted, {nref} refused; per address size and form at least {least.1} pass \
+    `check` and {least.2} are accepted; {representatives.length} representatives as expected"
   return 0
 
 end DispSweep

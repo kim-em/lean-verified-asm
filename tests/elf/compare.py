@@ -14,8 +14,8 @@ error, so no test program is skipped silently, unless `X.lxa.refused` records th
 refused it with the `as` path (the data oracle writes these); refusals are listed and counted.
 A `X.rej.s` is a source `as` is expected to reject (a link-oracle fixture) and is not paired.
 A DIR that does not exist, or DIRs with no test program and no recorded refusal, are a
-failure, so a wrong harness path cannot pass. Section names are exact, spaces included (read
-from the section header string table).
+failure, so a wrong harness path cannot pass. Section names are exact, spaces and UTF-8
+included (read by index from the section header string table, not from `readelf`'s display).
 
 The normalised object (see `docs/ASM.md`, "Direct ELF output"):
 
@@ -115,12 +115,14 @@ def sections(obj):
         i = int(m.group(1))
         if i == 0:
             continue
-        if names.get(i, "").strip() != m.group(2).strip():
-            raise SystemExit(f"{obj}: section {i}: readelf names it {m.group(2)!r}, the section "
-                             f"header string table {names.get(i)!r}")
+        # The name by index from the string table: `readelf` may render it otherwise (it
+        # truncates some UTF-8 names).
         out[i] = {"name": names[i], "type": m.group(3), "size": int(m.group(6), 16),
                   "es": int(m.group(7), 16), "flags": m.group(8), "link": int(m.group(9)),
                   "info": int(m.group(10)), "align": int(m.group(11))}
+    if set(out) != set(names) - {0}:
+        raise SystemExit(f"{obj}: readelf -SW lists sections {sorted(out)}, the section header "
+                         f"table {len(names)}")
     return out
 
 

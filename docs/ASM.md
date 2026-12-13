@@ -2550,8 +2550,9 @@ the value of a section symbol a GOT relocation names, a line row moved before it
 continues with a second relocation on a line address operand, the upper word of an operand
 that an `R_X86_64_32` leaves alone, a DWARF 5 file name relocation moved to another entry, a
 payload byte of a section whose name has a space, a payload byte of a section `"foo "` or
-`" foo"` beside one named `foo` (names are read exactly, from the section header string table),
-`"foo "` renamed `foo`, the unit header's abbreviation-table relocation dropped (in 32-bit
+`" foo"` or the UTF-8 `café` (which `readelf -SW` shows truncated) beside one named `foo`
+(names are read exactly, by index from the section header string table), a `@nobits`
+section `"foo "` renamed `foo`, the unit header's abbreviation-table relocation dropped (in 32-bit
 DWARF 3, and in 64-bit DWARF 4 and 5 objects from `gcc -gdwarf64`) or preceded by an
 overflowing `R_X86_64_32` at the same offset, `.symtab`'s `sh_info` set to 0, and
 `default_is_stmt` flipped. Each pair must be told apart. It also requires one line table written in two DWARF versions, with its
@@ -2568,8 +2569,11 @@ displacements at the `disp8`, `disp32` and narrowing boundaries written signed a
 and symbolic ones, as one-instruction programs that pass `check` (`tests/DispSweep.lean`). The
 accepted ones, in one program, must be byte-identical to `as`'s object. For each refused one,
 `as` must reject it, or the encoder must be unable to encode it, or `as` must encode it with
-another length, so the writer refuses only what it must. 64-bit mode has no 16-bit address
-size, so the sweep has none.
+another length, so the writer refuses only what it must. So that it cannot pass after losing
+its cases, it fails unless representative cases at both address sizes pass `check` and get
+the expected answer from the writer, and unless, at each address size and for each form, at
+least 150 cases pass `check` and the writer accepts at least 80. 64-bit mode has no 16-bit
+address size, so the sweep has none.
 
 Each generator writes every test program as `BASE.s` and a direct `BASE.lxa.o`
 (`tests/ElfOut.lean`). The harnesses source `tests/elf/lib.sh`. Under `LXA_EMIT=obj` they
