@@ -6,9 +6,10 @@ be told apart. Each case assembles a small source with `as`, then makes a second
 patching the first one's bytes or by assembling another source. The two objects behave
 differently once linked, yet they agree on the sections, symbols and relocation entries an
 earlier version of the comparator looked at. The comparator must find a difference. Every
-object must also compare equal to an unchanged copy of itself, and two encodings of the same
+object must also compare equal to an unchanged copy of itself, two encodings of the same
 line table (DWARF versions whose `DW_LNE_set_address` operands sit at different offsets) must
-compare equal.
+compare equal, and so must a DWARF 5 line table (with `.debug_line_str` relocations) and its
+copy.
 
     tests/elf/selftest.py      (needs `as`, `readelf` and `objdump`)
 """
@@ -134,16 +135,49 @@ def order_case(d):
     return assemble(d, "order", sa + sb), assemble(d, "order-mut", sb + sa)
 
 
-CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target", got_case),
-         ("DWARF relocations", dwarf_case), ("CET note flags", note_case),
-         ("CIE pointer encoding", cie_case), ("section order", order_case),
-         ("GOT relocation against a section symbol's value", got_section_case)]
-
 # A pair that must compare equal although its bytes differ: the same program assembled with the
 # default DWARF version and with `-gdwarf-4`, whose DW_LNE_set_address operands move.
 LINES_SRC = ('\t.file 1 "a.c"\n\t.text\n\t.loc 1 1 1\n\tnop\n\t.loc 1 3 2\n\tret\n'
              '\t.section .text.b,"ax",@progbits\n\t.loc 1 2 1\n\tnop\n\tret\n')
 
+
+def copy_moved_case(d):
+    """Codex's mutation: the first row's `DW_LNS_copy` moved before the `DW_LNE_set_address`
+    that precedes it (the relocation follows its operand). The rows decode the same, but once
+    linked the first row is at address 0, not at the start of `.text`."""
+    a = assemble(d, "copy", LINES_SRC)
+    e = Elf(a)
+    off, size = e.data(".debug_line")
+    at = e.b.index(bytes([0, 9, 2]), off)
+    assert at + 11 < off + size and e.b[at + 11] == 1  # set_address, then DW_LNS_copy
+    e.b[at:at + 12] = bytes([1]) + e.b[at:at + 11]
+    roff, rsize = e.data(".rela.debug_line")
+    for k in range(rsize // 24):
+        r, = struct.unpack_from("<Q", e.b, roff + 24 * k)
+        if r == at - off + 3:
+            struct.pack_into("<Q", e.b, roff + 24 * k, r + 1)
+            return a, e.save(os.path.join(d, "copy-mut.o"))
+    raise RuntimeError("no relocation at the DW_LNE_set_address operand")
+
+
+def lines_unrelocated_case(d):
+    """Every `.debug_line` relocation turned into `R_X86_64_NONE` against symbol 0: the rows
+    decode the same, but no longer reach their sections."""
+    a = assemble(d, "unrel", LINES_SRC)
+    e = Elf(a)
+    roff, rsize = e.data(".rela.debug_line")
+    for k in range(rsize // 24):
+        struct.pack_into("<QQ", e.b, roff + 24 * k, struct.unpack_from("<Q", e.b, roff + 24 * k)[0], 0)
+        struct.pack_into("<q", e.b, roff + 24 * k + 16, 0)
+    return a, e.save(os.path.join(d, "unrel-mut.o"))
+
+
+CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target", got_case),
+         ("DWARF relocations", dwarf_case), ("CET note flags", note_case),
+         ("CIE pointer encoding", cie_case), ("section order", order_case),
+         ("GOT relocation against a section symbol's value", got_section_case),
+         ("line row before DW_LNE_set_address", copy_moved_case),
+         ("line table without relocations", lines_unrelocated_case)]
 
 def lines_equal_case(d):
     a = assemble(d, "lines", LINES_SRC)
@@ -153,6 +187,19 @@ def lines_equal_case(d):
     oa, ob = compare.Obj(a), compare.Obj(b)
     moved = [r[0] for r in oa.rels[".rela.debug_line"]] != [r[0] for r in ob.rels[".rela.debug_line"]]
     return moved and not compare.compare(a, b, compare.collections.Counter())
+
+
+def dwarf5_case(d):
+    """A DWARF 5 line table (its file table refers to `.debug_line_str`, so `.debug_line` has
+    relocations outside `DW_LNE_set_address` operands too) compares equal to itself."""
+    s = os.path.join(d, "lines5.s")
+    open(s, "w").write(LINES_SRC)
+    o = os.path.join(d, "lines5.o")
+    subprocess.run(["as", "--64", "--fatal-warnings", "-gdwarf-5", s, "-o", o], check=True)
+    ops = {r[0] for r in compare.Obj(o).rels[".rela.debug_line"] if r[1] == "R_X86_64_64"}
+    others = [r for r in compare.Obj(o).rels[".rela.debug_line"] if r[0] not in ops]
+    same = shutil.copy(o, o + ".copy")
+    return bool(others) and not compare.compare(o, same, compare.collections.Counter())
 
 
 def main():
@@ -175,7 +222,13 @@ def main():
         else:
             print("FAIL equivalent line tables: they compare different, or no operand moved")
             failures += 1
-    print(f"elf-compare self-test: {len(CASES) + 1} cases, {failures} failures")
+        if dwarf5_case(d):
+            print("ok a DWARF 5 line table compares equal to itself")
+        else:
+            print("FAIL a DWARF 5 line table: no relocation outside the operands, or it differs "
+                  "from itself")
+            failures += 1
+    print(f"elf-compare self-test: {len(CASES) + 2} cases, {failures} failures")
     return 1 if failures else 0
 
 

@@ -34,8 +34,9 @@
 
     `tests/elf/selftest.py` checks that the comparator tells apart objects that link
     differently: RELA linkage, GOT targets (local and section symbols), DWARF relocations,
-    the CET note flags, the CIE pointer encoding, and section order. It also checks that
-    equivalent line tables compare equal.
+    the CET note flags, the CIE pointer encoding, section order, and line rows that no
+    longer link to their code (a row moved before its `DW_LNE_set_address`, relocations
+    dropped). It also checks that equivalent line tables compare equal, DWARF 5 included.
 
     With `as` 2.41 every compared section is byte-identical, `.eh_frame`, `.debug_line` and
     `.debug_aranges` included. Relocation lists match in order, and so do the section

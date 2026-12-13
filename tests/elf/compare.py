@@ -35,11 +35,14 @@ The normalised object (see `docs/ASM.md`, "Direct ELF output"):
   when either object has it, the note section's type, flags and alignment. `as` may add its own
   `x86 ISA used` / `x86 feature used` notes (a configuration option of binutils), which say
   nothing about the program;
-* line information: the decoded line rows of each sequence (section, address, file path, line,
-  column) and the compilation unit's `DW_AT_name`, code range (`DW_AT_low_pc`/`high_pc` or the
-  `.debug_ranges` list), `DW_AT_stmt_list` and `DW_AT_language`, and the `.debug_aranges`
-  table; the relocations of `.debug_line` (by the sequence and `DW_LNE_set_address` operand they
-  relocate), of `.debug_aranges` and `.debug_ranges` (by offset), and those of the unit's
+* line information: the decoded line rows of each sequence (linked address, file path, line,
+  column; a row's linked address is the relocation of the `DW_LNE_set_address` operand in
+  effect, its type and target, plus the advance since, or the bare decoded address when no
+  relocation is in effect) and each sequence's linked end; the compilation unit's
+  `DW_AT_name`, code range (`DW_AT_low_pc`/`high_pc` or the `.debug_ranges` list),
+  `DW_AT_stmt_list` and `DW_AT_language`, and the `.debug_aranges` table; the other relocations
+  of `.debug_line` (by type and target), of `.debug_aranges` and `.debug_ranges` (by offset),
+  and those of the unit's
   address and section-offset attributes (decoded addresses are section offsets, so
   only the relocations say which section they are in). Not compared: `DW_AT_comp_dir` and
   `DW_AT_producer`, the `DW_TAG_subprogram` entries some `as` versions add, and the bytes and
@@ -153,19 +156,26 @@ def features(obj):
 
 
 def line_sequences(obj, secs, syms, rels):
-    """The line rows per sequence: [(section, [(addr, path, line, col)])], from
+    """The line rows per sequence: [(section, end, [(addr, path, line, col)])], from
     `readelf --debug-dump=rawline`, with the file table and the relocations `rels` of
-    `.debug_line` located by the `DW_LNE_set_address` operand they relocate (so that equivalent
-    encodings that move the operands compare equal); a sequence's section is its first
-    `DW_LNE_set_address` relocation's target."""
+    `.debug_line` outside `DW_LNE_set_address` operands (by type and target). Each row's address, and each
+    sequence's end, is the address it has once linked: the relocation of the last
+    `DW_LNE_set_address` operand before it (its type and normalised target, plus the advance
+    since), or the decoded address if there is no such relocation (or no `DW_LNE_set_address`).
+    So equivalent encodings that move the operands compare equal, and a row that a relocation
+    no longer reaches does not. A sequence's section is its first row's (or its end's)
+    relocation target."""
     raw = run(["readelf", "--debug-dump=rawline", obj]).stdout
     dirs, files = {}, {}
-    operands = {}  # offset of a DW_LNE_set_address operand -> (sequence, k-th in it)
+    operands = set()  # offsets of DW_LNE_set_address operands
     seqs = []
     table = None
     state = None
     rows = None
     num = r"(0x[0-9a-fA-F]+|\d+)"
+
+    def fresh():
+        return {"addr": 0, "file": 1, "line": 1, "col": 0, "op": None, "base": 0}
     for line in raw.splitlines():
         if "The Directory Table" in line:
             table = "dirs"; continue
@@ -173,7 +183,7 @@ def line_sequences(obj, secs, syms, rels):
             table = "files"; continue
         if "Line Number Statements" in line:
             table = None
-            state = {"addr": 0, "file": 1, "line": 1, "col": 0}
+            state = fresh()
             rows = []
             continue
         f = line.split("\t")
@@ -188,11 +198,12 @@ def line_sequences(obj, secs, syms, rels):
             elif m := re.search(r"Set column to (\d+)", line):
                 state["col"] = int(m.group(1))
             elif m := re.search(r"set Address to " + num, line):
-                state["addr"] = int(m.group(1), 0)
+                state["addr"] = state["base"] = int(m.group(1), 0)
                 # The operand follows the opcode's 0, its length (one byte) and 2.
-                if o := re.match(r"\s*\[0x([0-9a-f]+)\]", line):
-                    operands[int(o.group(1), 16) + 3] = (len(seqs), len(state.setdefault("ops", [])))
-                    state["ops"].append(1)
+                o = re.match(r"\s*\[0x([0-9a-f]+)\]", line)
+                state["op"] = int(o.group(1), 16) + 3 if o else None
+                if o:
+                    operands.add(state["op"])
             elif m := re.search(r"Advance Line by -?\d+ to (\d+)", line):
                 state["line"] = int(m.group(1))
             elif m := re.search(r"Advance PC by (?:constant )?\d+ to " + num, line):
@@ -205,32 +216,38 @@ def line_sequences(obj, secs, syms, rels):
             elif re.search(r"\]\s+Copy", line):
                 row = True
             elif "End of Sequence" in line:
-                seqs.append((rows, state["addr"]))
-                state = {"addr": 0, "file": 1, "line": 1, "col": 0}
+                seqs.append((rows, (state["addr"], state["op"], state["base"])))
+                state = fresh()
                 rows = []
             if row:
-                rows.append((state["addr"], state["file"], state["line"], state["col"]))
+                rows.append(((state["addr"], state["op"], state["base"]), state["file"],
+                             state["line"], state["col"]))
 
     def path(fi):
         d, n = files.get(fi, (0, f"?{fi}"))
         return os.path.normpath(os.path.join(dirs[d], n) if d in dirs else n)
-    # Each relocation by the operand it relocates: (sequence, k-th DW_LNE_set_address in it,
-    # type, target, addend); the others (not at an operand) by offset.
-    located = []
-    first = {}
-    for r in sorted(rels):
-        t = target(r, secs, syms)
-        if r[0] in operands:
-            sq, k = operands[r[0]]
-            located.append(((sq, k), r[1]) + t)
-            if k == 0:
-                first[sq] = t[0]
-        else:
-            located.append((("offset", r[0]), r[1]) + t)
+    at_op = {r[0]: r for r in rels if r[0] in operands}
+    # Those (DWARF 5 file-table string offsets) by type and target: the file names are compared
+    # decoded.
+    others = sorted(((r[1],) + target(r, secs, syms) for r in rels if r[0] not in operands),
+                    key=repr)
+
+    def linked(a):
+        addr, op, base = a
+        r = at_op.get(op)
+        if r is None:
+            return ("unrelocated", addr)
+        t, add = target(r, secs, syms)
+        if t[0] == "sec":
+            return (r[1], t, add + addr - base)
+        return (r[1], t, add, addr - base)
     out = []
-    for i, (rs, end) in enumerate(seqs):
-        out.append((first.get(i, "?"), end, [(a, path(fi), l, c) for (a, fi, l, c) in rs]))
-    return sorted(out, key=lambda s: str(s[0])), [path(i) for i in sorted(files)], sorted(located)
+    for rs, end in seqs:
+        lrows = [(linked(a), path(fi), l, c) for (a, fi, l, c) in rs]
+        lend = linked(end)
+        first = (lrows[0][0] if lrows else lend)
+        out.append((str(first[1]) if first[0] != "unrelocated" else "?", lend, lrows))
+    return sorted(out, key=lambda s: str(s)), [path(i) for i in sorted(files)], others
 
 
 # The compilation unit attributes whose relocations are compared: addresses and offsets into
@@ -422,8 +439,8 @@ def compare(a_path, b_path, stats):
         sa, fa, la_ = line_sequences(a_path, a.secs, a.syms, ra_all.get(".debug_line", []))
         sb, fb, lb_ = line_sequences(b_path, b.secs, b.syms, rb_all.get(".debug_line", []))
         if la_ != lb_:
-            diffs.append(f"relocations of .debug_line (by sequence and operand): {la_[:4]} (as) "
-                         f"vs {lb_[:4]} (direct)")
+            diffs.append(f"relocations of .debug_line outside DW_LNE_set_address operands: "
+                         f"{la_[:4]} (as) vs {lb_[:4]} (direct)")
         if fa != fb:
             diffs.append(f"line table files: {fa} (as) vs {fb} (direct)")
         if sa != sb:

@@ -2014,19 +2014,24 @@ through `readelf` and `objdump` only. Its docstring lists what it normalises. In
   order.
 - **The x86 feature property**, and the type, flags and alignment of the note section that
   carries it.
-- **The line rows and the compilation unit's attributes**, with the address ranges, the
-  relocations of `.debug_line` (by the sequence and `DW_LNE_set_address` operand they
-  relocate, so that equivalent encodings compare equal), of `.debug_aranges`, `.debug_ranges`
-  and of the unit's address attributes, and the number of objects whose `.debug_line` and `.debug_aranges` are
-  byte-identical.
+- **The line rows and the compilation unit's attributes**, with the address ranges. Each row,
+  and each sequence's end, is compared at its linked address: the relocation of the
+  `DW_LNE_set_address` operand in effect (type and target), plus the advance since, or the
+  bare address when none is in effect. Equivalent encodings therefore compare equal, and a row
+  no relocation reaches does not. The other relocations of `.debug_line` (DWARF 5 file-table
+  strings) are compared by type and target. The relocations of `.debug_aranges`,
+  `.debug_ranges` and the unit's address attributes are compared too, and the summary counts
+  the objects whose `.debug_line` and `.debug_aranges` are byte-identical.
 
 `tests/elf/selftest.py` (CI) checks the comparator itself. It patches or reassembles objects
 so that they link differently while agreeing on everything an earlier comparator looked at: a
 relocation section's `sh_info`, a GOT relocation's target, a `.debug_aranges` relocation's
 section, the CET note's `SHF_ALLOC`, the CIE's FDE pointer encoding, the section order, and
-the value of a section symbol a GOT relocation names. Each pair must be told apart. It also
-requires one line table written in two DWARF versions, with its operands at different offsets,
-to compare equal.
+the value of a section symbol a GOT relocation names, a line row moved before its
+`DW_LNE_set_address`, and a line table whose relocations are all `R_X86_64_NONE`. Each pair
+must be told apart. It also requires one line table written in two DWARF versions, with its
+operands at different offsets, to compare equal, and a DWARF 5 line table, with
+`.debug_line_str` relocations, to compare equal to its copy.
 
 Each generator writes every test program as `BASE.s` and a direct `BASE.lxa.o`
 (`tests/ElfOut.lean`). The harnesses source `tests/elf/lib.sh`. Under `LXA_EMIT=obj` they
