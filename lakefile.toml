@@ -56,6 +56,15 @@ root = "EncodingOracle"
 srcDir = "tests"
 
 [[lean_lib]]
+name = "CallTests"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "calls-harness"
+root = "CallsHarness"
+srcDir = "tests"
+
+[[lean_lib]]
 name = "ProgramTests"
 srcDir = "tests"
 

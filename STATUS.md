@@ -43,6 +43,15 @@
   rejected (no sound access sequence), and narrow branches whose range the checker cannot bound
   are over-rejected.
 
+- **The shared System V argument classifier** (branch `m5-calls`, milestone 5):
+  `LeanX86Asm.Call.Types` (`CType` with explicit layout, `Layout.struct`/`Layout.union`; Lean
+  core only), `LeanX86Asm.Call.Classify` (`Call.classifyType : CType → List ArgClass`,
+  `Call.classify : Signature → List CType → CallLayout` with per-argument registers or stack
+  slots, return locations, hidden return pointer, `%al`), `LeanX86Asm.Call.Properties`
+  (no register twice, ≤ 6 INTEGER / ≤ 8 SSE, stack slots aligned and disjoint).
+  `LeanX86Asm.Call.Varargs`: save-area and `va_list` layout, `Varargs.Start.ofSignature`,
+  and the `Varargs.spill` and `Varargs.start` instruction sequences. See `docs/CALLS.md`.
+
 - Encoder, decoder and checker (milestone 3 except scalar SSE):
   `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
   `LeanX86Asm.Decode.decode`, `LeanX86Asm.Check.checkInstr`; every integer family including
@@ -100,6 +109,23 @@
   `X86Asm` (today's `LeanX86Asm`) and `AArch64Asm`, so consumers update one dependency
   and their imports; the CLI becomes `lean-verified-asm`, and the CLI and JSON gain a target. AArch64 becomes a first-class
   target (PLAN change in PR #11, awaiting human review).
+- `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
+  argument classifier shared with the compiler core: build `CType`s with the front end's
+  layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and
+  stack offsets (relative to `%rsp` at the `call`) from the `CallLayout`. It matches GCC 12
+  and later on the harness's random signatures, including GCC's behaviour where the psABI is
+  silent (`docs/CALLS.md`). Those GCC rules that the psABI doesn't determine (one, for
+  misaligned later elements of packed arrays, contradicts it), and the constructs found to be
+  passed differently by Clang 18, are listed per signature in `CallLayout.gccRules`
+  (`gccOnly`), so a consumer can warn or reject.
+  Argument promotions are the caller's job; for an unprototyped call set `variadic` so that
+  `%al` is set. `Varargs.start` takes `StartOps`, whose checked constructor rejects a scratch
+  register aliasing the `va_list` or save-area base.
+
+- The milestone-5 acceptance test's unwind part (intermediate CFI rows of the variadic
+  functions) is not covered yet: it is wired in when the shared frame emitter (`m5-frames`)
+  lands.
+
 - The CLI interface is `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...]
   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; the JSON program format is
   not defined yet (milestone 7).

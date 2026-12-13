@@ -19,8 +19,12 @@ Requires [elan](https://github.com/leanprover/elan); the toolchain is pinned in
 lake build            # library, the lean-x86asm CLI and the #guard unit tests
 lake test             # unit tests
 tests/cli-smoke.sh    # CLI exit-code smoke test
+tests/calls-harness.sh [quick|long] [SEED]   # classifier and varargs against GCC
 tests/data-oracle.sh [quick|large] [SEED]   # data oracle against GNU as (binutils)
 ```
+
+The calling convention (the shared classifier `Call.classify` and varargs) is described in
+[`docs/CALLS.md`](docs/CALLS.md).
 
 ## Running
 
