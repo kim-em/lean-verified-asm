@@ -198,9 +198,12 @@ its entry is called by and which nothing else enters: no label in it is the targ
 other than its entry, none is the target of a jump from outside it, and nothing before it in its
 section can fall into it (`Region.clean`: the code before it ends with a `jmp`, `ret`, `ud2` or
 `hlt`, followed by nothing but labels nothing refers to and that are not global or weak symbols,
-alignment, `.loc` and `.cfi`). If the program contains an indirect `jmp` or `call` anywhere, no
-region's `ret` ignores the flags: the indirect branch may enter any region, from code that did
-not call it under the ABI. Likewise if a `ret` may return to a pushed value (`pushedRet`:
+alignment, `.loc` and `.cfi`; at the start of a section, nothing before it at all if any code
+section of the program can fall through its end, since the linker may place one code section
+right after another). If the program contains an indirect `jmp` or `call` anywhere (a `jmp`
+through a name's GOT slot included, since the linker may bind the name to any function of the
+program; not a `call` through one, an ABI call), no region's `ret` ignores the flags: the
+indirect branch may enter any region, from code that did not call it under the ABI. Likewise if a `ret` may return to a pushed value (`pushedRet`:
 `pushq %rdi; ret`); other ways of forging a return address are excluded by the second
 precondition. Every other `call` and `ret` keeps every flag live.
 -/
@@ -250,7 +253,9 @@ def fallsOut (referenced : Std.HashSet Label) (fall : Bool) (items : List (Item 
 
 /-- The regions of every section (`none` for a data section), numbered in program order.
 Whether execution can fall into a region is carried from one entry of a section to the next of
-the same name, as GNU `as` concatenates them. -/
+the same name, as GNU `as` concatenates them. The linker may place code sections next to each
+other in any order (`.text`, then `.text.*`), so if any code section can fall through its end,
+the first region of every code section is one execution may fall into (`crossFall`). -/
 def sectionRegions (p : Program x86_64) : List (Option (List (Nat × Region))) :=
   let syms := symbolLabels p
   -- Labels execution may enter at: every label something here refers to, and every label of a
@@ -262,11 +267,16 @@ def sectionRegions (p : Program x86_64) : List (Option (List (Nat × Region))) :
       | .kraken (.instr i) => (X86.instrRefs i).foldl (·.insert ·) m
       | .kraken (.word _ e) => (X86.constRefs e).foldl (·.insert ·) m
       | _ => m
+  -- Some code section can fall through its end (read from a start execution may fall into,
+  -- with its same-named entries concatenated).
+  let crossFall := (p.sections.foldl (init := (∅ : Std.HashMap String Bool)) fun m s =>
+    if s.name.isCode then m.insert s.name.name (fallsOut referenced (m.getD s.name.name true) s.items)
+    else m).fold (fun b _ f => b || f) false
   let step := fun (st : Std.HashMap String Bool × Nat) (s : Section x86_64) =>
     let (m, n) := st
     if !s.name.isCode then ((m, n), none) else
     let ((fall, n), rs) := (regionsOf syms s.items).foldl
-      (init := ((m.getD s.name.name false, n), (#[] : Array (Nat × Region))))
+      (init := ((m.getD s.name.name crossFall, n), (#[] : Array (Nat × Region))))
       fun ((fall, n), rs) items =>
         let entry := match items with
           | .kraken (.label l) :: _ => if syms.contains l then some l else none
@@ -421,11 +431,16 @@ def placed (items : List (Item x86_64)) : List (Item x86_64 × Int × Int) × In
       ((it, lo, hi) :: out, lo + a, hi + b)
   (out.reverse, lo)
 
-/-- An indirect `jmp` or `call` (not through a name's GOT slot, which names its target). -/
+/-- An indirect `jmp` or `call`. A `call` through a name's GOT slot is not: it is an ABI call of
+whatever the name binds to, which returns to the caller. A `jmp` through one is: the linker
+may bind the name to any function of the program (an alias `h = g`, or a preemptible name), so
+it may enter a region from a caller that did not call it. (A GOT slot is only used for
+preemptible or undefined names, `CodeModel.call`, so no GOT `jmp` has a known target.) -/
 def isIndirect (i : Instr) : Bool :=
   match i with
   | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.call (.rel _) _) _ => false
-  | .regular _ _ (.jmp ..) _ | .regular _ _ (.call ..) _ => (gotBranch? i).isNone
+  | .regular _ _ (.call ..) _ => (gotBranch? i).isNone
+  | .regular _ _ (.jmp ..) _ => true
   | _ => false
 
 /-- A `ret` reached, in a straight-line reading of a code section's items, with more `push`es

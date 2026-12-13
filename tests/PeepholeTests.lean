@@ -161,6 +161,25 @@ def refusalTests : T Unit := do
   expect "GOT jump into g from a local helper: flags live at g's ret" (same (fns
     (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: jmp *g@GOTPCREL(%rip) ⸩)
     (kr ⸨prog| movl $0, %eax; ret ⸩)))
+  -- Codex (PR #20): a GOT jump through an undefined name the linker may alias to `g` (`h = g`).
+  expect "GOT jump through an undefined name: flags live at g's ret" (same
+    { fns (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret;
+        .Lh: jmp *h@GOTPCREL(%rip) ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩) with
+      symbols := (fns [] []).symbols ++ [{ name := "h" }] })
+  -- Codex (PR #20): a helper at the end of `.text` falls through into `g` in `.text.g`, where
+  -- the linker may place it; with a `ret` there, `g`'s `ret` ignores the flags.
+  let split := fun (tail : List (Item x86_64)) =>
+    let p := fns [] []
+    let text : Section x86_64 := ⟨.text, Item.kraken (.label "f") ::
+      kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret ⸩ ++
+      Item.kraken (.label ".Lh") :: tail⟩
+    let sec : Section x86_64 := ⟨.custom ".text.g" { exec := true },
+      Item.kraken (.label "g") :: kr ⸨prog| movl $0, %eax; ret ⸩⟩
+    ({ p with sections := [text, sec] } : Program x86_64)
+  expect "a section that falls through its end: flags live at the next section's ret"
+    (same (split (kr ⸨prog| nop ⸩)))
+  expect "sections that end in ret: flags dead at g's ret"
+    (has (opt (split (kr ⸨prog| ret ⸩))) "xorl %eax, %eax")
   expect "a function something falls into: flags live at its ret" (same (fns
     (kr ⸨prog| movl %eax, %eax ⸩) (kr ⸨prog| movl $0, %ecx; ret ⸩)))
   expect "a function entered by a jump from another: flags live at its ret" (same (fns
