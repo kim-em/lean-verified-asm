@@ -42,7 +42,8 @@
     not, say, a linker-defined `g+3`); and any alignment relied on for data is declared with
     `.align` in its section; and every call target classified as an ABI call (`abiCallee`: a
     global or weak function, the program's own included, or a name defined elsewhere) does not
-    read the status flags on entry, nor its callers the flags it returns (the theorems take `Config.abiCallees` as given). Kraken's model keeps data memory apart from the program, so
+    read the status flags on entry, nor its callers elsewhere observe the flags it returns, even
+    when forwarded (the program's own calls are checked: `refineAbiRet`; the theorems take `Config.abiCallees` as given). Kraken's model keeps data memory apart from the program, so
     `simulation` says nothing about such reads. `simulation` follows only the direct `jmp`/`jcc`
     within a chunk (other branches and calls are stops) and requires equal registers, so it
     cannot relate states whose pointer values differ; that a code pointer used only as a branch
@@ -61,7 +62,9 @@
     section can fall through its end, so does the first region of every code section. These
     instantiate one rule (`docs/ASM.md`, with a table of every edge kind): a `ret` ignores the
     flags only if every edge that can reach its region from outside the program's locally bound
-    control flow is an ABI call of its entry.
+    control flow is an ABI call of its entry whose caller does not observe the returned flags,
+    even when forwarded; for the program's own calls the analysis checks this with the
+    planner's liveness, to a fixed point (`refineAbiRet`: `.Lh: call g; ret` clears `g`).
   - **The rules**, all enabled and all proved (`rewrite_sound`): `mov $0` → `xorl` (every flag
     dead), `cmp $0` → `test` (AF dead), `add`/`sub $1` → `inc`/`dec` (size; CF dead),
     `add`/`sub $-1` → `dec`/`inc` (size; CF **and AF** dead: they differ on AF, so PLAN's "CF
@@ -127,7 +130,8 @@
     differently: RELA linkage, GOT targets (local and section symbols), DWARF relocations,
     the CET note flags, the CIE pointer encoding, section order, and line rows that no
     longer link to their code (a row moved before its `DW_LNE_set_address`, relocations
-    dropped), exact section names, every relocation at the unit header's abbreviation-table
+    dropped), exact section names, relocation sections whose names contain `'` (found by file
+    offset), every relocation at the unit header's abbreviation-table
     offset (64-bit DWARF included), and the `--pairs` input checks. It also checks that
     equivalent line tables compare equal, DWARF 5 included. `tests/elf/dispsweep.sh` checks
     that on every memory operand form at the displacement-width and narrowing boundaries the
@@ -346,7 +350,8 @@
     under `--cet`; exit 5 on `/dev/full` and under a file-size limit (`SIGXFSZ` ignored; under the default disposition the process is killed by `SIGXFSZ`, untested).
     `lake test`: text round
     trip, the nesting limit, exact integers, version refusal, diagnostics, determinism and
-    constant-pool label order. `tests/cli-smoke.sh`: exit codes.
+    constant-pool label order. `tests/cli-smoke.sh`: exit codes, and the peephole rewrites in both the
+    `--peephole` source and the `--emit=obj --peephole` object.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
   (`bc1dada04`).
@@ -745,8 +750,9 @@ Notes for consumers:
   calls; not by falling through into its first section), which the analysis cannot see; the
   theorems take `Config.abiRet` as given; and, under `abiFlags`, every function the pass treats
   as an ABI callee (a global or weak function, the program's own helpers included, or a name
-  defined elsewhere) must not read the status flags on entry, nor its callers the flags it
-  returns; the theorems take
+  defined elsewhere) must not read the status flags on entry, nor its callers outside the
+  program observe the flags it returns, even when forwarded through a function that returns
+  them (the program's own calls the pass checks); the theorems take
   `Config.abiCallees` as given. The proof follows only the direct jumps within
   a chunk, treats every other branch and call as a stop, and cannot relate states whose pointer
   values differ: a code pointer whose target moved is covered by an informal argument (used

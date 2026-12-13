@@ -2368,7 +2368,10 @@ and keeping its permissions; `/dev/stdout` and pipes work), flushed explicitly, 
 and the flush are checked: any failure is exit 5. **On exit 5 the output may be truncated or
 partly written and must not be used.** A file-size limit (`ulimit -f`) gives exit 5 when
 `SIGXFSZ` is ignored; under the default disposition the kernel terminates the process with
-`SIGXFSZ`, as for any Unix program. `tests/cli-smoke.sh` checks the exit codes, and
+`SIGXFSZ`, as for any Unix program. `tests/cli-smoke.sh` checks the exit codes, and that
+`--peephole` reaches both outputs: on `tests/json/valid/peephole.json` (a self-move and a
+`movl $0` at a global function's `ret`) the object with `--emit=obj --peephole` must differ from
+the one without and disassemble to the rewritten code, as must the source; and
 `tests/json/run.py` runs the CLI on every fixture and assembles its output (and writes the
 object with `--emit=obj` and compares it with `as`'s), and checks exit 5 with `/dev/full` and
 under a file-size limit with `SIGXFSZ` ignored.
@@ -2556,7 +2559,10 @@ that an `R_X86_64_32` leaves alone, a DWARF 5 file name relocation moved to anot
 payload byte of a section whose name has a space, a payload byte of a section `"foo "` or
 `" foo"` or the UTF-8 `café` (which `readelf -SW` shows truncated) beside one named `foo`
 (names are read exactly, by index from the section header string table), a `@nobits`
-section `"foo "` renamed `foo`, the unit header's abbreviation-table relocation dropped (in 32-bit
+section `"foo "` renamed `foo`, a relocation against `g1` or `g2` in a section named
+`data'quote` (whose relocation section `readelf -rW` quotes ambiguously: relocation sections are
+found by their file offset, named from the string table, and each must have as many entries as
+its header says), the unit header's abbreviation-table relocation dropped (in 32-bit
 DWARF 3, and in 64-bit DWARF 4 and 5 objects from `gcc -gdwarf64`) or preceded by an
 overflowing `R_X86_64_32` at the same offset, `.symtab`'s `sh_info` set to 0, and
 `default_is_stmt` flipped. Each pair must be told apart. It also requires one line table written in two DWARF versions, with its
@@ -2730,13 +2736,16 @@ added, a label negated) refuses the program too.
    theorem, and it rests on this precondition; and
 6. **every call the analysis classifies as an ABI call follows the ABI's flag convention**: a
    function `Analysis.abiCallee` accepts (a global or weak function, or a name defined
-   elsewhere, below) does not read the status flags on entry, and its callers in this program
-   do not read the flags it returns (psABI: they are not preserved across calls). This includes helpers in
-   this program: a global function of the program that reads a flag its caller set, outside the
-   ABI, may see a different one after the pass. The pass does not check this for its own
-   functions either (it could only do so for code it sees, and only by a liveness analysis at
-   the entry that the theorems do not cover); like `Config.abiRet`, `simulation` and `refines`
-   take `Config.abiCallees` as given and leave the status flags out at such a `call`.
+   elsewhere, below) does not read the status flags on entry, and the flags it returns are not
+   observed by its callers outside this program, even when forwarded (a caller that returns
+   them, unchanged, to its own caller that reads them; psABI: they are not preserved across
+   calls). This includes helpers in this program: a global function of the program that reads
+   a flag its caller set, outside the ABI, may see a different one after the pass. The pass
+   does not check the entry side (it could only do so for code it sees, and only by a liveness
+   analysis at the entry that the theorems do not cover). The return side it checks for the
+   calls in this program (`Peephole.refineAbiRet`, below), so the assumption is only about
+   callers elsewhere. Like `Config.abiRet`, `simulation` and `refines` take
+   `Config.abiCallees` as given and leave the status flags out at such a `call`.
 
 None of these can be decided statically in general: a function may read the bytes at its saved return
 address (`call .Lpeek`, `.Lpeek: movq (%rsp), %rax; movzbl (%rax), %eax`), or at an address
@@ -2831,12 +2840,23 @@ for calls that follow the ABI. The pass therefore treats the flags as dead only
   a call of a weak `.notype` `h` defined here may be bound to `g`, and its caller may read the
   flags after the return (`call h; setb %al`). A `call` through a GOT slot, or of an undefined
   name or of a replaceable function, that `abiCallee` accepts does not count: it is an ABI call
-  of whatever the name binds to, which returns to the caller after the call. The same holds for
-  a `ret` that may return to a pushed value
-  (`Peephole.pushedRet`: reading a code section's items in order, a `ret` reached with more
-  `push`es than `pop`s since the last `ret`, `jmp` or `leave`, as in `pushq %rdi; ret`). Other
-  ways of forging a return address (a store to the return slot) are excluded by the second
-  precondition.
+  of whatever the name binds to, which returns to the caller after the call. A `ret` that may
+  return to a pushed value (`Peephole.pushedRet`: reading a code section's items in order, a
+  `ret` reached with more `push`es than `pop`s since the last `ret`, `jmp` or `leave`, as in
+  `pushq %rdi; ret`) does count as indirect: when the analysis detects one, every `ret` keeps
+  the flags. This is a defensive check, not an exception to the second precondition, which
+  already excludes such returns; other ways of forging a return address (a store to the return
+  slot) are not detected and rest on that precondition alone.
+
+**Calls in the program** (`Peephole.refineAbiRet`): a region keeps `abiRet` only if, at every
+`call` of its entry in the program (direct or through the GOT), the status flags are dead at the
+return point, by the planner's own liveness (`liveness`) for the calling chunk under the current
+`abiRet`. A `call g; ret` in a private helper, whose `ret` keeps the flags, forwards `g`'s flags,
+so `g` loses `abiRet`; and since a region that loses `abiRet` makes the flags live after the
+calls it makes, the analysis iterates to a fixed point (`.Lh: call g2; ret` with `g2: call g;
+ret` clears `g2` and then `g`). A `call` with live flags after it whose name does not bind
+locally may reach any region (an undefined `h` bound to `g`, `h = g`), so it clears `abiRet`
+everywhere.
 
 `entered` tracks the possible local targets: a region is entered if some `call` or `jump` names
 one of its labels (looked up in the region map, `regionOf`, whether or not the name binds
@@ -2848,25 +2868,32 @@ make the program indirect anyway.
 
 **The rule** these conditions instantiate: a region's `ret` may ignore the flags only if every
 edge that can reach the region from outside the program's locally bound control flow is an ABI
-call of its entry, made by a caller that does not read the flags after the return. Each edge
-kind is checked against it:
+call of its entry, made by a caller that does not observe the flags after the return, even
+when forwarded. What the pass checks is narrower than that rule. It checks the entry label only
+for edges it can resolve: a `call` whose name is a label of the program (`regionOf`) and is
+not the region's entry marks the region `entered`. An unresolved ABI call (a name that does not
+bind locally) may be bound, under another name, to an interior label of a region. The pass does
+not see that edge. It assumes that such a call, being an ABI call, does not observe the returned
+flags: from this program, `refineAbiRet` checks that (it clears `abiRet` everywhere if the
+flags are live after one); from elsewhere, it is precondition 6. Each edge kind against the
+rule:
 
 | edge into a region | handled by |
 |---|---|
-| a `call` of its entry label, binding locally | an ABI call (the entry is a global or weak function) |
+| a `call` of its entry label, binding locally | an ABI call (the entry is a global or weak function); flags dead after it (`refineAbiRet`) |
 | a `call` of another of its labels | `entered` |
-| a `call` of a name that does not bind locally, an `abiCallee` | an ABI call of whatever it binds to |
+| a `call` of a name that does not bind locally, an `abiCallee` | an ABI call of whatever it binds to, entry or interior label (assumed); flags dead after it, or `abiRet` cleared everywhere (`refineAbiRet`) |
 | a `call` of a name that does not bind locally, not an `abiCallee` | `indirect` |
 | a `call` through a GOT slot | as a direct `call` of its name (`callTarget?`) |
 | an indirect `call`, `call *%rax` | `indirect` |
 | a `jmp`/`jcc` from another region to a name that binds locally | `entered` |
 | a `jmp` to a name that does not bind locally, direct or through the GOT | `indirect` |
 | an indirect `jmp` | `indirect` |
-| a `ret` to a pushed value | `indirect` (`pushedRet`) |
+| a `ret` to a pushed value | excluded (precondition 2); also detected, defensively, as `indirect` (`pushedRet`) |
 | a `ret` to a forged return address | excluded (precondition 2) |
 | falling into it in its section, or from another code section | `Region.clean` |
 | another object's code | ABI edges only (precondition 5) |
-| an ABI call whose callee or caller reads the flags | excluded (precondition 6) |
+| an ABI call whose callee reads the flags on entry, or whose caller elsewhere observes the returned flags | excluded (precondition 6) |
 
 Every other `call` (of a local label or a local function) and every other `ret` (of a local
 helper, or of code reached by a `call` of a local label) keeps every flag live. For each chunk the
@@ -3066,6 +3093,10 @@ an executable does not), a region with `jmp h` to a weak `h` is left as it is (a
 `h` its self-move is deleted), and `%gs:x@dtpoff` refuses the program;
 Codex's PR #20 round 5: a `call` of a weak `.notype` `h` defined in the program (which the
 linker may bind to `g`) keeps the flags live at `g`'s `ret` (and a weak function `h` does not);
+Codex's PR #20 round 6: `g`'s flags forwarded to a caller that reads CF, through a private
+helper (`.Lh: call g; ret`), through a global `g2` only such a helper calls (two rounds of
+`refineAbiRet`), and through a helper's `call h@PLT` of an undefined name, keep the flags live
+at `g`'s `ret` (and a caller that returns at once does not);
 Codex's round 6: two `lea`s of `.rodata` and `.data` addresses subtracted are, as documented, not
 detected (outside precondition 1); Codex's round 7: a `movaps .Lvec(%rip)` from `.rodata` with no
 `.align` is, as documented, not detected (outside precondition 4); and an exported label just before a function keeps the flags live at its `ret`. The positive controls
