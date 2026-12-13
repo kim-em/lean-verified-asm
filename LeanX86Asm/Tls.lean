@@ -30,7 +30,9 @@ pointer, which a null check would take for a valid address. `Tls.address` reject
 The sequences (`Emit.tlsAddrSeq`; the dynamic ones leave the address in `%rax`):
 
 * local-exec: `movq %fs:0, %dst; leaq sym@tpoff(%dst), %dst`;
-* initial-exec: `movq %fs:0, %dst; addq sym@gottpoff(%rip), %dst` (changes the flags);
+* initial-exec: `movq sym@gottpoff(%rip), %dst; addq %fs:0, %dst` (changes the flags). The
+  `@gottpoff` load must be the `movq`: the code-model checker requires it there, and it is the
+  form the linker relaxes to `movq $tpoff, %dst`;
 * general-dynamic: `data16 leaq sym@tlsgd(%rip), %rdi; data16 data16 rex.W call
   __tls_get_addr@PLT`, the psABI's 16-byte sequence, which the linker may relax to
   initial-exec or local-exec in an executable. The prefixes are emitted as `.byte 0x66` and

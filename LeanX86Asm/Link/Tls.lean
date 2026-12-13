@@ -28,7 +28,20 @@ implication, never a hypothesis of the theorem, so nothing about the callee is a
 `tlsGetAddrRet_exists` shows every reached entry state has return states satisfying it, and
 `sampleModel_hyps` gives a link model satisfying the theorems' link-model hypotheses. The
 loader assumption is that the GOT pair (`tlsld sym` or `tlsgd sym`) is filled
-(`TlsIndexFilled`, part of `DynPre`).
+(`TlsIndexFilled`, part of `DynPre`). The frame `R` is preserved as a predicate, so it must
+exclude the runtime's mutable state (the DTV and dynamically allocated TLS blocks), which a
+first access may change (`TlsGetAddrRet`); the stack below `%rsp` is owned again afterwards,
+not unchanged (`DynPost`).
+
+These are results about the **resolved** directives: the link model `M` gives the symbol
+values the semantics uses (`M.bind` for the jump to `__tls_get_addr`, the GOT pair's address,
+`dtpoff`), and the theorems hold for any `M` meeting their hypotheses. They do not show that a
+real link produces such an `M`: that the `R_X86_64_PLT32`, `TLSGD`/`TLSLD`, `DTPOFF32` or
+`TPOFF32` fields fit and are filled consistently with it (`sampleModel_hyps` has `plt := none`,
+so it does not resolve the call's `PLT32` field at all), or what the linker's TLS relaxations
+turn the sequences into. Relocation fitting and relaxation are separate questions
+(`tests/tls/bytes.sh` and `tests/tls/run.sh` check the linked result against gcc and `ld` as
+black boxes).
 
 The general-dynamic theorem is about `gdCore`, the sequence **without** the psABI's padding
 prefixes: Kraken can only hold them as data bytes and does not execute them
@@ -59,8 +72,14 @@ as a relation between its entry state `t` (just after the `call`: `SysV.Call d` 
 `SysV.Ret d` (stack popped, callee-saved registers and DF as required, the pair and `R`
 unchanged), `%rax` the address of `off` in module `m`'s TLS block for this thread (`b + off`,
 `b = tlsBlock m`), and the segment bases (the thread pointer) unchanged. It is not assumed to
-hold: the theorems below are about every return state that satisfies it. Memory the runtime
-allocates for dynamic TLS blocks is not part of the modelled memory. -/
+hold: the theorems below are about every return state that satisfies it.
+
+What is preserved is the predicate `R` (and the `tls_index` pair), not every byte of memory.
+On a first access to a dynamically allocated block the runtime may allocate the block, update
+the thread's DTV entries or replace its DTV pointer; so `R` must not describe any mutable
+loader or runtime state (the DTV, the allocator's data, dynamic TLS blocks not yet allocated),
+only memory the caller owns and the runtime leaves alone. A theorem instantiated with an `R`
+that covers such state says nothing true about a real `__tls_get_addr`. -/
 def TlsGetAddrRet (d : Nat) (slot m off b : Int64) (R : DataMem → Prop) (ra : Int64)
     (t t' : MachineData) : Prop :=
   Kraken.X64.SysV.Ret d (TlsIndexFilled slot m off ⋆ R) ra t t' ∧
@@ -80,8 +99,10 @@ abbrev DynPre (d : Nat) (slot m off : Int64) (R : DataMem → Prop) (s : Machine
   AtCall d (TlsIndexFilled slot m off ⋆ R) s
 
 /-- After a dynamic TLS sequence: `%rax` holds `t`, the stack pointer, the callee-saved
-registers, DF and the thread pointer are as before, and so is memory (the return-address slot
-and the reservation owned again). -/
+registers, DF and the thread pointer are as before; the `tls_index` pair and `R` still hold
+(`R` excludes the runtime's mutable state, see `TlsGetAddrRet`); and the return-address slot
+and the `d`-byte reservation below it are owned again (`Owned`, `Reserve`), not unchanged: the
+callee may have written them. -/
 def DynPost (d : Nat) (slot m off : Int64) (R : DataMem → Prop) (t : Int64) (s s' : MachineData) :
     Prop :=
   regVal s'.regs .rax = t.toUInt64 ∧ s'.regs.rsp = s.regs.rsp ∧ SavedRegs s s' ∧

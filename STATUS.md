@@ -315,7 +315,7 @@ Specified in `docs/ASM.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KR
   `__atomic_{load,store,exchange,compare_exchange,fetch_<op>}_16`), as GCC
   does; inline `cmpxchg16b` load, store/exchange, compare-exchange and fetch_op (`Feature.cx16`)
   are an explicit opt-in (`inline16 := true`), correct only when every access to the object
-  uses `lock cmpxchg16b`. Other sizes use the generic entry points. Invalid C11 order
+  uses a compatible atomic implementation (no software lock the inline code does not take). Other sizes use the generic entry points. Invalid C11 order
   combinations are rejected (libatomic calls and the inline store), and a CAS's expected slot is
   required and must not overlap the object. Contracts
   are sequential (Kraken has no memory model; `lock` has no effect in it): values, not atomicity
@@ -331,7 +331,11 @@ Specified in `docs/ASM.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KR
   ones at the call boundary (`LeanX86Asm.Link.CallOut`): the code reaches `__tls_get_addr` in a
   System V entry state with `%rdi` at the GOT pair, and every return state satisfying its ABI
   contract (`TlsGetAddrRet`, a premise, not a hypothesis) gives the symbol's address;
-  `tlsGetAddrRet_exists` and `sampleModel_hyps` show the hypotheses can hold. The
+  `tlsGetAddrRet_exists` and `sampleModel_hyps` show the hypotheses can hold. These are
+  conditional results: the callee contract is a premise; the frame `R` it preserves must
+  exclude the runtime's mutable state (DTV, dynamic TLS blocks); and all TLS theorems are about
+  resolved directives (the link model's values), not about ELF relocation fitting or `ld`'s
+  relaxations. Local-dynamic is proved for the emitted sequence in this sense. The
   general-dynamic theorem is about the sequence without its padding prefixes (`gdCore`), which
   Kraken does not execute: the emitted padded code is not proved (bytes checked against gcc by
   `tests/tls/bytes.sh`; Kraken gap 1, a candidate fork change).
@@ -348,11 +352,24 @@ Notes for consumers:
   needs writable memory, inline (it is `cmpxchg16b`) or through libatomic (`__atomic_load_16`
   may use `cmpxchg16b`), unless the runtime is known not to write. `%rbx` is used by the inline
   16-byte blocks and is callee-saved.
-- fetch_add/fetch_sub return the old value in their source register; the loop-based fetch_op
-  and compare-exchange return it in `%rax` (`%rdx:%rax` at 16 bytes).
+- Where the results are, by block:
+  - inline fetch_add/fetch_sub (`lock xadd`, 1 to 8 bytes only) return the old value in their
+    source register; the inline loop-based fetch_op returns it in `%rax`, and the inline 16-byte
+    fetch_op (`inline16`) in `%rdx:%rax`;
+  - inline compare-exchange returns the flag in `res` and the observed value in `%rax`
+    (`%rdx:%rax` for the inline 16-byte one, `inline16`);
+  - the libatomic calls: `__atomic_load_16`, `__atomic_exchange_16` and
+    `__atomic_fetch_<op>_16` return the (old) value in `%rdx:%rax`; both compare-exchange entry
+    points (`__atomic_compare_exchange_16`, the generic one) return **only** the flag, in `%al`,
+    and on failure write the observed value to the expected slot: read it there, the other bits
+    of `%rax` and `%rdx` are unspecified; the generic load and exchange return through the
+    `ret` buffer.
 - An object accessed through libatomic must always be (it may use a lock). Opt into the inline
-  16-byte blocks only if every access to the object, in every unit and library, uses
-  `lock cmpxchg16b`: racing them with a lock-based libatomic tears or loses updates.
+  16-byte blocks only if every access to the object, in every unit and library, uses an atomic
+  implementation compatible with the inline `lock cmpxchg16b` (16-byte atomic hardware
+  accesses, not necessarily that opcode): racing them with a lock-based libatomic tears or loses
+  updates. The CX16 feature is enforced by the target-aware `checkInstr`/`LeanX86Asm.check`,
+  not by the structural `Program.check`.
 - The dynamic TLS models and the libatomic calls are calls: align `%rsp` to 16, expect every
   caller-saved register clobbered, declare `__tls_get_addr` (`Access.symbols`) or the libatomic
   entry point (`LibCall.symbol`).
@@ -366,10 +383,12 @@ Notes for consumers:
 
 ## Milestone 4: outstanding
 
-- The general-dynamic and local-dynamic TLS sequences are not proved: Kraken does not execute
-  the general-dynamic padding bytes, and local-dynamic needs reasoning across the call to
-  `__tls_get_addr` (`Link.TlsGetAddrSpec` states the assumed contract). The link oracle runs
-  both.
+- The emitted general-dynamic TLS sequence, with its padding prefixes, is not proved: Kraken
+  does not execute the prefix bytes (`docs/KRAKEN.md`, milestone 10 gap 1). Milestone 10 proves
+  the unprefixed core (`gdCore`, `generalDynamic_correct`) and local-dynamic
+  (`localDynamic_correct`) at the call boundary, conditionally on `__tls_get_addr`'s contract
+  (`TlsGetAddrRet`, a premise) and about resolved directives; see milestone 10 above. The link
+  oracle runs both.
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2

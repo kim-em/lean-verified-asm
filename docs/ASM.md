@@ -865,7 +865,21 @@ an inner implication, not a hypothesis) the symbol's address ends up in `%rax`; 
 assumption is that the pair is filled (`TlsIndexFilled`). The general-dynamic theorem is about
 the sequence without its two padding prefixes, which Kraken holds as data and does not execute
 (`docs/KRAKEN.md`, milestone 10 gap 1); `tests/tls/bytes.sh` checks the padded bytes.
-The link oracle runs both.
+The link oracle runs both. What `__tls_get_addr` preserves is the frame `R` as a predicate, so
+`R` must exclude the runtime's mutable state (the DTV, dynamically allocated TLS blocks), which
+a first access may change; the return-address slot and the reservation below it are owned
+again afterwards, not byte-for-byte unchanged.
+
+The TLS theorems, static and dynamic, are results about **resolved directives**: the link
+model supplies the values the semantics uses (`M.bind` for the jump to `__tls_get_addr`, the
+`tls_index` pair's and the `gottpoff` slot's addresses, `dtpoff`, `tpoff`), and the theorems
+hold for every model meeting their hypotheses. They do not establish that the ELF relocations
+(`PLT32`, `TLSGD`/`TLSLD`, `DTPOFF32`, `GOTTPOFF`, `TPOFF32`) fit their fields and are filled
+consistently with that model, nor what the linker's TLS relaxations make of the sequences.
+For instance `sampleModel_hyps` holds with `plt := none`, so it does not resolve the call's
+`PLT32` field; and `Agrees` ties the static model selection to the symbol table without showing
+that a `TPOFF32` offset fits. Relocation fitting is the range theorems' subject (below, for the
+small model); relaxation is checked only against `ld` as a black box (`tests/tls/`).
 
 **Range theorems** (`Range.lean`):
 
@@ -1519,10 +1533,11 @@ its low `w` bits replaced by `v` (a 32-bit write zero-extends: Kraken's `Width` 
 entry points (`Atomic.libCall` with a 16-byte `LibSpec`, below), as GCC does even with `-mcx16`. The inline
 `cmpxchg16b` blocks are an explicit opt-in (`inline16 := true` on `load16`, `store16`,
 `compareExchange16`, `fetchOp16`; without it they are rejected, `requireInline16`), correct only
-when **every** access to the object, in every unit and library, uses `lock cmpxchg16b`, that is,
-with a runtime known to be compatible. The reason: `lock cmpxchg16b` is atomic only against
-other locked accesses, and libatomic may implement a 16-byte object with a lock (whether it uses
-`cmpxchg16b` depends on the libatomic build and the CPU); an inline access racing with a
+when **every** access to the object, in every unit and library, uses an atomic implementation
+compatible with it: hardware accesses that are atomic at 16 bytes with respect to the inline
+`lock cmpxchg16b` (not necessarily the same opcode). The incompatible case is a software lock
+the inline code does not take: libatomic may implement a 16-byte object with a lock (what it
+does depends on the libatomic build and the CPU), and an inline access racing with a
 lock-based libatomic access can tear the object or lose an update. The harness does not race
 the two (the outcome is not deterministic).
 
