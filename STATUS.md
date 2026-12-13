@@ -48,20 +48,36 @@
     importing only `VerifiedAsm`.
   - **Layering check on** (`scripts/check-layering.sh`, a CI step in both jobs): no
     `VerifiedAsm` module imports, directly or not, `X86Asm`, `AArch64Asm`, Kraken's X64 or
-    AArch64 modules or the root module `Kraken`; `X86Asm` and `AArch64Asm` don't import each
-    other; no declaration under `X86Asm/` is in namespace `VerifiedAsm`.
-  - **Diagnostics unchanged:** `describe` drops `VerifiedAsm.ErrorKind.` and `VerifiedAsm.`;
-    `qualified_name.json`'s label is now `VerifiedAsm.there`, and `qualified_name_x86.json`
-    (label `X86Asm.there`) is a new case.
+    AArch64 modules, the root module `Kraken`, or a lean-x86-float module with x86-64 SSE
+    semantics (every `X86Float` module but the binary formats, the decoding of encodings and
+    the C literal grammar and parser); `X86Asm` and `AArch64Asm` don't import each other; no
+    module of `VerifiedAsm`, `X86Asm` or `AArch64Asm` declares a name in another one's
+    namespace. Imports are read with Lean's header parser and declarations are the built
+    modules' elaborated names (`scripts/Layering.lean`), so `module -- comment`, several imports
+    on a line, `namespace «VerifiedAsm»` or `_root_.VerifiedAsm.f` on its own line don't hide a
+    violation, and comments don't fake one; self-tests of each such case run first.
+  - **Diagnostics unchanged:** `describe` drops `VerifiedAsm.ErrorKind.` and `VerifiedAsm.`,
+    after laying `repr` out with the former qualifiers (`X86Asm.`), so that the line breaks are
+    `ccede04`'s for every input (`long_label.json`, a new case: a 78-character label stays on
+    its constructor's line); `qualified_name.json`'s label is now `VerifiedAsm.there`, and
+    `qualified_name_x86.json` (label `X86Asm.there`) is a new case.
+  - **Nightly audit:** runs `scripts/audit-all.sh` (CI's list, the core included), as does the
+    README's audit command.
   - **Checked unchanged in meaning** against `ccede04`: the statement dump (2713 library,
-    6 `Main` and 224 test theorems) is hash-for-hash the baseline's under
-    `lake exe statements --rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program --unfold
-    X86Asm.Item --unfold X86Asm.Section` (`--unfold` is new); the audit has 0 problems, with
-    11 more library declarations (19193: the three abbreviations, and 8 more compiler-generated
-    `match_n` functions in five x86-64 definitions over items, some `match_n`/`_sparseCasesOn_n`
-    renumbered), every other name the same after the rename; the golden corpus (2430 files) is byte-identical; the unit tests', CLI smoke test's and JSON
-    test's output is identical apart from the new fixture case; `tests/link-mutations.py`
-    catches every mutation.
+    6 `Main` and 224 test theorems) is hash-for-hash the baseline's. The baseline is
+    `lake exe statements $(scripts/lean-modules.sh X86Asm)`, `lake exe statements Main` and
+    `lake exe statements T` for each test module `T` (the `.lean` files under `tests/` but
+    `AuditFixture/`), at `ccede04`; here each is run with the module lists
+    `$(scripts/lean-modules.sh VerifiedAsm X86Asm)`, `Main` and each `T`, and the options
+    `--rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program --unfold X86Asm.Item --unfold
+    X86Asm.Section` (`--unfold` is new; it contracts the applications it makes). The audit has
+    0 problems, with 17 more library declarations (19199: the three abbreviations, 8 more
+    compiler-generated `match_n` functions in five x86-64 definitions over items, some
+    `match_n`/`_sparseCasesOn_n` renumbered, and 6 from `VerifiedAsm.mapFormatText`, the
+    layout fix in `VerifiedAsm.Diagnostics`), every other name the same after the rename; the
+    golden corpus is byte-identical (2430 files, and the new case's run); the unit tests', CLI
+    smoke test's and JSON test's output is identical apart from the new fixture cases;
+    `tests/link-mutations.py` catches every mutation.
 
 - **Milestone 13 (in progress): the rename and the early AArch64 CI job** (branch `m13-rename`;
   steps 13.0, 13.1 and 13.1b of the milestone-13 plan):

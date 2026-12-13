@@ -1908,7 +1908,7 @@ the thread-local `sym` in the current thread (`Tls.access`, when accepted: `addr
 undefined weak thread-local symbol (`nullableName`, possibly absent) is **rejected**: no TLS
 sequence yields a null address for an absent symbol (ld resolves such a general-dynamic access
 in an executable to the thread pointer plus 0, a valid address). Otherwise the model
-(`Tls.model`) is `CodeModel.tlsModel cm (cm.preemptibleName syms sym) iePic`:
+(`Tls.model`) is `CodeModel.tlsModel cm (CodeModel.preemptibleName cm syms sym) iePic`:
 
 | | `nonPic`, `pie` | `pic` | `pic`, `iePic` |
 |---|---|---|---|

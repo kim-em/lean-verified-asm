@@ -17,18 +17,31 @@ sorted by name, as `name #hash : type`:
   the definitions named by `--unfold NAME` are unfolded (once) and every constant's name is
   canonicalised: printed and read back, with the renames given by `--rename OLD=NEW` applied
   to the text, so that a dump taken before a rename can be compared with one taken after it,
-  hash for hash. `--unfold` is for abbreviations a refactor introduces: after milestone 13
-  retyped the x86-64 code over `X86Asm.Program := VerifiedAsm.Program x86_64`,
-  `--unfold X86Asm.Program --rename VerifiedAsm.=X86Asm.` hashes a statement as it was before.
+  hash for hash. `--unfold` is for abbreviations a refactor introduces (the applications the
+  unfolding makes are contracted): after milestone 13 retyped the x86-64 code over
+  `X86Asm.Program := VerifiedAsm.Program x86_64`, `--unfold X86Asm.Program
+  --rename VerifiedAsm.=X86Asm.` hashes a statement as it was before.
 
 A private theorem is listed as `private` and its name without the module prefix. Two dumps
 are compared to check that a refactor kept every statement: milestone 13's renames, for
 example, must leave the dump unchanged apart from the renamed names.
 
-Usage: `lake exe statements [--rename OLD=NEW]... [--unfold NAME]... [Module ...]`, for example
-`lake exe statements $(scripts/lean-modules.sh X86Asm) Main` (the umbrella module alone does
-not import every module). Roots are matched as in `lake exe audit`: a declaration is printed
-when its module shares a root with a requested module.
+Usage: `lake exe statements [--rename OLD=NEW]... [--unfold NAME]... [Module ...]`. Give every
+module of the libraries (an umbrella module alone does not import every module), and every root
+to dump: the default is `X86Asm` alone, which leaves out the core `VerifiedAsm`. Roots are
+matched as in `lake exe audit`: a declaration is printed when its module shares a root with a
+requested module. Milestone 13.2's comparison with `ccede04`, for example, dumped the libraries,
+`Main` and each test module `T` (`git ls-files` under `tests/`, without `AuditFixture/`):
+
+```
+lake exe statements $(scripts/lean-modules.sh X86Asm)                # at ccede04
+lake exe statements Main
+lake exe statements T
+lake exe statements --rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program \
+  --unfold X86Asm.Item --unfold X86Asm.Section $(scripts/lean-modules.sh VerifiedAsm X86Asm)
+lake exe statements --rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program \
+  --unfold X86Asm.Item --unfold X86Asm.Section Main                  # and each T the same way
+```
 
 Skipped, by provenance: theorems with no declaration range (Lean generated them; a theorem
 written in the source has one) that are reserved names (`isReservedName`: equation lemmas,
@@ -60,11 +73,23 @@ def isGenerated (env : Environment) (n : Name) : Bool :=
 def canon (renames : List (String × String)) (n : Name) : Name :=
   (renames.foldl (fun t (a, b) => t.replace a b) n.toString).toName
 
-/-- Unfold every constant of `unfolds` (abbreviations, given with their definitions), once. -/
-def unfold (unfolds : List (Name × ConstantInfo)) (e : Expr) : Expr :=
-  e.replace fun
+/-- Unfold every constant of `unfolds` (abbreviations, given with their definitions), once, and
+contract the applications the unfolding makes: `Alias Nat` with `abbrev Alias (α : Type) :=
+List α` is `List Nat`, not `(fun α => List α) Nat` (`Expr.beta`). Only those: a β-redex the
+statement itself has is kept. `fuel` bounds the nesting of unfolded applications in arguments
+(`Alias (Alias Nat)`); past it, constants are unfolded without contraction. -/
+def unfoldN (unfolds : List (Name × ConstantInfo)) : Nat → Expr → Expr
+  | 0, e => e.replace fun
     | .const n us => (unfolds.lookup n).map (·.instantiateValueLevelParams! us)
     | _ => none
+  | fuel + 1, e => e.replace fun e =>
+    match e.getAppFn with
+    | .const n us => (unfolds.lookup n).map fun ci =>
+      (ci.instantiateValueLevelParams! us).beta (e.getAppArgs.map (unfoldN unfolds fuel))
+    | _ => none
+
+def unfold (unfolds : List (Name × ConstantInfo)) (e : Expr) : Expr :=
+  unfoldN unfolds (e.approxDepth.toNat + 1) e
 
 def canonHash (renames : List (String × String)) (unfolds : List (Name × ConstantInfo))
     (e : Expr) : UInt64 :=

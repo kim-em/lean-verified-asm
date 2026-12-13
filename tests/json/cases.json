@@ -79,5 +79,6 @@
   {"file": "valid/cet_forms.json", "flags": ["--cet"], "checks": ["ibt"]},
   {"file": "valid/jrcxz_back128.json", "flags": []},
   {"file": "invalid/qualified_name_old.json", "schema": true, "exit": 4, "stderr": "undefinedReference \"LeanX86Asm.there\""},
-  {"file": "invalid/qualified_name_x86.json", "schema": true, "exit": 4, "stderr": "undefinedReference \"X86Asm.there\""}
+  {"file": "invalid/qualified_name_x86.json", "schema": true, "exit": 4, "stderr": "undefinedReference \"X86Asm.there\""},
+  {"file": "invalid/long_label.json", "schema": true, "exit": 4, "stderr": "sections[0].items[0]: undefinedReference \".Lundefined_label_of_seventy_eight_characters_on_the_line_of_its_constructor_x\"\n"}
 ]
