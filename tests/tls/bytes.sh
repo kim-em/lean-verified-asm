@@ -10,7 +10,9 @@
 # 16-byte sequence). Local dynamic: `48 8d 3d` + R_X86_64_TLSLD and `e8` + R_X86_64_PLT32 byte
 # for byte; then the instruction with the R_X86_64_DTPOFF32 offset, looked for only in the same
 # function and compared by its relocation (type and symbol), not by bytes (its destination
-# and opcode may differ from gcc's: lea vs mov).
+# and opcode may differ from gcc's: lea vs mov). Before the symbols are normalised for the
+# comparison with gcc, the TLSGD, TLSLD and DTPOFF32 relocations of each of our accessors must
+# target the accessor's own variable (`<var>_addr`, `<var>_inc`).
 #
 # Usage: tests/tls/bytes.sh [GCC]
 set -euo pipefail
@@ -29,6 +31,8 @@ C
 "$cc" -O2 -fPIC -c -o "$tmp/ref.o" "$tmp/ref.c"
 python3 - "$tmp/gen.o" "$tmp/ref.o" <<'PY'
 import re, subprocess, sys
+TLSREL = {"R_X86_64_TLSGD", "R_X86_64_TLSLD", "R_X86_64_DTPOFF32"}
+wrong = []  # our accessors' TLS relocations against another variable
 def insns(path):
     """The instructions: [offset, bytes, [(reloc offset - insn offset, type, symbol+addend)],
     function]."""
@@ -47,6 +51,11 @@ def insns(path):
         ins = [int(m.group(1), 16), m.group(2).split(), [], fn]
         res.append(ins)
         for off, typ, sym in re.findall(r"\t([0-9a-f]+): (R_X86_64_\w+)\t(\S+)", line):
+            if fn.startswith("lx_") and typ in TLSREL:
+                target = re.match(r"[^+-]+", sym).group(0)
+                var = re.sub(r"(_ie)?_(addr|inc)$", "", fn)
+                if target != var:
+                    wrong.append(f"{path}: {fn}: {typ} targets {target}, not {var}")
             sym = re.sub(r"^(lx_\w+|\.tbss|\.tdata)", "SYM", sym)
             ins[2].append((int(off, 16) - ins[0], typ, sym))
     return res
@@ -68,8 +77,8 @@ def seqs(path):
     return gd, ld, bad
 ogd, old, obad = seqs(sys.argv[1])
 rgd, rld, rbad = seqs(sys.argv[2])
-ok = not obad and not rbad
-for b in obad + rbad:
+ok = not obad and not rbad and not wrong
+for b in obad + rbad + wrong:
     print(f"FAIL: {b}")
 for name, o, r in [("general dynamic", ogd, rgd), ("local dynamic", old, rld)]:
     if len(r) != 1 or not o:

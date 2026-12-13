@@ -5,8 +5,10 @@
 # TLS harness: tls-gen writes accessors of thread-local variables by `Tls.address` under the
 # nonPic, pie and pic code models (checked by Program.check and Program.checkLink); the models
 # of the accesses actually emitted (models.txt, per accessor function) must be the expected
-# ones, and each accessor's relocations in the assembled object must be its model's
-# (LE: TPOFF32; IE: GOTTPOFF; GD: TLSGD and PLT32; LD: TLSLD, PLT32 and DTPOFF32). They are
+# ones, and each accessor's relocations in the assembled object must be exactly its model's,
+# counted, each TLS one against the accessor's own variable and PLT32 against __tls_get_addr
+# (LE: one TPOFF32; IE: one GOTTPOFF; GD: one TLSGD and one PLT32; LD: one TLSLD, one PLT32
+# and one DTPOFF32), so a second lookup or another variable's relocation is rejected. They are
 # assembled with `as --fatal-warnings` and
 # linked (-z text, no TEXTREL) with the C driver main.c (which defines lx_counter) and libtls.so
 # (which defines lx_libtls):
@@ -59,12 +61,17 @@ acc() {
   done
 }
 for cm in nonpic pie pic dyn; do as --fatal-warnings "gen_$cm.s" -o "gen_$cm.o"; done
-# each accessor's TLS relocations against the model listed for it
+# each accessor's relocations (type and target, counted) against the model listed for it
 python3 - models.txt <<'PY'
 import re, subprocess, sys
-want = {"LE": {"R_X86_64_TPOFF32"}, "IE": {"R_X86_64_GOTTPOFF"},
-        "GD": {"R_X86_64_TLSGD", "R_X86_64_PLT32"},
-        "LD": {"R_X86_64_TLSLD", "R_X86_64_PLT32", "R_X86_64_DTPOFF32"}}
+from collections import Counter
+want = {"LE": ["R_X86_64_TPOFF32"], "IE": ["R_X86_64_GOTTPOFF"],
+        "GD": ["R_X86_64_TLSGD", "R_X86_64_PLT32"],
+        "LD": ["R_X86_64_TLSLD", "R_X86_64_PLT32", "R_X86_64_DTPOFF32"]}
+def expect(fn, m):
+    # the accessor's variable: the function name without _addr/_inc and _ie
+    var = re.sub(r"(_ie)?_(addr|inc)$", "", fn)
+    return Counter((t, "__tls_get_addr" if t == "R_X86_64_PLT32" else var) for t in want[m])
 models = {}
 for line in open(sys.argv[1]):
     cm, fn, m = line.split()
@@ -77,12 +84,13 @@ for cm, fns in models.items():
     for line in out.splitlines():
         h = re.match(r"^[0-9a-f]+ <([^>]+)>:$", line)
         if h:
-            fn = h.group(1); rel[fn] = set(); continue
-        for t in re.findall(r"\t[0-9a-f]+: (R_X86_64_\w+)\t", line):
-            rel[fn].add(t)
+            fn = h.group(1); rel[fn] = Counter(); continue
+        for t, sym in re.findall(r"\t[0-9a-f]+: (R_X86_64_\w+)\t([^\s+-]+)", line):
+            rel[fn][(t, sym)] += 1
     for f, m in fns.items():
-        if rel.get(f) != want[m]:
-            print(f"FAIL: gen_{cm}.o: {f} ({m}) has relocations {sorted(rel.get(f, []))}, not {sorted(want[m])}")
+        got, exp = rel.get(f, Counter()), expect(f, m)
+        if got != exp:
+            print(f"FAIL: gen_{cm}.o: {f} ({m}) has relocations {sorted(got.items())}, not {sorted(exp.items())}")
             ok = False
 sys.exit(0 if ok else 1)
 PY

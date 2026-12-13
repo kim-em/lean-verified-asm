@@ -865,10 +865,12 @@ an inner implication, not a hypothesis) the symbol's address ends up in `%rax`; 
 assumption is that the pair is filled (`TlsIndexFilled`). The general-dynamic theorem is about
 the sequence without its two padding prefixes, which Kraken holds as data and does not execute
 (`docs/KRAKEN.md`, milestone 10 gap 1); `tests/tls/bytes.sh` checks the padded bytes.
-The link oracle runs both. What `__tls_get_addr` preserves is the frame `R` as a predicate, so
-`R` must exclude the runtime's mutable state (the DTV, dynamically allocated TLS blocks), which
-a first access may change; the return-address slot and the reservation below it are owned
-again afterwards, not byte-for-byte unchanged.
+The link oracle runs both. What `__tls_get_addr` must preserve is the frame `R` as a predicate
+(it holds again after the call), so `R` may assert only facts the real callee preserves: not,
+for example, the exact contents of the DTV or of dynamically allocated TLS blocks, which a
+first access may change (covering such memory by ownership alone is fine); the
+return-address slot and the reservation below it are owned again afterwards, not byte-for-byte
+unchanged.
 
 The TLS theorems, static and dynamic, are results about **resolved directives**: the link
 model supplies the values the semantics uses (`M.bind` for the jump to `__tls_get_addr`, the
@@ -1512,9 +1514,10 @@ its low `w` bits replaced by `v` (a 32-bit write zero-extends: Kraken's `Width` 
   nand is `~~~(v &&& x)`).
 * `Atomic.fetchOp w op a src tmp retry`: add (`fetchAddV`, `fetchAdd_spec`) and sub
   (`fetchSubV`, `fetchSub_spec`, needs `src ≠ base`) clobber `src` and the flags and return the
-  old value in `src`; and/or/xor/nand (`fetchOpV`, `loop_spec`; needs `src`, `tmp`, `%rax`
-  distinct and `base ∉ {%rax, tmp}`) clobber `%rax`, `tmp` and the flags and return the old
-  value in `%rax` (`mergeLow w rax₀ v`). Effect: object `op.apply v (low w src)`.
+  old value in the low `w` bits of `src` (`mergeLow w src₀ v`); and/or/xor/nand (`fetchOpV`,
+  `loop_spec`; needs `src`, `tmp`, `%rax` distinct and `base ∉ {%rax, tmp}`) clobber `%rax`,
+  `tmp` and the flags and return the old value in the low `w` bits of `%rax`
+  (`mergeLow w rax₀ v`). Effect: object `op.apply v (low w src)`.
   **The loop's contract is total correctness in the sequential semantics**: the first
   `cmpxchg` compares the object with the value just loaded from it, so it succeeds and
   `jnz` falls through; `loop_spec` steps that single iteration, with no loop invariant. Under

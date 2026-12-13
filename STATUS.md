@@ -332,8 +332,9 @@ Specified in `docs/ASM.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KR
   System V entry state with `%rdi` at the GOT pair, and every return state satisfying its ABI
   contract (`TlsGetAddrRet`, a premise, not a hypothesis) gives the symbol's address;
   `tlsGetAddrRet_exists` and `sampleModel_hyps` show the hypotheses can hold. These are
-  conditional results: the callee contract is a premise; the frame `R` it preserves must
-  exclude the runtime's mutable state (DTV, dynamic TLS blocks); and all TLS theorems are about
+  conditional results: the callee contract is a premise; the frame `R` must hold again after
+  the call (predicate preservation), so it may assert only facts the runtime preserves (not,
+  say, the exact contents of the DTV across a first access); and all TLS theorems are about
   resolved directives (the link model's values), not about ELF relocation fitting or `ld`'s
   relaxations. Local-dynamic is proved for the emitted sequence in this sense. The
   general-dynamic theorem is about the sequence without its padding prefixes (`gdCore`), which
@@ -352,12 +353,15 @@ Notes for consumers:
   needs writable memory, inline (it is `cmpxchg16b`) or through libatomic (`__atomic_load_16`
   may use `cmpxchg16b`), unless the runtime is known not to write. `%rbx` is used by the inline
   16-byte blocks and is callee-saved.
-- Where the results are, by block:
-  - inline fetch_add/fetch_sub (`lock xadd`, 1 to 8 bytes only) return the old value in their
-    source register; the inline loop-based fetch_op returns it in `%rax`, and the inline 16-byte
-    fetch_op (`inline16`) in `%rdx:%rax`;
-  - inline compare-exchange returns the flag in `res` and the observed value in `%rax`
-    (`%rdx:%rax` for the inline 16-byte one, `inline16`);
+- Where the results are, by block (`w` the operand width, 8 to 64 bits; only the bits named
+  are results, the rest of each register is not):
+  - inline fetch_add/fetch_sub (`lock xadd`, 1 to 8 bytes only) return the old value in the
+    low `w` bits of their source register; the inline loop-based fetch_op returns it in the low
+    `w` bits of `%rax`, and the inline 16-byte fetch_op (`inline16`) in all of `%rdx:%rax`;
+  - inline compare-exchange, narrow and 16-byte, returns the flag in the **low byte** of `res`
+    only (1 on success, 0 on failure; `sete`, bits 63:8 of `res` keep their old value, so test
+    the byte, not the register); the observed value is in the low `w` bits of `%rax` (narrow)
+    or all of `%rdx:%rax` (16-byte, `inline16`);
   - the libatomic calls: `__atomic_load_16`, `__atomic_exchange_16` and
     `__atomic_fetch_<op>_16` return the (old) value in `%rdx:%rax`; both compare-exchange entry
     points (`__atomic_compare_exchange_16`, the generic one) return **only** the flag, in `%al`,

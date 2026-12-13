@@ -28,10 +28,10 @@ implication, never a hypothesis of the theorem, so nothing about the callee is a
 `tlsGetAddrRet_exists` shows every reached entry state has return states satisfying it, and
 `sampleModel_hyps` gives a link model satisfying the theorems' link-model hypotheses. The
 loader assumption is that the GOT pair (`tlsld sym` or `tlsgd sym`) is filled
-(`TlsIndexFilled`, part of `DynPre`). The frame `R` is preserved as a predicate, so it must
-exclude the runtime's mutable state (the DTV and dynamically allocated TLS blocks), which a
-first access may change (`TlsGetAddrRet`); the stack below `%rsp` is owned again afterwards,
-not unchanged (`DynPost`).
+(`TlsIndexFilled`, part of `DynPre`). The frame `R` is preserved as a predicate, so it may
+assert only facts `__tls_get_addr` preserves: not, for example, the exact contents of the DTV
+or of dynamically allocated TLS blocks, which a first access may change (`TlsGetAddrRet`); the
+stack below `%rsp` is owned again afterwards, not unchanged (`DynPost`).
 
 These are results about the **resolved** directives: the link model `M` gives the symbol
 values the semantics uses (`M.bind` for the jump to `__tls_get_addr`, the GOT pair's address,
@@ -70,16 +70,19 @@ def TlsIndexFilled (slot m off : Int64) : DataMem → Prop :=
 as a relation between its entry state `t` (just after the `call`: `SysV.Call d` with the
 `tls_index` pair at `%rdi` holding module `m` and offset `off`) and the state `t'` it returns in:
 `SysV.Ret d` (stack popped, callee-saved registers and DF as required, the pair and `R`
-unchanged), `%rax` the address of `off` in module `m`'s TLS block for this thread (`b + off`,
+holding again), `%rax` the address of `off` in module `m`'s TLS block for this thread (`b + off`,
 `b = tlsBlock m`), and the segment bases (the thread pointer) unchanged. It is not assumed to
 hold: the theorems below are about every return state that satisfies it.
 
-What is preserved is the predicate `R` (and the `tls_index` pair), not every byte of memory.
-On a first access to a dynamically allocated block the runtime may allocate the block, update
-the thread's DTV entries or replace its DTV pointer; so `R` must not describe any mutable
-loader or runtime state (the DTV, the allocator's data, dynamic TLS blocks not yet allocated),
-only memory the caller owns and the runtime leaves alone. A theorem instantiated with an `R`
-that covers such state says nothing true about a real `__tls_get_addr`. -/
+What the contract asks is that the predicate `R` (and the `tls_index` pair) holds again after
+the call: predicate preservation, not that every byte of memory is unchanged. The requirement
+is therefore on what `R` asserts, not on its footprint: it must state only facts a real
+`__tls_get_addr` preserves. On a first access to a dynamically allocated block the runtime may
+allocate the block, update the thread's DTV entries or replace its DTV pointer, so an `R` that
+asserts the exact contents of such state (a snapshot of the DTV across a first access, say) is
+one the real callee may falsify, and the theorem then says nothing about it. An `R` that covers
+runtime memory only by ownership (`Owned`), with no claim about the contents, can still be
+preserved. -/
 def TlsGetAddrRet (d : Nat) (slot m off b : Int64) (R : DataMem → Prop) (ra : Int64)
     (t t' : MachineData) : Prop :=
   Kraken.X64.SysV.Ret d (TlsIndexFilled slot m off ⋆ R) ra t t' ∧
@@ -100,7 +103,7 @@ abbrev DynPre (d : Nat) (slot m off : Int64) (R : DataMem → Prop) (s : Machine
 
 /-- After a dynamic TLS sequence: `%rax` holds `t`, the stack pointer, the callee-saved
 registers, DF and the thread pointer are as before; the `tls_index` pair and `R` still hold
-(`R` excludes the runtime's mutable state, see `TlsGetAddrRet`); and the return-address slot
+(`R` asserting only facts the callee preserves, see `TlsGetAddrRet`); and the return-address slot
 and the `d`-byte reservation below it are owned again (`Owned`, `Reserve`), not unchanged: the
 callee may have written them. -/
 def DynPost (d : Nat) (slot m off : Int64) (R : DataMem → Prop) (t : Int64) (s s' : MachineData) :
