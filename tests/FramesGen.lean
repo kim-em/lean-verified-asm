@@ -607,6 +607,15 @@ def main (args : List String) : IO UInt32 := do
   -- Under `LXA_PEEPHOLE`, the whole program through the checked peephole pass (it must pass
   -- `check` for a PIE, as it is linked), and the hardening checks on each function's items as
   -- emitted.
+  let selfMove := fun (items : List (Item x86_64)) => items.any fun it => match it with
+    | .kraken (.instr i) => Kraken.X64.ATT.instr i == "movq %rbx, %rbx"
+    | _ => false
+  -- The directed frame's self-move must be there before the pass (and gone after, below).
+  let before := splitFunctions (fns.map (·.2.1.name)) (prog.sections.flatMap (·.items))
+  let seeded := (cases.zipIdx.zip before).filter (·.1.1.selfMove)
+  if seeded.isEmpty || seeded.any (!selfMove ·.2) then
+    IO.eprintln "frames-gen: the self-move case has no movq %rbx, %rbx before the pass"
+    return 1
   let prog ← peepholeChecked { codeModel := .pie } prog
   let emitted := splitFunctions (fns.map (·.2.1.name)) (prog.sections.flatMap (·.items))
   unless emitted.length == fns.length do
@@ -615,9 +624,6 @@ def main (args : List String) : IO UInt32 := do
   let issues := (fns.zip emitted).flatMap fun ((_, _, chk), items) => chk items
   -- The directed protected frame with a self-move: the pass must delete it (and the hardening
   -- checks above must still pass on what it emits).
-  let selfMove := fun (items : List (Item x86_64)) => items.any fun it => match it with
-    | .kraken (.instr i) => Kraken.X64.ATT.instr i == "movq %rbx, %rbx"
-    | _ => false
   let moved := (cases.zipIdx.zip emitted).filter (·.1.1.selfMove)
   let issues := issues ++ if (← peepholeFromEnv).isNone then [] else
     if moved.isEmpty then ["no case has a self-move"] else
