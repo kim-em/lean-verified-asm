@@ -586,7 +586,7 @@ def vfunAsm (mutated : Bool) (k : Nat) (g : GSig) : String :=
     (if sret then [ins (.regular .W64 .W64 (.mov (.reg (r64 .rdx)) (.mem (rbp.at (-232)))) false)]
       else [ins (.regular .W64 .W64 (.xor (.reg (r64 .rdx)) (.reg (r64 .rdx))) false)]) ++
     [
-     ins (.regular .W64 .W64 (.call (.rel (.label s!"vcheck{k}"))) false)] ++
+     ins (.regular .W64 .W64 (.call (.rel (.sub (.label s!"vcheck{k}") .after_current_instruction)) false) false)] ++
     -- With a hidden return pointer, %rax returns it.
     (if sret then [ins (.regular .W64 .W64 (.mov (.reg (r64 .rax)) (.mem (rbp.at (-232)))) false)]
       else []) ++
