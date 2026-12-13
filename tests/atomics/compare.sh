@@ -74,7 +74,7 @@ import re, sys
 def bodies(path):
     out, cur = {}, None
     for line in open(path):
-        m = re.match(r"^([A-Za-z_0-9]+):", line)
+        m = re.match(r"^([A-Za-z_][A-Za-z_0-9]*):", line)
         if m:
             cur = m.group(1); out[cur] = []; continue
         line = line.strip()
