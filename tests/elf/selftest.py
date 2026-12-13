@@ -279,6 +279,47 @@ def dwarf5_case(d):
     return located and not compare.compare(o, same, compare.collections.Counter())
 
 
+def section_space_case(d):
+    """Codex: a section whose name contains a space, with one payload byte changed."""
+    a = assemble(d, "space", '\t.section "has space","a"\n\t.byte 1, 2, 3, 4\n')
+    e = Elf(a)
+    off, _ = e.data("has space")
+    e.b[off] ^= 0xff
+    return a, e.save(os.path.join(d, "space-mut.o"))
+
+
+def abbrev_reloc_case(d):
+    """Codex: the relocation of the compilation unit header's `debug_abbrev_offset` dropped
+    (made `R_X86_64_NONE` against symbol 0): the unit decodes the same, but once linked with
+    other units it may read another unit's abbreviation table."""
+    a = assemble(d, "abbrev", LINES_SRC)
+    e = Elf(a)
+    rs = e.relas(".rela.debug_info")
+    k = [r[0] for r in rs].index(6)
+    rs[k] = (6, 0, 0)
+    e.set_relas(".rela.debug_info", rs)
+    return a, e.save(os.path.join(d, "abbrev-mut.o"))
+
+
+def symtab_info_case(d):
+    """Codex: `.symtab`'s `sh_info` set to 0 (`ld -r` rejects the object)."""
+    a = assemble(d, "syminfo", "\t.text\nloc:\tnop\n\t.globl g\ng:\tret\n")
+    e = Elf(a)
+    e.set_hdr(".symtab", "info", 0)
+    return a, e.save(os.path.join(d, "syminfo-mut.o"))
+
+
+def default_stmt_case(d):
+    """Codex: the line table's `default_is_stmt` flipped from 1 to 0 (DWARF 3 header: length,
+    version, header length, minimum instruction length, then the flag)."""
+    a = assemble(d, "stmt", LINES_SRC)
+    e = Elf(a)
+    off, _ = e.data(".debug_line")
+    assert struct.unpack_from("<H", e.b, off + 4)[0] == 3 and e.b[off + 11] == 1
+    e.b[off + 11] = 0
+    return a, e.save(os.path.join(d, "stmt-mut.o"))
+
+
 CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target", got_case),
          ("DWARF relocations", dwarf_case), ("CET note flags", note_case),
          ("CIE pointer encoding", cie_case), ("section order", order_case),
@@ -287,7 +328,22 @@ CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target
          ("line table without relocations", lines_unrelocated_case),
          ("two relocations on a line address operand", duplicate_operand_case),
          ("line address bytes a relocation leaves alone", partial_operand_case),
-         ("DWARF 5 file name relocation moved to another entry", string_moved_case)]
+         ("DWARF 5 file name relocation moved to another entry", string_moved_case),
+         ("a section whose name has a space", section_space_case),
+         ("the compilation unit's abbreviation-table relocation", abbrev_reloc_case),
+         (".symtab sh_info", symtab_info_case),
+         ("the line table's default_is_stmt", default_stmt_case)]
+
+
+def pairs_inputs_case(d):
+    """`--pairs` fails on a missing directory and on one with no test programs."""
+    empty = os.path.join(d, "empty")
+    os.makedirs(empty, exist_ok=True)
+    here = os.path.dirname(os.path.abspath(__file__))
+    rcs = [subprocess.run([sys.executable, os.path.join(here, "compare.py"), "--pairs", x],
+                          capture_output=True).returncode
+           for x in (os.path.join(d, "missing"), empty)]
+    return all(rc != 0 for rc in rcs)
 
 
 def main():
@@ -317,7 +373,12 @@ def main():
             print("FAIL a DWARF 5 line table: its string relocations are not all located at "
                   "header fields, or it differs from itself")
             failures += 1
-    print(f"elf-compare self-test: {len(CASES) + 2} cases, {failures} failures")
+        if pairs_inputs_case(d):
+            print("ok --pairs fails on a missing directory and on one without test programs")
+        else:
+            print("FAIL --pairs accepts a missing directory or one without test programs")
+            failures += 1
+    print(f"elf-compare self-test: {len(CASES) + 3} cases, {failures} failures")
     return 1 if failures else 0
 
 

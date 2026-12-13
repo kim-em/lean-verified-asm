@@ -2513,7 +2513,8 @@ through `readelf` and `objdump` only. Its docstring lists what it normalises. In
   bytes of a code section or `.eh_frame` differ, its disassembly, or its decoded frames and
   CIE headers, are compared instead. That is reported as "decoded-equal", and has not happened
   in any harness.
-- **The symbols**, as a multiset.
+- **The symbols**, as a multiset, and in each object `.symtab`'s `sh_info` against the
+  bindings (the first non-local symbol).
 - **The relocation sections' headers**: the section each applies to and its symbol table, by
   name, and its flags, entry size and alignment.
 - **Every relocation**, by offset, type, normalised target and addend. A local symbol is
@@ -2522,15 +2523,16 @@ through `readelf` and `objdump` only. Its docstring lists what it normalises. In
   order.
 - **The x86 feature property**, and the type, flags and alignment of the note section that
   carries it.
-- **The line rows and the compilation unit's attributes**, with the address ranges. Each row,
-  and each sequence's end, is compared at its linked address. With one `R_X86_64_64`
+- **The line rows and the compilation unit's attributes**, with the address ranges. Each row
+  (with its `is_stmt` flag), and each sequence's end, is compared at its linked address. With one `R_X86_64_64`
   replacing the `DW_LNE_set_address` operand in effect, that is its type and target plus the
   advance since. With any other relocations there, it is all of them, the operand's bytes and
   the advance. With none, it is the bare address. Equivalent encodings therefore compare
   equal, and a row no relocation reaches, or one reached differently, does not. The other
   relocations of `.debug_line` (DWARF 5 directory and file-name strings) are compared by
   site: the table entry and field they relocate. The relocations of `.debug_aranges`,
-  `.debug_ranges` and the unit's address attributes are compared too, and the summary counts
+  `.debug_ranges`, the unit header's abbreviation-table offset and the unit's address
+  attributes are compared too, and the summary counts
   the objects whose `.debug_line` and `.debug_aranges` are byte-identical.
 
 `tests/elf/selftest.py` (CI) checks the comparator itself. It patches or reassembles objects
@@ -2540,10 +2542,13 @@ section, the CET note's `SHF_ALLOC`, the CIE's FDE pointer encoding, the section
 the value of a section symbol a GOT relocation names, a line row moved before its
 `DW_LNE_set_address`, and a line table whose relocations are all `R_X86_64_NONE`. The list
 continues with a second relocation on a line address operand, the upper word of an operand
-that an `R_X86_64_32` leaves alone, and a DWARF 5 file name relocation moved to another
-entry. Each pair must be told apart. It also requires one line table written in two DWARF versions, with its
-operands at different offsets, to compare equal, and a DWARF 5 line table, with
-`.debug_line_str` relocations all located at header fields, to compare equal to its copy.
+that an `R_X86_64_32` leaves alone, a DWARF 5 file name relocation moved to another entry, a
+payload byte of a section whose name has a space, the unit header's abbreviation-table
+relocation dropped, `.symtab`'s `sh_info` set to 0, and `default_is_stmt` flipped. Each pair
+must be told apart. It also requires one line table written in two DWARF versions, with its
+operands at different offsets, to compare equal, a DWARF 5 line table, with
+`.debug_line_str` relocations all located at header fields, to compare equal to its copy, and
+`--pairs` to fail on a missing directory and on one without test programs.
 
 Each generator writes every test program as `BASE.s` and a direct `BASE.lxa.o`
 (`tests/ElfOut.lean`). The harnesses source `tests/elf/lib.sh`. Under `LXA_EMIT=obj` they

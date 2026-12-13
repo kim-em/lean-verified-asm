@@ -13,6 +13,8 @@ With `--pairs`, every `X.s` under each DIR (recursively) must have a direct obje
 error, so no test program is skipped silently, unless `X.lxa.refused` records that the writer
 refused it with the `as` path (the data oracle writes these); refusals are listed and counted.
 A `X.rej.s` is a source `as` is expected to reject (a link-oracle fixture) and is not paired.
+A DIR that does not exist, or DIRs with no test program and no recorded refusal, are a
+failure, so a wrong harness path cannot pass. Section names may contain spaces.
 
 The normalised object (see `docs/ASM.md`, "Direct ELF output"):
 
@@ -22,7 +24,9 @@ The normalised object (see `docs/ASM.md`, "Direct ELF output"):
   disassembly (`objdump -d`, same addresses and instruction text: the encoder's documented
   alternative encodings, docs/ENCODING.md) and reported as decoded-equal;
 * the named symbols (not section symbols), as a multiset of name, value, size, type, binding,
-  visibility and section name (`UND`, `COM`, `ABS`);
+  visibility and section name (`UND`, `COM`, `ABS`); and in each object, that `.symtab`'s
+  `sh_info` is the index of the first non-local symbol (every symbol below it local, every one
+  from it on not);
 * every relocation section's header: the section it applies to (`sh_info`) and its symbol table
   (`sh_link`), by name, its type, flags, entry size and alignment; the relocations are matched
   by the section they apply to;
@@ -38,7 +42,7 @@ The normalised object (see `docs/ASM.md`, "Direct ELF output"):
   `x86 ISA used` / `x86 feature used` notes (a configuration option of binutils), which say
   nothing about the program;
 * line information: the decoded line rows of each sequence (linked address, file path, line,
-  column; a row's linked address is the relocation of the `DW_LNE_set_address` operand in
+  column, `is_stmt` from `default_is_stmt` and `DW_LNS_negate_stmt`; a row's linked address is the relocation of the `DW_LNE_set_address` operand in
   effect, its type and target, plus the advance since, when it is one `R_X86_64_64` replacing
   the whole operand; otherwise every relocation at the operand, the operand's bytes and the
   advance; or the bare decoded address when no relocation is in effect) and each sequence's
@@ -46,9 +50,9 @@ The normalised object (see `docs/ASM.md`, "Direct ELF output"):
   the `.debug_ranges` list), `DW_AT_stmt_list` and `DW_AT_language`, and the `.debug_aranges`
   table; the other relocations of `.debug_line` by site (the DWARF 5 directory or file-table
   entry and field, else the offset), of `.debug_aranges` and `.debug_ranges` (by offset), and
-  those of the unit's
-  address and section-offset attributes (decoded addresses are section offsets, so
-  only the relocations say which section they are in). Not compared: `DW_AT_comp_dir` and
+  those of the unit header's `debug_abbrev_offset` and of the unit's address and
+  section-offset attributes (decoded addresses are section offsets, so only the relocations
+  say which section they are in). Not compared: `DW_AT_comp_dir` and
   `DW_AT_producer`, the `DW_TAG_subprogram` entries some `as` versions add, and the bytes and
   string forms of these sections (the summary counts the objects whose `.debug_line` and
   `.debug_aranges` are byte-identical);
@@ -84,14 +88,15 @@ def sections(obj):
     """`readelf -SW`: index -> dict."""
     out = {}
     for line in run(["readelf", "-SW", obj]).stdout.splitlines():
-        m = re.match(r"\s*\[\s*(\d+)\]\s+(\S*)\s+(\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)"
+        # The name may contain spaces (a quoted section name): everything up to the type.
+        m = re.match(r"\s*\[\s*(\d+)\]\s(.*?)\s+(\S+)\s+([0-9a-f]{16})\s+([0-9a-f]+)\s+([0-9a-f]+)"
                      r"\s+([0-9a-f]+)\s+(\S*?)\s*(\d+)\s+(\d+)\s+(\d+)\s*$", line)
         if not m:
             continue
         i = int(m.group(1))
         if i == 0:
             continue
-        out[i] = {"name": m.group(2), "type": m.group(3), "size": int(m.group(6), 16),
+        out[i] = {"name": m.group(2).strip(), "type": m.group(3), "size": int(m.group(6), 16),
                   "es": int(m.group(7), 16), "flags": m.group(8), "link": int(m.group(9)),
                   "info": int(m.group(10)), "align": int(m.group(11))}
     return out
@@ -218,7 +223,7 @@ def header_sites(data):
 
 
 def line_sequences(obj, secs, syms, rels, data):
-    """The line rows per sequence: [(section, end, [(addr, path, line, col)])], from
+    """The line rows per sequence: [(section, end, [(addr, path, line, col, is_stmt)])], from
     `readelf --debug-dump=rawline`, with the file table and the relocations `rels` of
     `.debug_line` outside `DW_LNE_set_address` operands (by site, `header_sites`; `data` is the
     section's bytes). Each row's address, and each sequence's end, is the address it has once
@@ -238,9 +243,15 @@ def line_sequences(obj, secs, syms, rels, data):
     rows = None
     num = r"(0x[0-9a-fA-F]+|\d+)"
 
+    default_stmt = None
+
     def fresh():
-        return {"addr": 0, "file": 1, "line": 1, "col": 0, "op": None, "base": 0}
+        return {"addr": 0, "file": 1, "line": 1, "col": 0, "op": None, "base": 0,
+                "stmt": default_stmt}
     for line in raw.splitlines():
+        if m := re.search(r"Initial value of 'is_stmt':\s*(\d+)", line):
+            default_stmt = int(m.group(1))
+            continue
         if "The Directory Table" in line:
             table = "dirs"; continue
         if "The File Name Table" in line:
@@ -257,7 +268,9 @@ def line_sequences(obj, secs, syms, rels, data):
             files[int(f[0])] = (int(f[1]), re.sub(r"^\(.*?\):\s*", "", f[-1].strip()))
         elif state is not None:
             row = False
-            if m := re.search(r"Set File Name to entry (\d+)", line):
+            if m := re.search(r"Set is_stmt to (\d+)", line):
+                state["stmt"] = int(m.group(1))
+            elif m := re.search(r"Set File Name to entry (\d+)", line):
                 state["file"] = int(m.group(1))
             elif m := re.search(r"Set column to (\d+)", line):
                 state["col"] = int(m.group(1))
@@ -285,7 +298,7 @@ def line_sequences(obj, secs, syms, rels, data):
                 rows = []
             if row:
                 rows.append(((state["addr"], state["op"], state["base"]), state["file"],
-                             state["line"], state["col"]))
+                             state["line"], state["col"], state["stmt"]))
 
     def path(fi):
         d, n = files.get(fi, (0, f"?{fi}"))
@@ -317,7 +330,7 @@ def line_sequences(obj, secs, syms, rels, data):
                 bytes(data[op:op + 8]).hex(), addr - base)
     out = []
     for rs, end in seqs:
-        lrows = [(linked(a), path(fi), l, c) for (a, fi, l, c) in rs]
+        lrows = [(linked(a), path(fi), l, c, st) for (a, fi, l, c, st) in rs]
         lend = linked(end)
         first = (lrows[0][0] if lrows else lend)
         out.append((str(first[1]) if first[0] != "unrelocated" else "?", lend, lrows))
@@ -452,6 +465,17 @@ def compare(a_path, b_path, stats):
         return collections.Counter(
             (s["name"], s["value"], s["size"], s["type"], s["bind"], s["vis"], sym_section(s, o.secs))
             for s in o.syms.values() if s["type"] != "SECTION" and s["name"])
+    # `.symtab`'s `sh_info` is one more than the last local symbol's index: the locals (the
+    # null symbol included) come first (System V ABI, "Symbol Table").
+    def first_global(o):
+        h = o.byname.get(".symtab")
+        if h is None:
+            return None
+        bad = [i for i, sy in o.syms.items() if (sy["bind"] == "LOCAL") != (i < h["info"])]
+        return f"sh_info {h['info']}, symbol {bad[0]} is {o.syms[bad[0]]['bind']}" if bad else None
+    for o, who in ((a, "as"), (b, "direct")):
+        if (e := first_global(o)) is not None:
+            diffs.append(f".symtab ({who}): {e}")
     ca, cb = symset(a), symset(b)
     if ca != cb:
         diffs.append(f"symbols: only in as: {sorted((ca - cb).elements())[:6]}, "
@@ -525,6 +549,15 @@ def compare(a_path, b_path, stats):
         if cua != cub:
             diffs.append(f"compilation unit: {cua} (as) vs {cub} (direct)")
         # The relocations of the compilation unit's address and section-offset attributes.
+        # The unit header's `debug_abbrev_offset` (32-bit DWARF: after the length and version,
+        # and in DWARF 5 the unit type and address size), whose relocation picks the table.
+        def header(o, offs):
+            d = o.data.get(".debug_info", b"")
+            if len(d) >= 6:
+                offs = dict(offs, debug_abbrev_offset=8 if d[4] == 5 else 6)
+            return offs
+        cra, crb = header(a, cra), header(b, crb)
+
         def curels(o, allr, offs):
             byoff = {r[0]: r for r in allr.get(".debug_info", [])}
             return {at: (byoff[off][1],) + target(byoff[off], o.secs, o.syms) if off in byoff
@@ -580,7 +613,14 @@ def main(argv):
     pairs = []
     refused = []
     if argv and argv[0] == "--pairs":
+        if len(argv) < 2:
+            print("FAIL --pairs: no directory given")
+            failures += 1
         for d in argv[1:]:
+            if not os.path.isdir(d):
+                print(f"FAIL {d}: not a directory")
+                failures += 1
+                continue
             for root, _, names in os.walk(d):
                 for n in sorted(names):
                     if n.endswith(".s") and not n.endswith(".rej.s"):
@@ -598,6 +638,9 @@ def main(argv):
                         pairs.append((base + ".s", base + ".lxa.o", []))
                         if os.path.exists(base + "-L.lxa.o"):
                             pairs.append((base + ".s", base + "-L.lxa.o", ["-L"]))
+        if not pairs and not refused:
+            print(f"FAIL {' '.join(argv[1:])}: no test programs found")
+            failures += 1
     elif len(argv) == 2:
         pairs.append((None, argv[1], argv[0]))
     else:
