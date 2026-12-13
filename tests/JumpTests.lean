@@ -106,6 +106,13 @@ def padProg (its : List (Item x86_64)) (sec : SectionName := .text) : Program x8
 #guard ((padProg [Item.label ".La", ret, endbr]).checkLandingPads [".La"]).length == 1
 #guard ((padProg [Item.label ".La", endbr] .data).checkLandingPads [".La"]).length == 1
 #guard ((padProg [Item.label ".La"]).checkLandingPads [".La"]).length == 1
+-- An executable section that is not allocated is in no load segment: its labels are never
+-- mapped, so they are not landing pads, although `Program.check` and `checkLink` accept it.
+#guard let p := padProg [Item.label ".La", endbr, ret] (.custom ".lxcode" { exec := true, alloc := false })
+  p.check.isEmpty && p.checkLink .nonPic == [] &&
+    p.checkLandingPads [".La"] == [⟨.item 0 0, .missingLandingPad ".La"⟩]
+#guard (padProg [Item.label ".La", endbr, ret] (.custom ".lxcode" { exec := true })).checkLandingPads
+  [".La"] == []
 #guard (padProg [endbr]).checkLandingPads [".Lx"] == [⟨.section 0, .missingLandingPad ".Lx"⟩]
 -- `lock endbr64` is not a landing pad (GNU `as` rejects it), even though `Program.check` and
 -- `checkLink` accept it.
