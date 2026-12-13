@@ -12,6 +12,7 @@ With `--pairs`, every `X.s` under each DIR (recursively) must have a direct obje
 `as --64 --fatal-warnings` and the two objects are compared. A `X.s` without `X.lxa.o` is an
 error, so no test program is skipped silently, unless `X.lxa.refused` records that the writer
 refused it with the `as` path (the data oracle writes these); refusals are listed and counted.
+A `X.rej.s` is a source `as` is expected to reject (a link-oracle fixture) and is not paired.
 
 The normalised object (see `docs/ASM.md`, "Direct ELF output"):
 
@@ -582,7 +583,7 @@ def main(argv):
         for d in argv[1:]:
             for root, _, names in os.walk(d):
                 for n in sorted(names):
-                    if n.endswith(".s"):
+                    if n.endswith(".s") and not n.endswith(".rej.s"):
                         base = os.path.join(root, n[:-2])
                         if not os.path.exists(base + ".lxa.o") and \
                                 os.path.exists(base + ".lxa.refused"):

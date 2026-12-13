@@ -143,10 +143,10 @@ def encodeAs (i : Instr) (bs : BranchSize) : Except EncodeError Fragment := do
   return f
 
 /-- The writer's message for an instruction the encoder cannot encode (`as` can: the checker
-accepts some forms the encoder does not have, such as `adcx`/`adox`): refused, naming the `as`
-path. -/
+accepts some forms the encoder does not have, such as `adcx`/`adox`, and label differences in
+immediates, `btq $.Lb-.La`): refused, naming the `as` path. -/
 def cannotEncode (i : Instr) (e : EncodeError) : String :=
-  s!"cannot encode {Kraken.X64.ATT.instr i}: {e}; the object writer does not support this \
+  s!"cannot encode {Kraken.X64.ATT.instr i}: {e}; the object writer cannot write this \
     instruction, use the `as` path (`print`, `--emit=asm`) for this program"
 
 /-- How an item is laid out. -/

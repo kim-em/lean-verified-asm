@@ -2391,8 +2391,8 @@ def emitObject : Target → Program x86_64 → (compDir : Option String := none)
 `encodeObject` sets the CET note exactly as `print` does (IBT under `cet`, SHSTK when the
 shadow-stack checker passes). Like `print` it is deterministic. `Error.object` reports what it
 cannot write, and the CLI exits with 4: an instruction the encoder does not have (the
-checker accepts some that `as` assembles, such as `adcx`/`adox`; refused, naming the `as`
-path), a resolved field that does not
+checker accepts some that `as` assembles: `adcx`/`adox`, and label differences in immediates
+such as `btq $.Lb-.La`; refused, naming the `as` path), a resolved field that does not
 fit, a label difference across sections, or a layout-sensitive reference (see
 "Layout-sensitive references are refused" below; such a program must use the `as` path). `as`
 remains the default path (`--emit=asm`, `print`); the object path is an alternative that every

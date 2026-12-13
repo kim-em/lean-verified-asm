@@ -99,5 +99,6 @@ for seed in "${seeds[@]}"; do
   "$out/frames_test" || fail=1
   python3 tests/frames/check_cfi.py "$out/frames_test" "$out/frames.o" || fail=1
 done
-lxa_compare "$tmp" || fail=1
+# The generated programs only: the self-tests' hand-written sources stay on `as`.
+lxa_compare "${seeds[@]/#/$tmp/}" || fail=1
 exit $fail

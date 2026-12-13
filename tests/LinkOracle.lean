@@ -54,10 +54,14 @@ def main (args : List String) : IO UInt32 := do
     unless q.check.isEmpty && (q.checkLink .pie).isEmpty == ok do
       IO.eprintln s!"FAIL {name}: the checker does not {if ok then "accept" else "reject"} it"
       bad := true
-    IO.FS.writeFile s!"{dir}/{name}{if asOk then "" else ".rej"}.s" q.print
+    -- A fixture `as` rejects is `NAME.rej.s` (tests/elf/compare.py does not pair those). The
+    -- others get their direct objects, or the writer's refusal: it does not encode label
+    -- differences in instructions (the `as` path).
+    if asOk then ElfOut.writeProgram s!"{dir}/{name}" q (allowRefusal := true)
+    else IO.FS.writeFile s!"{dir}/{name}.rej.s" q.print
   unless retAddr.check.isEmpty && (retAddr.checkLink .pie).isEmpty do
     IO.eprintln "FAIL ret-addr: the checker rejects the fixture"; bad := true
-  IO.FS.writeFile s!"{dir}/ret-addr.s" retAddr.print
+  ElfOut.writeProgram s!"{dir}/ret-addr" retAddr
   IO.FS.writeFile s!"{dir}/ret-addr-harness.c" retAddrHarness
   -- Performance smoke test: 16000 short branches, each to the next item, with 16000 symbols,
   -- through the link checker (`checkCodeModel` and `relocErrors`) quickly.
