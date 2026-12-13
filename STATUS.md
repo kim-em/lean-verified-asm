@@ -25,8 +25,8 @@
     `enter_spec_gen` covers dynamic configurations of any size.
   - **Stack protector:** `FrameConfig.stackProtector` (canary above every slot, below the
     saves: `canary_between`), canary store and check from `%fs:0x28`,
-    `Frame.protectedEpilogue`, `Frame.functionWith` with the `__stack_chk_fail` path (PLT in
-    PIC). **Proved:** `canaryStore_spec`, `canaryCheckProg_rbp`/`_rsp` (`ZF` iff intact),
+    `Frame.protectedEpilogue`, `Frame.functionWith` with the `__stack_chk_fail` path
+    (`CodeModel.call`: through its GOT slot). **Proved:** `canaryStore_spec`, `canaryCheckProg_rbp`/`_rsp` (`ZF` iff intact),
     `canaryCheck_contract` (intact: falls through; overwritten: reaches the failure call),
     and `function_correct_dyn_sp` (a protected dynamic frame with the store, check and
     failure path in the program: intact returns with `SysV.Ret`, overwritten reaches `fail`).
@@ -136,6 +136,13 @@
 
       Mutation-checked: ignoring targets already in `sc.jumps` fails the first; suppressing
       in every section fails the last.
+  - **Ported to main (milestones 6-8):** `CodeModel.call` now calls a name defined elsewhere
+    through its GOT slot (`call *f@GOTPCREL(%rip)`), so the failure path does too. The
+    hardening checks treat such a call as a direct call to `f` (`gotCallTarget`), including
+    the call to `__stack_chk_fail`. The frames harness's `check_cfi.py` (rewritten in
+    milestone 6) knows that the `je` of `dynAlloc`'s zero-distance skip is not taken after a
+    distance that is certainly nonzero, and that a GOT call to `__stack_chk_fail` does not
+    return.
 
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):

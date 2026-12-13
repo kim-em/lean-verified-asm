@@ -87,6 +87,9 @@ def jmpExt : _root_.Program := ⸨prog| jmp ❰RelRegOrMem.rel (.sub (.label "ex
 def callExt : _root_.Program := ⸨prog| call ❰RelRegOrMem.rel (.sub (.sym .plt "ext") .after_current_instruction)❱ ⸩
 def callFail : _root_.Program :=
   ⸨prog| call ❰RelRegOrMem.rel (.sub (.sym .plt "__stack_chk_fail") .after_current_instruction)❱ ⸩
+/-- A call through `f`'s GOT slot, `call *f@GOTPCREL(%rip)` (`CodeModel.call` for a name defined
+elsewhere). -/
+def callGot (f : Kraken.Label) : _root_.Program := CodeModel.call .pie true f
 
 /-- The protector issues' reasons at the first `jmp` of the first section. -/
 def atJmp (p : Program x86_64) : List String :=
@@ -382,6 +385,29 @@ def run : T Unit := do
       call *8(%rdi)
       popq %rbx
       ret ⸩) "an indirect call")
+  -- A call through a name's GOT slot is a direct call to the name: accepted to a function
+  -- defined elsewhere or to a function entry, refused to a local non-entry label; one through
+  -- the GOT to `__stack_chk_fail` is the failure call (it does not return).
+  check "shstk: call through the GOT" (why (raw "g" (⸨prog| pushq %rbx ⸩ ++ callGot "ext" ++
+    ⸨prog| popq %rbx; ret ⸩)) == [])
+  check "shstk: call through the GOT to a local label" (refuses (raw "g" (callGot ".Lhelper" ++
+    ⸨prog|
+      ret
+    .Lhelper:
+      ret ⸩)) "a code label that is not a function entry")
+  check "shstk: call through the GOT to __stack_chk_fail does not return" (why (raw "g"
+    (⸨prog| subq $8, %rsp ⸩ ++ callGot "__stack_chk_fail")) == [])
+  check "protector: the failure call through the GOT" ((Hardening.protectorIssues (raw "g" (⸨prog|
+      subq $24, %rsp
+      movq %fs:40, %r11
+      movq %r11, 8(%rsp)
+      xorl %r11d, %r11d
+      movq 8(%rsp), %r11
+      xorq %fs:40, %r11
+      jne .Lf
+      addq $24, %rsp
+      ret
+    .Lf: ⸩ ++ callGot "__stack_chk_fail"))).isEmpty)
   -- Incompatible patterns, each for its reason.
   check "shstk: push+ret" (refuses (raw "g" ⸨prog| pushq %rdi; ret ⸩) "ret with the return address not at %rsp")
   check "shstk: pop return address" (refuses (raw "g" ⸨prog| popq %rax; jmp *%rax ⸩) "pops the return address")

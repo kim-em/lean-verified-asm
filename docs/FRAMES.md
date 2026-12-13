@@ -163,7 +163,8 @@ xorl %r11d, %r11d`. The guard is the word at `%fs:0x28` (glibc's x86-64 thread c
 from `%rbp` (`canaryRbpOffset`) in a dynamic frame and from `%rsp` otherwise. `fail` is
 `.Lssp_fail.<name>` by default (`FnOptions.failLabel`), and `Frame.functionWith cfg name body
 opts` puts the failure path after the final epilogue: `fail: call __stack_chk_fail` in the
-code model's form (`CodeModel.call`: through the PLT in PIC), under the body's unwind rows.
+code model's form (`CodeModel.call`: `call *__stack_chk_fail@GOTPCREL(%rip)`), under the
+body's unwind rows.
 `__stack_chk_fail` does not return. The body's early epilogues must be `Frame.protectedEpilogue
 c fail (last := false)`. `FnOptions.endbr` starts the function with `endbr64` (`--cet`);
 `Target.frame` and `Target.fnOptions` (`LeanX86Asm.Interface`) set both from the target.
@@ -539,7 +540,10 @@ directory):
      `%rsp`'s upper bound plus the callee's stack-argument area (8 bytes per argument of
      `frames_helper{n}`; everything for another callee). A `call` also forgets the
      caller-saved registers. `ud2` falls through only after `xorl %eax, %eax`, as in the
-     driver; a `jb` after a subtraction that certainly borrows is always taken.
+     driver; a `jb` after a subtraction that certainly borrows is always taken, and a `je`
+     after an addition whose result is certainly nonzero (`dynAlloc`'s zero-distance skip) never
+     is. A call to `__stack_chk_fail`, direct or through its GOT slot (named by objdump's
+     comment), does not return.
    - The rows are computed from the raw CFA instructions (`readelf --debug-dump=frames`).
      This keeps a register with no rule (unchanged) distinct from an explicit
      `DW_CFA_undefined`, which is an error; `frames-interp` prints `u` for both.

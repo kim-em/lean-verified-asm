@@ -97,12 +97,15 @@ class State:
     forgotten at every call. Globals are not on the stack, so stores to them leave `mem` alone.
     """
 
-    def __init__(self, regs, holds, mem, glob=None, borrow=False):
+    def __init__(self, regs, holds, mem, glob=None, borrow=False, nonzero=False):
         self.regs, self.holds, self.mem = regs, holds, mem
         self.glob = glob if glob is not None else {}
         # The last instruction was a subtraction that certainly borrowed (so a following `jb`
         # is certainly taken).
         self.borrow = borrow
+        # The last instruction was an addition or subtraction whose result is certainly not
+        # zero (so a following `je` is never taken: `dynAlloc`'s skip of a zero distance).
+        self.nonzero = nonzero
 
     @property
     def rsp(self):
@@ -114,7 +117,7 @@ class State:
 
     def copy(self):
         return State(dict(self.regs), set(self.holds), dict(self.mem), dict(self.glob),
-                     self.borrow)
+                     self.borrow, self.nonzero)
 
     def join(self, other):
         regs = {r: val_join(self.regs.get(r), other.regs.get(r)) for r in GPRS}
@@ -128,11 +131,12 @@ class State:
                 if j is not None:
                     mem[k] = ("val", j)
         glob = {k: v for k, v in self.glob.items() if other.glob.get(k) == v}
-        return State(regs, self.holds & other.holds, mem, glob, self.borrow and other.borrow)
+        return State(regs, self.holds & other.holds, mem, glob, self.borrow and other.borrow,
+                     self.nonzero and other.nonzero)
 
     def same(self, other):
-        return (self.regs, self.holds, self.mem, self.glob, self.borrow) == (
-            other.regs, other.holds, other.mem, other.glob, other.borrow)
+        return (self.regs, self.holds, self.mem, self.glob, self.borrow, self.nonzero) == (
+            other.regs, other.holds, other.mem, other.glob, other.borrow, other.nonzero)
 
 
 RA = "return address"
@@ -179,6 +183,12 @@ def disassemble(exe):
             eff = re.search(r"#\s*([0-9a-f]+) <", text)
             if eff and "(%rip)" in ops:
                 ops = re.sub(r"-?(?:0x)?[0-9a-f]*\(%rip\)", "@" + eff.group(1) + "(%rip)", ops)
+            # A call through a GOT slot (`call *f@GOTPCREL(%rip)`, as `CodeModel.call` emits a
+            # call to a name defined elsewhere): objdump's comment names the slot's symbol
+            # (`<__stack_chk_fail@GLIBC_2.4>`), which is appended as the callee (`<f>`).
+            slot = re.search(r"#\s*[0-9a-f]+ <([A-Za-z_][\w.]*)", text)
+            if m.group(2).startswith("call") and ops.startswith("*") and "(%rip)" in ops and slot:
+                ops += f" <{slot.group(1)}>"
             funcs[cur].append((int(m.group(1), 16), m.group(2), ops))
     return funcs
 
@@ -330,6 +340,7 @@ def step(st, mnem, ops, errors, where):
     Words that may be below the stack pointer are dead (a signal handler may overwrite them),
     so only words at or above its upper bound are kept (none, if that is unknown)."""
     st.borrow = False
+    st.nonzero = False
     falls = step_raw(st, mnem, ops, errors, where)
     keep_above(st, 0)
     return falls
@@ -558,6 +569,12 @@ def step_raw(st, mnem, ops, errors, where):
                         return True
                 elif base == "add" and cur[0] == "neg" and src == "%rsp":
                     new = ("dist", cur[1], cur[2])
+                    # Its value is %rsp - CFA + x, so in [r_lo + lo, r_hi + hi] for
+                    # %rsp = CFA + r, r in [r_lo, r_hi].
+                    sp = st.regs.get("rsp")
+                    if sp is not None and sp[0] == "cfa" and (sp[1] + cur[1] > 0
+                                                              or sp[2] + cur[2] < 0):
+                        st.nonzero = True
                 elif base == "sub" and reg == "rsp" and sv[0] == "dist":
                     new = ("cfa", -sv[2], -sv[1])  # %rsp - (%rsp - CFA + x) = CFA - x
                 elif cur[0] == sv[0] and base == "sub" and cur[0] in ("cfa", "neg"):
@@ -646,7 +663,9 @@ def check_function(name, insns, fdes):
         succs = []
         if falls and i + 1 < len(insns):
             succs.append(insns[i + 1][0])
-        if mnem.startswith("j"):
+        if mnem == "je" and states[addr].nonzero:
+            pass  # the result before it is certainly not zero: never taken
+        elif mnem.startswith("j"):
             m = re.match(r"^([0-9a-f]+)\b", ops)
             if m:
                 target = int(m.group(1), 16)

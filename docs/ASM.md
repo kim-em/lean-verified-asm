@@ -952,7 +952,10 @@ when it does not hold:
 6. **Calls.** A direct call to a code label that is not a function entry is refused (its return
    is not known to be balanced; this covers the `call 1f; 1: pop` PC idiom), as is a call to an
    address that is not a plain name. **Every indirect call is refused** (`call *%r`,
-   `call *m`): its target is not known to be a function entry. A call to `__stack_chk_fail`
+   `call *m`): its target is not known to be a function entry. The exception is a call through
+   a name's GOT slot, `call *f@GOTPCREL(%rip)` (`gotCallTarget`), the form `CodeModel.call`
+   emits for a preemptible or nullable name: its target is `f`'s binding, as for `call f@PLT`,
+   so it is a direct call to `f` under the rules above. A call to `__stack_chk_fail`
    does not return, unless the program defines a code label of that name (then it is an
    ordinary call). A call may write the caller's outgoing stack arguments, which lie at and
    above `%rsp`, so **a call forgets every mark**: a release after a call restores an unknown
@@ -1016,7 +1019,8 @@ must be saved in the frame, and checked against the saved copy before every `ret
   store may overlap it, when the frame is torn down, and at function entries).
 * The check, after the last label before the `ret`: `movq m, %r` loading the saved canary's
   slot, `xorq %fs:0x28, %r` (or `cmpq %fs:0x28, %r`), `jne L` with `L` a label of the same
-  section entry whose next instruction is `call __stack_chk_fail` (direct or through the PLT),
+  section entry whose next instruction is `call __stack_chk_fail` (direct, through the PLT, or
+  through the GOT as `CodeModel.call` emits it),
   then only epilogue instructions (`pop`, `addq $imm, %rsp`, `leaq k(%rbp), %rsp`,
   `movq %rbp, %rsp`, `leave`).
 
@@ -1667,8 +1671,8 @@ control block `stack_guard`).
 * `Frame.canaryCheck c fail`: `movq canary, %r11; xorq %fs:40, %r11; jne fail` (the canary
   from `%rbp` in a dynamic frame, else from `%rsp`). Clobbers `%r11` and the flags.
 * `Frame.protectedEpilogue c fail last`: the check, then `Frame.epilogue`.
-* `Frame.failPath fail cm`: `fail: call __stack_chk_fail` in the code model's form (through
-  the PLT in PIC).
+* `Frame.failPath fail cm`: `fail: call __stack_chk_fail` in the code model's form
+  (`CodeModel.call`: through the GOT, `call *__stack_chk_fail@GOTPCREL(%rip)`).
 * `Frame.functionWith cfg name body opts` assembles a protected function: the store after the
   prologue, a protected final epilogue, and the failure path after it (`FnOptions.failLabel`,
   default `.Lssp_fail.<name>`; `FnOptions.endbr` for `endbr64`, `FnOptions.codeModel`).
