@@ -15,7 +15,15 @@ Kraken's `Eventually (step1 e) post init` says every run from `init` reaches `po
 nothing about the states on the way. A *guarded run* `Eventually (gstep A e) post init` is the
 same, except that every step it takes from a state whose instruction is a `call` also requires
 `A` of that state (`CallGuard`). So a guarded run proves `A` (for frames: `%rsp ≡ 0 mod 16`)
-at every call that executes before `post`.
+at every call that executes before `post`, **for executables whose instructions all have
+positive size** (`InstrSizesPos`; every `Program.toExecutable` has it,
+`toExecutable_instrSizesPos`). The guard is checked on the state at the start of the step, and
+one step runs every directive at `st.pc`. With positive instruction sizes, those are zero-size
+labels and empty data, which leave the state unchanged (Kraken's `inert_of_size_zero`), and then
+the one instruction; so the call runs in the guarded state. In a raw `Executable` that records
+an instruction with size zero, a zero-size `pushq` before a `call` at the same address changes
+`%rsp` within the step, after the guard, and the guarantee does not hold. All the frame
+theorems use `Program.toExecutable`.
 
 * `GEventually.of_noCalls`: a plain run of a program without `call` instructions is guarded,
   for any `A` (the condition is vacuous).
@@ -51,11 +59,30 @@ theorem noCalls_append (p q : _root_.Program) :
     noCalls (p ++ q) = (noCalls p && noCalls q) := by
   simp [noCalls, List.all_append]
 
-/-- If a directive executed at `st` (in `e`) is a `call`, then `A` holds. Every directive at
-`st.pc` counts, whatever its recorded size: `Directives.interp` executes an instruction even when
-a raw `Executable` records it with size zero. -/
+/-- If a directive executed at `st` (in `e`) is a `call`, then `A` holds of `st`. Every
+directive at `st.pc` counts, whatever its recorded size: `Directives.interp` executes an
+instruction even when a raw `Executable` records it with size zero. `A` is about the state at
+the start of the step, which is the state the call runs in only under `InstrSizesPos e` (see
+the module docstring). -/
 def CallGuard (A : MachineData → Prop) (e : Executable) (st : MachineState) : Prop :=
   ∀ c ∈ e.directivesAtAddress st.pc, isCall c.directive = true → A st.data
+
+/-- Every instruction of `e` has positive size, so the directives a step runs before the
+instruction at its address are zero-size labels and data, which do not change the state. The
+hypothesis under which a guarded run's `A` holds in the state each `call` runs in. -/
+def InstrSizesPos (e : Executable) : Prop :=
+  ∀ a, ∀ c ∈ e.directivesAtAddress a, ∀ i, c.directive = .instr i → 0 < c.size
+
+/-- Laid-out programs have positive instruction sizes. -/
+theorem toExecutable_instrSizesPos (p : _root_.Program) [l : Layout p] :
+    InstrSizesPos p.toExecutable := by
+  intro a c hc i hi
+  obtain ⟨k, rfl, -⟩ := Kraken.Program.mem_directivesAtAddress p hc
+  simp only at hi ⊢
+  simp only [Kraken.Layout.size, List.getElem?_eq_getElem k.isLt]
+  have hi' : p[(k : Nat)] = .instr i := hi
+  rw [hi']
+  exact l.instrSize_pos k
 
 /-- In a laid-out program, a zero-size directive is not a `call` (instructions have positive
 size). -/
