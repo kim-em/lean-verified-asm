@@ -1587,13 +1587,20 @@ entry points are what gcc calls (observed as a black box):
 It is rejected for a displacement out of range, memory orders C11 does not allow
 (`LibSpec.ordersOk`: a release or acq_rel load; a consume, acquire or acq_rel store; a
 compare-exchange failure order that is release or acq_rel or stronger than the success order,
-`Order.casOk`), an expected slot that visibly overlaps the object (same base register,
-`casOverlap`, comparing the displacements modulo `2^64` as the address computation does, so 0
-and `2^64` overlap; overlap through different registers cannot be seen, and the contracts
-require the slot separate), a generic size of `2^64` or more (`sizeOk`; `2^64 - 1` is
+`Order.casOk`), operand buffers that visibly overlap (same base register, `LibSpec.overlap`,
+comparing the displacements modulo `2^64` as the address computation does, so 0 and `2^64`
+overlap), a generic size of `2^64` or more (`sizeOk`; `2^64 - 1` is
 accepted), or a base or value register that is an argument register (`SetupOk`). A `LibCall`
 carries the proofs of `SetupOk`, `ordersOk` and `shapeOk` (displacements in range, `sizeOk` and
 no visible overlap), so a directly constructed one meets them too.
+
+**Separation.** A call's operand buffers must be pairwise disjoint, as the contracts require
+(`⋆`): the `n` bytes at `obj` and `ret` of a load, `obj` and `val` of a store, `obj`, `val` and
+`ret` of an exchange, `obj`, `exp` and `des` of a compare-exchange, and the 16 bytes at `obj`
+and `exp` of `compareExchange16` (`LibSpec.separate`). An exchange whose result buffer is the
+object, for example, cannot deliver the old value. `libCall` rejects every such pair on the same
+base register whose displacements are less than the size apart; overlap through different base
+registers cannot be seen and is the consumer's obligation.
 
 The consumer places the call where `%rsp` is 16-byte aligned; it clobbers every caller-saved
 register. The whole call is proved at the call boundary (`LeanX86Asm.Link.LibAtomic`):

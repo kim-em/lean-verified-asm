@@ -234,8 +234,16 @@ all come from it, so a call and the contract it is proved against cannot disagre
   `%al`);
 * 16-byte entry points, values in register pairs `(lo, hi)`: `load16 obj` (the value in
   `%rdx:%rax`), `store16 obj val`, `exchange16 obj val` and `fetch16 op obj val` (the old value
-  in `%rdx:%rax`), `compareExchange16 obj exp des` (`exp` the expected slot's address, required,
-  and not overlapping the object; the flag in `%al`). -/
+  in `%rdx:%rax`), `compareExchange16 obj exp des` (`exp` the expected slot's address, required;
+  the flag in `%al`).
+
+**Separation.** The operand buffers of a call must be pairwise disjoint: the `n` bytes at each
+of `obj` and `ret` (`load`), `obj` and `val` (`store`), `obj`, `val` and `ret` (`exchange`),
+`obj`, `exp` and `des` (`compareExchange`), and the 16 bytes at `obj` and `exp`
+(`compareExchange16`). The contracts of `LeanX86Asm.Link.LibAtomic` require this (`⋆`); an
+exchange whose result buffer is the object, say, cannot deliver the old value. `libCall`
+rejects the overlaps it can see (`LibSpec.overlap`: the same base register); overlap through
+different base registers is the caller's obligation. -/
 inductive LibSpec where
   | load (n : Nat) (obj ret : Addr) (o : Order)
   | store (n : Nat) (obj val : Addr) (o : Order)
@@ -290,12 +298,28 @@ def visiblyOverlap (a b : Addr) (n : Nat) : Bool :=
   let δ := (BitVec.ofInt 64 a.disp - BitVec.ofInt 64 b.disp).toNat
   a.base == b.base && (decide (δ < n) || decide (2 ^ 64 - δ < n))
 
-/-- The expected slot visibly overlaps the object (`visiblyOverlap`). Overlap through different
-base registers cannot be seen here; the contracts require the slot to be separate (`⋆`). -/
-def casOverlap : LibSpec → Bool
-  | .compareExchange n obj exp _ _ _ => visiblyOverlap obj exp n
-  | .compareExchange16 obj exp _ _ _ => visiblyOverlap obj exp 16
-  | _ => false
+/-- The operand buffers that must be pairwise disjoint (see `LibSpec`), with the size each
+spans: every generic operand (`n` bytes), and the object and expected slot of
+`compareExchange16` (16 bytes). The other 16-byte calls have a single memory operand. -/
+def separate : LibSpec → Nat × List Addr
+  | .load n obj ret _ => (n, [obj, ret])
+  | .store n obj val _ => (n, [obj, val])
+  | .exchange n obj val ret _ => (n, [obj, val, ret])
+  | .compareExchange n obj exp des _ _ => (n, [obj, exp, des])
+  | .compareExchange16 obj exp _ _ _ => (16, [obj, exp])
+  | .load16 .. | .store16 .. | .exchange16 .. | .fetch16 .. => (0, [])
+
+/-- Some pair of elements of the list satisfies `f`. -/
+def anyPair (f : Addr → Addr → Bool) : List Addr → Bool
+  | [] => false
+  | a :: rest => rest.any (f a) || anyPair f rest
+
+/-- Two operand buffers that must be disjoint (`separate`) visibly overlap (`visiblyOverlap`):
+for example `exchange n obj val obj`, or a compare-exchange whose expected slot overlaps the
+object. Overlap through different base registers cannot be seen here; the contracts require the
+buffers separate (`⋆`). -/
+def overlap (sp : LibSpec) : Bool :=
+  anyPair (fun a b => visiblyOverlap a b sp.separate.1) sp.separate.2
 
 /-- The size of a generic entry point fits `size_t` (the call passes it in `%rdi`): `n < 2^64`. -/
 def sizeOk : LibSpec → Bool
@@ -303,10 +327,10 @@ def sizeOk : LibSpec → Bool
   | _ => true
 
 /-- The operands are well-formed: every displacement fits the 32-bit field (`Addr.dispOk`), a
-generic size fits `size_t` (`sizeOk`), and no compare-exchange's expected slot visibly
-overlaps the object (`casOverlap`). -/
+generic size fits `size_t` (`sizeOk`), and no two operand buffers that must be disjoint visibly
+overlap (`overlap`). -/
 def shapeOk (sp : LibSpec) : Bool :=
-  sp.addrs.all (·.dispOk 0) && sp.sizeOk && !sp.casOverlap
+  sp.addrs.all (·.dispOk 0) && sp.sizeOk && !sp.overlap
 
 end LibSpec
 
@@ -338,8 +362,8 @@ def LibCall.items (c : LibCall) : List (Item x86_64) := c.setup.items ++ Emit.it
 def LibCall.prog (c : LibCall) : Code := setupProg c.args ++ c.call
 
 /-- **A libatomic call** for the specification `spec`. Rejected: a displacement out of range,
-a generic size of `2^64` or more (`sizeOk`), a compare-exchange whose expected slot visibly
-overlaps the object (`casOverlap`), an invalid combination of memory orders
+a generic size of `2^64` or more (`sizeOk`), two operand buffers that visibly overlap
+(`LibSpec.overlap`; the buffers must be pairwise disjoint, see `LibSpec`), an invalid combination of memory orders
 (`LibSpec.ordersOk`), or an operand whose base or value register is an argument register
 (`SetupOk`). -/
 def libCall (spec : LibSpec) : Except String LibCall := do
@@ -351,6 +375,6 @@ def libCall (spec : LibSpec) : Except String LibCall := do
       if h : SetupOk spec.args then .ok { spec, ok := h, orders := ho, shape := hs }
       else .error s!"{sym}: an operand's base or value register is an argument register"
     else .error s!"{sym}: memory orders C11 does not allow for this operation"
-  else .error s!"{sym}: the expected slot overlaps the object"
+  else .error s!"{sym}: two operand buffers overlap (they must be disjoint)"
 
 end LeanX86Asm.Atomic

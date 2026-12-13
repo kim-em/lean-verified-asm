@@ -267,7 +267,8 @@ def casPairErrors : List String := Id.run do
 
 /-- Constructions that must be rejected: memory orders C11 does not allow (a release or acq_rel
 load, a consume, acquire or acq_rel store, a compare-exchange failure order that is release,
-acq_rel or stronger than the success order) and an expected slot overlapping the object. -/
+acq_rel or stronger than the success order) and operand buffers that overlap (`LibSpec.overlap`:
+the expected slot and the object, and every pair of generic buffers). -/
 def mustReject : List (String × Bool) :=
   let o : Block.Addr := ⟨.rax, 0⟩
   let e : Block.Addr := ⟨.r10, 0⟩
@@ -294,10 +295,29 @@ def mustReject : List (String × Bool) :=
    ("inline store acq_rel", isErr (store .W64 .acqRel obj .rsi)),
    ("generic size 2^64", isErr (libCall (.load (2 ^ 64 + 24) o e .relaxed))),
    ("generic cas size 2^64", isErr (libCall (.compareExchange (2 ^ 64) o e d .relaxed .relaxed))),
-   ("cas16 slot at displacement 2^64 (the object's address)",
-     !(LibSpec.compareExchange16 o ⟨.rax, 2 ^ 64⟩ (.r11, .rbx) .seqCst .seqCst).shapeOk),
-   ("cas16 slot 8 below the object, modulo 2^64",
-     !(LibSpec.compareExchange16 ⟨.rax, 2 ^ 64⟩ ⟨.rax, -8⟩ (.r11, .rbx) .seqCst .seqCst).shapeOk),
+   -- the modulo cases asserted on `overlap` itself: their displacements of `2^64` would fail
+   -- `shapeOk` at the displacement check alone
+   ("cas16 slot at displacement 2^64 (the object's address) overlaps",
+     (LibSpec.compareExchange16 o ⟨.rax, 2 ^ 64⟩ (.r11, .rbx) .seqCst .seqCst).overlap),
+   ("cas16 slot 8 below the object, modulo 2^64, overlaps",
+     (LibSpec.compareExchange16 ⟨.rax, 2 ^ 64⟩ ⟨.rax, -8⟩ (.r11, .rbx) .seqCst .seqCst).overlap),
+   ("generic exchange result at displacement 2^64 (the object's address) overlaps",
+     (LibSpec.exchange 24 o e ⟨.rax, 2 ^ 64⟩ .seqCst).overlap),
+   -- aliased buffers of the generic calls (every pair that must be disjoint) and of cas16
+   ("load into the object", isErr (libCall (.load 24 o o .relaxed))),
+   ("load into a buffer 8 above the object", isErr (libCall (.load 24 o ⟨.rax, 8⟩ .relaxed))),
+   ("store from the object", isErr (libCall (.store 24 o o .relaxed))),
+   ("store from a buffer 8 below the object", isErr (libCall (.store 24 o ⟨.rax, -8⟩ .relaxed))),
+   ("exchange: result is the object", isErr (libCall (.exchange 24 o e o .seqCst))),
+   ("exchange: value is the object", isErr (libCall (.exchange 24 o o d .seqCst))),
+   ("exchange: result is the value", isErr (libCall (.exchange 24 o e e .seqCst))),
+   ("exchange: result overlaps the value", isErr (libCall (.exchange 24 o e ⟨.r10, 23⟩ .seqCst))),
+   ("cas: desired is the object", isErr (libCall (.compareExchange 24 o e o .seqCst .seqCst))),
+   ("cas: desired is the expected slot",
+     isErr (libCall (.compareExchange 24 o e e .seqCst .seqCst))),
+   ("cas: expected slot is the object", isErr (libCall (.compareExchange 24 o o d .seqCst .seqCst))),
+   ("cas16: expected slot is the object",
+     isErr (libCall (.compareExchange16 o o (.r11, .rbx) .seqCst .seqCst))),
    ("overlap modulo 2^64: displacements 0 and 2^64", LibSpec.visiblyOverlap o ⟨.rax, 2 ^ 64⟩ 16),
    ("overlap modulo 2^64: displacements 0 and 2^64 - 8",
      LibSpec.visiblyOverlap o ⟨.rax, 2 ^ 64 - 8⟩ 16),
@@ -315,7 +335,12 @@ def mustReject : List (String × Bool) :=
    ("generic cas size 2^64 - 1 accepted",
      !isErr (libCall (.compareExchange (2 ^ 64 - 1) o e d .relaxed .relaxed))),
    ("cas16 acq_rel/acquire accepted", !isErr (libCall (.compareExchange16 o e (.r11, .rbx) .acqRel .acquire))),
-   ("cas16 slot after object accepted", !isErr (libCall (.compareExchange16 o ⟨.rax, 16⟩ (.r11, .rbx) .seqCst .relaxed)))]
+   ("cas16 slot after object accepted", !isErr (libCall (.compareExchange16 o ⟨.rax, 16⟩ (.r11, .rbx) .seqCst .relaxed))),
+   ("exchange: adjacent buffers on one base accepted",
+     !isErr (libCall (.exchange 24 o ⟨.rax, 24⟩ ⟨.rax, -24⟩ .seqCst))),
+   ("load of 0 bytes into the object accepted (nothing to overlap)",
+     !isErr (libCall (.load 0 o o .relaxed))),
+   ("exchange16 has one memory operand", !(LibSpec.exchange16 o v .seqCst).overlap)]
 
 def main (args : List String) : IO UInt32 := do
   let [out] := args | IO.eprintln "usage: atomics-gen OUTDIR"; return 2
