@@ -639,14 +639,21 @@ def int128Differs : (gp se : Nat) → List ArgInfo → Bool
       | _, .regs _ => int128Differs (gp + numInt a.classes) se as
       | _, .stack off => int128Differs gp (off + Layout.alignUp a.ty.size 8) as
 
-/-- Whether some argument's register-fit decision in `as` changes when the SSE registers
-taken by earlier `_Float128` arguments passed in registers aren't counted, `st` being the
+/-- Whether the register-fit decision of some argument in `as` that needs two or more
+registers changes when the SSE registers taken by earlier `_Float128` arguments passed in
+registers aren't counted. Arguments needing a single register (scalars, including
+`_Float128`, and one-eightbyte aggregates) are placed alike by both compilers: probes of
+`f(__float128, 7 × double, T, double)` agree for `T = double`, `struct { double }` and
+`__float128`, and differ for `struct { double, double }`, `struct { long; double }`,
+`struct { float × 4 }` and `_Complex double` (with 6 doubles where `T` needs two SSE
+registers), `st` being the
 state before the first of `as` and `q` the number of such registers so far
 (`GccRule.float128SseCount`). -/
 def float128FitDiffers : PlaceState → (q : Nat) → List ArgInfo → Bool
   | _, _, [] => false
   | st, q, a :: as =>
-      fitsInRegs a.classes st != fitsInRegs a.classes { st with sse := st.sse - q } ||
+      (2 ≤ numInt a.classes + numSse a.classes &&
+        fitsInRegs a.classes st != fitsInRegs a.classes { st with sse := st.sse - q }) ||
         match a.loc with
         | .regs _ =>
             let q' := match a.ty with | .scalar .float128 => q + numSse a.classes | _ => q

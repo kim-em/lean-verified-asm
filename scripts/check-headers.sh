@@ -27,7 +27,7 @@ done < "$list"
 [ "$count" -gt 0 ] || { echo "check-headers: no .lean files found"; bad=1; }
 # C and assembly sources open with the same header in a block comment.
 printf '/*\n * %s. All rights reserved.\n * %s\n' "$holder" "$licence" > "$tmp/wantc"
-git ls-files -z -- '*.c' '*.h' '*.S' > "$tmp/clist" ||
+git ls-files -z --cached --others --exclude-standard -- '*.c' '*.h' '*.S' '*.s' > "$tmp/clist" ||
   { echo "check-headers: git ls-files failed"; exit 1; }
 while IFS= read -r -d '' f; do
   if ! head -n 3 -- "$f" | sed -e 's/\r$//' | cmp -s - "$tmp/wantc"; then

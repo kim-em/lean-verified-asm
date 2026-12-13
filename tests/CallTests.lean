@@ -255,17 +255,36 @@ def run : StateT (Array String) IO Unit := do
   -- A zero-length array contributes no bytes: its element's mask is never built. The union is
   -- SSE, so `unionPaddingInSse` reaches `dataMask`; a 2^24-byte element would make the mask
   -- far too big to build if the `n = 0` guard were missing.
-  check "gccRules: zero-length array of a huge element is cheap"
-    (CType.dataMask (.array (.array .char 16777216) 0) == 0 &&
-      rules [Layout.union [.field (.array (.array .char 16777216) 0), .field .float]] ==
-        [.zeroLengthArray])
+  -- The element size is read at run time so the compiler can't evaluate the check early, and
+  -- the check runs in a task with a 10 s budget so a missing guard fails promptly.
+  let bigN := 16777216 + (← IO.monoMsNow) % 1
+  let cheap := Task.spawn fun _ =>
+    CType.dataMask (.array (.array .char bigN) 0) == 0 &&
+      rules [Layout.union [.field (.array (.array .char bigN) 0), .field .float]] ==
+        [.zeroLengthArray]
+  let budget ← IO.asTask (IO.sleep 10000)
+  match ← IO.waitAny [cheap.map Sum.inl, budget.map Sum.inr] with
+  | .inl ok => check "gccRules: zero-length array of a huge element is cheap" ok
+  | .inr _ =>
+    IO.eprintln "FAIL: gccRules: zero-length array of a huge element is cheap (over 10 s)"
+    IO.Process.exit 1
   check "gccRules: _Float128 before an SSE fit decision" <|
     let dd := Layout.struct [.field .double, .field .double]
     rules ([.float128] ++ List.replicate 6 .double ++ [dd, .double]) == [.float128SseCount] &&
       -- With room for the struct either way, no difference.
       rules ([.float128] ++ List.replicate 4 .double ++ [dd, .double]) == [] &&
       -- Without the _Float128, nothing to tag.
-      rules (List.replicate 7 .double ++ [dd, .double]) == []
+      rules (List.replicate 7 .double ++ [dd, .double]) == [] &&
+      -- Other two-register arguments: a mixed INTEGER/SSE struct and `_Complex double`.
+      rules ([.float128] ++ List.replicate 7 .double ++
+        [Layout.struct [.field .long, .field .double], .double]) == [.float128SseCount] &&
+      rules ([.float128] ++ List.replicate 6 .double ++ [.complexDouble, .double]) ==
+        [.float128SseCount] &&
+      -- Single-register arguments spill alike under both compilers (probed).
+      rules ([.float128] ++ List.replicate 8 .double) == [] &&
+      rules ([.float128] ++ List.replicate 7 .double ++
+        [Layout.struct [.field .double], .double]) == [] &&
+      rules ([.float128] ++ List.replicate 7 .double ++ [.float128, .double]) == []
   check "gccRules: _Float128 in an aggregate"
     (rules [Layout.struct [.field .float128], .float128] == [.float128InAggregate])
   check "gccRules: unnamed _Float128 in a register" <|
