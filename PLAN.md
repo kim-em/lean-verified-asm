@@ -114,8 +114,8 @@ refer to them.
   AArch64 formalisation. GCC, Clang, binutils, gdb and QEMU may be run
   as black boxes, never read.
 - **Language and dependencies:** Lean 4 and Lake, with Lean core, `Std`,
-  `lean-x86-float` (and the AArch64 floating-point source chosen in
-  decision 9) and Kraken. No Mathlib. Everything must be executable.
+  `lean-x86-float` (which provides both the x86 SSE and the AArch64
+  floating-point profiles) and Kraken. No Mathlib. Everything must be executable.
   - **Toolchain: `leanprover/lean4:v4.37.0-rc2`.** All four repositories
     (`lean-c-frontend`, `lean-x86-64-asm`, `lean-x86-float`,
     `lean-verified-c-compiler`) and Kraken use this same toolchain, so
@@ -1105,7 +1105,10 @@ assumes the default environment (round to nearest even, exceptions masked,
 no DAZ or FTZ), and `docs/ASM.md` says so.
 
 On AArch64, Kraken's scalar FP semantics, also added on the fork, must
-be equally bit-exact, from the source chosen in decision 9. The Arm
+be equally bit-exact, defined using `lean-x86-float`'s AArch64 profile,
+which shares the IEEE core with its x86 profile and adds Arm's rules.
+When offering the first AArch64 FP branch upstream, propose the
+dependency as for SSE, with the same fallback. The Arm
 differences that matter are NaN selection across operands, the
 default-NaN mode, saturating float-to-integer conversion, and
 `fmin`/`fmax`/`fminnm`/`fmaxnm`. Every AArch64 floating-point theorem
@@ -1432,10 +1435,10 @@ work in other repositories, so they take priority within its plan.
       instruction form in *AArch64: instructions*, and the encoding
       oracle.
     - The SIMD and FP register file, FPCR/FPSR and the scalar FP
-      instructions on the Kraken fork, with bit-exact semantics from the
-      source chosen in decision 9, and their encodings. Until that
-      source exists, this part waits and the integer milestones go
-      ahead.
+      instructions on the Kraken fork, with bit-exact semantics from
+      `lean-x86-float`'s AArch64 profile, and their encodings. Until
+      that profile is on its `main`, this part waits (recorded under
+      `Waiting on`) and the integer milestones go ahead.
 16. **AArch64 program structure.** The AArch64 relocation kinds and their
     link-model meaning, the three code models with their lowering and
     range theorems, ELF hygiene (including the property note), and the
