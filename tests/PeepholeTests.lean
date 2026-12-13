@@ -204,14 +204,37 @@ def refusalTests : T Unit := do
   -- Codex (PR #20 round 5): a call of a name that does not bind locally and is not an ABI callee
   -- (a weak `.notype` `h`, which the linker may bind to `g`): its caller may read the flags
   -- after the return, so `g`'s `ret` keeps them.
-  let callH := fun (t : SymType) =>
-    let p := fns (kr ⸨prog| cmpq %rsi, %rdx; call h; setb %al; movzbl %al, %eax; ret ⸩)
-      (kr ⸨prog| movl $0, %eax; ret ⸩)
+  let callH := fun (t : SymType) (read : Bool) =>
+    let p := fns (if read then kr ⸨prog| cmpq %rsi, %rdx; call h; setb %al; movzbl %al, %eax; ret ⸩
+      else kr ⸨prog| cmpq %rsi, %rdx; call h; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩)
     let text : Section x86_64 := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩
     let hs : Symbol := { name := "h", binding := .weak, type := t, definition := some (.atLabel (.bytes 0)) }
     ({ p with sections := p.sections ++ [text], symbols := p.symbols ++ [hs] } : Program x86_64)
-  expect "a call of a weak .notype h: flags live at g's ret" (same (callH .notype))
-  expect "a call of a weak function h: flags dead at g's ret" (yields "xorl %eax, %eax" (callH .function))
+  expect "a call of a weak .notype h: flags live at g's ret" (same (callH .notype true))
+  -- The control is ABI-conforming: nothing reads the flags after the ABI call of `h`.
+  expect "a call of a weak function h: flags dead at g's ret"
+    (yields "xorl %eax, %eax" (callH .function false))
+  -- Codex (PR #20 round 6): flags returned by `g` forwarded through a private helper
+  -- (`.Lh: call g; ret`, whose `ret` keeps the flags) to a caller that reads CF; and through a
+  -- global function `g2` that only a forwarding helper calls (two rounds of the fixed point).
+  expect "flags forwarded through a helper: flags live at g's ret" (same (fns
+    (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: call g; ret ⸩)
+    (kr ⸨prog| movl $0, %eax; ret ⸩)))
+  let chain :=
+    let p := fns (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: call g2; ret ⸩)
+      (kr ⸨prog| movl $0, %eax; ret ⸩)
+    let text : Section x86_64 := ⟨.text, Item.kraken (.label "g2") :: kr ⸨prog| call g; ret ⸩⟩
+    let s2 : Symbol := { name := "g2", type := .function, definition := some (.atLabel (.bytes 0)) }
+    ({ p with sections := p.sections ++ [text], symbols := p.symbols ++ [s2] } : Program x86_64)
+  expect "flags forwarded through g2 and a helper: flags live at g's ret" (same chain)
+  -- The same through an undefined name, which the linker may bind to `g` (`h = g`).
+  expect "flags of an undefined h forwarded through a helper: flags live at g's ret" (same
+    { fns (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: call h@PLT; ret ⸩)
+        (kr ⸨prog| movl $0, %eax; ret ⸩) with
+      symbols := (fns [] []).symbols ++ [{ name := "h" }] })
+  expect "a call of g whose caller returns at once: flags dead at g's ret"
+    (yields "xorl %eax, %eax" (fns (kr ⸨prog| cmpq %rsi, %rdx; call g; ret ⸩)
+      (kr ⸨prog| movl $0, %eax; ret ⸩)))
   expect "a direct call of an undefined name: flags still dead at g's ret" (yields "xorl %eax, %eax"
     { fns (kr ⸨prog| call h@PLT; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩) with
       symbols := (fns [] []).symbols ++ [{ name := "h" }] })

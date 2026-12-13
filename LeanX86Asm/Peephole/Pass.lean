@@ -184,7 +184,8 @@ move `.rodata` with the code's size and not `.data`), or an address expression o
   only this program's sections, and the theorems take `Config.abiRet` as given; and
 * every call target `abiCallee` accepts (a global or weak function, helpers of this program
   included, or a name defined elsewhere) follows the ABI's flag convention: it does not read the
-  status flags on entry, and its callers here do not read the flags it returns. The theorems
+  status flags on entry, and its callers elsewhere do not observe the flags it returns, even
+  when forwarded (the calls in this program the analysis checks, `refineAbiRet`). The theorems
   take `Config.abiCallees` as given.
 
 None can be decided statically in general (a function may read the bytes at, or the value
@@ -220,7 +221,11 @@ a `call` of one that is, an ABI call of whatever it binds to), no region's `ret`
 indirect branch may enter any region, from code that did not call it under the ABI. Likewise if a `ret` may return to a pushed value (`pushedRet`:
 `pushq %rdi; ret`); other ways of forging a return address are excluded by the second
 precondition. The single rule: a region's `ret` ignores the flags only if every edge that can
-reach it from outside the program's locally bound control flow is an ABI call of its entry.
+reach it from outside the program's locally bound control flow is an ABI call of its entry
+whose caller does not observe the returned flags, even when forwarded: for the program's own
+calls the analysis checks this with the planner's liveness (`refineAbiRet`, a fixed point, so a
+`call g; ret` in a private helper clears `g`); a `ret` to a pushed value is detected only as a
+defensive check of the second precondition.
 Every other `call` and `ret` keeps every flag live.
 -/
 
@@ -542,9 +547,8 @@ def plainBranch? : Instr → Option Label
   | .regular _ _ (.jmp (.rel (.sub (.label l) .after_current_instruction)) _) _ => some l
   | _ => none
 
-/-- **The analysis** (see the section documentation), for the code model `cm` (`.pic`, the
-default, assumes every default-visibility definition may be preempted). -/
-def analyse (p : Program x86_64) (cm : CodeModel := .pic) : Analysis :=
+/-- The analysis before the flags at in-program call sites (`analyse`). -/
+def analyseRegions (p : Program x86_64) (cm : CodeModel := .pic) : Analysis :=
   let regions : Array Region := ((sectionRegions p).filterMap id).flatten.map (·.2) |>.toArray
   let regionOf : Std.HashMap Label Nat := regions.zipIdx.foldl (init := {}) fun m (r, n) =>
     r.items.foldl (init := m) fun m it => match it with
@@ -653,6 +657,64 @@ def chunkConfig (an : Analysis) (cfg : Config) (abiRet : Bool) (items : List (It
       (chunkProgram items).filterMap fun d => match d with
         | .instr i => (callTarget? i).filter an.abiCallee
         | _ => none }
+
+/-- The chunks of a code region's items, cut as `optimiseItems` cuts them (`acc`: the current
+chunk, reversed). -/
+def chunksOf (acc : List (Item x86_64)) : List (Item x86_64) → List (List (Item x86_64))
+  | [] => [acc.reverse]
+  | it :: rest =>
+    match it with
+    | .zero _ | .align _ => acc.reverse :: chunksOf [] rest
+    | _ => chunksOf (it :: acc) rest
+
+/-- The targets of a chunk's `call`s (direct or through the GOT, `callTarget?`) after which some
+status flag is live, by the planner's own liveness under `cfg` (`liveness`): a `call` followed
+by a `ret` that observes the flags, or by a flag read, forwards or reads the callee's returned
+flags. -/
+def liveAfterCalls (cfg : Config) (items : List (Item x86_64)) : List Label :=
+  let ds := chunkProgram items
+  let a := ds.toArray
+  let mem := (labelSet ds).contains
+  let kinds := a.map (classify mem)
+  let index := labelIndex a
+  let live := liveness cfg a kinds (fun l => index.getD l a.size)
+  a.toList.zipIdx.filterMap fun (d, k) => match d with
+    | .instr i => match callTarget? i with
+      | some l => if liveAt live a.size (k + 1) != Flags.none then some l else none
+      | none => none
+    | _ => none
+
+/-- One round of `refineAbiRet`: a region whose entry some `call` of the program reaches with
+flags live after the return loses `abiRet`; every region does when the callee's name does not
+bind locally (it may be bound to any of them). -/
+def refineStep (an : Analysis) (regs : List (Nat × Region)) (abiRet : Array Bool) : Array Bool :=
+  let targets := regs.flatMap fun (n, r) =>
+    (chunksOf [] r.items).flatMap fun c => liveAfterCalls (chunkConfig an {} abiRet[n]! c) c
+  targets.foldl (init := abiRet) fun acc l =>
+    if an.bindsLocally l then
+      match an.regionOf[l]? with
+      | some m => acc.set! m false
+      | none => acc
+    else acc.map fun _ => false
+
+/-- **The flags at in-program call sites**: `abiRet` only for regions every `call` of which in
+the program has the status flags dead at the return point, by the pass's own liveness under the
+current `abiRet` (so a `call` followed by the `ret` of a region without `abiRet` counts as
+live). Clearing `abiRet` only makes more flags live, so this iterates to the greatest fixed
+point below the analysis's `abiRet`, at most once per region (with no `abiRet` left if the
+fuel runs out). -/
+def refineAbiRet (an : Analysis) (regs : List (Nat × Region)) : Nat → Array Bool → Array Bool
+  | 0, abiRet => abiRet.map fun _ => false
+  | fuel + 1, abiRet =>
+    let next := refineStep an regs abiRet
+    if next == abiRet then abiRet else refineAbiRet an regs fuel next
+
+/-- **The analysis** (see the section documentation), for the code model `cm` (`.pic`, the
+default, assumes every default-visibility definition may be preempted). -/
+def analyse (p : Program x86_64) (cm : CodeModel := .pic) : Analysis :=
+  let an := analyseRegions p cm
+  let regs := ((sectionRegions p).filterMap id).flatten
+  { an with abiRet := refineAbiRet an regs (an.regions.size + 1) an.abiRet }
 
 /-- **The pass on a program** for the code model `cm`: every chunk of every code region, unless
 the analysis refuses the program. A region with a plain `jmp`/`jcc` to a name that does not bind
