@@ -239,8 +239,10 @@ def run : StateT (Array String) IO Unit := do
   check "gccRules: __int128 on the stack"
     (rules (List.replicate 5 .long ++ [.int128, .long]) == [.int128OnStack] &&
       rules (List.replicate 4 .long ++ [.int128, .long]) == [] &&
-      -- No INTEGER register left: GCC and Clang agree.
+      -- No INTEGER register left and no padding: GCC and Clang agree.
       rules (List.replicate 6 .long ++ [.int128, .long]) == [] &&
+      -- Padded to 16 (Clang 15 aligns it to 8).
+      rules (List.replicate 6 .long ++ [.int, .int128]) == [.int128OnStack] &&
       -- The hidden return pointer counts.
       (classify ⟨some big, List.replicate 4 .long ++ [.int128, .long], false⟩).gccRules ==
         [.int128OnStack])

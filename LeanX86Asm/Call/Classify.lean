@@ -295,11 +295,13 @@ inductive GccRule where
   `union { struct { float f; double d; } a; float p[4]; }` Clang (15) passes and returns
   only `p[0]` in `%xmm0`, not `p[1]`, which lies in the padding of `a`. -/
   | unionPaddingOverlap
-  /-- An `__int128` argument passed on the stack while one INTEGER register is left: GCC still
-  gives later INTEGER arguments that register (as the psABI says), Clang doesn't, for
+  /-- An `__int128` argument passed on the stack while one INTEGER register is left, or in a
+  slot that needed padding to be 16-aligned. In the first case GCC still gives later INTEGER
+  arguments that register (as the psABI says), Clang doesn't, for
   `f(5 × long, __int128, long)` passing the last `long` on the stack instead of in `%r9`
-  (Clang 15 even passes the low half of the `__int128` in `%r9`). With no INTEGER register
-  left the two agree. -/
+  (Clang 15 even passes the low half of the `__int128` in `%r9`). In the second, Clang 15
+  aligns the slot to 8 only: `f(6 × long, int, __int128)` has the `__int128` at 16 for GCC,
+  8 for Clang 15. Otherwise, as in `f(6 × long, __int128, long)`, the two agree. -/
   | int128OnStack
   /-- An aggregate containing a `_Float128`. Clang merges its SSEUP with the classes of
   other members differently: for a packed `union { __float128 q; struct { float f; double d;
@@ -583,14 +585,16 @@ def CType.argGccRules : CType → List GccRule
   | t => t.gccRules 0
 
 /-- Whether an `__int128` argument among `as` goes on the stack while one INTEGER register is
-left, `gp` being taken before the first of `as` (`GccRule.int128OnStack`). -/
-def int128Rollback : Nat → List ArgInfo → Bool
-  | _, [] => false
-  | gp, a :: as =>
+left, or at an offset past the end `se` of the stack arguments before it (after padding), `gp`
+registers being taken before the first of `as` (`GccRule.int128OnStack`). -/
+def int128Differs : (gp se : Nat) → List ArgInfo → Bool
+  | _, _, [] => false
+  | gp, se, a :: as =>
       match a.ty, a.loc with
-      | .scalar (.int128 _), .stack _ => gp == 5 || int128Rollback gp as
-      | _, .regs _ => int128Rollback (gp + numInt a.classes) as
-      | _, .stack _ => int128Rollback gp as
+      | .scalar (.int128 _), .stack off =>
+          gp == 5 || off != se || int128Differs gp (off + Layout.alignUp a.ty.size 8) as
+      | _, .regs _ => int128Differs (gp + numInt a.classes) se as
+      | _, .stack off => int128Differs gp (off + Layout.alignUp a.ty.size 8) as
 
 /-- The return location for the classes of a non-`void` return type of `size` bytes. -/
 def retLoc (size : Nat) (cs : List ArgClass) : RetLoc :=
@@ -620,7 +624,7 @@ def classify (sig : Signature) (varArgs : List CType := []) : CallLayout :=
   { retClasses, ret, args := r.1, gpUsed := r.2.gp, sseUsed := r.2.sse, stackSize := r.2.stack,
     stackAlign := r.2.stackAlign, al := if sig.variadic then some r.2.sse else none,
     gccRules := ((sig.ret.toList ++ sig.params ++ varArgs).flatMap CType.argGccRules ++
-      if int128Rollback (initState ret).gp r.1 then [GccRule.int128OnStack] else []).eraseDups }
+      if int128Differs (initState ret).gp 0 r.1 then [GccRule.int128OnStack] else []).eraseDups }
 
 /-! ## Views of a layout -/
 
