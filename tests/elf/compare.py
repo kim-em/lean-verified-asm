@@ -15,28 +15,40 @@ error, so no test program is skipped silently.
 The normalised object (see `docs/ASM.md`, "Direct ELF output"):
 
 * every section but the symbol, string and relocation tables, the note `.note.gnu.property` and
-  the debug sections: name, type, flags, entry size, alignment, size and contents
-  (`objdump -s`). Code sections whose bytes differ are compared by their disassembly
-  (`objdump -d`, same addresses and instruction text: the encoder's documented alternative
-  encodings, docs/ENCODING.md) and reported as decoded-equal;
+  the debug sections: name, type, flags, entry size, alignment, size, contents (`objdump -s`)
+  and the order of these sections. Code sections whose bytes differ are compared by their
+  disassembly (`objdump -d`, same addresses and instruction text: the encoder's documented
+  alternative encodings, docs/ENCODING.md) and reported as decoded-equal;
 * the named symbols (not section symbols), as a multiset of name, value, size, type, binding,
   visibility and section name (`UND`, `COM`, `ABS`);
-* every relocation of every section, by offset: type, target and addend. A relocation against a
-  section symbol or a local symbol of a non-mergeable section is normalised to the section and
-  the symbol's value plus the addend; against a symbol of a mergeable section it keeps the
-  symbol (a merged entry is found from the symbol, not the section offset); otherwise the symbol
-  name and the addend;
-* `.note.gnu.property`: the `x86 feature` (`GNU_PROPERTY_X86_FEATURE_1_AND`) property only.
-  `as` may add its own `x86 ISA used` / `x86 feature used` notes (a configuration option of
-  binutils), which say nothing about the program;
+* every relocation section's header: the section it applies to (`sh_info`) and its symbol table
+  (`sh_link`), by name, its type, flags, entry size and alignment; the relocations are matched
+  by the section they apply to;
+* every relocation of every section, by offset: type, target and addend. For a relocation type
+  linear in the symbol (`LINEAR`: absolute, PC-relative, PLT and TLS offsets), a relocation
+  against a section symbol or a local symbol of a non-mergeable section is normalised to the
+  section and the symbol's value plus the addend; against a symbol of a mergeable section it
+  keeps the symbol (a merged entry is found from the symbol, not the section offset). For the
+  other types (GOT slots, TLS GOT entries) a section or local symbol is kept as such (the
+  symbol selects the slot), with the addend. Any other symbol: its name and the addend;
+* `.note.gnu.property`: the `x86 feature` (`GNU_PROPERTY_X86_FEATURE_1_AND`) property only, and
+  when either object has it, the note section's type, flags and alignment. `as` may add its own
+  `x86 ISA used` / `x86 feature used` notes (a configuration option of binutils), which say
+  nothing about the program;
 * line information: the decoded line rows of each sequence (section, address, file path, line,
   column) and the compilation unit's `DW_AT_name`, code range (`DW_AT_low_pc`/`high_pc` or the
   `.debug_ranges` list), `DW_AT_stmt_list` and `DW_AT_language`, and the `.debug_aranges`
-  table. Not compared: `DW_AT_comp_dir` and `DW_AT_producer`, the `DW_TAG_subprogram` entries
-  some `as` versions add, and the bytes and string forms of these sections (the summary
-  counts the objects whose `.debug_line` and `.debug_aranges` are byte-identical);
-* `.eh_frame`: bytes and relocations as above (and `readelf --debug-dump=frames-interp` when
-  the bytes differ, reported as decoded-equal).
+  table; the relocations of `.debug_line`, `.debug_aranges` and `.debug_ranges`, and those of
+  the unit's address and section-offset attributes (decoded addresses are section offsets, so
+  only the relocations say which section they are in). Not compared: `DW_AT_comp_dir` and
+  `DW_AT_producer`, the `DW_TAG_subprogram` entries some `as` versions add, and the bytes and
+  string forms of these sections (the summary counts the objects whose `.debug_line` and
+  `.debug_aranges` are byte-identical);
+* `.eh_frame`: bytes and relocations as above (when the bytes differ:
+  `readelf --debug-dump=frames-interp` and every CIE's header, augmentation data included,
+  reported as decoded-equal).
+
+`tests/elf/selftest.py` checks that the comparator tells apart objects that link differently.
 
 Exit status 0 when every pair is equal after normalisation. The last line of output counts the
 objects and the byte-identical sections.
@@ -202,21 +214,29 @@ def line_sequences(obj, secs, syms, rels):
     return sorted(out, key=lambda s: str(s[0])), [path(i) for i in sorted(files)]
 
 
+# The compilation unit attributes whose relocations are compared: addresses and offsets into
+# other debug sections (not the string offsets, which depend on the strings).
+CU_RELOCATED = ("DW_AT_low_pc", "DW_AT_high_pc", "DW_AT_stmt_list", "DW_AT_ranges")
+
+
 def compile_unit(obj):
-    """The compared attributes of the first compilation unit (`readelf -wi`)."""
-    out = {}
+    """The compared attributes of the first compilation unit (`readelf -wi`), and the offsets in
+    `.debug_info` of those in `CU_RELOCATED`."""
+    out, offs = {}, {}
     unit = False
     for line in run(["readelf", "-wi", obj]).stdout.splitlines():
         if "DW_TAG_compile_unit" in line:
             unit = True; continue
         if unit and "Abbrev Number" in line:
             break
-        m = re.match(r"\s*<[0-9a-f]+>\s+(DW_AT_\w+)\s*:\s*(.*)$", line)
-        if unit and m and m.group(1) not in ("DW_AT_comp_dir", "DW_AT_producer"):
-            v = re.sub(r"^\(indirect string, offset: 0x[0-9a-f]+\): ", "", m.group(2).strip())
+        m = re.match(r"\s*<([0-9a-f]+)>\s+(DW_AT_\w+)\s*:\s*(.*)$", line)
+        if unit and m and m.group(2) in CU_RELOCATED:
+            offs[m.group(2)] = int(m.group(1), 16)
+        if unit and m and m.group(2) not in ("DW_AT_comp_dir", "DW_AT_producer"):
+            v = re.sub(r"^\(indirect string, offset: 0x[0-9a-f]+\): ", "", m.group(3).strip())
             v = re.sub(r"^\(index: 0x[0-9a-f]+\): ", "", v)
-            out[m.group(1)] = v
-    return out
+            out[m.group(2)] = v
+    return out, offs
 
 
 def ranges_and_aranges(obj):
@@ -229,10 +249,23 @@ def ranges_and_aranges(obj):
     return out
 
 
+# The relocation types whose value is linear in the symbol's address (`S + A`, `S + A - P`, or an
+# offset of `S + A` from the thread pointer or the TLS block): for them a local symbol may be
+# replaced by its section and the symbol's value added to the addend. For the others (GOT
+# slots, TLS descriptors and module entries) the symbol selects an entry and the addend adjusts
+# the entry's address, so the symbol is kept.
+LINEAR = {"R_X86_64_8", "R_X86_64_16", "R_X86_64_32", "R_X86_64_32S", "R_X86_64_64",
+          "R_X86_64_PC8", "R_X86_64_PC16", "R_X86_64_PC32", "R_X86_64_PC64", "R_X86_64_PLT32",
+          "R_X86_64_TPOFF32", "R_X86_64_TPOFF64", "R_X86_64_DTPOFF32", "R_X86_64_DTPOFF64",
+          "R_X86_64_GOTOFF64"}
+
+
 def target(r, secs, syms):
-    """A relocation's normalised (target, addend): a section symbol, or a local symbol of a
-    non-mergeable section, is its section and offset; a local symbol of a mergeable section
-    keeps its section and value, and the addend; any other symbol its name and the addend."""
+    """A relocation's normalised (target, addend). For a `LINEAR` type, a section symbol or a
+    local symbol of a non-mergeable section is its section and offset, and a local symbol of a
+    mergeable section keeps its section and value, and the addend. For other types a section
+    symbol is its section, a local symbol its section and value, with the addend. Any other
+    symbol is its name and the addend."""
     off, ty, si, add = r
     s = syms.get(si)
     if s is None:
@@ -240,9 +273,14 @@ def target(r, secs, syms):
     if s["ndx"].isdigit():
         sec = secs.get(int(s["ndx"]), {"name": "?", "flags": ""})
         merge = "M" in sec["flags"]
-        if s["type"] == "SECTION" or (s["bind"] == "LOCAL" and not merge):
+        if ty not in LINEAR:
+            if s["type"] == "SECTION":
+                return (("slot-sec", sec["name"]), add)
+            if s["bind"] == "LOCAL":
+                return (("slot-local", sec["name"], s["value"]), add)
+        elif s["type"] == "SECTION" or (s["bind"] == "LOCAL" and not merge):
             return (("sec", sec["name"]), s["value"] + add)
-        if s["bind"] == "LOCAL":
+        elif s["bind"] == "LOCAL":
             return (("mergesym", sec["name"], s["value"]), add)
     return (("sym", s["name"]), add)
 
@@ -274,6 +312,12 @@ def compare(a_path, b_path, stats):
     pa, pb = plain(a), plain(b)
     if pa != pb:
         diffs.append(f"sections: only in as: {sorted(pa - pb)}, only in direct: {sorted(pb - pa)}")
+    else:
+        # The order of the compared sections (the linker lays input sections out in order).
+        oa = [a.secs[i]["name"] for i in sorted(a.secs) if a.secs[i]["name"] in pa]
+        ob = [b.secs[i]["name"] for i in sorted(b.secs) if b.secs[i]["name"] in pb]
+        if oa != ob:
+            diffs.append(f"section order: {oa} (as) vs {ob} (direct)")
     for n in sorted(pa & pb):
         sa, sb = a.byname[n], b.byname[n]
         for k in ("type", "flags", "es", "align", "size"):
@@ -286,7 +330,8 @@ def compare(a_path, b_path, stats):
         elif "X" in sa["flags"] and len(da) == len(db) and \
                 disassembly(a_path, n) == disassembly(b_path, n):
             stats["decoded"] += 1
-        elif n == ".eh_frame" and len(da) == len(db) and frames(a_path) == frames(b_path):
+        elif n == ".eh_frame" and len(da) == len(db) and frames(a_path) == frames(b_path) \
+                and cie_headers(a_path) == cie_headers(b_path):
             stats["decoded"] += 1
         else:
             first = next((i for i in range(min(len(da), len(db))) if da[i] != db[i]),
@@ -301,23 +346,53 @@ def compare(a_path, b_path, stats):
     if ca != cb:
         diffs.append(f"symbols: only in as: {sorted((ca - cb).elements())[:6]}, "
                      f"only in direct: {sorted((cb - ca).elements())[:6]}")
-    # Relocations of the compared sections.
-    def rels(o, n):
-        return sorted((r[0], r[1]) + target(r, o.secs, o.syms) for r in o.rels.get(".rela" + n, []))
+    # Relocation sections: each one's header (type, flags, entry size, alignment), the section
+    # it applies to (`sh_info`) and its symbol table (`sh_link`), resolved to names. The
+    # relocations are then found from the section they apply to, not from their name.
+    def relsecs(o):
+        out = {}
+        for i in sorted(o.secs):
+            h = o.secs[i]
+            if h["type"] in ("RELA", "REL"):
+                applies = o.secs.get(h["info"], {"name": "?"})["name"]
+                link = o.secs.get(h["link"], {"name": "?"})["name"]
+                out[h["name"]] = (applies, link, h["type"], h["flags"], h["es"], h["align"])
+        return out
+    rsa, rsb = relsecs(a), relsecs(b)
+    if rsa != rsb:
+        diffs.append(f"relocation sections (applies to, symbol table, type, flags, entry size, "
+                     f"alignment): {rsa} (as) vs {rsb} (direct)")
+    def applied(o, rs):
+        out = {}
+        for name, (applies, *_rest) in rs.items():
+            out.setdefault(applies, []).extend(o.rels.get(name, []))
+        return out
+    ra_all, rb_all = applied(a, rsa), applied(b, rsb)
+    def rels(o, allr, n):
+        return sorted((r[0], r[1]) + target(r, o.secs, o.syms) for r in allr.get(n, []))
     for n in sorted((pa & pb) | {".eh_frame"}):
-        ra, rb = rels(a, n), rels(b, n)
+        ra, rb = rels(a, ra_all, n), rels(b, rb_all, n)
         stats["relsecs"] += 1 if ra or rb else 0
         if ra != rb:
             only_a = [x for x in ra if x not in rb][:4]
             only_b = [x for x in rb if x not in ra][:4]
-            diffs.append(f".rela{n}: as has {only_a}, direct has {only_b}")
+            diffs.append(f"relocations of {n}: as has {only_a}, direct has {only_b}")
         elif ra:
-            ia = [x[:2] + (x[3],) for x in a.rels.get(".rela" + n, [])]
-            ib = [x[:2] + (x[3],) for x in b.rels.get(".rela" + n, [])]
+            ia = [x[:2] + (x[3],) for x in ra_all.get(n, [])]
+            ib = [x[:2] + (x[3],) for x in rb_all.get(n, [])]
             if ia == ib:
                 stats["relsame"] += 1
     if features(a_path) != features(b_path):
         diffs.append(f"x86 feature property: {features(a_path)} (as) vs {features(b_path)} (direct)")
+    # The note carrying the CET property: its section's type, flags and alignment (the linker
+    # merges it into `PT_GNU_PROPERTY` only when it is an allocated note).
+    if features(a_path) or features(b_path):
+        def note(o):
+            h = o.byname.get(".note.gnu.property")
+            return h and (h["type"], h["flags"], h["align"])
+        if note(a) != note(b):
+            diffs.append(f".note.gnu.property (type, flags, alignment): {note(a)} (as) vs "
+                         f"{note(b)} (direct)")
     # Line information.
     la = ".debug_line" in a.byname
     lb = ".debug_line" in b.byname
@@ -331,15 +406,47 @@ def compare(a_path, b_path, stats):
             diffs.append(f"line table files: {fa} (as) vs {fb} (direct)")
         if sa != sb:
             diffs.append(f"line rows differ: {str(sa)[:300]} (as) vs {str(sb)[:300]} (direct)")
-        cua, cub = compile_unit(a_path), compile_unit(b_path)
+        (cua, cra), (cub, crb) = compile_unit(a_path), compile_unit(b_path)
         if cua != cub:
             diffs.append(f"compilation unit: {cua} (as) vs {cub} (direct)")
+        # The relocations of the compilation unit's address and section-offset attributes.
+        def curels(o, allr, offs):
+            byoff = {r[0]: r for r in allr.get(".debug_info", [])}
+            return {at: (byoff[off][1],) + target(byoff[off], o.secs, o.syms) if off in byoff
+                    else None for at, off in offs.items()}
+        cia, cib = curels(a, ra_all, cra), curels(b, rb_all, crb)
+        if cia != cib:
+            diffs.append(f"compilation unit relocations: {cia} (as) vs {cib} (direct)")
         if ranges_and_aranges(a_path) != ranges_and_aranges(b_path):
             diffs.append("address ranges differ")
+        # Decoded addresses in a relocatable object are section offsets, the same for every
+        # section: the relocations say which section each one is in.
+        for n in (".debug_line", ".debug_aranges", ".debug_ranges"):
+            ra, rb = rels(a, ra_all, n), rels(b, rb_all, n)
+            if ra != rb:
+                diffs.append(f"relocations of {n}: as has {ra[:4]}, direct has {rb[:4]}")
         stats["lines"] += 1
         if all(a.data.get(n) == b.data.get(n) for n in (".debug_line", ".debug_aranges")):
             stats["linesame"] += 1
     return diffs
+
+
+def cie_headers(obj):
+    """For each FDE of `.eh_frame`, in order, its CIE's header (`readelf --debug-dump=frames`):
+    version, augmentation, alignment factors, return address column and augmentation data (the
+    FDE pointer encoding, which decides how the linker reads every initial location)."""
+    cies, cur, out = {}, None, []
+    for line in run(["readelf", "--debug-dump=frames", obj]).stdout.splitlines():
+        if m := re.match(r"([0-9a-f]{8}) [0-9a-f]+ [0-9a-f]+ CIE", line):
+            cur = cies.setdefault(m.group(1), [])
+        elif m := re.match(r"[0-9a-f]{8} [0-9a-f]+ [0-9a-f]+ FDE cie=([0-9a-f]{8})", line):
+            cur = None
+            out.append(m.group(1))
+        elif cur is not None and (m := re.match(
+                r"\s+(Version|Augmentation|Code alignment factor|Data alignment factor|"
+                r"Return address column|Augmentation data):\s*(.*)$", line)):
+            cur.append((m.group(1), m.group(2).strip()))
+    return [tuple(cies.get(c, [])) for c in out]
 
 
 def frames(obj):
