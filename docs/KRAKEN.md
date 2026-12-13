@@ -132,3 +132,46 @@ At the pinned `b20d11486`:
 4. **`ecancel` and separated loads.** `ecancel` times out matching a load against a
    non-leading conjunct when the addresses are distinct `Int64` variables; the proofs reorder
    with `sep_comm` first.
+
+## Kraken gaps found by the frames proofs (milestone 5)
+
+Numbered after the feasibility and encoder gaps (1–12).
+
+The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_exit` in
+`LeanX86Asm/Verified.lean`.
+
+13. `kstep` does not step an instruction whose register is a variable (e.g. `pushq %❰r.reg❱`
+    for `r : CalleeSaved`) unless the function computing the register is marked `@[kstep]`
+    locally (`attribute [local kstep] CalleeSaved.reg`).
+14. `ecancel` does not reliably use hypotheses whose separating conjuncts mention `let`-bound
+    names, or whose literals differ only up to evaluation (`8 * 2` vs `16`). The workaround is
+    to unfold the names, or `refine cast (congrFun ?_ _) h; ecancel`, or explicit `sep_assoc`
+    rewriting.
+15. `bv_omega` is very slow, or never terminates, on goals with several `BitVec.ofNat` sums. The
+    workaround is `simp only [BitVec.ofNat_add]` and then `grind`.
+16. The stack separation logic (`Reserve`/`Owned`) has no form for a reservation of
+    statically unknown size: realignment by `andq $-A, %rsp` consumes up to `A - 8` bytes
+    (even number of saves) or `A - 16` (odd; `FrameConfig.realignMax`), and a dynamic allocation a run-time amount. `tailrec_loop` exists for the probe
+    loop, but a frame invariant over such a reservation is still to be designed. So realigned
+    and dynamic frames are not verified yet (milestone 8).
+17. `kstep` logs a `BEGIN/END KSTEP` info message per use, which floods the build output.
+18. Specifications are about end states only (`Eventually`), so a body contract cannot
+    require that every `call` it executes happens at an aligned `%rsp`. Now addressed here:
+    `LeanX86Asm/Guarded.lean` defines guarded runs (`gstep`, with a condition at every
+    executed `call`) and redoes `mono_of_zeroSizePrefix`, `append_left` and `append_right`
+    for them. `function_correct_calls` uses them. Still missing in Kraken: `kstep` drives only
+    `step1`, so guarded runs are built from call-free pieces (`GSpec.of_noCalls`) and
+    `call_rule`, and calls out of the program are still gap 4.
+19. Kraken has no notion of a program inside a larger one beyond one level of `++`
+    (`append_left`/`append_right` need the *other* part to be label-closed). A part that
+    calls a procedure elsewhere in the program, or a deeply nested part, needs `Sub` (here, in
+    `Guarded.lean`: a program at its induced layout inside a larger one, closed under
+    composition). Kraken also has no lemma that steps a `call` in an abstract program.
+    `call_step` here builds one from `eventually_of_interp` and `store_sep`.
+20. `Eventually` only says some end state is reached, not the first one. A callee contract
+    "eventually back at `ra'` with `SysV.Ret`" can be met by a later return to `ra'` after
+    the caller's code has run again. `Guarded.lean` adds `gstepUntil` (a guarded run that
+    must not pass a stop condition before it ends), and callee contracts here stop at the
+    first state at `ra'` with the caller's `%rsp + 8` (`Returned`; a jump to `ra'` at another
+    `%rsp` does not stop the run). Kraken has no lemma that
+    steps a `ret` under such a run. `ret_stepUntil` here builds one.

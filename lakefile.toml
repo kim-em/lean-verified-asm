@@ -82,3 +82,8 @@ globs = ["LinkSample", "LinkTests"]
 name = "link-oracle"
 root = "LinkOracle"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "frames-gen"
+root = "FramesGen"
+srcDir = "tests"

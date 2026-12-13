@@ -81,6 +81,9 @@ jobs:
       - name: Link oracle
         run: tests/link-oracle.sh
 
+      - name: Frames harness (quick)
+        run: tests/frames/run.sh 300 1 2
+
       - name: Audit theorem dependencies
         run: |
           lake build audit tests data-oracle link-oracle

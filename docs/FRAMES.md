@@ -1,0 +1,447 @@
+# Frames
+
+Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a procedure needs, and
+`Frame.layout`, `Frame.enter`, `Frame.leave` and the CFI all come from it. The code is in
+`LeanX86Asm/Frame/` and the fragment type it uses is in `LeanX86Asm/Verified.lean`.
+
+## `Verified` fragments (`LeanX86Asm.Verified`)
+
+- `Clobbers` lists what a fragment may change: GPRs, vector registers, the status flags and DF.
+  `Clobbers.Agree c s s'` means `s` and `s'` agree on everything else, including `fsBase` and
+  `gsBase`. It is reflexive, composes (`Agree.trans`, giving the union) and is monotone. If a
+  predicate reads only `d` and `d.disjoint c`, then `Clobbers.frame` preserves it across `c`.
+- `Fragment` is a Kraken program plus CFI directives (each attached to an instruction index)
+  and its declared clobbers. `++` appends and shifts the CFI indices; `items` gives the
+  assembler items. `items` buckets the CFI by instruction index in one pass (`cfiBuckets`), so
+  it is linear in the fragment's size; a 64 MiB frame (16384 probe steps) takes milliseconds.
+- `Verified G` is a `Fragment` with a precondition and a postcondition, both parameterised by
+  the layout and a ghost value `g : G`. It also carries a label-closedness proof and a
+  `FragmentSpec` proof at every well-formed layout. `Verified.seq` composes two fragments when
+  the first one's post implies the second one's pre (`Chains`). `seqFrame` threads a frame
+  predicate through. `weaken` and `comap` adapt the conditions and the ghost type.
+- `FragmentSpec.seq` and `FragmentSpec.seq_exit` are the Kraken-level composition lemmas the
+  others build on: a spec for `p₁` at the left part of a layout of `p₁ ++ p₂`, and one for `p₂`
+  at the right part, give a spec for `p₁ ++ p₂`.
+
+## `FrameConfig` (`LeanX86Asm.Frame.Config`)
+
+| field | meaning |
+|---|---|
+| `slots : List SlotSpec` | size, `log2Align` (default 3) and purpose (`local`, `spill`, `outgoingArgs`, `regSaveArea`) |
+| `saved : List CalleeSaved` | callee-saved registers the body uses (any order; duplicates are ignored) |
+| `leaf` | the body makes no calls |
+| `framePointer` | keep `%rbp` as a frame pointer |
+| `dynamic` | the body allocates on the stack at run time (`Frame.dynAlloc`) |
+| `redZone` (default `true`) | a leaf may keep its frame in the 128-byte red zone |
+
+Derived: `fp = framePointer || dynamic || overAligned`, and `realign = overAligned`, where an
+over-aligned frame has a slot with `log2Align > 4`. `pushes` is `saved` without duplicates and
+without `%rbp` when it is the frame pointer. `saves` counts the 8-byte saves.
+
+`FrameConfig.check`, called by `Frame.function`, rejects:
+
+- slot alignments above a page (`2^12`);
+- a dynamic area together with over-aligned slots, which would need a second stable base
+  register for the realigned slots;
+- frames too large for x86-64's sign-extended 32-bit immediates and displacements
+  (`frameBytes + 2^maxLog2Align + 16 ≥ 2^31`).
+
+Every static configuration passes.
+
+## Layout (`LeanX86Asm.Frame.Layout`)
+
+From the CFA down: the return address, `%rbp` (if `fp`), the `pushes` in order, then
+`frameSize` bytes of slots. Outgoing-argument slots come first (at the bottom). The others
+follow in declaration order, each placed at the next offset aligned for it. `frameSize` is:
+
+- in the red zone, `rzSize`: the smallest extent of at least `slotArea` bytes that puts the slot
+  base on the largest slot alignment. For example, one 120-byte, 16-aligned slot in a leaf with
+  no saves takes exactly 120 bytes.
+- 0 for a leaf with no slots.
+- with realignment, `slotArea` rounded up to the largest alignment.
+- otherwise `alignUp slotArea 16`, plus 8 when `saves` is even, which makes the frame
+  16-aligned.
+
+The red zone is used by a leaf with `redZone`, no dynamic area, no over-aligned slots, and
+`rzSize ≤ 128`. `Frame.layout cfg` returns a `FrameLayout`: `fp`, `realign`,
+`redZone`, `pushes`, `frameSize`, and each slot's offset from `%rsp` in the body. The offsets
+from the CFA (`cfaOffset`) and from `%rbp` (`rbpOffset`) are there for unrealigned frames.
+
+Proved layout theorems (all for any `cfg`):
+
+- `slots_disjoint`: two distinct slots do not overlap.
+- `slot_aligned`: each slot's offset is a multiple of its alignment.
+- `slot_within` and `slot_within_frame`: slots lie within the slot area, which lies within
+  `frameSize`.
+- `slot_addr_aligned`: from a base aligned to the frame's largest alignment, every slot
+  address is aligned.
+- `frame_aligned`: outside the red zone and without realignment, if the procedure is not a
+  leaf or has slots, `frameBytes % 16 = 8`. So `base_aligned` holds: an entry
+  `%rsp ≡ 8 (mod 16)` gives a 16-aligned slot base.
+- `redZone_fits`: the red zone is used only by leaves, and only when `frameSize ≤ 128`.
+- `rz_base_aligned`: in the red zone, the slot base is aligned to the largest slot alignment.
+- `static_small`: a static frame's `frameSize` is less than a page. That bounds the allocation
+  below the saves only, not `frameBytes`: a non-leaf with a 4080-byte slot and six saves has
+  `frameSize = 4088` and is static, but needs 4136 bytes below the return address.
+- `realignGap_le`, `realignGap_max`: from an entry `%rsp ≡ 8 (mod 16)`, the realignment skips
+  at most `realignMax` bytes, and some entry `%rsp` reaches it. With `A` the largest slot
+  alignment, that is `A - 8` for an even number of saves (`%rsp ≡ 8 (mod 16)` after them; a
+  4096-aligned frame saving `%rbp` and `%rbx` can lose 4088 bytes) and `A - 16` for an odd one.
+  A realigned frame needs `frameBytes + realignMax` below the return address.
+- `outgoing_first`: the first outgoing-argument slot is at offset 0.
+
+## Code and CFI (`LeanX86Asm.Frame.Code`)
+
+    enter:  pushq %rbp; movq %rsp, %rbp            (fp)
+            pushq %r  for each r in pushes
+            andq $-2^k, %rsp; orq $0, (%rsp)       (realign, then probe)
+            subq $frameSize, %rsp                  (unless 0 or in the red zone; for a page
+                                                    or more: subq $4096, %rsp; orq $0, (%rsp)
+                                                    per page, then the remainder)
+    leave:  addq $frameSize, %rsp                  (or leaq -8|pushes|(%rbp), %rsp when
+                                                    realigned or dynamic)
+            popq %r  for each r, reversed
+            popq %rbp                              (fp)
+            ret
+
+**Stack-clash protection.** `probeInterval` is 4096, the page size. The rule is that no code
+moves `%rsp` a page or more below the lowest stack word it has touched, before touching the
+new `%rsp`:
+
+- The return address and each push touch the stack as they go.
+- An allocation of a page or more is unrolled page by page, each page probed with
+  `orq $0, (%rsp)`. The remainder (less than a page) is not probed. Unrolled code is
+  straight-line and needs no scratch register.
+- The realignment gap is less than a page (alignments are at most a page), and it is probed.
+- `dynAlloc` probes the current `%rsp` first, then every page, then the final `%rsp`.
+
+So the body's first access, a call's return address, or the next `dynAlloc` cannot skip a guard
+page. Two of the probes are redundant, and kept so that the word at `%rsp` is touched after
+every allocation:
+
+- The realignment probe: with `A ≤ 4096`, the realigned `%rsp` and the last push lie in one
+  `A`-aligned block, so in the same page or in adjacent pages.
+- `dynAlloc`'s final probe: the next allocation probes `%rsp` first, and a call pushes at
+  `%rsp - 8`.
+
+The harness confirms the others are needed (see below).
+
+The CFI comes from the same numbers:
+
+- Without a frame pointer, every push, `subq` (each page of a probed allocation included),
+  `addq` and pop is followed by `.cfi_def_cfa_offset`.
+- With one, `movq %rsp, %rbp` is followed by `.cfi_def_cfa_register 6`, and `popq %rbp` by
+  `.cfi_def_cfa 7, 8` and `.cfi_restore 6`.
+- Each push is followed by `.cfi_offset`, and each pop by `.cfi_restore`.
+- `Frame.epilogue c (last := false)` is an epilogue in the middle of the body. It is
+  bracketed by `.cfi_remember_state` and `.cfi_restore_state`.
+- `Frame.function cfg name body` checks the configuration (`FrameConfig.checked`) and gives
+  the complete item list: label, `.cfi_startproc`, enter, body, epilogue and `.cfi_endproc`.
+- The standalone emitters `Frame.enter`, `Frame.leave` and `Frame.epilogue` take a
+  `CheckedFrameConfig` (below), so composing them by hand cannot bypass the check: they never
+  emit an out-of-range immediate (`addq $2147483656, %rsp` for a 2 GiB slot) or a realignment
+  above a page, which the single realignment probe would not cover.
+
+The dynamic area is unverified (TODO, milestone 8). Its operations, like the emitters, take a
+`CheckedFrameConfig`: a configuration with a proof that it passes `FrameConfig.check`, built by
+`FrameConfig.checked cfg : Except String CheckedFrameConfig`. So they cannot be used with a
+configuration that `Frame.function` would reject (for example a dynamic, over-aligned one, whose
+`rbpOffset`s are wrong). Each also checks its own arguments and returns `Except String Fragment`:
+
+- `Frame.mark c i` saves `%rsp` into slot `i`, and `Frame.release c i` restores it. The
+  frame must be dynamic. The slot must exist, have at least 8 bytes, be 8-byte aligned, and not
+  be an outgoing-argument slot.
+- `Frame.dynAlloc c size dst lbl (log2Align := 4)` allocates `%size` bytes aligned to
+  `2^max 4 log2Align` (up to `2^30`). The block is `(%rsp - %size)` rounded down to the
+  alignment. The new `%rsp` is the block minus the outgoing-argument area, so the block is
+  below every slot, later calls find their stack arguments at `%rsp` below it, and `%rsp`
+  stays 16-byte aligned. `%dst` must not be `%rsp`, `%rbp` (the frame pointer and CFA base) or
+  `%size`, and `%size` must not be `%rsp`. Probing is described above.
+
+  The target is computed before `%rsp` moves:
+
+      movq %rsp, %dst; subq %size, %dst; jb ovf      (the block start, unless it wraps)
+      andq $-2^k, %dst; subq $O, %dst; jb ovf        (the new %rsp, unless it wraps)
+      negq %dst; addq %rsp, %dst                     (the distance %rsp - new %rsp)
+
+  The probe loop then moves `%rsp` down a page at a time while the remaining distance is at
+  least a page, and finally by the rest. If either subtraction borrows (a size above `%rsp`, or
+  a block too close to address 0 for the outgoing area), the code branches to a `ud2` before
+  `%rsp` has moved, so the stack pointer never wraps around the address space.
+
+## Contracts (`LeanX86Asm.Frame.Spec`)
+
+These are proved for every **static** configuration (`cfg.static`: no dynamic area, no
+realignment, and `frameSize` below a page). That covers any callee-saved set, with or without a
+frame pointer, and in the red zone or not. Proofs for frames of a page or more, whose probes
+are unrolled straight-line code, are left for milestone 8 along with realignment; the harness
+covers them now. `e` is the stack the body reserves for callees. `hd` requires
+`frameBytes + e < 2^64`.
+
+- `FrameInv cfg e R ra t s` is the frame invariant in the body, for entry state `t`:
+  - The entry `%rsp` `E` satisfies `E ≡ 8 (mod 16)`.
+  - `%rsp = bodyRsp E`.
+  - With a frame pointer, `%rbp = E - 8`.
+  - The callee-saved registers that were not saved keep their entry values.
+  - DF is clear.
+  - Memory is `RetCell ra E ⋆ SaveArea saveList t.regs E ⋆ Owned frameSize B ⋆ Reserve e B ⋆
+    R`, where `B = E - frameBytes`.
+- `enter_spec`: `FragmentSpec enterProg (s = t ∧ SysV.Call (frameBytes + e) R ra s)
+  (FrameInv cfg e R ra t s' ∧ enterClobbers.Agree s s')`.
+- `leave_spec`: `FragmentSpec leaveProg (FrameInv cfg e R ra t) (AfterLeave cfg e R ra t s' ∧
+  leaveClobbers.Agree s s')`. `AfterLeave` means `%rsp = E`, every callee-saved register as on
+  entry, DF clear (not the entry DF: `FrameInv` does not constrain the entry state's DF, and
+  the two agree when the run starts from `SysV.Call`), and memory `RetCell ra E ⋆ Reserve (frameBytes + e) E ⋆ R`.
+- `ret_spec` takes `AfterLeave`'s shape to the return address.
+- `function_correct`: fix the entry state `t`. Assume a label-closed `body` with
+  `FragmentSpec body (FrameInv R ∧ enterClobbers.Agree t) (FrameInv R' ∧ Q t)` for that `t`,
+  where `Q t` reads only state the epilogue does not clobber. The body's proof may use what
+  the caller knows about `t`, such as argument registers, since it is proved for the chosen
+  entry state rather than for all of them. Then `fnProg cfg body` (enter, body, leave,
+  `ret`) eventually reaches `pc = ra ∧ SysV.Ret (frameBytes + e) R' ra t ∧ Q t`.
+  `empty_function_correct` is the instance with an empty body.
+- `FrameInv.rsp_aligned`: in a non-leaf, `%rsp % 16 = 0` in every frame-invariant state.
+- The call rule:
+  - `FrameInv.call_entry`: the state just after a `call` from a frame-invariant state satisfies
+    the callee's `SysV.Call (e - 8) (FrameMem …) ra'`. This includes `EntryAligned`; the frame
+    is part of the rest of memory `FrameMem …` in the callee's precondition.
+  - `FrameInv.of_ret`: the callee's `SysV.Ret` gives back the frame invariant, with the
+    callee's update `R'` of the rest of memory.
+- Live slots across calls: `FrameInvS cfg e S R ra t s` is the frame invariant with a
+  caller-chosen separation predicate `S` for the slot area in place of `Owned frameSize B`
+  (`FrameInv` is the instance `S = Owned frameSize B`, by `rfl`: `frameInv_eq`). `S` is
+  typically `Owned k B ⋆ L`: the first `k` bytes the writable outgoing-argument area, `L` the
+  contents of the live spills and locals. `FrameInvS.call_entry` hands the frame, `S` included,
+  to the callee as part of `FrameMemS cfg S R ra t` in its `SysV.Call`, and `FrameInvS.of_ret`
+  takes the callee's `SysV.Ret … (FrameMemS cfg S' R' ra t)` back to `FrameInvS cfg e S' R'`.
+  These carry predicates, not bytes: the rule does not require the callee to leave the slot
+  bytes alone. Even with `S' = S`, `Owned k B` lets it write the first `k` bytes, and a precise
+  `L` only says that the specified contents are there again at the return. So `L` holds after
+  the call when the callee's postcondition guarantees it, through `S'`. Giving all of `S` back
+  is sufficient, not necessary: a callee may change what holds of the outgoing-argument area
+  (`Owned k B`) while its postcondition still guarantees `L`. `FrameInvS.toFrameInv` forgets the contents (given `S ⊢ Owned frameSize B`).
+- `enterVerified` and `leaveVerified` package these as `Verified FrameGhost` fragments.
+
+**Calls in the whole program, aligned (`LeanX86Asm.Frame.Body`, `LeanX86Asm.Guarded`).**
+`function_correct` constrains only the body's end states, and is about the procedure on its
+own. `function_correct_calls` is about the procedure inside a whole program, with the procedures
+it calls, and constrains every `call` executed:
+
+- A *guarded run* (`Guarded.lean`) is `Eventually (gstep A e) post init`. Here
+  `gstep A e st P` is `step1 e st P` together with `CallGuard A e st`: if the directive at
+  `st.pc` is a `call` instruction, `A st.data` holds. So every call executed on the way to
+  `post` satisfies `A`, for executables whose sizes advance the address (`SizesAdvance`:
+  sizes below `2 ^ 64`, instructions' positive; `toExecutable_sizesAdvance` gives it for
+  `Program.toExecutable` at a `WellFormedLayout`): the guard is about the state at the start
+  of the step, and only zero-size labels and data, which change nothing, can then run before
+  the call in that step. In a raw `Executable`, or at a layout that is not well formed, an
+  instruction of size 0 or `2 ^ 64` before the call shares its address, and the guarantee
+  does not hold. `GSpec A p P Q` is `FragmentSpec` with guarded runs, with `seq`,
+  `seq_exit`, `weaken` and guarded versions of Kraken's `mono_of_zeroSizePrefix`,
+  `append_left` and `append_right`. `GSpec.of_noCalls` turns a `FragmentSpec` of a program
+  with no `call` (`noCalls`, decidable) into a `GSpec`.
+- `Sub p W i` says `p`, at its layout, is the part of the whole program `W` from index `i`
+  (same labels, directives and addresses). `Sub.left`/`Sub.right` give the layouts an append
+  induces on its parts (`layoutLeft`/`layoutRight`), and `Sub.trans` composes them, so every
+  part of a nested append is a `Sub` of the whole program at its induced layout.
+  `GEventually.of_sub` lifts a guarded run of a label-closed `p` into `W`.
+- `GRun A e a b P Q` is a guarded run of the whole executable `e` from address `a` to address
+  `b`. The code in between need not be label-closed, and the run may leave it (to call a
+  procedure elsewhere in `e`). `GRun.trans` sequences runs. `GRun.of_fragmentSpec` turns the
+  `FragmentSpec` of a label-closed, call-free part (at its induced layout) into a `GRun` of
+  `W` between the part's addresses.
+- The call rule in the whole program. `call_step` steps a `call` at index `j` of any `W`
+  (`geventually_of_interp`): it pushes `ra' = addrOf (j + 1)` and jumps to the target. The
+  target is `TargetIs W j tgt s a`: evaluating the operand in `s` succeeds and gives `a`, for
+  every continuation (so the read of a memory operand, `require_read_access`, is covered).
+  `targetIs_label` gives it for `call f`, `targetIs_reg` for `call *%r`, and `targetIs_mem` for
+  `call *m` when the 8 bytes at `m`'s address are owned in memory. The post-call state is
+  `AfterCall ra' s s'`. `call_rule`: from `FrameInvS cfg e S R ra t`, given the callee's
+  contract as a guarded run of `W` from the target to `ra'` (from every `AfterCall` state
+  satisfying its `SysV.Call (e - 8) (FrameMemS cfg S R ra t) ra'`, to its `SysV.Ret` with
+  `FrameMemS cfg S' R' ra t`), the call is a `GRun` from `addrOf j` to `ra'`, ending in
+  `FrameInvS cfg e S' R'`. The call itself is aligned (`FrameInvS.rsp_aligned`).
+- The callee's contract holds at the first state matching `Returned ra' s'`. It is a
+  `gstepUntil` run with that stop condition: `pc = ra'` with `%rsp` 8 above the call's `%rsp`.
+  The run ends, with the contract's post, before it ever reaches such a state, so it cannot
+  pass such a state and finish at a later one. A recursive activation returning to `ra'` at a
+  lower `%rsp` does not stop it. This is not "the first transfer back to the caller": a callee
+  that jumps to `ra'` with some other `%rsp` does not stop the run, which may go on through
+  the caller's continuation and meet the contract at a later state matching `Returned`, after
+  `%rsp` has been repaired. Ruling that out needs a contract that distinguishes activations.
+  Requiring the outer call's `%rsp` at every transfer to `ra'` would be wrong: a recursive
+  activation legitimately returns to `ra'` at a lower `%rsp`, as above. Address disjointness of
+  the callee's code and the continuation would not do either, since a jump can still enter the
+  continuation. A sound version would have to tie each transfer to `ra'` to the activation
+  that makes it (for instance, the return-address slot it returns through), or be limited to
+  calls whose continuation no nested activation can reach. That is left for milestone 8. `ret_stepUntil` steps a `ret` under such a run.
+- A structured body is a `List BodyPart`. A `.seg p` part is label-closed code with no calls
+  (`BodyPart.ok` checks both). A `.call target` part is a single `call`: `Frame.callLabel f`
+  for `call f`, `Frame.call target` in general. `calls_in_call_parts`: if every part is `ok`,
+  every `call` instruction of `bodyProg parts` is a call part.
+- `PartsSpec cfg e ra t W parts i l P M` chains the parts' specifications, with the parts at
+  index `i` of `W` and `l` the layout `W` induces on `bodyProg parts`, threaded through to each
+  part (as `function_correct` does for an unstructured body). A segment needs a `FragmentSpec`
+  at its induced layout. A call needs a non-leaf frame, a precondition implying `FrameInvS`
+  with some `S` and `R`, its target, and its callee's contract in `W`.
+- `function_correct_grun` is the general theorem. For `W = X ++ (fnProg cfg body ++ Y)` at
+  any layout `l`, given a `GRun RspAligned` of `W` over the whole body (from its first
+  address to its end, from `FrameInv R ∧ enterClobbers.Agree t` to `FrameInv R' ∧ Q t`), the
+  procedure reaches `pc = ra ∧ SysV.Ret … ∧ Q t` by a guarded run of `W`,
+  `Eventually (gstep RspAligned W.toExecutable)`. The body may branch and call on some paths
+  only. `Sub.fnBody` places the body in `W` at its induced layout `bodyLayout l`.
+- `function_correct_calls` is the convenience form for a structured body: the body contract
+  is `PartsSpec … W parts (X.length + enterProg.length) (bodyLayout l) (FrameInv R ∧
+  enterClobbers.Agree t) (FrameInv R' ∧ Q t)`, turned into the body's `GRun` by
+  `PartsSpec.grun`. The prologue, epilogue, `ret` and segments make no calls
+  (`noCalls_enterProg`, `noCalls_leaveProg`), and every call goes through `call_rule`, so
+  `CallGuard.aligned` gives `%rsp ≡ 0 (mod 16)` at every `call` executed before the
+  procedure returns, its callees' calls included.
+
+`LeanX86Asm/Frame/CallExample.lean` is a complete example. The whole program is a procedure
+with one spill slot followed by a local helper (`frames_ex_helper: ret`). The body is
+
+    movq %rdi, (%rsp); call frames_ex_helper; movq (%rsp), %rax
+
+`ex_correct` proves the procedure returns its argument in `%rax`, with every call aligned. The
+spill survives the call because the slot predicate `Slot rdi B ⋆ Owned 16 (B + 8)` goes to the
+helper inside `FrameMemS` and comes back unchanged. The helper's run (`helper_spec`) is
+`ret_stepUntil` in the whole program, placed through `Sub`. The same file has two more:
+
+- `memCall_correct`: the body is `call *(%rax)`, with `%rax` pointing at a cell, in the
+  caller's memory, that holds the helper's address (`targetIs_mem`).
+- `condCall_correct`: the body is `testq %rdi, %rdi; je .Lskip; call frames_ex_helper;
+  .Lskip:`, proved by `function_correct_grun` with the body's `GRun` built by hand
+  (`jcc_step` for the branch, `call_rule` on the fall-through path, `GRun.label` for the
+  label).
+
+Limits: `kstep` drives `step1`, not `gstep`. Call-free code gets its guard from
+`GSpec.of_noCalls` (or `geventually_of_interp` one directive at a time), and calls get theirs
+from `call_rule`. Code in a callee that itself calls
+needs the same structure. A call to code outside the program is Kraken gap 4.
+
+The proofs step each instruction once with `kstep` for an arbitrary register (`push_spec`,
+`pop_spec` and others). They compose these with `FragmentSpec.seq`, by induction over the
+saved registers (`pushes_spec`, `pops_spec`). The only axioms are `propext`,
+`Classical.choice` and `Quot.sound`.
+
+Not proved yet (TODO, milestone 8): the realigned prologue and epilogue (`andq`, and
+`leaq` from `%rbp`), probed allocations, `dynAlloc`, `mark` and `release`, and the CFI. The
+harness checks them instead.
+
+## Harness (`tests/frames/`)
+
+`tests/frames/run.sh [COUNT] [SEED...]` runs four steps (set `TMPDIR` to move its scratch
+directory):
+
+1. `frames-gen` (`tests/FramesGen.lean`) generates random `FrameConfig`s. They cover:
+   - random slots, including over-aligned ones (up to 4096), outgoing arguments, and frames of
+     more than a page;
+   - random callee-saved sets with duplicates;
+   - leaves, frame pointers and red zones;
+   - early epilogues, taken when the driver sets `frames_zero`;
+   - dynamic areas with one to three mark/allocate/release cycles, of up to three pages, at
+     alignments up to 4096.
+
+   Each body is built with `Frame.function`. It clobbers the saved registers, then writes and
+   checks every slot (both ends of a big slot) and its alignment. It then executes a `ud2`
+   trap and checks the slots again. In the driver's first run of each case the `SIGILL`
+   handler runs on the interrupted stack, so the kernel writes its signal frame just below
+   `%rsp - 128`, and a red-zone frame reaching into it would be caught. In a dynamic frame,
+   `%rsp` is saved in a C global before the cycles, and must equal it after each release.
+   Before each `Frame.mark` the declared slot is poisoned with `%rsp - 16`, and after it the
+   slot must hold `%rsp`. The slot is located independently of `mark` and `release` (which
+   address it from `%rbp`): at its layout offset from the body's `%rsp`, which is `%rsp` itself
+   in the cycles (no allocation live) and the copy saved in `frames_sp` for a nested mark. So
+   a mark that writes nothing, or a wrong address shared by `mark` and `release`, is caught; a
+   release from a poisoned slot leaves `%rsp` 16 bytes low, which the release check catches
+   without crashing. Each block's alignment is checked, and its ends are checked across
+   the cycle's helper call or trap. A non-leaf calls `frames_helper` with up to four
+   stack-passed arguments, written at `%rsp` (in a dynamic frame, below a live block). The
+   helper it calls, `frames_helper{n}`, takes exactly `n` stack arguments, so the C caller and
+   callee agree on the call's arity.
+
+   Each body records in `frames_low` the deepest stack address it uses: on entry (with the
+   red-zone frame) and after each dynamic allocation. After the random cases come directed
+   ones, so these paths run whatever the count and seed: two live cases (below); two
+   nested-mark cases, whose second mark is taken with the first block live, at a lower `%rsp`
+   (each allocation must move `%rsp` down), and whose releases are checked innermost first;
+   four early returns from nontrivial frames (saves and a frame pointer, a realigned frame, a
+   probed frame of more than a page, and a dynamic frame that returns early with a block
+   live, so the non-final epilogue must free it); and quiet dynamic leaf frames of about a page, where a skipped probe would
+   show. Then
+   `gen_ovf0` and `gen_ovf1` request sizes that would wrap `%rsp`: all ones, and `%rsp - 8`
+   with a 32-byte outgoing area.
+
+   A third of the dynamic frames, and two directed cases, are `live`. They allocate two blocks
+   with no mark or release, write both blocks' ends, and check that the second lies wholly
+   below the first. Then they call the helper (or trap) with both blocks live, check both
+   again, and return without releasing them, so the epilogue must free them.
+   The functions are one `Program x86_64` (a `.text` section, the functions as global
+   function symbols sized to an end label, the driver's globals and helpers as undefined
+   symbols). It must pass `Program.check`, and is printed with `Program.print`.
+2. The functions are linked with `driver.c` and `trampoline.S` using gcc.
+3. The driver checks:
+   - Callee-saved preservation. The trampoline loads known values and compares them after
+     the call. It also checks that `%rsp` after the call equals `%rsp` before it, which
+     includes the live cases that return with blocks still allocated.
+   - The body's own checks: slot contents and alignment, block alignment and contents, and
+     `%rsp` after each release.
+   - The helper call count. At each call it checks 16-byte alignment (`__builtin_dwarf_cfa`)
+     and the stack arguments' values.
+   - The trap count.
+   - The early return. A function with an early epilogue runs a second time with
+     `frames_zero` set, so it returns there, before any helper call or trap (both counts
+     must be 0), with the callee-saved registers and `%rsp` restored.
+   - Unwinding, from the helper and from the `SIGILL` handler of each trap, so leaves and
+     red-zone frames are unwound at run time. `_Unwind_Backtrace` must pass through the
+     generated function and the trampoline to its caller, recovering `%rbx`, `%rbp` and
+     `%r12`–`%r15` in the trampoline's frame through the generated CFI. In the first run of
+     each case the `SIGILL` handler runs on the case's stack (see above); in the probe runs
+     it runs on an alternate signal stack, so signal frames never touch the case's fresh
+     stack. The handler checks which stack it runs on (the address of a local) against what
+     the kind of run expects, so neither mode can silently run in the other.
+   - Stack-clash probes, by running each case again on a fresh `mmap`'d 1 MiB stack
+     (`makecontext`), at four entry offsets within a page:
+     - Every page from the one above `frames_low`'s page up to the entry's page must be
+       resident afterwards (`mincore`), so no page was skipped.
+     - For each of those pages below the entry's, the case is run on a fresh stack with that
+       page `PROT_NONE`. The run must fault in that page (or fail to write the signal
+       frame there), and no page below it may be resident at the fault. So the stack is
+       touched in order, as a guard page requires.
+   - The oversized allocations (`gen_ovf0`, `gen_ovf1`) must trap (`SIGILL` from the `ud2`)
+     with `%rsp` unchanged. In the other runs the handler resumes only after the harness's
+     in-line traps (`xorl %eax, %eax; ud2`); any other `ud2`, such as `dynAlloc`'s overflow
+     trap, stops the driver with a failure.
+
+   Removing the static allocation's page probes, the `dynAlloc` loop probes, or `dynAlloc`'s
+   first probe makes these checks fail. Removing the realignment probe or `dynAlloc`'s final
+   probe does not, because those two are redundant (see "Stack-clash protection").
+4. `check_cfi.py` checks the unwind rows at every instruction of every generated function
+   (`gen_f*`, `gen_ovf0` and `gen_ovf1`) against an independent abstract interpretation of the
+   disassembly. It checks the CFA rule, each callee-saved register rule, and the return
+   address: the CIE's return-address column must be 16, its rule CFA-8, and the abstract
+   memory must still hold the entry return address there (overwriting it, even if restored
+   before the next run-time unwind, fails).
+   - Registers hold abstract values: CFA plus an interval, a plain integer interval, or a
+     distance from `%rsp` (which keeps `dynAlloc`'s loop exact, so the block's address is
+     bounded). Stores invalidate every tracked word they may overlap: an exact address only
+     the words it covers, an interval address every word in reach, an unknown address (any
+     base register whose value is unknown) every word, the return address included. Stores
+     to `%rip`-relative C globals do not touch the stack; the 8-byte values stored there are
+     tracked by effective address, and a store forgets every tracked global it may overlap
+     (all of them at an unknown address, and at every call). Values relative to `%rsp` are
+     frozen to plain numbers when stored. Only the stack words at or above `%rsp`'s upper
+     bound are kept (a signal may write below `%rsp`); across a `call` only those at or above
+     `%rsp`'s upper bound plus the callee's stack-argument area (8 bytes per argument of
+     `frames_helper{n}`; everything for another callee). A `call` also forgets the
+     caller-saved registers. `ud2` falls through only after `xorl %eax, %eax`, as in the
+     driver; a `jb` after a subtraction that certainly borrows is always taken.
+   - The rows are computed from the raw CFA instructions (`readelf --debug-dump=frames`).
+     This keeps a register with no rule (unchanged) distinct from an explicit
+     `DW_CFA_undefined`, which is an error; `frames-interp` prints `u` for both.
+   - It catches mutated CFI: a wrong offset, a missing `.cfi_restore`, a wrong CFA register
+     (also in `gen_ovf0`), an added `.cfi_undefined`, a return-address column other than 16,
+     or an overwritten return address (also through a register the checker cannot resolve).
+
+CI runs 300 cases × 2 seeds. Nightly runs ten fresh seeds of 2000 cases.
