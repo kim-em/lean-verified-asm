@@ -1,5 +1,5 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Decode.Decode
