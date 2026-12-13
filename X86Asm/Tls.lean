@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Program.CodeModel
-public import LeanX86Asm.Verified
+public import X86Asm.Program.CodeModel
+public import X86Asm.Verified
 
 /-!
 # Thread-local access: `Tls.address`
@@ -43,13 +43,13 @@ The sequences (`Emit.tlsAddrSeq`; the dynamic ones leave the address in `%rax`):
 The dynamic models are calls (`Access.isCall`): they clobber the caller-saved registers, need a
 16-byte aligned stack at the `call`, and need `__tls_get_addr` declared (`Access.symbols`).
 
-The proofs are in `LeanX86Asm.Link.Tls` (local-exec and initial-exec in
-`LeanX86Asm.Link.Lowering`).
+The proofs are in `X86Asm.Link.Tls` (local-exec and initial-exec in
+`X86Asm.Link.Lowering`).
 -/
 
 @[expose] public section
 
-namespace LeanX86Asm.Tls
+namespace X86Asm.Tls
 
 /-- The TLS model for `sym` (see the module documentation). -/
 def model (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (iePic : Bool := false) :
@@ -136,4 +136,4 @@ theorem access_code (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (
       cm.tlsAddr (cm.preemptibleName syms sym) sym dst iePic := by
   simp [access, model, hn, CodeModel.tlsAddr]
 
-end LeanX86Asm.Tls
+end X86Asm.Tls

@@ -2,9 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Interface
+import X86Asm.Interface
 import ElfOutChecked
-import LeanX86Asm.Jump.Table
+import X86Asm.Jump.Table
 import Kraken.X64.Parser
 
 /-!
@@ -41,7 +41,7 @@ otherwise. `tests/hardening/run.sh` assembles, links, inspects and runs them.
 -/
 
 open Kraken.X64.Parser
-open LeanX86Asm LeanX86Asm.Frame
+open X86Asm X86Asm.Frame
 
 namespace HardeningGen
 

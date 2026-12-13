@@ -8,7 +8,7 @@ import Kraken.Tactics
 import Kraken.SeparationTactics
 import Kraken.X64.Parser
 public import Kraken.X64.Sep
-public import LeanX86Asm.Frame.Dynamic
+public import X86Asm.Frame.Dynamic
 
 /-!
 # The stack protector: contracts
@@ -39,7 +39,7 @@ open Kraken.X64.Stack
 
 @[expose] public section
 
-namespace LeanX86Asm.Frame
+namespace X86Asm.Frame
 
 theorem fsAddr (b : BitVec 64) : b + BitVec.setWidth 64
     (BitVec.ofInt 64 0 + BitVec.ofInt 64 0 + BitVec.ofInt 64 (Int64.toInt 40)) = b + 40#64 := by
@@ -639,4 +639,4 @@ theorem function_correct_dyn_sp_intact (cfg : FrameConfig) (hdyn : cfg.dynamic =
   · exact h
   · exact absurd rfl hne
 
-end LeanX86Asm.Frame
+end X86Asm.Frame

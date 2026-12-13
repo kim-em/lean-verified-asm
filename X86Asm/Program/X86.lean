@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Program.Print
+public import X86Asm.Program.Print
 
 /-!
 # The x86-64 architecture
@@ -60,7 +60,7 @@ Names needing quotes are rejected by the generic checker (`quotedNameInInstr`).
 
 @[expose] public section
 
-namespace LeanX86Asm.X86
+namespace X86Asm.X86
 
 open Names
 
@@ -493,4 +493,4 @@ def symModified (bytes : Nat) (m : SymModifier) (sym : Kraken.Label) (offset : I
 
 end Item
 
-end LeanX86Asm
+end X86Asm

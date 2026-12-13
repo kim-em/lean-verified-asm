@@ -2,15 +2,15 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Feature
-import LeanX86Asm.Encode.Lower
+import X86Asm.Feature
+import X86Asm.Encode.Lower
 
 /-!
 # The instruction checker
 
 An instruction is accepted exactly when the encoder accepts it and the CPU features it needs
 are enabled (`checkInstr_ok_iff`). There is no separate list of encodable forms: encodability
-is defined by `LeanX86Asm.Encode.encode`.
+is defined by `X86Asm.Encode.encode`.
 
 Rejections fall into three classes, which the tests keep apart:
 
@@ -22,7 +22,7 @@ Rejections fall into three classes, which the tests keep apart:
 * `featureDisabled`: encodable, but needs a CPU feature that is not enabled.
 -/
 
-namespace LeanX86Asm
+namespace X86Asm
 
 open Encode
 
@@ -141,4 +141,4 @@ theorem checkInstr_featureDisabled_iff (fs : FeatureSet) (i : Instr) (bs : Branc
     · rename_i hf
       rw [hf]; simp
 
-end LeanX86Asm
+end X86Asm

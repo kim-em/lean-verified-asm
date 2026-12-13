@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Program.LandingPads
-public import LeanX86Asm.Program.CodeModel
+public import X86Asm.Program.LandingPads
+public import X86Asm.Program.CodeModel
 
 /-!
 # Hardening checks: shadow-stack compatibility and the stack-protector shape
@@ -63,7 +63,7 @@ are syntactic (`syntaxIssues`), over every instruction of every code section.
 
 @[expose] public section
 
-namespace LeanX86Asm.Hardening
+namespace X86Asm.Hardening
 
 open Kraken.X64
 
@@ -1193,4 +1193,4 @@ the module documentation). -/
 def protectorIssues (p : Program x86_64) : List (Pos × String) :=
   (scans p true).flatMap (·.prot.toList)
 
-end LeanX86Asm.Hardening
+end X86Asm.Hardening

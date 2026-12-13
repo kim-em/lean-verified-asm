@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Link.Relocs
-import LeanX86Asm.Elf.Dwarf
+import X86Asm.Link.Relocs
+import X86Asm.Elf.Dwarf
 
 /-!
 # Direct ELF object output
@@ -11,7 +11,7 @@ import LeanX86Asm.Elf.Dwarf
 `Program.encodeObject : Program x86_64 → ObjOptions → Except String ByteArray` writes an x86-64
 ELF relocatable object directly, the object GNU `as` makes from `Program.print`'s source. Like
 `Program.print` it does not check the program; it is meant for programs `check` accepts
-(`LeanX86Asm.encodeObject` takes a `CheckedProgram`). `docs/ASM.md`, "Direct ELF output",
+(`X86Asm.encodeObject` takes a `CheckedProgram`). `docs/ASM.md`, "Direct ELF output",
 describes the output and how it compares with `as`'s.
 
 **Sections.** The entries of a section name are concatenated in program order into one ELF
@@ -92,10 +92,10 @@ program order, in that instruction's section; `.loc`s with no instruction after 
 and a `.loc` at line 0 gives none (as in `as`).
 Each section with rows has one sequence, in the order of the sections' first rows (as in `as`'s
 output), which also orders the compilation unit's address ranges.
-`LeanX86Asm.Elf.Dwarf` writes the line table, the compilation unit and `.eh_frame`.
+`X86Asm.Elf.Dwarf` writes the line table, the compilation unit and `.eh_frame`.
 -/
 
-namespace LeanX86Asm.Elf
+namespace X86Asm.Elf
 
 open Encode
 
@@ -111,7 +111,7 @@ structure ObjOptions where
   deriving Repr, Inhabited
 
 /-- The ELF relocation type number of a relocation kind. -/
-def _root_.LeanX86Asm.Encode.RelocKind.elfType : RelocKind → Nat
+def _root_.X86Asm.Encode.RelocKind.elfType : RelocKind → Nat
   | .abs8 => r8 | .abs16 => r16 | .abs32 => r32 | .abs32s => r32s | .abs64 => rX86_64
   | .pc8 => rPc8 | .pc16 => rPc16 | .pc32 => rPc32 | .pc64 => rPc64 | .gotpcrel => rGotpcrel
   | .gotpcrelx => rGotpcrelx | .rexGotpcrelx => rRexGotpcrelx | .plt32 => rPlt32
@@ -752,7 +752,7 @@ def usesGot : Item x86_64 → Bool
   | _ => false
 
 /-- **The object writer** (see the module documentation). -/
-def _root_.LeanX86Asm.Program.encodeObject (p : Program x86_64) (opts : ObjOptions := {}) :
+def _root_.X86Asm.Program.encodeObject (p : Program x86_64) (opts : ObjOptions := {}) :
     Except String ByteArray := do
   let a := Asm.ofProgram p
   let asm ← assemble a p
@@ -933,4 +933,4 @@ def _root_.LeanX86Asm.Program.encodeObject (p : Program x86_64) (opts : ObjOptio
     throw s!"{out.size + 2} sections: the object writer supports fewer than 65280 (no extended section numbering)"
   return serialize out
 
-end LeanX86Asm.Elf
+end X86Asm.Elf

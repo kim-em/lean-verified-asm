@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Kraken
+import X86Asm.Kraken
 
 /-!
 # Encoder basics
@@ -26,7 +26,7 @@ Anything else (label differences, multiples of labels, positions without a label
 anchored the other way) is rejected with `EncodeError.unsupportedExpr`.
 -/
 
-namespace LeanX86Asm.Encode
+namespace X86Asm.Encode
 
 /-- `x` reduced to the signed range of `bits` bits, `[-2^(bits-1), 2^(bits-1))`. -/
 def signed (bits : Nat) (x : Int) : Int := Int.bmod x (2 ^ bits)
@@ -367,4 +367,4 @@ def regOfNum (w : Width) (n : Nat) (rex : Bool) : RegW :=
   | .W8, false, 7 => ⟨.W8, .bh⟩
   | w, _, n => ⟨w, .low (Reg64.ofNum n) w⟩
 
-end LeanX86Asm.Encode
+end X86Asm.Encode

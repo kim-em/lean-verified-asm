@@ -4,9 +4,9 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Const.Pool
-public import LeanX86Asm.Linked
-public import LeanX86Asm.Builtin.Float
+public import X86Asm.Const.Pool
+public import X86Asm.Linked
+public import X86Asm.Builtin.Float
 
 /-!
 # `Const.zero`: +0.0 by `xorps`
@@ -20,7 +20,7 @@ unlike `xorl %eax, %eax`).
 (bits 127:0 cleared). Only `dst` changes. The fragment is closed and does not depend on the
 symbol resolver (`zeroProg_resolverFree`), so it runs linked against every resolver at every
 position of every unit (`zeroLinked`, `Verified.toLinked`). `Const.loadFloat`
-(`LeanX86Asm.Const.LoadFloat`) emits it for +0.0, where `zeroed` is `FloatConst.Loaded`
+(`X86Asm.Const.LoadFloat`) emits it for +0.0, where `zeroed` is `FloatConst.Loaded`
 (`zero_loaded`).
 
 `isPosZero c`: whether `c` is +0.0 (all bits clear). -0.0 (`0x80000000`, `0x8000000000000000`)
@@ -28,11 +28,11 @@ is not, and is loaded from the pool.
 -/
 
 open Kraken (WellFormedLayout)
-open LeanX86Asm.Feasibility.ConstPool (LegacyXmm get512_set512_ne get512_set512_self)
+open X86Asm.Feasibility.ConstPool (LegacyXmm get512_set512_ne get512_set512_self)
 
 @[expose] public section
 
-namespace LeanX86Asm.Const
+namespace X86Asm.Const
 
 /-- `xorps %xmm{r}, %xmm{r}`. -/
 def zeroProg (r : RegMm) : _root_.Program :=
@@ -80,4 +80,4 @@ linked against every resolver. -/
 def zeroLinked (dst : LegacyXmm) : Linked Unit :=
   (zero dst).toLinked (zeroProg_resolverFree dst.1)
 
-end LeanX86Asm.Const
+end X86Asm.Const

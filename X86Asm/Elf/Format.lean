@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Elf.Bytes
+public import X86Asm.Elf.Bytes
 public import Std.Data.HashMap.Basic
 
 /-!
@@ -25,7 +25,7 @@ section).
 
 @[expose] public section
 
-namespace LeanX86Asm.Elf
+namespace X86Asm.Elf
 
 /-! ## Constants -/
 
@@ -248,4 +248,4 @@ structure Reloc where
   addend : Int
   deriving Repr, Inhabited
 
-end LeanX86Asm.Elf
+end X86Asm.Elf

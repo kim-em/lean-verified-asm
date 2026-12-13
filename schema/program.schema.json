@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/kim-em/lean-x86-64-asm/schema/program.schema.json",
-  "title": "lean-x86-64-asm program, format version 1",
-  "description": "An assembly program for lean-x86asm (see docs/ASM.md, \"JSON\"). The schema checks the shape; symbol resolution, register widths and operand legality are checked by the Lean decoder and checker.",
+  "$id": "https://github.com/kim-em/lean-verified-asm/schema/program.schema.json",
+  "title": "lean-verified-asm program, format lean-x86-64-asm version 1",
+  "description": "An assembly program for lean-verified-asm (see docs/ASM.md, \"JSON\"). The schema checks the shape; symbol resolution, register widths and operand legality are checked by the Lean decoder and checker.",
   "type": "object",
   "additionalProperties": false,
   "required": [

@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Resolve
+import X86Asm.Decode.Inverse.Resolve
 
 /-!
 # The inverse theorem: reading back the parts of an instruction
@@ -14,9 +14,9 @@ the ModRM byte (`ModRM.read_byte`), an r/m operand with its SIB byte and displac
 width (`leInt_run`, `leU_run`, `immZ_run`), and the final prefix checks (`done_ok`).
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-! ## Bytes and immediates -/
 
@@ -182,4 +182,4 @@ theorem regInfo_num_lt {w} (r : Reg w) : (regInfo r).num < 16 := by
 theorem num_split (n : Nat) (h : n < 16) : n % 8 + (if 8 ≤ n then 8 else 0) = n := by
   split <;> omega
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

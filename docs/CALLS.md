@@ -6,10 +6,10 @@ The System V x86-64 calling convention, as used by this library and by the compi
 
 | Module | Contents | Depends on |
 |---|---|---|
-| `LeanX86Asm.Call.Types` | `CType`, `Scalar`, `Member`, `Decl`, `Layout.struct`/`Layout.union` | Lean core only |
-| `LeanX86Asm.Call.Classify` | `ArgClass`, `classifyType`, `Signature`, `classify`, `CallLayout` | `Types` |
-| `LeanX86Asm.Call.Properties` | proofs about `classify` | `Classify` |
-| `LeanX86Asm.Call.Varargs` | save area, `va_list`, `Varargs.spill`, `Varargs.start` | `Properties`, Kraken syntax |
+| `X86Asm.Call.Types` | `CType`, `Scalar`, `Member`, `Decl`, `Layout.struct`/`Layout.union` | Lean core only |
+| `X86Asm.Call.Classify` | `ArgClass`, `classifyType`, `Signature`, `classify`, `CallLayout` | `Types` |
+| `X86Asm.Call.Properties` | proofs about `classify` | `Classify` |
+| `X86Asm.Call.Varargs` | save area, `va_list`, `Varargs.spill`, `Varargs.start` | `Properties`, Kraken syntax |
 
 Sources: the System V psABI (section 3.2.3 for classification and passing, 3.5.7 for
 variable argument lists). Where the psABI is silent (bit-fields, zero-length arrays, GNU

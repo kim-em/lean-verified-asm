@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Peephole.Check
+public import X86Asm.Peephole.Check
 
 /-!
 # Peephole: the planner and the pass on a Kraken program
@@ -21,7 +21,7 @@ Kraken directives, so the proof does not see them).
 
 @[expose] public section
 
-namespace LeanX86Asm.Peephole
+namespace X86Asm.Peephole
 
 /-- The first index of every label. -/
 def labelIndex (a : Array Directive) : Std.HashMap Label Nat :=
@@ -120,4 +120,4 @@ def optimise (cfg : Config) (p : _root_.Program) (noJoin : Nat → Bool := fun _
   let pl := plan cfg p noJoin
   if pl.ok cfg p then pl.output else p
 
-end LeanX86Asm.Peephole
+end X86Asm.Peephole

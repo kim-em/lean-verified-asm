@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Imm
+import X86Asm.Decode.Inverse.Imm
 
 /-!
 # The inverse theorem: shared lemmas for the instruction forms
@@ -11,9 +11,9 @@ The `done` checks for a ModRM instruction, the prefix length bound, and the fram
 instructions without a ModRM byte (`plain`) and with the register in the opcode (`withOpReg`).
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-- Inverting a bind, in either its `>>=` or its unfolded `match` form. -/
 theorem bind_ok' {ε α β} {x : Except ε α} {f : α → Except ε β} {b : β}
@@ -148,11 +148,11 @@ theorem inv_opreg {n : NormInstr Value} {wide : Bool} {pfx : Prefixes} {rexW : B
       Option.toList_none, List.length_nil, Field.size_none, List.length_singleton] at h3 ⊢
     omega
 
-end LeanX86Asm.Decode
+end X86Asm.Decode
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 theorem Prefixes.len_std (a o l : Bool) :
     ({ addr32 := a, opsize := o, lock := l } : Prefixes).bytes.length =
@@ -196,4 +196,4 @@ macro "mr_tac" : tactic => `(tactic| (
     | (rw [regGpr_ofReg c _ hsw _ _ hctx.r hctx.needs hctx.high])
     | (rw [regXmm_num c _ hxn _ _ hctx.r]))))
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

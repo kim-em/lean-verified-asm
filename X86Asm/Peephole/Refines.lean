@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Peephole.Planner
-public import LeanX86Asm.Guarded
+public import X86Asm.Peephole.Planner
+public import X86Asm.Guarded
 
 /-!
 # Peephole: the refinement theorem
@@ -32,7 +32,7 @@ assumption that the original's runs terminate.
 
 @[expose] public section
 
-namespace LeanX86Asm.Peephole
+namespace X86Asm.Peephole
 
 open Kraken (Layout WellFormedLayout Labels label!)
 
@@ -431,7 +431,7 @@ theorem Plan.Valid.block_of (hv : pl.Valid cfg p) {k : Nat} (hk : k < p.length) 
     ∃ j, ∃ hj : j < pl.blocks.length, ∃ i, i < pl.blocks[j].src.length ∧
       k = oStart pl.blocks j + i := by
   rw [← hv.src] at hk
-  exact _root_.LeanX86Asm.Peephole.block_of Block.src pl.blocks k hk
+  exact _root_.X86Asm.Peephole.block_of Block.src pl.blocks k hk
 
 theorem Plan.Valid.rw_get (hv : pl.Valid cfg p) {j : Nat} (hj : j < pl.blocks.length)
     {old new : List Kind} (hb : pl.blocks[j] = .rw old new) {i : Nat} (hi : i < old.length) :
@@ -995,4 +995,4 @@ theorem optimise_spec (cfg : Config) (p : _root_.Program) (noJoin : Nat → Bool
   · exact .inr ⟨_, ‹_›, rfl⟩
   · exact .inl rfl
 
-end LeanX86Asm.Peephole
+end X86Asm.Peephole

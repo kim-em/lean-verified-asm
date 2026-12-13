@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import Encoding.Cases
-import LeanX86Asm.Decode.Normalise
+import X86Asm.Decode.Normalise
 
 /-!
 # Round trip: `decode ∘ resolve ∘ encode = normalise`
@@ -15,7 +15,7 @@ to `normalise L pc i`, and the decoded length is the fragment's size.
 
 namespace Encoding
 
-open LeanX86Asm.Encode LeanX86Asm.Decode
+open X86Asm.Encode X86Asm.Decode
 
 def hex (bs : List UInt8) : String :=
   " ".intercalate (bs.map fun b =>

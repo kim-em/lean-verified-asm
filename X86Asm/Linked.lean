@@ -6,8 +6,8 @@ module
 
 public import Kraken.X64.OmniSemantics
 public import Kraken.X64.Sep
-public import LeanX86Asm.Verified
-public import LeanX86Asm.Guarded
+public import X86Asm.Verified
+public import X86Asm.Guarded
 
 /-!
 # Linked fragments: blocks that refer to labels outside themselves
@@ -24,7 +24,7 @@ A `Linked G` fragment is such a block:
   deduplicated constant pool) is emitted once by its owner instead and is not listed here;
 * `externs`: the labels it refers to that are defined elsewhere;
 * `landingPads`: the labels it may reach by an indirect branch that CET tracks, each of which
-  must start with `endbr64` (`Program.checkLandingPads`, in `LeanX86Asm.Program.LandingPads`);
+  must start with `endbr64` (`Program.checkLandingPads`, in `X86Asm.Program.LandingPads`);
 * the contract. The fragment runs inside a link unit `W`, at index `i`, where it sits at the
   layout `lv` the unit induces on it (`Sub prog W i`: its directives are `W`'s from `i`, at the
   same addresses), linked against any symbol resolver `R` (`LRuns R W i`: Kraken's
@@ -53,7 +53,7 @@ actually encoded unit, every reference the contract covers fits its relocation f
 
 **Resolvers.** The contract holds linked against every resolver `R`, so a linked block runs in
 the same execution as code proved with `Link.Runs R` (a GOT load in a PIC body,
-`LeanX86Asm.Link.Chain`). The linked blocks here use no relocation modifiers, and their proofs
+`X86Asm.Link.Chain`). The linked blocks here use no relocation modifiers, and their proofs
 step each instruction under an arbitrary `R`. A closed `Verified` fragment is proved under the
 default resolver only; it runs the same under every resolver when its directives' semantics do
 not depend on the resolver (`ResolverFree`, which holds of every directive without a `.sym`
@@ -71,7 +71,7 @@ contract in a unit `pfx ++ (prog ++ rest)` and `spec_start` at the start of `pro
 
 **Composition.** `Verified.toLinked` views a closed fragment as a linked one, with the same
 precondition and postcondition at the induced layout (it is lifted into the unit with `Sub`
-from `LeanX86Asm.Guarded`), and `Linked.seqWith` runs a falling-through linked fragment and
+from `X86Asm.Guarded`), and `Linked.seqWith` runs a falling-through linked fragment and
 then another one, each at the layout the unit induces on it, from a precondition of the whole
 that gives the first part's precondition and, with its postcondition, the second's (it may
 state the second part's encodability, which no postcondition can give); `Linked.seq` takes the
@@ -84,7 +84,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
-namespace LeanX86Asm
+namespace X86Asm
 
 /-! ## Label addresses and memory images of data -/
 
@@ -133,7 +133,7 @@ def Fits32 (v : Int64) : Prop := -2 ^ 31 ≤ v.toInt ∧ v.toInt < 2 ^ 31
 
 /-- A `%rip`-relative 32-bit displacement to `target`, in an instruction ending at `next`, fits:
 `target - next` is a signed 32-bit value. This is the linker's `R_X86_64_PC32` range check
-(`RelocKind.range`, `Fixup.value` in `LeanX86Asm.Encode.Resolve`) for a displacement that is the
+(`RelocKind.range`, `Fixup.value` in `X86Asm.Encode.Resolve`) for a displacement that is the
 last field of its instruction (its addend is the distance from the field to the end, so
 `S + A - P = target - next`). -/
 def RipFits (target next : Int64) : Prop := Fits32 (target - next)
@@ -474,4 +474,4 @@ def Verified.thenLinked {G : Type} (v : Verified G) (hrf : ResolverFree v.prog) 
   (v.toLinked hrf).seqWith a P hP (v.toLinked_fallsThrough hrf)
     fun lv A g s s' hs hp ha => h lv A g s s' hs hp.2 ha
 
-end LeanX86Asm
+end X86Asm

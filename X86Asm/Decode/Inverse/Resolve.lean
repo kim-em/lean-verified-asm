@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Proofs
+import X86Asm.Decode.Proofs
 
 /-!
 # The inverse theorem: fields and resolution
@@ -25,9 +25,9 @@ The full encode–resolve–decode inverse is proved in two halves, joined here:
 `pc + e.size`) succeeds too and `decodeList` of the resolved bytes gives it back.
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-! ## `Except` -/
 
@@ -68,11 +68,11 @@ theorem signed_of_range (b : Nat) (hb : 0 < b) (x : Int) (h1 : -2 ^ (b - 1) ≤ 
     rw [show b = (b - 1) + 1 by omega, Nat.pow_succ]; push_cast; rw [Int.mul_comm]
   rw [Int.bmod_eq_of_le_mul_two] <;> rw [e] <;> omega
 
-end LeanX86Asm.Decode
+end X86Asm.Decode
 
-namespace LeanX86Asm.Encode
+namespace X86Asm.Encode
 
-open LeanX86Asm.Decode
+open X86Asm.Decode
 
 /-! ## Filling in the fields -/
 
@@ -135,17 +135,17 @@ structure FieldsOK (wide : Bool) (n : NormInstr Value) (e : Encoding) : Prop whe
     SymIn m.disp e.disp ∧ e.disp.size = if wide then 8 else 4
   imm : ∀ v, Arg.imm v ∈ n.args → v.isSym → SymIn v e.imm ∧ ImmWide (immKind n.mnem n.size) e.imm
 
-end LeanX86Asm.Encode
+end X86Asm.Encode
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-! ## Resolution of an encoding -/
 
 /-- The value resolution puts in a field at byte `off` of an instruction of `len` bytes (0 for
 an absent field, the constant for a constant one). -/
-def _root_.LeanX86Asm.Encode.Field.res (L : Kraken.Label → Option Int) (R : SymModifier → Kraken.Label → Option Int)
+def _root_.X86Asm.Encode.Field.res (L : Kraken.Label → Option Int) (R : SymModifier → Kraken.Label → Option Int)
     (pc : Int) (off len : Nat) : Field → Except ResolveError Int
   | .none => .ok 0
   | .const _ c => .ok c
@@ -192,7 +192,7 @@ theorem serialize_resolve {L R pc} {e : Encoding} {bytes : List UInt8}
        exact ⟨x, hx, y, hy, by simp [patch, List.take_append, List.drop_append, leBytes_length, List.drop_eq_nil_of_le, List.take_of_length_le, Nat.add_assoc, Nat.add_sub_cancel_left]⟩)
 
 /-- The symbol value a fixup uses (its address, or the value of its modifier). -/
-def _root_.LeanX86Asm.Encode.Fixup.sval (L : Kraken.Label → Option Int) (R : SymModifier → Kraken.Label → Option Int)
+def _root_.X86Asm.Encode.Fixup.sval (L : Kraken.Label → Option Int) (R : SymModifier → Kraken.Label → Option Int)
     (f : Fixup) : Except ResolveError Int :=
   match f.kind.modifier? with
   | none => match L f.symbol with | some s => pure s | none => throw (.undefined f.symbol)
@@ -378,4 +378,4 @@ theorem resolve_decode {n : NormInstr Value} {e : Encoding} {wide : Bool}
   · rw [decodeList_eq _ (by simp [leBytes_length]; simp [Encoding.size] at hsz; omega)]
     exact hdec dx ix (Field.holds_res hdx) (Field.holds_res hix)
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

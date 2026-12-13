@@ -1,6 +1,6 @@
-name = "lean-x86-64-asm"
+name = "lean-verified-asm"
 version = "0.1.0"
-defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "ElfTests"]
+defaultTargets = ["X86Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "ElfTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -8,12 +8,12 @@ autoImplicit = false
 relaxedAutoImplicit = false
 
 [[lean_lib]]
-name = "LeanX86Asm"
+name = "X86Asm"
 # Every module is built (and audited), whether or not the umbrella imports it.
-globs = ["LeanX86Asm", "LeanX86Asm.+"]
+globs = ["X86Asm", "X86Asm.+"]
 
 [[lean_exe]]
-name = "lean-x86asm"
+name = "lean-verified-asm"
 root = "Main"
 
 [[lean_lib]]

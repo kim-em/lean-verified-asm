@@ -39,7 +39,7 @@ least `minChecked` cases pass `check` and the writer accepts at least `minAccept
 Usage: `disp-sweep OUTDIR`.
 -/
 
-open LeanX86Asm Kraken.X64
+open X86Asm Kraken.X64
 
 namespace DispSweep
 

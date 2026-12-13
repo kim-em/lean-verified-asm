@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Alu
+import X86Asm.Decode.Inverse.Alu
 
 /-!
 # The inverse theorem: branches, the stack and the instructions without operands
@@ -11,9 +11,9 @@ The `encodeBody` arms of the relative and indirect branches, `ret`, `leave`, `pu
 `cbw`/`cwd`, the string instructions, the fixed-opcode instructions, `nop` and `prefetch`.
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-- The inverse for an encoding without fields and an instruction without operands: decoding
 the concrete bytes. -/
@@ -693,4 +693,4 @@ theorem inv_prefetch {bs : BranchSize} {mv : Bool} {pl : PrefetchLevel} {w aw : 
     exact done_modrm hc hctx hrm (by simp) rfl rfl rfl rfl rfl (by simp) (by simp) (by simp)
       _ _ _ rfl _
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

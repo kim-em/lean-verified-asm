@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import LinkSample
 import ElfOut
-import LeanX86Asm.Link.Relocs
-import LeanX86Asm.Interface
+import X86Asm.Link.Relocs
+import X86Asm.Interface
 
 /-!
 # The PIC and interposition harness
@@ -43,7 +43,7 @@ Variant 0 has every combination of kind, binding, visibility and interposer; the
 random. Usage: `pic-harness DIR SEED COUNT` (writes `DIR/v0` … `DIR/v(COUNT-1)`).
 -/
 
-open LeanX86Asm LinkSample
+open X86Asm LinkSample
 
 namespace PicHarness
 

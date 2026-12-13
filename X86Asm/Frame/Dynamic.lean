@@ -8,9 +8,9 @@ import Kraken.Tactics
 import Kraken.SeparationTactics
 import Kraken.X64.Parser
 public import Kraken.X64.Sep
-public import LeanX86Asm.Frame.Spec
-public import LeanX86Asm.Step
-public import LeanX86Asm.Feasibility.JumpTable
+public import X86Asm.Frame.Spec
+public import X86Asm.Step
+public import X86Asm.Feasibility.JumpTable
 
 /-!
 # The dynamic area: contracts
@@ -32,7 +32,7 @@ area.
   changes, so the slot area predicate `S` is untouched by `FrameInvD.dynAllocProg`.
 * `leave_dyn_spec`, `function_correct_dyn`: the epilogue restores `%rsp` from `%rbp`, so the
   composition theorem holds for dynamic frames, with a slot area of any size. The protected
-  form is `function_correct_dyn_sp` in `LeanX86Asm.Frame.Protector`.
+  form is `function_correct_dyn_sp` in `X86Asm.Frame.Protector`.
 -/
 
 open Kraken (WellFormedLayout)
@@ -41,7 +41,7 @@ open Kraken.X64.Stack
 
 @[expose] public section
 
-namespace LeanX86Asm.Frame
+namespace X86Asm.Frame
 
 theorem step1_jcc {W : _root_.Program} [WellFormedLayout W] {k j : Nat} {cc : CondCode}
     {lbl : Kraken.Label} (hk : W[k]? = some (.instr (.regular .W64 .W64 (.jcc cc lbl) false)))
@@ -1072,4 +1072,4 @@ theorem function_correct_dyn (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
     exact Owned.intro hm3 (Int.toBytes_length _ _)
   · exact Clobbers.frame hdisj hQ (Clobbers.agree_union_self (hag3.trans hag4)) hq2
 
-end LeanX86Asm.Frame
+end X86Asm.Frame

@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Call.Properties
+public import X86Asm.Call.Properties
 public import Kraken.X64.Syntax
 
 /-!
@@ -34,9 +34,9 @@ Their contracts are proved in milestone 8; the varargs harness tests them agains
 
 @[expose] public section
 
-namespace LeanX86Asm.Varargs
+namespace X86Asm.Varargs
 
-open LeanX86Asm.Call
+open X86Asm.Call
 
 /-- The size of the register save area: 6 × 8 bytes of INTEGER registers, then 8 × 16 bytes
 of SSE registers. -/
@@ -94,7 +94,7 @@ def Addr.at (a : Addr) (off : Int) : AddrExpr :=
   { base := some (.reg a.base), idx := none, disp := .int64 (Int64.ofInt (a.disp + off)) }
 
 /-- Kraken's register for an INTEGER argument register. -/
-def _root_.LeanX86Asm.Call.Gpr.toReg64 : Gpr → Reg64
+def _root_.X86Asm.Call.Gpr.toReg64 : Gpr → Reg64
   | .rdi => .rdi | .rsi => .rsi | .rdx => .rdx | .rcx => .rcx | .r8 => .r8 | .r9 => .r9
   | .rax => .rax
 
@@ -174,4 +174,4 @@ def start (s : Start) (o : StartOps) : Program :=
     .instr (leaQ (o.save.at 0) o.scratch),
     .instr (storeQ o.scratch (o.va.at regSaveAreaField)) ]
 
-end LeanX86Asm.Varargs
+end X86Asm.Varargs

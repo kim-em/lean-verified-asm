@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Link.Model
+import X86Asm.Link.Model
 
 /-!
 # Lowering: every code model computes the same address
@@ -40,10 +40,10 @@ a binding to another module and a null binding alike. (A PLT call would not: `ld
 of memory is unchanged.
 
 The general- and local-dynamic sequences, which call `__tls_get_addr`, are proved under a
-callee contract in `LeanX86Asm.Link.Tls`.
+callee contract in `X86Asm.Link.Tls`.
 -/
 
-namespace LeanX86Asm.Link
+namespace X86Asm.Link
 
 open Kraken (WellFormedLayout Labels label! label?)
 open LinkModel
@@ -581,4 +581,4 @@ theorem tlsModel_exec (cm : CodeModel) (hcm : cm ≠ .pic) (pre iePic : Bool) :
     cm.tlsModel pre iePic = .localExec ∨ cm.tlsModel pre iePic = .initialExec := by
   cases cm <;> cases pre <;> simp_all [CodeModel.tlsModel]
 
-end LeanX86Asm.Link
+end X86Asm.Link

@@ -8,10 +8,10 @@ Released under the Apache License 2.0; see LICENSE.
 
 The optional CPU features that gate instruction forms. Everything else the library emits is in
 the x86-64 baseline (which includes SSE and SSE2). The command line (`--features=`) and the
-checker (`LeanX86Asm.Check`) share this type.
+checker (`X86Asm.Check`) share this type.
 -/
 
-namespace LeanX86Asm
+namespace X86Asm
 
 /-- Optional CPU features that gate instruction forms. -/
 inductive Feature where
@@ -46,4 +46,4 @@ def Feature.name : Feature → String
 
 instance : ToString Feature := ⟨Feature.name⟩
 
-end LeanX86Asm
+end X86Asm

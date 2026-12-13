@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Block.Spec
-import LeanX86Asm.Program.Check
+import X86Asm.Block.Spec
+import X86Asm.Program.Check
 import Kraken.X64.PrintATT
 
 /-!
@@ -16,7 +16,7 @@ accepted and every rejected one rejected. The GCC-linked harness is `tests/block
 
 namespace BlockTests
 
-open LeanX86Asm LeanX86Asm.Block
+open X86Asm X86Asm.Block
 
 def check (name : String) (ok : Bool) : StateT (Array String) IO Unit :=
   unless ok do modify (·.push name)

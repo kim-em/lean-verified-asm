@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Atomic.Spec
+public import X86Asm.Atomic.Spec
 
 /-!
 # Atomics: 16 bytes with `cmpxchg16b` (opt-in)
@@ -12,7 +12,7 @@ public import LeanX86Asm.Atomic.Spec
 The C11 atomic operations on a 16-byte object at `A = a.val`, 16-byte aligned, inline, for
 targets with the `cx16` feature (`Feature.cx16`). The feature is enforced by the target-aware
 checks, `checkInstr fs` (on each instruction, against the feature set `fs`) and the top-level
-`LeanX86Asm.check t` (which runs it with `t.features`); the structural `Program.check` takes no
+`X86Asm.check t` (which runs it with `t.features`); the structural `Program.check` takes no
 feature set and does not reject `cmpxchg16b`, so a program it accepts can still fault (`#UD`)
 on a CPU without CX16. Every block is built on `lock cmpxchg16b (a)` (SDM Vol. 2A, `CMPXCHG8B/CMPXCHG16B`), which
 compares `%rdx:%rax` with the object, stores `%rcx:%rbx` on a match and otherwise loads the
@@ -20,7 +20,7 @@ object into `%rdx:%rax`; it faults (`#GP`) on an address that is not 16-byte ali
 the object either way.
 
 **These blocks are opt-in** (`inline16 := true` on the checked constructors). The default for
-every 16-byte access is the libatomic call (`LeanX86Asm.Atomic.Lib`, `libCall` with a 16-byte
+every 16-byte access is the libatomic call (`X86Asm.Atomic.Lib`, `libCall` with a 16-byte
 `LibSpec`), as GCC does. The opt-in is correct only when every access to the object, in every
 unit and library, uses an atomic implementation compatible with the inline `lock cmpxchg16b`:
 hardware accesses that are atomic at 16 bytes with respect to it (`lock cmpxchg16b` itself,
@@ -47,7 +47,7 @@ correctness on that basis; under concurrency they can retry any number of times.
 open Kraken (WellFormedLayout)
 open Kraken.X64
 
-namespace LeanX86Asm.Atomic
+namespace X86Asm.Atomic
 
 open Block (Addr get64_set64_self get64_set64_ne linear_at agree_gprs)
 
@@ -970,4 +970,4 @@ def fetchOp16 (op : RmwOp) (a : Addr) (lo hi : Reg64) (retry : Kraken.Label)
   if h : Fetch16Regs a lo hi then return fetch16V op a lo hi retry h
   else .error s!"atomic fetch_{op.name} (16 bytes): the base and operand registers must not be %rax, %rbx, %rcx or %rdx"
 
-end LeanX86Asm.Atomic
+end X86Asm.Atomic

@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Frame
+import X86Asm.Decode.Inverse.Frame
 
 /-!
 # The inverse theorem: immediate fields
@@ -12,9 +12,9 @@ reader of the field gives the value `immVal` assigns, and a symbolic immediate i
 enough for its canonical value.
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-- An immediate `v` of kind `K` encoded as field `f`, read back by `rd`. -/
 structure ImmOK (K : ImmKind) (v : Value) (f : Field) (rd : D Int) : Prop where
@@ -174,4 +174,4 @@ theorem relField_imm {b : Nat} {v : Value} {f : Field} {g : Bool} (hb : b = 1 �
         · right
           exact ⟨hb', hrg (by simp [RelocKind.ofField, RelocKind.range])⟩
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

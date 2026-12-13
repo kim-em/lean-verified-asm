@@ -5,8 +5,8 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import Kraken.X64.OmniSemantics
-public import LeanX86Asm.Feasibility.Seq
-public import LeanX86Asm.Verified
+public import X86Asm.Feasibility.Seq
+public import X86Asm.Verified
 
 /-!
 # Guarded runs: a condition at every executed `call`
@@ -42,7 +42,7 @@ open Kraken (Layout WellFormedLayout Labels label?_isSome_of_mem
 
 @[expose] public section
 
-namespace LeanX86Asm
+namespace X86Asm
 
 /-- `Program.toExecutable` resolves no symbols: its resolver is Kraken's default one, which the
 lemmas stated without a resolver (`Directives.interp_mono`, …) use. -/
@@ -581,4 +581,4 @@ theorem geventuallyUntil_of_interp {p : _root_.Program} [l : WellFormedLayout p]
       rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hz]
       simpa [Directives.interp, hsucc, hsize] using h
 
-end LeanX86Asm
+end X86Asm

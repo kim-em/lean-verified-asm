@@ -2,24 +2,24 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Feature
-import LeanX86Asm.Program.Basic
+import X86Asm.Feature
+import X86Asm.Program.Basic
 
 /-!
 # Command-line options
 
-Parsing of the `lean-x86asm` command line:
+Parsing of the `lean-verified-asm` command line:
 
 ```
-lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
+lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
             [--stack-protector] [--peephole] [--emit=asm|obj]
 ```
 
 The parser is total and pure, so it is tested directly (see `tests/`). The code model is the
-program layer's `LeanX86Asm.CodeModel`; `Main.lean` turns the options into a `Target`.
+program layer's `X86Asm.CodeModel`; `Main.lean` turns the options into a `Target`.
 -/
 
-namespace LeanX86Asm.Cli
+namespace X86Asm.Cli
 
 
 /-- What to write. -/
@@ -42,7 +42,7 @@ structure Options where
 
 /-- The usage text. -/
 def usage : String :=
-  "usage: lean-x86asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...]\n" ++
+  "usage: lean-verified-asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...]\n" ++
   "                   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]\n" ++
   "features: popcnt, lzcnt (abm), bmi1, cx16, adx, bmi2"
 
@@ -105,4 +105,4 @@ def parse (args : List String) : Except String Options := do
            cet := acc.cet, stackProtector := acc.stackProtector, peephole := acc.peephole,
            emit := acc.emit }
 
-end LeanX86Asm.Cli
+end X86Asm.Cli

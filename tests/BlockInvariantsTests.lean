@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Frame.Code
+import X86Asm.Frame.Code
 import Kraken.X64.Parser
 
 /-!
@@ -43,7 +43,7 @@ register, a release from the wrong slot) must each be reported by these checks.
 
 namespace BlockInvariantsTests
 
-open LeanX86Asm LeanX86Asm.Frame
+open X86Asm X86Asm.Frame
 open Kraken.X64.Parser
 
 /-! ## Pseudo-random numbers (xorshift64) -/

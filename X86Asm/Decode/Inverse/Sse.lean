@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Alu
+import X86Asm.Decode.Inverse.Alu
 
 /-!
 # The inverse theorem: SSE forms
@@ -13,9 +13,9 @@ scalars (`cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, `REX.W` for 64 bits). T
 goes through `decode0F` and the mandatory prefix (`Ctx.mand`).
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-- The mandatory-prefix uses of the SSE forms. -/
 def sse_mand : Uses := { opsize := true, rep := true }
@@ -689,4 +689,4 @@ theorem inv_cvtts2si {bs : BranchSize} {mv : Bool} {mn : Mnem} {w aw : Width} {l
     exact done_modrm hc hctx hrm (by simp) rfl rfl rfl rfl rfl (by simp [sse_mand])
       (by simp [sse_mand]) (by simp) _ _ _ rfl _
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

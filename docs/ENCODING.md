@@ -8,8 +8,8 @@ VEX-encoded). The full
 encode–resolve–decode inverse is proved for every family (milestone 8; see *The inverse
 theorem*).
 
-This document describes the x86-64 encoder (`LeanX86Asm.Encode`), the decoder
-(`LeanX86Asm.Decode`), the checker (`LeanX86Asm.Check`) and how they are tested. Everything here
+This document describes the x86-64 encoder (`X86Asm.Encode`), the decoder
+(`X86Asm.Decode`), the checker (`X86Asm.Check`) and how they are tested. Everything here
 is written from the Intel® 64 and IA-32 Architectures SDM, Vol. 2 (instruction format, ModRM/SIB
 tables, opcode tables and appendix A), Kraken, and the GNU `as` manual. GNU `as`, `objdump`,
 `readelf` and `nm` are used only as black boxes in the encoding oracle.
@@ -324,7 +324,7 @@ the first feature of `features i` not in `fs`).
 
 ## The inverse theorem
 
-`LeanX86Asm.Decode.encode_resolve_decode` (`LeanX86Asm/Decode/Inverse/Main.lean`):
+`X86Asm.Decode.encode_resolve_decode` (`X86Asm/Decode/Inverse/Main.lean`):
 
 ```
 encode i bs movabs = .ok f → f.resolve L pc R = .ok bytes →
@@ -457,7 +457,7 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
   `jmp`'s form the one GNU `as` picks; `objdump`'s target address must be the instance's. (`jcc`
   takes only a label in Kraken, so it is checked at its own label, short and near; it shares the
   displacement code with `jmp`.)
-* `LeanX86Asm/Decode/Proofs.lean` proves `Inverts` (`encodeNorm` accepts the normalised
+* `X86Asm/Decode/Proofs.lean` proves `Inverts` (`encodeNorm` accepts the normalised
   instruction, emits no fixups, and `decodeList` of its bytes gives back the instruction and its
   length) for `jcc`, `jmp` and `call` to every in-range constant displacement in both branch
   forms, for the instructions without operands (including `nop` of every length), and for

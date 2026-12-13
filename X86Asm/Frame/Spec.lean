@@ -9,7 +9,7 @@ import Kraken.SeparationTactics
 import Kraken.X64.Parser
 public import Kraken.X64.Sep
 public import Kraken.X64.SysV
-public import LeanX86Asm.Frame.Code
+public import X86Asm.Frame.Code
 
 /-!
 # The prologue and epilogue contracts
@@ -40,9 +40,9 @@ induction on its pages (`probeStep_spec`, `pages_spec`, `probedAlloc_spec`): eac
 rewrites a word of the slot area with its own value, so `enter_spec_gen` holds for every frame
 size. The static theorems (`enter_spec`, `leave_spec`, `function_correct`) are stated for
 `FrameConfig.static` frames (below a page); dynamic frames, of any size, are in
-`LeanX86Asm.Frame.Dynamic`.
+`X86Asm.Frame.Dynamic`.
 
-Not proved, but generated (`LeanX86Asm.Frame.Code`) and tested by the frames harness:
+Not proved, but generated (`X86Asm.Frame.Code`) and tested by the frames harness:
 realignment for over-aligned slots.
 -/
 
@@ -53,7 +53,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
-namespace LeanX86Asm.Frame
+namespace X86Asm.Frame
 
 /-- The 8 bytes at `a` hold `v`. -/
 abbrev Slot (v : UInt64) (a : BitVec 64) : Mem 64 → Prop :=
@@ -1446,4 +1446,4 @@ def leaveVerified (c : CheckedFrameConfig) (hst : c.cfg.static = true) : Verifie
 example : FrameConfig.static
     { saved := [.rbx, .r12], framePointer := true, slots := [{ size := 24 }] } = true := by
   decide
-end LeanX86Asm.Frame
+end X86Asm.Frame

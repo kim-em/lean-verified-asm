@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm
+import X86Asm
 import Kraken.X64.Parser
 
 /-!
@@ -25,7 +25,7 @@ import Kraken.X64.Parser
   the rules.
 -/
 
-open LeanX86Asm LeanX86Asm.Peephole
+open X86Asm X86Asm.Peephole
 open Kraken.X64.Parser
 
 namespace PeepholeTests

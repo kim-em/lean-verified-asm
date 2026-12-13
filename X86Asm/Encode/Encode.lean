@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Encode.NormInstr
-import LeanX86Asm.Encode.Format
+import X86Asm.Encode.NormInstr
+import X86Asm.Encode.Format
 
 /-!
 # Encoding normalised instructions
@@ -13,13 +13,13 @@ opcode tables of the Intel SDM, Vol. 2 (chapters 3–4 and appendix A) and the M
 Vol. 2A, §2.1.5 and §2.2.1. `docs/ENCODING.md` lists the forms, the canonical choice made for
 each, and the alternatives.
 
-`encodeNorm` accepts only canonical `NormInstr`s (see `LeanX86Asm.Encode.NormInstr`), so that the
+`encodeNorm` accepts only canonical `NormInstr`s (see `X86Asm.Encode.NormInstr`), so that the
 decoder can invert it: non-canonical sizes, operand orders, prefixes and immediate
-representations are rejected rather than silently normalised. `LeanX86Asm.Encode.lower`
+representations are rejected rather than silently normalised. `X86Asm.Encode.lower`
 produces canonical instructions from Kraken's.
 -/
 
-namespace LeanX86Asm.Encode
+namespace X86Asm.Encode
 
 /-- The form of a branch to a label or a relative target: `short` (`rel8`) or `near`
 (`rel32`). `call` is always near and `jrcxz` always short. -/
@@ -789,4 +789,4 @@ def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
   encodeChecks i
   encodeBody bs i movabs
 
-end LeanX86Asm.Encode
+end X86Asm.Encode

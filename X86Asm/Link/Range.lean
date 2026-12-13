@@ -2,12 +2,12 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Link.Model
+import X86Asm.Link.Model
 
 /-!
 # Range: the relocations the code model allows are representable
 
-The encoder's `Fixup.value L pc f R` (in `LeanX86Asm.Encode.Resolve`) is the static linker's
+The encoder's `Fixup.value L pc f R` (in `X86Asm.Encode.Resolve`) is the static linker's
 arithmetic: `S + A`, or `S + A - P` for the PC-relative kinds, with `S` the symbol's binding or
 its modifier's value, and an overflow error when the result does not fit the field
 (`RelocKind.range`). With the link model's values (`LinkModel.symValue`, the binding, and
@@ -25,12 +25,12 @@ its modifier's value, and an overflow error when the result does not fit the fie
 * `Fixup.value_ok`: then every fixup of a `kindOk` kind resolves, without overflow, to its
   exact value.
 
-`LeanX86Asm.Link.Relocs` connects this to the program: the link checker reports every emitted
+`X86Asm.Link.Relocs` connects this to the program: the link checker reports every emitted
 relocation (the encoder's fixups, and the data words') that is not `kindOk`, so a checked
 program's relocations are representable (`Program.relocs_ok`).
 -/
 
-namespace LeanX86Asm
+namespace X86Asm
 
 open Encode
 
@@ -197,4 +197,4 @@ theorem Fixup.value_ok {M : Link.LinkModel} {cm : CodeModel} {lo : Int} {a : Nat
     have := modValue_window hsm rfl hS; unfold InWindow at this hP
     rw [signed_eq_of_small (by omega) (by omega), ite_eq_left ⟨by omega, by omega⟩]
 
-end LeanX86Asm
+end X86Asm

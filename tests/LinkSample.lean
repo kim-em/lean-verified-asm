@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Program.CodeModel
-import LeanX86Asm.Program.Print
+import X86Asm.Program.CodeModel
+import X86Asm.Program.Print
 
 /-!
 # Code-model sample programs
@@ -22,7 +22,7 @@ library's global symbols; `harness cm true` instead leaves the executables' impo
 which the linker must also reject (`-z text`, or a relocation it cannot use).
 -/
 
-open LeanX86Asm
+open X86Asm
 
 namespace LinkSample
 

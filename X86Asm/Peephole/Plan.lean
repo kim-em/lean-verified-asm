@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Peephole.Basic
+public import X86Asm.Peephole.Basic
 public import Std.Data.HashSet.Lemmas
 public import Std.Data.HashMap
 
@@ -40,7 +40,7 @@ functions; a Kraken program on its own gets none of them by default.
 
 @[expose] public section
 
-namespace LeanX86Asm.Peephole
+namespace X86Asm.Peephole
 
 
 
@@ -322,4 +322,4 @@ structure Plan where
 /-- The program a plan produces. -/
 def Plan.output (pl : Plan) : _root_.Program := pl.blocks.flatMap Block.tgt
 
-end LeanX86Asm.Peephole
+end X86Asm.Peephole

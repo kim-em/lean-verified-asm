@@ -38,7 +38,7 @@ address of the next instruction). Kraken's semantics computes both in 64 bits; t
 (and the encoder) rejects programs that violate them. The proof does not use the second.
 -/
 
-namespace LeanX86Asm.Feasibility.JumpTable
+namespace X86Asm.Feasibility.JumpTable
 
 /-- The dispatch sequence: the index is in `%rax`, `%rcx` is scratch. -/
 def dispatch : Program := ⸨prog|
@@ -314,4 +314,4 @@ theorem clangSwitch_dispatch [l : WellFormedLayout clangSwitch] (i : Nat) (hi : 
         ⟨s, clangSwitch.toExecutable.startAddr⟩ :=
   @dispatch_correct clangCases clangLabels l i hi (by decide) (by decide) R s
 
-end LeanX86Asm.Feasibility.JumpTable
+end X86Asm.Feasibility.JumpTable

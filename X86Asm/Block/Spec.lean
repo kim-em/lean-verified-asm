@@ -6,7 +6,7 @@ module
 
 public import Kraken.X64.Sep
 public import Kraken.X64.Stack
-public import LeanX86Asm.Block.Code
+public import X86Asm.Block.Code
 import all Kraken.Mem
 import all Kraken.Separation
 
@@ -51,7 +51,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
-namespace LeanX86Asm.Block
+namespace X86Asm.Block
 
 /-- Close `P m` from `h : Q m` when `P` and `Q` are the same separating conjunction up to
 associativity and commutativity. -/
@@ -1280,4 +1280,4 @@ def copy (a : CopyArgs) : Except String (Verified CopyGhost) :=
 def set (a : SetArgs) : Except String (Verified SetGhost) :=
   if h : a.ok = true then .ok (setVerified a h) else .error ("; ".intercalate a.errors)
 
-end LeanX86Asm.Block
+end X86Asm.Block

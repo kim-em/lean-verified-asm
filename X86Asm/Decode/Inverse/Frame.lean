@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Operand
+import X86Asm.Decode.Inverse.Operand
 
 /-!
 # The inverse theorem: instruction frames
@@ -17,9 +17,9 @@ The parts every family shares:
 * `done_fill`: the decoder's final checks pass, and give `n` back.
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-! ## The instruction-wide checks -/
 
@@ -154,7 +154,7 @@ theorem rexOf_ok {w r x b needs high : Bool} {rex : Option Rex}
     simp [h1, h2, h3, h4, h5]
 
 /-- The decoding context of an encoding. -/
-def _root_.LeanX86Asm.Encode.Encoding.ctx (e : Encoding) : Ctx := ⟨e.pfx, e.rex⟩
+def _root_.X86Asm.Encode.Encoding.ctx (e : Encoding) : Ctx := ⟨e.pfx, e.rex⟩
 
 /-- The relaxable GOT relocations of `withModRM`. -/
 def gotFix (opsize : Bool) (opcode : List UInt8) (reg : Nat) (rex : Option Rex) : Field → Field
@@ -330,4 +330,4 @@ theorem inv_modrm {n : NormInstr Value} {wide : Bool} {pfx : Prefixes} {rexW : B
       omega
     omega
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

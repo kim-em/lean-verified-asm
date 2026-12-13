@@ -2,22 +2,22 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm
+import X86Asm
 
-open LeanX86Asm LeanX86Asm.Cli
+open X86Asm X86Asm.Cli
 
 /-!
-# `lean-x86asm`
+# `lean-verified-asm`
 
 ```
-lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
+lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
             [--stack-protector] [--peephole] [--emit=asm|obj]
 ```
 
 Reads a program in the JSON format (`docs/ASM.md`, "JSON"), checks it for the target the
-options describe (`LeanX86Asm.check`), runs the peephole pass under `--peephole`
-(`LeanX86Asm.peephole`; `docs/ASM.md`, "The peephole pass"), and writes GNU `as` source
-(`LeanX86Asm.print`), or with `--emit=obj` an ELF relocatable object (`LeanX86Asm.encodeObject`,
+options describe (`X86Asm.check`), runs the peephole pass under `--peephole`
+(`X86Asm.peephole`; `docs/ASM.md`, "The peephole pass"), and writes GNU `as` source
+(`X86Asm.print`), or with `--emit=obj` an ELF relocatable object (`X86Asm.encodeObject`,
 recording the working directory as the compilation directory of the line information, as `as`
 does).
 
@@ -43,7 +43,7 @@ default disposition the kernel terminates the process with `SIGXFSZ` instead, as
 program.
 -/
 
-/-- The exit codes of `lean-x86asm`. -/
+/-- The exit codes of `lean-verified-asm`. -/
 inductive ExitCode where
   | ok | usage | unsupported | badInput | rejected | writeFailed
 
@@ -56,7 +56,7 @@ def unsupportedOptions (_ : Options) : List String :=
   []
 
 /-- The target the options describe. -/
-def LeanX86Asm.Cli.Options.target (o : Options) : Target :=
+def X86Asm.Cli.Options.target (o : Options) : Target :=
   { codeModel := o.codeModel, features := o.features, cet := o.cet,
     stackProtector := o.stackProtector }
 
@@ -79,12 +79,12 @@ def run (args : List String) : IO ExitCode := do
     return .ok
   match parse args with
   | .error e =>
-    IO.eprintln s!"lean-x86asm: {e}\n{usage}"
+    IO.eprintln s!"lean-verified-asm: {e}\n{usage}"
     return .usage
   | .ok opts =>
     let unsupported := unsupportedOptions opts
     unless unsupported.isEmpty do
-      for u in unsupported do IO.eprintln s!"lean-x86asm: not yet supported: {u}"
+      for u in unsupported do IO.eprintln s!"lean-verified-asm: not yet supported: {u}"
       return .unsupported
     let bytes ← try
         if (← System.FilePath.metadata opts.input).type != .file then
@@ -92,19 +92,19 @@ def run (args : List String) : IO ExitCode := do
         some <$> IO.FS.readBinFile opts.input
       catch _ => pure none
     let some bytes := bytes
-      | IO.eprintln s!"lean-x86asm: '{opts.input}' is not a readable file"; return .usage
+      | IO.eprintln s!"lean-verified-asm: '{opts.input}' is not a readable file"; return .usage
     let some text := String.fromUTF8? bytes
-      | IO.eprintln s!"lean-x86asm: {opts.input}: invalid JSON: the input is not UTF-8"
+      | IO.eprintln s!"lean-verified-asm: {opts.input}: invalid JSON: the input is not UTF-8"
         return .badInput
     match Program.fromJsonString text with
     | .error e =>
-      IO.eprintln s!"lean-x86asm: {opts.input}: {e}"
+      IO.eprintln s!"lean-verified-asm: {opts.input}: {e}"
       return .badInput
     | .ok p =>
       match check opts.target p with
       | .error errs =>
-        for e in errs do IO.eprintln s!"lean-x86asm: {opts.input}: {e}"
-        IO.eprintln s!"lean-x86asm: {errs.size} error(s); no output written"
+        for e in errs do IO.eprintln s!"lean-verified-asm: {opts.input}: {e}"
+        IO.eprintln s!"lean-verified-asm: {errs.size} error(s); no output written"
         return .rejected
       | .ok c =>
         let c := if opts.peephole then peephole c else c
@@ -115,7 +115,7 @@ def run (args : List String) : IO ExitCode := do
             match encodeObject c (some cwd.toString) with
             | .ok b => pure (some b)
             | .error e =>
-              IO.eprintln s!"lean-x86asm: {opts.input}: {e}"
+              IO.eprintln s!"lean-verified-asm: {opts.input}: {e}"
               return .rejected
         try
           match obj with
@@ -123,7 +123,7 @@ def run (args : List String) : IO ExitCode := do
           | none => writeOutput opts.output (print c)
           return .ok
         catch e =>
-          IO.eprintln s!"lean-x86asm: cannot write '{opts.output}': {e}"
+          IO.eprintln s!"lean-verified-asm: cannot write '{opts.output}': {e}"
           return .writeFailed
 
 def main (args : List String) : IO UInt32 := do

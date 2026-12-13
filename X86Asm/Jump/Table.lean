@@ -4,9 +4,9 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Linked
-public import LeanX86Asm.Program.LandingPads
-import LeanX86Asm.Feasibility.JumpTable
+public import X86Asm.Linked
+public import X86Asm.Program.LandingPads
+import X86Asm.Feasibility.JumpTable
 import Kraken.Tactics
 import Kraken.SeparationTactics
 
@@ -16,7 +16,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
-namespace LeanX86Asm.Jump
+namespace X86Asm.Jump
 
 /-! ## Register-file lemmas for a symbolic register -/
 
@@ -35,7 +35,7 @@ def _root_.MachineData.withReg (s : MachineData) (r : Reg64) (v : BitVec 64) : M
 theorem get_low64 (s : Reg64s) (r : Reg64) : s.get (.low r .W64) = s.get64 r := by
   simp [Reg64s.get, Reg.base, Reg.offset, BitVec.take, BitVec.drop]
 
-theorem _root_.LeanX86Asm.Clobbers.Agree.withReg {c : Clobbers} {s s' : MachineData} {r : Reg64}
+theorem _root_.X86Asm.Clobbers.Agree.withReg {c : Clobbers} {s s' : MachineData} {r : Reg64}
     (h : c.Agree s s') (hr : r ∈ c.gprs) {v : BitVec 64} : c.Agree s (s'.withReg r v) := by
   obtain ⟨g, v', f, d, fs, gs⟩ := h
   refine ⟨fun r' hr' => ?_, v', f, d, fs, gs⟩
@@ -610,4 +610,4 @@ def tableChecked (form : Form) (cet : Cet) (jt dflt : Kraken.Label) (cases : Lis
     checked_runs Rs form jt dflt cases r cet (by have := hs.1; omega) W i hsub.get A hres R s
       hs.2.2.2
 
-end LeanX86Asm.Jump
+end X86Asm.Jump

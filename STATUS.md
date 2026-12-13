@@ -23,7 +23,7 @@
   too. No CPU feature is needed (SSE2 is baseline).
   - **Proved:** `encode_resolve_decode` covers them: `sse_opP` and `inv_sseOp` with the
     `F3`/`F2` prefix, and `inv_cvtsi2s`, `inv_cvtts2si` (`Decode/Inverse/Sse.lean`);
-    `encodeBody_inverse` splits on 69 arms. `LeanX86Asm.Feasibility.Float`: `addsd` (register
+    `encodeBody_inverse` splits on 69 arms. `X86Asm.Feasibility.Float`: `addsd` (register
     and constant-pool source) and `addss`, over `%xmm0`–`%xmm15` (`ConstPool.LegacyXmm`), put
     the lean-x86-float sum in the low lane and keep the rest of the register; `cvttsd2si %xmm0, %eax` gives `n`, with bits 63:32 of `%rax`
     zero, when the C conversion `(int32_t) d` is defined with value `n`. These hold in the
@@ -64,7 +64,7 @@
 
 - **Milestone 9: the verified peephole pass** (branch `m9-peephole`; `docs/ASM.md`, "The
   peephole pass"; Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 9"):
-  - **The pass:** `LeanX86Asm.peephole : CheckedProgram → (cfg := {}) → CheckedProgram`
+  - **The pass:** `X86Asm.peephole : CheckedProgram → (cfg := {}) → CheckedProgram`
     (`--peephole`; `emit … (peephole := true)`): every code chunk (Kraken directives, `.loc`
     and `.cfi` between `.align` items), through `Peephole.optimise`, then `check` again; the
     input unchanged when the program is refused (`peepholeEscapes`) or the result fails `check`. `Config.abiFlags`
@@ -163,9 +163,9 @@
     address-taken code (the whole program is refused, by design).
 - **Milestone 12: direct ELF object output** (branch `m12-elf`; `docs/ASM.md`, "Direct ELF
   output"; no Kraken gaps found):
-  - **Writer:** `Program.encodeObject` (`LeanX86Asm.Elf.Object`, with `Elf.Bytes`,
-    `Elf.Format` and `Elf.Dwarf`), `LeanX86Asm.encodeObject`/`emitObject` for checked
-    programs, and `lean-x86asm --emit=obj`. It writes an ELF64 x86-64 relocatable object:
+  - **Writer:** `Program.encodeObject` (`X86Asm.Elf.Object`, with `Elf.Bytes`,
+    `Elf.Format` and `Elf.Dwarf`), `X86Asm.encodeObject`/`emitObject` for checked
+    programs, and `lean-verified-asm --emit=obj`. It writes an ELF64 x86-64 relocatable object:
     - sections, including custom, TLS and mergeable ones, `.note.GNU-stack` and the CET
       property note;
     - the symbol and string tables, with binding, visibility, type, size and local commons;
@@ -373,7 +373,7 @@
 
 - **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
   API", "The CLI"):
-  - **JSON format, version 1** (`LeanX86Asm.Json.*`): `Program.toJson`/`fromJson` and
+  - **JSON format, version 1** (`X86Asm.Json.*`): `Program.toJson`/`fromJson` and
     `toJsonString`/`fromJsonString` for `Program x86_64`, every section, symbol, item, CFI
     directive and `.loc`, and every Kraken `Operation`/`AvxOperation` constructor with its
     operands and `ConstExpr` (sym modifiers included). Unknown versions, formats,
@@ -383,7 +383,7 @@
     (and `X64.decInstr_encInstr` for every instruction), at the `Lean.Json` level. The text
     layer (Lean core's JSON printer/parser) is tested on generated programs covering every
     constructor (`tests/JsonTests.lean`, in `lake test`).
-  - **Phase-safe API** (`LeanX86Asm.Interface`): `Target` (code model, features, CET and its
+  - **Phase-safe API** (`X86Asm.Interface`): `Target` (code model, features, CET and its
     landing pads, initial-exec TLS in PIC, stack protector), `check : Target → Program x86_64 →
     Except (Array Error) CheckedProgram` (structural checker, instruction checker, `jrcxz`
     reach bounded at the largest layout, link checker, CET: code addresses must name their
@@ -391,7 +391,7 @@
     address-taken code label), `print`, `emit`, `emitJson`. `CheckedProgram` has a private
     constructor and carries the proof; lemmas `wellFormed`, `checkLink`, `instr_ok`,
     `branchRange`, `landingPads`, `namedCodeAddresses`, `check_ok_iff`.
-  - **CLI** `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
+  - **CLI** `lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
     [--stack-protector] [--peephole] [--emit=asm|obj]`: the whole pipeline; documented exit
     codes 0–5; no option gives "not yet supported" any more (exit 2 is kept for options to
     come; `--peephole` landed in milestone 9, `--stack-protector` in milestone 11 and
@@ -410,20 +410,20 @@
     trip, the nesting limit, exact integers, version refusal, diagnostics, determinism and
     constant-pool label order. `tests/cli-smoke.sh`: exit codes, and the peephole rewrites in both the
     `--peephole` source and the `--emit=obj --peephole` object.
-- Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
+- Kraken program types and printer via `import X86Asm.Kraken` (this PR): Kraken's
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
   (`3c7208bc7`).
   The structured program type with sections and symbols is below.
 - Program layer (milestone 4 part 1, PR #4), documented in `docs/ASM.md`:
-  `LeanX86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
+  `X86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
   table with binding/visibility/type/definition), `Names` (validity, quoting, `LabelGen` local
-  labels), `x86_64 : Arch` (`LeanX86Asm.Program.X86`: rendering hooks, operand-form checks,
+  labels), `x86_64 : Arch` (`X86Asm.Program.X86`: rendering hooks, operand-form checks,
   `Item.symModified` for `@GOTPCREL`/TLS data words), `Program.print : Program A →
   PrintOptions → String` (GNU `as` source with `.note.GNU-stack` and the optional CET/IBT note),
   `Program.check : Program A → List CheckError` (structural checks).
 - Code models and link model (milestone 4 part 2, branch `m4-link`), documented in `docs/ASM.md`:
   `CodeModel.access`/`tlsModel` and the emitters `CodeModel.dataAddr`, `dataLoad`, `call`,
-  `funcAddr`, `tlsAddr` (`LeanX86Asm.Program.CodeModel`: direct, PC-relative, or through the
+  `funcAddr`, `tlsAddr` (`X86Asm.Program.CodeModel`: direct, PC-relative, or through the
   GOT, calls included; local-exec, initial-exec, general- and local-dynamic TLS),
   `Program.checkCodeModel` (the code-model rules: no direct references to preemptible, common or
   undefined weak symbols, no absolute references in PIE/PIC code or read-only data, dynamic
@@ -432,27 +432,27 @@
   initial-exec form, local-dynamic only in shared libraries, no dynamic TLS for undefined weak
   symbols, the dynamic TLS sequences, `@PLT` only on branches to present symbols) and
   `Program.checkLink` (also the emitted relocations);
-  `LeanX86Asm.Link.LinkModel` (bindings and interposition including TLS, GOT, PLT entries, TLS
+  `X86Asm.Link.LinkModel` (bindings and interposition including TLS, GOT, PLT entries, TLS
   blocks, the Kraken `SymbolResolver`), the lowering theorems for every destination register
   (`Link.dataAddr_correct`, `dataLoad_correct`, `call_correct`, `funcAddr_correct`,
   `tlsAddr_static_correct`) and the range theorem for emitted relocations
-  (`LeanX86Asm.Program.relocs_ok`); the link oracle (`tests/link-oracle.sh`, including the
+  (`X86Asm.Program.relocs_ok`); the link oracle (`tests/link-oracle.sh`, including the
   executables against a provider library, with no copy relocations) and a mutation check of
   the rules (`tests/link-mutations.py`, nightly). Undefined weak thread-local symbols are
   rejected (no sound access sequence), and narrow branches whose range the checker cannot bound
   are over-rejected.
 
 - **The shared System V argument classifier** (branch `m5-calls`, milestone 5):
-  `LeanX86Asm.Call.Types` (`CType` with explicit layout, `Layout.struct`/`Layout.union`; Lean
-  core only), `LeanX86Asm.Call.Classify` (`Call.classifyType : CType → List ArgClass`,
+  `X86Asm.Call.Types` (`CType` with explicit layout, `Layout.struct`/`Layout.union`; Lean
+  core only), `X86Asm.Call.Classify` (`Call.classifyType : CType → List ArgClass`,
   `Call.classify : Signature → List CType → CallLayout` with per-argument registers or stack
-  slots, return locations, hidden return pointer, `%al`), `LeanX86Asm.Call.Properties`
+  slots, return locations, hidden return pointer, `%al`), `X86Asm.Call.Properties`
   (no register twice, ≤ 6 INTEGER / ≤ 8 SSE, stack slots aligned and disjoint).
-  `LeanX86Asm.Call.Varargs`: save-area and `va_list` layout, `Varargs.Start.ofSignature`,
+  `X86Asm.Call.Varargs`: save-area and `va_list` layout, `Varargs.Start.ofSignature`,
   and the `Varargs.spill` and `Varargs.start` instruction sequences. See `docs/CALLS.md`.
 
-- Frames (milestone 5, `import LeanX86Asm.Frame.Spec` and `LeanX86Asm.Frame.Body`; see `docs/FRAMES.md`):
-  - `LeanX86Asm.Verified` provides `Clobbers`, `Fragment` (a program, CFI and clobbers) and
+- Frames (milestone 5, `import X86Asm.Frame.Spec` and `X86Asm.Frame.Body`; see `docs/FRAMES.md`):
+  - `X86Asm.Verified` provides `Clobbers`, `Fragment` (a program, CFI and clobbers) and
     `Verified G` (a fragment with a pre and post, label-closed, with a `FragmentSpec` at every
     layout). It also has the `seq`/`seqFrame` composition lemmas and
     `FragmentSpec.seq`/`seq_exit`.
@@ -469,8 +469,8 @@
     (a call from the body meets the callee's aligned `SysV.Call`), are proved for every
     static config: below a page, no realignment, no dynamic area, any callee-saved set, with
     or without a frame pointer, red zone or not.
-  - `function_correct_grun` (`LeanX86Asm.Frame.Body`, with guarded runs from
-    `LeanX86Asm.Guarded`): the procedure inside a whole program (with the procedures it
+  - `function_correct_grun` (`X86Asm.Frame.Body`, with guarded runs from
+    `X86Asm.Guarded`): the procedure inside a whole program (with the procedures it
     calls), for any body with a guarded run (`GRun`) from the frame invariant to the frame
     invariant. Calls go through `call_rule`, against the callee's contract in the whole
     program up to the first state at the return address with the post-return `%rsp`
@@ -481,7 +481,7 @@
     than `f - after_current_instruction` and integer displacements (`normTarget`). Every
     `call` executed has
     `%rsp ≡ 0 (mod 16)`. `function_correct_calls` is the form for bodies built from
-    call-free segments and calls (`PartsSpec`). `LeanX86Asm.Frame.CallExample` proves a
+    call-free segments and calls (`PartsSpec`). `X86Asm.Frame.CallExample` proves a
     procedure that spills its argument across a call to a local helper, one that calls
     through `call *(%rax)`, and one that calls on one side of a `je` only.
   - Realignment, probed frames of a page or more and the CFI are unverified (TODO,
@@ -489,8 +489,8 @@
     proved in milestone 11 (above).
 
 - Encoder, decoder and checker (milestone 3; scalar SSE above):
-  `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
-  `LeanX86Asm.Decode.decode`, `LeanX86Asm.Check.checkInstr`; every integer family including
+  `X86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
+  `X86Asm.Decode.decode`, `X86Asm.Check.checkInstr`; every integer family including
   `bt`/`bts`/`btr` and `notrack`, the legacy SSE moves and packed operations, and the GOT, PLT
   and TLS relocations (`@GOTPCREL` as `GOTPCREL`/`GOTPCRELX`/`REX_GOTPCRELX` like GNU `as`,
   `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`); forms and rejection rules in
@@ -503,7 +503,7 @@ fragment (refers to outside labels: tables, pool entries, case labels), with exp
 clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/ASM.md`,
 "Building blocks". Kraken gaps found: `docs/KRAKEN.md`, "Kraken gaps found by milestone 6" (a summary and three sections).
 
-- **Block copy and set** (`import LeanX86Asm.Block.Spec`; see `docs/ASM.md`,
+- **Block copy and set** (`import X86Asm.Block.Spec`; see `docs/ASM.md`,
   "Block.copy and Block.set"). `Block.copy : CopyArgs → Except String (Verified CopyGhost)`
   and `Block.set : SetArgs → Except String (Verified SetGhost)` take a known size and
   alignment between `disp(%base)` operands. Below `repThreshold` (default 128) they emit an
@@ -527,7 +527,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
 - **Jump tables, the constant pool and linked fragments** (`docs/ASM.md`, "Linked
   fragments", "Jump.table", "Const.loadFloat and the constant pool"):
   - **Proved.**
-    - `LeanX86Asm.Linked`: `Linked G`, building blocks that refer to labels outside themselves
+    - `X86Asm.Linked`: `Linked G`, building blocks that refer to labels outside themselves
       (externs, out-of-line `DataBlock`s, label addresses from a `Resolves` hypothesis, memory
       images as explicit `DataImage` conjuncts), with a contract at every position of every
       unit (`Sub prog W i`), whose assertions see the layout the unit induces on the fragment,
@@ -566,7 +566,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
       against C (all three code models, with and without CET); deduplication by section sizes;
       no `TEXTREL`; the absolute form fails to link with `-z text`.
     - Bits 511:128 being preserved is proved, but not tested (the harness is SSE-only).
-    - `Const.zero` (`xorps %xmm, %xmm`; `LeanX86Asm/Const/Zero.lean`): `Const.zero_spec`, bits
+    - `Const.zero` (`xorps %xmm, %xmm`; `X86Asm/Const/Zero.lean`): `Const.zero_spec`, bits
       127:0 cleared, 511:128 and everything else (flags included) unchanged, which is
       `FloatConst.Loaded` for +0.0 at either width (`zero_loaded`); a closed, resolver-free
       `Verified` fragment, linked by `Const.zeroLinked` (`Verified.toLinked`).
@@ -579,8 +579,8 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
       core); `Program.check` rejects duplicate labels.
     - Proofs of the linked blocks are by hand-stepping, not `kstep` (Kraken cannot step a
       symbolic register or position).
-- **Builtins and Select** (`import LeanX86Asm.Builtin.Spec`,
-  `LeanX86Asm.Select.Spec`; see `docs/ASM.md`, "Builtins" and "Select"):
+- **Builtins and Select** (`import X86Asm.Builtin.Spec`,
+  `X86Asm.Select.Spec`; see `docs/ASM.md`, "Builtins" and "Select"):
   - `Builtin.bswap` (16 bits by `rolw $8`, 32/64 by `bswap`), `Builtin.clz`/`ctz` (by
     `lzcnt`/`tzcnt` under the `lzcnt`/`bmi1` features, else by `bsr`/`bsf` + `cmovz` with a
     scratch register), 16/32/64 bits, defined result `w` at zero; `Builtin.trap` (`ud2`);
@@ -596,7 +596,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     composable contract is terminal (`Builtin.Terminal`, `trapTerminal`, `Verified.seqTerminal`,
     `Terminal.run_in`: the run reaches the `ud2`, where it faults). `clz`/`ctz` reject `%rsp` as
     the baseline scratch register.
-  - `Builtin.fabs`/`fneg` (`LeanX86Asm/Builtin/Float.lean`), `float` and `double`: the mask
+  - `Builtin.fabs`/`fneg` (`X86Asm/Builtin/Float.lean`), `float` and `double`: the mask
     built in a scratch GPR (`movl`/`movq` of an immediate, `bswapq` for the 64-bit masks), moved
     to a scratch `%xmm` (`movd`/`movq`) and applied with `andps`/`andpd`/`xorps`/`xorpd`. No
     memory, labels or flags. Proved (`fabs_spec`, `fneg_spec`, for every register choice with
@@ -604,7 +604,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     `x &&& absMask` or `x ^^^ signMask`; the low lane loses or flips its sign bit
     (`absValue_lane`, `negValue_lane`); bits 511:128 kept; only `tmp`, the scratch and the
     destination change. The checked constructors reject `%rsp` and scratch = destination.
-  - `LeanX86Asm.Step`: lemmas stepping register-to-register instructions with symbolic
+  - `X86Asm.Step`: lemmas stepping register-to-register instructions with symbolic
     registers (including `movd`/`movq` into `%xmm` and the four SSE bitwise forms used), for
     later blocks.
   - Tested by `lake test` and `tests/builtins/run.sh` (GCC-linked: GCC's builtins, C ternaries
@@ -646,7 +646,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   `encode i bs movabs = .ok f` and `f.resolve L pc R = .ok bytes`, then `normalise L pc i bs
   movabs R = .ok n'` and `decodeList bytes = .ok (n', bytes.length)`, for every instruction,
   layout, address and modifier resolution; `checkInstr_resolve_decode` for the checker. `encodeBody_inverse`
-  covers all 69 `encodeBody` arms: 68 per-form theorems (`LeanX86Asm/Decode/Inverse/`), and the
+  covers all 69 `encodeBody` arms: 68 per-form theorems (`X86Asm/Decode/Inverse/`), and the
   final, always-failing arm closed by contradiction, over shared lemmas for
   prefixes, REX, ModRM/SIB/displacements, immediates and relocation fields. Only `propext`,
   `Classical.choice` and `Quot.sound`. See `docs/ENCODING.md`, "The inverse theorem".
@@ -668,7 +668,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
 Specified in `docs/ASM.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KRAKEN.md`,
 "Kraken gaps found by milestone 10".
 
-- **Atomics** (`import LeanX86Asm.Atomic.Spec`, `.Wide`, `.Lib`; `LeanX86Asm.Link.LibAtomic`).
+- **Atomics** (`import X86Asm.Atomic.Spec`, `.Wide`, `.Lib`; `X86Asm.Link.LibAtomic`).
   C11 load, store, exchange, read-modify-write (add, sub, and, or, xor, nand, result used or
   not), compare-exchange (strong and weak) at 1, 2, 4 and 8 bytes, with every memory order
   C11 allows (`Order`); `Atomic.fence`. Every 16-byte access goes through libatomic by default
@@ -686,10 +686,10 @@ Specified in `docs/ASM.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KR
   each entry point's behaviour an explicit callee contract that appears only as the premise of
   an inner implication and starts with what the entry point requires (16-byte alignment; the
   generic operands as long as the size argument), which the call is shown to establish.
-- **`Tls.address`** (`LeanX86Asm.Tls`): local-exec, initial-exec (`iePic` opt-in under `pic`),
+- **`Tls.address`** (`X86Asm.Tls`): local-exec, initial-exec (`iePic` opt-in under `pic`),
   general- and local-dynamic by code model and preemptibility; an undefined weak (possibly
   absent) thread-local symbol is rejected. Static models proved against the link model; dynamic
-  ones at the call boundary (`LeanX86Asm.Link.CallOut`): the code reaches `__tls_get_addr` in a
+  ones at the call boundary (`X86Asm.Link.CallOut`): the code reaches `__tls_get_addr` in a
   System V entry state with `%rdi` at the GOT pair, and every return state satisfying its ABI
   contract (`TlsGetAddrRet`, a premise, not a hypothesis) gives the symbol's address;
   `tlsGetAddrRet_exists` and `sampleModel_hyps` show the hypotheses can hold. These are
@@ -733,7 +733,7 @@ Notes for consumers:
   16-byte blocks only if every access to the object, in every unit and library, uses an atomic
   implementation compatible with the inline `lock cmpxchg16b` (16-byte atomic hardware
   accesses, not necessarily that opcode): racing them with a lock-based libatomic tears or loses
-  updates. The CX16 feature is enforced by the target-aware `checkInstr`/`LeanX86Asm.check`,
+  updates. The CX16 feature is enforced by the target-aware `checkInstr`/`X86Asm.check`,
   not by the structural `Program.check`.
 - The dynamic TLS models and the libatomic calls are calls: align `%rsp` to 16, expect every
   caller-saved register clobbered, declare `__tls_get_addr` (`Access.symbols`) or the libatomic
@@ -760,20 +760,23 @@ Notes for consumers:
   `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
   (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
   `nopalign` (8); the checker rejects those forms.
-- Milestone 2's three feasibility theorems are proved (`LeanX86Asm/Feasibility/`); the
+- Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); the
   integration gate waits on kim-em/lean-verified-c-compiler#2.
 
 ## Notes for consumers
 
-- **Renamed.** The repository is now `kim-em/lean-verified-asm` (formerly
-  `kim-em/lean-x86-64-asm`; GitHub redirects the old URL). The Lake package name
-  (`lean-x86-64-asm`), the module prefix (`LeanX86Asm`) and the CLI (`lean-x86asm`) are
-  unchanged for now. **Planned breaking change** (milestone 13, after the open x86-64
-  milestones merge): the package, still one Lake dependency, is renamed
-  `lean-verified-asm` and its code splits into three libraries, `VerifiedAsm` (core),
-  `X86Asm` (today's `LeanX86Asm`) and `AArch64Asm`, so consumers update one dependency
-  and their imports; the CLI becomes `lean-verified-asm`, and the CLI and JSON gain a target. AArch64 becomes a first-class
-  target (PLAN change in PR #11, awaiting human review).
+- **Renamed (milestone 13.1, breaking).** The repository is `kim-em/lean-verified-asm`
+  (formerly `kim-em/lean-x86-64-asm`; GitHub redirects the old URL). The Lake package is now
+  `lean-verified-asm` (was `lean-x86-64-asm`): a consumer's `[[require]]` needs
+  `name = "lean-verified-asm"`. The library and module prefix are `X86Asm` (was
+  `LeanX86Asm`; every module and namespace renamed one for one, so `LeanX86Asm.Foo.bar` is
+  now `X86Asm.Foo.bar`), and the CLI is `lean-verified-asm` (was `lean-x86asm`). Open branches
+  can apply the same rename with `scripts/m13-rename.sed` (usage in the file). Unchanged: the
+  JSON format name `lean-x86-64-asm` and version 1 (a new version comes with `--target`,
+  milestone 13.8), and the `LXA_*` environment variables of the harnesses. **Still planned**
+  (later steps of milestone 13): the shared code moves to a core library `VerifiedAsm`, beside
+  `X86Asm` and an empty `AArch64Asm`, so consumers update their imports again for the moved
+  modules; the CLI and JSON gain a target. AArch64 becomes a first-class target.
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the
@@ -805,7 +808,7 @@ Notes for consumers:
   values differ: a code pointer whose target moved is covered by an informal argument (used
   only as a branch or call target and naming a label, it reaches the corresponding code), not
   by the theorem.
-- `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
+- `Call.classify` (`X86Asm.Call.Classify`, types in `X86Asm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and
   stack offsets (relative to `%rsp` at the `call`) from the `CallLayout`. It matches GCC 12
@@ -822,14 +825,14 @@ Notes for consumers:
   functions) is not covered yet. Both the classifier and the frame emitter are now on this
   branch; wiring the frame emitter into the calls harness is still to do.
 
-- **Objects without `as`:** `lean-x86asm input.json -o out.o --emit=obj` (or
-  `LeanX86Asm.emitObject`/`encodeObject`) writes the relocatable object directly. It links like
+- **Objects without `as`:** `lean-verified-asm input.json -o out.o --emit=obj` (or
+  `X86Asm.emitObject`/`encodeObject`) writes the relocatable object directly. It links like
   `as`'s object for the same source (`docs/ASM.md`, "Direct ELF output"). Pass `compDir` from
   Lean to record a compilation directory in the line information.
 - **Targeting the library from another language**: write the JSON format (`docs/ASM.md`,
   "JSON"; `schema/program.schema.json`; `tests/json/valid/hello.json` is a complete example)
-  and run `lean-x86asm input.json -o out.s` with the target's flags; exit code 4 lists every
-  checker error with its JSON path. From Lean, call `LeanX86Asm.check`/`print` (or `emit`)
+  and run `lean-verified-asm input.json -o out.s` with the target's flags; exit code 4 lists every
+  checker error with its JSON path. From Lean, call `X86Asm.check`/`print` (or `emit`)
   with a `Target`. Integers in the JSON are exact: do not round 64-bit values through
   doubles.
 - The SHSTK and stack-protector checks trust that `__stack_chk_fail` binds to the C runtime's

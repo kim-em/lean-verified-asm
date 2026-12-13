@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Select
-public import LeanX86Asm.Builtin.Spec
+public import X86Asm.Select
+public import X86Asm.Builtin.Spec
 
 /-!
 # Select: the contracts
@@ -34,7 +34,7 @@ theorem CondCode.negate_interp (cc : CondCode) (f : StatusFlags) :
   obtain ⟨cf, pf, af, zf, sf, of⟩ := f
   cases cc <;> cases cf <;> cases pf <;> cases zf <;> cases sf <;> cases of <;> rfl
 
-namespace LeanX86Asm.Select
+namespace X86Asm.Select
 
 open Regs Builtin
 open Feasibility.ConstPool (LegacyXmm)
@@ -123,4 +123,4 @@ def xmm (cc : CondCode) (dst src : LegacyXmm) (skip : Kraken.Label) : Verified U
     exact List.Subset.refl _
   spec l _ := @xmm_spec cc dst.1 src.1 skip l
 
-end LeanX86Asm.Select
+end X86Asm.Select

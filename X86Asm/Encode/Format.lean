@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Encode.Basic
+import X86Asm.Encode.Basic
 
 /-!
 # The instruction format
@@ -17,7 +17,7 @@ or `notrack`, `0x67`, `0x66`, `lock` (`0xF0`), then `0xF2`/`0xF3` (a `rep` prefi
 prefix), immediately followed by REX (if any) and the opcode.
 -/
 
-namespace LeanX86Asm.Encode
+namespace X86Asm.Encode
 
 /-- `0xF2` or `0xF3`: a `rep` prefix, or the mandatory prefix of an SSE or counting opcode. -/
 inductive RepPfx where
@@ -170,4 +170,4 @@ def Encoding.serialize (e : Encoding) : Fragment :=
   { bytes := e.head ++ e.disp.bytes ++ e.imm.bytes
     fixups := e.disp.fixups dOff len ++ e.imm.fixups iOff len }
 
-end LeanX86Asm.Encode
+end X86Asm.Encode

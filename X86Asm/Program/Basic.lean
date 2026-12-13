@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Kraken
+public import X86Asm.Kraken
 
 /-!
 # Assembly programs
@@ -14,13 +14,13 @@ items: Kraken directives (instructions, labels, bytes and symbolic data words) p
 things Kraken's `Directive` lacks — zero fill, alignment, debug line information and CFI.
 
 The layer is parametrised by an `Arch`, which supplies the instruction and constant types and
-their rendering and checks. Only `x86_64` (over `Kraken.X64`, in `LeanX86Asm.Program.X86`)
+their rendering and checks. Only `x86_64` (over `Kraken.X64`, in `X86Asm.Program.X86`)
 exists so far. See `docs/ASM.md` for the full description.
 -/
 
 @[expose] public section
 
-namespace LeanX86Asm
+namespace X86Asm
 
 /-- Symbol binding (`.globl`, `.weak`, or neither). -/
 inductive Binding where
@@ -359,4 +359,4 @@ def instr (i : A.Instr) : Item A := .kraken (.instr i)
 
 end Item
 
-end LeanX86Asm
+end X86Asm

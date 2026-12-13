@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm
+import X86Asm
 import Encoding.Cases
 import JumpSample
 import ProgramTests
@@ -24,7 +24,7 @@ import ProgramTests
   use, duplicates sharing the first label.
 -/
 
-open LeanX86Asm LeanX86Asm.Const JumpSample
+open X86Asm X86Asm.Const JumpSample
 
 namespace JsonTests
 
@@ -252,10 +252,15 @@ def splitJrcxz : Program x86_64 :=
 
 def failures : List String := Id.run do
   let mut out := []
-  -- Diagnostics drop namespace qualifiers, but not inside the program's names.
-  for (k, want) in [(ErrorKind.undefinedReference "LeanX86Asm.there",
+  -- Diagnostics drop namespace qualifiers, but not inside the program's names: names starting
+  -- with the namespace prefix `X86Asm.`, and the prefix before milestone 13's rename.
+  for (k, want) in [(ErrorKind.undefinedReference "X86Asm.there",
+                     "undefinedReference \"X86Asm.there\""),
+                    (.missingLandingPad "a\"X86Asm.b", "missingLandingPad \"a\\\"X86Asm.b\""),
+                    (.undefinedReference "LeanX86Asm.there",
                      "undefinedReference \"LeanX86Asm.there\""),
-                    (.missingLandingPad "a\"LeanX86Asm.b", "missingLandingPad \"a\\\"LeanX86Asm.b\"")] do
+                    (.missingLandingPad "a\"LeanX86Asm.b",
+                     "missingLandingPad \"a\\\"LeanX86Asm.b\"")] do
     unless k.describe == want do out := out ++ [s!"describe: {k.describe}"]
   -- Names in short-branch diagnostics are quoted and escaped.
   let msg := toString (Error.branchRange (.item 0 0) "a\"b\nc" none)

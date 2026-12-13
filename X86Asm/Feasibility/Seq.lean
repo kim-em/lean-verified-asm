@@ -19,7 +19,7 @@ open Kraken (Layout WellFormedLayout)
 
 @[expose] public section
 
-namespace LeanX86Asm.Feasibility
+namespace X86Asm.Feasibility
 
 variable {Instr Const : Type}
 
@@ -98,4 +98,4 @@ theorem Eventually.lift_right {p₁ p₂ : Program} [l : WellFormedLayout (p₁ 
   rw [← h0]
   exact this
 
-end LeanX86Asm.Feasibility
+end X86Asm.Feasibility

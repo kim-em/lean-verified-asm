@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Program.X86
-public import LeanX86Asm.Program.Check
+public import X86Asm.Program.X86
+public import X86Asm.Program.Check
 public import Std.Data.HashMap.Lemmas
 
 /-!
@@ -105,13 +105,13 @@ data word (`Ref`) is classified by its field; the rules are:
 
 `@GOTPCREL` is allowed everywhere. The rules are about references as written; the relocations
 actually emitted are checked against the same code model by `Program.checkLink`
-(`LeanX86Asm.Link.Relocs`). The structural checker (`Program.check`) is a
+(`X86Asm.Link.Relocs`). The structural checker (`Program.check`) is a
 separate pass; these rules assume it holds.
 -/
 
 @[expose] public section
 
-namespace LeanX86Asm
+namespace X86Asm
 
 /-- Kraken code: directives over Kraken's x86-64 instructions and constants. -/
 abbrev Code := List (Kraken.Directive _root_.Instr _root_.ConstExpr)
@@ -747,4 +747,4 @@ def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool :
 def Program.codeModelOk (p : Program x86_64) (cm : CodeModel) (iePic : Bool := false) : Bool :=
   (p.checkCodeModel cm iePic).isEmpty
 
-end LeanX86Asm
+end X86Asm

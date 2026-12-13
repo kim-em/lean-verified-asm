@@ -28,7 +28,7 @@ The pool's bytes being in memory at the label's address is an explicit hypothesi
 sections, so the pool sits in the code, behind a `jmp`.
 -/
 
-namespace LeanX86Asm.Feasibility.ConstPool
+namespace X86Asm.Feasibility.ConstPool
 
 -- `kstep` does not unfold SSE/AVX instructions on this Kraken.
 attribute [kstep] AvxOperation.interp MachineData.movScalar
@@ -156,4 +156,4 @@ theorem constLoad_correct (r : LegacyXmm) (c : Int64)
         s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) :=
   @constLoadAt_correct r.1 c l R
 
-end LeanX86Asm.Feasibility.ConstPool
+end X86Asm.Feasibility.ConstPool

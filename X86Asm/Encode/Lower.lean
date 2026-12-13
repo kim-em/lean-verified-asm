@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Encode.Encode
+import X86Asm.Encode.Encode
 
 /-!
 # From Kraken instructions to normalised instructions, and `encode`
@@ -28,7 +28,7 @@ canonical normalised form:
 `encode bs i` is `lower` followed by `encodeNorm bs` and `Encoding.serialize`.
 -/
 
-namespace LeanX86Asm.Encode
+namespace X86Asm.Encode
 
 /-- A field value, from a constant expression. -/
 def cexpr (e : ConstExpr) : Except EncodeError Value := Value.ofConstExpr e
@@ -321,4 +321,4 @@ def encode (i : Instr) (bs : BranchSize := .near) (movabs : Bool := false) :
   let e ← encodeNorm bs n movabs
   return e.serialize
 
-end LeanX86Asm.Encode
+end X86Asm.Encode

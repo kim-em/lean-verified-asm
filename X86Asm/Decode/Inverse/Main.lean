@@ -2,12 +2,12 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Mov
-import LeanX86Asm.Decode.Inverse.Mov2
-import LeanX86Asm.Decode.Inverse.Group
-import LeanX86Asm.Decode.Inverse.Branch
-import LeanX86Asm.Decode.Inverse.Bmi2
-import LeanX86Asm.Check
+import X86Asm.Decode.Inverse.Mov
+import X86Asm.Decode.Inverse.Mov2
+import X86Asm.Decode.Inverse.Group
+import X86Asm.Decode.Inverse.Branch
+import X86Asm.Decode.Inverse.Bmi2
+import X86Asm.Check
 
 /-!
 # The inverse theorem
@@ -18,9 +18,9 @@ the length of the bytes: `encode_resolve_decode`. The per-form halves are in the
 `Inverse` files; `encodeBody_inverse` puts them together.
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 theorem mov_rm_r_wide {mv : Bool} {w aw : Width} {lk rp nt : Bool} {dst : Arg Value} {s : RegW}
     (hx : ∀ m, dst = Arg.mem m → False) :
@@ -151,4 +151,4 @@ theorem checkInstr_resolve_decode {fs : FeatureSet} {i : Instr} {bs : BranchSize
     ∃ n', normalise L pc i bs mv R = .ok n' ∧ decodeList bytes = .ok (n', bytes.length) :=
   encode_resolve_decode ((checkInstr_ok_iff fs i bs mv f).mp h).1 hr
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

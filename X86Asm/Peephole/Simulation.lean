@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Peephole.Refines
+public import X86Asm.Peephole.Refines
 
 /-!
 # Peephole: the simulation
@@ -39,7 +39,7 @@ accesses), so the statement is about the runs between stops.
 
 @[expose] public section
 
-namespace LeanX86Asm.Peephole
+namespace X86Asm.Peephole
 
 open Kraken (Layout WellFormedLayout Labels label!)
 
@@ -402,4 +402,4 @@ theorem simulation (hok : pl.ok cfg p = true) {j : Nat} (hj : j ≤ pl.blocks.le
 
 end Simulation
 
-end LeanX86Asm.Peephole
+end X86Asm.Peephole

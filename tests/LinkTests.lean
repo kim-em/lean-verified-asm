@@ -3,22 +3,22 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import LinkSample
-import LeanX86Asm.Program.Check
-import LeanX86Asm.Encode.Lower
-import LeanX86Asm.Link.Relocs
+import X86Asm.Program.Check
+import X86Asm.Encode.Lower
+import X86Asm.Link.Relocs
 
 /-!
 # Unit tests of the code-model layer
 
 `#guard`s on access selection, the emitted text, the code-model checker, and the agreement of
 the checker's relocation kinds (`Ref.kind?`) with the encoder's fixups. They run at build time
-(`lake build LinkTests`). This module must not import `LeanX86Asm.Link.Lowering`, whose proofs
+(`lake build LinkTests`). This module must not import `X86Asm.Link.Lowering`, whose proofs
 pin the emitted sequences: `tests/link-mutations.py` mutates the emitters and needs `LinkTests`
 to compile and fail a `#guard`. The proof-level chaining tests are in `tests/ChainTests.lean`.
 The link oracle (`tests/link-oracle.sh`) assembles, links and runs the samples.
 -/
 
-open LeanX86Asm LinkSample
+open X86Asm LinkSample
 
 /-! ## Access and TLS model selection -/
 

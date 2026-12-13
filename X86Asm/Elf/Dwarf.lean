@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Elf.Format
-public import LeanX86Asm.Program.Basic
+public import X86Asm.Elf.Format
+public import X86Asm.Program.Basic
 
 /-!
 # Unwind and line information
@@ -40,7 +40,7 @@ call frame information) and the x86-64 psABI (*Unwind Table*, `.eh_frame`):
 
 @[expose] public section
 
-namespace LeanX86Asm.Elf
+namespace X86Asm.Elf
 
 /-- A section built here: its contents and relocations. -/
 structure DebugSection where
@@ -373,4 +373,4 @@ def lineSections (files : List String) (compDir : Option String) (seqs : List Se
   debugLine files seqs ::
     compileUnit (files.head?.getD "") compDir (seqs.map fun s => (s.sec, s.size))
 
-end LeanX86Asm.Elf
+end X86Asm.Elf

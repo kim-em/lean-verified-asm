@@ -2,9 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Encode.Resolve
-import LeanX86Asm.Program.CodeModel
-import LeanX86Asm.Link.Kraken
+import X86Asm.Encode.Resolve
+import X86Asm.Program.CodeModel
+import X86Asm.Link.Kraken
 
 /-!
 # The link model
@@ -36,9 +36,9 @@ object refers to, once the image is linked and loaded:
   `__tls_get_addr` takes. `Wf.tls_static` says the two views agree for static TLS.
 
 `LinkModel.resolver` gives Kraken's `SymbolResolver`, so linked code is specified with
-`LinkedFragmentSpec M.resolver` (see `LeanX86Asm.Link.Lowering`), and `LinkModel.symValue` and
+`LinkedFragmentSpec M.resolver` (see `X86Asm.Link.Lowering`), and `LinkModel.symValue` and
 `LinkModel.modValue` give the encoder's `Fragment.resolve` the values a static linker would
-patch in (see `LeanX86Asm.Link.Range` for representability).
+patch in (see `X86Asm.Link.Range` for representability).
 
 The loader assumptions — the image is mapped as laid out (Kraken's layout), the GOT and TLS
 `GOT` entries are filled before code runs, `fsBase` is the thread pointer and the TCB
@@ -46,7 +46,7 @@ self-pointer is in place — are separation-logic predicates and hypotheses of t
 that need them, not consequences of the model.
 -/
 
-namespace LeanX86Asm.Link
+namespace X86Asm.Link
 
 
 
@@ -228,4 +228,4 @@ def TcbSelf (tp : Int64) : DataMem → Prop :=
 
 end LinkModel
 
-end LeanX86Asm.Link
+end X86Asm.Link

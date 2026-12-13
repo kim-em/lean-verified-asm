@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Builtin.Spec
-public import LeanX86Asm.Feasibility.ConstPool
+public import X86Asm.Builtin.Spec
+public import X86Asm.Feasibility.ConstPool
 
 /-!
 # `fabs` and `fneg`
@@ -45,11 +45,11 @@ the NaN with its sign cleared, `fneg` flips the sign of a NaN, of an infinity an
 -/
 
 open Kraken (WellFormedLayout)
-open LeanX86Asm.Feasibility.ConstPool (LegacyXmm)
+open X86Asm.Feasibility.ConstPool (LegacyXmm)
 
 @[expose] public section
 
-namespace LeanX86Asm.Builtin
+namespace X86Asm.Builtin
 
 open Regs
 
@@ -327,4 +327,4 @@ def fneg (fw : FloatWidth) (dst : LegacyXmm) (tmp : Reg64) (scr : LegacyXmm) :
   else if h : scr.1 ≠ dst.1 then .ok (fnegVerified fw dst tmp scr h)
   else .error "fneg: the vector scratch register is the destination"
 
-end LeanX86Asm.Builtin
+end X86Asm.Builtin

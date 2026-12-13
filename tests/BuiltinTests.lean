@@ -2,12 +2,12 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Builtin.Spec
-import LeanX86Asm.Builtin.Float
-import LeanX86Asm.Const.Zero
-import LeanX86Asm.Select.Spec
-import LeanX86Asm.Check
-import LeanX86Asm.Program.Print
+import X86Asm.Builtin.Spec
+import X86Asm.Builtin.Float
+import X86Asm.Const.Zero
+import X86Asm.Select.Spec
+import X86Asm.Check
+import X86Asm.Program.Print
 
 /-!
 # Unit tests of the builtins, `fabs`/`fneg`, `Const.zero` and Select
@@ -20,7 +20,7 @@ The printed instructions, the instruction checker's verdicts (feature gating of 
 
 namespace BuiltinTests
 
-open LeanX86Asm
+open X86Asm
 
 def check (name : String) (ok : Bool) : StateT (Array String) IO Unit :=
   unless ok do modify (·.push name)

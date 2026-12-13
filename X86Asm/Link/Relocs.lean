@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Link.Range
-import LeanX86Asm.Encode.Lower
+import X86Asm.Link.Range
+import X86Asm.Encode.Lower
 
 /-!
 # Relocations: the checked program's emitted relocations are representable
@@ -29,7 +29,7 @@ property of the relocations actually emitted, so this file connects the two:
   `Program.instr_relocs_ok` restates it for an instruction's encoded fragment.
 -/
 
-namespace LeanX86Asm
+namespace X86Asm
 
 open Encode
 
@@ -182,4 +182,4 @@ theorem Program.instr_relocs_ok {p : Program x86_64} {cm : CodeModel} {iePic : B
       .ok (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0)) :=
   Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hsm pc hP hA hS
 
-end LeanX86Asm
+end X86Asm

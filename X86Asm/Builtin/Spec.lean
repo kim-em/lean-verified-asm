@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Step
-public import LeanX86Asm.Guarded
+public import X86Asm.Step
+public import X86Asm.Guarded
 
 /-!
 # Builtins: the contracts
@@ -41,7 +41,7 @@ open Kraken (WellFormedLayout)
 
 @[expose] public section
 
-namespace LeanX86Asm.Builtin
+namespace X86Asm.Builtin
 
 open Regs
 
@@ -448,7 +448,7 @@ theorem Terminal.run_in {G : Type} (t : Terminal G) {W : _root_.Program} [WellFo
   exact ⟨hat.sub hsub, hp, ha⟩
 
 /-- **A `Verified` fragment, then a terminal one.** -/
-def _root_.LeanX86Asm.Verified.seqTerminal {G : Type} (a : Verified G) (t : Terminal G)
+def _root_.X86Asm.Verified.seqTerminal {G : Type} (a : Verified G) (t : Terminal G)
     (h : ∀ (l : WellFormedLayout (a.prog ++ t.prog)) (g : G) (s s' : MachineData),
       a.pre (layoutLeft l) g s → a.post (layoutLeft l) g s s' → a.clobbers.Agree s s' →
         t.pre (layoutRight l) g s') : Terminal G where
@@ -472,4 +472,4 @@ def _root_.LeanX86Asm.Verified.seqTerminal {G : Type} (a : Verified G) (t : Term
     rintro st ⟨hat, s', hp, ha, htp, hta⟩
     exact ⟨hat.sub (Sub.right a.prog t.prog), ⟨s', hp, ha, htp⟩, ha.trans hta⟩
 
-end LeanX86Asm.Builtin
+end X86Asm.Builtin

@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Interface
-import LeanX86Asm.Jump.Table
+import X86Asm.Interface
+import X86Asm.Jump.Table
 import Kraken.X64.Parser
 
 /-!
@@ -27,7 +27,7 @@ build fails the test (it is not replaced by an empty program).
 
 namespace HardeningTests
 
-open LeanX86Asm LeanX86Asm.Frame
+open X86Asm X86Asm.Frame
 open Kraken.X64.Parser
 
 abbrev T := StateT (Array String) IO

@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Encode.Format
+import X86Asm.Encode.Format
 
 /-!
 # Resolving fixups
@@ -19,7 +19,7 @@ symbol is undefined or a value overflows its field. A layout pass will use it fo
 local labels; tests use it to compare resolved bytes with resolved instructions.
 -/
 
-namespace LeanX86Asm.Encode
+namespace X86Asm.Encode
 
 /-- Why a fixup can't be applied. -/
 inductive ResolveError where
@@ -88,4 +88,4 @@ def Fragment.resolve (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment)
   f.fixups.foldlM (fun bs x => do
     return patch bs x.offset (leBytes x.kind.bytes (← x.value L pc R))) f.bytes
 
-end LeanX86Asm.Encode
+end X86Asm.Encode

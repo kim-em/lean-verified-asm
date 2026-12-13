@@ -10,7 +10,7 @@ import Kraken.X64.Parser
 public import Kraken.X64.Sep
 public import Kraken.X64.OmniSemantics
 public import Kraken.X64.SysV
-public import LeanX86Asm.Feasibility.Seq
+public import X86Asm.Feasibility.Seq
 
 /-!
 # A frame-pointer prologue and epilogue, composed with an abstract body
@@ -54,7 +54,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
-namespace LeanX86Asm.Feasibility.Frame
+namespace X86Asm.Feasibility.Frame
 
 /-- Save `%rbp` and `%rbx`, set up `%rbp`, and reserve `N` bytes of locals. -/
 def prologue (N : Nat) : Program := ⸨prog|
@@ -394,4 +394,4 @@ example [WellFormedLayout (frameFn 8 incBody)] (R : Mem 64 → Prop) (ra : Int64
       ⟨t, (frameFn 8 incBody).toExecutable.startAddr⟩ :=
   incFn_correct 8 0 rfl (by decide) (by decide) R ra t hcall
 
-end LeanX86Asm.Feasibility.Frame
+end X86Asm.Feasibility.Frame

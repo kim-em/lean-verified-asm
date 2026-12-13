@@ -6,13 +6,13 @@ module
 
 import Kraken.Tactics
 import Kraken.SeparationTactics
-public import LeanX86Asm.Frame.Spec
-public import LeanX86Asm.Guarded
+public import X86Asm.Frame.Spec
+public import X86Asm.Guarded
 
 /-!
 # Structured bodies: aligned at every call
 
-`function_correct` (in `LeanX86Asm.Frame.Spec`) constrains only the body's end states, and is
+`function_correct` (in `X86Asm.Frame.Spec`) constrains only the body's end states, and is
 about the procedure alone. This module puts the procedure in a whole program, with the
 procedures it calls, and covers every call:
 
@@ -41,7 +41,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
-namespace LeanX86Asm.Frame
+namespace X86Asm.Frame
 
 /-- The condition at every call: `%rsp` is 16-byte aligned. -/
 abbrev RspAligned (s : MachineData) : Prop := s.regs.rsp.toBitVec.toNat % 16 = 0
@@ -588,4 +588,4 @@ theorem CallGuard.aligned {e : Executable} {st : MachineState}
     st.data.regs.rsp.toBitVec.toNat % 16 = 0 :=
   h c hc hcall
 
-end LeanX86Asm.Frame
+end X86Asm.Frame

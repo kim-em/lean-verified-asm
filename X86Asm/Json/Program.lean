@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Json.X86
-public import LeanX86Asm.Program.X86
+public import X86Asm.Json.X86
+public import X86Asm.Program.X86
 public import Lean.Data.Json.Parser
 public import Lean.Data.Json.Printer
 
@@ -14,14 +14,14 @@ public import Lean.Data.Json.Printer
 
 `Program.toJson : Program x86_64 → Json` and `Program.fromJson : Json → Except String
 (Program x86_64)` encode a whole program: format tag and version, architecture, source files,
-symbols and sections with their items (instructions via `LeanX86Asm.Json.X86`). The format is
+symbols and sections with their items (instructions via `X86Asm.Json.X86`). The format is
 described in `docs/ASM.md` ("JSON") and by the JSON Schema `schema/program.schema.json`.
 
 * **Versioning.** The top-level object carries `"format": "lean-x86-64-asm"` and
   `"version": 1` (`formatVersion`). A decoder refuses any other version with a clear error
   before looking at anything else, so a newer file is never half-read.
 * **Round trip.** `Program.fromJson (Program.toJson p) = .ok p` for every program
-  (`LeanX86Asm.JsonFmt.fromJson_toJson`, in `LeanX86Asm.Json.RoundTrip`). The encoder writes
+  (`X86Asm.JsonFmt.fromJson_toJson`, in `X86Asm.Json.RoundTrip`). The encoder writes
   every field, and data as raw bytes; the decoder also accepts the shorthands listed in
   `docs/ASM.md` (optional fields with defaults, and data items `int`, `float32`, `float64`,
   `string` and `cstring`, which are the `Item` constructors of the same names).
@@ -30,14 +30,14 @@ described in `docs/ASM.md` ("JSON") and by the JSON Schema `schema/program.schem
   `sections[0].items[3].instr: mov: dst: "rax" is not a 32-bit general-purpose register`.
 
 Decoding checks only what the types need. Symbol resolution, operand legality and everything
-else are `check`'s job (`LeanX86Asm.Interface`), which every decoded program goes through.
+else are `check`'s job (`X86Asm.Interface`), which every decoded program goes through.
 -/
 
 @[expose] public section
 
 open Lean
 
-namespace LeanX86Asm.JsonFmt
+namespace X86Asm.JsonFmt
 
 open X64
 
@@ -129,7 +129,7 @@ def encSymbol (s : Symbol) : Json :=
        ("definition", opt encDefinition s.definition)]
 
 /-- A program as JSON (format version `formatVersion`). -/
-def _root_.LeanX86Asm.Program.toJson (p : Program x86_64) : Json :=
+def _root_.X86Asm.Program.toJson (p : Program x86_64) : Json :=
   obj [("format", .str formatName), ("version", nat formatVersion), ("arch", .str "x86_64"),
        ("files", arr (p.files.map .str)), ("symbols", arr (p.symbols.map encSymbol)),
        ("sections", arr (p.sections.map encSection))]
@@ -258,7 +258,7 @@ def checkVersion (j : Json) : Except String Unit := do
     throw s!"unsupported format version {v}: this decoder reads version {formatVersion} only"
 
 /-- The decoder, with errors as `withCtx` paths (see `Program.fromJson`). -/
-def _root_.LeanX86Asm.Program.fromJsonRaw (j : Json) : Except String (Program x86_64) := do
+def _root_.X86Asm.Program.fromJsonRaw (j : Json) : Except String (Program x86_64) := do
   checkVersion j
   checkKeys j ["format", "version", "arch", "files", "symbols", "sections"]
   let arch ← fieldAs j "arch" getStr
@@ -269,7 +269,7 @@ def _root_.LeanX86Asm.Program.fromJsonRaw (j : Json) : Except String (Program x8
 
 /-- Decode a program (see `Program.toJson`), refusing unknown versions (`checkVersion`). Errors
 are `path: message`. -/
-def _root_.LeanX86Asm.Program.fromJson (j : Json) : Except String (Program x86_64) :=
+def _root_.X86Asm.Program.fromJson (j : Json) : Except String (Program x86_64) :=
   (Program.fromJsonRaw j).mapError renderError
 
 /-- The deepest nesting of arrays and objects that `Json.parse` (and so `fromJsonString`)
@@ -292,17 +292,17 @@ def textDepth (s : String) : Nat :=
 /-- The program as JSON text: pretty-printed, keys in sorted order, so equal programs give
 byte-identical text. A program whose JSON nests deeper than `maxNesting` (a data word with a
 very deeply nested expression) is refused, since `fromJsonString` could not read it back. -/
-def _root_.LeanX86Asm.Program.toJsonString (p : Program x86_64) : Except String String :=
+def _root_.X86Asm.Program.toJsonString (p : Program x86_64) : Except String String :=
   let j := p.toJson
   let d := textDepth j.compress
   if d ≤ maxNesting then .ok (j.pretty ++ "\n")
   else .error s!"the JSON nests {d} levels deep; the JSON parser reads at most {maxNesting}"
 
 /-- Parse and decode JSON text. -/
-def _root_.LeanX86Asm.Program.fromJsonString (s : String) : Except String (Program x86_64) := do
+def _root_.X86Asm.Program.fromJsonString (s : String) : Except String (Program x86_64) := do
   let j ← match Json.parse s with
     | .ok j => pure j
     | .error e => throw s!"invalid JSON: {e}"
   Program.fromJson j
 
-end LeanX86Asm.JsonFmt
+end X86Asm.JsonFmt

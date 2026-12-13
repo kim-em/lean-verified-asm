@@ -7,7 +7,7 @@ import Lean
 /-!
 # Audit of forbidden constructs in theorem dependencies
 
-For every declaration in a module under the requested roots (default `LeanX86Asm.*`) — every
+For every declaration in a module under the requested roots (default `X86Asm.*`) — every
 theorem, and also every definition, since building blocks carry their proofs in definitions —
 walk the transitive closure of constants its type and value mention, and report:
 
@@ -20,7 +20,7 @@ walk the transitive closure of constants its type and value mention, and report:
 It also reports any constant *declared* in this repository that is an axiom or carries
 `@[extern]`/`@[implemented_by]`.
 
-Usage: `lake exe audit [--theorems-only] [Module ...]` (defaults to `LeanX86Asm`).
+Usage: `lake exe audit [--theorems-only] [Module ...]` (defaults to `X86Asm`).
 `--theorems-only` walks the dependencies of theorems only; it is for test code, which may
 run Kraken's runtime parser. Exit code 1 on failure.
 -/
@@ -89,7 +89,7 @@ open Audit in
 unsafe def main (args : List String) : IO UInt32 := do
   let theoremsOnly := args.contains "--theorems-only"
   let args := args.filter (· != "--theorems-only")
-  let mods := if args.isEmpty then [`LeanX86Asm] else args.map String.toName
+  let mods := if args.isEmpty then [`X86Asm] else args.map String.toName
   -- Declarations are audited when their module shares a root with a requested module.
   let roots := mods.map Name.getRoot
   initSearchPath (← findSysroot)

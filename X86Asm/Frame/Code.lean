@@ -4,16 +4,16 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Frame.Layout
-public import LeanX86Asm.Verified
-public import LeanX86Asm.Program.CodeModel
+public import X86Asm.Frame.Layout
+public import X86Asm.Verified
+public import X86Asm.Program.CodeModel
 import Kraken.X64.Parser
 
 /-!
 # Prologue, epilogue, CFI and the dynamic area
 
 The code `Frame.enter`/`Frame.leave` emit for a `FrameConfig`, with its CFI. Everything is
-computed from the configuration's layout (`LeanX86Asm.Frame.Layout`): the same numbers give the
+computed from the configuration's layout (`X86Asm.Frame.Layout`): the same numbers give the
 instructions and the `.cfi_*` directives.
 
     enter:  pushq %rbp; movq %rsp, %rbp            (frame pointer)
@@ -48,7 +48,7 @@ open Kraken.X64.Parser
 
 @[expose] public section
 
-namespace LeanX86Asm.Frame
+namespace X86Asm.Frame
 
 /-! ## Instructions -/
 
@@ -236,7 +236,7 @@ def epilogue (c : CheckedFrameConfig) (last : Bool := true) : Fragment :=
 
 A dynamic frame has a frame pointer and no realignment (`FrameConfig.check`). Static slots must
 then be addressed from `%rbp` (`FrameConfig.rbpOffset`), outgoing arguments from `%rsp`. The
-contracts are in `LeanX86Asm.Frame.Dynamic`. -/
+contracts are in `X86Asm.Frame.Dynamic`. -/
 
 /-- A slot that can hold a mark: in range, at least 8 bytes, 8-byte aligned, and not an
 outgoing-argument slot (those move with `%rsp`), in a dynamic frame. -/
@@ -514,4 +514,4 @@ def function (cfg : FrameConfig) (name : String) (body : Fragment) :
     Except String (List (Item x86_64)) :=
   functionWith cfg name body {}
 
-end LeanX86Asm.Frame
+end X86Asm.Frame

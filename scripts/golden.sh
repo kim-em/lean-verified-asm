@@ -32,7 +32,7 @@ cd "$root"
 [ $# -eq 1 ] || { echo "usage: $0 OUTDIR" >&2; exit 2; }
 out=$1; mkdir -p "$out"; out=$(cd "$out" && pwd)
 rm -rf "$out/files"; mkdir -p "$out/files"
-cli=${LXA_CLI:-$root/.lake/build/bin/lean-x86asm}
+cli=${LXA_CLI:-$root/.lake/build/bin/lean-verified-asm}
 bin=$root/.lake/build/bin
 lake build json-gen data-oracle frames-gen jump-harness tls-gen atomics-gen dynstack-gen \
   builtins-gen blocks-gen hardening-gen pic-harness link-oracle >/dev/null

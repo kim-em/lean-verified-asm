@@ -2,7 +2,7 @@
 # Smoke test of the CLI's exit codes (see Main.lean; the fixtures are in tests/json/run.py).
 set -uo pipefail
 cd "$(dirname "$0")/.."
-exe=.lake/build/bin/lean-x86asm
+exe=.lake/build/bin/lean-verified-asm
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
 expect() { local want=$1; shift; "$exe" "$@" >/dev/null 2>&1; local got=$?

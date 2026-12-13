@@ -4,13 +4,13 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Builtin
-public import LeanX86Asm.Feasibility.ConstPool
+public import X86Asm.Builtin
+public import X86Asm.Feasibility.ConstPool
 
 /-!
 # Select: the code
 
-A conditional move on the current flags. The contracts are in `LeanX86Asm.Select.Spec` and
+A conditional move on the current flags. The contracts are in `X86Asm.Select.Spec` and
 `docs/ASM.md` ("Select").
 
 * `gprProg cc w dst src`: `cmov<cc> %src, %dst` at width `w` (16, 32 or 64 bits; there is no
@@ -31,7 +31,7 @@ def CondCode.negate : CondCode → CondCode
   | .be => .a | .a => .be | .s => .ns | .ns => .s | .p => .np | .np => .p
   | .l => .ge | .ge => .l | .le => .g | .g => .le
 
-namespace LeanX86Asm.Select
+namespace X86Asm.Select
 
 open Feasibility.ConstPool (LegacyXmm)
 
@@ -49,4 +49,4 @@ def xmmProg (cc : CondCode) (dst src : RegMm) (skip : Kraken.Label) : _root_.Pro
    .instr (.avx .W64 .W128 (.movaps (.avx (.xmm dst)) (.avx (.xmm src)))),
    .label skip]
 
-end LeanX86Asm.Select
+end X86Asm.Select

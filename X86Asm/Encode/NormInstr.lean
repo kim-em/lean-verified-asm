@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Encode.Basic
+import X86Asm.Encode.Basic
 
 /-!
 # Normalised instructions
@@ -31,7 +31,7 @@ Canonical conventions (both directions follow them):
   from the end of the instruction (Kraken's `.rel` convention).
 -/
 
-namespace LeanX86Asm.Encode
+namespace X86Asm.Encode
 
 /-- The eight binary ALU operations, in opcode order (`/digit` of `80`/`81`/`83`). -/
 inductive AluOp where
@@ -241,4 +241,4 @@ def ImmKind.canon : ImmKind → Int → Int
   | .u8, v => v % 256
   | .rel, v => signed 64 v
 
-end LeanX86Asm.Encode
+end X86Asm.Encode

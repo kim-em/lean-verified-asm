@@ -4,11 +4,11 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Const.Pool
-public import LeanX86Asm.Linked
-public import LeanX86Asm.Feasibility.ConstPool
-public import LeanX86Asm.Const.Zero
-import LeanX86Asm.Jump.Table
+public import X86Asm.Const.Pool
+public import X86Asm.Linked
+public import X86Asm.Feasibility.ConstPool
+public import X86Asm.Const.Zero
+import X86Asm.Jump.Table
 
 /-!
 # `Const.loadFloat`
@@ -33,12 +33,12 @@ the `xorps` form needs nothing (its precondition is `True`).
 open Kraken (Layout WellFormedLayout Labels label! label?)
 open Kraken.X64
 open Std.ExtHashMap
-open LeanX86Asm.Feasibility.ConstPool (LegacyXmm get512_set512_ne get512_set512_self
+open X86Asm.Feasibility.ConstPool (LegacyXmm get512_set512_ne get512_set512_self
   replaceLow_512)
 
 @[expose] public section
 
-namespace LeanX86Asm.Const
+namespace X86Asm.Const
 
 /-- `movss l(%rip), %xmm{r}` for a `float`, `movsd l(%rip), %xmm{r}` for a `double`. -/
 def loadDir (c : FloatConst) (l : Kraken.Label) (r : RegMm) : _root_.Directive :=
@@ -297,4 +297,4 @@ theorem loadFloatAt_loads (Rs : SymbolResolver) (l : Kraken.Label) (c : FloatCon
   exact ⟨hpc.trans he, hld, hm, fun v h => hv v (by simpa [loadFloatAt] using h),
     fun r => hg r (by simp [loadFloatAt]), hf rfl, hd rfl, hfs, hgs⟩
 
-end LeanX86Asm.Const
+end X86Asm.Const

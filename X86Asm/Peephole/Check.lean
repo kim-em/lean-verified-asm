@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Peephole.Rules
+public import X86Asm.Peephole.Rules
 
 /-!
 # Peephole: checking a plan
@@ -21,12 +21,12 @@ public import LeanX86Asm.Peephole.Rules
   old one and the directive after it, and a label right after the window has its index there.
 
 `Plan.Valid` states the same facts as propositions, and `Plan.ok_valid` derives them from the
-checker. The proofs (`LeanX86Asm.Peephole.Refines`) use only `Plan.Valid`.
+checker. The proofs (`X86Asm.Peephole.Refines`) use only `Plan.Valid`.
 -/
 
 @[expose] public section
 
-namespace LeanX86Asm.Peephole
+namespace X86Asm.Peephole
 
 /-- The live flags at every index of a plan's program of `n` directives. -/
 def Plan.L (pl : Plan) (n : Nat) : Nat → Flags := liveAt pl.live n
@@ -185,4 +185,4 @@ theorem Plan.ok_valid {cfg : Config} {p : _root_.Program} {pl : Plan} (h : pl.ok
     exact liveCheck_cond this
   · simpa using checkBlocks_cond pl.blocks 0 hblocks j hj old new hb
 
-end LeanX86Asm.Peephole
+end X86Asm.Peephole

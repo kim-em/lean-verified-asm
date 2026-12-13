@@ -5,8 +5,8 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import Kraken.X64.OmniSemantics
-public import LeanX86Asm.Feasibility.Seq
-public import LeanX86Asm.Program.X86
+public import X86Asm.Feasibility.Seq
+public import X86Asm.Program.X86
 
 /-!
 # Verified fragments
@@ -55,7 +55,7 @@ open Kraken.X64
 
 @[expose] public section
 
-namespace LeanX86Asm
+namespace X86Asm
 
 /-! ## Clobbers -/
 
@@ -365,4 +365,4 @@ def comap (a : Verified G) (f : G' → G) : Verified G' where
 
 end Verified
 
-end LeanX86Asm
+end X86Asm

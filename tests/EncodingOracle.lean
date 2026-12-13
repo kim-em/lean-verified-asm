@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import Encoding.RoundTrip
 import Encoding.Objdump
-import LeanX86Asm.Elf.Object
+import X86Asm.Elf.Object
 
 /-!
 # The encoding oracle (`lake exe encoding-oracle`)
@@ -45,7 +45,7 @@ Driven by `tests/encoding-oracle.sh`, which runs GNU `as`, `nm`, `readelf` and `
 Instances are printed with Kraken's AT&T printer, or with their explicit `Case.spelling`.
 -/
 
-open Encoding LeanX86Asm.Encode LeanX86Asm.Decode
+open Encoding X86Asm.Encode X86Asm.Decode
 
 def parseMode : String → Option Mode
   | "quick" => some .quick
@@ -219,7 +219,7 @@ def exactRequired (i : Instr) : Bool :=
       | .sseOp _ | .cvtsi2ss | .cvtsi2sd | .cvttss2si | .cvttsd2si => true
       | _ => false
     | .error _ => false
-  family && (LeanX86Asm.Elf.asLengthDiffers i).isNone
+  family && (X86Asm.Elf.asLengthDiffers i).isNone
 
 /-- Whether an instance names a symbol with a relocation modifier `md`. -/
 def usesModifier (md : SymModifier) (i : Instr) : Bool :=

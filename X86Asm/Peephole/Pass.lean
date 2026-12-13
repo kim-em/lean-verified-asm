@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Peephole.Planner
-public import LeanX86Asm.Program.X86
+public import X86Asm.Peephole.Planner
+public import X86Asm.Program.X86
 
 /-!
 # Peephole: the pass on a program
@@ -31,7 +31,7 @@ output of a plan the checker accepted.
 
 @[expose] public section
 
-namespace LeanX86Asm.Peephole
+namespace X86Asm.Peephole
 
 /-- The Kraken directive of an item, if it is one. -/
 def krakenOf : Item x86_64 → Option Directive
@@ -747,9 +747,9 @@ def optimiseProgram (cfg : Config) (p : Program x86_64) (cm : CodeModel := .pic)
 /-- The whole program is refused (see the section documentation). -/
 def refusesAll (p : Program x86_64) : Bool := (analyse p).refuseAll
 
-end LeanX86Asm.Peephole
+end X86Asm.Peephole
 
-namespace LeanX86Asm
+namespace X86Asm
 
 /-- Whether, and how, the environment asks the test harnesses to run the peephole pass:
 `LXA_PEEPHOLE=1` for the default configuration (`--peephole`), `LXA_PEEPHOLE=noabi` without
@@ -761,4 +761,4 @@ def peepholeFromEnv : IO (Option Peephole.Config) := do
   | some "noabi" => return some { abiFlags := false }
   | _ => return none
 
-end LeanX86Asm
+end X86Asm

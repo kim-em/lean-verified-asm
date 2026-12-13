@@ -2,11 +2,11 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Atomic.Wide
-import LeanX86Asm.Atomic.Lib
-import LeanX86Asm.Program.Check
-import LeanX86Asm.Check
-import LeanX86Asm.Interface
+import X86Asm.Atomic.Wide
+import X86Asm.Atomic.Lib
+import X86Asm.Program.Check
+import X86Asm.Check
+import X86Asm.Interface
 import ElfOut
 
 /-!
@@ -26,7 +26,7 @@ the functions for `tests/atomics/driver.c` (see `tests/atomics/run.sh`).
 Usage: `atomics-gen OUTDIR`.
 -/
 
-open LeanX86Asm Kraken.X64 LeanX86Asm.Atomic
+open X86Asm Kraken.X64 X86Asm.Atomic
 
 namespace AtomicsGen
 

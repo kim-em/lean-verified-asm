@@ -2,11 +2,11 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Block.Spec
+import X86Asm.Block.Spec
 import ElfOut
-import LeanX86Asm.Program.Check
-import LeanX86Asm.Program.Print
-import LeanX86Asm.Interface
+import X86Asm.Program.Check
+import X86Asm.Program.Print
+import X86Asm.Interface
 
 /-!
 # Blocks harness: generator
@@ -32,7 +32,7 @@ printed with `Program.print`; a chunk of functions makes one file.
 Registers are numbered in the driver's order: `%rax %rbx %rcx %rdx %rsi %rdi %rbp %r8`–`%r15`.
 -/
 
-open LeanX86Asm LeanX86Asm.Block
+open X86Asm X86Asm.Block
 
 namespace BlockGen
 

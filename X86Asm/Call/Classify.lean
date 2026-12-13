@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Call.Types
+public import X86Asm.Call.Types
 
 /-!
 # System V argument classification and register assignment
@@ -45,7 +45,7 @@ struct-return pointer, and the `%al` value of a variadic call.
 
 @[expose] public section
 
-namespace LeanX86Asm.Call
+namespace X86Asm.Call
 
 /-- The psABI classes of an eightbyte. -/
 inductive ArgClass where
@@ -740,4 +740,4 @@ def stackSlots (l : CallLayout) : List (Nat × Nat) := l.args.flatMap slotOf
 
 end CallLayout
 
-end LeanX86Asm.Call
+end X86Asm.Call

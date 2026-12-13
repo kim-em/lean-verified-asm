@@ -8,13 +8,13 @@ import Lean
 # Theorem statement dump
 
 Prints `name : type` for every theorem declared in a module under the requested roots (default
-`LeanX86Asm.*`), with `pp.fullNames`, one per line (a statement's own line breaks are kept),
+`X86Asm.*`), with `pp.fullNames`, one per line (a statement's own line breaks are kept),
 sorted by name; a private theorem is listed as `private` and its name without the module
 prefix. Two dumps are compared to check that a refactor kept every statement: milestone 13's
 renames, for example, must leave the dump unchanged apart from the renamed names.
 
 Usage: `lake exe statements [Module ...]`, for example
-`lake exe statements $(scripts/lean-modules.sh LeanX86Asm) Main` (the umbrella module alone
+`lake exe statements $(scripts/lean-modules.sh X86Asm) Main` (the umbrella module alone
 does not import every module). Roots are matched as in `lake exe audit`: a
 declaration is printed when its module shares a root with a requested module. Compiler- and
 elaborator-generated theorems (`Name.isInternalDetail`, such as `_proof_1`, `match_1.eq_1` and
@@ -43,7 +43,7 @@ end Statements
 
 open Statements in
 unsafe def main (args : List String) : IO UInt32 := do
-  let mods := if args.isEmpty then [`LeanX86Asm] else args.map String.toName
+  let mods := if args.isEmpty then [`X86Asm] else args.map String.toName
   let roots := mods.map Name.getRoot
   initSearchPath (← findSysroot)
   enableInitializersExecution

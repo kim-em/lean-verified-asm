@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Decode
-import LeanX86Asm.Encode.Resolve
+import X86Asm.Decode.Decode
+import X86Asm.Encode.Resolve
 
 /-!
 # Normalisation
@@ -19,12 +19,12 @@ The encoder/decoder agreement is then
      ∃ n', normalise L pc i bs mv R = .ok n' ∧ decodeList bytes = .ok (n', bytes.length)`
 
 proved for every instruction and every family as `encode_resolve_decode`
-(`LeanX86Asm.Decode.Inverse.Main`).
+(`X86Asm.Decode.Inverse.Main`).
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-- Why an instruction can't be normalised. -/
 inductive NormaliseError where
@@ -83,4 +83,4 @@ def normalise (L : Kraken.Label → Option Int) (pc : Int) (i : Instr)
   let e ← (encodeNorm bs n movabs).mapError .encode
   NormInstr.resolve L pc (pc + e.size) n (wideDisp := n.usesMoffs movabs) (R := R)
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

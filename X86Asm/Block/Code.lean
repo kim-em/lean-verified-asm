@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Verified
+public import X86Asm.Verified
 
 /-!
 # Block copy and block set: the code
@@ -41,7 +41,7 @@ The checked constructors (`Block.copy` and `Block.set`, in `Block/Spec.lean`; th
 
 @[expose] public section
 
-namespace LeanX86Asm.Block
+namespace X86Asm.Block
 
 /-! ## Operands -/
 
@@ -321,4 +321,4 @@ def clobbers : Clobbers :=
 
 end SetArgs
 
-end LeanX86Asm.Block
+end X86Asm.Block

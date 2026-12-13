@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Encode.Lower
-import LeanX86Asm.Check
+import X86Asm.Encode.Lower
+import X86Asm.Check
 
 /-!
 # Generated instruction instances
@@ -22,7 +22,7 @@ Branch instances may target the label `SELF`, which stands for the instance's ow
 
 namespace Encoding
 
-open LeanX86Asm LeanX86Asm.Encode
+open X86Asm X86Asm.Encode
 
 /-- `quick` for CI and `lake test`, `large` for the nightly run. -/
 inductive Mode where

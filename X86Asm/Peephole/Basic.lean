@@ -9,7 +9,7 @@ public import Kraken.X64.OmniSemantics
 /-!
 # Peephole: flag sets and the instructions the pass understands
 
-The peephole pass (`LeanX86Asm.Peephole`) reasons about a small set of register-only
+The peephole pass (`X86Asm.Peephole`) reasons about a small set of register-only
 instructions, `RInstr`. For each it has
 
 * `RInstr.toInstr`, the Kraken instruction it stands for (always `lock`-free, 64-bit address
@@ -29,7 +29,7 @@ with `L` the live flags.
 
 @[expose] public section
 
-namespace LeanX86Asm.Peephole
+namespace X86Asm.Peephole
 
 /-! ## Flag sets -/
 
@@ -371,9 +371,9 @@ def RInstr.writes : RInstr → Flags
   | .inc .. | .dec .. => { Flags.all with cf := false }
   | .shl w _ n => if shiftCount w n == 0 then .none else .all
 
-end LeanX86Asm.Peephole
+end X86Asm.Peephole
 
-namespace LeanX86Asm.Peephole
+namespace X86Asm.Peephole
 
 open Kraken (Labels)
 
@@ -499,4 +499,4 @@ theorem FlagsAgree.cond {cc : CondCode} {a b : StatusFlags} (h : FlagsAgree (Fla
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
   cases cc <;> simp_all [Flags.ofCond, Flags.none, CondCode.interp]
 
-end LeanX86Asm.Peephole
+end X86Asm.Peephole

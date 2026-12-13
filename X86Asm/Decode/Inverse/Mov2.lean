@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Alu
+import X86Asm.Decode.Inverse.Alu
 
 /-!
 # The inverse theorem: `movsx`, `movzx`, `lea`, `xchg` and `xadd`
@@ -11,9 +11,9 @@ The encode–decode inverse for the `encodeBody` arms of these mnemonics, from t
 ModRM frames (`reg, r/m` and `r/m, reg` operand orders).
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-- The standard prefixes of an operand-sized instruction. -/
 abbrev mv2Pfx (aw w : Width) (lk : Bool) : Prefixes :=
@@ -424,4 +424,4 @@ theorem inv_xchg {bs : BranchSize} {mv : Bool} {w aw : Width} {lk rp nt : Bool}
       intro dv iv ⟨h1, _⟩
       simp [Arg.fill, accOf] at h1
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

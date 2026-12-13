@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Parse
+import X86Asm.Decode.Inverse.Parse
 
 /-!
 # The inverse theorem: fields and r/m operands
@@ -14,9 +14,9 @@ import LeanX86Asm.Decode.Inverse.Parse
 * `rmGpr_reg`, `rmGpr_mem`, `rmXmm_xmm`, ...: the r/m operand as a register or memory.
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-! ## Fields -/
 
@@ -386,7 +386,7 @@ theorem encodeMem_dsize {sx} {m : Mem Value} {r : RmEnc} (h : encodeMem sx m = .
 /-! ## r/m operands -/
 
 /-- The segment of a memory operand. -/
-def _root_.LeanX86Asm.Encode.Arg.seg? {V} : Arg V → Option Segment
+def _root_.X86Asm.Encode.Arg.seg? {V} : Arg V → Option Segment
   | .mem m => m.seg
   | _ => none
 
@@ -478,7 +478,7 @@ theorem gprOf_ok {w} {a : Arg Value} {r : RegW} (h : gprOf w a = .ok r) : a = .r
   | _ => cases h
 
 /-- The bytes after the ModRM byte. -/
-def _root_.LeanX86Asm.Encode.RmEnc.tail (r : RmEnc) (dx : Int) : List UInt8 :=
+def _root_.X86Asm.Encode.RmEnc.tail (r : RmEnc) (dx : Int) : List UInt8 :=
   (r.sib.map Sib.byte).toList ++ leBytes r.disp.size dx
 
 theorem rmGpr_read {w} {a : Arg Value} {r : RmEnc} (hr : RmOK a r)
@@ -549,4 +549,4 @@ theorem regXmm_num (c : Ctx) (n : Nat) (hn : n < 16) (md rm : Nat)
   simp only [regXmm]
   rw [hr, num_split _ hn]
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

@@ -2,10 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Link.Lowering
-import LeanX86Asm.Link.CallOut
-import LeanX86Asm.Tls
-import LeanX86Asm.Step
+import X86Asm.Link.Lowering
+import X86Asm.Link.CallOut
+import X86Asm.Tls
+import X86Asm.Step
 
 /-!
 # Thread-local access: the dynamic models, and `Tls.address`
@@ -13,7 +13,7 @@ import LeanX86Asm.Step
 The general- and local-dynamic sequences call `__tls_get_addr`, whose code is not in the unit
 (it is in the dynamic linker): Kraken cannot run it, since `step1` makes no progress at an
 address outside the executable. Their theorems are therefore stated at the call boundary
-(`LeanX86Asm.Link.CallOut`), in two halves composed in one statement:
+(`X86Asm.Link.CallOut`), in two halves composed in one statement:
 
 * **out** (`tls_out`): from `DynPre`, the code runs `leaq sym@tlsgd/tlsld(%rip), %rdi` and the
   `call`, and reaches `__tls_get_addr` in the entry state `TlsCallEntry`: `SysV.Call` with the
@@ -55,7 +55,7 @@ checked against gcc and `objdump` by `tests/tls/bytes.sh`, and that the CPU runs
 and to `tlsAddr_static_correct` (local- and initial-exec).
 -/
 
-namespace LeanX86Asm.Link
+namespace X86Asm.Link
 
 open Kraken (WellFormedLayout Labels label! label?)
 open Kraken.X64.Stack Kraken.X64.SysV
@@ -403,4 +403,4 @@ theorem address_generalDynamic (cm : CodeModel) (syms : List Symbol) (sym : Krak
     (Tls.access cm syms sym dst iePic).result = .rax := by
   simp only [Tls.access] at h ⊢; rw [h]; exact ⟨rfl, rfl⟩
 
-end LeanX86Asm.Link
+end X86Asm.Link

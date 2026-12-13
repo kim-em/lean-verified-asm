@@ -4,9 +4,9 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import JumpSample
 import ElfOut
-import LeanX86Asm.Program.Check
-import LeanX86Asm.Link.Relocs
-import LeanX86Asm.Interface
+import X86Asm.Program.Check
+import X86Asm.Link.Relocs
+import X86Asm.Interface
 
 /-!
 # The jump-table and constant-pool harness
@@ -31,7 +31,7 @@ it is meant for (the absolute form: `nonPic` only, and it must be rejected under
 `pic`; everything else: all three). `tests/jump-harness.sh` assembles, links and runs them.
 -/
 
-open LeanX86Asm LeanX86Asm.Jump LeanX86Asm.Const JumpSample
+open X86Asm X86Asm.Jump X86Asm.Const JumpSample
 
 namespace JumpHarness
 

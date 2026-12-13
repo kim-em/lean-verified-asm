@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Sse
+import X86Asm.Decode.Inverse.Sse
 
 /-!
 # The inverse theorem: ADX and BMI2
@@ -14,9 +14,9 @@ VEX-encoded general-purpose BMI2 forms `mulx`, `rorx`, `shlx`, `sarx`, `shrx`: t
 (`ModCtx`, `mr_tac`, `done_modrm`) apply unchanged.
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-! ## ADX -/
 
@@ -400,4 +400,4 @@ theorem inv_rorx {bs : BranchSize} {mv : Bool} {w aw : Width} {lk rp nt : Bool}
     exact done_modrm hc hctx hrm (by simp) rfl rfl rfl rfl rfl (by simp [vex_pfx])
       (by simp [vex_pfx]) (by simp) _ _ _ rfl _
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

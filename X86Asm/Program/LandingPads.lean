@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Program.X86
-public import LeanX86Asm.Program.Check
+public import X86Asm.Program.X86
+public import X86Asm.Program.Check
 public import Std.Data.HashMap.Basic
 public import Std.Data.HashSet.Basic
 
@@ -39,7 +39,7 @@ each requested pad is then looked up in that index.
 
 @[expose] public section
 
-namespace LeanX86Asm
+namespace X86Asm
 
 /-- The item occupies no bytes: a label, CFI, `.loc`, empty data or zero fill, `.p2align 0`. -/
 def Item.zeroSize : Item x86_64 → Bool
@@ -103,4 +103,4 @@ def Program.checkLandingPads (p : Program x86_64) (pads : List Kraken.Label) : L
     | some (si, ii, false) => some ⟨.item si ii, .missingLandingPad l⟩
     | none => some ⟨.section 0, .missingLandingPad l⟩
 
-end LeanX86Asm
+end X86Asm

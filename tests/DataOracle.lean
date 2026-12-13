@@ -2,10 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Program.X86
-import LeanX86Asm.Program.Check
-import LeanX86Asm.Interface
-import LeanX86Asm.Elf.Object
+import X86Asm.Program.X86
+import X86Asm.Program.Check
+import X86Asm.Interface
+import X86Asm.Elf.Object
 
 /-!
 # The data oracle
@@ -43,7 +43,7 @@ a deferred word of a random program when no candidate target exists).
 Usage: `data-oracle [quick|large] [SEED] [TMPDIR]`.
 -/
 
-open LeanX86Asm Names
+open X86Asm Names
 
 instance : Inhabited SymModifier := ⟨.got⟩
 

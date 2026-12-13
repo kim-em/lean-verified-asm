@@ -4,9 +4,9 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Atomic.Code
-public import LeanX86Asm.Block.Spec
-public import LeanX86Asm.Step
+public import X86Asm.Atomic.Code
+public import X86Asm.Block.Spec
+public import X86Asm.Step
 
 /-!
 # Atomics: the sequential contracts
@@ -52,7 +52,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
-namespace LeanX86Asm.Atomic
+namespace X86Asm.Atomic
 
 open Block (Addr get64_set64_self get64_set64_ne linear_at agree_gprs)
 open Regs (set_low)
@@ -721,4 +721,4 @@ def compareExchange (w : Width) (a e : Addr) (des res : Reg64) (done : Kraken.La
 
 def fence (ord : Order) : Verified Unit := fenceV ord
 
-end LeanX86Asm.Atomic
+end X86Asm.Atomic

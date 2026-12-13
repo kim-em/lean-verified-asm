@@ -2,12 +2,12 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Frame.Code
-import LeanX86Asm.Program.Check
-import LeanX86Asm.Program.Hardening
+import X86Asm.Frame.Code
+import X86Asm.Program.Check
+import X86Asm.Program.Hardening
 import ElfOut
 import Kraken.X64.Parser
-import LeanX86Asm.Interface
+import X86Asm.Interface
 
 /-!
 # Frames harness: generator
@@ -64,7 +64,7 @@ printed with `Program.print`.
 -/
 
 open Kraken.X64.Parser
-open LeanX86Asm LeanX86Asm.Frame
+open X86Asm X86Asm.Frame
 
 namespace FramesGen
 

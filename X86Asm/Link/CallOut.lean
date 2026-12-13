@@ -2,9 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Link.Lowering
-import LeanX86Asm.Atomic.Lib
-import LeanX86Asm.Step
+import X86Asm.Link.Lowering
+import X86Asm.Atomic.Lib
+import X86Asm.Step
 
 /-!
 # Calls out of the unit: the call boundary
@@ -26,7 +26,7 @@ statements are not vacuous (and `ret_exists` shows the System V part of a contra
 met).
 -/
 
-namespace LeanX86Asm.Link
+namespace X86Asm.Link
 
 open Kraken (WellFormedLayout Labels label! label?)
 open Kraken.X64.Stack Kraken.X64.SysV
@@ -105,4 +105,4 @@ theorem ret_exists {d : Nat} {R : DataMem → Prop} {ra : Int64} {t : MachineDat
   obtain ⟨x, y, hu, hd, hx, hy⟩ := hm
   exact ⟨x, y, hu, hd, ⟨_, Int.toBytes_length _ _, hx⟩, hy⟩
 
-end LeanX86Asm.Link
+end X86Asm.Link

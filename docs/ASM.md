@@ -6,15 +6,15 @@ modules are:
 
 | Module | Contents |
 |---|---|
-| `LeanX86Asm.Program.Basic` | `Arch`, sections, items, symbols, programs, data constructors |
-| `LeanX86Asm.Program.Names` | name validity, quoting, local labels |
-| `LeanX86Asm.Program.Print` | `Program.print`: GNU `as` source (architecture-neutral) |
-| `LeanX86Asm.Program.X86` | `x86_64 : Arch`: AT&T rendering, operand-form checks, modifier data words |
-| `LeanX86Asm.Program.Check` | `Program.check`: structural errors (architecture-neutral) |
-| `LeanX86Asm.Json.Program` | the JSON format: `Program.toJson`, `Program.fromJson` (see *JSON*) |
-| `LeanX86Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see *The phase-safe API*) |
+| `X86Asm.Program.Basic` | `Arch`, sections, items, symbols, programs, data constructors |
+| `X86Asm.Program.Names` | name validity, quoting, local labels |
+| `X86Asm.Program.Print` | `Program.print`: GNU `as` source (architecture-neutral) |
+| `X86Asm.Program.X86` | `x86_64 : Arch`: AT&T rendering, operand-form checks, modifier data words |
+| `X86Asm.Program.Check` | `Program.check`: structural errors (architecture-neutral) |
+| `X86Asm.Json.Program` | the JSON format: `Program.toJson`, `Program.fromJson` (see *JSON*) |
+| `X86Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see *The phase-safe API*) |
 
-Everything is in the `LeanX86Asm` namespace (names in `LeanX86Asm.Names`). Instructions,
+Everything is in the `X86Asm` namespace (names in `X86Asm.Names`). Instructions,
 registers, operands and constant expressions are Kraken's (`Instr`, `Operand`, `AddrExpr`,
 `ConstExpr`, …, in the root namespace); this library does not define its own instruction
 language.
@@ -37,7 +37,7 @@ here "at a label" is defined at the label item of the same name.
 
 The pipeline is: build a `Program x86_64` (in Lean, or as JSON: see *JSON*), run `check`
 for a `Target` (which runs every checker and returns a `CheckedProgram`), then `print` it and
-assemble the text with GNU `as`; `emit` does both, and the `lean-x86asm` CLI does the same from
+assemble the text with GNU `as`; `emit` does both, and the `lean-verified-asm` CLI does the same from
 a JSON file (see *The phase-safe API* and *The CLI*).
 
 ## Architectures
@@ -447,7 +447,7 @@ gap restriction is lifted when the Kraken gap named is fixed on the pinned fork 
 default-environment functions (`X86Float.F64.add`, `X86Float.F64.cvtt32`, …): round to nearest
 even, no flush-to-zero or denormals-are-zero, all exceptions masked, the exception flags not
 recorded. Kraken does not model MXCSR, so every theorem about floating-point code here
-(`LeanX86Asm/Feasibility/Float.lean`: `addsd`, `addss`, `addsd` from a constant pool, over
+(`X86Asm/Feasibility/Float.lean`: `addsd`, `addss`, `addsd` from a constant pool, over
 `%xmm0`–`%xmm15` as `ConstPool.constLoad_correct` is, and `cvttsd2si`) assumes that environment, which is the one the System V ABI sets up at process
 start. Code that changes MXCSR (or calls code that does) is outside them. `comiss`/`comisd` and
 `ucomiss`/`ucomisd` therefore have the same semantics: they differ only in which NaNs raise
@@ -533,7 +533,7 @@ Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41:
 
 `CodeModel` is `nonPic` (position-dependent executable), `pie` or `pic` (shared library),
 always with the small address-size model: code and data within ±2 GiB, and under `nonPic` in the
-low 2 GiB. It is one option per program. `LeanX86Asm/Program/CodeModel.lean` has the emitters
+low 2 GiB. It is one option per program. `X86Asm/Program/CodeModel.lean` has the emitters
 and the checker rules.
 
 **Preemptibility.** `Symbol.preemptible cm s`: a non-local symbol of default visibility that is
@@ -685,7 +685,7 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
 `@GOTPCREL` is allowed under every model.
 
 **Emitted relocations.** The rules above are about references as written. `Program.checkLink`
-(`LeanX86Asm/Link/Relocs.lean`) adds `relocKind` errors for the relocations actually emitted:
+(`X86Asm/Link/Relocs.lean`) adds `relocKind` errors for the relocations actually emitted:
 each encoder fixup of an instruction (`Encode.encode`) and each data word's relocation, other
 than those `as` resolves itself, must have a kind `CodeModel.kindOk` allows for its symbol.
 An instruction with a symbolic operand that the encoder does not encode (AVX, for example) is
@@ -790,7 +790,7 @@ the loader binds it to the library's definition, which the harness checks.
 
 ## Link model
 
-`LeanX86Asm/Link/` models what linking and loading decide, and proves the lowering and range
+`X86Asm/Link/` models what linking and loading decide, and proves the lowering and range
 theorems against it.
 
 **The model** (`Link.LinkModel`, in `Model.lean`) has:
@@ -926,7 +926,7 @@ and code are in `FRAMES.md` too; the dynamic area and the protector are building
 
 ## Hardening
 
-`LeanX86Asm.Program.Hardening` has two syntactic checks of a whole program.
+`X86Asm.Program.Hardening` has two syntactic checks of a whole program.
 
 **Shadow-stack compatibility** (`shstkIssues`, `shstkCompatible`), for the SHSTK bit of the CET
 note. With a shadow stack, every `ret` faults unless the return address it pops equals the one
@@ -1115,7 +1115,7 @@ harnesses); they have no correctness theorems.
 
 ## Building blocks
 
-Each building block is a `Verified G` fragment (`LeanX86Asm/Verified.lean`): Kraken directives,
+Each building block is a `Verified G` fragment (`X86Asm/Verified.lean`): Kraken directives,
 CFI, explicit `Clobbers`, and a contract proved as a Kraken `FragmentSpec` for every layout.
 The contract's postcondition comes with `Clobbers.Agree c s s'`: every general-purpose
 register, vector register (whole `%zmm`), the status flags and DF not named in `c` are as
@@ -1123,7 +1123,7 @@ before, and so are the `%fs`/`%gs` bases.
 
 A block that refers to labels outside itself (a jump table in `.rodata`, a constant-pool entry
 in `.rodata.cst*`, the case labels a dispatch jumps to) is a `Linked G` fragment instead
-(`LeanX86Asm/Linked.lean`, "Linked fragments" below): its contract holds at every position of
+(`X86Asm/Linked.lean`, "Linked fragments" below): its contract holds at every position of
 every link unit that resolves those labels, with the table or pool bytes an explicit
 memory-image conjunct of the precondition. Fragments compose with `Verified.seq` and, for
 linked ones, `Linked.seq`, `Verified.thenLinked` and `Linked.thenVerified`.
@@ -1140,7 +1140,7 @@ to nearest even, exceptions masked, no DAZ or FTZ), as Kraken has no MXCSR state
 
 ### Builtins
 
-`import LeanX86Asm.Builtin.Spec` (code in `LeanX86Asm.Builtin`). Integer builtins on
+`import X86Asm.Builtin.Spec` (code in `X86Asm.Builtin`). Integer builtins on
 general-purpose registers at width `w : OpWidth` (`.w16`, `.w32`, `.w64`; `cmov`, the bit scans
 and the counts have no 8-bit form), and `trap`.
 
@@ -1219,7 +1219,7 @@ with precondition `True` and `post s s' := s' = s`. Terminal fragments compose:
 * `Verified.seqTerminal a t h`: a `Verified` fragment followed by a terminal one (with `h`, the
   first's postcondition gives the second's precondition at the induced layouts) is terminal;
 * `Terminal.run_in t (hsub : Sub t.prog W i)`: inside any program `W` that contains `t` at
-  index `i` (at the induced layout; `LeanX86Asm.Guarded`), a run of `W` from `t`'s start reaches
+  index `i` (at the induced layout; `X86Asm.Guarded`), a run of `W` from `t`'s start reaches
   a `ud2` of `W`. This is the form for a trapping arm reached by a jump, such as a bounds check's
   `ja .Ltrap` (`AtUd2.sub` transports the `ud2` along `Sub`).
 
@@ -1229,7 +1229,7 @@ conversions, which neither Kraken nor the encoder has (kim-em/lean-x86-float#1).
 
 ### `fabs` and `fneg`
 
-`import LeanX86Asm.Builtin.Float`. The sign-bit operations on the `float` (`.f32`) or `double`
+`import X86Asm.Builtin.Float`. The sign-bit operations on the `float` (`.f32`) or `double`
 (`.f64`) in the low lane of `%xmm{dst}`:
 
 ```lean
@@ -1279,7 +1279,7 @@ including the upper half of `%xmm{dst}` and every other register and the flags.
 
 ### `Const.zero`
 
-`import LeanX86Asm.Const.Zero`. `Const.zero (dst : LegacyXmm) : Verified Unit` is
+`import X86Asm.Const.Zero`. `Const.zero (dst : LegacyXmm) : Verified Unit` is
 `xorps %xmm{dst}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become zero, which is +0.0 as a
 `float` and as a `double`, and bits 511:128 and everything else, the flags included, are
 unchanged (`zero_spec`; clobbers `{ vecs := [dst] }`). It is resolver-free
@@ -1291,7 +1291,7 @@ which also clobbers the flags).
 
 ### Select
 
-`import LeanX86Asm.Select.Spec` (code in `LeanX86Asm.Select`). A conditional move on the flags
+`import X86Asm.Select.Spec` (code in `X86Asm.Select`). A conditional move on the flags
 as they are before the block, for every condition code `cc : CondCode`.
 
 ```lean
@@ -1326,7 +1326,7 @@ encodings). It branches, so it is not constant-time.
 
 Theorems: `Select.gpr_spec`, `Select.xmm_spec`, and `CondCode.negate_interp` (`cc.negate`
 holds exactly when `cc` does not). They hold for symbolic condition codes and registers (no
-case split on either): the proofs step the instructions with `LeanX86Asm.Step`, which describes
+case split on either): the proofs step the instructions with `X86Asm.Step`, which describes
 each instruction's next state through `Reg64s.set64` and `mergeLow`.
 
 **Tests** (both blocks): `lake test` (printed forms, feature gating, runs in Kraken's
@@ -1338,7 +1338,7 @@ unclobbered flags preserved, `trap` raising `SIGILL`.
 
 ### Block.copy and Block.set
 
-`LeanX86Asm.Block.Code` (code) and `LeanX86Asm.Block.Spec` (contracts). `Block.copy` copies
+`X86Asm.Block.Code` (code) and `X86Asm.Block.Spec` (contracts). `Block.copy` copies
 `n` bytes between two memory operands; `Block.set` fills `n` bytes with one byte value. Both
 take a request and return `Except String (Verified G)`: an error lists every reason the
 request is rejected.
@@ -1467,7 +1467,7 @@ and overlapping copies.
 
 ### Linked fragments
 
-`LeanX86Asm.Linked` (`Linked G`) is the form of a building block that is not label-closed: it
+`X86Asm.Linked` (`Linked G`) is the form of a building block that is not label-closed: it
 refers to labels defined elsewhere (a table in `.rodata`, case labels in the function body, a
 constant-pool entry). A `Linked G` has
 
@@ -1504,7 +1504,7 @@ encodes it in 32. So the linked blocks' preconditions require every encoded refe
 at the block's actual addresses in the unit (those of `lv`): `RipFits target next` for a
 `%rip`-relative displacement (`target - next` a signed 32-bit value, `Fits32`, with `next` the
 address of the end of the instruction: exactly the linker's `R_X86_64_PC32` check in
-`Fixup.value`/`RelocKind.range`, `LeanX86Asm.Link.Range`, for a displacement that ends its
+`Fixup.value`/`RelocKind.range`, `X86Asm.Link.Range`, for a displacement that ends its
 instruction), and `AbsFits a` for an absolute address held in a sign-extended 32-bit
 displacement (`R_X86_64_32S`). The proofs do not use these conditions. They check field
 ranges at the addresses `lv` supplies, not that `lv` matches the emitted instruction sizes or
@@ -1519,7 +1519,7 @@ as the little-endian value of `e` with labels at `A` and `.` at the word), `emp`
 
 **Resolvers.** The contract holds linked against every resolver, so linked blocks run in the
 same execution as code proved with `Link.Runs R` (in a PIC body, `R` is the link model's
-`M.resolver`). `Link.Runs.thenLinked` (`LeanX86Asm.Link.Chain`) runs `Link.Runs` code and then
+`M.resolver`). `Link.Runs.thenLinked` (`X86Asm.Link.Chain`) runs `Link.Runs` code and then
 a linked fragment in one unit; `Link.gotLoad_then_loadFloat` is the example of a GOT load
 (`CodeModel.dataLoad` of a preemptible symbol) followed by `Const.loadFloat`: both
 `%rip`-relative references must fit from the ends of their instructions (the GOT slot from
@@ -1550,7 +1550,7 @@ Linked.Chains a b`); clobbers, data, externs and landing pads are unions/appends
 `Linked.weaken` and `Linked.comap` as for `Verified`. `tests/JumpTests.lean` has a select
 (`Select.xmm`, resolver-free by `rfl`) followed by a constant load (`selectThenLoad`).
 
-**CET landing pads.** `Program.checkLandingPads p pads` (`LeanX86Asm.Program.LandingPads`)
+**CET landing pads.** `Program.checkLandingPads p pads` (`X86Asm.Program.LandingPads`)
 reports `missingLandingPad l` for each `l ∈ pads` not defined in an allocated code section of
 `p` with `endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
 `.p2align 0` may come between, in the same `Section` entry); a `lock endbr64` does not count
@@ -1564,7 +1564,7 @@ output section. It indexes every label's first definition in one traversal
 
 ### Jump.table
 
-`LeanX86Asm.Jump`: `table form cet jt cases r : Linked (Mem 64 → Prop)` is an indexed jump
+`X86Asm.Jump`: `table form cet jt cases r : Linked (Mem 64 → Prop)` is an indexed jump
 through a table of labels; the ghost is the rest of memory.
 
 * **Inputs.** `r : Regs`: the index register `r.idx` and a scratch register `r.tmp` (distinct,
@@ -1622,7 +1622,7 @@ through a table of labels; the ghost is the rest of memory.
 
 ### Const.loadFloat and the constant pool
 
-`LeanX86Asm.Const`: `FloatConst` is a `float` (`.f32 bits`) or `double` (`.f64 bits`) bit
+`X86Asm.Const`: `FloatConst` is a `float` (`.f32 bits`) or `double` (`.f64 bits`) bit
 pattern; there is no arithmetic, so NaN payloads, signalling NaNs, signed zeros and subnormals
 are exact.
 
@@ -1666,8 +1666,8 @@ are exact.
 
 ### Atomics
 
-`import LeanX86Asm.Atomic.Spec` (1, 2, 4 and 8 bytes; code in `LeanX86Asm.Atomic.Code`),
-`LeanX86Asm.Atomic.Wide` (16 bytes, `cmpxchg16b`) and `LeanX86Asm.Atomic.Lib` (libatomic calls).
+`import X86Asm.Atomic.Spec` (1, 2, 4 and 8 bytes; code in `X86Asm.Atomic.Code`),
+`X86Asm.Atomic.Wide` (16 bytes, `cmpxchg16b`) and `X86Asm.Atomic.Lib` (libatomic calls).
 The C11 atomic operations on an object at the memory operand `a = disp(%base)` (`Block.Addr`),
 at width `w : Width` (`.W8` … `.W64`); `ord : Order` is the C11 memory order (`relaxed`,
 `consume`, `acquire`, `release`, `acqRel`, `seqCst`; `Order.toNat` is the `__ATOMIC_*` value).
@@ -1758,7 +1758,7 @@ the two (the outcome is not deterministic).
 object of every 16-byte atomic load must be in writable memory, unless the runtime is known not
 to write.
 
-**Inline 16 bytes** (`LeanX86Asm.Atomic.Wide`; needs `Feature.cx16`, which `checkInstr` requires
+**Inline 16 bytes** (`X86Asm.Atomic.Wide`; needs `Feature.cx16`, which `checkInstr` requires
 for `cmpxchg16b`). Values are `BitVec 128` with the high half in `%rdx` (`%rcx`) and the low half
 in `%rax` (`%rbx`) (`pair hi lo`); `Cell16 A v` is the 16 bytes at `A`; `Cell16G` is `v` and
 `F`, and its `Holds` also asks for `isAligned 16 (a.val s)`. Every block is built on
@@ -1791,7 +1791,7 @@ written either way).
   `pair_sub` relate the carry and borrow `add`/`sub` compute to it), `%rdx:%rax` the old value
   `v`. As for the narrow loop, in the sequential semantics the body runs once (`fetch16_loop`).
 
-**libatomic** (`LeanX86Asm.Atomic.Lib`), for every 16-byte object (the default) and for sizes
+**libatomic** (`X86Asm.Atomic.Lib`), for every 16-byte object (the default) and for sizes
 other than 1, 2, 4, 8. A `LibCall` is the argument setup (`setupV`, a `Verified Unit`: afterwards
 `%rdi`, `%rsi`, … in psABI order hold the arguments, memory is unchanged, only those registers
 changed; it needs the operands' base and value registers not to be argument registers,
@@ -1829,7 +1829,7 @@ base register whose displacements are less than the size apart; overlap through 
 registers cannot be seen and is the consumer's obligation.
 
 The consumer places the call where `%rsp` is 16-byte aligned; it clobbers every caller-saved
-register. The whole call is proved at the call boundary (`LeanX86Asm.Link.LibAtomic`):
+register. The whole call is proved at the call boundary (`X86Asm.Link.LibAtomic`):
 `libCall_through` shows the setup and the call reach the entry point in a System V entry state
 with the arguments in place (`LibEntry`), and each entry point's behaviour is a callee contract
 (`Load16Ret`, `Store16Ret`, `Exchange16Ret`, `Fetch16Ret`, `Cas16Ret`, `LoadRet`, `StoreRet`,
@@ -1890,7 +1890,7 @@ Every thread has its own generator and counters, merged after the join.
 
 ### Tls.address
 
-`LeanX86Asm.Tls`: `Tls.address cm syms sym dst iePic : Except String Access`, the address of
+`X86Asm.Tls`: `Tls.address cm syms sym dst iePic : Except String Access`, the address of
 the thread-local `sym` in the current thread (`Tls.access`, when accepted: `address_ok`). An
 undefined weak thread-local symbol (`nullableName`, possibly absent) is **rejected**: no TLS
 sequence yields a null address for an absent symbol (ld resolves such a general-dynamic access
@@ -1914,9 +1914,9 @@ library to be loaded at startup or the loader to have static TLS space for it.
   preemptibility (`Agrees`), and the loader assumptions (`%fs:0` holds the thread pointer,
   the GOT slot holds the TP offset), the code leaves `tlsAddr sym` in `dst`; `model_exec`: in an
   executable every accepted symbol gets a static model.
-* **Dynamic models** (`LeanX86Asm/Link/Tls.lean`): `address_localDynamic` and
+* **Dynamic models** (`X86Asm/Link/Tls.lean`): `address_localDynamic` and
   `address_generalDynamic` reduce to `localDynamic_correct` and `generalDynamic_correct`.
-  Both are stated at the call boundary (`LeanX86Asm.Link.CallOut`), since `__tls_get_addr` is
+  Both are stated at the call boundary (`X86Asm.Link.CallOut`), since `__tls_get_addr` is
   outside the unit and Kraken cannot run it. From `DynPre` (aligned stack, DF clear,
   return-address slot and `d` reserved bytes owned below `%rsp`, the GOT pair `tlsgd sym` or
   `tlsld sym` filled by the loader, `TlsIndexFilled`, holding `module sym` and `dtpoff sym` or
@@ -1953,7 +1953,7 @@ library to be loaded at startup or the loader to have static TLS space for it.
 
 ### The dynamic area
 
-`import LeanX86Asm.Frame.Dynamic` (code in `LeanX86Asm.Frame.Code`; the full description is in
+`import X86Asm.Frame.Dynamic` (code in `X86Asm.Frame.Code`; the full description is in
 `FRAMES.md`). For a frame with `FrameConfig.dynamic` (which forces the frame pointer; static
 slots are then addressed from `%rbp`). Each takes a `CheckedFrameConfig` and returns
 `Except String Fragment` (code with its `Clobbers`); the contracts are `FragmentSpec`
@@ -1988,7 +1988,7 @@ Proved (`docs/FRAMES.md`, "Dynamic frames"):
 * `leave_dyn_spec`, `function_correct_dyn`: a dynamic frame's procedure goes from `SysV.Call` to
   `SysV.Ret` whatever its body left allocated, for any slot area size (a probed allocation of
   a page or more included, `probedAlloc_spec`).
-* `function_correct_dyn_sp` (in `LeanX86Asm.Frame.Protector`): the same with the stack
+* `function_correct_dyn_sp` (in `X86Asm.Frame.Protector`): the same with the stack
   protector, for `fnProgSP` (prologue, canary store, body, canary check and `jne`, epilogue,
   `ret`, failure path): an intact canary returns with `SysV.Ret`, an overwritten one reaches
   the failure label (the outcome is stated for the canary the body leaves, about which the
@@ -2001,7 +2001,7 @@ unwinding, guard pages, three code models).
 
 ### The stack protector
 
-`import LeanX86Asm.Frame.Protector` (code in `LeanX86Asm.Frame.Code`). With
+`import X86Asm.Frame.Protector` (code in `X86Asm.Frame.Code`). With
 `FrameConfig.stackProtector` the frame has an 8-byte canary above every slot and below the
 saved registers (`canary_between`). The guard is the word at `%fs:0x28` (glibc's thread
 control block `stack_guard`).
@@ -2031,15 +2031,15 @@ makes `check` require this shape around every `ret` ("Hardening").
 ## JSON
 
 A program can be given as JSON, so that a backend written in any language can target the
-library (through the `lean-x86asm` CLI or `Program.fromJson`). The format mirrors the Lean
+library (through the `lean-verified-asm` CLI or `Program.fromJson`). The format mirrors the Lean
 types of this document and Kraken's AST one to one: every constructor has a JSON form and back.
 
 | Module | Contents |
 |---|---|
-| `LeanX86Asm.Json.Basic` | JSON helpers and their lemmas |
-| `LeanX86Asm.Json.X86` | instructions, operands, constants: `X64.encInstr` / `X64.decInstr` |
-| `LeanX86Asm.Json.Program` | `Program.toJson`, `Program.fromJson`, `Program.toJsonString`, `Program.fromJsonString` |
-| `LeanX86Asm.Json.RoundTripX86`, `LeanX86Asm.Json.RoundTrip` | the round-trip theorems |
+| `X86Asm.Json.Basic` | JSON helpers and their lemmas |
+| `X86Asm.Json.X86` | instructions, operands, constants: `X64.encInstr` / `X64.decInstr` |
+| `X86Asm.Json.Program` | `Program.toJson`, `Program.fromJson`, `Program.toJsonString`, `Program.fromJsonString` |
+| `X86Asm.Json.RoundTripX86`, `X86Asm.Json.RoundTrip` | the round-trip theorems |
 | `schema/program.schema.json` | the JSON Schema (draft 2020-12) |
 | `tests/json/` | fixtures (`valid/`, `invalid/`), their expectations (`cases.json`) and the test script `run.py` |
 
@@ -2207,7 +2207,7 @@ refuses a program nested deeper (only a data word with a constant expression tho
 operators deep can be) rather than print text `fromJsonString` cannot read back; `lake test`
 checks a program at exactly the limit round trips and one level more is refused.
 
-**Theorem** `LeanX86Asm.JsonFmt.fromJson_toJson : Program.fromJson p.toJson = .ok p`, for every
+**Theorem** `X86Asm.JsonFmt.fromJson_toJson : Program.fromJson p.toJson = .ok p`, for every
 program `p` (built from `X64.decInstr_encInstr` for every instruction, `X64.decConst_enc`,
 `X64.decAddr_enc`, …). This is at the level of `Lean.Json` values; Lean core's JSON printer and
 parser (the text layer) are trusted and tested: `lake test` checks
@@ -2228,7 +2228,7 @@ its expected error, whether the schema catches it or only the decoder or checker
 
 ## The phase-safe API
 
-`LeanX86Asm.Interface`:
+`X86Asm.Interface`:
 
 ```lean
 structure Target where
@@ -2354,7 +2354,7 @@ name), line and column of the last `.loc` before it.
 ## The CLI
 
 ```
-lean-x86asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
+lean-verified-asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
             [--stack-protector] [--peephole] [--emit=asm|obj]
 ```
 
@@ -2394,12 +2394,12 @@ under a file-size limit with `SIGXFSZ` ignored.
 
 ## Direct ELF output
 
-`LeanX86Asm.Elf` (milestone 12) writes the ELF64 relocatable object for x86-64 that GNU `as`
+`X86Asm.Elf` (milestone 12) writes the ELF64 relocatable object for x86-64 that GNU `as`
 makes from the printed source, without running `as`:
 
 ```lean
 def Program.encodeObject (p : Program x86_64) (opts : Elf.ObjOptions := {}) :
-    Except String ByteArray                                        -- LeanX86Asm.Elf.Object
+    Except String ByteArray                                        -- X86Asm.Elf.Object
 structure Elf.ObjOptions where
   cet : Bool := false              -- the .note.gnu.property note: IBT ...
   shstk : Bool := false            -- ... and SHSTK (as in PrintOptions)
@@ -2432,7 +2432,7 @@ harness also runs (see "How it is tested").
 ### What the object contains
 
 The rules below were observed with `as` 2.41 as a black box, and the writer follows them
-(`LeanX86Asm/Elf/Object.lean` and `Dwarf.lean` document each one where it is implemented):
+(`X86Asm/Elf/Object.lean` and `Dwarf.lean` document each one where it is implemented):
 
 - **Sections.** A section name's entries are concatenated in program order. `.text`, `.data`
   and `.bss` always exist and come first; the others follow in order of first appearance, each
@@ -2666,7 +2666,7 @@ meanwhile).
 
 ## The peephole pass
 
-`--peephole`, or from Lean (`LeanX86Asm.Interface`):
+`--peephole`, or from Lean (`X86Asm.Interface`):
 
 ```lean
 def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram
@@ -3014,7 +3014,7 @@ flags that are dead, but at an exit the state is the one the original reaches, u
 corresponding blocks (`Peephole.oStart`/`nStart`: the plan's blocks are the kept directives and
 the rewritten windows), in particular at every label.
 
-**The simulation** (`Peephole.simulation`, `LeanX86Asm/Peephole/Simulation.lean`) is the main
+**The simulation** (`Peephole.simulation`, `X86Asm/Peephole/Simulation.lean`) is the main
 statement. It needs no assumption that the original's runs terminate, and it allows the two
 runs' memories to differ:
 
@@ -3163,7 +3163,7 @@ reached must be the same stop sites (the original's directive index, the output'
 through the plan's blocks), in the same order, with states that agree on what is observed there,
 and both runs must return; most functions must change. Every program harness also runs its
 programs through the checked entry point `peephole`, as `--peephole` does (`LXA_PEEPHOLE=1`,
-`peepholeChecked` and `peepholeItems` in `LeanX86Asm.Interface`; `noabi` for the blocks harness,
+`peepholeChecked` and `peepholeItems` in `X86Asm.Interface`; `noabi` for the blocks harness,
 which checks that the status flags survive a call of a global function, more than the ABI asks;
 the data oracle's programs that do not pass the code-model check are left as they are, as
 `--peephole` would not see them, and the link oracle's negative samples likewise; the frames

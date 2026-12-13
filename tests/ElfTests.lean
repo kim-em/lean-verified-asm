@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Elf.Object
+import X86Asm.Elf.Object
 
 /-!
 # Unit tests of the direct ELF writer
@@ -35,7 +35,7 @@ Checked when the library is built (`#guard`), next to the black-box comparison w
 
 namespace ElfTests
 
-open LeanX86Asm LeanX86Asm.Elf
+open X86Asm X86Asm.Elf
 
 /-! ## LEB128 -/
 

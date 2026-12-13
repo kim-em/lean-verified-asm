@@ -12,11 +12,11 @@ public import Std.Data.TreeMap.Raw.WF
 /-!
 # JSON helpers
 
-Building and reading `Lean.Json` values for the program format (`LeanX86Asm.Json.Program`).
+Building and reading `Lean.Json` values for the program format (`X86Asm.Json.Program`).
 Lean core's own accessors (`Json.getObjVal?`, `Json.mkObj`, …) do not expose their bodies, so
 nothing could be proved about a decoder written with them; these helpers match on `Json`'s
 constructors directly, and the lemmas below are what the round-trip proofs
-(`LeanX86Asm.Json.RoundTrip`) use:
+(`X86Asm.Json.RoundTrip`) use:
 
 * `obj_lookup`: a field of `obj l` (with distinct keys) is `l.lookup`;
 * `checkKeys_obj`: an object built from keys in the allowed list passes the unknown-key check;
@@ -30,7 +30,7 @@ Decoding errors are strings, prefixed with the path of the value they are about
 
 open Lean
 
-namespace LeanX86Asm.JsonFmt
+namespace X86Asm.JsonFmt
 
 /-- A JSON object with the given fields (keys should be distinct). -/
 def obj (l : List (String × Json)) : Json := .obj (Std.TreeMap.Raw.ofList l)
@@ -309,4 +309,4 @@ theorem getEnum_ok {α} {table : List (String × α)} {what s : String} {a : α}
     (h : table.lookup s = some a) : getEnum table what (.str s) = .ok a := by
   simp [getEnum, getStr, h, bind, Except.bind]
 
-end LeanX86Asm.JsonFmt
+end X86Asm.JsonFmt

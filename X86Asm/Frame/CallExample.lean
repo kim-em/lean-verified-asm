@@ -7,7 +7,7 @@ module
 import Kraken.Tactics
 import Kraken.SeparationTactics
 import Kraken.X64.Parser
-public import LeanX86Asm.Frame.Body
+public import X86Asm.Frame.Body
 
 /-!
 # Example: a procedure that calls a local helper and keeps a spill across the call
@@ -38,7 +38,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
-namespace LeanX86Asm.Frame.CallExample
+namespace X86Asm.Frame.CallExample
 
 /-- One 8-byte spill slot, not a leaf: `frameSize = 24`, no saves, `%rsp = E - 24` in the
 body. -/
@@ -403,4 +403,4 @@ theorem condCall_correct [l : WellFormedLayout condProg] (R : Mem 64 → Prop) (
       rw [h]; exact ⟨hinv2.toFrameInv (fun _ h => h), trivial⟩⟩)
       (hlab s2 (hinv2.toFrameInv (fun _ h => h)))
 
-end LeanX86Asm.Frame.CallExample
+end X86Asm.Frame.CallExample

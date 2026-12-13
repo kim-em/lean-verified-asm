@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Encode.Lower
+import X86Asm.Encode.Lower
 
 /-!
 # Decoder
@@ -23,9 +23,9 @@ convention), so decoding doesn't depend on `pc` except through the bytes it read
 The core is `decodeList` on a list of bytes, which is what the round-trip theorems are about.
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-- Why bytes don't decode. -/
 inductive DecodeError where
@@ -587,4 +587,4 @@ def decodeList (bs : List UInt8) : Except DecodeError (NormInstr Int × Nat) :=
 def decode (bs : ByteArray) (pc : Nat) : Except DecodeError (NormInstr Int × Nat) :=
   decodeList (bs.extract pc (pc + 15)).data.toList
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Json.Program
-public import LeanX86Asm.Json.RoundTripX86
+public import X86Asm.Json.Program
+public import X86Asm.Json.RoundTripX86
 
 /-!
 # Round trip of the program encoding
@@ -21,7 +21,7 @@ tests check it on generated programs (`tests/JsonTests.lean`).
 
 open Lean
 
-namespace LeanX86Asm.JsonFmt
+namespace X86Asm.JsonFmt
 
 open X64
 
@@ -91,4 +91,4 @@ theorem fromJson_toJson (p : Program x86_64) : Program.fromJson p.toJson = .ok p
   simp [Program.fromJson, Program.fromJsonRaw, Except.mapError, Program.toJson, checkVersion, formatName, formatVersion, hs, hy, hf,
     nat, getInt_int]
 
-end LeanX86Asm.JsonFmt
+end X86Asm.JsonFmt

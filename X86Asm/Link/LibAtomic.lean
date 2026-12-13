@@ -2,16 +2,16 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Link.CallOut
-import LeanX86Asm.Atomic.Wide
-import LeanX86Asm.Linked
+import X86Asm.Link.CallOut
+import X86Asm.Atomic.Wide
+import X86Asm.Linked
 
 /-!
 # libatomic calls, through the return
 
 A libatomic call (`Atomic.LibCall`: the argument setup, then `call sym@PLT`) runs into code that
-is not in the unit, so, as for `__tls_get_addr` (`LeanX86Asm.Link.Tls`), it is proved at the
-call boundary (`LeanX86Asm.Link.CallOut`):
+is not in the unit, so, as for `__tls_get_addr` (`X86Asm.Link.Tls`), it is proved at the
+call boundary (`X86Asm.Link.CallOut`):
 
 * `libCall_through`: from `AtCall`, the setup and the call reach the entry point in a state
   `LibEntry` (`SysV.Call`, every argument register holding its argument's value, the callee-saved
@@ -35,11 +35,11 @@ change memory and are met the same way by an implementation that does).
 That the C side's libatomic does meet them is tested (`tests/atomics`), not proved.
 -/
 
-namespace LeanX86Asm.Link
+namespace X86Asm.Link
 
 open Kraken (WellFormedLayout)
 open Kraken.X64.Stack Kraken.X64.SysV
-open LeanX86Asm.Atomic
+open X86Asm.Atomic
 open Block (Addr)
 
 /-! ## The call boundary -/
@@ -576,4 +576,4 @@ theorem load16Ret_exists {d : Nat} {v : BitVec 128} {F : DataMem → Prop} {ra :
 theorem wide16Pre_example (t : MachineData) (h : t.regs.get64 .rdi = 0x1000#64) : Wide16Pre t := by
   rw [Wide16Pre, h]; decide
 
-end LeanX86Asm.Link
+end X86Asm.Link

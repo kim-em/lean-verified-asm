@@ -4,14 +4,14 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Verified
+public import X86Asm.Verified
 import Kraken.X64.Parser
 
 /-!
 # Builtins: the code
 
 The instruction sequences of the integer builtins and `trap`. Their contracts are in
-`LeanX86Asm.Builtin.Spec` (`bswapVerified`, `clzVerified`, …) and `docs/ASM.md`
+`X86Asm.Builtin.Spec` (`bswapVerified`, `clzVerified`, …) and `docs/ASM.md`
 ("Builtins").
 
 * `bswap w r`: byte swap of the low `w` bits of `r` in place. 16 bits: `rolw $8, %r16` (Kraken
@@ -35,7 +35,7 @@ open Kraken.X64.Parser
 
 @[expose] public section
 
-namespace LeanX86Asm
+namespace X86Asm
 
 /-- The operand widths of `cmov`, `bsf`/`bsr`, `lzcnt`/`tzcnt` (and of the byte swaps here):
 16, 32 or 64 bits. -/
@@ -118,4 +118,4 @@ def trapProg : _root_.Program := ⸨prog| ud2 ⸩
 
 end Builtin
 
-end LeanX86Asm
+end X86Asm

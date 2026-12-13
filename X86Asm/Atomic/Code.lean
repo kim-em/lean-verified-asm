@@ -4,14 +4,14 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Block.Code
+public import X86Asm.Block.Code
 
 /-!
 # Atomics: the code
 
 The C11 atomic operations on x86-64, at 1, 2, 4 and 8 bytes (Kraken's `Width`), on an object
 at the memory operand `disp(%base)` (`Block.Addr`). The contracts are in
-`LeanX86Asm.Atomic.Spec`, and `docs/ASM.md` ("Atomics") gives the mapping and its limits.
+`X86Asm.Atomic.Spec`, and `docs/ASM.md` ("Atomics") gives the mapping and its limits.
 
 | operation                         | code                                                     |
 |-----------------------------------|----------------------------------------------------------|
@@ -58,7 +58,7 @@ The strong and weak forms are the same code: `cmpxchg` does not fail spuriously.
 
 @[expose] public section
 
-namespace LeanX86Asm.Atomic
+namespace X86Asm.Atomic
 
 open Block (Addr)
 
@@ -147,7 +147,7 @@ def ins (w : Width) (op : Operation w) (lock : Bool := false) : Directive :=
   .instr (.regular .W64 w op lock)
 
 /-- The memory operand `disp(%base)`. -/
-abbrev _root_.LeanX86Asm.Block.Addr.op (a : Addr) : AddrExpr := a.at 0
+abbrev _root_.X86Asm.Block.Addr.op (a : Addr) : AddrExpr := a.at 0
 
 /-- `%r` at width `w`. -/
 abbrev reg (w : Width) (r : Reg64) : Reg w := .low r w
@@ -231,4 +231,4 @@ always nothing.) -/
 def fenceProg (ord : Order) : _root_.Program :=
   if ord = .seqCst then [ins .W64 .mfence] else []
 
-end LeanX86Asm.Atomic
+end X86Asm.Atomic

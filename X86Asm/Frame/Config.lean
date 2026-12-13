@@ -4,21 +4,21 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Kraken
+public import X86Asm.Kraken
 
 /-!
 # Frame descriptions
 
 A `FrameConfig` describes a function's stack frame declaratively: its stack slots (size,
 alignment, purpose), the callee-saved registers it uses, and whether it is a leaf, needs a frame
-pointer, or has a dynamic area. `Frame.layout` (in `LeanX86Asm.Frame.Layout`) turns it into
+pointer, or has a dynamic area. `Frame.layout` (in `X86Asm.Frame.Layout`) turns it into
 offsets; the prologue, epilogue and CFI are all generated from the layout, so there is a single
 source of truth. See `docs/FRAMES.md`.
 -/
 
 @[expose] public section
 
-namespace LeanX86Asm.Frame
+namespace X86Asm.Frame
 
 /-- What a stack slot is for. The layout places `outgoingArgs` slots at the bottom of the frame
 (the first one at offset 0 from `%rsp`), where the System V ABI puts a call's stack arguments;
@@ -103,4 +103,4 @@ structure FrameConfig where
   stackProtector : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
-end LeanX86Asm.Frame
+end X86Asm.Frame

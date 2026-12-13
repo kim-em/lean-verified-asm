@@ -2,14 +2,14 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Check
-import LeanX86Asm.Link.Relocs
-import LeanX86Asm.Program.LandingPads
-import LeanX86Asm.Json.Program
-import LeanX86Asm.Program.Hardening
-import LeanX86Asm.Frame.Code
-import LeanX86Asm.Peephole.Pass
-import LeanX86Asm.Elf.Object
+import X86Asm.Check
+import X86Asm.Link.Relocs
+import X86Asm.Program.LandingPads
+import X86Asm.Json.Program
+import X86Asm.Program.Hardening
+import X86Asm.Frame.Code
+import X86Asm.Peephole.Pass
+import X86Asm.Elf.Object
 
 /-!
 # The phase-safe API
@@ -96,15 +96,15 @@ This over-approximates: the cases of a `notrack` jump table are address-taken, s
 `endbr64` too under `Target.cet` (`Jump.Cet.endbr` provides it).
 
 `encodeObject` writes the checked program as an ELF relocatable object directly
-(`Program.encodeObject`, `LeanX86Asm.Elf.Object`; `docs/ASM.md`, "Direct ELF output"): the
+(`Program.encodeObject`, `X86Asm.Elf.Object`; `docs/ASM.md`, "Direct ELF output"): the
 object `as` makes from `print`'s source, with the same CET note. `emitObject` is `check`, then
 `encodeObject`.
 
 This file is not a `module`: the instruction and link checkers it calls are in files that are
-not modules yet (`LeanX86Asm.Check`, `LeanX86Asm.Link.Relocs`).
+not modules yet (`X86Asm.Check`, `X86Asm.Link.Relocs`).
 -/
 
-namespace LeanX86Asm
+namespace X86Asm
 
 /-- What the output is for. -/
 structure Target where
@@ -167,7 +167,7 @@ def mapOutsideStrings (f : String → String) (s : String) : String :=
 /-- An error kind, as its constructor and arguments (`undefinedReference ".Lx"`): the namespace
 qualifiers are dropped, but not inside the quoted names the program gave. -/
 def ErrorKind.describe (k : ErrorKind) : String :=
-  mapOutsideStrings (fun t => (t.replace "LeanX86Asm.ErrorKind." "").replace "LeanX86Asm." "")
+  mapOutsideStrings (fun t => (t.replace "X86Asm.ErrorKind." "").replace "X86Asm." "")
     (toString (repr k))
 
 instance : ToString Error where
@@ -492,13 +492,13 @@ def peepholeItems (t : Target) (name : String) (items : List (Item x86_64)) :
 /-- `check`, then `print` (after the peephole pass under `peephole`). -/
 def emit (t : Target) (p : Program x86_64) (peephole : Bool := false) :
     Except (Array Error) String :=
-  (fun c => print (if peephole then LeanX86Asm.peephole c else c)) <$> check t p
+  (fun c => print (if peephole then X86Asm.peephole c else c)) <$> check t p
 
 /-- `check`, then `encodeObject` (after the peephole pass under `peephole`). -/
 def emitObject (t : Target) (p : Program x86_64) (compDir : Option String := none)
     (peephole : Bool := false) : Except (Array Error) ByteArray := do
   let c ← check t p
-  let c := if peephole then LeanX86Asm.peephole c else c
+  let c := if peephole then X86Asm.peephole c else c
   match encodeObject c compDir with
   | .ok b => .ok b
   | .error e => .error #[e]
@@ -625,4 +625,4 @@ theorem stackProtected (h : c.target.stackProtector = true) :
 
 end CheckedProgram
 
-end LeanX86Asm
+end X86Asm

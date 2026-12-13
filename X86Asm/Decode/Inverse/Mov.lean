@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Alu
+import X86Asm.Decode.Inverse.Alu
 
 /-!
 # The inverse theorem: `test` and `mov`
@@ -11,9 +11,9 @@ The forms `84`/`85`, `A8`/`A9`, `F6`/`F7 /0` of `test` and `88`–`8B`, `A0`–`
 `C6`/`C7 /0` of `mov`.
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 /-! ## Generic frames -/
 
@@ -662,4 +662,4 @@ theorem inv_mov_r_i {bs : BranchSize} {mv : Bool} {w aw : Width} {lk rp nt : Boo
           rfl
         · obtain ⟨_, h1, _⟩ := bind_ok' h; cases h1
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

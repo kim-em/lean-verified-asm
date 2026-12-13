@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Kraken
+public import X86Asm.Kraken
 public import Kraken.X64.OmniSemantics
 public import Kraken.X64.Sep
 public import Kraken.Tactics

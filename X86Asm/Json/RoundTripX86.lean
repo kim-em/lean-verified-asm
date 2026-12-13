@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Json.X86
+public import X86Asm.Json.X86
 
 /-!
 # Round trip of the instruction encoding
@@ -17,7 +17,7 @@ the same property of each part: registers, constants, addresses, operands and op
 
 open Lean
 
-namespace LeanX86Asm.JsonFmt.X64
+namespace X86Asm.JsonFmt.X64
 
 attribute [local simp] bind Except.bind pure Except.pure Functor.map Except.map withCtx List.lookup
   field_eq fieldAs
@@ -213,4 +213,4 @@ theorem decInstr_encInstr (i : Instr) : decInstr (encInstr i) = .ok i := by
         first | decide | exact fun h => hk _ h (by simp)
     simp [encInstr, decInstr, lookup_obj hnd', this]
 
-end LeanX86Asm.JsonFmt.X64
+end X86Asm.JsonFmt.X64

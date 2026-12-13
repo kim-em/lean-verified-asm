@@ -5,7 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import Kraken.X64.OmniSemantics
-public import LeanX86Asm.Builtin
+public import X86Asm.Builtin
 
 /-!
 # Stepping instructions with symbolic registers
@@ -26,7 +26,7 @@ open Kraken (WellFormedLayout Labels label!)
 
 @[expose] public section
 
-namespace LeanX86Asm
+namespace X86Asm
 
 /-! ## Registers -/
 
@@ -428,4 +428,4 @@ theorem jcc {cc : CondCode} {l : Kraken.Label}
 
 end Step
 
-end LeanX86Asm
+end X86Asm

@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Atomic.Spec
-public import LeanX86Asm.Program.CodeModel
+public import X86Asm.Atomic.Spec
+public import X86Asm.Program.CodeModel
 
 /-!
 # Atomics: libatomic calls
@@ -46,7 +46,7 @@ write.
 
 The block is the argument setup (`setupV`, a `Verified` fragment: afterwards `%rdi`, `%rsi`, …
 hold the arguments in the psABI's order) followed by `call sym@PLT` (`LibCall.call`; a
-libatomic entry point is never defined in the unit). `LeanX86Asm.Link.LibAtomic` proves the
+libatomic entry point is never defined in the unit). `X86Asm.Link.LibAtomic` proves the
 whole call at the call boundary, with each entry point's behaviour an explicit callee contract.
 -/
 
@@ -55,7 +55,7 @@ whole call at the call boundary, with each entry point's behaviour an explicit c
 open Kraken (WellFormedLayout)
 open Kraken.X64
 
-namespace LeanX86Asm.Atomic
+namespace X86Asm.Atomic
 
 open Block (Addr get64_set64_self get64_set64_ne agree_gprs)
 
@@ -226,7 +226,7 @@ def cas16Args (obj exp : Addr) (des : Reg64 × Reg64) (o f : Order) : List (Reg6
     (.r9, ordArg f)]
 
 /-- **What a libatomic call does**: the operation and its operands. The entry point
-(`LibSpec.op`), the arguments (`LibSpec.args`) and the theorems of `LeanX86Asm.Link.LibAtomic`
+(`LibSpec.op`), the arguments (`LibSpec.args`) and the theorems of `X86Asm.Link.LibAtomic`
 all come from it, so a call and the contract it is proved against cannot disagree.
 
 * generic entry points, for an `n`-byte object, operands by address: `load n obj ret`,
@@ -240,7 +240,7 @@ all come from it, so a call and the contract it is proved against cannot disagre
 **Separation.** The operand buffers of a call must be pairwise disjoint: the `n` bytes at each
 of `obj` and `ret` (`load`), `obj` and `val` (`store`), `obj`, `val` and `ret` (`exchange`),
 `obj`, `exp` and `des` (`compareExchange`), and the 16 bytes at `obj` and `exp`
-(`compareExchange16`). The contracts of `LeanX86Asm.Link.LibAtomic` require this (`⋆`); an
+(`compareExchange16`). The contracts of `X86Asm.Link.LibAtomic` require this (`⋆`); an
 exchange whose result buffer is the object, say, cannot deliver the old value. `libCall`
 rejects the overlaps it can see (`LibSpec.overlap`: the same base register); overlap through
 different base registers is the caller's obligation. -/
@@ -377,4 +377,4 @@ def libCall (spec : LibSpec) : Except String LibCall := do
     else .error s!"{sym}: memory orders C11 does not allow for this operation"
   else .error s!"{sym}: two operand buffers overlap (they must be disjoint)"
 
-end LeanX86Asm.Atomic
+end X86Asm.Atomic

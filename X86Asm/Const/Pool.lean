@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Program.X86
+public import X86Asm.Program.X86
 
 /-!
 # The constant pool
@@ -28,7 +28,7 @@ every interned constant's label directly followed by its bytes, in the section f
 
 @[expose] public section
 
-namespace LeanX86Asm.Const
+namespace X86Asm.Const
 
 /-- A `float` or `double`, by its IEEE bit pattern. -/
 inductive FloatConst where
@@ -205,4 +205,4 @@ theorem labelOf?_mem_sections {p : Pool} {c : FloatConst} {l : Kraken.Label}
 
 end Pool
 
-end LeanX86Asm.Const
+end X86Asm.Const

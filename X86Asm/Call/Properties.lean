@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Call.Classify
+public import X86Asm.Call.Classify
 
 /-!
 # Properties of `Call.classify`
@@ -24,7 +24,7 @@ For every signature and every list of unnamed arguments:
 
 @[expose] public section
 
-namespace LeanX86Asm.Call
+namespace X86Asm.Call
 
 open CallLayout
 
@@ -246,4 +246,4 @@ theorem sret_rdi (h : (classify sig varArgs).sret = true) :
 
 end
 
-end LeanX86Asm.Call
+end X86Asm.Call

@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Interface
+import X86Asm.Interface
 
 /-!
 # Checked test programs, printed and as direct objects
@@ -10,7 +10,7 @@ import LeanX86Asm.Interface
 `ElfOut.writeProgram` for a `CheckedProgram`: `print` and `encodeObject`.
 -/
 
-open LeanX86Asm
+open X86Asm
 
 namespace ElfOut
 

@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Link.Lowering
-import LeanX86Asm.Const.LoadFloat
+import X86Asm.Link.Lowering
+import X86Asm.Const.LoadFloat
 
 /-!
 # Chaining `Link.Runs` code with linked fragments
@@ -17,7 +17,7 @@ against `R` (the link model's `M.resolver`, say), a load through the GOT
 the pool (`Const.loadFloat`).
 -/
 
-namespace LeanX86Asm.Link
+namespace X86Asm.Link
 
 open Kraken (WellFormedLayout Labels label! label?)
 open LinkModel
@@ -132,4 +132,4 @@ theorem gotLoad_then_loadFloat (r : Reg64) (l : Kraken.Label) (c : Const.FloatCo
 
 end Example
 
-end LeanX86Asm.Link
+end X86Asm.Link

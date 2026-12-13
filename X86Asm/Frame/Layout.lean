@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Frame.Config
+public import X86Asm.Frame.Config
 
 /-!
 # Frame layout
@@ -44,7 +44,7 @@ Proved here (all for every configuration):
 
 @[expose] public section
 
-namespace LeanX86Asm.Frame
+namespace X86Asm.Frame
 
 /-- `x` rounded up to a multiple of `a`. -/
 def alignUp (x a : Nat) : Nat := (x + a - 1) / a * a
@@ -248,7 +248,7 @@ def realignMax : Nat :=
 
 /-- No dynamic area, no realignment, and a frame below one page (so the prologue needs no
 probes): `%rsp` in the body is a fixed offset from the CFA, and the prologue and epilogue are
-straight-line code proved in `LeanX86Asm.Frame.Spec`. -/
+straight-line code proved in `X86Asm.Frame.Spec`. -/
 def static : Bool := !cfg.dynamic && !cfg.realign && decide (cfg.frameSize < probeInterval)
 
 /-- The offset of slot `i` from `%rsp` in the body (negative in the red zone). -/
@@ -561,4 +561,4 @@ def layout (cfg : FrameConfig) : FrameLayout where
   frameSize := cfg.frameSize
   spOffsets := (List.range cfg.slots.length).map cfg.spOffset
 
-end LeanX86Asm.Frame
+end X86Asm.Frame

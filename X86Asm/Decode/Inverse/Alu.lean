@@ -2,11 +2,11 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Arm
+import X86Asm.Decode.Inverse.Arm
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 theorem decode1_alu_rm_r (c : Ctx) (N : Nat) (op : AluOp) (w : Width) (rest : List UInt8) :
     (decode1 c N).run (opc8 w (UInt8.ofNat (op.digit * 8)) :: rest) =
@@ -53,11 +53,11 @@ theorem inv_alu_rm_r (bs : BranchSize) (mv : Bool) (op : AluOp) (w aw : Width)
     exact done_modrm hc hctx hrm (by simp) rfl rfl rfl rfl rfl (by simp [sized]) (by simp)
       (by simp [sized]) _ _ _ rfl []
 
-end LeanX86Asm.Decode
+end X86Asm.Decode
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 theorem decode1_80 (c : Ctx) (N : Nat) (rest : List UInt8) :
     (decode1 c N).run (0x80 :: rest) =
@@ -274,4 +274,4 @@ theorem inv_alu_r_m {bs : BranchSize} {mv : Bool} {op : AluOp} {w aw : Width} {l
     exact done_modrm hc hctx hrm (by simp) rfl rfl rfl rfl rfl (by simp [sized]) (by simp)
       (by simp [sized]) _ _ _ rfl _
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

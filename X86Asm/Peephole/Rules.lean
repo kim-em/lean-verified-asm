@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Peephole.Plan
+public import X86Asm.Peephole.Plan
 
 /-!
 # Peephole: the rules and their proofs
@@ -41,7 +41,7 @@ the flags live there (`WinSound`).
 
 @[expose] public section
 
-namespace LeanX86Asm.Peephole
+namespace X86Asm.Peephole
 
 /-- The inverted condition (SDM Vol. 1, Appendix B: the conditions come in complementary pairs). -/
 def invert : CondCode → CondCode
@@ -201,7 +201,7 @@ theorem win_two {i j : RInstr} {s : MachineData} {e : Exit} {t : MachineData} :
 
 /-! ## Register and bit-vector facts -/
 
--- These three are `LeanX86Asm.Regs` lemmas (`LeanX86Asm.Step`), repeated here so that the pass
+-- These three are `X86Asm.Regs` lemmas (`X86Asm.Step`), repeated here so that the pass
 -- does not import the builtins (and their assembler syntax).
 theorem get64_set64_self (r : Reg64s) (x : Reg64) (v : BitVec 64) :
     (r.set64 x v).get64 x = v := by
@@ -774,4 +774,4 @@ theorem rewrite_sound {cfg : Config} {old new : List Kind} {next : Option Direct
     · cases h
   · cases h
 
-end LeanX86Asm.Peephole
+end X86Asm.Peephole

@@ -46,13 +46,13 @@ All branches are based on `bump/v4.37.0-rc2` and run Kraken's CI on the fork. No
 
 ## Kraken gaps found by the feasibility proofs
 
-Candidates for further fork changes (see `LeanX86Asm/Feasibility/`):
+Candidates for further fork changes (see `X86Asm/Feasibility/`):
 
 1. `kstep` does not step AVX instructions (`AvxOperation.interp` is not `@[kstep]`; nor are
    the scalar SSE helpers `MachineData.sseScalar` and `AvxRegOrMem.interpScalar`, which
    `Feasibility/Float.lean` marks locally).
 2. `kstep` leaves `AddressSize.address_size` terms unsimplified in memory addresses.
-3. No sequencing lemma for program fragments (here: `LeanX86Asm/Feasibility/Seq.lean`) and no
+3. No sequencing lemma for program fragments (here: `X86Asm/Feasibility/Seq.lean`) and no
    `FragmentSpec` composition lemma.
 4. The `Eventually.append_*` lemmas need label-closed fragments; a version needing only the
    labels actually executed would allow bodies that call or reference outside symbols.
@@ -81,7 +81,7 @@ Status at the pinned `3c7208bc7`:
 
 ## Kraken gaps found by the program layer
 
-Numbered separately from the lists above ("program-layer gap N"). Candidates for further fork changes (see `LeanX86Asm/Program/X86.lean`). Until each is fixed,
+Numbered separately from the lists above ("program-layer gap N"). Candidates for further fork changes (see `X86Asm/Program/X86.lean`). Until each is fixed,
 `X86.instrIssues` and the checker reject the forms the AT&T printer would print unfaithfully;
 each restriction is lifted when its gap is fixed on the pinned fork commit. Status at the
 pinned `b20d11486`: gaps 4, 6 and 7 fixed (restrictions lifted, checked with `as`/`objdump`),
@@ -148,7 +148,7 @@ At the pinned `b20d11486`:
 Numbered after the feasibility and encoder gaps (1–12).
 
 The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_exit` in
-`LeanX86Asm/Verified.lean`.
+`X86Asm/Verified.lean`.
 
 13. `kstep` does not step an instruction whose register is a variable (e.g. `pushq %❰r.reg❱`
     for `r : CalleeSaved`) unless the function computing the register is marked `@[kstep]`
@@ -167,7 +167,7 @@ The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_e
 17. `kstep` logs a `BEGIN/END KSTEP` info message per use, which floods the build output.
 18. Specifications are about end states only (`Eventually`), so a body contract cannot
     require that every `call` it executes happens at an aligned `%rsp`. Now addressed here:
-    `LeanX86Asm/Guarded.lean` defines guarded runs (`gstep`, with a condition at every
+    `X86Asm/Guarded.lean` defines guarded runs (`gstep`, with a condition at every
     executed `call`) and redoes `mono_of_zeroSizePrefix`, `append_left` and `append_right`
     for them. `function_correct_calls` uses them. Still missing in Kraken: `kstep` drives only
     `step1`, so guarded runs are built from call-free pieces (`GSpec.of_noCalls`) and
@@ -192,7 +192,7 @@ The three sections below are by area. The distinct gaps, as candidates for fork 
 
 - **Symbolic registers** (B1, C1, J3; frames gap 13, link-model gap 2): `kstep` cannot step an
   instruction whose register is a variable, and Kraken has no `get64`/`set64` simp set for
-  distinct symbolic registers. `LeanX86Asm/Step.lean` and `LeanX86Asm/Block/Spec.lean` step by
+  distinct symbolic registers. `X86Asm/Step.lean` and `X86Asm/Block/Spec.lean` step by
   hand.
 - ~~**Legacy SSE bitwise operations** (B2, J1)~~: fixed by `x64-sse-bitwise` (pinned
   `bc1dada04`); `fabs`/`fneg` and the `xorps` zero are implemented. The VEX forms
@@ -203,7 +203,7 @@ The three sections below are by area. The distinct gaps, as candidates for fork 
 - **Non-closed fragments at a symbolic position** (J2, feasibility gaps 4 and 6) and **data
   outside the program** (J4): `Linked` works around them by stepping each instruction.
 - **Resolver independence** (J6): no lemma that code without `.sym` modifiers runs the same
-  under every symbol resolver; `LeanX86Asm.Linked` has a semantic version (`ResolverFree`).
+  under every symbol resolver; `X86Asm.Linked` has a semantic version (`ResolverFree`).
 - **`rep` string instructions** (C2, C3): no lemma about `repeatString`; an unreduced width
   test after `simp`.
 - **Unlawful `BEq` on `Reg64`/`Width`** (C4), **no register-write frame lemma** (C5).
@@ -218,13 +218,13 @@ B1. **`kstep` with symbolic registers.** On an instruction whose register is a v
    `kstep` unfolds `Reg64s.get64`/`set64` into 16-way `match`es, nested once per write, so a
    four-instruction sequence with three register parameters gives a term too large to reason
    about (frames gap 13 is the related failure to step at all). Kraken also has no
-   `get64_set64_self`/`get64_set64_ne` simp lemmas. `LeanX86Asm/Step.lean` adds those and one
+   `get64_set64_self`/`get64_set64_ne` simp lemmas. `X86Asm/Step.lean` adds those and one
    stepping lemma per instruction form used (from `step_at` and `simp` on the
    interpretation), stating the next state with `set64` and `mergeLow`.
 B2. ~~**No legacy SSE bitwise operations.**~~ Fixed by `x64-sse-bitwise` (pinned `bc1dada04`):
-   `fabs`/`fneg` (`LeanX86Asm/Builtin/Float.lean`) use `andps`/`andpd`/`xorps`/`xorpd`, with the
+   `fabs`/`fneg` (`X86Asm/Builtin/Float.lean`) use `andps`/`andpd`/`xorps`/`xorpd`, with the
    mask built in a general-purpose register (no pool, so the fragments stay closed). Stepping
-   them needed one lemma per form in `LeanX86Asm/Step.lean` (B1).
+   them needed one lemma per form in `X86Asm/Step.lean` (B1).
 B3. ~~**No scalar SSE arithmetic, comparisons or conversions**~~ (`minsd`/`maxsd`, `ucomisd`/
    `comisd`, `cvtsi2sd`/`cvttsd2si`, `addsd`, …, and their `ss` forms). Fixed by
    `x64-sse-scalar` (pinned `3c7208bc7`), with lean-x86-float semantics; the encoder covers
@@ -252,7 +252,7 @@ C1. Frames gap 13 again, in a stronger form: a block's base, scratch and fill re
     instruction of `Block.copy`/`Block.set` is stepped by hand (`step_at` with the directive
     given explicitly, then `load_sep`/`store_sep`), with local lemmas for reading a register
     after writing another (`get64_set_ne`, `get_set_self`, `get_low` in
-    `LeanX86Asm/Block/Spec.lean`). Kraken has no simp set for `Reg64s.get64`/`set` at distinct
+    `X86Asm/Block/Spec.lean`). Kraken has no simp set for `Reg64s.get64`/`set` at distinct
     symbolic registers.
 C2. `rep movs`/`rep stos` are a single step whose effect is `MachineData.repeatString`, a
     recursion on the count whose per-iteration step is an inline lambda. Kraken has no lemma
@@ -274,12 +274,12 @@ C5. There is no `Effects.All` monotonicity or `Clobbers`-style frame lemma for r
 Lettered to avoid clashing with other milestone-6 areas.
 
 J1. ~~**No vector XOR.**~~ Fixed by `x64-sse-bitwise` (pinned `bc1dada04`): `Const.zero`
-    (`LeanX86Asm/Const/Zero.lean`) is `xorps %xmm, %xmm`, and `Const.loadFloat` emits it for
+    (`X86Asm/Const/Zero.lean`) is `xorps %xmm, %xmm`, and `Const.loadFloat` emits it for
     +0.0 instead of a pool load.
 J2. **No running a non-closed fragment at a symbolic position.** `kstep` steps only literal
     indices of a concrete program, and the lifting lemmas need label-closed parts (feasibility
     gaps 4 and 6), so there is no lemma to run a fragment with external labels in the middle
-    of a program. `LeanX86Asm.Linked` and the jump-table and constant-load proofs step each
+    of a program. `X86Asm.Linked` and the jump-table and constant-load proofs step each
     instruction by hand (`step_at_withResolver` at index `i + k` of the unit), with
     per-instruction lemmas proved here (`Jump.ripLea_all`, `loadEntry_all`, `addBase_all`,
     `absJmp_all`, `regJmp_all`, `cmpDir_all`, `jaeDir_all`, `Const.loadDir_all`): the effect
@@ -289,14 +289,14 @@ J3. **`kstep` and symbolic registers.** As frames gap 13, `kstep` does not step 
     proofs above unfold the semantics by hand.
 J4. **No data outside the program.** Kraken has no sections, so a table in `.rodata` or a
     pool entry in `.rodata.cst8` is reached only through a hypothesis on `dmem`; the memory
-    image of data directives (`LeanX86Asm.DataImage`, feasibility gap 5) is defined here.
+    image of data directives (`X86Asm.DataImage`, feasibility gap 5) is defined here.
 J5. **CET is not modelled.** `notrack` is ignored and `endbr64` is a no-op, and there is no
     IBT state (the tracker's "wait for `endbr64`"), so "every indirect jump without `notrack`
     lands on `endbr64`" cannot be stated or proved; the harness checks it on the binaries.
 J6. **No resolver-independence lemma.** Kraken has `step1_withResolver_resolver` (an executable
     under its own resolver) but nothing saying that code without `.sym` modifiers runs the same
     under every resolver, so a closed fragment proved with plain `step1` cannot be used in a
-    unit linked against a resolver (`Link.Runs`). `LeanX86Asm.Linked` states the property
+    unit linked against a resolver (`Link.Runs`). `X86Asm.Linked` states the property
     semantically (`ResolverFree`: each directive's `Directive.interp` is the same under any two
     resolvers, which `rfl` proves for a concrete instruction shape) and proves the step-level
     consequence (`step1_withResolver_of_free`); the syntactic criterion would need a case
@@ -304,7 +304,7 @@ J6. **No resolver-independence lemma.** Kraken has `step1_withResolver_resolver`
 
 ## Kraken gaps found by milestone 7
 
-The JSON program format (`LeanX86Asm.Json`, `docs/ASM.md`, "JSON") encodes Kraken's AST
+The JSON program format (`X86Asm.Json`, `docs/ASM.md`, "JSON") encodes Kraken's AST
 directly. None of these blocks it; they shape it.
 
 I1. **No serialisation of the AST.** Kraken has a printer and a parser for AT&T text, but the
@@ -354,7 +354,7 @@ I2. **Width indices the constructors do not use.** `AvxOperation.movss`, `movsd`
 
 ## Kraken gaps found by milestone 11
 
-The dynamic-area and stack-protector proofs (`LeanX86Asm.Frame.Dynamic`, `Frame.Protector`).
+The dynamic-area and stack-protector proofs (`X86Asm.Frame.Dynamic`, `Frame.Protector`).
 None blocked a theorem; each needed a workaround.
 
 H1. **Jumps to computed label names.** For `jb ❰lbl ++ "_done"❱` (a label built from a prefix),
@@ -381,7 +381,7 @@ H7. **No TCB model.** `%fs`-relative accesses are plain memory at `fsBase + disp
 
 ## Kraken gaps found by milestone 9
 
-The peephole pass and its refinement theorem (`LeanX86Asm.Peephole`). None blocked a theorem;
+The peephole pass and its refinement theorem (`X86Asm.Peephole`). None blocked a theorem;
 each is a candidate fork change.
 
 P1. **No inversion of a step.** Kraken has `step_at`/`eventually_of_interp` (a step *from* the
@@ -422,7 +422,7 @@ P6. **No position independence of an instruction's semantics.** Nothing says tha
     labels, and a `call`/`ret` pair lemma (`ret` after `call` returns to `b`).
 P7. **Parser tokens that capture identifiers.** `Kraken.X64.Parser` declares `.long` and
     `.align` as tokens, so in any file that imports it (transitively, e.g. through
-    `LeanX86Asm.Interface`) `.longDouble` and `.align k` (constructors in dot notation) stop
+    `X86Asm.Interface`) `.longDouble` and `.align k` (constructors in dot notation) stop
     parsing as identifiers. The calls harness and the data oracle spell those
     constructors with their type (`Scalar.longDouble`, `Exp.align`). Candidate: scoped syntax
     for the assembler parser.
@@ -444,5 +444,5 @@ P8. **Code is not in data memory.** Instructions are fetched from the program by
 
 ## Kraken gaps found by milestone 12
 
-None. The object writer (`LeanX86Asm.Elf`) uses Kraken's AST, through this repository's
+None. The object writer (`X86Asm.Elf`) uses Kraken's AST, through this repository's
 encoder, and Kraken's AT&T printer for error messages only. It needs no Kraken semantics.

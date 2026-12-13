@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Decode.Inverse.Alu
+import X86Asm.Decode.Inverse.Alu
 
 /-!
 # The inverse theorem: the ModRM operation groups
@@ -11,9 +11,9 @@ import LeanX86Asm.Decode.Inverse.Alu
 tests, bit scans, `bswap`, `cmov` and `set`.
 -/
 
-namespace LeanX86Asm.Decode
+namespace X86Asm.Decode
 
-open LeanX86Asm.Encode
+open X86Asm.Encode
 
 theorem grp_map_ok {ε α β} (f : α → β) (a : α) :
     (f <$> (Except.ok a : Except ε α)) = Except.ok (f a) := rfl
@@ -947,4 +947,4 @@ theorem inv_bswap {bs : BranchSize} {mv : Bool} {w aw : Width} {lk rp nt : Bool}
     refine done_fill _ hc c sized _ _ _ rfl ?_ ?_ ?_ ?_ ?_ ?_ (by simp [sized]) ?_ (by simp [sized]) _
     all_goals (rw [hp]; try simp)
 
-end LeanX86Asm.Decode
+end X86Asm.Decode

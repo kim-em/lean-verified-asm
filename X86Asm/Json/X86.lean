@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Json.Basic
-public import LeanX86Asm.Kraken
+public import X86Asm.Json.Basic
+public import X86Asm.Kraken
 
 /-!
 # JSON encoding of Kraken's x86-64 instructions
@@ -15,7 +15,7 @@ name (`"rax"`, `"r8d"`, `"ah"`, `"xmm3"`), constant expressions (`encConst`), me
 (`encAddr`), operands, and every operation of `Operation`/`AvxOperation` under its Kraken
 constructor name with named fields. `docs/ASM.md` ("JSON") describes the format and
 `schema/program.schema.json` is its JSON Schema. `decInstr (encInstr i) = .ok i` is proved in
-`LeanX86Asm.Json.RoundTrip`.
+`X86Asm.Json.RoundTrip`.
 
 Decoding checks only what the types need (register names of the right width, integers in
 range, known names, no unknown fields); whether an instruction is legal is the checker's job.
@@ -25,7 +25,7 @@ range, known names, no unknown fields); whether an instruction is legal is the c
 
 open Lean
 
-namespace LeanX86Asm.JsonFmt.X64
+namespace X86Asm.JsonFmt.X64
 
 /-! ## Register names -/
 
@@ -1054,4 +1054,4 @@ def decInstr (j : Json) : Except String Instr := do
     let lock ← fieldD j "lock" false getBool
     return .regular aw w (← decOperation j w m) lock
 
-end LeanX86Asm.JsonFmt.X64
+end X86Asm.JsonFmt.X64

@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Program.Names
+public import X86Asm.Program.Names
 public import Std.Data.HashMap.Basic
 
 /-!
@@ -82,7 +82,7 @@ the item only holds bytes.
 
 @[expose] public section
 
-namespace LeanX86Asm
+namespace X86Asm
 
 open Names
 
@@ -184,7 +184,7 @@ inductive ErrorKind where
   | commonNotObject (name : String)
   | badCommonAlign (name : String) (align : Nat)
   | badFileName (name : String)
-  -- Code-model errors (`Program.checkCodeModel`, in `LeanX86Asm.Program.CodeModel`).
+  -- Code-model errors (`Program.checkCodeModel`, in `X86Asm.Program.CodeModel`).
   /-- A reference to a preemptible symbol other than through the GOT or PLT (or an absolute
   64-bit word in writable data): it would bind to the local definition, or need a text
   relocation. -/
@@ -214,7 +214,7 @@ field. -/
   local-exec without changing the flags. -/
   | gottpoffForm (l : String)
   /-- A relocation (an encoder fixup or a data word's relocation) of a kind the code model does
-  not allow for its symbol (`CodeModel.kindOk`; see `LeanX86Asm.Link.Relocs`). -/
+  not allow for its symbol (`CodeModel.kindOk`; see `X86Asm.Link.Relocs`). -/
   | relocKind (l : String) (kind : String)
   /-- A symbolic `(%eip)` operand under `pie`/`pic`: the address is truncated to 32 bits, so it
   is wrong once the image is mapped above 4 GiB. -/
@@ -234,9 +234,9 @@ field. -/
   too large for field of 1 byte"). -/
   | foldedOutOfRange (a b : String)
   /-- An instruction with a symbolic operand that the encoder cannot encode, so its relocations
-  are not known (`LeanX86Asm.Link.Relocs`). -/
+  are not known (`X86Asm.Link.Relocs`). -/
   | unencodedReference (l : String)
-  -- CET landing-pad errors (`Program.checkLandingPads`, in `LeanX86Asm.Program.LandingPads`).
+  -- CET landing-pad errors (`Program.checkLandingPads`, in `X86Asm.Program.LandingPads`).
   /-- A label reached by a CET-tracked indirect branch that is not defined in a code section
   followed (past zero-size items) by `endbr64`. -/
   | missingLandingPad (l : String)
@@ -613,4 +613,4 @@ def Program.check {A : Arch} (p : Program A) : List CheckError :=
 /-- The program has no structural errors. -/
 def Program.wellFormed {A : Arch} (p : Program A) : Bool := p.check.isEmpty
 
-end LeanX86Asm
+end X86Asm

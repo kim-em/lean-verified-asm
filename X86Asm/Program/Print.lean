@@ -4,14 +4,14 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Program.Names
+public import X86Asm.Program.Names
 
 /-!
 # Printing programs as GNU `as` source
 
 `Program.print` writes a program as GNU assembler source. The architecture supplies the
 rendering of instructions, data words, code alignment and the CET note (`Arch.printInstr`,
-`printWord`, `printCodeAlign`, `cetNote`; for x86-64 see `LeanX86Asm.Program.X86`); sections,
+`printWord`, `printCodeAlign`, `cetNote`; for x86-64 see `X86Asm.Program.X86`); sections,
 symbol attributes, raw data, zero fill, line information, CFI and `.note.GNU-stack` are printed
 here for every architecture.
 
@@ -33,7 +33,7 @@ The printer does not check the program; it is faithful on programs `Program.chec
 
 @[expose] public section
 
-namespace LeanX86Asm
+namespace X86Asm
 
 open Names
 
@@ -42,7 +42,7 @@ structure PrintOptions where
   /-- Emit the architecture's note declaring control-flow protection (`--cet`: IBT). -/
   cet : Bool := false
   /-- With `cet`, declare shadow-stack compatibility (SHSTK) in the note too. `print` in
-  `LeanX86Asm.Interface` sets it exactly when `Hardening.shstkCompatible` holds. -/
+  `X86Asm.Interface` sets it exactly when `Hardening.shstkCompatible` holds. -/
   shstk : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
@@ -182,4 +182,4 @@ def Program.print {A : Arch} (p : Program A) (opts : PrintOptions := {}) : Strin
     (if opts.cet then A.cetNote opts.shstk else [])
   String.join (lines.map (· ++ "\n"))
 
-end LeanX86Asm
+end X86Asm

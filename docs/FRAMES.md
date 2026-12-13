@@ -2,9 +2,9 @@
 
 Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a procedure needs, and
 `Frame.layout`, `Frame.enter`, `Frame.leave` and the CFI all come from it. The code is in
-`LeanX86Asm/Frame/` and the fragment type it uses is in `LeanX86Asm/Verified.lean`.
+`X86Asm/Frame/` and the fragment type it uses is in `X86Asm/Verified.lean`.
 
-## `Verified` fragments (`LeanX86Asm.Verified`)
+## `Verified` fragments (`X86Asm.Verified`)
 
 - `Clobbers` lists what a fragment may change: GPRs, vector registers, the status flags and DF.
   `Clobbers.Agree c s s'` means `s` and `s'` agree on everything else, including `fsBase` and
@@ -23,7 +23,7 @@ Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a proced
   others build on: a spec for `p₁` at the left part of a layout of `p₁ ++ p₂`, and one for `p₂`
   at the right part, give a spec for `p₁ ++ p₂`.
 
-## `FrameConfig` (`LeanX86Asm.Frame.Config`)
+## `FrameConfig` (`X86Asm.Frame.Config`)
 
 | field | meaning |
 |---|---|
@@ -50,7 +50,7 @@ without `%rbp` when it is the frame pointer. `saves` counts the 8-byte saves.
 
 Every static configuration passes.
 
-## Layout (`LeanX86Asm.Frame.Layout`)
+## Layout (`X86Asm.Frame.Layout`)
 
 From the CFA down: the return address, `%rbp` (if `fp`), the `pushes` in order, then
 `frameSize` bytes of slots. Outgoing-argument slots come first (at the bottom). The others
@@ -103,7 +103,7 @@ registers) and `canary_between`: for a frame entered with the return address at 
 (`B = E - frameBytes`), so a contiguous overflow of a local towards higher addresses overwrites
 the canary before any saved register or the return address.
 
-## Code and CFI (`LeanX86Asm.Frame.Code`)
+## Code and CFI (`X86Asm.Frame.Code`)
 
     enter:  pushq %rbp; movq %rsp, %rbp            (fp)
             pushq %r  for each r in pushes
@@ -167,9 +167,9 @@ code model's form (`CodeModel.call`: `call *__stack_chk_fail@GOTPCREL(%rip)`), u
 body's unwind rows.
 `__stack_chk_fail` does not return. The body's early epilogues must be `Frame.protectedEpilogue
 c fail (last := false)`. `FnOptions.endbr` starts the function with `endbr64` (`--cet`);
-`Target.frame` and `Target.fnOptions` (`LeanX86Asm.Interface`) set both from the target.
+`Target.frame` and `Target.fnOptions` (`X86Asm.Interface`) set both from the target.
 
-The dynamic area's contracts are in `LeanX86Asm.Frame.Dynamic` (below). Its operations, like the emitters, take a
+The dynamic area's contracts are in `X86Asm.Frame.Dynamic` (below). Its operations, like the emitters, take a
 `CheckedFrameConfig`: a configuration with a proof that it passes `FrameConfig.check`, built by
 `FrameConfig.checked cfg : Except String CheckedFrameConfig`. So they cannot be used with a
 configuration that `Frame.function` would reject (for example a dynamic, over-aligned one, whose
@@ -208,7 +208,7 @@ configuration that `Frame.function` would reject (for example a dynamic, over-al
   outgoing area), the code branches to the `ud2` before `%rsp` has moved, so the stack pointer
   never wraps around the address space.
 
-## Contracts (`LeanX86Asm.Frame.Spec`)
+## Contracts (`X86Asm.Frame.Spec`)
 
 These are proved for every **static** configuration (`cfg.static`: no dynamic area, no
 realignment, and `frameSize` below a page). That covers any callee-saved set, with or without a
@@ -261,7 +261,7 @@ reserves for callees. `hd` requires `frameBytes + e < 2^64`.
   (`Owned k B`) while its postcondition still guarantees `L`. `FrameInvS.toFrameInv` forgets the contents (given `S ⊢ Owned frameSize B`).
 - `enterVerified` and `leaveVerified` package these as `Verified FrameGhost` fragments.
 
-**Calls in the whole program, aligned (`LeanX86Asm.Frame.Body`, `LeanX86Asm.Guarded`).**
+**Calls in the whole program, aligned (`X86Asm.Frame.Body`, `X86Asm.Guarded`).**
 `function_correct` constrains only the body's end states, and is about the procedure on its
 own. `function_correct_calls` is about the procedure inside a whole program, with the procedures
 it calls, and constrains every `call` executed:
@@ -345,7 +345,7 @@ it calls, and constrains every `call` executed:
   `CallGuard.aligned` gives `%rsp ≡ 0 (mod 16)` at every `call` executed before the
   procedure returns, its callees' calls included.
 
-`LeanX86Asm/Frame/CallExample.lean` is a complete example. The whole program is a procedure
+`X86Asm/Frame/CallExample.lean` is a complete example. The whole program is a procedure
 with one spill slot followed by a local helper (`frames_ex_helper: ret`). The body is
 
     movq %rdi, (%rsp); call frames_ex_helper; movq (%rsp), %rax
@@ -372,10 +372,10 @@ The proofs step each instruction once with `kstep` for an arbitrary register (`p
 saved registers (`pushes_spec`, `pops_spec`). The only axioms are `propext`,
 `Classical.choice` and `Quot.sound`.
 
-**Dynamic frames (`LeanX86Asm.Frame.Dynamic`).** `enter_spec_gen` is `enter_spec` for every
+**Dynamic frames (`X86Asm.Frame.Dynamic`).** `enter_spec_gen` is `enter_spec` for every
 configuration without realignment, dynamic ones included, of any slot area size: a probed
 allocation of a page or more is proved by induction on its pages (`probeStep_spec`,
-`pages_spec`, `probedAlloc_spec` in `LeanX86Asm.Frame.Spec`; each probe rewrites a word of the
+`pages_spec`, `probedAlloc_spec` in `X86Asm.Frame.Spec`; each probe rewrites a word of the
 slot area with its own value).
 
 - `FrameInvD cfg e S R ra t s` is the frame invariant of a dynamic frame: as `FrameInvS`, but
@@ -406,7 +406,7 @@ slot area with its own value).
   and releasing as it likes), epilogue and `ret` go from `SysV.Call` to `SysV.Ret`, whatever
   the body left allocated, for a slot area of any size.
 
-**Stack protector (`LeanX86Asm.Frame.Protector`).** The guard is a separation-logic cell
+**Stack protector (`X86Asm.Frame.Protector`).** The guard is a separation-logic cell
 `Slot g G` at `G = fsBase + 0x28`.
 
 - `canaryStore_spec`: the canary store copies `g` into the canary slot and leaves `%r11 = 0`.

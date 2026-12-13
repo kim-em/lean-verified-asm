@@ -4,15 +4,15 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import LeanX86Asm.Feasibility.Frame
-public import LeanX86Asm.Feasibility.JumpTable
-public import LeanX86Asm.Feasibility.ConstPool
-public import LeanX86Asm.Select.Spec
-public import LeanX86Asm.Json.RoundTrip
+public import X86Asm.Feasibility.Frame
+public import X86Asm.Feasibility.JumpTable
+public import X86Asm.Feasibility.ConstPool
+public import X86Asm.Select.Spec
+public import X86Asm.Json.RoundTrip
 import Kraken.X64.Parser
 meta import Kraken.X64.PrintATT
-meta import LeanX86Asm.Feasibility.JumpTable
-meta import LeanX86Asm.Feasibility.ConstPool
+meta import X86Asm.Feasibility.JumpTable
+meta import X86Asm.Feasibility.ConstPool
 
 /-!
 # Using the feasibility contracts from a downstream `module`
@@ -22,7 +22,7 @@ callers unfold the frame invariant's predicates, decide the jump-table side cond
 the table's memory image. These examples fail to elaborate if a definition's body is hidden.
 -/
 
-open Kraken.X64 Kraken.X64.Parser LeanX86Asm.Feasibility
+open Kraken.X64 Kraken.X64.Parser X86Asm.Feasibility
 
 -- A body's precondition yields the argument registers.
 example (t s : MachineData) (h : Frame.SameArgs t s) : s.regs.rdi = t.regs.rdi := by
@@ -54,16 +54,16 @@ example : ConstPool.isLegacyXmm .mm16 = false := by decide
   "start:\nmovsd .LC0(%rip), %xmm15\njmp done\n.LC0:\n.quad 42\ndone:"
 
 -- The builtins' and Select's postconditions unfold downstream.
-example (s s' : MachineData) (h : LeanX86Asm.Builtin.Result .w64 .rax 0 s s') :
+example (s s' : MachineData) (h : X86Asm.Builtin.Result .w64 .rax 0 s s') :
     s'.dmem = s.dmem := by
-  simp only [LeanX86Asm.Builtin.Result] at h; exact h.2
+  simp only [X86Asm.Builtin.Result] at h; exact h.2
 example (s : MachineData) (h : CondCode.z.interp s.status = false) :
-    LeanX86Asm.Select.xmmValue .z .mm1 .mm2 s = s.zmms.get512 .mm1 := by
-  simp [LeanX86Asm.Select.xmmValue, h]
+    X86Asm.Select.xmmValue .z .mm1 .mm2 s = s.zmms.get512 .mm1 := by
+  simp [X86Asm.Select.xmmValue, h]
 
 -- The JSON round trip, and the decoder's bodies, are usable from a downstream module.
-example (p : LeanX86Asm.Program LeanX86Asm.x86_64) :
-    LeanX86Asm.Program.fromJson p.toJson = .ok p :=
-  LeanX86Asm.JsonFmt.fromJson_toJson p
+example (p : X86Asm.Program X86Asm.x86_64) :
+    X86Asm.Program.fromJson p.toJson = .ok p :=
+  X86Asm.JsonFmt.fromJson_toJson p
 
-example : LeanX86Asm.JsonFmt.X64.decReg .W32 (.str "r9d") = .ok (.low .r9 .W32) := rfl
+example : X86Asm.JsonFmt.X64.decReg .W32 (.str "r9d") = .ok (.low .r9 .W32) := rfl

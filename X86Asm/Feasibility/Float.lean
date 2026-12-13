@@ -8,13 +8,13 @@ import Kraken.Tactics
 public import Kraken.X64.OmniSemantics
 import Kraken.X64.Parser
 public import Kraken.X64.Sep
-public import LeanX86Asm.Feasibility.ConstPool
+public import X86Asm.Feasibility.ConstPool
 public import X86Float.C
 import X86Float.Theory.ToIntBasic
 
 open Kraken (WellFormedLayout Labels label! label?_eq_some_addrOf)
 open Kraken.X64.Parser
-open LeanX86Asm.Feasibility.ConstPool (LegacyXmm get512_set512_ne get512_set512_self replaceLow_512)
+open X86Asm.Feasibility.ConstPool (LegacyXmm get512_set512_ne get512_set512_self replaceLow_512)
 
 @[expose] public section
 
@@ -38,7 +38,7 @@ process start.
   (`X86Float.C.Double.toInt32? d = some n`), `%eax` holds `n` and bits 63:32 of `%rax` are zero.
 -/
 
-namespace LeanX86Asm.Feasibility.Float
+namespace X86Asm.Feasibility.Float
 
 attribute [kstep] AvxOperation.interp MachineData.sseScalar AvxRegOrMem.interpScalar
 
@@ -324,4 +324,4 @@ theorem addsdPool_correct (d : LegacyXmm) (c : Int64)
         s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) :=
   @addsdPoolAt_correct d.1 c l R
 
-end LeanX86Asm.Feasibility.Float
+end X86Asm.Feasibility.Float

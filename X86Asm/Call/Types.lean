@@ -34,7 +34,7 @@ shared description of C types for classification.
 
 @[expose] public section
 
-namespace LeanX86Asm.Call
+namespace X86Asm.Call
 
 /-- The size of an integer type of at most 8 bytes. -/
 inductive IntSize where
@@ -237,4 +237,4 @@ def union (decls : List Decl) (packed : Bool := false) (minAlign : Nat := 1) : C
 
 end Layout
 
-end LeanX86Asm.Call
+end X86Asm.Call
