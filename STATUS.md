@@ -7,8 +7,43 @@
 ## Milestones complete
 
 - 1 (skeleton, CI, CLI stub, Kraken dependency, the indirect-branch `*` fix on the fork)
+- 3 (encoder, decoder, checker and the GNU `as` encoding oracle; completed by scalar SSE, below)
 
 ## Available
+
+- **Milestone 3 complete: scalar SSE in the encoder** (branch `m3c-sse-port`;
+  `docs/ENCODING.md`, `docs/ASM.md` "Floating point"; Kraken pin and branches:
+  `docs/KRAKEN.md`). Kraken is repinned to the fork's `integration` at `3c7208bc7`, which adds
+  the legacy SSE/SSE2 scalar instructions (`x64-sse-scalar`) with
+  [lean-x86-float](https://github.com/kim-em/lean-x86-float) semantics (`6e4f0bc52`, through
+  Kraken). The encoder, decoder, checker, JSON format and schema now cover
+  `add`/`sub`/`mul`/`div`/`sqrt`/`min`/`max` `ss`/`sd`, `cvtss2sd`/`cvtsd2ss`,
+  `ucomiss`/`ucomisd`/`comiss`/`comisd`, `cvtsi2ss`/`cvtsi2sd` and `cvttss2si`/`cvttsd2si`
+  (32- and 64-bit integers), with register and memory operands, written by the direct ELF writer
+  too. No CPU feature is needed (SSE2 is baseline).
+  - **Proved:** `encode_resolve_decode` covers them: `sse_opP` and `inv_sseOp` with the
+    `F3`/`F2` prefix, and `inv_cvtsi2s`, `inv_cvtts2si` (`Decode/Inverse/Sse.lean`);
+    `encodeBody_inverse` splits on 69 arms. `LeanX86Asm.Feasibility.Float`: `addsd` (register
+    and constant-pool source) and `addss` put the lean-x86-float sum in the low lane and keep
+    the rest of the register; `cvttsd2si %xmm0, %eax` gives `n`, with bits 63:32 of `%rax`
+    zero, when the C conversion `(int32_t) d` is defined with value `n`. These hold in the
+    default floating-point environment only (MXCSR is not modelled).
+  - **Tested:** the encoding oracle (about 5250 of ~24k quick instances; 1,285,075 instances
+    in large mode at seed 4242, 0 failures) requires `as`'s exact bytes for every SSE operation and conversion, over every
+    xmm register (`%xmm8`–`%xmm15` included), every memory form of `memSamples` at both address
+    sizes and every 32/64-bit GPR; unit tests pin `as`'s bytes and the decoder's refusals; the
+    displacement sweep, the data oracle's `relocinstr-sse` fixture (`@tlsgd`, `@GOTPCREL`) and
+    `ElfTests` compare direct objects with `as`'s; a JSON fixture (`sse_scalar.json`) is linked
+    and run, with and without `--peephole`. `@gottpoff`/`@tlsld` in them are refused, as `as`
+    refuses them.
+  - **Fixed on the way:** `Hardening.writes` did not see the general-purpose destination of
+    `cvttss2si`/`cvttsd2si` (any vector operation fell through to no writes), so a conversion
+    into `%rsp` or `%rbp`, or into a bounded register, was missed by the shadow-stack and
+    protector scans. It now lists every vector operation. The peephole pass, the CFI and frame
+    layers, `features`, `asLengthDiffers` and the reference scans were audited: they treat the
+    new forms correctly or conservatively (tests in `HardeningTests`, `PeepholeTests`).
+  - **Not done:** `fmin`/`fmax` and the unsigned integer/float conversions (milestone 6's
+    deferred builtins) can now be built on these instructions, but are not yet.
 
 - **ADX and BMI2 in the encoder** (branch `elf-adx`; `docs/ENCODING.md`): `adcx`/`adox`
   (legacy `66`/`F3 0F 38 F6 /r`) and the general-purpose BMI2 forms `mulx`, `rorx`, `shlx`,
@@ -377,7 +412,7 @@
     `--peephole` source and the `--emit=obj --peephole` object.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
-  (`bc1dada04`).
+  (`3c7208bc7`).
   The structured program type with sections and symbols is below.
 - Program layer (milestone 4 part 1, PR #4), documented in `docs/ASM.md`:
   `LeanX86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
@@ -453,7 +488,7 @@
     milestone 8) and are tested by the `tests/frames/run.sh` harness. The dynamic area is
     proved in milestone 11 (above).
 
-- Encoder, decoder and checker (milestone 3 except scalar SSE):
+- Encoder, decoder and checker (milestone 3; scalar SSE above):
   `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
   `LeanX86Asm.Decode.decode`, `LeanX86Asm.Check.checkInstr`; every integer family including
   `bt`/`bts`/`btr` and `notrack`, the legacy SSE moves and packed operations, and the GOT, PLT
@@ -580,9 +615,8 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     - `fmin`/`fmax` (C99 NaN and signed-zero handling) and the `uint32`/`uint64` ↔
       `float`/`double` conversions: they need `minss`/`minsd`/`maxss`/`maxsd`,
       `ucomiss`/`ucomisd`, `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, scalar
-      `addss`/`addsd`/`subsd`/`mulsd`, which are neither in Kraken's AST nor in the encoder and
-      printer (milestone 3's outstanding scalar SSE, waiting on kim-em/lean-x86-float#1). So
-      not even an unverified sequence can be emitted; they are deferred whole.
+      `addss`/`addsd`/`subsd`/`mulsd`, which were then neither in Kraken's AST nor in the
+      encoder; they are now (milestone 3, above), and these builtins are still to be built.
 - **PIC and interposition harness** (`tests/pic-harness.sh`,
   `docs/ASM.md`, "Code models"): generated `pic` shared libraries (random own data, functions
   and TLS of every binding, visibility and interposer; references to the executable, another
@@ -595,9 +629,8 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   copy-relocated into a GCC executable, nor a protected function's address taken by a
   `-no-pie` one: `ld` 2.41 rejects both, and the harness checks that it does.
 - **Milestone 6: deferred, in summary.**
-  - `fmin`/`fmax` and the unsigned integer ↔ float conversions (no scalar SSE arithmetic,
-    compares or conversions in Kraken or the encoder; kim-em/lean-x86-float#1). Not emitted
-    at all.
+  - `fmin`/`fmax` and the unsigned integer ↔ float conversions. Not emitted yet; the scalar
+    SSE instructions they need are now in Kraken and the encoder (milestone 3).
   - The CET properties of `Jump.table` at run time (Kraken does not model IBT): tested only;
     the landing pads' presence is checked (`Program.checkLandingPads`) but not part of the
     contract. The 32-bit fit of relative entries and of the displacements is a hypothesis of
@@ -613,7 +646,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   `encode i bs movabs = .ok f` and `f.resolve L pc R = .ok bytes`, then `normalise L pc i bs
   movabs R = .ok n'` and `decodeList bytes = .ok (n', bytes.length)`, for every instruction,
   layout, address and modifier resolution; `checkInstr_resolve_decode` for the checker. `encodeBody_inverse`
-  covers all 65 `encodeBody` arms: 64 per-form theorems (`LeanX86Asm/Decode/Inverse/`), and the
+  covers all 69 `encodeBody` arms: 68 per-form theorems (`LeanX86Asm/Decode/Inverse/`), and the
   final, always-failing arm closed by contradiction, over shared lemmas for
   prefixes, REX, ModRM/SIB/displacements, immediates and relocation fields. Only `propext`,
   `Classical.choice` and `Quot.sound`. See `docs/ENCODING.md`, "The inverse theorem".
@@ -706,13 +739,6 @@ Notes for consumers:
   caller-saved register clobbered, declare `__tls_get_addr` (`Access.symbols`) or the libatomic
   entry point (`LibCall.symbol`).
 
-## Milestone 3: outstanding
-
-- Scalar SSE arithmetic, comparisons and conversions: their encodings and
-  oracle coverage wait on the Kraken semantics (kim-em/lean-x86-float#1). Milestone 3 stays
-  open until they land; it lacks nothing else.
-- (The encode–resolve–decode inverse, formerly listed here, is proved: see milestone 8 above.)
-
 ## Milestone 4: outstanding
 
 - The emitted general-dynamic TLS sequence, with its padding prefixes, is not proved: Kraken
@@ -725,14 +751,12 @@ Notes for consumers:
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
   end-to-end check: kim-em/lean-verified-c-compiler#2.
-- **`lean-x86-float` milestone 3** (bit-exact scalar SSE operations) for the SSE semantics
-  in milestone 3: kim-em/lean-x86-float#1.
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`bc1dada04`: `ConstExpr.sym` symbol modifiers,
+- Kraken is pinned to the `integration` branch (`3c7208bc7`: `ConstExpr.sym` symbol modifiers,
   the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE
-  bitwise operations) of
+  bitwise operations, the scalar SSE operations with lean-x86-float semantics) of
   `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
   (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
   `nopalign` (8); the checker rejects those forms.

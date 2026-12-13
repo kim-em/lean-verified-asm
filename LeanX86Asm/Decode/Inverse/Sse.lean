@@ -7,8 +7,10 @@ import LeanX86Asm.Decode.Inverse.Alu
 /-!
 # The inverse theorem: SSE forms
 
-The legacy SSE moves and packed operations, `pshufd`, and the `movd`/`movq` forms. Their
-decoding goes through `decode0F` and the mandatory prefix (`Ctx.mand`).
+The legacy SSE moves, the packed and scalar operations (`SseOp`, with their `66`, `F3` or
+`F2` prefix), `pshufd`, the `movd`/`movq` forms, and the conversions between integers and
+scalars (`cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, `REX.W` for 64 bits). Their decoding
+goes through `decode0F` and the mandatory prefix (`Ctx.mand`).
 -/
 
 namespace LeanX86Asm.Decode
