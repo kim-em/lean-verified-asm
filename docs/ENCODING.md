@@ -223,7 +223,10 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   operand width, `[-2^(w-1), 2^w)` (`Encode.fitsImm`); the negated ones `(-2^w, -2^(w-1))`,
   which `as` accepts silently, are refused (`immOutOfRange`), so our lengths are `as`'s. A
   negated 32-bit displacement (`-4294967295(%rax)` for a 32-bit `lea`: `as` uses `disp32`, we
-  use `disp8`) is still accepted, and the oracle checks it as a decoded-equal alternative;
+  use `disp8`) is still accepted, and the oracle checks it as a decoded-equal alternative; the
+  direct object writer refuses it (`Elf.asLengthDiffers`), as it does a `mov` between the
+  accumulator and an absolute address at a 32-bit address size, which `as` writes as
+  `moffs32` (`67 A1`) where the encoder uses `67 8B 04 25`;
 * shifts by the constant 1 use `D0`/`D1`;
 * `xchg` with the accumulator uses `90`+r; **except** that `xchg` of the accumulator with itself
   uses `87 /r` (`87 c0`, `66 87 c0`, `48 87 c0`), because `90` is `nop` (and as `xchg %eax,%eax`

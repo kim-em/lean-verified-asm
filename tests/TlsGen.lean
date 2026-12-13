@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import LeanX86Asm.Tls
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Link.Relocs
+import ElfOut
 import LeanX86Asm.Block.Code
 
 /-!
@@ -126,7 +127,7 @@ def main (args : List String) : IO UInt32 := do
     unless errs.isEmpty do
       IO.eprintln s!"tls-gen ({cmName cm}): {errs.take 5}"
       bad := true
-    IO.FS.writeFile s!"{out}/gen_{cmName cm}.s" p.print
+    ElfOut.writeProgram s!"{out}/gen_{cmName cm}" p
     for (f, m) in ms do models := models ++ s!"{cmName cm} {f} {modelName m}\n"
     for ie in [false, true] do
       if let .ok _ := Tls.address cm (tlsSymbols cm ++ [weakSym]) "lx_weak" .rdx ie then
@@ -138,7 +139,7 @@ def main (args : List String) : IO UInt32 := do
   unless errs.isEmpty do
     IO.eprintln s!"tls-gen (dyn): {errs.take 5}"
     bad := true
-  IO.FS.writeFile s!"{out}/gen_dyn.s" dyn.print
+  ElfOut.writeProgram s!"{out}/gen_dyn" dyn
   IO.FS.writeFile s!"{out}/models.txt" models
   return if bad then 1 else 0
 

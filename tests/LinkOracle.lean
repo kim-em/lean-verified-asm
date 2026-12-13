@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import LinkSample
+import ElfOut
 import LeanX86Asm.Link.Relocs
 
 /-!
@@ -43,7 +44,7 @@ def main (args : List String) : IO UInt32 := do
     unless errs.isEmpty do
       IO.eprintln s!"FAIL {name}: the sample has checker errors: {errs.take 5}"
       bad := true
-    IO.FS.writeFile s!"{dir}/{name}.s" p.print
+    ElfOut.writeProgram s!"{dir}/{name}" p
     IO.FS.writeFile s!"{dir}/{name}-harness.c" (harness cm)
     if cm != .pic then IO.FS.writeFile s!"{dir}/{name}-dso-harness.c" (harness cm true)
   IO.FS.writeFile s!"{dir}/provider.c" provider
@@ -53,10 +54,16 @@ def main (args : List String) : IO UInt32 := do
     unless q.check.isEmpty && (q.checkLink .pie).isEmpty == ok do
       IO.eprintln s!"FAIL {name}: the checker does not {if ok then "accept" else "reject"} it"
       bad := true
-    IO.FS.writeFile s!"{dir}/{name}{if asOk then "" else ".rej"}.s" q.print
+    -- A fixture `as` rejects is `NAME.rej.s` (tests/elf/compare.py does not pair those). The
+    -- others get their direct objects, or the writer's refusal: it does not encode label
+    -- differences in instructions (the `as` path).
+    if asOk then
+      ElfOut.writeProgram s!"{dir}/{name}" q
+        (allowRefusal := some "unsupported expression (not a constant, sym+k or sym+k-.): (.L")
+    else IO.FS.writeFile s!"{dir}/{name}.rej.s" q.print
   unless retAddr.check.isEmpty && (retAddr.checkLink .pie).isEmpty do
     IO.eprintln "FAIL ret-addr: the checker rejects the fixture"; bad := true
-  IO.FS.writeFile s!"{dir}/ret-addr.s" retAddr.print
+  ElfOut.writeProgram s!"{dir}/ret-addr" retAddr
   IO.FS.writeFile s!"{dir}/ret-addr-harness.c" retAddrHarness
   -- Performance smoke test: 16000 short branches, each to the next item, with 16000 symbols,
   -- through the link checker (`checkCodeModel` and `relocErrors`) quickly.
@@ -78,5 +85,5 @@ def main (args : List String) : IO UInt32 := do
       unless (q.checkLink cm).map (·.kind) == [k] && q.check.isEmpty do
         IO.eprintln s!"FAIL {cmName cm}/{name}: the checker does not report exactly {repr k}"
         bad := true
-      IO.FS.writeFile s!"{dir}/neg-{cmName cm}-{name}.s" q.print
+      ElfOut.writeProgram s!"{dir}/neg-{cmName cm}-{name}" q
   return if bad then 1 else 0

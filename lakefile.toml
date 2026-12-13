@@ -1,6 +1,6 @@
 name = "lean-x86-64-asm"
 version = "0.1.0"
-defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests", "JumpTests", "JsonTests"]
+defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests", "JumpTests", "JsonTests", "ElfTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -156,4 +156,21 @@ srcDir = "tests"
 [[lean_exe]]
 name = "hardening-gen"
 root = "HardeningGen"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "ElfTests"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "ElfOut"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "ElfOutChecked"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "disp-sweep"
+root = "DispSweep"
 srcDir = "tests"

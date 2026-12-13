@@ -124,9 +124,24 @@ jobs:
       - name: Hardening harness
         run: tests/hardening/run.sh
 
+      - name: ELF comparator self-test
+        run: tests/elf/selftest.py
+
+      - name: Displacement and moffs sweep
+        # Every memory operand form at the displacement-width and narrowing boundaries: the
+        # object writer matches `as` byte for byte or refuses, and refuses only where `as`'s
+        # length differs.
+        run: tests/elf/dispsweep.sh
+
+      - name: Direct ELF output (quick)
+        # The harnesses above again, linking and running the objects `encodeObject` writes
+        # (LXA_EMIT=obj), each comparing every direct object with `as`'s (tests/elf/compare.py).
+        # The data oracle and the JSON fixtures compare their objects in their own steps.
+        run: tests/elf/run.sh quick
+
       - name: Audit theorem dependencies
         run: |
-          lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen
+          lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep ElfTests ElfOut ElfOutChecked
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
           lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
@@ -146,6 +161,8 @@ jobs:
           lake exe audit TlsGen
           lake exe audit DynStackGen
           lake exe audit HardeningGen
+          lake exe audit ElfTests ElfOut ElfOutChecked
+          lake exe audit DispSweep
           lake exe audit Audit
 
       - name: Audit sources for forbidden constructs

@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import LinkSample
+import ElfOut
 import LeanX86Asm.Link.Relocs
 
 /-!
@@ -457,7 +458,7 @@ def main (args : List String) : IO UInt32 := do
         bad := true
     let d := s!"{dir}/v{i}"
     IO.FS.createDirAll d
-    IO.FS.writeFile s!"{d}/gen.s" p.print
+    ElfOut.writeProgram s!"{d}/gen" p
     IO.FS.writeFile s!"{d}/main.c" (main_c v)
     IO.FS.writeFile s!"{d}/int.c" (intC v)
     IO.FS.writeFile s!"{d}/oth.c" (othC v)
