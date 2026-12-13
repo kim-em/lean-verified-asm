@@ -1,6 +1,6 @@
 name = "lean-x86-64-asm"
 version = "0.1.0"
-defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests", "JumpTests", "JsonTests", "ElfTests"]
+defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "ElfTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -77,6 +77,11 @@ srcDir = "tests"
 name = "LinkTests"
 srcDir = "tests"
 globs = ["LinkSample", "LinkTests"]
+
+# Not in LinkTests, which must not depend on the emitters' proofs (tests/link-mutations.py).
+[[lean_lib]]
+name = "ChainTests"
+srcDir = "tests"
 
 [[lean_exe]]
 name = "link-oracle"

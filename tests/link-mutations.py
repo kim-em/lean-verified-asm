@@ -5,6 +5,8 @@
 # exit status, any other error (compilation, dependency, toolchain) or a failure without a
 # reported guard is a build failure; a mutation survives only if the build succeeds. Surviving
 # mutations and build failures both fail the script. Restores every file.
+# LinkTests must not import LeanX86Asm.Link.Lowering (nor Chain, CallOut, Tls), whose rfl and
+# correctness proofs pin the emitted sequences: an emitter mutation would then be a build failure.
 # Usage: tests/link-mutations.py (from anywhere in the repository).
 import os, re, subprocess, sys
 W=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
