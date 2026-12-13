@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
@@ -214,10 +214,32 @@ def fillIsBase : List Case :=
     (if ok1 then [{ op := .set a1, srcOff := 0, dstOff := 2112, fill := 0xff, low := true }]
       else [])
 
-/-- Whether a directive is a `stos` (the rep set's store). -/
-def isStos : _root_.Directive → Bool
-  | .instr (.regular _ _ (.stos _) _) => true
+/-- Whether a directive is a `stos` with the REP prefix (the rep set's store). -/
+def isRepStos : _root_.Directive → Bool
+  | .instr (.regular _ _ (.stos true) _) => true
   | _ => false
+
+/-- Whether a directive is a `stos` without the REP prefix (never emitted). -/
+def isBareStos : _root_.Directive → Bool
+  | .instr (.regular _ _ (.stos false) _) => true
+  | _ => false
+
+/-- `Block.set a` gives the expected verdict `acc` (accepted or rejected) and, when it accepts,
+the expected form, in the fragment it returns (the one the harness emits, `Case.fragment`): a
+`rep stos` exactly when `rep` and `n > 0` (`n = 0` stores nothing), and never a bare `stos`.
+The request's `useRep` is `rep` either way. -/
+def setHasForm (a : SetArgs) (rep acc : Bool) : Bool :=
+  a.useRep == rep &&
+  match (Block.set a).map (·.toFragment) with
+  | .ok f => acc && f.prog.any isRepStos == (rep && a.n > 0) && !f.prog.any isBareStos
+  | .error _ => !acc
+
+/-- Sets at the default threshold (128) on either side of it, 127 and 128 bytes, with an
+immediate and a register fill: 127 bytes is unrolled, 128 the rep form. -/
+def defaultThresholdSets : List SetArgs :=
+  [127, 128].flatMap fun n =>
+    [{ n, dst := ⟨.rdi, 0⟩, fill := .imm 0xc3, scratch := .rsi },
+     { n, dst := ⟨.rdx, 16⟩, fill := .reg .rsi, scratch := .rax }]
 
 /-- The form and verdict each directed input must have: threshold 0 is the rep form, accepted
 unless the fill (and base) register is `%rdi`; threshold 100000 is the unrolled form, always
@@ -225,15 +247,79 @@ accepted. -/
 def fillIsBaseExpected (a : SetArgs) : Bool × Bool :=
   if a.repThreshold == 0 then (true, a.dst.base != .rdi) else (false, true)
 
+/-- The 12 rejected inputs, written out independently of `fillIsBaseInputs` and `SetArgs.ok`: for
+each directed size, the threshold-0 (rep) request with `%rdi` as both fill and base, with fill 0
+(bias 0) and fill `0xff` (bias 1). -/
+def fillIsBaseRejected : List SetArgs :=
+  [0, 1, 7, 24, 129, 300].flatMap fun n => [0, 1].map fun (bias : Int) =>
+    { n, dst := ⟨.rdi, lowArena + 2112 + bias⟩, fill := .reg .rdi, scratch := .r9
+      repThreshold := 0 }
+
+/-- Every rejected input is among the directed inputs and `Block.set` rejects it. -/
+def fillIsBaseRejections : Bool :=
+  fillIsBaseRejected.length == 12 &&
+  fillIsBaseRejected.all fun a =>
+    fillIsBaseInputs.any (fun (a0, _, a1, _) => a0 == a || a1 == a) &&
+    (Block.set a matches .error _)
+
+/-- A register's AT&T name, for the coverage keys (written out here, independently of the
+printer). -/
+def regKey : Reg64 → String
+  | .rax => "rax" | .rcx => "rcx" | .rdx => "rdx" | .rbx => "rbx" | .rsi => "rsi"
+  | .rdi => "rdi" | .r9 => "r9" | .r11 => "r11" | _ => "other"
+
+/-- The identity of a directed fill-is-base request: size, threshold, base, fill register,
+displacement past the arena slot (the bias), scratch register. -/
+def fillKey (a : SetArgs) : String :=
+  let fill := match a.fill with | .reg r => regKey r | .imm b => s!"imm{b}"
+  s!"{a.n}/{a.repThreshold}/{regKey a.dst.base}/{fill}/{a.dst.disp - (lowArena + 2112)}/" ++
+    regKey a.scratch
+
+def sortKeys (ks : List String) : List String := (ks.toArray.qsort (· < ·)).toList
+
+/-- The expected keys, specified independently of `fillIsBaseInputs`: every size, both
+thresholds, all seven registers as base and fill, both biases, scratch `%r9`. Accepted: all but
+the threshold-0 `%rdi` ones. An accepted harness case's key also has the fill byte the driver
+uses (0 for bias 0, `0xff` for bias 1), its destination offset in the arena (2112) and the arena
+(the low one). -/
+def fillIsBaseKeys (accepted : Bool) : List String := sortKeys <|
+  [0, 1, 7, 24, 129, 300].flatMap fun n => [0, 100000].flatMap fun t =>
+    ["rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r11"].flatMap fun r =>
+      if accepted && t == 0 && r == "rdi" then [] else
+      ["0", "1"].map fun b =>
+        s!"{n}/{t}/{r}/{r}/{b}/r9" ++
+          (if accepted then s!"/fill {if b == "0" then 0 else 255}/dst 2112/low" else "")
+
+/-- The generated inputs and the accepted harness cases have exactly the expected keys, each
+once (a duplicate cannot stand in for a missing case), and so do the default-threshold sets. -/
+def fillIsBaseIdentities : Bool :=
+  sortKeys (fillIsBaseInputs.flatMap fun (a0, _, a1, _) => [fillKey a0, fillKey a1]) ==
+      fillIsBaseKeys false &&
+  sortKeys (fillIsBase.filterMap fun c => match c.op with
+      | .set a => some (fillKey a ++ s!"/fill {c.fill}/dst {c.dstOff}/" ++
+          (if c.low then "low" else "main"))
+      | _ => none) == fillIsBaseKeys true &&
+  sortKeys (defaultThresholdSets.map fun a =>
+      let fill := match a.fill with | .reg r => regKey r | .imm b => s!"imm{b}"
+      s!"{a.n}/{a.repThreshold}/{regKey a.dst.base}/{a.dst.disp}/{fill}/{regKey a.scratch}") ==
+    sortKeys ["127/128/rdi/0/imm195/rsi", "127/128/rdx/16/rsi/rax",
+      "128/128/rdi/0/imm195/rsi", "128/128/rdx/16/rsi/rax"]
+
 /-- The directed coverage is asserted, not just run: for every size, threshold and register,
-and both fills, the request chooses the expected form (`useRep`), its program has a `stos`
-exactly in the rep form with a nonzero size (`n = 0` stores nothing), and it is accepted exactly as expected; so there are 36 rep and 42
-unrolled cases of each fill. `main` fails (exit 1) otherwise. -/
+and both fills, `Block.set` accepts or rejects the request exactly as expected (as does
+`SetArgs.ok`, which selects the harness cases), and what it accepts has the expected form
+(`setHasForm`); so there are 36 rep and 42 unrolled cases of each fill. At the default
+threshold, the 127-byte sets are accepted and unrolled and the 128-byte ones accepted in the rep
+form. The 12 rejected inputs are present (`fillIsBaseRejections`), and the inputs, the accepted
+cases and the default-threshold sets are exactly the independently specified ones
+(`fillIsBaseIdentities`). `main` fails (exit 1) otherwise. -/
 def fillIsBaseCoverage : Bool :=
+  fillIsBaseRejections && fillIsBaseIdentities &&
+  defaultThresholdSets.all (fun a => setHasForm a (a.n == 128) true) &&
   fillIsBaseInputs.all (fun (a0, ok0, a1, ok1) =>
       [(a0, ok0), (a1, ok1)].all fun (a, ok) =>
         let (rep, acc) := fillIsBaseExpected a
-        a.useRep == rep && a.prog.any isStos == (rep && a.n > 0) && ok == acc)
+        ok == acc && setHasForm a rep acc)
     && [(0 : UInt8), 0xff].all fun f =>
       let cs := fillIsBase.filter (·.fill == f)
       let rep := cs.filter fun c => match c.op with | .set a => a.useRep | _ => false
@@ -317,9 +403,11 @@ def main (args : List String) : IO UInt32 := do
     | _ => IO.eprintln "blocks-gen: MODE is quick or full"; return 2
   let some seed := seedS.toNat? | IO.eprintln "blocks-gen: bad seed"; return 2
   unless fillIsBaseCoverage do
-    IO.eprintln "blocks-gen: the directed fill-is-base cases are not all accepted"; return 1
+    IO.eprintln "blocks-gen: the directed set cases do not all have the expected form and verdict"; return 1
   let cases := (Id.run ((genAll full).run' (UInt64.ofNat (2 * seed + 1)))) ++ directed ++
-    fillIsBase
+    fillIsBase ++ defaultThresholdSets.map fun a =>
+      { op := .set a, srcOff := 0, dstOff := 2112, fill := match a.fill with
+          | .imm b => b | .reg _ => 0xa7 }
   IO.FS.createDirAll out
   let indexed := cases.zipIdx
   let mut files := 0

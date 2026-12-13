@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import JumpSample
 import LeanX86Asm.Program.Check
@@ -36,8 +36,14 @@ namespace JumpHarness
 /-- A linear congruential generator (Knuth's MMIX constants). -/
 def next (s : Nat) : Nat := (s * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
 
-/-- A random number below `n`, and the new state. -/
-def rand (s n : Nat) : Nat × Nat := let s := next s; ((s >>> 33) % n, s)
+/-- A random number below `n`, and the new state: from the generator's top 32 bits (the
+best ones of an LCG), so a draw below `2 ^ 32` covers every 32-bit value. -/
+def rand (s n : Nat) : Nat × Nat := let s := next s; ((s >>> 32) % n, s)
+
+-- 32-bit draws reach the top bit (sign bit of a float pattern, non-negative switch values
+-- after subtracting `2 ^ 31`).
+#guard ((List.range 64).foldl (init := (1, false)) fun (s, hit) _ =>
+  let (v, s) := rand s (2 ^ 32); (s, hit || v ≥ 2 ^ 31)).2
 
 def scratchRegs : List Reg64 := [.rax, .rcx, .rdx, .rsi, .rdi, .r8, .r9, .r10, .r11]
 

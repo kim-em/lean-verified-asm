@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-# Released under the MIT licence, see the LICENSE file.
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
 #
 # Frames harness: generate COUNT random frame functions per seed with frames-gen, link them
 # with the C driver (gcc), run them (callee-saved preservation, slot contents and alignment,

@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Encode.NormInstr
 import LeanX86Asm.Encode.Format
@@ -100,8 +100,16 @@ def baseDisp (sx : Bool) (b : Reg64) (v : Value) : Except EncodeError (Nat × Fi
 /-- Encode a memory operand (SDM Vol. 2A, Tables 2-2 and 2-3, and §2.2.1.6 for RIP-relative
 addressing). The displacement is omitted when it is the constant 0 and the base is not
 `%rbp`/`%r13`, is 8 bits when it is a constant in `[-128, 127]`, and is 32 bits otherwise.
-`sx` selects the relocation of a symbolic displacement (see `disp32`). -/
+`sx` selects the relocation of a symbolic displacement (see `disp32`).
+
+A `@GOTPCREL` displacement with an `%fs:` or `%gs:` override is rejected (unsupported, though
+GNU `as` accepts it), on every instruction and with every addend: a linker may relax a GOT
+reference, depending on the instruction and the addend, into one that uses the symbol's address
+directly (GNU `ld`, as a black box, rewrites such a load to an immediate move or a `lea`), and
+the segment override would then be lost. Compiler output doesn't need the combination. -/
 def encodeMem (sx : Bool) (m : Mem Value) : Except EncodeError RmEnc := do
+  if m.seg.isSome ∧ m.disp matches .sym _ _ _ (some .got) then
+    throw (.unsupported "a @GOTPCREL displacement with a segment override")
   match m.base, m.index with
   | some .rip, some _ => .error .ripWithIndex
   | some .rip, none => return { md := 0, rm := 5, disp := ← disp32 sx m.disp, seg := m.seg }
@@ -254,14 +262,25 @@ target minus the end of the instruction): `sym + k - .` (anchored at the end, as
 a label) is a PC-relative field, but an unanchored `sym + k` is the displacement's absolute
 value, so it gets an absolute field (`R_X86_64_32S`, as the processor sign-extends it). There is
 no relocation that checks a signed 8-bit absolute value, so the short form rejects that case. A
-`@PLT` (or other PC-relative modifier) target needs the near form; a displacement with `@tpoff`
-or `@dtpoff` is not supported. -/
-def relField (bytes : Nat) : Value → Except EncodeError Field
+`@PLT` target needs the near form, and no modifier fits a rel8 field (`jrcxz`, a short `jmp` or
+`jcc`: unencodable, as for GNU `as`). No other modifier is allowed in a branch displacement: GNU
+`as` rejects `jmp`/`jcc sym@GOTPCREL` (the GOT-indirect branch is `jmp *sym@GOTPCREL(%rip)`),
+which is unencodable when `gotRejected`, and the remaining ones (`call sym@GOTPCREL`,
+`jmp sym@gottpoff`, ..., which `as` accepts and which branch into data) are not supported. -/
+def relField (bytes : Nat) (v : Value) (gotRejected : Bool := false) : Except EncodeError Field :=
+  match v with
   | .const v =>
     let lim : Int := 2 ^ (8 * bytes - 1)
     if -lim ≤ v ∧ v < lim then .ok (.const bytes v) else .error (.relOutOfRange v)
-  | .sym s k (some a) m => symField bytes false s k (some a) m
-  | .sym _ _ none (some m) => .error (.unsupported s!"a branch displacement with @{m}")
+  | .sym s k (some a) none => symField bytes false s k (some a) none
+  | .sym s k (some a) (some .plt) => symField bytes false s k (some a) (some .plt)
+  | .sym _ _ (some _) (some m) =>
+    if bytes = 1 then .error (.modifierField m "a rel8 branch displacement")
+    else if m = .got ∧ gotRejected then .error (.modifierField m "a jmp or jcc displacement")
+    else .error (.unsupported s!"a branch displacement with @{m}")
+  | .sym _ _ none (some m) =>
+    if bytes = 1 then .error (.modifierField m "a rel8 branch displacement")
+    else .error (.unsupported s!"a branch displacement with @{m}")
   | .sym s k none none =>
     if bytes = 4 then .ok (.sym .abs32s s k none)
     else .error (.unsupported "a short branch with an absolute symbolic displacement")
@@ -565,12 +584,12 @@ def encodeBody (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
   -- Branches.
   | .jcc cc, [.imm v] =>
     match bs with
-    | .short => return plain pfx0 false [0x70 + UInt8.ofNat cc.num] (← relField 1 v)
-    | .near => return plain pfx0 false [0x0F, 0x80 + UInt8.ofNat cc.num] (← relField 4 v)
+    | .short => return plain pfx0 false [0x70 + UInt8.ofNat cc.num] (← relField 1 v true)
+    | .near => return plain pfx0 false [0x0F, 0x80 + UInt8.ofNat cc.num] (← relField 4 v true)
   | .jmp, [.imm v] =>
     match bs with
-    | .short => return plain pfx0 false [0xEB] (← relField 1 v)
-    | .near => return plain pfx0 false [0xE9] (← relField 4 v)
+    | .short => return plain pfx0 false [0xEB] (← relField 1 v true)
+    | .near => return plain pfx0 false [0xE9] (← relField 4 v true)
   | .call, [.imm v] => return plain pfx0 false [0xE8] (← relField 4 v)
   | .jrcxz, [.imm v] => return plain pfx0 false [0xE3] (← relField 1 v)
   | .jmp, [t] => do

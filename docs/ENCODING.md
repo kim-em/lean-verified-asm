@@ -40,7 +40,9 @@ Kraken Instr ──lower──▶ NormInstr Value ──encodeNorm bs──▶ E
   addend)`. The width is `kind.bytes`. For PC-relative kinds the addend already accounts for the
   bytes after the field: `sym - end` at field offset `o` of an `n`-byte instruction has addend
   `-(n - o)` (so `call sym` gets `PC32 sym-4`, `movl $5, sym(%rip)` gets `PC32 sym-8`), and
-  `sym - start` has addend `+o`.
+  `sym - start` has addend `+o`. After this adjustment the addend is reduced to the signed 64-bit
+  range of an ELF64 RELA addend, as GNU `as` does (`call f@PLT-0x8000000000000000` gets
+  `PLT32 f+0x7ffffffffffffffc`).
 * `Fragment.resolve L pc f R` applies the fixups like a static linker (labels at `L`; for the
   GOT, PLT and TLS kinds, the value `R m sym` of the kind's modifier in place of `S`: the GOT
   slot, PLT entry or TLS offset, as Kraken's `SymbolResolver` supplies it), with overflow checks
@@ -81,11 +83,15 @@ modifier gets the kind its field would have without one, mapped by `RelocKind.wi
 The addend follows the same `-(n - o)` rule as `PC32` for the PC-relative kinds
 (`movq sym@GOTPCREL(%rip), %rax` gets `REX_GOTPCRELX sym-4`, `addq $1, sym@GOTPCREL(%rip)`
 `GOTPCREL sym-5`). The PC-relative modifiers (`@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`,
-`@tlsld`) are supported only in a `%rip`-relative displacement or a branch target, where
-Kraken's parser admits them (elsewhere `unsupported`); `@PLT` in a short branch, `@tpoff` or
-`@dtpoff` in a zero-extended 32-bit field (an imm32 of a 32-bit operation, a disp32 at a 32-bit
-address size or of a 16- or 32-bit `lea`), an 8- or 16-bit field or a `%rip`-relative one, and
-`@gottpoff`/`@tlsld` in an SSE instruction are unencodable (`modifierField`); GNU `as` rejects
+`@tlsld`) are supported only in a `%rip`-relative displacement, where Kraken's parser admits
+them (elsewhere `unsupported`), and a direct branch target takes only `@PLT`: GNU `as` rejects
+`jmp`/`jcc sym@GOTPCREL` (unencodable, `modifierField`; the GOT-indirect branch is
+`jmp *sym@GOTPCREL(%rip)`), and the other modifiers on a direct branch (`call sym@GOTPCREL`,
+`jmp sym@gottpoff`, ..., which `as` accepts and which branch into data) are `unsupported`;
+any modifier, anchored or not, in a rel8 branch field (`jrcxz`, a short `jmp` or `jcc`),
+`@tpoff` or `@dtpoff` in a zero-extended 32-bit field (an imm32 of a 32-bit operation, a disp32
+at a 32-bit address size or of a 16- or 32-bit `lea`), an 8- or 16-bit field or a
+`%rip`-relative one, and `@gottpoff`/`@tlsld` in an SSE instruction are unencodable (`modifierField`); GNU `as` rejects
 each of them too. The 64-bit kinds are reachable from instructions through `movabs`; as data
 (`.quad sym@tpoff`) they wait for the data-directive encoder of the program layer.
 
@@ -96,9 +102,20 @@ black box) emits `R_X86_64_GOTPCRELX` (no REX prefix) or `R_X86_64_REX_GOTPCRELX
 (`FF /2`, `FF /4`); plain `R_X86_64_GOTPCREL` everywhere else (`lea`, stores, 8- and 16-bit
 operands, `push`, `imul`, extensions, SSE, ALU with an immediate). We emit the same
 (`gotRelaxable` in `withModRM`), so that our objects match `as`'s byte for byte and a linker
-may relax them. `Fragment.resolve` applies these relocations as written (the GOT slot's
-address), which is what an unrelaxed link produces; a relaxed link may instead rewrite the
-instruction into an equivalent one that uses the symbol's address directly when the symbol binds
+may relax them.
+
+**No `@GOTPCREL` with a segment override.** A `@GOTPCREL` displacement with an `%fs:` or `%gs:`
+override is `unsupported` (`encodeMem`), on every instruction, at every width and with every
+addend, although `as` accepts it. GNU `ld` may relax a GOT reference into one that uses the
+symbol's address directly, depending on the instruction and the addend (and not only for the
+relaxable relocation kinds: observed as a black box, `ld` 2.41 rewrites `movq
+%fs:v@GOTPCREL(%rip), %rax` for a locally bound `v` to `fs mov $v, %rax`, and a 16-bit load with
+plain `R_X86_64_GOTPCREL` to a `lea`), and the segment-relative access would then be lost. Rather
+than model those rules, we refuse the combination entirely; this deliberately over-rejects some
+forms the linker leaves alone (such as `movq %gs:v@GOTPCREL+8(%rip), %rax`, or a store), and
+compiler output does not need any of them. `Fragment.resolve` applies these relocations as written (the
+GOT slot's address), which is what an unrelaxed link produces; a relaxed link may instead rewrite
+the instruction into an equivalent one that uses the symbol's address directly when the symbol binds
 locally, which `resolve` does not model.
 
 ## Normalised instructions
@@ -239,11 +256,12 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 * **unsupported** (`EncodeError.unsupported`, `unsupportedExpr`): AVX (`v*`, `vzeroupper`),
   AVX-512, SHA, SSSE3 (`pshufb`, `palignr`), SSE4.1 (`pblendw`), BMI2 (`mulx`, `rorx`, `shlx`,
   `shrx`, `sarx`), ADX (`adcx`, `adox`), `.align` padding (`nopalign`, a layout directive),
-  short branches with an absolute symbolic displacement (see above), a branch displacement with
-  `@tpoff`/`@dtpoff`, a PC-relative modifier outside a `%rip`-relative displacement or a branch
-  target, `movsx`/`movzx` between operands of the same width (a
-  discouraged alias of `mov` that GNU `as` accepts), and expressions that are not a single
-  relocation. GNU `as` accepts all of these.
+  short branches with an absolute symbolic displacement (see above), a near branch displacement
+  with `@tpoff`/`@dtpoff`, a PC-relative modifier outside a `%rip`-relative displacement or a branch
+  target, a direct branch to a modifier other than `@PLT` (except `jmp`/`jcc @GOTPCREL`,
+  unencodable), a `@GOTPCREL` displacement with an `%fs:`/`%gs:` override, `movsx`/`movzx`
+  between operands of the same width (a discouraged alias of `mov` that GNU `as` accepts), and
+  expressions that are not a single relocation. GNU `as` accepts all of these.
 * **featureDisabled**: `popcnt` (POPCNT), `lzcnt` (LZCNT/ABM), `tzcnt` (BMI1), `cmpxchg16b` (CX16).
 * **unencodable** (every other error): `%ah`/`%bh`/`%ch`/`%dh` in an instruction needing REX
   (64-bit size, `r8`–`r15`, `spl`/`bpl`/`sil`/`dil`) (`%sil`… are fine and force a REX prefix);
@@ -259,7 +277,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   chosen form's range; `nop` lengths outside 1–11; `ymm`/`zmm`/`xmm16`–`xmm31` and memory
   destinations in legacy SSE instructions; `notrack` on anything but an indirect `jmp`/`call`,
   or with a segment override (`notrackNotAllowed`); relocation modifiers in fields no relocation
-  of theirs fills (`modifierField`, see *Relocation kinds*).
+  of theirs fills (a rel8 branch field takes none), and `jmp`/`jcc` to `sym@GOTPCREL`
+  (`modifierField`, see *Relocation kinds*).
 
 `checkInstr_ok_iff`: `checkInstr fs i bs movabs = .ok f ↔ encode i bs movabs = .ok f ∧ ∀ f ∈ features i, f ∈ fs`.
 Each rejection class is exact too: `checkInstr_unsupported_iff` (`.unsupported e` iff `encode`
@@ -316,7 +335,7 @@ offset) and agreement with `normalise`, not the linker's arithmetic or overflow 
 * `lake test`: exact bytes for ~140 representative forms (`tests/Encoding/Unit.lean`, including
   the bit tests, `notrack` and each relocation modifier with `as`'s bytes and relocations);
   decoder, resolver and range edge cases; the three-way classification of every rejection
-  sample; and the round trip above on all generated instances (quick mode, ~15.6k), with two
+  sample; and the round trip above on all generated instances (quick mode, ~15.5k), with two
   symbol layouts and values for every modifier.
 * The instances (`tests/Encoding/Cases.lean`) are generated without consulting the encoder: the
   only invalid candidates the generator produces are high-byte/REX conflicts, which
@@ -358,12 +377,28 @@ offset) and agreement with `normalise`, not the linker's arithmetic or overflow 
     must agree in text and relocations, with relocation offsets compared only where the bytes
     are identical (the documented alternatives in their listed texts).
   `as` must reject every unencodable sample (including every generated high-byte/REX conflict)
-  and accept the feature-gated and unsupported ones. Quick mode (CI) has ~15.6k instances, large
+  and accept the feature-gated and unsupported ones. Quick mode (CI) has ~15.5k instances, large
   mode (nightly, seed = run number) ~1.1M, with every register combination in each family.
 * The modifier families put `@GOTPCREL` in every role (so all three GOT kinds occur), and
-  `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes and with
-  a segment override; `@PLT` branch targets with addends; and `@tpoff`/`@dtpoff` in absolute,
-  based and index-only displacements, sign-extended immediates and `movabs`.
+  `@gottpoff`, `@tlsgd`, `@tlsld` and `@PLT` in the same roles, at both address sizes (no
+  `@GOTPCREL` with a segment override); `@GOTPCREL` of a symbol the file defines (`i_0`) and
+  `@PLT` of one nearby (the instance's own label `SELF`, renamed `i_k`, which is nonzero and
+  differs between the two layouts, and which a `jmp` reaches in rel8, so that `as` emits `EB`;
+  and the label `PREV` of the instance before, renamed `i_{k-1}`, so that a resolution that
+  used the instruction's own address instead of the label's fails):
+  `as` keeps the GOT relocation but resolves `i_k@PLT` (same section) with none, so
+  `compare` resolves the plain and `@PLT` references to defined labels itself, with `i_k@PLT`
+  at `i_k`, and the text check expects a relocation for every other modifier (and, as for any
+  `%rip` operand naming a local label, checks each object's displacement against the instance
+  in its own layout rather than the two texts against each other);
+  two modifier fixups in one instruction (`movq $tls@tpoff, slot@GOTPCREL(%rip)`, whose second
+  relocation `objdump -w` prints on a continuation line, which `parseObjdump` attributes to the
+  instruction before it); `@PLT` branch targets with addends, including `far@PLT-2^63` (addend
+  `2^63-4` after wrapping, with `far@PLT` placed `2^63` bytes away so the field reaches); and
+  `@tpoff`/`@dtpoff` in absolute, based and index-only displacements, sign-extended immediates
+  and `movabs`. The unencodable samples include `jmp sym@GOTPCREL`, and the unsupported ones
+  (which `as` must accept) `%fs:`/`%gs:` GOT loads (64- and 16-bit, with an addend), stores and
+  indirect calls.
 * The text check keeps the address size
   of an absolute address: at 32 bits `objdump` must show `disp(,%eiz,1)` or (for `as`'s
   `moffs32`) `addr32`, with a 32-bit address; at 64 bits neither, with the 64-bit address.

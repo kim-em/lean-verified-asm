@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Call.Varargs
 import Kraken.X64.PrintATT
@@ -110,6 +110,8 @@ def scalarG (s : Scalar) : GType :=
 inductive GField where
   | ty (t : GType)
   | arr (t : GType) (n : Nat)
+  /-- A multidimensional array `t name[d₀][d₁]…`. -/
+  | arrs (t : GType) (dims : List Nat)
   /-- `[]`: a flexible array member, last. -/
   | fam (t : GType)
   | bf (u : IntSize) (signed : Bool) (width : Nat) (named : Bool)
@@ -118,6 +120,7 @@ inductive GField where
 def GField.decl : GField → Decl
   | .ty t => .field t.ty
   | .arr t n => .field (.array t.ty n)
+  | .arrs t ds => .field (ds.foldr (fun n e => .array e n) t.ty)
   | .fam t => .flexible t.ty
   | .bf u s w n => .bitfield u s w n
 
@@ -188,6 +191,13 @@ def mkAgg (kind : AggKind) (fields : List GField) (packed : Bool) (minAlign : Na
         for j in [0:n] do
           fixes := fixes ++ t.fixes.map fun (p, k) => (s!".{fname}[{j}]{p}", k)
         checks := checks ++ s!"  _Static_assert(offsetof({tag}, {fname}) == {off}, \"off t{id}.{fname}\");\n"
+    | .arrs t ds, .field off _ =>
+        body := body ++ s!"  {t.name} {fname}{String.join (ds.map fun n => s!"[{n}]")};\n"
+        let idx := ds.foldr (fun n acc => (List.range n).flatMap fun j => acc.map (s!"[{j}]" ++ ·))
+          [""]
+        for j in idx do
+          fixes := fixes ++ t.fixes.map fun (p, k) => (s!".{fname}{j}{p}", k)
+        checks := checks ++ s!"  _Static_assert(offsetof({tag}, {fname}) == {off}, \"off t{id}.{fname}\");\n"
     | .bf u s w named, .bitfield _ _ bo _ _ =>
         if named then
           body := body ++ s!"  {IntSize.cName u s} {fname} : {w};\n"
@@ -236,14 +246,20 @@ def genAggWith (child : GenM GType) (top : Bool) : GenM GType := do
       fields := fields.push (.bf u (← chance 70) w named)
     else if r < 27 then
       let t ← child
-      fields := fields.push (.arr t (← pick [(2, 0), (4, 1), (4, 2), (2, 3), (1, 4)]))
+      let n ← pick [(2, 0), (4, 1), (4, 2), (2, 3), (1, 4)]
+      -- Some arrays are two-dimensional (zero-length in either dimension).
+      if ← chance 25 then
+        fields := fields.push (.arrs t [n, ← pick [(2, 0), (3, 1), (3, 2), (1, 4)]])
+      else
+        fields := fields.push (.arr t n)
     else
       fields := fields.push (.ty (← child))
   -- C leaves aggregates without named members undefined (C11 6.7.2.1p8), and GCC treats
   -- those whose named members all have size 0 as empty, inconsistently between versions (and,
   -- in GCC 11, between registers and the stack). Only GNU empty structs are kept.
   let hasData := fields.any fun
-    | .ty t => t.ty.size > 0 | .arr t n => t.ty.size * n > 0 | .bf _ _ w named => named && w > 0
+    | .ty t => t.ty.size > 0 | .arr t n => t.ty.size * n > 0
+    | .arrs t ds => t.ty.size * ds.foldl (· * ·) 1 > 0 | .bf _ _ w named => named && w > 0
     | .fam _ => false
   if n > 0 && !hasData then
     fields := fields.push (.ty (scalarG (.int .b4 true)))
@@ -336,6 +352,14 @@ def boundary : GenM (List GSig) := do
   let zl1 ← s [.ty F, .arr (← s [.arr F 2, .ty I]) 0, .ty F]
   let zl2 ← s [.ty F, .arr (← s [.ty F, .ty I]) 0, .ty F]
   let zl3 ← s [.ty F, .arr (← s [.ty I, .ty F]) 0, .ty F]
+  -- A zero-length array of `float[4]` at byte 4 (MEMORY), and three zero-length arrays of
+  -- `int` there (INTEGER).
+  let zl4 ← s [.ty F, .arrs F [0, 4], .ty F]
+  let zl5 ← s [.ty F, .arrs I [3, 0], .ty F]
+  -- Padding of one union member under data of another (`GccRule.unionPaddingOverlap`).
+  let fd ← s [.ty F, .ty D]
+  let upad ← u [.ty fd, .arr F 4]
+  let upad2 ← u [.ty (← s [.ty D, .ty F]), .arr F 4]
   let pkI ← s [.ty I, .ty C] (packed := true)
   let pkArr ← s [.arr pkI 2]
   let pkArr3 ← s [.arr (← s [.ty D, .ty C] (packed := true)) 3]
@@ -359,7 +383,7 @@ def boundary : GenM (List GSig) := do
     -- exhaustion and rollback
     sig none (ls 5 L ++ [ll, L]), sig none (ls 7 D ++ [dd, D]), sig none (ls 6 L ++ [dl, D]),
     sig none (ls 8 D ++ [dl, L]), sig none (ls 5 L ++ [sc (.int128 true), L]),
-    sig none (ls 6 L ++ [I, sc (.int128 true)]), sig none (ls 5 L ++ [dl, ld', D]),
+    sig none (ls 6 L ++ [I, sc (.int128 true)]), sig none (ls 6 L ++ [sc (.int128 true), L]), sig none (ls 5 L ++ [dl, ld', D]),
     sig (some lll) (ls 6 L), sig (some lll) (ls 5 L ++ [ll, L]),
     -- variadic
     sig none [I] true [D, D, L, dl], sig none (ls 7 L) true [L, D, dl],
@@ -381,6 +405,8 @@ def boundary : GenM (List GSig) := do
     sig (some empty) [I, empty, I, empty], sig none [fam, fam], sig (some pk) [pk, pkb],
     sig (some pkb) [pkb], sig (some ub) [ub, ub],
     sig (some zl1) [zl1, zl2, zl3], sig (some zl2) [zl2], sig (some zl3) [zl3],
+    sig (some zl4) [zl4, zl5], sig (some zl5) [zl5],
+    sig (some upad) [upad, upad2], sig (some upad2) [upad2],
     sig (some pkArr) [pkArr, pkArr3, I], sig (some pkArr3) [pkArr3],
     -- Mixed classes, a hidden return pointer and a spilled argument together: `dl` takes
     -- %xmm0 and %rsi, the next `dl` finds no INTEGER register and goes on the stack, and the
