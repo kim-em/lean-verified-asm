@@ -48,11 +48,12 @@ local notation "⟪" p ", " k "⟫" => Kraken.Executable.addrOf (Kraken.Program.
 /-! ## Runs of the original -/
 
 /-- **A possible step** of a program to the next stop: from `st` it executes a directive of
-positive size that is not a stop (`S`), and `st'` has every property all the successors of that
+positive size that is not a stop (`S`), the step does not fault (every one of its branches has a
+successor: `step1 e st (fun _ => True)`), and `st'` has every property all the successors of that
 step have. -/
 def PStep (S : Directive → Bool) (e : Executable) (st st' : MachineState) : Prop :=
   (∃ c ∈ Kraken.Executable.directivesAtAddress e st.pc, 0 < c.size ∧ S c.directive = false) ∧
-    ∀ P, step1 e st P → P st'
+    step1 e st (fun _ => True) ∧ ∀ P, step1 e st P → P st'
 
 /-- `Reach S e n st st'`: a run of `n` possible steps from `st` to `st'`. -/
 inductive Reach (S : Directive → Bool) (e : Executable) : Nat → MachineState → MachineState → Prop
@@ -69,12 +70,23 @@ theorem Reach.trans {S : Directive → Bool} {e : Executable} {n m : Nat}
 theorem Reach.one {S : Directive → Bool} {e : Executable} {a b : MachineState}
     (h : PStep S e a b) : Reach S e 1 a b := .step h (.refl b)
 
+/-- A step of a kind that may be in a window never faults. -/
+theorem stepAt_true {p : _root_.Program} [Layout p] (k : Nat) (K : Kind) (hK : K.inWindow = true)
+    (s : MachineData) : StepAt p k K.toDirective s (fun _ => True) := by
+  cases K with
+  | run i => exact (stepAt_run _ _ _ _).mpr fun _ => trivial
+  | jcc cc l => exact (stepAt_jcc _ _ _ _ _).mpr (by split <;> trivial)
+  | jmp l => exact (stepAt_jmp _ _ _ _).mpr trivial
+  | label l => simp [Kind.inWindow] at hK
+  | stop => simp [Kind.inWindow] at hK
+
 /-- A possible step at the directive `k`. -/
 theorem pstep_intro {p : _root_.Program} [l : WellFormedLayout p] {k : Nat} {d : Directive}
     (hd : p[k]? = some d) (hz : 0 < l.size k) (hS : isStop p d = false) {s : MachineData}
+    (hok : StepAt p k d s (fun _ => True))
     {st' : MachineState} (h : ∀ P, StepAt p k d s P → P st') :
     PStep (isStop p) (Kraken.Program.toExecutable p) ⟨s, ⟪p, k⟫⟩ st' := by
-  refine ⟨?_, fun P hP => h P ((step1_iff hd hz s P).mp hP)⟩
+  refine ⟨?_, (step1_iff hd hz s _).mpr hok, fun P hP => h P ((step1_iff hd hz s P).mp hP)⟩
   obtain ⟨pre, hpre, -⟩ := Kraken.Program.directivesAtAddress_addrOf p hd hz
   exact ⟨_, hpre ▸ List.mem_append_right _ List.mem_cons_self, hz, hS⟩
 
@@ -172,23 +184,23 @@ theorem win_reach (hv : pl.Valid cfg p) {j : Nat} (hj : j < pl.blocks.length)
     | run i =>
       cases hw with
       | run x hw' =>
-        exact next _ hw' (pstep_intro hd hz hS fun P hP => (stepAt_run _ _ _ _).mp hP x)
+        exact next _ hw' (pstep_intro hd hz hS (stepAt_true _ _ rfl _) fun P hP => (stepAt_run _ _ _ _).mp hP x)
     | jcc cc l =>
       cases hw with
       | jccTaken hcc =>
         have ht := live_target hlive hkind rfl
-        refine ⟨1, by omega, Reach.one (pstep_intro hd hz hS fun P hP => ?_)⟩
+        refine ⟨1, by omega, Reach.one (pstep_intro hd hz hS (stepAt_true _ _ rfl _) fun P hP => ?_)⟩
         rw [stepAt_jcc] at hP
         simp only [hcc, ↓reduceIte] at hP
         simpa [exitPos, label_eq_addrOf ht] using hP
       | jccFall hcc hw' =>
-        exact next _ hw' (pstep_intro hd hz hS fun P hP => by
+        exact next _ hw' (pstep_intro hd hz hS (stepAt_true _ _ rfl _) fun P hP => by
           rw [stepAt_jcc] at hP; simpa [hcc] using hP)
     | jmp l =>
       cases hw with
       | jmp =>
         have ht := live_target hlive hkind rfl
-        refine ⟨1, by omega, Reach.one (pstep_intro hd hz hS fun P hP => ?_)⟩
+        refine ⟨1, by omega, Reach.one (pstep_intro hd hz hS (stepAt_true _ _ rfl _) fun P hP => ?_)⟩
         rw [stepAt_jmp] at hP
         simpa [exitPos, label_eq_addrOf ht] using hP
     | label l => simp [Kind.inWindow] at hwin
@@ -300,7 +312,7 @@ theorem simulation (hok : pl.ok cfg p = true) {j : Nat} (hj : j ≤ pl.blocks.le
           simp only [KindLive] at hl
           rw [← hn1]
           refine .done _ <| simPost_step (j' := j + 1) (by omega) (s' := i.run s x)
-            (pstep_intro hd hzo hS fun P hP => by
+            (pstep_intro hd hzo hS (stepAt_true _ _ rfl _) fun P hP => by
               rw [hs1]; exact (stepAt_run _ _ _ _).mp hP x)
             (RInstr.dmem_run _ _ _) (RInstr.dmem_run _ _ _) ?_
           have := Agree.run hl hag x
@@ -320,14 +332,14 @@ theorem simulation (hok : pl.ok cfg p = true) {j : Nat} (hj : j ≤ pl.blocks.le
             obtain ⟨jl, hjl, hol, hbl⟩ := hv.label_block ht
             rw [label_eq_addrOf (Plan.keep_tget hjl hbl)]
             refine .done _ <| simPost_step (Nat.le_of_lt hjl) (s' := s)
-              (pstep_intro hd hzo hS fun P hP => ?_) rfl rfl (by rw [hol]; exact hag.mono hl.2)
+              (pstep_intro hd hzo hS (stepAt_true _ _ rfl _) fun P hP => ?_) rfl rfl (by rw [hol]; exact hag.mono hl.2)
             rw [stepAt_jcc] at hP
             simp only [hc0, ↓reduceIte] at hP
             rwa [label_eq_addrOf ht, ← hol] at hP
           · simp only [hc0, Bool.false_eq_true, ↓reduceIte]
             rw [← hn1]
             refine .done _ <| simPost_step (j' := j + 1) (by omega) (s' := s)
-              (pstep_intro hd hzo hS fun P hP => ?_) rfl rfl
+              (pstep_intro hd hzo hS (stepAt_true _ _ rfl _) fun P hP => ?_) rfl rfl
               (by rw [hs1]; exact hag.mono hl.1.2)
             rw [stepAt_jcc] at hP
             simp only [hc0, Bool.false_eq_true, ↓reduceIte] at hP
@@ -341,7 +353,7 @@ theorem simulation (hok : pl.ok cfg p = true) {j : Nat} (hj : j ≤ pl.blocks.le
           obtain ⟨jl, hjl, hol, hbl⟩ := hv.label_block ht
           rw [label_eq_addrOf (Plan.keep_tget hjl hbl)]
           refine .done _ <| simPost_step (Nat.le_of_lt hjl) (s' := s)
-            (pstep_intro hd hzo hS fun P hP => ?_) rfl rfl (by rw [hol]; exact hag.mono hl)
+            (pstep_intro hd hzo hS (stepAt_true _ _ rfl _) fun P hP => ?_) rfl rfl (by rw [hol]; exact hag.mono hl)
           rw [stepAt_jmp] at hP
           rwa [label_eq_addrOf ht, ← hol] at hP
         | label l => simp [zeroSize, Kind.toDirective] at hzd
