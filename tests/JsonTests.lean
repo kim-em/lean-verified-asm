@@ -272,9 +272,10 @@ def failures : List String := Id.run do
   unless (check { cet := true, landingPads := [".Lnowhere", ".Ld"] } dataOnly) matches
       .error #[.program ⟨_, .missingLandingPad ".Lnowhere"⟩, .program ⟨_, .missingLandingPad ".Ld"⟩] do
     out := out ++ ["explicit landing pads"]
-  -- A `jrcxz` to another entry of the same section has no distance bound.
+  -- A `jrcxz` to another entry of the same section has no distance bound; the link checker
+  -- also refuses its 8-bit field (`narrowInRange` needs the target in the same list of items).
   match check {} splitJrcxz with
-  | .error #[.branchRange _ ".Lt" none] => pure ()
+  | .error #[.branchRange _ ".Lt" none, .program ⟨_, .narrowReference ".Lt"⟩] => pure ()
   | .ok _ => out := out ++ ["split jrcxz accepted"]
   | .error es => out := out ++ [s!"split jrcxz: {es.map toString}"]
   -- Integers: exact, and no `10 ^ e` for a huge negative exponent.
