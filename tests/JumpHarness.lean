@@ -109,17 +109,29 @@ def JumpHarness.helperHarness : String := "#include <stdio.h>
 #include <stdint.h>
 int64_t jh_helper(int64_t, int64_t);
 int64_t (*volatile jh_ptr)(int64_t, int64_t) = jh_helper;
-int main(void) {
-  uint64_t x = 0x9e3779b97f4a7c15u;
-  for (int i = 0; i < 1000; i++) {
-    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
-    int64_t a = (int64_t)x, b = (int64_t)(x * 31);
-    int64_t want = (int64_t)((uint64_t)a + (uint64_t)b);
-    if (jh_helper(a, b) != want || jh_ptr(a, b) != want) {
-      printf(\"helper: wrong sum at %d\\n\", i); return 1;
-    }
+static int check(int i, uint64_t a, uint64_t b) {
+  int64_t want = (int64_t)(a + b);
+  if (jh_helper((int64_t)a, (int64_t)b) != want || jh_ptr((int64_t)a, (int64_t)b) != want) {
+    printf(\"helper: wrong sum at %d\\n\", i); return 1;
   }
-  printf(\"helper: 1000 sums ok\\n\");
+  return 0;
+}
+int main(void) {
+  /* Edge cases, then two independent 64-bit LCGs (different seeds and increments). */
+  static const uint64_t edge[][2] = {{0, 0}, {1, 0}, {0, 1}, {~0ull, 1}, {~0ull, ~0ull},
+    {1ull << 63, 1ull << 63}, {(1ull << 63) - 1, 1}, {0x5555555555555555ull, 0xaaaaaaaaaaaaaaabull}};
+  for (int i = 0; i < 8; i++) if (check(i, edge[i][0], edge[i][1])) return 1;
+  uint64_t x = 0x9e3779b97f4a7c15u, y = 0x243f6a8885a308d3u;
+  int carries = 0;
+  for (int i = 0; i < 1000; i++) {
+    x = x * 6364136223846793005ull + 1442695040888963407ull;
+    y = y * 6364136223846793005ull + 0x14057b7ef767814full;
+    uint64_t a = x ^ (x >> 29), b = y ^ (y >> 31);
+    carries += a + b < a;
+    if (check(8 + i, a, b)) return 1;
+  }
+  if (carries == 0) { printf(\"helper: no sum carried out of bit 63\\n\"); return 1; }
+  printf(\"helper: 1008 sums ok (%d carry out of bit 63)\\n\", carries);
   return 0;
 }
 "
