@@ -95,7 +95,8 @@ any modifier, anchored or not, in a rel8 branch field (`jrcxz`, a short `jmp` or
 at a 32-bit address size or of a 16- or 32-bit `lea`), an 8- or 16-bit field or a
 `%rip`-relative one, and `@gottpoff`/`@tlsld` in an SSE or VEX-encoded instruction (`mulx`, `rorx`,
 `shlx`, `sarx`, `shrx`; `adcx`/`adox` take them) are unencodable (`modifierField`); GNU `as` rejects
-each of them too. The 64-bit kinds are reachable from instructions through `movabs`; as data
+each of them too. The SSE and VEX restriction is part of `encodeChecks` (`tlsModCheck`), so it
+holds for a `NormInstr` built directly as well as for one from `lower`. The 64-bit kinds are reachable from instructions through `movabs`; as data
 (`.quad sym@tpoff`) they wait for the data-directive encoder of the program layer.
 
 **Relaxable GOT relocations.** GNU `as` (2.41, default `-mrelax-relocations=yes`; observed as a
@@ -392,7 +393,9 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
     `%rip`-relative operands that name a symbol compared by their targets (a constant `%rip`
     displacement is relative to each encoding's own end, so it is compared as written) (so a near `jcc` to a local label, which `as`
     relaxes to the short form, is checked too, as would be two SSE move forms of different
-    lengths with a `%rip`-relative operand);
+    lengths with a `%rip`-relative operand). The ADX and BMI2 forms have no such fallback
+    (`exactRequired`): their bytes must equal `as`'s, unless the object writer refuses the
+    instance as a documented length difference (`asLengthDiffers`);
   - **relocations** (`readelf -rW`): same symbol, type and addend (measured from the field's
     end), at the same offsets when the bytes are identical; and, fully resolved with the
     external symbols placed at addresses the fields can hold and values for the modifiers (GOT

@@ -392,8 +392,35 @@ def NormInstr.notrackOk {V} (i : NormInstr V) : Bool :=
 
 /-! ## The encoder -/
 
+/-- The VEX-encoded mnemonics. -/
+def Mnem.isVex : Mnem → Bool
+  | .mulx | .rorx | .shiftx _ => true
+  | _ => false
+
+/-- The legacy SSE mnemonics. -/
+def Mnem.isSse : Mnem → Bool
+  | .sseMov _ | .sseOp _ | .pshufd | .movdIn | .movdOut | .movqXX => true
+  | _ => false
+
+/-- GNU `as` refuses the initial-exec and local-dynamic TLS relocations (`@gottpoff`, `@tlsld`)
+in SSE and VEX-encoded instructions ("TLS relocation cannot be used with ..."; observed as a black
+box): the linker's TLS relaxations rewrite only legacy general-purpose instructions. -/
+def noIeLd (what : String) (n : NormInstr Value) : Except EncodeError Unit := do
+  for a in n.args do
+    if let .mem { disp := .sym _ _ _ (some md), .. } := a then
+      if md == .gottpoff || md == .tlsld then
+        throw (.modifierField md what)
+
+/-- `noIeLd` for the SSE and VEX-encoded mnemonics; part of `encodeChecks`, so it holds at the
+`NormInstr` boundary as well as in `lower`. -/
+def tlsModCheck (n : NormInstr Value) : Except EncodeError Unit :=
+  if n.mnem.isVex then noIeLd "a VEX-encoded instruction" n
+  else if n.mnem.isSse then noIeLd "an SSE instruction" n
+  else pure ()
+
 /-- The instruction-wide checks of `encodeNorm`: the address size, the operand size of sizeless
-mnemonics, `rep`, at most one memory operand, `lock` and `notrack`. -/
+mnemonics, `rep`, at most one memory operand, `lock`, `notrack`, and the TLS modifiers of SSE and VEX forms
+(`tlsModCheck`). -/
 def encodeChecks (i : NormInstr Value) : Except EncodeError Unit :=
   if ¬(i.addr = .W64 ∨ i.addr = .W32) then throw (.addressSize i.addr)
   else if i.addr = .W32 ∧ !(i.hasMem || i.mnem.usesAddrSize) then
@@ -409,7 +436,7 @@ def encodeChecks (i : NormInstr Value) : Except EncodeError Unit :=
     throw (.lockNotAllowed "the destination is not memory")
   else if !i.notrackOk then
     throw (.notrackNotAllowed "only on an indirect jmp or call without a segment override")
-  else pure ()
+  else tlsModCheck i
 
 /-- The per-form part of `encodeNorm`, after `encodeChecks`. -/
 def encodeBody (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) :

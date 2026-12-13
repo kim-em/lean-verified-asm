@@ -285,6 +285,21 @@ def edgeFailures : List String :=
     ("lock add to a register doesn't decode", dec "f0 01 c3" == none),
     ("lock cmp doesn't decode", dec "f0 39 03" == none),
     ("lock add to memory decodes", dec "f0 01 03" != none),
+    -- Malformed VEX (SDM Vol. 2A, 2.3): the encoder never writes these, so only raw bytes test
+    -- the decoder's checks. `c4 e2 72 f7 c3` is `sarx %ecx, %ebx, %eax`, `c4 c3 7b f0 c5 07`
+    -- `rorx $7, %r13d, %eax`.
+    ("VEX sarx and rorx decode", dec "c4 e2 72 f7 c3" != none ∧ dec "c4 c3 7b f0 c5 07" != none),
+    ("VEX.L = 1 doesn't decode", dec "c4 e2 76 f7 c3" == none ∧ dec "c4 c3 7f f0 c5 07" == none),
+    ("rorx with VEX.vvvv ≠ 1111 doesn't decode",
+      dec "c4 c3 73 f0 c5 07" == none ∧ dec "c4 c3 03 f0 c5 07" == none),
+    ("a REX, 66, F2, F3 or lock before VEX doesn't decode",
+      ["40", "48", "41", "66", "f2", "f3", "f0"].all fun p =>
+        dec (p ++ " c4 e2 72 f7 c3") == none ∧ dec (p ++ " c4 c3 7b f0 c5 07") == none),
+    ("a segment or 67 prefix before VEX decodes",
+      dec "64 c4 e2 72 f7 03" != none ∧ dec "67 c4 e2 72 f7 03" != none),
+    ("0F 38 F6 needs 66 or F3",
+      dec "66 0f 38 f6 c3" != none ∧ dec "f3 0f 38 f6 c3" != none ∧ dec "0f 38 f6 c3" == none ∧
+        dec "f2 0f 38 f6 c3" == none),
     ("xchg %rax, %rcx (87 /r) decodes canonically", insn "48 87 c8" == insn "48 91" ∧ insn "48 91" != none),
     ("xchg %ax, %cx (87 /r) decodes canonically", insn "66 87 c8" == insn "66 91" ∧ insn "66 91" != none),
     ("66 0F D6 register form is movq", insn "66 0f d6 c1" == insn "f3 0f 7e c8" ∧ dec "66 0f d6 c1" != none),
@@ -356,6 +371,23 @@ def edgeFailures : List String :=
       encode (ins .W64 (.mulx (r64 .rax) (r64 .rbx) (.mem (ripE (.sym .gottpoff "t"))))) matches .error (.modifierField ..) ∧
       encode (ins .W64 (.shlx (r64 .rax) (.mem (ripE (.sym .tlsld "t"))) (r64 .rcx))) matches .error (.modifierField ..) ∧
       encode (ins .W64 (.adcx (r64 .rax) (.mem (ripE (.sym .gottpoff "t"))))) matches .ok _),
+    -- The same restriction at the `NormInstr` boundary: `encodeNorm` refuses these forms when
+    -- they are built directly, without `lower`; the forms without the modifier are accepted.
+    ("@gottpoff/@tlsld in a VEX or SSE NormInstr are refused by encodeNorm",
+      [SymModifier.gottpoff, .tlsld].all fun md =>
+        let m : Arg Value := .mem { base := some .rip, index := none, disp := .sym "t" 0 (some .finish) (some md) }
+        let m0 : Arg Value := .mem { base := some .rip, index := none, disp := .sym "t" 0 (some .finish) none }
+        let r : Arg Value := .reg ⟨.W64, .low .rax .W64⟩
+        let r2 : Arg Value := .reg ⟨.W64, .low .rcx .W64⟩
+        let forms : List (Arg Value → NormInstr Value) := [
+          fun a => { mnem := .mulx, args := [r, r2, a] },
+          fun a => { mnem := .rorx, args := [r, a, .imm (.const 3)] },
+          fun a => { mnem := .shiftx .shlx, args := [r, a, r2] },
+          fun a => { mnem := .shiftx .sarx, size := .W32, args := [.reg ⟨.W32, .low .rax .W32⟩, a, .reg ⟨.W32, .low .rcx .W32⟩] },
+          fun a => { mnem := .sseMov .movups, args := [.xmm 0, a] }]
+        forms.all (fun f => (encodeNorm .near (f m) matches .error (.modifierField ..)) &&
+          (encodeNorm .near (f m0) matches .ok _)) &&
+        encodeNorm .near { mnem := .adx .adcx, args := [r, m] } matches .ok _),
     ("shl $-1 is rejected", encode (ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 (-1)))))
       matches .error (.immOutOfRange ..)),
     ("R_X86_64_8 bit-field range", res8 (-256) == some [0] ∧ res8 (-257) == none ∧ res8 (-129) == some [0x7f]),

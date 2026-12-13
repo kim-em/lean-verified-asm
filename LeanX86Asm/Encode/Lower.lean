@@ -277,31 +277,17 @@ def lowerAvxOp (aw : Width) (w : AvxWidth) (op : AvxOperation w) :
 def normAddr (n : NormInstr Value) : NormInstr Value :=
   if n.hasMem || n.mnem.usesAddrSize then n else { n with addr := .W64 }
 
-/-- GNU `as` refuses the initial-exec and local-dynamic TLS relocations (`@gottpoff`, `@tlsld`)
-in SSE and VEX-encoded instructions ("TLS relocation cannot be used with ..."; observed as a black
-box): the linker's TLS relaxations rewrite only legacy general-purpose instructions. -/
-def noIeLd (what : String) (n : NormInstr Value) : Except EncodeError Unit := do
-  for a in n.args do
-    if let .mem { disp := .sym _ _ _ (some md), .. } := a then
-      if md == .gottpoff || md == .tlsld then
-        throw (.modifierField md what)
-
-/-- The VEX-encoded mnemonics. -/
-def Mnem.isVex : Mnem → Bool
-  | .mulx | .rorx | .shiftx _ => true
-  | _ => false
-
 /-- The canonical normalised form of a Kraken instruction. -/
 def lower : Instr → Except EncodeError (NormInstr Value)
   | .regular aw w op lock => do
     let n ← lowerOp aw w op
-    if n.mnem.isVex then noIeLd "a VEX-encoded instruction" n
+    tlsModCheck n
     return normAddr { n with lock }
   | .avx aw w op => do
     -- Legacy SSE instructions take only 128-bit registers.
     let n ← lowerAvxOp aw w op
     if w ≠ .W128 then throw (.invalidRegister s!"{w} operands in a legacy SSE instruction")
-    noIeLd "an SSE instruction" n
+    tlsModCheck n
     return normAddr n
 
 /-- Encode a Kraken instruction, with branches to labels in the given form. -/
