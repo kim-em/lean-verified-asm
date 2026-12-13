@@ -78,7 +78,7 @@ theorem noCalls_leaveProg (cfg : FrameConfig) : noCalls cfg.leaveProg = true := 
 
 /-- The `call` directive for a target. -/
 abbrev callDir (target : RelRegOrMem) : _root_.Directive :=
-  .instr (.regular .W64 .W64 (.call target) false)
+  .instr (.regular .W64 .W64 (.call target false) false)
 
 /-- The program is label-closed (decidable form of `usedLabels ⊆ labels`). -/
 def closedB (p : _root_.Program) : Bool := p.usedLabels.all (· ∈ Kraken.Program.labels p)
@@ -171,7 +171,7 @@ def TargetIs (W : _root_.Program) [Kraken.Layout W] (j : Nat) (tgt : RelRegOrMem
     (s : MachineData) (a : Int64) : Prop :=
   ∀ (ret : BitVec 64 → MachineData → Effects) (post : MachineState → Prop),
     (ret a.toBitVec s).All post →
-      (@RelRegOrMem.interp W.toExecutable.labels ⟨.W64⟩ tgt s
+      (@RelRegOrMem.interp W.toExecutable.labels _ ⟨.W64⟩ tgt s
         ⟨W.toExecutable.addrOf j, W.toExecutable.addrOf (j + 1)⟩ ret).All post
 
 /-- The callee has returned to `ra'`, from the call whose post-call state is `s'`: `pc = ra'`
@@ -222,7 +222,7 @@ readable (`bs`, in a separating conjunct). -/
 theorem targetIs_mem {W : _root_.Program} [Kraken.Layout W] {j : Nat} (m : AddrExpr)
     (s : MachineData) (bs : List UInt8) (F : Mem 64 → Prop)
     (hmem : s.dmem =⋆ Eq (bs.At (@MachineData.linear ⟨.W64⟩ s m.seg
-      (@AddrExpr.interp W.toExecutable.labels ⟨.W64⟩ m s.regs
+      (@AddrExpr.interp W.toExecutable.labels _ ⟨.W64⟩ m s.regs
         ⟨W.toExecutable.addrOf j, W.toExecutable.addrOf (j + 1)⟩))) ⋆ F)
     (hlen : bs.length = 8) :
     TargetIs W j (.mem m) s (Int64.ofBitVec (BitVec.ofInt 64 (Int.ofBytes bs))) := by
@@ -233,14 +233,14 @@ theorem targetIs_mem {W : _root_.Program} [Kraken.Layout W] {j : Nat} (m : AddrE
 
 theorem interp_callLabel [Kraken.Labels] (f : Kraken.Label) (s : MachineData)
     (p : Std.Rco Int64) (ret : BitVec 64 → MachineData → Effects) :
-    @RelRegOrMem.interp _ ⟨.W64⟩ (.rel (.sub (.label f) .after_current_instruction)) s p ret =
+    @RelRegOrMem.interp _ _ ⟨.W64⟩ (.rel (.sub (.label f) .after_current_instruction)) s p ret =
       ret (Kraken.Labels.label! f).toBitVec s := by
   simp only [RelRegOrMem.interp, ConstExpr.interp!, Int64.add_sub_cancel_left]
 
 /-- An indirect call `call *%r` jumps to the address in `%r`. -/
 theorem interp_callReg [Kraken.Labels] (r : Reg .W64) (s : MachineData)
     (p : Std.Rco Int64) (ret : BitVec 64 → MachineData → Effects) :
-    @RelRegOrMem.interp _ ⟨.W64⟩ (.reg r) s p ret =
+    @RelRegOrMem.interp _ _ ⟨.W64⟩ (.reg r) s p ret =
       ret (Int64.ofBitVec (s.regs.get r)).toBitVec s := by
   simp only [RelRegOrMem.interp, Int64.toBitVec_ofBitVec]
 

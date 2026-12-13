@@ -6,7 +6,7 @@ module
 
 public import Kraken.X64.OmniSemantics
 public import LeanX86Asm.Feasibility.Seq
-public import LeanX86Asm.Program.Basic
+public import LeanX86Asm.Program.X86
 
 /-!
 # Verified fragments

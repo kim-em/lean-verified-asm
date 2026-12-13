@@ -298,7 +298,7 @@ theorem memCall_correct [l : WellFormedLayout memProg] (R₀ : Mem 64 → Prop) 
   have hrax : s.regs.rax = t.regs.rax := UInt64.toBitVec_inj.mp (hag.1 .rax
     (by rw [show exCfg.enterClobbers.gprs = [.rsp] from rfl]; simp))
   have haddr : ∀ p, @MachineData.linear ⟨.W64⟩ s raxCell.seg
-      (@AddrExpr.interp memProg.toExecutable.labels ⟨.W64⟩ raxCell s.regs p) =
+      (@AddrExpr.interp memProg.toExecutable.labels _ ⟨.W64⟩ raxCell s.regs p) =
       t.regs.rax.toBitVec := by
     intro p
     simp [MachineData.linear, AddrExpr.interp, raxCell, ConstExpr.interp!, BitVec.toAddressSize,
@@ -324,7 +324,7 @@ theorem memCall_correct [l : WellFormedLayout memProg] (R₀ : Mem 64 → Prop) 
   have he : Int64.ofBitVec (BitVec.ofInt 64 (Int.ofBytes (Int.toBytes 8 helperCell.toBitVec.toInt)))
       = @Kraken.Labels.label! memProg.toExecutable.labels "frames_ex_helper" := by
     rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
-    simp [helperCell]
+    simp
   rw [he] at hcell
   exact hcell
 

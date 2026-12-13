@@ -109,7 +109,7 @@ def frameTests : TestM Unit := do
     | .error _ => false
   -- Structured bodies: calls only in call parts.
   let seg : BodyPart := .seg ⸨prog| movq %rax, %rbx ⸩
-  let bad : BodyPart := .seg [.instr (.regular .W64 .W64 (.call (.reg .rax)) false)]
+  let bad : BodyPart := .seg [.instr (.regular .W64 .W64 (.call (.reg .rax) false) false)]
   check "body: segment ok" seg.ok
   check "body: call in a segment" !bad.ok
   check "body: Frame.call" ((Frame.call (.reg .rax)).ok && (Frame.call (.reg .rax)).isCallPart &&

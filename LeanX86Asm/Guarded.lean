@@ -34,9 +34,14 @@ open Kraken (Layout WellFormedLayout Labels label?_isSome_of_mem
 
 namespace LeanX86Asm
 
+/-- `Program.toExecutable` resolves no symbols: its resolver is Kraken's default one, which the
+lemmas stated without a resolver (`Directives.interp_mono`, …) use. -/
+theorem toExecutable_resolver (p : _root_.Program) [Layout p] :
+    p.toExecutable.resolver = (inferInstance : SymbolResolver) := rfl
+
 /-- The directive is a `call` instruction (direct or indirect). -/
 def isCall : Kraken.Directive Instr ConstExpr → Bool
-  | .instr (.regular _ _ (.call _) _) => true
+  | .instr (.regular _ _ (.call _ _) _) => true
   | _ => false
 
 /-- The program has no `call` instruction. -/
@@ -100,6 +105,7 @@ theorem GEventually.mono_of_zeroSizePrefix {p q : _root_.Program} [Layout p] [La
         · exact absurd (hz c hc) (Nat.pos_iff_ne_zero.mp hsz)
         · exact hg c hc hsz hcall
       · dsimp only [step1, Executable.step] at hstep ⊢
+        rw [toExecutable_resolver] at hstep ⊢
         rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix (hdirs s.pc hpc),
           ← Directives.interp_mono hlabels _ fun c hc l hl => ?_]
         · exact hstep
@@ -111,6 +117,7 @@ theorem GEventually.mono_of_zeroSizePrefix {p q : _root_.Program} [Layout p] [La
             hpc (Kraken.Program.containsAddr_of_mem_directivesAtAddress p hc
               (Nat.pos_of_ne_zero hz))⟩
       dsimp only [step1, Executable.step] at hstep
+      rw [toExecutable_resolver] at hstep
       letI := p.toExecutable.labels
       rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hall0,
           Directives.interp, Kraken.Effects.All] at hstep
@@ -405,6 +412,7 @@ theorem geventually_of_interp {p : _root_.Program} [l : WellFormedLayout p]
         exact hA hcall
     · unfold step1 Executable.step
       dsimp only
+      rw [toExecutable_resolver]
       rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hz]
       simpa [Directives.interp, hsucc, hsize] using h
 
@@ -449,6 +457,7 @@ theorem GEventually.until_of_sub {p W : _root_.Program} {_ : Layout p} {_ : Layo
         · exact absurd (hz c hc) (Nat.pos_iff_ne_zero.mp hsz)
         · exact hg c hc hsz hcall
       · dsimp only [step1, Executable.step] at hstep ⊢
+        rw [toExecutable_resolver] at hstep ⊢
         rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix (hsub.dirs s.pc hpc),
           ← Directives.interp_mono hsub.labels _ fun c hc l hl => ?_]
         · exact hstep
@@ -460,6 +469,7 @@ theorem GEventually.until_of_sub {p W : _root_.Program} {_ : Layout p} {_ : Layo
             hpc (Kraken.Program.containsAddr_of_mem_directivesAtAddress p hc
               (Nat.pos_of_ne_zero hz))⟩
       dsimp only [step1, Executable.step] at hstep
+      rw [toExecutable_resolver] at hstep
       letI := p.toExecutable.labels
       rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hall0,
           Directives.interp, Kraken.Effects.All] at hstep
@@ -496,6 +506,7 @@ theorem geventuallyUntil_of_interp {p : _root_.Program} [l : WellFormedLayout p]
         exact hA hcall
     · unfold step1 Executable.step
       dsimp only
+      rw [toExecutable_resolver]
       rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hz]
       simpa [Directives.interp, hsucc, hsize] using h
 
