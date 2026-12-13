@@ -173,10 +173,38 @@ def refusalTests : T Unit := do
   expect "a difference of code labels of two functions: the program is refused" (refusesAll (fns
     (kr ⸨prog| .La: ret ⸩) (kr ⸨prog| .Lb: ret ⸩)
     [.kraken (.word 4 (.sub (.label ".Lb") (.label ".La")))]))
+  -- Codex round 2: an alias just before `g:` names `g`'s bytes; reading them refuses `g`.
+  expect "a read through an alias before a function: that function is not changed" (same (fns
+    (kr ⸨prog| movzbl .Lalias(%rip), %eax; ret; .Lalias: ⸩)
+    (kr ⸨prog| movl %esi, %eax; addl %edi, %eax; ret ⸩)))
+  -- A difference of labels in one function: its distances change when code before it moves
+  -- across an alignment, so the program is refused.
+  expect "a difference of code labels in one function: the program is refused" (refusesAll (fns
+    (kr ⸨prog| movq %rbx, %rbx; ret ⸩)
+    ([Item.kraken (.instr (Instr.regular .W64 .W32 (.mov (.reg (.low .rax .W32))
+      (.imm (.sub (.label ".Lafter") (.label "g")))) false)), .kraken (.label ".Lafter")] ++
+      kr ⸨prog| ret ⸩)))
+  -- Raw bytes may encode a jump into another function: the program is refused.
+  expect "opaque bytes in code: the program is refused" (refusesAll (fns
+    [Item.kraken (.byteArray ⟨#[0xeb, 0x04]⟩)] (kr ⸨prog| movl %esi, %eax; addl %edi, %eax; ret ⸩)))
+  -- An exported label just before `g` is an entry another object may call: `g`'s `ret` keeps
+  -- the flags.
+  let alt : Program x86_64 := { fns (kr ⸨prog| ret ⸩)
+      (Item.kraken (.label "g") :: kr ⸨prog| movl $0, %eax; ret ⸩) with
+    sections := [⟨.text, [.kraken (.label "f")] ++ kr ⸨prog| ret ⸩ ++
+      [.kraken (.label "alt"), .kraken (.label "g")] ++ kr ⸨prog| movl $0, %eax; ret ⸩⟩] }
+  let altSyms : List Symbol := alt.symbols ++
+    [{ name := "alt", definition := some (.atLabel (.bytes 0)) }]
+  expect "an exported alias before a function: flags live at its ret"
+    (same { alt with symbols := altSyms })
+  expect "the same without the alias: flags dead at its ret"
+    (has (opt { alt with sections := [⟨.text, [.kraken (.label "f")] ++ kr ⸨prog| ret ⸩ ++
+      [.kraken (.label "g")] ++ kr ⸨prog| movl $0, %eax; ret ⸩⟩] }) "xorl %eax, %eax")
   let body := kr ⸨prog| movq %rbx, %rbx; ret ⸩
   let items := [Item.kraken (.label "f"), .kraken (.byteArray ⟨#[0x66]⟩)] ++ body
   let text : Section x86_64 := ⟨.text, items⟩
   expect "opaque bytes: the function is not changed" (same { fn [] with sections := [text] })
+  expect "opaque bytes: the program is refused" (refusesAll { fn [] with sections := [text] })
 
 /-! ## The differential test -/
 

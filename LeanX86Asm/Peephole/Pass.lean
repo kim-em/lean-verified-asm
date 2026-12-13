@@ -148,14 +148,17 @@ refused, wherever it is in the program:
 
 * a code label whose address is formed (`lea`, an immediate, a memory operand, `@GOTPCREL`, a data
   word, a PC-relative word) refuses its region;
-* a difference of labels refuses the regions of the code labels in it, and the whole program when
-  they are two code labels in different regions (the distance between them would change);
+* a difference of labels with a code label in it refuses the whole program (a refused region's
+  own distances change too when the code before it moves across an alignment);
 * a code address the pass does not follow (an addend, other arithmetic, `.` outside a branch, a
   literal `%rip` displacement, a branch to a numeric offset) refuses the whole program.
 
-A region with **opaque bytes** (`.byte`/`.ascii` data, a data word or `.zero` in code) is refused
-too. A refused region is left unchanged, and a refused program is returned unchanged. So a
-function with a jump table (whose entries name its labels) is not optimised.
+A label's address names the bytes that follow it: a label at the end of a region (an alias
+just before the next symbol's label) names the next region's bytes, so forming its address
+refuses that region too. **Opaque bytes** in code (`.byte`/`.ascii` data, a data word or `.zero`)
+refuse the whole program: they may encode a branch into any region. A refused region is left
+unchanged, and a refused program is returned unchanged. So a function with a jump table (whose
+entries name its labels) is not optimised.
 
 **The status flags at calls and returns** (`Config.abiFlags`): they are dead at a `call` of a
 global function or of a symbol defined elsewhere (`abiCallee`), and at a `ret` of a region that
@@ -163,7 +166,8 @@ is a global function (its entry label is a global or weak symbol of type `functi
 its entry is called by and which nothing else enters: no label in it is the target of a `call`
 other than its entry, none is the target of a jump from outside it, and nothing before it in its
 section can fall into it (`Region.clean`: the code before it ends with a `jmp`, `ret`, `ud2` or
-`hlt`, followed by nothing but labels nothing refers to, alignment, `.loc` and `.cfi`). Every other `call` and `ret` keeps every flag live.
+`hlt`, followed by nothing but labels nothing refers to and that are not global or weak symbols,
+alignment, `.loc` and `.cfi`). Every other `call` and `ret` keeps every flag live.
 -/
 
 /-- The labels that define symbols. -/
@@ -214,7 +218,11 @@ Whether execution can fall into a region is carried from one entry of a section 
 the same name, as GNU `as` concatenates them. -/
 def sectionRegions (p : Program x86_64) : List (Option (List (Nat × Region))) :=
   let syms := symbolLabels p
-  let referenced : Std.HashSet Label := p.sections.foldl (init := {}) fun m s =>
+  -- Labels execution may enter at: every label something here refers to, and every label of a
+  -- global or weak symbol (another object may call it, whatever its type).
+  let exported : Std.HashSet Label := p.symbols.foldl (init := {}) fun m s =>
+    if s.binding != .local && s.definition matches some (.atLabel ..) then m.insert s.name else m
+  let referenced : Std.HashSet Label := p.sections.foldl (init := exported) fun m s =>
     s.items.foldl (init := m) fun m it => match it with
       | .kraken (.instr i) => (X86.instrRefs i).foldl (·.insert ·) m
       | .kraken (.word _ e) => (X86.constRefs e).foldl (·.insert ·) m
@@ -355,17 +363,36 @@ def analyse (p : Program x86_64) : Analysis :=
       let (since, acc) := its.foldl (init := (m.getD name none, acc)) fun (since, acc) (site, it) =>
         (sinceAfter since it, acc ++ ((itemUses regionOf since it).map ((site, ·))))
       (m.insert name since, acc)).2
-  let refuseAll := uses.any fun (_, u) => match u with
+  let refuseAll := regions.any (·.items.any opaqueItem) || uses.any fun (_, u) => match u with
     | .opaque => true
-    | .diff a b => match regionOf[a]?, regionOf[b]? with
-      | some ra, some rb => ra != rb
-      | _, _ => false
+    | .diff a b => regionOf.contains a || regionOf.contains b
     | _ => false
-  let refused0 := regions.map fun r => r.items.any opaqueItem
+  -- The regions whose bytes a label's address can name: its own, and when no byte follows it in
+  -- its region (an alias before the next symbol's label), the next regions up to the first with
+  -- bytes.
+  let hasBytes := fun (it : Item x86_64) => match it with
+    | .kraken (.label _) | .loc .. | .cfi _ => false
+    | .kraken (.byteArray b) => b.size != 0
+    | .kraken (.word n _) => n != 0
+    | .zero n => n != 0
+    | _ => true
+  let bytesAfter : Std.HashSet Label := regions.foldl (init := {}) fun m r =>
+    (r.items.foldr (init := (m, false)) fun it (m, later) =>
+      match it with
+      | .kraken (.label l) => (if later then m.insert l else m, later)
+      | it => (m, later || hasBytes it)).1
+  let rec markFrom (arr : Array Bool) (n : Nat) : Nat → Array Bool
+    | 0 => arr
+    | fuel + 1 =>
+      if h : n < regions.size then
+        let arr := arr.set! n true
+        if regions[n].items.any hasBytes then arr else markFrom arr (n + 1) fuel
+      else arr
   let mark := fun (arr : Array Bool) (l : Label) => match regionOf[l]? with
-    | some n => arr.set! n true
+    | some n => if bytesAfter.contains l then arr.set! n true
+      else markFrom (arr.set! n true) (n + 1) regions.size
     | none => arr
-  let refused := uses.foldl (init := refused0) fun arr (_, u) => match u with
+  let refused := uses.foldl (init := regions.map fun _ => false) fun arr (_, u) => match u with
     | .addr l => mark arr l
     | .diff a b => mark (mark arr a) b
     | _ => arr
