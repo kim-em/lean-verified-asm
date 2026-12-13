@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Every tracked (and untracked, non-ignored) .lean file starts with the copyright and
-# licence header, LICENSE is exactly the Apache License 2.0 text, and NOTICE names the
-# same holder. Exit 1 if anything is missing.
+# Every tracked (and untracked, non-ignored) .lean file opens with a block comment whose
+# first two lines are the copyright and licence header, LICENSE is exactly the Apache
+# License 2.0 text, and NOTICE names the same holder. Exit 1 if anything is missing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 holder='Copyright (c) 2026 Lean FRO, LLC'
@@ -9,17 +9,18 @@ licence='Released under the Apache License 2.0; see LICENSE.'
 # SHA-256 of https://www.apache.org/licenses/LICENSE-2.0.txt
 apache_sha256='cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'
 bad=0
-list=$(mktemp); trap 'rm -f "$list"' EXIT
+list=$(mktemp); want=$(mktemp); trap 'rm -f "$list" "$want"' EXIT
+printf '/-\n%s. All rights reserved.\n%s\n' "$holder" "$licence" > "$want"
 git ls-files -z --cached --others --exclude-standard -- '*.lean' > "$list" ||
   { echo "check-headers: git ls-files failed"; exit 1; }
 count=0
 while IFS= read -r -d '' f; do
   count=$((count + 1))
-  if [ "$(sed -n -e 2p -- "$f")" != "$holder. All rights reserved." ]; then
-    echo "check-headers: $f: line 2 is not \"$holder. All rights reserved.\""; bad=1
-  fi
-  if [ "$(sed -n -e 3p -- "$f")" != "$licence" ]; then
-    echo "check-headers: $f: line 3 is not \"$licence\""; bad=1
+  # The header is a block comment opening the file: `/-`, then the two lines below. The bytes
+  # are compared with `cmp`, so nothing (such as a NUL) is lost; CRLF line endings are allowed.
+  if ! head -n 3 -- "$f" | sed -e 's/\r$//' | cmp -s - "$want"; then
+    echo "check-headers: $f: lines 1-3 are not \"/-\", \"$holder. All rights reserved.\", \"$licence\""
+    bad=1
   fi
 done < "$list"
 [ "$count" -gt 0 ] || { echo "check-headers: no .lean files found"; bad=1; }
