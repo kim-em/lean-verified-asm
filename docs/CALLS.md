@@ -228,9 +228,9 @@ by building these functions with it.
 `[CC=gcc-13] tests/calls-harness.sh [quick|long] [SEED]` generates boundary cases and random
 signatures with `lake exe calls-harness` (deterministic for a seed), compiles them with
 `$CC -O2` (default `gcc`, which must be GCC 12 or later) and runs them. Quick mode (CI):
-352 signatures and 161 variadic functions; long mode (nightly, several seeds): about 4000 and
+358 signatures and 163 variadic functions; long mode (nightly, several seeds): about 4000 and
 2000. Random types nest structures, unions, arrays (including
-zero-length), bit-fields (named, unnamed, zero-width), flexible array members, `packed` and
+zero-length and two-dimensional ones, zero-length in either dimension), bit-fields (named, unnamed, zero-width), flexible array members, `packed` and
 `aligned(16|32)`, and every scalar type. Every type's layout is asserted against GCC.
 
 - **A, GCC calls the prediction.** A C caller calls a recording stub (`tests/calls/stubs.S`)
