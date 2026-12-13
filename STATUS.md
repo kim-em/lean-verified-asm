@@ -112,12 +112,15 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   `[0, n)` and, without misaligned accesses, to be naturally aligned). From the threshold up
   they emit `rep movsq/movsb` or `rep stosq/stosb`. A set's fill is an immediate byte or a
   register holding the byte replicated eight times. `CopyArgs.spec`/`SetArgs.spec` are proved
-  for both forms at every size below 2 GiB: Kraken separation logic with source and
+  for both forms at every size below 2 GiB (the checked constructors accept the unrolled form up
+  to 4096 bytes, see below; larger sizes only with a threshold selecting rep): Kraken separation logic with source and
   destination disjoint, DF clear as a precondition, the frame predicate `R` on the rest of
   memory preserved (`R := Eq m` for byte-for-byte), and
   `Clobbers.Agree` (scratch only, or `%rsi %rdi %rcx` (+`%rax` for a set); no flags). The
   checked constructors reject register aliasing that breaks the code, and unrolled requests
-  above `maxUnrolled` (4096 bytes; the move list is built by non-tail recursion). Tests: `lake test`
+  above `maxUnrolled` (4096 bytes; the move list is built by non-tail recursion; no automatic
+  switch to rep: such a request is rejected unless its threshold already selects rep). Tests:
+  `lake test`
   (`tests/BlockTests.lean`) and the GCC-linked harness `tests/blocks/run.sh` (every size 0 to
   512 at every alignment 1 to 16 against `memcpy`/`memset`, with canaries and register, flag
   and DF checks). 16-byte SSE moves are not used, and overlapping copies are outside the

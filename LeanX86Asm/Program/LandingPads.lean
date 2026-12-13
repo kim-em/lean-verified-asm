@@ -21,8 +21,10 @@ are branch targets, so this is a separate check, which a backend runs with the l
 the fragments it emitted:
 
 `Program.checkLandingPads p pads` reports `missingLandingPad l` for each `l ∈ pads` that is not
-defined in an allocated code section of `p` (flags `exec` and `alloc`: a non-allocated
-section is in no load segment, so a label there is never mapped) with an `endbr64`
+defined in an allocated code section of `p` (input section flags `exec` and `alloc`: a
+conservative policy, not a guarantee about the final mapping; a non-allocated section is
+normally in no load segment, though a linker script could collect it into an executable
+output section) with an `endbr64`
 instruction as the next item that occupies bytes: only labels, CFI, `.loc`, empty data and `.p2align 0` may come between (any other
 alignment could pad with no-ops before the `endbr64`). The `endbr64` must be in the same
 `Section` entry as the label. The error's position is the label's, or section 0 for a label

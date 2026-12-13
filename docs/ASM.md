@@ -732,7 +732,12 @@ All libraries are linked with `-Wl,-z,text`. `main.c` is built three ways: a `-f
 -no-pie` and a `-fPIE -pie` executable linked against `libint.so`, `libgen.so` and `liboth.so`
 in that order, and a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`
 (`RTLD_LAZY`, local, so that `LD_BIND_NOW` decides its binding too). Each runs with lazy and
-with eager (`LD_BIND_NOW`) binding. The checks:
+with eager (`LD_BIND_NOW`) binding. In the `dlopen` PIE a probe checks which one happened:
+`libgen.so` also contains `lx_lazy_probe`, which calls the preemptible `lx_late` through its
+PLT; the program `dlopen`s `liblate.so`, which defines `lx_late` too, with `RTLD_GLOBAL` before
+the first call, so a lazily bound slot reaches `liblate.so`'s definition and an eagerly bound
+one the library's own (each run is told which to expect; forcing eager binding in the lazy
+run, by `RTLD_NOW` or `LD_BIND_NOW`, fails it). The checks:
 
 * no output has `TEXTREL` (`readelf -d`), and the executables need `libint.so` before
   `libgen.so`;
@@ -1165,7 +1170,10 @@ or DF.
 * unrolled forms of more than `maxUnrolled` = 4096 bytes (possible only with `repThreshold`
   raised above 4096): the move and instruction lists are built by non-tail recursion, one stack
   frame per move, so a much larger unrolled request could exhaust the stack while the program
-  is built. Larger sizes use the rep form (`CopyArgs.ok_unrolled_le`, `SetArgs.ok_unrolled_le`);
+  is built. The limit does not switch forms (`useRep` depends only on `repThreshold`): a request
+  above 4096 bytes is accepted only if its threshold already selects the rep form, and is
+  otherwise rejected (e.g. 4097 bytes with `repThreshold := 8192`); an accepted unrolled request
+  is at most 4096 bytes (`CopyArgs.ok_unrolled_le`, `SetArgs.ok_unrolled_le`);
 * rep copy: a destination based on `%rsi` when the source setup writes `%rsi` (that is, the
   source is not `0(%rsi)`);
 * rep set: a fill in `%rdi` when the destination setup writes `%rdi`.
@@ -1319,9 +1327,12 @@ Linked.Chains a b`); clobbers, data, externs and landing pads are unions/appends
 
 **CET landing pads.** `Program.checkLandingPads p pads` (`LeanX86Asm.Program.LandingPads`)
 reports `missingLandingPad l` for each `l ∈ pads` not defined in an allocated code section of
-`p` (`exec` and `alloc`: a non-allocated section is in no load segment) with `endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
+`p` with `endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
 `.p2align 0` may come between, in the same `Section` entry); a `lock endbr64` does not count
-(`as` rejects it). It indexes every label's first definition in one traversal
+(`as` rejects it). The section test is a conservative policy on the input section's flags
+(`exec` and `alloc`), not a statement about the final mapping: a non-allocated section is
+normally in no load segment, though a linker script could still collect it into an executable
+output section. It indexes every label's first definition in one traversal
 (`Program.padIndex`), so it is linear in the program and the pads. `Program.check` and
 `Program.checkLink` do not know which labels are indirect-branch targets, so a backend emitting
 `Linked` fragments under CET runs this check with the union of their `landingPads`.
@@ -1370,7 +1381,9 @@ through a table of labels; the ghost is the rest of memory.
   unit's addresses as a hypothesis), from `Jump.code_runs`, `Jump.abs_runs` and
   `Jump.rel_runs`. They reach a state whose pc is the case label's address; that an
   instruction is executable there is a separate premise (`Resolves` can hold for a label on
-  data or at the end of the unit; under CET, `Program.checkLandingPads` checks the pads).
+  data or at the end of the unit). Only a `Cet.endbr` dispatch (a tracked `jmp`) needs
+  `endbr64` at its targets, which `Program.checkLandingPads` checks; `Cet.notrack` and `Cet.off`
+  dispatches need no pads (their `landingPads` are empty).
 * **Bounds-checked variant.** `tableChecked form cet jt dflt cases r`: `cmpq $n, %idx;
   jae dflt` before the dispatch, with `n = cases.length < 2^31`. Any index is allowed; the next
   pc is `A cases[i]` if `i < n` (unsigned) and `A dflt` otherwise (`CheckedPost`); the flags are

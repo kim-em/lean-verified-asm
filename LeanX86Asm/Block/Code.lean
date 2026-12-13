@@ -206,7 +206,8 @@ def unrolledSetProg (dst : Addr) (f : Fill) (scratch : Reg64) (ms : List (Nat ×
 4096 moves, one per byte when misaligned accesses are not allowed). The move list and the
 instruction list are built by non-tail recursion, one stack frame per move, so a much larger
 unrolled request (`repThreshold` raised above `n`) could exhaust the stack while the program is
-materialised; sizes above this use the rep form or are rejected. -/
+materialised. The limit does not switch forms (`useRep` depends only on `repThreshold`): a
+larger request is accepted only when its threshold already selects the rep form. -/
 def maxUnrolled : Nat := 4096
 
 /-- A block copy request. -/
