@@ -2,12 +2,12 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Tls
-import LeanX86Asm.Program.Check
-import LeanX86Asm.Link.Relocs
+import X86Asm.Tls
+import X86Asm.Program.Check
+import X86Asm.Link.Relocs
 import ElfOut
-import LeanX86Asm.Block.Code
-import LeanX86Asm.Interface
+import X86Asm.Block.Code
+import X86Asm.Interface
 
 /-!
 # The TLS harness generator
@@ -33,7 +33,7 @@ against the model listed for it. `Tls.address` must reject an undefined weak thr
 every code model, with and without `iePic`. Usage: `tls-gen OUTDIR`.
 -/
 
-open LeanX86Asm Kraken.X64
+open X86Asm Kraken.X64
 
 namespace TlsGen
 

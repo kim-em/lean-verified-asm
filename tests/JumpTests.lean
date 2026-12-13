@@ -3,9 +3,9 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import JumpSample
-import LeanX86Asm.Program.Check
-import LeanX86Asm.Link.Relocs
-import LeanX86Asm.Select.Spec
+import X86Asm.Program.Check
+import X86Asm.Link.Relocs
+import X86Asm.Select.Spec
 
 /-!
 # Unit tests of `Jump.table` and `Const.loadFloat`
@@ -16,7 +16,7 @@ import LeanX86Asm.Select.Spec
 random programs.
 -/
 
-open LeanX86Asm LeanX86Asm.Jump LeanX86Asm.Const JumpSample
+open X86Asm X86Asm.Jump X86Asm.Const JumpSample
 
 namespace JumpTests
 

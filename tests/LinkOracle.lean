@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import LinkSample
 import ElfOut
-import LeanX86Asm.Link.Relocs
-import LeanX86Asm.Interface
+import X86Asm.Link.Relocs
+import X86Asm.Interface
 
 /-!
 # The link oracle
@@ -30,7 +30,7 @@ negative sample, which the checker rejects, also fails to link with `-z text`.
 Usage: `link-oracle DIR`.
 -/
 
-open LeanX86Asm LinkSample
+open X86Asm LinkSample
 
 def cmName : CodeModel → String
   | .nonPic => "nonpic" | .pie => "pie" | .pic => "pic"

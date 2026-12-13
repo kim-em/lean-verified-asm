@@ -20,7 +20,7 @@ Requires [elan](https://github.com/leanprover/elan); the toolchain is pinned in
 instructions their bit-exact semantics. No Mathlib.
 
 ```bash
-lake build            # library, the lean-x86asm CLI and the #guard unit tests
+lake build            # library, the lean-verified-asm CLI and the #guard unit tests
 lake test             # unit tests
 tests/cli-smoke.sh    # CLI exit-code smoke test
 tests/data-oracle.sh [quick|large] [SEED]   # data oracle against GNU as (binutils)
@@ -38,10 +38,21 @@ The calling convention (the shared classifier `Call.classify` and varargs) is de
 [`docs/CALLS.md`](docs/CALLS.md), frames in [`docs/FRAMES.md`](docs/FRAMES.md), and the
 building blocks in [`docs/ASM.md`](docs/ASM.md).
 
+As a Lake dependency:
+
+```toml
+[[require]]
+name = "lean-verified-asm"
+git = "https://github.com/kim-em/lean-verified-asm.git"
+rev = "..."
+```
+
+and `import X86Asm` (or individual modules, `X86Asm.Interface` and so on).
+
 ## Running
 
 ```bash
-lake exe lean-x86asm input.json -o out.s [--pic|--pie] [--features=popcnt,lzcnt,bmi1,cx16,adx,bmi2] \
+lake exe lean-verified-asm input.json -o out.s [--pic|--pie] [--features=popcnt,lzcnt,bmi1,cx16,adx,bmi2] \
     [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]
 ```
 
@@ -55,7 +66,7 @@ core `@[extern]` definitions excepted; Lean's `propext`, `Classical.choice` and
 `Quot.sound` are allowed).
 
 ```bash
-lake build audit && lake exe audit LeanX86Asm Main   # transitive theorem-dependency audit
+lake build audit && lake exe audit X86Asm Main   # transitive theorem-dependency audit
 scripts/audit_source.py              # text scan of the sources
 scripts/audit-selftest.sh            # checks both audits reject a generated bad fixture
 ```

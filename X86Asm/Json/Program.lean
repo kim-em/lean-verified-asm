@@ -1,0 +1,308 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import X86Asm.Json.X86
+public import X86Asm.Program.X86
+public import Lean.Data.Json.Parser
+public import Lean.Data.Json.Printer
+
+/-!
+# The versioned JSON program format
+
+`Program.toJson : Program x86_64 → Json` and `Program.fromJson : Json → Except String
+(Program x86_64)` encode a whole program: format tag and version, architecture, source files,
+symbols and sections with their items (instructions via `X86Asm.Json.X86`). The format is
+described in `docs/ASM.md` ("JSON") and by the JSON Schema `schema/program.schema.json`.
+
+* **Versioning.** The top-level object carries `"format": "lean-x86-64-asm"` and
+  `"version": 1` (`formatVersion`). A decoder refuses any other version with a clear error
+  before looking at anything else, so a newer file is never half-read.
+* **Round trip.** `Program.fromJson (Program.toJson p) = .ok p` for every program
+  (`X86Asm.JsonFmt.fromJson_toJson`, in `X86Asm.Json.RoundTrip`). The encoder writes
+  every field, and data as raw bytes; the decoder also accepts the shorthands listed in
+  `docs/ASM.md` (optional fields with defaults, and data items `int`, `float32`, `float64`,
+  `string` and `cstring`, which are the `Item` constructors of the same names).
+* **Strictness.** Unknown fields are errors (a misspelt optional field would otherwise be
+  silently ignored); errors name the path of the offending value, as in
+  `sections[0].items[3].instr: mov: dst: "rax" is not a 32-bit general-purpose register`.
+
+Decoding checks only what the types need. Symbol resolution, operand legality and everything
+else are `check`'s job (`X86Asm.Interface`), which every decoded program goes through.
+-/
+
+@[expose] public section
+
+open Lean
+
+namespace X86Asm.JsonFmt
+
+open X64
+
+/-- The value of the top-level `"format"` field. -/
+def formatName : String := "lean-x86-64-asm"
+
+/-- The format version this library writes and reads. -/
+def formatVersion : Nat := 1
+
+/-! ## Tables -/
+
+def bindingTable : List (String × Binding) :=
+  [("local", .local), ("global", .global), ("weak", .weak)]
+
+def bindingName : Binding → String
+  | .local => "local" | .global => "global" | .weak => "weak"
+
+def visibilityTable : List (String × Visibility) :=
+  [("default", .default), ("protected", .protected), ("hidden", .hidden), ("internal", .internal)]
+
+def visibilityName : Visibility → String
+  | .default => "default" | .protected => "protected" | .hidden => "hidden"
+  | .internal => "internal"
+
+def symTypeTable : List (String × SymType) :=
+  [("function", .function), ("object", .object), ("tls_object", .tlsObject), ("notype", .notype)]
+
+def symTypeName : SymType → String
+  | .function => "function" | .object => "object" | .tlsObject => "tls_object"
+  | .notype => "notype"
+
+/-- The standard sections by their ELF names. -/
+def sectionTable : List (String × SectionName) :=
+  [(".text", .text), (".data", .data), (".rodata", .rodata), (".rodata.str1.1", .rodataStr),
+   (".rodata.cst8", .rodataCst8), (".rodata.cst16", .rodataCst16), (".bss", .bss),
+   (".tdata", .tdata), (".tbss", .tbss)]
+
+/-! ## Encoding -/
+
+def encFlags (f : SectionFlags) : Json :=
+  obj [("alloc", .bool f.alloc), ("write", .bool f.write), ("exec", .bool f.exec),
+       ("merge", .bool f.merge), ("strings", .bool f.strings), ("tls", .bool f.tls),
+       ("entsize", nat f.entsize), ("nobits", .bool f.nobits)]
+
+/-- A section name: the ELF name of a standard section, or `{"custom": name, "flags": …}`. -/
+def encSectionName : SectionName → Json
+  | .custom n f => obj [("custom", .str n), ("flags", encFlags f)]
+  | s => .str s.name
+
+def encCfi : CfiDirective → Json
+  | .startproc => obj [("op", .str "startproc")]
+  | .endproc => obj [("op", .str "endproc")]
+  | .defCfa r o => obj [("op", .str "defCfa"), ("reg", nat r), ("offset", int o)]
+  | .defCfaRegister r => obj [("op", .str "defCfaRegister"), ("reg", nat r)]
+  | .defCfaOffset o => obj [("op", .str "defCfaOffset"), ("offset", int o)]
+  | .offset r o => obj [("op", .str "offset"), ("reg", nat r), ("offset", int o)]
+  | .restore r => obj [("op", .str "restore"), ("reg", nat r)]
+  | .rememberState => obj [("op", .str "rememberState")]
+  | .restoreState => obj [("op", .str "restoreState")]
+
+/-- Raw bytes: an array of integers 0–255. -/
+def encBytes (b : ByteArray) : Json := arr (b.data.toList.map fun x => nat x.toNat)
+
+/-- An item: a one-field object naming its kind. -/
+def encItem : Item x86_64 → Json
+  | .kraken (.instr i) => obj [("instr", encInstr i)]
+  | .kraken (.label l) => obj [("label", .str l)]
+  | .kraken (.byteArray b) => obj [("bytes", encBytes b)]
+  | .kraken (.word n e) => obj [("word", obj [("size", nat n), ("value", encConst e)])]
+  | .zero n => obj [("zero", nat n)]
+  | .align k => obj [("align", nat k)]
+  | .loc f l c => obj [("loc", obj [("file", nat f), ("line", nat l), ("column", nat c)])]
+  | .cfi c => obj [("cfi", encCfi c)]
+
+def encSection (s : Section x86_64) : Json :=
+  obj [("name", encSectionName s.name), ("items", arr (s.items.map encItem))]
+
+def encSymSize : SymSize → Json
+  | .bytes n => obj [("bytes", nat n)]
+  | .untilLabel l => obj [("untilLabel", .str l)]
+
+def encDefinition : Definition → Json
+  | .atLabel sz a => obj [("atLabel", obj [("size", encSymSize sz), ("log2Align", nat a)])]
+  | .common sz a => obj [("common", obj [("size", nat sz), ("align", nat a)])]
+
+def encSymbol (s : Symbol) : Json :=
+  obj [("name", .str s.name), ("binding", .str (bindingName s.binding)),
+       ("visibility", .str (visibilityName s.visibility)), ("type", .str (symTypeName s.type)),
+       ("definition", opt encDefinition s.definition)]
+
+/-- A program as JSON (format version `formatVersion`). -/
+def _root_.X86Asm.Program.toJson (p : Program x86_64) : Json :=
+  obj [("format", .str formatName), ("version", nat formatVersion), ("arch", .str "x86_64"),
+       ("files", arr (p.files.map .str)), ("symbols", arr (p.symbols.map encSymbol)),
+       ("sections", arr (p.sections.map encSection))]
+
+/-! ## Decoding -/
+
+def decFlags (j : Json) : Except String SectionFlags := do
+  checkKeys j ["alloc", "write", "exec", "merge", "strings", "tls", "entsize", "nobits"]
+  return { alloc := ← fieldD j "alloc" true getBool, write := ← fieldD j "write" false getBool,
+           exec := ← fieldD j "exec" false getBool, merge := ← fieldD j "merge" false getBool,
+           strings := ← fieldD j "strings" false getBool, tls := ← fieldD j "tls" false getBool,
+           entsize := ← fieldD j "entsize" 0 getNat, nobits := ← fieldD j "nobits" false getBool }
+
+def decSectionName (j : Json) : Except String SectionName :=
+  if isStr j then getEnum sectionTable "standard section" j
+  else do
+    checkKeys j ["custom", "flags"]
+    return .custom (← fieldAs j "custom" getStr) (← fieldD j "flags" {} decFlags)
+
+def decCfi (j : Json) : Except String CfiDirective := do
+  let op ← fieldAs j "op" getStr
+  let keys (ks : List String) := checkKeys j ("op" :: ks)
+  let reg := fieldAs j "reg" getNat
+  let off := fieldAs j "offset" getInt
+  match op with
+  | "startproc" => do keys []; return .startproc
+  | "endproc" => do keys []; return .endproc
+  | "defCfa" => do keys ["reg", "offset"]; return .defCfa (← reg) (← off)
+  | "defCfaRegister" => do keys ["reg"]; return .defCfaRegister (← reg)
+  | "defCfaOffset" => do keys ["offset"]; return .defCfaOffset (← off)
+  | "offset" => do keys ["reg", "offset"]; return .offset (← reg) (← off)
+  | "restore" => do keys ["reg"]; return .restore (← reg)
+  | "rememberState" => do keys []; return .rememberState
+  | "restoreState" => do keys []; return .restoreState
+  | _ => .error s!"unknown CFI directive {quoteUser op}"
+
+def decByte (j : Json) : Except String UInt8 := do
+  return UInt8.ofNat (← getIntIn 0 256 j).toNat
+
+def decBytes (j : Json) : Except String ByteArray := do
+  return ⟨(← getList decByte j).toArray⟩
+
+/-- `{"size": n, "value": v}` for a data word or an `int` item. -/
+def decSized {α} (dec : Json → Except String α) (j : Json) : Except String (Nat × α) := do
+  checkKeys j ["size", "value"]
+  return (← fieldAs j "size" getNat, ← fieldAs j "value" dec)
+
+/-- The item kinds, in the order `decItem` tries them. -/
+def itemKinds : List String :=
+  ["instr", "label", "bytes", "word", "zero", "align", "loc", "cfi", "int", "float32", "float64",
+   "string", "cstring"]
+
+/-- The one field of an item object, naming its kind. -/
+def itemKind (j : Json) : Except String (String × Json) :=
+  match itemKinds.findSome? fun k => (lookup? j k).map (k, ·) with
+  | some (k, v) => do checkKeys j [k]; return (k, v)
+  | none => .error s!"expected an item: an object with one of the fields {itemKinds}"
+
+def decItem (j : Json) : Except String (Item x86_64) := do
+  let (k, v) ← itemKind j
+  withCtx k do
+  match k with
+  | "instr" => return .kraken (.instr (← decInstr v))
+  | "label" => return .kraken (.label (← getStr v))
+  | "bytes" => return .kraken (.byteArray (← decBytes v))
+  | "word" => do
+    let (n, e) ← decSized decConst v
+    return .kraken (.word n e)
+  | "zero" => return .zero (← getNat v)
+  | "align" => return .align (← getNat v)
+  | "loc" => do
+    checkKeys v ["file", "line", "column"]
+    return .loc (← fieldAs v "file" getNat) (← fieldAs v "line" getNat)
+      (← fieldD v "column" 0 getNat)
+  | "cfi" => return .cfi (← decCfi v)
+  | "int" => do
+    let (n, x) ← decSized getInt v
+    match Item.int? n x with
+    | some it => return it
+    | none => throw s!"{x} does not fit in {n} bytes (sizes are 1, 2, 4 and 8)"
+  | "float32" => return .float32Bits (UInt32.ofNat (← getIntIn 0 (2 ^ 32) v).toNat)
+  | "float64" => return .float64Bits (UInt64.ofNat (← getIntIn 0 (2 ^ 64) v).toNat)
+  | "string" => return .bytes (← getStr v).toUTF8
+  | "cstring" => return .cstring (← getStr v)
+  | _ => .error "unreachable"
+
+def decSection (j : Json) : Except String (Section x86_64) := do
+  checkKeys j ["name", "items"]
+  return { name := ← fieldAs j "name" decSectionName,
+           items := ← fieldD j "items" [] (getList decItem) }
+
+def decSymSize (j : Json) : Except String SymSize :=
+  match lookup? j "bytes" with
+  | some _ => do checkKeys j ["bytes"]; return .bytes (← fieldAs j "bytes" getNat)
+  | none => do checkKeys j ["untilLabel"]; return .untilLabel (← fieldAs j "untilLabel" getStr)
+
+def decDefinition (j : Json) : Except String Definition :=
+  match lookup? j "atLabel" with
+  | some v => do
+    checkKeys j ["atLabel"]
+    withCtx "atLabel" do
+    checkKeys v ["size", "log2Align"]
+    return .atLabel (← fieldAs v "size" decSymSize) (← fieldD v "log2Align" 0 getNat)
+  | none => do
+    checkKeys j ["common"]
+    let v ← field j "common"
+    withCtx "common" do
+    checkKeys v ["size", "align"]
+    return .common (← fieldAs v "size" getNat) (← fieldAs v "align" getNat)
+
+def decSymbol (j : Json) : Except String Symbol := do
+  checkKeys j ["name", "binding", "visibility", "type", "definition"]
+  return { name := ← fieldAs j "name" getStr,
+           binding := ← fieldD j "binding" .global (getEnum bindingTable "binding"),
+           visibility := ← fieldD j "visibility" .default (getEnum visibilityTable "visibility"),
+           type := ← fieldD j "type" .notype (getEnum symTypeTable "symbol type"),
+           definition := ← fieldOpt j "definition" decDefinition }
+
+/-- Check the format tag and version before anything else. -/
+def checkVersion (j : Json) : Except String Unit := do
+  let f ← fieldAs j "format" getStr
+  unless f == formatName do
+    throw s!"format: expected \"{formatName}\", got {quoteUser f}"
+  let v ← fieldAs j "version" getInt
+  unless v == formatVersion do
+    throw s!"unsupported format version {v}: this decoder reads version {formatVersion} only"
+
+/-- The decoder, with errors as `withCtx` paths (see `Program.fromJson`). -/
+def _root_.X86Asm.Program.fromJsonRaw (j : Json) : Except String (Program x86_64) := do
+  checkVersion j
+  checkKeys j ["format", "version", "arch", "files", "symbols", "sections"]
+  let arch ← fieldAs j "arch" getStr
+  unless arch == "x86_64" do throw s!"arch: unsupported architecture {quoteUser arch}"
+  return { files := ← fieldD j "files" [] (getList getStr),
+           symbols := ← fieldD j "symbols" [] (getList decSymbol),
+           sections := ← fieldD j "sections" [] (getList decSection) }
+
+/-- Decode a program (see `Program.toJson`), refusing unknown versions (`checkVersion`). Errors
+are `path: message`. -/
+def _root_.X86Asm.Program.fromJson (j : Json) : Except String (Program x86_64) :=
+  (Program.fromJsonRaw j).mapError renderError
+
+/-- The deepest nesting of arrays and objects that `Json.parse` (and so `fromJsonString`)
+reads: deeper text is refused ("nesting deeper than 10000 levels"). -/
+def maxNesting : Nat := 10000
+
+/-- The nesting depth of arrays and objects in JSON text: the most `[`/`{` open at once,
+outside string literals. -/
+def textDepth (s : String) : Nat :=
+  (s.foldl (init := ((0 : Nat), (0 : Nat), false, false)) fun (d, m, inStr, esc) c =>
+    if inStr then
+      if esc then (d, m, true, false)
+      else if c == '\\' then (d, m, true, true)
+      else (d, m, c != '"', false)
+    else if c == '"' then (d, m, true, false)
+    else if c == '[' || c == '{' then (d + 1, max m (d + 1), false, false)
+    else if c == ']' || c == '}' then (d - 1, m, false, false)
+    else (d, m, false, false)).2.1
+
+/-- The program as JSON text: pretty-printed, keys in sorted order, so equal programs give
+byte-identical text. A program whose JSON nests deeper than `maxNesting` (a data word with a
+very deeply nested expression) is refused, since `fromJsonString` could not read it back. -/
+def _root_.X86Asm.Program.toJsonString (p : Program x86_64) : Except String String :=
+  let j := p.toJson
+  let d := textDepth j.compress
+  if d ≤ maxNesting then .ok (j.pretty ++ "\n")
+  else .error s!"the JSON nests {d} levels deep; the JSON parser reads at most {maxNesting}"
+
+/-- Parse and decode JSON text. -/
+def _root_.X86Asm.Program.fromJsonString (s : String) : Except String (Program x86_64) := do
+  let j ← match Json.parse s with
+    | .ok j => pure j
+    | .error e => throw s!"invalid JSON: {e}"
+  Program.fromJson j
+
+end X86Asm.JsonFmt

@@ -1,0 +1,18 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import X86Asm.Kraken
+public import Kraken.X64.OmniSemantics
+public import Kraken.X64.Sep
+public import Kraken.Tactics
+public import Kraken.SeparationTactics
+
+/-!
+# Kraken, for the link model
+
+The link model's files are not modules (they import the encoder's), so they import Kraken's
+semantics, separation logic and proof tactics through this module.
+-/

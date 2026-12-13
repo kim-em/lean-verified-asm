@@ -1,0 +1,1196 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import X86Asm.Program.LandingPads
+public import X86Asm.Program.CodeModel
+
+/-!
+# Hardening checks: shadow-stack compatibility and the stack-protector shape
+
+**Shadow stacks** (CET SHSTK). With a shadow stack, every `call` also pushes its return address
+on a second stack the program cannot write, and every `ret` faults unless the return address it
+pops from `%rsp` equals the shadow stack's. The `.note.gnu.property` note declares SHSTK only
+when every function in the object is *shadow-stack compatible*: it returns only to the address
+its caller pushed. `shstkIssues` decides whether the bit may be set, so it is sound and
+conservative: whenever it cannot establish compatibility it reports an issue. It is kept small:
+a form it cannot justify simply turns the bit off (SHSTK is an opt-in optimisation). It is an
+abstract interpretation of `%rsp` (`St`: the depth `d = CFA - %rsp` or a lower bound `lo`, the
+frame pointer, the intact stack marks, the canary slot, a bounded register) over each code
+section (its entries concatenated in program order, as `as` does), from every function entry at
+`d = 8`, with a fixed point at labels. The rules, all of them refusals when they do not hold,
+are listed in `docs/ASM.md` ("Hardening"): only the frame's own moves of `%rsp`
+(`stackEffect`); `ret` and direct tail calls at `d = 8`; no store that may overlap the
+return-address slot (`memWrites`, `mayHit`), and no `pop` to memory, register-offset bit-string
+store or store at a narrow address size (`unmodelledStore`); no write of `%rsp` at a narrow
+address size; marks only from fully modelled stores; no `lea` that may point into the slot and
+no copy of `%rsp` while it may point at it; no calls to local code labels that are not function
+entries; no indirect calls (a call through a name's GOT slot, `call *f@GOTPCREL(%rip)`, counts as
+a direct call to `f`) and no indirect jumps at all (so no switch tables); no reference to
+a code label other than by a direct branch or call, `leaq f(%rip)`, `movq $f` (non-PIC) or
+`.quad f` of a function entry `f` (`codeRefIssues`); every call forgets every mark (the callee
+may write the caller's outgoing arguments); fall-through into an entry marker only at `d = 8`;
+and no executed bytes, words or zeros other than the TLS general-dynamic padding. Reachability
+(`Scan.live`) is tracked apart from the state: a reachable point whose facts are lost is not
+treated as unreachable.
+
+A store through a pointer register other than `%rsp` and the frame pointer is not followed:
+one that hits the return address is a memory-safety bug (an overflow), which the shadow stack
+catches at run time by faulting at the `ret`.
+
+**The stack protector** (`protectorIssues`, for `--stack-protector`). The prologue must save
+the guard in a frame slot (`movq %fs:0x28, %r; movq %r, m`, tracked like the depth: forgotten
+when a store may hit it), and every `ret` in a code section must be preceded, after the last
+label before it, by the check against that slot: `movq m, %r; xorq %fs:0x28, %r; jne L` (or
+`cmpq %fs:0x28, %r`) followed only by the epilogue (`pop`, `addq $imm, %rsp`,
+`leaq k(%rbp), %rsp`, `movq %rbp, %rsp`, `leave`), where `L` is a label of the same section
+entry whose next instruction is `call __stack_chk_fail` (direct, through the PLT, or through the
+GOT: `call *__stack_chk_fail@GOTPCREL(%rip)`, as `CodeModel.call` emits it).
+`Frame.functionWith` emits exactly this for a protected frame. Jumps out of a function (tail
+calls) are not checked; the frame layer emits none. The protector scan is the same scan, except
+that a call keeps the marks at or above `%rsp` (it trusts the callee to write only its own stack
+arguments); bytes it cannot interpret are an issue when reached and forget the guard register
+and the saved canary, an unmodelled store forgets the canary, and a code label
+`__stack_chk_fail` defined in the program is an ordinary function, not the failure call. It also
+follows `Jump.tableChecked`'s exact dispatch (`dispatch`, `tableIndex`) into its cases, reports
+every other reachable indirect jump (an indirect tail call is made as `call` + `ret`), and losing the
+stack facts on a reachable path is an issue. The shadow-stack refusals that do not depend on
+the state (indirect jumps and calls, unnamed or local-label call targets, unmodelled stores)
+are syntactic (`syntaxIssues`), over every instruction of every code section.
+-/
+
+@[expose] public section
+
+namespace X86Asm.Hardening
+
+open Kraken.X64
+
+/-! ## Registers and memory an instruction writes -/
+
+/-- The 64-bit register a register operand belongs to (`none` for `%ah`–`%dh`, which belong to
+`%rax`–`%rdx`, never `%rsp`/`%rbp`). -/
+def reg64 {w : Width} : Reg w → Option Reg64
+  | .low r _ => some r
+  | _ => none
+
+/-- The explicit destination of an operation, if any (register or memory). -/
+def dst {w : Width} : Operation w → Option (RegOrMem w)
+  | .mov d _ | .movsx d _ | .movzx d _ | .pop d | .setcc _ d | .add d _ | .adc d _
+  | .sub d _ | .sbb d _ | .and d _ | .not d | .or d _ | .xor d _ | .shl d _ | .shr d _
+  | .sar d _ | .shld d _ _ | .shrd d _ _ | .rol d _ | .ror d _ | .rcl d _ | .rcr d _
+  | .bts d _ | .btr d _ | .btc d _ | .xchg d _ | .xadd d _ | .cmpxchg d _ => some d
+  | .inc d | .dec d | .neg d => some d
+  | .cmovcc _ r _ | .lea r _ | .adcx r _ | .adox r _ | .bswap r | .tzcnt r _ | .lzcnt r _
+  | .bsf r _ | .bsr r _ | .popcnt r _ | .rorx r _ _ | .shlx r _ _ | .shrx r _ _
+  | .sarx r _ _ => some (.reg r)
+  | .imul (some d) _ _ => some d
+  | .imul none s _ => some s
+  | _ => none
+
+/-- The registers an operation writes besides its explicit destination. -/
+def otherWrites {w : Width} : Operation w → List Reg64
+  | .xchg _ s | .xadd _ s => (reg64 s).toList
+  | .mulx hi lo _ => (reg64 hi).toList ++ (reg64 lo).toList
+  | .cmpxchg _ _ | .cmpxchg16b _ => [.rax, .rdx]
+  | .mul _ | .imul1 _ | .div _ | .idiv _ | .cwd => [.rax, .rdx]
+  | .cbw => [.rax]
+  | .movs _ => [.rsi, .rdi, .rcx]
+  | .stos _ => [.rdi, .rcx]
+  | .push _ | .pop _ | .call .. | .ret => [.rsp]
+  | .leave => [.rsp, .rbp]
+  | _ => []
+
+/-- Every general-purpose register the instruction may write. -/
+def writes : Instr → List Reg64
+  | .regular _ _ op _ =>
+    (match dst op with | some (.reg r) => (reg64 r).toList | _ => []) ++ otherwise op
+  | .avx _ _ op => match op with
+    | .movOut _ (.reg r) _ | .vmovOut _ (.reg r) _ => (reg64 r).toList
+    | .cvttss2si _ r _ | .cvttsd2si _ r _ => (reg64 r).toList
+    -- Every other vector operation writes only vector registers, memory and (`ucomiss`,
+    -- `ucomisd`, `comiss`, `comisd`) the status flags. Listed in full, so that a new Kraken
+    -- operation must be classified here.
+    | .movups .. | .vmovups .. | .movaps .. | .vmovaps .. | .movapd .. | .vmovdqa .. | .subps ..
+    | .addps .. | .andps .. | .andpd .. | .andnps .. | .andnpd .. | .orps .. | .orpd ..
+    | .xorps .. | .xorpd .. | .movdqu .. | .movdqa .. | .paddd .. | .pand .. | .pandn ..
+    | .por .. | .pxor .. | .pshufb .. | .pshufd .. | .palignr .. | .pblendw .. | .movIn ..
+    | .movOut .. | .vmovIn .. | .vmovOut .. | .movq .. | .movss .. | .movsd .. | .addss ..
+    | .addsd .. | .subss .. | .subsd .. | .mulss .. | .mulsd .. | .divss .. | .divsd ..
+    | .sqrtss .. | .sqrtsd .. | .minss .. | .minsd .. | .maxss .. | .maxsd .. | .cvtss2sd ..
+    | .cvtsd2ss .. | .ucomiss .. | .ucomisd .. | .comiss .. | .comisd .. | .cvtsi2ss ..
+    | .cvtsi2sd .. | .vmovdqu .. | .vmovq .. | .vzeroupper .. | .sha256rnds2 .. | .sha256msg1 ..
+    | .sha256msg2 .. | .vmovdqu32 .. | .vmovdqa32 .. | .vpaddd .. | .vprord .. | .vpsrld ..
+    | .vpternlogd .. | .vpshufb .. | .vshufps .. | .vpermi2q .. | .vpermi2d ..
+    | .vinserti64x4 .. => []
+where otherwise {w : Width} (op : Operation w) : List Reg64 := otherWrites op
+
+/-- The first operand of a vector operation when it is a destination. -/
+def avxDst {w : AvxWidth} : AvxOperation w → Option (AvxRegOrMem w)
+  | .movups d _ | .vmovups d _ | .movaps d _ | .vmovaps d _ | .movapd d _ | .vmovdqa d _
+  | .subps d _ | .addps d _ | .andps d _ | .andpd d _ | .andnps d _ | .andnpd d _
+  | .orps d _ | .orpd d _ | .xorps d _ | .xorpd d _ | .movdqu d _ | .movdqa d _
+  | .paddd d _ | .pand d _ | .pandn d _ | .por d _ | .pxor d _ | .pshufb d _
+  | .pshufd d _ _ | .palignr d _ _ | .pblendw d _ _ | .vmovdqu d _
+  | .vmovdqu32 d _ | .vmovdqa32 d _ | .vpaddd d _ _ | .vprord d _ _ | .vpsrld d _ _
+  | .vpternlogd d _ _ _ | .vpshufb d _ _ | .vshufps d _ _ _ | .vpermi2q d _ _
+  | .vpermi2d d _ _ | .vinserti64x4 d _ _ _ => some d
+  | _ => none
+
+/-- The memory destination of the 128-bit-only vector operations, with its size: `movss` 4
+bytes, `movsd` 8, the SHA instructions 16. -/
+def avxDst128 {w : AvxWidth} : AvxOperation w → Option (AddrExpr × Nat)
+  | .movss (.mem a) _ => some (a, 4)
+  | .movsd (.mem a) _ => some (a, 8)
+  | .sha256rnds2 (.mem a) _ | .sha256msg1 (.mem a) _ | .sha256msg2 (.mem a) _ => some (a, 16)
+  | _ => none
+
+/-- The memory operands the instruction writes explicitly, with their sizes. String stores
+write through `%rdi` and `push`/`call` below `%rsp`; neither is listed (see `shstkStep`). -/
+def memWrites : Instr → List (AddrExpr × Nat)
+  | .regular _ w op _ =>
+    (match dst op with | some (.mem a) => [(a, w.bytes)] | _ => []) ++
+    (match op with | .cmpxchg16b a => [(a, 16)] | _ => [])
+  | .avx _ aw op =>
+    (match op with
+      | .movOut n (.mem a) _ | .vmovOut n (.mem a) _ => [(a, n.bytes)]
+      | _ => []) ++
+    (match avxDst op with | some (.mem a) => [(a, aw.bytes)] | _ => []) ++
+    (avxDst128 op).toList
+
+/-! ## The abstract state -/
+
+/-- A stack mark: `%rsp` saved in a frame slot (`movq %rsp, m(%rbp)`), with what was known of
+it. -/
+structure Mark where
+  /-- The slot's offset from the CFA. -/
+  slot : Int
+  d : Option Nat
+  lo : Option Nat
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Where a frame cell is: at an offset from the CFA, or (at an unknown depth, after a
+realignment) at an offset from the current `%rsp`. -/
+inductive Loc where
+  | cfa (c : Int)
+  | sp (o : Int)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What is known of the stack at a program point (see the module documentation). -/
+structure St where
+  /-- `CFA - %rsp`, when known. -/
+  d : Option Nat
+  /-- A lower bound on `CFA - %rsp` (equal to `d` when `d` is known), when one is known. -/
+  lo : Option Nat
+  /-- `%rbp = CFA - 16`, with the caller's `%rbp` saved at `CFA - 16`. -/
+  fp : Bool := false
+  /-- The caller's `%rbp` is saved at `CFA - 16` (`pushq %rbp` at `d = 8`). -/
+  rbpSaved : Bool := false
+  /-- The marks known to be intact. -/
+  marks : List Mark := []
+  /-- A frame slot known to hold the stack-protector guard. -/
+  canary : Option Loc := none
+  /-- A register known to hold an unsigned value below a bound (the taken side of
+  `cmpq $N, %r; jb`). -/
+  bound : Option (Reg64 × Nat) := none
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The state at a function entry. -/
+def St.entry : St := { d := some 8, lo := some 8 }
+
+/-- A known depth. -/
+def St.atD (st : St) (k : Nat) : St := { st with d := some k, lo := some k }
+
+/-- An unknown depth with lower bound `lo`. -/
+def St.unknownD (st : St) (lo : Option Nat) : St := { st with d := none, lo := lo }
+
+/-- The 8-byte cell at `CFA + c` is known to be at or above `%rsp`. -/
+def St.atOrAboveSp (st : St) (c : Int) : Bool :=
+  match st.d, st.lo with
+  | some k, _ => -(k : Int) ≤ c
+  | none, some l => -(l : Int) ≤ c
+  | none, none => false
+
+/-- The constant value of an expression. -/
+def constNat (e : ConstExpr) : Option Int := (X86.constValue e).map (·.toInt)
+
+/-- `a` is `base + k` for a constant `k`, with no index and no segment. -/
+def baseDisp (a : AddrExpr) (base : Reg64) : Option Int :=
+  if a.base == some (.reg base) && a.idx.isNone && a.seg.isNone then constNat a.disp else none
+
+/-- `a` uses `base` as its base register (in any form). -/
+def usesBase (a : AddrExpr) (base : Reg64) : Bool := a.base == some (.reg base)
+
+/-- The bytes `[off, off + n)` overlap `[lo, lo + 8)`. -/
+def overlaps8 (off : Int) (n : Nat) (lo : Int) : Bool := off < lo + 8 && lo < off + n
+
+/-- The CFA offset of a frame address `a` (from `%rsp` at a known depth, or from the frame
+pointer). -/
+def slotCfa (st : St) (a : AddrExpr) : Option Int :=
+  match st.d, baseDisp a .rsp with
+  | some k, some off => some (off - k)
+  | _, _ => if st.fp then (baseDisp a .rbp).map (· - 16) else none
+
+/-- The location of a frame address: `slotCfa`, else from `%rsp` at an unknown depth. -/
+def slotLoc (st : St) (a : AddrExpr) : Option Loc :=
+  match slotCfa st a with
+  | some c => some (.cfa c)
+  | none => if st.d.isNone then (baseDisp a .rsp).map .sp else none
+
+/-- The write of `n` bytes at `a` may hit the 8-byte frame cell at `CFA + c`: from `%rsp` at a
+known depth when it overlaps; at an unknown depth unless it lies wholly below the cell for every
+depth the lower bound allows; with no bound, always; from the frame pointer when it overlaps; and
+whenever `%rsp` (or `%rbp` as frame pointer) is the base of an address that is not a constant
+displacement. Writes through other registers are not followed. -/
+def mayHit (st : St) (a : AddrExpr) (n : Nat) (c : Int) : Bool :=
+  (usesBase a .rsp &&
+    match baseDisp a .rsp with
+    | none => true
+    | some off => match st.d, st.lo with
+      | some k, _ => overlaps8 off n ((k : Int) + c)
+      | none, some l => !(off + n ≤ (l : Int) + c)
+      | none, none => true) ||
+  (st.fp && usesBase a .rbp &&
+    match baseDisp a .rbp with
+    | none => true
+    | some off => overlaps8 off n (16 + c))
+
+/-- `mayHit` for a cell at a location; a cell relative to `%rsp` may be hit by any write from
+the frame pointer. -/
+def mayHitLoc (st : St) (a : AddrExpr) (n : Nat) : Loc → Bool
+  | .cfa c => mayHit st a n c
+  | .sp o => (usesBase a .rsp && match baseDisp a .rsp with
+      | some off => overlaps8 off n o
+      | none => true) || (st.fp && usesBase a .rbp)
+
+/-- How an instruction moves `%rsp` for the code after it: not at all (`some 0`, a `call`
+included), by a known amount (the depth grows by it), or unknown (`none`). -/
+def rspDelta (i : Instr) : Option Int :=
+  match i with
+  | .regular _ .W64 (.push _) _ => some 8
+  | .regular _ .W64 (.pop _) _ => some (-8)
+  | .regular _ .W64 (.sub (.reg r) (.imm e)) _ =>
+    if reg64 r == some .rsp then constNat e else if (writes i).contains .rsp then none else some 0
+  | .regular _ .W64 (.add (.reg r) (.imm e)) _ =>
+    if reg64 r == some .rsp then (constNat e).map (- ·) else if (writes i).contains .rsp then none else some 0
+  | .regular _ _ (.call ..) _ => some 0
+  | _ => if (writes i).contains .rsp then none else some 0
+
+/-- `%r` as a 64-bit register operand. -/
+def isReg64 {w : Width} (r : Reg w) (x : Reg64) : Bool := w == .W64 && reg64 r == some x
+
+/-- The marks intact after a write of `n` bytes at `a`. -/
+def St.dropMarks (st : St) (a : AddrExpr) (n : Nat) : List Mark :=
+  st.marks.filter fun m => !mayHit st a n m.slot
+
+/-- The effect of an instruction that writes `%rsp` (or `%rbp`) on the state: the new state, or
+why it is not a frame operation. Instructions that write neither keep the depth. -/
+def frameEffect (st : St) (i : Instr) : Except String St :=
+  match i with
+  | .regular _ .W64 op _ =>
+    match op with
+    | .push s =>
+      let saved := st.d == some 8 && (match s with | .regOrMem (.reg r) => isReg64 r .rbp | _ => false)
+      .ok { st with d := st.d.map (· + 8), lo := st.lo.map (· + 8),
+                    rbpSaved := st.rbpSaved || saved }
+    | .pop d =>
+      let isRbp := match d with | .reg r => isReg64 r .rbp | .mem _ => false
+      if (match d with | .reg r => isReg64 r .rsp | .mem _ => false) then
+        .error "pop %rsp (stack switching)" else
+      match st.d, st.lo with
+      | some k, _ =>
+        if k < 16 then .error "pops the return address" else
+        let s := st.atD (k - 8)
+        .ok { s with
+          fp := (if isRbp then false else st.fp)
+          rbpSaved := (if isRbp || k == 16 then false else st.rbpSaved) }
+      | none, some l =>
+        if l < 16 then .error "pops at an unknown depth that may be the return address" else
+        .ok { (st.unknownD (some (l - 8))) with fp := (if isRbp then false else st.fp) }
+      | none, none => .error "pops at an unknown stack depth"
+    | .leave => if st.fp then .ok { St.entry with canary := none } else .error "leave without a frame pointer"
+    | .sub (.reg r) src =>
+      if !isReg64 r .rsp then generic st i else
+      match src with
+      | .imm e => match constNat e with
+        | some k =>
+          if k ≥ 0 then .ok { st with d := st.d.map (· + k.toNat), lo := st.lo.map (· + k.toNat) }
+          else addRsp st (-k).toNat
+        | none => .error "subtracts a non-constant immediate from %rsp"
+      | .regOrMem (.reg q) =>
+        if !st.fp then .error "subtracts a register from %rsp without a frame pointer" else
+        -- With `%q` known below a bound (`cmpq $N, %q; jb`), `%rsp` moves down by less than
+        -- `N`; otherwise it may move anywhere.
+        match st.bound, reg64 q with
+        | some (b, _), some q' => if b == q' && isReg64 q q' then .ok (st.unknownD st.lo)
+            else .ok (st.unknownD none)
+        | _, _ => .ok (st.unknownD none)
+      | .regOrMem (.mem _) => .error "subtracts memory from %rsp"
+    | .add (.reg r) (.imm e) =>
+      if !isReg64 r .rsp then generic st i else
+      match constNat e with
+      | some k => if k ≥ 0 then addRsp st k.toNat
+        else .ok { st with d := st.d.map (· + (-k).toNat), lo := st.lo.map (· + (-k).toNat) }
+      | none => .error "adds a non-constant immediate to %rsp"
+    | .and (.reg r) (.imm _) =>
+      if !isReg64 r .rsp then generic st i else
+      -- `%rsp & k ≤ %rsp`: the depth grows by an unknown amount.
+      if st.fp then .ok (st.unknownD st.lo) else .error "realigns %rsp without a frame pointer"
+    | .lea r a =>
+      if !isReg64 r .rsp then generic st i else
+      match baseDisp a .rbp with
+      | some k =>
+        if !st.fp then .error "sets %rsp from %rbp without a frame pointer"
+        else if 16 - k < 8 then .error "sets %rsp above the return address"
+        else .ok (st.atD (16 - k).toNat)
+      | none => .error "sets %rsp by lea other than from the frame pointer (stack switching)"
+    | .mov (.reg r) src =>
+      if isReg64 r .rsp then
+        match src with
+        | .regOrMem (.reg q) =>
+          if isReg64 q .rbp && st.fp then .ok (st.atD 16)
+          else .error "moves a register into %rsp (stack switching)"
+        | .regOrMem (.mem a) =>
+          -- A release: back to the mark saved in that slot, if it is known.
+          if st.fp && (baseDisp a .rbp).isSome then
+            match slotCfa st a with
+            | some c => match st.marks.find? (·.slot == c) with
+              | some m => .ok { st with d := m.d, lo := m.lo }
+              | none => .ok (st.unknownD none)
+            | none => .ok (st.unknownD none)
+          else .error "loads %rsp from memory other than a frame slot (longjmp-like)"
+        | .imm _ => .error "moves a constant into %rsp"
+      else if isReg64 r .rbp then
+        match src with
+        | .regOrMem (.reg q) =>
+          if isReg64 q .rsp && st.d == some 16 && st.rbpSaved then .ok { st with fp := true }
+          else .ok { st with fp := false }
+        | _ => .ok { st with fp := false }
+      else generic st i
+    | _ => generic st i
+  | _ => generic st i
+where
+  addRsp (st : St) (k : Nat) : Except String St :=
+    match st.d, st.lo with
+    | some d, _ => if d < k + 8 then .error "moves %rsp above the return address"
+      else .ok { (st.atD (d - k)) with rbpSaved := st.rbpSaved && d - k ≥ 16 }
+    | none, some l => if l < k + 8 then .error "moves %rsp up at an unknown depth"
+      else .ok { (st.unknownD (some (l - k))) with rbpSaved := st.rbpSaved && l - k ≥ 16 }
+    | none, none => .error "moves %rsp up at an unknown stack depth"
+  generic (st : St) (i : Instr) : Except String St :=
+    let w := writes i
+    if w.contains .rsp then .error "writes %rsp other than by a frame operation (stack switching)"
+    else if w.contains .rbp then .ok { st with fp := false }
+    else .ok st
+
+/-- `frameEffect`, refusing every write of `%rsp` at a 32- or 16-bit address size (a `lea` or a
+load whose address is truncated). -/
+def stackEffect (st : St) (i : Instr) : Except String St :=
+  match i with
+  | .regular as _ _ _ =>
+    if as != .W64 && (writes i).contains .rsp then
+      .error "writes %rsp at a 32- or 16-bit address size"
+    else frameEffect st i
+  | _ => frameEffect st i
+
+/-! ## Program facts -/
+
+/-- The labels that start a function: labels of function, global or weak symbols defined at a
+label. -/
+def entryLabels (p : Program x86_64) : Std.HashSet Kraken.Label :=
+  p.symbols.foldl (init := {}) fun m s =>
+    if s.definition matches some (.atLabel ..) && (s.type == .function || s.binding != .local)
+    then m.insert s.name else m
+
+/-- The labels defined in a list of items. -/
+def itemDefs (items : Array (Pos × Item x86_64)) : Std.HashSet Kraken.Label :=
+  items.foldl (init := {}) fun m (_, it) => match it with
+    | .kraken (.label l) => m.insert l
+    | _ => m
+
+/-- The labels defined in code sections. -/
+def codeLabelSet (p : Program x86_64) : Std.HashSet Kraken.Label :=
+  p.sections.foldl (init := {}) fun m s =>
+    if s.name.isCode then s.items.foldl (init := m) fun m it => match it with
+      | .kraken (.label l) => m.insert l
+      | _ => m
+    else m
+
+/-- The code sections as `as` assembles them: the entries with one name concatenated in program
+order (each item with its original position), in the order the names first appear. -/
+def codeGroups (p : Program x86_64) : List (Array (Pos × Item x86_64)) :=
+  -- Each name's entries as a reversed list of section indices, flattened once at the end (no
+  -- array is copied while another reference to it is live).
+  let (order, groups) := p.sections.zipIdx.foldl
+    (init := ((#[] : Array String), ({} : Std.HashMap String (List Nat))))
+    fun (order, groups) (s, si) =>
+      if !s.name.isCode then (order, groups) else
+      let n := s.name.name
+      match groups.get? n with
+      | some l => (order, groups.insert n (si :: l))
+      | none => (order.push n, groups.insert n [si])
+  let secs := p.sections.toArray
+  order.toList.map fun n =>
+    (groups.getD n []).reverse.foldl (init := #[]) fun acc si =>
+      match secs[si]? with
+      | some s => s.items.zipIdx.foldl (init := acc) fun acc (it, ii) =>
+          acc.push (Pos.item si ii, it)
+      | none => acc
+
+/-! ## Jump tables
+
+The shadow-stack scan follows no indirect jump. The protector scan follows exactly
+`Jump.tableChecked`'s dispatch, instruction for instruction: the bounds check `cmpq $n, %idx; jae dflt`, then `jmp *T(,%idx,8)` (absolute form)
+or `leaq T(%rip), %tmp; movslq (%tmp,%idx,4), %idx; leaq (%tmp,%idx), %idx; jmp *%idx`
+(relative form), consecutive, with `n` entries of the matching form right after the label `T`
+in `.rodata`, and `T` defined once in the program. The bounds check makes the `n` entries the
+only ones read, and `.rodata` is not writable, so the cases are exactly the targets. -/
+
+/-- `cmpq $n, %idx`. -/
+def tcCmp (idx : Reg64) (n : Nat) : Instr :=
+  .regular .W64 .W64 (.cmp (.reg (.low idx .W64)) (.imm (.int64 (.ofNat n)))) false
+
+/-- `jae dflt`. -/
+def tcJae (dflt : Kraken.Label) : Instr := .regular .W64 .W64 (.jcc .nc dflt) false
+
+/-- `jmp *T(,%idx,8)`, with or without `notrack`. -/
+def tcAbsJmp (jt : Kraken.Label) (idx : Reg64) (nt : Bool) : Instr :=
+  .regular .W64 .W64 (.jmp (.mem ⟨none, some ⟨idx, .W64⟩, .label jt, none⟩) nt) false
+
+/-- `leaq T(%rip), %tmp`. -/
+def tcRipLea (jt : Kraken.Label) (tmp : Reg64) : Instr :=
+  .regular .W64 .W64 (.lea (.low tmp .W64)
+    ⟨some .rip, none, .sub (.label jt) .after_current_instruction, none⟩) false
+
+/-- `movslq (%tmp,%idx,4), %idx`. -/
+def tcLoad (idx tmp : Reg64) : Instr :=
+  .regular .W64 .W64 (.movsx (w' := .W32) (.reg (.low idx .W64))
+    (.mem ⟨some (.reg tmp), some ⟨idx, .W32⟩, .int64 0, none⟩)) false
+
+/-- `leaq (%tmp,%idx), %idx`. -/
+def tcAdd (idx tmp : Reg64) : Instr :=
+  .regular .W64 .W64 (.lea (.low idx .W64) ⟨some (.reg tmp), some ⟨idx, .W8⟩, .int64 0, none⟩) false
+
+/-- `jmp *%idx`, with or without `notrack`. -/
+def tcRegJmp (idx : Reg64) (nt : Bool) : Instr :=
+  .regular .W64 .W64 (.jmp (.reg (.low idx .W64)) nt) false
+
+/-- The bounds check `cmpq $n, %idx; jae dflt` (`c`, `j`) for the index `idx`: `n`. -/
+def boundsCheck (idx : Reg64) (j c : Instr) : Option Nat :=
+  match j, c with
+  | .regular _ _ (.jcc .nc dflt) _, .regular _ _ (.cmp _ (.imm e)) _ =>
+    match constNat e with
+    | some n => if n ≥ 0 && j == tcJae dflt && c == tcCmp idx n.toNat then some n.toNat else none
+    | none => none
+  | _, _ => none
+
+/-- The dispatch ending in the indirect jump `i`, with `recent` the instructions right before
+it (nearest first, no other item in between): the table label, whether the form is absolute,
+and the bound `n`. -/
+def dispatch (i : Instr) (recent : List Instr) : Option (Kraken.Label × Bool × Nat) :=
+  match i, recent with
+  | .regular _ _ (.jmp (.mem a) nt) _, j :: c :: _ =>
+    match a.idx, a.disp with
+    | some ⟨idx, _⟩, .label jt =>
+      if idx != .rsp && i == tcAbsJmp jt idx nt then
+        (boundsCheck idx j c).map (jt, true, ·)
+      else none
+    | _, _ => none
+  | .regular _ _ (.jmp (.reg r) nt) _, a :: l :: e :: j :: c :: _ =>
+    match reg64 r, e with
+    | some idx, .regular _ _ (.lea t ea) _ =>
+      match reg64 t, ea.disp with
+      | some tmp, .sub (.label jt) _ =>
+        if idx != .rsp && tmp != .rsp && tmp != idx && i == tcRegJmp idx nt &&
+          a == tcAdd idx tmp && l == tcLoad idx tmp && e == tcRipLea jt tmp then
+          (boundsCheck idx j c).map (jt, false, ·)
+        else none
+      | _, _ => none
+    | _, _ => none
+  | _, _ => none
+
+/-- The case label of entry `k` of a table: `.quad c` (absolute) or `.long c + 4k - .`
+(relative), exactly as `Jump.table` emits them. -/
+def tableEntry (abs : Bool) (k : Nat) : Item x86_64 → Option Kraken.Label
+  | .kraken (.word 8 (.label c)) => if abs then some c else none
+  | .kraken (.word 4 e@(.sub (.add (.label c) _) .before_current_instruction)) =>
+    if !abs && (show ConstExpr from e) == .sub (.add (.label c) (.int64 (.ofNat (4 * k))))
+        .before_current_instruction
+    then some c else none
+  | _ => none
+
+/-- The tables: for each label defined exactly once in the program, in `.rodata`, the entries
+of each form right after it (possibly none). One pass over the program. -/
+def tableIndex (p : Program x86_64) : Std.HashMap Kraken.Label (List Kraken.Label × List Kraken.Label) :=
+  let count : Std.HashMap Kraken.Label Nat := p.sections.foldl (init := {}) fun m s =>
+    s.items.foldl (init := m) fun m it => match it with
+      | .kraken (.label l) => m.insert l (m.getD l 0 + 1)
+      | _ => m
+  p.sections.foldl (init := {}) fun m s =>
+    if s.name != .rodata then m else
+    let rec go (m : Std.HashMap Kraken.Label (List Kraken.Label × List Kraken.Label)) :
+        List (Item x86_64) → Std.HashMap Kraken.Label (List Kraken.Label × List Kraken.Label)
+      | [] => m
+      | .kraken (.label l) :: rest =>
+        let m := if count.getD l 0 == 1 then m.insert l (run true 0 rest, run false 0 rest) else m
+        go m rest
+      | _ :: rest => go m rest
+    go m s.items
+where
+  run (abs : Bool) (k : Nat) : List (Item x86_64) → List Kraken.Label
+    | it :: rest => match tableEntry abs k it with
+      | some c => c :: run abs (k + 1) rest
+      | none => []
+    | [] => []
+
+/-! ## Calls -/
+
+/-- The label of a direct call or jump target (`l`, `l@PLT`). -/
+def relTarget : ConstExpr → Option Kraken.Label
+  | .sub (.label l) .after_current_instruction | .label l
+  | .sub (.sym .plt l) .after_current_instruction | .sym .plt l => some l
+  | _ => none
+
+/-- The function a call through its GOT slot names: `call *l@GOTPCREL(%rip)` at the 64-bit
+address size `as` (the form `CodeModel.call` emits for a preemptible or nullable name in every
+code model). Its target is `l`'s binding, as for `call l@PLT` (whose PLT entry jumps through
+the same slot), so the checks treat it as a direct call to `l`. At a 32-bit address size
+(`call *l@GOTPCREL(%eip)`, the same `.rip` base in Kraken) the slot's address is truncated, so
+the call need not reach `l`: it is an unknown indirect call. -/
+def gotCallTarget (as : Width) : AddrExpr → Option Kraken.Label
+  | { base := some .rip, idx := none, seg := none,
+      disp := .sub (.sym .got l) .after_current_instruction } => if as == .W64 then some l else none
+  | _ => none
+
+/-- The function a call at address size `as` names: direct (`l`, `l@PLT`, `relTarget`) or
+through the GOT (`gotCallTarget`). `none` for an indirect call or an unnamed address. -/
+def callTarget (as : Width) : RelRegOrMem → Option Kraken.Label
+  | .rel e => relTarget e
+  | .mem a => gotCallTarget as a
+  | _ => none
+
+/-- The direct branch target of an instruction: `(label, conditional)`. -/
+def branchTarget : Instr → Option (Kraken.Label × Bool)
+  | .regular _ _ (.jcc _ l) _ | .regular _ _ (.jrcxz l) _ => some (l, true)
+  | .regular _ _ (.jmp (.rel e) _) _ => (relTarget e).map (·, false)
+  | _ => none
+
+/-- The stack-protector failure handler, the runtime's `__stack_chk_fail`, which does not
+return. -/
+def stackChkFail : Kraken.Label := "__stack_chk_fail"
+
+/-- The join of two states reaching the same point, field by field; `none` when they conflict
+(a different frame-pointer state, or different depths without a frame pointer). -/
+def join (a b : St) : Option St :=
+  if a.fp != b.fp || a.rbpSaved != b.rbpSaved then none
+  else if a.d != b.d && !a.fp then none
+  else some {
+    d := if a.d == b.d then a.d else none
+    lo := match a.lo, b.lo with | some x, some y => some (min x y) | _, _ => none
+    fp := a.fp, rbpSaved := a.rbpSaved
+    marks := a.marks.filter (b.marks.contains ·)
+    canary := if a.canary == b.canary then a.canary else none
+    bound := if a.bound == b.bound then a.bound else none }
+
+/-- A label's incoming state: `none` while nothing is known, `some none` on a conflict. -/
+abbrev In := Option (Option St)
+
+def joinIn (x : In) (s : St) : In :=
+  match x with
+  | none => some (some s)
+  | some none => some none
+  | some (some t) => some (join t s)
+
+/-! ## The stack-protector shape -/
+
+/-- An epilogue instruction between the canary check and `ret`. -/
+def epilogueInstr : Instr → Bool
+  | .regular _ .W64 (.pop (.reg _)) _ | .regular _ .W64 .leave _ => true
+  | .regular _ .W64 (.add (.reg r) (.imm _)) _ => isReg64 r .rsp
+  | .regular _ .W64 (.lea r a) _ => isReg64 r .rsp && (baseDisp a .rbp).isSome
+  | .regular _ .W64 (.mov (.reg r) (.regOrMem (.reg q))) _ => isReg64 r .rsp && isReg64 q .rbp
+  | _ => false
+
+/-- `a` is the guard, `%fs:0x28`. -/
+def isGuard (a : AddrExpr) : Bool :=
+  a.seg == some .fs && a.base.isNone && a.idx.isNone && constNat a.disp == some 0x28
+
+/-- The comparison with the guard: `xorq %fs:0x28, %r` or `cmpq %fs:0x28, %r`, giving `r`. -/
+def guardCompare : Instr → Option Reg64
+  | .regular .W64 .W64 (.xor (.reg r) (.regOrMem (.mem a))) _ => if isGuard a then reg64 r else none
+  | .regular .W64 .W64 (.cmp (.reg r) (.regOrMem (.mem a))) _ => if isGuard a then reg64 r else none
+  | _ => none
+
+/-- A call to the runtime's `__stack_chk_fail`, direct, through the PLT or through the GOT
+(`localFail`: the program defines a code label of that name, which is then an ordinary
+function). -/
+def isFailCall (localFail : Bool) : Instr → Bool
+  | .regular as _ (.call t _) _ => !localFail && callTarget as t == some stackChkFail
+  | _ => false
+
+/-- The labels of a code section whose next instruction is a call to `__stack_chk_fail`. -/
+def failLabels (localFail : Bool) (items : Array (Pos × Item x86_64)) :
+    Std.HashSet Kraken.Label :=
+  let (_, out) := items.foldr (init := (false, ({} : Std.HashSet Kraken.Label)))
+    fun (_, it) (nextFail, out) => match it with
+      | .kraken (.label l) => (nextFail, if nextFail then out.insert l else out)
+      | .kraken (.instr i) => (isFailCall localFail i, out)
+      | it => if it.zeroSize then (nextFail, out) else (false, out)
+  out
+
+/-! ## The scan -/
+
+/-- The facts about the whole program a section scan uses. -/
+structure Ctx where
+  entries : Std.HashSet Kraken.Label
+  code : Std.HashSet Kraken.Label
+  tables : Std.HashMap Kraken.Label (List Kraken.Label × List Kraken.Label)
+  /-- The program defines a code label `__stack_chk_fail` (so calls to it may return). -/
+  localFail : Bool
+  /-- The protector scan: marks survive calls (it trusts a callee to write only its own stack
+  arguments, never a mark), and `Jump.tableChecked`'s dispatches are followed into their cases.
+  The shadow-stack scan trusts neither. -/
+  prot : Bool := false
+
+/-- Where the canary check before a `ret` has got to (after the last label). -/
+inductive Chk where
+  | none
+  | loaded (r : Reg64)
+  | compared
+  | checked
+  deriving DecidableEq, Inhabited
+
+/-- One pass's state over a code section. -/
+structure Scan where
+  cur : Option St := none
+  /-- The joined states of the jumps to each label (this pass). -/
+  jumps : Std.HashMap Kraken.Label In := {}
+  /-- The instructions right before this one, nearest first (at most five; cleared by every
+  item that is not an instruction). -/
+  recent : List Instr := []
+  /-- `movq %fs:0x28, %r` was the previous instruction. -/
+  guardReg : Option Reg64 := none
+  /-- The previous instruction was `cmpq $N, %r` (`r`, `N`). -/
+  cmp : Option (Reg64 × Nat) := none
+  chk : Chk := .none
+  /-- This point may be reached: by falling through from reachable code, from a function entry,
+  or by a jump the scan follows. Independent of `cur`: on a reachable path, `cur = none` means
+  the scan lost the stack facts (an issue), not that the point is unreachable. -/
+  live : Bool := false
+  issues : Array (Pos × String) := #[]
+  prot : Array (Pos × String) := #[]
+
+/-- Record a jump with state `st` to `l`. -/
+def Scan.jumpTo (sc : Scan) (l : Kraken.Label) (st : St) : Scan :=
+  { sc with jumps := sc.jumps.insert l (joinIn (sc.jumps.getD l none) st) }
+
+/-- Record a jump to `l` from a reachable point whose stack facts are lost: `l` is reachable,
+with no state (`some none`, like a conflict). -/
+def Scan.jumpLost (sc : Scan) (l : Kraken.Label) : Scan :=
+  { sc with jumps := sc.jumps.insert l (some none) }
+
+/-- `%rsp` may point at the return-address slot (`d = 8`, or an unknown depth not known to be
+above 8). -/
+def St.mayBeAtSlot (st : St) : Bool :=
+  st.d == some 8 || (st.d.isNone && !(st.lo.any (· > 8)))
+
+/-- The instruction reads `%rsp` as a value (other than as an address base): `mov %rsp, x`,
+`push %rsp`, `xchg`/`xadd` with `%rsp` as the source, and the vector operations with a
+general-register source: `movq %rsp, %xmm` (`movIn`, `vmovIn`) and `cvtsi2sdq`/`cvtsi2ssq
+%rsp, %xmm` (a stack address is exact in a double). A memory source based on `%rsp` is a load,
+not a copy. Every other vector operation reads only vector registers and memory (listed in
+full, so that a new Kraken operation must be classified here). -/
+def copiesRsp : Instr → Bool
+  | .regular _ .W64 (.mov _ (.regOrMem (.reg q))) _ | .regular _ .W64 (.push (.regOrMem (.reg q))) _
+  | .regular _ .W64 (.xchg _ q) _ | .regular _ .W64 (.xadd _ q) _ => isReg64 q .rsp
+  | .regular .. => false
+  | .avx _ _ op => match op with
+    | .movIn _ _ (.reg q) | .vmovIn _ _ (.reg q) | .cvtsi2ss _ _ (.reg q)
+    | .cvtsi2sd _ _ (.reg q) => isReg64 q .rsp
+    | .movIn .. | .vmovIn .. | .cvtsi2ss .. | .cvtsi2sd .. => false
+    | .movups .. | .vmovups .. | .movaps .. | .vmovaps .. | .movapd .. | .vmovdqa .. | .subps ..
+    | .addps .. | .andps .. | .andpd .. | .andnps .. | .andnpd .. | .orps .. | .orpd ..
+    | .xorps .. | .xorpd .. | .movdqu .. | .movdqa .. | .paddd .. | .pand .. | .pandn ..
+    | .por .. | .pxor .. | .pshufb .. | .pshufd .. | .palignr .. | .pblendw .. | .movOut ..
+    | .vmovOut .. | .movq .. | .movss .. | .movsd .. | .addss .. | .addsd .. | .subss ..
+    | .subsd .. | .mulss .. | .mulsd .. | .divss .. | .divsd .. | .sqrtss .. | .sqrtsd ..
+    | .minss .. | .minsd .. | .maxss .. | .maxsd .. | .cvtss2sd .. | .cvtsd2ss .. | .ucomiss ..
+    | .ucomisd .. | .comiss .. | .comisd .. | .cvttss2si .. | .cvttsd2si .. | .vmovdqu ..
+    | .vmovq .. | .vzeroupper .. | .sha256rnds2 .. | .sha256msg1 .. | .sha256msg2 ..
+    | .vmovdqu32 .. | .vmovdqa32 .. | .vpaddd .. | .vprord .. | .vpsrld .. | .vpternlogd ..
+    | .vpshufb .. | .vshufps .. | .vpermi2q .. | .vpermi2d .. | .vinserti64x4 .. => false
+
+/-- A store the scan does not model: `pop` to memory, a bit-string store (`bts`, `btr`, `btc`)
+to memory with a register bit offset (it may reach any address), or a store at a 32- or 16-bit
+address size (an explicit destination, or the implicit one of `stos` and `movs`). -/
+def unmodelledStore (i : Instr) : Option String :=
+  match i with
+  | .regular _ _ (.pop (.mem _)) _ => some "pops to memory"
+  | .regular _ _ (.bts (.mem _) (.regOrMem _)) _ | .regular _ _ (.btr (.mem _) (.regOrMem _)) _
+  | .regular _ _ (.btc (.mem _) (.regOrMem _)) _ =>
+    some "a bit-string store to memory with a register bit offset"
+  | .regular as _ (.stos _) _ | .regular as _ (.movs _) _ =>
+    -- The implicit destination `(%edi)` (`memWrites` lists only explicit ones), `rep` or not.
+    if as != .W64 then some "a string store at a 32- or 16-bit address size" else none
+  | .regular as _ _ _ | .avx as _ _ =>
+    if as != .W64 && !(memWrites i).isEmpty then some "a store at a 32- or 16-bit address size"
+    else none
+
+/-- The protector issue of a jump whose targets the scan does not follow. -/
+def untrackedJump (w : String) : String :=
+  s!"{w}: the stack-protector check does not follow it (make an indirect tail call an \
+    ordinary call, then the canary check, the epilogue and ret)"
+
+/-- A jump the scan follows only as a recognised dispatch, if any: an indirect jump, or a
+relative jump to an unnamed address. -/
+def untrackedJumpKind : Instr → Option String
+  | .regular _ _ (.jmp (.rel e) _) _ =>
+    if (relTarget e).isSome then none else some "a relative jump to an unnamed address"
+  | .regular _ _ (.jmp _ _) _ => some "an indirect jump"
+  | _ => none
+
+/-- One instruction at a known state `st` (shadow-stack part; the protector automaton is
+`protStep`). -/
+def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Scan) (st : St)
+    (i : Instr) : Scan :=
+  let err (sc : Scan) (w : String) : Scan := { sc with issues := sc.issues.push (pos, w) }
+  -- An issue of both scans (the protector scan loses track of a reachable edge).
+  let lost (sc : Scan) (w : String) : Scan :=
+    { (err sc w) with prot := sc.prot.push (pos, w) }
+  -- A jump whose targets the scan does not follow: a protector issue, with no exception (an
+  -- indirect tail call is made as `call` + `ret`). The shadow-stack issue is syntactic
+  -- (`syntaxIssues`).
+  let untracked (sc : Scan) (w : String) : Scan :=
+    if cx.prot then { sc with prot := sc.prot.push (pos, untrackedJump w) } else sc
+  let local_ (l : Kraken.Label) := defs.contains l && !cx.entries.contains l
+  -- Implicit pushes (`push`, `call`) write below `%rsp`: they cannot hit the return address
+  -- when the depth is bounded below.
+  let isCall := i matches .regular _ _ (.call ..) _
+  let pushes := (i matches .regular _ _ (.push _) _) || isCall
+  let sc := if pushes && st.lo.isNone then err sc "pushes at an unknown stack depth" else sc
+  -- (Unmodelled stores are refused syntactically: `syntaxIssues`.)
+  -- An unmodelled store may have hit any mark or the canary.
+  let st := if (unmodelledStore i).isSome then { st with marks := [], canary := none } else st
+  -- Explicit stores.
+  let ws := memWrites i
+  let sc := if ws.any (fun (a, n) => mayHit st a n (-8)) then
+      err sc "writes the return-address slot, or may (a frame address at an unknown depth)"
+    else sc
+  -- Copies of the return-address slot's address.
+  let sc := if copiesRsp i && st.mayBeAtSlot then
+      err sc "copies %rsp while it may point at the return address" else sc
+  let sc := match i with
+    | .regular as .W64 (.lea r a) _ =>
+      if isReg64 r .rsp then sc
+      else if (usesBase a .rsp || (st.fp && usesBase a .rbp)) &&
+          (as != .W64 || mayHit st a 1 (-8)) then
+        err sc "takes an address that may be in the return-address slot"
+      else sc
+    | _ => sc
+  -- Canary and marks after the stores.
+  let st := ws.foldl (init := st) fun st (a, n) =>
+    { st with marks := st.dropMarks a n,
+              canary := match st.canary with
+                | some c => if mayHitLoc st a n c then none else some c
+                | none => none }
+  -- A push writes below `%rsp`: only cells known to be at or above `%rsp` survive. A call may
+  -- also write the caller's outgoing stack arguments, at and above `%rsp`, so it forgets every
+  -- mark (the canary slot is kept: an overwrite is what the canary check detects).
+  let keepCanary (st : St) := match st.canary with
+    | some (.cfa c) => if st.atOrAboveSp c then some (.cfa c) else none
+    | some (.sp o) => if 0 ≤ o then some (.sp o) else none
+    | none => none
+  let st := if isCall && !cx.prot then { st with marks := [], canary := keepCanary st }
+    else if pushes then
+      { st with marks := st.marks.filter (st.atOrAboveSp ·.slot), canary := keepCanary st }
+    else st
+  match i with
+  | .regular _ _ .ret _ =>
+    let sc := if st.d == some 8 then sc else err sc "ret with the return address not at %rsp"
+    { sc with cur := none }
+  | .regular as _ (.call t _) _ =>
+    let st := { st with bound := none }
+    -- (Calls to unnamed addresses, to local non-entry labels and indirect calls are refused
+    -- syntactically for the shadow stack: `syntaxIssues`.) The protector scan does not follow
+    -- a call into local code that is not a function entry, which would run the code there at
+    -- another stack state (and may reach a `ret` whose check this scan credits): an issue,
+    -- like a call to an unnamed address (which may be such a call).
+    let callee := callTarget as t
+    let intoLocal := match callee with
+      | some l => cx.code.contains l && !cx.entries.contains l
+      | none => t matches .rel _
+    let sc := if cx.prot && intoLocal then
+        { sc with prot := sc.prot.push (pos, "a call into local code that is not a function \
+          entry, or to an unnamed address (the protector scan does not follow it)") }
+      else sc
+    match callee with
+    | some l =>
+      if l == stackChkFail && !cx.localFail then { sc with cur := none }
+      else { sc with cur := some st }
+    | none => { sc with cur := some st }
+  | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.jcc ..) _ | .regular _ _ (.jrcxz _) _ =>
+    match branchTarget i with
+    | some (l, cond) =>
+      let stJ := match i, sc.cmp with
+        | .regular _ _ (.jcc .c _) _, some (r, n) => { st with bound := some (r, n) }
+        | _, _ => st
+      let sc :=
+        if local_ l then sc.jumpTo l stJ
+        else if cx.entries.contains l || !cx.code.contains l then
+          if st.d == some 8 then sc
+          else err sc s!"jumps to {repr l} (a tail call) with the return address not at %rsp"
+        else err sc s!"jumps to {repr l}, a label of another section"
+      if cond then { sc with cur := some st } else { sc with cur := none }
+    | none => untracked { sc with cur := none } "a relative jump to an unnamed address"
+  | .regular _ _ (.jmp _ _) _ =>
+    -- The shadow-stack scan follows no indirect jump: a switch table turns SHSTK off. The
+    -- protector scan follows `Jump.tableChecked`'s dispatch into its cases with this state.
+    -- (The shadow-stack refusal of every indirect jump is syntactic: `syntaxIssues`.)
+    if !cx.prot then { sc with cur := none } else
+    match dispatch i sc.recent with
+    | some (jt, abs, n) =>
+      match cx.tables.get? jt with
+      | some (ca, cr) =>
+        let cases := if abs then ca else cr
+        if cases.length < n || n == 0 then
+          lost { sc with cur := none } s!"a jump-table dispatch through {repr jt} with fewer \
+            than {n} entries of its form"
+        else
+          let sc := (cases.take n).foldl (init := sc) fun sc c =>
+            if local_ c then sc.jumpTo c st
+            else lost sc s!"a jump-table case {repr c} outside this section or at a function \
+              entry"
+          { sc with cur := none }
+      | none => lost { sc with cur := none } s!"a jump-table dispatch through {repr jt}, which \
+          is not a label defined once in .rodata"
+    | none => untracked { sc with cur := none } "an indirect jump other than a \
+        Jump.tableChecked dispatch"
+  | _ =>
+    match stackEffect st i with
+    | .error w => err { sc with cur := none } w
+    | .ok st' =>
+      -- A mark whose slot the move of `%rsp` left below `%rsp` is dropped: the slot is no
+      -- longer in the live frame (a signal frame may overwrite it), so a release from it would
+      -- restore a stale depth.
+      let st' := { st' with marks := st'.marks.filter (st'.atOrAboveSp ·.slot) }
+      -- Marks; facts about registers the instruction writes are dropped.
+      let st' := match i with
+        | .regular .W64 .W64 (.mov (.mem a) (.regOrMem (.reg r))) _ =>
+          -- Only a fully modelled store: 64-bit address size, base `%rsp` at a known depth or
+          -- the frame pointer, no index, no segment (`slotCfa`), into a slot known to be at or
+          -- above `%rsp` (one below it is outside the live frame: a signal frame may overwrite
+          -- it before the release).
+          if isReg64 r .rsp then match slotCfa st a with
+            | some c =>
+              if st'.atOrAboveSp c then
+                { st' with marks := ⟨c, st.d, st.lo⟩ :: st'.marks.filter (·.slot != c) }
+              else { st' with marks := st'.marks.filter (·.slot != c) }
+            | none => st'
+          else st'
+        | _ => st'
+      -- A canary located from `%rsp` follows `%rsp`; with a known depth it is located from
+      -- the CFA.
+      let st' := match st'.canary with
+        | some (.sp o) => match rspDelta i, st'.d with
+          | some δ, some k => { st' with canary := some (.cfa (o + δ - k)) }
+          | some δ, none => { st' with canary := some (.sp (o + δ)) }
+          | none, _ => { st' with canary := none }
+        | _ => st'
+      let w := writes i
+      let st' := match st'.bound with
+        | some (r, _) => if w.contains r then { st' with bound := none } else st'
+        | none => st'
+      { sc with cur := some st' }
+
+/-- One instruction of the protector automaton, at state `st` (if known). -/
+def protStep (fails : Std.HashSet Kraken.Label) (pos : Pos) (sc : Scan) (st : Option St)
+    (i : Instr) : Scan :=
+  let chk : Chk := match i, sc.chk with
+    | .regular .W64 .W64 (.mov (.reg r) (.regOrMem (.mem a))) _, _ =>
+      match st, reg64 r with
+      | some st, some x =>
+        if isReg64 r x && st.canary.isSome && slotLoc st a == st.canary then .loaded x else .none
+      | _, _ => .none
+    | _, .loaded x => if guardCompare i == some x then .compared else .none
+    | .regular _ _ (.jcc .nz l) _, .compared => if fails.contains l then .checked else .none
+    | _, .checked => if epilogueInstr i then .checked else .none
+    | _, _ => .none
+  match i with
+  | .regular _ _ .ret _ =>
+    let sc := if sc.chk == .checked then sc
+      else { sc with prot := sc.prot.push (pos, "ret without a stack-protector canary check \
+        (the canary saved in the frame, compared with %fs:0x28, jne to __stack_chk_fail) \
+        before it") }
+    { sc with chk := .none }
+  | _ => { sc with chk := chk }
+
+/-- The guard store `movq %r, m` right after `movq %fs:0x28, %r`: the slot's location, if it is a
+frame slot below the return address. -/
+def guardStore (sc : Scan) (st : St) (i : Instr) : Option Loc :=
+  match i, sc.guardReg with
+  | .regular .W64 .W64 (.mov (.mem a) (.regOrMem (.reg r))) _, some g =>
+    if isReg64 r g then match slotLoc st a with
+      | some (.cfa c) => if c + 8 ≤ -8 then some (.cfa c) else none
+      | some (.sp o) => match st.lo with
+        | some l => if 0 ≤ o && o + 16 ≤ (l : Int) then some (.sp o) else none
+        | none => none
+      | none => none
+    else none
+  | _, _ => none
+
+/-- The TLS general-dynamic padding bytes (`X86.tlsSequenceAt`), the only bytes the scan
+accepts in executed code. -/
+def tlsPadding (items : Array (Item x86_64)) (ii : Nat) (b : ByteArray) : Bool :=
+  (b == Emit.gdPrefix && X86.tlsSequenceAt items (ii + 1) .tlsgd) ||
+  (b == Emit.gdInfix && ii ≥ 1 && X86.tlsSequenceAt items (ii - 1) .tlsgd)
+
+/-- One pass over a code section (`items`, its entries concatenated), with `labelIn`, the joined
+states of the jumps to each label found by the previous pass. -/
+def scanPass (cx : Ctx) (items : Array (Pos × Item x86_64)) (defs : Std.HashSet Kraken.Label)
+    (fails : Std.HashSet Kraken.Label) (labelIn : Std.HashMap Kraken.Label In) : Scan :=
+  let plain := items.map (·.2)
+  items.zipIdx.foldl (init := ({} : Scan)) fun sc ((pos, it), ii) =>
+    let sc' := item sc pos it ii plain
+    -- Stack facts lost on a reachable path (an unsupported move of `%rsp`, a conflicting join):
+    -- a protector issue too, with the shadow-stack issue's reason when there is one here.
+    if sc'.live && sc'.cur.isNone && !(sc.live && sc.cur.isNone) then
+      let w := match sc'.issues.back? with
+        | some (p', w) => if sc'.issues.size > sc.issues.size && p' == pos then w
+            else "the stack facts are lost here"
+        | none => "the stack facts are lost here"
+      { sc' with prot := sc'.prot.push (pos, s!"the check cannot follow the stack ({w})") }
+    else sc'
+where
+  item (sc : Scan) (pos : Pos) (it : Item x86_64) (ii : Nat) (plain : Array (Item x86_64)) :
+      Scan :=
+    let err (sc : Scan) (w : String) : Scan := { sc with issues := sc.issues.push (pos, w) }
+    -- Bytes the scan does not interpret: the protector facts are forgotten.
+    let forget (sc : Scan) : Scan :=
+      { sc with chk := .none, guardReg := none, cmp := none, recent := [],
+                cur := sc.cur.map ({ · with canary := none }) }
+    -- Reached bytes: an issue for both checks, and nothing is known of the stack after them.
+    let reached (sc : Scan) (w : String) : Scan :=
+      { (forget sc) with issues := sc.issues.push (pos, w), prot := sc.prot.push (pos, w),
+                         cur := some { d := none, lo := none } }
+    let entry (sc : Scan) : Scan :=
+      let sc := match sc.cur, sc.live with
+        | some s, true => if s.d == some 8 then sc
+          else err sc "falls through into a function entry with the return address not at %rsp"
+        | none, true => err sc "falls through into a function entry with the stack facts lost"
+        | _, false => sc
+      { sc with cur := some St.entry, live := true, recent := [], guardReg := none, cmp := none,
+                chk := .none }
+    match it with
+    | .cfi .startproc => entry sc
+    | .kraken (.label l) =>
+      if cx.entries.contains l then entry sc else
+      -- The fall-through state (if reachable; `some none` when its facts are lost) joined with
+      -- the jumps' (from the previous pass).
+      let fallLost := sc.live && sc.cur.isNone
+      let x : In := if sc.live then some sc.cur else none
+      let x : In := match labelIn.getD l none with
+        | none => x
+        | some none => some none
+        | some (some s) => joinIn x s
+      let sc := { sc with recent := [], guardReg := none, cmp := none, chk := .none,
+                          live := sc.live || (labelIn.getD l none).isSome }
+      match x with
+      | none => { sc with cur := none }
+      | some none =>
+        if fallLost then { sc with cur := none }
+        else err { sc with cur := none } s!"different stack states, or a path with lost stack \
+          facts, reach the label {repr l}"
+      | some (some s) => { sc with cur := some s }
+    | .kraken (.instr i) =>
+      let sc' := protStep fails pos sc sc.cur i
+      let sc' := match sc.cur with
+        | none =>
+          -- Unreachable, or the stack facts are lost: no `ret`, no change of `%rsp`; and for the
+          -- protector, at a reachable point, no jump it does not follow (with the facts lost it
+          -- follows none but a direct one).
+          -- A direct branch from a reachable point carries the lost facts to its local target.
+          let sc' := match branchTarget i with
+            | some (l, _) => if sc.live && defs.contains l && !cx.entries.contains l then
+                sc'.jumpLost l else sc'
+            | none => sc'
+          let sc' := match untrackedJumpKind i with
+            | some w => if cx.prot && sc.live then
+                { sc' with prot := sc'.prot.push (pos, untrackedJump s!"{w} after the stack \
+                  facts were lost") }
+              else sc'
+            | none => sc'
+          if i matches .regular _ _ .ret _ then err sc' "ret at an unknown stack depth"
+          else if (writes i).contains .rsp && !(i matches .regular _ _ (.call ..) _) then
+            err sc' "moves %rsp at an unknown stack depth"
+          else sc'
+        | some st =>
+          let sc' := shstkStep cx defs pos sc' st i
+          match guardStore sc st i, sc'.cur with
+          | some c, some st' => { sc' with cur := some { st' with canary := some c } }
+          | _, _ => sc'
+      -- The next point is reached by falling through unless this is a `ret`, a `jmp` or the
+      -- runtime's `__stack_chk_fail` call.
+      let stops := (i matches .regular _ _ .ret _) || (i matches .regular _ _ (.jmp ..) _) ||
+        isFailCall cx.localFail i
+      let guardReg := match i with
+        | .regular .W64 .W64 (.mov (.reg r) (.regOrMem (.mem a))) _ =>
+          if isGuard a then reg64 r else none
+        | _ => none
+      let cmp := match i with
+        | .regular _ .W64 (.cmp (.reg r) (.imm e)) _ =>
+          match reg64 r, constNat e with
+          | some x, some n => if isReg64 r x && n ≥ 0 then some (x, n.toNat) else none
+          | _, _ => none
+        | _ => none
+      { sc' with recent := (i :: sc.recent).take 5, guardReg, cmp, live := sc.live && !stops }
+    | .kraken (.byteArray b) =>
+      if b.size == 0 then sc
+      else if tlsPadding plain ii b then { sc with recent := [] }
+      else if !sc.live then forget sc
+      else reached sc "executes bytes the check cannot interpret"
+    | .kraken (.word ..) =>
+      if !sc.live then forget sc else reached sc "executes a data word"
+    | .zero n =>
+      if n == 0 then sc
+      else if !sc.live then forget sc else reached sc "executes zero bytes"
+    | _ => { sc with recent := [] }
+
+/-- The final pass over one code section: passes until the jumps' states are stable, or an
+issue if they do not stabilise within the fuel. -/
+def sectionScan (cx : Ctx) (items : Array (Pos × Item x86_64)) : Scan :=
+  let defs := itemDefs items
+  let fails := failLabels cx.localFail items
+  let first := match items[0]? with | some (pos, _) => pos | none => .item 0 0
+  go defs fails first (8 * defs.size + 8) {}
+where
+  go (defs fails : Std.HashSet Kraken.Label) (first : Pos) :
+      Nat → Std.HashMap Kraken.Label In → Scan
+    | 0, labelIn =>
+      let r := scanPass cx items defs fails labelIn
+      { r with issues := r.issues.push (first, "the stack analysis did not converge") }
+    | fuel + 1, labelIn =>
+      let r := scanPass cx items defs fails labelIn
+      let next := r.jumps.fold (init := labelIn) fun m l x =>
+        match x with
+        | none => m
+        | some none => m.insert l (some none)
+        | some (some s) => m.insert l (joinIn (m.getD l none) s)
+      let same := next.size == labelIn.size &&
+        next.toList.all fun (l, x) => labelIn.getD l none == x
+      if same then r else go defs fails first fuel next
+
+/-- The program facts. -/
+def Ctx.of (p : Program x86_64) (prot : Bool) : Ctx :=
+  let code := codeLabelSet p
+  { entries := entryLabels p, code, tables := tableIndex p, localFail := code.contains stackChkFail,
+    prot }
+
+/-- The accepted reference to a code address other than a direct branch or call: `leaq f(%rip),
+%r` (no index, no segment, 64-bit address size, no addend), `movq $f, %r` or `movl $f, %r`
+(addend 0) under `nonPic`, and the data word `.quad f`; `f` is the referenced label. -/
+def entryRef (cm : CodeModel) : Item x86_64 → Option Kraken.Label
+  | .kraken (.instr (.regular .W64 .W64 (.lea _ a) false)) =>
+    match a.base, a.idx, a.seg, a.disp with
+    | some .rip, none, none, .sub (.label f) .after_current_instruction => some f
+    | _, _, _, _ => none
+  | .kraken (.instr (.regular .W64 .W64 (.mov (.reg _) (.imm (.label f))) false))
+  | .kraken (.instr (.regular .W64 .W32 (.mov (.reg _) (.imm (.label f))) false)) =>
+    if cm == .nonPic then some f else none
+  | .kraken (.word 8 (.label f)) => some f
+  | _ => none
+
+/-- The constants of an item that may denote addresses: an instruction's other than a direct
+branch or call's plain target (`relTarget`), and a data word's. In a code section (`code`), a
+direct branch or call to anything but a plain name is refused by `syntaxIssues` instead, so its
+target is left out here (one issue each); elsewhere it is kept. A call through the GOT
+(`gotCallTarget`) in a code section is likewise left to `syntaxIssues`, which treats it as a
+direct call; elsewhere its `@GOTPCREL` reference is kept. -/
+def itemAddrConsts (code : Bool) : Item x86_64 → List ConstExpr
+  | .kraken (.instr i) => match i with
+    | .regular _ _ (.call (.rel e) _) _ | .regular _ _ (.jmp (.rel e) _) _ =>
+      if code || (relTarget e).isSome then [] else [e]
+    | .regular as _ (.call (.mem a) _) _ =>
+      if code && (gotCallTarget as a).isSome then [] else (X86.instrConsts i).map (·.2)
+    | .regular _ _ (.jcc ..) _ | .regular _ _ (.jrcxz _) _ => []
+    | _ => (X86.instrConsts i).map (·.2)
+  | .kraken (.word _ e) => [e]
+  | _ => []
+
+/-- **Escaping code addresses.** Every reference to a code label in the program (any section)
+other than a direct branch or call is an issue unless it is one of the forms of `entryRef`, with
+the label a function entry: code it escapes to could enter a code address with any stack state.
+So label differences, offsets, indexed or based operands, `@GOTPCREL` and every reference to a
+local label that is not a function entry (switch tables included) turn SHSTK off. -/
+def codeRefIssues (p : Program x86_64) (cx : Ctx) (cm : CodeModel) : List (Pos × String) :=
+  let out := p.sections.zipIdx.foldl (init := (#[] : Array (Pos × String))) fun out (s, si) =>
+    s.items.zipIdx.foldl (init := out) fun out (it, ii) =>
+      let code := (itemAddrConsts s.name.isCode it).flatMap X86.constRefs |>.filter cx.code.contains
+      match code with
+      | [] => out
+      | l :: _ =>
+        let ok := match entryRef cm it with
+          | some f => cx.entries.contains f && code.all (· == f)
+          | none => false
+        if ok then out
+        else out.push (Pos.item si ii, s!"refers to the code address {repr l} other than as a \
+          direct branch, call, leaq f(%rip), movq $f (non-PIC) or .quad f of a function entry \
+          f (code it escapes to could enter it with any stack state)")
+  out.toList
+
+/-- **The syntactic refusals**, wherever the instruction is in a code section, reached by the
+scan or not: every indirect jump (switch tables included) and every indirect call other than a
+call through a name's GOT slot (`gotCallTarget`, treated as a direct call to the name), a direct
+call or jump to an address that is not a plain name, a call to a code label that is not a
+function entry, and every store the scan does not model (`unmodelledStore`). -/
+def syntaxIssue (cx : Ctx) (i : Instr) : Option String :=
+  match i with
+  | .regular _ _ (.jmp (.rel e) _) _ =>
+    if (relTarget e).isSome then none else some "a relative jump to an unnamed address"
+  | .regular _ _ (.jmp _ _) _ =>
+    some "an indirect jump (a switch table included): its targets are not known to be entered \
+      with the return address in place"
+  | .regular as _ (.call t _) _ =>
+    match callTarget as t with
+    | some l =>
+      if cx.code.contains l && !cx.entries.contains l then
+        some s!"calls {repr l}, a code label that is not a function entry (its return is not \
+          known to be balanced)"
+      else none
+    | none =>
+      if t matches .rel _ then some "a call to an unnamed address"
+      else some "an indirect call (its target is not known to be a function entry)"
+  | _ => unmodelledStore i
+
+def syntaxIssues (p : Program x86_64) (cx : Ctx) : List (Pos × String) :=
+  let out := p.sections.zipIdx.foldl (init := (#[] : Array (Pos × String))) fun out (s, si) =>
+    if !s.name.isCode then out else
+    s.items.zipIdx.foldl (init := out) fun out (it, ii) => match it with
+      | .kraken (.instr i) => match syntaxIssue cx i with
+        | some w => out.push (Pos.item si ii, w)
+        | none => out
+      | _ => out
+  out.toList
+
+/-- The final scans of the code sections. -/
+def scans (p : Program x86_64) (prot : Bool) : List Scan :=
+  let cx := Ctx.of p prot
+  (codeGroups p).map (sectionScan cx)
+
+/-- **Shadow-stack issues** of a program under the code model `cm` (see the module
+documentation): empty exactly when the check finds every function shadow-stack compatible. The
+default, `pic`, accepts no absolute code address. -/
+def shstkIssues (p : Program x86_64) (cm : CodeModel := .pic) : List (Pos × String) :=
+  let cx := Ctx.of p false
+  syntaxIssues p cx ++ (scans p false).flatMap (·.issues.toList) ++ codeRefIssues p cx cm
+
+/-- The object may declare SHSTK. -/
+def shstkCompatible (p : Program x86_64) (cm : CodeModel := .pic) : Bool :=
+  (shstkIssues p cm).isEmpty
+
+/-- **Stack-protector issues**: the `ret`s of code sections not guarded by a canary check (see
+the module documentation). -/
+def protectorIssues (p : Program x86_64) : List (Pos × String) :=
+  (scans p true).flatMap (·.prot.toList)
+
+end X86Asm.Hardening

@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Program.X86
-import LeanX86Asm.Program.Check
+import X86Asm.Program.X86
+import X86Asm.Program.Check
 
 /-!
 # Unit tests of the program layer
@@ -13,7 +13,7 @@ checker's errors. They run at build time (`lake build ProgramTests`). The data o
 (`tests/data-oracle.sh`) checks the printed text against GNU `as`.
 -/
 
-open LeanX86Asm Names
+open X86Asm Names
 
 /-! ## Names -/
 

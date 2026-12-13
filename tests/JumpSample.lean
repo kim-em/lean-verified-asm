@@ -2,10 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Jump.Table
-import LeanX86Asm.Const.LoadFloat
-import LeanX86Asm.Program.CodeModel
-import LeanX86Asm.Program.Print
+import X86Asm.Jump.Table
+import X86Asm.Const.LoadFloat
+import X86Asm.Program.CodeModel
+import X86Asm.Program.Print
 
 /-!
 # Jump-table and constant-pool sample programs
@@ -24,8 +24,8 @@ Used by `tests/JumpTests.lean` (printing and the checkers) and `tests/JumpHarnes
 (`tests/jump-harness.sh`).
 -/
 
-open LeanX86Asm LeanX86Asm.Jump LeanX86Asm.Const
-open LeanX86Asm.Feasibility.ConstPool (LegacyXmm)
+open X86Asm X86Asm.Jump X86Asm.Const
+open X86Asm.Feasibility.ConstPool (LegacyXmm)
 
 namespace JumpSample
 
@@ -159,11 +159,11 @@ def hex (n : Nat) (w : Nat) : String :=
   let s := String.ofList (Nat.toDigits 16 n)
   "".pushn '0' (w - s.length) ++ s
 
-def _root_.LeanX86Asm.Const.FloatConst.cBits : FloatConst → String
+def _root_.X86Asm.Const.FloatConst.cBits : FloatConst → String
   | .f32 b => s!"0x{hex b.toNat 8}u"
   | .f64 b => s!"0x{hex b.toNat 16}ull"
 
-def _root_.LeanX86Asm.Const.FloatConst.cType : FloatConst → String
+def _root_.X86Asm.Const.FloatConst.cType : FloatConst → String
   | .f32 _ => "float" | .f64 _ => "double"
 
 /-- The functions, the pool after interning every constant, and the fragments. -/

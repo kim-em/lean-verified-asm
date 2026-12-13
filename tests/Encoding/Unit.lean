@@ -14,7 +14,7 @@ of rejected forms by the checker.
 
 namespace Encoding
 
-open LeanX86Asm LeanX86Asm.Encode
+open X86Asm X86Asm.Encode
 
 def parseHexBytes (s : String) : List UInt8 :=
   (s.splitOn " ").filter (· ≠ "") |>.map fun b =>
@@ -263,7 +263,7 @@ def byteFailures : List String :=
       if bytes == parseHexBytes want && rest == wantFx then none
       else some s!"{att}: got [{hex bytes}] {repr rest}, want [{want}] {repr wantFx}"
 
-open LeanX86Asm.Decode in
+open X86Asm.Decode in
 /-- Decoder, resolver and encoder edge cases. -/
 def edgeFailures : List String :=
   let dec (s : String) := (decodeList (parseHexBytes s)).toOption
@@ -439,7 +439,7 @@ def edgeFailures : List String :=
       (encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absE sym)))))).toOption.map
         (·.fixups) == some [{ offset := 4, kind := .abs32s, symbol := "sym", addend := 0 }]),
     ("a symbolic moffs address normalises to 64 bits",
-      (LeanX86Asm.Decode.normalise (fun _ => some 0x123456789) 0
+      (X86Asm.Decode.normalise (fun _ => some 0x123456789) 0
         (ins .W64 (.mov (.mem (absE sym)) (.reg (r64 .rax)))) .near (movabs := true)).toOption ==
         some { mnem := .mov, args := [.mem { base := none, index := none, disp := 0x123456789 }, .reg ⟨.W64, .low .rax .W64⟩] }),
     ("0F 1F /0 with a register is a 3-byte nop", dec "0f 1f c0" == some ({ mnem := .nop 3 }, 3)),

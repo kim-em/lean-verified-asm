@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm
+import X86Asm
 import Encoding.Unit
 import CallTests
 import BuiltinTests
@@ -20,7 +20,7 @@ Unit tests of the pure library code. Harnesses that need external tools
 (`as`, `gcc`, `objdump`) live in `tests/*.sh` and are run by CI separately.
 -/
 
-open LeanX86Asm.Cli
+open X86Asm.Cli
 
 structure Failure where
   name : String
@@ -78,7 +78,7 @@ def encodingTests : TestM Unit := do
   for f in Encoding.roundTripFailures .quick 1 do check "encoding round trip" false f
 
 section Frames
-open LeanX86Asm LeanX86Asm.Frame
+open X86Asm X86Asm.Frame
 
 def isOk {α : Type} : Except String α → Bool
   | .ok _ => true

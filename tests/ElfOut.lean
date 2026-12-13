@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Elf.Object
+import X86Asm.Elf.Object
 
 /-!
 # Test programs, printed and as direct objects
@@ -15,7 +15,7 @@ objects instead of `as`'s, and `tests/elf/compare.py --pairs` compares every pai
 (PLAN.md, Testing item 8). `ElfOutChecked` has the same for a `CheckedProgram`.
 -/
 
-open LeanX86Asm
+open X86Asm
 
 namespace ElfOut
 

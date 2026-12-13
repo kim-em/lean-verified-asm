@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Call.Varargs
+import X86Asm.Call.Varargs
 import Kraken.X64.PrintATT
 
 /-!
@@ -14,7 +14,7 @@ and reading the generated code). The randomised comparison with GCC is `tests/ca
 
 namespace CallTests
 
-open LeanX86Asm.Call LeanX86Asm.Varargs
+open X86Asm.Call X86Asm.Varargs
 
 open ArgClass in
 def classCases : List (String × CType × List ArgClass) :=

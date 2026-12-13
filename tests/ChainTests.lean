@@ -2,20 +2,20 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Link.Chain
-import LeanX86Asm.Encode.Lower
+import X86Asm.Link.Chain
+import X86Asm.Encode.Lower
 
 /-!
 # Proof-level tests of chaining link code with linked fragments
 
-These are not in `tests/LinkTests.lean`: they need `LeanX86Asm.Link.Chain`, and so
-`LeanX86Asm.Link.Lowering`, whose `rfl` and correctness proofs pin the emitted sequences, so
+These are not in `tests/LinkTests.lean`: they need `X86Asm.Link.Chain`, and so
+`X86Asm.Link.Lowering`, whose `rfl` and correctness proofs pin the emitted sequences, so
 `LinkTests` must not depend on them. With that dependency, a mutation of an emitter
 (`tests/link-mutations.py`) fails to compile before any `#guard` of `LinkTests` runs. They run at
 build time (`lake build ChainTests`).
 -/
 
-open LeanX86Asm
+open X86Asm
 
 /-! ## A GOT load, then a pool load, on a concrete layout
 
@@ -33,7 +33,7 @@ The run falls through to `0x10012` with `v` in `%rax`, `1.0` in the low lane of 
 
 section Chain
 
-open LeanX86Asm.Link LeanX86Asm.Link.LinkModel
+open X86Asm.Link X86Asm.Link.LinkModel
 open Kraken (WellFormedLayout)
 set_option warn.classDefReducibility false
 

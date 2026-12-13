@@ -5,7 +5,7 @@
    must pass; each invalid one passes or fails as `cases.json` says (some are well-formed JSON
    the schema accepts, but the Lean decoder or checker rejects: register widths, symbol
    resolution, encodability, ...).
-2. Runs `lean-x86asm` on every case of `cases.json` with its flags: the exit code and an
+2. Runs `lean-verified-asm` on every case of `cases.json` with its flags: the exit code and an
    expected substring of stderr must match; nothing may be written on failure. On success it
    runs the CLI a second time and compares the outputs byte for byte (determinism), assembles
    the output with `as --fatal-warnings`, and does the case's extra checks: `run` (link with
@@ -24,7 +24,7 @@
 Numbers are read exactly (`decimal.Decimal`, not binary floats), and the schema's `integer`
 accepts an integral decimal (`3.0`, `30e-1`) as the Lean decoder does.
 
-Usage: tests/json/run.py  (from anywhere; needs `lake build lean-x86asm json-gen` first)
+Usage: tests/json/run.py  (from anywhere; needs `lake build lean-verified-asm json-gen` first)
 """
 import decimal, json, os, re, resource, signal, subprocess, sys, tempfile
 
@@ -32,7 +32,7 @@ import jsonschema
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.join(ROOT, "tests", "json")
-CLI = os.path.join(ROOT, ".lake", "build", "bin", "lean-x86asm")
+CLI = os.path.join(ROOT, ".lake", "build", "bin", "lean-verified-asm")
 # `LXA_PEEPHOLE=1`: every case and generated program again with `--peephole` (PLAN, Testing 5).
 EXTRA = ["--peephole"] if os.environ.get("LXA_PEEPHOLE") == "1" else []
 GEN = os.path.join(ROOT, ".lake", "build", "bin", "json-gen")
@@ -235,7 +235,7 @@ def stderr_mismatch(stderr, want, line):
 
 def stderr_selftest():
     """The matcher itself: accepted and rejected synthetic outputs."""
-    s = "lean-x86asm: 1 error(s); no output written"
+    s = "lean-verified-asm: 1 error(s); no output written"
     cases = [
         ("d1\nd2\n" + s + "\n", ["d1", "d2"], s, True),
         ("d1\n" + s + "\n", "d1\n", s, True),         # the match ends its line

@@ -2,15 +2,15 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import LeanX86Asm.Builtin.Spec
+import X86Asm.Builtin.Spec
 import ElfOut
-import LeanX86Asm.Builtin.Float
-import LeanX86Asm.Const.Zero
-import LeanX86Asm.Select.Spec
-import LeanX86Asm.Program.Check
-import LeanX86Asm.Program.CodeModel
-import LeanX86Asm.Check
-import LeanX86Asm.Interface
+import X86Asm.Builtin.Float
+import X86Asm.Const.Zero
+import X86Asm.Select.Spec
+import X86Asm.Program.Check
+import X86Asm.Program.CodeModel
+import X86Asm.Check
+import X86Asm.Interface
 
 /-!
 # Builtins and Select harness: generator
@@ -36,7 +36,7 @@ code-model checker (non-PIC, PIE and PIC) and the instruction checker with the `
 `bmi1` features, and printed with `Program.print`; any error aborts the generator.
 -/
 
-open LeanX86Asm
+open X86Asm
 
 namespace BuiltinsGen
 
