@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-# Released under the MIT licence, see the LICENSE file.
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
 #
 # Compare the atomic blocks with what `gcc -O2 -S` emits for the same C11 operations (gcc as a
 # black box), function by function: the memory accesses of the object (instructions with a

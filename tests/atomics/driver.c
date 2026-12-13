@@ -1,5 +1,6 @@
-/* Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
- * Released under the MIT licence, see the LICENSE file.
+/*
+ * Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+ * Released under the Apache License 2.0; see LICENSE.
  *
  * The atomics harness driver: every function atomics-gen wrote (atomics_table.h) is checked
  * single-threaded against C (the value it returns, the object and the expected slot

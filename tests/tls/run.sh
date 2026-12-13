@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-# Released under the MIT licence, see the LICENSE file.
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
 #
 # TLS harness: tls-gen writes accessors of thread-local variables by `Tls.address` under the
 # nonPic, pie and pic code models (checked by Program.check and Program.checkLink); their models
