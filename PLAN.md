@@ -563,25 +563,30 @@ Intel manual allows)
     (whatever register it names) must branch through the authenticated
     value; a `retaa`/`retab` must find the still-signed value in `x30`
     with `sp` equal to the signing `sp`, since the instruction itself
-    authenticates; and a tail exit must leave the authenticated incoming
-    return address in `x30`, as AAPCS64 requires a tail call to forward
-    it. Exits are classified by their successors, not by opcode: every
-    edge that leaves the function (a `b` or `br`, a fallthrough
-    or taken conditional branch to another function, or an indirect
-    branch whose target the check cannot resolve) is either a return
-    through the authenticated value or a tail call forwarding it in
-    `x30`. A `br` through any other register, or any exit the check
-    cannot classify, means the bit is omitted. It is a syntactic check
+    authenticates; and a tail call must leave the authenticated
+    incoming return address in `x30`, as AAPCS64 requires a tail call to
+    forward it, whatever register it branches through (`br x16` to the
+    callee is fine). Transfers are classified by their successors, not
+    by opcode. A `bl`/`blr` is an ordinary call: the check follows its
+    continuation and doesn't treat it as an exit. Every other transfer
+    that leaves the current invocation (a `b` or `br` to another
+    function, a fallthrough or taken conditional branch into another
+    function, or an indirect branch whose target it cannot resolve) must
+    be shown to be either a return through the authenticated value or a
+    tail call forwarding it in `x30`. Any exit the check cannot
+    classify this way means the bit is omitted. It is a syntactic check
     over the function's control flow, like the SHSTK check on x86-64.
+    When a bit's condition fails, the bit is omitted (signing without
+    the PAC bit is allowed) and the checker reports why;
   - FEAT_PAuth_LR's second modifier is outside what the PAC bit can
     guarantee: the bit doesn't encode it, and an external callee could
     leave `PSTATE.PACM` set. `--pac-ret` therefore has as part of its
     target environment that `PSTATE.PACM` is clear at function entry
     and after every external call returns. This is an assumption about
     the platform, not something the checker establishes; the library
-    never sets PACM, and `docs/ASM.md` and the `--pac-ret` documentation
-    state the assumption; Otherwise the bit is omitted
-    (signing without the bit is allowed) and the checker reports why;
+    never sets PACM, and `docs/ASM.md` and the `--pac-ret`
+    documentation state it. The frame contracts carry it explicitly
+    (see *Frames on AArch64*);
   - PIC and PIE output never needs text relocations.
 - **Debug information.** CFI is derived from the frame description (see
   *Frames*). `.file`/`.loc` line information is optional per instruction,
@@ -688,7 +693,10 @@ the scratch registers it is given, plus the ones its specification names.
   authentication, keeping the AADWARF64 return-address state exact at
   every instruction.
 - `Frame.enter`/`Frame.leave` refine `AAPCS64` call and return
-  predicates through a frame invariant, as on x86-64.
+  predicates through a frame invariant, as on x86-64. Under `--pac-ret`
+  their contracts have `PSTATE.PACM` clear at the signing and at the
+  authentication, and the external-call assumptions inside the body
+  preserve it, so the proof doesn't rely on restoring `sp` alone.
 
 **Calls and varargs** (on x86-64; *Calls and varargs on AArch64* below)
 - **Shared classifier.** `Call.classify` applies the System V argument
@@ -1595,8 +1603,9 @@ work in other repositories, so they take priority within its plan.
 14. **AArch64 proof feasibility and Kraken groundwork.**
     - The three AArch64 feasibility theorems (see *Proofs*).
     - On the Kraken fork: the missing addressing modes, `brk`/`udf`, the
-      BTI and PAC hints, `TPIDR_EL0` and `mrs`, and the `AAPCS64`
-      contract's stack arguments.
+      BTI and PAC hints, the `PAUTH` authenticated returns `retaa` and
+      `retab`, `TPIDR_EL0` and `mrs`, and the `AAPCS64` contract's stack
+      arguments.
 15. **AArch64 integer instructions, encoding and interface.**
     - The AArch64 encoder, decoder and checker over the integer
       instructions of *AArch64: instructions* other than the atomics
