@@ -8,6 +8,7 @@ import LeanX86Asm.Program.LandingPads
 import LeanX86Asm.Json.Program
 import LeanX86Asm.Program.Hardening
 import LeanX86Asm.Frame.Code
+import LeanX86Asm.Peephole.Pass
 
 /-!
 # The phase-safe API
@@ -15,7 +16,8 @@ import LeanX86Asm.Frame.Code
 ```
 check : Target → Program x86_64 → Except (Array Error) CheckedProgram
 print : CheckedProgram → String
-emit  : Target → Program x86_64 → Except (Array Error) String
+emit  : Target → Program x86_64 → (peephole : Bool := false) → Except (Array Error) String
+peephole : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgram
 ```
 
 A `Target` says what the output is for: the code model, the enabled CPU features, CET, and
@@ -398,15 +400,50 @@ for the failure call. -/
 def Target.fnOptions (t : Target) : Frame.FnOptions :=
   { endbr := t.cet, codeModel := t.codeModel }
 
-/-- `check`, then `print`. -/
-def emit (t : Target) (p : Program x86_64) : Except (Array Error) String :=
-  print <$> check t p
+/-! ## The peephole pass -/
+
+open Interface in
+/-- **Code whose numeric address escapes**, which the peephole pass refuses to change (it would
+change the distances between instructions): an unnamed code address (`unnamedCodeAddresses`: a
+literal `%rip` displacement, `label + k` into code, a PC-relative data word into code other than
+a jump-table entry, a tracked branch through a numeric address), a branch to a numeric offset
+from the instruction (`jmp .+k`), or a difference of labels one of which is in code (in an
+operand or a data word). -/
+def peepholeEscapes (p : Program x86_64) : Bool :=
+  let code := codeLabels p
+  let codeDiff := fun ((a, b) : Kraken.Label × Kraken.Label) => code.contains a || code.contains b
+  !(unnamedCodeAddresses p).isEmpty ||
+  p.sections.any fun s => s.items.any fun
+    | .kraken (.instr i) =>
+      ((X86.instrConsts i).any fun (c, e) =>
+        c matches .branch && !(e matches .sub _ .after_current_instruction)) ||
+      (X86.instrDiffs i).any codeDiff
+    | .kraken (.word n e) => match X86.wordShape n e with
+      | some (.diff a b) => codeDiff (a, b)
+      | _ => false
+    | _ => false
+
+/-- **The peephole pass** (`--peephole`; `docs/ASM.md`, "The peephole pass"): the program with
+every code chunk optimised (`Peephole.optimiseProgram`), checked again for the same target. The
+program is returned unchanged when code addresses escape (`peepholeEscapes`) or when the
+optimised program does not pass `check` (a rewrite can, for instance, change the shape the
+stack-protector check looks for). -/
+def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram :=
+  if peepholeEscapes c.program then c else
+  match check c.target (Peephole.optimiseProgram cfg c.program) with
+  | .ok c' => c'
+  | .error _ => c
+
+/-- `check`, then `print` (after the peephole pass under `peephole`). -/
+def emit (t : Target) (p : Program x86_64) (peephole : Bool := false) :
+    Except (Array Error) String :=
+  (fun c => print (if peephole then LeanX86Asm.peephole c else c)) <$> check t p
 
 /-- Decode JSON text, then `emit`. Decoding errors are a single message. -/
-def emitJson (t : Target) (s : String) : Except (Array String) String :=
+def emitJson (t : Target) (s : String) (peephole : Bool := false) : Except (Array String) String :=
   match Program.fromJsonString s with
   | .error e => .error #[e]
-  | .ok p => match emit t p with
+  | .ok p => match emit t p peephole with
     | .ok out => .ok out
     | .error es => .error (es.map toString)
 
@@ -427,6 +464,33 @@ theorem check_ok {t : Target} {p : Program x86_64} {c : CheckedProgram} (h : che
   split at h
   · cases h; exact ⟨rfl, rfl⟩
   · cases h
+
+/-- The pass keeps the target. -/
+theorem peephole_target (c : CheckedProgram) (cfg : Peephole.Config) :
+    (peephole c cfg).target = c.target := by
+  unfold peephole
+  split
+  · rfl
+  · split
+    · rename_i hc
+      exact (check_ok hc).1
+    · rfl
+
+/-- The pass returns the program, or the program optimised chunk by chunk, when no code address
+escapes: each chunk's Kraken program is then the input's or a checked plan's output
+(`Peephole.optimiseChunk_spec`), which refines it (`Peephole.refines`). -/
+theorem peephole_program (c : CheckedProgram) (cfg : Peephole.Config) :
+    (peephole c cfg).program = c.program ∨
+      (peepholeEscapes c.program = false ∧
+        (peephole c cfg).program = Peephole.optimiseProgram cfg c.program) := by
+  unfold peephole
+  split
+  · exact .inl rfl
+  · split
+    · rename_i hne _ _ hc
+      exact .inr ⟨Bool.eq_false_iff.mpr hne, (check_ok hc).2⟩
+    · exact .inl rfl
+
 
 namespace CheckedProgram
 

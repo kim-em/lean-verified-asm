@@ -13,7 +13,7 @@
   {"file": "valid/pic.json", "flags": ["--pie"]},
   {"file": "valid/numbers.json", "flags": []},
   {"file": "valid/jrcxz.json", "flags": []},
-  {"file": "valid/hello.json", "flags": ["--peephole"], "exit": 2, "stderr": "not yet supported: --peephole"},
+  {"file": "valid/hello.json", "flags": ["--peephole"], "run": {"link": ["-no-pie"], "stdout": "hello, world\n"}},
   {"file": "valid/hello.json", "flags": ["--emit=obj"], "exit": 2, "stderr": "not yet supported: --emit=obj"},
   {"file": "valid/hello.json", "flags": ["--stack-protector"], "exit": 4, "stderr": "under --stack-protector, ret without a stack-protector canary check (the canary saved in the frame, compared with %fs:0x28, jne to __stack_chk_fail) before it"},
   {"file": "valid/protected.json", "flags": ["--stack-protector"]},

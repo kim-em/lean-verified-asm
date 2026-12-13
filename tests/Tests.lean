@@ -10,6 +10,7 @@ import BlockTests
 import HardeningTests
 import BlockInvariantsTests
 import JsonTests
+import PeepholeTests
 
 /-!
 # Test driver (`lake test`)
@@ -233,9 +234,10 @@ def main : IO UInt32 := do
   let ((), blockFailures) ← BlockTests.run.run #[]
   let ((), hardeningFailures) ← HardeningTests.run.run #[]
   let ((), invariantFailures) ← BlockInvariantsTests.run.run #[]
+  let ((), peepholeFailures) ← PeepholeTests.run.run #[]
   let failures := failures ++
     (callFailures ++ builtinFailures ++ blockFailures ++ hardeningFailures ++
-      invariantFailures).map
+      invariantFailures ++ peepholeFailures).map
       ({ name := ·, msg := "" }) ++
     (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray
   for f in failures do

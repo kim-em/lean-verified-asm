@@ -15,13 +15,15 @@ lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
 ```
 
 Reads a program in the JSON format (`docs/ASM.md`, "JSON"), checks it for the target the
-options describe (`LeanX86Asm.check`), and writes GNU `as` source (`LeanX86Asm.print`).
+options describe (`LeanX86Asm.check`), runs the peephole pass under `--peephole`
+(`LeanX86Asm.peephole`; `docs/ASM.md`, "The peephole pass"), and writes GNU `as` source
+(`LeanX86Asm.print`).
 
 Exit codes (`ExitCode`):
 
 * 0: success; the output file is written;
 * 1: bad command line, or the input cannot be read;
-* 2: an option that is not supported yet (`--peephole`, `--emit=obj`);
+* 2: an option that is not supported yet (`--emit=obj`);
 * 3: the input is not UTF-8, not valid JSON, or not a valid program (including an unknown
   format version);
 * 4: the program is rejected by the checker; every error is printed (under `--stack-protector`
@@ -48,7 +50,6 @@ def ExitCode.toUInt32 : ExitCode → UInt32
 
 /-- The options that are parsed but not supported yet, with why. -/
 def unsupportedOptions (o : Options) : List String :=
-  (if o.peephole then ["--peephole: the peephole pass is milestone 9"] else []) ++
   (if o.emit == .obj then ["--emit=obj: direct ELF output is milestone 12"] else [])
 
 /-- The target the options describe. -/
@@ -98,7 +99,7 @@ def run (args : List String) : IO ExitCode := do
         return .rejected
       | .ok c =>
         try
-          writeOutput opts.output (print c)
+          writeOutput opts.output (print (if opts.peephole then peephole c else c))
           return .ok
         catch e =>
           IO.eprintln s!"lean-x86asm: cannot write '{opts.output}': {e}"

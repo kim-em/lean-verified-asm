@@ -147,3 +147,7 @@ srcDir = "tests"
 name = "hardening-gen"
 root = "HardeningGen"
 srcDir = "tests"
+
+[[lean_lib]]
+name = "PeepholeTests"
+srcDir = "tests"
