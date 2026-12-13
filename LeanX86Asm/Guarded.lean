@@ -51,9 +51,24 @@ theorem noCalls_append (p q : _root_.Program) :
     noCalls (p ++ q) = (noCalls p && noCalls q) := by
   simp [noCalls, List.all_append]
 
-/-- If the instruction executed at `st` (in `e`) is a `call`, then `A` holds. -/
+/-- If a directive executed at `st` (in `e`) is a `call`, then `A` holds. Every directive at
+`st.pc` counts, whatever its recorded size: `Directives.interp` executes an instruction even when
+a raw `Executable` records it with size zero. -/
 def CallGuard (A : MachineData → Prop) (e : Executable) (st : MachineState) : Prop :=
-  ∀ c ∈ e.directivesAtAddress st.pc, 0 < c.size → isCall c.directive = true → A st.data
+  ∀ c ∈ e.directivesAtAddress st.pc, isCall c.directive = true → A st.data
+
+/-- In a laid-out program, a zero-size directive is not a `call` (instructions have positive
+size). -/
+theorem isCall_eq_false_of_size_zero (p : _root_.Program) [l : Layout p] {a : Int64}
+    {c : Kraken.Sized (Kraken.Directive Instr ConstExpr)}
+    (hc : c ∈ p.toExecutable.directivesAtAddress a) (hz : c.size = 0) :
+    isCall c.directive = false := by
+  obtain ⟨i, rfl, -⟩ := Kraken.Program.mem_directivesAtAddress p hc
+  simp only [Kraken.Layout.size, List.getElem?_eq_getElem i.isLt] at hz ⊢
+  generalize p[i] = d at hz ⊢
+  cases d with
+  | instr _ => exact absurd hz (Nat.ne_of_gt (l.instrSize_pos i))
+  | _ => rfl
 
 /-- A step of `e` from `st`, which must satisfy the call guard. -/
 def gstep (A : MachineData → Prop) (e : Executable) (st : MachineState)
@@ -78,7 +93,7 @@ theorem GEventually.of_noCalls {p : _root_.Program} [Layout p] (hn : noCalls p =
     (A : MachineData → Prop) {post : MachineState → Prop} {init : MachineState}
     (h : Eventually (step1 p.toExecutable) post init) :
     Eventually (gstep A p.toExecutable) post init := by
-  refine Eventually.mono_trans (fun st P hs => ⟨fun c hc _ hcall => ?_, hs⟩) h
+  refine Eventually.mono_trans (fun st P hs => ⟨fun c hc hcall => ?_, hs⟩) h
   obtain ⟨i, rfl, -⟩ := Kraken.Program.mem_directivesAtAddress p hc
   have := List.all_eq_true.mp hn _ (List.getElem_mem i.isLt)
   simp_all
@@ -98,12 +113,13 @@ theorem GEventually.mono_of_zeroSizePrefix {p q : _root_.Program} [Layout p] [La
   | step s mid_p hstep _ ih =>
     obtain ⟨hg, hstep⟩ := hstep
     by_cases hpc : Kraken.Program.ContainsAddr p s.pc
-    · refine .step s mid_p ⟨fun c hc hsz hcall => ?_, ?_⟩ ih
-      · obtain ⟨pre, hpre, hz⟩ := hdirs s.pc hpc
+    · refine .step s mid_p ⟨fun c hc hcall => ?_, ?_⟩ ih
+      · have hc0 := hc
+        obtain ⟨pre, hpre, hz⟩ := hdirs s.pc hpc
         rw [hpre] at hc
         rcases List.mem_append.mp hc with hc | hc
-        · exact absurd (hz c hc) (Nat.pos_iff_ne_zero.mp hsz)
-        · exact hg c hc hsz hcall
+        · exact absurd hcall (by rw [isCall_eq_false_of_size_zero q hc0 (hz c hc)]; decide)
+        · exact hg c hc hcall
       · dsimp only [step1, Executable.step] at hstep ⊢
         rw [toExecutable_resolver] at hstep ⊢
         rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix (hdirs s.pc hpc),
@@ -402,11 +418,12 @@ theorem geventually_of_interp {p : _root_.Program} [l : WellFormedLayout p]
     simpa [hsucc, hsize, inert_of_size_zero hd hsize, Kraken.Effects.All] using h
   | n + 1 =>
     have hz := Kraken.Program.directivesAtAddress_addrOf p hd (by omega)
-    refine .step _ post ⟨fun c hc' hsz hcall => ?_, ?_⟩ fun _ => .done _
-    · obtain ⟨pre, hpre, hz0⟩ := hz
+    refine .step _ post ⟨fun c hc' hcall => ?_, ?_⟩ fun _ => .done _
+    · have hc0 := hc'
+      obtain ⟨pre, hpre, hz0⟩ := hz
       rw [hpre] at hc'
       rcases List.mem_append.mp hc' with hc' | hc'
-      · exact absurd (hz0 c hc') (Nat.pos_iff_ne_zero.mp hsz)
+      · exact absurd hcall (by rw [isCall_eq_false_of_size_zero p hc0 (hz0 c hc')]; decide)
       · rw [List.mem_singleton] at hc'
         subst hc'
         exact hA hcall
@@ -424,7 +441,9 @@ is `gstep A e` restricted to states where `stop` does not hold, so in
 `Eventually (gstepUntil A e stop) post init` no step is taken from a `stop` state: when `post`
 implies `stop`, `post` holds at the *first* `stop` state of every run. For a callee, `stop` is
 "back at the return address, with `%rsp` just above the return-address slot" (`Returned`), which
-a nested activation running the same code, at a lower `%rsp`, does not satisfy. -/
+a nested activation running the same code, at a lower `%rsp`, does not satisfy. Neither does a
+jump to the return address at some other `%rsp`, so the first `Returned` state need not be the
+first transfer back to the caller. -/
 
 /-- A guarded step from a state where `stop` does not hold. -/
 def gstepUntil (A : MachineData → Prop) (e : Executable) (stop : MachineState → Prop)
@@ -450,12 +469,13 @@ theorem GEventually.until_of_sub {p W : _root_.Program} {_ : Layout p} {_ : Layo
   | step s mid_p hstep _ ih =>
     obtain ⟨hg, hstep⟩ := hstep
     by_cases hpc : Kraken.Program.ContainsAddr p s.pc
-    · refine .step s mid_p ⟨hstop s hpc, fun c hc hsz hcall => ?_, ?_⟩ ih
-      · obtain ⟨pre, hpre, hz⟩ := hsub.dirs s.pc hpc
+    · refine .step s mid_p ⟨hstop s hpc, fun c hc hcall => ?_, ?_⟩ ih
+      · have hc0 := hc
+        obtain ⟨pre, hpre, hz⟩ := hsub.dirs s.pc hpc
         rw [hpre] at hc
         rcases List.mem_append.mp hc with hc | hc
-        · exact absurd (hz c hc) (Nat.pos_iff_ne_zero.mp hsz)
-        · exact hg c hc hsz hcall
+        · exact absurd hcall (by rw [isCall_eq_false_of_size_zero W hc0 (hz c hc)]; decide)
+        · exact hg c hc hcall
       · dsimp only [step1, Executable.step] at hstep ⊢
         rw [toExecutable_resolver] at hstep ⊢
         rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix (hsub.dirs s.pc hpc),
@@ -496,11 +516,12 @@ theorem geventuallyUntil_of_interp {p : _root_.Program} [l : WellFormedLayout p]
     simpa [hsucc, hsize, inert_of_size_zero hd hsize, Kraken.Effects.All] using h
   | n + 1 =>
     have hz := Kraken.Program.directivesAtAddress_addrOf p hd (by omega)
-    refine .step _ post ⟨hs, fun c hc' hsz hcall => ?_, ?_⟩ fun _ => .done _
-    · obtain ⟨pre, hpre, hz0⟩ := hz
+    refine .step _ post ⟨hs, fun c hc' hcall => ?_, ?_⟩ fun _ => .done _
+    · have hc0 := hc'
+      obtain ⟨pre, hpre, hz0⟩ := hz
       rw [hpre] at hc'
       rcases List.mem_append.mp hc' with hc' | hc'
-      · exact absurd (hz0 c hc') (Nat.pos_iff_ne_zero.mp hsz)
+      · exact absurd hcall (by rw [isCall_eq_false_of_size_zero p hc0 (hz0 c hc')]; decide)
       · rw [List.mem_singleton] at hc'
         subst hc'
         exact hA hcall

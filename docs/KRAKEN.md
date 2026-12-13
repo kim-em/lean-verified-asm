@@ -150,8 +150,8 @@ The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_e
 15. `bv_omega` is very slow, or never terminates, on goals with several `BitVec.ofNat` sums. The
     workaround is `simp only [BitVec.ofNat_add]` and then `grind`.
 16. The stack separation logic (`Reserve`/`Owned`) has no form for a reservation of
-    statically unknown size: realignment by `andq $-A, %rsp` consumes between 0 and `A - 16`
-    bytes, and a dynamic allocation a run-time amount. `tailrec_loop` exists for the probe
+    statically unknown size: realignment by `andq $-A, %rsp` consumes up to `A - 8` bytes
+    (even number of saves) or `A - 16` (odd; `FrameConfig.realignMax`), and a dynamic allocation a run-time amount. `tailrec_loop` exists for the probe
     loop, but a frame invariant over such a reservation is still to be designed. So realigned
     and dynamic frames are not verified yet (milestone 8).
 17. `kstep` logs a `BEGIN/END KSTEP` info message per use, which floods the build output.
@@ -172,5 +172,6 @@ The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_e
     "eventually back at `ra'` with `SysV.Ret`" can be met by a later return to `ra'` after
     the caller's code has run again. `Guarded.lean` adds `gstepUntil` (a guarded run that
     must not pass a stop condition before it ends), and callee contracts here stop at the
-    first return to `ra'` at the caller's `%rsp + 8` (`Returned`). Kraken has no lemma that
+    first state at `ra'` with the caller's `%rsp + 8` (`Returned`; a jump to `ra'` at another
+    `%rsp` does not stop the run). Kraken has no lemma that
     steps a `ret` under such a run. `ret_stepUntil` here builds one.

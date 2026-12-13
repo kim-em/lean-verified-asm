@@ -108,7 +108,7 @@ theorem reload_spec {_ : WellFormedLayout reload} (A : BitVec 64) (v : UInt64) (
 
 /-- `frames_ex_helper` (just `ret`), run in a whole program `[] ++ (fnProg cfg body ++ helper)`:
 from any state just after a call with return address `ra'`, it returns there with `SysV.Ret`,
-for any reservation `n` and rest of memory `F`, and the run stops at that first return. -/
+for any reservation `n` and rest of memory `F`, and the run stops at that return (the first state matching `Returned`). -/
 theorem helper_spec (cfg : FrameConfig) (body : _root_.Program)
     [l : WellFormedLayout ([] ++ (fnProg cfg body ++ helper))] (n : Nat) (F : Mem 64 → Prop)
     (ra' : Int64) (s : MachineData) (hs : SysV.Call n F ra' s) :

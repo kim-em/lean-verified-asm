@@ -74,7 +74,8 @@
     `LeanX86Asm.Guarded`): the procedure inside a whole program (with the procedures it
     calls), for any body with a guarded run (`GRun`) from the frame invariant to the frame
     invariant. Calls go through `call_rule`, against the callee's contract in the whole
-    program up to its first return, with live slot contents `FrameInvS` carried across;
+    program up to the first state at the return address with the post-return `%rsp`
+    (`Returned`; not necessarily the first transfer back to the caller), with live slot contents `FrameInvS` carried across;
     direct, register and memory-indirect targets are covered. Every `call` executed has
     `%rsp ≡ 0 (mod 16)`. `function_correct_calls` is the form for bodies built from
     call-free segments and calls (`PartsSpec`). `LeanX86Asm.Frame.CallExample` proves a

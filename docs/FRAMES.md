@@ -80,7 +80,14 @@ Proved layout theorems (all for any `cfg`):
   `%rsp ≡ 8 (mod 16)` gives a 16-aligned slot base.
 - `redZone_fits`: the red zone is used only by leaves, and only when `frameSize ≤ 128`.
 - `rz_base_aligned`: in the red zone, the slot base is aligned to the largest slot alignment.
-- `static_small`: a static frame is less than a page.
+- `static_small`: a static frame's `frameSize` is less than a page. That bounds the allocation
+  below the saves only, not `frameBytes`: a non-leaf with a 4080-byte slot and six saves has
+  `frameSize = 4088` and is static, but needs 4136 bytes below the return address.
+- `realignGap_le`, `realignGap_max`: from an entry `%rsp ≡ 8 (mod 16)`, the realignment skips
+  at most `realignMax` bytes, and some entry `%rsp` reaches it. With `A` the largest slot
+  alignment, that is `A - 8` for an even number of saves (`%rsp ≡ 8 (mod 16)` after them; a
+  4096-aligned frame saving `%rbp` and `%rbx` can lose 4088 bytes) and `A - 16` for an odd one.
+  A realigned frame needs `frameBytes + realignMax` below the return address.
 - `outgoing_first`: the first outgoing-argument slot is at offset 0.
 
 ## Code and CFI (`LeanX86Asm.Frame.Code`)
@@ -182,8 +189,9 @@ covers them now. `e` is the stack the body reserves for callees. `hd` requires
 - `enter_spec`: `FragmentSpec enterProg (s = t ∧ SysV.Call (frameBytes + e) R ra s)
   (FrameInv cfg e R ra t s' ∧ enterClobbers.Agree s s')`.
 - `leave_spec`: `FragmentSpec leaveProg (FrameInv cfg e R ra t) (AfterLeave cfg e R ra t s' ∧
-  leaveClobbers.Agree s s')`. `AfterLeave` means `%rsp = E`, every callee-saved register and DF
-  as on entry, and memory `RetCell ra E ⋆ Reserve (frameBytes + e) E ⋆ R`.
+  leaveClobbers.Agree s s')`. `AfterLeave` means `%rsp = E`, every callee-saved register as on
+  entry, DF clear (not the entry DF: `FrameInv` does not constrain the entry state's DF, and
+  the two agree when the run starts from `SysV.Call`), and memory `RetCell ra E ⋆ Reserve (frameBytes + e) E ⋆ R`.
 - `ret_spec` takes `AfterLeave`'s shape to the return address.
 - `function_correct`: fix the entry state `t`. Assume a label-closed `body` with
   `FragmentSpec body (FrameInv R ∧ enterClobbers.Agree t) (FrameInv R' ∧ Q t)` for that `t`,
@@ -195,8 +203,8 @@ covers them now. `e` is the stack the body reserves for callees. `hd` requires
 - `FrameInv.rsp_aligned`: in a non-leaf, `%rsp % 16 = 0` in every frame-invariant state.
 - The call rule:
   - `FrameInv.call_entry`: the state just after a `call` from a frame-invariant state satisfies
-    the callee's `SysV.Call (e - 8) (FrameMem …) ra'`. This includes `EntryAligned`, and the
-    frame itself is the callee's untouched rest of memory.
+    the callee's `SysV.Call (e - 8) (FrameMem …) ra'`. This includes `EntryAligned`; the frame
+    is part of the rest of memory `FrameMem …` in the callee's precondition.
   - `FrameInv.of_ret`: the callee's `SysV.Ret` gives back the frame invariant, with the
     callee's update `R'` of the rest of memory.
 - Live slots across calls: `FrameInvS cfg e S R ra t s` is the frame invariant with a
@@ -204,10 +212,12 @@ covers them now. `e` is the stack the body reserves for callees. `hd` requires
   (`FrameInv` is the instance `S = Owned frameSize B`, by `rfl`: `frameInv_eq`). `S` is
   typically `Owned k B ⋆ L`: the first `k` bytes the writable outgoing-argument area, `L` the
   contents of the live spills and locals. `FrameInvS.call_entry` hands the frame, `S` included,
-  to the callee as `FrameMemS cfg S R ra t`, the memory its `SysV.Call` must leave alone, and
-  `FrameInvS.of_ret` takes the callee's `SysV.Ret … (FrameMemS cfg S' R' ra t)` back to
-  `FrameInvS cfg e S' R'`. So a callee whose contract preserves the rest of memory preserves
-  `L`. `FrameInvS.toFrameInv` forgets the contents (given `S ⊢ Owned frameSize B`).
+  to the callee as part of `FrameMemS cfg S R ra t` in its `SysV.Call`, and `FrameInvS.of_ret`
+  takes the callee's `SysV.Ret … (FrameMemS cfg S' R' ra t)` back to `FrameInvS cfg e S' R'`.
+  These carry predicates, not bytes: the rule does not require the callee to leave the slot
+  bytes alone. Even with `S' = S`, `Owned k B` lets it write the first `k` bytes, and a precise
+  `L` only says that the specified contents are there again at the return. So `L` is preserved
+  exactly when the callee's contract gives `S` back. `FrameInvS.toFrameInv` forgets the contents (given `S ⊢ Owned frameSize B`).
 - `enterVerified` and `leaveVerified` package these as `Verified FrameGhost` fragments.
 
 **Calls in the whole program, aligned (`LeanX86Asm.Frame.Body`, `LeanX86Asm.Guarded`).**
@@ -243,11 +253,17 @@ it calls, and constrains every `call` executed:
   satisfying its `SysV.Call (e - 8) (FrameMemS cfg S R ra t) ra'`, to its `SysV.Ret` with
   `FrameMemS cfg S' R' ra t`), the call is a `GRun` from `addrOf j` to `ra'`, ending in
   `FrameInvS cfg e S' R'`. The call itself is aligned (`FrameInvS.rsp_aligned`).
-- The callee's contract holds at its *first* return. It is a `gstepUntil` run with the stop
-  condition `Returned ra' s'`: `pc = ra'` with `%rsp` 8 above the call's `%rsp`. The run
-  ends, with the contract's post, before it ever reaches such a state, so it cannot pass the
-  real return and finish at a later one. A recursive activation returning to `ra'` at a lower
-  `%rsp` does not stop it. `ret_stepUntil` steps a `ret` under such a run.
+- The callee's contract holds at the first state matching `Returned ra' s'`. It is a
+  `gstepUntil` run with that stop condition: `pc = ra'` with `%rsp` 8 above the call's `%rsp`.
+  The run ends, with the contract's post, before it ever reaches such a state, so it cannot
+  pass such a state and finish at a later one. A recursive activation returning to `ra'` at a
+  lower `%rsp` does not stop it. This is not "the first transfer back to the caller": a callee
+  that jumps to `ra'` with some other `%rsp` does not stop the run, which may go on through
+  the caller's continuation and meet the contract at a later state matching `Returned`, after
+  `%rsp` has been repaired. Ruling that out would need the guard to require the expected `%rsp`
+  at every transfer to `ra'`, and every callee proof to show that it never reaches `ra'`
+  before its `ret` (address disjointness of the callee's code and the continuation); that is
+  left for milestone 8. `ret_stepUntil` steps a `ret` under such a run.
 - A structured body is a `List BodyPart`. A `.seg p` part is label-closed code with no calls
   (`BodyPart.ok` checks both). A `.call target` part is a single `call`: `Frame.callLabel f`
   for `call f`, `Frame.call target` in general. `calls_in_call_parts`: if every part is `ok`,

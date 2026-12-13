@@ -36,7 +36,10 @@ Proved here (all for every configuration):
 * `redZone_fits`: in the red zone the frame takes at most 128 bytes below `%rsp`, and only leaf
   functions use it; the frame there is the exact aligned extent of the slots (`rzSize`), and its
   base is aligned to the largest slot alignment (`rz_base_aligned`);
-* `static_small`: a static frame is below one page (`probeInterval`), so it needs no probes.
+* `static_small`: a static frame's `frameSize` (the allocation below the saves, not
+  `frameBytes`) is below one page (`probeInterval`), so it needs no probes;
+* `realignGap_le`, `realignGap_max`: the realignment skips at most `realignMax` bytes
+  (`A - 8` with an even number of saves, `A - 16` with an odd one), and that is reached.
 -/
 
 @[expose] public section
@@ -223,8 +226,16 @@ def allocates : Bool := !cfg.useRedZone && cfg.frameSize != 0
 
 /-- The stack the frame needs below the return address (its part of `SysV.Call`'s
 reservation; a non-leaf function also needs its callees'). Over-aligned frames need up to
-`2 ^ maxLog2Align - 16` more for the realignment, and dynamic areas their allocations. -/
+`realignMax` more for the realignment, and dynamic areas their allocations. -/
 def frameBytes : Nat := 8 * cfg.saves + cfg.frameSize
+
+/-- The most stack the realignment can skip (`andq $-A, %rsp` after the saves, with
+`A = 2 ^ maxLog2Align`). At entry `%rsp ≡ 8 (mod 16)`, so after `saves` pushes `%rsp` is
+`8 (mod 16)` when `saves` is even and `0 (mod 16)` when it is odd: the gap is at most `A - 8`
+or `A - 16` (`realignGap_le`), and the bound is reached (`realignGap_max`). Zero without
+realignment. -/
+def realignMax : Nat :=
+  if cfg.realign then 2 ^ cfg.maxLog2Align - (if cfg.saves % 2 = 0 then 8 else 16) else 0
 
 /-- No dynamic area, no realignment, and a frame below one page (so the prologue needs no
 probes): `%rsp` in the body is a fixed offset from the CFA, and the prologue and epilogue are
@@ -397,10 +408,44 @@ theorem rz_base_aligned (h : cfg.useRedZone = true) {E : Nat} (hE : E % 16 = 8)
     at this
   exact Nat.mod_eq_zero_of_dvd this
 
-/-- **Static frames need no probes**: they are below one page. -/
+/-- **Static frames need no probes**: their allocation (`frameSize`, which excludes the register
+saves) is below one page. -/
 theorem static_small (h : cfg.static = true) : cfg.frameSize < probeInterval := by
   simp only [static, Bool.and_eq_true, decide_eq_true_eq] at h
   exact h.2
+
+theorem realign_pow (h : cfg.realign = true) :
+    32 ≤ 2 ^ cfg.maxLog2Align ∧ 2 ^ cfg.maxLog2Align % 16 = 0 := by
+  simp only [realign, overAligned, decide_eq_true_eq] at h
+  obtain ⟨k, hk⟩ : ∃ k, cfg.maxLog2Align = k + 5 := ⟨cfg.maxLog2Align - 5, by omega⟩
+  rw [hk, Nat.pow_add]
+  have := Nat.two_pow_pos k
+  constructor <;> omega
+
+/-- **The realignment gap is at most `realignMax`**: from any entry `%rsp` `E ≡ 8 (mod 16)`,
+the `andq` after the saves skips at most `realignMax` bytes. -/
+theorem realignGap_le (h : cfg.realign = true) (E : Nat) (hE : E % 16 = 8)
+    (hs : 8 * cfg.saves ≤ E) : (E - 8 * cfg.saves) % 2 ^ cfg.maxLog2Align ≤ cfg.realignMax := by
+  obtain ⟨h32, h16⟩ := cfg.realign_pow h
+  have hlt := Nat.mod_lt (E - 8 * cfg.saves) (show 0 < 2 ^ cfg.maxLog2Align by omega)
+  have hmod : (E - 8 * cfg.saves) % 2 ^ cfg.maxLog2Align % 16 = (E - 8 * cfg.saves) % 16 :=
+    Nat.mod_mod_of_dvd _ (Nat.dvd_of_mod_eq_zero h16)
+  simp only [realignMax, h, ite_true]
+  split <;> omega
+
+/-- **`realignMax` is reached**: some entry `%rsp` loses exactly `realignMax` bytes. -/
+theorem realignGap_max (h : cfg.realign = true) :
+    ∃ E, E % 16 = 8 ∧ 8 * cfg.saves ≤ E ∧
+      (E - 8 * cfg.saves) % 2 ^ cfg.maxLog2Align = cfg.realignMax := by
+  obtain ⟨h32, h16⟩ := cfg.realign_pow h
+  refine ⟨8 * cfg.saves + 2 ^ cfg.maxLog2Align + cfg.realignMax, ?_, by omega, ?_⟩ <;>
+    simp only [realignMax, h, ite_true]
+  · split <;> omega
+  · rw [show 8 * cfg.saves + 2 ^ cfg.maxLog2Align +
+        (2 ^ cfg.maxLog2Align - if cfg.saves % 2 = 0 then 8 else 16) - 8 * cfg.saves =
+        (2 ^ cfg.maxLog2Align - if cfg.saves % 2 = 0 then 8 else 16) + 2 ^ cfg.maxLog2Align * 1
+        by split <;> omega, Nat.add_mul_mod_self_left]
+    exact Nat.mod_eq_of_lt (by split <;> omega)
 
 /-- **Outgoing arguments at the bottom.** The first outgoing-argument slot is at offset 0. -/
 theorem outgoing_first {i : Nat}
