@@ -9,6 +9,13 @@
  *     alignment, %rsp after each release against an independent copy) pass;
  *   - the helpers frames_helper0..4 (taking exactly 0..4 stack arguments) are reached the
  *     expected number of times, with a 16-byte aligned stack and the expected stack arguments;
+ *   - functions with an early epilogue run again with frames_zero set, so the early return is
+ *     taken: before any helper call or trap, with the callee-saved registers and %rsp
+ *     restored;
+ *   - the first run of each case is on the main stack with the SIGILL handler on that stack
+ *     too, so the kernel writes its signal frame just below the 128-byte red zone: a red-zone
+ *     frame whose slots survive the trap is really outside the signal frame. The probe runs
+ *     use an alternate signal stack;
  *   - _Unwind_Backtrace unwinds through the generated function into frames_call (with the
  *     callee-saved registers recovered there through the generated CFI) and on to main, both
  *     from frames_helper and from a SIGILL handler for the generated `ud2` traps (so leaf and
@@ -40,6 +47,7 @@ struct frames_case {
   void (*fn)(void);
   int calls;
   int traps;
+  int early; /* has an early epilogue, taken when frames_zero is set */
 };
 #include "frames_cases.h"
 
@@ -168,7 +176,7 @@ static void run_case(int i, uint64_t *out) {
   frames_call(frames_cases[i].fn, cur_vals, out);
 }
 
-static void check_case(int i, const uint64_t *out, const char *mode) {
+static void check_case_n(int i, const uint64_t *out, const char *mode, int calls, int traps) {
   for (int r = 0; r < 6; r++)
     if (out[r] != cur_vals[r]) {
       printf("case %d%s: callee-saved register (dwarf %d) not preserved\n", i, mode,
@@ -179,15 +187,18 @@ static void check_case(int i, const uint64_t *out, const char *mode) {
     printf("case %d%s: slot, allocation or release check failed\n", i, mode);
     failures++;
   }
-  if (helper_calls != frames_cases[i].calls) {
-    printf("case %d%s: helper called %d times, expected %d\n", i, mode, helper_calls,
-           frames_cases[i].calls);
+  if (helper_calls != calls) {
+    printf("case %d%s: helper called %d times, expected %d\n", i, mode, helper_calls, calls);
     failures++;
   }
-  if (trap_count != frames_cases[i].traps) {
-    printf("case %d%s: %d traps, expected %d\n", i, mode, trap_count, frames_cases[i].traps);
+  if (trap_count != traps) {
+    printf("case %d%s: %d traps, expected %d\n", i, mode, trap_count, traps);
     failures++;
   }
+}
+
+static void check_case(int i, const uint64_t *out, const char *mode) {
+  check_case_n(i, out, mode, frames_cases[i].calls, frames_cases[i].traps);
 }
 
 /* Running a case on a fresh stack. */
@@ -314,19 +325,23 @@ static void ovf_check(int which, void (*fn)(void)) {
   ovf_mode = 0;
 }
 
-int main(int argc, char **argv) {
-  (void)argc; (void)argv;
+/* The SIGILL handler on the alternate stack (for the probe runs, so the kernel's signal frames
+   do not touch the case's stack and hide a skipped probe), or on the interrupted stack (for the
+   main-stack runs, so a signal frame over the red zone would be caught by the slot checks). */
+static void set_sigill(int onstack) {
   struct sigaction sa;
   memset(&sa, 0, sizeof sa);
   sa.sa_sigaction = on_sigill;
-  /* On the alternate stack, so the kernel's signal frames do not touch the case's stack (and
-     hide a skipped probe from the probe checks). */
-  sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
+  sa.sa_flags = SA_SIGINFO | SA_NODEFER | (onstack ? SA_ONSTACK : 0);
+  sigaction(SIGILL, &sa, NULL);
+}
+
+int main(int argc, char **argv) {
+  (void)argc; (void)argv;
   page_size = sysconf(_SC_PAGESIZE);
   static char altstack[1 << 16];
   stack_t ss = {.ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0};
   sigaltstack(&ss, NULL);
-  sigaction(SIGILL, &sa, NULL);
   struct sigaction sv;
   memset(&sv, 0, sizeof sv);
   sv.sa_sigaction = on_sigsegv;
@@ -341,8 +356,17 @@ int main(int argc, char **argv) {
     }
     uint64_t out[6];
     outer_fn = (void *)main;
+    set_sigill(0);
     run_case(i, out);
     check_case(i, out, "");
+    if (frames_cases[i].early) {
+      /* The early epilogue comes before every helper call and trap. */
+      frames_zero = 1;
+      run_case(i, out);
+      frames_zero = 0;
+      check_case_n(i, out, " (early return)", 0, 0);
+    }
+    set_sigill(1);
     probe_check(i);
   }
   if (stk) munmap(stk, STACK_SIZE);

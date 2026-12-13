@@ -3,14 +3,15 @@
 # Released under the Apache License 2.0; see LICENSE.
 """Check the CFI of the generated frame functions against the instructions.
 
-For every function `gen_f*` in a linked executable, this script interprets the
+For every generated function (`gen_f*`, and `gen_ovf0`/`gen_ovf1`) in a linked executable, this script interprets the
 disassembly (`objdump -d`) abstractly: it tracks `%rsp` and `%rbp` relative to
 the CFA, which registers still hold their entry values, and which stack words
-(CFA-relative) hold the entry value of which register. At every instruction
+(CFA-relative) hold the entry value of which register, or the entry return address
+(`RA`, at CFA-8 on entry). At every instruction
 address it then checks that the unwind row (computed from the raw CFA instructions
 of `readelf --debug-dump=frames`) is correct there: the CFA rule computes
 the CFA, each callee-saved register rule recovers the entry value, and the
-return address is at CFA-8.
+return-address rule is CFA-8 and that word still holds the entry return address.
 
 The interpretation is independent of the generator: it knows only the x86-64
 instructions the frame code uses (push, pop, mov/lea/add/sub/and to the stack
@@ -43,7 +44,8 @@ class State:
 
     rsp, rbp: the register equals CFA + value, or None if unknown.
     holds: the set of callee-saved registers holding their entry value.
-    mem: CFA-relative 8-byte word offset -> register whose entry value it holds.
+    mem: CFA-relative 8-byte word offset -> register whose entry value it holds (or RA, the
+    entry return address).
     """
 
     def __init__(self, rsp, rbp, holds, mem):
@@ -65,8 +67,11 @@ class State:
             other.rsp, other.rbp, other.holds, other.mem)
 
 
+RA = "return address"
+
+
 def entry_state():
-    return State(-8, None, set(CALLEE), {})
+    return State(-8, None, set(CALLEE), {-8: RA})
 
 
 def parse_int(text):
@@ -79,7 +84,7 @@ def parse_int(text):
 
 
 def disassemble(exe):
-    """Return {function: [(addr, mnemonic, operands)]} for gen_f* functions."""
+    """Return {function: [(addr, mnemonic, operands)]} for the generated functions."""
     out = subprocess.run(
         ["objdump", "-d", "--no-show-raw-insn", exe],
         check=True, capture_output=True, text=True).stdout
@@ -87,7 +92,8 @@ def disassemble(exe):
     for line in out.splitlines():
         m = re.match(r"^([0-9a-f]+) <(.*)>:$", line)
         if m:
-            cur = m.group(2) if m.group(2).startswith("gen_f") else None
+            name = m.group(2)
+            cur = name if name.startswith("gen_f") or name in ("gen_ovf0", "gen_ovf1") else None
             if cur:
                 funcs[cur] = []
             continue
@@ -347,6 +353,8 @@ def check_row(st, row, errors, where):
             errors.append(f"{where}: CFA rule {cfa} wrong (rsp={st.rsp}, rbp={st.rbp})")
     if row.get("ra") != "c-8":
         errors.append(f"{where}: return-address rule {row.get('ra')}")
+    elif st.mem.get(-8) != RA:
+        errors.append(f"{where}: CFA-8 no longer holds the return address (stack {st.mem})")
     for reg in CALLEE:
         rule = row.get(reg, "u")
         if rule == "undef":

@@ -328,15 +328,19 @@ directory):
      more than a page;
    - random callee-saved sets with duplicates;
    - leaves, frame pointers and red zones;
-   - early epilogues;
+   - early epilogues, taken when the driver sets `frames_zero`;
    - dynamic areas with one to three mark/allocate/release cycles, of up to three pages, at
      alignments up to 4096.
 
    Each body is built with `Frame.function`. It clobbers the saved registers, then writes and
    checks every slot (both ends of a big slot) and its alignment. It then executes a `ud2`
-   trap and checks the slots again, so a signal frame written over the red zone would be
-   caught. In a dynamic frame, `%rsp` is saved in a C global before the cycles, and must equal
-   it after each release. Each block's alignment is checked, and its ends are checked across
+   trap and checks the slots again. In the driver's first run of each case the `SIGILL`
+   handler runs on the interrupted stack, so the kernel writes its signal frame just below
+   `%rsp - 128`, and a red-zone frame reaching into it would be caught. In a dynamic frame,
+   `%rsp` is saved in a C global before the cycles, and must equal it after each release.
+   After each `Frame.mark` the declared slot must hold `%rsp`, read `%rsp`-relative at the
+   slot's layout offset (`mark` and `release` address it from `%rbp`), so `mark` and `release`
+   sharing a wrong address is caught too. Each block's alignment is checked, and its ends are checked across
    the cycle's helper call or trap. A non-leaf calls `frames_helper` with up to four
    stack-passed arguments, written at `%rsp` (in a dynamic frame, below a live block). The
    helper it calls, `frames_helper{n}`, takes exactly `n` stack arguments, so the C caller and
@@ -352,6 +356,9 @@ directory):
    with no mark or release, write both blocks' ends, and check that the second lies wholly
    below the first. Then they call the helper (or trap) with both blocks live, check both
    again, and return without releasing them, so the epilogue must free them.
+   The functions are one `Program x86_64` (a `.text` section, the functions as global
+   function symbols sized to an end label, the driver's globals and helpers as undefined
+   symbols). It must pass `Program.check`, and is printed with `Program.print`.
 2. The functions are linked with `driver.c` and `trampoline.S` using gcc.
 3. The driver checks:
    - Callee-saved preservation. The trampoline loads known values and compares them after
@@ -362,11 +369,16 @@ directory):
    - The helper call count. At each call it checks 16-byte alignment (`__builtin_dwarf_cfa`)
      and the stack arguments' values.
    - The trap count.
+   - The early return. A function with an early epilogue runs a second time with
+     `frames_zero` set, so it returns there, before any helper call or trap (both counts
+     must be 0), with the callee-saved registers and `%rsp` restored.
    - Unwinding, from the helper and from the `SIGILL` handler of each trap, so leaves and
      red-zone frames are unwound at run time. `_Unwind_Backtrace` must pass through the
      generated function and the trampoline to its caller, recovering `%rbx`, `%rbp` and
-     `%r12`–`%r15` in the trampoline's frame through the generated CFI. The handlers run on
-     an alternate signal stack, so signal frames never touch the case's stack.
+     `%r12`–`%r15` in the trampoline's frame through the generated CFI. In the first run of
+     each case the `SIGILL` handler runs on the case's stack (see above); in the probe runs
+     it runs on an alternate signal stack, so signal frames never touch the case's fresh
+     stack.
    - Stack-clash probes, by running each case again on a fresh `mmap`'d 1 MiB stack
      (`makecontext`), at four entry offsets within a page:
      - Every page from the one above `frames_low`'s page up to the entry's page must be
@@ -381,13 +393,15 @@ directory):
    Removing the static allocation's page probes, the `dynAlloc` loop probes, or `dynAlloc`'s
    first probe makes these checks fail. Removing the realignment probe or `dynAlloc`'s final
    probe does not, because those two are redundant (see "Stack-clash protection").
-4. `check_cfi.py` checks the unwind rows at every instruction against an independent abstract
-   interpretation of the disassembly. It checks the CFA rule, each callee-saved register rule,
-   and the return address.
+4. `check_cfi.py` checks the unwind rows at every instruction of every generated function
+   (`gen_f*`, `gen_ovf0` and `gen_ovf1`) against an independent abstract interpretation of the
+   disassembly. It checks the CFA rule, each callee-saved register rule, and the return
+   address: the rule must be CFA-8, and the abstract memory must still hold the entry return
+   address there (overwriting it, even if restored before the next run-time unwind, fails).
    - The rows are computed from the raw CFA instructions (`readelf --debug-dump=frames`).
      This keeps a register with no rule (unchanged) distinct from an explicit
      `DW_CFA_undefined`, which is an error; `frames-interp` prints `u` for both.
-   - It catches mutated CFI: a wrong offset, a missing `.cfi_restore`, a wrong CFA register,
-     or an added `.cfi_undefined`.
+   - It catches mutated CFI: a wrong offset, a missing `.cfi_restore`, a wrong CFA register
+     (also in `gen_ovf0`), an added `.cfi_undefined`, or an overwritten return address.
 
 CI runs 300 cases × 2 seeds. Nightly runs ten fresh seeds of 2000 cases.

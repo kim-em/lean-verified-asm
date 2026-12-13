@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 import LeanX86Asm.Frame.Code
+import LeanX86Asm.Program.Check
 import Kraken.X64.Parser
 
 /-!
@@ -20,10 +21,11 @@ Each body:
 * overwrites every callee-saved register the prologue saved;
 * writes a distinct byte pattern to every slot (both ends of a big one), through the layout's
   offsets, and checks each slot's address is aligned;
-* in some functions, contains a never-taken early epilogue (`epilogue (last := false)`), so the
-  remember/restore CFI is exercised;
-* in a dynamic frame, saves `%rsp` in `frames_sp`, then runs one to three cycles: `Frame.mark`,
-  `Frame.dynAlloc` (sometimes over a page, at alignments up to 4096), an alignment check, writes
+* in some functions, contains an early epilogue (`epilogue (last := false)`), taken when the
+  driver sets `frames_zero` (the driver runs those functions both ways), so the
+  remember/restore CFI is exercised and the early return is checked at run time;
+* in a dynamic frame, saves `%rsp` in `frames_sp`, then runs one to three cycles: `Frame.mark`
+  (and a check that the declared slot holds `%rsp`, read `%rsp`-relative), `Frame.dynAlloc` (sometimes over a page, at alignments up to 4096), an alignment check, writes
   to the block's ends, a helper call (or a trap in a leaf), a check of the block's ends,
   `Frame.release`, and a check that `%rsp` equals `frames_sp` again;
 * executes a `ud2` trap (the driver's `SIGILL` handler unwinds from it and skips it), then
@@ -38,8 +40,10 @@ a page, whose allocations are where a skipped probe shows. Then `gen_ovf0` and `
 `Frame.dynAlloc` for sizes that would wrap `%rsp` (all ones, and `%rsp - 8` with a 32-byte
 offset); they must trap before `%rsp` moves.
 
-Failures are recorded by `orb`-ing into the C byte `frames_bad`. Printing uses Kraken's
-`toATT` plus `.cfi_*` lines (the program printer is separate work).
+Failures are recorded by `orb`-ing into the C byte `frames_bad`. The functions are put in one
+`Program x86_64` (a `.text` section, the functions as global symbols, the driver's globals and
+helpers as undefined ones), which must pass `Program.check`, and are printed with
+`Program.print`.
 -/
 
 open Kraken.X64.Parser
@@ -285,6 +289,13 @@ def livePart (c : Case) (id : Nat) : Fragment :=
         check cy1 "frames_blk" ++ check cy2 "frames_blk2" }
   | _ => {prog := []}
 
+/-- Check that `Frame.mark` stored `%rsp` in the declared slot `m`, read independently of
+`mark`'s own addressing: `%rsp`-relative at the slot's layout offset (`spOffset`), where
+`mark`/`release` use `%rbp`. Each mark is taken at the body's `%rsp` (the first before any
+allocation, the others after a checked release), where `%rsp + spOffset m` is the slot. -/
+def markCheck (c : Case) (m : Nat) : Fragment :=
+  { prog := ⸨prog| cmpq %rsp, ❰imm (c.cfg.spOffset m)❱(%rsp) ⸩ ++ recordNe }
+
 /-- Mark/allocate/release cycles. Before the first, `%rsp` is saved in `frames_sp`; after each
 release `%rsp` must equal it again (so a wrong mark, or a leak per cycle, is caught). Each
 block's ends are written, and checked again after the helper call (whose stack arguments sit
@@ -298,7 +309,8 @@ def dynPart (c : Case) (id : Nat) : Fragment :=
     (c.cycles.zipIdx).foldl (init := save) fun acc (cy, k) =>
       let lbl := s!".Ldyn{id}_{k}"
       let a := 2 ^ (max 4 cy.log2Align)
-      acc ++ orFail (mark (checked c.cfg) m) ++ { prog := ⸨prog| movq $❰imm cy.size❱, %r10 ⸩ } ++
+      acc ++ orFail (mark (checked c.cfg) m) ++ markCheck c m ++
+        { prog := ⸨prog| movq $❰imm cy.size❱, %r10 ⸩ } ++
         orFail (dynAlloc (checked c.cfg) .r10 .r11 lbl cy.log2Align) ++
         { prog := recordLow s!".Llow{id}_{k}" 0 ++ ⸨prog|
             testq $❰imm (a - 1)❱, %r11
@@ -342,27 +354,7 @@ def body (c : Case) (id : Nat) : Fragment :=
     { prog := trap ++ checkSlots c id false ++
         (if c.cfg.leaf then [] else callHelper c id) ++ checkSlots c id !c.cfg.leaf }
 
-/-! ## Printing -/
-
-def cfiLine : CfiDirective → String
-  | .startproc => ".cfi_startproc"
-  | .endproc => ".cfi_endproc"
-  | .defCfa r o => s!".cfi_def_cfa {r}, {o}"
-  | .defCfaRegister r => s!".cfi_def_cfa_register {r}"
-  | .defCfaOffset o => s!".cfi_def_cfa_offset {o}"
-  | .offset r o => s!".cfi_offset {r}, {o}"
-  | .restore r => s!".cfi_restore {r}"
-  | .rememberState => ".cfi_remember_state"
-  | .restoreState => ".cfi_restore_state"
-
-def itemLine : Item x86_64 → String
-  | .kraken d => match d with
-    | .label l => s!"{l}:"
-    | d => "\t" ++ Kraken.X64.toATT [d]
-  | .cfi c => "\t" ++ cfiLine c
-  | Item.zero n => s!"\t.zero {n}"
-  | Item.align k => s!"\t.p2align {k}"
-  | Item.loc f l c => s!"\t.loc {f} {l} {c}"
+/-! ## The program -/
 
 def describe (c : Case) : String :=
   s!"slots={repr c.cfg.slots} saved={repr c.cfg.saved} leaf={c.cfg.leaf} " ++
@@ -371,17 +363,21 @@ def describe (c : Case) : String :=
   s!"useRedZone={c.cfg.useRedZone} pushes={repr c.cfg.pushes} frameSize={c.cfg.frameSize} " ++
   s!"offsets={repr ((List.range c.cfg.slots.length).map c.cfg.spOffset)}"
 
-def emitFunction (c : Case) (id : Nat) : String :=
-  let name := s!"gen_f{id}"
-  let lines := (throwE (Frame.function c.cfg name (body c id))).map itemLine
-  s!"# {(describe c).replace "\n" " "}\n\t.globl {name}\n\t.type {name}, @function\n\t.p2align 4\n" ++
-    "\n".intercalate lines ++ s!"\n\t.size {name}, .-{name}\n"
+/-- A function's items (16-byte aligned, ending at `.Lend_{name}`) and its symbol. -/
+def functionItems (cfg : FrameConfig) (name : String) (body : Fragment) :
+    List (Item x86_64) × Symbol :=
+  let fn := throwE (Frame.function cfg name body)
+  ([Item.align 4] ++ fn ++ [Item.label s!".Lend_{name}"],
+   { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{name}") 4) })
+
+def emitFunction (c : Case) (id : Nat) : List (Item x86_64) × Symbol :=
+  functionItems c.cfg s!"gen_f{id}" (body c id)
 
 /-- `gen_ovf{k}`: a dynamic frame whose allocation request is oversized, so `dynAlloc` must
 trap before moving `%rsp` (the driver checks `%rsp` at the trap equals `frames_sp`).
 `gen_ovf0` asks for `2^64 - 1` bytes (`%rsp - size` wraps); `gen_ovf1` for `%rsp - 8` bytes, so
 subtracting the 32-byte outgoing area wraps. -/
-def ovfFunction (k : Nat) : String :=
+def ovfFunction (k : Nat) : List (Item x86_64) × Symbol :=
   let slots : List SlotSpec := [{ size := 8 }, { size := 32, purpose := SlotPurpose.outgoingArgs }]
   let saved : List CalleeSaved := [CalleeSaved.rbx]
   let cfg : FrameConfig := { dynamic := true, saved, slots }
@@ -391,10 +387,12 @@ def ovfFunction (k : Nat) : String :=
     ⸩
   let body := { prog := ⸨prog| movq %rsp, frames_sp(%rip) ⸩ ++ size } ++
     orFail (dynAlloc (checked cfg) .r10 .r11 s!".Lovf{k}")
-  let name := s!"gen_ovf{k}"
-  let lines := (throwE (Frame.function cfg name body)).map itemLine
-  s!"\t.globl {name}\n\t.type {name}, @function\n\t.p2align 4\n" ++
-    "\n".intercalate lines ++ s!"\n\t.size {name}, .-{name}\n"
+  functionItems cfg s!"gen_ovf{k}" body
+
+/-- The driver's globals and helpers the functions refer to. -/
+def externs : List Symbol :=
+  (["frames_bad", "frames_zero", "frames_sp", "frames_blk", "frames_blk2", "frames_low"] ++
+    (List.range 5).map (s!"frames_helper{·}")).map fun name => { name }
 
 /-- Directed cases for the probes: dynamic frames of more than a page with nothing below the
 slot area base touched before the first `dynAlloc`, so only the probes (the prologue's, then
@@ -428,21 +426,25 @@ def main (args : List String) : IO UInt32 := do
   let some count := countS.toNat? | IO.eprintln "bad count"; return 2
   let random : List Case := (List.range count).mapM (fun _ => genCase) |>.run' (UInt64.ofNat (2 * seed + 1))
   let cases := random ++ directedCases
-  let mut asm := "\t.text\n"
+  let fns := (cases.zipIdx.map fun (c, i) => emitFunction c i) ++ [ovfFunction 0, ovfFunction 1]
+  let prog : Program x86_64 :=
+    { sections := [{ name := .text, items := fns.flatMap (·.1) }]
+      symbols := fns.map (·.2) ++ externs }
+  let errs := prog.check
+  unless errs.isEmpty do
+    for e in errs.take 20 do IO.eprintln s!"frames-gen: Program.check: {e}"
+    return 1
   let mut hdr := "/* Generated by frames-gen. */\n"
   for (c, i) in cases.zipIdx do
-    asm := asm ++ emitFunction c i ++ "\n"
-    hdr := hdr ++ s!"extern void gen_f{i}(void);\n"
-  asm := asm ++ ovfFunction 0 ++ "\n" ++ ovfFunction 1 ++ "\n"
+    hdr := hdr ++ s!"/* gen_f{i}: {describe c} */\nextern void gen_f{i}(void);\n"
   hdr := hdr ++ "extern void gen_ovf0(void);\nextern void gen_ovf1(void);\n"
-  asm := asm ++ "\t.section .note.GNU-stack,\"\",@progbits\n"
   hdr := hdr ++ s!"#define FRAMES_NCASES {cases.length}\n"
   hdr := hdr ++ "static const struct frames_case frames_cases[] = {\n"
   for (c, i) in cases.zipIdx do
-    hdr := hdr ++ s!"  \{gen_f{i}, {calls c}, {traps c}},\n"
+    hdr := hdr ++ s!"  \{gen_f{i}, {calls c}, {traps c}, {if c.early then 1 else 0}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
-  IO.FS.writeFile (out ++ "/frames.s") asm
+  IO.FS.writeFile (out ++ "/frames.s") prog.print
   IO.FS.writeFile (out ++ "/frames_cases.h") hdr
   return 0
 
