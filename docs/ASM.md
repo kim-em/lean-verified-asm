@@ -2415,7 +2415,10 @@ or with data in code is not optimised at all.
 
 The pass also refuses the program where a computed address may be in code and that is cheap to
 tell: an absolute memory operand with no label, unless it is `%fs:`/`%gs:`-relative with a
-thread-local offset (a number or `@tpoff`-style symbols, not a plain label) (`movzbl 0x401000,
+number or `@tpoff` symbols as its displacement (`Peephole.tlsOffset`: a heuristic resting on the
+contract that the segment base is a nonzero thread pointer outside the image, not a guarantee;
+with a zero `%gs` base `%gs:0x401000` would address the image, and a program reading code so
+breaks precondition 1; a plain label, `%gs:.Lanchor-256`, is bounds-checked) (`movzbl 0x401000,
 %eax`, which in a non-PIE image may read `f` itself), and an address with an offset from a data label, or from `.` in a data
 word, that may leave the label's section fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`).
 For the latter the analysis bounds each data label's offset in its fragment, and the fragment's
@@ -2534,8 +2537,11 @@ for calls that follow the ABI. The pass therefore treats the flags as dead only
   it), so with one every `ret` keeps the flags. A `jmp` through a name's GOT slot
   (`jmp *h@GOTPCREL(%rip)`) counts as indirect, whatever `h` is: the linker may bind a
   preemptible or undefined `h` to any function of the program (an alias `h = g`), and the
-  analysis does not tell those apart from a GOT reference to a local definition. A `call`
-  through one does not count: it is a call of `h` (above), which returns to the caller. The same holds for a `ret` that may return to a pushed value
+  analysis does not tell those apart from a GOT reference to a local definition. So does a
+  direct jump to a name that is not a code label of the program (`jmp h@PLT`, `jmp h`, with
+  `h` undefined here): the linker may bind it to one of the program's functions the same way.
+  A `call` through a GOT slot, or of an undefined name, does not count: it is a call of
+  whatever the name binds to (above), which returns to the caller after the call. The same holds for a `ret` that may return to a pushed value
   (`Peephole.pushedRet`: reading a code section's items in order, a `ret` reached with more
   `push`es than `pop`s since the last `ret`, `jmp` or `leave`, as in `pushq %rdi; ret`). Other
   ways of forging a return address (a store to the return slot) are excluded by the second
@@ -2730,7 +2736,8 @@ round 5: a `pushq %rdi; ret` trampoline keeps the flags live at `g`'s `ret` (and
 `.rodata` does not), and return-address arithmetic is, as documented, not detected; Codex's
 PR #20 review: a GOT `jmp` through an undefined name (`h = g` at link time) and a fall-through
 from the end of `.text` into `.text.g` keep the flags live at `g`'s `ret` (and a section ending
-in `ret` does not), a `%fs:40` load does not refuse the program and `%gs:.Lanchor-256` does;
+in `ret` does not), as does a direct `jmp h@PLT` to an undefined name (and a `call h@PLT`
+does not), a `%fs:40` load does not refuse the program and `%gs:.Lanchor-256` does;
 Codex's round 6: two `lea`s of `.rodata` and `.data` addresses subtracted are, as documented, not
 detected (outside precondition 1); Codex's round 7: a `movaps .Lvec(%rip)` from `.rodata` with no
 `.align` is, as documented, not detected (outside precondition 4); and an exported label just before a function keeps the flags live at its `ret`. The positive controls

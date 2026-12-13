@@ -24,8 +24,9 @@
     outside a branch, a literal `%rip` displacement, a numeric branch, or opaque bytes in code
     (data, `.zero`) refuse the **whole program**. Programs with jump tables or address-taken code
     are left unchanged. So are, where cheap to tell, computed addresses that may be in code: an
-    absolute memory operand with no label (unless `%fs:`/`%gs:`-relative with a number or a
-    TLS-modified symbol; `%gs:.Lanchor-256` is bounds-checked), and an offset from a
+    absolute memory operand with no label (unless `%fs:`/`%gs:`-relative with a number or
+    `@tpoff` symbols, a heuristic resting on a nonzero segment base; `%gs:.Lanchor-256` is
+    bounds-checked), and an offset from a
     data label (or `.` in data)
     that may leave its section fragment, and a distance whose ends are not both in one data
     section.
@@ -49,7 +50,8 @@
     type `function`) that is entered only at its entry by a `call` and that nothing falls into
     (an exported label just before it counts as an entry);
     calls of local labels and returns of local helpers keep every flag live, and with any
-    indirect `jmp` or `call` (a GOT `jmp` included; a GOT `call` is a call of its name, dead
+    indirect `jmp` or `call` (a GOT `jmp`, or a direct `jmp` to a name not defined here,
+    included; a GOT `call` is a call of its name, dead
     flags only if `abiCallee` holds for it), or a `ret`
     that may return to a pushed value, in the program every `ret` keeps them; if any code
     section can fall through its end, so does the first region of every code section.
