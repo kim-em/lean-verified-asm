@@ -21,6 +21,7 @@ live after the window (`out`) and, for the jump rules, on the directive after it
 | `leaAdd` | `mov %a, %d; add %b, %d` (64 bits, `d ≠ b`) | `lea (%a,%b), %d` | every flag dead |
 | `leaImm` | `mov %a, %d; add $k, %d` (64 bits) | `lea k(%a), %d` | every flag dead |
 | `leaScaled` | `shl $k, %d; add %b, %d` (64 bits, `k ∈ 1..3`, `d ≠ b`) | `lea (%b,%d,2^k), %d` | every flag dead |
+| `leaAdd32`, `leaImm32`, `leaScaled32` | the same three in 32 bits (`movl`, `addl`, `shll`) | `leal` with the 64-bit registers as base and index (the 64-bit address's low 32 bits are the 32-bit sum) | every flag dead |
 | `movSelf` | `movq %r, %r` | nothing | none |
 | `movZext` | a 32-bit write of `%r32`; `movl %r32, %r32` | the write | none |
 | `jmpNext` | `jmp l` followed by `l:` | nothing | none |
@@ -121,6 +122,23 @@ def rewrite2 (i j : RInstr) (out : Flags) : Option (List Kind) :=
     | some sc =>
       if decide (d = d') && !decide (d = b) && !decide (d = .rsp) && out == .none then
         some [.run (.lea .W64 (.low d .W64) b (some (d, sc)) 0)]
+      else none
+    | none => none
+  | .mov .W32 (.low d .W32) (.reg (.low a .W32)), .alu .add .W32 (.low d' .W32) (.reg (.low b .W32)) =>
+    if decide (d = d') && !decide (d = b) && out == .none then
+      if !decide (b = .rsp) then some [.run (.lea .W32 (.low d .W32) a (some (b, .W8)) 0)]
+      else if !decide (a = .rsp) then some [.run (.lea .W32 (.low d .W32) b (some (a, .W8)) 0)]
+      else none
+    else none
+  | .mov .W32 (.low d .W32) (.reg (.low a .W32)), .alu .add .W32 (.low d' .W32) (.imm k) =>
+    if decide (d = d') && out == .none && fitsDisp k then
+      some [.run (.lea .W32 (.low d .W32) a none k)]
+    else none
+  | .shl .W32 (.low d .W32) k, .alu .add .W32 (.low d' .W32) (.reg (.low b .W32)) =>
+    match shiftScale k with
+    | some sc =>
+      if decide (d = d') && !decide (d = b) && !decide (d = .rsp) && out == .none then
+        some [.run (.lea .W32 (.low d .W32) b (some (d, sc)) 0)]
       else none
     | none => none
   | i, j =>
@@ -357,6 +375,85 @@ theorem leaScaled_eq (d b : Reg64) (hdb : d ≠ b) {k : Int64} {sc : Width}
   simp only [Width.bits, get64_set64_self, get64_set64_ne _ _ (Ne.symm hdb), set64_set64,
     BitVec.setWidth_eq, ofInt_lea, hsc, mul_two_pow]
 
+theorem setWidth32_add (x y : BitVec 64) :
+    (x + y).setWidth 32 = x.setWidth 32 + y.setWidth 32 := by
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth, BitVec.toNat_add, Nat.mod_mod_of_dvd, Nat.add_mod]
+
+theorem setWidth32_mul (x y : BitVec 64) :
+    (x * y).setWidth 32 = x.setWidth 32 * y.setWidth 32 := by
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth, BitVec.toNat_mul, Nat.mod_mod_of_dvd, Nat.mul_mod]
+
+theorem leaAdd32_eq (d a b : Reg64) (hdb : d ≠ b) (s : MachineData) (x y z : StatusFlags) :
+    let t := (RInstr.alu .add .W32 (.low d .W32) (.reg (.low b .W32))).run
+      ((RInstr.mov .W32 (.low d .W32) (.reg (.low a .W32))).run s x) y
+    let t' := (RInstr.lea .W32 (.low d .W32) a (some (b, .W8)) 0).run s z
+    t' = { t with status := t'.status } := by
+  simp only [RInstr.run, MachineData.setReg, Src.val, leaValue, AddrExpr.interp, leaAddr,
+    BitVec.toAddressSize, ConstExpr.interp!, get_low, Reg64s.set, get64_set64_self,
+    get64_set64_ne _ _ (Ne.symm hdb), set64_set64, take_self, BitVec.signed]
+  simp [ofInt_add_toInt, setWidth32_add]
+  rw [BitVec.add_comm]
+
+theorem leaAdd32_eq' (d a b : Reg64) (hdb : d ≠ b) (s : MachineData) (x y z : StatusFlags) :
+    let t := (RInstr.alu .add .W32 (.low d .W32) (.reg (.low b .W32))).run
+      ((RInstr.mov .W32 (.low d .W32) (.reg (.low a .W32))).run s x) y
+    let t' := (RInstr.lea .W32 (.low d .W32) b (some (a, .W8)) 0).run s z
+    t' = { t with status := t'.status } := by
+  simp only [RInstr.run, MachineData.setReg, Src.val, leaValue, AddrExpr.interp, leaAddr,
+    BitVec.toAddressSize, ConstExpr.interp!, get_low, Reg64s.set, get64_set64_self,
+    get64_set64_ne _ _ (Ne.symm hdb), set64_set64, take_self, BitVec.signed]
+  simp [ofInt_add_toInt, setWidth32_add]
+
+theorem leaImm32_eq (d a : Reg64) (k : Int64) (s : MachineData) (x y z : StatusFlags) :
+    let t := (RInstr.alu .add .W32 (.low d .W32) (.imm k)).run
+      ((RInstr.mov .W32 (.low d .W32) (.reg (.low a .W32))).run s x) y
+    let t' := (RInstr.lea .W32 (.low d .W32) a none k).run s z
+    t' = { t with status := t'.status } := by
+  simp only [RInstr.run, MachineData.setReg, Src.val, leaValue, AddrExpr.interp, leaAddr,
+    BitVec.toAddressSize, ConstExpr.interp!, get_low, Reg64s.set, get64_set64_self,
+    set64_set64, take_self, BitVec.signed]
+  simp only [Option.map_none, Int.add_zero, ← Int64.toInt_toBitVec, ofInt_add_toInt]
+  simp [BitVec.add_comm, setWidth32_add]
+  done
+
+theorem shiftScale_spec32 {k : Int64} {sc : Width} (h : shiftScale k = some sc) :
+    ∃ n, shiftCount .W32 k = n ∧ n ≠ 0 ∧ sc.bytes = 2 ^ n := by
+  simp only [shiftScale] at h
+  split at h
+  · cases h; rename_i hk; rw [eq_of_beq hk]; exact ⟨1, rfl, by decide, rfl⟩
+  split at h
+  · cases h; rename_i hk; rw [eq_of_beq hk]; exact ⟨2, rfl, by decide, rfl⟩
+  split at h
+  · cases h; rename_i hk; rw [eq_of_beq hk]; exact ⟨3, rfl, by decide, rfl⟩
+  cases h
+
+theorem setWidth32_shl (d : BitVec 64) (n : Nat) :
+    (d <<< n).setWidth 32 = (d.setWidth 32) <<< n := by
+  ext i hi
+  simp only [BitVec.getElem_setWidth, BitVec.getElem_shiftLeft]
+  by_cases h : i < n <;> simp [h]
+  omega
+
+theorem setWidth32_zext (v : BitVec 32) : (v.zeroExtend 64).setWidth 32 = v := by
+  ext i hi
+  simp
+
+theorem leaScaled32_eq (d b : Reg64) (hdb : d ≠ b) {k : Int64} {sc : Width}
+    (hk : shiftScale k = some sc) (s : MachineData) (x y z : StatusFlags) :
+    let t := (RInstr.alu .add .W32 (.low d .W32) (.reg (.low b .W32))).run
+      ((RInstr.shl .W32 (.low d .W32) k).run s x) y
+    let t' := (RInstr.lea .W32 (.low d .W32) b (some (d, sc)) 0).run s z
+    t' = { t with status := t'.status } := by
+  obtain ⟨n, hn, hn0, hsc⟩ := shiftScale_spec32 hk
+  simp only [RInstr.run, hn, MachineData.setReg, Src.val, leaValue, AddrExpr.interp, leaAddr,
+    BitVec.toAddressSize, ConstExpr.interp!, get_low, Reg64s.set, take_self, BitVec.signed]
+  simp only [beq_iff_eq, hn0, ite_false, Option.map_some]
+  simp only [Width.bits, get64_set64_self, get64_set64_ne _ _ (Ne.symm hdb), set64_set64,
+    ofInt_lea, hsc, mul_two_pow]
+  simp [setWidth32_add, setWidth32_shl, setWidth32_zext]
+
 theorem movSelf_eq {i : RInstr} (h : isMovSelf i = true) (s : MachineData) (x : StatusFlags) :
     i.run s x = s := by
   unfold isMovSelf at h
@@ -565,6 +662,37 @@ theorem rewrite2_sound {i j : RInstr} {new : List Kind}
         simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', decide_eq_false_iff_not, beq_iff_eq] at hc
         obtain ⟨⟨⟨rfl, hdb⟩, _⟩, hout⟩ := hc
         cases h; exact lea_sound hout rfl fun s x y z => leaScaled_eq d b hdb hsc s x y z
+      · cases h
+    · cases h
+  · -- leaAdd, 32 bits
+    rename_i d a d' b
+    split at h
+    · rename_i hc
+      simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', decide_eq_false_iff_not, beq_iff_eq] at hc
+      obtain ⟨⟨rfl, hdb⟩, hout⟩ := hc
+      split at h
+      · cases h; exact lea_sound hout rfl fun s x y z => leaAdd32_eq d a b hdb s x y z
+      split at h
+      · cases h; exact lea_sound hout rfl fun s x y z => leaAdd32_eq' d a b hdb s x y z
+      · cases h
+    · cases h
+  · -- leaImm, 32 bits
+    rename_i d a d' k
+    split at h
+    · rename_i hc
+      simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hc
+      obtain ⟨⟨rfl, hout⟩, _⟩ := hc
+      cases h; exact lea_sound hout rfl fun s x y z => leaImm32_eq d a k s x y z
+    · cases h
+  · -- leaScaled, 32 bits
+    rename_i d k d' b
+    split at h
+    · rename_i sc hsc
+      split at h
+      · rename_i hc
+        simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', decide_eq_false_iff_not, beq_iff_eq] at hc
+        obtain ⟨⟨⟨rfl, hdb⟩, _⟩, hout⟩ := hc
+        cases h; exact lea_sound hout rfl fun s x y z => leaScaled32_eq d b hdb hsc s x y z
       · cases h
     · cases h
   · -- movZext
