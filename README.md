@@ -46,4 +46,4 @@ scripts/audit-selftest.sh            # checks both audits reject a generated bad
 
 ## Licence
 
-MIT; see [`LICENSE`](LICENSE).
+Apache License 2.0; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Copyright (c) 2026 Lean FRO, LLC.

@@ -54,8 +54,7 @@ over Kraken's AArch64 semantics is a late milestone.
 ## Ground rules
 
 - **Licence:** Apache-2.0. Add `LICENSE` (the full Apache License 2.0
-  text) and a `NOTICE` file with copyright "the lean-x86-64-asm
-  contributors" in the first commit. Every file is original work.
+  text) and a `NOTICE` file with copyright "Lean FRO, LLC" in the first commit. Every file is original work.
 - **Provenance:** work from Kraken, the Intel® 64 and IA-32 Architectures
   Software Developer's Manual, the System V AMD64 ABI document (including
   its TLS and CET supplements), the AAPCS64 for the AArch64 milestone, the
