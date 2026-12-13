@@ -88,11 +88,12 @@ def oracleCases (m : Mode) (seed : Nat) : Array Case :=
   ((acceptedCases m seed).filter (·.oracle)).toArray.mapIdx fun k c =>
     { c with instr := renameSelf s!"i_{k}" c.instr (prev := s!"i_{k - 1}") }
 
-/-- The unencodable samples (`unencodable`, `unencodable246`) the checker does not refuse as
+/-- The unencodable samples (`unencodable`, `unencodable246`, and the generated high-byte/REX
+conflicts, all of which go to `as`) the checker does not refuse as
 unencodable: each must be refused by the checker as well as rejected by `as`. -/
-def unencodableAccepted : List String :=
+def unencodableAccepted (m : Mode) (seed : Nat) : List String :=
   let all : X86Asm.FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2]
-  (unencodable ++ unencodable246).filterMap fun (d, i) =>
+  (unencodable ++ unencodable246 ++ (highByteCases m seed).map ("high byte with REX", ·)).filterMap fun (d, i) =>
     match X86Asm.checkInstr all i with
     | .error (.unencodable _) => none
     | .error e => some s!"{d} ({Kraken.X64.ATT.instr i}): the checker gives {e}"
@@ -116,7 +117,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.FS.writeFile (dir / "accepted.s")
     (".text\na:\n\tnop\nb:\n" ++ String.join (acc.map fun i => s!"\t{Kraken.X64.ATT.instr i}\n"))
   IO.println s!"encoding-oracle: {cases.size} instances, {unenc.length} + {unencodable246.length} unencodable, {acc.length} accepted-by-as samples"
-  let bad := unencodableAccepted
+  let bad := unencodableAccepted m seed
   for b in bad do IO.eprintln s!"FAIL: unencodable sample {b}"
   return if bad.isEmpty then 0 else 1
 

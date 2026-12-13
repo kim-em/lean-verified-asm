@@ -656,6 +656,9 @@ def highByteCases (m : Mode) (seed : Nat) : List Instr :=
   ((accepted m).run' seed).filterMap fun c => if highByteConflict c.instr then some c.instr else none
 
 
+/-- A displacement `d` from base register `b`. -/
+def memE' (b : Reg64) (d : ConstExpr) : AddrExpr := { base := some (.reg b), idx := none, disp := d }
+
 /-- `sym@MOD + k(%rip)`, on the symbol `tls`. -/
 def tlsRip (m : SymModifier) (k : Int := 0) : AddrExpr :=
   { base := some .rip, idx := none, disp := ripRel (.add (.sym m "tls") (i64 k)) }
@@ -785,7 +788,8 @@ def unencodable : List (String × Instr) := [
     { base := some .rip, idx := none, disp := ripRel (.sym .gottpoff "tls") }) (i64 1))),
   -- 2.41 rejects these too (TLS relocations in SSE instructions).
   ("@gottpoff in movdqu", sse (.movdqu (.avx (.xmm .mm1)) (.mem (tlsRip .gottpoff)))),
-  ("@tlsld in movdqu", sse (.movdqu (.avx (.xmm .mm1)) (.mem (tlsRip .tlsld))))
+  ("@tlsld in movdqu", sse (.movdqu (.avx (.xmm .mm1)) (.mem (tlsRip .tlsld)))),
+  ("@tpoff as the rorx selector", ins .W64 (.rorx (r64 .rax) (.reg (r64 .rbx)) (.sym .tpoff "tls")))
 ]
 
 /-- Unencodable forms that GNU `as` 2.46 rejects and 2.41 accepts: the PC-relative TLS modifiers
@@ -834,7 +838,18 @@ def unencodable246 : List (String × Instr) := [
   ("@tlsld in an add", ins .W64 (.add (.reg (r64 .rdi)) (.regOrMem (.mem (tlsRip .tlsld))))),
   ("@tlsld in adcx", ins .W64 (.adcx (r64 .rax) (.mem (tlsRip .tlsld)))),
   ("jmp to @tlsld", ins .W64 (.jmp (.rel (ripRel (.sym .tlsld "tls"))) false)),
-  ("@tpoff as the rorx selector", ins .W64 (.rorx (r64 .rax) (.reg (r64 .rbx)) (.sym .tpoff "tls")))
+  -- Outside a `%rip`-relative displacement (which `lower` refuses before `modifierCheck`).
+  ("@gottpoff as an immediate", ins .W64 (.mov (.reg (r64 .rax)) (.imm (.sym .gottpoff "tls")))),
+  ("@gottpoff+8 as an add immediate", ins .W64 (.add (.reg (r64 .rax)) (.imm (.add (.sym .gottpoff "tls") (i64 8))))),
+  ("@tlsgd as a push immediate", ins .W64 (.push (.imm (.sym .tlsgd "tls")))),
+  ("@tlsld+4 as an immediate", ins .W64 (.mov (.reg (r64 .rdi)) (.imm (.add (.sym .tlsld "tls") (i64 4))))),
+  ("@gottpoff with a base register", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (memE' .rax (.sym .gottpoff "tls")))))),
+  ("@gottpoff with a base and an index", ins .W64 (.add (.reg (r64 .rax)) (.regOrMem (.mem
+    { base := some (.reg .rax), idx := some ⟨.rcx, .W8⟩, disp := .add (.sym .gottpoff "tls") (i64 8) })))),
+  ("@tlsgd with a base register", ins .W64 (.lea (r64 .rdi) (memE' .rbx (.sym .tlsgd "tls")))),
+  ("@tlsld as an absolute address", ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem
+    { base := none, idx := none, disp := .sym .tlsld "tls" }))))
+
 ]
 
 /-- Forms GNU `as` accepts but the encoder refuses as unencodable: negated operand-size

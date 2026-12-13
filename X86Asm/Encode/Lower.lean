@@ -31,8 +31,22 @@ canonical normalised form:
 
 namespace X86Asm.Encode
 
-/-- A field value, from a constant expression. -/
-def cexpr (e : ConstExpr) : Except EncodeError Value := Value.ofConstExpr e
+/-- The PC-relative TLS modifier (`@gottpoff`, `@tlsgd`, `@tlsld`) of `sym@m`, `sym@m + k` or
+`sym@m - k` (unanchored), if any. -/
+def unanchoredPcTls : ConstExpr → Option SymModifier
+  | .sym m _ | .add (.sym m _) (.int64 _) | .sub (.sym m _) (.int64 _) =>
+    if m = .gottpoff ∨ m = .tlsgd ∨ m = .tlsld then some m else none
+  | _ => none
+
+/-- A field value, from a constant expression. Outside a `%rip`-relative displacement (`rip`
+false: an immediate, another displacement, a branch target), an unanchored PC-relative TLS
+reference is unencodable (`tlsFormError`, as for the anchored ones in `noPcModifier` and
+`modifierCheck`): GNU `as` 2.46 rejects `$t@gottpoff`, `t@gottpoff(%rax)`, `jmp t@tlsgd`, ...
+rather than the expression. -/
+def cexpr (e : ConstExpr) (rip : Bool := false) : Except EncodeError Value :=
+  match rip, unanchoredPcTls e with
+  | false, some m => .error (tlsFormError m)
+  | _, _ => Value.ofConstExpr e
 
 /-- A PC-relative modifier (`@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`) is supported
 only where Kraken's parser admits one, in a `%rip`-relative displacement or a branch target:
@@ -41,7 +55,9 @@ relocation is. -/
 def noPcModifier (v : Value) : Except EncodeError Value :=
   match v with
   | .sym _ _ _ (some m) =>
-    if m.pcRelative then .error (.unsupported s!"@{m} outside a %rip-relative displacement or a branch target")
+    -- The TLS ones are unencodable there: `as` 2.46 accepts them only in their psABI forms.
+    if m = .gottpoff ∨ m = .tlsgd ∨ m = .tlsld then .error (tlsFormError m)
+    else if m.pcRelative then .error (.unsupported s!"@{m} outside a %rip-relative displacement or a branch target")
     else .ok v
   | v => .ok v
 
@@ -81,7 +97,7 @@ below `2^32` is the same as its signed 32-bit counterpart; otherwise it must be 
 (checked by `encodeNorm`, which also allows the 64-bit `moffs` forms). -/
 def lowerMem (aw : Width) (a : AddrExpr) (narrow : Bool := aw == .W32) :
     Except EncodeError (Mem Value) := do
-  let disp ← match narrow, ← cexpr a.disp with
+  let disp ← match narrow, ← cexpr a.disp (rip := a.base = some .rip) with
     | true, .const v =>
       if fitsNarrow 32 v then pure (.const (signed 32 v)) else throw (.dispOutOfRange v)
     | _, v => if a.base = some .rip then pure v else noPcModifier v

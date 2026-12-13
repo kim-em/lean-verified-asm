@@ -570,6 +570,19 @@ def edgeFailures : List String :=
     ("@tlsgd/@tlsld only in leaq sym@tlsgd(%rip), %rdi", tlsGdLdOk),
     ("the TLS forms are checked at the NormInstr boundary", tlsNormOk),
     ("a 64-bit push of a GOT slot is unsupported, a 16-bit one and pop are not", pushGotOk),
+    -- Outside a `%rip`-relative displacement `lower` refuses a TLS reference itself, with the
+    -- same error as `modifierCheck` (not `unsupportedExpr`/`unsupported`).
+    ("TLS references outside (%rip) are unencodable",
+      [(SymModifier.gottpoff, ins .W64 (.mov (.reg (r64 .rax)) (.imm (.sym .gottpoff "t")))),
+       (.gottpoff, ins .W64 (.add (.reg (r64 .rax)) (.imm (.sub (.sym .gottpoff "t") (i64 4))))),
+       (.gottpoff, ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (memE .rax (.sym .gottpoff "t")))))),
+       (.gottpoff, ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (memE .rax (ripRel (.sym .gottpoff "t"))))))),
+       (.gottpoff, ins .W64 (.jmp (.rel (.sym .gottpoff "t")) false)),
+       (.tlsgd, ins .W64 (.push (.imm (.sym .tlsgd "t")))),
+       (.tlsgd, ins .W64 (.lea (r64 .rdi) (memE .rbx (.sym .tlsgd "t")))),
+       (.tlsld, ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absE (.add (.sym .tlsld "t") (i64 4))))))),
+       (.tlsld, ins .W64 (.call (.rel (.sym .tlsld "t")) false))].all fun (m, i) =>
+        isModErr m (encode i) && checkInstr [] i matches .error (.unencodable (.modifierField ..))),
     ("shl $-1 is rejected", encode (ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 (-1)))))
       matches .error (.immOutOfRange ..)),
     ("R_X86_64_8 bit-field range", res8 (-256) == some [0] ∧ res8 (-257) == none ∧ res8 (-129) == some [0x7f]),

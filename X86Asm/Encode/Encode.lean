@@ -407,6 +407,11 @@ def Arg.pcTls : Arg Value → Option SymModifier
   | .imm v => v.pcTls
   | _ => none
 
+/-- The error for the PC-relative TLS modifier `m` outside its psABI forms (`tlsForm`). -/
+def tlsFormError (m : SymModifier) : EncodeError :=
+  if m = .gottpoff then .modifierField m "anything but movq or addq sym@gottpoff(%rip), %r64"
+  else .modifierField m s!"anything but leaq sym@{m}(%rip), %rdi"
+
 /-- `%rip`-relative, without an index: the memory operand of the TLS forms. -/
 def Mem.ripOnly {V} (m : Mem V) : Bool := m.base == some .rip && m.index.isNone
 
@@ -433,14 +438,12 @@ def tlsForm (m : SymModifier) (i : NormInstr Value) : Except EncodeError Unit :=
     if i.size = .W64 ∧ i.addr = .W64 ∧ d.w = .W64 ∧ a.ripOnly = true then
       if a.seg.isSome then .error (.unsupported "a @gottpoff load with a segment override")
       else .ok ()
-    else .error (.modifierField m "anything but movq or addq sym@gottpoff(%rip), %r64")
+    else .error (tlsFormError m)
   | .tlsgd, .lea, [.reg d, .mem a] | .tlsld, .lea, [.reg d, .mem a] =>
     if i.size = .W64 ∧ i.addr = .W64 ∧ d = ⟨.W64, .low .rdi .W64⟩ ∧ a.ripOnly = true ∧ a.seg = none
     then .ok ()
-    else .error (.modifierField m s!"anything but leaq sym@{m}(%rip), %rdi")
-  | .gottpoff, _, _ =>
-    .error (.modifierField m "anything but movq or addq sym@gottpoff(%rip), %r64")
-  | m, _, _ => .error (.modifierField m s!"anything but leaq sym@{m}(%rip), %rdi")
+    else .error (tlsFormError m)
+  | m, _, _ => .error (tlsFormError m)
 
 /-- A 64-bit `push` of a `@GOTPCREL` slot. GNU `as` 2.41 gives it `R_X86_64_GOTPCREL` and 2.46
 `R_X86_64_GOTPCRELX` (observed as a black box; a 16-bit `push` and `pop` keep
