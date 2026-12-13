@@ -15,7 +15,8 @@ refused it with the `as` path (the data oracle writes these); refusals are liste
 A `X.rej.s` is a source `as` is expected to reject (a link-oracle fixture) and is not paired.
 A DIR that does not exist, or DIRs with no test program and no recorded refusal, are a
 failure, so a wrong harness path cannot pass. Section names are exact, spaces and UTF-8
-included (read by index from the section header string table, not from `readelf`'s display).
+included (read by index from the section header string table, not from `readelf`'s display;
+relocation sections are found by their file offset).
 
 The normalised object (see `docs/ASM.md`, "Direct ELF output"):
 
@@ -140,21 +141,61 @@ def symbols(obj):
     return out
 
 
+def section_headers(obj):
+    """Every section header, by index: (sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size,
+    sh_link, sh_info, sh_addralign, sh_entsize)."""
+    b = open(obj, "rb").read()
+    shoff, = struct.unpack_from("<Q", b, 0x28)
+    shentsize, shnum = struct.unpack_from("<HH", b, 0x3a)
+    return [struct.unpack_from("<IIQQQQIIQQ", b, shoff + k * shentsize) for k in range(shnum)]
+
+
+SHT_RELA, SHT_REL = 4, 9
+
+
 def relocations(obj):
-    """`readelf -rW`: relocation section name -> [(offset, type, symbol number, addend)]."""
+    """`readelf -rW`: relocation section name -> [(offset, type, symbol number, addend)].
+    Each `Relocation section ... at offset 0x...` heading is matched to its section by that file
+    offset (`sh_offset` of an `SHT_RELA`/`SHT_REL` section), and named by index with the exact
+    name of `section_names`, not from `readelf`'s quoted text, which a name containing `'`
+    makes ambiguous. Every relocation section with entries must appear, with as many entries
+    as its header says."""
+    hdrs = section_headers(obj)
+    names = section_names(obj)
+    by_off = {h[4]: k for k, h in enumerate(hdrs) if h[1] in (SHT_RELA, SHT_REL) and h[5] > 0}
     out = {}
+    counts = {}
     cur = None
     for line in run(["readelf", "-rW", "--unicode=hex", obj]).stdout.splitlines():
-        m = re.match(r"Relocation section '([^']*)'", line)
-        if m:
-            cur = out.setdefault(m.group(1), [])
+        if line.startswith("Relocation section "):
+            m = re.search(r" at offset 0x([0-9a-f]+) contains (\d+) entr(?:y|ies):$", line)
+            if not m or int(m.group(1), 16) not in by_off:
+                raise SystemExit(f"{obj}: readelf -rW heading not matched to a relocation "
+                                 f"section: {line!r}")
+            k = by_off[int(m.group(1), 16)]
+            if names[k] in out:
+                raise SystemExit(f"{obj}: relocation section {names[k]!r} listed twice")
+            cur = out.setdefault(names[k], [])
+            counts[names[k]] = int(m.group(2))
             continue
-        m = re.match(r"([0-9a-f]{16})\s+([0-9a-f]{16})\s+(\S+)\s+(?:[0-9a-f]+\s+.*?)?"
-                     r"\s*([+-])\s*([0-9a-f]+)\s*$", line)
+        # An entry with a symbol: value, name and signed addend; without one (symbol 0, as in
+        # `R_X86_64_NONE`): the addend alone.
+        m = re.match(r"([0-9a-f]{16})\s+([0-9a-f]{16})\s+(\S+)\s+(?:(?:[0-9a-f]+\s+.*?)?"
+                     r"\s*([+-])\s*([0-9a-f]+)|([0-9a-f]+))\s*$", line)
         if m and cur is not None:
             info = int(m.group(2), 16)
-            add = int(m.group(5), 16) * (-1 if m.group(4) == "-" else 1)
+            if m.group(4) is not None:
+                add = int(m.group(5), 16) * (-1 if m.group(4) == "-" else 1)
+            else:
+                add = int(m.group(6), 16)
             cur.append((int(m.group(1), 16), m.group(3), info >> 32, add))
+    for k in by_off.values():
+        n = names[k]
+        h = hdrs[k]
+        want = h[5] // h[9] if h[9] else None
+        if n not in out or len(out[n]) != counts[n] or (want is not None and want != counts[n]):
+            raise SystemExit(f"{obj}: relocation section {n!r}: {len(out.get(n, []))} entries "
+                             f"read, {counts.get(n)} listed, {want} in its header")
     return out
 
 

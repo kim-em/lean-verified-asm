@@ -395,6 +395,14 @@ def symtab_info_case(d):
     return a, e.save(os.path.join(d, "syminfo-mut.o"))
 
 
+def quote_rela_case(d):
+    """Codex: a relocation in a section named `data'quote` against `g1` or `g2` (both objects
+    refer to both, elsewhere): `readelf -rW` quotes the name as `'.reladata'quote'`, so the
+    relocation section is told by its offset and named from the string table."""
+    src = "\t.data\n\t.quad g1\n\t.quad g2\n\t.section \"data'quote\",\"aw\"\n\t.quad {}\n"
+    return assemble(d, "quote", src.format("g1")), assemble(d, "quote-mut", src.format("g2"))
+
+
 def default_stmt_case(d):
     """Codex: the line table's `default_is_stmt` flipped from 1 to 0 (DWARF 3 header: length,
     version, header length, minimum instruction length, then the flag)."""
@@ -425,7 +433,8 @@ CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target
          ('a byte of section "caf\u00e9" (UTF-8) beside "foo"', utf8_case),
          ("a second relocation at the abbreviation-table offset", abbrev_dup_case),
          ("64-bit DWARF 5 abbreviation-table relocation", dwarf64_v5_case),
-         ("64-bit DWARF 4 abbreviation-table relocation", dwarf64_v4_case)]
+         ("64-bit DWARF 4 abbreviation-table relocation", dwarf64_v4_case),
+         ("a relocation in a section whose name has an apostrophe", quote_rela_case)]
 
 
 def pairs_rc(*dirs):
