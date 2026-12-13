@@ -235,9 +235,16 @@ def main (args : List String) : IO UInt32 := do
       if (txt.splitOn "%rbx, %rbx").length > 1 then
         IO.eprintln "FAIL helper: peephole kept the self-move under CET"
         bad := true
-      -- The sums below exercise the `mov; add` → `lea` fold only if it happened.
-      if (txt.splitOn "lea (%rdi,%rsi,1), %rax").length < 2 || (txt.splitOn "addq").length > 1 then
+      -- With the ABI's flags the `ret` ignores them, so `mov; add` folds into `lea` (and the sums
+      -- below exercise the fold); without (`noabi`) the `ret` observes the flags `add` sets, so
+      -- `mov; add` must be kept.
+      let lea := (txt.splitOn "lea (%rdi,%rsi,1), %rax").length > 1
+      let movAdd := (txt.splitOn "movq %rdi, %rax").length > 1 && (txt.splitOn "addq %rsi, %rax").length > 1
+      if cfg.abiFlags && (!lea || (txt.splitOn "addq").length > 1) then
         IO.eprintln s!"FAIL helper: peephole did not fold mov; add into lea:\n{txt}"
+        bad := true
+      if !cfg.abiFlags && (lea || !movAdd) then
+        IO.eprintln s!"FAIL helper: peephole changed mov; add without abiFlags:\n{txt}"
         bad := true
     IO.FS.writeFile s!"{dir}/helper.s" (out.program.print { cet := true })
   IO.FS.writeFile s!"{dir}/helper-harness.c" helperHarness
