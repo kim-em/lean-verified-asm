@@ -2123,6 +2123,9 @@ An instruction is an object whose `op` is the Kraken constructor's name. A regul
 | `pshufd palignr pblendw vprord vpsrld` | `dst`, `src`, `imm` |
 | `movIn vmovIn` / `movOut vmovOut` | `srcSize`, `dst` (vector register), `src` (reg/mem) / `dstSize`, `dst` (reg/mem), `src` (vector register) |
 | `movq vmovq` | `dst`, `src` (vector registers) |
+| `addss addsd subss subsd mulss mulsd divss divsd sqrtss sqrtsd minss minsd maxss maxsd cvtss2sd cvtsd2ss` | `dst` (xmm register), `src` (xmm register or memory) |
+| `ucomiss ucomisd comiss comisd` | `a` (xmm register), `b` (xmm register or memory): the flags from comparing `a` with `b` |
+| `cvtsi2ss cvtsi2sd` / `cvttss2si cvttsd2si` | `srcSize`, `dst` (xmm register), `src` (reg/mem) / `dstSize`, `dst` (register), `src` (xmm register or memory) |
 | `vpaddd vpshufb vpermi2q vpermi2d` / `vpternlogd` / `vshufps vinserti64x4` | `dst`, `src1`, `src2` / `dst`, `src2`, `src3`, `imm` / `dst`, `src1`, `src2`, `imm` |
 | `vzeroupper` | none |
 

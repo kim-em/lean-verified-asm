@@ -597,6 +597,30 @@
             "pshufb",
             "movss",
             "movsd",
+            "addss",
+            "addsd",
+            "subss",
+            "subsd",
+            "mulss",
+            "mulsd",
+            "divss",
+            "divsd",
+            "sqrtss",
+            "sqrtsd",
+            "minss",
+            "minsd",
+            "maxss",
+            "maxsd",
+            "cvtss2sd",
+            "cvtsd2ss",
+            "ucomiss",
+            "ucomisd",
+            "comiss",
+            "comisd",
+            "cvtsi2ss",
+            "cvtsi2sd",
+            "cvttss2si",
+            "cvttsd2si",
             "vmovdqu",
             "sha256rnds2",
             "sha256msg1",
@@ -4702,6 +4726,1030 @@
             "required": [
               "op",
               "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "addss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "addss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "addsd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "addsd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "subss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "subss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "subsd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "subsd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "mulss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "mulss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "mulsd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "mulsd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "divss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "divss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "divsd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "divsd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "sqrtss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "sqrtss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "sqrtsd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "sqrtsd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "minss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "minss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "minsd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "minsd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "maxss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "maxss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "maxsd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "maxsd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cvtss2sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cvtss2sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cvtsd2ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cvtsd2ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "ucomiss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "ucomiss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "a": {
+                "$ref": "#/$defs/vreg"
+              },
+              "b": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "a",
+              "b"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "ucomisd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "ucomisd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "a": {
+                "$ref": "#/$defs/vreg"
+              },
+              "b": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "a",
+              "b"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "comiss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "comiss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "a": {
+                "$ref": "#/$defs/vreg"
+              },
+              "b": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "a",
+              "b"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "comisd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "comisd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "a": {
+                "$ref": "#/$defs/vreg"
+              },
+              "b": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "a",
+              "b"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cvtsi2ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cvtsi2ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "srcSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "srcSize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cvtsi2sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cvtsi2sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "srcSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "srcSize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cvttss2si"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cvttss2si"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dstSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dstSize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cvttsd2si"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cvttsd2si"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dstSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dstSize",
               "dst",
               "src"
             ],

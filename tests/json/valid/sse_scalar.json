@@ -1,0 +1,49 @@
+{
+  "format": "lean-x86-64-asm",
+  "version": 1,
+  "arch": "x86_64",
+  "symbols": [
+    {"name": "main", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}, "log2Align": 4}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"align": 4},
+      {"label": "main"},
+      {"instr": {"op": "movsd", "vsize": 128, "dst": "xmm0",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": ".Lx"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "addsd", "vsize": 128, "dst": "xmm0", "src": "xmm0"}},
+      {"instr": {"op": "mov", "size": 32, "dst": "eax", "src": {"imm": 5}}},
+      {"instr": {"op": "cvtsi2sd", "vsize": 128, "srcSize": 32, "dst": "xmm1", "src": "eax"}},
+      {"instr": {"op": "ucomisd", "vsize": 128, "a": "xmm0", "b": "xmm1"}},
+      {"instr": {"op": "jcc", "size": 64, "cc": "p", "target": ".Lfail"}},
+      {"instr": {"op": "jcc", "size": 64, "cc": "nz", "target": ".Lfail"}},
+      {"instr": {"op": "movss", "vsize": 128, "dst": "xmm2",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": ".Ly"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "cvtss2sd", "vsize": 128, "dst": "xmm3", "src": "xmm2"}},
+      {"instr": {"op": "mulsd", "vsize": 128, "dst": "xmm0", "src": "xmm3"}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rcx", "src": {"imm": -7}}},
+      {"instr": {"op": "cvtsi2sd", "vsize": 128, "srcSize": 64, "dst": "xmm4", "src": "rcx"}},
+      {"instr": {"op": "minsd", "vsize": 128, "dst": "xmm0", "src": "xmm4"}},
+      {"instr": {"op": "subsd", "vsize": 128, "dst": "xmm1", "src": "xmm4"}},
+      {"instr": {"op": "divsd", "vsize": 128, "dst": "xmm1",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": ".Lx"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "cvtsd2ss", "vsize": 128, "dst": "xmm5", "src": "xmm1"}},
+      {"instr": {"op": "cvttss2si", "vsize": 128, "dstSize": 64, "dst": "rdx", "src": "xmm5"}},
+      {"instr": {"op": "comisd", "vsize": 128, "a": "xmm1", "b": "xmm0"}},
+      {"instr": {"op": "jcc", "size": 64, "cc": "be", "target": ".Lfail"}},
+      {"instr": {"op": "cvttsd2si", "vsize": 128, "dstSize": 32, "dst": "eax", "src": "xmm0"}},
+      {"instr": {"op": "add", "size": 32, "dst": "eax", "src": "edx"}},
+      {"instr": {"op": "add", "size": 32, "dst": "eax", "src": {"imm": 3}}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lfail"},
+      {"instr": {"op": "mov", "size": 32, "dst": "eax", "src": {"imm": 1}}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lmain_end"}
+    ]},
+    {"name": ".rodata", "items": [
+      {"align": 3}, {"label": ".Lx"}, {"float64": 4612811918334230528},
+      {"label": ".Ly"}, {"float32": 1077936128}
+    ]}
+  ]
+}

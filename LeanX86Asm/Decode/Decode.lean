@@ -269,7 +269,20 @@ def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     let m ← ModRM.read
     if o = 0x28 then done c mand (.sseMov op) .W64 [regXmm c m, ← rmXmm c m]
     else done c mand (.sseMov op) .W64 [← rmXmm c m, regXmm c m]
-  | 0x54 | 0x55 | 0x56 | 0x57 | 0x58 | 0x5C | 0xDB | 0xDF | 0xEB | 0xEF | 0xFE =>
+  | 0x2A =>
+    let op ← match ← c.mand with
+      | .f3 => pure Mnem.cvtsi2ss | .f2 => pure .cvtsi2sd | _ => fail "cvtpi2ps/cvtpi2pd (MMX)"
+    let w := if c.w then Width.W64 else .W32
+    let m ← ModRM.read
+    done c { mand with w := true } op w [regXmm c m, ← rmGpr c w m]
+  | 0x2C =>
+    let op ← match ← c.mand with
+      | .f3 => pure Mnem.cvttss2si | .f2 => pure .cvttsd2si | _ => fail "cvttps2pi/cvttpd2pi (MMX)"
+    let w := if c.w then Width.W64 else .W32
+    let m ← ModRM.read
+    done c { mand with w := true } op w [regGpr c w m, ← rmXmm c m]
+  | 0x2E | 0x2F | 0x51 | 0x54 | 0x55 | 0x56 | 0x57 | 0x58 | 0x59 | 0x5A | 0x5C | 0x5D | 0x5E
+  | 0x5F | 0xDB | 0xDF | 0xEB | 0xEF | 0xFE =>
     let op ← match o, ← c.mand with
       | 0x58, .none => pure SseOp.addps | 0x5C, .none => pure .subps
       | 0xFE, .p66 => pure .paddd
@@ -279,6 +292,16 @@ def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
       | 0x57, .none => pure .xorps | 0x57, .p66 => pure .xorpd
       | 0xDB, .p66 => pure .pand | 0xDF, .p66 => pure .pandn
       | 0xEB, .p66 => pure .por | 0xEF, .p66 => pure .pxor
+      | 0x58, .f3 => pure .addss | 0x58, .f2 => pure .addsd
+      | 0x5C, .f3 => pure .subss | 0x5C, .f2 => pure .subsd
+      | 0x59, .f3 => pure .mulss | 0x59, .f2 => pure .mulsd
+      | 0x5E, .f3 => pure .divss | 0x5E, .f2 => pure .divsd
+      | 0x51, .f3 => pure .sqrtss | 0x51, .f2 => pure .sqrtsd
+      | 0x5D, .f3 => pure .minss | 0x5D, .f2 => pure .minsd
+      | 0x5F, .f3 => pure .maxss | 0x5F, .f2 => pure .maxsd
+      | 0x5A, .f3 => pure .cvtss2sd | 0x5A, .f2 => pure .cvtsd2ss
+      | 0x2E, .none => pure .ucomiss | 0x2E, .p66 => pure .ucomisd
+      | 0x2F, .none => pure .comiss | 0x2F, .p66 => pure .comisd
       | _, _ => fail "an unsupported SSE arithmetic opcode"
     let m ← ModRM.read
     done c mand (.sseOp op) .W64 [regXmm c m, ← rmXmm c m]

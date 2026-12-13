@@ -120,7 +120,19 @@ def allAvx : List Instr := [
   vec .W512 (.vpermi2q (.avx (.zmm .mm1)) (.avx (.zmm .mm2)) vm),
   vec .W512 (.vpermi2d (.avx (.zmm .mm1)) (.avx (.zmm .mm2)) (.avx (.zmm .mm3))),
   vec .W512 (.vinserti64x4 (.avx (.zmm .mm1)) (.avx (.zmm .mm2)) (vy .mm3) (.int64 1)),
-  vec .W256 (.movss (vx .mm1) (vx .mm2)) (aw := .W32)]
+  vec .W256 (.movss (vx .mm1) (vx .mm2)) (aw := .W32),
+  vec .W128 (.addss (x .mm1) (vx .mm2)), vec .W128 (.addsd (x .mm1) vm),
+  vec .W128 (.subss (x .mm1) (vx .mm2)), vec .W128 (.subsd (x .mm15) (vx .mm8)),
+  vec .W128 (.mulss (x .mm1) vm), vec .W128 (.mulsd (x .mm1) (vx .mm2)),
+  vec .W128 (.divss (x .mm1) (vx .mm2)), vec .W128 (.divsd (x .mm1) vm),
+  vec .W128 (.sqrtss (x .mm1) (vx .mm2)), vec .W128 (.sqrtsd (x .mm1) (vx .mm2)),
+  vec .W128 (.minss (x .mm1) (vx .mm2)), vec .W128 (.minsd (x .mm1) vm),
+  vec .W128 (.maxss (x .mm1) (vx .mm2)), vec .W128 (.maxsd (x .mm1) (vx .mm2)),
+  vec .W128 (.cvtss2sd (x .mm1) (vx .mm2)), vec .W128 (.cvtsd2ss (x .mm1) vm),
+  vec .W128 (.ucomiss (x .mm1) (vx .mm2)), vec .W128 (.ucomisd (x .mm1) vm),
+  vec .W128 (.comiss (x .mm1) (vx .mm2)), vec .W128 (.comisd (x .mm1) (vx .mm2)),
+  vec .W128 (.cvtsi2ss .W32 (x .mm1) (rm .rax .W32)), vec .W128 (.cvtsi2sd .W64 (x .mm1) m),
+  vec .W128 (.cvttss2si .W64 (r .rax) (vx .mm2)), vec .W128 (.cvttsd2si .W32 (r .rax .W32) vm)]
 
 def allInstrs : List Instr := allRegular ++ allAvx
 
@@ -307,12 +319,12 @@ def failures : List String := Id.run do
     unless roundTrips s.program do out := out ++ [s!"{s.name}: text round trip"]
     let ok := (check (targetOf s.flags) s.program).toBool
     if ok != s.checks then out := out ++ [s!"{s.name}: check gave {ok}, expected {s.checks}"]
-  -- Every constructor of `Operation` (75) and `AvxOperation` (51) is covered.
+  -- Every constructor of `Operation` (75) and `AvxOperation` (75) is covered.
   let regNames := allRegular.filterMap fun
     | .regular _ _ op _ => some (JsonFmt.X64.encOperation op).1 | _ => none
   let avxNames := allAvx.filterMap fun
     | .avx _ _ op => some (JsonFmt.X64.encAvxOperation op).1 | _ => none
-  unless regNames.eraseDups.length == 75 && avxNames.eraseDups.length == 51 do
+  unless regNames.eraseDups.length == 75 && avxNames.eraseDups.length == 75 do
     out := out ++ [s!"allInstrs: {regNames.eraseDups.length} regular, {avxNames.eraseDups.length} vector"]
   -- Versions: 1 is read; other numbers are refused as unsupported versions, and non-integers as
   -- invalid.

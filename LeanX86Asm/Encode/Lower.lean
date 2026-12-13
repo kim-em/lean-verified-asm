@@ -260,6 +260,30 @@ def lowerAvxOp (aw : Width) (w : AvxWidth) (op : AvxOperation w) :
   | .por d x => return mk (.sseOp .por) [← rm d, ← rm x]
   | .pxor d x => return mk (.sseOp .pxor) [← rm d, ← rm x]
   | .pshufd d x i => return mk .pshufd [← rm d, ← rm x, .imm (← lowerImm .u8 i (sel := true))]
+  | .addss d x => return mk (.sseOp .addss) [← lowerXmm d, ← rm x]
+  | .addsd d x => return mk (.sseOp .addsd) [← lowerXmm d, ← rm x]
+  | .subss d x => return mk (.sseOp .subss) [← lowerXmm d, ← rm x]
+  | .subsd d x => return mk (.sseOp .subsd) [← lowerXmm d, ← rm x]
+  | .mulss d x => return mk (.sseOp .mulss) [← lowerXmm d, ← rm x]
+  | .mulsd d x => return mk (.sseOp .mulsd) [← lowerXmm d, ← rm x]
+  | .divss d x => return mk (.sseOp .divss) [← lowerXmm d, ← rm x]
+  | .divsd d x => return mk (.sseOp .divsd) [← lowerXmm d, ← rm x]
+  | .sqrtss d x => return mk (.sseOp .sqrtss) [← lowerXmm d, ← rm x]
+  | .sqrtsd d x => return mk (.sseOp .sqrtsd) [← lowerXmm d, ← rm x]
+  | .minss d x => return mk (.sseOp .minss) [← lowerXmm d, ← rm x]
+  | .minsd d x => return mk (.sseOp .minsd) [← lowerXmm d, ← rm x]
+  | .maxss d x => return mk (.sseOp .maxss) [← lowerXmm d, ← rm x]
+  | .maxsd d x => return mk (.sseOp .maxsd) [← lowerXmm d, ← rm x]
+  | .cvtss2sd d x => return mk (.sseOp .cvtss2sd) [← lowerXmm d, ← rm x]
+  | .cvtsd2ss d x => return mk (.sseOp .cvtsd2ss) [← lowerXmm d, ← rm x]
+  | .ucomiss d x => return mk (.sseOp .ucomiss) [← lowerXmm d, ← rm x]
+  | .ucomisd d x => return mk (.sseOp .ucomisd) [← lowerXmm d, ← rm x]
+  | .comiss d x => return mk (.sseOp .comiss) [← lowerXmm d, ← rm x]
+  | .comisd d x => return mk (.sseOp .comisd) [← lowerXmm d, ← rm x]
+  | .cvtsi2ss n d x => return mk .cvtsi2ss [← lowerXmm d, ← lowerRm aw x] (size := n)
+  | .cvtsi2sd n d x => return mk .cvtsi2sd [← lowerXmm d, ← lowerRm aw x] (size := n)
+  | .cvttss2si n d x => return mk .cvttss2si [.reg ⟨n, d⟩, ← rm x] (size := n)
+  | .cvttsd2si n d x => return mk .cvttsd2si [.reg ⟨n, d⟩, ← rm x] (size := n)
   | .movIn n d x => return mk .movdIn [← lowerXmm d, ← lowerRm aw x] (size := n)
   | .movOut n d x => return mk .movdOut [← lowerRm aw d, ← lowerXmm x] (size := n)
   | .movq d x => return mk .movqXX [← lowerXmm d, ← lowerXmm x]
