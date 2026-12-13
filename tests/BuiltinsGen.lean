@@ -3,6 +3,7 @@ Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Builtin.Spec
+import ElfOut
 import LeanX86Asm.Builtin.Float
 import LeanX86Asm.Const.Zero
 import LeanX86Asm.Select.Spec
@@ -256,7 +257,7 @@ def main (args : List String) : IO UInt32 := do
     hdr := hdr ++ c.row i ++ "\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
-  IO.FS.writeFile (out ++ "/builtins.s") (p.print)
+  ElfOut.writeProgram (out ++ "/builtins") p
   IO.FS.writeFile (out ++ "/builtins_cases.h") hdr
   return 0
 

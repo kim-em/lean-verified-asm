@@ -21,6 +21,7 @@ case $mode in
   *) echo "usage: tests/pic-harness.sh [quick|long] [SEED]"; exit 2 ;;
 esac
 lake build pic-harness >/dev/null || { echo "pic-harness: build failed"; exit 2; }
+. tests/elf/lib.sh
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 .lake/build/bin/pic-harness "$tmp" "$seed" "$count" || exit 1
 fail=0
@@ -41,7 +42,7 @@ nprot=0
 cflags=(-O1 -w -Wl,-z,text)
 for d in "$tmp"/v*; do
   v=$(basename "$d"); cd "$d" || exit 2
-  if ! as --64 --fatal-warnings gen.s -o gen.o 2> as.err; then note "as rejects gen.s"; head -5 as.err; continue; fi
+  if ! lxa_as gen.s gen.o 2> as.err; then note "as rejects gen.s"; head -5 as.err; continue; fi
   if ! { gcc "${cflags[@]}" -fPIC -shared -o liboth.so oth.c &&
       gcc "${cflags[@]}" -fPIC -shared -o libint.so int.c &&
       gcc "${cflags[@]}" -shared -o libgen.so gen.o -L. -Wl,--no-as-needed -loth; } 2> ld.err; then
@@ -87,6 +88,7 @@ for d in "$tmp"/v*; do
     done
   done
 done
+lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
   echo "pic-harness: ok ($mode, seed $seed: $count variants, $nrun executables, $nchecks checks; no TEXTREL; $nprot protected-symbol links rejected)"
 fi

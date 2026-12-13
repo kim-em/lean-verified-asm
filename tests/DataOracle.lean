@@ -4,6 +4,7 @@ Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Program.X86
 import LeanX86Asm.Program.Check
+import LeanX86Asm.Elf.Object
 
 /-!
 # The data oracle
@@ -961,17 +962,8 @@ def run (cmd : String) (args : Array String) : IO (UInt32 × String × String) :
   let o ← IO.Process.output { cmd, args }
   return (o.exitCode, o.stdout, o.stderr)
 
-/-- Assembles and compares one program. Returns the error messages and counts. -/
-def runOne (dir : String) (tag : String) (d : Draft) : IO (Array String × Nat × Nat × Nat) := do
-  let f := d.finalize
-  let errs := f.prog.check
-  if !errs.isEmpty then
-    return (#[s!"{tag}: checker rejects the generated program: {errs.take 3}"], 0, 0, 0)
-  let src := s!"{dir}/{tag}.s"
-  let obj := s!"{dir}/{tag}.o"
-  IO.FS.writeFile src (f.prog.print f.opts)
-  let (rc, _, err) ← run "as" #["--64", "--fatal-warnings", src, "-o", obj]
-  if rc != 0 then return (#[s!"{tag}: as fails ({src}):\n{err}"], 0, 0, 0)
+/-- Reads an object with `readelf` and `objdump` and compares it with the model. -/
+def checkObj (tag src obj : String) (f : Final) : IO (Array String × Nat × Nat × Nat) := do
   let mut outs := #[]
   for (cmd, args) in [("readelf", #["-SW", obj]), ("readelf", #["-sW", "--unicode=hex", obj]),
       ("readelf", #["-rW", "--unicode=hex", obj]), ("readelf", #["-nW", obj]),
@@ -984,7 +976,28 @@ def runOne (dir : String) (tag : String) (d : Draft) : IO (Array String × Nat �
   let o : Obj := { secs := parseSections secs, syms := parseSymbols syms, rels := parseRelocs rels,
                    contents := parseContents contents, notes }
   let (counts, msgs) ← (compare f (layout f) o).run #[]
-  return (msgs.map (s!"{tag} ({src}): " ++ ·), counts)
+  return (msgs.map (s!"{tag} ({src}, {obj}): " ++ ·), counts)
+
+/-- Assembles and compares one program: `as`'s object, and the object written directly
+(`Program.encodeObject`, `tag.lxa.o`), each against the model. Returns the error messages and
+the counts (of `as`'s object). -/
+def runOne (dir : String) (tag : String) (d : Draft) : IO (Array String × Nat × Nat × Nat) := do
+  let f := d.finalize
+  let errs := f.prog.check
+  if !errs.isEmpty then
+    return (#[s!"{tag}: checker rejects the generated program: {errs.take 3}"], 0, 0, 0)
+  let src := s!"{dir}/{tag}.s"
+  let obj := s!"{dir}/{tag}.o"
+  let direct := s!"{dir}/{tag}.lxa.o"
+  IO.FS.writeFile src (f.prog.print f.opts)
+  let (rc, _, err) ← run "as" #["--64", "--fatal-warnings", src, "-o", obj]
+  if rc != 0 then return (#[s!"{tag}: as fails ({src}):\n{err}"], 0, 0, 0)
+  match f.prog.encodeObject { cet := f.opts.cet, shstk := f.opts.shstk } with
+  | .error e => return (#[s!"{tag}: the object writer fails: {e}"], 0, 0, 0)
+  | .ok b => IO.FS.writeBinFile direct b
+  let (msgs, counts) ← checkObj tag src obj f
+  let (dmsgs, _) ← checkObj tag src direct f
+  return (msgs ++ dmsgs, counts)
 
 /-- `readelf --debug-dump=decodedline,frames-interp` of the assembled `dwarfProgram` against
 `dwarfRows` and `dwarfCfa`. -/
@@ -1044,6 +1057,7 @@ def main (args : List String) : IO UInt32 := do
   -- Line rows and CFA rules of an assembled function.
   let (msgs, _) ← runOne dir "dwarf" dwarfProgram
   let msgs ← if msgs.isEmpty then checkDwarf s!"{dir}/dwarf.o" else pure msgs
+  let msgs ← if msgs.isEmpty then checkDwarf s!"{dir}/dwarf.lxa.o" else pure msgs
   if !msgs.isEmpty then
     failures := failures + 1
     for msg in msgs.toList do IO.eprintln s!"FAIL {msg}"

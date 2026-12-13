@@ -17,15 +17,17 @@ count=${1:-200}; shift || true
 iters=${1:-32}; shift || true
 seeds=("$@"); [ ${#seeds[@]} -eq 0 ] && seeds=(1)
 lake build builtins-gen >/dev/null
+. tests/elf/lib.sh
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
 for seed in "${seeds[@]}"; do
   out="$tmp/$seed"
   .lake/build/bin/builtins-gen "$seed" "$count" "$out"
-  as --fatal-warnings "$out/builtins.s" -o "$out/builtins.o"
+  lxa_as "$out/builtins.s" "$out/builtins.o"
   gcc -O1 -Wall -Werror -I"$out" tests/builtins/driver.c tests/builtins/trampoline.S \
     "$out/builtins.o" -lm -o "$out/builtins_test"
   echo -n "seed $seed: "
   "$out/builtins_test" "$iters" || fail=1
 done
+lxa_compare "$tmp" || fail=1
 exit $fail

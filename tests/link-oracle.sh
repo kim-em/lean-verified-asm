@@ -5,12 +5,13 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 lake build link-oracle >/dev/null || { echo "link-oracle: build failed"; exit 2; }
+. tests/elf/lib.sh
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 .lake/build/bin/link-oracle "$tmp" || exit 1
 fail=0
 note() { echo "FAIL: $*"; fail=1; }
 
-asm() { as --64 --fatal-warnings "$1.s" -o "$1.o" 2> "$1.err" || { note "as rejects $1.s"; head -5 "$1.err"; return 1; }; }
+asm() { lxa_as "$1.s" "$1.o" 2> "$1.err" || { note "as rejects $1.s"; head -5 "$1.err"; return 1; }; }
 
 # No dynamic relocations against read-only segments.
 notextrel() {
@@ -56,6 +57,7 @@ for s in neg-*.s; do
   if "${cmd[@]}" 2> "$b.ld"; then note "$b links, but the checker rejects it"; fi
 done
 
+lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
   echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; $nneg rejected samples fail to link)"
 fi

@@ -13,6 +13,7 @@ cd "$(dirname "$0")/../.."
 mode=${1:-quick}; shift || true
 seeds=("$@"); [ ${#seeds[@]} -eq 0 ] && seeds=(1)
 lake build blocks-gen >/dev/null
+. tests/elf/lib.sh
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
 for seed in "${seeds[@]}"; do
@@ -20,7 +21,7 @@ for seed in "${seeds[@]}"; do
   .lake/build/bin/blocks-gen "$mode" "$seed" "$out" >/dev/null
   objs=()
   for s in "$out"/blocks*.s; do
-    as --fatal-warnings "$s" -o "${s%.s}.o"
+    lxa_as "$s" "${s%.s}.o"
     objs+=("${s%.s}.o")
   done
   gcc -O2 -I"$out" tests/blocks/driver.c tests/blocks/trampoline.S "${objs[@]}" \
@@ -28,4 +29,5 @@ for seed in "${seeds[@]}"; do
   echo -n "$mode seed $seed: "
   "$out/blocks_test" "$seed" || fail=1
 done
+lxa_compare "$tmp" || fail=1
 exit $fail

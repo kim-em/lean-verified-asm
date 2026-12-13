@@ -17,6 +17,7 @@ case $mode in quick|long) ;; *) echo "usage: $0 [quick|long] [SEED...]"; exit 2 
 seeds=("$@"); [ ${#seeds[@]} -eq 0 ] && seeds=(1)
 lake build dynstack-gen >/dev/null || { echo "dynstack: build of dynstack-gen failed"; exit 2; }
 src=$PWD/tests/dynstack
+. tests/elf/lib.sh
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 checks=0; failures=0
 fail() { echo "FAIL: $*"; failures=$((failures + 1)); }
@@ -27,7 +28,7 @@ for seed in "${seeds[@]}"; do
       fail "dynstack-gen $seed $cm"; continue
     fi
     cflags=(-O1 -fno-omit-frame-pointer -I"$out" -rdynamic)
-    if ! as --64 --fatal-warnings "$out/dyn.s" -o "$out/dyn.o"; then
+    if ! lxa_as "$out/dyn.s" "$out/dyn.o"; then
       fail "as rejects dyn.s ($cm)"; continue
     fi
     case $cm in
@@ -53,5 +54,6 @@ for seed in "${seeds[@]}"; do
     fi
   done
 done
+lxa_compare "$tmp" || fail "direct objects differ from as's"
 echo "dynstack: $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

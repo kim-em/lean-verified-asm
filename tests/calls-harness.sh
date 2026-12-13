@@ -21,6 +21,7 @@ case "$mode" in
   *) echo "usage: $0 [quick|long|clang] [SEED]" >&2; exit 2 ;;
 esac
 genflags=()
+. tests/elf/lib.sh
 # CALLS_HARNESS_DIR keeps the generated files for debugging. It must not exist yet or be
 # empty: the harness never deletes anything there.
 if [ -n "${CALLS_HARNESS_DIR:-}" ]; then
@@ -56,7 +57,7 @@ for i in "${!pids[@]}"; do
     grep -v 'note:' "${objs[$i]}.log" | head -20 >&2; echo "calls-harness: gcc failed" >&2; exit 1
   fi
 done
-as --fatal-warnings "$tmp/vfuns.s" -o "$tmp/vfuns.o"
+lxa_as "$tmp/vfuns.s" "$tmp/vfuns.o"
 "$cc" -c tests/calls/stubs.S -o "$tmp/stubs.o"
 "$cc" "${objs[@]}" "$tmp/vfuns.o" "$tmp/stubs.o" -o "$tmp/harness"
 }
@@ -76,3 +77,4 @@ if [ "$mode" = quick ]; then
 fi
 build "$tmp"
 "$tmp/harness"
+lxa_compare "$tmp"

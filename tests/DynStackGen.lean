@@ -3,6 +3,7 @@ Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Interface
+import ElfOutChecked
 import Kraken.X64.Parser
 
 /-!
@@ -317,13 +318,13 @@ def main (args : List String) : IO UInt32 := do
     fns.map (fun (n, _) => fnSym n) ++
     callbacks.map fun n => ({ name := n, type := .function } : Symbol)
   let p : Program x86_64 := { sections := [{ name := .text, items }], symbols := syms }
-  match emit t p with
+  match check t p with
   | .error es =>
     for e in es.toList.take 20 do IO.eprintln s!"dynstack-gen: check: {e}"
     return 1
-  | .ok s =>
+  | .ok c =>
     IO.FS.createDirAll out
-    IO.FS.writeFile (out ++ "/dyn.s") s
+    ElfOut.writeChecked (out ++ "/dyn") c
     IO.FS.writeFile (out ++ "/dyn_cases.h") hdr
     return if bad then 1 else 0
 

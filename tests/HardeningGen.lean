@@ -3,6 +3,7 @@ Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Interface
+import ElfOutChecked
 import LeanX86Asm.Jump.Table
 import Kraken.X64.Parser
 
@@ -247,18 +248,19 @@ def main (args : List String) : IO UInt32 := do
         if Hardening.shstkCompatible p cm != compat then
           IO.eprintln s!"hardening-gen: {pn}-{mn}: shstkCompatible is {!compat}"
           bad := true
-        match emit t p with
+        match check t p with
         | .error es =>
           for e in es.toList.take 10 do IO.eprintln s!"hardening-gen: {pn}-{mn}: check: {e}"
           bad := true
-        | .ok s =>
+        | .ok c =>
+          let s := print c
           let noteOk := match note with
             | some bits => has s ".note.gnu.property" && has s ("\t.long 0xc0000002\n\t.long 4\n" ++ bits)
             | none => !has s ".note.gnu.property"
           unless noteOk do
             IO.eprintln s!"hardening-gen: {pn}-{mn}: wrong property note"
             bad := true
-          IO.FS.writeFile s!"{out}/{pn}-{mn}.s" s
+          ElfOut.writeChecked s!"{out}/{pn}-{mn}" c (keepLocals := true)
   IO.FS.writeFile s!"{out}/cet-names.txt" names
   IO.FS.writeFile s!"{out}/ibt-names.txt" ibtNames
   return if bad then 1 else 0

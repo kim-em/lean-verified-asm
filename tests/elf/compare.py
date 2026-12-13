@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+# Released under the MIT licence, see the LICENSE file.
+"""Compare a directly written ELF object with GNU `as`'s object for the same program
+(PLAN.md, Testing item 8), through `readelf` and `objdump` only (black boxes).
+
+    compare.py [--quiet] AS_OBJECT DIRECT_OBJECT
+    compare.py --pairs [--quiet] [--as-flags FLAGS] [--stats FILE] DIR...
+
+With `--pairs`, every `X.s` under each DIR (recursively) must have a direct object
+`X.lxa.o` (and `X-L.lxa.o`, compared with `as -L`, when present); `X.s` is assembled with
+`as --64 --fatal-warnings` and the two objects are compared. A `X.s` without `X.lxa.o` is an
+error, so no test program is skipped silently.
+
+The normalised object (see `docs/ASM.md`, "Direct ELF output"):
+
+* every section but the symbol, string and relocation tables, the note `.note.gnu.property` and
+  the debug sections: name, type, flags, entry size, alignment, size and contents
+  (`objdump -s`). Code sections whose bytes differ are compared by their disassembly
+  (`objdump -d`, same addresses and instruction text: the encoder's documented alternative
+  encodings, docs/ENCODING.md) and reported as decoded-equal;
+* the named symbols (not section symbols), as a multiset of name, value, size, type, binding,
+  visibility and section name (`UND`, `COM`, `ABS`);
+* every relocation of every section, by offset: type, target and addend. A relocation against a
+  section symbol or a local symbol of a non-mergeable section is normalised to the section and
+  the symbol's value plus the addend; against a symbol of a mergeable section it keeps the
+  symbol (a merged entry is found from the symbol, not the section offset); otherwise the symbol
+  name and the addend;
+* `.note.gnu.property`: the `x86 feature` (`GNU_PROPERTY_X86_FEATURE_1_AND`) property only.
+  `as` may add its own `x86 ISA used` / `x86 feature used` notes (a configuration option of
+  binutils), which say nothing about the program;
+* line information: the decoded line rows of each sequence (section, address, file path, line,
+  column) and the compilation unit's `DW_AT_name`, code range (`DW_AT_low_pc`/`high_pc` or the
+  `.debug_ranges` list), `DW_AT_stmt_list` and `DW_AT_language`, and the `.debug_aranges`
+  table. Not compared: `DW_AT_comp_dir` and `DW_AT_producer`, the `DW_TAG_subprogram` entries
+  some `as` versions add, and the bytes and string forms of these sections (the summary
+  counts the objects whose `.debug_line` and `.debug_aranges` are byte-identical);
+* `.eh_frame`: bytes and relocations as above (and `readelf --debug-dump=frames-interp` when
+  the bytes differ, reported as decoded-equal).
+
+Exit status 0 when every pair is equal after normalisation. The last line of output counts the
+objects and the byte-identical sections.
+"""
+import collections
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+SKIP = {".symtab", ".strtab", ".shstrtab", ".note.gnu.property"}
+DEBUG = re.compile(r"^\.debug_")
+
+
+def run(cmd, check=True):
+    p = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="surrogateescape")
+    if check and p.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd)} failed: {p.stderr.strip()[:400]}")
+    return p
+
+
+def sections(obj):
+    """`readelf -SW`: index -> dict."""
+    out = {}
+    for line in run(["readelf", "-SW", obj]).stdout.splitlines():
+        m = re.match(r"\s*\[\s*(\d+)\]\s+(\S*)\s+(\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)"
+                     r"\s+([0-9a-f]+)\s+(\S*?)\s*(\d+)\s+(\d+)\s+(\d+)\s*$", line)
+        if not m:
+            continue
+        i = int(m.group(1))
+        if i == 0:
+            continue
+        out[i] = {"name": m.group(2), "type": m.group(3), "size": int(m.group(6), 16),
+                  "es": int(m.group(7), 16), "flags": m.group(8), "link": int(m.group(9)),
+                  "info": int(m.group(10)), "align": int(m.group(11))}
+    return out
+
+
+def symbols(obj):
+    """`readelf -sW`: number -> dict."""
+    out = {}
+    for line in run(["readelf", "-sW", "--unicode=hex", obj]).stdout.splitlines():
+        m = re.match(r"\s*(\d+):\s+([0-9a-f]+)\s+(\d+|0x[0-9a-f]+)\s+(\S+)\s+(\S+)\s+(\S+)"
+                     r"\s+(\S+)\s?(.*)$", line)
+        if not m:
+            continue
+        out[int(m.group(1))] = {"value": int(m.group(2), 16), "size": int(m.group(3), 0),
+                                "type": m.group(4), "bind": m.group(5), "vis": m.group(6),
+                                "ndx": m.group(7), "name": m.group(8)}
+    return out
+
+
+def relocations(obj):
+    """`readelf -rW`: relocation section name -> [(offset, type, symbol number, addend)]."""
+    out = {}
+    cur = None
+    for line in run(["readelf", "-rW", "--unicode=hex", obj]).stdout.splitlines():
+        m = re.match(r"Relocation section '([^']*)'", line)
+        if m:
+            cur = out.setdefault(m.group(1), [])
+            continue
+        m = re.match(r"([0-9a-f]{16})\s+([0-9a-f]{16})\s+(\S+)\s+(?:[0-9a-f]+\s+.*?)?"
+                     r"\s*([+-])\s*([0-9a-f]+)\s*$", line)
+        if m and cur is not None:
+            info = int(m.group(2), 16)
+            add = int(m.group(5), 16) * (-1 if m.group(4) == "-" else 1)
+            cur.append((int(m.group(1), 16), m.group(3), info >> 32, add))
+    return out
+
+
+def contents(obj):
+    """`objdump -s`: section name -> bytes."""
+    out = {}
+    cur = None
+    for line in run(["objdump", "-s", obj]).stdout.splitlines():
+        m = re.match(r"Contents of section (.*):$", line)
+        if m:
+            cur = out.setdefault(m.group(1), bytearray())
+            continue
+        m = re.match(r" ([0-9a-f]+) ((?:[0-9a-f]{2,8} ?){1,4})", line)
+        if m and cur is not None:
+            cur += bytes.fromhex(m.group(2).replace(" ", ""))
+    return {k: bytes(v) for k, v in out.items()}
+
+
+def disassembly(obj, sec):
+    """The instructions of a section: (address, text) with the raw bytes dropped."""
+    out = []
+    for line in run(["objdump", "-d", "-w", "--no-show-raw-insn", "-j", sec, obj]).stdout.splitlines():
+        m = re.match(r"\s+([0-9a-f]+):\s+(.*)$", line)
+        if m:
+            out.append((int(m.group(1), 16), re.sub(r"\s+", " ", m.group(2)).strip()))
+    return out
+
+
+def features(obj):
+    """The `x86 feature:` properties of `readelf -n`."""
+    return sorted(l.strip() for l in run(["readelf", "-n", obj]).stdout.splitlines()
+                  if re.search(r"x86 feature:", l) and "used" not in l)
+
+
+def line_sequences(obj, secs, syms, rels):
+    """The line rows per sequence: [(section, [(addr, path, line, col)])], from
+    `readelf --debug-dump=rawline`; a sequence's section is its `DW_LNE_set_address`
+    relocation's target (the relocations of `.rela.debug_line`, in offset order)."""
+    raw = run(["readelf", "--debug-dump=rawline", obj]).stdout
+    dirs, files = {}, {}
+    seqs = []
+    table = None
+    state = None
+    rows = None
+    num = r"(0x[0-9a-fA-F]+|\d+)"
+    for line in raw.splitlines():
+        if "The Directory Table" in line:
+            table = "dirs"; continue
+        if "The File Name Table" in line:
+            table = "files"; continue
+        if "Line Number Statements" in line:
+            table = None
+            state = {"addr": 0, "file": 1, "line": 1, "col": 0}
+            rows = []
+            continue
+        f = line.split("\t")
+        if table == "dirs" and len(f) >= 2 and f[0].strip().isdigit():
+            dirs[int(f[0])] = re.sub(r"^\(.*?\):\s*", "", f[-1].strip())
+        elif table == "files" and len(f) >= 3 and f[0].strip().isdigit():
+            files[int(f[0])] = (int(f[1]), re.sub(r"^\(.*?\):\s*", "", f[-1].strip()))
+        elif state is not None:
+            row = False
+            if m := re.search(r"Set File Name to entry (\d+)", line):
+                state["file"] = int(m.group(1))
+            elif m := re.search(r"Set column to (\d+)", line):
+                state["col"] = int(m.group(1))
+            elif m := re.search(r"set Address to " + num, line):
+                state["addr"] = int(m.group(1), 0)
+            elif m := re.search(r"Advance Line by -?\d+ to (\d+)", line):
+                state["line"] = int(m.group(1))
+            elif m := re.search(r"Advance PC by (?:constant )?\d+ to " + num, line):
+                state["addr"] = int(m.group(1), 0)
+            elif m := re.search(r"Special opcode \d+: advance Address by \d+ to " + num +
+                                r" and Line by -?\d+ to (\d+)", line):
+                state["addr"] = int(m.group(1), 0)
+                state["line"] = int(m.group(2))
+                row = True
+            elif re.search(r"\]\s+Copy", line):
+                row = True
+            elif "End of Sequence" in line:
+                seqs.append((rows, state["addr"]))
+                state = {"addr": 0, "file": 1, "line": 1, "col": 0}
+                rows = []
+            if row:
+                rows.append((state["addr"], state["file"], state["line"], state["col"]))
+
+    def path(fi):
+        d, n = files.get(fi, (0, f"?{fi}"))
+        return os.path.normpath(os.path.join(dirs[d], n) if d in dirs else n)
+    targets = [target(r, secs, syms) for r in sorted(rels.get(".rela.debug_line", []))]
+    out = []
+    for i, (rs, end) in enumerate(seqs):
+        sec = targets[i][0] if i < len(targets) else "?"
+        out.append((sec, end, [(a, path(fi), l, c) for (a, fi, l, c) in rs]))
+    return sorted(out, key=lambda s: str(s[0])), [path(i) for i in sorted(files)]
+
+
+def compile_unit(obj):
+    """The compared attributes of the first compilation unit (`readelf -wi`)."""
+    out = {}
+    unit = False
+    for line in run(["readelf", "-wi", obj]).stdout.splitlines():
+        if "DW_TAG_compile_unit" in line:
+            unit = True; continue
+        if unit and "Abbrev Number" in line:
+            break
+        m = re.match(r"\s*<[0-9a-f]+>\s+(DW_AT_\w+)\s*:\s*(.*)$", line)
+        if unit and m and m.group(1) not in ("DW_AT_comp_dir", "DW_AT_producer"):
+            v = re.sub(r"^\(indirect string, offset: 0x[0-9a-f]+\): ", "", m.group(2).strip())
+            v = re.sub(r"^\(index: 0x[0-9a-f]+\): ", "", v)
+            out[m.group(1)] = v
+    return out
+
+
+def ranges_and_aranges(obj):
+    r = run(["readelf", "--debug-dump=Ranges", "--debug-dump=aranges", obj]).stdout
+    out = []
+    for line in r.splitlines():
+        m = re.match(r"\s+(?:[0-9a-f]{8}\s+)?([0-9a-f]{16})\s+([0-9a-f]{16})", line)
+        if m:
+            out.append((int(m.group(1), 16), int(m.group(2), 16)))
+    return out
+
+
+def target(r, secs, syms):
+    """A relocation's normalised (target, addend): a section symbol, or a local symbol of a
+    non-mergeable section, is its section and offset; a local symbol of a mergeable section
+    keeps its section and value, and the addend; any other symbol its name and the addend."""
+    off, ty, si, add = r
+    s = syms.get(si)
+    if s is None:
+        return (("?", si), add)
+    if s["ndx"].isdigit():
+        sec = secs.get(int(s["ndx"]), {"name": "?", "flags": ""})
+        merge = "M" in sec["flags"]
+        if s["type"] == "SECTION" or (s["bind"] == "LOCAL" and not merge):
+            return (("sec", sec["name"]), s["value"] + add)
+        if s["bind"] == "LOCAL":
+            return (("mergesym", sec["name"], s["value"]), add)
+    return (("sym", s["name"]), add)
+
+
+def sym_section(s, secs):
+    if s["ndx"].isdigit():
+        return secs.get(int(s["ndx"]), {"name": "?"})["name"]
+    return s["ndx"]
+
+
+class Obj:
+    def __init__(self, path):
+        self.path = path
+        self.secs = sections(path)
+        self.syms = symbols(path)
+        self.rels = relocations(path)
+        self.data = contents(path)
+        self.byname = {s["name"]: s for s in self.secs.values()}
+
+
+def compare(a_path, b_path, stats):
+    """Differences between `as`'s object `a` and the direct object `b` (a list of strings)."""
+    a, b = Obj(a_path), Obj(b_path)
+    diffs = []
+
+    def plain(o):
+        return {n for n in o.byname if n not in SKIP and not n.startswith(".rela")
+                and not DEBUG.match(n)}
+    pa, pb = plain(a), plain(b)
+    if pa != pb:
+        diffs.append(f"sections: only in as: {sorted(pa - pb)}, only in direct: {sorted(pb - pa)}")
+    for n in sorted(pa & pb):
+        sa, sb = a.byname[n], b.byname[n]
+        for k in ("type", "flags", "es", "align", "size"):
+            if sa[k] != sb[k]:
+                diffs.append(f"{n}: {k} {sa[k]} (as) vs {sb[k]} (direct)")
+        da, db = a.data.get(n, b""), b.data.get(n, b"")
+        stats["sections"] += 1
+        if da == db:
+            stats["identical"] += 1
+        elif "X" in sa["flags"] and len(da) == len(db) and \
+                disassembly(a_path, n) == disassembly(b_path, n):
+            stats["decoded"] += 1
+        elif n == ".eh_frame" and len(da) == len(db) and frames(a_path) == frames(b_path):
+            stats["decoded"] += 1
+        else:
+            first = next((i for i in range(min(len(da), len(db))) if da[i] != db[i]),
+                         min(len(da), len(db)))
+            diffs.append(f"{n}: contents differ at offset {first:#x}")
+    # Symbols.
+    def symset(o):
+        return collections.Counter(
+            (s["name"], s["value"], s["size"], s["type"], s["bind"], s["vis"], sym_section(s, o.secs))
+            for s in o.syms.values() if s["type"] != "SECTION" and s["name"])
+    ca, cb = symset(a), symset(b)
+    if ca != cb:
+        diffs.append(f"symbols: only in as: {sorted((ca - cb).elements())[:6]}, "
+                     f"only in direct: {sorted((cb - ca).elements())[:6]}")
+    # Relocations of the compared sections.
+    def rels(o, n):
+        return sorted((r[0], r[1]) + target(r, o.secs, o.syms) for r in o.rels.get(".rela" + n, []))
+    for n in sorted((pa & pb) | {".eh_frame"}):
+        ra, rb = rels(a, n), rels(b, n)
+        stats["relsecs"] += 1 if ra or rb else 0
+        if ra != rb:
+            only_a = [x for x in ra if x not in rb][:4]
+            only_b = [x for x in rb if x not in ra][:4]
+            diffs.append(f".rela{n}: as has {only_a}, direct has {only_b}")
+        elif ra:
+            ia = [x[:2] + (x[3],) for x in a.rels.get(".rela" + n, [])]
+            ib = [x[:2] + (x[3],) for x in b.rels.get(".rela" + n, [])]
+            if ia == ib:
+                stats["relsame"] += 1
+    if features(a_path) != features(b_path):
+        diffs.append(f"x86 feature property: {features(a_path)} (as) vs {features(b_path)} (direct)")
+    # Line information.
+    la = ".debug_line" in a.byname
+    lb = ".debug_line" in b.byname
+    if la != lb:
+        diffs.append(f".debug_line: {'present' if la else 'absent'} (as) vs "
+                     f"{'present' if lb else 'absent'} (direct)")
+    elif la:
+        sa, fa = line_sequences(a_path, a.secs, a.syms, a.rels)
+        sb, fb = line_sequences(b_path, b.secs, b.syms, b.rels)
+        if fa != fb:
+            diffs.append(f"line table files: {fa} (as) vs {fb} (direct)")
+        if sa != sb:
+            diffs.append(f"line rows differ: {str(sa)[:300]} (as) vs {str(sb)[:300]} (direct)")
+        cua, cub = compile_unit(a_path), compile_unit(b_path)
+        if cua != cub:
+            diffs.append(f"compilation unit: {cua} (as) vs {cub} (direct)")
+        if ranges_and_aranges(a_path) != ranges_and_aranges(b_path):
+            diffs.append("address ranges differ")
+        stats["lines"] += 1
+        if all(a.data.get(n) == b.data.get(n) for n in (".debug_line", ".debug_aranges")):
+            stats["linesame"] += 1
+    return diffs
+
+
+def frames(obj):
+    return re.sub(r"^[0-9a-f]{8} [0-9a-f]{16} [0-9a-f]{8} ", "",
+                  run(["readelf", "--debug-dump=frames-interp", obj]).stdout, flags=re.M)
+
+
+def main(argv):
+    quiet = "--quiet" in argv
+    argv = [x for x in argv if x != "--quiet"]
+    statsfile = None
+    if "--stats" in argv:
+        i = argv.index("--stats"); statsfile = argv[i + 1]; del argv[i:i + 2]
+    stats = collections.Counter()
+    failures = 0
+    pairs = []
+    if argv and argv[0] == "--pairs":
+        for d in argv[1:]:
+            for root, _, names in os.walk(d):
+                for n in sorted(names):
+                    if n.endswith(".s"):
+                        base = os.path.join(root, n[:-2])
+                        if not os.path.exists(base + ".lxa.o"):
+                            print(f"FAIL {base}.s: no direct object {base}.lxa.o")
+                            failures += 1
+                            continue
+                        pairs.append((base + ".s", base + ".lxa.o", []))
+                        if os.path.exists(base + "-L.lxa.o"):
+                            pairs.append((base + ".s", base + "-L.lxa.o", ["-L"]))
+    elif len(argv) == 2:
+        pairs.append((None, argv[1], argv[0]))
+    else:
+        print(__doc__)
+        return 2
+    with tempfile.TemporaryDirectory() as tmp:
+        for k, (src, direct, extra) in enumerate(pairs):
+            if src is None:
+                ref = extra
+            else:
+                ref = os.path.join(tmp, f"{k}.o")
+                p = run(["as", "--64", "--fatal-warnings", *extra, src, "-o", ref], check=False)
+                if p.returncode != 0:
+                    print(f"FAIL {src}: as rejects it: {p.stderr.strip()[:300]}")
+                    failures += 1
+                    continue
+            try:
+                diffs = compare(ref, direct, stats)
+            except RuntimeError as e:
+                diffs = [str(e)]
+            stats["objects"] += 1
+            if diffs:
+                failures += 1
+                print(f"FAIL {direct}:")
+                for d in diffs[:12]:
+                    print(f"  {d}")
+            elif not quiet:
+                print(f"ok {direct}")
+    line = (f"elf-compare: {stats['objects']} objects, {failures} failures; sections: "
+            f"{stats['identical']}/{stats['sections']} byte-identical, {stats['decoded']} "
+            f"decoded-equal; relocation sections: {stats['relsame']}/{stats['relsecs']} "
+            f"identical entry lists; {stats['lines']} with line information, "
+            f"{stats['linesame']} with byte-identical .debug_line and .debug_aranges")
+    print(line)
+    if statsfile:
+        with open(statsfile, "a") as f:
+            f.write(line + "\n")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

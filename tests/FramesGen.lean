@@ -2,18 +2,18 @@
 Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
-module
-
 import LeanX86Asm.Frame.Code
 import LeanX86Asm.Program.Hardening
+import ElfOut
 import Kraken.X64.Parser
 
 /-!
 # Frames harness: generator
 
-`frames-gen SEED COUNT OUTDIR` writes `OUTDIR/frames.s` (COUNT functions `gen_f0`, ... with
-random `FrameConfig`s, built with `Frame.function`) and `OUTDIR/frames_cases.h` (the table the C
-driver `tests/frames/driver.c` runs).
+`frames-gen SEED COUNT OUTDIR` writes the program `OUTDIR/frames.s` and its direct object
+`OUTDIR/frames.lxa.o` (`ElfOut`: COUNT functions `gen_f0`, ... with random `FrameConfig`s, built
+with `Frame.function`) and `OUTDIR/frames_cases.h` (the table the C driver
+`tests/frames/driver.c` runs).
 
 Each body:
 * records the deepest stack address it uses in `frames_low` (at entry, the red-zone frame
@@ -367,28 +367,9 @@ def body (c : Case) (id : Nat) : Fragment :=
     { prog := trap ++ checkSlots c id false ++
         (if c.cfg.leaf then [] else callHelper c id) ++ checkSlots c id !c.cfg.leaf }
 
-/-! ## Printing -/
+/-! ## Output -/
 
-def cfiLine : CfiDirective → String
-  | .startproc => ".cfi_startproc"
-  | .endproc => ".cfi_endproc"
-  | .defCfa r o => s!".cfi_def_cfa {r}, {o}"
-  | .defCfaRegister r => s!".cfi_def_cfa_register {r}"
-  | .defCfaOffset o => s!".cfi_def_cfa_offset {o}"
-  | .offset r o => s!".cfi_offset {r}, {o}"
-  | .restore r => s!".cfi_restore {r}"
-  | .rememberState => ".cfi_remember_state"
-  | .restoreState => ".cfi_restore_state"
-
-def itemLine : Item x86_64 → String
-  | .kraken d => match d with
-    | .label l => s!"{l}:"
-    | d => "\t" ++ Kraken.X64.toATT [d]
-  | .cfi c => "\t" ++ cfiLine c
-  | Item.zero n => s!"\t.zero {n}"
-  | Item.align k => s!"\t.p2align {k}"
-  | Item.loc f l c => s!"\t.loc {f} {l} {c}"
-
+/-- A one-line description of a case (a comment in `frames_cases.h`). -/
 def describe (c : Case) : String :=
   s!"slots={repr c.cfg.slots} saved={repr c.cfg.saved} leaf={c.cfg.leaf} " ++
   s!"fp={c.cfg.framePointer} dynamic={c.cfg.dynamic} redZone={c.cfg.redZone} " ++
@@ -428,19 +409,22 @@ def hardeningIssues (name : String) (items : List (Item x86_64)) (sp : Bool) (sh
     else if prot.isEmpty then [s!"{name}: an unprotected function passes the protector check"]
     else [])
 
-def emitFunction (c : Case) (id : Nat) : String × List String :=
+/-- A function's items in the output: aligned to 16, with an end label for its size. -/
+def wrap (name : String) (items : List (Item x86_64)) : List (Item x86_64) × Symbol :=
+  ([Item.align 4] ++ items ++ [Item.label s!".Lfe_{name}"],
+   { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lfe_{name}")) })
+
+def emitFunction (c : Case) (id : Nat) : (List (Item x86_64) × Symbol) × List String :=
   let name := s!"gen_f{id}"
   let items := throwE (Frame.functionWith c.cfg name (body c id) { endbr := c.endbr })
-  let lines := items.map itemLine
-  (s!"# {(describe c).replace "\n" " "}\n\t.globl {name}\n\t.type {name}, @function\n\t.p2align 4\n" ++
-    "\n".intercalate lines ++ s!"\n\t.size {name}, .-{name}\n",
+  (wrap name items,
    hardeningIssues name items c.cfg.stackProtector (shstk := !releaseAfterCall items))
 
 /-- `gen_ovf{k}`: a dynamic frame whose allocation request is oversized, so `dynAlloc` must
 trap before moving `%rsp` (the driver checks `%rsp` at the trap equals `frames_sp`).
 `gen_ovf0` asks for `2^64 - 1` bytes (`%rsp - size` wraps); `gen_ovf1` for `%rsp - 8` bytes, so
 subtracting the 32-byte outgoing area wraps. -/
-def ovfFunction (k : Nat) : String × List String :=
+def ovfFunction (k : Nat) : (List (Item x86_64) × Symbol) × List String :=
   let slots : List SlotSpec := [{ size := 8 }, { size := 32, purpose := SlotPurpose.outgoingArgs }]
   let saved : List CalleeSaved := [CalleeSaved.rbx]
   let cfg : FrameConfig := { dynamic := true, saved, slots }
@@ -452,9 +436,7 @@ def ovfFunction (k : Nat) : String × List String :=
     orFail (dynAlloc (checked cfg) (.reg .r10) .r11 s!".Lovf{k}")
   let name := s!"gen_ovf{k}"
   let items := throwE (Frame.function cfg name body)
-  let lines := items.map itemLine
-  (s!"\t.globl {name}\n\t.type {name}, @function\n\t.p2align 4\n" ++
-    "\n".intercalate lines ++ s!"\n\t.size {name}, .-{name}\n", hardeningIssues name items false)
+  (wrap name items, hardeningIssues name items false)
 
 /-- Directed cases for the probes: dynamic frames of more than a page with nothing below the
 slot area base touched before the first `dynAlloc`, so only the probes (the prologue's, then
@@ -488,31 +470,42 @@ def main (args : List String) : IO UInt32 := do
   let some count := countS.toNat? | IO.eprintln "bad count"; return 2
   let random : List Case := (List.range count).mapM (fun _ => genCase) |>.run' (UInt64.ofNat (2 * seed + 1))
   let cases := random ++ directedCases
-  let mut asm := "\t.text\n"
+  let mut items : List (Item x86_64) := []
+  let mut syms : List Symbol := []
   let mut hdr := "/* Generated by frames-gen. */\n"
   let mut issues : List String := []
   for (c, i) in cases.zipIdx do
-    let (text, is) := emitFunction c i
-    asm := asm ++ text ++ "\n"
+    let ((its, sym), is) := emitFunction c i
+    items := items ++ its
+    syms := syms ++ [sym]
     issues := issues ++ is
-    hdr := hdr ++ s!"extern void gen_f{i}(void);\n"
+    hdr := hdr ++ s!"/* gen_f{i}: {(describe c).replace "*/" "* /"} */\nextern void gen_f{i}(void);\n"
   for k in [0, 1] do
-    let (text, is) := ovfFunction k
-    asm := asm ++ text ++ "\n"
+    let ((its, sym), is) := ovfFunction k
+    items := items ++ its
+    syms := syms ++ [sym]
     issues := issues ++ is
   hdr := hdr ++ "extern void gen_ovf0(void);\nextern void gen_ovf1(void);\n"
-  asm := asm ++ "\t.section .note.GNU-stack,\"\",@progbits\n"
   hdr := hdr ++ s!"#define FRAMES_NCASES {cases.length}\n"
   hdr := hdr ++ "static const struct frames_case frames_cases[] = {\n"
   for (c, i) in cases.zipIdx do
     hdr := hdr ++ s!"  \{gen_f{i}, {calls c}, {traps c}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
-  IO.FS.writeFile (out ++ "/frames.s") asm
+  -- The names the functions refer to that the C driver defines.
+  let defined := items.filterMap fun | .kraken (.label l) => some l | _ => none
+  let ext := (items.flatMap fun | .kraken (.instr i) => X86.instrRefs i | _ => []).eraseDups.filter
+    (!defined.contains ·)
+  let p : Program x86_64 :=
+    { sections := [{ name := .text, items }], symbols := syms ++ ext.map ({ name := · }) }
+  unless p.check.isEmpty do
+    IO.eprintln s!"frames-gen: Program.check: {repr (p.check.take 3)}"
+    return 1
+  ElfOut.writeProgram (out ++ "/frames") p
   IO.FS.writeFile (out ++ "/frames_cases.h") hdr
   for i in issues do IO.eprintln s!"frames-gen: hardening check: {i}"
   return if issues.isEmpty then 0 else 1
 
 end FramesGen
 
-public def main (args : List String) : IO UInt32 := FramesGen.main args
+def main (args : List String) : IO UInt32 := FramesGen.main args

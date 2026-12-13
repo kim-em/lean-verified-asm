@@ -33,6 +33,7 @@ cd "$(dirname "$0")/../.."
 lake build hardening-gen dynstack-gen >/dev/null || { echo "hardening: build failed"; exit 2; }
 src=$PWD/tests/hardening
 chk="python3 $src/check.py"
+. tests/elf/lib.sh
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 checks=0; failures=0
 ok() { checks=$((checks + 1)); }
@@ -91,7 +92,7 @@ for cm in nonpic pie pic; do
   drv=cet_driver_$( [ $cm = nonpic ] && echo np_ )
   # 1, 2: objects.
   for p in cet incompat nocet prot; do
-    if as --64 --fatal-warnings -L "$p-$cm.s" -o "$p-$cm.o"; then ok; else bad "as $p-$cm.s"; continue; fi
+    if lxa_as "$p-$cm.s" "$p-$cm.o" -L; then ok; else bad "as $p-$cm.s"; continue; fi
     check "$p-$cm.o: .note.GNU-stack" $chk gnu-stack-obj "$p-$cm.o"
     if [ $p = nocet ]; then
       if grep -q 'note\.gnu\.property' "$p-$cm.s"; then bad "nocet-$cm.s has a .note.gnu.property"; else ok; fi
@@ -157,7 +158,7 @@ for cm in nonpic pie pic; do
   done
   # 1: the dynamic-stack harness's programs.
   mkdir -p dyn-$cm
-  if "$OLDPWD/.lake/build/bin/dynstack-gen" 1 $cm dyn-$cm && as --64 --fatal-warnings dyn-$cm/dyn.s -o dyn-$cm/dyn.o; then
+  if "$OLDPWD/.lake/build/bin/dynstack-gen" 1 $cm dyn-$cm && lxa_as dyn-$cm/dyn.s dyn-$cm/dyn.o; then
     ok
     check "dyn-$cm/dyn.o: .note.GNU-stack" $chk gnu-stack-obj dyn-$cm/dyn.o
     dsrc=$OLDPWD/tests/dynstack
@@ -168,5 +169,8 @@ for cm in nonpic pie pic; do
     else bad "linking dyn-$cm"; fi
   else bad "dynstack-gen/as ($cm)"; fi
 done
+if [ "${LXA_EMIT:-asm}" = obj ]; then
+  if lxa_compare "$tmp"; then ok; else bad "direct objects differ from as's"; fi
+fi
 echo "hardening: $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

@@ -3,6 +3,7 @@ Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
 Released under the MIT licence, see the LICENSE file.
 -/
 import JumpSample
+import ElfOut
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Link.Relocs
 
@@ -129,7 +130,7 @@ def main (args : List String) : IO UInt32 := do
       if form == .abs && [CodeModel.pie, .pic].any (p.checkLink · |>.isEmpty) then
         IO.eprintln s!"FAIL {name}: the absolute form is accepted under pie or pic"
         bad := true
-      IO.FS.writeFile s!"{dir}/{name}.s" (p.print { cet := cet != .off })
+      ElfOut.writeProgram s!"{dir}/{name}" p { cet := cet != .off } (keepLocals := true)
   IO.FS.writeFile s!"{dir}/sw-harness.c" (switchHarness sws)
   IO.FS.writeFile s!"{dir}/sw-tables.txt" <| String.join <|
     sws.zipIdx.map fun (sw, k) => s!"{tableLabel k} {sw.cases.length}\n"
@@ -148,7 +149,7 @@ def main (args : List String) : IO UInt32 := do
     unless nx == nz do
       IO.eprintln s!"FAIL pool: {nx} xorps for {nz} loads of +0.0"
       bad := true
-    IO.FS.writeFile s!"{dir}/pool{if cet then "-cet" else ""}.s" (p.print { cet })
+    ElfOut.writeProgram s!"{dir}/pool{if cet then "-cet" else ""}" p { cet } (keepLocals := true)
   IO.FS.writeFile s!"{dir}/pool-harness.c" (poolHarness loads)
   let pool := poolOf loads
   let n4 := (pool.consts.filter (·.size == 4)).length
