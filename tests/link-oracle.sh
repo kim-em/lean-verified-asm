@@ -97,10 +97,26 @@ if asm ret-addr; then
 fi
 
 # Negative samples: the checker rejects them, and so must the linker with -z text.
-nneg=0
+# `neg-pie-gottpoff-lea` (`leaq lx_t@gottpoff(%rip), %rax`) is rejected by GNU `as` itself from
+# 2.46 on, which passes if the message is the expected one; an older `as` (2.41) assembles it, and
+# the linker must reject it. The object writer refuses it (`.lxa.refused`), so it is always
+# assembled with `as`.
+nneg=0; nasrej=0
 for s in neg-*.s; do
   b=${s%.s}; nneg=$((nneg + 1))
-  asm "$b" || continue
+  if [ "$b" = neg-pie-gottpoff-lea ]; then
+    grep -qs "no relocation for @gottpoff" "$b.lxa.refused" || note "$b: the object writer does not refuse it"
+    st=0; LC_ALL=C as --64 --fatal-warnings "$s" -o "$b.o" 2> "$b.err" || st=$?
+    if [ $st -ne 0 ]; then
+      grep -q "Error: @GOTTPOFF operator cannot be used with \`lea'" "$b.err" ||
+        { note "as rejects $s, but not with \"@GOTTPOFF operator cannot be used with \`lea'\":"; head -3 "$b.err"; }
+      nasrej=$((nasrej + 1)); continue
+    elif lxa_version_ge "$(lxa_as_version)" 2.46; then
+      note "as $(lxa_as_version) accepts $s"; continue
+    fi
+  else
+    asm "$b" || continue
+  fi
   case $b in
     neg-pie-*) cmd=(gcc -pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o") ;;
     neg-pic-*) cmd=(gcc -shared -Wl,-z,text -o "$b.so" "$b.o") ;;
@@ -110,6 +126,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

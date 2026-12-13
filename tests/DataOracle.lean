@@ -483,11 +483,12 @@ def tlsImportProgram : Draft :=
       { name := "wtls", binding := .weak, type := .tlsObject },
       { name := "utls", type := .tlsObject }] }
 
-/-- Relocated instructions the checker accepts (black-box behaviour of GNU `as` 2.41): `@tpoff`
-and `@dtpoff` in 64-bit `lea` and in both fields of one `mov` (each operand its own
-`R_X86_64_TPOFF32`); `@gottpoff`/`@tlsld` in general-purpose instructions (including the legacy
-`adcx` and a 32-bit `lea`), `@tlsgd` in SSE (scalar ones and `cvtsi2ssq` included) and VEX
-ones, `@GOTPCREL` in scalar SSE and conversions (`R_X86_64_GOTPCREL`, never relaxable); and
+/-- Relocated instructions the checker accepts (black-box behaviour of GNU `as` 2.41 and 2.46):
+`@tpoff` and `@dtpoff` in 64-bit `lea` and in both fields of one `mov` (each operand its own
+`R_X86_64_TPOFF32`); `@gottpoff`, `@tlsgd` and `@tlsld` in their psABI forms (`movq`/`addq
+sym@gottpoff(%rip), %r64`, `leaq sym@tlsgd(%rip), %rdi`: the only ones `as` 2.46 accepts; see
+`Encode.tlsForm`); `@GOTPCREL` in the legacy `adcx`, in VEX `rorx`, and in SSE (`movdqu`,
+scalar arithmetic and conversions; `R_X86_64_GOTPCREL`, never relaxable); and
 `@PLT` forms that keep
 `R_X86_64_PLT32` to non-default-visibility symbols: `call`, `(%rip)` operands and indirect
 jumps in the same section, a direct `jmp` to a weak one, or to one in another section; and a
@@ -522,20 +523,22 @@ def relocInstrCases (keep : Option String → Bool) : Draft :=
           ([0x48, 0xc7, 0x80] ++ z4 ++ z4) [(3, tp, "tv", 0), (7, tp, "tv", 0)]),
         (none, i (o (.mov (.reg .rax) (.regOrMem (.mem (rip (.sym .gottpoff "tv"))))))
           ([0x48, 0x8b, 0x05] ++ z4) [(3, "R_X86_64_GOTTPOFF", "tv", -4)]),
-        (some "adcx", i (o (.adcx .rax (.mem (rip (.sym .gottpoff "tv"))))) ([0x66, 0x48, 0x0f, 0x38, 0xf6, 0x05] ++ z4)
-          [(6, "R_X86_64_GOTTPOFF", "tv", -4)]),
-        (none, i (.regular .W64 .W32 (.lea .eax (rip (.sym .gottpoff "tv"))) false) ([0x8d, 0x05] ++ z4)
-          [(2, "R_X86_64_GOTTPOFF", "tv", -4)]),
+        (some "adcx", i (o (.adcx .rax (.mem (rip (.sym .got "h"))))) ([0x66, 0x48, 0x0f, 0x38, 0xf6, 0x05] ++ z4)
+          [(6, "R_X86_64_GOTPCREL", "h", -4)]),
+        (none, i (o (.add (.reg .rax) (.regOrMem (.mem (rip (.sym .gottpoff "tv")))))) ([0x48, 0x03, 0x05] ++ z4)
+          [(3, "R_X86_64_GOTTPOFF", "tv", -4)]),
         (none, i (o (.lea .rdi (rip (.sym .tlsld "tv")))) ([0x48, 0x8d, 0x3d] ++ z4)
           [(3, "R_X86_64_TLSLD", "tv", -4)]),
-        (none, i (.avx .W64 .W128 (.movdqu (.avx (.xmm .mm1)) (.mem (rip (.sym .tlsgd "tv")))))
-          ([0xf3, 0x0f, 0x6f, 0x0d] ++ z4) [(4, "R_X86_64_TLSGD", "tv", -4)]),
-        (some "rorx", i (o (.rorx .rax (.mem (rip (.sym .tlsgd "tv"))) (.int64 1)))
-          ([0xc4, 0xe3, 0xfb, 0xf0, 0x05] ++ z4 ++ [0x01]) [(5, "R_X86_64_TLSGD", "tv", -5)]),
-        (some "sse", i (.avx .W64 .W128 (.addsd (.xmm .mm1) (.mem (rip (.sym .tlsgd "tv")))))
-          ([0xf2, 0x0f, 0x58, 0x0d] ++ z4) [(4, "R_X86_64_TLSGD", "tv", -4)]),
-        (some "sse", i (.avx .W64 .W128 (.cvtsi2ss .W64 (.xmm .mm3) (.mem (rip (.sym .tlsgd "tv")))))
-          ([0xf3, 0x48, 0x0f, 0x2a, 0x1d] ++ z4) [(5, "R_X86_64_TLSGD", "tv", -4)]),
+        (none, i (o (.lea .rdi (rip (.sym .tlsgd "tv")))) ([0x48, 0x8d, 0x3d] ++ z4)
+          [(3, "R_X86_64_TLSGD", "tv", -4)]),
+        (none, i (.avx .W64 .W128 (.movdqu (.avx (.xmm .mm1)) (.mem (rip (.sym .got "h")))))
+          ([0xf3, 0x0f, 0x6f, 0x0d] ++ z4) [(4, "R_X86_64_GOTPCREL", "h", -4)]),
+        (some "rorx", i (o (.rorx .rax (.mem (rip (.sym .got "h"))) (.int64 1)))
+          ([0xc4, 0xe3, 0xfb, 0xf0, 0x05] ++ z4 ++ [0x01]) [(5, "R_X86_64_GOTPCREL", "h", -5)]),
+        (some "sse", i (.avx .W64 .W128 (.addsd (.xmm .mm1) (.mem (rip (.sym .got "h")))))
+          ([0xf2, 0x0f, 0x58, 0x0d] ++ z4) [(4, "R_X86_64_GOTPCREL", "h", -4)]),
+        (some "sse", i (.avx .W64 .W128 (.cvtsi2ss .W64 (.xmm .mm3) (.mem (rip (.sym .got "h")))))
+          ([0xf3, 0x48, 0x0f, 0x2a, 0x1d] ++ z4) [(5, "R_X86_64_GOTPCREL", "h", -4)]),
         (some "sse", i (.avx .W64 .W128 (.cvtsi2sd .W64 (.xmm .mm0) (.mem (rip (.sym .got "h")))))
           ([0xf2, 0x48, 0x0f, 0x2a, 0x05] ++ z4) [(5, "R_X86_64_GOTPCREL", "h", -4)]),
         (some "sse", i (.avx .W64 .W128 (.cvttsd2si .W64 .rax (.mem (rip (.sym .got "h")))))

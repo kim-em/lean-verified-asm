@@ -144,8 +144,8 @@ inductive FormIssue where
   /-- A relocation modifier in an operand field whose size or signedness its relocation does not
   fit. -/
   | modifierField (m : String)
-  /-- `@gottpoff` or `@tlsld` in an instruction the linker's TLS relaxations cannot rewrite
-  (SSE/AVX and VEX-encoded instructions), which `as` rejects. -/
+  /-- `@gottpoff`, `@tlsgd` or `@tlsld` outside its psABI forms (`movq`/`addq
+  sym@gottpoff(%rip), %r64`, `leaq sym@tlsgd(%rip), %rdi`), which `as` rejects. -/
   | modifierInstr (m : String)
   /-- An alignment pseudo-instruction (use `Item.align`). -/
   | nopAlign

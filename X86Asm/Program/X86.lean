@@ -42,8 +42,9 @@ renders exactly (each item names its Kraken gap, if any):
 * `@tpoff`/`@dtpoff` only in signed 32-bit fields: displacements at 64-bit address size (not
   of a `lea` into a 16- or 32-bit register) and immediates of 64-bit operations
   (`modifierField`);
-* `@gottpoff`/`@tlsld` not in SSE/AVX instructions nor in `mulx`, `shlx`, `shrx`, `sarx`,
-  `rorx` (`modifierInstr`; `as` rejects them where the linker's TLS relaxations do not apply);
+* `@gottpoff` only in `movq`/`addq sym@gottpoff(%rip), %r64`, and `@tlsgd`/`@tlsld` only in
+  `leaq sym@tlsgd(%rip), %rdi` (`modifierInstr`; the psABI forms, which the linker's TLS
+  relaxations rewrite, and the only ones GNU `as` 2.46 accepts);
 * no 32-bit address size on `nop N` (`addressSize`: `as` lengthens it by the prefix);
 * no `lea` with a segment override (`leaSegment`; `lea` ignores it and `as` warns);
 * `notrack` only on indirect branches (`notrackDirect`; `as` rejects it on direct ones), and
@@ -369,21 +370,31 @@ def fieldIssues (aw : Width) (narrow : Bool) : Ctx × ConstExpr → List FormIss
       | .imm _ | .imm8 => some (.modifierField (toString m))
       | .rip | .branch => none  -- `misplacedModifier`
 
-/-- Instructions the linker's initial-exec and local-dynamic TLS relaxations cannot rewrite:
-every SSE/AVX instruction (`Instr.avx`) and the VEX-encoded general-purpose ones (`mulx`,
-`shlx`, `shrx`, `sarx`, `rorx`). GNU `as` 2.41 rejects `@gottpoff` and `@tlsld` in them ("TLS
-relocation cannot be used with …"; the encoder rejects the SSE forms the same way, in
-`Encode.lower`), while it accepts `@tlsgd`, `@GOTPCREL` and `@PLT` in every instruction. -/
-def tlsRelaxIssues : Instr → List FormIssue
-  | i =>
-    let vex := match i with
-      | .avx .. => true
-      | .regular _ _ (.mulx ..) _ | .regular _ _ (.shlx ..) _ | .regular _ _ (.shrx ..) _
-      | .regular _ _ (.sarx ..) _ | .regular _ _ (.rorx ..) _ => true
-      | _ => false
-    if !vex then [] else
-    (instrConsts i).flatMap fun (_, e) => (constMods e).filterMap fun (m, _) =>
-      if m == .gottpoff || m == .tlsld then some (.modifierInstr (toString m)) else none
+/-- Whether `i` is a psABI form of the PC-relative TLS modifier `m`, the only forms GNU `as`
+2.46 accepts (observed as a black box; `Encode.tlsForm` is the encoder's side):
+`movq`/`addq sym@gottpoff(%rip), %r64` for `@gottpoff` and `leaq sym@tlsgd(%rip), %rdi` (or
+`@tlsld`), any addend. (A segment override is left to `leaSegment` and to the encoder.) -/
+def tlsForm (m : SymModifier) : Instr → Bool
+  | .regular .W64 .W64 (.mov (.reg _) (.regOrMem (.mem a))) false
+  | .regular .W64 .W64 (.add (.reg _) (.regOrMem (.mem a))) false =>
+    m == .gottpoff && a.base == some .rip && a.idx.isNone
+  | .regular .W64 .W64 (.lea .rdi a) false =>
+    (m == .tlsgd || m == .tlsld) && a.base == some .rip && a.idx.isNone
+  | _ => false
+
+/-- `@gottpoff`, `@tlsgd` or `@tlsld` in a `(%rip)` operand outside their psABI forms
+(`tlsForm`): the forms the linker's TLS relaxations rewrite. GNU `as` 2.46 rejects every other
+use ("@GOTTPOFF operator cannot be used with …", "requires 64-bit dest register", "requires
+`%rdi' as dest register", "requires `%rip' as base register"); 2.41 rejected only `@gottpoff`
+and `@tlsld` in SSE and VEX instructions. Elsewhere than a `(%rip)` operand they are
+`misplacedModifier`. -/
+def tlsRelaxIssues (i : Instr) : List FormIssue :=
+  (instrConsts i).flatMap fun (c, e) =>
+    if c != .rip then [] else
+    (constMods e).filterMap fun (m, _) =>
+      if (m == .gottpoff || m == .tlsgd || m == .tlsld) && !tlsForm m i then
+        some (.modifierInstr (toString m))
+      else none
 
 /-- Why an instruction would not print faithfully (see the module documentation). -/
 def instrIssues (i : Instr) : List FormIssue :=

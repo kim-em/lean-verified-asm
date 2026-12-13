@@ -83,9 +83,11 @@ def main (args : List String) : IO UInt32 := do
   IO.println s!"link-oracle: checked {n} short branches with {n} symbols in {t1 - t0} ms"
   for cm in [CodeModel.pie, .pic] do
     for (name, k, q) in negatives cm do
-      unless (q.checkLink cm).map (·.kind) == [k] && q.check.isEmpty do
+      unless (q.checkLink cm).map (·.kind) == [k] && wellFormedNegative name q do
         IO.eprintln s!"FAIL {cmName cm}/{name}: the checker does not report exactly {repr k}"
         bad := true
       -- The negative samples do not pass `check`, so the peephole pass does not see them.
+      -- The encoder refuses `gottpoff-lea`'s `lea` (`as` 2.46 too), so it has no direct object.
       ElfOut.writeProgram s!"{dir}/neg-{cmName cm}-{name}" q
+        (allowRefusal := if name == "gottpoff-lea" then some "no relocation for @gottpoff" else none)
   return if bad then 1 else 0

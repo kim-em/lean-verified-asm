@@ -400,7 +400,8 @@ The checker is decidable and executable; its correctness theorems are later work
 check instruction encodability (the encoder's job) or the code-model rules (below).
 
 **Guarantee and known limits.** For a program `Program.check` accepts, the printed text
-assembles with GNU `as` 2.41 `--fatal-warnings`, and the object has exactly the sections,
+assembles with GNU `as` `--fatal-warnings` (2.46, the CI runner's, and 2.41; see STATUS.md,
+*Binutils*), and the object has exactly the sections,
 flags, symbols, data bytes, padding and relocations the program describes, and the `.loc` rows
 and CFA rules it asks for. That is tested, not proved: by the data oracle on fixed and random
 programs, and by the black-box probes recorded here. The limits:
@@ -437,7 +438,7 @@ gap restriction is lifted when the Kraken gap named is fixed on the pinned fork 
 | `cbw`/`cwd` are not 8-bit (printed as the rejected `cbwb`/`cwdb`) | `signExtendWidth` | none (no such instruction) |
 | `notrack` only on indirect branches (`as` rejects it on direct ones) | `notrackDirect` | none (no such instruction) |
 | `@tpoff`/`@dtpoff` only in signed 32-bit fields: displacements at 64-bit address size (except in a `lea` into a 16- or 32-bit register, which keeps only the low address bits) and immediates of 64-bit operations (`as`: "relocated field and relocation type differ in signedness" for 32-bit ones and narrow `lea`, operand mismatch for 8/16-bit ones and 8-bit immediates such as shift counts, `bt` indices and AVX selectors) | `modifierField` | none (no such relocation) |
-| `@gottpoff`/`@tlsld` not in SSE/AVX instructions nor in the VEX-encoded `mulx`, `shlx`, `shrx`, `sarx`, `rorx` (`as`: "TLS relocation cannot be used with …", since the linker's TLS relaxations rewrite only the general-purpose forms); `@tlsgd`, `@GOTPCREL` and `@PLT` are accepted in every instruction | `modifierInstr` | none (no such relocation) |
+| In a `(%rip)` operand, `@gottpoff` only in `movq`/`addq sym@gottpoff(%rip), %r64` and `@tlsgd`/`@tlsld` only in `leaq sym@tlsgd(%rip), %rdi` (any addend): the psABI forms, which the linker's TLS relaxations rewrite, and the only ones GNU `as` 2.46 accepts ("@GOTTPOFF operator cannot be used with `lea'", "requires 64-bit dest register", "requires `%rdi' as dest register", "requires `%rip' as base register"); `@GOTPCREL` and `@PLT` are accepted in every instruction | `modifierInstr` | none (no such relocation) |
 | No `lea` with a segment override (`lea` ignores it; `as` warns that it is ineffectual) | `leaSegment` | none (rejected to keep the printed text equal to the AST) |
 | No `notrack` with a `%fs`/`%gs` override (`notrack` is the `%ds` prefix; `as`: "same type of prefix used twice") | `notrackSegment` | none (not encodable) |
 | No `nopalign` pseudo-instruction: it prints as `.align`, whose fill need not be a no-op; use `Item.align` | `nopAlign` | 8 (`nopalign`) |
@@ -471,7 +472,8 @@ the word). Anything else, such as the sum of two addresses, `after_current_instr
 
 ## Observed `as` behaviour worth knowing
 
-Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41:
+Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41 unless noted (2.46 behaves
+the same except where noted; both were probed as black boxes):
 
 * `call f@PLT` for a local `f` becomes `R_X86_64_PC32` against `f`'s section (or is resolved
   in the same section); `jmp h@PLT` to a global hidden, protected or internal `h` in the same
@@ -481,11 +483,16 @@ Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41:
   undefined `u` is `R_X86_64_PLT32` anyway.
 * `@tpoff`/`@dtpoff` (`R_X86_64_TPOFF32`/`DTPOFF32`, signed) are rejected in 32-bit
   immediates, 32-bit-address displacements and the displacement of `leal`/`leaw`;
-  `@gottpoff`, `@tlsgd`, `@tlsld`, `@GOTPCREL` and `@PLT` are accepted with `%eip` and in
-  `leal`.
-* `@gottpoff` and `@tlsld` are rejected in every SSE, AVX and AVX-512 instruction and in
-  `mulx`/`shlx`/`shrx`/`sarx`/`rorx`, but accepted in `adcx`/`adox` (legacy encoding) and every
-  other general-purpose instruction; `@tlsgd` is accepted everywhere.
+  `@GOTPCREL` and `@PLT` are accepted with `%eip` and in `leal`, and so, by 2.41 only, are
+  `@gottpoff`, `@tlsgd` and `@tlsld`.
+* 2.41 rejects `@gottpoff` and `@tlsld` in every SSE, AVX and AVX-512 instruction and in
+  `mulx`/`shlx`/`shrx`/`sarx`/`rorx`, but accepts them in `adcx`/`adox` (legacy encoding) and
+  every other general-purpose instruction, and `@tlsgd` everywhere. 2.46 accepts `@gottpoff`
+  only in `movq`/`addq sym@gottpoff(%rip), %r64` and `@tlsgd`/`@tlsld` only in
+  `leaq sym@tlsgd(%rip), %rdi` (and in `.long` words); the checker (`modifierInstr`) and the
+  encoder follow 2.46.
+* `pushq sym@GOTPCREL(%rip)` gets `R_X86_64_GOTPCREL` from 2.41 and `R_X86_64_GOTPCRELX` from
+  2.46 (the encoder refuses it as unsupported; `pushw` and `popq` keep `R_X86_64_GOTPCREL`).
 * An undefined symbol gets `STT_TLS` from `.type …, @tls_object` or from a TLS relocation
   against it; a weak undefined one that nothing refers to is dropped even with `.type`.
 * `.section .text.x,"a"` silently becomes `"ax"`, `.persistent…` with `"a"` becomes `"aw"`,
@@ -713,6 +720,9 @@ common symbol), with the harnesses compiled `-fPIC`: the oracle checks that ther
 checks that each negative sample, which the checker rejects, fails to link: absolute
 references in PIE/PIC, a direct reference to a preemptible or undefined weak symbol, `jrcxz` to
 a global symbol out of reach, `leaq s@gottpoff(%rip)` in a PIE, and a `.quad t@dtpoff` in code.
+(`as` 2.46 already refuses `leaq s@gottpoff(%rip)`, and so does `Program.check`
+(`modifierInstr`); the oracle accepts that refusal, with its message, and with an older `as`
+checks that `ld` rejects the object.)
 Two assembler fixtures: folded `bt` immediates in both section orders (`btFixtures`: `as`
 rejects `btq $.La-.Lb, %rax` with a negative difference only when the labels precede it, the
 checker in both orders, and both accept a positive one), and the return address after a GOT

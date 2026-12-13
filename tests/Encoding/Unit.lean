@@ -233,7 +233,9 @@ def byteTests : List (Instr × BranchSize × String × List Fixup) :=
       "66 03 05 00 00 00 00", [fx 3 .gotpcrel (-4)]),
     (ins .W64 (.call (.mem (ripE (.sym .got "sym"))) false), .near, "ff 15 00 00 00 00", [fx 2 .gotpcrelx (-4)]),
     (ins .W64 (.jmp (.mem (ripE (.sym .got "sym"))) true), .near, "3e ff 25 00 00 00 00", [fx 3 .gotpcrelx (-4)]),
-    (ins .W64 (.push (.regOrMem (.mem (ripE (.sym .got "sym"))))), .near, "ff 35 00 00 00 00", [fx 2 .gotpcrel (-4)]),
+    -- (A 64-bit `push` of a GOT slot is unsupported: `as` 2.41 and 2.46 relocate it differently.)
+    (ins .W16 (.push (.regOrMem (.mem (ripE (.sym .got "sym"))))), .near, "66 ff 35 00 00 00 00", [fx 3 .gotpcrel (-4)]),
+    (ins .W64 (.pop (.mem (ripE (.sym .got "sym")))), .near, "8f 05 00 00 00 00", [fx 2 .gotpcrel (-4)]),
     (ins .W64 (.add (.mem (ripE (.sym .got "sym"))) (.imm (i64 1))), .near, "48 83 05 00 00 00 00 01", [fx 3 .gotpcrel (-5)]),
     (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (ripE (.add (.sym .got "sym") (i64 4)))))), .near,
       "48 8b 05 00 00 00 00", [fx 3 .rexGotpcrelx 0]),
@@ -241,7 +243,14 @@ def byteTests : List (Instr × BranchSize × String × List Fixup) :=
     (ins .W64 (.jmp (.rel (ripRel (.add (.sym .plt "sym") (i64 4)))) false), .near, "e9 00 00 00 00", [fx 1 .plt32 0]),
     (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (ripE (.sym .gottpoff "sym"))))), .near,
       "48 8b 05 00 00 00 00", [fx 3 .gottpoff (-4)]),
+    (ins .W64 (.mov (.reg (r64 .r15)) (.regOrMem (.mem (ripE (.add (.sym .gottpoff "sym") (i64 8)))))), .near,
+      "4c 8b 3d 00 00 00 00", [fx 3 .gottpoff 4]),
+    (ins .W64 (.add (.reg (r64 .rax)) (.regOrMem (.mem (ripE (.sym .gottpoff "sym"))))), .near,
+      "48 03 05 00 00 00 00", [fx 3 .gottpoff (-4)]),
+    (ins .W64 (.add (.reg (r64 .rsp)) (.regOrMem (.mem (ripE (.sym .gottpoff "sym"))))), .near,
+      "48 03 25 00 00 00 00", [fx 3 .gottpoff (-4)]),
     (ins .W64 (.lea (r64 .rdi) (ripE (.sym .tlsgd "sym"))), .near, "48 8d 3d 00 00 00 00", [fx 3 .tlsgd (-4)]),
+    (ins .W64 (.lea (r64 .rdi) (ripE (.add (.sym .tlsgd "sym") (i64 4)))), .near, "48 8d 3d 00 00 00 00", [fx 3 .tlsgd 0]),
     (ins .W64 (.lea (r64 .rdi) (ripE (.sym .tlsld "sym"))), .near, "48 8d 3d 00 00 00 00", [fx 3 .tlsld (-4)]),
     (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem { absE (.sym .tpoff "sym") with seg := some .fs }))), .near,
       "64 48 8b 04 25 00 00 00 00", [fx 5 .tpoff32 0]),
@@ -262,6 +271,156 @@ def byteFailures : List String :=
       let rest := f.fixups.filter (·.symbol ≠ "SELF")
       if bytes == parseHexBytes want && rest == wantFx then none
       else some s!"{att}: got [{hex bytes}] {repr rest}, want [{want}] {repr wantFx}"
+
+/-! ### The PC-relative TLS forms and the GOT push
+
+The boundary `Encode.modifierCheck` draws (part of `encodeChecks`, so `lower` and `encodeNorm`
+share it): `@gottpoff` only in `movq`/`addq sym@gottpoff(%rip), %r64`, `@tlsgd`/`@tlsld` only in
+`leaq sym@tlsgd(%rip), %rdi` (the forms GNU `as` 2.46 accepts), and no 64-bit `push` of a GOT
+slot. -/
+
+/-- Whether `e` is the unencodable error for modifier `m`. -/
+def isModErr {α} (m : SymModifier) : Except EncodeError α → Bool
+  | .error (.modifierField m' _) => m' == m
+  | _ => false
+
+def encodes (i : Instr) : Bool := encode i matches .ok _
+
+/-- `@gottpoff` through `lower`: the accepted forms, at any addend and into any 64-bit register,
+and a sample of the refused ones. -/
+def tlsGottpoffOk : Bool :=
+  let gt (k : Int := 0) : AddrExpr := ripE (.add (.sym .gottpoff "t") (i64 k))
+  let refusedForms : List Instr := [
+    ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem (gt)))),
+    ins .W16 (.add (.reg (.low .rax .W16)) (.regOrMem (.mem (gt)))),
+    ins .W8 (.mov (.reg (r8 .rcx)) (.regOrMem (.mem (gt)))),
+    ins .W64 (.mov (.mem (gt)) (.reg (r64 .rax))),
+    ins .W64 (.add (.mem (gt 4)) (.reg (r64 .rax))),
+    ins .W64 (.add (.mem (gt)) (.imm (i64 1))),
+    ins .W64 (.sub (.reg (r64 .rax)) (.regOrMem (.mem (gt)))),
+    ins .W64 (.cmp (.reg (r64 .rax)) (.regOrMem (.mem (gt)))),
+    ins .W64 (.adc (.reg (r64 .rax)) (.regOrMem (.mem (gt)))),
+    ins .W64 (.test (.mem (gt)) (.reg (r64 .rax))),
+    ins .W64 (.lea (r64 .rax) (gt)),
+    ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (gt)))) (aw := .W32),
+    ins .W64 (.add (.reg (r64 .rax)) (.regOrMem (.mem (gt 8)))) (aw := .W32),
+    ins .W64 (.push (.regOrMem (.mem (gt)))),
+    ins .W64 (.pop (.mem (gt))),
+    ins .W64 (.call (.mem (gt)) false),
+    ins .W64 (.movsx (.reg (r64 .rax)) (.mem (gt)) (w' := .W32)),
+    ins .W64 (.imul none (.reg (r64 .rax)) (.regOrMem (.mem (gt)))),
+    ins .W64 (.xadd (.mem (gt)) (r64 .rcx)),
+    ins .W64 (.adcx (r64 .rax) (.mem (gt))),
+    ins .W64 (.mulx (r64 .rax) (r64 .rbx) (.mem (gt))),
+    ins .W32 (.rorx (r32 .rax) (.mem (gt)) (i64 1)),
+    sse (.movdqu (.avx (.xmm .mm1)) (.mem (gt))),
+    sse (.movIn .W64 (.xmm .mm9) (.mem (gt))),
+    sse (.cvtsi2sd .W64 (.xmm .mm0) (.mem (gt))),
+    ins .W64 (.jmp (.rel (ripRel (.sym .gottpoff "t"))) false),
+    ins .W64 (.call (.rel (ripRel (.sym .gottpoff "t"))) false)]
+  let withSeg := ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem { gt 0 with seg := some .fs })))
+  ([Reg64.rax, .rsp, .rdi, .r9, .r12, .r15].all fun r =>
+    encodes (ins .W64 (.mov (.reg (r64 r)) (.regOrMem (.mem (gt))))) &&
+    encodes (ins .W64 (.mov (.reg (r64 r)) (.regOrMem (.mem (gt 8))))) &&
+    encodes (ins .W64 (.add (.reg (r64 r)) (.regOrMem (.mem (gt (-12))))))) &&
+  refusedForms.all (fun i => isModErr .gottpoff (encode i) &&
+    checkInstr [.adx, .bmi2] i matches .error (.unencodable (.modifierField ..))) &&
+  -- `as` accepts a segment override on the load; the encoder doesn't support it.
+  encode withSeg matches .error (.unsupported _) &&
+  checkInstr [] withSeg matches .error (.unsupported (.unsupported _)) &&
+  encode (ins .W64 (.add (.reg (r64 .r9)) (.regOrMem (.mem { gt 8 with seg := some .gs })))) matches .error (.unsupported _)
+
+/-- `@tlsgd` and `@tlsld` through `lower`: `leaq sym@MOD+k(%rip), %rdi` and a sample of the
+refused forms. -/
+def tlsGdLdOk : Bool :=
+  [SymModifier.tlsgd, .tlsld].all fun m =>
+    let a (k : Int := 0) : AddrExpr := ripE (.add (.sym m "t") (i64 k))
+    let refusedForms : List Instr := [
+      ins .W64 (.lea (r64 .rax) (a)),
+      ins .W64 (.lea (r64 .r15) (a 8)),
+      ins .W32 (.lea (r32 .rdi) (a)),
+      ins .W16 (.lea (.low .rdi .W16) (a)),
+      ins .W64 (.lea (r64 .rdi) (a)) (aw := .W32),
+      ins .W64 (.mov (.reg (r64 .rdi)) (.regOrMem (.mem (a)))),
+      ins .W64 (.add (.reg (r64 .rdi)) (.regOrMem (.mem (a)))),
+      ins .W64 (.mov (.mem (a)) (.reg (r64 .rdi))),
+      ins .W64 (.push (.regOrMem (.mem (a)))),
+      ins .W64 (.call (.mem (a)) false),
+      ins .W32 (.adox (r32 .rax) (.mem (a))),
+      ins .W64 (.shlx (r64 .rdx) (.mem (a)) (r64 .r14)),
+      sse (.movdqu (.avx (.xmm .mm1)) (.mem (a))),
+      sse (.addsd (.xmm .mm0) (.mem (a))),
+      ins .W64 (.jmp (.rel (ripRel (.sym m "t"))) false)]
+    encodes (ins .W64 (.lea (r64 .rdi) (a))) && encodes (ins .W64 (.lea (r64 .rdi) (a 8))) &&
+    encodes (ins .W64 (.lea (r64 .rdi) (a (-2 ^ 31)))) &&
+    refusedForms.all (fun i => isModErr m (encode i) &&
+      checkInstr [.adx, .bmi2] i matches .error (.unencodable (.modifierField ..))) &&
+    -- A segment override on `lea` (`as` warns that it is ineffectual).
+    checkInstr [] (ins .W64 (.lea (r64 .rdi) { a 0 with seg := some .fs })) matches .error (.unencodable _)
+
+/-- The same boundary on `NormInstr`s built directly, without `lower`, including the shapes
+`lower` doesn't produce (an anchored TLS immediate or branch target, another base, an index). -/
+def tlsNormOk : Bool :=
+  let r (n : Reg64) : Arg Value := .reg ⟨.W64, .low n .W64⟩
+  let v (m : SymModifier) (k : Int := 0) : Value := .sym "t" k (some .finish) (some m)
+  let rip (m : SymModifier) (k : Int := 0) (seg : Option Segment := none) : Arg Value :=
+    .mem { base := some .rip, index := none, disp := v m k, seg }
+  let other (m : SymModifier) : List (Arg Value) := [
+    .mem { base := some (.reg .rbx), index := none, disp := v m },
+    .mem { base := some .rip, index := some ⟨.rcx, .W8⟩, disp := v m },
+    .mem { base := none, index := none, disp := v m }]
+  let ok (n : NormInstr Value) := encodeNorm .near n matches .ok _
+  ok { mnem := .mov, args := [r .rax, rip .gottpoff] } &&
+  ok { mnem := .mov, args := [r .rsp, rip .gottpoff 12] } &&
+  ok { mnem := .alu .add, args := [r .r15, rip .gottpoff (-4)] } &&
+  ok { mnem := .lea, args := [r .rdi, rip .tlsgd] } &&
+  ok { mnem := .lea, args := [r .rdi, rip .tlsld 4] } &&
+  ([{ mnem := .mov, args := [rip .gottpoff, r .rax] },
+    { mnem := .alu .sub, args := [r .rax, rip .gottpoff] },
+    { mnem := .alu .add, args := [rip .gottpoff, r .rax] },
+    { mnem := .mov, size := .W32, args := [.reg ⟨.W32, .low .rax .W32⟩, rip .gottpoff] },
+    { mnem := .mov, addr := .W32, args := [r .rax, rip .gottpoff] },
+    { mnem := .lea, args := [r .rax, rip .gottpoff] },
+    { mnem := .lea, args := [r .rdi, rip .gottpoff] },
+    { mnem := .mov, args := [r .rax, .imm (v .gottpoff)] },
+    { mnem := .push, args := [.imm (v .gottpoff)] },
+    { mnem := .jmp, args := [.imm (v .gottpoff)] },
+    { mnem := .adx .adcx, args := [r .rax, rip .gottpoff] },
+    { mnem := .sseMov .movups, args := [.xmm 0, rip .gottpoff] },
+    { mnem := .mulx, args := [r .rax, r .rcx, rip .gottpoff] }] ++
+   (other .gottpoff).map (fun a => { mnem := .mov, args := [r .rax, a] })
+   : List (NormInstr Value)).all (isModErr .gottpoff <| encodeNorm .near ·) &&
+  encodeNorm .near { mnem := .mov, args := [r .rax, rip .gottpoff 0 (some .gs)] } matches .error (.unsupported _) &&
+  [SymModifier.tlsgd, .tlsld].all (fun m =>
+    ([{ mnem := .lea, args := [r .rax, rip m] },
+      { mnem := .lea, size := .W32, args := [.reg ⟨.W32, .low .rdi .W32⟩, rip m] },
+      { mnem := .lea, addr := .W32, args := [r .rdi, rip m] },
+      { mnem := .lea, args := [r .rdi, rip m 0 (some .fs)] },
+      { mnem := .mov, args := [r .rdi, rip m] },
+      { mnem := .alu .add, args := [r .rdi, rip m] },
+      { mnem := .call, args := [rip m] },
+      { mnem := .call, args := [.imm (v m)] },
+      { mnem := .push, args := [.imm (v m)] },
+      { mnem := .sseMov .movups, args := [.xmm 0, rip m] }] ++
+     (other m).map (fun a => { mnem := .lea, args := [r .rdi, a] })
+     : List (NormInstr Value)).all (isModErr m <| encodeNorm .near ·))
+
+/-- A 64-bit `push` of a GOT slot is unsupported (GNU `as` 2.41 gives it `R_X86_64_GOTPCREL`,
+2.46 `R_X86_64_GOTPCRELX`); a 16-bit `push`, `pop` and other pushes are unchanged. -/
+def pushGotOk : Bool :=
+  let g (k : Int := 0) : AddrExpr := ripE (.add (.sym .got "s") (i64 k))
+  let gotMem : Arg Value := .mem { base := some .rip, index := none, disp := .sym "s" 0 (some .finish) (some .got) }
+  encode (ins .W64 (.push (.regOrMem (.mem (g))))) matches .error (.unsupported _) &&
+  encode (ins .W64 (.push (.regOrMem (.mem (g 8))))) matches .error (.unsupported _) &&
+  encode (ins .W64 (.push (.regOrMem (.mem (g)))) (aw := .W32)) matches .error (.unsupported _) &&
+  checkInstr [] (ins .W64 (.push (.regOrMem (.mem (g))))) matches .error (.unsupported (.unsupported _)) &&
+  encodeNorm .near { mnem := .push, args := [gotMem] } matches .error (.unsupported _) &&
+  encodeNorm .near { mnem := .push, size := .W16, args := [gotMem] } matches .ok _ &&
+  encodes (ins .W16 (.push (.regOrMem (.mem (g))))) &&
+  encodes (ins .W64 (.pop (.mem (g)))) && encodes (ins .W64 (.pop (.mem (g 8))) (aw := .W32)) &&
+  encodes (ins .W64 (.push (.regOrMem (.mem (ripE (.sym .plt "s")))))) &&
+  encodes (ins .W64 (.push (.regOrMem (.mem (ripE sym))))) &&
+  encodes (ins .W64 (.call (.mem (g)) false))
 
 open X86Asm.Decode in
 /-- Decoder, resolver and encoder edge cases. -/
@@ -405,27 +564,25 @@ def edgeFailures : List String :=
     ("rorx $-129 and $256 are rejected",
       encode (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 (-129)))) matches .error (.immOutOfRange ..) ∧
       encode (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 256))) matches .error (.immOutOfRange ..)),
-    ("@gottpoff/@tlsld in a VEX instruction, but not in adcx, are unencodable",
-      encode (ins .W64 (.mulx (r64 .rax) (r64 .rbx) (.mem (ripE (.sym .gottpoff "t"))))) matches .error (.modifierField ..) ∧
-      encode (ins .W64 (.shlx (r64 .rax) (.mem (ripE (.sym .tlsld "t"))) (r64 .rcx))) matches .error (.modifierField ..) ∧
-      encode (ins .W64 (.adcx (r64 .rax) (.mem (ripE (.sym .gottpoff "t"))))) matches .ok _),
-    -- The same restriction at the `NormInstr` boundary: `encodeNorm` refuses these forms when
-    -- they are built directly, without `lower`; the forms without the modifier are accepted.
-    ("@gottpoff/@tlsld in a VEX or SSE NormInstr are refused by encodeNorm",
-      [SymModifier.gottpoff, .tlsld].all fun md =>
-        let m : Arg Value := .mem { base := some .rip, index := none, disp := .sym "t" 0 (some .finish) (some md) }
-        let m0 : Arg Value := .mem { base := some .rip, index := none, disp := .sym "t" 0 (some .finish) none }
-        let r : Arg Value := .reg ⟨.W64, .low .rax .W64⟩
-        let r2 : Arg Value := .reg ⟨.W64, .low .rcx .W64⟩
-        let forms : List (Arg Value → NormInstr Value) := [
-          fun a => { mnem := .mulx, args := [r, r2, a] },
-          fun a => { mnem := .rorx, args := [r, a, .imm (.const 3)] },
-          fun a => { mnem := .shiftx .shlx, args := [r, a, r2] },
-          fun a => { mnem := .shiftx .sarx, size := .W32, args := [.reg ⟨.W32, .low .rax .W32⟩, a, .reg ⟨.W32, .low .rcx .W32⟩] },
-          fun a => { mnem := .sseMov .movups, args := [.xmm 0, a] }]
-        forms.all (fun f => (encodeNorm .near (f m) matches .error (.modifierField ..)) &&
-          (encodeNorm .near (f m0) matches .ok _)) &&
-        encodeNorm .near { mnem := .adx .adcx, args := [r, m] } matches .ok _),
+    -- The PC-relative TLS modifiers only in their psABI forms (`tlsForm`; the forms GNU `as`
+    -- 2.46 accepts), through `lower` and at the `NormInstr` boundary.
+    ("@gottpoff only in movq/addq sym@gottpoff(%rip), %r64", tlsGottpoffOk),
+    ("@tlsgd/@tlsld only in leaq sym@tlsgd(%rip), %rdi", tlsGdLdOk),
+    ("the TLS forms are checked at the NormInstr boundary", tlsNormOk),
+    ("a 64-bit push of a GOT slot is unsupported, a 16-bit one and pop are not", pushGotOk),
+    -- Outside a `%rip`-relative displacement `lower` refuses a TLS reference itself, with the
+    -- same error as `modifierCheck` (not `unsupportedExpr`/`unsupported`).
+    ("TLS references outside (%rip) are unencodable",
+      [(SymModifier.gottpoff, ins .W64 (.mov (.reg (r64 .rax)) (.imm (.sym .gottpoff "t")))),
+       (.gottpoff, ins .W64 (.add (.reg (r64 .rax)) (.imm (.sub (.sym .gottpoff "t") (i64 4))))),
+       (.gottpoff, ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (memE .rax (.sym .gottpoff "t")))))),
+       (.gottpoff, ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (memE .rax (ripRel (.sym .gottpoff "t"))))))),
+       (.gottpoff, ins .W64 (.jmp (.rel (.sym .gottpoff "t")) false)),
+       (.tlsgd, ins .W64 (.push (.imm (.sym .tlsgd "t")))),
+       (.tlsgd, ins .W64 (.lea (r64 .rdi) (memE .rbx (.sym .tlsgd "t")))),
+       (.tlsld, ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absE (.add (.sym .tlsld "t") (i64 4))))))),
+       (.tlsld, ins .W64 (.call (.rel (.sym .tlsld "t")) false))].all fun (m, i) =>
+        isModErr m (encode i) && checkInstr [] i matches .error (.unencodable (.modifierField ..))),
     ("shl $-1 is rejected", encode (ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 (-1)))))
       matches .error (.immOutOfRange ..)),
     ("R_X86_64_8 bit-field range", res8 (-256) == some [0] ∧ res8 (-257) == none ∧ res8 (-129) == some [0x7f]),
@@ -485,10 +642,10 @@ def edgeFailures : List String :=
       encode (ins .W64 (.jmp (.rel (ripRel (.sym .got "s"))) false)) matches .error (.modifierField ..) ∧
       encode (ins .W64 (.jmp (.rel (ripRel (.sym .got "s"))) false)) .short matches .error (.modifierField ..) ∧
       encode (ins .W64 (.call (.rel (ripRel (.sym .got "s"))) false)) matches .error (.unsupported _)),
-    ("direct branches take no modifier but @PLT",
+    ("direct branches take no TLS modifier (unencodable)",
       [SymModifier.gottpoff, .tlsgd, .tlsld].all fun m =>
-        encode (ins .W64 (.jmp (.rel (ripRel (.sym m "s"))) false)) matches .error (.unsupported _) ∧
-        encode (ins .W64 (.call (.rel (ripRel (.add (.sym m "s") (i64 4)))) false)) matches .error (.unsupported _)),
+        encode (ins .W64 (.jmp (.rel (ripRel (.sym m "s"))) false)) matches .error (.modifierField ..) ∧
+        encode (ins .W64 (.call (.rel (ripRel (.add (.sym m "s") (i64 4)))) false)) matches .error (.modifierField ..)),
     ("@GOTPCREL with %fs/%gs is unsupported, in every role and with every addend",
       let got (seg : Option Segment) (k : Int := 0) : AddrExpr := { ripE (.add (.sym .got "s") (i64 k)) with seg }
       [some Segment.fs, some .gs].all fun seg =>
@@ -500,7 +657,7 @@ def edgeFailures : List String :=
         encode (ins .W64 (.mov (.mem (got seg)) (.reg (r64 .rax)))) matches .error (.unsupported _) ∧
         encode (ins .W8 (.add (.mem (got seg (-4))) (.imm (i64 1)))) matches .error (.unsupported _) ∧
         encode (ins .W64 (.jmp (.mem (got seg)) false)) matches .error (.unsupported _) ∧
-        encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem { ripE (.sym .tlsgd "s") with seg })))) matches .ok _),
+        encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem { ripE (.sym .plt "s") with seg })))) matches .ok _),
     ("jrcxz and short branches take no modifier (unencodable)",
       let tgt (m : SymModifier) : Value := .sym "s" 0 (some .finish) (some m)
       [SymModifier.got, .plt, .gottpoff, .tlsgd, .tlsld].all fun m =>
@@ -553,7 +710,7 @@ def edgeFailures : List String :=
 /-- Failures of the three-way classification. -/
 def classificationFailures (m : Mode) (seed : Nat) : List String :=
   let all : FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2]
-  let unenc := unencodable ++ refused ++
+  let unenc := unencodable ++ unencodable246 ++ refused ++
     (highByteCases m seed).map fun i => ("high byte with REX", i)
   (unenc.filterMap fun (d, i) =>
     match checkInstr all i with

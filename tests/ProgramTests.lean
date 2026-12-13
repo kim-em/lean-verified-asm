@@ -359,7 +359,7 @@ def s2 : SectionName := .custom ".rodata.s" { merge := true, strings := true, en
 -- Direct branches take only `@PLT` (`as` rejects `jmp x@GOTPCREL`).
 #guard issues (op (.jmp (.rel (after (.sym .got "x"))) false)) == [.misplacedModifier "GOTPCREL"]
 #guard issues (op (.call (.rel (after (.sym .tlsgd "x"))) false)) == [.misplacedModifier "tlsgd"]
-#guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.sym .tlsgd "x")))))) == []
+#guard issues (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.sym .gottpoff "x")))))) == []
 -- `notrack` with a segment override, and `addr32` on direct branches, do not assemble.
 def fsRax : AddrExpr := { base := some (.reg .rax), idx := none, disp := .int64 0, seg := some .fs }
 #guard issues (op (.jmp (.mem fsRax) true)) == [.notrackSegment]
@@ -477,11 +477,27 @@ def raxDisp (d : ConstExpr) : AddrExpr := { base := some (.reg .rax), idx := non
   [.modifierField "tpoff"]
 #guard issues (op (.lea .rax (raxDisp (.sym .tpoff "t")))) == []
 #guard issues (op (.lea .rax (raxDisp (.sym .dtpoff "t")))) == []
--- PC-relative modifiers in a narrow `lea` are accepted.
-#guard issues (.regular .W64 .W32 (.lea .eax (ripA (.sym .gottpoff "t"))) false) == []
--- `@gottpoff`/`@tlsld` only where the linker's TLS relaxations apply: not in SSE/AVX or
--- VEX-encoded instructions. `@tlsgd`, `@GOTPCREL` and `@PLT` are accepted everywhere.
+-- `@gottpoff` only in `movq`/`addq sym@gottpoff(%rip), %r64`, `@tlsgd`/`@tlsld` only in
+-- `leaq sym@tlsgd(%rip), %rdi` (the psABI forms, the only ones `as` 2.46 accepts).
+-- `@GOTPCREL` and `@PLT` are accepted everywhere.
 def sseOp (o : AvxOperation .W128) : Instr := .avx .W64 .W128 o
+#guard issues (op (.mov (.reg .rax) (.regOrMem (.mem (ripA (.sym .gottpoff "t")))))) == []
+#guard issues (op (.mov (.reg .rsp) (.regOrMem (.mem (ripA (.add (.sym .gottpoff "t") (.int64 8))))))) == []
+#guard issues (op (.add (.reg .r15) (.regOrMem (.mem (ripA (.sym .gottpoff "t")))))) == []
+#guard issues (op (.lea .rdi (ripA (.sym .tlsgd "t")))) == []
+#guard issues (op (.lea .rdi (ripA (.add (.sym .tlsld "t") (.int64 4))))) == []
+#guard issues (.regular .W64 .W32 (.lea .eax (ripA (.sym .gottpoff "t"))) false) == [.modifierInstr "gottpoff"]
+#guard issues (.regular .W64 .W32 (.mov (.reg .eax) (.regOrMem (.mem (ripA (.sym .gottpoff "t"))))) false) ==
+  [.modifierInstr "gottpoff"]
+#guard issues (.regular .W32 .W64 (.mov (.reg .rax) (.regOrMem (.mem (ripA (.sym .gottpoff "t"))))) false) ==
+  [.modifierInstr "gottpoff"]
+#guard issues (op (.mov (.mem (ripA (.sym .gottpoff "t"))) (.regOrMem (.reg .rax)))) == [.modifierInstr "gottpoff"]
+#guard issues (op (.sub (.reg .rax) (.regOrMem (.mem (ripA (.sym .gottpoff "t")))))) == [.modifierInstr "gottpoff"]
+#guard issues (op (.adcx .rax (.mem (ripA (.sym .gottpoff "t"))))) == [.modifierInstr "gottpoff"]
+#guard issues (op (.lea .rax (ripA (.sym .tlsld "t")))) == [.modifierInstr "tlsld"]
+#guard issues (op (.lea .rax (ripA (.sym .tlsgd "t")))) == [.modifierInstr "tlsgd"]
+#guard issues (.regular .W32 .W64 (.lea .rdi (ripA (.sym .tlsgd "t"))) false) == [.modifierInstr "tlsgd"]
+#guard issues (op (.mov (.reg .rdi) (.regOrMem (.mem (ripA (.sym .tlsgd "t")))))) == [.modifierInstr "tlsgd"]
 #guard issues (sseOp (.movdqu (.avx (.xmm .mm1)) (.mem (ripA (.sym .gottpoff "t"))))) ==
   [.modifierInstr "gottpoff"]
 #guard issues (sseOp (.movIn .W64 (.xmm .mm1) (.mem (ripA (.sym .tlsld "t"))))) ==
@@ -491,12 +507,11 @@ def sseOp (o : AvxOperation .W128) : Instr := .avx .W64 .W128 o
 #guard issues (op (.rorx .rax (.mem (ripA (.sym .gottpoff "t"))) (.int64 1))) == [.modifierInstr "gottpoff"]
 #guard issues (op (.mulx .rax .rbx (.mem (ripA (.sym .tlsld "t"))))) == [.modifierInstr "tlsld"]
 #guard issues (op (.shlx .rax (.mem (ripA (.sym .gottpoff "t"))) .rbx)) == [.modifierInstr "gottpoff"]
-#guard issues (sseOp (.movdqu (.avx (.xmm .mm1)) (.mem (ripA (.sym .tlsgd "t"))))) == []
+#guard issues (sseOp (.movdqu (.avx (.xmm .mm1)) (.mem (ripA (.sym .tlsgd "t"))))) == [.modifierInstr "tlsgd"]
+#guard issues (op (.rorx .rax (.mem (ripA (.sym .tlsgd "t"))) (.int64 1))) == [.modifierInstr "tlsgd"]
 #guard issues (sseOp (.movdqu (.avx (.xmm .mm1)) (.mem (ripA (.sym .got "g"))))) == []
-#guard issues (op (.rorx .rax (.mem (ripA (.sym .tlsgd "t"))) (.int64 1))) == []
-#guard issues (op (.mov (.reg .rax) (.regOrMem (.mem (ripA (.sym .gottpoff "t")))))) == []
-#guard issues (op (.adcx .rax (.mem (ripA (.sym .gottpoff "t"))))) == []
-#guard issues (op (.lea .rax (ripA (.sym .tlsld "t")))) == []
+#guard issues (op (.rorx .rax (.mem (ripA (.sym .got "g"))) (.int64 1))) == []
+#guard issues (op (.adcx .rax (.mem (ripA (.sym .got "g"))))) == []
 -- Every `.loc` is consumed by an instruction: not superseded by another `.loc` (whose address,
 -- after padding or a section switch, would carry the row), and not after the last instruction.
 #guard kinds [⟨.text, [Item.loc 1 1 0, ret, Item.loc 1 2 0, ret]⟩] [] ["a.c"] == []

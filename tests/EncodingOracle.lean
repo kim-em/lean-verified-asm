@@ -15,8 +15,13 @@ Driven by `tests/encoding-oracle.sh`, which runs GNU `as`, `nm`, `readelf` and `
   - `DIR/cases.s`: every generated instance, printed by Kraken's AT&T printer, each after its
     own label `i_<k>`;
   - `DIR/unencodable.s`: one unencodable form per line (each must make `as` fail);
+  - `DIR/unencodable-246.s`: the same for `unencodable246`, the forms GNU `as` rejects from
+    2.46 on (the script checks them only with such an `as`);
   - `DIR/accepted.s`: the feature-gated, unsupported and `refused` samples (which `as` must
-    accept).
+    accept);
+
+  and fails (exit 1, after writing them) if the checker does not refuse every unencodable
+  sample as unencodable.
 * `encoding-oracle compare MODE SEED DIR` reads `as`'s output for `cases.s` (`DIR/text.bin`, the
   `.text` bytes; `DIR/syms.txt`, `nm` output; `DIR/relocs.txt`, `readelf -rW` output) and checks
   every instance:
@@ -83,7 +88,19 @@ def oracleCases (m : Mode) (seed : Nat) : Array Case :=
   ((acceptedCases m seed).filter (·.oracle)).toArray.mapIdx fun k c =>
     { c with instr := renameSelf s!"i_{k}" c.instr (prev := s!"i_{k - 1}") }
 
-def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO Unit := do
+/-- The unencodable samples (`unencodable`, `unencodable246`, and the generated high-byte/REX
+conflicts, all of which go to `as`) the checker does not refuse as
+unencodable: each must be refused by the checker as well as rejected by `as`. -/
+def unencodableAccepted (m : Mode) (seed : Nat) : List String :=
+  let all : X86Asm.FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2]
+  (unencodable ++ unencodable246 ++ (highByteCases m seed).map ("high byte with REX", ·)).filterMap fun (d, i) =>
+    match X86Asm.checkInstr all i with
+    | .error (.unencodable _) => none
+    | .error e => some s!"{d} ({Kraken.X64.ATT.instr i}): the checker gives {e}"
+    | .ok _ => some s!"{d} ({Kraken.X64.ATT.instr i}): the checker accepts it"
+
+/-- Writes the files; fails (1) if the checker does not refuse an unencodable sample. -/
+def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.FS.createDirAll dir
   let cases := oracleCases m seed
   let mut s := ".text\n"
@@ -94,10 +111,15 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO Unit := do
   let unenc := unencodable.map (·.2) ++ highByteCases m seed
   IO.FS.writeFile (dir / "unencodable.s")
     (String.join (unenc.map fun i => s!"\t{Kraken.X64.ATT.instr i}\n"))
+  IO.FS.writeFile (dir / "unencodable-246.s")
+    (String.join (unencodable246.map fun (_, i) => s!"\t{Kraken.X64.ATT.instr i}\n"))
   let acc := featureGated.map (·.2) ++ unsupported.map (·.2) ++ refused.map (·.2)
   IO.FS.writeFile (dir / "accepted.s")
     (".text\na:\n\tnop\nb:\n" ++ String.join (acc.map fun i => s!"\t{Kraken.X64.ATT.instr i}\n"))
-  IO.println s!"encoding-oracle: {cases.size} instances, {unenc.length} unencodable, {acc.length} accepted-by-as samples"
+  IO.println s!"encoding-oracle: {cases.size} instances, {unenc.length} + {unencodable246.length} unencodable, {acc.length} accepted-by-as samples"
+  let bad := unencodableAccepted m seed
+  for b in bad do IO.eprintln s!"FAIL: unencodable sample {b}"
+  return if bad.isEmpty then 0 else 1
 
 def parseHex (s : String) : Option Nat :=
   let s := if s.startsWith "0x" then (s.drop 2).toString else s
@@ -562,7 +584,7 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | ["gen", m, seed, dir] =>
     match parseMode m, seed.toNat? with
-    | some m, some seed => gen m seed dir; return 0
+    | some m, some seed => gen m seed dir
     | _, _ => IO.eprintln "bad mode or seed"; return 2
   | ["compare", m, seed, dir] =>
     match parseMode m, seed.toNat? with

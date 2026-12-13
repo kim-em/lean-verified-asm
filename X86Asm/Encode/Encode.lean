@@ -165,8 +165,9 @@ rewrite the instruction to use the symbol's address directly when it binds local
 AMD64 psABI). Observed with `as` as a black box (default
 `-mrelax-relocations=yes`): a 32- or 64-bit `mov` load (`8B`), an ALU load (`03`, `0B`, `13`,
 `1B`, `23`, `2B`, `33`, `3B`), `test` (`85`), and an indirect `call` or `jmp` (`FF /2`, `FF /4`);
-every other use (`lea`, stores, 16-bit operands, `push`, `imul`, SSE, ...) stays
-`R_X86_64_GOTPCREL`. -/
+every other use (`lea`, stores, 16-bit operands, a 16-bit `push`, `pop`, `imul`, SSE, ...) stays
+`R_X86_64_GOTPCREL`. (A 64-bit `push`, `FF /6`, is `R_X86_64_GOTPCREL` for `as` 2.41 and
+`R_X86_64_GOTPCRELX` for 2.46: `encodeChecks` refuses it, see `NormInstr.pushGot`.) -/
 def gotRelaxable (opsize : Bool) (opcode : List UInt8) (reg : Nat) : Bool :=
   match opcode with
   | [0xFF] => reg = 2 ∨ reg = 4
@@ -285,8 +286,9 @@ no relocation that checks a signed 8-bit absolute value, so the short form rejec
 `@PLT` target needs the near form, and no modifier fits a rel8 field (`jrcxz`, a short `jmp` or
 `jcc`: unencodable, as for GNU `as`). No other modifier is allowed in a branch displacement: GNU
 `as` rejects `jmp`/`jcc sym@GOTPCREL` (the GOT-indirect branch is `jmp *sym@GOTPCREL(%rip)`),
-which is unencodable when `gotRejected`, and the remaining ones (`call sym@GOTPCREL`,
-`jmp sym@gottpoff`, ..., which `as` accepts and which branch into data) are not supported. -/
+which is unencodable when `gotRejected`, and `call sym@GOTPCREL`, which `as` accepts and which
+branches into data, is not supported. (A TLS modifier never reaches here: `modifierCheck`
+refuses `jmp sym@gottpoff` and the like, which `as` 2.46 rejects.) -/
 def relField (bytes : Nat) (v : Value) (gotRejected : Bool := false) : Except EncodeError Field :=
   match v with
   | .const v =>
@@ -392,36 +394,76 @@ def NormInstr.notrackOk {V} (i : NormInstr V) : Bool :=
 
 /-! ## The encoder -/
 
-/-- The VEX-encoded mnemonics. -/
-def Mnem.isVex : Mnem → Bool
-  | .mulx | .rorx | .shiftx _ => true
-  | _ => false
+/-- The PC-relative TLS modifier (`@gottpoff`, `@tlsgd`, `@tlsld`) of a field value, if any. -/
+def Value.pcTls : Value → Option SymModifier
+  | .sym _ _ _ (some .gottpoff) => some .gottpoff
+  | .sym _ _ _ (some .tlsgd) => some .tlsgd
+  | .sym _ _ _ (some .tlsld) => some .tlsld
+  | _ => none
 
-/-- The legacy SSE mnemonics. -/
-def Mnem.isSse : Mnem → Bool
-  | .sseMov _ | .sseOp _ | .pshufd | .movdIn | .movdOut | .movqXX
-  | .cvtsi2ss | .cvtsi2sd | .cvttss2si | .cvttsd2si => true
-  | _ => false
+/-- The PC-relative TLS modifier of an operand's displacement or immediate, if any. -/
+def Arg.pcTls : Arg Value → Option SymModifier
+  | .mem m => m.disp.pcTls
+  | .imm v => v.pcTls
+  | _ => none
 
-/-- GNU `as` refuses the initial-exec and local-dynamic TLS relocations (`@gottpoff`, `@tlsld`)
-in SSE and VEX-encoded instructions ("TLS relocation cannot be used with ..."; observed as a black
-box): the linker's TLS relaxations rewrite only legacy general-purpose instructions. -/
-def noIeLd (what : String) (n : NormInstr Value) : Except EncodeError Unit := do
-  for a in n.args do
-    if let .mem { disp := .sym _ _ _ (some md), .. } := a then
-      if md == .gottpoff || md == .tlsld then
-        throw (.modifierField md what)
+/-- The error for the PC-relative TLS modifier `m` outside its psABI forms (`tlsForm`). -/
+def tlsFormError (m : SymModifier) : EncodeError :=
+  if m = .gottpoff then .modifierField m "anything but movq or addq sym@gottpoff(%rip), %r64"
+  else .modifierField m s!"anything but leaq sym@{m}(%rip), %rdi"
 
-/-- `noIeLd` for the SSE and VEX-encoded mnemonics; part of `encodeChecks`, so it holds at the
-`NormInstr` boundary as well as in `lower`. -/
-def tlsModCheck (n : NormInstr Value) : Except EncodeError Unit :=
-  if n.mnem.isVex then noIeLd "a VEX-encoded instruction" n
-  else if n.mnem.isSse then noIeLd "an SSE instruction" n
-  else pure ()
+/-- `%rip`-relative, without an index: the memory operand of the TLS forms. -/
+def Mem.ripOnly {V} (m : Mem V) : Bool := m.base == some .rip && m.index.isNone
+
+/-- The forms of an instruction with the PC-relative TLS modifier `m` (somewhere in its
+operands): only the code sequences of the System V psABI TLS supplement, which the linker's TLS
+relaxations rewrite, and which GNU `as` 2.46 accepts (observed as a black box; it refuses every
+other use, with "@GOTTPOFF operator cannot be used with ...", "requires `%rip' as base register",
+"requires 64-bit dest register", "requires `%rdi' as dest register" and the like):
+
+* `@gottpoff` (initial exec): `movq` or `addq sym@gottpoff+k(%rip), %r64`, the memory operand
+  the source, into any 64-bit register;
+* `@tlsgd` and `@tlsld` (general and local dynamic): `leaq sym@tlsgd+k(%rip), %rdi`.
+
+Everything else is unencodable (`modifierField`): stores, other mnemonics and widths, SSE and
+VEX instructions, `(%eip)`, other bases, an index, immediates and branch targets. GNU `as` 2.41
+accepted most of these; the encoder refuses what either version refuses. A `@gottpoff` load with
+an `%fs:` or `%gs:` override, which `as` accepts, is unsupported: the linker's initial-exec
+relaxation rewrites the load to an immediate move, and the segment override would then be
+meaningless. (`as` refuses a segment override on `lea`, `@tlsgd` or not, under
+`--fatal-warnings`.) -/
+def tlsForm (m : SymModifier) (i : NormInstr Value) : Except EncodeError Unit :=
+  match m, i.mnem, i.args with
+  | .gottpoff, .mov, [.reg d, .mem a] | .gottpoff, .alu .add, [.reg d, .mem a] =>
+    if i.size = .W64 ∧ i.addr = .W64 ∧ d.w = .W64 ∧ a.ripOnly = true then
+      if a.seg.isSome then .error (.unsupported "a @gottpoff load with a segment override")
+      else .ok ()
+    else .error (tlsFormError m)
+  | .tlsgd, .lea, [.reg d, .mem a] | .tlsld, .lea, [.reg d, .mem a] =>
+    if i.size = .W64 ∧ i.addr = .W64 ∧ d = ⟨.W64, .low .rdi .W64⟩ ∧ a.ripOnly = true ∧ a.seg = none
+    then .ok ()
+    else .error (tlsFormError m)
+  | m, _, _ => .error (tlsFormError m)
+
+/-- A 64-bit `push` of a `@GOTPCREL` slot. GNU `as` 2.41 gives it `R_X86_64_GOTPCREL` and 2.46
+`R_X86_64_GOTPCRELX` (observed as a black box; a 16-bit `push` and `pop` keep
+`R_X86_64_GOTPCREL` in both), so the form is unsupported rather than matched to one version. No
+emitter produces it. -/
+def NormInstr.pushGot (i : NormInstr Value) : Bool :=
+  i.mnem == .push && i.size == .W64 && i.args matches [.mem { disp := .sym _ _ _ (some .got), .. }]
+
+/-- The relocation-modifier checks of `encodeChecks`, at the `NormInstr` boundary (`lower` makes
+them too): the PC-relative TLS modifiers only in their psABI forms (`tlsForm`), and no 64-bit
+`push` of a GOT slot (`NormInstr.pushGot`). -/
+def modifierCheck (i : NormInstr Value) : Except EncodeError Unit :=
+  match i.args.findSome? Arg.pcTls with
+  | some m => tlsForm m i
+  | none =>
+    if i.pushGot then .error (.unsupported "a 64-bit push of a @GOTPCREL slot") else .ok ()
 
 /-- The instruction-wide checks of `encodeNorm`: the address size, the operand size of sizeless
-mnemonics, `rep`, at most one memory operand, `lock`, `notrack`, and the TLS modifiers of SSE and VEX forms
-(`tlsModCheck`). -/
+mnemonics, `rep`, at most one memory operand, `lock`, `notrack`, and the relocation modifiers
+(`modifierCheck`). -/
 def encodeChecks (i : NormInstr Value) : Except EncodeError Unit :=
   if ¬(i.addr = .W64 ∨ i.addr = .W32) then throw (.addressSize i.addr)
   else if i.addr = .W32 ∧ !(i.hasMem || i.mnem.usesAddrSize) then
@@ -437,7 +479,7 @@ def encodeChecks (i : NormInstr Value) : Except EncodeError Unit :=
     throw (.lockNotAllowed "the destination is not memory")
   else if !i.notrackOk then
     throw (.notrackNotAllowed "only on an indirect jmp or call without a segment override")
-  else tlsModCheck i
+  else modifierCheck i
 
 /-- The per-form part of `encodeNorm`, after `encodeChecks`. -/
 def encodeBody (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) :
