@@ -585,14 +585,20 @@ def Program.symInfo (p : Program x86_64) (cm : CodeModel) (sec : SectionName) (l
     SymInfo :=
   SymInfo.of (Check.labelDefs p).1 p.symbols cm sec l
 
-/-- An upper bound on the encoded size of an item (as in `Check.sectionBounds`), or `none` for
-an alignment beyond `maxLog2Align` (which `Program.check` rejects; its span is unbounded). A
-`jrcxz` without `lock` is `E3 rel8` (2 bytes), `jecxz` (32-bit address size) `67 E3 rel8`
-(3), so that a backward `jrcxz` is bounded at its own length; any other instruction counts
-`maxInstrSize`. -/
+/-- An upper bound on the encoded size of an instruction, shared by the link checker
+(`Item.maxSize`) and the short-branch check of the phase-safe API (`Interface.maxSize`): a
+`jrcxz` without `lock` is `E3 rel8` (2 bytes), `jecxz` (32-bit address size) `67 E3 rel8` (3);
+the AST has no segment or REP prefix on it, and the checker rejects `lock`. Any other
+instruction counts `maxInstrSize` (15, the architectural limit). -/
+def instrMaxSize : Instr → Nat
+  | .regular aw _ (.jrcxz _) false => if aw == .W32 then 3 else 2
+  | _ => x86_64.maxInstrSize
+
+/-- An upper bound on the encoded size of an item (as in `Check.sectionBounds`, with
+instructions bounded by `instrMaxSize`), or `none` for an alignment beyond `maxLog2Align`
+(which `Program.check` rejects; its span is unbounded). -/
 def Item.maxSize : Item x86_64 → Option Nat
-  | .kraken (.instr (.regular aw _ (.jrcxz _) false)) => some (if aw == .W32 then 3 else 2)
-  | .kraken (.instr _) => some x86_64.maxInstrSize
+  | .kraken (.instr i) => some (instrMaxSize i)
   | .kraken (.byteArray b) => some b.size
   | .kraken (.word w _) => some w
   | .kraken (.label _) => some 0

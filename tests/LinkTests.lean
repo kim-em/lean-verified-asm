@@ -466,6 +466,13 @@ def fill (n : Nat) : Item x86_64 := nops n
 -- 127 bytes after does not; other instructions in between count `maxInstrSize` (15).
 #guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 126, jrcxz ".Lb"]⟩] [] == []
 #guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 127, jrcxz ".Lb"]⟩] [] == [.narrowReference ".Lb"]
+-- `jecxz` (32-bit address size) is 3 bytes: 125 bytes back is -128, 126 is out of range.
+def jecxz (l : String) : Item x86_64 := .instr (.regular .W32 .W64 (.jrcxz l) false)
+#guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 125, jecxz ".Lb"]⟩] [] == []
+#guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 126, jecxz ".Lb"]⟩] [] == [.narrowReference ".Lb"]
+-- A `jrcxz`/`jecxz` in between counts its own length too: over 124 bytes and a `jecxz` is 127.
+#guard kindsCM .pie [⟨.text, [jrcxz ".Lt", Item.zero 124, jecxz ".Lt", Item.label ".Lt", ret]⟩] [] ==
+  []
 -- The label in another fragment of the section: the distance is unknown.
 #guard kindsCM .pie [⟨.text, [jrcxz ".Lf"]⟩, ⟨.data, []⟩, ⟨.text, [Item.label ".Lf", ret]⟩] [] ==
   [.narrowReference ".Lf"]

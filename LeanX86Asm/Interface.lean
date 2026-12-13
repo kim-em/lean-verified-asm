@@ -40,8 +40,9 @@ proof that `checkErrors` found nothing); `print` writes it as GNU `as` source. D
 **Short branches.** `as` picks the short or near form of every `jmp`/`jcc` to a label (it
 relaxes them), but `jrcxz` has only the short form, and `as` rejects it when the target is out of
 reach. `branchRangeErrors` bounds the distance from above: every item between the `jrcxz` and its
-target counts with its largest size, an instruction as 15 bytes (`maxInstrLength`, the
-architectural limit, whatever encoding `as` picks), data at its size, `.p2align k` as
+target counts with its largest size (`maxSize`, sharing `instrMaxSize` with the link checker):
+an instruction as 15 bytes (`maxInstrLength`, the architectural limit, whatever encoding `as`
+picks) except a `jrcxz`/`jecxz` in between, 2/3 bytes, data at its size, `.p2align k` as
 `2 ^ k - 1` bytes of padding; the `jrcxz` itself counts at its own length (2 bytes, 3 for
 `jecxz`). The bound must fit the displacement: at most 127 bytes forward
 (from the end of the `jrcxz`), 128 backward. A target defined in another entry of the same
@@ -203,11 +204,12 @@ def codeLabels (p : Program x86_64) : Std.HashSet Kraken.Label :=
 def maxInstrLength : Nat := 15
 
 /-- The largest number of bytes an item can take (see the module documentation): an instruction
-`maxInstrLength`, data exactly, `.p2align k` at most `2 ^ k - 1` bytes of padding (an alignment
+`instrMaxSize` (`maxInstrLength` = 15, a `jrcxz` 2 bytes and a `jecxz` 3, as in the link
+checker's `Item.maxSize`), data exactly, `.p2align k` at most `2 ^ k - 1` bytes of padding (an alignment
 beyond `maxLog2Align` is refused by the structural checker; it counts as `2 ^ maxLog2Align`, so
 no huge power is computed). -/
 def maxSize : Item x86_64 → Nat
-  | .kraken (.instr _) => maxInstrLength
+  | .kraken (.instr i) => instrMaxSize i
   | .kraken (.label _) | .loc .. | .cfi _ => 0
   | .kraken (.byteArray b) => b.size
   | .kraken (.word n _) => n
