@@ -213,7 +213,7 @@ def callHelper (c : Case) (id : Nat) : _root_.Program :=
   ((List.range n).flatMap fun i =>
     ⸨prog| movq $❰imm (argValue id i)❱, ❰imm (8 * i)❱(%rsp) ⸩) ++ ⸨prog|
     movl $❰imm id❱, %edi
-    call ❰RelRegOrMem.rel (.label s!"frames_helper{n}")❱
+    call ❰RelRegOrMem.rel (.sub (.label s!"frames_helper{n}") .after_current_instruction)❱
   ⸩
 
 /-- A trap: the driver's `SIGILL` handler unwinds from it and resumes after it (so leaves,

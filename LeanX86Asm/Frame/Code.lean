@@ -334,7 +334,7 @@ def dynAlloc (c : CheckedFrameConfig) (size dst : Reg64) (lbl : String) (log2Ali
         subq $❰.int64 (.ofNat probeInterval)❱, %rsp
         orq $0, (%rsp)
         subq $❰.int64 (.ofNat probeInterval)❱, %❰d❱
-        jmp ❰RelRegOrMem.rel (.label loop)❱
+        jmp ❰RelRegOrMem.rel (.sub (.label loop) .after_current_instruction)❱
       ❰ovf❱:
         ud2
       ❰done❱:
