@@ -182,6 +182,17 @@ def check_lines(tmp, obj, doc):
     return None
 
 
+def check_rodata(tmp, obj, want_hex):
+    """The assembled `.rodata` is exactly `want_hex` (bytes specified in cases.json, independently
+    of the decoder)."""
+    out = obj + ".rodata.bin"
+    r = run(["objcopy", "-O", "binary", "--only-section=.rodata", obj, out])
+    if r.returncode != 0:
+        return f"objcopy failed: {r.stderr.strip()}"
+    got = open(out, "rb").read().hex()
+    return None if got == want_hex.replace(" ", "") else f".rodata is {got}, expected {want_hex}"
+
+
 def check_ibt(obj):
     notes = run(["readelf", "-n", obj]).stdout
     return None if "IBT" in notes else "no IBT property note"
@@ -292,6 +303,10 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
                 err = f"unknown check {c!r}"
             if err:
                 fail(f"{name}: {c} ({os.path.basename(o)}): {err}")
+        if "rodata" in case:
+            err = check_rodata(tmp, o, case["rodata"])
+            if err:
+                fail(f"{name}: {os.path.basename(o)}: {err}")
         if "run" in case:
             exe = o + ".exe"
             l = run(["gcc"] + case["run"].get("link", []) + ["-o", exe, o])

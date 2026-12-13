@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm
 import Encoding.Unit
@@ -224,6 +224,17 @@ def frameTests : TestM Unit := do
   check "probes: big frame" (big.allocProg.length == 2 * (big.frameSize / 4096) + 1)
     s!"{big.allocProg.length}"
   check "probes: small frame" (({ slots := [{ size := 100 }] } : FrameConfig).allocProg.length == 1)
+  -- Realignment worst case: a 4096-aligned frame saving %rbp (the frame pointer) and %rbx has an
+  -- even number of saves, so %rsp is 8 mod 16 after them and can lose 4096 - 8 bytes.
+  let ra : FrameConfig := { slots := [{ size := 8, log2Align := 12 }], saved := [.rbp, .rbx] }
+  -- The largest gap `andq $-4096` leaves, over entry %rsp values 8 mod 16 (one full period).
+  let gap (c : FrameConfig) : Nat := (List.range 512).foldl (init := 0) fun m k =>
+    max m ((8 + 16 * k + 4096 - 8 * c.saves) % 4096)
+  check "realign: even saves" (ra.saves == 2 && ra.realignMax == 4088 && gap ra == 4088)
+    s!"saves {ra.saves}, realignMax {ra.realignMax}, gap {gap ra}"
+  let rb : FrameConfig := { ra with saved := [.rbp, .rbx, .r12] }
+  check "realign: odd saves" (rb.saves == 3 && rb.realignMax == 4080 && gap rb == 4080)
+    s!"saves {rb.saves}, realignMax {rb.realignMax}, gap {gap rb}"
 
 end Frames
 

@@ -9,7 +9,8 @@
 # libint.so, then libgen.so, then liboth.so), and as a PIE that dlopens libgen.so. Every
 # output must have no TEXTREL; libgen.so must have a GOT or PLT relocation against each
 # preemptible own symbol and none against the others; the executables must pass every check,
-# with lazy and with eager binding. An executable needing a copy relocation of protected data or
+# with lazy and with eager binding (in the dlopen PIE a probe, lazy.c and late.c, checks that the
+# lazy run really binds libgen.so's PLT slot at the first call). An executable needing a copy relocation of protected data or
 # a canonical PLT entry of a protected function must fail to link, or run correctly.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -30,10 +31,12 @@ notextrel() {
   if readelf -dW "$1" | grep -q TEXTREL; then note "$1 has TEXTREL"; fi
 }
 nrun=0; nchecks=0
-# Run with lazy and with eager (LD_BIND_NOW) PLT binding.
+# Run with lazy and with eager (LD_BIND_NOW) PLT binding; the program is told which, for its
+# lazy-binding probe (lazy.c, late.c).
 run() {
   for now in "" 1; do
-    if LD_BIND_NOW=$now ./"$1" > "$1.out" 2>&1; then
+    if [ -n "$now" ]; then bind=eager; else bind=lazy; fi
+    if LD_BIND_NOW=$now ./"$1" "$bind" > "$1.out" 2>&1; then
       nrun=$((nrun + 1)); nchecks=$((nchecks + $(sed -n 's/^ok \([0-9]*\) checks$/\1/p' "$1.out")))
     else note "$1 fails (LD_BIND_NOW=$now):"; head -20 "$1.out"; fi
   done
@@ -45,7 +48,9 @@ for d in "$tmp"/v*; do
   if ! lxa_as gen.s gen.o 2> as.err; then note "as rejects gen.s"; head -5 as.err; continue; fi
   if ! { gcc "${cflags[@]}" -fPIC -shared -o liboth.so oth.c &&
       gcc "${cflags[@]}" -fPIC -shared -o libint.so int.c &&
-      gcc "${cflags[@]}" -shared -o libgen.so gen.o -L. -Wl,--no-as-needed -loth; } 2> ld.err; then
+      gcc "${cflags[@]}" -fPIC -shared -o liblate.so late.c &&
+      gcc "${cflags[@]}" -fPIC -c -o lazy.o lazy.c &&
+      gcc "${cflags[@]}" -Wl,-z,lazy -shared -o libgen.so gen.o lazy.o -L. -Wl,--no-as-needed -loth; } 2> ld.err; then
     note "linking the libraries failed"; head -5 ld.err; continue
   fi
   libs=(-L. -Wl,--no-as-needed -lint -lgen -loth -ldl -Wl,-rpath,"$d")
@@ -68,6 +73,9 @@ for d in "$tmp"/v*; do
   while read -r s; do
     grep -qE "^R_X86_64_(GLOB_DAT|JUMP_SLOT|DTPMOD64) $s\$" rels.txt || note "no GOT relocation against preemptible $s"
   done < pre.txt
+  # The lazy-binding probe calls lx_late through a PLT slot, and libgen.so is not BIND_NOW.
+  grep -qE "^R_X86_64_JUMP_SLOT lx_late\$" rels.txt || note "no JUMP_SLOT for lx_late"
+  readelf -dW libgen.so | grep -qE 'BIND_NOW|FLAGS.*NOW' && note "libgen.so is BIND_NOW"
   while read -r s; do
     grep -qE "^R_X86_64_(GLOB_DAT|JUMP_SLOT|DTPMOD64|DTPOFF64|TPOFF64) $s\$" rels.txt &&
       note "GOT relocation against non-preemptible $s"

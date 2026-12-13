@@ -46,20 +46,6 @@ name = "ModuleUse"
 srcDir = "tests"
 
 [[lean_lib]]
-name = "ProgramTests"
-srcDir = "tests"
-
-[[lean_lib]]
-name = "LinkTests"
-srcDir = "tests"
-globs = ["LinkSample", "LinkTests"]
-
-[[lean_exe]]
-name = "data-oracle"
-root = "DataOracle"
-srcDir = "tests"
-
-[[lean_lib]]
 name = "Encoding"
 srcDir = "tests"
 globs = ["Encoding.+"]
@@ -69,13 +55,32 @@ name = "encoding-oracle"
 root = "EncodingOracle"
 srcDir = "tests"
 
+[[lean_lib]]
+name = "CallTests"
+srcDir = "tests"
+
 [[lean_exe]]
-name = "link-oracle"
-root = "LinkOracle"
+name = "calls-harness"
+root = "CallsHarness"
 srcDir = "tests"
 
 [[lean_lib]]
-name = "CallTests"
+name = "ProgramTests"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "data-oracle"
+root = "DataOracle"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "LinkTests"
+srcDir = "tests"
+globs = ["LinkSample", "LinkTests"]
+
+[[lean_exe]]
+name = "link-oracle"
+root = "LinkOracle"
 srcDir = "tests"
 
 [[lean_lib]]
@@ -92,11 +97,6 @@ srcDir = "tests"
 
 [[lean_lib]]
 name = "BlockInvariantsTests"
-srcDir = "tests"
-
-[[lean_exe]]
-name = "calls-harness"
-root = "CallsHarness"
 srcDir = "tests"
 
 [[lean_exe]]
@@ -136,6 +136,16 @@ srcDir = "tests"
 [[lean_exe]]
 name = "json-gen"
 root = "JsonGen"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "atomics-gen"
+root = "AtomicsGen"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "tls-gen"
+root = "TlsGen"
 srcDir = "tests"
 
 [[lean_exe]]

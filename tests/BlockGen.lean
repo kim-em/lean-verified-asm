@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Block.Spec
 import ElfOut
@@ -261,15 +261,59 @@ def fillIsBaseRejections : Bool :=
     fillIsBaseInputs.any (fun (a0, _, a1, _) => a0 == a || a1 == a) &&
     (Block.set a matches .error _)
 
+/-- A register's AT&T name, for the coverage keys (written out here, independently of the
+printer). -/
+def regKey : Reg64 → String
+  | .rax => "rax" | .rcx => "rcx" | .rdx => "rdx" | .rbx => "rbx" | .rsi => "rsi"
+  | .rdi => "rdi" | .r9 => "r9" | .r11 => "r11" | _ => "other"
+
+/-- The identity of a directed fill-is-base request: size, threshold, base, fill register,
+displacement past the arena slot (the bias), scratch register. -/
+def fillKey (a : SetArgs) : String :=
+  let fill := match a.fill with | .reg r => regKey r | .imm b => s!"imm{b}"
+  s!"{a.n}/{a.repThreshold}/{regKey a.dst.base}/{fill}/{a.dst.disp - (lowArena + 2112)}/" ++
+    regKey a.scratch
+
+def sortKeys (ks : List String) : List String := (ks.toArray.qsort (· < ·)).toList
+
+/-- The expected keys, specified independently of `fillIsBaseInputs`: every size, both
+thresholds, all seven registers as base and fill, both biases, scratch `%r9`. Accepted: all but
+the threshold-0 `%rdi` ones. An accepted harness case's key also has the fill byte the driver
+uses (0 for bias 0, `0xff` for bias 1), its destination offset in the arena (2112) and the arena
+(the low one). -/
+def fillIsBaseKeys (accepted : Bool) : List String := sortKeys <|
+  [0, 1, 7, 24, 129, 300].flatMap fun n => [0, 100000].flatMap fun t =>
+    ["rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r11"].flatMap fun r =>
+      if accepted && t == 0 && r == "rdi" then [] else
+      ["0", "1"].map fun b =>
+        s!"{n}/{t}/{r}/{r}/{b}/r9" ++
+          (if accepted then s!"/fill {if b == "0" then 0 else 255}/dst 2112/low" else "")
+
+/-- The generated inputs and the accepted harness cases have exactly the expected keys, each
+once (a duplicate cannot stand in for a missing case), and so do the default-threshold sets. -/
+def fillIsBaseIdentities : Bool :=
+  sortKeys (fillIsBaseInputs.flatMap fun (a0, _, a1, _) => [fillKey a0, fillKey a1]) ==
+      fillIsBaseKeys false &&
+  sortKeys (fillIsBase.filterMap fun c => match c.op with
+      | .set a => some (fillKey a ++ s!"/fill {c.fill}/dst {c.dstOff}/" ++
+          (if c.low then "low" else "main"))
+      | _ => none) == fillIsBaseKeys true &&
+  sortKeys (defaultThresholdSets.map fun a =>
+      let fill := match a.fill with | .reg r => regKey r | .imm b => s!"imm{b}"
+      s!"{a.n}/{a.repThreshold}/{regKey a.dst.base}/{a.dst.disp}/{fill}/{regKey a.scratch}") ==
+    sortKeys ["127/128/rdi/0/imm195/rsi", "127/128/rdx/16/rsi/rax",
+      "128/128/rdi/0/imm195/rsi", "128/128/rdx/16/rsi/rax"]
+
 /-- The directed coverage is asserted, not just run: for every size, threshold and register,
 and both fills, `Block.set` accepts or rejects the request exactly as expected (as does
 `SetArgs.ok`, which selects the harness cases), and what it accepts has the expected form
 (`setHasForm`); so there are 36 rep and 42 unrolled cases of each fill. At the default
 threshold, the 127-byte sets are accepted and unrolled and the 128-byte ones accepted in the rep
-form. The 12 rejected inputs are present (`fillIsBaseRejections`). `main` fails (exit 1)
-otherwise. -/
+form. The 12 rejected inputs are present (`fillIsBaseRejections`), and the inputs, the accepted
+cases and the default-threshold sets are exactly the independently specified ones
+(`fillIsBaseIdentities`). `main` fails (exit 1) otherwise. -/
 def fillIsBaseCoverage : Bool :=
-  fillIsBaseRejections &&
+  fillIsBaseRejections && fillIsBaseIdentities &&
   defaultThresholdSets.all (fun a => setHasForm a (a.n == 128) true) &&
   fillIsBaseInputs.all (fun (a0, ok0, a1, ok1) =>
       [(a0, ok0), (a1, ok1)].all fun (a, ok) =>

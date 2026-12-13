@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Encode.Resolve
 import LeanX86Asm.Program.CodeModel
@@ -143,7 +143,9 @@ def Agrees (cm : CodeModel) (syms : List Symbol) : Prop :=
   ∀ l, M.pre l = cm.indirectName syms l
 
 /-- The values of relocation modifiers: Kraken's `SymbolResolver`. A PLT call reaches the bound
-definition. -/
+definition; that is the contract only for a name that is present at run time (for an absent
+hidden weak name `ld` resolves the call to the image base, so the code-model checker rejects
+`@PLT` on undefined weak names, and calls to indirect names go through the GOT). -/
 @[instance_reducible] def resolver : SymbolResolver where
   symbol?
     | .got, l => M.got l

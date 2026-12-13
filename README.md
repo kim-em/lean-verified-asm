@@ -1,6 +1,6 @@
-# lean-x86-64-asm
+# lean-verified-asm
 
-[![CI](https://github.com/kim-em/lean-x86-64-asm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-x86-64-asm/actions/workflows/ci.yml)
+[![CI](https://github.com/kim-em/lean-verified-asm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-verified-asm/actions/workflows/ci.yml)
 
 An x86-64 assembly layer in Lean 4, for the end of a C compiler targeting Linux
 x86-64 (System V ABI, ELF). It is a thin layer over
@@ -58,4 +58,4 @@ scripts/audit-selftest.sh            # checks both audits reject a generated bad
 
 ## Licence
 
-MIT; see [`LICENSE`](LICENSE).
+Apache License 2.0; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Copyright (c) 2026 Lean FRO, LLC.

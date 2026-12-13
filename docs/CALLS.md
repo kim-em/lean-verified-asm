@@ -88,7 +88,8 @@ MEMORY.
   MEMORY, and otherwise the class of the element's first eightbyte, the one the array is in.
   So `struct { float a; struct { float f[2]; int i; } z[0]; float b; }` is SSE (the element's
   INTEGER second eightbyte doesn't count), while `struct { float a; float z[0][4]; float b; }`
-  is MEMORY (a `float[4]` at byte 4 spans three eightbytes). A zero-width
+  is MEMORY (a `float[4]` at byte 4 spans three eightbytes). Elements of size 0 all count:
+`struct { float a; int z[3][0]; float b; }` is INTEGER. A zero-width
   bit-field of a structure is ignored (GCC 11 counted it as INTEGER like a zero-length array;
   GCC 12 changed this). In a union, a zero-width bit-field makes the first eightbyte INTEGER. A
   zero-length array whose element would span more than two eightbytes from its offset makes
@@ -118,9 +119,11 @@ interoperate with code from other compilers can warn about or reject those signa
 | `emptyAggregate` | size-0 aggregates take no register and no stack | GNU extension |
 | `flexibleArrayMember` | flexible array members are ignored | Clang passes some such structures differently: `struct { int i; double d[]; }` |
 | `unionOverAlignedMember` | a union with a member (at any depth) whose alignment comes from an `aligned` attribute | Clang passes only that member's bytes: `union { struct __attribute__((aligned(16))) { float f; } a; float p[3]; }` comes back from Clang with only `p[0]` in `%xmm0` |
-| `int128OnStack` | an `__int128` argument on the stack | Clang doesn't give later INTEGER arguments the registers left (the psABI does): `f(5 × long, __int128, long)` passes the last `long` in `%r9` for GCC, on the stack for Clang |
-
+| `unionPaddingOverlap` | a union (at any depth, of at most 16 bytes) with a member that has padding, a byte inside the member holding none of its data, where another member has data; the data of a member is the value bytes of its scalars (not the 6 padding bytes of a `long double`) and its named bit-fields | Clang passes, in an SSE eightbyte, only the data of one member, losing the bytes of the others that lie in its padding: `union { struct { float f; double d; } a; float p[4]; }` comes back from Clang 15 with only `p[0]` in `%xmm0`, not `p[1]` (in `a`'s padding), and likewise for `p[3]` with `struct { double d; float f; }`. Listed only when such a byte is in an SSE eightbyte of an argument or return value passed in registers: Clang passes INTEGER eightbytes whole, and both compilers copy a union passed in memory |
+| `int128OnStack` | an `__int128` argument on the stack while one INTEGER register is left (counting a hidden return pointer), or in a slot padded to be 16-aligned | Clang doesn't give later INTEGER arguments that register (the psABI does): `f(5 × long, __int128, long)` passes the last `long` in `%r9` for GCC, on the stack for Clang 18 (Clang 15 passes the low half of the `__int128` in `%r9`). Clang 15 aligns the slot to 8: `f(6 × long, int, __int128)` has the `__int128` at 16 for GCC, at 8 for Clang 15. Otherwise, as in `f(6 × long, __int128, long)`, they agree |
 | `float128InAggregate` | an aggregate containing a `_Float128` | Clang merges its SSEUP with other members' classes differently: a packed `union { __float128 q; struct { float f; double d; } s[1]; }` takes two SSE registers with GCC, one with Clang 18; Clang 15 also differs on `struct { __float128 q; }` |
+| `float128VarArg` | an unnamed `_Float128` argument passed in an SSE register | Clang 15's `va_arg(ap, __float128)` reads the overflow area rather than the register save area, so a Clang-compiled variadic callee reads the wrong bytes; GCC follows the psABI (SSE, SSEUP). Found by `tests/calls-harness.sh clang` once `unionPaddingOverlap` stopped hiding the signature |
+| `float128SseCount` | a `_Float128` argument in an SSE register before an argument needing two or more registers whose register-fit decision would change if that register weren't counted | Clang 15 doesn't count it when deciding whether a later aggregate fits: for `f(__float128, 6 × double, struct { double a, b; }, double)` GCC passes the struct on the stack and the last `double` in `%xmm7`, Clang 15 doesn't (confirmed by a mixed-compiler probe; Codex's example used the `unionPaddingOverlap` union). The same probe differs for `struct { long; double }`, `struct { float × 4 }` and `_Complex double`, and agrees for single-register arguments (`double`, `struct { double }`, `__float128`) |
 
 The Clang rows were found with `tests/calls-harness.sh clang` and Clang 18 (below). Clang 15
 also differs on `__int128` and `__float128` through `va_arg`; those are not tagged.
@@ -227,9 +230,9 @@ by building these functions with it.
 `[CC=gcc-13] tests/calls-harness.sh [quick|long] [SEED]` generates boundary cases and random
 signatures with `lake exe calls-harness` (deterministic for a seed), compiles them with
 `$CC -O2` (default `gcc`, which must be GCC 12 or later) and runs them. Quick mode (CI):
-352 signatures and 161 variadic functions; long mode (nightly, several seeds): about 4000 and
+358 signatures and 163 variadic functions; long mode (nightly, several seeds): about 4000 and
 2000. Random types nest structures, unions, arrays (including
-zero-length), bit-fields (named, unnamed, zero-width), flexible array members, `packed` and
+zero-length and two-dimensional ones, zero-length in either dimension), bit-fields (named, unnamed, zero-width), flexible array members, `packed` and
 `aligned(16|32)`, and every scalar type. Every type's layout is asserted against GCC.
 
 - **A, GCC calls the prediction.** A C caller calls a recording stub (`tests/calls/stubs.S`)
@@ -264,7 +267,8 @@ zero-length), bit-fields (named, unnamed, zero-width), flexible array members, `
 discovery tool for GCC/Clang differences, not part of CI: it keeps only the signatures with
 `gccOnly` false and runs the same checks with Clang compiling the C side. Any failure is an
 unflagged difference. With Clang 18 over seeds 1 to 4 (about 28000 checks each), after the
-tags above, it passes.
+tags above, it passes. With Clang 15 the only failures left are the untagged `va_arg` of
+`__int128` and `__float128` (above).
 
 `CALLS_HARNESS_DIR=dir` (a new or empty directory; the harness refuses any other) keeps the
 generated files (each test has its prediction as a comment)
