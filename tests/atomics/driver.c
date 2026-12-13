@@ -9,12 +9,17 @@
  *   add/sub: the final count; fetch_add's results increase in each thread;
  *   and/or/xor/nand: each thread owns bits, C toggles other bits concurrently (a lost update
  *     loses C's toggles); fetch results show the thread's own bits;
- *   exchange: the values taken out are the values put in (sum modulo 2^bits);
+ *   exchange: the values taken out are the values put in (sum modulo 2^bits), at every size and
+ *     for the generic calls (each value put in unique, so an exchange that returns one old
+ *     value to two writers is caught);
  *   compare-exchange: a CAS-loop counter (at 16 bytes in both halves, with C's fetch_add
  *     racing); load/store: writers store values whose halves are complements, readers never
- *     see a torn one;
+ *     see a torn one (the object starts with such a value, so zero is torn too); a load must
+ *     leave the object as it was (checked single-threaded);
  *   seq_cst: the store-buffering litmus test (x = 1; r0 = y || y = 1; r1 = x) never gives
- *     r0 = r1 = 0 with seq_cst stores, nor with relaxed stores and the seq_cst fence.
+ *     r0 = r1 = 0 with seq_cst stores, nor with relaxed stores and the seq_cst fence; the
+ *     unfenced relaxed control must give it (or the run is inconclusive, a failure), and the
+ *     checked runs use as many rounds as the control needed.
  * 16 bytes: the libatomic functions (lib = 2, the default) race with C's 16-byte atomics (which
  * also call libatomic); the opt-in inline cmpxchg16b functions (lib = 0) race only with each
  * other: they are atomic only against other cmpxchg16b accesses (docs/ASM.md, "Atomics"), and
@@ -133,6 +138,9 @@ static void seq_narrow(const struct lxa_fn *f) {
     case K_LOAD:
       got = DISPATCH(load, n, f, obj) & m;
       CHECK(got == a, "%s: loaded %llx, expected %llx", f->name, (unsigned long long)got, (unsigned long long)a);
+      got = 0;
+      memcpy(&got, obj, n);
+      CHECK(got == a, "%s: the load changed the object to %llx", f->name, (unsigned long long)got);
       break;
     case K_STORE:
       DISPATCH(store, n, f, obj, v);
@@ -183,6 +191,8 @@ static void seq_wide(const struct lxa_fn *f) {
     case K_LOAD:
       got = ((u128(*)(void *))f->fn)(obj);
       CHECK(got == a, "%s: load", f->name);
+      memcpy(&got, obj, 16);
+      CHECK(got == a, "%s: the load changed the object", f->name);
       break;
     case K_STORE:
       ((void (*)(void *, u128))f->fn)(obj, v);
@@ -235,6 +245,7 @@ static void seq_lib(const struct lxa_fn *f) {
     case K_LOAD:
       ((void (*)(void *, void *))f->fn)(obj, r);
       CHECK(!memcmp(r, a, n), "%s: load", f->name);
+      CHECK(!memcmp(obj, a, n), "%s: the load changed the object", f->name);
       break;
     case K_STORE:
       ((void (*)(void *, void *))f->fn)(obj, v);
@@ -245,11 +256,13 @@ static void seq_lib(const struct lxa_fn *f) {
       CHECK(!memcmp(r, a, n) && !memcmp(obj, v, n), "%s: exchange", f->name);
       break;
     case K_CAS: {
+      unsigned char e0[24];
       if (i & 1) memcpy(e, a, n); else for (int j = 0; j < n; j++) e[j] = rnd();
+      memcpy(e0, e, n);
       bool match = !memcmp(e, a, n);
       bool ok = ((bool (*)(void *, void *, void *))f->fn)(obj, e, v);
       memcpy(got, obj, n);
-      if (match) CHECK(ok && !memcmp(got, v, n), "%s: cas success", f->name);
+      if (match) CHECK(ok && !memcmp(got, v, n) && !memcmp(e, e0, n), "%s: cas success", f->name);
       else CHECK(!ok && !memcmp(got, a, n) && !memcmp(e, a, n), "%s: cas failure", f->name);
       break;
     }
@@ -311,7 +324,7 @@ static void *race_narrow(void *arg) {
         uint64_t v = c_load(n, obj);
         int h = n == 1 ? 4 : 4 * n;
         uint64_t lo = v & ((1ull << h) - 1), hi = (v >> h) & ((1ull << h) - 1);
-        if (v != 0 && (lo ^ hi) != (1ull << h) - 1) torn++;
+        if ((lo ^ hi) != (1ull << h) - 1) torn++;
       }
       break;
     }
@@ -324,7 +337,7 @@ static void *race_narrow(void *arg) {
         uint64_t v = DISPATCH(load, n, cur, obj) & m;
         int h = n == 1 ? 4 : 4 * n;
         uint64_t lo = v & ((1ull << h) - 1), hi = (v >> h) & ((1ull << h) - 1);
-        if (v != 0 && (lo ^ hi) != (1ull << h) - 1) torn++;
+        if ((lo ^ hi) != (1ull << h) - 1) torn++;
       }
       break;
     }
@@ -372,6 +385,8 @@ static void conc_narrow(const struct lxa_fn *f) {
     if (f->op == O_SUB) c_store(n, obj, total);
     if (f->op == O_AND) c_store(n, obj, lowbits);
   }
+  /* load/store: a valid value (complementary halves, x = 0), so a zero is torn */
+  if (f->kind == K_LOAD || f->kind == K_STORE) c_store(n, obj, n == 1 ? 0xF0 : mask(n / 2) << (4 * n));
   cur = f;
   run_threads(race_narrow);
   uint64_t got = c_load(n, obj), want = 0;
@@ -423,6 +438,8 @@ static const struct lxa_fn *find(int kind, int size, int ord, int lib);
 static const struct lxa_fn *find_op(int kind, int size, int ord, int lib, int op);
 
 static const u128 ONE = ((u128)1 << 64) | 1;
+/* Per-thread sums of (put in - taken out) of the exchange races, read after the join. */
+static u128 xsum[NT];
 /* The counters start just below a carry out of the low half. */
 static u128 w_init(void) { return ((u128)7 << 64) | (~0ull - 2 * NT); }
 
@@ -460,19 +477,22 @@ static void *race_wide(void *arg) {
       if (cur->op != O_ADD && cur->op != O_SUB) p_fetch_xor(p, oth);
       break;
     }
-    case K_XCHG:
+    case K_XCHG: {
+      /* every thread exchanges a unique value; the sum of (put in - taken out) is checked */
+      uint64_t x = (uint64_t)t * iters + i + 1;
+      u128 v = ((u128)~x << 64) | x;
+      u128 old = ((rmw16_t)cur->fn)(p, v);
+      if ((uint64_t)(old >> 64) != ~(uint64_t)old) torn++;
+      xsum[t] += v - old;
+      break;
+    }
     case K_STORE:
       if (t & 1) {
         uint64_t x = rnd();
-        u128 v = ((u128)~x << 64) | x;
-        if (cur->kind == K_STORE) ((store16_t)cur->fn)(p, v);
-        else {
-          u128 old = ((rmw16_t)cur->fn)(p, v);
-          if (old != 0 && (uint64_t)(old >> 64) != ~(uint64_t)old) torn++;
-        }
+        ((store16_t)cur->fn)(p, ((u128)~x << 64) | x);
       } else {
         u128 v = p_load(p);
-        if (v != 0 && (uint64_t)(v >> 64) != ~(uint64_t)v) torn++;
+        if ((uint64_t)(v >> 64) != ~(uint64_t)v) torn++;
       }
       break;
     case K_LOAD:
@@ -481,7 +501,7 @@ static void *race_wide(void *arg) {
         p_store(p, ((u128)~x << 64) | x);
       } else {
         u128 v = ((load16_t)cur->fn)(p);
-        if (v != 0 && (uint64_t)(v >> 64) != ~(uint64_t)v) torn++;
+        if ((uint64_t)(v >> 64) != ~(uint64_t)v) torn++;
       }
       break;
     }
@@ -503,6 +523,9 @@ static void conc_wide(const struct lxa_fn *f) {
   u128 par = (iters & 1) ? ownbits << NT : 0;
   if (f->kind == K_CAS || (f->kind == K_FETCH && (f->op == O_ADD || f->op == O_SUB))) init = w_init();
   if (f->kind == K_FETCH && f->op == O_AND) init = ownbits;
+  /* load/store/exchange: a valid value (complementary halves, x = 0), so a zero is torn */
+  if (f->kind == K_LOAD || f->kind == K_STORE || f->kind == K_XCHG) init = (u128)~0ull << 64;
+  memset(xsum, 0, sizeof xsum);
   memset(obj, 0, sizeof obj);
   memcpy(obj, &init, 16);
   torn = 0;
@@ -523,7 +546,14 @@ static void conc_wide(const struct lxa_fn *f) {
     default: want = (((NT * iters) & 1) ? ~(u128)0 : 0) ^ par; break;
     }
     CHECK(got == want, "%s: 16-byte concurrent final", f->name);
-  } else CHECK(torn == 0, "%s: %ld torn values", f->name, torn);
+  } else {
+    CHECK(torn == 0, "%s: %ld torn values", f->name, torn);
+    if (f->kind == K_XCHG) {
+      u128 sum = 0;
+      for (int t = 0; t < NT; t++) sum += xsum[t];
+      CHECK(sum == got - init, "%s: exchange lost or duplicated values", f->name);
+    }
+  }
 }
 
 /* libatomic: a counter of n bytes (every 8-byte word counts), by CAS loops through the
@@ -541,12 +571,19 @@ static void *race_lib(void *arg) {
       while (t == 0 ? !(n == 24 ? __atomic_compare_exchange((struct big *)obj, &e, &d, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
                                 : __atomic_compare_exchange((u128 *)obj, (u128 *)&e, (u128 *)&d, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
                     : !((bool (*)(void *, void *, void *))cur->fn)(obj, &e, &d));
+    } else if (cur->kind == K_XCHG) {
+      /* every thread exchanges a unique value; the sum of (put in - taken out) is checked */
+      uint64_t x = (uint64_t)t * iters + i + 1;
+      for (int k = 0; k < nw; k++) d.w[k] = x + k;
+      ((void (*)(void *, void *, void *))cur->fn)(obj, &d, &e);
+      for (int k = 1; k < nw; k++)
+        if (e.w[k] != e.w[0] + k) { torn++; break; }
+      xsum[t] += d.w[0] - e.w[0];
     } else {
       if (t & 1) {
         uint64_t x = rnd();
         for (int k = 0; k < nw; k++) d.w[k] = x + k;
         if (cur->kind == K_STORE) ((void (*)(void *, void *))cur->fn)(obj, &d);
-        else if (cur->kind == K_XCHG) ((void (*)(void *, void *, void *))cur->fn)(obj, &d, &e);
         else ((void (*)(void *, void *))l_store->fn)(obj, &d);
       } else {
         ((void (*)(void *, void *))(cur->kind == K_LOAD ? cur : l_load)->fn)(obj, &e);
@@ -562,6 +599,7 @@ static void conc_lib(const struct lxa_fn *f) {
   memset(obj, 0, sizeof obj);
   for (int k = 0; k < f->size / 8; k++) ((uint64_t *)obj)[k] = k;
   torn = 0;
+  memset(xsum, 0, sizeof xsum);
   cur = f;
   l_load = find(K_LOAD, f->size, 5, 1);
   l_store = find(K_STORE, f->size, 5, 1);
@@ -569,38 +607,53 @@ static void conc_lib(const struct lxa_fn *f) {
   if (f->kind == K_CAS) {
     for (int k = 0; k < f->size / 8; k++)
       CHECK(((uint64_t *)obj)[k] == (uint64_t)NT * iters + k, "%s: libatomic counter word %d", f->name, k);
-  } else CHECK(torn == 0, "%s: %ld torn values", f->name, torn);
+  } else {
+    CHECK(torn == 0, "%s: %ld torn values", f->name, torn);
+    if (f->kind == K_XCHG) {
+      uint64_t sum = 0;
+      for (int t = 0; t < NT; t++) sum += (uint64_t)xsum[t];
+      /* the first word started at 0 */
+      CHECK(sum == ((uint64_t *)obj)[0], "%s: exchange lost or duplicated values", f->name);
+    }
+  }
 }
 
-/* Store buffering: x = 1; r0 = y  ||  y = 1; r1 = x. */
+/* Store buffering: x = 1; r0 = y  ||  y = 1; r1 = x, for `sb_rounds` rounds. */
 static const struct lxa_fn *sb_store, *sb_load, *sb_fence;
-static volatile long sb_go[2];
+/* Both threads start a round on one variable, so they start it close together, then each
+   waits a random 0 to 15 `pause`s, so the rounds cover a range of small skews (without the
+   jitter, the outcome r0 = r1 = 0 is rare); each reports on its own cache line. */
+static _Alignas(64) long sb_start;
+static _Alignas(64) long sb_done[2][8];
 static uint64_t sb_r[2];
+static long sb_rounds;
 static _Alignas(64) unsigned char sbx[64], sby[64];
 static void *sb_thread(void *arg) {
   int t = (int)(long)arg, n = sb_store->size;
   void *mine = t ? sby : sbx, *other = t ? sbx : sby;
-  for (long i = 1; i <= iters; i++) {
-    while (__atomic_load_n(&sb_go[t], __ATOMIC_ACQUIRE) != i) ;
+  rng = 0x9E3779B97F4A7C15ull * (uint64_t)(t + 7);
+  for (long i = 1; i <= sb_rounds; i++) {
+    while (__atomic_load_n(&sb_start, __ATOMIC_ACQUIRE) != i) ;
+    for (int k = rnd() % 16; k > 0; k--) __builtin_ia32_pause();
     DISPATCH(store, n, sb_store, mine, 1);
     if (sb_fence) ((void (*)(void))sb_fence->fn)();
     sb_r[t] = DISPATCH(load, n, sb_load, other) & mask(n);
-    __atomic_store_n(&sb_go[t], -i, __ATOMIC_RELEASE);
+    __atomic_store_n(&sb_done[t][0], i, __ATOMIC_RELEASE);
   }
   return NULL;
 }
 
-static long store_buffering(const struct lxa_fn *st, const struct lxa_fn *ld, const struct lxa_fn *fe) {
+static long store_buffering(const struct lxa_fn *st, const struct lxa_fn *ld, const struct lxa_fn *fe,
+                            long rounds) {
   pthread_t th[2];
   long both0 = 0;
-  sb_store = st; sb_load = ld; sb_fence = fe;
-  sb_go[0] = sb_go[1] = 0;
+  sb_store = st; sb_load = ld; sb_fence = fe; sb_rounds = rounds;
+  sb_start = sb_done[0][0] = sb_done[1][0] = 0;
   for (long t = 0; t < 2; t++) pthread_create(&th[t], NULL, sb_thread, (void *)t);
-  for (long i = 1; i <= iters; i++) {
+  for (long i = 1; i <= rounds; i++) {
     memset(sbx, 0, 8); memset(sby, 0, 8);
-    __atomic_store_n(&sb_go[0], i, __ATOMIC_RELEASE);
-    __atomic_store_n(&sb_go[1], i, __ATOMIC_RELEASE);
-    while (__atomic_load_n(&sb_go[0], __ATOMIC_ACQUIRE) != -i || __atomic_load_n(&sb_go[1], __ATOMIC_ACQUIRE) != -i) ;
+    __atomic_store_n(&sb_start, i, __ATOMIC_RELEASE);
+    while (__atomic_load_n(&sb_done[0][0], __ATOMIC_ACQUIRE) != i || __atomic_load_n(&sb_done[1][0], __ATOMIC_ACQUIRE) != i) ;
     if (sb_r[0] == 0 && sb_r[1] == 0) both0++;
   }
   for (int t = 0; t < 2; t++) pthread_join(th[t], NULL);
@@ -636,17 +689,31 @@ int main(int argc, char **argv) {
     else if (f->size == 16) conc_wide(f);
     else conc_narrow(f);
   }
-  /* seq_cst: forbidden outcome never seen; relaxed stores without a fence: counted only. */
-  long relaxed0 = 0;
+  /* Store buffering. The control, relaxed stores and loads without a fence, must show the
+     outcome r0 = r1 = 0 at least SB_WANT times: otherwise the run could not tell a missing
+     fence from a working one. It is retried with 4 times the rounds, up to SB_MAX, and then
+     reported as inconclusive (a failure). The seq_cst and fenced runs, which must never show
+     it, then use the rounds the control needed. */
+  enum { SB_WANT = 10 };
+  const long SB_MIN = 20000, SB_MAX = 20480000;
+  long relaxed0 = 0, sb_used = 0;
   for (int n = 1; n <= 8; n *= 2) {
-    long b = store_buffering(find(K_STORE, n, 5, 0), find(K_LOAD, n, 5, 0), NULL);
-    CHECK(b == 0, "store buffering with seq_cst stores (%d bytes): r0 = r1 = 0 %ld times", n, b);
-    b = store_buffering(find(K_STORE, n, 0, 0), find(K_LOAD, n, 0, 0), find(K_FENCE, 0, 5, 0));
-    CHECK(b == 0, "store buffering with relaxed stores and the seq_cst fence (%d bytes): %ld times", n, b);
-    relaxed0 += store_buffering(find(K_STORE, n, 0, 0), find(K_LOAD, n, 0, 0), NULL);
+    long rounds = iters > SB_MIN ? iters : SB_MIN, c;
+    for (;;) {
+      c = store_buffering(find(K_STORE, n, 0, 0), find(K_LOAD, n, 0, 0), NULL, rounds);
+      if (c >= SB_WANT || rounds >= SB_MAX) break;
+      rounds *= 4;
+    }
+    relaxed0 += c;
+    sb_used = rounds > sb_used ? rounds : sb_used;
+    CHECK(c >= SB_WANT, "store buffering (%d bytes): inconclusive: the unfenced relaxed control showed r0 = r1 = 0 only %ld times in %ld rounds", n, c, rounds);
+    long b = store_buffering(find(K_STORE, n, 5, 0), find(K_LOAD, n, 5, 0), NULL, rounds);
+    CHECK(b == 0, "store buffering with seq_cst stores (%d bytes): r0 = r1 = 0 %ld times in %ld rounds", n, b, rounds);
+    b = store_buffering(find(K_STORE, n, 0, 0), find(K_LOAD, n, 0, 0), find(K_FENCE, 0, 5, 0), rounds);
+    CHECK(b == 0, "store buffering with relaxed stores and the seq_cst fence (%d bytes): %ld times in %ld rounds", n, b, rounds);
   }
   if (failures) { printf("%d failures in %ld checks\n", failures, checks); return 1; }
-  printf("ok: %d functions, %ld checks, %ld iterations per thread (relaxed store buffering showed r0 = r1 = 0 %ld times)\n",
-         LXA_NFNS, checks, iters, relaxed0);
+  printf("ok: %d functions, %ld checks, %ld iterations per thread (unfenced relaxed store buffering showed r0 = r1 = 0 %ld times, up to %ld rounds)\n",
+         LXA_NFNS, checks, iters, relaxed0, sb_used);
   return 0;
 }
