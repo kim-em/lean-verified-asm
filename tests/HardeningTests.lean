@@ -620,6 +620,15 @@ def run : T Unit := do
   -- A mark whose slot an upward move of `%rsp` deallocates is stale (a signal frame may
   -- overwrite the slot): the release from it restores an unknown depth, so the final
   -- `addq`/`popq`/`ret` are refused instead of passing at the depth the mark recorded.
+  -- A mark saved below `%rsp` (here also below the red zone) is not recorded: the release
+  -- from it restores an unknown depth.
+  check "shstk: mark saved below %rsp" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      movq %rsp, -200(%rbp)
+      movq -200(%rbp), %rsp
+      popq %rbp
+      ret ⸩) != [])
   check "shstk: release of a mark whose slot was deallocated" (why (raw "g" ⸨prog|
       pushq %rbp
       movq %rsp, %rbp

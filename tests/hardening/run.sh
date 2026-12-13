@@ -152,8 +152,19 @@ for cm in nonpic pie pic; do
     lib=${outs%% *}
     [ "$crt" = "IBT, SHSTK" ] && feature "$lib" "IBT"
     check "$lib: indirect branch targets" $chk ibt "$lib" ibt-names.txt cet-tables-$cm.txt
+    # The copy of c_twice the generated code calls by pointer (h_frame; the CET program's
+    # driver is built without it): checked in the executable that defines it.
+    exe=${outs##* }
+    check "$exe: C function passed by pointer" $chk ibt "$exe" /dev/null /dev/null c_twice
     driver cet "./incompat-$cm"
   else bad "linking incompat-$cm"; fi
+  # ... and refused for a copy without endbr64.
+  if outs=$(link $cm incompatc0-$cm incompat-$cm.o ${drv}none.o); then
+    exe=${outs##* }
+    if $chk ibt "$exe" /dev/null /dev/null c_twice >/dev/null 2>&1; then
+      bad "$exe: c_twice compiled without endbr64 passed the landing-pad check"
+    else ok; fi
+  else bad "linking incompatc0-$cm"; fi
   # No CET: no property in the output, linked with full or none C; it runs.
   for cf in full none; do
     if outs=$(link $cm nocet-$cf-$cm nocet-$cm.o ${drv}$cf.o); then

@@ -7,7 +7,7 @@
 # call-site alignment, unwinding with _Unwind_Backtrace, stack-clash probes on fresh stacks with
 # guard pages, oversized-allocation traps), and check every unwind row against
 # the instructions (check_cfi.py, which takes each call's callee from the object file's
-# relocations). First, check_cfi.py's self-tests on two synthetic functions.
+# relocations). First, check_cfi.py's self-tests on three synthetic functions.
 #
 # Usage: tests/frames/run.sh [COUNT] [SEED...]   (default: 300 cases, seed 1)
 set -euo pipefail
@@ -19,14 +19,19 @@ lake build frames-gen >/dev/null
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
 
-# Self-tests. Both functions end with a `ret` whose unwind row is wrong (the `addq` after the
-# call is not described), so check_cfi finds errors exactly when it treats the call as
-# returning.
-# A: a call through the GOT to a returning `__stack_chk_failx` (not the failure handler: only
-#    the exact name `__stack_chk_fail` does not return) must be checked through: errors.
-# B: a call through the GOT to `__stack_chk_fail` defined in the executable, which ld relaxes
-#    to `addr32 call` (a prefix before the mnemonic): the failure call, so no errors.
-selftest() { # NAME CALLEE EXPECT(errors|clean)
+# Self-tests. Each function ends with a `ret` whose unwind row is wrong (the `addq` after the
+# call is not described), so check_cfi reports that row (`CFA rule rsp+16 wrong`) exactly when
+# it treats the call as returning.
+# A: `call *__stack_chk_failx@GOTPCREL(%rip)` to a returning function in a shared library (ld
+#    cannot relax it): not the failure handler (only the exact name `__stack_chk_fail` does
+#    not return), so the row is checked: the diagnostic.
+# B: `call *__stack_chk_fail@GOTPCREL(%rip)` to a `__stack_chk_fail` defined in the executable
+#    (it traps), which ld relaxes to `addr32 call` (a prefix before the mnemonic): the failure
+#    call, so clean.
+# C: `call *__stack_chk_fail@GOTPCREL(%eip)` (glibc's, through the GOT, unrelaxed): at a 32-bit
+#    address size the slot address is truncated, so the call is not trusted to reach the
+#    handler and the row is checked: the diagnostic.
+selftest() { # NAME CALLEE OPERAND(rip|eip) DEFINED(shared|exe|libc) LINKED(indirect|addr32) EXPECT(diag|clean)
   local d="$tmp/self-$1"; mkdir -p "$d"
   cat > "$d/f.s" <<EOS
 	.text
@@ -36,35 +41,54 @@ gen_fself:
 	.cfi_startproc
 	subq \$8, %rsp
 	.cfi_def_cfa_offset 16
-	call *$2@GOTPCREL(%rip)
+	call *$2@GOTPCREL(%$3)
 	addq \$8, %rsp
 	ret
 	.cfi_endproc
 	.size gen_fself, .-gen_fself
 	.section .note.GNU-stack,"",@progbits
 EOS
+  local stub="" lib=()
+  case $4 in
+    exe) stub="	.globl $2
+$2:
+	ud2" ;;
+    shared)
+      printf '\t.text\n\t.globl %s\n\t.type %s, @function\n%s:\n\tret\n\t.section .note.GNU-stack,"",@progbits\n' \
+        "$2" "$2" "$2" > "$d/lib.s"
+      as --64 "$d/lib.s" -o "$d/lib.o" && gcc -shared "$d/lib.o" -o "$d/libself.so" ||
+        { echo "frames self-test $1: library build failed"; fail=1; return; }
+      lib=(-L"$d" -lself) ;;
+  esac
   cat > "$d/main.s" <<EOS
 	.text
-	.globl main, $2
-$2:
-	ret
+	.globl main
+$stub
 main:
 	xorl %eax, %eax
 	ret
 	.section .note.GNU-stack,"",@progbits
 EOS
   as --64 "$d/f.s" -o "$d/f.o" && as --64 "$d/main.s" -o "$d/main.o" &&
-    gcc -no-pie "$d/f.o" "$d/main.o" -o "$d/exe" || { echo "frames self-test $1: build failed"; fail=1; return; }
-  if [ "$1" = B ] && ! objdump -d "$d/exe" | grep -A4 '<gen_fself>:' | grep -q 'addr32 call'; then
-    echo "frames self-test B: ld did not relax the GOT call to addr32 call"; fail=1; return
-  fi
-  local got=clean
-  python3 tests/frames/check_cfi.py "$d/exe" "$d/f.o" > "$d/out" || got=errors
-  if [ "$got" = "$3" ]; then echo "frames self-test $1: ok ($got)"
-  else echo "frames self-test $1: expected $3, got $got"; cat "$d/out"; fail=1; fi
+    gcc -no-pie "$d/f.o" "$d/main.o" "${lib[@]}" -o "$d/exe" ||
+    { echo "frames self-test $1: build failed"; fail=1; return; }
+  local call; call=$(objdump -d --no-show-raw-insn "$d/exe" | grep -A4 '<gen_fself>:' | grep 'call')
+  case $5 in
+    addr32) [[ $call == *"addr32 call"* ]] ;;
+    indirect) [[ $call == *"call"*"*"* && $call != *addr32* ]] ;;
+  esac || { echo "frames self-test $1: expected an $5 call, got: $call"; fail=1; return; }
+  local st=0 got
+  python3 tests/frames/check_cfi.py "$d/exe" "$d/f.o" > "$d/out" || st=$?
+  if [ $st -eq 0 ] && grep -qx 'check_cfi: 1 functions, 0 errors' "$d/out"; then got=clean
+  elif [ $st -eq 1 ] && grep -Eq '^gen_fself\+0x[0-9a-f]+: CFA rule rsp\+16 wrong' "$d/out" &&
+      grep -Eqx 'check_cfi: 1 functions, [1-9][0-9]* errors' "$d/out"; then got=diag
+  else got="something else (status $st)"; fi
+  if [ "$got" = "$6" ]; then echo "frames self-test $1: ok ($got)"
+  else echo "frames self-test $1: expected $6, got $got"; cat "$d/out"; fail=1; fi
 }
-selftest A __stack_chk_failx errors
-selftest B __stack_chk_fail clean
+selftest A __stack_chk_failx rip shared indirect diag
+selftest B __stack_chk_fail rip exe addr32 clean
+selftest C __stack_chk_fail eip libc indirect diag
 for seed in "${seeds[@]}"; do
   out="$tmp/$seed"
   .lake/build/bin/frames-gen "$seed" "$count" "$out"

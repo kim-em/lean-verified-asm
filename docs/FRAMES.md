@@ -545,12 +545,16 @@ directory):
      is. A call's callee is the symbol of its call relocation in the object file
      (`frames.o`, matched by function and offset: `R_X86_64_PLT32`/`PC32`, or
      `GOTPCREL[X]` for a call through the GOT slot, addend -4), not objdump's address
-     comment; only a call to exactly `__stack_chk_fail` does not return. Prefixes objdump
-     prints as tokens (`notrack`, `bnd`, `data16`, `cs`, `ds`, and `addr32` before a call or
-     jump, as in ld's relaxation of a GOT call) are dropped before an instruction is
-     classified. `run.sh` first runs two self-tests: a GOT call to a returning
-     `__stack_chk_failx` must be checked through (errors expected), and a GOT call to a local
-     `__stack_chk_fail` that ld relaxes to `addr32 call` must not be.
+     comment, and only when the call as assembled is direct or exactly
+     `call *f@GOTPCREL(%rip)` (no `addr32`, no `%eip`, no segment); only a call to exactly
+     `__stack_chk_fail` does not return. Prefixes objdump prints as tokens (`notrack`, `bnd`,
+     `data16`, `cs`, `ds`, and `addr32` before a call or jump, as in ld's relaxation of a GOT
+     call) are dropped before an instruction is classified. `run.sh` first runs three
+     self-tests, each ending in a wrong row that is reported (`CFA rule rsp+16 wrong`) exactly
+     when the call is taken to return, and each checking how ld linked the call: an unrelaxed
+     GOT call to a returning `__stack_chk_failx` in a shared library (reported), a GOT call to
+     a trapping `__stack_chk_fail` in the executable that ld relaxes to `addr32 call` (clean),
+     and an unrelaxed `%eip` GOT call to glibc's `__stack_chk_fail` (reported).
    - The rows are computed from the raw CFA instructions (`readelf --debug-dump=frames`).
      This keeps a register with no rule (unchanged) distinct from an explicit
      `DW_CFA_undefined`, which is an error; `frames-interp` prints `u` for both.
