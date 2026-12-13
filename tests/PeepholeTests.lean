@@ -92,6 +92,16 @@ def yieldsFor (t : Target) (s : String) (p : Program x86_64) : Bool :=
   | .ok c => !has (p.print {}) s && has ((peephole c {}).program.print {}) s
   | .error _ => false
 
+/-- For target `t`: the output keeps `keep` (in the input too) and gains `t'` (not in the input):
+a rewrite elsewhere in the function, with `keep` untouched. -/
+def keepsYields (t : Target) (keep t' : String) (p : Program x86_64) : Bool :=
+  match check t p with
+  | .ok c =>
+    let i := p.print {}
+    let o := (peephole c {}).program.print {}
+    has i keep && has o keep && !has i t' && has o t'
+  | .error _ => false
+
 /-- `same` for another target. -/
 def sameFor (t : Target) (p : Program x86_64) : Bool :=
   match check t p with
@@ -148,6 +158,12 @@ def ruleTests : T Unit := do
     movl $0, %eax; adoxl %ebx, %ecx; ret ⸩))
   expect "mov $0 kept before mulx (a stop)" (sameFor adxBmi2 (fn ⸨prog|
     movl $0, %eax; mulxq %rbx, %rcx, %rsi; ret ⸩))
+  -- In one function: the `mov $0` before `adcx`/`adox` stays (CF/OF live), the one after is
+  -- rewritten, so the pass stops at the ADX instruction rather than skipping the function.
+  expect "mov $0 kept before adcx, rewritten after it" (keepsYields adxBmi2 "movl $0, %eax"
+    "xorl %edx, %edx" (fn ⸨prog| movl $0, %eax; adcxq %rbx, %rcx; movl $0, %edx; ret ⸩))
+  expect "mov $0 kept before adox, rewritten after it" (keepsYields adxBmi2 "movl $0, %eax"
+    "xorl %edx, %edx" (fn ⸨prog| movl $0, %eax; adoxl %ebx, %ecx; movl $0, %edx; ret ⸩))
   expect "mov $0 after rorx -> xor" (yieldsFor adxBmi2 "xorl %eax, %eax" (fn ⸨prog|
     rorxq $3, %rbx, %rcx; movl $0, %eax; ret ⸩))
   expect "mov $0 after shlx -> xor" (yieldsFor adxBmi2 "xorl %eax, %eax" (fn ⸨prog|

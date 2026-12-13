@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import Encoding.RoundTrip
 import Encoding.Objdump
+import LeanX86Asm.Elf.Object
 
 /-!
 # The encoding oracle (`lake exe encoding-oracle`)
@@ -208,6 +209,16 @@ def relocKindOfElf (plt : Bool) : String → Option RelocKind
   | "R_X86_64_TPOFF64" => some .tpoff64 | "R_X86_64_DTPOFF32" => some .dtpoff32
   | "R_X86_64_DTPOFF64" => some .dtpoff64 | _ => none
 
+/-- The ADX and BMI2 forms must match GNU `as`'s bytes exactly, with no decoded-equal fallback,
+unless the object writer refuses them as a documented length difference (`asLengthDiffers`). -/
+def exactRequired (i : Instr) : Bool :=
+  let family := match lower i with
+    | .ok n => match n.mnem with
+      | .adx _ | .mulx | .rorx | .shiftx _ => true
+      | _ => false
+    | .error _ => false
+  family && (LeanX86Asm.Elf.asLengthDiffers i).isNone
+
 /-- Whether an instance names a symbol with a relocation modifier `md`. -/
 def usesModifier (md : SymModifier) (i : Instr) : Bool :=
   match lower i with
@@ -316,6 +327,8 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         else if ours == asBytes then
           if !sameOffsets then failures := failures.push (fail "relocation offsets differ")
           else exact := exact + 1
+        else if exactRequired c.instr then
+          failures := failures.push (fail s!"bytes differ (byte identity required): ours [{hex ours}] as [{hex asBytes}]")
         else if !extern.isEmpty then
           -- Different bytes with unresolved fields: the resolved check below compares them.
           alts := alts + 1; altIdx := altIdx.push k

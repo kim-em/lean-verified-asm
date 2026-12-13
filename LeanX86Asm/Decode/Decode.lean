@@ -495,7 +495,8 @@ def decode1 (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     done c sized (.shift op) w [dst, cnt]
   | 0xC3 => done c {} .ret .W64 []
   | 0xC4 =>
-    -- A three-byte VEX prefix: `66`, `F2`, `F3`, `lock` and REX may not precede it.
+    -- A three-byte VEX prefix: `66`, `F2`, `F3`, `lock` and REX may not precede it (`done`
+    -- also rejects an unused `66`, `F2`/`F3` or `lock`, but not a REX without W).
     if c.hasRex || c.pfx.opsize || c.pfx.rep.isSome || c.pfx.lock then
       fail "a VEX prefix after a REX, 66, F2, F3 or F0 prefix"
     let p1 ← byte
