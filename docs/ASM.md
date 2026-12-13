@@ -2631,7 +2631,7 @@ behave as `as`'s do.
 - `.symtab` lists the same symbols, but the local symbols may come in a different order.
 - `.debug_info`, `.debug_abbrev` and `.debug_str` differ:
   - `as` 2.41 adds a `DW_TAG_subprogram` per function symbol;
-  - the producer string is `lean-x86-64-asm`;
+  - the producer string is `lean-verified-asm`;
   - `DW_AT_comp_dir` is present only when given (the CLI gives its working directory).
 - `as` may add `x86 ISA used` / `x86 feature used` properties (a binutils configuration
   option); the writer adds only the CET feature property.

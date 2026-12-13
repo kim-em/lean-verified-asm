@@ -282,7 +282,7 @@ def debugLine (files : List String) (seqs : List Sequence) : DebugSection := Id.
   return { name := ".debug_line", data, relocs }
 
 /-- The producer named in the compilation unit. -/
-def producer : String := "lean-x86-64-asm"
+def producer : String := "lean-verified-asm"
 
 /-- `DW_LANG_Mips_Assembler`. -/
 def langAssembler : Nat := 0x8001
