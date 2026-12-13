@@ -37,12 +37,14 @@ The normalised object (see `docs/ASM.md`, "Direct ELF output"):
   nothing about the program;
 * line information: the decoded line rows of each sequence (linked address, file path, line,
   column; a row's linked address is the relocation of the `DW_LNE_set_address` operand in
-  effect, its type and target, plus the advance since, or the bare decoded address when no
-  relocation is in effect) and each sequence's linked end; the compilation unit's
-  `DW_AT_name`, code range (`DW_AT_low_pc`/`high_pc` or the `.debug_ranges` list),
-  `DW_AT_stmt_list` and `DW_AT_language`, and the `.debug_aranges` table; the other relocations
-  of `.debug_line` (by type and target), of `.debug_aranges` and `.debug_ranges` (by offset),
-  and those of the unit's
+  effect, its type and target, plus the advance since, when it is one `R_X86_64_64` replacing
+  the whole operand; otherwise every relocation at the operand, the operand's bytes and the
+  advance; or the bare decoded address when no relocation is in effect) and each sequence's
+  linked end; the compilation unit's `DW_AT_name`, code range (`DW_AT_low_pc`/`high_pc` or
+  the `.debug_ranges` list), `DW_AT_stmt_list` and `DW_AT_language`, and the `.debug_aranges`
+  table; the other relocations of `.debug_line` by site (the DWARF 5 directory or file-table
+  entry and field, else the offset), of `.debug_aranges` and `.debug_ranges` (by offset), and
+  those of the unit's
   address and section-offset attributes (decoded addresses are section offsets, so
   only the relocations say which section they are in). Not compared: `DW_AT_comp_dir` and
   `DW_AT_producer`, the `DW_TAG_subprogram` entries some `as` versions add, and the bytes and
@@ -60,6 +62,7 @@ objects and the byte-identical sections.
 import collections
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -155,16 +158,75 @@ def features(obj):
                   if re.search(r"x86 feature:", l) and "used" not in l)
 
 
-def line_sequences(obj, secs, syms, rels):
+def header_sites(data):
+    """The fields of the directory and file-name tables of DWARF 5 `.debug_line` headers (DWARF 5,
+    6.2.4): offset -> (unit, "dir" or "file", entry, content type). Other versions have none."""
+    sites = {}
+    pos, unit = 0, 0
+
+    def uleb(p):
+        v, sh = 0, 0
+        while True:
+            b = data[p]; p += 1
+            v |= (b & 0x7f) << sh; sh += 7
+            if b < 0x80:
+                return v, p
+    sizes = {0x0b: 1, 0x05: 2, 0x06: 4, 0x07: 8, 0x1e: 16, 0x1f: 4, 0x0e: 4, 0x17: 4}
+    while pos + 4 <= len(data):
+        length, = struct.unpack_from("<I", data, pos)
+        off = 8 if length == 0xffffffff else 4
+        if off == 8:
+            length, = struct.unpack_from("<Q", data, pos + 4)
+            off = 12
+        end = pos + off + length
+        version, = struct.unpack_from("<H", data, pos + off)
+        if version == 5:
+            # Version, address and segment selector sizes, header length; then the minimum
+            # instruction length, maximum operations, default_is_stmt, line base, line range,
+            # opcode base and the standard opcode lengths.
+            p = pos + off + 4 + (8 if off == 12 else 4)
+            opcode_base = data[p + 5]
+            p += 6 + opcode_base - 1
+            for table in ("dir", "file"):
+                nfmt = data[p]; p += 1
+                fmt = []
+                for _ in range(nfmt):
+                    ct, p = uleb(p)
+                    form, p = uleb(p)
+                    fmt.append((ct, form))
+                count, p = uleb(p)
+                for e in range(count):
+                    for ct, form in fmt:
+                        if form in sizes:
+                            if form in (0x1f, 0x0e, 0x17):
+                                sites[p] = (unit, table, e, ct)
+                            p += 4 if form in (0x1f, 0x0e, 0x17) and off == 4 else \
+                                8 if form in (0x1f, 0x0e, 0x17) else sizes[form]
+                        elif form == 0x08:     # DW_FORM_string
+                            p = data.index(0, p) + 1
+                        elif form == 0x0f:     # DW_FORM_udata
+                            _, p = uleb(p)
+                        elif form == 0x09:     # DW_FORM_block
+                            n, p = uleb(p)
+                            p += n
+                        else:
+                            return sites
+        pos, unit = end, unit + 1
+    return sites
+
+
+def line_sequences(obj, secs, syms, rels, data):
     """The line rows per sequence: [(section, end, [(addr, path, line, col)])], from
     `readelf --debug-dump=rawline`, with the file table and the relocations `rels` of
-    `.debug_line` outside `DW_LNE_set_address` operands (by type and target). Each row's address, and each
-    sequence's end, is the address it has once linked: the relocation of the last
-    `DW_LNE_set_address` operand before it (its type and normalised target, plus the advance
-    since), or the decoded address if there is no such relocation (or no `DW_LNE_set_address`).
-    So equivalent encodings that move the operands compare equal, and a row that a relocation
-    no longer reaches does not. A sequence's section is its first row's (or its end's)
-    relocation target."""
+    `.debug_line` outside `DW_LNE_set_address` operands (by site, `header_sites`; `data` is the
+    section's bytes). Each row's address, and each sequence's end, is the address it has once
+    linked, from the last `DW_LNE_set_address` operand before it: with one `R_X86_64_64` there,
+    which replaces the whole operand, its type and normalised target plus the advance since;
+    with any other relocations, all of them, the operand's bytes and the advance; with none (or
+    no `DW_LNE_set_address`), the decoded address. So equivalent encodings that move the
+    operands compare equal, and a row that a relocation no longer reaches, or reaches
+    differently, does not. A sequence's section is its first row's (or its end's) relocation
+    target."""
     raw = run(["readelf", "--debug-dump=rawline", obj]).stdout
     dirs, files = {}, {}
     operands = set()  # offsets of DW_LNE_set_address operands
@@ -226,21 +288,31 @@ def line_sequences(obj, secs, syms, rels):
     def path(fi):
         d, n = files.get(fi, (0, f"?{fi}"))
         return os.path.normpath(os.path.join(dirs[d], n) if d in dirs else n)
-    at_op = {r[0]: r for r in rels if r[0] in operands}
-    # Those (DWARF 5 file-table string offsets) by type and target: the file names are compared
-    # decoded.
-    others = sorted(((r[1],) + target(r, secs, syms) for r in rels if r[0] not in operands),
-                    key=repr)
+    at_op = {}
+    for r in rels:
+        if r[0] in operands:
+            at_op.setdefault(r[0], []).append(r)
+    # The others by site: the directory or file-table entry and field of a DWARF 5 header
+    # (`header_sites`), or the bare offset when they relocate anything else.
+    sites = header_sites(data)
+    others = sorted(((sites.get(r[0], ("offset", r[0])), r[1]) + target(r, secs, syms)
+                     for r in rels if r[0] not in operands), key=repr)
 
     def linked(a):
         addr, op, base = a
-        r = at_op.get(op)
-        if r is None:
+        rs = at_op.get(op, [])
+        if not rs:
             return ("unrelocated", addr)
-        t, add = target(r, secs, syms)
-        if t[0] == "sec":
-            return (r[1], t, add + addr - base)
-        return (r[1], t, add, addr - base)
+        if len(rs) == 1 and rs[0][1] == "R_X86_64_64" and data[op - 1:op] == b"\x02" and \
+                data[op - 2:op - 1] == b"\x09":
+            # One relocation that replaces the whole eight-byte operand.
+            t, add = target(rs[0], secs, syms)
+            if t[0] == "sec":
+                return (rs[0][1], t, add + addr - base)
+            return (rs[0][1], t, add, addr - base)
+        # Anything else: every relocation, the operand's bytes and the advance since.
+        return ("relocations", tuple((r[1],) + target(r, secs, syms) for r in rs),
+                bytes(data[op:op + 8]).hex(), addr - base)
     out = []
     for rs, end in seqs:
         lrows = [(linked(a), path(fi), l, c) for (a, fi, l, c) in rs]
@@ -436,8 +508,10 @@ def compare(a_path, b_path, stats):
         diffs.append(f".debug_line: {'present' if la else 'absent'} (as) vs "
                      f"{'present' if lb else 'absent'} (direct)")
     elif la:
-        sa, fa, la_ = line_sequences(a_path, a.secs, a.syms, ra_all.get(".debug_line", []))
-        sb, fb, lb_ = line_sequences(b_path, b.secs, b.syms, rb_all.get(".debug_line", []))
+        sa, fa, la_ = line_sequences(a_path, a.secs, a.syms, ra_all.get(".debug_line", []),
+                                     a.data.get(".debug_line", b""))
+        sb, fb, lb_ = line_sequences(b_path, b.secs, b.syms, rb_all.get(".debug_line", []),
+                                     b.data.get(".debug_line", b""))
         if la_ != lb_:
             diffs.append(f"relocations of .debug_line outside DW_LNE_set_address operands: "
                          f"{la_[:4]} (as) vs {lb_[:4]} (direct)")

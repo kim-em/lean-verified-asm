@@ -61,6 +61,22 @@ class Elf:
         h = self.hdr(self.names[name])
         return h["offset"], h["size"]
 
+    def replace(self, name, content):
+        """Give section `name` the bytes `content`, appended at the end of the file."""
+        i = self.names[name]
+        while len(self.b) % 8:
+            self.b.append(0)
+        struct.pack_into("<QQ", self.b, self.shoff + 64 * i + 24, len(self.b), len(content))
+        self.b += content
+
+    def relas(self, name):
+        """The entries of a RELA section: [(offset, info, addend)]."""
+        off, size = self.data(name)
+        return [struct.unpack_from("<QQq", self.b, off + 24 * k) for k in range(size // 24)]
+
+    def set_relas(self, name, entries):
+        self.replace(name, b"".join(struct.pack("<QQq", *e) for e in entries))
+
     def save(self, path):
         open(path, "wb").write(self.b)
         return path
@@ -172,13 +188,6 @@ def lines_unrelocated_case(d):
     return a, e.save(os.path.join(d, "unrel-mut.o"))
 
 
-CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target", got_case),
-         ("DWARF relocations", dwarf_case), ("CET note flags", note_case),
-         ("CIE pointer encoding", cie_case), ("section order", order_case),
-         ("GOT relocation against a section symbol's value", got_section_case),
-         ("line row before DW_LNE_set_address", copy_moved_case),
-         ("line table without relocations", lines_unrelocated_case)]
-
 def lines_equal_case(d):
     a = assemble(d, "lines", LINES_SRC)
     b = os.path.join(d, "lines4.o")
@@ -189,17 +198,96 @@ def lines_equal_case(d):
     return moved and not compare.compare(a, b, compare.collections.Counter())
 
 
+def operand_relocated(e):
+    """The first `DW_LNE_set_address` operand of `.debug_line` (its section offset) and the
+    index of its relocation."""
+    off, size = e.data(".debug_line")
+    op = e.b.index(bytes([0, 9, 2]), off) + 3 - off
+    k = [r[0] for r in e.relas(".rela.debug_line")].index(op)
+    return op, k
+
+
+def duplicate_operand_case(d):
+    """Codex's mutation: an overflowing `R_X86_64_32` added before the `R_X86_64_64` of a
+    `DW_LNE_set_address` operand. `ld` applies both (and fails); the rows still decode the
+    same."""
+    a = assemble(d, "dup", LINES_SRC)
+    e = Elf(a)
+    op, k = operand_relocated(e)
+    rs = e.relas(".rela.debug_line")
+    sym = rs[k][1] >> 32
+    rs.insert(k, (op, (sym << 32) | 10, 1 << 32))
+    e.set_relas(".rela.debug_line", rs)
+    return a, e.save(os.path.join(d, "dup-mut.o"))
+
+
+def partial_operand_case(d):
+    """Codex's mutation: with `R_X86_64_32` on an eight-byte `DW_LNE_set_address` operand (in
+    both objects), the upper word, which the relocation leaves alone, set to 1: the rows are
+    `2^32` apart once linked."""
+    a0 = assemble(d, "part", LINES_SRC)
+    e = Elf(a0)
+    op, k = operand_relocated(e)
+    rs = e.relas(".rela.debug_line")
+    rs[k] = (rs[k][0], (rs[k][1] >> 32 << 32) | 10, rs[k][2])
+    e.set_relas(".rela.debug_line", rs)
+    a = e.save(os.path.join(d, "part32.o"))
+    off, _ = e.data(".debug_line")
+    struct.pack_into("<I", e.b, off + op + 4, 1)
+    return a, e.save(os.path.join(d, "part32-mut.o"))
+
+
+def dwarf5(d, name):
+    s = os.path.join(d, name + ".s")
+    open(s, "w").write(LINES_SRC)
+    o = os.path.join(d, name + ".o")
+    subprocess.run(["as", "--64", "--fatal-warnings", "-gdwarf-5", s, "-o", o], check=True)
+    return o
+
+
+def string_moved_case(d):
+    """Codex's mutation: in a DWARF 5 file table whose entries 0 and 1 have the same name, the
+    relocation of entry 1's name moved onto entry 0's, and entry 1's field given the raw string
+    offset. The names decode the same; once `ld` merges the strings, entry 1's is wrong."""
+    a = dwarf5(d, "str5")
+    e = Elf(a)
+    off, size = e.data(".debug_line")
+    sites = compare.header_sites(bytes(e.b[off:off + size]))
+    files = sorted(o for o, (_, t, _, _) in sites.items() if t == "file")
+    assert len(files) == 2
+    rs = e.relas(".rela.debug_line")
+    k = [r[0] for r in rs].index(files[1])
+    assert rs[k][2] == rs[[r[0] for r in rs].index(files[0])][2]
+    struct.pack_into("<I", e.b, off + files[1], rs[k][2])
+    rs[k] = (files[0],) + rs[k][1:]
+    e.set_relas(".rela.debug_line", rs)
+    return a, e.save(os.path.join(d, "str5-mut.o"))
+
+
 def dwarf5_case(d):
     """A DWARF 5 line table (its file table refers to `.debug_line_str`, so `.debug_line` has
-    relocations outside `DW_LNE_set_address` operands too) compares equal to itself."""
-    s = os.path.join(d, "lines5.s")
-    open(s, "w").write(LINES_SRC)
-    o = os.path.join(d, "lines5.o")
-    subprocess.run(["as", "--64", "--fatal-warnings", "-gdwarf-5", s, "-o", o], check=True)
-    ops = {r[0] for r in compare.Obj(o).rels[".rela.debug_line"] if r[1] == "R_X86_64_64"}
-    others = [r for r in compare.Obj(o).rels[".rela.debug_line"] if r[0] not in ops]
+    relocations outside `DW_LNE_set_address` operands too) compares equal to itself, and the
+    comparator locates every one of those relocations at a directory or file-table field."""
+    o = dwarf5(d, "lines5")
+    ob = compare.Obj(o)
+    rels = ob.rels[".rela.debug_line"]
+    _, _, others = compare.line_sequences(o, ob.secs, ob.syms, rels, ob.data[".debug_line"])
+    ops = {r[0] for r in rels if r[1] == "R_X86_64_64"}
+    located = len(others) == len(rels) - len(ops) > 0 and \
+        all(site[0] != "offset" for site, *_ in others)
     same = shutil.copy(o, o + ".copy")
-    return bool(others) and not compare.compare(o, same, compare.collections.Counter())
+    return located and not compare.compare(o, same, compare.collections.Counter())
+
+
+CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target", got_case),
+         ("DWARF relocations", dwarf_case), ("CET note flags", note_case),
+         ("CIE pointer encoding", cie_case), ("section order", order_case),
+         ("GOT relocation against a section symbol's value", got_section_case),
+         ("line row before DW_LNE_set_address", copy_moved_case),
+         ("line table without relocations", lines_unrelocated_case),
+         ("two relocations on a line address operand", duplicate_operand_case),
+         ("line address bytes a relocation leaves alone", partial_operand_case),
+         ("DWARF 5 file name relocation moved to another entry", string_moved_case)]
 
 
 def main():
@@ -223,10 +311,11 @@ def main():
             print("FAIL equivalent line tables: they compare different, or no operand moved")
             failures += 1
         if dwarf5_case(d):
-            print("ok a DWARF 5 line table compares equal to itself")
+            print("ok a DWARF 5 line table compares equal to itself, its string relocations "
+                  "located at header fields")
         else:
-            print("FAIL a DWARF 5 line table: no relocation outside the operands, or it differs "
-                  "from itself")
+            print("FAIL a DWARF 5 line table: its string relocations are not all located at "
+                  "header fields, or it differs from itself")
             failures += 1
     print(f"elf-compare self-test: {len(CASES) + 2} cases, {failures} failures")
     return 1 if failures else 0
