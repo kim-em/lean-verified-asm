@@ -266,6 +266,17 @@ def refusalTests : T Unit := do
   expect "precondition: return-address arithmetic is not detected"
     (rewritten (fn ⸨prog| call .Lra; movq %rax, %rcx; movq %rbx, %rbx; call .Lra; subq %rcx, %rax;
       ret; .Lra: movq (%rsp), %rax; ret ⸩) "movq %rbx" { abiFlags := false })
+  -- Codex round 6: two `lea`s of a `.rodata` and a `.data` address subtracted (outside the
+  -- precondition: a distance between sections is observed as a number); not detected, and
+  -- rewritten.
+  let leas :=
+    let base := fns (kr ⸨prog| movq %rbx, %rbx; leaq .Ldata(%rip), %rax; leaq .Lro(%rip), %rcx;
+      subq %rcx, %rax; ret ⸩) g [.kraken (.label ".Lro"), .kraken (.word 8 (ConstExpr.int64 0))]
+    let dat : Section x86_64 :=
+      ⟨.data, [.kraken (.label ".Ldata"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
+    ({ base with sections := base.sections ++ [dat] } : Program x86_64)
+  expect "precondition: a distance between sections computed at run time is not detected"
+    (rewritten leas "movq %rbx" { abiFlags := false })
   -- Codex round 4: a function that reads the code bytes at its saved return address is outside
   -- the precondition (the program never reads its own code bytes as data); the pass does not
   -- detect it and rewrites.

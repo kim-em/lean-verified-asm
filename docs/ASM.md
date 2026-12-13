@@ -1945,9 +1945,12 @@ added, a label negated) refuses the program too.
 
 **Preconditions.** The correctness claim assumes, and the pass does not check, that
 
-1. **the program never reads its own code bytes, and never observes code addresses as
-   numbers** (including return addresses read from the stack), except as opaque values passed
-   back to a branch or call; and
+1. **the program never reads its own code bytes, and never observes any address as a number,
+   except the difference of two addresses in the same data section** (as C allows only for
+   pointers into one object). Code addresses (return addresses read from the stack included),
+   distances between sections and absolute address values are all excluded, whether they are
+   written symbolically or computed at run time; a code address may only be passed back, as an
+   opaque value, to a branch or call; and
 2. **every `ret` returns to the instruction after the `call` that pushed its return address**
    (the shadow-stack discipline).
 
@@ -1955,8 +1958,11 @@ Neither can be decided statically in general: a function may read the bytes at i
 address (`call .Lpeek`, `.Lpeek: movq (%rsp), %rax; movzbl (%rax), %eax`), or at an address
 computed at run time from numbers; a helper that loads `(%rsp)` may be called twice and the two
 return addresses subtracted (their distance changes when code between the calls is deleted);
-and a return address may be overwritten before a `ret`. The refusals above, and the `ret` check
-below, are the cases that are cheap to detect. The proof's model has the same split:
+two `lea`s of addresses in `.rodata` and `.data` may be subtracted (with GNU ld's
+`-z noseparate-code` `.rodata` follows the code and moves when it shrinks, while a page-aligned
+`.data` may not); and a return address may be overwritten before a `ret`. The refusals above,
+and the `ret` check below, are a **best effort**: they catch the symbolic cases that are cheap
+to detect, and a program they accept may still break a precondition. The proof's model has the same split:
 Kraken's machine state keeps the data memory `dmem` apart from the program. Instructions are
 fetched from the program by address (`directivesAtAddress`), loads and stores read and write
 `dmem`, a load from an address `dmem` does not hold is a fault (`nonmem_load`, which
@@ -1964,7 +1970,18 @@ fetched from the program by address (`directivesAtAddress`), loads and stores re
 `simulation` relates the two runs' memories by `AgreeD`, which lets them differ (so the stacks may
 hold different return addresses), windows do not touch memory, and every instruction that reads
 memory is a stop where the segment ends; so it says nothing about the bytes at code addresses or
-about code addresses read as numbers, and a program that reads them is outside what it proves.
+about addresses read as numbers, and a program that reads them is outside what it proves.
+
+**What is proved, and what is argued.** `simulation` is stated for any layouts of a chunk and of
+its output, with labels symbolic: a direct branch to a label goes to that label's address in
+each run's own layout. The two runs start from states that `AgreeD` relates, which requires
+**equal registers** (memory may differ). A code address that comes from outside the chunk in a
+register (a caller passing `&g` in `%rdi` to a function that does `call *%rdi`, say) differs
+between the two layouts once the pass deletes code before `g`, so such states are not related by
+`AgreeD`, and `simulation` does not cover them. The end-to-end claim for code pointers from
+outside relies on their being used only as branch or call targets, so that each resolves to the
+corresponding label in each layout (precondition 1); that step is argued informally here, not
+proved.
 
 The pass still cuts every code section entry into **regions** at the labels that define
 symbols (`Peephole.sectionRegions`: a function, from its symbol's label to the next symbol's, or
@@ -2141,10 +2158,13 @@ What is **not** proved (PLAN's observation relation asks for more):
   and `%rip`; `docs/KRAKEN.md`, milestone 9), and proving it for every instruction is outside
   this milestone. So the composition of segments across stops is not proved.
 * **Code addresses in registers.** The relation lets memory differ but requires the registers to
-  be equal; a code address held in a register at a block (for instance a function pointer loaded
-  before it) has the same value in both runs only if it names code before every change. The
-  refusals above keep such addresses from being formed in a program the pass changes, but
-  the theorem does not model the relocation of addresses in registers.
+  be equal; a code address held in a register at a block (a function pointer passed in from
+  another object, or loaded from memory) has the same value in both runs only if it names code
+  before every change. The refusals above keep the program itself from forming code addresses,
+  but they do not stop a caller from passing one in, and the theorem does not model the
+  relocation of addresses in registers: such states fall outside the proved relation, and the
+  claim for them (that an opaque code pointer used only as a branch or call target reaches the
+  corresponding code) is argued informally, not proved (above).
 * **The ABI's flags.** With `Config.abiFlags`, the status flags at the calls and returns above may
   differ: a callee that reads flags it did not set, or a caller that reads flags after such a
   call, is outside the ABI and may see a difference. A function contract that promises more than
@@ -2178,8 +2198,9 @@ indirect `call` keeps the flags live at `g`'s `ret` (and a direct return does no
 the code bytes at a return address is, as documented, not detected (the precondition); Codex's
 round 5: a `pushq %rdi; ret` trampoline keeps the flags live at `g`'s `ret` (and a balanced
 `push`/`pop` does not), a distance from `.rodata` to `.data` refuses the program (and one within
-`.rodata` does not), and return-address arithmetic is, as documented, not detected; and an
-exported label just before a function keeps the flags live at its `ret`. The positive controls
+`.rodata` does not), and return-address arithmetic is, as documented, not detected; Codex's
+round 6: two `lea`s of `.rodata` and `.data` addresses subtracted are, as documented, not
+detected (outside precondition 1); and an exported label just before a function keeps the flags live at its `ret`. The positive controls
 match a successful `check` before asserting that the rewrite occurred, the alias-across-`.align`
 fixture uses an alignment that adds no padding, and the label difference within one function is
 a word in `.rodata` whose distance spans a deletable instruction. The
@@ -2207,6 +2228,8 @@ movq %rbx, %rbx; movq %rdi, %rax; addq %rsi, %rax; ret`: it must pass `check`, a
 so a `peephole` that silently does nothing fails. The helper is printed, assembled (it must have
 the IBT property and start with `endbr64`), linked under every code model with
 `-fcf-protection=full` and run, called directly and through a pointer, on edge cases and 1000
-pairs from two independent generators (about half of the sums carry out of bit 63, and the run
-requires some to). The encoding oracle has no programs
+pairs, `a` from a 64-bit LCG and `b` from splitmix64 (about half of the sums carry out of bit
+63, and the run requires some to). Under `LXA_PEEPHOLE` the harness also requires the printed
+helper to contain the folded `lea (%rdi,%rsi,1), %rax` and no `addq`, so the sums exercise the
+fold. The encoding oracle has no programs
 to optimise.

@@ -27,12 +27,16 @@
     absolute memory operand with no label, and an offset from a data label (or `.` in data)
     that may leave its section fragment, and a distance whose ends are not both in one data
     section.
-  - **Preconditions** (assumed, not checked; not decidable in general): the program never reads
-    its own code bytes and never observes code addresses as numbers (return addresses read from
-    the stack included), except as opaque values passed back to a branch or call; and every
+  - **Preconditions** (assumed, not checked; not decidable in general; the refusals are a best
+    effort): the program never reads its own code bytes and never observes any address as a
+    number except the difference of two addresses in the same data section (code addresses,
+    return addresses read from the stack, cross-section distances and absolute values excluded,
+    symbolic or computed; a code address may only be passed back to a branch or call); and every
     `ret` returns to the instruction after the `call` that pushed its return address. Kraken's
     model keeps data memory apart from the program, so `simulation` says nothing about such
-    reads.
+    reads. `simulation` requires equal registers, so a code pointer passed in from outside
+    (which differs between the layouts) is outside the proved relation; that it reaches the
+    corresponding code when used only as a branch target is argued informally.
   - **Flags at calls and returns** (`abiFlags`): dead only at a `call` of a global function or
     of a symbol defined elsewhere, and at a `ret` of a global function (global or weak symbol of
     type `function`) that is entered only at its entry by a `call` and that nothing falls into
@@ -502,13 +506,18 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   System V ABI) must use `abiFlags := false`. Programs with jump tables or address-taken code
   (any reference to a code label other than as a direct branch target), or with data in code,
   are returned unchanged: the whole program, not just the function. **Preconditions:** the
-  program must never read its own code bytes and never observe code addresses as numbers
-  (including return addresses read from the stack), except as opaque values passed back to a
-  branch or call, and every `ret` must return to the instruction after the `call` that pushed
-  its return address. The pass refuses only the cases it can tell cheaply (an absolute memory
-  operand with no label, an offset that may leave a data label's section fragment, a distance
-  across sections; a `pushq; ret` keeps the flags), and Kraken's model, which keeps data memory
-  apart from the program, does not cover such reads.
+  program must never read its own code bytes and never observe any address as a number, except
+  the difference of two addresses in the same data section (code addresses, return addresses
+  read from the stack, distances between sections and absolute values are excluded, whether
+  symbolic or computed at run time; a code address may only be passed back, opaque, to a
+  branch or call), and every `ret` must return to the instruction after the `call` that pushed
+  its return address. The pass refuses only, as a best effort, the cases it can tell cheaply
+  (an absolute memory operand with no label, an offset that may leave a data label's section
+  fragment, a symbolic distance across sections; a `pushq; ret` keeps the flags). Kraken's
+  model, which keeps data memory apart from the program, does not cover such reads, and the
+  proof relates only states with equal registers: a code pointer passed in from outside is
+  covered by an informal argument (it resolves to the corresponding label in each layout when
+  used only as a branch or call target), not by the theorem.
 - `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and
