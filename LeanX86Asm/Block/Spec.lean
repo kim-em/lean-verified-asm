@@ -18,7 +18,8 @@ register assignment and every layout, for both expansions:
 
 * `CopyArgs.spec`: from `CopyArgs.pre` (DF clear, the source bytes `bs` readable at `src`, the
   `n` destination bytes owned at `dst`, the rest of memory `R`, all separated) to
-  `CopyArgs.post` (the destination holds `bs`; the source and `R` unchanged), changing only
+  `CopyArgs.post` (the destination holds `bs`; the source unchanged, the frame predicate `R` preserved),
+  changing only
   `CopyArgs.clobbers`;
 * `SetArgs.spec`: likewise from `SetArgs.pre` (the fill pattern available, `Fill.Holds`) to
   `SetArgs.post` (the destination holds `n` copies of the byte);
@@ -1126,7 +1127,13 @@ theorem CopyArgs.ok_rep {a : CopyArgs} (h : a.ok = true) (hr : a.useRep = true) 
 theorem CopyArgs.ok_unrolled {a : CopyArgs} (h : a.ok = true) (hr : a.useRep = false) :
     a.scratch ≠ a.src.base ∧ a.scratch ≠ a.dst.base := by
   simp [CopyArgs.ok, CopyArgs.errors, hr] at h
-  exact ⟨h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
+  exact ⟨h.2.2.2.2.2.1, h.2.2.2.2.2.2.1⟩
+
+/-- An accepted unrolled copy is at most `maxUnrolled` bytes. -/
+theorem CopyArgs.ok_unrolled_le {a : CopyArgs} (h : a.ok = true) (hr : a.useRep = false) :
+    a.n ≤ maxUnrolled := by
+  simp [CopyArgs.ok, CopyArgs.errors, hr] at h
+  exact h.2.2.2.2.2.2.2
 
 theorem SetArgs.ok_n {a : SetArgs} (h : a.ok = true) : a.n < 2 ^ 31 := by
   simp [SetArgs.ok, SetArgs.errors] at h
@@ -1141,7 +1148,14 @@ theorem SetArgs.ok_rep {a : SetArgs} (h : a.ok = true) (hr : a.useRep = true) :
 theorem SetArgs.ok_unrolled {a : SetArgs} (h : a.ok = true) (hr : a.useRep = false) (b : UInt8)
     (hf : a.fill = .imm b) : a.scratch ≠ a.dst.base := by
   simp [SetArgs.ok, SetArgs.errors, hr, hf] at h
-  exact h.2.2.2.2
+  exact h.2.2.2.2.1
+
+/-- An accepted unrolled set is at most `maxUnrolled` bytes. -/
+theorem SetArgs.ok_unrolled_le {a : SetArgs} (h : a.ok = true) (hr : a.useRep = false) :
+    a.n ≤ maxUnrolled := by
+  cases hf : a.fill <;> simp [SetArgs.ok, SetArgs.errors, hr, hf] at h
+  · exact h.2.2.2.2.2
+  · exact h.2.2.2
 
 /-! ## `Verified` fragments -/
 
@@ -1164,8 +1178,9 @@ def pre (g : CopyGhost) (s : MachineData) : Prop :=
   s.df = false ∧ g.bs.length = a.n ∧
     (s.dmem =⋆ Eq (g.bs.At (a.src.val s)) ⋆ Owned a.n (a.dst.val s) ⋆ g.R)
 
-/-- The postcondition: the destination holds `bs`, the source and `R` are unchanged (the
-addresses are those of the initial state). -/
+/-- The postcondition: the destination holds `bs`, the source is unchanged and the rest of
+memory again satisfies `R` (the addresses are those of the initial state). `R` is preserved,
+not the memory itself: instantiate `R := Eq m` for byte-for-byte preservation. -/
 def post (g : CopyGhost) (s s' : MachineData) : Prop :=
   s'.dmem =⋆ Eq (g.bs.At (a.src.val s)) ⋆ Eq (g.bs.At (a.dst.val s)) ⋆ g.R
 
@@ -1203,7 +1218,8 @@ at `dst` owned, disjoint from the rest of memory `R`. -/
 def pre (g : SetGhost) (s : MachineData) : Prop :=
   s.df = false ∧ a.fill.Holds g.b s ∧ (s.dmem =⋆ Owned a.n (a.dst.val s) ⋆ g.R)
 
-/-- The postcondition: the destination holds `n` copies of `b`, `R` is unchanged. -/
+/-- The postcondition: the destination holds `n` copies of `b`, and the rest of memory again
+satisfies `R` (`R` is preserved; `R := Eq m` gives byte-for-byte preservation). -/
 def post (g : SetGhost) (s s' : MachineData) : Prop :=
   s'.dmem =⋆ Eq ((List.replicate a.n g.b).At (a.dst.val s)) ⋆ g.R
 

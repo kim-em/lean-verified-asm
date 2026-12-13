@@ -202,6 +202,13 @@ def unrolledSetProg (dst : Addr) (f : Fill) (scratch : Reg64) (ms : List (Nat ×
 
 /-! ## Arguments and their checks -/
 
+/-- The largest size the checked constructors accept for the unrolled form: 4096 bytes (at most
+4096 moves, one per byte when misaligned accesses are not allowed). The move list and the
+instruction list are built by non-tail recursion, one stack frame per move, so a much larger
+unrolled request (`repThreshold` raised above `n`) could exhaust the stack while the program is
+materialised; sizes above this use the rep form or are rejected. -/
+def maxUnrolled : Nat := 4096
+
 /-- A block copy request. -/
 structure CopyArgs where
   /-- Bytes to copy. -/
@@ -254,7 +261,9 @@ def errors : List String :=
   else
     (if decide (a.scratch = .rsp) then ["scratch register %rsp"] else []) ++
     (if decide (a.scratch = a.src.base) then ["scratch register is the source register"] else []) ++
-    (if decide (a.scratch = a.dst.base) then ["scratch register is the destination register"] else []))
+    (if decide (a.scratch = a.dst.base) then ["scratch register is the destination register"] else [])) ++
+  (if !a.useRep && decide (maxUnrolled < a.n) then
+    ["unrolled form of more than 4096 bytes (maxUnrolled): lower repThreshold"] else [])
 
 def ok : Bool := a.errors.isEmpty
 
@@ -293,7 +302,9 @@ def errors : List String :=
     | .imm _ =>
       (if decide (a.scratch = .rsp) then ["scratch register %rsp"] else []) ++
       (if decide (a.scratch = a.dst.base) then ["scratch register is the destination register"]
-       else []))
+       else [])) ++
+  (if !a.useRep && decide (maxUnrolled < a.n) then
+    ["unrolled form of more than 4096 bytes (maxUnrolled): lower repThreshold"] else [])
 
 def ok : Bool := a.errors.isEmpty
 
