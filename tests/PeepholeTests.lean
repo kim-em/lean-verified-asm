@@ -75,6 +75,13 @@ def has (s t : String) : Bool := (s.splitOn t).length > 1
 def refused (p : Program x86_64) : Bool :=
   (match check {} p with | .ok _ => true | .error _ => false) && refusesAll p && same p
 
+/-- The program passes `check`, its text contains `t`, and after `peephole` it does not: a
+rewrite occurred. -/
+def rewritten (p : Program x86_64) (t : String) (cfg : Config := {}) : Bool :=
+  match check {} p with
+  | .ok c => has (p.print {}) t && !has ((peephole c cfg).program.print {}) t
+  | .error _ => false
+
 def ruleTests : T Unit := do
   expect "mov $0 -> xor" (has (opt (fn ⸨prog| movl $0, %eax; ret ⸩)) "xorl %eax, %eax")
   expect "movq $0 -> xorl" (has (opt (fn ⸨prog| movq $0, %rax; ret ⸩)) "xorl %eax, %eax")
@@ -153,7 +160,7 @@ def refusalTests : T Unit := do
   -- Code labels referred to other than as direct branch targets: the whole program is refused.
   -- Each fixture passes `check`, and `g` has a self-move the pass would delete otherwise.
   let g := kr ⸨prog| movq %rbx, %rbx; ret ⸩
-  expect "control: g's self-move is deleted" (!has (opt (fns (kr ⸨prog| ret ⸩) g)) "movq %rbx")
+  expect "control: g's self-move is deleted" (rewritten (fns (kr ⸨prog| ret ⸩) g) "movq %rbx")
   expect "jump table: the program is refused" (refused (fns
     (kr ⸨prog| movq %rbx, %rbx; .L1: ret; .L2: ret ⸩) g
     [.kraken (.label ".Ltab"), entry ".L1", entry ".L2" 1]))
@@ -181,17 +188,18 @@ def refusalTests : T Unit := do
   -- Codex round 2: an alias just before `g:` names `g`'s bytes.
   expect "a read through an alias before a function: the program is refused" (refused (fns
     (kr ⸨prog| movzbl .Lalias(%rip), %eax; ret; .Lalias: ⸩) g))
-  -- Codex round 2: a difference of labels in one function, in a `.long` in code.
+  -- Codex round 2 (round 4: in `.rodata`, with a deletable instruction inside the distance).
   expect "a difference of code labels in one function: the program is refused" (refused (fns
-    (kr ⸨prog| movq %rbx, %rbx; ret ⸩)
-    (kr ⸨prog| nop; .Lafter: ret ⸩ ++ [.kraken (.word 4 (.sub (.label ".Lafter") (.label "g")))])))
+    (kr ⸨prog| movq %rbx, %rbx; ret ⸩) (kr ⸨prog| movq %rbx, %rbx; .Lafter: ret ⸩)
+    [.kraken (.word 4 (.sub (.label ".Lafter") (.label "g")))]))
   -- Codex round 2: raw bytes may encode a jump into another function.
   expect "opaque bytes in code: the program is refused" (refused (fns
     (kr ⸨prog| ret ⸩ ++ [Item.kraken (.byteArray ⟨#[0xeb, 0x04]⟩)])
     (kr ⸨prog| movl %esi, %eax; addl %edi, %eax; ret ⸩)))
-  -- Codex round 3: an alias followed by alignment that emits nothing.
+  -- Codex round 3: an alias followed by alignment that emits nothing (`.Lalias` is at offset
+  -- 8, so an 8-byte alignment adds no padding).
   expect "an alias across an alignment: the program is refused" (refused (fns
-    (kr ⸨prog| movzbl .Lalias(%rip), %eax; ret; .Lalias: ⸩ ++ [Item.align 4]) g))
+    (kr ⸨prog| movzbl .Lalias(%rip), %eax; ret; .Lalias: ⸩ ++ [Item.align 3]) g))
   -- Codex round 3: an alias at the end of a `.text` fragment, another executable section in
   -- between, `g` in the next `.text` fragment.
   let extra : SectionName := .custom ".text.extra" { exec := true }
@@ -209,6 +217,41 @@ def refusalTests : T Unit := do
   -- Codex round 3: a two-byte read through an alias spanning into the next function.
   expect "a wide read through an alias: the program is refused" (refused (fns
     (kr ⸨prog| movzwl .Lalias(%rip), %eax; ret; .Lalias: nop ⸩) g))
+  -- Codex round 4: an absolute numeric load (`f` at 0x401000 in a non-PIE image reads itself).
+  expect "an absolute numeric memory operand: the program is refused" (refused (fns
+    (kr ⸨prog| movq %rbx, %rbx; movzbl 0x401000, %eax; ret ⸩) g))
+  -- Codex round 4: a data word whose addend points from `.rodata` back into `.text`.
+  let slot := fun (k : Int64) => [Item.kraken (A := x86_64) (.label ".Lslot"),
+    .kraken (.word 8 (ConstExpr.sub (.label ".Lslot") (.int64 k))), .kraken (.word 8 (ConstExpr.int64 0))]
+  let peek := kr ⸨prog| movq %rbx, %rbx; nop; movq .Lslot(%rip), %rax; movzbl (%rax), %eax; ret ⸩
+  expect "a data word pointing out of its section: the program is refused"
+    (refused (fns peek g (slot 256)))
+  expect "a data word pointing inside its section: rewritten"
+    (rewritten (fns peek g (slot (-8))) "movq %rbx")
+  -- (`check` rejects this word's shape as well; the analysis refuses it on its own.)
+  expect "`. - 256` in data: the program is refused" (refusesAll (fns peek g
+    [.kraken (.label ".Lslot"), .kraken (.word 8 (.sub .before_current_instruction (.int64 256)))]))
+  expect "a data label minus an offset in an instruction: the program is refused" (refused (fns
+    (kr ⸨prog| movzbl .Lslot-1(%rip), %eax; ret ⸩) g (slot 0)))
+  expect "a data label plus an offset inside its section: rewritten"
+    (rewritten (fns (kr ⸨prog| movzbl .Lslot+15(%rip), %eax; ret ⸩) g (slot 0)) "movq %rbx")
+  -- Codex round 4: `jmp *%rdi` in a local helper may enter `g`, whose caller (of the helper,
+  -- not of `g`) reads CF after the call: `g`'s `ret` keeps the flags (and the program has no
+  -- other rewrite).
+  expect "an indirect jump: flags live at every ret" (same (fns
+    (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: jmp *%rdi ⸩)
+    (kr ⸨prog| movl $0, %eax; ret ⸩)))
+  expect "the same with a direct return: flags dead at g's ret" (has (opt (fns
+    (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: ret ⸩)
+    (kr ⸨prog| movl $0, %eax; ret ⸩))) "xorl %eax, %eax")
+  expect "an indirect call: flags live at every ret" (same (fns
+    (kr ⸨prog| call *%rdi; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩)))
+  -- Codex round 4: a function that reads the code bytes at its saved return address is outside
+  -- the precondition (the program never reads its own code bytes as data); the pass does not
+  -- detect it and rewrites.
+  expect "precondition: a read of code bytes through a return address is not detected"
+    (rewritten (fn ⸨prog| pushq %rcx; call .Lpeek; movq %rbx, %rbx; popq %rcx; ret;
+      .Lpeek: movq (%rsp), %rax; movzbl (%rax), %eax; ret ⸩) "movq %rbx" { abiFlags := false })
   -- An exported label just before `g` is an entry another object may call: `g`'s `ret` keeps
   -- the flags.
   let alt : Program x86_64 := { fns (kr ⸨prog| ret ⸩)

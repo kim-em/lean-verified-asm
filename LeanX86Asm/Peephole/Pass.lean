@@ -151,6 +151,21 @@ when code contains opaque bytes (`.byte`/`.ascii` data, a data word or `.zero`).
 with a jump table, or whose code addresses are taken, is not optimised at all. Regions remain
 only for the status flags below.
 
+The program is refused as well where a computed address may be in code and the analysis can
+tell cheaply: an absolute memory operand with no label (`movzbl 0x401000, %eax`), and an address
+with an offset from a data label, or from `.` in a data word, that may leave the label's section
+fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`; `target?` and `placed`, which bound each
+label's offset in its fragment and the fragment's size), or an address expression of another
+shape.
+
+**Precondition: the program never reads its own code bytes as data.** No static analysis can
+rule that out in general (a function may read the bytes at its saved return address, or at an
+address computed at run time), so it is an assumption of the correctness claim, not something
+the pass checks. Kraken's model makes the same split: instructions are fetched from the program
+by address (`directivesAtAddress`), loads and stores use the data memory `dmem`, and nothing ties
+`dmem` at a code address to the code's encoding; `simulation` relates memories by `AgreeD`,
+which lets them differ, and says nothing about the bytes at code addresses.
+
 **The status flags at calls and returns** (`Config.abiFlags`): they are dead at a `call` of a
 global function or of a symbol defined elsewhere (`abiCallee`), and at a `ret` of a region that
 is a global function (its entry label is a global or weak symbol of type `function`) which only
@@ -158,7 +173,9 @@ its entry is called by and which nothing else enters: no label in it is the targ
 other than its entry, none is the target of a jump from outside it, and nothing before it in its
 section can fall into it (`Region.clean`: the code before it ends with a `jmp`, `ret`, `ud2` or
 `hlt`, followed by nothing but labels nothing refers to and that are not global or weak symbols,
-alignment, `.loc` and `.cfi`). Every other `call` and `ret` keeps every flag live.
+alignment, `.loc` and `.cfi`). If the program contains an indirect `jmp` or `call` anywhere, no
+region's `ret` ignores the flags: the indirect branch may enter any region, from code that did
+not call it under the ABI. Every other `call` and `ret` keeps every flag live.
 -/
 
 /-- The labels that define symbols. -/
@@ -294,6 +311,76 @@ def itemUses (code : Std.HashMap Label Nat) : Item x86_64 → List Use
   | .kraken (.word _ e) => wordUses code e
   | _ => []
 
+/-! ### Addresses with an offset -/
+
+/-- A term of a constant: a label, a symbol under a modifier, or `.` (the item's address). -/
+inductive Atom where
+  | label (l : Label)
+  | sym (e : ConstExpr)
+  | dot
+  deriving BEq, Inhabited
+
+/-- A constant as a sum of atoms with coefficients, and a number (`size`: the item's size, for
+`after_current_instruction`, which is `.` plus that). -/
+def linear (size : Int) : ConstExpr → List (Atom × Int) × Int
+  | .label l => ([(.label l, 1)], 0)
+  | e@(.sym ..) => ([(.sym e, 1)], 0)
+  | .int64 i => ([], i.toInt)
+  | .before_current_instruction => ([(.dot, 1)], 0)
+  | .after_current_instruction => ([(.dot, 1)], size)
+  | .add a b =>
+    let (x, i) := linear size a
+    let (y, j) := linear size b
+    (x ++ y, i + j)
+  | .sub a b =>
+    let (x, i) := linear size a
+    let (y, j) := linear size b
+    (x ++ y.map fun (t, c) => (t, -c), i - j)
+
+/-- The terms with their coefficients added up, without those that cancel. -/
+def mergeTerms (ts : List (Atom × Int)) : List (Atom × Int) :=
+  (ts.foldl (init := ([] : List (Atom × Int))) fun acc (a, c) =>
+    if acc.any (·.1 == a) then acc.map fun (b, d) => if b == a then (b, d + c) else (b, d)
+    else acc ++ [(a, c)]).filter (·.2 != 0)
+
+/-- What a constant's value is: `some none`, a number; `some (some (a, k))`, the address of `a`
+plus `k`, or the distance from another atom to it (a PC-relative word, a difference); `none`,
+anything else. -/
+def target? (size : Int) (e : ConstExpr) : Option (Option (Atom × Int)) :=
+  let (ts, k) := linear size e
+  match mergeTerms ts with
+  | [] => some none
+  | [(a, c)] => if c == 1 then some (some (a, k)) else none
+  | [(a, c), (b, d)] =>
+    if c == 1 && d == -1 then some (some (a, k))
+    else if c == -1 && d == 1 then some (some (b, k)) else none
+  | _ => none
+
+/-- The least and greatest size of an item (an instruction outside code: 1 to 15 bytes; an
+`.align`: 0 to `2 ^ log2 - 1`, since a fragment's start need not be aligned). -/
+def itemRange : Item x86_64 → Int × Int
+  | .kraken (.byteArray b) => (b.size, b.size)
+  | .kraken (.word n _) => (n, n)
+  | .kraken (.instr _) => (1, 15)
+  | .kraken (.label _) | .loc .. | .cfi _ => (0, 0)
+  | .zero n => (n, n)
+  | .align k => (0, 2 ^ k - 1)
+
+/-- A section fragment's items with the least and greatest offset of each, and the least size
+of the fragment. -/
+def placed (items : List (Item x86_64)) : List (Item x86_64 × Int × Int) × Int :=
+  let (out, lo, _) := items.foldl (init := (([] : List (Item x86_64 × Int × Int)), (0 : Int), (0 : Int)))
+    fun (out, lo, hi) it =>
+      let (a, b) := itemRange it
+      ((it, lo, hi) :: out, lo + a, hi + b)
+  (out.reverse, lo)
+
+/-- An indirect `jmp` or `call`. -/
+def isIndirect : Instr → Bool
+  | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.call (.rel _) _) _ => false
+  | .regular _ _ (.jmp ..) _ | .regular _ _ (.call ..) _ => true
+  | _ => false
+
 /-- Bytes the pass cannot see as instructions. -/
 def opaqueItem : Item x86_64 → Bool
   | .kraken (.byteArray b) => b.size != 0
@@ -333,6 +420,42 @@ def analyse (p : Program x86_64) : Analysis :=
     | .addr l => regionOf.contains l
     | .diff a b => regionOf.contains a || regionOf.contains b
     | .call _ | .jump _ => false
+  -- Addresses with an offset from a data label (or `.` in a data word) must stay inside the
+  -- label's section fragment, and an absolute memory operand must name a label: otherwise the
+  -- address may be in code (`dataAt`: a data label's least and greatest offset in its fragment,
+  -- and the fragment's least size).
+  let frags := (p.sections.zip (sectionRegions p)).filterMap fun (s, rs) =>
+    if rs.isNone then some (placed s.items) else none
+  let dataAt : Std.HashMap Label (Int × Int × Int) := frags.foldl (init := {}) fun m (its, n) =>
+    its.foldl (init := m) fun m (it, lo, hi) => match it with
+      | .kraken (.label l) => m.insert l (lo, hi, n)
+      | _ => m
+  let inside := fun (k : Int) ((lo, hi, n) : Int × Int × Int) => 0 ≤ lo + k && hi + k < n
+  let stays := fun (here : Option (Int × Int × Int)) (size : Int) (number : Bool) (e : ConstExpr) =>
+    match target? size e with
+    | none => false
+    | some none => number
+    | some (some (a, k)) => k == 0 || match a with
+      | .dot => here.any (inside k)
+      | .label l => (dataAt[l]?.map (inside k)).getD true
+      | .sym _ => true
+  let wordsStay := frags.all fun (its, n) => its.all fun (it, lo, hi) => match it with
+    | .kraken (.word w e) => stays (some (lo, hi, n)) w true e
+    | _ => true
+  let instrsStay := p.sections.all fun s => s.items.all fun it => match it with
+    | .kraken (.instr i) => (X86.instrConsts i).all fun (c, e) => match c with
+      | .branch | .disp => true
+      | .absMem => stays none 0 false e
+      | .rip => match e with
+        | .sub t .after_current_instruction => stays none 0 true t
+        | _ => true
+      | _ => stays none 0 true e
+    | _ => true
+  let refuseAll := refuseAll || !wordsStay || !instrsStay
+  -- An indirect `jmp` or `call` may enter any region, from a caller that is not an ABI call.
+  let indirect := regions.any fun r => r.items.any fun it => match it with
+    | .kraken (.instr i) => isIndirect i
+    | _ => false
   let entered := uses.foldl (init := regions.map fun _ => false) fun arr (site, u) =>
     match u with
     | .call l => match regionOf[l]? with
@@ -351,7 +474,7 @@ def analyse (p : Program x86_64) : Analysis :=
     | some s => s.binding != .local && s.type == .function
     | none => false
   let abiRet := regions.zipIdx.map fun (r, n) =>
-    r.clean && !entered[n]! && (r.entry.map globalFn).getD false
+    !indirect && r.clean && !entered[n]! && (r.entry.map globalFn).getD false
   let abiCallee := fun (l : Label) => match syms[l]? with
     | some s => s.definition.isNone || (s.binding != .local && s.type == .function)
     | none => !defined.contains l
