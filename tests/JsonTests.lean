@@ -266,6 +266,14 @@ def failures : List String := Id.run do
       (Interface.branchRangeErrors (back 125 .W32)).isEmpty &&
       Interface.branchRangeErrors (back 126 .W32) matches [.branchRange _ _ (some 129)] do
     out := out ++ ["backward jrcxz bound"]
+  -- `check` and the link checker share the sizes (`instrMaxSize`): a `jrcxz` over 124 zero bytes
+  -- and a `jecxz` (3 bytes) reaches 127 bytes ahead, which `as` accepts.
+  let overJecxz : Program x86_64 :=
+    { symbols := [], sections := [{ name := .text, items := [.kraken (.instr (reg .W64 (.jrcxz ".Lt"))),
+        .zero 124, .kraken (.instr (reg .W64 (.jrcxz ".Lt") (aw := .W32))), .kraken (.label ".Lt"),
+        .kraken (.instr (reg .W64 .ret))] }] }
+  unless check {} overJecxz matches .ok _ do
+    out := out ++ [s!"jrcxz over a jecxz refused"]
   -- Explicit landing pads are always required, defined in code or not.
   let dataOnly : Program x86_64 :=
     { symbols := [], sections := [{ name := .rodata, items := [.kraken (.label ".Ld"), .zero 1] }] }
@@ -318,12 +326,36 @@ def failures : List String := Id.run do
   unless (decodeError "{\"format\": \"lean-x86-64-asm\", \"arch\": \"x86_64\"}").any
       (·.startsWith "missing field \"version\"") do
     out := out ++ ["missing version"]
-  -- Determinism: building the same program twice gives the same text, JSON and assembly.
-  for (a, b) in [(poolProgram true loads, poolProgram true loads),
-                 (switchProgram .rel .endbr switches, switchProgram .rel .endbr switches)] do
-    unless a.print == b.print && a.toJsonString.toOption == b.toJsonString.toOption &&
-        (emit {} a).toOption == (emit {} b).toOption do
-      out := out ++ ["determinism"]
+  -- Equivalent programs built by different paths give the same assembly, and an independently
+  -- written expected text. (Determinism across processes is `tests/json/run.py`'s, which runs
+  -- the CLI twice per case and compares the outputs byte for byte.)
+  -- 1. A program and its text round trip (`toJsonString`, then `fromJsonString`: Lean core's
+  --    printer and parser, outside `fromJson_toJson`) emit the same, non-empty assembly.
+  for (name, a) in [("pool", poolProgram true loads), ("switch", switchProgram .rel .endbr switches)] do
+    match emit {} a, a.toJsonString.toOption.bind (Program.fromJsonString · |>.toOption) with
+    | .ok t, some b =>
+      unless !t.isEmpty && (emit {} b).toOption == some t do
+        out := out ++ [s!"{name}: the text round trip emits different assembly"]
+    | _, _ => out := out ++ [s!"{name}: emit or the text round trip failed"]
+  -- 2. The same small function written two ways (fields in another order, `1.0` for `1`,
+  --    whitespace) emits exactly the expected text.
+  let tinyA := "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"x86_64\", " ++
+    "\"symbols\": [{\"name\": \"f\", \"binding\": \"global\", \"type\": \"function\", " ++
+    "\"definition\": {\"atLabel\": {\"size\": {\"untilLabel\": \".Lend\"}}}}], " ++
+    "\"sections\": [{\"name\": \".text\", \"items\": [{\"label\": \"f\"}, " ++
+    "{\"instr\": {\"op\": \"mov\", \"size\": 64, \"dst\": \"rax\", \"src\": {\"imm\": 1}}}, " ++
+    "{\"instr\": {\"op\": \"ret\", \"size\": 64}}, {\"label\": \".Lend\"}]}]}"
+  let tinyB := "{ \"sections\": [ { \"items\": [ {\"label\":\"f\"},\n" ++
+    "{\"instr\":{\"src\":{\"imm\":1.0},\"dst\":\"rax\",\"size\":64,\"op\":\"mov\"}},\n" ++
+    "{\"instr\":{\"size\":64.0,\"op\":\"ret\"}}, {\"label\":\".Lend\"} ], \"name\": \".text\" } ],\n" ++
+    "\"symbols\": [ {\"definition\": {\"atLabel\": {\"size\": {\"untilLabel\": \".Lend\"}}}, " ++
+    "\"type\": \"function\", \"binding\": \"global\", \"name\": \"f\"} ],\n" ++
+    "\"arch\": \"x86_64\", \"version\": 1.0, \"format\": \"lean-x86-64-asm\" }"
+  let tinyExpected := "\t.globl f\n\t.type f, @function\n\t.section .text,\"ax\",@progbits\nf:\n" ++
+    "\tmovq $1, %rax\n\tret\n.Lend:\n\t.size f, .Lend-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
+  for (name, src) in [("tinyA", tinyA), ("tinyB", tinyB)] do
+    unless (emitJson {} src).toOption == some tinyExpected do
+      out := out ++ [s!"{name}: {emitJson {} src |>.toOption}"]
   -- Pool labels follow first use; duplicates share the first label; the pool's entries are in
   -- interning order.
   let (labels, pool) := Pool.internAll {} (loads.map (·.c))
