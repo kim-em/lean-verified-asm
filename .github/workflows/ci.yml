@@ -159,7 +159,7 @@ jobs:
 
       - name: Audit theorem dependencies
         run: |
-          lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep ElfTests ElfOut ElfOutChecked
+          lake build audit statements tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep ElfTests ElfOut ElfOutChecked
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
           lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
@@ -182,6 +182,7 @@ jobs:
           lake exe audit ElfTests ElfOut ElfOutChecked
           lake exe audit DispSweep
           lake exe audit Audit
+          lake exe audit Statements
 
       - name: Audit sources for forbidden constructs
         run: scripts/audit_source.py

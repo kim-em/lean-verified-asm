@@ -26,6 +26,16 @@ root = "Audit"
 srcDir = "scripts"
 supportInterpreter = true
 
+[[lean_lib]]
+name = "Statements"
+srcDir = "scripts"
+
+[[lean_exe]]
+name = "statements"
+root = "Statements"
+srcDir = "scripts"
+supportInterpreter = true
+
 [[lean_exe]]
 name = "tests"
 root = "Tests"
