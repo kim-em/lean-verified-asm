@@ -27,7 +27,9 @@
  *     such page, the case runs once more on a fresh stack with that page made a guard page
  *     (PROT_NONE): the guard must fault before any page below it has been touched, so the
  *     stack is touched in order, a page at a time, as probing requires;
- *   - oversized dynamic allocations (gen_ovf0, gen_ovf1) trap before moving %rsp;
+ *   - oversized dynamic allocations (gen_ovf0, gen_ovf1) trap before moving %rsp; any other
+ *     trap than the generated in-line ones (xorl %eax, %eax; ud2) stops the driver with a
+ *     failure;
  *   - the function returns with %rsp as before the call (trampoline), also when it returns
  *     with dynamic blocks still allocated (the generator's live cases).
  */
@@ -162,7 +164,8 @@ static void on_sigill(int sig, siginfo_t *info, void *uctx) {
   ucontext_t *uc = uctx;
   /* The stack the handler actually runs on, from the address of a local. */
   char here;
-  int on_alt = &here >= altstack && &here < altstack + sizeof altstack;
+  uintptr_t h = (uintptr_t)&here, alt = (uintptr_t)altstack;
+  int on_alt = h >= alt && h < alt + sizeof altstack;
   if (on_alt != expect_alt) {
     printf("case %d: SIGILL handler ran on the %s stack, expected the %s one\n", cur_case,
            on_alt ? "alternate" : "interrupted", expect_alt ? "alternate" : "interrupted");
@@ -177,6 +180,17 @@ static void on_sigill(int sig, siginfo_t *info, void *uctx) {
       failures++;
     }
     siglongjmp(ovf_jmp, 1);
+  }
+  /* Only the generated in-line traps (`xorl %eax, %eax; ud2`, bytes 31 c0 0f 0b) resume.
+     Any other ud2 (dynAlloc's overflow trap, say) must not fire outside the overflow checks:
+     it is a failure, and the run stops there rather than resume. check_cfi.py models the same
+     rule (no fall-through after another ud2). */
+  const unsigned char *pc = (const unsigned char *)uc->uc_mcontext.gregs[REG_RIP];
+  if (!(pc[-2] == 0x31 && pc[-1] == 0xc0 && pc[0] == 0x0f && pc[1] == 0x0b)) {
+    printf("case %d: unexpected trap (not an in-line harness trap) at %p\n", cur_case,
+           (void *)pc);
+    fflush(stdout);
+    _exit(1);
   }
   trap_count++;
   check_unwind("a trap");

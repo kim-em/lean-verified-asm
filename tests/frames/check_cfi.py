@@ -20,7 +20,12 @@ frame code uses (push, pop, mov, lea, add, sub, and, neg, jumps, call, ret, ud2)
 invalidates every tracked word it may overlap; when its address is unknown, that is every
 word. A write to a register it does not model makes the register unknown and its entry value
 lost. Subtractions are taken not to wrap: the generated code checks for borrows (`jb`) where
-it matters, and the paths that would wrap trap.
+it matters, and the paths that would wrap trap. Only stack words at or above `%rsp`'s upper
+bound survive a step (a signal may write below `%rsp`), and across a call only those above the
+callee's stack-argument area too (the driver's `frames_helper{n}` takes n stack arguments;
+any other callee forgets every word). `ud2` falls through only after `xorl %eax, %eax`, the
+harness's in-line trap, which is the one the driver resumes from; any other `ud2` stops the
+driver.
 
 Usage: check_cfi.py EXECUTABLE
 """
@@ -92,9 +97,12 @@ class State:
     forgotten at every call. Globals are not on the stack, so stores to them leave `mem` alone.
     """
 
-    def __init__(self, regs, holds, mem, glob=None):
+    def __init__(self, regs, holds, mem, glob=None, borrow=False):
         self.regs, self.holds, self.mem = regs, holds, mem
         self.glob = glob if glob is not None else {}
+        # The last instruction was a subtraction that certainly borrowed (so a following `jb`
+        # is certainly taken).
+        self.borrow = borrow
 
     @property
     def rsp(self):
@@ -105,7 +113,8 @@ class State:
         return exact(self.regs.get("rbp"))
 
     def copy(self):
-        return State(dict(self.regs), set(self.holds), dict(self.mem), dict(self.glob))
+        return State(dict(self.regs), set(self.holds), dict(self.mem), dict(self.glob),
+                     self.borrow)
 
     def join(self, other):
         regs = {r: val_join(self.regs.get(r), other.regs.get(r)) for r in GPRS}
@@ -119,11 +128,11 @@ class State:
                 if j is not None:
                     mem[k] = ("val", j)
         glob = {k: v for k, v in self.glob.items() if other.glob.get(k) == v}
-        return State(regs, self.holds & other.holds, mem, glob)
+        return State(regs, self.holds & other.holds, mem, glob, self.borrow and other.borrow)
 
     def same(self, other):
-        return (self.regs, self.holds, self.mem, self.glob) == (
-            other.regs, other.holds, other.mem, other.glob)
+        return (self.regs, self.holds, self.mem, self.glob, self.borrow) == (
+            other.regs, other.holds, other.mem, other.glob, other.borrow)
 
 
 RA = "return address"
@@ -164,11 +173,12 @@ def disassemble(exe):
         if m:
             text = m.group(3)
             ops = text.split("#")[0].strip()
-            # A %rip-relative operand naming a symbol: `sym(%rip)`, so stores to the C globals
-            # can be tracked by name.
-            sym = re.search(r"#\s*[0-9a-f]+ <([\w.]+)>", text)
-            if sym and "(%rip)" in ops:
-                ops = re.sub(r"-?(?:0x)?[0-9a-f]*\(%rip\)", sym.group(1) + "(%rip)", ops)
+            # A %rip-relative operand: `@ADDR(%rip)`, with the effective address from objdump's
+            # comment, so stores to C globals can be tracked by address. Without the comment
+            # the operand stays as it is (an unknown global address).
+            eff = re.search(r"#\s*([0-9a-f]+) <", text)
+            if eff and "(%rip)" in ops:
+                ops = re.sub(r"-?(?:0x)?[0-9a-f]*\(%rip\)", "@" + eff.group(1) + "(%rip)", ops)
             funcs[cur].append((int(m.group(1), 16), m.group(2), ops))
     return funcs
 
@@ -316,13 +326,50 @@ def signed64(v):
 def step(st, mnem, ops, errors, where):
     """Apply one instruction to the state (in place). Returns False after ret/jmp.
 
-    Words certainly below the stack pointer are dead (a signal handler may overwrite them),
-    so they are dropped."""
+    Words that may be below the stack pointer are dead (a signal handler may overwrite them),
+    so only words at or above its upper bound are kept (none, if that is unknown)."""
+    st.borrow = False
     falls = step_raw(st, mnem, ops, errors, where)
-    sp = st.regs.get("rsp")
-    if sp is not None and sp[0] == "cfa" and sp[1] != -INF:
-        st.mem = {w: r for w, r in st.mem.items() if w >= sp[1]}
+    keep_above(st, 0)
     return falls
+
+
+def keep_above(st, extra):
+    """Keep only the tracked words at or above `%rsp`'s upper bound plus `extra` bytes."""
+    sp = st.regs.get("rsp")
+    if sp is None or sp[0] != "cfa" or sp[2] == INF:
+        st.mem = {}
+    else:
+        st.mem = {w: r for w, r in st.mem.items() if w >= sp[2] + extra}
+
+
+def freeze(st, v):
+    """A value as stored: a `dist` value (relative to the current `%rsp`) becomes a plain
+    interval, since the stored copy does not follow later `%rsp` changes."""
+    if v is None or v[0] != "dist":
+        return v
+    sp = st.regs.get("rsp")
+    if sp is None or sp[0] != "cfa":
+        return None
+    return ("abs", sp[1] + v[1], sp[2] + v[2])
+
+
+def operand_width(mnem, base, ops_l):
+    """The width of a memory access: from the suffix, else from a register operand (8 when
+    unknown, which over-approximates the bytes a store may touch)."""
+    if base != mnem:
+        return {"b": 1, "w": 2, "l": 4, "q": 8}.get(mnem[-1], 8)
+    for op in ops_l:
+        name = op.lstrip("%")
+        if op.startswith("%") and name in FULL:
+            if name == FULL[name]:
+                return 8
+            if name.startswith("e") or name.endswith("d"):
+                return 4
+            if name.endswith("w") or len(name) == 2 and name[1] in "xpi":
+                return 2
+            return 1
+    return 8
 
 
 def store(st, addr, width, what):
@@ -368,7 +415,8 @@ def step_raw(st, mnem, ops, errors, where):
     def address(op):
         """The abstract address of a memory operand; None if unknown, "global" for %rip."""
         if op.endswith("(%rip)"):
-            return ("global", op[:-len("(%rip)")])
+            key = op[:-len("(%rip)")]
+            return ("global", int(key[1:], 16) if key.startswith("@") else None)
         m = mem_operand(op)
         if m is None:
             return None
@@ -392,7 +440,8 @@ def step_raw(st, mnem, ops, errors, where):
             return True
         set_rsp(st, val_add(sp, -8), -8)
         what = ("entry", reg) if reg in st.holds else (
-            ("val", st.regs[reg]) if st.regs.get(reg) is not None else None)
+            ("val", freeze(st, st.regs[reg])) if freeze(st, st.regs.get(reg)) is not None
+            else None)
         store(st, st.regs["rsp"], 8, what)
         return True
     if mnem.startswith("pop"):
@@ -415,8 +464,17 @@ def step_raw(st, mnem, ops, errors, where):
     if mnem.startswith("jmp"):
         return False
     if mnem.startswith("call"):
-        # The callee returns with %rsp restored and the words at and above it intact (ABI);
-        # it may change the caller-saved registers.
+        # The callee returns with %rsp restored; it pushes the return address below %rsp, may
+        # write its stack arguments (8 * n bytes at %rsp: the driver's frames_helper{n} takes
+        # n), and may change the caller-saved registers and the C globals. Only the words at
+        # or above %rsp's upper bound plus the argument area are known to survive (none for
+        # another callee, whose arguments are unknown).
+        callee = re.search(r"<(\w+)>", ops)
+        m = re.fullmatch(r"frames_helper(\d)", callee.group(1)) if callee else None
+        if m:
+            keep_above(st, 8 * int(m.group(1)))
+        else:
+            st.mem = {}
         for r in CALLER_SAVED:
             st.regs[r] = None
         st.glob.clear()
@@ -429,22 +487,27 @@ def step_raw(st, mnem, ops, errors, where):
     # Memory destinations.
     if "(" in dst:
         a = address(dst)
+        width = operand_width(mnem, base, ops_l)
         if a is not None and a[0] == "global":
-            st.glob.pop(a[1], None)
-            if base == "mov" and src and src.startswith("%") and src[1:] in GPRS and \
-                    st.regs.get(src[1:]) is not None:
-                st.glob[a[1]] = st.regs[src[1:]]
+            # C globals are not on the stack. Forget every tracked global the store may
+            # overlap (all of them for an unknown address), then record an 8-byte value.
+            if a[1] is None:
+                st.glob = {}
+                return True
+            st.glob = {k: v for k, v in st.glob.items() if not (k < a[1] + width and a[1] < k + 8)}
+            if base == "mov" and width == 8 and src and src.startswith("%") and \
+                    src[1:] in GPRS and freeze(st, st.regs.get(src[1:])) is not None:
+                st.glob[a[1]] = freeze(st, st.regs[src[1:]])
             return True
         if base == "or" and src == "$0x0":
             return True  # a probe: the value is unchanged
-        width = {"b": 1, "w": 2, "l": 4}.get(mnem[-1], 8) if base != mnem else 8
         what = None
         if base == "mov" and width == 8 and src and src.startswith("%"):
             r = src[1:]
             if r in st.holds:
                 what = ("entry", r)
-            elif st.regs.get(r) is not None:
-                what = ("val", st.regs[r])
+            elif freeze(st, st.regs.get(r)) is not None:
+                what = ("val", freeze(st, st.regs[r]))
         store(st, a, width, what)
         return True
 
@@ -459,7 +522,7 @@ def step_raw(st, mnem, ops, errors, where):
             if "(" in src:
                 a = address(src)
                 if a is not None and a[0] == "global":
-                    new = st.glob.get(a[1])
+                    new = st.glob.get(a[1]) if a[1] is not None else None
                 elif a is not None and exact(a) is not None:
                     word = st.mem.get(exact(a))
                     if word is not None and word[0] == "val":
@@ -482,6 +545,9 @@ def step_raw(st, mnem, ops, errors, where):
                 if sv[0] == "abs":
                     lo, hi = (sv[1], sv[2]) if sign == 1 else (-sv[2], -sv[1])
                     new = (cur[0], cur[1] + lo, cur[2] + hi)
+                    if base == "sub" and cur[0] == "abs" and cur[1] >= 0 and sv[1] >= 0 \
+                            and new[2] < 0:
+                        st.borrow = True  # a nonnegative minus a larger one: CF is set
                     if reg == "rsp" and sv[1] == sv[2]:
                         set_rsp(st, new, sign * sv[1])
                         st.holds.discard(reg)
@@ -498,8 +564,11 @@ def step_raw(st, mnem, ops, errors, where):
             k = signed64(parse_int(src[1:]))
             if k < 0 and (-k) & (-k - 1) == 0 and cur[0] in ("cfa", "abs"):
                 # Rounding down to a multiple of A = -k (the CFA is 16-aligned, but A may be
-                # larger): the result is in (v - A, v].
-                new = (cur[0], cur[1] - (-k - 1), cur[2])
+                # larger): the result is in (v - A, v], and stays nonnegative for a number.
+                lo = cur[1] - (-k - 1)
+                if cur[0] == "abs" and cur[1] >= 0:
+                    lo = max(lo, 0)
+                new = (cur[0], lo, cur[2])
         elif base == "neg" and cur is not None:
             flip = {"cfa": "neg", "neg": "cfa", "abs": "abs"}.get(cur[0])
             new = None if flip is None else (flip, -cur[2], -cur[1])
@@ -545,10 +614,6 @@ def check_row(st, row, errors, where):
 
 
 
-def step_falls(mnem):
-    return not (mnem.startswith("jmp") or mnem.startswith("ret"))
-
-
 def check_function(name, insns, fdes):
     """Compute the abstract state at every reachable instruction (a forward dataflow
     fixpoint over fall-through and jump edges, joining at merges), then check the unwind
@@ -568,10 +633,12 @@ def check_function(name, insns, fdes):
         _, mnem, ops = insns[i]
         st = states[addr].copy()
         falls = step(st, mnem, ops, [], "")
-        if mnem == "ud2" and i > 0 and not step_falls(insns[i - 1][1]):
-            # An out-of-line trap (reached only by jumps, like dynAlloc's overflow trap) is
-            # never resumed; the harness's handler resumes only after its in-line traps.
+        if mnem == "ud2" and not (i > 0 and insns[i - 1][1:] == ("xor", "%eax,%eax")):
+            # The driver resumes only after the harness's in-line traps (`xorl %eax, %eax;
+            # ud2`); any other ud2 (dynAlloc's overflow trap) stops the run with a failure.
             falls = False
+        if mnem == "jb" and states[addr].borrow:
+            falls = False  # the subtraction before it certainly borrowed
         succs = []
         if falls and i + 1 < len(insns):
             succs.append(insns[i + 1][0])
