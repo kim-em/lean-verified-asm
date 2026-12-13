@@ -129,7 +129,9 @@ jobs:
         # programs through `check` and the checked entry point `peephole`, as `--peephole`
         # does (`LXA_PEEPHOLE=1`: `--peephole`'s configuration; `noabi` for the blocks
         # harness, which checks that the status flags survive a call of a global function,
-        # more than the System V ABI asks). The encoding oracle has no programs to optimise.
+        # more than the System V ABI asks). The encoding oracle has no programs to optimise;
+        # the atomics comparison with gcc (`compare.sh`) checks the generator's text, not a
+        # program's behaviour, so it runs only above.
         run: |
           export LXA_PEEPHOLE=1
           python3 tests/json/run.py
@@ -141,6 +143,8 @@ jobs:
           tests/builtins/run.sh 200 32 1 2
           LXA_PEEPHOLE=noabi tests/blocks/run.sh full 1
           tests/jump-harness.sh quick
+          tests/atomics/run.sh 2000
+          tests/tls/run.sh
           tests/dynstack/run.sh quick
           tests/hardening/run.sh
 

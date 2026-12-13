@@ -2710,7 +2710,9 @@ programs through the checked entry point `peephole`, as `--peephole` does (`LXA_
 `peepholeChecked` and `peepholeItems` in `LeanX86Asm.Interface`; `noabi` for the blocks harness,
 which checks that the status flags survive a call of a global function, more than the ABI asks;
 the data oracle's programs that do not pass the code-model check are left as they are, as
-`--peephole` would not see them, and the link oracle's negative samples likewise), as does
+`--peephole` would not see them, and the link oracle's negative samples likewise; the atomics
+and TLS harnesses too, but not the atomics comparison with gcc, which checks the generator's
+text rather than a program's behaviour), as does
 `tests/json/run.py` (every fixture and generated program again with `--peephole`); CI step
 "Harnesses with --peephole". The jump harness checks each switch sample with its own target
 (CET and its landing pads where it prints the CET note): `off` and `endbr` samples must pass and
