@@ -1,0 +1,32 @@
+{
+  "format": "lean-x86-64-asm",
+  "version": 1,
+  "arch": "x86_64",
+  "symbols": [
+    {"name": "read_global", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Lend"}, "log2Align": 4}}},
+    {"name": "global_value", "type": "object"},
+    {"name": "helper", "type": "function"}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"align": 4},
+      {"label": "read_global"},
+      {"cfi": {"op": "startproc"}},
+      {"instr": {"op": "sub", "size": 64, "dst": "rsp", "src": {"imm": 8}}},
+      {"cfi": {"op": "defCfaOffset", "offset": 16}},
+      {"instr": {"op": "call", "size": 64,
+                 "target": {"rel": ["sub", {"sym": "helper", "modifier": "PLT"}, "after_current_instruction"]}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rax",
+                 "src": {"mem": {"base": "rip",
+                                 "disp": ["sub", {"sym": "global_value", "modifier": "GOTPCREL"},
+                                          "after_current_instruction"]}}}},
+      {"instr": {"op": "mov", "size": 32, "dst": "eax", "src": {"mem": {"base": "rax"}}}},
+      {"instr": {"op": "add", "size": 64, "dst": "rsp", "src": {"imm": 8}}},
+      {"cfi": {"op": "defCfaOffset", "offset": 8}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"cfi": {"op": "endproc"}},
+      {"label": ".Lend"}
+    ]}
+  ]
+}

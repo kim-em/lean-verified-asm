@@ -1,0 +1,6 @@
+{
+  "format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+  "sections": [{"name": ".rodata", "items": [
+    {"zero": 1e-999999999999}
+  ]}]
+}

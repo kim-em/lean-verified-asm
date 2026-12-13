@@ -45,9 +45,9 @@ echo "encoding-oracle: as rejects all $n unencodable samples" | { [ $fail -eq 0 
 
 # Feature-gated and unsupported forms: as accepts them.
 if as --64 --fatal-warnings "$tmp/accepted.s" -o "$tmp/a.o" 2> "$tmp/a.err"; then
-  echo "encoding-oracle: as accepts the feature-gated and unsupported samples"
+  echo "encoding-oracle: as accepts the feature-gated, unsupported and refused samples"
 else
-  echo "FAIL: as rejects feature-gated or unsupported samples:"; cat "$tmp/a.err"; fail=1
+  echo "FAIL: as rejects feature-gated, unsupported or refused samples:"; cat "$tmp/a.err"; fail=1
 fi
 
 [ $fail -eq 0 ] && echo "encoding-oracle ($mode): ok"

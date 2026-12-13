@@ -11,6 +11,8 @@ modules are:
 | `LeanX86Asm.Program.Print` | `Program.print`: GNU `as` source (architecture-neutral) |
 | `LeanX86Asm.Program.X86` | `x86_64 : Arch`: AT&T rendering, operand-form checks, modifier data words |
 | `LeanX86Asm.Program.Check` | `Program.check`: structural errors (architecture-neutral) |
+| `LeanX86Asm.Json.Program` | the JSON format: `Program.toJson`, `Program.fromJson` (see *JSON*) |
+| `LeanX86Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see *The phase-safe API*) |
 
 Everything is in the `LeanX86Asm` namespace (names in `LeanX86Asm.Names`). Instructions,
 registers, operands and constant expressions are Kraken's (`Instr`, `Operand`, `AddrExpr`,
@@ -33,10 +35,10 @@ information and CFI. The symbol table says, for each symbol, its binding, visibi
 how (or whether) it is defined here. Labels and symbols are related by name: a symbol defined
 here "at a label" is defined at the label item of the same name.
 
-The intended pipeline is: build a `Program x86_64`, run `Program.check` (an empty list means
-structurally well formed), then `Program.print` and assemble the text with GNU `as`. The
-phase-safe API (`check` returning a `CheckedProgram`, consumed by `print`) and the JSON
-encoding come in milestone 7.
+The pipeline is: build a `Program x86_64` (in Lean, or as JSON: see *JSON*), run `check`
+for a `Target` (which runs every checker and returns a `CheckedProgram`), then `print` it and
+assemble the text with GNU `as`; `emit` does both, and the `lean-x86asm` CLI does the same from
+a JSON file (see *The phase-safe API* and *The CLI*).
 
 ## Architectures
 
@@ -47,6 +49,8 @@ structure Arch where
   label : Kraken.Label → Const              -- the constant naming a label
   instrRefs : Instr → List Kraken.Label     -- every name an instruction refers to
   instrModRefs : Instr → List (Kraken.Label × Bool)  -- names under a modifier, and whether it is TLS
+  instrPltRefs : Instr → List (Kraken.Label × Bool)  -- names under `@PLT`, and whether in a direct `jmp`
+  instrPlainRefs : Instr → List Kraken.Label  -- plain references, one per occurrence (no modifier, no difference)
   instrDiffs : Instr → List (Kraken.Label × Kraken.Label)  -- label differences `a - b` in operands
   maxInstrSize : Nat                        -- bound on an instruction's length (15 on x86-64)
   instrIssues : Instr → List FormIssue      -- why printInstr would be unfaithful (empty: fine)
@@ -324,8 +328,14 @@ satisfies:
   Instructions only in code sections (`instrOutsideCode`); `.loc` only in allocated code
   sections (`locOutsideCode`), and consumed there: `as` attaches a pending `.loc` to the next
   instruction in program order, across section switches, so that instruction is in an allocated
-  code section too (`locConsumedOutsideCode`); naming a file of `files` (`badLocFile`), with line below `2^31`
-  and column below `2^32` (`badLocLine`; `as` reads lines as signed and truncates columns);
+  code section too (`locConsumedOutsideCode`). Every `.loc` is consumed by an instruction
+  (`locNotConsumed`): a `.loc` after the last instruction is dropped silently, and a second
+  `.loc` before the next instruction makes `as` emit the pending row at the second directive's
+  address, which padding or a section switch in between moves away from any instruction (two
+  consecutive `.loc`s are rejected too, though their rows share the instruction's address);
+  naming a file of `files` (`badLocFile`), with line from 1 and below `2^31`
+  and column below `2^32` (`badLocLine`; `as` silently emits no row for line 0, even in
+  allocated code, reads lines as signed and truncates columns);
   CFI only in code sections (`cfiOutsideCode`). Alignments are at most `2^16` (`maxLog2Align`;
   `alignTooLarge`); `.zero` counts are below `2^63` (`zeroTooLarge`; `as` reads larger counts
   as negative and ignores them). In each
@@ -358,12 +368,17 @@ satisfies:
   (`modifierNotSymbol`) with a plain name (`quotedNameUnderModifier`), of type `tlsObject`
   exactly when the modifier is a TLS one — `@tpoff`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@dtpoff`
   (`modifierSymbolType`; `as` rejects TLS access to other symbols). A name under `@PLT` is a
-  global or weak symbol, undefined or of default visibility (`pltTarget`): for a local symbol
-  `as` emits a section-relative `R_X86_64_PC32` (or resolves it), and it resolves `jmp h@PLT`
-  to a non-default-visibility `h` in the same section. A thread-local name (a label in a TLS
+  global or weak symbol (`pltTarget`): for a local symbol `as` emits a section-relative
+  `R_X86_64_PC32` (or resolves it). For global and weak symbols `as` keeps `R_X86_64_PLT32` in
+  every form (`call`, `(%rip)` operands, indirect jumps, any visibility) except one, which is
+  also `pltTarget`: a direct `jmp h@PLT` to a global, non-weak `h` of hidden, protected or
+  internal visibility defined in the jump's own section (any fragment of it), which `as`
+  resolves. A thread-local name (a label in a TLS
   section, or a `tlsObject` symbol) is referred to only under a TLS modifier or in a label
   difference (`plainTlsReference`; `as` accepts `.quad t` and `movq $t, %rax`, which have no
-  meaning for a per-thread address).
+  meaning for a per-thread address). Each operand is classified on its own
+  (`Arch.instrPlainRefs`): in `movq $t@tpoff, t(%rax)` the displacement is a plain reference
+  (`as` makes it an ordinary `R_X86_64_32S`), whatever the immediate says.
 * **Symbols.** Valid (`invalidSymbolName`), unique (`duplicateSymbol`), not local labels
   (`localLabelSymbol`), not section names (`symbolIsSectionName`); local symbols are defined
   here (`localUndefined`) and have default visibility (`localVisibility`). A symbol defined at
@@ -420,7 +435,8 @@ gap restriction is lifted when the Kraken gap named is fixed on the pinned fork 
 | `leave` is 16- or 64-bit (`leavew`, `leave`) | `leaveWidth` | 7 (fixed; other widths print as rejected spellings) |
 | `cbw`/`cwd` are not 8-bit (printed as the rejected `cbwb`/`cwdb`) | `signExtendWidth` | none (no such instruction) |
 | `notrack` only on indirect branches (`as` rejects it on direct ones) | `notrackDirect` | none (no such instruction) |
-| `@tpoff`/`@dtpoff` only in signed 32-bit fields: displacements at 64-bit address size and immediates of 64-bit operations (`as`: "relocated field and relocation type differ in signedness" for 32-bit ones, operand mismatch for 8/16-bit ones and 8-bit immediates such as shift counts, `bt` indices and AVX selectors) | `modifierField` | none (no such relocation) |
+| `@tpoff`/`@dtpoff` only in signed 32-bit fields: displacements at 64-bit address size (except in a `lea` into a 16- or 32-bit register, which keeps only the low address bits) and immediates of 64-bit operations (`as`: "relocated field and relocation type differ in signedness" for 32-bit ones and narrow `lea`, operand mismatch for 8/16-bit ones and 8-bit immediates such as shift counts, `bt` indices and AVX selectors) | `modifierField` | none (no such relocation) |
+| `@gottpoff`/`@tlsld` not in SSE/AVX instructions nor in the VEX-encoded `mulx`, `shlx`, `shrx`, `sarx`, `rorx` (`as`: "TLS relocation cannot be used with …", since the linker's TLS relaxations rewrite only the general-purpose forms); `@tlsgd`, `@GOTPCREL` and `@PLT` are accepted in every instruction | `modifierInstr` | none (no such relocation) |
 | No `lea` with a segment override (`lea` ignores it; `as` warns that it is ineffectual) | `leaSegment` | none (rejected to keep the printed text equal to the AST) |
 | No `notrack` with a `%fs`/`%gs` override (`notrack` is the `%ds` prefix; `as`: "same type of prefix used twice") | `notrackSegment` | none (not encodable) |
 | No `nopalign` pseudo-instruction: it prints as `.align`, whose fill need not be a no-op; use `Item.align` | `nopAlign` | 8 (`nopalign`) |
@@ -445,18 +461,28 @@ the word). Anything else, such as the sum of two addresses, `after_current_instr
 Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41:
 
 * `call f@PLT` for a local `f` becomes `R_X86_64_PC32` against `f`'s section (or is resolved
-  in the same section); `jmp h@PLT` to a hidden or protected `h` in the same section is
-  resolved, while `call h@PLT` keeps `R_X86_64_PLT32`. A direct `call u` without `@PLT` to an
+  in the same section); `jmp h@PLT` to a global hidden, protected or internal `h` in the same
+  section is resolved (a short `jmp`), while `call h@PLT`, `leaq h@PLT(%rip)`,
+  `jmp *h@PLT(%rip)`, `jmp h@PLT` to such an `h` in another section, and `jmp w@PLT` to a weak
+  `w` of any visibility keep `R_X86_64_PLT32`. A direct `call u` without `@PLT` to an
   undefined `u` is `R_X86_64_PLT32` anyway.
 * `@tpoff`/`@dtpoff` (`R_X86_64_TPOFF32`/`DTPOFF32`, signed) are rejected in 32-bit
-  immediates and 32-bit-address displacements; `@gottpoff`, `@tlsgd`, `@tlsld`, `@GOTPCREL`
-  and `@PLT` are accepted with `%eip`.
+  immediates, 32-bit-address displacements and the displacement of `leal`/`leaw`;
+  `@gottpoff`, `@tlsgd`, `@tlsld`, `@GOTPCREL` and `@PLT` are accepted with `%eip` and in
+  `leal`.
+* `@gottpoff` and `@tlsld` are rejected in every SSE, AVX and AVX-512 instruction and in
+  `mulx`/`shlx`/`shrx`/`sarx`/`rorx`, but accepted in `adcx`/`adox` (legacy encoding) and every
+  other general-purpose instruction; `@tlsgd` is accepted everywhere.
 * An undefined symbol gets `STT_TLS` from `.type …, @tls_object` or from a TLS relocation
   against it; a weak undefined one that nothing refers to is dropped even with `.type`.
 * `.section .text.x,"a"` silently becomes `"ax"`, `.persistent…` with `"a"` becomes `"aw"`,
   and `.ctf` warns about its attributes whatever the flags.
 * A `.file` name ending in `/` gives an empty basename, which ends the DWARF file table.
-* A `.loc` stays pending across section switches until the next instruction.
+* `.loc f 0 c` emits no line row: the instruction it precedes gets none (it stays in the
+  previous row's range).
+* A `.loc` stays pending across section switches until the next instruction. A second `.loc`
+  emits the pending row at its own address (after `.p2align` padding, or at the current offset
+  of the section it is in), and a `.loc` with no later instruction is dropped.
 * `addr32 nop` is two bytes; `lea %fs:8(%rax), %rax` warns that the override is ineffectual;
   `notrack` with `%fs`/`%gs` is "same type of prefix used twice".
 
@@ -498,8 +524,12 @@ low 2 GiB. It is one option per program. `LeanX86Asm/Program/CodeModel.lean` has
 and the checker rules.
 
 **Preemptibility.** `Symbol.preemptible cm s`: a non-local symbol of default visibility that is
-undefined here (under every code model), or defined here under `pic`. A definition elsewhere may
-take its place (ELF symbol interposition). `CodeModel.preemptibleName cm syms l` looks `l` up in
+undefined here or common (`.comm`) under every code model, or defined here under `pic`. A
+definition elsewhere may take its place (ELF symbol interposition). A common symbol counts
+because GNU `ld` lets a shared library's definition win over an executable's `.comm`: a direct
+reference then needs an `R_X86_64_COPY`, and fails to link ("copy relocation against
+non-copyable protected symbol") when that definition is protected, while a GOT load links in
+both cases. `CodeModel.preemptibleName cm syms l` looks `l` up in
 the symbol table; a name that is not there (a `.L…` label) is not preemptible. The backend
 supplies binding, visibility and definedness; preemptibility is always computed here.
 
@@ -517,23 +547,37 @@ register `dst`) produce Kraken directives (`Code`; `Emit.items` wraps them as pr
 |---|---|---|---|
 | data or function address | `movq s@GOTPCREL(%rip), %dst` | `movq $s, %dst` (`R_X86_64_32S`) | `leaq s(%rip), %dst` |
 | data load | GOT address, then `movq (%dst), %dst` | `movq s, %dst` | `movq s(%rip), %dst` |
-| call | `call s@PLT` | `call s` | `call s` |
+| call | `call *s@GOTPCREL(%rip)` | `call s` | `call s` |
 
-Preemptible symbols go through the GOT and PLT under every code model, `nonPic` included.
-Unlike GCC's position-dependent code, nothing relies on copy relocations or canonical PLT
-addresses, so every reference to a symbol, from any module, binds to the same definition.
+Preemptible symbols go through the GOT under every code model, `nonPic` included. Unlike GCC's
+position-dependent code, nothing relies on copy relocations or canonical PLT addresses, so every
+reference to a symbol, from any module, binds to the same definition. Calls go through the GOT
+too (as with GCC's `-fno-plt`): for an absent undefined weak function the slot holds 0, which
+is what the link model's binding says, while `ld` resolves `call w@PLT` to an absent hidden
+weak `w` to the image base (image-relative address 0, with no PLT entry or dynamic
+relocation). `ld` relaxes `call *s@GOTPCREL(%rip)` to a direct call when `s` binds locally.
 
 **Thread-local storage.** `CodeModel.tlsModel cm pre iePic` follows PLAN.md:
 
 * local-exec, for non-preemptible symbols under `nonPic` and `pie`:
   `movq %fs:0, %dst; leaq s@tpoff(%dst), %dst`;
 * initial-exec, for preemptible symbols under `nonPic` and `pie`, and under `pic` only with the
-  `iePic` opt-in (it needs static TLS space): `movq %fs:0, %dst; addq s@gottpoff(%rip), %dst`;
+  `iePic` opt-in (it needs static TLS space): `movq s@gottpoff(%rip), %dst; addq %fs:0, %dst`.
+  `ld` relaxes the `movq` to `movq $s@tpoff, %dst` when `s` is the executable's own; the
+  `addq` is a real addition either way, so the flags after the sequence (those of the `addq`)
+  do not depend on where `s` is defined. The more common `movq %fs:0, %dst; addq
+  s@gottpoff(%rip), %dst` does not have that property: `ld` may rewrite that `addq` to a
+  `lea`, which leaves the flags unchanged;
 * general-dynamic, for preemptible symbols under `pic`: `.byte 0x66; leaq s@tlsgd(%rip),
   %rdi; .byte 0x66, 0x66, 0x48; call __tls_get_addr@PLT`, the psABI's padded 16-byte sequence,
   which the linker may relax;
 * local-dynamic, for non-preemptible symbols under `pic`: `leaq s@tlsld(%rip), %rdi;
   call __tls_get_addr@PLT; leaq s@dtpoff(%rax), %rax`.
+
+An undefined weak thread-local symbol is not supported: under `pic` the emitters choose
+general-dynamic, which the checker rejects for it (`tlsModel`), and initial-exec is rejected
+for it everywhere. Without a definition there is no TLS module and offset; a general-dynamic
+accessor returned `0x1` with GNU `ld` and glibc, neither null nor a usable address.
 
 `CodeModel.tlsAddr` emits them. The dynamic ones leave the address in `%rax`
 (`Emit.tlsResult`). They are calls: they clobber the caller-saved registers, need a 16-byte
@@ -545,18 +589,54 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
 
 * `preemptibleDirect`, `nullableDirect`: a reference to an indirect (preemptible or nullable)
   symbol goes through `@GOTPCREL` or `@PLT` (or a TLS modifier). The one exception is an
-  absolute 64-bit word in a writable, non-TLS section, which becomes a symbolic dynamic
-  relocation. This rejects direct PC-relative references and absolute immediates, and also
-  same-section `sym - .` words and label differences `sym - .Lx` (also when `.Lx` labels the
-  word itself), which `as` resolves to the local definition.
+  absolute 64-bit word in an allocated, writable, non-TLS section, which becomes a symbolic
+  dynamic relocation (in a non-allocated section the loader cannot apply it: `ld` stores 0
+  in a shared library, and fails on an import in an executable). This rejects direct
+  PC-relative references and absolute immediates, and also same-section `sym - .` words and
+  label differences with `sym` as either operand (`sym - .Lx`, also when `.Lx` labels the word
+  itself, and `.Lx - sym`), which `as` resolves to the local definition. `@PLT` to an
+  undefined weak symbol is `nullableDirect` too.
 * `narrowReference`: a relocated field is at least 4 bytes. Exempt are the references `as`
   resolves itself (`Ref.resolvedByAs`): PC-relative ones to a direct label of their own
   section, which in an instruction must not be a global or weak symbol. `as` keeps a
   relocation against a global even in its own section, so `jrcxz g` to a global `g` gets an
-  `R_X86_64_PC8`, which fails to link once `g` is out of reach.
-* `replaceableFolded`: no same-section `w - .` word or label difference `w - .Lx` for a weak
-  `w`. `as` folds them, but a strong definition in another object may replace `w` at static
-  link time. A local label at the same place still names the weak storage itself.
+  `R_X86_64_PC8`, which fails to link once `g` is out of reach. A narrow branch `as` resolves
+  must also fit: `as` rejects `jrcxz .Lf` over 128 bytes ("value of 128 too large for field of
+  1 byte"; 127 is accepted). The checker accepts it only when `.Lf` is in the same list of
+  items and the largest distance the items in between allow fits the signed field
+  (`narrowInRange`: instructions count `instrMaxSize`, 15 bytes except a `jrcxz` 2 and a
+  `jecxz` 3, the branch itself included for a backward one; alignments `2 ^ k − 1`). It over-rejects branches that are in range but whose
+  bound is not, and branches to a label in another fragment of the same section, or across an
+  alignment beyond `maxLog2Align` (an unbounded span; `Program.check` rejects such alignments
+  anyway). The bounds are cumulative per section fragment (`cumBounds`), and the symbol table
+  is indexed once per check (`SymIndex`), so the check is linear in the program size (the link
+  oracle times 16000 adjacent branches, each with its own symbol declaration). For data words the
+  structural checker already bounds the displacement by the section size.
+* `foldedOutOfRange`: a label difference `a - b` that `as` folds into an instruction field (an
+  immediate or displacement) must provably fit it: by the cumulative bounds when both labels
+  are in one fragment (with the sign their order gives), else by their section's size bound.
+  `as` rejects `shlq $.Lb-.La, %rax` with the labels 256 bytes apart ("value of 256 too large
+  for field of 1 byte"; 255 is accepted). A negative difference is checked against the signed
+  range, an over-rejection for unsigned fields (`as` accepts down to `−255` in one byte). In
+  the 8-bit immediates of shifts, `bt` and similar (`Ctx.imm8`) the difference must be provably
+  non-negative, that is, both labels in one fragment with the minuend at or after the
+  subtrahend, or adjacent in that fragment (nothing of nonzero size between them, so the
+  difference is 0 in either order; labels in different fragments of the section are rejected
+  even when only empty fragments separate them, an over-rejection): when the labels precede the instruction `as` knows the value while parsing and
+  rejects a negative one ("operand type mismatch for `shl`", also `sar` and `bt`), while with
+  the labels after it `as` accepts it. Negative or unknown-sign differences there are rejected in
+  either order (an over-rejection for the forward case and for `rol`/`ror`, which accept them).
+  Folded data words are the structural checker's (`wordOutOfRange`).
+* `replaceableFolded`: no same-section `w - .` word or label difference `w - .Lx` or `.Lx - w`
+  for a weak `w`. `as` folds them, but a strong definition in another object may replace `w`
+  at static link time (with a strong `w` in a second object, `.quad .Lobj - w` kept its folded
+  `+8` while the actual difference became `−16`). A local label at the same place still names
+  the weak storage itself.
+* `mergeFolded`: no folded reference into a mergeable (`SHF_MERGE`) section: a label difference
+  with either label in one, or a PC-relative reference `as` resolves within one. `ld` merges
+  equal entries and suffixes, so the labels need not move together: a difference of labels on
+  `"abc"` and `"bc"` in `.rodata.str1.1` is folded to `−4`, but after suffix merging the
+  pointers differ by `−1`. Relocated references into them are fine (`ld` maps the offset).
 * `eipReference`: no symbolic `(%eip)` operand under `pie` and `pic`. The CPU truncates the
   address to 32 bits, which is wrong once the image is mapped above 4 GiB.
 * `absoluteInPic`: under `pie` and `pic`, an absolute reference (`R_X86_64_32`, `_32S`, `_64`)
@@ -568,18 +648,26 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
 * `tlsModel`: `@tpoff` only on non-preemptible symbols and not under `pic`; `@gottpoff` not
   under `pic` without `iePic`, and never for an undefined weak symbol (initial-exec needs a
   real static TLS allocation: `ld` emits a symbol-less `R_X86_64_TPOFF64` and the loader
-  fails); `@tlsld` and `@dtpoff` only on non-preemptible symbols (the local-dynamic sequence
-  finds this module's block, so it would miss an interposed definition); `@dtpoff` in code only
-  under `pic` (in an executable `ld` rewrites it to the offset from the thread pointer).
-* `gottpoffForm`: `@gottpoff` only in `movq s@gottpoff(%rip), %r64` and
-  `addq s@gottpoff(%rip), %r64`. In an executable `ld` relaxes initial-exec to local-exec, and
-  fails on any other instruction ("TLS transition from R_X86_64_GOTTPOFF to R_X86_64_TPOFF32
-  failed").
+  fails), nor `@tlsgd` (see above); `@tlsld` only under `pic`: in an executable `ld` relaxes
+  the local-dynamic call to a thread-pointer load but leaves `@dtpoff` data words
+  module-relative, so `t@dtpoff` added to the result is wrong (this also matches the model
+  selection of PLAN.md); `@tlsld` and `@dtpoff` only on non-preemptible symbols (the
+  local-dynamic sequence finds this module's block, so it would miss an interposed definition);
+  `@dtpoff` in code only under `pic` (in an executable `ld` rewrites it to the offset from the
+  thread pointer), and as a data word only in a non-executable section: in an executable
+  section `ld` writes the thread-pointer offset into a `.long t@dtpoff` (the module offset in
+  `.data`), and fails on a `.quad t@dtpoff` there even for a shared library (a BFD assertion).
+* `gottpoffForm`: `@gottpoff` only in `movq s@gottpoff(%rip), %r64`. In an executable `ld`
+  relaxes initial-exec to local-exec, and fails on most other instructions ("TLS transition
+  from R_X86_64_GOTTPOFF to R_X86_64_TPOFF32 failed"); it can relax
+  `addq s@gottpoff(%rip), %r64` too, but possibly to a `lea`, which does not set the flags, so
+  that form is rejected (fail closed; the emitters do not use it).
 * `tlsSequence`: `@tlsgd` and `@tlsld` only in the exact general- and local-dynamic sequences
   above, and never in data.
 * `pltOutsideBranch`: `@PLT` only as the target of a direct `call` or `jmp`.
   `leaq f@PLT(%rip), %r` links, but gives the PLT entry's address rather than the function's.
-  `pltAddend`: and without addend (`f@PLT+1` jumps into the stub).
+  `pltAddend`: and without addend (`f@PLT+1` jumps into the stub). The emitters use `@PLT` only
+  for `__tls_get_addr`.
 
 `@GOTPCREL` is allowed under every model.
 
@@ -593,8 +681,9 @@ At positions where `checkCodeModel` already reports an error, `checkLink` does n
 
 **Tests.** `tests/LinkTests.lean` has unit tests of access selection, the emitted text and the
 checker rules. It also checks that the checker's relocation kinds (`Ref.kind?`) agree with the
-encoder's fixups. The link oracle (`tests/link-oracle.sh`) assembles a sample program per code
-model (`tests/LinkSample.lean`) that reaches undefined, global, hidden, local and hidden
+encoder's fixups (including `R_X86_64_32`, not `_32S`, for the displacement of a `lea` into a
+16- or 32-bit register, which `as` treats as unsigned). The link oracle (`tests/link-oracle.sh`) assembles a sample program per code
+model (`tests/LinkSample.lean`) that reaches undefined, global, hidden, local, common and hidden
 undefined weak data, functions and thread-local symbols by every reference kind. It links them with
 `gcc -no-pie`, with `gcc -pie -Wl,-z,text`, and as a shared library with
 `gcc -shared -Wl,-z,text` plus a PIE harness that interposes the library's global data,
@@ -602,10 +691,26 @@ function and thread-local symbols. The same is done for a shared library built w
 (initial-exec TLS), whose `R_X86_64_TPOFF64` GOT relocations must survive linking, so the
 harness reads thread-pointer offsets the loader filled in. It checks that no output has
 `TEXTREL` and runs the harnesses, which compare every access with what C computes (interposed
-definitions win under `pic`; the weak symbol's address is 0). It also checks that each negative
-sample, which the checker rejects, fails to link: absolute references in PIE/PIC, a direct
-reference to a preemptible or undefined weak symbol, `jrcxz` to a global symbol out of reach,
-and `leaq s@gottpoff(%rip)` in a PIE.
+definitions win under `pic`; the weak symbol's address is 0). The two executables are also linked
+against a provider shared library that defines their imports (and a protected definition of the
+common symbol), with the harnesses compiled `-fPIC`: the oracle checks that there is no
+`R_X86_64_COPY`, that the imports keep their dynamic relocations (`R_X86_64_GLOB_DAT` or
+`R_X86_64_64` for data and functions, `R_X86_64_TPOFF64` for initial-exec TLS), and runs them.
+(With the harness defining the imports, `ld` relaxes those accesses to local forms.) It also
+checks that each negative sample, which the checker rejects, fails to link: absolute
+references in PIE/PIC, a direct reference to a preemptible or undefined weak symbol, `jrcxz` to
+a global symbol out of reach, `leaq s@gottpoff(%rip)` in a PIE, and a `.quad t@dtpoff` in code.
+Two assembler fixtures: folded `bt` immediates in both section orders (`btFixtures`: `as`
+rejects `btq $.La-.Lb, %rax` with a negative difference only when the labels precede it, the
+checker in both orders, and both accept a positive one), and the return address after a GOT
+call that `ld` relaxes (`retAddr`: the callee compares the pushed address with the label after
+the call; it matches with `ld`'s default and with `-z call-nop=prefix-addr`, and the script
+checks that `suffix-nop` gives exactly the one-byte-early address, harness exit status 3; the
+`bt` rejection must be `as`'s exit status 1 with "operand type mismatch for `bt'"). `tests/link-mutations.py` disables each code-model rule in turn and checks that a `LinkTests`
+guard fails (run nightly). It counts a mutation as caught only when Lake exits normally with
+status 1 reporting only guard failures, and as surviving only when the build succeeds; a signal,
+another exit status, any other error, or a failing unmutated build is a build failure, which
+also fails the script.
 
 **PIC and interposition harness.** `tests/pic-harness.sh [quick|long] [SEED]` (generator
 `tests/PicHarness.lean`) tests generated shared libraries against GCC-compiled code. Per
@@ -628,7 +733,13 @@ runs variant 0 and 5 random variants; long mode, nightly, runs 60 random ones.
 All libraries are linked with `-Wl,-z,text`. `main.c` is built three ways: a `-fno-pie
 -no-pie` and a `-fPIE -pie` executable linked against `libint.so`, `libgen.so` and `liboth.so`
 in that order, and a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`
-(`RTLD_NOW`, local). Each runs with lazy and with eager (`LD_BIND_NOW`) binding. The checks:
+(`RTLD_LAZY`, local, so that `LD_BIND_NOW` decides its binding too). Each runs with lazy and
+with eager (`LD_BIND_NOW`) binding. In the `dlopen` PIE a probe checks which one happened:
+`libgen.so` also contains `lx_lazy_probe`, which calls the preemptible `lx_late` through its
+PLT; the program `dlopen`s `liblate.so`, which defines `lx_late` too, with `RTLD_GLOBAL` before
+the first call, so a lazily bound slot reaches `liblate.so`'s definition and an eagerly bound
+one the library's own (each run is told which to expect; forcing eager binding in the lazy
+run, by `RTLD_NOW` or `LD_BIND_NOW`, fails it). The checks:
 
 * no output has `TEXTREL` (`readelf -d`), and the executables need `libint.so` before
   `libgen.so`;
@@ -681,7 +792,9 @@ theorems against it.
   are all this one definition's;
 * `got`: each name's GOT slot;
 * `plt`: the target of each name's `R_X86_64_PLT32`, its PLT entry (or the local definition
-  when the linker binds the call locally);
+  when the linker binds the call locally). The PLT is only the contract for a name present at
+  run time; for an absent hidden weak name `ld` resolves the call to the image base, which is
+  why the checker rejects `@PLT` on undefined weak names;
 * the thread pointer `tp` and, per symbol, the `gottpoff` slot and the `tlsgd`/`tlsld` GOT
   pairs, and each module's TLS block in this thread (`tlsBlock`).
 
@@ -696,7 +809,7 @@ for the thread-local object (`interpose_tlsAddr`).
 
 **Kraken.** `LinkModel.resolver : SymbolResolver` gives Kraken the modifier values. `@GOTPCREL`
 is the GOT slot. `@PLT` is the bound definition: a PLT call reaches the possibly interposed
-target, and the stub's own indirection is not modelled. The TLS modifiers are the offsets and
+target (for a name present at run time), and the stub's own indirection is not modelled. The TLS modifiers are the offsets and
 slots above. Code is specified with `Kraken.Executable.withResolver` (`LinkedFragmentSpec`).
 Kraken resolves plain labels only within its program, so a direct access is run at the start
 of a link unit `code ++ rest`. `Link.Runs R code rest P Q` is that form; with `rest = []` it
@@ -722,13 +835,25 @@ is register `r`'s value) hold under `Wf` and the loader assumptions:
 * `dataAddr_correct` and `funcAddr_correct`: for every code model, the emitted code leaves
   `bind sym` in `dst`;
 * `dataLoad_correct`: the code loads the 64 bits at `bind sym`;
-* `call_correct`: the code pushes the return address and jumps to `bind sym`;
+* `call_correct`: the code jumps to `bind sym` (through the GOT slot for an indirect `sym`),
+  with `%rsp` decremented by 8, the return address (`ret`, the address after the call) in the
+  8 bytes at the new `%rsp` (`retBytes ret`), and the rest of memory as it was (the frame
+  `Rest`, and the GOT slot). The return address assumes `ld`'s call relaxation keeps the call
+  at the end of the six bytes: when `sym` binds locally `ld` rewrites
+  `call *sym@GOTPCREL(%rip)` to a five-byte direct call plus one byte of padding, chosen by
+  `-z call-nop=…`. Supported: only `prefix-addr` (`addr32 call`, the x86-64 default). Not
+  supported: `suffix-nop` and `suffix-BYTE` (`call; nop`), where the pushed address is one byte
+  before `ret`, and `prefix-BYTE`, since `ld` writes any requested byte without checking it
+  (`prefix-0x2e` gives a harmless `cs call`, but `prefix-0xf0` gives `lock call`, which
+  faults); probed with GNU `ld` 2.41;
 * `tlsAddr_static_correct`: whenever the TLS model is static (local-exec or initial-exec:
   under `nonPic` and `pie`, `tlsModel_exec`, and under `pic` with `iePic`), the code leaves the
-  symbol's address in this thread, `tlsAddr sym`, in `dst`.
+  symbol's address in this thread, `tlsAddr sym`, in `dst`. It is stated for the sequence of the
+  model's own classification of `sym` (`M.pre sym`), so local-exec is never certified for an
+  indirect symbol.
 
 They follow from one theorem per sequence, each proved for all 16 registers by `cases` (`absAddr_runs`, `ripAddr_runs`, `gotAddr_runs`,
-`absLoad_runs`, `ripLoad_runs`, `gotLoad_runs`, `directCall_runs`, `pltCall_runs`,
+`absLoad_runs`, `ripLoad_runs`, `gotLoad_runs`, `directCall_runs`, `gotCall_runs`,
 `localExec_runs`, `initialExec_runs`) and from `Wf.bind_local` for the direct ones.
 
 General- and local-dynamic TLS are proved at the call boundary, in `Link/Tls.lean` (see
@@ -750,8 +875,8 @@ The link oracle runs both.
 * `LinkModel.SmallModel` is the small-model assumption. The direct names' bindings, the PLT
   entries, the GOT slots and the patched fields lie in one window of `2 ^ 31 − 2a` bytes, which
   starts at `a` under `nonPic`. An indirect name's binding may be anywhere canonical: a
-  small-model executable may call a DSO function mapped far away, since only its PLT entry
-  need be in reach. Addends are at most `a`, and TLS offsets are within `2 ^ 31 − a` of zero.
+  small-model executable may call a DSO function mapped far away, since only its GOT slot
+  (or PLT entry) need be in reach. Addends are at most `a`, and TLS offsets are within `2 ^ 31 − a` of zero.
 * `Fixup.value_ok`: under the small model, every fixup of an allowed kind resolves without
   overflow to exactly `S + A − P` (or `S + A`).
 
@@ -1047,6 +1172,13 @@ or DF.
   32-bit range;
 * unrolled forms: a scratch register that is `%rsp` or the base register of an operand (for a
   set, only with an immediate fill, since a register fill uses no scratch register);
+* unrolled forms of more than `maxUnrolled` = 4096 bytes (possible only with `repThreshold`
+  raised above 4096): the move and instruction lists are built by non-tail recursion, one stack
+  frame per move, so a much larger unrolled request could exhaust the stack while the program
+  is built. The limit does not switch forms (`useRep` depends only on `repThreshold`): a request
+  above 4096 bytes is accepted only if its threshold already selects the rep form, and is
+  otherwise rejected (e.g. 4097 bytes with `repThreshold := 8192`); an accepted unrolled request
+  is at most 4096 bytes (`CopyArgs.ok_unrolled_le`, `SetArgs.ok_unrolled_le`);
 * rep copy: a destination based on `%rsi` when the source setup writes `%rsi` (that is, the
   source is not `0(%rsi)`);
 * rep set: a fill in `%rdi` when the destination setup writes `%rdi`.
@@ -1091,8 +1223,11 @@ theorem SetArgs.spec (h : a.ok = true) [WellFormedLayout a.prog] (g : SetGhost) 
 `Addr.val a s` is `%base + disp` in `s`. The separating conjunction makes the source and
 destination disjoint, so overlapping copies (`memmove`) are outside the contract. Adjacent
 operands are fine and the harness runs them. The DF-clear precondition holds at every call
-and return under the System V ABI. Memory outside the operands (`R`) is unchanged, and
-`Clobbers.Agree` says every register outside the clobbers, the flags and DF are unchanged.
+and return under the System V ABI. Memory outside the operands satisfies the same frame
+predicate `R` before and after (the contracts preserve `R`; they do not by themselves equate
+the two memory fragments, e.g. `R := fun _ => True` says nothing about their contents). A
+caller states byte-for-byte preservation by instantiating `R` with equality to a concrete
+fragment (`R := Eq m`). `Clobbers.Agree` says every register outside the clobbers, the flags and DF are unchanged.
 
 **Tests.** The unit tests (`tests/BlockTests.lean`) cover the move lists and their tiling for
 every `n < 600` and alignment up to 16, the exact text of sample sequences, the clobbers,
@@ -1151,8 +1286,12 @@ at the block's actual addresses in the unit (those of `lv`): `RipFits target nex
 address of the end of the instruction: exactly the linker's `R_X86_64_PC32` check in
 `Fixup.value`/`RelocKind.range`, `LeanX86Asm.Link.Range`, for a displacement that ends its
 instruction), and `AbsFits a` for an absolute address held in a sign-extended 32-bit
-displacement (`R_X86_64_32S`). The proofs do not use these conditions; they are in the
-contracts so that a contract only covers layouts the assembler and linker can encode.
+displacement (`R_X86_64_32S`). The proofs do not use these conditions. They check field
+ranges at the addresses `lv` supplies, not that `lv` matches the emitted instruction sizes or
+can be realised by an assembler (a `WellFormedLayout` may give one `endbr64` `0x7fffffff`
+bytes, as in `tests/LinkTests.lean`). The range guarantee is therefore conditional: when `lv`
+is the layout of the actually encoded unit, every reference the contract covers fits its
+relocation field.
 
 Memory images are explicit separation conjuncts of the precondition: `DataImage A ds a` is the
 bytes of the data directives `ds` laid out from `a` (a `.byteArray` as its bytes, a `.word n e`
@@ -1192,10 +1331,13 @@ Linked.Chains a b`); clobbers, data, externs and landing pads are unions/appends
 (`Select.xmm`, resolver-free by `rfl`) followed by a constant load (`selectThenLoad`).
 
 **CET landing pads.** `Program.checkLandingPads p pads` (`LeanX86Asm.Program.LandingPads`)
-reports `missingLandingPad l` for each `l ∈ pads` not defined in a code section of `p` with
-`endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
+reports `missingLandingPad l` for each `l ∈ pads` not defined in an allocated code section of
+`p` with `endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
 `.p2align 0` may come between, in the same `Section` entry); a `lock endbr64` does not count
-(`as` rejects it). It indexes every label's first definition in one traversal
+(`as` rejects it). The section test is a conservative policy on the input section's flags
+(`exec` and `alloc`), not a statement about the final mapping: a non-allocated section is
+normally in no load segment, though a linker script could still collect it into an executable
+output section. It indexes every label's first definition in one traversal
 (`Program.padIndex`), so it is linear in the program and the pads. `Program.check` and
 `Program.checkLink` do not know which labels are indirect-branch targets, so a backend emitting
 `Linked` fragments under CET runs this check with the union of their `landingPads`.
@@ -1242,7 +1384,11 @@ through a table of labels; the ghost is the rest of memory.
 * **Theorems.** `Jump.table_jumps` (explicit statement for both forms, every register choice,
   every table length, every position in every unit and every resolver, with `CodeFits` at the
   unit's addresses as a hypothesis), from `Jump.code_runs`, `Jump.abs_runs` and
-  `Jump.rel_runs`.
+  `Jump.rel_runs`. They reach a state whose pc is the case label's address; that an
+  instruction is executable there is a separate premise (`Resolves` can hold for a label on
+  data or at the end of the unit). Only a `Cet.endbr` dispatch (a tracked `jmp`) needs
+  `endbr64` at its targets, which `Program.checkLandingPads` checks; `Cet.notrack` and `Cet.off`
+  dispatches need no pads (their `landingPads` are empty).
 * **Bounds-checked variant.** `tableChecked form cet jt dflt cases r`: `cmpq $n, %idx;
   jae dflt` before the dispatch, with `n = cases.length < 2^31`. Any index is allowed; the next
   pc is `A cases[i]` if `i < n` (unsigned) and `A dflt` otherwise (`CheckedPost`); the flags are
@@ -1562,7 +1708,349 @@ library to be loaded at startup or the loader to have static TLS space for it.
   after the join); no TEXTREL; lazy and eager binding. `Tls.address` must reject an undefined
   weak symbol under every code model, with and without `iePic`.
 
-## Building blocks, encoder, peephole, JSON
+## JSON
 
-TODO (milestones 3, 5–11): each building block's contract, the instruction forms the encoder
-accepts, the observation relation of the peephole pass, and the JSON program format.
+A program can be given as JSON, so that a backend written in any language can target the
+library (through the `lean-x86asm` CLI or `Program.fromJson`). The format mirrors the Lean
+types of this document and Kraken's AST one to one: every constructor has a JSON form and back.
+
+| Module | Contents |
+|---|---|
+| `LeanX86Asm.Json.Basic` | JSON helpers and their lemmas |
+| `LeanX86Asm.Json.X86` | instructions, operands, constants: `X64.encInstr` / `X64.decInstr` |
+| `LeanX86Asm.Json.Program` | `Program.toJson`, `Program.fromJson`, `Program.toJsonString`, `Program.fromJsonString` |
+| `LeanX86Asm.Json.RoundTripX86`, `LeanX86Asm.Json.RoundTrip` | the round-trip theorems |
+| `schema/program.schema.json` | the JSON Schema (draft 2020-12) |
+| `tests/json/` | fixtures (`valid/`, `invalid/`), their expectations (`cases.json`) and the test script `run.py` |
+
+### Versioning
+
+The top-level object is
+
+```json
+{ "format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+  "files": [ … ], "symbols": [ … ], "sections": [ … ] }
+```
+
+`format`, `version` and `arch` are required; `files`, `symbols` and `sections` default to
+empty. The decoder checks `format` and then `version` before anything else, and refuses every
+version other than 1 (`unsupported format version 2: this decoder reads version 1 only`), so a
+file of a later version is never half-read; the schema has `"version": {"const": 1}`. Any change
+that a version-1 decoder would misread gets a new version number. `arch` must be `"x86_64"`.
+
+### Values
+
+* **Integers** are JSON numbers with an integral value, of any size (`3`, `3.0` and `30e-1` are
+  all 3; `1.0000000000000001` is not an integer). Decoders and validators must not round them
+  through floating point: 64-bit values are common (`tests/json/run.py` reads numbers as
+  Python `Decimal`s). A huge exponent is cheap to reject: `0e-999999999999` is 0, and
+  `1e-999999999999` is not an integer, without computing `10 ^ 999999999999`.
+* **The text parser's exponent limit** is separate from these integer semantics, which are
+  `Program.fromJson`'s (on a `Lean.Json` value). The CLI and `fromJsonString` read text with
+  Lean core's `Json.parse`, which refuses a positive exponent above 100000 before the decoder
+  sees the number (`exponent too large`, exit 3), even where the value is a valid integer:
+  `{"zero": 0e100001}` passes the schema as 0 but is refused. Negative exponents have no such
+  limit. Producers should write integers without exponents.
+* **Names** (labels, symbols) are JSON strings, exactly as in `Kraken.Label` (UTF-8). Any
+  string decodes, the empty one included; which names GNU `as` can take (`invalidLabelName`) is
+  `check`'s question, and the schema does not restrict them either.
+* **Constant expressions** (`ConstExpr`):
+
+  | `ConstExpr` | JSON |
+  |---|---|
+  | `int64 i` | `i` (a number in `[-2^63, 2^63)`) |
+  | `label l` | `{"label": "l"}` |
+  | `sym m l` (`l@m`) | `{"sym": "l", "modifier": "GOTPCREL"}`; modifiers `GOTPCREL`, `PLT`, `tpoff`, `gottpoff`, `tlsgd`, `tlsld`, `dtpoff` |
+  | `before_current_instruction`, `after_current_instruction` | those strings |
+  | `add a b`, `sub a b` | `["add", a, b]`, `["sub", a, b]` |
+
+  So `call puts@PLT` is `{"rel": ["sub", {"sym": "puts", "modifier": "PLT"},
+  "after_current_instruction"]}` and `leaq .LC0(%rip), %rdi` has the displacement
+  `["sub", {"label": ".LC0"}, "after_current_instruction"]` (see *x86-64 instruction and data
+  forms* for the shapes the printer accepts).
+* **Registers** are strings without `%`: `rax`…`r15`, `eax`…`r15d`, `ax`…`r15w`,
+  `al`…`r15b` (with `sil`, `dil`, `spl`, `bpl`), `ah`, `bh`, `ch`, `dh`; vector registers
+  `xmm0`…`xmm31`, `ymm0`…, `zmm0`…. A register's width must be the operand's: the decoder
+  rejects `"rax"` in a 32-bit operation.
+* **Addresses** (`AddrExpr`): `{"base": "rbp" | "rip" | null, "index": {"reg": "rcx",
+  "scale": 1 | 2 | 4 | 8} | null, "disp": const, "seg": "fs" | "gs" | null}`; every field is
+  optional (`null`, displacement 0). Base and index registers are 64-bit names; the address size
+  is the instruction's `addrSize`.
+* **Operands**: a register-or-memory operand is a register or `{"mem": address}`; a source
+  operand (`Operand`) is also `{"imm": const}`; a shift count is `"cl"` or `{"imm": const}`; a
+  branch target (`RelRegOrMem`) is `{"rel": const}`, a 64-bit register or `{"mem": address}`.
+
+### Instructions
+
+An instruction is an object whose `op` is the Kraken constructor's name. A regular instruction
+(`Instr.regular`) has `size` (the operation size: 8, 16, 32 or 64, required), `addrSize` (32 or
+64; default 64) and `lock` (default `false`); a vector instruction (`Instr.avx`) has `vsize`
+(128, 256 or 512) and `addrSize` instead. The operands are named fields:
+
+| `op` | fields |
+|---|---|
+| `mov add adc sub sbb and or xor bts btr btc` | `dst` (reg/mem), `src` (operand) |
+| `movsx movzx` | `dst`, `srcSize` (the source width), `src` (reg/mem) |
+| `push` | `src` (operand) |
+| `pop inc dec neg not` | `dst` |
+| `setcc` / `cmovcc` | `cc`, `dst` / `cc`, `dst` (register), `src` |
+| `movs stos` | `rep` (Boolean) |
+| `lea` | `dst` (register), `addr` (address) |
+| `adcx adox tzcnt lzcnt bsf bsr popcnt` | `dst` (register), `src` (reg/mem) |
+| `cmp test bt` | `a` (reg/mem), `b` (operand) |
+| `mul imul1 div idiv` | `src` (reg/mem) |
+| `mulx` | `hi`, `lo` (registers), `src` |
+| `imul` | `dst` (reg/mem or `null`), `src1` (reg/mem), `src2` (operand) |
+| `shl shr sar rol ror rcl rcr` | `dst`, `count` |
+| `shld shrd` | `dst`, `src` (register), `count` |
+| `bswap` | `dst` (register) |
+| `xchg xadd cmpxchg` | `dst` (reg/mem), `src` (register) |
+| `cmpxchg16b` | `addr` |
+| `rorx` / `shlx shrx sarx` | `dst`, `src`, `imm` (const) / `dst`, `src`, `count` (register) |
+| `jcc` / `jrcxz` | `cc`, `target` (a label name) / `target` |
+| `jmp call` | `target` (branch target), `notrack` (default `false`) |
+| `nop` / `nopalign` / `prefetch` | `length` / `alignment`, `pad` (or `null`) / `hint` (`t0 t1 t2 nta`), `addr` |
+| `leave cbw cwd cld std ret ud2 hlt endbr64 mfence` | none |
+| `movups movaps movapd movdqu movdqa movss movsd andps andpd andnps andnpd orps orpd xorps xorpd addps subps paddd pand pandn por pxor pshufb` and the `v…`/`sha256…` moves | `dst`, `src` (vector register or memory) |
+| `pshufd palignr pblendw vprord vpsrld` | `dst`, `src`, `imm` |
+| `movIn vmovIn` / `movOut vmovOut` | `srcSize`, `dst` (vector register), `src` (reg/mem) / `dstSize`, `dst` (reg/mem), `src` (vector register) |
+| `movq vmovq` | `dst`, `src` (vector registers) |
+| `vpaddd vpshufb vpermi2q vpermi2d` / `vpternlogd` / `vshufps vinserti64x4` | `dst`, `src1`, `src2` / `dst`, `src2`, `src3`, `imm` / `dst`, `src1`, `src2`, `imm` |
+| `vzeroupper` | none |
+
+Condition codes are Kraken's names: `o no c nc z nz be a s ns p np l ge le g`. Example:
+
+```json
+{"op": "mov", "size": 32, "dst": {"mem": {"base": "rbp", "disp": -4}}, "src": {"imm": 7}}
+```
+
+is `movl $7, -4(%rbp)`. Everything the AST can express can be written, including forms the
+checker rejects (AVX, unencodable operands); the decoder checks only what the types need.
+
+### Items, sections, symbols
+
+Each item is an object with exactly one field, naming its kind:
+
+| JSON | `Item` |
+|---|---|
+| `{"instr": instruction}` | `kraken (.instr i)` |
+| `{"label": "l"}` | `kraken (.label l)` |
+| `{"bytes": [0, 255, …]}` | `kraken (.byteArray b)` |
+| `{"word": {"size": n, "value": const}}` | `kraken (.word n e)` |
+| `{"zero": n}`, `{"align": k}` | `zero n`, `align k` (`2^k` bytes) |
+| `{"loc": {"file": f, "line": l, "column": c}}` | `loc f l c` (`column` defaults to 0) |
+| `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has) |
+| `{"int": {"size": n, "value": v}}` | `Item.int n v` (`v` must fit; 1, 2, 4 or 8 bytes) |
+| `{"float32": bits}`, `{"float64": bits}` | `Item.float32Bits`, `Item.float64Bits` (the IEEE bit pattern as an unsigned integer) |
+| `{"string": "s"}`, `{"cstring": "s"}` | `Item.bytes` of the UTF-8 bytes, `Item.cstring` (with a NUL) |
+
+The last five are input shorthands: `int`, floats and strings are bytes in the program, so
+`Program.toJson` writes them as `bytes`.
+
+A section is `{"name": n, "items": [ … ]}`, where `n` is the ELF name of a standard section
+(`".text"`, `".data"`, `".rodata"`, `".rodata.str1.1"`, `".rodata.cst8"`, `".rodata.cst16"`,
+`".bss"`, `".tdata"`, `".tbss"`) or `{"custom": "name", "flags": {"alloc": true, "write": false,
+"exec": false, "merge": false, "strings": false, "tls": false, "entsize": 0, "nobits": false}}`
+(every flag optional, with these defaults).
+
+A symbol is `{"name": "f", "binding": "local" | "global" | "weak", "visibility": "default" |
+"protected" | "hidden" | "internal", "type": "function" | "object" | "tls_object" | "notype",
+"definition": d}`, with the `Symbol` defaults (global, default, notype, undefined) for omitted
+fields, and `d` one of `null` (undefined), `{"atLabel": {"size": {"bytes": n} | {"untilLabel":
+"l"}, "log2Align": k}}` (`log2Align` defaults to 0) and `{"common": {"size": n, "align": a}}`.
+`files` is the list of source file names for `.loc` (numbered from 1).
+
+`tests/json/valid/hello.json` is a complete example (a `main` calling `puts@PLT`).
+
+### Decoding, strictness and errors
+
+`Program.fromJson : Json → Except String (Program x86_64)` and
+`Program.fromJsonString : String → Except String (Program x86_64)`. Unknown fields are errors,
+so a misspelt optional field is never silently ignored. Errors name the place, as a path:
+`sections[0].items[1].instr(mov).dst: "rax" is not a 32-bit general-purpose register`.
+
+The decoder checks only what the Lean types need: field types, names of registers of the right
+width, integers in range, known enumerations. It does **not** check that the program makes
+sense: symbol resolution, operand legality, encodability, code-model rules and everything else
+are `check`'s job, and decoded programs go through the same `check` as programs built in Lean.
+
+### Encoding and the round trip
+
+`Program.toJson : Program x86_64 → Json` writes every field (no shorthands, data as `bytes`),
+and `Program.toJsonString : Program x86_64 → Except String String` pretty-prints it with object
+keys in sorted order, so equal programs give byte-identical text. Lean's JSON parser reads at
+most `JsonFmt.maxNesting` (10000) levels of nested arrays and objects, so `toJsonString`
+refuses a program nested deeper (only a data word with a constant expression thousands of
+operators deep can be) rather than print text `fromJsonString` cannot read back; `lake test`
+checks a program at exactly the limit round trips and one level more is refused.
+
+**Theorem** `LeanX86Asm.JsonFmt.fromJson_toJson : Program.fromJson p.toJson = .ok p`, for every
+program `p` (built from `X64.decInstr_encInstr` for every instruction, `X64.decConst_enc`,
+`X64.decAddr_enc`, …). This is at the level of `Lean.Json` values; Lean core's JSON printer and
+parser (the text layer) are trusted and tested: `lake test` checks
+`fromJsonString (toJsonString p)` on generated programs covering every `Operation` and
+`AvxOperation` constructor, every item, CFI directive, symbol and section form, the encoding
+oracle's instruction instances and the building blocks' sample programs.
+
+### The schema
+
+`schema/program.schema.json` (JSON Schema draft 2020-12) describes the same format, shorthands
+included, and the same local constraints as the decoder where JSON Schema can say them (an
+`int` item's size is 1, 2, 4 or 8, with the value range of that size). It cannot express
+register widths, symbol resolution or operand legality; those are the decoder's and the
+checker's. CI validates (with Python's `jsonschema`) every fixture and
+every generated program against it, and runs the Lean decoder and checker on every fixture
+(`tests/json/run.py`): the valid fixtures must pass both, and each invalid one must fail with
+its expected error, whether the schema catches it or only the decoder or checker can.
+
+## The phase-safe API
+
+`LeanX86Asm.Interface`:
+
+```lean
+structure Target where
+  codeModel : CodeModel := .nonPic       -- --pie, --pic
+  features : FeatureSet := []           -- --features=
+  cet : Bool := false                    -- --cet
+  landingPads : List Kraken.Label := []  -- tracked indirect branch targets (Linked.landingPads)
+  iePic : Bool := false                  -- initial-exec TLS allowed in a shared library
+  stackProtector : Bool := false         -- --stack-protector: refused (milestone 11)
+
+def check : Target → Program x86_64 → Except (Array Error) CheckedProgram
+def print : CheckedProgram → String
+def emit : Target → Program x86_64 → Except (Array Error) String   -- check, then print
+def emitJson : Target → String → Except (Array String) String       -- decode, check, print
+```
+
+`check` runs every checker, reusing them as they are, and reports all errors
+(`Error.program` for a `CheckError` with its position, `Error.instr` for an instruction,
+`Error.branchRange`, `Error.unsupported`):
+
+1. `Program.check` (structural);
+2. `checkInstr t.features` on every instruction (encodable, CPU features enabled);
+3. `Interface.branchRangeErrors`, short branches: `jrcxz` has only an 8-bit displacement (unlike
+   `jmp`/`jcc`, which `as` relaxes to the near form when needed), and `as` rejects one whose
+   target is out of reach. The distance to a target in the same section entry is bounded from
+   above, counting every item in between at its largest size (`instrMaxSize`, shared with the
+   link checker: an instruction as 15 bytes, the architectural maximum, whatever form `as`
+   picks, a `jrcxz` 2 and a `jecxz` 3; data exactly; `.p2align k` as `2 ^ k - 1`
+   bytes, the alignment capped at `maxLog2Align`; the `jrcxz` itself at its own 2 bytes, 3 for
+   `jecxz`), and must be at most 127 bytes
+   forward from the end of the `jrcxz` or 128 back. A target in another entry of the same
+   section has no bound and is refused; one in another section is `checkLink`'s
+   (`narrowReference`);
+4. `Program.checkLink t.codeModel t.iePic` (code-model rules and emitted relocations);
+5. under `cet`, `Program.checkLandingPads` for `Target.cetLandingPads`, below;
+6. `stackProtector` is refused: there is no stack protector before milestone 11, and emitting
+   unprotected code for a protected target would be wrong.
+
+**CET landing pads.** Under `cet` the output declares IBT, so every place a tracked
+(non-`notrack`) indirect `jmp` or `call` can reach must start with `endbr64`. **The guarantee
+is syntactic and limited**: the checker does not follow values through registers and memory.
+It refuses the specific address forms listed below, and requires `endbr64` at the address-taken
+labels and exported symbols of code sections. **Of the inferred targets, only labels defined
+in this program's executable sections are checked** (explicit `Target.landingPads` entries are
+always required: one that is undefined or not in a code section gives `missingLandingPad`): a
+reference to an external symbol, with or without an addend
+(`.quad ext+4`, `ext+4(%rip)`), is the other object's business and is not checked, and neither
+is a destination loaded from run-time state or a jump-table dispatch that does not add the
+table base (see the end of this section). The IBT note means the program passed these checks,
+not that it is IBT-compatible at run time.
+
+First, a code address must be formed by naming its label (`Interface.unnamedCodeAddresses`,
+`Error.unnamedCodeAddress`). Refused under `cet`:
+
+* a `%rip`-relative operand with a literal displacement (`7(%rip)`);
+* `label + k` with `k ≠ 0` for a label of a code section, in an instruction operand or an
+  absolute data word (`.Lt+4(%rip)`, `.quad .Lt+4`);
+* a PC-relative data word `l + k - .` to a code label (`k = 0` included), unless it is exactly
+  `k` bytes past the last label `L` before it with only data, zero-size items and `.p2align 0` in
+  between (it is then `l - L`, the jump-table entry form `Jump.table` writes);
+* a tracked indirect `jmp`/`call` through a numeric absolute address (`jmp *0x1000`; a
+  `%fs:`/`%gs:`-relative slot is not one).
+
+**Assumption: a jump-table word `l - L` is dispatched as `L + word`**, so it reaches `l`. The
+checker cannot verify the dispatch code of a program given as JSON; a dispatch that added the
+word's own address instead would reach `l + k`, which is not checked. `Jump.table` dispatches
+satisfy the assumption by construction (its proved contract, `Jump.table_jumps`: the dispatch
+jumps to the indexed label). **Not covered:** a destination loaded from run-time state (a
+`%fs:`/`%gs:`-relative callback slot, a function pointer stored at run time) names no label, so
+no landing pad is checked for it. `CheckedProgram.namedCodeAddresses` states exactly the
+syntactic property (`unnamedCodeAddresses = []`), not that every tracked destination is
+covered.
+
+Integer constants are not taken for addresses: code that makes a code address from a number,
+or by arithmetic on an address (`lea .La(%rip), %rax; add $16, %rax`), is outside the check.
+Then a landing pad is required at every label of a code section that could be a target
+(`Target.cetLandingPads`):
+
+* `landingPads`: labels the caller knows its tracked branches reach (none from the CLI);
+* every global or weak symbol defined at a label of a code section (another object may branch
+  to it indirectly);
+* every label of a code section whose address the program takes: named by a data word, or by
+  an instruction other than as a direct `call`/`jmp`/`jcc`/`jrcxz` target.
+
+This over-approximates. The cases of a jump table are address-taken, so under `cet` they need
+`endbr64` even when the dispatch is `notrack`: use `Jump.Cet.endbr` tables, or `Cet.notrack`
+without `--cet`.
+
+`CheckedProgram` has a private constructor and carries the proof that `checkErrors` found
+nothing, so `print` can only be given a checked program. Its lemmas: `wellFormed`
+(`program.check = []`), `checkLink` (so `Program.relocs_ok` applies), `instr_ok` (every
+instruction passes `checkInstr`), `branchRange`, `landingPads`, `namedCodeAddresses`,
+`noStackProtector`; `check_ok_iff` and
+`check_ok` relate `check` to `checkErrors`. `print c` is `c.program.print { cet := c.target.cet }`.
+`encodeObject` (direct ELF output) is milestone 12.
+
+**Determinism.** Decoding, checking and printing are pure functions of the input and the
+target (the printer walks the program's lists in order), so the same program gives
+byte-identical output; constant-pool labels are `.LCP<i>` in first-interning order, and a repeated constant
+reuses its first label. `lake test` checks both (building the same pool and switch programs
+twice), and `tests/json/run.py` runs the CLI twice on every fixture and generated program and
+compares the outputs byte for byte.
+
+**Debug line information.** `Item.loc f l c` before an instruction, with `files`, prints
+`.file n "name"` and `.loc f l c`; `as` turns them into the DWARF line table. The fixture
+`tests/json/valid/debug_lines.json` (two functions, from `src/a/util.c` and `src/b/util.c`: the
+same basename in different directories, and every `.loc` with a nonzero column) is assembled,
+and `run.py` decodes the line program from `readelf --debug-dump=rawline` and checks that the
+row in effect at every instruction's address (`objdump -d`) has the full path (directory and
+name), line and column of the last `.loc` before it.
+
+## The CLI
+
+```
+lean-x86asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
+            [--stack-protector] [--peephole] [--emit=asm|obj]
+```
+
+reads a JSON program, checks it for the target the options describe (`check`), and writes the
+GNU `as` source (`print`). Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`)
+and `cx16`. `--peephole` (milestone 9), `--emit=obj` (milestone 12) and `--stack-protector`
+(milestone 11) are parsed and refused with "not yet supported"; `--emit=asm` is the default.
+The CLI's target has no `landingPads`; under `--cet` the address-taken code labels must be
+landing pads (see "CET landing pads").
+
+| Exit code | Meaning |
+|---|---|
+| 0 | success: the output is written |
+| 1 | bad command line, or the input cannot be read |
+| 2 | an option that is not supported yet |
+| 3 | not UTF-8, not valid JSON, or not a valid program (including an unknown format version) |
+| 4 | the checker rejects the program (every error is printed, with its position) |
+| 5 | the output cannot be written (a failed write or flush, e.g. to `/dev/full`) |
+
+The output is opened only after `check` succeeds, so on exit codes 1–4 it is not touched. It is
+then written as by any ordinary writer (following symbolic links, truncating an existing file
+and keeping its permissions; `/dev/stdout` and pipes work), flushed explicitly, and every write
+and the flush are checked: any failure is exit 5. **On exit 5 the output may be truncated or
+partly written and must not be used.** A file-size limit (`ulimit -f`) gives exit 5 when
+`SIGXFSZ` is ignored; under the default disposition the kernel terminates the process with
+`SIGXFSZ`, as for any Unix program. `tests/cli-smoke.sh` checks the exit codes, and
+`tests/json/run.py` runs the CLI on every fixture and assembles its output, and checks exit 5
+with `/dev/full` and under a file-size limit with `SIGXFSZ` ignored.
+
+## Encoder, peephole
+
+TODO (milestones 3, 9): the instruction forms the encoder accepts (see `docs/ENCODING.md`
+meanwhile) and the observation relation of the peephole pass.

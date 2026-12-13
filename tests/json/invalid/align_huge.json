@@ -1,0 +1,8 @@
+{
+  "format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+  "sections": [{"name": ".text", "items": [
+    {"label": ".La"},
+    {"instr": {"op": "jrcxz", "size": 64, "target": ".La"}},
+    {"align": 10000001}
+  ]}]
+}

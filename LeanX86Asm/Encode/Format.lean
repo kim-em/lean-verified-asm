@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Encode.Basic
 
@@ -114,14 +114,16 @@ def Field.bytes : Field → List UInt8
 
 /-- The fixup of a field at byte `off` of an instruction of `len` bytes. A PC-relative value
 `s + k - start` is `s + (k + off) - P`, and `s + k - end` is `s + (k - (len - off)) - P`,
-where `P = start + off` is the field's address. -/
+where `P = start + off` is the field's address. The addend is reduced to the signed 64-bit range
+of an ELF64 RELA addend after this adjustment (the linker computes modulo `2^64`), as GNU `as`
+does: `call f@PLT-0x8000000000000000` gets the addend `0x7ffffffffffffffc`. -/
 def Field.fixups (off len : Nat) : Field → List Fixup
   | .sym kind s k anchor =>
     let adj : Int := match anchor with
       | Option.none => 0
       | some .start => off
       | some .finish => (off : Int) - len
-    [{ offset := off, kind, symbol := s, addend := k + adj }]
+    [{ offset := off, kind, symbol := s, addend := signed 64 (k + adj) }]
   | _ => []
 
 /-- An encoded instruction in structured form. -/

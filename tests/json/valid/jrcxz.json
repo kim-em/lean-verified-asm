@@ -1,0 +1,16 @@
+{
+  "format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+  "symbols": [{"name": "f", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lend"}}}}],
+  "sections": [{"name": ".text", "items": [
+    {"label": "f"},
+    {"label": ".Lback"},
+    {"zero": 113},
+    {"instr": {"op": "jrcxz", "size": 64, "target": ".Lback"}},
+    {"instr": {"op": "jrcxz", "size": 64, "target": ".Lout"}},
+    {"zero": 112},
+    {"instr": {"op": "ret", "size": 64}},
+    {"label": ".Lout"},
+    {"instr": {"op": "ret", "size": 64}},
+    {"label": ".Lend"}
+  ]}]
+}

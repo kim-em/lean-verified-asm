@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Encode.Encode
 
@@ -45,8 +45,15 @@ below `2^n`, so it is either an unsigned or a negated `n`-bit value and its low 
 meant (the range GNU `as` accepts; it warns that it shortens anything wider). -/
 def fitsNarrow (n : Nat) (v : Int) : Bool := -2 ^ n < v ∧ v < 2 ^ n
 
-/-- A constant immediate of kind `k`, checked against the range GNU `as` accepts for its field
-and made canonical: `(-2^w, 2^w)` for a `w`-bit operand-size immediate (`w < 64`; the 64-bit
+/-- Whether a constant is a `w`-bit operand-size immediate: a signed or an unsigned `w`-bit
+value, `[-2^(w-1), 2^w)`. GNU `as` also accepts the negated values `(-2^w, -2^(w-1))` (keeping
+the low `w` bits), but picks the field width from the value as written, so it encodes
+`addl $-4294967295, %r15d` (which is `$1`) with an `imm32` where the canonical value takes an
+`imm8`: a different length. They are refused, so our length is `as`'s. -/
+def fitsImm (w : Nat) (v : Int) : Bool := -2 ^ (w - 1) ≤ v ∧ v < 2 ^ w
+
+/-- A constant immediate of kind `k`, checked against its field's range and made canonical:
+`[-2^(w-1), 2^w)` for a `w`-bit operand-size immediate (`fitsImm`; `w < 64`, the 64-bit
 ranges depend on the encoding, so `encodeNorm` checks them), `[0, 255]` for a count, and
 `[-128, 255]` for a selector (`sel`, the `pshufd` order). Symbolic immediates are left to their
 relocation. -/
@@ -56,8 +63,8 @@ def lowerImm (k : ImmKind) (e : ConstExpr) (sel := false) : Except EncodeError V
     match k with
     | .opsize .W64 | .rel => return .const v
     | .opsize w =>
-      if fitsNarrow w.bits v then return .const (k.canon v)
-      else throw (.immOutOfRange v (1 - 2 ^ w.bits) (2 ^ w.bits - 1))
+      if fitsImm w.bits v then return .const (k.canon v)
+      else throw (.immOutOfRange v (-2 ^ (w.bits - 1)) (2 ^ w.bits - 1))
     | .u8 =>
       let lo : Int := if sel then -128 else 0
       if lo ≤ v ∧ v ≤ 255 then return .const (k.canon v) else throw (.immOutOfRange v lo 255)

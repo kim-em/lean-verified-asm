@@ -1,0 +1,10 @@
+{
+  "format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+  "symbols": [{"name": "f", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lend"}}}}],
+  "sections": [{"name": ".text", "items": [
+    {"label": "f"},
+    {"instr": {"op": "nop", "size": 64, "length": 1}},
+    {"instr": {"op": "ret", "size": 64}},
+    {"label": ".Lend"}
+  ]}]
+}

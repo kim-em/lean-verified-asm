@@ -1,30 +1,108 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm
 
-open LeanX86Asm.Cli
+open LeanX86Asm LeanX86Asm.Cli
 
-/-- Entry point of `lean-x86asm`. The pipeline is not implemented yet: the stub
-validates the command line and the input file's presence, then stops. -/
-def main (args : List String) : IO UInt32 := do
+/-!
+# `lean-x86asm`
+
+```
+lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
+            [--stack-protector] [--peephole] [--emit=asm|obj]
+```
+
+Reads a program in the JSON format (`docs/ASM.md`, "JSON"), checks it for the target the
+options describe (`LeanX86Asm.check`), and writes GNU `as` source (`LeanX86Asm.print`).
+
+Exit codes (`ExitCode`):
+
+* 0: success; the output file is written;
+* 1: bad command line, or the input cannot be read;
+* 2: an option that is not supported yet (`--peephole`, `--emit=obj`, `--stack-protector`);
+* 3: the input is not UTF-8, not valid JSON, or not a valid program (including an unknown
+  format version);
+* 4: the program is rejected by the checker; every error is printed;
+* 5: the output cannot be written (including a failed flush, e.g. to `/dev/full`).
+
+The output file is opened only once the program has passed `check`: on exit codes 1–4 it is
+not touched. It is then written like any ordinary writer does (following symbolic links,
+truncating, keeping an existing file's permissions), flushed explicitly, and every write and the
+flush are checked (`writeOutput`): any failure, e.g. `/dev/full` or a full disk, is exit 5.
+**On exit 5 the output file may be truncated or partly written and must not be used.** Under a
+file-size limit (`ulimit -f`) the write fails with exit 5 when `SIGXFSZ` is ignored; under the
+default disposition the kernel terminates the process with `SIGXFSZ` instead, as for any Unix
+program.
+-/
+
+/-- The exit codes of `lean-x86asm`. -/
+inductive ExitCode where
+  | ok | usage | unsupported | badInput | rejected | writeFailed
+
+def ExitCode.toUInt32 : ExitCode → UInt32
+  | .ok => 0 | .usage => 1 | .unsupported => 2 | .badInput => 3 | .rejected => 4
+  | .writeFailed => 5
+
+/-- The options that are parsed but not supported yet, with why. -/
+def unsupportedOptions (o : Options) : List String :=
+  (if o.peephole then ["--peephole: the peephole pass is milestone 9"] else []) ++
+  (if o.emit == .obj then ["--emit=obj: direct ELF output is milestone 12"] else []) ++
+  (if o.stackProtector then ["--stack-protector: the stack protector is milestone 11"] else [])
+
+/-- The target the options describe. -/
+def LeanX86Asm.Cli.Options.target (o : Options) : Target :=
+  { codeModel := o.codeModel, features := o.features, cet := o.cet,
+    stackProtector := o.stackProtector }
+
+/-- Write `text` to `path` and flush it (see the module documentation); any failure is an
+exception. -/
+def writeOutput (path : System.FilePath) (text : String) : IO Unit := do
+  let h ← IO.FS.Handle.mk path .write
+  h.putStr text
+  h.flush
+
+def run (args : List String) : IO ExitCode := do
   if args == ["--help"] || args == ["-h"] then
     IO.println usage
-    return 0
+    return .ok
   match parse args with
   | .error e =>
     IO.eprintln s!"lean-x86asm: {e}\n{usage}"
-    return 1
+    return .usage
   | .ok opts =>
-    let isFile ← try
-        let isRegular := (← System.FilePath.metadata opts.input).type == .file
-        -- Opening the file checks that it is readable.
-        if isRegular then discard <| IO.FS.Handle.mk opts.input .read
-        pure isRegular
-      catch _ => pure false
-    unless isFile do
-      IO.eprintln s!"lean-x86asm: '{opts.input}' is not a readable file"
-      return 1
-    IO.eprintln "lean-x86asm: the assembly pipeline is not implemented yet"
-    return 2
+    let unsupported := unsupportedOptions opts
+    unless unsupported.isEmpty do
+      for u in unsupported do IO.eprintln s!"lean-x86asm: not yet supported: {u}"
+      return .unsupported
+    let bytes ← try
+        if (← System.FilePath.metadata opts.input).type != .file then
+          throw (IO.userError "not a regular file")
+        some <$> IO.FS.readBinFile opts.input
+      catch _ => pure none
+    let some bytes := bytes
+      | IO.eprintln s!"lean-x86asm: '{opts.input}' is not a readable file"; return .usage
+    let some text := String.fromUTF8? bytes
+      | IO.eprintln s!"lean-x86asm: {opts.input}: invalid JSON: the input is not UTF-8"
+        return .badInput
+    match Program.fromJsonString text with
+    | .error e =>
+      IO.eprintln s!"lean-x86asm: {opts.input}: {e}"
+      return .badInput
+    | .ok p =>
+      match check opts.target p with
+      | .error errs =>
+        for e in errs do IO.eprintln s!"lean-x86asm: {opts.input}: {e}"
+        IO.eprintln s!"lean-x86asm: {errs.size} error(s); no output written"
+        return .rejected
+      | .ok c =>
+        try
+          writeOutput opts.output (print c)
+          return .ok
+        catch e =>
+          IO.eprintln s!"lean-x86asm: cannot write '{opts.output}': {e}"
+          return .writeFailed
+
+def main (args : List String) : IO UInt32 := do
+  return (← run args).toUInt32

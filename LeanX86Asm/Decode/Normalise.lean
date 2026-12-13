@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Decode.Decode
 import LeanX86Asm.Encode.Resolve
@@ -15,12 +15,11 @@ plus its encoded length) and reduced to the canonical representation of its fiel
 
 The encoder/decoder agreement is then
 
-  `encode i bs = .ok f → f.resolve L pc R = .ok bytes →
-     decodeList bytes = .ok (normalise L pc i bs (R := R), f.size)`
+  `encode i bs mv = .ok f → f.resolve L pc R = .ok bytes →
+     ∃ n', normalise L pc i bs mv R = .ok n' ∧ decodeList bytes = .ok (n', bytes.length)`
 
-This is not proved yet (tracked for milestone 8): `LeanX86Asm.Decode.Proofs` proves only the
-narrower `decodeList ∘ encodeNorm` inverse, for fixup-free encodings of a few families. The
-tests check the full statement on generated instances of every family.
+proved for every instruction and every family as `encode_resolve_decode`
+(`LeanX86Asm.Decode.Inverse.Main`).
 -/
 
 namespace LeanX86Asm.Decode

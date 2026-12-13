@@ -1,0 +1,6566 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kim-em/lean-x86-64-asm/schema/program.schema.json",
+  "title": "lean-x86-64-asm program, format version 1",
+  "description": "An assembly program for lean-x86asm (see docs/ASM.md, \"JSON\"). The schema checks the shape; symbol resolution, register widths and operand legality are checked by the Lean decoder and checker.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "arch"
+  ],
+  "properties": {
+    "format": {
+      "const": "lean-x86-64-asm"
+    },
+    "version": {
+      "const": 1
+    },
+    "arch": {
+      "const": "x86_64"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "symbols": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/symbol"
+      }
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/section"
+      }
+    }
+  },
+  "$defs": {
+    "nat": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "name": {
+      "type": "string",
+      "description": "A label or symbol name (any string here; the program checker rejects names GNU as cannot take)."
+    },
+    "width": {
+      "enum": [
+        8,
+        16,
+        32,
+        64
+      ]
+    },
+    "reg": {
+      "enum": [
+        "rax",
+        "rbx",
+        "rcx",
+        "rdx",
+        "rsi",
+        "rdi",
+        "rsp",
+        "rbp",
+        "r8",
+        "r9",
+        "r10",
+        "r11",
+        "r12",
+        "r13",
+        "r14",
+        "r15",
+        "eax",
+        "ebx",
+        "ecx",
+        "edx",
+        "esi",
+        "edi",
+        "esp",
+        "ebp",
+        "r8d",
+        "r9d",
+        "r10d",
+        "r11d",
+        "r12d",
+        "r13d",
+        "r14d",
+        "r15d",
+        "ax",
+        "bx",
+        "cx",
+        "dx",
+        "si",
+        "di",
+        "sp",
+        "bp",
+        "r8w",
+        "r9w",
+        "r10w",
+        "r11w",
+        "r12w",
+        "r13w",
+        "r14w",
+        "r15w",
+        "al",
+        "bl",
+        "cl",
+        "dl",
+        "sil",
+        "dil",
+        "spl",
+        "bpl",
+        "r8b",
+        "r9b",
+        "r10b",
+        "r11b",
+        "r12b",
+        "r13b",
+        "r14b",
+        "r15b",
+        "ah",
+        "bh",
+        "ch",
+        "dh"
+      ],
+      "description": "A general-purpose register; its width must match the operand's."
+    },
+    "reg64": {
+      "enum": [
+        "rax",
+        "rbx",
+        "rcx",
+        "rdx",
+        "rsi",
+        "rdi",
+        "rsp",
+        "rbp",
+        "r8",
+        "r9",
+        "r10",
+        "r11",
+        "r12",
+        "r13",
+        "r14",
+        "r15"
+      ]
+    },
+    "vreg": {
+      "enum": [
+        "xmm0",
+        "xmm1",
+        "xmm2",
+        "xmm3",
+        "xmm4",
+        "xmm5",
+        "xmm6",
+        "xmm7",
+        "xmm8",
+        "xmm9",
+        "xmm10",
+        "xmm11",
+        "xmm12",
+        "xmm13",
+        "xmm14",
+        "xmm15",
+        "xmm16",
+        "xmm17",
+        "xmm18",
+        "xmm19",
+        "xmm20",
+        "xmm21",
+        "xmm22",
+        "xmm23",
+        "xmm24",
+        "xmm25",
+        "xmm26",
+        "xmm27",
+        "xmm28",
+        "xmm29",
+        "xmm30",
+        "xmm31",
+        "ymm0",
+        "ymm1",
+        "ymm2",
+        "ymm3",
+        "ymm4",
+        "ymm5",
+        "ymm6",
+        "ymm7",
+        "ymm8",
+        "ymm9",
+        "ymm10",
+        "ymm11",
+        "ymm12",
+        "ymm13",
+        "ymm14",
+        "ymm15",
+        "ymm16",
+        "ymm17",
+        "ymm18",
+        "ymm19",
+        "ymm20",
+        "ymm21",
+        "ymm22",
+        "ymm23",
+        "ymm24",
+        "ymm25",
+        "ymm26",
+        "ymm27",
+        "ymm28",
+        "ymm29",
+        "ymm30",
+        "ymm31",
+        "zmm0",
+        "zmm1",
+        "zmm2",
+        "zmm3",
+        "zmm4",
+        "zmm5",
+        "zmm6",
+        "zmm7",
+        "zmm8",
+        "zmm9",
+        "zmm10",
+        "zmm11",
+        "zmm12",
+        "zmm13",
+        "zmm14",
+        "zmm15",
+        "zmm16",
+        "zmm17",
+        "zmm18",
+        "zmm19",
+        "zmm20",
+        "zmm21",
+        "zmm22",
+        "zmm23",
+        "zmm24",
+        "zmm25",
+        "zmm26",
+        "zmm27",
+        "zmm28",
+        "zmm29",
+        "zmm30",
+        "zmm31"
+      ],
+      "description": "A vector register; xmm/ymm/zmm must match vsize. Enumerated rather than a pattern: a regex `$` may match before a final newline in some validators."
+    },
+    "cc": {
+      "enum": [
+        "o",
+        "no",
+        "c",
+        "nc",
+        "z",
+        "nz",
+        "be",
+        "a",
+        "s",
+        "ns",
+        "p",
+        "np",
+        "l",
+        "ge",
+        "le",
+        "g"
+      ]
+    },
+    "const": {
+      "description": "A constant expression (Kraken's ConstExpr).",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
+        },
+        {
+          "type": "object",
+          "properties": {
+            "label": {
+              "$ref": "#/$defs/name"
+            }
+          },
+          "required": [
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sym": {
+              "$ref": "#/$defs/name"
+            },
+            "modifier": {
+              "enum": [
+                "GOTPCREL",
+                "PLT",
+                "tpoff",
+                "gottpoff",
+                "tlsgd",
+                "tlsld",
+                "dtpoff"
+              ]
+            }
+          },
+          "required": [
+            "sym",
+            "modifier"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "enum": [
+            "before_current_instruction",
+            "after_current_instruction"
+          ]
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "enum": [
+                "add",
+                "sub"
+              ]
+            },
+            {
+              "$ref": "#/$defs/const"
+            },
+            {
+              "$ref": "#/$defs/const"
+            }
+          ],
+          "items": false,
+          "minItems": 3
+        }
+      ]
+    },
+    "addr": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/reg64"
+            },
+            {
+              "const": "rip"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "index": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "reg",
+                "scale"
+              ],
+              "properties": {
+                "reg": {
+                  "$ref": "#/$defs/reg64"
+                },
+                "scale": {
+                  "enum": [
+                    1,
+                    2,
+                    4,
+                    8
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "disp": {
+          "$ref": "#/$defs/const"
+        },
+        "seg": {
+          "enum": [
+            "fs",
+            "gs",
+            null
+          ]
+        }
+      }
+    },
+    "mem": {
+      "type": "object",
+      "properties": {
+        "mem": {
+          "$ref": "#/$defs/addr"
+        }
+      },
+      "required": [
+        "mem"
+      ],
+      "additionalProperties": false
+    },
+    "imm": {
+      "type": "object",
+      "properties": {
+        "imm": {
+          "$ref": "#/$defs/const"
+        }
+      },
+      "required": [
+        "imm"
+      ],
+      "additionalProperties": false
+    },
+    "rm": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/reg"
+        },
+        {
+          "$ref": "#/$defs/mem"
+        }
+      ]
+    },
+    "vrm": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/vreg"
+        },
+        {
+          "$ref": "#/$defs/mem"
+        }
+      ]
+    },
+    "operand": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/reg"
+        },
+        {
+          "$ref": "#/$defs/mem"
+        },
+        {
+          "$ref": "#/$defs/imm"
+        }
+      ]
+    },
+    "count": {
+      "oneOf": [
+        {
+          "const": "cl"
+        },
+        {
+          "$ref": "#/$defs/imm"
+        }
+      ]
+    },
+    "target": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/reg64"
+        },
+        {
+          "$ref": "#/$defs/mem"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rel": {
+              "$ref": "#/$defs/const"
+            }
+          },
+          "required": [
+            "rel"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "instr": {
+      "description": "An instruction: Kraken's Instr, under its constructor name.",
+      "type": "object",
+      "required": [
+        "op"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "mov",
+            "add",
+            "adc",
+            "sub",
+            "sbb",
+            "and",
+            "or",
+            "xor",
+            "bts",
+            "btr",
+            "btc",
+            "movsx",
+            "movzx",
+            "push",
+            "pop",
+            "inc",
+            "dec",
+            "neg",
+            "not",
+            "leave",
+            "cbw",
+            "cwd",
+            "cld",
+            "std",
+            "ret",
+            "ud2",
+            "hlt",
+            "endbr64",
+            "mfence",
+            "setcc",
+            "cmovcc",
+            "movs",
+            "stos",
+            "lea",
+            "adcx",
+            "adox",
+            "tzcnt",
+            "lzcnt",
+            "bsf",
+            "bsr",
+            "popcnt",
+            "cmp",
+            "test",
+            "bt",
+            "mul",
+            "imul1",
+            "div",
+            "idiv",
+            "mulx",
+            "imul",
+            "shl",
+            "shr",
+            "sar",
+            "rol",
+            "ror",
+            "rcl",
+            "rcr",
+            "shld",
+            "shrd",
+            "bswap",
+            "xchg",
+            "xadd",
+            "cmpxchg",
+            "cmpxchg16b",
+            "rorx",
+            "shlx",
+            "shrx",
+            "sarx",
+            "jcc",
+            "jrcxz",
+            "jmp",
+            "call",
+            "nop",
+            "nopalign",
+            "prefetch",
+            "movups",
+            "vmovups",
+            "movaps",
+            "vmovaps",
+            "movapd",
+            "vmovdqa",
+            "subps",
+            "addps",
+            "andps",
+            "andpd",
+            "andnps",
+            "andnpd",
+            "orps",
+            "orpd",
+            "xorps",
+            "xorpd",
+            "movdqu",
+            "movdqa",
+            "paddd",
+            "pand",
+            "pandn",
+            "por",
+            "pxor",
+            "pshufb",
+            "movss",
+            "movsd",
+            "vmovdqu",
+            "sha256rnds2",
+            "sha256msg1",
+            "sha256msg2",
+            "vmovdqu32",
+            "vmovdqa32",
+            "pshufd",
+            "palignr",
+            "pblendw",
+            "vprord",
+            "vpsrld",
+            "movIn",
+            "vmovIn",
+            "movOut",
+            "vmovOut",
+            "movq",
+            "vmovq",
+            "vzeroupper",
+            "vpaddd",
+            "vpshufb",
+            "vpermi2q",
+            "vpermi2d",
+            "vpternlogd",
+            "vshufps",
+            "vinserti64x4"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "mov"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "mov"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "add"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "add"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "adc"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "adc"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "sub"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "sub"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "sbb"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "sbb"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "and"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "and"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "or"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "or"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "xor"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "xor"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "bts"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "bts"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "btr"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "btr"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "btc"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "btc"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movsx"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movsx"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "srcSize": {
+                "$ref": "#/$defs/width"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "srcSize",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movzx"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movzx"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "srcSize": {
+                "$ref": "#/$defs/width"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "srcSize",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "push"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "push"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "src": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "pop"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "pop"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "inc"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "inc"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "dec"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "dec"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "neg"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "neg"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "not"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "not"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "leave"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "leave"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cbw"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cbw"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cwd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cwd"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cld"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cld"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "std"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "std"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "ret"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "ret"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "ud2"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "ud2"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "hlt"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "hlt"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "endbr64"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "endbr64"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "mfence"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "mfence"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "setcc"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "setcc"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "cc": {
+                "$ref": "#/$defs/cc"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "cc",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cmovcc"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cmovcc"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "cc": {
+                "$ref": "#/$defs/cc"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "cc",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movs"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movs"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "rep": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "rep"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "stos"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "stos"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "rep": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "rep"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "lea"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "lea"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "addr": {
+                "$ref": "#/$defs/addr"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "addr"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "adcx"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "adcx"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "adox"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "adox"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "tzcnt"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "tzcnt"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "lzcnt"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "lzcnt"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "bsf"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "bsf"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "bsr"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "bsr"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "popcnt"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "popcnt"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cmp"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cmp"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "a": {
+                "$ref": "#/$defs/rm"
+              },
+              "b": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "a",
+              "b"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "test"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "test"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "a": {
+                "$ref": "#/$defs/rm"
+              },
+              "b": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "a",
+              "b"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "bt"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "bt"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "a": {
+                "$ref": "#/$defs/rm"
+              },
+              "b": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "a",
+              "b"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "mul"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "mul"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "imul1"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "imul1"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "div"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "div"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "idiv"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "idiv"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "mulx"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "mulx"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "hi": {
+                "$ref": "#/$defs/reg"
+              },
+              "lo": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "hi",
+              "lo",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "imul"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "imul"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/rm"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "src1": {
+                "$ref": "#/$defs/rm"
+              },
+              "src2": {
+                "$ref": "#/$defs/operand"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "src1",
+              "src2"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "shl"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "shl"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "count": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "shr"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "shr"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "count": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "sar"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "sar"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "count": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "rol"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "rol"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "count": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "ror"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "ror"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "count": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "rcl"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "rcl"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "count": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "rcr"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "rcr"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "count": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "shld"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "shld"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/reg"
+              },
+              "count": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "shrd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "shrd"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/reg"
+              },
+              "count": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "bswap"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "bswap"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "xchg"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "xchg"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/reg"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "xadd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "xadd"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/reg"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cmpxchg"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cmpxchg"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/reg"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "cmpxchg16b"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "cmpxchg16b"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "addr": {
+                "$ref": "#/$defs/addr"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "addr"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "rorx"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "rorx"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              },
+              "imm": {
+                "$ref": "#/$defs/const"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src",
+              "imm"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "shlx"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "shlx"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              },
+              "count": {
+                "$ref": "#/$defs/reg"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "shrx"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "shrx"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              },
+              "count": {
+                "$ref": "#/$defs/reg"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "sarx"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "sarx"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "dst": {
+                "$ref": "#/$defs/reg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              },
+              "count": {
+                "$ref": "#/$defs/reg"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "jcc"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "jcc"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "cc": {
+                "$ref": "#/$defs/cc"
+              },
+              "target": {
+                "$ref": "#/$defs/name"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "cc",
+              "target"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "jrcxz"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "jrcxz"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "target": {
+                "$ref": "#/$defs/name"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "target"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "jmp"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "jmp"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "target": {
+                "$ref": "#/$defs/target"
+              },
+              "notrack": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "target"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "call"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "call"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "target": {
+                "$ref": "#/$defs/target"
+              },
+              "notrack": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "target"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "nop"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "nop"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "length": {
+                "$ref": "#/$defs/nat"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "length"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "nopalign"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "nopalign"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "alignment": {
+                "$ref": "#/$defs/nat"
+              },
+              "pad": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/nat"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "alignment"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "prefetch"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "prefetch"
+              },
+              "size": {
+                "$ref": "#/$defs/width"
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "lock": {
+                "type": "boolean"
+              },
+              "hint": {
+                "enum": [
+                  "t0",
+                  "t1",
+                  "t2",
+                  "nta"
+                ]
+              },
+              "addr": {
+                "$ref": "#/$defs/addr"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "hint",
+              "addr"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movups"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movups"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vmovups"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vmovups"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movaps"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movaps"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vmovaps"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vmovaps"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movapd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movapd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vmovdqa"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vmovdqa"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "subps"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "subps"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "addps"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "addps"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "andps"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "andps"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "andpd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "andpd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "andnps"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "andnps"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "andnpd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "andnpd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "orps"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "orps"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "orpd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "orpd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "xorps"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "xorps"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "xorpd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "xorpd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movdqu"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movdqu"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movdqa"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movdqa"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "paddd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "paddd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "pand"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "pand"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "pandn"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "pandn"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "por"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "por"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "pxor"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "pxor"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "pshufb"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "pshufb"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movsd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movsd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vmovdqu"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vmovdqu"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "sha256rnds2"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "sha256rnds2"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "sha256msg1"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "sha256msg1"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "sha256msg2"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "sha256msg2"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vmovdqu32"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vmovdqu32"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vmovdqa32"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vmovdqa32"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "pshufd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "pshufd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              },
+              "imm": {
+                "$ref": "#/$defs/const"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src",
+              "imm"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "palignr"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "palignr"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              },
+              "imm": {
+                "$ref": "#/$defs/const"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src",
+              "imm"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "pblendw"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "pblendw"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              },
+              "imm": {
+                "$ref": "#/$defs/const"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src",
+              "imm"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vprord"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vprord"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              },
+              "imm": {
+                "$ref": "#/$defs/const"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src",
+              "imm"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vpsrld"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vpsrld"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src": {
+                "$ref": "#/$defs/vrm"
+              },
+              "imm": {
+                "$ref": "#/$defs/const"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src",
+              "imm"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movIn"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movIn"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "srcSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "srcSize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vmovIn"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vmovIn"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "srcSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/rm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "srcSize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movOut"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movOut"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dstSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/vreg"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dstSize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vmovOut"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vmovOut"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dstSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/rm"
+              },
+              "src": {
+                "$ref": "#/$defs/vreg"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dstSize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "movq"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "movq"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vreg"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vmovq"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vmovq"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src": {
+                "$ref": "#/$defs/vreg"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vzeroupper"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vzeroupper"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              }
+            },
+            "required": [
+              "op",
+              "vsize"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vpaddd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vpaddd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src1": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src2": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src1",
+              "src2"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vpshufb"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vpshufb"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src1": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src2": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src1",
+              "src2"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vpermi2q"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vpermi2q"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src1": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src2": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src1",
+              "src2"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vpermi2d"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vpermi2d"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src1": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src2": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src1",
+              "src2"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vpternlogd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vpternlogd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src2": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              },
+              "imm": {
+                "$ref": "#/$defs/const"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3",
+              "imm"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vshufps"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vshufps"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src1": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src2": {
+                "$ref": "#/$defs/vrm"
+              },
+              "imm": {
+                "$ref": "#/$defs/const"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src1",
+              "src2",
+              "imm"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vinserti64x4"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vinserti64x4"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src1": {
+                "$ref": "#/$defs/vrm"
+              },
+              "src2": {
+                "$ref": "#/$defs/vrm"
+              },
+              "imm": {
+                "$ref": "#/$defs/const"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src1",
+              "src2",
+              "imm"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ]
+    },
+    "cfi": {
+      "type": "object",
+      "required": [
+        "op"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "startproc",
+            "endproc",
+            "defCfa",
+            "defCfaRegister",
+            "defCfaOffset",
+            "offset",
+            "restore",
+            "rememberState",
+            "restoreState"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "startproc"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "startproc"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "endproc"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "endproc"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "defCfa"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "defCfa"
+              },
+              "reg": {
+                "$ref": "#/$defs/nat"
+              },
+              "offset": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "op",
+              "reg",
+              "offset"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "defCfaRegister"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "defCfaRegister"
+              },
+              "reg": {
+                "$ref": "#/$defs/nat"
+              }
+            },
+            "required": [
+              "op",
+              "reg"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "defCfaOffset"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "defCfaOffset"
+              },
+              "offset": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "op",
+              "offset"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "offset"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "offset"
+              },
+              "reg": {
+                "$ref": "#/$defs/nat"
+              },
+              "offset": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "op",
+              "reg",
+              "offset"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "restore"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "restore"
+              },
+              "reg": {
+                "$ref": "#/$defs/nat"
+              }
+            },
+            "required": [
+              "op",
+              "reg"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "rememberState"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "rememberState"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "restoreState"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "restoreState"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ]
+    },
+    "item": {
+      "description": "A section item: an object with exactly one field naming its kind.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "instr": {
+              "$ref": "#/$defs/instr"
+            }
+          },
+          "required": [
+            "instr"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "label": {
+              "$ref": "#/$defs/name"
+            }
+          },
+          "required": [
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bytes": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              }
+            }
+          },
+          "required": [
+            "bytes"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "word": {
+              "type": "object",
+              "properties": {
+                "size": {
+                  "$ref": "#/$defs/nat"
+                },
+                "value": {
+                  "$ref": "#/$defs/const"
+                }
+              },
+              "required": [
+                "size",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "word"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "zero": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "zero"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "align": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "align"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "loc": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "$ref": "#/$defs/nat"
+                },
+                "line": {
+                  "$ref": "#/$defs/nat"
+                },
+                "column": {
+                  "$ref": "#/$defs/nat"
+                }
+              },
+              "required": [
+                "file",
+                "line"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "loc"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cfi": {
+              "$ref": "#/$defs/cfi"
+            }
+          },
+          "required": [
+            "cfi"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "int": {
+              "description": "An integer of 1, 2, 4 or 8 bytes; the value fits the size as a signed or unsigned integer.",
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "size": {
+                      "const": 1
+                    },
+                    "value": {
+                      "type": "integer",
+                      "minimum": -128,
+                      "maximum": 255
+                    }
+                  },
+                  "required": [
+                    "size",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "size": {
+                      "const": 2
+                    },
+                    "value": {
+                      "type": "integer",
+                      "minimum": -32768,
+                      "maximum": 65535
+                    }
+                  },
+                  "required": [
+                    "size",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "size": {
+                      "const": 4
+                    },
+                    "value": {
+                      "type": "integer",
+                      "minimum": -2147483648,
+                      "maximum": 4294967295
+                    }
+                  },
+                  "required": [
+                    "size",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "size": {
+                      "const": 8
+                    },
+                    "value": {
+                      "type": "integer",
+                      "minimum": -9223372036854775808,
+                      "maximum": 18446744073709551615
+                    }
+                  },
+                  "required": [
+                    "size",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "int"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "float32": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "required": [
+            "float32"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "float64": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            }
+          },
+          "required": [
+            "float64"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "string": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "string"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cstring": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cstring"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "flags": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "alloc": {
+          "type": "boolean"
+        },
+        "write": {
+          "type": "boolean"
+        },
+        "exec": {
+          "type": "boolean"
+        },
+        "merge": {
+          "type": "boolean"
+        },
+        "strings": {
+          "type": "boolean"
+        },
+        "tls": {
+          "type": "boolean"
+        },
+        "nobits": {
+          "type": "boolean"
+        },
+        "entsize": {
+          "$ref": "#/$defs/nat"
+        }
+      }
+    },
+    "sectionName": {
+      "oneOf": [
+        {
+          "enum": [
+            ".text",
+            ".data",
+            ".rodata",
+            ".rodata.str1.1",
+            ".rodata.cst8",
+            ".rodata.cst16",
+            ".bss",
+            ".tdata",
+            ".tbss"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "custom": {
+              "type": "string"
+            },
+            "flags": {
+              "$ref": "#/$defs/flags"
+            }
+          },
+          "required": [
+            "custom"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "section": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/sectionName"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/item"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "definition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "atLabel": {
+              "type": "object",
+              "properties": {
+                "size": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "bytes": {
+                          "$ref": "#/$defs/nat"
+                        }
+                      },
+                      "required": [
+                        "bytes"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "untilLabel": {
+                          "$ref": "#/$defs/name"
+                        }
+                      },
+                      "required": [
+                        "untilLabel"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "log2Align": {
+                  "$ref": "#/$defs/nat"
+                }
+              },
+              "required": [
+                "size"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "atLabel"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "common": {
+              "type": "object",
+              "properties": {
+                "size": {
+                  "$ref": "#/$defs/nat"
+                },
+                "align": {
+                  "$ref": "#/$defs/nat"
+                }
+              },
+              "required": [
+                "size",
+                "align"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "common"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "symbol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "binding": {
+          "enum": [
+            "local",
+            "global",
+            "weak"
+          ]
+        },
+        "visibility": {
+          "enum": [
+            "default",
+            "protected",
+            "hidden",
+            "internal"
+          ]
+        },
+        "type": {
+          "enum": [
+            "function",
+            "object",
+            "tls_object",
+            "notype"
+          ]
+        },
+        "definition": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/definition"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

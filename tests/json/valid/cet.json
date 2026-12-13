@@ -1,0 +1,27 @@
+{
+  "format": "lean-x86-64-asm",
+  "version": 1,
+  "arch": "x86_64",
+  "symbols": [
+    {"name": "callback", "binding": "local", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Lcb_end"}}}},
+    {"name": "get_callback", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Lget_end"}}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "callback"},
+      {"instr": {"op": "endbr64", "size": 64}},
+      {"instr": {"op": "mov", "size": 32, "dst": "eax", "src": {"imm": 7}}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lcb_end"},
+      {"label": "get_callback"},
+      {"instr": {"op": "endbr64", "size": 64}},
+      {"instr": {"op": "lea", "size": 64, "dst": "rax",
+                 "addr": {"base": "rip", "disp": ["sub", {"label": "callback"}, "after_current_instruction"]}}},
+      {"instr": {"op": "call", "size": 64, "target": "rax"}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lget_end"}
+    ]}
+  ]
+}

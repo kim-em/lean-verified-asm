@@ -10,38 +10,74 @@
 
 ## Available
 
-- `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
+- **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
+  API", "The CLI"):
+  - **JSON format, version 1** (`LeanX86Asm.Json.*`): `Program.toJson`/`fromJson` and
+    `toJsonString`/`fromJsonString` for `Program x86_64`, every section, symbol, item, CFI
+    directive and `.loc`, and every Kraken `Operation`/`AvxOperation` constructor with its
+    operands and `ConstExpr` (sym modifiers included). Unknown versions, formats,
+    architectures and fields are refused; errors carry the JSON path. JSON Schema
+    `schema/program.schema.json` (draft 2020-12).
+  - **Proved:** `JsonFmt.fromJson_toJson : Program.fromJson p.toJson = .ok p` for every program
+    (and `X64.decInstr_encInstr` for every instruction), at the `Lean.Json` level. The text
+    layer (Lean core's JSON printer/parser) is tested on generated programs covering every
+    constructor (`tests/JsonTests.lean`, in `lake test`).
+  - **Phase-safe API** (`LeanX86Asm.Interface`): `Target` (code model, features, CET and its
+    landing pads, initial-exec TLS in PIC, stack protector), `check : Target → Program x86_64 →
+    Except (Array Error) CheckedProgram` (structural checker, instruction checker, `jrcxz`
+    reach bounded at the largest layout, link checker, CET: code addresses must name their
+    label, and landing pads are required at global and weak symbols in code and at every
+    address-taken code label), `print`, `emit`, `emitJson`. `CheckedProgram` has a private
+    constructor and carries the proof; lemmas `wellFormed`, `checkLink`, `instr_ok`,
+    `branchRange`, `landingPads`, `namedCodeAddresses`, `check_ok_iff`.
+  - **CLI** `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
+    [--stack-protector] [--peephole] [--emit=asm|obj]`: the whole pipeline; documented exit
+    codes 0–5; `--peephole`, `--emit=obj` and `--stack-protector` give "not yet supported"
+    (exit 2). The output is written only after `check` passes, flushed explicitly, every
+    write and the flush checked; a failure is exit 5, and the output may then be partial.
+  - **Tests:** `tests/json/run.py` (CI): schema validation, with exact numbers, of 11 valid and
+    43 invalid fixtures (each invalid one with its expected exit code and error, from the
+    schema, the decoder or the checker) and of 30 generated programs; the CLI on 67 fixture
+    cases and the checkable generated programs (jump tables and constant pools in every code
+    model and CET mode), each run twice and compared byte for byte, assembled with
+    `as --fatal-warnings`; `hello.json` linked and run (PIE and non-PIE); the DWARF line table
+    of `debug_lines.json` (two `util.c` in different directories) gives every instruction the
+    full path, line and column of its `.loc` (`readelf --debug-dump=rawline`); the IBT note
+    under `--cet`; exit 5 on `/dev/full` and under a file-size limit (`SIGXFSZ` ignored; under the default disposition the process is killed by `SIGXFSZ`, untested).
+    `lake test`: text round
+    trip, the nesting limit, exact integers, version refusal, diagnostics, determinism and
+    constant-pool label order. `tests/cli-smoke.sh`: exit codes.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
   (`bc1dada04`).
   The structured program type with sections and symbols is below.
-- Program layer (branch `m4-program`, milestone 4 in progress), documented in `docs/ASM.md`:
+- Program layer (milestone 4 part 1, PR #4), documented in `docs/ASM.md`:
   `LeanX86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
   table with binding/visibility/type/definition), `Names` (validity, quoting, `LabelGen` local
   labels), `x86_64 : Arch` (`LeanX86Asm.Program.X86`: rendering hooks, operand-form checks,
   `Item.symModified` for `@GOTPCREL`/TLS data words), `Program.print : Program A →
   PrintOptions → String` (GNU `as` source with `.note.GNU-stack` and the optional CET/IBT note),
   `Program.check : Program A → List CheckError` (structural checks).
-- Code models and link model (branch `m4-link`, milestone 4), documented in `docs/ASM.md`:
+- Code models and link model (milestone 4 part 2, branch `m4-link`), documented in `docs/ASM.md`:
   `CodeModel.access`/`tlsModel` and the emitters `CodeModel.dataAddr`, `dataLoad`, `call`,
-  `funcAddr`, `tlsAddr` (`LeanX86Asm.Program.CodeModel`: direct, PC-relative, GOT, PLT;
-  local-exec, initial-exec, general- and local-dynamic TLS), `Program.checkCodeModel` (the
-  code-model rules: no direct references to preemptible or undefined weak symbols, no absolute
-  references in PIE/PIC code or read-only data, TLS models and relaxable forms, the dynamic TLS
-  sequences, `@PLT` only on branches) and `Program.checkLink` (also the emitted relocations);
+  `funcAddr`, `tlsAddr` (`LeanX86Asm.Program.CodeModel`: direct, PC-relative, or through the
+  GOT, calls included; local-exec, initial-exec, general- and local-dynamic TLS),
+  `Program.checkCodeModel` (the code-model rules: no direct references to preemptible, common or
+  undefined weak symbols, no absolute references in PIE/PIC code or read-only data, dynamic
+  relocations only in allocated writable data, no folded references to weak symbols or into
+  mergeable sections, narrow branches bounded, TLS models and the flags-preserving
+  initial-exec form, local-dynamic only in shared libraries, no dynamic TLS for undefined weak
+  symbols, the dynamic TLS sequences, `@PLT` only on branches to present symbols) and
+  `Program.checkLink` (also the emitted relocations);
   `LeanX86Asm.Link.LinkModel` (bindings and interposition including TLS, GOT, PLT entries, TLS
   blocks, the Kraken `SymbolResolver`), the lowering theorems for every destination register
   (`Link.dataAddr_correct`, `dataLoad_correct`, `call_correct`, `funcAddr_correct`,
   `tlsAddr_static_correct`) and the range theorem for emitted relocations
-  (`LeanX86Asm.Program.relocs_ok`); the link oracle (`tests/link-oracle.sh`).
-
-- Encoder, decoder and checker (milestone 3 except scalar SSE):
-  `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
-  `LeanX86Asm.Decode.decode`, `LeanX86Asm.Check.checkInstr`; every integer family including
-  `bt`/`bts`/`btr` and `notrack`, the legacy SSE moves and packed operations, and the GOT, PLT
-  and TLS relocations (`@GOTPCREL` as `GOTPCREL`/`GOTPCRELX`/`REX_GOTPCRELX` like GNU `as`,
-  `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`); forms and rejection rules in
-  `docs/ENCODING.md`.
+  (`LeanX86Asm.Program.relocs_ok`); the link oracle (`tests/link-oracle.sh`, including the
+  executables against a provider library, with no copy relocations) and a mutation check of
+  the rules (`tests/link-mutations.py`, nightly). Undefined weak thread-local symbols are
+  rejected (no sound access sequence), and narrow branches whose range the checker cannot bound
+  are over-rejected.
 
 - **The shared System V argument classifier** (branch `m5-calls`, milestone 5):
   `LeanX86Asm.Call.Types` (`CType` with explicit layout, `Layout.struct`/`Layout.union`; Lean
@@ -74,11 +110,13 @@
     `LeanX86Asm.Guarded`): the procedure inside a whole program (with the procedures it
     calls), for any body with a guarded run (`GRun`) from the frame invariant to the frame
     invariant. Calls go through `call_rule`, against the callee's contract in the whole
-    program up to its first return, with live slot contents `FrameInvS` carried across;
-    direct, register and memory-indirect targets are covered; `BodyPart.ok` rejects targets
-    with relocation modifiers (`f@PLT`, `*f@GOTPCREL(%rip)`: the frame rules use the default
-    resolver) and relative forms other than `f - after_current_instruction` and integer
-    displacements (`normTarget`). Every `call` executed has
+    program up to the first state at the return address with the post-return `%rsp`
+    (`Returned`; not necessarily the first transfer back to the caller), with live slot
+    contents `FrameInvS` carried across; direct, register and memory-indirect targets are
+    covered; `BodyPart.ok` rejects targets with relocation modifiers (`f@PLT`,
+    `*f@GOTPCREL(%rip)`: the frame rules use the default resolver) and relative forms other
+    than `f - after_current_instruction` and integer displacements (`normTarget`). Every
+    `call` executed has
     `%rsp ≡ 0 (mod 16)`. `function_correct_calls` is the form for bodies built from
     call-free segments and calls (`PartsSpec`). `LeanX86Asm.Frame.CallExample` proves a
     procedure that spills its argument across a call to a local helper, one that calls
@@ -86,6 +124,14 @@
   - Realignment, probed frames of a page or more, `Frame.dynAlloc`/`mark`/`release` and the
     CFI are unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh`
     harness.
+
+- Encoder, decoder and checker (milestone 3 except scalar SSE):
+  `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
+  `LeanX86Asm.Decode.decode`, `LeanX86Asm.Check.checkInstr`; every integer family including
+  `bt`/`bts`/`btr` and `notrack`, the legacy SSE moves and packed operations, and the GOT, PLT
+  and TLS relocations (`@GOTPCREL` as `GOTPCREL`/`GOTPCRELX`/`REX_GOTPCRELX` like GNU `as`,
+  `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`); forms and rejection rules in
+  `docs/ENCODING.md`.
 
 ## Milestone 6: remaining building blocks (branch `m6-blocks`)
 
@@ -102,10 +148,15 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   `[0, n)` and, without misaligned accesses, to be naturally aligned). From the threshold up
   they emit `rep movsq/movsb` or `rep stosq/stosb`. A set's fill is an immediate byte or a
   register holding the byte replicated eight times. `CopyArgs.spec`/`SetArgs.spec` are proved
-  for both forms at every size below 2 GiB: Kraken separation logic with source and
-  destination disjoint, DF clear as a precondition, the rest of memory unchanged, and
+  for both forms at every size below 2 GiB (the checked constructors accept the unrolled form up
+  to 4096 bytes, see below; larger sizes only with a threshold selecting rep): Kraken separation logic with source and
+  destination disjoint, DF clear as a precondition, the frame predicate `R` on the rest of
+  memory preserved (`R := Eq m` for byte-for-byte), and
   `Clobbers.Agree` (scratch only, or `%rsi %rdi %rcx` (+`%rax` for a set); no flags). The
-  checked constructors reject register aliasing that breaks the code. Tests: `lake test`
+  checked constructors reject register aliasing that breaks the code, and unrolled requests
+  above `maxUnrolled` (4096 bytes; the move list is built by non-tail recursion; no automatic
+  switch to rep: such a request is rejected unless its threshold already selects rep). Tests:
+  `lake test`
   (`tests/BlockTests.lean`) and the GCC-linked harness `tests/blocks/run.sh` (every size 0 to
   512 at every alignment 1 to 16 against `memcpy`/`memset`, with canaries and register, flag
   and DF checks). 16-byte SSE moves are not used, and overlapping copies are outside the
@@ -126,13 +177,13 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
       one execution (`Link.gotLoad_then_loadFloat`: a GOT load, then a pool load).
     - `Jump.table` (absolute `.quad` table and `jmp *jt(,%idx,8)` for `nonPic`; relative `.long`
       table and `lea`/`movslq`/`lea`/`jmp *%reg` for every code model; CET `off`/`notrack`/
-      `endbr`): `Jump.table_jumps`, the next pc is the indexed case label, memory and everything
+      `endbr`): `Jump.table_jumps`, the run reaches the indexed case label's address, memory and everything
       outside the clobbers unchanged, for symbolic index and scratch registers and every table
       length, with the `jmp`'s/`lea`'s displacement fitting as a precondition. The
       bounds-checked `Jump.tableChecked` (`cmpq`/`jae` to a default): `Jump.checked_runs`.
       Under `Cet.endbr` the cases are the fragment's `landingPads`, checked by
       `Program.checkLandingPads` (`missingLandingPad`; linear, one index of the labels;
-      `lock endbr64` is not a pad; tested positively and negatively in
+      `lock endbr64` and labels in non-allocated sections are not pads; tested positively and negatively in
       `tests/JumpTests.lean` and by the harness).
     - `Const.loadFloat` (`movss`/`movsd .LCPn(%rip)`): `Const.loadFloatAt_loads`, low 32/64 bits
       the pattern, the rest of 127:0 zero, 511:128 and every other register and memory unchanged,
@@ -228,6 +279,26 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     semantics; `ResolverFree` is proved per directive by `rfl` instead.
   - 16-byte SSE moves in `Block.copy`/`Block.set`; overlapping copies (outside the contract).
 
+## Milestone 8: proofs (branch `m8-encoder-proofs`), in progress
+
+- **Encoder inverse, proved for every family:** `Decode.encode_resolve_decode`: if
+  `encode i bs movabs = .ok f` and `f.resolve L pc R = .ok bytes`, then `normalise L pc i bs
+  movabs R = .ok n'` and `decodeList bytes = .ok (n', bytes.length)`, for every instruction,
+  layout, address and modifier resolution; `checkInstr_resolve_decode` for the checker. One
+  theorem per `encodeBody` arm (all 61, `LeanX86Asm/Decode/Inverse/`), over shared lemmas for
+  prefixes, REX, ModRM/SIB/displacements, immediates and relocation fields. Only `propext`,
+  `Classical.choice` and `Quot.sound`. See `docs/ENCODING.md`, "The inverse theorem".
+- **Checker exactness:** `checkInstr_ok_iff`, and an iff for each rejection class
+  (`checkInstr_unsupported_iff`, `checkInstr_unencodable_iff`,
+  `checkInstr_featureDisabled_iff`).
+- `encodeNorm` is split into `encodeChecks` and `encodeBody` (behaviour unchanged) for the proof.
+- Not covered by the theorem: whether `lower`/`normalise` is the intended reading of a Kraken
+  instruction (checked by the round-trip test and the GNU `as` comparison of the encoding
+  oracle), and the agreement of the relocation formulas and overflow ranges with the linker's
+  (unchecked: the oracle compares relocation metadata with `as`'s and resolves both with our own
+  `Fragment.resolve`). The other milestone-8 proofs (CFI, the remaining contracts)
+  are not started on this branch.
+
 ## Milestone 10: atomics and thread-local storage (branch `m10-atomics-tls`)
 
 Specified in `docs/ASM.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KRAKEN.md`,
@@ -288,12 +359,7 @@ Notes for consumers:
 - Scalar SSE arithmetic, comparisons and conversions: their encodings and
   oracle coverage wait on the Kraken semantics (kim-em/lean-x86-float#1). Milestone 3 stays
   open until they land; it lacks nothing else.
-- The full encode–resolve–decode inverse (`decodeList` of `f.resolve L pc` is
-  `normalise L pc i` for every `i` that `encode` accepts) is not proved; it is tracked for
-  milestone 8. `LeanX86Asm/Decode/Proofs.lean` proves `decodeList ∘ encodeNorm` inverse only for
-  fixup-free encodings of `jcc`/`jmp`/`call` to constant displacements, the instructions without
-  operands, and `push`/`pop` of a register; it doesn't cover `lower`, symbol resolution, or the
-  other families, which the round-trip test and the oracle check on generated instances.
+- (The encode–resolve–decode inverse, formerly listed here, is proved: see milestone 8 above.)
 
 ## Milestone 4: outstanding
 
@@ -301,8 +367,6 @@ Notes for consumers:
   the general-dynamic padding bytes, and local-dynamic needs reasoning across the call to
   `__tls_get_addr` (`Link.TlsGetAddrSpec` states the assumed contract). The link oracle runs
   both.
-- The CLI's own `Cli.CodeModel` is not yet tied to the program layer's `CodeModel` (the
-  pipeline is milestone 7).
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
@@ -323,6 +387,15 @@ Notes for consumers:
 
 ## Notes for consumers
 
+- **Renamed.** The repository is now `kim-em/lean-verified-asm` (formerly
+  `kim-em/lean-x86-64-asm`; GitHub redirects the old URL). The Lake package name
+  (`lean-x86-64-asm`), the module prefix (`LeanX86Asm`) and the CLI (`lean-x86asm`) are
+  unchanged for now. **Planned breaking change** (milestone 13, after the open x86-64
+  milestones merge): the package, still one Lake dependency, is renamed
+  `lean-verified-asm` and its code splits into three libraries, `VerifiedAsm` (core),
+  `X86Asm` (today's `LeanX86Asm`) and `AArch64Asm`, so consumers update one dependency
+  and their imports; the CLI becomes `lean-verified-asm`, and the CLI and JSON gain a target. AArch64 becomes a first-class
+  target (PLAN change in PR #11, awaiting human review).
 - `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and
@@ -340,6 +413,29 @@ Notes for consumers:
   functions) is not covered yet. Both the classifier and the frame emitter are now on this
   branch; wiring the frame emitter into the calls harness is still to do.
 
-- The CLI interface is `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...]
-  [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; the JSON program format is
-  not defined yet (milestone 7).
+- **Targeting the library from another language**: write the JSON format (`docs/ASM.md`,
+  "JSON"; `schema/program.schema.json`; `tests/json/valid/hello.json` is a complete example)
+  and run `lean-x86asm input.json -o out.s` with the target's flags; exit code 4 lists every
+  checker error with its JSON path. From Lean, call `LeanX86Asm.check`/`print` (or `emit`)
+  with a `Target`. Integers in the JSON are exact: do not round 64-bit values through
+  doubles.
+- Under `--cet` the checker requires `endbr64` at every global or weak symbol defined in code
+  and at every code label whose address is taken (data words, `lea`, ...), since it cannot
+  tell which of them tracked indirect branches reach: jump-table cases need `endbr64` even
+  under a `notrack` dispatch, so use `Jump.Cet.endbr` tables with `--cet` (`Cet.notrack`
+  tables pass without `--cet`). `Target.landingPads` adds labels; nothing removes them.
+  Code addresses must name their label under `--cet`: no literal `%rip` displacements, no
+  `label + k` into code, no tracked branch through a numeric address. A relative jump-table
+  word `l - L` is **assumed** to be dispatched as `L + word` (unchecked for JSON input;
+  `Jump.table` satisfies it, `Jump.table_jumps`), and `l - .` needs a label right before it
+  too. Destinations loaded from run-time state (a `%fs:`/`%gs:` callback slot, a stored
+  function pointer) are not covered: `namedCodeAddresses` is a syntactic property only.
+- `jrcxz` reaches only -128..127 bytes; `check` refuses one whose target may be farther at the
+  largest layout (15 bytes per instruction in between, 2/3 for a `jrcxz`/`jecxz`, full
+  alignment padding) or is in another entry of the same section.
+- Operand-size immediates must be signed or unsigned values of the operand width
+  (`[-2^(w-1), 2^w)`); GNU `as`'s silently truncated negated forms (`addl $-4294967295`) are
+  refused, since `as` encodes them longer than their value needs.
+- On CLI exit 5 the output file may be truncated or partly written: do not use it.
+- `--stack-protector` is refused until milestone 11 (`Target.stackProtector` makes `check`
+  fail), rather than silently producing unprotected code.

@@ -53,6 +53,10 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
       - name: Tool versions
         run: |
           lean --version
@@ -68,6 +72,14 @@ jobs:
 
       - name: CLI smoke test
         run: tests/cli-smoke.sh
+
+      - name: Install jsonschema
+        run: python3 -m pip install jsonschema
+
+      - name: JSON fixtures, schema and CLI
+        # Schema validation of the fixtures and of generated programs (Python `jsonschema`), the
+        # CLI on every fixture (exit codes, errors, determinism, `as`, line tables, IBT note).
+        run: lake build json-gen && python3 tests/json/run.py
 
       - name: Data oracle (quick)
         run: tests/data-oracle.sh quick
@@ -108,7 +120,7 @@ jobs:
 
       - name: Audit theorem dependencies
         run: |
-          lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness atomics-gen tls-gen
+          lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen atomics-gen tls-gen
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
           lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
@@ -122,12 +134,17 @@ jobs:
           lake exe audit BuiltinsGen
           lake exe audit BlockGen
           lake exe audit JumpSample JumpTests JumpHarness
+          lake exe audit JsonTests
+          lake exe audit JsonGen
           lake exe audit AtomicsGen
           lake exe audit TlsGen
           lake exe audit Audit
 
       - name: Audit sources for forbidden constructs
         run: scripts/audit_source.py
+
+      - name: Copyright headers
+        run: scripts/check-headers.sh
 
       - name: Audit self-test
         run: scripts/audit-selftest.sh

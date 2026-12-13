@@ -1,8 +1,14 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Cli
+import LeanX86Asm.Json.Basic
+import LeanX86Asm.Json.X86
+import LeanX86Asm.Json.RoundTripX86
+import LeanX86Asm.Json.Program
+import LeanX86Asm.Json.RoundTrip
+import LeanX86Asm.Interface
 import LeanX86Asm.Kraken
 import LeanX86Asm.Feasibility.Frame
 import LeanX86Asm.Feasibility.ConstPool
@@ -24,6 +30,19 @@ import LeanX86Asm.Encode.Resolve
 import LeanX86Asm.Decode.Decode
 import LeanX86Asm.Decode.Normalise
 import LeanX86Asm.Decode.Proofs
+import LeanX86Asm.Decode.Inverse.Resolve
+import LeanX86Asm.Decode.Inverse.Parse
+import LeanX86Asm.Decode.Inverse.Operand
+import LeanX86Asm.Decode.Inverse.Frame
+import LeanX86Asm.Decode.Inverse.Imm
+import LeanX86Asm.Decode.Inverse.Arm
+import LeanX86Asm.Decode.Inverse.Alu
+import LeanX86Asm.Decode.Inverse.Mov
+import LeanX86Asm.Decode.Inverse.Mov2
+import LeanX86Asm.Decode.Inverse.Group
+import LeanX86Asm.Decode.Inverse.Branch
+import LeanX86Asm.Decode.Inverse.Sse
+import LeanX86Asm.Decode.Inverse.Main
 import LeanX86Asm.Check
 import LeanX86Asm.Link.Kraken
 import LeanX86Asm.Link.Model
