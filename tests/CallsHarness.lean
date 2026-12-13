@@ -4,7 +4,7 @@ Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Call.Varargs
 import Kraken.X64.PrintATT
-import LeanX86Asm.Peephole.Pass
+import LeanX86Asm.Interface
 
 /-!
 # Generator of the calls and varargs harnesses
@@ -99,11 +99,11 @@ def scalarG (s : Scalar) : GType :=
     | .bool => "_Bool" | .int sz sg => IntSize.cName sz sg
     | .int128 true => "__int128" | .int128 false => "unsigned __int128"
     | .ptr => "void *" | .float => "float" | .double => "double"
-    | .longDouble => "long double" | .float128 => "__float128"
+    | Scalar.longDouble => "long double" | .float128 => "__float128"
     | .complexFloat => "_Complex float" | .complexDouble => "_Complex double"
-    | .complexLongDouble => "_Complex long double"
+    | Scalar.complexLongDouble => "_Complex long double"
   let fixes := match s with
-    | .bool => [("", Fix.bool)] | .longDouble => [("", .ld)] | .complexLongDouble => [("", .cld)]
+    | .bool => [("", Fix.bool)] | Scalar.longDouble => [("", .ld)] | Scalar.complexLongDouble => [("", .cld)]
     | _ => []
   { ty := .scalar s, name, fixes }
 
@@ -138,8 +138,8 @@ def orAt (m : Array Nat) (off : Nat) (n : Array Nat) : Array Nat := Id.run do
 mutual
 /-- The meaningful bits of each byte of an object. -/
 def maskOf : CType → Array Nat
-  | .scalar .longDouble => (Array.replicate 10 255) ++ Array.replicate 6 0
-  | .scalar .complexLongDouble =>
+  | .scalar Scalar.longDouble => (Array.replicate 10 255) ++ Array.replicate 6 0
+  | .scalar Scalar.complexLongDouble =>
       (Array.replicate 10 255) ++ Array.replicate 6 0 ++ Array.replicate 10 255 ++ Array.replicate 6 0
   | .scalar s => Array.replicate s.size 255
   | .array e n => Id.run do
@@ -215,13 +215,13 @@ def mkAgg (kind : AggKind) (fields : List GField) (packed : Bool) (minAlign : Na
 def genScalar (promoted : Bool) : GenM Scalar :=
   if promoted then
     pick [(4, .int .b4 true), (1, .int .b4 false), (4, .int .b8 true), (2, .ptr), (5, .double),
-      (1, .longDouble), (1, .int128 true), (1, .float128), (1, .complexFloat),
-      (1, .complexDouble), (1, .complexLongDouble)]
+      (1, Scalar.longDouble), (1, .int128 true), (1, .float128), (1, .complexFloat),
+      (1, .complexDouble), (1, Scalar.complexLongDouble)]
   else
     pick [(3, .int .b1 true), (1, .int .b1 false), (2, .int .b2 true), (4, .int .b4 true),
       (1, .int .b4 false), (4, .int .b8 true), (2, .ptr), (1, .bool), (5, .float), (5, .double),
-      (1, .longDouble), (1, .int128 true), (1, .float128), (1, .complexFloat),
-      (1, .complexDouble), (1, .complexLongDouble)]
+      (1, Scalar.longDouble), (1, .int128 true), (1, .float128), (1, .complexFloat),
+      (1, .complexDouble), (1, Scalar.complexLongDouble)]
 
 /-- A random aggregate whose members come from `child`. -/
 def genAggWith (child : GenM GType) (top : Bool) : GenM GType := do
@@ -345,8 +345,8 @@ def boundary : GenM (List GSig) := do
   let pk ← s [.ty C, .ty I] (packed := true)
   let pkb ← s [.ty C, .bf .b8 true 60 true] (packed := true)
   let ub ← s [.ty D, .bf .b4 true 32 false]
-  let ldS ← s [.ty (sc .longDouble)]
-  let uLdC ← u [.ty (sc .longDouble), .arr C 16]
+  let ldS ← s [.ty (sc Scalar.longDouble)]
+  let uLdC ← u [.ty (sc Scalar.longDouble), .arr C 16]
   let q ← s [.ty (sc .float128)]
   let uq ← u [.ty (sc .float128), .ty L]
   let ls := List.replicate
@@ -366,10 +366,10 @@ def boundary : GenM (List GSig) := do
     sig none [I] true [D, D, L, dl], sig none (ls 7 L) true [L, D, dl],
     sig none (ls 8 L) true [L, D], sig none (ls 8 D) true [D, L, dd],
     sig (some lll) [D] true [D, lll, L], sig none [I] true (ls 10 D),
-    sig none [I] true [sc .longDouble, D, sc (.int128 true), L, sc .float128],
+    sig none [I] true [sc Scalar.longDouble, D, sc (.int128 true), L, sc .float128],
     -- x87, __int128, _Float128
-    sig (some (sc .longDouble)) [sc .longDouble, I, sc .longDouble],
-    sig (some (sc .complexLongDouble)) [sc .complexLongDouble, D],
+    sig (some (sc Scalar.longDouble)) [sc Scalar.longDouble, I, sc Scalar.longDouble],
+    sig (some (sc Scalar.complexLongDouble)) [sc Scalar.complexLongDouble, D],
     sig (some ldS) [ldS], sig (some uLdC) [uLdC], sig (some (sc .float128)) [sc .float128, q, uq],
     sig (some q) [q], sig (some uq) [uq], sig (some (sc .complexFloat)) [sc .complexFloat],
     sig (some (sc .complexDouble)) [sc .complexDouble, sc .complexDouble],
@@ -568,8 +568,7 @@ def r64 (r : Reg64) : Reg .W64 := .low r .W64
 
 /-- The assembly of variadic function `vfun{k}`: frame, save area at `-176(%rbp)`, two
 `va_list`s at `-200(%rbp)` and `-224(%rbp)`, the hidden return pointer saved at `-232(%rbp)`. -/
-def vfunAsm (mutated : Bool) (k : Nat) (g : GSig) (pp : Option LeanX86Asm.Peephole.Config := none) :
-    String :=
+def vfunBody (mutated : Bool) (k : Nat) (g : GSig) : Program :=
   let st := Start.ofSignature g.sig
   let st := if mutated then { st with gpOffset := st.gpOffset + 8 } else st
   let sret := (classify g.sig).sret
@@ -593,9 +592,11 @@ def vfunAsm (mutated : Bool) (k : Nat) (g : GSig) (pp : Option LeanX86Asm.Peepho
     (if sret then [ins (.regular .W64 .W64 (.mov (.reg (r64 .rax)) (.mem (rbp.at (-232)))) false)]
       else []) ++
     [ins (.regular .W64 .W64 .leave false), ins (.regular .W64 .W64 .ret false)]
-  let text := Kraken.X64.toATT (match pp with
-    | some cfg => LeanX86Asm.Peephole.optimise cfg body
-    | none => body)
+  body
+
+/-- The text of `vfun{k}` with the given body. -/
+def vfunAsm (k : Nat) (body : Program) : String :=
+  let text := Kraken.X64.toATT body
   s!"\t.globl vfun{k}\n\t.type vfun{k}, @function\n{text}\n"
 
 def emitVarargs (k : Nat) (g : GSig) : String := Id.run do
@@ -656,8 +657,8 @@ def vaBoundary : GenM (List GSig) := do
     sig none [I] [I, L, D, dl, L, L, L, L, L, D], sig none (ls 6 L) [L, L, D],
     sig none (ls 7 L) [L, L, dl], sig none (ls 8 L) [L, D, dl], sig none (ls 8 D) [D, D, L],
     sig none (ls 9 D) [D, L], sig (some lll) [I] [L, D, lll], sig (some lll) (ls 5 L) [L, L],
-    sig none [sc .longDouble] [sc .longDouble, D, sc (.int128 true)],
-    sig none [I] [sc .float128, sc .complexDouble, sc .complexFloat, sc .complexLongDouble],
+    sig none [sc Scalar.longDouble] [sc Scalar.longDouble, D, sc (.int128 true)],
+    sig none [I] [sc .float128, sc .complexDouble, sc .complexFloat, sc Scalar.complexLongDouble],
     sig none (ls 5 L ++ [sc (.int128 true)]) [L, sc (.int128 true), L],
     -- Mixed classes, a hidden return pointer and spilled arguments.
     sig (some lll) [dl, L] [L, L, L, dl, D, dl], sig (some lll) [dl, L, L, L, L, dl] [D, dl, L] ]
@@ -714,7 +715,12 @@ def main (args : List String) : IO UInt32 := do
   let mut asm := "\t.text\n"
   let mut vbody := header ++ defs
   for (g, k) in vsigs.zipIdx do
-    asm := asm ++ vfunAsm mutated k g (← LeanX86Asm.peepholeFromEnv)
+    -- Under `LXA_PEEPHOLE`, the peephole pass on the function, through `check` and `peephole`.
+    let body := (← LeanX86Asm.peepholeItems {} s!"vfun{k}"
+      ((vfunBody mutated k g).map .kraken)).filterMap fun
+        | .kraken d => some d
+        | _ => none
+    asm := asm ++ vfunAsm k body
     vbody := vbody ++ emitVarargs k g
   vbody := vbody ++ "void run_varargs(void) {\n" ++
     String.join (vsigs.zipIdx.map fun (_, k) => s!"  testC{k}();\n") ++ "}\n"

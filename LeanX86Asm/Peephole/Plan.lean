@@ -28,11 +28,14 @@ directives (`Block.rw`). `Win ks s e t` is the run of a window: from `s` it reac
 
 **Flag liveness** is computed by an untrusted fixed point (`Peephole.Planner`), and *checked*:
 `Plan.ok` verifies at every index the constraint `liveAt`, which the proofs use. Flags are
-tracked one by one, AF and PF included. At a stop every flag is live, except at a `call` or `ret`
-when `Config.abiFlags` is set: the System V ABI gives the status flags no role across calls and
-returns (psABI 3.2.1, "The direction flag DF ... must be clear on function entry and return.
-Other user flags have no specified role in the standard calling sequence and are not preserved
-across calls"), so the observation relation then ignores them there.
+tracked one by one, AF and PF included. At a stop every flag is live, except at a `call` to one
+of `Config.abiCallees` and, when `Config.abiRet` is set, at a `ret`: the System V ABI gives the
+status flags no role across calls and returns (psABI 3.2.1, "The direction flag DF ... must be
+clear on function entry and return. Other user flags have no specified role in the standard
+calling sequence and are not preserved across calls"), so the observation relation then ignores
+them there. Which calls and returns follow the ABI is decided on the whole program
+(`Peephole.optimiseProgram`): calls to global or external functions, and returns from global
+functions; a Kraken program on its own gets none of them by default.
 -/
 
 @[expose] public section
@@ -45,9 +48,13 @@ namespace LeanX86Asm.Peephole
 
 /-- What the pass may assume and do. -/
 structure Config where
-  /-- The status flags are dead at every `call` and `ret` (System V; see the module
-  documentation). Otherwise every flag is live at every stop. -/
+  /-- Use the System V ABI's rule for the status flags (`Peephole.optimiseProgram` turns it into
+  `abiCallees` and `abiRet` for each chunk; see the module documentation). -/
   abiFlags : Bool := true
+  /-- The callees at whose `call` the status flags are dead. -/
+  abiCallees : List Label := []
+  /-- The status flags are dead at every `ret`. -/
+  abiRet : Bool := false
   /-- Also apply the size rules (`add $1`/`sub $1` to `inc`/`dec`). -/
   size : Bool := false
   deriving Repr, Inhabited, DecidableEq
@@ -233,11 +240,25 @@ inductive Win : List Kind → MachineData → Exit → MachineData → Prop wher
 
 /-! ## Liveness -/
 
+/-- The label a direct `call` calls (`call l`, `call l@PLT`). -/
+def callTarget? : Instr → Option Label
+  | .regular _ _ (.call (.rel (.sub (.label l) .after_current_instruction)) _) _ => some l
+  | .regular _ _ (.call (.rel (.sub (.sym .plt l) .after_current_instruction)) _) _ => some l
+  | _ => none
+
+/-- `ret`. -/
+def isRet : Instr → Bool
+  | .regular _ _ .ret _ => true
+  | _ => false
+
 /-- The flags live at a stop (see the module documentation). -/
 def stopLive (cfg : Config) (d : Directive) : Flags :=
   match d with
-  | .instr (.regular _ _ (.call _ _) _) | .instr (.regular _ _ .ret _) =>
-    if cfg.abiFlags then .none else .all
+  | .instr i =>
+    if isRet i then (if cfg.abiRet then .none else .all) else
+    match callTarget? i with
+    | some l => if cfg.abiCallees.contains l then .none else .all
+    | none => .all
   | _ => .all
 
 /-- **The liveness constraint** of a non-stop kind at index `k`, with `L` the live flags at every

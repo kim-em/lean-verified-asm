@@ -4,7 +4,7 @@ Released under the MIT licence, see the LICENSE file.
 -/
 import LeanX86Asm.Program.X86
 import LeanX86Asm.Program.Check
-import LeanX86Asm.Peephole.Pass
+import LeanX86Asm.Interface
 
 /-!
 # The data oracle
@@ -100,7 +100,7 @@ def pRet : PItem := .ready (instrItem .ret) (.bytes [0xc3])
 def pNop : PItem := .ready (instrItem (.nop 1)) (.bytes [0x90])
 def pEndbr : PItem := .ready (instrItem .endbr64) (.bytes [0xf3, 0x0f, 0x1e, 0xfa])
 def pLabel (l : String) : PItem := .ready (Item.label l) (.label l)
-def pAlign (k : Nat) : PItem := .ready (Item.align k) (.align k)
+def pAlign (k : Nat) : PItem := .ready (Item.align k) (Exp.align k)
 def pZero (n : Nat) : PItem := .ready (Item.zero n) (.bytes (List.replicate n 0))
 def pBytes (bs : List UInt8) : PItem := .ready (Item.bytes ⟨bs.toArray⟩) (.bytes bs)
 def pInt (n : Nat) (v : Int) : PItem :=
@@ -555,7 +555,7 @@ structure ESec where
   deriving Inhabited
 
 /-- A relocation target, normalised. -/
-inductive Target where
+inductive RelTarget where
   | sym (name : String)
   | loc (sec : String) (off : Int)
   deriving DecidableEq, Repr, Inhabited
@@ -564,7 +564,7 @@ structure ERel where
   sec : String
   offset : Nat
   type : String
-  target : Target
+  target : RelTarget
   addend : Int
   deriving DecidableEq, Repr, Inhabited
 
@@ -610,7 +610,7 @@ def layout (f : Final) : Model := Id.run do
     for x in es do
       match x with
       | .bytes bs => e := { e with bytes := e.bytes ++ bs.toArray.map some }
-      | .align k =>
+      | Exp.align k =>
         let pad := (2 ^ k - e.bytes.size % 2 ^ k) % 2 ^ k
         let fill : Array EByte := if s.isCode then (codePad e.bytes.size k).toArray.map some
           else Array.replicate pad (some 0)
@@ -888,7 +888,7 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
       fail s!"unexpected symbol {a.name}"
   -- Relocations: expected from the words.
   let symInfo (n : String) := f.prog.symbols.find? (·.name == n)
-  let normExpected (t : String) (a : Int) : Target × Int :=
+  let normExpected (t : String) (a : Int) : RelTarget × Int :=
     match symInfo t with
     | some s =>
       match s.definition, s.binding with
@@ -900,7 +900,7 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
     | none =>
       let (sec, off) := m.labels.getD t ("?", 0)
       (.loc sec (off + a), 0)
-  let mut expRels : Array (String × Nat × String × Target × Int) := #[]
+  let mut expRels : Array (String × Nat × String × RelTarget × Int) := #[]
   let mut secOffs : Std.HashMap String Nat := {}
   for (s, es) in f.exps do
     let mut off := secOffs.getD s.name 0
@@ -911,7 +911,7 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
         let (tg, ad) := normExpected t a
         expRels := expRels.push (s.name, off, modRelocType m n, tg, ad)
         off := off + n
-      | .align k => off := off + (2 ^ k - off % 2 ^ k) % 2 ^ k
+      | Exp.align k => off := off + (2 ^ k - off % 2 ^ k) % 2 ^ k
       | .absW n t a =>
         let (tg, ad) := normExpected t a
         expRels := expRels.push (s.name, off, relocType false n, tg, ad)
@@ -936,7 +936,7 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
       | _ => pure ()
     secOffs := secOffs.insert s.name off
   let progSecs := m.secs.map (·.name)
-  let normActual (r : ARel) : Target × Int :=
+  let normActual (r : ARel) : RelTarget × Int :=
     if o.secs.any (·.name == r.sym) && !(named.any (·.name == r.sym)) then (.loc r.sym r.addend, 0)
     else match named.find? (·.name == r.sym) with
       | some a => if a.bind == "LOCAL" then (.loc (secName a.ndx) (a.value + r.addend), 0)
@@ -945,8 +945,8 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
   let actRels := (o.rels.filter (progSecs.contains ·.sec)).map fun r =>
     let (t, a) := normActual r
     (r.sec, r.offset, r.type, t, a)
-  let key (x : String × Nat × String × Target × Int) := s!"{x.1}|{x.2.1}"
-  let sortR (xs : List (String × Nat × String × Target × Int)) :=
+  let key (x : String × Nat × String × RelTarget × Int) := s!"{x.1}|{x.2.1}"
+  let sortR (xs : List (String × Nat × String × RelTarget × Int)) :=
     (xs.toArray.qsort fun a b => key a < key b).toList
   let e := sortR expRels.toList
   let g := sortR actRels
@@ -970,7 +970,9 @@ def runOne (dir : String) (tag : String) (d : Draft) : IO (Array String × Nat �
     return (#[s!"{tag}: checker rejects the generated program: {errs.take 3}"], 0, 0, 0)
   let src := s!"{dir}/{tag}.s"
   let obj := s!"{dir}/{tag}.o"
-  IO.FS.writeFile src ((← peepholeEnv f.prog).print f.opts)
+  -- Under `LXA_PEEPHOLE`, the program through `check` and `peephole`; those that do not pass
+  -- the code-model check (narrow references, which the oracle tests) are left as they are.
+  IO.FS.writeFile src ((← peepholeChecked {} f.prog (lenient := true)).print f.opts)
   let (rc, _, err) ← run "as" #["--64", "--fatal-warnings", src, "-o", obj]
   if rc != 0 then return (#[s!"{tag}: as fails ({src}):\n{err}"], 0, 0, 0)
   let mut outs := #[]

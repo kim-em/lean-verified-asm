@@ -10,13 +10,17 @@ import Kraken.X64.Parser
 
 * **The rules**: each rule fires on a small function, and does not when its side condition
   fails (a live flag, a label in between, an escaping code address).
+* **The refusals** (`Peephole.analyse`): regions whose labels are referred to other than as
+  direct branch targets, or with opaque bytes, are left unchanged; the status flags stay live
+  at calls of local labels and at returns of local functions.
 * **The differential test** (PLAN, Testing item 5): random functions made of the instructions
   the pass rewrites, other register instructions, forward jumps, labels, stack loads and stores
   (stops) and a final `ret`, are run under Kraken's semantics (`Executable.step`, at Kraken's
   `Program.fakeLayout`, which gives the original and the output different layouts) from random
   states, before and after `Peephole.optimise`. At every stop the two runs reach, in order, the
-  stops must be the same directive and the states must agree on everything the observation
-  relation compares (all of it, except the status flags at `ret` under `Config.abiFlags`); and
+  stops must be the same stop site (the original's directive index, the output's mapped back
+  through the plan's blocks) and the states must agree on everything the observation relation
+  compares (all of it, except the status flags at `ret` under `Config.abiRet`); and
   both runs must return. The test also requires most functions to change, so that it exercises
   the rules.
 -/
@@ -33,12 +37,26 @@ def expect (name : String) (ok : Bool) : T Unit :=
 
 /-! ## The rules -/
 
+def ins (i : RInstr) : Directive := .instr i.toInstr
+def r64 (r : Reg64) : Reg .W64 := .low r .W64
+def r32 (r : Reg64) : Reg .W32 := .low r .W32
+def ret : Directive := .instr (.regular .W64 .W64 .ret false)
+
 def kr (p : _root_.Program) : List (Item x86_64) := p.map (Item.kraken (A := x86_64))
 
-def fn (p : _root_.Program) (data : List (Item x86_64) := []) : Program x86_64 :=
+def fn (p : _root_.Program) (data : List (Item x86_64) := []) (binding : Binding := .global)
+    (ext : List String := []) : Program x86_64 :=
   { sections := [{ name := .text, items := .kraken (.label "f") :: kr p }] ++
       (if data.isEmpty then [] else [{ name := .rodata, items := data }]),
-    symbols := [{ name := "f", type := .function, definition := some (.atLabel (.bytes 0)) }] }
+    symbols := { name := "f", binding, type := .function, definition := some (.atLabel (.bytes 0)) } ::
+      ext.map fun n => { name := n } }
+
+/-- Two global functions `f` and `g`, `g` after `f`. -/
+def fns (pf pg : List (Item x86_64)) (data : List (Item x86_64) := []) : Program x86_64 :=
+  let sym := fun n => ({ name := n, type := .function, definition := some (.atLabel (.bytes 0)) } : Symbol)
+  { sections := [{ name := .text, items := .kraken (.label "f") :: pf ++ .kraken (.label "g") :: pg }] ++
+      (if data.isEmpty then [] else [{ name := .rodata, items := data }]),
+    symbols := [sym "f", sym "g"] }
 
 /-- The function's text after `peephole`, or the errors of `check`. -/
 def opt (p : Program x86_64) (cfg : Config := {}) : String :=
@@ -79,6 +97,14 @@ def ruleTests : T Unit := do
     "lea 16(%rsi), %rax")
   expect "shl; add -> lea" (has (opt (fn ⸨prog| shlq $3, %rax; addq %rdi, %rax; ret ⸩))
     "lea (%rdi,%rax,8), %rax")
+  expect "movl; addl -> leal" (has (opt (fn ⸨prog| movl %esi, %eax; addl %edi, %eax; ret ⸩))
+    "(%rsi,%rdi,1), %eax")
+  expect "movl; addl $k -> leal" (has (opt (fn ⸨prog| movl %esi, %eax; addl $16, %eax; ret ⸩))
+    "16(%rsi), %eax")
+  expect "shll; addl -> leal" (has (opt (fn ⸨prog| shll $2, %eax; addl %edi, %eax; ret ⸩))
+    "(%rdi,%rax,4), %eax")
+  expect "movl; addl kept: flags live" (same (fn ⸨prog|
+    movl %esi, %eax; addl %edi, %eax; jc .L1; .L1: ret ⸩))
   expect "mov; add kept: d = b" (same (fn ⸨prog| movq %rsi, %rax; addq %rax, %rax; ret ⸩))
   expect "mov; add kept: flags live" (same (fn ⸨prog|
     movq %rsi, %rax; addq %rdi, %rax; jz .L1; .L1: ret ⸩))
@@ -101,6 +127,56 @@ def ruleTests : T Unit := do
   expect "escaping code address: no change" (same (fn ⸨prog|
     .L0: movl $0, %eax; .L9: ret ⸩
     [.kraken (.label ".Ltab"), .kraken (.word 4 (.sub (.label ".L9") (.label ".L0")))]))
+
+/-- Entry `k` of a jump table at `.Ltab`, as `Jump.Table` emits it: `.long l + 4k - .`. -/
+def entry (l : Label) (k : Nat := 0) : Item x86_64 :=
+  .kraken (.word 4 (.sub (.add (.label l) (.int64 (.ofNat (4 * k)))) .before_current_instruction))
+
+def refusalTests : T Unit := do
+  -- The flags at calls and returns.
+  expect "local function: flags live at its ret" (same (fn ⸨prog| movl $0, %eax; ret ⸩
+    (binding := .local)))
+  expect "call of a local label: flags live, and the global's ret too" (same (fn ⸨prog|
+    movl $0, %eax; call .Lh; movl $0, %ecx; ret; .Lh: ret ⸩))
+  expect "call of an external function: flags dead" (has (opt (fn ⸨prog|
+    movl $0, %eax; call g@PLT; ret ⸩ (ext := ["g"]))) "xorl %eax, %eax")
+  expect "a function something falls into: flags live at its ret" (same (fns
+    (kr ⸨prog| movl %eax, %eax ⸩) (kr ⸨prog| movl $0, %ecx; ret ⸩)))
+  expect "a function entered by a jump from another: flags live at its ret" (same (fns
+    (kr ⸨prog| jmp .Lg ⸩) (kr ⸨prog| .Lg: movl $0, %ecx; ret ⸩)))
+  expect "a function after one that returns: flags dead at its ret" (has (opt (fns
+    (kr ⸨prog| ret ⸩) (kr ⸨prog| movl $0, %ecx; ret ⸩))) "xorl %ecx, %ecx")
+  -- Code labels referred to other than as direct branch targets.
+  expect "jump table: the function is not changed" (same (fn ⸨prog|
+    movq %rbx, %rbx; .L1: ret; .L2: ret ⸩ [.kraken (.label ".Ltab"), entry ".L1", entry ".L2" 1]))
+  expect "a PC-relative word not at its table's offset: the program is refused" (refusesAll (fn
+    ⸨prog| .L1: ret ⸩ [.kraken (.label ".Ltab"), entry ".L1" 1]))
+  expect "jump table in f: g is still changed" (((opt (fns
+    (kr ⸨prog| movq %rbx, %rbx; .L1: ret ⸩) (kr ⸨prog| movq %rbx, %rbx; ret ⸩)
+    [.kraken (.label ".Ltab"), entry ".L1"])).splitOn "movq %rbx, %rbx").length == 2)
+  expect "lea of a code label: the function is not changed" (same (fn ⸨prog|
+    leaq .L1(%rip), %rax; movq %rbx, %rbx; .L1: ret ⸩))
+  expect "a data word naming a code label: the function is not changed" (same (fn ⸨prog|
+    movq %rbx, %rbx; .L1: ret ⸩ [.kraken (.word 8 (.label ".L1"))]))
+  expect "a PC-relative word naming a code label: the function is not changed" (same (fn ⸨prog|
+    movq %rbx, %rbx; .L1: ret ⸩ [.kraken (.word 4 (.sub (.label ".L1") .before_current_instruction))]))
+  expect "a read of code bytes: the function is not changed" (same (fn ⸨prog|
+    movzbl .L1(%rip), %eax; movq %rbx, %rbx; .L1: ret ⸩))
+  expect "two code labels' addresses compared: the function is not changed" (same (fn ⸨prog|
+    leaq .L1(%rip), %rax; leaq .L2(%rip), %rcx; .L1: movq %rbx, %rbx; .L2: cmpq %rax, %rcx; ret ⸩))
+  expect "a branch to a label plus an offset: the program is refused" (refusesAll (fn [
+    .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.add (.label ".L1") (.int64 1))
+      .after_current_instruction)) false) false),
+    .label ".L1", ins (.mov .W64 (r64 .rbx) (.reg (r64 .rbx))), ret]))
+  expect "a code label plus an offset in data: the program is refused" (refusesAll (fn
+    ⸨prog| .L1: ret ⸩ [.kraken (.word 8 (.add (.label ".L1") (.int64 1)))]))
+  expect "a difference of code labels of two functions: the program is refused" (refusesAll (fns
+    (kr ⸨prog| .La: ret ⸩) (kr ⸨prog| .Lb: ret ⸩)
+    [.kraken (.word 4 (.sub (.label ".Lb") (.label ".La")))]))
+  let body := kr ⸨prog| movq %rbx, %rbx; ret ⸩
+  let items := [Item.kraken (.label "f"), .kraken (.byteArray ⟨#[0x66]⟩)] ++ body
+  let text : Section x86_64 := ⟨.text, items⟩
+  expect "opaque bytes: the function is not changed" (same { fn [] with sections := [text] })
 
 /-! ## The differential test -/
 
@@ -125,9 +201,6 @@ def regs : Array Reg64 := #[.rax, .rbx, .rcx, .rdx, .rsi, .rdi, .r8, .r9, .r10, 
 def conds : Array CondCode := #[.o, .no, .c, .nc, .z, .nz, .be, .a, .s, .ns, .p, .np, .l, .ge, .le, .g]
 def aluOps : Array AluOp := #[.add, .sub, .and, .or, .xor, .cmp, .test]
 
-def ins (i : RInstr) : Directive := .instr i.toInstr
-def r64 (r : Reg64) : Reg .W64 := .low r .W64
-def r32 (r : Reg64) : Reg .W32 := .low r .W32
 def lbl (k : Nat) : Label := s!".L{k}"
 
 def smallImm : G Int64 := do
@@ -166,7 +239,7 @@ def pattern (cur n : Nat) : G (List Directive) := do
   let b ← pick regs
   let tgt := do return lbl (cur + (← rnd (n - cur)))
   let cc ← pick conds
-  match ← rnd 15 with
+  match ← rnd 18 with
   | 0 => return [ins (.mov .W32 (r32 d) (.imm 0))]
   | 1 => return [ins (.mov .W64 (r64 d) (.imm 0))]
   | 2 => return [ins (.alu .cmp .W64 (r64 d) (.imm 0)), .instr (jccInstr cc (← tgt))]
@@ -189,6 +262,11 @@ def pattern (cur n : Nat) : G (List Directive) := do
         (.mov (.mem { base := some (.reg .rsp), idx := none, disp := .int64 (-8) }) (.regOrMem (.reg (r64 d)))) false)
       else .instr (.regular .W64 .W64
         (.mov (.reg (r64 d)) (.regOrMem (.mem { base := some (.reg .rsp), idx := none, disp := .int64 (-8) }))) false)]
+  | 13 => return [ins (.mov .W32 (r32 d) (.reg (r32 a))), ins (.alu .add .W32 (r32 d) (.reg (r32 b)))]
+  | 14 => return [ins (.mov .W32 (r32 d) (.reg (r32 a))),
+      ins (.alu .add .W32 (r32 d) (.imm (Int64.ofInt ((← rnd 2000 : Nat) - 1000 : Int))))]
+  | 15 => return [ins (.shl .W32 (r32 d) (Int64.ofNat (1 + (← rnd 3)))),
+      ins (.alu .add .W32 (r32 d) (.reg (r32 b)))]
   | _ => return [ins (← randomRun)]
 
 /-- A random function: segments of patterns, segment `k` ending with the label `.Lk`, then
@@ -218,17 +296,18 @@ def randomState : G MachineData := do
   let dmem := Mem.storeInt (Mem.storeInt {} 0x1000 8 retAddr.toInt) 0xff8 8 ((← rnd 1000000) : Nat)
   return { regs, status, dmem }
 
-/-- The stops a run reaches, in order, with the states there, and the state it returns in. -/
+/-- The stops a run reaches, in order, by their index in the program, with the states there,
+and the state it returns in. -/
 partial def trace (p : _root_.Program) (s : MachineData) (fuel : Nat := 10000) :
-    Except String (List (Directive × MachineData) × MachineData) :=
+    Except String (List (Nat × MachineData) × MachineData) :=
   let e := Program.fakeLayout p
-  let stops : Std.HashMap Int64 Directive := (List.range p.length).foldl (init := {}) fun m k =>
+  let stops : Std.HashMap Int64 Nat := (List.range p.length).foldl (init := {}) fun m k =>
     match e.program[k]? with
-    | some c => if c.size > 0 && isStop p c.directive then m.insert (e.addrOf k) c.directive else m
+    | some c => if c.size > 0 && isStop p c.directive then m.insert (e.addrOf k) k else m
     | none => m
   let start := @Kraken.Labels.label! e.labels "f"
-  let rec go (st : MachineState) (acc : List (Directive × MachineData)) : Nat →
-      Except String (List (Directive × MachineData) × MachineData)
+  let rec go (st : MachineState) (acc : List (Nat × MachineData)) : Nat →
+      Except String (List (Nat × MachineData) × MachineData)
     | 0 => .error "out of fuel"
     | fuel + 1 =>
       if st.pc == retAddr then .ok (acc.reverse, st.data) else do
@@ -238,6 +317,12 @@ partial def trace (p : _root_.Program) (s : MachineData) (fuel : Nat := 10000) :
       let st' ← (Executable.step e st .done).run (hash st.data.regs)
       go st' acc fuel
   go ⟨s, start⟩ [] fuel
+
+/-- The original's index of every kept directive of a plan's output: the stop sites. -/
+def siteMap (bs : List Block) : Std.HashMap Nat Nat :=
+  (bs.foldl (init := (({} : Std.HashMap Nat Nat), 0, 0)) fun (m, o, n) b => match b with
+    | .keep _ => (m.insert n o, o + 1, n + 1)
+    | .rw old new => (m, o + old.length, n + new.length)).1
 
 /-- The states agree on what the observation relation compares at the stop `d`. -/
 def agreeAt (cfg : Config) (d : Directive) (s t : MachineData) : Bool :=
@@ -253,7 +338,6 @@ def showP (p : _root_.Program) : String :=
     | .label l => l ++ ":"
     | _ => "?")
 
-def ret : Directive := .instr (.regular .W64 .W64 .ret false)
 
 def differential (cfg : Config) (count : Nat) (seed : UInt64) : T Unit := do
   let mut g : Rng := ⟨seed⟩
@@ -263,12 +347,16 @@ def differential (cfg : Config) (count : Nat) (seed : UInt64) : T Unit := do
     let (p, g') := randomFn.run g
     let (s, g'') := randomState.run g'
     g := g''
-    let q := optimise cfg p
+    let pl := plan cfg p
+    let (q, site) := if pl.ok cfg p then (pl.output, siteMap pl.blocks)
+      else (p, (List.range p.length).foldl (init := {}) fun m k => m.insert k k)
+    if q != optimise cfg p then modify (·.push s!"peephole: differential #{i}: plan and optimise differ")
     if q != p then changed := changed + 1
     let ok := match trace p s, trace q s with
       | .ok (tp, fp), .ok (tq, fq) =>
         tp.length == tq.length &&
-          (tp.zip tq).all (fun ((d, a), (d', b)) => d == d' && agreeAt cfg d a b) &&
+          (tp.zip tq).all (fun ((k, a), (k', b)) =>
+            site[k']? == some k && p[k]? == q[k']? && agreeAt cfg (p.getD k ret) a b) &&
           agreeAt cfg ret fp fq
       | _, _ => false
     unless ok do
@@ -279,9 +367,10 @@ def differential (cfg : Config) (count : Nat) (seed : UInt64) : T Unit := do
 
 def run : T Unit := do
   ruleTests
+  refusalTests
   differential {} 1500 1
   differential { size := true } 1500 2
-  differential { abiFlags := false } 1500 3
-  differential { abiFlags := false, size := true } 1500 4
+  differential { abiRet := true } 1500 3
+  differential { abiRet := true, size := true } 1500 4
 
 end PeepholeTests

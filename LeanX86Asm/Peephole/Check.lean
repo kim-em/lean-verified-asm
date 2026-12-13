@@ -90,13 +90,21 @@ def checkBlocks (cfg : Config) (a : Array Directive) (mem : Label → Bool) (L :
   | o, .rw old new :: bs =>
     rwCheck cfg a mem L idx o old new && checkBlocks cfg a mem L idx (o + old.length) bs
 
-/-- **The checker.** -/
+/-- No label is defined twice (with a set of the labels seen so far). -/
+def nodupLabels (ls : List Label) : Bool :=
+  (ls.foldl (init := ((∅ : Std.HashSet Label), true)) fun (seen, ok) l =>
+    (seen.insert l, ok && !seen.contains l)).2
+
+/-- **The checker.** It refuses a program that defines a label twice: the plan's label indices
+(`Plan.idx`) then name one of its definitions, and Kraken's layouts of such a program are not
+well formed (so no theorem would be about it). -/
 def Plan.ok (cfg : Config) (p : _root_.Program) (pl : Plan) : Bool :=
   let a := p.toArray
   let n := p.length
   let mem := (labelSet p).contains
   let L := pl.L n
   let idx := pl.idx n
+  nodupLabels (Kraken.Program.labels p) &&
   decide (pl.blocks.flatMap Block.src = p) &&
   (List.range n).all (fun k => liveCheck cfg a mem L idx k (a.getD k (.label ""))) &&
   checkBlocks cfg a mem L idx 0 pl.blocks
@@ -169,7 +177,7 @@ theorem checkBlocks_cond {cfg : Config} {p : _root_.Program} {L : Nat → Flags}
 theorem Plan.ok_valid {cfg : Config} {p : _root_.Program} {pl : Plan} (h : pl.ok cfg p = true) :
     pl.Valid cfg p := by
   simp only [Plan.ok, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_range] at h
-  obtain ⟨⟨hsrc, hlive⟩, hblocks⟩ := h
+  obtain ⟨⟨⟨-, hsrc⟩, hlive⟩, hblocks⟩ := h
   refine ⟨hsrc, fun k hk => ?_, fun j hj old new hb => ?_⟩
   · have := hlive k hk
     simp only [Array.getD_eq_getD_getElem?, List.getElem?_toArray, List.getElem?_eq_getElem hk,

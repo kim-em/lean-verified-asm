@@ -4,7 +4,7 @@ Released under the MIT licence, see the LICENSE file.
 -/
 import LinkSample
 import LeanX86Asm.Link.Relocs
-import LeanX86Asm.Peephole.Pass
+import LeanX86Asm.Interface
 
 /-!
 # The PIC and interposition harness
@@ -431,7 +431,7 @@ def main (args : List String) : IO UInt32 := do
         bad := true
     let d := s!"{dir}/v{i}"
     IO.FS.createDirAll d
-    IO.FS.writeFile s!"{d}/gen.s" (← peepholeEnv p).print
+    IO.FS.writeFile s!"{d}/gen.s" (← peepholeChecked { codeModel := .pic } p).print
     IO.FS.writeFile s!"{d}/main.c" (main_c v)
     IO.FS.writeFile s!"{d}/int.c" (intC v)
     IO.FS.writeFile s!"{d}/oth.c" (othC v)

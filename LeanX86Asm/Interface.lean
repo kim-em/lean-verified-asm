@@ -403,15 +403,20 @@ def Target.fnOptions (t : Target) : Frame.FnOptions :=
 /-! ## The peephole pass -/
 
 open Interface in
-/-- **Code whose numeric address escapes**, which the peephole pass refuses to change: the
-unnamed code addresses `unnamedCodeAddresses` reports, and `Peephole.escapes` (a branch to a
-numeric offset, a difference of labels one of which is in code, and the same address forms). -/
+/-- **Code whose numeric address escapes**, for which the peephole pass leaves the whole program
+unchanged: the unnamed code addresses `unnamedCodeAddresses` reports, and the references to code
+the pass does not follow (`Peephole.refusesAll`: an addend or other arithmetic on a code label, a
+literal `%rip` displacement, a branch to a numeric offset, a difference of code labels in
+different regions). The pass also leaves unchanged every region (function) whose labels are
+referred to other than as direct branch targets, or which has opaque bytes
+(`Peephole.analyse`). -/
 def peepholeEscapes (p : Program x86_64) : Bool :=
-  !(unnamedCodeAddresses p).isEmpty || Peephole.escapes p
+  !(unnamedCodeAddresses p).isEmpty || Peephole.refusesAll p
 
 /-- **The peephole pass** (`--peephole`; `docs/ASM.md`, "The peephole pass"): the program with
-every code chunk optimised (`Peephole.optimiseProgram`), checked again for the same target. The
-program is returned unchanged when code addresses escape (`peepholeEscapes`) or when the
+every code chunk of every region the analysis does not refuse optimised
+(`Peephole.optimiseProgram`), checked again for the same target. The program is returned
+unchanged when the whole program is refused (`peepholeEscapes`) or when the
 optimised program does not pass `check` (a rewrite can, for instance, change the shape the
 stack-protector check looks for). -/
 def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram :=
@@ -419,6 +424,48 @@ def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram
   match check c.target (Peephole.optimiseProgram cfg c.program) with
   | .ok c' => c'
   | .error _ => c
+
+/-- **The peephole pass for the test harnesses**: under `LXA_PEEPHOLE` (`peepholeFromEnv`), the
+program after `check` and `peephole`, the path `--peephole` takes; the program unchanged
+otherwise. It is an error for the program not to pass `check`, unless `lenient` (then, as
+`--peephole` would not see it, the program is returned unchanged). -/
+def peepholeChecked (t : Target) (p : Program x86_64) (lenient : Bool := false) :
+    IO (Program x86_64) := do
+  match ← peepholeFromEnv with
+  | none => return p
+  | some cfg =>
+    match check t p with
+    | .ok c => return (peephole c cfg).program
+    | .error es =>
+      if lenient then return p else
+      throw <| IO.userError s!"LXA_PEEPHOLE: the program does not pass check: {es.toList.take 3 |>.map toString}"
+
+/-- `peepholeChecked` on the items of one function `name` (global, of type `function`), for the
+harnesses that print functions on their own: the program has the items and the function's
+symbol, and every name the items refer to without defining it is an external symbol (hidden, so
+that direct references to it pass the code-model check, as they link in the harnesses). -/
+def peepholeItems (t : Target) (name : String) (items : List (Item x86_64)) :
+    IO (List (Item x86_64)) := do
+  if (← peepholeFromEnv).isNone then return items
+  let endL := s!".Lpeephole_end_{name}"
+  let defined := items.filterMap fun it => match it with
+    | .kraken (.label l) => some l
+    | _ => none
+  let refs := items.flatMap fun it => match it with
+    | .kraken (.instr i) => X86.instrRefs i
+    | .kraken (.word _ e) => X86.constRefs e
+    | _ => []
+  let ext := (refs.filter (!defined.contains ·)).eraseDups.map fun l =>
+    ({ name := l, visibility := .hidden } : Symbol)
+  let fn : Symbol := { name, type := .function, definition := some (.atLabel (.untilLabel endL)) }
+  let p : Program x86_64 :=
+    { sections := [{ name := .text, items := items ++ [.kraken (.label endL)] }],
+      symbols := fn :: ext }
+  match (← peepholeChecked t p).sections with
+  | [s] => return s.items.filter fun
+    | .kraken (.label l) => l != endL
+    | _ => true
+  | _ => throw <| IO.userError "peepholeItems: the pass changed the sections"
 
 /-- `check`, then `print` (after the peephole pass under `peephole`). -/
 def emit (t : Target) (p : Program x86_64) (peephole : Bool := false) :
@@ -462,9 +509,10 @@ theorem peephole_target (c : CheckedProgram) (cfg : Peephole.Config) :
       exact (check_ok hc).1
     · rfl
 
-/-- The pass returns the program, or the program optimised chunk by chunk, when no code address
-escapes: each chunk's Kraken program is then the input's or a checked plan's output
-(`Peephole.optimiseChunk_spec`), which refines it (`Peephole.refines`). -/
+/-- The pass returns the program, or the program optimised chunk by chunk, when the whole
+program is not refused: each chunk's Kraken program is then the input's or a checked plan's
+output (`Peephole.optimiseChunk_spec`), which simulates it (`Peephole.simulation`,
+`Peephole.refines`). -/
 theorem peephole_program (c : CheckedProgram) (cfg : Peephole.Config) :
     (peephole c cfg).program = c.program ∨
       (peepholeEscapes c.program = false ∧

@@ -117,8 +117,9 @@ jobs:
 
       - name: Harnesses with --peephole
         # PLAN, Testing item 5: every program harness and the JSON/CLI test again, their
-        # programs through the peephole pass (`LXA_PEEPHOLE=1`: `--peephole`'s configuration;
-        # `noabi` for the blocks harness, which checks that the status flags survive a call,
+        # programs through `check` and the checked entry point `peephole`, as `--peephole`
+        # does (`LXA_PEEPHOLE=1`: `--peephole`'s configuration; `noabi` for the blocks
+        # harness, which checks that the status flags survive a call of a global function,
         # more than the System V ABI asks). The encoding oracle has no programs to optimise.
         run: |
           export LXA_PEEPHOLE=1
