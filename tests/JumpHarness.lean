@@ -130,7 +130,27 @@ def main (args : List String) : IO UInt32 := do
       if form == .abs && [CodeModel.pie, .pic].any (p.checkLink · |>.isEmpty) then
         IO.eprintln s!"FAIL {name}: the absolute form is accepted under pie or pic"
         bad := true
-      IO.FS.writeFile s!"{dir}/{name}.s" ((← peepholeChecked { codeModel := if form == .abs then .nonPic else .pic } p).print { cet := cet != .off })
+      -- The checked interface, for the matching target (CET with the pads under `endbr`):
+      -- it must accept `off` and `endbr`, and reject `notrack` (whose tables reach labels
+      -- without landing pads: a negative test). Under `LXA_PEEPHOLE` the accepted ones go
+      -- through `peephole`, as `--cet --peephole` does; the rejected ones are printed as they
+      -- are.
+      let cm : CodeModel := if form == .abs then .nonPic else .pic
+      let t : Target := { codeModel := cm, cet := cet != .off, landingPads := pads }
+      let out ← match check t p, cet with
+        | .ok c, .notrack =>
+          IO.eprintln s!"FAIL {name}: check accepts a notrack table under CET"
+          bad := true
+          pure c.program
+        | .ok c, _ => pure (match ← peepholeFromEnv with
+          | some cfg => (peephole c cfg).program
+          | none => c.program)
+        | .error _, .notrack => pure p
+        | .error es, _ =>
+          IO.eprintln s!"FAIL {name}: check rejects it: {(es.toList.take 3).map toString}"
+          bad := true
+          pure p
+      IO.FS.writeFile s!"{dir}/{name}.s" (out.print { cet := cet != .off })
   IO.FS.writeFile s!"{dir}/sw-harness.c" (switchHarness sws)
   IO.FS.writeFile s!"{dir}/sw-tables.txt" <| String.join <|
     sws.zipIdx.map fun (sw, k) => s!"{tableLabel k} {sw.cases.length}\n"
@@ -149,7 +169,7 @@ def main (args : List String) : IO UInt32 := do
     unless nx == nz do
       IO.eprintln s!"FAIL pool: {nx} xorps for {nz} loads of +0.0"
       bad := true
-    IO.FS.writeFile s!"{dir}/pool{if cet then "-cet" else ""}.s" ((← peepholeChecked {} p).print { cet })
+    IO.FS.writeFile s!"{dir}/pool{if cet then "-cet" else ""}.s" ((← peepholeChecked { cet } p).print { cet })
   IO.FS.writeFile s!"{dir}/pool-harness.c" (poolHarness loads)
   let pool := poolOf loads
   let n4 := (pool.consts.filter (·.size == 4)).length
