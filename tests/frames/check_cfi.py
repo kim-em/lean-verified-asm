@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-# Released under the MIT licence, see the LICENSE file.
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
 """Check the CFI of the generated frame functions against the instructions.
 
 For every function `gen_f*` in a linked executable, this script interprets the
