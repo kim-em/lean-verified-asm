@@ -14,40 +14,58 @@
 # What is collected, every run deterministic (fixed seeds and counts):
 # * the CLI on every case of tests/json/cases.json (its flags; `-o X.s`, and `--emit=obj` when
 #   that succeeds), and again with `--peephole`;
-# * the CLI on every program `json-gen` writes, with no flags, with `--emit=obj` and with
-#   `--peephole`;
+# * the CLI on every program `json-gen` writes, with the target flags its `index.json` gives
+#   (code model, `--cet`), with `--emit=obj` and again with `--peephole`;
 # * the data oracle (quick, seed 20261212, its programs kept as under `LXA_KEEP`);
 # * the generators frames-gen (seed 1, 300 frames), jump-harness (seed 1, 20 switches), tls-gen,
 #   atomics-gen, dynstack-gen (seed 1, each code model), builtins-gen (seed 1, 200),
 #   blocks-gen (quick, seed 1), hardening-gen, pic-harness (seed 20261212, 6) and link-oracle,
-#   each writing `BASE.s` and the direct objects `BASE.lxa.o` (tests/ElfOut.lean); all of them
-#   again under `LXA_PEEPHOLE=1`.
+#   each writing `BASE.s` and the direct objects `BASE.lxa.o` (tests/ElfOut.lean); once with
+#   `LXA_PEEPHOLE` unset and once with `LXA_PEEPHOLE=1`, whatever the caller's environment.
 # Every `.s` is also assembled by `as --64` in its own directory into `BASE.as.o`, with OUTDIR
-# mapped to `/golden` in the DWARF directory names, so no path differs between runs. The calls harness is left out: its generator runs through `lake exe` with
-# thousands of C files, and its assembly is covered by the frames and data programs.
-# The CLI's direct objects of programs with line information name the working directory
-# (`DW_AT_comp_dir`), so compare runs made from the same checkout path.
+# mapped to `/golden` in the DWARF directory names, so no path differs between runs. The calls
+# harness is left out: its generator runs through `lake exe` with thousands of C files, and its
+# assembly is covered by the frames and data programs.
+# The CLI runs in a staging directory, `$LXA_GOLDEN_STAGE` (default `$TMPDIR/lxa-golden-stage`,
+# emptied first), with the inputs copied there and given by relative paths: its direct objects
+# name the working directory (`DW_AT_comp_dir`) and its messages the input, so runs from
+# different checkouts and into different OUTDIRs compare equal. Don't run two at once with the
+# same stage.
+# `LXA_CLI` (default `.lake/build/bin/lean-verified-asm`) is the CLI to run; the script stops if
+# it isn't an executable that prints its usage.
 # Needs `as` and the build of every executable above (`lake build` and the named exes).
 set -euo pipefail
+start=$PWD
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 [ $# -eq 1 ] || { echo "usage: $0 OUTDIR" >&2; exit 2; }
-out=$1; mkdir -p "$out"; out=$(cd "$out" && pwd)
+out=$1; case $out in /*) ;; *) out=$start/$out ;; esac
+mkdir -p "$out"; out=$(cd "$out" && pwd)
 rm -rf "$out/files"; mkdir -p "$out/files"
 cli=${LXA_CLI:-$root/.lake/build/bin/lean-verified-asm}
+case $cli in /*) ;; *) cli=$start/$cli ;; esac
+[ -f "$cli" ] && [ -x "$cli" ] || { echo "golden: the CLI $cli is not an executable" >&2; exit 2; }
+st=0; usage=$("$cli" 2>&1) || st=$?
+[ $st -eq 1 ] && [[ $usage == *usage:* ]] ||
+  { echo "golden: $cli does not run as the CLI (exit $st): ${usage:0:200}" >&2; exit 2; }
 bin=$root/.lake/build/bin
 lake build json-gen data-oracle frames-gen jump-harness tls-gen atomics-gen dynstack-gen \
   builtins-gen blocks-gen hardening-gen pic-harness link-oracle >/dev/null
+unset LXA_PEEPHOLE
+stage=${LXA_GOLDEN_STAGE:-${TMPDIR:-/tmp}/lxa-golden-stage}
+rm -rf "$stage"; mkdir -p "$stage/json-gen"
+cp -r tests/json/valid tests/json/invalid "$stage/"
 : > "$out/cli.txt"
 
-# run_cli LABEL INPUT OUTBASE FLAGS...: `.s` (and the direct object if that succeeds).
+# run_cli LABEL INPUT OUTBASE FLAGS...: `.s` (and the direct object if that succeeds), run in
+# the stage with INPUT relative to it.
 run_cli() {
   local label=$1 input=$2 base=$3; shift 3
   local st=0
-  "$cli" "$input" -o "$base.s" "$@" 2> "$base.err" || st=$?
+  (cd "$stage" && "$cli" "$input" -o "$base.s" "$@") 2> "$base.err" || st=$?
   { echo "== $label [$*]: exit $st"; cat "$base.err"; } >> "$out/cli.txt"
   if [ $st -eq 0 ]; then
-    st=0; "$cli" "$input" -o "$base.lxa.o" --emit=obj "$@" 2> "$base.err" || st=$?
+    st=0; (cd "$stage" && "$cli" "$input" -o "$base.lxa.o" --emit=obj "$@") 2> "$base.err" || st=$?
     { echo "== $label [$* --emit=obj]: exit $st"; cat "$base.err"; } >> "$out/cli.txt"
   fi
   rm -f "$base.err"
@@ -62,20 +80,26 @@ for i, c in enumerate(json.load(open(sys.argv[1]))):
 PY
 while IFS=$'\t' read -r -a f; do
   i=${f[0]}; file=${f[1]}; flags=("${f[@]:2}")
-  run_cli "case $i $file" "tests/json/$file" "$out/files/json/case$i" "${flags[@]}"
-  run_cli "case $i $file" "tests/json/$file" "$out/files/json/case$i-peephole" "${flags[@]}" --peephole
+  run_cli "case $i $file" "$file" "$out/files/json/case$i" "${flags[@]}"
+  run_cli "case $i $file" "$file" "$out/files/json/case$i-peephole" "${flags[@]}" --peephole
+done < "$out/cases.tsv"
+
+# 2. json-gen's programs, with the flags of its index.json.
+mkdir -p "$out/files/json-gen"
+"$bin/json-gen" "$stage/json-gen" >/dev/null
+python3 - "$stage/json-gen/index.json" > "$out/cases.tsv" <<'PY'
+import json, sys
+for c in json.load(open(sys.argv[1])):
+    print("\t".join([c["name"]] + c["flags"]))
+PY
+[ -s "$out/cases.tsv" ] || { echo "golden: json-gen wrote no programs" >&2; exit 1; }
+while IFS=$'\t' read -r -a f; do
+  n=${f[0]}; flags=("${f[@]:1}")
+  [ -f "$stage/json-gen/$n.json" ] || { echo "golden: json-gen: no $n.json" >&2; exit 1; }
+  run_cli "json-gen $n" "json-gen/$n.json" "$out/files/json-gen/$n" "${flags[@]}"
+  run_cli "json-gen $n" "json-gen/$n.json" "$out/files/json-gen/$n-peephole" "${flags[@]}" --peephole
 done < "$out/cases.tsv"
 rm -f "$out/cases.tsv"
-
-# 2. json-gen's programs.
-mkdir -p "$out/files/json-gen/in"
-"$bin/json-gen" "$out/files/json-gen/in" >/dev/null
-# Relative input paths, so the CLI's messages don't depend on OUTDIR.
-(cd "$out/files/json-gen" && for p in in/*.json; do
-  n=$(basename "$p" .json)
-  run_cli "json-gen $n" "$p" "$n"
-  run_cli "json-gen $n" "$p" "$n-peephole" --peephole
-done)
 
 # 3. The generators, plain and under LXA_PEEPHOLE=1.
 gens() { # DIR
@@ -94,8 +118,8 @@ gens() { # DIR
   "$bin/pic-harness" "$d/pic" 20261212 6 >/dev/null
   "$bin/link-oracle" "$d/link" >/dev/null
 }
-gens "$out/files/gen"
-LXA_PEEPHOLE=1 gens "$out/files/gen-peephole"
+(unset LXA_PEEPHOLE; gens "$out/files/gen")
+(export LXA_PEEPHOLE=1; gens "$out/files/gen-peephole")
 
 # 4. Every `.s` through `as`.
 find "$out/files" -name '*.s' -print0 | sort -z | while IFS= read -r -d '' s; do

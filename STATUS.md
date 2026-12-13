@@ -793,7 +793,14 @@ Notes for consumers:
   `name = "lean-verified-asm"`. The library and module prefix are `X86Asm` (was
   `LeanX86Asm`; every module and namespace renamed one for one, so `LeanX86Asm.Foo.bar` is
   now `X86Asm.Foo.bar`), and the CLI is `lean-verified-asm` (was `lean-x86asm`). Open branches
-  can apply the same rename with `scripts/m13-rename.sed` (usage in the file). Unchanged: the
+  apply the same rename in three parts:
+  1. `git mv LeanX86Asm X86Asm && git mv LeanX86Asm.lean X86Asm.lean`;
+  2. `scripts/m13-rename.sed` over the tracked files (usage in the file): module and namespace
+     names, the library, the CLI and its messages;
+  3. by hand, because `lean-x86-64-asm` is also the JSON format name, which must not change:
+     the package name on the first line of `lakefile.toml` (`name = "lean-verified-asm"`) and
+     the top-level `"name"` of `lake-manifest.json` (`"«lean-verified-asm»"`).
+  Unchanged: the
   JSON format name `lean-x86-64-asm` and version 1 (a new version comes with `--target`,
   milestone 13.8), and the `LXA_*` environment variables of the harnesses. **Still planned**
   (later steps of milestone 13): the shared code moves to a core library `VerifiedAsm`, beside

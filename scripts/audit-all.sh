@@ -6,7 +6,7 @@
 # see scripts/Audit.lean), as CI runs it on both architectures.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-lake build audit statements tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep ElfTests ElfOut ElfOutChecked
+lake build lean-verified-asm audit statements tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep ElfTests ElfOut ElfOutChecked
 lake exe audit $(scripts/lean-modules.sh X86Asm) Main
 lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests
 lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
