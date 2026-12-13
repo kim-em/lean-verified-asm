@@ -418,6 +418,16 @@ def comdat_case(d):
     return assemble(d, "comdat", src.format("ext2")), assemble(d, "comdat-mut", src.format("ext1"))
 
 
+def comdat_swap_case(d):
+    """Codex: `ext1` and `ext2` swapped between two COMDAT groups' `.text.foo`: the pooled
+    relocations of `.text.foo` are the same, but the linker keeps or discards each group on its
+    own, so the relocations are compared per group signature."""
+    src = ("\t.section .text.foo,\"axG\",@progbits,foo1,comdat\n\tcall {}\n"
+           "\t.section .text.foo,\"axG\",@progbits,foo2,comdat\n\tcall {}\n")
+    return (assemble(d, "comdat-swap", src.format("ext1", "ext2")),
+            assemble(d, "comdat-swap-mut", src.format("ext2", "ext1")))
+
+
 def default_stmt_case(d):
     """Codex: the line table's `default_is_stmt` flipped from 1 to 0 (DWARF 3 header: length,
     version, header length, minimum instruction length, then the flag)."""
@@ -450,7 +460,8 @@ CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target
          ("64-bit DWARF 5 abbreviation-table relocation", dwarf64_v5_case),
          ("64-bit DWARF 4 abbreviation-table relocation", dwarf64_v4_case),
          ("a relocation in a section whose name has an apostrophe", quote_rela_case),
-         ("a relocation in the second of two COMDAT .rela.text.foo", comdat_case)]
+         ("a relocation in the second of two COMDAT .rela.text.foo", comdat_case),
+         ("ext1 and ext2 swapped between two COMDAT groups", comdat_swap_case)]
 
 
 def pairs_rc(*dirs):

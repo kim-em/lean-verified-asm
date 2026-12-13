@@ -150,7 +150,27 @@ def section_headers(obj):
     return [struct.unpack_from("<IIQQQQIIQQ", b, shoff + k * shentsize) for k in range(shnum)]
 
 
-SHT_RELA, SHT_REL = 4, 9
+SHT_RELA, SHT_REL, SHT_GROUP = 4, 9, 17
+
+
+def groups(obj):
+    """Section index -> the signature of its section group (`SHT_GROUP`: a flag word, then the
+    member indices; the signature is the name of symbol `sh_info` of the table `sh_link`)."""
+    b = open(obj, "rb").read()
+    hdrs = section_headers(obj)
+    out = {}
+    for h in hdrs:
+        if h[1] != SHT_GROUP:
+            continue
+        symtab = hdrs[h[6]]
+        strtab = hdrs[symtab[6]]
+        st_name, = struct.unpack_from("<I", b, symtab[4] + 24 * h[7])
+        o = strtab[4] + st_name
+        sig = b[o:b.index(b"\0", o)].decode("utf-8", "surrogateescape")
+        for k in range(1, h[5] // 4):
+            m, = struct.unpack_from("<I", b, h[4] + 4 * k)
+            out[m] = sig
+    return out
 
 
 def relocations(obj):
@@ -485,6 +505,7 @@ class Obj:
         self.secs = sections(path)
         self.syms = symbols(path)
         self.rels = relocations(path)
+        self.groups = groups(path)
         self.data = contents(path)
         self.byname = {s["name"]: s for s in self.secs.values()}
 
@@ -571,6 +592,20 @@ def compare(a_path, b_path, stats):
             out.setdefault(applies, []).extend(o.rels.get(i, []))
         return out
     ra_all, rb_all = applied(a, rsa), applied(b, rsb)
+    # The relocations of sections in a group, by target name, as a multiset of (group signature,
+    # the target section's relocations): same-named sections of different COMDAT groups are
+    # kept and discarded independently by the linker, so pooling them is not enough.
+    def grouped(o, rs):
+        out = {}
+        for i, (_name, applies, *_rest) in rs:
+            sig = o.groups.get(o.secs[i]["info"])
+            if sig is not None:
+                out.setdefault(applies, []).append(
+                    (sig, sorted((r[0], r[1]) + target(r, o.secs, o.syms) for r in o.rels.get(i, []))))
+        return {n: sorted(v) for n, v in out.items()}
+    ga, gb = grouped(a, rsa), grouped(b, rsb)
+    if ga != gb:
+        diffs.append(f"relocations by COMDAT group: {ga} (as) vs {gb} (direct)")
     def rels(o, allr, n):
         return sorted((r[0], r[1]) + target(r, o.secs, o.syms) for r in allr.get(n, []))
     for n in sorted((pa & pb) | {".eh_frame"}):
