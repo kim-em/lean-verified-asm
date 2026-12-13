@@ -25,6 +25,8 @@
 # Every `.s` is also assembled by `as --64` in its own directory into `BASE.as.o`, with OUTDIR
 # mapped to `/golden` in the DWARF directory names, so no path differs between runs. The calls harness is left out: its generator runs through `lake exe` with
 # thousands of C files, and its assembly is covered by the frames and data programs.
+# The CLI's direct objects of programs with line information name the working directory
+# (`DW_AT_comp_dir`), so compare runs made from the same checkout path.
 # Needs `as` and the build of every executable above (`lake build` and the named exes).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)

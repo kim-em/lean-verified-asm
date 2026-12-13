@@ -8,10 +8,11 @@ import Lean
 # Theorem statement dump
 
 Prints `name : type` for every theorem declared in a module under the requested roots (default
-`X86Asm.*`), with `pp.fullNames`, one per line (a statement's own line breaks are kept),
-sorted by name; a private theorem is listed as `private` and its name without the module
-prefix. Two dumps are compared to check that a refactor kept every statement: milestone 13's
-renames, for example, must leave the dump unchanged apart from the renamed names.
+`X86Asm.*`), with `pp.fullNames` and no width limit (so a statement's layout doesn't depend on
+the length of its names), sorted by name; a private theorem is listed as `private` and its name
+without the module prefix. Two dumps are compared to check that a refactor kept every
+statement: milestone 13's renames, for example, must leave the dump unchanged apart from the
+renamed names (compare after renaming and sorting).
 
 Usage: `lake exe statements [Module ...]`, for example
 `lake exe statements $(scripts/lean-modules.sh X86Asm) Main` (the umbrella module alone
@@ -68,6 +69,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   let out ← IO.getStdout
   for (n, ty) in thms do
     let (fmt, _) ← (MetaM.run' (ppExpr ty)).toIO ctx { env := env }
-    out.putStrLn s!"{n} : {fmt.pretty 120}"
+    -- No width limit, so that a statement's layout doesn't depend on the length of its names.
+    out.putStrLn s!"{n} : {fmt.pretty 1000000}"
   IO.eprintln s!"statements: {thms.size} theorems"
   return 0
