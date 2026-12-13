@@ -246,6 +246,26 @@ def refusalTests : T Unit := do
     (kr ⸨prog| movl $0, %eax; ret ⸩))) "xorl %eax, %eax")
   expect "an indirect call: flags live at every ret" (same (fns
     (kr ⸨prog| call *%rdi; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩)))
+  -- Codex round 5: a `ret` to a pushed value is an indirect branch too (`pushq %rdi; ret` with
+  -- `%rdi` holding `g`); a balanced `push`/`pop` before a `ret` is not.
+  expect "a ret to a pushed value: flags live at every ret" (same (fns
+    (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: pushq %rdi; ret ⸩)
+    (kr ⸨prog| movl $0, %eax; ret ⸩)))
+  expect "a balanced push and pop: flags dead at g's ret" (has (opt (fns
+    (kr ⸨prog| pushq %rbx; popq %rbx; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩))) "xorl %eax, %eax")
+  -- Codex round 5: a distance from `.rodata` to `.data` may change with the code's size.
+  let dist := fun (sec : SectionName) =>
+    let base := fns (kr ⸨prog| movq %rbx, %rbx; movq .Lw(%rip), %rax; ret ⸩) g
+      [.kraken (.label ".Lw"), .kraken (.word 8 (ConstExpr.sub (.label ".Ldata") .before_current_instruction))]
+    let dat : Section x86_64 := ⟨sec, [.kraken (.label ".Ldata"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
+    ({ base with sections := base.sections ++ [dat] } : Program x86_64)
+  expect "a distance across data sections: the program is refused" (refused (dist .data))
+  expect "a distance within one data section: rewritten" (rewritten (dist .rodata) "movq %rbx")
+  -- Codex round 5: return addresses subtracted (outside the precondition: code addresses are
+  -- observed as numbers); not detected, and rewritten.
+  expect "precondition: return-address arithmetic is not detected"
+    (rewritten (fn ⸨prog| call .Lra; movq %rax, %rcx; movq %rbx, %rbx; call .Lra; subq %rcx, %rax;
+      ret; .Lra: movq (%rsp), %rax; ret ⸩) "movq %rbx" { abiFlags := false })
   -- Codex round 4: a function that reads the code bytes at its saved return address is outside
   -- the precondition (the program never reads its own code bytes as data); the pass does not
   -- detect it and rewrites.

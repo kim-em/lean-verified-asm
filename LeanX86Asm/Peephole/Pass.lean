@@ -154,17 +154,27 @@ only for the status flags below.
 The program is refused as well where a computed address may be in code and the analysis can
 tell cheaply: an absolute memory operand with no label (`movzbl 0x401000, %eax`), and an address
 with an offset from a data label, or from `.` in a data word, that may leave the label's section
-fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`; `target?` and `placed`, which bound each
-label's offset in its fragment and the fragment's size), or an address expression of another
-shape.
+fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`; `Value.of` and `placed`, which bound each
+label's offset in its fragment and the fragment's size), a distance whose two ends are not both
+in one data section (`.quad .Ldata - .` in `.rodata` with `.Ldata` in `.data`: the linker may
+move `.rodata` with the code's size and not `.data`), or an address expression of another shape.
 
-**Precondition: the program never reads its own code bytes as data.** No static analysis can
-rule that out in general (a function may read the bytes at its saved return address, or at an
-address computed at run time), so it is an assumption of the correctness claim, not something
-the pass checks. Kraken's model makes the same split: instructions are fetched from the program
-by address (`directivesAtAddress`), loads and stores use the data memory `dmem`, and nothing ties
-`dmem` at a code address to the code's encoding; `simulation` relates memories by `AgreeD`,
-which lets them differ, and says nothing about the bytes at code addresses.
+**Preconditions.** The correctness claim assumes, and the pass does not check, that
+
+* the program never reads its own code bytes as data, and never observes code addresses as
+  numbers (a return address read from the stack and compared, subtracted or returned, say),
+  except as opaque values passed back to a branch or call; and
+* every `ret` returns to the instruction after the `call` that pushed its return address (the
+  shadow-stack discipline).
+
+Neither can be decided statically in general (a function may read the bytes at, or the value
+of, its saved return address, or compute an address at run time), so the refusals here are only
+the cases that are cheap to tell. Kraken's model makes the same split: instructions are fetched
+from the program by address (`directivesAtAddress`), loads and stores use the data memory
+`dmem`, and nothing ties `dmem` at a code address to the code's encoding; `simulation` relates
+memories by `AgreeD`, which lets them differ (so the stacks may hold different return
+addresses), and stops at every instruction that reads memory, so it says nothing about the bytes
+at code addresses or about code addresses read as numbers.
 
 **The status flags at calls and returns** (`Config.abiFlags`): they are dead at a `call` of a
 global function or of a symbol defined elsewhere (`abiCallee`), and at a `ret` of a region that
@@ -175,7 +185,9 @@ section can fall into it (`Region.clean`: the code before it ends with a `jmp`, 
 `hlt`, followed by nothing but labels nothing refers to and that are not global or weak symbols,
 alignment, `.loc` and `.cfi`). If the program contains an indirect `jmp` or `call` anywhere, no
 region's `ret` ignores the flags: the indirect branch may enter any region, from code that did
-not call it under the ABI. Every other `call` and `ret` keeps every flag live.
+not call it under the ABI. Likewise if a `ret` may return to a pushed value (`pushedRet`:
+`pushq %rdi; ret`); other ways of forging a return address are excluded by the second
+precondition. Every other `call` and `ret` keeps every flag live.
 -/
 
 /-- The labels that define symbols. -/
@@ -343,18 +355,27 @@ def mergeTerms (ts : List (Atom × Int)) : List (Atom × Int) :=
     if acc.any (·.1 == a) then acc.map fun (b, d) => if b == a then (b, d + c) else (b, d)
     else acc ++ [(a, c)]).filter (·.2 != 0)
 
-/-- What a constant's value is: `some none`, a number; `some (some (a, k))`, the address of `a`
-plus `k`, or the distance from another atom to it (a PC-relative word, a difference); `none`,
-anything else. -/
-def target? (size : Int) (e : ConstExpr) : Option (Option (Atom × Int)) :=
+/-- What a constant's value is (`Value.of`). -/
+inductive Value where
+  /-- A number. -/
+  | number
+  /-- The address of `a` plus `k`. -/
+  | addr (a : Atom) (k : Int)
+  /-- The distance from `b` to `a`, plus `k` (a difference, a PC-relative word). -/
+  | diff (a b : Atom) (k : Int)
+  /-- Anything else. -/
+  | other
+
+/-- What a constant's value is (see `Value`). -/
+def Value.of (size : Int) (e : ConstExpr) : Value :=
   let (ts, k) := linear size e
   match mergeTerms ts with
-  | [] => some none
-  | [(a, c)] => if c == 1 then some (some (a, k)) else none
+  | [] => .number
+  | [(a, c)] => if c == 1 then .addr a k else .other
   | [(a, c), (b, d)] =>
-    if c == 1 && d == -1 then some (some (a, k))
-    else if c == -1 && d == 1 then some (some (b, k)) else none
-  | _ => none
+    if c == 1 && d == -1 then .diff a b k
+    else if c == -1 && d == 1 then .diff b a k else .other
+  | _ => .other
 
 /-- The least and greatest size of an item (an instruction outside code: 1 to 15 bytes; an
 `.align`: 0 to `2 ^ log2 - 1`, since a fragment's start need not be aligned). -/
@@ -380,6 +401,19 @@ def isIndirect : Instr → Bool
   | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.call (.rel _) _) _ => false
   | .regular _ _ (.jmp ..) _ | .regular _ _ (.call ..) _ => true
   | _ => false
+
+/-- A `ret` reached, in a straight-line reading of a code section's items, with more `push`es
+than `pop`s since the last `ret`, `jmp` or `leave`: it may return to a pushed value rather than
+to a `call`'s return address (`pushq %rdi; ret`). -/
+def pushedRet (items : List (Item x86_64)) : Bool :=
+  (items.foldl (init := ((0 : Int), false)) fun (n, bad) it => match it with
+    | .kraken (.instr (.regular _ _ op _)) => match op with
+      | .push _ => (n + 1, bad)
+      | .pop _ => (n - 1, bad)
+      | .leave | .jmp .. => (0, bad)
+      | .ret => (0, bad || n > 0)
+      | _ => (n, bad)
+    | _ => (n, bad)).2
 
 /-- Bytes the pass cannot see as instructions. -/
 def opaqueItem : Item x86_64 → Bool
@@ -422,25 +456,34 @@ def analyse (p : Program x86_64) : Analysis :=
     | .call _ | .jump _ => false
   -- Addresses with an offset from a data label (or `.` in a data word) must stay inside the
   -- label's section fragment, and an absolute memory operand must name a label: otherwise the
-  -- address may be in code (`dataAt`: a data label's least and greatest offset in its fragment,
-  -- and the fragment's least size).
+  -- address may be in code. A distance must be between two places in the same data section
+  -- (the code's size may move one data section against another). `dataAt`: a data label's
+  -- least and greatest offset in its fragment, the fragment's least size, and its section.
   let frags := (p.sections.zip (sectionRegions p)).filterMap fun (s, rs) =>
-    if rs.isNone then some (placed s.items) else none
-  let dataAt : Std.HashMap Label (Int × Int × Int) := frags.foldl (init := {}) fun m (its, n) =>
-    its.foldl (init := m) fun m (it, lo, hi) => match it with
-      | .kraken (.label l) => m.insert l (lo, hi, n)
+    if rs.isNone then some (s.name.name, placed s.items) else none
+  let dataAt : Std.HashMap Label (Int × Int × Int × String) := frags.foldl (init := {})
+    fun m (sec, its, n) => its.foldl (init := m) fun m (it, lo, hi) => match it with
+      | .kraken (.label l) => m.insert l (lo, hi, n, sec)
       | _ => m
-  let inside := fun (k : Int) ((lo, hi, n) : Int × Int × Int) => 0 ≤ lo + k && hi + k < n
-  let stays := fun (here : Option (Int × Int × Int)) (size : Int) (number : Bool) (e : ConstExpr) =>
-    match target? size e with
-    | none => false
-    | some none => number
-    | some (some (a, k)) => k == 0 || match a with
-      | .dot => here.any (inside k)
+  let inside := fun (k : Int) ((lo, hi, n, _) : Int × Int × Int × String) =>
+    0 ≤ lo + k && hi + k < n
+  let stays := fun (here : Option (Int × Int × Int × String)) (size : Int) (number : Bool)
+      (e : ConstExpr) =>
+    let place := fun (a : Atom) => match a with
+      | .dot => here
+      | .label l => dataAt[l]?
+      | .sym _ => none
+    match Value.of size e with
+    | .other => false
+    | .number => number
+    | .addr a k => k == 0 || match a with
       | .label l => (dataAt[l]?.map (inside k)).getD true
-      | .sym _ => true
-  let wordsStay := frags.all fun (its, n) => its.all fun (it, lo, hi) => match it with
-    | .kraken (.word w e) => stays (some (lo, hi, n)) w true e
+      | a => (place a).any (inside k)
+    | .diff a b k => match place a, place b with
+      | some pa, some pb => pa.2.2.2 == pb.2.2.2 && (k == 0 || inside k pa)
+      | _, _ => false
+  let wordsStay := frags.all fun (sec, its, n) => its.all fun (it, lo, hi) => match it with
+    | .kraken (.word w e) => stays (some (lo, hi, n, sec)) w true e
     | _ => true
   let instrsStay := p.sections.all fun s => s.items.all fun it => match it with
     | .kraken (.instr i) => (X86.instrConsts i).all fun (c, e) => match c with
@@ -453,9 +496,11 @@ def analyse (p : Program x86_64) : Analysis :=
     | _ => true
   let refuseAll := refuseAll || !wordsStay || !instrsStay
   -- An indirect `jmp` or `call` may enter any region, from a caller that is not an ABI call.
-  let indirect := regions.any fun r => r.items.any fun it => match it with
+  -- So may a `ret` to a pushed value (see `pushedRet`).
+  let indirect := regions.any (fun r => r.items.any fun it => match it with
     | .kraken (.instr i) => isIndirect i
-    | _ => false
+    | _ => false) ||
+    (p.sections.zip (sectionRegions p)).any fun (s, rs) => rs.isSome && pushedRet s.items
   let entered := uses.foldl (init := regions.map fun _ => false) fun arr (site, u) =>
     match u with
     | .call l => match regionOf[l]? with
