@@ -461,9 +461,11 @@ def fill (n : Nat) : Item x86_64 := nops n
   [.narrowReference ".Lf"]
 #guard kindsCM .pie [⟨.text, [jrcxz ".Lf", Item.zero 100, Item.align 5, Item.label ".Lf", ret]⟩] [] ==
   [.narrowReference ".Lf"]
--- Backward: the bound counts the `jrcxz` itself as `maxInstrSize` (15) bytes.
-#guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 113, jrcxz ".Lb"]⟩] [] == []
-#guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 114, jrcxz ".Lb"]⟩] [] == [.narrowReference ".Lb"]
+-- Backward: the bound counts the `jrcxz` itself at its own length (`E3 rel8`, 2 bytes; `jecxz`
+-- `67 E3 rel8`, 3), so a `jrcxz` 126 bytes after its label (displacement -128) passes and one
+-- 127 bytes after does not; other instructions in between count `maxInstrSize` (15).
+#guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 126, jrcxz ".Lb"]⟩] [] == []
+#guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 127, jrcxz ".Lb"]⟩] [] == [.narrowReference ".Lb"]
 -- The label in another fragment of the section: the distance is unknown.
 #guard kindsCM .pie [⟨.text, [jrcxz ".Lf"]⟩, ⟨.data, []⟩, ⟨.text, [Item.label ".Lf", ret]⟩] [] ==
   [.narrowReference ".Lf"]
