@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Feature
 import LeanX86Asm.Encode.Lower
@@ -89,5 +89,54 @@ theorem checkInstr_ok_iff (fs : FeatureSet) (i : Instr) (bs : BranchSize) (movab
       simp only [List.find?_eq_none, decide_eq_true_eq, Decidable.not_not] at hf
       simp only [Except.ok.injEq]
       exact ⟨fun h => ⟨h, hf⟩, fun h => h.1⟩
+
+/-- The checker reports `unsupported e` exactly when the encoder rejects the instruction with an
+error `e` of the unsupported class. -/
+theorem checkInstr_unsupported_iff (fs : FeatureSet) (i : Instr) (bs : BranchSize)
+    (movabs : Bool) (e : EncodeError) :
+    checkInstr fs i bs movabs = .error (.unsupported e) ↔
+      encode i bs movabs = .error e ∧ e.isUnsupported = true := by
+  unfold checkInstr
+  split
+  · rename_i e' h
+    rw [h]
+    split <;> simp_all <;> (rintro rfl; assumption)
+  · rename_i frag h
+    rw [h]
+    split <;> simp
+
+/-- The checker reports `unencodable e` exactly when the encoder rejects the instruction with an
+error `e` of the unencodable class. -/
+theorem checkInstr_unencodable_iff (fs : FeatureSet) (i : Instr) (bs : BranchSize)
+    (movabs : Bool) (e : EncodeError) :
+    checkInstr fs i bs movabs = .error (.unencodable e) ↔
+      encode i bs movabs = .error e ∧ e.isUnsupported = false := by
+  unfold checkInstr
+  split
+  · rename_i e' h
+    rw [h]
+    split <;> simp_all <;> (rintro rfl; assumption)
+  · rename_i frag h
+    rw [h]
+    split <;> simp
+
+/-- The checker reports `featureDisabled f` exactly when the instruction encodes and `f` is the
+first of its features that is not enabled. -/
+theorem checkInstr_featureDisabled_iff (fs : FeatureSet) (i : Instr) (bs : BranchSize)
+    (movabs : Bool) (f : Feature) :
+    checkInstr fs i bs movabs = .error (.featureDisabled f) ↔
+      (∃ frag, encode i bs movabs = .ok frag) ∧ (features i).find? (· ∉ fs) = some f := by
+  unfold checkInstr
+  split
+  · rename_i e' h
+    simp only [h, reduceCtorEq, exists_const, false_and, iff_false]
+    split <;> simp
+  · rename_i frag h
+    simp only [h, Except.ok.injEq, exists_eq', true_and]
+    split
+    · rename_i f' hf
+      rw [hf]; simp
+    · rename_i hf
+      rw [hf]; simp
 
 end LeanX86Asm

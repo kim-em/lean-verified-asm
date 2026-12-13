@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
- * Released under the MIT licence, see the LICENSE file.
+ * Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+ * Released under the Apache License 2.0; see LICENSE.
  *
  * Frames harness driver: runs every generated function (frames_cases.h, from frames-gen)
  * through frames_call and checks
@@ -9,6 +9,14 @@
  *     alignment, %rsp after each release against an independent copy) pass;
  *   - the helpers frames_helper0..4 (taking exactly 0..4 stack arguments) are reached the
  *     expected number of times, with a 16-byte aligned stack and the expected stack arguments;
+ *   - functions with an early epilogue run again with frames_zero set, so the early return is
+ *     taken: before any helper call or trap, with the callee-saved registers and %rsp
+ *     restored;
+ *   - the first run of each case is on the main stack with the SIGILL handler on that stack
+ *     too, so the kernel writes its signal frame just below the 128-byte red zone: a red-zone
+ *     frame whose slots survive the trap is really outside the signal frame. The probe runs
+ *     use an alternate signal stack. The handler checks which stack it runs on against the
+ *     mode;
  *   - _Unwind_Backtrace unwinds through the generated function into frames_call (with the
  *     callee-saved registers recovered there through the generated CFI) and on to main, both
  *     from frames_helper and from a SIGILL handler for the generated `ud2` traps (so leaf and
@@ -19,7 +27,9 @@
  *     such page, the case runs once more on a fresh stack with that page made a guard page
  *     (PROT_NONE): the guard must fault before any page below it has been touched, so the
  *     stack is touched in order, a page at a time, as probing requires;
- *   - oversized dynamic allocations (gen_ovf0, gen_ovf1) trap before moving %rsp;
+ *   - oversized dynamic allocations (gen_ovf0, gen_ovf1) trap before moving %rsp; any other
+ *     trap than the generated in-line ones (xorl %eax, %eax; ud2) stops the driver with a
+ *     failure;
  *   - the function returns with %rsp as before the call (trampoline), also when it returns
  *     with dynamic blocks still allocated (the generator's live cases).
  */
@@ -40,6 +50,7 @@ struct frames_case {
   void (*fn)(void);
   int calls;
   int traps;
+  int early; /* has an early epilogue, taken when frames_zero is set */
 };
 #include "frames_cases.h"
 
@@ -142,9 +153,24 @@ void frames_helper4(REGS, long s0, long s1, long s2, long s3) {
   UNUSED; long s[] = {s0, s1, s2, s3}; helper_common(id, 4, s, CFA);
 }
 
+static char altstack[1 << 16];
+/* Which stack the SIGILL handler must run on, set by each kind of run independently of
+   set_sigill: the interrupted stack in the main-stack runs, the alternate one in the probe
+   runs (fresh stacks) and the overflow checks. */
+static int expect_alt;
+
 static void on_sigill(int sig, siginfo_t *info, void *uctx) {
   (void)sig; (void)info;
   ucontext_t *uc = uctx;
+  /* The stack the handler actually runs on, from the address of a local. */
+  char here;
+  uintptr_t h = (uintptr_t)&here, alt = (uintptr_t)altstack;
+  int on_alt = h >= alt && h < alt + sizeof altstack;
+  if (on_alt != expect_alt) {
+    printf("case %d: SIGILL handler ran on the %s stack, expected the %s one\n", cur_case,
+           on_alt ? "alternate" : "interrupted", expect_alt ? "alternate" : "interrupted");
+    failures++;
+  }
   if (ovf_mode) {
     /* An oversized dynAlloc must trap in the function, with %rsp not yet moved. */
     void *fn = _Unwind_FindEnclosingFunction((void *)uc->uc_mcontext.gregs[REG_RIP]);
@@ -154,6 +180,17 @@ static void on_sigill(int sig, siginfo_t *info, void *uctx) {
       failures++;
     }
     siglongjmp(ovf_jmp, 1);
+  }
+  /* Only the generated in-line traps (`xorl %eax, %eax; ud2`, bytes 31 c0 0f 0b) resume.
+     Any other ud2 (dynAlloc's overflow trap, say) must not fire outside the overflow checks:
+     it is a failure, and the run stops there rather than resume. check_cfi.py models the same
+     rule (no fall-through after another ud2). */
+  const unsigned char *pc = (const unsigned char *)uc->uc_mcontext.gregs[REG_RIP];
+  if (!(pc[-2] == 0x31 && pc[-1] == 0xc0 && pc[0] == 0x0f && pc[1] == 0x0b)) {
+    printf("case %d: unexpected trap (not an in-line harness trap) at %p\n", cur_case,
+           (void *)pc);
+    fflush(stdout);
+    _exit(1);
   }
   trap_count++;
   check_unwind("a trap");
@@ -168,7 +205,7 @@ static void run_case(int i, uint64_t *out) {
   frames_call(frames_cases[i].fn, cur_vals, out);
 }
 
-static void check_case(int i, const uint64_t *out, const char *mode) {
+static void check_case_n(int i, const uint64_t *out, const char *mode, int calls, int traps) {
   for (int r = 0; r < 6; r++)
     if (out[r] != cur_vals[r]) {
       printf("case %d%s: callee-saved register (dwarf %d) not preserved\n", i, mode,
@@ -179,15 +216,18 @@ static void check_case(int i, const uint64_t *out, const char *mode) {
     printf("case %d%s: slot, allocation or release check failed\n", i, mode);
     failures++;
   }
-  if (helper_calls != frames_cases[i].calls) {
-    printf("case %d%s: helper called %d times, expected %d\n", i, mode, helper_calls,
-           frames_cases[i].calls);
+  if (helper_calls != calls) {
+    printf("case %d%s: helper called %d times, expected %d\n", i, mode, helper_calls, calls);
     failures++;
   }
-  if (trap_count != frames_cases[i].traps) {
-    printf("case %d%s: %d traps, expected %d\n", i, mode, trap_count, frames_cases[i].traps);
+  if (trap_count != traps) {
+    printf("case %d%s: %d traps, expected %d\n", i, mode, trap_count, traps);
     failures++;
   }
+}
+
+static void check_case(int i, const uint64_t *out, const char *mode) {
+  check_case_n(i, out, mode, frames_cases[i].calls, frames_cases[i].traps);
 }
 
 /* Running a case on a fresh stack. */
@@ -248,6 +288,7 @@ static void fresh_stack(void) {
 
 static void probe_check_pad(int i, size_t pad) {
   long page = page_size;
+  expect_alt = 1;
   ctx_pad = pad;
   fresh_stack();
   ctx_case = i;
@@ -314,19 +355,23 @@ static void ovf_check(int which, void (*fn)(void)) {
   ovf_mode = 0;
 }
 
-int main(int argc, char **argv) {
-  (void)argc; (void)argv;
+/* The SIGILL handler on the alternate stack (for the probe runs, so the kernel's signal frames
+   do not touch the case's stack and hide a skipped probe), or on the interrupted stack (for the
+   main-stack runs, so a signal frame over the red zone would be caught by the slot checks). */
+static void set_sigill(int onstack) {
   struct sigaction sa;
   memset(&sa, 0, sizeof sa);
   sa.sa_sigaction = on_sigill;
-  /* On the alternate stack, so the kernel's signal frames do not touch the case's stack (and
-     hide a skipped probe from the probe checks). */
-  sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
+  sa.sa_flags = SA_SIGINFO | SA_NODEFER | (onstack ? SA_ONSTACK : 0);
+  sigaction(SIGILL, &sa, NULL);
+}
+
+int main(int argc, char **argv) {
+  (void)argc; (void)argv;
+  setvbuf(stdout, NULL, _IOLBF, 0); /* keep the report if a case crashes */
   page_size = sysconf(_SC_PAGESIZE);
-  static char altstack[1 << 16];
   stack_t ss = {.ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0};
   sigaltstack(&ss, NULL);
-  sigaction(SIGILL, &sa, NULL);
   struct sigaction sv;
   memset(&sv, 0, sizeof sv);
   sv.sa_sigaction = on_sigsegv;
@@ -341,11 +386,22 @@ int main(int argc, char **argv) {
     }
     uint64_t out[6];
     outer_fn = (void *)main;
+    set_sigill(0);
+    expect_alt = 0;
     run_case(i, out);
     check_case(i, out, "");
+    if (frames_cases[i].early) {
+      /* The early epilogue comes before every helper call and trap. */
+      frames_zero = 1;
+      run_case(i, out);
+      frames_zero = 0;
+      check_case_n(i, out, " (early return)", 0, 0);
+    }
+    set_sigill(1);
     probe_check(i);
   }
   if (stk) munmap(stk, STACK_SIZE);
+  expect_alt = 1;
   ovf_check(1, gen_ovf0);
   ovf_check(2, gen_ovf1);
   printf("frames: %d cases, %d failures\n", FRAMES_NCASES, failures);

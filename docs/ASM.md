@@ -49,6 +49,8 @@ structure Arch where
   label : Kraken.Label → Const              -- the constant naming a label
   instrRefs : Instr → List Kraken.Label     -- every name an instruction refers to
   instrModRefs : Instr → List (Kraken.Label × Bool)  -- names under a modifier, and whether it is TLS
+  instrPltRefs : Instr → List (Kraken.Label × Bool)  -- names under `@PLT`, and whether in a direct `jmp`
+  instrPlainRefs : Instr → List Kraken.Label  -- plain references, one per occurrence (no modifier, no difference)
   instrDiffs : Instr → List (Kraken.Label × Kraken.Label)  -- label differences `a - b` in operands
   maxInstrSize : Nat                        -- bound on an instruction's length (15 on x86-64)
   instrIssues : Instr → List FormIssue      -- why printInstr would be unfaithful (empty: fine)
@@ -327,8 +329,14 @@ satisfies:
   Instructions only in code sections (`instrOutsideCode`); `.loc` only in allocated code
   sections (`locOutsideCode`), and consumed there: `as` attaches a pending `.loc` to the next
   instruction in program order, across section switches, so that instruction is in an allocated
-  code section too (`locConsumedOutsideCode`); naming a file of `files` (`badLocFile`), with line below `2^31`
-  and column below `2^32` (`badLocLine`; `as` reads lines as signed and truncates columns);
+  code section too (`locConsumedOutsideCode`). Every `.loc` is consumed by an instruction
+  (`locNotConsumed`): a `.loc` after the last instruction is dropped silently, and a second
+  `.loc` before the next instruction makes `as` emit the pending row at the second directive's
+  address, which padding or a section switch in between moves away from any instruction (two
+  consecutive `.loc`s are rejected too, though their rows share the instruction's address);
+  naming a file of `files` (`badLocFile`), with line from 1 and below `2^31`
+  and column below `2^32` (`badLocLine`; `as` silently emits no row for line 0, even in
+  allocated code, reads lines as signed and truncates columns);
   CFI only in code sections (`cfiOutsideCode`). Alignments are at most `2^16` (`maxLog2Align`;
   `alignTooLarge`); `.zero` counts are below `2^63` (`zeroTooLarge`; `as` reads larger counts
   as negative and ignores them). In each
@@ -361,12 +369,17 @@ satisfies:
   (`modifierNotSymbol`) with a plain name (`quotedNameUnderModifier`), of type `tlsObject`
   exactly when the modifier is a TLS one — `@tpoff`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@dtpoff`
   (`modifierSymbolType`; `as` rejects TLS access to other symbols). A name under `@PLT` is a
-  global or weak symbol, undefined or of default visibility (`pltTarget`): for a local symbol
-  `as` emits a section-relative `R_X86_64_PC32` (or resolves it), and it resolves `jmp h@PLT`
-  to a non-default-visibility `h` in the same section. A thread-local name (a label in a TLS
+  global or weak symbol (`pltTarget`): for a local symbol `as` emits a section-relative
+  `R_X86_64_PC32` (or resolves it). For global and weak symbols `as` keeps `R_X86_64_PLT32` in
+  every form (`call`, `(%rip)` operands, indirect jumps, any visibility) except one, which is
+  also `pltTarget`: a direct `jmp h@PLT` to a global, non-weak `h` of hidden, protected or
+  internal visibility defined in the jump's own section (any fragment of it), which `as`
+  resolves. A thread-local name (a label in a TLS
   section, or a `tlsObject` symbol) is referred to only under a TLS modifier or in a label
   difference (`plainTlsReference`; `as` accepts `.quad t` and `movq $t, %rax`, which have no
-  meaning for a per-thread address).
+  meaning for a per-thread address). Each operand is classified on its own
+  (`Arch.instrPlainRefs`): in `movq $t@tpoff, t(%rax)` the displacement is a plain reference
+  (`as` makes it an ordinary `R_X86_64_32S`), whatever the immediate says.
 * **Symbols.** Valid (`invalidSymbolName`), unique (`duplicateSymbol`), not local labels
   (`localLabelSymbol`), not section names (`symbolIsSectionName`); local symbols are defined
   here (`localUndefined`) and have default visibility (`localVisibility`). A symbol defined at
@@ -423,7 +436,8 @@ gap restriction is lifted when the Kraken gap named is fixed on the pinned fork 
 | `leave` is 16- or 64-bit (`leavew`, `leave`) | `leaveWidth` | 7 (fixed; other widths print as rejected spellings) |
 | `cbw`/`cwd` are not 8-bit (printed as the rejected `cbwb`/`cwdb`) | `signExtendWidth` | none (no such instruction) |
 | `notrack` only on indirect branches (`as` rejects it on direct ones) | `notrackDirect` | none (no such instruction) |
-| `@tpoff`/`@dtpoff` only in signed 32-bit fields: displacements at 64-bit address size and immediates of 64-bit operations (`as`: "relocated field and relocation type differ in signedness" for 32-bit ones, operand mismatch for 8/16-bit ones and 8-bit immediates such as shift counts, `bt` indices and AVX selectors) | `modifierField` | none (no such relocation) |
+| `@tpoff`/`@dtpoff` only in signed 32-bit fields: displacements at 64-bit address size (except in a `lea` into a 16- or 32-bit register, which keeps only the low address bits) and immediates of 64-bit operations (`as`: "relocated field and relocation type differ in signedness" for 32-bit ones and narrow `lea`, operand mismatch for 8/16-bit ones and 8-bit immediates such as shift counts, `bt` indices and AVX selectors) | `modifierField` | none (no such relocation) |
+| `@gottpoff`/`@tlsld` not in SSE/AVX instructions nor in the VEX-encoded `mulx`, `shlx`, `shrx`, `sarx`, `rorx` (`as`: "TLS relocation cannot be used with …", since the linker's TLS relaxations rewrite only the general-purpose forms); `@tlsgd`, `@GOTPCREL` and `@PLT` are accepted in every instruction | `modifierInstr` | none (no such relocation) |
 | No `lea` with a segment override (`lea` ignores it; `as` warns that it is ineffectual) | `leaSegment` | none (rejected to keep the printed text equal to the AST) |
 | No `notrack` with a `%fs`/`%gs` override (`notrack` is the `%ds` prefix; `as`: "same type of prefix used twice") | `notrackSegment` | none (not encodable) |
 | No `nopalign` pseudo-instruction: it prints as `.align`, whose fill need not be a no-op; use `Item.align` | `nopAlign` | 8 (`nopalign`) |
@@ -448,18 +462,28 @@ the word). Anything else, such as the sum of two addresses, `after_current_instr
 Found by the data oracle (`tests/data-oracle.sh`), GNU `as` 2.41:
 
 * `call f@PLT` for a local `f` becomes `R_X86_64_PC32` against `f`'s section (or is resolved
-  in the same section); `jmp h@PLT` to a hidden or protected `h` in the same section is
-  resolved, while `call h@PLT` keeps `R_X86_64_PLT32`. A direct `call u` without `@PLT` to an
+  in the same section); `jmp h@PLT` to a global hidden, protected or internal `h` in the same
+  section is resolved (a short `jmp`), while `call h@PLT`, `leaq h@PLT(%rip)`,
+  `jmp *h@PLT(%rip)`, `jmp h@PLT` to such an `h` in another section, and `jmp w@PLT` to a weak
+  `w` of any visibility keep `R_X86_64_PLT32`. A direct `call u` without `@PLT` to an
   undefined `u` is `R_X86_64_PLT32` anyway.
 * `@tpoff`/`@dtpoff` (`R_X86_64_TPOFF32`/`DTPOFF32`, signed) are rejected in 32-bit
-  immediates and 32-bit-address displacements; `@gottpoff`, `@tlsgd`, `@tlsld`, `@GOTPCREL`
-  and `@PLT` are accepted with `%eip`.
+  immediates, 32-bit-address displacements and the displacement of `leal`/`leaw`;
+  `@gottpoff`, `@tlsgd`, `@tlsld`, `@GOTPCREL` and `@PLT` are accepted with `%eip` and in
+  `leal`.
+* `@gottpoff` and `@tlsld` are rejected in every SSE, AVX and AVX-512 instruction and in
+  `mulx`/`shlx`/`shrx`/`sarx`/`rorx`, but accepted in `adcx`/`adox` (legacy encoding) and every
+  other general-purpose instruction; `@tlsgd` is accepted everywhere.
 * An undefined symbol gets `STT_TLS` from `.type …, @tls_object` or from a TLS relocation
   against it; a weak undefined one that nothing refers to is dropped even with `.type`.
 * `.section .text.x,"a"` silently becomes `"ax"`, `.persistent…` with `"a"` becomes `"aw"`,
   and `.ctf` warns about its attributes whatever the flags.
 * A `.file` name ending in `/` gives an empty basename, which ends the DWARF file table.
-* A `.loc` stays pending across section switches until the next instruction.
+* `.loc f 0 c` emits no line row: the instruction it precedes gets none (it stays in the
+  previous row's range).
+* A `.loc` stays pending across section switches until the next instruction. A second `.loc`
+  emits the pending row at its own address (after `.p2align` padding, or at the current offset
+  of the section it is in), and a `.loc` with no later instruction is dropped.
 * `addr32 nop` is two bytes; `lea %fs:8(%rax), %rax` warns that the override is ineffectual;
   `notrack` with `%fs`/`%gs` is "same type of prefix used twice".
 
@@ -501,8 +525,12 @@ low 2 GiB. It is one option per program. `LeanX86Asm/Program/CodeModel.lean` has
 and the checker rules.
 
 **Preemptibility.** `Symbol.preemptible cm s`: a non-local symbol of default visibility that is
-undefined here (under every code model), or defined here under `pic`. A definition elsewhere may
-take its place (ELF symbol interposition). `CodeModel.preemptibleName cm syms l` looks `l` up in
+undefined here or common (`.comm`) under every code model, or defined here under `pic`. A
+definition elsewhere may take its place (ELF symbol interposition). A common symbol counts
+because GNU `ld` lets a shared library's definition win over an executable's `.comm`: a direct
+reference then needs an `R_X86_64_COPY`, and fails to link ("copy relocation against
+non-copyable protected symbol") when that definition is protected, while a GOT load links in
+both cases. `CodeModel.preemptibleName cm syms l` looks `l` up in
 the symbol table; a name that is not there (a `.L…` label) is not preemptible. The backend
 supplies binding, visibility and definedness; preemptibility is always computed here.
 
@@ -520,23 +548,37 @@ register `dst`) produce Kraken directives (`Code`; `Emit.items` wraps them as pr
 |---|---|---|---|
 | data or function address | `movq s@GOTPCREL(%rip), %dst` | `movq $s, %dst` (`R_X86_64_32S`) | `leaq s(%rip), %dst` |
 | data load | GOT address, then `movq (%dst), %dst` | `movq s, %dst` | `movq s(%rip), %dst` |
-| call | `call s@PLT` | `call s` | `call s` |
+| call | `call *s@GOTPCREL(%rip)` | `call s` | `call s` |
 
-Preemptible symbols go through the GOT and PLT under every code model, `nonPic` included.
-Unlike GCC's position-dependent code, nothing relies on copy relocations or canonical PLT
-addresses, so every reference to a symbol, from any module, binds to the same definition.
+Preemptible symbols go through the GOT under every code model, `nonPic` included. Unlike GCC's
+position-dependent code, nothing relies on copy relocations or canonical PLT addresses, so every
+reference to a symbol, from any module, binds to the same definition. Calls go through the GOT
+too (as with GCC's `-fno-plt`): for an absent undefined weak function the slot holds 0, which
+is what the link model's binding says, while `ld` resolves `call w@PLT` to an absent hidden
+weak `w` to the image base (image-relative address 0, with no PLT entry or dynamic
+relocation). `ld` relaxes `call *s@GOTPCREL(%rip)` to a direct call when `s` binds locally.
 
 **Thread-local storage.** `CodeModel.tlsModel cm pre iePic` follows PLAN.md:
 
 * local-exec, for non-preemptible symbols under `nonPic` and `pie`:
   `movq %fs:0, %dst; leaq s@tpoff(%dst), %dst`;
 * initial-exec, for preemptible symbols under `nonPic` and `pie`, and under `pic` only with the
-  `iePic` opt-in (it needs static TLS space): `movq %fs:0, %dst; addq s@gottpoff(%rip), %dst`;
+  `iePic` opt-in (it needs static TLS space): `movq s@gottpoff(%rip), %dst; addq %fs:0, %dst`.
+  `ld` relaxes the `movq` to `movq $s@tpoff, %dst` when `s` is the executable's own; the
+  `addq` is a real addition either way, so the flags after the sequence (those of the `addq`)
+  do not depend on where `s` is defined. The more common `movq %fs:0, %dst; addq
+  s@gottpoff(%rip), %dst` does not have that property: `ld` may rewrite that `addq` to a
+  `lea`, which leaves the flags unchanged;
 * general-dynamic, for preemptible symbols under `pic`: `.byte 0x66; leaq s@tlsgd(%rip),
   %rdi; .byte 0x66, 0x66, 0x48; call __tls_get_addr@PLT`, the psABI's padded 16-byte sequence,
   which the linker may relax;
 * local-dynamic, for non-preemptible symbols under `pic`: `leaq s@tlsld(%rip), %rdi;
   call __tls_get_addr@PLT; leaq s@dtpoff(%rax), %rax`.
+
+An undefined weak thread-local symbol is not supported: under `pic` the emitters choose
+general-dynamic, which the checker rejects for it (`tlsModel`), and initial-exec is rejected
+for it everywhere. Without a definition there is no TLS module and offset; a general-dynamic
+accessor returned `0x1` with GNU `ld` and glibc, neither null nor a usable address.
 
 `CodeModel.tlsAddr` emits them. The dynamic ones leave the address in `%rax`
 (`Emit.tlsResult`). They are calls: they clobber the caller-saved registers, need a 16-byte
@@ -548,18 +590,54 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
 
 * `preemptibleDirect`, `nullableDirect`: a reference to an indirect (preemptible or nullable)
   symbol goes through `@GOTPCREL` or `@PLT` (or a TLS modifier). The one exception is an
-  absolute 64-bit word in a writable, non-TLS section, which becomes a symbolic dynamic
-  relocation. This rejects direct PC-relative references and absolute immediates, and also
-  same-section `sym - .` words and label differences `sym - .Lx` (also when `.Lx` labels the
-  word itself), which `as` resolves to the local definition.
+  absolute 64-bit word in an allocated, writable, non-TLS section, which becomes a symbolic
+  dynamic relocation (in a non-allocated section the loader cannot apply it: `ld` stores 0
+  in a shared library, and fails on an import in an executable). This rejects direct
+  PC-relative references and absolute immediates, and also same-section `sym - .` words and
+  label differences with `sym` as either operand (`sym - .Lx`, also when `.Lx` labels the word
+  itself, and `.Lx - sym`), which `as` resolves to the local definition. `@PLT` to an
+  undefined weak symbol is `nullableDirect` too.
 * `narrowReference`: a relocated field is at least 4 bytes. Exempt are the references `as`
   resolves itself (`Ref.resolvedByAs`): PC-relative ones to a direct label of their own
   section, which in an instruction must not be a global or weak symbol. `as` keeps a
   relocation against a global even in its own section, so `jrcxz g` to a global `g` gets an
-  `R_X86_64_PC8`, which fails to link once `g` is out of reach.
-* `replaceableFolded`: no same-section `w - .` word or label difference `w - .Lx` for a weak
-  `w`. `as` folds them, but a strong definition in another object may replace `w` at static
-  link time. A local label at the same place still names the weak storage itself.
+  `R_X86_64_PC8`, which fails to link once `g` is out of reach. A narrow branch `as` resolves
+  must also fit: `as` rejects `jrcxz .Lf` over 128 bytes ("value of 128 too large for field of
+  1 byte"; 127 is accepted). The checker accepts it only when `.Lf` is in the same list of
+  items and the largest distance the items in between allow fits the signed field
+  (`narrowInRange`: instructions count `instrMaxSize`, 15 bytes except a `jrcxz` 2 and a
+  `jecxz` 3, the branch itself included for a backward one; alignments `2 ^ k − 1`). It over-rejects branches that are in range but whose
+  bound is not, and branches to a label in another fragment of the same section, or across an
+  alignment beyond `maxLog2Align` (an unbounded span; `Program.check` rejects such alignments
+  anyway). The bounds are cumulative per section fragment (`cumBounds`), and the symbol table
+  is indexed once per check (`SymIndex`), so the check is linear in the program size (the link
+  oracle times 16000 adjacent branches, each with its own symbol declaration). For data words the
+  structural checker already bounds the displacement by the section size.
+* `foldedOutOfRange`: a label difference `a - b` that `as` folds into an instruction field (an
+  immediate or displacement) must provably fit it: by the cumulative bounds when both labels
+  are in one fragment (with the sign their order gives), else by their section's size bound.
+  `as` rejects `shlq $.Lb-.La, %rax` with the labels 256 bytes apart ("value of 256 too large
+  for field of 1 byte"; 255 is accepted). A negative difference is checked against the signed
+  range, an over-rejection for unsigned fields (`as` accepts down to `−255` in one byte). In
+  the 8-bit immediates of shifts, `bt` and similar (`Ctx.imm8`) the difference must be provably
+  non-negative, that is, both labels in one fragment with the minuend at or after the
+  subtrahend, or adjacent in that fragment (nothing of nonzero size between them, so the
+  difference is 0 in either order; labels in different fragments of the section are rejected
+  even when only empty fragments separate them, an over-rejection): when the labels precede the instruction `as` knows the value while parsing and
+  rejects a negative one ("operand type mismatch for `shl`", also `sar` and `bt`), while with
+  the labels after it `as` accepts it. Negative or unknown-sign differences there are rejected in
+  either order (an over-rejection for the forward case and for `rol`/`ror`, which accept them).
+  Folded data words are the structural checker's (`wordOutOfRange`).
+* `replaceableFolded`: no same-section `w - .` word or label difference `w - .Lx` or `.Lx - w`
+  for a weak `w`. `as` folds them, but a strong definition in another object may replace `w`
+  at static link time (with a strong `w` in a second object, `.quad .Lobj - w` kept its folded
+  `+8` while the actual difference became `−16`). A local label at the same place still names
+  the weak storage itself.
+* `mergeFolded`: no folded reference into a mergeable (`SHF_MERGE`) section: a label difference
+  with either label in one, or a PC-relative reference `as` resolves within one. `ld` merges
+  equal entries and suffixes, so the labels need not move together: a difference of labels on
+  `"abc"` and `"bc"` in `.rodata.str1.1` is folded to `−4`, but after suffix merging the
+  pointers differ by `−1`. Relocated references into them are fine (`ld` maps the offset).
 * `eipReference`: no symbolic `(%eip)` operand under `pie` and `pic`. The CPU truncates the
   address to 32 bits, which is wrong once the image is mapped above 4 GiB.
 * `absoluteInPic`: under `pie` and `pic`, an absolute reference (`R_X86_64_32`, `_32S`, `_64`)
@@ -571,18 +649,26 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
 * `tlsModel`: `@tpoff` only on non-preemptible symbols and not under `pic`; `@gottpoff` not
   under `pic` without `iePic`, and never for an undefined weak symbol (initial-exec needs a
   real static TLS allocation: `ld` emits a symbol-less `R_X86_64_TPOFF64` and the loader
-  fails); `@tlsld` and `@dtpoff` only on non-preemptible symbols (the local-dynamic sequence
-  finds this module's block, so it would miss an interposed definition); `@dtpoff` in code only
-  under `pic` (in an executable `ld` rewrites it to the offset from the thread pointer).
-* `gottpoffForm`: `@gottpoff` only in `movq s@gottpoff(%rip), %r64` and
-  `addq s@gottpoff(%rip), %r64`. In an executable `ld` relaxes initial-exec to local-exec, and
-  fails on any other instruction ("TLS transition from R_X86_64_GOTTPOFF to R_X86_64_TPOFF32
-  failed").
+  fails), nor `@tlsgd` (see above); `@tlsld` only under `pic`: in an executable `ld` relaxes
+  the local-dynamic call to a thread-pointer load but leaves `@dtpoff` data words
+  module-relative, so `t@dtpoff` added to the result is wrong (this also matches the model
+  selection of PLAN.md); `@tlsld` and `@dtpoff` only on non-preemptible symbols (the
+  local-dynamic sequence finds this module's block, so it would miss an interposed definition);
+  `@dtpoff` in code only under `pic` (in an executable `ld` rewrites it to the offset from the
+  thread pointer), and as a data word only in a non-executable section: in an executable
+  section `ld` writes the thread-pointer offset into a `.long t@dtpoff` (the module offset in
+  `.data`), and fails on a `.quad t@dtpoff` there even for a shared library (a BFD assertion).
+* `gottpoffForm`: `@gottpoff` only in `movq s@gottpoff(%rip), %r64`. In an executable `ld`
+  relaxes initial-exec to local-exec, and fails on most other instructions ("TLS transition
+  from R_X86_64_GOTTPOFF to R_X86_64_TPOFF32 failed"); it can relax
+  `addq s@gottpoff(%rip), %r64` too, but possibly to a `lea`, which does not set the flags, so
+  that form is rejected (fail closed; the emitters do not use it).
 * `tlsSequence`: `@tlsgd` and `@tlsld` only in the exact general- and local-dynamic sequences
   above, and never in data.
 * `pltOutsideBranch`: `@PLT` only as the target of a direct `call` or `jmp`.
   `leaq f@PLT(%rip), %r` links, but gives the PLT entry's address rather than the function's.
-  `pltAddend`: and without addend (`f@PLT+1` jumps into the stub).
+  `pltAddend`: and without addend (`f@PLT+1` jumps into the stub). The emitters use `@PLT` only
+  for `__tls_get_addr`.
 
 `@GOTPCREL` is allowed under every model.
 
@@ -596,8 +682,9 @@ At positions where `checkCodeModel` already reports an error, `checkLink` does n
 
 **Tests.** `tests/LinkTests.lean` has unit tests of access selection, the emitted text and the
 checker rules. It also checks that the checker's relocation kinds (`Ref.kind?`) agree with the
-encoder's fixups. The link oracle (`tests/link-oracle.sh`) assembles a sample program per code
-model (`tests/LinkSample.lean`) that reaches undefined, global, hidden, local and hidden
+encoder's fixups (including `R_X86_64_32`, not `_32S`, for the displacement of a `lea` into a
+16- or 32-bit register, which `as` treats as unsigned). The link oracle (`tests/link-oracle.sh`) assembles a sample program per code
+model (`tests/LinkSample.lean`) that reaches undefined, global, hidden, local, common and hidden
 undefined weak data, functions and thread-local symbols by every reference kind. It links them with
 `gcc -no-pie`, with `gcc -pie -Wl,-z,text`, and as a shared library with
 `gcc -shared -Wl,-z,text` plus a PIE harness that interposes the library's global data,
@@ -605,10 +692,26 @@ function and thread-local symbols. The same is done for a shared library built w
 (initial-exec TLS), whose `R_X86_64_TPOFF64` GOT relocations must survive linking, so the
 harness reads thread-pointer offsets the loader filled in. It checks that no output has
 `TEXTREL` and runs the harnesses, which compare every access with what C computes (interposed
-definitions win under `pic`; the weak symbol's address is 0). It also checks that each negative
-sample, which the checker rejects, fails to link: absolute references in PIE/PIC, a direct
-reference to a preemptible or undefined weak symbol, `jrcxz` to a global symbol out of reach,
-and `leaq s@gottpoff(%rip)` in a PIE.
+definitions win under `pic`; the weak symbol's address is 0). The two executables are also linked
+against a provider shared library that defines their imports (and a protected definition of the
+common symbol), with the harnesses compiled `-fPIC`: the oracle checks that there is no
+`R_X86_64_COPY`, that the imports keep their dynamic relocations (`R_X86_64_GLOB_DAT` or
+`R_X86_64_64` for data and functions, `R_X86_64_TPOFF64` for initial-exec TLS), and runs them.
+(With the harness defining the imports, `ld` relaxes those accesses to local forms.) It also
+checks that each negative sample, which the checker rejects, fails to link: absolute
+references in PIE/PIC, a direct reference to a preemptible or undefined weak symbol, `jrcxz` to
+a global symbol out of reach, `leaq s@gottpoff(%rip)` in a PIE, and a `.quad t@dtpoff` in code.
+Two assembler fixtures: folded `bt` immediates in both section orders (`btFixtures`: `as`
+rejects `btq $.La-.Lb, %rax` with a negative difference only when the labels precede it, the
+checker in both orders, and both accept a positive one), and the return address after a GOT
+call that `ld` relaxes (`retAddr`: the callee compares the pushed address with the label after
+the call; it matches with `ld`'s default and with `-z call-nop=prefix-addr`, and the script
+checks that `suffix-nop` gives exactly the one-byte-early address, harness exit status 3; the
+`bt` rejection must be `as`'s exit status 1 with "operand type mismatch for `bt'"). `tests/link-mutations.py` disables each code-model rule in turn and checks that a `LinkTests`
+guard fails (run nightly). It counts a mutation as caught only when Lake exits normally with
+status 1 reporting only guard failures, and as surviving only when the build succeeds; a signal,
+another exit status, any other error, or a failing unmutated build is a build failure, which
+also fails the script.
 
 **PIC and interposition harness.** `tests/pic-harness.sh [quick|long] [SEED]` (generator
 `tests/PicHarness.lean`) tests generated shared libraries against GCC-compiled code. Per
@@ -631,7 +734,13 @@ runs variant 0 and 5 random variants; long mode, nightly, runs 60 random ones.
 All libraries are linked with `-Wl,-z,text`. `main.c` is built three ways: a `-fno-pie
 -no-pie` and a `-fPIE -pie` executable linked against `libint.so`, `libgen.so` and `liboth.so`
 in that order, and a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`
-(`RTLD_NOW`, local). Each runs with lazy and with eager (`LD_BIND_NOW`) binding. The checks:
+(`RTLD_LAZY`, local, so that `LD_BIND_NOW` decides its binding too). Each runs with lazy and
+with eager (`LD_BIND_NOW`) binding. In the `dlopen` PIE a probe checks which one happened:
+`libgen.so` also contains `lx_lazy_probe`, which calls the preemptible `lx_late` through its
+PLT; the program `dlopen`s `liblate.so`, which defines `lx_late` too, with `RTLD_GLOBAL` before
+the first call, so a lazily bound slot reaches `liblate.so`'s definition and an eagerly bound
+one the library's own (each run is told which to expect; forcing eager binding in the lazy
+run, by `RTLD_NOW` or `LD_BIND_NOW`, fails it). The checks:
 
 * no output has `TEXTREL` (`readelf -d`), and the executables need `libint.so` before
   `libgen.so`;
@@ -684,7 +793,9 @@ theorems against it.
   are all this one definition's;
 * `got`: each name's GOT slot;
 * `plt`: the target of each name's `R_X86_64_PLT32`, its PLT entry (or the local definition
-  when the linker binds the call locally);
+  when the linker binds the call locally). The PLT is only the contract for a name present at
+  run time; for an absent hidden weak name `ld` resolves the call to the image base, which is
+  why the checker rejects `@PLT` on undefined weak names;
 * the thread pointer `tp` and, per symbol, the `gottpoff` slot and the `tlsgd`/`tlsld` GOT
   pairs, and each module's TLS block in this thread (`tlsBlock`).
 
@@ -699,7 +810,7 @@ for the thread-local object (`interpose_tlsAddr`).
 
 **Kraken.** `LinkModel.resolver : SymbolResolver` gives Kraken the modifier values. `@GOTPCREL`
 is the GOT slot. `@PLT` is the bound definition: a PLT call reaches the possibly interposed
-target, and the stub's own indirection is not modelled. The TLS modifiers are the offsets and
+target (for a name present at run time), and the stub's own indirection is not modelled. The TLS modifiers are the offsets and
 slots above. Code is specified with `Kraken.Executable.withResolver` (`LinkedFragmentSpec`).
 Kraken resolves plain labels only within its program, so a direct access is run at the start
 of a link unit `code ++ rest`. `Link.Runs R code rest P Q` is that form; with `rest = []` it
@@ -725,22 +836,53 @@ is register `r`'s value) hold under `Wf` and the loader assumptions:
 * `dataAddr_correct` and `funcAddr_correct`: for every code model, the emitted code leaves
   `bind sym` in `dst`;
 * `dataLoad_correct`: the code loads the 64 bits at `bind sym`;
-* `call_correct`: the code pushes the return address and jumps to `bind sym`;
+* `call_correct`: the code jumps to `bind sym` (through the GOT slot for an indirect `sym`),
+  with `%rsp` decremented by 8, the return address (`ret`, the address after the call) in the
+  8 bytes at the new `%rsp` (`retBytes ret`), and the rest of memory as it was (the frame
+  `Rest`, and the GOT slot). The return address assumes `ld`'s call relaxation keeps the call
+  at the end of the six bytes: when `sym` binds locally `ld` rewrites
+  `call *sym@GOTPCREL(%rip)` to a five-byte direct call plus one byte of padding, chosen by
+  `-z call-nop=…`. Supported: only `prefix-addr` (`addr32 call`, the x86-64 default). Not
+  supported: `suffix-nop` and `suffix-BYTE` (`call; nop`), where the pushed address is one byte
+  before `ret`, and `prefix-BYTE`, since `ld` writes any requested byte without checking it
+  (`prefix-0x2e` gives a harmless `cs call`, but `prefix-0xf0` gives `lock call`, which
+  faults); probed with GNU `ld` 2.41;
 * `tlsAddr_static_correct`: whenever the TLS model is static (local-exec or initial-exec:
   under `nonPic` and `pie`, `tlsModel_exec`, and under `pic` with `iePic`), the code leaves the
-  symbol's address in this thread, `tlsAddr sym`, in `dst`.
+  symbol's address in this thread, `tlsAddr sym`, in `dst`. It is stated for the sequence of the
+  model's own classification of `sym` (`M.pre sym`), so local-exec is never certified for an
+  indirect symbol.
 
 They follow from one theorem per sequence, each proved for all 16 registers by `cases` (`absAddr_runs`, `ripAddr_runs`, `gotAddr_runs`,
-`absLoad_runs`, `ripLoad_runs`, `gotLoad_runs`, `directCall_runs`, `pltCall_runs`,
+`absLoad_runs`, `ripLoad_runs`, `gotLoad_runs`, `directCall_runs`, `gotCall_runs`,
 `localExec_runs`, `initialExec_runs`) and from `Wf.bind_local` for the direct ones.
 
-General- and local-dynamic TLS are not proved yet:
+General- and local-dynamic TLS are proved at the call boundary, in `Link/Tls.lean` (see
+"Tls.address" under "Building blocks"), since `__tls_get_addr` is outside the unit and Kraken
+cannot run it: `localDynamic_correct` and `generalDynamic_correct` show the code reaches
+`__tls_get_addr` in a System V entry state with `%rdi` pointing to the GOT's `tls_index` pair,
+and that from every return state satisfying its ABI contract (`TlsGetAddrRet`, the premise of
+an inner implication, not a hypothesis) the symbol's address ends up in `%rax`; the loader
+assumption is that the pair is filled (`TlsIndexFilled`). The general-dynamic theorem is about
+the sequence without its two padding prefixes, which Kraken holds as data and does not execute
+(`docs/KRAKEN.md`, milestone 10 gap 1); `tests/tls/bytes.sh` checks the padded bytes.
+The link oracle runs both. What `__tls_get_addr` must preserve is the frame `R` as a predicate
+(it holds again after the call), so `R` may assert only facts the real callee preserves: not,
+for example, the exact contents of the DTV or of dynamically allocated TLS blocks, which a
+first access may change (covering such memory by ownership alone is fine); the
+return-address slot and the reservation below it are owned again afterwards, not byte-for-byte
+unchanged.
 
-* Kraken does not execute the general-dynamic padding bytes, which are data directives to it;
-* local-dynamic needs reasoning across the call to `__tls_get_addr` under an assumed callee
-  contract (`Link.TlsGetAddrSpec` states one).
-
-The link oracle runs both.
+The TLS theorems, static and dynamic, are results about **resolved directives**: the link
+model supplies the values the semantics uses (`M.bind` for the jump to `__tls_get_addr`, the
+`tls_index` pair's and the `gottpoff` slot's addresses, `dtpoff`, `tpoff`), and the theorems
+hold for every model meeting their hypotheses. They do not establish that the ELF relocations
+(`PLT32`, `TLSGD`/`TLSLD`, `DTPOFF32`, `GOTTPOFF`, `TPOFF32`) fit their fields and are filled
+consistently with that model, nor what the linker's TLS relaxations make of the sequences.
+For instance `sampleModel_hyps` holds with `plt := none`, so it does not resolve the call's
+`PLT32` field; and `Agrees` ties the static model selection to the symbol table without showing
+that a `TPOFF32` offset fits. Relocation fitting is the range theorems' subject (below, for the
+small model); relaxation is checked only against `ld` as a black box (`tests/tls/`).
 
 **Range theorems** (`Range.lean`):
 
@@ -750,8 +892,8 @@ The link oracle runs both.
 * `LinkModel.SmallModel` is the small-model assumption. The direct names' bindings, the PLT
   entries, the GOT slots and the patched fields lie in one window of `2 ^ 31 − 2a` bytes, which
   starts at `a` under `nonPic`. An indirect name's binding may be anywhere canonical: a
-  small-model executable may call a DSO function mapped far away, since only its PLT entry
-  need be in reach. Addends are at most `a`, and TLS offsets are within `2 ^ 31 − a` of zero.
+  small-model executable may call a DSO function mapped far away, since only its GOT slot
+  (or PLT entry) need be in reach. Addends are at most `a`, and TLS offsets are within `2 ^ 31 − a` of zero.
 * `Fixup.value_ok`: under the small model, every fixup of an allowed kind resolves without
   overflow to exactly `S + A − P` (or `S + A`).
 
@@ -829,9 +971,14 @@ when it does not hold:
 6. **Calls.** A direct call to a code label that is not a function entry is refused (its return
    is not known to be balanced; this covers the `call 1f; 1: pop` PC idiom), as is a call to an
    address that is not a plain name. **Every indirect call is refused** (`call *%r`,
-   `call *m`): its target is not known to be a function entry. A call to `__stack_chk_fail`
-   does not return, unless the program defines a code label of that name (then it is an
-   ordinary call). A call may write the caller's outgoing stack arguments, which lie at and
+   `call *m`): its target is not known to be a function entry. The exception is a call through
+   a name's GOT slot, `call *f@GOTPCREL(%rip)` at the 64-bit address size (`gotCallTarget`),
+   the form `CodeModel.call` emits for a preemptible or nullable name: its target is `f`'s
+   binding, as for `call f@PLT`, so it is a direct call to `f` under the rules above. At a
+   32-bit address size (`call *f@GOTPCREL(%eip)`) the slot's address is truncated, and the
+   call is an ordinary indirect call (refused). A call to `__stack_chk_fail` (direct, through
+   the PLT or through the GOT) does not return, unless the program defines a code label of
+   that name (then it is an ordinary call); see the trust assumption below. A call may write the caller's outgoing stack arguments, which lie at and
    above `%rsp`, so **a call forgets every mark**: a release after a call restores an unknown
    depth (and the stack operations after it are then refused until `%rsp` is set from the
    frame pointer).
@@ -865,13 +1012,24 @@ when it does not hold:
 11. **Marks.** A mark is recorded only from a fully modelled store `movq %rsp, m`: 64-bit
    address size, `m` with base `%rsp` at a known depth or the frame pointer, a constant
    displacement, no index and no segment. Every write of `%rsp` at a 32- or 16-bit address size
-   (a release or `lea` whose address is truncated) is refused.
+   (a release or `lea` whose address is truncated) is refused. A mark is dropped as soon as its
+   slot is not known to be at or above `%rsp` (after a move of `%rsp` up past it, or one by an
+   unbounded amount): the slot is no longer in the live frame, a signal frame may overwrite
+   it, and a release from it would restore a stale depth.
 12. **Uninterpreted bytes.** Bytes, data words and zero fill reached by the scan (at a
     reachable point) are refused, except the TLS general-dynamic padding (`data16`,
     `data16 data16 rex64`) of a recognised `__tls_get_addr` sequence; after them nothing is
     known of the stack (no depth, no frame pointer, no marks). Code at no known state
     (unreachable, or after lost facts) may not `ret` or move `%rsp`. `ud2` and `hlt` are
     assumed to fall through (stricter than needed).
+
+**Trust assumption: `__stack_chk_fail`.** Both checks take a call to `__stack_chk_fail` (not
+defined in the program) not to return, so the code after it is not scanned. This holds when
+the name binds to the C runtime's handler (glibc's aborts the process); a definition supplied
+by another object, a preloaded library or an interposer that returns would make the code after
+the call reachable unchecked. The checks cannot see the binding: this is the same trust as in
+the C runtime itself, and a program that cannot extend it should not rely on the SHSTK bit or
+the protector check.
 
 Rules 4, 6 and 7 (unmodelled stores; calls to unnamed addresses, to local labels that are not
 function entries, and indirect calls; indirect jumps and relative jumps to unnamed addresses)
@@ -893,12 +1051,17 @@ must be saved in the frame, and checked against the saved copy before every `ret
   store may overlap it, when the frame is torn down, and at function entries).
 * The check, after the last label before the `ret`: `movq m, %r` loading the saved canary's
   slot, `xorq %fs:0x28, %r` (or `cmpq %fs:0x28, %r`), `jne L` with `L` a label of the same
-  section entry whose next instruction is `call __stack_chk_fail` (direct or through the PLT),
+  section entry whose next instruction is `call __stack_chk_fail` (direct, through the PLT, or
+  through the GOT as `CodeModel.call` emits it),
   then only epilogue instructions (`pop`, `addq $imm, %rsp`, `leaq k(%rbp), %rsp`,
   `movq %rbp, %rsp`, `leave`).
 
 `Frame.functionWith` emits exactly this for a protected frame. Tail calls are not checked; the
-frame layer emits none. The canary slot and the marks are tracked by the same scan as the
+frame layer emits none. A call into local code that is not a function entry (named, through
+the GOT, or to an unnamed address) is a protector issue: the scan does not follow it, and the
+code it enters runs at another stack state, whose `ret` the scan would otherwise credit with
+the caller's facts. Calls to function entries and to names defined elsewhere are trusted to
+return balanced. The canary slot and the marks are tracked by the same scan as the
 shadow-stack check, with three differences: a call keeps the marks at or above `%rsp` (the
 protector check trusts a callee to write only its own stack arguments, so a release after a
 call keeps its depth), and the canary survives calls (an overwrite by the callee is what the
@@ -951,8 +1114,9 @@ linked ones, `Linked.seq`, `Verified.thenLinked` and `Linked.thenVerified`.
 
 Blocks in this section: `Block.copy`/`Block.set`, `Jump.table`, `Const.loadFloat` and the
 constant pool, `Const.zero`, the builtins (`bswap`, `clz`, `ctz`, `trap`, `fabs`, `fneg`),
-`Select`, the dynamic area (`Frame.dynAlloc`, `Frame.alloca`, `Frame.mark`, `Frame.release`)
-and the stack protector. Not available yet: `fmin`, `fmax` and the unsigned integer/floating-point
+`Select`, the dynamic area (`Frame.dynAlloc`, `Frame.alloca`, `Frame.mark`, `Frame.release`),
+the stack protector, the atomics and `Tls.address`. Not available yet: `fmin`, `fmax` and the
+unsigned integer/floating-point
 conversions, which need scalar SSE instructions Kraken lacks (`STATUS.md`, milestone 6). When
 floating-point arithmetic blocks arrive, their theorems assume the default environment (round
 to nearest even, exceptions masked, no DAZ or FTZ), as Kraken has no MXCSR state; `fabs`,
@@ -1212,6 +1376,13 @@ or DF.
   32-bit range;
 * unrolled forms: a scratch register that is `%rsp` or the base register of an operand (for a
   set, only with an immediate fill, since a register fill uses no scratch register);
+* unrolled forms of more than `maxUnrolled` = 4096 bytes (possible only with `repThreshold`
+  raised above 4096): the move and instruction lists are built by non-tail recursion, one stack
+  frame per move, so a much larger unrolled request could exhaust the stack while the program
+  is built. The limit does not switch forms (`useRep` depends only on `repThreshold`): a request
+  above 4096 bytes is accepted only if its threshold already selects the rep form, and is
+  otherwise rejected (e.g. 4097 bytes with `repThreshold := 8192`); an accepted unrolled request
+  is at most 4096 bytes (`CopyArgs.ok_unrolled_le`, `SetArgs.ok_unrolled_le`);
 * rep copy: a destination based on `%rsi` when the source setup writes `%rsi` (that is, the
   source is not `0(%rsi)`);
 * rep set: a fill in `%rdi` when the destination setup writes `%rdi`.
@@ -1256,8 +1427,11 @@ theorem SetArgs.spec (h : a.ok = true) [WellFormedLayout a.prog] (g : SetGhost) 
 `Addr.val a s` is `%base + disp` in `s`. The separating conjunction makes the source and
 destination disjoint, so overlapping copies (`memmove`) are outside the contract. Adjacent
 operands are fine and the harness runs them. The DF-clear precondition holds at every call
-and return under the System V ABI. Memory outside the operands (`R`) is unchanged, and
-`Clobbers.Agree` says every register outside the clobbers, the flags and DF are unchanged.
+and return under the System V ABI. Memory outside the operands satisfies the same frame
+predicate `R` before and after (the contracts preserve `R`; they do not by themselves equate
+the two memory fragments, e.g. `R := fun _ => True` says nothing about their contents). A
+caller states byte-for-byte preservation by instantiating `R` with equality to a concrete
+fragment (`R := Eq m`). `Clobbers.Agree` says every register outside the clobbers, the flags and DF are unchanged.
 
 **Tests.** The unit tests (`tests/BlockTests.lean`) cover the move lists and their tiling for
 every `n < 600` and alignment up to 16, the exact text of sample sequences, the clobbers,
@@ -1316,8 +1490,12 @@ at the block's actual addresses in the unit (those of `lv`): `RipFits target nex
 address of the end of the instruction: exactly the linker's `R_X86_64_PC32` check in
 `Fixup.value`/`RelocKind.range`, `LeanX86Asm.Link.Range`, for a displacement that ends its
 instruction), and `AbsFits a` for an absolute address held in a sign-extended 32-bit
-displacement (`R_X86_64_32S`). The proofs do not use these conditions; they are in the
-contracts so that a contract only covers layouts the assembler and linker can encode.
+displacement (`R_X86_64_32S`). The proofs do not use these conditions. They check field
+ranges at the addresses `lv` supplies, not that `lv` matches the emitted instruction sizes or
+can be realised by an assembler (a `WellFormedLayout` may give one `endbr64` `0x7fffffff`
+bytes, as in `tests/LinkTests.lean`). The range guarantee is therefore conditional: when `lv`
+is the layout of the actually encoded unit, every reference the contract covers fits its
+relocation field.
 
 Memory images are explicit separation conjuncts of the precondition: `DataImage A ds a` is the
 bytes of the data directives `ds` laid out from `a` (a `.byteArray` as its bytes, a `.word n e`
@@ -1357,10 +1535,13 @@ Linked.Chains a b`); clobbers, data, externs and landing pads are unions/appends
 (`Select.xmm`, resolver-free by `rfl`) followed by a constant load (`selectThenLoad`).
 
 **CET landing pads.** `Program.checkLandingPads p pads` (`LeanX86Asm.Program.LandingPads`)
-reports `missingLandingPad l` for each `l ∈ pads` not defined in a code section of `p` with
-`endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
+reports `missingLandingPad l` for each `l ∈ pads` not defined in an allocated code section of
+`p` with `endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
 `.p2align 0` may come between, in the same `Section` entry); a `lock endbr64` does not count
-(`as` rejects it). It indexes every label's first definition in one traversal
+(`as` rejects it). The section test is a conservative policy on the input section's flags
+(`exec` and `alloc`), not a statement about the final mapping: a non-allocated section is
+normally in no load segment, though a linker script could still collect it into an executable
+output section. It indexes every label's first definition in one traversal
 (`Program.padIndex`), so it is linear in the program and the pads. `Program.check` and
 `Program.checkLink` do not know which labels are indirect-branch targets, so a backend emitting
 `Linked` fragments under CET runs this check with the union of their `landingPads`.
@@ -1407,7 +1588,11 @@ through a table of labels; the ghost is the rest of memory.
 * **Theorems.** `Jump.table_jumps` (explicit statement for both forms, every register choice,
   every table length, every position in every unit and every resolver, with `CodeFits` at the
   unit's addresses as a hypothesis), from `Jump.code_runs`, `Jump.abs_runs` and
-  `Jump.rel_runs`.
+  `Jump.rel_runs`. They reach a state whose pc is the case label's address; that an
+  instruction is executable there is a separate premise (`Resolves` can hold for a label on
+  data or at the end of the unit). Only a `Cet.endbr` dispatch (a tracked `jmp`) needs
+  `endbr64` at its targets, which `Program.checkLandingPads` checks; `Cet.notrack` and `Cet.off`
+  dispatches need no pads (their `landingPads` are empty).
 * **Bounds-checked variant.** `tableChecked form cet jt dflt cases r`: `cmpq $n, %idx;
   jae dflt` before the dispatch, with `n = cases.length < 2^31`. Any index is allowed; the next
   pc is `A cases[i]` if `i < n` (unsigned) and `A dflt` otherwise (`CheckedPost`); the flags are
@@ -1462,6 +1647,293 @@ are exact.
   address of the load's end as a hypothesis), from `Const.loadDir_runs`;
   `Const.loadFloatAt_fallsThrough`; for the `xorps` form, `Const.zero_spec` and `zeroAt`
   (`Const.zeroLinked`, weakened to `Post` by `zero_loaded`).
+
+### Atomics
+
+`import LeanX86Asm.Atomic.Spec` (1, 2, 4 and 8 bytes; code in `LeanX86Asm.Atomic.Code`),
+`LeanX86Asm.Atomic.Wide` (16 bytes, `cmpxchg16b`) and `LeanX86Asm.Atomic.Lib` (libatomic calls).
+The C11 atomic operations on an object at the memory operand `a = disp(%base)` (`Block.Addr`),
+at width `w : Width` (`.W8` … `.W64`); `ord : Order` is the C11 memory order (`relaxed`,
+`consume`, `acquire`, `release`, `acqRel`, `seqCst`; `Order.toNat` is the `__ATOMIC_*` value).
+
+**What is proved, and what is not.** Kraken's semantics is sequential: one thread, no memory
+model. A `lock`-prefixed instruction means the same as the unprefixed one (Kraken records the
+prefix and gives it no effect), and `mfence` does nothing. So every theorem here is about one
+thread running the block alone: it shows the block computes the right values (the object's new
+value, the value returned, the success flag), not that it is atomic or ordered. Atomicity and
+ordering rest on the SDM (Vol. 3A, "Multiple-Processor Management", the sections on locked
+atomic operations and memory ordering: locked instructions and `xchg` with memory are atomic
+and fully ordered; plain loads and stores of naturally aligned objects up to 8 bytes are
+atomic; x86-TSO only lets a load pass an earlier store) and on the mapping below, which is
+GCC's (checked by `tests/atomics/compare.sh`). The x86-TSO model is out of scope;
+`tests/atomics/run.sh` tests atomicity and the seq_cst order under pthreads. Every object must be
+naturally aligned (16-byte objects 16-byte aligned: `cmpxchg16b` faults otherwise, and the
+16-byte contracts require it), which the theorems do not need for 1-8 bytes.
+
+| operation | code | order dependence |
+|---|---|---|
+| load | `mov (a), %dst` | none |
+| store | `mov %src, (a)` (relaxed, release); `xchg %src, (a)` (other orders) | `Order.plainStore` |
+| exchange | `xchg %src, (a)` | none |
+| add/sub/and/or/xor, result unused | `lock op %src, (a)`; nand: the `cmpxchg` loop | none |
+| fetch_add | `lock xadd %src, (a)` | none |
+| fetch_sub | `neg %src; lock xadd %src, (a)` | none |
+| fetch_and/or/xor/nand | `mov (a), %rax; retry: mov %rax, %tmp; op %src, %tmp` (nand: `and`, `not`) `; lock cmpxchg %tmp, (a); jnz retry` | none |
+| compare_exchange (strong = weak) | `mov (e), %rax; lock cmpxchg %des, (a); sete %res8; jz done; mov %rax, (e); done:` | none |
+| thread fence | `mfence` (seq_cst); nothing (other orders) | |
+| signal fence | nothing | |
+
+Blocks (checked constructors, `Except String`, which reject a displacement that does not fit
+and the register conflicts listed; the `…V` forms take the conditions as proofs). The ghost
+`CellG w` is the object's value `v` and the rest of memory `F`; `CellG.Holds g a s` is
+`s.dmem =⋆ Cell w (a.val s) g.v ⋆ g.F` (`Cell`: the `w` bytes at the address, little-endian).
+Postconditions are about the initial state's address `a.val s`; `mergeLow w x v` is `x` with
+its low `w` bits replaced by `v` (a 32-bit write zero-extends: Kraken's `Width` semantics).
+
+* `Atomic.load w a dst` (`loadV`, theorem `load_spec`). Clobbers `dst`. Effect:
+  `dst = mergeLow w dst₀ v`, memory unchanged.
+* `Atomic.store w ord a src` (`storeV`, `store_spec`, from `storeMov_spec` and `xchg_spec`;
+  rejected for an order C11 does not allow for a store, consume, acquire or acq_rel,
+  `Order.storeOk`; `storeV` maps them to the seq_cst code). The other blocks take no order
+  (load, exchange, read-modify-write, compare-exchange: the code is the same for every order),
+  so there is nothing else to reject.
+  Clobbers nothing for `mov`, `src` for `xchg` (it gets the old value). Effect: the object holds
+  `low w src`.
+* `Atomic.exchange w a src` (`exchangeV`, `xchg_spec`). Clobbers `src`. Effect: object
+  `low w src₀`, `src = mergeLow w src₀ v`.
+* `Atomic.rmw w op a src tmp retry` (`rmwV`, `rmw_spec`; nand via `fetchOpV`). Clobbers the
+  flags (nand: also `%rax`, `tmp`). Effect: object `op.apply v (low w src)` (`RmwOp.apply`;
+  nand is `~~~(v &&& x)`).
+* `Atomic.fetchOp w op a src tmp retry`: add (`fetchAddV`, `fetchAdd_spec`) and sub
+  (`fetchSubV`, `fetchSub_spec`, needs `src ≠ base`) clobber `src` and the flags and return the
+  old value in the low `w` bits of `src` (`mergeLow w src₀ v`); and/or/xor/nand (`fetchOpV`,
+  `loop_spec`; needs `src`, `tmp`, `%rax` distinct and `base ∉ {%rax, tmp}`) clobber `%rax`,
+  `tmp` and the flags and return the old value in the low `w` bits of `%rax`
+  (`mergeLow w rax₀ v`). Effect: object `op.apply v (low w src)`.
+  **The loop's contract is total correctness in the sequential semantics**: the first
+  `cmpxchg` compares the object with the value just loaded from it, so it succeeds and
+  `jnz` falls through; `loop_spec` steps that single iteration, with no loop invariant. Under
+  concurrency the loop may retry (another thread changed the object); each retry reloads the
+  observed value into `%rax` and recomputes, which is the usual argument, not a theorem here.
+* `Atomic.compareExchange w a e des res done` (`casV`, `cas_spec`; needs `des`, `res`,
+  `a.base`, `e.base` not `%rax`, and `e.base ≠ res`). The ghost `CasG w` is the object's value
+  `cur`, the expected slot's `exp` (a `w`-byte cell at `e`) and `F`, all separate. Clobbers
+  `%rax`, `res`, flags. Effect (`CasResult`): if `exp = cur`, the object holds `low w des`,
+  the slot keeps `exp`, and `res`'s low byte is 1; otherwise the object keeps `cur`, the slot
+  gets `cur`, and `res`'s low byte is 0 (bits 63:8 of `res` kept: `sete`); `%rax`'s low `w`
+  bits hold `cur`. Strong and weak are the same code: `cmpxchg` does not fail spuriously.
+* `Atomic.fence ord` (`fenceV`, `fence_spec`). Clobbers nothing; the state is unchanged.
+
+**16 bytes: libatomic by default.** Every 16-byte access goes through libatomic's 16-byte
+entry points (`Atomic.libCall` with a 16-byte `LibSpec`, below), as GCC does even with `-mcx16`. The inline
+`cmpxchg16b` blocks are an explicit opt-in (`inline16 := true` on `load16`, `store16`,
+`compareExchange16`, `fetchOp16`; without it they are rejected, `requireInline16`), correct only
+when **every** access to the object, in every unit and library, uses an atomic implementation
+compatible with it: hardware accesses that are atomic at 16 bytes with respect to the inline
+`lock cmpxchg16b` (not necessarily the same opcode). The incompatible case is a software lock
+the inline code does not take: libatomic may implement a 16-byte object with a lock (what it
+does depends on the libatomic build and the CPU), and an inline access racing with a
+lock-based libatomic access can tear the object or lose an update. The harness does not race
+the two (the outcome is not deterministic).
+
+**Read-only 16-byte objects.** `lock cmpxchg16b` writes the object even when it only loads
+(with its own value), so the inline load needs writable memory; and libatomic's
+`__atomic_load_16` may itself use `cmpxchg16b`, so it is not guaranteed not to write either. The
+object of every 16-byte atomic load must be in writable memory, unless the runtime is known not
+to write.
+
+**Inline 16 bytes** (`LeanX86Asm.Atomic.Wide`; needs `Feature.cx16`, which `checkInstr` requires
+for `cmpxchg16b`). Values are `BitVec 128` with the high half in `%rdx` (`%rcx`) and the low half
+in `%rax` (`%rbx`) (`pair hi lo`); `Cell16 A v` is the 16 bytes at `A`; `Cell16G` is `v` and
+`F`, and its `Holds` also asks for `isAligned 16 (a.val s)`. Every block is built on
+`lock cmpxchg16b (a)` (`cx16_spec`: compares `%rdx:%rax` with the object, stores `%rcx:%rbx`
+and sets ZF on a match, else loads the object into `%rdx:%rax` and clears ZF; the object is
+written either way).
+
+* `Atomic.load16 a true` (`load16V`, `load16_spec`; `base ∉ {%rbx, %rcx}`):
+  `mov %rax, %rbx; mov %rdx, %rcx; lock cmpxchg16b (a)`. Clobbers `%rax`, `%rbx`, `%rcx`,
+  `%rdx`, flags (`%rbx` is callee-saved: save it). Effect: `%rdx:%rax = v`, the object still
+  holds `v`. It writes the object, so the object must be writable.
+* `Atomic.store16 a retry true` (`store16V`, `store16_spec`; `base ∉ {%rax, %rdx}`), also the
+  exchange: `retry: lock cmpxchg16b (a); jnz retry` with the desired value in `%rcx:%rbx`.
+  Clobbers `%rax`, `%rdx`, flags. Effect: the object holds `%rcx:%rbx`, `%rdx:%rax` the old
+  value `v`. Total correctness in the sequential semantics: at most two iterations (a first
+  failure loads `v` into `%rdx:%rax`, which the second then matches); `store16_spec` steps
+  both cases.
+* `Atomic.compareExchange16 a e res done true` (`cas16V`, `cas16_spec`; `Cas16Regs`: bases and
+  `res` not `%rax`/`%rdx`, `e.base ≠ res`): `mov (e), %rax; mov 8(e), %rdx; lock cmpxchg16b (a);
+  sete %res8; jz done; mov %rax, (e); mov %rdx, 8(e); done:`, desired value in `%rcx:%rbx`.
+  The expected slot is two quadwords (`Slot16`, low first, 8-aligned is enough). Clobbers
+  `%rax`, `%rdx`, `res`, flags. Effect `CasResult16`, as `CasResult`; `%rdx:%rax` = the
+  observed value.
+* `Atomic.fetchOp16 op a lo hi retry true` (`fetch16V`, `fetch16_spec`; `Fetch16Regs`: `a.base`,
+  `lo`, `hi` none of `%rax`, `%rbx`, `%rcx`, `%rdx`), every `RmwOp`, the operand in `%hi:%lo`:
+  the `load16` code, then `retry: mov %rax, %rbx; mov %rdx, %rcx;` the operation on the halves
+  (`add`/`adc`, `sub`/`sbb`, the bitwise ones on each half; nand: `and`, then `not` of each
+  half) `; lock cmpxchg16b (a); jnz retry`. Clobbers `%rax`, `%rbx`, `%rcx`, `%rdx`, flags.
+  Effect: the object holds `op.apply v (pair hi lo)` (128-bit arithmetic: `pair_add` and
+  `pair_sub` relate the carry and borrow `add`/`sub` compute to it), `%rdx:%rax` the old value
+  `v`. As for the narrow loop, in the sequential semantics the body runs once (`fetch16_loop`).
+
+**libatomic** (`LeanX86Asm.Atomic.Lib`), for every 16-byte object (the default) and for sizes
+other than 1, 2, 4, 8. A `LibCall` is the argument setup (`setupV`, a `Verified Unit`: afterwards
+`%rdi`, `%rsi`, … in psABI order hold the arguments, memory is unchanged, only those registers
+changed; it needs the operands' base and value registers not to be argument registers,
+`SetupOk`) and `call sym@PLT` (a libatomic entry point is never defined in the unit). The
+entry points are what gcc calls (observed as a black box):
+
+`Atomic.libCall spec` builds the call from a `LibSpec`, which gives both the entry point
+(`LibSpec.op`) and the arguments (`LibSpec.args`):
+
+* the 16-byte entry points, values in register pairs (`val = (lo, hi)`): `.load16 obj o`
+  (`__atomic_load_16(obj, order)`, result in `%rdx:%rax`), `.store16 obj val o`,
+  `.exchange16 obj val o`, `.fetch16 op obj val o` (`__atomic_fetch_<op>_16`, old value in
+  `%rdx:%rax`), `.compareExchange16 obj exp des o f` (`__atomic_compare_exchange_16(obj, exp,
+  des, success, failure)`, flag in `%al`); the expected slot's address `exp` is a required
+  argument and must not overlap the object;
+* the generic ones, `n`-byte operands by address: `.load n obj ret o`, `.store n obj val o`,
+  `.exchange n obj val ret o`, `.compareExchange n obj exp des o f`.
+
+It is rejected for a displacement out of range, memory orders C11 does not allow
+(`LibSpec.ordersOk`: a release or acq_rel load; a consume, acquire or acq_rel store; a
+compare-exchange failure order that is release or acq_rel or stronger than the success order,
+`Order.casOk`), operand buffers that visibly overlap (same base register, `LibSpec.overlap`,
+comparing the displacements modulo `2^64` as the address computation does, so 0 and `2^64`
+overlap), a generic size of `2^64` or more (`sizeOk`; `2^64 - 1` is
+accepted), or a base or value register that is an argument register (`SetupOk`). A `LibCall`
+carries the proofs of `SetupOk`, `ordersOk` and `shapeOk` (displacements in range, `sizeOk` and
+no visible overlap), so a directly constructed one meets them too.
+
+**Separation.** A call's operand buffers must be pairwise disjoint, as the contracts require
+(`⋆`): the `n` bytes at `obj` and `ret` of a load, `obj` and `val` of a store, `obj`, `val` and
+`ret` of an exchange, `obj`, `exp` and `des` of a compare-exchange, and the 16 bytes at `obj`
+and `exp` of `compareExchange16` (`LibSpec.separate`). An exchange whose result buffer is the
+object, for example, cannot deliver the old value. `libCall` rejects every such pair on the same
+base register whose displacements are less than the size apart; overlap through different base
+registers cannot be seen and is the consumer's obligation.
+
+The consumer places the call where `%rsp` is 16-byte aligned; it clobbers every caller-saved
+register. The whole call is proved at the call boundary (`LeanX86Asm.Link.LibAtomic`):
+`libCall_through` shows the setup and the call reach the entry point in a System V entry state
+with the arguments in place (`LibEntry`), and each entry point's behaviour is a callee contract
+(`Load16Ret`, `Store16Ret`, `Exchange16Ret`, `Fetch16Ret`, `Cas16Ret`, `LoadRet`, `StoreRet`,
+`ExchangeRet`, `CasRet`, stated with the entry state's argument registers): `load16_through`,
+`store16_through`, `exchange16_through`, `fetch16_through`, `cas16_through`, `load_through`,
+`store_through`, `exchange_through`, `cas_through` show that in every return state satisfying
+the contract (the premise of an inner implication, never a hypothesis) the object and the
+results are the operation's, in terms of the caller's state, with `%rsp`, the callee-saved
+registers, DF and the thread pointer back (`LibBack`). Each theorem takes `c.spec` equal to its
+operation (`hc : c.spec = .fetch16 op obj val o`, …), which fixes both the entry point called
+and the arguments, so no call can be proved against another entry point's contract. Each
+contract starts with what the entry point requires (`Wide16Pre`: the 16-byte object 16-byte
+aligned; `GenericPre`: every operand as long as the size `n` in `%rdi`), the theorems require it
+of the caller (alignment; operand lengths `n`; `n < 2^64` follows from the `LibCall`) and show
+the entry state meets it. `load16Ret_exists`: the load contract can be met from every aligned entry state
+(`wide16Pre_example`: an aligned one). An object accessed through libatomic must be accessed only
+through libatomic (it may use locks), which C does for the same sizes.
+
+**Compared with `gcc -O2 -S`** (GCC 11 and 14, `tests/atomics/compare.sh`: the object accesses,
+fences and libatomic calls, with the immediate order arguments and the size argument in their
+registers at the call, of 443 of 444 functions are the same, including the 74 libatomic calls,
+55 at 16 bytes and the generic ones at 24 bytes, a partial write of an argument register
+invalidating its tracked value, and a string instruction (`movs`, `stos`, `lods`, `cmps`,
+`scas`, any suffix and operands; `movs` with a register operand is a sign-extending move)
+invalidating only the registers it writes (`%rsi`/`%rdi`; all with `rep`); the generated wrappers, and the driver's table, must be exactly
+an independently computed set of every operation and C11-allowed order, including the inline
+16-byte and generic ones; mutations of an order argument, a partial-register write and a dropped
+wrapper, a row dropped from the driver's table alone, and an order unknown on both sides (which
+never counts as a match, the diagnostic showing `%rsi` unknown on both) and string instructions
+with explicit operands after the order or size is set (`scas`/`stos` making only `%rdi` unknown)
+are self-tests that must be caught): the register choice differs (e.g. our
+`fetch_add` returns the old value in `src`, gcc moves it to `%eax`; our loop's old value is in
+`%rax`); the seq_cst thread fence is `mfence` here (the script checks it) and
+`lock orq $0, (%rsp)` in gcc (both full barriers; PLAN.md asks for `mfence`).
+
+**Tests.** `tests/atomics/run.sh` (atomics-gen: 518 functions, every operation, size 1-16 and
+order C11 allows; atomics-gen also checks that invalid orders, sizes of `2^64` or more and
+overlapping operand buffers (`LibSpec.overlap`) are rejected, and all 36 compare-exchange order pairs, at 16 bytes and
+generic, against a written-out table of the 14 C11 allows, the opt-in inline 16-byte blocks, the 16-byte libatomic calls and the generic ones at 16
+and 24 bytes, checked by `Program.check`, `checkCodeModel .pie` and `checkInstr [cx16]`,
+assembled with `as --fatal-warnings`): each function single-threaded against C (at 16 bytes,
+fetch_add and fetch_sub across a carry and a borrow; a load must leave the object unchanged, a
+successful CAS the expected slot, a generic call its input buffer), then four pthreads racing
+on one object (counters, per-thread bits with concurrent toggling of others, exchange with
+unique IDs at every size and for the generic calls, checked by occurrence counts: every ID put
+in, and the initial one, is taken out or left in the object exactly once, with fewer exchanges
+at 1 byte so the IDs fit; the generic object's every word checked after the join, CAS-loop counters, torn-value checks for loads and
+stores from an object seeded with a valid value, libatomic counters with C's generic CAS
+racing; every load order C11 allows under contention), and the store-buffering litmus test,
+which must never give `r0 = r1 = 0` with seq_cst stores or with the seq_cst fence. Its control,
+relaxed stores without a fence, must give `r0 = r1 = 0` at least 10 times (the rounds are
+quadrupled until it does, each run at most about 20 million rounds, and the run is otherwise
+inconclusive, a failure), and the checked runs use the control's number of rounds. With fewer
+than two CPUs available (`sched_getaffinity`) the litmus test is skipped and says so;
+`compare.sh`'s check that the seq_cst fence is `mfence` remains. At 16 bytes
+the libatomic functions race with C's 16-byte atomics and the inline ones only with each other.
+Every thread has its own generator and counters, merged after the join.
+
+### Tls.address
+
+`LeanX86Asm.Tls`: `Tls.address cm syms sym dst iePic : Except String Access`, the address of
+the thread-local `sym` in the current thread (`Tls.access`, when accepted: `address_ok`). An
+undefined weak thread-local symbol (`nullableName`, possibly absent) is **rejected**: no TLS
+sequence yields a null address for an absent symbol (ld resolves such a general-dynamic access
+in an executable to the thread pointer plus 0, a valid address). Otherwise the model
+(`Tls.model`) is `CodeModel.tlsModel cm (cm.preemptibleName syms sym) iePic`:
+
+| | `nonPic`, `pie` | `pic` | `pic`, `iePic` |
+|---|---|---|---|
+| preemptible | initial-exec | general-dynamic | initial-exec |
+| not preemptible | local-exec | local-dynamic | initial-exec |
+
+The code is `Emit.tlsAddrSeq` ("Code models" above). `Access.result` is `dst` for the static
+models and `%rax` for the dynamic ones; `Access.clobbers` is `dst` (and the flags for
+initial-exec), and for the dynamic models every caller-saved register, every vector register and
+the flags; `Access.symbols` is `__tls_get_addr` for the dynamic models. The dynamic models are
+calls: they need `%rsp` 16-byte aligned. `iePic` (initial-exec in a shared library) needs the
+library to be loaded at startup or the loader to have static TLS space for it.
+
+* **Static models** (`address_static_correct`, from `tlsAddr_static_correct`, `localExec_runs`,
+  `initialExec_runs`): under `Wf`, a link model that agrees with the symbol table on
+  preemptibility (`Agrees`), and the loader assumptions (`%fs:0` holds the thread pointer,
+  the GOT slot holds the TP offset), the code leaves `tlsAddr sym` in `dst`; `model_exec`: in an
+  executable every accepted symbol gets a static model.
+* **Dynamic models** (`LeanX86Asm/Link/Tls.lean`): `address_localDynamic` and
+  `address_generalDynamic` reduce to `localDynamic_correct` and `generalDynamic_correct`.
+  Both are stated at the call boundary (`LeanX86Asm.Link.CallOut`), since `__tls_get_addr` is
+  outside the unit and Kraken cannot run it. From `DynPre` (aligned stack, DF clear,
+  return-address slot and `d` reserved bytes owned below `%rsp`, the GOT pair `tlsgd sym` or
+  `tlsld sym` filled by the loader, `TlsIndexFilled`, holding `module sym` and `dtpoff sym` or
+  0), with the PLT resolving to `tga`: the code reaches `tga` in a System V entry state with
+  `%rdi` pointing to the pair (`TlsCallEntry`, `tls_out`), and from **every** return state
+  satisfying `__tls_get_addr`'s ABI contract (`TlsGetAddrRet`: `SysV.Ret`, `%rax` =
+  `tlsBlock m + off`, the segment bases kept; the premise of an inner implication, not a
+  hypothesis of the theorem) the rest of the sequence gives `DynPost` (`tls_back`):
+  `%rax = tlsAddr sym`; `%rsp`, the callee-saved registers, DF, the segment bases and memory
+  kept. The general-dynamic theorem is about `gdCore` (the `lea` and `call` without the
+  padding): Kraken holds the prefixes as data bytes and does not execute them
+  (`generalDynamic_padding`, `gdPrefix_not_executed`; `docs/KRAKEN.md`, milestone 10 gap 1).
+  Both prefixed instructions carry `REX.W`, which overrides `0x66` (SDM Vol. 2A, 2.2.1.2). So
+  the emitted general-dynamic code has no theorem of its own: that it runs as `gdCore` rests on
+  the SDM and the byte check below. `tlsGetAddrRet_exists` shows the contract can be met from
+  every entry state the code reaches, and `sampleModel_hyps` gives a link model meeting the
+  theorems' link-model hypotheses, so the statements are not vacuous.
+* **Bytes** (`tests/tls/bytes.sh`): the general-dynamic sequence assembles to
+  `66 48 8d 3d` + `R_X86_64_TLSGD`, `66 66 48 e8` + `R_X86_64_PLT32 __tls_get_addr`
+  (`data16 lea; data16 data16 rex.W call`, 16 bytes), local-dynamic to `48 8d 3d` +
+  `R_X86_64_TLSLD`, `e8` + `R_X86_64_PLT32`, then `R_X86_64_DTPOFF32`: byte for byte what gcc
+  emits (`objdump -dr`). gcc writes the padding as `data16` and `.value 0x6666; rex64`; we emit
+  `.byte` directives with the same bytes.
+* **Tests** (`tests/tls/run.sh`, tls-gen): accessors of a counter defined by the C executable, a
+  variable of a C shared library and variables defined by the generated code (global, local,
+  hidden), under all three code models, linked into a `-no-pie` executable, a PIE, a shared
+  library linked (with initial-exec accessors), a general- and local-dynamic-only shared library
+  `dlopen`ed (which must not have the `STATIC_TLS` flag), and `gen_pic.o` linked into a PIE (where ld relaxes general- and
+  local-dynamic, which it only does for the ABI's exact sequences); in the main thread and two
+  more, each accessor's address must be C's, the increments must reach the thread's own
+  instance, and the instances must be distinct (each thread counting its own checks, merged
+  after the join); no TEXTREL; lazy and eager binding. `Tls.address` must reject an undefined
+  weak symbol under every code model, with and without `iePic`.
 
 ### The dynamic area
 
@@ -1523,8 +1995,8 @@ control block `stack_guard`).
 * `Frame.canaryCheck c fail`: `movq canary, %r11; xorq %fs:40, %r11; jne fail` (the canary
   from `%rbp` in a dynamic frame, else from `%rsp`). Clobbers `%r11` and the flags.
 * `Frame.protectedEpilogue c fail last`: the check, then `Frame.epilogue`.
-* `Frame.failPath fail cm`: `fail: call __stack_chk_fail` in the code model's form (through
-  the PLT in PIC).
+* `Frame.failPath fail cm`: `fail: call __stack_chk_fail` in the code model's form
+  (`CodeModel.call`: through the GOT, `call *__stack_chk_fail@GOTPCREL(%rip)`).
 * `Frame.functionWith cfg name body opts` assembles a protected function: the store after the
   prologue, a protected final epilogue, and the failure path after it (`FnOptions.failLabel`,
   default `.Lssp_fail.<name>`; `FnOptions.endbr` for `endbr64`, `FnOptions.codeModel`).
@@ -1577,6 +2049,12 @@ that a version-1 decoder would misread gets a new version number. `arch` must be
   through floating point: 64-bit values are common (`tests/json/run.py` reads numbers as
   Python `Decimal`s). A huge exponent is cheap to reject: `0e-999999999999` is 0, and
   `1e-999999999999` is not an integer, without computing `10 ^ 999999999999`.
+* **The text parser's exponent limit** is separate from these integer semantics, which are
+  `Program.fromJson`'s (on a `Lean.Json` value). The CLI and `fromJsonString` read text with
+  Lean core's `Json.parse`, which refuses a positive exponent above 100000 before the decoder
+  sees the number (`exponent too large`, exit 3), even where the value is a valid integer:
+  `{"zero": 0e100001}` passes the schema as 0 but is refused. Negative exponents have no such
+  limit. Producers should write integers without exponents.
 * **Names** (labels, symbols) are JSON strings, exactly as in `Kraken.Label` (UTF-8). Any
   string decodes, the empty one included; which names GNU `as` can take (`invalidLabelName`) is
   `check`'s question, and the schema does not restrict them either.
@@ -1760,8 +2238,9 @@ def peephole : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgr
 3. `Interface.branchRangeErrors`, short branches: `jrcxz` has only an 8-bit displacement (unlike
    `jmp`/`jcc`, which `as` relaxes to the near form when needed), and `as` rejects one whose
    target is out of reach. The distance to a target in the same section entry is bounded from
-   above, counting every item in between at its largest size (an instruction as 15 bytes, the
-   architectural maximum, whatever form `as` picks; data exactly; `.p2align k` as `2 ^ k - 1`
+   above, counting every item in between at its largest size (`instrMaxSize`, shared with the
+   link checker: an instruction as 15 bytes, the architectural maximum, whatever form `as`
+   picks, a `jrcxz` 2 and a `jecxz` 3; data exactly; `.p2align k` as `2 ^ k - 1`
    bytes, the alignment capped at `maxLog2Align`; the `jrcxz` itself at its own 2 bytes, 3 for
    `jecxz`), and must be at most 127 bytes
    forward from the end of the `jrcxz` or 128 back. A target in another entry of the same

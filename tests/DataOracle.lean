@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Program.X86
 import LeanX86Asm.Program.Check
@@ -29,10 +29,15 @@ independently of the printer:
 * `.note.GNU-stack` is present and has no flags; the CET property note says IBT, and is absent
   without `cet`;
 * fixtures: `addrProgram` (instructions at both address widths, exact bytes),
-  `tlsImportProgram` (TLS relocations against imported symbols), and, for `dwarfProgram`, the
+  `tlsImportProgram` (TLS relocations against imported symbols, with explicit targets),
+  `relocInstrProgram` (instructions with TLS and `@PLT` relocations: exact bytes and
+  relocations), and, for `dwarfProgram`, the
   DWARF line rows (`readelf -wL`: each `.loc` row at its
   instruction's address, multi-byte no-ops included) and the CFA rules over the function
   (`readelf -wF`).
+
+The fixtures name their targets: `Draft.finalize` must not drop any of their words (it drops
+a deferred word of a random program when no candidate target exists).
 
 Usage: `data-oracle [quick|large] [SEED] [TMPDIR]`.
 -/
@@ -75,6 +80,9 @@ inductive Exp where
   | diffW (n : Nat) (l1 l2 : String)
   /-- `sym@m + a`: a relocation of the modifier's type. -/
   | modW (n : Nat) (m : SymModifier) (sym : String) (a : Int)
+  /-- An instruction's bytes (relocated fields zero) and its relocations: offset in the
+  instruction, type, symbol, addend. -/
+  | code (bs : List UInt8) (rels : List (Nat × String × String × Int))
   | nothing
   deriving Inhabited
 
@@ -123,7 +131,7 @@ structure Draft where
 
 /-- The item size of a pre-item, when known without layout (for object sizes). -/
 def PItem.size : PItem → Nat
-  | .ready _ (.bytes bs) => bs.length
+  | .ready _ (.bytes bs) | .ready _ (.code bs _) => bs.length
   | .abs n .. | .pc n .. | .diff n .. | .modW n .. => n
   | _ => 0
 
@@ -246,7 +254,7 @@ def genFragment (s : SectionName) : GenP (Array PItem) := do
       if ← liftG (chance 1 2) then
         let n := (← liftG (below 9)) + 1
         out := out.push (.ready (instrItem (.nop n)) (.bytes (sdmNop n)))
-      if ← liftG (chance 1 3) then out := out.push (pLoc 1 (← liftG (below 1000)) (← liftG (below 80)))
+      if ← liftG (chance 1 3) then out := out.push (pLoc 1 ((← liftG (below 999)) + 1) (← liftG (below 80)))
       out := out.push pRet
       out := out.push (pLabel endL)
       let ty ← liftG (pick [SymType.function, .notype])
@@ -461,12 +469,73 @@ def addrProgram : Draft :=
   { sections := #[(.text, ins.toArray)] }
 
 /-- Imported thread-local symbols: TLS relocations against them, and their `TLS UND` entries
-(the weak one, unreferenced, is dropped). -/
+(the weak one, unreferenced, is dropped). `utls` is a global import nothing refers to: `as`
+infers `STT_TLS` for referenced imports, so only its `TLS` type depends on the
+`.type …, @tls_object` declaration alone. The targets are explicit (no candidate pool), so each
+relocation is expected whatever `Draft.finalize` picks. -/
 def tlsImportProgram : Draft :=
-  { sections := #[(.data, #[.modW 4 .tpoff 0 1, .modW 8 .dtpoff 0 0, .modW 4 .gottpoff 0 (-4),
-      .modW 4 .tlsgd 0 0])],
+  let w (n : Nat) (m : SymModifier) (t : String) (a : Int) : PItem :=
+    .ready (Item.symModified n m t (Int64.ofInt a)) (.modW n m t a)
+  { sections := #[(.data, #[w 4 .tpoff "itls" 1, w 8 .dtpoff "ntls" 0, w 4 .gottpoff "itls" (-4),
+      w 4 .tlsgd "ntls" 0])],
     symbols := #[{ name := "itls", type := .tlsObject }, { name := "ntls", type := .tlsObject },
-      { name := "wtls", binding := .weak, type := .tlsObject }] }
+      { name := "wtls", binding := .weak, type := .tlsObject },
+      { name := "utls", type := .tlsObject }] }
+
+/-- Relocated instructions the checker accepts (black-box behaviour of GNU `as` 2.41): `@tpoff`
+and `@dtpoff` in 64-bit `lea` and in both fields of one `mov` (each operand its own
+`R_X86_64_TPOFF32`); `@gottpoff`/`@tlsld` in general-purpose instructions (including the legacy
+`adcx` and a 32-bit `lea`), `@tlsgd` in SSE and VEX ones; and `@PLT` forms that keep
+`R_X86_64_PLT32` to non-default-visibility symbols: `call`, `(%rip)` operands and indirect
+jumps in the same section, a direct `jmp` to a weak one, or to one in another section. Bytes
+from the SDM (opcode, ModRM, SIB-free `disp32`, VEX for `rorx`). -/
+def relocInstrProgram : Draft :=
+  let rax : AddrExpr := { base := some (.reg .rax), idx := none }
+  let rbx : AddrExpr := { base := some (.reg .rbx), idx := none }
+  let rip (d : ConstExpr) : AddrExpr :=
+    { base := some .rip, idx := none, disp := .sub d .after_current_instruction }
+  let i (ins : Instr) (bs : List UInt8) (rels : List (Nat × String × String × Int)) : PItem :=
+    .ready (.instr ins) (.code bs rels)
+  let o (op : Operation .W64) := Instr.regular .W64 .W64 op false
+  let z4 : List UInt8 := [0, 0, 0, 0]
+  let tp := "R_X86_64_TPOFF32"
+  let plt := "R_X86_64_PLT32"
+  let fn (n : String) (b : Binding) (v : Visibility) : Symbol :=
+    { name := n, binding := b, visibility := v, type := .function,
+      definition := some (.atLabel (.bytes 1)) }
+  { sections := #[
+      (.tdata, #[pLabel "tv", pZero 8]),
+      (.text, #[
+        pLabel "h", pRet, pLabel "w", pRet,
+        i (o (.lea .rax { rax with disp := .sym .tpoff "tv" })) ([0x48, 0x8d, 0x80] ++ z4)
+          [(3, tp, "tv", 0)],
+        i (o (.lea .rcx { rbx with disp := .sym .dtpoff "tv" })) ([0x48, 0x8d, 0x8b] ++ z4)
+          [(3, "R_X86_64_DTPOFF32", "tv", 0)],
+        i (o (.mov (.mem { rax with disp := .sym .tpoff "tv" }) (.imm (.sym .tpoff "tv"))))
+          ([0x48, 0xc7, 0x80] ++ z4 ++ z4) [(3, tp, "tv", 0), (7, tp, "tv", 0)],
+        i (o (.mov (.reg .rax) (.regOrMem (.mem (rip (.sym .gottpoff "tv"))))))
+          ([0x48, 0x8b, 0x05] ++ z4) [(3, "R_X86_64_GOTTPOFF", "tv", -4)],
+        i (o (.adcx .rax (.mem (rip (.sym .gottpoff "tv"))))) ([0x66, 0x48, 0x0f, 0x38, 0xf6, 0x05] ++ z4)
+          [(6, "R_X86_64_GOTTPOFF", "tv", -4)],
+        i (.regular .W64 .W32 (.lea .eax (rip (.sym .gottpoff "tv"))) false) ([0x8d, 0x05] ++ z4)
+          [(2, "R_X86_64_GOTTPOFF", "tv", -4)],
+        i (o (.lea .rdi (rip (.sym .tlsld "tv")))) ([0x48, 0x8d, 0x3d] ++ z4)
+          [(3, "R_X86_64_TLSLD", "tv", -4)],
+        i (.avx .W64 .W128 (.movdqu (.avx (.xmm .mm1)) (.mem (rip (.sym .tlsgd "tv")))))
+          ([0xf3, 0x0f, 0x6f, 0x0d] ++ z4) [(4, "R_X86_64_TLSGD", "tv", -4)],
+        i (o (.rorx .rax (.mem (rip (.sym .tlsgd "tv"))) (.int64 1)))
+          ([0xc4, 0xe3, 0xfb, 0xf0, 0x05] ++ z4 ++ [0x01]) [(5, "R_X86_64_TLSGD", "tv", -5)],
+        i (o (.call (.rel (.sub (.sym .plt "h") .after_current_instruction)) false)) (0xe8 :: z4)
+          [(1, plt, "h", -4)],
+        i (o (.lea .rax (rip (.sym .plt "h")))) ([0x48, 0x8d, 0x05] ++ z4) [(3, plt, "h", -4)],
+        i (o (.jmp (.mem (rip (.sym .plt "h"))) false)) ([0xff, 0x25] ++ z4) [(2, plt, "h", -4)],
+        i (o (.jmp (.rel (.sub (.sym .plt "w") .after_current_instruction)) false)) (0xe9 :: z4)
+          [(1, plt, "w", -4)],
+        i (o (.jmp (.rel (.sub (.sym .plt "x") .after_current_instruction)) false)) (0xe9 :: z4)
+          [(1, plt, "x", -4)]]),
+      (.custom ".text.x" SectionName.text.flags, #[pLabel "x", pRet])],
+    symbols := #[{ name := "tv", type := .tlsObject, definition := some (.atLabel (.bytes 8)) },
+      fn "h" .global .hidden, fn "w" .weak .«protected», fn "x" .global .internal] }
 
 /-- The expected line rows of `dwarfProgram` (file, line, address) and its CFA rules (address,
 CFA, `%rbp` rule). -/
@@ -483,6 +552,8 @@ structure Final where
   prog : Program x86_64
   exps : List (SectionName × List Exp)
   opts : PrintOptions
+  /-- Deferred words left out for want of a candidate target (none in the fixtures). -/
+  dropped : Nat := 0
 
 def Draft.finalize (d : Draft) : Final := Id.run do
   -- Label → section, for candidate targets.
@@ -508,6 +579,7 @@ def Draft.finalize (d : Draft) : Final := Id.run do
     !isTlsSym s && Names.isPlain s.name).map (·.name) |>.toArray
   let mut secs := #[]
   let mut exps := #[]
+  let mut dropped := 0
   for (s, ps) in d.sections do
     let here := (labelSecs.filter (·.2 == s)).map (·.1) |>.toArray
     let mut items := #[]
@@ -519,27 +591,27 @@ def Draft.finalize (d : Draft) : Final := Id.run do
         match target i with
         | some t => items := items.push (.kraken (.word n (.add (.label t) (.int64 (Int64.ofInt a)))))
                     es := es.push (.absW n t a)
-        | none => pure ()
+        | none => dropped := dropped + 1
       | .pc n i a =>
         match target i with
         | some t => items := items.push (.kraken (.word n (.sub (.add (.label t) (.int64 (Int64.ofInt a))) .before_current_instruction)))
                     es := es.push (.pcW n t a)
-        | none => pure ()
+        | none => dropped := dropped + 1
       | .diff n i j =>
         match here[i % here.size]?, here[j % here.size]? with
         | some l1, some l2 => items := items.push (.kraken (.word n (.sub (.label l1) (.label l2))))
                               es := es.push (.diffW n l1 l2)
-        | _, _ => pure ()
+        | _, _ => dropped := dropped + 1
       | .modW n m i a =>
         let pool := if m == .got || m == .plt then otherSyms else tlsSyms
         match pool[i % pool.size]? with
         | some t => items := items.push (Item.symModified n m t (Int64.ofInt a))
                     es := es.push (.modW n m t a)
-        | none => pure ()
+        | none => dropped := dropped + 1
     secs := secs.push ({ name := s, items := items.toList } : Section x86_64)
     exps := exps.push (s, es.toList)
   return { prog := { sections := secs.toList, symbols := d.symbols.toList, files := d.files },
-           exps := exps.toList, opts := d.opts }
+           exps := exps.toList, opts := d.opts, dropped }
 
 /-! ## The layout model -/
 
@@ -609,7 +681,7 @@ def layout (f : Final) : Model := Id.run do
     let mut e := m.secs[idx]!
     for x in es do
       match x with
-      | .bytes bs => e := { e with bytes := e.bytes ++ bs.toArray.map some }
+      | .bytes bs | .code bs _ => e := { e with bytes := e.bytes ++ bs.toArray.map some }
       | Exp.align k =>
         let pad := (2 ^ k - e.bytes.size % 2 ^ k) % 2 ^ k
         let fill : Array EByte := if s.isCode then (codePad e.bytes.size k).toArray.map some
@@ -850,9 +922,10 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
     fail s!"CET note: cet={f.opts.cet}, readelf -n:\n{o.notes}"
   -- Symbols.
   let named := o.syms.filter fun s => s.name != "" && s.type != "SECTION" && s.type != "FILE"
-  let referenced := f.exps.flatMap fun (_, es) => es.filterMap fun
-    | .absW _ t _ | .pcW _ t _ | .modW _ _ t _ => some t
-    | _ => none
+  let referenced := f.exps.flatMap fun (_, es) => es.flatMap fun
+    | .absW _ t _ | .pcW _ t _ | .modW _ _ t _ => [t]
+    | .code _ rs => rs.map (·.2.2.1)
+    | _ => []
   let mut nsyms := 0
   for s in f.prog.symbols do
     nsyms := nsyms + 1
@@ -907,6 +980,11 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
     for x in es do
       match x with
       | .bytes bs => off := off + bs.length
+      | .code bs rs =>
+        for (o, ty, t, a) in rs do
+          let (tg, ad) := normExpected t a
+          expRels := expRels.push (s.name, off + o, ty, tg, ad)
+        off := off + bs.length
       | .modW n m t a =>
         let (tg, ad) := normExpected t a
         expRels := expRels.push (s.name, off, modRelocType m n, tg, ad)
@@ -963,8 +1041,10 @@ def run (cmd : String) (args : Array String) : IO (UInt32 × String × String) :
   return (o.exitCode, o.stdout, o.stderr)
 
 /-- Assembles and compares one program. Returns the error messages and counts. -/
-def runOne (dir : String) (tag : String) (d : Draft) : IO (Array String × Nat × Nat × Nat) := do
+def runOne (dir : String) (tag : String) (d : Draft) (fixture : Bool := false) : IO (Array String × Nat × Nat × Nat) := do
   let f := d.finalize
+  if fixture && f.dropped > 0 then
+    return (#[s!"{tag}: finalize dropped {f.dropped} deferred words"], 0, 0, 0)
   let errs := f.prog.check
   if !errs.isEmpty then
     return (#[s!"{tag}: checker rejects the generated program: {errs.take 3}"], 0, 0, 0)
@@ -1034,7 +1114,7 @@ def main (args : List String) : IO UInt32 := do
   let n := if mode == "large" then 5000 else 200
   let fixed : List (String × Draft) :=
     [("combos", comboProgram), ("strings", stringProgram), ("names", nameProgram),
-     ("addr", addrProgram), ("tlsimport", tlsImportProgram)]
+     ("addr", addrProgram), ("tlsimport", tlsImportProgram), ("relocinstr", relocInstrProgram)]
   let random := (List.range n).map fun i =>
     let st := ((genProgram.run {}).run (UInt64.ofNat (seed * 1000003 + i))).1.2
     (s!"r{i}", st.draft)
@@ -1045,13 +1125,13 @@ def main (args : List String) : IO UInt32 := do
     failures := failures + 1
   let mut totals := (0, 0, 0)
   -- Line rows and CFA rules of an assembled function.
-  let (msgs, _) ← runOne dir "dwarf" dwarfProgram
+  let (msgs, _) ← runOne dir "dwarf" dwarfProgram (fixture := true)
   let msgs ← if msgs.isEmpty then checkDwarf s!"{dir}/dwarf.o" else pure msgs
   if !msgs.isEmpty then
     failures := failures + 1
     for msg in msgs.toList do IO.eprintln s!"FAIL {msg}"
-  for (tag, d) in fixed ++ random do
-    let (msgs, ns, nsy, nr) ← runOne dir tag d
+  for ((tag, d), k) in (fixed ++ random).zipIdx do
+    let (msgs, ns, nsy, nr) ← runOne dir tag d (fixture := k < fixed.length)
     totals := (totals.1 + ns, totals.2.1 + nsy, totals.2.2 + nr)
     if !msgs.isEmpty then
       failures := failures + 1

@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
@@ -27,7 +27,8 @@ return-address slot (`memWrites`, `mayHit`), and no `pop` to memory, register-of
 store or store at a narrow address size (`unmodelledStore`); no write of `%rsp` at a narrow
 address size; marks only from fully modelled stores; no `lea` that may point into the slot and
 no copy of `%rsp` while it may point at it; no calls to local code labels that are not function
-entries; no indirect calls and no indirect jumps at all (so no switch tables); no reference to
+entries; no indirect calls (a call through a name's GOT slot, `call *f@GOTPCREL(%rip)`, counts as
+a direct call to `f`) and no indirect jumps at all (so no switch tables); no reference to
 a code label other than by a direct branch or call, `leaq f(%rip)`, `movq $f` (non-PIC) or
 `.quad f` of a function entry `f` (`codeRefIssues`); every call forgets every mark (the callee
 may write the caller's outgoing arguments); fall-through into an entry marker only at `d = 8`;
@@ -45,7 +46,8 @@ when a store may hit it), and every `ret` in a code section must be preceded, af
 label before it, by the check against that slot: `movq m, %r; xorq %fs:0x28, %r; jne L` (or
 `cmpq %fs:0x28, %r`) followed only by the epilogue (`pop`, `addq $imm, %rsp`,
 `leaq k(%rbp), %rsp`, `movq %rbp, %rsp`, `leave`), where `L` is a label of the same section
-entry whose next instruction is `call __stack_chk_fail` (direct or through the PLT).
+entry whose next instruction is `call __stack_chk_fail` (direct, through the PLT, or through the
+GOT: `call *__stack_chk_fail@GOTPCREL(%rip)`, as `CodeModel.call` emits it).
 `Frame.functionWith` emits exactly this for a protected frame. Jumps out of a function (tail
 calls) are not checked; the frame layer emits none. The protector scan is the same scan, except
 that a call keeps the marks at or above `%rsp` (it trusts the callee to write only its own stack
@@ -535,6 +537,24 @@ def relTarget : ConstExpr → Option Kraken.Label
   | .sub (.sym .plt l) .after_current_instruction | .sym .plt l => some l
   | _ => none
 
+/-- The function a call through its GOT slot names: `call *l@GOTPCREL(%rip)` at the 64-bit
+address size `as` (the form `CodeModel.call` emits for a preemptible or nullable name in every
+code model). Its target is `l`'s binding, as for `call l@PLT` (whose PLT entry jumps through
+the same slot), so the checks treat it as a direct call to `l`. At a 32-bit address size
+(`call *l@GOTPCREL(%eip)`, the same `.rip` base in Kraken) the slot's address is truncated, so
+the call need not reach `l`: it is an unknown indirect call. -/
+def gotCallTarget (as : Width) : AddrExpr → Option Kraken.Label
+  | { base := some .rip, idx := none, seg := none,
+      disp := .sub (.sym .got l) .after_current_instruction } => if as == .W64 then some l else none
+  | _ => none
+
+/-- The function a call at address size `as` names: direct (`l`, `l@PLT`, `relTarget`) or
+through the GOT (`gotCallTarget`). `none` for an indirect call or an unnamed address. -/
+def callTarget (as : Width) : RelRegOrMem → Option Kraken.Label
+  | .rel e => relTarget e
+  | .mem a => gotCallTarget as a
+  | _ => none
+
 /-- The direct branch target of an instruction: `(label, conditional)`. -/
 def branchTarget : Instr → Option (Kraken.Label × Bool)
   | .regular _ _ (.jcc _ l) _ | .regular _ _ (.jrcxz l) _ => some (l, true)
@@ -587,10 +607,11 @@ def guardCompare : Instr → Option Reg64
   | .regular .W64 .W64 (.cmp (.reg r) (.regOrMem (.mem a))) _ => if isGuard a then reg64 r else none
   | _ => none
 
-/-- A call to the runtime's `__stack_chk_fail`, direct or through the PLT (`localFail`: the
-program defines a code label of that name, which is then an ordinary function). -/
+/-- A call to the runtime's `__stack_chk_fail`, direct, through the PLT or through the GOT
+(`localFail`: the program defines a code label of that name, which is then an ordinary
+function). -/
 def isFailCall (localFail : Bool) : Instr → Bool
-  | .regular _ _ (.call (.rel e) _) _ => !localFail && relTarget e == some stackChkFail
+  | .regular as _ (.call t _) _ => !localFail && callTarget as t == some stackChkFail
   | _ => false
 
 /-- The labels of a code section whose next instruction is a call to `__stack_chk_fail`. -/
@@ -754,17 +775,26 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
   | .regular _ _ .ret _ =>
     let sc := if st.d == some 8 then sc else err sc "ret with the return address not at %rsp"
     { sc with cur := none }
-  | .regular _ _ (.call t _) _ =>
+  | .regular as _ (.call t _) _ =>
     let st := { st with bound := none }
-    match t with
     -- (Calls to unnamed addresses, to local non-entry labels and indirect calls are refused
-    -- syntactically: `syntaxIssues`.)
-    | .rel e => match relTarget e with
-      | some l =>
-        if l == stackChkFail && !cx.localFail then { sc with cur := none }
-        else { sc with cur := some st }
-      | none => { sc with cur := some st }
-    | _ => { sc with cur := some st }
+    -- syntactically for the shadow stack: `syntaxIssues`.) The protector scan does not follow
+    -- a call into local code that is not a function entry, which would run the code there at
+    -- another stack state (and may reach a `ret` whose check this scan credits): an issue,
+    -- like a call to an unnamed address (which may be such a call).
+    let callee := callTarget as t
+    let intoLocal := match callee with
+      | some l => cx.code.contains l && !cx.entries.contains l
+      | none => t matches .rel _
+    let sc := if cx.prot && intoLocal then
+        { sc with prot := sc.prot.push (pos, "a call into local code that is not a function \
+          entry, or to an unnamed address (the protector scan does not follow it)") }
+      else sc
+    match callee with
+    | some l =>
+      if l == stackChkFail && !cx.localFail then { sc with cur := none }
+      else { sc with cur := some st }
+    | none => { sc with cur := some st }
   | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.jcc ..) _ | .regular _ _ (.jrcxz _) _ =>
     match branchTarget i with
     | some (l, cond) =>
@@ -806,6 +836,10 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
     match stackEffect st i with
     | .error w => err { sc with cur := none } w
     | .ok st' =>
+      -- A mark whose slot the move of `%rsp` left below `%rsp` is dropped: the slot is no
+      -- longer in the live frame (a signal frame may overwrite it), so a release from it would
+      -- restore a stale depth.
+      let st' := { st' with marks := st'.marks.filter (st'.atOrAboveSp ·.slot) }
       -- Marks; facts about registers the instruction writes are dropped.
       let st' := match i with
         | .regular .W64 .W64 (.mov (.mem a) (.regOrMem (.reg r))) _ =>
@@ -1030,11 +1064,15 @@ def entryRef (cm : CodeModel) : Item x86_64 → Option Kraken.Label
 /-- The constants of an item that may denote addresses: an instruction's other than a direct
 branch or call's plain target (`relTarget`), and a data word's. In a code section (`code`), a
 direct branch or call to anything but a plain name is refused by `syntaxIssues` instead, so its
-target is left out here (one issue each); elsewhere it is kept. -/
+target is left out here (one issue each); elsewhere it is kept. A call through the GOT
+(`gotCallTarget`) in a code section is likewise left to `syntaxIssues`, which treats it as a
+direct call; elsewhere its `@GOTPCREL` reference is kept. -/
 def itemAddrConsts (code : Bool) : Item x86_64 → List ConstExpr
   | .kraken (.instr i) => match i with
     | .regular _ _ (.call (.rel e) _) _ | .regular _ _ (.jmp (.rel e) _) _ =>
       if code || (relTarget e).isSome then [] else [e]
+    | .regular as _ (.call (.mem a) _) _ =>
+      if code && (gotCallTarget as a).isSome then [] else (X86.instrConsts i).map (·.2)
     | .regular _ _ (.jcc ..) _ | .regular _ _ (.jrcxz _) _ => []
     | _ => (X86.instrConsts i).map (·.2)
   | .kraken (.word _ e) => [e]
@@ -1062,9 +1100,10 @@ def codeRefIssues (p : Program x86_64) (cx : Ctx) (cm : CodeModel) : List (Pos �
   out.toList
 
 /-- **The syntactic refusals**, wherever the instruction is in a code section, reached by the
-scan or not: every indirect jump (switch tables included) and every indirect call, a direct call
-or jump to an address that is not a plain name, a call to a code label that is not a function
-entry, and every store the scan does not model (`unmodelledStore`). -/
+scan or not: every indirect jump (switch tables included) and every indirect call other than a
+call through a name's GOT slot (`gotCallTarget`, treated as a direct call to the name), a direct
+call or jump to an address that is not a plain name, a call to a code label that is not a
+function entry, and every store the scan does not model (`unmodelledStore`). -/
 def syntaxIssue (cx : Ctx) (i : Instr) : Option String :=
   match i with
   | .regular _ _ (.jmp (.rel e) _) _ =>
@@ -1072,16 +1111,16 @@ def syntaxIssue (cx : Ctx) (i : Instr) : Option String :=
   | .regular _ _ (.jmp _ _) _ =>
     some "an indirect jump (a switch table included): its targets are not known to be entered \
       with the return address in place"
-  | .regular _ _ (.call (.rel e) _) _ =>
-    match relTarget e with
+  | .regular as _ (.call t _) _ =>
+    match callTarget as t with
     | some l =>
       if cx.code.contains l && !cx.entries.contains l then
         some s!"calls {repr l}, a code label that is not a function entry (its return is not \
           known to be balanced)"
       else none
-    | none => some "a call to an unnamed address"
-  | .regular _ _ (.call ..) _ =>
-    some "an indirect call (its target is not known to be a function entry)"
+    | none =>
+      if t matches .rel _ then some "a call to an unnamed address"
+      else some "an indirect call (its target is not known to be a function entry)"
   | _ => unmodelledStore i
 
 def syntaxIssues (p : Program x86_64) (cx : Ctx) : List (Pos × String) :=

@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Decode.Normalise
 
@@ -20,13 +20,10 @@ decoding its bytes gives back `n` and the encoding's length. It is proved here f
 The byte-level lemmas (`leNat_leBytes`, `leInt_leBytes`) are the ones every family with an
 immediate or a displacement needs.
 
-**What is not proved.** These lemmas start at `encodeNorm` on a resolved instruction and need an
-encoding without fixups. The public contract stated in `LeanX86Asm.Decode.Normalise` (for every
-Kraken instruction `i` that `encode` accepts, `decodeList` of `f.resolve L pc` is
-`normalise L pc i` with length `f.size`) goes through `lower` and symbol resolution and covers
-every family; that full resolved inverse is outstanding, tracked for milestone 8. Until then it
-is checked only on generated instances, by the round-trip test and against GNU `as` by the
-oracle.
+These lemmas start at `encodeNorm` on a resolved instruction and need an encoding without
+fixups. The full resolved inverse, through `lower` and symbol resolution and for every family,
+is `encode_resolve_decode` in `LeanX86Asm.Decode.Inverse.Main`; these lemmas predate it and are
+kept as the fixup-free special cases.
 -/
 
 namespace LeanX86Asm.Decode
@@ -122,14 +119,14 @@ def relEnc (bs : BranchSize) (opcode : List UInt8) (v : Int) : Encoding :=
   { opcode, imm := .const bs.bytes v }
 
 theorem relField_ok (bs : BranchSize) (v : Int) (hle : -(2 ^ (8 * bs.bytes) : Int) ≤ v * 2)
-    (hlt : v * 2 < 2 ^ (8 * bs.bytes)) :
-    relField bs.bytes (.const v) = .ok (.const bs.bytes v) := by
+    (hlt : v * 2 < 2 ^ (8 * bs.bytes)) (g : Bool := false) :
+    relField bs.bytes (.const v) g = .ok (.const bs.bytes v) := by
   cases bs <;> simp only [BranchSize.bytes] at hle hlt ⊢ <;> simp only [relField] <;> split <;>
     first | rfl | (exfalso; simp_all; omega)
 
 /-- What the branch proofs unfold. -/
 macro "branch_simp" h:ident hr:ident : tactic => `(tactic|
-  simp [encodeNorm, NormInstr.lift, Arg.map, $hr:ident, plain, Mnem.sizeless, NormInstr.hasMem,
+  simp [encodeNorm, encodeChecks, encodeBody, NormInstr.lift, Arg.map, $hr:ident, plain, Mnem.sizeless, NormInstr.hasMem,
     Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, relEnc, BranchSize.bytes, CondCode.num, jccOpcode, jmpOpcode,
     Encoding.serialize, Encoding.head, Prefixes.bytes, Field.bytes, Field.fixups, Field.size,
     Encoding.size, decodeList, decodeCore, List.take_of_length_le, leBytes_length, parsePrefixes,
@@ -201,15 +198,15 @@ theorem inverts_jcc (bs : BranchSize) (cc : CondCode) (v : Int)
     (hle : -(2 ^ (8 * bs.bytes) : Int) ≤ v * 2) (hlt : v * 2 < 2 ^ (8 * bs.bytes)) :
     Inverts bs { mnem := .jcc cc, args := [.imm v] } := by
   have h := leInt_leBytes bs.bytes v hle hlt
-  have hr := relField_ok bs v hle hlt
+  have hr := relField_ok bs v hle hlt true
   have h16 := cc.num_lt
   have hd := done_plain (.jcc cc) [.imm v] (by simp [Arg.isMem])
   rw [← cc.ofNum_num] at hd
   refine ⟨relEnc bs (jccOpcode bs cc) v, ?_, ?_⟩ <;> cases bs <;>
     simp only [BranchSize.bytes] at h hr
-  · simp [encodeNorm, NormInstr.lift, Arg.map, hr, plain, Mnem.sizeless, NormInstr.hasMem,
+  · simp [encodeNorm, encodeChecks, encodeBody, NormInstr.lift, Arg.map, hr, plain, Mnem.sizeless, NormInstr.hasMem,
       Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, relEnc, BranchSize.bytes, jccOpcode]
-  · simp [encodeNorm, NormInstr.lift, Arg.map, hr, plain, Mnem.sizeless, NormInstr.hasMem,
+  · simp [encodeNorm, encodeChecks, encodeBody, NormInstr.lift, Arg.map, hr, plain, Mnem.sizeless, NormInstr.hasMem,
       Mnem.usesAddrSize, Arg.isMem, NormInstr.notrackOk, relEnc, BranchSize.bytes, jccOpcode]
   · have e : (0x70 : UInt8) + UInt8.ofNat cc.num = UInt8.ofNat (112 + cc.num) := by
       rw [UInt8.ofNat_add]; rfl
@@ -244,7 +241,7 @@ theorem inverts_jmp (bs : BranchSize) (v : Int)
     (hle : -(2 ^ (8 * bs.bytes) : Int) ≤ v * 2) (hlt : v * 2 < 2 ^ (8 * bs.bytes)) :
     Inverts bs { mnem := .jmp, args := [.imm v] } := by
   have h := leInt_leBytes bs.bytes v hle hlt
-  have hr := relField_ok bs v hle hlt
+  have hr := relField_ok bs v hle hlt true
   refine ⟨relEnc bs (jmpOpcode bs) v, ?_, ?_⟩ <;>
     cases bs <;> simp only [BranchSize.bytes] at h hr <;> branch_simp h hr
 

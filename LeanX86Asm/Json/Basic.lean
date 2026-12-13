@@ -1,10 +1,11 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
 public import Lean.Data.Json.Basic
+public import Lean.Data.Json.Printer
 public import Std.Data.TreeMap.Raw.Lemmas
 public import Std.Data.TreeMap.Raw.WF
 
@@ -51,6 +52,11 @@ def opt {α} (f : α → Json) : Option α → Json
 /-- Separates the path segments of a decoding error from each other and from the message
 (`renderError` turns them into `a.b[3].c: message`). -/
 def pathSep : String := "\u0001"
+
+/-- Input text (a key, a name, an unknown operator) as it appears in a diagnostic: a JSON string
+literal, so quotes, backslashes and control characters, `pathSep` (U+0001) included, are
+escaped and cannot be read as path separators by `renderError`. -/
+def quoteUser (s : String) : String := Lean.Json.renderString s
 
 /-- Prefix an error message with where it happened (a field name or an index `[i]`). -/
 def withCtx {α} (ctx : String) : Except String α → Except String α
@@ -123,7 +129,7 @@ def fieldOpt {α} (j : Json) (k : String) (dec : Json → Except String α) :
 def checkKeys (j : Json) (allowed : List String) : Except String Unit :=
   match j with
   | .obj kvs => match kvs.keys.find? (fun k => !allowed.contains k) with
-    | some k => .error s!"unknown field \"{k}\""
+    | some k => .error s!"unknown field {quoteUser k}"
     | none => .ok ()
   | _ => .error "expected an object"
 
@@ -176,7 +182,7 @@ def getEnum {α} (table : List (String × α)) (what : String) (j : Json) : Exce
   let s ← getStr j
   match table.lookup s with
   | some a => .ok a
-  | none => .error s!"unknown {what} \"{s}\""
+  | none => .error s!"unknown {what} {quoteUser s}"
 
 /-! ## Lemmas -/
 

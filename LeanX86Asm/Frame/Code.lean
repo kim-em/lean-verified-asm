@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
@@ -456,8 +456,9 @@ end FrameConfig
 structure FnOptions where
   /-- Start the function with `endbr64` (CET indirect branch tracking, `--cet`). -/
   endbr : Bool := false
-  /-- The code model, for the call to `__stack_chk_fail` (`CodeModel.call`: an undefined
-  function is called through the PLT, `call __stack_chk_fail@PLT`, in every model). -/
+  /-- The code model, for the call to `__stack_chk_fail` (`CodeModel.call`: a name defined
+  elsewhere is called through its GOT slot, `call *__stack_chk_fail@GOTPCREL(%rip)`, in every
+  model). -/
   codeModel : CodeModel := .nonPic
   /-- The label of the stack-protector failure call (default `.Lssp_fail.<name>`). Every
   epilogue of a protected function branches there on a mismatch. -/
@@ -478,8 +479,8 @@ def protectedEpilogue (c : CheckedFrameConfig) (fail : Kraken.Label) (last : Boo
     Fragment :=
   canaryCheck c fail ++ epilogue c last
 
-/-- The failure path: `fail: call __stack_chk_fail@PLT` (`CodeModel.call` for a symbol defined
-elsewhere). It does not return. -/
+/-- The failure path: `fail: call *__stack_chk_fail@GOTPCREL(%rip)` (`CodeModel.call` for a
+symbol defined elsewhere). It does not return. -/
 def failPath (fail : Kraken.Label) (cm : CodeModel) : Fragment where
   prog := .label fail :: CodeModel.call cm true stackChkFail
 
