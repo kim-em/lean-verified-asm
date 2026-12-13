@@ -114,7 +114,9 @@ libs=(-L. -Wl,--no-as-needed -ltls -ldl -Wl,-rpath,"$tmp")
 build() { # name cm ie extra...
   local n=$1 cm=$2 ie=$3; shift 3
   mkdir -p "$n"; acc "$cm" "$ie" > "$n/acc.h"
-  gcc "${cflags[@]}" -I"$n" -o "$n/main" "$root/tests/tls/main.c" "$@" "${libs[@]}"
+  # --no-as-needed comes first: Ubuntu's gcc links --as-needed, which would
+  # drop -lgen (main.c reaches it only through dlsym).
+  gcc "${cflags[@]}" -I"$n" -o "$n/main" "$root/tests/tls/main.c" -Wl,--no-as-needed "$@" "${libs[@]}"
 }
 build nonpic nonpic 0 -fno-pie -no-pie gen_nonpic.o
 build pie pie 0 -fPIE -pie gen_pie.o
