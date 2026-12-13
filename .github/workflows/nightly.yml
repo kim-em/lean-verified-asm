@@ -36,6 +36,16 @@ jobs:
         run: lake build
       - name: Tests
         run: lake test && tests/cli-smoke.sh
+      - name: Encoding oracle (large, seed = run number)
+        run: tests/encoding-oracle.sh large ${{ github.run_number }}
+      - name: Calls and varargs harness (long, several seeds)
+        run: for seed in 1 2 3 $(date +%j); do tests/calls-harness.sh long "$seed"; done
+      - name: Data oracle (large, date seed)
+        run: tests/data-oracle.sh large "$(date -u +%Y%m%d)"
+      - name: Link oracle
+        run: tests/link-oracle.sh
+      - name: Code-model mutation check
+        run: tests/link-mutations.py
       - name: Frames harness (long)
         # Ten fresh seeds a night (from the run number), 2000 random frames each.
         run: tests/frames/run.sh 2000 $(seq $((${{ github.run_number }} * 10)) $((${{ github.run_number }} * 10 + 9)))

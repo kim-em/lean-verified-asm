@@ -7,7 +7,7 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`5b766f986`): `bump/v4.37.0-rc2` with every topic
+- **Integration branch:** `integration` (`b20d11486`): `bump/v4.37.0-rc2` with every topic
   branch below merged (`--no-ff`). This repository pins it.
 
 Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the human),
@@ -16,13 +16,17 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | Change | Branch | Status | Notes |
 |---|---|---|---|
 | AT&T printer and parser: `*` on indirect `jmp`/`call` | `fix/att-indirect-branch-star` | on the fork | `jmp *sym` is memory-indirect; `*` optional as in GNU `as` |
-| `cbtw`/`cwtl`/`cltq`, `cwtd`/`cltd`/`cqto` | `x64-sign-extend` | on the fork | Intel spellings also parsed |
-| `leave` | `x64-leave` | on the fork | fuzzer setup may now point `%rbp` into the stack |
+| `cbtw`/`cwtl`/`cltq`, `cwtd`/`cltd`/`cqto` | `x64-sign-extend` | on the fork | Intel spellings also parsed; 8-bit forms print as the rejected `cbwb`/`cwdb` (`6aeb73f27`) |
+| `leave` | `x64-leave` | on the fork | fuzzer setup may now point `%rbp` into the stack; 16-bit `leave` prints and parses as `leavew`, 8/32-bit as rejected spellings (`41f8e108c`, gap 7) |
 | `ud2`, `hlt`, `endbr64`, `mfence` | `x64-misc` | on the fork | new `Effects.invalid_opcode`, `Effects.halt` |
 | `xadd`, `cmpxchg`, `cmpxchg16b` | `x64-xadd-cmpxchg` | on the fork | failed 32-bit register `cmpxchg` keeps the upper half (hardware and SDE), TODO vs. SDM pseudo-code |
 | `lock` prefix | `x64-lock-prefix` | on the fork | stacked on `x64-xadd-cmpxchg`; `lock : Bool` on `Instr.regular` |
 | `%fs:`/`%gs:` segment overrides, `fsBase`/`gsBase` | `x64-fs-segment` | on the fork | `lea` ignores the base; asm runner sets bases with `arch_prctl` |
 | legacy `movd`/`movq`/`movss`/`movsd`/`movapd` | `x64-sse-moves` | on the fork | upper lanes kept (legacy SSE) |
+| symbol modifiers `ConstExpr.sym` (`@GOTPCREL`, `@PLT`, `@tpoff`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@dtpoff`) and `SymbolResolver` | `x64-sym-modifiers`, `x64-resolver-step` | on the fork | merged into `integration` at `4f75e209d` and `02e34ac`; the parser admits PC-relative modifiers only in `(%rip)` displacements and branch targets; `ConstExpr.usedLabels` excludes modified symbols (still at `b20d11486`), so this project collects names itself (`X86.constRefs`) |
+| AT&T printing `as` assembles to the intended instruction: SDM `nop 2..9`, `%eip` and `addr32`, `.rel k` branches relative to `.` | `fix/att-printer-encodability` | on the fork | `6dc6cf042`, merged at `95c6f418d`; fixes encoder gaps 8, 9 and 11, program-layer gaps 4 and 6, and integer branch targets (program-layer gap 3) |
+| `bt`, `bts`, `btr` | `x64-bt-family` | on the fork | `bbad0b3d0`; shares `MachineData.bitTest` with `btc` |
+| `notrack` prefix on `jmp`/`call` | `x64-notrack` | on the fork | `notrack : Bool` on `Operation.jmp`/`call`; the parser rejects it on direct branches (`245316d6e`), the AST does not (the encoder does) |
 
 Commits made directly on `integration` (interactions between topic branches, carried by the
 second of the two branches when that one is offered upstream):
@@ -48,40 +52,123 @@ Candidates for further fork changes (see `LeanX86Asm/Feasibility/`):
    and reused at any position.
 7. Kraken's `assert!`-in-`run_meta` tests only log a PANIC and never fail the build.
 
+## Kraken gaps found by the encoder (milestone 3)
+
+Status at the pinned `b20d11486`:
+
+8. ~~Printer: `nop N` is read by GNU `as` as a memory operand.~~ Fixed for 1–9 bytes (the SDM's
+   forms); 10 and 11 bytes (GNU `as`'s padding `nop`s) still print as `nop N`, and the oracle
+   spells them itself.
+9. ~~Printer: `%rip`-relative and absolute addresses at 32-bit address size are not
+   expressible.~~ Fixed (`%eip`, `addr32`).
+10. ~~Printer: 8-bit `cbw`/`cwd` print as `cltq`/`cqto`.~~ Fixed (`cbwb`/`cwdb`, which `as`
+    rejects; likewise `leavel`).
+11. ~~Printer: `jmp`/`call` to `.rel (.int64 k)` prints `jmp k`.~~ Fixed (`.`-relative). A
+    `.rel` displacement that is an unanchored symbol prints as `jmp .+5+sym`, which `as`
+    rejects; the oracle leaves those to the round-trip test.
+12. Missing: scalar SSE arithmetic/compares/conversions, `andps`-family bitwise ops (waiting on
+    kim-em/lean-x86-float#1). ~~`notrack`, `bt`/`bts`/`btr`~~ added.
+
+## Kraken gaps found by the program layer
+
+Numbered separately from the lists above ("program-layer gap N"). Candidates for further fork changes (see `LeanX86Asm/Program/X86.lean`). Until each is fixed,
+`X86.instrIssues` and the checker reject the forms the AT&T printer would print unfaithfully;
+each restriction is lifted when its gap is fixed on the pinned fork commit. Status at the
+pinned `b20d11486`: gaps 4, 6 and 7 fixed (restrictions lifted, checked with `as`/`objdump`),
+gap 3 fixed for integer targets only, gaps 1, 2, 5 and 8 open.
+
+1. **Quoting.** The AT&T printer writes labels raw in instruction operands (`ATT.const`, `jcc`,
+   `jrcxz`), so names that GNU `as` needs quoted (spaces, `$`, non-ASCII, leading digit, …)
+   print as invalid source. Workaround: the checker rejects non-plain names in instruction
+   operands (`quotedNameInInstr`); data words are printed here and quote names. Fix: quote names
+   in `ATT.const` and the branch-target printers.
+2. **Grouping.** `ATT.const` ignores precedence: `.sub a (.add b c)` prints as `a-b+c`, and
+   `9-(4-1)` as `9-4-1`. It also prints `after_current_instruction` as `.` outside the
+   RIP-relative and branch-target special cases. Workaround: instruction operands are limited to
+   integers, `l`, `l@m`, `a ± i` and `l₁ - l₂` (`operandShape`); data words use
+   `X86.const`, which parenthesises.
+3. **Unanchored branch targets** (partly fixed). `jmp (.rel e)` printed as `jmp e`, which `as`
+   reads as the absolute target `e`, while Kraken's semantics adds `e` to the end of the
+   instruction. Fixed for integers on `fix/att-printer-encodability` (`jmp .+(2+k)`,
+   `{disp32} jmp .+(5+k)`, `call .+(5+k)`); a symbolic `.rel e` still prints as `.+5+e`, which
+   `as` rejects. A `(%rip)` displacement naming a label without `- after_current_instruction`,
+   or anchored but not of the form atom ± integer (e.g. a label difference, which `as` reads as
+   a plain displacement), is still unfaithful. Workaround: `unanchoredBranch` (except integer
+   targets in the rel32 range), `unanchoredRipDisp`.
+4. **`nop N`** (fixed). Printed as `nop N`, which `as` reads as a memory operand. Since
+   `fix/att-printer-encodability`, `nop 2..9` print as the SDM's recommended single
+   instructions (`data16 nop`, `{disp8} nopl 0(%rax)`, …); the hand-encoded `.byte` printing
+   here is gone. Other lengths have no single instruction and are rejected (`nopLength`).
+5. **Modifier placement.** Kraken accepts PC-relative modifiers only in PC-relative positions
+   by convention, but nothing in the AST enforces it. Workaround: `misplacedModifier`.
+6. **Address size** (fixed). A 32-bit address size printed as `%rip` for `%eip` and without
+   `addr32` on absolute addresses, so `as` used 64-bit addressing. Fixed on
+   `fix/att-printer-encodability`; the restriction is lifted. `addressSize` now only rejects
+   16-bit addressing (none in 64-bit mode) and modifiers on 32-bit absolute addresses (which
+   `as` rejects).
+7. **16-bit `leave`** (fixed). Printed as `leave` (64-bit). Fixed on `x64-leave` (`leavew`);
+   `leaveWidth` now only rejects the 8- and 32-bit forms, which print as rejected spellings.
+8. **`nopalign`.** `Operation.nopalign a p` prints as `.align a, p`, whose fill (here `p`, or
+   `as`'s choice) need not be a no-op, and whose alignment bypasses the checker's alignment
+   rules. Workaround: `nopAlign` rejects it; programs use `Item.align`.
+
+## Kraken gaps found by the link model (milestone 4)
+
+At the pinned `b20d11486`:
+
+1. **`kstep` and symbolic label names.** For a label whose name is a variable, `kstep` finds
+   the label in a literal program and proves its address with `Eq.refl` of the
+   `findIdx?` lookup, which the kernel rejects: deciding `sym == sym` for a free `String` does
+   not reduce. The lowering theorems therefore put the definitions in an arbitrary rest of the
+   program (`code ++ rest`), where `kstep` does not look, and take the labels' addresses as
+   hypotheses.
+2. **`kstep` and symbolic registers.** `kstep` does not compute with a register given as a
+   variable (`get64 r`). The lowering theorems therefore do `cases r` first and run the same
+   script for each of the 16 registers (`cases` must come before introducing the state:
+   after it, `ecancel` times out).
+3. **Prefix bytes.** Execution stops at a `.byteArray` directive, so the psABI's
+   general-dynamic TLS sequence (`.byte 0x66; leaq …; .byte 0x66, 0x66, 0x48; call …`) cannot
+   be run; Kraken has no `data16`/`rex64` prefixes on `Instr`.
+4. **`ecancel` and separated loads.** `ecancel` times out matching a load against a
+   non-leading conjunct when the addresses are distinct `Int64` variables; the proofs reorder
+   with `sep_comm` first.
+
 ## Kraken gaps found by the frames proofs (milestone 5)
+
+Numbered after the feasibility and encoder gaps (1–12).
 
 The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_exit` in
 `LeanX86Asm/Verified.lean`.
 
-8. `kstep` does not step an instruction whose register is a variable (e.g. `pushq %❰r.reg❱`
-   for `r : CalleeSaved`) unless the function computing the register is marked `@[kstep]`
-   locally (`attribute [local kstep] CalleeSaved.reg`).
-9. `ecancel` does not reliably use hypotheses whose separating conjuncts mention `let`-bound
-   names, or whose literals differ only up to evaluation (`8 * 2` vs `16`). The workaround is
-   to unfold the names, or `refine cast (congrFun ?_ _) h; ecancel`, or explicit `sep_assoc`
-   rewriting.
-10. `bv_omega` is very slow, or never terminates, on goals with several `BitVec.ofNat` sums. The
+13. `kstep` does not step an instruction whose register is a variable (e.g. `pushq %❰r.reg❱`
+    for `r : CalleeSaved`) unless the function computing the register is marked `@[kstep]`
+    locally (`attribute [local kstep] CalleeSaved.reg`).
+14. `ecancel` does not reliably use hypotheses whose separating conjuncts mention `let`-bound
+    names, or whose literals differ only up to evaluation (`8 * 2` vs `16`). The workaround is
+    to unfold the names, or `refine cast (congrFun ?_ _) h; ecancel`, or explicit `sep_assoc`
+    rewriting.
+15. `bv_omega` is very slow, or never terminates, on goals with several `BitVec.ofNat` sums. The
     workaround is `simp only [BitVec.ofNat_add]` and then `grind`.
-11. The stack separation logic (`Reserve`/`Owned`) has no form for a reservation of
+16. The stack separation logic (`Reserve`/`Owned`) has no form for a reservation of
     statically unknown size: realignment by `andq $-A, %rsp` consumes between 0 and `A - 16`
     bytes, and a dynamic allocation a run-time amount. `tailrec_loop` exists for the probe
     loop, but a frame invariant over such a reservation is still to be designed. So realigned
     and dynamic frames are not verified yet (milestone 8).
-12. `kstep` logs a `BEGIN/END KSTEP` info message per use, which floods the build output.
-13. Specifications are about end states only (`Eventually`), so a body contract cannot
+17. `kstep` logs a `BEGIN/END KSTEP` info message per use, which floods the build output.
+18. Specifications are about end states only (`Eventually`), so a body contract cannot
     require that every `call` it executes happens at an aligned `%rsp`. Now addressed here:
     `LeanX86Asm/Guarded.lean` defines guarded runs (`gstep`, with a condition at every
     executed `call`) and redoes `mono_of_zeroSizePrefix`, `append_left` and `append_right`
     for them. `function_correct_calls` uses them. Still missing in Kraken: `kstep` drives only
     `step1`, so guarded runs are built from call-free pieces (`GSpec.of_noCalls`) and
     `call_rule`, and calls out of the program are still gap 4.
-14. Kraken has no notion of a program inside a larger one beyond one level of `++`
+19. Kraken has no notion of a program inside a larger one beyond one level of `++`
     (`append_left`/`append_right` need the *other* part to be label-closed). A part that
     calls a procedure elsewhere in the program, or a deeply nested part, needs `Sub` (here, in
     `Guarded.lean`: a program at its induced layout inside a larger one, closed under
     composition). Kraken also has no lemma that steps a `call` in an abstract program.
     `call_step` here builds one from `eventually_of_interp` and `store_sep`.
-15. `Eventually` only says some end state is reached, not the first one. A callee contract
+20. `Eventually` only says some end state is reached, not the first one. A callee contract
     "eventually back at `ra'` with `SysV.Ret`" can be met by a later return to `ra'` after
     the caller's code has run again. `Guarded.lean` adds `gstepUntil` (a guarded run that
     must not pass a stop condition before it ends), and callee contracts here stop at the

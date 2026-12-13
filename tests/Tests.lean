@@ -1,8 +1,10 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm
+import Encoding.Unit
+import CallTests
 
 /-!
 # Test driver (`lake test`)
@@ -137,8 +139,16 @@ def frameTests : TestM Unit := do
 
 end Frames
 
+def encodingTests : TestM Unit := do
+  for f in Encoding.byteFailures do check "encoding bytes" false f
+  for f in Encoding.edgeFailures do check "encoding edge cases" false f
+  for f in Encoding.classificationFailures .quick 1 do check "encoding classification" false f
+  for f in Encoding.roundTripFailures .quick 1 do check "encoding round trip" false f
+
 def main : IO UInt32 := do
-  let ((), failures) ← (cliTests *> frameTests).run #[]
+  let ((), failures) ← (cliTests *> frameTests *> encodingTests).run #[]
+  let ((), callFailures) ← CallTests.run.run #[]
+  let failures := failures ++ callFailures.map ({ name := ·, msg := "" })
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then

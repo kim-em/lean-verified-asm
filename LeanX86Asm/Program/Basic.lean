@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
@@ -13,29 +13,14 @@ An assembly program is a list of sections and a symbol table. Each section's bod
 items: Kraken directives (instructions, labels, bytes and symbolic data words) plus the few
 things Kraken's `Directive` lacks — zero fill, alignment, debug line information and CFI.
 
-The layer is parametrised by an `Arch`, which supplies the instruction and constant types. Only
-`x86_64` (over `Kraken.X64`) exists so far. See `docs/ASM.md` for the full description.
+The layer is parametrised by an `Arch`, which supplies the instruction and constant types and
+their rendering and checks. Only `x86_64` (over `Kraken.X64`, in `LeanX86Asm.Program.X86`)
+exists so far. See `docs/ASM.md` for the full description.
 -/
 
 @[expose] public section
 
 namespace LeanX86Asm
-
-/-- What a target architecture supplies to the program layer. Later milestones add the printer,
-encoder, features, relocation kinds, code models and CFI register numbering. -/
-structure Arch where
-  /-- Real instructions. -/
-  Instr : Type
-  /-- Symbolic constants in instructions and data words. -/
-  Const : Type
-  /-- The symbolic constant naming a label. -/
-  label : Kraken.Label → Const
-
-/-- x86-64 over Kraken's AST (whose `Instr` and `ConstExpr` live in the root namespace). -/
-def x86_64 : Arch where
-  Instr := _root_.Instr
-  Const := _root_.ConstExpr
-  label := .label
 
 /-- Symbol binding (`.globl`, `.weak`, or neither). -/
 inductive Binding where
@@ -78,6 +63,44 @@ inductive SectionName where
   | custom (name : String) (flags : SectionFlags)
   deriving DecidableEq, Repr, Inhabited
 
+namespace SectionName
+
+/-- The ELF section name. -/
+def name : SectionName → String
+  | .text => ".text" | .data => ".data" | .rodata => ".rodata"
+  | .rodataStr => ".rodata.str1.1" | .rodataCst8 => ".rodata.cst8"
+  | .rodataCst16 => ".rodata.cst16" | .bss => ".bss" | .tdata => ".tdata" | .tbss => ".tbss"
+  | .custom n _ => n
+
+/-- The section's flags: fixed for the standard sections, given for custom ones. -/
+def flags : SectionName → SectionFlags
+  | .text => { exec := true }
+  | .data => { write := true }
+  | .rodata => {}
+  | .rodataStr => { merge := true, strings := true, entsize := 1 }
+  | .rodataCst8 => { merge := true, entsize := 8 }
+  | .rodataCst16 => { merge := true, entsize := 16 }
+  | .bss => { write := true, nobits := true }
+  | .tdata => { write := true, tls := true }
+  | .tbss => { write := true, tls := true, nobits := true }
+  | .custom _ f => f
+
+/-- Code sections (executable): the only ones that may contain instructions. -/
+def isCode (s : SectionName) : Bool := s.flags.exec
+
+/-- `@nobits` sections (`.bss`, `.tbss`, …): only zero fill, alignment and labels. -/
+def isNobits (s : SectionName) : Bool := s.flags.nobits
+
+/-- Thread-local sections (`.tdata`, `.tbss`, …). -/
+def isTls (s : SectionName) : Bool := s.flags.tls
+
+/-- The names of the standard sections, which custom sections may not reuse. -/
+def standardNames : List String :=
+  [".text", ".data", ".rodata", ".rodata.str1.1", ".rodata.cst8", ".rodata.cst16", ".bss",
+    ".tdata", ".tbss"]
+
+end SectionName
+
 /-- `.cfi_*` directives. Generated from frame descriptions (milestone 5). -/
 inductive CfiDirective where
   | startproc | endproc
@@ -89,14 +112,111 @@ inductive CfiDirective where
   | rememberState | restoreState
   deriving DecidableEq, Repr, Inhabited
 
+/-- A reason an architecture's printer cannot render an instruction or data word faithfully
+(it would print text that `as` reads differently, or rejects). -/
+inductive FormIssue where
+  /-- A branch target that is not relative to the end of the instruction. -/
+  | unanchoredBranch
+  /-- A `(%rip)` displacement that is not `target - end of instruction` for a symbolic target,
+  nor a label-free constant. -/
+  | unanchoredRipDisp
+  /-- An operand expression outside the shapes the instruction printer renders unambiguously. -/
+  | operandShape
+  /-- A relocation modifier where it does not mean what the AST says: PC-relative modifiers
+  outside `(%rip)` displacements and branch targets, others inside them. -/
+  | misplacedModifier (m : String)
+  /-- A multi-byte no-op of an unsupported length. -/
+  | nopLength (n : Nat)
+  /-- A data-word expression outside the supported shapes (`WordShape`). -/
+  | wordShape
+  /-- An address size `as` cannot express for the instruction's operands. -/
+  | addressSize
+  /-- `leave` with an operand size other than 16 or 64 bits. -/
+  | leaveWidth
+  /-- An 8-bit `cbw` or `cwd`. -/
+  | signExtendWidth
+  /-- A `notrack` prefix on a direct branch. -/
+  | notrackDirect
+  /-- A `notrack` prefix with a segment override. -/
+  | notrackSegment
+  /-- `lea` with a segment override (which `lea` ignores). -/
+  | leaSegment
+  /-- A relocation modifier in an operand field whose size or signedness its relocation does not
+  fit. -/
+  | modifierField (m : String)
+  /-- `@gottpoff` or `@tlsld` in an instruction the linker's TLS relaxations cannot rewrite
+  (SSE/AVX and VEX-encoded instructions), which `as` rejects. -/
+  | modifierInstr (m : String)
+  /-- An alignment pseudo-instruction (use `Item.align`). -/
+  | nopAlign
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What a data word assembles to, as far as the checker needs to know. -/
+inductive WordShape where
+  /-- A label-free constant. -/
+  | constant (v : Int)
+  /-- `sym + addend` (an absolute relocation, unless resolved by the assembler). -/
+  | abs (sym : Kraken.Label) (addend : Int)
+  /-- `sym + addend - .`, relative to the word's own address. -/
+  | pcRel (sym : Kraken.Label) (addend : Int)
+  /-- `a - b`, both labels defined in the same section (a constant). -/
+  | diff (a b : Kraken.Label)
+  /-- A symbol under a relocation modifier (`sym@m + addend`); `sym` must be a symbol-table
+  entry, of type `tlsObject` exactly when the modifier is a TLS one (`tls`). -/
+  | modified (m : String) (tls : Bool) (sym : Kraken.Label) (addend : Int)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What a target architecture supplies to the program layer. Later milestones add the encoder,
+features, relocation kinds, code models and CFI register numbering. -/
+structure Arch where
+  /-- Real instructions. -/
+  Instr : Type
+  /-- Symbolic constants in instructions and data words. -/
+  Const : Type
+  /-- The symbolic constant naming a label. -/
+  label : Kraken.Label → Const
+  /-- Every name an instruction refers to, plain or under a relocation modifier. -/
+  instrRefs : Instr → List Kraken.Label
+  /-- The names an instruction refers to under a relocation modifier (`sym@GOTPCREL`, …), each
+  with whether the modifier is a TLS one (the symbol must then be a `tlsObject`, and otherwise
+  must not be). -/
+  instrModRefs : Instr → List (Kraken.Label × Bool)
+  /-- The names an instruction refers to through the PLT (`sym@PLT`), each with whether the
+  reference is the target of a direct jump. `as` keeps the PLT relocation for a global or weak
+  symbol, except for a direct jump to a global (not weak) symbol of non-default visibility
+  defined in the jump's own section, which it resolves. -/
+  instrPltRefs : Instr → List (Kraken.Label × Bool)
+  /-- The names an instruction refers to plainly, one entry per occurrence: not under a
+  modifier and not in a label difference (a thread-local name must not appear here). -/
+  instrPlainRefs : Instr → List Kraken.Label
+  /-- The label differences `a - b` in an instruction's operands (both must be defined in the
+  same section). -/
+  instrDiffs : Instr → List (Kraken.Label × Kraken.Label)
+  /-- An upper bound on the encoded length of any instruction (bounds section sizes). -/
+  maxInstrSize : Nat
+  /-- Why `printInstr` cannot render an instruction faithfully (empty: it can). -/
+  instrIssues : Instr → List FormIssue
+  /-- The shape of a data word of the given width, or `none` when it is not supported. -/
+  wordShape : Nat → Const → Option WordShape
+  /-- The assembler text of an instruction (without indentation). -/
+  printInstr : Instr → String
+  /-- The assembler text of a data word of the given width (directive and operand). -/
+  printWord : Nat → Const → String
+  /-- The directives aligning a code section to `2 ^ k`, padding with no-ops only. -/
+  printCodeAlign : Nat → List String
+  /-- `.cfi_offset` offsets must be multiples of this (the CIE's data alignment factor). -/
+  cfiOffsetAlign : Nat
+  /-- The lines of the property note declaring control-flow protection (`--cet`). -/
+  cetNote : List String
+
 /-- An item of a section body. -/
 inductive Item (A : Arch) where
   /-- A Kraken directive: an instruction, a label, raw bytes, or a symbolic data word. -/
   | kraken (d : Kraken.Directive A.Instr A.Const)
   /-- `n` zero bytes. The only data allowed in `@nobits` sections. -/
   | zero (n : Nat)
-  /-- Pad to a multiple of `2 ^ log2`, with the architecture's no-op in code sections and with
-  zero bytes elsewhere. Resolved to explicit padding by the layout. -/
+  /-- Pad to a multiple of `2 ^ log2`, with the architecture's no-ops in code sections (never a
+  jump over the padding) and with zero bytes elsewhere. -/
   | align (log2 : Nat)
   /-- `.loc file line column`: the following instructions come from this source line. -/
   | loc (file line column : Nat)
@@ -108,13 +228,24 @@ structure Section (A : Arch) where
   name : SectionName
   items : List (Item A)
 
+/-- The size of a symbol defined at a label (emitted as `.size`). -/
+inductive SymSize where
+  /-- A known number of bytes (typical for data). -/
+  | bytes (n : Nat)
+  /-- The distance from the symbol's label to `endLabel`, which must follow it in the same
+  section (`.size f, .Lend-f`). Used for functions, whose encoded size is only known to the
+  assembler. -/
+  | untilLabel (endLabel : Kraken.Label)
+  deriving DecidableEq, Repr, Inhabited
+
 /-- How a symbol is defined, if it is defined in this object. -/
 inductive Definition where
-  /-- At the label of the same name in a section, with its size in bytes (emitted as `.size`)
-  and alignment (`2 ^ log2Align` bytes; the label must be at an address with that alignment,
-  which the checker establishes from the section's `.align` items). -/
-  | atLabel (size : Nat) (log2Align : Nat := 0)
-  /-- A common symbol (`.comm` / `.lcomm` when local). -/
+  /-- At the label of the same name in a section, with its size (emitted as `.size`) and
+  alignment (`2 ^ log2Align` bytes; the label must be at an address with that alignment, which
+  the checker establishes from the section's `.align` items). -/
+  | atLabel (size : SymSize) (log2Align : Nat := 0)
+  /-- A common symbol of `size` bytes aligned to `align` bytes (a power of two), emitted as
+  `.comm`, preceded by `.local` when the binding is local. -/
   | common (size align : Nat)
   deriving DecidableEq, Repr, Inhabited
 
@@ -151,13 +282,21 @@ inductive CodeModel where
 
 namespace Symbol
 
+/-- Whether `s` is a common symbol (`.comm`). -/
+def isCommon (s : Symbol) : Bool :=
+  match s.definition with
+  | some (.common ..) => true
+  | _ => false
+
 /-- Whether a reference to `s` may resolve, at link or load time, to a definition outside this
-object (ELF symbol preemption). A symbol defined here is preemptible only in a shared library
-(`pic`), with default visibility and non-local binding. An undefined symbol with default
-visibility may resolve to a shared library's definition under every code model. -/
+object (ELF symbol preemption), for a symbol of default visibility and non-local binding. An
+undefined symbol may resolve to a shared library's definition under every code model, and so
+may a common symbol: GNU `ld` lets a shared library's definition win over an executable's
+`.comm` (a direct reference then needs a copy relocation, which fails for a protected
+definition). A symbol defined here otherwise is preemptible only in a shared library (`pic`). -/
 def preemptible (cm : CodeModel) (s : Symbol) : Bool :=
   s.binding != .local && s.visibility == .default &&
-    (!s.definedHere || cm == .pic)
+    (!s.definedHere || s.isCommon || cm == .pic)
 
 end Symbol
 
@@ -170,15 +309,39 @@ def leBytes (n : Nat) (v : Int) : ByteArray :=
   let u := (v % (2 ^ (8 * n) : Int)).toNat
   ⟨(List.range n).map (fun i => (u / 2 ^ (8 * i) % 256).toUInt8) |>.toArray⟩
 
-/-- An integer of 1, 2, 4 or 8 bytes. Values outside the signed or unsigned range of the width
-are rejected by the checker, not truncated silently (see `intFits`). -/
-def int (bytes : Nat) (v : Int) : Item A := .kraken (.byteArray (leBytes bytes v))
+end Item
+
+/-- Whether `v` fits in `bytes` bytes as either a signed or an unsigned integer. -/
+def intFits (bytes : Nat) (v : Int) : Bool :=
+  -(2 ^ (8 * bytes - 1) : Int) ≤ v && v < (2 ^ (8 * bytes) : Int)
+
+/-- The widths of integer data items and data words: 1, 2, 4 or 8 bytes. -/
+def validWidth (bytes : Nat) : Bool :=
+  bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8
+
+/-- `Item.int bytes v` is allowed: the width is 1, 2, 4 or 8 and `v` fits it. -/
+def intOk (bytes : Nat) (v : Int) : Bool := validWidth bytes && intFits bytes v
+
+namespace Item
+
+variable {A : Arch}
+
+/-- An integer of 1, 2, 4 or 8 bytes, stored little-endian. The value must fit the width as a
+signed or unsigned integer; this is enforced by construction (the proof argument, discharged by
+`decide` for literals), since the item itself only holds the bytes. Use `int?` for values only
+known at run time. -/
+def int (bytes : Nat) (v : Int) (_h : intOk bytes v = true := by decide) : Item A :=
+  .kraken (.byteArray (leBytes bytes v))
+
+/-- `int`, or `none` when the width is invalid or the value does not fit. -/
+def int? (bytes : Nat) (v : Int) : Option (Item A) :=
+  if h : intOk bytes v = true then some (int bytes v h) else none
 
 /-- A `float` given by its IEEE binary32 bit pattern. -/
-def float32Bits (bits : UInt32) : Item A := int 4 bits.toNat
+def float32Bits (bits : UInt32) : Item A := .kraken (.byteArray (leBytes 4 bits.toNat))
 
 /-- A `double` given by its IEEE binary64 bit pattern. -/
-def float64Bits (bits : UInt64) : Item A := int 8 bits.toNat
+def float64Bits (bits : UInt64) : Item A := .kraken (.byteArray (leBytes 8 bits.toNat))
 
 /-- Raw bytes of a string, exactly as given; add `0` for a C string. The printer escapes them
 exactly. -/
@@ -192,23 +355,6 @@ def label (l : Kraken.Label) : Item A := .kraken (.label l)
 
 /-- An instruction. -/
 def instr (i : A.Instr) : Item A := .kraken (.instr i)
-
-end Item
-
-/-- Whether `v` fits in `bytes` bytes as either a signed or an unsigned integer. -/
-def intFits (bytes : Nat) (v : Int) : Bool :=
-  -(2 ^ (8 * bytes - 1) : Int) ≤ v && v < (2 ^ (8 * bytes) : Int)
-
-namespace Item
-
-/-- `sym + offset` as an absolute data word of `bytes` (4 or 8) bytes (`.long`/`.quad`). -/
-def symAbs (bytes : Nat) (sym : Kraken.Label) (offset : Int64) : Item x86_64 :=
-  .kraken (.word bytes (.add (.label sym) (.int64 offset)))
-
-/-- `sym + offset - .` as a 32-bit PC-relative data word (`.long sym+offset-.`), relative to
-the word's own address. -/
-def symPcRel32 (sym : Kraken.Label) (offset : Int64) : Item x86_64 :=
-  .kraken (.word 4 (.sub (.add (.label sym) (.int64 offset)) .before_current_instruction))
 
 end Item
 

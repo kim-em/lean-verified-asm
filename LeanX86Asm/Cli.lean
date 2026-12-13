@@ -1,7 +1,8 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
+import LeanX86Asm.Feature
 
 /-!
 # Command-line options
@@ -27,26 +28,6 @@ inductive CodeModel where
   /-- Position-independent shared-library code (`-fpic`). -/
   | pic
   deriving DecidableEq, Repr, Inhabited
-
-/-- Optional CPU features that gate instruction forms. -/
-inductive Feature where
-  | popcnt
-  /-- `lzcnt` (`LZCNT`, also known as `ABM`). -/
-  | lzcnt
-  /-- `tzcnt` and the other BMI1 instructions. -/
-  | bmi1
-  /-- `cmpxchg16b`. -/
-  | cx16
-  deriving DecidableEq, Repr, Inhabited
-
-/-- The spelling accepted on the command line, matched case-insensitively. -/
-def Feature.parse? (s : String) : Option Feature :=
-  match s.toLower with
-  | "popcnt" => some .popcnt
-  | "lzcnt" | "abm" => some .lzcnt
-  | "bmi1" | "bmi" => some .bmi1
-  | "cx16" => some .cx16
-  | _ => none
 
 /-- What to write. -/
 inductive Emit where

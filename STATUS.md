@@ -12,8 +12,45 @@
 
 - `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
-  `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit.
-  The structured program type with sections and symbols comes in milestone 4.
+  `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
+  (`b20d11486`).
+  The structured program type with sections and symbols is below.
+- Program layer (milestone 4 part 1, PR #4), documented in `docs/ASM.md`:
+  `LeanX86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
+  table with binding/visibility/type/definition), `Names` (validity, quoting, `LabelGen` local
+  labels), `x86_64 : Arch` (`LeanX86Asm.Program.X86`: rendering hooks, operand-form checks,
+  `Item.symModified` for `@GOTPCREL`/TLS data words), `Program.print : Program A →
+  PrintOptions → String` (GNU `as` source with `.note.GNU-stack` and the optional CET/IBT note),
+  `Program.check : Program A → List CheckError` (structural checks).
+- Code models and link model (milestone 4 part 2, branch `m4-link`), documented in `docs/ASM.md`:
+  `CodeModel.access`/`tlsModel` and the emitters `CodeModel.dataAddr`, `dataLoad`, `call`,
+  `funcAddr`, `tlsAddr` (`LeanX86Asm.Program.CodeModel`: direct, PC-relative, or through the
+  GOT, calls included; local-exec, initial-exec, general- and local-dynamic TLS),
+  `Program.checkCodeModel` (the code-model rules: no direct references to preemptible, common or
+  undefined weak symbols, no absolute references in PIE/PIC code or read-only data, dynamic
+  relocations only in allocated writable data, no folded references to weak symbols or into
+  mergeable sections, narrow branches bounded, TLS models and the flags-preserving
+  initial-exec form, local-dynamic only in shared libraries, no dynamic TLS for undefined weak
+  symbols, the dynamic TLS sequences, `@PLT` only on branches to present symbols) and
+  `Program.checkLink` (also the emitted relocations);
+  `LeanX86Asm.Link.LinkModel` (bindings and interposition including TLS, GOT, PLT entries, TLS
+  blocks, the Kraken `SymbolResolver`), the lowering theorems for every destination register
+  (`Link.dataAddr_correct`, `dataLoad_correct`, `call_correct`, `funcAddr_correct`,
+  `tlsAddr_static_correct`) and the range theorem for emitted relocations
+  (`LeanX86Asm.Program.relocs_ok`); the link oracle (`tests/link-oracle.sh`, including the
+  executables against a provider library, with no copy relocations) and a mutation check of
+  the rules (`tests/link-mutations.py`, nightly). Undefined weak thread-local symbols are
+  rejected (no sound access sequence), and narrow branches whose range the checker cannot bound
+  are over-rejected.
+
+- **The shared System V argument classifier** (branch `m5-calls`, milestone 5):
+  `LeanX86Asm.Call.Types` (`CType` with explicit layout, `Layout.struct`/`Layout.union`; Lean
+  core only), `LeanX86Asm.Call.Classify` (`Call.classifyType : CType → List ArgClass`,
+  `Call.classify : Signature → List CType → CallLayout` with per-argument registers or stack
+  slots, return locations, hidden return pointer, `%al`), `LeanX86Asm.Call.Properties`
+  (no register twice, ≤ 6 INTEGER / ≤ 8 SSE, stack slots aligned and disjoint).
+  `LeanX86Asm.Call.Varargs`: save-area and `va_list` layout, `Varargs.Start.ofSignature`,
+  and the `Varargs.spill` and `Varargs.start` instruction sequences. See `docs/CALLS.md`.
 
 - Frames (milestone 5, `import LeanX86Asm.Frame.Spec` and `LeanX86Asm.Frame.Body`; see `docs/FRAMES.md`):
   - `LeanX86Asm.Verified` provides `Clobbers`, `Fragment` (a program, CFI and clobbers) and
@@ -47,6 +84,35 @@
     CFI are unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh`
     harness.
 
+- Encoder, decoder and checker (milestone 3 except scalar SSE):
+  `LeanX86Asm.Encode.encode : Kraken.X64.Instr → …` (bytes plus fixups),
+  `LeanX86Asm.Decode.decode`, `LeanX86Asm.Check.checkInstr`; every integer family including
+  `bt`/`bts`/`btr` and `notrack`, the legacy SSE moves and packed operations, and the GOT, PLT
+  and TLS relocations (`@GOTPCREL` as `GOTPCREL`/`GOTPCRELX`/`REX_GOTPCRELX` like GNU `as`,
+  `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`); forms and rejection rules in
+  `docs/ENCODING.md`.
+
+## Milestone 3: outstanding
+
+- Scalar SSE arithmetic, comparisons, conversions and bitwise operations: their encodings and
+  oracle coverage wait on the Kraken semantics (kim-em/lean-x86-float#1). Milestone 3 stays
+  open until they land; it lacks nothing else.
+- The full encode–resolve–decode inverse (`decodeList` of `f.resolve L pc` is
+  `normalise L pc i` for every `i` that `encode` accepts) is not proved; it is tracked for
+  milestone 8. `LeanX86Asm/Decode/Proofs.lean` proves `decodeList ∘ encodeNorm` inverse only for
+  fixup-free encodings of `jcc`/`jmp`/`call` to constant displacements, the instructions without
+  operands, and `push`/`pop` of a register; it doesn't cover `lower`, symbol resolution, or the
+  other families, which the round-trip test and the oracle check on generated instances.
+
+## Milestone 4: outstanding
+
+- The general-dynamic and local-dynamic TLS sequences are not proved: Kraken does not execute
+  the general-dynamic padding bytes, and local-dynamic needs reasoning across the call to
+  `__tls_get_addr` (`Link.TlsGetAddrSpec` states the assumed contract). The link oracle runs
+  both.
+- The CLI's own `Cli.CodeModel` is not yet tied to the program layer's `CodeModel` (the
+  pipeline is milestone 7).
+
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
@@ -56,11 +122,41 @@
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`5b766f986`) of `kim-em/kraken`; see `docs/KRAKEN.md`.
+- Kraken is pinned to the `integration` branch (`b20d11486`: `ConstExpr.sym` symbol modifiers,
+  the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`) of
+  `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
+  (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
+  `nopalign` (8); the checker rejects those forms.
 - Milestone 2's three feasibility theorems are proved (`LeanX86Asm/Feasibility/`); the
   integration gate waits on kim-em/lean-verified-c-compiler#2.
 
 ## Notes for consumers
+
+- **Renamed.** The repository is now `kim-em/lean-verified-asm` (formerly
+  `kim-em/lean-x86-64-asm`; GitHub redirects the old URL). The Lake package name
+  (`lean-x86-64-asm`), the module prefix (`LeanX86Asm`) and the CLI (`lean-x86asm`) are
+  unchanged for now. **Planned breaking change** (milestone 13, after the open x86-64
+  milestones merge): the package, still one Lake dependency, is renamed
+  `lean-verified-asm` and its code splits into three libraries, `VerifiedAsm` (core),
+  `X86Asm` (today's `LeanX86Asm`) and `AArch64Asm`, so consumers update one dependency
+  and their imports; the CLI becomes `lean-verified-asm`, and the CLI and JSON gain a target. AArch64 becomes a first-class
+  target (PLAN change in PR #11, awaiting human review).
+- `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
+  argument classifier shared with the compiler core: build `CType`s with the front end's
+  layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and
+  stack offsets (relative to `%rsp` at the `call`) from the `CallLayout`. It matches GCC 12
+  and later on the harness's random signatures, including GCC's behaviour where the psABI is
+  silent (`docs/CALLS.md`). Those GCC rules that the psABI doesn't determine (one, for
+  misaligned later elements of packed arrays, contradicts it), and the constructs found to be
+  passed differently by Clang 18, are listed per signature in `CallLayout.gccRules`
+  (`gccOnly`), so a consumer can warn or reject.
+  Argument promotions are the caller's job; for an unprototyped call set `variadic` so that
+  `%al` is set. `Varargs.start` takes `StartOps`, whose checked constructor rejects a scratch
+  register aliasing the `va_list` or save-area base.
+
+- The milestone-5 acceptance test's unwind part (intermediate CFI rows of the variadic
+  functions) is not covered yet: it is wired in when the shared frame emitter (`m5-frames`)
+  lands.
 
 - The CLI interface is `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...]
   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; the JSON program format is
