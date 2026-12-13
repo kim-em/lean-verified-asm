@@ -19,13 +19,21 @@
     `scripts/golden.sh` (hashes of every `.s` and `.o` the CLI and the generators produce from
     fixed seeds, and the CLI's stderr), a stub `scripts/check-layering.sh`, and
     `scripts/audit-all.sh` (the audit step, shared by both CI jobs).
-  - **Checked unchanged in meaning:** the statement dump equals the one before the rename after
-    `s/LeanX86Asm/X86Asm/` (2711 library and 35 test theorems); the audit checks the same 19168
-    declarations with 0 problems; the golden corpus (2450 files) is byte-identical before the
-    producer change, and after it only the 142 direct objects with debug information differ,
-    all equal under `tests/elf/compare.py`; the CLI's stderr differs only in the program name
-    and in encoder messages that print Lean-qualified mnemonics
-    (`X86Asm.Encode.Mnem.lea`, was `LeanX86Asm.Encode.Mnem.lea`).
+  - **Checked unchanged in meaning** (baselines taken with the final tools at the old main,
+    `5f42cf0`):
+    - statements: the dump (`pp.all` text and canonicalised hash of every type) of 2713
+      library, 6 `Main` and 35 test theorems equals the baseline's after
+      `s/LeanX86Asm/X86Asm/` (the baseline hashed with `--rename LeanX86Asm=X86Asm`);
+    - audit: the same 19168 declarations, 0 problems;
+    - golden corpus (2432 files): byte-identical before the producer change; after it, only the
+      142 direct objects with debug information differ, all equal under
+      `tests/elf/compare.py`;
+    - the CLI's stderr (`cli.txt`) differs from the baseline's, apart from the program name,
+      in two expected ways: 58 encoder messages print Lean-qualified mnemonics
+      (`X86Asm.Encode.Mnem.lea`, was `LeanX86Asm.Encode.Mnem.lea`), and the fixture changes of
+      the qualified-name test: `qualified_name.json`'s label is now `X86Asm.there` (its two
+      runs report that label), and `qualified_name_old.json` (label `LeanX86Asm.there`) adds
+      a case and two runs. The producer change leaves `cli.txt` unchanged.
   - **CI:** a second job, `ubuntu-24.04-arm`: build, `lake test`, the audits, the source audit,
     the headers and the audit self-test (the harnesses need x86-64). Cache keys include
     `runner.arch`.

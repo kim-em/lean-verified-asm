@@ -26,11 +26,11 @@
 # mapped to `/golden` in the DWARF directory names, so no path differs between runs. The calls
 # harness is left out: its generator runs through `lake exe` with thousands of C files, and its
 # assembly is covered by the frames and data programs.
-# The CLI runs in a staging directory, `$LXA_GOLDEN_STAGE` (default `$TMPDIR/lxa-golden-stage`,
-# emptied first), with the inputs copied there and given by relative paths: its direct objects
-# name the working directory (`DW_AT_comp_dir`) and its messages the input, so runs from
-# different checkouts and into different OUTDIRs compare equal. Don't run two at once with the
-# same stage.
+# The CLI and the generators run in a staging directory, `$LXA_GOLDEN_STAGE` (default
+# `$TMPDIR/lxa-golden-stage`, emptied first), with the CLI's inputs copied there and given by
+# relative paths: objects with line information name the working directory (`DW_AT_comp_dir`)
+# and the CLI's messages name the input, so runs from different checkouts and into different
+# OUTDIRs compare equal. Don't run two at once with the same stage.
 # `LXA_CLI` (default `.lake/build/bin/lean-verified-asm`) is the CLI to run; the script stops if
 # it isn't an executable that prints its usage.
 # Needs `as` and the build of every executable above (`lake build` and the named exes).
@@ -118,8 +118,9 @@ gens() { # DIR
   "$bin/pic-harness" "$d/pic" 20261212 6 >/dev/null
   "$bin/link-oracle" "$d/link" >/dev/null
 }
-(unset LXA_PEEPHOLE; gens "$out/files/gen")
-(export LXA_PEEPHOLE=1; gens "$out/files/gen-peephole")
+# From the stage too: the data oracle's own `as` objects name the working directory.
+(cd "$stage" && unset LXA_PEEPHOLE && gens "$out/files/gen")
+(cd "$stage" && export LXA_PEEPHOLE=1 && gens "$out/files/gen-peephole")
 
 # 4. Every `.s` through `as`.
 find "$out/files" -name '*.s' -print0 | sort -z | while IFS= read -r -d '' s; do
