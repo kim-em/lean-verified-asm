@@ -70,14 +70,14 @@ with no vector code generation. It must also support, on both:
   PAC return-address signing on AArch64.
 
 **Repository layout.** One Lake package with three libraries:
-- `LeanVerifiedAsm`, the architecture-neutral core: the `Arch` interface, program
+- `VerifiedAsm`, the architecture-neutral core: the `Arch` interface, program
   structure (sections, symbols, data items), the checker framework, the
   `Verified` fragment framework and sequencing, the link model's
   architecture-independent part, the ELF writer core (headers, symbol and
   string tables, `.debug_line`, the CFI framework), the observation
   relation and peephole framework, JSON and the CLI driver;
-- `LeanVerifiedAsmX64`, the x86-64 instance over `Kraken.X64`;
-- `LeanVerifiedAsmAArch64`, the AArch64 instance over `Kraken.AArch64`.
+- `X86Asm`, the x86-64 instance over `Kraken.X64`;
+- `AArch64Asm`, the AArch64 instance over `Kraken.AArch64`.
 
 The two instances never import each other. A consumer that targets one
 architecture depends only on the core and that instance. Code that is
@@ -85,7 +85,7 @@ the same on both architectures lives in the core, not in two copies.
 
 **History.** Milestones 1–12 were written for x86-64 first, with the
 program layer intended to be architecture-neutral. Milestone 13 moves the
-shared code into `LeanVerifiedAsm`; milestones 14–22 bring AArch64 to parity.
+shared code into `VerifiedAsm`; milestones 14–22 bring AArch64 to parity.
 Milestone numbers 1–12 are unchanged, because other repositories' plans
 refer to them.
 
@@ -467,7 +467,7 @@ Intel manual allows)
     precisions.
 - **Atomics:** `ldar`/`stlr` and `ldapr` (behind `RCPC`) at every
   integer width; `ldxr`/`stxr`, `ldaxr`/`stlxr` and the pair forms
-  `ldaxp`/`stlxp`; `clrex`; `dmb ish`, `dmb ishld`, `dmb ishst`; and,
+  `ldxp`/`stxp` and `ldaxp`/`stlxp`; `clrex`; `dmb ish`, `dmb ishld`, `dmb ishst`; and,
   behind the `LSE` feature, `ldadd`, `ldclr`, `ldeor`, `ldset`, `swp`,
   `cas` and `casp` with their acquire/release variants.
 - System: `mrs xN, tpidr_el0`.
@@ -480,13 +480,16 @@ Intel manual allows)
   meaning. `docs/ASM.md` documents the scalar FP instructions' effect on
   the upper bits of the vector register: in the environment this library
   assumes, writing `s` or `d` zeroes the rest of the register. That
-  depends on FPCR: under FEAT_AFP with `FPCR.NEP` set, scalar results
-  merge with the first source's upper bits instead. That mode is
-  excluded by the default-FPCR assumption, and Kraken models it either
-  faithfully or as an explicit precondition, never by silently zeroing.
+  depends on FPCR: under FEAT_AFP with `FPCR.NEP` set, many scalar
+  instructions merge upper bits instead, with the merge source defined
+  per instruction by its pseudocode (for example `fadd` from its first
+  source, `fabs` from the old destination, while register `fmov` still
+  zeroes). That mode is excluded by the default-FPCR assumption, and
+  Kraken models it per instruction as the pseudocode says, or as an
+  explicit precondition, never by silently zeroing.
 
 **Program structure**
-- **Architecture-neutral.** The program layer, in `LeanVerifiedAsm`, is
+- **Architecture-neutral.** The program layer, in `VerifiedAsm`, is
   parametrised by an `Arch`, which supplies the instruction type, printer,
   encoder and decoder, feature set, relocation kinds and their link-model
   meaning, code-model lowerings, register numbering for CFI and DWARF, the
@@ -531,8 +534,10 @@ Intel manual allows)
     [−2^31, 2^31)), rather than deriving them all from one span. Calls
     are `bl sym`: the linker routes them through the PLT, or a veneer if
     out of the ±128 MiB range, and a veneer may clobber `x16`, `x17` and
-    the flags, so every call contract allows that. The tiny and large
-    models are out of scope.
+    the flags, so every call contract allows that. Veneers are reachable
+    only because SYSVABI64 also limits each executable input section to
+    127 MiB; the checker enforces that limit on every code section it
+    emits. The tiny and large models are out of scope.
 - **ELF hygiene:**
   - every output contains `.section .note.GNU-stack,"",@progbits`, on
     both architectures. Without it,
@@ -548,7 +553,9 @@ Intel manual allows)
     indirectly has a compatible landing instruction (`bti c`/`bti jc`
     or `paciasp` at every function entry that escapes, `bti j` at every
     jump-table target); PAC, that every function in every executable
-    section signs its return address. Otherwise the bit is omitted
+    section signs its return address and every return path authenticates
+    it before using it (a syntactic check over the function's control
+    flow, like the SHSTK check on x86-64). Otherwise the bit is omitted
     (signing without the bit is allowed) and the checker reports why;
   - PIC and PIE output never needs text relocations.
 - **Debug information.** CFI is derived from the frame description (see
@@ -568,7 +575,7 @@ Each building block is a Lean function returning a `Verified` fragment:
 Every block exists for both architectures, with the same Lean signature
 shape and the same contract shape; the descriptions below say where the
 two instances differ. The fragment type, the sequencing lemma and the
-clobber discipline are shared, in `LeanVerifiedAsm`.
+clobber discipline are shared, in `VerifiedAsm`.
 
 Contracts are stated under a resolved `Layout`, with explicit conditions on
 the memory image: the constant pool and jump tables are present, and
@@ -690,14 +697,22 @@ core:
 It follows the ABI's own order: classify each argument's type after
 layout (stage B), then allocate registers and stack (stage C).
 - **Stage B.** A homogeneous floating-point aggregate (HFA: one to four
-  members of the same floating-point type, at any nesting, determined
-  after layout) stays an HFA whatever its size, so a `struct` of three
+  uniquely addressable members of the same floating-point type after
+  layout, so a union's alternatives that occupy the same bytes count
+  once: a union of two `float[3]` is an HFA of three `float`s) stays an
+  HFA whatever its size, so a `struct` of three
   `double`s goes in `d0`–`d2` and is returned there. Only then do the
   size rules apply to other composites: larger than 16 bytes, passed by
   reference to a copy the caller makes, and returned through memory
   whose address the caller passes in `x8` (which, unlike `%rdi`, is not
   an argument register and is not returned); otherwise rounded up to a
-  multiple of 8 bytes.
+  multiple of 8 bytes. Stage B also fixes the marshalled type's
+  alignment for stage C, following rules B.6, C.10 and C.14: a
+  composite's *natural* alignment (the largest of its members') and an
+  alignment modifier on the composite as a whole are different inputs.
+  A 16-byte `struct` with one 8-byte member, aligned to 16 as a whole,
+  can start in an odd register; with the alignment on its member it
+  starts at an even one.
 - **Stage C.** Integer and pointer arguments use `x0`–`x7`, and
   floating-point arguments and HFAs `v0`–`v7`, with independent counters
   (NGRN and NSRN). An HFA takes consecutive `v` registers or, when they
@@ -708,15 +723,17 @@ layout (stage B), then allocate registers and stack (stage C).
   needs two GP registers when only one is left goes on the stack, and no
   later GP argument uses a register.
 - Stack arguments start at 8-byte slots and are aligned to the
-  marshalled type's alignment, up to 16.
+  marshalled type's alignment as stage B defined it, up to 16.
 
 There is no `%al` equivalent. For a variadic function, the `va_list` is
 the AAPCS64 structure (`__stack`, `__gr_top`, `__vr_top`, `__gr_offs`,
 `__vr_offs`). `Frame.enter` saves the general-purpose registers from
 NGRN to `x7` and the full 128-bit `q` registers from NSRN to `q7`, using
 `stp` of `q` pairs and a single `str q` when the count is odd (both in
-the baseline instruction list). `Varargs.start` sets `__gr_top` and
-`__vr_top` to the ends of the two save areas, `__gr_offs` to
+the baseline instruction list). The frame layout places each save area
+so that its *end* is 16-byte aligned (with one named GP argument the GP
+area is 56 bytes, so its start is not), independently of where `sp` is.
+`Varargs.start` sets `__gr_top` and `__vr_top` to those ends, `__gr_offs` to
 `−8 × (8 − NGRN)` and `__vr_offs` to `−16 × (8 − NSRN)` (NGRN and NSRN
 after the named parameters, including GP registers skipped by even-pair
 rounding), and `__stack` to the first stack byte after the named stack
@@ -754,8 +771,8 @@ work on the result.
   reaches only ±1 MiB. Narrower entries (`ldrb`/`ldrh`, scaled by 4) are
   an optimisation allowed only when the table and every target are in
   the same section and the checker has the layout facts that bound each
-  difference as non-negative and in range; otherwise the 32-bit form is
-  used. Under `--bti` every target starts with `bti j`.
+  difference as non-negative, in range and a multiple of 4 (the table
+  base is 4-byte aligned); otherwise the 32-bit form is used. Under `--bti` every target starts with `bti j`.
 
 **Constant pools**
 - `Const.loadFloat` loads a `float`/`double` bit pattern into an `xmm`
@@ -825,15 +842,22 @@ On AArch64 the mapping follows the Arm ARM's memory model:
   same reporting as on x86-64; weak compare-exchange may fail spuriously;
 - acquire fences are `dmb ishld`, and release, acquire-release and
   sequentially consistent fences are `dmb ish`;
-- 16-byte operations follow the sequences of the Arm Atomics ABI
-  (`atomicsabi64`), operation by operation. On the baseline
-  architecture, `ldaxp` alone can observe a torn value, so a load, and
-  a compare-exchange that fails, only returns a pair after storing it
-  back with a successful `stlxp`; this makes 16-byte loads writes,
-  so they require 16-byte-aligned, writable storage, as the
-  specification states. With `LSE`, `casp` implements compare-exchange,
-  and the other operations are `casp` loops. Larger sizes call
-  `libatomic`.
+- 16-byte operations follow the 128-bit table of the Arm Atomics ABI
+  (`atomicsabi64`), row by row:
+  - loads: on the baseline architecture, `ldxp`/`stxp` (relaxed) or
+    `ldaxp`/`stxp` (acquire and sequentially consistent) loops that
+    store the loaded pair back unchanged, because a pair load alone can
+    be torn; with `LSE`, a single `casp` (or `caspa`) whose compare and
+    replacement pairs are equal. Either way a 16-byte load writes, so it
+    requires 16-byte-aligned, writable storage, as the specification
+    states;
+  - stores and read-modify-writes: exclusive-pair loops with the
+    ordering the table gives, or `casp` loops under `LSE`;
+  - compare-exchange: an exclusive-pair loop that, when the comparison
+    fails, still stores the observed pair back before returning it, or
+    one `casp` under `LSE`.
+
+  Larger sizes call `libatomic`.
 
 Kraken's semantics is sequential on AArch64 too. It models the local
 exclusive monitor as the Arm ARM pseudocode does: an exclusive load sets
@@ -841,7 +865,12 @@ a reservation of an address and access size; an exclusive store succeeds
 only if the reservation matches both, and clears it whether or not it
 succeeds; `clrex` clears it. The contracts quantify over the store's
 success result where the code loops, so they don't depend on when a
-reservation would be lost in a concurrent run.
+reservation would be lost in a concurrent run. The Arm ARM itself
+checks that the store's bytes are covered by the reservation, with
+implementation-defined latitude; exact address-and-size matching is the
+model's restriction, sufficient for the generated same-address,
+same-size loops. `docs/ASM.md` says so, and no proof about other
+exclusive sequences relies on it as an architectural guarantee.
 
 Each block's sequential contract is proved, on both architectures. The
 correctness of the memory-order mapping across threads is tested, not
@@ -864,9 +893,11 @@ On AArch64 the thread pointer is `TPIDR_EL0`, read with `mrs`, and the
 models are:
 - **local-exec**: `add` of `:tprel_hi12:` and then `:tprel_lo12_nc:` to
   the thread pointer. That form reaches thread-pointer offsets in
-  [0, 2^24); the link model states the bound, and the block takes it as
-  a layout precondition that the checker reports when the TLS segment is
-  larger;
+  [0, 2^24); the link model states the bound on each reference's
+  resolved `TPREL(S + A)`, which includes the TCB and alignment padding
+  SYSVABI64 places before the executable's TLS block, and the block
+  takes it as a precondition. The checker reports a reference it cannot
+  show to be in range, and the link oracle checks the resolved offsets;
 - **initial-exec**: `adrp :gottprel:` and `ldr :gottprel_lo12:` of the
   offset, added to the thread pointer, with the same opt-in rule for
   shared libraries;
@@ -1029,9 +1060,12 @@ Prove these with it:
   representable. For example, there are no `32S` absolute references in
   PIE or PIC. Each PC-relative `S + A − P` fits in 32 bits under the
   small-model assumption that all symbols lie within ±2 GiB. On AArch64,
-  every `adrp` page delta fits under the small model's ±4 GiB assumption,
-  and every `:lo12:` access meets its alignment condition given the
-  checker's alignment facts about the target.
+  the theorem uses the per-relocation, addend-inclusive conditions of
+  *Code models*: every `adrp` delta `Page(S + A) − Page(P)` lies in
+  [−2^32, 2^32) and every 32-bit PC-relative word in range, given the
+  checker's facts about each reference's addend and the layout spans;
+  every branch meets its range or veneer condition; and every `:lo12:`
+  access meets its alignment condition.
 
 The link model's structure (symbol table, GOT, preemption, TLS blocks,
 loader assumptions) is shared; each architecture supplies its relocation
@@ -1318,12 +1352,16 @@ for `lock`, and the AAPCS64 classifier for the System V one.
        every indirect branch target starts with `endbr64` or is reached
        via `notrack`.
      - Under `--bti`/`--pac-ret`, `readelf -n` shows the expected AArch64
-       feature bits on the object and on the linked executable (an
-       unmarked C or startup object clears them at link time, so the
-       harness's C side is built with `-mbranch-protection=standard`, and
-       a test checks that BTI is actually enforced by calling through an
-       unmarked address and expecting a fault where the hardware or
-       emulator supports BTI), every indirect branch target has a
+       feature bits on the object and on the linked executable. Any
+       unmarked input clears them at link time, including the
+       distribution's startup objects (`crt1.o`, `Scrt1.o`, `crti.o`,
+       `crtn.o`, which on Ubuntu 24.04 arm64 carry no note), so the
+       positive check links with the harness's C side built with
+       `-mbranch-protection=standard` and with marked startup objects
+       (built for the harness, or `-nostartfiles` with a marked entry).
+       Where the hardware or emulator supports BTI, a test confirms
+       enforcement by branching to an address without a landing pad on
+       a page that is actually guarded and expecting a fault; every indirect branch target has a
        compatible landing instruction,
        and a corrupted return address faults rather than returning, on
        hardware or emulation with PAC enabled (skipped with a note
@@ -1499,12 +1537,13 @@ work in other repositories, so they take priority within its plan.
 13. **Architecture-neutral core.** Start once the x86-64 branches of
     milestones 5–12 have merged, so that the refactor doesn't conflict
     with them.
-    - Split the package into `LeanVerifiedAsm`, `LeanVerifiedAsmX64` and
-      `LeanVerifiedAsmAArch64` (empty at first), moving every shared definition
+    - Split the package into `VerifiedAsm`, `X86Asm` and
+      `AArch64Asm` (empty at first), moving every shared definition
       into the core and leaving the x86-64 instance with only what is
       x86-specific. The x86-64 tests and proofs pass unchanged in
       meaning.
-    - Rename the module prefix (`LeanX86Asm` to `LeanVerifiedAsm`) and
+    - Rename the module prefix (`LeanX86Asm` to `X86Asm`, with the shared
+      code moving to `VerifiedAsm`) and
       the CLI (`lean-x86asm` to `lean-verified-asm`), and move every pin
       and link to the repository's new name; add `--target` and the
       target field of the JSON format (a new format version), with
@@ -1524,9 +1563,13 @@ work in other repositories, so they take priority within its plan.
       instructions of *AArch64: instructions* other than the atomics
       (which come in milestone 20), with branch relaxation, and the
       encoding oracle for them.
-    - The AArch64 JSON codecs (instructions, operands, relocation
-      kinds), target dispatch in `check`, `print` and the CLI, and an
-      end-to-end test from JSON to a linked, running AArch64 program.
+    - The AArch64 JSON codecs for instructions and operands, and for
+      the relocation kinds the smoke test needs (local branches, `bl`
+      to a symbol, `adrp`/`:lo12:` data references); target dispatch in
+      `check`, `print` and the CLI; and an end-to-end test from JSON to
+      a linked, running AArch64 program. The codecs of the other
+      relocation kinds come with milestones 16 and 20, which introduce
+      them.
 16. **AArch64 program structure.** The AArch64 relocation kinds other
     than TLS, their link-model meaning, the three code models with their
     lowering and range theorems for those kinds, ELF hygiene without
@@ -1549,9 +1592,11 @@ work in other repositories, so they take priority within its plan.
     - The proofs of all of these, and of the FP encodings.
 19. **AArch64 remaining integer building blocks.** Block operations, jump
     tables, the integer builtins and `csel`, with the PIC and
-    interposition harnesses, and the proofs of every block built so far
-    (milestones 15–19), the encoder for those forms and the link model
-    for those kinds.
+    interposition harnesses, and the proofs of the integer blocks of
+    milestones 17 and 19, the encoder for the integer forms of
+    milestone 15, and the link model for the kinds of milestone 16. FP
+    blocks, forms and proofs are never part of this gate, however much
+    of milestone 18 has landed.
 20. **AArch64 atomics and thread-local storage.** The acquire/release,
     exclusive and LSE instructions and the exclusive monitor on the
     Kraken fork, `dmb`, their encodings, the TLS relocation kinds and
