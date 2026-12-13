@@ -26,7 +26,7 @@
     are left unchanged. So are, where cheap to tell, computed addresses that may be in code: an
     absolute memory operand with no label (unless `%fs:`/`%gs:`-relative with a number or
     `@tpoff` symbols, a heuristic resting on a nonzero segment base; `%gs:.Lanchor-256` is
-    bounds-checked), and an offset from a
+    bounds-checked and any other modified symbol, `%gs:x@dtpoff`, refuses), and an offset from a
     data label (or `.` in data)
     that may leave its section fragment, and a distance whose ends are not both in one data
     section.
@@ -40,7 +40,9 @@
     returns to its calls; no fall-through into its first section); every code
     address from outside the program is the address of one of its labels (all kept by the pass;
     not, say, a linker-defined `g+3`); and any alignment relied on for data is declared with
-    `.align` in its section. Kraken's model keeps data memory apart from the program, so
+    `.align` in its section; and every call target classified as an ABI call (`abiCallee`: a
+    global or weak function, the program's own included, or a name defined elsewhere) does not
+    read the status flags on entry (the theorems take `Config.abiCallees` as given). Kraken's model keeps data memory apart from the program, so
     `simulation` says nothing about such reads. `simulation` follows only the direct `jmp`/`jcc`
     within a chunk (other branches and calls are stops) and requires equal registers, so it
     cannot relate states whose pointer values differ; that a code pointer used only as a branch
@@ -50,8 +52,9 @@
     type `function`) that is entered only at its entry by a `call` and that nothing falls into
     (an exported label just before it counts as an entry);
     calls of local labels and returns of local helpers keep every flag live, and with any
-    indirect `jmp` or `call` (a GOT `jmp`, or a direct `jmp` to a name not defined here,
-    included; a GOT `call` is a call of its name, dead
+    indirect `jmp` or `call` (a GOT `jmp`, or a direct `jmp` to a name that does not bind
+    locally, `bindsLocallyIn`: not a code label here, weak, or preemptible under the target's
+    code model; a region with a plain `jmp`/`jcc` to such a name is kept as is; included; a GOT `call` is a call of its name, dead
     flags only if `abiCallee` holds for it), or a `ret`
     that may return to a pushed value, in the program every `ret` keeps them; if any code
     section can fall through its end, so does the first region of every code section.
@@ -677,7 +680,10 @@ Notes for consumers:
   `.rodata`, it may depend on the code's size), and, under `abiFlags`, other linked objects must
   enter the program's code only through ABI edges (calls of its global functions, returns to its
   calls; not by falling through into its first section), which the analysis cannot see; the
-  theorems take `Config.abiRet` as given. The proof follows only the direct jumps within
+  theorems take `Config.abiRet` as given; and, under `abiFlags`, every function the pass treats
+  as an ABI callee (a global or weak function, the program's own helpers included, or a name
+  defined elsewhere) must not read the status flags on entry; the theorems take
+  `Config.abiCallees` as given. The proof follows only the direct jumps within
   a chunk, treats every other branch and call as a stop, and cannot relate states whose pointer
   values differ: a code pointer whose target moved is covered by an informal argument (used
   only as a branch or call target and naming a label, it reaches the corresponding code), not

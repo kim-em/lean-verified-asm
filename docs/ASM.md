@@ -2393,7 +2393,7 @@ structure Peephole.Config where
 (`peepholeEscapes`, below) or when the optimised program does not pass `check` (a rewrite may
 change a shape a checker looks for, e.g. the stack-protector check's). `peephole_target`: the
 target is kept; `peephole_program`: the program is `c.program` or `optimiseProgram cfg
-c.program`.
+c.program c.target.codeModel` (the code model decides which names bind locally, below).
 
 ### Regions, chunks and refusals
 
@@ -2418,7 +2418,9 @@ tell: an absolute memory operand with no label, unless it is `%fs:`/`%gs:`-relat
 number or `@tpoff` symbols as its displacement (`Peephole.tlsOffset`: a heuristic resting on the
 contract that the segment base is a nonzero thread pointer outside the image, not a guarantee;
 with a zero `%gs` base `%gs:0x401000` would address the image, and a program reading code so
-breaks precondition 1; a plain label, `%gs:.Lanchor-256`, is bounds-checked) (`movzbl 0x401000,
+breaks precondition 1; a plain label, `%gs:.Lanchor-256`, is bounds-checked, and any other
+symbol, `%gs:x@dtpoff` say, a module offset rather than a thread-pointer offset, refuses the
+program, as it would without the segment) (`movzbl 0x401000,
 %eax`, which in a non-PIE image may read `f` itself), and an address with an offset from a data label, or from `.` in a data
 word, that may leave the label's section fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`).
 For the latter the analysis bounds each data label's offset in its fragment, and the fragment's
@@ -2459,7 +2461,15 @@ added, a label negated) refuses the program too.
    sections), so this is assumed. It matters only under `Config.abiFlags`: `simulation` and
    `refines` take `Config.abiRet` as given and leave the status flags out at such a `ret`
    (`exitLive`); that those flags are dead there is the ABI argument (below), not part of either
-   theorem, and it rests on this precondition.
+   theorem, and it rests on this precondition; and
+6. **every call target the analysis classifies as an ABI call follows the ABI's flag
+   convention**: a function `Analysis.abiCallee` accepts (a global or weak function, or a name
+   defined elsewhere, below) does not read the status flags on entry. This includes helpers in
+   this program: a global function of the program that reads a flag its caller set, outside the
+   ABI, may see a different one after the pass. The pass does not check this for its own
+   functions either (it could only do so for code it sees, and only by a liveness analysis at
+   the entry that the theorems do not cover); like `Config.abiRet`, `simulation` and `refines`
+   take `Config.abiCallees` as given and leave the status flags out at such a `call`.
 
 None of these can be decided statically in general: a function may read the bytes at its saved return
 address (`call .Lpeek`, `.Lpeek: movq (%rsp), %rax; movzbl (%rax), %eax`), or at an address
@@ -2538,8 +2548,20 @@ for calls that follow the ABI. The pass therefore treats the flags as dead only
   (`jmp *h@GOTPCREL(%rip)`) counts as indirect, whatever `h` is: the linker may bind a
   preemptible or undefined `h` to any function of the program (an alias `h = g`), and the
   analysis does not tell those apart from a GOT reference to a local definition. So does a
-  direct jump to a name that is not a code label of the program (`jmp h@PLT`, `jmp h`, with
-  `h` undefined here): the linker may bind it to one of the program's functions the same way.
+  direct jump to a name that does not bind locally (`Analysis.bindsLocally`): one that is not a
+  code label of the program (`jmp h@PLT`, `jmp h`, with `h` undefined here), or whose definition
+  here may be replaced or preempted, a weak symbol under every code model and a preemptible one
+  (default visibility, under `pic`, `Symbol.preemptible`). The linker or loader may bind it to
+  one of the program's functions the same way (a strong `h = g` elsewhere replacing a weak `h`),
+  or to code elsewhere that does not return through this program's flags convention. A name binds
+  locally if it is a code label of the program and either has no symbol (a `.L` label), is
+  local, or is a global of hidden, internal or protected visibility or of default visibility
+  outside `pic`; weak never does. It is the one test for a name naming a region: the jump
+  targets, direct and (always unresolved) through the GOT, and the regions a jump enters
+  (`entered`). A region with a plain `jmp`/`jcc` to such a name is also left as it is, so the
+  planner, which resolves branches to labels of its chunk, never treats it as a branch to the
+  local copy. A `call` of a name that does not bind locally is a call of whatever it binds to
+  (below), and still marks the local definition as entered.
   A `call` through a GOT slot, or of an undefined name, does not count: it is a call of
   whatever the name binds to (above), which returns to the caller after the call. The same holds for a `ret` that may return to a pushed value
   (`Peephole.pushedRet`: reading a code section's items in order, a `ret` reached with more
@@ -2705,9 +2727,10 @@ What is **not** proved (PLAN's observation relation asks for more):
   `abiFlags := false`.
 * **The refusals** are a syntactic analysis, not a theorem: `simulation` is about one chunk's
   Kraken program, and the claim that no other code depends on the chunk's layout rests on the
-  analysis above and on the five preconditions (no reads of code bytes and no addresses observed
+  analysis above and on the six preconditions (no reads of code bytes and no addresses observed
   as numbers but same-section differences, every `ret` to its `call`, outside code addresses
-  naming labels, declared data alignment, other objects entering only through ABI edges;
+  naming labels, declared data alignment, other objects entering only through ABI edges, ABI
+  callees not reading the flags on entry;
   Kraken's data memory is apart from the program; above).
 
 ### Tests
@@ -2738,6 +2761,10 @@ PR #20 review: a GOT `jmp` through an undefined name (`h = g` at link time) and 
 from the end of `.text` into `.text.g` keep the flags live at `g`'s `ret` (and a section ending
 in `ret` does not), as does a direct `jmp h@PLT` to an undefined name (and a `call h@PLT`
 does not), a `%fs:40` load does not refuse the program and `%gs:.Lanchor-256` does;
+Codex's PR #20 round 4: a direct jump to a weak `h` defined in the program, and to a
+default-visibility `h` under `pic`, keep the flags live at `g`'s `ret` (and the global `h` in
+an executable does not), a region with `jmp h` to a weak `h` is left as it is (and with a global
+`h` its self-move is deleted), and `%gs:x@dtpoff` refuses the program;
 Codex's round 6: two `lea`s of `.rodata` and `.data` addresses subtracted are, as documented, not
 detected (outside precondition 1); Codex's round 7: a `movaps .Lvec(%rip)` from `.rodata` with no
 `.align` is, as documented, not detected (outside precondition 4); and an exported label just before a function keeps the flags live at its `ret`. The positive controls
