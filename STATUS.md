@@ -222,9 +222,12 @@
       an unknown indirect call).
     - That `__stack_chk_fail` binds to the C runtime's non-returning handler is an explicit
       trust assumption (`docs/ASM.md`, "Hardening"; Notes for consumers).
-    - The protector check refuses calls into local non-entry code (named, through the GOT, or
-      to an unnamed address), which it does not follow.
-    - Marks are dropped once their slot is not known to be at or above `%rsp`.
+    - The protector check refuses the calls it recognises as entering local non-entry code
+      (named, or through the GOT at the 64-bit address size) and relative calls to unnamed
+      addresses; it follows no call, and assumes an accepted indirect call enters a
+      function at its entry.
+    - Marks are recorded only into, and dropped once their slot is not known to be at or
+      above, `%rsp`.
     - `check_cfi.py` takes callees from the object file's relocations, accepts only the exact
       `__stack_chk_fail` as non-returning, and drops prefixes (`addr32 call`); two self-tests.
     - New tests: GOT calls at a 32-bit address size, the GOT noreturn call against a

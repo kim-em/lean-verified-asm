@@ -183,8 +183,11 @@ def strip_prefixes(mnem, rest):
 def call_relocs(obj):
     """{(function, offset): symbol} for the calls of the generated functions in the object file
     `obj`, from its relocations: a call's callee is the symbol of a call relocation (PC32,
-    PLT32, or GOTPCREL[X] for a call through the GOT slot) with addend -4 in it. This is the
-    callee as assembled, which the linker's relaxations (`addr32 call f`) keep."""
+    PLT32, or GOTPCREL[X] for a call through the GOT slot) with addend -4 in it, provided the
+    call as assembled is direct (`call f`, `call f@PLT`) or exactly `call *f@GOTPCREL(%rip)`:
+    no `addr32` prefix, no `%eip` (whose truncated slot address need not be `f`'s), no segment
+    or other operand. This is the callee as assembled, which the linker's relaxations
+    (`addr32 call f`) keep."""
     out = subprocess.run(["objdump", "-dr", "--no-show-raw-insn", obj],
                          check=True, capture_output=True, text=True).stdout
     callees, cur, start, last = {}, None, 0, None
@@ -204,8 +207,12 @@ def call_relocs(obj):
             continue
         m = re.match(r"^\s+([0-9a-f]+):\s+(\S+)\s*(.*)$", line)
         if m:
-            mnem, _ = strip_prefixes(m.group(2), m.group(3).split("#")[0].strip())
-            last = (int(m.group(1), 16) - start, mnem.startswith("call"))
+            raw = m.group(2) + " " + m.group(3).split("#")[0]
+            mnem, ops = strip_prefixes(m.group(2), m.group(3).split("#")[0].strip())
+            named = mnem.startswith("call") and "addr32" not in raw.split() and (
+                re.fullmatch(r"[0-9a-f]+(\s+<[^>]*>)?", ops) is not None
+                or re.fullmatch(r"\*(0x0)?\(%rip\)", ops) is not None)
+            last = (int(m.group(1), 16) - start, named)
     return callees
 
 

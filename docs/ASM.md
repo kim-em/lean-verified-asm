@@ -1011,7 +1011,8 @@ when it does not hold:
    into a label is joined as a conflict, not ignored.
 11. **Marks.** A mark is recorded only from a fully modelled store `movq %rsp, m`: 64-bit
    address size, `m` with base `%rsp` at a known depth or the frame pointer, a constant
-   displacement, no index and no segment. Every write of `%rsp` at a 32- or 16-bit address size
+   displacement, no index and no segment, into a slot known to be at or above `%rsp` (a slot
+   below it is outside the live frame). Every write of `%rsp` at a 32- or 16-bit address size
    (a release or `lea` whose address is truncated) is refused. A mark is dropped as soon as its
    slot is not known to be at or above `%rsp` (after a move of `%rsp` up past it, or one by an
    unbounded amount): the slot is no longer in the live frame, a signal frame may overwrite
@@ -1057,11 +1058,14 @@ must be saved in the frame, and checked against the saved copy before every `ret
   `movq %rbp, %rsp`, `leave`).
 
 `Frame.functionWith` emits exactly this for a protected frame. Tail calls are not checked; the
-frame layer emits none. A call into local code that is not a function entry (named, through
-the GOT, or to an unnamed address) is a protector issue: the scan does not follow it, and the
-code it enters runs at another stack state, whose `ret` the scan would otherwise credit with
-the caller's facts. Calls to function entries and to names defined elsewhere are trusted to
-return balanced. The canary slot and the marks are tracked by the same scan as the
+frame layer emits none. The protector scan follows no call. A call whose target it recognises
+as local code that is not a function entry (`call l` or `call l@PLT` to such a label, or
+`call *l@GOTPCREL(%rip)` at the 64-bit address size), and a relative call to an unnamed
+address (which may enter such code), are protector issues: the code entered runs at another
+stack state, whose `ret` the scan would otherwise credit with the caller's facts. Every other
+call is accepted as returning balanced: a named call to a function entry or to a name defined
+elsewhere, and every indirect call (`call *%r`, `call *m`, which the protector, unlike the
+SHSTK check, does not refuse) is **assumed to enter a function at its entry**. The canary slot and the marks are tracked by the same scan as the
 shadow-stack check, with three differences: a call keeps the marks at or above `%rsp` (the
 protector check trusts a callee to write only its own stack arguments, so a release after a
 call keeps its depth), and the canary survives calls (an overwrite by the callee is what the

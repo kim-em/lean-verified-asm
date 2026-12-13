@@ -844,9 +844,14 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
       let st' := match i with
         | .regular .W64 .W64 (.mov (.mem a) (.regOrMem (.reg r))) _ =>
           -- Only a fully modelled store: 64-bit address size, base `%rsp` at a known depth or
-          -- the frame pointer, no index, no segment (`slotCfa`).
+          -- the frame pointer, no index, no segment (`slotCfa`), into a slot known to be at or
+          -- above `%rsp` (one below it is outside the live frame: a signal frame may overwrite
+          -- it before the release).
           if isReg64 r .rsp then match slotCfa st a with
-            | some c => { st' with marks := ⟨c, st.d, st.lo⟩ :: st'.marks.filter (·.slot != c) }
+            | some c =>
+              if st'.atOrAboveSp c then
+                { st' with marks := ⟨c, st.d, st.lo⟩ :: st'.marks.filter (·.slot != c) }
+              else { st' with marks := st'.marks.filter (·.slot != c) }
             | none => st'
           else st'
         | _ => st'
