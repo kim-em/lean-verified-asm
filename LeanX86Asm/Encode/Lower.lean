@@ -235,6 +235,18 @@ def lowerAvxOp (aw : Width) (w : AvxWidth) (op : AvxOperation w) :
   | .addps d x => return mk (.sseOp .addps) [← rm d, ← rm x]
   | .subps d x => return mk (.sseOp .subps) [← rm d, ← rm x]
   | .paddd d x => return mk (.sseOp .paddd) [← rm d, ← rm x]
+  | .andps d x => return mk (.sseOp .andps) [← rm d, ← rm x]
+  | .andpd d x => return mk (.sseOp .andpd) [← rm d, ← rm x]
+  | .andnps d x => return mk (.sseOp .andnps) [← rm d, ← rm x]
+  | .andnpd d x => return mk (.sseOp .andnpd) [← rm d, ← rm x]
+  | .orps d x => return mk (.sseOp .orps) [← rm d, ← rm x]
+  | .orpd d x => return mk (.sseOp .orpd) [← rm d, ← rm x]
+  | .xorps d x => return mk (.sseOp .xorps) [← rm d, ← rm x]
+  | .xorpd d x => return mk (.sseOp .xorpd) [← rm d, ← rm x]
+  | .pand d x => return mk (.sseOp .pand) [← rm d, ← rm x]
+  | .pandn d x => return mk (.sseOp .pandn) [← rm d, ← rm x]
+  | .por d x => return mk (.sseOp .por) [← rm d, ← rm x]
+  | .pxor d x => return mk (.sseOp .pxor) [← rm d, ← rm x]
   | .pshufd d x i => return mk .pshufd [← rm d, ← rm x, .imm (← lowerImm .u8 i (sel := true))]
   | .movIn n d x => return mk .movdIn [← lowerXmm d, ← lowerRm aw x] (size := n)
   | .movOut n d x => return mk .movdOut [← lowerRm aw d, ← lowerXmm x] (size := n)

@@ -181,7 +181,11 @@ def expectedMnems (n : NormInstr Int) : List String :=
   | .sseMov op => [match op with
     | .movups => "movups" | .movaps => "movaps" | .movapd => "movapd" | .movdqa => "movdqa"
     | .movdqu => "movdqu" | .movss => "movss" | .movsd => "movsd"]
-  | .sseOp op => [match op with | .addps => "addps" | .subps => "subps" | .paddd => "paddd"]
+  | .sseOp op => [match op with
+    | .addps => "addps" | .subps => "subps" | .paddd => "paddd" | .andps => "andps"
+    | .andpd => "andpd" | .andnps => "andnps" | .andnpd => "andnpd" | .orps => "orps"
+    | .orpd => "orpd" | .xorps => "xorps" | .xorpd => "xorpd" | .pand => "pand"
+    | .pandn => "pandn" | .por => "por" | .pxor => "pxor"]
   | .pshufd => ["pshufd"]
   | .movdIn | .movdOut => [if w = .W64 then "movq" else "movd"]
   | .movqXX => ["movq"]

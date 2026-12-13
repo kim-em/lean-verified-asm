@@ -269,10 +269,17 @@ def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     let m ← ModRM.read
     if o = 0x28 then done c mand (.sseMov op) .W64 [regXmm c m, ← rmXmm c m]
     else done c mand (.sseMov op) .W64 [← rmXmm c m, regXmm c m]
-  | 0x58 | 0x5C | 0xFE =>
+  | 0x54 | 0x55 | 0x56 | 0x57 | 0x58 | 0x5C | 0xDB | 0xDF | 0xEB | 0xEF | 0xFE =>
     let op ← match o, ← c.mand with
       | 0x58, .none => pure SseOp.addps | 0x5C, .none => pure .subps
-      | 0xFE, .p66 => pure .paddd | _, _ => fail "an unsupported SSE arithmetic opcode"
+      | 0xFE, .p66 => pure .paddd
+      | 0x54, .none => pure .andps | 0x54, .p66 => pure .andpd
+      | 0x55, .none => pure .andnps | 0x55, .p66 => pure .andnpd
+      | 0x56, .none => pure .orps | 0x56, .p66 => pure .orpd
+      | 0x57, .none => pure .xorps | 0x57, .p66 => pure .xorpd
+      | 0xDB, .p66 => pure .pand | 0xDF, .p66 => pure .pandn
+      | 0xEB, .p66 => pure .por | 0xEF, .p66 => pure .pxor
+      | _, _ => fail "an unsupported SSE arithmetic opcode"
     let m ← ModRM.read
     done c mand (.sseOp op) .W64 [regXmm c m, ← rmXmm c m]
   | 0x6E =>

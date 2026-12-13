@@ -5,6 +5,8 @@ Released under the Apache License 2.0; see LICENSE.
 import LeanX86Asm
 import Encoding.Unit
 import CallTests
+import BuiltinTests
+import BlockTests
 
 /-!
 # Test driver (`lake test`)
@@ -63,6 +65,12 @@ def cliTests : TestM Unit := do
   check "-o dash file" <| parses ["a.json", "-o", "./-x.s"] (·.output == "./-x.s")
   check "empty input" <| rejects ["", "-o", "o"]
 
+def encodingTests : TestM Unit := do
+  for f in Encoding.byteFailures do check "encoding bytes" false f
+  for f in Encoding.edgeFailures do check "encoding edge cases" false f
+  for f in Encoding.classificationFailures .quick 1 do check "encoding classification" false f
+  for f in Encoding.roundTripFailures .quick 1 do check "encoding round trip" false f
+
 section Frames
 open LeanX86Asm LeanX86Asm.Frame
 
@@ -118,6 +126,32 @@ def frameTests : TestM Unit := do
   check "body: open segment" !(BodyPart.seg ⸨prog| jmp elsewhere ⸩).ok
   check "body: closed segment" (BodyPart.seg ⸨prog| back: jmp back ⸩).ok
   check "body: callLabel" ((Frame.callLabel "f").ok && (Frame.callLabel "f").isCallPart)
+  -- The pre-b20d11486 spelling of a direct call is anchored, and rejected when given raw.
+  check "body: Frame.call anchors .rel label" ((Frame.call (.rel (.label "f"))).prog ==
+    (Frame.callLabel "f").prog && (Frame.call (.rel (.label "f"))).ok)
+  check "body: raw unanchored call rejected" !(BodyPart.call (.rel (.label "f"))).ok
+  check "body: integer displacement kept" ((Frame.call (.rel (.int64 0))).prog ==
+    [callDir (.rel (.int64 0))])
+  -- Already relative displacements are not re-anchored, and are rejected.
+  let relStart : RelRegOrMem := .rel (.sub (.label "f") .before_current_instruction)
+  check "body: start-relative call kept and rejected" ((Frame.call relStart).prog ==
+    [callDir relStart] && !(Frame.call relStart).ok)
+  -- `f+4` is anchored with its addend: the target is `(f + 4) - after`, printed `call f+4`.
+  check "body: label plus offset anchored" ((Frame.call (.rel (.add (.label "f") (.int64 4)))).ok &&
+    (Frame.call (.rel (.add (.label "f") (.int64 4)))).prog ==
+      [callDir (.rel (.sub (.add (.label "f") (.int64 4)) .after_current_instruction))] &&
+    Kraken.X64.toATT (Frame.call (.rel (.add (.label "f") (.int64 4)))).prog == "call f+4")
+  check "body: compound relative rejected" !(Frame.call
+    (.rel (.sub (.label "f") (.label "g")))).ok
+  -- Relocation modifiers are rejected (the frame rules use the default resolver).
+  check "body: call f@PLT rejected" (!(Frame.call (.rel (.sym .plt "f"))).ok &&
+    !(Frame.call (.rel (.sub (.sym .plt "f") .after_current_instruction))).ok)
+  check "body: call *f@GOTPCREL(%rip) rejected" !(Frame.call (.mem
+    ⟨some .rip, none, .sub (.sym .got "f") .after_current_instruction, none⟩)).ok
+  check "body: call *8(%rax) ok" (Frame.call (.mem ⟨some (.reg .rax), none, .int64 8, none⟩)).ok
+  check "body: Frame.call prints call f" <|
+    let t := Kraken.X64.toATT (Frame.call (.rel (.label "helper"))).prog
+    (t.splitOn "call helper").length == 2 && (t.splitOn ".+").length == 1
   -- Linear-time items: a frame of 64 MiB (16384 probe steps) in well under a second.
   let huge : FrameConfig := { slots := [{ size := 2 ^ 26 }] }
   let t0 ← IO.monoMsNow
@@ -126,6 +160,45 @@ def frameTests : TestM Unit := do
     | .error _ => 0
   let t1 ← IO.monoMsNow
   check "items: 64 MiB frame" (n > 2 * 16384 && t1 - t0 < 5000) s!"{n} items, {t1 - t0} ms"
+  -- Linear-time landing-pad check: 200000 pads (each twice) and 200000 missing ones. Linear,
+  -- this is well under a second; the earlier per-pad scan, or any quadratic pass such as
+  -- `eraseDups` over the 400000 requested labels (about 8·10^10 comparisons), takes minutes.
+  -- `np` is read at run time (from a normally unset variable) so that the compiler cannot
+  -- evaluate the program, its pad index or the checks once, as closed terms, before the clock
+  -- starts; the variable can only raise it, so the workload is never below 200000 pads.
+  let np := max 200000 (((← IO.getEnv "LXA_TEST_PADS").bind String.toNat?).getD 0)
+  let padItems := (List.range np).flatMap fun k =>
+    [(Item.label s!".Lp{k}" : Item x86_64),
+     .kraken (.instr (Instr.regular .W64 .W64 .endbr64 false)),
+     .kraken (.instr (Instr.regular .W64 .W64 .ret false))]
+  let padP : Program x86_64 := { sections := [⟨.text, padItems⟩], symbols := [] }
+  let pads := (List.range np).map (s!".Lp{·}")
+  let missing := pads.map (· ++ "x")
+  -- Build the inputs before timing.
+  let pre := padItems.length + pads.length + missing.length
+  let t0 ← IO.monoMsNow
+  let e1 := (padP.checkLandingPads (pads ++ pads.reverse)).length
+  let e2 := (padP.checkLandingPads missing).length
+  let t1 ← IO.monoMsNow
+  check "landing pads: 200000 in linear time"
+    (pre == 5 * np && e1 == 0 && e2 == np && t1 - t0 < 5000) s!"{e1}, {e2}, {t1 - t0} ms"
+  -- An empty request costs nothing, however large the program: 100 empty requests on the
+  -- 200000-pad program, each building the pad index (about 100 ms) without the fast path. The
+  -- program differs in each round (a fresh label `.Lr{k}` in front) and the request is computed
+  -- from it (its first item's label, kept only if it is empty, which it never is), so neither
+  -- the call nor the index build can be shared across rounds, and nothing outside the test
+  -- changes the workload.
+  let t0 ← IO.monoMsNow
+  let mut e3 := 0
+  for k in List.range 100 do
+    let p : Program x86_64 :=
+      { sections := [⟨.text, (Item.label s!".Lr{k}" : Item x86_64) :: padItems⟩], symbols := [] }
+    let req := match p.sections.head?.bind (·.items.head?) with
+      | some (.kraken (.label l)) => if l.isEmpty then [l] else []
+      | _ => []
+    e3 := e3 + (p.checkLandingPads req).length
+  let t1 ← IO.monoMsNow
+  check "landing pads: empty request is free" (e3 == 0 && t1 - t0 < 500) s!"{e3}, {t1 - t0} ms"
   check "function: rejects" <|
     !isOk (function { dynamic := true, slots := [{ size := 8, log2Align := 5 }] } "f" { prog := [] })
   -- The exact red-zone extent: one 120-byte, 16-aligned slot fits below the entry %rsp.
@@ -150,16 +223,13 @@ def frameTests : TestM Unit := do
 
 end Frames
 
-def encodingTests : TestM Unit := do
-  for f in Encoding.byteFailures do check "encoding bytes" false f
-  for f in Encoding.edgeFailures do check "encoding edge cases" false f
-  for f in Encoding.classificationFailures .quick 1 do check "encoding classification" false f
-  for f in Encoding.roundTripFailures .quick 1 do check "encoding round trip" false f
-
 def main : IO UInt32 := do
-  let ((), failures) ← (cliTests *> frameTests *> encodingTests).run #[]
+  let ((), failures) ← (cliTests *> encodingTests *> frameTests).run #[]
   let ((), callFailures) ← CallTests.run.run #[]
-  let failures := failures ++ callFailures.map ({ name := ·, msg := "" })
+  let ((), builtinFailures) ← BuiltinTests.run_.run #[]
+  let ((), blockFailures) ← BlockTests.run.run #[]
+  let failures := failures ++
+    (callFailures ++ builtinFailures ++ blockFailures).map ({ name := ·, msg := "" })
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then

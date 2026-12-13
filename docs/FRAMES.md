@@ -277,7 +277,15 @@ it calls, and constrains every `call` executed:
   calls whose continuation no nested activation can reach. That is left for milestone 8. `ret_stepUntil` steps a `ret` under such a run.
 - A structured body is a `List BodyPart`. A `.seg p` part is label-closed code with no calls
   (`BodyPart.ok` checks both). A `.call target` part is a single `call`: `Frame.callLabel f`
-  for `call f`, `Frame.call target` in general. `calls_in_call_parts`: if every part is `ok`,
+  for `call f`, `Frame.call target` in general. The accepted targets are `normTarget`'s: a
+  direct call to a label (plus or minus an integer), anchored as `.rel (f -
+  after_current_instruction)` (`Frame.call` rewrites the old spelling `.rel f`), an integer
+  displacement, a register, or memory. `ok` rejects every other relative form (an already
+  relative displacement such as `f - before_current_instruction` is not re-anchored) and every
+  target with a relocation modifier (`f@PLT`, `*f@GOTPCREL(%rip)`): `TargetIs` and `call_rule`
+  evaluate the target under the default resolver, which resolves no modifier, so they could
+  not describe the linked PLT or GOT target. Calls through the PLT are linked code
+  (`Link.Runs`). `calls_in_call_parts`: if every part is `ok`,
   every `call` instruction of `bodyProg parts` is a call part.
 - `PartsSpec cfg e ra t W parts i l P M` chains the parts' specifications, with the parts at
   index `i` of `W` and `l` the layout `W` induces on `bodyProg parts`, threaded through to each

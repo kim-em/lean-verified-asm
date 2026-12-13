@@ -239,7 +239,10 @@ def avxOperation {w} : AvxOperation w → List (Ctx × ConstExpr)
   | .movups d m | .vmovups d m | .movaps d m | .vmovaps d m | .vmovdqa d m | .subps d m
   | .addps d m | .movdqu d m | .movdqa d m | .paddd d m | .pshufb d m | .vmovdqu d m
   | .sha256rnds2 d m | .sha256msg1 d m | .sha256msg2 d m | .vmovdqu32 d m | .vmovdqa32 d m
-  | .movapd d m | .movss d m | .movsd d m => avxRm d ++ avxRm m
+  | .movapd d m | .movss d m | .movsd d m
+  | .andps d m | .andpd d m | .andnps d m | .andnpd d m | .orps d m | .orpd d m
+  | .xorps d m | .xorpd d m | .pand d m | .pandn d m | .por d m | .pxor d m =>
+    avxRm d ++ avxRm m
   | .pshufd d m i | .palignr d m i | .pblendw d m i | .vprord d m i | .vpsrld d m i =>
     avxRm d ++ avxRm m ++ imm i
   | .vpaddd d m₁ m₂ | .vpshufb d m₁ m₂ | .vpermi2q d m₁ m₂ | .vpermi2d d m₁ m₂ =>

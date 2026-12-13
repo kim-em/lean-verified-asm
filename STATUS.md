@@ -13,7 +13,7 @@
 - `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
-  (`b20d11486`).
+  (`bc1dada04`).
   The structured program type with sections and symbols is below.
 - Program layer (milestone 4 part 1, PR #4), documented in `docs/ASM.md`:
   `LeanX86Asm.Program` (`Program x86_64`: sections of items over Kraken directives, a symbol
@@ -75,8 +75,12 @@
     calls), for any body with a guarded run (`GRun`) from the frame invariant to the frame
     invariant. Calls go through `call_rule`, against the callee's contract in the whole
     program up to the first state at the return address with the post-return `%rsp`
-    (`Returned`; not necessarily the first transfer back to the caller), with live slot contents `FrameInvS` carried across;
-    direct, register and memory-indirect targets are covered. Every `call` executed has
+    (`Returned`; not necessarily the first transfer back to the caller), with live slot
+    contents `FrameInvS` carried across; direct, register and memory-indirect targets are
+    covered; `BodyPart.ok` rejects targets with relocation modifiers (`f@PLT`,
+    `*f@GOTPCREL(%rip)`: the frame rules use the default resolver) and relative forms other
+    than `f - after_current_instruction` and integer displacements (`normTarget`). Every
+    `call` executed has
     `%rsp ≡ 0 (mod 16)`. `function_correct_calls` is the form for bodies built from
     call-free segments and calls (`PartsSpec`). `LeanX86Asm.Frame.CallExample` proves a
     procedure that spills its argument across a call to a local helper, one that calls
@@ -93,9 +97,155 @@
   `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`); forms and rejection rules in
   `docs/ENCODING.md`.
 
+## Milestone 6: remaining building blocks (branch `m6-blocks`)
+
+Every block is a Lean function returning a `Verified` fragment (label-closed) or a `Linked`
+fragment (refers to outside labels: tables, pool entries, case labels), with explicit
+clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/ASM.md`,
+"Building blocks". Kraken gaps found: `docs/KRAKEN.md`, "Kraken gaps found by milestone 6" (a summary and three sections).
+
+- **Block copy and set** (`import LeanX86Asm.Block.Spec`; see `docs/ASM.md`,
+  "Block.copy and Block.set"). `Block.copy : CopyArgs → Except String (Verified CopyGhost)`
+  and `Block.set : SetArgs → Except String (Verified SetGhost)` take a known size and
+  alignment between `disp(%base)` operands. Below `repThreshold` (default 128) they emit an
+  unrolled list of 8/4/2/1-byte moves through a scratch register (`moves`, proved to tile
+  `[0, n)` and, without misaligned accesses, to be naturally aligned). From the threshold up
+  they emit `rep movsq/movsb` or `rep stosq/stosb`. A set's fill is an immediate byte or a
+  register holding the byte replicated eight times. `CopyArgs.spec`/`SetArgs.spec` are proved
+  for both forms at every size below 2 GiB (the checked constructors accept the unrolled form up
+  to 4096 bytes, see below; larger sizes only with a threshold selecting rep): Kraken separation logic with source and
+  destination disjoint, DF clear as a precondition, the frame predicate `R` on the rest of
+  memory preserved (`R := Eq m` for byte-for-byte), and
+  `Clobbers.Agree` (scratch only, or `%rsi %rdi %rcx` (+`%rax` for a set); no flags). The
+  checked constructors reject register aliasing that breaks the code, and unrolled requests
+  above `maxUnrolled` (4096 bytes; the move list is built by non-tail recursion; no automatic
+  switch to rep: such a request is rejected unless its threshold already selects rep). Tests:
+  `lake test`
+  (`tests/BlockTests.lean`) and the GCC-linked harness `tests/blocks/run.sh` (every size 0 to
+  512 at every alignment 1 to 16 against `memcpy`/`memset`, with canaries and register, flag
+  and DF checks). 16-byte SSE moves are not used, and overlapping copies are outside the
+  contract.
+- **Jump tables, the constant pool and linked fragments** (`docs/ASM.md`, "Linked
+  fragments", "Jump.table", "Const.loadFloat and the constant pool"):
+  - **Proved.**
+    - `LeanX86Asm.Linked`: `Linked G`, building blocks that refer to labels outside themselves
+      (externs, out-of-line `DataBlock`s, label addresses from a `Resolves` hypothesis, memory
+      images as explicit `DataImage` conjuncts), with a contract at every position of every
+      unit (`Sub prog W i`), whose assertions see the layout the unit induces on the fragment,
+      linked against every symbol resolver; contracts require every encoded displacement to
+      fit at the fragment's actual addresses (`RipFits`, `AbsFits`); composition with
+      `Verified` fragments both ways at the induced layouts (`Verified.toLinked`,
+      `Linked.seqWith`/`seq`, `thenVerified`, `thenLinked`; a `Verified` fragment must be
+      `ResolverFree`, `rfl` per directive, and `step1_withResolver_of_free` lifts its runs to
+      every resolver). `Link.Runs.thenLinked` chains `Link.Runs` code and a linked fragment in
+      one execution (`Link.gotLoad_then_loadFloat`: a GOT load, then a pool load).
+    - `Jump.table` (absolute `.quad` table and `jmp *jt(,%idx,8)` for `nonPic`; relative `.long`
+      table and `lea`/`movslq`/`lea`/`jmp *%reg` for every code model; CET `off`/`notrack`/
+      `endbr`): `Jump.table_jumps`, the run reaches the indexed case label's address, memory and everything
+      outside the clobbers unchanged, for symbolic index and scratch registers and every table
+      length, with the `jmp`'s/`lea`'s displacement fitting as a precondition. The
+      bounds-checked `Jump.tableChecked` (`cmpq`/`jae` to a default): `Jump.checked_runs`.
+      Under `Cet.endbr` the cases are the fragment's `landingPads`, checked by
+      `Program.checkLandingPads` (`missingLandingPad`; linear, one index of the labels;
+      `lock endbr64` and labels in non-allocated sections are not pads; tested positively and negatively in
+      `tests/JumpTests.lean` and by the harness).
+    - `Const.loadFloat` (`movss`/`movsd .LCPn(%rip)`): `Const.loadFloatAt_loads`, low 32/64 bits
+      the pattern, the rest of 127:0 zero, 511:128 and every other register and memory unchanged,
+      for every legacy `%xmm` register and every constant, with the pool entry within the
+      `movss`/`movsd` displacement's range as a precondition. The pool (`Const.Pool`, mergeable
+      `.rodata.cst4`/`.rodata.cst8`): `Pool.intern_intern`, `labelOf?_intern_self`,
+      `labelOf?_intern`, `labelOf?_mem_sections`.
+  - **Tested only.**
+    - The CET properties: Kraken ignores `notrack` and treats `endbr64` as a no-op, so IBT
+      cannot be stated. `tests/jump-harness.sh` checks the IBT property note (objects and linked
+      outputs), `notrack` on every indirect `jmp`, and that every table entry of the linked
+      outputs lands on `endbr64` under `Cet.endbr`.
+    - The relative entries and the displacements fitting in 32 bits (`EntriesFit`, `CodeFits`,
+      `RipFits` are hypotheses of the contracts; the assembler and linker check them).
+    - Differential runs against GCC-compiled C switches (abs: `nonpic`; rel: `nonpic`, `pie`,
+      shared library; all CET modes) and bit-exact loads of special and random constants
+      against C (all three code models, with and without CET); deduplication by section sizes;
+      no `TEXTREL`; the absolute form fails to link with `-z text`.
+    - Bits 511:128 being preserved is proved, but not tested (the harness is SSE-only).
+    - `Const.zero` (`xorps %xmm, %xmm`; `LeanX86Asm/Const/Zero.lean`): `Const.zero_spec`, bits
+      127:0 cleared, 511:128 and everything else (flags included) unchanged, which is
+      `FloatConst.Loaded` for +0.0 at either width (`zero_loaded`); a closed, resolver-free
+      `Verified` fragment, linked by `Const.zeroLinked` (`Verified.toLinked`).
+      `Const.loadFloat` emits it for +0.0 and leaves the pool alone (`loadFloat_zero`;
+      -0.0 and everything else are pool loads, `loadFloat_pool`), with one contract for both
+      forms (`loadFloat_pre`, `loadFloat_post`, `loadFloat_clobbers`,
+      `loadFloat_fallsThrough`). The harness's +0.0 loads run as `xorps` and match C.
+  - **Deferred.**
+    - Distinct pool indices give distinct labels: not proved (no `Nat.toString` injectivity in
+      core); `Program.check` rejects duplicate labels.
+    - Proofs of the linked blocks are by hand-stepping, not `kstep` (Kraken cannot step a
+      symbolic register or position).
+- **Builtins and Select** (`import LeanX86Asm.Builtin.Spec`,
+  `LeanX86Asm.Select.Spec`; see `docs/ASM.md`, "Builtins" and "Select"):
+  - `Builtin.bswap` (16 bits by `rolw $8`, 32/64 by `bswap`), `Builtin.clz`/`ctz` (by
+    `lzcnt`/`tzcnt` under the `lzcnt`/`bmi1` features, else by `bsr`/`bsf` + `cmovz` with a
+    scratch register), 16/32/64 bits, defined result `w` at zero; `Builtin.trap` (`ud2`);
+    `Select.gpr` (`cmov<cc>`, 16/32/64 bits) and `Select.xmm` (a branch around `movaps`,
+    `%xmm0`–`%xmm15`), every condition code.
+  - Proved, for any registers, every width and condition code and every layout, as `Verified`
+    fragments with explicit clobbers: each computes the specified function (`BitVec.clz`/`ctz`,
+    the byte swap, the selected value, with the exact effect on the destination's upper bits)
+    and changes nothing outside its clobbers (`bswap_spec`, `clzBsr_spec`, `ctzBsf_spec`,
+    `clzLzcnt_spec`, `ctzTzcnt_spec`, `Select.gpr_spec`, `Select.xmm_spec`). `trap`: the step at
+    a `ud2` is the `#UD` fault, it has no successor, and the fragment has no fall-through
+    contract (`step_ud2`, `ud2_stuck`, `eventually_of_ud2`, `trap_no_fallthrough`); its
+    composable contract is terminal (`Builtin.Terminal`, `trapTerminal`, `Verified.seqTerminal`,
+    `Terminal.run_in`: the run reaches the `ud2`, where it faults). `clz`/`ctz` reject `%rsp` as
+    the baseline scratch register.
+  - `Builtin.fabs`/`fneg` (`LeanX86Asm/Builtin/Float.lean`), `float` and `double`: the mask
+    built in a scratch GPR (`movl`/`movq` of an immediate, `bswapq` for the 64-bit masks), moved
+    to a scratch `%xmm` (`movd`/`movq`) and applied with `andps`/`andpd`/`xorps`/`xorpd`. No
+    memory, labels or flags. Proved (`fabs_spec`, `fneg_spec`, for every register choice with
+    the vector scratch `≠` the destination): bits 127:0 of the destination become
+    `x &&& absMask` or `x ^^^ signMask`; the low lane loses or flips its sign bit
+    (`absValue_lane`, `negValue_lane`); bits 511:128 kept; only `tmp`, the scratch and the
+    destination change. The checked constructors reject `%rsp` and scratch = destination.
+  - `LeanX86Asm.Step`: lemmas stepping register-to-register instructions with symbolic
+    registers (including `movd`/`movq` into `%xmm` and the four SSE bitwise forms used), for
+    later blocks.
+  - Tested by `lake test` and `tests/builtins/run.sh` (GCC-linked: GCC's builtins, C ternaries
+    for every condition code, C's `fabsf`/`fabs` and negation on bit patterns including NaNs,
+    infinities, zeros and subnormals, `Const.zero`, preserved registers and flags, `SIGILL`).
+  - **Deferred** (Kraken gaps; `docs/KRAKEN.md`, "Kraken gaps found by milestone 6 (builtins
+    and select)"):
+    - `fmin`/`fmax` (C99 NaN and signed-zero handling) and the `uint32`/`uint64` ↔
+      `float`/`double` conversions: they need `minss`/`minsd`/`maxss`/`maxsd`,
+      `ucomiss`/`ucomisd`, `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, scalar
+      `addss`/`addsd`/`subsd`/`mulsd`, which are neither in Kraken's AST nor in the encoder and
+      printer (milestone 3's outstanding scalar SSE, waiting on kim-em/lean-x86-float#1). So
+      not even an unverified sequence can be emitted; they are deferred whole.
+- **PIC and interposition harness** (`tests/pic-harness.sh`,
+  `docs/ASM.md`, "Code models"): generated `pic` shared libraries (random own data, functions
+  and TLS of every binding, visibility and interposer; references to the executable, another
+  library, libc's `strlen` and `environ`, and undefined weak symbols) loaded from GCC `-no-pie`
+  and `-pie` executables and by `dlopen`, with lazy and eager binding. Every address, load,
+  call and TLS access agrees with C; default-visibility symbols are interposed by the
+  executable or an earlier library, protected and hidden ones are not; no `TEXTREL`; GOT
+  relocations exactly for the preemptible symbols. Tested only (the lowering theorems cover
+  the code itself). It found no code-model, checker or printer bug. Protected data cannot be
+  copy-relocated into a GCC executable, nor a protected function's address taken by a
+  `-no-pie` one: `ld` 2.41 rejects both, and the harness checks that it does.
+- **Milestone 6: deferred, in summary.**
+  - `fmin`/`fmax` and the unsigned integer ↔ float conversions (no scalar SSE arithmetic,
+    compares or conversions in Kraken or the encoder; kim-em/lean-x86-float#1). Not emitted
+    at all.
+  - The CET properties of `Jump.table` at run time (Kraken does not model IBT): tested only;
+    the landing pads' presence is checked (`Program.checkLandingPads`) but not part of the
+    contract. The 32-bit fit of relative entries and of the displacements is a hypothesis of
+    the contracts (the linker checks it).
+  - A syntactic criterion for `ResolverFree` (no `.sym` modifier implies resolver
+    independence) is not proved: it needs a case analysis of all of Kraken's instruction
+    semantics; `ResolverFree` is proved per directive by `rfl` instead.
+  - 16-byte SSE moves in `Block.copy`/`Block.set`; overlapping copies (outside the contract).
+
 ## Milestone 3: outstanding
 
-- Scalar SSE arithmetic, comparisons, conversions and bitwise operations: their encodings and
+- Scalar SSE arithmetic, comparisons and conversions: their encodings and
   oracle coverage wait on the Kraken semantics (kim-em/lean-x86-float#1). Milestone 3 stays
   open until they land; it lacks nothing else.
 - The full encode–resolve–decode inverse (`decodeList` of `f.resolve L pc` is
@@ -113,7 +263,6 @@
   both.
 - The CLI's own `Cli.CodeModel` is not yet tied to the program layer's `CodeModel` (the
   pipeline is milestone 7).
-
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
@@ -123,8 +272,9 @@
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`b20d11486`: `ConstExpr.sym` symbol modifiers,
-  the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`) of
+- Kraken is pinned to the `integration` branch (`bc1dada04`: `ConstExpr.sym` symbol modifiers,
+  the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE
+  bitwise operations) of
   `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
   (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
   `nopalign` (8); the checker rejects those forms.
@@ -156,8 +306,8 @@
   register aliasing the `va_list` or save-area base.
 
 - The milestone-5 acceptance test's unwind part (intermediate CFI rows of the variadic
-  functions) is not covered yet: it is wired in when the shared frame emitter (`m5-frames`)
-  lands.
+  functions) is not covered yet. Both the classifier and the frame emitter are now on this
+  branch; wiring the frame emitter into the calls harness is still to do.
 
 - The CLI interface is `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...]
   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; the JSON program format is

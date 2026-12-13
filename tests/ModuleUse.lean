@@ -7,6 +7,7 @@ module
 public import LeanX86Asm.Feasibility.Frame
 public import LeanX86Asm.Feasibility.JumpTable
 public import LeanX86Asm.Feasibility.ConstPool
+public import LeanX86Asm.Select.Spec
 import Kraken.X64.Parser
 meta import Kraken.X64.PrintATT
 meta import LeanX86Asm.Feasibility.JumpTable
@@ -50,3 +51,11 @@ example : ConstPool.isLegacyXmm .mm16 = false := by decide
 -- The printed constant-pool load uses legacy `movsd`.
 #guard toATT (ConstPool.constLoad ⟨.mm15, rfl⟩ 42) ==
   "start:\nmovsd .LC0(%rip), %xmm15\njmp done\n.LC0:\n.quad 42\ndone:"
+
+-- The builtins' and Select's postconditions unfold downstream.
+example (s s' : MachineData) (h : LeanX86Asm.Builtin.Result .w64 .rax 0 s s') :
+    s'.dmem = s.dmem := by
+  simp only [LeanX86Asm.Builtin.Result] at h; exact h.2
+example (s : MachineData) (h : CondCode.z.interp s.status = false) :
+    LeanX86Asm.Select.xmmValue .z .mm1 .mm2 s = s.zmms.get512 .mm1 := by
+  simp [LeanX86Asm.Select.xmmValue, h]

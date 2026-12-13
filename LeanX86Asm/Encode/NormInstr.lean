@@ -84,6 +84,8 @@ inductive SseMov where
 /-- Legacy SSE/SSE2 packed operations `xmm, xmm/m128`. -/
 inductive SseOp where
   | addps | subps | paddd
+  | andps | andpd | andnps | andnpd | orps | orpd | xorps | xorpd
+  | pand | pandn | por | pxor
   deriving DecidableEq, Repr, Inhabited
 
 /-- Normalised mnemonics. -/

@@ -1,6 +1,6 @@
 name = "lean-x86-64-asm"
 version = "0.1.0"
-defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests"]
+defaultTargets = ["LeanX86Asm", "lean-x86asm", "ModuleUse", "ProgramTests", "LinkTests", "JumpTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -39,7 +39,7 @@ globs = ["AuditFixture.Good"]
 [[require]]
 name = "Kraken"
 git = "https://github.com/kim-em/kraken.git"
-rev = "b20d11486cdf6d99aa35d95b69d41e90d2d63a5f"
+rev = "bc1dada046d81b64b6116ee1ff94e65548d54ac9"
 
 [[lean_lib]]
 name = "ModuleUse"
@@ -83,7 +83,40 @@ name = "link-oracle"
 root = "LinkOracle"
 srcDir = "tests"
 
+[[lean_lib]]
+name = "BuiltinTests"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "BlockTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "frames-gen"
 root = "FramesGen"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "pic-harness"
+root = "PicHarness"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "builtins-gen"
+root = "BuiltinsGen"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "blocks-gen"
+root = "BlockGen"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "JumpTests"
+srcDir = "tests"
+globs = ["JumpSample", "JumpTests"]
+
+[[lean_exe]]
+name = "jump-harness"
+root = "JumpHarness"
 srcDir = "tests"

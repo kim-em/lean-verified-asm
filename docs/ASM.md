@@ -710,6 +710,69 @@ status 1 reporting only guard failures, and as surviving only when the build suc
 another exit status, any other error, or a failing unmutated build is a build failure, which
 also fails the script.
 
+**PIC and interposition harness.** `tests/pic-harness.sh [quick|long] [SEED]` (generator
+`tests/PicHarness.lean`) tests generated shared libraries against GCC-compiled code. Per
+variant it generates `libgen.so` with the program layer under `pic` (every reference through
+`CodeModel.dataAddr`, `dataLoad`, `funcAddr`, `call` and `tlsAddr`; the program passes
+`Program.check` and `Program.checkLink .pic`). The library defines *own* symbols: data,
+functions and thread-local data, each global or weak, of default, protected or hidden
+visibility, and interposed by nobody, by the executable, by `libint.so` (a C library loaded
+before `libgen.so`) or by both. For each own symbol it has accessor functions that take its
+address, load it, call it or compute its thread-local address. It also refers to the
+executable's and another C library's (`liboth.so`, a `DT_NEEDED` of `libgen.so`) data,
+functions and thread-local data, to libc's `strlen` (called on a string in the library's
+`.rodata`, and its address taken) and `environ`, and to undefined weak data and functions,
+hidden or default, that are absent or defined in the executable or in `liboth.so`. A writable
+table `lx_ptrs` holds an absolute 64-bit word (a dynamic relocation) for each data and function
+symbol. Variant 0 has every combination of kind, binding, visibility and interposer (72 own
+symbols) and every kind of weak reference; the others are random (seeded). Quick mode, in CI,
+runs variant 0 and 5 random variants; long mode, nightly, runs 60 random ones.
+
+All libraries are linked with `-Wl,-z,text`. `main.c` is built three ways: a `-fno-pie
+-no-pie` and a `-fPIE -pie` executable linked against `libint.so`, `libgen.so` and `liboth.so`
+in that order, and a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`
+(`RTLD_LAZY`, local, so that `LD_BIND_NOW` decides its binding too). Each runs with lazy and
+with eager (`LD_BIND_NOW`) binding. In the `dlopen` PIE a probe checks which one happened:
+`libgen.so` also contains `lx_lazy_probe`, which calls the preemptible `lx_late` through its
+PLT; the program `dlopen`s `liblate.so`, which defines `lx_late` too, with `RTLD_GLOBAL` before
+the first call, so a lazily bound slot reaches `liblate.so`'s definition and an eagerly bound
+one the library's own (each run is told which to expect; forcing eager binding in the lazy
+run, by `RTLD_NOW` or `LD_BIND_NOW`, fails it). The checks:
+
+* no output has `TEXTREL` (`readelf -d`), and the executables need `libint.so` before
+  `libgen.so`;
+* `libgen.so` has a GOT or PLT relocation (`R_X86_64_GLOB_DAT`, `JUMP_SLOT`, `DTPMOD64`)
+  against each preemptible own symbol, and none against a protected or hidden one;
+* a default-visibility own symbol: what the library's loads, calls and TLS accesses see is the
+  interposer's (the executable's before `libint.so`'s) when there is one, and otherwise the
+  library's definition. The address the library computes is the address C computes, `&s`, also
+  when `&s` is a copy relocation or a canonical PLT entry in the `-no-pie` executable (in the
+  `dlopen` build, `dlsym`). The function-pointer call and the `lx_ptrs` word agree;
+* a protected or hidden own symbol: the library's own accesses see its own definition even when
+  the executable or `libint.so` defines the name, and its address differs from the interposer's
+  `&s`. Without an interposer, `dlsym` finds a protected symbol at the library's address and
+  no hidden one. A C call `s()` reaches the first definition in the global scope;
+* stores through the library's address are seen by its loads and, where they are the same
+  object, by C;
+* external references: the library's addresses, loads, calls and TLS addresses equal C's
+  `&x`, `x`, `x()`; `strlen` returns the length, and its address is C's `&strlen`;
+* undefined weak symbols: the address is 0 when absent (for the GOT slot and the `lx_ptrs`
+  word), and otherwise the definition's address and value.
+
+**Protected symbols and executables.** An executable that refers directly to protected data of
+a shared library needs a copy relocation, and one that takes the address of a protected function
+in position-dependent code needs a canonical PLT entry; the library's own direct references
+(the code model's, since protected symbols are not preemptible) would miss both. GNU `ld` 2.41
+rejects such links ("copy relocation against non-copyable protected symbol", "non-canonical
+reference to canonical protected function"), also for a library built by GCC 11 (which reaches
+protected data through the GOT). The harness checks that such an executable (`prot-data.c`,
+`prot-fn.c`) either fails to link with one of these messages or runs with agreeing addresses.
+A `-fPIE` executable taking a protected function's address uses its GOT slot and links. With
+older linkers that accept the copy relocation, accesses would silently diverge: export data as
+protected only to code that reaches it through the GOT. `ld` also keeps a symbolic
+`R_X86_64_64` (not `R_X86_64_RELATIVE`) for an absolute data word against a protected symbol;
+the loader binds it to the library's definition, which the harness checks.
+
 ## Link model
 
 `LeanX86Asm/Link/` models what linking and loading decide, and proves the lowering and range
@@ -822,8 +885,555 @@ are no `R_X86_64_32S` relocations under `pie` or `pic`, and every PC-relative fi
 
 ## Frames
 
-TODO (milestone 5): `FrameConfig`, `Frame.layout`, the red zone, `Frame.enter`/`Frame.leave`,
-the frame invariant, CFI generation, the dynamic area and the stack protector.
+Frames (`FrameConfig`, `Frame.layout`, the red zone, `Frame.enter`/`Frame.leave`, the frame
+invariant, CFI, the dynamic area) are specified in [`FRAMES.md`](FRAMES.md), and the calling
+convention (`Call.classify`, varargs) in [`CALLS.md`](CALLS.md). The stack protector is
+milestone 11.
+
+## Building blocks
+
+Each building block is a `Verified G` fragment (`LeanX86Asm/Verified.lean`): Kraken directives,
+CFI, explicit `Clobbers`, and a contract proved as a Kraken `FragmentSpec` for every layout.
+The contract's postcondition comes with `Clobbers.Agree c s s'`: every general-purpose
+register, vector register (whole `%zmm`), the status flags and DF not named in `c` are as
+before, and so are the `%fs`/`%gs` bases.
+
+A block that refers to labels outside itself (a jump table in `.rodata`, a constant-pool entry
+in `.rodata.cst*`, the case labels a dispatch jumps to) is a `Linked G` fragment instead
+(`LeanX86Asm/Linked.lean`, "Linked fragments" below): its contract holds at every position of
+every link unit that resolves those labels, with the table or pool bytes an explicit
+memory-image conjunct of the precondition. Fragments compose with `Verified.seq` and, for
+linked ones, `Linked.seq`, `Verified.thenLinked` and `Linked.thenVerified`.
+
+Blocks in this section: `Block.copy`/`Block.set`, `Jump.table`, `Const.loadFloat` and the
+constant pool, `Const.zero`, the builtins (`bswap`, `clz`, `ctz`, `trap`, `fabs`, `fneg`) and
+`Select`. Not available yet: `fmin`, `fmax` and the unsigned integer/floating-point
+conversions, which need scalar SSE instructions Kraken lacks (`STATUS.md`, milestone 6). When
+floating-point arithmetic blocks arrive, their theorems assume the default environment (round
+to nearest even, exceptions masked, no DAZ or FTZ), as Kraken has no MXCSR state; `fabs`,
+`fneg` and the loads are bit operations, which MXCSR does not affect.
+
+### Builtins
+
+`import LeanX86Asm.Builtin.Spec` (code in `LeanX86Asm.Builtin`). Integer builtins on
+general-purpose registers at width `w : OpWidth` (`.w16`, `.w32`, `.w64`; `cmov`, the bit scans
+and the counts have no 8-bit form), and `trap`.
+
+```lean
+Builtin.bswap    (w : OpWidth) (r : Reg64) : Verified Unit
+Builtin.clz      (lzcnt : Bool) (w : OpWidth) (dst src tmp : Reg64) : Except String (Verified Unit)
+Builtin.ctz      (bmi1 : Bool)  (w : OpWidth) (dst src tmp : Reg64) : Except String (Verified Unit)
+Builtin.clzLzcnt (w) (dst src)            Builtin.clzBsr (w) (dst src tmp) (h : tmp ≠ dst)
+Builtin.ctzTzcnt (w) (dst src)            Builtin.ctzBsf (w) (dst src tmp) (h : tmp ≠ dst)
+Builtin.trap     : Fragment
+Builtin.trapTerminal (G : Type) : Builtin.Terminal G
+```
+
+`clz`/`ctz` pick the one-instruction form when the feature is enabled (pass whether
+`Feature.lzcnt`/`Feature.bmi1` is in the compilation's feature set: on a CPU without it,
+`lzcnt`/`tzcnt` silently execute as `bsr`/`bsf`), else the baseline form, and fail (`.error`)
+if the baseline form's scratch register is the destination or `%rsp` (the unconditional
+`movl` to the scratch register would destroy the stack pointer).
+
+**Common contract.** The ghost is `Unit`, the precondition `True` (no memory is accessed;
+`%rsp` is not special, but using it as `dst` or `tmp` is the caller's problem). The
+postcondition is `Builtin.Result w dst v s s'`:
+
+* `s'.regs.get64 dst = mergeLow w (s.regs.get64 dst) v`: `dst` is written as a `w`-bit
+  register: at 64 bits it is `v`; at 32 bits `v` zero-extended (bits 63:32 cleared); at 16 bits
+  bits 63:16 keep their value from before the block;
+* memory is unchanged (`s'.dmem = s.dmem`);
+
+plus `Clobbers.Agree` for the clobbers below. `lowBits w x` is the low `w` bits of `x`.
+
+| Block | Code | `v` (the result's low `w` bits) | Clobbers | Theorem |
+|---|---|---|---|---|
+| `bswap .w16 r` | `rolw $8, %r16` | `byteSwap .w16 (lowBits w r)` | `r`, flags | `bswap_spec` |
+| `bswap .w32/.w64 r` | `bswap %r` | `byteSwap w (lowBits w r)` | `r` (flags unchanged) | `bswap_spec` |
+| `clzLzcnt w dst src` | `lzcnt %src, %dst` | `(lowBits w src).clz` | `dst`, flags | `clzLzcnt_spec` |
+| `ctzTzcnt w dst src` | `tzcnt %src, %dst` | `(lowBits w src).ctz` | `dst`, flags | `ctzTzcnt_spec` |
+| `clzBsr w dst src tmp` | `bsr %src, %dst; movl $(2w-1), %tmp32; cmovz %tmp, %dst; xor $(w-1), %dst` | `(lowBits w src).clz` | `dst`, `tmp`, flags | `clzBsr_spec` |
+| `ctzBsf w dst src tmp` | `bsf %src, %dst; movl $w, %tmp32; cmovz %tmp, %dst` | `(lowBits w src).ctz` | `dst`, `tmp`, flags | `ctzBsf_spec` |
+
+(`src`, `r` and so on stand for the registers' values before the block.)
+
+* `byteSwap w x` reverses the bytes of `x` (`__builtin_bswap16/32/64`). Kraken's 16-bit `bswap`
+  is undefined, as in the SDM, so 16 bits use a rotate. `rolw $8` sets CF to bit 0 of the
+  result and leaves OF undefined (SF, ZF, AF and PF are unchanged, but the contract clobbers all
+  the status flags).
+* `BitVec.clz`/`BitVec.ctz` (Lean core) are the leading/trailing zero counts with **the operand
+  width `w` at zero** (`BitVec.clz_def`, `BitVec.ctz_zero`); GCC's `__builtin_clz`/`ctz` are
+  undefined there.
+* **Aliasing.** `src` may equal `dst` and, in the baseline forms, `tmp` (it is read first);
+  `tmp` must differ from `dst` (the `h` argument), and `clz`/`ctz` reject `tmp = %rsp`. `tmp`
+  is unused (and unchanged) in the `lzcnt`/`tzcnt` forms.
+* **Features.** `lzcnt` needs `Feature.lzcnt` and `tzcnt` needs `Feature.bmi1`; the checker
+  rejects them otherwise (`featureDisabled`). The baseline forms need none.
+* **The baseline forms at zero.** `bsr`/`bsf` set ZF exactly when the source is zero; `movl`
+  does not change the flags, so `cmovz` copies the scratch register (`2w - 1` for clz, then
+  `xor (w - 1)` gives `w`; `w` for ctz). At 32 and 64 bits the result does not depend on what
+  `bsr`/`bsf` leave in `dst` at zero (the SDM: undefined; Kraken: unchanged), since `cmovz`
+  writes all of it; at 16 bits `cmovz` writes only bits 15:0, and the proof uses Kraken's
+  "unchanged" for bits 63:16.
+
+**`trap`** is `ud2`. It has no fall-through, so no `Verified` contract: its theorems are
+`step_ud2` (the step at a `ud2`, at any index of any program, is Kraken's `#UD` fault,
+`Effects.invalid_opcode`, behind the execute-permission check), `ud2_stuck` (so it has no
+successor state in the step relation), `eventually_of_ud2` (a run at a `ud2` has ended:
+anything it eventually reaches holds there) and `trap_no_fallthrough` (no `FragmentSpec` of
+the trap has a satisfiable precondition). Its clobbers are empty: nothing changes before the
+fault. On Linux the fault is delivered as `SIGILL`.
+
+Its composable contract is a **terminal** one. `Builtin.Terminal G` is a fragment (label-closed,
+with clobbers) whose contract says that from `pre`, the run reaches a `ud2` of the fragment
+(`AtUd2 prog st`: `pc` is the address of a `ud2` directive), in a state related to the initial
+one by `post` and agreeing outside the clobbers. At such a state the next step is the `#UD`
+fault (`AtUd2.faults`) and there is no successor (`AtUd2.stuck`). `trapTerminal G` is `trap`
+with precondition `True` and `post s s' := s' = s`. Terminal fragments compose:
+
+* `Verified.seqTerminal a t h`: a `Verified` fragment followed by a terminal one (with `h`, the
+  first's postcondition gives the second's precondition at the induced layouts) is terminal;
+* `Terminal.run_in t (hsub : Sub t.prog W i)`: inside any program `W` that contains `t` at
+  index `i` (at the induced layout; `LeanX86Asm.Guarded`), a run of `W` from `t`'s start reaches
+  a `ud2` of `W`. This is the form for a trapping arm reached by a jump, such as a bounds check's
+  `ja .Ltrap` (`AtUd2.sub` transports the `ud2` along `Sub`).
+
+**Not provided yet** (see `STATUS.md`): `fmin`/`fmax` and the conversions between
+`uint32`/`uint64` and `float`/`double` need scalar SSE arithmetic, comparisons and
+conversions, which neither Kraken nor the encoder has (kim-em/lean-x86-float#1).
+
+### `fabs` and `fneg`
+
+`import LeanX86Asm.Builtin.Float`. The sign-bit operations on the `float` (`.f32`) or `double`
+(`.f64`) in the low lane of `%xmm{dst}`:
+
+```lean
+Builtin.fabs (fw : FloatWidth) (dst : LegacyXmm) (tmp : Reg64) (scr : LegacyXmm) :
+  Except String (Verified Unit)
+Builtin.fneg (fw : FloatWidth) (dst : LegacyXmm) (tmp : Reg64) (scr : LegacyXmm) :
+  Except String (Verified Unit)
+```
+
+The mask is built in the general-purpose scratch `tmp`, moved to the vector scratch `scr` and
+applied with a legacy SSE bitwise operation, so the fragment is closed (no constant pool, no
+labels, no memory) and changes no flags:
+
+| Block | Code |
+|---|---|
+| `fabs .f32` | `movl $0x7fffffff, %tmp32; movd %tmp32, %scr; andps %scr, %dst` |
+| `fneg .f32` | `movl $-0x80000000, %tmp32; movd %tmp32, %scr; xorps %scr, %dst` |
+| `fabs .f64` | `movq $-129, %tmp; bswapq %tmp; movq %tmp, %scr; andpd %scr, %dst` |
+| `fneg .f64` | `movl $0x80, %tmp32; bswapq %tmp; movq %tmp, %scr; xorpd %scr, %dst` |
+
+The 64-bit masks are byte swaps of short immediates (`0xffffffffffffff7f` swaps to
+`0x7fffffffffffffff`, `0x80` to `0x8000000000000000`), so there is no 10-byte `movabs`.
+GCC uses a 16-byte constant-pool mask and `andps`/`xorps` with a memory operand instead, which
+must be 16-byte aligned (`#GP` otherwise; Kraken checks this); the register form needs no
+alignment, no `.rodata` and no relocation.
+
+**Contracts** (`fabs_spec`, `fneg_spec`; `fabsVerified`, `fnegVerified` for a proof `scr ≠ dst`),
+for both widths and every choice of registers with `scr ≠ dst`:
+
+* `fabs`: `%zmm{dst}` becomes `absValue fw old = old.replaceLow (old[127:0] &&& absMask)`, with
+  `absMask` `0x7fffffff` or `0x7fffffffffffffff` zero-extended to 128 bits. The low lane loses
+  its sign bit and keeps its other bits (`absValue_lane`); the rest of bits 127:0 is cleared,
+  as with GCC's 16-byte mask.
+* `fneg`: `%zmm{dst}` becomes `negValue fw old = old.replaceLow (old[127:0] ^^^ signMask)`. The
+  low lane's sign bit flips (`negValue_lane`); the rest of bits 127:0 is kept.
+* Bits 511:128 of `%zmm{dst}` are kept (`absValue_hi`, `negValue_hi`; legacy SSE).
+* Memory is unchanged, and so is everything outside `floatClobbers dst tmp scr = { gprs := [tmp],
+  vecs := [scr, dst] }`: the flags, DF and the segment bases included.
+
+These are exact bit operations on every input: `fabs` of a NaN is the NaN with the sign
+cleared, and `fneg` flips the sign of NaNs, infinities and zeros, as C's `fabs`/`fabsf` and
+unary `-` do (GCC compiles them to the same `andps`/`xorps`). The constructors reject
+`tmp = %rsp` and `scr = dst` (with `scr = dst`, `andps %x, %x` would leave `%x` unchanged).
+The harness (`tests/builtins/run.sh`) compares both against C on edge patterns (zeros,
+infinities, quiet and signalling NaNs of both signs, subnormals, extremes) and random ones,
+including the upper half of `%xmm{dst}` and every other register and the flags.
+
+### `Const.zero`
+
+`import LeanX86Asm.Const.Zero`. `Const.zero (dst : LegacyXmm) : Verified Unit` is
+`xorps %xmm{dst}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become zero, which is +0.0 as a
+`float` and as a `double`, and bits 511:128 and everything else, the flags included, are
+unchanged (`zero_spec`; clobbers `{ vecs := [dst] }`). It is resolver-free
+(`zeroProg_resolverFree`, by `rfl`), so `Const.zeroLinked dst = (zero dst).toLinked _` is the
+same contract linked against every resolver at every position of every unit. `Const.loadFloat`
+emits it for +0.0 (`Const.isPosZero`; not -0.0), where its result is `FloatConst.Loaded`
+(`Const.zero_loaded`). It needs neither the pool nor a scratch register (unlike `xorl %eax, %eax; movd %eax, %xmm0`,
+which also clobbers the flags).
+
+### Select
+
+`import LeanX86Asm.Select.Spec` (code in `LeanX86Asm.Select`). A conditional move on the flags
+as they are before the block, for every condition code `cc : CondCode`.
+
+```lean
+Select.gpr (cc : CondCode) (w : OpWidth) (dst src : Reg64) : Verified Unit
+Select.xmm (cc : CondCode) (dst src : LegacyXmm) (skip : Kraken.Label) : Verified Unit
+```
+
+**`Select.gpr cc w dst src`** is `cmov<cc> %src, %dst` at width `w` (16, 32 or 64 bits). The
+postcondition is `Result w dst (gprValue cc w dst src s) s s'` with
+
+    gprValue = if cc.interp s.status then lowBits w src else lowBits w dst
+
+so `dst` is written as a `w`-bit register *whether or not the condition holds*: at 32 bits
+bits 63:32 of `dst` are cleared even when it fails, at 16 bits they are kept. Clobbers: `dst`
+only; the flags are unchanged. `dst = src` is allowed. There is no 8-bit `cmov`: select bytes
+with the 16- or 32-bit form (the low byte of the result is the selected byte).
+
+**`Select.xmm cc dst src skip`** is
+
+    j<!cc> skip
+    movaps %xmm{src}, %xmm{dst}
+    skip:
+
+since Kraken has no SSE blend. `skip` must be a fresh local label (it is defined by the
+fragment, so the fragment is label-closed; the program checker rejects a label defined twice).
+Postcondition: `s'.zmms.get512 dst = xmmValue cc dst src s` and memory unchanged, where
+`xmmValue` is, if `cc` holds, `%zmm{dst}` with bits 127:0 replaced by bits 127:0 of
+`%xmm{src}`, and otherwise `%zmm{dst}` unchanged: `movaps` copies all 128 bits (both `double`
+lanes, all four `float` lanes), and, being legacy SSE, keeps bits 511:128 of `%zmm{dst}`.
+Clobbers: `%zmm{dst}` only; the flags are unchanged. Only `%xmm0`–`%xmm15` (`LegacyXmm`: no EVEX
+encodings). It branches, so it is not constant-time.
+
+Theorems: `Select.gpr_spec`, `Select.xmm_spec`, and `CondCode.negate_interp` (`cc.negate`
+holds exactly when `cc` does not). They hold for symbolic condition codes and registers (no
+case split on either): the proofs step the instructions with `LeanX86Asm.Step`, which describes
+each instruction's next state through `Reg64s.set64` and `mergeLow`.
+
+**Tests** (both blocks): `lake test` (printed forms, feature gating, runs in Kraken's
+semantics) and `tests/builtins/run.sh`, linked with GCC: every builtin against GCC's builtins
+(and the defined result at zero) on edge and random values at every width, `Select` against C
+ternaries for every condition code with the flags set by the trampoline or by a `cmp` of two
+values, every register outside the clobbers (all general-purpose and `xmm` registers) and the
+unclobbered flags preserved, `trap` raising `SIGILL`.
+
+### Block.copy and Block.set
+
+`LeanX86Asm.Block.Code` (code) and `LeanX86Asm.Block.Spec` (contracts). `Block.copy` copies
+`n` bytes between two memory operands; `Block.set` fills `n` bytes with one byte value. Both
+take a request and return `Except String (Verified G)`: an error lists every reason the
+request is rejected.
+
+```lean
+structure Addr where base : Reg64; disp : Int := 0          -- disp(%base)
+inductive Fill | imm (b : UInt8) | reg (r : Reg64)
+structure CopyArgs where
+  n : Nat; align : Nat := 1; src : Addr; dst : Addr
+  scratch : Reg64 := .rax; repThreshold : Nat := 128; misaligned : Bool := true
+structure SetArgs where
+  n : Nat; align : Nat := 1; dst : Addr; fill : Fill
+  scratch : Reg64 := .rax; repThreshold : Nat := 128; misaligned : Bool := true
+def Block.copy (a : CopyArgs) : Except String (Verified CopyGhost)
+def Block.set (a : SetArgs) : Except String (Verified SetGhost)
+```
+
+`align` is the known common alignment of the operand addresses. It matters only when
+`misaligned` is false.
+
+**Forms.** Sizes below `repThreshold` use the unrolled form. Larger sizes use the rep form.
+
+* Unrolled. The move list `moves n align misaligned : List (Nat × Width)` gives offsets and
+  widths in increasing order. `moves_tiles` proves it tiles `[0, n)`. Each move takes the
+  widest of 8, 4, 2 and 1 bytes that fits in what is left. When `misaligned` is false, the
+  width must also divide `align` and the offset, so every access is naturally aligned
+  (`moves_aligned`). For example, 15 bytes are moved as 8, 4, 2 and 1 bytes. A copy is
+  `mov sd+o(%src), %scratch` followed by `mov %scratch, dd+o(%dst)` per move. A set is one
+  store per move, from the fill register or, for an immediate, from the scratch register,
+  loaded first with `movq $(0x0101010101010101 * b), %scratch` (GNU `as` encodes it as
+  `movabs`). `n = 0` emits nothing.
+* Rep. `leaq sd(%src), %rsi` and `leaq dd(%dst), %rdi` come first. Each is omitted when the
+  operand is already `0(%rsi)` or `0(%rdi)`. Then come `movl $(n/8), %ecx; rep movsq` and
+  `movl $(n%8), %ecx; rep movsb`, each pair omitted when its count is 0. A set loads the
+  replicated fill into `%rax` (`movq %fill, %rax` unless the fill is already in `%rax`, or
+  `movq $imm64` for an immediate), then uses `rep stosq`/`rep stosb`.
+
+**Fill.** `Fill.reg r` requires `r` to hold the byte replicated eight times (`rep8 b`,
+`rep8_eq : rep8 b = b * 0x0101010101010101`), and the contract's precondition says so
+(`Fill.Holds`). The block does not do the replication. A caller holding a single byte
+multiplies it by `0x0101010101010101` (or uses an immediate fill).
+
+**Clobbers.** The unrolled copy clobbers `[scratch]`. The unrolled set clobbers `[scratch]`
+with an immediate fill and nothing with a register fill. The rep copy clobbers
+`[%rsi, %rdi, %rcx]` and the rep set `[%rdi, %rcx, %rax]`. No form touches the status flags
+or DF.
+
+**Rejected requests** (`CopyArgs.errors`, `SetArgs.errors`):
+
+* `align = 0`, `n ≥ 2^31`, or a displacement `disp + o` (for `o ≤ n`) outside the signed
+  32-bit range;
+* unrolled forms: a scratch register that is `%rsp` or the base register of an operand (for a
+  set, only with an immediate fill, since a register fill uses no scratch register);
+* unrolled forms of more than `maxUnrolled` = 4096 bytes (possible only with `repThreshold`
+  raised above 4096): the move and instruction lists are built by non-tail recursion, one stack
+  frame per move, so a much larger unrolled request could exhaust the stack while the program
+  is built. The limit does not switch forms (`useRep` depends only on `repThreshold`): a request
+  above 4096 bytes is accepted only if its threshold already selects the rep form, and is
+  otherwise rejected (e.g. 4097 bytes with `repThreshold := 8192`); an accepted unrolled request
+  is at most 4096 bytes (`CopyArgs.ok_unrolled_le`, `SetArgs.ok_unrolled_le`);
+* rep copy: a destination based on `%rsi` when the source setup writes `%rsi` (that is, the
+  source is not `0(%rsi)`);
+* rep set: a fill in `%rdi` when the destination setup writes `%rdi`.
+
+**Allowed register aliasing** (all accepted, and the unit tests and the harness run each
+case):
+
+* the source and destination share a base register (different displacements);
+* the scratch register is `%rsi`, `%rdi`, `%rcx`, or any other register except the bases and
+  `%rsp`;
+* a rep copy with the source based on `%rdi` or `%rcx`, or with the destination based on
+  `%rsi` when the source is `0(%rsi)`;
+* a rep set whose fill is in `%rax`, `%rcx` or `%rsi` (or in `%rdi` when the destination is
+  `0(%rdi)`), or whose destination is based on `%rax` or `%rcx`;
+* a set whose fill register is its destination's base register. It is accepted because the
+  code is correct; the precondition then requires the address (base plus displacement) to be
+  computed from the fill pattern. The harness runs it into a low arena the driver maps at a
+  fixed address (`fillIsBase`), with fill 0 (the register 0, the displacement the absolute
+  address) and with fill `0xff` (the register all ones, the displacement one more);
+* an operand based on `%rsp` (`-16(%rsp)`; in the unit tests).
+
+**Contracts** (`CopyArgs.spec`, `SetArgs.spec`; proved for both forms, every size below
+`2^31`, every alignment, every accepted register assignment and every layout):
+
+```lean
+structure CopyGhost where bs : List UInt8; R : Mem → Prop
+def CopyArgs.pre (g) (s) := s.df = false ∧ g.bs.length = a.n ∧
+  (s.dmem =⋆ Eq (g.bs.At (a.src.val s)) ⋆ Owned a.n (a.dst.val s) ⋆ g.R)
+def CopyArgs.post (g) (s s') :=
+  s'.dmem =⋆ Eq (g.bs.At (a.src.val s)) ⋆ Eq (g.bs.At (a.dst.val s)) ⋆ g.R
+theorem CopyArgs.spec (h : a.ok = true) [WellFormedLayout a.prog] (g : CopyGhost) :
+    FragmentSpec a.prog (a.pre g) (fun s s' => a.post g s s' ∧ a.clobbers.Agree s s')
+
+structure SetGhost where b : UInt8; R : Mem → Prop
+def SetArgs.pre (g) (s) := s.df = false ∧ a.fill.Holds g.b s ∧
+  (s.dmem =⋆ Owned a.n (a.dst.val s) ⋆ g.R)
+def SetArgs.post (g) (s s') := s'.dmem =⋆ Eq ((List.replicate a.n g.b).At (a.dst.val s)) ⋆ g.R
+theorem SetArgs.spec (h : a.ok = true) [WellFormedLayout a.prog] (g : SetGhost) :
+    FragmentSpec a.prog (a.pre g) (fun s s' => a.post g s s' ∧ a.clobbers.Agree s s')
+```
+
+`Addr.val a s` is `%base + disp` in `s`. The separating conjunction makes the source and
+destination disjoint, so overlapping copies (`memmove`) are outside the contract. Adjacent
+operands are fine and the harness runs them. The DF-clear precondition holds at every call
+and return under the System V ABI. Memory outside the operands satisfies the same frame
+predicate `R` before and after (the contracts preserve `R`; they do not by themselves equate
+the two memory fragments, e.g. `R := fun _ => True` says nothing about their contents). A
+caller states byte-for-byte preservation by instantiating `R` with equality to a concrete
+fragment (`R := Eq m`). `Clobbers.Agree` says every register outside the clobbers, the flags and DF are unchanged.
+
+**Tests.** The unit tests (`tests/BlockTests.lean`) cover the move lists and their tiling for
+every `n < 600` and alignment up to 16, the exact text of sample sequences, the clobbers,
+`rep8`, every aliasing rule, and `Program.check` on each form. The GCC-linked harness
+(`tests/blocks/run.sh [quick|full] SEED...`, generator `blocks-gen`) prints every block as a
+function through `Program.print` after `Program.check`, assembles it with
+`as --fatal-warnings`, and runs it from an assembly trampoline that sets every register and
+the status flags. It compares the 4096-byte arena with GCC's `memcpy`/`memset` result, which
+checks the destination, the unchanged source and the canaries. It also checks every
+non-clobbered register, the status flags, DF and `%rsp`. Full mode runs every size 0 to 512
+at every alignment 1 to 16 (one copy and one set each, with random forms, registers,
+displacements and placement), plus the directed aliasing cases. CI runs full mode with one
+seed, and the nightly job with ten.
+
+Not done: 16-byte SSE moves in the unrolled form (only general-purpose registers are used),
+and overlapping copies.
+
+### Linked fragments
+
+`LeanX86Asm.Linked` (`Linked G`) is the form of a building block that is not label-closed: it
+refers to labels defined elsewhere (a table in `.rodata`, case labels in the function body, a
+constant-pool entry). A `Linked G` has
+
+* the `Fragment` for the code section (`prog`, `cfi`, `clobbers`), emitted with `items`;
+* `data : List DataBlock`: out-of-line data the block owns, each a section, an alignment, a
+  label and Kraken data directives (`dataSections` emits them). Data shared between blocks,
+  such as the deduplicated constant pool, is emitted once by its owner and is not listed;
+* `externs`: the labels it refers to that are defined outside it;
+* `landingPads`: the labels it may reach by a CET-tracked indirect branch (a `Jump.table` under
+  `Cet.endbr`: its cases). Each must start with `endbr64`; `Program.checkLandingPads` checks it
+  (see "CET landing pads" below);
+* `pre lv A g s` and `post lv A g s st`, over the layout `lv : WellFormedLayout prog` that the
+  link unit induces on the fragment and an assignment `A : Label → Int64` of addresses to the
+  external labels. `post` relates the initial machine data `s` to the final machine *state*
+  `st` (pc included). A falling-through block says that `st.pc` is the address of its end at
+  `lv`, `addrIn prog lv prog.length` (`Linked.FallsThrough`); a jump-table dispatch says
+  `st.pc = A case`.
+* `spec`: for every symbol resolver `R`, every unit `W` with a well-formed layout, every index
+  `i` and layout `lv` with `Sub prog W i` (`prog` is `W`'s directives from `i`, at the same
+  addresses: `lv` is the layout `W` induces), and every `A` such that `W` resolves each extern
+  `l` to `A l` (`Resolves`): from every state satisfying `pre lv A g` at `W.addrOf i`, the unit
+  linked against `R` (Kraken's `step1 (W.toExecutable.withResolver R)`, as in `Link.Runs`)
+  reaches a state satisfying `post lv A g`, and everything `clobbers` does not name is
+  unchanged (`Clobbers.Agree`, as in `Verified`). This is `LRuns R W i`.
+
+`Linked.spec_mid` is the contract in a unit `pfx ++ (prog ++ rest)` at the induced layout
+`midLayout pfx prog rest` (`Sub.middle`), `Linked.spec_start` at the start of `prog ++ rest`
+(`Link.Runs`'s setting), and `Linked.spec_default` under the unit's own (default) resolver,
+Kraken's plain `step1 W.toExecutable`. `addrIn p lv k` is the address of directive `k` of `p`
+at `lv`; `Linked.addrIn_left`/`addrIn_right` relate the parts of an append to the whole.
+
+**Encodability.** Kraken computes a displacement such as `l - .` in 64 bits; the instruction
+encodes it in 32. So the linked blocks' preconditions require every encoded reference to fit
+at the block's actual addresses in the unit (those of `lv`): `RipFits target next` for a
+`%rip`-relative displacement (`target - next` a signed 32-bit value, `Fits32`, with `next` the
+address of the end of the instruction: exactly the linker's `R_X86_64_PC32` check in
+`Fixup.value`/`RelocKind.range`, `LeanX86Asm.Link.Range`, for a displacement that ends its
+instruction), and `AbsFits a` for an absolute address held in a sign-extended 32-bit
+displacement (`R_X86_64_32S`). The proofs do not use these conditions. They check field
+ranges at the addresses `lv` supplies, not that `lv` matches the emitted instruction sizes or
+can be realised by an assembler (a `WellFormedLayout` may give one `endbr64` `0x7fffffff`
+bytes, as in `tests/LinkTests.lean`). The range guarantee is therefore conditional: when `lv`
+is the layout of the actually encoded unit, every reference the contract covers fits its
+relocation field.
+
+Memory images are explicit separation conjuncts of the precondition: `DataImage A ds a` is the
+bytes of the data directives `ds` laid out from `a` (a `.byteArray` as its bytes, a `.word n e`
+as the little-endian value of `e` with labels at `A` and `.` at the word), `emp` for none.
+
+**Resolvers.** The contract holds linked against every resolver, so linked blocks run in the
+same execution as code proved with `Link.Runs R` (in a PIC body, `R` is the link model's
+`M.resolver`). `Link.Runs.thenLinked` (`LeanX86Asm.Link.Chain`) runs `Link.Runs` code and then
+a linked fragment in one unit; `Link.gotLoad_then_loadFloat` is the example of a GOT load
+(`CodeModel.dataLoad` of a preemptible symbol) followed by `Const.loadFloat`: both
+`%rip`-relative references must fit from the ends of their instructions (the GOT slot from
+directive 0's, the pool entry from directive 2's), and `%zmm{dst}` ends `FloatConst.Loaded`
+relative to its value at the start (the GOT load keeps the vector registers,
+`gotLoad_runs_mem`), so bits 511:128 are the initial ones. The linked blocks
+use no relocation modifiers and are proved under an arbitrary `R`. A closed `Verified` fragment
+is proved under the default resolver; `step1_withResolver_of_free` lifts its runs to every
+resolver when its directives are `ResolverFree` (their semantics do not read the resolver:
+true of every directive without a `.sym` modifier, and proved by `rfl` per directive for a
+concrete instruction shape, registers and labels may be variables).
+
+Kraken can run a non-closed fragment neither at a symbolic position nor with `kstep` (see
+`docs/KRAKEN.md`, milestone 6 gaps), so the linked blocks are proved by stepping each
+instruction by hand at index `i + k` (`step_at_withResolver`); that is why the contract holds
+at every position.
+
+**Composition.** `Verified.toLinked v hrf` (`hrf : ResolverFree v.prog`): a closed fragment as
+a linked one with no externs, whose `pre lv` and `post lv` are `v`'s at the induced layout `lv`
+(so a precondition may mention `v`'s own label addresses), lifted into the unit with `Sub`.
+`Linked.seqWith a b P hP hft h`: `a` falls through (`hft`); `P`, a precondition at the whole
+fragment's layout, gives `a`'s (`hP`) and, with `a`'s postcondition, `b`'s (`h`), each part at
+the layout the whole induces on it (`layoutLeft lv`, `layoutRight lv`). `P` can state `b`'s
+encodability conditions, which are about the layout and so cannot follow from `a`'s
+postcondition. `Linked.seq a b hft h` is `seqWith` with `P` `a`'s precondition (`h :
+Linked.Chains a b`); clobbers, data, externs and landing pads are unions/appends;
+`seqWith_fallsThrough`. `Linked.thenVerified` and `Verified.thenLinked` take `P` likewise;
+`Linked.weaken` and `Linked.comap` as for `Verified`. `tests/JumpTests.lean` has a select
+(`Select.xmm`, resolver-free by `rfl`) followed by a constant load (`selectThenLoad`).
+
+**CET landing pads.** `Program.checkLandingPads p pads` (`LeanX86Asm.Program.LandingPads`)
+reports `missingLandingPad l` for each `l ∈ pads` not defined in an allocated code section of
+`p` with `endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
+`.p2align 0` may come between, in the same `Section` entry); a `lock endbr64` does not count
+(`as` rejects it). The section test is a conservative policy on the input section's flags
+(`exec` and `alloc`), not a statement about the final mapping: a non-allocated section is
+normally in no load segment, though a linker script could still collect it into an executable
+output section. It indexes every label's first definition in one traversal
+(`Program.padIndex`), so it is linear in the program and the pads. `Program.check` and
+`Program.checkLink` do not know which labels are indirect-branch targets, so a backend emitting
+`Linked` fragments under CET runs this check with the union of their `landingPads`.
+
+### Jump.table
+
+`LeanX86Asm.Jump`: `table form cet jt cases r : Linked (Mem 64 → Prop)` is an indexed jump
+through a table of labels; the ghost is the rest of memory.
+
+* **Inputs.** `r : Regs`: the index register `r.idx` and a scratch register `r.tmp` (distinct,
+  neither `%rsp`; `Regs.mk?` checks at run time). The index is the whole 64-bit value of
+  `r.idx`: a 32-bit index must be zero-extended first (every 32-bit operation does).
+  `jt` is the table's label (a local label, `.LJT…`); `cases` the case labels, entry `i` for
+  index `i`; holes point at the default label. `form` and `cet` as below.
+* **Code.** `form = .abs` (position-dependent code only, `Form.ofCodeModel .nonPic`):
+  `jmp *jt(,%idx,8)`; the table is `.quad case` entries, 8-aligned. `form = .rel` (any code
+  model; required for `pie` and `pic`): `lea jt(%rip), %tmp; movslq (%tmp,%idx,4), %idx;
+  lea (%tmp,%idx,1), %idx; jmp *%idx`; the table is `.long case+4k-.` entries (`k` the entry's
+  index, so `case+4k-.` is `case - jt`), 4-aligned. The word is written relative to itself
+  (`Item.symPcRel32`'s shape) because the checker rejects a difference of labels in two
+  sections (`c - .LJT`). The table is a `DataBlock` in `.rodata`.
+  The code-model checker accepts the absolute form under `nonPic` and rejects it under
+  `pie`/`pic` (`absoluteInPic`: the `jmp`'s 32-bit absolute displacement and the table's
+  words); the relative form passes under all three.
+* **CET.** `Cet.off`: plain `jmp`. `Cet.notrack`: `notrack jmp` (the jump is exempt from IBT,
+  the usual choice for switch tables). `Cet.endbr`: plain `jmp`, and every case label's code
+  must start with `endbr64` (`caseEntry cet` is the items to put there). Under `Cet.endbr` the
+  cases are the fragment's `landingPads` (`Cet.landingPads`), and `Program.checkLandingPads`
+  rejects a program in which one of them does not start with `endbr64` (the structural and
+  link checkers accept it). Kraken ignores `notrack` and treats `endbr64` as a no-op, so the
+  theorems are the same for all three; that a tracked jump lands on `endbr64` at run time is
+  tested by the harness only.
+* **Clobbers.** `.abs`: none. `.rel`: `r.idx` and `r.tmp`. Flags are not changed (`lea`, not
+  `add`).
+* **Precondition** (`Pre`, and `CodeFits` at the induced layout): `(get64 idx).toNat <
+  cases.length`; for `.rel`, each `A c - A jt` fits in signed 32 bits (`EntriesFit`; the
+  assembler and linker check it under the small code model); `dmem =⋆ DataImage A (entries
+  form cases) (A jt) ⋆ R`; and the dispatch's references are encodable at its addresses
+  (`CodeFits`): for `.abs`, `jt`'s address fits the `jmp`'s sign-extended 32-bit displacement
+  (`AbsFits (A jt)`), for `.rel`, the `lea`'s displacement from its end (directive 1) to `jt`
+  fits (`RipFits (A jt) (addrIn prog lv 1)`).
+* **Effect** (`Post`): the next pc is `A cases[i]` for `i` the index, memory is unchanged, and
+  every register and flag outside the clobbers is unchanged.
+* **Theorems.** `Jump.table_jumps` (explicit statement for both forms, every register choice,
+  every table length, every position in every unit and every resolver, with `CodeFits` at the
+  unit's addresses as a hypothesis), from `Jump.code_runs`, `Jump.abs_runs` and
+  `Jump.rel_runs`. They reach a state whose pc is the case label's address; that an
+  instruction is executable there is a separate premise (`Resolves` can hold for a label on
+  data or at the end of the unit). Only a `Cet.endbr` dispatch (a tracked `jmp`) needs
+  `endbr64` at its targets, which `Program.checkLandingPads` checks; `Cet.notrack` and `Cet.off`
+  dispatches need no pads (their `landingPads` are empty).
+* **Bounds-checked variant.** `tableChecked form cet jt dflt cases r`: `cmpq $n, %idx;
+  jae dflt` before the dispatch, with `n = cases.length < 2^31`. Any index is allowed; the next
+  pc is `A cases[i]` if `i < n` (unsigned) and `A dflt` otherwise (`CheckedPost`); the flags are
+  clobbered as well (`checkedClobbers`). The precondition also requires the `jae`'s 32-bit
+  displacement from its end (directive 2) to `dflt` to fit (`RipFits`) and the dispatch's
+  `CodeFits` at directives `2 + k`. Theorem `Jump.checked_runs`.
+
+### Const.loadFloat and the constant pool
+
+`LeanX86Asm.Const`: `FloatConst` is a `float` (`.f32 bits`) or `double` (`.f64 bits`) bit
+pattern; there is no arithmetic, so NaN payloads, signalling NaNs, signed zeros and subnormals
+are exact.
+
+* **The pool.** `Pool` holds the constants interned so far and a label prefix (`.LCP`);
+  `Pool.intern p c` returns `c`'s label (`.LCP{i}`, `i` its index) and the pool with `c`
+  appended if it was new; `internAll` interns a list. `Pool.sections` emits the pool once per
+  program: `.rodata.cst4` (`float`s, 4-aligned) and `.rodata.cst8` (`double`s, 8-aligned), each
+  mergeable with the entry size set (`"aM",@progbits,4` / `,8`), so the linker also merges equal
+  constants across objects; an empty one is omitted. Entries are a label followed by the bytes
+  (`.byte`: mergeable sections allow only bytes, zero fill, labels and alignment).
+  `SectionName` has no `.rodata.cst4`, so it is `FloatConst.rodataCst4`, a `.custom` section.
+  `Pool.intern_intern` (interning again returns the same label and leaves the pool unchanged),
+  `Pool.labelOf?_intern_self` (after interning, `c` is in the pool at the label returned),
+  `Pool.labelOf?_intern` (interning never moves a constant) and `Pool.labelOf?_mem_sections`
+  (every interned constant is in its section's items, its label directly followed by its
+  bytes). That distinct indices give distinct labels is not proved (core Lean has no
+  `Nat.toString` injectivity); `Program.check` rejects duplicate labels.
+* **The load.** For +0.0 (`isPosZero c`: all bits clear, a `float` or a `double`),
+  `loadFloat pool c dst` returns `zeroAt c dst _`, which is `xorps %xmm{dst}, %xmm{dst}`
+  (`Const.zero`, above), and leaves the pool unchanged (`loadFloat_zero`). Otherwise (-0.0
+  included) it interns `c` and returns `loadFloatAt l c dst` (`loadFloat_pool`), which is
+  `movss l(%rip), %xmm{dst}` for a `float` and `movsd l(%rip), %xmm{dst}` for a `double`, for
+  `dst : LegacyXmm` (`%xmm0`–`%xmm15`). The load is PC-relative and the label local, so it is
+  the same under every code model. MXCSR plays no part in either form.
+* **Clobbers.** `%xmm{dst}` only (`{ vecs := [dst] }`, `loadFloat_clobbers`), in both forms.
+* **Precondition** (`loadFloat_pre`). For +0.0, `True` (no externals, no memory). For a pool
+  load, `dmem =⋆ DataImage A [c.dir] (A l) ⋆ R`: the entry's bytes at the label; and
+  `RipFits (A l) (addrIn prog lv 1)`: the label is within the signed 32-bit displacement of
+  the end of the load, at its actual address in the unit (the linker would reject the
+  relocation otherwise; the proof does not use it).
+* **Effect** (`Post`, `FloatConst.Loaded`; `loadFloat_post`, `loadFloat_fallsThrough` for
+  either form): falls through; bits 31:0 (`float`) or 63:0
+  (`double`) of `%xmm{dst}` hold the pattern, the rest of bits 127:0 are zero, bits 511:128 of
+  `%zmm{dst}` are unchanged (legacy SSE encoding); every other vector register, the
+  general-purpose registers, flags, DF, segment bases and memory are unchanged.
+* **Theorem.** `Const.loadFloatAt_loads` (explicit statement for every legacy register, every
+  constant, every position in every unit and every resolver, with `RipFits` at the unit's
+  address of the load's end as a hypothesis), from `Const.loadDir_runs`;
+  `Const.loadFloatAt_fallsThrough`; for the `xorps` form, `Const.zero_spec` and `zeroAt`
+  (`Const.zeroLinked`, weakened to `Post` by `zero_loaded`).
 
 ## Building blocks, encoder, peephole, JSON
 

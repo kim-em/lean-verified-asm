@@ -2,9 +2,9 @@
 
 **Status: milestone 3 except scalar SSE.** Every family of `PLAN.md` that Kraken's integration
 branch has is covered, including `bt`/`bts`/`btr`, `notrack` and the GOT, PLT and TLS
-relocation modifiers. Scalar SSE arithmetic, comparisons, conversions and bitwise operations wait
-on their Kraken semantics (kim-em/lean-x86-float#1). The full encode–resolve–decode inverse is not
-proved yet (see *Tests*; tracked for milestone 8).
+relocation modifiers, and the legacy SSE packed bitwise operations. Scalar SSE arithmetic,
+comparisons and conversions wait on their Kraken semantics (kim-em/lean-x86-float#1). The full
+encode–resolve–decode inverse is not proved yet (see *Tests*; tracked for milestone 8).
 
 This document describes the x86-64 encoder (`LeanX86Asm.Encode`), the decoder
 (`LeanX86Asm.Decode`), the checker (`LeanX86Asm.Check`) and how they are tested. Everything here
@@ -184,12 +184,13 @@ Kraken has:
 | `nop` (1–11 bytes), `ud2 hlt endbr64 mfence cld std prefetch{t0,t1,t2,nta}` | SDM's multi-byte NOP table (1–9); `66 2E 0F 1F 84 00…` and `66 66 2E 0F 1F 84 00…` (10, 11: GNU `as`'s longest single padding `nop`s, observed as a black box); `0F 0B`, `F4`, `F3 0F 1E FA`, `0F AE F0`, `FC`, `FD`, `0F 18 /0–/3` |
 | SSE moves | `movups movaps movapd movdqa movdqu movss movsd` (load `0F 10/28/6F`, store `0F 11/29/7F`), `movd/movq` (`66 [REX.W] 0F 6E/7E`, `F3 0F 7E`, `66 0F D6`) |
 | SSE arithmetic | `addps subps paddd pshufd` |
+| SSE bitwise | `andps andnps orps xorps` (`0F 54`–`57`), `andpd andnpd orpd xorpd` (`66 0F 54`–`57`), `pand pandn por pxor` (`66 0F DB/DF/EB/EF`); a memory source must be 16-byte aligned (`#GP` otherwise, as Kraken checks), which the encoder does not check |
 | Prefixes | `lock` on the SDM's lockable forms with a memory destination, `%fs:`/`%gs:` on any memory operand except `lea`, `0x67` for a 32-bit address size, `notrack` on indirect branches without a segment override |
 | Relocation modifiers | `@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff` (see *Relocation kinds*) |
 
 Not covered, because Kraken doesn't have their semantics yet (kim-em/lean-x86-float#1): scalar
-SSE arithmetic, comparisons and conversions, and the bitwise `andps`/`orps`/`xorps`/`andnps`
-families.
+SSE arithmetic, comparisons and conversions. (The packed bitwise families arrived with Kraken's
+`x64-sse-bitwise` branch.)
 
 ## Canonical choices and alternatives
 

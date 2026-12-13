@@ -7,7 +7,7 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`b20d11486`): `bump/v4.37.0-rc2` with every topic
+- **Integration branch:** `integration` (`bc1dada04`): `bump/v4.37.0-rc2` with every topic
   branch below merged (`--no-ff`). This repository pins it.
 
 Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the human),
@@ -26,7 +26,8 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | symbol modifiers `ConstExpr.sym` (`@GOTPCREL`, `@PLT`, `@tpoff`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@dtpoff`) and `SymbolResolver` | `x64-sym-modifiers`, `x64-resolver-step` | on the fork | merged into `integration` at `4f75e209d` and `02e34ac`; the parser admits PC-relative modifiers only in `(%rip)` displacements and branch targets; `ConstExpr.usedLabels` excludes modified symbols (still at `b20d11486`), so this project collects names itself (`X86.constRefs`) |
 | AT&T printing `as` assembles to the intended instruction: SDM `nop 2..9`, `%eip` and `addr32`, `.rel k` branches relative to `.` | `fix/att-printer-encodability` | on the fork | `6dc6cf042`, merged at `95c6f418d`; fixes encoder gaps 8, 9 and 11, program-layer gaps 4 and 6, and integer branch targets (program-layer gap 3) |
 | `bt`, `bts`, `btr` | `x64-bt-family` | on the fork | `bbad0b3d0`; shares `MachineData.bitTest` with `btc` |
-| `notrack` prefix on `jmp`/`call` | `x64-notrack` | on the fork | `notrack : Bool` on `Operation.jmp`/`call`; the parser rejects it on direct branches (`245316d6e`), the AST does not (the encoder does) |
+| `notrack` prefix on `jmp`/`call` | `x64-notrack` | on the fork | `notrack : Bool` on `Operation.jmp`/`call`; the parser rejects it on direct branches (`245316d6e`), the AST does not (the encoder and the program checker do) |
+| legacy SSE/SSE2 packed bitwise `andps`/`andpd`/`andnps`/`andnpd`/`orps`/`orpd`/`xorps`/`xorpd`/`pand`/`pandn`/`por`/`pxor` | `x64-sse-bitwise` | on the fork | `40388ac62`, merged into `integration` at `bc1dada04`; 128-bit AND, `(NOT dst) AND src`, OR, XOR; bits 128 and up of the destination kept (legacy SSE); a memory source must be 16-byte aligned (`#GP` otherwise); flags unchanged. Fixes milestone-6 gaps B2 and J1 (`fabs`/`fneg`, the `xorps` zero) and the bitwise part of encoder gap 12 |
 
 Commits made directly on `integration` (interactions between topic branches, carried by the
 second of the two branches when that one is offered upstream):
@@ -54,7 +55,7 @@ Candidates for further fork changes (see `LeanX86Asm/Feasibility/`):
 
 ## Kraken gaps found by the encoder (milestone 3)
 
-Status at the pinned `b20d11486`:
+Status at the pinned `bc1dada04`:
 
 8. ~~Printer: `nop N` is read by GNU `as` as a memory operand.~~ Fixed for 1–9 bytes (the SDM's
    forms); 10 and 11 bytes (GNU `as`'s padding `nop`s) still print as `nop N`, and the oracle
@@ -66,8 +67,9 @@ Status at the pinned `b20d11486`:
 11. ~~Printer: `jmp`/`call` to `.rel (.int64 k)` prints `jmp k`.~~ Fixed (`.`-relative). A
     `.rel` displacement that is an unanchored symbol prints as `jmp .+5+sym`, which `as`
     rejects; the oracle leaves those to the round-trip test.
-12. Missing: scalar SSE arithmetic/compares/conversions, `andps`-family bitwise ops (waiting on
-    kim-em/lean-x86-float#1). ~~`notrack`, `bt`/`bts`/`btr`~~ added.
+12. Missing: scalar SSE arithmetic/compares/conversions (waiting on
+    kim-em/lean-x86-float#1). ~~`notrack`, `bt`/`bts`/`btr`, the `andps`-family bitwise
+    ops~~ added (the bitwise ops by `x64-sse-bitwise`, pinned `bc1dada04`).
 
 ## Kraken gaps found by the program layer
 
@@ -175,3 +177,118 @@ The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_e
     first state at `ra'` with the caller's `%rsp + 8` (`Returned`; a jump to `ra'` at another
     `%rsp` does not stop the run). Kraken has no lemma that
     steps a `ret` under such a run. `ret_stepUntil` here builds one.
+
+## Kraken gaps found by milestone 6: summary
+
+The three sections below are by area. The distinct gaps, as candidates for fork changes:
+
+- **Symbolic registers** (B1, C1, J3; frames gap 13, link-model gap 2): `kstep` cannot step an
+  instruction whose register is a variable, and Kraken has no `get64`/`set64` simp set for
+  distinct symbolic registers. `LeanX86Asm/Step.lean` and `LeanX86Asm/Block/Spec.lean` step by
+  hand.
+- ~~**Legacy SSE bitwise operations** (B2, J1)~~: fixed by `x64-sse-bitwise` (pinned
+  `bc1dada04`); `fabs`/`fneg` and the `xorps` zero are implemented. The VEX forms
+  (`vxorps`/`vpxor`) are still missing, and not needed.
+- **Scalar SSE arithmetic, comparisons and conversions** (B3; encoder gap 12): blocks
+  `fmin`/`fmax` and the unsigned conversions (kim-em/lean-x86-float#1).
+- **Non-closed fragments at a symbolic position** (J2, feasibility gaps 4 and 6) and **data
+  outside the program** (J4): `Linked` works around them by stepping each instruction.
+- **Resolver independence** (J6): no lemma that code without `.sym` modifiers runs the same
+  under every symbol resolver; `LeanX86Asm.Linked` has a semantic version (`ResolverFree`).
+- **`rep` string instructions** (C2, C3): no lemma about `repeatString`; an unreduced width
+  test after `simp`.
+- **Unlawful `BEq` on `Reg64`/`Width`** (C4), **no register-write frame lemma** (C5).
+- **Not modelled:** CET (J5), faults as contracts (B6), the flags register as data (B7: no
+  `pushf`/`popf`), `bsr`/`bsf` at zero left as AMD documents (B5), vector blend on flags (B4).
+
+## Kraken gaps found by milestone 6 (builtins and select)
+
+Lettered B1–B7.
+
+B1. **`kstep` with symbolic registers.** On an instruction whose register is a variable,
+   `kstep` unfolds `Reg64s.get64`/`set64` into 16-way `match`es, nested once per write, so a
+   four-instruction sequence with three register parameters gives a term too large to reason
+   about (frames gap 13 is the related failure to step at all). Kraken also has no
+   `get64_set64_self`/`get64_set64_ne` simp lemmas. `LeanX86Asm/Step.lean` adds those and one
+   stepping lemma per instruction form used (from `step_at` and `simp` on the
+   interpretation), stating the next state with `set64` and `mergeLow`.
+B2. ~~**No legacy SSE bitwise operations.**~~ Fixed by `x64-sse-bitwise` (pinned `bc1dada04`):
+   `fabs`/`fneg` (`LeanX86Asm/Builtin/Float.lean`) use `andps`/`andpd`/`xorps`/`xorpd`, with the
+   mask built in a general-purpose register (no pool, so the fragments stay closed). Stepping
+   them needed one lemma per form in `LeanX86Asm/Step.lean` (B1).
+B3. **No scalar SSE arithmetic, comparisons or conversions** (`minsd`/`maxsd`, `ucomisd`/
+   `comisd`, `cvtsi2sd`/`cvttsd2si`, `addsd`, …, and their `ss` forms; the existing plan item
+   for milestone 3, waiting on kim-em/lean-x86-float#1). `fmin`/`fmax` and the unsigned
+   conversions are deferred.
+B4. **No SSE blend on flags and no `cmov` for vector registers.** `Select.xmm` branches around a
+   `movaps`. (Kraken has the SSE4.1 `pblendw` with an immediate mask only, which cannot select
+   on the flags; the encoder does not take SSE4.1.)
+B5. **`bsr`/`bsf` at zero.** Kraken leaves the destination unchanged (what AMD documents; the
+   SDM says undefined). The 32- and 64-bit `clz`/`ctz` sequences do not depend on it; the 16-bit
+   ones use it for bits 63:16 of the destination.
+B6. **Faults are not specifiable.** `Effects.All` is `False` on `.invalid_opcode` (and every
+   other fault), so `Eventually`/`FragmentSpec` cannot state "this code raises `#UD`" as a
+   postcondition, and `ud2` cannot be told apart from other stuck states (`unimplemented`,
+   unmapped loads) through them. `step_ud2` here states the fault directly on
+   `Executable.step`; `trap_no_fallthrough` states what the specification layer can.
+B7. **No `pushf`/`popf`.** The harness's trampoline (outside Kraken's AST) loads and reads the
+   flags with them; Kraken programs cannot save or restore the flags.
+
+## Kraken gaps found by milestone 6 (block copy and set)
+
+Lettered C1–C5.
+
+C1. Frames gap 13 again, in a stronger form: a block's base, scratch and fill registers are
+    arbitrary `Reg64` variables, so `@[kstep]` on a register function doesn't help. Every
+    instruction of `Block.copy`/`Block.set` is stepped by hand (`step_at` with the directive
+    given explicitly, then `load_sep`/`store_sep`), with local lemmas for reading a register
+    after writing another (`get64_set_ne`, `get_set_self`, `get_low` in
+    `LeanX86Asm/Block/Spec.lean`). Kraken has no simp set for `Reg64s.get64`/`set` at distinct
+    symbolic registers.
+C2. `rep movs`/`rep stos` are a single step whose effect is `MachineData.repeatString`, a
+    recursion on the count whose per-iteration step is an inline lambda. Kraken has no lemma
+    about it. To induct on the count, the lambda has to be restated as a definitionally equal
+    named function (`movsStep`/`stosStep`). The register updates of one iteration
+    (`stringPtr`, `stepString` at 64-bit addresses) also need local lemmas.
+C3. After `simp only [Operation.interp, MachineData.repString]`, the operand-size test of the
+    count register is left as `Width.W64 == Width.W32`, which `simp` doesn't reduce. It has to be
+    given as `show (Width.W64 == Width.W32) = false from rfl`.
+C4. The derived `BEq` instances on `Reg64` and `Width` are not `LawfulBEq`, so a checker
+    written with `==` on registers can't be connected to equality in proofs. The block
+    checkers use `decide (r = r')` instead.
+C5. There is no `Effects.All` monotonicity or `Clobbers`-style frame lemma for register writes,
+    so each instruction's `Clobbers.Agree` is built from `agree_gprs`/`agree_trans_gprs` here.
+    `ecancel` was not needed: rearranging separating conjunctions is `ac_rfl` under a
+    `cast (congrFun ...)` (the local `sep_ac` macro).
+## Kraken gaps found by milestone 6 (jump tables and constant pools)
+
+Lettered to avoid clashing with other milestone-6 areas.
+
+J1. ~~**No vector XOR.**~~ Fixed by `x64-sse-bitwise` (pinned `bc1dada04`): `Const.zero`
+    (`LeanX86Asm/Const/Zero.lean`) is `xorps %xmm, %xmm`, and `Const.loadFloat` emits it for
+    +0.0 instead of a pool load.
+J2. **No running a non-closed fragment at a symbolic position.** `kstep` steps only literal
+    indices of a concrete program, and the lifting lemmas need label-closed parts (feasibility
+    gaps 4 and 6), so there is no lemma to run a fragment with external labels in the middle
+    of a program. `LeanX86Asm.Linked` and the jump-table and constant-load proofs step each
+    instruction by hand (`step_at_withResolver` at index `i + k` of the unit), with
+    per-instruction lemmas proved here (`Jump.ripLea_all`, `loadEntry_all`, `addBase_all`,
+    `absJmp_all`, `regJmp_all`, `cmpDir_all`, `jaeDir_all`, `Const.loadDir_all`): the effect
+    of one `Instr.interp` for symbolic registers.
+J3. **`kstep` and symbolic registers.** As frames gap 13, `kstep` does not step instructions
+    whose registers are variables (`idx tmp : Reg64`, `dst : LegacyXmm`); another reason the
+    proofs above unfold the semantics by hand.
+J4. **No data outside the program.** Kraken has no sections, so a table in `.rodata` or a
+    pool entry in `.rodata.cst8` is reached only through a hypothesis on `dmem`; the memory
+    image of data directives (`LeanX86Asm.DataImage`, feasibility gap 5) is defined here.
+J5. **CET is not modelled.** `notrack` is ignored and `endbr64` is a no-op, and there is no
+    IBT state (the tracker's "wait for `endbr64`"), so "every indirect jump without `notrack`
+    lands on `endbr64`" cannot be stated or proved; the harness checks it on the binaries.
+J6. **No resolver-independence lemma.** Kraken has `step1_withResolver_resolver` (an executable
+    under its own resolver) but nothing saying that code without `.sym` modifiers runs the same
+    under every resolver, so a closed fragment proved with plain `step1` cannot be used in a
+    unit linked against a resolver (`Link.Runs`). `LeanX86Asm.Linked` states the property
+    semantically (`ResolverFree`: each directive's `Directive.interp` is the same under any two
+    resolvers, which `rfl` proves for a concrete instruction shape) and proves the step-level
+    consequence (`step1_withResolver_of_free`); the syntactic criterion would need a case
+    analysis of every `Operation.interp`/`AvxOperation.interp` case.
