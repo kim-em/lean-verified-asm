@@ -252,6 +252,14 @@ def refusalTests : T Unit := do
   -- A `%fs:`-relative operand (the stack protector's canary) is not an address in the image.
   expect "a %fs:-relative load: rewritten" (rewritten (fns
     (kr ⸨prog| movq %rbx, %rbx; movq %fs:40, %rax; ret ⸩) g) "movq %rbx")
+  -- Codex (PR #20 round 2): a `%gs:`-relative operand with a plain label is still an image
+  -- address (with a zero `%gs` base, `.Lanchor-256` may reach another section).
+  let anchor :=
+    let base := fns (kr ⸨prog| movq %rbx, %rbx; movzbl %gs:.Lanchor-256, %eax; ret ⸩) g
+    let dat : Section x86_64 :=
+      ⟨.data, [.kraken (.label ".Lanchor"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
+    ({ base with sections := base.sections ++ [dat] } : Program x86_64)
+  expect "a %gs:-relative label minus an offset: the program is refused" (refused anchor)
   -- Codex round 4: a data word whose addend points from `.rodata` back into `.text`.
   let slot := fun (k : Int64) => [Item.kraken (A := x86_64) (.label ".Lslot"),
     .kraken (.word 8 (ConstExpr.sub (.label ".Lslot") (.int64 k))), .kraken (.word 8 (ConstExpr.int64 0))]

@@ -153,7 +153,7 @@ only for the status flags below.
 
 The program is refused as well where a computed address may be in code and the analysis can
 tell cheaply: an absolute memory operand with no label (`movzbl 0x401000, %eax`; not a
-`%fs:`/`%gs:`-relative one, `segRelative`), and an address
+`%fs:`/`%gs:`-relative one with a thread-local offset, `segRelative` and `tlsOffset`), and an address
 with an offset from a data label, or from `.` in a data word, that may leave the label's section
 fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`; `Value.of` and `placed`, which bound each
 label's offset in its fragment and the fragment's size), a distance whose two ends are not both
@@ -172,10 +172,14 @@ move `.rodata` with the code's size and not `.data`), or an address expression o
   shadow-stack discipline);
 * every code address that comes from outside the program is the address of a label of the
   program (the pass rewrites only instructions, so every label stays; a linker-defined
-  `entry = g+3` names the middle of `g`'s code, which a deletion may move); and
+  `entry = g+3` names the middle of `g`'s code, which a deletion may move);
 * any alignment the program relies on for data is declared with `.align` in its section (and so
   by the section's alignment): an aligned access such as `movaps .Lvec(%rip)` to undeclared
-  alignment may hold only by the accident of the code's size.
+  alignment may hold only by the accident of the code's size; and
+* other linked objects enter this program's code only through ABI edges (a `call` of a global
+  function, a return to one of its `call`s), not by falling through into its first section or
+  jumping into a function from code whose caller reads the flags afterwards: the analysis sees
+  only this program's sections, and the theorems take `Config.abiRet` as given.
 
 None can be decided statically in general (a function may read the bytes at, or the value
 of, its saved return address, or compute an address at run time), so the refusals here are only
@@ -458,12 +462,21 @@ def pushedRet (items : List (Item x86_64)) : Bool :=
     | _ => (n, bad)).2
 
 /-- An instruction whose memory operand is `%fs:`/`%gs:`-relative (an x86 instruction has at
-most one explicit memory operand, and the AT&T printer writes its segment override so): its
-displacement is an offset from the thread's segment base, not an address in the image, so it is
-not a code address (the stack protector's `%fs:40`, local-exec `%fs:x@tpoff`). -/
+most one explicit memory operand, and the AT&T printer writes its segment override so). -/
 def segRelative (i : Instr) : Bool :=
   let t := Kraken.X64.ATT.instr i
   (t.splitOn "%fs:").length > 1 || (t.splitOn "%gs:").length > 1
+
+/-- A displacement that is a thread-local offset: numbers and symbols under TLS modifiers
+(`@tpoff`, `@dtpoff`, `@gottpoff`, ...) only, no plain label and no `.`. Under a `%fs:`/`%gs:`
+segment it is an offset from the thread's segment base (the stack protector's `%fs:40`,
+local-exec `%fs:x@tpoff`), not an address in the image; a plain label (`%gs:.Lanchor-256`) is
+still an image address, plus a base that may be zero. -/
+def tlsOffset : ConstExpr → Bool
+  | .int64 _ => true
+  | .sym m _ => X86.isTls m
+  | .add a b | .sub a b => tlsOffset a && tlsOffset b
+  | _ => false
 
 /-- Bytes the pass cannot see as instructions. -/
 def opaqueItem : Item x86_64 → Bool
@@ -538,7 +551,7 @@ def analyse (p : Program x86_64) : Analysis :=
   let instrsStay := p.sections.all fun s => s.items.all fun it => match it with
     | .kraken (.instr i) => (X86.instrConsts i).all fun (c, e) => match c with
       | .branch | .disp => true
-      | .absMem => segRelative i || stays none 0 false e
+      | .absMem => (segRelative i && tlsOffset e) || stays none 0 false e
       | .rip => match e with
         | .sub t .after_current_instruction => stays none 0 true t
         | _ => true
