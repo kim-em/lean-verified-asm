@@ -535,9 +535,11 @@ Intel manual allows)
     are `bl sym`: the linker routes them through the PLT, or a veneer if
     out of the ±128 MiB range, and a veneer may clobber `x16`, `x17` and
     the flags, so every call contract allows that. Veneers are reachable
-    only because SYSVABI64 also limits each executable input section to
-    127 MiB; the checker enforces that limit on every code section it
-    emits. The tiny and large models are out of scope.
+    only if SYSVABI64's limit of 127 MiB per executable input section
+    holds, and the checker enforces it on every code section it emits.
+    That limit leaves room for veneers but doesn't place them, so the
+    link model keeps, as a separate explicit assumption, that each
+    resolved branch to a veneer is within range. The tiny and large models are out of scope.
 - **ELF hygiene:**
   - every output contains `.section .note.GNU-stack,"",@progbits`, on
     both architectures. Without it,
@@ -553,9 +555,11 @@ Intel manual allows)
     indirectly has a compatible landing instruction (`bti c`/`bti jc`
     or `paciasp` at every function entry that escapes, `bti j` at every
     jump-table target); PAC, that every function in every executable
-    section signs its return address and every return path authenticates
-    it before using it (a syntactic check over the function's control
-    flow, like the SHSTK check on x86-64). Otherwise the bit is omitted
+    section signs its return address and, on every return path, the
+    value it returns through was authenticated with the same key and
+    the same modifier (the `sp` at signing), which the check establishes
+    by tracking `sp` and `x30` through the path (a syntactic check over
+    the function's control flow, like the SHSTK check on x86-64). Otherwise the bit is omitted
     (signing without the bit is allowed) and the checker reports why;
   - PIC and PIE output never needs text relocations.
 - **Debug information.** CFI is derived from the frame description (see
@@ -699,8 +703,10 @@ layout (stage B), then allocate registers and stack (stage C).
 - **Stage B.** A homogeneous floating-point aggregate (HFA: one to four
   uniquely addressable members of the same floating-point type after
   layout, so a union's alternatives that occupy the same bytes count
-  once: a union of two `float[3]` is an HFA of three `float`s) stays an
-  HFA whatever its size, so a `struct` of three
+  once: a union of two `float[3]` is an HFA of three `float`s), and whose
+  size after layout equals the base type's size times that member count
+  (so the same union aligned to 16 as a whole, 16 bytes long, is not an
+  HFA), stays an HFA whatever its size, so a `struct` of three
   `double`s goes in `d0`–`d2` and is returned there. Only then do the
   size rules apply to other composites: larger than 16 bytes, passed by
   reference to a copy the caller makes, and returned through memory
@@ -1061,7 +1067,11 @@ Prove these with it:
   PIE or PIC. Each PC-relative `S + A − P` fits in 32 bits under the
   small-model assumption that all symbols lie within ±2 GiB. On AArch64,
   the theorem uses the per-relocation, addend-inclusive conditions of
-  *Code models*: every `adrp` delta `Page(S + A) − Page(P)` lies in
+  *Code models*, each measured to the relocation's actual target as
+  AAELF64 defines it: `Page(S + A) − Page(P)` for a direct `adrp`, and
+  the page of the GOT slot or TLS descriptor for `:got:`, `:gottprel:`
+  and `:tlsdesc:` (so a preemptible symbol far away in another DSO is
+  fine when its slot is in range). Every such delta lies in
   [−2^32, 2^32) and every 32-bit PC-relative word in range, given the
   checker's facts about each reference's addend and the layout spans;
   every branch meets its range or veneer condition; and every `:lo12:`
