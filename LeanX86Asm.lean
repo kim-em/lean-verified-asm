@@ -78,3 +78,11 @@ import LeanX86Asm.Jump.Table
 import LeanX86Asm.Const.Pool
 import LeanX86Asm.Const.LoadFloat
 import LeanX86Asm.Link.Chain
+import LeanX86Asm.Atomic.Code
+import LeanX86Asm.Atomic.Spec
+import LeanX86Asm.Atomic.Wide
+import LeanX86Asm.Atomic.Lib
+import LeanX86Asm.Tls
+import LeanX86Asm.Link.Tls
+import LeanX86Asm.Link.CallOut
+import LeanX86Asm.Link.LibAtomic

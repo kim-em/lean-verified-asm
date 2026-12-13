@@ -139,6 +139,16 @@ root = "JsonGen"
 srcDir = "tests"
 
 [[lean_exe]]
+name = "atomics-gen"
+root = "AtomicsGen"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "tls-gen"
+root = "TlsGen"
+srcDir = "tests"
+
+[[lean_exe]]
 name = "dynstack-gen"
 root = "DynStackGen"
 srcDir = "tests"

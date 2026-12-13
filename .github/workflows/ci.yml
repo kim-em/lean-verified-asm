@@ -109,6 +109,15 @@ jobs:
       - name: Jump-table and constant-pool harness (quick)
         run: tests/jump-harness.sh quick
 
+      - name: Atomics harness (quick)
+        # Every block, size and order, single-threaded and racing in pthreads; then the
+        # comparison with gcc -O2 -S.
+        run: tests/atomics/run.sh 2000 && tests/atomics/compare.sh
+
+      - name: TLS harness
+        # Tls.address in all three code models, two threads, a dlopen'ed library; GD/LD bytes.
+        run: tests/tls/run.sh
+
       - name: Dynamic-stack harness (quick)
         run: tests/dynstack/run.sh quick
 
@@ -117,7 +126,7 @@ jobs:
 
       - name: Audit theorem dependencies
         run: |
-          lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen dynstack-gen hardening-gen
+          lake build audit tests data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen
           lake exe audit $(scripts/lean-modules.sh LeanX86Asm) Main
           lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
@@ -133,6 +142,8 @@ jobs:
           lake exe audit JumpSample JumpTests JumpHarness
           lake exe audit JsonTests
           lake exe audit JsonGen
+          lake exe audit AtomicsGen
+          lake exe audit TlsGen
           lake exe audit DynStackGen
           lake exe audit HardeningGen
           lake exe audit Audit
