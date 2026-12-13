@@ -71,4 +71,5 @@ import LeanX86Asm.Peephole.Rules
 import LeanX86Asm.Peephole.Check
 import LeanX86Asm.Peephole.Planner
 import LeanX86Asm.Peephole.Refines
+import LeanX86Asm.Peephole.Simulation
 import LeanX86Asm.Peephole.Pass

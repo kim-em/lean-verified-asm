@@ -21,11 +21,13 @@ original program `p` and of the output `p'`, every run of `p` to the next stop f
 a block (in particular from any label: `refines_label`) is matched by the run of `p'` from the
 corresponding place, with the same initial state: every run of `p'` reaches the corresponding
 stop (or the end), in a state that agrees with one that `p` reaches there on everything but the
-flags dead at that stop (`stopLive`: none at a `call` or `ret` under `Config.abiFlags`, all at
-every other stop and at the end).
+flags dead at that stop (`stopLive`: none at a `call` of one of `Config.abiCallees` and at a
+`ret` under `Config.abiRet`, all at every other stop and at the end).
 
 Code addresses are abstract: the layouts are arbitrary and different, and the theorem relates
-states only at the corresponding stops and labels.
+states only at the corresponding stops and labels. `Peephole.simulation` (`Peephole.Simulation`)
+is the stronger statement: a simulation step from states that may differ in memory, with no
+assumption that the original's runs terminate.
 -/
 
 @[expose] public section
@@ -951,8 +953,8 @@ from the start of block `j₀` in a state `s` reaches an exit `j`, without execu
 way, in a state satisfying `Q j`, then every run of the output from the start of its block `j₀`
 in the same state `s` reaches the corresponding exit `j` of the output, without executing a stop
 on the way, in a state that agrees with one satisfying `Q j` on everything but the flags
-`exitLive cfg pl.blocks j` leaves out (none, except the status flags at a `call` or `ret` under
-`Config.abiFlags`). -/
+`exitLive cfg pl.blocks j` leaves out (none, except the status flags at a `call` of one of
+`Config.abiCallees` and at a `ret` under `Config.abiRet`). -/
 theorem refines {cfg : Config} {p : _root_.Program} {pl : Plan} (hok : pl.ok cfg p = true)
     [WellFormedLayout p] [WellFormedLayout pl.output] (Q : Nat → MachineData → Prop)
     {j₀ : Nat} (hj₀ : j₀ ≤ pl.blocks.length) (s : MachineData)
