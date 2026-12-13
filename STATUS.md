@@ -105,8 +105,8 @@
   (`lean-x86-64-asm`), the module prefix (`LeanX86Asm`) and the CLI (`lean-x86asm`) are
   unchanged for now. **Planned breaking change** (milestone 13, after the open x86-64
   milestones merge): the package, still one Lake dependency, is renamed
-  `lean-verified-asm` and its code splits into three libraries, `LeanVerifiedAsm` (core),
-  `LeanVerifiedAsmX64` and `LeanVerifiedAsmAArch64`, so consumers update one dependency
+  `lean-verified-asm` and its code splits into three libraries, `VerifiedAsm` (core),
+  `X86Asm` (today's `LeanX86Asm`) and `AArch64Asm`, so consumers update one dependency
   and their imports; the CLI becomes `lean-verified-asm`, and the CLI and JSON gain a target. AArch64 becomes a first-class
   target (PLAN change in PR #11, awaiting human review).
 - `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one

@@ -1,15 +1,22 @@
-# lean-x86-64-asm: an x86-64 assembly layer in Lean 4
+# lean-verified-asm: an x86-64 and AArch64 assembly layer in Lean 4
+
+*Repository: `kim-em/lean-verified-asm`, formerly `kim-em/lean-x86-64-asm`
+(GitHub redirects the old name).*
 
 ## Goal
 
 This library is a thin, compiler-oriented layer on top of
 [Kraken](https://github.com/AeneasVerif/kraken) (MIT). Kraken is a Lean
-framework for x86-64 and AArch64 assembly. It provides:
-- an instruction AST, an AT&T parser and printer;
-- an executable semantics, fuzzed against Intel SDE;
+framework for x86-64 and AArch64 assembly. For each of the two
+architectures it provides:
+- an instruction AST, a parser and a printer (AT&T syntax for x86-64, the
+  Arm syntax for AArch64);
+- an executable semantics, fuzzed against the hardware or an emulator
+  (Intel SDE for x86-64);
 - a program representation with labels, raw data and symbolic data words
   (`Kraken.Directive`, `Kraken.Program`, `Kraken.Layout`);
-- System V calling-convention predicates and a separation logic.
+- calling-convention predicates (`Kraken.X64.SysV`,
+  `Kraken.AArch64.AAPCS64`) and a separation logic.
 
 Reuse Kraken as much as possible. Everything Kraken already provides is
 used, not re-implemented. Missing instructions and machine state are added
@@ -17,52 +24,99 @@ to Kraken itself, on a fork, rather than re-implemented here (see *Working
 with Kraken*).
 
 Build a Lean 4 library, and a small command-line tool, that sits at the
-very end of a C compiler targeting Linux x86-64 (System V ABI, ELF). The
-compiler backend builds an *assembly program* value in Lean. The library
-provides:
+very end of a C compiler targeting Linux on two architectures:
+- **x86-64**: the System V AMD64 ABI, ELF;
+- **AArch64**: the AAPCS64 as used by Linux, ELF for the Arm 64-bit
+  Architecture (little-endian, LP64).
+
+**Both architectures are first-class.** Each gets every building block,
+every proof, every harness and every output path in this plan, through
+the same API, JSON format and CLI. Where the two differ, this plan says
+what each does. Nothing is "x86-64 with an AArch64 port": after the
+architecture-neutral core is split out (milestone 13), no change to
+shared code merges unless both architectures build and pass their tests.
+
+The compiler backend builds an *assembly program* value in Lean, for one
+target. The library provides:
 
 1. **Verified building blocks.** Lean functions that return real Kraken
    code together with a proved contract. They cover function frames,
    calls and varargs, block copies, jump tables, constant pools, builtins,
    atomics and thread-local access. There are no pseudo-instructions and no
    expansion pass (see *Verified building blocks*).
-2. **An encoder.** It turns each instruction into bytes plus relocation
-   fixups. A checker accepts an instruction form exactly when the encoder
-   succeeds and the form's CPU features are enabled. The encoder is proved
-   against a decoder, and its output is compared with GNU `as` in CI, so
-   the assembler is checked rather than trusted.
+2. **An encoder** per architecture. It turns each instruction into bytes
+   plus relocation fixups. A checker accepts an instruction form exactly
+   when the encoder succeeds and the form's CPU features are enabled. The
+   encoder is proved against a decoder, and its output is compared with
+   GNU `as` in CI, so the assembler is checked rather than trusted.
 3. **A verified peephole pass**, proved to preserve the program's
    observable behaviour under Kraken's semantics.
-4. **Output.** It prints GNU assembler (GAS) source in AT&T syntax, using
-   Kraken's instruction printer and adding directives, sections and data.
+4. **Output.** It prints GNU assembler (GAS) source (AT&T syntax on
+   x86-64), using Kraken's instruction printers and adding directives,
+   sections and data.
    `as` assembles that source into an object file. Later, the library
    also writes ELF relocatable objects directly. `gcc`/`ld` link the result
    with C code compiled by GCC, interoperating exactly at the ABI level.
 
-The library must cover everything an optimising C compiler needs for
-integer, pointer, `float` and `double` code: scalar SSE2, with no vector
-code generation. It must also support:
+The library must cover, on both architectures, everything an optimising
+C compiler needs for integer, pointer, `float` and `double` code: scalar
+floating point (SSE2 on x86-64, the scalar FP instructions on AArch64),
+with no vector code generation. It must also support, on both:
 - position-dependent executables, PIE and `-fpic` shared libraries;
 - thread-local storage and C11 atomics;
 - dynamic stack allocation (VLAs, `alloca`);
-- Intel CET (IBT, with shadow-stack compatibility where justified) and a
-  stack protector.
+- control-flow hardening and a stack protector: Intel CET (IBT, with
+  shadow-stack compatibility where justified) on x86-64, and BTI and
+  PAC return-address signing on AArch64.
 
-The program-structure layer is architecture-neutral. An AArch64 instance
-over Kraken's AArch64 semantics is a late milestone.
+**Repository layout.** One Lake package with three libraries:
+- `VerifiedAsm`, the architecture-neutral core: the `Arch` interface, program
+  structure (sections, symbols, data items), the checker framework, the
+  `Verified` fragment framework and sequencing, the link model's
+  architecture-independent part, the ELF writer core (headers, symbol and
+  string tables, `.debug_line`, the CFI framework), the observation
+  relation and peephole framework, JSON and the CLI driver;
+- `X86Asm`, the x86-64 instance over `Kraken.X64`;
+- `AArch64Asm`, the AArch64 instance over `Kraken.AArch64`.
+
+The two instances never import each other. A consumer that targets one
+architecture depends only on the core and that instance. Code that is
+the same on both architectures lives in the core, not in two copies.
+
+**History.** Milestones 1–12 were written for x86-64 first, with the
+program layer intended to be architecture-neutral. Milestone 13 moves the
+shared code into `VerifiedAsm`; milestones 14–22 bring AArch64 to parity.
+Milestone numbers 1–12 are unchanged, because other repositories' plans
+refer to them.
 
 ## Ground rules
 
 - **Licence:** Apache-2.0. Add `LICENSE` (the full Apache License 2.0
   text) and a `NOTICE` file with copyright "Lean FRO, LLC" in the first commit. Every file is original work.
-- **Provenance:** work from Kraken, the Intel® 64 and IA-32 Architectures
-  Software Developer's Manual, the System V AMD64 ABI document (including
-  its TLS and CET supplements), the AAPCS64 for the AArch64 milestone, the
-  GNU `as` manual, the ELF specification and the DWARF specification. Do not
-  read, translate or adapt the source of any compiler backend, or of any
-  other assembler, linker or ISA formalisation.
+- **Provenance:** work only from these sources:
+  - Kraken;
+  - for x86-64: the Intel® 64 and IA-32 Architectures Software
+    Developer's Manual and the System V AMD64 ABI document (including its
+    TLS and CET supplements);
+  - for AArch64: the Arm Architecture Reference Manual for A-profile (the
+    Arm ARM, including its pseudocode), the Procedure Call Standard for
+    the Arm 64-bit Architecture (AAPCS64), the System V ABI for the Arm
+    64-bit Architecture (SYSVABI64), ELF for the Arm 64-bit Architecture
+    (AAELF64, including its TLS and GNU property sections), the DWARF
+    for the Arm 64-bit Architecture supplement (AADWARF64), and the
+    Atomics ABI for the Arm 64-bit Architecture (`atomicsabi64`);
+  - the GNU `as` manual (including its x86 and AArch64 dependent
+    features), the ELF specification and the DWARF specification.
+
+  Do not read, translate or adapt the source of any compiler backend, or
+  of any other assembler, linker or ISA formalisation. For AArch64 this
+  includes machine-readable Arm models other than the Arm ARM's own
+  pseudocode (for example Sail-generated models), and every other
+  AArch64 formalisation. GCC, Clang, binutils, gdb and QEMU may be run
+  as black boxes, never read.
 - **Language and dependencies:** Lean 4 and Lake, with Lean core, `Std`,
-  `lean-x86-float` and Kraken. No Mathlib. Everything must be executable.
+  `lean-x86-float` (which provides both the x86 SSE and the AArch64
+  floating-point profiles) and Kraken. No Mathlib. Everything must be executable.
   - **Toolchain: `leanprover/lean4:v4.37.0-rc2`.** All four repositories
     (`lean-c-frontend`, `lean-x86-64-asm`, `lean-x86-float`,
     `lean-verified-c-compiler`) and Kraken use this same toolchain, so
@@ -92,14 +146,29 @@ over Kraken's AArch64 semantics is a late milestone.
   parser uses `@[implemented_by]`. It is permitted in test-only parsing,
   never in a theorem's dependencies.
 - **CI.** Set it up in milestone 1, before other work:
-  - `.github/workflows/ci.yml` runs on every push and PR, on
-    `ubuntu-latest` (x86-64). It installs elan from `lean-toolchain`,
-    caches `~/.elan` and `.lake` keyed on the toolchain and
-    `lake-manifest.json`, runs `lake build` and the whole test suite, and
-    runs the audit for forbidden constructs (`sorry`, `axiom`, `@[extern]`,
-    `@[implemented_by]`).
-    The harnesses use the runner's binutils, GCC and gdb. Kraken
-    comes from the project's fork (`kim-em/kraken`) at the pinned commit.
+  - `.github/workflows/ci.yml` runs on every push and PR. It installs
+    elan from `lean-toolchain`, caches `~/.elan` and `.lake` keyed on the
+    toolchain and `lake-manifest.json`, runs `lake build` and the whole
+    test suite, and runs the audit for forbidden constructs (`sorry`,
+    `axiom`, `@[extern]`, `@[implemented_by]`).
+    Kraken comes from the project's fork (`kim-em/kraken`) at the pinned
+    commit.
+  - It has one job per architecture, each running that architecture's
+    harnesses natively with the runner's binutils, GCC and gdb:
+    `ubuntu-latest` (x86-64) and, from milestone 13, `ubuntu-24.04-arm`
+    (AArch64). The proofs and the architecture-neutral tests run in both.
+    Every cache key and restore prefix includes `runner.arch` as well as
+    `runner.os`, so one job never restores the other's native toolchain
+    or build.
+  - **Local merge gate.** While the hosted runners are saturated, a PR
+    may merge on a fresh local run of every step of the workflow on the
+    exact PR head (decision 5). The development machine is x86-64, so the
+    local run executes the AArch64 harnesses with cross binutils and GCC
+    (`aarch64-linux-gnu-*`) and QEMU user mode, built from release
+    tarballs under the scratch directory if the system has no packages.
+    QEMU is a black box like the others. The hosted AArch64 job, on real
+    hardware, remains authoritative: a failure there is fixed forward on
+    a topic branch like any red main.
   - Dependencies are fetched from their public GitHub repositories at the
     commits pinned in `lake-manifest.json`, never through local paths.
     Bumping a dependency is an ordinary commit that CI checks.
@@ -170,12 +239,11 @@ over Kraken's AArch64 semantics is a late milestone.
 ## Provenance statement
 
 The author of this plan is familiar with CompCert, including its x86-64
-back end. The implementers work only from this plan and the sources it
-names (Kraken, the Intel SDM, the System V AMD64 ABI, the GNU `as` manual,
-and the ELF and DWARF specifications). They do not consult CompCert. We
+and AArch64 back ends. The implementers work only from this plan and the
+sources it names (see *Ground rules*). They do not consult CompCert. We
 believe the resulting library is clearly independent of CompCert.
 
-It differs from CompCert's x86 back end in substance:
+It differs from CompCert's x86 and AArch64 back ends in substance:
 - **Instruction language and semantics.** It has no assembly AST or
   semantics of its own. Instructions, programs, layouts, their semantics
   and the calling convention predicates all come from Kraken, an
@@ -194,29 +262,29 @@ It differs from CompCert's x86 back end in substance:
   assembler.
 - **Checking.** Encodability is *defined* by the encoder. Its output is
   compared with the assembler's bytes and relocations in CI.
-- **Scope.** It covers several things CompCert's x86 back end does not
+- **Scope.** It covers several things CompCert's back ends do not
   support:
   - thread-local storage, C11 atomics and dynamic stack allocation;
-  - Intel CET and a stack protector;
-  - use of the red zone in leaf functions;
+  - Intel CET, Arm BTI and PAC return signing, and a stack protector;
+  - use of the red zone in x86-64 leaf functions;
   - optional direct ELF object output.
 - **Interface.** It is a standalone library and CLI with a versioned JSON
   program format, usable by any compiler backend. The program layer is
   architecture-neutral.
 
-The similarities are limited to what the target platform fixes:
-- the System V ABI's frame layout, stack alignment, callee-saved registers,
-  argument classification and `va_list` layout;
+The similarities are limited to what the target platforms fix:
+- each ABI's frame layout, stack alignment, callee-saved registers,
+  argument classification and `va_list` layout (System V AMD64; AAPCS64);
 - the ELF section, symbol and relocation model, including GOT and PLT, and
-  the ABI's prescribed TLS access sequences;
+  each ABI's prescribed TLS access sequences;
 - GAS syntax and directives;
-- the operations the x86-64 instruction set lacks and that every C
-  compiler must therefore synthesise: block copies, unsigned
-  floating-point conversions, jump tables and floating-point constant
-  loads.
+- the operations each instruction set lacks and that every C compiler
+  must therefore synthesise: block copies, unsigned floating-point
+  conversions on x86-64, jump tables and floating-point constant loads.
 
-Any x86-64 Linux C compiler has to provide these, and their observable
-behaviour is set by those documents, not by any compiler.
+Any Linux C compiler for these architectures has to provide these, and
+their observable behaviour is set by those documents, not by any
+compiler.
 
 ## The assembly program
 
@@ -225,9 +293,10 @@ Design the Lean types carefully. They are the product. Document them in
 the Lean code.
 
 **Kraken basis.**
-- **Use Kraken's types directly.** Kraken's AST provides the registers,
+- **Use Kraken's types directly.** Kraken's ASTs provide the registers,
   operands and real instructions: `Kraken.X64.Instr`, `Operand`, `AddrExpr`
-  and the rest. Its `Directive`, `Program` and `Layout` provide labels,
+  and the rest for x86-64, and `Kraken.AArch64`'s instruction type for
+  AArch64. Its `Directive`, `Program` and `Layout` provide labels,
   byte arrays, symbolic data words and label resolution. Do not define a
   parallel AST or program type. Extend these with the structure Kraken
   lacks (sections, symbols, relocations), in the Kraken fork where the
@@ -235,7 +304,8 @@ the Lean code.
 - **What Kraken already has** (as of commit `7f5cad1`): labels, raw data,
   symbolic words and label differences; memory-operand `xchg`; VEX
   GPR/XMM moves; packed `addps`/`subps`. Use them.
-- **What Kraken lacks:**
+- **What Kraken lacks on x86-64** (much of it since added on the fork;
+  see `docs/KRAKEN.md`):
   - an x64 machine-code encoder (its executable layout uses synthetic
     instruction lengths);
   - the `lock` prefix and segment-override operands;
@@ -249,11 +319,37 @@ the Lean code.
 - **Printer bug.** Kraken's AT&T printer emits indirect branches without
   the `*` (`call %rax`, `jmp (%rsp)`), and GNU `as` warns about each one.
   Fixing this is the first change on the Kraken fork.
+- **What Kraken has on AArch64** (as of the pinned commit):
+  64- and 32-bit general-purpose registers with `xzr`/`sp`; loads and
+  stores of every integer width, including pairs (`ldp`/`stp`, `ldpsw`)
+  and unscaled forms; add, subtract and logical instructions in their
+  immediate, shifted and extended forms, with and without flags; `adc`,
+  `sbc`, `madd`, `msub`, the long multiplies, `smulh`/`umulh`, `sdiv`,
+  `udiv`; bitfield moves, `clz`, `cls`, `rbit`, `rev*`, `extr`;
+  `movz`/`movk`/`movn`; variable shifts; `csel`/`csinc`/`csinv`/`csneg`,
+  `ccmp`/`ccmn`; `adr`/`adrp`; `b`, `b.cond`, `bl`, `blr`, `br`, `ret`,
+  `cbz`/`cbnz`, `tbz`/`tbnz`; `nop`, `prfm`. Its `AAPCS64` contract covers
+  the integer registers only.
+- **What Kraken lacks on AArch64:**
+  - a machine-code encoder (as on x86-64);
+  - the SIMD and floating-point register file (`v0`–`v31`, viewed as
+    `b`/`h`/`s`/`d`/`q`), and FPCR/FPSR state;
+  - all scalar floating-point instructions (see *AArch64: instructions*);
+  - pre- and post-indexed addressing, and register-offset addressing
+    with extension and shift, wherever they are missing;
+  - acquire/release and exclusive loads and stores, the LSE atomics, and
+    `dmb`;
+  - `TPIDR_EL0` in the machine state and `mrs` reading it;
+  - `bti`, `paciasp`/`autiasp` (and the `pacibsp`/`autibsp` pair), `brk`
+    and `udf`;
+  - preservation of `d8`–`d15` and stack arguments in the `AAPCS64`
+    contract;
+  - mutable data sections, as on x86-64.
 - **Unencodable forms.** Kraken intentionally accepts some forms that
   cannot be encoded (see its `GUIDELINES.md`). Rejecting them is the
   encoder's job (see *Encoder and checker*).
 
-**Registers and operands**
+**x86-64: registers and operands**
 - The 16 general-purpose registers, used at 8-, 16-, 32- and 64-bit widths
   (`al`, `ax`, `eax`, `rax`, and so on, including `sil`/`dil`/`spl`/`bpl`
   and `r8b`–`r15b`).
@@ -269,8 +365,8 @@ the Lean code.
 - Immediates are sized. The encoder enforces the encodable ranges,
   including `movabsq` for 64-bit immediates.
 
-**Instructions** (real; each with the operand forms that the Intel manual
-allows)
+**x86-64: instructions** (real; each with the operand forms that the
+Intel manual allows)
 - Moves and extensions: `mov`, `movabs`, `movzx`/`movsx` (including
   `movslq`), `lea`, `xchg` and `cmov<cc>`.
 - Integer arithmetic and logic:
@@ -315,12 +411,94 @@ allows)
 - Miscellaneous: `nop` (including multi-byte forms), `ud2`, `hlt`,
   `endbr64`, `rep movsb`/`movsq` and `rep stosb`/`stosq`.
 
+**AArch64: registers and operands**
+- `x0`–`x30` and their 32-bit views `w0`–`w30`, `sp`/`wsp`, and
+  `xzr`/`wzr`. Which of `sp` and the zero register an encoding means is
+  fixed per operand position; the checker rejects the other.
+- The SIMD and floating-point registers, used as `s0`–`s31` and
+  `d0`–`d31` for scalar code, and as `v0`–`v31`/`q0`–`q31` only where a
+  listed helper needs the whole register.
+- Memory operands: base register or `sp`, with an unsigned scaled 12-bit
+  offset, a signed 9-bit unscaled offset, pre- or post-index writeback,
+  or a register offset (`lsl`, `uxtw`, `sxtw`, `sxtx`) scaled by the
+  access size. Pairs take a signed 7-bit scaled offset.
+- Immediates are checked against their encoding: 12-bit arithmetic
+  immediates with an optional `lsl #12`, logical (bitmask) immediates,
+  16-bit move-wide chunks, and the 8-bit `fmov` floating-point immediate.
+- **Symbol references**, structured as on x86-64. The kinds are:
+  absolute (data words only), `adrp` page (`sym`), `:lo12:`, `:got:` and
+  `:got_lo12:`, the TLS operators (`:tprel_hi12:`, `:tprel_lo12_nc:`,
+  `:gottprel:`, `:gottprel_lo12:`, `:tlsdesc:`, `:tlsdesc_lo12:`), and
+  the branch kinds (`bl`/`b` to a symbol, `b.cond`/`cbz`/`tbz` to a
+  local label). The `:lo12:` kinds of a load or store carry its access
+  size, because the relocation is scaled by it.
+
+**AArch64: instructions** (real; each with the forms the Arm ARM allows)
+- Moves: `mov` (as its register, wide-immediate and bitmask-immediate
+  aliases), `movz`/`movk`/`movn`, `adr`, `adrp`.
+- Integer arithmetic and logic: `add`, `sub`, `adds`, `subs`, `adc`,
+  `sbc`, `neg`, `negs`, `and`, `ands`, `orr`, `orn`, `eor`, `eon`, `bic`,
+  `bics`, `mvn`, in their immediate, shifted-register and
+  extended-register forms; `mul`, `madd`, `msub`, `smull`, `umull`,
+  `smulh`, `umulh`, `sdiv`, `udiv`.
+- Shifts, extensions and bitfields: `lsl`, `lsr`, `asr`, `ror` (immediate
+  and register), `sxtb`/`sxth`/`sxtw`, `uxtb`/`uxth`, `sbfx`, `ubfx`,
+  `bfi`, `bfxil`, `extr`.
+- Comparisons and conditionals: `cmp`, `cmn`, `tst`, `ccmp`, `ccmn`,
+  `csel`, `csinc`, `csinv`, `csneg` and their `cset`/`csetm`/`cinc`/`cneg`
+  aliases.
+- Bit operations: `clz`, `cls`, `rbit`, `rev`, `rev16`, `rev32`.
+- Loads and stores of every integer width, signed and unsigned, single
+  and pair, in every addressing form listed above.
+- Control flow: `b`, `b.cond`, `bl`, `br`, `blr`, `ret`, `cbz`/`cbnz`,
+  `tbz`/`tbnz`.
+- Scalar floating point, single and double precision:
+  - moves: `fmov` (register, general-purpose to and from FP, immediate),
+    `ldr`/`str`/`ldp`/`stp` of `s`/`d` registers, `str`/`stp` of `q`
+    registers (for the varargs save area), and `movi d, #0`;
+  - arithmetic: `fadd`, `fsub`, `fmul`, `fdiv`, `fsqrt`, `fabs`, `fneg`,
+    `fmin`, `fmax`, `fminnm`, `fmaxnm`, and `fmadd`/`fmsub`/`fnmadd`/
+    `fnmsub` (emitted only for the `fma` builtin, since C forbids
+    contraction by default);
+  - comparisons: `fcmp`, `fcmpe` (against a register or `#0.0`), `fccmp`,
+    and `fcsel`;
+  - conversions: `fcvt` between single and double, `scvtf`/`ucvtf` and
+    `fcvtzs`/`fcvtzu` between 32- and 64-bit integers and both
+    precisions.
+- **Atomics:** `ldar`/`stlr` and `ldapr` (behind `RCPC`) at every
+  integer width; `ldxr`/`stxr`, `ldaxr`/`stlxr` and the pair forms
+  `ldxp`/`stxp` and `ldaxp`/`stlxp`; `clrex`; `dmb ish`, `dmb ishld`, `dmb ishst`; and,
+  behind the `LSE` feature, `ldadd`, `ldclr`, `ldeor`, `ldset`, `swp`,
+  `cas` and `casp` with their acquire/release variants.
+- System: `mrs xN, tpidr_el0`.
+- Hardening: `bti c`, `bti j`, `bti jc`, `paciasp`/`autiasp` and
+  `pacibsp`/`autibsp`. All are in the hint space, so they execute as
+  `nop` on processors without the feature. Behind the `PAUTH` feature
+  only (they are undefined without FEAT_PAuth): `retaa` and `retab`.
+- Miscellaneous: `nop`, `brk`, `udf`, `prfm`.
+
+  Kraken's semantics must give each instruction its Arm ARM pseudocode
+  meaning. `docs/ASM.md` documents the scalar FP instructions' effect on
+  the upper bits of the vector register: in the environment this library
+  assumes, writing `s` or `d` zeroes the rest of the register. That
+  depends on FPCR: under FEAT_AFP with `FPCR.NEP` set, many scalar
+  instructions merge upper bits instead, with the merge source defined
+  per instruction by its pseudocode (for example `fadd` from its first
+  source, `fabs` from the old destination, while register `fmov` still
+  zeroes). That mode is excluded by the default-FPCR assumption, and
+  Kraken models it per instruction as the pseudocode says, or as an
+  explicit precondition, never by silently zeroing.
+
 **Program structure**
-- **Architecture-neutral.** The program layer is parametrised by an
-  `Arch`, which supplies the instruction type, printer, encoder, feature
-  set, relocation kinds, code models, register numbering for CFI and DWARF,
-  and the CFI conventions. Sections, symbols, data items, directives and
-  line information are shared. Ship `x86_64` first.
+- **Architecture-neutral.** The program layer, in `VerifiedAsm`, is
+  parametrised by an `Arch`, which supplies the instruction type, printer,
+  encoder and decoder, feature set, relocation kinds and their link-model
+  meaning, code-model lowerings, register numbering for CFI and DWARF, the
+  CFI conventions, and the ELF machine and property-note constants.
+  Sections, symbols, data items, directives, line information, the
+  checker's structural rules and the phase-safe API are shared. There are
+  two instances, `x86_64` and `aarch64`, and every shared definition is
+  exercised by both.
 - **Sections and symbols.** A program is a list of sections, each a Kraken
   program fragment of labelled items.
   - Sections: `.text`, `.data`, `.rodata` (and the mergeable
@@ -346,13 +524,69 @@ allows)
   with the small address-size model. It determines how references to
   external and preemptible data and functions are emitted (direct,
   PC-relative, GOT or PLT). The checker enforces it.
+  - On x86-64 the small model puts everything within ±2 GiB of the code
+    (`%rip`-relative and 32-bit absolute forms).
+  - On AArch64 the small model is SYSVABI64's: the text segment spans at
+    most 2 GiB and text, data and the GOT together at most 4 GiB.
+    Addresses are formed by `adrp` plus a `:lo12:` addend or load, and
+    GOT entries by `adrp :got:` plus `ldr :got_lo12:`. The link model
+    states each relocation's own bound separately, addend included (an
+    `adrp` page delta in [−2^32, 2^32); a `PREL32` data word in
+    [−2^31, 2^31)), rather than deriving them all from one span. Calls
+    are `bl sym`: the linker routes them through the PLT, or a veneer if
+    out of the ±128 MiB range, and a veneer may clobber `x16`, `x17` and
+    the flags, so every call contract allows that. Veneers are reachable
+    only if SYSVABI64's limit of 127 MiB per executable input section
+    holds, and the checker enforces it on every code section it emits.
+    That limit leaves room for veneers but doesn't place them, so the
+    link model keeps, as a separate explicit assumption, that each
+    resolved branch to a veneer is within range. The tiny and large models are out of scope.
 - **ELF hygiene:**
-  - every output contains `.section .note.GNU-stack,"",@progbits`.
-    Without it, whether the stack becomes executable depends on the linker
-    and the target;
-  - under `--cet`, `.note.gnu.property` declares IBT. It declares SHSTK
-    only when every function in the object is shadow-stack compatible,
-    which the checker establishes;
+  - every output contains `.section .note.GNU-stack,"",@progbits`, on
+    both architectures. Without it,
+    whether the stack becomes executable depends on the linker and the
+    target;
+  - on x86-64 under `--cet`, `.note.gnu.property` declares IBT. It
+    declares SHSTK only when every function in the object is shadow-stack
+    compatible, which the checker establishes;
+  - on AArch64, `--bti` and `--pac-ret` select the BTI and PAC bits of
+    `GNU_PROPERTY_AARCH64_FEATURE_1_AND`. Each bit is set only when the
+    checker establishes its meaning for the whole object, including raw
+    and inline assembly: BTI, that every address that can be reached
+    indirectly has a compatible landing instruction (`bti c`/`bti jc`
+    or `paciasp` at every function entry that escapes, `bti j` at every
+    jump-table target); PAC, that every function in every executable
+    section signs its return address and every exit uses it only after
+    authenticating it with the signing key and the same modifier (the
+    `sp` at signing). The check traces the incoming return address
+    through its saves and restores, tracking `sp`, to each exit: a `ret`
+    (whatever register it names) must branch through the authenticated
+    value; a `retaa`/`retab` must find the still-signed value in `x30`
+    with `sp` equal to the signing `sp`, since the instruction itself
+    authenticates; and a tail call must leave the authenticated
+    incoming return address in `x30`, as AAPCS64 requires a tail call to
+    forward it, whatever register it branches through (`br x16` to the
+    callee is fine). Transfers are classified by their successors, not
+    by opcode. A `bl`/`blr` is an ordinary call: the check follows its
+    continuation and doesn't treat it as an exit. Every other transfer
+    that leaves the current invocation (a `b` or `br` to another
+    function, a fallthrough or taken conditional branch into another
+    function, or an indirect branch whose target it cannot resolve) must
+    be shown to be either a return through the authenticated value or a
+    tail call forwarding it in `x30`. Any exit the check cannot
+    classify this way means the bit is omitted. It is a syntactic check
+    over the function's control flow, like the SHSTK check on x86-64.
+    When a bit's condition fails, the bit is omitted (signing without
+    the PAC bit is allowed) and the checker reports why;
+  - FEAT_PAuth_LR's second modifier is outside what the PAC bit can
+    guarantee: the bit doesn't encode it, and an external callee could
+    leave `PSTATE.PACM` set. `--pac-ret` therefore has as part of its
+    target environment that `PSTATE.PACM` is clear at function entry
+    and after every external call returns. This is an assumption about
+    the platform, not something the checker establishes; the library
+    never sets PACM, and `docs/ASM.md` and the `--pac-ret`
+    documentation state it. The frame contracts carry it explicitly
+    (see *Frames on AArch64*);
   - PIC and PIE output never needs text relocations.
 - **Debug information.** CFI is derived from the frame description (see
   *Frames*). `.file`/`.loc` line information is optional per instruction,
@@ -364,8 +598,14 @@ Each building block is a Lean function returning a `Verified` fragment:
 - Kraken directives (instructions, labels, local constant-pool entries and
   CFI);
 - the explicit set of registers and flags it clobbers;
-- its contract, a Hoare triple over Kraken's machine state stated with
-  Kraken's separation logic and `Kraken.X64.SysV` predicates.
+- its contract, a Hoare triple over Kraken's machine state for that
+  architecture, stated with Kraken's separation logic and the
+  `Kraken.X64.SysV` or `Kraken.AArch64.AAPCS64` predicates.
+
+Every block exists for both architectures, with the same Lean signature
+shape and the same contract shape; the descriptions below say where the
+two instances differ. The fragment type, the sequencing lemma and the
+clobber discipline are shared, in `VerifiedAsm`.
 
 Contracts are stated under a resolved `Layout`, with explicit conditions on
 the memory image: the constant pool and jump tables are present, and
@@ -379,8 +619,8 @@ clobbers, preconditions (readable and writable ranges, aliasing), and the
 exact effect on registers, flags, memory and the stack. Each block uses only
 the scratch registers it is given, plus the ones its specification names.
 
-**Frames**
-- **Declarative frame description.** `FrameConfig` describes:
+**Frames** (on x86-64; *Frames on AArch64* below gives the differences)
+- **Declarative frame description.** It is shared by both architectures. `FrameConfig` describes:
   - the stack slots: size, alignment and purpose (local, spill, outgoing
     arguments, register save area);
   - the callee-saved registers used;
@@ -419,7 +659,46 @@ the scratch registers it is given, plus the ones its specification names.
   `%fs:0x28`, the glibc x86-64 thread-control-block convention. The
   epilogue checks it and calls `__stack_chk_fail`.
 
-**Calls and varargs**
+**Frames on AArch64.** The same `FrameConfig` drives an AAPCS64 frame:
+- `sp` is 16-byte aligned at all times, not only at calls: every
+  adjustment is a multiple of 16, and `Frame.layout` proves it. On entry
+  `sp` is 16-byte aligned.
+- The frame record (`x29`, `x30`) is pushed with `stp x29, x30, [sp,
+  #-N]!` only when `N` fits the pair's pre-index range (−512 to 504 in
+  steps of 8); larger frames push the record and the callee-saved
+  registers within that range and allocate the rest with a separate
+  `sub sp` (a `mov`/`movk` into a scratch register and a register
+  `sub` beyond 12-bit-immediate sizes), and the epilogue mirrors it. The
+  CFI follows each step. `x29` points at the record whenever the
+  function has a frame pointer. Non-leaf functions always save `x30`;
+  leaf functions without a frame pointer need not.
+- Callee-saved registers are `x19`–`x28`, `x29`, and the low 64 bits of
+  `v8`–`v15` (`d8`–`d15`). Saves use `stp`/`ldp` pairs where possible.
+- There is no red zone: Linux on AArch64 guarantees none, so every slot
+  is inside the reserved area and leaf frames adjust `sp`.
+- Over-aligned slots force a frame pointer and an explicit realignment
+  of `sp` (an `and` with a bitmask immediate, which may write `sp`).
+- The dynamic area is as on x86-64, with `x29` as the CFA base. Large
+  allocations probe at least every 4 KiB (the smallest page size Linux
+  supports), so the probes are sound for 4, 16 and 64 KiB pages.
+- The stack protector loads the canary from the global
+  `__stack_chk_guard` (glibc's AArch64 convention). It is external data
+  defined by the C library, so it is always reached through the GOT,
+  in the non-PIC model too, which avoids a copy relocation.
+- Under `--pac-ret`, the prologue begins with `paciasp`, which signs
+  `x30` with the entry `sp` as modifier. The epilogue restores the entry
+  `sp` and the signed `x30` before `autiasp` (or `retaa` behind the
+  `PAUTH` feature), so over-aligned and dynamic frames authenticate with
+  the same modifier. `.cfi_negate_ra_state` follows the signing and the
+  authentication, keeping the AADWARF64 return-address state exact at
+  every instruction.
+- `Frame.enter`/`Frame.leave` refine `AAPCS64` call and return
+  predicates through a frame invariant, as on x86-64. Under `--pac-ret`
+  their contracts have `PSTATE.PACM` clear at the signing and at the
+  authentication, and the external-call assumptions inside the body
+  preserve it, so the proof doesn't rely on restoring `sp` alone.
+
+**Calls and varargs** (on x86-64; *Calls and varargs on AArch64* below)
 - **Shared classifier.** `Call.classify` applies the System V argument
   classification to a whole signature, and it is the single classifier
   shared with the compiler core. It handles:
@@ -445,6 +724,62 @@ the scratch registers it is given, plus the ones its specification names.
   each call to it initialises its own cursor independently. A C `va_arg`
   compiled by GCC must work on the result.
 
+**Calls and varargs on AArch64.** `Call.classify` for AArch64 applies the
+AAPCS64 rules as used on Linux, and is likewise shared with the compiler
+core:
+It follows the ABI's own order: classify each argument's type after
+layout (stage B), then allocate registers and stack (stage C).
+- **Stage B.** A homogeneous floating-point aggregate (HFA: one to four
+  uniquely addressable members of the same floating-point type after
+  layout, so a union's alternatives that occupy the same bytes count
+  once: a union of two `float[3]` is an HFA of three `float`s), and whose
+  size after layout equals the base type's size times that member count
+  (so the same union aligned to 16 as a whole, 16 bytes long, is not an
+  HFA). Each union alternative must itself be homogeneous, without
+  internal padding, before the alternatives' members are combined: a
+  union of `double[2]` and `struct { double a; _Alignas(16) double b;
+  double c; }` is 32 bytes with four distinct `double` offsets, but its
+  second alternative has a hole, so it is not an HFA. An HFA stays one
+  whatever its size, so a `struct` of three
+  `double`s goes in `d0`–`d2` and is returned there. Only then do the
+  size rules apply to other composites: larger than 16 bytes, passed by
+  reference to a copy the caller makes, and returned through memory
+  whose address the caller passes in `x8` (which, unlike `%rdi`, is not
+  an argument register and is not returned); otherwise rounded up to a
+  multiple of 8 bytes. Stage B also fixes the marshalled type's
+  alignment for stage C, following rules B.6, C.10 and C.14: a
+  composite's *natural* alignment (the largest of its members') and an
+  alignment modifier on the composite as a whole are different inputs.
+  A 16-byte `struct` with one 8-byte member, aligned to 16 as a whole,
+  can start in an odd register; with the alignment on its member it
+  starts at an even one.
+- **Stage C.** Integer and pointer arguments use `x0`–`x7`, and
+  floating-point arguments and HFAs `v0`–`v7`, with independent counters
+  (NGRN and NSRN). An HFA takes consecutive `v` registers or, when they
+  don't all fit, goes on the stack and no later FP argument uses a `v`
+  register. A GP argument whose marshalled type has 16-byte alignment
+  first rounds NGRN up to even; that rounding is separate from how many
+  registers it then takes and from its stack alignment. A composite that
+  needs two GP registers when only one is left goes on the stack, and no
+  later GP argument uses a register.
+- Stack arguments start at 8-byte slots and are aligned to the
+  marshalled type's alignment as stage B defined it, up to 16.
+
+There is no `%al` equivalent. For a variadic function, the `va_list` is
+the AAPCS64 structure (`__stack`, `__gr_top`, `__vr_top`, `__gr_offs`,
+`__vr_offs`). `Frame.enter` saves the general-purpose registers from
+NGRN to `x7` and the full 128-bit `q` registers from NSRN to `q7`, using
+`stp` of `q` pairs and a single `str q` when the count is odd (both in
+the baseline instruction list). The frame layout places each save area
+so that its *end* is 16-byte aligned (with one named GP argument the GP
+area is 56 bytes, so its start is not), independently of where `sp` is.
+`Varargs.start` sets `__gr_top` and `__vr_top` to those ends, `__gr_offs` to
+`−8 × (8 − NGRN)` and `__vr_offs` to `−16 × (8 − NSRN)` (NGRN and NSRN
+after the named parameters, including GP registers skipped by even-pair
+rounding), and `__stack` to the first stack byte after the named stack
+arguments. A C `va_arg` compiled by GCC for AArch64 must
+work on the result.
+
 **Block operations**
 - `Block.copy` and `Block.set` copy or fill a block of memory of known size
   and alignment, between address registers or memory operands, using the
@@ -458,6 +793,9 @@ the scratch registers it is given, plus the ones its specification names.
   - the implicit `%rsi`/`%rdi`/`%rcx` clobbers;
   - which aliasing between scratch and address registers is allowed. Test
     the accepted aliasing cases explicitly.
+- On AArch64 the expansion uses unrolled `ldp`/`stp` of general-purpose
+  (or, behind a flag, `q`) registers and a counted loop for large sizes;
+  there are no implicit register clobbers and no direction flag.
 
 **Jump tables**
 - `Jump.table` performs an indexed jump through a table of labels. The
@@ -466,11 +804,26 @@ the scratch registers it is given, plus the ones its specification names.
   present in the memory image under the resolved layout.
 - Under `--cet`, the dispatch uses `notrack jmp`, or every target starts
   with `endbr64`.
+- On AArch64 the table is always position-independent and its entries
+  are signed 32-bit `target − table` differences (`R_AARCH64_PREL32`),
+  read with `ldrsw`, added to the table base and branched to with `br`.
+  The table base is formed with `adrp` plus `add :lo12:`, since `adr`
+  reaches only ±1 MiB. Narrower entries (`ldrb`/`ldrh`, scaled by 4) are
+  an optimisation allowed only when the table and every target are in
+  the same section and the checker has the layout facts that bound each
+  difference as non-negative, in range and a multiple of 4 (the table
+  base is 4-byte aligned); otherwise the 32-bit form is used. Under `--bti` every target starts with `bti j`.
 
 **Constant pools**
 - `Const.loadFloat` loads a `float`/`double` bit pattern into an `xmm`
   register. It uses `xorps` for +0.0, and otherwise a deduplicated constant
   in `.rodata.cst*`.
+- On AArch64 it loads into an `s`/`d` register: `movi d, #0` for +0.0,
+  `fmov` with the 8-bit immediate when the value is representable, and
+  otherwise `adrp` plus `ldr :lo12:` from a deduplicated `.rodata.cst*`
+  entry. Integer constants use `movz`/`movk`/`movn` sequences or a
+  bitmask-immediate `mov`, chosen by the encoder's rules, so no literal
+  pool in `.text` is needed.
 - The contract assumes the loader placed the pool's bytes in memory, which
   is an explicit memory-image condition.
 
@@ -485,8 +838,19 @@ the scratch registers it is given, plus the ones its specification names.
   width);
 - `trap`.
 
+On AArch64 most of these are single instructions: `fabs`, `fneg`,
+`ucvtf`/`fcvtzu` for the unsigned conversions (with the saturation that
+`fcvtzu` defines, specified for out-of-range inputs), `rev16`, `clz`
+(defined at zero), `rbit` plus `clz` for `ctz`, and `brk #0x3e8` for
+`trap`. `fmin`/`fmax` use `fminnm`/`fmaxnm`, whose treatment of
+signalling NaNs differs from C99's `fmin`; the specification states the
+exact behaviour. The blocks and their proofs exist on both architectures
+even where the code is one instruction, so the compiler core has one
+interface.
+
 **Select.** `Select` is a conditional move between general-purpose
-registers, or between `xmm` registers.
+registers, or between `xmm` registers. On AArch64 it is `csel` or `fcsel`
+on a condition the caller's comparison established.
 
 **Atomics.** Kraken's semantics is sequential, so a locked instruction has
 the same meaning as its unlocked form. `docs/ASM.md` states this
@@ -503,8 +867,54 @@ building blocks implement the C11 memory orders on x86-64:
 - sizes above 8 bytes, or 16 bytes without `CX16`, become calls to the
   `libatomic` entry points.
 
-Each block's sequential contract is proved. The correctness of the
-memory-order mapping across threads is tested, not proved.
+On AArch64 the mapping follows the Arm ARM's memory model:
+- relaxed loads and stores are plain `ldr`/`str`;
+- acquire and sequentially consistent loads are `ldar` (or `ldapr` for
+  acquire, behind `RCPC`), and release and sequentially consistent
+  stores are `stlr`;
+- read-modify-write operations are a `ldaxr`/`stlxr` loop (with the
+  acquire/release halves chosen by the order), or a single LSE
+  instruction behind the `LSE` feature. An LSE instruction's destination
+  is always a real scratch register, even when the C result is unused:
+  with `xzr`/`wzr` as destination some forms lose their acquire
+  semantics, and ordering against a later `dmb ishld`;
+- compare-exchange is a loop around `ldaxr`/`stlxr` (or `cas`), with the
+  same reporting as on x86-64; weak compare-exchange may fail spuriously;
+- acquire fences are `dmb ishld`, and release, acquire-release and
+  sequentially consistent fences are `dmb ish`;
+- 16-byte operations follow the 128-bit table of the Arm Atomics ABI
+  (`atomicsabi64`), row by row:
+  - loads: on the baseline architecture, `ldxp`/`stxp` (relaxed) or
+    `ldaxp`/`stxp` (acquire and sequentially consistent) loops that
+    store the loaded pair back unchanged, because a pair load alone can
+    be torn; with `LSE`, a single `casp` (or `caspa`) whose compare and
+    replacement pairs are equal. Either way a 16-byte load writes, so it
+    requires 16-byte-aligned, writable storage, as the specification
+    states;
+  - stores and read-modify-writes: exclusive-pair loops with the
+    ordering the table gives, or `casp` loops under `LSE`;
+  - compare-exchange: an exclusive-pair loop that, when the comparison
+    fails, still stores the observed pair back before returning it, or
+    one `casp` under `LSE`.
+
+  Larger sizes call `libatomic`.
+
+Kraken's semantics is sequential on AArch64 too. It models the local
+exclusive monitor as the Arm ARM pseudocode does: an exclusive load sets
+a reservation of an address and access size; an exclusive store succeeds
+only if the reservation matches both, and clears it whether or not it
+succeeds; `clrex` clears it. The contracts quantify over the store's
+success result where the code loops, so they don't depend on when a
+reservation would be lost in a concurrent run. The Arm ARM itself
+checks that the store's bytes are covered by the reservation, with
+implementation-defined latitude; exact address-and-size matching is the
+model's restriction, sufficient for the generated same-address,
+same-size loops. `docs/ASM.md` says so, and no proof about other
+exclusive sequences relies on it as an architectural guarantee.
+
+Each block's sequential contract is proved, on both architectures. The
+correctness of the memory-order mapping across threads is tested, not
+proved.
 
 **Thread-local access.** `Tls.address` computes the address of a
 thread-local symbol. The model is chosen from the code model and the
@@ -519,6 +929,29 @@ symbol's binding and preemptibility:
   `__tls_get_addr`, with the instruction padding the ABI prescribes for
   linker relaxation.
 
+On AArch64 the thread pointer is `TPIDR_EL0`, read with `mrs`, and the
+models are:
+- **local-exec**: `add` of `:tprel_hi12:` and then `:tprel_lo12_nc:` to
+  the thread pointer. That form reaches thread-pointer offsets in
+  [0, 2^24); the link model states the bound on each reference's
+  resolved `TPREL(S + A)`, which includes the TCB and alignment padding
+  SYSVABI64 places before the executable's TLS block, and the block
+  takes it as a precondition. The checker reports a reference it cannot
+  show to be in range, and the link oracle checks the resolved offsets;
+- **initial-exec**: `adrp :gottprel:` and `ldr :gottprel_lo12:` of the
+  offset, added to the thread pointer, with the same opt-in rule for
+  shared libraries;
+- **general-dynamic**, in shared libraries, through TLS descriptors: the
+  contiguous sequence `adrp x0, :tlsdesc:sym`, `ldr x1, [x0,
+  :tlsdesc_lo12:sym]`, `add x0, x0, :tlsdesc_lo12:sym`, `.tlsdesccall
+  sym`, `blr x1`, exactly as SYSVABI64 prescribes so the linker can relax
+  it. The resolver returns the symbol's offset from the thread pointer,
+  not its address, so the block then adds the thread pointer. The
+  resolver may clobber `x0`, `x1`, `x30` and NZCV and preserves every
+  other register; the block's clobber set is exactly those plus the
+  thread-pointer scratch register. Local-dynamic is emitted as
+  general-dynamic.
+
 **JSON macro requests.** For non-Lean backends, the JSON program format may
 contain named requests such as `{"block": "copy", ...}`. The decoder
 resolves each request by calling the building block, and the request
@@ -531,7 +964,7 @@ item. It holds the template, with operands already substituted by the
 compiler as registers, memory operands or immediates, together with the
 declared clobbers:
 - **Parsing and checking.** Parse the substituted text with Kraken's
-  parser into real instructions. If the text is outside Kraken's syntax,
+  parser for the target architecture into real instructions. If the text is outside Kraken's syntax,
   reject the block with a diagnostic; never pass text through unchecked.
   The parsed instructions then go through the same checker and encoder as
   everything else.
@@ -542,29 +975,45 @@ declared clobbers:
   This is not a proof of the block's behaviour; the compiler core's
   theorem treats the block as an external event.
 - **Excluded passes.** The peephole pass and CFI generation treat the
-  block as opaque. The block must not change `%rsp`, and the check above
-  enforces this.
+  block as opaque. The block must not change the stack pointer (`%rsp`,
+  or `sp` on AArch64), and the check above enforces this.
 
 ## Encoder and checker
 
-- **Encoder.** `Encode : Arch.Instr → Except EncodeError Fragment` is
-  written from the SDM's opcode tables: legacy prefixes, REX, opcode, ModRM,
-  SIB, displacement and immediate.
+- **Encoder.** `Encode : Arch.Instr → Except EncodeError Fragment`, one
+  per architecture.
   - A fragment is bytes with placeholder fields, plus fixup records
-    (offset, width, relocation kind, symbol, addend).
-  - Branch sizes (short or near) are chosen by a layout fixpoint.
+    (offset, width, relocation kind, symbol, addend). The fragment type is
+    shared.
+  - On x86-64 it is written from the SDM's opcode tables: legacy
+    prefixes, REX, opcode, ModRM, SIB, displacement and immediate. Branch
+    sizes (short or near) are chosen by a layout fixpoint.
+  - On AArch64 it is written from the Arm ARM's encoding index: every
+    instruction is one 32-bit little-endian word. The encoder owns the
+    logical-immediate (bitmask) encoding, the scaled and unscaled offset
+    choices, and the shifted 12-bit immediates. Conditional branches
+    whose target is out of range (`tbz` ±32 KiB, `b.cond`/`cbz` ±1 MiB)
+    are rewritten by the layout fixpoint into an inverted branch over a
+    `b`. `b.al` and `b.nv` (both always taken) are normalised to `b` and
+    never inverted. A local target beyond the `b` range (±128 MiB) is a
+    checker error with a diagnostic: the linker may not insert a veneer
+    for a branch to a label in the same input section.
 - **Checker.** A form is accepted exactly when `Encode` succeeds and its CPU
   features are enabled. This replaces any hand-written list of encodable
-  forms. Examples of forms that must be rejected: `%ah` with a REX prefix,
-  `%rsp` as an index, and `%sil` without REX.
+  forms. Examples of forms that must be rejected: on x86-64, `%ah` with a
+  REX prefix, `%rsp` as an index, and `%sil` without REX; on AArch64, an
+  arithmetic immediate that isn't 12 bits (optionally shifted by 12), a
+  logical immediate that isn't a bitmask pattern (including all-zeros and
+  all-ones), `sp` where the encoding means `xzr`, a misaligned scaled
+  offset, and a writeback whose base is also a transfer register.
 - **Decoder.** `Decode` maps bytes at a given PC to a normalised, resolved
-  instruction and its length. Prove that `Decode` inverts `Encode` on
+  instruction and its length (always 4 on AArch64). Prove that `Decode` inverts `Encode` on
   normalised, resolved instructions. Symbols, expressions and alias
   spellings can't be recovered from bytes, so the inverse is stated after
   normalisation.
 - **Independent check.** An encoder and decoder that agree with each other
   can still share a wrong opcode. CI therefore also compares the encoder
-  with GNU `as` (see *Testing*).
+  with GNU `as` for each architecture (see *Testing*).
 - **Phase-safe API.**
   - `check : Target → Program → Except (Array Error) CheckedProgram`;
   - `print : CheckedProgram → String`;
@@ -603,6 +1052,24 @@ exact side condition:
 - a `jmp` to the immediately following label is deleted;
 - a `jcc` over a `jmp` becomes the inverted `jcc`.
 
+On AArch64 the liveness analysis tracks N, Z, C and V individually, and
+the initial rules are:
+- redundant `mov x, x` is deleted, and so is a `mov w, w` of a register
+  whose upper half is known to be zero;
+- `cmp x, #0` followed by `b.eq`/`b.ne` becomes `cbz`/`cbnz`, when the
+  flags are dead after the branch;
+- `tst x, #(1 << n)` followed by `b.eq`/`b.ne` becomes `tbz`/`tbnz`,
+  under the same condition;
+- a `b` to the immediately following label is deleted, and a `b.cond`
+  (other than `al`/`nv`) over a `b` becomes the inverted `b.cond`.
+
+Every rule that shortens a branch's reach (to `cbz`, `tbz` or a
+`b.cond`) is followed by the checked branch relaxation, so the result is
+always encodable; the rule's proof covers the relaxed form.
+
+The observation relation, the refinement theorem's statement and the
+rule framework are shared; each architecture proves its own rules.
+
 ## Link model
 
 Kraken already resolves labels and label differences, and models symbolic
@@ -614,7 +1081,12 @@ data words. Extend this, in the Kraken fork or as a wrapper here, into a
 - PLT calls, as calls to the resolved target. An interposed definition
   takes precedence over the local one, as the ELF preemption rules say;
 - the meaning of every relocation kind used, as `S + A − P` arithmetic and
-  its variants, with a range condition for each 32-bit field;
+  its variants, with a range condition for each field. On AArch64 this
+  includes page arithmetic (`Page(S + A) − Page(P)` for `adrp`, ±4 GiB),
+  the `:lo12:` kinds with their alignment condition (a `:lo12:` load of
+  8 bytes needs `S + A` to be 8-aligned), the 26-bit branch range with
+  the linker's veneer and PLT routing as an explicit assumption, and the
+  TLS-descriptor kinds;
 - TLS blocks, the thread pointer, and the module and offset pairs used by
   `__tls_get_addr`;
 - explicit loader assumptions: the image is mapped as laid out, and the
@@ -627,7 +1099,24 @@ Prove these with it:
 - **Range.** The checker's code-model rules imply that every relocation is
   representable. For example, there are no `32S` absolute references in
   PIE or PIC. Each PC-relative `S + A − P` fits in 32 bits under the
-  small-model assumption that all symbols lie within ±2 GiB.
+  small-model assumption that all symbols lie within ±2 GiB. On AArch64,
+  the theorem uses the per-relocation, addend-inclusive conditions of
+  *Code models*, each measured to the relocation's actual target as
+  AAELF64 defines it: `Page(S + A) − Page(P)` for a direct `adrp`, and
+  the page of the GOT slot or TLS descriptor for `:got:`, `:gottprel:`
+  and `:tlsdesc:` (so a preemptible symbol far away in another DSO is
+  fine when its slot is in range). The GOT, initial-exec and
+  descriptor kinds (and their `:lo12:` companions) require a zero
+  addend, as AAELF64's `GDAT`, `GTPREL` and `GTLSDESC` operations do,
+  and the checker rejects a nonzero one. Every such delta lies in
+  [−2^32, 2^32) and every 32-bit PC-relative word in range, given the
+  checker's facts about each reference's addend and the layout spans;
+  every branch meets its range or veneer condition; and every `:lo12:`
+  access meets its alignment condition.
+
+The link model's structure (symbol table, GOT, preemption, TLS blocks,
+loader assumptions) is shared; each architecture supplies its relocation
+kinds, their arithmetic and its lowerings.
 
 ## Outputs and interface
 
@@ -643,14 +1132,22 @@ Prove these with it:
   - Encoding and decoding round-trip.
 - **Determinism.** The same program produces byte-identical output,
   including constant-pool labels and their deduplication order.
-- **CLI:** `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...]
-  [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`.
+- **CLI:** `lean-verified-asm input.json -o out.s --target=x86_64|aarch64
+  [--pic|--pie] [--features=...] [--cet] [--bti] [--pac-ret]
+  [--stack-protector] [--peephole] [--emit=asm|obj]`. The JSON program
+  records its target too; a mismatch is an error. `--cet` is x86-64
+  only; `--bti` and `--pac-ret` are AArch64 only.
 - **Direct ELF output** (`--emit=obj`). It writes an ELF relocatable object
   directly:
   - the sections and the symbol table;
   - `.rela.*` from the encoder's fixups, with branch sizing;
   - `.eh_frame` from the CFI;
-  - `.debug_line` from `.loc`.
+  - `.debug_line` from `.loc`;
+  - on AArch64, the mapping symbols AAELF64 requires: in every section
+    that contains instructions, one at offset 0 (`$x`, or `$d` if the
+    section starts with data) and one at each switch between code and
+    data, each a local `STT_NOTYPE` symbol of size 0; code sections and
+    every instruction are 4-byte aligned.
 
   `as` stays the default until the object path passes every harness.
 
@@ -665,10 +1162,15 @@ Prove these with it:
   machine-state extension each. Each covers AST, parser, printer and
   semantics, with Kraken's fuzzing and tests, and follows its
   `GUIDELINES.md` and `CONTRIBUTING.md`, including double-checking
-  semantics against the SDM. The extensions are:
-  - missing instructions and the `lock` prefix;
-  - segment overrides and `fs_base`;
-  - if Kraken wants them, the encoder and the link model.
+  semantics against the SDM or the Arm ARM. The extensions are:
+  - on x86-64: missing instructions and the `lock` prefix; segment
+    overrides and `fs_base`;
+  - on AArch64: the SIMD and FP register file, FPCR/FPSR, the scalar FP
+    instructions, the missing addressing modes, acquire/release,
+    exclusive and LSE atomics with an exclusive monitor, `dmb`,
+    `TPIDR_EL0`, the BTI and PAC hints, `brk`/`udf`, and the `AAPCS64`
+    contract's FP-register preservation and stack arguments;
+  - if Kraken wants them, the encoders and the link model.
 
   Merge the topic branches into the fork's integration branch, which this
   repository pins. Never carry a semantics change only in this
@@ -677,7 +1179,7 @@ Prove these with it:
   complete, the agent stops and offers it to the human as a proposed
   upstream PR. A branch is complete when it is self-contained and passes
   Kraken's CI on the fork, and its semantics has been double-checked
-  against the SDM. The offer gives:
+  against the SDM or the Arm ARM. The offer gives:
   - the branch;
   - a proposed title and description, including the disclosure of
     automatically generated content that Kraken's `CONTRIBUTING.md`
@@ -700,24 +1202,30 @@ Prove these with it:
 ## Proofs
 
 Required:
+Every result below is required for both architectures, unless it names
+one.
+
 - **Building blocks.** Each one meets its contract (see *Verified building
   blocks*):
   - the frame layout properties, and the prologue/body/epilogue
     composition through the frame invariant, refining `SysV.Call` and
-    `SysV.Ret`;
-  - the dynamic area: static slots addressed from `%rbp` are unaffected
-    by allocation, and a release restores the mark;
+    `SysV.Ret` on x86-64 and the `AAPCS64` call and return predicates on
+    AArch64;
+  - the dynamic area: static slots addressed from the frame pointer are
+    unaffected by allocation, and a release restores the mark;
   - `Varargs.start` produces a `va_list` that matches the classification
     of the named parameters;
   - `Block.copy` and `Block.set` are correct for every size and
     alignment;
   - `Select` and every `Builtin` compute the specified function;
   - `Const.loadFloat` loads the specified bits;
-  - `Jump.table` jumps to the indexed label, in both absolute and relative
-    form;
+  - `Jump.table` jumps to the indexed label, in relative form on both
+    architectures and also in absolute form on x86-64;
   - the sequential contract of every atomic block.
 - **Encoder.** `Decode` inverts `Encode`. The checker accepts a form
-  exactly when encoding succeeds and the form's features are enabled.
+  exactly when encoding succeeds and the form's features are enabled. On
+  AArch64 this includes the round trip of the logical-immediate
+  encoding.
 - **Link model.** The lowering and range theorems (see *Link model*),
   including those for the TLS sequences.
 - **Peephole.** Every rule refines its input under the observation
@@ -728,6 +1236,11 @@ results against the pinned Kraken, using its `kstep` examples:
 - a prologue, body and epilogue composition;
 - a constant-pool load;
 - a relative jump-table dispatch.
+
+Do the same against `Kraken.AArch64` before the AArch64 building blocks
+(milestone 14): an AAPCS64 prologue/body/epilogue with a frame record, an
+`adrp`/`ldr :lo12:` load from a pool under a resolved layout, and an
+`adr`/`ldrsw`/`add`/`br` table dispatch.
 
 ELF loading and CFI correctness don't follow from a machine-state triple,
 so they are covered by the link model's loader assumptions and by tests.
@@ -745,6 +1258,17 @@ definitions here. Kraken has no MXCSR state. Every floating-point theorem
 assumes the default environment (round to nearest even, exceptions masked,
 no DAZ or FTZ), and `docs/ASM.md` says so.
 
+On AArch64, Kraken's scalar FP semantics, also added on the fork, must
+be equally bit-exact, defined using `lean-x86-float`'s AArch64 profile,
+which shares the IEEE core with its x86 profile and adds Arm's rules.
+When offering the first AArch64 FP branch upstream, propose the
+dependency as for SSE, with the same fallback. The Arm
+differences that matter are NaN selection across operands, the
+default-NaN mode, saturating float-to-integer conversion, and
+`fmin`/`fmax`/`fminnm`/`fmaxnm`. Every AArch64 floating-point theorem
+assumes Linux's default FPCR (round to nearest even, no flush-to-zero,
+default-NaN off, traps disabled), and `docs/ASM.md` says so.
+
 ## Integration with the compiler core
 
 - **Early end-to-end check.** As soon as the compiler core's skeleton
@@ -755,24 +1279,36 @@ no DAZ or FTZ), and `docs/ASM.md` says so.
   target options across the interface. The adapter lives on the core's
   side, and this library's public types stay independent of the core.
 - **Shared contracts.** The core and this library share one argument
-  classifier and one frame-layout contract.
+  classifier and one frame-layout contract per architecture.
+- **Both targets.** The interface is the same for both architectures:
+  the core picks a target and gets that target's building blocks, which
+  have the same shape. Whether and when the compiler core targets
+  AArch64 is its own plan's decision; this library provides it either
+  way.
 - **Acceptance test.** Generate a function signature with:
   - an aggregate whose parts fall in different classes;
   - a hidden struct-return pointer;
   - an argument spilled to the stack.
 
-  Compile calls with it in both directions: generated code calling GCC,
-  and GCC calling generated code. Cover a variadic version driven by the
+  Compile calls with it in both directions, on each architecture:
+  generated code calling GCC, and GCC calling generated code. On
+  AArch64 the signature also has an HFA, a composite over 16 bytes
+  (passed by reference) and an even-register-pair argument. Cover a variadic version driven by the
   same classifier. Check:
-  - the `%al` setting;
+  - the `%al` setting (x86-64);
   - the entry-time register saves;
   - every argument and return value;
   - the unwind rows at intermediate instruction addresses.
 
 ## Testing
 
-Everything below runs in CI. Test programs written for this repository go
-under `tests/` (Apache-2.0).
+Everything below runs in CI, for each architecture, natively on that
+architecture's runner (and under QEMU user mode in the local gate; see
+*Ground rules*). Test programs written for this repository go under
+`tests/` (Apache-2.0). Where an item below names an x86-64 feature, the
+AArch64 run tests its counterpart: BTI and PAC for CET, `bti j` for
+`notrack`, TLS descriptors for `__tls_get_addr`, `ldaxr`/`stlxr` and LSE
+for `lock`, and the AAPCS64 classifier for the System V one.
 
 1. **Encoding oracle.**
    - **Instances.** For every instruction and every operand form it
@@ -780,14 +1316,16 @@ under `tests/` (Apache-2.0).
      randomly for immediates and displacements, including boundary
      values.
    - **Text path.** Print the instances and assemble them with `as
-     --fatal-warnings`. Disassemble with `objdump -dr` and read the
+     --fatal-warnings` for the architecture. Disassemble with `objdump -dr` and read the
      relocations with `readelf -r`. The decoded instructions, branch
      targets and relocations must equal the originals, after documented
      alias normalisation.
    - **Bytes.** The encoder's bytes and fixups must equal `as`'s output,
      modulo documented alternative encodings (for example `disp8` versus
      `disp32`, or `89 /r` versus `8b /r`). Where the encodings differ, the
-     two must decode to the same instruction.
+     two must decode to the same instruction. AArch64 has almost no
+     alternative encodings; each one accepted (for example a scaled
+     versus unscaled offset that both fit) is listed.
    - **Rejection, three ways.** Test genuinely unencodable forms, forms
      that need a disabled feature, and unsupported forms separately.
      Assert that `as` rejects a sample of the first kind only, since it
@@ -801,8 +1339,8 @@ under `tests/` (Apache-2.0).
 3. **ABI harnesses.** These are executable tests linked with C code
    compiled by GCC.
    - **Frames.** Generate functions with random frame descriptions,
-     callee-saved sets, red-zone leaves, over-aligned slots and calls back
-     into C. A C harness checks that:
+     callee-saved sets (including `d8`–`d15` on AArch64), red-zone leaves
+     (x86-64), over-aligned slots and calls back into C. A C harness checks that:
      - callee-saved registers survive;
      - the stack is aligned at each call;
      - `_Unwind_Backtrace` unwinds through every frame.
@@ -844,7 +1382,14 @@ under `tests/` (Apache-2.0).
      - with distinct instances in two threads;
      - from a shared library loaded with `dlopen`.
    - **Atomics.** Multi-threaded counters and compare-exchange loops for
-     every operation and memory order, as smoke tests.
+     every operation and memory order, as smoke tests. Atomicity alone
+     doesn't show the ordering is right, so add order-sensitive tests
+     on both architectures, for every baseline and feature-gated path:
+     release/acquire message passing (a flag published with release,
+     read with acquire, must see the data) and a store-buffering litmus
+     test that sequentially consistent operations must forbid. These
+     detect dropped acquire or release bits on AArch64 hardware, which
+     reorders far more than x86-64 does.
    - **Dynamic stack.** VLAs allocated in a loop don't grow the stack.
      `alloca` memory survives until return. Unwinding works through
      dynamic frames, and large allocations probe every page.
@@ -853,6 +1398,21 @@ under `tests/` (Apache-2.0).
      - Under `--cet`, `readelf -n` shows the expected property bits, and
        every indirect branch target starts with `endbr64` or is reached
        via `notrack`.
+     - Under `--bti`/`--pac-ret`, `readelf -n` shows the expected AArch64
+       feature bits on the object and on the linked executable. Any
+       unmarked input clears them at link time, including the
+       distribution's startup objects (`crt1.o`, `Scrt1.o`, `crti.o`,
+       `crtn.o`, which on Ubuntu 24.04 arm64 carry no note), so the
+       positive check links with the harness's C side built with
+       `-mbranch-protection=standard` and with marked startup objects
+       (built for the harness, or `-nostartfiles` with a marked entry).
+       Where the hardware or emulator supports BTI, a test confirms
+       enforcement by branching to an address without a landing pad on
+       a page that is actually guarded and expecting a fault; every indirect branch target has a
+       compatible landing instruction,
+       and a corrupted return address faults rather than returning, on
+       hardware or emulation with PAC enabled (skipped with a note
+       otherwise).
      - A stack-smashing test triggers `__stack_chk_fail`.
 4. **Building-block invariants.** A property test that no block touches a
    register or flag outside its declared clobbers, checked by running it
@@ -869,8 +1429,18 @@ under `tests/` (Apache-2.0).
 8. **Direct ELF output.** For every test program, compare the normalised
    object with `as` output, using `readelf` and `objdump`. Link and run
    every harness from the direct object as well, including unwinding.
+9. **Architecture parity.** A check that every building block, CLI
+   option (other than the architecture-specific hardening flags), JSON
+   request and listed theorem exists for both architectures, so that
+   neither falls behind.
 
 ## Coordination between the four repositories
+
+*This section is kept word for word as in the other three plans, so it
+still names this repository `lean-x86-64-asm`, its former name. This
+repository has asked the other three, through `cross-repo` issues, to
+update their copies to `lean-verified-asm`, and updates its own to match
+once they have.*
 
 This project is four repositories, each built by its own agent running
 `/goal PLAN.md`, all at the same time:
@@ -1011,25 +1581,98 @@ work in other repositories, so they take priority within its plan.
     harnesses.
 11. **Dynamic stack, CET and the stack protector.**
 12. **Direct ELF object output.**
-13. **AArch64.** An `Arch` instance over `Kraken.AArch64` covering:
-    - the AAPCS64 frame, and the AArch64 `va_list` layout, which differs
-      from System V;
-    - block copies with `ldp`/`stp`, and jump tables built from `adr`
-      plus an offset table.
+13. **Architecture-neutral core.** Start once the x86-64 branches of
+    milestones 5–12 have merged, so that the refactor doesn't conflict
+    with them.
+    - Split the package into `VerifiedAsm`, `X86Asm` and
+      `AArch64Asm` (empty at first), moving every shared definition
+      into the core and leaving the x86-64 instance with only what is
+      x86-specific. The x86-64 tests and proofs pass unchanged in
+      meaning.
+    - Rename the module prefix (`LeanX86Asm` to `X86Asm`, with the shared
+      code moving to `VerifiedAsm`) and
+      the CLI (`lean-x86asm` to `lean-verified-asm`), and move every pin
+      and link to the repository's new name; add `--target` and the
+      target field of the JSON format (a new format version), with
+      `aarch64` refused until milestone 15 provides it.
+    - Add the `ubuntu-24.04-arm` CI job and the cross-toolchain and
+      QEMU steps of the local gate, running the architecture-neutral
+      tests on AArch64.
+    - Split `docs/ASM.md` into a shared part and one part per
+      architecture.
+14. **AArch64 proof feasibility and Kraken groundwork.**
+    - The three AArch64 feasibility theorems (see *Proofs*).
+    - On the Kraken fork: the missing addressing modes, `brk`/`udf`, the
+      BTI and PAC hints, the `PAUTH` authenticated returns `retaa` and
+      `retab`, `TPIDR_EL0` and `mrs`, and the `AAPCS64` contract's stack
+      arguments.
+15. **AArch64 integer instructions, encoding and interface.**
+    - The AArch64 encoder, decoder and checker over the integer
+      instructions of *AArch64: instructions* other than the atomics
+      (which come in milestone 20), with branch relaxation, and the
+      encoding oracle for them.
+    - The AArch64 JSON codecs for instructions and operands, and for
+      the relocation kinds the smoke test needs (local branches, `bl`
+      to a symbol, `adrp`/`:lo12:` data references); target dispatch in
+      `check`, `print` and the CLI; and an end-to-end test from JSON to
+      a linked, running AArch64 program. The codecs of the other
+      relocation kinds come with milestones 16 and 20, which introduce
+      them.
+16. **AArch64 program structure.** The AArch64 relocation kinds other
+    than TLS, their link-model meaning, the three code models with their
+    lowering and range theorems for those kinds, ELF hygiene without
+    the property note (which comes with milestone 21), and the data and
+    link oracles.
+17. **AArch64 frames and calls, integer part.** The AAPCS64 frame, CFI,
+    the classifier and varargs for integer, pointer and non-HFA
+    composite arguments, and the frames, calls and varargs harnesses and
+    acceptance test restricted to those.
+18. **AArch64 floating point.** Waits for `lean-x86-float`'s AArch64
+    profile on its `main` (recorded under `Waiting on`); milestones 15–17,
+    19 and 20 go ahead meanwhile.
+    - The SIMD and FP register file, FPCR/FPSR and the scalar FP
+      instructions on the Kraken fork, with bit-exact semantics from
+      that profile, and their encodings and oracle coverage.
+    - The FP parts of frames and calls: `d8`–`d15` preservation in the
+      `AAPCS64` contract on the fork, HFAs, FP arguments and the `q`
+      save area, and the full acceptance test.
+    - Constant pools, the floating-point builtins and `fcsel`.
+    - The proofs of all of these, and of the FP encodings.
+19. **AArch64 remaining integer building blocks.** Block operations, jump
+    tables, the integer builtins and `csel`, with the PIC and
+    interposition harnesses, and the proofs of the integer blocks of
+    milestones 17 and 19, the encoder for the integer forms of
+    milestone 15, and the link model for the kinds of milestone 16. FP
+    blocks, forms and proofs are never part of this gate, however much
+    of milestone 18 has landed.
+20. **AArch64 atomics and thread-local storage.** The acquire/release,
+    exclusive and LSE instructions and the exclusive monitor on the
+    Kraken fork, `dmb`, their encodings, the TLS relocation kinds and
+    their link-model meaning, the atomic and TLS blocks with their
+    proofs, and their harnesses.
+21. **AArch64 dynamic stack, BTI, PAC and the stack protector**, with
+    the property note, their proofs and the hardening harnesses.
+22. **AArch64 peephole rules and direct ELF output**, including the
+    mapping symbols, with every harness run from the direct object and
+    under `--peephole`.
 
-    Kraken's AAPCS64 contract doesn't yet cover SIMD/FP register
-    preservation or stack arguments, so add those on the Kraken fork first.
+Each milestone's completion gate covers only what it implements; a
+proof or test of a later feature belongs to that feature's milestone.
+Milestones 14–22 may overlap where they don't depend on each other.
+From milestone 13 on, every change to the core keeps both architectures
+building and passing, and every new feature lands for both or records
+the gap in `STATUS.md`.
 
 ## Definition of done
 
-- Every item in Testing passes in CI on main, and every proof in Proofs is
-  complete.
+- Every item in Testing passes in CI on main, on both architectures, and
+  every proof in Proofs is complete for both.
 - Every Kraken change is on the fork and listed in `docs/KRAKEN.md` with
   its status. Every complete change has been offered to the human. If
   everything has been merged upstream, the pin is an upstream commit.
-- `docs/ASM.md` fully specifies every type, every instruction form
-  accepted, every building block's contract, the observation relation and
-  the link model's assumptions. `README.md` explains how to build, run and
+- `docs/ASM.md` fully specifies, for each architecture, every type, every
+  instruction form accepted, every building block's contract, the
+  observation relation and the link model's assumptions. `README.md` explains how to build, run and
   test.
 - No `sorry`, `axiom`, `@[extern]` or `@[implemented_by]` in this
   repository or in any theorem's dependencies, apart from the `IO`
@@ -1038,8 +1681,14 @@ work in other repositories, so they take priority within its plan.
 ## Non-goals
 
 - A separate instruction semantics: Kraken's is the semantics.
-- Vector (packed SIMD) code generation, AVX, x87 and `long double`.
-  Packed instructions appear only as the scalar helpers listed above.
+- Vector (packed SIMD) code generation: AVX, Advanced SIMD (NEON) and
+  SVE/SME. x87 and `long double` (which on AArch64 Linux is IEEE binary128
+  in software). Packed instructions appear only as the scalar helpers
+  listed above.
+- Other AArch64 platforms and modes: Apple's and Windows' ABIs,
+  big-endian, ILP32, and the tiny and large code models.
+- The Guarded Control Stack, Memory Tagging, and PAC beyond return
+  addresses (`pac-ret`).
 - A concurrency model. Atomics are proved sequentially and tested across
   threads.
 - Register allocation, which belongs in the compiler core.
