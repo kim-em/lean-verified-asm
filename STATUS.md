@@ -91,6 +91,14 @@
 
 ## Notes for consumers
 
+- **Renamed.** The repository is now `kim-em/lean-verified-asm` (formerly
+  `kim-em/lean-x86-64-asm`; GitHub redirects the old URL). The Lake package name
+  (`lean-x86-64-asm`), the module prefix (`LeanX86Asm`) and the CLI (`lean-x86asm`) are
+  unchanged for now. **Planned breaking change** (milestone 13, after the open x86-64
+  milestones merge): the package splits into `LeanVerifiedAsm` (core),
+  `LeanVerifiedAsmX64` and `LeanVerifiedAsmAArch64`, the package and CLI become
+  `lean-verified-asm`, and the CLI and JSON gain a target. AArch64 becomes a first-class
+  target (PLAN change in PR #11, awaiting human review).
 - The CLI interface is `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...]
   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; the JSON program format is
   not defined yet (milestone 7).
