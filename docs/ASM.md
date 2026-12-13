@@ -1961,7 +1961,8 @@ The rules below were observed with `as` 2.41 as a black box, and the writer foll
     first rows. The opcodes are those `as` chooses (`Elf.advanceRow`).
   - A version 3 compilation unit in `.debug_info`, `.debug_abbrev` and `.debug_str`, with
     `.debug_aranges`, and `.debug_ranges` when there are several sections.
-  - A `.loc` with no instruction after it gives no row; no rows means no debug sections.
+  - A `.loc` with no instruction after it gives no row, nor does a `.loc` at line 0 (`as`
+    ignores those); no rows means no debug sections.
 - **`.eh_frame`** (from `Item.cfi`):
   - One FDE per `.cfi_startproc`/`.cfi_endproc` pair, with `R_X86_64_PC32` initial
     locations.

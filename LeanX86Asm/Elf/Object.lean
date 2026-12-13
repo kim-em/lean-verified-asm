@@ -56,7 +56,8 @@ nothing refers to is left out, as `as` does. A local common symbol is allocated 
 `.bss`, in symbol-table order, at its alignment.
 
 **Line information and CFI.** A `.loc` gives a row at the address of the next instruction in
-program order, in that instruction's section; `.loc`s with no instruction after them give none.
+program order, in that instruction's section; `.loc`s with no instruction after them give none,
+and a `.loc` at line 0 gives none (as in `as`).
 Each section with rows has one sequence, in the order of the sections' first rows (as in `as`'s
 output), which also orders the compilation unit's address ranges.
 `LeanX86Asm.Elf.Dwarf` writes the line table, the compilation unit and `.eh_frame`.
@@ -373,7 +374,8 @@ def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
         if !nobits then
           if code then buf := buf.pushList (codePad o kk)
           else buf := buf.pushN (padding o kk)
-      | .loc f l c => locs := locs.push (f, l, c)
+      -- `as` ignores a `.loc` at line 0 (no row, no state change).
+      | .loc f l c => if l != 0 then locs := locs.push (f, l, c)
       | .cfi .startproc => fde := some (o, [])
       | .cfi .endproc =>
         match fde with
