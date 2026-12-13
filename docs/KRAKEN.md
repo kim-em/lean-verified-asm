@@ -367,3 +367,19 @@ P5. **No evaluator with fuel.** `Executable.eval` is `partial` and stops only on
     so a test cannot observe the states at intermediate stops or bound a run. The differential
     test steps with `Executable.step` and `Effects.run` itself. Candidate: `Executable.evalN`
     returning the trace, with fuel.
+P6. **No position independence of an instruction's semantics.** Nothing says that
+    `Directives.interp (.instr i) s ⟨a, b⟩` depends on the instruction's address range
+    `⟨a, b⟩` and on the labels only through `.`, the labels `i` names and `%rip`-relative
+    operands. Chaining the pass's segments across a stop (the stop runs at different addresses
+    in the two layouts, from states whose memories hold each layout's return addresses) needs
+    it for every instruction, together with a memory relation that tracks which stack slots
+    hold corresponding code addresses. `Peephole.simulation` therefore stops at stops
+    (`docs/ASM.md`, "The observation relation"). Candidate: a congruence lemma for
+    `Instr.interp` under a change of address and labels for instructions without `.` or
+    labels, and a `call`/`ret` pair lemma (`ret` after `call` returns to `b`).
+P7. **Parser tokens that capture identifiers.** `Kraken.X64.Parser` declares `.long` and
+    `.align` as tokens, so in any file that imports it (transitively, e.g. through
+    `LeanX86Asm.Interface`) `.longDouble` and `.align k` (constructors in dot notation) stop
+    parsing as identifiers. The calls harness and the data oracle spell those
+    constructors with their type (`Scalar.longDouble`, `Exp.align`). Candidate: scoped syntax
+    for the assembler parser.

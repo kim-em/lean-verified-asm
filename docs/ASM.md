@@ -1899,21 +1899,48 @@ def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram
 def emit (t : Target) (p : Program x86_64) (peephole : Bool := false) : Except (Array Error) String
 
 structure Peephole.Config where
-  abiFlags : Bool := true   -- the status flags are dead at every call and ret (System V)
-  size : Bool := false      -- also the size rules (add/sub $±1 to inc/dec)
+  abiFlags : Bool := true        -- the System V ABI's rule for the status flags (below)
+  abiCallees : List Label := []  -- set per chunk by the pass: callees whose `call` ignores the flags
+  abiRet : Bool := false         -- set per chunk by the pass: `ret` ignores the flags
+  size : Bool := false           -- also the size rules (add/sub $±1 to inc/dec)
 ```
 
-`peephole c` optimises every code chunk of the program (`Peephole.optimiseProgram`) and runs
-`check` again for the same target; it returns `c` unchanged when a code address escapes
+`peephole c` optimises the program region by region (`Peephole.optimiseProgram`, below) and runs
+`check` again for the same target; it returns `c` unchanged when the whole program is refused
 (`peepholeEscapes`, below) or when the optimised program does not pass `check` (a rewrite may
 change a shape a checker looks for, e.g. the stack-protector check's). `peephole_target`: the
 target is kept; `peephole_program`: the program is `c.program` or `optimiseProgram cfg
 c.program`.
 
-### What it rewrites
+### Regions, chunks and refusals
 
-The pass works on **chunks**: maximal runs of Kraken directives, `.loc` and `.cfi` items of a
-code section entry; `.zero` and `.align` items and the ends of entries separate chunks. Each
+The pass cuts every code section entry into **regions** at the labels that define symbols: a
+region is a function (from its symbol's label to the next symbol's) or the code before the
+entry's first symbol (`Peephole.sectionRegions`). It then decides, on the whole program
+(`Peephole.analyse`), which regions it may change. **Refusing is always safe**: a refused
+region is left as it is, and a refused program is returned as it is.
+
+**Code labels may be referred to only as branch targets.** The one reference to a code label the
+pass follows is a direct `jmp`, `jcc` or `call` to it (the relative target `l - .`, or `l@PLT - .`,
+with no addend). Every other reference anywhere in the program (`Peephole.Use`) refuses:
+
+* *its label's region*, when it forms the label's address: `lea l(%rip)`, `$l`, a memory operand
+  (so a read of code bytes, `movzbl l(%rip)`), `l@GOTPCREL`, a data word `.quad l`, a PC-relative
+  word, a jump-table entry `.long l + 4k - .` (`Jump.Table`'s form: the addend is the word's
+  distance from the table's label, so the value is `l - table`);
+* *the regions of its code labels*, for a difference of labels, and *the whole program* when they
+  are two code labels in different regions (the distance between the regions would change);
+* *the whole program*, for a code address formed in a way the pass does not follow: an addend
+  (`jmp l+1`, `.quad l+8`), other arithmetic, `.` outside a branch, a literal `%rip`
+  displacement, a branch to a numeric offset, or a PC-relative word not at its table's offset.
+
+A region with **opaque bytes** in it (`.byte`/`.ascii` data, a data word or `.zero` in code) is
+refused too. So a function with a jump table, or whose address is taken, is not optimised; nor
+is one that contains data. The unnamed code addresses `unnamedCodeAddresses` reports refuse the
+whole program as well (`peepholeEscapes`).
+
+In a region the pass optimises, every **chunk** is optimised on its own: a maximal run of Kraken
+directives, `.loc` and `.cfi` items, separated by `.align` items and the ends of regions. Each
 chunk is a Kraken program of its own (`Peephole.chunkProgram`); a jump to a label outside it is
 a stop (below), and its end is an exit where everything is observed. In a chunk every directive
 has a kind (`Peephole.classify`): a label; a **recognised instruction** (`RInstr`: `mov`,
@@ -1924,6 +1951,26 @@ label of the chunk; or a **stop**: everything else (`call`, `ret`, indirect jump
 the chunk, every memory access, every instruction that reads `%rip`, a label or `.`, and every
 instruction the pass does not model, and data). A recognised instruction is checked against
 the instruction it stands for (`recognise_sound`).
+
+**The status flags at calls and returns** (`Config.abiFlags`, the default and `--peephole`).
+psABI 3.2.1 gives the status flags no role across calls and returns ("Other user flags have no
+specified role in the standard calling sequence and are not preserved across calls"), but only
+for calls that follow the ABI. The pass therefore treats the flags as dead only
+
+* at a `call` of a global function (a global or weak symbol of type `function`) or of a symbol
+  defined elsewhere (`Analysis.abiCallee`), and
+* at a `ret` of a region that is a global function only its entry is called by and that nothing
+  else enters: no label in it is the target of a `call` other than its entry or of a jump from
+  outside it, and nothing before it in its section can fall into it (the code before it ends with
+  a `jmp`, `ret`, `ud2` or `hlt`, followed by nothing but labels nothing refers to, alignment,
+  `.loc` and `.cfi`: `Region.clean`).
+
+Every other `call` (of a local label or a local function) and every other `ret` (of a local
+helper, or of code reached by a `call` of a local label) keeps every flag live. For each chunk the
+pass turns this into `Config.abiCallees` and `Config.abiRet` (`Peephole.chunkConfig`); at the
+level of a Kraken program they are what `stopLive` reads, and both are empty by default.
+
+### What it rewrites
 
 The rules rewrite **windows** of one or two recognised instructions or jumps, never a label, a
 stop, or a `.loc`/`.cfi` between them. `out` is the set of flags live after the window, `next`
@@ -1938,6 +1985,7 @@ the directive after it:
 | `leaAdd` | `mov %a, %d; add %b, %d` (64 bits, `d ≠ b`) | `lea (%a,%b), %d` (`(%b,%a)` if `b` is `%rsp`) | every flag dead |
 | `leaImm` | `mov %a, %d; add $k, %d` (64 bits, `k` a 32-bit displacement) | `lea k(%a), %d` | every flag dead |
 | `leaScaled` | `shl $k, %d; add %b, %d` (64 bits, `k ∈ 1..3`, `d ≠ b`, `d ≠ %rsp`) | `lea (%b,%d,2^k), %d` | every flag dead |
+| `leaAdd32`, `leaImm32`, `leaScaled32` | the same three with `movl`, `addl`, `shll` | `leal` with the 64-bit registers as base and index | every flag dead |
 | `movSelf` | `movq %r, %r` | nothing | none |
 | `movZext` | a 32-bit write of `%r32`, then `movl %r32, %r32` | the write | none |
 | `jmpNext` | `jmp l`, `next` is `l:` | nothing | none |
@@ -1949,7 +1997,9 @@ on a carry out of bit 3 (SDM Vol. 1, 3.4.3.1); on `0x10` `dec` sets AF and `add 
 `test` leaves it undefined, hence `cmpZero`'s condition. `lea` writes no flag, and the `add` (and
 `shl`) it replaces write all six. `movl %r32, %r32` is not a no-op (it clears the upper half), so
 it is deleted only after a 32-bit write of the same register, which has cleared it already.
-Only 64-bit `lea` forms are produced; 32-bit ones are not implemented.
+The 32-bit `lea` forms compute the 64-bit address and keep its low 32 bits, which are the
+32-bit sum (`setWidth32_add`, `setWidth32_shl`), and write the register as every 32-bit write
+does (zero-extended).
 
 **Flag liveness** is tracked for every flag separately, AF and PF included. The planner
 (`Peephole.plan`, not trusted) computes it by a backward fixed point and chooses the windows
@@ -1957,29 +2007,65 @@ greedily; the checker `Plan.ok` then verifies, at every directive, the liveness 
 its kind (`KindLive`: a recognised instruction's live-in includes its live-out minus what it
 writes; a `jcc`'s includes the flags its condition reads, the fall-through's and the target's;
 a stop's includes the flags observed there), that every jump target's label is where the plan
-says, and that every window is the rule's output. Only a plan that passes is used
+says, that every window is the rule's output, and that no label is defined twice (the plan's
+label indices name one definition each). Only a plan that passes is used
 (`Peephole.optimise`); `Plan.ok_valid` turns the checker's verdict into the propositions the
 proof uses.
 
 ### The observation relation
 
-The theorem is about **runs to the next stop**: `Eventually (cstep S e) post init` is Kraken's
-`Eventually (step1 e) post init`, except that each step must execute a directive of positive
-size that is not a stop (`S`). Such a run executes no `call`, `ret`, memory access or other
-stop; it ends at an **exit**: a stop of positive size, or the end of the chunk.
+The theorems are about **runs to the next stop**: `Eventually (cstep S e) post init` is
+Kraken's `Eventually (step1 e) post init`, except that each step must execute a directive of
+positive size that is not a stop (`S`). Such a run executes no `call`, `ret`, memory access or
+other stop; it ends at an **exit**: a stop of positive size, or the end of the chunk.
 
 The **observation** at an exit compares states on everything (registers, vector registers,
 memory, DF, the segment bases, the status flags), except the flags `stopLive` leaves out: none,
-except all six status flags at a `call` or `ret` under `Config.abiFlags` (psABI 3.2.1: the
-status flags have no role across calls and returns; DF, which must be clear there, is always
-compared). Dead flags elsewhere, and dead registers, are not ignored at exits: inside the chunk
-a rewrite may change flags that are dead, but at an exit the state is the one the original
-reaches, up to `stopLive`.
+except all six status flags at a `call` of one of `Config.abiCallees` and at a `ret` under
+`Config.abiRet` (above; DF, which must be clear there, is always compared). Dead flags
+elsewhere, and dead registers, are not ignored at exits: inside the chunk a rewrite may change
+flags that are dead, but at an exit the state is the one the original reaches, up to `stopLive`.
 
 **Code addresses are abstract**: the original and the output have any layouts (Kraken's
-`WellFormedLayout`: any positive instruction sizes), and the theorem relates them only at
+`WellFormedLayout`: any positive instruction sizes), and the theorems relate them only at
 corresponding blocks (`Peephole.oStart`/`nStart`: the plan's blocks are the kept directives and
-the rewritten windows), in particular at every label:
+the rewritten windows), in particular at every label.
+
+**The simulation** (`Peephole.simulation`, `LeanX86Asm/Peephole/Simulation.lean`) is the main
+statement. It needs no assumption that the original's runs terminate, and it allows the two
+runs' memories to differ:
+
+```lean
+theorem Peephole.simulation (hok : pl.ok cfg p = true) [WellFormedLayout p]
+    [WellFormedLayout pl.output] {j : Nat} (hj : j ≤ pl.blocks.length) (s u : MachineData)
+    (h : AgreeD (pl.L p.length (oStart pl.blocks j)) s u) :
+    Eventually (cstep (isStop pl.output) pl.output.toExecutable)
+      (SimPost cfg p pl j s u.dmem) ⟨u, pl.output.toExecutable.addrOf (nStart pl.blocks j)⟩
+
+-- AgreeD L s t: s and t are equal except for memory and the status flags outside L.
+-- SimPost cfg p pl j s m st: ∃ j' s' n, j' ≤ pl.blocks.length ∧
+--   Reach (isStop p) p.toExecutable n ⟨s, addrOf (oStart j)⟩ ⟨s', addrOf (oStart j')⟩ ∧
+--   st.pc = addrOf' (nStart j') ∧ s'.dmem = s.dmem ∧ st.data.dmem = m ∧
+--   ((IsExit p pl.blocks j' ∧ AgreeD (exitLive cfg pl.blocks j') s' st.data) ∨
+--    (0 < n ∧ AgreeD (pl.L p.length (oStart j')) s' st.data))
+```
+
+In words: put the original at the start of a block `j` in state `s` and the output at its block
+`j` in a state `u` that agrees with `s` on every register and on the flags live there, with any
+memory. Then every run of the output reaches (in finitely many steps: `Eventually`) the start of
+a block `j'` where the original has a run (`Reach`: `n` Kraken steps, each to a state that has
+every property all the successors of its step have) from block `j` to block `j'`, neither run has
+changed its memory, and either `j'` is an exit and the states agree there on everything observed
+there (memory apart: each run has its own), or the original's run took at least one step and the
+states are related again. Iterating it, every run of the output from related states is matched,
+segment by segment, by a run of the original: one that reaches the same exit in a state that
+agrees on what is observed there, or (if the output's run never reaches an exit) one that never
+does either, since every segment takes the original at least one step. In particular the two
+programs may be entered with different return addresses on the stack (each layout's own), as
+they are when the code before them has moved.
+
+`Peephole.refines` is the earlier, Eventually-to-Eventually form (from the same state, and only
+for runs of the original that all reach an exit):
 
 ```lean
 theorem Peephole.refines {cfg : Config} {p : Program} {pl : Plan} (hok : pl.ok cfg p = true)
@@ -1990,62 +2076,66 @@ theorem Peephole.refines {cfg : Config} {p : Program} {pl : Plan} (hok : pl.ok c
     Eventually (cstep (isStop pl.output) pl.output.toExecutable)
       (PostNew cfg p pl.output pl.blocks Q)
       ⟨s, pl.output.toExecutable.addrOf (nStart pl.blocks j₀)⟩
-
--- PostOld p bs Q st := ∃ j, IsExit p bs j ∧ st.pc = addrOf (oStart bs j) ∧ Q j st.data
--- PostNew cfg p q bs Q st := ∃ j, IsExit p bs j ∧ st.pc = addrOf' (nStart bs j) ∧
---     ∃ t, Agree (exitLive cfg bs j) t st.data ∧ Q j t
 ```
 
-In words: if every run of the original from block `j₀` in state `s` reaches an exit `j` in a
-state satisfying `Q j`, then every run of the output from its block `j₀` in the same state
-reaches the same exit `j` (its copy in the output) in a state that agrees with one satisfying
-`Q j` on everything observed there (`Agree L t u`: equal except for the status flags outside
-`L`). Kraken's `Eventually` is a statement about all runs (an undefined flag is any value), so
-this is refinement: the output's behaviours to the next exit are among the original's.
+If every run of the original from block `j₀` in state `s` reaches an exit `j` in a state
+satisfying `Q j`, then every run of the output from its block `j₀` in the same state reaches the
+same exit `j` in a state that agrees with one satisfying `Q j` on everything observed there.
 `refines_label` is the same from a label `l` of the program to `l` in the output;
 `optimise_spec` says `Peephole.optimise` returns the program or the output of a plan the
 checker accepted; `optimiseChunk_spec` says the same of a chunk's Kraken program. Every rule
-is proved (`rewrite_sound`), and nothing is disabled; `refines` depends on `propext`,
-`Classical.choice` and `Quot.sound` only.
+is proved (`rewrite_sound`), and nothing is disabled; `simulation`, `refines` and
+`rewrite_sound` depend on `propext`, `Classical.choice` and `Quot.sound` only.
 
-What the theorem does not say:
+What is **not** proved (PLAN's observation relation asks for more):
 
-* **Across stops.** It is about one run to the next exit. The stops themselves are kept as they
-  are, and a run started after a stop (the next block) is covered again, with the same state;
-  but the composition of segments into a whole-program statement is not proved, and it would
-  need code addresses in data abstracted: a `call` pushes its return address, which differs
-  between the two layouts (as any code address does).
-* **Entry state.** A run must start in the *same* state in both programs at a block; a jump into
-  the chunk from elsewhere is a stop there, where every flag is observed, so this holds for
-  entries from outside.
-* **`Config.abiFlags`.** With it (the default, and `--peephole`), the status flags at a `call`
-  or `ret` may differ: a callee that reads flags it did not set, or a caller that reads flags
-  after a call, is outside the ABI and may see a difference. A function contract that promises
-  more than the ABI (the building blocks keep the status flags, for instance) is kept only with
+* **Executing the stops.** The statements are about the runs between stops; they relate the
+  states at a stop, and the runs from the blocks after it, but not the step that executes the
+  stop. Chaining the segments of a function across its `call`s, `ret`s and memory accesses into a
+  whole-function statement would need, for every stop, that executing the same instruction at
+  different addresses, from states that agree but for memory holding each layout's code
+  addresses, gives states that agree in the same way; and, for `ret`, a memory relation that
+  tracks which stack slots hold corresponding return addresses. Kraken has neither lemma (it has
+  no statement that an instruction's semantics depends on its address only through `.`, labels
+  and `%rip`; `docs/KRAKEN.md`, milestone 9), and proving it for every instruction is outside
+  this milestone. So the composition of segments across stops is not proved.
+* **Code addresses in registers.** The relation lets memory differ but requires the registers to
+  be equal; a code address held in a register at a block (for instance a function pointer loaded
+  before it) has the same value in both runs only if it names code before every change. The
+  refusals above keep such addresses from being formed into the regions the pass changes, but
+  the theorem does not model the relocation of addresses in registers.
+* **The ABI's flags.** With `Config.abiFlags`, the status flags at the calls and returns above may
+  differ: a callee that reads flags it did not set, or a caller that reads flags after such a
+  call, is outside the ABI and may see a difference. A function contract that promises more than
+  the ABI (the building blocks keep the status flags, for instance) is kept only with
   `abiFlags := false`.
-
-### Escaping code addresses
-
-Rewriting changes the distances between instructions. The pass refuses to change a program
-(it returns it as it is) whose code depends on them (`peepholeEscapes`): an unnamed code address
-(`unnamedCodeAddresses`: a literal `%rip` displacement, `label + k` (`k ≠ 0`) into code, a
-PC-relative data word into code other than a jump-table entry `l - L`, a tracked branch through
-a numeric address), a branch to a numeric offset (`jmp .+k`), or a difference of labels one of
-which is in code, in an operand or a data word (`Peephole.escapes`). A code address formed by a
-label (a direct branch, `lea l(%rip)`, `.quad l`, a jump-table entry `l - L` dispatched as
-`L + entry`) names the same place in the output: labels are kept.
+* **The refusals** are a syntactic analysis, not a theorem: `simulation` is about one chunk's
+  Kraken program, and the claim that no other code depends on the chunk's layout rests on the
+  analysis above.
 
 ### Tests
 
 `tests/PeepholeTests.lean` (`lake test`): every rule fires on a small function and is refused
 when its condition fails (a live flag, `d = b`, a `.loc` in the window, an escaping address);
-and the **differential test** (PLAN, Testing item 5): 6000 random functions (forward jumps,
-labels, the rules' patterns, other register instructions, stack loads and stores as stops, a
-final `ret`), in all four configurations, run under Kraken's semantics (`Executable.step`, at
-`Program.fakeLayout`, so the two programs have different layouts) from random states, before
-and after `Peephole.optimise`: the stops reached must be the same, in the same order, with
-states that agree on what is observed there, and both runs must return; most functions must
-change. Every program harness also runs its programs through the pass (`LXA_PEEPHOLE=1`;
-`noabi` for the blocks harness, which checks that the status flags survive a call), as does
+the refusals: the flags stay live at the `ret` of a local function, of a function another falls
+into or jumps into, and at a `call` of a local label, and are dead at a `call` of an external
+function and at the `ret` of a global one; a jump table, `lea` of a code label, a data word or
+PC-relative word naming one, a read of code bytes, or two code labels' addresses compared leave
+the function unchanged (and another function in the same program is still optimised); an addend
+on a code label, a PC-relative word not at its table's offset or a difference of code labels in
+two functions refuse the program; opaque bytes leave the function unchanged. The
+**differential test** (PLAN, Testing item 5): 6000 random functions (forward jumps, labels, the
+rules' patterns in 32 and 64 bits, other register instructions, stack loads and stores as
+stops, a final `ret`), in four configurations (with and without `abiRet` and the size rules),
+run under Kraken's semantics (`Executable.step`, at `Program.fakeLayout`, so the two programs
+have different layouts) from random states, before and after the planner's plan: the stops
+reached must be the same stop sites (the original's directive index, the output's mapped back
+through the plan's blocks), in the same order, with states that agree on what is observed there,
+and both runs must return; most functions must change. Every program harness also runs its
+programs through the checked entry point `peephole`, as `--peephole` does (`LXA_PEEPHOLE=1`,
+`peepholeChecked` and `peepholeItems` in `LeanX86Asm.Interface`; `noabi` for the blocks harness,
+which checks that the status flags survive a call of a global function, more than the ABI asks;
+the data oracle's programs that do not pass the code-model check are left as they are, as
+`--peephole` would not see them, and the link oracle's negative samples likewise), as does
 `tests/json/run.py` (every fixture and generated program again with `--peephole`); CI step
 "Harnesses with --peephole". The encoding oracle has no programs to optimise.
