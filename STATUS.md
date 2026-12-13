@@ -284,8 +284,9 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
 - **Encoder inverse, proved for every family:** `Decode.encode_resolve_decode`: if
   `encode i bs movabs = .ok f` and `f.resolve L pc R = .ok bytes`, then `normalise L pc i bs
   movabs R = .ok n'` and `decodeList bytes = .ok (n', bytes.length)`, for every instruction,
-  layout, address and modifier resolution; `checkInstr_resolve_decode` for the checker. One
-  theorem per `encodeBody` arm (all 61, `LeanX86Asm/Decode/Inverse/`), over shared lemmas for
+  layout, address and modifier resolution; `checkInstr_resolve_decode` for the checker. `encodeBody_inverse`
+  covers all 61 `encodeBody` arms: 60 per-form theorems (`LeanX86Asm/Decode/Inverse/`), and the
+  final, always-failing arm closed by contradiction, over shared lemmas for
   prefixes, REX, ModRM/SIB/displacements, immediates and relocation fields. Only `propext`,
   `Classical.choice` and `Quot.sound`. See `docs/ENCODING.md`, "The inverse theorem".
 - **Checker exactness:** `checkInstr_ok_iff`, and an iff for each rejection class
@@ -293,10 +294,12 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   `checkInstr_featureDisabled_iff`).
 - `encodeNorm` is split into `encodeChecks` and `encodeBody` (behaviour unchanged) for the proof.
 - Not covered by the theorem: whether `lower`/`normalise` is the intended reading of a Kraken
-  instruction (checked by the round-trip test and the GNU `as` comparison of the encoding
-  oracle), and the agreement of the relocation formulas and overflow ranges with the linker's
-  (unchecked: the oracle compares relocation metadata with `as`'s and resolves both with our own
-  `Fragment.resolve`). The other milestone-8 proofs (CFI, the remaining contracts)
+  instruction (the round-trip test checks only consistency, since both sides use `lower`; the
+  encoding oracle's GNU `as`/`objdump` comparison checks the reading on sampled inputs), and the
+  agreement of the relocation formulas and overflow ranges with the linker's (not validated
+  systematically: the oracle compares relocation metadata with `as`'s and resolves both with our
+  own `Fragment.resolve`; there are spot checks from GNU `ld` probes and the PC16/PC8 boundary
+  unit tests). The other milestone-8 proofs (CFI, the remaining contracts)
   are not started on this branch.
 
 ## Milestone 3: outstanding

@@ -312,7 +312,7 @@ on `propext`, `Classical.choice` and `Quot.sound`. The proof is in layers:
   `done` (`Inverse/Frame.lean`), the immediates (`immZ`, `imm8s`, `immU8`, `relField`;
   `Inverse/Imm.lean`) and frames for ModRM, `plain` and register-in-opcode encodings
   (`Inverse/Arm.lean`);
-* one theorem per arm of `encodeBody` (`encodeBody_inverse` splits on all 61):
+* one theorem per accepting arm of `encodeBody` (`encodeBody_inverse` splits on all 61 arms; 60 use a per-form theorem, and the last, which always returns an error, is closed by contradiction):
   `Inverse/Alu.lean` (ALU, all forms), `Mov.lean` (`test`, `mov` with `moffs`, `movabs`, `B0`/`B8`,
   `C6`/`C7`), `Mov2.lean` (`movsx`/`movzx`/`movslq`, `lea`, `xchg`, `xadd`), `Group.lean`
   (`cmpxchg`, `cmpxchg16b`, group 3, `inc`/`dec`, `imul`, shifts, `shld`/`shrd`, bit tests, bit
@@ -323,12 +323,16 @@ on `propext`, `Classical.choice` and `Quot.sound`. The proof is in layers:
 
 No family is left unproved. What the theorem does not cover: `lower` is a part of `normalise`,
 so the theorem says nothing about whether `normalise` is the intended reading of a Kraken
-instruction (the round-trip test and the encoding oracle's comparison with GNU `as` check that);
-and resolution's own faithfulness to the linker (each relocation's formula and overflow range) is
-the specification in `Encode/Resolve.lean`, which nothing checks independently: the encoding
-oracle is the assembler comparison of `PLAN.md`, and it applies `Fragment.resolve` to both our
-fixups and `as`'s relocation records, so it checks the relocation metadata (symbol, type, addend,
-offset) and agreement with `normalise`, not the linker's arithmetic or overflow rules.
+instruction. The round-trip test only checks consistency: it compares decoded bytes with
+`normalise`, and both go through `lower`, so a wrong mnemonic or operand order in `lower` would
+pass it. The intended reading is checked, on sampled inputs, by the encoding oracle's comparison
+with GNU `as` and `objdump`. Resolution's faithfulness to the linker (each relocation's formula
+and overflow range) is the specification in `Encode/Resolve.lean`. Neither the inverse theorem
+nor the encoding oracle validates it systematically against a linker: the oracle applies
+`Fragment.resolve` to both our fixups and `as`'s relocation records, so it checks the relocation
+metadata (symbol, type, addend, offset) and agreement with `normalise`, not the linker's
+arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded in
+`Encode/Resolve.lean`, and the PC16/PC8 boundary tests in `tests/Encoding/Unit.lean`.
 
 ## Tests
 
