@@ -14,6 +14,8 @@
   {"file": "valid/numbers.json", "flags": [], "rodata": "ffffffffffffffff 0300 0000000000000080 ffffffffffffffff"},
   {"file": "valid/jrcxz.json", "flags": []},
   {"file": "valid/hello.json", "flags": ["--peephole"], "run": {"link": ["-no-pie"], "stdout": "hello, world\n"}},
+  {"file": "valid/peephole.json", "run": {"link": ["-no-pie"], "stdout": ""}},
+  {"file": "valid/peephole.json", "flags": ["--peephole"], "run": {"link": ["-no-pie"], "stdout": ""}},
   {"file": "valid/hello.json", "flags": ["--stack-protector"], "exit": 4, "stderr": "under --stack-protector, ret without a stack-protector canary check (the canary saved in the frame, compared with %fs:0x28, jne to __stack_chk_fail) before it"},
   {"file": "valid/protected.json", "flags": ["--stack-protector"]},
   {"file": "valid/protected.json", "flags": ["--stack-protector", "--pie"]},

@@ -26,6 +26,27 @@ expect 0 "$good" -o "$tmp/out.s" --peephole
 expect 0 "$good" -o "$tmp/out.o" --emit=obj
 expect 0 "$good" -o "$tmp/out-p.o" --emit=obj --peephole
 expect 5 "$good" -o "$tmp/no/such/dir/out.o" --emit=obj
+# `--peephole` on both outputs: a fixture whose two rewrites are required (`movq %rbx, %rbx`
+# deleted, `movl $0, %eax` to `xorl %eax, %eax` at a global function's `ret`). The objects with
+# and without `--peephole` must differ, and their disassembly must show the rewrites.
+pp=tests/json/valid/peephole.json
+expect 0 "$pp" -o "$tmp/pp.o" --emit=obj
+expect 0 "$pp" -o "$tmp/pp-opt.o" --emit=obj --peephole
+expect 0 "$pp" -o "$tmp/pp-opt.s" --peephole
+dis() { objdump -d --no-show-raw-insn "$1" | sed -n '/<main>:/,$p'; }
+if cmp -s "$tmp/pp.o" "$tmp/pp-opt.o"; then
+  echo "FAIL: --emit=obj --peephole gives the object without --peephole"; fail=1
+fi
+dis "$tmp/pp.o" | grep -q 'mov  *%rbx,%rbx' && dis "$tmp/pp.o" | grep -q 'mov  *\$0x0,%eax' ||
+  { echo "FAIL: the object without --peephole lacks the fixture's instructions"; fail=1; }
+if dis "$tmp/pp-opt.o" | grep -q 'mov  *%rbx,%rbx\|mov  *\$0x0,%eax' ||
+   ! dis "$tmp/pp-opt.o" | grep -q 'xor  *%eax,%eax'; then
+  echo "FAIL: the object with --peephole does not show the rewrites"; fail=1
+fi
+if grep -q 'movq\s*%rbx, %rbx\|movl\s*\$0, %eax' "$tmp/pp-opt.s" ||
+   ! grep -q 'xorl\s*%eax, %eax' "$tmp/pp-opt.s"; then
+  echo "FAIL: the source with --peephole does not show the rewrites"; fail=1
+fi
 expect 4 "$good" -o "$tmp/out.s" --stack-protector
 expect 0 tests/json/valid/protected.json -o "$tmp/out.s" --stack-protector
 expect 0 "$good" -o "$tmp/out.s" --emit=asm
