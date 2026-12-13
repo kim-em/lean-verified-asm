@@ -1,7 +1,7 @@
-# lean-asm: an x86-64 and AArch64 assembly layer in Lean 4
+# lean-verified-asm: an x86-64 and AArch64 assembly layer in Lean 4
 
-*Repository: `kim-em/lean-x86-64-asm`, to be renamed (decision 8 in the
-ledger; `lean-asm` is the working name used throughout this plan).*
+*Repository: `kim-em/lean-verified-asm`, formerly `kim-em/lean-x86-64-asm`
+(GitHub redirects the old name).*
 
 ## Goal
 
@@ -70,14 +70,14 @@ with no vector code generation. It must also support, on both:
   PAC return-address signing on AArch64.
 
 **Repository layout.** One Lake package with three libraries:
-- `LeanAsm`, the architecture-neutral core: the `Arch` interface, program
+- `LeanVerifiedAsm`, the architecture-neutral core: the `Arch` interface, program
   structure (sections, symbols, data items), the checker framework, the
   `Verified` fragment framework and sequencing, the link model's
   architecture-independent part, the ELF writer core (headers, symbol and
   string tables, `.debug_line`, the CFI framework), the observation
   relation and peephole framework, JSON and the CLI driver;
-- `LeanAsmX64`, the x86-64 instance over `Kraken.X64`;
-- `LeanAsmAArch64`, the AArch64 instance over `Kraken.AArch64`.
+- `LeanVerifiedAsmX64`, the x86-64 instance over `Kraken.X64`;
+- `LeanVerifiedAsmAArch64`, the AArch64 instance over `Kraken.AArch64`.
 
 The two instances never import each other. A consumer that targets one
 architecture depends only on the core and that instance. Code that is
@@ -85,7 +85,7 @@ the same on both architectures lives in the core, not in two copies.
 
 **History.** Milestones 1–12 were written for x86-64 first, with the
 program layer intended to be architecture-neutral. Milestone 13 moves the
-shared code into `LeanAsm`; milestones 14–22 bring AArch64 to parity.
+shared code into `LeanVerifiedAsm`; milestones 14–22 bring AArch64 to parity.
 Milestone numbers 1–12 are unchanged, because other repositories' plans
 refer to them.
 
@@ -477,7 +477,7 @@ Intel manual allows)
   rest of the register).
 
 **Program structure**
-- **Architecture-neutral.** The program layer, in `LeanAsm`, is
+- **Architecture-neutral.** The program layer, in `LeanVerifiedAsm`, is
   parametrised by an `Arch`, which supplies the instruction type, printer,
   encoder and decoder, feature set, relocation kinds and their link-model
   meaning, code-model lowerings, register numbering for CFI and DWARF, the
@@ -548,7 +548,7 @@ Each building block is a Lean function returning a `Verified` fragment:
 Every block exists for both architectures, with the same Lean signature
 shape and the same contract shape; the descriptions below say where the
 two instances differ. The fragment type, the sequencing lemma and the
-clobber discipline are shared, in `LeanAsm`.
+clobber discipline are shared, in `LeanVerifiedAsm`.
 
 Contracts are stated under a resolved `Layout`, with explicit conditions on
 the memory image: the constant pool and jump tables are present, and
@@ -981,7 +981,7 @@ kinds, their arithmetic and its lowerings.
   - Encoding and decoding round-trip.
 - **Determinism.** The same program produces byte-identical output,
   including constant-pool labels and their deduplication order.
-- **CLI:** `lean-asm input.json -o out.s --target=x86_64|aarch64
+- **CLI:** `lean-verified-asm input.json -o out.s --target=x86_64|aarch64
   [--pic|--pie] [--features=...] [--cet] [--bti] [--pac-ret]
   [--stack-protector] [--peephole] [--emit=asm|obj]`. The JSON program
   records its target too; a mismatch is an error. `--cet` is x86-64
@@ -1266,9 +1266,10 @@ for `lock`, and the AAPCS64 classifier for the System V one.
 ## Coordination between the four repositories
 
 *This section is kept word for word as in the other three plans, so it
-still names this repository `lean-x86-64-asm`. After the rename
-(decision 8), this repository asks the other three, through `cross-repo`
-issues, to update their copies, and then updates its own to match.*
+still names this repository `lean-x86-64-asm`, its former name. This
+repository has asked the other three, through `cross-repo` issues, to
+update their copies to `lean-verified-asm`, and updates its own to match
+once they have.*
 
 This project is four repositories, each built by its own agent running
 `/goal PLAN.md`, all at the same time:
@@ -1412,13 +1413,14 @@ work in other repositories, so they take priority within its plan.
 13. **Architecture-neutral core.** Start once the x86-64 branches of
     milestones 5–12 have merged, so that the refactor doesn't conflict
     with them.
-    - Split the package into `LeanAsm`, `LeanAsmX64` and
-      `LeanAsmAArch64` (empty at first), moving every shared definition
+    - Split the package into `LeanVerifiedAsm`, `LeanVerifiedAsmX64` and
+      `LeanVerifiedAsmAArch64` (empty at first), moving every shared definition
       into the core and leaving the x86-64 instance with only what is
       x86-specific. The x86-64 tests and proofs pass unchanged in
       meaning.
-    - Rename the repository, the module prefix and the CLI (decision 8);
-      add `--target`, and the target field of the JSON format (a new
+    - Rename the module prefix (`LeanX86Asm` to `LeanVerifiedAsm`) and
+      the CLI (`lean-x86asm` to `lean-verified-asm`), and move every pin
+      and link to the repository's new name; add `--target`, and the target field of the JSON format (a new
       format version).
     - Add the `ubuntu-24.04-arm` CI job and the cross-toolchain and
       QEMU steps of the local gate, running the architecture-neutral
