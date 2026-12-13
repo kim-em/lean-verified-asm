@@ -117,7 +117,8 @@ static int check(int i, uint64_t a, uint64_t b) {
   return 0;
 }
 int main(void) {
-  /* Edge cases, then two independent 64-bit LCGs (different seeds and increments). */
+  /* Edge cases, then pairs from two different generators: a 64-bit LCG for a (with an
+     xorshift output step) and splitmix64 for b. */
   static const uint64_t edge[][2] = {{0, 0}, {1, 0}, {0, 1}, {~0ull, 1}, {~0ull, ~0ull},
     {1ull << 63, 1ull << 63}, {(1ull << 63) - 1, 1}, {0x5555555555555555ull, 0xaaaaaaaaaaaaaaabull}};
   for (int i = 0; i < 8; i++) if (check(i, edge[i][0], edge[i][1])) return 1;
@@ -125,8 +126,11 @@ int main(void) {
   int carries = 0;
   for (int i = 0; i < 1000; i++) {
     x = x * 6364136223846793005ull + 1442695040888963407ull;
-    y = y * 6364136223846793005ull + 0x14057b7ef767814full;
-    uint64_t a = x ^ (x >> 29), b = y ^ (y >> 31);
+    y += 0x9e3779b97f4a7c15ull;
+    uint64_t z = y;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    uint64_t a = x ^ (x >> 29), b = z ^ (z >> 31);
     carries += a + b < a;
     if (check(8 + i, a, b)) return 1;
   }
@@ -227,8 +231,13 @@ def main (args : List String) : IO UInt32 := do
     let mut out := c
     if let some cfg ← peepholeFromEnv then
       out := peephole c cfg
-      if (out.program.print { cet := true }).splitOn "%rbx, %rbx" |>.length |> (· > 1) then
+      let txt := out.program.print { cet := true }
+      if (txt.splitOn "%rbx, %rbx").length > 1 then
         IO.eprintln "FAIL helper: peephole kept the self-move under CET"
+        bad := true
+      -- The sums below exercise the `mov; add` → `lea` fold only if it happened.
+      if (txt.splitOn "lea (%rdi,%rsi,1), %rax").length < 2 || (txt.splitOn "addq").length > 1 then
+        IO.eprintln s!"FAIL helper: peephole did not fold mov; add into lea:\n{txt}"
         bad := true
     IO.FS.writeFile s!"{dir}/helper.s" (out.program.print { cet := true })
   IO.FS.writeFile s!"{dir}/helper-harness.c" helperHarness
