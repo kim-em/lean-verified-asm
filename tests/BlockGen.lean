@@ -279,20 +279,26 @@ def sortKeys (ks : List String) : List String := (ks.toArray.qsort (· < ·)).to
 
 /-- The expected keys, specified independently of `fillIsBaseInputs`: every size, both
 thresholds, all seven registers as base and fill, both biases, scratch `%r9`. Accepted: all but
-the threshold-0 `%rdi` ones. -/
+the threshold-0 `%rdi` ones. An accepted harness case's key also has the fill byte the driver
+uses (0 for bias 0, `0xff` for bias 1), its destination offset in the arena (2112) and the arena
+(the low one). -/
 def fillIsBaseKeys (accepted : Bool) : List String := sortKeys <|
   [0, 1, 7, 24, 129, 300].flatMap fun n => [0, 100000].flatMap fun t =>
     ["rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r11"].flatMap fun r =>
       if accepted && t == 0 && r == "rdi" then [] else
-      ["0", "1"].map fun b => s!"{n}/{t}/{r}/{r}/{b}/r9"
+      ["0", "1"].map fun b =>
+        s!"{n}/{t}/{r}/{r}/{b}/r9" ++
+          (if accepted then s!"/fill {if b == "0" then 0 else 255}/dst 2112/low" else "")
 
 /-- The generated inputs and the accepted harness cases have exactly the expected keys, each
 once (a duplicate cannot stand in for a missing case), and so do the default-threshold sets. -/
 def fillIsBaseIdentities : Bool :=
   sortKeys (fillIsBaseInputs.flatMap fun (a0, _, a1, _) => [fillKey a0, fillKey a1]) ==
       fillIsBaseKeys false &&
-  sortKeys (fillIsBase.filterMap fun c => match c.op with | .set a => some (fillKey a) | _ => none)
-      == fillIsBaseKeys true &&
+  sortKeys (fillIsBase.filterMap fun c => match c.op with
+      | .set a => some (fillKey a ++ s!"/fill {c.fill}/dst {c.dstOff}/" ++
+          (if c.low then "low" else "main"))
+      | _ => none) == fillIsBaseKeys true &&
   sortKeys (defaultThresholdSets.map fun a =>
       let fill := match a.fill with | .reg r => regKey r | .imm b => s!"imm{b}"
       s!"{a.n}/{a.repThreshold}/{regKey a.dst.base}/{a.dst.disp}/{fill}/{regKey a.scratch}") ==
