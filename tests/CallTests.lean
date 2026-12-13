@@ -87,6 +87,9 @@ def classCases : List (String × CType × List ArgClass) :=
       .field .float], [memory]),
     ("float,float[0][1],float", s [.field .float, .field (.array (.array .float 1) 0),
       .field .float], [sse]),
+    -- Zero-stride elements all count: three `int[0]` at byte 4 make the eightbyte INTEGER.
+    ("float,int[3][0],float", s [.field .float, .field (.array (.array .int 0) 3),
+      .field .float], [integer]),
     -- Arrays of empty structures add nothing, however long.
     ("{}[10000000],int", s [.field (.array (s []) 10000000), .field .int], [integer]),
     -- Unnamed bit-fields count (GccRule.unnamedBitfield).
@@ -205,14 +208,42 @@ def run : StateT (Array String) IO Unit := do
     (rules [Layout.struct [.field .int, .flexible .double]] == [.flexibleArrayMember])
   let a16 := Layout.struct [.field .float] (minAlign := 16)
   check "gccRules: union with an over-aligned member"
-    (rules [Layout.union [.field a16, .field (.array .float 3)]] == [.unionOverAlignedMember])
+    (rules [Layout.union [.field a16, .field (.array .float 3)]] ==
+      [.unionPaddingOverlap, .unionOverAlignedMember])
   check "gccRules: union of plain members"
     (rules [Layout.union [.field .float, .field (.array .float 3)]] == [])
+  -- Padding of one union member under data of another (each loses bytes with Clang 15).
+  let fd := Layout.struct [.field .float, .field .double]
+  let df := Layout.struct [.field .double, .field .float]
+  let f4 := CType.array .float 4
+  let pad (t : CType) := rules [t] == [.unionPaddingOverlap]
+  check "gccRules: union padding overlap" <|
+    pad (Layout.union [.field fd, .field f4]) && pad (Layout.union [.field f4, .field fd]) &&
+    pad (Layout.union [.field df, .field f4]) &&
+    pad (Layout.union [.field fd, .field (Layout.struct [.field .float, .field .float])]) &&
+    pad (Layout.union [.field fd, .field (.array (Layout.struct [.field .double]) 2)]) &&
+    pad (Layout.union [.field (Layout.struct [.field (Layout.struct [.field .float]),
+      .field .double]), .field f4]) &&
+    pad (Layout.union [.field (Layout.union [.field fd]), .field f4]) &&
+    pad (Layout.struct [.field (Layout.union [.field fd, .field f4])]) &&
+    pad (Layout.union [.field (.array fd 1), .field f4])
+  -- No padding under data: members without padding, or smaller than the union.
+  check "gccRules: union without padding overlap" <|
+    rules [Layout.union [.field (Layout.struct [.field .float]), .field .double]] == [] &&
+    rules [Layout.union [.field .float, .field (.array .float 2)]] == [] &&
+    rules [Layout.union [.field (Layout.struct [.field .complexFloat, .field .float]),
+      .field f4]] == [] &&
+    rules [Layout.union [.field fd]] == []
   check "gccRules: _Float128 in an aggregate"
     (rules [Layout.struct [.field .float128], .float128] == [.float128InAggregate])
   check "gccRules: __int128 on the stack"
     (rules (List.replicate 5 .long ++ [.int128, .long]) == [.int128OnStack] &&
-      rules (List.replicate 4 .long ++ [.int128, .long]) == [])
+      rules (List.replicate 4 .long ++ [.int128, .long]) == [] &&
+      -- No INTEGER register left: GCC and Clang agree.
+      rules (List.replicate 6 .long ++ [.int128, .long]) == [] &&
+      -- The hidden return pointer counts.
+      (classify ⟨some big, List.replicate 4 .long ++ [.int128, .long], false⟩).gccRules ==
+        [.int128OnStack])
   -- The size cutoff comes before the scan: a 64 KiB buffer member is classified at once.
   let buf := Layout.struct [.field (.array .char 65536), .field .long]
   check "large buffer" ((classifyType buf).length == 8193 && (classifyType buf).all (· == .memory))

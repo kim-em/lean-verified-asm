@@ -88,7 +88,8 @@ MEMORY.
   MEMORY, and otherwise the class of the element's first eightbyte, the one the array is in.
   So `struct { float a; struct { float f[2]; int i; } z[0]; float b; }` is SSE (the element's
   INTEGER second eightbyte doesn't count), while `struct { float a; float z[0][4]; float b; }`
-  is MEMORY (a `float[4]` at byte 4 spans three eightbytes). A zero-width
+  is MEMORY (a `float[4]` at byte 4 spans three eightbytes). Elements of size 0 all count:
+`struct { float a; int z[3][0]; float b; }` is INTEGER. A zero-width
   bit-field of a structure is ignored (GCC 11 counted it as INTEGER like a zero-length array;
   GCC 12 changed this). In a union, a zero-width bit-field makes the first eightbyte INTEGER. A
   zero-length array whose element would span more than two eightbytes from its offset makes
@@ -118,8 +119,8 @@ interoperate with code from other compilers can warn about or reject those signa
 | `emptyAggregate` | size-0 aggregates take no register and no stack | GNU extension |
 | `flexibleArrayMember` | flexible array members are ignored | Clang passes some such structures differently: `struct { int i; double d[]; }` |
 | `unionOverAlignedMember` | a union with a member (at any depth) whose alignment comes from an `aligned` attribute | Clang passes only that member's bytes: `union { struct __attribute__((aligned(16))) { float f; } a; float p[3]; }` comes back from Clang with only `p[0]` in `%xmm0` |
-| `int128OnStack` | an `__int128` argument on the stack | Clang doesn't give later INTEGER arguments the registers left (the psABI does): `f(5 × long, __int128, long)` passes the last `long` in `%r9` for GCC, on the stack for Clang |
-
+| `unionPaddingOverlap` | a union (at any depth, of at most 16 bytes) with a member that has padding, a byte inside the member holding none of its data, where another member has data; the data of a member is the value bytes of its scalars (not the 6 padding bytes of a `long double`) and its named bit-fields | Clang passes, in an SSE eightbyte, only the data of one member, losing the bytes of the others that lie in its padding: `union { struct { float f; double d; } a; float p[4]; }` comes back from Clang 15 with only `p[0]` in `%xmm0`, not `p[1]` (in `a`'s padding), and likewise for `p[3]` with `struct { double d; float f; }`. Listed for INTEGER eightbytes too, which Clang passes whole |
+| `int128OnStack` | an `__int128` argument on the stack while one INTEGER register is left (counting a hidden return pointer) | Clang doesn't give later INTEGER arguments that register (the psABI does): `f(5 × long, __int128, long)` passes the last `long` in `%r9` for GCC, on the stack for Clang 18 (Clang 15 passes the low half of the `__int128` in `%r9`). With no INTEGER register left, as in `f(6 × long, __int128, long)`, they agree |
 | `float128InAggregate` | an aggregate containing a `_Float128` | Clang merges its SSEUP with other members' classes differently: a packed `union { __float128 q; struct { float f; double d; } s[1]; }` takes two SSE registers with GCC, one with Clang 18; Clang 15 also differs on `struct { __float128 q; }` |
 
 The Clang rows were found with `tests/calls-harness.sh clang` and Clang 18 (below). Clang 15

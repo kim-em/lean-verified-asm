@@ -289,9 +289,17 @@ inductive GccRule where
   of that member, losing the others' bytes; for `union { struct __attribute__((aligned(16)))
   { float f; } a; float p[3]; }` Clang returns only `p[0]` of the first eightbyte. -/
   | unionOverAlignedMember
-  /-- An `__int128` argument passed on the stack: GCC still gives later INTEGER arguments the
-  registers left (as the psABI says), Clang (18) doesn't, for `f(5 × long, __int128, long)`
-  passing the last `long` on the stack instead of in `%r9`. -/
+  /-- A union with a member that has padding (a byte inside the member holding none of its
+  data, at any depth) where another member has data. GCC passes all the union's bytes; Clang
+  passes, in an SSE eightbyte, only the bytes of one member's data, losing the others': for
+  `union { struct { float f; double d; } a; float p[4]; }` Clang (15) passes and returns
+  only `p[0]` in `%xmm0`, not `p[1]`, which lies in the padding of `a`. -/
+  | unionPaddingOverlap
+  /-- An `__int128` argument passed on the stack while one INTEGER register is left: GCC still
+  gives later INTEGER arguments that register (as the psABI says), Clang doesn't, for
+  `f(5 × long, __int128, long)` passing the last `long` on the stack instead of in `%r9`
+  (Clang 15 even passes the low half of the `__int128` in `%r9`). With no INTEGER register
+  left the two agree. -/
   | int128OnStack
   /-- An aggregate containing a `_Float128`. Clang merges its SSEUP with the classes of
   other members differently: for a packed `union { __float128 q; struct { float f; double d;
@@ -331,6 +339,46 @@ def Member.anyOverAligned : List Member → Bool
   | _ :: ms => Member.anyOverAligned ms
 end
 
+/-- The bytes of a scalar that hold its value, as a bit mask (bit `i` for byte `i`): all of
+them, except the 6 bytes of padding after the 10-byte value of `long double` and of each part
+of `_Complex long double`. -/
+def Scalar.dataMask : Scalar → Nat
+  | .longDouble => 0x3ff
+  | .complexLongDouble => 0x3ff ||| (0x3ff <<< 16)
+  | s => (1 <<< s.size) - 1
+
+mutual
+/-- The bytes of a `t` that hold named data, as a bit mask (bit `i` for byte `i`): the value
+bytes of its scalars and the bytes of its named bit-fields. Padding, unnamed bit-fields,
+zero-length arrays and flexible array members hold none. -/
+def CType.dataMask : CType → Nat
+  | .scalar s => s.dataMask
+  | .array e n =>
+      if e.size = 0 then 0 else
+      let m := CType.dataMask e
+      (List.range n).foldl (fun acc i => acc ||| (m <<< (i * e.size))) 0
+  | .agg _ _ _ ms => Member.dataMaskList ms
+
+def Member.dataMaskList : List Member → Nat
+  | [] => 0
+  | .field o t :: ms => (CType.dataMask t <<< o) ||| Member.dataMaskList ms
+  | .bitfield _ _ bo w named :: ms =>
+      (if named && w > 0 then ((1 <<< ((bo + w + 7) / 8 - bo / 8)) - 1) <<< (bo / 8) else 0) |||
+        Member.dataMaskList ms
+  | .flexible _ _ :: ms => Member.dataMaskList ms
+end
+
+/-- Whether some member of a union with members `ms` has padding (a byte inside the member
+that holds none of its data) where another member has data. -/
+def Member.paddingOverlap (ms : List Member) : Bool :=
+  let all := Member.dataMaskList ms
+  ms.any fun
+    | .field o t =>
+        let ext := ((1 <<< t.size) - 1) <<< o
+        let pad := ext ^^^ (ext &&& (CType.dataMask t <<< o))
+        pad &&& all != 0
+    | _ => false
+
 mutual
 /-- The GCC-compatibility rules that may apply to the classification of a `t` at absolute
 offset `abs`, as part of an aggregate (`CType.argGccRules` is for a whole argument). This
@@ -345,7 +393,12 @@ def CType.gccRules : CType → (abs : Nat) → List GccRule
         CType.gccRules e abs
   | .agg k sz al ms, abs =>
       (if sz = 0 then [.emptyAggregate] else []) ++
-        (if abs % al != 0 then [.misalignedAggregate] else []) ++ Member.gccRulesList k ms abs
+        (if abs % al != 0 then [.misalignedAggregate] else []) ++
+        -- A union of more than 16 bytes makes its argument MEMORY, which both compilers copy
+        -- whole (and its masks could be large).
+        (if k = .union && sz ≤ 16 && Member.paddingOverlap ms then [.unionPaddingOverlap]
+          else []) ++
+        Member.gccRulesList k ms abs
 
 def Member.gccRulesList (k : AggKind) : List Member → (abs : Nat) → List GccRule
   | [], _ => []
@@ -529,6 +582,16 @@ def CType.argGccRules : CType → List GccRule
   | .scalar _ => []
   | t => t.gccRules 0
 
+/-- Whether an `__int128` argument among `as` goes on the stack while one INTEGER register is
+left, `gp` being taken before the first of `as` (`GccRule.int128OnStack`). -/
+def int128Rollback : Nat → List ArgInfo → Bool
+  | _, [] => false
+  | gp, a :: as =>
+      match a.ty, a.loc with
+      | .scalar (.int128 _), .stack _ => gp == 5 || int128Rollback gp as
+      | _, .regs _ => int128Rollback (gp + numInt a.classes) as
+      | _, .stack _ => int128Rollback gp as
+
 /-- The return location for the classes of a non-`void` return type of `size` bytes. -/
 def retLoc (size : Nat) (cs : List ArgClass) : RetLoc :=
   if cs.contains .memory then .memory
@@ -557,8 +620,7 @@ def classify (sig : Signature) (varArgs : List CType := []) : CallLayout :=
   { retClasses, ret, args := r.1, gpUsed := r.2.gp, sseUsed := r.2.sse, stackSize := r.2.stack,
     stackAlign := r.2.stackAlign, al := if sig.variadic then some r.2.sse else none,
     gccRules := ((sig.ret.toList ++ sig.params ++ varArgs).flatMap CType.argGccRules ++
-      if r.1.any fun a => (match a.ty, a.loc with
-        | .scalar (.int128 _), .stack _ => true | _, _ => false) then [GccRule.int128OnStack] else []).eraseDups }
+      if int128Rollback (initState ret).gp r.1 then [GccRule.int128OnStack] else []).eraseDups }
 
 /-! ## Views of a layout -/
 
