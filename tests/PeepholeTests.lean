@@ -166,6 +166,14 @@ def refusalTests : T Unit := do
     { fns (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret;
         .Lh: jmp *h@GOTPCREL(%rip) ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩) with
       symbols := (fns [] []).symbols ++ [{ name := "h" }] })
+  -- Codex (PR #20 round 3): a direct jump to an undefined name, which the linker may bind to `g`.
+  expect "direct jump to an undefined name: flags live at g's ret" (same
+    { fns (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret;
+        .Lh: jmp h@PLT ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩) with
+      symbols := (fns [] []).symbols ++ [{ name := "h" }] })
+  expect "a direct call of an undefined name: flags still dead at g's ret" (has (opt
+    { fns (kr ⸨prog| call h@PLT; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩) with
+      symbols := (fns [] []).symbols ++ [{ name := "h" }] }) "xorl %eax, %eax")
   -- Codex (PR #20): a helper at the end of `.text` falls through into `g` in `.text.g`, where
   -- the linker may place it; with a `ret` there, `g`'s `ret` ignores the flags.
   let split := fun (tail : List (Item x86_64)) =>
