@@ -184,7 +184,8 @@ move `.rodata` with the code's size and not `.data`), or an address expression o
   only this program's sections, and the theorems take `Config.abiRet` as given; and
 * every call target `abiCallee` accepts (a global or weak function, helpers of this program
   included, or a name defined elsewhere) follows the ABI's flag convention: it does not read the
-  status flags on entry. The theorems take `Config.abiCallees` as given.
+  status flags on entry, and its callers here do not read the flags it returns. The theorems
+  take `Config.abiCallees` as given.
 
 None can be decided statically in general (a function may read the bytes at, or the value
 of, its saved return address, or compute an address at run time), so the refusals here are only
@@ -213,11 +214,14 @@ section of the program can fall through its end, since the linker may place one 
 right after another). If the program contains an indirect `jmp` or `call` anywhere (a `jmp`
 through a name's GOT slot, or a direct `jmp` to a name that does not bind locally, included:
 not a code label here, weak, or preemptible under the code model (`bindsLocallyIn`), since the
-linker may bind the name to any function of the program; not a `call` of such a name, which is
-a call of whatever it binds to), no region's `ret` ignores the flags: the
+linker may bind the name to any function of the program; and a `call` of such a name that is
+not an `abiCallee`, a weak `.notype` `h`, whose caller may read the flags after the return; not
+a `call` of one that is, an ABI call of whatever it binds to), no region's `ret` ignores the flags: the
 indirect branch may enter any region, from code that did not call it under the ABI. Likewise if a `ret` may return to a pushed value (`pushedRet`:
 `pushq %rdi; ret`); other ways of forging a return address are excluded by the second
-precondition. Every other `call` and `ret` keeps every flag live.
+precondition. The single rule: a region's `ret` ignores the flags only if every edge that can
+reach it from outside the program's locally bound control flow is an ABI call of its entry.
+Every other `call` and `ret` keeps every flag live.
 -/
 
 /-- The labels that define symbols. -/
@@ -601,17 +605,28 @@ def analyse (p : Program x86_64) (cm : CodeModel := .pic) : Analysis :=
       | _ => stays none 0 true e
     | _ => true
   let refuseAll := refuseAll || !wordsStay || !instrsStay
-  -- An indirect `jmp` or `call` may enter any region, from a caller that is not an ABI call.
-  -- So may a `ret` to a pushed value (see `pushedRet`), and a direct jump to a name this
-  -- program does not define as a code label (`jmp h@PLT`): the linker may bind `h` to one of the
-  -- program's functions (an alias `h = g`). (A direct `call` of such a name is still an ABI call
-  -- of whatever it binds to, which returns after the call.)
+  let defined : Std.HashSet Label := p.sections.foldl (init := {}) fun m s =>
+    s.items.foldl (init := m) fun m it => match it with
+      | .kraken (.label l) => m.insert l
+      | _ => m
+  let abiCallee := fun (l : Label) => match syms[l]? with
+    | some s => s.definition.isNone || (s.binding != .local && s.type == .function)
+    | none => !defined.contains l
+  -- The invariant behind `abiRet`: a region's `ret` may ignore the flags only if every edge that
+  -- may reach it from outside the program's locally bound control flow is an ABI call. An
+  -- indirect `jmp` or `call` may enter any region, from a caller that is not an ABI call. So may
+  -- a `ret` to a pushed value (see `pushedRet`), a direct or GOT jump to a name that does not
+  -- bind locally (`jmp h@PLT`: the linker may bind `h` to one of the program's functions, an
+  -- alias `h = g`), and a call of such a name that is not an ABI call (`abiCallee`: a weak
+  -- `.notype` `h` bound to `g`, whose caller may read the flags after the return). A call of a
+  -- name that does not bind locally but is an `abiCallee` is an ABI call of whatever it binds to.
   let indirect := regions.any (fun r => r.items.any fun it => match it with
     | .kraken (.instr i) => isIndirect i
     | _ => false) ||
     (p.sections.zip (sectionRegions p)).any (fun (s, rs) => rs.isSome && pushedRet s.items) ||
     uses.any fun (_, u) => match u with
       | .jump l => !bindsLocally l
+      | .call l => !bindsLocally l && !abiCallee l
       | _ => false
   let entered := uses.foldl (init := regions.map fun _ => false) fun arr (site, u) =>
     match u with
@@ -622,18 +637,11 @@ def analyse (p : Program x86_64) (cm : CodeModel := .pic) : Analysis :=
       | some n => if site == some n then arr else arr.set! n true
       | none => arr
     | _ => arr
-  let defined : Std.HashSet Label := p.sections.foldl (init := {}) fun m s =>
-    s.items.foldl (init := m) fun m it => match it with
-      | .kraken (.label l) => m.insert l
-      | _ => m
   let globalFn := fun (l : Label) => match syms[l]? with
     | some s => s.binding != .local && s.type == .function
     | none => false
   let abiRet := regions.zipIdx.map fun (r, n) =>
     !indirect && r.clean && !entered[n]! && (r.entry.map globalFn).getD false
-  let abiCallee := fun (l : Label) => match syms[l]? with
-    | some s => s.definition.isNone || (s.binding != .local && s.type == .function)
-    | none => !defined.contains l
   { regions, regionOf, refuseAll, abiRet, abiCallee, bindsLocally }
 
 /-- A chunk's configuration: the user's, with the ABI's dead flags at its `call`s and `ret`s. -/

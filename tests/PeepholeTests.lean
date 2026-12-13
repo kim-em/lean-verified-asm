@@ -58,12 +58,6 @@ def fns (pf pg : List (Item x86_64)) (data : List (Item x86_64) := []) : Program
       (if data.isEmpty then [] else [{ name := .rodata, items := data }]),
     symbols := [sym "f", sym "g"] }
 
-/-- The function's text after `peephole`, or the errors of `check`. -/
-def opt (p : Program x86_64) (cfg : Config := {}) : String :=
-  match check {} p with
-  | .ok c => (peephole c cfg).program.print {}
-  | .error e => s!"{e.map toString}"
-
 def same (p : Program x86_64) (cfg : Config := {}) : Bool :=
   match check {} p with
   | .ok c => (peephole c cfg).program.print {} == p.print {}
@@ -82,60 +76,66 @@ def rewritten (p : Program x86_64) (t : String) (cfg : Config := {}) : Bool :=
   | .ok c => has (p.print {}) t && !has ((peephole c cfg).program.print {}) t
   | .error _ => false
 
-/-- `same` and `opt` for another target. -/
+/-- `rewritten` with the text first. -/
+def drops (t : String) (p : Program x86_64) (cfg : Config := {}) : Bool := rewritten p t cfg
+
+/-- The program passes `check`, its text does not contain `t`, and after `peephole` it does: a
+rewrite occurred. -/
+def yields (t : String) (p : Program x86_64) (cfg : Config := {}) : Bool :=
+  match check {} p with
+  | .ok c => !has (p.print {}) t && has ((peephole c cfg).program.print {}) t
+  | .error _ => false
+
+/-- `same` for another target. -/
 def sameFor (t : Target) (p : Program x86_64) : Bool :=
   match check t p with
   | .ok c => (peephole c {}).program.print {} == p.print {}
   | .error _ => false
-def optFor (t : Target) (p : Program x86_64) : String :=
-  match check t p with
-  | .ok c => (peephole c {}).program.print {}
-  | .error e => s!"{e.map toString}"
 
 def ruleTests : T Unit := do
-  expect "mov $0 -> xor" (has (opt (fn ⸨prog| movl $0, %eax; ret ⸩)) "xorl %eax, %eax")
-  expect "movq $0 -> xorl" (has (opt (fn ⸨prog| movq $0, %rax; ret ⸩)) "xorl %eax, %eax")
+  expect "mov $0 -> xor" (yields "xorl %eax, %eax" (fn ⸨prog| movl $0, %eax; ret ⸩))
+  expect "movq $0 -> xorl" (yields "xorl %eax, %eax" (fn ⸨prog| movq $0, %rax; ret ⸩))
   expect "mov $0 kept: flags live" (same (fn ⸨prog|
     cmpq %rdi, %rsi; movl $0, %eax; je .L1; .L1: ret ⸩))
   expect "mov $0 kept: flags live at ret without abiFlags"
     (same (fn ⸨prog| movl $0, %eax; ret ⸩) { abiFlags := false })
-  expect "cmp $0 -> test" (has (opt (fn ⸨prog| cmpq $0, %rdi; je .L1; .L1: ret ⸩))
-    "testq %rdi, %rdi")
+  expect "cmp $0 -> test" (yields "testq %rdi, %rdi"
+    (fn ⸨prog| cmpq $0, %rdi; je .L1; .L1: ret ⸩))
   expect "cmp $0 kept: AF live at a store" (same (fn ⸨prog|
     cmpq $0, %rdi; movq %rax, -8(%rsp); ret ⸩))
-  expect "add $1 -> inc (size)" (has (opt (fn ⸨prog| addq $1, %rax; ret ⸩) { size := true })
-    "incq %rax")
+  expect "add $1 -> inc (size)" (yields "incq %rax"
+    (fn ⸨prog| addq $1, %rax; ret ⸩) { size := true })
   expect "add $1 kept without size" (same (fn ⸨prog| addq $1, %rax; ret ⸩))
-  expect "sub $1 -> dec (size)" (has (opt (fn ⸨prog| subl $1, %ecx; ret ⸩) { size := true })
-    "decl %ecx")
+  expect "sub $1 -> dec (size)" (yields "decl %ecx"
+    (fn ⸨prog| subl $1, %ecx; ret ⸩) { size := true })
   expect "add $1 kept: CF live" (same (fn ⸨prog| addq $1, %rax; jc .L1; .L1: ret ⸩)
     { size := true })
-  expect "add $-1 -> dec (size)" (has (opt (fn ⸨prog| addq $-1, %rax; ret ⸩) { size := true })
-    "decq %rax")
-  expect "mov; add -> lea" (has (opt (fn ⸨prog| movq %rsi, %rax; addq %rdi, %rax; ret ⸩))
-    "lea (%rsi,%rdi,1), %rax")
-  expect "mov; add $k -> lea" (has (opt (fn ⸨prog| movq %rsi, %rax; addq $16, %rax; ret ⸩))
-    "lea 16(%rsi), %rax")
-  expect "shl; add -> lea" (has (opt (fn ⸨prog| shlq $3, %rax; addq %rdi, %rax; ret ⸩))
-    "lea (%rdi,%rax,8), %rax")
-  expect "movl; addl -> leal" (has (opt (fn ⸨prog| movl %esi, %eax; addl %edi, %eax; ret ⸩))
-    "(%rsi,%rdi,1), %eax")
-  expect "movl; addl $k -> leal" (has (opt (fn ⸨prog| movl %esi, %eax; addl $16, %eax; ret ⸩))
-    "16(%rsi), %eax")
-  expect "shll; addl -> leal" (has (opt (fn ⸨prog| shll $2, %eax; addl %edi, %eax; ret ⸩))
-    "(%rdi,%rax,4), %eax")
+  expect "add $-1 -> dec (size)" (yields "decq %rax"
+    (fn ⸨prog| addq $-1, %rax; ret ⸩) { size := true })
+  expect "mov; add -> lea" (yields "lea (%rsi,%rdi,1), %rax"
+    (fn ⸨prog| movq %rsi, %rax; addq %rdi, %rax; ret ⸩))
+  expect "mov; add $k -> lea" (yields "lea 16(%rsi), %rax"
+    (fn ⸨prog| movq %rsi, %rax; addq $16, %rax; ret ⸩))
+  expect "shl; add -> lea" (yields "lea (%rdi,%rax,8), %rax"
+    (fn ⸨prog| shlq $3, %rax; addq %rdi, %rax; ret ⸩))
+  expect "movl; addl -> leal" (yields "(%rsi,%rdi,1), %eax"
+    (fn ⸨prog| movl %esi, %eax; addl %edi, %eax; ret ⸩))
+  expect "movl; addl $k -> leal" (yields "16(%rsi), %eax"
+    (fn ⸨prog| movl %esi, %eax; addl $16, %eax; ret ⸩))
+  expect "shll; addl -> leal" (yields "(%rdi,%rax,4), %eax"
+    (fn ⸨prog| shll $2, %eax; addl %edi, %eax; ret ⸩))
   expect "movl; addl kept: flags live" (same (fn ⸨prog|
     movl %esi, %eax; addl %edi, %eax; jc .L1; .L1: ret ⸩))
   expect "mov; add kept: d = b" (same (fn ⸨prog| movq %rsi, %rax; addq %rax, %rax; ret ⸩))
   expect "mov; add kept: flags live" (same (fn ⸨prog|
     movq %rsi, %rax; addq %rdi, %rax; jz .L1; .L1: ret ⸩))
-  expect "mov r, r deleted" (!has (opt (fn ⸨prog| movq %rbx, %rbx; ret ⸩)) "movq %rbx")
-  expect "movl r, r after a 32-bit write deleted" (!has (opt (fn ⸨prog|
-    movl %edx, %eax; movl %eax, %eax; ret ⸩)) "movl %eax, %eax")
+  expect "mov r, r deleted" (drops "movq %rbx" (fn ⸨prog| movq %rbx, %rbx; ret ⸩))
+  expect "movl r, r after a 32-bit write deleted" (drops "movl %eax, %eax" (fn ⸨prog|
+    movl %edx, %eax; movl %eax, %eax; ret ⸩))
   expect "movl r, r kept alone" (same (fn ⸨prog| movl %eax, %eax; ret ⸩))
-  expect "jmp to the next label deleted" (!has (opt (fn ⸨prog| jmp .L1; .L1: ret ⸩)) "jmp")
-  expect "jcc over jmp inverted" (has (opt (fn ⸨prog|
-    testq %rdi, %rdi; je .L1; jmp .L2; .L1: movl $1, %eax; .L2: ret ⸩)) "jne .L2")
+  expect "jmp to the next label deleted" (drops "jmp" (fn ⸨prog| jmp .L1; .L1: ret ⸩))
+  expect "jcc over jmp inverted" (yields "jne .L2" (fn ⸨prog|
+    testq %rdi, %rdi; je .L1; jmp .L2; .L1: movl $1, %eax; .L2: ret ⸩))
   expect "no window across .loc" (same
     { fn ⸨prog| ret ⸩ with
       sections := [{ name := .text, items := [.kraken (.label "f"),
@@ -159,15 +159,15 @@ def refusalTests : T Unit := do
     (binding := .local)))
   expect "call of a local label: flags live, and the global's ret too" (same (fn ⸨prog|
     movl $0, %eax; call .Lh; movl $0, %ecx; ret; .Lh: ret ⸩))
-  expect "call of an external function: flags dead" (has (opt (fn ⸨prog|
-    movl $0, %eax; call g@PLT; ret ⸩ (ext := ["g"]))) "xorl %eax, %eax")
+  expect "call of an external function: flags dead" (yields "xorl %eax, %eax" (fn ⸨prog|
+    movl $0, %eax; call g@PLT; ret ⸩ (ext := ["g"])))
   -- A call through a name's GOT slot (`CodeModel.call`'s form for a preemptible name) names its
   -- target: an ABI call of an external function, not an indirect call.
-  expect "GOT call of an external function: flags dead" (has (opt (fn ⸨prog|
-    movl $0, %eax; call *h@GOTPCREL(%rip); ret ⸩ (ext := ["h"]))) "xorl %eax, %eax")
-  expect "GOT call: not an indirect branch, flags dead at g's ret" (has (opt
+  expect "GOT call of an external function: flags dead" (yields "xorl %eax, %eax" (fn ⸨prog|
+    movl $0, %eax; call *h@GOTPCREL(%rip); ret ⸩ (ext := ["h"])))
+  expect "GOT call: not an indirect branch, flags dead at g's ret" (yields "xorl %eax, %eax"
     { fns (kr ⸨prog| call *h@GOTPCREL(%rip); ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩) with
-      symbols := (fns [] []).symbols ++ [{ name := "h" }] }) "xorl %eax, %eax")
+      symbols := (fns [] []).symbols ++ [{ name := "h" }] })
   expect "GOT jump into g from a local helper: flags live at g's ret" (same (fns
     (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: jmp *g@GOTPCREL(%rip) ⸩)
     (kr ⸨prog| movl $0, %eax; ret ⸩)))
@@ -198,12 +198,23 @@ def refusalTests : T Unit := do
     let hs : Symbol := { name := "h", binding := b, type := .function, definition := some (.atLabel (.bytes 0)) }
     ({ sections := [text], symbols := [hs] } : Program x86_64)
   expect "a jump to a weak h inside h: the region is kept" (same (selfJ .weak))
-  expect "a jump to a global h inside h: the self-move goes" (!has (opt (selfJ .global)) "movq %rbx, %rbx")
+  expect "a jump to a global h inside h: the self-move goes" (drops "movq %rbx, %rbx" (selfJ .global))
   expect "a jump to a global definition in an executable: flags dead at g's ret"
-    (has (opt (viaH .global)) "xorl %eax, %eax")
-  expect "a direct call of an undefined name: flags still dead at g's ret" (has (opt
+    (yields "xorl %eax, %eax" (viaH .global))
+  -- Codex (PR #20 round 5): a call of a name that does not bind locally and is not an ABI callee
+  -- (a weak `.notype` `h`, which the linker may bind to `g`): its caller may read the flags
+  -- after the return, so `g`'s `ret` keeps them.
+  let callH := fun (t : SymType) =>
+    let p := fns (kr ⸨prog| cmpq %rsi, %rdx; call h; setb %al; movzbl %al, %eax; ret ⸩)
+      (kr ⸨prog| movl $0, %eax; ret ⸩)
+    let text : Section x86_64 := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩
+    let hs : Symbol := { name := "h", binding := .weak, type := t, definition := some (.atLabel (.bytes 0)) }
+    ({ p with sections := p.sections ++ [text], symbols := p.symbols ++ [hs] } : Program x86_64)
+  expect "a call of a weak .notype h: flags live at g's ret" (same (callH .notype))
+  expect "a call of a weak function h: flags dead at g's ret" (yields "xorl %eax, %eax" (callH .function))
+  expect "a direct call of an undefined name: flags still dead at g's ret" (yields "xorl %eax, %eax"
     { fns (kr ⸨prog| call h@PLT; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩) with
-      symbols := (fns [] []).symbols ++ [{ name := "h" }] }) "xorl %eax, %eax")
+      symbols := (fns [] []).symbols ++ [{ name := "h" }] })
   -- Codex (PR #20): a helper at the end of `.text` falls through into `g` in `.text.g`, where
   -- the linker may place it; with a `ret` there, `g`'s `ret` ignores the flags.
   let split := fun (tail : List (Item x86_64)) =>
@@ -217,13 +228,13 @@ def refusalTests : T Unit := do
   expect "a section that falls through its end: flags live at the next section's ret"
     (same (split (kr ⸨prog| nop ⸩)))
   expect "sections that end in ret: flags dead at g's ret"
-    (has (opt (split (kr ⸨prog| ret ⸩))) "xorl %eax, %eax")
+    (yields "xorl %eax, %eax" (split (kr ⸨prog| ret ⸩)))
   expect "a function something falls into: flags live at its ret" (same (fns
     (kr ⸨prog| movl %eax, %eax ⸩) (kr ⸨prog| movl $0, %ecx; ret ⸩)))
   expect "a function entered by a jump from another: flags live at its ret" (same (fns
     (kr ⸨prog| jmp .Lg ⸩) (kr ⸨prog| .Lg: movl $0, %ecx; ret ⸩)))
-  expect "a function after one that returns: flags dead at its ret" (has (opt (fns
-    (kr ⸨prog| ret ⸩) (kr ⸨prog| movl $0, %ecx; ret ⸩))) "xorl %ecx, %ecx")
+  expect "a function after one that returns: flags dead at its ret" (yields "xorl %ecx, %ecx" (fns
+    (kr ⸨prog| ret ⸩) (kr ⸨prog| movl $0, %ecx; ret ⸩)))
   -- Code labels referred to other than as direct branch targets: the whole program is refused.
   -- Each fixture passes `check`, and `g` has a self-move the pass would delete otherwise.
   let g := kr ⸨prog| movq %rbx, %rbx; ret ⸩
@@ -328,9 +339,9 @@ def refusalTests : T Unit := do
   expect "an indirect jump: flags live at every ret" (same (fns
     (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: jmp *%rdi ⸩)
     (kr ⸨prog| movl $0, %eax; ret ⸩)))
-  expect "the same with a direct return: flags dead at g's ret" (has (opt (fns
+  expect "the same with a direct return: flags dead at g's ret" (yields "xorl %eax, %eax" (fns
     (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: ret ⸩)
-    (kr ⸨prog| movl $0, %eax; ret ⸩))) "xorl %eax, %eax")
+    (kr ⸨prog| movl $0, %eax; ret ⸩)))
   expect "an indirect call: flags live at every ret" (same (fns
     (kr ⸨prog| call *%rdi; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩)))
   -- Codex round 5: a `ret` to a pushed value is an indirect branch too (`pushq %rdi; ret` with
@@ -338,8 +349,8 @@ def refusalTests : T Unit := do
   expect "a ret to a pushed value: flags live at every ret" (same (fns
     (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: pushq %rdi; ret ⸩)
     (kr ⸨prog| movl $0, %eax; ret ⸩)))
-  expect "a balanced push and pop: flags dead at g's ret" (has (opt (fns
-    (kr ⸨prog| pushq %rbx; popq %rbx; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩))) "xorl %eax, %eax")
+  expect "a balanced push and pop: flags dead at g's ret" (yields "xorl %eax, %eax" (fns
+    (kr ⸨prog| pushq %rbx; popq %rbx; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩)))
   -- Codex round 5: a distance from `.rodata` to `.data` may change with the code's size.
   let dist := fun (sec : SectionName) =>
     let base := fns (kr ⸨prog| movq %rbx, %rbx; movq .Lw(%rip), %rax; ret ⸩) g
@@ -387,8 +398,8 @@ def refusalTests : T Unit := do
   expect "an exported alias before a function: flags live at its ret"
     (same { alt with symbols := altSyms })
   expect "the same without the alias: flags dead at its ret"
-    (has (opt { alt with sections := [⟨.text, [.kraken (.label "f")] ++ kr ⸨prog| ret ⸩ ++
-      [.kraken (.label "g")] ++ kr ⸨prog| movl $0, %eax; ret ⸩⟩] }) "xorl %eax, %eax")
+    (yields "xorl %eax, %eax" { alt with sections := [⟨.text, [.kraken (.label "f")] ++ kr ⸨prog| ret ⸩ ++
+      [.kraken (.label "g")] ++ kr ⸨prog| movl $0, %eax; ret ⸩⟩] })
 
 /-! ## The differential test -/
 
