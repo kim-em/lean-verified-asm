@@ -86,7 +86,8 @@ The addend follows the same `-(n - o)` rule as `PC32` for the PC-relative kinds
 (`movq sym@GOTPCREL(%rip), %rax` gets `REX_GOTPCRELX sym-4`, `addq $1, sym@GOTPCREL(%rip)`
 `GOTPCREL sym-5`). The PC-relative modifiers (`@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`,
 `@tlsld`) are supported only in a `%rip`-relative displacement, where Kraken's parser admits
-them (elsewhere `unsupported`), and a direct branch target takes only `@PLT`: GNU `as` rejects
+them (elsewhere `unsupported`, but the TLS ones `modifierField`: see *The TLS forms*), and a
+direct branch target takes only `@PLT`: GNU `as` rejects
 `jmp`/`jcc sym@GOTPCREL` (unencodable, `modifierField`; the GOT-indirect branch is
 `jmp *sym@GOTPCREL(%rip)`), and `call sym@GOTPCREL` (which `as` accepts and which branches into
 data) is `unsupported`; any modifier, anchored or not, in a rel8 branch field (`jrcxz`, a short
@@ -104,7 +105,9 @@ psABI TLS supplement, which the linker's TLS relaxations rewrite (`tlsForm`):
 
 Every other use is unencodable (`modifierField`): 8-, 16- and 32-bit forms, stores, other
 mnemonics (`lea` with `@gottpoff`, `cmp`, `adcx`, `push`, indirect branches, ...), SSE and VEX
-instructions, `(%eip)`, other destinations of the `lea`, and direct branches to them. GNU `as`
+instructions, `(%eip)`, other destinations of the `lea`, direct branches to them, and every use
+outside a `%rip`-relative displacement (immediates, other bases, absolute addresses; `lower`
+refuses these itself, in `cexpr` and `noPcModifier`, with the same error). GNU `as`
 2.46, the runner's assembler, rejects exactly these ("@GOTTPOFF operator cannot be used with
 `lea'", "requires 64-bit dest register", "requires `%rdi' as dest register", "requires `%rip' as
 base register"; observed as a black box). 2.41 rejected only `@gottpoff` and `@tlsld` in SSE and
@@ -308,7 +311,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 * **unsupported** (`EncodeError.unsupported`, `unsupportedExpr`): AVX (`v*`, `vzeroupper`),
   AVX-512, SHA, SSSE3 (`pshufb`, `palignr`), SSE4.1 (`pblendw`), `.align` padding (`nopalign`, a layout directive),
   short branches with an absolute symbolic displacement (see above), a near branch displacement
-  with `@tpoff`/`@dtpoff`, a PC-relative modifier outside a `%rip`-relative displacement or a branch
+  with `@tpoff`/`@dtpoff`, a PC-relative modifier other than a TLS one outside a `%rip`-relative
+  displacement or a branch
   target, a direct branch to a modifier other than `@PLT` (except `jmp`/`jcc @GOTPCREL`,
   unencodable), a `@GOTPCREL` displacement with an `%fs:`/`%gs:` override, a 64-bit `push` of a
   GOT slot, a `@gottpoff` load with an `%fs:`/`%gs:` override, `movsx`/`movzx`
