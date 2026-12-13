@@ -171,6 +171,27 @@ def main (args : List String) : IO UInt32 := do
       bad := true
     IO.FS.writeFile s!"{dir}/pool{if cet then "-cet" else ""}.s" ((← peepholeChecked { cet } p).print { cet })
   IO.FS.writeFile s!"{dir}/pool-harness.c" (poolHarness loads)
+  -- The switch and pool samples name their code labels in tables, so the pass refuses them;
+  -- this CET sample has no table: an exported helper with a self-move, which `peephole` (under
+  -- `LXA_PEEPHOLE`) must delete, so a silent no-op of the checked path is caught.
+  let ins := fun (op : Operation .W64) => Item.kraken (.instr (_root_.Instr.regular .W64 .W64 op false))
+  let rbx : Reg .W64 := .low .rbx .W64
+  let body : List (Item x86_64) := [.kraken (.label "jh_helper"), ins .endbr64,
+    ins (.mov (.reg rbx) (.regOrMem (.reg rbx))), ins Operation.ret]
+  let def0 : Definition := .atLabel (.bytes 0)
+  let sym : Symbol := { name := "jh_helper", type := .function, definition := some def0 }
+  let text : Section x86_64 := ⟨SectionName.text, body⟩
+  let helper : Program x86_64 := { sections := [text], symbols := [sym] }
+  match check { cet := true } helper with
+  | .error es =>
+    IO.eprintln s!"FAIL helper: check rejects it: {(es.toList.take 3).map toString}"
+    bad := true
+  | .ok c =>
+    if let some cfg ← peepholeFromEnv then
+      let out := (peephole c cfg).program.print { cet := true }
+      if (out.splitOn "%rbx, %rbx").length > 1 then
+        IO.eprintln "FAIL helper: peephole kept the self-move under CET"
+        bad := true
   let pool := poolOf loads
   let n4 := (pool.consts.filter (·.size == 4)).length
   let n8 := (pool.consts.filter (·.size == 8)).length
