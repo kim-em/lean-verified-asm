@@ -361,8 +361,8 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   too. Destinations loaded from run-time state (a `%fs:`/`%gs:` callback slot, a stored
   function pointer) are not covered: `namedCodeAddresses` is a syntactic property only.
 - `jrcxz` reaches only -128..127 bytes; `check` refuses one whose target may be farther at the
-  largest layout (15 bytes per instruction in between, full alignment padding) or is in another entry of
-  the same section.
+  largest layout (15 bytes per instruction in between, 2/3 for a `jrcxz`/`jecxz`, full
+  alignment padding) or is in another entry of the same section.
 - Operand-size immediates must be signed or unsigned values of the operand width
   (`[-2^(w-1), 2^w)`); GNU `as`'s silently truncated negated forms (`addl $-4294967295`) are
   refused, since `as` encodes them longer than their value needs.

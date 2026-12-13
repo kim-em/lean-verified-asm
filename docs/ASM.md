@@ -604,8 +604,8 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
   must also fit: `as` rejects `jrcxz .Lf` over 128 bytes ("value of 128 too large for field of
   1 byte"; 127 is accepted). The checker accepts it only when `.Lf` is in the same list of
   items and the largest distance the items in between allow fits the signed field
-  (`narrowInRange`: instructions count `maxInstrSize`, 15 bytes, the branch itself included for
-  a backward one; alignments `2 ^ k − 1`). It over-rejects branches that are in range but whose
+  (`narrowInRange`: instructions count `instrMaxSize`, 15 bytes except a `jrcxz` 2 and a
+  `jecxz` 3, the branch itself included for a backward one; alignments `2 ^ k − 1`). It over-rejects branches that are in range but whose
   bound is not, and branches to a label in another fragment of the same section, or across an
   alignment beyond `maxLog2Align` (an unbounded span; `Program.check` rejects such alignments
   anyway). The bounds are cumulative per section fragment (`cumBounds`), and the symbol table
@@ -1474,6 +1474,12 @@ that a version-1 decoder would misread gets a new version number. `arch` must be
   through floating point: 64-bit values are common (`tests/json/run.py` reads numbers as
   Python `Decimal`s). A huge exponent is cheap to reject: `0e-999999999999` is 0, and
   `1e-999999999999` is not an integer, without computing `10 ^ 999999999999`.
+* **The text parser's exponent limit** is separate from these integer semantics, which are
+  `Program.fromJson`'s (on a `Lean.Json` value). The CLI and `fromJsonString` read text with
+  Lean core's `Json.parse`, which refuses a positive exponent above 100000 before the decoder
+  sees the number (`exponent too large`, exit 3), even where the value is a valid integer:
+  `{"zero": 0e100001}` passes the schema as 0 but is refused. Negative exponents have no such
+  limit. Producers should write integers without exponents.
 * **Names** (labels, symbols) are JSON strings, exactly as in `Kraken.Label` (UTF-8). Any
   string decodes, the empty one included; which names GNU `as` can take (`invalidLabelName`) is
   `check`'s question, and the schema does not restrict them either.
@@ -1654,8 +1660,9 @@ def emitJson : Target → String → Except (Array String) String       -- decod
 3. `Interface.branchRangeErrors`, short branches: `jrcxz` has only an 8-bit displacement (unlike
    `jmp`/`jcc`, which `as` relaxes to the near form when needed), and `as` rejects one whose
    target is out of reach. The distance to a target in the same section entry is bounded from
-   above, counting every item in between at its largest size (an instruction as 15 bytes, the
-   architectural maximum, whatever form `as` picks; data exactly; `.p2align k` as `2 ^ k - 1`
+   above, counting every item in between at its largest size (`instrMaxSize`, shared with the
+   link checker: an instruction as 15 bytes, the architectural maximum, whatever form `as`
+   picks, a `jrcxz` 2 and a `jecxz` 3; data exactly; `.p2align k` as `2 ^ k - 1`
    bytes, the alignment capped at `maxLog2Align`; the `jrcxz` itself at its own 2 bytes, 3 for
    `jecxz`), and must be at most 127 bytes
    forward from the end of the `jrcxz` or 128 back. A target in another entry of the same
