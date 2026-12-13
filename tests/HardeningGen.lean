@@ -248,7 +248,9 @@ def main (args : List String) : IO UInt32 := do
         if Hardening.shstkCompatible p cm != compat then
           IO.eprintln s!"hardening-gen: {pn}-{mn}: shstkCompatible is {!compat}"
           bad := true
-        match check t p with
+        -- Under `LXA_PEEPHOLE`, through the checked peephole pass, as `--peephole` does.
+        let pp := (← peepholeFromEnv).isSome
+        match (fun c => if pp then peephole c else c) <$> check t p with
         | .error es =>
           for e in es.toList.take 10 do IO.eprintln s!"hardening-gen: {pn}-{mn}: check: {e}"
           bad := true

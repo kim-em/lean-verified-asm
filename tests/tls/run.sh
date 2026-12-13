@@ -18,7 +18,9 @@
 #           PIE; libdyn.so must not have the STATIC_TLS flag (DF_STATIC_TLS), which the
 #           initial-exec accessors would set and which can make dlopen fail;
 #   picexe: gen_pic.o in a PIE (ld relaxes general- and local-dynamic: the padding must be the
-#           one the TLS ABI specifies).
+#           one the TLS ABI specifies);
+#   ldonly: gen_ld.o (local-dynamic accessors only, each with a self-move the peephole pass
+#           deletes under LXA_PEEPHOLE, which tls-gen checks) as libld.so, dlopen'ed by a PIE.
 # Each runs with lazy and eager binding; see main.c for the checks. Then tests/tls/bytes.sh.
 # Under LXA_EMIT=obj (tests/elf/run.sh) the direct objects are linked instead of `as`'s, and
 # compared with them.
@@ -49,9 +51,13 @@ pic lx_own_hid_ie IE
 pic lx_counter GD
 pic lx_counter_ie IE
 pic lx_libtls GD
+ld lx_own_loc LD
+ld lx_own_hid LD
 MODELS
 # per accessor function (`_addr`, `_inc`); `dyn` (gen_dyn.s) is `pic` without initial-exec
-{ cat expected.txt; awk '$1 == "pic" && $2 !~ /_ie$/ { print "dyn", $2, $3 }' expected.txt; } |
+# (`ld`, gen_ld.s, is written last)
+{ grep -v '^ld ' expected.txt; awk '$1 == "pic" && $2 !~ /_ie$/ { print "dyn", $2, $3 }' expected.txt
+  grep '^ld ' expected.txt; } |
   awk '{ print $1, $2 "_addr", $3; print $1, $2 "_inc", $3 }' > expected_fns.txt
 diff expected_fns.txt models.txt || { echo "tls: the emitted accesses have other models"; exit 1; }
 init() { case $1 in lx_counter) echo 5 ;; lx_libtls) echo 7 ;; lx_own) echo 0x1111 ;;
@@ -63,7 +69,7 @@ acc() {
     echo "ACC(\"$s\", \"$a\", $(init "$s"))"
   done
 }
-for cm in nonpic pie pic dyn; do lxa_as "gen_$cm.s" "gen_$cm.o"; done
+for cm in nonpic pie pic dyn ld; do lxa_as "gen_$cm.s" "gen_$cm.o"; done
 # each accessor's relocations (type and target, counted) against the model listed for it
 python3 - models.txt <<'PY'
 import re, subprocess, sys
@@ -101,6 +107,7 @@ cflags=(-O1 -Wall -Werror -pthread -Wl,-z,text -Wl,--export-dynamic)
 gcc -O1 -fPIC -shared -Wl,-z,text -o libtls.so "$root/tests/tls/libtls.c"
 gcc -shared -Wl,-z,text -o libgen.so gen_pic.o -L. -ltls
 gcc -shared -Wl,-z,text -o libdyn.so gen_dyn.o -L. -ltls
+gcc -shared -Wl,-z,text -o libld.so gen_ld.o -L. -ltls
 if readelf -dW libdyn.so | grep -q STATIC_TLS; then echo "FAIL: libdyn.so has STATIC_TLS"; exit 1; fi
 readelf -dW libgen.so | grep -q STATIC_TLS || { echo "FAIL: libgen.so (initial-exec) lacks STATIC_TLS"; exit 1; }
 libs=(-L. -Wl,--no-as-needed -ltls -ldl -Wl,-rpath,"$tmp")
@@ -114,12 +121,13 @@ build pie pie 0 -fPIE -pie gen_pie.o
 build lib pic 1 -fPIE -pie -lgen
 build dlopen pic 0 -fPIE -pie -DLX_DLOPEN='"libdyn.so"'
 build picexe pic 1 -fPIE -pie gen_pic.o
+build ldonly ld 0 -fPIE -pie -DLX_DLOPEN='"libld.so"'
 fail=0
-for f in libtls.so libgen.so libdyn.so */main; do
+for f in libtls.so libgen.so libdyn.so libld.so */main; do
   if readelf -dW "$f" | grep -q TEXTREL; then echo "FAIL: $f has TEXTREL"; fail=1; fi
 done
 n=0; checks=0
-for e in nonpic pie lib dlopen picexe; do
+for e in nonpic pie lib dlopen picexe ldonly; do
   for _ in $(seq "$repeat"); do
     for now in "" 1; do
       if ! out=$(LD_BIND_NOW=$now "./$e/main" 2>&1); then echo "FAIL ($e):"; echo "$out" | head; fail=1; fi
@@ -128,7 +136,7 @@ for e in nonpic pie lib dlopen picexe; do
   done
 done
 [ $fail -eq 0 ] || exit 1
-echo "tls: ok ($n runs, $checks checks, of 5 executables: nonpic, pie, libgen.so linked, libdyn.so dlopen'ed, gen_pic.o in a PIE)"
+echo "tls: ok ($n runs, $checks checks, of 6 executables: nonpic, pie, libgen.so linked, libdyn.so dlopen'ed, gen_pic.o in a PIE, libld.so dlopen'ed)"
 lxa_compare "$tmp"
 cd "$root"
 tests/tls/bytes.sh

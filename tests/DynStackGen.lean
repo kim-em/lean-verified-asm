@@ -318,7 +318,9 @@ def main (args : List String) : IO UInt32 := do
     fns.map (fun (n, _) => fnSym n) ++
     callbacks.map fun n => ({ name := n, type := .function } : Symbol)
   let p : Program x86_64 := { sections := [{ name := .text, items }], symbols := syms }
-  match check t p with
+  -- Under `LXA_PEEPHOLE`, through the checked peephole pass, as `--peephole` does.
+  let pp := (← peepholeFromEnv).isSome
+  match (fun c => if pp then peephole c else c) <$> check t p with
   | .error es =>
     for e in es.toList.take 20 do IO.eprintln s!"dynstack-gen: check: {e}"
     return 1

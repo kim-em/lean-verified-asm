@@ -6,6 +6,7 @@ import JumpSample
 import ElfOut
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Link.Relocs
+import LeanX86Asm.Interface
 
 /-!
 # The jump-table and constant-pool harness
@@ -109,6 +110,43 @@ def cms : List CodeModel := [.nonPic, .pie, .pic]
 
 end JumpHarness
 
+/-- The C harness of the CET helper sample: calls it directly and through a pointer (an
+indirect call, which under IBT must land on its `endbr64`). -/
+def JumpHarness.helperHarness : String := "#include <stdio.h>
+#include <stdint.h>
+int64_t jh_helper(int64_t, int64_t);
+int64_t (*volatile jh_ptr)(int64_t, int64_t) = jh_helper;
+static int check(int i, uint64_t a, uint64_t b) {
+  int64_t want = (int64_t)(a + b);
+  if (jh_helper((int64_t)a, (int64_t)b) != want || jh_ptr((int64_t)a, (int64_t)b) != want) {
+    printf(\"helper: wrong sum at %d\\n\", i); return 1;
+  }
+  return 0;
+}
+int main(void) {
+  /* Edge cases, then pairs from two different generators: a 64-bit LCG for a (with an
+     xorshift output step) and splitmix64 for b. */
+  static const uint64_t edge[][2] = {{0, 0}, {1, 0}, {0, 1}, {~0ull, 1}, {~0ull, ~0ull},
+    {1ull << 63, 1ull << 63}, {(1ull << 63) - 1, 1}, {0x5555555555555555ull, 0xaaaaaaaaaaaaaaabull}};
+  for (int i = 0; i < 8; i++) if (check(i, edge[i][0], edge[i][1])) return 1;
+  uint64_t x = 0x9e3779b97f4a7c15u, y = 0x243f6a8885a308d3u;
+  int carries = 0;
+  for (int i = 0; i < 1000; i++) {
+    x = x * 6364136223846793005ull + 1442695040888963407ull;
+    y += 0x9e3779b97f4a7c15ull;
+    uint64_t z = y;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    uint64_t a = x ^ (x >> 29), b = z ^ (z >> 31);
+    carries += a + b < a;
+    if (check(8 + i, a, b)) return 1;
+  }
+  if (carries == 0) { printf(\"helper: no sum carried out of bit 63\\n\"); return 1; }
+  printf(\"helper: 1008 sums ok (%d carry out of bit 63)\\n\", carries);
+  return 0;
+}
+"
+
 open JumpHarness in
 def main (args : List String) : IO UInt32 := do
   let [dir, seed, count] := args | IO.eprintln "usage: jump-harness DIR SEED COUNT"; return 2
@@ -136,7 +174,27 @@ def main (args : List String) : IO UInt32 := do
       if form == .abs && [CodeModel.pie, .pic].any (p.checkLink · |>.isEmpty) then
         IO.eprintln s!"FAIL {name}: the absolute form is accepted under pie or pic"
         bad := true
-      ElfOut.writeProgram s!"{dir}/{name}" p { cet := cet != .off } (keepLocals := true)
+      -- The checked interface, for the matching target (CET with the pads under `endbr`):
+      -- it must accept `off` and `endbr`, and reject `notrack` (whose tables reach labels
+      -- without landing pads: a negative test). Under `LXA_PEEPHOLE` the accepted ones go
+      -- through `peephole`, as `--cet --peephole` does; the rejected ones are printed as they
+      -- are.
+      let cm : CodeModel := if form == .abs then .nonPic else .pic
+      let t : Target := { codeModel := cm, cet := cet != .off, landingPads := pads }
+      let out ← match check t p, cet with
+        | .ok c, .notrack =>
+          IO.eprintln s!"FAIL {name}: check accepts a notrack table under CET"
+          bad := true
+          pure c.program
+        | .ok c, _ => pure (match ← peepholeFromEnv with
+          | some cfg => (peephole c cfg).program
+          | none => c.program)
+        | .error _, .notrack => pure p
+        | .error es, _ =>
+          IO.eprintln s!"FAIL {name}: check rejects it: {(es.toList.take 3).map toString}"
+          bad := true
+          pure p
+      ElfOut.writeProgram s!"{dir}/{name}" out { cet := cet != .off } (keepLocals := true)
   IO.FS.writeFile s!"{dir}/sw-harness.c" (switchHarness sws)
   IO.FS.writeFile s!"{dir}/sw-tables.txt" <| String.join <|
     sws.zipIdx.map fun (sw, k) => s!"{tableLabel k} {sw.cases.length}\n"
@@ -155,8 +213,49 @@ def main (args : List String) : IO UInt32 := do
     unless nx == nz do
       IO.eprintln s!"FAIL pool: {nx} xorps for {nz} loads of +0.0"
       bad := true
-    ElfOut.writeProgram s!"{dir}/pool{if cet then "-cet" else ""}" p { cet } (keepLocals := true)
+    ElfOut.writeProgram s!"{dir}/pool{if cet then "-cet" else ""}" (← peepholeChecked { cet } p) { cet }
+      (keepLocals := true)
   IO.FS.writeFile s!"{dir}/pool-harness.c" (poolHarness loads)
+  -- The switch and pool samples name their code labels in tables, so the pass refuses them;
+  -- this CET sample has no table: an exported helper `jh_helper(a, b) = a + b` with a self-move,
+  -- which `peephole` (under `LXA_PEEPHOLE`) must delete, so a silent no-op of the checked path
+  -- is caught. It is printed to `helper.s`, linked with `helper-harness.c` and run.
+  let ins := fun (op : Operation .W64) => Item.kraken (.instr (_root_.Instr.regular .W64 .W64 op false))
+  let reg := fun (r : Reg64) => (Reg.low r .W64 : Reg .W64)
+  let body : List (Item x86_64) := [.kraken (.label "jh_helper"), ins .endbr64,
+    ins (.mov (.reg (reg .rbx)) (.regOrMem (.reg (reg .rbx)))),
+    ins (.mov (.reg (reg .rax)) (.regOrMem (.reg (reg .rdi)))),
+    ins (.add (.reg (reg .rax)) (.regOrMem (.reg (reg .rsi)))), ins Operation.ret,
+    .kraken (.label ".Ljh_end")]
+  let def0 : Definition := .atLabel (.untilLabel ".Ljh_end")
+  let sym : Symbol := { name := "jh_helper", type := .function, definition := some def0 }
+  let text : Section x86_64 := ⟨SectionName.text, body⟩
+  let helper : Program x86_64 := { sections := [text], symbols := [sym] }
+  match check { cet := true } helper with
+  | .error es =>
+    IO.eprintln s!"FAIL helper: check rejects it: {(es.toList.take 3).map toString}"
+    bad := true
+  | .ok c =>
+    let mut out := c
+    if let some cfg ← peepholeFromEnv then
+      out := peephole c cfg
+      let txt := out.program.print { cet := true }
+      if (txt.splitOn "%rbx, %rbx").length > 1 then
+        IO.eprintln "FAIL helper: peephole kept the self-move under CET"
+        bad := true
+      -- With the ABI's flags the `ret` ignores them, so `mov; add` folds into `lea` (and the sums
+      -- below exercise the fold); without (`noabi`) the `ret` observes the flags `add` sets, so
+      -- `mov; add` must be kept.
+      let lea := (txt.splitOn "lea (%rdi,%rsi,1), %rax").length > 1
+      let movAdd := (txt.splitOn "movq %rdi, %rax").length > 1 && (txt.splitOn "addq %rsi, %rax").length > 1
+      if cfg.abiFlags && (!lea || (txt.splitOn "addq").length > 1) then
+        IO.eprintln s!"FAIL helper: peephole did not fold mov; add into lea:\n{txt}"
+        bad := true
+      if !cfg.abiFlags && (lea || !movAdd) then
+        IO.eprintln s!"FAIL helper: peephole changed mov; add without abiFlags:\n{txt}"
+        bad := true
+    ElfOut.writeProgram s!"{dir}/helper" out.program { cet := true } (keepLocals := true)
+  IO.FS.writeFile s!"{dir}/helper-harness.c" helperHarness
   let pool := poolOf loads
   let n4 := (pool.consts.filter (·.size == 4)).length
   let n8 := (pool.consts.filter (·.size == 8)).length

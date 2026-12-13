@@ -10,6 +10,7 @@ import LeanX86Asm.Select.Spec
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Program.CodeModel
 import LeanX86Asm.Check
+import LeanX86Asm.Interface
 
 /-!
 # Builtins and Select harness: generator
@@ -257,7 +258,7 @@ def main (args : List String) : IO UInt32 := do
     hdr := hdr ++ c.row i ++ "\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
-  ElfOut.writeProgram (out ++ "/builtins") p
+  ElfOut.writeProgram (out ++ "/builtins") (← peepholeChecked { features := [.lzcnt, .bmi1] } p)
   IO.FS.writeFile (out ++ "/builtins_cases.h") hdr
   return 0
 

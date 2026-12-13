@@ -7,6 +7,7 @@ import LeanX86Asm.Program.Check
 import LeanX86Asm.Program.Hardening
 import ElfOut
 import Kraken.X64.Parser
+import LeanX86Asm.Interface
 
 /-!
 # Frames harness: generator
@@ -125,6 +126,9 @@ structure Case where
   /-- Take the early epilogue (`early`) inside the first cycle, with its block live, rather than
   before the dynamic part: the early epilogue must then free the block too. -/
   earlyLive : Bool := false
+  /-- Start the body with `movq %rbx, %rbx`, outside every hardening pattern: the peephole pass
+  must delete it (checked under `LXA_PEEPHOLE`). -/
+  selfMove : Bool := false
 
 def genCase : Rand Case := do
   let leaf ← chance 1 3
@@ -431,7 +435,8 @@ def traps (c : Case) : Nat :=
 def body (c : Case) (id : Nat) : Fragment :=
   -- The first trap and call come after the dynamic cycles, so nothing below `%rsp` is touched
   -- before the first `dynAlloc` (whose own probes the fresh-stack check then sees alone).
-  { prog := recordLow s!".Llow{id}" (if c.cfg.useRedZone then c.cfg.frameSize else 0) ++
+  { prog := (if c.selfMove then ⸨prog| movq %rbx, %rbx ⸩ else []) ++
+      recordLow s!".Llow{id}" (if c.cfg.useRedZone then c.cfg.frameSize else 0) ++
       clobber c ++ writeSlots c id } ++
     earlyPart c id ++ dynPart c id ++
     { prog := trap ++ checkSlots c id false ++
@@ -479,23 +484,42 @@ def hardeningIssues (name : String) (items : List (Item x86_64)) (sp : Bool) (sh
     else if prot.isEmpty then [s!"{name}: an unprotected function passes the protector check"]
     else [])
 
-/-- A function's items (16-byte aligned, ending at `.Lend_{name}`), its symbol, and the hardening
-checks' complaints about it (`hardeningIssues`, on the function's own items). -/
+/-- The hardening checks of a function: its complaints (`hardeningIssues`) about the items given,
+which are the items emitted for it (after the peephole pass, under `LXA_PEEPHOLE`). -/
+abbrev Checks := List (Item x86_64) → List String
+
+/-- A function's items (16-byte aligned, ending at `.Lend_{name}`), its symbol, and its hardening
+checks (whether the shadow-stack check must accept it is decided on the function's own items). -/
 def functionItems (cfg : FrameConfig) (name : String) (body : Fragment) (opts : FnOptions := {})
-    (shstk : Option Bool := none) : List (Item x86_64) × Symbol × List String :=
+    (shstk : Option Bool := none) : List (Item x86_64) × Symbol × Checks :=
   let fn := throwE (Frame.functionWith cfg name body opts)
+  let sh := shstk.getD !releaseAfterCall fn
   ([Item.align 4] ++ fn ++ [Item.label s!".Lend_{name}"],
    { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{name}") 4) },
-   hardeningIssues name fn cfg.stackProtector (shstk := shstk.getD !releaseAfterCall fn))
+   fun items => hardeningIssues name items cfg.stackProtector (shstk := sh))
 
-def emitFunction (c : Case) (id : Nat) : List (Item x86_64) × Symbol × List String :=
+/-- The items of each function in `items` (the emitted text section), by the end labels of
+`names`: each function's items after its leading `.align`, up to its `.Lend_` label. -/
+def splitFunctions (names : List String) (items : List (Item x86_64)) : List (List (Item x86_64)) :=
+  let rec go (names : List String) (cur : Array (Item x86_64)) (out : Array (List (Item x86_64))) :
+      List (Item x86_64) → List (List (Item x86_64))
+    | [] => out.toList
+    | it :: rest => match names, it with
+      | n :: ns, .kraken (.label l) =>
+        if l == s!".Lend_{n}" then
+          go ns #[] (out.push (match cur.toList with | Item.align _ :: fn => fn | fn => fn)) rest
+        else go names (cur.push it) out rest
+      | _, _ => go names (cur.push it) out rest
+  go names #[] #[] items
+
+def emitFunction (c : Case) (id : Nat) : List (Item x86_64) × Symbol × Checks :=
   functionItems c.cfg s!"gen_f{id}" (body c id) { endbr := c.endbr }
 
 /-- `gen_ovf{k}`: a dynamic frame whose allocation request is oversized, so `dynAlloc` must
 trap before moving `%rsp` (the driver checks `%rsp` at the trap equals `frames_sp`).
 `gen_ovf0` asks for `2^64 - 1` bytes (`%rsp - size` wraps); `gen_ovf1` for `%rsp - 8` bytes, so
 subtracting the 32-byte outgoing area wraps. -/
-def ovfFunction (k : Nat) : List (Item x86_64) × Symbol × List String :=
+def ovfFunction (k : Nat) : List (Item x86_64) × Symbol × Checks :=
   let slots : List SlotSpec := [{ size := 8 }, { size := 32, purpose := SlotPurpose.outgoingArgs }]
   let saved : List CalleeSaved := [CalleeSaved.rbx]
   let cfg : FrameConfig := { dynamic := true, saved, slots }
@@ -507,10 +531,13 @@ def ovfFunction (k : Nat) : List (Item x86_64) × Symbol × List String :=
     orFail (dynAlloc (checked cfg) (.reg .r10) .r11 s!".Lovf{k}")
   functionItems cfg s!"gen_ovf{k}" body (shstk := some true)
 
-/-- The driver's globals and helpers the functions refer to, and `__stack_chk_fail`. -/
+/-- The driver's globals and helpers the functions refer to (hidden: the driver defines them in
+the same executable, so direct references to them pass the PIE code-model check), and
+`__stack_chk_fail` (from the C runtime, default visibility). -/
 def externs : List Symbol :=
-  (["frames_bad", "frames_zero", "frames_sp", "frames_blk", "frames_blk2", "frames_low",
-    stackChkFail] ++ (List.range 5).map (s!"frames_helper{·}")).map fun name => { name }
+  (["frames_bad", "frames_zero", "frames_sp", "frames_blk", "frames_blk2", "frames_low"] ++
+    (List.range 5).map (s!"frames_helper{·}")).map (fun name => { name, visibility := .hidden }) ++
+  [{ name := stackChkFail }]
 
 /-- Directed cases for the probes: dynamic frames of more than a page with nothing below the
 slot area base touched before the first `dynAlloc`, so only the probes (the prologue's, then
@@ -554,7 +581,7 @@ def directedCases : List Case :=
     { cfg := { dynamic := true, saved := [CalleeSaved.r13], stackProtector := true,
                slots := [{ size := 16 }, { size := 8, purpose := .spill }] }
       markSlot := some 1, cycles := [{ size := 300, log2Align := 4 }], early := true,
-      earlyLive := true, endbr := true }]
+      earlyLive := true, endbr := true, selfMove := true }]
   lives ++ nests ++ earlies ++ (List.range 16).map fun k =>
     -- Frames just under and just over a page, the mark slot on either side of the big slot.
     let big : SlotSpec := { size := 2900 + 617 * (k / 2) }
@@ -576,11 +603,35 @@ def main (args : List String) : IO UInt32 := do
   let prog : Program x86_64 :=
     { sections := [{ name := .text, items := fns.flatMap (·.1) }]
       symbols := fns.map (·.2.1) ++ externs }
-  let issues := fns.flatMap (·.2.2)
   let errs := prog.check
   unless errs.isEmpty do
     for e in errs.take 20 do IO.eprintln s!"frames-gen: Program.check: {e}"
     return 1
+  -- Under `LXA_PEEPHOLE`, the whole program through the checked peephole pass (it must pass
+  -- `check` for a PIE, as it is linked), and the hardening checks on each function's items as
+  -- emitted.
+  let selfMove := fun (items : List (Item x86_64)) => items.any fun it => match it with
+    | .kraken (.instr i) => Kraken.X64.ATT.instr i == "movq %rbx, %rbx"
+    | _ => false
+  -- The directed frame's self-move must be there before the pass (and gone after, below).
+  let before := splitFunctions (fns.map (·.2.1.name)) (prog.sections.flatMap (·.items))
+  let seeded := (cases.zipIdx.zip before).filter (·.1.1.selfMove)
+  if seeded.isEmpty || seeded.any (!selfMove ·.2) then
+    IO.eprintln "frames-gen: the self-move case has no movq %rbx, %rbx before the pass"
+    return 1
+  let prog ← peepholeChecked { codeModel := .pie } prog
+  let emitted := splitFunctions (fns.map (·.2.1.name)) (prog.sections.flatMap (·.items))
+  unless emitted.length == fns.length do
+    IO.eprintln s!"frames-gen: {emitted.length} functions emitted, not {fns.length}"
+    return 1
+  let issues := (fns.zip emitted).flatMap fun ((_, _, chk), items) => chk items
+  -- The directed protected frame with a self-move: the pass must delete it (and the hardening
+  -- checks above must still pass on what it emits).
+  let moved := (cases.zipIdx.zip emitted).filter (·.1.1.selfMove)
+  let issues := issues ++ if (← peepholeFromEnv).isNone then [] else
+    if moved.isEmpty then ["no case has a self-move"] else
+    moved.filterMap fun ((_, i), items) =>
+      if selfMove items then some s!"gen_f{i}: the peephole pass kept the self-move" else none
   let mut hdr := "/* Generated by frames-gen. */\n"
   for (c, i) in cases.zipIdx do
     hdr := hdr ++ s!"/* gen_f{i}: {(describe c).replace "*/" "* /"} */\nextern void gen_f{i}(void);\n"

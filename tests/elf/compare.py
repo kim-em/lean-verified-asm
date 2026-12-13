@@ -15,7 +15,8 @@ refused it with the `as` path (the data oracle writes these); refusals are liste
 A `X.rej.s` is a source `as` is expected to reject (a link-oracle fixture) and is not paired.
 A DIR that does not exist, or DIRs with no test program and no recorded refusal, are a
 failure, so a wrong harness path cannot pass. Section names are exact, spaces and UTF-8
-included (read by index from the section header string table, not from `readelf`'s display).
+included (read by index from the section header string table, not from `readelf`'s display;
+relocation sections are found by their file offset).
 
 The normalised object (see `docs/ASM.md`, "Direct ELF output"):
 
@@ -140,21 +141,81 @@ def symbols(obj):
     return out
 
 
-def relocations(obj):
-    """`readelf -rW`: relocation section name -> [(offset, type, symbol number, addend)]."""
+def section_headers(obj):
+    """Every section header, by index: (sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size,
+    sh_link, sh_info, sh_addralign, sh_entsize)."""
+    b = open(obj, "rb").read()
+    shoff, = struct.unpack_from("<Q", b, 0x28)
+    shentsize, shnum = struct.unpack_from("<HH", b, 0x3a)
+    return [struct.unpack_from("<IIQQQQIIQQ", b, shoff + k * shentsize) for k in range(shnum)]
+
+
+SHT_RELA, SHT_REL, SHT_GROUP = 4, 9, 17
+
+
+def groups(obj):
+    """Section index -> the signature of its section group (`SHT_GROUP`: a flag word, then the
+    member indices; the signature is the name of symbol `sh_info` of the table `sh_link`)."""
+    b = open(obj, "rb").read()
+    hdrs = section_headers(obj)
     out = {}
+    for h in hdrs:
+        if h[1] != SHT_GROUP:
+            continue
+        symtab = hdrs[h[6]]
+        strtab = hdrs[symtab[6]]
+        st_name, = struct.unpack_from("<I", b, symtab[4] + 24 * h[7])
+        o = strtab[4] + st_name
+        sig = b[o:b.index(b"\0", o)].decode("utf-8", "surrogateescape")
+        for k in range(1, h[5] // 4):
+            m, = struct.unpack_from("<I", b, h[4] + 4 * k)
+            out[m] = sig
+    return out
+
+
+def relocations(obj):
+    """`readelf -rW`: relocation section index -> [(offset, type, symbol number, addend)].
+    Each `Relocation section ... at offset 0x...` heading is matched to its section by that file
+    offset (`sh_offset` of an `SHT_RELA`/`SHT_REL` section), not by `readelf`'s quoted name,
+    which a name containing `'` makes ambiguous, and which need not be unique (two COMDAT
+    groups each with a `.rela.text.foo`). Every relocation section with entries must appear,
+    with as many entries as its header says."""
+    hdrs = section_headers(obj)
+    names = section_names(obj)
+    by_off = {h[4]: k for k, h in enumerate(hdrs) if h[1] in (SHT_RELA, SHT_REL) and h[5] > 0}
+    out = {}
+    counts = {}
     cur = None
     for line in run(["readelf", "-rW", "--unicode=hex", obj]).stdout.splitlines():
-        m = re.match(r"Relocation section '([^']*)'", line)
-        if m:
-            cur = out.setdefault(m.group(1), [])
+        if line.startswith("Relocation section "):
+            m = re.search(r" at offset 0x([0-9a-f]+) contains (\d+) entr(?:y|ies):$", line)
+            if not m or int(m.group(1), 16) not in by_off:
+                raise SystemExit(f"{obj}: readelf -rW heading not matched to a relocation "
+                                 f"section: {line!r}")
+            k = by_off[int(m.group(1), 16)]
+            if k in out:
+                raise SystemExit(f"{obj}: relocation section [{k}] {names[k]!r} listed twice")
+            cur = out.setdefault(k, [])
+            counts[k] = int(m.group(2))
             continue
-        m = re.match(r"([0-9a-f]{16})\s+([0-9a-f]{16})\s+(\S+)\s+(?:[0-9a-f]+\s+.*?)?"
-                     r"\s*([+-])\s*([0-9a-f]+)\s*$", line)
+        # An entry with a symbol: value, name and signed addend; without one (symbol 0, as in
+        # `R_X86_64_NONE`): the addend alone.
+        m = re.match(r"([0-9a-f]{16})\s+([0-9a-f]{16})\s+(\S+)\s+(?:(?:[0-9a-f]+\s+.*?)?"
+                     r"\s*([+-])\s*([0-9a-f]+)|([0-9a-f]+))\s*$", line)
         if m and cur is not None:
             info = int(m.group(2), 16)
-            add = int(m.group(5), 16) * (-1 if m.group(4) == "-" else 1)
+            if m.group(4) is not None:
+                add = int(m.group(5), 16) * (-1 if m.group(4) == "-" else 1)
+            else:
+                add = int(m.group(6), 16)
             cur.append((int(m.group(1), 16), m.group(3), info >> 32, add))
+    for k in by_off.values():
+        h = hdrs[k]
+        want = h[5] // h[9] if h[9] else None
+        if k not in out or len(out[k]) != counts[k] or (want is not None and want != counts[k]):
+            raise SystemExit(f"{obj}: relocation section [{k}] {names[k]!r}: "
+                             f"{len(out.get(k, []))} entries read, {counts.get(k)} listed, "
+                             f"{want} in its header")
     return out
 
 
@@ -444,6 +505,7 @@ class Obj:
         self.secs = sections(path)
         self.syms = symbols(path)
         self.rels = relocations(path)
+        self.groups = groups(path)
         self.data = contents(path)
         self.byname = {s["name"]: s for s in self.secs.values()}
 
@@ -507,25 +569,43 @@ def compare(a_path, b_path, stats):
     # Relocation sections: each one's header (type, flags, entry size, alignment), the section
     # it applies to (`sh_info`) and its symbol table (`sh_link`), resolved to names. The
     # relocations are then found from the section they apply to, not from their name.
+    # Keyed by section index (names need not be unique: two COMDAT groups' `.rela.text.foo`),
+    # their headers compared as a multiset; each relocation section's entries go to the section
+    # its `sh_info` names (same-named targets, like the rest of this comparator, together).
     def relsecs(o):
-        out = {}
+        out = []
         for i in sorted(o.secs):
             h = o.secs[i]
             if h["type"] in ("RELA", "REL"):
                 applies = o.secs.get(h["info"], {"name": "?"})["name"]
                 link = o.secs.get(h["link"], {"name": "?"})["name"]
-                out[h["name"]] = (applies, link, h["type"], h["flags"], h["es"], h["align"])
+                out.append((i, (h["name"], applies, link, h["type"], h["flags"], h["es"],
+                                h["align"])))
         return out
     rsa, rsb = relsecs(a), relsecs(b)
-    if rsa != rsb:
+    if sorted(r for _, r in rsa) != sorted(r for _, r in rsb):
         diffs.append(f"relocation sections (applies to, symbol table, type, flags, entry size, "
                      f"alignment): {rsa} (as) vs {rsb} (direct)")
     def applied(o, rs):
         out = {}
-        for name, (applies, *_rest) in rs.items():
-            out.setdefault(applies, []).extend(o.rels.get(name, []))
+        for i, (_name, applies, *_rest) in rs:
+            out.setdefault(applies, []).extend(o.rels.get(i, []))
         return out
     ra_all, rb_all = applied(a, rsa), applied(b, rsb)
+    # The relocations of sections in a group, by target name, as a multiset of (group signature,
+    # the target section's relocations): same-named sections of different COMDAT groups are
+    # kept and discarded independently by the linker, so pooling them is not enough.
+    def grouped(o, rs):
+        out = {}
+        for i, (_name, applies, *_rest) in rs:
+            sig = o.groups.get(o.secs[i]["info"])
+            if sig is not None:
+                out.setdefault(applies, []).append(
+                    (sig, sorted((r[0], r[1]) + target(r, o.secs, o.syms) for r in o.rels.get(i, []))))
+        return {n: sorted(v) for n, v in out.items()}
+    ga, gb = grouped(a, rsa), grouped(b, rsb)
+    if ga != gb:
+        diffs.append(f"relocations by COMDAT group: {ga} (as) vs {gb} (direct)")
     def rels(o, allr, n):
         return sorted((r[0], r[1]) + target(r, o.secs, o.syms) for r in allr.get(n, []))
     for n in sorted((pa & pb) | {".eh_frame"}):

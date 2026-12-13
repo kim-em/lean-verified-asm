@@ -10,6 +10,105 @@
 
 ## Available
 
+- **Milestone 9: the verified peephole pass** (branch `m9-peephole`; `docs/ASM.md`, "The
+  peephole pass"; Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 9"):
+  - **The pass:** `LeanX86Asm.peephole : CheckedProgram → (cfg := {}) → CheckedProgram`
+    (`--peephole`; `emit … (peephole := true)`): every code chunk (Kraken directives, `.loc`
+    and `.cfi` between `.align` items), through `Peephole.optimise`, then `check` again; the
+    input unchanged when the program is refused (`peepholeEscapes`) or the result fails `check`. `Config.abiFlags`
+    (default on) and `Config.size` (default off: `add`/`sub $±1` to `inc`/`dec`).
+  - **Refusals (fail closed):** a code label may be referred to only as a direct `jmp`/`jcc`/
+    `call` target with no addend. Any other reference to a code label (`lea`, `$l`, a memory
+    operand, so a read of code bytes, `@GOTPCREL`, any data word: absolute, PC-relative, a
+    jump-table entry, a label difference; an addend or other arithmetic; aliases included), `.`
+    outside a branch, a literal `%rip` displacement, a numeric branch, or opaque bytes in code
+    (data, `.zero`) refuse the **whole program**. Programs with jump tables or address-taken code
+    are left unchanged. So are, where cheap to tell, computed addresses that may be in code: an
+    absolute memory operand with no label (unless `%fs:`/`%gs:`-relative with a number or
+    `@tpoff` symbols, a heuristic resting on a nonzero segment base; `%gs:.Lanchor-256` is
+    bounds-checked and any other modified symbol, `%gs:x@dtpoff`, refuses), and an offset from a
+    data label (or `.` in data)
+    that may leave its section fragment, and a distance whose ends are not both in one data
+    section.
+  - **Preconditions** (assumed, not checked; not decidable in general; the refusals are a best
+    effort): the program never reads its own code bytes and never observes any address as a
+    number except the difference of two addresses in the same data section (code addresses,
+    return addresses read from the stack, cross-section distances and absolute values excluded,
+    symbolic or computed; a code address may only be passed back to a branch or call); every
+    `ret` returns to the instruction after the `call` that pushed its return address; other
+    linked objects enter its code only through ABI edges (calls of its global functions,
+    returns to its calls; no fall-through into its first section); every code
+    address from outside the program is the address of one of its labels (all kept by the pass;
+    not, say, a linker-defined `g+3`); and any alignment relied on for data is declared with
+    `.align` in its section; and every call target classified as an ABI call (`abiCallee`: a
+    global or weak function, the program's own included, or a name defined elsewhere) does not
+    read the status flags on entry, nor its callers elsewhere observe the flags it returns, even
+    when forwarded (the program's own calls are checked: `refineAbiRet`; the theorems take `Config.abiCallees` as given). Kraken's model keeps data memory apart from the program, so
+    `simulation` says nothing about such reads. `simulation` follows only the direct `jmp`/`jcc`
+    within a chunk (other branches and calls are stops) and requires equal registers, so it
+    cannot relate states whose pointer values differ; that a code pointer used only as a branch
+    target reaches the corresponding code is argued informally.
+  - **Flags at calls and returns** (`abiFlags`): dead only at a `call` of a global function or
+    of a symbol defined elsewhere, and at a `ret` of a global function (global or weak symbol of
+    type `function`) that is entered only at its entry by a `call` and that nothing falls into
+    (an exported label just before it counts as an entry);
+    calls of local labels and returns of local helpers keep every flag live, and with any
+    indirect `jmp` or `call` (a GOT `jmp`, or a direct `jmp` to a name that does not bind
+    locally, `bindsLocallyIn`: not a code label here, weak, or preemptible under the target's
+    code model; a region with a plain `jmp`/`jcc` to such a name is kept as is; and a `call` of
+    such a name that is not an `abiCallee`, a weak `.notype` `h`; included; a GOT `call` is a call of its name, dead
+    flags only if `abiCallee` holds for it), or a `ret`
+    that may return to a pushed value, in the program every `ret` keeps them; if any code
+    section can fall through its end, so does the first region of every code section. These
+    instantiate one rule (`docs/ASM.md`, with a table of every edge kind): a `ret` ignores the
+    flags only if every edge that can reach its region from outside the program's locally bound
+    control flow is an ABI call whose caller does not observe the returned flags, even when
+    forwarded (a call of the region's entry where the target is known: the entry label is
+    checked only for calls resolved by name, and an unresolved ABI call bound to an interior
+    label relies on the flags not being observed); for the program's own calls the analysis
+    checks this with the planner's liveness, to a fixed point (`refineAbiRet`: `.Lh: call g;
+    ret` clears `g`), in which the flags live after a `call` are live before it (`call g; call
+    h; setb`) and which runs to its least fixed point (`liveRounds`), so the refinement is
+    monotone.
+  - **The rules**, all enabled and all proved (`rewrite_sound`): `mov $0` → `xorl` (every flag
+    dead), `cmp $0` → `test` (AF dead), `add`/`sub $1` → `inc`/`dec` (size; CF dead),
+    `add`/`sub $-1` → `dec`/`inc` (size; CF **and AF** dead: they differ on AF, so PLAN's "CF
+    dead" is not enough), `mov; add` and `mov; add $k` and `shl $1..3; add` → `lea`, in 64 and
+    in 32 bits (`leal` with 64-bit base and index; every flag dead), `movq %r, %r` deleted,
+    `movl %r32, %r32` after a 32-bit write of `%r32` deleted, `jmp` to the next label deleted,
+    `jcc l₁; jmp l₂; l₁:` → `j¬cc l₂`.
+  - **Liveness:** per flag (AF and PF included), computed by an untrusted fixed point and
+    *checked* (`Plan.ok`, `Plan.ok_valid`, which also refuses a label defined twice); every stop
+    observes every flag, except the calls and returns above.
+  - **Proved:** `Peephole.simulation`: for any layouts of a chunk and of its output, from the
+    start of a block with states that agree on the registers and the live flags (memories
+    arbitrary, so each layout's own return address on the stack), every run of the output
+    reaches a block where the original has a matching run (Kraken steps), neither memory has
+    changed, and either both are at the same exit with states agreeing on everything observed
+    there, or the original took at least one step and the states are related again. No
+    termination of the original is assumed; iterated, it matches every run of the output, up
+    to the next exit, with one of the original. `Peephole.refines` (and `refines_label`) is the
+    Eventually-to-Eventually form from the same state. `optimise_spec`, `optimiseChunk_spec`,
+    `peephole_target`, `peephole_program` connect them to the program-level pass. **Not
+    proved:** executing the stops (`call`, `ret`, memory accesses), so the composition of
+    segments across stops into a whole-function statement (it needs a Kraken lemma that an
+    instruction's semantics depends on its address only through `.`, labels and `%rip`, and a
+    memory relation for return addresses: `docs/ASM.md`, "The observation relation"); code
+    addresses in registers (registers must be equal); the refusal analysis is syntactic.
+  - **Tests:** `tests/PeepholeTests.lean` (`lake test`): the rules and their refusals, the
+    whole-program refusals (Codex's counterexamples among them) and the flags at calls and
+    returns; the differential test under Kraken
+    semantics, 6000 random functions in four configurations, states compared at every stop by
+    stop site (the plan's block mapping). Every program harness and the JSON/CLI test again
+    through the checked entry point `peephole` (CI step "Harnesses with --peephole";
+    `LXA_PEEPHOLE=1`, `noabi` for the blocks harness, whose contract keeps the flags across a
+    call of a global function), the linking harnesses on the object path
+    (`tests/elf/run.sh quick`: the direct objects of the optimised programs linked, run and
+    compared with `as`'s); the jump harness's CET helper sample must be changed by
+    `peephole`, catching a silent no-op, and is linked (CET, every code model) and run.
+  - **Not done:** rewriting `movl %r32, %r32` after anything but the previous instruction;
+    windows across `.loc`/`.cfi` (refused by design); optimising any program with a jump table or
+    address-taken code (the whole program is refused, by design).
 - **Milestone 12: direct ELF object output** (branch `m12-elf`; `docs/ASM.md`, "Direct ELF
   output"; no Kraken gaps found):
   - **Writer:** `Program.encodeObject` (`LeanX86Asm.Elf.Object`, with `Elf.Bytes`,
@@ -36,7 +135,9 @@
     differently: RELA linkage, GOT targets (local and section symbols), DWARF relocations,
     the CET note flags, the CIE pointer encoding, section order, and line rows that no
     longer link to their code (a row moved before its `DW_LNE_set_address`, relocations
-    dropped), exact section names, every relocation at the unit header's abbreviation-table
+    dropped), exact section names, relocation sections whose names contain `'` or repeat
+    (found by file offset, keyed by index: two COMDAT `.rela.text.foo`, compared per group
+    signature), every relocation at the unit header's abbreviation-table
     offset (64-bit DWARF included), and the `--pairs` input checks. It also checks that
     equivalent line tables compare equal, DWARF 5 included. `tests/elf/dispsweep.sh` checks
     that on every memory operand form at the displacement-width and narrowing boundaries the
@@ -240,8 +341,9 @@
     `branchRange`, `landingPads`, `namedCodeAddresses`, `check_ok_iff`.
   - **CLI** `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
     [--stack-protector] [--peephole] [--emit=asm|obj]`: the whole pipeline; documented exit
-    codes 0–5; `--peephole`, `--emit=obj` and `--stack-protector` give "not yet supported"
-    (exit 2); `--stack-protector` landed in milestone 11 and `--emit=obj` in milestone 12. The output is written only after `check` passes, flushed explicitly, every
+    codes 0–5; no option gives "not yet supported" any more (exit 2 is kept for options to
+    come; `--peephole` landed in milestone 9, `--stack-protector` in milestone 11 and
+    `--emit=obj` in milestone 12). The output is written only after `check` passes, flushed explicitly, every
     write and the flush checked; a failure is exit 5, and the output may then be partial.
   - **Tests:** `tests/json/run.py` (CI): schema validation, with exact numbers, of 11 valid and
     43 invalid fixtures (each invalid one with its expected exit code and error, from the
@@ -254,7 +356,8 @@
     under `--cet`; exit 5 on `/dev/full` and under a file-size limit (`SIGXFSZ` ignored; under the default disposition the process is killed by `SIGXFSZ`, untested).
     `lake test`: text round
     trip, the nesting limit, exact integers, version refusal, diagnostics, determinism and
-    constant-pool label order. `tests/cli-smoke.sh`: exit codes.
+    constant-pool label order. `tests/cli-smoke.sh`: exit codes, and the peephole rewrites in both the
+    `--peephole` source and the `--emit=obj --peephole` object.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
   (`bc1dada04`).
@@ -630,6 +733,37 @@ Notes for consumers:
   `X86Asm` (today's `LeanX86Asm`) and `AArch64Asm`, so consumers update one dependency
   and their imports; the CLI becomes `lean-verified-asm`, and the CLI and JSON gain a target. AArch64 becomes a first-class
   target (PLAN change in PR #11, awaiting human review).
+- **The peephole pass** keeps every observable state at stops, but under the default
+  `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
+  `ret` of a global function, may change: code that reads flags across such a call (outside the
+  System V ABI) must use `abiFlags := false`. Programs with jump tables or address-taken code
+  (any reference to a code label other than as a direct branch target), or with data in code,
+  are returned unchanged: the whole program, not just the function. **Preconditions:** the
+  program must never read its own code bytes and never observe any address as a number, except
+  the difference of two addresses in the same data section (code addresses, return addresses
+  read from the stack, distances between sections and absolute values are excluded, whether
+  symbolic or computed at run time; a code address may only be passed back, opaque, to a
+  branch or call), and every `ret` must return to the instruction after the `call` that pushed
+  its return address. The pass refuses only, as a best effort, the cases it can tell cheaply
+  (an absolute memory operand with no label, an offset that may leave a data label's section
+  fragment, a symbolic distance across sections; a `pushq; ret` keeps the flags). Kraken's
+  model, which keeps data memory apart from the program, does not cover such reads. Also
+  required: every code address passed in from outside names a label of the program (the pass
+  keeps every label; a linker-defined `g+3` is not one), and any alignment the program relies
+  on for data is declared with `.align` in its section (otherwise, e.g. for `movaps` from
+  `.rodata`, it may depend on the code's size), and, under `abiFlags`, other linked objects must
+  enter the program's code only through ABI edges (calls of its global functions, returns to its
+  calls; not by falling through into its first section), which the analysis cannot see; the
+  theorems take `Config.abiRet` as given; and, under `abiFlags`, every function the pass treats
+  as an ABI callee (a global or weak function, the program's own helpers included, or a name
+  defined elsewhere) must not read the status flags on entry, nor its callers outside the
+  program observe the flags it returns, even when forwarded through a function that returns
+  them (the program's own calls the pass checks); the theorems take
+  `Config.abiCallees` as given. The proof follows only the direct jumps within
+  a chunk, treats every other branch and call as a stop, and cannot relate states whose pointer
+  values differ: a code pointer whose target moved is covered by an informal argument (used
+  only as a branch or call target and naming a label, it reaches the corresponding code), not
+  by the theorem.
 - `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and

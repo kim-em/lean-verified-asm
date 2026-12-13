@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import LinkSample
 import ElfOut
 import LeanX86Asm.Link.Relocs
+import LeanX86Asm.Interface
 
 /-!
 # The link oracle
@@ -44,7 +45,7 @@ def main (args : List String) : IO UInt32 := do
     unless errs.isEmpty do
       IO.eprintln s!"FAIL {name}: the sample has checker errors: {errs.take 5}"
       bad := true
-    ElfOut.writeProgram s!"{dir}/{name}" p
+    ElfOut.writeProgram s!"{dir}/{name}" (← peepholeChecked { codeModel := cm, iePic } p)
     IO.FS.writeFile s!"{dir}/{name}-harness.c" (harness cm)
     if cm != .pic then IO.FS.writeFile s!"{dir}/{name}-dso-harness.c" (harness cm true)
   IO.FS.writeFile s!"{dir}/provider.c" provider
@@ -85,5 +86,6 @@ def main (args : List String) : IO UInt32 := do
       unless (q.checkLink cm).map (·.kind) == [k] && q.check.isEmpty do
         IO.eprintln s!"FAIL {cmName cm}/{name}: the checker does not report exactly {repr k}"
         bad := true
+      -- The negative samples do not pass `check`, so the peephole pass does not see them.
       ElfOut.writeProgram s!"{dir}/neg-{cmName cm}-{name}" q
   return if bad then 1 else 0

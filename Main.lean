@@ -15,15 +15,17 @@ lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
 ```
 
 Reads a program in the JSON format (`docs/ASM.md`, "JSON"), checks it for the target the
-options describe (`LeanX86Asm.check`), and writes GNU `as` source (`LeanX86Asm.print`), or with
-`--emit=obj` an ELF relocatable object (`LeanX86Asm.encodeObject`, recording the working
-directory as the compilation directory of the line information, as `as` does).
+options describe (`LeanX86Asm.check`), runs the peephole pass under `--peephole`
+(`LeanX86Asm.peephole`; `docs/ASM.md`, "The peephole pass"), and writes GNU `as` source
+(`LeanX86Asm.print`), or with `--emit=obj` an ELF relocatable object (`LeanX86Asm.encodeObject`,
+recording the working directory as the compilation directory of the line information, as `as`
+does).
 
 Exit codes (`ExitCode`):
 
 * 0: success; the output file is written;
 * 1: bad command line, or the input cannot be read;
-* 2: an option that is not supported yet (`--peephole`);
+* 2: an option that is not supported yet (none at present);
 * 3: the input is not UTF-8, not valid JSON, or not a valid program (including an unknown
   format version);
 * 4: the program is rejected by the checker; every error is printed (under `--stack-protector`
@@ -49,9 +51,9 @@ def ExitCode.toUInt32 : ExitCode → UInt32
   | .ok => 0 | .usage => 1 | .unsupported => 2 | .badInput => 3 | .rejected => 4
   | .writeFailed => 5
 
-/-- The options that are parsed but not supported yet, with why. -/
-def unsupportedOptions (o : Options) : List String :=
-  (if o.peephole then ["--peephole: the peephole pass is milestone 9"] else [])
+/-- The options that are parsed but not supported yet, with why (none at present). -/
+def unsupportedOptions (_ : Options) : List String :=
+  []
 
 /-- The target the options describe. -/
 def LeanX86Asm.Cli.Options.target (o : Options) : Target :=
@@ -105,6 +107,7 @@ def run (args : List String) : IO ExitCode := do
         IO.eprintln s!"lean-x86asm: {errs.size} error(s); no output written"
         return .rejected
       | .ok c =>
+        let c := if opts.peephole then peephole c else c
         let obj ← match opts.emit with
           | .asm => pure none
           | .obj =>
