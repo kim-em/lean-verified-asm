@@ -114,6 +114,36 @@ def byteTests : List (Instr × BranchSize × String × List Fixup) :=
     (ins .W32 (.xadd (.mem (mem .rbx)) (r32 .rax)) (lock := true), .near, "f0 0f c1 03", []),
     (ins .W32 (.btc (.reg (r32 .rax)) (.imm (i64 255))), .near, "0f ba f8 ff", []),
     (ins .W64 (.prefetch .t0 (mem .rax)), .near, "0f 18 08", []),
+    -- ADX and BMI2 (GNU `as` 2.41's bytes).
+    (ins .W32 (.adcx (r32 .rax) (.reg (r32 .rbx))), .near, "66 0f 38 f6 c3", []),
+    (ins .W64 (.adcx (r64 .rax) (.reg (r64 .rbx))), .near, "66 48 0f 38 f6 c3", []),
+    (ins .W64 (.adox (r64 .r10) (.reg (r64 .r9))), .near, "f3 4d 0f 38 f6 d1", []),
+    (ins .W32 (.adcx (r32 .r8) (.mem (mem .rax))), .near, "66 44 0f 38 f6 00", []),
+    (ins .W64 (.adcx (r64 .rax) (.mem (ripE (.sym .got "sym")))), .near,
+      "66 48 0f 38 f6 05 00 00 00 00", [fx 6 .gotpcrel (-4)]),
+    (ins .W32 (.adcx (r32 .rax) (.mem { base := some (.reg .rbx), idx := none, disp := i64 8, seg := some .fs }))
+      (aw := .W32), .near, "64 67 66 0f 38 f6 43 08", []),
+    (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 3)), .near, "c4 e3 7b f0 c3 03", []),
+    (ins .W64 (.rorx (r64 .rax) (.reg (r64 .rbx)) (i64 3)), .near, "c4 e3 fb f0 c3 03", []),
+    (ins .W64 (.rorx (r64 .rax) (.reg (r64 .r9)) (i64 3)), .near, "c4 c3 fb f0 c1 03", []),
+    (ins .W64 (.rorx (r64 .r9) (.reg (r64 .rbx)) (i64 3)), .near, "c4 63 fb f0 cb 03", []),
+    (ins .W32 (.rorx (r32 .r9) (.mem { base := some (.reg .r12), idx := some ⟨.r13, .W32⟩ }) (i64 255)),
+      .near, "c4 03 7b f0 0c ac ff", []),
+    (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 (-1))), .near, "c4 e3 7b f0 c3 ff", []),
+    (ins .W32 (.rorx (r32 .rcx) (.mem (ripE (.sym .got "sym"))) (i64 1)), .near,
+      "c4 e3 7b f0 0d 00 00 00 00 01", [fx 5 .gotpcrel (-5)]),
+    (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) sym), .near, "c4 e3 7b f0 c3 00", [fx 5 .abs8 0]),
+    (ins .W32 (.shlx (r32 .rax) (.reg (r32 .rbx)) (r32 .rcx)), .near, "c4 e2 71 f7 c3", []),
+    (ins .W64 (.shlx (r64 .rax) (.reg (r64 .rbx)) (r64 .rcx)), .near, "c4 e2 f1 f7 c3", []),
+    (ins .W64 (.shrx (r64 .rax) (.reg (r64 .rbx)) (r64 .r15)), .near, "c4 e2 83 f7 c3", []),
+    (ins .W32 (.sarx (r32 .rax) (.reg (r32 .rbx)) (r32 .rcx)), .near, "c4 e2 72 f7 c3", []),
+    (ins .W32 (.shlx (r32 .rax) (.mem (mem .rbx)) (r32 .rcx)) (aw := .W32), .near, "67 c4 e2 71 f7 03", []),
+    (ins .W32 (.shlx (r32 .rax) (.mem { base := some (.reg .rbx), idx := none, disp := i64 8, seg := some .fs })
+      (r32 .rcx)), .near, "64 c4 e2 71 f7 43 08", []),
+    (ins .W32 (.mulx (r32 .rcx) (r32 .rax) (.reg (r32 .rbx))), .near, "c4 e2 7b f6 cb", []),
+    (ins .W64 (.mulx (r64 .rcx) (r64 .rax) (.reg (r64 .rbx))), .near, "c4 e2 fb f6 cb", []),
+    (ins .W64 (.mulx (r64 .rcx) (r64 .rax) (.mem (ripE (.sym .got "sym")))), .near,
+      "c4 e2 fb f6 0d 00 00 00 00", [fx 5 .gotpcrel (-4)]),
     (ins .W64 .endbr64, .near, "f3 0f 1e fa", []),
     (ins .W64 .mfence, .near, "0f ae f0", []),
     (ins .W64 .ud2, .near, "0f 0b", []),
@@ -319,6 +349,13 @@ def edgeFailures : List String :=
       some [0x66, 0x0f, 0x70, 0xc8, 0xff]),
     ("pshufd $-129 is rejected", encode (sse (.pshufd (.avx (.xmm .mm1)) (.avx (.xmm .mm0)) (i64 (-129))))
       matches .error (.immOutOfRange ..)),
+    ("rorx $-129 and $256 are rejected",
+      encode (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 (-129)))) matches .error (.immOutOfRange ..) ∧
+      encode (ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 256))) matches .error (.immOutOfRange ..)),
+    ("@gottpoff/@tlsld in a VEX instruction, but not in adcx, are unencodable",
+      encode (ins .W64 (.mulx (r64 .rax) (r64 .rbx) (.mem (ripE (.sym .gottpoff "t"))))) matches .error (.modifierField ..) ∧
+      encode (ins .W64 (.shlx (r64 .rax) (.mem (ripE (.sym .tlsld "t"))) (r64 .rcx))) matches .error (.modifierField ..) ∧
+      encode (ins .W64 (.adcx (r64 .rax) (.mem (ripE (.sym .gottpoff "t"))))) matches .ok _),
     ("shl $-1 is rejected", encode (ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 (-1)))))
       matches .error (.immOutOfRange ..)),
     ("R_X86_64_8 bit-field range", res8 (-256) == some [0] ∧ res8 (-257) == none ∧ res8 (-129) == some [0x7f]),

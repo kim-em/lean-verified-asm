@@ -9,8 +9,9 @@ import Std.Data.HashMap
 # The displacement and `moffs` sweep
 
 Every memory operand form whose length `as` might pick differently from the encoder: loads,
-stores, `lea` into 16-, 32- and 64-bit registers, an immediate after the displacement, and
-accumulator moves (the `moffs` forms), at 64- and 32-bit address sizes, with every base (none
+stores, `lea` into 16-, 32- and 64-bit registers, an immediate after the displacement,
+accumulator moves (the `moffs` forms), and the ADX and VEX-encoded BMI2 forms (`adcx`, `rorx`
+with its immediate, `shlx`, `mulx`), at 64- and 32-bit address sizes, with every base (none
 with and without an index, `%rax`, `%rsp`, `%rbp`, `%r12`, `%r13`, `%rip`), every displacement
 at the boundaries of the `disp8`, `disp32` and narrowing ranges (written signed and unsigned),
 and symbolic displacements, with and without a `%fs:` override. (64-bit mode has no 16-bit
@@ -78,7 +79,13 @@ def forms (aw : Width) (a : AddrExpr) : List (Item x86_64) :=
    ins aw .W32 (.mov (.mem a) (.regOrMem (.reg (r .rax .W32)))),
    ins aw .W8 (.mov (.reg (r .rax .W8)) (.regOrMem (.mem a))),
    ins aw .W16 (.mov (.mem a) (.regOrMem (.reg (r .rax .W16)))),
-   ins aw .W64 (.mov (.reg (r .rax .W64)) (.regOrMem (.mem a)))]
+   ins aw .W64 (.mov (.reg (r .rax .W64)) (.regOrMem (.mem a))),
+   -- ADX (`0F 38` opcode, mandatory `66`) and the VEX-encoded BMI2 forms, one with an
+   -- immediate after the displacement.
+   ins aw .W64 (.adcx (r .r9 .W64) (.mem a)),
+   ins aw .W32 (.rorx (r .rcx .W32) (.mem a) (.int64 3)),
+   ins aw .W64 (.shlx (r .rdx .W64) (.mem a) (r .r10 .W64)),
+   ins aw .W32 (.mulx (r .rax .W32) (r .rcx .W32) (.mem a))]
 
 /-- Every case: its address size, its form (an index into `forms`) and the instruction. -/
 def cases : List (Width × Nat × Item x86_64) := Id.run do
@@ -100,7 +107,8 @@ def absEax (aw : Width) (d : Int64) : Item x86_64 :=
     (.regOrMem (.mem { base := none, idx := none, disp := .int64 d })))
 
 /-- Representative cases and whether the writer must accept them (each must pass `check`):
-plain and narrowed displacements, and `moffs` forms, at both address sizes. -/
+plain and narrowed displacements, and `moffs` forms, at both address sizes, and ADX and VEX
+forms. -/
 def representatives : List (String × Item x86_64 × Bool) :=
   [("movl 8(%rax), %ecx", ins .W64 .W32 (.mov (.reg (r .rcx .W32))
       (.regOrMem (.mem { base := some (.reg .rax), idx := none, disp := .int64 8 }))), true),
@@ -111,7 +119,13 @@ def representatives : List (String × Item x86_64 × Bool) :=
    ("addr32 lea 4294967295(%eax), %ecx", lea32 .W32 (.reg .rax) 4294967295, true),
    ("addr32 lea -4294967295(%eax), %ecx", lea32 .W32 (.reg .rax) (-4294967295), false),
    ("addr32 lea -7(%eip), %ecx", lea32 .W32 .rip (-7), true),
-   ("addr32 movl 15, %eax", absEax .W32 15, false)]
+   ("addr32 movl 15, %eax", absEax .W32 15, false),
+   ("adcx 128(%rax), %r9", ins .W64 .W64 (.adcx (r .r9 .W64)
+      (.mem { base := some (.reg .rax), idx := none, disp := .int64 128 })), true),
+   ("addr32 rorx $3, 4294967295(%eax), %ecx", ins .W32 .W32 (.rorx (r .rcx .W32)
+      (.mem { base := some (.reg .rax), idx := none, disp := .int64 4294967295 }) (.int64 3)), true),
+   ("addr32 shlx %r10, -4294967295(%eax), %rdx", ins .W32 .W64 (.shlx (r .rdx .W64)
+      (.mem { base := some (.reg .rax), idx := none, disp := .int64 (-4294967295) }) (r .r10 .W64)), false)]
 
 /-- The least number of cases of each address size and form that must pass `check`, and of
 those the writer must accept, so that the sweep cannot pass after losing its cases. -/
