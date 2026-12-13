@@ -2563,7 +2563,9 @@ section `"foo "` renamed `foo`, a relocation against `g1` or `g2` in a section n
 `data'quote` (whose relocation section `readelf -rW` quotes ambiguously: relocation sections are
 found by their file offset, kept by section index, applied through `sh_info`, and each must have
 as many entries as its header says), a changed call in the second of two COMDAT groups' `.text.foo`
-(two relocation sections `.rela.text.foo`; the object also compares equal to its copy), the unit header's abbreviation-table relocation dropped (in 32-bit
+(two relocation sections `.rela.text.foo`; the object also compares equal to its copy), `ext1`
+and `ext2` swapped between the two groups (the relocations of grouped sections are also compared
+per group signature, since the linker keeps or discards each group on its own), the unit header's abbreviation-table relocation dropped (in 32-bit
 DWARF 3, and in 64-bit DWARF 4 and 5 objects from `gcc -gdwarf64`) or preceded by an
 overflowing `R_X86_64_32` at the same offset, `.symtab`'s `sh_info` set to 0, and
 `default_is_stmt` flipped. Each pair must be told apart. It also requires one line table written in two DWARF versions, with its
@@ -2656,7 +2658,7 @@ def emit (t : Target) (p : Program x86_64) (peephole : Bool := false) : Except (
 
 structure Peephole.Config where
   abiFlags : Bool := true        -- the System V ABI's rule for the status flags (below)
-  abiCallees : List Label := []  -- set per chunk by the pass: callees whose `call` ignores the flags
+  abiCallees : Std.HashSet Label := {}  -- set per chunk by the pass: callees whose `call` ignores the flags
   abiRet : Bool := false         -- set per chunk by the pass: `ret` ignores the flags
   size : Bool := false           -- also the size rules (add/sub $±1 to inc/dec)
 ```
@@ -2859,16 +2861,19 @@ ret` clears `g2` and then `g`). A `call` with live flags after it whose name doe
 locally may reach any region (an undefined `h` bound to `g`, `h = g`), so it clears `abiRet`
 everywhere (and ends the round: nothing is left to clear).
 
-**ABI calls whose flags are live after them** (`Peephole.dropForwarding`): an ABI callee may
+**ABI calls whose flags are live after them** (the planner's `livenessPass`): an ABI callee may
 return the flags it was called with (`h: ret`), so in `call g; call h; setb %al` the flags
-`setb` reads may be `g`'s. A callee with a `call` in the chunk after which some flag is live is
-therefore dropped from the chunk's `Config.abiCallees`, so its `call` observes every flag: what
-is live after it is live before it. Dropping a callee makes more flags live, so this repeats
-until no remaining callee has a live `call`. The narrower condition, that the callee does not
-bind locally or its region has no `abiRet`, comes to the same thing: a locally bound callee
-with flags live after one of its `call`s loses `abiRet` in `refineAbiRet`. Refinement and
-optimisation use the same configuration (`Peephole.chunkConfig`), and the theorems hold for
-any `Config.abiCallees`, a smaller one included.
+`setb` reads may be `g`'s. So at every `call`, the liveness transfer makes the flags live after
+it live before it as well (`stopLive ∪` the flags live after it): for an ABI callee, whose
+`stopLive` is no flags, only those that something after the call observes. `Plan.ok` checks only
+that a stop's live flags include `stopLive`, so it accepts this larger liveness, and the
+theorems are unchanged. It is one transfer function in the backward fixed point, so a chain of
+`n` such calls costs one liveness computation, not one per call (an earlier version dropped
+forwarding callees one round at a time, cubic: 120 s for 800 calls in a chunk, against 50 ms
+now). The narrower condition, that the callee does not bind locally or its region has no
+`abiRet`, comes to the same thing: a locally bound callee with flags live after one of its
+`call`s loses `abiRet` in `refineAbiRet`. Refinement and optimisation use the same liveness and
+configuration (`Peephole.chunkConfig`); `Config.abiCallees` is a hash set.
 
 **Monotone liveness.** The planner's liveness (`liveness`) is the least fixed point from no
 live flags, with an all-live fallback when the fixed point is not reached within its passes.
@@ -2890,8 +2895,9 @@ make the program indirect anyway.
 
 **The rule** these conditions instantiate: a region's `ret` may ignore the flags only if every
 edge that can reach the region from outside the program's locally bound control flow is an ABI
-call of its entry, made by a caller that does not observe the flags after the return, even
-when forwarded. What the pass checks is narrower than that rule. It checks the entry label only
+call, made by a caller that does not observe the flags after the return, even when forwarded;
+for the targets the pass knows, also a call of the region's entry. The entry label is a
+condition on known targets, not a guarantee about every linked call. The pass checks it only
 for edges it can resolve: a `call` whose name is a label of the program (`regionOf`) and is
 not the region's entry marks the region `entered`. An unresolved ABI call (a name that does not
 bind locally) may be bound, under another name, to an interior label of a region. The pass does
@@ -3121,6 +3127,10 @@ helper (`.Lh: call g; ret`), through a global `g2` only such a helper calls (two
 at `g`'s `ret` (and a caller that returns at once does not);
 Codex's PR #20 round 7: `call g; call h; setb` with `h: ret` in the program, or `h` elsewhere,
 keeps the flags live at `g`'s `ret` (and `call g; call h; ret` does not);
+Codex's PR #20 round 8: with `h` elsewhere, a `movl $0, %ecx` before `call h@PLT; setb` is kept
+(the flags propagate across the call), and a chunk with `call g; ret` beside a chain of 70
+backward jumps to a flag read (past the old 64-pass limit) still lets `g`'s `ret` ignore the
+flags;
 Codex's round 6: two `lea`s of `.rodata` and `.data` addresses subtracted are, as documented, not
 detected (outside precondition 1); Codex's round 7: a `movaps .Lvec(%rip)` from `.rodata` with no
 `.align` is, as documented, not detected (outside precondition 4); and an exported label just before a function keeps the flags live at its `ret`. The positive controls
