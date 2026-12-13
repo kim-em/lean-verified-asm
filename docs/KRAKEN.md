@@ -335,3 +335,8 @@ H6. **`simp` with `zetaDelta` on a store's memory side goal can hang**; `simp on
 H7. **No TCB model.** `%fs`-relative accesses are plain memory at `fsBase + disp`; the guard is
     a separation-logic cell the contracts take as a hypothesis (`Slot g (fsBase + 0x28)`), and
     nothing says it is constant for the thread.
+
+## Kraken gaps found by milestone 12
+
+None. The object writer (`LeanX86Asm.Elf`) uses Kraken's AST, through this repository's
+encoder, and Kraken's AT&T printer for error messages only. It needs no Kraken semantics.

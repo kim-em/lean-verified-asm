@@ -67,5 +67,10 @@ jobs:
       - name: Dynamic-stack harness (long, several seeds)
         run: tests/dynstack/run.sh long 1 2 $(date +%j)
 
+      - name: Direct ELF output (long, date seed)
+        # The linking harnesses at their long sizes on the objects `encodeObject` writes,
+        # compared with `as`'s (tests/elf/run.sh); the large data oracle above compares too.
+        run: tests/elf/run.sh long "$(date -u +%Y%m%d)"
+
       - name: Audit
         run: lake build audit && lake exe audit && scripts/audit_source.py

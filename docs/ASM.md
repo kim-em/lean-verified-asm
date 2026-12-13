@@ -1746,6 +1746,9 @@ def check : Target → Program x86_64 → Except (Array Error) CheckedProgram
 def print : CheckedProgram → String
 def emit : Target → Program x86_64 → Except (Array Error) String   -- check, then print
 def emitJson : Target → String → Except (Array String) String       -- decode, check, print
+def encodeObject : CheckedProgram → (compDir : Option String := none) → Except Error ByteArray
+def emitObject : Target → Program x86_64 → (compDir : Option String := none) →
+    Except (Array Error) ByteArray                                -- check, then encodeObject
 ```
 
 `check` runs every checker, reusing them as they are, and reports all errors
@@ -1830,7 +1833,7 @@ nothing, so `print` can only be given a checked program. Its lemmas: `wellFormed
 instruction passes `checkInstr`), `branchRange`, `landingPads`, `namedCodeAddresses`,
 `noStackProtector`; `check_ok_iff` and
 `check_ok` relate `check` to `checkErrors`. `print c` is `c.program.print { cet := c.target.cet }`.
-`encodeObject` (direct ELF output) is milestone 12.
+`encodeObject c` and `emitObject` write the object instead (see "Direct ELF output").
 
 **Determinism.** Decoding, checking and printing are pure functions of the input and the
 target (the printer walks the program's lists in order), so the same program gives
@@ -1855,9 +1858,10 @@ lean-x86asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
 ```
 
 reads a JSON program, checks it for the target the options describe (`check`), and writes the
-GNU `as` source (`print`). Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`)
-and `cx16`. `--peephole` (milestone 9) and `--emit=obj` (milestone 12) are parsed and refused
-with "not yet supported"; `--emit=asm` is the default. Under `--stack-protector` a `ret` without
+GNU `as` source (`print`), or with `--emit=obj` an ELF relocatable object (`encodeObject`,
+recording the working directory as `DW_AT_comp_dir`, as `as` does; see "Direct ELF output").
+Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`) and `cx16`. `--peephole`
+(milestone 9) is parsed and refused with "not yet supported"; `--emit=asm` is the default. Under `--stack-protector` a `ret` without
 the canary check is a checker error (exit 4).
 The CLI's target has no `landingPads`; under `--cet` the address-taken code labels must be
 landing pads (see "CET landing pads").
@@ -1878,8 +1882,152 @@ and the flush are checked: any failure is exit 5. **On exit 5 the output may be 
 partly written and must not be used.** A file-size limit (`ulimit -f`) gives exit 5 when
 `SIGXFSZ` is ignored; under the default disposition the kernel terminates the process with
 `SIGXFSZ`, as for any Unix program. `tests/cli-smoke.sh` checks the exit codes, and
-`tests/json/run.py` runs the CLI on every fixture and assembles its output, and checks exit 5
-with `/dev/full` and under a file-size limit with `SIGXFSZ` ignored.
+`tests/json/run.py` runs the CLI on every fixture and assembles its output (and writes the
+object with `--emit=obj` and compares it with `as`'s), and checks exit 5 with `/dev/full` and
+under a file-size limit with `SIGXFSZ` ignored.
+
+## Direct ELF output
+
+`LeanX86Asm.Elf` (milestone 12) writes the ELF64 relocatable object for x86-64 that GNU `as`
+makes from the printed source, without running `as`:
+
+```lean
+def Program.encodeObject (p : Program x86_64) (opts : Elf.ObjOptions := {}) :
+    Except String ByteArray                                        -- LeanX86Asm.Elf.Object
+structure Elf.ObjOptions where
+  cet : Bool := false              -- the .note.gnu.property note: IBT ...
+  shstk : Bool := false            -- ... and SHSTK (as in PrintOptions)
+  compDir : Option String := none  -- DW_AT_comp_dir of the line information
+  keepLocals : Bool := false       -- keep every label as a local symbol (as `as -L` does)
+
+def encodeObject : CheckedProgram → (compDir : Option String := none) → Except Error ByteArray
+def emitObject : Target → Program x86_64 → (compDir : Option String := none) →
+    Except (Array Error) ByteArray                                -- check, then encodeObject
+```
+
+`encodeObject` sets the CET note exactly as `print` does (IBT under `cet`, SHSTK when the
+shadow-stack checker passes). Like `print` it is deterministic. On a checked program it is not
+expected to fail; `Error.object` reports what it cannot write (an encoder failure, a resolved
+field that does not fit, a label difference across sections), and the CLI exits with 4. `as`
+remains the default path (`--emit=asm`, `print`); the object path is an alternative that every
+harness also runs (see "How it is tested").
+
+### What the object contains
+
+The rules below were observed with `as` 2.41 as a black box, and the writer follows them
+(`LeanX86Asm/Elf/Object.lean` and `Dwarf.lean` document each one where it is implemented):
+
+- **Sections.** A section name's entries are concatenated in program order. `.text`, `.data`
+  and `.bss` always exist and come first; the others follow in order of first appearance, each
+  followed by its `.rela` section if it has relocations. Then come `.note.GNU-stack` (always),
+  the GNU property note under `cet`, the debug sections, `.eh_frame`, `.symtab`, `.strtab` and
+  `.shstrtab`. Flags, types and entry sizes are as in the section's directive (TLS sections
+  included). A section's alignment is its largest alignment item. Code alignment pads with
+  the printer's no-op fill, and other sections pad with zeros. Local commons are allocated at
+  the end of `.bss`.
+- **Branch sizes.** Some branches are relaxable: a `jmp` to `label + k`, or a `jcc` to a label,
+  where the label is defined in the same section and is not weak. They start short and
+  become near when their displacement does not fit, repeated until nothing changes. Other
+  branches to labels are near. A `jmp` to a constant displacement `k` is short exactly when
+  `-128 ≤ k < 128`. `call` is always near, and `jrcxz` always short.
+- **Resolved fields and relocations.** Some PC-relative fields without a modifier, whose label
+  is defined in the same section, are filled in with no relocation:
+  - every data word;
+  - an instruction's field when the label is not weak and either is local or is the target of
+    a relaxable branch.
+
+  Label differences `a - b` in data are computed. Everything else gets a RELA entry, of the
+  encoder's fixup kind or the data word's kind: `R_X86_64_8/16/32/32S/64`, `PC8/PC16/PC32/PC64`,
+  `PLT32`, `GOTPCREL`, `GOTPCRELX`, `REX_GOTPCRELX`, `GOTTPOFF`, `TLSGD`, `TLSLD`,
+  `TPOFF32/TPOFF64` and `DTPOFF32/DTPOFF64`. A direct `call`/`jmp`/`jcc` against a
+  global, weak or undefined symbol is `PLT32`. A relocation names the target symbol itself in
+  these cases:
+  - the target is global, weak, undefined or common;
+  - the reference has a modifier;
+  - the target is in a mergeable section and the reference is PC-relative or has an addend
+    (a `.L` label then becomes a local symbol).
+
+  Otherwise the relocation is against the section symbol, with the label's offset in the
+  addend. `as` adds `0x67` for `addr32` on an instruction without a memory operand, and so
+  does the writer.
+- **Symbols.** The symbol table starts with section symbols, for the sections that relocations
+  refer to. Then come the local symbols, the `.L` labels that relocations need (all labels
+  under `keepLocals`), the global and weak symbols, undefined names referenced but not
+  declared, and `_GLOBAL_OFFSET_TABLE_` when a modifier other than `@PLT` is used. Binding,
+  visibility, type and size are as declared (`.size` from `SymSize`). An unreferenced
+  undefined weak symbol is left out, as `as` does.
+- **Line information** (from `Item.loc` and `files`):
+  - `.debug_line` (version 3) has one sequence per section with rows, in the order of their
+    first rows. The opcodes are those `as` chooses (`Elf.advanceRow`).
+  - A version 3 compilation unit in `.debug_info`, `.debug_abbrev` and `.debug_str`, with
+    `.debug_aranges`, and `.debug_ranges` when there are several sections.
+  - A `.loc` with no instruction after it gives no row; no rows means no debug sections.
+- **`.eh_frame`** (from `Item.cfi`):
+  - One FDE per `.cfi_startproc`/`.cfi_endproc` pair, with `R_X86_64_PC32` initial
+    locations.
+  - The CIEs follow `as`: the directives at a procedure's start (up to the first
+    `remember_state`/`restore_state`) move into the CIE's initial instructions. The FDE uses
+    the newest CIE whose extra instructions are a prefix of them, or a new CIE with all of
+    them is written first (`Elf.chooseCie`).
+  - Entries are padded to 4 bytes with `DW_CFA_nop`, and the last FDE is padded to the
+    8-byte section alignment.
+
+### How it is tested (PLAN.md, Testing item 8)
+
+`tests/elf/compare.py` compares `as`'s object for the printed source with the direct object,
+through `readelf` and `objdump` only. Its docstring lists what it normalises. In short:
+
+- **Every other section's bytes.** This covers every section except the symbol, string and
+  relocation tables, the GNU property note and the debug sections. If the bytes of a code
+  section or `.eh_frame` differ, its disassembly or decoded frames are compared instead. That
+  is reported as "decoded-equal", and has not happened in any harness.
+- **The symbols**, as a multiset.
+- **Every relocation**, by offset, type, normalised target and addend. The summary also
+  counts the sections whose entries come in the same order.
+- **The x86 feature property.**
+- **The line rows and the compilation unit's attributes**, with the address ranges, and the
+  number of objects whose `.debug_line` and `.debug_aranges` are byte-identical.
+
+Each generator writes every test program as `BASE.s` and a direct `BASE.lxa.o`
+(`tests/ElfOut.lean`). The harnesses source `tests/elf/lib.sh`. Under `LXA_EMIT=obj` they
+link and run the direct objects instead of `as`'s, then compare every pair; with `-L`
+programs they use the direct object written with `keepLocals`. The direct objects also run
+through the unwinding checks in the frames, dynamic-stack and hardening harnesses.
+
+- `tests/elf/run.sh quick` runs every linking harness this way in CI, and `long` runs them in
+  the nightly job.
+- The data oracle checks both objects against its model and compares them in every run, in
+  quick mode and in large mode at night.
+- `tests/json/run.py` writes `--emit=obj` for every fixture and generated program. It checks
+  that the output is deterministic, compares it, and runs the `lines`, `ibt` and `shstk`
+  checks and the `run` links on both objects.
+- `tests/ElfTests.lean` (`lake build`) pins exact bytes: a multi-CIE `.eh_frame` and the
+  line-program steps, as `as` writes them.
+
+**Results** (`as` 2.41): on every program of every harness (quick and large data oracle, all
+linking harnesses, the JSON fixtures), every compared section and every `.eh_frame` is
+byte-identical. Relocation lists are identical in order. `.debug_line` and `.debug_aranges`
+are byte-identical, and the section order is the same. Linked and run, the direct objects
+behave as `as`'s do.
+
+**Known differences** (all inside the normalisation):
+
+- `.symtab` lists the same symbols, but the local symbols may come in a different order.
+- `.debug_info`, `.debug_abbrev` and `.debug_str` differ:
+  - `as` 2.41 adds a `DW_TAG_subprogram` per function symbol;
+  - the producer string is `lean-x86-64-asm`;
+  - `DW_AT_comp_dir` is present only when given (the CLI gives its working directory).
+- `as` may add `x86 ISA used` / `x86 feature used` properties (a binutils configuration
+  option); the writer adds only the CET feature property.
+- The ELF header's and section headers' file offsets differ wherever those sections differ.
+
+The encoding oracle is not part of this comparison. It compares the encoder's bytes and fixups
+for single instructions, which the printer does not print as programs, with `as` directly.
+Every program the harnesses build goes through the comparison.
+
+**Proved:** the LEB128 round trips `Elf.ulebDecode_uleb` and `Elf.slebDecode_sleb`. The rest of
+the writer is tested, not proved. PLAN.md asks for no writer proofs: ELF loading and CFI
+correctness are covered by the link model's loader assumptions and by tests.
 
 ## Encoder, peephole
 
