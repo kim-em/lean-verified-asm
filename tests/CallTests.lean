@@ -252,10 +252,20 @@ def run : StateT (Array String) IO Unit := do
       rules [Layout.union [.field (Layout.struct [.field .long, .field .float]),
         .field (Layout.struct [.field .long, .field (.array .float 2)])]] ==
         [.unionPaddingOverlap]
-  -- A zero-length array contributes no bytes: its element's mask is never built.
+  -- A zero-length array contributes no bytes: its element's mask is never built. The union is
+  -- SSE, so `unionPaddingInSse` reaches `dataMask`; a 2^24-byte element would make the mask
+  -- far too big to build if the `n = 0` guard were missing.
   check "gccRules: zero-length array of a huge element is cheap"
-    (rules [Layout.union [.field (.array (.array .char 262144) 0), .field .int]] ==
-      [.zeroLengthArray])
+    (CType.dataMask (.array (.array .char 16777216) 0) == 0 &&
+      rules [Layout.union [.field (.array (.array .char 16777216) 0), .field .float]] ==
+        [.zeroLengthArray])
+  check "gccRules: _Float128 before an SSE fit decision" <|
+    let dd := Layout.struct [.field .double, .field .double]
+    rules ([.float128] ++ List.replicate 6 .double ++ [dd, .double]) == [.float128SseCount] &&
+      -- With room for the struct either way, no difference.
+      rules ([.float128] ++ List.replicate 4 .double ++ [dd, .double]) == [] &&
+      -- Without the _Float128, nothing to tag.
+      rules (List.replicate 7 .double ++ [dd, .double]) == []
   check "gccRules: _Float128 in an aggregate"
     (rules [Layout.struct [.field .float128], .float128] == [.float128InAggregate])
   check "gccRules: unnamed _Float128 in a register" <|

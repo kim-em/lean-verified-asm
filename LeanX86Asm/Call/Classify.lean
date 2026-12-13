@@ -316,6 +316,13 @@ inductive GccRule where
   `f(int, ...)` called with `(1, 7, (void *)p, q)`, GCC's `va_arg` returns `q` and Clang's
   doesn't. Clang's own calls still pass it in `%xmm`. -/
   | float128VarArg
+  /-- A `_Float128` argument passed in an SSE register before an argument whose register-fit
+  decision depends on it. Clang 15 doesn't count the `_Float128`'s register when deciding
+  whether a later aggregate fits in the remaining SSE registers: for `f(__float128, 6 ×
+  double, struct { double a, b; }, double)` GCC passes the struct on the stack and the last
+  `double` in `%xmm7`, while Clang 15 splits them differently, so mixed-compiler calls read
+  the wrong values. -/
+  | float128SseCount
   deriving Repr, DecidableEq, Inhabited, Hashable
 
 mutual
@@ -632,6 +639,21 @@ def int128Differs : (gp se : Nat) → List ArgInfo → Bool
       | _, .regs _ => int128Differs (gp + numInt a.classes) se as
       | _, .stack off => int128Differs gp (off + Layout.alignUp a.ty.size 8) as
 
+/-- Whether some argument's register-fit decision in `as` changes when the SSE registers
+taken by earlier `_Float128` arguments passed in registers aren't counted, `st` being the
+state before the first of `as` and `q` the number of such registers so far
+(`GccRule.float128SseCount`). -/
+def float128FitDiffers : PlaceState → (q : Nat) → List ArgInfo → Bool
+  | _, _, [] => false
+  | st, q, a :: as =>
+      fitsInRegs a.classes st != fitsInRegs a.classes { st with sse := st.sse - q } ||
+        match a.loc with
+        | .regs _ =>
+            let q' := match a.ty with | .scalar .float128 => q + numSse a.classes | _ => q
+            float128FitDiffers
+              { st with gp := st.gp + numInt a.classes, sse := st.sse + numSse a.classes } q' as
+        | .stack _ => float128FitDiffers st q as
+
 /-- The return location for the classes of a non-`void` return type of `size` bytes. -/
 def retLoc (size : Nat) (cs : List ArgClass) : RetLoc :=
   if cs.contains .memory then .memory
@@ -661,6 +683,7 @@ def classify (sig : Signature) (varArgs : List CType := []) : CallLayout :=
     stackAlign := r.2.stackAlign, al := if sig.variadic then some r.2.sse else none,
     gccRules := ((sig.ret.toList ++ sig.params ++ varArgs).flatMap CType.argGccRules ++
       (if int128Differs (initState ret).gp 0 r.1 then [GccRule.int128OnStack] else []) ++
+      (if float128FitDiffers (initState ret) 0 r.1 then [GccRule.float128SseCount] else []) ++
       (if (r.1.drop sig.params.length).any (fun a => match a.ty, a.loc with
             | .scalar .float128, .regs _ => true
             | _, _ => false)

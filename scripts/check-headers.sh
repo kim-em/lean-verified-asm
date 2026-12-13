@@ -25,6 +25,15 @@ while IFS= read -r -d '' f; do
   fi
 done < "$list"
 [ "$count" -gt 0 ] || { echo "check-headers: no .lean files found"; bad=1; }
+# C and assembly sources open with the same header in a block comment.
+printf '/*\n * %s. All rights reserved.\n * %s\n' "$holder" "$licence" > "$tmp/wantc"
+git ls-files -z -- '*.c' '*.h' '*.S' > "$tmp/clist" ||
+  { echo "check-headers: git ls-files failed"; exit 1; }
+while IFS= read -r -d '' f; do
+  if ! head -n 3 -- "$f" | sed -e 's/\r$//' | cmp -s - "$tmp/wantc"; then
+    echo "check-headers: $f: lines 1-3 are not the C block-comment header"; bad=1
+  fi
+done < "$tmp/clist"
 # No file of any kind keeps the old holder or licence wording.
 if git grep -n -I -e 'lean-x86-64-asm contributors' -e 'MIT licence' -- ':!PLAN.md' ':!scripts/check-headers.sh'; then
   echo "check-headers: the lines above still carry the old copyright holder or MIT wording"; bad=1
