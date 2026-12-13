@@ -92,7 +92,9 @@ static void *thread(void *arg) {
 
 int main(void) {
 #ifdef LX_DLOPEN
-  lib = dlopen(LX_DLOPEN, RTLD_NOW | RTLD_LOCAL);
+  /* RTLD_LAZY, so the run without LD_BIND_NOW binds lazily (the first call of each PLT entry
+     goes through the resolver); LD_BIND_NOW=1 makes it eager. */
+  lib = dlopen(LX_DLOPEN, RTLD_LAZY | RTLD_LOCAL);
   if (!lib) { printf("FAIL: dlopen: %s\n", dlerror()); return 1; }
 #else
   lib = RTLD_DEFAULT;

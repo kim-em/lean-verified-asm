@@ -3,8 +3,11 @@
 # Released under the Apache License 2.0; see LICENSE.
 #
 # TLS harness: tls-gen writes accessors of thread-local variables by `Tls.address` under the
-# nonPic, pie and pic code models (checked by Program.check and Program.checkLink); their models
-# must be the expected ones (models.txt). They are assembled with `as --fatal-warnings` and
+# nonPic, pie and pic code models (checked by Program.check and Program.checkLink); the models
+# of the accesses actually emitted (models.txt, per accessor function) must be the expected
+# ones, and each accessor's relocations in the assembled object must be its model's
+# (LE: TPOFF32; IE: GOTTPOFF; GD: TLSGD and PLT32; LD: TLSLD, PLT32 and DTPOFF32). They are
+# assembled with `as --fatal-warnings` and
 # linked (-z text, no TEXTREL) with the C driver main.c (which defines lx_counter) and libtls.so
 # (which defines lx_libtls):
 #   nonpic: gen_nonpic.o in a -no-pie executable;   pie: gen_pie.o in a PIE;
@@ -42,17 +45,47 @@ pic lx_counter GD
 pic lx_counter_ie IE
 pic lx_libtls GD
 MODELS
-diff expected.txt models.txt || { echo "tls: Tls.address chose other models"; exit 1; }
+# per accessor function (`_addr`, `_inc`); `dyn` (gen_dyn.s) is `pic` without initial-exec
+{ cat expected.txt; awk '$1 == "pic" && $2 !~ /_ie$/ { print "dyn", $2, $3 }' expected.txt; } |
+  awk '{ print $1, $2 "_addr", $3; print $1, $2 "_inc", $3 }' > expected_fns.txt
+diff expected_fns.txt models.txt || { echo "tls: the emitted accesses have other models"; exit 1; }
 init() { case $1 in lx_counter) echo 5 ;; lx_libtls) echo 7 ;; lx_own) echo 0x1111 ;;
   lx_own_loc) echo 0x2222 ;; lx_own_hid) echo 0x3333 ;; esac; }
 # acc.h for code model $1; $2 = 1 to include the initial-exec accessors.
 acc() {
-  awk -v cm="$1" '$1 == cm { print $2 }' models.txt | while read -r a; do
+  awk -v cm="$1" '$1 == cm { print $2 }' expected.txt | while read -r a; do
     case $a in *_ie) [ "$2" = 1 ] || continue; s=${a%_ie} ;; *) s=$a ;; esac
     echo "ACC(\"$s\", \"$a\", $(init "$s"))"
   done
 }
 for cm in nonpic pie pic dyn; do as --fatal-warnings "gen_$cm.s" -o "gen_$cm.o"; done
+# each accessor's TLS relocations against the model listed for it
+python3 - models.txt <<'PY'
+import re, subprocess, sys
+want = {"LE": {"R_X86_64_TPOFF32"}, "IE": {"R_X86_64_GOTTPOFF"},
+        "GD": {"R_X86_64_TLSGD", "R_X86_64_PLT32"},
+        "LD": {"R_X86_64_TLSLD", "R_X86_64_PLT32", "R_X86_64_DTPOFF32"}}
+models = {}
+for line in open(sys.argv[1]):
+    cm, fn, m = line.split()
+    models.setdefault(cm, {})[fn] = m
+ok = True
+for cm, fns in models.items():
+    out = subprocess.run(["objdump", "-dr", "-w", f"gen_{cm}.o"], capture_output=True, text=True,
+                         check=True).stdout
+    rel, fn = {}, None
+    for line in out.splitlines():
+        h = re.match(r"^[0-9a-f]+ <([^>]+)>:$", line)
+        if h:
+            fn = h.group(1); rel[fn] = set(); continue
+        for t in re.findall(r"\t[0-9a-f]+: (R_X86_64_\w+)\t", line):
+            rel[fn].add(t)
+    for f, m in fns.items():
+        if rel.get(f) != want[m]:
+            print(f"FAIL: gen_{cm}.o: {f} ({m}) has relocations {sorted(rel.get(f, []))}, not {sorted(want[m])}")
+            ok = False
+sys.exit(0 if ok else 1)
+PY
 cflags=(-O1 -Wall -Werror -pthread -Wl,-z,text -Wl,--export-dynamic)
 gcc -O1 -fPIC -shared -Wl,-z,text -o libtls.so "$root/tests/tls/libtls.c"
 gcc -shared -Wl,-z,text -o libgen.so gen_pic.o -L. -ltls

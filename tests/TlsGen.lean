@@ -23,9 +23,11 @@ for a library that can be `dlopen`ed). The symbols:
   defined here, and under `pic` also `lx_own_hid` (hidden, 0x3333): local-exec in an executable,
   general-dynamic (`lx_own`, preemptible) and local-dynamic under `pic`.
 
-Every program passes `Program.check` and `Program.checkLink`; `models.txt` lists the model
-`Tls.address` chose for each symbol and code model, which `tests/tls/run.sh` checks against the
-expected one. `Tls.address` must reject an undefined weak thread-local symbol (`lx_weak`) under
+Every program passes `Program.check` and `Program.checkLink`; `models.txt` lists, for each
+accessor and code model (`dyn` for `gen_dyn.s`), the model of the access that was actually
+emitted (the `Tls.Access` whose items are the accessor's code). `tests/tls/run.sh` checks it
+against the expected models, and checks each accessor's relocations in the assembled object
+against the model listed for it. `Tls.address` must reject an undefined weak thread-local symbol (`lx_weak`) under
 every code model, with and without `iePic`. Usage: `tls-gen OUTDIR`.
 -/
 
@@ -78,23 +80,31 @@ def throwE {α : Type} [Inhabited α] (what : String) (e : Except String α) : �
 
 instance : Inhabited Tls.Access := ⟨Tls.access .nonPic [] "" .rax⟩
 
-/-- The address of `sym` in `%rax` (`dst` `%rdx` for the static models), then `tail` on it. -/
+/-- The address of `sym` in `%rax` (`dst` `%rdx` for the static models), then `tail` on it; and
+the access emitted. -/
 def body (cm : CodeModel) (sym : String) (ie : Bool) (tail : List (Item x86_64)) :
-    List (Item x86_64) :=
+    List (Item x86_64) × Tls.Access :=
   let a := throwE "Tls.address" (Tls.address cm (tlsSymbols cm) sym .rdx ie)
   let core := a.items ++ (if a.result == .rax then [] else [movq .rax a.result]) ++ tail
-  if a.isCall then [rsp 8 false] ++ core ++ [rsp 8 true, ret] else core ++ [ret]
+  (if a.isCall then [rsp 8 false] ++ core ++ [rsp 8 true, ret] else core ++ [ret], a)
 
 def incTail : List (Item x86_64) :=
   [ins (.inc (.mem (at0 .rax))), ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (at0 .rax))))]
 
-def program (cm : CodeModel) (withIe : Bool := true) : Program x86_64 :=
-  let fns := (accessors cm withIe).flatMap fun (s, sfx, ie) =>
-    fn s!"{s}{sfx}_addr" (body cm s ie []) ++ fn s!"{s}{sfx}_inc" (body cm s ie incTail)
-  let names := (accessors cm withIe).flatMap fun (s, sfx, _) => [s!"{s}{sfx}_addr", s!"{s}{sfx}_inc"]
-  { sections := [⟨.text, fns⟩, ⟨.tdata, (owns cm).flatMap fun (n, _, _, v) =>
-      [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList⟩],
-    symbols := tlsSymbols cm ++ names.map fnSym ++ [Tls.tlsGetAddrSymbol] }
+/-- The accessor functions: `(name, code, the access emitted in it)`. -/
+def functions (cm : CodeModel) (withIe : Bool) : List (String × List (Item x86_64) × Tls.Access) :=
+  (accessors cm withIe).flatMap fun (s, sfx, ie) =>
+    let (ba, aa) := body cm s ie []
+    let (bi, ai) := body cm s ie incTail
+    [(s!"{s}{sfx}_addr", ba, aa), (s!"{s}{sfx}_inc", bi, ai)]
+
+/-- The program, and for each accessor function the model of the access emitted in it. -/
+def program (cm : CodeModel) (withIe : Bool := true) : Program x86_64 × List (String × TlsModel) :=
+  let fs := functions cm withIe
+  ({ sections := [⟨.text, fs.flatMap fun (n, b, _) => fn n b⟩, ⟨.tdata, (owns cm).flatMap
+        fun (n, _, _, v) => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList⟩],
+     symbols := tlsSymbols cm ++ fs.map (fnSym ·.1) ++ [Tls.tlsGetAddrSymbol] },
+   fs.map fun (n, _, a) => (n, a.model))
 
 /-- An undefined weak thread-local symbol (it may be absent at run time). -/
 def weakSym : Symbol := { name := "lx_weak", binding := .weak, type := .tlsObject }
@@ -111,20 +121,19 @@ def main (args : List String) : IO UInt32 := do
   let mut models := ""
   let mut bad := false
   for cm in [CodeModel.nonPic, .pie, .pic] do
-    let p := program cm
+    let (p, ms) := program cm
     let errs := p.check ++ p.checkLink cm (iePic := cm == .pic)
     unless errs.isEmpty do
       IO.eprintln s!"tls-gen ({cmName cm}): {errs.take 5}"
       bad := true
     IO.FS.writeFile s!"{out}/gen_{cmName cm}.s" p.print
-    for (s, sfx, ie) in accessors cm do
-      models := models ++
-        s!"{cmName cm} {s}{sfx} {modelName (Tls.model cm (tlsSymbols cm) s ie)}\n"
+    for (f, m) in ms do models := models ++ s!"{cmName cm} {f} {modelName m}\n"
     for ie in [false, true] do
       if let .ok _ := Tls.address cm (tlsSymbols cm ++ [weakSym]) "lx_weak" .rdx ie then
         IO.eprintln s!"tls-gen ({cmName cm}, iePic {ie}): Tls.address accepted the undefined weak lx_weak"
         bad := true
-  let dyn := program .pic (withIe := false)
+  let (dyn, ms) := program .pic (withIe := false)
+  for (f, m) in ms do models := models ++ s!"dyn {f} {modelName m}\n"
   let errs := dyn.check ++ dyn.checkLink .pic
   unless errs.isEmpty do
     IO.eprintln s!"tls-gen (dyn): {errs.take 5}"
