@@ -9,7 +9,7 @@ licence='Released under the Apache License 2.0; see LICENSE.'
 # SHA-256 of https://www.apache.org/licenses/LICENSE-2.0.txt
 apache_sha256='cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'
 bad=0
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(umask 077; mktemp -d); trap 'rm -rf "$tmp"' EXIT
 list=$tmp/list want=$tmp/want
 printf '/-\n%s. All rights reserved.\n%s\n' "$holder" "$licence" > "$want"
 git ls-files -z --cached --others --exclude-standard -- '*.lean' > "$list" ||
