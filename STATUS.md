@@ -52,17 +52,21 @@
     semantics (every `X86Float` module but the binary formats, the decoding of encodings and
     the C literal grammar and parser); `X86Asm` and `AArch64Asm` don't import each other; no
     module of `VerifiedAsm`, `X86Asm` or `AArch64Asm` declares a name in another one's
-    namespace. Imports are read with Lean's header parser and declarations are the built
-    modules' elaborated names (`scripts/Layering.lean`), so `module -- comment`, several imports
-    on a line, `namespace «VerifiedAsm»` or `_root_.VerifiedAsm.f` on its own line don't hide a
-    violation, and comments don't fake one; self-tests of each such case run first.
+    namespace. The check reads the built modules (`scripts/Layering.lean`): the import graph
+    recorded in the `.olean` headers and the elaborated declaration names, of every module of
+    each library (its root file included). So `module -- comment`, several imports on a line,
+    `«has-dash»` module names, `namespace «VerifiedAsm»`, `_root_.VerifiedAsm.f` on its own
+    line or a `run_cmd addDecl` don't hide a violation, comments and files nothing imports
+    don't fake one, and only Lean's own realizations (reserved names such as `f.eq_1`, without
+    a source range, for another module's declaration) are exempt; self-tests of each such case,
+    in a generated repository, run first.
   - **Diagnostics unchanged:** `describe` drops `VerifiedAsm.ErrorKind.` and `VerifiedAsm.`,
     after laying `repr` out with the former qualifiers (`X86Asm.`), so that the line breaks are
     `ccede04`'s for every input (`long_label.json`, a new case: a 78-character label stays on
     its constructor's line); `qualified_name.json`'s label is now `VerifiedAsm.there`, and
     `qualified_name_x86.json` (label `X86Asm.there`) is a new case.
   - **Nightly audit:** runs `scripts/audit-all.sh` (CI's list, the core included), as does the
-    README's audit command.
+    README's audit command; the list now also has `EncodingOracle`.
   - **Checked unchanged in meaning** against `ccede04`: the statement dump (2713 library,
     6 `Main` and 224 test theorems) is hash-for-hash the baseline's. The baseline is
     `lake exe statements $(scripts/lean-modules.sh X86Asm)`, `lake exe statements Main` and
@@ -70,7 +74,8 @@
     `AuditFixture/`), at `ccede04`; here each is run with the module lists
     `$(scripts/lean-modules.sh VerifiedAsm X86Asm)`, `Main` and each `T`, and the options
     `--rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program --unfold X86Asm.Item --unfold
-    X86Asm.Section` (`--unfold` is new; it contracts the applications it makes). The audit has
+    X86Asm.Section` (`--unfold` is new; it contracts the applications it makes, at any depth).
+    The audit has
     0 problems, with 17 more library declarations (19199: the three abbreviations, 8 more
     compiler-generated `match_n` functions in five x86-64 definitions over items, some
     `match_n`/`_sparseCasesOn_n` renumbered, and 6 from `VerifiedAsm.mapFormatText`, the
@@ -896,6 +901,10 @@ Notes for consumers:
   are no longer reachable by field notation: write `CodeModel.dataAddr cm …` (also
   `access`, `call`, `dataLoad`, `funcAddr`, `tlsAddr`, `tlsModel`, `kindOk`,
   `preemptibleName`, `indirectName`), `Symbol.nullable s`, `Call.CType.gccRules t`, and so on.
+  The same holds for items and sections taken out of a program: even with `p : X86Asm.Program`,
+  `p.sections` and `s.items` have the core types (`VerifiedAsm.Item x86_64`), so `it.maxSize`
+  no longer resolves; write `X86Asm.Item.maxSize it` (likewise `X86Asm.Item.isInstr it`, …), or
+  annotate the item (`(it : X86Asm.Item)`) to use field notation.
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the

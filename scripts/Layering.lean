@@ -7,22 +7,22 @@ import Lean
 /-!
 # Layering check, the Lean side (used by `scripts/check-layering.sh`)
 
-Run with `lake env lean --run scripts/Layering.lean MODE ARGS...`:
+`lake env lean --run scripts/Layering.lean scan [--path DIR]... FILE...` imports the modules of
+the given source files (paths relative to the package root, `X86Asm/Cli.lean` for
+`X86Asm.Cli`, `Shared/has-dash.lean` for `Shared.«has-dash»`), from their built `.olean`s (so
+run `lake build` first; `--path` puts a directory first on the search path), and prints:
 
-* `imports FILE...`: for each file, one line `FILE<TAB>M1 M2 ...`, the modules its header
-  imports as Lean's own header parser reads them (`Lean.Parser.parseHeader`): `module` with or
-  without a comment after it, several imports on a line, `public`, `meta` and `all`
-  modifiers, comments anywhere, `«»` quoting. A header with a parse error is a line
-  `FILE<TAB>!MESSAGE`.
-* `decls [--path DIR]... MODULE...`: imports the modules (built `.olean`s, so run `lake build`
-  first; `--path` adds a search-path directory) and prints one line `MODULE<TAB>NAME` for every
-  declaration of a module of one of the owners `VerifiedAsm`, `X86Asm`, `AArch64Asm` whose
-  name (a private one's name without its module prefix) has another owner as its root:
-  the elaborated name, wherever the source put it (`namespace «VerifiedAsm»`,
-  `def _root_.VerifiedAsm.f` on any line), and nothing for text in comments. Declarations Lean
-  realizes on demand for another module's declaration, in whichever module asks for them
-  (equation lemmas, `eq_def`, match splitters and congruence lemmas, ...), are not the module's
-  own and are skipped (`isRealized`); everything else is checked, generated or not.
+* `import<TAB>M<TAB>I1 I2 ...` for every module `M` of the import closure outside Lean core
+  (`Init`, `Std`, `Lean`, `Lake`): the modules `M` imports, as recorded in its `.olean` header
+  by the build. This is the import graph Lean itself used, whatever the formatting of the
+  source headers (comments, `module`, several imports on a line, `public`/`meta`/`all`, `«»`
+  quoting), with no file paths or source roots to resolve.
+* `decl<TAB>M<TAB>NAME` for every declaration of a module `M` of one of the owners
+  `VerifiedAsm`, `X86Asm`, `AArch64Asm` whose name (a private one's name without its module
+  prefix) has another owner as its root: the elaborated name, wherever the source put it
+  (`namespace «VerifiedAsm»`, `def _root_.VerifiedAsm.f` on any line, `addDecl` in a
+  `run_cmd`), and nothing for text in comments. The only exemption is a declaration Lean
+  realized in `M` for another module's declaration (`isRealized`).
 -/
 
 open Lean
@@ -36,63 +36,73 @@ def hasRange (env : Environment) (n : Name) : Bool :=
   (declRangeExt.find? (level := .exported) env n).isSome ||
     (declRangeExt.find? (level := .server) env n).isSome
 
-/-- A declaration Lean generated in module `m` for a declaration of another module: one with no
-declaration range (the source does not declare it) and a name extending, after the private
-prefix, the name of a constant of another module (`f.eq_1`, `f.eq_def`, `f.match_1.splitter`,
-`f.match_1.congr_eq_1`, ..., realized on demand in whichever module asks for them). -/
+/-- Whether a constant of another module than `m` is a prefix of `n`. -/
+def extendsForeign (env : Environment) (m : Name) : Name → Bool
+  | .anonymous => false
+  | p@(.str q _) | p@(.num q _) =>
+    (match env.getModuleIdxFor? p with
+     | some i => env.header.moduleNames[i.toNat]! != m
+     | none => false) || extendsForeign env m q
+
+/-- A declaration Lean realized in module `m` for a declaration of another module. Either its
+name is a reserved name (`isReservedName`: the names of the equation lemmas, `eq_def`, match
+splitters and congruence equations, functional induction principles, ..., which only Lean's
+realization of the base declaration may add), the base declaration it extends (after the
+private prefix) is from another module, and the source declares it nowhere (no declaration
+range); or it is an auxiliary definition with an internal last component (`_sparseCasesOn_4`)
+of such a declaration (`f.match_1.splitter._sparseCasesOn_4`), made while realizing it. A
+declaration added under any other name (by `addDecl`, say) is not exempt. -/
+def isRealizedReserved (env : Environment) (m : Name) (n : Name) : Bool :=
+  env.contains n && !hasRange env n && isReservedName env n &&
+    extendsForeign env m ((privateToUserName? n).getD n).getPrefix
+
 def isRealized (env : Environment) (m : Name) (n : Name) : Bool :=
-  !hasRange env n && go ((privateToUserName? n).getD n).getPrefix
-where
-  go : Name → Bool
-    | .anonymous => false
-    | p@(.str q _) | p@(.num q _) =>
-      (match env.getModuleIdxFor? p with
-       | some i => env.header.moduleNames[i.toNat]! != m
-       | none => false) || go q
+  isRealizedReserved env m n ||
+    match n with
+    | .str p s =>
+      -- The auxiliary's prefix may be private where the realized declaration is not.
+      s.startsWith "_" && !hasRange env n &&
+        (isRealizedReserved env m p || isRealizedReserved env m ((privateToUserName? p).getD p))
+    | _ => false
 
-def importsLine (path : String) : IO String := do
-  let input ← IO.FS.readFile path
-  let inputCtx := Parser.mkInputContext input path
-  let (header, _, msgs) ← Parser.parseHeader inputCtx
-  if msgs.hasErrors then
-    let errs ← msgs.toList.filterMapM fun m => do
-      if m.severity == .error then return some ((← m.toString).replace "\n" " ") else return none
-    return s!"{path}\t!{"; ".intercalate errs}"
-  let mods := (Elab.headerToImports header).toList.map (·.module.toString)
-  return s!"{path}\t{" ".intercalate mods.eraseDups}"
+/-- `X86Asm/Cli.lean` is `X86Asm.Cli`: the path's components, as Lean names modules. -/
+def moduleOfPath (path : String) : Name :=
+  ((path.dropSuffix ".lean").toString.splitOn "/").foldl Name.mkStr .anonymous
 
-def decls (paths : List System.FilePath) (mods : List Name) : IO UInt32 := do
+def isCore (m : Name) : Bool := [`Init, `Std, `Lean, `Lake].contains m.getRoot
+
+unsafe def scan (paths : List System.FilePath) (files : List String) : IO UInt32 := do
   initSearchPath (← findSysroot) paths
+  -- The imported modules' environment extensions (the matchers `isReservedName` looks up).
+  enableInitializersExecution
+  let mods := files.map moduleOfPath
   let env ← importModules (mods.map fun m => { module := m }).toArray {} (trustLevel := 1024)
+    (loadExts := true)
   let out ← IO.getStdout
-  let mut n := 0
   for i in [0:env.header.moduleNames.size] do
     let m := env.header.moduleNames[i]!
+    if isCore m then continue
+    let imps := env.header.moduleData[i]!.imports.toList.map (·.module.toString)
+    out.putStrLn s!"import\t{m}\t{" ".intercalate imps.eraseDups}"
     unless owners.contains m.getRoot do continue
     for c in env.header.moduleData[i]!.constNames do
       let r := ((privateToUserName? c).getD c).getRoot
       if owners.contains r && r != m.getRoot && !isRealized env m c then
-        out.putStrLn s!"{m}\t{c}"
-        n := n + 1
-  IO.eprintln s!"layering: {n} declaration(s) outside their owner's library"
+        out.putStrLn s!"decl\t{m}\t{c}"
   return 0
 
 end Layering
 
 open Layering in
-def main (args : List String) : IO UInt32 := do
+unsafe def main (args : List String) : IO UInt32 := do
   match args with
-  | "imports" :: files =>
-    let out ← IO.getStdout
-    for f in files do out.putStrLn (← importsLine f)
-    return 0
-  | "decls" :: rest =>
-    let rec split : List String → List System.FilePath × List Name
-      | "--path" :: d :: r => let (ps, ms) := split r; (d :: ps, ms)
-      | m :: r => let (ps, ms) := split r; (ps, m.toName :: ms)
+  | "scan" :: rest =>
+    let rec split : List String → List System.FilePath × List String
+      | "--path" :: d :: r => let (ps, fs) := split r; (d :: ps, fs)
+      | f :: r => let (ps, fs) := split r; (ps, f :: fs)
       | [] => ([], [])
-    let (paths, mods) := split rest
-    decls paths mods
+    let (paths, files) := split rest
+    scan paths files
   | _ =>
-    IO.eprintln "usage: Layering.lean imports FILE... | decls [--path DIR]... MODULE..."
+    IO.eprintln "usage: Layering.lean scan [--path DIR]... FILE..."
     return 2
