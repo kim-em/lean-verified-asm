@@ -68,5 +68,11 @@ jobs:
       - name: Jump-table and constant-pool harness (long, several seeds)
         run: for seed in 1 2 $(date +%j); do tests/jump-harness.sh long "$seed"; done
 
+      - name: Atomics harness (long)
+        run: tests/atomics/run.sh 200000 && tests/atomics/compare.sh
+
+      - name: TLS harness (repeated)
+        run: tests/tls/run.sh 50
+
       - name: Audit
         run: lake build audit && lake exe audit && scripts/audit_source.py

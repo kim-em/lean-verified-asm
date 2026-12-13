@@ -129,3 +129,13 @@ srcDir = "tests"
 name = "json-gen"
 root = "JsonGen"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "atomics-gen"
+root = "AtomicsGen"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "tls-gen"
+root = "TlsGen"
+srcDir = "tests"

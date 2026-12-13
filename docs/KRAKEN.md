@@ -311,3 +311,34 @@ I2. **Width indices the constructors do not use.** `AvxOperation.movss`, `movsd`
     `cmpxchg16b` and `bswap` are not restricted to the widths they exist at. The JSON format
     must carry the index (`vsize`, `size`) to round-trip such terms; the checker rejects the
     meaningless ones.
+
+## Kraken gaps found by milestone 10
+
+1. **No instruction prefixes.** Kraken's `Instr` has `lock` as a flag and no other prefix, so
+   the TLS ABI's general-dynamic padding (`data16` before the `lea`, `data16 data16 rex.W`
+   before the `call`) can only be written as `.byteArray` data directives, which Kraken's
+   semantics does not execute (a non-empty one is `unimplemented`). `Link.generalDynamic_correct`
+   is therefore about the sequence without them (`gdCore`); `generalDynamic_padding` and
+   `gdPrefix_not_executed` record the shape, and `tests/tls/bytes.sh` checks the bytes; the
+   emitted padded sequence has no theorem. **Candidate fork change:** a prefix field on `Instr`
+   (at least `0x66` and `REX.W` on `lea` and `call`, with the SDM's rule that `REX.W` overrides
+   `0x66`, Vol. 2A 2.2.1.2, and the encoded length) would let `generalDynamic_correct` be stated
+   about the emitted code.
+2. **No concurrency.** The semantics runs one thread; `lock` has no effect and `mfence` is a
+   no-op, and there is no memory model (x86-TSO), so the atomics' contracts are sequential: they
+   cannot state atomicity, the absence of tearing, or the seq_cst ordering, which are tested only.
+3. **No code outside the unit, no dynamic TLS.** Kraken has the thread pointer (`fsBase`) but
+   no module TLS blocks or dynamic thread vector, and `step1` makes no progress at an address
+   outside the executable, so a call to `__tls_get_addr` or a libatomic entry point cannot be
+   run. The dynamic TLS models and the libatomic calls are proved at the call boundary
+   (`Link.CallOut`: out to the callee's entry in a `SysV.Call` state, back from every return
+   state satisfying the callee's contract, `TlsGetAddrRet` stated over the link model's
+   `tlsBlock`, `Load16Ret` etc.), the contract a premise of the inner implication. Kraken's
+   `CallSpec` would need the callee's code in the executable.
+4. **`kstep` and symbolic widths.** As J3 (and frames gap 8), `kstep` does not step instructions
+   whose width (`w : Width`) or registers are variables; every atomic block is stepped by hand
+   (`step_at` and the `interp` simp set), with cell lemmas (`load_cell`, `store_cell`,
+   `loadAvx_cell`, `storeAvx_cell`) for loads and stores at a symbolic width.
+5. **No 16-byte separation lemmas.** `load_sep`/`store_sep` are for `Width`; the AVX-width
+   accesses `cmpxchg16b` uses (`loadAvx`/`storeAvx` with `checkAlign`) have only the `Effects.All`
+   lemmas, so `Atomic.Wide` proves `loadAvx_cell` and `storeAvx_cell`.
