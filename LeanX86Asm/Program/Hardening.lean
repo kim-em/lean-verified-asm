@@ -696,11 +696,30 @@ def St.mayBeAtSlot (st : St) : Bool :=
   st.d == some 8 || (st.d.isNone && !(st.lo.any (· > 8)))
 
 /-- The instruction reads `%rsp` as a value (other than as an address base): `mov %rsp, x`,
-`push %rsp`, `xchg`/`xadd` with `%rsp` as the source. -/
+`push %rsp`, `xchg`/`xadd` with `%rsp` as the source, and the vector operations with a
+general-register source: `movq %rsp, %xmm` (`movIn`, `vmovIn`) and `cvtsi2sdq`/`cvtsi2ssq
+%rsp, %xmm` (a stack address is exact in a double). A memory source based on `%rsp` is a load,
+not a copy. Every other vector operation reads only vector registers and memory (listed in
+full, so that a new Kraken operation must be classified here). -/
 def copiesRsp : Instr → Bool
   | .regular _ .W64 (.mov _ (.regOrMem (.reg q))) _ | .regular _ .W64 (.push (.regOrMem (.reg q))) _
   | .regular _ .W64 (.xchg _ q) _ | .regular _ .W64 (.xadd _ q) _ => isReg64 q .rsp
-  | _ => false
+  | .regular .. => false
+  | .avx _ _ op => match op with
+    | .movIn _ _ (.reg q) | .vmovIn _ _ (.reg q) | .cvtsi2ss _ _ (.reg q)
+    | .cvtsi2sd _ _ (.reg q) => isReg64 q .rsp
+    | .movIn .. | .vmovIn .. | .cvtsi2ss .. | .cvtsi2sd .. => false
+    | .movups .. | .vmovups .. | .movaps .. | .vmovaps .. | .movapd .. | .vmovdqa .. | .subps ..
+    | .addps .. | .andps .. | .andpd .. | .andnps .. | .andnpd .. | .orps .. | .orpd ..
+    | .xorps .. | .xorpd .. | .movdqu .. | .movdqa .. | .paddd .. | .pand .. | .pandn ..
+    | .por .. | .pxor .. | .pshufb .. | .pshufd .. | .palignr .. | .pblendw .. | .movOut ..
+    | .vmovOut .. | .movq .. | .movss .. | .movsd .. | .addss .. | .addsd .. | .subss ..
+    | .subsd .. | .mulss .. | .mulsd .. | .divss .. | .divsd .. | .sqrtss .. | .sqrtsd ..
+    | .minss .. | .minsd .. | .maxss .. | .maxsd .. | .cvtss2sd .. | .cvtsd2ss .. | .ucomiss ..
+    | .ucomisd .. | .comiss .. | .comisd .. | .cvttss2si .. | .cvttsd2si .. | .vmovdqu ..
+    | .vmovq .. | .vzeroupper .. | .sha256rnds2 .. | .sha256msg1 .. | .sha256msg2 ..
+    | .vmovdqu32 .. | .vmovdqa32 .. | .vpaddd .. | .vprord .. | .vpsrld .. | .vpternlogd ..
+    | .vpshufb .. | .vshufps .. | .vpermi2q .. | .vpermi2d .. | .vinserti64x4 .. => false
 
 /-- A store the scan does not model: `pop` to memory, a bit-string store (`bts`, `btr`, `btc`)
 to memory with a register bit offset (it may reach any address), or a store at a 32- or 16-bit

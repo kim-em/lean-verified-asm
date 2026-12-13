@@ -736,6 +736,24 @@ def run : T Unit := do
     "copies %rsp")
   check "shstk: push of %rsp at the entry" (refuses (raw "g" ⸨prog| pushq %rsp; popq %rax; ret ⸩)
     "copies %rsp")
+  -- A general-register source of a vector operation is a copy (`Hardening.copiesRsp`); a
+  -- memory source based on `%rsp` is a load.
+  check "shstk: cvtsi2sdq %rsp at the entry" (refuses (raw "g" ⸨prog| cvtsi2sdq %rsp, %xmm0; ret ⸩)
+    "copies %rsp")
+  check "shstk: cvtsi2ssq %rsp at the entry" (refuses (raw "g" ⸨prog| cvtsi2ssq %rsp, %xmm9; ret ⸩)
+    "copies %rsp")
+  check "shstk: movq %rsp, %xmm at the entry" (refuses (raw "g" ⸨prog| movq %rsp, %xmm1; ret ⸩)
+    "copies %rsp")
+  check "shstk: cvtsi2sdq from the stack is a load" (why (raw "g" ⸨prog|
+      cvtsi2sdq (%rsp), %xmm0
+      cvtsi2ssl 8(%rsp), %xmm1
+      ucomisd (%rsp), %xmm0
+      ret ⸩) == [])
+  check "shstk: cvtsi2sdq %rsp below the slot" (why (raw "g" ⸨prog|
+      subq $8, %rsp
+      cvtsi2sdq %rsp, %xmm0
+      addq $8, %rsp
+      ret ⸩) == [])
   -- (P1) Entries of one section are one stream: a fall-through crosses them.
   check "shstk: fall-through between section entries" (refuses
     { sections := [{ name := .text, items := .kraken (.label "g") :: kr ⸨prog| pushq %rbx ⸩ },
