@@ -25,9 +25,11 @@ section's alignment is the largest of its alignment items (at least 1).
 `67` prefix `as` emits for `addr32` on an instruction without a memory operand). A `jmp` to `label + k`
 or a `jcc` whose label is defined in the same ELF section, and is not a weak symbol, is
 *relaxable*: it takes the short form (`rel8`) when its displacement fits, the near form
-otherwise. The sizes are a fixed point: every relaxable branch starts short, and each round makes
-near every short branch whose displacement does not fit at the current layout, until none
-changes (at most one round per relaxable branch, plus one). Other branches to labels are near;
+otherwise. The sizes are a fixed point: every relaxable branch starts short, and each round walks
+the branches in order and makes near a short branch whose displacement does not fit at the
+current layout, which includes the branches made near earlier in the round (growth before an
+alignment item may be absorbed by its padding, as in `as`), until none changes (at most one
+round per relaxable branch, plus one). Other branches to labels are near;
 a `jmp` to a constant displacement `k` is short exactly when `-128 ≤ k < 128` (the printer's
 choice), `call` near and `jrcxz` short. Alignment pads with the printer's no-op fill in code
 sections (`codePad`) and with zeros elsewhere.
@@ -41,7 +43,8 @@ relocation.
 
 **Relocations.** The kind is the encoder's fixup kind (`Fixup.kind`, the relaxable GOT kinds
 included) or the data word's (`X86.wordFixup`), except that a direct `call`/`jmp`/`jcc` with
-`R_X86_64_PC32` against a global, weak or undefined symbol gets `R_X86_64_PLT32`, as `as` gives it.
+`R_X86_64_PC32` against a global, weak or undefined symbol itself (no offset) gets
+`R_X86_64_PLT32`, as `as` gives it; a branch to `sym + k`, `k ≠ 0`, keeps `R_X86_64_PC32`.
 The symbol is the target's own for a global, weak, undefined or common symbol, for a modified
 reference (`@GOTPCREL`, TLS), and for a reference into a mergeable section that is PC-relative or
 has a non-zero addend (a `.L` label then becomes a local symbol, since the linker cannot find a
@@ -88,14 +91,15 @@ def _root_.LeanX86Asm.Encode.RelocKind.elfType : RelocKind → Nat
 
 /-- Code alignment padding from offset `off` to `2 ^ k`: the fill of `X86.codeAlign` (`90`, then
 `66 90`, then repeated `0f 1f 40 00`). -/
-def codePad (off k : Nat) : List UInt8 := Id.run do
-  let mut out : List UInt8 := []
-  let mut o := off
-  if k ≥ 1 && o % 2 == 1 then out := out ++ [0x90]; o := o + 1
-  if k ≥ 2 && o % 4 == 2 then out := out ++ [0x66, 0x90]; o := o + 2
-  if k ≥ 3 then
-    for _ in [0:(2 ^ k - o % 2 ^ k) % 2 ^ k / 4] do out := out ++ [0x0f, 0x1f, 0x40, 0x00]
-  return out
+def codePad (off k : Nat) : List UInt8 :=
+  let b1 := k ≥ 1 && off % 2 == 1
+  let o := if b1 then off + 1 else off
+  let b2 := k ≥ 2 && o % 4 == 2
+  let o := if b2 then o + 2 else o
+  let n := if k ≥ 3 then (2 ^ k - o % 2 ^ k) % 2 ^ k / 4 else 0
+  -- Built in time linear in the padding.
+  (if b1 then [0x90] else []) ++ (if b2 then [0x66, 0x90] else []) ++
+    (List.replicate n [0x0f, 0x1f, 0x40, 0x00]).flatten
 
 /-- The padding of `.p2align k` at offset `off`. -/
 def padding (off k : Nat) : Nat := (2 ^ k - off % 2 ^ k) % 2 ^ k
@@ -178,11 +182,12 @@ def ofProgram (p : Program x86_64) : Asm := Id.run do
   let mut secs : Array PSec := #[{ name := .text }, { name := .data }, { name := .bss }]
   let mut entries : Array (Nat × Nat) := #[]
   let mut labels : Std.HashMap Kraken.Label (Nat × Nat) := {}
+  let mut byName : Std.HashMap String Nat := {(".text", 0), (".data", 1), (".bss", 2)}
   for s in p.sections do
-    let idx := match secs.findIdx? (·.name.name == s.name.name) with
-      | some i => i
-      | none => secs.size
-    if idx == secs.size then secs := secs.push { name := s.name }
+    let idx := byName[s.name.name]?.getD secs.size
+    if idx == secs.size then
+      secs := secs.push { name := s.name }
+      byName := byName.insert s.name.name idx
     let start := secs[idx]!.items.size
     entries := entries.push (idx, start)
     for (it, k) in s.items.zipIdx do
@@ -248,19 +253,34 @@ def layout (a : Asm) : Except String (Array (Array Shape × Array Bool × Array 
     let mut changed := false
     for si in [0:shapes.size] do
       let sh := shapes[si]!
-      let os := offs[si]!
+      let old := offs[si]!
       let mut nr := near[si]!
+      let mut os : Array Nat := Array.mkEmpty (sh.size + 1)
+      let mut o := 0
       for k in [0:sh.size] do
-        if let .relax s _ l add := sh[k]! then
+        os := os.push o
+        match sh[k]! with
+        | .relax s n l add =>
           if !nr[k]! then
             let t := (a.labels[l]?.map (·.2)).getD 0
-            let d : Int := (os[t]! : Int) + add - (os[k]! + s.size)
+            -- A later target is estimated at its previous address plus the growth so far, that
+            -- growth rounded down to the alignment of every alignment item in between.
+            let grown := (List.range' (k + 1) (t - (k + 1))).foldl (init := o - old[k]!)
+              fun g j => match sh[j]! with
+                | .align kk => g / 2 ^ kk * 2 ^ kk
+                | _ => g
+            let tgt : Int := if t ≤ k then os[t]! else old[t]! + grown
+            let d : Int := tgt + add - (o + s.size)
             if d < -128 ∨ d > 127 then
               nr := nr.set! k true
               changed := true
+          o := o + if nr[k]! then n.size else s.size
+        | .fixed n => o := o + n
+        | .align kk => o := o + padding o kk
+      offs := offs.set! si (os.push o)
       near := near.set! si nr
     if !changed then break
-    offs := shapes.zipWith (fun sh nr => offsets sh nr) near
+  offs := shapes.zipWith (fun sh nr => offsets sh nr) near
   return (shapes.zip (near.zip offs)).map fun (s, n, o) => (s, n, o)
 
 end Asm
@@ -275,7 +295,7 @@ structure Assembled where
   /-- Each label's section and offset. -/
   labelOff : Std.HashMap Kraken.Label (Nat × Nat)
   rows : Array (Nat × Row)
-  fdes : Array (Nat × Nat × Nat × List (Nat × CfiDirective))
+  fdes : Array Fde
   deriving Inhabited
 
 /-- Whether `v` fits a field of kind `k` (as the linker would check it). -/
@@ -295,7 +315,7 @@ def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
   let mut pending : Array Pending := #[]
   let mut rows : Array (Nat × Row) := #[]
   let mut locs : Array (Nat × Nat × Nat) := #[]
-  let mut fdes : Array (Nat × Nat × Nat × List (Nat × CfiDirective)) := #[]
+  let mut fdes : Array Fde := #[]
   for (s, ei) in p.sections.zipIdx do
     let (si, start) := a.entries[ei]!
     let (shapes, near, offs) := lay[si]!
@@ -303,7 +323,7 @@ def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
     let code := s.name.isCode
     let mut buf := data[si]!
     let mut align := aligns[si]!
-    let mut fde : Option (Nat × List (Nat × CfiDirective)) := none
+    let mut fde : Option (Nat × List (Nat × CfiDirective) × Option Nat) := none
     for (it, j) in s.items.zipIdx do
       let k := start + j
       let o := offs[k]!
@@ -371,19 +391,23 @@ def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
       | .zero n => if !nobits then buf := buf.pushN n
       | .align kk =>
         align := max align (2 ^ kk)
+        if let some (st, ops, none) := fde then fde := some (st, ops, some ops.length)
         if !nobits then
           if code then buf := buf.pushList (codePad o kk)
           else buf := buf.pushN (padding o kk)
       -- `as` ignores a `.loc` at line 0 (no row, no state change).
       | .loc f l c => if l != 0 then locs := locs.push (f, l, c)
-      | .cfi .startproc => fde := some (o, [])
+      | .cfi .startproc => fde := some (o, [], none)
       | .cfi .endproc =>
         match fde with
-        | some (st, ops) => fdes := fdes.push (si, st, o, ops.reverse); fde := none
+        | some (st, ops, ba) =>
+          fdes := fdes.push { sec := s.name.name, start := st, stop := o, ops := ops.reverse,
+                              beforeAlign := ba }
+          fde := none
         | none => throw "a .cfi_endproc without .cfi_startproc"
       | .cfi d =>
         match fde with
-        | some (st, ops) => fde := some (st, (o, d) :: ops)
+        | some (st, ops, ba) => fde := some (st, (o, d) :: ops, ba)
         | none => throw "a CFI directive outside .cfi_startproc/.cfi_endproc"
     if fde.isSome then throw "a .cfi_startproc without .cfi_endproc"
     data := data.set! si buf
@@ -447,8 +471,11 @@ def _root_.LeanX86Asm.Program.encodeObject (p : Program x86_64) (opts : ObjOptio
     let l := f.symbol
     let defined := labelOff[l]?
     let global := a.isGlobal l
-    let kind := if r.branch && f.kind == .pc32 && (global || defined.isNone) then .plt32
-      else f.kind
+    -- A direct branch to `sym` itself (no offset: the field is the instruction's last four
+    -- bytes, so the addend is `-4`) against a global or undefined symbol is `PLT32`, as `as`
+    -- writes it; `sym + k` with `k ≠ 0` stays `PC32`.
+    let kind := if r.branch && f.kind == .pc32 && f.addend == -4 && (global || defined.isNone)
+      then .plt32 else f.kind
     let (target, addend) := match defined with
       | some (ts, to) =>
         if global then (Target.sym l, f.addend)
@@ -473,8 +500,7 @@ def _root_.LeanX86Asm.Program.encodeObject (p : Program x86_64) (opts : ObjOptio
     if rows.isEmpty then none
     else some { sec := secName si, size := sizes[si]!, rows := rows.toList }
   let debug := lineSections p.files opts.compDir seqs
-  let eh := ehFrame (asm.fdes.toList.map fun (si, st, en, ops) =>
-    { sec := secName si, start := st, stop := en, ops })
+  let eh := ehFrame asm.fdes.toList
   let extra : List DebugSection := debug ++ eh.toList
   -- Section indices: program sections (each with its `.rela`), the notes, the debug sections
   -- and `.eh_frame` (each with its `.rela`), `.symtab`, `.strtab`.
@@ -596,6 +622,10 @@ def _root_.LeanX86Asm.Program.encodeObject (p : Program x86_64) (opts : ObjOptio
   out := out.push { name := ".symtab", type := shtSymtab, addralign := 8, entsize := 24,
                     link := symtabIdx + 1, info := firstGlobal, data := symBytes }
   out := out.push { name := ".strtab", type := shtStrtab, data := strBytes }
+  -- Section indices from `SHN_LORESERVE` (0xff00) up need ELF's extended numbering
+  -- (`SHN_XINDEX`), which is not written: refuse such objects.
+  unless out.size + 2 < 0xff00 do
+    throw s!"{out.size + 2} sections: the object writer supports fewer than 65280 (no extended section numbering)"
   return serialize out
 
 end LeanX86Asm.Elf

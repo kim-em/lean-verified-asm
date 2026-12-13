@@ -16,7 +16,14 @@ Checked when the library is built (`#guard`), next to the black-box comparison w
   directives it moves into new or existing CIEs (`Elf.chooseCie`);
 * the line-program opcodes `as` chooses for line and address steps (`Elf.advanceRow`);
 * `Program.encodeObject` on a small program: an ELF64 little-endian relocatable object for
-  x86-64, the same bytes on every run, with the section header table where the header says.
+  x86-64, the same bytes on every run, with the section header table where the header says;
+* regressions, each checked against `as` 2.41's object for the printed source:
+  - an alignment item at a procedure's start keeps later CFI out of the CIE;
+  - `call f + 1` stays `R_X86_64_PC32`;
+  - branch growth absorbed by an alignment leaves a later branch short;
+* `/root.c` in the line table's file table, and code padding built in linear time;
+* at run time (`lake test`, `run`): the largest object without extended section numbering is
+  written, and one more section is refused.
 -/
 
 namespace ElfTests
@@ -109,5 +116,90 @@ def field (b : ByteArray) (at_ n : Nat) : Nat :=
 #guard field smallObj 40 8 + 64 * field smallObj 60 2 == smallObj.size
 #guard field smallObj 62 2 + 1 == field smallObj 60 2
 #guard (small.encodeObject.toOption.map (·.toList)) == (small.encodeObject.toOption.map (·.toList))
+
+/-- The contents of the section `name` of an object (by its section headers). -/
+def sectionData (b : ByteArray) (name : String) : Option (List UInt8) := do
+  let shoff := field b 40 8
+  let shnum := field b 60 2
+  let strHdr := shoff + 64 * field b 62 2
+  let strOff := field b (strHdr + 24) 8
+  let nameAt (o : Nat) : String :=
+    String.fromUTF8! (b.extract (strOff + o) (strOff + o + ((List.range 256).find?
+      (fun i => b.get! (strOff + o + i) == 0)).getD 0))
+  let i ← (List.range shnum).find? fun i => nameAt (field b (shoff + 64 * i) 4) == name
+  let h := shoff + 64 * i
+  return (b.extract (field b (h + 24) 8) (field b (h + 24) 8 + field b (h + 32) 8)).toList
+
+/-- The relocation entries of a RELA section: (offset, type, addend). -/
+def relas (b : ByteArray) (name : String) : List (Nat × Nat × Int) :=
+  let d := ByteArray.mk ((sectionData b name).getD []).toArray
+  (List.range (d.size / 24)).map fun k =>
+    let a := field d (24 * k + 16) 8
+    (field d (24 * k) 8, field d (24 * k + 8) 4, if a ≥ 2 ^ 63 then (a : Int) - 2 ^ 64 else a)
+
+def callTo (l : String) (k : Int64) : Item x86_64 :=
+  .instr (.regular .W64 .W64 (.call (.rel (.sub (if k == 0 then .label l else .add (.label l) (.int64 k))
+    .after_current_instruction)) false) false)
+
+def jmpTo (l : String) : Item x86_64 :=
+  .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.label l) .after_current_instruction)) false) false)
+
+/-- An alignment item at a procedure's start ends the directives `as` moves into the CIE, even
+when it adds no bytes; and `call f + 1` keeps `R_X86_64_PC32` (only `call f` becomes
+`R_X86_64_PLT32`). The `.eh_frame` and relocations are those `as` 2.41 writes for the printed
+source. -/
+def cfiAlign : Program x86_64 where
+  sections := [
+    { name := .text, items := [.label "f", .cfi .startproc, Item.align 2, .cfi (.offset 6 (-16)),
+        ret, .cfi .endproc, .label ".Lf"] },
+    { name := .custom ".text.b" { exec := true }, items := [callTo "f" 1, callTo "f" 0] } ]
+  symbols := [{ name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf")) }]
+
+def cfiAlignObj : ByteArray := (cfiAlign.encodeObject).toOption.getD .empty
+
+#guard cfiAlign.check == []
+#guard sectionData cfiAlignObj ".eh_frame" == some (unhex <|
+  "1400000000000000017a5200017810011b0c070890010000140000001c00000000000000010000000086020000" ++
+  "000000")
+#guard relas cfiAlignObj ".rela.text.b" == [(1, 2, -3), (6, 4, -4)]
+
+/-- Growth absorbed by alignment: the first `jmp` is near, which moves the second to `0x81`,
+where its target (aligned to 256) is in short range; `as` 2.41 writes `eb 7d` there. -/
+def relaxAlign : Program x86_64 where
+  sections := [{ name := .text, items := [jmpTo ".Lfar", .zero 124, jmpTo ".La", Item.align 8,
+    .label ".La", .zero 200, .label ".Lfar", ret] }]
+  symbols := []
+
+#guard relaxAlign.check == []
+#guard ((sectionData ((relaxAlign.encodeObject).toOption.getD .empty) ".text").map
+  fun d => (d.take 5, (d.drop 0x81).take 2)) == some ([0xe9, 0xc3, 0x01, 0, 0], [0xeb, 0x7d])
+
+/-! ## Paths and padding -/
+
+-- `/root.c` has no directory entry (an empty one would end the table): as in `as`, the
+-- directory table is empty and the file is `/root.c` in directory 0.
+#guard ((debugLine ["/root.c"] []).data.toList.drop 27).take 12 ==
+  [0] ++ "/root.c".toUTF8.toList ++ [0, 0, 0, 0]
+-- Code padding is linear in its length (64 KiB here).
+#guard (codePad 1 16).length == 65535 && (codePad 1 16).take 3 == [0x90, 0x66, 0x90]
+
+/-! ## Run-time checks (`lake test`) -/
+
+/-- A program with `n` sections besides `.text`, `.data` and `.bss`. -/
+def manySections (n : Nat) : Program x86_64 where
+  sections := (List.range n).map fun k => { name := .custom s!".s{k}" {}, items := [Item.zero 1] }
+  symbols := []
+
+/-- Checks too slow for `#guard`: an object with 65279 section headers is written; one more
+would reach `SHN_LORESERVE` (extended numbering, not written) and is refused. -/
+def run : StateT (Array String) IO Unit := do
+  -- `n` program sections give `n + 8` headers: null, `.text`, `.data`, `.bss`, the `n`,
+  -- `.note.GNU-stack`, `.symtab`, `.strtab`, `.shstrtab`.
+  match (manySections 65271).encodeObject with
+  | .ok b => unless field b 60 2 == 65279 do modify (·.push "elf: 65279 sections: wrong e_shnum")
+  | .error e => modify (·.push s!"elf: 65279 sections refused: {e}")
+  match (manySections 65272).encodeObject with
+  | .ok _ => modify (·.push "elf: 65280 sections accepted")
+  | .error _ => pure ()
 
 end ElfTests

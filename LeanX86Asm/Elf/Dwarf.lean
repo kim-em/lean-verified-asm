@@ -25,11 +25,11 @@ call frame information) and the x86-64 psABI (*Unwind Table*, `.eh_frame`):
   bytes, the last FDE to the end of an 8-byte unit (as `as` does). A FDE's initial location is an
   `R_X86_64_PC32` relocation against its section.
 * **`.debug_line`** (version 3): the directory and file tables from `Program.files` (a name is
-  split at its last `/` into a directory and a file name), and one sequence per code section
-  with line rows (`lineProgram`): `DW_LNE_set_address` (an `R_X86_64_64` relocation), the rows
-  (the opcodes `as` chooses, `advanceRow`; `line_base`
-  `-5`, `line_range` 14, `opcode_base` 13), then an advance to the end of the section
-  and `DW_LNE_end_sequence`.
+  split at its last `/` into a directory and a file name, unless that `/` is its first
+  character: `splitPath`), and one sequence per code section with line rows (`lineProgram`):
+  `DW_LNE_set_address` (an `R_X86_64_64` relocation), the rows (the opcodes `as` chooses,
+  `advanceRow`; `line_base` `-5`, `line_range` 14, `opcode_base` 13), then an advance to the
+  end of the section and `DW_LNE_end_sequence`.
 * **`.debug_info`, `.debug_abbrev`, `.debug_aranges`, `.debug_str`, `.debug_ranges`**: a single
   compilation unit (version 3) so that debuggers find the line table: `DW_TAG_compile_unit`
   with `DW_AT_stmt_list`, the code range (`DW_AT_low_pc`/`DW_AT_high_pc` for one section,
@@ -98,6 +98,10 @@ structure Fde where
   start : Nat
   stop : Nat
   ops : List (Nat × CfiDirective)
+  /-- How many of `ops` come before the procedure's first alignment item, if it has one. `as`
+  starts a new fragment at an alignment, even one that adds no bytes, and moves into the CIE
+  only directives before it. -/
+  beforeAlign : Option Nat := none
   deriving Inhabited
 
 /-- Whether `as` may move a directive at a procedure's start into its CIE's initial
@@ -124,14 +128,15 @@ def cie (extra : List CfiDirective := []) : ByteArray :=
   (ByteArray.empty.pushLe 4 len).pushList (body ++ List.replicate (len - body.length) 0)
 
 /-- The CIE a procedure uses, as `as` chooses it: its leading directives are those at its
-start offset before the first one `foldable` rejects. The most recently written CIE whose
+start offset before the first one `foldable` rejects and before any alignment item. The most recently written CIE whose
 extra initial instructions are a prefix of them is used, else a new CIE whose extra
 instructions are all of them follows. The directives the CIE holds are left out of the FDE.
 Returns the CIE (its offset if it exists, or its extra instructions if it is new) and the
 FDE's remaining directives. -/
 def chooseCie (cies : List (Nat × List CfiDirective)) (f : Fde) :
     (Option Nat × List CfiDirective) × List (Nat × CfiDirective) :=
-  let lead := (f.ops.takeWhile fun (off, d) => off == f.start && foldable d).map (·.2)
+  let early := match f.beforeAlign with | some n => f.ops.take n | none => f.ops
+  let lead := (early.takeWhile fun (off, d) => off == f.start && foldable d).map (·.2)
   match cies.find? fun (_, e) => e.isPrefixOf lead with
   | some (at_, e) => ((some at_, e), f.ops.drop e.length)
   | none => ((none, lead), f.ops.drop lead.length)
@@ -180,14 +185,20 @@ structure Sequence where
   rows : List Row
   deriving Inhabited
 
-/-- `name` split at its last `/`: the directory (none without a `/`) and the file name. -/
+/-- `name` split at its last `/`: the directory and the file name. Without a `/`, or with only a
+leading one (`/root.c`), there is no directory and the name is kept whole, as `as` does (an
+empty directory name would end the directory table). -/
 def splitPath (name : String) : Option String × String :=
   let cs := name.toList
   match cs.reverse.findIdx? (· == '/') with
   | none => (none, name)
   | some k =>
     let i := cs.length - 1 - k
-    (some (String.ofList (cs.take i)), String.ofList (cs.drop (i + 1)))
+    if i = 0 then (none, name)
+    else (some (String.ofList (cs.take i)), String.ofList (cs.drop (i + 1)))
+
+#guard splitPath "/root.c" == (none, "/root.c") && splitPath "//x.c" == (some "/", "x.c") &&
+  splitPath "a//b.c" == (some "a/", "b.c") && splitPath "x.c" == (none, "x.c")
 
 /-- The line program parameters (see the module documentation). -/
 def lineBase : Int := -5
