@@ -165,7 +165,7 @@ jobs:
           lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
           lake exe audit ModuleUse
           lake exe audit ProgramTests
-          lake exe audit LinkSample LinkTests LinkOracle
+          lake exe audit LinkSample LinkTests ChainTests LinkOracle
           lake exe audit PicHarness
           lake exe audit DataOracle
           lake exe audit CallsHarness

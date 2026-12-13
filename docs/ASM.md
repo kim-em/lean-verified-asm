@@ -1497,7 +1497,7 @@ instruction), and `AbsFits a` for an absolute address held in a sign-extended 32
 displacement (`R_X86_64_32S`). The proofs do not use these conditions. They check field
 ranges at the addresses `lv` supplies, not that `lv` matches the emitted instruction sizes or
 can be realised by an assembler (a `WellFormedLayout` may give one `endbr64` `0x7fffffff`
-bytes, as in `tests/LinkTests.lean`). The range guarantee is therefore conditional: when `lv`
+bytes, as in `tests/ChainTests.lean`). The range guarantee is therefore conditional: when `lv`
 is the layout of the actually encoded unit, every reference the contract covers fits its
 relocation field.
 
