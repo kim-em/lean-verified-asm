@@ -404,18 +404,15 @@ def Target.fnOptions (t : Target) : Frame.FnOptions :=
 
 open Interface in
 /-- **Code whose numeric address escapes**, for which the peephole pass leaves the whole program
-unchanged: the unnamed code addresses `unnamedCodeAddresses` reports, and the references to code
-the pass does not follow (`Peephole.refusesAll`: an addend or other arithmetic on a code label, a
-literal `%rip` displacement, a branch to a numeric offset, a difference of code labels in
-different regions). The pass also leaves unchanged every region (function) whose labels are
-referred to other than as direct branch targets, or which has opaque bytes
-(`Peephole.analyse`). -/
+unchanged: the unnamed code addresses `unnamedCodeAddresses` reports, and `Peephole.refusesAll`:
+any reference to a code label other than as the direct target of a `jmp`, `jcc` or `call` (data
+words of every shape, jump tables, `lea`, immediates, memory operands, GOT references,
+arithmetic), and opaque bytes in code. -/
 def peepholeEscapes (p : Program x86_64) : Bool :=
   !(unnamedCodeAddresses p).isEmpty || Peephole.refusesAll p
 
 /-- **The peephole pass** (`--peephole`; `docs/ASM.md`, "The peephole pass"): the program with
-every code chunk of every region the analysis does not refuse optimised
-(`Peephole.optimiseProgram`), checked again for the same target. The program is returned
+every code chunk optimised (`Peephole.optimiseProgram`), checked again for the same target. The program is returned
 unchanged when the whole program is refused (`peepholeEscapes`) or when the
 optimised program does not pass `check` (a rewrite can, for instance, change the shape the
 stack-protector check looks for). -/

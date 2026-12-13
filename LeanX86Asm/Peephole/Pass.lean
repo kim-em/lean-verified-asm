@@ -11,9 +11,9 @@ public import LeanX86Asm.Program.X86
 # Peephole: the pass on a program
 
 `optimiseProgram cfg p` runs the pass (`Peephole.optimise`) on every **chunk** of every code
-region the analysis does not refuse (see "Regions, references and refusals" below): a maximal run
-of Kraken directives, `.loc` and `.cfi` items. `.align` items end chunks (their bytes are not
-Kraken directives), and so do the ends of regions.
+region, unless the analysis refuses the program (see "Regions, references and refusals" below):
+a maximal run of Kraken directives, `.loc` and `.cfi` items. `.align` items end chunks (their
+bytes are not Kraken directives), and so do the ends of regions.
 Each chunk is a Kraken program of its own (`chunkProgram`): a jump to a label outside it is a
 stop, and its end is an exit where every flag is observed, so `Peephole.refines` applies to it as
 it stands.
@@ -137,28 +137,19 @@ theorem optimiseChunk_spec (cfg : Config) (items : List (Item x86_64)) :
 
 /-! ## Regions, references and refusals
 
-The pass works on a program **region** by region: every code section entry is cut at each label
-that defines a symbol, so a region is a function (from its symbol's label to the next symbol's)
-or the code before the entry's first symbol. Chunks never cross regions.
+Every code section entry is cut at each label that defines a symbol into **regions**: a region is
+a function (from its symbol's label to the next symbol's) or the code before the entry's first
+symbol. Chunks never cross regions.
 
-**Code labels are referred to only as branch targets** in the regions the pass changes. The only
-reference to a code label it follows is a direct `jmp`, `jcc` or `call` to it (`l - .` as the
-branch's relative target, or `l@PLT - .`, with no addend). Every other reference (`Use`) is
-refused, wherever it is in the program:
-
-* a code label whose address is formed (`lea`, an immediate, a memory operand, `@GOTPCREL`, a data
-  word, a PC-relative word) refuses its region;
-* a difference of labels with a code label in it refuses the whole program (a refused region's
-  own distances change too when the code before it moves across an alignment);
-* a code address the pass does not follow (an addend, other arithmetic, `.` outside a branch, a
-  literal `%rip` displacement, a branch to a numeric offset) refuses the whole program.
-
-A label's address names the bytes that follow it: a label at the end of a region (an alias
-just before the next symbol's label) names the next region's bytes, so forming its address
-refuses that region too. **Opaque bytes** in code (`.byte`/`.ascii` data, a data word or `.zero`)
-refuse the whole program: they may encode a branch into any region. A refused region is left
-unchanged, and a refused program is returned unchanged. So a function with a jump table (whose
-entries name its labels) is not optimised.
+**Refusal is whole-program.** The only reference to a code label the pass follows is a direct
+`jmp`, `jcc` or `call` to it (`l - .` as the branch's relative target, or `l@PLT - .`, with no
+addend). The pass returns the program unchanged (`Analysis.refuseAll`) when anything else refers
+to a code label anywhere in it: a data word of any shape (absolute, PC-relative, a difference, a
+jump-table entry), `lea`, an immediate, a memory operand, `@GOTPCREL`, an addend or other
+arithmetic, `.` outside a branch, a literal `%rip` displacement, a branch to a numeric offset; or
+when code contains opaque bytes (`.byte`/`.ascii` data, a data word or `.zero`). So a program
+with a jump table, or whose code addresses are taken, is not optimised at all. Regions remain
+only for the status flags below.
 
 **The status flags at calls and returns** (`Config.abiFlags`): they are dead at a `call` of a
 global function or of a symbol defined elsewhere (`abiCallee`), and at a `ret` of a region that
@@ -292,35 +283,16 @@ def instrUses (code : Std.HashMap Label Nat) (i : Instr) : List Use :=
       | _ => [.opaque]
     | _ => valueUses code e
 
-/-- The uses of a data word of `n` bytes, `since` bytes after the last label (`none`: not
-known). A PC-relative word `l + a - .` whose addend is its distance from the last label `T` is
-the jump-table entry `l - T`: it forms `l`'s address (with `T`'s). -/
-def wordUses (code : Std.HashMap Label Nat) (since : Option Nat) (n : Nat) (e : ConstExpr) :
-    List Use :=
-  match X86.wordShape n e with
-  | some (.constant _) => []
-  | some (.pcRel l a) =>
-    if code.contains l then [if a ≥ 0 && since == some a.toNat then .addr l else .opaque] else []
-  | some (.abs l a) | some (.modified _ _ l a) =>
-    if code.contains l then [if a == 0 then .addr l else .opaque] else []
-  | some (.diff a b) => [.diff a b]
-  | none => if hasDot e || (X86.constRefs e).any code.contains then [.opaque] else []
+/-- The uses of a data word: every code label it names forms that label's address (whatever
+its shape: absolute, PC-relative, a difference, under a modifier). -/
+def wordUses (code : Std.HashMap Label Nat) (e : ConstExpr) : List Use :=
+  ((X86.constRefs e).filter code.contains).map .addr
 
-/-- The uses of an item, `since` bytes after the last label. -/
-def itemUses (code : Std.HashMap Label Nat) (since : Option Nat) : Item x86_64 → List Use
+/-- The uses of an item. -/
+def itemUses (code : Std.HashMap Label Nat) : Item x86_64 → List Use
   | .kraken (.instr i) => instrUses code i
-  | .kraken (.word n e) => wordUses code since n e
+  | .kraken (.word _ e) => wordUses code e
   | _ => []
-
-/-- The distance from the last label after an item (`none`: not known; instructions and
-alignment in code have no fixed size). -/
-def sinceAfter (since : Option Nat) : Item x86_64 → Option Nat
-  | .kraken (.label _) => some 0
-  | .kraken (.byteArray b) => since.map (· + b.size)
-  | .kraken (.word n _) => since.map (· + n)
-  | .zero n => since.map (· + n)
-  | .loc .. | .cfi _ | .align 0 => since
-  | .kraken (.instr _) | .align _ => none
 
 /-- Bytes the pass cannot see as instructions. -/
 def opaqueItem : Item x86_64 → Bool
@@ -337,8 +309,6 @@ structure Analysis where
   regionOf : Std.HashMap Label Nat
   /-- The program is left unchanged. -/
   refuseAll : Bool
-  /-- The regions left unchanged. -/
-  refused : Array Bool
   /-- The regions whose `ret`s may ignore the status flags (before `Config.abiFlags`). -/
   abiRet : Array Bool
   /-- The callees at whose `call` the status flags are dead (before `Config.abiFlags`). -/
@@ -351,51 +321,18 @@ def analyse (p : Program x86_64) : Analysis :=
     r.items.foldl (init := m) fun m it => match it with
       | .kraken (.label l) => m.insert l n
       | _ => m
-  -- Every item with its region (`none`: a data section); the distance from the last label is
-  -- carried from one entry of a section to the next of the same name.
-  let sited : List (List (Option Nat × Item x86_64) × String) :=
-    (p.sections.zip (sectionRegions p)).map fun (s, rs) => (match rs with
-      | none => s.items.map ((none, ·))
-      | some rs => rs.flatMap fun (n, r) => r.items.map ((some n, ·)), s.name.name)
-  let uses : Array (Option Nat × Use) := (sited.foldl
-    (init := (((∅ : Std.HashMap String (Option Nat))), (#[] : Array (Option Nat × Use))))
-    fun (m, acc) (its, name) =>
-      let (since, acc) := its.foldl (init := (m.getD name none, acc)) fun (since, acc) (site, it) =>
-        (sinceAfter since it, acc ++ ((itemUses regionOf since it).map ((site, ·))))
-      (m.insert name since, acc)).2
+  -- Every item's uses, with its region (`none`: a data section).
+  let uses : Array (Option Nat × Use) := ((p.sections.zip (sectionRegions p)).flatMap fun (s, rs) =>
+    match rs with
+    | none => s.items.flatMap fun it => (itemUses regionOf it).map ((none, ·))
+    | some rs => rs.flatMap fun (n, r) =>
+      r.items.flatMap fun it => (itemUses regionOf it).map ((some n, ·))).toArray
+  -- The only references to code labels the pass follows are direct branches and calls.
   let refuseAll := regions.any (·.items.any opaqueItem) || uses.any fun (_, u) => match u with
     | .opaque => true
+    | .addr l => regionOf.contains l
     | .diff a b => regionOf.contains a || regionOf.contains b
-    | _ => false
-  -- The regions whose bytes a label's address can name: its own, and when no byte follows it in
-  -- its region (an alias before the next symbol's label), the next regions up to the first with
-  -- bytes.
-  let hasBytes := fun (it : Item x86_64) => match it with
-    | .kraken (.label _) | .loc .. | .cfi _ => false
-    | .kraken (.byteArray b) => b.size != 0
-    | .kraken (.word n _) => n != 0
-    | .zero n => n != 0
-    | _ => true
-  let bytesAfter : Std.HashSet Label := regions.foldl (init := {}) fun m r =>
-    (r.items.foldr (init := (m, false)) fun it (m, later) =>
-      match it with
-      | .kraken (.label l) => (if later then m.insert l else m, later)
-      | it => (m, later || hasBytes it)).1
-  let rec markFrom (arr : Array Bool) (n : Nat) : Nat → Array Bool
-    | 0 => arr
-    | fuel + 1 =>
-      if h : n < regions.size then
-        let arr := arr.set! n true
-        if regions[n].items.any hasBytes then arr else markFrom arr (n + 1) fuel
-      else arr
-  let mark := fun (arr : Array Bool) (l : Label) => match regionOf[l]? with
-    | some n => if bytesAfter.contains l then arr.set! n true
-      else markFrom (arr.set! n true) (n + 1) regions.size
-    | none => arr
-  let refused := uses.foldl (init := regions.map fun _ => false) fun arr (_, u) => match u with
-    | .addr l => mark arr l
-    | .diff a b => mark (mark arr a) b
-    | _ => arr
+    | .call _ | .jump _ => false
   let entered := uses.foldl (init := regions.map fun _ => false) fun arr (site, u) =>
     match u with
     | .call l => match regionOf[l]? with
@@ -418,7 +355,7 @@ def analyse (p : Program x86_64) : Analysis :=
   let abiCallee := fun (l : Label) => match syms[l]? with
     | some s => s.definition.isNone || (s.binding != .local && s.type == .function)
     | none => !defined.contains l
-  { regions, regionOf, refuseAll, refused, abiRet, abiCallee }
+  { regions, regionOf, refuseAll, abiRet, abiCallee }
 
 /-- A chunk's configuration: the user's, with the ABI's dead flags at its `call`s and `ret`s. -/
 def chunkConfig (an : Analysis) (cfg : Config) (abiRet : Bool) (items : List (Item x86_64)) :
@@ -430,7 +367,8 @@ def chunkConfig (an : Analysis) (cfg : Config) (abiRet : Bool) (items : List (It
         | .instr i => (callTarget? i).filter an.abiCallee
         | _ => none }
 
-/-- **The pass on a program**: every chunk of every code region the analysis does not refuse. -/
+/-- **The pass on a program**: every chunk of every code region, unless the analysis refuses the
+program. -/
 def optimiseProgram (cfg : Config) (p : Program x86_64) : Program x86_64 :=
   let an := analyse p
   if an.refuseAll then p else
@@ -439,8 +377,7 @@ def optimiseProgram (cfg : Config) (p : Program x86_64) : Program x86_64 :=
       | none => s
       | some rs =>
         let items := rs.flatMap fun (n, r) =>
-          if an.refused[n]! then r.items
-          else optimiseItems (chunkConfig an cfg an.abiRet[n]!) [] r.items
+          optimiseItems (chunkConfig an cfg an.abiRet[n]!) [] r.items
         { s with items } }
 
 /-- The whole program is refused (see the section documentation). -/

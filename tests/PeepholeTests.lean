@@ -71,6 +71,10 @@ def same (p : Program x86_64) (cfg : Config := {}) : Bool :=
 
 def has (s t : String) : Bool := (s.splitOn t).length > 1
 
+/-- The program passes `check`, the pass refuses it, and `peephole` returns it unchanged. -/
+def refused (p : Program x86_64) : Bool :=
+  (match check {} p with | .ok _ => true | .error _ => false) && refusesAll p && same p
+
 def ruleTests : T Unit := do
   expect "mov $0 -> xor" (has (opt (fn ⸨prog| movl $0, %eax; ret ⸩)) "xorl %eax, %eax")
   expect "movq $0 -> xorl" (has (opt (fn ⸨prog| movq $0, %rax; ret ⸩)) "xorl %eax, %eax")
@@ -146,47 +150,65 @@ def refusalTests : T Unit := do
     (kr ⸨prog| jmp .Lg ⸩) (kr ⸨prog| .Lg: movl $0, %ecx; ret ⸩)))
   expect "a function after one that returns: flags dead at its ret" (has (opt (fns
     (kr ⸨prog| ret ⸩) (kr ⸨prog| movl $0, %ecx; ret ⸩))) "xorl %ecx, %ecx")
-  -- Code labels referred to other than as direct branch targets.
-  expect "jump table: the function is not changed" (same (fn ⸨prog|
-    movq %rbx, %rbx; .L1: ret; .L2: ret ⸩ [.kraken (.label ".Ltab"), entry ".L1", entry ".L2" 1]))
-  expect "a PC-relative word not at its table's offset: the program is refused" (refusesAll (fn
-    ⸨prog| .L1: ret ⸩ [.kraken (.label ".Ltab"), entry ".L1" 1]))
-  expect "jump table in f: g is still changed" (((opt (fns
-    (kr ⸨prog| movq %rbx, %rbx; .L1: ret ⸩) (kr ⸨prog| movq %rbx, %rbx; ret ⸩)
-    [.kraken (.label ".Ltab"), entry ".L1"])).splitOn "movq %rbx, %rbx").length == 2)
-  expect "lea of a code label: the function is not changed" (same (fn ⸨prog|
-    leaq .L1(%rip), %rax; movq %rbx, %rbx; .L1: ret ⸩))
-  expect "a data word naming a code label: the function is not changed" (same (fn ⸨prog|
-    movq %rbx, %rbx; .L1: ret ⸩ [.kraken (.word 8 (.label ".L1"))]))
-  expect "a PC-relative word naming a code label: the function is not changed" (same (fn ⸨prog|
-    movq %rbx, %rbx; .L1: ret ⸩ [.kraken (.word 4 (.sub (.label ".L1") .before_current_instruction))]))
-  expect "a read of code bytes: the function is not changed" (same (fn ⸨prog|
-    movzbl .L1(%rip), %eax; movq %rbx, %rbx; .L1: ret ⸩))
-  expect "two code labels' addresses compared: the function is not changed" (same (fn ⸨prog|
-    leaq .L1(%rip), %rax; leaq .L2(%rip), %rcx; .L1: movq %rbx, %rbx; .L2: cmpq %rax, %rcx; ret ⸩))
+  -- Code labels referred to other than as direct branch targets: the whole program is refused.
+  -- Each fixture passes `check`, and `g` has a self-move the pass would delete otherwise.
+  let g := kr ⸨prog| movq %rbx, %rbx; ret ⸩
+  expect "control: g's self-move is deleted" (!has (opt (fns (kr ⸨prog| ret ⸩) g)) "movq %rbx")
+  expect "jump table: the program is refused" (refused (fns
+    (kr ⸨prog| movq %rbx, %rbx; .L1: ret; .L2: ret ⸩) g
+    [.kraken (.label ".Ltab"), entry ".L1", entry ".L2" 1]))
+  expect "a PC-relative word not at its table's offset: the program is refused" (refused (fns
+    (kr ⸨prog| .L1: ret ⸩) g [.kraken (.label ".Ltab"), entry ".L1" 1]))
+  expect "lea of a code label: the program is refused" (refused (fns
+    (kr ⸨prog| leaq .L1(%rip), %rax; .L1: ret ⸩) g))
+  expect "a data word naming a code label: the program is refused" (refused (fns
+    (kr ⸨prog| .L1: ret ⸩) g [.kraken (.word 8 (.label ".L1"))]))
+  expect "a PC-relative word naming a code label: the program is refused" (refused (fns
+    (kr ⸨prog| .L1: ret ⸩) g [.kraken (.word 4 (.sub (.label ".L1") .before_current_instruction))]))
+  expect "a read of code bytes: the program is refused" (refused (fns
+    (kr ⸨prog| movzbl .L1(%rip), %eax; .L1: ret ⸩) g))
+  expect "two code labels' addresses compared: the program is refused" (refused (fns
+    (kr ⸨prog| leaq .L1(%rip), %rax; leaq .L2(%rip), %rcx; .L1: nop; .L2: cmpq %rax, %rcx; ret ⸩) g))
   expect "a branch to a label plus an offset: the program is refused" (refusesAll (fn [
     .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.add (.label ".L1") (.int64 1))
       .after_current_instruction)) false) false),
     .label ".L1", ins (.mov .W64 (r64 .rbx) (.reg (r64 .rbx))), ret]))
-  expect "a code label plus an offset in data: the program is refused" (refusesAll (fn
-    ⸨prog| .L1: ret ⸩ [.kraken (.word 8 (.add (.label ".L1") (.int64 1)))]))
+  expect "a code label plus an offset in data: the program is refused" (refusesAll (fns
+    (kr ⸨prog| .L1: ret ⸩) g [.kraken (.word 8 (.add (.label ".L1") (.int64 1)))]))
   expect "a difference of code labels of two functions: the program is refused" (refusesAll (fns
-    (kr ⸨prog| .La: ret ⸩) (kr ⸨prog| .Lb: ret ⸩)
+    (kr ⸨prog| .La: ret ⸩) (kr ⸨prog| .Lb: movq %rbx, %rbx; ret ⸩)
     [.kraken (.word 4 (.sub (.label ".Lb") (.label ".La")))]))
-  -- Codex round 2: an alias just before `g:` names `g`'s bytes; reading them refuses `g`.
-  expect "a read through an alias before a function: that function is not changed" (same (fns
-    (kr ⸨prog| movzbl .Lalias(%rip), %eax; ret; .Lalias: ⸩)
-    (kr ⸨prog| movl %esi, %eax; addl %edi, %eax; ret ⸩)))
-  -- A difference of labels in one function: its distances change when code before it moves
-  -- across an alignment, so the program is refused.
-  expect "a difference of code labels in one function: the program is refused" (refusesAll (fns
+  -- Codex round 2: an alias just before `g:` names `g`'s bytes.
+  expect "a read through an alias before a function: the program is refused" (refused (fns
+    (kr ⸨prog| movzbl .Lalias(%rip), %eax; ret; .Lalias: ⸩) g))
+  -- Codex round 2: a difference of labels in one function, in a `.long` in code.
+  expect "a difference of code labels in one function: the program is refused" (refused (fns
     (kr ⸨prog| movq %rbx, %rbx; ret ⸩)
-    ([Item.kraken (.instr (Instr.regular .W64 .W32 (.mov (.reg (.low .rax .W32))
-      (.imm (.sub (.label ".Lafter") (.label "g")))) false)), .kraken (.label ".Lafter")] ++
-      kr ⸨prog| ret ⸩)))
-  -- Raw bytes may encode a jump into another function: the program is refused.
-  expect "opaque bytes in code: the program is refused" (refusesAll (fns
-    [Item.kraken (.byteArray ⟨#[0xeb, 0x04]⟩)] (kr ⸨prog| movl %esi, %eax; addl %edi, %eax; ret ⸩)))
+    (kr ⸨prog| nop; .Lafter: ret ⸩ ++ [.kraken (.word 4 (.sub (.label ".Lafter") (.label "g")))])))
+  -- Codex round 2: raw bytes may encode a jump into another function.
+  expect "opaque bytes in code: the program is refused" (refused (fns
+    (kr ⸨prog| ret ⸩ ++ [Item.kraken (.byteArray ⟨#[0xeb, 0x04]⟩)])
+    (kr ⸨prog| movl %esi, %eax; addl %edi, %eax; ret ⸩)))
+  -- Codex round 3: an alias followed by alignment that emits nothing.
+  expect "an alias across an alignment: the program is refused" (refused (fns
+    (kr ⸨prog| movzbl .Lalias(%rip), %eax; ret; .Lalias: ⸩ ++ [Item.align 4]) g))
+  -- Codex round 3: an alias at the end of a `.text` fragment, another executable section in
+  -- between, `g` in the next `.text` fragment.
+  let extra : SectionName := .custom ".text.extra" { exec := true }
+  let frag := fns (kr ⸨prog| movzbl .Lalias(%rip), %eax; ret; .Lalias: ⸩) []
+  let frag : Program x86_64 := { frag with
+    sections := frag.sections ++ [⟨extra, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩,
+      ⟨.text, Item.kraken (.label "g2") :: g⟩],
+    symbols := frag.symbols ++ ["h", "g2"].map fun n =>
+      { name := n, type := .function, definition := some (.atLabel (.bytes 0)) } }
+  expect "an alias across section fragments: the program is refused" (refused frag)
+  -- Codex round 3: `.long g - .` read directly as a value.
+  expect "a PC-relative word read as a value: the program is refused" (refused (fns
+    (kr ⸨prog| movl .Ltab(%rip), %eax; ret ⸩) g
+    [.kraken (.label ".Ltab"), .kraken (.word 4 (.sub (.label "g") .before_current_instruction))]))
+  -- Codex round 3: a two-byte read through an alias spanning into the next function.
+  expect "a wide read through an alias: the program is refused" (refused (fns
+    (kr ⸨prog| movzwl .Lalias(%rip), %eax; ret; .Lalias: nop ⸩) g))
   -- An exported label just before `g` is an entry another object may call: `g`'s `ret` keeps
   -- the flags.
   let alt : Program x86_64 := { fns (kr ⸨prog| ret ⸩)
@@ -200,11 +222,6 @@ def refusalTests : T Unit := do
   expect "the same without the alias: flags dead at its ret"
     (has (opt { alt with sections := [⟨.text, [.kraken (.label "f")] ++ kr ⸨prog| ret ⸩ ++
       [.kraken (.label "g")] ++ kr ⸨prog| movl $0, %eax; ret ⸩⟩] }) "xorl %eax, %eax")
-  let body := kr ⸨prog| movq %rbx, %rbx; ret ⸩
-  let items := [Item.kraken (.label "f"), .kraken (.byteArray ⟨#[0x66]⟩)] ++ body
-  let text : Section x86_64 := ⟨.text, items⟩
-  expect "opaque bytes: the function is not changed" (same { fn [] with sections := [text] })
-  expect "opaque bytes: the program is refused" (refusesAll { fn [] with sections := [text] })
 
 /-! ## The differential test -/
 
