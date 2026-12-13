@@ -154,12 +154,12 @@ SHT_RELA, SHT_REL = 4, 9
 
 
 def relocations(obj):
-    """`readelf -rW`: relocation section name -> [(offset, type, symbol number, addend)].
+    """`readelf -rW`: relocation section index -> [(offset, type, symbol number, addend)].
     Each `Relocation section ... at offset 0x...` heading is matched to its section by that file
-    offset (`sh_offset` of an `SHT_RELA`/`SHT_REL` section), and named by index with the exact
-    name of `section_names`, not from `readelf`'s quoted text, which a name containing `'`
-    makes ambiguous. Every relocation section with entries must appear, with as many entries
-    as its header says."""
+    offset (`sh_offset` of an `SHT_RELA`/`SHT_REL` section), not by `readelf`'s quoted name,
+    which a name containing `'` makes ambiguous, and which need not be unique (two COMDAT
+    groups each with a `.rela.text.foo`). Every relocation section with entries must appear,
+    with as many entries as its header says."""
     hdrs = section_headers(obj)
     names = section_names(obj)
     by_off = {h[4]: k for k, h in enumerate(hdrs) if h[1] in (SHT_RELA, SHT_REL) and h[5] > 0}
@@ -173,10 +173,10 @@ def relocations(obj):
                 raise SystemExit(f"{obj}: readelf -rW heading not matched to a relocation "
                                  f"section: {line!r}")
             k = by_off[int(m.group(1), 16)]
-            if names[k] in out:
-                raise SystemExit(f"{obj}: relocation section {names[k]!r} listed twice")
-            cur = out.setdefault(names[k], [])
-            counts[names[k]] = int(m.group(2))
+            if k in out:
+                raise SystemExit(f"{obj}: relocation section [{k}] {names[k]!r} listed twice")
+            cur = out.setdefault(k, [])
+            counts[k] = int(m.group(2))
             continue
         # An entry with a symbol: value, name and signed addend; without one (symbol 0, as in
         # `R_X86_64_NONE`): the addend alone.
@@ -190,12 +190,12 @@ def relocations(obj):
                 add = int(m.group(6), 16)
             cur.append((int(m.group(1), 16), m.group(3), info >> 32, add))
     for k in by_off.values():
-        n = names[k]
         h = hdrs[k]
         want = h[5] // h[9] if h[9] else None
-        if n not in out or len(out[n]) != counts[n] or (want is not None and want != counts[n]):
-            raise SystemExit(f"{obj}: relocation section {n!r}: {len(out.get(n, []))} entries "
-                             f"read, {counts.get(n)} listed, {want} in its header")
+        if k not in out or len(out[k]) != counts[k] or (want is not None and want != counts[k]):
+            raise SystemExit(f"{obj}: relocation section [{k}] {names[k]!r}: "
+                             f"{len(out.get(k, []))} entries read, {counts.get(k)} listed, "
+                             f"{want} in its header")
     return out
 
 
@@ -548,23 +548,27 @@ def compare(a_path, b_path, stats):
     # Relocation sections: each one's header (type, flags, entry size, alignment), the section
     # it applies to (`sh_info`) and its symbol table (`sh_link`), resolved to names. The
     # relocations are then found from the section they apply to, not from their name.
+    # Keyed by section index (names need not be unique: two COMDAT groups' `.rela.text.foo`),
+    # their headers compared as a multiset; each relocation section's entries go to the section
+    # its `sh_info` names (same-named targets, like the rest of this comparator, together).
     def relsecs(o):
-        out = {}
+        out = []
         for i in sorted(o.secs):
             h = o.secs[i]
             if h["type"] in ("RELA", "REL"):
                 applies = o.secs.get(h["info"], {"name": "?"})["name"]
                 link = o.secs.get(h["link"], {"name": "?"})["name"]
-                out[h["name"]] = (applies, link, h["type"], h["flags"], h["es"], h["align"])
+                out.append((i, (h["name"], applies, link, h["type"], h["flags"], h["es"],
+                                h["align"])))
         return out
     rsa, rsb = relsecs(a), relsecs(b)
-    if rsa != rsb:
+    if sorted(r for _, r in rsa) != sorted(r for _, r in rsb):
         diffs.append(f"relocation sections (applies to, symbol table, type, flags, entry size, "
                      f"alignment): {rsa} (as) vs {rsb} (direct)")
     def applied(o, rs):
         out = {}
-        for name, (applies, *_rest) in rs.items():
-            out.setdefault(applies, []).extend(o.rels.get(name, []))
+        for i, (_name, applies, *_rest) in rs:
+            out.setdefault(applies, []).extend(o.rels.get(i, []))
         return out
     ra_all, rb_all = applied(a, rsa), applied(b, rsb)
     def rels(o, allr, n):

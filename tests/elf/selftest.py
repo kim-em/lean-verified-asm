@@ -24,6 +24,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import compare  # noqa: E402
 
 
+def rels_named(o, name):
+    """The entries of the (first) relocation section `name` of a `compare.Obj`."""
+    return o.rels[min(i for i, h in o.secs.items() if h["name"] == name)]
+
+
 def assemble(d, name, src):
     s, o = os.path.join(d, name + ".s"), os.path.join(d, name + ".o")
     open(s, "w", encoding="utf-8").write(src)
@@ -194,7 +199,7 @@ def lines_equal_case(d):
     subprocess.run(["as", "--64", "--fatal-warnings", "-gdwarf-4", os.path.join(d, "lines.s"),
                     "-o", b], check=True)
     oa, ob = compare.Obj(a), compare.Obj(b)
-    moved = [r[0] for r in oa.rels[".rela.debug_line"]] != [r[0] for r in ob.rels[".rela.debug_line"]]
+    moved = [r[0] for r in rels_named(oa, ".rela.debug_line")] != [r[0] for r in rels_named(ob, ".rela.debug_line")]
     return moved and not compare.compare(a, b, compare.collections.Counter())
 
 
@@ -270,7 +275,7 @@ def dwarf5_case(d):
     comparator locates every one of those relocations at a directory or file-table field."""
     o = dwarf5(d, "lines5")
     ob = compare.Obj(o)
-    rels = ob.rels[".rela.debug_line"]
+    rels = rels_named(ob, ".rela.debug_line")
     _, _, others = compare.line_sequences(o, ob.secs, ob.syms, rels, ob.data[".debug_line"])
     ops = {r[0] for r in rels if r[1] == "R_X86_64_64"}
     located = len(others) == len(rels) - len(ops) > 0 and \
@@ -403,6 +408,16 @@ def quote_rela_case(d):
     return assemble(d, "quote", src.format("g1")), assemble(d, "quote-mut", src.format("g2"))
 
 
+def comdat_case(d):
+    """Codex: two COMDAT groups, each with a `.text.foo` and so a `.rela.text.foo` (names need
+    not be unique); the object compares equal to its copy, and changing the second group's call
+    from `ext2` to `ext1` (both objects call both in `.text`) is a difference."""
+    src = ("\t.text\n\tcall ext1\n\tcall ext2\n"
+           "\t.section .text.foo,\"axG\",@progbits,foo1,comdat\n\tcall ext1\n"
+           "\t.section .text.foo,\"axG\",@progbits,foo2,comdat\n\tcall {}\n")
+    return assemble(d, "comdat", src.format("ext2")), assemble(d, "comdat-mut", src.format("ext1"))
+
+
 def default_stmt_case(d):
     """Codex: the line table's `default_is_stmt` flipped from 1 to 0 (DWARF 3 header: length,
     version, header length, minimum instruction length, then the flag)."""
@@ -434,7 +449,8 @@ CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target
          ("a second relocation at the abbreviation-table offset", abbrev_dup_case),
          ("64-bit DWARF 5 abbreviation-table relocation", dwarf64_v5_case),
          ("64-bit DWARF 4 abbreviation-table relocation", dwarf64_v4_case),
-         ("a relocation in a section whose name has an apostrophe", quote_rela_case)]
+         ("a relocation in a section whose name has an apostrophe", quote_rela_case),
+         ("a relocation in the second of two COMDAT .rela.text.foo", comdat_case)]
 
 
 def pairs_rc(*dirs):
