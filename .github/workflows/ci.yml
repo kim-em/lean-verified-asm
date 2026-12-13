@@ -118,5 +118,8 @@ jobs:
       - name: Audit sources for forbidden constructs
         run: scripts/audit_source.py
 
+      - name: Copyright headers
+        run: scripts/check-headers.sh
+
       - name: Audit self-test
         run: scripts/audit-selftest.sh

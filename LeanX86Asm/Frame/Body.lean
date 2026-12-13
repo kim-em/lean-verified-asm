@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
@@ -24,7 +24,7 @@ procedures it calls, and covers every call:
 * `call_rule`: a `call` at index `j` of the whole program `W`, from `FrameInvS` (the frame
   invariant with live slot contents `S`), given the target (`TargetIs`: the operand evaluates,
   memory reads included) and the callee's contract as a guarded run of `W` from the target to
-  its first return (`gstepUntil … Returned`), is a guarded run to the return address ending in
+  the first state at `ra'` with the post-return `%rsp` (`gstepUntil … Returned`), is a guarded run to the return address ending in
   `FrameInvS` again. So calls to procedures elsewhere in `W` compose.
 * `PartsSpec` chains the parts' specifications, threading the layout `W` induces on each part:
   segments by `FragmentSpec` at that layout, calls by their callee's contract.
@@ -212,7 +212,10 @@ def TargetIs (W : _root_.Program) [Kraken.Layout W] (j : Nat) (tgt : RelRegOrMem
 
 /-- The callee has returned to `ra'`, from the call whose post-call state is `s'`: `pc = ra'`
 with `%rsp` back above the return-address slot. A nested activation executing the code at `ra'`
-(in a recursive call, say) runs at a lower `%rsp`, so it is not a return from this call. -/
+(in a recursive call, say) runs at a lower `%rsp`, so it is not a return from this call. Only
+these two are checked: a jump to `ra'` at another `%rsp` is not `Returned`, so a callee contract
+stopping at `Returned` holds at the first state matching both, which need not be the first
+transfer of control back to the caller (`docs/FRAMES.md`). -/
 def Returned (ra' : Int64) (s' : MachineData) (st : MachineState) : Prop :=
   st.pc = ra' ∧ st.data.regs.rsp.toBitVec = s'.regs.rsp.toBitVec + 8
 
@@ -581,8 +584,8 @@ theorem function_correct_calls (cfg : FrameConfig) (hst : cfg.static = true) (e 
 `call` instruction, `%rsp ≡ 0 mod 16`. -/
 theorem CallGuard.aligned {e : Executable} {st : MachineState}
     (h : CallGuard RspAligned e st) {c : Kraken.Sized (Kraken.Directive Instr ConstExpr)}
-    (hc : c ∈ e.directivesAtAddress st.pc) (hsz : 0 < c.size) (hcall : isCall c.directive = true) :
+    (hc : c ∈ e.directivesAtAddress st.pc) (hcall : isCall c.directive = true) :
     st.data.regs.rsp.toBitVec.toNat % 16 = 0 :=
-  h c hc hsz hcall
+  h c hc hcall
 
 end LeanX86Asm.Frame

@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import Encoding.RoundTrip
 import Encoding.Objdump
@@ -50,19 +50,28 @@ def parseMode : String → Option Mode
   | "large" => some .large
   | _ => none
 
-/-- Replace the label `SELF` by `l`. -/
-def renameSelf (l : String) (i : Instr) : Instr :=
-  let r (x : String) := if x = "SELF" then l else x
-  let re : ConstExpr → ConstExpr
-    | .sub (.label x) .after_current_instruction => .sub (.label (r x)) .after_current_instruction
-    | .sub (.add (.label x) k) .after_current_instruction =>
-      .sub (.add (.label (r x)) k) .after_current_instruction
-    | e => e
+/-- Rename the labels (plain or with a modifier) of an expression. -/
+def renameExpr (r : String → String) : ConstExpr → ConstExpr
+  | .label x => .label (r x)
+  | .sym m x => .sym m (r x)
+  | .add a b => .add (renameExpr r a) (renameExpr r b)
+  | .sub a b => .sub (renameExpr r a) (renameExpr r b)
+  | e => e
+
+/-- Replace the label `SELF` by `l` and `PREV` by `prev`: in branch targets, and in the memory
+operand of a `lea` or a `mov` load. -/
+def renameSelf (l : String) (i : Instr) (prev := l) : Instr :=
+  let r (x : String) := if x = "SELF" then l else if x = "PREV" then prev else x
+  let re := renameExpr r
+  let ra (a : AddrExpr) : AddrExpr := { a with disp := re a.disp }
   match i with
   | .regular aw w (.jcc cc x) lk => .regular aw w (.jcc cc (r x)) lk
   | .regular aw w (.jrcxz x) lk => .regular aw w (.jrcxz (r x)) lk
   | .regular aw w (.jmp (.rel e) nt) lk => .regular aw w (.jmp (.rel (re e)) nt) lk
   | .regular aw w (.call (.rel e) nt) lk => .regular aw w (.call (.rel (re e)) nt) lk
+  | .regular aw w (.lea d a) lk => .regular aw w (.lea d (ra a)) lk
+  | .regular aw w (.mov (.reg d) (.regOrMem (.mem a))) lk =>
+    .regular aw w (.mov (.reg d) (.regOrMem (.mem (ra a)))) lk
   | i => i
 
 /-- How the oracle prints an instance: its explicit spelling, or Kraken's printer. -/
@@ -70,7 +79,7 @@ def caseText (c : Case) : String := c.spelling.getD (Kraken.X64.ATT.instr c.inst
 
 def oracleCases (m : Mode) (seed : Nat) : Array Case :=
   ((acceptedCases m seed).filter (·.oracle)).toArray.mapIdx fun k c =>
-    { c with instr := renameSelf s!"i_{k}" c.instr }
+    { c with instr := renameSelf s!"i_{k}" c.instr (prev := s!"i_{k - 1}") }
 
 def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO Unit := do
   IO.FS.createDirAll dir
@@ -208,10 +217,15 @@ def usesModifier (md : SymModifier) (i : Instr) : Bool :=
 
 /-- Values for the relocation modifiers, for an instance at `start`: GOT slots and PLT entries
 near the instance (within reach of a 32-bit PC-relative field), and thread-pointer and
-module offsets (negative for `@tpoff`, as in the local-exec model). -/
-def oracleModifierValues (start : Int) : SymModifier → Kraken.Label → Option Int
+module offsets (negative for `@tpoff`, as in the local-exec model). `far@PLT` is `2^63` bytes
+away, where a branch to `far@PLT-2^63` reaches. `i_k@PLT`, of a label in the same section, is
+the label itself at `L` (GNU `as` resolves it so, with no relocation). -/
+def oracleModifierValues (L : Kraken.Label → Option Int) (start : Int) :
+    SymModifier → Kraken.Label → Option Int
   | .got, s => some (start + 0x1000 + (if s = "ext" then 0 else 8))
-  | .plt, s => some (start - 0x2000 + (if s = "ext" then 0 else 16))
+  | .plt, s =>
+    if s.startsWith "i_" then L s
+    else some (if s = "far" then start + 2 ^ 63 else start - 0x2000 + (if s = "ext" then 0 else 16))
   | .gottpoff, _ => some (start + 0x3008)
   | .tlsgd, _ => some (start - 0x4010)
   | .tlsld, _ => some (start + 0x5020)
@@ -264,11 +278,17 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     match frags[k]! with
     | .error e => failures := failures.push (fail s!"encode failed: {e}")
     | .ok f =>
-      -- Resolve fixups on labels `as` defined; the others must match its relocations.
-      let local_ := f.fixups.filter fun x => (syms.get? x.symbol).isSome
-      let extern := f.fixups.filter fun x => (syms.get? x.symbol).isNone
-      match ({ f with fixups := local_ } : Fragment).resolve L start,
-          ({ f with fixups := local_ } : Fragment).resolve ourL (ourAddrs[k]!) with
+      -- Resolve the fixups `as` resolved itself (plain and `@PLT` references to labels it
+      -- defined, all in `.text`); the others must match its relocations. The other modifiers
+      -- keep their relocation even against a defined symbol (`movq i_0@GOTPCREL(%rip), %rax`
+      -- gets `REX_GOTPCRELX i_0-4`).
+      let asResolved (x : Fixup) : Bool :=
+        (syms.get? x.symbol).isSome && (x.kind.modifier?.isNone || x.kind == .plt32)
+      let local_ := f.fixups.filter asResolved
+      let extern := f.fixups.filter (!asResolved ·)
+      match ({ f with fixups := local_ } : Fragment).resolve L start (oracleModifierValues L start),
+          ({ f with fixups := local_ } : Fragment).resolve ourL (ourAddrs[k]!)
+            (oracleModifierValues ourL (ourAddrs[k]!)) with
       | .error e, _ | _, .error e => failures := failures.push (fail s!"resolve failed: {e}")
       | .ok ours, .ok oursHere =>
         ours_s := ours_s ++ s!"i_{k}:\n" ++ byteDirective oursHere ++ String.join (extern.map fun x =>
@@ -318,7 +338,7 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
           [fun s => if s = "ext2" then some 0x60 else some 0x40,
            fun s => if s = "ext2" then some (start + 0x50) else some (start + 0x40)]
         let mut resolved := false
-        let R := oracleModifierValues start
+        let R := oracleModifierValues L start
         for P in placements do
           let L' : Kraken.Label → Option Int := fun s => (L s).orElse fun _ => P s
           match f.resolve L' start R, ({ bytes := asBytes, fixups := asFixups } : Fragment).resolve L' start R with
@@ -368,11 +388,27 @@ def normInsnText (s : String) : String :=
     | ws => ws
   " ".intercalate (go ws)
 
-/-- Parse `objdump -drz --no-show-raw-insn -w` output, line by line. -/
+/-- The relocations of `objdump -w` text after the instruction, `off: TYPE` and `target` fields,
+with offsets relative to the instruction at `insnAddr`. -/
+def relocPairs (insnAddr : Nat) : List String → List (Nat × String × String)
+  | r :: t :: rest =>
+    match r.trimAscii.toString.splitOn ": " with
+    | [o, ty] =>
+      let ty := if ty = "R_X86_64_PLT32" then "R_X86_64_PC32" else ty
+      ((parseHex o).getD 0 - insnAddr, ty, t) :: relocPairs insnAddr rest
+    | _ => relocPairs insnAddr rest
+  | _ => []
+
+/-- Parse `objdump -drz --no-show-raw-insn -w` output, line by line. With `-w`, the first
+relocation of an instruction follows its text on the same line, and each further one is on a
+continuation line of its own (a tab, `off: TYPE`, a tab and the target), which belongs to the
+last instruction. -/
 def parseObjdump (path : System.FilePath) : IO (Array DisInstance) := do
   let h ← IO.FS.Handle.mk path .read
   let mut out : Array DisInstance := #[]
   let mut cur : Option DisInstance := none
+  -- The address of the last instruction.
+  let mut insnAddr : Nat := 0
   repeat
     let line ← h.getLine
     if line.isEmpty then break
@@ -386,27 +422,37 @@ def parseObjdump (path : System.FilePath) : IO (Array DisInstance) := do
     else if let some c := cur then
       match line.splitOn "\t" with
       | a :: txt :: rels =>
-        if let some addr := parseHex (a.trimAscii.toString.dropEnd 1).toString then
-          let insnOff := addr - c.addr
-          let rec pairs : List String → List (Nat × String × String)
-            | r :: t :: rest =>
-              match r.splitOn ": " with
-              | [o, ty] =>
-                let ty := if ty = "R_X86_64_PLT32" then "R_X86_64_PC32" else ty
-                ((parseHex o).getD 0 - c.addr - insnOff, ty, t) :: pairs rest
-              | _ => pairs rest
-            | _ => []
+        if a.trimAscii.isEmpty then
+          -- A continuation line: another relocation of the last instruction.
+          if !c.insns.isEmpty then
+            cur := some { c with relocs := c.relocs ++ (relocPairs insnAddr (txt :: rels)).toArray }
+        else if let some addr := parseHex (a.trimAscii.toString.dropEnd 1).toString then
+          insnAddr := addr
           cur := some { c with insns := c.insns.push (normInsnText txt), raw := c.raw.push txt,
-                               relocs := c.relocs ++ (pairs rels).toArray }
+                               relocs := c.relocs ++ (relocPairs addr rels).toArray }
       | _ => pure ()
   if let some c := cur then out := out.push c
   return out
 
-/-- The arguments of `lower i` whose value comes from a symbol other than a local label `i_k`
-(their values are checked through relocations), and those symbols. -/
+/-- Whether a `%rip`-relative operand of the instance names a local label `i_k` (plainly or with
+`@PLT`), which `as` resolves: `objdump` then prints a displacement that depends on the layout,
+which differs between `as`'s object and ours wherever an earlier instance has another length. -/
+def localRip (i : Instr) : Bool :=
+  match lower i with
+  | .ok n => n.args.any fun
+    | .mem { base := some .rip, disp := .sym s _ _ none, .. }
+    | .mem { base := some .rip, disp := .sym s _ _ (some .plt), .. } => s.startsWith "i_"
+    | _ => false
+  | .error _ => false
+
+/-- The arguments of `lower i` whose value comes from a relocation (their values are checked
+through it): a symbol other than a local label `i_k`, or any symbol with a modifier other than
+`@PLT` (which keeps its relocation even against a label `as` defined; `as` resolves `i_k@PLT`);
+and those symbols. -/
 def externArgs (i : Instr) : List Bool × List String :=
   let ext (v : Value) : Option String := match v with
-    | .sym s _ _ _ => if s.startsWith "i_" then none else some s
+    | .sym s _ _ none | .sym s _ _ (some .plt) => if s.startsWith "i_" then none else some s
+    | .sym s _ _ (some _) => some s
     | .const _ => none
   match lower i with
   | .ok n =>
@@ -460,7 +506,7 @@ def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         let (symbolic, syms) := externArgs c.instr
         let check (d : DisInstance) (len : Option Nat) (L : Kraken.Label → Option Int) (who : String) :
             Option String :=
-          match normalise L d.addr c.instr c.bs c.movabs (oracleModifierValues d.addr) with
+          match normalise L d.addr c.instr c.bs c.movabs (oracleModifierValues L d.addr) with
           | .error e => some s!"normalise failed: {e}"
           | .ok n =>
             match checkText d.raw[0]! n symbolic (d.relocs.toList.map (·.2.2)) syms d.addr
@@ -478,8 +524,9 @@ def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
             failures := failures.push (fail s!"objdump shows '{o.insns[0]!}' / '{a.insns[0]!}', want '{ka.oursText}' / '{ka.theirsText}'")
         | none =>
           -- An alternative encoding may print differently (`shl $1` for `C1 /4 01`, `shl` for
-          -- `D1 /4`); both texts have been checked against the instance above.
-          unless altSet.contains k || o.insns == a.insns do
+          -- `D1 /4`), and so may a `%rip` displacement to a local label (`localRip`); both texts
+          -- have been checked against the instance above.
+          unless altSet.contains k || localRip c.instr || o.insns == a.insns do
             failures := failures.push (fail s!"objdump shows '{o.insns[0]!}' for ours, '{a.insns[0]!}' for as")
           -- For an alternative encoding the field may move and a PC-relative addend change with
           -- it (`compare` checks each at its own field); compare types and symbols.

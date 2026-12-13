@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import Encoding.RoundTrip
 
@@ -368,6 +368,46 @@ def edgeFailures : List String :=
       encode (ins .W64 (.jmp (.rel (ripRel sym)) true)) matches .error (.notrackNotAllowed _)),
     ("notrack with a segment override is rejected",
       encode (ins .W64 (.call (.mem { mem .rax with seg := some .fs }) true)) matches .error (.notrackNotAllowed _)),
+    ("a direct jmp to @GOTPCREL is unencodable, a call to it unsupported",
+      encode (ins .W64 (.jmp (.rel (ripRel (.sym .got "s"))) false)) matches .error (.modifierField ..) ∧
+      encode (ins .W64 (.jmp (.rel (ripRel (.sym .got "s"))) false)) .short matches .error (.modifierField ..) ∧
+      encode (ins .W64 (.call (.rel (ripRel (.sym .got "s"))) false)) matches .error (.unsupported _)),
+    ("direct branches take no modifier but @PLT",
+      [SymModifier.gottpoff, .tlsgd, .tlsld].all fun m =>
+        encode (ins .W64 (.jmp (.rel (ripRel (.sym m "s"))) false)) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.call (.rel (ripRel (.add (.sym m "s") (i64 4)))) false)) matches .error (.unsupported _)),
+    ("@GOTPCREL with %fs/%gs is unsupported, in every role and with every addend",
+      let got (seg : Option Segment) (k : Int := 0) : AddrExpr := { ripE (.add (.sym .got "s") (i64 k)) with seg }
+      [some Segment.fs, some .gs].all fun seg =>
+        encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (got seg))))) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (got seg 8))))) matches .error (.unsupported _) ∧
+        encode (ins .W16 (.mov (.reg (.low .rax .W16)) (.regOrMem (.mem (got seg))))) matches .error (.unsupported _) ∧
+        encode (ins .W32 (.add (.reg (r32 .rcx)) (.regOrMem (.mem (got seg))))) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.test (.mem (got seg)) (.reg (r64 .rdx)))) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.mov (.mem (got seg)) (.reg (r64 .rax)))) matches .error (.unsupported _) ∧
+        encode (ins .W8 (.add (.mem (got seg (-4))) (.imm (i64 1)))) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.jmp (.mem (got seg)) false)) matches .error (.unsupported _) ∧
+        encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem { ripE (.sym .tlsgd "s") with seg })))) matches .ok _),
+    ("jrcxz and short branches take no modifier (unencodable)",
+      let tgt (m : SymModifier) : Value := .sym "s" 0 (some .finish) (some m)
+      [SymModifier.got, .plt, .gottpoff, .tlsgd, .tlsld].all fun m =>
+        encodeNorm .short { mnem := .jrcxz, args := [.imm (tgt m)] } matches .error (.modifierField ..) ∧
+        encodeNorm .short { mnem := .jmp, args := [.imm (tgt m)] } matches .error (.modifierField ..) ∧
+        encodeNorm .short { mnem := .jcc .z, args := [.imm (tgt m)] } matches .error (.modifierField ..)),
+    ("an unanchored TLS displacement is unencodable in a rel8 branch, unsupported in a near one",
+      [SymModifier.tpoff, .dtpoff].all fun m =>
+        encode (ins .W64 (.jmp (.rel (.sym m "tls")) false)) .short matches .error (.modifierField ..) ∧
+        checkInstr [] (ins .W64 (.jmp (.rel (.sym m "tls")) false)) .short matches .error (.unencodable (.modifierField ..)) ∧
+        encodeNorm .short { mnem := .jrcxz, args := [.imm (.sym "tls" 0 none (some m))] } matches .error (.modifierField ..) ∧
+        -- In a near branch (rel32) they are only unsupported.
+        encode (ins .W64 (.jmp (.rel (.sym m "tls")) false)) .near matches .error (.unsupported _) ∧
+        checkInstr [] (ins .W64 (.call (.rel (.sym m "tls")) false)) .near matches .error (.unsupported (.unsupported _)) ∧
+        encodeNorm .near { mnem := .jmp, args := [.imm (.sym "tls" 0 none (some m))] } matches .error (.unsupported _)),
+    ("a PC-relative addend wraps to signed 64 bits after the PC adjustment",
+      (encode (ins .W64 (.call (.rel (ripRel (.add (.sym .plt "f") (i64 (-2 ^ 63))))) false))).toOption.map (·.fixups) ==
+        some [{ offset := 1, kind := .plt32, symbol := "f", addend := 2 ^ 63 - 4 }] ∧
+      (encode (ins .W64 (.call (.rel (ripRel (.add (.label "f") (i64 (-2 ^ 63))))) false))).toOption.map (·.fixups) ==
+        some [{ offset := 1, kind := .pc32, symbol := "f", addend := 2 ^ 63 - 4 }]),
     ("@PLT has no short branch", encode (ins .W64 (.jmp (.rel (ripRel (.sym .plt "s"))) false)) .short
       matches .error (.modifierField ..)),
     ("@tpoff in a zero-extended 32-bit immediate is rejected",
