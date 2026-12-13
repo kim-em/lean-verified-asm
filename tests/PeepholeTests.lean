@@ -237,15 +237,26 @@ def refusalTests : T Unit := do
   let twoCalls := fun (read : Bool) (hHere : Bool) =>
     let p := fns (match read, hHere with
       | true, true => kr ⸨prog| cmpq %rsi, %rdx; call g; call h; setb %al; movzbl %al, %eax; ret ⸩
-      | true, false => kr ⸨prog| cmpq %rsi, %rdx; call g; call h@PLT; setb %al; movzbl %al, %eax; ret ⸩
+      | true, false => kr ⸨prog| cmpq %rsi, %rdx; call g; movl $0, %ecx; call h@PLT; setb %al; movzbl %al, %eax; ret ⸩
       | false, _ => kr ⸨prog| cmpq %rsi, %rdx; call g; call h; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩)
     let text : Section x86_64 := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩
     let hs : Symbol := if hHere then { name := "h", type := .function, definition := some (.atLabel (.bytes 0)) }
       else { name := "h" }
     ({ p with sections := p.sections ++ (if hHere then [text] else []), symbols := p.symbols ++ [hs] } : Program x86_64)
   expect "call g; call h; setb with h here: flags live at g's ret" (same (twoCalls true true))
-  expect "call g; call h; setb with h elsewhere: flags live at g's ret" (same (twoCalls true false))
+  -- With `h` elsewhere the live `call h@PLT` clears every `abiRet` anyway; the `movl $0, %ecx`
+  -- before it must stay too: the flags `setb` reads may be the ones `h` was called with.
+  expect "call g; movl $0; call h; setb with h elsewhere: everything kept" (same (twoCalls true false))
   expect "call g; call h; ret: flags dead at g's ret" (yields "xorl %eax, %eax" (twoCalls false true))
+  -- Codex (PR #20 round 8): a chain of 70 backward jumps to a flag read in `f`, which the
+  -- planner's liveness needs more than 64 passes for; with the all-live fallback the `call g`
+  -- in the same chunk would count as live and clear `g`.
+  let jmpTo := fun (l : String) => Item.kraken (A := x86_64) (.instr
+    (_root_.Instr.regular .W64 .W64 (.jmp (.rel (ConstExpr.sub (.label l) .after_current_instruction)) false) false))
+  let chainItems := (List.range 70).flatMap fun i =>
+    [Item.kraken (A := x86_64) (.label s!".Lc{i + 1}"), jmpTo s!".Lc{i}"]
+  expect "70 backward jumps beside call g; ret: flags dead at g's ret" (yields "xorl %eax, %eax"
+    (fns (kr ⸨prog| call g; ret; .Lc0: setb %al; ret ⸩ ++ chainItems) (kr ⸨prog| movl $0, %eax; ret ⸩)))
   expect "a call of g whose caller returns at once: flags dead at g's ret"
     (yields "xorl %eax, %eax" (fns (kr ⸨prog| cmpq %rsi, %rdx; call g; ret ⸩)
       (kr ⸨prog| movl $0, %eax; ret ⸩)))

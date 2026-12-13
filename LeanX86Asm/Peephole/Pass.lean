@@ -229,8 +229,8 @@ bound under another name to an interior label, which the analysis does not see; 
 that call not observing the returned flags (checked for the program's own calls, which clear
 every region otherwise, and precondition 6 for callers elsewhere). For the program's own calls
 the analysis checks the returned flags with the planner's liveness (`refineAbiRet`, a fixed
-point, so a `call g; ret` in a private helper clears `g`), with an ABI callee after a `call` of
-which flags are live treated as forwarding them (`dropForwarding`). A `ret` to a pushed value is
+point, so a `call g; ret` in a private helper clears `g`), in which the flags live after a
+`call`, even of an ABI callee, are live before it (`livenessPass`: the callee may return them). A `ret` to a pushed value is
 detected only as a defensive check of the second precondition.
 Every other `call` and `ret` keeps every flag live.
 -/
@@ -671,31 +671,18 @@ def liveAfterCalls (cfg : Config) (items : List (Item x86_64)) : List Label :=
       | none => none
     | _ => none
 
-/-- The ABI callees of `cfg` with a `call` in the chunk after which some flag is live are
-dropped, until none is (`fuel`: one more than the callees; each round drops at least one).
-Those flags may be the callee's returned flags, and the callee may have forwarded them from
-before the `call` (`h: ret`, or a function the linker binds the name to), so the `call` of a
-dropped callee observes every flag (`stopLive`): what is live after it is live before it. -/
-def dropForwarding (items : List (Item x86_64)) : Nat → Config → Config
-  | 0, cfg => { cfg with abiCallees := [] }
-  | fuel + 1, cfg =>
-    let live := liveAfterCalls cfg items
-    if cfg.abiCallees.any live.contains then
-      dropForwarding items fuel { cfg with abiCallees := cfg.abiCallees.filter (!live.contains ·) }
-    else cfg
-
 /-- A chunk's configuration: the user's, with the ABI's dead flags at its `call`s and `ret`s:
-the `abiCallee` targets of its `call`s, but not those after a `call` of which a flag is live
-(`dropForwarding`). Refinement (`refineAbiRet`) and optimisation use this one configuration. -/
+the `abiCallee` targets of its `call`s. Refinement (`refineAbiRet`) and optimisation use this one
+configuration, and the planner's liveness, in which the flags live after a `call` are live
+before it (`livenessPass`: an ABI callee may return the flags it was called with). -/
 def chunkConfig (an : Analysis) (cfg : Config) (abiRet : Bool) (items : List (Item x86_64)) :
     Config :=
-  let base := { cfg with
+  { cfg with
     abiRet := cfg.abiFlags && abiRet
-    abiCallees := if !cfg.abiFlags then [] else
-      (chunkProgram items).filterMap fun d => match d with
+    abiCallees := if !cfg.abiFlags then {} else
+      Std.HashSet.ofList <| (chunkProgram items).filterMap fun d => match d with
         | .instr i => (callTarget? i).filter an.abiCallee
         | _ => none }
-  dropForwarding items (base.abiCallees.length + 1) base
 
 /-- The chunks of a code region's items, cut as `optimiseItems` cuts them (`acc`: the current
 chunk, reversed). -/

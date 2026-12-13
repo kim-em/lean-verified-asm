@@ -43,7 +43,12 @@ def livenessPass (cfg : Config) (a : Array Directive) (kinds : Array Kind) (idx 
       | .run i => get live (k + 1) \ i.writes
       | .jcc cc l => Flags.ofCond cc ∪ get live (k + 1) ∪ get live (idx l)
       | .jmp l => get live (idx l)
-      | .stop => stopLive cfg (a.getD k (.label ""))
+      -- At a `call`, what is live after it is live before it as well: the callee, even an ABI
+      -- callee (`Config.abiCallees`, whose `call` observes no flags), may return the flags it
+      -- was called with (`h: ret`). More than `stopLive`, which `Plan.ok` accepts.
+      | .stop => match a.getD k (.label "") with
+        | d@(.instr (.regular _ _ (.call _ _) _)) => stopLive cfg d ∪ get live (k + 1)
+        | d => stopLive cfg d
     live := live.set! k v
   return live
 

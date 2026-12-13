@@ -51,13 +51,17 @@ structure Config where
   /-- Use the System V ABI's rule for the status flags (`Peephole.optimiseProgram` turns it into
   `abiCallees` and `abiRet` for each chunk; see the module documentation). -/
   abiFlags : Bool := true
-  /-- The callees at whose `call` the status flags are dead. -/
-  abiCallees : List Label := []
+  /-- The callees at whose `call` the status flags are dead (a hash set: a chunk may call many). -/
+  abiCallees : Std.HashSet Label := {}
   /-- The status flags are dead at every `ret`. -/
   abiRet : Bool := false
   /-- Also apply the size rules (`add $1`/`sub $1` to `inc`/`dec`). -/
   size : Bool := false
-  deriving Repr, Inhabited, DecidableEq
+  deriving Inhabited
+
+instance : Repr Config where
+  reprPrec c _ := .text s!"\{ abiFlags := {c.abiFlags}, abiCallees := {c.abiCallees.toList}, \
+    abiRet := {c.abiRet}, size := {c.size} }"
 
 /-! ## Kinds -/
 
