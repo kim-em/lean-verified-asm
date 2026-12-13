@@ -1,22 +1,30 @@
 #!/usr/bin/env bash
 # Every tracked (and untracked, non-ignored) .lean file starts with the copyright and
-# licence header, LICENSE is the Apache License 2.0, and NOTICE names the same holder.
-# Exit 1 if anything is missing.
+# licence header, LICENSE is exactly the Apache License 2.0 text, and NOTICE names the
+# same holder. Exit 1 if anything is missing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 holder='Copyright (c) 2026 Lean FRO, LLC'
 licence='Released under the Apache License 2.0; see LICENSE.'
+# SHA-256 of https://www.apache.org/licenses/LICENSE-2.0.txt
+apache_sha256='cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'
 bad=0
-while IFS= read -r f; do
-  if [ "$(sed -n 2p "$f")" != "$holder. All rights reserved." ]; then
+list=$(mktemp); trap 'rm -f "$list"' EXIT
+git ls-files -z --cached --others --exclude-standard -- '*.lean' > "$list" ||
+  { echo "check-headers: git ls-files failed"; exit 1; }
+count=0
+while IFS= read -r -d '' f; do
+  count=$((count + 1))
+  if [ "$(sed -n 2p -- "$f")" != "$holder. All rights reserved." ]; then
     echo "check-headers: $f: line 2 is not \"$holder. All rights reserved.\""; bad=1
   fi
-  if [ "$(sed -n 3p "$f")" != "$licence" ]; then
+  if [ "$(sed -n 3p -- "$f")" != "$licence" ]; then
     echo "check-headers: $f: line 3 is not \"$licence\""; bad=1
   fi
-done < <(git ls-files --cached --others --exclude-standard '*.lean')
-grep -qF 'Version 2.0, January 2004' LICENSE && grep -qF 'END OF TERMS AND CONDITIONS' LICENSE ||
-  { echo "check-headers: LICENSE is not the Apache License 2.0"; bad=1; }
+done < "$list"
+[ "$count" -gt 0 ] || { echo "check-headers: no .lean files found"; bad=1; }
+[ "$(sha256sum < LICENSE | cut -d' ' -f1)" = "$apache_sha256" ] ||
+  { echo "check-headers: LICENSE is not exactly the Apache License 2.0 text"; bad=1; }
 grep -qxF "$holder" NOTICE || { echo "check-headers: NOTICE does not contain \"$holder\""; bad=1; }
-[ $bad -eq 0 ] && echo "check-headers: ok"
+[ $bad -eq 0 ] && echo "check-headers: ok ($count .lean files)"
 exit $bad
