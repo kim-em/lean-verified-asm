@@ -14,7 +14,7 @@ import X86Float.Theory.ToIntBasic
 
 open Kraken (WellFormedLayout Labels label! label?_eq_some_addrOf)
 open Kraken.X64.Parser
-open LeanX86Asm.Feasibility.ConstPool (get512_set512_ne get512_set512_self replaceLow_512)
+open LeanX86Asm.Feasibility.ConstPool (LegacyXmm get512_set512_ne get512_set512_self replaceLow_512)
 
 @[expose] public section
 
@@ -30,6 +30,10 @@ process start.
 * `addsd %xmm{x}, %xmm{d}`, `addsd .LC0(%rip), %xmm{d}` and `addss %xmm{x}, %xmm{d}`: the low
   lane of `%xmm{d}` becomes the sum (`X86Float.F64.add` / `X86Float.F32.add` of the two low
   lanes), the rest of `%xmm{d}` (and, legacy encoding, of `%zmm{d}`) is unchanged.
+  The public statements (`addsdReg_correct`, `addssReg_correct`, `addsdPool_correct`) range
+  over `%xmm0`–`%xmm15` (`ConstPool.LegacyXmm`), the registers the legacy encoding can name
+  (the lowering refuses `%xmm16`–`%xmm31`); the `…At` forms over Kraken's `RegMm` are the
+  proofs.
 * `cvttsd2si %xmm0, %eax`: when the C conversion `(int32_t) d` is defined
   (`X86Float.C.Double.toInt32? d = some n`), `%eax` holds `n` and bits 63:32 of `%rax` are zero.
 -/
@@ -88,15 +92,15 @@ theorem setLegacyLow (z : RegZmms) (d : RegMm) {m : Nat} (v : BitVec m) :
 /-! ## `addsd` and `addss` -/
 
 /-- `addsd %xmm{x}, %xmm{d}`. -/
-def addsdReg (d x : RegMm) : Program := ⸨prog|
+def addsdRegAt (d x : RegMm) : Program := ⸨prog|
   addsd %❰AvxReg.xmm x❱, %❰AvxReg.xmm d❱
 ⸩
 
 /-- `addsd %xmm{x}, %xmm{d}` puts the binary64 sum of the two low lanes in bits 63:0 of
 `%xmm{d}`; bits 511:64 of `%zmm{d}`, every other vector register, the general-purpose registers,
 the flags and memory are unchanged. -/
-theorem addsdReg_correct (d x : RegMm) [WellFormedLayout (addsdReg d x)] :
-    FragmentSpec (addsdReg d x) (fun _ => True)
+theorem addsdRegAt_correct (d x : RegMm) [WellFormedLayout (addsdRegAt d x)] :
+    FragmentSpec (addsdRegAt d x) (fun _ => True)
       (fun s s' =>
         (s'.zmms.get512 d).extractLsb' 0 64 =
           X86Float.F64.add ((s.zmms.get512 d).extractLsb' 0 64) ((s.zmms.get512 x).extractLsb' 0 64) ∧
@@ -106,7 +110,7 @@ theorem addsdReg_correct (d x : RegMm) [WellFormedLayout (addsdReg d x)] :
         s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) := by
   intro s _
   refine eventually_weaken _
-    (fun st => st.pc = (addsdReg d x).toExecutable.addrOf (addsdReg d x).length ∧
+    (fun st => st.pc = (addsdRegAt d x).toExecutable.addrOf (addsdRegAt d x).length ∧
       st.data = s.setAvxLegacyReg (.xmm d) ((s.zmms.get (.xmm d)).replaceLow
         (X86Float.F64.add ((s.zmms.get (.xmm d)).take 64) ((s.zmms.get (.xmm x)).take 64)))) _ _ ?_ ?_
   · rintro ⟨_, _⟩ ⟨hpc, rfl⟩
@@ -115,8 +119,8 @@ theorem addsdReg_correct (d x : RegMm) [WellFormedLayout (addsdReg d x)] :
     · rw [legacyLow_lo _ _ (by decide), take_get_xmm _ _ _ (by decide),
         take_get_xmm _ _ _ (by decide)]
     · simp
-  change Eventually (step1 (addsdReg d x).toExecutable) _
-    ⟨s, (addsdReg d x).toExecutable.startAddr⟩
+  change Eventually (step1 (addsdRegAt d x).toExecutable) _
+    ⟨s, (addsdRegAt d x).toExecutable.startAddr⟩
   rw [← Kraken.Executable.addrOf_zero]
   sym =>
   kstep
@@ -124,14 +128,14 @@ theorem addsdReg_correct (d x : RegMm) [WellFormedLayout (addsdReg d x)] :
   exact .done _ ⟨rfl, rfl⟩
 
 /-- `addss %xmm{x}, %xmm{d}`. -/
-def addssReg (d x : RegMm) : Program := ⸨prog|
+def addssRegAt (d x : RegMm) : Program := ⸨prog|
   addss %❰AvxReg.xmm x❱, %❰AvxReg.xmm d❱
 ⸩
 
 /-- `addss %xmm{x}, %xmm{d}` puts the binary32 sum of the two low lanes in bits 31:0 of
 `%xmm{d}`; bits 511:32 of `%zmm{d}` and everything else are unchanged. -/
-theorem addssReg_correct (d x : RegMm) [WellFormedLayout (addssReg d x)] :
-    FragmentSpec (addssReg d x) (fun _ => True)
+theorem addssRegAt_correct (d x : RegMm) [WellFormedLayout (addssRegAt d x)] :
+    FragmentSpec (addssRegAt d x) (fun _ => True)
       (fun s s' =>
         (s'.zmms.get512 d).extractLsb' 0 32 =
           X86Float.F32.add ((s.zmms.get512 d).extractLsb' 0 32) ((s.zmms.get512 x).extractLsb' 0 32) ∧
@@ -141,7 +145,7 @@ theorem addssReg_correct (d x : RegMm) [WellFormedLayout (addssReg d x)] :
         s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) := by
   intro s _
   refine eventually_weaken _
-    (fun st => st.pc = (addssReg d x).toExecutable.addrOf (addssReg d x).length ∧
+    (fun st => st.pc = (addssRegAt d x).toExecutable.addrOf (addssRegAt d x).length ∧
       st.data = s.setAvxLegacyReg (.xmm d) ((s.zmms.get (.xmm d)).replaceLow
         (X86Float.F32.add ((s.zmms.get (.xmm d)).take 32) ((s.zmms.get (.xmm x)).take 32)))) _ _ ?_ ?_
   · rintro ⟨_, _⟩ ⟨hpc, rfl⟩
@@ -150,8 +154,8 @@ theorem addssReg_correct (d x : RegMm) [WellFormedLayout (addssReg d x)] :
     · rw [legacyLow_lo _ _ (by decide), take_get_xmm _ _ _ (by decide),
         take_get_xmm _ _ _ (by decide)]
     · simp
-  change Eventually (step1 (addssReg d x).toExecutable) _
-    ⟨s, (addssReg d x).toExecutable.startAddr⟩
+  change Eventually (step1 (addssRegAt d x).toExecutable) _
+    ⟨s, (addssRegAt d x).toExecutable.startAddr⟩
   rw [← Kraken.Executable.addrOf_zero]
   sym =>
   kstep
@@ -159,7 +163,7 @@ theorem addssReg_correct (d x : RegMm) [WellFormedLayout (addssReg d x)] :
   exact .done _ ⟨rfl, rfl⟩
 
 /-- `addsd .LC0(%rip), %xmm{d}` with the constant `c` in a one-entry pool. -/
-def addsdPool (d : RegMm) (c : Int64) : Program := ⸨prog|
+def addsdPoolAt (d : RegMm) (c : Int64) : Program := ⸨prog|
 start:
   addsd .LC0(%rip), %❰AvxReg.xmm d❱
   jmp done
@@ -172,10 +176,10 @@ done:
 constant in bits 63:0 of `%xmm{d}`; bits 511:64 of `%zmm{d}` and everything else are unchanged.
 The pool's bytes being in memory at the label's address is a hypothesis, as in
 `ConstPool.constLoad_correct`. -/
-theorem addsdPool_correct (d : RegMm) (c : Int64)
-    [WellFormedLayout (addsdPool d c)] (R : DataMem → Prop) :
-    FragmentSpec (addsdPool d c)
-      (fun s => let := (addsdPool d c).toExecutable.labels
+theorem addsdPoolAt_correct (d : RegMm) (c : Int64)
+    [WellFormedLayout (addsdPoolAt d c)] (R : DataMem → Prop) :
+    FragmentSpec (addsdPoolAt d c)
+      (fun s => let := (addsdPoolAt d c).toExecutable.labels
         s.dmem =⋆ Eq ((Int.toBytes 8 c.toInt).At (label! ".LC0").toBitVec) ⋆ R)
       (fun s s' =>
         (s'.zmms.get512 d).extractLsb' 0 64 =
@@ -186,7 +190,7 @@ theorem addsdPool_correct (d : RegMm) (c : Int64)
         s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) := by
   intro s h_mem
   refine eventually_weaken _
-    (fun st => st.pc = (addsdPool d c).toExecutable.addrOf (addsdPool d c).length ∧
+    (fun st => st.pc = (addsdPoolAt d c).toExecutable.addrOf (addsdPoolAt d c).length ∧
       st.data = s.setAvxLegacyReg (.xmm d) ((s.zmms.get (.xmm d)).replaceLow
         (X86Float.F64.add ((s.zmms.get (.xmm d)).take 64) c.toBitVec))) _ _ ?_ ?_
   · rintro ⟨_, _⟩ ⟨hpc, rfl⟩
@@ -198,8 +202,8 @@ theorem addsdPool_correct (d : RegMm) (c : Int64)
       (BitVec.ofInt 64 X.toInt + BitVec.ofInt 64 0 + BitVec.ofInt 64 (Y - X).toInt).setWidth 64 =
         Y.toBitVec := by
     grind
-  change Eventually (step1 (addsdPool d c).toExecutable) _
-    ⟨s, (addsdPool d c).toExecutable.startAddr⟩
+  change Eventually (step1 (addsdPoolAt d c).toExecutable) _
+    ⟨s, (addsdPoolAt d c).toExecutable.startAddr⟩
   rw [← Kraken.Executable.addrOf_zero]
   sym =>
   kstep
@@ -207,7 +211,7 @@ theorem addsdPool_correct (d : RegMm) (c : Int64)
     tactic =>
       dsimp only [AddressSize.address_size, Width.bits]
       rw [h_addr, ← Labels.label!_of_label?
-        (label?_eq_some_addrOf (p := addsdPool d c) (lbl := ".LC0") rfl)]
+        (label?_eq_some_addrOf (p := addsdPoolAt d c) (lbl := ".LC0") rfl)]
       exact h_mem
   case h_len => exact Int.toBytes_length 8 _
   kstep
@@ -261,5 +265,63 @@ theorem cvttsd2siXmm0Eax_correct (n : Int32) [WellFormedLayout cvttsd2siXmm0Eax]
     rw [← hc, BitVec.ofNat_toNat]
     congr 1
   simp only [Width.cvttsd2si, hc']
+
+/-! ## The public statements, over `%xmm0`–`%xmm15` -/
+
+/-- `addsd %xmm{x}, %xmm{d}`, `d` and `x` in `%xmm0`–`%xmm15`. -/
+def addsdReg (d x : LegacyXmm) : Program := addsdRegAt d.1 x.1
+
+/-- `addsdReg` puts the binary64 sum of the two low lanes in bits 63:0 of `%xmm{d}`; bits
+511:64 of `%zmm{d}`, every other vector register, the general-purpose registers, the flags and
+memory are unchanged. -/
+theorem addsdReg_correct (d x : LegacyXmm) [l : WellFormedLayout (addsdReg d x)] :
+    FragmentSpec (addsdReg d x) (fun _ => True)
+      (fun s s' =>
+        (s'.zmms.get512 d.1).extractLsb' 0 64 =
+          X86Float.F64.add ((s.zmms.get512 d.1).extractLsb' 0 64)
+            ((s.zmms.get512 x.1).extractLsb' 0 64) ∧
+        (s'.zmms.get512 d.1).extractLsb' 64 448 = (s.zmms.get512 d.1).extractLsb' 64 448 ∧
+        (∀ r', r' ≠ d.1 → s'.zmms.get512 r' = s.zmms.get512 r') ∧
+        s'.regs = s.regs ∧ s'.status = s.status ∧ s'.df = s.df ∧
+        s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) :=
+  @addsdRegAt_correct d.1 x.1 l
+
+/-- `addss %xmm{x}, %xmm{d}`, `d` and `x` in `%xmm0`–`%xmm15`. -/
+def addssReg (d x : LegacyXmm) : Program := addssRegAt d.1 x.1
+
+/-- `addssReg` puts the binary32 sum of the two low lanes in bits 31:0 of `%xmm{d}`; bits
+511:32 of `%zmm{d}` and everything else are unchanged. -/
+theorem addssReg_correct (d x : LegacyXmm) [l : WellFormedLayout (addssReg d x)] :
+    FragmentSpec (addssReg d x) (fun _ => True)
+      (fun s s' =>
+        (s'.zmms.get512 d.1).extractLsb' 0 32 =
+          X86Float.F32.add ((s.zmms.get512 d.1).extractLsb' 0 32)
+            ((s.zmms.get512 x.1).extractLsb' 0 32) ∧
+        (s'.zmms.get512 d.1).extractLsb' 32 480 = (s.zmms.get512 d.1).extractLsb' 32 480 ∧
+        (∀ r', r' ≠ d.1 → s'.zmms.get512 r' = s.zmms.get512 r') ∧
+        s'.regs = s.regs ∧ s'.status = s.status ∧ s'.df = s.df ∧
+        s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) :=
+  @addssRegAt_correct d.1 x.1 l
+
+/-- `addsd .LC0(%rip), %xmm{d}`, `d` in `%xmm0`–`%xmm15`, with the constant `c` in a one-entry
+pool. -/
+def addsdPool (d : LegacyXmm) (c : Int64) : Program := addsdPoolAt d.1 c
+
+/-- `addsdPool` puts the binary64 sum of the low lane of `%xmm{d}` and the pool constant in bits
+63:0 of `%xmm{d}`; bits 511:64 of `%zmm{d}` and everything else are unchanged. The pool's bytes
+being in memory at the label's address is a hypothesis, as in `ConstPool.constLoad_correct`. -/
+theorem addsdPool_correct (d : LegacyXmm) (c : Int64)
+    [l : WellFormedLayout (addsdPool d c)] (R : DataMem → Prop) :
+    FragmentSpec (addsdPool d c)
+      (fun s => let := (addsdPool d c).toExecutable.labels
+        s.dmem =⋆ Eq ((Int.toBytes 8 c.toInt).At (label! ".LC0").toBitVec) ⋆ R)
+      (fun s s' =>
+        (s'.zmms.get512 d.1).extractLsb' 0 64 =
+          X86Float.F64.add ((s.zmms.get512 d.1).extractLsb' 0 64) c.toBitVec ∧
+        (s'.zmms.get512 d.1).extractLsb' 64 448 = (s.zmms.get512 d.1).extractLsb' 64 448 ∧
+        (∀ r', r' ≠ d.1 → s'.zmms.get512 r' = s.zmms.get512 r') ∧
+        s'.regs = s.regs ∧ s'.status = s.status ∧ s'.df = s.df ∧
+        s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) :=
+  @addsdPoolAt_correct d.1 c l R
 
 end LeanX86Asm.Feasibility.Float

@@ -24,8 +24,8 @@
   - **Proved:** `encode_resolve_decode` covers them: `sse_opP` and `inv_sseOp` with the
     `F3`/`F2` prefix, and `inv_cvtsi2s`, `inv_cvtts2si` (`Decode/Inverse/Sse.lean`);
     `encodeBody_inverse` splits on 69 arms. `LeanX86Asm.Feasibility.Float`: `addsd` (register
-    and constant-pool source) and `addss` put the lean-x86-float sum in the low lane and keep
-    the rest of the register; `cvttsd2si %xmm0, %eax` gives `n`, with bits 63:32 of `%rax`
+    and constant-pool source) and `addss`, over `%xmm0`–`%xmm15` (`ConstPool.LegacyXmm`), put
+    the lean-x86-float sum in the low lane and keep the rest of the register; `cvttsd2si %xmm0, %eax` gives `n`, with bits 63:32 of `%rax`
     zero, when the C conversion `(int32_t) d` is defined with value `n`. These hold in the
     default floating-point environment only (MXCSR is not modelled).
   - **Tested:** the encoding oracle (about 5250 of ~24k quick instances; 1,285,075 instances
