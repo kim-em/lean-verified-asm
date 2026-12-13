@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Call.Varargs
 import Kraken.X64.PrintATT
@@ -87,6 +87,9 @@ def classCases : List (String × CType × List ArgClass) :=
       .field .float], [memory]),
     ("float,float[0][1],float", s [.field .float, .field (.array (.array .float 1) 0),
       .field .float], [sse]),
+    -- Zero-stride elements all count: three `int[0]` at byte 4 make the eightbyte INTEGER.
+    ("float,int[3][0],float", s [.field .float, .field (.array (.array .int 0) 3),
+      .field .float], [integer]),
     -- Arrays of empty structures add nothing, however long.
     ("{}[10000000],int", s [.field (.array (s []) 10000000), .field .int], [integer]),
     -- Unnamed bit-fields count (GccRule.unnamedBitfield).
@@ -205,14 +208,101 @@ def run : StateT (Array String) IO Unit := do
     (rules [Layout.struct [.field .int, .flexible .double]] == [.flexibleArrayMember])
   let a16 := Layout.struct [.field .float] (minAlign := 16)
   check "gccRules: union with an over-aligned member"
-    (rules [Layout.union [.field a16, .field (.array .float 3)]] == [.unionOverAlignedMember])
+    (rules [Layout.union [.field a16, .field (.array .float 3)]] ==
+      [.unionOverAlignedMember, .unionPaddingOverlap])
   check "gccRules: union of plain members"
     (rules [Layout.union [.field .float, .field (.array .float 3)]] == [])
+  -- Padding of one union member under data of another (each loses bytes with Clang 15).
+  let fd := Layout.struct [.field .float, .field .double]
+  let df := Layout.struct [.field .double, .field .float]
+  let f4 := CType.array .float 4
+  let pad (t : CType) := rules [t] == [.unionPaddingOverlap]
+  check "gccRules: union padding overlap" <|
+    pad (Layout.union [.field fd, .field f4]) && pad (Layout.union [.field f4, .field fd]) &&
+    pad (Layout.union [.field df, .field f4]) &&
+    pad (Layout.union [.field fd, .field (Layout.struct [.field .float, .field .float])]) &&
+    pad (Layout.union [.field fd, .field (.array (Layout.struct [.field .double]) 2)]) &&
+    pad (Layout.union [.field (Layout.struct [.field (Layout.struct [.field .float]),
+      .field .double]), .field f4]) &&
+    pad (Layout.union [.field (Layout.union [.field fd]), .field f4]) &&
+    pad (Layout.struct [.field (Layout.union [.field fd, .field f4])]) &&
+    pad (Layout.union [.field (.array fd 1), .field f4])
+  -- No padding under data: members without padding, or smaller than the union.
+  check "gccRules: union without padding overlap" <|
+    rules [Layout.union [.field (Layout.struct [.field .float]), .field .double]] == [] &&
+    rules [Layout.union [.field .float, .field (.array .float 2)]] == [] &&
+    rules [Layout.union [.field (Layout.struct [.field .complexFloat, .field .float]),
+      .field f4]] == [] &&
+    rules [Layout.union [.field fd]] == []
+  -- Only overlaps in SSE eightbytes passed or returned in registers count: Clang passes
+  -- INTEGER eightbytes whole, and both compilers copy a union passed in memory.
+  let il := Layout.union [.field (Layout.struct [.field .int, .field .long]),
+    .field (.array .long 2)]
+  let ufd := Layout.union [.field fd, .field f4]
+  check "gccRules: union padding overlap outside SSE registers" <|
+    rules [il] == [] && (classify ⟨some il, [], false⟩).gccRules == [] &&
+      rules (List.replicate 8 .double ++ [ufd]) == [] &&
+      rules (List.replicate 7 .double ++ [ufd]) == [] &&
+      rules (List.replicate 6 .double ++ [ufd]) == [.unionPaddingOverlap] &&
+      (classify ⟨some ufd, [], false⟩).gccRules == [.unionPaddingOverlap] &&
+      -- An overlap in the INTEGER eightbyte of an INTEGER/SSE union doesn't count; one in
+      -- its SSE eightbyte does.
+      rules [Layout.union [.field (Layout.struct [.field .char, .field .int, .field .double]),
+        .field (Layout.struct [.field .long, .field .double])]] == [] &&
+      rules [Layout.union [.field (Layout.struct [.field .long, .field .float]),
+        .field (Layout.struct [.field .long, .field (.array .float 2)])]] ==
+        [.unionPaddingOverlap]
+  -- A zero-length array contributes no bytes: its element's mask is never built. The union is
+  -- SSE, so `unionPaddingInSse` reaches `dataMask`; a 2^24-byte element would make the mask
+  -- far too big to build if the `n = 0` guard were missing.
+  -- The element size is read at run time so the compiler can't evaluate the check early, and
+  -- the check runs in a task with a 10 s budget so a missing guard fails promptly.
+  let bigN := 16777216 + (← IO.monoMsNow) % 1
+  let cheap := Task.spawn fun _ =>
+    CType.dataMask (.array (.array .char bigN) 0) == 0 &&
+      rules [Layout.union [.field (.array (.array .char bigN) 0), .field .float]] ==
+        [.zeroLengthArray]
+  let budget ← IO.asTask (IO.sleep 10000)
+  match ← IO.waitAny [cheap.map Sum.inl, budget.map Sum.inr] with
+  | .inl ok => check "gccRules: zero-length array of a huge element is cheap" ok
+  | .inr _ =>
+    IO.eprintln "FAIL: gccRules: zero-length array of a huge element is cheap (over 10 s)"
+    IO.Process.exit 1
+  check "gccRules: _Float128 before an SSE fit decision" <|
+    let dd := Layout.struct [.field .double, .field .double]
+    rules ([.float128] ++ List.replicate 6 .double ++ [dd, .double]) == [.float128SseCount] &&
+      -- With room for the struct either way, no difference.
+      rules ([.float128] ++ List.replicate 4 .double ++ [dd, .double]) == [] &&
+      -- Without the _Float128, nothing to tag.
+      rules (List.replicate 7 .double ++ [dd, .double]) == [] &&
+      -- Other two-register arguments: a mixed INTEGER/SSE struct and `_Complex double`.
+      rules ([.float128] ++ List.replicate 7 .double ++
+        [Layout.struct [.field .long, .field .double], .double]) == [.float128SseCount] &&
+      rules ([.float128] ++ List.replicate 6 .double ++ [.complexDouble, .double]) ==
+        [.float128SseCount] &&
+      -- Single-register arguments spill alike under both compilers (probed).
+      rules ([.float128] ++ List.replicate 8 .double) == [] &&
+      rules ([.float128] ++ List.replicate 7 .double ++
+        [Layout.struct [.field .double], .double]) == [] &&
+      rules ([.float128] ++ List.replicate 7 .double ++ [.float128, .double]) == []
   check "gccRules: _Float128 in an aggregate"
     (rules [Layout.struct [.field .float128], .float128] == [.float128InAggregate])
+  check "gccRules: unnamed _Float128 in a register" <|
+    (classify ⟨none, [.int], true⟩ [.int, .float128]).gccRules == [.float128VarArg] &&
+      -- On the stack (all eight SSE registers taken), both compilers read the overflow area.
+      (classify ⟨none, [.int], true⟩ (List.replicate 8 .double ++ [.float128])).gccRules == [] &&
+      -- Named: not affected.
+      (classify ⟨none, [.int, .float128], true⟩ []).gccRules == []
   check "gccRules: __int128 on the stack"
     (rules (List.replicate 5 .long ++ [.int128, .long]) == [.int128OnStack] &&
-      rules (List.replicate 4 .long ++ [.int128, .long]) == [])
+      rules (List.replicate 4 .long ++ [.int128, .long]) == [] &&
+      -- No INTEGER register left and no padding: GCC and Clang agree.
+      rules (List.replicate 6 .long ++ [.int128, .long]) == [] &&
+      -- Padded to 16 (Clang 15 aligns it to 8).
+      rules (List.replicate 6 .long ++ [.int, .int128]) == [.int128OnStack] &&
+      -- The hidden return pointer counts.
+      (classify ⟨some big, List.replicate 4 .long ++ [.int128, .long], false⟩).gccRules ==
+        [.int128OnStack])
   -- The size cutoff comes before the scan: a 64 KiB buffer member is classified at once.
   let buf := Layout.struct [.field (.array .char 65536), .field .long]
   check "large buffer" ((classifyType buf).length == 8193 && (classifyType buf).all (· == .memory))

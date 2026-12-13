@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
@@ -21,8 +21,11 @@ are branch targets, so this is a separate check, which a backend runs with the l
 the fragments it emitted:
 
 `Program.checkLandingPads p pads` reports `missingLandingPad l` for each `l ∈ pads` that is not
-defined in a code section of `p` with an `endbr64` instruction as the next item that occupies
-bytes: only labels, CFI, `.loc`, empty data and `.p2align 0` may come between (any other
+defined in an allocated code section of `p` (input section flags `exec` and `alloc`: a
+conservative policy, not a guarantee about the final mapping; a non-allocated section is
+normally in no load segment, though a linker script could collect it into an executable
+output section) with an `endbr64`
+instruction as the next item that occupies bytes: only labels, CFI, `.loc`, empty data and `.p2align 0` may come between (any other
 alignment could pad with no-ops before the `endbr64`). The `endbr64` must be in the same
 `Section` entry as the label. The error's position is the label's, or section 0 for a label
 that is not defined. A `lock endbr64` is not a landing pad (GNU `as` rejects it, and `lock` on
@@ -70,11 +73,12 @@ def sectionPads (items : List (Item x86_64)) : List (Kraken.Label × Nat × Bool
   out
 
 /-- Every label's first definition in `p`: its section and item index, and whether it is a
-landing pad (in a code section, followed past zero-size items by `endbr64`). -/
+landing pad (in an allocated code section, followed past zero-size items by `endbr64`). -/
 def Program.padIndex (p : Program x86_64) : Std.HashMap Kraken.Label (Nat × Nat × Bool) :=
   p.sections.zipIdx.foldl (init := {}) fun m (sec, si) =>
     (sectionPads sec.items).foldl (init := m) fun m (l, ii, pad) =>
-      if m.contains l then m else m.insert l (si, ii, sec.name.isCode && pad)
+      if m.contains l then m else
+        m.insert l (si, ii, sec.name.isCode && sec.name.flags.alloc && pad)
 
 /-- Whether `l` is a landing pad of `p`. -/
 def Program.isLandingPad (p : Program x86_64) (l : Kraken.Label) : Bool :=

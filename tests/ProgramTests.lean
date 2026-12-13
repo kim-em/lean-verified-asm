@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Program.X86
 import LeanX86Asm.Program.Check
@@ -141,10 +141,10 @@ def jmpTo (l : String) : Item x86_64 :=
 #guard kinds [⟨.bss, [Item.int 1 1, Item.label ".L1", Item.zero 2, Item.align 2]⟩] [] ==
   [.itemInNobits]
 #guard kinds [⟨.data, [ret, Item.loc 1 1 1, Item.cfi .startproc, Item.cfi .endproc]⟩] [] ["f"] ==
-  [.instrOutsideCode, .locOutsideCode, .cfiOutsideCode, .cfiOutsideCode]
+  [.instrOutsideCode, .locOutsideCode, .cfiOutsideCode, .cfiOutsideCode, .locNotConsumed]
 #guard kinds [⟨.text, [Item.cfi .endproc, Item.cfi .startproc, Item.cfi .startproc,
     Item.loc 2 1 1]⟩] [] ["f"] ==
-  [.cfiUnbalanced, .cfiUnbalanced, .badLocFile 2, .cfiUnbalanced]
+  [.cfiUnbalanced, .cfiUnbalanced, .badLocFile 2, .cfiUnbalanced, .locNotConsumed]
 #guard kinds [⟨.data, [Item.kraken (.word 3 (.int64 0)), Item.kraken (.word 1 (.int64 256)),
     Item.kraken (.word 1 (.sub (.int64 0) (.int64 128))), Item.align 17]⟩] [] ==
   [.alignTooLarge 17, .form .wordShape, .wordOutOfRange 1 256]
@@ -297,7 +297,7 @@ def mov32 (a : AddrExpr) : Instr := .regular .W32 .W64 (.mov (.reg .rax) (.regOr
     ⟨.text, [Item.loc 1 (2 ^ 31) 0, Item.loc 1 1 (2 ^ 32), Item.loc 1 (2 ^ 31 - 1) (2 ^ 32 - 1)]⟩]
     [] ["a.c", "b\x00.c", ""] ==
   [.locOutsideCode, .badLocLine, .badLocLine, .badFileName "b\x00.c", .badFileName "",
-   .locConsumedOutsideCode]
+   .locConsumedOutsideCode, .locNotConsumed, .locNotConsumed, .locNotConsumed]
 #guard kinds [⟨.data, [Item.label "x"]⟩]
     [{ name := "x", definition := some (.atLabel (.bytes (2 ^ 64))) },
      { name := "c", type := .object, definition := some (.common (2 ^ 64) 8) },
@@ -400,16 +400,33 @@ def immOp (w : Width) (o : Operation w) : Instr := .regular .W64 w o false
   [.modifierField "dtpoff"]
 -- `lea` ignores segments; `as` warns about the override.
 #guard issues (op (.lea .rax fsRax)) == [.leaSegment]
-#guard X86.instrPltRefs (op (.call (.rel (after (.sym .plt "f"))) false)) == ["f"]
--- `@PLT` needs a global or weak symbol, undefined or of default visibility.
+#guard X86.instrPltRefs (op (.call (.rel (after (.sym .plt "f"))) false)) == [("f", false)]
+#guard X86.instrPltRefs (op (.jmp (.rel (after (.sym .plt "f"))) false)) == [("f", true)]
+def ripA (d : ConstExpr) : AddrExpr := { base := some .rip, idx := none, disp := after d }
+#guard X86.instrPltRefs (op (.jmp (.mem (ripA (.sym .plt "f"))) false)) == [("f", false)]
+-- `@PLT` needs a global or weak symbol; `as` 2.41 keeps `R_X86_64_PLT32` for every reference
+-- form except a direct `jmp` to a global (non-weak) symbol of non-default visibility in the
+-- jump's own section, which it resolves.
 def callPlt (f : String) : Item x86_64 := .instr (op (.call (.rel (after (.sym .plt f))) false))
-#guard kinds [⟨.text, [Item.label "l", Item.label "h", Item.label "g", callPlt "l", callPlt "h",
-    callPlt "g", callPlt "u", callPlt "uh"]⟩]
-    [{ name := "l", binding := .«local», type := .function, definition := some (.atLabel (.bytes 0)) },
-     { name := "h", visibility := .hidden, type := .function, definition := some (.atLabel (.bytes 0)) },
-     { name := "g", type := .function, definition := some (.atLabel (.bytes 0)) },
+def jmpPlt (f : String) : Item x86_64 := .instr (op (.jmp (.rel (after (.sym .plt f))) false))
+def leaPlt (f : String) : Item x86_64 := .instr (op (.lea .rax (ripA (.sym .plt f))))
+def fnAt (n : String) (b : Binding := .global) (v : Visibility := .default) : Symbol :=
+  { name := n, binding := b, visibility := v, type := .function, definition := some (.atLabel (.bytes 0)) }
+#guard kinds [⟨.text, [Item.label "l", Item.label "h", Item.label "p", Item.label "g", Item.label "w",
+    callPlt "l", callPlt "h", callPlt "p", callPlt "g", callPlt "u", callPlt "uh", leaPlt "h",
+    jmpPlt "g", jmpPlt "w", jmpPlt "u", jmpPlt "uh", jmpPlt "o"]⟩,
+    ⟨.custom ".text.o" SectionName.text.flags, [Item.label "o"]⟩]
+    [fnAt "l" .«local», fnAt "h" .global .hidden, fnAt "p" .global .«protected», fnAt "g",
+     fnAt "w" .weak .hidden, fnAt "o" .global .internal,
      { name := "u" }, { name := "uh", visibility := .hidden }] ==
-  [.pltTarget "l", .pltTarget "h"]
+  [.pltTarget "l"]
+-- The direct `jmp` forms `as` resolves: same section (any fragment), hidden/protected/internal.
+#guard kinds [⟨.text, [Item.label "h", jmpPlt "h", jmpPlt "p", jmpPlt "i"]⟩, ⟨.data, []⟩,
+    ⟨.text, [Item.label "p", Item.label "i"]⟩]
+    [fnAt "h" .global .hidden, fnAt "p" .global .«protected», fnAt "i" .global .internal] ==
+  [.pltTarget "h", .pltTarget "p", .pltTarget "i"]
+#guard kinds [⟨.text, [Item.label "l", jmpPlt "l", leaPlt "l"]⟩] [fnAt "l" .«local»] ==
+  [.pltTarget "l", .pltTarget "l"]
 -- A label difference is bounded by the labels' section, wherever the word is.
 #guard kinds [⟨.bss, [Item.label ".La", Item.zero 256, Item.label ".Lb"]⟩,
     ⟨.data, [Item.kraken (.word 1 (.sub (.label ".Lb") (.label ".La")))]⟩] [] == [.wordMayOverflow 1]
@@ -438,3 +455,60 @@ def callPlt (f : String) : Item x86_64 := .instr (op (.call (.rel (after (.sym .
     [{ name := "t", type := .tlsObject, definition := some (.atLabel (.bytes 4)) },
      { name := "u", type := .tlsObject }] ==
   [.plainTlsReference "t", .plainTlsReference "u", .plainTlsReference "t"]
+-- Each operand is classified on its own: `t@tpoff` in the immediate does not exempt the plain
+-- `t` in the displacement (`as` makes that an ordinary `R_X86_64_32S`).
+def tlsSym : Symbol := { name := "t", type := .tlsObject, definition := some (.atLabel (.bytes 8)) }
+def tdataT : Section x86_64 := ⟨.tdata, [Item.label "t", Item.zero 8, Item.label ".Lt2"]⟩
+def raxDisp (d : ConstExpr) : AddrExpr := { base := some (.reg .rax), idx := none, disp := d }
+#guard kinds [tdataT, ⟨.text, [Item.instr (op (.mov (.mem (raxDisp (.label "t"))) (.imm (.sym .tpoff "t"))))]⟩]
+    [tlsSym] == [.plainTlsReference "t"]
+#guard kinds [tdataT, ⟨.text, [Item.instr (op (.mov (.mem (raxDisp (.sym .tpoff "t"))) (.imm (.sym .tpoff "t"))))]⟩]
+    [tlsSym] == []
+#guard kinds [tdataT, ⟨.text, [Item.instr (op (.mov (.mem (raxDisp (.label "t")))
+      (.imm (.sub (.label ".Lt2") (.label "t")))))]⟩]
+    [tlsSym] == [.plainTlsReference "t"]
+#guard kinds [tdataT, ⟨.text, [Item.instr (op (.mov (.mem (raxDisp (.sym .dtpoff "t")))
+      (.imm (.sub (.label ".Lt2") (.label "t")))))]⟩]
+    [tlsSym] == []
+-- `@tpoff`/`@dtpoff` in a `lea` into a 16- or 32-bit register: not a signed field.
+#guard issues (.regular .W64 .W32 (.lea .eax (raxDisp (.sym .tpoff "t"))) false) == [.modifierField "tpoff"]
+#guard issues (.regular .W64 .W16 (.lea .ax (raxDisp (.sym .dtpoff "t"))) false) == [.modifierField "dtpoff"]
+#guard issues (.regular .W64 .W32 (.lea .eax { base := none, idx := none, disp := .sym .tpoff "t" }) false) ==
+  [.modifierField "tpoff"]
+#guard issues (op (.lea .rax (raxDisp (.sym .tpoff "t")))) == []
+#guard issues (op (.lea .rax (raxDisp (.sym .dtpoff "t")))) == []
+-- PC-relative modifiers in a narrow `lea` are accepted.
+#guard issues (.regular .W64 .W32 (.lea .eax (ripA (.sym .gottpoff "t"))) false) == []
+-- `@gottpoff`/`@tlsld` only where the linker's TLS relaxations apply: not in SSE/AVX or
+-- VEX-encoded instructions. `@tlsgd`, `@GOTPCREL` and `@PLT` are accepted everywhere.
+def sseOp (o : AvxOperation .W128) : Instr := .avx .W64 .W128 o
+#guard issues (sseOp (.movdqu (.avx (.xmm .mm1)) (.mem (ripA (.sym .gottpoff "t"))))) ==
+  [.modifierInstr "gottpoff"]
+#guard issues (sseOp (.movIn .W64 (.xmm .mm1) (.mem (ripA (.sym .tlsld "t"))))) ==
+  [.modifierInstr "tlsld"]
+#guard issues (sseOp (.vpaddd (.avx (.xmm .mm1)) (.avx (.xmm .mm2)) (.mem (ripA (.sym .gottpoff "t"))))) ==
+  [.modifierInstr "gottpoff"]
+#guard issues (op (.rorx .rax (.mem (ripA (.sym .gottpoff "t"))) (.int64 1))) == [.modifierInstr "gottpoff"]
+#guard issues (op (.mulx .rax .rbx (.mem (ripA (.sym .tlsld "t"))))) == [.modifierInstr "tlsld"]
+#guard issues (op (.shlx .rax (.mem (ripA (.sym .gottpoff "t"))) .rbx)) == [.modifierInstr "gottpoff"]
+#guard issues (sseOp (.movdqu (.avx (.xmm .mm1)) (.mem (ripA (.sym .tlsgd "t"))))) == []
+#guard issues (sseOp (.movdqu (.avx (.xmm .mm1)) (.mem (ripA (.sym .got "g"))))) == []
+#guard issues (op (.rorx .rax (.mem (ripA (.sym .tlsgd "t"))) (.int64 1))) == []
+#guard issues (op (.mov (.reg .rax) (.regOrMem (.mem (ripA (.sym .gottpoff "t")))))) == []
+#guard issues (op (.adcx .rax (.mem (ripA (.sym .gottpoff "t"))))) == []
+#guard issues (op (.lea .rax (ripA (.sym .tlsld "t")))) == []
+-- Every `.loc` is consumed by an instruction: not superseded by another `.loc` (whose address,
+-- after padding or a section switch, would carry the row), and not after the last instruction.
+#guard kinds [⟨.text, [Item.loc 1 1 0, ret, Item.loc 1 2 0, ret]⟩] [] ["a.c"] == []
+#guard kinds [⟨.text, [ret, Item.loc 1 1 0, Item.align 4, Item.loc 1 2 0, ret]⟩] [] ["a.c"] ==
+  [.locNotConsumed]
+#guard kinds [⟨.text, [Item.loc 1 1 0]⟩, ⟨.custom ".text.b" SectionName.text.flags,
+    [ret, Item.loc 1 2 0, ret]⟩] [] ["a.c"] == []
+#guard kinds [⟨.text, [ret, Item.loc 1 1 0]⟩, ⟨.custom ".text.b" SectionName.text.flags,
+    [ret, Item.loc 1 2 0, ret]⟩] [] ["a.c"] == []
+#guard kinds [⟨.text, [Item.loc 1 1 0]⟩, ⟨.custom ".text.b" SectionName.text.flags,
+    [Item.loc 1 2 0, ret]⟩] [] ["a.c"] == [.locNotConsumed]
+#guard kinds [⟨.text, [ret, Item.loc 1 1 0]⟩] [] ["a.c"] == [.locNotConsumed]
+-- Line 0 emits no row (`as` drops `.loc 1 0 9` even before an instruction in `.text`).
+#guard kinds [⟨.text, [Item.loc 1 1 0, ret, Item.loc 1 0 9, ret, Item.loc 1 2 0, ret]⟩] [] ["a.c"] ==
+  [.badLocLine]

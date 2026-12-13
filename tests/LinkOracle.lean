@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LinkSample
 import LeanX86Asm.Link.Relocs
@@ -15,7 +15,14 @@ TLS (`iePic`), and the negative samples, into a directory. `tests/link-oracle.sh
 linked against it, which interposes its global symbols; the same for the initial-exec library,
 whose `R_X86_64_TPOFF64` GOT relocations must survive linking, so the harness reads
 loader-filled offsets), checks with `readelf -d` that no output has `TEXTREL`, runs the
-harnesses (every access must agree with C), and checks that each
+harnesses (every access must agree with C). Two assembler fixtures: folded `bt` immediates
+(`btFixtures`, which `as` must accept or reject as listed), and the return address after a GOT
+call that `ld` relaxes (`retAddr`: with `ld`'s default `-z call-nop=prefix-addr` it is the
+call's successor; the script also checks that `suffix-nop` breaks this, so the fixture can
+detect it). The executables are also linked against a provider
+library defining their imports (`provider`; the common symbol is defined there protected), with
+harnesses compiled `-fPIC` so that only the sample can create copy relocations: there must be
+none, and the imports must stay dynamic (`R_X86_64_GLOB_DAT`, `R_X86_64_TPOFF64`). It checks that each
 negative sample, which the checker rejects, also fails to link with `-z text`.
 
 Usage: `link-oracle DIR`.
@@ -38,6 +45,34 @@ def main (args : List String) : IO UInt32 := do
       bad := true
     IO.FS.writeFile s!"{dir}/{name}.s" p.print
     IO.FS.writeFile s!"{dir}/{name}-harness.c" (harness cm)
+    if cm != .pic then IO.FS.writeFile s!"{dir}/{name}-dso-harness.c" (harness cm true)
+  IO.FS.writeFile s!"{dir}/provider.c" provider
+  -- Assembler fixtures: folded `bt` immediates (the checker's verdict here, `as`'s in the
+  -- script), and the return address after a relaxed GOT call.
+  for (name, q, ok, asOk) in btFixtures do
+    unless q.check.isEmpty && (q.checkLink .pie).isEmpty == ok do
+      IO.eprintln s!"FAIL {name}: the checker does not {if ok then "accept" else "reject"} it"
+      bad := true
+    IO.FS.writeFile s!"{dir}/{name}{if asOk then "" else ".rej"}.s" q.print
+  unless retAddr.check.isEmpty && (retAddr.checkLink .pie).isEmpty do
+    IO.eprintln "FAIL ret-addr: the checker rejects the fixture"; bad := true
+  IO.FS.writeFile s!"{dir}/ret-addr.s" retAddr.print
+  IO.FS.writeFile s!"{dir}/ret-addr-harness.c" retAddrHarness
+  -- Performance smoke test: 16000 short branches, each to the next item, with 16000 symbols,
+  -- through the link checker (`checkCodeModel` and `relocErrors`) quickly.
+  let n := 16000 + (args.length - args.length)
+  let t0 ← IO.monoMsNow
+  let pairs := branchPairs n
+  let errs ← IO.lazyPure fun _ => pairs.checkLink .pie
+  let t1 ← IO.monoMsNow
+  let errs := errs ++ pairs.check
+  unless errs.isEmpty do
+    IO.eprintln s!"FAIL branch pairs: checker errors {errs.take 3}"
+    bad := true
+  if t1 - t0 > 2000 then
+    IO.eprintln s!"FAIL branch pairs: checking {n} short branches took {t1 - t0} ms"
+    bad := true
+  IO.println s!"link-oracle: checked {n} short branches with {n} symbols in {t1 - t0} ms"
   for cm in [CodeModel.pie, .pic] do
     for (name, k, q) in negatives cm do
       unless (q.checkLink cm).map (·.kind) == [k] && q.check.isEmpty do

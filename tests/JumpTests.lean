@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import JumpSample
 import LeanX86Asm.Program.Check
@@ -106,6 +106,13 @@ def padProg (its : List (Item x86_64)) (sec : SectionName := .text) : Program x8
 #guard ((padProg [Item.label ".La", ret, endbr]).checkLandingPads [".La"]).length == 1
 #guard ((padProg [Item.label ".La", endbr] .data).checkLandingPads [".La"]).length == 1
 #guard ((padProg [Item.label ".La"]).checkLandingPads [".La"]).length == 1
+-- An executable section that is not allocated is (normally) in no load segment: by the
+-- checker's conservative input-flag policy its labels are not landing pads, although `Program.check` and `checkLink` accept it.
+#guard let p := padProg [Item.label ".La", endbr, ret] (.custom ".lxcode" { exec := true, alloc := false })
+  p.check.isEmpty && p.checkLink .nonPic == [] &&
+    p.checkLandingPads [".La"] == [⟨.item 0 0, .missingLandingPad ".La"⟩]
+#guard (padProg [Item.label ".La", endbr, ret] (.custom ".lxcode" { exec := true })).checkLandingPads
+  [".La"] == []
 #guard (padProg [endbr]).checkLandingPads [".Lx"] == [⟨.section 0, .missingLandingPad ".Lx"⟩]
 -- `lock endbr64` is not a landing pad (GNU `as` rejects it), even though `Program.check` and
 -- `checkLink` accept it.

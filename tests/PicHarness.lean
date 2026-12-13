@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LinkSample
 import LeanX86Asm.Link.Relocs
@@ -262,6 +262,26 @@ def interposers (v : Variant) (inLib : Bool) : String :=
 
 def weakVal (j : Nat) : Nat := 0x700 + j
 
+/-- The lazy-binding probe, linked into `libgen.so` (`lazy.c`): `lx_lazy_probe` calls the
+preemptible `lx_late` through the library's PLT (a `R_X86_64_JUMP_SLOT`, which the script
+requires). `liblate.so` (`late.c`) defines `lx_late` too, and the `dlopen` build of `main.c`
+`dlopen`s it (`RTLD_GLOBAL`) after `libgen.so` (`RTLD_LOCAL`, so outside the global scope) and
+before the first call. Under lazy binding the slot is resolved at that first call, in the
+global scope, which now has `liblate.so` (2); under eager binding it was bound when
+`libgen.so` was loaded, to the library's own definition (1). (In the linked executables
+`libgen.so` is in the global scope ahead of `liblate.so`, so both bindings give 1 and the
+probe is not run there.) The
+two runs expect 2 and 1 (the script passes `lazy` or `eager`), so a library loaded eagerly in
+the lazy run (`RTLD_NOW`, or `LD_BIND_NOW` in both runs) fails the check. -/
+def lazyC : String :=
+  "/* libgen.so's lazy-binding probe (tests/PicHarness.lean, lazyC). */\n" ++
+  "__attribute__((noinline)) int lx_late(void) { return 1; }\n" ++
+  "int lx_lazy_probe(void) { return lx_late(); }\n"
+
+def lateC : String :=
+  "/* liblate.so: the definition of lx_late that only a lazy binding sees. */\n" ++
+  "int lx_late(void) { return 2; }\n"
+
 def othC (v : Variant) : String :=
   "/* liboth.so: data, a function and thread-local data the generated library refers to. */\n" ++
   String.join ((externals.filter (·.1.startsWith "lx_oth")).map fun (n, k, x) => cDef n k x false) ++
@@ -376,14 +396,21 @@ def main_c (v : Variant) : String :=
   "#else\n#define GET(n) (n)\n#define FIND(n) dlsym(RTLD_DEFAULT, n)\n" ++
   "#define LIBADDR(n) ((void *)&(n))\n#endif\n" ++
   decls ++ exeDefs ++
-  "int main(void) {\n" ++
+  "int main(int argc, char **argv) {\n" ++
+  "  int eager = argc > 1 && strcmp(argv[1], \"eager\") == 0;\n" ++
   "#ifdef LX_DLOPEN\n" ++
-  "  lib = dlopen(\"libgen.so\", RTLD_NOW);\n" ++
+  "  lib = dlopen(\"libgen.so\", RTLD_LAZY);\n" ++
   "  if (!lib) { printf(\"FAIL: dlopen: %s\\n\", dlerror()); return 1; }\n" ++
   "  void **ptrs = need(\"lx_ptrs\");\n" ++
   "#else\n  void **ptrs = lx_ptrs;\n#endif\n" ++
   "  CHECK(lx_int_present == 1);\n" ++
   init ++ ownChecks v ptrIdx ++ extChecks ++ weakChecks ++ strChecks ++ stores ++
+  "#ifdef LX_DLOPEN\n" ++
+  "  /* Lazy binding (lazyC): liblate.so enters the global scope before lx_late's first call. */\n" ++
+  "  {\n    void *late = dlopen(\"liblate.so\", RTLD_NOW | RTLD_GLOBAL);\n" ++
+  "    CHECK(late != NULL);\n" ++
+  "    int (*probe)(void) = (int (*)(void))GET(lx_lazy_probe);\n" ++
+  "    CHECK(probe() == (eager ? 1 : 2));\n  }\n#else\n  (void)eager;\n#endif\n" ++
   "  if (!bad) printf(\"ok %d checks\\n\", nchecks);\n  return bad;\n}\n"
 
 /-- C programs that refer directly to a protected data symbol (`data`), or take the address of
@@ -434,6 +461,8 @@ def main (args : List String) : IO UInt32 := do
     IO.FS.writeFile s!"{d}/main.c" (main_c v)
     IO.FS.writeFile s!"{d}/int.c" (intC v)
     IO.FS.writeFile s!"{d}/oth.c" (othC v)
+    IO.FS.writeFile s!"{d}/lazy.c" lazyC
+    IO.FS.writeFile s!"{d}/late.c" lateC
     if let some c := protC v .data then IO.FS.writeFile s!"{d}/prot-data.c" c
     if let some c := protC v .func then IO.FS.writeFile s!"{d}/prot-fn.c" c
     IO.FS.writeFile s!"{d}/pre.txt" (preNames v true)

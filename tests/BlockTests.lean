@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Block.Spec
 import LeanX86Asm.Program.Check
@@ -72,6 +72,25 @@ def run : StateT (Array String) IO Unit := do
         let ms := moves n a mis
         unless tilesB ms n do check s!"tiles {n} {a} {mis}" false
         if a > 0 && !mis && !alignedB ms a then check s!"aligned {n} {a}" false
+  -- The unrolled form is limited to `maxUnrolled` (4096) bytes: a 150000-byte unrolled request
+  -- (byte moves: threshold above n, alignment 1, no misaligned accesses) is rejected before any
+  -- code is built, and 4096 bytes, one move per byte, are built and accepted.
+  let bigCopy : CopyArgs :=
+    { n := 150000, src := ⟨.rsi, 0⟩, dst := ⟨.rdi, 0⟩, repThreshold := 200000, misaligned := false }
+  let bigSet : SetArgs :=
+    { n := 150000, dst := ⟨.rdi, 0⟩, fill := .reg .rbx, repThreshold := 200000, misaligned := false }
+  check "copy unrolled 150000 rejected" (!bigCopy.useRep && (Block.copy bigCopy matches .error _))
+  check "set unrolled 150000 rejected" (!bigSet.useRep && (Block.set bigSet matches .error _))
+  check "copy unrolled 4097 rejected" (Block.copy { bigCopy with n := 4097 } matches .error _)
+  check "copy rep 150000 accepted" (Block.copy { bigCopy with repThreshold := 128 } matches .ok _)
+  check "copy unrolled 4096 bytewise" <|
+    (match Block.copy { bigCopy with n := 4096 } with
+     | .ok v => v.prog.length == 2 * 4096
+     | .error _ => false)
+  check "set unrolled 4096 bytewise" <|
+    (match Block.set { bigSet with n := 4096, fill := .imm 7 } with
+     | .ok v => v.prog.length == 4096 + 1
+     | .error _ => false)
   -- Generated sequences.
   check "copy 13 text" <| copyText { n := 13, src := ⟨.rsi, 0⟩, dst := ⟨.rdi, 16⟩ } ==
     "movq (%rsi), %rax\nmovq %rax, 16(%rdi)\nmovl 8(%rsi), %eax\nmovl %eax, 24(%rdi)\n" ++
