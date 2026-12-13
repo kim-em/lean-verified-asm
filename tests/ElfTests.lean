@@ -22,8 +22,11 @@ Checked when the library is built (`#guard`), next to the black-box comparison w
   - `call f + 1` stays `R_X86_64_PC32`;
   - branch growth absorbed by an alignment leaves a later branch short, also when the growth
     reaches that branch's target only through the alignment;
-  - a reference to `label + k` whose target depends on branch sizes is refused, and one over
-    fixed-size items (or alignments before any relaxable branch) is accepted;
+  - a reference whose value depends on bytes across a relaxable branch, or an alignment after
+    one, is refused (Codex's programs), and one over fixed-size items or over alignment padding
+    before the first relaxable branch is accepted;
+  - a relative jump table as `Jump.table` writes it is accepted, and entries of any other
+    shape there are refused;
   - `Item.align 0` (no directive in code) does not end the directives moved into the CIE;
 * `/root.c` in the line table's file table, and code padding built in linear time;
 * at run time (`lake test`, `run`): the largest object without extended section numbering is
@@ -221,18 +224,90 @@ def plusOverBranch : Program x86_64 where
 #guard plusOverBranch.check == []
 #guard plusOverBranch.encodeObject matches .error _
 
-/-- `label + k` over fixed-size items is accepted, as is `.quad .Ld + 16` over an alignment in
-a section without relaxable branches (and over one before the first relaxable branch). -/
+/-- `label + k` over fixed-size items and over nonzero alignment padding before the section's
+first relaxable branch is accepted (`.La` at 1, padding from 3 to 8, `.La + 7` the `ret`), as is
+`.quad .Ld + 16` over an alignment in a section without relaxable branches. -/
 def plusStable : Program x86_64 where
   sections := [
-    { name := .text, items := [Item.align 4, .label ".Lb", .zero 5, ret, jmpTo ".Lt", jmpPlus ".Lb" 5,
-        .label ".Lt", ret] },
+    { name := .text, items := [.zero 1, .label ".La", .zero 2, Item.align 3, ret, jmpTo ".Lt",
+        jmpPlus ".La" 7, .label ".Lt", ret] },
     { name := .data, items := [.label ".Ld", .zero 3, Item.align 3, .zero 8,
         .kraken (.word 8 (.add (.label ".Ld") (.int64 16)))] }]
   symbols := []
 
 #guard plusStable.check == []
 #guard plusStable.encodeObject matches .ok _
+
+/-- Whether `encodeObject` refuses a program, naming the `as` path. -/
+def refused (p : Program x86_64) : Bool :=
+  match p.encodeObject with
+  | .error e => (e.splitOn "use the `as` path").length == 2
+  | .ok _ => false
+
+/-- Codex's programs (round 4), each refused: an alignment that adds no bytes here starts
+exactly at `.Lafter`, the end of `.Lafter - 1 .. .Lafter`, and may add some in `as`'s layout; a
+PC-relative `.Lb + 5 - .` in `.data`, whose word-side span is stable but whose target span holds
+a relaxable branch; and a label difference over a relaxable branch. -/
+def emptyAlignAtEnd : Program x86_64 where
+  sections := [
+    { name := .text, items := [jmpTo ".Lx", .zero 5, .kraken (.byteArray (ByteArray.mk #[0x5a])),
+        Item.align 3, .label ".Lafter", ret, .label ".Lx", ret] },
+    { name := .data, items := [.kraken (.word 8 (.sub (.label ".Lafter") (.int64 1)))] }]
+  symbols := []
+
+def pcRelTarget : Program x86_64 where
+  sections := [
+    { name := .text, items := [.label ".Lb", jmpTo ".Lt", ret, .label ".Lt", ret] },
+    { name := .data, items := [.kraken (.word 4 (.sub (.add (.label ".Lb") (.int64 5))
+        .before_current_instruction))] }]
+  symbols := []
+
+def diffOverBranch : Program x86_64 where
+  sections := [
+    { name := .text, items := [.label ".Lb", jmpTo ".Lend", ret, .label ".Lend", ret] },
+    { name := .data, items := [.kraken (.word 8 (.sub (.label ".Lend") (.label ".Lb")))] }]
+  symbols := []
+
+#guard [emptyAlignAtEnd, pcRelTarget, diffOverBranch].all (·.check == [])
+#guard [emptyAlignAtEnd, pcRelTarget, diffOverBranch].all refused
+
+/-! ## Relative jump tables -/
+
+/-- `.long c + k - .`. -/
+def relWord (c : String) (k : Int64) : Item x86_64 :=
+  .kraken (.word 4 (.sub (.add (.label c) (.int64 k)) .before_current_instruction))
+
+/-- Cases with relaxable branches between them, so `.Lc0 .. .Lc0 + 4` and `.Lc0 .. .Lc0 + 8`
+are unstable. -/
+def cases : List (Item x86_64) :=
+  [.label ".Lc0", jmpTo ".Lend", .label ".Lc1", jmpTo ".Lend", .label ".Lc2", jmpTo ".Lend",
+   .label ".Lend", ret]
+
+def withTable (text table : List (Item x86_64)) : Program x86_64 where
+  sections := [{ name := .text, items := cases ++ text }, { name := .rodata, items := table }]
+  symbols := []
+
+/-- A table as `Jump.table` writes it: accepted, each entry read as `c - .Ltab`. -/
+def genuineTable : Program x86_64 :=
+  withTable [] [.label ".Ltab", relWord ".Lc0" 0, relWord ".Lc1" 4, relWord ".Lc2" 8]
+
+#guard genuineTable.check == []
+#guard genuineTable.encodeObject matches .ok _
+
+/-- Entries whose dispatch-relative form does not match are refused: the first entry with
+addend 4 (its anchor would be `.Ltab - 4`), a stride of 8, a gap between `.Ltab` and the
+entries, and a table in a section with a relaxable branch. -/
+def wrongAnchor : Program x86_64 := withTable [] [.label ".Ltab", relWord ".Lc1" 4]
+def wrongStride : Program x86_64 :=
+  withTable [] [.label ".Ltab", relWord ".Lc0" 0, relWord ".Lc2" 8]
+def notAdjacent : Program x86_64 := withTable [] [.label ".Ltab", .zero 4, relWord ".Lc1" 4]
+def tableBesideBranch : Program x86_64 where
+  sections := [{ name := .text, items := cases ++ [.label ".Ltab", relWord ".Lc0" 0,
+    relWord ".Lc1" 4] }]
+  symbols := []
+
+#guard [wrongAnchor, wrongStride, notAdjacent, tableBesideBranch].all (·.check == [])
+#guard [wrongAnchor, wrongStride, notAdjacent, tableBesideBranch].all refused
 
 /-- `Item.align 0` prints nothing in a code section, so it does not keep the following CFI out
 of the CIE (`as` 2.41's bytes for the printed source). -/

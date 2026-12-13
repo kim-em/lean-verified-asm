@@ -37,14 +37,26 @@ choice), `call` near and `jrcxz` short. Alignment pads with the printer's no-op 
 sections (`codePad`) and with zeros elsewhere.
 
 **Layout-sensitive references are refused.** In rare layouts the fixed point differs from
-`as`'s (both valid: every displacement fits). Labels name the same items either way, but an
-address `label + k` (`k ≠ 0`) or a constant offset from an instruction (`jmp` to a
-displacement, `k(%rip)`) can land elsewhere when its span holds an item whose start or size may
-differ: a relaxable branch, or an alignment item (to `2 ^ k`, `k ≥ 1`) after the section's
-first relaxable branch (`unstableItems`). `encodeObject` refuses a program with such a
-reference (`refChecks`, `stableSpan`) and names the `as` path. A difference `label + k - .` is
-accepted when either `label .. label + k` or `. - k .. .` is free of those items (a relative
-jump table entry, in another section, is one); label differences are always accepted.
+`as`'s (both valid: every displacement fits). Labels name the same items either way, but a
+value that depends on the bytes between two places can differ. For every reference except a
+plain label (addend 0) and a modified one, `encodeObject` checks each span its value depends
+on (`refSpans`): `label .. label + k` for `label + k`; `end .. end + k` for a constant offset
+`k` from an instruction (a `jmp` to a displacement, `k(%rip)`); both `label .. label + k` and
+`. - k .. .` for a PC-relative `label + k - .`; and `a .. b` for a label difference in a data
+word. A span is stable when, closed at both ends, it meets no relaxable branch and no alignment
+item after the section's first relaxable branch, even an empty one at either end
+(`unstableItems`, `stableSpan`). A program with an unstable span is refused, naming the `as`
+path.
+
+One form is exempt: the relative jump-table entries `Jump.table` writes (`jumpTableEntries`).
+These are `.long c + 4i - .` at `t + 4i`, in a run of entries directly after the label `t`, in
+a section without relaxable branches. Each one is read as the difference `c - t`, which is
+checked like any label difference when `c` and `t` share a section. Otherwise it is a plain
+reference to `c`. This rests on an assumption: **code addresses are abstract labels, never
+observed as numbers**, the precondition of the peephole pass's observation relation (PLAN.md,
+"Peephole optimisation"). The entry's value may differ from `as`'s when code between the case
+labels changes size. It still names the same case label, as long as the consumer only adds
+`t` back and branches there, as `Jump.table`'s dispatch does.
 
 **Fields resolved here.** As `as` does (observed as a black box), a PC-relative field without a
 modifier whose label is defined in the same ELF section is filled in, without a relocation, when
@@ -350,77 +362,114 @@ inductive Place where
   | here (pos : Int)
   deriving Inhabited
 
-/-- The layout-sensitive references of an item starting at `start` and ending at `stop`
-(`relax`: a relaxable branch), as checks: each is a list of alternatives `(place, delta)`, met
-when one of them is a stable span (`stableSpan`); an empty list is never met. For an
-instruction constant, with `lin` its linear form (and the instruction's end added for a branch
-target or a `(%rip)` displacement, which the processor adds):
-* `label + k` (an address) needs `label .. label + k` stable;
-* a constant `k` from the instruction (`jmp` to a displacement, `k(%rip)`) needs
-  `end .. end + k` stable;
-* `label + k - anchor` (a difference) needs `label .. label + k` or `anchor - k .. anchor`
-  stable.
-Data words likewise: `.quad label + k` is an address, `.long label + k - .` a difference.
-Constants, label differences and modified references are not checked. -/
-def refChecks : Item x86_64 → Nat → Nat → Bool → List (List (Place × Int))
+/-- A span of bytes a value depends on: from a place to that place plus `d`, between two
+labels, or none that can be checked (always refused). -/
+inductive Span where
+  | delta (p : Place) (d : Int)
+  | between (a b : Kraken.Label)
+  | never
+  deriving Inhabited
+
+/-- The spans an item's value depends on (see the module documentation), for an item starting
+at `start` and ending at `stop` (`relax`: a relaxable branch). Every reference except a plain
+label (addend 0) has some: `label + k` has `label .. label + k`; a constant offset `k` from an
+instruction (a `jmp` to a displacement, `k(%rip)`) has `end .. end + k`; a PC-relative
+`label + k - anchor` (`k ≠ 0`) has both `label .. label + k` and `anchor - k .. anchor`; a label
+difference `a - b` in a data word has `a .. b`. Modified references (GOT, PLT, TLS) have none. -/
+def refSpans : Item x86_64 → Nat → Nat → Bool → List Span
   | .kraken (.instr i), start, stop, relax =>
     let size : Int := (stop : Int) - start
-    (X86.instrConsts i).filterMap fun (ctx, c) =>
+    (X86.instrConsts i).flatMap fun (ctx, c) =>
       let L := Encode.lin c
-      if L.syms.any (·.1.2.isSome) then none else
+      if L.syms.any (·.1.2.isSome) then [] else
+      -- The processor adds the instruction's end to a branch target or `(%rip)` displacement.
       let a := L.after + if ctx == .branch || ctx == .rip then 1 else 0
       let b := L.before
-      -- Moving an anchor of a relaxable branch by its size is not checked: refused.
-      let anchored (alts : List (Place × Int)) := if relax && a != 0 then some [] else some alts
+      -- An anchor of a relaxable branch moves with its size: refused.
+      if relax && a != 0 then [.never] else
       match L.syms.filter (·.2 != 0) with
       | [((l, _), 1)] =>
-        if a + b == 0 then anchored [(.label l, L.k + a * size)]
-        else if a + b == -1 then anchored [(.label l, L.k), (.here (start - a * size), -L.k)]
-        else none
-      | [] => if a + b == 1 then anchored [(.here start, L.k + a * size)] else none
-      | _ => none
+        if L.k == 0 then []
+        else if a + b == 0 then [.delta (.label l) (L.k + a * size)]
+        else if a + b == -1 then
+          [.delta (.label l) L.k, .delta (.here (start - a * size)) (-L.k)]
+        else []
+      | [] =>
+        if a + b == 1 && L.k + a * size != 0 then [.delta (.here start) (L.k + a * size)] else []
+      | _ => []
   | .kraken (.word n e), start, _, _ =>
     match X86.wordShape n e with
-    | some (.abs l k) => [[(.label l, k)]]
-    | some (.pcRel l k) => [[(.label l, k), (.here start, -k)]]
+    | some (.abs l k) => if k == 0 then [] else [.delta (.label l) k]
+    | some (.pcRel l k) =>
+      if k == 0 then [] else [.delta (.label l) k, .delta (.here start) (-k)]
+    | some (.diff x y) => [.between x y]
     | _ => []
   | _, _, _, _ => []
 
 /-- Per section: the items whose start or size may differ from `as`'s layout, as
-`(start, end)` in this layout, in order: the relaxable branches, and the alignment items to
-`2 ^ k`, `k ≥ 1`, after the first of them. Every item before a section's first relaxable
-branch is where `as` puts it, and so are the bytes between two places with none of these
-items in between. -/
-def unstableItems (sh : Array Shape) (offs : Array Nat) : Array (Nat × Nat) := Id.run do
+`(start, end, alignment?)` in this layout, in order: the relaxable branches, and every
+alignment item after the first of them. Every item before a section's first relaxable branch
+is where `as` puts it, and so are the bytes between two places with none of these items in
+between. -/
+def unstableItems (sh : Array Shape) (offs : Array Nat) : Array (Nat × Nat × Bool) := Id.run do
   let mut out := #[]
   let mut seen := false
   for k in [0:sh.size] do
     match sh[k]! with
     | .relax .. =>
       seen := true
-      out := out.push (offs[k]!, offs[k + 1]!)
-    | .align kk => if seen && kk ≥ 1 then out := out.push (offs[k]!, offs[k + 1]!)
+      out := out.push (offs[k]!, offs[k + 1]!, false)
+    | .align _ => if seen then out := out.push (offs[k]!, offs[k + 1]!, true)
     | .fixed _ => pure ()
   return out
 
-/-- Whether the bytes from `pos` to `pos + delta` (either way) meet no item of `u` (an
-`unstableItems` list; an empty item at the lower end counts), so that `pos + delta` is at the
-same distance from `pos` in `as`'s layout. -/
-def stableSpan (u : Array (Nat × Nat)) (pos delta : Int) : Bool := Id.run do
-  if delta == 0 then return true
-  let lo := min pos (pos + delta)
-  let hi := max pos (pos + delta)
+/-- Whether the closed span from `x` to `y` (either order) meets no item of `u` (an
+`unstableItems` list): no relaxable branch overlaps it, and no alignment item overlaps it or
+starts at either end, even one that adds no bytes. -/
+def stableSpan (u : Array (Nat × Nat × Bool)) (x y : Int) : Bool := Id.run do
+  let lo := min x y
+  let hi := max x y
   -- The first item ending at or after `lo` (ends are increasing).
   let mut l := 0
   let mut r := u.size
   for _ in [0:64] do
     if l ≥ r then break
     let m := (l + r) / 2
-    if (u[m]!.2 : Int) < lo then l := m + 1 else r := m
-  let meets (q : Nat) : Bool := q < u.size &&
-    let (s, e) := u[q]!
-    (s : Int) < hi && ((e : Int) > lo || (s : Int) ≥ lo)
-  return !(meets l || meets (l + 1))
+    if (u[m]!.2.1 : Int) < lo then l := m + 1 else r := m
+  -- Before the first item at or after `lo`, only items ending at `lo` can miss the span.
+  for q in [l:u.size] do
+    let (s, e, al) := u[q]!
+    if (s : Int) > hi then break
+    let meets := if al then (s : Int) ≥ lo || (e : Int) > lo
+      else (s : Int) < hi && (e : Int) > lo
+    if meets then return false
+    if (s : Int) ≥ lo then break
+  return true
+
+/-- The relative jump-table entries of a section, as `Jump.table` writes them: after a label
+`t`, the run of data words `.long c + 4i - .` (entry `i` at `t + 4i`, so its value is `c - t`),
+in a section without relaxable branches. Each maps its item index to `(c, t)`. The run starts
+right after the label and ends at the first item that is not such an entry. -/
+def jumpTableEntries (items : Array (Item x86_64)) (sh : Array Shape) :
+    Std.HashMap Nat (Kraken.Label × Kraken.Label) := Id.run do
+  let mut out := {}
+  if sh.any (· matches .relax ..) then return out
+  let mut table : Option (Kraken.Label × Nat) := none
+  for (it, j) in items.zipIdx do
+    let entry : Option Kraken.Label := match it, table with
+      | .kraken (.word 4 e), some (_, i) => match X86.wordShape 4 e with
+        | some (.pcRel c k) => if k == 4 * (i : Int) then some c else none
+        | _ => none
+      | _, _ => none
+    match entry, table with
+    | some c, some (t, i) =>
+      out := out.insert j (c, t)
+      table := some (t, i + 1)
+    | _, _ =>
+      table := match it with
+        | .kraken (.label t) => some (t, 0)
+        | _ => none
+  return out
 
 /-- Assemble the program sections (see the module documentation). -/
 def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
@@ -432,21 +481,35 @@ def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
   let unstable := lay.map fun (sh, _, offs) => unstableItems sh offs
   for si in [0:a.secs.size] do
     let (sh, _, offs) := lay[si]!
+    let tables := jumpTableEntries a.secs[si]!.items sh
     for (it, k) in a.secs[si]!.items.zipIdx do
-      for alts in refChecks it offs[k]! offs[k + 1]! (sh[k]! matches .relax ..) do
-        let ok := alts.any fun
-          | (.here pos, d) => stableSpan unstable[si]! pos d
-          | (.label l, d) => match off l with
-            | some (ts, to) => stableSpan unstable[ts]! to d
+      -- A jump-table entry is `c - t`: a label difference (or a plain reference to another
+      -- section's `c`).
+      let spans := match tables[k]? with
+        | some (c, t) =>
+          if (off c).map (fun (x : Nat × Nat) => x.1) == (off t).map (fun (x : Nat × Nat) => x.1)
+          then [Span.between c t] else []
+        | none => refSpans it offs[k]! offs[k + 1]! (sh[k]! matches .relax ..)
+      for sp in spans do
+        let placeAt (p : Place) : Option (Nat × Int) := match p with
+          | .here pos => some (si, pos)
+          | .label l => (off l).map fun (ts, to) => (ts, (to : Int))
+        let ok := match sp with
+          | .never => false
+          | .delta p d => match placeAt p with
+            | some (ts, pos) => stableSpan unstable[ts]! pos (pos + d)
             | none => true
+          | .between x y => match off x, off y with
+            | some (sx, ox), some (sy, oy) => sx != sy || stableSpan unstable[sx]! ox oy
+            | _, _ => true
         unless ok do
           let what := match it with
             | .kraken (.instr i) => Kraken.X64.ATT.instr i
             | .kraken (.word n e) => X86.printWord n e
             | _ => "an item"
-          throw s!"{what}: refers to an address across a relaxable branch or an alignment after \
-            one, which depends on branch sizes that may differ from `as`'s; use the `as` path \
-            (`print`, `--emit=asm`) for this program"
+          throw s!"{what}: its value depends on bytes across a relaxable branch or an alignment \
+            after one, whose sizes may differ from `as`'s; use the `as` path (`print`, \
+            `--emit=asm`) for this program"
   let mut data : Array ByteArray := a.secs.map fun _ => .empty
   let mut aligns : Array Nat := a.secs.map fun _ => 1
   let mut pending : Array Pending := #[]

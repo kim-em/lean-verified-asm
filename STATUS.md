@@ -52,9 +52,12 @@
     - no `x86 ISA used` property note;
     - branch sizes in rare layouts dense with relaxable branches and alignments (12 of 4100
       random programs differ in one branch, in either direction; both layouts are valid and
-      mean the same, since references whose target depends on branch sizes, such as
-      `label + k` across a relaxable branch, are refused with a pointer to the `as` path;
-      docs/ASM.md, "Known differences").
+      mean the same, since every value that depends on bytes across a relaxable branch, or
+      an alignment after one, is refused with a pointer to the `as` path. The exception is
+      relative jump-table entries in `Jump.table`'s exact form, read as `case - .Ltab`. Their
+      values may differ from `as`'s, which is sound only because code addresses are never
+      observed as numbers, the peephole pass's precondition; docs/ASM.md, "Known
+      differences").
   - **Not covered:** the encoding oracle's single-instruction cases are compared with `as` by
     that oracle, not through objects. `as` stays the default path (`--emit=asm`).
 

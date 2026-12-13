@@ -1908,8 +1908,8 @@ def emitObject : Target → Program x86_64 → (compDir : Option String := none)
 `encodeObject` sets the CET note exactly as `print` does (IBT under `cet`, SHSTK when the
 shadow-stack checker passes). Like `print` it is deterministic. `Error.object` reports what it
 cannot write, and the CLI exits with 4: an encoder failure, a resolved field that does not
-fit, a label difference across sections, or a layout-sensitive reference (see "Branch sizes"
-below; such a program must use the `as` path). `as`
+fit, a label difference across sections, or a layout-sensitive reference (see
+"Layout-sensitive references are refused" below; such a program must use the `as` path). `as`
 remains the default path (`--emit=asm`, `print`); the object path is an alternative that every
 harness also runs (see "How it is tested").
 
@@ -1937,20 +1937,36 @@ The rules below were observed with `as` 2.41 as a black box, and the writer foll
   branches to labels are near. A `jmp` to a constant displacement `k` is short exactly when
   `-128 ≤ k < 128`. `call` is always near, and `jrcxz` always short.
 - **Layout-sensitive references are refused.** Some programs mean different things under
-  different valid branch sizes, so the writer refuses them and names the `as` path. These are
-  programs with an address `label + k` (`k ≠ 0`, in an instruction or a `.quad`), or a
-  constant offset from an instruction (a `jmp` to a displacement, `k(%rip)`), whose span holds
-  either of:
-  - a relaxable branch;
-  - an alignment item to `2 ^ k`, `k ≥ 1`, after the section's first relaxable branch.
+  different valid branch sizes, so the writer refuses them and names the `as` path. A value
+  depends on a span of bytes when it is any reference except a plain label (addend 0) or a
+  modified one:
+  - `label + k`, in an instruction or a data word: `label .. label + k`;
+  - a constant offset `k` from an instruction (a `jmp` to a displacement, `k(%rip)`):
+    `end .. end + k`;
+  - a PC-relative word `label + k - .`: both `label .. label + k` and `. - k .. .`;
+  - a label difference `a - b` in a data word: `a .. b`.
 
-  Before a section's first relaxable branch, and between two places with neither in between,
-  every byte is where `as` puts it. A difference `label + k - .` is accepted when either
-  `label .. label + k` or `. - k .. .` is clear: a relative jump-table entry
-  `.long case + 4i - .` in `.rodata` is one. Label differences `a - b` are always accepted.
+  Every span must be stable: closed at both ends, it may contain no relaxable branch and no
+  alignment item after the section's first relaxable branch, counting one that starts at
+  either end even if it adds no bytes. Before a section's first relaxable branch, and between
+  two places with neither in between, every byte is where `as` puts it.
+
   For example, Codex's `jmp .Lb + 5`, with a relaxable `jmp` at `.Lb`, is refused: `as` makes
   that `jmp` near, so `.Lb + 5` is the `ret` after it. Another valid layout makes it short and
-  puts `.Lb + 5` in alignment padding (`tests/ElfTests.lean`).
+  puts `.Lb + 5` in alignment padding. Also refused are `.quad .Lafter - 1` with an empty
+  alignment at `.Lafter`, `.long .Lb + 5 - .` in `.data`, and `.quad .Lend - .Lb` over a
+  branch (`tests/ElfTests.lean`).
+- **Relative jump tables are exempt, under an assumption.** The entries `Jump.table` writes are
+  `.long c + 4i - .` at `.Ltab + 4i`. They must form a run of such words directly after the
+  label `.Ltab`, in a section with no relaxable branch. Each is read as `c - .Ltab`: a label
+  difference, checked as above, when `c` is in the table's section, and otherwise a plain
+  reference to `c`. Anything else in that position is refused: a wrong anchor or stride, a gap
+  after `.Ltab`, or a relaxable branch in the table's section.
+
+  The assumption is the peephole pass's precondition: **code addresses are abstract labels,
+  never observed as numbers** (PLAN.md, "Peephole optimisation"). An entry's value may differ
+  from `as`'s when code between the case labels changes size. It names the same case label as
+  long as the consumer only adds `.Ltab` back and branches, as `Jump.table`'s dispatch does.
 - **Resolved fields and relocations.** Some PC-relative fields without a modifier, whose label
   is defined in the same section, are filled in with no relocation:
   - every data word;
@@ -2015,11 +2031,13 @@ through `readelf` and `objdump` only. Its docstring lists what it normalises. In
 - **The x86 feature property**, and the type, flags and alignment of the note section that
   carries it.
 - **The line rows and the compilation unit's attributes**, with the address ranges. Each row,
-  and each sequence's end, is compared at its linked address: the relocation of the
-  `DW_LNE_set_address` operand in effect (type and target), plus the advance since, or the
-  bare address when none is in effect. Equivalent encodings therefore compare equal, and a row
-  no relocation reaches does not. The other relocations of `.debug_line` (DWARF 5 file-table
-  strings) are compared by type and target. The relocations of `.debug_aranges`,
+  and each sequence's end, is compared at its linked address. With one `R_X86_64_64`
+  replacing the `DW_LNE_set_address` operand in effect, that is its type and target plus the
+  advance since. With any other relocations there, it is all of them, the operand's bytes and
+  the advance. With none, it is the bare address. Equivalent encodings therefore compare
+  equal, and a row no relocation reaches, or one reached differently, does not. The other
+  relocations of `.debug_line` (DWARF 5 directory and file-name strings) are compared by
+  site: the table entry and field they relocate. The relocations of `.debug_aranges`,
   `.debug_ranges` and the unit's address attributes are compared too, and the summary counts
   the objects whose `.debug_line` and `.debug_aranges` are byte-identical.
 
@@ -2028,10 +2046,12 @@ so that they link differently while agreeing on everything an earlier comparator
 relocation section's `sh_info`, a GOT relocation's target, a `.debug_aranges` relocation's
 section, the CET note's `SHF_ALLOC`, the CIE's FDE pointer encoding, the section order, and
 the value of a section symbol a GOT relocation names, a line row moved before its
-`DW_LNE_set_address`, and a line table whose relocations are all `R_X86_64_NONE`. Each pair
-must be told apart. It also requires one line table written in two DWARF versions, with its
+`DW_LNE_set_address`, and a line table whose relocations are all `R_X86_64_NONE`. The list
+continues with a second relocation on a line address operand, the upper word of an operand
+that an `R_X86_64_32` leaves alone, and a DWARF 5 file name relocation moved to another
+entry. Each pair must be told apart. It also requires one line table written in two DWARF versions, with its
 operands at different offsets, to compare equal, and a DWARF 5 line table, with
-`.debug_line_str` relocations, to compare equal to its copy.
+`.debug_line_str` relocations all located at header fields, to compare equal to its copy.
 
 Each generator writes every test program as `BASE.s` and a direct `BASE.lxa.o`
 (`tests/ElfOut.lean`). The harnesses source `tests/elf/lib.sh`. Under `LXA_EMIT=obj` they
@@ -2072,8 +2092,10 @@ behave as `as`'s do.
   several rounds. Every displacement fits in either layout.
 
   A different layout is acceptable only because the program means the same under both. Every
-  label names the same instruction, and the references whose target depends on encoding
-  sizes are refused (see "Layout-sensitive references are refused" above). Those include the
+  label names the same instruction, and the values that depend on encoding sizes are refused
+  (see "Layout-sensitive references are refused" above). The one exception is relative
+  jump-table entries, whose values may differ but which name the same case labels, since code
+  addresses are never observed as numbers. Those include the
   4500 offset-grid programs (`jmp label - k` across an alignment) used to measure the
   estimate; the writer matched `as` on them whenever the target lay inside the section. No
   harness program has hit either case.
