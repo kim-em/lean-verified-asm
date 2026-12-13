@@ -1,0 +1,599 @@
+/-
+Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
+Released under the MIT licence, see the LICENSE file.
+-/
+import LeanX86Asm.Link.Relocs
+import LeanX86Asm.Elf.Dwarf
+
+/-!
+# Direct ELF object output
+
+`Program.encodeObject : Program x86_64 → ObjOptions → Except String ByteArray` writes an x86-64
+ELF relocatable object directly, the object GNU `as` makes from `Program.print`'s source. Like
+`Program.print` it does not check the program; it is meant for programs `check` accepts
+(`LeanX86Asm.encodeObject` takes a `CheckedProgram`). `docs/ASM.md`, "Direct ELF output",
+describes the output and how it compares with `as`'s.
+
+**Sections.** The entries of a section name are concatenated in program order into one ELF
+section. `.text`, `.data` and `.bss` always exist and come first (as in `as`'s output); the other
+sections follow in order of first appearance, each followed by its `.rela` section when it has
+relocations, then `.note.GNU-stack` (always), the `.note.gnu.property` note under `cet` (IBT, and
+SHSTK under `shstk`), the line information sections, `.eh_frame`, `.symtab` and `.strtab`. A
+section's alignment is the largest of its alignment items (at least 1).
+
+**Layout and branch sizes.** Instructions are encoded by `Encode.encode` (`encodeAs`: with the
+`67` prefix `as` emits for `addr32` on an instruction without a memory operand). A `jmp` to `label + k`
+or a `jcc` whose label is defined in the same ELF section, and is not a weak symbol, is
+*relaxable*: it takes the short form (`rel8`) when its displacement fits, the near form
+otherwise. The sizes are a fixed point: every relaxable branch starts short, and each round makes
+near every short branch whose displacement does not fit at the current layout, until none
+changes (at most one round per relaxable branch, plus one). Other branches to labels are near;
+a `jmp` to a constant displacement `k` is short exactly when `-128 ≤ k < 128` (the printer's
+choice), `call` near and `jrcxz` short. Alignment pads with the printer's no-op fill in code
+sections (`codePad`) and with zeros elsewhere.
+
+**Fields resolved here.** As `as` does (observed as a black box), a PC-relative field without a
+modifier whose label is defined in the same ELF section is filled in, without a relocation, when
+it is a data word (any binding), or an instruction's field and the label is not a weak symbol and
+either not a global symbol or the target of a relaxable branch. Its value must fit the field. A
+label difference `a - b` in a data word is filled in likewise. Every other field gets a
+relocation.
+
+**Relocations.** The kind is the encoder's fixup kind (`Fixup.kind`, the relaxable GOT kinds
+included) or the data word's (`X86.wordFixup`), except that a direct `call`/`jmp`/`jcc` with
+`R_X86_64_PC32` against a global, weak or undefined symbol gets `R_X86_64_PLT32`, as `as` gives it.
+The symbol is the target's own for a global, weak, undefined or common symbol, for a modified
+reference (`@GOTPCREL`, TLS), and for a reference into a mergeable section that is PC-relative or
+has a non-zero addend (a `.L` label then becomes a local symbol, since the linker cannot find a
+merged entry from a section offset); otherwise the reference is against the section symbol, with
+the label's offset added to the addend.
+
+**Symbols.** Section symbols for the sections relocations refer to; the program's local symbols,
+then the kept `.L` labels; then the global and weak symbols in symbol-table order, names
+referenced but not in the table (as undefined globals), and `_GLOBAL_OFFSET_TABLE_` (undefined)
+when the program uses a modifier other than `@PLT`, as `as` adds it. An undefined weak symbol
+nothing refers to is left out, as `as` does. A local common symbol is allocated at the end of
+`.bss`, in symbol-table order, at its alignment.
+
+**Line information and CFI.** A `.loc` gives a row at the address of the next instruction in
+program order, in that instruction's section; `.loc`s with no instruction after them give none.
+Each section with rows has one sequence, in the order of the sections' first rows (as in `as`'s
+output), which also orders the compilation unit's address ranges.
+`LeanX86Asm.Elf.Dwarf` writes the line table, the compilation unit and `.eh_frame`.
+-/
+
+namespace LeanX86Asm.Elf
+
+open Encode
+
+/-- Options of the object writer: the CET note (as in `PrintOptions`), and the compilation
+directory recorded in the line information (`DW_AT_comp_dir`; `as` records its working
+directory). -/
+structure ObjOptions where
+  cet : Bool := false
+  shstk : Bool := false
+  compDir : Option String := none
+  /-- Keep every label as a local symbol, as `as -L` does (`.L` labels included). -/
+  keepLocals : Bool := false
+  deriving Repr, Inhabited
+
+/-- The ELF relocation type number of a relocation kind. -/
+def _root_.LeanX86Asm.Encode.RelocKind.elfType : RelocKind → Nat
+  | .abs8 => r8 | .abs16 => r16 | .abs32 => r32 | .abs32s => r32s | .abs64 => rX86_64
+  | .pc8 => rPc8 | .pc16 => rPc16 | .pc32 => rPc32 | .pc64 => rPc64 | .gotpcrel => rGotpcrel
+  | .gotpcrelx => rGotpcrelx | .rexGotpcrelx => rRexGotpcrelx | .plt32 => rPlt32
+  | .gottpoff => rGottpoff | .tlsgd => rTlsgd | .tlsld => rTlsld | .tpoff32 => rTpoff32
+  | .tpoff64 => rTpoff64 | .dtpoff32 => rDtpoff32 | .dtpoff64 => rDtpoff64
+
+/-- Code alignment padding from offset `off` to `2 ^ k`: the fill of `X86.codeAlign` (`90`, then
+`66 90`, then repeated `0f 1f 40 00`). -/
+def codePad (off k : Nat) : List UInt8 := Id.run do
+  let mut out : List UInt8 := []
+  let mut o := off
+  if k ≥ 1 && o % 2 == 1 then out := out ++ [0x90]; o := o + 1
+  if k ≥ 2 && o % 4 == 2 then out := out ++ [0x66, 0x90]; o := o + 2
+  if k ≥ 3 then
+    for _ in [0:(2 ^ k - o % 2 ^ k) % 2 ^ k / 4] do out := out ++ [0x0f, 0x1f, 0x40, 0x00]
+  return out
+
+/-- The padding of `.p2align k` at offset `off`. -/
+def padding (off k : Nat) : Nat := (2 ^ k - off % 2 ^ k) % 2 ^ k
+
+/-- An instruction's encoding as `as` assembles its printed form. The printer writes `addr32`
+before an instruction at a 32-bit address size whose text does not show it (no memory operand),
+and `as` then emits the `67` prefix, which has no effect there; the encoder drops it
+(`Encode.normAddr`), so it is put back here: after a `notrack` (`3E`) prefix, else first. -/
+def encodeAs (i : Instr) (bs : BranchSize) : Except EncodeError Fragment := do
+  let f ← encode i bs
+  let aw := match i with | .regular aw .. | .avx aw .. => aw
+  let n ← lower i
+  if aw == .W32 && n.addr == .W64 then
+    let (pre, rest) := if f.bytes.head? == some 0x3e then ([0x3e], f.bytes.drop 1) else ([], f.bytes)
+    return { bytes := pre ++ [0x67] ++ rest,
+             fixups := f.fixups.map fun x => { x with offset := x.offset + 1 } }
+  return f
+
+/-- How an item is laid out. -/
+inductive Shape where
+  /-- Fixed size `n`. -/
+  | fixed (n : Nat)
+  /-- A relaxable branch: its short and near encodings and its target in the same section. -/
+  | relax (short near : Fragment) (target : Kraken.Label) (addend : Int)
+  /-- `.p2align k`. -/
+  | align (k : Nat)
+  deriving Inhabited
+
+/-- The target of a branch the layout may relax (see the module documentation), before the
+same-section condition: a `jcc`'s label, or a `jmp`'s `label + k` without a modifier. -/
+def relaxCandidate : Instr → Option (Kraken.Label × Int)
+  | .regular _ _ (.jcc _ l) _ => some (l, 0)
+  | .regular _ _ (.jmp (.rel (.sub t .after_current_instruction)) _) _ => X86.labelAddend t
+  | _ => none
+
+/-- A direct `call`/`jmp`/`jcc` (whose `R_X86_64_PC32` becomes `R_X86_64_PLT32` against a
+global, weak or undefined symbol). -/
+def isDirectBranch : Instr → Bool
+  | .regular _ _ (.jcc ..) _ | .regular _ _ (.jmp (.rel _) _) _
+  | .regular _ _ (.call (.rel _) _) _ => true
+  | _ => false
+
+/-- The branch size of a non-relaxable instruction: a `jmp` to a constant displacement `k` is
+short when `-128 ≤ k < 128`, as the printer writes it; everything else near. -/
+def fixedBranchSize : Instr → BranchSize
+  | .regular _ _ (.jmp (.rel (.int64 k)) _) _ =>
+    if -128 ≤ k.toInt ∧ k.toInt < 128 then .short else .near
+  | _ => .near
+
+/-- An ELF section of the program: its name and kind, and its items (the entries' items
+concatenated). -/
+structure PSec where
+  name : SectionName
+  items : Array (Item x86_64) := #[]
+  deriving Inhabited
+
+/-- A relocation before its target is chosen: its section, offset, fixup (offset 0 relative to
+the given offset), and whether it is a direct branch's. -/
+structure Pending where
+  sec : Nat
+  offset : Nat
+  fixup : Fixup
+  branch : Bool
+  deriving Inhabited
+
+/-- The assembler's state over the program. -/
+structure Asm where
+  secs : Array PSec
+  /-- For each program section entry: its ELF section and the index of its first item there. -/
+  entries : Array (Nat × Nat)
+  /-- Each label's section and item index. -/
+  labels : Std.HashMap Kraken.Label (Nat × Nat)
+  symbols : Std.HashMap Kraken.Label Symbol
+
+namespace Asm
+
+/-- The sections of `p`, entries concatenated: `.text`, `.data`, `.bss`, then the others in order
+of first appearance. -/
+def ofProgram (p : Program x86_64) : Asm := Id.run do
+  let mut secs : Array PSec := #[{ name := .text }, { name := .data }, { name := .bss }]
+  let mut entries : Array (Nat × Nat) := #[]
+  let mut labels : Std.HashMap Kraken.Label (Nat × Nat) := {}
+  for s in p.sections do
+    let idx := match secs.findIdx? (·.name.name == s.name.name) with
+      | some i => i
+      | none => secs.size
+    if idx == secs.size then secs := secs.push { name := s.name }
+    let start := secs[idx]!.items.size
+    entries := entries.push (idx, start)
+    for (it, k) in s.items.zipIdx do
+      if let .kraken (.label l) := it then
+        if !labels.contains l then labels := labels.insert l (idx, start + k)
+    secs := secs.modify idx fun ps => { ps with items := ps.items ++ s.items.toArray }
+  let symbols := p.symbols.foldl (init := {}) fun m s => m.insert s.name s
+  return { secs, entries, labels, symbols }
+
+def isGlobal (a : Asm) (l : Kraken.Label) : Bool :=
+  a.symbols[l]?.any (·.binding != .local)
+
+def isWeak (a : Asm) (l : Kraken.Label) : Bool :=
+  a.symbols[l]?.any (·.binding == .weak)
+
+/-- The section of a label defined here. -/
+def secOf (a : Asm) (l : Kraken.Label) : Option Nat := a.labels[l]?.map (·.1)
+
+/-- The shape of item `k` of section `si`. -/
+def shape (a : Asm) (si : Nat) (it : Item x86_64) : Except String Shape := do
+  match it with
+  | .kraken (.instr i) =>
+    let relax := match relaxCandidate i with
+      | some (l, k) => if a.secOf l == some si && !a.isWeak l then some (l, k) else none
+      | none => none
+    match relax with
+    | some (l, k) =>
+      match encodeAs i .short, encodeAs i .near with
+      | .ok s, .ok n => return .relax s n l k
+      | .error _, .ok n => return .fixed n.size
+      | _, .error e => throw s!"cannot encode {Kraken.X64.ATT.instr i}: {e}"
+    | none =>
+      match encodeAs i (fixedBranchSize i) with
+      | .ok f => return .fixed f.size
+      | .error e => throw s!"cannot encode {Kraken.X64.ATT.instr i}: {e}"
+  | .kraken (.label _) | .loc .. | .cfi _ => return .fixed 0
+  | .kraken (.byteArray b) => return .fixed b.size
+  | .kraken (.word n _) => return .fixed n
+  | .zero n => return .fixed n
+  | .align k => return .align k
+
+/-- The item offsets of a section (one more than items: the last is the section's size), with
+the relaxable branches in `near` taking the near form. -/
+def offsets (shapes : Array Shape) (near : Array Bool) : Array Nat := Id.run do
+  let mut out := Array.mkEmpty (shapes.size + 1)
+  let mut o := 0
+  for h : k in [0:shapes.size] do
+    out := out.push o
+    o := o + match shapes[k] with
+      | .fixed n => n
+      | .relax s n .. => if near[k]! then n.size else s.size
+      | .align k => padding o k
+  return out.push o
+
+/-- Lay out every section: the shapes, the branch forms (`true`: near) and the offsets, at the
+fixed point described in the module documentation. -/
+def layout (a : Asm) : Except String (Array (Array Shape × Array Bool × Array Nat)) := do
+  let shapes ← a.secs.mapIdxM fun si s => s.items.mapM (a.shape si)
+  let mut near := shapes.map fun sh => sh.map fun _ => false
+  let relaxable := shapes.foldl (fun n sh => n + (sh.filter (· matches .relax ..)).size) 0
+  let mut offs := shapes.zipWith (fun sh nr => offsets sh nr) near
+  for _ in [0:relaxable + 1] do
+    let mut changed := false
+    for si in [0:shapes.size] do
+      let sh := shapes[si]!
+      let os := offs[si]!
+      let mut nr := near[si]!
+      for k in [0:sh.size] do
+        if let .relax s _ l add := sh[k]! then
+          if !nr[k]! then
+            let t := (a.labels[l]?.map (·.2)).getD 0
+            let d : Int := (os[t]! : Int) + add - (os[k]! + s.size)
+            if d < -128 ∨ d > 127 then
+              nr := nr.set! k true
+              changed := true
+      near := near.set! si nr
+    if !changed then break
+    offs := shapes.zipWith (fun sh nr => offsets sh nr) near
+  return (shapes.zip (near.zip offs)).map fun (s, n, o) => (s, n, o)
+
+end Asm
+
+/-- The result of assembling the program sections. -/
+structure Assembled where
+  /-- Per section: contents (empty for `@nobits`), size, alignment. -/
+  data : Array ByteArray
+  sizes : Array Nat
+  aligns : Array Nat
+  pending : Array Pending
+  /-- Each label's section and offset. -/
+  labelOff : Std.HashMap Kraken.Label (Nat × Nat)
+  rows : Array (Nat × Row)
+  fdes : Array (Nat × Nat × Nat × List (Nat × CfiDirective))
+  deriving Inhabited
+
+/-- Whether `v` fits a field of kind `k` (as the linker would check it). -/
+def fitsKind (k : RelocKind) (v : Int) : Bool :=
+  match k.range with
+  | some (lo, hi) => lo ≤ v && v ≤ hi
+  | none => true
+
+/-- Assemble the program sections (see the module documentation). -/
+def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
+  let lay ← a.layout
+  let labelOff : Std.HashMap Kraken.Label (Nat × Nat) :=
+    a.labels.fold (init := {}) fun m l (si, k) => m.insert l (si, lay[si]!.2.2[k]!)
+  let off (l : Kraken.Label) : Option (Nat × Nat) := labelOff[l]?
+  let mut data : Array ByteArray := a.secs.map fun _ => .empty
+  let mut aligns : Array Nat := a.secs.map fun _ => 1
+  let mut pending : Array Pending := #[]
+  let mut rows : Array (Nat × Row) := #[]
+  let mut locs : Array (Nat × Nat × Nat) := #[]
+  let mut fdes : Array (Nat × Nat × Nat × List (Nat × CfiDirective)) := #[]
+  for (s, ei) in p.sections.zipIdx do
+    let (si, start) := a.entries[ei]!
+    let (shapes, near, offs) := lay[si]!
+    let nobits := s.name.isNobits
+    let code := s.name.isCode
+    let mut buf := data[si]!
+    let mut align := aligns[si]!
+    let mut fde : Option (Nat × List (Nat × CfiDirective)) := none
+    for (it, j) in s.items.zipIdx do
+      let k := start + j
+      let o := offs[k]!
+      match it with
+      | .kraken (.instr i) =>
+        -- The pending `.loc`s become rows at this instruction.
+        for (f, l, c) in locs do rows := rows.push (si, { addr := o, file := f, line := l, col := c })
+        locs := #[]
+        let (frag, relaxable) ← match shapes[k]! with
+          | .relax sf nf .. => pure (if near[k]! then nf else sf, true)
+          | _ => match encodeAs i (fixedBranchSize i) with
+            | .ok f => pure (f, false)
+            | .error e => throw s!"cannot encode {Kraken.X64.ATT.instr i}: {e}"
+        let mut bytes := frag.bytes
+        for f in frag.fixups do
+          let local_ := f.kind.pcrel && f.kind.modifier?.isNone &&
+            !a.isWeak f.symbol && (!a.isGlobal f.symbol || relaxable)
+          match off f.symbol with
+          | some (ts, to) =>
+            if local_ && ts == si then
+              let v : Int := (to : Int) + f.addend - (o + f.offset)
+              unless fitsKind f.kind v do
+                throw s!"{Kraken.X64.ATT.instr i}: the displacement {v} to {f.symbol} does not fit"
+              bytes := Encode.patch bytes f.offset (Encode.leBytes f.kind.bytes v)
+            else
+              pending := pending.push { sec := si, offset := o + f.offset, fixup := f,
+                                        branch := isDirectBranch i }
+          | none =>
+            pending := pending.push { sec := si, offset := o + f.offset, fixup := f,
+                                      branch := isDirectBranch i }
+        buf := buf.pushList bytes
+      | .kraken (.label _) => pure ()
+      | .kraken (.byteArray b) => buf := buf ++ b
+      | .kraken (.word n e) =>
+        match X86.wordShape n e with
+        | some (.constant v) => buf := buf.pushLe n v
+        | some (.diff x y) =>
+          match off x, off y with
+          | some (sx, ox), some (sy, oy) =>
+            if sx != sy then throw s!"the label difference {x} - {y} spans two sections"
+            buf := buf.pushLe n ((ox : Int) - oy)
+          | _, _ => throw s!"the label difference {x} - {y} has an undefined label"
+        | some (.pcRel l add) =>
+          match off l with
+          | some (ts, to) =>
+            if ts == si then
+              let v : Int := (to : Int) + add - o
+              unless intFits n v do throw s!"the data word {l} - . does not fit {n} bytes"
+              buf := buf.pushLe n v
+            else
+              pending := pending.push { sec := si, offset := o, fixup := (X86.wordFixup n e).get!,
+                                        branch := false }
+              buf := buf.pushN n
+          | none =>
+            pending := pending.push { sec := si, offset := o, fixup := (X86.wordFixup n e).get!,
+                                      branch := false }
+            buf := buf.pushN n
+        | some (.abs ..) | some (.modified ..) =>
+          match X86.wordFixup n e with
+          | some f =>
+            pending := pending.push { sec := si, offset := o, fixup := f, branch := false }
+            buf := buf.pushN n
+          | none => throw s!"unsupported data word {X86.printWord n e}"
+        | none => throw s!"unsupported data word {X86.printWord n e}"
+      | .zero n => if !nobits then buf := buf.pushN n
+      | .align kk =>
+        align := max align (2 ^ kk)
+        if !nobits then
+          if code then buf := buf.pushList (codePad o kk)
+          else buf := buf.pushN (padding o kk)
+      | .loc f l c => locs := locs.push (f, l, c)
+      | .cfi .startproc => fde := some (o, [])
+      | .cfi .endproc =>
+        match fde with
+        | some (st, ops) => fdes := fdes.push (si, st, o, ops.reverse); fde := none
+        | none => throw "a .cfi_endproc without .cfi_startproc"
+      | .cfi d =>
+        match fde with
+        | some (st, ops) => fde := some (st, (o, d) :: ops)
+        | none => throw "a CFI directive outside .cfi_startproc/.cfi_endproc"
+    if fde.isSome then throw "a .cfi_startproc without .cfi_endproc"
+    data := data.set! si buf
+    aligns := aligns.set! si align
+  let sizes := lay.map fun (_, _, o) => o.back!
+  return { data, sizes, aligns, pending, labelOff, rows, fdes }
+
+/-- The ELF symbol type of a symbol. -/
+def symType : SymType → Nat
+  | .function => sttFunc | .object => sttObject | .tlsObject => sttTls | .notype => sttNotype
+
+def visOf : Visibility → Nat
+  | .default => stvDefault | .protected => stvProtected | .hidden => stvHidden
+  | .internal => stvInternal
+
+/-- The `.note.gnu.property` note of `X86.cetNote`: `GNU_PROPERTY_X86_FEATURE_1_AND` with IBT
+and, when `shstk`, SHSTK. -/
+def cetNote (shstk : Bool) : Section :=
+  let d := ByteArray.empty
+  let d := ((d.pushLe 4 4).pushLe 4 16).pushLe 4 5
+  let d := d.pushList [0x47, 0x4e, 0x55, 0]
+  let d := ((d.pushLe 4 0xc0000002).pushLe 4 4).pushLe 4 (if shstk then 3 else 1)
+  { name := ".note.gnu.property", type := shtNote, flags := shfAlloc, addralign := 8,
+    data := d.pushLe 4 0 }
+
+/-- Every name an item refers to. -/
+def itemRefs : Item x86_64 → List Kraken.Label
+  | .kraken (.instr i) => X86.instrRefs i
+  | .kraken (.word _ e) => X86.constRefs e
+  | _ => []
+
+/-- Whether an item uses a relocation modifier other than `@PLT`. -/
+def usesGot : Item x86_64 → Bool
+  | .kraken (.instr i) => (X86.instrConsts i).any fun (_, c) =>
+      (X86.constMods c).any (·.1 != .plt)
+  | .kraken (.word _ e) => (X86.constMods e).any (·.1 != .plt)
+  | _ => false
+
+/-- **The object writer** (see the module documentation). -/
+def _root_.LeanX86Asm.Program.encodeObject (p : Program x86_64) (opts : ObjOptions := {}) :
+    Except String ByteArray := do
+  let a := Asm.ofProgram p
+  let asm ← assemble a p
+  let mut sizes := asm.sizes
+  let mut aligns := asm.aligns
+  -- Local common symbols, at the end of `.bss` (section 2).
+  let mut labelOff := asm.labelOff
+  for s in p.symbols do
+    if let (.local, some (.common size al)) := (s.binding, s.definition) then
+      let o := alignUp sizes[2]! (max al 1)
+      labelOff := labelOff.insert s.name (2, o)
+      sizes := sizes.set! 2 (o + size)
+      aligns := aligns.set! 2 (max aligns[2]! (max al 1))
+  let secName (si : Nat) : String := a.secs[si]!.name.name
+  -- Choose each relocation's target and kind.
+  let mut keepLabels : Array Kraken.Label := #[]
+  let mut keepSeen : Std.HashSet Kraken.Label := {}
+  let mut relocs : Array (Array Reloc) := a.secs.map fun _ => #[]
+  for r in asm.pending do
+    let f := r.fixup
+    let l := f.symbol
+    let defined := labelOff[l]?
+    let global := a.isGlobal l
+    let kind := if r.branch && f.kind == .pc32 && (global || defined.isNone) then .plt32
+      else f.kind
+    let (target, addend) := match defined with
+      | some (ts, to) =>
+        if global then (Target.sym l, f.addend)
+        else if f.kind.modifier?.isSome then (.sym l, f.addend)
+        else if a.secs[ts]!.name.flags.merge && (f.kind.pcrel || f.addend != 0) then
+          (.sym l, f.addend)
+        else (.sec (secName ts), f.addend + to)
+      | none => (.sym l, f.addend)
+    if let .sym n := target then
+      if defined.isSome && !global && !a.symbols.contains n && !keepSeen.contains n then
+        keepLabels := keepLabels.push n
+        keepSeen := keepSeen.insert n
+    relocs := relocs.modify r.sec fun rs =>
+      rs.push { offset := r.offset, type := kind.elfType, target, addend }
+  relocs := relocs.map fun rs => rs.qsort (·.offset < ·.offset)
+  -- Line information and CFI.
+  -- One sequence per section, in the order of the sections' first rows (as `as` orders them).
+  let seqOrder := asm.rows.foldl (init := (#[] : Array Nat)) fun o (si, _) =>
+    if o.contains si then o else o.push si
+  let seqs : List Sequence := seqOrder.toList.filterMap fun si =>
+    let rows := asm.rows.filter (·.1 == si) |>.map (·.2)
+    if rows.isEmpty then none
+    else some { sec := secName si, size := sizes[si]!, rows := rows.toList }
+  let debug := lineSections p.files opts.compDir seqs
+  let eh := ehFrame (asm.fdes.toList.map fun (si, st, en, ops) =>
+    { sec := secName si, start := st, stop := en, ops })
+  let extra : List DebugSection := debug ++ eh.toList
+  -- Section indices: program sections (each with its `.rela`), the notes, the debug sections
+  -- and `.eh_frame` (each with its `.rela`), `.symtab`, `.strtab`.
+  let mut index : Std.HashMap String Nat := {}
+  let mut n := 1
+  for si in [0:a.secs.size] do
+    index := index.insert (secName si) n
+    n := n + (if relocs[si]!.isEmpty then 1 else 2)
+  n := n + 1  -- `.note.GNU-stack`
+  if opts.cet then n := n + 1
+  for d in extra do
+    index := index.insert d.name n
+    n := n + (if d.relocs.isEmpty then 1 else 2)
+  let symtabIdx := n
+  -- Symbols.
+  let referenced : Std.HashSet Kraken.Label :=
+    p.sections.foldl (init := {}) fun m s => s.items.foldl (init := m) fun m it =>
+      (itemRefs it).foldl (init := m) fun m l => m.insert l
+  let secTargets : Std.HashSet String :=
+    (relocs.toList.flatMap (·.toList) ++ extra.flatMap (·.relocs.toList)).foldl
+      (init := {}) fun m r => match r.target with
+        | .sec s => m.insert s
+        | .sym _ => m
+  let secSyms : List String := (index.toList.map (·.1)).filter secTargets.contains
+  let secSyms := secSyms.mergeSort fun x y => index[x]! ≤ index[y]!
+  let defSym (s : Symbol) : Sym :=
+    let bind := match s.binding with
+      | .local => stbLocal | .global => stbGlobal | .weak => stbWeak
+    let base : Sym := { name := s.name, bind, type := symType s.type,
+                        visibility := visOf s.visibility }
+    match s.definition with
+    | none => { base with type := if s.type == .tlsObject then sttTls else sttNotype }
+    | some (.common size al) =>
+      if s.binding == .local then
+        { base with shndx := index[secName 2]!, value := (labelOff[s.name]?.map (·.2)).getD 0,
+                    size, type := sttObject }
+      else { base with shndx := shnCommon, value := al, size, type := sttObject }
+    | some (.atLabel sz _) =>
+      let (ls, lo) := labelOff[s.name]?.getD (0, 0)
+      let size := match sz with
+        | .bytes k => k
+        | .untilLabel e => (labelOff[e]?.map (·.2)).getD lo - lo
+      { base with shndx := index[secName ls]!, value := lo, size }
+  let mut syms : Array Sym := secSyms.toArray.map fun s =>
+    { name := "", type := sttSection, shndx := index[s]! }
+  for s in p.symbols do
+    if s.binding == .local then syms := syms.push (defSym s)
+  -- Under `keepLocals`, every label that is not a symbol, in program order.
+  let mut kept := keepLabels
+  if opts.keepLocals then
+    let mut seen : Std.HashSet Kraken.Label := keepLabels.foldl (·.insert ·) {}
+    for s in p.sections do
+      for it in s.items do
+        if let .kraken (.label l) := it then
+          if !a.symbols.contains l && !seen.contains l then
+            kept := kept.push l
+            seen := seen.insert l
+  for l in kept do
+    let (ls, lo) := labelOff[l]!
+    syms := syms.push { name := l, shndx := index[secName ls]!, value := lo }
+  let firstGlobal := syms.size + 1
+  for s in p.symbols do
+    if s.binding != .local then
+      if !(s.binding == .weak && s.definition.isNone && !referenced.contains s.name) then
+        syms := syms.push (defSym s)
+  -- Names referenced but neither defined nor in the symbol table.
+  let mut extraUndef : Array Kraken.Label := #[]
+  let mut undefSeen : Std.HashSet Kraken.Label := {}
+  for s in p.sections do
+    for it in s.items do
+      for l in itemRefs it do
+        if !labelOff.contains l && !a.symbols.contains l && !undefSeen.contains l then
+          extraUndef := extraUndef.push l
+          undefSeen := undefSeen.insert l
+  for l in extraUndef do syms := syms.push { name := l, bind := stbGlobal }
+  if p.sections.any (·.items.any usesGot) && !undefSeen.contains "_GLOBAL_OFFSET_TABLE_" then
+    syms := syms.push { name := "_GLOBAL_OFFSET_TABLE_", bind := stbGlobal }
+  -- Symbol numbers: the null symbol is 0.
+  let symIndex : Std.HashMap Target Nat := syms.zipIdx.foldl (init := {}) fun m (s, i) =>
+    if s.type == sttSection then
+      match secSyms[i]? with
+      | some sn => m.insert (.sec sn) (i + 1)
+      | none => m
+    else if m.contains (.sym s.name) then m else m.insert (.sym s.name) (i + 1)
+  let toRela (r : Reloc) : Except String Rela :=
+    match symIndex[r.target]? with
+    | some i => .ok { offset := r.offset, sym := i, type := r.type, addend := r.addend }
+    | none => .error s!"no symbol for the relocation target {repr r.target}"
+  -- The sections.
+  let mut out : Array Section := #[]
+  for si in [0:a.secs.size] do
+    let ps := a.secs[si]!
+    let f := ps.name.flags
+    let flags := (if f.alloc then shfAlloc else 0) ||| (if f.write then shfWrite else 0) |||
+      (if f.exec then shfExecinstr else 0) ||| (if f.merge then shfMerge else 0) |||
+      (if f.strings then shfStrings else 0) ||| (if f.tls then shfTls else 0)
+    out := out.push { name := ps.name.name, type := if f.nobits then shtNobits else shtProgbits,
+                      flags, addralign := aligns[si]!, entsize := if f.merge then f.entsize else 0,
+                      data := asm.data[si]!, nobitsSize := sizes[si]! }
+    if !relocs[si]!.isEmpty then
+      let rs ← relocs[si]!.mapM toRela
+      out := out.push { name := ".rela" ++ ps.name.name, type := shtRela, flags := shfInfoLink,
+                        addralign := 8, entsize := 24, link := symtabIdx,
+                        info := index[ps.name.name]!, data := relaBytes rs }
+  out := out.push { name := ".note.GNU-stack", type := shtProgbits }
+  if opts.cet then out := out.push (cetNote opts.shstk)
+  for d in extra do
+    out := out.push { name := d.name, type := d.type, flags := d.flags, addralign := d.addralign,
+                      entsize := d.entsize, data := d.data }
+    if !d.relocs.isEmpty then
+      let rs ← d.relocs.mapM toRela
+      out := out.push { name := ".rela" ++ d.name, type := shtRela, flags := shfInfoLink,
+                        addralign := 8, entsize := 24, link := symtabIdx, info := index[d.name]!,
+                        data := relaBytes (rs.qsort (·.offset < ·.offset)) }
+  -- The indices the symbols and relocation sections use are the sections' positions.
+  unless symtabIdx == out.size + 1 && index.toList.all fun (nm, i) => (out[i - 1]?.map (·.name)) == some nm do
+    throw "internal error: section indices disagree with the section list"
+  let (symBytes, strBytes) := symtabBytes syms
+  out := out.push { name := ".symtab", type := shtSymtab, addralign := 8, entsize := 24,
+                    link := symtabIdx + 1, info := firstGlobal, data := symBytes }
+  out := out.push { name := ".strtab", type := shtStrtab, data := strBytes }
+  return serialize out
+
+end LeanX86Asm.Elf

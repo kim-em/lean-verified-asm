@@ -15,17 +15,20 @@ lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
 ```
 
 Reads a program in the JSON format (`docs/ASM.md`, "JSON"), checks it for the target the
-options describe (`LeanX86Asm.check`), and writes GNU `as` source (`LeanX86Asm.print`).
+options describe (`LeanX86Asm.check`), and writes GNU `as` source (`LeanX86Asm.print`), or with
+`--emit=obj` an ELF relocatable object (`LeanX86Asm.encodeObject`, recording the working
+directory as the compilation directory of the line information, as `as` does).
 
 Exit codes (`ExitCode`):
 
 * 0: success; the output file is written;
 * 1: bad command line, or the input cannot be read;
-* 2: an option that is not supported yet (`--peephole`, `--emit=obj`);
+* 2: an option that is not supported yet (`--peephole`);
 * 3: the input is not UTF-8, not valid JSON, or not a valid program (including an unknown
   format version);
 * 4: the program is rejected by the checker; every error is printed (under `--stack-protector`
-  this includes every `ret` without a canary check);
+  this includes every `ret` without a canary check); also when the object writer fails on a
+  checked program (not expected);
 * 5: the output cannot be written (including a failed flush, e.g. to `/dev/full`).
 
 The output file is opened only once the program has passed `check`: on exit codes 1–4 it is
@@ -48,8 +51,7 @@ def ExitCode.toUInt32 : ExitCode → UInt32
 
 /-- The options that are parsed but not supported yet, with why. -/
 def unsupportedOptions (o : Options) : List String :=
-  (if o.peephole then ["--peephole: the peephole pass is milestone 9"] else []) ++
-  (if o.emit == .obj then ["--emit=obj: direct ELF output is milestone 12"] else [])
+  (if o.peephole then ["--peephole: the peephole pass is milestone 9"] else [])
 
 /-- The target the options describe. -/
 def LeanX86Asm.Cli.Options.target (o : Options) : Target :=
@@ -61,6 +63,12 @@ exception. -/
 def writeOutput (path : System.FilePath) (text : String) : IO Unit := do
   let h ← IO.FS.Handle.mk path .write
   h.putStr text
+  h.flush
+
+/-- Write `bytes` to `path` and flush it, like `writeOutput`. -/
+def writeBinOutput (path : System.FilePath) (bytes : ByteArray) : IO Unit := do
+  let h ← IO.FS.Handle.mk path .write
+  h.write bytes
   h.flush
 
 def run (args : List String) : IO ExitCode := do
@@ -97,8 +105,19 @@ def run (args : List String) : IO ExitCode := do
         IO.eprintln s!"lean-x86asm: {errs.size} error(s); no output written"
         return .rejected
       | .ok c =>
+        let obj ← match opts.emit with
+          | .asm => pure none
+          | .obj =>
+            let cwd ← IO.currentDir
+            match encodeObject c (some cwd.toString) with
+            | .ok b => pure (some b)
+            | .error e =>
+              IO.eprintln s!"lean-x86asm: {opts.input}: {e}"
+              return .rejected
         try
-          writeOutput opts.output (print c)
+          match obj with
+          | some b => writeBinOutput opts.output b
+          | none => writeOutput opts.output (print c)
           return .ok
         catch e =>
           IO.eprintln s!"lean-x86asm: cannot write '{opts.output}': {e}"
