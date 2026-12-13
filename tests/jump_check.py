@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-# Released under the MIT licence, see the LICENSE file.
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
 """Binary checks for tests/jump-harness.sh, using readelf and objdump as black boxes.
 
   jump_check.py notrack OBJ

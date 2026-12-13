@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
@@ -144,6 +144,9 @@ inductive FormIssue where
   /-- A relocation modifier in an operand field whose size or signedness its relocation does not
   fit. -/
   | modifierField (m : String)
+  /-- `@gottpoff` or `@tlsld` in an instruction the linker's TLS relaxations cannot rewrite
+  (SSE/AVX and VEX-encoded instructions), which `as` rejects. -/
+  | modifierInstr (m : String)
   /-- An alignment pseudo-instruction (use `Item.align`). -/
   | nopAlign
   deriving DecidableEq, Repr, Inhabited
@@ -178,9 +181,14 @@ structure Arch where
   with whether the modifier is a TLS one (the symbol must then be a `tlsObject`, and otherwise
   must not be). -/
   instrModRefs : Instr → List (Kraken.Label × Bool)
-  /-- The names an instruction refers to through the PLT (`sym@PLT`): `as` keeps the PLT
-  relocation only for a global or weak symbol that is undefined or of default visibility. -/
-  instrPltRefs : Instr → List Kraken.Label
+  /-- The names an instruction refers to through the PLT (`sym@PLT`), each with whether the
+  reference is the target of a direct jump. `as` keeps the PLT relocation for a global or weak
+  symbol, except for a direct jump to a global (not weak) symbol of non-default visibility
+  defined in the jump's own section, which it resolves. -/
+  instrPltRefs : Instr → List (Kraken.Label × Bool)
+  /-- The names an instruction refers to plainly, one entry per occurrence: not under a
+  modifier and not in a label difference (a thread-local name must not appear here). -/
+  instrPlainRefs : Instr → List Kraken.Label
   /-- The label differences `a - b` in an instruction's operands (both must be defined in the
   same section). -/
   instrDiffs : Instr → List (Kraken.Label × Kraken.Label)
@@ -275,13 +283,21 @@ inductive CodeModel where
 
 namespace Symbol
 
+/-- Whether `s` is a common symbol (`.comm`). -/
+def isCommon (s : Symbol) : Bool :=
+  match s.definition with
+  | some (.common ..) => true
+  | _ => false
+
 /-- Whether a reference to `s` may resolve, at link or load time, to a definition outside this
-object (ELF symbol preemption). A symbol defined here is preemptible only in a shared library
-(`pic`), with default visibility and non-local binding. An undefined symbol with default
-visibility may resolve to a shared library's definition under every code model. -/
+object (ELF symbol preemption), for a symbol of default visibility and non-local binding. An
+undefined symbol may resolve to a shared library's definition under every code model, and so
+may a common symbol: GNU `ld` lets a shared library's definition win over an executable's
+`.comm` (a direct reference then needs a copy relocation, which fails for a protected
+definition). A symbol defined here otherwise is preemptible only in a shared library (`pic`). -/
 def preemptible (cm : CodeModel) (s : Symbol) : Bool :=
   s.binding != .local && s.visibility == .default &&
-    (!s.definedHere || cm == .pic)
+    (!s.definedHere || s.isCommon || cm == .pic)
 
 end Symbol
 

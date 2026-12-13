@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Program.CodeModel
 import LeanX86Asm.Program.Print
@@ -9,12 +9,13 @@ import LeanX86Asm.Program.Print
 # Code-model sample programs
 
 `sample cm iePic` is a program that reaches every kind of symbol (undefined, global, hidden,
-local, hidden undefined weak; data, functions, thread-local) by every reference kind, using the
+local, common, hidden undefined weak; data, functions, thread-local) by every reference kind, using the
 `CodeModel` constructors for `cm` (`iePic`: initial-exec TLS in the shared library, whose GOT
 loads of the thread-pointer offsets survive linking), plus absolute data words in writable data. Each access is a function returning its result
 in `%rax`, which a C harness (`harness cm`) calls and compares with what C computes. Under `pic`
 the harness, an executable linked against the shared library, also defines (interposes) the
-library's global symbols. Used by `tests/LinkTests.lean` (checker) and the link oracle
+library's global symbols; `harness cm true` instead leaves the executables' imports to the
+`provider` library. Used by `tests/LinkTests.lean` (checker) and the link oracle
 (`tests/LinkOracle.lean`, run by `tests/link-oracle.sh`).
 
 `negatives cm` are single-reference programs the code-model checker rejects under `pie` or `pic`,
@@ -46,6 +47,11 @@ def dataSyms : List (String × Binding × Visibility × Option Int) :=
    ("lx_hid_data", .global, .hidden, some 0x2222),
    ("lx_loc_data", .«local», .default, some 0x3333)]
 
+/-- Global common data symbols (`.comm`, 8 bytes): indirect under every code model, since a
+shared library's definition may win (the provider library defines `lx_comm` protected, for
+which a copy relocation would fail). -/
+def commSyms : List String := ["lx_comm"]
+
 /-- Undefined weak data symbols, which resolve to 0 (only their address is taken). -/
 def weakSyms : List (String × Visibility) :=
   [("lx_weak_hid", .hidden)]
@@ -68,6 +74,7 @@ def symbols (cm : CodeModel) : List Symbol :=
   dataSyms.map (fun (n, b, v, d) =>
     { name := n, binding := b, visibility := v, type := .object,
       definition := d.map fun _ => .atLabel (.bytes 8) 3 }) ++
+  commSyms.map (fun n => { name := n, type := .object, definition := some (.common 8 8) }) ++
   weakSyms.map (fun (n, v) => { name := n, binding := .weak, visibility := v, type := .object }) ++
   fnSyms.map (fun (n, b, v, d) => match d with
     | some _ => fnSym n b v
@@ -82,6 +89,7 @@ def symbols (cm : CodeModel) : List Symbol :=
 where
   accessors : List String :=
     dataSyms.flatMap (fun (n, _) => [s!"{n}_addr", s!"{n}_load"]) ++
+    commSyms.flatMap (fun n => [s!"{n}_addr", s!"{n}_load"]) ++
     weakSyms.map (fun (n, _) => s!"{n}_addr") ++
     fnSyms.flatMap (fun (n, _) => [s!"{n}_addr", s!"{n}_call"]) ++
     tlsSyms.map (fun (n, _) => s!"{n}_tls")
@@ -97,6 +105,9 @@ def text (cm : CodeModel) (iePic : Bool := false) : List (Item x86_64) :=
     | some v => fn n [ins (.mov (.reg (.low .rax .W64)) (.imm (.int64 v))), ret]
     | none => []) ++
   (dataSyms.flatMap fun (n, _) =>
+    fn s!"{n}_addr" (Emit.items (cm.dataAddr (pre n) n .rax) ++ [ret]) ++
+    fn s!"{n}_load" (Emit.items (cm.dataLoad (pre n) n .rax) ++ [ret])) ++
+  (commSyms.flatMap fun n =>
     fn s!"{n}_addr" (Emit.items (cm.dataAddr (pre n) n .rax) ++ [ret]) ++
     fn s!"{n}_load" (Emit.items (cm.dataLoad (pre n) n .rax) ++ [ret])) ++
   (weakSyms.flatMap fun (n, _) =>
@@ -129,20 +140,32 @@ def sample (cm : CodeModel) (iePic : Bool := false) : Program x86_64 :=
 
 /-! ## The C harness -/
 
-/-- The harness: defines the undefined symbols (and, under `pic`, interposes the global ones),
+/-- The provider library for the executables' imports (`harness cm true`): the undefined
+symbols, and a protected definition of the common symbol. -/
+def provider : String :=
+  "long lx_ext_data = 0x4444;\nlong lx_ext_fn(void) { return 42; }\n" ++
+  "__thread long lx_tls_ext = 0x88;\n" ++
+  "__attribute__((visibility(\"protected\"))) long lx_comm = 0x6666;\n"
+
+/-- The harness: defines the undefined symbols (or, with `dso`, leaves them to the provider
+library, which the executable is linked against), under `pic` interposes the global ones,
 calls every accessor and compares. Exits 0 when all agree. -/
-def harness (cm : CodeModel) : String :=
+def harness (cm : CodeModel) (dso : Bool := false) : String :=
   let pic := cm == .pic
   let decls := String.join <|
     (dataSyms.map fun (n, _) => s!"extern long *{n}_addr(void); extern long {n}_load(void);\n") ++
+    (commSyms.map fun n =>
+      s!"extern long *{n}_addr(void); extern long {n}_load(void); extern long {n};\n") ++
     (weakSyms.map fun (n, _) => s!"extern long *{n}_addr(void);\n") ++
     (fnSyms.map fun (n, _) => s!"extern void *{n}_addr(void); extern long {n}_call(void);\n") ++
     (tlsSyms.map fun (n, _) => s!"extern long *{n}_tls(void);\n") ++
     ["extern void *lx_ptrs[3];\n"]
   -- Definitions in the executable: the undefined symbols, and the interposed globals in `pic`.
   let defs := String.join <|
-    ["long lx_ext_data = 0x4444;\n", "long lx_ext_fn(void) { return 42; }\n",
-     "__thread long lx_tls_ext = 0x88;\n"] ++
+    (if dso then ["extern long lx_ext_data;\n", "extern long lx_ext_fn(void);\n",
+       "extern __thread long lx_tls_ext;\n"]
+     else ["long lx_ext_data = 0x4444;\n", "long lx_ext_fn(void) { return 42; }\n",
+       "__thread long lx_tls_ext = 0x88;\n"]) ++
     (if pic then ["long lx_glob_data = 0x5555;\n", "long lx_glob_fn(void) { return 1007; }\n",
        "__thread long lx_tls_glob = 0x99;\n"]
      else ["extern long lx_glob_data;\n", "extern long lx_glob_fn(void);\n",
@@ -152,6 +175,7 @@ def harness (cm : CodeModel) : String :=
     [check "lx_ext_data_addr() == &lx_ext_data", check "lx_ext_data_load() == lx_ext_data",
      check "lx_glob_data_addr() == &lx_glob_data", check "lx_glob_data_load() == lx_glob_data",
      check "lx_weak_hid_addr() == 0",
+     check "lx_comm_addr() == &lx_comm", check "lx_comm_load() == lx_comm",
      check "*lx_hid_data_addr() == 0x2222", check "lx_hid_data_load() == 0x2222",
      check "*lx_loc_data_addr() == 0x3333", check "lx_loc_data_load() == 0x3333",
      check "lx_ext_fn_call() == 42", check "lx_ext_fn_addr() == (void *)lx_ext_fn",
@@ -165,7 +189,9 @@ def harness (cm : CodeModel) : String :=
      check "lx_tls_ext_tls() == &lx_tls_ext", check "lx_tls_glob_tls() == &lx_tls_glob",
      check "*lx_tls_hid_tls() == 0x66", check "*lx_tls_loc_tls() == 0x77"] ++
     (if pic then [check "lx_glob_data == 0x5555", check "lx_tls_glob == 0x99"]
-     else [check "lx_glob_data == 0x1111", check "lx_tls_glob == 0x55"])
+     else [check "lx_glob_data == 0x1111", check "lx_tls_glob == 0x55"]) ++
+    (if dso then [check "lx_ext_data == 0x4444", check "lx_tls_ext == 0x88",
+       check "lx_comm == 0x6666"] else [])
   "#include <stdio.h>\n" ++ decls ++ defs ++
   "int main(void) {\n  int bad = 0;\n" ++ checks ++ "  return bad;\n}\n"
 
@@ -179,6 +205,52 @@ def jrcxz (l : String) : Item x86_64 := .instr (.regular .W64 .W64 (.jrcxz l) fa
 def nops (n : Nat) : Item x86_64 := .kraken (.byteArray ⟨Array.replicate n 0x90⟩)
 def gottpoffLea (l : String) : Item x86_64 :=
   ins (.lea (.low .rax .W64) (Emit.ripRel (.sym .gottpoff l)))
+
+/-- `n` adjacent `jrcxz .Lk; .Lk:` pairs, each branch to the next item, and one (unrelated,
+undefined) symbol declaration per branch: a performance smoke test of the short-branch check
+(linear in the program size, symbol table included). -/
+def branchPairs (n : Nat) : Program x86_64 :=
+  { sections := [⟨.text, (List.range n).flatMap (fun k => [jrcxz s!".Lp{k}", Item.label s!".Lp{k}"])
+      ++ [ret]⟩],
+    symbols := (List.range n).map fun k => { name := s!"lx_s{k}", type := .object } }
+
+/-! ## Assembler fixtures -/
+
+/-- `btq $a-b, %rax` with `.La` one byte before `.Lb` in `.data`, the data before the code
+(`labelsFirst`) or after it. -/
+def btDiff (a b : String) (labelsFirst : Bool) : Program x86_64 :=
+  let bt : Item x86_64 := ins (.bt (.reg (.low .rax .W64)) (.imm (.sub (.label a) (.label b))))
+  let data : Section x86_64 := ⟨.data, [Item.label ".La", Item.int 1 0, Item.label ".Lb"]⟩
+  let text : Section x86_64 := ⟨.text, [bt]⟩
+  { sections := if labelsFirst then [data, text] else [text, data], symbols := [] }
+
+/-- The `bt` fixtures: name, program, whether the code-model checker accepts it, and whether
+GNU `as` does. A negative difference (`.La-.Lb`, −1) is rejected by `as` only when the labels
+precede the instruction; the checker rejects it in both orders. -/
+def btFixtures : List (String × Program x86_64 × Bool × Bool) :=
+  [("bt-pos-before", btDiff ".Lb" ".La" true, true, true),
+   ("bt-pos-after", btDiff ".Lb" ".La" false, true, true),
+   ("bt-neg-before", btDiff ".La" ".Lb" true, false, false),
+   ("bt-neg-after", btDiff ".La" ".Lb" false, false, true)]
+
+/-- The return-address fixture (PIE): `lx_ra_test` calls the global `lx_ra_callee` through its
+GOT slot (the emitter's indirect form, so `ld` relaxes it to a direct call), the callee returns
+the address it was called from (`movq (%rsp), %rax`), and the caller returns that minus the
+address of the label right after the call: 0 exactly when the pushed return address is the
+call's successor, as `call_correct` states. -/
+def retAddr : Program x86_64 :=
+  let text := fn "lx_ra_callee" [ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (Emit.regAt .rsp)))),
+      ret] ++
+    fn "lx_ra_test" (Emit.items (CodeModel.pie.call true "lx_ra_callee") ++
+      [Item.label ".Lra_after", ins (.lea (.low .rcx .W64) (Emit.ripRel (.label ".Lra_after"))),
+       ins (.sub (.reg (.low .rax .W64)) (.regOrMem (.reg (.low .rcx .W64)))), ret])
+  { sections := [⟨.text, text⟩], symbols := [fnSym "lx_ra_callee", fnSym "lx_ra_test"] }
+
+/-- Exits 0 when the pushed return address is the call's successor, 3 when it is one byte
+before it (what `-z call-nop=suffix-nop` does), and 4 otherwise. -/
+def retAddrHarness : String :=
+  "extern long lx_ra_test(void);\n" ++
+  "int main(void) { long d = lx_ra_test(); return d == 0 ? 0 : d == -1 ? 3 : 4; }\n"
 
 /-- One-reference programs `checkCodeModel cm` rejects, with the error and a name; the linker
 must reject them too. -/
@@ -214,6 +286,11 @@ def negatives (cm : CodeModel) : List (String × ErrorKind × Program x86_64) :=
      ("direct-preemptible", .preemptibleDirect "lx_g", prog [leaRip "lx_g"] []),
      ("abs32-data", .absoluteInPic "lx_d", prog [] [Item.symAbs 4 "lx_d" 0]),
      ("abs-rodata", .absoluteInPic "lx_d", prog [] [Item.symAbs 8 "lx_d" 0] .rodata),
+     -- `ld` rewrites `@dtpoff` words in code (and fails on a 64-bit one).
+     ("dtpoff-text", .tlsModel "lx_t" "dtpoff",
+       { sections := [⟨.text, fn "lx_f" [Item.symModified 8 .dtpoff "lx_t" 0, ret]⟩,
+           ⟨.tdata, [Item.align 3, Item.label "lx_t", Item.int 8 0]⟩],
+         symbols := [fnSym "lx_f", { t with binding := .«local» }] }),
      weak]
 
 end LinkSample

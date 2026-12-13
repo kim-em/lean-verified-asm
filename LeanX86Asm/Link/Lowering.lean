@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Link.Model
 
@@ -10,7 +10,7 @@ import LeanX86Asm.Link.Model
 For each reference kind (`RefKind`), the code `CodeModel` emits under `nonPic`, `pie` and `pic`
 (`CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`) computes the address the reference binds
 to under the link model (`LinkModel.bind`), whichever access it uses: absolute, PC-relative,
-GOT or PLT. The same holds for the local-exec and initial-exec TLS sequences, which both
+or through the GOT. The same holds for the local-exec and initial-exec TLS sequences, which both
 compute the symbol's address in the current thread (`LinkModel.tlsAddr`), in executables and in
 shared libraries that opt into initial-exec (`iePic`).
 
@@ -32,9 +32,12 @@ The theorems hold for every destination register (`regVal s r` is register `r`'s
 the same script for each of the 16 registers.
 
 An indirect name (`LinkModel.pre`: preemptible, or an undefined weak name that may be 0) is
-reached through the GOT or PLT, so the theorems cover a binding to another module and a null
-binding alike. A PLT call reaches the binding (`resolver`); the PLT entry's own address is only
-used for the relocation (`LinkModel.plt`, see `LeanX86Asm.Link.Range`).
+reached through its GOT slot, also for calls (`call *sym@GOTPCREL(%rip)`), so the theorems cover
+a binding to another module and a null binding alike. (A PLT call would not: `ld` resolves
+`call w@PLT` to an absent hidden weak `w` to the image base; the code-model checker rejects
+`@PLT` on undefined weak symbols, and the emitters use the PLT only for `__tls_get_addr`.)
+`call_correct` also states the stack slot the return address is written to and that the rest
+of memory is unchanged.
 
 **Deferred.** The general-dynamic sequence's padding (`.byte 0x66`, `.byte 0x66, 0x66, 0x48`)
 is data to Kraken, which does not execute byte directives, so it is not proved here; neither is
@@ -124,9 +127,10 @@ def directCall (sym : Kraken.Label) : Code :=
   [.instr (.regular .W64 .W64 (.call (.rel (.sub (.label sym) .after_current_instruction)) false)
     false)]
 
-def pltCall (sym : Kraken.Label) : Code :=
-  [.instr (.regular .W64 .W64 (.call (.rel (.sub (.sym .plt sym) .after_current_instruction))
-    false) false)]
+def gotCall (sym : Kraken.Label) : Code :=
+  [.instr (.regular .W64 .W64 (.call (.mem
+    { base := some .rip, idx := none, disp := .sub (.sym .got sym) .after_current_instruction,
+      seg := none }) false) false)]
 
 def localExec (sym : Kraken.Label) (r : Reg64) : Code :=
   [.instr (.regular .W64 .W64 (.mov (.reg (.low r .W64)) (.regOrMem (.mem
@@ -136,10 +140,10 @@ def localExec (sym : Kraken.Label) (r : Reg64) : Code :=
 
 def initialExec (sym : Kraken.Label) (r : Reg64) : Code :=
   [.instr (.regular .W64 .W64 (.mov (.reg (.low r .W64)) (.regOrMem (.mem
-    { base := none, idx := none, disp := .int64 0, seg := some .fs }))) false),
-   .instr (.regular .W64 .W64 (.add (.reg (.low r .W64)) (.regOrMem (.mem
     { base := some .rip, idx := none, disp := .sub (.sym .gottpoff sym) .after_current_instruction,
-      seg := none }))) false)]
+      seg := none }))) false),
+   .instr (.regular .W64 .W64 (.add (.reg (.low r .W64)) (.regOrMem (.mem
+    { base := none, idx := none, disp := .int64 0, seg := some .fs }))) false)]
 
 example (sym : Kraken.Label) (r : Reg64) : Emit.addrSeq .abs sym r = absAddr sym r := rfl
 example (sym : Kraken.Label) (r : Reg64) : Emit.addrSeq .pcrel sym r = ripAddr sym r := rfl
@@ -148,7 +152,7 @@ example (sym : Kraken.Label) (r : Reg64) : Emit.loadSeq .abs sym r = absLoad sym
 example (sym : Kraken.Label) (r : Reg64) : Emit.loadSeq .pcrel sym r = ripLoad sym r := rfl
 example (sym : Kraken.Label) (r : Reg64) : Emit.loadSeq .got sym r = gotLoad sym r := rfl
 example (sym : Kraken.Label) : Emit.callSeq .pcrel sym = directCall sym := rfl
-example (sym : Kraken.Label) : Emit.callSeq .plt sym = pltCall sym := rfl
+example (sym : Kraken.Label) : Emit.callSeq .got sym = gotCall sym := rfl
 example (sym : Kraken.Label) (r : Reg64) : Emit.tlsAddrSeq .localExec sym r = localExec sym r := rfl
 example (sym : Kraken.Label) (r : Reg64) : Emit.tlsAddrSeq .initialExec sym r = initialExec sym r := rfl
 
@@ -265,31 +269,62 @@ theorem ripLoad_runs (r : Reg64) [l : WellFormedLayout (Seq.ripLoad sym r ++ res
     refine .done _ ⟨rfl, ?_⟩
     simp [regVal, Reg64s.get64, UInt64.toBytes, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
 
+/-- The 8 little-endian bytes of the return address `ret` a call pushes. -/
+def retBytes (ret : Int64) : List UInt8 := Int.toBytes 8 ret.toInt
+
 theorem directCall_runs [l : WellFormedLayout (Seq.directCall sym ++ rest)] (a : Int64)
     (hl : (Seq.directCall sym ++ rest).toExecutable.labels.label? sym = some a) (s : MachineData)
     (stack : List UInt8) (h_len : stack.length = 8) (Rest : DataMem → Prop)
     (h_mem : s.dmem =⋆ Eq (stack.At (s.regs.rsp.toBitVec - 8#64)) ⋆ Rest) :
     Eventually (step1 ((Seq.directCall sym ++ rest).toExecutable.withResolver R))
-      (fun st => st.pc = a ∧ st.data.regs.rsp = s.regs.rsp - 8)
+      (fun st => st.pc = a ∧ st.data.regs.rsp = s.regs.rsp - 8 ∧
+        st.data.dmem =⋆ Eq ((retBytes ((Seq.directCall sym ++ rest).toExecutable.addrOf 1)).At
+          (s.regs.rsp.toBitVec - 8#64)) ⋆ Rest)
       ⟨s, (Seq.directCall sym ++ rest).toExecutable.startAddr⟩ := by
   have hl' := Labels.label!_of_label? hl
   rw [← Kraken.Executable.addrOf_zero]
   sym => kstep; tactic =>
-  refine .done _ ⟨?_, ?_⟩
+  refine .done _ ⟨?_, ?_, ?_⟩
   · simp [hl']
   · simp (config := { zetaDelta := true })
+  · exact Mem.storeInt_sep _ 8 stack Rest s.dmem ⟨h_mem, h_len⟩ _
 
-theorem pltCall_runs [l : WellFormedLayout (Seq.pltCall sym ++ rest)] (a : Int64)
-    (hplt : R.symbol? .plt sym = some a) (s : MachineData)
+theorem gotCall_runs [l : WellFormedLayout (Seq.gotCall sym ++ rest)] (slot a : Int64)
+    (hslot : R.symbol? .got sym = some slot) (s : MachineData)
     (stack : List UInt8) (h_len : stack.length = 8) (Rest : DataMem → Prop)
-    (h_mem : s.dmem =⋆ Eq (stack.At (s.regs.rsp.toBitVec - 8#64)) ⋆ Rest) :
-    Eventually (step1 ((Seq.pltCall sym ++ rest).toExecutable.withResolver R))
-      (fun st => st.pc = a ∧ st.data.regs.rsp = s.regs.rsp - 8)
-      ⟨s, (Seq.pltCall sym ++ rest).toExecutable.startAddr⟩ := by
+    (h_mem : s.dmem =⋆ Eq (stack.At (s.regs.rsp.toBitVec - 8#64)) ⋆ GotFilled slot a ⋆ Rest) :
+    Eventually (step1 ((Seq.gotCall sym ++ rest).toExecutable.withResolver R))
+      (fun st => st.pc = a ∧ st.data.regs.rsp = s.regs.rsp - 8 ∧
+        st.data.dmem =⋆ Eq ((retBytes ((Seq.gotCall sym ++ rest).toExecutable.addrOf 1)).At
+          (s.regs.rsp.toBitVec - 8#64)) ⋆ GotFilled slot a ⋆ Rest)
+      ⟨s, (Seq.gotCall sym ++ rest).toExecutable.startAddr⟩ := by
+  unfold GotFilled at h_mem ⊢
   rw [← Kraken.Executable.addrOf_zero]
-  sym => kstep; tactic =>
-  refine .done _ ⟨rfl, ?_⟩
-  simp (config := { zetaDelta := true })
+  sym =>
+  kstep
+  case h_mem =>
+    tactic =>
+      dsimp only
+      rw [rip_addr]
+      ecancel
+  case h_len => exact UInt64.toBytes_length _
+  kstep
+  case bs => exact stack
+  case R => exact (Eq (a.toUInt64.At slot.toBitVec) ⋆ Rest)
+  case h_mem =>
+    tactic =>
+      dsimp (config := { zetaDelta := true }) only
+      rw [Std.ExtHashMap.sep_assoc] at h_mem
+      exact h_mem
+  case h_len => exact h_len
+  kstep
+  tactic =>
+  refine .done _ ⟨?_, ?_, ?_⟩
+  · simp [load_bytes]
+  · simp (config := { zetaDelta := true })
+  · rw [Std.ExtHashMap.sep_assoc]
+    exact Mem.storeInt_sep _ 8 stack _ s.dmem
+      ⟨by rw [Std.ExtHashMap.sep_assoc] at h_mem; exact h_mem, h_len⟩ _
 
 theorem localExec_runs (r : Reg64) [l : WellFormedLayout (Seq.localExec sym r ++ rest)]
     (tp o : Int64) (ho : R.symbol? .tpoff sym = some o) (Rest : DataMem → Prop) :
@@ -361,15 +396,15 @@ theorem initialExec_runs (r : Reg64) [l : WellFormedLayout (Seq.initialExec sym 
     case h_mem =>
       tactic =>
         dsimp only
-        rw [fs_addr, hfs]
+        rw [rip_addr]
+        rw [Std.ExtHashMap.sep_comm (Eq (tp.toUInt64.At tp.toBitVec))] at h_mem
         ecancel
     case h_len => exact UInt64.toBytes_length _
     kstep
     case h_mem =>
       tactic =>
         dsimp only
-        rw [rip_addr]
-        rw [Std.ExtHashMap.sep_comm (Eq (tp.toUInt64.At tp.toBitVec))] at h_mem
+        rw [fs_addr, hfs]
         ecancel
     case h_len => exact UInt64.toBytes_length _
     kstep
@@ -378,7 +413,7 @@ theorem initialExec_runs (r : Reg64) [l : WellFormedLayout (Seq.initialExec sym 
     simp only [regVal, Reg64s.get64]
     apply UInt64.toBitVec_inj.mp
     simp (config := { zetaDelta := true }) only [load_bytes]
-    simp [BitVec.add_comm]
+    simp
 
 /-- Without labels, `rest` may be empty: `Runs` is then `LinkedFragmentSpec`. -/
 theorem gotLoad_spec (r : Reg64) [l : WellFormedLayout (Seq.gotLoad sym r)] (slot a : Int64)
@@ -411,7 +446,7 @@ def TlsGetAddrSpec (E : Executable) (M : LinkModel) (tga : Int64) : Prop :=
 binding `a`. Direct accesses assume nothing of memory. -/
 def LinkModel.GotReady (acc : Access) (slot a : Int64) (Rest : DataMem → Prop) : DataMem → Prop :=
   match acc with
-  | .got | .plt => GotFilled slot a ⋆ Rest
+  | .got => GotFilled slot a ⋆ Rest
   | .abs | .pcrel => Rest
 
 /-- The loader assumption of a static TLS access: for initial-exec, the `gottpoff` slot (at
@@ -487,46 +522,69 @@ theorem dataLoad_correct (cm : CodeModel) (dst : Reg64) [l : WellFormedLayout (c
     rw [Std.ExtHashMap.sep_assoc]; exact hs
 
 include hwf hpre in
-/-- **Call.** Under every code model, `CodeModel.call` pushes the return address and transfers
-control to the definition `sym` binds to: directly for a direct `sym`, and through the PLT to
-the possibly interposed definition for an indirect one. -/
+/-- **Call.** Under every code model, `CodeModel.call` pushes the return address (the address
+`ret` after the call) into the 8 bytes below `%rsp`, leaves the rest of memory as it was, and
+transfers control to the definition `sym` binds to: directly for a direct `sym`, and through
+its GOT slot (filled by the loader) to the possibly interposed, or null, definition for an
+indirect one.
+
+The return address is that of the six-byte `call *sym@GOTPCREL(%rip)` as assembled. When `sym`
+binds locally, GNU `ld` relaxes it to a five-byte direct call padded to six bytes, as selected
+by `-z call-nop=…`. Only `ld`'s x86-64 default, `prefix-addr` (`addr32 call`, which still ends
+at `ret`), is covered. Not covered: `suffix-nop` and `suffix-BYTE` (`call; nop`: the pushed
+address is one byte before `ret`), and `prefix-BYTE` in general, since `ld` writes whatever byte
+is requested (`prefix-0xf0` gives `lock call`, which faults before pushing anything). -/
 theorem call_correct (cm : CodeModel) [l : WellFormedLayout (cm.call pre sym ++ rest)]
     (hplace : ∀ x, (cm.call pre sym ++ rest).toExecutable.labels.label? x = M.defAddr x)
-    (a : Int64) (hbind : M.bind sym = some a) (s : MachineData)
+    (a : Int64) (hbind : M.bind sym = some a)
+    (slot : Int64) (hslot : cm.access pre .call = .got → M.got sym = some slot) (s : MachineData)
     (stack : List UInt8) (h_len : stack.length = 8) (Rest : DataMem → Prop)
-    (h_mem : s.dmem =⋆ Eq (stack.At (s.regs.rsp.toBitVec - 8#64)) ⋆ Rest) :
+    (h_mem : s.dmem =⋆ Eq (stack.At (s.regs.rsp.toBitVec - 8#64)) ⋆
+      GotReady (cm.access pre .call) slot a Rest) :
+    let ret := (cm.call pre sym ++ rest).toExecutable.addrOf (cm.call pre sym).length
     Eventually (step1 ((cm.call pre sym ++ rest).toExecutable.withResolver M.resolver))
-      (fun st => st.pc = a ∧ st.data.regs.rsp = s.regs.rsp - 8)
+      (fun st => st.pc = a ∧ st.data.regs.rsp = s.regs.rsp - 8 ∧
+        st.data.dmem =⋆ Eq ((retBytes ret).At (s.regs.rsp.toBitVec - 8#64)) ⋆
+          GotReady (cm.access pre .call) slot a Rest)
       ⟨s, (cm.call pre sym ++ rest).toExecutable.startAddr⟩ := by
   have hdef : pre = false →
       (cm.call pre sym ++ rest).toExecutable.labels.label? sym = some a := by
     intro h; rw [hplace, ← hwf.bind_local sym (hpre.trans h), hbind]
   cases pre
   · exact directCall_runs M.resolver sym rest (l := l) a (hdef rfl) s stack h_len Rest h_mem
-  · exact pltCall_runs M.resolver sym rest (l := l) a hbind s stack h_len Rest h_mem
+  · change s.dmem =⋆ Eq (stack.At (s.regs.rsp.toBitVec - 8#64)) ⋆ (GotFilled slot a ⋆ Rest)
+      at h_mem
+    have h := gotCall_runs M.resolver sym rest (l := l) slot a (hslot rfl) s stack h_len Rest
+      (by rw [← Std.ExtHashMap.sep_assoc] at h_mem; exact h_mem)
+    refine eventually_weaken _ _ _ _ (fun st ⟨h1, h2, h3⟩ => ⟨h1, h2, ?_⟩) h
+    change st.data.dmem =⋆ _ ⋆ (GotFilled slot a ⋆ Rest)
+    rw [← Std.ExtHashMap.sep_assoc]; exact h3
 
 include hwf in
 /-- **Thread-local address, static models.** Whenever `CodeModel.tlsAddr` uses a static TLS
 model (local-exec or initial-exec: always under `nonPic` and `pie`, and under `pic` with the
 `iePic` opt-in), it leaves the address of the thread-local `sym` in this thread in `dst`
 (`LinkModel.tlsAddr`, through its module's TLS block), given `fsBase` is the thread pointer,
-the TCB points to itself, and for initial-exec the loader filled the `gottpoff` slot. -/
-theorem tlsAddr_static_correct (cm : CodeModel) (pre iePic : Bool) (dst : Reg64)
-    (hm : cm.tlsModel pre iePic = .localExec ∨ cm.tlsModel pre iePic = .initialExec)
-    [l : WellFormedLayout (cm.tlsAddr pre sym dst iePic ++ rest)]
+the TCB points to itself, and for initial-exec the loader filled the `gottpoff` slot. The
+sequence is the one for the model's classification of `sym` (`M.pre sym`, which
+`LinkModel.Agrees` ties to the symbol table), so local-exec is only certified for a direct
+`sym`. -/
+theorem tlsAddr_static_correct (cm : CodeModel) (iePic : Bool) (dst : Reg64)
+    (hm : cm.tlsModel (M.pre sym) iePic = .localExec ∨ cm.tlsModel (M.pre sym) iePic = .initialExec)
+    [l : WellFormedLayout (cm.tlsAddr (M.pre sym) sym dst iePic ++ rest)]
     (o : Int64) (ho : M.tpoff sym = some o) (t : Int64) (ht : M.tlsAddr sym = some t)
-    (slot : Int64) (hslot : cm.tlsModel pre iePic = .initialExec → M.gottpoff sym = some slot)
+    (slot : Int64) (hslot : cm.tlsModel (M.pre sym) iePic = .initialExec → M.gottpoff sym = some slot)
     (Rest : DataMem → Prop) :
-    Runs M.resolver (cm.tlsAddr pre sym dst iePic) rest
+    Runs M.resolver (cm.tlsAddr (M.pre sym) sym dst iePic) rest
       (fun s => s.fsBase = M.tp.toUInt64 ∧
-        s.dmem =⋆ TcbSelf M.tp ⋆ TlsReady (cm.tlsModel pre iePic) slot o Rest)
+        s.dmem =⋆ TcbSelf M.tp ⋆ TlsReady (cm.tlsModel (M.pre sym) iePic) slot o Rest)
       (fun _ s' => regVal s'.regs dst = t.toUInt64) := by
   have htp : t = M.tp + o := by
     have := hwf.tls_static sym o ho; rw [ht] at this; exact Option.some.inj this
   subst htp
   unfold CodeModel.tlsAddr at l ⊢
   revert l hslot hm
-  generalize cm.tlsModel pre iePic = m
+  generalize cm.tlsModel (M.pre sym) iePic = m
   intro hm l hslot
   rcases hm with rfl | rfl
   · exact localExec_runs M.resolver sym rest dst (l := l) M.tp o ho Rest
