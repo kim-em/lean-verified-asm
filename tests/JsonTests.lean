@@ -269,6 +269,15 @@ def failures : List String := Id.run do
                     (.missingLandingPad "a\"LeanX86Asm.b",
                      "missingLandingPad \"a\\\"LeanX86Asm.b\"")] do
     unless k.describe == want do out := out ++ [s!"describe: {k.describe}"]
+  -- Line breaks as before the move to `VerifiedAsm` (laid out with `X86Asm.ErrorKind.`): a
+  -- label of up to 82 characters stays on the constructor's line, a longer one goes on the next.
+  let a82 := String.ofList (List.replicate 82 'a')
+  for (k, want) in [(ErrorKind.undefinedReference (String.ofList (List.replicate 78 'a')),
+                     s!"undefinedReference \"{String.ofList (List.replicate 78 'a')}\""),
+                    (.undefinedReference a82, s!"undefinedReference \"{a82}\""),
+                    (.undefinedReference (a82.push 'a'),
+                     s!"undefinedReference\n  \"{a82.push 'a'}\"")] do
+    unless k.describe == want do out := out ++ [s!"describe: {k.describe}"]
   -- Names in short-branch diagnostics are quoted and escaped.
   let msg := toString (Error.branchRange (.item 0 0) "a\"b\nc" none)
   unless msg.contains '\n' == false && (msg.splitOn "jrcxz to \"a\\\"b\\nc\"").length == 2 do

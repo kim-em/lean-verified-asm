@@ -167,8 +167,8 @@ jobs:
         run: scripts/check-headers.sh
 
       - name: Layering check
-        # The core library `VerifiedAsm` imports nothing architecture-specific, and no x86-64
-        # module declares names in its namespace (PLAN.md, milestone 13).
+        # The core library `VerifiedAsm` imports nothing architecture-specific, and no library
+        # declares names in another's namespace (PLAN.md, milestone 13); with self-tests.
         run: scripts/check-layering.sh
 
       - name: Audit self-test
@@ -227,8 +227,8 @@ jobs:
         run: scripts/check-headers.sh
 
       - name: Layering check
-        # The core library `VerifiedAsm` imports nothing architecture-specific, and no x86-64
-        # module declares names in its namespace (PLAN.md, milestone 13).
+        # The core library `VerifiedAsm` imports nothing architecture-specific, and no library
+        # declares names in another's namespace (PLAN.md, milestone 13); with self-tests.
         run: scripts/check-layering.sh
 
       - name: Audit self-test
