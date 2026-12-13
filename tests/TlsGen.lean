@@ -107,6 +107,20 @@ def program (cm : CodeModel) (withIe : Bool := true) : Program x86_64 × List (S
      symbols := tlsSymbols cm ++ fs.map (fnSym ·.1) ++ [Tls.tlsGetAddrSymbol] },
    fs.map fun (n, _, a) => (n, a.model))
 
+/-- The local-dynamic fixture for the peephole pass (`gen_ld.s`): under `pic`, the accessors of
+the local-dynamic symbols only, each starting with `movq %rbx, %rbx`, outside the TLS sequence,
+which the pass deletes (the other programs are refused: `%fs:` absolute operands are allowed,
+but the general-dynamic sequence's padding prefixes are opaque bytes). -/
+def ldProgram : Program x86_64 × List (String × TlsModel) :=
+  let fs := (["lx_own_loc", "lx_own_hid"].flatMap fun s =>
+    let (ba, aa) := body .pic s false []
+    let (bi, ai) := body .pic s false incTail
+    [(s!"{s}_addr", ba, aa), (s!"{s}_inc", bi, ai)]).map fun (n, b, a) => (n, movq .rbx .rbx :: b, a)
+  ({ sections := [⟨.text, fs.flatMap fun (n, b, _) => fn n b⟩, ⟨.tdata, (owns .pic).flatMap
+        fun (n, _, _, v) => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList⟩],
+     symbols := tlsSymbols .pic ++ fs.map (fnSym ·.1) ++ [Tls.tlsGetAddrSymbol] },
+   fs.map fun (n, _, a) => (n, a.model))
+
 /-- An undefined weak thread-local symbol (it may be absent at run time). -/
 def weakSym : Symbol := { name := "lx_weak", binding := .weak, type := .tlsObject }
 
@@ -142,6 +156,18 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln s!"tls-gen (dyn): {errs.take 5}"
     bad := true
   IO.FS.writeFile s!"{out}/gen_dyn.s" (← peepholeChecked { codeModel := .pic } dyn).print
+  -- The local-dynamic fixture: under `LXA_PEEPHOLE`, every self-move must be deleted.
+  let (ld, ms) := ldProgram
+  for (f, m) in ms do models := models ++ s!"ld {f} {modelName m}\n"
+  let errs := ld.check ++ ld.checkLink .pic
+  unless errs.isEmpty do
+    IO.eprintln s!"tls-gen (ld): {errs.take 5}"
+    bad := true
+  let ldOut ← peepholeChecked { codeModel := .pic } ld
+  if (← peepholeFromEnv).isSome && (ldOut.print.splitOn "movq %rbx, %rbx").length > 1 then
+    IO.eprintln "tls-gen (ld): the peephole pass kept a self-move"
+    bad := true
+  IO.FS.writeFile s!"{out}/gen_ld.s" ldOut.print
   IO.FS.writeFile s!"{out}/models.txt" models
   return if bad then 1 else 0
 
