@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Link.Relocs
 import LeanX86Asm.Elf.Dwarf
@@ -142,6 +142,13 @@ def encodeAs (i : Instr) (bs : BranchSize) : Except EncodeError Fragment := do
              fixups := f.fixups.map fun x => { x with offset := x.offset + 1 } }
   return f
 
+/-- The writer's message for an instruction the encoder cannot encode (`as` can: the checker
+accepts some forms the encoder does not have, such as `adcx`/`adox`): refused, naming the `as`
+path. -/
+def cannotEncode (i : Instr) (e : EncodeError) : String :=
+  s!"cannot encode {Kraken.X64.ATT.instr i}: {e}; the object writer does not support this \
+    instruction, use the `as` path (`print`, `--emit=asm`) for this program"
+
 /-- How an item is laid out. -/
 inductive Shape where
   /-- Fixed size `n`. -/
@@ -242,11 +249,11 @@ def shape (a : Asm) (si : Nat) (it : Item x86_64) : Except String Shape := do
       match encodeAs i .short, encodeAs i .near with
       | .ok s, .ok n => return .relax s n l k
       | .error _, .ok n => return .fixed n.size
-      | _, .error e => throw s!"cannot encode {Kraken.X64.ATT.instr i}: {e}"
+      | _, .error e => throw (cannotEncode i e)
     | none =>
       match encodeAs i (fixedBranchSize i) with
       | .ok f => return .fixed f.size
-      | .error e => throw s!"cannot encode {Kraken.X64.ATT.instr i}: {e}"
+      | .error e => throw (cannotEncode i e)
   | .kraken (.label _) | .loc .. | .cfi _ => return .fixed 0
   | .kraken (.byteArray b) => return .fixed b.size
   | .kraken (.word n _) => return .fixed n
@@ -536,7 +543,7 @@ def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
           | .relax sf nf .. => pure (if near[k]! then nf else sf, true)
           | _ => match encodeAs i (fixedBranchSize i) with
             | .ok f => pure (f, false)
-            | .error e => throw s!"cannot encode {Kraken.X64.ATT.instr i}: {e}"
+            | .error e => throw (cannotEncode i e)
         let mut bytes := frag.bytes
         for f in frag.fixups do
           let local_ := f.kind.pcrel && f.kind.modifier?.isNone &&

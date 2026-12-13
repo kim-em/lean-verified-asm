@@ -28,9 +28,9 @@
       checks both objects against its model);
     - the JSON fixtures and generated programs (`--emit=obj`, deterministic; the line, IBT
       and SHSTK checks; the `run` links);
-    - CI runs `tests/elf/run.sh quick`: every linking harness under `LXA_EMIT=obj`, linking
-      and running the direct objects, unwinding included. The nightly job runs it in `long`
-      mode.
+    - CI runs `tests/elf/run.sh quick`: every linking harness (atomics and TLS included) under
+      `LXA_EMIT=obj`, linking and running the direct objects, unwinding included. The nightly
+      job runs it in `long` mode.
 
     `tests/elf/selftest.py` checks that the comparator tells apart objects that link
     differently: RELA linkage, GOT targets (local and section symbols), DWARF relocations,

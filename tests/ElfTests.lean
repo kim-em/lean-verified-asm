@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Elf.Object
 
@@ -270,6 +270,18 @@ def diffOverBranch : Program x86_64 where
 
 #guard [emptyAlignAtEnd, pcRelTarget, diffOverBranch].all (·.check == [])
 #guard [emptyAlignAtEnd, pcRelTarget, diffOverBranch].all refused
+
+/-- An instruction the checker accepts but the encoder does not have (`adcx`, ADX) is refused
+with the `as` path. -/
+def adcxProgram : Program x86_64 where
+  sections := [{ name := .text, items := [.instr (.regular .W64 .W64
+    (.adcx .rax (.reg .rbx)) false), ret] }]
+  symbols := []
+
+#guard adcxProgram.encodeObject matches .error _
+#guard match adcxProgram.encodeObject with
+  | .error e => (e.splitOn "use the `as` path").length == 2
+  | .ok _ => false
 
 /-! ## Relative jump tables -/
 

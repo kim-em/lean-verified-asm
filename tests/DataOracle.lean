@@ -1057,7 +1057,8 @@ def checkObj (tag src obj : String) (f : Final) : IO (Array String × Nat × Nat
   return (msgs.map (s!"{tag} ({src}, {obj}): " ++ ·), counts)
 
 /-- Assembles and compares one program: `as`'s object, and the object written directly
-(`Program.encodeObject`, `tag.lxa.o`), each against the model. Returns the error messages and
+(`Program.encodeObject`, `tag.lxa.o`), each against the model. A program the writer refuses
+with the `as` path is recorded in `tag.lxa.refused`. Returns the error messages and
 the counts (of `as`'s object). -/
 def runOne (dir : String) (tag : String) (d : Draft) (fixture : Bool := false) :
     IO (Array String × Nat × Nat × Nat) := do
@@ -1073,10 +1074,16 @@ def runOne (dir : String) (tag : String) (d : Draft) (fixture : Bool := false) :
   IO.FS.writeFile src (f.prog.print f.opts)
   let (rc, _, err) ← run "as" #["--64", "--fatal-warnings", src, "-o", obj]
   if rc != 0 then return (#[s!"{tag}: as fails ({src}):\n{err}"], 0, 0, 0)
-  match f.prog.encodeObject { cet := f.opts.cet, shstk := f.opts.shstk } with
-  | .error e => return (#[s!"{tag}: the object writer fails: {e}"], 0, 0, 0)
-  | .ok b => IO.FS.writeBinFile direct b
   let (msgs, counts) ← checkObj tag src obj f
+  match f.prog.encodeObject { cet := f.opts.cet, shstk := f.opts.shstk } with
+  | .error e =>
+    -- A refusal naming the `as` path is recorded (`tag.lxa.refused`, which
+    -- tests/elf/compare.py counts); any other failure is an error.
+    if (e.splitOn "use the `as` path").length > 1 then
+      IO.FS.writeFile s!"{dir}/{tag}.lxa.refused" (e ++ "\n")
+      return (msgs, counts)
+    return (msgs.push s!"{tag}: the object writer fails: {e}", counts)
+  | .ok b => IO.FS.writeBinFile direct b
   let (dmsgs, _) ← checkObj tag src direct f
   return (msgs ++ dmsgs, counts)
 

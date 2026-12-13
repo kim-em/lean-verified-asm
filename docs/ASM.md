@@ -2386,7 +2386,9 @@ def emitObject : Target → Program x86_64 → (compDir : Option String := none)
 
 `encodeObject` sets the CET note exactly as `print` does (IBT under `cet`, SHSTK when the
 shadow-stack checker passes). Like `print` it is deterministic. `Error.object` reports what it
-cannot write, and the CLI exits with 4: an encoder failure, a resolved field that does not
+cannot write, and the CLI exits with 4: an instruction the encoder does not have (the
+checker accepts some that `as` assembles, such as `adcx`/`adox`; refused, naming the `as`
+path), a resolved field that does not
 fit, a label difference across sections, or a layout-sensitive reference (see
 "Layout-sensitive references are refused" below; such a program must use the `as` path). `as`
 remains the default path (`--emit=asm`, `print`); the object path is an alternative that every
@@ -2538,8 +2540,8 @@ link and run the direct objects instead of `as`'s, then compare every pair; with
 programs they use the direct object written with `keepLocals`. The direct objects also run
 through the unwinding checks in the frames, dynamic-stack and hardening harnesses.
 
-- `tests/elf/run.sh quick` runs every linking harness this way in CI, and `long` runs them in
-  the nightly job.
+- `tests/elf/run.sh quick` runs every linking harness this way in CI (the atomics and TLS
+  harnesses included), and `long` runs them in the nightly job.
 - The data oracle checks both objects against its model and compares them in every run, in
   quick mode and in large mode at night.
 - `tests/json/run.py` writes `--emit=obj` for every fixture and generated program. It checks

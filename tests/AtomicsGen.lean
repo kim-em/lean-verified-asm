@@ -6,6 +6,7 @@ import LeanX86Asm.Atomic.Wide
 import LeanX86Asm.Atomic.Lib
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Check
+import ElfOut
 
 /-!
 # The atomics harness generator
@@ -360,7 +361,7 @@ def main (args : List String) : IO UInt32 := do
       s!"{RmwOp.code f.op}, {f.lib}, (void (*)(void)){f.name}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
-  IO.FS.writeFile (out ++ "/atomics.s") p.print
+  ElfOut.writeProgram (out ++ "/atomics") p
   IO.FS.writeFile (out ++ "/atomics_table.h") hdr
   return 0
 

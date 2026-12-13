@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-# Released under the MIT licence, see the LICENSE file.
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
 #
 # Direct ELF output (PLAN.md, milestone 12 and Testing item 8): runs the harnesses that
 # assemble and link test programs with LXA_EMIT=obj, so they link and run the objects
@@ -34,6 +34,8 @@ case "$mode" in
     step tests/jump-harness.sh quick
     step tests/dynstack/run.sh quick
     step tests/hardening/run.sh
+    step tests/atomics/run.sh 2000
+    step tests/tls/run.sh
     ;;
   long)
     step tests/link-oracle.sh
@@ -45,6 +47,8 @@ case "$mode" in
     step tests/jump-harness.sh long "$seed"
     step tests/dynstack/run.sh long "$seed"
     step tests/hardening/run.sh
+    step tests/atomics/run.sh 20000
+    step tests/tls/run.sh 3
     ;;
   *) echo "usage: tests/elf/run.sh [quick|long] [SEED]"; exit 2 ;;
 esac

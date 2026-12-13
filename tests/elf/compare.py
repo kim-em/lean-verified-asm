@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-# Released under the MIT licence, see the LICENSE file.
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
 """Compare a directly written ELF object with GNU `as`'s object for the same program
 (PLAN.md, Testing item 8), through `readelf` and `objdump` only (black boxes).
 
@@ -10,7 +10,8 @@
 With `--pairs`, every `X.s` under each DIR (recursively) must have a direct object
 `X.lxa.o` (and `X-L.lxa.o`, compared with `as -L`, when present); `X.s` is assembled with
 `as --64 --fatal-warnings` and the two objects are compared. A `X.s` without `X.lxa.o` is an
-error, so no test program is skipped silently.
+error, so no test program is skipped silently, unless `X.lxa.refused` records that the writer
+refused it with the `as` path (the data oracle writes these); refusals are listed and counted.
 
 The normalised object (see `docs/ASM.md`, "Direct ELF output"):
 
@@ -576,12 +577,19 @@ def main(argv):
     stats = collections.Counter()
     failures = 0
     pairs = []
+    refused = []
     if argv and argv[0] == "--pairs":
         for d in argv[1:]:
             for root, _, names in os.walk(d):
                 for n in sorted(names):
                     if n.endswith(".s"):
                         base = os.path.join(root, n[:-2])
+                        if not os.path.exists(base + ".lxa.o") and \
+                                os.path.exists(base + ".lxa.refused"):
+                            msg = open(base + ".lxa.refused").read().strip()
+                            if "use the `as` path" in msg:
+                                refused.append(f"{base}.s: {msg}")
+                                continue
                         if not os.path.exists(base + ".lxa.o"):
                             print(f"FAIL {base}.s: no direct object {base}.lxa.o")
                             failures += 1
@@ -622,6 +630,10 @@ def main(argv):
             f"decoded-equal; relocation sections: {stats['relsame']}/{stats['relsecs']} "
             f"identical entry lists; {stats['lines']} with line information, "
             f"{stats['linesame']} with byte-identical .debug_line and .debug_aranges")
+    if refused:
+        line += f"; {len(refused)} refused by the writer (the `as` path)"
+    for r in refused:
+        print(f"refused {r}")
     print(line)
     if statsfile:
         with open(statsfile, "a") as f:

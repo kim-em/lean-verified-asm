@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-# Released under the MIT licence, see the LICENSE file.
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
 """Self-test of tests/elf/compare.py: objects that differ in what the linker does with them must
 be told apart. Each case assembles a small source with `as`, then makes a second object, by
 patching the first one's bytes or by assembling another source. The two objects behave
