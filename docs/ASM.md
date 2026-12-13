@@ -1929,9 +1929,10 @@ The rules below were observed with `as` 2.41 as a black box, and the writer foll
   where the label is defined in the same section and is not weak. They start short and
   become near when their displacement does not fit. Each round walks the branches in order,
   with the layout so far (earlier branches made near in the round included), and estimates a
-  later target at its previous address plus the growth so far, rounded down to the alignment
-  of each alignment item in between (an alignment may absorb growth), as observed from `as`;
-  rounds repeat until nothing changes. Other
+  later target at its previous address plus the growth so far, carried through each alignment
+  item in between: the padding may absorb the growth, or the growth may push the item past a
+  boundary and move the target to the next one, as observed from `as`. Rounds repeat until
+  nothing changes. Other
   branches to labels are near. A `jmp` to a constant displacement `k` is short exactly when
   `-128 ≤ k < 128`. `call` is always near, and `jrcxz` always short.
 - **Resolved fields and relocations.** Some PC-relative fields without a modifier, whose label
@@ -1971,8 +1972,8 @@ The rules below were observed with `as` 2.41 as a black box, and the writer foll
   - One FDE per `.cfi_startproc`/`.cfi_endproc` pair, with `R_X86_64_PC32` initial
     locations.
   - The CIEs follow `as`: the directives at a procedure's start (up to the first
-    `remember_state`/`restore_state`, and before any alignment item, even one that adds no
-    bytes) move into the CIE's initial instructions. The FDE uses
+    `remember_state`/`restore_state`, and before any alignment item to `2 ^ k`, `k ≥ 1`, even
+    one that adds no bytes) move into the CIE's initial instructions. The FDE uses
     the newest CIE whose extra instructions are a prefix of them, or a new CIE with all of
     them is written first (`Elf.chooseCie`).
   - Entries are padded to 4 bytes with `DW_CFA_nop`, and the last FDE is padded to the
@@ -1998,15 +1999,18 @@ through `readelf` and `objdump` only. Its docstring lists what it normalises. In
 - **The x86 feature property**, and the type, flags and alignment of the note section that
   carries it.
 - **The line rows and the compilation unit's attributes**, with the address ranges, the
-  relocations of `.debug_line`, `.debug_aranges`, `.debug_ranges` and of the unit's address
-  attributes, and the number of objects whose `.debug_line` and `.debug_aranges` are
+  relocations of `.debug_line` (by the sequence and `DW_LNE_set_address` operand they
+  relocate, so that equivalent encodings compare equal), of `.debug_aranges`, `.debug_ranges`
+  and of the unit's address attributes, and the number of objects whose `.debug_line` and `.debug_aranges` are
   byte-identical.
 
 `tests/elf/selftest.py` (CI) checks the comparator itself. It patches or reassembles objects
 so that they link differently while agreeing on everything an earlier comparator looked at: a
 relocation section's `sh_info`, a GOT relocation's target, a `.debug_aranges` relocation's
-section, the CET note's `SHF_ALLOC`, the CIE's FDE pointer encoding, and the section order.
-Each pair must be told apart.
+section, the CET note's `SHF_ALLOC`, the CIE's FDE pointer encoding, the section order, and
+the value of a section symbol a GOT relocation names. Each pair must be told apart. It also
+requires one line table written in two DWARF versions, with its operands at different offsets,
+to compare equal.
 
 Each generator writes every test program as `BASE.s` and a direct `BASE.lxa.o`
 (`tests/ElfOut.lean`). The harnesses source `tests/elf/lib.sh`. Under `LXA_EMIT=obj` they
@@ -2040,11 +2044,14 @@ behave as `as`'s do.
 - `as` may add `x86 ISA used` / `x86 feature used` properties (a binutils configuration
   option); the writer adds only the CET feature property.
 - The ELF header's and section headers' file offsets differ wherever those sections differ.
-- Branch sizes can differ in rare layouts. In random programs of 25 to 250 items, packed with
-  relaxable branches and alignments, 8 of 4100 programs differed from `as` 2.41. Each time,
-  `as` made one more branch near although it fits; it widened that branch in a round before
-  later growth moved the target closer through an alignment. The writer's layout is still
-  valid: every displacement fits. No harness program has hit this.
+- Branch sizes can differ in rare layouts. Random programs of 25 to 250 items were packed with
+  relaxable branches (all to `label + 0`) and alignments. 12 of 4100 such programs differ
+  from `as` 2.41 in one branch: in 10, `as` makes the branch near; in 2, the writer does. All
+  of these are layouts where growth reaches a target only through several alignments over
+  several rounds. In random single-alignment and two-alignment layouts with target offsets
+  (`jmp label - k`, 4500 programs), the writer matches `as` whenever the target lies inside
+  the section. Either way the layout is valid: every displacement fits. No harness program
+  has hit this.
 
 The encoding oracle is not part of this comparison. It compares the encoder's bytes and fixups
 for single instructions, which the printer does not print as programs, with `as` directly.

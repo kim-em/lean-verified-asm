@@ -33,8 +33,9 @@
       mode.
 
     `tests/elf/selftest.py` checks that the comparator tells apart objects that link
-    differently: RELA linkage, GOT targets, DWARF relocations, the CET note flags, the CIE
-    pointer encoding, and section order.
+    differently: RELA linkage, GOT targets (local and section symbols), DWARF relocations,
+    the CET note flags, the CIE pointer encoding, and section order. It also checks that
+    equivalent line tables compare equal.
 
     With `as` 2.41 every compared section is byte-identical, `.eh_frame`, `.debug_line` and
     `.debug_aranges` included. Relocation lists match in order, and so do the section
@@ -48,8 +49,9 @@
     - the producer string, and `DW_AT_comp_dir` only when given (the CLI gives its working
       directory);
     - no `x86 ISA used` property note;
-    - branch sizes in rare layouts dense with relaxable branches and alignments (8 of 4100
-      random programs; `as` widens one branch that fits; docs/ASM.md, "Known differences").
+    - branch sizes in rare layouts dense with relaxable branches and alignments (12 of 4100
+      random programs differ in one branch, in either direction; both layouts are valid;
+      docs/ASM.md, "Known differences").
   - **Not covered:** the encoding oracle's single-instruction cases are compared with `as` by
     that oracle, not through objects. `as` stays the default path (`--emit=asm`).
 
