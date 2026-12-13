@@ -11,6 +11,8 @@ modules are:
 | `LeanX86Asm.Program.Print` | `Program.print`: GNU `as` source (architecture-neutral) |
 | `LeanX86Asm.Program.X86` | `x86_64 : Arch`: AT&T rendering, operand-form checks, modifier data words |
 | `LeanX86Asm.Program.Check` | `Program.check`: structural errors (architecture-neutral) |
+| `LeanX86Asm.Json.Program` | the JSON format: `Program.toJson`, `Program.fromJson` (see *JSON*) |
+| `LeanX86Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see *The phase-safe API*) |
 
 Everything is in the `LeanX86Asm` namespace (names in `LeanX86Asm.Names`). Instructions,
 registers, operands and constant expressions are Kraken's (`Instr`, `Operand`, `AddrExpr`,
@@ -33,10 +35,10 @@ information and CFI. The symbol table says, for each symbol, its binding, visibi
 how (or whether) it is defined here. Labels and symbols are related by name: a symbol defined
 here "at a label" is defined at the label item of the same name.
 
-The intended pipeline is: build a `Program x86_64`, run `Program.check` (an empty list means
-structurally well formed), then `Program.print` and assemble the text with GNU `as`. The
-phase-safe API (`check` returning a `CheckedProgram`, consumed by `print`) and the JSON
-encoding come in milestone 7.
+The pipeline is: build a `Program x86_64` (in Lean, or as JSON: see *JSON*), run `check`
+for a `Target` (which runs every checker and returns a `CheckedProgram`), then `print` it and
+assemble the text with GNU `as`; `emit` does both, and the `lean-x86asm` CLI does the same from
+a JSON file (see *The phase-safe API* and *The CLI*).
 
 ## Architectures
 
@@ -602,8 +604,8 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
   must also fit: `as` rejects `jrcxz .Lf` over 128 bytes ("value of 128 too large for field of
   1 byte"; 127 is accepted). The checker accepts it only when `.Lf` is in the same list of
   items and the largest distance the items in between allow fits the signed field
-  (`narrowInRange`: instructions count `maxInstrSize`, 15 bytes, the branch itself included for
-  a backward one; alignments `2 ^ k − 1`). It over-rejects branches that are in range but whose
+  (`narrowInRange`: instructions count `instrMaxSize`, 15 bytes except a `jrcxz` 2 and a
+  `jecxz` 3, the branch itself included for a backward one; alignments `2 ^ k − 1`). It over-rejects branches that are in range but whose
   bound is not, and branches to a label in another fragment of the same section, or across an
   alignment beyond `maxLog2Align` (an unbounded span; `Program.check` rejects such alignments
   anyway). The bounds are cumulative per section fragment (`cumBounds`), and the symbol table
@@ -1435,7 +1437,349 @@ are exact.
   `Const.loadFloatAt_fallsThrough`; for the `xorps` form, `Const.zero_spec` and `zeroAt`
   (`Const.zeroLinked`, weakened to `Post` by `zero_loaded`).
 
-## Building blocks, encoder, peephole, JSON
+## JSON
 
-TODO (milestones 3, 5–11): each building block's contract, the instruction forms the encoder
-accepts, the observation relation of the peephole pass, and the JSON program format.
+A program can be given as JSON, so that a backend written in any language can target the
+library (through the `lean-x86asm` CLI or `Program.fromJson`). The format mirrors the Lean
+types of this document and Kraken's AST one to one: every constructor has a JSON form and back.
+
+| Module | Contents |
+|---|---|
+| `LeanX86Asm.Json.Basic` | JSON helpers and their lemmas |
+| `LeanX86Asm.Json.X86` | instructions, operands, constants: `X64.encInstr` / `X64.decInstr` |
+| `LeanX86Asm.Json.Program` | `Program.toJson`, `Program.fromJson`, `Program.toJsonString`, `Program.fromJsonString` |
+| `LeanX86Asm.Json.RoundTripX86`, `LeanX86Asm.Json.RoundTrip` | the round-trip theorems |
+| `schema/program.schema.json` | the JSON Schema (draft 2020-12) |
+| `tests/json/` | fixtures (`valid/`, `invalid/`), their expectations (`cases.json`) and the test script `run.py` |
+
+### Versioning
+
+The top-level object is
+
+```json
+{ "format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+  "files": [ … ], "symbols": [ … ], "sections": [ … ] }
+```
+
+`format`, `version` and `arch` are required; `files`, `symbols` and `sections` default to
+empty. The decoder checks `format` and then `version` before anything else, and refuses every
+version other than 1 (`unsupported format version 2: this decoder reads version 1 only`), so a
+file of a later version is never half-read; the schema has `"version": {"const": 1}`. Any change
+that a version-1 decoder would misread gets a new version number. `arch` must be `"x86_64"`.
+
+### Values
+
+* **Integers** are JSON numbers with an integral value, of any size (`3`, `3.0` and `30e-1` are
+  all 3; `1.0000000000000001` is not an integer). Decoders and validators must not round them
+  through floating point: 64-bit values are common (`tests/json/run.py` reads numbers as
+  Python `Decimal`s). A huge exponent is cheap to reject: `0e-999999999999` is 0, and
+  `1e-999999999999` is not an integer, without computing `10 ^ 999999999999`.
+* **The text parser's exponent limit** is separate from these integer semantics, which are
+  `Program.fromJson`'s (on a `Lean.Json` value). The CLI and `fromJsonString` read text with
+  Lean core's `Json.parse`, which refuses a positive exponent above 100000 before the decoder
+  sees the number (`exponent too large`, exit 3), even where the value is a valid integer:
+  `{"zero": 0e100001}` passes the schema as 0 but is refused. Negative exponents have no such
+  limit. Producers should write integers without exponents.
+* **Names** (labels, symbols) are JSON strings, exactly as in `Kraken.Label` (UTF-8). Any
+  string decodes, the empty one included; which names GNU `as` can take (`invalidLabelName`) is
+  `check`'s question, and the schema does not restrict them either.
+* **Constant expressions** (`ConstExpr`):
+
+  | `ConstExpr` | JSON |
+  |---|---|
+  | `int64 i` | `i` (a number in `[-2^63, 2^63)`) |
+  | `label l` | `{"label": "l"}` |
+  | `sym m l` (`l@m`) | `{"sym": "l", "modifier": "GOTPCREL"}`; modifiers `GOTPCREL`, `PLT`, `tpoff`, `gottpoff`, `tlsgd`, `tlsld`, `dtpoff` |
+  | `before_current_instruction`, `after_current_instruction` | those strings |
+  | `add a b`, `sub a b` | `["add", a, b]`, `["sub", a, b]` |
+
+  So `call puts@PLT` is `{"rel": ["sub", {"sym": "puts", "modifier": "PLT"},
+  "after_current_instruction"]}` and `leaq .LC0(%rip), %rdi` has the displacement
+  `["sub", {"label": ".LC0"}, "after_current_instruction"]` (see *x86-64 instruction and data
+  forms* for the shapes the printer accepts).
+* **Registers** are strings without `%`: `rax`…`r15`, `eax`…`r15d`, `ax`…`r15w`,
+  `al`…`r15b` (with `sil`, `dil`, `spl`, `bpl`), `ah`, `bh`, `ch`, `dh`; vector registers
+  `xmm0`…`xmm31`, `ymm0`…, `zmm0`…. A register's width must be the operand's: the decoder
+  rejects `"rax"` in a 32-bit operation.
+* **Addresses** (`AddrExpr`): `{"base": "rbp" | "rip" | null, "index": {"reg": "rcx",
+  "scale": 1 | 2 | 4 | 8} | null, "disp": const, "seg": "fs" | "gs" | null}`; every field is
+  optional (`null`, displacement 0). Base and index registers are 64-bit names; the address size
+  is the instruction's `addrSize`.
+* **Operands**: a register-or-memory operand is a register or `{"mem": address}`; a source
+  operand (`Operand`) is also `{"imm": const}`; a shift count is `"cl"` or `{"imm": const}`; a
+  branch target (`RelRegOrMem`) is `{"rel": const}`, a 64-bit register or `{"mem": address}`.
+
+### Instructions
+
+An instruction is an object whose `op` is the Kraken constructor's name. A regular instruction
+(`Instr.regular`) has `size` (the operation size: 8, 16, 32 or 64, required), `addrSize` (32 or
+64; default 64) and `lock` (default `false`); a vector instruction (`Instr.avx`) has `vsize`
+(128, 256 or 512) and `addrSize` instead. The operands are named fields:
+
+| `op` | fields |
+|---|---|
+| `mov add adc sub sbb and or xor bts btr btc` | `dst` (reg/mem), `src` (operand) |
+| `movsx movzx` | `dst`, `srcSize` (the source width), `src` (reg/mem) |
+| `push` | `src` (operand) |
+| `pop inc dec neg not` | `dst` |
+| `setcc` / `cmovcc` | `cc`, `dst` / `cc`, `dst` (register), `src` |
+| `movs stos` | `rep` (Boolean) |
+| `lea` | `dst` (register), `addr` (address) |
+| `adcx adox tzcnt lzcnt bsf bsr popcnt` | `dst` (register), `src` (reg/mem) |
+| `cmp test bt` | `a` (reg/mem), `b` (operand) |
+| `mul imul1 div idiv` | `src` (reg/mem) |
+| `mulx` | `hi`, `lo` (registers), `src` |
+| `imul` | `dst` (reg/mem or `null`), `src1` (reg/mem), `src2` (operand) |
+| `shl shr sar rol ror rcl rcr` | `dst`, `count` |
+| `shld shrd` | `dst`, `src` (register), `count` |
+| `bswap` | `dst` (register) |
+| `xchg xadd cmpxchg` | `dst` (reg/mem), `src` (register) |
+| `cmpxchg16b` | `addr` |
+| `rorx` / `shlx shrx sarx` | `dst`, `src`, `imm` (const) / `dst`, `src`, `count` (register) |
+| `jcc` / `jrcxz` | `cc`, `target` (a label name) / `target` |
+| `jmp call` | `target` (branch target), `notrack` (default `false`) |
+| `nop` / `nopalign` / `prefetch` | `length` / `alignment`, `pad` (or `null`) / `hint` (`t0 t1 t2 nta`), `addr` |
+| `leave cbw cwd cld std ret ud2 hlt endbr64 mfence` | none |
+| `movups movaps movapd movdqu movdqa movss movsd andps andpd andnps andnpd orps orpd xorps xorpd addps subps paddd pand pandn por pxor pshufb` and the `v…`/`sha256…` moves | `dst`, `src` (vector register or memory) |
+| `pshufd palignr pblendw vprord vpsrld` | `dst`, `src`, `imm` |
+| `movIn vmovIn` / `movOut vmovOut` | `srcSize`, `dst` (vector register), `src` (reg/mem) / `dstSize`, `dst` (reg/mem), `src` (vector register) |
+| `movq vmovq` | `dst`, `src` (vector registers) |
+| `vpaddd vpshufb vpermi2q vpermi2d` / `vpternlogd` / `vshufps vinserti64x4` | `dst`, `src1`, `src2` / `dst`, `src2`, `src3`, `imm` / `dst`, `src1`, `src2`, `imm` |
+| `vzeroupper` | none |
+
+Condition codes are Kraken's names: `o no c nc z nz be a s ns p np l ge le g`. Example:
+
+```json
+{"op": "mov", "size": 32, "dst": {"mem": {"base": "rbp", "disp": -4}}, "src": {"imm": 7}}
+```
+
+is `movl $7, -4(%rbp)`. Everything the AST can express can be written, including forms the
+checker rejects (AVX, unencodable operands); the decoder checks only what the types need.
+
+### Items, sections, symbols
+
+Each item is an object with exactly one field, naming its kind:
+
+| JSON | `Item` |
+|---|---|
+| `{"instr": instruction}` | `kraken (.instr i)` |
+| `{"label": "l"}` | `kraken (.label l)` |
+| `{"bytes": [0, 255, …]}` | `kraken (.byteArray b)` |
+| `{"word": {"size": n, "value": const}}` | `kraken (.word n e)` |
+| `{"zero": n}`, `{"align": k}` | `zero n`, `align k` (`2^k` bytes) |
+| `{"loc": {"file": f, "line": l, "column": c}}` | `loc f l c` (`column` defaults to 0) |
+| `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has) |
+| `{"int": {"size": n, "value": v}}` | `Item.int n v` (`v` must fit; 1, 2, 4 or 8 bytes) |
+| `{"float32": bits}`, `{"float64": bits}` | `Item.float32Bits`, `Item.float64Bits` (the IEEE bit pattern as an unsigned integer) |
+| `{"string": "s"}`, `{"cstring": "s"}` | `Item.bytes` of the UTF-8 bytes, `Item.cstring` (with a NUL) |
+
+The last five are input shorthands: `int`, floats and strings are bytes in the program, so
+`Program.toJson` writes them as `bytes`.
+
+A section is `{"name": n, "items": [ … ]}`, where `n` is the ELF name of a standard section
+(`".text"`, `".data"`, `".rodata"`, `".rodata.str1.1"`, `".rodata.cst8"`, `".rodata.cst16"`,
+`".bss"`, `".tdata"`, `".tbss"`) or `{"custom": "name", "flags": {"alloc": true, "write": false,
+"exec": false, "merge": false, "strings": false, "tls": false, "entsize": 0, "nobits": false}}`
+(every flag optional, with these defaults).
+
+A symbol is `{"name": "f", "binding": "local" | "global" | "weak", "visibility": "default" |
+"protected" | "hidden" | "internal", "type": "function" | "object" | "tls_object" | "notype",
+"definition": d}`, with the `Symbol` defaults (global, default, notype, undefined) for omitted
+fields, and `d` one of `null` (undefined), `{"atLabel": {"size": {"bytes": n} | {"untilLabel":
+"l"}, "log2Align": k}}` (`log2Align` defaults to 0) and `{"common": {"size": n, "align": a}}`.
+`files` is the list of source file names for `.loc` (numbered from 1).
+
+`tests/json/valid/hello.json` is a complete example (a `main` calling `puts@PLT`).
+
+### Decoding, strictness and errors
+
+`Program.fromJson : Json → Except String (Program x86_64)` and
+`Program.fromJsonString : String → Except String (Program x86_64)`. Unknown fields are errors,
+so a misspelt optional field is never silently ignored. Errors name the place, as a path:
+`sections[0].items[1].instr(mov).dst: "rax" is not a 32-bit general-purpose register`.
+
+The decoder checks only what the Lean types need: field types, names of registers of the right
+width, integers in range, known enumerations. It does **not** check that the program makes
+sense: symbol resolution, operand legality, encodability, code-model rules and everything else
+are `check`'s job, and decoded programs go through the same `check` as programs built in Lean.
+
+### Encoding and the round trip
+
+`Program.toJson : Program x86_64 → Json` writes every field (no shorthands, data as `bytes`),
+and `Program.toJsonString : Program x86_64 → Except String String` pretty-prints it with object
+keys in sorted order, so equal programs give byte-identical text. Lean's JSON parser reads at
+most `JsonFmt.maxNesting` (10000) levels of nested arrays and objects, so `toJsonString`
+refuses a program nested deeper (only a data word with a constant expression thousands of
+operators deep can be) rather than print text `fromJsonString` cannot read back; `lake test`
+checks a program at exactly the limit round trips and one level more is refused.
+
+**Theorem** `LeanX86Asm.JsonFmt.fromJson_toJson : Program.fromJson p.toJson = .ok p`, for every
+program `p` (built from `X64.decInstr_encInstr` for every instruction, `X64.decConst_enc`,
+`X64.decAddr_enc`, …). This is at the level of `Lean.Json` values; Lean core's JSON printer and
+parser (the text layer) are trusted and tested: `lake test` checks
+`fromJsonString (toJsonString p)` on generated programs covering every `Operation` and
+`AvxOperation` constructor, every item, CFI directive, symbol and section form, the encoding
+oracle's instruction instances and the building blocks' sample programs.
+
+### The schema
+
+`schema/program.schema.json` (JSON Schema draft 2020-12) describes the same format, shorthands
+included, and the same local constraints as the decoder where JSON Schema can say them (an
+`int` item's size is 1, 2, 4 or 8, with the value range of that size). It cannot express
+register widths, symbol resolution or operand legality; those are the decoder's and the
+checker's. CI validates (with Python's `jsonschema`) every fixture and
+every generated program against it, and runs the Lean decoder and checker on every fixture
+(`tests/json/run.py`): the valid fixtures must pass both, and each invalid one must fail with
+its expected error, whether the schema catches it or only the decoder or checker can.
+
+## The phase-safe API
+
+`LeanX86Asm.Interface`:
+
+```lean
+structure Target where
+  codeModel : CodeModel := .nonPic       -- --pie, --pic
+  features : FeatureSet := []           -- --features=
+  cet : Bool := false                    -- --cet
+  landingPads : List Kraken.Label := []  -- tracked indirect branch targets (Linked.landingPads)
+  iePic : Bool := false                  -- initial-exec TLS allowed in a shared library
+  stackProtector : Bool := false         -- --stack-protector: refused (milestone 11)
+
+def check : Target → Program x86_64 → Except (Array Error) CheckedProgram
+def print : CheckedProgram → String
+def emit : Target → Program x86_64 → Except (Array Error) String   -- check, then print
+def emitJson : Target → String → Except (Array String) String       -- decode, check, print
+```
+
+`check` runs every checker, reusing them as they are, and reports all errors
+(`Error.program` for a `CheckError` with its position, `Error.instr` for an instruction,
+`Error.branchRange`, `Error.unsupported`):
+
+1. `Program.check` (structural);
+2. `checkInstr t.features` on every instruction (encodable, CPU features enabled);
+3. `Interface.branchRangeErrors`, short branches: `jrcxz` has only an 8-bit displacement (unlike
+   `jmp`/`jcc`, which `as` relaxes to the near form when needed), and `as` rejects one whose
+   target is out of reach. The distance to a target in the same section entry is bounded from
+   above, counting every item in between at its largest size (`instrMaxSize`, shared with the
+   link checker: an instruction as 15 bytes, the architectural maximum, whatever form `as`
+   picks, a `jrcxz` 2 and a `jecxz` 3; data exactly; `.p2align k` as `2 ^ k - 1`
+   bytes, the alignment capped at `maxLog2Align`; the `jrcxz` itself at its own 2 bytes, 3 for
+   `jecxz`), and must be at most 127 bytes
+   forward from the end of the `jrcxz` or 128 back. A target in another entry of the same
+   section has no bound and is refused; one in another section is `checkLink`'s
+   (`narrowReference`);
+4. `Program.checkLink t.codeModel t.iePic` (code-model rules and emitted relocations);
+5. under `cet`, `Program.checkLandingPads` for `Target.cetLandingPads`, below;
+6. `stackProtector` is refused: there is no stack protector before milestone 11, and emitting
+   unprotected code for a protected target would be wrong.
+
+**CET landing pads.** Under `cet` the output declares IBT, so every place a tracked
+(non-`notrack`) indirect `jmp` or `call` can reach must start with `endbr64`. **The guarantee
+is syntactic and limited**: the checker does not follow values through registers and memory.
+It refuses the specific address forms listed below, and requires `endbr64` at the address-taken
+labels and exported symbols of code sections. **Of the inferred targets, only labels defined
+in this program's executable sections are checked** (explicit `Target.landingPads` entries are
+always required: one that is undefined or not in a code section gives `missingLandingPad`): a
+reference to an external symbol, with or without an addend
+(`.quad ext+4`, `ext+4(%rip)`), is the other object's business and is not checked, and neither
+is a destination loaded from run-time state or a jump-table dispatch that does not add the
+table base (see the end of this section). The IBT note means the program passed these checks,
+not that it is IBT-compatible at run time.
+
+First, a code address must be formed by naming its label (`Interface.unnamedCodeAddresses`,
+`Error.unnamedCodeAddress`). Refused under `cet`:
+
+* a `%rip`-relative operand with a literal displacement (`7(%rip)`);
+* `label + k` with `k ≠ 0` for a label of a code section, in an instruction operand or an
+  absolute data word (`.Lt+4(%rip)`, `.quad .Lt+4`);
+* a PC-relative data word `l + k - .` to a code label (`k = 0` included), unless it is exactly
+  `k` bytes past the last label `L` before it with only data, zero-size items and `.p2align 0` in
+  between (it is then `l - L`, the jump-table entry form `Jump.table` writes);
+* a tracked indirect `jmp`/`call` through a numeric absolute address (`jmp *0x1000`; a
+  `%fs:`/`%gs:`-relative slot is not one).
+
+**Assumption: a jump-table word `l - L` is dispatched as `L + word`**, so it reaches `l`. The
+checker cannot verify the dispatch code of a program given as JSON; a dispatch that added the
+word's own address instead would reach `l + k`, which is not checked. `Jump.table` dispatches
+satisfy the assumption by construction (its proved contract, `Jump.table_jumps`: the dispatch
+jumps to the indexed label). **Not covered:** a destination loaded from run-time state (a
+`%fs:`/`%gs:`-relative callback slot, a function pointer stored at run time) names no label, so
+no landing pad is checked for it. `CheckedProgram.namedCodeAddresses` states exactly the
+syntactic property (`unnamedCodeAddresses = []`), not that every tracked destination is
+covered.
+
+Integer constants are not taken for addresses: code that makes a code address from a number,
+or by arithmetic on an address (`lea .La(%rip), %rax; add $16, %rax`), is outside the check.
+Then a landing pad is required at every label of a code section that could be a target
+(`Target.cetLandingPads`):
+
+* `landingPads`: labels the caller knows its tracked branches reach (none from the CLI);
+* every global or weak symbol defined at a label of a code section (another object may branch
+  to it indirectly);
+* every label of a code section whose address the program takes: named by a data word, or by
+  an instruction other than as a direct `call`/`jmp`/`jcc`/`jrcxz` target.
+
+This over-approximates. The cases of a jump table are address-taken, so under `cet` they need
+`endbr64` even when the dispatch is `notrack`: use `Jump.Cet.endbr` tables, or `Cet.notrack`
+without `--cet`.
+
+`CheckedProgram` has a private constructor and carries the proof that `checkErrors` found
+nothing, so `print` can only be given a checked program. Its lemmas: `wellFormed`
+(`program.check = []`), `checkLink` (so `Program.relocs_ok` applies), `instr_ok` (every
+instruction passes `checkInstr`), `branchRange`, `landingPads`, `namedCodeAddresses`,
+`noStackProtector`; `check_ok_iff` and
+`check_ok` relate `check` to `checkErrors`. `print c` is `c.program.print { cet := c.target.cet }`.
+`encodeObject` (direct ELF output) is milestone 12.
+
+**Determinism.** Decoding, checking and printing are pure functions of the input and the
+target (the printer walks the program's lists in order), so the same program gives
+byte-identical output; constant-pool labels are `.LCP<i>` in first-interning order, and a repeated constant
+reuses its first label. `lake test` checks both (building the same pool and switch programs
+twice), and `tests/json/run.py` runs the CLI twice on every fixture and generated program and
+compares the outputs byte for byte.
+
+**Debug line information.** `Item.loc f l c` before an instruction, with `files`, prints
+`.file n "name"` and `.loc f l c`; `as` turns them into the DWARF line table. The fixture
+`tests/json/valid/debug_lines.json` (two functions, from `src/a/util.c` and `src/b/util.c`: the
+same basename in different directories, and every `.loc` with a nonzero column) is assembled,
+and `run.py` decodes the line program from `readelf --debug-dump=rawline` and checks that the
+row in effect at every instruction's address (`objdump -d`) has the full path (directory and
+name), line and column of the last `.loc` before it.
+
+## The CLI
+
+```
+lean-x86asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
+            [--stack-protector] [--peephole] [--emit=asm|obj]
+```
+
+reads a JSON program, checks it for the target the options describe (`check`), and writes the
+GNU `as` source (`print`). Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`)
+and `cx16`. `--peephole` (milestone 9), `--emit=obj` (milestone 12) and `--stack-protector`
+(milestone 11) are parsed and refused with "not yet supported"; `--emit=asm` is the default.
+The CLI's target has no `landingPads`; under `--cet` the address-taken code labels must be
+landing pads (see "CET landing pads").
+
+| Exit code | Meaning |
+|---|---|
+| 0 | success: the output is written |
+| 1 | bad command line, or the input cannot be read |
+| 2 | an option that is not supported yet |
+| 3 | not UTF-8, not valid JSON, or not a valid program (including an unknown format version) |
+| 4 | the checker rejects the program (every error is printed, with its position) |
+| 5 | the output cannot be written (a failed write or flush, e.g. to `/dev/full`) |
+
+The output is opened only after `check` succeeds, so on exit codes 1–4 it is not touched. It is
+then written as by any ordinary writer (following symbolic links, truncating an existing file
+and keeping its permissions; `/dev/stdout` and pipes work), flushed explicitly, and every write
+and the flush are checked: any failure is exit 5. **On exit 5 the output may be truncated or
+partly written and must not be used.** A file-size limit (`ulimit -f`) gives exit 5 when
+`SIGXFSZ` is ignored; under the default disposition the kernel terminates the process with
+`SIGXFSZ`, as for any Unix program. `tests/cli-smoke.sh` checks the exit codes, and
+`tests/json/run.py` runs the CLI on every fixture and assembles its output, and checks exit 5
+with `/dev/full` and under a file-size limit with `SIGXFSZ` ignored.
+
+## Encoder, peephole
+
+TODO (milestones 3, 9): the instruction forms the encoder accepts (see `docs/ENCODING.md`
+meanwhile) and the observation relation of the peephole pass.

@@ -10,7 +10,43 @@
 
 ## Available
 
-- `lean-x86asm` CLI stub (f30aa31): `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; validates options, pipeline not implemented.
+- **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
+  API", "The CLI"):
+  - **JSON format, version 1** (`LeanX86Asm.Json.*`): `Program.toJson`/`fromJson` and
+    `toJsonString`/`fromJsonString` for `Program x86_64`, every section, symbol, item, CFI
+    directive and `.loc`, and every Kraken `Operation`/`AvxOperation` constructor with its
+    operands and `ConstExpr` (sym modifiers included). Unknown versions, formats,
+    architectures and fields are refused; errors carry the JSON path. JSON Schema
+    `schema/program.schema.json` (draft 2020-12).
+  - **Proved:** `JsonFmt.fromJson_toJson : Program.fromJson p.toJson = .ok p` for every program
+    (and `X64.decInstr_encInstr` for every instruction), at the `Lean.Json` level. The text
+    layer (Lean core's JSON printer/parser) is tested on generated programs covering every
+    constructor (`tests/JsonTests.lean`, in `lake test`).
+  - **Phase-safe API** (`LeanX86Asm.Interface`): `Target` (code model, features, CET and its
+    landing pads, initial-exec TLS in PIC, stack protector), `check : Target → Program x86_64 →
+    Except (Array Error) CheckedProgram` (structural checker, instruction checker, `jrcxz`
+    reach bounded at the largest layout, link checker, CET: code addresses must name their
+    label, and landing pads are required at global and weak symbols in code and at every
+    address-taken code label), `print`, `emit`, `emitJson`. `CheckedProgram` has a private
+    constructor and carries the proof; lemmas `wellFormed`, `checkLink`, `instr_ok`,
+    `branchRange`, `landingPads`, `namedCodeAddresses`, `check_ok_iff`.
+  - **CLI** `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
+    [--stack-protector] [--peephole] [--emit=asm|obj]`: the whole pipeline; documented exit
+    codes 0–5; `--peephole`, `--emit=obj` and `--stack-protector` give "not yet supported"
+    (exit 2). The output is written only after `check` passes, flushed explicitly, every
+    write and the flush checked; a failure is exit 5, and the output may then be partial.
+  - **Tests:** `tests/json/run.py` (CI): schema validation, with exact numbers, of 11 valid and
+    43 invalid fixtures (each invalid one with its expected exit code and error, from the
+    schema, the decoder or the checker) and of 30 generated programs; the CLI on 67 fixture
+    cases and the checkable generated programs (jump tables and constant pools in every code
+    model and CET mode), each run twice and compared byte for byte, assembled with
+    `as --fatal-warnings`; `hello.json` linked and run (PIE and non-PIE); the DWARF line table
+    of `debug_lines.json` (two `util.c` in different directories) gives every instruction the
+    full path, line and column of its `.loc` (`readelf --debug-dump=rawline`); the IBT note
+    under `--cet`; exit 5 on `/dev/full` and under a file-size limit (`SIGXFSZ` ignored; under the default disposition the process is killed by `SIGXFSZ`, untested).
+    `lake test`: text round
+    trip, the nesting limit, exact integers, version refusal, diagnostics, determinism and
+    constant-pool label order. `tests/cli-smoke.sh`: exit codes.
 - Kraken program types and printer via `import LeanX86Asm.Kraken` (this PR): Kraken's
   `Kraken.X64.Program`/`Directive`/`Instr` and `Kraken.X64.toATT`, from the pinned fork commit
   (`bc1dada04`).
@@ -261,8 +297,6 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   the general-dynamic padding bytes, and local-dynamic needs reasoning across the call to
   `__tls_get_addr` (`Link.TlsGetAddrSpec` states the assumed contract). The link oracle runs
   both.
-- The CLI's own `Cli.CodeModel` is not yet tied to the program layer's `CodeModel` (the
-  pipeline is milestone 7).
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
@@ -309,6 +343,29 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   functions) is not covered yet. Both the classifier and the frame emitter are now on this
   branch; wiring the frame emitter into the calls harness is still to do.
 
-- The CLI interface is `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...]
-  [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]`; the JSON program format is
-  not defined yet (milestone 7).
+- **Targeting the library from another language**: write the JSON format (`docs/ASM.md`,
+  "JSON"; `schema/program.schema.json`; `tests/json/valid/hello.json` is a complete example)
+  and run `lean-x86asm input.json -o out.s` with the target's flags; exit code 4 lists every
+  checker error with its JSON path. From Lean, call `LeanX86Asm.check`/`print` (or `emit`)
+  with a `Target`. Integers in the JSON are exact: do not round 64-bit values through
+  doubles.
+- Under `--cet` the checker requires `endbr64` at every global or weak symbol defined in code
+  and at every code label whose address is taken (data words, `lea`, ...), since it cannot
+  tell which of them tracked indirect branches reach: jump-table cases need `endbr64` even
+  under a `notrack` dispatch, so use `Jump.Cet.endbr` tables with `--cet` (`Cet.notrack`
+  tables pass without `--cet`). `Target.landingPads` adds labels; nothing removes them.
+  Code addresses must name their label under `--cet`: no literal `%rip` displacements, no
+  `label + k` into code, no tracked branch through a numeric address. A relative jump-table
+  word `l - L` is **assumed** to be dispatched as `L + word` (unchecked for JSON input;
+  `Jump.table` satisfies it, `Jump.table_jumps`), and `l - .` needs a label right before it
+  too. Destinations loaded from run-time state (a `%fs:`/`%gs:` callback slot, a stored
+  function pointer) are not covered: `namedCodeAddresses` is a syntactic property only.
+- `jrcxz` reaches only -128..127 bytes; `check` refuses one whose target may be farther at the
+  largest layout (15 bytes per instruction in between, 2/3 for a `jrcxz`/`jecxz`, full
+  alignment padding) or is in another entry of the same section.
+- Operand-size immediates must be signed or unsigned values of the operand width
+  (`[-2^(w-1), 2^w)`); GNU `as`'s silently truncated negated forms (`addl $-4294967295`) are
+  refused, since `as` encodes them longer than their value needs.
+- On CLI exit 5 the output file may be truncated or partly written: do not use it.
+- `--stack-protector` is refused until milestone 11 (`Target.stackProtector` makes `check`
+  fail), rather than silently producing unprotected code.

@@ -174,10 +174,10 @@ def immSamples (m : Mode) (w : Width) : G (List Int) := do
     return [0, 1, -1, 127, -128, 128, -129, 2 ^ 31 - 1, -2 ^ 31] ++ r
   | w =>
     let b := w.bits
-    let r ← rands n (1 - 2 ^ b) (2 ^ b - 1)
-    -- Every value of magnitude below `2^b` (GNU `as` keeps the low `b` bits).
-    return ([0, 1, -1, 127, -128, 128, -129, 255, 2 ^ (b - 1) - 1, -2 ^ (b - 1), -2 ^ (b - 1) - 1,
-      2 ^ b - 1, 1 - 2 ^ b] ++ r).filter fun v => 1 - 2 ^ b ≤ v ∧ v ≤ 2 ^ b - 1
+    let r ← rands n (-2 ^ (b - 1)) (2 ^ b - 1)
+    -- Every signed or unsigned `b`-bit value (`Encode.fitsImm`).
+    return ([0, 1, -1, 127, -128, 128, -129, 255, 2 ^ (b - 1) - 1, -2 ^ (b - 1),
+      2 ^ b - 1] ++ r).filter fun v => -2 ^ (b - 1) ≤ v ∧ v ≤ 2 ^ b - 1
 
 /-- 64-bit `mov` immediates, including those that need `movabs`. -/
 def movabsSamples (m : Mode) : G (List Int) := do
@@ -675,6 +675,16 @@ def unencodable : List (String × Instr) := [
   ("movaps memory to memory", sse (.movaps (.mem (memR .rax)) (.mem (memR .rbx)))),
   ("movd with a 16-bit register", .avx .W64 .W128 (.movIn .W16 (.xmm .mm0) (.reg (.low .rax .W16)))),
   ("addps to memory", sse (.addps (.mem (memR .rax)) (.avx (.xmm .mm0))))
+]
+
+/-- Forms GNU `as` accepts but the encoder refuses as unencodable: negated operand-size
+immediates, which `as` truncates silently but encodes with a field wider than their value needs
+(`Encode.fitsImm`). -/
+def refused : List (String × Instr) := [
+  ("8-bit immediate -129 (negated)", ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-129))))),
+  ("16-bit immediate -65535 (negated)", ins .W16 (.add (.reg (.low .rax .W16)) (.imm (i64 (-65535))))),
+  ("32-bit immediate -2^31 - 1 (negated)", ins .W32 (.add (.reg (r32 .r15)) (.imm (i64 (-2 ^ 31 - 1))))),
+  ("32-bit immediate -4294967295 (negated)", ins .W32 (.add (.reg (r32 .r15)) (.imm (i64 (-4294967295)))))
 ]
 
 /-- Forms that need a CPU feature, as `(feature, instruction)`. -/

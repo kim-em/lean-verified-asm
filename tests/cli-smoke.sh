@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test of the CLI stub's exit codes.
+# Smoke test of the CLI's exit codes (see Main.lean; the fixtures are in tests/json/run.py).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 exe=.lake/build/bin/lean-x86asm
@@ -18,6 +18,15 @@ if ! cat "$tmp/unreadable.json" >/dev/null 2>&1; then expect 1 "$tmp/unreadable.
 else echo "cli-smoke: running as a user who can read mode-000 files; skipping that case"; fi
 expect 1 "$tmp/in.json" -o --cet
 expect 1 "$tmp/in.json" -o "$tmp/out.s" --pic --pie
-expect 2 "$tmp/in.json" -o "$tmp/out.s" --pie --cet --features=popcnt
+expect 3 "$tmp/in.json" -o "$tmp/out.s" --pie --cet --features=popcnt
+[ -e "$tmp/out.s" ] && { echo "FAIL: output written for invalid input"; fail=1; }
+good=tests/json/valid/hello.json
+expect 0 "$good" -o "$tmp/out.s" --pie
+expect 2 "$good" -o "$tmp/out.s" --peephole
+expect 2 "$good" -o "$tmp/out.s" --emit=obj
+expect 2 "$good" -o "$tmp/out.s" --stack-protector
+expect 0 "$good" -o "$tmp/out.s" --emit=asm
+expect 4 tests/json/invalid/undefined_label.json -o "$tmp/out.s"
+expect 5 "$good" -o "$tmp/no/such/dir/out.s"
 [ $fail -eq 0 ] && echo "cli-smoke: ok"
 exit $fail

@@ -1,0 +1,372 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import LeanX86Asm
+import Encoding.Cases
+import JumpSample
+import ProgramTests
+
+/-!
+# JSON format and phase-safe API tests
+
+* `allInstrs`: one instance of every constructor of Kraken's `Operation` and `AvxOperation`
+  (every operand kind in some position), so the generated programs cover the whole instruction
+  encoding; `tests/json/run.py` validates their JSON against the schema.
+* `samples`: generated programs (instruction coverage, the encoding oracle's instances, the
+  checker's sample program, jump tables and constant pools in every code model and CET mode),
+  each with the CLI flags for its target and whether it should pass `check`.
+* `failures`: the text-level round trip (`Program.fromJsonString ∘ Program.toJsonString`) on
+  every sample (the `Json`-level round trip is the theorem `JsonFmt.fromJson_toJson`; with it,
+  equal re-encodings mean equal programs), that checkable samples pass `check` for their target
+  and the others are refused, version refusal, and determinism: the same program built twice
+  (constant-pool interning included) prints byte-identical text, and pool labels follow first
+  use, duplicates sharing the first label.
+-/
+
+open LeanX86Asm LeanX86Asm.Const JumpSample
+
+namespace JsonTests
+
+/-! ## Every instruction constructor -/
+
+def mem : AddrExpr := { base := some (.reg .rbx), idx := some ⟨.rcx, .W32⟩, disp := .int64 (-8) }
+def ripMem : AddrExpr :=
+  { base := some .rip, idx := none, disp := .sub (.add (.label "data") (.int64 4)) .after_current_instruction }
+def fsMem : AddrExpr := { base := none, idx := none, disp := .sym .tpoff "tls", seg := some .fs }
+def gsMem : AddrExpr := { base := some (.reg .rax), idx := none, seg := some .gs }
+
+def r (x : Reg64) (w : Width := .W64) : Reg w := .low x w
+def rm (x : Reg64) (w : Width := .W64) : RegOrMem w := .reg (.low x w)
+def m {w} (a : AddrExpr := mem) : RegOrMem w := .mem a
+def imm {w} (v : Int) : Operand w := .imm (.int64 (Int64.ofInt v))
+def x (n : RegMm) : AvxReg .W128 := .xmm n
+def vx (n : RegMm) : AvxRegOrMem .W128 := .avx (.xmm n)
+def vy (n : RegMm) : AvxRegOrMem .W256 := .avx (.ymm n)
+def vm {w} : AvxRegOrMem w := .mem mem
+
+def reg (w : Width) (op : Operation w) (aw : Width := .W64) (lock := false) : Instr :=
+  .regular aw w op lock
+
+def vec (w : AvxWidth) (op : AvxOperation w) (aw : Width := .W64) : Instr := .avx aw w op
+
+def allRegular : List Instr := [
+  reg .W64 (.mov (rm .rax) (imm (-5))), reg .W32 (.mov (m ripMem) (.reg (r .r9 .W32))),
+  reg .W64 (.movsx (rm .rax) (rm .rcx .W8)), reg .W32 (.movzx (rm .rdx .W32) (m (w := .W16))),
+  reg .W64 (.push (imm 1)), reg .W64 (.pop (rm .r12)), reg .W64 .leave,
+  reg .W8 (.setcc .ge (.reg .ah)), reg .W32 (.cmovcc .nz (r .rax .W32) (m fsMem)),
+  reg .W16 .cbw, reg .W64 .cwd, reg .W64 (.movs true), reg .W8 (.stos false),
+  reg .W64 (.lea (r .rax) gsMem), reg .W64 (.add (m) (imm 7)) (lock := true),
+  reg .W64 (.adc (rm .rax) (.mem mem)), reg .W64 (.adcx (r .rax) (rm .rbx)),
+  reg .W32 (.adox (r .rax .W32) (m)), reg .W16 (.inc (rm .rax .W16)), reg .W64 (.dec m),
+  reg .W8 (.neg (rm .rsi .W8)), reg .W64 (.sub (rm .rsp) (imm 16)),
+  reg .W64 (.sbb (rm .rax) (.reg (r .r15))), reg .W64 (.cmp (rm .rax) (imm 0)),
+  reg .W64 (.mul (rm .rcx)), reg .W64 (.mulx (r .rax) (r .rdx) (rm .rcx)),
+  reg .W64 (.imul1 m), reg .W64 (.imul (some (rm .rax)) (rm .rbx) (imm 3)),
+  reg .W64 (.imul none (rm .rbx) (.reg (r .rcx))), reg .W32 (.div (rm .rcx .W32)),
+  reg .W64 (.idiv m), reg .W64 (.test (rm .rax) (imm 255)), reg .W64 (.and (rm .rax) (imm 1)),
+  reg .W64 (.not (rm .rax)), reg .W64 (.or (rm .rax) (.mem ripMem)),
+  reg .W64 (.xor (rm .rax .W64) (.reg (r .rax))), reg .W64 (.shl (rm .rax) .cl),
+  reg .W64 (.shr (rm .rax) (.imm8 (.int64 3))), reg .W64 (.sar m .cl),
+  reg .W64 (.shld (rm .rax) (r .rbx) .cl), reg .W32 (.shrd (rm .rax .W32) (r .rbx .W32) (.imm8 (.int64 4))),
+  reg .W64 (.rol (rm .rax) .cl), reg .W64 (.ror (rm .rax) (.imm8 (.int64 1))),
+  reg .W64 (.rcl (rm .rax) .cl), reg .W64 (.rcr (rm .rax) .cl), reg .W64 (.bswap (r .rax)),
+  reg .W64 (.tzcnt (r .rax) (rm .rbx)), reg .W64 (.lzcnt (r .rax) (rm .rbx)),
+  reg .W64 (.bsf (r .rax) (rm .rbx)), reg .W64 (.bsr (r .rax) m), reg .W64 (.popcnt (r .rax) (rm .rbx)),
+  reg .W64 (.bt (rm .rax) (imm 3)), reg .W64 (.bts m (imm 63)) (lock := true),
+  reg .W64 (.btr (rm .rax) (.reg (r .rcx))), reg .W64 (.btc (rm .rax) (imm 2)),
+  reg .W64 (.xchg m (r .rax)), reg .W64 (.xadd m (r .rax)) (lock := true),
+  reg .W32 (.cmpxchg m (r .rcx .W32)), reg .W64 (.cmpxchg16b mem) (lock := true),
+  reg .W64 (.rorx (r .rax) (rm .rbx) (.int64 7)), reg .W64 (.shlx (r .rax) (rm .rbx) (r .rcx)),
+  reg .W64 (.shrx (r .rax) m (r .rcx)), reg .W32 (.sarx (r .rax .W32) (rm .rbx .W32) (r .rcx .W32)),
+  reg .W64 .cld, reg .W64 .std, reg .W64 (.jcc .be ".Ltarget"), reg .W64 (.jrcxz ".Ltarget") (aw := .W32),
+  reg .W64 (.jmp (.rel (.sub (.label ".Ltarget") .after_current_instruction)) false),
+  reg .W64 (.jmp (.reg (r .rax)) true), reg .W64 (.jmp (.mem mem) false),
+  reg .W64 (.call (.rel (.sub (.sym .plt "puts") .after_current_instruction)) false),
+  reg .W64 (.call (.mem ripMem) true), reg .W64 (.call (.rel (.int64 0)) false),
+  reg .W64 .ret, reg .W64 .ud2, reg .W64 .hlt, reg .W64 .endbr64, reg .W64 (.nop 7),
+  reg .W64 (.nopalign 16 (some 7)), reg .W64 (.nopalign 8 none), reg .W64 (.prefetch .nta mem),
+  reg .W64 .mfence,
+  reg .W64 (.mov (rm .rax) (.imm (.sub (.label "a") (.label "b")))),
+  reg .W64 (.mov (rm .rax) (.imm (.add (.label "a") (.sub (.int64 9223372036854775807) .before_current_instruction))))]
+
+def allAvx : List Instr := [
+  vec .W128 (.movups (vx .mm1) vm), vec .W256 (.vmovups (vy .mm2) vm), vec .W128 (.movaps vm (vx .mm15)),
+  vec .W256 (.vmovaps (vy .mm0) (vy .mm1)), vec .W128 (.movapd (vx .mm1) (vx .mm2)),
+  vec .W256 (.vmovdqa (vy .mm3) vm), vec .W128 (.subps (vx .mm1) (vx .mm2)),
+  vec .W128 (.addps (vx .mm1) vm), vec .W128 (.andps (vx .mm1) (vx .mm2)),
+  vec .W128 (.andpd (vx .mm1) (vx .mm2)), vec .W128 (.andnps (vx .mm1) (vx .mm2)),
+  vec .W128 (.andnpd (vx .mm1) vm), vec .W128 (.orps (vx .mm1) (vx .mm2)),
+  vec .W128 (.orpd (vx .mm1) (vx .mm2)), vec .W128 (.xorps (vx .mm3) (vx .mm3)),
+  vec .W128 (.xorpd (vx .mm1) (vx .mm2)), vec .W128 (.movdqu (vx .mm1) vm),
+  vec .W128 (.movdqa vm (vx .mm1)), vec .W128 (.paddd (vx .mm1) (vx .mm2)),
+  vec .W128 (.pand (vx .mm1) (vx .mm2)), vec .W128 (.pandn (vx .mm1) (vx .mm2)),
+  vec .W128 (.por (vx .mm1) (vx .mm2)), vec .W128 (.pxor (vx .mm1) (vx .mm2)),
+  vec .W128 (.pshufb (vx .mm1) (vx .mm2)), vec .W128 (.pshufd (vx .mm1) (vx .mm2) (.int64 27)),
+  vec .W128 (.palignr (vx .mm1) vm (.int64 4)), vec .W128 (.pblendw (vx .mm1) (vx .mm2) (.int64 15)),
+  vec .W128 (.movIn .W32 (x .mm1) (rm .rax .W32)), vec .W128 (.movIn .W64 (x .mm1) m),
+  vec .W128 (.movOut .W64 (rm .rax) (x .mm2)), vec .W128 (.movq (x .mm1) (x .mm2)),
+  vec .W128 (.movss (vx .mm1) vm), vec .W128 (.movsd vm (vx .mm1)),
+  vec .W256 (.vmovdqu (vy .mm1) vm), vec .W128 (.vmovIn .W64 (x .mm1) (rm .rax)),
+  vec .W128 (.vmovOut .W32 (rm .rax .W32) (x .mm1)), vec .W128 (.vmovq (x .mm1) (x .mm2)),
+  vec .W256 .vzeroupper, vec .W128 (.sha256rnds2 (vx .mm1) (vx .mm2)),
+  vec .W128 (.sha256msg1 (vx .mm1) vm), vec .W128 (.sha256msg2 (vx .mm1) (vx .mm2)),
+  vec .W512 (.vmovdqu32 (.avx (.zmm .mm31)) vm), vec .W512 (.vmovdqa32 vm (.avx (.zmm .mm16))),
+  vec .W256 (.vpaddd (vy .mm1) (vy .mm2) vm), vec .W512 (.vprord (.avx (.zmm .mm1)) (.avx (.zmm .mm2)) (.int64 7)),
+  vec .W256 (.vpsrld (vy .mm1) (vy .mm2) (.int64 3)),
+  vec .W512 (.vpternlogd (.avx (.zmm .mm1)) (.avx (.zmm .mm2)) vm (.int64 0x96)),
+  vec .W256 (.vpshufb (vy .mm1) (vy .mm2) (vy .mm3)),
+  vec .W256 (.vshufps (vy .mm1) (vy .mm2) vm (.int64 0x44)),
+  vec .W512 (.vpermi2q (.avx (.zmm .mm1)) (.avx (.zmm .mm2)) vm),
+  vec .W512 (.vpermi2d (.avx (.zmm .mm1)) (.avx (.zmm .mm2)) (.avx (.zmm .mm3))),
+  vec .W512 (.vinserti64x4 (.avx (.zmm .mm1)) (.avx (.zmm .mm2)) (vy .mm3) (.int64 1)),
+  vec .W256 (.movss (vx .mm1) (vx .mm2)) (aw := .W32)]
+
+def allInstrs : List Instr := allRegular ++ allAvx
+
+/-- A program holding every item kind and the given instructions (not meant to pass `check`). -/
+def coverage (is : List Instr) : Program x86_64 where
+  sections := [
+    { name := .text, items := [Item.align 4, .label "f", .loc 1 3 7, .cfi .startproc,
+        .cfi (.defCfa 7 8), .cfi (.defCfaRegister 6), .cfi (.defCfaOffset (-16)),
+        .cfi (.offset 3 (-24)), .cfi (.restore 3), .cfi .rememberState, .cfi .restoreState] ++
+        is.map Item.instr ++ [.cfi .endproc, .label ".Lend"] },
+    { name := .custom "my sec" { write := true, exec := true }, items := [Item.zero 0, Item.align 0] },
+    { name := .rodata, items := [.label "data", Item.bytes ⟨#[0, 1, 127, 128, 255]⟩,
+        .kraken (.word 8 (.add (.label "f") (.int64 (-1)))),
+        Item.symModified 4 .got "ext" 4, Item.symModified 8 .dtpoff "tls" 0,
+        Item.symPcRel32 "f" 0, Item.cstring "é\"\\\n"] },
+    { name := .rodataCst16, items := [Item.bytes ⟨(List.replicate 16 (0xab : UInt8)).toArray⟩] } ]
+  symbols := [
+    { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lend") 4) },
+    { name := "data", binding := .local, type := .object, definition := some (.atLabel (.bytes 33)) },
+    { name := "c", binding := .weak, visibility := .internal, definition := some (.common 3 1) },
+    { name := "tls", type := .tlsObject }, { name := "ext", visibility := .protected } ]
+  files := ["a.c", "dir/b \"q\".h"]
+
+/-! ## Samples -/
+
+/-- A generated program: its name, the CLI flags of its target, and whether it passes `check`. -/
+structure Sample where
+  name : String
+  program : Program x86_64
+  flags : List String := []
+  checks : Bool
+
+def switches : List Switch :=
+  [{ idx := .rdi, tmp := .rcx, cases := [some 10, none, some (-3), some 7, some 10], dflt := 9 },
+   { idx := .rax, tmp := .r11, cases := [some 1], dflt := -1 }]
+
+/-- Constant loads with repeated constants (deduplicated by the pool). -/
+def loads : List Load :=
+  [⟨.f64 0x400921fb54442d18, "3.141592653589793", 1⟩, ⟨.f32 0x3f800000, "1.0f", 2⟩,
+   ⟨.f64 0x400921fb54442d18, "3.141592653589793", 3⟩, ⟨.f64 0x8000000000000000, "-0.0", 4⟩,
+   ⟨.f32 0x3f800000, "1.0f", 5⟩, ⟨.f64 0, "0.0", 6⟩]
+
+def cmName : CodeModel → String
+  | .nonPic => "nonpic" | .pie => "pie" | .pic => "pic"
+
+def cmFlag : CodeModel → List String
+  | .nonPic => [] | .pie => ["--pie"] | .pic => ["--pic"]
+
+def cetName : Jump.Cet → String
+  | .off => "off" | .notrack => "notrack" | .endbr => "endbr"
+
+def samples : List Sample :=
+  [{ name := "all-instrs", program := coverage allInstrs, checks := false },
+   { name := "oracle-cases", program := coverage ((Encoding.acceptedCases .quick 7).map (·.instr) ++
+       Encoding.unencodable.map (·.2) ++ Encoding.featureGated.map (·.2) ++
+       Encoding.unsupported.map (·.2) ++ Encoding.refused.map (·.2)), checks := false },
+   { name := "program-sample", program := _root_.sample, checks := true }] ++
+  ([CodeModel.nonPic, .pie, .pic].flatMap fun cm =>
+    [Jump.Cet.off, .notrack, .endbr].flatMap fun cet =>
+      let form : Jump.Form := if cm == .nonPic then .abs else .rel
+      let cetFlag := if cet == .off then [] else ["--cet"]
+      -- Under `--cet` every address-taken code label must be a landing pad, so the cases of a
+      -- `notrack` table (without `endbr64`) are refused; without `--cet` they are fine.
+      [{ name := s!"switch-{cmName cm}-{cetName cet}", program := switchProgram form cet switches,
+         flags := cmFlag cm ++ cetFlag, checks := cet != .notrack },
+       { name := s!"switch-{cmName cm}-{cetName cet}-nocet", program := switchProgram form cet switches,
+         flags := cmFlag cm, checks := true },
+       { name := s!"pool-{cmName cm}-{cetName cet}", program := poolProgram (cet != .off) loads,
+         flags := cmFlag cm ++ cetFlag, checks := true }])
+
+/-- The target a sample's flags describe. -/
+def targetOf (flags : List String) : Target :=
+  { codeModel := if flags.contains "--pic" then .pic else if flags.contains "--pie" then .pie else .nonPic,
+    cet := flags.contains "--cet" }
+
+/-! ## Tests -/
+
+/-- The text round trip: decoding the printed JSON gives a program with the same encoding
+(hence, by `JsonFmt.fromJson_toJson`, the same program). -/
+def roundTrips (p : Program x86_64) : Bool :=
+  match p.toJsonString with
+  | .error _ => false
+  | .ok text => match Program.fromJsonString text with
+    | .ok q => q.toJson.compress == p.toJson.compress && q.toJsonString.toOption == some text
+    | .error _ => false
+
+def decodeError (s : String) : Option String :=
+  match Program.fromJsonString s with
+  | .ok _ => none
+  | .error e => some e
+
+def header (v : String) : String :=
+  "{\"format\": \"lean-x86-64-asm\", \"version\": " ++ v ++ ", \"arch\": \"x86_64\"}"
+
+/-- A program with one data word whose expression is `n` nested additions. -/
+def deepWord (n : Nat) : Program x86_64 :=
+  { symbols := [], sections := [{ name := .rodata, items := [.kraken (.word 8 (chain n))] }] }
+where chain : Nat → ConstExpr
+  | 0 => .int64 0
+  | n + 1 => .add (chain n) (.int64 1)
+
+/-- `getInt` on a JSON number written as `s`. -/
+def intOf (s : String) : Option Int :=
+  match Lean.Json.parse s with
+  | .ok j => (JsonFmt.getInt j).toOption
+  | .error _ => none
+
+def nested (n : Nat) : String :=
+  String.join (List.replicate n "[") ++ String.join (List.replicate n "]")
+
+/-- `jrcxz .Lt` in one `.text` entry, `.Lt` defined in a second one. -/
+def splitJrcxz : Program x86_64 :=
+  { symbols := [],
+    sections := [{ name := .text, items := [.kraken (.instr (reg .W64 (.jrcxz ".Lt"))),
+                                             .kraken (.instr (reg .W64 .ret))] },
+                 { name := .text, items := [.kraken (.label ".Lt"), .kraken (.instr (reg .W64 .ret))] }] }
+
+def failures : List String := Id.run do
+  let mut out := []
+  -- Diagnostics drop namespace qualifiers, but not inside the program's names.
+  for (k, want) in [(ErrorKind.undefinedReference "LeanX86Asm.there",
+                     "undefinedReference \"LeanX86Asm.there\""),
+                    (.missingLandingPad "a\"LeanX86Asm.b", "missingLandingPad \"a\\\"LeanX86Asm.b\"")] do
+    unless k.describe == want do out := out ++ [s!"describe: {k.describe}"]
+  -- Names in short-branch diagnostics are quoted and escaped.
+  let msg := toString (Error.branchRange (.item 0 0) "a\"b\nc" none)
+  unless msg.contains '\n' == false && (msg.splitOn "jrcxz to \"a\\\"b\\nc\"").length == 2 do
+    out := out ++ [s!"branchRange message: {msg}"]
+  -- An oversized alignment inside a `jrcxz` span counts as `2 ^ maxLog2Align`, not `2 ^ k`.
+  unless Interface.maxSize (Item.align 10000001) == 2 ^ maxLog2Align do
+    out := out ++ ["maxSize of an oversized alignment is not capped"]
+  let hugeAlign : Program x86_64 :=
+    { symbols := [], sections := [{ name := .text, items := [.kraken (.instr (reg .W64 (.jrcxz ".Lb"))),
+        Item.align 10000001, .kraken (.label ".Lb"), .kraken (.instr (reg .W64 .ret))] }] }
+  unless Interface.branchRangeErrors hugeAlign matches [.branchRange _ ".Lb" (some 65536)] do
+    out := out ++ [s!"oversized alignment in a jrcxz span: {(Interface.branchRangeErrors hugeAlign).map toString}"]
+  -- The backward bound counts the branch at its own length: `.zero 126` back is -128.
+  let back (n : Nat) (aw : Width) : Program x86_64 :=
+    { symbols := [], sections := [{ name := .text, items := [.kraken (.label ".La"), .zero n,
+        .kraken (.instr (reg .W64 (.jrcxz ".La") (aw := aw)))] }] }
+  unless (Interface.branchRangeErrors (back 126 .W64)).isEmpty &&
+      Interface.branchRangeErrors (back 127 .W64) matches [.branchRange _ _ (some 129)] &&
+      (Interface.branchRangeErrors (back 125 .W32)).isEmpty &&
+      Interface.branchRangeErrors (back 126 .W32) matches [.branchRange _ _ (some 129)] do
+    out := out ++ ["backward jrcxz bound"]
+  -- `check` and the link checker share the sizes (`instrMaxSize`): a `jrcxz` over 124 zero bytes
+  -- and a `jecxz` (3 bytes) reaches 127 bytes ahead, which `as` accepts.
+  let overJecxz : Program x86_64 :=
+    { symbols := [], sections := [{ name := .text, items := [.kraken (.instr (reg .W64 (.jrcxz ".Lt"))),
+        .zero 124, .kraken (.instr (reg .W64 (.jrcxz ".Lt") (aw := .W32))), .kraken (.label ".Lt"),
+        .kraken (.instr (reg .W64 .ret))] }] }
+  unless check {} overJecxz matches .ok _ do
+    out := out ++ [s!"jrcxz over a jecxz refused"]
+  -- Explicit landing pads are always required, defined in code or not.
+  let dataOnly : Program x86_64 :=
+    { symbols := [], sections := [{ name := .rodata, items := [.kraken (.label ".Ld"), .zero 1] }] }
+  unless (check { cet := true, landingPads := [".Lnowhere", ".Ld"] } dataOnly) matches
+      .error #[.program ⟨_, .missingLandingPad ".Lnowhere"⟩, .program ⟨_, .missingLandingPad ".Ld"⟩] do
+    out := out ++ ["explicit landing pads"]
+  -- A `jrcxz` to another entry of the same section has no distance bound; the link checker
+  -- also refuses its 8-bit field (`narrowInRange` needs the target in the same list of items).
+  match check {} splitJrcxz with
+  | .error #[.branchRange _ ".Lt" none, .program ⟨_, .narrowReference ".Lt"⟩] => pure ()
+  | .ok _ => out := out ++ ["split jrcxz accepted"]
+  | .error es => out := out ++ [s!"split jrcxz: {es.map toString}"]
+  -- Integers: exact, and no `10 ^ e` for a huge negative exponent.
+  for (t, v) in [("0e-999999999999", some 0), ("1e-999999999999", none), ("30e-1", some 3),
+      ("-0.0", some 0), ("1.0000000000000001", none), ("18446744073709551615.0", some (2 ^ 64 - 1)),
+      ("-12300e-2", some (-123)), ("12301e-2", none)] do
+    unless intOf t == v do out := out ++ [s!"getInt {t}: {intOf t}"]
+  -- Nesting: `maxNesting` is the parser's limit, and `toJsonString` refuses deeper programs.
+  unless (Lean.Json.parse (nested JsonFmt.maxNesting)).isOk &&
+      !(Lean.Json.parse (nested (JsonFmt.maxNesting + 1))).isOk do
+    out := out ++ ["maxNesting is not the parser's limit"]
+  let base := JsonFmt.textDepth (deepWord 0).toJson.compress
+  let atLimit := deepWord (JsonFmt.maxNesting - base)
+  unless JsonFmt.textDepth atLimit.toJson.compress == JsonFmt.maxNesting &&
+      ((atLimit.toJsonString.toOption.bind (Program.fromJsonString · |>.toOption)).map
+        (·.toJson.compress)) == some atLimit.toJson.compress do
+    out := out ++ ["a program nested to the limit does not round trip"]
+  unless (deepWord (JsonFmt.maxNesting - base + 1)).toJsonString matches .error _ do
+    out := out ++ ["a program nested past the limit is printed"]
+  for s in samples do
+    unless roundTrips s.program do out := out ++ [s!"{s.name}: text round trip"]
+    let ok := (check (targetOf s.flags) s.program).toBool
+    if ok != s.checks then out := out ++ [s!"{s.name}: check gave {ok}, expected {s.checks}"]
+  -- Every constructor of `Operation` (75) and `AvxOperation` (51) is covered.
+  let regNames := allRegular.filterMap fun
+    | .regular _ _ op _ => some (JsonFmt.X64.encOperation op).1 | _ => none
+  let avxNames := allAvx.filterMap fun
+    | .avx _ _ op => some (JsonFmt.X64.encAvxOperation op).1 | _ => none
+  unless regNames.eraseDups.length == 75 && avxNames.eraseDups.length == 51 do
+    out := out ++ [s!"allInstrs: {regNames.eraseDups.length} regular, {avxNames.eraseDups.length} vector"]
+  -- Versions: 1 is read; other numbers are refused as unsupported versions, and non-integers as
+  -- invalid.
+  unless (decodeError (header "1")).isNone do out := out ++ ["version 1 refused"]
+  for v in ["0", "2", "100"] do
+    unless (decodeError (header v)).any (·.startsWith s!"unsupported format version {v}") do
+      out := out ++ [s!"version {v}: {decodeError (header v)}"]
+  for v in ["1.5", "\"1\"", "null"] do
+    unless (decodeError (header v)).any (·.startsWith "version: ") do
+      out := out ++ [s!"version {v}: {decodeError (header v)}"]
+  unless (decodeError "{\"format\": \"lean-x86-64-asm\", \"arch\": \"x86_64\"}").any
+      (·.startsWith "missing field \"version\"") do
+    out := out ++ ["missing version"]
+  -- Equivalent programs built by different paths give the same assembly, and an independently
+  -- written expected text. (Determinism across processes is `tests/json/run.py`'s, which runs
+  -- the CLI twice per case and compares the outputs byte for byte.)
+  -- 1. A program and its text round trip (`toJsonString`, then `fromJsonString`: Lean core's
+  --    printer and parser, outside `fromJson_toJson`) emit the same, non-empty assembly.
+  for (name, a) in [("pool", poolProgram true loads), ("switch", switchProgram .rel .endbr switches)] do
+    match emit {} a, a.toJsonString.toOption.bind (Program.fromJsonString · |>.toOption) with
+    | .ok t, some b =>
+      unless !t.isEmpty && (emit {} b).toOption == some t do
+        out := out ++ [s!"{name}: the text round trip emits different assembly"]
+    | _, _ => out := out ++ [s!"{name}: emit or the text round trip failed"]
+  -- 2. The same small function written two ways (fields in another order, `1.0` for `1`,
+  --    whitespace) emits exactly the expected text.
+  let tinyA := "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"x86_64\", " ++
+    "\"symbols\": [{\"name\": \"f\", \"binding\": \"global\", \"type\": \"function\", " ++
+    "\"definition\": {\"atLabel\": {\"size\": {\"untilLabel\": \".Lend\"}}}}], " ++
+    "\"sections\": [{\"name\": \".text\", \"items\": [{\"label\": \"f\"}, " ++
+    "{\"instr\": {\"op\": \"mov\", \"size\": 64, \"dst\": \"rax\", \"src\": {\"imm\": 1}}}, " ++
+    "{\"instr\": {\"op\": \"ret\", \"size\": 64}}, {\"label\": \".Lend\"}]}]}"
+  let tinyB := "{ \"sections\": [ { \"items\": [ {\"label\":\"f\"},\n" ++
+    "{\"instr\":{\"src\":{\"imm\":1.0},\"dst\":\"rax\",\"size\":64,\"op\":\"mov\"}},\n" ++
+    "{\"instr\":{\"size\":64.0,\"op\":\"ret\"}}, {\"label\":\".Lend\"} ], \"name\": \".text\" } ],\n" ++
+    "\"symbols\": [ {\"definition\": {\"atLabel\": {\"size\": {\"untilLabel\": \".Lend\"}}}, " ++
+    "\"type\": \"function\", \"binding\": \"global\", \"name\": \"f\"} ],\n" ++
+    "\"arch\": \"x86_64\", \"version\": 1.0, \"format\": \"lean-x86-64-asm\" }"
+  let tinyExpected := "\t.globl f\n\t.type f, @function\n\t.section .text,\"ax\",@progbits\nf:\n" ++
+    "\tmovq $1, %rax\n\tret\n.Lend:\n\t.size f, .Lend-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
+  for (name, src) in [("tinyA", tinyA), ("tinyB", tinyB)] do
+    unless (emitJson {} src).toOption == some tinyExpected do
+      out := out ++ [s!"{name}: {emitJson {} src |>.toOption}"]
+  -- Pool labels follow first use; duplicates share the first label; the pool's entries are in
+  -- interning order.
+  let (labels, pool) := Pool.internAll {} (loads.map (·.c))
+  unless labels == [".LCP0", ".LCP1", ".LCP0", ".LCP2", ".LCP1", ".LCP3"] do
+    out := out ++ [s!"pool labels {labels}"]
+  unless pool.consts == [.f64 0x400921fb54442d18, .f32 0x3f800000, .f64 0x8000000000000000, .f64 0] do
+    out := out ++ ["pool order"]
+  let text := (poolProgram false loads).print
+  -- `+0.0` is loaded by `xorps`, so only the other three constants are in the pool.
+  unless [".LCP0:", ".LCP1:", ".LCP2:"].all (text.contains ·) && !text.contains ".LCP3" do
+    out := out ++ ["pool sections"]
+  return out
+
+end JsonTests

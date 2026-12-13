@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Feature
+import LeanX86Asm.Program.Basic
 
 /-!
 # Command-line options
@@ -14,20 +15,12 @@ lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
             [--stack-protector] [--peephole] [--emit=asm|obj]
 ```
 
-The parser is total and pure, so it is tested directly (see `tests/`).
+The parser is total and pure, so it is tested directly (see `tests/`). The code model is the
+program layer's `LeanX86Asm.CodeModel`; `Main.lean` turns the options into a `Target`.
 -/
 
 namespace LeanX86Asm.Cli
 
-/-- The code model. All three use the small address-size model. -/
-inductive CodeModel where
-  /-- Position-dependent executable code (`-fno-pie`). -/
-  | nonPic
-  /-- Position-independent executable (`-fpie`). -/
-  | pie
-  /-- Position-independent shared-library code (`-fpic`). -/
-  | pic
-  deriving DecidableEq, Repr, Inhabited
 
 /-- What to write. -/
 inductive Emit where

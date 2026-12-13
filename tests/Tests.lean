@@ -7,6 +7,7 @@ import Encoding.Unit
 import CallTests
 import BuiltinTests
 import BlockTests
+import JsonTests
 
 /-!
 # Test driver (`lake test`)
@@ -229,7 +230,8 @@ def main : IO UInt32 := do
   let ((), builtinFailures) ← BuiltinTests.run_.run #[]
   let ((), blockFailures) ← BlockTests.run.run #[]
   let failures := failures ++
-    (callFailures ++ builtinFailures ++ blockFailures).map ({ name := ·, msg := "" })
+    (callFailures ++ builtinFailures ++ blockFailures).map ({ name := ·, msg := "" }) ++
+    (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then

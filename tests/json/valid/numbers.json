@@ -1,0 +1,14 @@
+{
+  "format": "lean-x86-64-asm",
+  "version": 1.0,
+  "arch": "x86_64",
+  "sections": [
+    {"name": ".rodata", "items": [
+      {"zero": 0e-999999999999},
+      {"float64": 18446744073709551615.0},
+      {"int": {"size": 2, "value": 30e-1}},
+      {"int": {"size": 8, "value": -9223372036854775808}},
+      {"int": {"size": 8, "value": 18446744073709551615}}
+    ]}
+  ]
+}

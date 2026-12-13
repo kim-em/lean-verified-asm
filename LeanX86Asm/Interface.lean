@@ -1,0 +1,475 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import LeanX86Asm.Check
+import LeanX86Asm.Link.Relocs
+import LeanX86Asm.Program.LandingPads
+import LeanX86Asm.Json.Program
+
+/-!
+# The phase-safe API
+
+```
+check : Target → Program x86_64 → Except (Array Error) CheckedProgram
+print : CheckedProgram → String
+emit  : Target → Program x86_64 → Except (Array Error) String
+```
+
+A `Target` says what the output is for: the code model, the enabled CPU features, CET, and
+the hardening options. `check` runs every checker the library has, and only a program that
+passes them all becomes a `CheckedProgram` (whose constructor is private and which carries the
+proof that `checkErrors` found nothing); `print` writes it as GNU `as` source. Decoded JSON
+(`Program.fromJson`) goes through the same `check`.
+
+`check` reuses the existing checkers, in this order, and reports every error it finds:
+
+1. the structural checker `Program.check` (sections, items, labels, symbols, references, line
+   information, CFI);
+2. the instruction checker `checkInstr` on every instruction: encodable, with its CPU features
+   enabled (`Target.features`);
+3. the short-branch check `branchRangeErrors`: a `jrcxz` (the one branch with only an 8-bit
+   displacement) to a label of its own section entry must reach it at any layout GNU `as` can
+   choose (see below);
+4. the link checker `Program.checkLink` under `Target.codeModel` (code-model rules and the
+   emitted relocations; `Target.iePic` allows initial-exec TLS in shared libraries);
+5. under `Target.cet`, the landing-pad check `Program.checkLandingPads` for `cetLandingPads`;
+6. `Target.stackProtector` is refused (`Error.unsupported`): the stack protector is milestone 11,
+   and silently emitting unprotected code would be wrong.
+
+**Short branches.** `as` picks the short or near form of every `jmp`/`jcc` to a label (it
+relaxes them), but `jrcxz` has only the short form, and `as` rejects it when the target is out of
+reach. `branchRangeErrors` bounds the distance from above: every item between the `jrcxz` and its
+target counts with its largest size (`maxSize`, sharing `instrMaxSize` with the link checker):
+an instruction as 15 bytes (`maxInstrLength`, the architectural limit, whatever encoding `as`
+picks) except a `jrcxz`/`jecxz` in between, 2/3 bytes, data at its size, `.p2align k` as
+`2 ^ k - 1` bytes of padding; the `jrcxz` itself counts at its own length (2 bytes, 3 for
+`jecxz`). The bound must fit the displacement: at most 127 bytes forward
+(from the end of the `jrcxz`), 128 backward. A target defined in another entry of the same
+section (`as` concatenates them) has no bound here and is refused; a target in another section
+is the link checker's (`narrowReference`).
+
+**CET landing pads.** Under `Target.cet` the output declares IBT, so every place a tracked
+(non-`notrack`) indirect `jmp`/`call` can reach must start with `endbr64`. The guarantee is
+syntactic and limited: the checker cannot follow values through registers and memory, so it
+refuses the address forms below and requires `endbr64` at address-taken code labels; the IBT
+note means the program passed these checks. Of the inferred targets, only labels defined in
+this program's executable sections (`codeLabels`) are checked: references to external symbols,
+with or without an addend, are not. Explicit `Target.landingPads` entries are always required,
+even when undefined or not in a code section (`missingLandingPad`). First,
+`unnamedCodeAddresses` refuses the ways of forming a code address without naming its label: a
+`%rip`-relative operand with a literal displacement, `label + k` (`k ≠ 0`) for a code label (in
+an operand or an absolute data word), a PC-relative data word `l + k - .` to a code label unless
+it is `k` bytes past the last label `L` before it (then it is the jump-table entry `l - L`), and
+a tracked indirect branch through a numeric absolute address (not `%fs:`/`%gs:`-relative). Not
+covered: destinations loaded from run-time state (a `%fs:`/`%gs:` callback slot, memory
+written at run time), which name no label.
+**Assumption:** a jump-table word `l - L` is dispatched as `L + word`, reaching `l`; the checker
+cannot verify the dispatch code of a program given as JSON (a dispatch that added the word's own
+address would reach `l + k`). `Jump.table` dispatches satisfy it by construction: its proved
+contract `Jump.table_jumps` says the dispatch jumps to the indexed label. Integer constants are not
+addresses: code that makes a code address out of a number, or by arithmetic on an address, is
+outside the check. Then a landing pad is required at every label of a code section that could
+be a target (`cetLandingPads`):
+
+* `Target.landingPads`, the labels the caller knows its branches reach (none from the CLI);
+* every global or weak symbol defined at a label of a code section (code elsewhere may branch to
+  it indirectly);
+* every label of a code section whose address the program takes: referred to by a data word, or
+  by an instruction other than as a direct `call`/`jmp`/`jcc`/`jrcxz` target.
+
+This over-approximates: the cases of a `notrack` jump table are address-taken, so they need
+`endbr64` too under `Target.cet` (`Jump.Cet.endbr` provides it).
+
+`encodeObject` (direct ELF output) is milestone 12.
+
+This file is not a `module`: the instruction and link checkers it calls are in files that are
+not modules yet (`LeanX86Asm.Check`, `LeanX86Asm.Link.Relocs`).
+-/
+
+namespace LeanX86Asm
+
+/-- What the output is for. -/
+structure Target where
+  /-- Non-PIC executable, PIE, or shared library (`--pie`, `--pic`); always the small model. -/
+  codeModel : CodeModel := .nonPic
+  /-- The optional CPU features instructions may use (`--features=`). -/
+  features : FeatureSet := []
+  /-- Intel CET (`--cet`): emit the IBT property note, and require landing pads
+  (`cetLandingPads`). Shadow-stack compatibility is never declared (milestone 11). -/
+  cet : Bool := false
+  /-- Labels the program's tracked indirect branches reach (checked under `cet`). -/
+  landingPads : List Kraken.Label := []
+  /-- Allow initial-exec TLS in shared libraries (it needs static TLS space). -/
+  iePic : Bool := false
+  /-- Require stack-protector code (`--stack-protector`). Not supported yet: `check` refuses it. -/
+  stackProtector : Bool := false
+  deriving Repr, Inhabited
+
+/-- Why `check` refuses a program. -/
+inductive Error where
+  /-- An error of the structural, link or landing-pad checker. -/
+  | program (e : CheckError)
+  /-- An instruction the instruction checker rejects. -/
+  | instr (pos : Pos) (e : InstrCheckError)
+  /-- A `jrcxz` that may not reach its target: `bound` is the largest distance at any layout,
+  `none` when the target is in another entry of the same section. -/
+  | branchRange (pos : Pos) (target : Kraken.Label) (bound : Option Nat)
+  /-- Under CET, an address in code the landing-pad check cannot name (`what` says which). -/
+  | unnamedCodeAddress (pos : Pos) (what : String)
+  /-- A target option the library does not support yet. -/
+  | unsupported (what : String)
+  deriving Repr
+
+/-- A position as a JSON path (`sections[2].items[5]`, `symbols[0]`, `files[1]`). -/
+def Pos.describe : Pos → String
+  | .section s => s!"sections[{s}]"
+  | .item s i => s!"sections[{s}].items[{i}]"
+  | .symbol i => s!"symbols[{i}]"
+  | .file i => s!"files[{i}]"
+
+/-- Apply `f` to the parts of `s` outside string literals (`"..."`, with `\\` escapes). -/
+def mapOutsideStrings (f : String → String) (s : String) : String :=
+  let (segs, cur, inStr, _) := s.foldl (init := ((#[] : Array (Bool × String)), "", false, false))
+    fun (segs, cur, inStr, esc) c =>
+      if inStr then
+        if esc then (segs, cur.push c, true, false)
+        else if c == '\\' then (segs, cur.push c, true, true)
+        else if c == '"' then (segs.push (true, cur.push c), "", false, false)
+        else (segs, cur.push c, true, false)
+      else if c == '"' then (segs.push (false, cur), "\"", true, false)
+      else (segs, cur.push c, false, false)
+  String.join ((segs.push (inStr, cur)).toList.map fun (lit, t) => if lit then t else f t)
+
+/-- An error kind, as its constructor and arguments (`undefinedReference ".Lx"`): the namespace
+qualifiers are dropped, but not inside the quoted names the program gave. -/
+def ErrorKind.describe (k : ErrorKind) : String :=
+  mapOutsideStrings (fun t => (t.replace "LeanX86Asm.ErrorKind." "").replace "LeanX86Asm." "")
+    (toString (repr k))
+
+instance : ToString Error where
+  toString
+    | .program e => s!"{e.pos.describe}: {e.kind.describe}"
+    | .instr p e => s!"{p.describe}: {e}"
+    | .branchRange p l (some b) => s!"{p.describe}: jrcxz to {repr l}: the target may be {b} \
+        bytes away, beyond the 8-bit displacement (127 forward, 128 backward)"
+    | .branchRange p l none => s!"{p.describe}: jrcxz to {repr l}: the target is in another \
+        entry of the same section, so its distance is not known"
+    | .unnamedCodeAddress p w => s!"{p.describe}: under CET, {w}; the landing-pad check \
+        cannot tell what a tracked indirect branch reaches through it"
+    | .unsupported w => s!"not yet supported: {w}"
+
+namespace Interface
+
+/-- Every instruction with its position. -/
+def instrs (p : Program x86_64) : List (Pos × Instr) :=
+  p.sections.zipIdx.flatMap fun (s, si) =>
+    s.items.zipIdx.filterMap fun
+      | (.kraken (.instr i), ii) => some (.item si ii, i)
+      | _ => none
+
+/-- The instruction checker's errors. -/
+def instrErrors (fs : FeatureSet) (p : Program x86_64) : List Error :=
+  (instrs p).filterMap fun (pos, i) =>
+    match checkInstr fs i with
+    | .ok _ => none
+    | .error e => some (.instr pos e)
+
+/-- The names an instruction refers to other than as a direct branch target. -/
+def addressRefs (i : Instr) : List Kraken.Label :=
+  match i with
+  | .regular _ _ (.call (.rel _) _) _ | .regular _ _ (.jmp (.rel _) _) _
+  | .regular _ _ (.jcc ..) _ | .regular _ _ (.jrcxz _) _ => []
+  | _ => X86.instrRefs i
+
+/-- The names whose address the program takes: referred to by a data word, or by an instruction
+other than as a direct branch target. -/
+def addressTaken (p : Program x86_64) : List Kraken.Label :=
+  p.sections.flatMap fun s => s.items.flatMap fun
+    | .kraken (.instr i) => addressRefs i
+    | .kraken (.word _ e) => X86.constRefs e
+    | _ => []
+
+/-- The labels defined in code sections. -/
+def codeLabels (p : Program x86_64) : Std.HashSet Kraken.Label :=
+  p.sections.foldl (init := {}) fun m s =>
+    if s.name.isCode then
+      s.items.foldl (init := m) fun m it => match it with
+        | .kraken (.label l) => m.insert l
+        | _ => m
+    else m
+
+/-- The architectural maximum length of an instruction (SDM Vol. 2A, 2.3.11): whatever form GNU
+`as` picks, an instruction is at most this long. -/
+def maxInstrLength : Nat := 15
+
+/-- The largest number of bytes an item can take (see the module documentation): an instruction
+`instrMaxSize` (`maxInstrLength` = 15, a `jrcxz` 2 bytes and a `jecxz` 3, as in the link
+checker's `Item.maxSize`), data exactly, `.p2align k` at most `2 ^ k - 1` bytes of padding (an alignment
+beyond `maxLog2Align` is refused by the structural checker; it counts as `2 ^ maxLog2Align`, so
+no huge power is computed). -/
+def maxSize : Item x86_64 → Nat
+  | .kraken (.instr i) => instrMaxSize i
+  | .kraken (.label _) | .loc .. | .cfi _ => 0
+  | .kraken (.byteArray b) => b.size
+  | .kraken (.word n _) => n
+  | .zero n => n
+  | .align k => if k ≤ maxLog2Align then 2 ^ k - 1 else 2 ^ maxLog2Align
+
+/-- The short-branch errors of one section entry (`si`); `defined l` is the section entry and
+item index of `l`'s first definition. -/
+def sectionBranchErrors (si : Nat) (sec : Section x86_64)
+    (defined : Kraken.Label → Option (Nat × Nat)) (entryName : Nat → Option SectionName) :
+    List Error :=
+  -- The branch and its own length: `jrcxz` is `E3 rel8`, `jecxz` (32-bit address size)
+  -- `67 E3 rel8`.
+  let jumps := sec.items.zipIdx.filterMap fun
+    | (.kraken (.instr (.regular aw _ (.jrcxz l) _)), ii) => some (ii, l, if aw == .W32 then 3 else 2)
+    | _ => none
+  if jumps.isEmpty then [] else
+  -- `ends[k]` is the largest offset of the end of item `k - 1`.
+  let ends := (sec.items.foldl (init := #[0]) fun a it => a.push (a.back! + maxSize it))
+  jumps.filterMap fun (ii, l, len) =>
+    match defined l with
+    | some (sj, ti) =>
+      if sj == si then
+        if ii < ti then
+          let d := ends[ti]! - ends[ii + 1]!
+          if d ≤ 127 then none else some (.branchRange (.item si ii) l (some d))
+        else
+          -- From the target to the end of the branch, the branch at its own length.
+          let d := ends[ii]! - ends[ti]! + len
+          if d ≤ 128 then none else some (.branchRange (.item si ii) l (some d))
+      else if entryName sj == some sec.name then some (.branchRange (.item si ii) l none)
+      else none
+    | none => none
+
+/-- Every label's first definition: its section entry and item index. -/
+def labelIndex (p : Program x86_64) : Std.HashMap Kraken.Label (Nat × Nat) :=
+  p.sections.zipIdx.foldl (init := {}) fun m (s, si) =>
+    s.items.zipIdx.foldl (init := m) fun m (it, ii) =>
+      match it with
+      | .kraken (.label l) => if m.contains l then m else m.insert l (si, ii)
+      | _ => m
+
+/-- The entry has a `jrcxz`. -/
+def hasJrcxz (s : Section x86_64) : Bool :=
+  s.items.any fun
+    | .kraken (.instr (.regular _ _ (.jrcxz _) _)) => true
+    | _ => false
+
+/-- **The short-branch check** (see the module documentation). Linear when no entry has a
+`jrcxz`; otherwise one label index, and one pass over each entry that has one. -/
+def branchRangeErrors (p : Program x86_64) : List Error :=
+  if !p.sections.any hasJrcxz then [] else
+  let idx := labelIndex p
+  let names := p.sections.toArray.map (·.name)
+  p.sections.zipIdx.flatMap fun (s, si) =>
+    if hasJrcxz s then sectionBranchErrors si s (idx[·]?) (names[·]?) else []
+
+/-! ### Named code addresses under CET -/
+
+/-- The tracked indirect `jmp`/`call` through a memory operand at a numeric absolute address
+(not `%fs:`/`%gs:`-relative: a thread-local slot at a constant offset is not a fixed address). -/
+def numericIndirect (i : Instr) : Bool :=
+  match i with
+  | .regular _ _ (.jmp (.mem a) false) _ | .regular _ _ (.call (.mem a) false) _ =>
+    a.base.isNone && a.idx.isNone && a.seg.isNone && (X86.constValue a.disp).isSome
+  | _ => false
+
+/-- Why an instruction forms an address the landing-pad check cannot name (`code`: the labels
+of code sections). -/
+def instrUnnamed (code : Std.HashSet Kraken.Label) (i : Instr) : List String :=
+  (if numericIndirect i then ["a tracked indirect branch through a numeric address"] else []) ++
+  (X86.instrConsts i).filterMap fun (c, e) =>
+    match c with
+    | .branch | .imm8 => none
+    | .rip =>
+      if (X86.constRefs e).isEmpty then
+        some "a %rip-relative operand with a literal displacement (an unnamed address)"
+      else match e with
+        | .sub t .after_current_instruction => offsetLabel t
+        | t => offsetLabel t
+    | _ => offsetLabel e
+where
+  offsetLabel (t : ConstExpr) : Option String :=
+    match X86.labelAddend t with
+    | some (l, a) => if a != 0 && code.contains l then
+        some s!"the address {repr l} + {a} in code, not a label" else none
+    | none => none
+
+/-- The unnamed code addresses of one section entry. A PC-relative data word `l + k - .` to a
+code label `l` (`k = 0` included) is allowed exactly when it is `k` bytes past the last label `L`
+before it (nothing but data, zero-size items and `.p2align 0` in between): its value is then
+`l - L`, the jump-table entry form `Jump.table` writes. That the dispatch adds `L` to it is an
+assumption, not checked here (see the module documentation). -/
+def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x86_64)
+    (since₀ : Option Nat) : Option Nat × Array Error :=
+  let step := fun (since : Option Nat) (it : Item x86_64) => match it with
+    | .kraken (.label _) => some 0
+    | .kraken (.byteArray b) => since.map (· + b.size)
+    | .kraken (.word n _) => since.map (· + n)
+    | .zero n => since.map (· + n)
+    | .loc .. | .cfi _ | .align 0 => since
+    | .kraken (.instr _) | .align _ => none
+  sec.items.zipIdx.foldl (init := (since₀, (#[] : Array Error)))
+    fun (since, out) (it, ii) =>
+      let errs : List String := match it with
+        | .kraken (.instr i) => instrUnnamed code i
+        | .kraken (.word n e) => match X86.wordShape n e with
+          | some (.abs l a) => if a != 0 && code.contains l then
+              [s!"the address {repr l} + {a} in code, not a label"] else []
+          | some (.pcRel l a) => if code.contains l && (a < 0 || since != some a.toNat) then
+              [s!"the relative address {repr l} + {a} - . in code, not a label"] else []
+          | _ => []
+        | _ => []
+      (step since it, errs.foldl (init := out) fun o w => o.push (.unnamedCodeAddress (.item si ii) w))
+
+/-- **Named code addresses** (under CET, see the module documentation). The distance from the
+last label is carried from one entry of a section to the next of the same name: GNU `as`
+concatenates them, so a table label ending one entry anchors the words starting the next. -/
+def unnamedCodeAddresses (p : Program x86_64) : List Error :=
+  let code := codeLabels p
+  let (_, out) := p.sections.zipIdx.foldl
+    (init := (({} : Std.HashMap String (Option Nat)), (#[] : Array Error)))
+    fun (m, out) (s, si) =>
+      let (since, errs) := sectionUnnamed code si s (m.getD s.name.name none)
+      (m.insert s.name.name since, out ++ errs)
+  out.toList
+
+end Interface
+
+open Interface in
+/-- The labels that must be landing pads under CET (see the module documentation). -/
+def Target.cetLandingPads (t : Target) (p : Program x86_64) : List Kraken.Label :=
+  let code := codeLabels p
+  let exported := p.symbols.filter fun s =>
+    s.binding != .local && s.definition matches some (.atLabel ..) && code.contains s.name
+  t.landingPads ++ exported.map (·.name) ++ (addressTaken p).filter code.contains
+
+open Interface in
+/-- Every error `check` reports (see the module documentation). -/
+def checkErrors (t : Target) (p : Program x86_64) : Array Error :=
+  let structural := p.check.map .program
+  let instr := instrErrors t.features p
+  let branch := branchRangeErrors p
+  let link := (p.checkLink t.codeModel t.iePic).map .program
+  let pads := if t.cet then (p.checkLandingPads (t.cetLandingPads p)).map .program else []
+  let unnamed := if t.cet then unnamedCodeAddresses p else []
+  let sp := if t.stackProtector then
+      [.unsupported "--stack-protector (the stack protector is milestone 11)"] else []
+  (sp ++ structural ++ instr ++ branch ++ link ++ pads ++ unnamed).toArray
+
+/-- A program that passed `check` for its target. Only `check` builds one. -/
+structure CheckedProgram where
+  private mk ::
+  target : Target
+  program : Program x86_64
+  /-- The proof that the checkers found nothing. -/
+  valid : (checkErrors target program).isEmpty = true
+
+/-- Run every checker (see the module documentation); the program is accepted when none
+reports anything. -/
+def check (t : Target) (p : Program x86_64) : Except (Array Error) CheckedProgram :=
+  if h : (checkErrors t p).isEmpty = true then .ok ⟨t, p, h⟩ else .error (checkErrors t p)
+
+/-- The checked program as GNU `as` source, with the CET note under `Target.cet`. -/
+def print (c : CheckedProgram) : String :=
+  c.program.print { cet := c.target.cet }
+
+/-- `check`, then `print`. -/
+def emit (t : Target) (p : Program x86_64) : Except (Array Error) String :=
+  print <$> check t p
+
+/-- Decode JSON text, then `emit`. Decoding errors are a single message. -/
+def emitJson (t : Target) (s : String) : Except (Array String) String :=
+  match Program.fromJsonString s with
+  | .error e => .error #[e]
+  | .ok p => match emit t p with
+    | .ok out => .ok out
+    | .error es => .error (es.map toString)
+
+/-! ## What a checked program satisfies -/
+
+/-- `check` accepts exactly the programs on which the checkers find nothing, and keeps the
+target and program as given. -/
+theorem check_ok_iff {t : Target} {p : Program x86_64} :
+    (∃ c, check t p = .ok c) ↔ checkErrors t p = #[] := by
+  unfold check
+  split
+  · rename_i h; simpa [Array.isEmpty_iff] using h
+  · rename_i h; simp only [reduceCtorEq, exists_false, false_iff]; intro h'; simp [h'] at h
+
+theorem check_ok {t : Target} {p : Program x86_64} {c : CheckedProgram} (h : check t p = .ok c) :
+    c.target = t ∧ c.program = p := by
+  unfold check at h
+  split at h
+  · cases h; exact ⟨rfl, rfl⟩
+  · cases h
+
+namespace CheckedProgram
+
+variable (c : CheckedProgram)
+
+theorem errors_empty : checkErrors c.target c.program = #[] := by
+  have := c.valid
+  simpa [Array.isEmpty_iff] using this
+
+theorem parts : c.target.stackProtector = false ∧ c.program.check = [] ∧
+    Interface.instrErrors c.target.features c.program = [] ∧
+    Interface.branchRangeErrors c.program = [] ∧
+    c.program.checkLink c.target.codeModel c.target.iePic = [] ∧
+    (c.target.cet = true → c.program.checkLandingPads (c.target.cetLandingPads c.program) = [] ∧
+      Interface.unnamedCodeAddresses c.program = []) := by
+  have h := c.errors_empty
+  simp only [checkErrors, List.toArray_eq_iff, List.append_eq_nil_iff, List.map_eq_nil_iff] at h
+  obtain ⟨⟨⟨⟨⟨⟨hsp, hs⟩, hi⟩, hb⟩, hl⟩, hp⟩, hu⟩ := h
+  refine ⟨?_, hs, hi, hb, hl, fun hc => ⟨by simpa [hc] using hp, by simpa [hc] using hu⟩⟩
+  cases h : c.target.stackProtector <;> simp_all
+
+/-- A checked program passes the structural checker. -/
+theorem wellFormed : c.program.check = [] := c.parts.2.1
+
+/-- A checked program passes the link checker for its code model, so `Program.relocs_ok` and
+`Program.encode_ok_of_checkLink` apply to it. -/
+theorem checkLink : c.program.checkLink c.target.codeModel c.target.iePic = [] :=
+  c.parts.2.2.2.2.1
+
+/-- Every `jrcxz` of a checked program to a label of its own section entry reaches it at the
+largest layout (see the module documentation). -/
+theorem branchRange : Interface.branchRangeErrors c.program = [] := c.parts.2.2.2.1
+
+/-- Every instruction of a checked program is accepted by the instruction checker: it encodes,
+and its CPU features are enabled. -/
+theorem instr_ok {pos : Pos} {i : Instr} (h : (pos, i) ∈ Interface.instrs c.program) :
+    ∃ frag, checkInstr c.target.features i = .ok frag := by
+  have hn := c.parts.2.2.1
+  simp only [Interface.instrErrors, List.filterMap_eq_nil_iff] at hn
+  have := hn _ h
+  revert this
+  cases checkInstr c.target.features i with
+  | ok frag => intro _; exact ⟨frag, rfl⟩
+  | error e => simp
+
+/-- Under CET, every required landing pad of a checked program starts with `endbr64`. -/
+theorem landingPads (hc : c.target.cet = true) :
+    c.program.checkLandingPads (c.target.cetLandingPads c.program) = [] := (c.parts.2.2.2.2.2 hc).1
+
+/-- Under CET, the code addresses a checked program writes are all named: exactly the syntactic
+property `unnamedCodeAddresses = []`, that is, no literal `%rip` displacement, no `label + k`
+into code in an operand or an absolute data word, no tracked branch through a numeric absolute
+address, and a PC-relative data word into code only as a jump-table entry `l - L` (`L` the last
+label before it, `l - .` included). It does not say that every tracked destination is covered:
+a destination loaded from run-time state (a `%fs:`/`%gs:` callback slot, memory written at run
+time, arithmetic on an address) names no label and is not checked, and a word `l - L` reaches
+`l` only if it is dispatched as `L + word`, which is not checked for a program given as JSON
+(`Jump.table`'s dispatch does, by `Jump.table_jumps`). -/
+theorem namedCodeAddresses (hc : c.target.cet = true) :
+    Interface.unnamedCodeAddresses c.program = [] := (c.parts.2.2.2.2.2 hc).2
+
+/-- A checked program was not asked for a stack protector. -/
+theorem noStackProtector : c.target.stackProtector = false := c.parts.1
+
+end CheckedProgram
+
+end LeanX86Asm

@@ -585,10 +585,20 @@ def Program.symInfo (p : Program x86_64) (cm : CodeModel) (sec : SectionName) (l
     SymInfo :=
   SymInfo.of (Check.labelDefs p).1 p.symbols cm sec l
 
-/-- An upper bound on the encoded size of an item (as in `Check.sectionBounds`), or `none` for
-an alignment beyond `maxLog2Align` (which `Program.check` rejects; its span is unbounded). -/
+/-- An upper bound on the encoded size of an instruction, shared by the link checker
+(`Item.maxSize`) and the short-branch check of the phase-safe API (`Interface.maxSize`): a
+`jrcxz` without `lock` is `E3 rel8` (2 bytes), `jecxz` (32-bit address size) `67 E3 rel8` (3);
+the AST has no segment or REP prefix on it, and the checker rejects `lock`. Any other
+instruction counts `maxInstrSize` (15, the architectural limit). -/
+def instrMaxSize : Instr → Nat
+  | .regular aw _ (.jrcxz _) false => if aw == .W32 then 3 else 2
+  | _ => x86_64.maxInstrSize
+
+/-- An upper bound on the encoded size of an item (as in `Check.sectionBounds`, with
+instructions bounded by `instrMaxSize`), or `none` for an alignment beyond `maxLog2Align`
+(which `Program.check` rejects; its span is unbounded). -/
 def Item.maxSize : Item x86_64 → Option Nat
-  | .kraken (.instr _) => some x86_64.maxInstrSize
+  | .kraken (.instr i) => some (instrMaxSize i)
   | .kraken (.byteArray b) => some b.size
   | .kraken (.word w _) => some w
   | .kraken (.label _) => some 0
@@ -622,8 +632,8 @@ def Field.fits (f : Field) (lo hi : Int) : Bool :=
 /-- Whether the narrow PC-relative field (`n` bytes) of the instruction at index `i` of section
 fragment `si`, which `as` resolves to the label `l` (defined at `ldef`) with addend `a`,
 provably holds the displacement: `l` is in the same fragment, and the largest distance the
-items in between allow (`cum`; each instruction counting `maxInstrSize`, the referring one
-included for a backward reference) is within the signed `n`-byte range. -/
+items in between allow (`cum`; each instruction counting `maxInstrSize`, a `jrcxz` its 2 or 3 bytes,
+the referring one included for a backward reference) is within the signed `n`-byte range. -/
 def narrowInRange (cum : Array (Option Nat)) (si i n : Nat) (ldef : Option Check.LabelDef)
     (a : Int) : Bool :=
   match ldef.map (·.pos) with

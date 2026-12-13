@@ -3,6 +3,12 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Cli
+import LeanX86Asm.Json.Basic
+import LeanX86Asm.Json.X86
+import LeanX86Asm.Json.RoundTripX86
+import LeanX86Asm.Json.Program
+import LeanX86Asm.Json.RoundTrip
+import LeanX86Asm.Interface
 import LeanX86Asm.Kraken
 import LeanX86Asm.Feasibility.Frame
 import LeanX86Asm.Feasibility.ConstPool

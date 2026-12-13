@@ -306,7 +306,13 @@ def edgeFailures : List String :=
     ("a negated 32-bit address displacement",
       bytesOf (ins .W32 (.mov (.reg (r32 .rbx)) (.regOrMem (.mem (memE .rax (i64 (-2147483649))))))
         (aw := .W32)) == some [0x67, 0x8b, 0x98, 0xff, 0xff, 0xff, 0x7f]),
-    ("movb $-129", bytesOf (ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-129))))) == some [0xb0, 0x7f]),
+    ("movb $-128", bytesOf (ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-128))))) == some [0xb0, 0x80]),
+    ("movb $-129 is rejected", encode (ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-129)))))
+      matches .error (.immOutOfRange ..)),
+    ("addl $-4294967295 is rejected", encode (ins .W32 (.add (.reg (r32 .r15)) (.imm (i64 (-4294967295)))))
+      matches .error (.immOutOfRange ..)),
+    ("addl $4294967295 is imm8 -1", bytesOf (ins .W32 (.add (.reg (r32 .r15)) (.imm (i64 4294967295))))
+      == some [0x41, 0x83, 0xc7, 0xff]),
     ("movb $-256 is rejected", encode (ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-256)))))
       matches .error (.immOutOfRange ..)),
     ("pshufd $-1", bytesOf (sse (.pshufd (.avx (.xmm .mm1)) (.avx (.xmm .mm0)) (i64 (-1)))) ==
@@ -440,7 +446,7 @@ def edgeFailures : List String :=
 /-- Failures of the three-way classification. -/
 def classificationFailures (m : Mode) (seed : Nat) : List String :=
   let all : FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16]
-  let unenc := unencodable ++
+  let unenc := unencodable ++ refused ++
     (highByteCases m seed).map fun i => ("high byte with REX", i)
   (unenc.filterMap fun (d, i) =>
     match checkInstr all i with
