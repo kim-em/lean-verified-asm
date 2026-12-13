@@ -73,9 +73,10 @@ def printCode (c : Code) : List String := c.filterMap fun
 #guard !(sample .nonPic).codeModelOk .pie && !(sample .pie).codeModelOk .pic &&
   !(sample .nonPic).codeModelOk .pic
 
--- Each negative sample is well formed and has exactly its error.
-#guard [CodeModel.pie, .pic].all fun cm => (negatives cm).all fun (_, k, p) =>
-  p.check.isEmpty && (p.checkCodeModel cm).map (·.kind) == [k] &&
+-- Each negative sample is well formed (but for the one `as` rejects: `wellFormedNegative`) and
+-- has exactly its error.
+#guard [CodeModel.pie, .pic].all fun cm => (negatives cm).all fun (n, k, p) =>
+  wellFormedNegative n p && (p.checkCodeModel cm).map (·.kind) == [k] &&
     (p.checkLink cm).map (·.kind) == [k]
 
 def kindsCM (cm : CodeModel) (secs : List (Section x86_64)) (syms : List Symbol)

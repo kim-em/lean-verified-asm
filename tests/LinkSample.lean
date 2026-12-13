@@ -277,7 +277,8 @@ def negatives (cm : CodeModel) : List (String × ErrorKind × Program x86_64) :=
      ("abs32-data", .absoluteInPic "lx_d", prog [] [Item.symAbs 4 "lx_d" 0]),
      -- `as` keeps an `R_X86_64_PC8` against a global symbol even in its own section.
      ("jrcxz-global", .narrowReference "lx_f", prog [nops 150, jrcxz "lx_f"] []),
-     -- `ld` relaxes initial-exec to local-exec only in the `movq`/`addq` forms.
+     -- `ld` relaxes initial-exec to local-exec only in the `movq`/`addq` forms. (GNU `as` 2.46
+     -- refuses the `lea` already, and so does `Program.check`: see `wellFormedNegative`.)
      ("gottpoff-lea", .gottpoffForm "lx_t",
        prog [gottpoffLea "lx_t"] [Item.align 3, Item.label "lx_t", Item.int 8 0] .tdata [t]),
      weak]
@@ -292,5 +293,13 @@ def negatives (cm : CodeModel) : List (String × ErrorKind × Program x86_64) :=
            ⟨.tdata, [Item.align 3, Item.label "lx_t", Item.int 8 0]⟩],
          symbols := [fnSym "lx_f", { t with binding := .«local» }] }),
      weak]
+
+/-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
+which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41
+accepted it), so that `Program.check` reports its `lea` as `modifierInstr`. -/
+def wellFormedNegative (name : String) (p : Program x86_64) : Bool :=
+  if name == "gottpoff-lea" then
+    p.check.map (·.kind) == [.form (.modifierInstr "gottpoff")]
+  else p.check.isEmpty
 
 end LinkSample
