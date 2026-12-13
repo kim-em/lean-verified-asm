@@ -2393,9 +2393,13 @@ shadow-stack checker passes). Like `print` it is deterministic. `Error.object` r
 cannot write, and the CLI exits with 4: an instruction the encoder does not have (the
 checker accepts some that `as` assembles: `adcx`/`adox`, `rorx`, and label differences in
 immediates such as `btq $.Lb-.La`), an instruction `as` encodes with another length (`xchg`
-of `%ax` or `%rax` with itself, which `as` writes as a `nop`, and a displacement written out of
-the signed 32-bit range at a 32-bit address size, which the encoder narrows to a shorter field;
-docs/ENCODING.md, "Canonical choices and alternatives"), each refused naming the `as` path, a
+of `%ax` or `%rax` with itself, which `as` writes as a `nop`; a `mov` between the accumulator
+and an absolute address at a 32-bit address size, which `as` writes in the `moffs32` form; and
+a displacement whose field the encoder makes narrower than `as`, from the constant it narrows
+to signed 32 bits at a 32-bit address size or in a `lea` into a 16- or 32-bit register, such as
+`-4294967295(%eax)` or `lea -4294967295(%rax), %ecx`, a `disp8` 1 for the encoder and a
+`disp32` for `as`; docs/ENCODING.md, "Canonical choices and alternatives"), each refused naming
+the `as` path, a
 resolved field that does not
 fit, a label difference across sections, or a layout-sensitive reference (see
 "Layout-sensitive references are refused" below; such a program must use the `as` path). `as`
@@ -2431,8 +2435,9 @@ The rules below were observed with `as` 2.41 as a black box, and the writer foll
   modified one:
   - `label + k`, in an instruction or a data word: `label .. label + k`;
   - a constant offset `k` from an instruction (a `jmp` to a displacement, `k(%rip)`):
-    `end .. end + k`, with `k` narrowed to signed 32 bits at a 32-bit address size, as the
-    encoder does (`4294967287(%eip)` is `-9(%eip)`);
+    `end .. end + k`, with `k` the displacement the encoder writes (narrowed to signed 32 bits
+    at a 32-bit address size and in a `lea` into a 16- or 32-bit register:
+    `4294967287(%eip)` is `-9(%eip)`, and so is `lea 4294967287(%rip), %ecx`'s);
   - a PC-relative word `label + k - .`: both `label .. label + k` and `. - k .. .`, and, when
     `label` is in the word's own section (a number then, also for `k = 0`), `label .. .`;
   - a label difference `a - b` in a data word: `a .. b`.
@@ -2532,7 +2537,8 @@ through `readelf` and `objdump` only. Its docstring lists what it normalises. In
   relocations of `.debug_line` (DWARF 5 directory and file-name strings) are compared by
   site: the table entry and field they relocate. The relocations of `.debug_aranges`,
   `.debug_ranges`, the unit header's abbreviation-table offset and the unit's address
-  attributes are compared too, and the summary counts
+  attributes are compared too, every relocation at each site in order (the abbreviation-table
+offset is found in 32- and 64-bit DWARF units), and the summary counts
   the objects whose `.debug_line` and `.debug_aranges` are byte-identical.
 
 `tests/elf/selftest.py` (CI) checks the comparator itself. It patches or reassembles objects
@@ -2543,12 +2549,27 @@ the value of a section symbol a GOT relocation names, a line row moved before it
 `DW_LNE_set_address`, and a line table whose relocations are all `R_X86_64_NONE`. The list
 continues with a second relocation on a line address operand, the upper word of an operand
 that an `R_X86_64_32` leaves alone, a DWARF 5 file name relocation moved to another entry, a
-payload byte of a section whose name has a space, the unit header's abbreviation-table
-relocation dropped, `.symtab`'s `sh_info` set to 0, and `default_is_stmt` flipped. Each pair
-must be told apart. It also requires one line table written in two DWARF versions, with its
+payload byte of a section whose name has a space, a payload byte of a section `"foo "` or
+`" foo"` beside one named `foo` (names are read exactly, from the section header string table),
+`"foo "` renamed `foo`, the unit header's abbreviation-table relocation dropped (in 32-bit
+DWARF 3, and in 64-bit DWARF 4 and 5 objects from `gcc -gdwarf64`) or preceded by an
+overflowing `R_X86_64_32` at the same offset, `.symtab`'s `sh_info` set to 0, and
+`default_is_stmt` flipped. Each pair must be told apart. It also requires one line table written in two DWARF versions, with its
 operands at different offsets, to compare equal, a DWARF 5 line table, with
 `.debug_line_str` relocations all located at header fields, to compare equal to its copy, and
-`--pairs` to fail on a missing directory and on one without test programs.
+`--pairs` to fail on a missing directory beside a valid pair (which passes alone) and,
+separately, on a directory without test programs.
+
+`tests/elf/dispsweep.sh` (CI and nightly) checks the length rules against `as`. It writes every
+memory operand form (loads, stores, `lea` into 16-, 32- and 64-bit registers, an immediate after
+the operand, and accumulator moves) at 64- and 32-bit address sizes, with every kind of base
+(none, with and without an index, `%rsp`, `%rbp`, `%r12`, `%r13`, `%rip`), constant
+displacements at the `disp8`, `disp32` and narrowing boundaries written signed and unsigned,
+and symbolic ones, as one-instruction programs that pass `check` (`tests/DispSweep.lean`). The
+accepted ones, in one program, must be byte-identical to `as`'s object. For each refused one,
+`as` must reject it, or the encoder must be unable to encode it, or `as` must encode it with
+another length, so the writer refuses only what it must. 64-bit mode has no 16-bit address
+size, so the sweep has none.
 
 Each generator writes every test program as `BASE.s` and a direct `BASE.lxa.o`
 (`tests/ElfOut.lean`). The harnesses source `tests/elf/lib.sh`. Under `LXA_EMIT=obj` they

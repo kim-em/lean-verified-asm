@@ -14,7 +14,8 @@ error, so no test program is skipped silently, unless `X.lxa.refused` records th
 refused it with the `as` path (the data oracle writes these); refusals are listed and counted.
 A `X.rej.s` is a source `as` is expected to reject (a link-oracle fixture) and is not paired.
 A DIR that does not exist, or DIRs with no test program and no recorded refusal, are a
-failure, so a wrong harness path cannot pass. Section names may contain spaces.
+failure, so a wrong harness path cannot pass. Section names are exact, spaces included (read
+from the section header string table).
 
 The normalised object (see `docs/ASM.md`, "Direct ELF output"):
 
@@ -50,8 +51,8 @@ The normalised object (see `docs/ASM.md`, "Direct ELF output"):
   the `.debug_ranges` list), `DW_AT_stmt_list` and `DW_AT_language`, and the `.debug_aranges`
   table; the other relocations of `.debug_line` by site (the DWARF 5 directory or file-table
   entry and field, else the offset), of `.debug_aranges` and `.debug_ranges` (by offset), and
-  those of the unit header's `debug_abbrev_offset` and of the unit's address and
-  section-offset attributes (decoded addresses are section offsets, so only the relocations
+  those of the unit header's `debug_abbrev_offset` (32- or 64-bit DWARF) and of the unit's
+  address and section-offset attributes, every relocation at each in order (decoded addresses are section offsets, so only the relocations
   say which section they are in). Not compared: `DW_AT_comp_dir` and
   `DW_AT_producer`, the `DW_TAG_subprogram` entries some `as` versions add, and the bytes and
   string forms of these sections (the summary counts the objects whose `.debug_line` and
@@ -84,9 +85,27 @@ def run(cmd, check=True):
     return p
 
 
+def section_names(obj):
+    """The exact name of every section, by index, from the section header table and its string
+    table (ELF: `e_shoff`, `e_shentsize`, `e_shnum`, `e_shstrndx`; `sh_name` and `sh_offset`):
+    `readelf -SW` pads its name column, so a name with leading or trailing spaces can't be read
+    from it."""
+    b = open(obj, "rb").read()
+    shoff, = struct.unpack_from("<Q", b, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", b, 0x3a)
+    hdr = [struct.unpack_from("<IIQQQQIIQQ", b, shoff + k * shentsize) for k in range(shnum)]
+    strs = hdr[shstrndx][4]
+    names = {}
+    for k, h in enumerate(hdr):
+        o = strs + h[0]
+        names[k] = b[o:b.index(b"\0", o)].decode("utf-8", "surrogateescape")
+    return names
+
+
 def sections(obj):
-    """`readelf -SW`: index -> dict."""
+    """`readelf -SW`: index -> dict, with the exact names of `section_names`."""
     out = {}
+    names = section_names(obj)
     for line in run(["readelf", "-SW", obj]).stdout.splitlines():
         # The name may contain spaces (a quoted section name): everything up to the type.
         m = re.match(r"\s*\[\s*(\d+)\]\s(.*?)\s+(\S+)\s+([0-9a-f]{16})\s+([0-9a-f]+)\s+([0-9a-f]+)"
@@ -96,7 +115,10 @@ def sections(obj):
         i = int(m.group(1))
         if i == 0:
             continue
-        out[i] = {"name": m.group(2).strip(), "type": m.group(3), "size": int(m.group(6), 16),
+        if names.get(i, "").strip() != m.group(2).strip():
+            raise SystemExit(f"{obj}: section {i}: readelf names it {m.group(2)!r}, the section "
+                             f"header string table {names.get(i)!r}")
+        out[i] = {"name": names[i], "type": m.group(3), "size": int(m.group(6), 16),
                   "es": int(m.group(7), 16), "flags": m.group(8), "link": int(m.group(9)),
                   "info": int(m.group(10)), "align": int(m.group(11))}
     return out
@@ -549,19 +571,27 @@ def compare(a_path, b_path, stats):
         if cua != cub:
             diffs.append(f"compilation unit: {cua} (as) vs {cub} (direct)")
         # The relocations of the compilation unit's address and section-offset attributes.
-        # The unit header's `debug_abbrev_offset` (32-bit DWARF: after the length and version,
-        # and in DWARF 5 the unit type and address size), whose relocation picks the table.
+        # The unit header's `debug_abbrev_offset`, whose relocation picks the table (DWARF 5,
+        # 7.5.1.1; DWARF 4, 7.5.1.1): after the initial length (4 bytes, or 12 in 64-bit DWARF:
+        # 0xffffffff and an 8-byte length) and the 2-byte version, and in DWARF 5 also the unit
+        # type and address size.
         def header(o, offs):
             d = o.data.get(".debug_info", b"")
-            if len(d) >= 6:
-                offs = dict(offs, debug_abbrev_offset=8 if d[4] == 5 else 6)
+            if len(d) >= 4:
+                n = 12 if struct.unpack_from("<I", d, 0)[0] == 0xffffffff else 4
+                if len(d) >= n + 2:
+                    v, = struct.unpack_from("<H", d, n)
+                    offs = dict(offs, debug_abbrev_offset=n + (4 if v == 5 else 2))
             return offs
         cra, crb = header(a, cra), header(b, crb)
 
+        # Every relocation at each site, in the order of the relocation table.
         def curels(o, allr, offs):
-            byoff = {r[0]: r for r in allr.get(".debug_info", [])}
-            return {at: (byoff[off][1],) + target(byoff[off], o.secs, o.syms) if off in byoff
-                    else None for at, off in offs.items()}
+            byoff = {}
+            for r in allr.get(".debug_info", []):
+                byoff.setdefault(r[0], []).append(r)
+            return {at: [(r[1],) + target(r, o.secs, o.syms) for r in byoff.get(off, [])]
+                    for at, off in offs.items()}
         cia, cib = curels(a, ra_all, cra), curels(b, rb_all, crb)
         if cia != cib:
             diffs.append(f"compilation unit relocations: {cia} (as) vs {cib} (direct)")

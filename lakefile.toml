@@ -169,3 +169,8 @@ srcDir = "tests"
 [[lean_lib]]
 name = "ElfOutChecked"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "disp-sweep"
+root = "DispSweep"
+srcDir = "tests"

@@ -365,6 +365,54 @@ def eipBack : Program x86_64 where
 #guard eipBack.check == []
 #guard refused eipBack
 
+/-- An instruction alone in `.text`. -/
+def solo (i : Item x86_64) : Program x86_64 where
+  sections := [{ name := .text, items := [i, ret] }, { name := .data, items := [.label "dat",
+    .zero 8] }]
+  symbols := []
+
+def mem (base : Option RegOrRip) (d : ConstExpr) : AddrExpr :=
+  { base, idx := none, disp := d }
+
+def leaEcx (aw : Width) (w : Width) (base : RegOrRip) (d : Int64) : Item x86_64 :=
+  insn w (.lea (.low .rcx w) (mem (some base) (.int64 d))) aw
+
+/-! A `lea` into a 16- or 32-bit register keeps the low bits of the address, so the encoder
+narrows `-4294967295(%rax)` to `1(%rax)` (`disp8`) at a 64-bit address size too; `as` keeps a
+`disp32`: refused. Unsigned spellings, which `as` also shortens (`4294967295(%eax)` is
+`-1(%eax)`, `disp8`), are accepted, as is a negative one that needs `disp32` either way. -/
+#guard refused (solo (leaEcx .W64 .W32 (.reg .rax) (-4294967295)))
+#guard refused (solo (leaEcx .W64 .W16 (.reg .rax) (-4294967295)))
+#guard refused (solo (leaEcx .W32 .W16 (.reg .rax) (-4294967295)))
+#guard [(Width.W64, Width.W32, 4294967295), (.W64, .W16, 4294967295), (.W32, .W32, 4294967295),
+    (.W32, .W32, -4294967168), (.W64, .W32, -4294967168), (.W32, .W32, 2147483648)].all
+  fun (aw, w, d) => (solo (leaEcx aw w (.reg .rax) d)).encodeObject matches .ok _
+
+/-- The accumulator to or from an absolute address at a 32-bit address size: `as` writes the
+`moffs32` form (`67 A1 imm32`, 6 bytes), the encoder a ModRM operand (8 bytes): refused, for
+loads, stores and symbolic addresses. Another register, or a 64-bit address size, is accepted. -/
+def absMov (aw : Width) (store : Bool) (r : Reg64) (d : ConstExpr) : Item x86_64 :=
+  let a := mem none d
+  if store then insn .W32 (.mov (.mem a) (.regOrMem (.reg (.low r .W32)))) aw
+  else insn .W32 (.mov (.reg (.low r .W32)) (.regOrMem (.mem a))) aw
+
+#guard refused (solo (absMov .W32 false .rax (.int64 15)))
+#guard refused (solo (absMov .W32 true .rax (.int64 15)))
+#guard refused (solo (absMov .W32 false .rax (.label "dat")))
+#guard (solo (absMov .W32 false .rcx (.int64 15))).encodeObject matches .ok _
+#guard (solo (absMov .W64 false .rax (.int64 15))).encodeObject matches .ok _
+#guard (solo (absMov .W64 true .rax (.label "dat"))).encodeObject matches .ok _
+
+/-- `lea 4294967289(%rip), %ecx` is `lea -7(%rip), %ecx`: it reaches back into the relaxable
+`jmp` before it, so its span is the narrowed one and it is refused. -/
+def ripLeaBack : Program x86_64 where
+  sections := [{ name := .text, items := [jmpTo ".Lend", leaEcx .W64 .W32 .rip 4294967289,
+    .zero 200, .label ".Lend", ret] }]
+  symbols := []
+
+#guard ripLeaBack.check == []
+#guard refused ripLeaBack
+
 /-- `.long .Lstart - .` in the same section is a number, `.Lstart`'s distance from the word,
 also with no addend: across a relaxable branch, refused. -/
 def pcRelZero : Program x86_64 where

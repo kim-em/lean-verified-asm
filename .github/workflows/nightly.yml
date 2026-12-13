@@ -84,5 +84,8 @@ jobs:
         # compared with `as`'s (tests/elf/run.sh); the large data oracle above compares too.
         run: tests/elf/run.sh long "$(date -u +%Y%m%d)"
 
+      - name: Displacement and moffs sweep
+        run: tests/elf/dispsweep.sh
+
       - name: Audit
         run: lake build audit && lake exe audit && scripts/audit_source.py

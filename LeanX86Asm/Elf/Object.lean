@@ -41,15 +41,17 @@ sections (`codePad`) and with zeros elsewhere.
 value that depends on the bytes between two places can differ. For every reference except a
 plain label (addend 0) and a modified one, `encodeObject` checks each span its value depends
 on (`refSpans`): `label .. label + k` for `label + k`; `end .. end + k` for a constant offset
-`k` from an instruction (a `jmp` to a displacement, `k(%rip)`, with `k` narrowed to signed
-32 bits at a 32-bit address size, as the encoder does); both `label .. label + k` and
+`k` from an instruction (a `jmp` to a displacement, `k(%rip)`, with `k` the displacement the
+encoder writes, `loweredMem`: narrowed to signed 32 bits at a 32-bit address size and in a
+`lea` into a 16- or 32-bit register); both `label .. label + k` and
 `. - k .. .` for a PC-relative `label + k - .`, and also `label .. .` when `label` is in the
 word's section (the value is then a number, whatever `k`); and `a .. b` for a label difference
 in a data word. A span is stable when, closed at both ends, it meets no relaxable branch and no
 alignment item other than `Item.align 0` after the section's first relaxable branch, even an
 empty one at either end (`unstableItems`, `stableSpan`). Instructions `as` encodes with another
-length than the encoder are refused outright (`asLengthDiffers`). A program with an unstable span is refused, naming the `as`
-path.
+length than the encoder are refused outright (`asLengthDiffers`: the encoder's displacement
+field against a model of `as`'s, checked against `as` by `tests/elf/dispsweep.sh`). A program
+with an unstable span is refused, naming the `as` path.
 
 One form is exempt: the relative jump-table entries `Jump.table` writes (`jumpTableEntries`).
 These are `.long c + 4i - .` at `t + 4i`, in a run of entries directly after the label `t`, in
@@ -156,29 +158,74 @@ def cannotEncode (i : Instr) (e : EncodeError) : String :=
 def addrSize : Instr → Width
   | .regular aw .. | .avx aw .. => aw
 
+/-- The memory operand of an instruction as the encoder lowers it (`Encode.lower`), if it has
+one (an instruction has at most one), with the constant displacement as written, before the
+encoder narrows it (`Encode.lowerMem`). -/
+def loweredMem (i : Instr) : Option (NormInstr Value × Mem Value × Option Int) :=
+  match Encode.lower i with
+  | .error _ => none
+  | .ok n =>
+    let written := (X86.instrConsts i).findSome? fun (ctx, c) =>
+      if ctx == .disp || ctx == .rip || ctx == .absMem then
+        match Encode.cexpr c with | .ok (.const v) => some v | _ => none
+      else none
+    n.args.findSome? fun | .mem m => some (n, m, written) | _ => none
+
+/-- The width of the displacement field GNU `as` writes for a ModRM memory operand with base
+`base` and constant displacement `v` as written (observed as a black box, and checked against
+`as` by the displacement sweep in `tests/elf/dispsweep.sh`): 32 bits without a base register or
+with `%rip`; otherwise from the value, where a spelling in `[2^31, 2^32)` stands for its signed
+32-bit counterpart (`4294967295(%eax)` is `-1(%eax)`, `disp8`) but one below `-2^31` does not
+(`-4294967295(%eax)` keeps `disp32`): none for 0 (an 8-bit 0 for `%rbp`/`%r13`), 8 bits in
+`[-128, 127]`, else 32. -/
+def asDispWidth (base : Option RegOrRip) (v : Option Int) : Nat :=
+  match base, v with
+  | some (.reg b), some v =>
+    let v := if 2 ^ 31 ≤ v ∧ v < 2 ^ 32 then v - 2 ^ 32 else v
+    if v == 0 then (if b.num % 8 == 5 then 1 else 0)
+    else if -128 ≤ v ∧ v ≤ 127 then 1 else 4
+  | _, _ => 4
+
+/-- The width of the displacement field the encoder writes for a lowered memory operand
+(`Encode.encodeMemBody`). -/
+def encDispWidth (m : Mem Value) : Option Nat :=
+  match Encode.encodeMemBody false m with
+  | .ok r => some r.disp.size
+  | .error _ => none
+
 /-- Why GNU `as` encodes an instruction with another length than the encoder, if it does
-(docs/ENCODING.md, "Canonical choices and alternatives"; the encoding oracle's documented and
-decoded-equal alternatives; the near `jcc` to a local label `as` relaxes is a relaxable branch
-here):
+(docs/ENCODING.md, "Canonical choices and alternatives"; the near `jcc` to a local label `as`
+relaxes is a relaxable branch here):
 * `xchg` of `%ax` or `%rax` with itself: `as` writes `66 90` and `90`, the encoder
   `66 87 c0` and `48 87 c0`;
-* a constant displacement at a 32-bit address size that the encoder narrows to another value
-  (`-4294967295(%eax)` is `1(%eax)`): `as` picks the field's width from the value as written
-  (`disp32`), the encoder from the narrowed one (`disp8` or none) unless the base is `%eip`.
+* a `mov` between the accumulator and an absolute address (no base, no index) at a 32-bit
+  address size: `as` writes the `moffs32` form (`67 A0`–`A3`), the encoder a ModRM operand;
+* a displacement field whose width differs: the encoder's (`encDispWidth`, of the operand it
+  lowers, whose constant displacement it narrows to signed 32 bits at a 32-bit address size or
+  in a `lea` into a 16- or 32-bit register) against `as`'s (`asDispWidth`, of the value as
+  written): `-4294967295(%eax)` and `lea -4294967295(%rax), %ecx` are `1(...)`, a `disp8` for
+  the encoder and a `disp32` for `as`.
 The writer refuses these instructions (`shape`), naming the `as` path. -/
 def asLengthDiffers (i : Instr) : Option String :=
   let selfXchg := match i with
     | .regular _ w (.xchg (.reg (.low .rax _)) (.low .rax _)) _ => w == Width.W16 || w == Width.W64
     | _ => false
-  if selfXchg then some "GNU `as` encodes `xchg` of the accumulator with itself as a `nop`"
-  else if addrSize i == Width.W32 && (X86.instrConsts i).any (fun (ctx, c) =>
-      ctx == X86.Ctx.disp && match X86.constValue c with
-        | some v => Encode.signed 32 v.toInt != v.toInt && -128 ≤ Encode.signed 32 v.toInt &&
-            Encode.signed 32 v.toInt ≤ 127
-        | none => false) then
-    some "GNU `as` encodes a 32-bit displacement written out of the signed 32-bit range with \
-      a wider field than its value needs"
-  else none
+  if selfXchg then some "GNU `as` encodes `xchg` of the accumulator with itself as a `nop`" else
+  match loweredMem i with
+  | none => none
+  | some (n, m, v) =>
+    let acc := n.args.any fun | .reg r => isAcc r | _ => false
+    if n.addr == .W32 && n.mnem == .mov && m.base.isNone && m.index.isNone && acc then
+      some "GNU `as` encodes a `mov` between the accumulator and an absolute address at a \
+        32-bit address size with a `moffs32` operand"
+    else match encDispWidth m with
+      | some w =>
+        let asw := asDispWidth m.base v
+        if w != asw then
+          some s!"GNU `as` writes a {asw}-byte displacement field (from the value as written), \
+            the encoder a {w}-byte one"
+        else none
+      | none => none
 
 /-- How an item is laid out. -/
 inductive Shape where
@@ -438,9 +485,14 @@ def refSpans : Item x86_64 → Nat → Nat → Bool → List Span
           [.delta (.label l) L.k, .delta (.here (start - a * size)) (-L.k)]
         else []
       | [] =>
-        -- At a 32-bit address size the encoder narrows a constant displacement to signed
-        -- 32 bits (`4294967287(%eip)` is `-9(%eip)`): the span is the narrowed one.
-        let k := if addrSize i == Width.W32 && ctx != .branch then Encode.signed 32 L.k else L.k
+        -- The span of a constant displacement is the one the encoder writes: it narrows the
+        -- constant to signed 32 bits at a 32-bit address size and in a `lea` into a 16- or 32-bit
+        -- register (`4294967287(%eip)` is `-9(%eip)`).
+        let k := match ctx, loweredMem i with
+          | .disp, some (_, { disp := .const v, .. }, _)
+          | .rip, some (_, { disp := .const v, .. }, _)
+          | .absMem, some (_, { disp := .const v, .. }, _) => v
+          | _, _ => L.k
         if a + b == 1 && k + a * size != 0 then [.delta (.here start) (k + a * size)] else []
       | _ => []
   | .kraken (.word n e), start, _, _ =>

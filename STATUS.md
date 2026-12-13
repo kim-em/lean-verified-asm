@@ -36,7 +36,12 @@
     differently: RELA linkage, GOT targets (local and section symbols), DWARF relocations,
     the CET note flags, the CIE pointer encoding, section order, and line rows that no
     longer link to their code (a row moved before its `DW_LNE_set_address`, relocations
-    dropped). It also checks that equivalent line tables compare equal, DWARF 5 included.
+    dropped), exact section names, every relocation at the unit header's abbreviation-table
+    offset (64-bit DWARF included), and the `--pairs` input checks. It also checks that
+    equivalent line tables compare equal, DWARF 5 included. `tests/elf/dispsweep.sh` checks
+    that on every memory operand form at the displacement-width and narrowing boundaries the
+    writer matches `as` byte for byte or refuses, and refuses only where `as`'s length
+    differs.
 
     With `as` 2.41 every compared section is byte-identical, `.eh_frame`, `.debug_line` and
     `.debug_aranges` included. Relocation lists match in order, and so do the section

@@ -301,6 +301,84 @@ def abbrev_reloc_case(d):
     return a, e.save(os.path.join(d, "abbrev-mut.o"))
 
 
+def name_patch(d, tag, src, old, new):
+    """`src` assembled, and a copy with the section name `old` rewritten in place to `new` (no
+    longer, padded with NULs) in the section header string table."""
+    a = assemble(d, tag, src)
+    e = Elf(a)
+    off, size = e.data(".shstrtab")
+    k = e.b.index(old.encode() + b"\0", off)
+    assert k < off + size and len(new) <= len(old)
+    e.b[k:k + len(old)] = new.encode().ljust(len(old), b"\0")
+    return a, e.save(os.path.join(d, tag + "-mut.o"))
+
+
+def spaced_byte(d, tag, name):
+    """Codex: sections `name` and `foo` in one object (`as` keeps them apart), and one byte of
+    `name` changed."""
+    a = assemble(d, tag, f'\t.section "foo","a"\n\t.byte 1\n'
+                         f'\t.section "{name}","a"\n\t.byte 2\n')
+    e = Elf(a)
+    off, _ = e.data(name)
+    e.b[off] ^= 0xff
+    return a, e.save(os.path.join(d, tag + "-mut.o"))
+
+
+def trailing_space_case(d):
+    return spaced_byte(d, "trail", "foo ")
+
+
+def leading_space_case(d):
+    return spaced_byte(d, "lead", " foo")
+
+
+def trailing_rename_case(d):
+    """A section named `"foo "` renamed `foo`, its bytes unchanged (`readelf -SW` pads the name
+    column, so the two read the same there)."""
+    return name_patch(d, "trailren", '\t.section "foo ","a"\n\t.byte 1\n', "foo ", "foo")
+
+
+def abbrev_dup_case(d):
+    """Codex: an overflowing `R_X86_64_32` added before the relocation of the unit header's
+    `debug_abbrev_offset`, at the same offset (`ld` applies both, and fails); the last
+    relocation at the site is unchanged."""
+    a = assemble(d, "abbrevdup", LINES_SRC)
+    e = Elf(a)
+    rs = e.relas(".rela.debug_info")
+    k = [r[0] for r in rs].index(6)
+    rs.insert(k, (6, (rs[k][1] >> 32 << 32) | 10, 1 << 32))
+    e.set_relas(".rela.debug_info", rs)
+    return a, e.save(os.path.join(d, "abbrevdup-mut.o"))
+
+
+def dwarf64_abbrev(d, version, at):
+    """64-bit DWARF `version` (gcc -gdwarf64, as a black box: the `as` here has no 64-bit DWARF
+    option): the relocation of `debug_abbrev_offset`, at `at` after the 12-byte initial length
+    and the version (and in DWARF 5 the unit type and address size), dropped."""
+    c = os.path.join(d, "d64.c")
+    open(c, "w").write("int f(int x) { return x + 1; }\n")
+    a = os.path.join(d, f"d64v{version}.o")
+    subprocess.run(["gcc", "-O1", f"-gdwarf-{version}", "-gdwarf64", "-c", c, "-o", a],
+                   check=True)
+    e = Elf(a)
+    off, _ = e.data(".debug_info")
+    assert struct.unpack_from("<I", e.b, off)[0] == 0xffffffff
+    assert struct.unpack_from("<H", e.b, off + 12)[0] == version
+    rs = e.relas(".rela.debug_info")
+    k = [r[0] for r in rs].index(at)
+    rs[k] = (at, 0, 0)
+    e.set_relas(".rela.debug_info", rs)
+    return a, e.save(os.path.join(d, f"d64v{version}-mut.o"))
+
+
+def dwarf64_v5_case(d):
+    return dwarf64_abbrev(d, 5, 16)
+
+
+def dwarf64_v4_case(d):
+    return dwarf64_abbrev(d, 4, 14)
+
+
 def symtab_info_case(d):
     """Codex: `.symtab`'s `sh_info` set to 0 (`ld -r` rejects the object)."""
     a = assemble(d, "syminfo", "\t.text\nloc:\tnop\n\t.globl g\ng:\tret\n")
@@ -332,18 +410,42 @@ CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target
          ("a section whose name has a space", section_space_case),
          ("the compilation unit's abbreviation-table relocation", abbrev_reloc_case),
          (".symtab sh_info", symtab_info_case),
-         ("the line table's default_is_stmt", default_stmt_case)]
+         ("the line table's default_is_stmt", default_stmt_case),
+         ('a byte of section "foo " beside "foo"', trailing_space_case),
+         ('a byte of section " foo" beside "foo"', leading_space_case),
+         ('section "foo " renamed "foo"', trailing_rename_case),
+         ("a second relocation at the abbreviation-table offset", abbrev_dup_case),
+         ("64-bit DWARF 5 abbreviation-table relocation", dwarf64_v5_case),
+         ("64-bit DWARF 4 abbreviation-table relocation", dwarf64_v4_case)]
 
 
-def pairs_inputs_case(d):
-    """`--pairs` fails on a missing directory and on one with no test programs."""
+def pairs_rc(*dirs):
+    here = os.path.dirname(os.path.abspath(__file__))
+    return subprocess.run([sys.executable, os.path.join(here, "compare.py"), "--pairs", *dirs],
+                          capture_output=True).returncode
+
+
+def valid_pair(d):
+    """A directory with one test program whose direct object is `as`'s own (a valid pair)."""
+    v = os.path.join(d, "valid")
+    os.makedirs(v, exist_ok=True)
+    o = assemble(v, "p", "\t.text\n\tret\n")
+    os.replace(o, os.path.join(v, "p.lxa.o"))
+    return v
+
+
+def missing_dir_case(d):
+    """Codex: `--pairs` with a missing directory alongside a valid pair fails (and the valid
+    pair alone passes)."""
+    v = valid_pair(d)
+    return pairs_rc(v) == 0 and pairs_rc(v, os.path.join(d, "missing")) != 0
+
+
+def empty_dir_case(d):
+    """`--pairs` on a directory with no test programs fails."""
     empty = os.path.join(d, "empty")
     os.makedirs(empty, exist_ok=True)
-    here = os.path.dirname(os.path.abspath(__file__))
-    rcs = [subprocess.run([sys.executable, os.path.join(here, "compare.py"), "--pairs", x],
-                          capture_output=True).returncode
-           for x in (os.path.join(d, "missing"), empty)]
-    return all(rc != 0 for rc in rcs)
+    return pairs_rc(empty) != 0
 
 
 def main():
@@ -373,12 +475,17 @@ def main():
             print("FAIL a DWARF 5 line table: its string relocations are not all located at "
                   "header fields, or it differs from itself")
             failures += 1
-        if pairs_inputs_case(d):
-            print("ok --pairs fails on a missing directory and on one without test programs")
+        if missing_dir_case(d):
+            print("ok --pairs fails on a missing directory beside a valid pair")
         else:
-            print("FAIL --pairs accepts a missing directory or one without test programs")
+            print("FAIL --pairs accepts a missing directory beside a valid pair (or rejects the pair)")
             failures += 1
-    print(f"elf-compare self-test: {len(CASES) + 3} cases, {failures} failures")
+        if empty_dir_case(d):
+            print("ok --pairs fails on a directory without test programs")
+        else:
+            print("FAIL --pairs accepts a directory without test programs")
+            failures += 1
+    print(f"elf-compare self-test: {len(CASES) + 4} cases, {failures} failures")
     return 1 if failures else 0
 
 
