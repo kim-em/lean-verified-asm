@@ -1,6 +1,6 @@
 /-
-Copyright (c) 2026 the lean-x86-64-asm contributors. All rights reserved.
-Released under the MIT licence, see the LICENSE file.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Cli
 import LeanX86Asm.Kraken
@@ -22,3 +22,14 @@ import LeanX86Asm.Decode.Decode
 import LeanX86Asm.Decode.Normalise
 import LeanX86Asm.Decode.Proofs
 import LeanX86Asm.Check
+import LeanX86Asm.Program.Basic
+import LeanX86Asm.Program.Names
+import LeanX86Asm.Program.Print
+import LeanX86Asm.Program.X86
+import LeanX86Asm.Program.Check
+import LeanX86Asm.Program.CodeModel
+import LeanX86Asm.Link.Kraken
+import LeanX86Asm.Link.Model
+import LeanX86Asm.Link.Range
+import LeanX86Asm.Link.Relocs
+import LeanX86Asm.Link.Lowering

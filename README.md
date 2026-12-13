@@ -1,12 +1,13 @@
-# lean-x86-64-asm
+# lean-verified-asm
 
-[![CI](https://github.com/kim-em/lean-x86-64-asm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-x86-64-asm/actions/workflows/ci.yml)
+[![CI](https://github.com/kim-em/lean-verified-asm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-verified-asm/actions/workflows/ci.yml)
 
 An x86-64 assembly layer in Lean 4, for the end of a C compiler targeting Linux
 x86-64 (System V ABI, ELF). It is a thin layer over
 [Kraken](https://github.com/AeneasVerif/kraken): verified building blocks, an
 instruction encoder checked against a decoder and GNU `as`, a verified peephole
-pass, and GAS/ELF output. See [`PLAN.md`](PLAN.md) for the design and
+pass, and GAS/ELF output. See [`PLAN.md`](PLAN.md) for the design,
+[`docs/ASM.md`](docs/ASM.md) for the program types a backend targets, and
 [`STATUS.md`](STATUS.md) for progress.
 
 ## Building
@@ -15,10 +16,11 @@ Requires [elan](https://github.com/leanprover/elan); the toolchain is pinned in
 `lean-toolchain`.
 
 ```bash
-lake build            # library and the lean-x86asm CLI
+lake build            # library, the lean-x86asm CLI and the #guard unit tests
 lake test             # unit tests
 tests/cli-smoke.sh    # CLI exit-code smoke test
 tests/calls-harness.sh [quick|long] [SEED]   # classifier and varargs against GCC
+tests/data-oracle.sh [quick|large] [SEED]   # data oracle against GNU as (binutils)
 ```
 
 The calling convention (the shared classifier `Call.classify` and varargs) is described in
@@ -48,4 +50,4 @@ scripts/audit-selftest.sh            # checks both audits reject a generated bad
 
 ## Licence
 
-MIT; see [`LICENSE`](LICENSE).
+Apache License 2.0; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Copyright (c) 2026 Lean FRO, LLC.
