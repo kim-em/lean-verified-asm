@@ -57,7 +57,9 @@ def main (args : List String) : IO UInt32 := do
     -- A fixture `as` rejects is `NAME.rej.s` (tests/elf/compare.py does not pair those). The
     -- others get their direct objects, or the writer's refusal: it does not encode label
     -- differences in instructions (the `as` path).
-    if asOk then ElfOut.writeProgram s!"{dir}/{name}" q (allowRefusal := true)
+    if asOk then
+      ElfOut.writeProgram s!"{dir}/{name}" q
+        (allowRefusal := some "unsupported expression (not a constant, sym+k or sym+k-.): (.L")
     else IO.FS.writeFile s!"{dir}/{name}.rej.s" q.print
   unless retAddr.check.isEmpty && (retAddr.checkLink .pie).isEmpty do
     IO.eprintln "FAIL ret-addr: the checker rejects the fixture"; bad := true

@@ -122,7 +122,6 @@ def field (b : ByteArray) (at_ n : Nat) : Nat :=
 -- The section header table (64-byte entries) ends the object; `e_shstrndx` is the last entry.
 #guard field smallObj 40 8 + 64 * field smallObj 60 2 == smallObj.size
 #guard field smallObj 62 2 + 1 == field smallObj 60 2
-#guard (small.encodeObject.toOption.map (·.toList)) == (small.encodeObject.toOption.map (·.toList))
 
 /-- The contents of the section `name` of an object (by its section headers). -/
 def sectionData (b : ByteArray) (name : String) : Option (List UInt8) := do
@@ -136,6 +135,11 @@ def sectionData (b : ByteArray) (name : String) : Option (List UInt8) := do
   let i ← (List.range shnum).find? fun i => nameAt (field b (shoff + 64 * i) 4) == name
   let h := shoff + 64 * i
   return (b.extract (field b (h + 24) 8) (field b (h + 24) 8 + field b (h + 32) 8)).toList
+
+-- The writer succeeds on `small`, with its code and data (an independent expected value: the
+-- CLI test compares the outputs of separate runs for determinism).
+#guard sectionData smallObj ".text" == some [0xc3] &&
+  sectionData smallObj ".data" == some (List.replicate 8 0)
 
 /-- The relocation entries of a RELA section: (offset, type, addend). -/
 def relas (b : ByteArray) (name : String) : List (Nat × Nat × Int) :=
@@ -320,6 +324,68 @@ def tableBesideBranch : Program x86_64 where
 
 #guard [wrongAnchor, wrongStride, notAdjacent, tableBesideBranch].all (·.check == [])
 #guard [wrongAnchor, wrongStride, notAdjacent, tableBesideBranch].all refused
+
+/-! ## Codex round on 6fa6926 -/
+
+def insn (w : Width) (op : Operation w) (aw : Width := .W64) : Item x86_64 :=
+  .instr (.regular aw w op false)
+
+/-- `as` writes `xchg` of `%rax` or `%ax` with itself as `90`/`66 90`, a different length from
+the encoder's `87 /r`, so `jmp .Lt + 1` would land elsewhere: refused. `xchg %eax, %eax` is
+`87 c0` in both (it clears the upper half), and is accepted. -/
+def selfXchg (w : Width) : Program x86_64 where
+  sections := [{ name := .text, items := [jmpPlus ".Lt" 1, .label ".Lt",
+    insn w (.xchg (.reg (.low .rax w)) (.low .rax w)), ret] }]
+  symbols := []
+
+#guard [Width.W16, .W32, .W64].all fun w => (selfXchg w).check == []
+#guard refused (selfXchg .W64) && refused (selfXchg .W16)
+#guard (selfXchg .W32).encodeObject matches .ok _
+
+/-- A displacement written out of the signed 32-bit range at a 32-bit address size, narrowed
+to `disp8` by the encoder (`as` keeps `disp32`): refused. -/
+def narrowedDisp : Program x86_64 where
+  sections := [{ name := .text, items := [insn .W32 (.lea (.low .rcx .W32)
+    { base := some (.reg .rax), idx := none, disp := .int64 (-4294967295) }) .W32, ret] }]
+  symbols := []
+
+#guard narrowedDisp.check == []
+#guard refused narrowedDisp
+
+/-- `movzbl 4294967287(%eip), %eax` reads 9 bytes back, into the relaxable `jmp` before it: its
+span is the narrowed displacement's, so it is refused (the literal reaches 4 GiB forward,
+past every unstable item). -/
+def eipBack : Program x86_64 where
+  sections := [{ name := .text, items := [jmpTo ".Lend",
+    insn .W32 (.movzx (w' := .W8) (.reg (.low .rax .W32))
+      (.mem { base := some .rip, idx := none, disp := .int64 4294967287 })) .W32,
+    .zero 200, .label ".Lend", ret] }]
+  symbols := []
+
+#guard eipBack.check == []
+#guard refused eipBack
+
+/-- `.long .Lstart - .` in the same section is a number, `.Lstart`'s distance from the word,
+also with no addend: across a relaxable branch, refused. -/
+def pcRelZero : Program x86_64 where
+  sections := [{ name := .text, items := [.label ".Lstart", jmpTo ".Lend", ret, .label ".Lend",
+    relWord ".Lstart" 0] }]
+  symbols := []
+
+#guard pcRelZero.check == []
+#guard refused pcRelZero
+
+/-- `Item.align 0` adds no bytes and prints nothing in code: `.quad .Lt + 1` across one is
+accepted (and matches `as`, which never sees it). -/
+def alignZeroSpan : Program x86_64 where
+  sections := [
+    { name := .text, items := [jmpTo ".Lt", .label ".Lt", Item.align 0,
+        insn .W64 (.nop 1), ret] },
+    { name := .data, items := [.kraken (.word 8 (.add (.label ".Lt") (.int64 1)))] }]
+  symbols := []
+
+#guard alignZeroSpan.check == []
+#guard alignZeroSpan.encodeObject matches .ok _
 
 /-- `Item.align 0` prints nothing in a code section, so it does not keep the following CFI out
 of the CIE (`as` 2.41's bytes for the printed source). -/

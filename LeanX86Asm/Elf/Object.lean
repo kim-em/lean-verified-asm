@@ -41,11 +41,14 @@ sections (`codePad`) and with zeros elsewhere.
 value that depends on the bytes between two places can differ. For every reference except a
 plain label (addend 0) and a modified one, `encodeObject` checks each span its value depends
 on (`refSpans`): `label .. label + k` for `label + k`; `end .. end + k` for a constant offset
-`k` from an instruction (a `jmp` to a displacement, `k(%rip)`); both `label .. label + k` and
-`. - k .. .` for a PC-relative `label + k - .`; and `a .. b` for a label difference in a data
-word. A span is stable when, closed at both ends, it meets no relaxable branch and no alignment
-item after the section's first relaxable branch, even an empty one at either end
-(`unstableItems`, `stableSpan`). A program with an unstable span is refused, naming the `as`
+`k` from an instruction (a `jmp` to a displacement, `k(%rip)`, with `k` narrowed to signed
+32 bits at a 32-bit address size, as the encoder does); both `label .. label + k` and
+`. - k .. .` for a PC-relative `label + k - .`, and also `label .. .` when `label` is in the
+word's section (the value is then a number, whatever `k`); and `a .. b` for a label difference
+in a data word. A span is stable when, closed at both ends, it meets no relaxable branch and no
+alignment item other than `Item.align 0` after the section's first relaxable branch, even an
+empty one at either end (`unstableItems`, `stableSpan`). Instructions `as` encodes with another
+length than the encoder are refused outright (`asLengthDiffers`). A program with an unstable span is refused, naming the `as`
 path.
 
 One form is exempt: the relative jump-table entries `Jump.table` writes (`jumpTableEntries`).
@@ -149,6 +152,34 @@ def cannotEncode (i : Instr) (e : EncodeError) : String :=
   s!"cannot encode {Kraken.X64.ATT.instr i}: {e}; the object writer cannot write this \
     instruction, use the `as` path (`print`, `--emit=asm`) for this program"
 
+/-- The address size of an instruction. -/
+def addrSize : Instr → Width
+  | .regular aw .. | .avx aw .. => aw
+
+/-- Why GNU `as` encodes an instruction with another length than the encoder, if it does
+(docs/ENCODING.md, "Canonical choices and alternatives"; the encoding oracle's documented and
+decoded-equal alternatives; the near `jcc` to a local label `as` relaxes is a relaxable branch
+here):
+* `xchg` of `%ax` or `%rax` with itself: `as` writes `66 90` and `90`, the encoder
+  `66 87 c0` and `48 87 c0`;
+* a constant displacement at a 32-bit address size that the encoder narrows to another value
+  (`-4294967295(%eax)` is `1(%eax)`): `as` picks the field's width from the value as written
+  (`disp32`), the encoder from the narrowed one (`disp8` or none) unless the base is `%eip`.
+The writer refuses these instructions (`shape`), naming the `as` path. -/
+def asLengthDiffers (i : Instr) : Option String :=
+  let selfXchg := match i with
+    | .regular _ w (.xchg (.reg (.low .rax _)) (.low .rax _)) _ => w == Width.W16 || w == Width.W64
+    | _ => false
+  if selfXchg then some "GNU `as` encodes `xchg` of the accumulator with itself as a `nop`"
+  else if addrSize i == Width.W32 && (X86.instrConsts i).any (fun (ctx, c) =>
+      ctx == X86.Ctx.disp && match X86.constValue c with
+        | some v => Encode.signed 32 v.toInt != v.toInt && -128 ≤ Encode.signed 32 v.toInt &&
+            Encode.signed 32 v.toInt ≤ 127
+        | none => false) then
+    some "GNU `as` encodes a 32-bit displacement written out of the signed 32-bit range with \
+      a wider field than its value needs"
+  else none
+
 /-- How an item is laid out. -/
 inductive Shape where
   /-- Fixed size `n`. -/
@@ -241,6 +272,9 @@ def secOf (a : Asm) (l : Kraken.Label) : Option Nat := a.labels[l]?.map (·.1)
 def shape (a : Asm) (si : Nat) (it : Item x86_64) : Except String Shape := do
   match it with
   | .kraken (.instr i) =>
+    if let some why := asLengthDiffers i then
+      throw s!"{Kraken.X64.ATT.instr i}: {why}, so the object would differ from `as`'s; use \
+        the `as` path (`print`, `--emit=asm`) for this program"
     let relax := match relaxCandidate i with
       | some (l, k) => if a.secOf l == some si && !a.isWeak l then some (l, k) else none
       | none => none
@@ -374,6 +408,8 @@ labels, or none that can be checked (always refused). -/
 inductive Span where
   | delta (p : Place) (d : Int)
   | between (a b : Kraken.Label)
+  /-- From a label to the item's own start, when the label is in the item's section. -/
+  | hereTo (l : Kraken.Label)
   | never
   deriving Inhabited
 
@@ -402,20 +438,25 @@ def refSpans : Item x86_64 → Nat → Nat → Bool → List Span
           [.delta (.label l) L.k, .delta (.here (start - a * size)) (-L.k)]
         else []
       | [] =>
-        if a + b == 1 && L.k + a * size != 0 then [.delta (.here start) (L.k + a * size)] else []
+        -- At a 32-bit address size the encoder narrows a constant displacement to signed
+        -- 32 bits (`4294967287(%eip)` is `-9(%eip)`): the span is the narrowed one.
+        let k := if addrSize i == Width.W32 && ctx != .branch then Encode.signed 32 L.k else L.k
+        if a + b == 1 && k + a * size != 0 then [.delta (.here start) (k + a * size)] else []
       | _ => []
   | .kraken (.word n e), start, _, _ =>
     match X86.wordShape n e with
     | some (.abs l k) => if k == 0 then [] else [.delta (.label l) k]
     | some (.pcRel l k) =>
-      if k == 0 then [] else [.delta (.label l) k, .delta (.here start) (-k)]
+      -- In the word's own section the value is a number, `l + k - .`: the span from `l` to the
+      -- word (`hereTo`), whatever `k`; elsewhere `k = 0` is a plain reference.
+      [.hereTo l] ++ if k == 0 then [] else [.delta (.label l) k, .delta (.here start) (-k)]
     | some (.diff x y) => [.between x y]
     | _ => []
   | _, _, _, _ => []
 
 /-- Per section: the items whose start or size may differ from `as`'s layout, as
 `(start, end, alignment?)` in this layout, in order: the relaxable branches, and every
-alignment item after the first of them. Every item before a section's first relaxable branch
+alignment item after the first of them except `Item.align 0`, which never adds bytes. Every item before a section's first relaxable branch
 is where `as` puts it, and so are the bytes between two places with none of these items in
 between. -/
 def unstableItems (sh : Array Shape) (offs : Array Nat) : Array (Nat × Nat × Bool) := Id.run do
@@ -426,7 +467,7 @@ def unstableItems (sh : Array Shape) (offs : Array Nat) : Array (Nat × Nat × B
     | .relax .. =>
       seen := true
       out := out.push (offs[k]!, offs[k + 1]!, false)
-    | .align _ => if seen then out := out.push (offs[k]!, offs[k + 1]!, true)
+    | .align kk => if seen && kk ≥ 1 then out := out.push (offs[k]!, offs[k + 1]!, true)
     | .fixed _ => pure ()
   return out
 
@@ -505,6 +546,9 @@ def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
           | .never => false
           | .delta p d => match placeAt p with
             | some (ts, pos) => stableSpan unstable[ts]! pos (pos + d)
+            | none => true
+          | .hereTo l => match off l with
+            | some (ts, to) => ts != si || stableSpan unstable[si]! to offs[k]!
             | none => true
           | .between x y => match off x, off y with
             | some (sx, ox), some (sy, oy) => sx != sy || stableSpan unstable[sx]! ox oy

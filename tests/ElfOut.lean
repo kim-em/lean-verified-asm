@@ -20,17 +20,19 @@ open LeanX86Asm
 namespace ElfOut
 
 /-- Write `base.s` with `p.print opts` and the direct objects (see the module documentation).
-With `allowRefusal`, a refusal naming the `as` path is recorded in `base.lxa.refused` (which
-`compare.py --pairs` lists and counts) instead of failing; harnesses use it only for fixtures
-of forms the writer refuses by design. -/
+With `allowRefusal := some m`, a refusal whose message contains `m` and names the `as` path is
+recorded in `base.lxa.refused` (which `compare.py --pairs` lists and counts) instead of failing;
+harnesses use it only for fixtures of forms the writer refuses by design, with `m` naming the
+expected cause. -/
 def writeProgram (base : String) (p : Program x86_64) (opts : PrintOptions := {})
-    (keepLocals : Bool := false) (allowRefusal : Bool := false) : IO Unit := do
+    (keepLocals : Bool := false) (allowRefusal : Option String := none) : IO Unit := do
   IO.FS.writeFile (base ++ ".s") (p.print opts)
   let o : Elf.ObjOptions := { cet := opts.cet, shstk := opts.shstk }
   match p.encodeObject o with
   | .ok b => IO.FS.writeBinFile (base ++ ".lxa.o") b
   | .error e =>
-    if allowRefusal && (e.splitOn "use the `as` path").length > 1 then
+    let has (m : String) : Bool := (e.splitOn m).length > 1
+    if allowRefusal.any has && has "use the `as` path" then
       IO.FS.writeFile (base ++ ".lxa.refused") (e ++ "\n")
       return
     throw (IO.userError s!"{base}: the object writer failed: {e}")

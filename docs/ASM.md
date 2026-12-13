@@ -2391,8 +2391,12 @@ def emitObject : Target → Program x86_64 → (compDir : Option String := none)
 `encodeObject` sets the CET note exactly as `print` does (IBT under `cet`, SHSTK when the
 shadow-stack checker passes). Like `print` it is deterministic. `Error.object` reports what it
 cannot write, and the CLI exits with 4: an instruction the encoder does not have (the
-checker accepts some that `as` assembles: `adcx`/`adox`, and label differences in immediates
-such as `btq $.Lb-.La`; refused, naming the `as` path), a resolved field that does not
+checker accepts some that `as` assembles: `adcx`/`adox`, `rorx`, and label differences in
+immediates such as `btq $.Lb-.La`), an instruction `as` encodes with another length (`xchg`
+of `%ax` or `%rax` with itself, which `as` writes as a `nop`, and a displacement written out of
+the signed 32-bit range at a 32-bit address size, which the encoder narrows to a shorter field;
+docs/ENCODING.md, "Canonical choices and alternatives"), each refused naming the `as` path, a
+resolved field that does not
 fit, a label difference across sections, or a layout-sensitive reference (see
 "Layout-sensitive references are refused" below; such a program must use the `as` path). `as`
 remains the default path (`--emit=asm`, `print`); the object path is an alternative that every
@@ -2427,13 +2431,16 @@ The rules below were observed with `as` 2.41 as a black box, and the writer foll
   modified one:
   - `label + k`, in an instruction or a data word: `label .. label + k`;
   - a constant offset `k` from an instruction (a `jmp` to a displacement, `k(%rip)`):
-    `end .. end + k`;
-  - a PC-relative word `label + k - .`: both `label .. label + k` and `. - k .. .`;
+    `end .. end + k`, with `k` narrowed to signed 32 bits at a 32-bit address size, as the
+    encoder does (`4294967287(%eip)` is `-9(%eip)`);
+  - a PC-relative word `label + k - .`: both `label .. label + k` and `. - k .. .`, and, when
+    `label` is in the word's own section (a number then, also for `k = 0`), `label .. .`;
   - a label difference `a - b` in a data word: `a .. b`.
 
   Every span must be stable: closed at both ends, it may contain no relaxable branch and no
-  alignment item after the section's first relaxable branch, counting one that starts at
-  either end even if it adds no bytes. Before a section's first relaxable branch, and between
+  alignment item to `2 ^ k`, `k ≥ 1`, after the section's first relaxable branch, counting one
+  that starts at either end even if it adds no bytes (`Item.align 0` never adds any, and
+  prints nothing in code). Before a section's first relaxable branch, and between
   two places with neither in between, every byte is where `as` puts it.
 
   For example, Codex's `jmp .Lb + 5`, with a relaxable `jmp` at `.Lb`, is refused: `as` makes
