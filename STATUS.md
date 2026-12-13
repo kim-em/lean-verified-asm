@@ -4,6 +4,26 @@
 
 `leanprover/lean4:v4.37.0-rc2`
 
+## Binutils
+
+- **The runner's `as` is the authority.** CI runs each harness with the `ubuntu-latest`
+  runner's binutils (PLAN.md), now GNU binutils 2.46. Its `as` decides which forms exist:
+  the checker refuses the union of what 2.41 (the previous runner's, and the local system's)
+  and 2.46 reject. No form is accepted by 2.46 alone, so this is 2.46's rule.
+- **What changed from 2.41** (black-box probes of both versions, about 39k cases): 2.46 accepts
+  the PC-relative TLS modifiers only in their psABI forms, `movq`/`addq sym@gottpoff(%rip), %r64`
+  and `leaq sym@tlsgd(%rip), %rdi` (or `@tlsld`); the encoder (`Encode.tlsForm`, in
+  `encodeChecks`) and `Program.check` (`modifierInstr`) refuse every other use, and the
+  encoding oracle checks 2.46's rejections (`unencodable246`). 2.46 also gives
+  `pushq sym@GOTPCREL(%rip)` `R_X86_64_GOTPCRELX` instead of `R_X86_64_GOTPCREL`: the encoder
+  refuses that form (unsupported; no emitter produces it). Everything else assembles to the
+  same bytes, relocations and DWARF (built with `--enable-compressed-debug-sections=none`, as
+  Ubuntu's is).
+- **The local gate** runs every CI step with a 2.46 build (`as --version` pinned), then the
+  binutils-dependent steps again with the system 2.41 (data, encoding and link oracles, direct
+  ELF output, displacement sweep); both passes must be green. When the runner's binutils moves,
+  rerun the probes against the new version before trusting it.
+
 ## Milestones complete
 
 - 1 (skeleton, CI, CLI stub, Kraken dependency, the indirect-branch `*` fix on the fork)
@@ -62,10 +82,10 @@
     in large mode at seed 4242, 0 failures) requires `as`'s exact bytes for every SSE operation and conversion, over every
     xmm register (`%xmm8`–`%xmm15` included), every memory form of `memSamples` at both address
     sizes and every 32/64-bit GPR; unit tests pin `as`'s bytes and the decoder's refusals; the
-    displacement sweep, the data oracle's `relocinstr-sse` fixture (`@tlsgd`, `@GOTPCREL`) and
+    displacement sweep, the data oracle's `relocinstr-sse` fixture (`@GOTPCREL`) and
     `ElfTests` compare direct objects with `as`'s; a JSON fixture (`sse_scalar.json`) is linked
-    and run, with and without `--peephole`. `@gottpoff`/`@tlsld` in them are refused, as `as`
-    refuses them.
+    and run, with and without `--peephole`. The TLS modifiers in them are refused, as `as`
+    refuses them (see *Binutils*).
   - **Fixed on the way:** `Hardening.writes` did not see the general-purpose destination of
     `cvttss2si`/`cvttsd2si` (any vector operation fell through to no writes), so a conversion
     into `%rsp` or `%rbp`, or into a bounded register, was missed by the shadow-stack and
