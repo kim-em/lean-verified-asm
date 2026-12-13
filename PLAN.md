@@ -473,7 +473,8 @@ Intel manual allows)
 - System: `mrs xN, tpidr_el0`.
 - Hardening: `bti c`, `bti j`, `bti jc`, `paciasp`/`autiasp` and
   `pacibsp`/`autibsp`. All are in the hint space, so they execute as
-  `nop` on processors without the feature.
+  `nop` on processors without the feature. Behind the `PAUTH` feature
+  only (they are undefined without FEAT_PAuth): `retaa` and `retab`.
 - Miscellaneous: `nop`, `brk`, `udf`, `prfm`.
 
   Kraken's semantics must give each instruction its Arm ARM pseudocode
@@ -562,14 +563,24 @@ Intel manual allows)
     (whatever register it names) must branch through the authenticated
     value; a `retaa`/`retab` must find the still-signed value in `x30`
     with `sp` equal to the signing `sp`, since the instruction itself
-    authenticates; and a tail exit (`b` or `br` out of the function)
-    must leave the authenticated incoming return address in `x30`, as
-    AAPCS64 requires a tail call to forward it. It is a syntactic check
+    authenticates; and a tail exit must leave the authenticated incoming
+    return address in `x30`, as AAPCS64 requires a tail call to forward
+    it. Exits are classified by their successors, not by opcode: every
+    edge that leaves the function (a `b` or `br`, a fallthrough
+    or taken conditional branch to another function, or an indirect
+    branch whose target the check cannot resolve) is either a return
+    through the authenticated value or a tail call forwarding it in
+    `x30`. A `br` through any other register, or any exit the check
+    cannot classify, means the bit is omitted. It is a syntactic check
     over the function's control flow, like the SHSTK check on x86-64.
-    FEAT_PAuth_LR's second modifier is out of scope: the whole-object
-    PAC guarantee, and the frame contracts, have `PSTATE.PACM` clear as
-    an execution precondition (on entry, and across every external
-    call), which `docs/ASM.md` states; the library never sets it. Otherwise the bit is omitted
+  - FEAT_PAuth_LR's second modifier is outside what the PAC bit can
+    guarantee: the bit doesn't encode it, and an external callee could
+    leave `PSTATE.PACM` set. `--pac-ret` therefore has as part of its
+    target environment that `PSTATE.PACM` is clear at function entry
+    and after every external call returns. This is an assumption about
+    the platform, not something the checker establishes; the library
+    never sets PACM, and `docs/ASM.md` and the `--pac-ret` documentation
+    state the assumption; Otherwise the bit is omitted
     (signing without the bit is allowed) and the checker reports why;
   - PIC and PIE output never needs text relocations.
 - **Debug information.** CFI is derived from the frame description (see
