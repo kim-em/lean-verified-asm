@@ -637,19 +637,19 @@ def decReg (w : Width) (j : Json) : Except String (Reg w) := do
   let s ← getStr j
   match regOf w s with
   | some r => .ok r
-  | none => .error s!"\"{s}\" is not a {w.bits}-bit general-purpose register"
+  | none => .error s!"{quoteUser s} is not a {w.bits}-bit general-purpose register"
 
 def decReg64 (j : Json) : Except String Reg64 := do
   let s ← getStr j
   match lowOfW64 s with
   | some r => .ok r
-  | none => .error s!"\"{s}\" is not a 64-bit general-purpose register"
+  | none => .error s!"{quoteUser s} is not a 64-bit general-purpose register"
 
 def decAvxReg (w : AvxWidth) (j : Json) : Except String (AvxReg w) := do
   let s ← getStr j
   match avxRegOf w s with
   | some r => .ok r
-  | none => .error s!"\"{s}\" is not a {w.bits}-bit vector register"
+  | none => .error s!"{quoteUser s} is not a {w.bits}-bit vector register"
 
 /-- A base register: a 64-bit register or `"rip"`. -/
 def decBase (j : Json) : Except String RegOrRip := do
@@ -657,7 +657,7 @@ def decBase (j : Json) : Except String RegOrRip := do
   if s == "rip" then return .rip
   match lowOfW64 s with
   | some r => .ok (.reg r)
-  | none => .error s!"\"{s}\" is not a base register (a 64-bit register or \"rip\")"
+  | none => .error s!"{quoteUser s} is not a base register (a 64-bit register or \"rip\")"
 
 def decInt64 (j : Json) : Except String Int64 := do
   let i ← getIntIn (-2 ^ 63) (2 ^ 63) j
@@ -671,11 +671,11 @@ def decConst : Json → Except String ConstExpr
     match op with
     | "add" => return .add a' b'
     | "sub" => return .sub a' b'
-    | _ => .error s!"unknown constant operator \"{op}\" (expected \"add\" or \"sub\")"
+    | _ => .error s!"unknown constant operator {quoteUser op} (expected \"add\" or \"sub\")"
   | .str s => match s with
     | "before_current_instruction" => .ok .before_current_instruction
     | "after_current_instruction" => .ok .after_current_instruction
-    | _ => .error s!"unknown constant \"{s}\""
+    | _ => .error s!"unknown constant {quoteUser s}"
   | .num n => do return .int64 (← decInt64 (.num n))
   | .obj kvs => decConstObj (.obj kvs)
   | _ => .error "expected a constant: an integer, {\"label\": …}, {\"sym\": …, \"modifier\": …}, \
@@ -736,7 +736,7 @@ def decCount (j : Json) : Except String ShiftCountExpr :=
   if isStr j then do
     let s ← getStr j
     if s == "cl" then return .cl
-    else throw s!"invalid shift count \"{s}\" (expected \"cl\" or an immediate)"
+    else throw s!"invalid shift count {quoteUser s} (expected \"cl\" or an immediate)"
   else return .imm8 (← decImm j)
 
 def decTarget (j : Json) : Except String RelRegOrMem :=
@@ -877,7 +877,7 @@ def decOperation (w : Width) (m : String) : Except String (Operation w) :=
     keys ["hint", "addr"]
     return .prefetch (← fieldAs j "hint" (getEnum hintTable "prefetch hint")) (← fieldAs j "addr" decAddr)
   | "mfence" => nullary .mfence
-  | _ => .error s!"unknown instruction \"{m}\""
+  | _ => .error s!"unknown instruction {quoteUser m}"
 
 /-- Decode a vector operation of width `w` named `m` from the instruction object `j`. -/
 def decAvxOperation (w : AvxWidth) (m : String) : Except String (AvxOperation w) :=
@@ -969,14 +969,14 @@ def decAvxOperation (w : AvxWidth) (m : String) : Except String (AvxOperation w)
     keys ["dst", "src1", "src2", "imm"]
     return .vinserti64x4 (← fieldAs j "dst" (decAvxRm w)) (← fieldAs j "src1" (decAvxRm w))
       (← fieldAs j "src2" (decAvxRm .W256)) (← fieldAs j "imm" decConst)
-  | _ => .error s!"unknown vector instruction \"{m}\""
+  | _ => .error s!"unknown vector instruction {quoteUser m}"
 
 end
 
 /-- Decode an instruction (see `encInstr`). A `vsize` field makes it a vector instruction. -/
 def decInstr (j : Json) : Except String Instr := do
   let m ← fieldAs j "op" getStr
-  withCtx s!"({m})" do
+  withCtx s!"({m.replace pathSep "\\u0001"})" do
   let aw ← fieldD j "addrSize" .W64 decWidth
   match lookup? j "vsize" with
   | some _ =>

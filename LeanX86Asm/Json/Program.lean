@@ -164,7 +164,7 @@ def decCfi (j : Json) : Except String CfiDirective := do
   | "restore" => do keys ["reg"]; return .restore (← reg)
   | "rememberState" => do keys []; return .rememberState
   | "restoreState" => do keys []; return .restoreState
-  | _ => .error s!"unknown CFI directive \"{op}\""
+  | _ => .error s!"unknown CFI directive {quoteUser op}"
 
 def decByte (j : Json) : Except String UInt8 := do
   return UInt8.ofNat (← getIntIn 0 256 j).toNat
@@ -252,7 +252,7 @@ def decSymbol (j : Json) : Except String Symbol := do
 def checkVersion (j : Json) : Except String Unit := do
   let f ← fieldAs j "format" getStr
   unless f == formatName do
-    throw s!"format: expected \"{formatName}\", got \"{f}\""
+    throw s!"format: expected \"{formatName}\", got {quoteUser f}"
   let v ← fieldAs j "version" getInt
   unless v == formatVersion do
     throw s!"unsupported format version {v}: this decoder reads version {formatVersion} only"
@@ -262,7 +262,7 @@ def _root_.LeanX86Asm.Program.fromJsonRaw (j : Json) : Except String (Program x8
   checkVersion j
   checkKeys j ["format", "version", "arch", "files", "symbols", "sections"]
   let arch ← fieldAs j "arch" getStr
-  unless arch == "x86_64" do throw s!"arch: unsupported architecture \"{arch}\""
+  unless arch == "x86_64" do throw s!"arch: unsupported architecture {quoteUser arch}"
   return { files := ← fieldD j "files" [] (getList getStr),
            symbols := ← fieldD j "symbols" [] (getList decSymbol),
            sections := ← fieldD j "sections" [] (getList decSection) }
