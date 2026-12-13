@@ -187,6 +187,17 @@ def withModRM (pfx : Prefixes) (rexW : Bool) (opcode : List UInt8) (reg : RegFie
   return { pfx := { pfx with seg := rm.seg }, rex, opcode, modrm := some ⟨rm.md, reg.num % 8, rm.rm⟩,
            sib := rm.sib, disp, imm }
 
+/-- A VEX-encoded instruction with a ModRM byte (SDM Vol. 2A, §2.3): the three-byte VEX prefix
+(`vexC4`, with `R̄`, `X̄`, `B̄` from the operands, `L = 0`), the opcode byte `op` of map `map`,
+and ModRM. Only the general-purpose BMI2 forms use it, whose registers are 32 or 64 bits wide,
+so no REX constraint of a byte register arises. A `@GOTPCREL` displacement stays
+`R_X86_64_GOTPCREL` (GNU `as` doesn't mark VEX instructions as relaxable). -/
+def withVex (pfx : Prefixes) (map pp : Nat) (w : Bool) (vvvv : Nat) (op : UInt8) (reg : RegField)
+    (rm : RmEnc) (imm : Field := .none) : Encoding :=
+  { pfx := { pfx with seg := rm.seg }, rex := none,
+    opcode := vexC4 (8 ≤ reg.num) rm.rexX rm.rexB map w vvvv pp ++ [op],
+    modrm := some ⟨rm.md, reg.num % 8, rm.rm⟩, sib := rm.sib, disp := rm.disp, imm }
+
 /-- An instruction with the register in the low three bits of the last opcode byte. -/
 def withOpReg (pfx : Prefixes) (rexW : Bool) (opcode : List UInt8) (last : UInt8) (r : RegField)
     (imm : Field := .none) : Except EncodeError Encoding := do
@@ -687,6 +698,31 @@ def encodeBody (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
   | .movqXX, [.xmm d, .xmm s] =>
     withModRM { pfx0 with rep := some .f3 } false [0x0F, 0x7E] { num := ← xmmOf (.xmm d) }
       (← encodeRm aw (.xmm (← xmmOf (.xmm s))))
+  -- ADX: `66 0F 38 F6 /r` (`adcx`), `F3 0F 38 F6 /r` (`adox`); `REX.W` for 64 bits.
+  | .adx op, [.reg d, src] => do
+    unless w = .W32 ∨ w = .W64 do throw (.invalidOperands s!"{repr op} with a {w} operand")
+    let d ← gprOf w (.reg d)
+    let pfx := { pfx0 with opsize := op = .adcx, rep := if op = .adox then some .f3 else none }
+    withModRM pfx rw [0x0F, 0x38, 0xF6] (.ofReg d) (← encodeRm aw (← rmOf w src))
+  -- BMI2 (VEX, `L = 0`, `W1` for 64 bits): `mulx` `VEX.F2.0F38 F6 /r` (low half in `vvvv`),
+  -- `rorx` `VEX.F2.0F3A F0 /r ib`, `shlx`/`sarx`/`shrx` `VEX.{66,F3,F2}.0F38 F7 /r` (count in
+  -- `vvvv`).
+  | .mulx, [.reg hi, .reg lo, src] => do
+    unless w = .W32 ∨ w = .W64 do throw (.invalidOperands s!"mulx with a {w} operand")
+    let hi ← gprOf w (.reg hi)
+    let lo ← gprOf w (.reg lo)
+    return withVex pfx0 2 3 rw (regInfo lo.reg).num 0xF6 (.ofReg hi) (← encodeRm aw (← rmOf w src))
+  | .rorx, [.reg d, src, .imm v] => do
+    unless w = .W32 ∨ w = .W64 do throw (.invalidOperands s!"rorx with a {w} operand")
+    let d ← gprOf w (.reg d)
+    let rm ← encodeRm aw (← rmOf w src)
+    return withVex pfx0 3 3 rw 0 0xF0 (.ofReg d) rm (← immU8 v)
+  | .shiftx op, [.reg d, src, .reg c] => do
+    unless w = .W32 ∨ w = .W64 do throw (.invalidOperands s!"{repr op} with a {w} operand")
+    let d ← gprOf w (.reg d)
+    let c ← gprOf w (.reg c)
+    let pp := match op with | .shlx => 1 | .sarx => 2 | .shrx => 3
+    return withVex pfx0 2 pp rw (regInfo c.reg).num 0xF7 (.ofReg d) (← encodeRm aw (← rmOf w src))
   | m, _ => throw (.invalidOperands s!"{repr m} with these operands")
 
 /-- Encode one canonical normalised instruction. With `movabs`, a 64-bit `mov` of an immediate to

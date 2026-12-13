@@ -693,16 +693,18 @@ def featureGated : List (Feature × Instr) := [
   (.popcnt, ins .W16 (.popcnt (.low .rax .W16) (.mem (memR .rbx)))),
   (.lzcnt, ins .W64 (.lzcnt (r64 .rax) (.reg (r64 .r9)))),
   (.bmi1, ins .W64 (.tzcnt (r64 .rax) (.reg (r64 .rbx)))),
-  (.cx16, ins .W64 (.cmpxchg16b (memR .rdi)) (lock := true))
+  (.cx16, ins .W64 (.cmpxchg16b (memR .rdi)) (lock := true)),
+  (.adx, ins .W64 (.adcx (r64 .rax) (.reg (r64 .rbx)))),
+  (.adx, ins .W32 (.adox (r32 .rax) (.mem (memR .r9)))),
+  (.bmi2, ins .W64 (.mulx (r64 .rax) (r64 .rbx) (.reg (r64 .rcx)))),
+  (.bmi2, ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 3))),
+  (.bmi2, ins .W64 (.shlx (r64 .rax) (.reg (r64 .rbx)) (r64 .rcx))),
+  (.bmi2, ins .W32 (.sarx (r32 .r8) (.mem (memR .rsp)) (r32 .r15))),
+  (.bmi2, ins .W64 (.shrx (r64 .rax) (.reg (r64 .r12)) (r64 .rcx)))
 ]
 
 /-- Forms outside the supported set (GNU `as` accepts them). -/
 def unsupported : List (String × Instr) := [
-  ("adcx (ADX)", ins .W64 (.adcx (r64 .rax) (.reg (r64 .rbx)))),
-  ("adox (ADX)", ins .W32 (.adox (r32 .rax) (.reg (r32 .rbx)))),
-  ("mulx (BMI2)", ins .W64 (.mulx (r64 .rax) (r64 .rbx) (.reg (r64 .rcx)))),
-  ("rorx (BMI2)", ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 3))),
-  ("shlx (BMI2)", ins .W64 (.shlx (r64 .rax) (.reg (r64 .rbx)) (r64 .rcx))),
   ("vmovdqu (AVX)", .avx .W64 .W256 (.vmovdqu (.avx (.ymm .mm0)) (.avx (.ymm .mm1)))),
   ("vzeroupper (AVX)", .avx .W64 .W128 .vzeroupper),
   ("vpaddd (AVX-512)", .avx .W64 .W512 (.vpaddd (.avx (.zmm .mm0)) (.avx (.zmm .mm1)) (.avx (.zmm .mm2)))),

@@ -445,7 +445,7 @@ def edgeFailures : List String :=
 
 /-- Failures of the three-way classification. -/
 def classificationFailures (m : Mode) (seed : Nat) : List String :=
-  let all : FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16]
+  let all : FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2]
   let unenc := unencodable ++ refused ++
     (highByteCases m seed).map fun i => ("high byte with REX", i)
   (unenc.filterMap fun (d, i) =>

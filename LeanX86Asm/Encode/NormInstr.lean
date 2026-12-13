@@ -24,7 +24,7 @@ Canonical conventions (both directions follow them):
   instruction at a 32-bit address size, or `jecxz`. Otherwise it is `W64`.
 * An immediate of the operand size is kept as a signed value of that width (so `$255` and `$-1`
   are the same 8-bit immediate); an 8-bit count or selector (shift counts, bit offsets, `shld`,
-  `pshufd`) is kept unsigned, in `[0, 255]`.
+  `pshufd`, `rorx`) is kept unsigned, in `[0, 255]`.
 * A displacement is kept as a signed 32-bit value (a symbolic one as the 32-bit field it fills),
   except the absolute address of a `moffs` accumulator move, a signed 64-bit value beyond the
   32-bit range; a branch target is kept as its displacement
@@ -88,6 +88,16 @@ inductive SseOp where
   | pand | pandn | por | pxor
   deriving DecidableEq, Repr, Inhabited
 
+/-- The ADX additions with carry (`66`/`F3 0F 38 F6`): `adcx` through CF, `adox` through OF. -/
+inductive AdxOp where
+  | adcx | adox
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The BMI2 shifts without flags (`VEX.LZ.{66,F3,F2}.0F38 F7`). -/
+inductive ShiftXOp where
+  | shlx | sarx | shrx
+  deriving DecidableEq, Repr, Inhabited
+
 /-- Normalised mnemonics. -/
 inductive Mnem where
   | alu (op : AluOp)
@@ -147,6 +157,14 @@ inductive Mnem where
   | movdOut
   /-- `movq` between xmm registers. -/
   | movqXX
+  /-- `adcx`/`adox r, r/m` (32 or 64 bits). -/
+  | adx (op : AdxOp)
+  /-- `mulx hi, lo, r/m` (BMI2, VEX; `lo` in `VEX.vvvv`). -/
+  | mulx
+  /-- `rorx r, r/m, imm8` (BMI2, VEX). -/
+  | rorx
+  /-- `shlx`/`sarx`/`shrx r, r/m, count` (BMI2, VEX; the count register in `VEX.vvvv`). -/
+  | shiftx (op : ShiftXOp)
   deriving DecidableEq, Repr, Inhabited
 
 /-- A memory operand. -/
@@ -202,7 +220,7 @@ inductive ImmKind where
 /-- The kind of the immediate operands of an instruction with this mnemonic and size. -/
 def immKind (m : Mnem) (w : Width) : ImmKind :=
   match m with
-  | .shift _ | .shld | .shrd | .bt _ | .pshufd => .u8
+  | .shift _ | .shld | .shrd | .bt _ | .pshufd | .rorx => .u8
   | .jcc _ | .jmp | .call | .jrcxz => .rel
   | _ => .opsize w
 

@@ -68,6 +68,22 @@ def Rex.byte (x : Rex) : UInt8 :=
   0x40 + (if x.w then 8 else 0) + (if x.r then 4 else 0) + (if x.x then 2 else 0) +
     (if x.b then 1 else 0)
 
+/-- The three-byte VEX prefix `C4 [R̄ X̄ B̄ m-mmmm] [W v̄v̄v̄v̄ L pp]` (SDM Vol. 2A, §2.3.5): the
+inverted REX bits `r`, `x`, `b` (an extended ModRM `reg`, SIB index, ModRM `rm`/SIB base), the
+opcode map `map` (`1` = `0F`, `2` = `0F 38`, `3` = `0F 3A`), `W`, the extra register operand
+`vvvv` (stored inverted; `1111` when unused), the vector length `L` (`0` here: the GPR forms are
+`LZ`) and the implied mandatory prefix `pp` (`0` none, `1` = `66`, `2` = `F3`, `3` = `F2`).
+
+The two-byte form `C5 [R̄ v̄v̄v̄v̄ L pp]` implies map `0F`, `W = 0` and no `X`/`B`, so it can't
+express any instruction of the maps `0F 38` and `0F 3A`, which hold all the BMI2 forms the
+encoder has (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`): those always take `C4`, as GNU `as`
+writes them (observed as a black box, including with the `{vex2}` pseudo-prefix, which `as`
+ignores for them). The encoder keeps the VEX prefix at the start of `Encoding.opcode`; no
+legacy `66`/`F2`/`F3`/`lock` or REX prefix may precede it. -/
+def vexC4 (r x b : Bool) (map : Nat) (w : Bool) (vvvv : Nat) (pp : Nat) : List UInt8 :=
+  [0xC4, UInt8.ofNat ((if r then 0 else 0x80) + (if x then 0 else 0x40) + (if b then 0 else 0x20) + map),
+   UInt8.ofNat ((if w then 0x80 else 0) + (15 - vvvv) * 8 + pp)]
+
 /-- A ModRM byte: `mod` (2 bits), `reg` (3 bits), `rm` (3 bits). -/
 structure ModRM where
   md : Nat
@@ -126,7 +142,8 @@ def Field.fixups (off len : Nat) : Field → List Fixup
     [{ offset := off, kind, symbol := s, addend := signed 64 (k + adj) }]
   | _ => []
 
-/-- An encoded instruction in structured form. -/
+/-- An encoded instruction in structured form. For a VEX-encoded instruction, `rex` is absent and
+`opcode` starts with the VEX prefix (`vexC4`). -/
 structure Encoding where
   pfx : Prefixes := {}
   rex : Option Rex := none

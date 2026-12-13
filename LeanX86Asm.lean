@@ -43,6 +43,7 @@ import LeanX86Asm.Decode.Inverse.Mov2
 import LeanX86Asm.Decode.Inverse.Group
 import LeanX86Asm.Decode.Inverse.Branch
 import LeanX86Asm.Decode.Inverse.Sse
+import LeanX86Asm.Decode.Inverse.Bmi2
 import LeanX86Asm.Decode.Inverse.Main
 import LeanX86Asm.Check
 import LeanX86Asm.Link.Kraken

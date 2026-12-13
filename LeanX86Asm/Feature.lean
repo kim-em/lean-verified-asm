@@ -22,6 +22,10 @@ inductive Feature where
   | bmi1
   /-- `cmpxchg16b`. -/
   | cx16
+  /-- `adcx` and `adox`. -/
+  | adx
+  /-- The BMI2 general-purpose instructions `mulx`, `rorx`, `shlx`, `sarx`, `shrx`. -/
+  | bmi2
   deriving DecidableEq, Repr, Inhabited
 
 /-- The spelling accepted on the command line, matched case-insensitively. -/
@@ -31,11 +35,14 @@ def Feature.parse? (s : String) : Option Feature :=
   | "lzcnt" | "abm" => some .lzcnt
   | "bmi1" | "bmi" => some .bmi1
   | "cx16" => some .cx16
+  | "adx" => some .adx
+  | "bmi2" => some .bmi2
   | _ => none
 
 /-- The canonical spelling. -/
 def Feature.name : Feature → String
-  | .popcnt => "popcnt" | .lzcnt => "lzcnt" | .bmi1 => "bmi1" | .cx16 => "cx16"
+  | .popcnt => "popcnt" | .lzcnt => "lzcnt" | .bmi1 => "bmi1" | .cx16 => "cx16" | .adx => "adx"
+  | .bmi2 => "bmi2"
 
 instance : ToString Feature := ⟨Feature.name⟩
 
