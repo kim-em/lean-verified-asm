@@ -41,7 +41,7 @@ run() {
     else note "$1 fails (LD_BIND_NOW=$now):"; head -20 "$1.out"; fi
   done
 }
-nprot=0
+nprot=0; nprotok=0
 cflags=(-O1 -w -Wl,-z,text)
 for d in "$tmp"/v*; do
   v=$(basename "$d"); cd "$d" || exit 2
@@ -87,8 +87,13 @@ for d in "$tmp"/v*; do
     [ -e "$c" ] || continue
     for pie in -no-pie -pie; do
       b=${c%.c}$pie
-      if gcc "${cflags[@]}" "${pie/-/-f}" "$pie" -o "$b" "$c" -L. -lgen -loth -Wl,-rpath,"$d" 2> "$b.err"; then
-        ./"$b" || note "$b links, and its accesses disagree with the library's"
+      # `--no-as-needed`, as for the executables above: with Ubuntu's defaults (`--as-needed`,
+      # and `--enable-new-dtags`, whose RUNPATH does not apply to libgen.so's own dependency)
+      # the loader would not find liboth.so.
+      if gcc "${cflags[@]}" "${pie/-/-f}" "$pie" -o "$b" "$c" -L. -Wl,--no-as-needed -lgen -loth \
+          -Wl,-rpath,"$d" 2> "$b.err"; then
+        if ./"$b" > "$b.out" 2>&1; then nprotok=$((nprotok + 1))
+        else note "$b links, and its accesses disagree with the library's:"; head -5 "$b.out"; fi
       else
         grep -qE "protected (symbol|function)" "$b.err" || { note "$b fails to link:"; head -3 "$b.err"; }
         nprot=$((nprot + 1))
@@ -98,6 +103,6 @@ for d in "$tmp"/v*; do
 done
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "pic-harness: ok ($mode, seed $seed: $count variants, $nrun executables, $nchecks checks; no TEXTREL; $nprot protected-symbol links rejected)"
+  echo "pic-harness: ok ($mode, seed $seed: $count variants, $nrun executables, $nchecks checks; no TEXTREL; $nprot protected-symbol links rejected, $nprotok linked and agree)"
 fi
 exit $fail
