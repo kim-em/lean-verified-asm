@@ -14,18 +14,16 @@
   peephole pass"; Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 9"):
   - **The pass:** `LeanX86Asm.peephole : CheckedProgram → (cfg := {}) → CheckedProgram`
     (`--peephole`; `emit … (peephole := true)`): every code chunk (Kraken directives, `.loc`
-    and `.cfi` between `.align` items) of every region (function) the analysis does not
-    refuse, through `Peephole.optimise`, then `check` again; the input unchanged when the whole
-    program is refused (`peepholeEscapes`) or the result fails `check`. `Config.abiFlags`
+    and `.cfi` between `.align` items), through `Peephole.optimise`, then `check` again; the
+    input unchanged when the program is refused (`peepholeEscapes`) or the result fails `check`. `Config.abiFlags`
     (default on) and `Config.size` (default off: `add`/`sub $±1` to `inc`/`dec`).
   - **Refusals (fail closed):** a code label may be referred to only as a direct `jmp`/`jcc`/
-    `call` target with no addend. Forming its address (`lea`, `$l`, a memory operand, so a read
-    of code bytes, `@GOTPCREL`, a data word, a PC-relative word, a jump-table entry) refuses the
-    function (region) whose bytes it names (for an alias at the end of a region, the next one
-    too); a label difference with a code label, an addend or other arithmetic on a code label,
-    `.` outside a branch, a literal `%rip` displacement, a numeric branch, or opaque bytes in
-    code (data, `.zero`) refuse the whole program. So functions with jump tables, or whose
-    address is taken, are not optimised.
+    `call` target with no addend. Any other reference to a code label (`lea`, `$l`, a memory
+    operand, so a read of code bytes, `@GOTPCREL`, any data word: absolute, PC-relative, a
+    jump-table entry, a label difference; an addend or other arithmetic; aliases included), `.`
+    outside a branch, a literal `%rip` displacement, a numeric branch, or opaque bytes in code
+    (data, `.zero`) refuse the **whole program**. Programs with jump tables or address-taken code
+    are left unchanged.
   - **Flags at calls and returns** (`abiFlags`): dead only at a `call` of a global function or
     of a symbol defined elsewhere, and at a `ret` of a global function (global or weak symbol of
     type `function`) that is entered only at its entry by a `call` and that nothing falls into
@@ -57,15 +55,17 @@
     memory relation for return addresses: `docs/ASM.md`, "The observation relation"); code
     addresses in registers (registers must be equal); the refusal analysis is syntactic.
   - **Tests:** `tests/PeepholeTests.lean` (`lake test`): the rules and their refusals, the
-    region refusals and the flags at calls and returns; the differential test under Kraken
+    whole-program refusals (Codex's counterexamples among them) and the flags at calls and
+    returns; the differential test under Kraken
     semantics, 6000 random functions in four configurations, states compared at every stop by
     stop site (the plan's block mapping). Every program harness and the JSON/CLI test again
     through the checked entry point `peephole` (CI step "Harnesses with --peephole";
     `LXA_PEEPHOLE=1`, `noabi` for the blocks harness, whose contract keeps the flags across a
-    call of a global function).
+    call of a global function); the jump harness's CET helper sample must be changed by
+    `peephole`, catching a silent no-op.
   - **Not done:** rewriting `movl %r32, %r32` after anything but the previous instruction;
-    windows across `.loc`/`.cfi` (refused by design); optimising functions with jump tables or
-    whose address is taken (refused by design).
+    windows across `.loc`/`.cfi` (refused by design); optimising any program with a jump table or
+    address-taken code (the whole program is refused, by design).
 - **Milestone 11: dynamic stack, CET and the stack protector** (branch `m11-hardening`;
   `docs/FRAMES.md`, `docs/ASM.md` "Hardening", "The dynamic area", "The stack protector";
   Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 11"):
@@ -488,10 +488,9 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the
-  System V ABI) must use `abiFlags := false`. Functions whose code labels are referred to other
-  than as direct branch targets (jump tables, address taken) are left unchanged; programs with
-  data in code, label differences of code labels or arithmetic on code labels are returned
-  unchanged.
+  System V ABI) must use `abiFlags := false`. Programs with jump tables or address-taken code
+  (any reference to a code label other than as a direct branch target), or with data in code,
+  are returned unchanged: the whole program, not just the function.
 - `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and

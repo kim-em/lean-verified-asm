@@ -1905,7 +1905,7 @@ structure Peephole.Config where
   size : Bool := false           -- also the size rules (add/sub $±1 to inc/dec)
 ```
 
-`peephole c` optimises the program region by region (`Peephole.optimiseProgram`, below) and runs
+`peephole c` optimises the program chunk by chunk (`Peephole.optimiseProgram`, below) and runs
 `check` again for the same target; it returns `c` unchanged when the whole program is refused
 (`peepholeEscapes`, below) or when the optimised program does not pass `check` (a rewrite may
 change a shape a checker looks for, e.g. the stack-protector check's). `peephole_target`: the
@@ -1914,35 +1914,27 @@ c.program`.
 
 ### Regions, chunks and refusals
 
-The pass cuts every code section entry into **regions** at the labels that define symbols: a
-region is a function (from its symbol's label to the next symbol's) or the code before the
-entry's first symbol (`Peephole.sectionRegions`). It then decides, on the whole program
-(`Peephole.analyse`), which regions it may change. **Refusing is always safe**: a refused
-region is left as it is, and a refused program is returned as it is.
+**Programs with jump tables or address-taken code are left unchanged.** The pass either
+optimises the whole program or returns it as it is (`Peephole.analyse`, `Analysis.refuseAll`);
+refusing is always safe. The one reference to a code label the pass allows is a direct `jmp`,
+`jcc` or `call` to it (the relative target `l - .`, or `l@PLT - .`, with no addend). Any other
+reference to a code label anywhere in the program (`Peephole.Use`) refuses the whole program:
+`lea l(%rip)`, `$l`, a memory operand (so a read of code bytes, `movzbl l(%rip)`), `l@GOTPCREL`,
+every data word naming one (`.quad l`, a PC-relative word `.long l - .`, a jump-table entry
+`.long l + 4k - .`, a difference of labels), an addend (`jmp l+1`), other arithmetic, `.`
+outside a branch, a literal `%rip` displacement and a branch to a numeric offset. This holds for
+every code label, so for an alias of any kind (a label just before another's bytes, across
+`.align` padding, at the end of a section fragment) as well. **Opaque bytes** in code (`.byte`/
+`.ascii` data, a data word or `.zero`) refuse the whole program too: they may encode a branch
+anywhere. The unnamed code addresses `unnamedCodeAddresses` reports refuse it as well
+(`peepholeEscapes`). So a program with a jump table, with a function whose address is taken,
+or with data in code is not optimised at all.
 
-**Code labels may be referred to only as branch targets.** The one reference to a code label the
-pass follows is a direct `jmp`, `jcc` or `call` to it (the relative target `l - .`, or `l@PLT - .`,
-with no addend). Every other reference anywhere in the program (`Peephole.Use`) refuses:
+The pass still cuts every code section entry into **regions** at the labels that define
+symbols (`Peephole.sectionRegions`: a function, from its symbol's label to the next symbol's, or
+the code before the entry's first symbol), but only for the status flags at returns (below).
 
-* *its label's region*, when it forms the label's address: `lea l(%rip)`, `$l`, a memory operand
-  (so a read of code bytes, `movzbl l(%rip)`), `l@GOTPCREL`, a data word `.quad l`, a PC-relative
-  word, a jump-table entry `.long l + 4k - .` (`Jump.Table`'s form: the addend is the word's
-  distance from the table's label, so the value is `l - table`);
-* *the whole program*, for a difference of labels with a code label in it (even within one
-  refused region, its distances change when the code before it moves across an alignment), and
-  for a code address formed in a way the pass does not follow: an addend (`jmp l+1`,
-  `.quad l+8`), other arithmetic, `.` outside a branch, a literal `%rip` displacement, a branch to
-  a numeric offset, or a PC-relative word not at its table's offset.
-
-A label's address names the bytes after it, so a label with no bytes after it in its region (an
-alias just before the next symbol's label) names the next region's bytes too: forming its address
-refuses the following regions up to the first with bytes. **Opaque bytes** in code (`.byte`/
-`.ascii` data, a data word or `.zero`) refuse the whole program: they may encode a branch into any
-region. So a function with a jump table, or whose address is taken, is not optimised, and a
-program with data in code is not optimised at all. The unnamed code addresses `unnamedCodeAddresses` reports refuse the
-whole program as well (`peepholeEscapes`).
-
-In a region the pass optimises, every **chunk** is optimised on its own: a maximal run of Kraken
+In a program the pass optimises, every **chunk** is optimised on its own: a maximal run of Kraken
 directives, `.loc` and `.cfi` items, separated by `.align` items and the ends of regions. Each
 chunk is a Kraken program of its own (`Peephole.chunkProgram`); a jump to a label outside it is
 a stop (below), and its end is an exit where everything is observed. In a chunk every directive
@@ -2107,7 +2099,7 @@ What is **not** proved (PLAN's observation relation asks for more):
 * **Code addresses in registers.** The relation lets memory differ but requires the registers to
   be equal; a code address held in a register at a block (for instance a function pointer loaded
   before it) has the same value in both runs only if it names code before every change. The
-  refusals above keep such addresses from being formed into the regions the pass changes, but
+  refusals above keep such addresses from being formed in a program the pass changes, but
   the theorem does not model the relocation of addresses in registers.
 * **The ABI's flags.** With `Config.abiFlags`, the status flags at the calls and returns above may
   differ: a callee that reads flags it did not set, or a caller that reads flags after such a
@@ -2124,13 +2116,17 @@ What is **not** proved (PLAN's observation relation asks for more):
 when its condition fails (a live flag, `d = b`, a `.loc` in the window, an escaping address);
 the refusals: the flags stay live at the `ret` of a local function, of a function another falls
 into or jumps into, and at a `call` of a local label, and are dead at a `call` of an external
-function and at the `ret` of a global one; a jump table, `lea` of a code label, a data word or
-PC-relative word naming one, a read of code bytes, or two code labels' addresses compared leave
-the function unchanged (and another function in the same program is still optimised); an addend
-on a code label, a PC-relative word not at its table's offset or a difference of code labels in
-two functions refuse the program; and Codex's counterexamples: a read through an alias just
-before a function leaves that function unchanged, a difference of code labels within one
-function and opaque bytes in code (a raw short jump) refuse the program, and an exported label
+function and at the `ret` of a global one; each refusal is checked on a program that passes
+`check` and has another function with a rewritable self-move, so the refusal is observable: a
+jump table, `lea` of a code label, a data word or PC-relative word naming one, a read of code
+bytes, two code labels' addresses compared, an addend on a code label, a PC-relative word not at
+its table's offset, a `.long` difference of code labels within one function and opaque bytes
+in code (a raw short jump) each leave the whole program unchanged, and without them the control
+function's self-move is deleted. Codex's counterexamples, each refusing the program: a read
+through an alias just before a function, an alias across zero-padding `.align`, an alias across
+same-named `.text` fragments with another executable section between them, a `.long g - .` read
+as a value (`movl .Ltab(%rip)`), and a two-byte read (`movzwl`) through a one-byte `nop` into the
+next function; and an exported label
 just before a function keeps the flags live at its `ret`. The
 **differential test** (PLAN, Testing item 5): 6000 random functions (forward jumps, labels, the
 rules' patterns in 32 and 64 bits, other register instructions, stack loads and stores as
@@ -2149,5 +2145,8 @@ the data oracle's programs that do not pass the code-model check are left as the
 "Harnesses with --peephole". The jump harness checks each switch sample with its own target
 (CET and its landing pads where it prints the CET note): `off` and `endbr` samples must pass and
 go through `peephole`; `notrack` samples, whose tables reach labels without landing pads, must be
-rejected (a negative test) and are printed unchanged. The encoding oracle has no programs to
-optimise.
+rejected (a negative test) and are printed unchanged. Since their tables refuse the programs,
+the harness also checks one CET program with no table, an exported helper `endbr64; movq %rbx,
+%rbx; ret`: it must pass `check`, and under `LXA_PEEPHOLE` `peephole` must delete the
+self-move, so a `peephole` that silently does nothing fails. The encoding oracle has no programs
+to optimise.
