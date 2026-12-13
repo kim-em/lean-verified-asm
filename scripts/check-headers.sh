@@ -15,10 +15,10 @@ git ls-files -z --cached --others --exclude-standard -- '*.lean' > "$list" ||
 count=0
 while IFS= read -r -d '' f; do
   count=$((count + 1))
-  if [ "$(sed -n 2p -- "$f")" != "$holder. All rights reserved." ]; then
+  if [ "$(sed -n -e 2p -- "$f")" != "$holder. All rights reserved." ]; then
     echo "check-headers: $f: line 2 is not \"$holder. All rights reserved.\""; bad=1
   fi
-  if [ "$(sed -n 3p -- "$f")" != "$licence" ]; then
+  if [ "$(sed -n -e 3p -- "$f")" != "$licence" ]; then
     echo "check-headers: $f: line 3 is not \"$licence\""; bad=1
   fi
 done < "$list"
