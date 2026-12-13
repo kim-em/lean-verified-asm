@@ -2343,7 +2343,8 @@ lean-x86asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
 reads a JSON program, checks it for the target the options describe (`check`), and writes the
 GNU `as` source (`print`), or with `--emit=obj` an ELF relocatable object (`encodeObject`,
 recording the working directory as `DW_AT_comp_dir`, as `as` does; see "Direct ELF output").
-Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`) and `cx16`. `--peephole`
+Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`), `cx16`, `adx` (`adcx`,
+`adox`) and `bmi2` (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`). `--peephole`
 (milestone 9) is parsed and refused with "not yet supported"; `--emit=asm` is the default. Under `--stack-protector` a `ret` without
 the canary check is a checker error (exit 4).
 The CLI's target has no `landingPads`; under `--cet` the address-taken code labels must be
@@ -2391,8 +2392,8 @@ def emitObject : Target → Program x86_64 → (compDir : Option String := none)
 `encodeObject` sets the CET note exactly as `print` does (IBT under `cet`, SHSTK when the
 shadow-stack checker passes). Like `print` it is deterministic. `Error.object` reports what it
 cannot write, and the CLI exits with 4: an instruction the encoder does not have (the
-checker accepts some that `as` assembles: `adcx`/`adox`, `rorx`, and label differences in
-immediates such as `btq $.Lb-.La`), an instruction `as` encodes with another length (`xchg`
+checker accepts some that `as` assembles: label differences in immediates such as
+`btq $.Lb-.La`), an instruction `as` encodes with another length (`xchg`
 of `%ax` or `%rax` with itself, which `as` writes as a `nop`; a `mov` between the accumulator
 and an absolute address at a 32-bit address size, which `as` writes in the `moffs32` form; and
 a displacement whose field the encoder makes narrower than `as`, from the constant it narrows

@@ -220,8 +220,8 @@ def Fragment.size (f : Fragment) : Nat := f.bytes.length
 the library's instruction set (a well-formed instruction GNU `as` may well accept); every other
 error is a form with no x86-64 encoding (see `EncodeError.isUnsupported`). -/
 inductive EncodeError where
-  /-- The instruction is outside the supported set (AVX, AVX-512, BMI2, ADX, SSSE3, SSE4.1,
-  SHA, and a few Kraken forms the printer can't express). -/
+  /-- The instruction is outside the supported set (AVX, AVX-512, SSSE3, SSE4.1, SHA,
+  and a few Kraken forms the printer can't express). -/
   | unsupported (what : String)
   /-- The constant expression is not a constant, `sym + k`, or `sym + k - .`. -/
   | unsupportedExpr (e : ConstExpr)
