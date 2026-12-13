@@ -10,6 +10,38 @@
 
 ## Available
 
+- **Milestone 9: the verified peephole pass** (branch `m9-peephole`; `docs/ASM.md`, "The
+  peephole pass"; Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 9"):
+  - **The pass:** `LeanX86Asm.peephole : CheckedProgram → (cfg := {}) → CheckedProgram`
+    (`--peephole`; `emit … (peephole := true)`): every code chunk (Kraken directives, `.loc`
+    and `.cfi` between `.zero`/`.align` items) through `Peephole.optimise`, then `check` again;
+    the input unchanged when a code address escapes (`peepholeEscapes`) or the result fails
+    `check`. `Config.abiFlags` (default: the status flags are dead at `call`/`ret`, psABI
+    3.2.1) and `Config.size` (default off: `add`/`sub $±1` to `inc`/`dec`).
+  - **The rules**, all enabled and all proved (`rewrite_sound`): `mov $0` → `xorl` (every flag
+    dead), `cmp $0` → `test` (AF dead), `add`/`sub $1` → `inc`/`dec` (size; CF dead),
+    `add`/`sub $-1` → `dec`/`inc` (size; CF **and AF** dead: they differ on AF, so PLAN's "CF
+    dead" is not enough), `mov; add` and `mov; add $k` and `shl $1..3; add` → 64-bit `lea`
+    (every flag dead), `movq %r, %r` deleted, `movl %r32, %r32` after a 32-bit write of `%r32`
+    deleted, `jmp` to the next label deleted, `jcc l₁; jmp l₂; l₁:` → `j¬cc l₂`.
+  - **Liveness:** per flag (AF and PF included), computed by an untrusted fixed point and
+    *checked* (`Plan.ok`, `Plan.ok_valid`); every stop observes every flag, except `call`/`ret`
+    under `abiFlags`.
+  - **Proved:** `Peephole.refines` (and `refines_label`): for any layouts of a chunk and of its
+    output, every run of the original to the next stop (no `call`, `ret`, memory access, …
+    executed) from a block or label is matched by every run of the output from the
+    corresponding place in the same state: the same exit, in a state equal up to the flags
+    not observed there. `optimise_spec`, `optimiseChunk_spec`, `peephole_target`,
+    `peephole_program` connect it to the program-level pass. Not proved: the composition of
+    segments across stops into a whole-program statement (return addresses pushed by `call`
+    are layout-dependent data; `docs/ASM.md` says what this needs).
+  - **Tests:** `tests/PeepholeTests.lean` (`lake test`): the rules and their refusals; the
+    differential test under Kraken semantics, 6000 random functions in four configurations,
+    states compared at every stop. Every program harness and the JSON/CLI test again through the
+    pass (CI step "Harnesses with --peephole"; `LXA_PEEPHOLE=1`, `noabi` for the blocks
+    harness, whose contract keeps the flags across a call).
+  - **Not done:** 32-bit `lea` forms; rewriting `movl %r32, %r32` after anything but the
+    previous instruction; windows across `.loc`/`.cfi` (refused by design).
 - **Milestone 11: dynamic stack, CET and the stack protector** (branch `m11-hardening`;
   `docs/FRAMES.md`, `docs/ASM.md` "Hardening", "The dynamic area", "The stack protector";
   Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 11"):
@@ -159,8 +191,8 @@
     `branchRange`, `landingPads`, `namedCodeAddresses`, `check_ok_iff`.
   - **CLI** `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
     [--stack-protector] [--peephole] [--emit=asm|obj]`: the whole pipeline; documented exit
-    codes 0–5; `--peephole`, `--emit=obj` and `--stack-protector` give "not yet supported"
-    (exit 2). The output is written only after `check` passes, flushed explicitly, every
+    codes 0–5; `--emit=obj` gives "not yet supported" (exit 2; `--peephole` runs the peephole
+    pass since milestone 9, `--stack-protector` the protector check since milestone 11). The output is written only after `check` passes, flushed explicitly, every
     write and the flush checked; a failure is exit 5, and the output may then be partial.
   - **Tests:** `tests/json/run.py` (CI): schema validation, with exact numbers, of 11 valid and
     41 invalid fixtures (each invalid one with its expected exit code and error, from the
@@ -429,6 +461,11 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
 
 ## Notes for consumers
 
+- **The peephole pass** keeps every observable state at stops, but under the default
+  `Config.abiFlags` the status flags at a `call` or `ret` may change: code that reads flags
+  across a call (outside the System V ABI) must use `abiFlags := false`. Code whose numeric
+  layout escapes (label differences in code, `jmp .+k`, `label + k` into code) is returned
+  unchanged.
 - `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and

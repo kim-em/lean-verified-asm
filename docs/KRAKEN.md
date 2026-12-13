@@ -335,3 +335,35 @@ H6. **`simp` with `zetaDelta` on a store's memory side goal can hang**; `simp on
 H7. **No TCB model.** `%fs`-relative accesses are plain memory at `fsBase + disp`; the guard is
     a separation-logic cell the contracts take as a hypothesis (`Slot g (fsBase + 0x28)`), and
     nothing says it is constant for the thread.
+
+## Kraken gaps found by milestone 9
+
+The peephole pass and its refinement theorem (`LeanX86Asm.Peephole`). None blocked a theorem;
+each is a candidate fork change.
+
+P1. **No inversion of a step.** Kraken has `step_at`/`eventually_of_interp` (a step *from* the
+    address of directive `k` is that directive's semantics) but nothing in the other direction:
+    given `step1 e st P`, which directive ran. A simulation between two programs needs it.
+    `Peephole.cstep_inv` derives it from `Program.mem_directivesAtAddress` and
+    `Program.directivesAtAddress_addrOf`; a fork lemma `step1_inv` (a step from `pc` either
+    executes the unique directive of positive size at `pc`, or, when there is none, stays
+    where it is) would serve every such proof.
+P2. **A step where no directive of positive size starts is a stutter.** `Directives.interp []`
+    returns to the same state (at the end of a program, or between directives), so `step1`
+    holds there with `P` the current state. `Eventually` cannot be proved through it (the
+    relation is inductive), but a relation on runs cannot tell "stuck" from "stepped". The
+    pass's runs (`cstep`) require a directive of positive size, not a stop. Candidate:
+    `unimplemented` (or an explicit fault) when no directive starts at `pc`.
+P3. **`BEq` instances that are not lawful.** `Reg64`, `Directive` and others derive `BEq`
+    separately from `DecidableEq`, so `a == b = true` does not give `a = b` (`eq_of_beq` has no
+    `LawfulBEq` instance); the pass's checks use `decide (a = b)`. Candidate: derive only
+    `DecidableEq` (whose `BEq` is lawful), or add `LawfulBEq` instances.
+P4. **Shift counts through a private matcher.** `ShiftCountExpr.interpMasked` matches on the
+    width with its own matcher, so a definition with the same `match` does not unfold to it;
+    `Peephole.shiftCount` is defined through Kraken's function (with an `rfl` lemma). The same
+    holds for `AddrExpr.interp` (`Peephole.leaValue`). Candidate: equation lemmas for
+    immediate shift counts and register-only addresses.
+P5. **No evaluator with fuel.** `Executable.eval` is `partial` and stops only on a predicate,
+    so a test cannot observe the states at intermediate stops or bound a run. The differential
+    test steps with `Executable.step` and `Effects.run` itself. Candidate: `Executable.evalN`
+    returning the trace, with fuel.
