@@ -154,7 +154,8 @@ only for the status flags below.
 The program is refused as well where a computed address may be in code and the analysis can
 tell cheaply: an absolute memory operand with no label (`movzbl 0x401000, %eax`; not a
 `%fs:`/`%gs:`-relative one with a number or `@tpoff` displacement, `segRelative` and
-`tlsOffset`, a heuristic), and an address
+`tlsOffset`, a heuristic; any other symbol under a modifier, `%gs:x@dtpoff` say, refuses it,
+`hasSym`), and an address
 with an offset from a data label, or from `.` in a data word, that may leave the label's section
 fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`; `Value.of` and `placed`, which bound each
 label's offset in its fragment and the fragment's size), a distance whose two ends are not both
@@ -176,11 +177,14 @@ move `.rodata` with the code's size and not `.data`), or an address expression o
   `entry = g+3` names the middle of `g`'s code, which a deletion may move);
 * any alignment the program relies on for data is declared with `.align` in its section (and so
   by the section's alignment): an aligned access such as `movaps .Lvec(%rip)` to undeclared
-  alignment may hold only by the accident of the code's size; and
+  alignment may hold only by the accident of the code's size;
 * other linked objects enter this program's code only through ABI edges (a `call` of a global
   function, a return to one of its `call`s), not by falling through into its first section or
   jumping into a function from code whose caller reads the flags afterwards: the analysis sees
-  only this program's sections, and the theorems take `Config.abiRet` as given.
+  only this program's sections, and the theorems take `Config.abiRet` as given; and
+* every call target `abiCallee` accepts (a global or weak function, helpers of this program
+  included, or a name defined elsewhere) follows the ABI's flag convention: it does not read the
+  status flags on entry. The theorems take `Config.abiCallees` as given.
 
 None can be decided statically in general (a function may read the bytes at, or the value
 of, its saved return address, or compute an address at run time), so the refusals here are only
@@ -207,9 +211,10 @@ section can fall into it (`Region.clean`: the code before it ends with a `jmp`, 
 alignment, `.loc` and `.cfi`; at the start of a section, nothing before it at all if any code
 section of the program can fall through its end, since the linker may place one code section
 right after another). If the program contains an indirect `jmp` or `call` anywhere (a `jmp`
-through a name's GOT slot, or a direct `jmp` to a name that is not a code label here, included,
-since the linker may bind the name to any function of the program; not a `call` of such a
-name, which is a call of whatever it binds to), no region's `ret` ignores the flags: the
+through a name's GOT slot, or a direct `jmp` to a name that does not bind locally, included:
+not a code label here, weak, or preemptible under the code model (`bindsLocallyIn`), since the
+linker may bind the name to any function of the program; not a `call` of such a name, which is
+a call of whatever it binds to), no region's `ret` ignores the flags: the
 indirect branch may enter any region, from code that did not call it under the ABI. Likewise if a `ret` may return to a pushed value (`pushedRet`:
 `pushq %rdi; ret`); other ways of forging a return address are excluded by the second
 precondition. Every other `call` and `ret` keeps every flag live.
@@ -477,12 +482,19 @@ address is the segment base plus the displacement, so it is outside the image on
 is a nonzero thread pointer, not in the image (with a zero `%gs` base, `%gs:0x401000` addresses
 `0x401000`); a program that reads code that way breaks the first precondition. A plain label
 (`%gs:.Lanchor-256`) is treated as an image address and bounds-checked. (`@gottpoff` and the
-dynamic models' modifiers name GOT slots or module offsets, not thread-pointer offsets, and
-`check` does not accept them as an absolute operand.) -/
+dynamic models' modifiers name GOT slots or module offsets, not thread-pointer offsets; an
+absolute operand with one, `%gs:x@dtpoff`, which `check` accepts, refuses the program, as does
+any symbol under a modifier in the fallback, `hasSym`.) -/
 def tlsOffset : ConstExpr → Bool
   | .int64 _ => true
   | .sym .tpoff _ => true
   | .add a b | .sub a b => tlsOffset a && tlsOffset b
+  | _ => false
+
+/-- A constant with a symbol under a modifier. -/
+def hasSym : ConstExpr → Bool
+  | .sym .. => true
+  | .add a b | .sub a b => hasSym a || hasSym b
   | _ => false
 
 /-- Bytes the pass cannot see as instructions. -/
@@ -504,14 +516,38 @@ structure Analysis where
   abiRet : Array Bool
   /-- The callees at whose `call` the status flags are dead (before `Config.abiFlags`). -/
   abiCallee : Label → Bool
+  /-- The names that bind to their label here (`bindsLocally`). -/
+  bindsLocally : Label → Bool
 
-/-- **The analysis** (see the section documentation). -/
-def analyse (p : Program x86_64) : Analysis :=
+/-- **Whether a name binds to its label in this program**: it is a code label here, and nothing
+can replace or preempt its definition at link or load time: a label that is not a symbol, or a
+symbol that is not weak and not preemptible under the code model `cm`
+(`Symbol.preemptible`: local, hidden, protected or internal, or default visibility in an
+executable). Every name the analysis resolves to a region goes through this: any other name is
+unresolved (a branch to it may reach any function of the program). -/
+def bindsLocallyIn (cm : CodeModel) (syms : Std.HashMap Label Symbol)
+    (regionOf : Std.HashMap Label Nat) (l : Label) : Bool :=
+  regionOf.contains l && match syms[l]? with
+    | none => true
+    | some s => s.binding != .weak && !s.preemptible cm
+
+/-- A direct `jmp`/`jcc` to a plain label (not `@PLT`), the form `classify` resolves to the
+chunk's own label. -/
+def plainBranch? : Instr → Option Label
+  | .regular _ _ (.jcc _ l) _ => some l
+  | .regular _ _ (.jmp (.rel (.sub (.label l) .after_current_instruction)) _) _ => some l
+  | _ => none
+
+/-- **The analysis** (see the section documentation), for the code model `cm` (`.pic`, the
+default, assumes every default-visibility definition may be preempted). -/
+def analyse (p : Program x86_64) (cm : CodeModel := .pic) : Analysis :=
   let regions : Array Region := ((sectionRegions p).filterMap id).flatten.map (·.2) |>.toArray
   let regionOf : Std.HashMap Label Nat := regions.zipIdx.foldl (init := {}) fun m (r, n) =>
     r.items.foldl (init := m) fun m it => match it with
       | .kraken (.label l) => m.insert l n
       | _ => m
+  let syms : Std.HashMap Label Symbol := p.symbols.foldl (init := {}) fun m s => m.insert s.name s
+  let bindsLocally := bindsLocallyIn cm syms regionOf
   -- Every item's uses, with its region (`none`: a data section).
   let uses : Array (Option Nat × Use) := ((p.sections.zip (sectionRegions p)).flatMap fun (s, rs) =>
     match rs with
@@ -558,7 +594,7 @@ def analyse (p : Program x86_64) : Analysis :=
   let instrsStay := p.sections.all fun s => s.items.all fun it => match it with
     | .kraken (.instr i) => (X86.instrConsts i).all fun (c, e) => match c with
       | .branch | .disp => true
-      | .absMem => (segRelative i && tlsOffset e) || stays none 0 false e
+      | .absMem => (segRelative i && tlsOffset e) || (!hasSym e && stays none 0 false e)
       | .rip => match e with
         | .sub t .after_current_instruction => stays none 0 true t
         | _ => true
@@ -575,7 +611,7 @@ def analyse (p : Program x86_64) : Analysis :=
     | _ => false) ||
     (p.sections.zip (sectionRegions p)).any (fun (s, rs) => rs.isSome && pushedRet s.items) ||
     uses.any fun (_, u) => match u with
-      | .jump l => !regionOf.contains l
+      | .jump l => !bindsLocally l
       | _ => false
   let entered := uses.foldl (init := regions.map fun _ => false) fun arr (site, u) =>
     match u with
@@ -586,7 +622,6 @@ def analyse (p : Program x86_64) : Analysis :=
       | some n => if site == some n then arr else arr.set! n true
       | none => arr
     | _ => arr
-  let syms : Std.HashMap Label Symbol := p.symbols.foldl (init := {}) fun m s => m.insert s.name s
   let defined : Std.HashSet Label := p.sections.foldl (init := {}) fun m s =>
     s.items.foldl (init := m) fun m it => match it with
       | .kraken (.label l) => m.insert l
@@ -599,7 +634,7 @@ def analyse (p : Program x86_64) : Analysis :=
   let abiCallee := fun (l : Label) => match syms[l]? with
     | some s => s.definition.isNone || (s.binding != .local && s.type == .function)
     | none => !defined.contains l
-  { regions, regionOf, refuseAll, abiRet, abiCallee }
+  { regions, regionOf, refuseAll, abiRet, abiCallee, bindsLocally }
 
 /-- A chunk's configuration: the user's, with the ABI's dead flags at its `call`s and `ret`s. -/
 def chunkConfig (an : Analysis) (cfg : Config) (abiRet : Bool) (items : List (Item x86_64)) :
@@ -611,17 +646,23 @@ def chunkConfig (an : Analysis) (cfg : Config) (abiRet : Bool) (items : List (It
         | .instr i => (callTarget? i).filter an.abiCallee
         | _ => none }
 
-/-- **The pass on a program**: every chunk of every code region, unless the analysis refuses the
-program. -/
-def optimiseProgram (cfg : Config) (p : Program x86_64) : Program x86_64 :=
-  let an := analyse p
+/-- **The pass on a program** for the code model `cm`: every chunk of every code region, unless
+the analysis refuses the program. A region with a plain `jmp`/`jcc` to a name that does not bind
+locally is left as it is: `classify` would take the branch to the region's own label, which the
+linker may replace. -/
+def optimiseProgram (cfg : Config) (p : Program x86_64) (cm : CodeModel := .pic) :
+    Program x86_64 :=
+  let an := analyse p cm
   if an.refuseAll then p else
   { p with sections := (p.sections.zip (sectionRegions p)).map fun (s, rs) =>
       match rs with
       | none => s
       | some rs =>
         let items := rs.flatMap fun (n, r) =>
-          optimiseItems (chunkConfig an cfg an.abiRet[n]!) [] r.items
+          if r.items.any (fun it => match it with
+              | .kraken (.instr i) => (plainBranch? i).any (!an.bindsLocally ·)
+              | _ => false) then r.items
+          else optimiseItems (chunkConfig an cfg an.abiRet[n]!) [] r.items
         { s with items } }
 
 /-- The whole program is refused (see the section documentation). -/

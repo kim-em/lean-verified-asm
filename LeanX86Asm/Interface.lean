@@ -420,7 +420,7 @@ optimised program does not pass `check` (a rewrite can, for instance, change the
 stack-protector check looks for). -/
 def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram :=
   if peepholeEscapes c.program then c else
-  match check c.target (Peephole.optimiseProgram cfg c.program) with
+  match check c.target (Peephole.optimiseProgram cfg c.program c.target.codeModel) with
   | .ok c' => c'
   | .error _ => c
 
@@ -515,7 +515,7 @@ output (`Peephole.optimiseChunk_spec`), which simulates it (`Peephole.simulation
 theorem peephole_program (c : CheckedProgram) (cfg : Peephole.Config) :
     (peephole c cfg).program = c.program ∨
       (peepholeEscapes c.program = false ∧
-        (peephole c cfg).program = Peephole.optimiseProgram cfg c.program) := by
+        (peephole c cfg).program = Peephole.optimiseProgram cfg c.program c.target.codeModel) := by
   unfold peephole
   split
   · exact .inl rfl

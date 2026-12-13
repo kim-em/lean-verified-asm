@@ -82,6 +82,16 @@ def rewritten (p : Program x86_64) (t : String) (cfg : Config := {}) : Bool :=
   | .ok c => has (p.print {}) t && !has ((peephole c cfg).program.print {}) t
   | .error _ => false
 
+/-- `same` and `opt` for another target. -/
+def sameFor (t : Target) (p : Program x86_64) : Bool :=
+  match check t p with
+  | .ok c => (peephole c {}).program.print {} == p.print {}
+  | .error _ => false
+def optFor (t : Target) (p : Program x86_64) : String :=
+  match check t p with
+  | .ok c => (peephole c {}).program.print {}
+  | .error e => s!"{e.map toString}"
+
 def ruleTests : T Unit := do
   expect "mov $0 -> xor" (has (opt (fn ⸨prog| movl $0, %eax; ret ⸩)) "xorl %eax, %eax")
   expect "movq $0 -> xorl" (has (opt (fn ⸨prog| movq $0, %rax; ret ⸩)) "xorl %eax, %eax")
@@ -171,6 +181,26 @@ def refusalTests : T Unit := do
     { fns (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret;
         .Lh: jmp h@PLT ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩) with
       symbols := (fns [] []).symbols ++ [{ name := "h" }] })
+  -- Codex (PR #20 round 4): a jump to a name defined here that may still be replaced: weak (the
+  -- linker may replace it by an alias `h = g`), or preemptible under `pic`.
+  let viaH := fun (b : Binding) =>
+    let p := fns (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret;
+        .Lh: jmp h@PLT ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩)
+    let text : Section x86_64 := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩
+    let hs : Symbol := { name := "h", binding := b, type := .function, definition := some (.atLabel (.bytes 0)) }
+    ({ p with sections := p.sections ++ [text], symbols := p.symbols ++ [hs] } : Program x86_64)
+  expect "a jump to a weak definition: flags live at g's ret" (same (viaH .weak))
+  expect "a jump to a preemptible definition under pic: flags live at g's ret"
+    (sameFor { codeModel := .pic } (viaH .global))
+  -- A region holding a plain `jmp h` to a replaceable `h` is left alone, even inside `h` itself.
+  let selfJ := fun (b : Binding) =>
+    let text : Section x86_64 := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| movq %rbx, %rbx; jmp h ⸩⟩
+    let hs : Symbol := { name := "h", binding := b, type := .function, definition := some (.atLabel (.bytes 0)) }
+    ({ sections := [text], symbols := [hs] } : Program x86_64)
+  expect "a jump to a weak h inside h: the region is kept" (same (selfJ .weak))
+  expect "a jump to a global h inside h: the self-move goes" (!has (opt (selfJ .global)) "movq %rbx, %rbx")
+  expect "a jump to a global definition in an executable: flags dead at g's ret"
+    (has (opt (viaH .global)) "xorl %eax, %eax")
   expect "a direct call of an undefined name: flags still dead at g's ret" (has (opt
     { fns (kr ⸨prog| call h@PLT; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩) with
       symbols := (fns [] []).symbols ++ [{ name := "h" }] }) "xorl %eax, %eax")
@@ -268,6 +298,15 @@ def refusalTests : T Unit := do
       ⟨.data, [.kraken (.label ".Lanchor"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
     ({ base with sections := base.sections ++ [dat] } : Program x86_64)
   expect "a %gs:-relative label minus an offset: the program is refused" (refused anchor)
+  -- Codex (PR #20 round 4): `%gs:x@dtpoff` is a module offset, not a thread-pointer offset.
+  let dtp :=
+    let base := fns (kr ⸨prog| movq %rbx, %rbx; movl %gs:x@dtpoff, %eax; ret ⸩) g
+    let tdata : Section x86_64 := ⟨.tdata, [Item.align 3, .kraken (.label "x"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
+    let xs : Symbol := { name := "x", binding := .local, type := .tlsObject, definition := some (.atLabel (.bytes 8) 3) }
+    ({ base with sections := base.sections ++ [tdata], symbols := base.symbols ++ [xs] } : Program x86_64)
+  expect "a %gs:x@dtpoff operand: the program is refused"
+    ((match check { codeModel := .pic } dtp with | .ok _ => true | .error _ => false) &&
+      refusesAll dtp && sameFor { codeModel := .pic } dtp)
   -- Codex round 4: a data word whose addend points from `.rodata` back into `.text`.
   let slot := fun (k : Int64) => [Item.kraken (A := x86_64) (.label ".Lslot"),
     .kraken (.word 8 (ConstExpr.sub (.label ".Lslot") (.int64 k))), .kraken (.word 8 (ConstExpr.int64 0))]
