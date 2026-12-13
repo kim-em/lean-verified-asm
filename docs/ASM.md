@@ -1661,15 +1661,19 @@ generic, against a written-out table of the 14 C11 allows, the opt-in inline 16-
 and 24 bytes, checked by `Program.check`, `checkCodeModel .pie` and `checkInstr [cx16]`,
 assembled with `as --fatal-warnings`): each function single-threaded against C (at 16 bytes,
 fetch_add and fetch_sub across a carry and a borrow; a load must leave the object unchanged, a
-successful CAS the expected slot), then four pthreads racing on one object (counters,
-per-thread bits with concurrent toggling of others, exchange conservation with unique values
-at every size and for the generic calls, CAS-loop counters, torn-value checks for loads and
+successful CAS the expected slot, a generic call its input buffer), then four pthreads racing
+on one object (counters, per-thread bits with concurrent toggling of others, exchange with
+unique IDs at every size and for the generic calls, checked by occurrence counts: every ID put
+in, and the initial one, is taken out or left in the object exactly once, with fewer exchanges
+at 1 byte so the IDs fit; the generic object's every word checked after the join, CAS-loop counters, torn-value checks for loads and
 stores from an object seeded with a valid value, libatomic counters with C's generic CAS
 racing; every load order C11 allows under contention), and the store-buffering litmus test,
 which must never give `r0 = r1 = 0` with seq_cst stores or with the seq_cst fence. Its control,
 relaxed stores without a fence, must give `r0 = r1 = 0` at least 10 times (the rounds are
-quadrupled until it does, up to about 20 million, and the run is otherwise inconclusive, a
-failure), and the checked runs use the control's number of rounds. At 16 bytes
+quadrupled until it does, each run at most about 20 million rounds, and the run is otherwise
+inconclusive, a failure), and the checked runs use the control's number of rounds. With fewer
+than two CPUs available (`sched_getaffinity`) the litmus test is skipped and says so;
+`compare.sh`'s check that the seq_cst fence is `mfence` remains. At 16 bytes
 the libatomic functions race with C's 16-byte atomics and the inline ones only with each other.
 Every thread has its own generator and counters, merged after the join.
 

@@ -9,9 +9,11 @@
  *   add/sub: the final count; fetch_add's results increase in each thread;
  *   and/or/xor/nand: each thread owns bits, C toggles other bits concurrently (a lost update
  *     loses C's toggles); fetch results show the thread's own bits;
- *   exchange: the values taken out are the values put in (sum modulo 2^bits), at every size and
- *     for the generic calls (each value put in unique, so an exchange that returns one old
- *     value to two writers is caught);
+ *   exchange: every thread puts in unique IDs; the IDs taken out and the one left in the
+ *     object must be the IDs put in and the initial one, each exactly once (occurrence counts,
+ *     so an ID returned twice or lost is caught), at every size (at 1 byte with fewer
+ *     exchanges, so the IDs fit) and for the generic calls, whose input buffer must also be
+ *     left unchanged;
  *   compare-exchange: a CAS-loop counter (at 16 bytes in both halves, with C's fetch_add
  *     racing); load/store: writers store values whose halves are complements, readers never
  *     see a torn one (the object starts with such a value, so zero is torn too); a load must
@@ -19,7 +21,7 @@
  *   seq_cst: the store-buffering litmus test (x = 1; r0 = y || y = 1; r1 = x) never gives
  *     r0 = r1 = 0 with seq_cst stores, nor with relaxed stores and the seq_cst fence; the
  *     unfenced relaxed control must give it (or the run is inconclusive, a failure), and the
- *     checked runs use as many rounds as the control needed.
+ *     checked runs use as many rounds as the control needed; skipped with fewer than 2 CPUs.
  * 16 bytes: the libatomic functions (lib = 2, the default) race with C's 16-byte atomics (which
  * also call libatomic); the opt-in inline cmpxchg16b functions (lib = 0) race only with each
  * other: they are atomic only against other cmpxchg16b accesses (docs/ASM.md, "Atomics"), and
@@ -31,7 +33,9 @@
  *
  * Usage: atomics_test ITERS
  */
+#define _GNU_SOURCE
 #include <pthread.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -121,7 +125,6 @@ static uint64_t apply(int op, uint64_t old, uint64_t v, int n) {
 
 /* The object, with guard bytes after it. */
 static _Alignas(64) unsigned char obj[64];
-static _Alignas(64) unsigned char obj2[64];
 
 /* ---- Single-threaded checks ---- */
 static void seq_narrow(const struct lxa_fn *f) {
@@ -237,9 +240,10 @@ static void seq_wide(const struct lxa_fn *f) {
 /* libatomic functions: objects of n bytes (16 or 24), passed by address. */
 static void seq_lib(const struct lxa_fn *f) {
   int n = f->size;
-  unsigned char a[24], v[24], r[24], e[24], got[24];
+  unsigned char a[24], v[24], v0[24], r[24], e[24], got[24];
   for (int i = 0; i < 16; i++) {
     for (int j = 0; j < n; j++) { a[j] = rnd(); v[j] = rnd(); }
+    memcpy(v0, v, n); /* the reference: the input before the call */
     memcpy(obj, a, n);
     switch (f->kind) {
     case K_LOAD:
@@ -249,11 +253,13 @@ static void seq_lib(const struct lxa_fn *f) {
       break;
     case K_STORE:
       ((void (*)(void *, void *))f->fn)(obj, v);
-      CHECK(!memcmp(obj, v, n), "%s: store", f->name);
+      CHECK(!memcmp(obj, v0, n), "%s: store", f->name);
+      CHECK(!memcmp(v, v0, n), "%s: the store changed its input buffer", f->name);
       break;
     case K_XCHG:
       ((void (*)(void *, void *, void *))f->fn)(obj, v, r);
-      CHECK(!memcmp(r, a, n) && !memcmp(obj, v, n), "%s: exchange", f->name);
+      CHECK(!memcmp(r, a, n) && !memcmp(obj, v0, n), "%s: exchange", f->name);
+      CHECK(!memcmp(v, v0, n), "%s: the exchange changed its input buffer", f->name);
       break;
     case K_CAS: {
       unsigned char e0[24];
@@ -262,8 +268,9 @@ static void seq_lib(const struct lxa_fn *f) {
       bool match = !memcmp(e, a, n);
       bool ok = ((bool (*)(void *, void *, void *))f->fn)(obj, e, v);
       memcpy(got, obj, n);
-      if (match) CHECK(ok && !memcmp(got, v, n) && !memcmp(e, e0, n), "%s: cas success", f->name);
+      if (match) CHECK(ok && !memcmp(got, v0, n) && !memcmp(e, e0, n), "%s: cas success", f->name);
       else CHECK(!ok && !memcmp(got, a, n) && !memcmp(e, a, n), "%s: cas failure", f->name);
+      CHECK(!memcmp(v, v0, n), "%s: the cas changed its desired-value buffer", f->name);
       break;
     }
     }
@@ -274,12 +281,33 @@ static void seq_lib(const struct lxa_fn *f) {
 static const struct lxa_fn *cur;
 static pthread_barrier_t bar;
 
+/* Exchange races: thread t puts in the IDs xid(t, i) = t * xn + i + 1 (i < xn exchanges per
+   thread), the object starts with ID 0, and every ID taken out is recorded (xtaken). After the
+   join every ID 0 .. NT * xn must occur exactly once among the IDs taken out and the final
+   object's: occurrence counts, not a checksum, so an ID returned twice and another lost are
+   caught. */
+static long xn;
+static uint64_t *xtaken; /* NT * iters entries, thread t's from t * xn */
+static uint64_t xid(int t, long i) { return (uint64_t)t * xn + i + 1; }
+static void xcheck(const char *name, uint64_t final) {
+  long total = NT * xn + 1, bad = 0;
+  unsigned *cnt = calloc(total, sizeof *cnt);
+  for (long k = 0; k < NT * xn; k++) {
+    if (xtaken[k] < (uint64_t)total) cnt[xtaken[k]]++; else bad++;
+  }
+  if (final < (uint64_t)total) cnt[final]++; else bad++;
+  for (long k = 0; k < total; k++) if (cnt[k] != 1) bad++;
+  CHECK(bad == 0, "%s: exchange: %ld IDs not taken out exactly once (or out of range)", name, bad);
+  free(cnt);
+}
+
 static void *race_narrow(void *arg) {
   int t = (int)(long)arg, n = cur->size;
   uint64_t m = mask(n), own = 1ull << t, oth = 1ull << (t + NT);
   uint64_t last = 0;
   pthread_barrier_wait(&bar);
   for (long i = 0; i < iters; i++) {
+    if (cur->kind == K_XCHG && i >= xn) break;
     switch (cur->kind) {
     case K_RMW:
     case K_FETCH: {
@@ -304,12 +332,9 @@ static void *race_narrow(void *arg) {
       if (cur->op != O_ADD && cur->op != O_SUB) c_xor(n, obj, oth);
       break;
     }
-    case K_XCHG: {
-      uint64_t v = ((uint64_t)t * iters + i + 1) & m;
-      uint64_t old = DISPATCH(ret, n, cur, obj, v) & m;
-      __atomic_fetch_add((uint64_t *)obj2 + t, v - old, __ATOMIC_RELAXED);
+    case K_XCHG:
+      xtaken[t * xn + i] = DISPATCH(ret, n, cur, obj, xid(t, i)) & m;
       break;
-    }
     case K_CAS: {
       uint64_t e = c_load(n, obj), d;
       do d = (e + 1) & m; while (!DISPATCH(cas, n, cur, obj, &e, d));
@@ -379,8 +404,9 @@ static void conc_narrow(const struct lxa_fn *f) {
   uint64_t m = mask(n), total = ((uint64_t)NT * iters) & m;
   uint64_t lowbits = (1ull << NT) - 1, hibits = lowbits << NT, par = (iters & 1) ? hibits : 0;
   memset(obj, 0, sizeof obj);
-  memset(obj2, 0, sizeof obj2);
   torn = 0;
+  /* exchange: the NT * xn + 1 IDs must fit in n bytes (at 1 byte, 63 exchanges per thread) */
+  xn = iters < (long)(m / NT) ? iters : (long)(m / NT);
   if (f->kind == K_FETCH || f->kind == K_RMW) {
     if (f->op == O_SUB) c_store(n, obj, total);
     if (f->op == O_AND) c_store(n, obj, lowbits);
@@ -403,13 +429,9 @@ static void conc_narrow(const struct lxa_fn *f) {
     }
     CHECK(got == want, "%s: concurrent final %llx, expected %llx", f->name, (unsigned long long)got, (unsigned long long)want);
     break;
-  case K_XCHG: {
-    uint64_t sum = 0;
-    for (int t = 0; t < NT; t++) sum += ((uint64_t *)obj2)[t];
-    /* sum of (put in - taken out) = final - initial */
-    CHECK((sum & m) == got, "%s: exchange lost values", f->name);
+  case K_XCHG:
+    xcheck(f->name, got);
     break;
-  }
   case K_CAS:
     CHECK(got == total, "%s: CAS counter %llx, expected %llx", f->name, (unsigned long long)got, (unsigned long long)total);
     break;
@@ -438,8 +460,6 @@ static const struct lxa_fn *find(int kind, int size, int ord, int lib);
 static const struct lxa_fn *find_op(int kind, int size, int ord, int lib, int op);
 
 static const u128 ONE = ((u128)1 << 64) | 1;
-/* Per-thread sums of (put in - taken out) of the exchange races, read after the join. */
-static u128 xsum[NT];
 /* The counters start just below a carry out of the low half. */
 static u128 w_init(void) { return ((u128)7 << 64) | (~0ull - 2 * NT); }
 
@@ -478,12 +498,11 @@ static void *race_wide(void *arg) {
       break;
     }
     case K_XCHG: {
-      /* every thread exchanges a unique value; the sum of (put in - taken out) is checked */
-      uint64_t x = (uint64_t)t * iters + i + 1;
-      u128 v = ((u128)~x << 64) | x;
-      u128 old = ((rmw16_t)cur->fn)(p, v);
+      /* every thread exchanges unique IDs (xcheck), in the low half */
+      uint64_t x = xid(t, i);
+      u128 old = ((rmw16_t)cur->fn)(p, ((u128)~x << 64) | x);
       if ((uint64_t)(old >> 64) != ~(uint64_t)old) torn++;
-      xsum[t] += v - old;
+      xtaken[t * xn + i] = (uint64_t)old;
       break;
     }
     case K_STORE:
@@ -525,7 +544,7 @@ static void conc_wide(const struct lxa_fn *f) {
   if (f->kind == K_FETCH && f->op == O_AND) init = ownbits;
   /* load/store/exchange: a valid value (complementary halves, x = 0), so a zero is torn */
   if (f->kind == K_LOAD || f->kind == K_STORE || f->kind == K_XCHG) init = (u128)~0ull << 64;
-  memset(xsum, 0, sizeof xsum);
+  xn = iters;
   memset(obj, 0, sizeof obj);
   memcpy(obj, &init, 16);
   torn = 0;
@@ -549,9 +568,8 @@ static void conc_wide(const struct lxa_fn *f) {
   } else {
     CHECK(torn == 0, "%s: %ld torn values", f->name, torn);
     if (f->kind == K_XCHG) {
-      u128 sum = 0;
-      for (int t = 0; t < NT; t++) sum += xsum[t];
-      CHECK(sum == got - init, "%s: exchange lost or duplicated values", f->name);
+      CHECK((uint64_t)(got >> 64) == ~(uint64_t)got, "%s: the final object is torn", f->name);
+      xcheck(f->name, (uint64_t)got);
     }
   }
 }
@@ -572,13 +590,16 @@ static void *race_lib(void *arg) {
                                 : __atomic_compare_exchange((u128 *)obj, (u128 *)&e, (u128 *)&d, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
                     : !((bool (*)(void *, void *, void *))cur->fn)(obj, &e, &d));
     } else if (cur->kind == K_XCHG) {
-      /* every thread exchanges a unique value; the sum of (put in - taken out) is checked */
-      uint64_t x = (uint64_t)t * iters + i + 1;
+      /* every thread exchanges unique IDs (xcheck) in the first word, the others ID + k; the
+         input buffer must come back unchanged */
+      uint64_t x = xid(t, i);
       for (int k = 0; k < nw; k++) d.w[k] = x + k;
       ((void (*)(void *, void *, void *))cur->fn)(obj, &d, &e);
+      for (int k = 0; k < nw; k++)
+        if (d.w[k] != x + k) { FAIL("%s: the exchange changed its input buffer", cur->name); break; }
       for (int k = 1; k < nw; k++)
         if (e.w[k] != e.w[0] + k) { torn++; break; }
-      xsum[t] += d.w[0] - e.w[0];
+      xtaken[t * xn + i] = e.w[0];
     } else {
       if (t & 1) {
         uint64_t x = rnd();
@@ -599,7 +620,7 @@ static void conc_lib(const struct lxa_fn *f) {
   memset(obj, 0, sizeof obj);
   for (int k = 0; k < f->size / 8; k++) ((uint64_t *)obj)[k] = k;
   torn = 0;
-  memset(xsum, 0, sizeof xsum);
+  xn = iters;
   cur = f;
   l_load = find(K_LOAD, f->size, 5, 1);
   l_store = find(K_STORE, f->size, 5, 1);
@@ -609,12 +630,12 @@ static void conc_lib(const struct lxa_fn *f) {
       CHECK(((uint64_t *)obj)[k] == (uint64_t)NT * iters + k, "%s: libatomic counter word %d", f->name, k);
   } else {
     CHECK(torn == 0, "%s: %ld torn values", f->name, torn);
-    if (f->kind == K_XCHG) {
-      uint64_t sum = 0;
-      for (int t = 0; t < NT; t++) sum += (uint64_t)xsum[t];
-      /* the first word started at 0 */
-      CHECK(sum == ((uint64_t *)obj)[0], "%s: exchange lost or duplicated values", f->name);
+    if (f->kind != K_CAS) {
+      const uint64_t *w = (const uint64_t *)obj;
+      for (int k = 1; k < f->size / 8; k++)
+        CHECK(w[k] == w[0] + k, "%s: the final object is torn (word %d)", f->name, k);
     }
+    if (f->kind == K_XCHG) xcheck(f->name, ((uint64_t *)obj)[0]);
   }
 }
 
@@ -675,6 +696,8 @@ static const struct lxa_fn *find(int kind, int size, int ord, int lib) {
 int main(int argc, char **argv) {
   iters = argc > 1 ? atol(argv[1]) : 2000;
   if (iters % 2 == 0) iters++;
+  xtaken = malloc(sizeof *xtaken * NT * iters);
+  if (!xtaken) { fprintf(stderr, "out of memory\n"); return 2; }
   for (int i = 0; i < LXA_NFNS; i++) {
     const struct lxa_fn *f = &lxa_fns[i];
     if (f->kind == K_FENCE) { ((void (*)(void))f->fn)(); continue; }
@@ -693,16 +716,24 @@ int main(int argc, char **argv) {
      outcome r0 = r1 = 0 at least SB_WANT times: otherwise the run could not tell a missing
      fence from a working one. It is retried with 4 times the rounds, up to SB_MAX, and then
      reported as inconclusive (a failure). The seq_cst and fenced runs, which must never show
-     it, then use the rounds the control needed. */
+     it, then use the rounds the control needed. Every run, the first and each retry, is at
+     most SB_MAX rounds. The outcome needs two CPUs: with fewer available (sched_getaffinity)
+     the litmus test is skipped, not failed; compare.sh's check that the seq_cst fence is
+     `mfence` remains. */
   enum { SB_WANT = 10 };
   const long SB_MIN = 20000, SB_MAX = 20480000;
   long relaxed0 = 0, sb_used = 0;
-  for (int n = 1; n <= 8; n *= 2) {
+  cpu_set_t cpus;
+  int ncpu = sched_getaffinity(0, sizeof cpus, &cpus) == 0 ? CPU_COUNT(&cpus) : 0;
+  bool sb_run = ncpu >= 2;
+  if (!sb_run) printf("store-buffering litmus: skipped (needs 2 CPUs)\n");
+  for (int n = 1; sb_run && n <= 8; n *= 2) {
     long rounds = iters > SB_MIN ? iters : SB_MIN, c;
+    if (rounds > SB_MAX) rounds = SB_MAX;
     for (;;) {
       c = store_buffering(find(K_STORE, n, 0, 0), find(K_LOAD, n, 0, 0), NULL, rounds);
       if (c >= SB_WANT || rounds >= SB_MAX) break;
-      rounds *= 4;
+      rounds = rounds > SB_MAX / 4 ? SB_MAX : rounds * 4;
     }
     relaxed0 += c;
     sb_used = rounds > sb_used ? rounds : sb_used;
