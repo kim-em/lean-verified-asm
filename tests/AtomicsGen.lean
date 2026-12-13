@@ -7,6 +7,7 @@ import LeanX86Asm.Atomic.Lib
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Check
 import LeanX86Asm.Interface
+import ElfOut
 
 /-!
 # The atomics harness generator
@@ -362,7 +363,7 @@ def main (args : List String) : IO UInt32 := do
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
   -- Under `LXA_PEEPHOLE`, through the checked peephole pass (`check` for the same target).
-  IO.FS.writeFile (out ++ "/atomics.s") (← peepholeChecked { codeModel := cm, features := [.cx16] } p).print
+  ElfOut.writeProgram (out ++ "/atomics") (← peepholeChecked { codeModel := cm, features := [.cx16] } p)
   IO.FS.writeFile (out ++ "/atomics_table.h") hdr
   return 0
 

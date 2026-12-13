@@ -22,10 +22,13 @@
 #   ldonly: gen_ld.o (local-dynamic accessors only, each with a self-move the peephole pass
 #           deletes under LXA_PEEPHOLE, which tls-gen checks) as libld.so, dlopen'ed by a PIE.
 # Each runs with lazy and eager binding; see main.c for the checks. Then tests/tls/bytes.sh.
+# Under LXA_EMIT=obj (tests/elf/run.sh) the direct objects are linked instead of `as`'s, and
+# compared with them.
 #
 # Usage: tests/tls/run.sh [REPEAT]   (run every executable REPEAT times; default 1)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tests/elf/lib.sh
 repeat=${1:-1}
 root=$PWD
 lake build tls-gen >/dev/null
@@ -66,7 +69,7 @@ acc() {
     echo "ACC(\"$s\", \"$a\", $(init "$s"))"
   done
 }
-for cm in nonpic pie pic dyn ld; do as --fatal-warnings "gen_$cm.s" -o "gen_$cm.o"; done
+for cm in nonpic pie pic dyn ld; do lxa_as "gen_$cm.s" "gen_$cm.o"; done
 # each accessor's relocations (type and target, counted) against the model listed for it
 python3 - models.txt <<'PY'
 import re, subprocess, sys
@@ -134,5 +137,6 @@ for e in nonpic pie lib dlopen picexe ldonly; do
 done
 [ $fail -eq 0 ] || exit 1
 echo "tls: ok ($n runs, $checks checks, of 6 executables: nonpic, pie, libgen.so linked, libdyn.so dlopen'ed, gen_pic.o in a PIE, libld.so dlopen'ed)"
+lxa_compare "$tmp"
 cd "$root"
 tests/tls/bytes.sh

@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import JumpSample
+import ElfOut
 import LeanX86Asm.Program.Check
 import LeanX86Asm.Link.Relocs
 import LeanX86Asm.Interface
@@ -193,7 +194,7 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"FAIL {name}: check rejects it: {(es.toList.take 3).map toString}"
           bad := true
           pure p
-      IO.FS.writeFile s!"{dir}/{name}.s" (out.print { cet := cet != .off })
+      ElfOut.writeProgram s!"{dir}/{name}" out { cet := cet != .off } (keepLocals := true)
   IO.FS.writeFile s!"{dir}/sw-harness.c" (switchHarness sws)
   IO.FS.writeFile s!"{dir}/sw-tables.txt" <| String.join <|
     sws.zipIdx.map fun (sw, k) => s!"{tableLabel k} {sw.cases.length}\n"
@@ -212,7 +213,8 @@ def main (args : List String) : IO UInt32 := do
     unless nx == nz do
       IO.eprintln s!"FAIL pool: {nx} xorps for {nz} loads of +0.0"
       bad := true
-    IO.FS.writeFile s!"{dir}/pool{if cet then "-cet" else ""}.s" ((← peepholeChecked { cet } p).print { cet })
+    ElfOut.writeProgram s!"{dir}/pool{if cet then "-cet" else ""}" (← peepholeChecked { cet } p) { cet }
+      (keepLocals := true)
   IO.FS.writeFile s!"{dir}/pool-harness.c" (poolHarness loads)
   -- The switch and pool samples name their code labels in tables, so the pass refuses them;
   -- this CET sample has no table: an exported helper `jh_helper(a, b) = a + b` with a self-move,
@@ -252,7 +254,7 @@ def main (args : List String) : IO UInt32 := do
       if !cfg.abiFlags && (lea || !movAdd) then
         IO.eprintln s!"FAIL helper: peephole changed mov; add without abiFlags:\n{txt}"
         bad := true
-    IO.FS.writeFile s!"{dir}/helper.s" (out.program.print { cet := true })
+    ElfOut.writeProgram s!"{dir}/helper" out.program { cet := true } (keepLocals := true)
   IO.FS.writeFile s!"{dir}/helper-harness.c" helperHarness
   let pool := poolOf loads
   let n4 := (pool.consts.filter (·.size == 4)).length

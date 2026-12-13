@@ -432,3 +432,8 @@ P8. **Code is not in data memory.** Instructions are fetched from the program by
     whose pointer values differ (a code pointer to code the pass moved); that case is argued
     informally. Candidate: an option to place a layout's encoding in `dmem`
     (read-only), with the encoder's bytes, and P6's memory relation for return addresses.
+
+## Kraken gaps found by milestone 12
+
+None. The object writer (`LeanX86Asm.Elf`) uses Kraken's AST, through this repository's
+encoder, and Kraken's AT&T printer for error messages only. It needs no Kraken semantics.

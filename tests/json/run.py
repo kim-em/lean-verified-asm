@@ -11,10 +11,13 @@
    the output with `as --fatal-warnings`, and does the case's extra checks: `run` (link with
    GCC, run, compare stdout), `lines` (the DWARF line table maps every instruction after a
    `.loc` to that file's full path, line and column), `ibt` (the IBT property note), `shstk` /
-   `noshstk` (the x86 feature property declares SHSTK, or does not).
+   `noshstk` (the x86 feature property declares SHSTK, or does not). It also writes the
+   object directly (`--emit=obj`, twice: deterministic), compares it with `as`'s object
+   (`tests/elf/compare.py`), and does the same checks and run on it.
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
-   and runs the CLI on those that should pass `check`, assembling and comparing repeat runs.
-4. Output failures: writing to `/dev/full` (the flush fails) and past a file-size limit with
+   and runs the CLI on those that should pass `check`, assembling and comparing repeat runs
+   (and the direct object, as in 2).
+4. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
    `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
    the process with `SIGXFSZ`; that is not tested.)
 
@@ -33,6 +36,8 @@ CLI = os.path.join(ROOT, ".lake", "build", "bin", "lean-x86asm")
 # `LXA_PEEPHOLE=1`: every case and generated program again with `--peephole` (PLAN, Testing 5).
 EXTRA = ["--peephole"] if os.environ.get("LXA_PEEPHOLE") == "1" else []
 GEN = os.path.join(ROOT, ".lake", "build", "bin", "json-gen")
+COMPARE = os.path.join(ROOT, "tests", "elf", "compare.py")
+STATS = os.environ.get("LXA_STATS")
 
 failures = []
 
@@ -273,31 +278,46 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
     a = run(["as", "--fatal-warnings", "-o", obj, out])
     if a.returncode != 0:
         return fail(f"{name}: as failed: {a.stderr.strip()}")
-    for c in case.get("checks", []):
-        with open(path) as f:
-            doc = load_exact(f)
-        if c == "lines":
-            err = check_lines(tmp, obj, doc)
-        elif c == "ibt":
-            err = check_ibt(obj)
-        elif c in ("shstk", "noshstk"):
-            err = check_shstk(obj, c == "shstk")
-        else:
-            err = f"unknown check {c!r}"
-        if err:
-            fail(f"{name}: {c}: {err}")
-    if "rodata" in case:
-        err = check_rodata(tmp, obj, case["rodata"])
-        if err:
-            fail(f"{name}: {err}")
-    if "run" in case:
-        exe = out[:-2] + ".exe"
-        l = run(["gcc"] + case["run"].get("link", []) + ["-o", exe, obj])
-        if l.returncode != 0:
-            return fail(f"{name}: link failed: {l.stderr.strip()}")
-        x = run([exe])
-        if x.returncode != 0 or x.stdout != case["run"]["stdout"]:
-            fail(f"{name}: ran with exit {x.returncode}, stdout {x.stdout!r}")
+    # The direct object (`--emit=obj`): deterministic, and equal to `as`'s after normalisation
+    # (tests/elf/compare.py); the checks and the run below apply to both objects.
+    direct = out[:-2] + ".lxa.o"
+    d1 = run([CLI, path, "-o", direct, "--emit=obj"] + flags)
+    d2 = run([CLI, path, "-o", direct + ".again", "--emit=obj"] + flags)
+    if d1.returncode != 0:
+        return fail(f"{name}: --emit=obj: exit {d1.returncode}: {d1.stderr.strip()[:300]}")
+    if d2.returncode != 0 or open(direct, "rb").read() != open(direct + ".again", "rb").read():
+        return fail(f"{name}: --emit=obj: a second run gave a different object")
+    c = run([sys.executable, COMPARE, "--quiet"] + (["--stats", STATS] if STATS else [])
+            + [obj, direct])
+    if c.returncode != 0:
+        return fail(f"{name}: --emit=obj differs from as: {c.stdout.strip()[:600]}")
+    for o in (obj, direct):
+        for c in case.get("checks", []):
+            with open(path) as f:
+                doc = load_exact(f)
+            if c == "lines":
+                err = check_lines(tmp, o, doc)
+            elif c == "ibt":
+                err = check_ibt(o)
+            elif c in ("shstk", "noshstk"):
+                err = check_shstk(o, c == "shstk")
+            else:
+                err = f"unknown check {c!r}"
+            if err:
+                fail(f"{name}: {c} ({os.path.basename(o)}): {err}")
+        if "rodata" in case:
+            err = check_rodata(tmp, o, case["rodata"])
+            if err:
+                fail(f"{name}: {os.path.basename(o)}: {err}")
+        if "run" in case:
+            exe = o + ".exe"
+            l = run(["gcc"] + case["run"].get("link", []) + ["-o", exe, o])
+            if l.returncode != 0:
+                return fail(f"{name}: link failed ({os.path.basename(o)}): {l.stderr.strip()}")
+            x = run([exe])
+            if x.returncode != 0 or x.stdout != case["run"]["stdout"]:
+                fail(f"{name}: {os.path.basename(o)} ran with exit {x.returncode}, "
+                     f"stdout {x.stdout!r}")
 
 
 def write_failures(tmp):
@@ -308,6 +328,9 @@ def write_failures(tmp):
     r = run([CLI, src, "-o", "/dev/full"])
     if r.returncode != 5:
         fail(f"/dev/full: exit {r.returncode}, expected 5: {r.stderr.strip()}")
+    r = run([CLI, src, "-o", "/dev/full", "--emit=obj"])
+    if r.returncode != 5:
+        fail(f"/dev/full, --emit=obj: exit {r.returncode}, expected 5: {r.stderr.strip()}")
     out = os.path.join(tmp, "limited.s")
 
     def limit():

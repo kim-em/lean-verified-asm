@@ -94,11 +94,69 @@
     stop site (the plan's block mapping). Every program harness and the JSON/CLI test again
     through the checked entry point `peephole` (CI step "Harnesses with --peephole";
     `LXA_PEEPHOLE=1`, `noabi` for the blocks harness, whose contract keeps the flags across a
-    call of a global function); the jump harness's CET helper sample must be changed by
+    call of a global function), the linking harnesses on the object path
+    (`tests/elf/run.sh quick`: the direct objects of the optimised programs linked, run and
+    compared with `as`'s); the jump harness's CET helper sample must be changed by
     `peephole`, catching a silent no-op, and is linked (CET, every code model) and run.
   - **Not done:** rewriting `movl %r32, %r32` after anything but the previous instruction;
     windows across `.loc`/`.cfi` (refused by design); optimising any program with a jump table or
     address-taken code (the whole program is refused, by design).
+- **Milestone 12: direct ELF object output** (branch `m12-elf`; `docs/ASM.md`, "Direct ELF
+  output"; no Kraken gaps found):
+  - **Writer:** `Program.encodeObject` (`LeanX86Asm.Elf.Object`, with `Elf.Bytes`,
+    `Elf.Format` and `Elf.Dwarf`), `LeanX86Asm.encodeObject`/`emitObject` for checked
+    programs, and `lean-x86asm --emit=obj`. It writes an ELF64 x86-64 relocatable object:
+    - sections, including custom, TLS and mergeable ones, `.note.GNU-stack` and the CET
+      property note;
+    - the symbol and string tables, with binding, visibility, type, size and local commons;
+    - RELA relocations of every kind the encoder and the data words produce, with GOT, PLT
+      and TLS;
+    - branch relaxation, alignment, `.eh_frame` (several CIEs, as `as` folds them) and the
+      DWARF 3 line table, compilation unit and address ranges.
+  - **Tested (PLAN.md Testing item 8):** `tests/elf/compare.py` compares each direct object
+    with `as`'s object for the printed source, through `readelf`/`objdump`:
+    - every test program of every harness, and the quick and large data oracle (which also
+      checks both objects against its model);
+    - the JSON fixtures and generated programs (`--emit=obj`, deterministic; the line, IBT
+      and SHSTK checks; the `run` links);
+    - CI runs `tests/elf/run.sh quick`: every linking harness (atomics and TLS included) under
+      `LXA_EMIT=obj`, linking and running the direct objects, unwinding included. The nightly
+      job runs it in `long` mode.
+
+    `tests/elf/selftest.py` checks that the comparator tells apart objects that link
+    differently: RELA linkage, GOT targets (local and section symbols), DWARF relocations,
+    the CET note flags, the CIE pointer encoding, section order, and line rows that no
+    longer link to their code (a row moved before its `DW_LNE_set_address`, relocations
+    dropped), exact section names, every relocation at the unit header's abbreviation-table
+    offset (64-bit DWARF included), and the `--pairs` input checks. It also checks that
+    equivalent line tables compare equal, DWARF 5 included. `tests/elf/dispsweep.sh` checks
+    that on every memory operand form at the displacement-width and narrowing boundaries the
+    writer matches `as` byte for byte or refuses, and refuses only where `as`'s length
+    differs.
+
+    With `as` 2.41 every compared section is byte-identical, `.eh_frame`, `.debug_line` and
+    `.debug_aranges` included. Relocation lists match in order, and so do the section
+    headers.
+  - **Proved:** only the LEB128 round trips (`Elf.ulebDecode_uleb`, `Elf.slebDecode_sleb`).
+    The writer has no correctness theorem; PLAN.md asks for none, since ELF loading is
+    covered by the loader assumptions and by tests.
+  - **Differences from `as`** (inside the normalisation):
+    - the order of the local symbols in `.symtab`;
+    - no `DW_TAG_subprogram` DIEs, which `as` 2.41 adds;
+    - the producer string, and `DW_AT_comp_dir` only when given (the CLI gives its working
+      directory);
+    - no `x86 ISA used` property note;
+    - branch sizes in rare layouts dense with relaxable branches and alignments (12 of 4100
+      random programs differ in one branch, in either direction; both layouts are valid and
+      mean the same, since every value that depends on bytes across a relaxable branch, or
+      an alignment after one, is refused with a pointer to the `as` path. The exception is
+      relative jump-table entries in `Jump.table`'s exact form, read as `case - .Ltab`. Their
+      values may differ from `as`'s, which is sound only because code addresses are never
+      observed as numbers, the peephole pass's precondition; docs/ASM.md, "Known
+      differences").
+  - **Not covered:** the encoding oracle's single-instruction cases are compared with `as` by
+    that oracle, not through objects. `as` stays the default path (`--emit=asm`).
+
 - **Milestone 11: dynamic stack, CET and the stack protector** (branch `m11-hardening`;
   `docs/FRAMES.md`, `docs/ASM.md` "Hardening", "The dynamic area", "The stack protector";
   Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 11"):
@@ -273,8 +331,9 @@
     `branchRange`, `landingPads`, `namedCodeAddresses`, `check_ok_iff`.
   - **CLI** `lean-x86asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
     [--stack-protector] [--peephole] [--emit=asm|obj]`: the whole pipeline; documented exit
-    codes 0–5; `--emit=obj` gives "not yet supported" (exit 2; `--peephole` runs the peephole
-    pass since milestone 9, `--stack-protector` the protector check since milestone 11). The output is written only after `check` passes, flushed explicitly, every
+    codes 0–5; no option gives "not yet supported" any more (exit 2 is kept for options to
+    come; `--peephole` landed in milestone 9, `--stack-protector` in milestone 11 and
+    `--emit=obj` in milestone 12). The output is written only after `check` passes, flushed explicitly, every
     write and the flush checked; a failure is exit 5, and the output may then be partial.
   - **Tests:** `tests/json/run.py` (CI): schema validation, with exact numbers, of 11 valid and
     43 invalid fixtures (each invalid one with its expected exit code and error, from the
@@ -710,6 +769,10 @@ Notes for consumers:
   functions) is not covered yet. Both the classifier and the frame emitter are now on this
   branch; wiring the frame emitter into the calls harness is still to do.
 
+- **Objects without `as`:** `lean-x86asm input.json -o out.o --emit=obj` (or
+  `LeanX86Asm.emitObject`/`encodeObject`) writes the relocatable object directly. It links like
+  `as`'s object for the same source (`docs/ASM.md`, "Direct ELF output"). Pass `compDir` from
+  Lean to record a compilation directory in the line information.
 - **Targeting the library from another language**: write the JSON format (`docs/ASM.md`,
   "JSON"; `schema/program.schema.json`; `tests/json/valid/hello.json` is a complete example)
   and run `lean-x86asm input.json -o out.s` with the target's flags; exit code 4 lists every

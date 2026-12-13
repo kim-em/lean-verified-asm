@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import LeanX86Asm.Call.Varargs
+import ElfOut
 import Kraken.X64.PrintATT
 import LeanX86Asm.Interface
 
@@ -594,7 +595,7 @@ def r64 (r : Reg64) : Reg .W64 := .low r .W64
 
 /-- The assembly of variadic function `vfun{k}`: frame, save area at `-176(%rbp)`, two
 `va_list`s at `-200(%rbp)` and `-224(%rbp)`, the hidden return pointer saved at `-232(%rbp)`. -/
-def vfunBody (mutated : Bool) (k : Nat) (g : GSig) : Program :=
+def vfunItems (mutated : Bool) (k : Nat) (g : GSig) : List (LeanX86Asm.Item LeanX86Asm.x86_64) :=
   let st := Start.ofSignature g.sig
   let st := if mutated then { st with gpOffset := st.gpOffset + 8 } else st
   let sret := (classify g.sig).sret
@@ -618,12 +619,7 @@ def vfunBody (mutated : Bool) (k : Nat) (g : GSig) : Program :=
     (if sret then [ins (.regular .W64 .W64 (.mov (.reg (r64 .rax)) (.mem (rbp.at (-232)))) false)]
       else []) ++
     [ins (.regular .W64 .W64 .leave false), ins (.regular .W64 .W64 .ret false)]
-  body
-
-/-- The text of `vfun{k}` with the given body. -/
-def vfunAsm (k : Nat) (body : Program) : String :=
-  let text := Kraken.X64.toATT body
-  s!"\t.globl vfun{k}\n\t.type vfun{k}, @function\n{text}\n"
+  body.map .kraken
 
 def emitVarargs (k : Nat) (g : GSig) : String := Id.run do
   let test := s!"va{k}"
@@ -738,20 +734,26 @@ def main (args : List String) : IO UInt32 := do
     file := file + 1
     i := i + chunkSize
   -- varargs
-  let mut asm := "\t.text\n"
+  let mut items : List (LeanX86Asm.Item LeanX86Asm.x86_64) := []
+  let mut syms : List LeanX86Asm.Symbol := []
   let mut vbody := header ++ defs
   for (g, k) in vsigs.zipIdx do
     -- Under `LXA_PEEPHOLE`, the peephole pass on the function, through `check` and `peephole`.
-    let body := (← LeanX86Asm.peepholeItems {} s!"vfun{k}"
-      ((vfunBody mutated k g).map .kraken)).filterMap fun
-        | .kraken d => some d
-        | _ => none
-    asm := asm ++ vfunAsm k body
+    items := items ++ (← LeanX86Asm.peepholeItems {} s!"vfun{k}" (vfunItems mutated k g)) ++
+      [LeanX86Asm.Item.label s!".Lvfe{k}"]
+    syms := syms ++ [{ name := s!"vfun{k}", type := .function,
+                       definition := some (.atLabel (.untilLabel s!".Lvfe{k}")) },
+                     { name := s!"vcheck{k}" }]
     vbody := vbody ++ emitVarargs k g
   vbody := vbody ++ "void run_varargs(void) {\n" ++
     String.join (vsigs.zipIdx.map fun (_, k) => s!"  testC{k}();\n") ++ "}\n"
   IO.FS.writeFile s!"{dir}/varargs.c" vbody
-  IO.FS.writeFile s!"{dir}/vfuns.s" (asm ++ "\t.section .note.GNU-stack,\"\",@progbits\n")
+  let p : LeanX86Asm.Program LeanX86Asm.x86_64 :=
+    { sections := [{ name := .text, items }], symbols := syms }
+  unless p.check.isEmpty do
+    IO.eprintln s!"calls-harness: Program.check: {repr (p.check.take 3)}"
+    return 1
+  ElfOut.writeProgram s!"{dir}/vfuns" p
   runs := runs.push "run_varargs"
   let mainC := header ++ defs ++ String.join (runs.toList.map fun r => s!"void {r}(void);\n") ++
     "int run_all(void) {\n" ++ checks ++ String.join (runs.toList.map fun r => s!"  {r}();\n") ++

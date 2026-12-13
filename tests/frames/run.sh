@@ -15,6 +15,7 @@ cd "$(dirname "$0")/../.."
 count=${1:-300}; shift || true
 seeds=("$@"); [ ${#seeds[@]} -eq 0 ] && seeds=(1)
 lake build frames-gen >/dev/null
+. tests/elf/lib.sh
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
 
@@ -91,11 +92,13 @@ selftest C __stack_chk_fail eip libc indirect diag
 for seed in "${seeds[@]}"; do
   out="$tmp/$seed"
   .lake/build/bin/frames-gen "$seed" "$count" "$out"
+  lxa_as "$out/frames.s" "$out/frames.o"
   gcc -O1 -fno-omit-frame-pointer -I"$out" tests/frames/driver.c tests/frames/trampoline.S \
-    "$out/frames.s" -o "$out/frames_test"
-  as --64 "$out/frames.s" -o "$out/frames.o"
+    "$out/frames.o" -o "$out/frames_test"
   echo -n "seed $seed: "
   "$out/frames_test" || fail=1
   python3 tests/frames/check_cfi.py "$out/frames_test" "$out/frames.o" || fail=1
 done
+# The generated programs only: the self-tests' hand-written sources stay on `as`.
+lxa_compare "${seeds[@]/#/$tmp/}" || fail=1
 exit $fail

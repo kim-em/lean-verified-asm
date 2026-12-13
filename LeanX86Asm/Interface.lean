@@ -9,15 +9,18 @@ import LeanX86Asm.Json.Program
 import LeanX86Asm.Program.Hardening
 import LeanX86Asm.Frame.Code
 import LeanX86Asm.Peephole.Pass
+import LeanX86Asm.Elf.Object
 
 /-!
 # The phase-safe API
 
 ```
-check : Target → Program x86_64 → Except (Array Error) CheckedProgram
-print : CheckedProgram → String
-emit  : Target → Program x86_64 → (peephole : Bool := false) → Except (Array Error) String
-peephole : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgram
+check        : Target → Program x86_64 → Except (Array Error) CheckedProgram
+print        : CheckedProgram → String
+emit         : Target → Program x86_64 → (peephole : Bool := false) → Except (Array Error) String
+encodeObject : CheckedProgram → Except Error ByteArray
+emitObject   : Target → Program x86_64 → (peephole : Bool := false) → Except (Array Error) ByteArray
+peephole     : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgram
 ```
 
 A `Target` says what the output is for: the code model, the enabled CPU features, CET, and
@@ -92,7 +95,10 @@ be a target (`cetLandingPads`):
 This over-approximates: the cases of a `notrack` jump table are address-taken, so they need
 `endbr64` too under `Target.cet` (`Jump.Cet.endbr` provides it).
 
-`encodeObject` (direct ELF output) is milestone 12.
+`encodeObject` writes the checked program as an ELF relocatable object directly
+(`Program.encodeObject`, `LeanX86Asm.Elf.Object`; `docs/ASM.md`, "Direct ELF output"): the
+object `as` makes from `print`'s source, with the same CET note. `emitObject` is `check`, then
+`encodeObject`.
 
 This file is not a `module`: the instruction and link checkers it calls are in files that are
 not modules yet (`LeanX86Asm.Check`, `LeanX86Asm.Link.Relocs`).
@@ -133,6 +139,9 @@ inductive Error where
   | unsupported (what : String)
   /-- Under `Target.stackProtector`, code without the canary check (`what` says which). -/
   | stackProtector (pos : Pos) (what : String)
+  /-- The object writer cannot write the program (`what` says why; not expected for a checked
+  program). -/
+  | object (what : String)
   deriving Repr
 
 /-- A position as a JSON path (`sections[2].items[5]`, `symbols[0]`, `files[1]`). -/
@@ -173,6 +182,7 @@ instance : ToString Error where
         cannot tell what a tracked indirect branch reaches through it"
     | .unsupported w => s!"not yet supported: {w}"
     | .stackProtector p w => s!"{p.describe}: under --stack-protector, {w}"
+    | .object w => s!"cannot write the object: {w}"
 
 namespace Interface
 
@@ -393,6 +403,19 @@ SHSTK when `Hardening.shstkCompatible` holds. -/
 def print (c : CheckedProgram) : String :=
   c.program.print { cet := c.target.cet, shstk := Hardening.shstkCompatible c.program c.target.codeModel }
 
+/-- The object writer's options for a checked program: the CET note exactly as `print` writes
+it, and the compilation directory recorded in the line information. -/
+def objOptions (c : CheckedProgram) (compDir : Option String := none) : Elf.ObjOptions :=
+  { cet := c.target.cet, shstk := Hardening.shstkCompatible c.program c.target.codeModel, compDir }
+
+/-- The checked program as an ELF relocatable object (`Program.encodeObject`), with the same
+CET note as `print`. -/
+def encodeObject (c : CheckedProgram) (compDir : Option String := none) :
+    Except Error ByteArray :=
+  match c.program.encodeObject (objOptions c compDir) with
+  | .ok b => .ok b
+  | .error e => .error (.object e)
+
 /-- A frame description for the target: protected under `Target.stackProtector`. -/
 def Target.frame (t : Target) (cfg : Frame.FrameConfig) : Frame.FrameConfig :=
   { cfg with stackProtector := cfg.stackProtector || t.stackProtector }
@@ -470,6 +493,15 @@ def peepholeItems (t : Target) (name : String) (items : List (Item x86_64)) :
 def emit (t : Target) (p : Program x86_64) (peephole : Bool := false) :
     Except (Array Error) String :=
   (fun c => print (if peephole then LeanX86Asm.peephole c else c)) <$> check t p
+
+/-- `check`, then `encodeObject` (after the peephole pass under `peephole`). -/
+def emitObject (t : Target) (p : Program x86_64) (compDir : Option String := none)
+    (peephole : Bool := false) : Except (Array Error) ByteArray := do
+  let c ← check t p
+  let c := if peephole then LeanX86Asm.peephole c else c
+  match encodeObject c compDir with
+  | .ok b => .ok b
+  | .error e => .error #[e]
 
 /-- Decode JSON text, then `emit`. Decoding errors are a single message. -/
 def emitJson (t : Target) (s : String) (peephole : Bool := false) : Except (Array String) String :=

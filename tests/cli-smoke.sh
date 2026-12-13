@@ -23,7 +23,9 @@ expect 3 "$tmp/in.json" -o "$tmp/out.s" --pie --cet --features=popcnt
 good=tests/json/valid/hello.json
 expect 0 "$good" -o "$tmp/out.s" --pie
 expect 0 "$good" -o "$tmp/out.s" --peephole
-expect 2 "$good" -o "$tmp/out.s" --emit=obj
+expect 0 "$good" -o "$tmp/out.o" --emit=obj
+expect 0 "$good" -o "$tmp/out-p.o" --emit=obj --peephole
+expect 5 "$good" -o "$tmp/no/such/dir/out.o" --emit=obj
 expect 4 "$good" -o "$tmp/out.s" --stack-protector
 expect 0 tests/json/valid/protected.json -o "$tmp/out.s" --stack-protector
 expect 0 "$good" -o "$tmp/out.s" --emit=asm

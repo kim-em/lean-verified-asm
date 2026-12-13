@@ -14,6 +14,7 @@ case $mode in
 esac
 lake build jump-harness >/dev/null || { echo "jump-harness: build failed"; exit 2; }
 check=$PWD/tests/jump_check.py
+. tests/elf/lib.sh
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 .lake/build/bin/jump-harness "$tmp" "$seed" "$count" || exit 1
 fail=0
@@ -22,8 +23,8 @@ cd "$tmp"
 
 # `as -L` keeps the local labels, for the endbr64 check of the linked tables.
 asm() {
-  as --64 --fatal-warnings "$1.s" -o "$1.o" 2> "$1.err" &&
-    as --64 --fatal-warnings -L "$1.s" -o "$1-L.o" 2>> "$1.err" ||
+  lxa_as "$1.s" "$1.o" 2> "$1.err" &&
+    lxa_as "$1.s" "$1-L.o" -L 2>> "$1.err" ||
     { note "as rejects $1.s"; head -5 "$1.err"; return 1; }
 }
 notextrel() { if readelf -dW "$1" | grep -q TEXTREL; then note "$1 has TEXTREL"; fi; }
@@ -127,6 +128,7 @@ if asm helper; then
   done
 fi
 
+lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
   echo "jump-harness: ok ($mode, seed $seed: $count switches in $nsw linked programs" \
     "(abs: nonpic; rel: nonpic, pie, pic; CET off/notrack/endbr); $nloads constant loads" \
