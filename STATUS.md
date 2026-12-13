@@ -42,7 +42,7 @@
     not, say, a linker-defined `g+3`); and any alignment relied on for data is declared with
     `.align` in its section; and every call target classified as an ABI call (`abiCallee`: a
     global or weak function, the program's own included, or a name defined elsewhere) does not
-    read the status flags on entry (the theorems take `Config.abiCallees` as given). Kraken's model keeps data memory apart from the program, so
+    read the status flags on entry, nor its callers the flags it returns (the theorems take `Config.abiCallees` as given). Kraken's model keeps data memory apart from the program, so
     `simulation` says nothing about such reads. `simulation` follows only the direct `jmp`/`jcc`
     within a chunk (other branches and calls are stops) and requires equal registers, so it
     cannot relate states whose pointer values differ; that a code pointer used only as a branch
@@ -54,10 +54,14 @@
     calls of local labels and returns of local helpers keep every flag live, and with any
     indirect `jmp` or `call` (a GOT `jmp`, or a direct `jmp` to a name that does not bind
     locally, `bindsLocallyIn`: not a code label here, weak, or preemptible under the target's
-    code model; a region with a plain `jmp`/`jcc` to such a name is kept as is; included; a GOT `call` is a call of its name, dead
+    code model; a region with a plain `jmp`/`jcc` to such a name is kept as is; and a `call` of
+    such a name that is not an `abiCallee`, a weak `.notype` `h`; included; a GOT `call` is a call of its name, dead
     flags only if `abiCallee` holds for it), or a `ret`
     that may return to a pushed value, in the program every `ret` keeps them; if any code
-    section can fall through its end, so does the first region of every code section.
+    section can fall through its end, so does the first region of every code section. These
+    instantiate one rule (`docs/ASM.md`, with a table of every edge kind): a `ret` ignores the
+    flags only if every edge that can reach its region from outside the program's locally bound
+    control flow is an ABI call of its entry.
   - **The rules**, all enabled and all proved (`rewrite_sound`): `mov $0` → `xorl` (every flag
     dead), `cmp $0` → `test` (AF dead), `add`/`sub $1` → `inc`/`dec` (size; CF dead),
     `add`/`sub $-1` → `dec`/`inc` (size; CF **and AF** dead: they differ on AF, so PLAN's "CF
@@ -682,7 +686,8 @@ Notes for consumers:
   calls; not by falling through into its first section), which the analysis cannot see; the
   theorems take `Config.abiRet` as given; and, under `abiFlags`, every function the pass treats
   as an ABI callee (a global or weak function, the program's own helpers included, or a name
-  defined elsewhere) must not read the status flags on entry; the theorems take
+  defined elsewhere) must not read the status flags on entry, nor its callers the flags it
+  returns; the theorems take
   `Config.abiCallees` as given. The proof follows only the direct jumps within
   a chunk, treats every other branch and call as a stop, and cannot relate states whose pointer
   values differ: a code pointer whose target moved is covered by an informal argument (used

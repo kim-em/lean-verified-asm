@@ -2462,9 +2462,10 @@ added, a label negated) refuses the program too.
    `refines` take `Config.abiRet` as given and leave the status flags out at such a `ret`
    (`exitLive`); that those flags are dead there is the ABI argument (below), not part of either
    theorem, and it rests on this precondition; and
-6. **every call target the analysis classifies as an ABI call follows the ABI's flag
-   convention**: a function `Analysis.abiCallee` accepts (a global or weak function, or a name
-   defined elsewhere, below) does not read the status flags on entry. This includes helpers in
+6. **every call the analysis classifies as an ABI call follows the ABI's flag convention**: a
+   function `Analysis.abiCallee` accepts (a global or weak function, or a name defined
+   elsewhere, below) does not read the status flags on entry, and its callers in this program
+   do not read the flags it returns (psABI: they are not preserved across calls). This includes helpers in
    this program: a global function of the program that reads a flag its caller set, outside the
    ABI, may see a different one after the pass. The pass does not check this for its own
    functions either (it could only do so for code it sees, and only by a liveness analysis at
@@ -2556,18 +2557,50 @@ for calls that follow the ABI. The pass therefore treats the flags as dead only
   or to code elsewhere that does not return through this program's flags convention. A name binds
   locally if it is a code label of the program and either has no symbol (a `.L` label), is
   local, or is a global of hidden, internal or protected visibility or of default visibility
-  outside `pic`; weak never does. It is the one test for a name naming a region: the jump
-  targets, direct and (always unresolved) through the GOT, and the regions a jump enters
-  (`entered`). A region with a plain `jmp`/`jcc` to such a name is also left as it is, so the
-  planner, which resolves branches to labels of its chunk, never treats it as a branch to the
-  local copy. A `call` of a name that does not bind locally is a call of whatever it binds to
-  (below), and still marks the local definition as entered.
-  A `call` through a GOT slot, or of an undefined name, does not count: it is a call of
-  whatever the name binds to (above), which returns to the caller after the call. The same holds for a `ret` that may return to a pushed value
+  outside `pic`; weak never does. It is the one test for whether a branch's target is known: a
+  jump or call whose name does not bind locally is unresolved. A region with a plain
+  `jmp`/`jcc` to such a name is also left as it is, so the planner, which resolves branches to
+  labels of its chunk, never treats it as a branch to the local copy. A `call` of a name that
+  does not bind locally counts as indirect too unless it is an ABI call (`Analysis.abiCallee`):
+  a call of a weak `.notype` `h` defined here may be bound to `g`, and its caller may read the
+  flags after the return (`call h; setb %al`). A `call` through a GOT slot, or of an undefined
+  name or of a replaceable function, that `abiCallee` accepts does not count: it is an ABI call
+  of whatever the name binds to, which returns to the caller after the call. The same holds for
+  a `ret` that may return to a pushed value
   (`Peephole.pushedRet`: reading a code section's items in order, a `ret` reached with more
   `push`es than `pop`s since the last `ret`, `jmp` or `leave`, as in `pushq %rdi; ret`). Other
   ways of forging a return address (a store to the return slot) are excluded by the second
   precondition.
+
+`entered` tracks the possible local targets: a region is entered if some `call` or `jump` names
+one of its labels (looked up in the region map, `regionOf`, whether or not the name binds
+locally, so a replaceable definition's region counts as a possible target too), except a jump
+from within the region itself and a `call` of the region's entry label, which is the ABI call
+the region's `ret` returns to (an entry label of a region that can have `abiRet` is a global or
+weak function, which `abiCallee` accepts). For unresolved jumps this changes nothing, since they
+make the program indirect anyway.
+
+**The rule** these conditions instantiate: a region's `ret` may ignore the flags only if every
+edge that can reach the region from outside the program's locally bound control flow is an ABI
+call of its entry, made by a caller that does not read the flags after the return. Each edge
+kind is checked against it:
+
+| edge into a region | handled by |
+|---|---|
+| a `call` of its entry label, binding locally | an ABI call (the entry is a global or weak function) |
+| a `call` of another of its labels | `entered` |
+| a `call` of a name that does not bind locally, an `abiCallee` | an ABI call of whatever it binds to |
+| a `call` of a name that does not bind locally, not an `abiCallee` | `indirect` |
+| a `call` through a GOT slot | as a direct `call` of its name (`callTarget?`) |
+| an indirect `call`, `call *%rax` | `indirect` |
+| a `jmp`/`jcc` from another region to a name that binds locally | `entered` |
+| a `jmp` to a name that does not bind locally, direct or through the GOT | `indirect` |
+| an indirect `jmp` | `indirect` |
+| a `ret` to a pushed value | `indirect` (`pushedRet`) |
+| a `ret` to a forged return address | excluded (precondition 2) |
+| falling into it in its section, or from another code section | `Region.clean` |
+| another object's code | ABI edges only (precondition 5) |
+| an ABI call whose callee or caller reads the flags | excluded (precondition 6) |
 
 Every other `call` (of a local label or a local function) and every other `ret` (of a local
 helper, or of code reached by a `call` of a local label) keeps every flag live. For each chunk the
@@ -2765,6 +2798,8 @@ Codex's PR #20 round 4: a direct jump to a weak `h` defined in the program, and 
 default-visibility `h` under `pic`, keep the flags live at `g`'s `ret` (and the global `h` in
 an executable does not), a region with `jmp h` to a weak `h` is left as it is (and with a global
 `h` its self-move is deleted), and `%gs:x@dtpoff` refuses the program;
+Codex's PR #20 round 5: a `call` of a weak `.notype` `h` defined in the program (which the
+linker may bind to `g`) keeps the flags live at `g`'s `ret` (and a weak function `h` does not);
 Codex's round 6: two `lea`s of `.rodata` and `.data` addresses subtracted are, as documented, not
 detected (outside precondition 1); Codex's round 7: a `movaps .Lvec(%rip)` from `.rodata` with no
 `.align` is, as documented, not detected (outside precondition 4); and an exported label just before a function keeps the flags live at its `ret`. The positive controls
