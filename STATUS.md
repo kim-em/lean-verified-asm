@@ -64,7 +64,10 @@
     flags only if every edge that can reach its region from outside the program's locally bound
     control flow is an ABI call of its entry whose caller does not observe the returned flags,
     even when forwarded; for the program's own calls the analysis checks this with the
-    planner's liveness, to a fixed point (`refineAbiRet`: `.Lh: call g; ret` clears `g`).
+    planner's liveness, to a fixed point (`refineAbiRet`: `.Lh: call g; ret` clears `g`), with
+    an ABI callee whose `call` has flags live after it treated as forwarding them
+    (`dropForwarding`: `call g; call h; setb`) and the liveness run to its least fixed point
+    (`liveRounds`), so the refinement is monotone.
   - **The rules**, all enabled and all proved (`rewrite_sound`): `mov $0` → `xorl` (every flag
     dead), `cmp $0` → `test` (AF dead), `add`/`sub $1` → `inc`/`dec` (size; CF dead),
     `add`/`sub $-1` → `dec`/`inc` (size; CF **and AF** dead: they differ on AF, so PLAN's "CF
@@ -130,8 +133,8 @@
     differently: RELA linkage, GOT targets (local and section symbols), DWARF relocations,
     the CET note flags, the CIE pointer encoding, section order, and line rows that no
     longer link to their code (a row moved before its `DW_LNE_set_address`, relocations
-    dropped), exact section names, relocation sections whose names contain `'` (found by file
-    offset), every relocation at the unit header's abbreviation-table
+    dropped), exact section names, relocation sections whose names contain `'` or repeat
+    (found by file offset, keyed by index: two COMDAT `.rela.text.foo`), every relocation at the unit header's abbreviation-table
     offset (64-bit DWARF included), and the `--pairs` input checks. It also checks that
     equivalent line tables compare equal, DWARF 5 included. `tests/elf/dispsweep.sh` checks
     that on every memory operand form at the displacement-width and narrowing boundaries the

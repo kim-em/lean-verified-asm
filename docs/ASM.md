@@ -2561,8 +2561,9 @@ payload byte of a section whose name has a space, a payload byte of a section `"
 (names are read exactly, by index from the section header string table), a `@nobits`
 section `"foo "` renamed `foo`, a relocation against `g1` or `g2` in a section named
 `data'quote` (whose relocation section `readelf -rW` quotes ambiguously: relocation sections are
-found by their file offset, named from the string table, and each must have as many entries as
-its header says), the unit header's abbreviation-table relocation dropped (in 32-bit
+found by their file offset, kept by section index, applied through `sh_info`, and each must have
+as many entries as its header says), a changed call in the second of two COMDAT groups' `.text.foo`
+(two relocation sections `.rela.text.foo`; the object also compares equal to its copy), the unit header's abbreviation-table relocation dropped (in 32-bit
 DWARF 3, and in 64-bit DWARF 4 and 5 objects from `gcc -gdwarf64`) or preceded by an
 overflowing `R_X86_64_32` at the same offset, `.symtab`'s `sh_info` set to 0, and
 `default_is_stmt` flipped. Each pair must be told apart. It also requires one line table written in two DWARF versions, with its
@@ -2856,7 +2857,28 @@ so `g` loses `abiRet`; and since a region that loses `abiRet` makes the flags li
 calls it makes, the analysis iterates to a fixed point (`.Lh: call g2; ret` with `g2: call g;
 ret` clears `g2` and then `g`). A `call` with live flags after it whose name does not bind
 locally may reach any region (an undefined `h` bound to `g`, `h = g`), so it clears `abiRet`
-everywhere.
+everywhere (and ends the round: nothing is left to clear).
+
+**ABI calls whose flags are live after them** (`Peephole.dropForwarding`): an ABI callee may
+return the flags it was called with (`h: ret`), so in `call g; call h; setb %al` the flags
+`setb` reads may be `g`'s. A callee with a `call` in the chunk after which some flag is live is
+therefore dropped from the chunk's `Config.abiCallees`, so its `call` observes every flag: what
+is live after it is live before it. Dropping a callee makes more flags live, so this repeats
+until no remaining callee has a live `call`. The narrower condition, that the callee does not
+bind locally or its region has no `abiRet`, comes to the same thing: a locally bound callee
+with flags live after one of its `call`s loses `abiRet` in `refineAbiRet`. Refinement and
+optimisation use the same configuration (`Peephole.chunkConfig`), and the theorems hold for
+any `Config.abiCallees`, a smaller one included.
+
+**Monotone liveness.** The planner's liveness (`liveness`) is the least fixed point from no
+live flags, with an all-live fallback when the fixed point is not reached within its passes.
+That fallback would make the liveness non-monotone in `abiRet`, which costs precision: a chunk
+that runs out of passes under one `abiRet` and converges under a smaller one may make a `call`
+live, and so clear a region, that is dead at the fixed point. The pass makes the fallback
+unreachable rather than documenting the loss: `Peephole.liveRounds n = 6 n + 2` passes always
+reach the fixed point on `n` directives (each pass before it makes one of the six flags live
+at one more directive), so the liveness is monotone, and `refineAbiRet`, started from the
+analysis's `abiRet` and clearing bits only, reaches the greatest fixed point below it.
 
 `entered` tracks the possible local targets: a region is entered if some `call` or `jump` names
 one of its labels (looked up in the region map, `regionOf`, whether or not the name binds
@@ -3097,6 +3119,8 @@ Codex's PR #20 round 6: `g`'s flags forwarded to a caller that reads CF, through
 helper (`.Lh: call g; ret`), through a global `g2` only such a helper calls (two rounds of
 `refineAbiRet`), and through a helper's `call h@PLT` of an undefined name, keep the flags live
 at `g`'s `ret` (and a caller that returns at once does not);
+Codex's PR #20 round 7: `call g; call h; setb` with `h: ret` in the program, or `h` elsewhere,
+keeps the flags live at `g`'s `ret` (and `call g; call h; ret` does not);
 Codex's round 6: two `lea`s of `.rodata` and `.data` addresses subtracted are, as documented, not
 detected (outside precondition 1); Codex's round 7: a `movaps .Lvec(%rip)` from `.rodata` with no
 `.align` is, as documented, not detected (outside precondition 4); and an exported label just before a function keeps the flags live at its `ret`. The positive controls
