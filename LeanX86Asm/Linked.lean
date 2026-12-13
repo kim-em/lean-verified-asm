@@ -45,8 +45,11 @@ encoded reference fits *at the fragment's actual addresses* (`lv`'s, which are t
 `RipFits target next` for a `%rip`-relative displacement (`target - next`, `next` the address of
 the instruction's end, is a signed 32-bit value: the linker's `R_X86_64_PC32` range check), and
 `AbsFits a` for an absolute address in a sign-extended 32-bit displacement (`R_X86_64_32S`).
-The semantic proofs do not use these conditions; they are in the contracts so that a contract
-only covers layouts the assembler and linker can encode.
+The semantic proofs do not use these conditions. They check field ranges at the addresses `lv`
+supplies; they do not establish that `lv` matches the emitted instruction sizes or that an
+assembler can realise it (a `WellFormedLayout` may give one `endbr64` `0x7fffffff` bytes, as in
+`tests/LinkTests.lean`). So the range guarantee is conditional: when `lv` is the layout of the
+actually encoded unit, every reference the contract covers fits its relocation field.
 
 **Resolvers.** The contract holds linked against every resolver `R`, so a linked block runs in
 the same execution as code proved with `Link.Runs R` (a GOT load in a PIC body,

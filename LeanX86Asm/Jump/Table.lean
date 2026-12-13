@@ -437,9 +437,12 @@ def table (form : Form) (cet : Cet) (jt : Kraken.Label) (cases : List Kraken.Lab
 every index and scratch register, every table length, every position in every link unit, and
 linked against every resolver: from an in-bounds index `i` with the table's bytes at `jt` and
 the references encodable at the dispatch's addresses (for the relative form, `.LJT` within
-`± 2 GiB` of the end of the `lea`, directive `pfx.length + 1`), the next instruction executed is
-at the address of `cases[i]`; memory is unchanged, and so is every register and flag the form
-does not clobber. -/
+`± 2 GiB` of the end of the `lea`, directive `pfx.length + 1`), the run reaches a state whose
+`pc` is the address of `cases[i]`; memory is unchanged, and so is every register and flag the form
+does not clobber. That an instruction is executable there (and, under CET, starts with
+`endbr64`) is not part of the theorem: `Resolves` can hold for a case label on data or at the
+end of the unit, so target execution is a separate premise (`Program.checkLandingPads` checks
+the CET part on the program). -/
 theorem table_jumps (Rs : SymbolResolver) (form : Form) (cet : Cet) (jt : Kraken.Label)
     (cases : List Kraken.Label) (r : Regs) (pfx rest : _root_.Program)
     [WellFormedLayout (pfx ++ ((table form cet jt cases r).prog ++ rest))]

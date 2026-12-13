@@ -75,8 +75,12 @@
     calls), for any body with a guarded run (`GRun`) from the frame invariant to the frame
     invariant. Calls go through `call_rule`, against the callee's contract in the whole
     program up to the first state at the return address with the post-return `%rsp`
-    (`Returned`; not necessarily the first transfer back to the caller), with live slot contents `FrameInvS` carried across;
-    direct, register and memory-indirect targets are covered. Every `call` executed has
+    (`Returned`; not necessarily the first transfer back to the caller), with live slot
+    contents `FrameInvS` carried across; direct, register and memory-indirect targets are
+    covered; `BodyPart.ok` rejects targets with relocation modifiers (`f@PLT`,
+    `*f@GOTPCREL(%rip)`: the frame rules use the default resolver) and relative forms other
+    than `f - after_current_instruction` and integer displacements (`normTarget`). Every
+    `call` executed has
     `%rsp ≡ 0 (mod 16)`. `function_correct_calls` is the form for bodies built from
     call-free segments and calls (`PartsSpec`). `LeanX86Asm.Frame.CallExample` proves a
     procedure that spills its argument across a call to a local helper, one that calls
@@ -92,50 +96,6 @@
   and TLS relocations (`@GOTPCREL` as `GOTPCREL`/`GOTPCRELX`/`REX_GOTPCRELX` like GNU `as`,
   `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`); forms and rejection rules in
   `docs/ENCODING.md`.
-
-- **The shared System V argument classifier** (branch `m5-calls`, milestone 5):
-  `LeanX86Asm.Call.Types` (`CType` with explicit layout, `Layout.struct`/`Layout.union`; Lean
-  core only), `LeanX86Asm.Call.Classify` (`Call.classifyType : CType → List ArgClass`,
-  `Call.classify : Signature → List CType → CallLayout` with per-argument registers or stack
-  slots, return locations, hidden return pointer, `%al`), `LeanX86Asm.Call.Properties`
-  (no register twice, ≤ 6 INTEGER / ≤ 8 SSE, stack slots aligned and disjoint).
-  `LeanX86Asm.Call.Varargs`: save-area and `va_list` layout, `Varargs.Start.ofSignature`,
-  and the `Varargs.spill` and `Varargs.start` instruction sequences. See `docs/CALLS.md`.
-
-- Frames (milestone 5, `import LeanX86Asm.Frame.Spec` and `LeanX86Asm.Frame.Body`; see `docs/FRAMES.md`):
-  - `LeanX86Asm.Verified` provides `Clobbers`, `Fragment` (a program, CFI and clobbers) and
-    `Verified G` (a fragment with a pre and post, label-closed, with a `FragmentSpec` at every
-    layout). It also has the `seq`/`seqFrame` composition lemmas and
-    `FragmentSpec.seq`/`seq_exit`.
-  - `FrameConfig` and `Frame.layout` come with the layout theorems: slots are disjoint,
-    aligned and inside the frame; calls are 16-aligned; the red zone fits; outgoing arguments
-    are at the bottom.
-  - `Frame.enter`/`leave`/`epilogue`/`function` emit the code with CFI and stack-clash
-    probes (4096-byte pages). `Frame.function` validates the config (`FrameConfig.check`);
-    the standalone emitters and `mark`/`release`/`dynAlloc` take a checked config
-    (`CheckedFrameConfig`), and the latter validate their arguments; `dynAlloc` traps instead
-    of wrapping `%rsp`.
-  - `enter_spec`, `leave_spec` and `function_correct` (from `SysV.Call` to `SysV.Ret` for
-    any body that keeps `FrameInv`), and the call rule `FrameInv.call_entry`/`of_ret`
-    (a call from the body meets the callee's aligned `SysV.Call`), are proved for every
-    static config: below a page, no realignment, no dynamic area, any callee-saved set, with
-    or without a frame pointer, red zone or not.
-  - `function_correct_grun` (`LeanX86Asm.Frame.Body`, with guarded runs from
-    `LeanX86Asm.Guarded`): the procedure inside a whole program (with the procedures it
-    calls), for any body with a guarded run (`GRun`) from the frame invariant to the frame
-    invariant. Calls go through `call_rule`, against the callee's contract in the whole
-    program up to its first return, with live slot contents `FrameInvS` carried across;
-    direct, register and memory-indirect targets are covered; `BodyPart.ok` rejects targets
-    with relocation modifiers (`f@PLT`, `*f@GOTPCREL(%rip)`: the frame rules use the default
-    resolver) and relative forms other than `f - after_current_instruction` and integer
-    displacements (`normTarget`). Every `call` executed has
-    `%rsp ≡ 0 (mod 16)`. `function_correct_calls` is the form for bodies built from
-    call-free segments and calls (`PartsSpec`). `LeanX86Asm.Frame.CallExample` proves a
-    procedure that spills its argument across a call to a local helper, one that calls
-    through `call *(%rax)`, and one that calls on one side of a `je` only.
-  - Realignment, probed frames of a page or more, `Frame.dynAlloc`/`mark`/`release` and the
-    CFI are unverified (TODO, milestone 8) and are tested by the `tests/frames/run.sh`
-    harness.
 
 ## Milestone 6: remaining building blocks (branch `m6-blocks`)
 
@@ -153,9 +113,11 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   they emit `rep movsq/movsb` or `rep stosq/stosb`. A set's fill is an immediate byte or a
   register holding the byte replicated eight times. `CopyArgs.spec`/`SetArgs.spec` are proved
   for both forms at every size below 2 GiB: Kraken separation logic with source and
-  destination disjoint, DF clear as a precondition, the rest of memory unchanged, and
+  destination disjoint, DF clear as a precondition, the frame predicate `R` on the rest of
+  memory preserved (`R := Eq m` for byte-for-byte), and
   `Clobbers.Agree` (scratch only, or `%rsi %rdi %rcx` (+`%rax` for a set); no flags). The
-  checked constructors reject register aliasing that breaks the code. Tests: `lake test`
+  checked constructors reject register aliasing that breaks the code, and unrolled requests
+  above `maxUnrolled` (4096 bytes; the move list is built by non-tail recursion). Tests: `lake test`
   (`tests/BlockTests.lean`) and the GCC-linked harness `tests/blocks/run.sh` (every size 0 to
   512 at every alignment 1 to 16 against `memcpy`/`memset`, with canaries and register, flag
   and DF checks). 16-byte SSE moves are not used, and overlapping copies are outside the
@@ -176,13 +138,13 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
       one execution (`Link.gotLoad_then_loadFloat`: a GOT load, then a pool load).
     - `Jump.table` (absolute `.quad` table and `jmp *jt(,%idx,8)` for `nonPic`; relative `.long`
       table and `lea`/`movslq`/`lea`/`jmp *%reg` for every code model; CET `off`/`notrack`/
-      `endbr`): `Jump.table_jumps`, the next pc is the indexed case label, memory and everything
+      `endbr`): `Jump.table_jumps`, the run reaches the indexed case label's address, memory and everything
       outside the clobbers unchanged, for symbolic index and scratch registers and every table
       length, with the `jmp`'s/`lea`'s displacement fitting as a precondition. The
       bounds-checked `Jump.tableChecked` (`cmpq`/`jae` to a default): `Jump.checked_runs`.
       Under `Cet.endbr` the cases are the fragment's `landingPads`, checked by
       `Program.checkLandingPads` (`missingLandingPad`; linear, one index of the labels;
-      `lock endbr64` is not a pad; tested positively and negatively in
+      `lock endbr64` and labels in non-allocated sections are not pads; tested positively and negatively in
       `tests/JumpTests.lean` and by the harness).
     - `Const.loadFloat` (`movss`/`movsd .LCPn(%rip)`): `Const.loadFloatAt_loads`, low 32/64 bits
       the pattern, the rest of 127:0 zero, 511:128 and every other register and memory unchanged,

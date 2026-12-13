@@ -731,7 +731,8 @@ runs variant 0 and 5 random variants; long mode, nightly, runs 60 random ones.
 All libraries are linked with `-Wl,-z,text`. `main.c` is built three ways: a `-fno-pie
 -no-pie` and a `-fPIE -pie` executable linked against `libint.so`, `libgen.so` and `liboth.so`
 in that order, and a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`
-(`RTLD_NOW`, local). Each runs with lazy and with eager (`LD_BIND_NOW`) binding. The checks:
+(`RTLD_LAZY`, local, so that `LD_BIND_NOW` decides its binding too). Each runs with lazy and
+with eager (`LD_BIND_NOW`) binding. The checks:
 
 * no output has `TEXTREL` (`readelf -d`), and the executables need `libint.so` before
   `libgen.so`;
@@ -1161,6 +1162,10 @@ or DF.
   32-bit range;
 * unrolled forms: a scratch register that is `%rsp` or the base register of an operand (for a
   set, only with an immediate fill, since a register fill uses no scratch register);
+* unrolled forms of more than `maxUnrolled` = 4096 bytes (possible only with `repThreshold`
+  raised above 4096): the move and instruction lists are built by non-tail recursion, one stack
+  frame per move, so a much larger unrolled request could exhaust the stack while the program
+  is built. Larger sizes use the rep form (`CopyArgs.ok_unrolled_le`, `SetArgs.ok_unrolled_le`);
 * rep copy: a destination based on `%rsi` when the source setup writes `%rsi` (that is, the
   source is not `0(%rsi)`);
 * rep set: a fill in `%rdi` when the destination setup writes `%rdi`.
@@ -1205,8 +1210,11 @@ theorem SetArgs.spec (h : a.ok = true) [WellFormedLayout a.prog] (g : SetGhost) 
 `Addr.val a s` is `%base + disp` in `s`. The separating conjunction makes the source and
 destination disjoint, so overlapping copies (`memmove`) are outside the contract. Adjacent
 operands are fine and the harness runs them. The DF-clear precondition holds at every call
-and return under the System V ABI. Memory outside the operands (`R`) is unchanged, and
-`Clobbers.Agree` says every register outside the clobbers, the flags and DF are unchanged.
+and return under the System V ABI. Memory outside the operands satisfies the same frame
+predicate `R` before and after (the contracts preserve `R`; they do not by themselves equate
+the two memory fragments, e.g. `R := fun _ => True` says nothing about their contents). A
+caller states byte-for-byte preservation by instantiating `R` with equality to a concrete
+fragment (`R := Eq m`). `Clobbers.Agree` says every register outside the clobbers, the flags and DF are unchanged.
 
 **Tests.** The unit tests (`tests/BlockTests.lean`) cover the move lists and their tiling for
 every `n < 600` and alignment up to 16, the exact text of sample sequences, the clobbers,
@@ -1265,8 +1273,12 @@ at the block's actual addresses in the unit (those of `lv`): `RipFits target nex
 address of the end of the instruction: exactly the linker's `R_X86_64_PC32` check in
 `Fixup.value`/`RelocKind.range`, `LeanX86Asm.Link.Range`, for a displacement that ends its
 instruction), and `AbsFits a` for an absolute address held in a sign-extended 32-bit
-displacement (`R_X86_64_32S`). The proofs do not use these conditions; they are in the
-contracts so that a contract only covers layouts the assembler and linker can encode.
+displacement (`R_X86_64_32S`). The proofs do not use these conditions. They check field
+ranges at the addresses `lv` supplies, not that `lv` matches the emitted instruction sizes or
+can be realised by an assembler (a `WellFormedLayout` may give one `endbr64` `0x7fffffff`
+bytes, as in `tests/LinkTests.lean`). The range guarantee is therefore conditional: when `lv`
+is the layout of the actually encoded unit, every reference the contract covers fits its
+relocation field.
 
 Memory images are explicit separation conjuncts of the precondition: `DataImage A ds a` is the
 bytes of the data directives `ds` laid out from `a` (a `.byteArray` as its bytes, a `.word n e`
@@ -1306,8 +1318,8 @@ Linked.Chains a b`); clobbers, data, externs and landing pads are unions/appends
 (`Select.xmm`, resolver-free by `rfl`) followed by a constant load (`selectThenLoad`).
 
 **CET landing pads.** `Program.checkLandingPads p pads` (`LeanX86Asm.Program.LandingPads`)
-reports `missingLandingPad l` for each `l ∈ pads` not defined in a code section of `p` with
-`endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
+reports `missingLandingPad l` for each `l ∈ pads` not defined in an allocated code section of
+`p` (`exec` and `alloc`: a non-allocated section is in no load segment) with `endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
 `.p2align 0` may come between, in the same `Section` entry); a `lock endbr64` does not count
 (`as` rejects it). It indexes every label's first definition in one traversal
 (`Program.padIndex`), so it is linear in the program and the pads. `Program.check` and
@@ -1356,7 +1368,9 @@ through a table of labels; the ghost is the rest of memory.
 * **Theorems.** `Jump.table_jumps` (explicit statement for both forms, every register choice,
   every table length, every position in every unit and every resolver, with `CodeFits` at the
   unit's addresses as a hypothesis), from `Jump.code_runs`, `Jump.abs_runs` and
-  `Jump.rel_runs`.
+  `Jump.rel_runs`. They reach a state whose pc is the case label's address; that an
+  instruction is executable there is a separate premise (`Resolves` can hold for a label on
+  data or at the end of the unit; under CET, `Program.checkLandingPads` checks the pads).
 * **Bounds-checked variant.** `tableChecked form cet jt dflt cases r`: `cmpq $n, %idx;
   jae dflt` before the dispatch, with `n = cases.length < 2^31`. Any index is allowed; the next
   pc is `A cases[i]` if `i < n` (unsigned) and `A dflt` otherwise (`CheckedPost`); the flags are
