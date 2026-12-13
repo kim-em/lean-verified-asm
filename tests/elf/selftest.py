@@ -6,7 +6,9 @@ be told apart. Each case assembles a small source with `as`, then makes a second
 patching the first one's bytes or by assembling another source. The two objects behave
 differently once linked, yet they agree on the sections, symbols and relocation entries an
 earlier version of the comparator looked at. The comparator must find a difference. Every
-object must also compare equal to an unchanged copy of itself.
+object must also compare equal to an unchanged copy of itself, and two encodings of the same
+line table (DWARF versions whose `DW_LNE_set_address` operands sit at different offsets) must
+compare equal.
 
     tests/elf/selftest.py      (needs `as`, `readelf` and `objdump`)
 """
@@ -113,6 +115,19 @@ def cie_case(d):
     return a, e.save(os.path.join(d, "cie-mut.o"))
 
 
+def got_section_case(d):
+    a = assemble(d, "gotsec", "\t.data\n\t.quad 0, 0\n\t.text\n\tleaq .data@GOTPCREL(%rip), %rax\n")
+    e = Elf(a)
+    off, size = e.data(".symtab")
+    data_ndx = e.names[".data"]
+    for k in range(size // 24):
+        info, other, shndx = struct.unpack_from("<BBH", e.b, off + 24 * k + 4)
+        if info & 0xf == 3 and shndx == data_ndx:     # STT_SECTION for .data
+            struct.pack_into("<Q", e.b, off + 24 * k + 8, 8)  # st_value 0 -> 8
+            return a, e.save(os.path.join(d, "gotsec-mut.o"))
+    raise RuntimeError("no .data section symbol")
+
+
 def order_case(d):
     sa = '\t.section .text.a,"ax",@progbits\nfa:\tnop\n'
     sb = '\t.section .text.b,"ax",@progbits\nfb:\tret\n'
@@ -121,7 +136,23 @@ def order_case(d):
 
 CASES = [("relocation section linkage", rela_info_case), ("GOT relocation target", got_case),
          ("DWARF relocations", dwarf_case), ("CET note flags", note_case),
-         ("CIE pointer encoding", cie_case), ("section order", order_case)]
+         ("CIE pointer encoding", cie_case), ("section order", order_case),
+         ("GOT relocation against a section symbol's value", got_section_case)]
+
+# A pair that must compare equal although its bytes differ: the same program assembled with the
+# default DWARF version and with `-gdwarf-4`, whose DW_LNE_set_address operands move.
+LINES_SRC = ('\t.file 1 "a.c"\n\t.text\n\t.loc 1 1 1\n\tnop\n\t.loc 1 3 2\n\tret\n'
+             '\t.section .text.b,"ax",@progbits\n\t.loc 1 2 1\n\tnop\n\tret\n')
+
+
+def lines_equal_case(d):
+    a = assemble(d, "lines", LINES_SRC)
+    b = os.path.join(d, "lines4.o")
+    subprocess.run(["as", "--64", "--fatal-warnings", "-gdwarf-4", os.path.join(d, "lines.s"),
+                    "-o", b], check=True)
+    oa, ob = compare.Obj(a), compare.Obj(b)
+    moved = [r[0] for r in oa.rels[".rela.debug_line"]] != [r[0] for r in ob.rels[".rela.debug_line"]]
+    return moved and not compare.compare(a, b, compare.collections.Counter())
 
 
 def main():
@@ -139,7 +170,12 @@ def main():
             else:
                 print(f"FAIL {name}: the changed object compares equal")
                 failures += 1
-    print(f"elf-compare self-test: {len(CASES)} cases, {failures} failures")
+        if lines_equal_case(d):
+            print("ok equivalent line tables (moved DW_LNE_set_address operands) compare equal")
+        else:
+            print("FAIL equivalent line tables: they compare different, or no operand moved")
+            failures += 1
+    print(f"elf-compare self-test: {len(CASES) + 1} cases, {failures} failures")
     return 1 if failures else 0
 
 

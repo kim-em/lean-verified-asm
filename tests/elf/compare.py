@@ -38,8 +38,9 @@ The normalised object (see `docs/ASM.md`, "Direct ELF output"):
 * line information: the decoded line rows of each sequence (section, address, file path, line,
   column) and the compilation unit's `DW_AT_name`, code range (`DW_AT_low_pc`/`high_pc` or the
   `.debug_ranges` list), `DW_AT_stmt_list` and `DW_AT_language`, and the `.debug_aranges`
-  table; the relocations of `.debug_line`, `.debug_aranges` and `.debug_ranges`, and those of
-  the unit's address and section-offset attributes (decoded addresses are section offsets, so
+  table; the relocations of `.debug_line` (by the sequence and `DW_LNE_set_address` operand they
+  relocate), of `.debug_aranges` and `.debug_ranges` (by offset), and those of the unit's
+  address and section-offset attributes (decoded addresses are section offsets, so
   only the relocations say which section they are in). Not compared: `DW_AT_comp_dir` and
   `DW_AT_producer`, the `DW_TAG_subprogram` entries some `as` versions add, and the bytes and
   string forms of these sections (the summary counts the objects whose `.debug_line` and
@@ -153,10 +154,13 @@ def features(obj):
 
 def line_sequences(obj, secs, syms, rels):
     """The line rows per sequence: [(section, [(addr, path, line, col)])], from
-    `readelf --debug-dump=rawline`; a sequence's section is its `DW_LNE_set_address`
-    relocation's target (the relocations of `.rela.debug_line`, in offset order)."""
+    `readelf --debug-dump=rawline`, with the file table and the relocations `rels` of
+    `.debug_line` located by the `DW_LNE_set_address` operand they relocate (so that equivalent
+    encodings that move the operands compare equal); a sequence's section is its first
+    `DW_LNE_set_address` relocation's target."""
     raw = run(["readelf", "--debug-dump=rawline", obj]).stdout
     dirs, files = {}, {}
+    operands = {}  # offset of a DW_LNE_set_address operand -> (sequence, k-th in it)
     seqs = []
     table = None
     state = None
@@ -185,6 +189,10 @@ def line_sequences(obj, secs, syms, rels):
                 state["col"] = int(m.group(1))
             elif m := re.search(r"set Address to " + num, line):
                 state["addr"] = int(m.group(1), 0)
+                # The operand follows the opcode's 0, its length (one byte) and 2.
+                if o := re.match(r"\s*\[0x([0-9a-f]+)\]", line):
+                    operands[int(o.group(1), 16) + 3] = (len(seqs), len(state.setdefault("ops", [])))
+                    state["ops"].append(1)
             elif m := re.search(r"Advance Line by -?\d+ to (\d+)", line):
                 state["line"] = int(m.group(1))
             elif m := re.search(r"Advance PC by (?:constant )?\d+ to " + num, line):
@@ -206,12 +214,23 @@ def line_sequences(obj, secs, syms, rels):
     def path(fi):
         d, n = files.get(fi, (0, f"?{fi}"))
         return os.path.normpath(os.path.join(dirs[d], n) if d in dirs else n)
-    targets = [target(r, secs, syms) for r in sorted(rels.get(".rela.debug_line", []))]
+    # Each relocation by the operand it relocates: (sequence, k-th DW_LNE_set_address in it,
+    # type, target, addend); the others (not at an operand) by offset.
+    located = []
+    first = {}
+    for r in sorted(rels):
+        t = target(r, secs, syms)
+        if r[0] in operands:
+            sq, k = operands[r[0]]
+            located.append(((sq, k), r[1]) + t)
+            if k == 0:
+                first[sq] = t[0]
+        else:
+            located.append((("offset", r[0]), r[1]) + t)
     out = []
     for i, (rs, end) in enumerate(seqs):
-        sec = targets[i][0] if i < len(targets) else "?"
-        out.append((sec, end, [(a, path(fi), l, c) for (a, fi, l, c) in rs]))
-    return sorted(out, key=lambda s: str(s[0])), [path(i) for i in sorted(files)]
+        out.append((first.get(i, "?"), end, [(a, path(fi), l, c) for (a, fi, l, c) in rs]))
+    return sorted(out, key=lambda s: str(s[0])), [path(i) for i in sorted(files)], sorted(located)
 
 
 # The compilation unit attributes whose relocations are compared: addresses and offsets into
@@ -275,7 +294,7 @@ def target(r, secs, syms):
         merge = "M" in sec["flags"]
         if ty not in LINEAR:
             if s["type"] == "SECTION":
-                return (("slot-sec", sec["name"]), add)
+                return (("slot-sec", sec["name"], s["value"]), add)
             if s["bind"] == "LOCAL":
                 return (("slot-local", sec["name"], s["value"]), add)
         elif s["type"] == "SECTION" or (s["bind"] == "LOCAL" and not merge):
@@ -400,8 +419,11 @@ def compare(a_path, b_path, stats):
         diffs.append(f".debug_line: {'present' if la else 'absent'} (as) vs "
                      f"{'present' if lb else 'absent'} (direct)")
     elif la:
-        sa, fa = line_sequences(a_path, a.secs, a.syms, a.rels)
-        sb, fb = line_sequences(b_path, b.secs, b.syms, b.rels)
+        sa, fa, la_ = line_sequences(a_path, a.secs, a.syms, ra_all.get(".debug_line", []))
+        sb, fb, lb_ = line_sequences(b_path, b.secs, b.syms, rb_all.get(".debug_line", []))
+        if la_ != lb_:
+            diffs.append(f"relocations of .debug_line (by sequence and operand): {la_[:4]} (as) "
+                         f"vs {lb_[:4]} (direct)")
         if fa != fb:
             diffs.append(f"line table files: {fa} (as) vs {fb} (direct)")
         if sa != sb:
@@ -421,7 +443,7 @@ def compare(a_path, b_path, stats):
             diffs.append("address ranges differ")
         # Decoded addresses in a relocatable object are section offsets, the same for every
         # section: the relocations say which section each one is in.
-        for n in (".debug_line", ".debug_aranges", ".debug_ranges"):
+        for n in (".debug_aranges", ".debug_ranges"):
             ra, rb = rels(a, ra_all, n), rels(b, rb_all, n)
             if ra != rb:
                 diffs.append(f"relocations of {n}: as has {ra[:4]}, direct has {rb[:4]}")
