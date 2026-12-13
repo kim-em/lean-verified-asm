@@ -230,11 +230,13 @@ it calls, and constrains every `call` executed:
 - A *guarded run* (`Guarded.lean`) is `Eventually (gstep A e) post init`. Here
   `gstep A e st P` is `step1 e st P` together with `CallGuard A e st`: if the directive at
   `st.pc` is a `call` instruction, `A st.data` holds. So every call executed on the way to
-  `post` satisfies `A`, for executables whose instructions have positive sizes
-  (`InstrSizesPos`, which `toExecutable_instrSizesPos` gives for every `Program.toExecutable`):
-  the guard is about the state at the start of the step, and only zero-size labels and data,
-  which change nothing, can run before the call in that step. In a raw `Executable` with a
-  zero-size instruction before the call, the guarantee does not hold. `GSpec A p P Q` is `FragmentSpec` with guarded runs, with `seq`,
+  `post` satisfies `A`, for executables whose sizes advance the address (`SizesAdvance`:
+  sizes below `2 ^ 64`, instructions' positive; `toExecutable_sizesAdvance` gives it for
+  `Program.toExecutable` at a `WellFormedLayout`): the guard is about the state at the start
+  of the step, and only zero-size labels and data, which change nothing, can then run before
+  the call in that step. In a raw `Executable`, or at a layout that is not well formed, an
+  instruction of size 0 or `2 ^ 64` before the call shares its address, and the guarantee
+  does not hold. `GSpec A p P Q` is `FragmentSpec` with guarded runs, with `seq`,
   `seq_exit`, `weaken` and guarded versions of Kraken's `mono_of_zeroSizePrefix`,
   `append_left` and `append_right`. `GSpec.of_noCalls` turns a `FragmentSpec` of a program
   with no `call` (`noCalls`, decidable) into a `GSpec`.
@@ -362,10 +364,11 @@ directory):
    Each body records in `frames_low` the deepest stack address it uses: on entry (with the
    red-zone frame) and after each dynamic allocation. After the random cases come directed
    ones, so these paths run whatever the count and seed: two live cases (below); two
-   nested-mark cases, whose second mark is taken with the first block live, at a lower `%rsp`,
-   and whose releases are checked innermost first; four early returns from nontrivial frames
-   (saves and a frame pointer, a realigned frame, a probed frame of more than a page, a
-   dynamic frame); and quiet dynamic leaf frames of about a page, where a skipped probe would
+   nested-mark cases, whose second mark is taken with the first block live, at a lower `%rsp`
+   (each allocation must move `%rsp` down), and whose releases are checked innermost first;
+   four early returns from nontrivial frames (saves and a frame pointer, a realigned frame, a
+   probed frame of more than a page, and a dynamic frame that returns early with a block
+   live, so the non-final epilogue must free it); and quiet dynamic leaf frames of about a page, where a skipped probe would
    show. Then
    `gen_ovf0` and `gen_ovf1` request sizes that would wrap `%rsp`: all ones, and `%rsp - 8`
    with a 32-byte outgoing area.
@@ -407,7 +410,9 @@ directory):
        frame there), and no page below it may be resident at the fault. So the stack is
        touched in order, as a guard page requires.
    - The oversized allocations (`gen_ovf0`, `gen_ovf1`) must trap (`SIGILL` from the `ud2`)
-     with `%rsp` unchanged.
+     with `%rsp` unchanged. In the other runs the handler resumes only after the harness's
+     in-line traps (`xorl %eax, %eax; ud2`); any other `ud2`, such as `dynAlloc`'s overflow
+     trap, stops the driver with a failure.
 
    Removing the static allocation's page probes, the `dynAlloc` loop probes, or `dynAlloc`'s
    first probe makes these checks fail. Removing the realignment probe or `dynAlloc`'s final
@@ -424,10 +429,14 @@ directory):
      the words it covers, an interval address every word in reach, an unknown address (any
      base register whose value is unknown) every word, the return address included. Stores
      to `%rip`-relative C globals do not touch the stack; the 8-byte values stored there are
-     tracked by name until the next call. A `call` keeps the words at and above `%rsp` (the
-     ABI) and forgets the caller-saved registers. `ud2` falls through (the driver resumes
-     after the in-line traps) unless it is out of line, after an unconditional jump, like
-     `dynAlloc`'s overflow trap.
+     tracked by effective address, and a store forgets every tracked global it may overlap
+     (all of them at an unknown address, and at every call). Values relative to `%rsp` are
+     frozen to plain numbers when stored. Only the stack words at or above `%rsp`'s upper
+     bound are kept (a signal may write below `%rsp`); across a `call` only those at or above
+     `%rsp`'s upper bound plus the callee's stack-argument area (8 bytes per argument of
+     `frames_helper{n}`; everything for another callee). A `call` also forgets the
+     caller-saved registers. `ud2` falls through only after `xorl %eax, %eax`, as in the
+     driver; a `jb` after a subtraction that certainly borrows is always taken.
    - The rows are computed from the raw CFA instructions (`readelf --debug-dump=frames`).
      This keeps a register with no rule (unchanged) distinct from an explicit
      `DW_CFA_undefined`, which is an error; `frames-interp` prints `u` for both.

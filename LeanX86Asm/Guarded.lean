@@ -15,15 +15,17 @@ Kraken's `Eventually (step1 e) post init` says every run from `init` reaches `po
 nothing about the states on the way. A *guarded run* `Eventually (gstep A e) post init` is the
 same, except that every step it takes from a state whose instruction is a `call` also requires
 `A` of that state (`CallGuard`). So a guarded run proves `A` (for frames: `%rsp ≡ 0 mod 16`)
-at every call that executes before `post`, **for executables whose instructions all have
-positive size** (`InstrSizesPos`; every `Program.toExecutable` has it,
-`toExecutable_instrSizesPos`). The guard is checked on the state at the start of the step, and
-one step runs every directive at `st.pc`. With positive instruction sizes, those are zero-size
-labels and empty data, which leave the state unchanged (Kraken's `inert_of_size_zero`), and then
-the one instruction; so the call runs in the guarded state. In a raw `Executable` that records
-an instruction with size zero, a zero-size `pushq` before a `call` at the same address changes
-`%rsp` within the step, after the guard, and the guarantee does not hold. All the frame
-theorems use `Program.toExecutable`.
+at every call that executes before `post`, **for executables whose sizes advance the
+address** (`SizesAdvance`: every directive's size is below `2 ^ 64`, so `Int64.ofNat size` is
+its real advance, and every instruction's is positive; `toExecutable_sizesAdvance` gives it for
+`Program.toExecutable` at a `WellFormedLayout`). The guard is checked on the state at the start
+of the step, and one step runs every directive at `st.pc`. When sizes advance the address,
+those are zero-size labels and empty data, which leave the state unchanged (Kraken's
+`inert_of_size_zero`), and then the one instruction; so the call runs in the guarded state.
+Otherwise the guarantee does not hold: in a raw `Executable` (or at a `Layout` that is not
+well formed) a `pushq` recorded with size 0, or with size `2 ^ 64` (an advance of 0 modulo
+`2 ^ 64`), shares its address with the following `call` and changes `%rsp` within the step,
+after the guard. All the frame theorems use `Program.toExecutable` at a `WellFormedLayout`.
 
 * `GEventually.of_noCalls`: a plain run of a program without `call` instructions is guarded,
   for any `A` (the condition is vacuous).
@@ -62,22 +64,43 @@ theorem noCalls_append (p q : _root_.Program) :
 /-- If a directive executed at `st` (in `e`) is a `call`, then `A` holds of `st`. Every
 directive at `st.pc` counts, whatever its recorded size: `Directives.interp` executes an
 instruction even when a raw `Executable` records it with size zero. `A` is about the state at
-the start of the step, which is the state the call runs in only under `InstrSizesPos e` (see
+the start of the step, which is the state the call runs in only under `SizesAdvance e` (see
 the module docstring). -/
 def CallGuard (A : MachineData → Prop) (e : Executable) (st : MachineState) : Prop :=
   ∀ c ∈ e.directivesAtAddress st.pc, isCall c.directive = true → A st.data
 
-/-- Every instruction of `e` has positive size, so the directives a step runs before the
-instruction at its address are zero-size labels and data, which do not change the state. The
-hypothesis under which a guarded run's `A` holds in the state each `call` runs in. -/
-def InstrSizesPos (e : Executable) : Prop :=
-  ∀ a, ∀ c ∈ e.directivesAtAddress a, ∀ i, c.directive = .instr i → 0 < c.size
+/-- The sizes of `e` advance the address: every directive's size is below `2 ^ 64` (so the
+next address, `addr + Int64.ofNat size`, is `size` bytes on) and every instruction's is
+positive. Then the directives a step runs before the instruction at its address are zero-size
+labels and data, which do not change the state. The hypothesis under which a guarded run's `A`
+holds in the state each `call` runs in. -/
+def SizesAdvance (e : Executable) : Prop :=
+  ∀ a, ∀ c ∈ e.directivesAtAddress a,
+    c.size < 2 ^ 64 ∧ ∀ i, c.directive = .instr i → 0 < c.size
 
-/-- Laid-out programs have positive instruction sizes. -/
-theorem toExecutable_instrSizesPos (p : _root_.Program) [l : Layout p] :
-    InstrSizesPos p.toExecutable := by
-  intro a c hc i hi
+theorem le_sum_of_mem_nat {l : List Nat} {x : Nat} (h : x ∈ l) : x ≤ l.sum := by
+  induction l with
+  | nil => cases h
+  | cons a t ih =>
+    rcases List.mem_cons.mp h with rfl | h
+    · simp
+    · have := ih h
+      simp only [List.sum_cons]
+      omega
+
+/-- A directive's size is at most the program's. -/
+theorem Layout.size_le_size (p : _root_.Program) [l : Layout p] (k : Fin p.length) :
+    l.size k ≤ Kraken.Program.size p := by
+  unfold Kraken.Program.size
+  apply le_sum_of_mem_nat
+  exact List.mem_iff_getElem.mpr ⟨k, by simp, by simp⟩
+
+/-- Programs at a well-formed layout have sizes that advance the address. -/
+theorem toExecutable_sizesAdvance (p : _root_.Program) [l : WellFormedLayout p] :
+    SizesAdvance p.toExecutable := by
+  intro a c hc
   obtain ⟨k, rfl, -⟩ := Kraken.Program.mem_directivesAtAddress p hc
+  refine ⟨Nat.lt_of_le_of_lt (Layout.size_le_size p k) l.no_overflow, fun i hi => ?_⟩
   simp only at hi ⊢
   simp only [Kraken.Layout.size, List.getElem?_eq_getElem k.isLt]
   have hi' : p[(k : Nat)] = .instr i := hi
