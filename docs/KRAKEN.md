@@ -386,7 +386,10 @@ P7. **Parser tokens that capture identifiers.** `Kraken.X64.Parser` declares `.l
 P8. **Code is not in data memory.** Instructions are fetched from the program by address
     (`directivesAtAddress`), loads and stores use `dmem`, and nothing ties `dmem` at a code
     address to the code's encoding (a load there is `nonmem_load` unless `dmem` holds the
-    address, with arbitrary contents). A rewrite that changes code bytes is invisible to the
-    model, so the pass's claim assumes the program never reads its own code bytes as data
-    (`docs/ASM.md`, "Regions, chunks and refusals"). Candidate: an option to place a layout's
-    encoding in `dmem` (read-only), with the encoder's bytes.
+    address, with arbitrary contents). A rewrite that changes code bytes or code addresses is
+    invisible to the model where the program reads them, so the pass's claim assumes the
+    program never reads its own code bytes and never observes code addresses as numbers
+    (return addresses read from the stack included) except as opaque values passed back to a
+    branch or call, and that every `ret` returns after its `call` (`docs/ASM.md`, "Regions,
+    chunks and refusals"). Candidate: an option to place a layout's encoding in `dmem`
+    (read-only), with the encoder's bytes, and P6's memory relation for return addresses.

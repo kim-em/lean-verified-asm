@@ -25,16 +25,21 @@
     (data, `.zero`) refuse the **whole program**. Programs with jump tables or address-taken code
     are left unchanged. So are, where cheap to tell, computed addresses that may be in code: an
     absolute memory operand with no label, and an offset from a data label (or `.` in data)
-    that may leave its section fragment.
-  - **Precondition:** the program never reads its own code bytes as data (e.g. through a saved
-    return address); not decidable in general, so assumed, not checked. Kraken's model keeps
-    data memory apart from the program, so `simulation` says nothing about such reads.
+    that may leave its section fragment, and a distance whose ends are not both in one data
+    section.
+  - **Preconditions** (assumed, not checked; not decidable in general): the program never reads
+    its own code bytes and never observes code addresses as numbers (return addresses read from
+    the stack included), except as opaque values passed back to a branch or call; and every
+    `ret` returns to the instruction after the `call` that pushed its return address. Kraken's
+    model keeps data memory apart from the program, so `simulation` says nothing about such
+    reads.
   - **Flags at calls and returns** (`abiFlags`): dead only at a `call` of a global function or
     of a symbol defined elsewhere, and at a `ret` of a global function (global or weak symbol of
     type `function`) that is entered only at its entry by a `call` and that nothing falls into
     (an exported label just before it counts as an entry);
     calls of local labels and returns of local helpers keep every flag live, and with any
-    indirect `jmp` or `call` in the program every `ret` keeps them.
+    indirect `jmp` or `call`, or a `ret` that may return to a pushed value, in the program every
+    `ret` keeps them.
   - **The rules**, all enabled and all proved (`rewrite_sound`): `mov $0` → `xorl` (every flag
     dead), `cmp $0` → `test` (AF dead), `add`/`sub $1` → `inc`/`dec` (size; CF dead),
     `add`/`sub $-1` → `dec`/`inc` (size; CF **and AF** dead: they differ on AF, so PLAN's "CF
@@ -496,11 +501,14 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   `ret` of a global function, may change: code that reads flags across such a call (outside the
   System V ABI) must use `abiFlags := false`. Programs with jump tables or address-taken code
   (any reference to a code label other than as a direct branch target), or with data in code,
-  are returned unchanged: the whole program, not just the function. **Precondition:** the
-  program must never read its own code bytes as data (through a return address, a computed or
-  absolute address); the pass refuses only the cases it can tell cheaply (an absolute memory
-  operand with no label, an offset that may leave a data label's section fragment), and
-  Kraken's model, which keeps data memory apart from the program, does not cover such reads.
+  are returned unchanged: the whole program, not just the function. **Preconditions:** the
+  program must never read its own code bytes and never observe code addresses as numbers
+  (including return addresses read from the stack), except as opaque values passed back to a
+  branch or call, and every `ret` must return to the instruction after the `call` that pushed
+  its return address. The pass refuses only the cases it can tell cheaply (an absolute memory
+  operand with no label, an offset that may leave a data label's section fragment, a distance
+  across sections; a `pushq; ret` keeps the flags), and Kraken's model, which keeps data memory
+  apart from the program, does not cover such reads.
 - `Call.classify` (`LeanX86Asm.Call.Classify`, types in `LeanX86Asm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and
