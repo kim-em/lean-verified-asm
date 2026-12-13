@@ -249,6 +249,9 @@ def refusalTests : T Unit := do
   -- Codex round 4: an absolute numeric load (`f` at 0x401000 in a non-PIE image reads itself).
   expect "an absolute numeric memory operand: the program is refused" (refused (fns
     (kr ⸨prog| movq %rbx, %rbx; movzbl 0x401000, %eax; ret ⸩) g))
+  -- A `%fs:`-relative operand (the stack protector's canary) is not an address in the image.
+  expect "a %fs:-relative load: rewritten" (rewritten (fns
+    (kr ⸨prog| movq %rbx, %rbx; movq %fs:40, %rax; ret ⸩) g) "movq %rbx")
   -- Codex round 4: a data word whose addend points from `.rodata` back into `.text`.
   let slot := fun (k : Int64) => [Item.kraken (A := x86_64) (.label ".Lslot"),
     .kraken (.word 8 (ConstExpr.sub (.label ".Lslot") (.int64 k))), .kraken (.word 8 (ConstExpr.int64 0))]

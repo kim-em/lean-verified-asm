@@ -152,7 +152,8 @@ with a jump table, or whose code addresses are taken, is not optimised at all. R
 only for the status flags below.
 
 The program is refused as well where a computed address may be in code and the analysis can
-tell cheaply: an absolute memory operand with no label (`movzbl 0x401000, %eax`), and an address
+tell cheaply: an absolute memory operand with no label (`movzbl 0x401000, %eax`; not a
+`%fs:`/`%gs:`-relative one, `segRelative`), and an address
 with an offset from a data label, or from `.` in a data word, that may leave the label's section
 fragment (`.quad .Lslot-256`, `$arr+k`, `arr+k(%rip)`; `Value.of` and `placed`, which bound each
 label's offset in its fragment and the fragment's size), a distance whose two ends are not both
@@ -456,6 +457,14 @@ def pushedRet (items : List (Item x86_64)) : Bool :=
       | _ => (n, bad)
     | _ => (n, bad)).2
 
+/-- An instruction whose memory operand is `%fs:`/`%gs:`-relative (an x86 instruction has at
+most one explicit memory operand, and the AT&T printer writes its segment override so): its
+displacement is an offset from the thread's segment base, not an address in the image, so it is
+not a code address (the stack protector's `%fs:40`, local-exec `%fs:x@tpoff`). -/
+def segRelative (i : Instr) : Bool :=
+  let t := Kraken.X64.ATT.instr i
+  (t.splitOn "%fs:").length > 1 || (t.splitOn "%gs:").length > 1
+
 /-- Bytes the pass cannot see as instructions. -/
 def opaqueItem : Item x86_64 → Bool
   | .kraken (.byteArray b) => b.size != 0
@@ -529,7 +538,7 @@ def analyse (p : Program x86_64) : Analysis :=
   let instrsStay := p.sections.all fun s => s.items.all fun it => match it with
     | .kraken (.instr i) => (X86.instrConsts i).all fun (c, e) => match c with
       | .branch | .disp => true
-      | .absMem => stays none 0 false e
+      | .absMem => segRelative i || stays none 0 false e
       | .rip => match e with
         | .sub t .after_current_instruction => stays none 0 true t
         | _ => true
