@@ -81,6 +81,14 @@ if ! (cd "$tmp/gone" && rmdir "$tmp/gone" && "$root0/$exe" "$root0/$good" -o "$t
       >/dev/null 2>&1 && [ -s "$tmp/gone.s" ]); then
   echo "FAIL: --emit=asm from a deleted working directory"; fail=1
 fi
+# An object needs the directory, but only once the program has passed: from a deleted directory
+# an invalid program is still exit 3, a rejected one exit 4.
+for c in "invalid/unknown_op.json 3" "invalid/undefined_label.json 4"; do
+  set -- $c; mkdir "$tmp/gone"; st=0
+  (cd "$tmp/gone" && rmdir "$tmp/gone" && "$root0/$exe" "$root0/tests/json/$1" -o "$tmp/gone.o" \
+    --emit=obj $x >/dev/null 2>&1) || st=$?
+  [ "$st" = "$2" ] || { echo "FAIL: --emit=obj from a deleted directory, $1: exit $st (want $2)"; fail=1; }
+done
 # Long procedures on a small native stack (1 MiB): 20000 `.cfi_def_cfa_offset` directives in one
 # procedure (resolved and written to `.eh_frame` in loops, `Cfi.resolveOpsFromTR`), and 20000
 # comments before each item of a general-dynamic TLS sequence (read past them in loops,

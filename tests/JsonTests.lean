@@ -524,7 +524,7 @@ package root, as `lake test` does. -/
 
 /-- A second backend: it accepts any program for `"toy"` and writes its JSON back. -/
 def toyBackend : Driver.Backend :=
-  { name := "toy", run := fun _ _ j => .ok (.text j.compress) }
+  { name := "toy", run := fun _ j => .ok fun _ => .ok (.text j.compress) }
 
 /-- The driver on `args`, with `aarch64` reserved: its exit code and what it printed. -/
 def runDriver (backends : List Driver.Backend) (args : List String) : IO (UInt32 × String) := do

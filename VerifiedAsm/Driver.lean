@@ -89,11 +89,13 @@ structure Refusal where
 /-- A target the tool has: what the option parser knows of it (`Cli.TargetSpec`), and how it
 turns a program's JSON into the output. -/
 structure Backend extends Cli.TargetSpec where
-  /-- Decode, check and write the program whose JSON value is given (its format, version and
-  target already checked by the driver), under the options and with the working directory (the
-  compilation directory of an object's line information; `""` for assembly source, where it is
-  not looked up). Messages name `Options.input`. -/
-  run : Cli.Options → (compDir : String) → Json → Except Refusal Output
+  /-- Decode and check the program whose JSON value is given (its format, version and target
+  already checked by the driver), under the options, and return the function that writes it,
+  given the working directory (the compilation directory of an object's line information). The
+  driver looks the directory up only for `--emit=obj`, and only once the program has passed
+  (`""` for assembly source), so that a missing working directory never hides an invalid or
+  rejected program, and source output never depends on it. Messages name `Options.input`. -/
+  run : Cli.Options → Json → Except Refusal ((compDir : String) → Except Refusal Output)
   /-- The `inline-asm` subcommand, if the target has one: given the usage text (to print with a
   command-line error) and its arguments without `--target=`. -/
   inline? : Option (String → List String → IO ExitCode) := none
@@ -208,10 +210,16 @@ def run (backends : List Backend) (reserved : List String) (args : List String) 
       if let some (code, msg) := targetError backends reserved opts.target t then
         IO.eprintln s!"{progName}: {opts.input}: {msg}"
         return code
+      let fail (r : Refusal) : IO ExitCode := do
+        for m in r.messages do IO.eprintln s!"{progName}: {m}"
+        return r.code
+      match b.run opts j with
+      | .error r => fail r
+      | .ok write =>
       -- The working directory is the compilation directory of an object's line information;
-      -- it is looked up only for an object, so that writing source never depends on it.
+      -- it is looked up only for an object, after the checks (see `Backend.run`).
       let compDir ← if opts.emit == .obj then (·.toString) <$> IO.currentDir else pure ""
-      match b.run opts compDir j with
+      match write compDir with
       | .error r =>
         for m in r.messages do IO.eprintln s!"{progName}: {m}"
         return r.code

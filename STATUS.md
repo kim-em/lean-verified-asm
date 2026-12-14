@@ -110,7 +110,8 @@
     (`JsonFmt.Codec.target`, was `arch`; `JsonFmt.header` reads the three fields alone).
     Version 1 (`"format": "lean-x86-64-asm"`) is refused with its own message (exit 3),
     naming `scripts/json-v1-to-v2.py`, which converted the fixtures: it decides with Python's
-    `json` (a root object, decoded `format` and an exact `version` of 1, no duplicate keys),
+    `json` (what Lean's parser reads: no duplicate keys, Lean's nesting and exponent limits; a
+    root object, decoded `format`, an exact `version` of 1, an `arch` and no `target`),
     rewrites the three fields in the text when that decodes to exactly the expected object
     (else re-serialises), and replaces the file atomically; `--self-test` runs in
     `tests/json/run.py`. Six fixtures the version-1 decoder could not read either were
