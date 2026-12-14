@@ -30,7 +30,7 @@ case "$mode" in
     step tests/link-oracle.sh
     step tests/pic-harness.sh quick
     step tests/calls-harness.sh quick
-    step tests/frames/run.sh 300 1 2
+    step tests/frames/run.sh 150 1 2 22 44
     step tests/builtins/run.sh 200 32 1 2
     step env LXA_PEEPHOLE="${LXA_PEEPHOLE:+noabi}" tests/blocks/run.sh full 1
     step tests/jump-harness.sh quick

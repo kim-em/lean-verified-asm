@@ -40,7 +40,15 @@ def features : Instr → List Feature
     | .adcx .. | .adox .. => [.adx]
     | .mulx .. | .rorx .. | .shlx .. | .sarx .. | .shrx .. => [.bmi2]
     | _ => []
-  | .avx .. => []
+  | .avx _ _ op =>
+    match op with
+    | .vfmadd132ss .. | .vfmadd132sd .. | .vfmadd213ss .. | .vfmadd213sd ..
+    | .vfmadd231ss .. | .vfmadd231sd .. | .vfmsub132ss .. | .vfmsub132sd ..
+    | .vfmsub213ss .. | .vfmsub213sd .. | .vfmsub231ss .. | .vfmsub231sd ..
+    | .vfnmadd132ss .. | .vfnmadd132sd .. | .vfnmadd213ss .. | .vfnmadd213sd ..
+    | .vfnmadd231ss .. | .vfnmadd231sd .. | .vfnmsub132ss .. | .vfnmsub132sd ..
+    | .vfnmsub213ss .. | .vfnmsub213sd .. | .vfnmsub231ss .. | .vfnmsub231sd .. => [.fma]
+    | _ => []
 
 /-- Why the checker rejects an instruction. -/
 inductive InstrCheckError where

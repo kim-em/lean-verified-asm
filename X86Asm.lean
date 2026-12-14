@@ -45,6 +45,7 @@ import X86Asm.Decode.Inverse.Group
 import X86Asm.Decode.Inverse.Branch
 import X86Asm.Decode.Inverse.Sse
 import X86Asm.Decode.Inverse.Bmi2
+import X86Asm.Decode.Inverse.Fma
 import X86Asm.Decode.Inverse.Main
 import X86Asm.Check
 import X86Asm.Link.Kraken
@@ -70,6 +71,7 @@ import X86Asm.Step
 import X86Asm.Builtin
 import X86Asm.Builtin.Spec
 import X86Asm.Builtin.Float
+import X86Asm.Builtin.Fma
 import X86Asm.Builtin.SseStep
 import X86Asm.Builtin.MinMax
 import X86Asm.Builtin.Convert

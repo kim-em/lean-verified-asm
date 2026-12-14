@@ -97,7 +97,10 @@ jobs:
         run: tests/calls-harness.sh quick
 
       - name: Frames harness (quick)
-        run: tests/frames/run.sh 300 1 2
+        # Four seeds of 150 random frames (the cost of two of 300). Seeds 22 and 44 generate an
+        # empty leaf frame at this size (issue #34: its entry stack mark must not take the
+        # return-address slot's address); check_cfi's #34 imprecision has self-test D.
+        run: tests/frames/run.sh 150 1 2 22 44
 
       - name: Builtins and Select harness (quick)
         run: tests/builtins/run.sh 200 32 1 2

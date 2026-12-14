@@ -325,6 +325,23 @@ def sseScalarProgram : X86Asm.Program where
   some [0xf2, 0x0f, 0x58, 0xca, 0xf2, 0x48, 0x0f, 0x2a, 0xc0, 0xf3, 0x4c, 0x0f, 0x2c, 0x00,
     0x66, 0x45, 0x0f, 0x2f, 0xe3, 0xf2, 0x41, 0x0f, 0x51, 0xc7, 0xc3]
 
+/-- The FMA3 scalar forms are written directly, with GNU `as`'s bytes. -/
+def fmaProgram : X86Asm.Program where
+  sections := [{ name := .text, items := [
+    .instr (.avx .W64 .W128 (.vfmadd231sd (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2)))),
+    .instr (.avx .W64 .W128 (.vfmsub132ss (.xmm .mm3) (.xmm .mm9) (.mem { base := some (.reg .rax), idx := none }))),
+    .instr (.avx .W64 .W128 (.vfnmadd213sd (.xmm .mm12) (.xmm .mm15)
+      (.mem { base := some (.reg .rsp), idx := none, disp := .int64 8 }))),
+    .instr (.avx .W64 .W128 (.vfnmsub231ss (.xmm .mm5) (.xmm .mm4) (.avx (.xmm .mm8)))),
+    ret] }]
+  symbols := []
+
+#guard fmaProgram.check == []
+-- GNU `as` 2.46's `.text` for the same instructions.
+#guard (sectionData ((fmaProgram.encodeObject).toOption.getD .empty) ".text") ==
+  some [0xc4, 0xe2, 0xf1, 0xb9, 0xc2, 0xc4, 0xe2, 0x31, 0x9b, 0x18, 0xc4, 0x62, 0x81, 0xad, 0x64,
+    0x24, 0x08, 0xc4, 0xc2, 0x59, 0xbf, 0xe8, 0xc3]
+
 /-! ## Relative jump tables -/
 
 /-- `.long c + k - .`. -/
