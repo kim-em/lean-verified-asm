@@ -15,23 +15,26 @@ docstrings, the scripts, the schema and the tests) for two kinds of reference:
    `<F>.md` ("Select"); <F>.md, *Copy relocations*. The names after the first are separated
    by `,`, `and` or `or`, and a list may continue across lines, also across `--`, `#`, `//`
    and ` * ` comment prefixes. In JSON files, `\\"` delimits names too. The file is looked up
-   relative to the referring file, then the repository root, then docs/. Each name must be a
+   relative to the referring file, then the repository root, then docs/, among the tracked
+   files (an untracked file is not in the commit its readers see). Each name must be a
    heading of that file (any level, outside fenced code), or a bold run-in title opening a
    paragraph or list item there (`**Copy relocations** (issue …`, `**Floating point.** …`),
    which the documents also cite. Names are compared ignoring case, backticks, emphasis and
    runs of white space.
 2. **Markdown links** `[text](FILE.md)`, `[text](FILE.md#anchor)` and `[text](#anchor)`, with
-   or without a title (`[text](FILE.md "title")`, whose title is not a citation), in Markdown
-   files outside fenced code: the file is resolved relative to the linking file only, as
-   GitHub does, and the anchor must be exactly one of the IDs GitHub generates for the file's
-   headings (duplicates numbered `-1`, `-2`, … as GitHub numbers them).
+   or without a title (`[text](FILE.md "title")`, whose title is not a citation), also wrapped
+   across lines, and reference definitions `[label]: FILE.md#anchor` that a `[text][label]`,
+   `[label][]` or `[label]` uses, in Markdown files outside fenced code and code spans: the
+   file is resolved relative to the linking file only, as GitHub does, among the tracked
+   files, and the anchor must be exactly one of the IDs GitHub generates from the rendered
+   text of the file's headings (duplicates numbered `-1`, `-2`, … as GitHub numbers them).
 
 PLAN.md is human-owned: broken references in it are listed, for the human, but do not fail
 the check. Every other broken reference does. Exit status: 0 if every enforced reference
-resolves, 1 otherwise, 2 on a usage or I/O error (a tracked file that cannot be read; files
-that are not UTF-8 text are skipped, as is this script, whose self-test cases are broken on
-purpose). `--self-test` runs the checker on generated
-repositories and checks its verdicts.
+resolves, 1 otherwise, 2 on a usage or I/O error (a tracked file that is missing from the
+working tree or cannot be read; symbolic links and submodules are skipped, and so are files
+that are not UTF-8 text and this script, whose self-test cases are broken on purpose).
+`--self-test` runs the checker on generated repositories and checks its verdicts.
 """
 import os
 import re
@@ -39,24 +42,35 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HUMAN_OWNED = {'PLAN.md'}
 
 # A Markdown file name, optionally with a directory, optionally in backticks.
 FILE_RE = r'`?((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\.md)`?'
-# White space, possibly across lines and their comment prefixes.
-GAP_RE = r'(?:[ \t]|\n[ \t]*(?:--|#|//|\*(?=[ \t\n]))?)*'
+# White space, possibly across up to three lines and their comment prefixes. Each character
+# has one way to match (no nested repetition of the same characters), so that a file name
+# followed by white space but no citation fails quickly.
+GAP_RE = r'[ \t]*(?:\n[ \t]*(?:(?:--|#|//|\*(?=[ \t\n]))[ \t]*)?){0,3}'
 # One cited name: "…", “…” or *…* (a single star, not bold). Names may wrap.
 NAME_RE = r'(?:"([^"\n]{1,120}(?:\n[^"\n]{0,120}){0,2})"' \
           r'|“([^”\n]{1,120}(?:\n[^”\n]{0,120}){0,2})”' \
           r'|(?<!\*)\*(?![\s*])([^*\n]{1,120}(?:\n[^*\n]{0,120}){0,1})(?<![\s*])\*(?!\*))'
-REF_RE = re.compile(r'(?<![A-Za-z0-9_/.-])' + FILE_RE + r'\)?[ \t]*,?' + GAP_RE +
+REF_RE = re.compile(r'(?<![A-Za-z0-9_/.-])' + FILE_RE + r'\)?(?:[ \t]*,)?' + GAP_RE +
                     r'\(?(?:section[ \t]+)?(?=["“*])')
 NAME_AT = re.compile(NAME_RE)
 SEP_AT = re.compile(GAP_RE + r'(?:,' + GAP_RE + r'(?:and|or)\b|,|and\b|or\b)' + GAP_RE)
-# An inline link: `](destination` then an optional title, then `)`.
-LINK_RE = re.compile(r'\]\((?:<([^<>\n]*)>|([^\s()<>]*))'
-                     r'([ \t]+(?:"[^"\n]*"|\'[^\'\n]*\'|\([^()\n]*\)))?[ \t]*\)')
+# An inline link: `](destination` then an optional title, then `)`; the destination and the
+# title may each start on a new line, as in a wrapped paragraph.
+LINK_RE = re.compile(r'\]\([ \t]*\n?[ \t]*(?:<([^<>\n]*)>|([^\s()<>]*))'
+                     r'((?:[ \t]*\n[ \t]*|[ \t]+)(?:"[^"]*"|\'[^\']*\'|\([^()]*\)))?'
+                     r'[ \t]*\n?[ \t]*\)')
+# A link reference definition `[label]: destination "title"`, alone on its line(s).
+REFDEF_RE = re.compile(r'^ {0,3}\[([^\[\]\n]+)\]:[ \t]*\n?[ \t]*(?:<([^<>\n]*)>|(\S+))'
+                       r'((?:[ \t]*\n[ \t]*|[ \t]+)(?:"[^"]*"|\'[^\']*\'|\([^()]*\)))?[ \t]*$',
+                       re.M)
+# The destinations that name a Markdown file of the repository, with an optional anchor.
+DEST_RE = re.compile(r'((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\.md)?(?:#(.*))?')
 FENCE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 
 
@@ -68,12 +82,48 @@ def norm(s):
     return s.rstrip('.:').strip().lower()
 
 
+def rendered(heading):
+    """The text of a heading's Markdown source as rendered: code spans verbatim, and outside
+    them links and images reduced to their text, HTML tags, emphasis markers and backslash
+    escapes removed."""
+    out = []
+    for k, part in enumerate(re.split(r'(`+[^`]*?`+)', heading)):
+        if k % 2:
+            out.append(part.strip('`'))
+            continue
+        part = re.sub(r'!?\[([^\[\]]*)\](?:\([^()]*\)|\[[^\[\]]*\])', r'\1', part)
+        part = re.sub(r'<[^<>]+>', '', part)
+        part = re.sub(r'\\([!-/:-@\[-`{-~])', '\0\\1', part)
+        part = re.sub(r'(?<!\0)\*+', '', part)
+        part = re.sub(r'(?<![\w\0])_+|(?<!\0)_+(?!\w)', '', part)
+        out.append(part.replace('\0', '').replace('&amp;', '&'))
+    return ''.join(out)
+
+
 def slug(heading):
-    """GitHub's anchor for a heading, before duplicate numbering: lower case, punctuation
-    other than `-` and `_` removed, spaces to `-`."""
-    s = heading.replace('`', '').strip().lower()
+    """GitHub's anchor for a heading, before duplicate numbering: the rendered text, lower
+    case, punctuation other than `-` and `_` removed, spaces to `-`."""
+    s = rendered(heading).strip().lower()
     s = re.sub(r'[^\w\- ]', '', s)
     return s.replace(' ', '-')
+
+
+def mask_code_spans(text):
+    """`text` with each inline code span (a run of backticks to the next run of the same
+    length, within a paragraph) replaced by spaces, keeping line breaks."""
+    out, i = [], 0
+    for m in re.finditer(r'`+', text):
+        if m.start() < i:
+            continue
+        n = len(m.group(0))
+        close = re.compile(r'(?<!`)`{%d}(?!`)' % n).search(text, m.end())
+        if close is None or re.search(r'\n[ \t]*\n', text[m.end():close.start()]):
+            continue
+        out.append(text[i:m.start()])
+        out.append(re.sub(r'[^\n]', ' ', text[m.start():close.end()]))
+        i = close.end()
+    out.append(text[i:])
+    return ''.join(out)
 
 
 def unfenced(text):
@@ -100,6 +150,7 @@ class Checker:
     def __init__(self, root):
         self.root = root
         self._targets = {}
+        self.tracked = set()
         self.checked, self.enforced, self.human = [], [], []
 
     def targets(self, path):
@@ -116,6 +167,7 @@ class Checker:
             m = re.match(r'^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$', line)
             if m:
                 names.add(norm(m.group(1)))
+                names.add(norm(rendered(m.group(1))))
                 base = slug(m.group(1))
                 # github-slugger: count per base slug, and skip every ID already generated.
                 r = base
@@ -138,9 +190,9 @@ class Checker:
         if prose:
             cands += [name, os.path.join('docs', name)]
         for c in cands:
-            p = os.path.normpath(os.path.join(self.root, c))
-            if os.path.isfile(p):
-                return p
+            c = os.path.normpath(c)
+            if c in self.tracked:  # a file of the commit, not one only in this working tree
+                return os.path.join(self.root, c)
         return None
 
     def report(self, rel, where, msg):
@@ -151,16 +203,16 @@ class Checker:
         lines = unfenced(text) if md else None
         if md:
             # Mask fenced code, and link titles (a title is not a citation).
-            masked = []
-            for i, line, live in lines:
-                if not live:
-                    masked.append(' ' * len(line))
-                    continue
-                masked.append(LINK_RE.sub(
-                    lambda m: m.group(0) if not m.group(3) else
-                    m.group(0)[:m.start(3) - m.start(0)] + ' ' * len(m.group(3)) +
-                    m.group(0)[m.end(3) - m.start(0):], line))
-            body = '\n'.join(masked)
+            live_text = '\n'.join(line if live else ' ' * len(line) for _, line, live in lines)
+            nocode = mask_code_spans(live_text)
+            body = list(live_text)
+            titles = [(m.start(3), m.end(3)) for m in LINK_RE.finditer(nocode) if m.group(3)]
+            titles += [(m.start(4), m.end(4)) for m in REFDEF_RE.finditer(nocode) if m.group(4)]
+            for a, b in titles:
+                for k in range(a, b):
+                    if body[k] != '\n':
+                        body[k] = ' '
+            body = ''.join(body)
         elif rel.endswith('.json'):
             body = text.replace('\\"', ' "')
         else:
@@ -193,32 +245,49 @@ class Checker:
                                 f'{fname}, "{cited}": no such heading or titled paragraph')
         if not md:
             return
-        for i, line, live in lines:
-            if not live:
+        # Links, outside fenced code and code spans: inline ones, and the reference
+        # definitions some `[text][label]`, `[label][]` or `[label]` uses.
+        dests = [(m.start(), m.group(1) if m.group(1) is not None else m.group(2))
+                 for m in LINK_RE.finditer(nocode)]
+        lab = lambda x: re.sub(r'\s+', ' ', x).strip().casefold()
+        defs = list(REFDEF_RE.finditer(nocode))
+        spans = [(d.start(), d.end()) for d in defs]
+        used = {lab(u.group(1) or u.group(2)) for u in
+                re.finditer(r'\]\[([^\[\]]+)\]|\[([^\[\]]+)\](?!\()', nocode)
+                if not any(a <= u.start() < b for a, b in spans)}
+        dests += [(d.start(), d.group(2) if d.group(2) is not None else d.group(3))
+                  for d in defs if lab(d.group(1)) in used]
+        for at, dest in sorted(dests):
+            fm = DEST_RE.fullmatch(dest)
+            if not dest or not fm:
                 continue
-            for m in LINK_RE.finditer(line):
-                dest = m.group(1) if m.group(1) is not None else m.group(2)
-                fm = re.fullmatch(r'((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+\.md)?(?:#(.*))?', dest)
-                if not dest or not fm:
-                    continue
-                fname, anchor = fm.group(1), fm.group(2)
-                self.checked.append(f'{rel}:{i}: link {dest}')
-                tgt = os.path.join(self.root, rel) if not fname else \
-                    self.resolve(rel, fname, False)
-                if tgt is None:
-                    self.report(rel, f'{rel}:{i}', f'link to {fname}: no such file')
-                elif anchor is not None and anchor not in self.targets(tgt)[1]:
-                    self.report(rel, f'{rel}:{i}',
-                                f'link to {fname or rel}#{anchor}: no such anchor')
+            fname, anchor = fm.group(1), fm.group(2)
+            where = f'{rel}:{nocode.count(chr(10), 0, at) + 1}'
+            self.checked.append(f'{where}: link {dest}')
+            tgt = os.path.join(self.root, rel) if not fname else \
+                self.resolve(rel, fname, False)
+            if tgt is None:
+                self.report(rel, where, f'link to {fname}: no such file')
+            elif anchor is not None and anchor not in self.targets(tgt)[1]:
+                self.report(rel, where, f'link to {fname or rel}#{anchor}: no such anchor')
 
     def run(self):
-        out = subprocess.run(['git', 'ls-files', '-z'], cwd=self.root, check=True,
+        out = subprocess.run(['git', 'ls-files', '-s', '-z'], cwd=self.root, check=True,
                              capture_output=True).stdout.decode()
+        entries = []
+        for e in out.split('\0'):
+            if e:
+                mode, _, _, rel = re.match(r'(\d+) (\S+) (\d+)\t(.*)', e, re.S).groups()
+                if os.path.normpath(rel) not in self.tracked:  # once, not per merge stage
+                    self.tracked.add(os.path.normpath(rel))
+                    entries.append((mode, rel))
         n = 0
-        for rel in [f for f in out.split('\0') if f]:
-            p = os.path.join(self.root, rel)
-            if not os.path.isfile(p) or os.path.islink(p):
+        for mode, rel in entries:
+            # Symbolic links and submodules are not documents; every other entry is a regular
+            # file, and one missing from the working tree is an I/O error, as is any unreadable.
+            if mode in ('120000', '160000'):
                 continue
+            p = os.path.join(self.root, rel)
             if os.path.realpath(p) == os.path.realpath(__file__):
                 continue  # this script: its self-test cases are deliberately broken
             with open(p, 'rb') as f:
@@ -290,6 +359,39 @@ SELF_TEST = {
 ~~~
 # Fake2
 ```
+
+## [Linked](ASM-x86_64.md) heading
+
+## snake_case and _emphasis_
+
+[ok](#linked-heading) [raw](#linkedasm-x86_64md-heading) [ok](#snake_case-and-emphasis)
+[wrapped](
+NOPE.md) and `[code](NOPE2.md)` and ``a ` [code](NOPE3.md)``
+[good][g], [bad][b] and [shortcut], titled [t][], not [unused]: or [x](
+ASM-x86_64.md
+'a title, docs/ASM.md, "Absent"')
+
+[g]: ASM-x86_64.md#direct-elf-output
+[b]: ASM-x86_64.md#nope
+[shortcut]: <NOPE4.md>
+[t]: ASM-x86_64.md
+  "title"
+[never]: NOPE5.md
+[draft](Draft.md)
+
+See docs/ASM-x86_64.md
+
+```lean
+theorem t : True := by
+  trivial
+  -- a comment
+  -- another
+
+  -- more
+  -- more
+  -- more
+  -- more
+```
 ''',
     'docs/ASM-x86_64.md': '''# x86-64
 
@@ -304,7 +406,10 @@ SELF_TEST = {
 "Absent"); `docs/ASM.md`, "Real" -/
 ''',
     'PLAN.md': 'See `docs/ASM.md`, "Gone".\n',
+    'Y.lean': 'See docs/ASM.md' + '\n  --   ' * 20 + '\n',
 }
+# Not tracked: a link to it is broken for readers of the commit.
+SELF_TEST_UNTRACKED = {'docs/Draft.md': '# Draft\n'}
 SELF_TEST_EXPECT = {
     'docs/ASM.md:11: link to docs/ASM-x86_64.md: no such file',
     'docs/ASM.md:15: link to ASM-x86_64.md#Direct-ELF-Output: no such anchor',
@@ -313,6 +418,11 @@ SELF_TEST_EXPECT = {
     'schema/s.json:1: docs/ASM.md, "Missing": no such heading or titled paragraph',
     'X.lean:2: docs/ASM-x86_64.md, "Missing": no such heading or titled paragraph',
     'X.lean:4: docs/ASM.md, "Absent": no such heading or titled paragraph',
+    'docs/ASM.md:37: link to docs/ASM.md#linkedasm-x86_64md-heading: no such anchor',
+    'docs/ASM.md:38: link to NOPE.md: no such file',
+    'docs/ASM.md:45: link to ASM-x86_64.md#nope: no such anchor',
+    'docs/ASM.md:46: link to NOPE4.md: no such file',
+    'docs/ASM.md:50: link to Draft.md: no such file',
 }
 SELF_TEST_HUMAN = {'PLAN.md:1: docs/ASM.md, "Gone": no such heading or titled paragraph'}
 
@@ -327,7 +437,15 @@ def self_test():
                 f.write(text)
         subprocess.run(['git', 'init', '-q', tmp], check=True)
         subprocess.run(['git', 'add', '-A'], cwd=tmp, check=True)
+        for rel, text in SELF_TEST_UNTRACKED.items():
+            with open(os.path.join(tmp, rel), 'w', encoding='utf-8') as f:
+                f.write(text)
+        t0 = time.monotonic()
         c = check(tmp, quiet=True)
+        # A file name followed by white space and no citation must not backtrack.
+        if time.monotonic() - t0 > 2:
+            print(f'check-doc-refs self-test: slow: {time.monotonic() - t0:.1f}s')
+            ok = False
         for got, want, what in [(set(c.enforced), SELF_TEST_EXPECT, 'enforced'),
                                 (set(c.human), SELF_TEST_HUMAN, 'human-owned')]:
             for x in sorted(want - got):
@@ -347,6 +465,14 @@ def self_test():
                 print(f'check-doc-refs self-test: unreadable file: exit {r.returncode}, '
                       f'expected 2')
                 ok = False
+        # So is a tracked file missing from the working tree.
+        os.remove(os.path.join(tmp, 'Y.lean'))
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), '--root', tmp],
+                           capture_output=True, text=True)
+        if r.returncode != 2:
+            print(f'check-doc-refs self-test: missing tracked file: exit {r.returncode}, '
+                  f'expected 2')
+            ok = False
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print('check-doc-refs self-test: ' + ('ok' if ok else 'FAILED'))

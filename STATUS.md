@@ -101,7 +101,9 @@
     relocation kinds and targets, `codePad`, the CET note) stays in `X86Asm.Elf.Object`.
     `writeObject` checks everything the architecture supplies before using it
     (`Assembly.issue`, `ElfArch.issue`, `CfiConvention.issue`: every index and range, and
-    every value of a fixed-width or enumerated ELF or DWARF field), and refuses CFI the
+    the values the layout and the CFI convention put in fixed-width or enumerated ELF or DWARF
+    fields; of the debug and CFI relocation types, only that the machine gives them the
+    expected width, not that they fit `r_info`'s 32 bits), and refuses CFI the
     convention cannot encode exactly (`fdeIssue`: offsets not multiples of the alignment
     factors, procedures of `2 ^ 31` bytes or more, an unmatched `restore_state`), line rows out
     of address order, and duplicate section names, where the old writer encoded them wrong.

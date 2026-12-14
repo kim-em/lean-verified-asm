@@ -544,7 +544,8 @@ programs, and by the black-box probes recorded here. The limits:
   (`Program.checkCodeModel`, see *Code models*): `as` emits
   `R_X86_64_PLT32` for a direct `call`/`jmp` to a global or undefined symbol even without
   `@PLT`, the relaxable `R_X86_64_REX_GOTPCRELX`/`GOTPCRELX` for `@GOTPCREL` loads, and
-  resolves same-section references to global symbols itself (see below);
+  resolves same-section references to global symbols itself
+  ([`ASM-x86_64.md`](ASM-x86_64.md), "Observed `as` behaviour worth knowing");
 * other assemblers and other versions of GNU `as` may treat further section names specially
   or choose other relocations;
 * names, flags and attributes are checked against the rules above, not against what a linker
@@ -608,7 +609,10 @@ same on every target (PLAN.md, "Link model"):
   before code runs, and the thread pointer is set up.
 * **Relocations**: the relocation arithmetic (`S + A`, `S + A − P`), with each modifier's value
   for `S` and each field's range, and a small-model assumption under which every relocation the
-  checker allows is representable.
+  checker allows is representable, given the whole-link conditions the checker cannot
+  discharge (on x86-64 with `--assume-copy-relocs`, that each copyable name a direct reference
+  names is defined in the final executable: `hunit`; [`ASM-x86_64.md`](ASM-x86_64.md), "The
+  x86-64 link model").
 
 The Lean model (`Link.LinkModel`, its well-formedness `LinkModel.Wf`, the lowering and range
 theorems) is x86-64's today, in `X86Asm.Link`: its relocation kinds and TLS slots are
@@ -623,14 +627,17 @@ source. The architecture-neutral half is the core's `VerifiedAsm.Elf`: `Format` 
 layout, section, symbol, `RELA` and string tables), `Dwarf` (`.eh_frame` over a
 `CfiConvention`, the line program and the compilation unit) and `Object`'s `writeObject`, which
 builds the section table, symbol table, string tables and the line and CFI sections around the
-sections an architecture's assembler has laid out (`Assembly`), and checks everything the
-architecture supplies before using it. The machine is a parameter, `ElfArch`: `e_machine`, the
-relocation types of the debug sections, the relocation widths and the CFI convention (code and
-data alignment factors, the return-address column, the CIE's initial instructions). The
-assembler (layout, encoding, branch relaxation, relocation kinds and targets) and the
-machine's notes are the target's. For x86-64 see [`ASM-x86_64.md`](ASM-x86_64.md), "Direct
-ELF output"; `tests/ToyArch.lean` and `tests/elf/toy.sh` write and read an AArch64 object
-through `writeObject` alone.
+sections an architecture's assembler has laid out (`Assembly`), and checks what the
+architecture supplies before using it (`Assembly.issue`, `ElfArch.issue`,
+`CfiConvention.issue`). One gap: of the debug and CFI relocation types, `ElfArch.issue` checks
+only that the machine gives each the expected width, not that the number fits `r_info`'s 32
+bits, so a new backend must keep them below `2 ^ 32` itself. The machine is a parameter,
+`ElfArch`: `e_machine`, the relocation types of the debug sections, the relocation widths and
+the CFI convention (code and data alignment factors, the return-address column, the CIE's
+initial instructions). The assembler (layout, encoding, branch relaxation, relocation kinds and
+targets) and the machine's notes are the target's. For x86-64 see
+[`ASM-x86_64.md`](ASM-x86_64.md), "Direct ELF output"; `tests/ToyArch.lean` and
+`tests/elf/toy.sh` write and read an AArch64 object through `writeObject` alone.
 
 ## JSON
 
