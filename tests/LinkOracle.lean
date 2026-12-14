@@ -116,7 +116,9 @@ def main (args : List String) : IO UInt32 := do
     if asOk then
       ElfOut.writeProgram s!"{dir}/{name}" q
         (allowRefusal := some "unsupported expression (not a constant, sym+k or sym+k-.): (.L")
-    else IO.FS.writeFile s!"{dir}/{name}.rej.s" q.print
+    else
+      IO.FS.writeFile s!"{dir}/{name}.rej.s" q.print
+      CommentProbe.hook s!"{dir}/{name}.rej" q
   unless retAddr.check.isEmpty && (retAddr.checkLink .pie).isEmpty do
     IO.eprintln "FAIL ret-addr: the checker rejects the fixture"; bad := true
   ElfOut.writeProgram s!"{dir}/ret-addr" retAddr

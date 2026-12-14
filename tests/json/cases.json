@@ -94,5 +94,12 @@
   {"file": "valid/jrcxz_back128.json", "flags": []},
   {"file": "invalid/qualified_name_old.json", "schema": true, "exit": 4, "stderr": "undefinedReference \"LeanX86Asm.there\""},
   {"file": "invalid/qualified_name_x86.json", "schema": true, "exit": 4, "stderr": "undefinedReference \"X86Asm.there\""},
-  {"file": "invalid/long_label.json", "schema": true, "exit": 4, "stderr": "sections[0].items[0]: undefinedReference \".Lundefined_label_of_seventy_eight_characters_on_the_line_of_its_constructor_x\"\n"}
+  {"file": "invalid/long_label.json", "schema": true, "exit": 4, "stderr": "sections[0].items[0]: undefinedReference \".Lundefined_label_of_seventy_eight_characters_on_the_line_of_its_constructor_x\"\n"},
+  {"file": "valid/cfi_comment.json", "flags": ["--pie"], "run": {"link": ["-pie"], "stdout": "relative cfi\n"}},
+  {"file": "valid/cfi_comment.json", "flags": []},
+  {"file": "invalid/comment_newline.json", "schema": true, "exit": 4, "stderr": "badComment \"an annotation\\n\\t.byte 0x90\""},
+  {"file": "invalid/comment_cr.json", "schema": true, "exit": 4, "stderr": "badComment \"an annotation\\x0d\\t.byte 0x90\""},
+  {"file": "invalid/comment_nul.json", "schema": true, "exit": 4, "stderr": "badComment \"an annotation\\x00\""},
+  {"file": "invalid/cfi_rel_unaligned.json", "schema": true, "exit": 4, "stderr": "badCfiOffset (-13)"},
+  {"file": "invalid/cfi_adjust_unaligned.json", "schema": true, "exit": 4, "stderr": "badCfiOffset (-12)"}
 ]

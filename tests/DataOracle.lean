@@ -6,6 +6,7 @@ import X86Asm.Program.X86
 import VerifiedAsm.Program.Check
 import X86Asm.Interface
 import X86Asm.Elf.Object
+import CommentProbe
 
 /-!
 # The data oracle
@@ -1112,6 +1113,7 @@ def runOne (dir : String) (tag : String) (d : Draft) (fixture : Bool := false)
   -- the code-model check (narrow references, which the oracle tests) are left as they are.
   let prog ← peepholeChecked {} f.prog (lenient := true)
   IO.FS.writeFile src (prog.print f.opts)
+  CommentProbe.hook s!"{dir}/{tag}" prog f.opts
   let (rc, _, err) ← run "as" #["--64", "--fatal-warnings", src, "-o", obj]
   if rc != 0 then return (#[s!"{tag}: as fails ({src}):\n{err}"], 0, 0, 0)
   let (msgs, counts) ← checkObj tag src obj f

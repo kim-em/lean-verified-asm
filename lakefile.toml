@@ -208,3 +208,14 @@ srcDir = "tests"
 name = "disp-sweep"
 root = "DispSweep"
 srcDir = "tests"
+
+# Comments change nothing (tests/comment-probe.sh): the probe, used by the harness generators
+# under LXA_COMMENT_PROBE, and its driver for the JSON corpus.
+[[lean_lib]]
+name = "CommentProbe"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "comment-probe"
+root = "CommentProbeMain"
+srcDir = "tests"

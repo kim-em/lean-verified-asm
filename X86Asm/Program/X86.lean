@@ -490,6 +490,8 @@ def x86_64 : Arch where
   printWord := X86.printWord
   printCodeAlign := X86.codeAlign
   cfiOffsetAlign := 8
+  cfiInitialCfaOffset := 8
+  commentPrefix := "#"
   cetNote := X86.cetNote
 
 /-! The program layer's types over `x86_64`. The x86-64 code is written over these, so that
