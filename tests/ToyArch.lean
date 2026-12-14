@@ -10,8 +10,9 @@ import VerifiedAsm
 The program layer (`VerifiedAsm.Program`, its printer and its structural checker) is generic
 over an `Arch`. This test instantiates it with an architecture whose instructions are strings
 and whose constants are labels, importing only `VerifiedAsm`: it checks that the core builds,
-prints and checks programs without any x86-64 code, and runs the core's landing-pad check
-(with `"pad"` as the landing pad) and symbol predicates over it.
+prints and checks programs without any x86-64 code, runs the core's landing-pad check (with
+`"pad"` as the landing pad) and symbol predicates over it, and writes and reads its programs in
+the JSON format through a toy instruction codec.
 -/
 
 open VerifiedAsm
@@ -95,5 +96,42 @@ def pads : Program toy :=
   { pre := true, nullable := false, here := false, global := true }
 #guard good.symInfo .pie .text "f" ==
   { pre := false, nullable := false, here := true, global := true }
+
+
+-- The JSON program format over the toy: its instruction codec writes instructions and constants
+-- as JSON strings, and the core's round trip holds for it.
+instance : JsonFmt.Codec toy where
+  arch := "toy"
+  encInstr i := .str i
+  decInstr := JsonFmt.getStr
+  encConst l := .str l
+  decConst := JsonFmt.getStr
+
+instance : JsonFmt.LawfulCodec toy where
+  decInstr_encInstr _ := rfl
+  decConst_encConst _ := rfl
+
+theorem good_fromJson_toJson : Program.fromJson toy good.toJson = .ok good :=
+  Program.fromJson_toJson good
+
+#guard good.toJson.compress ==
+  "{\"arch\":\"toy\",\"files\":[],\"format\":\"lean-x86-64-asm\",\"sections\":[{\"items\":\
+  [{\"label\":\"f\"},{\"instr\":\"call @g\"},{\"instr\":\"ret\"},{\"label\":\".Lf_end\"}],\
+  \"name\":\".text\"},{\"items\":[{\"word\":{\"size\":8,\"value\":\"f\"}}],\"name\":\".data\"}],\
+  \"symbols\":[{\"binding\":\"global\",\"definition\":{\"atLabel\":{\"log2Align\":0,\
+  \"size\":{\"untilLabel\":\".Lf_end\"}}},\"name\":\"f\",\"type\":\"function\",\
+  \"visibility\":\"default\"},{\"binding\":\"global\",\"definition\":null,\"name\":\"g\",\
+  \"type\":\"notype\",\"visibility\":\"default\"}],\"version\":1}"
+-- The text round trip, and the decoder's errors: another architecture's program, and an
+-- instruction the toy's codec does not read.
+#guard ((good.toJsonString.toOption.bind (Program.fromJsonString toy · |>.toOption)).map
+  (·.print)) == some good.print
+#guard (Program.fromJsonString toy
+  "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"x86_64\"}" |>.map (·.print))
+  matches .error "arch: unsupported architecture \"x86_64\""
+#guard (Program.fromJsonString toy
+  "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"toy\", \
+  \"sections\": [{\"name\": \".text\", \"items\": [{\"instr\": 1}]}]}" |>.map (·.print))
+  matches .error "sections[0].items[0].instr: expected a string"
 
 end ToyArch

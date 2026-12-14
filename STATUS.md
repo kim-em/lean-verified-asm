@@ -31,6 +31,32 @@
 
 ## Available
 
+- **Milestone 13 (in progress): the JSON codec** (branch `m13-json`; step 13.4 of the
+  milestone-13 plan, on top of 13.3):
+  - **Moved to `VerifiedAsm`:** `VerifiedAsm.Json.Program`, the program format over any `Arch`
+    with an instruction codec: `JsonFmt.Codec A` (the `"arch"` value, `encInstr`/`decInstr`,
+    `encConst`/`decConst`), the section, item, symbol and definition codecs, the version check,
+    `maxNesting`/`textDepth`, and `Program.toJson`, `Program.fromJsonRaw A`,
+    `Program.fromJson A`, `Program.toJsonString`, `Program.fromJsonString A`;
+    `VerifiedAsm.Json.RoundTrip`, the round trip `VerifiedAsm.Program.fromJson_toJson` for
+    every `JsonFmt.LawfulCodec A`. Staying x86-64: the instruction and operand codecs
+    (`X86Asm.Json.X86`, `RoundTripX86`); `X86Asm.JsonFmt.codec`/`lawfulCodec`, the instances
+    over them; `X86Asm.Program.toJson`/`fromJsonRaw`/`fromJson`/`toJsonString`/
+    `fromJsonString`, the core's functions at `x86_64`; and `X86Asm.JsonFmt.fromJson_toJson`,
+    with its statement unchanged. `tests/ToyArch.lean` writes and reads the toy's programs
+    through a string codec and proves their round trip. The format name stays
+    `lean-x86-64-asm` (version 1) until 13.8.
+  - **Checked unchanged in meaning** against `4cf4749`: the statement dump (2713 library,
+    6 `Main`, 224 test theorems all matched) is hash-for-hash the baseline's under `--rename`
+    of the 35 moved `JsonFmt` names, apart from `decItem_enc` and `decSection_enc`, now over
+    any lawful codec; new are the core round trip, the two `LawfulCodec` fields and the x86-64
+    instance (and, in `ToyArch`, its round trip and instance). The audit has 0 problems, with
+    39 more library declarations (19250: `Codec`, `LawfulCodec` and their generated
+    declarations, the core `Program.*Json*` functions, the two instances, private match lemmas
+    of the generic proofs; less 4 equation and match lemmas of the x86-64 wrappers) and 6 more
+    in `ToyArch`; the golden corpus (2430 hashed files and the CLI's stderr) is byte-identical;
+    the unit tests', CLI smoke test's and JSON test's output is identical.
+
 - **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
   milestone-13 plan, on top of 13.2):
   - **Moved to `VerifiedAsm`:** `VerifiedAsm.Program.CodeModel` (`RefKind`, `TlsModel`,
@@ -931,6 +957,13 @@ Notes for consumers:
   `Frame.place`, `Frame.placeEnd` and their lemmas (`VerifiedAsm.Frame.Slots`; `open
   VerifiedAsm.Frame`); `X86Asm.Feasibility.program_append`/`addrOf_take`/`addrOf_drop` are
   `VerifiedAsm.Layout.*`. `Program.checkLandingPads p pads` is unchanged for x86-64.
+- **JSON codec (milestone 13.4).** The program format's functions are the core's
+  (`VerifiedAsm.Json.Program`, namespace `VerifiedAsm.JsonFmt`) over an `Arch` with a
+  `JsonFmt.Codec`; `X86Asm.Program.toJson`, `fromJson`, `toJsonString` and `fromJsonString`
+  are unchanged for x86-64. Breaking for direct uses of the helpers: `X86Asm.JsonFmt.encItem`,
+  `decItem`, `encSection`, `decSection` (now generic, taking the codec instance), the other
+  table, encoder and decoder names, `formatName`, `formatVersion`, `checkVersion`,
+  `maxNesting` and `textDepth` are `VerifiedAsm.JsonFmt.*`.
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the
