@@ -38,6 +38,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Frame.CallExample
 
 /-- One 8-byte spill slot, not a leaf: `frameSize = 24`, no saves, `%rsp = E - 24` in the

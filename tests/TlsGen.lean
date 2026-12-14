@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Tls
-import X86Asm.Program.Check
+import VerifiedAsm.Program.Check
 import X86Asm.Link.Relocs
 import ElfOut
 import X86Asm.Block.Code
@@ -33,15 +33,15 @@ against the model listed for it. `Tls.address` must reject an undefined weak thr
 every code model, with and without `iePic`. Usage: `tls-gen OUTDIR`.
 -/
 
-open X86Asm Kraken.X64
+open X86Asm VerifiedAsm Kraken.X64
 
 namespace TlsGen
 
-def ins (op : Operation .W64) : Item x86_64 := .instr (.regular .W64 .W64 op false)
-def ret : Item x86_64 := ins .ret
-def movq (dst src : Reg64) : Item x86_64 :=
+def ins (op : Operation .W64) : Item := .instr (.regular .W64 .W64 op false)
+def ret : Item := ins .ret
+def movq (dst src : Reg64) : Item :=
   ins (.mov (.reg (.low dst .W64)) (.regOrMem (.reg (.low src .W64))))
-def rsp (k : Int64) (add : Bool) : Item x86_64 :=
+def rsp (k : Int64) (add : Bool) : Item :=
   if add then ins (.add (.reg (.low .rsp .W64)) (.imm (.int64 k)))
   else ins (.sub (.reg (.low .rsp .W64)) (.imm (.int64 k)))
 def at0 (r : Reg64) : AddrExpr := (⟨r, 0⟩ : Block.Addr).at 0
@@ -49,7 +49,7 @@ def at0 (r : Reg64) : AddrExpr := (⟨r, 0⟩ : Block.Addr).at 0
 def fnSym (n : String) : Symbol :=
   { name := n, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{n}")) }
 
-def fn (n : String) (body : List (Item x86_64)) : List (Item x86_64) :=
+def fn (n : String) (body : List Item) : List Item :=
   [Item.align 4, Item.label n] ++ body ++ [Item.label s!".Lend_{n}"]
 
 /-- The own thread-local symbols: name, binding, visibility, initial value. -/
@@ -84,24 +84,24 @@ instance : Inhabited Tls.Access := ⟨Tls.access .nonPic [] "" .rax⟩
 
 /-- The address of `sym` in `%rax` (`dst` `%rdx` for the static models), then `tail` on it; and
 the access emitted. -/
-def body (cm : CodeModel) (sym : String) (ie : Bool) (tail : List (Item x86_64)) :
-    List (Item x86_64) × Tls.Access :=
+def body (cm : CodeModel) (sym : String) (ie : Bool) (tail : List Item) :
+    List Item × Tls.Access :=
   let a := throwE "Tls.address" (Tls.address cm (tlsSymbols cm) sym .rdx ie)
   let core := a.items ++ (if a.result == .rax then [] else [movq .rax a.result]) ++ tail
   (if a.isCall then [rsp 8 false] ++ core ++ [rsp 8 true, ret] else core ++ [ret], a)
 
-def incTail : List (Item x86_64) :=
+def incTail : List Item :=
   [ins (.inc (.mem (at0 .rax))), ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (at0 .rax))))]
 
 /-- The accessor functions: `(name, code, the access emitted in it)`. -/
-def functions (cm : CodeModel) (withIe : Bool) : List (String × List (Item x86_64) × Tls.Access) :=
+def functions (cm : CodeModel) (withIe : Bool) : List (String × List Item × Tls.Access) :=
   (accessors cm withIe).flatMap fun (s, sfx, ie) =>
     let (ba, aa) := body cm s ie []
     let (bi, ai) := body cm s ie incTail
     [(s!"{s}{sfx}_addr", ba, aa), (s!"{s}{sfx}_inc", bi, ai)]
 
 /-- The program, and for each accessor function the model of the access emitted in it. -/
-def program (cm : CodeModel) (withIe : Bool := true) : Program x86_64 × List (String × TlsModel) :=
+def program (cm : CodeModel) (withIe : Bool := true) : X86Asm.Program × List (String × TlsModel) :=
   let fs := functions cm withIe
   ({ sections := [⟨.text, fs.flatMap fun (n, b, _) => fn n b⟩, ⟨.tdata, (owns cm).flatMap
         fun (n, _, _, v) => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList⟩],
@@ -112,7 +112,7 @@ def program (cm : CodeModel) (withIe : Bool := true) : Program x86_64 × List (S
 the local-dynamic symbols only, each starting with `movq %rbx, %rbx`, outside the TLS sequence,
 which the pass deletes (the other programs are refused: `%fs:` absolute operands are allowed,
 but the general-dynamic sequence's padding prefixes are opaque bytes). -/
-def ldProgram : Program x86_64 × List (String × TlsModel) :=
+def ldProgram : X86Asm.Program × List (String × TlsModel) :=
   let fs := (["lx_own_loc", "lx_own_hid"].flatMap fun s =>
     let (ba, aa) := body .pic s false []
     let (bi, ai) := body .pic s false incTail

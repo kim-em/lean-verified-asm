@@ -27,7 +27,7 @@ build fails the test (it is not replaced by an empty program).
 
 namespace HardeningTests
 
-open X86Asm X86Asm.Frame
+open X86Asm VerifiedAsm X86Asm.Frame
 open Kraken.X64.Parser
 
 abbrev T := StateT (Array String) IO
@@ -40,17 +40,17 @@ def symbols (names : List String) : List Symbol :=
     [{ name := "__stack_chk_fail", type := .function }, { name := "ext", type := .function }]
 
 /-- A one-function program: `items` in `.text`, `name` a global function. -/
-def prog1 (name : String) (items : List (Item x86_64)) : Program x86_64 :=
+def prog1 (name : String) (items : List Item) : X86Asm.Program :=
   { sections := [{ name := .text, items }], symbols := symbols [name] }
 
-def kr (p : _root_.Program) : List (Item x86_64) := p.map (Item.kraken (A := x86_64))
+def kr (p : _root_.Program) : List Item := p.map (Item.kraken (A := x86_64))
 
-def raw (name : String) (p : _root_.Program) : Program x86_64 :=
+def raw (name : String) (p : _root_.Program) : X86Asm.Program :=
   prog1 name (.kraken (.label name) :: kr p)
 
 /-- `raw` with more items in `.rodata` and more function entries. -/
 def rawWith (name : String) (p : _root_.Program) (rodata : _root_.Program)
-    (entries : List String := []) : Program x86_64 :=
+    (entries : List String := []) : X86Asm.Program :=
   { sections := [{ name := .text, items := .kraken (.label name) :: kr p },
       { name := .rodata, items := kr rodata }],
     symbols := symbols (name :: entries) }
@@ -63,7 +63,7 @@ def fixture (what : String) (e : Except String Fragment) : T Fragment :=
 
 /-- The function `f` with frame `cfg` and body `body`; a construction failure fails the test. -/
 def fn (what : String) (cfg : FrameConfig) (body : Fragment) (opts : FnOptions := {}) :
-    T (Program x86_64) :=
+    T X86Asm.Program :=
   match functionWith cfg "f" body opts with
   | .ok items => pure (prog1 "f" items)
   | .error err => do
@@ -76,12 +76,12 @@ def checkedCfg (what : String) (cfg : FrameConfig) : T CheckedFrameConfig :=
   | .error err => do modify (·.push s!"fixture {what}: {err}"); pure default
 
 /-- The issues' reasons. -/
-def why (p : Program x86_64) : List String := (Hardening.shstkIssues p).map (·.2)
+def why (p : X86Asm.Program) : List String := (Hardening.shstkIssues p).map (·.2)
 
 def has (ws : List String) (reason : String) : Bool :=
   ws.any fun w => (w.splitOn reason).length > 1
 
-def refuses (p : Program x86_64) (reason : String) : Bool := has (why p) reason
+def refuses (p : X86Asm.Program) (reason : String) : Bool := has (why p) reason
 
 def jmpExt : _root_.Program := ⸨prog| jmp ❰RelRegOrMem.rel (.sub (.label "ext") .after_current_instruction)❱ ⸩
 def callExt : _root_.Program := ⸨prog| call ❰RelRegOrMem.rel (.sub (.sym .plt "ext") .after_current_instruction)❱ ⸩
@@ -96,8 +96,8 @@ def callGotEip (f : Kraken.Label) : _root_.Program :=
   [.instr (.regular .W32 .W64 (.call (.mem (Emit.ripRel (.sym .got f))) false) false)]
 
 /-- The protector issues' reasons at the first `jmp` of the first section. -/
-def atJmp (p : Program x86_64) : List String :=
-  let isJmp (it : Item x86_64) : Bool := it matches .kraken (.instr (.regular _ _ (.jmp ..) _))
+def atJmp (p : X86Asm.Program) : List String :=
+  let isJmp (it : Item) : Bool := it matches .kraken (.instr (.regular _ _ (.jmp ..) _))
   let jpos := (p.sections.head?.map (·.items)).getD [] |>.findIdx? isJmp
   (Hardening.protectorIssues p).filterMap fun (pos, w) =>
     if jpos.any (fun j => pos == .item 0 j) then some w else none
@@ -210,11 +210,11 @@ def run : T Unit := do
     .Ld:
       movl $2, %eax
     .Lret: ⸩ ++ pcheck ++ [.label ".Lf"] ++ callFail
-  let protSwitch (dispatch : _root_.Program) (rodata : _root_.Program) : Program x86_64 :=
+  let protSwitch (dispatch : _root_.Program) (rodata : _root_.Program) : X86Asm.Program :=
     rawWith "g" (pstore ++ dispatch ++ pcases) rodata
   let pdisp (form : Jump.Form) (cet : Jump.Cet) : _root_.Program :=
     Jump.checkCode r.idx 2 ".Ld" ++ Jump.code form ".LT" r cet
-  let pn (p : Program x86_64) : Nat := (Hardening.protectorIssues p).length
+  let pn (p : X86Asm.Program) : Nat := (Hardening.protectorIssues p).length
   let notTail := "the stack-protector check does not follow it"
   for form in [Jump.Form.abs, .rel] do
     for cet in [Jump.Cet.off, .notrack, .endbr] do
@@ -229,7 +229,7 @@ def run : T Unit := do
       (protSwitch (Jump.checkCode r.idx 3 ".Ld" ++ Jump.code form ".LT" r .off) (tbl form)))
       "with fewer than 3 entries")
     let textItems := Item.kraken (.label "g") :: kr (pstore ++ pdisp form .off ++ pcases)
-    let inData : Program x86_64 := { sections := [{ name := .text, items := textItems },
+    let inData : X86Asm.Program := { sections := [{ name := .text, items := textItems },
       { name := .data, items := kr (tbl form) }], symbols := symbols ["g"] }
     check s!"protector: table in writable data {repr form}"
       (has (atJmp inData) "not a label defined once in .rodata")
@@ -300,7 +300,7 @@ def run : T Unit := do
   check "protector: unnamed relative jump" (has (atJmp unnamed) notTail)
   -- (P1) The protector follows no indirect jump but a recognised dispatch: an indirect tail
   -- call is an error even after the canary check at the entry depth (make it call + ret).
-  let ptail (pre : _root_.Program) : Program x86_64 := raw "g" (⸨prog|
+  let ptail (pre : _root_.Program) : X86Asm.Program := raw "g" (⸨prog|
       subq $24, %rsp
       movq %fs:40, %r11
       movq %r11, 8(%rsp)
@@ -363,9 +363,9 @@ def run : T Unit := do
     (((Hardening.shstkIssues pCall).filter (·.1 == .item 0 1)).map (·.2) ==
       ["a call to an unnamed address"])
   -- In a section that is not code, a branch to `label + offset` is still a code reference.
-  let textGH : List (Item x86_64) := kr (⸨prog| g: ret ⸩ ++ ⸨prog| h: ret ⸩)
-  let roOff : List (Item x86_64) := [.instr cOff]
-  let pData : Program x86_64 := { sections := [{ name := .text, items := textGH },
+  let textGH : List Item := kr (⸨prog| g: ret ⸩ ++ ⸨prog| h: ret ⸩)
+  let roOff : List Item := [.instr cOff]
+  let pData : X86Asm.Program := { sections := [{ name := .text, items := textGH },
     { name := .rodata, items := roOff }], symbols := symbols ["g", "h"] }
   check "shstk: call to label + offset outside code" (refuses pData "refers to the code address")
   -- An unnamed relative jump to `label + offset`: one shadow-stack issue at the jump.
@@ -435,7 +435,7 @@ def run : T Unit := do
   -- The failure call does not return: `.Lok` is reached only by the jump, at the entry depth,
   -- and its `ret` is accepted. The same code with a returning call (`ext`) also falls into
   -- `.Lok` with `%rsp` 8 bytes lower, a conflicting join: refused.
-  let afterCall (f : Kraken.Label) : Program x86_64 := raw "g" (⸨prog|
+  let afterCall (f : Kraken.Label) : X86Asm.Program := raw "g" (⸨prog|
       testq %rdi, %rdi
       je .Lok
       subq $8, %rsp ⸩ ++ callGot f ++ ⸨prog|
@@ -769,7 +769,7 @@ def run : T Unit := do
         { name := .text, items := kr ⸨prog| popq %rbx; ret ⸩ }], symbols := symbols ["g"] } == [])
   -- (P2) A local `__stack_chk_fail` is an ordinary function: the code after a call to it is
   -- reached.
-  let localFail (code : _root_.Program) : Program x86_64 :=
+  let localFail (code : _root_.Program) : X86Asm.Program :=
     { sections := [{ name := .text, items := .kraken (.label "g") :: kr (⸨prog| endbr64 ⸩ ++ code ++ ⸨prog|
         __stack_chk_fail:
           endbr64
@@ -787,7 +787,7 @@ def run : T Unit := do
   -- direct branches and calls are `leaq f(%rip)`, `movq $f`/`movl $f` (non-PIC) and `.quad f`,
   -- of a function entry `f`, classified by the whole operand.
   let esc := "refers to the code address"
-  let withH (code : _root_.Program) (data : _root_.Program := []) : Program x86_64 :=
+  let withH (code : _root_.Program) (data : _root_.Program := []) : X86Asm.Program :=
     { sections := [{ name := .text, items := .kraken (.label "g") :: kr (code ++ jmpExt ++ ⸨prog|
           h:
           .Lin:
@@ -825,7 +825,7 @@ def run : T Unit := do
     kr ⸨prog| ret ⸩)) "executes zero bytes")
   check "shstk: lone TLS prefix byte" (refuses (prog1 "g" ([.kraken (.label "g")] ++
     [.kraken (.byteArray Emit.gdPrefix)] ++ kr ⸨prog| ret ⸩)) "executes bytes")
-  let gd : List (Item x86_64) := (Emit.tlsAddrSeq .generalDynamic "tv" .rax).map Item.kraken
+  let gd : List Item := (Emit.tlsAddrSeq .generalDynamic "tv" .rax).map Item.kraken
   check "shstk: TLS general-dynamic padding" (why (prog1 "g" ([.kraken (.label "g")] ++
     kr ⸨prog| pushq %rbx ⸩ ++ gd ++ kr ⸨prog| popq %rbx; ret ⸩)) == [])
   check "shstk: bytes after a jump are not executed" (why (prog1 "g" ([.kraken (.label "g")] ++
@@ -857,7 +857,7 @@ def run : T Unit := do
     ⸩ ++ tail)
   check "protector: hand-written check" (Hardening.protectorIssues good == [])
   check "protector: hand-written check, shadow stack" (why good == [])
-  let pissues (p : Program x86_64) : Nat := (Hardening.protectorIssues p).length
+  let pissues (p : X86Asm.Program) : Nat := (Hardening.protectorIssues p).length
   check "protector: no canary saved" (pissues (raw "g" (⸨prog|
       subq $24, %rsp
       movq 8(%rsp), %r11
@@ -965,7 +965,7 @@ def run : T Unit := do
     .Lj: ⸩ ++ jmpExt)) == 1)
   -- (P1) Marks only from fully modelled stores: a mark saved at a 32-bit address size is not
   -- one, so the release restores an unknown depth and the `%rsp`-relative check fails.
-  let markProt (save : List Instr) : Program x86_64 := raw "g" (⸨prog|
+  let markProt (save : List Instr) : X86Asm.Program := raw "g" (⸨prog|
       pushq %rbp
       movq %rsp, %rbp
       subq $48, %rsp ⸩ ++ save.map .instr ++ ⸨prog|
@@ -989,7 +989,7 @@ def run : T Unit := do
   -- A call into local code that is not a function entry (here just before a valid check) is
   -- not followed by the protector scan, which would otherwise credit the `ret` there with the
   -- caller's state: an issue, also when the call goes through the GOT.
-  let localCheck (call : _root_.Program) : Program x86_64 := raw "g" (⸨prog|
+  let localCheck (call : _root_.Program) : X86Asm.Program := raw "g" (⸨prog|
       subq $24, %rsp
       movq %fs:40, %r11
       movq %r11, 8(%rsp)
@@ -1001,7 +1001,7 @@ def run : T Unit := do
       addq $24, %rsp
       ret
     .Lf: ⸩ ++ callFail)
-  let intoLocal (p : Program x86_64) : Bool :=
+  let intoLocal (p : X86Asm.Program) : Bool :=
     has ((Hardening.protectorIssues p).map (·.2)) "a call into local code"
   check "protector: a call into local non-entry code" (intoLocal (localCheck ⸨prog| call .Lx ⸩))
   check "protector: a GOT call into local non-entry code" (intoLocal (localCheck (callGot ".Lx")))

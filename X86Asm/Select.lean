@@ -31,6 +31,7 @@ def CondCode.negate : CondCode → CondCode
   | .be => .a | .a => .be | .s => .ns | .ns => .s | .p => .np | .np => .p
   | .l => .ge | .ge => .l | .le => .g | .g => .le
 
+open VerifiedAsm
 namespace X86Asm.Select
 
 open Feasibility.ConstPool (LegacyXmm)

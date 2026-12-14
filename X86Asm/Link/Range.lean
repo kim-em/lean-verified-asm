@@ -30,6 +30,7 @@ relocation (the encoder's fixups, and the data words') that is not `kindOk`, so 
 program's relocations are representable (`Program.relocs_ok`).
 -/
 
+open VerifiedAsm
 namespace X86Asm
 
 open Encode
@@ -150,7 +151,7 @@ open Encode in
 overflow: `S + A - P` (or `S + A`) is its exact value. -/
 theorem Fixup.value_ok {M : Link.LinkModel} {cm : CodeModel} {lo : Int} {a : Nat}
     (hsm : LinkModel.SmallModel M cm lo a) (f : Fixup)
-    (hk : cm.kindOk (M.pre f.symbol) f.kind = true)
+    (hk : CodeModel.kindOk cm (M.pre f.symbol) f.kind = true)
     (pc : Int) (hP : f.kind.pcrel = true → InWindow lo a (pc + f.offset))
     (hA : f.addend.natAbs ≤ a) {S : Int} (hS : f.target M.symValue M.modValue = some S) :
     f.value M.symValue pc M.modValue =

@@ -30,7 +30,7 @@ negative sample, which the checker rejects, also fails to link with `-z text`.
 Usage: `link-oracle DIR`.
 -/
 
-open X86Asm LinkSample
+open X86Asm VerifiedAsm LinkSample
 
 def cmName : CodeModel → String
   | .nonPic => "nonpic" | .pie => "pie" | .pic => "pic"

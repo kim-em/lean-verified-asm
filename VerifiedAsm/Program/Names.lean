@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import X86Asm.Program.Basic
+public import VerifiedAsm.Program.Basic
 
 /-!
 # Symbol names, quoting and local labels
@@ -34,7 +34,7 @@ jump tables) use `.L<letter>…` prefixes documented with their building blocks.
 
 @[expose] public section
 
-namespace X86Asm.Names
+namespace VerifiedAsm.Names
 
 /-- ASCII letters. -/
 def isAsciiAlpha (c : Char) : Bool := ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z')
@@ -104,4 +104,4 @@ def fresh (g : LabelGen) : Kraken.Label × LabelGen := (localLabel g.fn g.next, 
 
 end LabelGen
 
-end X86Asm.Names
+end VerifiedAsm.Names

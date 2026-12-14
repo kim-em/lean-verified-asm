@@ -10,7 +10,7 @@
 # Usage: tests/link-mutations.py (from anywhere in the repository).
 import os, re, subprocess, sys
 W=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CM=W+'/X86Asm/Program/CodeModel.lean'; B=W+'/X86Asm/Program/Basic.lean'
+CM=W+'/X86Asm/Program/CodeModel.lean'; B=W+'/VerifiedAsm/Program/Basic.lean'
 muts=[
  ('common', B, '(!s.definedHere || s.isCommon || cm == .pic)', '(!s.definedHere || cm == .pic)'),
  ('tlsld-exec', CM, 'if si.pre || cm != .pic then some (.tlsModel l "tlsld")', 'if si.pre then some (.tlsModel l "tlsld")'),

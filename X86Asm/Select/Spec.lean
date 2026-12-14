@@ -34,6 +34,7 @@ theorem CondCode.negate_interp (cc : CondCode) (f : StatusFlags) :
   obtain ⟨cf, pf, af, zf, sf, of⟩ := f
   cases cc <;> cases cf <;> cases pf <;> cases zf <;> cases sf <;> cases of <;> rfl
 
+open VerifiedAsm
 namespace X86Asm.Select
 
 open Regs Builtin

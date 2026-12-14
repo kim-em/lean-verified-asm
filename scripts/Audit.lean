@@ -20,7 +20,8 @@ walk the transitive closure of constants its type and value mention, and report:
 It also reports any constant *declared* in this repository that is an axiom or carries
 `@[extern]`/`@[implemented_by]`.
 
-Usage: `lake exe audit [--theorems-only] [Module ...]` (defaults to `X86Asm`).
+Usage: `lake exe audit [--theorems-only] [Module ...]` (defaults to `X86Asm`); a module is
+given by name or by its source path (`X86Asm/Cli.lean`).
 `--theorems-only` walks the dependencies of theorems only; it is for test code, which may
 run Kraken's runtime parser. Exit code 1 on failure.
 -/
@@ -85,11 +86,19 @@ partial def auditTheorem (env : Environment) (root : Name) : List String := Id.r
 
 end Audit
 
+/-- A module argument: a source path (`X86Asm/Cli.lean`, relative to its source directory), named
+from its components as Lake names modules (so `VerifiedAsm/α.lean` and names with spaces
+survive), or a module name (`X86Asm.Cli`). -/
+def moduleArg (a : String) : Name :=
+  if a.endsWith ".lean" then
+    ((a.dropSuffix ".lean").toString.splitOn "/").foldl Name.mkStr .anonymous
+  else a.toName
+
 open Audit in
 unsafe def main (args : List String) : IO UInt32 := do
   let theoremsOnly := args.contains "--theorems-only"
   let args := args.filter (· != "--theorems-only")
-  let mods := if args.isEmpty then [`X86Asm] else args.map String.toName
+  let mods := if args.isEmpty then [`X86Asm] else args.map moduleArg
   -- Declarations are audited when their module shares a root with a requested module.
   let roots := mods.map Name.getRoot
   initSearchPath (← findSysroot)

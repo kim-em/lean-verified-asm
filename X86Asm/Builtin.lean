@@ -35,6 +35,7 @@ open Kraken.X64.Parser
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm
 
 /-- The operand widths of `cmov`, `bsf`/`bsr`, `lzcnt`/`tzcnt` (and of the byte swaps here):

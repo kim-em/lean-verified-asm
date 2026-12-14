@@ -34,7 +34,7 @@ Comparisons are of the meaningful bits only: padding, unnamed bit-fields and the
 bytes of `long double` are masked out.
 -/
 
-open X86Asm.Call X86Asm.Varargs
+open X86Asm.Call VerifiedAsm.Call X86Asm.Varargs
 
 namespace CallsHarness
 
@@ -595,7 +595,7 @@ def r64 (r : Reg64) : Reg .W64 := .low r .W64
 
 /-- The assembly of variadic function `vfun{k}`: frame, save area at `-176(%rbp)`, two
 `va_list`s at `-200(%rbp)` and `-224(%rbp)`, the hidden return pointer saved at `-232(%rbp)`. -/
-def vfunItems (mutated : Bool) (k : Nat) (g : GSig) : List (X86Asm.Item X86Asm.x86_64) :=
+def vfunItems (mutated : Bool) (k : Nat) (g : GSig) : List (X86Asm.Item) :=
   let st := Start.ofSignature g.sig
   let st := if mutated then { st with gpOffset := st.gpOffset + 8 } else st
   let sret := (classify g.sig).sret
@@ -734,13 +734,13 @@ def main (args : List String) : IO UInt32 := do
     file := file + 1
     i := i + chunkSize
   -- varargs
-  let mut items : List (X86Asm.Item X86Asm.x86_64) := []
-  let mut syms : List X86Asm.Symbol := []
+  let mut items : List (X86Asm.Item) := []
+  let mut syms : List VerifiedAsm.Symbol := []
   let mut vbody := header ++ defs
   for (g, k) in vsigs.zipIdx do
     -- Under `LXA_PEEPHOLE`, the peephole pass on the function, through `check` and `peephole`.
     items := items ++ (← X86Asm.peepholeItems {} s!"vfun{k}" (vfunItems mutated k g)) ++
-      [X86Asm.Item.label s!".Lvfe{k}"]
+      [VerifiedAsm.Item.label s!".Lvfe{k}"]
     syms := syms ++ [{ name := s!"vfun{k}", type := .function,
                        definition := some (.atLabel (.untilLabel s!".Lvfe{k}")) },
                      { name := s!"vcheck{k}" }]
@@ -748,7 +748,7 @@ def main (args : List String) : IO UInt32 := do
   vbody := vbody ++ "void run_varargs(void) {\n" ++
     String.join (vsigs.zipIdx.map fun (_, k) => s!"  testC{k}();\n") ++ "}\n"
   IO.FS.writeFile s!"{dir}/varargs.c" vbody
-  let p : X86Asm.Program X86Asm.x86_64 :=
+  let p : X86Asm.Program :=
     { sections := [{ name := .text, items }], symbols := syms }
   unless p.check.isEmpty do
     IO.eprintln s!"calls-harness: Program.check: {repr (p.check.take 3)}"

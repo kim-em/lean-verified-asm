@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import X86Asm.Program.Names
+public import VerifiedAsm.Program.Names
 
 /-!
 # Printing programs as GNU `as` source
@@ -33,7 +33,7 @@ The printer does not check the program; it is faithful on programs `Program.chec
 
 @[expose] public section
 
-namespace X86Asm
+namespace VerifiedAsm
 
 open Names
 
@@ -182,4 +182,4 @@ def Program.print {A : Arch} (p : Program A) (opts : PrintOptions := {}) : Strin
     (if opts.cet then A.cetNote opts.shstk else [])
   String.join (lines.map (· ++ "\n"))
 
-end X86Asm
+end VerifiedAsm
