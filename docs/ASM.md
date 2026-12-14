@@ -12,7 +12,8 @@ modules are:
 | `X86Asm.Program.X86` | `x86_64 : Arch`: AT&T rendering, operand-form checks, modifier data words |
 | `VerifiedAsm.Program.Check` | `Program.check`: structural errors (architecture-neutral) |
 | `VerifiedAsm.Diagnostics` | the text of the structural errors (`Pos.describe`, `ErrorKind.describe`) |
-| `X86Asm.Json.Program` | the JSON format: `Program.toJson`, `Program.fromJson` (see *JSON*) |
+| `VerifiedAsm.Json.Program` | the JSON format over an architecture's instruction codec: `Program.encodeJson`, `Program.decodeJson` (see *JSON*) |
+| `X86Asm.Json.Program` | x86-64's instruction codec, and the format at `x86_64`: `Program.toJson`, `Program.fromJson` |
 | `X86Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see *The phase-safe API*) |
 | `X86Asm.Sse.Step` | stepping lemmas for scalar SSE, register and memory sources; no builtins (see *Stepping scalar SSE*) |
 
@@ -2773,10 +2774,19 @@ types of this document and Kraken's AST one to one: every constructor has a JSON
 |---|---|
 | `VerifiedAsm.Json.Basic` | JSON helpers and their lemmas |
 | `X86Asm.Json.X86` | instructions, operands, constants: `X64.encInstr` / `X64.decInstr` |
-| `X86Asm.Json.Program` | `Program.toJson`, `Program.fromJson`, `Program.toJsonString`, `Program.fromJsonString` |
-| `X86Asm.Json.RoundTripX86`, `X86Asm.Json.RoundTrip` | the round-trip theorems |
-| `schema/program.schema.json` | the JSON Schema (draft 2020-12) |
+| `VerifiedAsm.Json.Program` | `Program.encodeJson`, `Program.decodeJson`, `Program.encodeJsonString`, `Program.decodeJsonString` over any `Arch` with an instruction codec (`JsonFmt.Codec A`); they do not run the checker |
+| `VerifiedAsm.Json.RoundTrip` | the round trip for every lawful codec (`JsonFmt.LawfulCodec A`) |
+| `X86Asm.Json.Program` | x86-64's codec (`JsonFmt.codec`), and the functions above at `x86_64`: `Program.toJson`, `Program.fromJson`, `Program.toJsonString`, `Program.fromJsonString` |
+| `X86Asm.Json.RoundTripX86`, `X86Asm.Json.RoundTrip` | the x86-64 round-trip theorems |
+| `schema/program.schema.json` | the JSON Schema (draft 2020-12) of the x86-64 instance (`"arch": "x86_64"`) |
 | `tests/json/` | fixtures (`valid/`, `invalid/`), their expectations (`cases.json`) and the test script `run.py` |
+
+The rest of this section describes the x86-64 instance: the format as the x86-64 functions
+(`X86Asm.Program.toJson`, `fromJson`, …), the CLI and the schema read and write it, with
+`"arch": "x86_64"` and Kraken's x86-64 instructions as payloads. Over another architecture `A`,
+the generic decoder (`Program.decodeJson A`) requires `"arch"` to be that architecture's
+`Codec.arch A`, and the instruction and constant payloads are its codec's; the rest of the
+format is the same.
 
 ### Versioning
 
@@ -2791,7 +2801,8 @@ The top-level object is
 empty. The decoder checks `format` and then `version` before anything else, and refuses every
 version other than 1 (`unsupported format version 2: this decoder reads version 1 only`), so a
 file of a later version is never half-read; the schema has `"version": {"const": 1}`. Any change
-that a version-1 decoder would misread gets a new version number. `arch` must be `"x86_64"`.
+that a version-1 decoder would misread gets a new version number. `arch` must be `"x86_64"`
+(over another architecture, its codec's `Codec.arch A`).
 
 ### Values
 
@@ -2946,8 +2957,11 @@ operators deep can be) rather than print text `fromJsonString` cannot read back;
 checks a program at exactly the limit round trips and one level more is refused.
 
 **Theorem** `X86Asm.JsonFmt.fromJson_toJson : Program.fromJson p.toJson = .ok p`, for every
-program `p` (built from `X64.decInstr_encInstr` for every instruction, `X64.decConst_enc`,
-`X64.decAddr_enc`, …). This is at the level of `Lean.Json` values; Lean core's JSON printer and
+program `p`: the core's `VerifiedAsm.Program.decodeJson_encodeJson`, which holds for every
+architecture whose codec decodes what it encodes, with x86-64's codec lawful by
+`X64.decInstr_encInstr` for every instruction (built from `X64.decAddr_enc`,
+`X64.decOperation_enc`, …) and `X64.decConst_enc` for every constant expression (by induction
+on it; `X64.decAddr_enc` uses it for displacements). This is at the level of `Lean.Json` values; Lean core's JSON printer and
 parser (the text layer) are trusted and tested: `lake test` checks
 `fromJsonString (toJsonString p)` on generated programs covering every `Operation` and
 `AvxOperation` constructor, every item, CFI directive, symbol and section form, the encoding

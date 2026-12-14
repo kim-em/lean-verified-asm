@@ -10,9 +10,10 @@ import VerifiedAsm
 The program layer (`VerifiedAsm.Program`, its printer and its structural checker) is generic
 over an `Arch`. This test instantiates it with an architecture whose instructions are strings
 and whose constants are labels, importing only `VerifiedAsm`: it checks that the core builds,
-prints and checks programs without any x86-64 code, and runs the core's landing-pad check
-(with `"pad"` as the landing pad) and symbol predicates over it, and the comment item and the
-relative CFI directives with the toy's comment prefix and CFA conventions.
+prints and checks programs without any x86-64 code, runs the core's landing-pad check (with
+`"pad"` as the landing pad) and symbol predicates over it, the comment item and the relative CFI
+directives with the toy's comment prefix and CFA conventions, and writes and reads its programs
+in the JSON format through a toy instruction codec.
 
 It also writes an ELF object for another machine through the core's generic object writer
 (`VerifiedAsm.Elf.writeObject`): `toyObject`, a function for AArch64 (`EM_AARCH64`, its
@@ -129,6 +130,45 @@ def relCfi (d : Int) : Program toy :=
   { pre := true, nullable := false, here := false, global := true }
 #guard good.symInfo .pie .text "f" ==
   { pre := false, nullable := false, here := true, global := true }
+
+
+-- The JSON program format over the toy: its instruction codec writes instructions and constants
+-- as JSON strings, and the core's round trip holds for it.
+instance : JsonFmt.Codec toy where
+  arch := "toy"
+  encInstr i := .str i
+  decInstr := JsonFmt.getStr
+  encConst l := .str l
+  decConst := JsonFmt.getStr
+
+instance : JsonFmt.LawfulCodec toy where
+  decInstr_encInstr _ := rfl
+  decConst_encConst _ := rfl
+
+theorem good_decodeJson_encodeJson : Program.decodeJson toy good.encodeJson = .ok good :=
+  Program.decodeJson_encodeJson good
+
+#guard good.encodeJson.compress ==
+  "{\"arch\":\"toy\",\"files\":[],\"format\":\"lean-x86-64-asm\",\"sections\":[{\"items\":\
+  [{\"label\":\"f\"},{\"instr\":\"call @g\"},{\"instr\":\"ret\"},{\"label\":\".Lf_end\"}],\
+  \"name\":\".text\"},{\"items\":[{\"word\":{\"size\":8,\"value\":\"f\"}}],\"name\":\".data\"}],\
+  \"symbols\":[{\"binding\":\"global\",\"definition\":{\"atLabel\":{\"log2Align\":0,\
+  \"size\":{\"untilLabel\":\".Lf_end\"}}},\"name\":\"f\",\"type\":\"function\",\
+  \"visibility\":\"default\"},{\"binding\":\"global\",\"definition\":null,\"name\":\"g\",\
+  \"type\":\"notype\",\"visibility\":\"default\"}],\"version\":1}"
+-- The text round trip, and the decoder's errors: another architecture's program, and an
+-- instruction the toy's codec does not read.
+-- (Programs have no `BEq`: the decoded program is compared by its JSON, which records every
+-- field, as `JsonTests.roundTrips` does.)
+#guard ((good.encodeJsonString.toOption.bind (Program.decodeJsonString toy · |>.toOption)).map
+  (·.encodeJson.compress)) == some good.encodeJson.compress
+#guard (Program.decodeJsonString toy
+  "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"x86_64\"}" |>.map (·.print))
+  matches .error "arch: unsupported architecture \"x86_64\""
+#guard (Program.decodeJsonString toy
+  "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"toy\", \
+  \"sections\": [{\"name\": \".text\", \"items\": [{\"instr\": 1}]}]}" |>.map (·.print))
+  matches .error "sections[0].items[0].instr: expected a string"
 
 /-! ## The generic object writer, for AArch64 -/
 
