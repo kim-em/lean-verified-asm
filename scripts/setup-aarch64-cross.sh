@@ -91,11 +91,14 @@ QEMU=$DIR/qemu
 QEMU_CONFIGURE=(--target-list=aarch64-linux-user --disable-docs --disable-werror --disable-tools
   --disable-download)
 QEMU_PINS="QEMU $QEMU_VERSION (qemu-$QEMU_VERSION.tar.xz) sha256 $QEMU_SHA256; configure ${QEMU_CONFIGURE[*]}; Python: $PYENV_PINS"
-# installed NAME DIR PINS: 0 if DIR holds NAME installed from PINS; 1 if there is no DIR; refuse
-# if DIR holds something else (another pin, or an installation without a record).
+# installed NAME DIR PINS EXE: 0 if DIR holds NAME installed from PINS, with its executable
+# DIR/EXE; 1 if there is no DIR; refuse if DIR holds something else (another pin, an
+# installation without a record, or one whose executable is missing).
 installed() {
   [ -e "$2" ] || return 1
   if [ -f "$2/.lxa-pins" ] && [ "$(cat "$2/.lxa-pins")" = "$3" ]; then
+    [ -f "$2/$4" ] && [ -x "$2/$4" ] ||
+      die "$2 records the current pins but has no executable $4 (incomplete). Delete $2, or use a clean DIR"
     log "$1: reusing $2 (installed from the current pins)"; return 0
   fi
   die "$2 was not installed from the current pins (recorded: '$(cat "$2/.lxa-pins" 2>/dev/null || echo none)'; now: '$3'). Delete $2, or use a clean DIR"
@@ -104,20 +107,30 @@ installed() {
 record() { printf '%s\n' "$2" > "$1/.lxa-pins"; }
 
 # What is to be done, decided (and every requirement checked) before any download.
-installed toolchain "$TC" "$TC_PINS" && want_tc=0 || want_tc=1
-installed QEMU "$QEMU" "$QEMU_PINS" && want_qemu=0 || want_qemu=1
+installed toolchain "$TC" "$TC_PINS" bin/aarch64-none-linux-gnu-gcc && want_tc=0 || want_tc=1
+installed QEMU "$QEMU" "$QEMU_PINS" bin/qemu-aarch64 && want_qemu=0 || want_qemu=1
 want_ninja=0
 if [ $want_qemu = 1 ] && ! command -v ninja >/dev/null 2>&1; then
-  installed ninja "$DIR/ninja" "$NINJA_PINS" || want_ninja=1
+  installed ninja "$DIR/ninja" "$NINJA_PINS" ninja || want_ninja=1
 fi
+# pyenv_ok: DIR/pyenv, the Python QEMU's configure runs, records the current pins and works.
+pyenv_ok() {
+  [ -f "$DIR/pyenv/.lxa-pins" ] && [ "$(cat "$DIR/pyenv/.lxa-pins")" = "$PYENV_PINS" ] &&
+    "$DIR/pyenv/bin/python3" -I -c 'import sys, setuptools, wheel; sys.exit(sys.version_info < (3, 10))' 2>/dev/null
+}
+want_pyenv=0
+[ $want_qemu = 1 ] && ! pyenv_ok && want_pyenv=1
 for t in curl sha256sum tar xz; do need "$t"; done
 if [ $want_qemu = 1 ]; then
-  for t in make python3 pkg-config flex bison cc; do need "$t"; done
-  # The pinned setuptools wheel requires Python 3.10.
-  python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' ||
-    die "building QEMU needs Python 3.10 or later as python3 (found $(python3 --version 2>&1))"
-  python3 -I -c 'import venv, ensurepip' 2>/dev/null ||
-    die "building QEMU needs python3's venv and ensurepip modules"
+  for t in make pkg-config flex bison cc; do need "$t"; done
+  # The host's python3 only makes DIR/pyenv; the pinned setuptools wheel requires Python 3.10.
+  if [ $want_pyenv = 1 ]; then
+    need python3
+    python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' ||
+      die "building QEMU needs Python 3.10 or later as python3 (found $(python3 --version 2>&1))"
+    python3 -I -c 'import venv, ensurepip' 2>/dev/null ||
+      die "building QEMU needs python3's venv and ensurepip modules"
+  fi
   pkg-config --exists 'glib-2.0 >= 2.66' ||
     die "QEMU needs the glib-2.0 development files (2.66 or later; pkg-config finds none)"
   [ $want_ninja = 0 ] || need unzip "to unpack ninja's release (or put a ninja on PATH)"
@@ -201,8 +214,7 @@ if [ $want_qemu = 1 ]; then
   # The Python for QEMU's configure: the host's, in a virtual environment with setuptools and
   # wheel (made again unless it records the current pins).
   PY=$DIR/pyenv/bin/python3
-  if ! { [ -f "$DIR/pyenv/.lxa-pins" ] && [ "$(cat "$DIR/pyenv/.lxa-pins")" = "$PYENV_PINS" ] &&
-         "$PY" -I -c 'import setuptools, wheel' 2>/dev/null; }; then
+  if [ $want_pyenv = 1 ]; then
     fetch "$SETUPTOOLS_URL" "$SETUPTOOLS_WHL"; check_sha256 "$DL/$SETUPTOOLS_WHL" "$SETUPTOOLS_SHA256"
     fetch "$WHEEL_URL" "$WHEEL_WHL"; check_sha256 "$DL/$WHEEL_WHL" "$WHEEL_SHA256"
     rm -rf "$DIR/pyenv"
@@ -224,6 +236,10 @@ if [ $want_qemu = 1 ]; then
   fi
   rm -rf "$src"
   [ -x "$QEMU/bin/qemu-aarch64" ] || { rm -rf "$QEMU"; die "the QEMU build installed no qemu-aarch64"; }
+  # The ninja this build used (provenance only, not a pin: VERSIONS reports it).
+  if [ -n "$NINJA_DIR" ]; then used="$(cat "$NINJA_DIR/.lxa-pins") at $NINJA_DIR"
+  else used="the host's $(command -v ninja) ($(ninja --version))"; fi
+  printf 'ninja: %s\n' "$used" > "$QEMU/.lxa-build"
   record "$QEMU" "$QEMU_PINS"
 fi
 log "qemu: $("$QEMU/bin/qemu-aarch64" --version | head -1)"
@@ -267,6 +283,6 @@ log "a static and a dynamic C program run under QEMU"
   echo "  sysroot $SYSROOT"
   echo "qemu: $(cat "$QEMU/.lxa-pins")"
   echo "  signature key $QEMU_KEY_FPR; $("$QEMU/bin/qemu-aarch64" --version | head -1)"
-  if [ -f "$DIR/ninja/.lxa-pins" ]; then echo "ninja (for the build): $(cat "$DIR/ninja/.lxa-pins")"; fi
+  if [ -f "$QEMU/.lxa-build" ]; then echo "  built with $(cat "$QEMU/.lxa-build")"; fi
 } > "$DIR/VERSIONS"
 log "done: . $DIR/env.sh; PATH=$DIR/wrap:\$PATH"

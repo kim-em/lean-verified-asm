@@ -75,6 +75,8 @@ distribution cross packages, and installs the following into DIR:
   - The build needs a host C compiler, make, Python 3.10 or later with `venv` and
     `ensurepip` (the pinned setuptools needs 3.10), pkg-config, flex, bison and the glib-2.0
     development files (2.66 or later). The script checks these before downloading anything.
+    It checks the host's `python3` only when it has to make `DIR/pyenv`; a recorded, working
+    environment is reused.
   - With `--disable-download`, QEMU's configure fetches nothing. It installs the meson and
     `qemu.qmp` wheels bundled in the tarball into its build directory. Their installation
     needs setuptools and wheel, which a Python 3.12 install doesn't have. Without
@@ -95,8 +97,10 @@ distribution cross packages, and installs the following into DIR:
 DIR must not contain whitespace, since `LXA_EXEC` is split into words; the script refuses
 such a DIR. Each component (`toolchain`, `qemu`, `ninja`, `pyenv`) records the pins it was
 installed from in its own `.lxa-pins`. A rerun reuses a component only when that record
-matches the script's pins. It refuses a component whose record differs or is missing, and
-asks for it to be deleted (the Python environment is simply remade). `VERSIONS` is written
+matches the script's pins and the component's executable is present. It refuses a component
+whose record differs or is missing, or whose executable is gone, and asks for it to be deleted
+(the Python environment is simply remade). QEMU also records which ninja built it
+(`qemu/.lxa-build`), and `VERSIONS` reports that. `VERSIONS` is written
 from these records, and the smoke test runs on every run.
 
 The script unpacks each download into a new, empty directory. It runs nothing from an unpacked

@@ -68,9 +68,9 @@ readelf --debug-dump=frames-interp -W "$tmp/t.o" > "$tmp/cfi.out"
 expect "$tmp/cfi.out" 'sp\+32 +c-16 +c-32 +c-24' "lxa_fact's saved registers in the unwind table"
 # Its last instruction, the epilogue's `ret` (its symbol's value + size - 4), has its own row:
 # CFA sp + 0 and x19, x29 and x30 back to their initial (undefined) rules.
-read -r fact_val fact_size < <(readelf -s -W "$tmp/t.o" |
-  awk '$8 == "lxa_fact" { print $2, $3 }')
-if [ -z "${fact_val:-}" ]; then echo "FAIL: no symbol lxa_fact"; fail=1
+if ! read -r fact_val fact_size < <(readelf -s -W "$tmp/t.o" |
+       awk '$8 == "lxa_fact" { print $2, $3 }') || [ -z "${fact_size:-}" ]; then
+  echo "FAIL: no symbol lxa_fact"; fail=1
 else
   ret=$(printf '%016x' $((16#$fact_val + fact_size - 4)))
   expect "$tmp/cfi.out" "^$ret +sp\+0 +u +u +u +\$" "lxa_fact's restored rules at its ret (0x$ret)"
