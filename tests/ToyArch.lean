@@ -120,12 +120,16 @@ def aarch64Elf : ElfArch where
 /-- `R_AARCH64_CALL26`. -/
 def rCall26 : Nat := 283
 
-/-- A function `f` calling an undefined `g` with a frame record, with CFI and line rows, and a
-data word holding `f`'s address. -/
+/-- A function `f` calling an undefined `g` with a frame record, with CFI and line rows, a
+data word holding `f`'s address, and three more data words, zero in the program, that only the
+layout's relocations fill (as an assembler's own relocations would): against `h`, a name
+nothing declares, `w`, a declared undefined weak symbol, and the note section `.note.toy`. No
+item refers to `h` or `w`, so the object's symbols must come from the relocations. -/
 def callG : Program toy :=
   { symbols := [{ name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf_end")) },
                 { name := "p", binding := .«local», type := .object,
-                  definition := some (.atLabel (.bytes 8) 3) }],
+                  definition := some (.atLabel (.bytes 8) 3) },
+                { name := "w", binding := .weak }],
     sections := [{ name := .text, items := [.label "f", .cfi .startproc, .loc 1 1 0,
                     .instr "stp x29, x30, [sp, #-16]!", .cfi (.defCfaOffset 16),
                     .cfi (.offset 29 (-16)), .cfi (.offset 30 (-8)), .loc 1 2 0,
@@ -133,19 +137,23 @@ def callG : Program toy :=
                     .instr "ldp x29, x30, [sp], #16", .cfi (.restore 30), .cfi (.restore 29),
                     .cfi (.defCfaOffset 0), .instr "ret", .cfi .endproc,
                     .label ".Lf_end"] },
-                 { name := .data, items := [.align 3, .label "p", .kraken (.word 8 "f")] }],
+                 { name := .data, items := [.align 3, .label "p", .kraken (.word 8 "f"), .zero 24] }],
     files := ["toy.s"] }
 
 /-- `callG`'s sections, as an AArch64 assembler lays them out (A64 encodings, little-endian). -/
 def callGLayout : Assembly where
   secs := #[.text, .data, .bss]
   data := #[ByteArray.empty.pushList ([0xa9bf7bfd, 0x910003fd, 0x94000000, 0xa8c17bfd,
-              0xd65f03c0].flatMap (le 4)), ByteArray.empty.pushN 8, .empty]
-  sizes := #[20, 8, 0]
+              0xd65f03c0].flatMap (le 4)), ByteArray.empty.pushN 32, .empty]
+  sizes := #[20, 32, 0]
   aligns := #[4, 8, 1]
   labelOff := {("$x", (0, 0)), ("f", (0, 0)), (".Lf_end", (0, 20)), ("p", (1, 0))}
   relocs := #[#[{ offset := 8, type := rCall26, target := .sym "g", addend := 0 }],
-              #[{ offset := 0, type := aarch64Elf.debugRelocs.abs64, target := .sym "f", addend := 0 }],
+              #[{ offset := 0, type := aarch64Elf.debugRelocs.abs64, target := .sym "f", addend := 0 },
+                { offset := 8, type := aarch64Elf.debugRelocs.abs64, target := .sym "h", addend := 0 },
+                { offset := 16, type := aarch64Elf.debugRelocs.abs64, target := .sym "w", addend := 0 },
+                { offset := 24, type := aarch64Elf.debugRelocs.abs64, target := .sec ".note.toy",
+                  addend := 0 }],
               #[]]
   -- AAELF64's mapping symbol at the start of the A64 code (the toy does not generate them).
   keepLabels := #["$x"]
@@ -157,6 +165,10 @@ def callGLayout : Assembly where
               ops := [(4, .defCfaOffset 16), (4, .offset 29 (-16)), (4, .offset 30 (-8)),
                       (16, .restore 30), (16, .restore 29), (16, .defCfaOffset 0)] }]
   bss := 2
+  -- A note (name `"Toy"`, type 1, a 4-byte descriptor), which `.data` refers to.
+  notes := #[{ name := ".note.toy", type := shtNote, addralign := 4,
+               data := ByteArray.empty.pushList ([4, 4, 1].flatMap (le 4) ++
+                 [0x54, 0x6f, 0x79, 0] ++ le 4 0x2a) }]
 
 /-- The object. -/
 def toyObject : Except String ByteArray := writeObject aarch64Elf callG refOf' callGLayout
@@ -177,7 +189,7 @@ def field (b : ByteArray) (at_ n : Nat) : Nat :=
   | .error _ => false
 -- After the epilogue's `ldp` (`DW_CFA_advance_loc 3` to 16): `x30` and `x29` restored, the
 -- CFA `sp + 0`.
-#guard (ehFrame aarch64Elf.cfi callGLayout.fdes.toList).map
+#guard (ehFrame aarch64Elf.cfi callGLayout.fdes.toList |>.toOption |>.join).map
     (fun s => (s.data.toList.drop 0x2c).take 5) == some [0x43, 0xde, 0xdd, 0x0e, 0x00]
 
 /-- `callGLayout` with the procedure's directives replaced by `ops`. -/
@@ -210,9 +222,9 @@ def refuses (l : Assembly) (what : String) : Bool :=
 
 -- The CIE: code alignment 4, data alignment -8, return address column 30, `def_cfa sp, 0`;
 -- the FDE advances by one 4-byte unit (`DW_CFA_advance_loc 1`) to the directives.
-#guard (ehFrame aarch64Elf.cfi callGLayout.fdes.toList).map (·.data.toList.take 20) ==
+#guard (ehFrame aarch64Elf.cfi callGLayout.fdes.toList |>.toOption |>.join).map (·.data.toList.take 20) ==
   some [0x10, 0, 0, 0, 0, 0, 0, 0, 1, 0x7a, 0x52, 0, 4, 0x78, 30, 1, 0x1b, 0x0c, 31, 0]
-#guard (ehFrame aarch64Elf.cfi callGLayout.fdes.toList).map
+#guard (ehFrame aarch64Elf.cfi callGLayout.fdes.toList |>.toOption |>.join).map
     (fun s => (s.data.toList.drop 0x25).take 6) == some [0x41, 0x0e, 0x10, 0x9d, 0x02, 0x9e]
 
 end ToyArch

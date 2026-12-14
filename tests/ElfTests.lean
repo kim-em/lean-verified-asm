@@ -82,8 +82,8 @@ def asEhFrame : List UInt8 := unhex <|
   "00410a0e08410b001400000034000000000000000100000000860283030000001400000000000000017a5200" ++
   "017810011b0c070890010000140000001c0000000000000001000000000a000000000000"
 
-#guard (ehFrame cfi fdes).map (·.data.toList) == some asEhFrame
-#guard ((ehFrame cfi fdes).map fun s => s.relocs.toList.map (·.offset)) == some [0x24, 0x50, 0x68, 0x98]
+#guard (ehFrame cfi fdes |>.toOption |>.join).map (·.data.toList) == some asEhFrame
+#guard ((ehFrame cfi fdes |>.toOption |>.join).map fun s => s.relocs.toList.map (·.offset)) == some [0x24, 0x50, 0x68, 0x98]
 
 /-! ## Line program steps -/
 

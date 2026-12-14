@@ -202,8 +202,10 @@ def chooseCie (cies : List (Nat × List CfiDirective)) (f : Fde) :
   | some (at_, e) => ((some at_, e), f.ops.drop e.length)
   | none => ((none, lead), f.ops.drop lead.length)
 
-/-- `.eh_frame` for the given procedures (none: no section), under the convention `cc`. -/
-def ehFrame (cc : CfiConvention) (fdes : List Fde) : Option DebugSection :=
+/-- `.eh_frame` for the given procedures (none: no section), under the convention `cc`,
+**unchecked**: CFI that `fdeIssue` rejects is silently rounded (`cfaOps` divides by the
+factors). Only for procedures already validated; `ehFrame` is the checked entry point. -/
+def ehFrameUnchecked (cc : CfiConvention) (fdes : List Fde) : Option DebugSection :=
   if fdes.isEmpty then none else
   let last := fdes.length - 1
   -- The CIEs written so far, most recent first: offset and extra initial instructions.
@@ -228,6 +230,14 @@ def ehFrame (cc : CfiConvention) (fdes : List Fde) : Option DebugSection :=
     let out := out.pushList insns
     (out.pushN (len - bodyLen), rs, cies)
   some { name := ".eh_frame", flags := shfAlloc, addralign := 8, data, relocs }
+
+/-- `.eh_frame` for the given procedures (none: no section), under the convention `cc`: an
+error, the first procedure's `fdeIssue`, if the convention cannot encode some procedure's CFI
+exactly. -/
+def ehFrame (cc : CfiConvention) (fdes : List Fde) : Except String (Option DebugSection) :=
+  match fdes.findSome? (fdeIssue cc) with
+  | some e => .error e
+  | none => .ok (ehFrameUnchecked cc fdes)
 
 /-! ## Line information -/
 

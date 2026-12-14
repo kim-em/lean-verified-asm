@@ -56,36 +56,52 @@
     its unwind rows through the epilogue (at `ret`, the CFA `sp + 0` and `x29`/`x30`
     restored, as AArch64 `as` makes them from the same directives) and the mapping symbol
     `$x` at `.text`'s start, supplied by hand through `keepLabels`.
-  - **CFI the convention cannot encode is refused:** `writeObject` returns an error, through
-    `VerifiedAsm.Elf.fdeIssue`, for a directive whose distance from its procedure's start is
-    not a multiple of the code alignment factor, one before the directive preceding it, or a
-    factored offset (`.cfi_offset`, negative `def_cfa`/`def_cfa_offset`) that is not a multiple
-    of the data alignment factor, instead of rounding it (`tests/ToyArch.lean` checks each on
-    AArch64). On x86-64 the checker already requires those offsets to be multiples of 8 and
-    the code alignment factor is 1, so no x86-64 output changes (the golden corpus is
-    byte-identical to `7fc52d3`'s). The toy's `cfiOffsetAlign` is now 8, AArch64's data
-    alignment factor, not 4.
+  - **CFI the convention cannot encode is refused:** `VerifiedAsm.Elf.ehFrame`, and so
+    `writeObject`, returns an error, through `VerifiedAsm.Elf.fdeIssue`, for a directive whose
+    distance from its procedure's start is not a multiple of the code alignment factor, one
+    before the directive preceding it, or a factored offset (`.cfi_offset`, negative
+    `def_cfa`/`def_cfa_offset`) that is not a multiple of the data alignment factor, instead
+    of rounding it (`tests/ToyArch.lean` checks each on AArch64); `ehFrameUnchecked` is the
+    raw encoder, for CFI already validated. On x86-64 the checker already requires those
+    offsets to be multiples of 8 and the code alignment factor is 1, so the output for
+    programs that pass the checker is unchanged (the golden corpus is byte-identical to
+    `7fc52d3`'s). A program that does not pass it is a different matter: a direct
+    `Program.encodeObject` call on one with, say, `.cfi_def_cfa_offset -9`, which `main`
+    encoded rounded (as `-8`), is now refused. The toy's `cfiOffsetAlign` is now 8, AArch64's
+    data alignment factor, not 4.
+  - **Relocation targets and notes:** the undefined symbols include names only the layout's
+    relocations target, after the names items refer to, in relocation order, and a declared
+    weak symbol that only a relocation targets is kept; the machine's note sections are
+    indexed at their positions, so a relocation against one gets its section symbol. The toy
+    object checks both with `readelf` (`h`, undeclared; `w`, declared weak; `.note.toy`).
+    Neither changes the output of a program `main` wrote: such relocations used to fail.
   - **Gaps:** the line program keeps x86-64's choices (minimum instruction length 1 and `as`'s
     opcode choice on x86-64), valid DWARF for AArch64 but not checked against AArch64 `as`;
     `e_flags` is 0 and relocations are the standard `Elf64_Rela` (so not, for instance,
     little-endian MIPS64, whose `r_info` differs); mapping symbols (`$x`/`$d`, milestone 22)
     are not generated; the machine's notes are given
     to `writeObject` as sections (the property-note spec waits for milestone 21).
-  - **Checked unchanged in meaning** against `383dcc4`: the statement dump (2792 library,
-    6 `Main`, 242 test theorems) is hash-for-hash the baseline's, with `--rename
+  - **Checked unchanged in meaning** against the merged baseline `7fc52d3` (main, which this
+    branch merges), with the review fixes: the statement dump (2828 library, 6 `Main`, 243
+    test theorems at `7fc52d3`) is hash-for-hash the baseline's, with `--rename
     VerifiedAsm.Elf.S=X86Asm.Elf.S` for the ten moved types `S` (`DebugSection`, `Fde`,
-    `Rela`, `Reloc`, `Row`, `Section`, `Sequence`, `StrTab`, `Sym`, `Target`), plus 12 new
-    generated theorems (`mk.inj`, `mk.injEq`, `mk.sizeOf_spec` of `Assembly`,
-    `CfiConvention`, `DebugRelocs`, `ElfArch`); the audit has 0 problems, with 112 more
-    library declarations (19806: 342 moved from `X86Asm.Elf` to `VerifiedAsm.Elf` under the
-    same names; 127 new: the four structures and their generated declarations,
-    `allocCommons`, `secFlags`, `writeObject` and their compiler auxiliaries, the
-    `Inhabited`/`Repr` instances, and `X86Asm.Elf.{emX86_64, cfi, debugRelocs, elfArch}`, and
-    3 renumbered `encodeObject` auxiliaries; 15 gone: `X86Asm.Elf.dataAlign`, now a
-    `CfiConvention` field, and 14 `encodeObject` auxiliaries that moved into `writeObject`)
-    and 16 more in `ToyArch` and the new `ToyElf`; the golden corpus (2430 hashed files and
-    the CLI's stderr) is byte-identical; the unit tests', CLI smoke test's and JSON test's
-    output is identical; `tests/link-mutations.py` catches all 17 mutations.
+    `Rela`, `Reloc`, `Row`, `Section`, `Sequence`, `StrTab`, `Sym`, `Target`; their 33
+    generated theorems keep their hashes under the new names), plus 12 new generated theorems
+    (`mk.inj`, `mk.injEq`, `mk.sizeOf_spec` of `Assembly`, `CfiConvention`, `DebugRelocs`,
+    `ElfArch`): 2840 library theorems; the audit has 0 problems, with 126 more library
+    declarations (20209, from 20083: 337 moved from `X86Asm.Elf` to `VerifiedAsm.Elf` under
+    the same names; 146 new: the four structures and their generated declarations,
+    `allocCommons`, `secFlags`, `writeObject`, `ehFrameUnchecked` (the old `ehFrame`'s body;
+    `ehFrame`, moved, now returns `Except`), `factoredOffset`, `fdeIssue` and their compiler
+    auxiliaries, the `Inhabited`/`Repr` instances, `X86Asm.Elf.{emX86_64, cfi, debugRelocs,
+    elfArch}`, 3 renumbered `encodeObject` auxiliaries and `Target`'s private `Hashable`
+    auxiliary under its new namespace; 20 gone: `X86Asm.Elf.dataAlign`, now a
+    `CfiConvention` field, 14 `encodeObject` auxiliaries that moved into `writeObject`, the
+    three of `ehFrame` now `ehFrameUnchecked`'s, one of `debugLine`, and the old `Hashable`
+    auxiliary) and 22 more in `ToyArch` and the new `ToyElf` (31, from 9); the golden corpus
+    (2456 hashed files and 350 CLI runs' stderr) is byte-identical; the unit tests', CLI smoke test's and JSON test's output is identical;
+    `tests/link-mutations.py` caught all 17 mutations (checked against `383dcc4`; the review
+    fixes do not touch the files it mutates).
 
 - **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
   milestone-13 plan, on top of 13.2):

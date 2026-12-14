@@ -5,9 +5,10 @@
 # The generic object writer on another machine: `toy-elf` writes the AArch64 object of
 # tests/ToyArch.lean (`toyObject`, through `VerifiedAsm.Elf.writeObject` alone), and `readelf`
 # must read it without a warning or an error, as an AArch64 relocatable object with AArch64
-# relocations, AArch64 call frame information (its unwind rows checked through the epilogue)
-# and the mapping symbol `$x`. The writer's refusal of CFI the AArch64 factors cannot encode
-# is checked in tests/ToyArch.lean.
+# relocations, AArch64 call frame information (its unwind rows checked through the epilogue),
+# the mapping symbol `$x`, and symbols for relocations no item refers to (an undeclared name, a
+# declared weak one, a supplied note section). The writer's refusal of CFI the AArch64 factors
+# cannot encode is checked in tests/ToyArch.lean.
 #   tests/elf/toy.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -37,6 +38,15 @@ expect all 'R_AARCH64_ABS32 +0+ \.debug_line \+ 0$'
 expect all 'R_AARCH64_PREL32 +0+ \.text \+ 0$'
 expect all ' 20 FUNC +GLOBAL DEFAULT +1 f$'
 expect all 'NOTYPE +GLOBAL DEFAULT +UND g$'
+# Relocations naming what no item refers to: an undeclared `h` (an undefined global), a declared
+# weak `w` (kept, as relocated against), and the supplied note `.note.toy` (a section symbol).
+expect all 'R_AARCH64_ABS64 +0+ h \+ 0$'
+expect all 'R_AARCH64_ABS64 +0+ w \+ 0$'
+expect all 'R_AARCH64_ABS64 +0+ \.note\.toy \+ 0$'
+expect all 'NOTYPE +GLOBAL DEFAULT +UND h$'
+expect all 'NOTYPE +WEAK +DEFAULT +UND w$'
+expect all '0 SECTION LOCAL +DEFAULT +7 \.note\.toy$'
+expect all '^ +\[ 7\] \.note\.toy +NOTE '
 run debug --debug-dump=frames,info,line,aranges -W
 expect debug 'Code alignment factor: 4$'
 expect debug 'Data alignment factor: -8$'

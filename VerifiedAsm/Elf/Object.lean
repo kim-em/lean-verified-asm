@@ -13,9 +13,15 @@ public import Std.Data.HashSet.Basic
 The architecture-neutral half of the direct object writer: given a program's sections as an
 architecture's assembler lays them out (contents, sizes, alignments, each label's place, the
 relocations with their targets chosen, the line rows and the procedures' CFI), `writeObject`
-builds the rest of the ELF relocatable object, as GNU `as` does for any machine:
+builds the rest of the ELF relocatable object, for the machines whose ABI uses the ELF64 layout
+`VerifiedAsm.Elf.Format` supports (`e_flags` 0, standard `Elf64_Rela`). Its line and frame
+information is valid DWARF on any such machine, which `readelf` reads; matching GNU `as`'s
+output byte for byte is a further property, checked for x86-64 only (the line program's
+choices, such as minimum instruction length 1, follow x86-64's `as` on AArch64 too). The
+object:
 
-* **Sections**, in this order: the program sections, each followed by its `.rela` section when
+* **Sections**, in this order (relocations may refer to any of them by a section symbol, the
+  machine's notes included): the program sections, each followed by its `.rela` section when
   it has relocations; `.note.GNU-stack`; the machine's notes (for x86-64, the CET property
   note); the line information sections and `.eh_frame` (`VerifiedAsm.Elf.Dwarf`), each followed
   by its `.rela`; `.symtab` and `.strtab`. A program section's ELF type and flags are its
@@ -25,7 +31,9 @@ builds the rest of the ELF relocatable object, as GNU `as` does for any machine:
   under `keepLocals`, every other label in program order); then the global and weak symbols in
   symbol-table order, names referenced but not in the table (as undefined globals), and the
   machine's GOT symbol when the program needs it (`_GLOBAL_OFFSET_TABLE_` on x86-64),
-  undefined. An undefined weak symbol nothing refers to is left out, as `as` does. A local
+  undefined. The names referenced include those the layout's relocations name that no item
+  refers to (after the others, in relocation order). An undefined weak symbol nothing refers
+  to is left out, as `as` does. A local
   common symbol is allocated at the end of `.bss` by `allocCommons`, in symbol-table order, at
   its alignment.
 * **Call frame information**: refused (an error) where the convention's code or data alignment
@@ -135,9 +143,7 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
     else some { sec := secName si, size := sizes[si]!, rows := rows.toList }
   let debug := lineSections m.debugRelocs p.files lay.compDir seqs
   -- CFI the convention's factors cannot encode exactly is refused, not rounded.
-  for f in lay.fdes do
-    if let some e := fdeIssue m.cfi f then throw e
-  let eh := ehFrame m.cfi lay.fdes.toList
+  let eh ← ehFrame m.cfi lay.fdes.toList
   let extra : List DebugSection := debug ++ eh.toList
   -- Section indices: program sections (each with its `.rela`), the notes, the debug sections
   -- and `.eh_frame` (each with its `.rela`), `.symtab`, `.strtab`.
@@ -147,15 +153,22 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
     index := index.insert (secName si) n
     n := n + (if relocs[si]!.isEmpty then 1 else 2)
   n := n + 1  -- `.note.GNU-stack`
-  n := n + lay.notes.size
+  for s in lay.notes do
+    index := index.insert s.name n
+    n := n + 1
   for d in extra do
     index := index.insert d.name n
     n := n + (if d.relocs.isEmpty then 1 else 2)
   let symtabIdx := n
   -- Symbols.
+  -- The names relocations target that no item refers to (an assembler's own relocations),
+  -- in relocation order.
+  let relocNames : List Kraken.Label := relocs.toList.flatMap fun rs => rs.toList.filterMap
+    fun r => match r.target with | .sym l => some l | .sec _ => none
   let referenced : Std.HashSet Kraken.Label :=
     p.sections.foldl (init := {}) fun m s => s.items.foldl (init := m) fun m it =>
       (refs it).foldl (init := m) fun m l => m.insert l
+  let referenced := relocNames.foldl (init := referenced) fun m l => m.insert l
   let secTargets : Std.HashSet String :=
     (relocs.toList.flatMap (·.toList) ++ extra.flatMap (·.relocs.toList)).foldl
       (init := {}) fun m r => match r.target with
@@ -203,7 +216,9 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
     if s.binding != .local then
       if !(s.binding == .weak && s.definition.isNone && !referenced.contains s.name) then
         syms := syms.push (defSym s)
-  -- Names referenced but neither defined nor in the symbol table.
+  -- Names referenced but neither defined nor in the symbol table: those items refer to, in
+  -- program order, then those only relocations name, in relocation order (the GOT symbol
+  -- has its own place, last).
   let mut extraUndef : Array Kraken.Label := #[]
   let mut undefSeen : Std.HashSet Kraken.Label := {}
   for s in p.sections do
@@ -212,6 +227,11 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
         if !labelOff.contains l && !symbols.contains l && !undefSeen.contains l then
           extraUndef := extraUndef.push l
           undefSeen := undefSeen.insert l
+  for l in relocNames do
+    if !labelOff.contains l && !symbols.contains l && !undefSeen.contains l &&
+        lay.gotSym != some l then
+      extraUndef := extraUndef.push l
+      undefSeen := undefSeen.insert l
   for l in extraUndef do syms := syms.push { name := l, bind := stbGlobal }
   if let some g := lay.gotSym then
     if !undefSeen.contains g then
