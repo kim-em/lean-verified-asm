@@ -135,7 +135,7 @@ def relCfi (d : Int) : Program toy :=
 -- The JSON program format over the toy: its instruction codec writes instructions and constants
 -- as JSON strings, and the core's round trip holds for it.
 instance : JsonFmt.Codec toy where
-  arch := "toy"
+  target := "toy"
   encInstr i := .str i
   decInstr := JsonFmt.getStr
   encConst l := .str l
@@ -149,13 +149,13 @@ theorem good_decodeJson_encodeJson : Program.decodeJson toy good.encodeJson = .o
   Program.decodeJson_encodeJson good
 
 #guard good.encodeJson.compress ==
-  "{\"arch\":\"toy\",\"files\":[],\"format\":\"lean-x86-64-asm\",\"sections\":[{\"items\":\
+  "{\"files\":[],\"format\":\"lean-verified-asm\",\"sections\":[{\"items\":\
   [{\"label\":\"f\"},{\"instr\":\"call @g\"},{\"instr\":\"ret\"},{\"label\":\".Lf_end\"}],\
   \"name\":\".text\"},{\"items\":[{\"word\":{\"size\":8,\"value\":\"f\"}}],\"name\":\".data\"}],\
   \"symbols\":[{\"binding\":\"global\",\"definition\":{\"atLabel\":{\"log2Align\":0,\
   \"size\":{\"untilLabel\":\".Lf_end\"}}},\"name\":\"f\",\"type\":\"function\",\
   \"visibility\":\"default\"},{\"binding\":\"global\",\"definition\":null,\"name\":\"g\",\
-  \"type\":\"notype\",\"visibility\":\"default\"}],\"version\":1}"
+  \"type\":\"notype\",\"visibility\":\"default\"}],\"target\":\"toy\",\"version\":2}"
 -- The text round trip, and the decoder's errors: another architecture's program, and an
 -- instruction the toy's codec does not read.
 -- (Programs have no `BEq`: the decoded program is compared by its JSON, which records every
@@ -163,10 +163,10 @@ theorem good_decodeJson_encodeJson : Program.decodeJson toy good.encodeJson = .o
 #guard ((good.encodeJsonString.toOption.bind (Program.decodeJsonString toy · |>.toOption)).map
   (·.encodeJson.compress)) == some good.encodeJson.compress
 #guard (Program.decodeJsonString toy
-  "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"x86_64\"}" |>.map (·.print))
-  matches .error "arch: unsupported architecture \"x86_64\""
+  "{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": \"x86_64\"}" |>.map (·.print))
+  matches .error "target: expected \"toy\", got \"x86_64\""
 #guard (Program.decodeJsonString toy
-  "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"toy\", \
+  "{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": \"toy\", \
   \"sections\": [{\"name\": \".text\", \"items\": [{\"instr\": 1}]}]}" |>.map (·.print))
   matches .error "sections[0].items[0].instr: expected a string"
 

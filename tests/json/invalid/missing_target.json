@@ -1,0 +1,1 @@
+{"format": "lean-verified-asm", "version": 2, "sections": [{"name": ".text", "items": [{"instr": {"op": "ret", "size": 64}}]}]}

@@ -14,7 +14,7 @@ public import Lean.Data.Json.Printer
 
 `Program.encodeJson : Program A → Json` and
 `Program.decodeJson A : Json → Except String (Program A)` encode a whole program over an
-architecture `A`: format tag and version, architecture, source files, symbols and sections with
+architecture `A`: format tag and version, target, source files, symbols and sections with
 their items. Everything but the instructions and the constants of data words is the same for
 every architecture; those come from the architecture's instruction codec, an instance of
 `Codec A` (for x86-64, `X86Asm.Json.X86` and `X86Asm.Json.Program`). The names differ from the
@@ -22,12 +22,19 @@ x86-64 functions `X86Asm.Program.toJson`, `fromJson`, `toJsonString` and `fromJs
 (which are these at `x86_64`), so that `Program.toJson p` stays unambiguous where both
 `X86Asm` and `VerifiedAsm` are open. The format is described in `docs/ASM.md` ("JSON"). The
 JSON Schema `schema/program.schema.json` describes the x86-64 instance only: it requires
-`"arch": "x86_64"` and x86-64's instruction payloads, so it cannot validate the output of
+`"target": "x86_64"` and x86-64's instruction payloads, so it cannot validate the output of
 another architecture's codec.
 
-* **Versioning.** The top-level object carries `"format": "lean-x86-64-asm"` and
-  `"version": 1` (`formatVersion`). A decoder refuses any other version with a clear error
-  before looking at anything else, so a newer file is never half-read.
+* **Versioning.** The top-level object carries `"format": "lean-verified-asm"`,
+  `"version": 2` (`formatVersion`) and `"target"`, the architecture's name (`Codec.target`).
+  A decoder refuses any other version with a clear error before looking at anything else, so a
+  newer file is never half-read; version 1 (`"format": "lean-x86-64-asm"`, with `"arch"` in
+  place of `"target"`) gets its own message (`checkVersion`), naming the script that converts
+  it, `scripts/json-v1-to-v2.py`.
+* **Target.** `Program.decodeJson A` reads only programs whose `"target"` is `A`'s
+  (`Codec.target A`), so the decoder's architecture argument is the target it expects.
+  `header` reads the format, the version and the target alone, for a caller (the command-line
+  driver, `VerifiedAsm.Driver`) that dispatches on the target before decoding.
 * **Round trip.** `Program.decodeJson A (Program.encodeJson p) = .ok p` for every program,
   given the codec's own round trip (`LawfulCodec`): `VerifiedAsm.Program.decodeJson_encodeJson`,
   in `VerifiedAsm.Json.RoundTrip`. The encoder writes every field, and data as raw bytes; the
@@ -57,7 +64,7 @@ open Lean
 namespace VerifiedAsm.JsonFmt
 
 /-- An architecture's JSON codec: how its instructions and the constants of its data words are
-written and read, and the name of the architecture in the top-level `"arch"` field. The rest of
+written and read, and the name of the architecture in the top-level `"target"` field. The rest of
 the program format is the same for every architecture (this module). The decoders' errors are
 `withCtx` paths (see `renderError`).
 
@@ -75,8 +82,9 @@ arrays, objects of those), and the decoders read objects by key (`JsonFmt.lookup
 `tests/JsonTests.lean` checks the text round trip of the x86-64 codec. This requirement is
 separate from the nesting limit (`maxNesting`). -/
 class Codec (A : Arch) where
-  /-- The value of the top-level `"arch"` field. -/
-  arch : String
+  /-- The value of the top-level `"target"` field: the architecture's name, as in the command
+  line's `--target=` (`"x86_64"`). -/
+  target : String
   encInstr : A.Instr → Json
   decInstr : Json → Except String A.Instr
   encConst : A.Const → Json
@@ -89,10 +97,14 @@ class LawfulCodec (A : Arch) [Codec A] : Prop where
   decConst_encConst (c : A.Const) : Codec.decConst (Codec.encConst c : Json) = .ok c
 
 /-- The value of the top-level `"format"` field. -/
-def formatName : String := "lean-x86-64-asm"
+def formatName : String := "lean-verified-asm"
 
 /-- The format version this library writes and reads. -/
-def formatVersion : Nat := 1
+def formatVersion : Nat := 2
+
+/-- The value of the `"format"` field in format version 1, which this library no longer reads
+(`checkVersion`). -/
+def formatNameV1 : String := "lean-x86-64-asm"
 
 /-! ## Tables -/
 
@@ -184,7 +196,7 @@ def encSymbol (s : Symbol) : Json :=
 
 /-- A program as JSON (format version `formatVersion`). -/
 def _root_.VerifiedAsm.Program.encodeJson (p : Program A) : Json :=
-  obj [("format", .str formatName), ("version", nat formatVersion), ("arch", .str (Codec.arch A)),
+  obj [("format", .str formatName), ("version", nat formatVersion), ("target", .str (Codec.target A)),
        ("files", arr (p.files.map .str)), ("symbols", arr (p.symbols.map encSymbol)),
        ("sections", arr (p.sections.map encSection))]
 
@@ -314,9 +326,17 @@ def decSymbol (j : Json) : Except String Symbol := do
            type := ← fieldD j "type" .notype (getEnum symTypeTable "symbol type"),
            definition := ← fieldOpt j "definition" decDefinition }
 
-/-- Check the format tag and version before anything else. -/
+/-- The message for a file in format version 1 (`"format": "lean-x86-64-asm"`). -/
+def v1Message : String :=
+  s!"format version 1 (\"format\": \"{formatNameV1}\") is no longer read: this decoder reads \
+    version {formatVersion} (\"format\": \"{formatName}\", \"version\": {formatVersion}, with \
+    \"target\" in place of \"arch\"); scripts/json-v1-to-v2.py converts a file"
+
+/-- Check the format tag and version before anything else. A file of format version 1 is
+refused with `v1Message`, whatever its `"version"` says. -/
 def checkVersion (j : Json) : Except String Unit := do
   let f ← fieldAs j "format" getStr
+  if f == formatNameV1 then throw v1Message
   unless f == formatName do
     throw s!"format: expected \"{formatName}\", got {quoteUser f}"
   let v ← fieldAs j "version" getInt
@@ -329,9 +349,10 @@ variable (A : Arch) [Codec A]
 /-- The decoder, with errors as `withCtx` paths (see `Program.decodeJson`). -/
 def _root_.VerifiedAsm.Program.decodeJsonRaw (j : Json) : Except String (Program A) := do
   checkVersion j
-  checkKeys j ["format", "version", "arch", "files", "symbols", "sections"]
-  let arch ← fieldAs j "arch" getStr
-  unless arch == Codec.arch A do throw s!"arch: unsupported architecture {quoteUser arch}"
+  checkKeys j ["format", "version", "target", "files", "symbols", "sections"]
+  let target ← fieldAs j "target" getStr
+  unless target == Codec.target A do
+    throw s!"target: expected \"{Codec.target A}\", got {quoteUser target}"
   return { files := ← fieldD j "files" [] (getList getStr),
            symbols := ← fieldD j "symbols" [] (getList decSymbol),
            sections := ← fieldD j "sections" [] (getList decSection) }
@@ -342,6 +363,12 @@ def _root_.VerifiedAsm.Program.decodeJson (j : Json) : Except String (Program A)
   (Program.decodeJsonRaw A j).mapError renderError
 
 end
+
+/-- The format, the version (`checkVersion`) and the target of a program's JSON, without
+decoding the rest: the target, or the error `Program.decodeJson` would report for these fields
+(`path: message`). For a caller that dispatches on the target (`VerifiedAsm.Driver`). -/
+def header (j : Json) : Except String String :=
+  (do checkVersion j; fieldAs j "target" getStr).mapError renderError
 
 /-- The deepest nesting of arrays and objects that `Json.parse` (and so
 `Program.decodeJsonString`) reads: deeper text is refused ("nesting deeper than 10000 levels"). -/

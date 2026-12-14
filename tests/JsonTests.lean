@@ -306,7 +306,7 @@ def decodeError (s : String) : Option String :=
   | .error e => some e
 
 def header (v : String) : String :=
-  "{\"format\": \"lean-x86-64-asm\", \"version\": " ++ v ++ ", \"arch\": \"x86_64\"}"
+  "{\"format\": \"lean-verified-asm\", \"version\": " ++ v ++ ", \"target\": \"x86_64\"}"
 
 /-- A program with one data word whose expression is `n` nested additions. -/
 def deepWord (n : Nat) : X86Asm.Program :=
@@ -428,18 +428,50 @@ def failures : List String := Id.run do
     | .avx _ _ op => some (JsonFmt.X64.encAvxOperation op).1 | _ => none
   unless regNames.eraseDups.length == 75 && avxNames.eraseDups.length == 99 do
     out := out ++ [s!"allInstrs: {regNames.eraseDups.length} regular, {avxNames.eraseDups.length} vector"]
-  -- Versions: 1 is read; other numbers are refused as unsupported versions, and non-integers as
+  -- Versions: 2 is read; other numbers are refused as unsupported versions, and non-integers as
   -- invalid.
-  unless (decodeError (header "1")).isNone do out := out ++ ["version 1 refused"]
-  for v in ["0", "2", "100"] do
+  unless (decodeError (header "2")).isNone do out := out ++ ["version 2 refused"]
+  for v in ["0", "1", "3", "100"] do
     unless (decodeError (header v)).any (·.startsWith s!"unsupported format version {v}") do
       out := out ++ [s!"version {v}: {decodeError (header v)}"]
   for v in ["1.5", "\"1\"", "null"] do
     unless (decodeError (header v)).any (·.startsWith "version: ") do
       out := out ++ [s!"version {v}: {decodeError (header v)}"]
-  unless (decodeError "{\"format\": \"lean-x86-64-asm\", \"arch\": \"x86_64\"}").any
+  unless (decodeError "{\"format\": \"lean-verified-asm\", \"target\": \"x86_64\"}").any
       (·.startsWith "missing field \"version\"") do
     out := out ++ ["missing version"]
+  -- Format version 1 (`"format": "lean-x86-64-asm"`, whatever its version and fields) gets its own
+  -- message; the target is required, and must be x86-64's.
+  for v1 in ["{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"x86_64\"}",
+      "{\"format\": \"lean-x86-64-asm\", \"version\": 2, \"target\": \"x86_64\"}",
+      "{\"format\": \"lean-x86-64-asm\"}"] do
+    unless decodeError v1 == some JsonFmt.v1Message do out := out ++ [s!"v1: {decodeError v1}"]
+  unless (JsonFmt.v1Message.splitOn "scripts/json-v1-to-v2.py").length == 2 do
+    out := out ++ ["v1 message names no converter"]
+  unless decodeError "{\"format\": \"lean-verified-asm\", \"version\": 2}" ==
+      some "missing field \"target\"" do
+    out := out ++ [s!"missing target: {decodeError "{\"format\": \"lean-verified-asm\", \"version\": 2}"}"]
+  for (t, e) in [("\"aarch64\"", "target: expected \"x86_64\", got \"aarch64\""),
+      ("\"toy\"", "target: expected \"x86_64\", got \"toy\""),
+      ("1", "target: expected a string")] do
+    let j := "{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": " ++ t ++ "}"
+    unless decodeError j == some e do out := out ++ [s!"target {t}: {decodeError j}"]
+  -- The header alone (the driver's dispatch): the target, or the decoder's error for these
+  -- fields; and the old `"arch"` field is unknown.
+  for (j, r) in [(header "2", Except.ok "x86_64"),
+      ("{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": \"toy\", \"sections\": 7}",
+        .ok "toy"),
+      ("{\"format\": \"lean-verified-asm\", \"version\": 2}", .error "missing field \"target\""),
+      (header "3", .error "unsupported format version 3: this decoder reads version 2 only")] do
+    let got := match Lean.Json.parse j with
+      | .ok v => JsonFmt.header v
+      | .error e => .error e
+    unless got.toOption == r.toOption && (match got, r with
+        | .error a, .error b => a == b | _, _ => true) do
+      out := out ++ [s!"header {j}: {repr got}"]
+  unless decodeError "{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": \"x86_64\", \"arch\": \"x86_64\"}" ==
+      some "unknown field \"arch\"" do
+    out := out ++ ["arch field accepted"]
   -- Equivalent programs built by different paths give the same assembly, and an independently
   -- written expected text. (Determinism across processes is `tests/json/run.py`'s, which runs
   -- the CLI twice per case and compares the outputs byte for byte.)
@@ -453,7 +485,7 @@ def failures : List String := Id.run do
     | _, _ => out := out ++ [s!"{name}: emit or the text round trip failed"]
   -- 2. The same small function written two ways (fields in another order, `1.0` for `1`,
   --    whitespace) emits exactly the expected text.
-  let tinyA := "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"x86_64\", " ++
+  let tinyA := "{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": \"x86_64\", " ++
     "\"symbols\": [{\"name\": \"f\", \"binding\": \"global\", \"type\": \"function\", " ++
     "\"definition\": {\"atLabel\": {\"size\": {\"untilLabel\": \".Lend\"}}}}], " ++
     "\"sections\": [{\"name\": \".text\", \"items\": [{\"label\": \"f\"}, " ++
@@ -464,7 +496,7 @@ def failures : List String := Id.run do
     "{\"instr\":{\"size\":64.0,\"op\":\"ret\"}}, {\"label\":\".Lend\"} ], \"name\": \".text\" } ],\n" ++
     "\"symbols\": [ {\"definition\": {\"atLabel\": {\"size\": {\"untilLabel\": \".Lend\"}}}, " ++
     "\"type\": \"function\", \"binding\": \"global\", \"name\": \"f\"} ],\n" ++
-    "\"arch\": \"x86_64\", \"version\": 1.0, \"format\": \"lean-x86-64-asm\" }"
+    "\"target\": \"x86_64\", \"version\": 2.0, \"format\": \"lean-verified-asm\" }"
   let tinyExpected := "\t.globl f\n\t.type f, @function\n\t.section .text,\"ax\",@progbits\nf:\n" ++
     "\tmovq $1, %rax\n\tret\n.Lend:\n\t.size f, .Lend-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
   for (name, src) in [("tinyA", tinyA), ("tinyB", tinyB)] do
@@ -482,5 +514,74 @@ def failures : List String := Id.run do
   unless [".LCP0:", ".LCP1:", ".LCP2:"].all (text.contains ·) && !text.contains ".LCP3" do
     out := out ++ ["pool sections"]
   return out
+
+/-! ## The driver's targets
+
+The command-line driver (`VerifiedAsm.Driver.run`) over the x86-64 backend, and over it and a
+second, toy backend `toy` (which writes its program's JSON back), so that a program whose target
+is another backend's (a mismatch, which one backend cannot show) is tested too. Run from the
+package root, as `lake test` does. -/
+
+/-- A second backend: it accepts any program for `"toy"` and writes its JSON back. -/
+def toyBackend : Driver.Backend :=
+  { name := "toy", run := fun _ j => .ok fun _ => .ok (.text j.compress) }
+
+/-- The driver on `args`, with `aarch64` reserved: its exit code and what it printed. -/
+def runDriver (backends : List Driver.Backend) (args : List String) : IO (UInt32 × String) := do
+  let (out, code) ← IO.FS.withIsolatedStreams (Driver.run backends ["aarch64"] args)
+  return (code.toUInt32, out)
+
+def driverFailures : IO (List String) := do
+  let dir : System.FilePath := "tests" / "json"
+  let out : System.FilePath := ".lake" / "build" / "json-tests-driver.out"
+  let both := [X86Asm.backend, toyBackend]
+  let mismatch := (dir / "invalid" / "target_mismatch.json").toString
+  let hello := (dir / "valid" / "hello.json").toString
+  let mut fails := []
+  for (backends, args, code, msg) in [
+      -- The program's target is the other backend's: exit 3, either way round.
+      (both, [mismatch, "-o", out.toString, "--target=x86_64"], (3 : UInt32),
+        s!"lean-verified-asm: {mismatch}: target: the program is for \"toy\", not --target=x86_64"),
+      (both, [hello, "-o", out.toString, "--target=toy"], 3,
+        s!"lean-verified-asm: {hello}: target: the program is for \"x86_64\", not --target=toy"),
+      -- With one backend, `toy` is a target the tool does not have.
+      ([X86Asm.backend], [mismatch, "-o", out.toString, "--target=x86_64"], 3,
+        s!"lean-verified-asm: {mismatch}: target: unknown target \"toy\" (targets: x86_64; not yet supported: aarch64)"),
+      ([X86Asm.backend], [mismatch, "-o", out.toString, "--target=toy"], 1,
+        "lean-verified-asm: unknown target 'toy' (targets: x86_64; not yet supported: aarch64)"),
+      -- A target's own option belongs to it; `inline-asm` is the backend's.
+      (both, [mismatch, "-o", out.toString, "--target=toy", "--cet"], 1,
+        "lean-verified-asm: --cet applies only to --target=x86_64, not --target=toy"),
+      (both, ["inline-asm", "--target=toy", "nop"], 1,
+        "lean-verified-asm: inline-asm: --target=toy has no inline-asm subcommand"),
+      -- `--target=` as the operand of `--output` or `--clobbers` is not a target.
+      ([X86Asm.backend], ["inline-asm", "--output", "--target=x86_64", "rax", "nop"], 1,
+        "lean-verified-asm: inline-asm: no target: give --target=TARGET"),
+      ([X86Asm.backend], ["inline-asm", "--clobbers", "--target=x86_64", "nop"], 1,
+        "lean-verified-asm: inline-asm: no target: give --target=TARGET"),
+      ([X86Asm.backend], ["inline-asm", "--output", "rax", "--target=x86_64", "nop"], 0,
+        "\"ok\":true"),
+      -- Reserved: on the command line, and as the program's target with either backend.
+      (both, [hello, "-o", out.toString, "--target=aarch64"], 2,
+        "lean-verified-asm: not yet supported: --target=aarch64"),
+      (both, [(dir / "invalid" / "target_aarch64.json").toString, "-o", out.toString, "--target=toy"], 2,
+        "not yet supported: the program's target \"aarch64\""),
+      (both, [hello, "-o", out.toString], 1, "lean-verified-asm: no target: give --target=TARGET (targets: x86_64, toy; not yet supported: aarch64)")] do
+    let (got, text) ← runDriver backends args
+    unless got == code && (text.splitOn msg).length > 1 do
+      fails := fails ++ [s!"driver {args}: exit {got} (want {code}): {text.take 300}"]
+  -- Each backend runs on its own programs: the toy writes its program back.
+  if ← out.pathExists then IO.FS.removeFile out
+  let (got, text) ← runDriver both [mismatch, "-o", out.toString, "--target=toy"]
+  let written ← if ← out.pathExists then IO.FS.readFile out else pure ""
+  unless got == 0 && text.isEmpty && (written.splitOn "\"target\":\"toy\"").length == 2 do
+    fails := fails ++ [s!"driver: the toy backend: exit {got}: {text.take 300} {written.take 200}"]
+  if ← out.pathExists then IO.FS.removeFile out
+  let (got, text) ← runDriver both [hello, "-o", out.toString, "--target=x86_64"]
+  let written ← if ← out.pathExists then IO.FS.readFile out else pure ""
+  unless got == 0 && text.isEmpty && (written.splitOn "main:").length > 1 do
+    fails := fails ++ [s!"driver: the x86-64 backend: exit {got}: {text.take 300}"]
+  if ← out.pathExists then IO.FS.removeFile out
+  return fails
 
 end JsonTests

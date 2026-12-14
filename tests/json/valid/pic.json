@@ -1,7 +1,7 @@
 {
-  "format": "lean-x86-64-asm",
-  "version": 1,
-  "arch": "x86_64",
+  "format": "lean-verified-asm",
+  "version": 2,
+  "target": "x86_64",
   "symbols": [
     {"name": "read_global", "type": "function",
      "definition": {"atLabel": {"size": {"untilLabel": ".Lend"}, "log2Align": 4}}},

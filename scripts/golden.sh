@@ -12,7 +12,8 @@
 # CLI's stderr starts with the program name).
 #
 # What is collected, every run deterministic (fixed seeds and counts):
-# * the CLI on every case of tests/json/cases.json (its flags; `-o X.s`, and `--emit=obj` when
+# * the CLI on every case of tests/json/cases.json (its flags, after `--target=x86_64` unless
+#   they name a target; `-o X.s`, and `--emit=obj` when
 #   that succeeds), and again with `--peephole`;
 # * the CLI on every program `json-gen` writes, with the target flags its `index.json` gives
 #   (code model, `--cet`), with `--emit=obj` and again with `--peephole`;
@@ -61,7 +62,10 @@ cp -r tests/json/valid tests/json/invalid "$stage/"
 # the stage with INPUT relative to it.
 run_cli() {
   local label=$1 input=$2 base=$3; shift 3
-  local st=0
+  local st=0 f
+  # Every run is for x86-64: `--target=x86_64` first, unless the flags name a target.
+  for f in "$@"; do [[ $f == --target=* ]] && break; done
+  [[ ${f:-} == --target=* ]] || set -- --target=x86_64 "$@"
   (cd "$stage" && "$cli" "$input" -o "$base.s" "$@") 2> "$base.err" || st=$?
   { echo "== $label [$*]: exit $st"; cat "$base.err"; } >> "$out/cli.txt"
   if [ $st -eq 0 ]; then

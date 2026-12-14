@@ -1,4 +1,4 @@
-{"version": 1,
+{"version": 2,
  "symbols":
  [{"visibility": "default",
    "type": "function",
@@ -99,7 +99,7 @@
       "addrSize": 64}},
     {"cfi": {"op": "endproc"}},
     {"label": ".Lprot_end"}]}],
- "format": "lean-x86-64-asm",
+ "format": "lean-verified-asm",
  "files": [],
- "arch": "x86_64"}
+ "target": "x86_64"}
 
