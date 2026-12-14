@@ -711,7 +711,8 @@ types of this document and Kraken's AST one to one: every constructor has a JSON
 | `VerifiedAsm.Json.RoundTrip` | the round trip for every lawful codec (`JsonFmt.LawfulCodec A`) |
 | `X86Asm.Json.Program` | x86-64's codec (`JsonFmt.codec`), and the functions above at `x86_64`: `Program.toJson`, `Program.fromJson`, `Program.toJsonString`, `Program.fromJsonString` |
 | `X86Asm.Json.RoundTripX86`, `X86Asm.Json.RoundTrip` | the x86-64 round-trip theorems |
-| `schema/program.schema.json` | the JSON Schema (draft 2020-12) of the x86-64 instance (`"target": "x86_64"`) |
+| `AArch64Asm.Json.AArch64`, `Json.RoundTripAArch64`, `Json.Program` | AArch64's codec and its round trip ([`ASM-aarch64.md`](ASM-aarch64.md), "JSON on AArch64") |
+| `schema/program.schema.json` | the JSON Schema (draft 2020-12), with a branch per target: the x86-64 instance (`"target": "x86_64"`) and the AArch64 one (`"aarch64"`) |
 | `scripts/json-v1-to-v2.py` | converts files of format version 1 to version 2, in place |
 | `tests/json/` | fixtures (`valid/`, `invalid/`), their expectations (`cases.json`) and the test script `run.py` |
 
@@ -774,7 +775,8 @@ the version-1 decoder could not read either, by hand).
 
 * **Instruction payloads**: constant expressions, registers, addresses, operands and the
   instructions themselves are the target's codec's. For x86-64 see
-  [`ASM-x86_64.md`](ASM-x86_64.md), "JSON on x86-64".
+  [`ASM-x86_64.md`](ASM-x86_64.md), "JSON on x86-64"; for AArch64,
+  [`ASM-aarch64.md`](ASM-aarch64.md), "JSON on AArch64".
 
 ### Items, sections, symbols
 
@@ -849,13 +851,16 @@ oracle's instruction instances and the building blocks' sample programs.
 ### The schema
 
 `schema/program.schema.json` (JSON Schema draft 2020-12) describes the same format, shorthands
-included, and the same local constraints as the decoder where JSON Schema can say them (an
-`int` item's size is 1, 2, 4 or 8, with the value range of that size). It cannot express
-register widths, symbol resolution or operand legality; those are the decoder's and the
-checker's. CI validates (with Python's `jsonschema`) every fixture and
-every generated program against it, and runs the Lean decoder and checker on every fixture
-(`tests/json/run.py`): the valid fixtures must pass both, and each invalid one must fail with
-its expected error, whether the schema catches it or only the decoder or checker can.
+included, for both targets: `"target"` selects the sections' item schema, x86-64's (`section`,
+`item`, `instr`, `const`) or AArch64's (`a64Section`, `a64Item`, `a64Instr`, `a64Const`). It has
+the same local constraints as the decoder where JSON Schema can say them (an `int` item's size
+is 1, 2, 4 or 8, with the value range of that size). It cannot express register widths, symbol
+resolution or operand legality; those are the decoder's and the checker's. CI validates (with
+Python's `jsonschema`) every fixture and every generated program against it, and runs the Lean
+decoder and checker on every fixture (`tests/json/run.py`): the valid fixtures must pass both,
+and each invalid one must fail with its expected error, whether the schema catches it or only
+the decoder or checker can. The AArch64 fixtures (`tests/json/aarch64/`) are validated the same
+way, and decoded by `lake test` until the CLI runs AArch64 programs.
 
 ## The CLI
 

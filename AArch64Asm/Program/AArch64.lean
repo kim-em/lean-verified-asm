@@ -37,6 +37,8 @@ generic constructor fits):
   `after_current_instruction`, which Kraken prints as `.`);
 * no literal load (`ldr`/`ldrsw` from a label or `=` pool, `AddrOrLit.lit`; `as` makes a hidden
   pool for `=`), and no `blr` marked `.tlsdesccall` (TLS descriptors, milestone 20);
+* no addressing mode the instruction does not have: no register offset in a pair (`ldp`, `stp`,
+  `ldpsw`) and no pre- or post-indexed `prfm`;
 * in each shape, an addend `k` is not `Int64.minValue` (whose magnitude is not a 64-bit
   integer literal).
 
@@ -254,11 +256,21 @@ def constIssues : Ctx × ConstExpr → List FormIssue
       if isLabelAddend x then [] else [.arch ":lo12: of something other than a label plus addend"]
     | .lo12Imm, e | .imm, e => immIssues e
 
-/-- Literal loads (`ldr Rt, label`, `ldr Rt, =value`; decision D6) and `.tlsdesccall`. -/
+/-- Literal loads (`ldr Rt, label`, `ldr Rt, =value`; decision D6), `.tlsdesccall`, and the
+addressing modes the instruction does not have, which `as` rejects whatever the registers and
+values: a register offset in a pair (`ldp`, `stp`, `ldpsw`), and a pre- or post-indexed
+`prfm`. Every other pairing of a load, store or `prfm` with an addressing mode of Kraken's
+`AddrExpr` exists (single loads and stores have all four; pairs the three immediate ones;
+`prfm` the unsigned offset and the register offset). -/
 def specialIssues : Instr → List FormIssue
   | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ =>
     [.arch "a literal load (`ldr Rt, label` or `=value`), not supported"]
   | ⟨_, .BLR_tlsdesc ..⟩ => [.arch "`blr` with `.tlsdesccall` (TLS descriptors, milestone 20)"]
+  | ⟨_, .LDP _ _ { off := .reg _, .. }⟩ | ⟨_, .STP _ _ { off := .reg _, .. }⟩
+  | ⟨_, .LDPSW _ _ { off := .reg _, .. }⟩ =>
+    [.arch "a register offset in a load or store pair (no such addressing mode)"]
+  | ⟨_, .PRFM _ { off := .imm { index := some _, .. }, .. }⟩ =>
+    [.arch "a pre- or post-indexed `prfm` (no such addressing mode)"]
   | _ => []
 
 /-- Why an instruction would not print faithfully (see the module documentation). -/
@@ -270,11 +282,18 @@ def instrIssues (i : Instr) : List FormIssue :=
 /-- The `nop` encoding, `0xd503201f`. -/
 def nopWord : String := "0xd503201f"
 
-/-- Code alignment to `2 ^ k` with `nop` fill: nothing up to 4 bytes (every instruction is
-4 bytes, and the checker keeps instructions 4-aligned), otherwise `.p2alignl k, 0xd503201f`,
-which pads with whole `nop` words. -/
+/-- Code alignment to `2 ^ k` with `nop` fill. The printer cannot see the offset, which in a
+code section holding data need not be a multiple of 4, so the padding is in two steps:
+`.p2align min k 2, 0` first pads to a word (or to 2 bytes) with zero bytes, at most 3 of them
+and only after data, and then, for `k ≥ 3`, `.p2alignl k, 0xd503201f` pads with whole `nop`
+words (`as` rejects a `.p2alignl` padding that is not a multiple of 4). Each step's padding is
+from the offset to the next multiple of its alignment, so the label after them is at the
+next multiple of `2 ^ k`, as the layout says (black-box `as` 2.45.1 and 2.46), and the section's
+alignment is at least `2 ^ k`. Any padding an instruction can run through is `nop`s:
+instructions are 4 bytes, so after one the offset is a word. Nothing for `k = 0`. -/
 def codeAlign (k : Nat) : List String :=
-  if k ≤ 2 then [] else [s!".p2alignl {k}, {nopWord}"]
+  if k = 0 then [] else
+  s!".p2align {min k 2},0" :: (if k ≥ 3 then [s!".p2alignl {k}, {nopWord}"] else [])
 
 end AArch64
 

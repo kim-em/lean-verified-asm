@@ -1,0 +1,4 @@
+{
+  "format": "lean-verified-asm", "version": 2, "target": "aarch64",
+  "sections": [{"name": ".text", "items": [{"instr": {"op": "ADRP", "dst": "x0", "target": ["pg_hi21", {"sym": "g", "modifier": "GOTPCREL"}]}}]}]
+}

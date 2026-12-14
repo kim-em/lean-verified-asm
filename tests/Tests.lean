@@ -10,6 +10,7 @@ import BlockTests
 import HardeningTests
 import BlockInvariantsTests
 import JsonTests
+import A64JsonTests
 import PeepholeTests
 import ElfTests
 import InlineAsmTests
@@ -337,7 +338,8 @@ def main : IO UInt32 := do
       invariantFailures ++ peepholeFailures ++ elfFailures ++ inlineAsmFailures).map
       ({ name := ·, msg := "" }) ++
     (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray ++
-    ((← JsonTests.driverFailures).map ({ name := "json: " ++ ·, msg := "" })).toArray
+    ((← JsonTests.driverFailures).map ({ name := "json: " ++ ·, msg := "" })).toArray ++
+    ((← A64JsonTests.failures).map ({ name := "json (aarch64): " ++ ·, msg := "" })).toArray
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then

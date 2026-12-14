@@ -7,7 +7,8 @@
 # and `retab` after `.arch_extension pauth`, and a program with CFI, line information, comments,
 # code alignment and every data-word shape), and the AArch64 `as` on PATH must assemble each with
 # --fatal-warnings, to an AArch64 object whose `.text` has exactly the size of the program's
-# instructions and alignment (no literal pool or padding added by `as`). The CI step
+# instructions, data and alignment, with each of its labels at the offset the core's layout gives
+# it (no literal pool or padding added or left out by `as`). The CI step
 # "AArch64: printed programs assemble" (docs/AARCH64-TOOLCHAIN.md: native tool names; the CLI
 # and generators are Lean programs built for the host and run natively). Further AArch64
 # assemblers, such as other binutils versions (decision D1: every available version must
@@ -25,7 +26,8 @@ for asm in as "${extra[@]}"; do
   echo "as: $(command -v "$asm"): $("$asm" --version | head -1)"
   while read -r name size; do
     o=$tmp/$name.$n.o
-    if ! "$asm" --fatal-warnings -o "$o" "$tmp/$name.s" 2> "$tmp/err"; then
+    # -L keeps the local labels (`.L…`) in the symbol table, for the offsets below.
+    if ! "$asm" --fatal-warnings -L -o "$o" "$tmp/$name.s" 2> "$tmp/err"; then
       echo "FAIL: $asm rejects $name.s:"; cat "$tmp/err"; fail=1; continue
     fi
     readelf -h -S -W "$o" > "$tmp/re"
@@ -36,6 +38,14 @@ for asm in as "${extra[@]}"; do
     if [ "$got" != "$size" ]; then
       echo "FAIL: $name: .text is ${got:-missing} bytes with $asm, expected $size"; fail=1
     else echo "printed: $name.s assembles ($size bytes of code)"; fi
+    # Each label of .text at the offset the layout gives it (`nm`: VALUE TYPE NAME; t/T is .text).
+    nm "$o" > "$tmp/nm"
+    while read -r label off; do
+      want=$(printf '%016x' "$off")
+      grep -qxF "$want t $label" "$tmp/nm" || grep -qxF "$want T $label" "$tmp/nm" ||
+        { echo "FAIL: $name: $label is not at .text offset $off with $asm:" \
+            "$(grep -E " $label\$" "$tmp/nm" || echo missing)"; fail=1; }
+    done < "$tmp/$name.labels"
   done < "$tmp/sizes"
   n=$((n + 1))
 done

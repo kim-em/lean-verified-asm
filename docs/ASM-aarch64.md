@@ -10,8 +10,9 @@ type, instruction form, building block contract and link-model assumption for AA
 
 The `Arch` instance `aarch64` (below, "The `Arch` instance"): an AArch64 program
 (`AArch64Asm.Program`) can be built in Lean over Kraken's AArch64 AST, printed as GNU `as`
-source and checked by the core's structural checker. There is no AArch64 encoder, instruction
-checker (encodability, features), JSON codec, CLI backend or building block yet, so the
+source, checked by the core's structural checker, and read and written as JSON (see "JSON on
+AArch64" below; `Codec aarch64`), at the library level. There is no AArch64 encoder,
+instruction checker (encodability, features), CLI backend or building block yet, so the
 structural check does not establish that `as` accepts a program, and the CLI cannot read or
 write one.
 
@@ -19,7 +20,8 @@ write one.
   supported: --target=aarch64`), as does `inline-asm --target=aarch64`, and a JSON program
   whose `"target"` is `"aarch64"` exits 2 under any `--target=` (see [`ASM.md`](ASM.md), "The
   CLI"). `--cet` with a target other than `x86_64` is a usage error (exit 1). Milestone 15
-  adds the AArch64 backend, its JSON codec and target dispatch.
+  adds the AArch64 backend and target dispatch (step 15.8); until then the JSON codec is for
+  library callers only.
 * **The architecture-neutral core** (`VerifiedAsm`: programs, the printer, the structural
   checker, the JSON format, the ELF writer) is written over `Arch` and imports nothing of
   x86-64 (the layering check, `scripts/check-layering.sh`, enforces it; it also keeps each
@@ -46,7 +48,7 @@ unchanged; `AArch64Asm.Program`, `Item` and `Section` abbreviate the core's type
 | `printInstr` | Kraken's printer, `Kraken.AArch64.Print.instr` |
 | `printWord n e` | `.byte`, `.2byte`, `.4byte`, `.8byte` and the word's shape: the value, `sym`, `sym+k`, `sym-k`, `sym+k-.`, `a-b` (names quoted when needed) |
 | `wordShape` | `constant` (a label-free `+`/`-` expression of integers), any width; `diff` (`a - b`), any width; `abs` (`sym ± k`) and `pcRel` (`sym ± k - .`) in 4 or 8 bytes. No relocation modifiers |
-| `printCodeAlign k` | nothing for `k ≤ 2` (instructions are 4 bytes), else `.p2alignl k, 0xd503201f` (`nop` fill) |
+| `printCodeAlign k` | nothing for `k = 0`; `.p2align k,0` for `k ≤ 2`; else `.p2align 2,0` then `.p2alignl k, 0xd503201f` (below) |
 | `maxInstrSize`, `cfiOffsetAlign`, `cfiInitialCfaOffset` | 4; 8 (the CIE's data alignment factor is `-8`); 0 (the CFA is `sp + 0` on entry) |
 | `commentPrefix`, `cetNote` | `//`; no note (`--cet` is x86-64's) |
 | `instrPltRefs`, `instrModRefs`, `instrDiffs` | none: no `@PLT`, the relocation modifiers are refused until milestones 16 and 20, and no label differences in operands |
@@ -72,7 +74,22 @@ constructor fits):
   `before_current_instruction` and `after_current_instruction` as `.`).
 * No literal load (`ldr Rt, label`, `ldr Rt, =value`: decision D6 of the milestone-15 plan;
   `as` builds a hidden pool for `=`), and no `blr` marked by `.tlsdesccall` (milestone 20).
+* No addressing mode the instruction lacks: no register offset in a pair (`ldp`, `stp`,
+  `ldpsw`) and no pre- or post-indexed `prfm`, which `as` rejects whatever the registers and
+  values. Every other pairing of a load, store or `prfm` with Kraken's `AddrExpr` modes
+  exists: single loads and stores have the unsigned offset, pre- and post-index and the
+  register offset; pairs the three immediate modes; `prfm` the unsigned and register offsets.
 * No addend `k` is `Int64.minValue`.
+
+**Code alignment.** The printer cannot see the offset, which in a code section holding data
+need not be a multiple of 4, so an explicit alignment to `2^k` pads in two steps:
+`.p2align min(k, 2),0` pads to 2 or 4 bytes with zeros (at most 3, and only after data), then,
+for `k ≥ 3`, `.p2alignl k, 0xd503201f` pads with whole `nop` words (`as` rejects a
+`.p2alignl` padding that is not a multiple of 4). Each step pads to the next multiple of its
+alignment, so the following label lands on the next multiple of `2^k`, as the core's layout
+says, for both fill modes (checked with GNU `as` 2.45.1 and 2.46 after 1 to 5 bytes of data);
+the padding an instruction can run into is all `nop`s, since after an instruction the offset
+is a word.
 
 Kraken writes compound constants in parentheses (`b (l + 4)`, `adrp x0, :pg_hi21:(d - 4)`),
 which GNU `as` reads as written. Whether each value fits its field (immediate ranges and
@@ -99,9 +116,10 @@ harnesses exist (milestones 15–22), the arm job runs:
 * `tests/aarch64/printed.sh`: the AArch64 printer's output assembles (step "AArch64: printed
   programs assemble"). `lake exe a64-printed` prints the programs of
   `tests/A64ProgramTests.lean` (every instruction form `instrIssues` accepts, `retaa`/`retab`
-  after `.arch_extension pauth`, and a program with CFI, line information, comments, code
-  alignment and every data-word shape); `as --fatal-warnings` must assemble each to an
-  AArch64 object whose `.text` has exactly the expected size. Locally it also runs with
+  after `.arch_extension pauth`, data then explicit alignment in code, and a program with CFI,
+  line information, comments, code alignment and every data-word shape); `as
+  --fatal-warnings` must assemble each to an AArch64 object whose `.text` has exactly the
+  expected size, with each of its labels at the offset the core's layout gives it. Locally it also runs with
   binutils 2.46 (`LXA_A64_EXTRA_AS`), so that every available version accepts the forms.
 
 The steps named `AArch64: …` also run in the local merge gate on x86-64, with the cross tools
@@ -109,6 +127,166 @@ and QEMU user mode that `scripts/setup-aarch64-cross.sh` installs. The executabl
 prefixed with `${LXA_EXEC:-}`. **The hosted arm job, on real hardware with Ubuntu's tools,
 remains the authoritative check.** [`AARCH64-TOOLCHAIN.md`](AARCH64-TOOLCHAIN.md) gives the
 conventions such steps follow, the pinned toolchain and QEMU, and the local gate.
+
+## JSON on AArch64
+
+The format is [`ASM.md`](ASM.md), "JSON", with `"target": "aarch64"`. This section is AArch64's
+instruction codec (step 15.7 of milestone 15): the payloads of `{"instr": …}` items and of data
+words. It covers the whole of Kraken's AArch64 AST (`Kraken.AArch64.Instr` and `ConstExpr`),
+including the forms milestone 15's checker will refuse (literal loads, `BLR_tlsdesc`, the GOT
+and TLS operators): those are valid JSON, refused by the checker until the milestones that
+support them.
+
+| Module | Contents |
+|---|---|
+| `AArch64Asm.Json.AArch64` | instructions, operands, constants: `A64.encInstr` / `A64.decInstr`, `A64.encConst` / `A64.decConst` |
+| `AArch64Asm.Json.RoundTripAArch64` | `A64.decInstr_encInstr`, `A64.decConst_enc` |
+| `AArch64Asm.Json.Program` | the codec for an architecture with Kraken's AArch64 instructions and constants (`JsonFmt.codecOf A hI hC`, `"target": "aarch64"`), its lawfulness (`JsonFmt.lawfulCodecOf`) and the program round trip (`JsonFmt.decodeJson_encodeJson`) |
+| `schema/program.schema.json` | the `aarch64` branch: `"target": "aarch64"` selects `a64Section`, `a64Item`, `a64Instr` and `a64Const` |
+| `scripts/gen-a64-schema.py` | generates that branch and x86-64's `const` (`--check`: exit 1 if the committed schema differs) |
+| `tests/json/aarch64/` | fixtures (`valid/`, `invalid/`) and their expectations (`cases.json`) |
+
+**The codec's architecture.** The codec is a function of any architecture `A` whose `Instr`
+and `Const` are Kraken's (`codecOf A hI hC`, with `hI : A.Instr = Instr` and
+`hC : A.Const = ConstExpr`, lawful by `lawfulCodecOf`). The AArch64 `Arch` instance's codec is
+`AArch64Asm.JsonFmt.codec := codecOf aarch64 rfl rfl`, and its lawfulness `lawfulCodec :=
+lawfulCodecOf aarch64 rfl rfl`, with the round trip `JsonFmt.fromJson_toJson` of
+`AArch64Asm.Program`. The generic functions of [`ASM.md`](ASM.md), "JSON"
+(`Program.encodeJson`, `Program.decodeJson A`, and the text functions), read and write AArch64
+programs over `aarch64`; `tests/A64JsonTests.lean` uses a stand-in architecture with Kraken's
+types.
+
+### Constant expressions, registers, operands and addresses
+
+* **Constant expressions** (`ConstExpr`):
+
+  | `ConstExpr` | JSON |
+  |---|---|
+  | `int64 i` | `i` (a number in `[-2^63, 2^63)`) |
+  | `label l` | `{"label": "l"}` |
+  | `sym m l` | `{"sym": "l", "modifier": "got"}`; modifiers `got`, `gottprel`, `tlsdesc`, `tprel` |
+  | `before_current_instruction`, `after_current_instruction` | those strings |
+  | `add a b`, `sub a b` | `["add", a, b]`, `["sub", a, b]` |
+  | `pg_hi21 e`, `lo12 e`, `hi12 e` | `["pg_hi21", e]`, `["lo12", e]`, `["hi12", e]` |
+
+  So `adrp x0, msg` has the target `["pg_hi21", {"label": "msg"}]`, `add x0, x0, :lo12:msg` the
+  immediate `["lo12", {"label": "msg"}]`, and `adrp x0, :got:g` the target
+  `["pg_hi21", {"sym": "g", "modifier": "got"}]`.
+* **Registers** are strings: `x0`…`x30` and `w0`…`w30`, with `sp`/`wsp` where register 31 is the
+  stack pointer (Kraken's `RegOrSp`) and `xzr`/`wzr` where it is the zero register (`RegOrZr`).
+  The width is the operation's (`size`), or the one the constructor fixes (`SMADDL`'s `src1` and
+  `src2` are 32-bit): the decoder rejects `"w1"` in a 64-bit position, and `"sp"` where register
+  31 is the zero register. An extended register and a memory index register (`RegOrZrW`) may
+  have either width, which the name gives; whether it suits the extend is the checker's.
+* **Shifted registers** (`ShiftRegExpr`): `{"reg": "x2", "shift": "lsl" | "lsr" | "asr" | "ror",
+  "amount": n}` (`shift` defaults to `lsl`, `amount` to 0), or the register name alone for
+  `lsl #0`.
+* **Extended registers and arithmetic immediates** (`ExtOrImmReg`): `{"reg": "w2", "extend":
+  "uxtb" | "sxtb" | "uxth" | "sxth" | "uxtw" | "sxtw" | "uxtx" | "sxtx", "amount": 0 … 4}`
+  (`amount` defaults to 0), or `{"imm": const, "shift": 0 | 12}` (`shift` defaults to 0). An
+  object with `imm` is an immediate.
+* **Addresses** (`AddrExpr`): an immediate offset, `{"base": "x1" | "sp", "imm": const,
+  "index": null | "pre" | "post"}` (`imm` defaults to 0, `index` to `null`: no writeback), or a
+  register offset, `{"base": …, "reg": "x2" | "w2", "extend": "uxtw" | "sxtw" | "uxtx" | "sxtx",
+  "amount": 0 … 3}` (`extend` defaults to `uxtx`, which is `lsl` for an X index, and `amount`
+  to 0). An object with `reg` has a register offset. An unscaled address (`UnscaledAddrExpr`,
+  for `LDUR`, `STUR`, …) is `{"base": …, "imm": const}`.
+* **Literals** (`AddrOrLit`, for `LDR` and `LDRSW`): an address, `{"literal": "l"}` (a
+  PC-relative load from the label) or `{"pool": const}` (a literal-pool value, `ldr x0, =v`).
+* **Enumerations**: conditions `eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv`; prefetch
+  operations `pldl1keep` … `pstl3strm` (Kraken's names); BTI targets `c j jc`; PAC keys `a b`;
+  the system register `tpidr_el0`; move-wide shifts 0, 16, 32 and 48 (32 and 48 at size 64
+  only).
+
+### Instructions
+
+An instruction is an object whose `op` is the name of the Kraken `Operation` constructor. A
+constructor that takes the width (`{w}`) has `size`, 32 or 64, required; the others have a fixed
+width and no `size` (it is an unknown field there). The operands are named fields, under
+Kraken's parameter names:
+
+| `op` | `size` | fields |
+|---|---|---|
+| `LDR` | yes | `dst`, `src` (address or literal) |
+| `STR` | yes | `src`, `dst` (address) |
+| `LDUR` / `STUR` | yes | `dst`, `src` / `src`, `dst` (unscaled address) |
+| `LDP` / `STP` | yes | `dst1`, `dst2`, `src` / `src1`, `src2`, `dst` (address) |
+| `LDRB LDRH` / `STRB STRH` | no (32) | `dst`, `src` / `src`, `dst` (address) |
+| `LDURB LDURH` / `STURB STURH` | no (32) | `dst`, `src` / `src`, `dst` (unscaled address) |
+| `LDRSB LDRSH` / `LDURSB LDURSH` | yes | `dst`, `src` (address / unscaled address) |
+| `LDRSW` / `LDURSW` / `LDPSW` | no (64) | `dst`, `src` (address or literal) / `dst`, `src` (unscaled) / `dst1`, `dst2`, `src` |
+| `ADD_e SUB_e` | yes | `dst`, `src1` (`sp` allowed), `src2` (extended register or immediate) |
+| `ADDS_e SUBS_e` | yes | `dst` (`xzr` allowed), `src1` (`sp` allowed), `src2` (extended register or immediate) |
+| `ADD_s ADDS_s SUB_s SUBS_s AND_s ANDS_s ORR_s ORN_s EOR_s EON_s BIC_s BICS_s` | yes | `dst`, `src1`, `src2` (shifted register) |
+| `AND_i ORR_i EOR_i` / `ANDS_i` | yes | `dst` (`sp` allowed / `xzr` allowed), `src1`, `imm` (const) |
+| `ADC ADCS SBC SBCS SDIV UDIV LSLV LSRV ASRV RORV` | yes | `dst`, `src1`, `src2` |
+| `MADD MSUB` | yes | `dst`, `src1`, `src2`, `src3` |
+| `SMULH UMULH` | no (64) | `dst`, `src1`, `src2` |
+| `SMADDL UMADDL SMSUBL UMSUBL` | no (64) | `dst`, `src1`, `src2` (32-bit), `src3` |
+| `BFM SBFM UBFM` | yes | `dst`, `src`, `immr`, `imms` (naturals) |
+| `CLZ CLS RBIT REV REV16` / `REV32` | yes / no (64) | `dst`, `src` |
+| `EXTR` | yes | `dst`, `src1`, `src2`, `lsb` |
+| `MOVZ MOVK MOVN` | yes | `dst`, `imm` (const), `shift` (default 0) |
+| `CSEL CSINC CSINV CSNEG` | yes | `dst`, `src1`, `src2`, `cond` |
+| `CCMP_reg CCMN_reg` / `CCMP_imm CCMN_imm` | yes | `src1`, `src2` / `src1`, `imm` (natural); `nzcv`, `cond` |
+| `ADR ADRP` | no (64) | `dst`, `target` (const) |
+| `B BL` / `B_cond` | no (64) | `target` (const) / `cond`, `target` |
+| `BLR BR RET` / `BLR_tlsdesc` | no (64) | `target` (register) / `sym` (a name), `target` |
+| `CBZ CBNZ` / `TBZ TBNZ` | yes | `reg`, `target` / `reg`, `bit`, `target` |
+| `RETA PACISP AUTISP` / `BTI` | no (64) | `key` / `targets` |
+| `NOP` | yes | none |
+| `PRFM` | no (64) | `prfop`, `addr` (address) |
+| `MRS` | no (64) | `dst`, `sysreg` |
+| `BRK UDF` | no (64) | `imm` (natural) |
+
+The aliases are their base forms with fixed fields, as in Kraken: `mov x29, sp` is
+`{"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}`, `cmp x0, #3` is
+`SUBS_e` with `dst` `"xzr"`, `lsl x0, x1, #3` is `UBFM` with `immr` 61 and `imms` 60. Example:
+
+```json
+{"op": "STP", "size": 64, "src1": "x29", "src2": "x30",
+ "dst": {"base": "sp", "imm": -16, "index": "pre"}}
+```
+
+is `stp x29, x30, [sp, #-16]!`. `tests/json/aarch64/valid/hello.json` is a complete function.
+
+**Decoding** checks only what the types need: names, widths, register classes, integers in
+range (`int64` constants in `[-2^63, 2^63)`, the extend and shift amounts in their enumerations,
+the natural-number fields non-negative), no unknown fields. Immediate ranges, logical-immediate
+patterns, alignment, index widths and everything else are the checker's. Errors are paths, as on
+x86-64: `sections[0].items[0].instr(ADD_s).dst: "sp" is not a 64-bit general-purpose register
+or xzr`. An unknown mnemonic other than letters, digits and underscores appears in
+the path as a JSON string literal (`instr("MO\nV")`), so control characters are escaped.
+
+**Theorem** `AArch64Asm.JsonFmt.A64.decInstr_encInstr : decInstr (encInstr i) = .ok i`, for
+every instruction (built from the round trip of each part: registers, enumerations,
+`A64.decShiftReg_enc`, `A64.decExtOrImm_enc`, `A64.decAddr_enc`, `A64.decAddrOrLit_enc`, …), and
+`A64.decConst_enc` for every constant expression (by induction on it). With them the codec is
+lawful (`JsonFmt.lawfulCodecOf`), and the core's program round trip holds:
+`JsonFmt.decodeJson_encodeJson A hI hC p : Program.decodeJson A p.encodeJson = .ok p` (over
+`codecOf A hI hC`). As on x86-64, this is at the level of `Lean.Json` values; `lake test` checks
+the text round trip on every instruction of `A64JsonTests.allInstrs`, which covers every
+`Operation` constructor (checked against the inductive type when the test builds) and every
+operand form, and on the fixtures.
+
+**The schema's `aarch64` branch** is generated by `scripts/gen-a64-schema.py` from its table of
+operations (one per `Operation` constructor, with each one's fields and register classes);
+edit the table and rerun the script rather than the schema. `tests/json/run.py` runs it with
+`--check`, in every mode, so a hand edit of the branch, or a change to x86-64's `item` or
+`section` (which the AArch64 copies follow) without regenerating, fails the test. The branch
+says what JSON Schema can of the same format: the op names
+and each one's fields, the register classes per position (fixed-width positions included), the
+enumerations and integer ranges. It checks a move-wide shift against `size` (32 and 48 only at 64), but not a
+register's width (the decoder does). A constant expression's schema (`a64Const`, and x86-64's
+`const`, built the same way) has no `oneOf`: one schema per JSON type, with each operator
+selecting its operands' schema by `if`/`then`, so each operand is validated once and no failed
+alternative formats the rest of the expression into an error message. Validation time is then
+linear in the nesting depth (`tests/json/run.py` checks 2000 levels in under 5 s). `tests/json/run.py` validates every AArch64 fixture against it (also in
+`--no-native` mode, in the arm job) and the generated program `a64-all-instrs` (every
+constructor, from `json-gen`); it also checks that the CLI still refuses every AArch64 fixture
+(`--target=aarch64`, exit 2) until the backend comes (step 15.8). `lake test` runs the Lean
+decoder on every fixture: the valid ones must decode and round trip, and each invalid one must
+fail with exactly its expected message (`tests/json/aarch64/cases.json`).
 
 ## The feasibility theorems (milestone 14)
 
@@ -141,8 +319,9 @@ AArch64 feasibility proofs (milestone 14)"). The floating-point form of the pool
 Everything else is still x86-64-only. STATUS.md, "Gaps: what is x86-64-only", lists each item
 with the AArch64 milestone that covers it. In outline:
 
-* the instruction and operand JSON codec, the instruction checker, the encoder and decoder
-  with branch relaxation, and target dispatch in the CLI (the rest of milestone 15);
+* the instruction checker, the encoder and decoder with branch relaxation, and target
+  dispatch in the CLI (the rest of milestone 15; the `Arch` instance and the instruction and
+  operand JSON codec are done, above);
 * relocation kinds, code models with their lowering and range theorems, the link model's
   AArch64 instance, ELF hygiene and the data and link oracles (milestone 16; TLS in 20);
 * AAPCS64 frames, CFI, the classifier and varargs (milestone 17, integer part; floating point

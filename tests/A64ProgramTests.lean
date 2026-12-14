@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Program.AArch64
 import VerifiedAsm.Program.Check
+import AArch64Asm.Json.Program
 
 /-!
 # Unit tests of the AArch64 program layer
@@ -14,11 +15,12 @@ reason each one gives, and on the core's structural checker over `aarch64`. They
 time (`lake build A64ProgramTests`).
 
 The programs `forms` (every instruction form `instrIssues` accepts, each constructor of
-Kraken's `Operation` but the refused ones), `pauthForms` (`retaa`/`retab`) and `sample` (a
-function with CFI, line information, comments and alignment, and data words of every shape)
-are also printed by `lake exe a64-printed` and assembled with the AArch64 `as
---fatal-warnings` by `tests/aarch64/printed.sh` (the CI step "AArch64: printed programs
-assemble").
+Kraken's `Operation` but the refused ones), `pauthForms` (`retaa`/`retab`), `aligned` (data
+and explicit alignment in code) and `sample` (a function with CFI, line information, comments
+and alignment, and data words of every shape) are also printed by `lake exe a64-printed` and
+assembled with the AArch64 `as --fatal-warnings` by `tests/aarch64/printed.sh` (the CI step
+"AArch64: printed programs assemble"), which checks the size of `.text` and the offset of each
+of its labels against `textLayout`.
 -/
 
 open VerifiedAsm AArch64Asm AArch64Asm.AArch64 Kraken.AArch64
@@ -230,6 +232,8 @@ def labelImm : FormIssue := .arch "a label as an immediate (`as` reads `#l` as a
 def lo12Out : FormIssue := .arch ":lo12: outside `add #imm` and single load or store offsets"
 def lo12Shape : FormIssue := .arch ":lo12: of something other than a label plus addend"
 def adrpShape : FormIssue := .arch "an `adrp` target other than a label plus addend"
+def pairReg : FormIssue := .arch "a register offset in a load or store pair (no such addressing mode)"
+def prfmIndex : FormIssue := .arch "a pre- or post-indexed `prfm` (no such addressing mode)"
 def literal : FormIssue := .arch "a literal load (`ldr Rt, label` or `=value`), not supported"
 
 def refused : List (Instr × List FormIssue) := [
@@ -277,7 +281,14 @@ def refused : List (Instr × List FormIssue) := [
   (I (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Lc" }))), [literal]),
   (I (.LDR (w := .W32) .W0 (.lit (.pool { expr := .int64 5 }))), [literal]),
   (I (.LDRSW .X0 (.lit (.addr { label := ".Lc" }))), [literal]),
-  (I (.BLR_tlsdesc "t" .X1), [.arch "`blr` with `.tlsdesccall` (TLS descriptors, milestone 20)"]) ]
+  (I (.BLR_tlsdesc "t" .X1), [.arch "`blr` with `.tlsdesccall` (TLS descriptors, milestone 20)"]),
+  -- Addressing modes the instruction does not have (`as` rejects every one, whatever the
+  -- registers and values): register offsets in pairs, writeback on `prfm`.
+  (I (.LDP (w := .W64) .X0 .X1 (roff .X2 RegOrZr.X3 .UXTX .E3)), [pairReg]),
+  (I (.STP (w := .W32) .W0 .W1 (roff .X2 RegOrZr.W3 .UXTW .E0)), [pairReg]),
+  (I (.LDPSW .X0 .X1 (roff .X2 RegOrZr.X3 .UXTX .E0)), [pairReg]),
+  (I (.PRFM .pldl1keep (pre .X0 8)), [prfmIndex]),
+  (I (.PRFM .pstl2strm (post .X0 8)), [prfmIndex]) ]
 
 #guard refused.all fun (i, is) => aarch64.instrIssues i == is
 
@@ -322,9 +333,12 @@ def word (n : Nat) (e : ConstExpr) : Option WordShape × String :=
 
 /-! ## Code alignment -/
 
-#guard [0, 1, 2].all (aarch64.printCodeAlign · == [])
-#guard aarch64.printCodeAlign 3 == [".p2alignl 3, 0xd503201f"]
-#guard aarch64.printCodeAlign 12 == [".p2alignl 12, 0xd503201f"]
+-- Zero bytes up to a word first (only after data in code), then whole `nop` words.
+#guard aarch64.printCodeAlign 0 == []
+#guard aarch64.printCodeAlign 1 == [".p2align 1,0"]
+#guard aarch64.printCodeAlign 2 == [".p2align 2,0"]
+#guard aarch64.printCodeAlign 3 == [".p2align 2,0", ".p2alignl 3, 0xd503201f"]
+#guard aarch64.printCodeAlign 12 == [".p2align 2,0", ".p2alignl 12, 0xd503201f"]
 #guard aarch64.maxInstrSize == 4 && aarch64.cfiOffsetAlign == 8 &&
   aarch64.cfiInitialCfaOffset == 0 && aarch64.commentPrefix == "//" &&
   aarch64.cetNote true == [] && aarch64.cetNote false == []
@@ -429,7 +443,9 @@ def sample : AArch64Asm.Program where
   "\tret",
   "\t.cfi_endproc",
   ".Lf_end:",
+  "\t.p2align 2,0",
   "\t.p2alignl 4, 0xd503201f",
+  "\t.p2align 2,0",
   "g:",
   "\t.cfi_startproc",
   "\tcbz x0, .Lg",
@@ -459,6 +475,47 @@ def sample : AArch64Asm.Program where
   "\t.size d, 32",
   "\t.size buf, 64",
   "\t.section .note.GNU-stack,\"\",@progbits"].map (· ++ "\n"))
+
+/-- The `.text` layout of a program: its size, and the offset of each label in it. Every
+instruction is 4 bytes, data its size, and an alignment item pads to its boundary (the core's
+layout); `tests/aarch64/printed.sh` checks both against the object `as` makes. -/
+def textLayout (p : AArch64Asm.Program) : Nat × List (String × Nat) :=
+  p.sections.foldl (init := (0, [])) fun (off, ls) s =>
+    if s.name != .text then (off, ls) else
+    s.items.foldl (init := (off, ls)) fun (off, ls) it => match it with
+      | .kraken (.instr _) => (off + 4, ls)
+      | .kraken (.label l) => (off, ls ++ [(l, off)])
+      | .kraken (.byteArray b) => (off + b.size, ls)
+      | .kraken (.word n _) => (off + n, ls)
+      | .zero n => (off + n, ls)
+      | .align k _ => (off + (2 ^ k - off % 2 ^ k) % 2 ^ k, ls)
+      | _ => (off, ls)
+
+/-- Data in code, then explicit code alignment to 2, 4, 8 and 16 bytes: each label is at the
+boundary the layout gives it (the zero bytes up to a word, then `nop` words), and the
+instructions after the alignments are words. -/
+def aligned : AArch64Asm.Program where
+  sections := [
+    { name := .text, items := [
+        .align 5 .explicit, Item.label "h", ins (.B (L ".La3")), Item.int 1 1, .align 1 .explicit, Item.label ".La1",
+        Item.int 1 2, .align 2 .explicit, Item.label ".La2", Item.int 1 3, .align 3 .explicit,
+        Item.label ".La3", ins (.RET .X30), Item.bytes ⟨#[1, 2, 3, 4, 5]⟩, .align 4 .explicit,
+        Item.label ".La4", ins (.RET .X30), Item.int 2 7, .align 5 .explicit, Item.label ".La5",
+        ins (.NOP (w := .W64)), Item.label ".Lh_end"] } ]
+  symbols := [{ name := "h", type := .function, definition := some (.atLabel (.untilLabel ".Lh_end") 5) }]
+
+#guard aligned.check == []
+#guard textLayout aligned ==
+  (68, [("h", 0), (".La1", 6), (".La2", 8), (".La3", 16), (".La4", 32), (".La5", 64), (".Lh_end", 68)])
+#guard textLayout sample == (48, [("f", 0), (".Lf_end", 28), ("g", 32), (".Lg", 40), (".Lg_end", 44)])
+#guard (textLayout forms).1 == 4 * formPairs.length
+
+/-! ## JSON over `aarch64` (`AArch64Asm.JsonFmt.codec`) -/
+
+#guard [forms, pauthForms, aligned, sample].all fun p =>
+  match VerifiedAsm.Program.decodeJson (A := aarch64) p.encodeJson with
+  | .ok q => q.print == p.print
+  | .error _ => false
 
 /-! ## The structural checker over `aarch64` -/
 
