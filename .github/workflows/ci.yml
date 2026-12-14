@@ -81,6 +81,11 @@ jobs:
         # CLI on every fixture (exit codes, errors, determinism, `as`, line tables, IBT note).
         run: lake build json-gen && python3 tests/json/run.py
 
+      - name: Inline-asm corpus
+        # Every accepted template of tests/inline-asm/corpus.json assembles with `as` to the
+        # same bytes and relocations as its printed items; refusals have the expected kinds.
+        run: python3 tests/inline-asm/run.py
+
       - name: Data oracle (quick)
         run: tests/data-oracle.sh quick
 

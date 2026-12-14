@@ -31,6 +31,24 @@
 
 ## Available
 
+- **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM.md`, "Inline
+  assembly"). `X86Asm.InlineAsm.parseTemplate parse template clobbers features` reads a GNU
+  extended inline-asm template after operand substitution into checked `Item.instr` items, with
+  Kraken's run-time parser passed in as `parse` (`Kraken.X64.Parser.parse`; it is
+  `@[implemented_by]`, so the library cannot call it itself), or refuses it with a structured
+  diagnostic (`InlineAsm.Error`: line, column, statement, `Refusal`): directives, label
+  definitions, local-label references, pseudo-prefixes, prefixes and instructions Kraken lacks,
+  strings, character constants, unsupported characters and numbers, `--`, and instructions the
+  checker refuses. `#` and `/* */` comments are stripped as GNU `as` does for x86-64; `;` and
+  newlines separate statements; `lock;`/`rep;` apply to the next statement; case is folded.
+  `checkClobbers items outputs clobbers` checks the writes (GCC register names at every width,
+  `cc`, `memory`, `redzone`, memory outputs by address; `%rsp` never; DF restored after `std`)
+  against a syntactic write set (`InlineAsm.effects`), validated under Kraken's semantics in
+  `lake test`, not proved. `tests/inline-asm/run.py` (CI): 128 accepted corpus templates
+  assemble with `as` 2.46 to the same bytes and relocations as their printed items, 60
+  refusals have their expected kinds. No CLI hook (the CLI is audited and cannot call the
+  run-time parser). Kraken gaps IA1–IA9 in `docs/KRAKEN.md`.
+
 - **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
   milestone-13 plan, on top of 13.2):
   - **Moved to `VerifiedAsm`:** `VerifiedAsm.Program.CodeModel` (`RefKind`, `TlsModel`,

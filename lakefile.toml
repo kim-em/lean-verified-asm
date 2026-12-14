@@ -50,6 +50,8 @@ supportInterpreter = true
 name = "tests"
 root = "Tests"
 srcDir = "tests"
+# The inline-asm tests run Kraken's run-time parser, which elaborates in the interpreter.
+supportInterpreter = true
 
 [[lean_lib]]
 name = "AuditFixture"
@@ -208,3 +210,14 @@ srcDir = "tests"
 name = "disp-sweep"
 root = "DispSweep"
 srcDir = "tests"
+
+[[lean_lib]]
+name = "InlineAsmTests"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "inline-asm-gen"
+root = "InlineAsmGen"
+srcDir = "tests"
+# Kraken's run-time parser elaborates in the interpreter.
+supportInterpreter = true

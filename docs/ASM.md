@@ -14,6 +14,7 @@ modules are:
 | `VerifiedAsm.Diagnostics` | the text of the structural errors (`Pos.describe`, `ErrorKind.describe`) |
 | `X86Asm.Json.Program` | the JSON format: `Program.toJson`, `Program.fromJson` (see *JSON*) |
 | `X86Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see *The phase-safe API*) |
+| `X86Asm.InlineAsm` | `parseTemplate`, `checkClobbers`: GNU inline-asm templates into checked instructions (see *Inline assembly*) |
 
 The architecture-neutral modules (`VerifiedAsm.*`, the core library) are in the
 `VerifiedAsm` namespace (names in `VerifiedAsm.Names`), the x86-64 ones in `X86Asm`, where
@@ -2264,6 +2265,112 @@ proved (the blocks are). Tested by the
 block-invariants test, the frames harness (protected random frames) and the hardening harness
 (overflows abort in `__stack_chk_fail`, glibc's and a replacement). `Target.stackProtector`
 makes `check` require this shape around every `ret` ("Hardening").
+
+## Inline assembly
+
+`X86Asm.InlineAsm` (issue #48; PLAN.md, "Inline assembly blocks") reads a GNU extended
+inline-asm template, *after* the compiler has substituted the operands, into checked
+instructions, or refuses it. Nothing is ever passed through as text.
+
+```lean
+def parseTemplate (parse : String → IO Kraken.X64.Program) (template : String)
+    (clobbers : List String := []) (features : FeatureSet := []) :
+    IO (Except InlineAsm.Error (Array Item))
+def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List String) :
+    Except ClobberCheckError Unit
+```
+
+`parse` is Kraken's AT&T parser, `Kraken.X64.Parser.parse` (`import Kraken.X64.Parser`). It is
+a parameter because it is `@[implemented_by]` (it elaborates the text in a Lean environment
+loaded at run time), which no definition of this library may depend on (PLAN.md, "Ground
+rules"; `scripts/audit-all.sh`). An executable that calls it needs
+`supportInterpreter = true` and Kraken's `.olean` files on `LEAN_PATH` (as under `lake exe`),
+must not call it concurrently, and loads about 3 GB once. The result is a list of
+`Item.instr` items in the current section (none for the barrier `""`); `clobbers` is
+checked for unknown names, `features` are the enabled CPU features for `checkInstr`.
+There is no CLI or JSON hook: the CLI (`Main`) is audited like the library, so it cannot call
+the run-time parser.
+
+**Statements, separators and comments** (the GNU `as` manual, "Statements" and the i386
+"Special Characters" node, checked against `as` 2.46 as a black box). A statement ends at a
+newline or `;`; tabs are spaces, so `"\n\t"` joins are plain separators; empty statements are
+skipped. `#` starts a comment to the end of the line, anywhere on it (`;` after it separates
+nothing; `#APP` and `# 12 "f.c"` lines are comments and change no bytes). `/* … */` reads as one
+space, even across lines (so it never separates statements: `nop /*⏎*/ nop` is one statement,
+as for `as`); an unterminated one is refused. `/` is not a comment character on x86-64
+GNU/Linux (`as` reads it as division). Strings and character constants are recognised (so the
+`;` in `.ascii "a;b"` and the `#` in `$'#` neither separate nor comment) and refused.
+
+**Grammar.** Outside comments: printable ASCII letters, digits, spaces and `% $ , ( ) : . _ @ +
+- *` only; numbers in GNU `as`'s decimal, octal (`010`), hexadecimal and binary (`0b101`)
+forms; mnemonics, prefixes and register names in any case (lowercased for Kraken's parser);
+statements that are only prefixes (`lock;`, `rep;`) apply to the next statement, as in `as`.
+Each statement must parse with Kraken's parser to exactly one instruction with no
+`X86.instrIssues`, pass `checkInstr`, and print (`Arch.printInstr`) and parse back to itself.
+
+**Refusals** (`InlineAsm.Error`: the position, line and column from 1, the statement, and a
+`Refusal`):
+
+| Refusal | Construct |
+|---|---|
+| `directive` | any statement whose first word starts with `.` (`.byte`, `.pushsection`, `.p2align`) |
+| `labelDefinition` | a first word followed by `:` (`1:`, `foo:`, `.L1:`, `foo: nop`) |
+| `localLabelReference` | `Nb`/`Nf` (`jmp 1b`, `jne 1f`) |
+| `pseudoPrefix` | `{disp32}`, `{vex}`, `{load}`, … (Kraken's parser drops `{disp32}` on a branch) |
+| `unsupportedPrefix` | a leading prefix Kraken does not parse (`repe`, `repne`, `fs`, `data32`, `xacquire`) |
+| `danglingPrefix` | prefixes at the end of the template (`lock`, `nop; lock`) |
+| `unknownMnemonic` | an instruction Kraken lacks (`cpuid`, `pause`, `lfence`, `rdtsc`, `int3`, `syscall`, …) or an unknown word |
+| `unsupportedInstruction` | Kraken's parser rejects the operands or the combination (`rep ret`, `nopw 0(%rax,%rax,1)`, `movq %r8d, %rax`, `nop nop`), with its message |
+| `movabs`, `mnemonicSuffix` | `movabs` (Kraken's AST does not record it: `movq $1, %rax` is not `movabsq $1, %rax`), `mov.s`/`.d8`/`.d32` |
+| `stringLiteral`, `characterConstant`, `unsupportedCharacter`, `unsupportedNumber`, `doubleMinus`, `unterminatedComment` | lexical: strings, `'c`, `/`, `~`, `\`, non-ASCII and other characters, `1_0`/`0o10`/`1.5`, `--` (a Lean comment to Kraken's parser: `pushq $5--5` would read as `pushq $5`), an open `/*` |
+| `formIssues`, `rejected`, `roundTrip` | the printer would be unfaithful, the instruction checker refuses it (unencodable, unsupported, a feature disabled: `lock addl %eax, %ebx`, `movl $4294967296, %eax`, `popcnt` without `popcnt`), or it does not print back to itself |
+| `unknownClobber` | a clobber name that is not a register, `cc`, `memory` or `redzone` |
+
+References to symbols (`foo(%rip)`, `call foo`, `jne .Lcarry` for `asm goto`) are accepted; as
+for every instruction, `Program.check` requires them to be defined or declared once the items
+are in a program.
+
+**Clobbers** (`checkClobbers`; GCC manual, "Extended Asm"). Clobber names are GCC's register
+names, with or without `%`: `rax`/`eax`/`ax`/`al`/`ah` all name `%rax` (and so on; `r8`/`r8d`/
+`r8w`/`r8b`), `xmmN`/`ymmN`/`zmmN` vector register `N`; the x87, MMX and mask registers are
+accepted (no Kraken instruction writes them); `"cc"`, `"memory"`, `"redzone"`. Outputs are
+`Output.gpr r`, `Output.vec n` or `Output.mem a` (an `=m` operand: the address the compiler
+substituted). Every issue is reported, with the item's index:
+
+* a general-purpose or vector register written must be an output or a clobber;
+* a status-flag write needs `"cc"`;
+* a memory write needs `"memory"`, unless its address is a memory output's, or it is a store
+  wholly below `%rsp` at a literal displacement, which needs `"redzone"`; string stores, `push`
+  and `call` are memory writes;
+* `%rsp` is never written (GCC: the stack pointer must be the same after the `asm`), so `push`,
+  `pop`, `call`, `ret`, `leave` and `andq $-16, %rsp` are refused whatever the clobbers;
+* the direction flag is clear at function boundaries (System V ABI) and compiled code relies
+  on it: `cld` is always allowed; after `std`, `cld` must follow before any branch and before
+  the end.
+
+**Soundness of the write set** (`InlineAsm.effects`). It is syntactic, one exhaustive case per
+Kraken `Operation`/`AvxOperation` constructor, and over-approximate (a shift by zero writes the
+flags). It is not proved: Kraken has no footprint lemma, and none of this repository's
+proved write sets covers the whole instruction set (the peephole pass's `RInstr.writes` is
+proved for its few rewritable forms; `Hardening.writes` lists only general-purpose registers
+and maps `%ah` to none). It is validated by `lake test` (`tests/InlineAsmTests.lean`): every
+instruction of the corpus and 124 more, covering the integer, SSE and FMA operations the encoder
+accepts (direct branches name a label and are not run: the synthetic layout defines none),
+is stepped once with `Executable.step` from 200 pseudo-random states each (`LXA_INLINE_STATES`),
+and every general-purpose register, vector register, status flag, the direction flag, the
+segment bases, memory and the program counter that change must be in the write set.
+
+**Tests.** `tests/inline-asm/run.py` (CI step "Inline-asm corpus") runs `inline-asm-gen` on
+`tests/inline-asm/corpus.json`, 188 templates of common idioms (barriers, `nop`, `mfence`,
+`lock`-prefixed read-modify-writes in both spellings, `xchg`, `cmpxchg`/`cmpxchg16b`, `bswap`,
+`bsf`/`bsr`, `popcnt`/`lzcnt`/`tzcnt`, `add`/`adc` and `sub`/`sbb` chains, `mul`/`div`/`mulx`,
+`adcx`/`adox`, `rep movs`/`stos`, shifts and rotates, `%fs:`/`%gs:` loads, SSE and FMA,
+`%rip` and `@GOTPCREL` references, branches out for `asm goto`, comments, case, numbers) and
+the refusals above. For every accepted template, `as --64 --fatal-warnings` on the original
+text and on the printed items gives the same `.text` bytes and relocations, and
+`checkClobbers` gives the entry's expected verdict; every refusal has its expected kind (and,
+where given, line and column), and the corpus records whether `as` accepts the original, so
+the refusals of valid GNU assembly (Kraken's gaps, `docs/KRAKEN.md`) are listed.
 
 ## JSON
 

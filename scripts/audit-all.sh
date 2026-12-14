@@ -10,9 +10,10 @@ cd "$(dirname "$0")/.."
 # (for Main), the tools, the test libraries and every harness executable.
 lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ProgramTests ToyArch \
   LinkTests ChainTests JumpTests JsonTests ElfTests ElfOut ElfOutChecked CallTests \
-  BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests \
+  BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests InlineAsmTests \
   data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen \
-  jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle
+  jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle \
+  inline-asm-gen
 # The libraries' modules as Lake's globs build them (`Lib.lean` and every `.lean` file under
 # `Lib/`), passed as paths, NUL-separated, so that every file name survives (audit names a
 # module from its path's components).
@@ -24,7 +25,8 @@ lib_files() {
 }
 mapfile -d '' libs < <(lib_files VerifiedAsm X86Asm AArch64Asm)
 lake exe audit "${libs[@]}" Main
-lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests
+lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests \
+  InlineAsmTests InlineAsmGen
 mapfile -d '' enc < <(cd tests && find Encoding -name '*.lean' -print0 | sort -z)
 lake exe audit --theorems-only "${enc[@]}"
 lake exe audit ModuleUse
