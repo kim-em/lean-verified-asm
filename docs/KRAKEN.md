@@ -119,10 +119,15 @@ pinned `b20d11486`: gaps 4, 6 and 7 fixed (restrictions lifted, checked with `as
 gap 3 fixed for integer targets only, gaps 1, 2, 5 and 8 open.
 
 1. **Quoting.** The AT&T printer writes labels raw in instruction operands (`ATT.const`, `jcc`,
-   `jrcxz`), so names that GNU `as` needs quoted (spaces, `$`, non-ASCII, leading digit, …)
-   print as invalid source. Workaround: the checker rejects non-plain names in instruction
-   operands (`quotedNameInInstr`); data words are printed here and quote names. Fix: quote names
-   in `ATT.const` and the branch-target printers.
+   `jrcxz`), so names that GNU `as` needs quoted (spaces, a leading `$`, non-ASCII, leading
+   digit, …) print as invalid source. Workaround: the checker rejects non-plain names in
+   instruction operands (`quotedNameInInstr`); data words are printed here and quote names. A
+   `$` after the first character needs no quotes (`foo$bar`, `a$1` are plain since issue #39),
+   so only a leading one is affected: `$foo` raw reads as an immediate (`$foo(%rip)`, `call
+   $foo` are rejected by `as`). Kraken's `Label` is a `String`, so the symbol type takes such
+   names already. Fix: quote names in `ATT.const` and the branch-target printers (`"$foo"` is
+   accepted by `as` in every operand position, with modifiers too), which would lift the
+   restriction for every quoted name.
 2. **Grouping.** `ATT.const` ignores precedence: `.sub a (.add b c)` prints as `a-b+c`, and
    `9-(4-1)` as `9-4-1`. It also prints `after_current_instruction` as `.` outside the
    RIP-relative and branch-target special cases. Workaround: instruction operands are limited to

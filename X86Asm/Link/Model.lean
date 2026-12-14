@@ -18,7 +18,17 @@ object refers to, once the image is linked and loaded:
 * every reference to a name *binds* to one definition (`bind`). A non-preemptible name binds to
   the unit's own definition (`Wf.bind_local`); a preemptible one binds to whatever the dynamic
   linker resolves it to, which may be an interposed definition in another module
-  (`LinkModel.interpose` keeps the model well formed);
+  (`LinkModel.interpose` keeps the model well formed), unless the unit owns a copy of it;
+* *copy relocations*: `copy l` says the unit, a non-PIC executable, owns a copy of the data
+  object `l`. Per the psABI, when such an executable refers to a shared library's data object
+  directly (not through the GOT), `ld` allocates a copy of it in the executable and emits an
+  `R_X86_64_COPY`, which the loader applies by copying the library's initial contents; the
+  executable precedes every library in the lookup scope, so every reference, the libraries' GOT
+  entries included, binds to the copy. A common symbol the executable allocates is its own
+  definition likewise. Either way the copy is the unit's own definition (`localDef`), and a
+  copied name selects it (`Wf.sel_copy`, `Wf.bind_copy`) although it is preemptible, so it
+  cannot be interposed (`interpose_wf` requires `copy l = false`). `remote l`, indirect and not
+  copied, is what may bind outside the unit;
 * the GOT is a memory region: `got l` is the address of `l`'s slot, which the loader fills with
   `bind l` before code runs (`GotFilled`). A PLT call reaches `bind l` (the PLT stub's
   indirection through its own GOT slot is not modelled), but its `R_X86_64_PLT32` is resolved
@@ -40,10 +50,13 @@ object refers to, once the image is linked and loaded:
 `LinkModel.modValue` give the encoder's `Fragment.resolve` the values a static linker would
 patch in (see `X86Asm.Link.Range` for representability).
 
-The loader assumptions — the image is mapped as laid out (Kraken's layout), the GOT and TLS
-`GOT` entries are filled before code runs, `fsBase` is the thread pointer and the TCB
-self-pointer is in place — are separation-logic predicates and hypotheses of the theorems
-that need them, not consequences of the model.
+The loader assumptions — the image is mapped as laid out (Kraken's layout; for a copied name,
+the copy's address is among the unit's labels), the GOT and TLS `GOT` entries are filled before
+code runs, `fsBase` is the thread pointer and the TCB self-pointer is in place — are
+separation-logic predicates and hypotheses of the theorems that need them, not consequences of
+the model. That the copy exists for every copyable name the executable refers to directly
+(`ld`'s side of the copy-relocation rule) is a hypothesis of the range theorem
+(`Program.relocs_ok`); that every reference binds to it (the loader's side) is `Wf.sel_copy`.
 -/
 
 open VerifiedAsm
@@ -87,6 +100,10 @@ structure LinkModel where
   tlsld : Label → Option Int64
   /-- The address of each module's TLS block in this thread. -/
   tlsBlock : Int64 → Option Int64
+  /-- Whether the link unit (a non-PIC executable) owns a copy of each name: `ld`'s copy of a
+  shared library's data object (`R_X86_64_COPY`), or its own allocation of a common symbol. The
+  copy is `localDef`, and every reference binds to it (`Wf.sel_copy`). -/
+  copy : Label → Bool := fun _ => false
 
 namespace LinkModel
 
@@ -114,11 +131,17 @@ def tlsAddr (l : Label) : Option Int64 := do
   let d ← M.dtpoff l
   return b + d
 
+/-- A name that may bind outside the link unit: indirect (`pre`), and not copied into it. -/
+def remote (l : Label) : Bool := M.pre l && !M.copy l
+
 /-- Well-formedness: what the ELF rules guarantee of any link and load. -/
 structure Wf : Prop where
   /-- A direct name selects the link unit's own definition (and nothing if the unit lacks
   one), with its TLS module and offsets. -/
   sel_local : ∀ l, M.pre l = false → M.sel l = M.localDef l
+  /-- A copied name selects the unit's copy: the loader resolves every reference to it, the
+  shared libraries' GOT entries included, to the executable's copy (psABI, `R_X86_64_COPY`). -/
+  sel_copy : ∀ l, M.copy l = true → M.sel l = M.localDef l
   /-- For static TLS, the thread pointer view and the module view give the same address. -/
   tls_static : ∀ l o, M.tpoff l = some o → M.tlsAddr l = some (M.tp + o)
 
@@ -126,6 +149,20 @@ structure Wf : Prop where
 theorem Wf.bind_local {M : LinkModel} (h : M.Wf) (l : Label) (hl : M.pre l = false) :
     M.bind l = M.defAddr l := by
   simp [bind, defAddr, h.sel_local l hl]
+
+/-- A copied name binds to the unit's copy, preemptible or not. -/
+theorem Wf.bind_copy {M : LinkModel} (h : M.Wf) (l : Label) (hl : M.copy l = true) :
+    M.bind l = M.defAddr l := by
+  simp [bind, defAddr, h.sel_copy l hl]
+
+/-- A name that is not remote binds to the unit's own definition. -/
+theorem Wf.bind_of_not_remote {M : LinkModel} (h : M.Wf) (l : Label) (hl : M.remote l = false) :
+    M.bind l = M.defAddr l := by
+  cases hp : M.pre l
+  · exact h.bind_local l hp
+  · cases hc : M.copy l
+    · simp [remote, hp, hc] at hl
+    · exact h.bind_copy l hc
 
 /-- A direct thread-local name is the unit's own object: its module and block offset are the
 local definition's. -/
@@ -175,9 +212,11 @@ in the lookup scope). Everything the binding determines follows it: the address 
 and PLT calls reach, and for TLS the module, the offsets and so `tlsAddr`. -/
 def interpose (l : Label) (d : Def) : LinkModel := { M with sel := upd M.sel l (some d) }
 
-/-- Interposing a preemptible name with a consistent definition (its static TLS offset, if any,
-agrees with its module's block) keeps the model well formed. -/
-theorem interpose_wf {M : LinkModel} (h : M.Wf) {l : Label} (hl : M.pre l = true) (d : Def)
+/-- Interposing a preemptible name that the unit has not copied with a consistent definition
+(its static TLS offset, if any, agrees with its module's block) keeps the model well formed. A
+copied name is not interposable: the executable's copy comes first in the lookup scope. -/
+theorem interpose_wf {M : LinkModel} (h : M.Wf) {l : Label} (hl : M.pre l = true)
+    (hc : M.copy l = false) (d : Def)
     (hd : ∀ o, d.tpoff = some o → ∃ m b off, d.module = some m ∧ M.tlsBlock m = some b ∧
       d.dtpoff = some off ∧ b + off = M.tp + o) :
     (M.interpose l d).Wf where
@@ -185,6 +224,10 @@ theorem interpose_wf {M : LinkModel} (h : M.Wf) {l : Label} (hl : M.pre l = true
     have hl'' : M.pre l' = false := hl'
     have : l' ≠ l := by rintro rfl; rw [hl] at hl''; cases hl''
     simp [interpose, upd, this, h.sel_local l' hl'']
+  sel_copy l' hl' := by
+    have hl'' : M.copy l' = true := hl'
+    have : l' ≠ l := by rintro rfl; rw [hc] at hl''; cases hl''
+    simp [interpose, upd, this, h.sel_copy l' hl'']
   tls_static l' o ho := by
     by_cases e : l' = l
     · subst e

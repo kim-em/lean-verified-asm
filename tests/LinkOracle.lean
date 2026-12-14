@@ -27,6 +27,14 @@ harnesses compiled `-fPIC` so that only the sample can create copy relocations: 
 none, and the imports must stay dynamic (`R_X86_64_GLOB_DAT`, `R_X86_64_TPOFF64`). It checks that each
 negative sample, which the checker rejects, also fails to link with `-z text`.
 
+Copy relocations (issue #39): `copySample`, which refers directly to shared-library data
+objects and to a common symbol, passes the checkers under `nonPic` (and `X86Asm.check`), and
+under `pie` and `pic` is rejected with `preemptibleDirect` only. The script links it with
+`gcc -no-pie` against `libcopy.so`, checks that `ld` made an `R_X86_64_COPY` for each of the four
+names, and runs `copyHarness`. (A PIE with only the PC-relative references would link too: GNU
+`ld` makes copy relocations in PIEs as well. The checker refuses them under `pie` by design: the
+`pie` model reaches every preemptible name through the GOT.)
+
 Usage: `link-oracle DIR`.
 -/
 
@@ -49,6 +57,24 @@ def main (args : List String) : IO UInt32 := do
     IO.FS.writeFile s!"{dir}/{name}-harness.c" (harness cm)
     if cm != .pic then IO.FS.writeFile s!"{dir}/{name}-dso-harness.c" (harness cm true)
   IO.FS.writeFile s!"{dir}/provider.c" provider
+  -- Copy relocations: accepted under `nonPic` only.
+  let cp := copySample
+  let cpErrs := cp.check ++ cp.checkLink .nonPic
+  unless cpErrs.isEmpty do
+    IO.eprintln s!"FAIL copy: the sample has checker errors: {cpErrs.take 5}"
+    bad := true
+  if let .error es := X86Asm.check { codeModel := .nonPic } cp then
+    IO.eprintln s!"FAIL copy: check rejects the sample: {es.toList.take 3 |>.map toString}"
+    bad := true
+  for cm in [CodeModel.pie, .pic] do
+    let ks := (cp.checkLink cm).map (·.kind)
+    unless !ks.isEmpty && ks.all (fun k => copyNames.any (k == .preemptibleDirect ·)) &&
+        copyNames.all (fun n => ks.contains (.preemptibleDirect n)) do
+      IO.eprintln s!"FAIL copy/{cmName cm}: expected only preemptibleDirect errors, for every name: {repr (ks.take 5)}"
+      bad := true
+  ElfOut.writeProgram s!"{dir}/copy" (← peepholeChecked { codeModel := .nonPic } cp)
+  IO.FS.writeFile s!"{dir}/copy-harness.c" copyHarness
+  IO.FS.writeFile s!"{dir}/libcopy.c" copyLib
   -- Assembler fixtures: folded `bt` immediates (the checker's verdict here, `as`'s in the
   -- script), and the return address after a relaxed GOT call.
   for (name, q, ok, asOk) in btFixtures do

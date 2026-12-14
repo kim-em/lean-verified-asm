@@ -28,9 +28,13 @@ reference reaches it:
 | data load          | GOT, then `movq (%r), %r` | absolute: `movq s, %r` | PC-relative: `movq s(%rip), %r` |
 | call               | GOT: `call *s@GOTPCREL(%rip)` | direct: `call s` | direct: `call s`   |
 
-Preemptible symbols go through the GOT under every code model, including `nonPic`: unlike
-GCC's position-dependent code, nothing relies on copy relocations or canonical PLT entries, so
-every reference to a symbol binds to the same (possibly interposed) definition. A default-visible
+The emitters reach preemptible symbols through the GOT under every code model, including
+`nonPic`: unlike GCC's position-dependent code, nothing they emit relies on copy relocations or
+canonical PLT entries, so every reference to a symbol binds to the same (possibly interposed)
+definition. The checker also accepts, under `nonPic` only, the direct references GCC's
+`-fno-pic` code makes to copyable symbols (`Symbol.copyable`: preemptible data objects,
+undefined or common, not weak): `ld` resolves them with a copy relocation, and every reference,
+GOT entries included, binds to the executable's copy (`X86Asm.Link.LinkModel.copy`). A default-visible
 common symbol is preemptible in executables too (`Symbol.preemptible`). Labels that are not in
 the symbol table (`.L…`) are never preemptible. An undefined weak symbol (`Symbol.nullable`) may
 resolve to 0, which no direct reference can reach, so it is treated like a preemptible one: the
@@ -61,10 +65,11 @@ data word (`Ref`) is classified by its field; the rules are:
 
 * a reference to an indirect (preemptible or nullable) symbol goes through `@GOTPCREL` or `@PLT`
   (or a TLS modifier), except an absolute 64-bit data word in an allocated, writable, non-TLS
-  section (a symbolic dynamic relocation). This rejects direct PC-relative references,
-  same-section `sym - .` words and label differences `sym - .Lx` or `.Lx - sym` (either
-  operand), which `as` resolves against the local definition (`preemptibleDirect`,
-  `nullableDirect`);
+  section (a symbolic dynamic relocation), and except, under `nonPic`, any reference to a
+  copyable symbol (`SymInfo.copy`), which is then checked like one to a direct symbol. This
+  rejects direct PC-relative references, same-section `sym - .` words and label differences
+  `sym - .Lx` or `.Lx - sym` (either operand, copyable or not), which `as` resolves against
+  the local definition (`preemptibleDirect`, `nullableDirect`);
 * a relocated field is at least 4 bytes wide (`narrowReference`); exempt are the references
   `as` resolves itself (`Ref.resolvedByAs`): PC-relative ones to a direct label of their own
   section, which in an instruction must not be a global or weak symbol (`as` keeps a
@@ -416,7 +421,9 @@ def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo)
   if r.eip && cm != .nonPic then some (.eipReference l) else
   match r.mod with
   | none =>
-    if si.pre then
+    -- A direct reference to a copyable symbol (`nonPic` only) resolves to the executable's
+    -- copy, so it is checked like one to a direct symbol.
+    if si.pre && !si.copy then
       if dynWord then none
       else some (if si.nullable then .nullableDirect l else .preemptibleDirect l)
     -- `as` folds a same-section `w - .` word even for a weak `w`, which a strong definition

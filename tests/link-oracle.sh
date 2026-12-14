@@ -50,6 +50,24 @@ if gcc -shared -fPIC -o libprov.so provider.c 2> prov.ld; then
     else note "linking $m-dso failed"; head -5 "$m-dso.ld"; fi
   done
 else note "building libprov.so failed"; head -5 prov.ld; fi
+# Copy relocations (nonPic): the sample refers directly to libc's stdout and stderr, to
+# libcopy.so's lx_copy_obj and to a common symbol libcopy.so also defines. The harness is -fPIC,
+# so the copies are the sample's.
+ncopy=0
+if gcc -shared -fPIC -o libcopy.so libcopy.c 2> copylib.ld && asm copy &&
+    gcc -no-pie -fPIC -Wl,-z,text -o copy copy-harness.c copy.o -L. -lcopy -Wl,-rpath,"$tmp" \
+      2> copy.ld; then
+  notextrel copy
+  r=$(readelf -rW copy)
+  for s in stdout stderr lx_copy_obj lx_copy_comm; do
+    if grep -Eq "R_X86_64_COPY +[0-9a-f]+ +$s(@[^ ]*)? \+" <<< "$r"; then ncopy=$((ncopy + 1))
+    else note "copy: no R_X86_64_COPY for $s"; fi
+  done
+  if ./copy > copy.out 2>&1; then
+    { grep -qx "lx-copy: stdout ok" copy.out && grep -qx "lx-copy: stderr ok" copy.out; } ||
+      { note "copy: the streams loaded by the sample did not print"; head -5 copy.out; }
+  else note "running copy failed:"; head -20 copy.out; fi
+else note "linking copy failed"; head -5 copylib.ld copy.ld 2>/dev/null; fi
 # PIC: a shared library, and a PIE harness linked against it that interposes its globals.
 if asm pic && gcc -shared -Wl,-z,text -o liblx.so pic.o 2> pic.ld &&
     gcc -pie -fPIE -Wl,-z,text -o pic pic-harness.c -L. -llx -Wl,-rpath,"$tmp" 2>> pic.ld; then
@@ -126,6 +144,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

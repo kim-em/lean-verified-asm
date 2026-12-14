@@ -24,9 +24,19 @@ property of the relocations actually emitted, so this file connects the two:
   that the encoder cannot encode (`unencodedReference`), whose relocations would be unknown, so
   `itemFixups` is complete for a checked program (`Program.encode_ok_of_checkLink`);
 * `Program.relocs_ok`: if `checkLink` finds nothing, then under the small model (with a link model
-  that agrees with the symbol table on which names are indirect) every fixup of every item of the
+  that agrees with the symbol table on which names are indirect, and that has the executable's
+  copy of a copyable name the fixup refers to directly) every fixup of every item of the
   program that `as` does not resolve resolves without overflow to `S + A - P` (or `S + A`), and
   `Program.instr_relocs_ok` restates it for an instruction's encoded fragment.
+
+**Copy relocations.** Under `nonPic` the checker allows the `direct` kinds against a copyable
+name (`SymInfo.copy`, `Symbol.copyable`), although it is indirect. The range theorem then needs
+the binding near the code, which holds because `ld` gives the executable a copy of the object
+(`R_X86_64_COPY`): the hypothesis `hcopy` of `Program.relocs_ok` says that, for the fixup at
+hand, a `direct` relocation against a copyable name means the model has the copy
+(`LinkModel.copy`), so the name is not remote and `SmallModel.bind` puts its binding in the
+window. The theorem was stated before for `kindOk` of `M.pre`; it is now stated for `kindOk` of
+`M.remote` (indirect and not copied), which is the same for every model without copies.
 -/
 
 open VerifiedAsm
@@ -68,7 +78,7 @@ def Encode.Fixup.resolvedByAs (f : Fixup) (inCode : Bool) (si : SymInfo) : Bool 
 
 /-- A fixup the code model allows: `as` resolves it, or its kind is allowed for its symbol. -/
 def Encode.Fixup.allowed (cm : CodeModel) (inCode : Bool) (si : SymInfo) (f : Fixup) : Bool :=
-  f.resolvedByAs inCode si || CodeModel.kindOk cm si.pre f.kind
+  f.resolvedByAs inCode si || CodeModel.kindOk cm (si.pre && !si.copy) f.kind
 
 /-- An instruction with a symbolic operand that the encoder does not encode: its relocations
 are unknown (`itemFixups` has none for it), so the link checker rejects it. -/
@@ -153,21 +163,38 @@ theorem Program.encode_ok_of_checkLink {p : Program} {cm : CodeModel} {iePic : B
 /-- **Range, for the emitted relocations.** If the link checker finds nothing, every fixup of the
 program that `as` does not resolve (an encoder fixup of an instruction, or a data word's
 relocation) resolves without overflow under the small model, for a link model that agrees with
-the symbol table on which names are indirect. -/
+the symbol table on which names are indirect and, when the fixup is a `direct` relocation
+against a copyable name, has the executable's copy of it (`hcopy`: what `ld` does for such a
+relocation in a non-PIC executable, see the module documentation). -/
 theorem Program.relocs_ok {p : Program} {cm : CodeModel} {iePic : Bool}
     (h : p.checkLink cm iePic = []) {s : Section} (hs : s ∈ p.sections)
     {it : Item} (hit : it ∈ s.items) {f : Fixup} (hf : f ∈ itemFixups it)
     (hres : f.resolvedByAs it.isInstr (p.symInfo cm s.name f.symbol) = false)
-    {M : Link.LinkModel} (hag : M.Agrees cm p.symbols) {lo : Int} {a : Nat}
-    (hsm : LinkModel.SmallModel M cm lo a)
+    {M : Link.LinkModel} (hag : M.Agrees cm p.symbols)
+    (hcopy : f.kind.direct = true → CodeModel.copyName cm p.symbols f.symbol = true →
+      M.copy f.symbol = true)
+    {lo : Int} {a : Nat} (hsm : LinkModel.SmallModel M cm lo a)
     (pc : Int) (hP : f.kind.pcrel = true → InWindow lo a (pc + f.offset))
     (hA : f.addend.natAbs ≤ a) {S : Int} (hS : f.target M.symValue M.modValue = some S) :
     f.value M.symValue pc M.modValue =
       .ok (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0)) := by
   have hal := Program.allowed_of_relocErrors (Program.relocErrors_of_checkLink h) hs hit hf
   simp only [Fixup.allowed, hres, Bool.false_or] at hal
-  have hk : CodeModel.kindOk cm (M.pre f.symbol) f.kind = true := by
-    rw [hag f.symbol]; exact hal
+  have hk : CodeModel.kindOk cm (M.remote f.symbol) f.kind = true := by
+    cases hd : f.kind.direct
+    · exact CodeModel.kindOk_of_not_direct cm _ hd
+    have hinfo : (p.symInfo cm s.name f.symbol).pre = M.pre f.symbol ∧
+        (p.symInfo cm s.name f.symbol).copy = CodeModel.copyName cm p.symbols f.symbol :=
+      ⟨(hag f.symbol).symm, rfl⟩
+    rw [hinfo.1, hinfo.2] at hal
+    cases hc : CodeModel.copyName cm p.symbols f.symbol
+    · cases hp : M.pre f.symbol
+      · simp only [Link.LinkModel.remote, hp, Bool.false_and]
+        simpa [hp, hc] using hal
+      · simp [hp, hc, CodeModel.kindOk_true, hd] at hal
+    · have hm := hcopy hd hc
+      simp only [Link.LinkModel.remote, hm, Bool.not_true, Bool.and_false]
+      simpa [hc] using hal
   exact Fixup.value_ok hsm f hk pc hP hA hS
 
 /-- The same, for an instruction of the program and a fixup of its encoded fragment. -/
@@ -176,12 +203,14 @@ theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {iePic : Bool}
     (hit : Item.kraken (.instr i) ∈ s.items) {frag : Fragment} (he : Encode.encode i = .ok frag)
     {f : Fixup} (hf : f ∈ frag.fixups)
     (hres : f.resolvedByAs true (p.symInfo cm s.name f.symbol) = false)
-    {M : Link.LinkModel} (hag : M.Agrees cm p.symbols) {lo : Int} {a : Nat}
-    (hsm : LinkModel.SmallModel M cm lo a)
+    {M : Link.LinkModel} (hag : M.Agrees cm p.symbols)
+    (hcopy : f.kind.direct = true → CodeModel.copyName cm p.symbols f.symbol = true →
+      M.copy f.symbol = true)
+    {lo : Int} {a : Nat} (hsm : LinkModel.SmallModel M cm lo a)
     (pc : Int) (hP : f.kind.pcrel = true → InWindow lo a (pc + f.offset))
     (hA : f.addend.natAbs ≤ a) {S : Int} (hS : f.target M.symValue M.modValue = some S) :
     f.value M.symValue pc M.modValue =
       .ok (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0)) :=
-  Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hsm pc hP hA hS
+  Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hcopy hsm pc hP hA hS
 
 end X86Asm

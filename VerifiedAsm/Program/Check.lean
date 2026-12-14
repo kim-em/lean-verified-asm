@@ -165,7 +165,8 @@ inductive ErrorKind where
   /-- An instruction refers to a name needing quotes, which Kraken's printer cannot emit. -/
   | quotedNameInInstr (l : String)
   /-- A name needing quotes under a relocation modifier: `as` misparses some such names
-  (those containing `,`, `;` or `"`), so only plain names are accepted. -/
+  (those containing `,`, `;` or `"`), so only plain names (`Names.isPlain`) and plain names
+  with a leading `$` (`Names.isDollarPlain`) are accepted. -/
   | quotedNameUnderModifier (l : String)
   | invalidSymbolName (name : String)
   | duplicateSymbol (name : String)
@@ -516,7 +517,7 @@ def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List 
       (match declared[l]? with
         | none => [⟨pos, .modifierNotSymbol l⟩]
         | some s => if (s.type == .tlsObject) == tls then [] else [⟨pos, .modifierSymbolType l tls⟩]) ++
-      (if isPlain l then [] else [⟨pos, .quotedNameUnderModifier l⟩]) ++
+      (if isPlain l || isDollarPlain l then [] else [⟨pos, .quotedNameUnderModifier l⟩]) ++
       (if reservedNames.contains l then [⟨pos, .reservedName l⟩] else [])
   -- `as` 2.41 keeps `R_X86_64_PLT32` for every form except these: a local symbol (resolved,
   -- or `R_X86_64_PC32` against its section), and a direct `jmp` (not `call`, nor a `(%rip)`

@@ -20,6 +20,13 @@ library's global symbols; `harness cm true` instead leaves the executables' impo
 
 `negatives cm` are single-reference programs the code-model checker rejects under `pie` or `pic`,
 which the linker must also reject (`-z text`, or a relocation it cannot use).
+
+`copySample` (issue #39) is a `nonPic` program that refers *directly*, in every form, to
+shared-library data objects (glibc's `stdout` and `stderr`, and `lx_copy_obj` of `libcopy.so`,
+`copyLib`) and to a common symbol that `libcopy.so` also defines: `ld` resolves these references
+with copy relocations. `copyHarness` (compiled `-fPIC`, so that only the sample creates copy
+relocations) checks that the direct references, the GOT accesses, C and the library itself all
+see one object, the executable's copy, with the library's initial contents.
 -/
 
 open X86Asm VerifiedAsm
@@ -260,6 +267,7 @@ def negatives (cm : CodeModel) : List (String × ErrorKind × X86Asm.Program) :=
   let g : Symbol := { name := "lx_g", type := .object, definition := some (.atLabel (.bytes 8)) }
   let w : Symbol := { name := "lx_w", binding := .weak, visibility := .hidden, type := .object }
   let t : Symbol := { name := "lx_t", type := .tlsObject, definition := some (.atLabel (.bytes 8)) }
+  let e : Symbol := { name := "lx_e", type := .object }
   let base : List Symbol := [d, g, w, fnSym "lx_f"]
   let prog (text other : List Item) (sec : SectionName := .data) (extra : List Symbol := [])
       : X86Asm.Program :=
@@ -285,6 +293,10 @@ def negatives (cm : CodeModel) : List (String × ErrorKind × X86Asm.Program) :=
   | .pic =>
     [("abs-imm", .absoluteInPic "lx_d", prog [movAbs "lx_d"] []),
      ("direct-preemptible", .preemptibleDirect "lx_g", prog [leaRip "lx_g"] []),
+     -- A data object of another module: copyable under `nonPic`, but a shared library cannot
+     -- have copy relocations (`ld`: "relocation R_X86_64_PC32 against symbol `lx_e' can not be
+     -- used when making a shared object").
+     ("direct-extern-data", .preemptibleDirect "lx_e", prog [leaRip "lx_e"] [] (extra := [e])),
      ("abs32-data", .absoluteInPic "lx_d", prog [] [Item.symAbs 4 "lx_d" 0]),
      ("abs-rodata", .absoluteInPic "lx_d", prog [] [Item.symAbs 8 "lx_d" 0] .rodata),
      -- `ld` rewrites `@dtpoff` words in code (and fails on a 64-bit one).
@@ -293,6 +305,98 @@ def negatives (cm : CodeModel) : List (String × ErrorKind × X86Asm.Program) :=
            ⟨.tdata, [Item.align 3, Item.label "lx_t", Item.int 8 0]⟩],
          symbols := [fnSym "lx_f", { t with binding := .«local» }] }),
      weak]
+
+/-! ## Copy relocations -/
+
+/-- The copied symbols: undefined data objects of shared libraries, and a common symbol. -/
+def copyExt : List String := ["stdout", "stderr", "lx_copy_obj"]
+def copyComm : String := "lx_copy_comm"
+def copyNames : List String := copyExt ++ [copyComm]
+
+def copySymbols : List Symbol :=
+  copyExt.map (fun n => { name := n, type := .object }) ++
+  [{ name := copyComm, type := .object, definition := some (.common 8 8) }] ++
+  [{ name := "lx_cp_ptrs", type := .object, definition := some (.atLabel (.bytes 32) 3) },
+   { name := "lx_cp_roq", type := .object, definition := some (.atLabel (.bytes 32) 3) },
+   { name := "lx_cp_rol", type := .object, definition := some (.atLabel (.bytes 16) 2) },
+   { name := "lx_cp_rel", type := .object, definition := some (.atLabel (.bytes 16) 2) }] ++
+  (copyNames.flatMap fun n => ["lea", "lea8", "abs", "abs32", "got", "ld", "ldabs", "st"].map
+    fun k => fnSym s!"lx_cp_{n}_{k}")
+
+/-- `copySample`: for each copied name `n`, accessors `lx_cp_n_lea` (`leaq n(%rip), %rax`),
+`_lea8` (`leaq n+8(%rip), %rax`), `_abs` (`movq $n, %rax`), `_abs32` (`movl $n, %eax`), `_got`
+(the emitters' GOT access), `_ld` (`movq n(%rip), %rax`), `_ldabs` (`movq n, %rax`) and `_st`
+(`movq %rdi, n(%rip)`), and data words: `.quad n` in `.data` (`lx_cp_ptrs`) and `.rodata`
+(`lx_cp_roq`), `.long n` (`lx_cp_rol`) and `.long n - .` (`lx_cp_rel`) in `.rodata`. -/
+def copySample : X86Asm.Program :=
+  let rax := Reg64.rax
+  let acc (n : String) : List Item :=
+    fn s!"lx_cp_{n}_lea" [leaRip n, ret] ++
+    fn s!"lx_cp_{n}_lea8" [ins (.lea (.low rax .W64) (Emit.ripRel (.add (.label n) (.int64 8)))),
+      ret] ++
+    fn s!"lx_cp_{n}_abs" [movAbs n, ret] ++
+    fn s!"lx_cp_{n}_abs32" [.instr (.regular .W64 .W32 (.mov (.reg (.low rax .W32))
+      (.imm (.label n))) false), ret] ++
+    fn s!"lx_cp_{n}_got" (Emit.items (CodeModel.dataAddr .nonPic true n rax) ++ [ret]) ++
+    fn s!"lx_cp_{n}_ld" [ins (.mov (.reg (.low rax .W64)) (.regOrMem (.mem
+      (Emit.ripRel (.label n))))), ret] ++
+    fn s!"lx_cp_{n}_ldabs" [ins (.mov (.reg (.low rax .W64)) (.regOrMem (.mem
+      (Emit.absAt (.label n))))), ret] ++
+    fn s!"lx_cp_{n}_st" [ins (.mov (.mem (Emit.ripRel (.label n))) (.reg (.low .rdi .W64))), ret]
+  let words (l : String) (align : Nat) (w : String → List Item) : List Item :=
+    [Item.align align, Item.label l] ++ copyNames.flatMap w
+  { sections := [⟨.text, copyNames.flatMap acc⟩,
+      ⟨.data, words "lx_cp_ptrs" 3 fun n => [Item.symAbs 8 n 0]⟩,
+      ⟨.rodata, words "lx_cp_roq" 3 (fun n => [Item.symAbs 8 n 0]) ++
+        words "lx_cp_rol" 2 (fun n => [Item.symAbs 4 n 0]) ++
+        words "lx_cp_rel" 2 (fun n => [Item.symPcRel32 n 0])⟩],
+    symbols := copySymbols }
+
+/-- `libcopy.so`: the object `lx_copy_obj` and a definition of the common symbol, both default
+visibility, and the library's own view of them (through its GOT, since it is built `-fPIC`). -/
+def copyLib : String :=
+  "long lx_copy_obj = 0x7777;\nlong lx_copy_comm = 0x8888;\n" ++
+  "long *lx_copy_obj_dso(void) { return &lx_copy_obj; }\n" ++
+  "long *lx_copy_comm_dso(void) { return &lx_copy_comm; }\n" ++
+  "long lx_copy_obj_get(void) { return lx_copy_obj; }\n" ++
+  "long lx_copy_comm_get(void) { return lx_copy_comm; }\n"
+
+/-- The copy-relocation harness: every accessor and data word reaches `&n` as C sees it, the
+loads see the copied initial contents, the library's own references reach the copy and see
+stores through the sample's direct references, and `stdout`/`stderr` loaded by the sample
+work as streams (the script checks the two lines printed). Exits 0 when all agree. -/
+def copyHarness : String :=
+  let check (c : String) : String := s!"  if (!({c})) \{ printf(\"FAIL: %s\\n\", \"{c}\"); bad = 1; }\n"
+  let decls := String.join <| copyNames.map fun n =>
+    s!"extern char *lx_cp_{n}_lea(void), *lx_cp_{n}_lea8(void), *lx_cp_{n}_abs(void), " ++
+    s!"*lx_cp_{n}_got(void);\nextern unsigned lx_cp_{n}_abs32(void);\n" ++
+    s!"extern long lx_cp_{n}_ld(void), lx_cp_{n}_ldabs(void);\n" ++
+    s!"extern void lx_cp_{n}_st(long);\n"
+  let checks := String.join <| copyNames.zipIdx.flatMap fun (n, i) =>
+    let a := s!"(char *)&{n}"
+    [check s!"lx_cp_{n}_lea() == {a}", check s!"lx_cp_{n}_lea8() == {a} + 8",
+     check s!"lx_cp_{n}_abs() == {a}", check s!"lx_cp_{n}_abs32() == (unsigned long){a}",
+     check s!"lx_cp_{n}_got() == {a}",
+     check s!"lx_cp_{n}_ld() == *(long *)&{n}", check s!"lx_cp_{n}_ldabs() == *(long *)&{n}",
+     check s!"lx_cp_ptrs[{i}] == {a}", check s!"lx_cp_roq[{i}] == {a}",
+     check s!"lx_cp_rol[{i}] == (unsigned long){a}",
+     check s!"(char *)&lx_cp_rel[{i}] + lx_cp_rel[{i}] == {a}"]
+  "#include <stdio.h>\n" ++
+  "extern long lx_copy_obj, lx_copy_comm;\n" ++
+  "extern long *lx_copy_obj_dso(void), *lx_copy_comm_dso(void);\n" ++
+  "extern long lx_copy_obj_get(void), lx_copy_comm_get(void);\n" ++
+  "extern char *const lx_cp_ptrs[4], *const lx_cp_roq[4];\n" ++
+  "extern const unsigned lx_cp_rol[4];\nextern const int lx_cp_rel[4];\n" ++ decls ++
+  "int main(void) {\n  int bad = 0;\n" ++ checks ++
+  check "lx_copy_obj == 0x7777" ++ check "lx_copy_comm == 0x8888" ++
+  check "lx_copy_obj_dso() == &lx_copy_obj" ++ check "lx_copy_comm_dso() == &lx_copy_comm" ++
+  "  lx_cp_lx_copy_obj_st(0x1234); lx_cp_lx_copy_comm_st(0x5678);\n" ++
+  check "lx_copy_obj_get() == 0x1234 && lx_copy_obj == 0x1234" ++
+  check "lx_copy_comm_get() == 0x5678 && lx_copy_comm == 0x5678" ++
+  "  fflush(stdout);\n" ++
+  "  fputs(\"lx-copy: stdout ok\\n\", (FILE *)lx_cp_stdout_ld()); fflush(stdout);\n" ++
+  "  fprintf((FILE *)lx_cp_stderr_ldabs(), \"lx-copy: stderr %s\\n\", \"ok\");\n" ++
+  "  return bad;\n}\n"
 
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41

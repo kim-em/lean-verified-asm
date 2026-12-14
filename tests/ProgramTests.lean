@@ -25,7 +25,14 @@ example : X86Asm.Section = VerifiedAsm.Section x86_64 := rfl
 
 #guard isPlain "main" && isPlain "_x.1" && isPlain ".L3_4" && isPlain ".L"
 #guard !isPlain "" && !isPlain "9a" && !isPlain ".text" && !isPlain "." && !isPlain "a b" &&
-  !isPlain "a$b" && !isPlain "x@y" && !isPlain "é"
+  !isPlain "x@y" && !isPlain "é"
+-- `$` after the first character is plain (`as` reads `foo$bar` as one name everywhere); a
+-- leading `$` is quoted (`$foo(%rip)` is an immediate to `as`), and accepted under modifiers.
+#guard ["a$b", "foo$bar", "a$1", "w$", "_$", ".L$x", "a$$"].all isPlain
+#guard ["$foo", "$1", "$", "$a$b", "9$"].all (!isPlain ·)
+#guard ["$foo", "$1", "$", "$a$b"].all isDollarPlain &&
+  ["a$b", "$a b", "$é", "", "x"].all (!isDollarPlain ·)
+#guard quote "foo$bar" == "foo$bar" && quote "$foo" == "\"$foo\""
 #guard quote "main" == "main"
 #guard quote "a b" == "\"a b\""
 #guard quote "a\"b\\c" == "\"a\\\"b\\\\c\""
@@ -247,7 +254,17 @@ def mov32 (a : AddrExpr) : Instr := .regular .W32 .W64 (.mov (.reg .rax) (.regOr
 #guard issues (op (.mov (.reg .rax) (.imm (.sub (.label "x") (.label "y"))))) == []
 #guard issues (op (.mov (.reg .rax) (.imm (.sym .tpoff "t")))) == []
 #guard issues (op (.mov (.reg .rax) (.imm (.sym .got "t")))) == [.misplacedModifier "GOTPCREL"]
-#guard issues (op (.mov (.reg .rax) (.imm (.int64 Int64.minValue)))) == [.operandShape]
+-- `Int64.minValue` and `Int64.maxValue` print as plain integers, which `as` reads exactly
+-- (`movq $-9223372036854775808, %rax` is `movabs`, issue #39); as an addend, `x+-9223…` is
+-- still refused.
+#guard [Int64.minValue, Int64.maxValue, -2147483649, 2147483648].all fun v =>
+  issues (op (.mov (.reg .rax) (.imm (.int64 v)))) == []
+#guard x86_64.printInstr (op (.mov (.reg .rax) (.imm (.int64 Int64.minValue)))) ==
+  "movq $-9223372036854775808, %rax"
+#guard x86_64.printInstr (op (.mov (.reg .rax) (.imm (.int64 Int64.maxValue)))) ==
+  "movq $9223372036854775807, %rax"
+#guard issues (op (.mov (.reg .rax) (.imm (.add (.label "x") (.int64 Int64.minValue))))) ==
+  [.operandShape]
 -- `nop N`: 1 ≤ N ≤ 9, printed (by Kraken) as the SDM's recommended single instructions.
 #guard issues (op (.nop 0)) == [.nopLength 0] && issues (op (.nop 10)) == [.nopLength 10]
 #guard issues (.regular .W64 .W64 (.nop 1) true) == [.nopLength 1]
@@ -285,6 +302,14 @@ def mov32 (a : AddrExpr) : Instr := .regular .W32 .W64 (.mov (.reg .rax) (.regOr
   [.diffSections "x" "y", .modifierNotSymbol ".Lz"]
 #guard kinds [⟨.data, [Item.symModified 4 .got "a,b" 0]⟩] [{ name := "a,b" }] ==
   [.quotedNameUnderModifier "a,b"]
+-- `$` in names (issue #39): inside a name, plain everywhere; leading, quoted: fine in data
+-- words, also under a modifier, but not in instructions (Kraken gap 1).
+#guard kinds [⟨.text, [jmpTo "a$b", jmpTo ".L$x", Item.label ".L$x"]⟩,
+    ⟨.data, [Item.symModified 4 .got "a$b" 0, Item.symModified 4 .got "$c" 0,
+      Item.symAbs 8 "$c" 0]⟩] [{ name := "a$b" }, { name := "$c" }] == []
+#guard kinds [⟨.text, [jmpTo "$c"]⟩] [{ name := "$c" }] == [.quotedNameInInstr "$c"]
+#guard kinds [⟨.data, [Item.symModified 4 .got "$c d" 0]⟩] [{ name := "$c d" }] ==
+  [.quotedNameUnderModifier "$c d"]
 #guard kinds [⟨.rodataCst8, [Item.int 4 42]⟩, ⟨.rodataStr, [Item.bytes ⟨#[0x61]⟩]⟩,
     ⟨.rodataCst16, [Item.zero 8, Item.label ".La", Item.zero 8]⟩,
     ⟨.rodataCst8, [Item.align 4, Item.zero 8]⟩, ⟨.rodataCst8, [Item.symAbs 8 ".Lb" 0]⟩,

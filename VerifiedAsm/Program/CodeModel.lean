@@ -66,6 +66,27 @@ backend's policy. -/
 def CodeModel.indirectName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Label) : Bool :=
   CodeModel.preemptibleName cm syms l || nullableName syms l
 
+/-- Whether a direct (PC-relative or absolute) reference to `s` under `cm` is resolved by a copy
+relocation: under `nonPic`, a preemptible data object (type `object`: undefined, or common)
+that is not an undefined weak symbol. Per the psABI, `ld` gives the executable its own copy of
+such an object when the executable refers to it directly (`R_X86_64_COPY` against a shared
+library's definition, or the executable's own allocation of a common symbol), and every
+reference, the shared libraries' GOT entries included, then resolves to that copy. Functions
+(which would need a canonical PLT entry), thread-local objects, untyped symbols (whose kind is
+unknown) and possibly absent weak symbols are not copyable, and neither is anything in a
+position-independent executable or a shared library. A shared library's *protected* data
+cannot be copied either (its own references would miss the copy); GNU `ld` refuses such a link
+("copy relocation against non-copyable protected symbol"). Whether a backend accepts such direct
+references is its policy (x86-64: `X86Asm.Program.CodeModel`). -/
+def Symbol.copyable (cm : CodeModel) (s : Symbol) : Bool :=
+  cm == .nonPic && s.preemptible cm && s.type == .object && !Symbol.nullable s
+
+/-- Whether `l` is copyable (`Symbol.copyable`) given the symbol table. -/
+def CodeModel.copyName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Label) : Bool :=
+  match syms.find? (·.name == l) with
+  | some s => s.copyable cm
+  | none => false
+
 /-- Whether `l` is a global or weak symbol of the table. -/
 def globalName (syms : List Symbol) (l : Kraken.Label) : Bool :=
   match syms.find? (·.name == l) with
@@ -112,7 +133,7 @@ def Field.fits (f : Field) (lo hi : Int) : Bool :=
 
 /-- What the checker knows of a reference's symbol: it needs indirect access (preemptible or
 nullable), it is nullable, it is defined in the reference's section, it is a global or weak
-symbol. -/
+symbol, a direct reference to it is resolved by a copy relocation. -/
 structure SymInfo where
   pre : Bool
   nullable : Bool
@@ -120,6 +141,9 @@ structure SymInfo where
   global : Bool
   /-- A weak symbol: a definition here may be replaced at static link time by a strong one. -/
   weak : Bool := false
+  /-- A copyable symbol (`Symbol.copyable`; implies `pre`): a direct reference to it resolves to
+  the executable's copy. -/
+  copy : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- What the checker knows of `l` for a reference in section `sec`, given the label definitions
@@ -127,7 +151,8 @@ and the symbol table. -/
 def SymInfo.of (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol) (cm : CodeModel)
     (sec : SectionName) (l : Kraken.Label) : SymInfo :=
   { pre := CodeModel.indirectName cm syms l, nullable := nullableName syms l,
-    here := defs[l]?.any (·.sec == sec), global := globalName syms l, weak := weakName syms l }
+    here := defs[l]?.any (·.sec == sec), global := globalName syms l, weak := weakName syms l,
+    copy := CodeModel.copyName cm syms l }
 
 /-- What the checker knows of `l` given its symbol-table entry `o` (the first symbol named `l`,
 if any): the same as `SymInfo.of`, without searching the table (`SymInfo.of_eq_ofEntry`). -/
@@ -136,13 +161,13 @@ def SymInfo.ofEntry (defs : Std.HashMap String Check.LabelDef) (cm : CodeModel)
   { pre := (o.any (·.preemptible cm)) || o.any (Symbol.nullable ·),
     nullable := o.any (Symbol.nullable ·),
     here := defs[l]?.any (·.sec == sec), global := o.any (·.binding != .local),
-    weak := o.any (·.binding == .weak) }
+    weak := o.any (·.binding == .weak), copy := o.any (·.copyable cm) }
 
 theorem SymInfo.of_eq_ofEntry (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol)
     (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
     SymInfo.of defs syms cm sec l = SymInfo.ofEntry defs cm sec l (syms.find? (·.name == l)) := by
   simp only [SymInfo.of, SymInfo.ofEntry, CodeModel.indirectName, CodeModel.preemptibleName,
-    nullableName, globalName, weakName]
+    nullableName, globalName, weakName, CodeModel.copyName]
   cases syms.find? (·.name == l) <;> rfl
 
 /-- The symbol table indexed by name, built once: each name maps to its first entry. -/

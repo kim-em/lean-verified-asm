@@ -33,7 +33,10 @@ the same script for each of the 16 registers.
 
 An indirect name (`LinkModel.pre`: preemptible, or an undefined weak name that may be 0) is
 reached through its GOT slot, also for calls (`call *sym@GOTPCREL(%rip)`), so the theorems cover
-a binding to another module and a null binding alike. (A PLT call would not: `ld` resolves
+a binding to another module and a null binding alike. A name the unit has a copy of
+(`LinkModel.copy`: a copy relocation in a non-PIC executable) may also be reached directly, as
+GCC's position-dependent code does: `dataAddr_copy_correct` and `dataLoad_copy_correct` show
+that the direct sequences then compute the same binding, the copy, as the GOT access. (A PLT call would not: `ld` resolves
 `call w@PLT` to an absent hidden weak `w` to the image base; the code-model checker rejects
 `@PLT` on undefined weak symbols, and the emitters use the PLT only for `__tls_get_addr`.)
 `call_correct` also states the stack slot the return address is written to and that the rest
@@ -551,6 +554,46 @@ theorem call_correct (cm : CodeModel) [l : WellFormedLayout (CodeModel.call cm p
     refine eventually_weaken _ _ _ _ (fun st ⟨h1, h2, h3⟩ => ⟨h1, h2, ?_⟩) h
     change st.data.dmem =⋆ _ ⋆ (GotFilled slot a ⋆ Rest)
     rw [← Std.ExtHashMap.sep_assoc]; exact h3
+
+include hwf in
+/-- **Copy relocations: data address.** For a name the unit (a non-PIC executable) owns a copy
+of (`M.copy sym`, a preemptible data object referred to directly), the direct sequences leave
+the address it binds to in `dst`, as the GOT access of `dataAddr_correct` does from this or any
+other module: the absolute `movq $sym, %dst` (the `nonPic` direct lowering) and the PC-relative
+`leaq sym(%rip), %dst` (the `pie` and `pic` direct lowering, which GCC's non-PIC code uses too).
+The loader assumption is `Wf.sel_copy`: every reference binds to the copy. -/
+theorem dataAddr_copy_correct (cm : CodeModel) (dst : Reg64) (hcopy : M.copy sym = true)
+    [l : WellFormedLayout (CodeModel.dataAddr cm false sym dst ++ rest)]
+    (hplace : ∀ x,
+      (CodeModel.dataAddr cm false sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
+    (a : Int64) (hbind : M.bind sym = some a) :
+    Runs M.resolver (CodeModel.dataAddr cm false sym dst) rest (fun _ => True)
+      (fun _ s' => regVal s'.regs dst = a.toUInt64) := by
+  have hdef : (CodeModel.dataAddr cm false sym dst ++ rest).toExecutable.labels.label? sym =
+      some a := by
+    rw [hplace, ← hwf.bind_copy sym hcopy, hbind]
+  cases cm
+  · exact absAddr_runs M.resolver sym rest dst (l := l) a hdef
+  · exact ripAddr_runs M.resolver sym rest dst (l := l) a hdef
+  · exact ripAddr_runs M.resolver sym rest dst (l := l) a hdef
+
+include hwf in
+/-- **Copy relocations: data load.** Likewise, the direct loads `movq sym, %dst` and
+`movq sym(%rip), %dst` of a copied name load the 64 bits at its binding, the copy. -/
+theorem dataLoad_copy_correct (cm : CodeModel) (dst : Reg64) (hcopy : M.copy sym = true)
+    [l : WellFormedLayout (CodeModel.dataLoad cm false sym dst ++ rest)]
+    (hplace : ∀ x,
+      (CodeModel.dataLoad cm false sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
+    (a : Int64) (hbind : M.bind sym = some a) (v : UInt64) (Rest : DataMem → Prop) :
+    Runs M.resolver (CodeModel.dataLoad cm false sym dst) rest
+      (fun s => s.dmem =⋆ Eq (v.At a.toBitVec) ⋆ Rest) (fun _ s' => regVal s'.regs dst = v) := by
+  have hdef : (CodeModel.dataLoad cm false sym dst ++ rest).toExecutable.labels.label? sym =
+      some a := by
+    rw [hplace, ← hwf.bind_copy sym hcopy, hbind]
+  cases cm
+  · exact absLoad_runs M.resolver sym rest dst (l := l) a hdef v Rest
+  · exact ripLoad_runs M.resolver sym rest dst (l := l) a hdef v Rest
+  · exact ripLoad_runs M.resolver sym rest dst (l := l) a hdef v Rest
 
 include hwf in
 /-- **Thread-local address, static models.** Whenever `CodeModel.tlsAddr` uses a static TLS

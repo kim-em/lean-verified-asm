@@ -100,9 +100,9 @@ def tlsL : Symbol :=
 def word (n : Nat) (e : ConstExpr) : Item := .kraken (.word n e)
 
 -- Preemptible symbols: no direct references, not even same-section `sym - .`, but 64-bit
--- absolute words in writable data.
-#guard kindsCM .nonPic [⟨.text, [leaRip "e", movAbs "e"]⟩] [ext] ==
-  [.preemptibleDirect "e", .preemptibleDirect "e"]
+-- absolute words in writable data (and, under `nonPic`, direct references to copyable data:
+-- see "Copy relocations" below).
+#guard kindsCM .pie [⟨.text, [leaRip "e"]⟩] [ext] == [.preemptibleDirect "e"]
 #guard kindsCM .pic [⟨.data, [Item.symAbs 8 "e" 0, Item.symPcRel32 "e" 0]⟩,
     ⟨.rodata, [Item.symAbs 8 "e" 0]⟩] [ext] ==
   [.preemptibleDirect "e", .preemptibleDirect "e"]
@@ -266,7 +266,9 @@ def comm (n : String) (v : Visibility := .default) (b : Binding := .global) : Sy
   [comm "c", comm "h" .hidden, comm "l" .default .«local»].map
     (fun s => CodeModel.indirectName cm [s] s.name) == [true, false, false]
 #guard kindsCM .pie [⟨.text, [leaRip "c"]⟩] [comm "c"] == [.preemptibleDirect "c"]
-#guard kindsCM .nonPic [⟨.text, [movAbs "c"]⟩] [comm "c"] == [.preemptibleDirect "c"]
+-- Under `nonPic` a direct reference to it is a copy relocation (or the executable's own
+-- allocation).
+#guard kindsCM .nonPic [⟨.text, [movAbs "c"]⟩] [comm "c"] == []
 #guard kindsCM .pie [⟨.text, Emit.items (CodeModel.dataAddr CodeModel.pie true "c" .rax)⟩] [comm "c"] == []
 
 -- Local-dynamic only in shared libraries: in an executable `ld` relaxes the `@tlsld` call but
@@ -414,3 +416,63 @@ def movbDiff (a b : String) : Item :=
 -- is only established within a fragment).
 #guard kindsCM .pie [⟨.data, [Item.label ".La"]⟩, ⟨.data, [Item.label ".Lb"]⟩,
     ⟨.text, [shlDiff ".La" ".Lb"]⟩] [] == [.foldedOutOfRange ".La" ".Lb"]
+
+/-! ## Copy relocations (issue #39)
+
+Under `nonPic`, direct references to copyable symbols (`Symbol.copyable`: preemptible data
+objects, undefined or common, not weak) resolve to the executable's copy, so both checkers
+accept them; under `pie` and `pic`, and for functions, untyped, weak and thread-local symbols,
+they are still `preemptibleDirect` (or `nullableDirect`). -/
+
+def extFn : Symbol := { name := "f", type := .function }
+def extNo : Symbol := { name := "n" }
+def extW : Symbol := { name := "w", binding := .weak, type := .object }
+def extH : Symbol := { name := "h", visibility := .hidden, type := .object }
+def ripAt (l : String) : AddrExpr := Emit.ripRel (.label l)
+def absAt (l : String) : AddrExpr := Emit.absAt (.label l)
+def movLoad (a : AddrExpr) : Item := ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem a)))
+def movStore (a : AddrExpr) : Item := ins (.mov (.mem a) (.reg (.low .rax .W64)))
+def movl32 (l : String) : Item :=
+  .instr (.regular .W64 .W32 (.mov (.reg (.low .rax .W32)) (.imm (.label l))) false)
+
+/-- Every direct form of a reference to `l`: `leaq l(%rip)`, `movq $l`, `movl $l`, loads and
+stores `l(%rip)` and `l`, with an addend, and data words `.quad l`, `.long l`, `.long l - .` in
+writable and read-only data. -/
+def directForms (l : String) : List Section :=
+  [⟨.text, [leaRip l, movAbs l, movl32 l, movLoad (ripAt l), movLoad (absAt l),
+     movStore (ripAt l), movStore (absAt l),
+     ins (.lea (.low .rax .W64) (Emit.ripRel (.add (.label l) (.int64 8))))]⟩,
+   ⟨.data, [Item.symAbs 8 l 0, Item.symAbs 4 l 8, Item.symPcRel32 l 0]⟩,
+   ⟨.rodata, [Item.symAbs 8 l 0, Item.symPcRel32 l 4]⟩]
+
+#guard [ext, comm "c", extFn, extNo, extW, extH, tlsE, loc, comm "h" .hidden].map
+    (Symbol.copyable .nonPic) == [true, true, false, false, false, false, false, false, false]
+#guard [CodeModel.pie, .pic].all fun cm => [ext, comm "c"].all fun s => !s.copyable cm
+#guard CodeModel.copyName .nonPic [ext, extFn] "e" && !CodeModel.copyName .nonPic [ext, extFn] "f" &&
+  !CodeModel.copyName .nonPic [ext] ".Lx"
+-- `nonPic`: every direct form, through the reference rules and the emitted relocations.
+#guard [ext, comm "c"].all fun s =>
+  kindsCM .nonPic (directForms s.name) [s] == [] && kindsRel .nonPic (directForms s.name) [s] == []
+-- `pie` and `pic`: the same references are rejected, but for the `.quad` in writable data (a
+-- symbolic dynamic relocation).
+#guard [CodeModel.pie, .pic].all fun cm => [ext, comm "c"].all fun s =>
+  let k := kindsCM cm (directForms s.name) [s]
+  k.length == 12 && k.all (· == .preemptibleDirect s.name)
+#guard (kindsRel .pie (directForms "e") [ext]).length == 11
+-- Not copyable under `nonPic`: functions (they would need a canonical PLT entry), untyped and
+-- thread-local symbols, and undefined weak ones (which may be absent).
+#guard kindsCM .nonPic [⟨.text, [leaRip "f", movAbs "f"]⟩] [extFn] ==
+  [.preemptibleDirect "f", .preemptibleDirect "f"]
+#guard kindsCM .nonPic [⟨.text, [leaRip "n"]⟩, ⟨.data, [Item.symPcRel32 "n" 0]⟩] [extNo] ==
+  [.preemptibleDirect "n", .preemptibleDirect "n"]
+#guard kindsCM .nonPic [⟨.text, [leaRip "w", movAbs "w"]⟩] [extW] ==
+  [.nullableDirect "w", .nullableDirect "w"]
+#guard kindsCM .nonPic [⟨.text, [leaRip "t"]⟩] [tlsE] == [.preemptibleDirect "t"]
+#guard kindsRel .nonPic [⟨.text, [leaRip "f"]⟩] [extFn] == [.relocKind "f" "R_X86_64_PC32"]
+-- The other rules still apply to copyable symbols: no narrow fields, and no label differences.
+#guard kindsCM .nonPic [⟨.data, [word 2 (.label "e")]⟩] [ext] == [.narrowReference "e"]
+#guard kindsCM .nonPic [⟨.data, [Item.label ".Lt", word 4 (.sub (.label "e") (.label ".Lt"))]⟩]
+    [ext] == [.preemptibleDirect "e"]
+-- The GOT and dynamic-relocation forms stay allowed.
+#guard kindsCM .nonPic [⟨.text, Emit.items (CodeModel.dataLoad .nonPic true "e" .rax)⟩,
+    ⟨.data, [Item.symAbs 8 "e" 0]⟩] [ext] == []
