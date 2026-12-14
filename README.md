@@ -16,7 +16,7 @@ Requires [elan](https://github.com/leanprover/elan); the toolchain is pinned in
 `lean-toolchain`. Lake fetches the one dependency, Kraken (the fork
 [`kim-em/kraken`](https://github.com/kim-em/kraken), `integration` branch; see
 [`docs/KRAKEN.md`](docs/KRAKEN.md)), and through it
-[lean-x86-float](https://github.com/kim-em/lean-x86-float), which gives the scalar SSE
+[lean-hardware-float](https://github.com/kim-em/lean-hardware-float), which gives the scalar SSE
 instructions their bit-exact semantics. No Mathlib.
 
 ```bash
