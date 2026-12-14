@@ -218,6 +218,8 @@ def interp (init : Row) (cfi : List (Nat × CfiDirective)) (n : Nat) : Except St
         | .defCfaRegister r => row := { row with cfaReg := r }
         | .defCfaOffset o => row := { row with cfaOff := o }
         | .offset r o => row := row.setSaved r (some o)
+        | .adjustCfaOffset d => row := { row with cfaOff := row.cfaOff + d }
+        | .relOffset r o => row := row.setSaved r (some (o - row.cfaOff))
         | .restore r => row := row.setSaved r (cie.saved.lookup r)
         | .rememberState => stk := row :: stk
         | .restoreState => match stk with

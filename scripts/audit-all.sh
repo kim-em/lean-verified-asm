@@ -13,7 +13,8 @@ lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encod
   BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests InlineAsmTests \
   data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen \
   jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle \
-  inline-asm-gen inline-asm-kraken-diff att-roundtrip
+  inline-asm-gen inline-asm-kraken-diff att-roundtrip \
+  CommentProbe comment-probe
 # The libraries' modules as Lake's globs build them (`Lib.lean` and every `.lean` file under
 # `Lib/`), passed as paths, NUL-separated, so that every file name survives (audit names a
 # module from its path's components).
@@ -53,5 +54,6 @@ lake exe audit DynStackGen
 lake exe audit HardeningGen
 lake exe audit ElfTests ElfOut ElfOutChecked
 lake exe audit DispSweep
+lake exe audit CommentProbe CommentProbeMain
 lake exe audit Audit
 lake exe audit Statements

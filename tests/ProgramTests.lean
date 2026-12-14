@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Program.X86
 import VerifiedAsm.Program.Check
+import VerifiedAsm.Program.LandingPads
 
 /-!
 # Unit tests of the program layer
@@ -356,6 +357,56 @@ def s2 : SectionName := .custom ".rodata.s" { merge := true, strings := true, en
     Item.cfi (.defCfa 7 (-12)), Item.cfi (.defCfa 7 16), Item.cfi (.offset 6 (-2 ^ 32)),
     Item.cfi (.defCfaRegister (2 ^ 16)), Item.cfi (.restore (2 ^ 16 - 1)), Item.cfi .endproc]⟩] [] ==
   [.badCfiOffset (-9), .badCfiOffset (-12), .badCfiOffset (-2 ^ 32), .badCfiRegister (2 ^ 16)]
+-- The relative CFI directives: printed as written; checked in their absolute form, with the
+-- CFA offset tracked from the CIE's 8 through `def_cfa`, `def_cfa_offset`, adjustments and
+-- remember/restore, and reset at each `startproc`.
+#guard printItems .text [Item.cfi (.adjustCfaOffset 8), Item.cfi (.adjustCfaOffset (-16)),
+    Item.cfi (.relOffset 6 0), Item.cfi (.relOffset 3 (-8))] ==
+  "\t.cfi_adjust_cfa_offset 8\n\t.cfi_adjust_cfa_offset -16\n\t.cfi_rel_offset 6, 0\n" ++
+  "\t.cfi_rel_offset 3, -8\n"
+#guard kinds [⟨.text, [Item.cfi .startproc, Item.cfi (.adjustCfaOffset 8), Item.cfi (.relOffset 6 0),
+    Item.cfi .rememberState, Item.cfi (.adjustCfaOffset 32), Item.cfi .restoreState,
+    Item.cfi (.relOffset 3 8), Item.cfi (.defCfa 6 16), Item.cfi (.relOffset 12 (-8)),
+    Item.cfi (.adjustCfaOffset (-8)), Item.cfi .endproc]⟩] [] == []
+-- Unaligned or out of range once resolved: `rel_offset 3, 3` at CFA offset 16 is `offset 3, -13`;
+-- after `def_cfa 6, -16`, `adjust 4` gives the CFA offset -12; the operands themselves must be in
+-- range too (`adjust 2^31`), and so must the result (`rel_offset 2^16, 0` at CFA offset
+-- `2^31 - 12` is `offset .., 12 - 2^31`, unaligned; `adjust 8` from `2^31 - 8`). The tracked
+-- offset restarts at 8 in the next procedure (`rel_offset 3, 0` is `offset 3, -8` there), and
+-- at the CFA offset `2^31` (out of range itself), `rel_offset 3, 0` is `offset 3, -2^31`, in range.
+#guard kinds [⟨.text, [Item.cfi .startproc, Item.cfi (.adjustCfaOffset 8), Item.cfi (.relOffset 3 3),
+    Item.cfi (.defCfa 6 (-16)), Item.cfi (.adjustCfaOffset 4), Item.cfi (.relOffset 4 (-4)),
+    Item.cfi (.adjustCfaOffset (2 ^ 31)), Item.cfi (.relOffset (2 ^ 16) 0), Item.cfi .endproc,
+    Item.cfi .startproc, Item.cfi (.relOffset 3 0), Item.cfi (.defCfaOffset (2 ^ 31 - 8)),
+    Item.cfi (.adjustCfaOffset 8), Item.cfi (.relOffset 3 0), Item.cfi .endproc,
+    Item.cfi (.adjustCfaOffset 8)]⟩, ⟨.data, [Item.cfi (.relOffset 3 0)]⟩] [] ==
+  [.badCfiOffset (-13), .badCfiOffset (-12), .badCfiOffset (2 ^ 31), .badCfiRegister (2 ^ 16),
+   .badCfiOffset (12 - 2 ^ 31), .badCfiOffset (2 ^ 31), .cfiUnbalanced, .cfiOutsideCode,
+   .cfiUnbalanced]
+-- The resolution itself, and its inverse.
+#guard Cfi.resolveAll 8 [.adjustCfaOffset 8, .relOffset 6 0, .rememberState, .adjustCfaOffset 32,
+    .restoreState, .adjustCfaOffset (-8), .relOffset 3 0, .defCfaRegister 6, .relOffset 12 0] ==
+  [.defCfaOffset 16, .offset 6 (-16), .rememberState, .defCfaOffset 48, .restoreState,
+   .defCfaOffset 8, .offset 3 (-8), .defCfaRegister 6, .offset 12 (-8)]
+#guard Cfi.relativeFrom { cfa := 8 } [.defCfaOffset 16, .offset 6 (-16), .defCfa 7 8, .offset 3 (-8)] ==
+  [.adjustCfaOffset 8, .relOffset 6 0, .defCfa 7 8, .relOffset 3 0]
+
+-- Comments: printed after a tab and `#`; one line of printable characters, anywhere (nobits
+-- and mergeable sections included), transparent to alignment and size checks.
+#guard printItems .text [Item.comment "hello; nop", Item.comment "", Item.comment "5 \"x.c\" */ é"] ==
+  "\t# hello; nop\n\t#\n\t# 5 \"x.c\" */ é\n"
+#guard kinds [⟨.text, [Item.align 4, Item.comment "f", Item.label "f", Item.comment "body",
+    Item.instr (op (.nop 1)), Item.label ".Lf_end"]⟩,
+    ⟨.bss, [Item.comment "bss", Item.zero 8]⟩, ⟨.rodataCst8, [Item.comment "cst", Item.zero 8]⟩]
+    [{ name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf_end") 4) }] == []
+#guard kinds [⟨.text, [Item.comment "a\nnop", Item.comment "b\rnop", Item.comment "c\x00",
+    Item.comment "d\x7f", Item.comment "e\tf", Item.comment "ok ~"]⟩,
+    ⟨.data, [Item.comment "x\n\t.byte 1"]⟩] [] ==
+  [.badComment "a\nnop", .badComment "b\rnop", .badComment "c\x00", .badComment "d\x7f",
+   .badComment "e\tf", .badComment "x\n\t.byte 1"]
+#guard commentOk "any text, even ; # /* */ // and ünïcödé" && !commentOk "two\nlines"
+#guard (Item.comment "x" : Item).zeroSize
+
 -- Sizes `as` reads as signed.
 #guard kinds [⟨.bss, [Item.zero (2 ^ 63), Item.zero (2 ^ 63 - 1)]⟩, 
     ⟨.custom ".m" { merge := true, entsize := 2 ^ 31 }, []⟩, ⟨.custom ".n" { merge := true, entsize := 2 ^ 31 - 1 }, []⟩]

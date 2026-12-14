@@ -23,7 +23,7 @@ defined in an allocated code section of `p` (input section flags `exec` and `all
 conservative policy, not a guarantee about the final mapping; a non-allocated section is
 normally in no load segment, though a linker script could collect it into an executable
 output section) with an `endbr64`
-instruction as the next item that occupies bytes: only labels, CFI, `.loc`, empty data and `.p2align 0` may come between (any other
+instruction as the next item that occupies bytes: only labels, CFI, `.loc`, comments, empty data and `.p2align 0` may come between (any other
 alignment could pad with no-ops before the `endbr64`). The `endbr64` must be in the same
 `Section` entry as the label. The error's position is the label's, or section 0 for a label
 that is not defined. A `lock endbr64` is not a landing pad (GNU `as` rejects it, and `lock` on
