@@ -54,7 +54,8 @@ field against a model of `as`'s, checked against `as` by `tests/elf/dispsweep.sh
 with an unstable span is refused, naming the `as` path.
 
 One form is exempt: the relative jump-table entries `Jump.table` writes (`jumpTableEntries`).
-These are `.long c + 4i - .` at `t + 4i`, in a run of entries directly after the label `t`, in
+These are `.long c + 4i - .` at `t + 4i`, in a run of entries directly after the label `t`
+(comments may come between them), in
 a section without relaxable branches. Each one is read as the difference `c - t`, which is
 checked like any label difference when `c` and `t` share a section. Otherwise it is a plain
 reference to `c`. This rests on an assumption: **code addresses are abstract labels, never
@@ -551,7 +552,8 @@ def stableSpan (u : Array (Nat × Nat × Bool)) (x y : Int) : Bool := Id.run do
 /-- The relative jump-table entries of a section, as `Jump.table` writes them: after a label
 `t`, the run of data words `.long c + 4i - .` (entry `i` at `t + 4i`, so its value is `c - t`),
 in a section without relaxable branches. Each maps its item index to `(c, t)`. The run starts
-right after the label and ends at the first item that is not such an entry. -/
+right after the label and ends at the first item that is neither such an entry nor a comment
+(which adds no bytes). -/
 def jumpTableEntries (items : Array Item) (sh : Array Shape) :
     Std.HashMap Nat (Kraken.Label × Kraken.Label) := Id.run do
   let mut out := {}
@@ -570,6 +572,8 @@ def jumpTableEntries (items : Array Item) (sh : Array Shape) :
     | _, _ =>
       table := match it with
         | .kraken (.label t) => some (t, 0)
+        -- A comment adds no bytes: the run goes on after it.
+        | .comment _ => table
         | _ => none
   return out
 

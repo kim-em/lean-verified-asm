@@ -381,16 +381,39 @@ def isTlsArg (m : SymModifier) (d : Kraken.Directive _root_.Instr _root_.ConstEx
         seg := none }) false) => m' == m
   | _ => false
 
+/-- The index of the first item at or after index `j` that is not a comment, if any. Comments
+occupy no bytes and mean nothing, so the items a check reads as adjacent are the ones on either
+side of any comments (`prevNonComment` the other way). -/
+def nextNonComment (items : Array Item) (j : Nat) : Option Nat :=
+  if h : j < items.size then
+    match items[j] with
+    | .comment _ => nextNonComment items (j + 1)
+    | _ => some j
+  else none
+termination_by items.size - j
+
+/-- The index of the last item before index `j` that is not a comment, if any. -/
+def prevNonComment (items : Array Item) : Nat → Option Nat
+  | 0 => none
+  | j + 1 => match items[j]? with
+    | some (.comment _) => prevNonComment items j
+    | some _ => some j
+    | none => none
+
 /-- Whether the items from index `i` of a section body are part of a dynamic TLS sequence in
-which index `i` is the `leaq` (see the module documentation). -/
+which index `i` is the `leaq` (see the module documentation). Comments between the items of the
+sequence are skipped (`nextNonComment`, `prevNonComment`): they add no bytes to it. -/
 def tlsSequenceAt (items : Array Item) (i : Nat) (m : SymModifier) : Bool :=
-  let get (j : Nat) : Option (Kraken.Directive _root_.Instr _root_.ConstExpr) :=
-    match items[j]? with | some (.kraken d) => some d | _ => none
+  let get (j : Option Nat) : Option (Kraken.Directive _root_.Instr _root_.ConstExpr) :=
+    match j.bind (items[·]?) with | some (.kraken d) => some d | _ => none
+  let next (j : Nat) : Option Nat := nextNonComment items (j + 1)
   match m with
   | .tlsgd =>
-    i ≥ 1 && get (i - 1) == some (.byteArray Emit.gdPrefix) && (get i).any (isTlsArg .tlsgd) &&
-      get (i + 1) == some (.byteArray Emit.gdInfix) && get (i + 2) == some Emit.tlsCall
-  | .tlsld => (get i).any (isTlsArg .tlsld) && get (i + 1) == some Emit.tlsCall
+    get (prevNonComment items i) == some (.byteArray Emit.gdPrefix) &&
+      (get (some i)).any (isTlsArg .tlsgd) &&
+      get (next i) == some (.byteArray Emit.gdInfix) &&
+      get ((next i).bind next) == some Emit.tlsCall
+  | .tlsld => (get (some i)).any (isTlsArg .tlsld) && get (next i) == some Emit.tlsCall
   | _ => true
 
 end X86

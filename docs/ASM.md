@@ -184,9 +184,12 @@ is undone by it (`Cfi.resolveFrom_relativeFrom`).
 no bytes (`Item.zeroSize`, and every size bound counts it as 0) and has no effect on layout,
 encoding or meaning: the object writer ignores it, the structural, code-model and hardening
 checks treat it as absent (it may come between an alignment and the label it aligns, in
-`@nobits` and mergeable sections, between a label and its landing pad, …), and the peephole
-pass keeps it in place like `.loc` and CFI (no rewrite window contains one, so no instruction
-moves across it). Its text must be one line of printable characters (`commentOk`: no ASCII
+`@nobits` and mergeable sections, between a label and its landing pad, between the items of a
+dynamic TLS sequence or the entries of a jump table, …), and the peephole pass optimises the
+program as if it were not there (a comment inside a rewritten window is put before the
+replacement). So a program with comments inserted anywhere is accepted exactly when the program
+without them is, with the same errors, and gives the same bytes, plain and with `--peephole`
+(`tests/comment-probe.sh`, on the JSON corpus and every harness generator). Its text must be one line of printable characters (`commentOk`: no ASCII
 control character, which excludes line feed, carriage return, tab and NUL, nor `0x7f`; any
 other Unicode is allowed), else `badComment`: the comment runs to the end of the line, so
 nothing in it is read as assembly (`Print.item_comment`: the item prints as one line without
@@ -3179,7 +3182,8 @@ level of a Kraken program they are what `stopLive` reads, and both are empty by 
 ### What it rewrites
 
 The rules rewrite **windows** of one or two recognised instructions or jumps, never a label, a
-stop, or a `.loc`/`.cfi` between them. `out` is the set of flags live after the window, `next`
+stop, or a `.loc`/`.cfi` between them (a comment between them does not stop the window; it is
+put before the replacement). `out` is the set of flags live after the window, `next`
 the directive after it:
 
 | rule | window | becomes | side condition |

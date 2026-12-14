@@ -249,6 +249,11 @@ is read as assembly. -/
 def commentOk (text : String) : Bool :=
   text.toList.all fun c => 0x20 ≤ c.toNat && c.toNat != 0x7f
 
+/-- The item is a comment (`Item.comment`). -/
+def Item.isComment {A : Arch} : Item A → Bool
+  | .comment _ => true
+  | _ => false
+
 /-- A section and its items, in order. A program may contain the same section several times;
 the printer emits them in order, and they concatenate as in GNU `as`. -/
 structure Section (A : Arch) where

@@ -47,7 +47,8 @@
   - **`Item.comment text`**, in the core, printed as a tab, the new `Arch.commentPrefix` (`#`
     on x86-64; `//` for the toy, as AArch64 GAS) and the text. Zero size
     (`Item.zeroSize_comment`), transparent to every check, size bound and the hardening scan,
-    ignored by the object writer, kept in place by the peephole pass like `.loc`. The checker
+    ignored by the object writer and by the peephole planner (a comment inside a rewritten
+    window goes before the replacement). The checker
     refuses a text with an ASCII control character or DEL (`commentOk`, `badComment`), so it
     is one line (`Print.item_comment`). JSON `{"comment": "text"}` (the decoder takes any
     string), `{"cfi": {"op": "adjustCfaOffset" | "relOffset", …}}`; schema updated.
@@ -62,6 +63,22 @@
     325 comment lines; their `as` and direct objects are byte-identical to before) and the new
     fixture cases' outputs; the CLI's stderr only gains the new cases' runs and one
     `badComment` line in json-gen's `all-instrs` (its coverage program has the new items).
+  - **Comments change nothing** (review round 1): every pass that reads the next or previous
+    item now skips comments: the dynamic TLS sequence (`X86.tlsSequenceAt`, through
+    `nextNonComment`/`prevNonComment`) and the general-dynamic padding (`Hardening.tlsPadding`),
+    the stack-protector's jump tables (`Hardening.tableIndex`; theorem
+    `tableIndex.run_filter_not_isComment`), the object writer's relative jump tables
+    (`jumpTableEntries`), and the peephole planner (`noJoin` ignores comments). Audited and
+    already transparent: the structural checks, landing pads, `.loc` consumption, alignment
+    before labels, mergeable sections, size bounds and spans, `jrcxz` ranges, CET named
+    addresses, the hardening scan's `recent`/guard/compare state and failure labels, regions
+    and fall-through, layout, CFI and `.eh_frame`. `tests/comment-probe.sh` (CI quick, nightly
+    wide; `tests/CommentProbe.lean`) inserts a comment before every item and at the end of
+    every section entry of the JSON corpus and every generator's programs and checks the same
+    errors (positions mapped back) for the 12 targets of each code model × `--cet` ×
+    `--stack-protector`, the same source apart from comment lines, the same direct objects
+    plain and after `peephole`, and the same `as` objects. A theorem for the whole checker is
+    not feasible (imperative passes over hash maps); the probe states it as a test.
   - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
     errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
 
