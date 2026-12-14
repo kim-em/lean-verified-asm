@@ -24,7 +24,16 @@ kept), `BitVec.replaceLow` (bits 127:0 replaced, 511:128 kept), and the lean-har
 Kraken uses (`X86Float.F32.add`, `X86Float.F64.cvtt64`, …), in the default environment:
 exceptions masked, the arithmetic, `cvtsd2ss` and `cvtsi2s*` rounding to nearest even, and
 `cvttss2si`/`cvttsd2si` truncating toward zero whatever the rounding mode (`1.75` converts to
-`1`); Kraken does not model MXCSR. A scalar lane is read as `lane s.zmms r n`.
+`1`), and giving the integer indefinite value (`0x80000000`, or `0x8000000000000000` for a
+64-bit destination) for a NaN, an infinity or a result out of range; Kraken does not model MXCSR. A scalar lane is read as
+`lane s.zmms r n`.
+
+Every memory form is at 64-bit address size (`sseI`, `.avx .W64 .W128`): the address-size
+prefixed forms (`.avx .W32 .W128`, e.g. `addsd 16(%eax), %xmm0`, whose address Kraken truncates
+to 32 bits before zero-extending it) are not covered. Each rule steps `p.toExecutable`, which
+resolves no symbol; `X_linked R` steps the executable linked against `R`
+(`p.toExecutable.withResolver R`, as `LRuns` does), its memory operands at `eaL R p k s a`
+(`eaAt` under `R`) rather than `ea p k s a`.
 
 Each form also has an effect equation `…_interp`: `Directive.interp` of the instruction, for any
 `Labels` and `SymbolResolver` instances, span `q` and continuations, as an effect tree that keeps
@@ -1475,6 +1484,17 @@ theorem movOutMem_interp {n : Width} {src : RegMm} {a : AddrExpr} {j : Int}
             dmem := Mem.storeInt s.dmem (eaAt q s a) n.bytes (lane s.zmms src n.bits).toInt } := by
   rw [movOutMem_interp_raw, storeCont_of hm]
 
+/-- The effects of `movq %xmm{x}, %xmm{d}`. -/
+theorem movqXmm_interp {d x : RegMm} :
+    Directive.interp (.instr (.avx .W64 .W128 (.movq (.xmm d) (.xmm x)))) s q next jmp =
+      .require_exec_access q fun _ =>
+        next { s with
+          zmms := s.zmms.set512 d ((s.zmms.get512 d).replaceLow
+            ((lane s.zmms x 64).zeroExtend 128)) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp, MachineData.setAvxLegacyReg,
+    RegZmms.setLegacy, take_get_xmm64]
+  all_goals rfl
+
 /-- The effects of `xorps`. -/
 theorem xorps_interp {dst src : RegMm} :
     Directive.interp (.instr (.avx .W64 .W128 (.xorps (.avx (.xmm dst)) (.avx (.xmm src))))) s q next jmp =
@@ -2383,6 +2403,21 @@ theorem movOutMem {n : Width} {src : RegMm} {a : AddrExpr} {j : Int}
   simp only [movOutMem_interp hm, Kraken.Effects.All, Kraken.Effects.All_require_write_access]
   exact h
 
+/-- `movq %xmm{x}, %xmm{d}`: bits 63:0 of `%xmm{d}` get the `double` lane of `%xmm{x}`, bits
+127:64 are cleared, bits 511:128 of `%zmm{d}` are unchanged (legacy SSE). The flags are
+unchanged. -/
+theorem movqXmm {d x : RegMm}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.movq (.xmm d) (.xmm x)))))
+    (h : Eventually (step1 p.toExecutable) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d ((s.zmms.get512 d).replaceLow
+            ((lane s.zmms x 64).zeroExtend 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine step_at hk ?_
+  simp only [movqXmm_interp, Kraken.Effects.All]
+  exact h
+
 /-- `xorps` `%xmm{src}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become their bitwise
 XOR with those of `%xmm{src}`; bits 511:128 are unchanged (legacy SSE). The flags are
 unchanged. -/
@@ -2410,6 +2445,718 @@ theorem xorpsSelf {r : RegMm}
   refine step_at hk ?_
   simp only [xorpsSelf_interp, Kraken.Effects.All]
   exact h
+
+/-! ### Linked executables
+
+The rules above step `p.toExecutable`, which resolves no symbol (its memory operands are at
+`ea p k s a`). A linked run (`LRuns`) steps `p.toExecutable.withResolver R`, whose relocated
+operands are at `eaL R p k s a`, `eaAt` under `R`. Every form `X` has `X_linked R`, from its
+effect equation through one of three adapters: `linked` (no data access), `linkedRead`,
+`linkedWrite`. -/
+
+/-- The linear address of the memory operand `a` of the `k`-th directive of `p` in the
+executable linked against `R`: `eaAt` with `p`'s labels, `R`'s symbol values and the
+directive's span. Without a symbol in `a` it is `ea p k s a` (`eaL_baseDisp`). -/
+abbrev eaL (R : SymbolResolver) (p : _root_.Program) [Kraken.Layout p] (k : Nat) (s : MachineData)
+    (a : AddrExpr) : BitVec 64 :=
+  @eaAt p.toExecutable.labels R ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩ s a
+
+/-- The address of `d(%r)` is `%r + d` (mod 2^64), linked or not. -/
+theorem eaL_baseDisp (R : SymbolResolver) (p : _root_.Program) [Kraken.Layout p] (k : Nat)
+    (s : MachineData) (r : Reg64) (d : Int64) :
+    eaL R p k s (baseDisp r d) = s.regs.get64 r + d.toBitVec :=
+  @eaAt_baseDisp p.toExecutable.labels R _ s r d
+
+/-- A linked step whose effects are the execute check and then `next s'`. -/
+theorem linked (R : SymbolResolver) {d : _root_.Directive} {s' : MachineData}
+    (hk : p[k]? = some d)
+    (he : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects),
+      @Directive.interp p.toExecutable.labels R d s
+        ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩ next jmp =
+      .require_exec_access ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩ fun _ =>
+        next s')
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨s', p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine step_at_withResolver R hk ?_
+  rw [he]
+  exact h
+
+/-- A linked step whose effects are the execute check, a read check, then `next s'`. -/
+theorem linkedRead (R : SymbolResolver) {d : _root_.Directive} {s' : MachineData}
+    {addr : BitVec 64} {n : UInt64} (hk : p[k]? = some d)
+    (he : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects),
+      @Directive.interp p.toExecutable.labels R d s
+        ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩ next jmp =
+      .require_exec_access ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩ fun _ =>
+        Kraken.require_access .require_read_access addr n fun _ => next s')
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨s', p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine step_at_withResolver R hk ?_
+  rw [he, Kraken.Effects.All, Kraken.Effects.All_require_read_access]
+  exact h
+
+/-- A linked step whose effects are the execute check, a write check, then `next s'`. -/
+theorem linkedWrite (R : SymbolResolver) {d : _root_.Directive} {s' : MachineData}
+    {addr : BitVec 64} {n : UInt64} (hk : p[k]? = some d)
+    (he : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects),
+      @Directive.interp p.toExecutable.labels R d s
+        ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩ next jmp =
+      .require_exec_access ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩ fun _ =>
+        Kraken.require_access .require_write_access addr n fun _ => next s')
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨s', p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine step_at_withResolver R hk ?_
+  rw [he, Kraken.Effects.All, Kraken.Effects.All_require_write_access]
+  exact h
+
+/-- `addss` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem addss_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.addss (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.add (lane s.zmms d 32) (lane s.zmms x 32))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => addss_interp) h
+
+/-- `addssMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem addssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.addss (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.add (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => addssMem_interp hm) h
+
+/-- `addsd` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem addsd_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.addsd (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.add (lane s.zmms d 64) (lane s.zmms x 64))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => addsd_interp) h
+
+/-- `addsdMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem addsdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.addsd (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.add (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => addsdMem_interp hm) h
+
+/-- `subss` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem subss_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.subss (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.sub (lane s.zmms d 32) (lane s.zmms x 32))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => subss_interp) h
+
+/-- `subssMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem subssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.subss (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.sub (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => subssMem_interp hm) h
+
+/-- `subsd` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem subsd_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.subsd (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.sub (lane s.zmms d 64) (lane s.zmms x 64))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => subsd_interp) h
+
+/-- `subsdMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem subsdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.subsd (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.sub (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => subsdMem_interp hm) h
+
+/-- `mulss` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem mulss_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.mulss (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.mul (lane s.zmms d 32) (lane s.zmms x 32))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => mulss_interp) h
+
+/-- `mulssMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem mulssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.mulss (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.mul (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => mulssMem_interp hm) h
+
+/-- `mulsd` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem mulsd_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.mulsd (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.mul (lane s.zmms d 64) (lane s.zmms x 64))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => mulsd_interp) h
+
+/-- `mulsdMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem mulsdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.mulsd (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.mul (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => mulsdMem_interp hm) h
+
+/-- `divss` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem divss_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.divss (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.div (lane s.zmms d 32) (lane s.zmms x 32))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => divss_interp) h
+
+/-- `divssMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem divssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.divss (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.div (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => divssMem_interp hm) h
+
+/-- `divsd` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem divsd_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.divsd (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.div (lane s.zmms d 64) (lane s.zmms x 64))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => divsd_interp) h
+
+/-- `divsdMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem divsdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.divsd (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.div (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => divsdMem_interp hm) h
+
+/-- `sqrtss` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem sqrtss_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.sqrtss (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.sqrt (lane s.zmms x 32))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => sqrtss_interp) h
+
+/-- `sqrtssMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem sqrtssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.sqrtss (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.sqrt (BitVec.ofInt 32 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => sqrtssMem_interp hm) h
+
+/-- `sqrtsd` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem sqrtsd_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.sqrtsd (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.sqrt (lane s.zmms x 64))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => sqrtsd_interp) h
+
+/-- `sqrtsdMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem sqrtsdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.sqrtsd (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.sqrt (BitVec.ofInt 64 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => sqrtsdMem_interp hm) h
+
+/-- `cvtss2sd` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtss2sd_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.cvtss2sd (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.toF64 (lane s.zmms x 32))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => cvtss2sd_interp) h
+
+/-- `cvtss2sdMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtss2sdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.cvtss2sd (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.toF64 (BitVec.ofInt 32 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => cvtss2sdMem_interp hm) h
+
+/-- `cvtsd2ss` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtsd2ss_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.cvtsd2ss (.xmm d) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.toF32 (lane s.zmms x 64))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => cvtsd2ss_interp) h
+
+/-- `cvtsd2ssMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtsd2ssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.cvtsd2ss (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.toF32 (BitVec.ofInt 64 i))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => cvtsd2ssMem_interp hm) h
+
+/-- `ucomiss` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem ucomiss_linked (R : SymbolResolver) {a b : RegMm}
+    (hk : p[k]? = some (sseI (.ucomiss (.xmm a) (.avx (.xmm b)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          status := .ofRflags (X86Float.F32.cmpRflags (lane s.zmms a 32) (lane s.zmms b 32)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => ucomiss_interp) h
+
+/-- `ucomissMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem ucomissMem_linked (R : SymbolResolver) {a : RegMm} {b : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.ucomiss (.xmm a) (.mem b))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s b) 4 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          status := .ofRflags (X86Float.F32.cmpRflags (lane s.zmms a 32) (BitVec.ofInt 32 i)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => ucomissMem_interp hm) h
+
+/-- `ucomisd` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem ucomisd_linked (R : SymbolResolver) {a b : RegMm}
+    (hk : p[k]? = some (sseI (.ucomisd (.xmm a) (.avx (.xmm b)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          status := .ofRflags (X86Float.F64.cmpRflags (lane s.zmms a 64) (lane s.zmms b 64)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => ucomisd_interp) h
+
+/-- `ucomisdMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem ucomisdMem_linked (R : SymbolResolver) {a : RegMm} {b : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.ucomisd (.xmm a) (.mem b))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s b) 8 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          status := .ofRflags (X86Float.F64.cmpRflags (lane s.zmms a 64) (BitVec.ofInt 64 i)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => ucomisdMem_interp hm) h
+
+/-- `cvtsi2ssq` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtsi2ssq_linked (R : SymbolResolver) {d : RegMm} {src : Reg64}
+    (hk : p[k]? = some (sseI (.cvtsi2ss .W64 (.xmm d) (.reg (.low src .W64)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.ofInt64 (s.regs.get64 src))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => cvtsi2ssq_interp) h
+
+/-- `cvtsi2ssqMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtsi2ssqMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {j : Int}
+    (hk : p[k]? = some (sseI (.cvtsi2ss .W64 (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some j)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.ofInt64 (BitVec.ofInt 64 j))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => cvtsi2ssqMem_interp hm) h
+
+/-- `cvtsi2ssl` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtsi2ssl_linked (R : SymbolResolver) {d : RegMm} {src : Reg64}
+    (hk : p[k]? = some (sseI (.cvtsi2ss .W32 (.xmm d) (.reg (.low src .W32)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.ofInt32 ((s.regs.get64 src).setWidth 32))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => cvtsi2ssl_interp) h
+
+/-- `cvtsi2sslMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtsi2sslMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {j : Int}
+    (hk : p[k]? = some (sseI (.cvtsi2ss .W32 (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some j)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F32.ofInt32 (BitVec.ofInt 32 j))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => cvtsi2sslMem_interp hm) h
+
+/-- `cvtsi2sdq` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtsi2sdq_linked (R : SymbolResolver) {d : RegMm} {src : Reg64}
+    (hk : p[k]? = some (sseI (.cvtsi2sd .W64 (.xmm d) (.reg (.low src .W64)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.ofInt64 (s.regs.get64 src))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => cvtsi2sdq_interp) h
+
+/-- `cvtsi2sdqMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtsi2sdqMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {j : Int}
+    (hk : p[k]? = some (sseI (.cvtsi2sd .W64 (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some j)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.ofInt64 (BitVec.ofInt 64 j))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => cvtsi2sdqMem_interp hm) h
+
+/-- `cvtsi2sdl` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtsi2sdl_linked (R : SymbolResolver) {d : RegMm} {src : Reg64}
+    (hk : p[k]? = some (sseI (.cvtsi2sd .W32 (.xmm d) (.reg (.low src .W32)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.ofInt32 ((s.regs.get64 src).setWidth 32))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => cvtsi2sdl_interp) h
+
+/-- `cvtsi2sdlMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvtsi2sdlMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {j : Int}
+    (hk : p[k]? = some (sseI (.cvtsi2sd .W32 (.xmm d) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some j)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+            (X86Float.F64.ofInt32 (BitVec.ofInt 32 j))) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => cvtsi2sdlMem_interp hm) h
+
+/-- `cvttss2siq` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvttss2siq_linked (R : SymbolResolver) {dst : Reg64} {x : RegMm}
+    (hk : p[k]? = some (sseI (.cvttss2si .W64 (.low dst .W64) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (lane s.zmms x 32)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => cvttss2siq_interp) h
+
+/-- `cvttss2siqMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvttss2siqMem_linked (R : SymbolResolver) {dst : Reg64} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.cvttss2si .W64 (.low dst .W64) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (BitVec.ofInt 32 i)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => cvttss2siqMem_interp hm) h
+
+/-- `cvttss2sil` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvttss2sil_linked (R : SymbolResolver) {dst : Reg64} {x : RegMm}
+    (hk : p[k]? = some (sseI (.cvttss2si .W32 (.low dst .W32) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (lane s.zmms x 32)).zeroExtend 64) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => cvttss2sil_interp) h
+
+/-- `cvttss2silMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvttss2silMem_linked (R : SymbolResolver) {dst : Reg64} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.cvttss2si .W32 (.low dst .W32) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (BitVec.ofInt 32 i)).zeroExtend 64) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => cvttss2silMem_interp hm) h
+
+/-- `cvttsd2siq` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvttsd2siq_linked (R : SymbolResolver) {dst : Reg64} {x : RegMm}
+    (hk : p[k]? = some (sseI (.cvttsd2si .W64 (.low dst .W64) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (lane s.zmms x 64)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => cvttsd2siq_interp) h
+
+/-- `cvttsd2siqMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvttsd2siqMem_linked (R : SymbolResolver) {dst : Reg64} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.cvttsd2si .W64 (.low dst .W64) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (BitVec.ofInt 64 i)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => cvttsd2siqMem_interp hm) h
+
+/-- `cvttsd2sil` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvttsd2sil_linked (R : SymbolResolver) {dst : Reg64} {x : RegMm}
+    (hk : p[k]? = some (sseI (.cvttsd2si .W32 (.low dst .W32) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (lane s.zmms x 64)).zeroExtend 64) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => cvttsd2sil_interp) h
+
+/-- `cvttsd2silMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem cvttsd2silMem_linked (R : SymbolResolver) {dst : Reg64} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.cvttsd2si .W32 (.low dst .W32) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (BitVec.ofInt 64 i)).zeroExtend 64) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => cvttsd2silMem_interp hm) h
+
+/-- `movss` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movss_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.movss (.avx (.xmm d)) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d) (lane s.zmms x 32)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => movss_interp) h
+
+/-- `movssLoad` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movssLoad_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.movss (.avx (.xmm d)) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d ((s.zmms.get512 d).replaceLow
+          ((BitVec.ofInt 32 i).zeroExtend 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => movssLoad_interp hm) h
+
+/-- `movssStore` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movssStore_linked (R : SymbolResolver) {x : RegMm} {a : AddrExpr} {j : Int}
+    (hk : p[k]? = some (sseI (.movss (.mem a) (.avx (.xmm x)))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some j)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          dmem := Mem.storeInt s.dmem (eaL R p k s a) 4 (lane s.zmms x 32).toInt },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedWrite R hk (fun _ _ => movssStore_interp hm) h
+
+/-- `movsd` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movsd_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (sseI (.movsd (.avx (.xmm d)) (.avx (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d) (lane s.zmms x 64)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => movsd_interp) h
+
+/-- `movsdLoad` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movsdLoad_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (sseI (.movsd (.avx (.xmm d)) (.mem a))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d ((s.zmms.get512 d).replaceLow
+          ((BitVec.ofInt 64 i).zeroExtend 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => movsdLoad_interp hm) h
+
+/-- `movsdStore` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movsdStore_linked (R : SymbolResolver) {x : RegMm} {a : AddrExpr} {j : Int}
+    (hk : p[k]? = some (sseI (.movsd (.mem a) (.avx (.xmm x)))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some j)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          dmem := Mem.storeInt s.dmem (eaL R p k s a) 8 (lane s.zmms x 64).toInt },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedWrite R hk (fun _ _ => movsdStore_interp hm) h
+
+/-- `movIn` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movIn_linked (R : SymbolResolver) {n : Width} {dst : RegMm} {src : Reg64}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.movIn n (.xmm dst) (.reg (.low src n))))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
+            (((s.regs.get64 src).setWidth n.bits).zeroExtend 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => movIn_interp) h
+
+/-- `movInMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movInMem_linked (R : SymbolResolver) {n : Width} {dst : RegMm} {a : AddrExpr} {i : Int}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.movIn n (.xmm dst) (.mem a)))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) n.bytes = some i)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
+            ((BitVec.ofInt n.bits i).zeroExtend 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedRead R hk (fun _ _ => movInMem_interp hm) h
+
+/-- `movOut32` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movOut32_linked (R : SymbolResolver) {dst : Reg64} {src : RegMm}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.movOut .W32 (.reg (.low dst .W32)) (.xmm src)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          regs := s.regs.set64 dst ((lane s.zmms src 32).zeroExtend 64) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => movOut32_interp) h
+
+/-- `movOut64` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movOut64_linked (R : SymbolResolver) {dst : Reg64} {src : RegMm}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.movOut .W64 (.reg (.low dst .W64)) (.xmm src)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          regs := s.regs.set64 dst (lane s.zmms src 64) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => movOut64_interp) h
+
+/-- `movOutMem` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movOutMem_linked (R : SymbolResolver) {n : Width} {src : RegMm} {a : AddrExpr} {j : Int}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.movOut n (.mem a) (.xmm src)))))
+    (hm : Mem.loadInt s.dmem (eaL R p k s a) n.bytes = some j)
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          dmem := Mem.storeInt s.dmem (eaL R p k s a) n.bytes (lane s.zmms src n.bits).toInt },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linkedWrite R hk (fun _ _ => movOutMem_interp hm) h
+
+/-- `movqXmm` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem movqXmm_linked (R : SymbolResolver) {d x : RegMm}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.movq (.xmm d) (.xmm x)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 d ((s.zmms.get512 d).replaceLow
+            ((lane s.zmms x 64).zeroExtend 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => movqXmm_interp) h
+
+/-- `xorps` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem xorps_linked (R : SymbolResolver) {dst src : RegMm}
+    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.xorps (.avx (.xmm dst)) (.avx (.xmm src))))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
+            ((s.zmms.get512 dst).setWidth 128 ^^^ (s.zmms.get512 src).setWidth 128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => xorps_interp) h
+
+/-- `xorpsSelf` in the executable linked against `R` (`p.toExecutable.withResolver R`). -/
+theorem xorpsSelf_linked (R : SymbolResolver) {r : RegMm}
+    (hk : p[k]? = some (sseI (.xorps (.avx (.xmm r)) (.avx (.xmm r)))))
+    (h : Eventually (step1 (p.toExecutable.withResolver R)) post
+      ⟨{ s with
+          zmms := s.zmms.set512 r ((s.zmms.get512 r).replaceLow (0#128)) },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
+  linked R hk (fun _ _ => xorpsSelf_interp) h
 
 end Step
 

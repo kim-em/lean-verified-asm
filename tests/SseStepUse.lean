@@ -22,7 +22,8 @@ its effect tree instead (`step_instr`, `addsdMem_interp`, `require_access_of_le`
 predicate on effect trees in the style of a client's weakest precondition (`Wp`), which tells
 a permission fault on the read span from a successful step and asks for execute permission on
 the instruction's span. `addsd_denied` shows a refused read faulting without knowing whether
-the bytes are mapped (`addsdMem_interp_raw`).
+the bytes are mapped (`addsdMem_interp_raw`). `addsd_linked` steps it in the program linked
+against any resolver.
 -/
 
 open Kraken (WellFormedLayout)
@@ -115,5 +116,18 @@ theorem addsd_denied [WellFormedLayout addSpilled] (s : MachineData)
   rw [addsdMem_interp_raw, eaAt_baseDisp, require_access_of_le (by exact hfit)]
   simp only [Wp]
   exact ⟨hx, fun h => absurd h (hR _ rfl rfl).1, fun _ => (hR _ rfl rfl).2⟩
+
+/-- The `addsd` step in the program linked against any resolver `R` (the relation of a linked
+run): its operand is at `eaL R …`, which for `16(%rsp)` is `%rsp + 16` as unlinked. -/
+theorem addsd_linked [WellFormedLayout addSpilled] (R : SymbolResolver) (s : MachineData) (y : Int)
+    (post : MachineState → Prop)
+    (hy : Mem.loadInt s.dmem (s.regs.get64 .rsp + 16) 8 = some y)
+    (h : Eventually (step1 (addSpilled.toExecutable.withResolver R)) post
+      ⟨{ s with zmms := s.zmms.set512 .mm0 (Feasibility.Float.legacyLow (s.zmms.get512 .mm0)
+          (X86Float.F64.add (lane s.zmms .mm0 64) (BitVec.ofInt 64 y))) },
+        addSpilled.toExecutable.addrOf 2⟩) :
+    Eventually (step1 (addSpilled.toExecutable.withResolver R)) post
+      ⟨s, addSpilled.toExecutable.addrOf 1⟩ :=
+  addsdMem_linked (k := 1) R rfl (by rw [eaL_baseDisp]; exact hy) h
 
 end SseStepUse

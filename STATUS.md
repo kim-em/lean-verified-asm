@@ -142,7 +142,9 @@
     `step_instr`/`step_instr_withResolver` for `Executable.step`, unlinked or linked) that keeps
     Kraken's `require_read_access`/`require_write_access` checks, and each memory form a
     `…_interp_raw` that assumes nothing about memory (the lookup after the check); the
-    `Eventually` lemmas are derived from them. See
+    `Eventually` lemmas are derived from them, and `…_linked R` steps the executable linked
+    against `R` (`LRuns`), the operand at `eaL R p k s a`. 64-bit address size only; also
+    `movqXmm` (`movq` between `%xmm` registers). See
     docs/ASM.md, *Stepping scalar SSE*.
   - Tests: `BuiltinTests` (printing, checker, constructors, Kraken runs on edge inputs from a
     state with every register set, comparing the whole destination and checking each

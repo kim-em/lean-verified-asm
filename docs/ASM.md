@@ -2292,8 +2292,13 @@ a record update of `s`, written with `RegZmms.set512`, `Reg64s.set64`, `legacyLo
 of `%zmm{d}` replaced, the rest kept), `BitVec.replaceLow`, `Mem.storeInt` and lean-hardware-float's
 functions, the ones Kraken uses (`X86Float.F64.add`, `F32.cvtt64`, `F64.cmpRflags`, …: default
 environment, MXCSR not modelled; the arithmetic and the conversions to floating point round to
-nearest even, while `cvttss2si`/`cvttsd2si` truncate toward zero, so `1.75` converts to `1`). A memory source `.mem a` is read at `ea p k s a` (its linear
-address in that directive; `ea_baseDisp : ea p k s (baseDisp r d) = s.regs.get64 r + d.toBitVec`
+nearest even, while `cvttss2si`/`cvttsd2si` truncate toward zero, so `1.75` converts to `1`,
+and give the integer indefinite value, `0x80000000` or `0x8000000000000000` for a 64-bit
+destination, for a NaN, an infinity or an out-of-range result). Every memory form is at 64-bit
+address size (`sseI` is `.avx .W64 .W128`); the address-size-prefixed forms (`.avx .W32 .W128`,
+e.g. `addsd 16(%eax), %xmm0`, whose address Kraken truncates to 32 bits and zero-extends) are
+not covered. A memory source `.mem a` is read at `ea p k s a` (its linear address in that
+directive of the unlinked executable `p.toExecutable`, which resolves no symbol; `ea_baseDisp : ea p k s (baseDisp r d) = s.regs.get64 r + d.toBitVec`
 evaluates `d(%r)`, e.g. `d(%rsp)`), from the `n.bytes` bytes starting there. The hypothesis
 `Mem.loadInt s.dmem (ea p k s a) n.bytes = some i` says they are mapped and hold `i`, and the
 value read is `BitVec.ofInt n.bits i`. `Mem.loadInt_sep` gives the hypothesis from a separating
@@ -2351,6 +2356,7 @@ at `addr`, loads and stores alike. When `addr.toNat + n ≤ 2^64` it is one chec
 | `movss`, `movsd` | `movss`, `movsd` (register to register) | `movssLoad`, `movsdLoad`, `movssStore`, `movsdStore` |
 | `movd`/`movq` into `%xmm` (`movIn n`, `n = W32`, `W64`) | `movIn` | `movInMem` |
 | `movd`/`movq` out of `%xmm` (`movOut n`) | `movOut32`, `movOut64` | `movOutMem` |
+| `movq` between `%xmm` registers (bits 127:64 cleared) | `movqXmm` | |
 | `xorps` | `xorps`, `xorpsSelf` (`xorps %xmm{r}, %xmm{r}`: bits 127:0 cleared) | |
 
 The generic forms `scalar`, `scalarNM` (an `n`-bit source and `m`-bit result, as for the
@@ -2359,16 +2365,27 @@ take the operation and a proof `ho` that Kraken's interpretation of it is `sseSc
 `movScalar` (by `fun _ _ _ => rfl`), so `mins*`/`maxs*` are covered too. Every form but
 `ucomis*` leaves the flags unchanged.
 
+**Linked runs.** The rules above step `p.toExecutable`. A linked run (`LRuns`) steps
+`p.toExecutable.withResolver R`, whose symbol values are `R`'s, so a relocated memory operand
+may be elsewhere: there it is at `eaL R p k s a` (`eaAt` with `p`'s labels, `R`, and the
+directive's span), not at the unlinked `ea p k s a`; for `d(%r)` both are `%r + d`
+(`eaL_baseDisp`). Every form `X` of the table has `X_linked R`, the same rule on
+`step1 (p.toExecutable.withResolver R)` with its memory premise at `eaL R p k s a`. Each is its
+effect equation through one adapter, `linked` (no data access), `linkedRead` or `linkedWrite`,
+which a client can use for its own forms.
+
 Example (`tests/SseStepUse.lean`, a hand-written sequence with spilled inputs): `movsd
 8(%rsp), %xmm0; addsd 16(%rsp), %xmm0; cvttsd2si %xmm0, %rax` steps with `movsdLoad`,
 `addsdMem` and `cvttsd2siq` (each memory hypothesis by `rw [ea_baseDisp]`), and the final `%rax`
 and `%xmm0` lane are read with `get64_set64_self`, `lane_set512_legacyLow` and
 `lane_set512_replaceLow`. `addsd_wp` steps the `addsd` through its effects instead
 (`step_instr`, `addsdMem_interp`, `eaAt_baseDisp`, `require_access_of_le`) for a weakest
-precondition with a fault branch: besides execute permission on the instruction's own span
-(an explicit hypothesis there), the only read check is of `[%rsp + 16, %rsp + 24)`.
-`addsd_denied` shows the refused read faulting without a `Mem.loadInt` hypothesis
-(`addsdMem_interp_raw`).
+precondition with a fault branch. Both it and `addsd_denied` assume `hfit`,
+`(%rsp + 16).toNat + 8 ≤ 2^64`: the read's span does not cross 2^64, so it is one check
+(`require_access_of_le`; without `hfit` it would be the two of `require_access_of_lt`). Besides
+execute permission on the instruction's own span (an explicit hypothesis, `hx`), the only read
+check is then of `[%rsp + 16, %rsp + 24)`. `addsd_denied` shows the refused read faulting
+without a `Mem.loadInt` hypothesis (`addsdMem_interp_raw`).
 
 ## JSON
 
