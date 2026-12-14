@@ -12,20 +12,25 @@ public import Lean.Data.Json.Printer
 /-!
 # The versioned JSON program format
 
-`Program.toJson : Program A → Json` and `Program.fromJson A : Json → Except String (Program A)`
-encode a whole program over an architecture `A`: format tag and version, architecture, source
-files, symbols and sections with their items. Everything but the instructions and the constants
-of data words is the same for every architecture; those come from the architecture's
-instruction codec, an instance of `Codec A` (for x86-64, `X86Asm.Json.X86` and
-`X86Asm.Json.Program`). The format is described in `docs/ASM.md` ("JSON") and by the JSON Schema
-`schema/program.schema.json`.
+`Program.encodeJson : Program A → Json` and
+`Program.decodeJson A : Json → Except String (Program A)` encode a whole program over an
+architecture `A`: format tag and version, architecture, source files, symbols and sections with
+their items. Everything but the instructions and the constants of data words is the same for
+every architecture; those come from the architecture's instruction codec, an instance of
+`Codec A` (for x86-64, `X86Asm.Json.X86` and `X86Asm.Json.Program`). The names differ from the
+x86-64 functions `X86Asm.Program.toJson`, `fromJson`, `toJsonString` and `fromJsonString`
+(which are these at `x86_64`), so that `Program.toJson p` stays unambiguous where both
+`X86Asm` and `VerifiedAsm` are open. The format is described in `docs/ASM.md` ("JSON"). The
+JSON Schema `schema/program.schema.json` describes the x86-64 instance only: it requires
+`"arch": "x86_64"` and x86-64's instruction payloads, so it cannot validate the output of
+another architecture's codec.
 
 * **Versioning.** The top-level object carries `"format": "lean-x86-64-asm"` and
   `"version": 1` (`formatVersion`). A decoder refuses any other version with a clear error
   before looking at anything else, so a newer file is never half-read.
-* **Round trip.** `Program.fromJson A (Program.toJson p) = .ok p` for every program, given the
-  codec's own round trip (`LawfulCodec`): `VerifiedAsm.Program.fromJson_toJson`, in
-  `VerifiedAsm.Json.RoundTrip`. The encoder writes every field, and data as raw bytes; the
+* **Round trip.** `Program.decodeJson A (Program.encodeJson p) = .ok p` for every program,
+  given the codec's own round trip (`LawfulCodec`): `VerifiedAsm.Program.decodeJson_encodeJson`,
+  in `VerifiedAsm.Json.RoundTrip`. The encoder writes every field, and data as raw bytes; the
   decoder also accepts the shorthands listed in `docs/ASM.md` (optional fields with defaults,
   and data items `int`, `float32`, `float64`, `string` and `cstring`, which are the `Item`
   constructors of the same names).
@@ -34,7 +39,10 @@ instruction codec, an instance of `Codec A` (for x86-64, `X86Asm.Json.X86` and
   `sections[0].items[3].instr: mov: dst: "rax" is not a 32-bit general-purpose register`.
 
 Decoding checks only what the types need. Symbol resolution, operand legality and everything
-else are the checker's job, which every decoded program goes through.
+else are the checker's job, and decoding does not run it: `Program.decodeJson` and
+`Program.decodeJsonString` return `.ok` for a program with, say, an undefined symbol. The x86-64
+command-line tool checks every program it decodes (`X86Asm.Interface`); a library caller must
+call the architecture's checker itself.
 -/
 
 @[expose] public section
@@ -46,7 +54,14 @@ namespace VerifiedAsm.JsonFmt
 /-- An architecture's JSON codec: how its instructions and the constants of its data words are
 written and read, and the name of the architecture in the top-level `"arch"` field. The rest of
 the program format is the same for every architecture (this module). The decoders' errors are
-`withCtx` paths (see `renderError`). -/
+`withCtx` paths (see `renderError`).
+
+`LawfulCodec` (decoding what it encodes, as `Json` values) is what the round trip needs. Reading
+back the *text* of `Program.encodeJsonString` asks more: Lean's printer and parser normalise
+what they carry (a number `.num ⟨10, 1⟩` prints as `1` and is read back as `.num ⟨1, 0⟩`), so
+the decoders must also accept the parsed form of everything the encoders write. Encoding
+strings, booleans, objects, arrays and integers (`JsonFmt.int`, `nat`) as the x86-64 and toy
+codecs do meets this; this requirement is separate from the nesting limit (`maxNesting`). -/
 class Codec (A : Arch) where
   /-- The value of the top-level `"arch"` field. -/
   arch : String
@@ -56,7 +71,7 @@ class Codec (A : Arch) where
   decConst : Json → Except String A.Const
 
 /-- The codec decodes what it encodes: the hypothesis of the program round trip
-(`VerifiedAsm.Program.fromJson_toJson`). -/
+(`VerifiedAsm.Program.decodeJson_encodeJson`). -/
 class LawfulCodec (A : Arch) [Codec A] : Prop where
   decInstr_encInstr (i : A.Instr) : Codec.decInstr (Codec.encInstr i : Json) = .ok i
   decConst_encConst (c : A.Const) : Codec.decConst (Codec.encConst c : Json) = .ok c
@@ -152,7 +167,7 @@ def encSymbol (s : Symbol) : Json :=
        ("definition", opt encDefinition s.definition)]
 
 /-- A program as JSON (format version `formatVersion`). -/
-def _root_.VerifiedAsm.Program.toJson (p : Program A) : Json :=
+def _root_.VerifiedAsm.Program.encodeJson (p : Program A) : Json :=
   obj [("format", .str formatName), ("version", nat formatVersion), ("arch", .str (Codec.arch A)),
        ("files", arr (p.files.map .str)), ("symbols", arr (p.symbols.map encSymbol)),
        ("sections", arr (p.sections.map encSection))]
@@ -290,8 +305,8 @@ def checkVersion (j : Json) : Except String Unit := do
 section
 variable (A : Arch) [Codec A]
 
-/-- The decoder, with errors as `withCtx` paths (see `Program.fromJson`). -/
-def _root_.VerifiedAsm.Program.fromJsonRaw (j : Json) : Except String (Program A) := do
+/-- The decoder, with errors as `withCtx` paths (see `Program.decodeJson`). -/
+def _root_.VerifiedAsm.Program.decodeJsonRaw (j : Json) : Except String (Program A) := do
   checkVersion j
   checkKeys j ["format", "version", "arch", "files", "symbols", "sections"]
   let arch ← fieldAs j "arch" getStr
@@ -300,10 +315,10 @@ def _root_.VerifiedAsm.Program.fromJsonRaw (j : Json) : Except String (Program A
            symbols := ← fieldD j "symbols" [] (getList decSymbol),
            sections := ← fieldD j "sections" [] (getList decSection) }
 
-/-- Decode a program (see `Program.toJson`), refusing unknown versions (`checkVersion`). Errors
+/-- Decode a program (see `Program.encodeJson`), refusing unknown versions (`checkVersion`). Errors
 are `path: message`. -/
-def _root_.VerifiedAsm.Program.fromJson (j : Json) : Except String (Program A) :=
-  (Program.fromJsonRaw A j).mapError renderError
+def _root_.VerifiedAsm.Program.decodeJson (j : Json) : Except String (Program A) :=
+  (Program.decodeJsonRaw A j).mapError renderError
 
 end
 
@@ -327,19 +342,19 @@ def textDepth (s : String) : Nat :=
 /-- The program as JSON text: pretty-printed, keys in sorted order, so equal programs give
 byte-identical text. A program whose JSON nests deeper than `maxNesting` (a data word with a
 very deeply nested expression) is refused, since `fromJsonString` could not read it back. -/
-def _root_.VerifiedAsm.Program.toJsonString {A : Arch} [Codec A] (p : Program A) :
+def _root_.VerifiedAsm.Program.encodeJsonString {A : Arch} [Codec A] (p : Program A) :
     Except String String :=
-  let j := p.toJson
+  let j := p.encodeJson
   let d := textDepth j.compress
   if d ≤ maxNesting then .ok (j.pretty ++ "\n")
   else .error s!"the JSON nests {d} levels deep; the JSON parser reads at most {maxNesting}"
 
 /-- Parse and decode JSON text. -/
-def _root_.VerifiedAsm.Program.fromJsonString (A : Arch) [Codec A] (s : String) :
+def _root_.VerifiedAsm.Program.decodeJsonString (A : Arch) [Codec A] (s : String) :
     Except String (Program A) := do
   let j ← match Json.parse s with
     | .ok j => pure j
     | .error e => throw s!"invalid JSON: {e}"
-  Program.fromJson A j
+  Program.decodeJson A j
 
 end VerifiedAsm.JsonFmt

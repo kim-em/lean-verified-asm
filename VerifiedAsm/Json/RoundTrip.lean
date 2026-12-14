@@ -9,12 +9,12 @@ public import VerifiedAsm.Json.Program
 /-!
 # Round trip of the program encoding
 
-**`Program.fromJson_toJson`**: `Program.fromJson A (Program.toJson p) = .ok p` for every program
-`p` over an architecture `A` whose codec decodes what it encodes (`LawfulCodec A`). For x86-64,
+**`Program.decodeJson_encodeJson`**: `Program.decodeJson A (Program.encodeJson p) = .ok p` for
+every program `p` over an architecture `A` whose codec decodes what it encodes (`LawfulCodec A`). For x86-64,
 `X86Asm.JsonFmt.fromJson_toJson` (in `X86Asm.Json.RoundTrip`) is this theorem for its codec.
 
 This is the round trip at the level of `Lean.Json` values. The text layer (Lean core's JSON
-printer and parser, `Program.toJsonString` and `Program.fromJsonString`) is not proved; the
+printer and parser, `Program.encodeJsonString` and `Program.decodeJsonString`) is not proved; the
 tests check it on generated programs (`tests/JsonTests.lean`).
 -/
 
@@ -88,13 +88,13 @@ theorem decSymbol_enc (s : Symbol) : decSymbol (encSymbol s) = .ok s := by
 
 /-- **Round trip** of the program encoding, at the level of `Lean.Json` values, for every
 architecture whose codec decodes what it encodes. -/
-theorem _root_.VerifiedAsm.Program.fromJson_toJson {A : Arch} [Codec A] [LawfulCodec A]
-    (p : Program A) : Program.fromJson A p.toJson = .ok p := by
+theorem _root_.VerifiedAsm.Program.decodeJson_encodeJson {A : Arch} [Codec A] [LawfulCodec A]
+    (p : Program A) : Program.decodeJson A p.encodeJson = .ok p := by
   obtain ⟨secs, syms, files⟩ := p
   have hs := getList_arr (f := encSection) (fun s _ => decSection_enc s) (l := secs)
   have hy := getList_arr (f := encSymbol) (fun s _ => decSymbol_enc s) (l := syms)
   have hf := getList_arr (f := Json.str) (dec := getStr) (fun _ _ => rfl) (l := files)
-  simp [Program.fromJson, Program.fromJsonRaw, Except.mapError, Program.toJson, checkVersion, formatName, formatVersion, hs, hy, hf,
-    nat, getInt_int]
+  simp [Program.decodeJson, Program.decodeJsonRaw, Except.mapError, Program.encodeJson,
+    checkVersion, formatName, formatVersion, hs, hy, hf, nat, getInt_int]
 
 end VerifiedAsm.JsonFmt

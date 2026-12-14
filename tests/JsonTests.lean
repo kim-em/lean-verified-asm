@@ -28,6 +28,20 @@ open X86Asm VerifiedAsm X86Asm.Const JumpSample
 
 namespace JsonTests
 
+/-! ## The x86-64 functions' names
+
+With `X86Asm` and `VerifiedAsm` both open (above), `Program.toJson` and the rest name only the
+x86-64 functions: the core's generic ones are `Program.encodeJson`, `decodeJson`, … . These
+elaborate only while that stays so. -/
+
+example (p : X86Asm.Program) : Lean.Json := Program.toJson p
+example (p : X86Asm.Program) : Except String String := Program.toJsonString p
+example (j : Lean.Json) : Except String X86Asm.Program := Program.fromJsonRaw j
+example (j : Lean.Json) : Except String X86Asm.Program := Program.fromJson j
+example (s : String) : Except String X86Asm.Program := Program.fromJsonString s
+example (p : X86Asm.Program) : Program.fromJson (Program.toJson p) = .ok p :=
+  JsonFmt.fromJson_toJson p
+
 /-! ## Every instruction constructor -/
 
 def mem : AddrExpr := { base := some (.reg .rbx), idx := some ⟨.rcx, .W32⟩, disp := .int64 (-8) }

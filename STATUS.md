@@ -36,9 +36,11 @@
   - **Moved to `VerifiedAsm`:** `VerifiedAsm.Json.Program`, the program format over any `Arch`
     with an instruction codec: `JsonFmt.Codec A` (the `"arch"` value, `encInstr`/`decInstr`,
     `encConst`/`decConst`), the section, item, symbol and definition codecs, the version check,
-    `maxNesting`/`textDepth`, and `Program.toJson`, `Program.fromJsonRaw A`,
-    `Program.fromJson A`, `Program.toJsonString`, `Program.fromJsonString A`;
-    `VerifiedAsm.Json.RoundTrip`, the round trip `VerifiedAsm.Program.fromJson_toJson` for
+    `maxNesting`/`textDepth`, and `Program.encodeJson`, `Program.decodeJsonRaw A`,
+    `Program.decodeJson A`, `Program.encodeJsonString`, `Program.decodeJsonString A` (named
+    apart from the x86-64 functions, so that `Program.toJson p` stays unambiguous with both
+    namespaces open; `tests/JsonTests.lean` checks it); `VerifiedAsm.Json.RoundTrip`, the
+    round trip `VerifiedAsm.Program.decodeJson_encodeJson` for
     every `JsonFmt.LawfulCodec A`. Staying x86-64: the instruction and operand codecs
     (`X86Asm.Json.X86`, `RoundTripX86`); `X86Asm.JsonFmt.codec`/`lawfulCodec`, the instances
     over them; `X86Asm.Program.toJson`/`fromJsonRaw`/`fromJson`/`toJsonString`/
@@ -1066,7 +1068,9 @@ Notes for consumers:
 - **JSON codec (milestone 13.4).** The program format's functions are the core's
   (`VerifiedAsm.Json.Program`, namespace `VerifiedAsm.JsonFmt`) over an `Arch` with a
   `JsonFmt.Codec`; `X86Asm.Program.toJson`, `fromJson`, `toJsonString` and `fromJsonString`
-  are unchanged for x86-64. Breaking for direct uses of the helpers: `X86Asm.JsonFmt.encItem`,
+  are unchanged for x86-64. Over another architecture, use `VerifiedAsm.Program.encodeJson`,
+  `decodeJson A`, `encodeJsonString` and `decodeJsonString A`, which (like the x86-64 ones)
+  do not run the checker. Breaking for direct uses of the helpers: `X86Asm.JsonFmt.encItem`,
   `decItem`, `encSection`, `decSection` (now generic, taking the codec instance), the other
   table, encoder and decoder names, `formatName`, `formatVersion`, `checkVersion`,
   `maxNesting` and `textDepth` are `VerifiedAsm.JsonFmt.*`.

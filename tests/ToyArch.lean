@@ -111,10 +111,10 @@ instance : JsonFmt.LawfulCodec toy where
   decInstr_encInstr _ := rfl
   decConst_encConst _ := rfl
 
-theorem good_fromJson_toJson : Program.fromJson toy good.toJson = .ok good :=
-  Program.fromJson_toJson good
+theorem good_decodeJson_encodeJson : Program.decodeJson toy good.encodeJson = .ok good :=
+  Program.decodeJson_encodeJson good
 
-#guard good.toJson.compress ==
+#guard good.encodeJson.compress ==
   "{\"arch\":\"toy\",\"files\":[],\"format\":\"lean-x86-64-asm\",\"sections\":[{\"items\":\
   [{\"label\":\"f\"},{\"instr\":\"call @g\"},{\"instr\":\"ret\"},{\"label\":\".Lf_end\"}],\
   \"name\":\".text\"},{\"items\":[{\"word\":{\"size\":8,\"value\":\"f\"}}],\"name\":\".data\"}],\
@@ -124,12 +124,12 @@ theorem good_fromJson_toJson : Program.fromJson toy good.toJson = .ok good :=
   \"type\":\"notype\",\"visibility\":\"default\"}],\"version\":1}"
 -- The text round trip, and the decoder's errors: another architecture's program, and an
 -- instruction the toy's codec does not read.
-#guard ((good.toJsonString.toOption.bind (Program.fromJsonString toy · |>.toOption)).map
+#guard ((good.encodeJsonString.toOption.bind (Program.decodeJsonString toy · |>.toOption)).map
   (·.print)) == some good.print
-#guard (Program.fromJsonString toy
+#guard (Program.decodeJsonString toy
   "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"x86_64\"}" |>.map (·.print))
   matches .error "arch: unsupported architecture \"x86_64\""
-#guard (Program.fromJsonString toy
+#guard (Program.decodeJsonString toy
   "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"toy\", \
   \"sections\": [{\"name\": \".text\", \"items\": [{\"instr\": 1}]}]}" |>.map (·.print))
   matches .error "sections[0].items[0].instr: expected a string"

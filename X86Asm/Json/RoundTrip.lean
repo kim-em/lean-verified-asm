@@ -12,7 +12,7 @@ public import VerifiedAsm.Json.RoundTrip
 # Round trip of the program encoding
 
 **`fromJson_toJson`**: `Program.fromJson (Program.toJson p) = .ok p` for every x86-64 program
-`p`: the core's round trip (`VerifiedAsm.Program.fromJson_toJson`), with x86-64's codec lawful
+`p`: the core's round trip (`VerifiedAsm.Program.decodeJson_encodeJson`), with x86-64's codec lawful
 by `X64.decInstr_encInstr` and `X64.decConst_enc`.
 
 This is the round trip at the level of `Lean.Json` values. The text layer (Lean core's JSON
@@ -34,6 +34,6 @@ instance lawfulCodec : LawfulCodec x86_64 where
 
 /-- **Round trip** of the program encoding, at the level of `Lean.Json` values. -/
 theorem fromJson_toJson (p : Program) : Program.fromJson p.toJson = .ok p :=
-  VerifiedAsm.Program.fromJson_toJson p
+  VerifiedAsm.Program.decodeJson_encodeJson p
 
 end X86Asm.JsonFmt
