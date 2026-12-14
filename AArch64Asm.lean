@@ -8,3 +8,4 @@ public import AArch64Asm.Feasibility.Seq
 public import AArch64Asm.Feasibility.Frame
 public import AArch64Asm.Feasibility.ConstPool
 public import AArch64Asm.Feasibility.JumpTable
+public import AArch64Asm.Check

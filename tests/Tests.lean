@@ -13,6 +13,7 @@ import JsonTests
 import PeepholeTests
 import ElfTests
 import InlineAsmTests
+import A64EncodeTests
 
 /-!
 # Test driver (`lake test`)
@@ -336,7 +337,8 @@ def main : IO UInt32 := do
       invariantFailures ++ peepholeFailures ++ elfFailures ++ inlineAsmFailures).map
       ({ name := ·, msg := "" }) ++
     (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray ++
-    ((← JsonTests.driverFailures).map ({ name := "json: " ++ ·, msg := "" })).toArray
+    ((← JsonTests.driverFailures).map ({ name := "json: " ++ ·, msg := "" })).toArray ++
+    (A64EncodeTests.failures.map ({ name := "a64 encode: " ++ ·, msg := "" })).toArray
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then

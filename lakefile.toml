@@ -1,6 +1,6 @@
 name = "lean-verified-asm"
 version = "0.1.0"
-defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "ElfTests"]
+defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "ElfTests", "A64EncodeTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -88,6 +88,11 @@ srcDir = "tests"
 
 [[lean_lib]]
 name = "ProgramTests"
+srcDir = "tests"
+
+# The AArch64 encoder's unit tests (milestone 15, step 15.3).
+[[lean_lib]]
+name = "A64EncodeTests"
 srcDir = "tests"
 
 # The core alone, over a toy architecture (imports only `VerifiedAsm`).
