@@ -85,6 +85,15 @@ def val_join(a, b):
     return (a[0], lo, hi)
 
 
+def zero_join(a, b):
+    """Join two `zero_sp` facts: their hull (the %rsp values that make the result zero on either
+    path) when both paths carry one; no fact (the `je` may be taken at any %rsp) otherwise. Not
+    widened: the fact is recomputed from the addition's operands, which are."""
+    if a is None or b is None:
+        return None
+    return ("cfa", min(a[1], b[1]), max(a[2], b[2]))
+
+
 class State:
     """Abstract machine state, CFA-relative.
 
@@ -97,15 +106,19 @@ class State:
     forgotten at every call. Globals are not on the stack, so stores to them leave `mem` alone.
     """
 
-    def __init__(self, regs, holds, mem, glob=None, borrow=False, nonzero=False):
+    def __init__(self, regs, holds, mem, glob=None, borrow=False, zero_sp=None):
         self.regs, self.holds, self.mem = regs, holds, mem
         self.glob = glob if glob is not None else {}
         # The last instruction was a subtraction that certainly borrowed (so a following `jb`
         # is certainly taken).
         self.borrow = borrow
-        # The last instruction was an addition or subtraction whose result is certainly not
-        # zero (so a following `je` is never taken: `dynAlloc`'s skip of a zero distance).
-        self.nonzero = nonzero
+        # The last instruction was the addition `add %rsp, r` of `dynAlloc`'s distance, whose
+        # result is %rsp - CFA + x for x in [lo, hi]: then ("cfa", -hi, -lo), the values %rsp
+        # must have for the result to be zero. A following `je` (the skip of a zero distance)
+        # is taken only with %rsp in that interval as well (never, if the two are disjoint).
+        # Without this, the skip path would keep %rsp's whole interval from before the
+        # allocation, losing that %rsp ends up at CFA - x on both paths.
+        self.zero_sp = zero_sp
 
     @property
     def rsp(self):
@@ -117,7 +130,7 @@ class State:
 
     def copy(self):
         return State(dict(self.regs), set(self.holds), dict(self.mem), dict(self.glob),
-                     self.borrow, self.nonzero)
+                     self.borrow, self.zero_sp)
 
     def join(self, other):
         regs = {r: val_join(self.regs.get(r), other.regs.get(r)) for r in GPRS}
@@ -132,11 +145,11 @@ class State:
                     mem[k] = ("val", j)
         glob = {k: v for k, v in self.glob.items() if other.glob.get(k) == v}
         return State(regs, self.holds & other.holds, mem, glob, self.borrow and other.borrow,
-                     self.nonzero and other.nonzero)
+                     zero_join(self.zero_sp, other.zero_sp))
 
     def same(self, other):
-        return (self.regs, self.holds, self.mem, self.glob, self.borrow, self.nonzero) == (
-            other.regs, other.holds, other.mem, other.glob, other.borrow, other.nonzero)
+        return (self.regs, self.holds, self.mem, self.glob, self.borrow, self.zero_sp) == (
+            other.regs, other.holds, other.mem, other.glob, other.borrow, other.zero_sp)
 
 
 RA = "return address"
@@ -401,7 +414,7 @@ def step(st, mnem, ops, errors, where):
     Words that may be below the stack pointer are dead (a signal handler may overwrite them),
     so only words at or above its upper bound are kept (none, if that is unknown)."""
     st.borrow = False
-    st.nonzero = False
+    st.zero_sp = None
     falls = step_raw(st, mnem, ops, errors, where)
     keep_above(st, 0)
     return falls
@@ -633,12 +646,8 @@ def step_raw(st, mnem, ops, errors, where):
                         return True
                 elif base == "add" and cur[0] == "neg" and src == "%rsp":
                     new = ("dist", cur[1], cur[2])
-                    # Its value is %rsp - CFA + x, so in [r_lo + lo, r_hi + hi] for
-                    # %rsp = CFA + r, r in [r_lo, r_hi].
-                    sp = st.regs.get("rsp")
-                    if sp is not None and sp[0] == "cfa" and (sp[1] + cur[1] > 0
-                                                              or sp[2] + cur[2] < 0):
-                        st.nonzero = True
+                    # Its value is %rsp - CFA + x: zero exactly when %rsp = CFA - x.
+                    st.zero_sp = ("cfa", -cur[2], -cur[1])
                 elif base == "sub" and reg == "rsp" and sv[0] == "dist":
                     new = ("cfa", -sv[2], -sv[1])  # %rsp - (%rsp - CFA + x) = CFA - x
                 elif cur[0] == sv[0] and base == "sub" and cur[0] in ("cfa", "neg"):
@@ -726,20 +735,31 @@ def check_function(name, insns, fdes):
             falls = False  # the subtraction before it certainly borrowed
         succs = []
         if falls and i + 1 < len(insns):
-            succs.append(insns[i + 1][0])
-        if mnem == "je" and states[addr].nonzero:
-            pass  # the result before it is certainly not zero: never taken
-        elif mnem.startswith("j"):
+            succs.append((insns[i + 1][0], st))
+        taken = st
+        zero = states[addr].zero_sp
+        if mnem == "je" and zero is not None:
+            # Taken only if the result before it is zero, so only with %rsp in `zero` too.
+            sp = st.regs.get("rsp")
+            if sp is None or sp[0] != "cfa":
+                sp = ("cfa", -INF, INF)
+            lo, hi = max(sp[1], zero[1]), min(sp[2], zero[2])
+            if lo > hi:
+                taken = None  # the result is certainly not zero: never taken
+            else:
+                taken = st.copy()
+                set_rsp(taken, ("cfa", lo, hi), 0)
+        if mnem.startswith("j") and taken is not None:
             m = re.match(r"^([0-9a-f]+)\b", ops)
             if m:
                 target = int(m.group(1), 16)
                 if target in index:
-                    succs.append(target)
+                    succs.append((target, taken))
                 else:
                     errors.append(f"{name}+{addr - insns[0][0]:#x}: jump out of the function")
-        for t in succs:
+        for t, out in succs:
             old = states.get(t)
-            new = st if old is None else old.join(st)
+            new = out if old is None else old.join(out)
             if old is None or not new.same(old):
                 states[t] = new
                 work.append(t)
