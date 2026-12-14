@@ -13,7 +13,12 @@
    `.loc` to that file's full path, line and column), `ibt` (the IBT property note), `shstk` /
    `noshstk` (the x86 feature property declares SHSTK, or does not). It also writes the
    object directly (`--emit=obj`, twice: deterministic), compares it with `as`'s object
-   (`tests/elf/compare.py`), and does the same checks and run on it. A case whose `run` lists
+   (`tests/elf/compare.py`), and does the same checks and run on it. `--decls-at-use` is a
+   printing option, so the direct object is written without it (and compared with `as`'s
+   object for the source printed with it: only the order of the symbol table may differ, and
+   the comparison counts the named symbols as a multiset); without it, the source is also
+   printed with `--decls-at-use`, assembled, and compared with the object of the default
+   source (every symbol's attributes, the sections and the relocations must be the same). A case whose `run` lists
    `requires` (CPU features, e.g. `["fma"]`) skips only the execution, with a "skipped
    execution" line, when the host lacks them (`host_supports`); everything else still runs.
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
@@ -317,9 +322,24 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
         return fail(f"{name}: as failed: {a.stderr.strip()}")
     # The direct object (`--emit=obj`): deterministic, and equal to `as`'s after normalisation
     # (tests/elf/compare.py); the checks and the run below apply to both objects.
+    du = "--decls-at-use" in flags
+    obj_flags = [f for f in flags if f != "--decls-at-use"]
+    if not du:
+        # The declarations at their first use: the same object up to the symbol table's order.
+        dus = out[:-2] + ".du.s"
+        duo = out[:-2] + ".du.o"
+        r3 = run([CLI, path, "-o", dus, "--decls-at-use"] + flags)
+        if r3.returncode != 0:
+            return fail(f"{name}: --decls-at-use: exit {r3.returncode}: {r3.stderr.strip()[:300]}")
+        a3 = run(["as", "--fatal-warnings", "-o", duo, dus])
+        if a3.returncode != 0:
+            return fail(f"{name}: --decls-at-use: as failed: {a3.stderr.strip()}")
+        c3 = run([sys.executable, COMPARE, "--quiet", obj, duo])
+        if c3.returncode != 0:
+            return fail(f"{name}: --decls-at-use gives another object: {c3.stdout.strip()[:600]}")
     direct = out[:-2] + ".lxa.o"
-    d1 = run([CLI, path, "-o", direct, "--emit=obj"] + flags)
-    d2 = run([CLI, path, "-o", direct + ".again", "--emit=obj"] + flags)
+    d1 = run([CLI, path, "-o", direct, "--emit=obj"] + obj_flags)
+    d2 = run([CLI, path, "-o", direct + ".again", "--emit=obj"] + obj_flags)
     if d1.returncode != 0:
         return fail(f"{name}: --emit=obj: exit {d1.returncode}: {d1.stderr.strip()[:300]}")
     if d2.returncode != 0 or open(direct, "rb").read() != open(direct + ".again", "rb").read():

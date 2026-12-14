@@ -54,7 +54,7 @@ def Item.zeroSize : Item A → Bool
   | .kraken (.word n _) => n == 0
   | .kraken (.instr _) => false
   | .zero n => n == 0
-  | .align k => k == 0
+  | .align k _ => k == 0
 
 /-- The item is an instruction satisfying `isPad`. -/
 def Item.isPad (isPad : A.Instr → Bool) : Item A → Bool

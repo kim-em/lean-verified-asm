@@ -31,6 +31,37 @@
 
 ## Available
 
+- **Printing options for byte-exact comparison with compiler output** (branch `printopts-40`,
+  issue kim-em/lean-verified-asm#40; `docs/ASM.md`, "Printing" and "Alignment with the
+  assembler's fill"):
+  - **Declarations at first use:** `PrintOptions.declsAtUse` (`Interface.print c opts`,
+    `emit`/`emitJson`'s `opts`, the CLI's `--decls-at-use`) prints each symbol's
+    `.globl`/`.weak`/`.local`, visibility and `.type` immediately before the first item that
+    mentions it, so `as` creates the symbols where a compiler's output does (section symbols,
+    untyped locals and `_GLOBAL_OFFSET_TABLE_` take the same indices); the rest follow the
+    sections; `.size`/`.comm` stay at the end. The default output is unchanged. Every symbol's
+    attributes, the sections and the relocations are the same: `tests/json/run.py` compares
+    (`compare.py`) the object of every fixture and generated program printed with and without
+    it, and the data oracle checks its `u-…` programs (fixtures and a quarter of the random
+    programs, with the option) and `a…` programs against the same model. The direct object
+    keeps the default order; `--decls-at-use --emit=obj` is refused (exit 1).
+  - **Alignment with the assembler's fill:** `Item.align k .assembler` (`AlignFill`; the
+    default argument `.explicit` is the old item, so `Item.align k` is unchanged), printed
+    `.p2align k` with no fill in every section; JSON `{"alignAssemblerFill": k}` (codec,
+    schema, round-trip theorem, fixtures `valid/align_fill.json`, `invalid/align_fill_negative.json`,
+    json-gen's `align-fill`). Same size as the explicit form, so the layout, checker, landing
+    pads and peephole pass treat it alike. The object writer emits GNU `as` 2.46's fill
+    (`X86Asm.Elf.asCodeFill`), characterised as a black box: the 1- to 11-byte no-ops (the
+    SDM's nine, then `66 2e 0f 1f 84 …` and `66 66 2e 0f 1f 84 …`), `m mod 11` bytes first and
+    then 11-byte ones, a leading `90` when data rather than an instruction was emitted last in
+    the section, and above 87 bytes a `jmp` over the rest (`eb` up to 129, else `e9`). 2.41
+    differs above 11 bytes (11-byte no-ops first), so the binutils-dependent tests of these
+    paddings check bytes only with 2.46: `tests/elf/asfill.sh` (new CI step; every padding
+    below 512 at every alignment to `2^9`, a sample to `2^16 - 1`, after instructions, data
+    and neutral items: 2330 code sections byte-identical to 2.46's; sizes only with 2.41), the
+    data oracle's `a…` programs (skipped with an older `as`), and the CLI fixtures (paddings of
+    at most 11 bytes, the same in both). No maximum skip.
+
 - **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
   milestone-13 plan, on top of 13.2):
   - **Moved to `VerifiedAsm`:** `VerifiedAsm.Program.CodeModel` (`RefKind`, `TlsModel`,

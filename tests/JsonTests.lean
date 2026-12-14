@@ -155,7 +155,8 @@ def coverage (is : List Instr) : X86Asm.Program where
         .cfi (.defCfa 7 8), .cfi (.defCfaRegister 6), .cfi (.defCfaOffset (-16)),
         .cfi (.offset 3 (-24)), .cfi (.restore 3), .cfi .rememberState, .cfi .restoreState] ++
         is.map Item.instr ++ [.cfi .endproc, .label ".Lend"] },
-    { name := .custom "my sec" { write := true, exec := true }, items := [Item.zero 0, Item.align 0] },
+    { name := .custom "my sec" { write := true, exec := true },
+      items := [Item.zero 0, Item.align 0, Item.align 3 .assembler] },
     { name := .rodata, items := [.label "data", Item.bytes ⟨#[0, 1, 127, 128, 255]⟩,
         .kraken (.word 8 (.add (.label "f") (.int64 (-1)))),
         Item.symModified 4 .got "ext" 4, Item.symModified 8 .dtpoff "tls" 0,
@@ -167,6 +168,27 @@ def coverage (is : List Instr) : X86Asm.Program where
     { name := "c", binding := .weak, visibility := .internal, definition := some (.common 3 1) },
     { name := "tls", type := .tlsObject }, { name := "ext", visibility := .protected } ]
   files := ["a.c", "dir/b \"q\".h"]
+
+/-- Alignments with the assembler's fill (`Item.align k .assembler`) in code, after an
+instruction and after data, and in data and `.bss`. The code paddings are at most 11 bytes
+(and 12 after data), where GNU `as` 2.41 chooses the same no-ops as 2.46, whose fill the object
+writer follows, so the CLI fixtures can compare the direct object with either. -/
+def alignFillProgram : X86Asm.Program where
+  sections := [
+    { name := .text, items := [Item.align 4 .assembler, .label "f", Item.instr (reg .W64 .ret),
+        .label ".Lend_f", Item.align 3 .assembler, .label "g", Item.instr (reg .W64 .ret),
+        .label ".Lend_g", Item.zero 2, Item.align 4 .assembler, .label "h",
+        Item.instr (reg .W64 .ret), Item.align 0 .assembler, .label ".Lend_h"] },
+    { name := .data, items := [Item.zero 1, Item.align 3 .assembler, .label "d",
+        Item.bytes ⟨#[1, 2, 3, 4, 5, 6, 7, 8]⟩] },
+    { name := .bss, items := [Item.zero 1, Item.align 4 .assembler, .label "b", Item.zero 16] } ]
+  symbols := [
+    { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lend_f") 4) },
+    { name := "g", type := .function, definition := some (.atLabel (.untilLabel ".Lend_g") 3) },
+    { name := "h", binding := .local, type := .function,
+      definition := some (.atLabel (.untilLabel ".Lend_h") 4) },
+    { name := "d", type := .object, definition := some (.atLabel (.bytes 8) 3) },
+    { name := "b", type := .object, definition := some (.atLabel (.bytes 16) 4) } ]
 
 /-! ## Samples -/
 
@@ -213,7 +235,8 @@ def samples : List Sample :=
        { name := s!"switch-{cmName cm}-{cetName cet}-nocet", program := switchProgram form cet switches,
          flags := cmFlag cm, checks := true },
        { name := s!"pool-{cmName cm}-{cetName cet}", program := poolProgram (cet != .off) loads,
-         flags := cmFlag cm ++ cetFlag, checks := true }])
+         flags := cmFlag cm ++ cetFlag, checks := true }]) ++
+  [{ name := "align-fill", program := alignFillProgram, checks := true }]
 
 /-- The target a sample's flags describe. -/
 def targetOf (flags : List String) : Target :=

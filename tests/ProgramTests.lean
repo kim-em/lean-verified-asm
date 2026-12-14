@@ -135,6 +135,56 @@ def sample : X86Asm.Program where
    "\t.section .note.gnu.property,\"a\",@note\n\t.p2align 3\n\t.long 4\n\t.long 16\n\t.long 5\n" ++
    "\t.ascii \"GNU\\000\"\n\t.long 0xc0000002\n\t.long 4\n\t.long 1\n\t.long 0\n")
 
+/-! ## Printing options -/
+
+-- `declsAtUse`: each symbol's declarations just before the first item mentioning it (a label,
+-- an instruction or a data word), the others (`c`, `g`, `ext`, `i`: commons and imports nothing
+-- mentions) after the sections; `.size` and `.comm` stay at the end.
+#guard (sample.print { declsAtUse := true }) ==
+  "\t.file 1 \"a\\\"b.c\"\n" ++
+  "\t.section .text,\"ax\",@progbits\n\t.p2align 1, 0x90\n\t.p2alignw 2, 0x9066\n\t.p2alignl 4, 0x00401f0f\n" ++
+  "\t.globl main\n\t.type main, @function\nmain:\n\tret\n.L0_0:\n" ++
+  "\t.section .data,\"aw\",@progbits\n\t.p2align 3,0\n" ++
+  "\t.weak \"x y\"\n\t.hidden \"x y\"\n\t.type \"x y\", @object\n\"x y\":\n\t.quad main+0\n" ++
+  "\t.section .tbss,\"awT\",@nobits\n\t.type t, @tls_object\nt:\n\t.zero 4\n" ++
+  "\t.local c\n\t.type c, @object\n" ++
+  "\t.globl g\n\t.protected g\n\t.type g, @object\n" ++
+  "\t.globl ext\n" ++
+  "\t.globl i\n\t.internal i\n" ++
+  "\t.size main, .L0_0-main\n\t.size \"x y\", 8\n\t.size t, 4\n\t.comm c, 8, 8\n\t.comm g, 4, 4\n" ++
+  "\t.section .note.GNU-stack,\"\",@progbits\n"
+
+-- A reference before the definition: the declarations go before the reference (so they
+-- precede every use), once.
+def callFirst : X86Asm.Program where
+  sections := [{ name := .text, items := [Item.instr (.regular .W64 .W64
+    (.call (.rel (.sub (.label "f") .after_current_instruction)) false) false),
+    .label "f", ret, .label ".Le"] }]
+  symbols := [{ name := "f", visibility := .hidden, type := .function,
+                 definition := some (.atLabel (.untilLabel ".Le")) }]
+
+#guard callFirst.check == []
+#guard callFirst.print { declsAtUse := true } ==
+  "\t.section .text,\"ax\",@progbits\n\t.globl f\n\t.hidden f\n\t.type f, @function\n" ++
+  "\tcall f\nf:\n\tret\n.Le:\n\t.size f, .Le-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
+
+def fills : X86Asm.Program where
+  sections := [
+    { name := .text, items := [Item.align 4 .assembler, Item.align 0 .assembler, Item.align 4] },
+    { name := .data, items := [Item.align 3 .assembler, Item.align 3] },
+    { name := .bss, items := [Item.align 5 .assembler, Item.align 5] }]
+  symbols := []
+
+-- The assembler's fill: `.p2align k` with no fill, in code, data and `@nobits` sections alike
+-- (`.p2align 0` too); the explicit fill is unchanged.
+#guard fills.check == []
+#guard fills.print ==
+  "\t.section .text,\"ax\",@progbits\n\t.p2align 4\n\t.p2align 0\n" ++
+  "\t.p2align 1, 0x90\n\t.p2alignw 2, 0x9066\n\t.p2alignl 4, 0x00401f0f\n" ++
+  "\t.section .data,\"aw\",@progbits\n\t.p2align 3\n\t.p2align 3,0\n" ++
+  "\t.section .bss,\"aw\",@nobits\n\t.p2align 5\n\t.p2align 5\n" ++
+  "\t.section .note.GNU-stack,\"\",@progbits\n"
+
 /-! ## Checker -/
 
 def kinds (secs : List Section) (syms : List Symbol) (files : List String := []) :

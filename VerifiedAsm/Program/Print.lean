@@ -5,6 +5,8 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import VerifiedAsm.Program.Names
+public import Std.Data.HashMap.Basic
+public import Std.Data.HashSet.Basic
 
 /-!
 # Printing programs as GNU `as` source
@@ -28,6 +30,13 @@ The output has this shape, in this order:
 6. with `cet`, the architecture's CET note (for x86-64, a `.note.gnu.property` note declaring
    IBT, and SHSTK when `shstk`).
 
+With `PrintOptions.declsAtUse`, step 2 is spread over the sections instead: each symbol's
+declarations are printed immediately before the first item that mentions it (its label, or an
+instruction or data word referring to it), as compilers place them, and those of symbols no item
+mentions are printed after the sections, before step 4, in symbol-table order. GNU `as` creates
+symbols in source order, so this moves symbols relative to the section symbols in its symbol
+table; every declaration still precedes every use, so each symbol's attributes are the same.
+
 The printer does not check the program; it is faithful on programs `Program.check` accepts.
 -/
 
@@ -44,6 +53,11 @@ structure PrintOptions where
   /-- With `cet`, declare shadow-stack compatibility (SHSTK) in the note too. `print` in
   `X86Asm.Interface` sets it exactly when `Hardening.shstkCompatible` holds. -/
   shstk : Bool := false
+  /-- Print each symbol's declarations (`.globl`, `.hidden`, `.type`, …) immediately before the
+  first item that mentions it, instead of all before the first section (see the module
+  documentation). The symbols' attributes are the same either way; only their order in `as`'s
+  symbol table differs. -/
+  declsAtUse : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 namespace Print
@@ -131,8 +145,10 @@ def item {A : Arch} (s : SectionName) : Item A → List String
   | .zero n => [s!"\t.zero {n}"]
   -- In code sections the architecture pads with no-ops; in `@nobits` sections there is nothing
   -- to fill.
-  | .align k => if s.isCode then (A.printCodeAlign k).map ("\t" ++ ·)
+  | .align k .explicit => if s.isCode then (A.printCodeAlign k).map ("\t" ++ ·)
       else [if s.isNobits then s!"\t.p2align {k}" else s!"\t.p2align {k},0"]
+  -- The assembler chooses the fill: its own no-ops in code, zeros elsewhere.
+  | .align k .assembler => [s!"\t.p2align {k}"]
   | .loc f l c => [s!"\t.loc {f} {l} {c}"]
   | .cfi c => [cfi c]
 
@@ -172,12 +188,48 @@ def symbolDefs (s : Symbol) : List String :=
   | some (.atLabel (.untilLabel e) _) => [s!"\t.size {n}, {quote e}-{n}"]
   | some (.common size align) => [s!"\t.comm {n}, {size}, {align}"]
 
+/-- The names an item mentions, in order: the label it defines, or the names an instruction or
+a data word refers to (`Arch.instrRefs`, the labels of `Arch.wordShape`). -/
+def mentions {A : Arch} : Item A → List Kraken.Label
+  | .kraken (.label l) => [l]
+  | .kraken (.instr i) => A.instrRefs i
+  | .kraken (.word n e) => match A.wordShape n e with
+    | some (.abs l _) | some (.pcRel l _) | some (.modified _ _ l _) => [l]
+    | some (.diff a b) => [a, b]
+    | some (.constant _) | none => []
+  | _ => []
+
+/-- The sections with each symbol's declarations immediately before the first item mentioning
+it, followed by the declarations of the symbols no item mentions, in symbol-table order
+(`PrintOptions.declsAtUse`). -/
+def sectionsDeclsAtUse {A : Arch} (p : Program A) : List String := Id.run do
+  let table : Std.HashMap Kraken.Label Symbol :=
+    p.symbols.foldl (fun m s => if m.contains s.name then m else m.insert s.name s) {}
+  let mut done : Std.HashSet Kraken.Label := {}
+  let mut out : Array String := #[]
+  for s in p.sections do
+    out := out.push (sectionDirective s.name)
+    for it in s.items do
+      for l in mentions it do
+        if !done.contains l then
+          if let some sym := table[l]? then
+            out := out ++ (symbolDecls sym).toArray
+            done := done.insert l
+      out := out ++ (item s.name it).toArray
+  for sym in p.symbols do
+    if !done.contains sym.name then
+      out := out ++ (symbolDecls sym).toArray
+      done := done.insert sym.name
+  return out.toList
+
 end Print
 
 /-- The program as GNU `as` AT&T source (see the module documentation for the layout). -/
 def Program.print {A : Arch} (p : Program A) (opts : PrintOptions := {}) : String :=
   let files := p.files.zipIdx.map fun (f, i) => s!"\t.file {i + 1} {Print.stringLit f.toUTF8.toList}"
-  let lines := files ++ p.symbols.flatMap Print.symbolDecls ++ p.sections.flatMap Print.section ++
+  let body := if opts.declsAtUse then Print.sectionsDeclsAtUse p
+    else p.symbols.flatMap Print.symbolDecls ++ p.sections.flatMap Print.section
+  let lines := files ++ body ++
     p.symbols.flatMap Print.symbolDefs ++ ["\t.section .note.GNU-stack,\"\",@progbits"] ++
     (if opts.cet then A.cetNote opts.shstk else [])
   String.join (lines.map (· ++ "\n"))

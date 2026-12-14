@@ -60,7 +60,7 @@ structure Arch where
   wordShape : Nat → Const → Option WordShape  -- what a data word is (none: unsupported)
   printInstr : Instr → String
   printWord : Nat → Const → String          -- `.long e`, …
-  printCodeAlign : Nat → List String        -- align code, padding with no-ops only (no jumps)
+  printCodeAlign : Nat → List String        -- align code, padding with no-ops only (no jumps; `AlignFill.explicit`)
   cfiOffsetAlign : Nat                      -- CFI offsets `as` factors are multiples of this
   cetNote : List String                     -- the control-flow-protection note (`--cet`)
 ```
@@ -126,7 +126,7 @@ thread-local objects.
 inductive Item (A : Arch) where
   | kraken (d : Kraken.Directive A.Instr A.Const)  -- .instr, .label, .byteArray, .word
   | zero (n : Nat)
-  | align (log2 : Nat)
+  | align (log2 : Nat) (fill : AlignFill := .explicit)   -- AlignFill: explicit | assembler
   | loc (file line column : Nat)
   | cfi (c : CfiDirective)
 ```
@@ -138,9 +138,40 @@ inductive Item (A : Arch) where
 | `kraken (.byteArray b)` | the bytes of `b`, exactly | `.ascii "…"` lines (64 bytes each) when at least half the bytes are printable ASCII, else `.byte 0x..` lines (16 each) |
 | `kraken (.word n e)` | an `n`-byte data word with value `e` (1, 2, 4 or 8 bytes) | `Arch.printWord`: `.byte`/`.short`/`.long`/`.quad e` |
 | `zero n` | `n` zero bytes | `.zero n` (nothing for `n = 0`) |
-| `align k` | pad to a multiple of `2^k` | in code, `Arch.printCodeAlign k` (x86-64: `.p2align 1, 0x90`, `.p2alignw 2, 0x9066`, `.p2alignl k, 0x00401f0f`, as far as `k` needs: at most one `nop`, at most one `xchg %ax, %ax`, then 4-byte `nopl 0(%rax)`; never `as`'s own fill, which jumps over large paddings); `.p2align k` in `@nobits` sections; `.p2align k,0` elsewhere |
+| `align k` (`align k .explicit`) | pad to a multiple of `2^k` | in code, `Arch.printCodeAlign k` (x86-64: `.p2align 1, 0x90`, `.p2alignw 2, 0x9066`, `.p2alignl k, 0x00401f0f`, as far as `k` needs: at most one `nop`, at most one `xchg %ax, %ax`, then 4-byte `nopl 0(%rax)`; never `as`'s own fill, which jumps over large paddings); `.p2align k` in `@nobits` sections; `.p2align k,0` elsewhere |
+| `align k .assembler` | pad to a multiple of `2^k`, with the fill the assembler chooses | `.p2align k` in every section (`.p2align 0` included): in code GNU `as` pads with its own multi-byte no-ops, starting with a `jmp` over the rest for large paddings (see "Alignment with the assembler's fill" below); zeros elsewhere |
 | `loc f l c` | the following instructions come from line `l`, column `c` of file `f` | `.loc f l c` |
 | `cfi c` | a call-frame directive | `.cfi_*` |
+
+**Alignment with the assembler's fill.** `AlignFill` says who chooses the padding's bytes;
+the padding's size is the same either way (from the offset to the next multiple of `2^k`), so
+the layout, its bounds and theorems, the checker (`alignTooLarge`, symbol alignment, mergeable
+sections, `jrcxz` spans), the landing-pad rule (only `align 0` is transparent) and the
+peephole pass (alignment ends a chunk) treat both forms alike. Use `.assembler` to get the
+padding a compiler driving `as` gets between functions; the object writer reproduces it. It
+was characterised as a black box against GNU `as` 2.46 (the CI runner's), for every padding
+below 512 at every alignment up to `2^9` and a sample up to `2^16 - 1`
+(`tests/elf/asfill.sh`, `X86Asm.Elf.asCodeFill`):
+
+* The `n`-byte no-ops it uses, `1 ≤ n ≤ 11`: `90`, `66 90`, `0f 1f 00`, `0f 1f 40 00`,
+  `0f 1f 44 00 00`, `66 0f 1f 44 00 00`, `0f 1f 80 00 00 00 00`, `0f 1f 84 00 00 00 00 00`,
+  `66 0f 1f 84 00 00 00 00 00`, `66 2e 0f 1f 84 00 00 00 00 00`,
+  `66 66 2e 0f 1f 84 00 00 00 00 00`.
+* `m` bytes of no-ops are the `m mod 11`-byte one (if any) followed by `m div 11` 11-byte ones.
+* When the last directive in the section (in any earlier entry of it) that emitted anything
+  was data (`.byte`, `.ascii`, `.zero`, `.long`, … — even an empty one, which the printer never
+  writes) rather than an instruction, the fill starts with a 1-byte `90`. Labels, `.loc`, CFI,
+  section switches and alignments (either fill) do not change this.
+* Of what is left, `m` bytes: `m ≤ 87`, just the no-ops; `88 ≤ m ≤ 129`, `eb m-2` and `m - 2`
+  bytes of no-ops; `m ≥ 130`, `e9` with `m - 5` as a 32-bit displacement and `m - 5` bytes of
+  no-ops. So paddings of 88 bytes (89 after data) or more begin with a jump over the rest.
+* In data sections the padding is zeros, and in `@nobits` sections nothing.
+
+Other `as` versions choose differently: 2.41 puts the 11-byte no-ops first (paddings up to 11
+bytes, and 12 after data, are the same), so an object assembled by another version can differ
+from the direct object in these padding bytes only. The choice also depends on `as`'s tuning
+options (`-mtune`); the table is for the default. A maximum skip (`.p2align k,,max`) is not
+supported.
 
 **String escaping.** Inside `.ascii` (and `.file`) strings, printable ASCII (0x20–0x7e) is
 written as itself except `"` → `\"` and `\` → `\\`; every other byte is a three-digit octal
@@ -265,7 +296,9 @@ preemptible under every code model.
 
 ```lean
 structure PrintOptions where
-  cet : Bool := false     -- --cet: emit Arch.cetNote
+  cet : Bool := false          -- --cet: emit Arch.cetNote
+  shstk : Bool := false        -- with cet: declare SHSTK too
+  declsAtUse : Bool := false   -- --decls-at-use: declarations where each symbol is first mentioned
 
 def VerifiedAsm.Program.print {A : Arch} (p : VerifiedAsm.Program A) (opts : PrintOptions := {}) : String
 ```
@@ -273,7 +306,7 @@ def VerifiedAsm.Program.print {A : Arch} (p : VerifiedAsm.Program A) (opts : Pri
 The output is, in order:
 
 1. `.file n "name"` for each entry of `files`;
-2. symbol declarations (see *Symbols*);
+2. symbol declarations (see *Symbols*), in symbol-table order (but see `declsAtUse` below);
 3. each section fragment: its `.section` directive, then its items;
 4. `.size` and `.comm` directives;
 5. `.section .note.GNU-stack,"",@progbits`, always, so the stack is never executable by
@@ -282,6 +315,24 @@ The output is, in order:
    aligned) holding one `NT_GNU_PROPERTY_TYPE_0` note owned by `GNU` with the property
    `GNU_PROPERTY_X86_FEATURE_1_AND` (`0xc0000002`, 4 bytes, padded to 8) whose value is IBT
    (bit 0), plus SHSTK (bit 1) when `PrintOptions.shstk`.
+
+**Declarations at first use** (`declsAtUse`, the CLI's `--decls-at-use`). Step 2 is spread
+over the sections: each symbol's declarations (`.globl`/`.weak`/`.local`, the visibility and
+`.type`) are printed immediately before the first item that mentions it: its label, or an
+instruction or data word referring to it (`Arch.instrRefs`, `Arch.wordShape`). The
+declarations of symbols no item mentions (commons and imports nothing refers to, …) follow the
+sections, in symbol-table order, before the `.size` and `.comm` directives, which stay where
+they are. GNU `as` creates symbols in source order, so with the declarations up front every
+symbol is created before any section symbol; at first use they come where a compiler declares
+them, and section symbols, untyped local symbols and `_GLOBAL_OFFSET_TABLE_` take the indices
+they have in a compiler's object. Every declaration still precedes every use, so each
+symbol's attributes (value, size, type, binding, visibility, section) and every section and
+relocation are the same; only the symbol table's order may differ. `tests/json/run.py` checks
+this on every fixture and generated program (the object of the source printed with
+`--decls-at-use` against the default one, through `tests/elf/compare.py`, which counts the
+named symbols as a multiset), and the data oracle on its `u-…` and `a…` programs (the same
+model, symbol by symbol). The direct object (`--emit=obj`) keeps the symbol order of the
+default source; the CLI refuses `--decls-at-use` with `--emit=obj` (exit 1).
 
 `Interface.print` sets `shstk` exactly when the shadow-stack check finds every function
 compatible (`Hardening.shstkCompatible`, see "Hardening"). Some `as` builds also add their own
@@ -537,8 +588,9 @@ the same except where noted; both were probed as black boxes):
 * `addr32 nop` is two bytes; `lea %fs:8(%rax), %rax` warns that the override is ineffectual;
   `notrack` with `%fs`/`%gs` is "same type of prefix used twice".
 
-* `.p2align k` in code fills with multi-byte no-ops, but for paddings of about 89 bytes or more
-  it starts with a short `jmp` over the rest; an explicit `0x90` fill changes nothing. Literal
+* `.p2align k` in code fills with multi-byte no-ops, but for paddings of 88 bytes or more (89
+  after data) it starts with a `jmp` over the rest (see "Alignment with the assembler's fill"
+  for 2.46's exact choice); an explicit `0x90` fill changes nothing. Literal
   `.p2alignw`/`.p2alignl` fills are copied as given (and the padding must be a multiple of
   their size), hence the three-step code alignment.
 
@@ -2399,6 +2451,7 @@ Each item is an object with exactly one field, naming its kind:
 | `{"bytes": [0, 255, …]}` | `kraken (.byteArray b)` |
 | `{"word": {"size": n, "value": const}}` | `kraken (.word n e)` |
 | `{"zero": n}`, `{"align": k}` | `zero n`, `align k` (`2^k` bytes) |
+| `{"alignAssemblerFill": k}` | `align k .assembler` (the assembler chooses the fill) |
 | `{"loc": {"file": f, "line": l, "column": c}}` | `loc f l c` (`column` defaults to 0) |
 | `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has) |
 | `{"int": {"size": n, "value": v}}` | `Item.int n v` (`v` must fit; 1, 2, 4 or 8 bytes) |
@@ -2593,7 +2646,7 @@ name), line and column of the last `.loc` before it.
 
 ```
 lean-verified-asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
-            [--stack-protector] [--peephole] [--emit=asm|obj]
+            [--stack-protector] [--peephole] [--emit=asm|obj] [--decls-at-use]
 ```
 
 reads a JSON program, checks it for the target the options describe (`check`), and writes the
@@ -2603,7 +2656,9 @@ Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`), `cx16`, `adx
 `adox`), `bmi2` (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`) and `fma` (the FMA3 scalar forms,
 `vfmadd231sd` and the like; see "Fused multiply-add"). `--peephole`
 runs the peephole pass ("The peephole pass") on the checked program, before either output;
-`--emit=asm` is the default. Under `--stack-protector` a `ret` without
+`--emit=asm` is the default. `--decls-at-use` prints each symbol's declarations where it is
+first mentioned (`PrintOptions.declsAtUse`, see "Printing"); it is a printing option, and is
+refused with `--emit=obj` (exit 1). Under `--stack-protector` a `ret` without
 the canary check is a checker error (exit 4).
 The CLI's target has no `landingPads`; under `--cet` the address-taken code labels must be
 landing pads (see "CET landing pads").
@@ -2679,8 +2734,9 @@ The rules below were observed with `as` 2.41 as a black box, and the writer foll
   the GNU property note under `cet`, the debug sections, `.eh_frame`, `.symtab`, `.strtab` and
   `.shstrtab`. Flags, types and entry sizes are as in the section's directive (TLS sections
   included). A section's alignment is its largest alignment item. Code alignment pads with
-  the printer's no-op fill, and other sections pad with zeros. Local commons are allocated at
-  the end of `.bss`.
+  the printer's no-op fill, or, for `align k .assembler`, with GNU `as` 2.46's own fill
+  (`asCodeFill`, observed with 2.46; see "Alignment with the assembler's fill"), and other
+  sections pad with zeros. Local commons are allocated at the end of `.bss`.
 - **Branch sizes.** Some branches are relaxable: a `jmp` to `label + k`, or a `jcc` to a label,
   where the label is defined in the same section and is not weak. They start short and
   become near when their displacement does not fit. Each round walks the branches in order,
@@ -2842,6 +2898,17 @@ its cases, it fails unless representative cases at both address sizes pass `chec
 the expected answer from the writer, and unless, at each address size and for each form, at
 least 150 cases pass `check` and the writer accepts at least 80. 64-bit mode has no 16-bit
 address size, so the sweep has none.
+
+`tests/elf/asfill.sh` (CI) checks the assembler's fill (`align k .assembler`) against `as`.
+`tests/AsFillSweep.lean` writes one program with a code section per case: every padding at
+every alignment `2^1` to `2^9` and a sample (around the 87/88 and 129/130 thresholds, and
+`2^k - 1`) at `2^10` to `2^16`, each after an instruction and after data; the items that must
+not change which came last (a label, `.loc`, CFI, `.p2align 0` of either fill, empty data, an
+explicit-fill alignment) between data or an instruction and the alignment; a section left and
+entered again after the other kind in another section; and alignments in `.data` and `.bss`.
+With `as` 2.46 or later every section must be byte-identical to `as`'s and the objects equal
+(`compare.py`); with an older `as`, which chooses other no-ops, only the section sizes are
+compared. It fails if the program has fewer than 2000 code sections.
 
 Each generator writes every test program as `BASE.s` and a direct `BASE.lxa.o`
 (`tests/ElfOut.lean`). The harnesses source `tests/elf/lib.sh`. Under `LXA_EMIT=obj` they

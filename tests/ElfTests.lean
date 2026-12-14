@@ -511,6 +511,19 @@ def cfiAlign0 : X86Asm.Program where
   [0] ++ "/root.c".toUTF8.toList ++ [0, 0, 0, 0]
 -- Code padding is linear in its length (64 KiB here).
 #guard (codePad 1 16).length == 65535 && (codePad 1 16).take 3 == [0x90, 0x66, 0x90]
+-- The assembler's fill (GNU `as` 2.46, observed; `tests/elf/asfill.sh` checks every length
+-- against `as`): its length, the 12-byte form (the 1-byte no-op, then the 11-byte one), the
+-- leading `90` after data, and the jumps over more than 87 bytes.
+#guard (List.range 700 ++ [4095, 40000, 65535]).all fun n =>
+  (asCodeFill n false).length == n && (asCodeFill n true).length == n
+#guard asCodeFill 12 false == [0x90, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0]
+#guard asCodeFill 3 true == [0x90, 0x66, 0x90]
+#guard (asCodeFill 87 false).take 2 == [0x66, 0x2e]
+#guard (asCodeFill 88 false).take 2 == [0xeb, 86]
+#guard (asCodeFill 89 true).take 3 == [0x90, 0xeb, 86]
+#guard (asCodeFill 129 false).take 2 == [0xeb, 127]
+#guard (asCodeFill 130 false).take 5 == [0xe9, 125, 0, 0, 0]
+#guard (asCodeFill 65535 false).take 5 == [0xe9, 0xfa, 0xff, 0, 0]
 
 /-! ## Run-time checks (`lake test`) -/
 

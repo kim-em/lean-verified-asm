@@ -136,6 +136,12 @@ jobs:
         # length differs.
         run: tests/elf/dispsweep.sh
 
+      - name: Assembler-fill sweep
+        # `.p2align k` with no fill (`Item.align k .assembler`) at every padding below 512 and a
+        # sample up to 2^16 - 1, after instructions and after data: the object writer's fill must
+        # be `as`'s byte for byte (sizes only with an `as` older than 2.46).
+        run: tests/elf/asfill.sh
+
       - name: Direct ELF output (quick)
         # The harnesses above again, linking and running the objects `encodeObject` writes
         # (LXA_EMIT=obj), each comparing every direct object with `as`'s (tests/elf/compare.py).

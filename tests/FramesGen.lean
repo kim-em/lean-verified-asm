@@ -517,7 +517,7 @@ def splitFunctions (names : List String) (items : List Item) : List (List Item) 
     | it :: rest => match names, it with
       | n :: ns, .kraken (.label l) =>
         if l == s!".Lend_{n}" then
-          go ns #[] (out.push (match cur.toList with | Item.align _ :: fn => fn | fn => fn)) rest
+          go ns #[] (out.push (match cur.toList with | Item.align .. :: fn => fn | fn => fn)) rest
         else go names (cur.push it) out rest
       | _, _ => go names (cur.push it) out rest
   go names #[] #[] items

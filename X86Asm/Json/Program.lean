@@ -110,7 +110,8 @@ def encItem : Item → Json
   | .kraken (.byteArray b) => obj [("bytes", encBytes b)]
   | .kraken (.word n e) => obj [("word", obj [("size", nat n), ("value", encConst e)])]
   | .zero n => obj [("zero", nat n)]
-  | .align k => obj [("align", nat k)]
+  | .align k .explicit => obj [("align", nat k)]
+  | .align k .assembler => obj [("alignAssemblerFill", nat k)]
   | .loc f l c => obj [("loc", obj [("file", nat f), ("line", nat l), ("column", nat c)])]
   | .cfi c => obj [("cfi", encCfi c)]
 
@@ -181,8 +182,8 @@ def decSized {α} (dec : Json → Except String α) (j : Json) : Except String (
 
 /-- The item kinds, in the order `decItem` tries them. -/
 def itemKinds : List String :=
-  ["instr", "label", "bytes", "word", "zero", "align", "loc", "cfi", "int", "float32", "float64",
-   "string", "cstring"]
+  ["instr", "label", "bytes", "word", "zero", "align", "alignAssemblerFill", "loc", "cfi", "int",
+   "float32", "float64", "string", "cstring"]
 
 /-- The one field of an item object, naming its kind. -/
 def itemKind (j : Json) : Except String (String × Json) :=
@@ -202,6 +203,7 @@ def decItem (j : Json) : Except String Item := do
     return .kraken (.word n e)
   | "zero" => return .zero (← getNat v)
   | "align" => return .align (← getNat v)
+  | "alignAssemblerFill" => return .align (← getNat v) .assembler
   | "loc" => do
     checkKeys v ["file", "line", "column"]
     return .loc (← fieldAs v "file" getNat) (← fieldAs v "line" getNat)

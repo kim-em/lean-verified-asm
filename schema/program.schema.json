@@ -8358,6 +8358,18 @@
         {
           "type": "object",
           "properties": {
+            "alignAssemblerFill": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "alignAssemblerFill"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "loc": {
               "type": "object",
               "properties": {

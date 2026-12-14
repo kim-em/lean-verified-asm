@@ -12,8 +12,11 @@ Parsing of the `lean-verified-asm` command line:
 
 ```
 lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
-            [--stack-protector] [--peephole] [--emit=asm|obj]
+            [--stack-protector] [--peephole] [--emit=asm|obj] [--decls-at-use]
 ```
+
+`--decls-at-use` prints each symbol's declarations where it is first mentioned
+(`PrintOptions.declsAtUse`); it is a printing option, so it is refused with `--emit=obj`.
 
 The parser is total and pure, so it is tested directly (see `tests/`). The code model is the
 program layer's `VerifiedAsm.CodeModel`; `Main.lean` turns the options into a `Target`.
@@ -39,12 +42,15 @@ structure Options where
   stackProtector : Bool := false
   peephole : Bool := false
   emit : Emit := .asm
+  /-- `--decls-at-use` (`PrintOptions.declsAtUse`). -/
+  declsAtUse : Bool := false
   deriving Repr, Inhabited
 
 /-- The usage text. -/
 def usage : String :=
   "usage: lean-verified-asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...]\n" ++
   "                   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]\n" ++
+  "                   [--decls-at-use]\n" ++
   "features: popcnt, lzcnt (abm), bmi1, cx16, adx, bmi2, fma"
 
 /-- Accumulator for `parse`. -/
@@ -57,6 +63,7 @@ private structure Acc where
   stackProtector : Bool := false
   peephole : Bool := false
   emit : Emit := .asm
+  declsAtUse : Bool := false
 
 private def parseFeatures (s : String) : Except String (List Feature) :=
   (s.splitOn ",").filter (· ≠ "") |>.mapM fun f =>
@@ -84,6 +91,7 @@ private def go : List String → Acc → Except String Acc
   | "--peephole" :: rest, acc => go rest { acc with peephole := true }
   | "--emit=asm" :: rest, acc => go rest { acc with emit := .asm }
   | "--emit=obj" :: rest, acc => go rest { acc with emit := .obj }
+  | "--decls-at-use" :: rest, acc => go rest { acc with declsAtUse := true }
   | arg :: rest, acc =>
     if arg.startsWith "--features=" then do
       let fs ← parseFeatures (arg.drop "--features=".length).toString
@@ -102,8 +110,10 @@ def parse (args : List String) : Except String Options := do
   let acc ← go args {}
   let some input := acc.input | .error "no input file"
   let some output := acc.output | .error "no output file (-o)"
+  if acc.declsAtUse && acc.emit == .obj then
+    .error "--decls-at-use is a printing option; it does not apply to --emit=obj"
   return { input, output, codeModel := acc.codeModel.getD .nonPic, features := acc.features,
            cet := acc.cet, stackProtector := acc.stackProtector, peephole := acc.peephole,
-           emit := acc.emit }
+           emit := acc.emit, declsAtUse := acc.declsAtUse }
 
 end X86Asm.Cli

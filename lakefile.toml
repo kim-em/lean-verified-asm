@@ -208,3 +208,8 @@ srcDir = "tests"
 name = "disp-sweep"
 root = "DispSweep"
 srcDir = "tests"
+
+[[lean_exe]]
+name = "asfill-sweep"
+root = "AsFillSweep"
+srcDir = "tests"
