@@ -78,17 +78,27 @@
     semantics (every `X86Float` module but the binary formats, the decoding of encodings and
     the C literal grammar and parser); `X86Asm` and `AArch64Asm` don't import each other; no
     module of `VerifiedAsm`, `X86Asm` or `AArch64Asm` declares a name in another one's
-    namespace. Imports are read with Lean's header parser and declarations are the built
-    modules' elaborated names (`scripts/Layering.lean`), so `module -- comment`, several imports
-    on a line, `namespace «VerifiedAsm»` or `_root_.VerifiedAsm.f` on its own line don't hide a
-    violation, and comments don't fake one; self-tests of each such case run first.
+    namespace. The check reads the built modules (`scripts/Layering.lean`): the import graph
+    recorded in the `.olean` headers, walked on Lean names (breadth-first, so a reported chain
+    is a shortest one), and the elaborated declaration names, of every module of each library
+    (`git ls-files -z`, its root file included). So `module -- comment`, several imports on a
+    line, module names such as `«with space»`, `«with-dash»` or `α`, `namespace «VerifiedAsm»`,
+    `_root_.VerifiedAsm.f` on its own line or a `run_cmd addDecl` don't hide a violation, and
+    comments and files nothing imports don't fake one. Only Lean's realizations for another
+    library's declarations are exempt: reserved names (`f.eq_1`, `f.match_1.splitter`, …)
+    without a source range whose parent is that library's source declaration (or a matcher or
+    compiler auxiliary of one), and their `_sparseCasesOn_n` auxiliaries; a metaprogram adding
+    a declaration under exactly such a name is the residual risk. Self-tests of each case, in a
+    generated repository, run first.
   - **Diagnostics unchanged:** `describe` drops `VerifiedAsm.ErrorKind.` and `VerifiedAsm.`,
     after laying `repr` out with the former qualifiers (`X86Asm.`), so that the line breaks are
     `ccede04`'s for every input (`long_label.json`, a new case: a 78-character label stays on
-    its constructor's line); `qualified_name.json`'s label is now `VerifiedAsm.there`, and
+    its constructor's line). This is the CLI's text (and `toString` on an `X86Asm.Error`);
+    `toString` on a `CheckError` itself is plain `repr`, now with `VerifiedAsm.` qualifiers and
+    the line breaks of those lengths; `qualified_name.json`'s label is now `VerifiedAsm.there`, and
     `qualified_name_x86.json` (label `X86Asm.there`) is a new case.
   - **Nightly audit:** runs `scripts/audit-all.sh` (CI's list, the core included), as does the
-    README's audit command.
+    README's audit command; the list now also has `EncodingOracle`.
   - **Checked unchanged in meaning** against `ccede04`: the statement dump (2713 library,
     6 `Main` and 224 test theorems) is hash-for-hash the baseline's. The baseline is
     `lake exe statements $(scripts/lean-modules.sh X86Asm)`, `lake exe statements Main` and
@@ -96,10 +106,11 @@
     `AuditFixture/`), at `ccede04`; here each is run with the module lists
     `$(scripts/lean-modules.sh VerifiedAsm X86Asm)`, `Main` and each `T`, and the options
     `--rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program --unfold X86Asm.Item --unfold
-    X86Asm.Section` (`--unfold` is new; it contracts the applications it makes). The audit has
-    0 problems, with 17 more library declarations (19199: the three abbreviations, 8 more
-    compiler-generated `match_n` functions in five x86-64 definitions over items, some
-    `match_n`/`_sparseCasesOn_n` renumbered, and 6 from `VerifiedAsm.mapFormatText`, the
+    X86Asm.Section` (`--unfold` is new; it contracts the applications it makes and the redexes
+    their substitution creates, at any depth). The audit has 0 problems, with 17 more library
+    declarations (19199: the three abbreviations, 8 more compiler-generated `match_n`
+    functions in five x86-64 definitions over items, some `match_n`/`_sparseCasesOn_n`
+    renumbered, and 6 from `VerifiedAsm.mapFormatText`, the
     layout fix in `VerifiedAsm.Diagnostics`), every other name the same after the rename; the
     golden corpus is byte-identical (2430 files, and the new case's run); the unit tests', CLI
     smoke test's and JSON test's output is identical apart from the new fixture cases;
@@ -567,9 +578,9 @@
   are over-rejected.
 
 - **The shared System V argument classifier** (branch `m5-calls`, milestone 5):
-  `X86Asm.Call.Types` (`CType` with explicit layout, `Layout.struct`/`Layout.union`; Lean
-  core only), `X86Asm.Call.Classify` (`Call.classifyType : CType → List ArgClass`,
-  `Call.classify : Signature → List CType → CallLayout` with per-argument registers or stack
+  `X86Asm.Call.Types` (now `VerifiedAsm.Call.Types`; `CType` with explicit layout,
+  `Layout.struct`/`Layout.union`; Lean core only), `X86Asm.Call.Classify`
+  (`Call.classifyType : CType → List ArgClass`, `Call.classify : Signature → List CType → CallLayout` with per-argument registers or stack
   slots, return locations, hidden return pointer, `%al`), `X86Asm.Call.Properties`
   (no register twice, ≤ 6 INTEGER / ≤ 8 SSE, stack slots aligned and disjoint).
   `X86Asm.Call.Varargs`: save-area and `va_list` layout, `Varargs.Start.ofSignature`,
@@ -922,6 +933,11 @@ Notes for consumers:
   are no longer reachable by field notation: write `CodeModel.dataAddr cm …` (also
   `access`, `call`, `dataLoad`, `funcAddr`, `tlsAddr`, `tlsModel`, `kindOk`,
   `preemptibleName`, `indirectName`), `Symbol.nullable s`, `Call.CType.gccRules t`, and so on.
+  The same holds for items and sections taken out of a program: even with `p : X86Asm.Program`,
+  `p.sections` and `s.items` have the core types (`VerifiedAsm.Item x86_64`), so `it.maxSize`
+  no longer resolves; write `X86Asm.Item.maxSize it` (likewise `X86Asm.Item.isInstr it`, …), or
+  bind the item at the x86-64 type (`let it' : X86Asm.Item := it`) to use field notation
+  (`it'.maxSize`).
 - **Neutral helpers (milestone 13.3, breaking).** Now in `VerifiedAsm`, namespace
   `X86Asm.` becoming `VerifiedAsm.`: `RefKind`, `TlsModel`, `Field`, `SymInfo`, `symIndex`,
   `Symbol.nullable`, `CodeModel.preemptibleName`/`indirectName`, `nullableName`, `globalName`,
@@ -962,7 +978,7 @@ Notes for consumers:
   values differ: a code pointer whose target moved is covered by an informal argument (used
   only as a branch or call target and naming a label, it reaches the corresponding code), not
   by the theorem.
-- `Call.classify` (`X86Asm.Call.Classify`, types in `X86Asm.Call.Types`) is the one
+- `Call.classify` (`X86Asm.Call.Classify`, types in `VerifiedAsm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and
   stack offsets (relative to `%rsp` at the `call`) from the `CallLayout`. It matches GCC 12

@@ -16,7 +16,7 @@ lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
 ```
 
 The parser is total and pure, so it is tested directly (see `tests/`). The code model is the
-program layer's `X86Asm.CodeModel`; `Main.lean` turns the options into a `Target`.
+program layer's `VerifiedAsm.CodeModel`; `Main.lean` turns the options into a `Target`.
 -/
 open VerifiedAsm
 
