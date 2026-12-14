@@ -47,12 +47,13 @@
     `Ref` and the checker rules of `X86Asm.Program.CodeModel`; `Eventually.lift_left`/`_right`;
     `FrameConfig` and its layout. `tests/ToyArch.lean` runs the landing-pad check and
     `Program.symInfo` over the toy architecture.
-  - **Checked unchanged in meaning** against `6e7b90f`: the statement dump (2713 library,
+  - **Checked unchanged in meaning** against `b183038`: the statement dump (2713 library,
     6 `Main`, 224 test theorems) is hash-for-hash the baseline's, with `--rename` of the moved
     names (`VerifiedAsm.X=X86Asm.X`, `VerifiedAsm.Layout.=X86Asm.Feasibility.`, their derived
-    instances) and `--unfold` of `Program.symInfo` on both sides; the audit has 0 problems,
-    with 12 more library declarations (19211: `VerifiedAsm.Item.isPad`, the core
-    `Program.padIndex`/`isLandingPad`/`checkLandingPads` beside the x86-64 wrappers,
+    instances) and `--unfold` of `Program.symInfo` on both sides, plus three new library
+    theorems (`Program.padIndex_eq`, `isLandingPad_eq`, `checkLandingPads_eq`); the audit has
+    0 problems, with 19 more library declarations (19218: those three, `VerifiedAsm.Item.isPad`,
+    the core `Program.padIndexWith`/`isLandingPadWith`/`checkLandingPadsWith`,
     `X86.isEndbr64`, and their compiler-generated `match_n`/`_sparseCasesOn_n`; private
     auxiliaries renumbered) and 2 more in `ToyArch`; the golden corpus (2430 hashed files and
     the CLI's stderr) is byte-identical (the kept `frames_cases.h` comments print
