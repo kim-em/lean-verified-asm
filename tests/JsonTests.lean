@@ -28,6 +28,49 @@ open X86Asm VerifiedAsm X86Asm.Const JumpSample
 
 namespace JsonTests
 
+/-! ## The x86-64 functions' names
+
+With `X86Asm` and `VerifiedAsm` both open (above), `Program.toJson` and the rest name only the
+x86-64 functions: the core's generic ones are `Program.encodeJson`, `decodeJson`, … . These
+elaborate only while that stays so. -/
+
+example (p : X86Asm.Program) : Lean.Json := Program.toJson p
+example (p : X86Asm.Program) : Except String String := Program.toJsonString p
+example (j : Lean.Json) : Except String X86Asm.Program := Program.fromJsonRaw j
+example (j : Lean.Json) : Except String X86Asm.Program := Program.fromJson j
+example (s : String) : Except String X86Asm.Program := Program.fromJsonString s
+example (p : X86Asm.Program) : Program.fromJson (Program.toJson p) = .ok p :=
+  JsonFmt.fromJson_toJson p
+
+-- The x86-64 functions unfold as they did before the format moved to the core: `fromJson` to
+-- `fromJsonRaw`, and the text functions to `toJson`/`fromJson`. They agree with the core's.
+example (j : Lean.Json) (p : X86Asm.Program) (h : Program.fromJsonRaw j = .ok p) :
+    Program.fromJson j = .ok p := by
+  unfold Program.fromJson
+  rw [h]
+  rfl
+example (p q : X86Asm.Program) (h : p.toJson = q.toJson) : p.toJsonString = q.toJsonString := by
+  unfold Program.toJsonString
+  rw [h]
+example (s : String) (j : Lean.Json) (hs : Lean.Json.parse s = .ok j)
+    (p : X86Asm.Program) (h : Program.fromJson j = .ok p) : Program.fromJsonString s = .ok p := by
+  unfold Program.fromJsonString
+  rw [hs]
+  exact h
+-- `toJson` and `fromJsonRaw` unfold to the core's functions; their bodies over x86-64 are the
+-- equations `Program.toJson_eq` and `Program.fromJsonRaw_eq`.
+example (p q : X86Asm.Program) (hf : p.files = q.files) (hy : p.symbols = q.symbols)
+    (hs : p.sections = q.sections) : p.toJson = q.toJson := by
+  rw [Program.toJson_eq, Program.toJson_eq, hf, hy, hs]
+example (j : Lean.Json) (e : String) (h : JsonFmt.checkVersion j = .error e) :
+    Program.fromJsonRaw j = .error e := by
+  rw [Program.fromJsonRaw_eq, h]
+  rfl
+example (p : X86Asm.Program) : p.toJsonString = VerifiedAsm.Program.encodeJsonString p := rfl
+example (s : String) :
+    Program.fromJsonString s = VerifiedAsm.Program.decodeJsonString x86_64 s := rfl
+example (j : Lean.Json) : Program.fromJson j = VerifiedAsm.Program.decodeJson x86_64 j := rfl
+
 /-! ## Every instruction constructor -/
 
 def mem : AddrExpr := { base := some (.reg .rbx), idx := some ⟨.rcx, .W32⟩, disp := .int64 (-8) }
