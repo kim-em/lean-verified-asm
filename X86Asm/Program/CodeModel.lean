@@ -28,9 +28,17 @@ reference reaches it:
 | data load          | GOT, then `movq (%r), %r` | absolute: `movq s, %r` | PC-relative: `movq s(%rip), %r` |
 | call               | GOT: `call *s@GOTPCREL(%rip)` | direct: `call s` | direct: `call s`   |
 
-Preemptible symbols go through the GOT under every code model, including `nonPic`: unlike
-GCC's position-dependent code, nothing relies on copy relocations or canonical PLT entries, so
-every reference to a symbol binds to the same (possibly interposed) definition. A default-visible
+The emitters reach preemptible symbols through the GOT under every code model, including
+`nonPic`: unlike GCC's position-dependent code, nothing they emit relies on copy relocations or
+canonical PLT entries, so every reference to a symbol binds to the same (possibly interposed)
+definition. With `assumeCopy` (opt-in, `Target.assumeCopyRelocs`), the checker also accepts,
+under `nonPic` only, the direct references GCC's `-fno-pic` code makes to copyable symbols (`Symbol.copyable`: preemptible data objects,
+undefined or common, not weak), when they force `ld` to resolve the symbol into the executable
+(see the checker rules): statically, or with a copy relocation, after which every reference
+that looks the symbol up, GOT entries included, binds to the executable's copy
+(`X86Asm.Link.LinkModel.inUnit`). Whether `ld` does is a property of the whole link (other
+objects' PLT references, `--gc-sections`, symbol versions, the provider's `st_size`), which the
+user guarantees under the contract in `docs/ASM.md`, *Copy relocations*. A default-visible
 common symbol is preemptible in executables too (`Symbol.preemptible`). Labels that are not in
 the symbol table (`.L…`) are never preemptible. An undefined weak symbol (`Symbol.nullable`) may
 resolve to 0, which no direct reference can reach, so it is treated like a preemptible one: the
@@ -61,10 +69,17 @@ data word (`Ref`) is classified by its field; the rules are:
 
 * a reference to an indirect (preemptible or nullable) symbol goes through `@GOTPCREL` or `@PLT`
   (or a TLS modifier), except an absolute 64-bit data word in an allocated, writable, non-TLS
-  section (a symbolic dynamic relocation). This rejects direct PC-relative references,
-  same-section `sym - .` words and label differences `sym - .Lx` or `.Lx - sym` (either
-  operand), which `as` resolves against the local definition (`preemptibleDirect`,
-  `nullableDirect`);
+  section (a symbolic dynamic relocation), and except, under `nonPic` with `assumeCopy`, a
+  reference to a copyable symbol that `ld` resolves into the executable, which is then checked like one to a
+  direct symbol: the program must also refer to the symbol from a read-only section without
+  modifier (`Check.forcesCopy`: that is what makes `ld` copy a shared library's object; from
+  writable data alone it keeps dynamic relocations), never through a branch or `@PLT` (`ld`
+  would make a canonical PLT entry, which direct references would reach instead of the data),
+  and the reference itself must not be in a TLS section or a 32-bit absolute field in an
+  allocated, writable section (`Check.copyExempt`). This
+  rejects direct PC-relative references, same-section `sym - .` words and label differences
+  `sym - .Lx` or `.Lx - sym` (either operand, copyable or not), which `as` resolves against
+  the local definition (`preemptibleDirect`, `nullableDirect`);
 * a relocated field is at least 4 bytes wide (`narrowReference`); exempt are the references
   `as` resolves itself (`Ref.resolvedByAs`): PC-relative ones to a direct label of their own
   section, which in an instruction must not be a global or weak symbol (`as` keeps a
@@ -428,6 +443,23 @@ thread-local. -/
 def dynRelocOk (sec : SectionName) : Bool :=
   sec.flags.alloc && sec.flags.write && !sec.isTls
 
+/-- Whether a reference in section `sec` makes `ld` resolve a copyable symbol into a non-PIC
+executable (`Symbol.copyable`): without modifier, not a branch target, in an allocated,
+read-only, non-TLS section (code or read-only data). Against a shared library's data object,
+`ld` then makes a copy (`R_X86_64_COPY`); in writable data it keeps dynamic relocations instead
+(`R_X86_64_64`, `R_X86_64_PC32`, `R_X86_64_PC64`; observed with GNU `ld` 2.41 and 2.46 and
+`-z text`), and in a non-allocated section, alone, it fails. -/
+def forcesCopy (sec : SectionName) (r : Ref) : Bool :=
+  r.mod.isNone && !r.branch && sec.flags.alloc && !sec.flags.write && !sec.isTls
+
+/-- Whether a direct reference to a copyable symbol that the program forces a copy of may be
+checked like one to a direct symbol: not in a TLS section, and not a
+32-bit absolute field in an allocated, writable section (`ld`: "relocation R_X86_64_32 against
+symbol `s' can not be used when making a PDE object", also with the copy). Elsewhere, in writable
+and in non-allocated sections included, the copy's address is fixed at link time. -/
+def copyExempt (sec : SectionName) (r : Ref) : Bool :=
+  !sec.isTls && !(sec.flags.alloc && sec.flags.write && r.field matches .abs 4 _)
+
 /-- The code-model error of one reference in section `sec`, if any (see the module
 documentation): `si` describes its symbol. -/
 def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo) (r : Ref) :
@@ -439,7 +471,13 @@ def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo)
   if r.eip && cm != .nonPic then some (.eipReference l) else
   match r.mod with
   | none =>
-    if si.pre then
+    -- A direct reference to a copyable symbol (`nonPic` only; `si.copy` already says the
+    -- program forces a copy and has no branch or `@PLT` reference to the symbol, which would
+    -- give it a canonical PLT entry instead, `Program.checkCodeModel`) resolves to a
+    -- definition in the executable, so it is checked like one to a direct symbol: not in a
+    -- TLS section, and not as an `R_X86_64_32` in an allocated, writable section (`ld` refuses
+    -- it there, copy or not). A branch to it is refused: `si.copy` is false then.
+    if si.pre && !(si.copy && Check.copyExempt sec r) then
       if dynWord then none
       else some (if si.nullable then .nullableDirect l else .preemptibleDirect l)
     -- `as` folds a same-section `w - .` word even for a weak `w`, which a strong definition
@@ -557,26 +595,46 @@ def diffFits (cums : Array (Array (Option Nat))) (bounds : Std.HashMap String Na
     | _, _ => false
   | _, _ => false
 
+/-- The references of an item: an instruction's, or a data word's. -/
+def itemRefs (it : Item) : List Ref :=
+  match it with
+  | .kraken (.instr i) => X86.instrRefList i
+  | .kraken (.word n e) => (X86.wordRef n e).toList
+  | _ => []
+
 open Check in
 /-- The code-model errors of a program under `cm` (see the module documentation); `iePic`
-allows initial-exec TLS in shared libraries. Independent of `Program.check`, which should also
-hold. -/
-def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false) :
-    List CheckError :=
+allows initial-exec TLS in shared libraries, and `assumeCopy` (off by default) lets direct
+references to copyable symbols rely on copy relocations, a whole-link property the user
+guarantees (*Copy relocations* in the module documentation). Independent of `Program.check`,
+which should also hold. -/
+def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false)
+    (assumeCopy : Bool := false) : List CheckError :=
   let defs := (labelDefs p).1
   let idx := symIndex p.symbols
   let cums : Array (Array (Option Nat)) := (p.sections.map fun s => cumBounds s.items).toArray
   let bounds := sectionBounds p
+  -- Copy relocations: the names some reference forces into the executable (`forcesCopy`), and
+  -- those reached through a branch or `@PLT`, for which `ld` makes a canonical PLT entry
+  -- instead of a copy, which the direct references would then reach.
+  -- Only with `assumeCopy` under `nonPic`: otherwise no symbol is copyable here, and the scan
+  -- is skipped.
+  let scan := assumeCopy && cm == .nonPic
+  let (forced, viaPlt) := if !scan then (({} : Std.HashSet String), ({} : Std.HashSet String))
+    else p.sections.foldl (init := (({} : Std.HashSet String), ({} : Std.HashSet String)))
+    fun acc s => s.items.foldl (init := acc) fun acc it =>
+      (itemRefs it).foldl (init := acc) fun (f, q) r =>
+        (if Check.forcesCopy s.name r then f.insert r.sym else f,
+         if r.branch || r.mod == some .plt then q.insert r.sym else q)
   p.sections.zipIdx.flatMap fun (s, si) =>
     let arr := s.items.toArray
     let cum := cums[si]?.getD #[]
     s.items.zipIdx.flatMap fun (it, ii) =>
       let pos := Pos.item si ii
-      let info := fun l => SymInfo.ofEntry defs cm s.name l idx[l]?
-      let refs : List Ref := match it with
-        | .kraken (.instr i) => X86.instrRefList i
-        | .kraken (.word n e) => (X86.wordRef n e).toList
-        | _ => []
+      let info := fun l =>
+        let i := SymInfo.ofEntry defs cm s.name l idx[l]?
+        { i with copy := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l }
+      let refs : List Ref := itemRefs it
       -- `as` computes `a - b` from the local definitions of `a` and `b`.
       let diffs : List (Kraken.Label × Kraken.Label) := match it with
         | .kraken (.instr i) => X86.instrDiffs i
@@ -634,7 +692,8 @@ def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false
           [⟨pos, .mergeFolded a⟩] else [])
 
 /-- `checkCodeModel` finds nothing. -/
-def Program.codeModelOk (p : Program) (cm : CodeModel) (iePic : Bool := false) : Bool :=
-  (p.checkCodeModel cm iePic).isEmpty
+def Program.codeModelOk (p : Program) (cm : CodeModel) (iePic : Bool := false)
+    (assumeCopy : Bool := false) : Bool :=
+  (p.checkCodeModel cm iePic assumeCopy).isEmpty
 
 end X86Asm

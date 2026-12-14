@@ -22,7 +22,9 @@ renders exactly (each item names its Kraken gap, if any):
 * an immediate or non-`%rip` displacement is a plain integer, a label `l`, a modified symbol
   `l@m` (Kraken's `ConstExpr.sym`), `a + i`, `a - i` with `i ≥ 0` (for an atom `a` of the last
   two kinds), or `l₁ - l₂` (`operandShape`, gap 2; the checker also requires `l₁` and `l₂` in
-  one section); `Int64.minValue` is excluded;
+  one section); an addend `i` is not `Int64.minValue` (a plain `Int64.minValue` is fine: Kraken
+  prints it as `-9223372036854775808`, which `as` reads as `-2^63`, e.g. in
+  `movq $-9223372036854775808, %rax`, which it assembles as `movabs`);
 * a branch target (`jmp`/`call` with `.rel`) is `t - after_current_instruction` with `t` an atom
   plus an optional addend, printed as `t`, or an integer `k` with `-2³¹ ≤ k < 2³¹`, printed
   relative to `.` (`unanchoredBranch`, gap 3: other targets, e.g. `.rel (.label l)`, print as
@@ -332,7 +334,7 @@ def isTarget : ConstExpr → Bool
 
 /-- The operand shapes Kraken's printer renders unambiguously. -/
 def simpleShape : ConstExpr → Bool
-  | .int64 i => i != Int64.minValue
+  | .int64 _ => true
   | .label _ | .sym _ _ => true
   | .add a (.int64 i) => isAtom a && i != Int64.minValue
   | .sub a (.int64 i) => isAtom a && i ≥ 0

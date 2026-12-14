@@ -1,0 +1,55 @@
+{
+  "format": "lean-x86-64-asm",
+  "version": 1,
+  "arch": "x86_64",
+  "symbols": [
+    {"name": "main", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}, "log2Align": 4}}},
+    {"name": "fputs", "type": "function"},
+    {"name": "stdout", "type": "object"},
+    {"name": "stderr", "type": "object"},
+    {"name": "lx_count", "type": "object", "definition": {"common": {"size": 8, "align": 8}}}
+  ],
+  "sections": [
+    {"name": ".rodata.str1.1", "items": [
+      {"label": ".Lrip"}, {"cstring": "stdout(%rip)\n"},
+      {"label": ".Labs"}, {"cstring": "stdout, absolute\n"},
+      {"label": ".Llea"}, {"cstring": "leaq stdout(%rip)\n"}
+    ]},
+    {"name": ".text", "items": [
+      {"align": 4},
+      {"label": "main"},
+      {"cfi": {"op": "startproc"}},
+      {"instr": {"op": "sub", "size": 64, "dst": "rsp", "src": {"imm": 8}}},
+      {"cfi": {"op": "defCfaOffset", "offset": 16}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rsi",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": "stdout"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "lea", "size": 64, "dst": "rdi",
+                 "addr": {"base": "rip", "disp": ["sub", {"label": ".Lrip"}, "after_current_instruction"]}}},
+      {"instr": {"op": "call", "size": 64,
+                 "target": {"rel": ["sub", {"sym": "fputs", "modifier": "PLT"}, "after_current_instruction"]}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rsi", "src": {"mem": {"disp": {"label": "stdout"}}}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rdi", "src": {"imm": {"label": ".Labs"}}}},
+      {"instr": {"op": "call", "size": 64,
+                 "target": {"rel": ["sub", {"sym": "fputs", "modifier": "PLT"}, "after_current_instruction"]}}},
+      {"instr": {"op": "lea", "size": 64, "dst": "rsi",
+                 "addr": {"base": "rip", "disp": ["sub", {"label": "stdout"}, "after_current_instruction"]}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rsi", "src": {"mem": {"base": "rsi"}}}},
+      {"instr": {"op": "lea", "size": 64, "dst": "rdi",
+                 "addr": {"base": "rip", "disp": ["sub", {"label": ".Llea"}, "after_current_instruction"]}}},
+      {"instr": {"op": "call", "size": 64,
+                 "target": {"rel": ["sub", {"sym": "fputs", "modifier": "PLT"}, "after_current_instruction"]}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rax", "src": {"imm": {"label": "stderr"}}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rcx",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"sym": "stderr", "modifier": "GOTPCREL"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "sub", "size": 64, "dst": "rax", "src": "rcx"}},
+      {"instr": {"op": "mov", "size": 64, "dst": {"mem": {"base": "rip", "disp": ["sub", {"label": "lx_count"}, "after_current_instruction"]}}, "src": "rax"}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rax", "src": {"mem": {"disp": {"label": "lx_count"}}}}},
+      {"instr": {"op": "add", "size": 64, "dst": "rsp", "src": {"imm": 8}}},
+      {"cfi": {"op": "defCfaOffset", "offset": 8}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"cfi": {"op": "endproc"}},
+      {"label": ".Lmain_end"}
+    ]}
+  ]
+}

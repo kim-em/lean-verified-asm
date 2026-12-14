@@ -20,8 +20,13 @@ so names are restricted to characters that need no other escape.
   UTF-8. `@` is excluded because `as` reads relocation suffixes (`@GOTPCREL`, `@PLT`, …) even
   inside quoted names in operands, and symbol versions (`name@VERSION`) in definitions.
 * A name is **plain** (`isPlain`) when it can be written unquoted: it starts with an ASCII
-  letter or `_`, or with `.L`, and continues with ASCII letters, digits, `_` and `.`. Names
-  starting with any other `.` are quoted too, to keep them apart from directives and `.`.
+  letter or `_`, or with `.L`, and continues with ASCII letters, digits, `_`, `.` and `$`.
+  Names starting with any other `.` are quoted too, to keep them apart from directives and `.`.
+  A `$` after the first character is part of the name everywhere, in instruction operands too
+  (`movq foo$bar(%rip), %rax`, `call a$1`, `movq $x$y, %rax`; checked with GNU `as` 2.41 and
+  2.46 on x86-64, and 2.46 on AArch64). A leading `$` is not: in AT&T syntax `$foo(%rip)` and
+  `call $foo` read it as an immediate prefix, so such names are quoted (`"$foo"`, which `as`
+  accepts everywhere).
 * `quote` writes a name as `as` source: plain names as they are, others quoted.
 
 Local labels start with `.L`: on ELF, `as` keeps such labels out of the symbol table. Symbols
@@ -61,7 +66,15 @@ def isPlain (s : String) : Bool :=
   | [] => false
   | c :: cs =>
     let start := isAsciiAlpha c || c == '_' || (c == '.' && cs.head? == some 'L')
-    start && cs.all isPlainChar
+    start && cs.all fun c => isPlainChar c || c == '$'
+
+/-- A name that is plain but for a leading `$` (`$foo`, `$1`, `$`): quoted, as `"$foo"`, which
+`as` reads correctly also under a relocation modifier (`.long "$foo"@GOTPCREL`, `.quad
+"$t"@dtpoff`; GNU `as` 2.41 and 2.46). -/
+def isDollarPlain (s : String) : Bool :=
+  match s.toList with
+  | '$' :: cs => cs.all fun c => isPlainChar c || c == '$'
+  | _ => false
 
 /-- `s` as GNU `as` source: unchanged when plain, otherwise in double quotes with `"` and `\`
 escaped by a backslash. Only meaningful for valid names. -/

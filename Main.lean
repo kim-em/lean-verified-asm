@@ -11,7 +11,8 @@ open X86Asm VerifiedAsm X86Asm.Cli
 
 ```
 lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
-            [--stack-protector] [--peephole] [--emit=asm|obj] [--decls-at-use]
+            [--stack-protector] [--assume-copy-relocs] [--peephole] [--emit=asm|obj]
+            [--decls-at-use]
 ```
 
 Reads a program in the JSON format (`docs/ASM.md`, "JSON"), checks it for the target the
@@ -21,6 +22,10 @@ options describe (`X86Asm.check`), runs the peephole pass under `--peephole`
 `--decls-at-use`), or with `--emit=obj` an ELF relocatable object (`X86Asm.encodeObject`,
 recording the working directory as the compilation directory of the line information, as `as`
 does).
+
+`--assume-copy-relocs` (`Target.assumeCopyRelocs`, non-PIC only) accepts GCC-style direct
+references to extern data that rely on copy relocations, under a whole-link contract the user
+guarantees (`docs/ASM.md`, "Copy relocations").
 
 Exit codes (`ExitCode`):
 
@@ -59,7 +64,7 @@ def unsupportedOptions (_ : Options) : List String :=
 /-- The target the options describe. -/
 def X86Asm.Cli.Options.target (o : Options) : Target :=
   { codeModel := o.codeModel, features := o.features, cet := o.cet,
-    stackProtector := o.stackProtector }
+    stackProtector := o.stackProtector, assumeCopyRelocs := o.assumeCopyRelocs }
 
 /-- Write `text` to `path` and flush it (see the module documentation); any failure is an
 exception. -/
