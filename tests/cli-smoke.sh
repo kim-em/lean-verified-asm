@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # Smoke test of the CLI's exit codes (see Main.lean; the fixtures are in tests/json/run.py).
+#   tests/cli-smoke.sh [--no-native]
+# `--no-native` (on a machine that is not x86-64, the AArch64 CI job): everything but the two
+# checks that disassemble the x86-64 objects with `objdump`; the exit codes, the outputs' presence
+# and the source-level checks all run.
 set -uo pipefail
+native=1
+case "${1-}" in
+  "") ;;
+  --no-native) native=0 ;;
+  *) echo "usage: tests/cli-smoke.sh [--no-native]"; exit 2 ;;
+esac
 cd "$(dirname "$0")/.."
 root0=$PWD
 exe=.lake/build/bin/lean-verified-asm
@@ -59,11 +69,15 @@ dis() { objdump -d --no-show-raw-insn "$1" | sed -n '/<main>:/,$p'; }
 if cmp -s "$tmp/pp.o" "$tmp/pp-opt.o"; then
   echo "FAIL: --emit=obj --peephole gives the object without --peephole"; fail=1
 fi
-dis "$tmp/pp.o" | grep -q 'mov  *%rbx,%rbx' && dis "$tmp/pp.o" | grep -q 'mov  *\$0x0,%eax' ||
-  { echo "FAIL: the object without --peephole lacks the fixture's instructions"; fail=1; }
-if dis "$tmp/pp-opt.o" | grep -q 'mov  *%rbx,%rbx\|mov  *\$0x0,%eax' ||
-   ! dis "$tmp/pp-opt.o" | grep -q 'xor  *%eax,%eax'; then
-  echo "FAIL: the object with --peephole does not show the rewrites"; fail=1
+if [ $native = 1 ]; then
+  dis "$tmp/pp.o" | grep -q 'mov  *%rbx,%rbx' && dis "$tmp/pp.o" | grep -q 'mov  *\$0x0,%eax' ||
+    { echo "FAIL: the object without --peephole lacks the fixture's instructions"; fail=1; }
+  if dis "$tmp/pp-opt.o" | grep -q 'mov  *%rbx,%rbx\|mov  *\$0x0,%eax' ||
+     ! dis "$tmp/pp-opt.o" | grep -q 'xor  *%eax,%eax'; then
+    echo "FAIL: the object with --peephole does not show the rewrites"; fail=1
+  fi
+else
+  echo "cli-smoke: --no-native: the two disassembly checks of the --peephole objects left out"
 fi
 if grep -q 'movq\s*%rbx, %rbx\|movl\s*\$0, %eax' "$tmp/pp-opt.s" ||
    ! grep -q 'xorl\s*%eax, %eax' "$tmp/pp-opt.s"; then
@@ -158,5 +172,7 @@ expect 0 inline-asm nop $x
 # Only at option boundaries: `--target=` as the operand of `--output` or `--clobbers` is not one.
 expect 1 inline-asm --output $x rax nop
 expect 1 inline-asm --clobbers $x nop
-[ $fail -eq 0 ] && echo "cli-smoke: ok"
+if [ $fail -eq 0 ]; then
+  if [ $native = 1 ]; then echo "cli-smoke: ok"; else echo "cli-smoke: ok (--no-native)"; fi
+fi
 exit $fail

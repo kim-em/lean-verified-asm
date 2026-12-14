@@ -31,6 +31,49 @@
 
 ## Available
 
+- **Milestone 13 (in progress): the AArch64 harness and local gate** (branch `m13-arm`; step
+  13.9 of the milestone-13 plan; `docs/AARCH64-TOOLCHAIN.md`):
+  - **The arm job** (`ubuntu-24.04-arm`) now does more than build, test and audit. Four new
+    steps whose names start with `AArch64: ` run there natively, and in the local gate on
+    x86-64 with cross tools and QEMU user mode:
+    - `AArch64: CLI exit codes` runs `tests/cli-smoke.sh --no-native`: everything except the
+      two checks that disassemble x86-64 objects.
+    - `AArch64: JSON schema and decoder` runs `tests/json/run.py --no-native`: the schema, the
+      CLI's exit codes and stderr on every case, no output on failure, and deterministic source
+      and objects. Nothing x86-64 is run.
+    - `AArch64: JSON text path with x86-64 binutils` runs `tests/json/run.py --no-exec`:
+      everything but linking and running, with Ubuntu's `binutils-x86-64-linux-gnu` linked
+      under the native names into `$LXA_X86_BIN`.
+    - `AArch64: toolchain` runs `tests/aarch64/toolchain.sh`, which preprocesses, assembles,
+      links (default, `-pie` and `-static`) and runs `tests/aarch64/toolchain.S`, a
+      hand-written program. It also checks the relocations, the AAELF64 mapping symbols, the
+      disassembly and the unwind rows. Every program it runs is prefixed with `${LXA_EXEC:-}`.
+
+    The layering check was already in the arm job (13.7). The job also gained steps that
+    install jsonschema and the x86-64 binutils.
+  - **`scripts/setup-aarch64-cross.sh DIR`** installs, for x86-64 Linux, without root:
+    - the Arm GNU Toolchain 15.2.Rel1, x86_64-hosted, for `aarch64-none-linux-gnu` (GCC
+      15.2.1, binutils 2.45.1, glibc 2.42 sysroot);
+    - QEMU 11.1.4 `aarch64-linux-user`, built from source with `--disable-download`.
+
+    Each download is pinned by sha256 and checked against what its site publishes: Arm's
+    `.sha256asc`; QEMU's `.sig`, against the release key the QEMU download page names, since
+    QEMU publishes no checksum file; the GitHub digest for ninja; PyPI's digests for
+    setuptools and wheel, which QEMU's configure needs and Python 3.12 lacks. The script also
+    writes wrappers under the native names (`DIR/wrap`), the `aarch64-linux-gnu-*` names
+    (`DIR/bin`), and `DIR/env.sh` (`SYSROOT`, `LXA_EXEC`). It was run on the development box
+    into `lxa-scratch/aarch64-cross`; the box had glib 2.82 but no ninja, which the script's
+    ninja step supplied.
+  - **The local gate** has a separate `localci-arm.sh`, outside the repository. It runs only
+    the arm job's `AArch64: …` steps, with the cross wrappers first on PATH and
+    `LXA_EXEC="qemu-aarch64 -L $SYSROOT"`. It skips the Lean-neutral steps, which `localci.sh`
+    ran natively on the same commit; it checks this against that script's log. Its log says that
+    the hosted arm job remains authoritative.
+  - **Not checked locally:** the arm runner's own tools. That runner has Ubuntu 24.04's GCC
+    13, binutils 2.42 and glibc 2.39, and binutils 2.42 for the x86-64 text path; the local
+    gate uses GCC 15.2 and binutils 2.45.1 cross, and x86-64 binutils 2.46. The first hosted
+    run is the real check.
+
 - **Milestone 13 (in progress): the ELF core** (branch `m13-elf`; step 13.5 of the
   milestone-13 plan, on top of 13.3):
   - **Moved to `VerifiedAsm`:** `VerifiedAsm.Elf.Format` (was `X86Asm.Elf.Format`: section,

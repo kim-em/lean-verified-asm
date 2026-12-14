@@ -209,8 +209,13 @@ jobs:
         run: scripts/audit-selftest.sh
 
   # The architecture-neutral steps on AArch64 (PLAN.md, milestone 13): the build, the unit
-  # tests, the audits and the layering check. The harnesses need x86-64 binutils and an x86-64
-  # machine; the AArch64 harnesses come with later milestones.
+  # tests, the audits and the layering check; then the steps named `AArch64: …`, which also run
+  # in the local gate on an x86-64 machine with cross tools and QEMU user mode
+  # (scripts/setup-aarch64-cross.sh, docs/AARCH64-TOOLCHAIN.md): the CLI's exit codes, the JSON
+  # test without the x86-64 machine (schema and decoder; the `as` text path with x86-64 cross
+  # binutils), and the AArch64 toolchain itself. The x86-64 harnesses need an x86-64 machine;
+  # the AArch64 harnesses come with later milestones. Keep every `AArch64: …` step runnable
+  # both natively here and with the cross tools first on PATH and `LXA_EXEC` set.
   arm:
     name: build and test (arm64)
     runs-on: ubuntu-24.04-arm
@@ -244,6 +249,8 @@ jobs:
           uname -m
           lean --version
           lake --version
+          as --version | head -1
+          gcc --version | head -1
 
       - name: Build
         run: lake build
@@ -274,3 +281,39 @@ jobs:
 
       - name: Audit self-test
         run: scripts/audit-selftest.sh
+
+      - name: Install jsonschema
+        run: python3 -m pip install jsonschema
+
+      - name: Install x86-64 binutils
+        # For the JSON test's `as` text path below: Ubuntu's x86-64 cross binutils, linked under
+        # their native names into a directory of their own, which only that step puts first on
+        # PATH (every other step keeps the native AArch64 tools).
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends binutils-x86-64-linux-gnu
+          d=$RUNNER_TEMP/x86-64-binutils; mkdir -p "$d"
+          for t in as ld objdump objcopy readelf; do ln -sf "$(command -v x86_64-linux-gnu-$t)" "$d/$t"; done
+          echo "LXA_X86_BIN=$d" >> "$GITHUB_ENV"
+
+      - name: "AArch64: CLI exit codes"
+        # tests/cli-smoke.sh without the two checks that disassemble x86-64 objects.
+        run: tests/cli-smoke.sh --no-native
+
+      - name: "AArch64: JSON schema and decoder"
+        # tests/json/run.py with nothing x86-64: the schema, the CLI's exit codes and stderr on
+        # every fixture, no output on failure, deterministic source and objects.
+        run: lake build json-gen && python3 tests/json/run.py --no-native
+
+      - name: "AArch64: JSON text path with x86-64 binutils"
+        # tests/json/run.py but linking and running: every output assembled with x86-64 `as`,
+        # compared with the direct object; the line-table, property-note and data checks.
+        run: |
+          : "${LXA_X86_BIN:?set LXA_X86_BIN to a directory of x86-64 binutils under their native names}"
+          export PATH=$LXA_X86_BIN:$PATH
+          as --version | head -1
+          lake build json-gen && python3 tests/json/run.py --no-exec
+
+      - name: "AArch64: toolchain"
+        # The AArch64 tools assemble, link (dynamic and static) and run tests/aarch64/toolchain.S.
+        run: tests/aarch64/toolchain.sh
