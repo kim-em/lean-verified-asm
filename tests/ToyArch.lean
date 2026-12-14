@@ -16,7 +16,9 @@ prints and checks programs without any x86-64 code, and runs the core's landing-
 It also writes an ELF object for another machine through the core's generic object writer
 (`VerifiedAsm.Elf.writeObject`): `toyObject`, a function for AArch64 (`EM_AARCH64`, its
 relocation types and CFI convention, from the AArch64 ELF and DWARF supplements of the Arm ABI),
-laid out by hand since the toy has no assembler. `tests/elf/toy.sh` checks it with `readelf`.
+laid out by hand since the toy has no assembler, with the mapping symbol `$x` AAELF64 requires
+at the start of its code. `tests/elf/toy.sh` checks it with `readelf`. The writer refuses CFI
+that AArch64's code and data alignment factors cannot encode exactly (`refuses`).
 -/
 
 open VerifiedAsm
@@ -46,7 +48,7 @@ def toy : Arch where
   printInstr i := i
   printWord n l := s!".{n}byte {l}"
   printCodeAlign k := [s!".p2align {k}"]
-  cfiOffsetAlign := 4
+  cfiOffsetAlign := 8
   cetNote _ := ["# no property note"]
 
 /-- A function `f` calling `g`, and a data word holding `f`'s address. -/
@@ -128,7 +130,8 @@ def callG : Program toy :=
                     .instr "stp x29, x30, [sp, #-16]!", .cfi (.defCfaOffset 16),
                     .cfi (.offset 29 (-16)), .cfi (.offset 30 (-8)), .loc 1 2 0,
                     .instr "mov x29, sp", .loc 1 3 0, .instr "bl @g", .loc 1 4 0,
-                    .instr "ldp x29, x30, [sp], #16", .instr "ret", .cfi .endproc,
+                    .instr "ldp x29, x30, [sp], #16", .cfi (.restore 30), .cfi (.restore 29),
+                    .cfi (.defCfaOffset 0), .instr "ret", .cfi .endproc,
                     .label ".Lf_end"] },
                  { name := .data, items := [.align 3, .label "p", .kraken (.word 8 "f")] }],
     files := ["toy.s"] }
@@ -140,17 +143,19 @@ def callGLayout : Assembly where
               0xd65f03c0].flatMap (le 4)), ByteArray.empty.pushN 8, .empty]
   sizes := #[20, 8, 0]
   aligns := #[4, 8, 1]
-  labelOff := {("f", (0, 0)), (".Lf_end", (0, 20)), ("p", (1, 0))}
+  labelOff := {("$x", (0, 0)), ("f", (0, 0)), (".Lf_end", (0, 20)), ("p", (1, 0))}
   relocs := #[#[{ offset := 8, type := rCall26, target := .sym "g", addend := 0 }],
               #[{ offset := 0, type := aarch64Elf.debugRelocs.abs64, target := .sym "f", addend := 0 }],
               #[]]
-  keepLabels := #[]
+  -- AAELF64's mapping symbol at the start of the A64 code (the toy does not generate them).
+  keepLabels := #["$x"]
   rows := #[(0, { addr := 0, file := 1, line := 1, col := 0 }),
             (0, { addr := 4, file := 1, line := 2, col := 0 }),
             (0, { addr := 8, file := 1, line := 3, col := 0 }),
             (0, { addr := 12, file := 1, line := 4, col := 0 })]
   fdes := #[{ sec := ".text", start := 0, stop := 20,
-              ops := [(4, .defCfaOffset 16), (4, .offset 29 (-16)), (4, .offset 30 (-8))] }]
+              ops := [(4, .defCfaOffset 16), (4, .offset 29 (-16)), (4, .offset 30 (-8)),
+                      (16, .restore 30), (16, .restore 29), (16, .defCfaOffset 0)] }]
   bss := 2
 
 /-- The object. -/
@@ -170,6 +175,39 @@ def field (b : ByteArray) (at_ n : Nat) : Nat :=
   | .ok b => b.extract 0 7 == ⟨#[0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]⟩ && field b 16 2 == 1 &&
     field b 18 2 == 183 && field b 40 8 + 64 * field b 60 2 == b.size
   | .error _ => false
+-- After the epilogue's `ldp` (`DW_CFA_advance_loc 3` to 16): `x30` and `x29` restored, the
+-- CFA `sp + 0`.
+#guard (ehFrame aarch64Elf.cfi callGLayout.fdes.toList).map
+    (fun s => (s.data.toList.drop 0x2c).take 5) == some [0x43, 0xde, 0xdd, 0x0e, 0x00]
+
+/-- `callGLayout` with the procedure's directives replaced by `ops`. -/
+def withOps (ops : List (Nat × CfiDirective)) : Assembly :=
+  { callGLayout with fdes := callGLayout.fdes.map ({ · with ops }) }
+
+/-- Whether the object writer refuses the layout `l`, with an error mentioning `what`. -/
+def refuses (l : Assembly) (what : String) : Bool :=
+  match writeObject aarch64Elf callG toyObject.refOf' l with
+  | .error e => (e.splitOn what).length > 1
+  | .ok _ => false
+
+-- CFI the AArch64 factors cannot encode exactly is refused, not rounded: a save offset not a
+-- multiple of 8 (`-4` would be encoded as `cfa-8`), a negative CFA offset not a multiple of 8,
+-- a directive 5 bytes into the procedure (it would be encoded at 4), and one out of order.
+#guard refuses (withOps [(4, .offset 30 (-4))]) "data alignment factor"
+#guard refuses (withOps [(4, .defCfa 31 (-12))]) "data alignment factor"
+#guard refuses (withOps [(5, .defCfaOffset 16)]) "code alignment factor"
+#guard refuses (withOps [(8, .defCfaOffset 16), (4, .offset 30 (-8))]) "before the previous"
+-- Positive CFA offsets are not factored, and any is accepted.
+#guard (writeObject aarch64Elf callG toyObject.refOf' (withOps [(4, .defCfaOffset 12)])).toOption.isSome
+-- The checker refuses the misaligned save offset too (`callG` has accepted CFI: its only
+-- error is that it does not declare `g`).
+#guard callG.check.map (·.kind) == [.undefinedReference "g"]
+#guard ({ callG with sections := callG.sections.map fun s =>
+    { s with items := s.items.map fun
+      | .cfi (.offset 30 _) => .cfi (.offset 30 (-4))
+      | it => it } } : Program toy).check.map (·.kind) ==
+  [.badCfiOffset (-4), .undefinedReference "g"]
+
 -- The CIE: code alignment 4, data alignment -8, return address column 30, `def_cfa sp, 0`;
 -- the FDE advances by one 4-byte unit (`DW_CFA_advance_loc 1`) to the directives.
 #guard (ehFrame aarch64Elf.cfi callGLayout.fdes.toList).map (·.data.toList.take 20) ==

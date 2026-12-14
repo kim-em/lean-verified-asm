@@ -28,6 +28,8 @@ builds the rest of the ELF relocatable object, as GNU `as` does for any machine:
   undefined. An undefined weak symbol nothing refers to is left out, as `as` does. A local
   common symbol is allocated at the end of `.bss` by `allocCommons`, in symbol-table order, at
   its alignment.
+* **Call frame information**: refused (an error) where the convention's code or data alignment
+  factor does not divide a directive's location or factored offset (`fdeIssue`).
 * **Line information**: one sequence per section with rows, in the order of the sections' first
   rows (as in `as`'s output), which also orders the compilation unit's address ranges.
 
@@ -94,7 +96,8 @@ structure Assembly where
   labelOff : Std.HashMap Kraken.Label (Nat × Nat)
   /-- Each section's relocations, with their targets chosen, in offset order. -/
   relocs : Array (Array Reloc)
-  /-- The labels that are not symbols but that relocations name, kept as local symbols. -/
+  /-- The labels that are not symbols kept as local `STT_NOTYPE` symbols: those relocations
+  name, and any the machine requires (as AArch64's mapping symbols `$x` and `$d`). -/
   keepLabels : Array Kraken.Label
   /-- The line rows, each with its section. -/
   rows : Array (Nat × Row)
@@ -131,6 +134,9 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
     if rows.isEmpty then none
     else some { sec := secName si, size := sizes[si]!, rows := rows.toList }
   let debug := lineSections m.debugRelocs p.files lay.compDir seqs
+  -- CFI the convention's factors cannot encode exactly is refused, not rounded.
+  for f in lay.fdes do
+    if let some e := fdeIssue m.cfi f then throw e
   let eh := ehFrame m.cfi lay.fdes.toList
   let extra : List DebugSection := debug ++ eh.toList
   -- Section indices: program sections (each with its `.rela`), the notes, the debug sections

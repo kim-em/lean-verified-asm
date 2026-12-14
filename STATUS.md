@@ -52,10 +52,24 @@
     alignment -8, return address `x30`, `DW_CFA_def_cfa sp, 0`), laid out by hand; the CI step
     "Generic ELF writer on AArch64" (`tests/elf/toy.sh`, exe `toy-elf`) checks that `readelf -a`
     and `--debug-dump=frames,info,line,aranges` read it without warnings, with those
-    relocations and that CIE (2.46 and 2.41).
+    relocations and that CIE (2.46 and 2.41), and with `--debug-dump=frames-interp` and `-s`
+    its unwind rows through the epilogue (at `ret`, the CFA `sp + 0` and `x29`/`x30`
+    restored, as AArch64 `as` makes them from the same directives) and the mapping symbol
+    `$x` at `.text`'s start, supplied by hand through `keepLabels`.
+  - **CFI the convention cannot encode is refused:** `writeObject` returns an error, through
+    `VerifiedAsm.Elf.fdeIssue`, for a directive whose distance from its procedure's start is
+    not a multiple of the code alignment factor, one before the directive preceding it, or a
+    factored offset (`.cfi_offset`, negative `def_cfa`/`def_cfa_offset`) that is not a multiple
+    of the data alignment factor, instead of rounding it (`tests/ToyArch.lean` checks each on
+    AArch64). On x86-64 the checker already requires those offsets to be multiples of 8 and
+    the code alignment factor is 1, so no x86-64 output changes (the golden corpus is
+    byte-identical to `7fc52d3`'s). The toy's `cfiOffsetAlign` is now 8, AArch64's data
+    alignment factor, not 4.
   - **Gaps:** the line program keeps x86-64's choices (minimum instruction length 1 and `as`'s
     opcode choice on x86-64), valid DWARF for AArch64 but not checked against AArch64 `as`;
-    `e_flags` is 0; no mapping symbols (`$x`/`$d`, milestone 22); the machine's notes are given
+    `e_flags` is 0 and relocations are the standard `Elf64_Rela` (so not, for instance,
+    little-endian MIPS64, whose `r_info` differs); mapping symbols (`$x`/`$d`, milestone 22)
+    are not generated; the machine's notes are given
     to `writeObject` as sections (the property-note spec waits for milestone 21).
   - **Checked unchanged in meaning** against `383dcc4`: the statement dump (2792 library,
     6 `Main`, 242 test theorems) is hash-for-hash the baseline's, with `--rename

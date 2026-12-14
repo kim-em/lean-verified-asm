@@ -5,7 +5,9 @@
 # The generic object writer on another machine: `toy-elf` writes the AArch64 object of
 # tests/ToyArch.lean (`toyObject`, through `VerifiedAsm.Elf.writeObject` alone), and `readelf`
 # must read it without a warning or an error, as an AArch64 relocatable object with AArch64
-# relocations and AArch64 call frame information.
+# relocations, AArch64 call frame information (its unwind rows checked through the epilogue)
+# and the mapping symbol `$x`. The writer's refusal of CFI the AArch64 factors cannot encode
+# is checked in tests/ToyArch.lean.
 #   tests/elf/toy.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -44,5 +46,14 @@ expect debug 'DW_CFA_advance_loc: 4 to 0+4$'
 expect debug 'DW_CFA_offset: r30 \(x30\) at cfa-8$'
 expect debug 'advance Address by 4 to 0xc and Line by 1 to 4$'
 expect debug 'DW_AT_high_pc +: \(addr\) 0x14$'
+# The unwind table: the prologue's rules from 4, and after the epilogue's `ldp` (at `ret`, 0x10)
+# the CFA `sp + 0` with `x29` and `x30` (`ra`) restored to their (undefined) initial rules.
+run interp --debug-dump=frames-interp -W
+expect interp '^ +LOC +CFA +x29 +ra +$'
+expect interp '^0+4 +sp\+16 +c-16 +c-8 +$'
+expect interp '^0+10 +sp\+0 +u +u +$'
+# AAELF64's mapping symbol `$x` at the start of the A64 code in `.text`: local, `STT_NOTYPE`.
+run syms -s -W
+expect syms ': 0+ +0 NOTYPE +LOCAL +DEFAULT +1 \$x$'
 [ $fail -eq 0 ] && echo "toy AArch64 object: readelf reads it as expected"
 exit $fail

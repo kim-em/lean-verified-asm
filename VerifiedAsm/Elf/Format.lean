@@ -12,10 +12,15 @@ public import Std.Data.HashMap.Basic
 
 The file format of a little-endian ELF64 relocatable object (`ET_REL`), from the ELF
 specification (the System V ABI, *Object Files*: the ELF header, section headers, the symbol
-table and relocation entries), for any machine: the caller gives `e_machine` (`EM_X86_64` is
-62, `EM_AARCH64` 183) and the relocation type numbers, which the processor supplements define
-(for x86-64, `X86Asm.Elf.Arch`). Relocations are `RELA` only, whose `r_info` is
-`ELF64_R_INFO(sym, type)` on every 64-bit machine.
+table and relocation entries), for the machines whose ABI uses the standard ELF64 layout: the
+caller gives `e_machine` (`EM_X86_64` is 62, `EM_AARCH64` 183) and the relocation type
+numbers, which the processor supplements define (for x86-64, `X86Asm.Elf.Arch`). The
+serializer assumes what x86-64 and AArch64 share, and changing `e_machine` alone does not make
+it right for an ABI that departs from it: `e_flags` is 0, and relocations are `RELA` only, each
+the standard `Elf64_Rela` whose `r_info` is the little-endian 64-bit word
+`ELF64_R_INFO(sym, type)` (symbol index in the high 32 bits). Little-endian MIPS64, for
+instance, lays `r_info` out otherwise (the symbol index first, then three type bytes) and
+needs its own `e_flags`, so it is not supported.
 
 `serialize` lays a list of sections out after the 64-byte ELF header, each at an
 offset aligned to its `addralign`, and writes the section header table (8-byte aligned) after

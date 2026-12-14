@@ -134,6 +134,38 @@ structure Fde where
   beforeAlign : Option Nat := none
   deriving Inhabited
 
+/-- The offset of a directive that `cfaOp` factors by the data alignment factor: a register's
+save offset, and a negative CFA offset. -/
+def factoredOffset : CfiDirective → Option Int
+  | .offset _ o => some o
+  | .defCfa _ o | .defCfaOffset o => if o < 0 then some o else none
+  | _ => none
+
+/-- Why a procedure's CFI cannot be encoded exactly under the convention `cc`, if it cannot:
+a directive before the procedure's start or before the directive preceding it, a directive
+whose distance from the start is not a multiple of the code alignment factor, or a factored
+offset (`factoredOffset`) that is not a multiple of the data alignment factor. `cfaOps` would
+otherwise round them, and the unwind rules would silently differ from the directives. The
+convention's initial instructions are checked too. -/
+def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
+  let badData (d : CfiDirective) : Bool := match factoredOffset d with
+    | some o => o % cc.dataAlign != 0
+    | none => false
+  if let some d := cc.initial.find? badData then
+    some s!"the CIE's initial instruction {repr d} has an offset that is not a multiple of the data alignment factor {cc.dataAlign}"
+  else
+  let rec go (loc : Nat) : List (Nat × CfiDirective) → Option String
+    | [] => none
+    | (off, d) :: rest =>
+      if off < loc then
+        some s!"{f.sec}+{off}: a CFI directive before the previous one (at {loc})"
+      else if (off - f.start) % cc.codeAlign != 0 then
+        some s!"{f.sec}+{off}: a CFI directive {off - f.start} bytes after the procedure's start, not a multiple of the code alignment factor {cc.codeAlign}"
+      else if badData d then
+        some s!"{f.sec}+{off}: the CFI directive {repr d} has an offset that is not a multiple of the data alignment factor {cc.dataAlign}"
+      else go off rest
+  go f.start f.ops
+
 /-- Whether `as` may move a directive at a procedure's start into its CIE's initial
 instructions: every directive but `remember_state`/`restore_state`. -/
 def foldable : CfiDirective → Bool
