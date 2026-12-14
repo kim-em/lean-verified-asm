@@ -403,6 +403,35 @@
     stepping workarounds and layout gaps are AArch64 feasibility gaps A1–A5 in `docs/KRAKEN.md`. The FP form of
     the pool load (`ldr dN`) waits on milestone 18's SIMD/FP registers.
 
+- **Milestone 15, step 15.7: the AArch64 JSON codec** (branch `m15-json`; `docs/ASM-aarch64.md`,
+  "JSON on AArch64"): in progress (milestone 15). The codec of Kraken's whole AArch64 AST at the
+  library level; the CLI still exits 2 for `--target=aarch64` (backend dispatch is 15.8).
+  - `AArch64Asm/Json/AArch64.lean`: `A64.encInstr`/`decInstr`, `encConst`/`decConst`. An
+    instruction is `{"op": <Operation constructor>, "size": 32 | 64, …}` (`size` only for the
+    constructors that take the width), with Kraken's parameter names as fields; registers by name
+    (`sp`/`wsp` and `xzr`/`wzr` where the position allows them, the width checked against `size`);
+    shifted and extended registers, immediates, addresses (immediate offset with pre/post index,
+    or register offset), literals, and the constants of x86-64's format plus `pg_hi21`, `lo12`,
+    `hi12` and the modifiers `got`, `gottprel`, `tlsdesc`, `tprel`.
+  - `AArch64Asm/Json/RoundTripAArch64.lean`: `A64.decInstr_encInstr` and `A64.decConst_enc`,
+    over every constructor (axioms `propext`, `Classical.choice`, `Quot.sound`). The file builds
+    in about 17 s; the instruction theorem is one `cases op <;> simp`, with no split by
+    encoding class needed.
+  - `AArch64Asm/Json/Program.lean`: until 15.2's `aarch64 : Arch`, the codec is a function of an
+    architecture with Kraken's AArch64 types, `JsonFmt.codecOf A hI hC`, lawful by
+    `JsonFmt.lawfulCodecOf`, with the program round trip `JsonFmt.decodeJson_encodeJson`; 15.2's
+    instances are `codecOf aarch64 rfl rfl` and `lawfulCodecOf aarch64 rfl rfl`.
+  - The schema has a branch per target (D7 (a)): `"target": "aarch64"` selects `a64Section`
+    (`a64Item`, `a64Instr`, `a64Const`); x86-64's verdicts are unchanged on every fixture and
+    generated program. `invalid/target_aarch64.json` (an empty AArch64 program) now passes the
+    schema, and its two cases in `tests/json/cases.json` say so; the CLI still exits 2 on it.
+  - Tests: `tests/A64JsonTests.lean` (`lake test`): every constructor (checked against the
+    inductive type at build time) and operand form, the text round trip, and the fixtures
+    `tests/json/aarch64/{valid,invalid}` with their exact decoder messages
+    (`tests/json/aarch64/cases.json`). `tests/json/run.py` (also `--no-native`) validates those
+    fixtures and `json-gen`'s `a64-all-instrs` against the schema, and checks that the CLI exits
+    2 on each.
+
 - **`fmin`/`fmax` and the unsigned conversions** (branch `fp-blocks`; issue #32, parts 1 and 2;
   `docs/ASM-x86_64.md`, "`fmin` and `fmax`" and "Unsigned integer conversions"): milestone 6's
   deferred floating-point builtins, on Kraken's scalar SSE (milestone 3).
@@ -1231,7 +1260,7 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 | The instruction checker, CPU features (`Feature`, `--features=`) | `X86Asm.Check`, `X86Asm.Feature` | 15 |
 | The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (the generic `VerifiedAsm.Encode.RelocInfo K`/`Fragment K` exist since 15.1, for AArch64; x86-64 keeps its own: about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 |
 | The encoding oracle | `tests/encoding-oracle.sh` | 15 |
-| The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | 15 (relocation kinds' codecs: 16, 20) |
+| The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | 15 (done for AArch64, 15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
 | A CLI backend (`--target=aarch64` exits 2) | `X86Asm.Driver` | 15 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
@@ -1250,7 +1279,7 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 
 Done for AArch64: the three feasibility theorems and the Kraken groundwork (milestone 14:
 `AArch64Asm/Feasibility/`, `docs/KRAKEN.md`); the generic ELF writer, exercised
-on an AArch64 object (13.5); the arm CI job's architecture-neutral steps (13.1b), and its
+on an AArch64 object (13.5); the AArch64 JSON codec and its schema branch (15.7); the arm CI job's architecture-neutral steps (13.1b), and its
 `AArch64: …` steps with the cross-toolchain and QEMU local gate (13.9,
 `docs/AARCH64-TOOLCHAIN.md`).
 
@@ -1360,7 +1389,8 @@ on an AArch64 object (13.5); the arm CI job's architecture-neutral steps (13.1b)
     `X86Asm.Decode.*` (`Decode.normalise`, `decodeList`), `X86Asm.Link.*` (`Link.LinkModel`,
     whose field set milestone 13 kept; `X86Asm.Link.Relocs`, with `X86.wordFixup`),
     `X86Asm.Elf.Object` (`Program.encodeObject`), `X86Asm.Json.Program`, `X86Asm.Call.Classify`.
-  - `AArch64Asm`: the feasibility theorems only, so far (`docs/ASM-aarch64.md`).
+  - `AArch64Asm`: the feasibility theorems and the JSON codec, so far (`docs/ASM-aarch64.md`);
+    its part `AArch64Asm.Json.Program` (`JsonFmt.codecOf`, `lawfulCodecOf`, `decodeJson_encodeJson`).
 
   Field notation: the x86-64 functions on core types are not reachable by field notation on
   them (see "Core library" below): write `CodeModel.dataAddr cm …`, `X86Asm.Item.maxSize it`,

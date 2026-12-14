@@ -37,6 +37,7 @@ public import X86Asm.Elf.Object
 public import X86Asm.Json.Program
 public import X86Asm.Call.Classify
 public import AArch64Asm
+public import AArch64Asm.Json.Program
 import Kraken.X64.Parser
 meta import Kraken.X64.PrintATT
 meta import X86Asm.Feasibility.JumpTable
@@ -96,6 +97,12 @@ example (p : X86Asm.Program) :
   X86Asm.JsonFmt.fromJson_toJson p
 
 example : X86Asm.JsonFmt.X64.decReg .W32 (.str "r9d") = .ok (.low .r9 .W32) := rfl
+-- The AArch64 codec, from a module.
+example : AArch64Asm.JsonFmt.A64.decZr .W32 (.str "w9") = .ok (.low (.reg .X9) .W32) := rfl
+example (A : VerifiedAsm.Arch) (hI : A.Instr = Kraken.AArch64.Instr)
+    (hC : A.Const = Kraken.AArch64.ConstExpr) : @VerifiedAsm.JsonFmt.LawfulCodec A
+      (AArch64Asm.JsonFmt.codecOf A hI hC) :=
+  AArch64Asm.JsonFmt.lawfulCodecOf A hI hC
 
 -- The entry modules' definitions unfold downstream: the encoder's byte order, the encoder and
 -- the instruction checker on `ret`, and the interface's constants.
