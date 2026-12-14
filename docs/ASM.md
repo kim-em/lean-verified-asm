@@ -2680,8 +2680,10 @@ that are only prefixes (`lock;`, `rep;`) apply to the next statement, as in `as`
 keeps the bytes: `as` emits such a prefix before the next instruction's own prefixes (`lock;
 incw (%rax)` is `f0 66 ff 00`, but `lock incw (%rax)` is `66 f0 ff 00`), so a fold is kept only
 when the encoder's bytes for the folded instruction are the prefix bytes followed by those of
-the instruction alone, and refused otherwise (`foldedPrefix`: 16-bit operations, `%fs:`/`%gs:`
-and 32-bit addresses). Every other
+the instruction alone, with the same relocations, and refused otherwise (`foldedPrefix`: 16-bit
+operations, `%fs:`/`%gs:` and 32-bit addresses). A standalone `addr32` is always refused: `as`
+then encodes the instruction for 64-bit addresses and prefixes `67`, which can change the
+relocation (`addr32; movl sym, %eax` is `67 8b 04 25` with `R_X86_64_32S`, with a warning). Every other
 statement is one instruction, read by the AT&T parser below; it must then have no
 `X86.instrIssues`, pass `checkInstr`, and print (`Arch.printInstr`) and parse back to itself.
 
@@ -2751,7 +2753,7 @@ is string formatting, and it is not injective (unused width indices). The eviden
 | `pseudoPrefix` | a pseudo-prefix the printer does not write (`{vex}`, `{load}`, `{store}`) |
 | `unsupportedPrefix` | a prefix the printer does not write (`repe`, `repne`, `fs`, `data32`, `xacquire`) |
 | `danglingPrefix` | prefixes at the end of the template (`lock`, `nop; lock`) |
-| `foldedPrefix` | a prefix in its own statement that `as` would emit before the instruction's own prefixes (`lock; incw (%rax)`, `rep; movsw`, `lock; addl %eax, %fs:(%rax)`) |
+| `foldedPrefix` | a prefix in its own statement that `as` would emit before the instruction's own prefixes (`lock; incw (%rax)`, `rep; movsw`, `lock; addl %eax, %fs:(%rax)`), and any standalone `addr32` |
 | `unknownMnemonic` | an instruction Kraken lacks (`cpuid`, `pause`, `lfence`, `rdtsc`, `int3`, `syscall`, …) or an unknown word |
 | `unsupportedInstruction` | a known mnemonic, but no instruction prints as the statement (`rep ret`, `movq %r8d, %rax`, `nop nop`, `jz .+2`) |
 | `ambiguousSuffix` | no size suffix, and the operands do not determine the size (`mov $1, (%rax)`, `push $1`) |
@@ -2782,8 +2784,12 @@ accepted (no Kraken instruction writes them); `"cc"` (and GCC's alias `"flags"`)
   with 64-bit addressing as `d(%rsp)`, a literal `d`, no index and no segment, that lies wholly
   in it needs `"redzone"` instead of `"memory"`; one that straddles the red zone's top or
   bottom needs both, and so does any other store addressed from `%rsp` (`-8(%rsp,%rcx,1)`,
-  `-8(%esp)`, a bit-string write). A store through another register is taken not to reach the
-  red zone (the compiler's red-zone data is not addressable from C);
+  `-8(%esp)`, a bit-string write). A store through another register, or an implicit one
+  (`stos`, `movs`), needs both too once an earlier instruction of the block mentions `%rsp`
+  (`%esp`, `%sp`, `%spl`) in any operand, since any register may then hold an address derived
+  from it (`leaq -8(%rsp), %rax; movq %rbx, (%rax)`); before that it is taken not to reach the
+  red zone (its registers hold the compiler's operands, and the compiler's red-zone data is not
+  addressable from C);
 * `%rsp` is never written (GCC: the stack pointer must be the same after the `asm`), so `push`,
   `pop`, `call`, `ret`, `leave` and `andq $-16, %rsp` are refused whatever the clobbers;
 * the direction flag is clear at function boundaries (System V ABI) and compiled code relies
@@ -2808,7 +2814,7 @@ scale, displacement, segment base, 32-bit truncation); with a dynamic or implici
 because every such store needs `"memory"`, all or nothing.
 
 **Tests.** `tests/inline-asm/run.py` (CI step "Inline-asm corpus") runs `inline-asm-gen` on
-`tests/inline-asm/corpus.json`, 242 templates of common idioms (barriers, `nop`, `mfence`,
+`tests/inline-asm/corpus.json`, 248 templates of common idioms (barriers, `nop`, `mfence`,
 `lock`-prefixed read-modify-writes in both spellings, `xchg`, `cmpxchg`/`cmpxchg16b`, `bswap`,
 `bsf`/`bsr`, `popcnt`/`lzcnt`/`tzcnt`, `add`/`adc` and `sub`/`sbb` chains, `mul`/`div`/`mulx`,
 `adcx`/`adox`, `rep movs`/`stos`, shifts and rotates, `%fs:`/`%gs:` loads, SSE and FMA,

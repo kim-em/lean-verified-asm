@@ -240,5 +240,11 @@
 {"name": "suffix-movsx", "template": "movsxb %al, %ecx", "expect": "unknownMnemonic", "gas": true},
 {"name": "no-suffix-vector", "template": "mov %rax, %xmm1", "expect": "unsupportedInstruction", "gas": false},
 {"name": "mnemonic-boundary", "template": "movl%eax,%ecx", "expect": "syntax", "gas": false},
-{"name": "redundant-addr32-64", "template": "addr32 movl (%rax), %ecx", "expect": "unsupportedInstruction", "gas": false}
+{"name": "redundant-addr32-64", "template": "addr32 movl (%rax), %ecx", "expect": "unsupportedInstruction", "gas": false},
+{"name": "fold-addr32-standalone", "template": "addr32; movl symbol, %eax", "expect": "foldedPrefix", "gas": false},
+{"name": "label-with-dollar", "template": "foo$bar: nop", "expect": "labelDefinition", "gas": true},
+{"name": "local-label-with-dollar", "template": ".Lfoo$bar: nop", "expect": "labelDefinition", "gas": true},
+{"name": "symbol-with-dollar", "template": "movq foo$bar(%rip), %rax", "outputs": ["rax"], "expect": "accept", "clobberOk": true},
+{"name": "clobber-redzone-derived", "template": "leaq -8(%rsp), %rax\n\tmovq %rbx, (%rax)", "outputs": ["rax"], "clobbers": ["memory"], "expect": "accept", "clobberOk": false},
+{"name": "clobber-redzone-derived-ok", "template": "leaq -8(%rsp), %rax\n\tmovq %rbx, (%rax)", "outputs": ["rax"], "clobbers": ["memory", "redzone"], "expect": "accept", "clobberOk": true}
 ]

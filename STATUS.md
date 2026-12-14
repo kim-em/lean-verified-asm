@@ -46,17 +46,18 @@
   plus relaxations `as` assembles identically (case, prefix order and a redundant `addr32`,
   omitted size suffixes and extra ones where `as` 2.46 takes them, condition code and Intel
   aliases, `xchg` order, implicit shift count, `0(…)`, omitted scale, signed zero); a
-  standalone `lock;`/`rep;` folds only when the bytes stay the same (`foldedPrefix`). Evidence
+  standalone `lock;`/`rep;` folds only when the bytes and relocations stay the same, and a
+  standalone `addr32` never (`foldedPrefix`). Evidence
   (not a theorem): every encoding-oracle instance (28,234 quick, 1,395,407 large) prints and
   parses back exactly; all 299,658 instruction lines of the golden corpus reparse and reprint
   identically; the corpus agrees with Kraken's parser where both accept (up to three listed
   gaps of Kraken's parser). `checkClobbers items outputs clobbers` checks the writes (GCC
   register names at every width, `cc`/`flags`, `memory` for every store, `redzone` for stores
-  exactly in `[%rsp-128, %rsp)`; `%rsp`
+  exactly in `[%rsp-128, %rsp)`, and for stores through registers once the block mentions `%rsp`; `%rsp`
   never; DF restored after `std`) against a syntactic write set (`InlineAsm.effects`),
   validated under Kraken's semantics in `lake test`, not proved. `tests/inline-asm/run.py`
-  (CI): 166 accepted corpus templates assemble with `as` 2.46 to the same bytes and relocations
-  as their printed items, 76 refusals have their expected kinds. CLI hook:
+  (CI): 169 accepted corpus templates assemble with `as` 2.46 to the same bytes and relocations
+  as their printed items, 79 refusals have their expected kinds. CLI hook:
   `lean-verified-asm inline-asm [--clobbers …] [--output REG]… TEMPLATE` (JSON; exit 4 on a
   refusal). Kraken gaps IA1 and IA9 in `docs/KRAKEN.md`.
 

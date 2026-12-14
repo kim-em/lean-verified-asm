@@ -95,6 +95,14 @@ def parserTests : T Unit := do
   check "cpuid" (kindOf r == "unknownMnemonic" && posOf? r == some (2, 2)) s!"{kindOf r} {posOf? r}"
   let r ← parseT "  movl $1, %eax ; 1:"
   check "label position" (kindOf r == "labelDefinition" && posOf? r == some (1, 19)) s!"{posOf? r}"
+  let r ← parseT "foo$bar: nop"
+  check "label with $" (kindOf r == "labelDefinition") (kindOf r)
+  let r ← parseT ".Lfoo$bar: nop"
+  check "local label with $" (kindOf r == "labelDefinition") (kindOf r)
+  let r ← parseT "addr32; movl symbol, %eax"
+  check "standalone addr32" (kindOf r == "foldedPrefix") (kindOf r)
+  let r ← parseT "addr32 movl symbol, %eax"
+  check "addr32 in the statement" (kindOf r == "ok 1") (kindOf r)
   let r ← parseT "addl $1_0, %eax"
   check "number position" (kindOf r == "unsupportedNumber" && posOf? r == some (1, 7)) s!"{posOf? r}"
   let r ← parseT "movq %r8d, %rax"
@@ -243,6 +251,17 @@ def clobberTests : T Unit := do
   check "32-bit %esp" ((← rz "movq %rax, -8(%esp)" ["redzone"]) == ["memory"])
   check "indexed from %rsp" ((← rz "movq %rax, -8(%rsp,%rcx,1)" []) == ["memory", "redzone"])
   check "through another register" ((← rz "movq %rax, -8(%rbp)" ["redzone"]) == ["memory"])
+  -- Once %rsp is mentioned, any register may hold an address derived from it.
+  check "derived from %rsp" ((← rz "leaq -8(%rsp), %rax; movq %rbx, (%rax)" ["rax", "memory"]) ==
+    ["redzone"])
+  check "derived from %rsp, both" ((← rz "leaq -8(%rsp), %rax; movq %rbx, (%rax)"
+    ["rax", "memory", "redzone"]) == [])
+  check "derived through a copy" ((← rz "movq %rsp, %rcx; movq %rcx, %rdx; movq %rbx, 8(%rdx)"
+    ["rcx", "rdx", "memory"]) == ["redzone"])
+  check "derived, string store" ((← rz "movq %rsp, %rdi; stosb" ["rdi", "memory"]) == ["redzone"])
+  check "derived, %rip store" ((← rz "movq %rsp, %rcx; movq %rcx, foo(%rip)" ["rcx", "memory"]) == [])
+  check "store before the mention" ((← rz "movq %rbx, (%rax); movq %rsp, %rcx" ["rcx", "memory"]) ==
+    [])
   -- Bit-string writes with a register index may write any word.
   check "bts register index" ((← rz "btsl %ecx, (%rdi)" ["cc"]) == ["memory"])
   check "bts register index from %rsp" ((← rz "btsq %rcx, -8(%rsp)" ["cc", "redzone"]) == ["memory"])
