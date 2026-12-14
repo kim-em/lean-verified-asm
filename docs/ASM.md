@@ -2292,12 +2292,41 @@ of `%zmm{d}` replaced, the rest kept), `BitVec.replaceLow`, `Mem.storeInt` and l
 functions, the ones Kraken uses (`X86Float.F64.add`, `F32.cvtt64`, `F64.cmpRflags`, …: default
 environment, MXCSR not modelled). A memory source `.mem a` is read at `ea p k s a` (its linear
 address in that directive; `ea_baseDisp : ea p k s (baseDisp r d) = s.regs.get64 r + d.toBitVec`
-evaluates `d(%r)`, e.g. `d(%rsp)`), from the `n.bytes` bytes starting there, Kraken's
-`require_read_access` span; the hypothesis `Mem.loadInt s.dmem (ea p k s a) n.bytes = some i`
-says they are mapped and hold `i`, and the value read is `BitVec.ofInt n.bits i`
-(`Mem.loadInt_sep` gives the hypothesis from `s.dmem =⋆ Eq (bs.At _) ⋆ F`, with
-`i = Int.ofBytes bs`). Stores need the span mapped (`… = some j`) and leave
+evaluates `d(%r)`, e.g. `d(%rsp)`), from the `n.bytes` bytes starting there. The hypothesis
+`Mem.loadInt s.dmem (ea p k s a) n.bytes = some i` says they are mapped and hold `i`, and the
+value read is `BitVec.ofInt n.bits i`. `Mem.loadInt_sep` gives the hypothesis from a separating
+conjunct `s.dmem =⋆ Eq (bs.At (ea p k s a)) ⋆ F` together with `bs.length = n.bytes`, with
+`i = Int.ofBytes bs`. Stores need the span mapped (`… = some j`) and leave
 `Mem.storeInt s.dmem (ea p k s a) n.bytes v.toInt`.
+
+**Effect equations.** Under `Effects.All` (so in the `Eventually` lemmas) Kraken's access checks
+pass straight through. A client whose predicate on effect trees tells a permission fault from a
+successful step (a weakest precondition with a fault branch for `require_read_access span` and
+`require_write_access span`) needs the checks kept. Every lemma `X` of the table has an equation
+`X_interp`, from which `X` is derived, for any `Labels` and `SymbolResolver` instances (an
+executable's `labels` and `resolver`), any span `q` and any continuations `next`, `jmp`:
+
+```lean
+-- addsdMem_interp (hm : Mem.loadInt s.dmem (eaAt q s a) 8 = some i) :
+Directive.interp (sseI (.addsd (.xmm d) (.mem a))) s q next jmp =
+  .require_exec_access q fun _ =>
+    Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+      next { s with zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+        (X86Float.F64.add (lane s.zmms d 64) (BitVec.ofInt 64 i))) }
+```
+
+A register form is `.require_exec_access q fun _ => next {…}`; a store has
+`.require_write_access` and `next { s with dmem := Mem.storeInt s.dmem (eaAt q s a) n.bytes … }`.
+`eaAt q s a` is the operand's linear address in a directive spanning `q` (`ea p k s a` is
+`eaAt` at index `k` of `p`); `eaAt_baseDisp` evaluates `d(%r)`. `step_instr` gives
+`Executable.step p.toExecutable ⟨s, addrOf k⟩ ret` at an instruction `i` as its
+`Directive.interp` over `[addrOf k, addrOf (k + 1))`, continuing at `addrOf (k + 1)`.
+
+**Spans.** `Kraken.require_access acc addr n ok` is the check Kraken makes for an `n`-byte access
+at `addr`, loads and stores alike. When `addr.toNat + n ≤ 2^64` it is one check of the span
+`[addr, addr + n)` (`require_access_of_le`); when the span crosses 2^64 it is two checks, of
+`[addr, 2^64)` and then of `[0, addr + n - 2^64)` (`require_access_of_lt`). The equations keep
+`require_access` as Kraken produces it; these two lemmas turn it into the constructors.
 
 | Form | Register source | Memory source |
 |---|---|---|
@@ -2317,10 +2346,13 @@ take the operation and a proof `ho` that Kraken's interpretation of it is `sseSc
 `movScalar` (by `fun _ _ _ => rfl`), so `mins*`/`maxs*` are covered too. Every form but
 `ucomis*` leaves the flags unchanged.
 
-Example (`tests/SseStepUse.lean`): `movsd 8(%rsp), %xmm0; addsd 16(%rsp), %xmm0;
-cvttsd2si %xmm0, %rax` steps with `movsdLoad`, `addsdMem` and `cvttsd2siq` (each memory
-hypothesis by `rw [ea_baseDisp]`), and the final `%rax` and `%xmm0` lane are read with
-`get64_set64_self`, `lane_set512_legacyLow` and `lane_set512_replaceLow`.
+Example (`tests/SseStepUse.lean`, a hand-written sequence with spilled inputs): `movsd
+8(%rsp), %xmm0; addsd 16(%rsp), %xmm0; cvttsd2si %xmm0, %rax` steps with `movsdLoad`,
+`addsdMem` and `cvttsd2siq` (each memory hypothesis by `rw [ea_baseDisp]`), and the final `%rax`
+and `%xmm0` lane are read with `get64_set64_self`, `lane_set512_legacyLow` and
+`lane_set512_replaceLow`. `addsd_wp` steps the `addsd` through its effects instead
+(`step_instr`, `addsdMem_interp`, `eaAt_baseDisp`, `require_access_of_le`) for a weakest
+precondition with a fault branch: the only access checked is `[%rsp + 16, %rsp + 24)`.
 
 ## JSON
 

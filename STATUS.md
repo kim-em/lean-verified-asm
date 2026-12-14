@@ -112,7 +112,10 @@
     span `n.bytes` bytes at `ea p k s a`; `ea_baseDisp` for `disp(%rsp)`): `add`/`sub`/`mul`/
     `div`/`sqrt` `ss`/`sd`, `ucomiss`/`ucomisd`, `cvtss2sd`/`cvtsd2ss`, `cvtsi2ss`/`cvtsi2sd`
     from 32 and 64 bits, `cvttss2si`/`cvttsd2si` into 32 and 64 bits, `movss`/`movsd` loads and
-    stores, `movd`/`movq` both ways at 32 and 64 bits, `xorps %xmm{r}, %xmm{r}`. See
+    stores, `movd`/`movq` both ways at 32 and 64 bits, `xorps %xmm{r}, %xmm{r}`. Each has an
+    effect equation (`…_interp`, on `Directive.interp` for any instances and continuations, with
+    `step_instr` for `Executable.step`) that keeps Kraken's `require_read_access`/
+    `require_write_access` checks; the `Eventually` lemmas are derived from them. See
     docs/ASM.md, *Stepping scalar SSE*.
   - Tests: `BuiltinTests` (printing, checker, constructors, Kraken runs on edge inputs from a
     state with every register set, comparing the whole destination and checking each
