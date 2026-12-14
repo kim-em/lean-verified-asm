@@ -504,7 +504,7 @@ def Item.maxSize : Item → Option Nat
   | .kraken (.word w _) => some w
   | .kraken (.label _) => some 0
   | .zero n => some n
-  | .align k => if k ≤ maxLog2Align then some (2 ^ k - 1) else none
+  | .align k _ => if k ≤ maxLog2Align then some (2 ^ k - 1) else none
   | .loc .. | .cfi _ | .comment _ => some 0
 
 /-- Cumulative size bounds of a list of items: entry `k` bounds the size of the first `k` items

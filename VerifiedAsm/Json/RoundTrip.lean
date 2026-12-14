@@ -63,6 +63,7 @@ theorem decItem_enc (it : Item A) : decItem (encItem it) = .ok it := by
       have := LawfulCodec.decConst_encConst e
       simp [decItem, encItem, itemKind, itemKinds, decSized, this]
     | _ => simp [decItem, encItem, itemKind, itemKinds]
+  | align k f => cases f <;> simp [decItem, encItem, itemKind, itemKinds]
   | _ => simp [decItem, encItem, itemKind, itemKinds]
 
 theorem decSection_enc (s : Section A) : decSection (encSection s) = .ok s := by

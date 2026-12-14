@@ -194,14 +194,15 @@ def allInstrs : List Instr := allRegular ++ allAvx
 /-- A program holding every item kind and the given instructions (not meant to pass `check`). -/
 def coverage (is : List Instr) : X86Asm.Program where
   sections := [
-    { name := .text, items := [Item.align 4, .label "f", .loc 1 3 7, .cfi .startproc,
+    { name := .text, items := [Item.align 4 .explicit, .label "f", .loc 1 3 7, .cfi .startproc,
         .cfi (.defCfa 7 8), .cfi (.defCfaRegister 6), .cfi (.defCfaOffset (-16)),
         .cfi (.offset 3 (-24)), .cfi (.restore 3), .cfi .rememberState, .cfi .restoreState] ++
         is.map Item.instr ++
         -- After the instructions, so that the earlier items keep their positions.
         [.cfi (.adjustCfaOffset (-8)), .cfi (.relOffset 12 8), .comment "a comment: é \"q\" \\",
          .comment "", .comment "not\nchecked here\x00", .cfi .endproc, .label ".Lend"] },
-    { name := .custom "my sec" { write := true, exec := true }, items := [Item.zero 0, Item.align 0] },
+    { name := .custom "my sec" { write := true, exec := true },
+      items := [Item.zero 0, Item.align 0 .explicit, Item.align 3 .assembler] },
     { name := .rodata, items := [.label "data", Item.bytes ⟨#[0, 1, 127, 128, 255]⟩,
         .kraken (.word 8 (.add (.label "f") (.int64 (-1)))),
         Item.symModified 4 .got "ext" 4, Item.symModified 8 .dtpoff "tls" 0,
@@ -213,6 +214,27 @@ def coverage (is : List Instr) : X86Asm.Program where
     { name := "c", binding := .weak, visibility := .internal, definition := some (.common 3 1) },
     { name := "tls", type := .tlsObject }, { name := "ext", visibility := .protected } ]
   files := ["a.c", "dir/b \"q\".h"]
+
+/-- Alignments with the assembler's fill (`Item.align k .assembler`) in code, after an
+instruction and after data, and in data and `.bss`. The code paddings are at most 11 bytes
+(and 12 after data), where GNU `as` 2.41 chooses the same no-ops as 2.46, whose fill the object
+writer follows, so the CLI fixtures can compare the direct object with either. -/
+def alignFillProgram : X86Asm.Program where
+  sections := [
+    { name := .text, items := [Item.align 4 .assembler, .label "f", Item.instr (reg .W64 .ret),
+        .label ".Lend_f", Item.align 3 .assembler, .label "g", Item.instr (reg .W64 .ret),
+        .label ".Lend_g", Item.zero 2, Item.align 4 .assembler, .label "h",
+        Item.instr (reg .W64 .ret), Item.align 0 .assembler, .label ".Lend_h"] },
+    { name := .data, items := [Item.zero 1, Item.align 3 .assembler, .label "d",
+        Item.bytes ⟨#[1, 2, 3, 4, 5, 6, 7, 8]⟩] },
+    { name := .bss, items := [Item.zero 1, Item.align 4 .assembler, .label "b", Item.zero 16] } ]
+  symbols := [
+    { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lend_f") 4) },
+    { name := "g", type := .function, definition := some (.atLabel (.untilLabel ".Lend_g") 3) },
+    { name := "h", binding := .local, type := .function,
+      definition := some (.atLabel (.untilLabel ".Lend_h") 4) },
+    { name := "d", type := .object, definition := some (.atLabel (.bytes 8) 3) },
+    { name := "b", type := .object, definition := some (.atLabel (.bytes 16) 4) } ]
 
 /-! ## Samples -/
 
@@ -259,7 +281,8 @@ def samples : List Sample :=
        { name := s!"switch-{cmName cm}-{cetName cet}-nocet", program := switchProgram form cet switches,
          flags := cmFlag cm, checks := true },
        { name := s!"pool-{cmName cm}-{cetName cet}", program := poolProgram (cet != .off) loads,
-         flags := cmFlag cm ++ cetFlag, checks := true }])
+         flags := cmFlag cm ++ cetFlag, checks := true }]) ++
+  [{ name := "align-fill", program := alignFillProgram, checks := true }]
 
 /-- The target a sample's flags describe. -/
 def targetOf (flags : List String) : Target :=
@@ -341,11 +364,11 @@ def failures : List String := Id.run do
   unless msg.contains '\n' == false && (msg.splitOn "jrcxz to \"a\\\"b\\nc\"").length == 2 do
     out := out ++ [s!"branchRange message: {msg}"]
   -- An oversized alignment inside a `jrcxz` span counts as `2 ^ maxLog2Align`, not `2 ^ k`.
-  unless Interface.maxSize (Item.align 10000001) == 2 ^ maxLog2Align do
+  unless Interface.maxSize (Item.align 10000001 .explicit) == 2 ^ maxLog2Align do
     out := out ++ ["maxSize of an oversized alignment is not capped"]
   let hugeAlign : X86Asm.Program :=
     { symbols := [], sections := [{ name := .text, items := [.kraken (.instr (reg .W64 (.jrcxz ".Lb"))),
-        Item.align 10000001, .kraken (.label ".Lb"), .kraken (.instr (reg .W64 .ret))] }] }
+        Item.align 10000001 .explicit, .kraken (.label ".Lb"), .kraken (.instr (reg .W64 .ret))] }] }
   unless Interface.branchRangeErrors hugeAlign matches [.branchRange _ ".Lb" (some 65536)] do
     out := out ++ [s!"oversized alignment in a jrcxz span: {(Interface.branchRangeErrors hugeAlign).map toString}"]
   -- The backward bound counts the branch at its own length: `.zero 126` back is -128.

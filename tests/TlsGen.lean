@@ -50,7 +50,7 @@ def fnSym (n : String) : Symbol :=
   { name := n, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{n}")) }
 
 def fn (n : String) (body : List Item) : List Item :=
-  [Item.align 4, Item.label n] ++ body ++ [Item.label s!".Lend_{n}"]
+  [Item.align 4 .explicit, Item.label n] ++ body ++ [Item.label s!".Lend_{n}"]
 
 /-- The own thread-local symbols: name, binding, visibility, initial value. -/
 def owns (cm : CodeModel) : List (String × Binding × Visibility × Nat) :=
@@ -104,7 +104,7 @@ def functions (cm : CodeModel) (withIe : Bool) : List (String × List Item × Tl
 def program (cm : CodeModel) (withIe : Bool := true) : X86Asm.Program × List (String × TlsModel) :=
   let fs := functions cm withIe
   ({ sections := [⟨.text, fs.flatMap fun (n, b, _) => fn n b⟩, ⟨.tdata, (owns cm).flatMap
-        fun (n, _, _, v) => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList⟩],
+        fun (n, _, _, v) => [Item.align 3 .explicit, Item.label n] ++ (Item.int? 8 v).toList⟩],
      symbols := tlsSymbols cm ++ fs.map (fnSym ·.1) ++ [Tls.tlsGetAddrSymbol] },
    fs.map fun (n, _, a) => (n, a.model))
 
@@ -118,7 +118,7 @@ def ldProgram : X86Asm.Program × List (String × TlsModel) :=
     let (bi, ai) := body .pic s false incTail
     [(s!"{s}_addr", ba, aa), (s!"{s}_inc", bi, ai)]).map fun (n, b, a) => (n, movq .rbx .rbx :: b, a)
   ({ sections := [⟨.text, fs.flatMap fun (n, b, _) => fn n b⟩, ⟨.tdata, (owns .pic).flatMap
-        fun (n, _, _, v) => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList⟩],
+        fun (n, _, _, v) => [Item.align 3 .explicit, Item.label n] ++ (Item.int? 8 v).toList⟩],
      symbols := tlsSymbols .pic ++ fs.map (fnSym ·.1) ++ [Tls.tlsGetAddrSymbol] },
    fs.map fun (n, _, a) => (n, a.model))
 

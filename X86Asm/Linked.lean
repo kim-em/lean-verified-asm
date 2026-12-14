@@ -121,7 +121,7 @@ structure DataBlock where
 
 /-- The block as program items: the alignment, the label, the data. -/
 def DataBlock.items (b : DataBlock) : List Item :=
-  [.align b.log2Align, .label b.label] ++ b.body.map (Item.kraken (A := x86_64))
+  [.align b.log2Align .explicit, .label b.label] ++ b.body.map (Item.kraken (A := x86_64))
 
 /-- The block's bytes are in memory at its label (and `R` holds of the rest). -/
 def DataBlock.Image (b : DataBlock) (A : Kraken.Label → Int64) : Mem 64 → Prop :=

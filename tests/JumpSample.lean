@@ -43,7 +43,7 @@ def fnSym (n : String) : Symbol :=
 /-- A function `n` with body `body`; under CET its entry is `endbr64` (it may be called through
 the PLT). -/
 def fn (cet : Bool) (n : String) (body : List Item) : List Item :=
-  [Item.align 4, Item.label n] ++ (if cet then [endbr] else []) ++ body ++
+  [Item.align 4 .explicit, Item.label n] ++ (if cet then [endbr] else []) ++ body ++
     [Item.label s!".Lend_{n}"]
 
 /-! ## Switches -/

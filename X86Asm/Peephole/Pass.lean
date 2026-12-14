@@ -91,7 +91,7 @@ def optimiseItems (cfgOf : List Item → Config) (acc : List Item) :
   | [] => optimiseChunk (cfgOf acc.reverse) acc.reverse
   | it :: rest =>
     match it with
-    | .zero _ | .align _ =>
+    | .zero _ | .align .. =>
       optimiseChunk (cfgOf acc.reverse) acc.reverse ++ it :: optimiseItems cfgOf [] rest
     | _ => optimiseItems cfgOf (it :: acc) rest
 
@@ -282,7 +282,7 @@ def fallsOut (referenced : Std.HashSet Label) (fall : Bool) (items : List Item) 
     | .kraken (.byteArray b) => f || b.size != 0
     | .kraken (.word n _) => f || n != 0
     | .zero n => f || n != 0
-    | .align _ | .loc .. | .cfi _ | .comment _ => f
+    | .align .. | .loc .. | .cfi _ | .comment _ => f
 
 /-- The regions of every section (`none` for a data section), numbered in program order.
 Whether execution can fall into a region is carried from one entry of a section to the next of
@@ -453,7 +453,7 @@ def itemRange : Item → Int × Int
   | .kraken (.instr _) => (1, 15)
   | .kraken (.label _) | .loc .. | .cfi _ | .comment _ => (0, 0)
   | .zero n => (n, n)
-  | .align k => (0, 2 ^ k - 1)
+  | .align k _ => (0, 2 ^ k - 1)
 
 /-- A section fragment's items with the least and greatest offset of each, and the least size
 of the fragment. -/
@@ -696,7 +696,7 @@ def chunksOf (acc : List Item) : List Item → List (List Item)
   | [] => [acc.reverse]
   | it :: rest =>
     match it with
-    | .zero _ | .align _ => acc.reverse :: chunksOf [] rest
+    | .zero _ | .align .. => acc.reverse :: chunksOf [] rest
     | _ => chunksOf (it :: acc) rest
 
 /-- One round of `refineAbiRet`: a region whose entry some `call` of the program reaches with

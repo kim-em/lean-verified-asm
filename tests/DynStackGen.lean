@@ -87,7 +87,7 @@ def checked (cfg : FrameConfig) : CheckedFrameConfig :=
 def function (t : Target) (cfg : FrameConfig) (name : String) (body : Fragment) :
     Except String (List Item) := do
   let items ← Frame.functionWith (t.frame cfg) name body t.fnOptions
-  return [Item.align 4] ++ items ++ [Item.kraken (.label s!".Lend_{name}")]
+  return [Item.align 4 .explicit] ++ items ++ [Item.kraken (.label s!".Lend_{name}")]
 
 /-- `movq $n, %r` for a constant size. -/
 def movImm (r : Reg64) (n : Nat) : Fragment :=

@@ -27,7 +27,7 @@ Checked when the library is built (`#guard`), next to the black-box comparison w
     before the first relaxable branch is accepted;
   - a relative jump table as `Jump.table` writes it is accepted, and entries of any other
     shape there are refused;
-  - `Item.align 0` (no directive in code) does not end the directives moved into the CIE;
+  - `Item.align 0 .explicit` (no directive in code) does not end the directives moved into the CIE;
 * `/root.c` in the line table's file table, and code padding built in linear time;
 * at run time (`lake test`, `run`): the largest object without extended section numbering is
   written, and one more section is refused.
@@ -119,7 +119,7 @@ def ret : Item := .instr (.regular .W64 .W64 .ret false)
 def small : X86Asm.Program where
   sections := [
     { name := .text, items := [.label "f", .cfi .startproc, ret, .cfi .endproc, .label ".Lf"] },
-    { name := .data, items := [Item.align 3, .label "p", Item.symAbs 8 "f" 0] } ]
+    { name := .data, items := [Item.align 3 .explicit, .label "p", Item.symAbs 8 "f" 0] } ]
   symbols := [
     { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf")) },
     { name := "p", binding := .«local», type := .object, definition := some (.atLabel (.bytes 8) 3) } ]
@@ -175,7 +175,7 @@ when it adds no bytes; and `call f + 1` keeps `R_X86_64_PC32` (only `call f` bec
 source. -/
 def cfiAlign : X86Asm.Program where
   sections := [
-    { name := .text, items := [.label "f", .cfi .startproc, Item.align 2, .cfi (.offset 6 (-16)),
+    { name := .text, items := [.label "f", .cfi .startproc, Item.align 2 .explicit, .cfi (.offset 6 (-16)),
         ret, .cfi .endproc, .label ".Lf"] },
     { name := .custom ".text.b" { exec := true }, items := [callTo "f" 1, callTo "f" 0] } ]
   symbols := [{ name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf")) }]
@@ -191,7 +191,7 @@ def cfiAlignObj : ByteArray := (cfiAlign.encodeObject).toOption.getD .empty
 /-- Growth absorbed by alignment: the first `jmp` is near, which moves the second to `0x81`,
 where its target (aligned to 256) is in short range; `as` 2.41 writes `eb 7d` there. -/
 def relaxAlign : X86Asm.Program where
-  sections := [{ name := .text, items := [jmpTo ".Lfar", .zero 124, jmpTo ".La", Item.align 8,
+  sections := [{ name := .text, items := [jmpTo ".Lfar", .zero 124, jmpTo ".La", Item.align 8 .explicit,
     .label ".La", .zero 200, .label ".Lfar", ret] }]
   symbols := []
 
@@ -205,7 +205,7 @@ started at 220 absorbs the 3 bytes, so `.Lb` stays at 232 and `jmp .Lb` at 105 s
 Both layouts are valid: with that `jmp` near, the alignment moves `.Lb` to 264. -/
 def relaxCross : X86Asm.Program where
   sections := [{ name := .text, items := [jmpTo ".Lfar", .zero 100, jmpTo ".Lb", .zero 116,
-    Item.align 5, .zero 8, .label ".Lb", .zero 200, .label ".Lfar", ret] }]
+    Item.align 5 .explicit, .zero 8, .label ".Lb", .zero 200, .label ".Lfar", ret] }]
   symbols := []
 
 #guard relaxCross.check == []
@@ -224,7 +224,7 @@ def layoutSensitive : X86Asm.Program where
   sections := [{ name := .text, items := [jmpTo ".Lf", .zero 35, ret, .zero 87, .label ".Lb",
     .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.sub (.label ".Lt") (.int64 216))
       .after_current_instruction)) false) false),
-    ret, Item.align 7, .label ".Lt", .zero 8, .label ".Lf", jmpPlus ".Lb" 5] }]
+    ret, Item.align 7 .explicit, .label ".Lt", .zero 8, .label ".Lf", jmpPlus ".Lb" 5] }]
   symbols := []
 
 #guard layoutSensitive.check == []
@@ -235,7 +235,7 @@ def layoutSensitive : X86Asm.Program where
 /-- `jmp .Lb + 5` alone (no `.Lt - 216`) is refused too: `.Lb .. .Lb + 5` is the relaxable
 branch. -/
 def plusOverBranch : X86Asm.Program where
-  sections := [{ name := .text, items := [.label ".Lb", jmpTo ".Lt", ret, Item.align 7,
+  sections := [{ name := .text, items := [.label ".Lb", jmpTo ".Lt", ret, Item.align 7 .explicit,
     .label ".Lt", jmpPlus ".Lb" 5] }]
   symbols := []
 
@@ -247,9 +247,9 @@ first relaxable branch is accepted (`.La` at 1, padding from 3 to 8, `.La + 7` t
 `.quad .Ld + 16` over an alignment in a section without relaxable branches. -/
 def plusStable : X86Asm.Program where
   sections := [
-    { name := .text, items := [.zero 1, .label ".La", .zero 2, Item.align 3, ret, jmpTo ".Lt",
+    { name := .text, items := [.zero 1, .label ".La", .zero 2, Item.align 3 .explicit, ret, jmpTo ".Lt",
         jmpPlus ".La" 7, .label ".Lt", ret] },
-    { name := .data, items := [.label ".Ld", .zero 3, Item.align 3, .zero 8,
+    { name := .data, items := [.label ".Ld", .zero 3, Item.align 3 .explicit, .zero 8,
         .kraken (.word 8 (.add (.label ".Ld") (.int64 16)))] }]
   symbols := []
 
@@ -269,7 +269,7 @@ a relaxable branch; and a label difference over a relaxable branch. -/
 def emptyAlignAtEnd : X86Asm.Program where
   sections := [
     { name := .text, items := [jmpTo ".Lx", .zero 5, .kraken (.byteArray (ByteArray.mk #[0x5a])),
-        Item.align 3, .label ".Lafter", ret, .label ".Lx", ret] },
+        Item.align 3 .explicit, .label ".Lafter", ret, .label ".Lx", ret] },
     { name := .data, items := [.kraken (.word 8 (.sub (.label ".Lafter") (.int64 1)))] }]
   symbols := []
 
@@ -492,11 +492,11 @@ def pcRelZero : X86Asm.Program where
 #guard pcRelZero.check == []
 #guard refused pcRelZero
 
-/-- `Item.align 0` adds no bytes and prints nothing in code: `.quad .Lt + 1` across one is
+/-- `Item.align 0 .explicit` adds no bytes and prints nothing in code: `.quad .Lt + 1` across one is
 accepted (and matches `as`, which never sees it). -/
 def alignZeroSpan : X86Asm.Program where
   sections := [
-    { name := .text, items := [jmpTo ".Lt", .label ".Lt", Item.align 0,
+    { name := .text, items := [jmpTo ".Lt", .label ".Lt", Item.align 0 .explicit,
         insn .W64 (.nop 1), ret] },
     { name := .data, items := [.kraken (.word 8 (.add (.label ".Lt") (.int64 1)))] }]
   symbols := []
@@ -504,11 +504,11 @@ def alignZeroSpan : X86Asm.Program where
 #guard alignZeroSpan.check == []
 #guard alignZeroSpan.encodeObject matches .ok _
 
-/-- `Item.align 0` prints nothing in a code section, so it does not keep the following CFI out
+/-- `Item.align 0 .explicit` prints nothing in a code section, so it does not keep the following CFI out
 of the CIE (`as` 2.41's bytes for the printed source). -/
 def cfiAlign0 : X86Asm.Program where
   sections := [
-    { name := .text, items := [.label ".Lg", .cfi .startproc, Item.align 0, .cfi (.offset 6 (-16)),
+    { name := .text, items := [.label ".Lg", .cfi .startproc, Item.align 0 .explicit, .cfi (.offset 6 (-16)),
         ret, .cfi .endproc] }]
   symbols := []
 
@@ -525,6 +525,19 @@ def cfiAlign0 : X86Asm.Program where
   [0] ++ "/root.c".toUTF8.toList ++ [0, 0, 0, 0]
 -- Code padding is linear in its length (64 KiB here).
 #guard (codePad 1 16).length == 65535 && (codePad 1 16).take 3 == [0x90, 0x66, 0x90]
+-- The assembler's fill (GNU `as` 2.46, observed; `tests/elf/asfill.sh` checks every length
+-- against `as`): its length, the 12-byte form (the 1-byte no-op, then the 11-byte one), the
+-- leading `90` after data, and the jumps over more than 87 bytes.
+#guard (List.range 700 ++ [4095, 40000, 65535]).all fun n =>
+  (asCodeFill n false).length == n && (asCodeFill n true).length == n
+#guard asCodeFill 12 false == [0x90, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0]
+#guard asCodeFill 3 true == [0x90, 0x66, 0x90]
+#guard (asCodeFill 87 false).take 2 == [0x66, 0x2e]
+#guard (asCodeFill 88 false).take 2 == [0xeb, 86]
+#guard (asCodeFill 89 true).take 3 == [0x90, 0xeb, 86]
+#guard (asCodeFill 129 false).take 2 == [0xeb, 127]
+#guard (asCodeFill 130 false).take 5 == [0xe9, 125, 0, 0, 0]
+#guard (asCodeFill 65535 false).take 5 == [0xe9, 0xfa, 0xff, 0, 0]
 
 /-! ## Run-time checks (`lake test`) -/
 

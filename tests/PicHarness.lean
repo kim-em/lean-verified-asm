@@ -228,13 +228,13 @@ def text (v : Variant) : List Item :=
 
 def defs (v : Variant) (k : Kind) : List Item :=
   v.own.zipIdx.flatMap fun (o, j) =>
-    if o.kind == k then [Item.align 3, Item.label o.name] ++ (Item.int? 8 (libVal j)).toList
+    if o.kind == k then [Item.align 3 .explicit, Item.label o.name] ++ (Item.int? 8 (libVal j)).toList
     else []
 
 def program (v : Variant) : X86Asm.Program :=
   { sections :=
       [⟨.text, text v⟩,
-       ⟨.data, defs v .data ++ [Item.align 3, Item.label "lx_ptrs"] ++
+       ⟨.data, defs v .data ++ [Item.align 3 .explicit, Item.label "lx_ptrs"] ++
           (ptrNames v).map fun n => Item.symAbs 8 n 0⟩,
        ⟨.tdata, defs v .tls⟩,
        ⟨.rodata, [Item.label strLabel, Item.cstring v.str]⟩],
