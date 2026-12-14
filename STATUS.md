@@ -62,7 +62,7 @@
 
 - **Milestone 14 (in progress): the AArch64 feasibility theorems** (branch `m14-feasibility`).
   A new library `AArch64Asm` (a default target, built and audited like `X86Asm`), against
-  `Kraken.AArch64` at the fork's `integration` `00992c82d`; `AArch64Asm/Feasibility/`:
+  `Kraken.AArch64` at the fork's `integration` `46dc5a28c`; `AArch64Asm/Feasibility/`:
   - `Frame.lean`: `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!;
     sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16;
     ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame
@@ -235,6 +235,36 @@
     new forms correctly or conservatively (tests in `HardeningTests`, `PeepholeTests`).
   - **Since built on them:** `fmin`/`fmax` and the unsigned integer/float conversions
     (milestone 6's deferred builtins; see the `fp-blocks` entry above).
+
+- **FMA3 scalar forms in the encoder, and `Builtin.fma`** (branch `fma-encode`, issue
+  kim-em/lean-verified-asm#32 part 3; `docs/ASM.md`, "Fused multiply-add (FMA3)" and "`fma`";
+  `docs/ENCODING.md`): the 24 forms `vfmadd`/`vfmsub`/`vfnmadd`/`vfnmsub` × `132`/`213`/`231`
+  × `ss`/`sd` (Kraken integration `46dc5a28c`), with register and memory `src3` at both address
+  sizes, in the JSON format (schema, codec, a linked and run fixture `fma.json`), through the
+  checker (new CPU feature `fma`, `--features=fma`; refused without it) and both writers
+  (three-byte VEX `C4`, `VEX.LIG.66.0F38.W0/W1`, `L = 0`, as GNU `as` writes them).
+  `%xmm16`–`%xmm31` operands are unsupported (`as` writes EVEX); `@gottpoff`/`@tlsld`/`@tlsgd`
+  are refused, as `as` 2.46 refuses them (2.41 accepts `@tlsgd`).
+  - **Proved:** `encode_resolve_decode` covers them: `inv_fma`, `vex_dec_fma` and
+    `fmaOfOpcode_fmaOpcode` (`Decode/Inverse/Fma.lean`); `encodeBody_inverse` splits on 70
+    arms. `Builtin.fmaVerified` (`X86Asm/Builtin/Fma.lean`, `vfmadd231ss`/`sd`): for every
+    choice of `%xmm0`–`%xmm15`, aliasing included, the accumulator's low lane becomes
+    lean-x86-float's `F32.fma`/`F64.fma` of the lanes (`fma_spec`, `fmaValue_lane`,
+    `fmaLane_eq_f32`/`_f64`), bits 127:w are kept and 511:128 cleared (`fmaValue_hi`), and
+    nothing else changes. Default floating-point environment only (MXCSR is not modelled).
+  - **Tested:** the encoding oracle requires `as` 2.46's exact bytes for all 24 forms (4618
+    of 28228 quick instances at the default seed, 192 per form: 744 register-only over
+    low/high register classes, 1346 at 32-bit address size, 144 with `%fs`/`%gs`, 10 with
+    `@` modifiers; 110,436 of 1,395,401 in large mode), objdump agrees on every instance;
+    unit tests pin `as`'s bytes and the decoder's refusals (`VEX.L = 1`, other `pp`, maps and
+    opcodes, legacy prefixes before VEX); the displacement sweep, the data oracle's
+    `relocinstr-fma` fixture (`@GOTPCREL`) and `ElfTests` compare direct objects with `as`'s;
+    `fma.json` is linked and run, with and without `--pie` and `--peephole`.
+    `tests/builtins/run.sh` runs `Builtin.fma` against C's `fma`/`fmaf` on edge, random and
+    cancelling inputs with aliased registers (with AVX, bits 255:128 of the accumulator's
+    `%ymm` must be cleared and every other kept), and `BuiltinTests` checks its clobbers
+    against Kraken's full final state.
+  - **Not done:** the packed forms (`ps`/`pd`, 128 and 256 bits) and the EVEX forms.
 
 - **ADX and BMI2 in the encoder** (branch `elf-adx`; `docs/ENCODING.md`): `adcx`/`adox`
   (legacy `66`/`F3 0F 38 F6 /r`) and the general-purpose BMI2 forms `mulx`, `rorx`, `shlx`,
@@ -795,6 +825,8 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     `x &&& absMask` or `x ^^^ signMask`; the low lane loses or flips its sign bit
     (`absValue_lane`, `negValue_lane`); bits 511:128 kept; only `tmp`, the scratch and the
     destination change. The checked constructors reject `%rsp` and scratch = destination.
+  - `Builtin.fmaVerified` (`X86Asm/Builtin/Fma.lean`, C's `fma`/`fmaf`): see "FMA3 scalar forms
+    in the encoder" above.
   - `X86Asm.Step`: lemmas stepping register-to-register instructions with symbolic
     registers (including `movd`/`movq` into `%xmm` and the four SSE bitwise forms used), for
     later blocks.
@@ -944,10 +976,12 @@ Notes for consumers:
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`00992c82d`: `ConstExpr.sym` symbol modifiers,
+- Kraken is pinned to the `integration` branch (`46dc5a28c`: `ConstExpr.sym` symbol modifiers,
   the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE
-  bitwise operations, the scalar SSE operations with lean-x86-float semantics, the AArch64 model
-  in namespace `Kraken.AArch64`) of
+  bitwise operations, the scalar SSE operations with lean-x86-float semantics, the FMA3 scalar
+  fused multiply-adds, the AArch64 model in namespace `Kraken.AArch64` with `brk`/`udf`, `mrs`
+  of `TPIDR_EL0`, the BTI/PAC hints, `retaa`/`retab`, AAPCS64 stack arguments and the GOT and
+  TLS relocation operators) of
   `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
   (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
   `nopalign` (8); the checker rejects those forms.

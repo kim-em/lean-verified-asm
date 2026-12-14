@@ -18,8 +18,8 @@ and the operands in Intel order (destination first). Field values have type `V`:
 Canonical conventions (both directions follow them):
 
 * `size` is the operand size; it is `W64` for instructions without one (branches, `ret`,
-  `nop`, SSE moves and arithmetic). For `movsx`/`movzx` the source width is in the mnemonic; for
-  `movd`/`movq` between GPRs and xmm registers, `size` is the GPR width.
+  `nop`, SSE moves and arithmetic, the FMA3 forms). For `movsx`/`movzx` the source width is in
+  the mnemonic; for `movd`/`movq` between GPRs and xmm registers, `size` is the GPR width.
 * `addr` is `W32` only when an `0x67` prefix is emitted: a memory operand or a string
   instruction at a 32-bit address size, or `jecxz`. Otherwise it is `W64`.
 * An immediate of the operand size is kept as a signed value of that width (so `$255` and `$-1`
@@ -102,6 +102,18 @@ inductive ShiftXOp where
   | shlx | sarx | shrx
   deriving DecidableEq, Repr, Inhabited
 
+/-- The FMA3 fused multiply-add operations: `fmadd` (`a * b + c`), `fmsub` (`a * b - c`),
+`fnmadd` (`-(a * b) + c`) and `fnmsub` (`-(a * b) - c`), with one rounding. -/
+inductive FmaOp where
+  | fmadd | fmsub | fnmadd | fnmsub
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The operand order of an FMA3 instruction (`dst, src2, src3` in Intel order): `132` is
+`dst * src3 ± src2`, `213` is `src2 * dst ± src3` and `231` is `src2 * src3 ± dst`. -/
+inductive FmaOrder where
+  | o132 | o213 | o231
+  deriving DecidableEq, Repr, Inhabited
+
 /-- Normalised mnemonics. -/
 inductive Mnem where
   | alu (op : AluOp)
@@ -175,6 +187,9 @@ inductive Mnem where
   | rorx
   /-- `shlx`/`sarx`/`shrx r, r/m, count` (BMI2, VEX; the count register in `VEX.vvvv`). -/
   | shiftx (op : ShiftXOp)
+  /-- The FMA3 scalar fused multiply-adds `xmm, xmm, xmm/m` (VEX, `sd` for double precision:
+  `m64` and `VEX.W1`; otherwise `ss`, `m32` and `VEX.W0`; `src2` in `VEX.vvvv`). -/
+  | fma (op : FmaOp) (order : FmaOrder) (sd : Bool)
   deriving DecidableEq, Repr, Inhabited
 
 /-- A memory operand. -/
