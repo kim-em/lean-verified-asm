@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import X86Asm.Builtin.Spec
 import ElfOut
 import X86Asm.Builtin.Float
+import X86Asm.Builtin.Fma
 import X86Asm.Builtin.Convert
 import X86Asm.Const.Zero
 import X86Asm.Select.Spec
@@ -35,11 +36,13 @@ Cases (directed ones first, then COUNT random ones):
 * the unsigned conversions `Builtin.u32ToFloat`/`u64ToFloat` (`dst` an `%xmm` index, `src`, `tmp`
   general-purpose; `tmp ≠ src` for `u64ToFloat`) and `Builtin.floatToU32`/`floatToU64` (`dst`,
   `tmp` general-purpose, `src` an `%xmm` index, the vector scratch registers in `a`, `b`);
+* `fma` (`Builtin.fmaVerified`) for `float` and `double`, with random accumulator and source
+  registers (aliasing now and then);
 * `trap`.
 
 The program is built in the program layer (`X86Asm.Program`), checked with `Program.check`, the
-code-model checker (non-PIC, PIE and PIC) and the instruction checker with the `lzcnt` and
-`bmi1` features, and printed with `Program.print`; any error aborts the generator.
+code-model checker (non-PIC, PIE and PIC) and the instruction checker with the `lzcnt`,
+`bmi1` and `fma` features, and printed with `Program.print`; any error aborts the generator.
 -/
 
 open X86Asm VerifiedAsm
@@ -94,13 +97,14 @@ def legacy (r : RegMm) : Feasibility.ConstPool.LegacyXmm :=
 
 inductive Kind where
   | bswap | clz | ctz | selGpr | selXmm | trap | fabs | fneg | zero
-  | fmin | fmax | u32ToF | u64ToF | fToU32 | fToU64
+  | fmin | fmax | u32ToF | u64ToF | fToU32 | fToU64 | fma
   deriving Inhabited, BEq
 
 def Kind.code : Kind → Nat
   | .bswap => 0 | .clz => 1 | .ctz => 2 | .selGpr => 3 | .selXmm => 4 | .trap => 5
   | .fabs => 6 | .fneg => 7 | .zero => 8
   | .fmin => 9 | .fmax => 10 | .u32ToF => 11 | .u64ToF => 12 | .fToU32 => 13 | .fToU64 => 14
+  | .fma => 15
 
 structure Case where
   kind : Kind
@@ -150,6 +154,8 @@ def Case.fragment (c : Case) (i : Nat) : Fragment :=
       (·.toFragment))
   | .fToU64 => throwE ((Builtin.floatToU64 (fw c) (r c.dst) (r c.tmp) (legacy xmms[c.src]!)
       (legacy xmms[c.a]!) (legacy xmms[c.b]!)).map (·.toFragment))
+  | .fma => (Builtin.fmaVerified (fw c) (legacy xmms[c.dst]!) (legacy xmms[c.src]!)
+      (legacy xmms[c.tmp]!)).toFragment
 where
   /-- The floating-point cases use `w` for the precision: `w32` is `float`, else `double`. -/
   fw (c : Case) : Builtin.FloatWidth := if c.w == .w32 then .f32 else .f64
@@ -192,7 +198,14 @@ def genFloatCase : Rand Case := do
     return { kind := .fToU64, w, dst, tmp, src := xs[0]!, a := xs[1]!, b := xs[2]! }
 
 def genCase : Rand Case := do
-  let k ← below 115
+  let k ← below 122
+  if k ≥ 115 then
+    -- fma: `dst` the accumulator, `src` and `tmp` the factors (xmm indices).
+    let d ← below 16
+    let x ← if (← below 6) == 0 then pure d else below 16
+    let y ← if (← below 6) == 0 then pure x else below 16
+    return { kind := .fma, w := if (← below 2) == 0 then .w32 else .w64, dst := d, src := x,
+             tmp := y }
   if k ≥ 100 then return ← genFloatCase
   let w ← pick widths
   let dst ← genGpr
@@ -261,6 +274,10 @@ def directed : List Case := Id.run do
       { kind := .fToU32, w, dst := ax, src := 0 }, { kind := .fToU32, w, dst := r15, src := 15 },
       { kind := .fToU64, w, dst := ax, tmp := cx, src := 0, a := 1, b := 2 },
       { kind := .fToU64, w, dst := r15, tmp := r8, src := 15, a := 8, b := 0 }]
+    cs := cs ++ [{ kind := .fma, w, dst := 0, src := 1, tmp := 2 },
+      { kind := .fma, w, dst := 15, src := 8, tmp := 9 },
+      { kind := .fma, w, dst := 3, src := 3, tmp := 12 },
+      { kind := .fma, w, dst := 7, src := 14, tmp := 14 }]
   cs := cs ++ [{ kind := .trap }]
   return cs
 
@@ -292,7 +309,7 @@ def checkAll (p : X86Asm.Program) : List String := Id.run do
   for s in p.sections do
     for it in s.items do
       if let .kraken (.instr i) := it then
-        if let .error e := checkInstr [.lzcnt, .bmi1] i then
+        if let .error e := checkInstr [.lzcnt, .bmi1, .fma] i then
           errs := errs ++ [s!"{Kraken.X64.ATT.instr i}: {e}"]
   return errs
 
@@ -322,7 +339,7 @@ def main (args : List String) : IO UInt32 := do
     hdr := hdr ++ c.row i ++ "\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
-  ElfOut.writeProgram (out ++ "/builtins") (← peepholeChecked { features := [.lzcnt, .bmi1] } p)
+  ElfOut.writeProgram (out ++ "/builtins") (← peepholeChecked { features := [.lzcnt, .bmi1, .fma] } p)
   IO.FS.writeFile (out ++ "/builtins_cases.h") hdr
   return 0
 

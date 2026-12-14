@@ -26,6 +26,10 @@ inductive Feature where
   | adx
   /-- The BMI2 general-purpose instructions `mulx`, `rorx`, `shlx`, `sarx`, `shrx`. -/
   | bmi2
+  /-- The FMA3 fused multiply-adds (`vfmadd`, `vfmsub`, `vfnmadd`, `vfnmsub`, scalar forms).
+  They are VEX-encoded, so the CPU and the operating system must also support AVX (as on every
+  processor with FMA3). -/
+  | fma
   deriving DecidableEq, Repr, Inhabited
 
 /-- The spelling accepted on the command line, matched case-insensitively. -/
@@ -37,12 +41,13 @@ def Feature.parse? (s : String) : Option Feature :=
   | "cx16" => some .cx16
   | "adx" => some .adx
   | "bmi2" => some .bmi2
+  | "fma" => some .fma
   | _ => none
 
 /-- The canonical spelling. -/
 def Feature.name : Feature → String
   | .popcnt => "popcnt" | .lzcnt => "lzcnt" | .bmi1 => "bmi1" | .cx16 => "cx16" | .adx => "adx"
-  | .bmi2 => "bmi2"
+  | .bmi2 => "bmi2" | .fma => "fma"
 
 instance : ToString Feature := ⟨Feature.name⟩
 

@@ -169,6 +169,32 @@ def byteTests : List (Instr × BranchSize × String × List Fixup) :=
     (ins .W64 (.mulx (r64 .rcx) (r64 .rax) (.reg (r64 .rbx))), .near, "c4 e2 fb f6 cb", []),
     (ins .W64 (.mulx (r64 .rcx) (r64 .rax) (.mem (ripE (.sym .got "sym")))), .near,
       "c4 e2 fb f6 0d 00 00 00 00", [fx 5 .gotpcrel (-4)]),
+    -- FMA3 scalar (GNU `as` 2.46's bytes; AT&T `src3, src2, dst`, the AST `dst src2 src3`).
+    (sse (.vfmadd132ss (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2))), .near, "c4 e2 71 99 c2", []),
+    (sse (.vfmadd132sd (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2))), .near, "c4 e2 f1 99 c2", []),
+    (sse (.vfmadd213ss (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2))), .near, "c4 e2 71 a9 c2", []),
+    (sse (.vfmadd231sd (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2))), .near, "c4 e2 f1 b9 c2", []),
+    (sse (.vfmsub132sd (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2))), .near, "c4 e2 f1 9b c2", []),
+    (sse (.vfmsub231ss (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2))), .near, "c4 e2 71 bb c2", []),
+    (sse (.vfnmadd213sd (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2))), .near, "c4 e2 f1 ad c2", []),
+    (sse (.vfnmadd231ss (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2))), .near, "c4 e2 71 bd c2", []),
+    (sse (.vfnmsub132ss (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2))), .near, "c4 e2 71 9f c2", []),
+    (sse (.vfnmsub231sd (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2))), .near, "c4 e2 f1 bf c2", []),
+    (sse (.vfmadd231sd (.xmm .mm13) (.xmm .mm14) (.avx (.xmm .mm15))), .near, "c4 42 89 b9 ef", []),
+    (sse (.vfmadd231sd (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm9))), .near, "c4 c2 f1 b9 c1", []),
+    (sse (.vfmadd231sd (.xmm .mm0) (.xmm .mm9) (.avx (.xmm .mm1))), .near, "c4 e2 b1 b9 c1", []),
+    (sse (.vfmadd231sd (.xmm .mm9) (.xmm .mm0) (.avx (.xmm .mm1))), .near, "c4 62 f9 b9 c9", []),
+    (sse (.vfmadd213ss (.xmm .mm0) (.xmm .mm1) (.mem (mem .rax))), .near, "c4 e2 71 a9 00", []),
+    (sse (.vfmadd213ss (.xmm .mm0) (.xmm .mm1)
+      (.mem { base := some (.reg .r12), idx := some ⟨.r13, .W32⟩, disp := i64 8 })), .near,
+      "c4 82 71 a9 44 ac 08", []),
+    (sse (.vfmadd213sd (.xmm .mm0) (.xmm .mm1) (.mem (mem .rax))) (aw := .W32), .near, "67 c4 e2 f1 a9 00", []),
+    (sse (.vfmadd213sd (.xmm .mm0) (.xmm .mm1) (.mem { mem .rbx 8 with seg := some .fs })), .near,
+      "64 c4 e2 f1 a9 43 08", []),
+    (sse (.vfnmsub213sd (.xmm .mm0) (.xmm .mm1) (.mem (ripE (.sym .got "sym")))), .near,
+      "c4 e2 f1 af 05 00 00 00 00", [fx 5 .gotpcrel (-4)]),
+    (sse (.vfmsub231ss (.xmm .mm0) (.xmm .mm1) (.mem (ripE sym))), .near,
+      "c4 e2 71 bb 05 00 00 00 00", [fx 5 .pc32 (-4)]),
     (ins .W64 .endbr64, .near, "f3 0f 1e fa", []),
     (ins .W64 .mfence, .near, "0f ae f0", []),
     (ins .W64 .ud2, .near, "0f 0b", []),
@@ -494,6 +520,19 @@ def edgeFailures : List String :=
         dec (p ++ " c4 e2 72 f7 c3") == none ∧ dec (p ++ " c4 c3 7b f0 c5 07") == none),
     ("a segment or 67 prefix before VEX decodes",
       dec "64 c4 e2 72 f7 03" != none ∧ dec "67 c4 e2 72 f7 03" != none),
+    -- FMA3: `c4 e2 f1 b9 c2` is `vfmadd231sd %xmm2, %xmm1, %xmm0`.
+    ("VEX FMA decodes", dec "c4 e2 f1 b9 c2" != none ∧ dec "c4 e2 71 9f c2" != none),
+    ("FMA with VEX.L = 1 doesn't decode", dec "c4 e2 f5 b9 c2" == none ∧ dec "c4 e2 75 9f c2" == none),
+    ("FMA without the 66 VEX.pp doesn't decode",
+      dec "c4 e2 f0 b9 c2" == none ∧ dec "c4 e2 f2 b9 c2" == none ∧ dec "c4 e2 f3 b9 c2" == none),
+    ("FMA outside map 0F38 doesn't decode", dec "c4 e1 f1 b9 c2" == none ∧ dec "c4 e3 f1 b9 c2 00" == none),
+    ("the packed and other 0F38 FMA opcodes don't decode",
+      ["98", "a8", "b8", "96", "a6", "b6", "9a", "9c", "9e", "a0", "b0", "c0"].all fun o =>
+        dec ("c4 e2 71 " ++ o ++ " c2") == none),
+    ("a REX, 66, F2, F3 or lock before an FMA VEX prefix doesn't decode",
+      ["40", "48", "44", "66", "f2", "f3", "f0"].all fun p => dec (p ++ " c4 e2 f1 b9 c2") == none),
+    ("FMA W selects sd", (insn "c4 e2 f1 b9 c2").map (·.mnem) == some (.fma .fmadd .o231 true) ∧
+      (insn "c4 e2 71 b9 c2").map (·.mnem) == some (.fma .fmadd .o231 false)),
     ("0F 38 F6 needs 66 or F3",
       dec "66 0f 38 f6 c3" != none ∧ dec "f3 0f 38 f6 c3" != none ∧ dec "0f 38 f6 c3" == none ∧
         dec "f2 0f 38 f6 c3" == none),
@@ -709,7 +748,7 @@ def edgeFailures : List String :=
 
 /-- Failures of the three-way classification. -/
 def classificationFailures (m : Mode) (seed : Nat) : List String :=
-  let all : FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2]
+  let all : FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2, .fma]
   let unenc := unencodable ++ unencodable246 ++ refused ++
     (highByteCases m seed).map fun i => ("high byte with REX", i)
   (unenc.filterMap fun (d, i) =>
