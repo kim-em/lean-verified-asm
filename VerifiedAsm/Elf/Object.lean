@@ -41,13 +41,19 @@ object:
 * **Call frame information**: the relative directives resolved from the CFA offset the CIE's
   initial instructions set (`CfiConvention.initialCfaOffset`), which must be the
   architecture's `Arch.cfiInitialCfaOffset` (the checker's; an error otherwise); refused (an
-  error) where the convention's code or data alignment
-  factor does not divide a directive's location or factored offset, or a procedure's size does
-  not fit its FDE (`fdeIssue`).
+  error) where the convention's code or data alignment factor does not divide a directive's
+  location or factored offset, a `restore_state` has nothing remembered, a procedure's size
+  does not fit its FDE, or the convention itself does not fit the CIE (`fdeIssue`,
+  `CfiConvention.issue`).
 * **Line information**: one sequence per section with rows, in the order of the sections' first
   rows (as in `as`'s output), which also orders the compilation unit's address ranges. Each
   section's rows must be in nondecreasing address order and within the section (an error
-  otherwise, not a reordering: the line program only advances).
+  otherwise, not a reordering: the line program only advances), and name a file of the
+  program.
+
+Everything the machine (`ElfArch.issue`) and the architecture's assembler (`Assembly.issue`)
+supply is checked before it is used: every index and range, and every value that ends up in a
+fixed-width or enumerated ELF or DWARF field.
 
 What is the machine's is a parameter (`ElfArch`): `e_machine`, the relocation types of the
 debug sections and the CFI convention; the assembler, the relocation kinds of instructions
@@ -139,24 +145,72 @@ structure Assembly where
   keepLocals : Bool := false
   deriving Inhabited
 
+/-- Whether `a` is a power of 2 that fits a 64-bit field (`sh_addralign`, a common symbol's
+`st_value`). -/
+def isAlign (a : Nat) : Bool := a > 0 && a &&& (a - 1) == 0 && a < 2 ^ 64
+
+/-- Why the machine description `m` cannot be used, if it cannot: an `e_machine` that does not
+fit its 2-byte field; debug and `.eh_frame` relocation types whose width (`relocWidth`) is
+not the field's (`abs32` and `pcrel32` 4 bytes, `abs64` 8); or a CFI convention the CIE
+cannot encode (`CfiConvention.issue`). -/
+def ElfArch.issue (m : ElfArch) : Option String :=
+  if m.machine ≥ 2 ^ 16 then some s!"the machine number {m.machine} does not fit e_machine (2 bytes)"
+  else if let some (what, t, w) := ([("debug abs32", m.debugRelocs.abs32, 4),
+      ("debug abs64", m.debugRelocs.abs64, 8), ("CFI pcrel32", m.cfi.pcrel32, 4)] :
+      List (String × Nat × Nat)).find? (fun (_, t, w) => m.relocWidth t != some w) then
+    some s!"the {what} relocation type {t} is not one the machine gives a width of {w} bytes"
+  else m.cfi.issue
+
+/-- Why the contents `d` of a `SHT_NOTE` section with alignment `a` are not a sequence of
+well-formed note entries (the gABI's *Note Section*), if they are not: the alignment must be
+4 or 8; each entry is `namesz`, `descsz` and `type` (4 bytes each), the name (NUL-terminated
+when not empty), padded to `a`, and the descriptor, padded to `a`; together exactly `d`. -/
+def noteIssue (a : Nat) (d : ByteArray) : Option String := Id.run do
+  unless a == 4 || a == 8 do return some s!"an alignment of {a}, not 4 or 8"
+  let word (i : Nat) : Nat := (List.range 4).foldr (fun k acc => acc * 256 + (d.data[i + k]?.getD 0).toNat) 0
+  let mut at_ := 0
+  -- Each entry advances by at least 12 bytes, so `d.size` steps suffice.
+  for _ in [0:d.size] do
+    if at_ == d.size then return none
+    if at_ + 12 > d.size then return some s!"an entry header at {at_} past the end ({d.size})"
+    let (namesz, descsz) := (word at_, word (at_ + 4))
+    let descAt := at_ + alignUp (12 + namesz) a
+    let next := descAt + alignUp descsz a
+    if next > d.size then return some s!"the entry at {at_} runs past the end ({d.size})"
+    if namesz > 0 && d.data[at_ + 12 + namesz - 1]? != some 0 then
+      return some s!"the entry at {at_} has a name that is not NUL-terminated"
+    at_ := next
+  return if at_ == d.size then none else some s!"trailing bytes at {at_}"
+
 /-- Why the generic writer cannot trust the layout `lay` an architecture's assembler built for
-a program with symbols `syms`, if it cannot: every index and range in it is checked before the
-writer uses it, so that none is read out of bounds or silently replaced by a default.
+a program with symbols `syms` and source files `files`, if it cannot: every index and range in
+it is checked before the writer uses it, so that none is read out of bounds or silently
+replaced by a default, and every value that ends up in a fixed-width ELF or DWARF field fits
+it.
 
 * **Sections**: `data`, `sizes`, `aligns` and `relocs` have one entry per section of `secs`;
-  a `@nobits` section has no contents, any other exactly its size; alignments are powers of 2.
+  a `@nobits` section has no contents, any other exactly its size; sizes and entry sizes fit
+  64 bits; alignments are powers of 2 (`isAlign`).
 * **Labels** (`labelOff`): in a section, at most at its end; `keepLabels` all have a place.
-* **Relocations**: of a type the machine knows the width of (`ElfArch.relocWidth`), in
-  offset order, patching bytes within their section's contents (`offset + width ≤ size`,
-  none in a `@nobits` section). Their targets are checked when the writer resolves them.
-* **Line rows**: in a section, in nondecreasing address order within it, at most at its end.
+* **Relocations**: of a type the machine knows the width of (`ElfArch.relocWidth`) and that
+  fits `r_info`'s 32 bits, in offset order, patching bytes within their section's contents
+  (`offset + width ≤ size`, none in a `@nobits` section), with an addend that fits
+  `r_addend`'s signed 64 bits. Their targets are checked when the writer resolves them.
+* **Line rows**: in a section, in nondecreasing address order within it, at most at its end;
+  naming a file of the program (`1 ≤ file ≤ files.length`: the line table's file numbers).
 * **FDEs**: naming a program section, with `start ≤ stop ≤` its size.
 * **Symbols**: one defined at a label has a place; a size `untilLabel e` names a label `e`
-  with a place in the same section, not before the symbol; a local common symbol has its
-  place in `bss` (`allocCommons`), a section index, within the section. (A `bytes k` size is
-  the symbol's own, as `.size` gives it, and may run past the section, as in `as`.)
-* **Notes**: no section cross-references (`link` and `info` 0). -/
-def Assembly.issue (m : ElfArch) (syms : List Symbol) (lay : Assembly) : Option String := Id.run do
+  with a place in the same section, not before the symbol; a `bytes k` size fits `st_size`
+  (it is the symbol's own, as `.size` gives it, and may run past the section, as in `as`). A
+  common symbol's size fits `st_size` and its alignment is a power of 2 (`isAlign`, the
+  global one's `st_value`); a local one has its place in `bss` (`allocCommons`), a section
+  index whose alignment is at least the symbol's, at a multiple of its alignment, within the
+  section.
+* **Notes**: no section cross-references (`link` and `info` 0); a type that fits `sh_type`,
+  flags and entry size that fit 64 bits, a power-of-2 alignment; a `SHT_NOTE` one's contents
+  well-formed note entries at its alignment (`noteIssue`). -/
+def Assembly.issue (m : ElfArch) (syms : List Symbol) (files : List String) (lay : Assembly) :
+    Option String := Id.run do
   let n := lay.secs.size
   for (what, len) in [("data", lay.data.size), ("sizes", lay.sizes.size),
       ("aligns", lay.aligns.size), ("relocs", lay.relocs.size)] do
@@ -166,18 +220,25 @@ def Assembly.issue (m : ElfArch) (syms : List Symbol) (lay : Assembly) : Option 
   let name (si : Nat) : String := (lay.secs[si]?.map (·.name)).getD ""
   for (sec, si) in lay.secs.zipIdx do
     let sz := size si
+    if sz ≥ 2 ^ 64 then return some s!"{sec.name}: a size of {sz}, more than sh_size holds"
+    if sec.flags.entsize ≥ 2 ^ 64 then
+      return some s!"{sec.name}: an entry size of {sec.flags.entsize}, more than sh_entsize holds"
     let len := (lay.data[si]?.map (·.size)).getD 0
     if sec.isNobits then
       if len != 0 then return some s!"{sec.name}: @nobits, but with {len} bytes of contents"
     else if len != sz then
       return some s!"{sec.name}: {len} bytes of contents for a size of {sz}"
     let a := lay.aligns[si]?.getD 0
-    unless a > 0 && a &&& (a - 1) == 0 do
+    unless isAlign a do
       return some s!"{sec.name}: an alignment of {a}, not a power of 2"
     let mut prev := 0
     for r in lay.relocs[si]?.getD #[] do
       let some w := m.relocWidth r.type
         | return some s!"{sec.name}+{r.offset}: a relocation of type {r.type}, whose width the machine does not give"
+      if r.type ≥ 2 ^ 32 then
+        return some s!"{sec.name}+{r.offset}: a relocation of type {r.type}, more than r_info's 32 bits hold"
+      unless -2 ^ 63 ≤ r.addend && r.addend < 2 ^ 63 do
+        return some s!"{sec.name}+{r.offset}: a relocation addend {r.addend}, outside r_addend's signed 64 bits"
       if sec.isNobits then
         return some s!"{sec.name}+{r.offset}: a relocation in a @nobits section"
       if r.offset < prev then
@@ -198,6 +259,8 @@ def Assembly.issue (m : ElfArch) (syms : List Symbol) (lay : Assembly) : Option 
         return some s!"line rows out of address order in {name si}: a row at {r.addr} after one at {prev}"
     if r.addr > size si then
       return some s!"a line row at {name si}+{r.addr}, past the section's end ({size si})"
+    unless 1 ≤ r.file && r.file ≤ files.length do
+      return some s!"a line row at {name si}+{r.addr} in file {r.file}, of {files.length} (numbered from 1)"
     last := last.insert si r.addr
   for f in lay.fdes do
     let some si := lay.secs.findIdx? (·.name == f.sec)
@@ -209,24 +272,42 @@ def Assembly.issue (m : ElfArch) (syms : List Symbol) (lay : Assembly) : Option 
     | some (.atLabel sz _) =>
       let some (si, o) := lay.labelOff[s.name]?
         | return some s!"the symbol {s.name}, defined at a label, has no place"
-      if let .untilLabel e := sz then
+      match sz with
+      | .untilLabel e =>
         match lay.labelOff[e]? with
         | some (si', o') =>
           unless si' == si && o' ≥ o do
             return some s!"the symbol {s.name}'s size runs to {e}, not after it in its section"
         | none => return some s!"the symbol {s.name}'s size runs to {e}, which has no place"
-    | some (.common csize _) =>
+      | .bytes k =>
+        if k ≥ 2 ^ 64 then return some s!"the symbol {s.name}'s size {k}, more than st_size holds"
+    | some (.common csize al) =>
+      if csize ≥ 2 ^ 64 then return some s!"the common symbol {s.name}'s size {csize}, more than st_size holds"
+      unless isAlign al do
+        return some s!"the common symbol {s.name}'s alignment {al}, not a power of 2"
       if s.binding == .local then
         if lay.bss ≥ n then return some s!"local common symbols in section {lay.bss}, of {n}"
         match lay.labelOff[s.name]? with
         | some (si, o) =>
           unless si == lay.bss && o + csize ≤ size si do
             return some s!"the local common symbol {s.name} outside {name lay.bss}"
+          unless o % al == 0 do
+            return some s!"the local common symbol {s.name} at {name si}+{o}, not a multiple of its alignment {al}"
+          unless (lay.aligns[si]?.getD 0) ≥ al do
+            return some s!"the local common symbol {s.name}'s alignment {al}, more than {name si}'s ({lay.aligns[si]?.getD 0})"
         | none => return some s!"the local common symbol {s.name} has no place"
     | none => pure ()
   for s in lay.notes do
     unless s.link == 0 && s.info == 0 do
       return some s!"the note {s.name} refers to other sections (link {s.link}, info {s.info})"
+    if s.type ≥ 2 ^ 32 then return some s!"the note {s.name}: a type of {s.type}, more than sh_type holds"
+    unless s.flags < 2 ^ 64 && s.entsize < 2 ^ 64 && s.nobitsSize < 2 ^ 64 do
+      return some s!"the note {s.name}: flags, entry size or size more than 64 bits hold"
+    unless isAlign s.addralign do
+      return some s!"the note {s.name}: an alignment of {s.addralign}, not a power of 2"
+    if s.type == shtNote then
+      if let some e := noteIssue s.addralign s.data then
+        return some s!"the note {s.name} is not well-formed SHT_NOTE entries: {e}"
   return none
 
 /-- **The object around the assembled sections** (see the module documentation), for a program
@@ -234,7 +315,8 @@ whose items refer to the names `refs` gives. -/
 def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List Kraken.Label)
     (lay : Assembly) : Except String ByteArray := do
   -- Nothing the assembler built is used before it is checked (`Assembly.issue`).
-  if let some e := lay.issue m p.symbols then throw e
+  if let some e := m.issue then throw e
+  if let some e := lay.issue m p.symbols p.files then throw e
   let sizes := lay.sizes
   let labelOff := lay.labelOff
   let relocs := lay.relocs
@@ -260,6 +342,10 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
   -- CFI the convention's factors cannot encode exactly is refused, not rounded.
   let eh ← ehFrame m.cfi lay.fdes.toList
   let extra : List DebugSection := debug ++ eh.toList
+  -- The line information and `.eh_frame` are in DWARF's 32-bit format (4-byte lengths and
+  -- section offsets, `.eh_frame`'s CIE pointers).
+  if let some d := extra.find? (·.data.size ≥ 2 ^ 32) then
+    throw s!"{d.name}: {d.data.size} bytes, more than its 4-byte (32-bit DWARF) lengths and offsets hold"
   -- Every section is found by its name (section symbols, `sh_info`, the FDEs' relocations), so
   -- no two may share one: a program section, a note or a generated section (a `.rela`,
   -- `.note.GNU-stack`, a debug section, `.symtab`, `.strtab`, `.shstrtab`).
@@ -411,6 +497,9 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
   unless symtabIdx == out.size + 1 && index.toList.all fun (nm, i) => (out[i - 1]?.map (·.name)) == some nm do
     throw "internal error: section indices disagree with the section list"
   let (symBytes, strBytes) := symtabBytes syms
+  -- `r_info`'s symbol index and `st_name` are 4 bytes.
+  unless syms.size + 1 < 2 ^ 32 && strBytes.size < 2 ^ 32 do
+    throw s!"{syms.size + 1} symbols and {strBytes.size} bytes of names: more than r_info's and st_name's 4 bytes hold"
   out := out.push { name := ".symtab", type := shtSymtab, addralign := 8, entsize := 24,
                     link := symtabIdx + 1, info := firstGlobal, data := symBytes }
   out := out.push { name := ".strtab", type := shtStrtab, data := strBytes }
@@ -418,6 +507,9 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
   -- (`SHN_XINDEX`), which is not written: refuse such objects.
   unless out.size + 2 < 0xff00 do
     throw s!"{out.size + 2} sections: the object writer supports fewer than 65280 (no extended section numbering)"
+  -- `sh_name` is 4 bytes: the section name table, every name NUL-terminated, must fit.
+  unless (out.toList.map (·.name.utf8ByteSize + 1)).sum + 11 < 2 ^ 32 do
+    throw "the section names are more than sh_name's 4 bytes hold"
   return serialize m.machine out
 
 end VerifiedAsm.Elf

@@ -428,23 +428,43 @@ def withNoteTarget (s : String) : Assembly :=
 #guard refuses { callGLayout with labelOff := callGLayout.labelOff.erase ".Lf_end" }
   "which has no place"
 -- A local common symbol outside `bss`, and a `bss` the layout does not have.
-/-- Whether the writer refuses `callG` with a local common symbol `c` of 4 bytes, placed at
-`place` (if anywhere), in a layout whose `bss` is `bss`, with an error mentioning `what`. -/
-def refusesCommon (place : Option (Nat × Nat)) (bss : Nat) (what : String) : Bool :=
+/-- The object of `callG` with a local common symbol `c` of 4 bytes and alignment `al`, placed
+at `place` (if anywhere) in a layout whose `bss` is `bss`, `bssSize` bytes long and aligned
+to `bssAlign`. -/
+def withCommon (place : Option (Nat × Nat)) (bss : Nat) (al : Nat := 4) (bssAlign : Nat := 4)
+    (bssSize : Nat := 4) :
+    Except String ByteArray :=
   let p : Program toy := { callG with symbols := callG.symbols ++
-    [{ name := "c", binding := .«local», type := .object, definition := some (.common 4 4) }] }
+    [{ name := "c", binding := .«local», type := .object, definition := some (.common 4 al) }] }
   let labelOff := match place with
     | some pl => callGLayout.labelOff.insert "c" pl
     | none => callGLayout.labelOff
-  let lay := { callGLayout with bss := bss, sizes := callGLayout.sizes.set! 2 4, labelOff := labelOff }
-  match writeObject aarch64Elf p toyObject.refOf' lay with
+  let sizes := callGLayout.sizes.set! 2 bssSize
+  let aligns := callGLayout.aligns.set! 2 bssAlign
+  let lay := { callGLayout with bss := bss, sizes := sizes, aligns := aligns, labelOff := labelOff }
+  writeObject aarch64Elf p toyObject.refOf' lay
+
+/-- Whether `r` is an error mentioning `what`. -/
+def errorWith (r : Except String ByteArray) (what : String) : Bool :=
+  match r with
   | .error e => (e.splitOn what).length > 1
   | .ok _ => false
-#guard !refusesCommon (some (2, 0)) 2 "local common"
-#guard refusesCommon (some (1, 0)) 2 "the local common symbol c outside .bss"
-#guard refusesCommon (some (2, 2)) 2 "the local common symbol c outside .bss"
-#guard refusesCommon none 2 "the local common symbol c has no place"
-#guard refusesCommon (some (2, 0)) 3 "local common symbols in section 3, of 3"
+
+-- A local common symbol: outside `bss`, past its end, without a place, in a `bss` the layout
+-- does not have, at an offset not a multiple of its alignment, in a `bss` less aligned than
+-- it; and a common symbol whose alignment is not a power of 2.
+#guard (withCommon (some (2, 0)) 2).toOption.isSome
+#guard errorWith (withCommon (some (1, 0)) 2) "the local common symbol c outside .bss"
+#guard errorWith (withCommon (some (2, 2)) 2) "the local common symbol c outside .bss"
+#guard errorWith (withCommon none 2) "the local common symbol c has no place"
+#guard errorWith (withCommon (some (2, 0)) 3) "local common symbols in section 3, of 3"
+#guard errorWith (withCommon (some (2, 2)) 2 (al := 2)) "outside .bss"
+#guard (withCommon (some (2, 0)) 2 (al := 2)).toOption.isSome
+#guard errorWith (withCommon (some (2, 2)) 2 (bssSize := 8))
+  "the local common symbol c at .bss+2, not a multiple of its alignment 4"
+#guard errorWith (withCommon (some (2, 0)) 2 (al := 4) (bssAlign := 2))
+  "the local common symbol c's alignment 4, more than .bss's (2)"
+#guard errorWith (withCommon (some (2, 0)) 2 (al := 3)) "the common symbol c's alignment 3, not a power of 2"
 -- The sections' arrays: one entry per section, contents matching sizes, alignments powers of 2.
 #guard refuses { callGLayout with sizes := callGLayout.sizes.push 0 } "4 sizes entries for 3 sections"
 #guard refuses { callGLayout with aligns := callGLayout.aligns.pop } "2 aligns entries for 3 sections"
@@ -455,6 +475,83 @@ def refusesCommon (place : Option (Nat × Nat)) (bss : Nat) (what : String) : Bo
 -- A note with a section cross-reference.
 #guard refuses { callGLayout with notes := callGLayout.notes.map ({ · with link := 1 }) }
   "refers to other sections"
+
+-- Line rows naming a file the program does not have (files are numbered from 1).
+#guard refuses { callGLayout with rows := callGLayout.rows.modify 1 fun (si, r) => (si, { r with file := 0 }) }
+  "in file 0, of 1"
+#guard refuses { callGLayout with rows := callGLayout.rows.modify 1 fun (si, r) => (si, { r with file := 2 }) }
+  "in file 2, of 1"
+-- Relocations with an addend outside `r_addend`'s signed 64 bits, or a type outside `r_info`'s
+-- 32 bits (under a machine that gives it a width).
+#guard refuses { callGLayout with relocs := callGLayout.relocs.modify 0 (·.map ({ · with addend := 2 ^ 63 })) }
+  "outside r_addend's signed 64 bits"
+#guard refuses { callGLayout with relocs := callGLayout.relocs.modify 0 (·.map ({ · with addend := -2 ^ 63 - 1 })) }
+  "outside r_addend's signed 64 bits"
+#guard errorWith (writeObject { aarch64Elf with relocWidth := fun t => if t == 2 ^ 32 then some 4 else aarch64Elf.relocWidth t }
+    callG toyObject.refOf' { callGLayout with relocs := callGLayout.relocs.modify 0 (·.map ({ · with type := 2 ^ 32 })) })
+  "more than r_info's 32 bits hold"
+-- Symbol sizes outside `st_size`'s 64 bits.
+#guard errorWith (writeObject aarch64Elf { callG with symbols := callG.symbols.map fun s =>
+    if s.name == "p" then { s with definition := some (.atLabel (.bytes (2 ^ 64)) 3) } else s }
+    toyObject.refOf' callGLayout) "the symbol p's size 18446744073709551616, more than st_size holds"
+#guard errorWith (writeObject aarch64Elf { callG with symbols := callG.symbols ++
+    [{ name := "gc", type := .object, definition := some (.common (2 ^ 64) 8) }] } toyObject.refOf' callGLayout)
+  "the common symbol gc's size 18446744073709551616, more than st_size holds"
+-- Notes: an alignment that is not a power of 2; `SHT_NOTE` contents that are not note entries
+-- at the note's alignment (the toy's 20-byte entry is 24 at alignment 8), cut short, or with a
+-- name not NUL-terminated; a type outside `sh_type`'s 32 bits.
+/-- `callGLayout` with its note changed by `g`. -/
+def withNote (g : Section → Section) : Assembly := { callGLayout with notes := callGLayout.notes.map g }
+#guard refuses (withNote ({ · with addralign := 3 })) "an alignment of 3, not a power of 2"
+#guard refuses (withNote ({ · with addralign := 16 })) "an alignment of 16, not 4 or 8"
+#guard refuses (withNote ({ · with addralign := 8 })) "the entry at 0 runs past the end (20)"
+#guard refuses (withNote fun s => { s with data := s.data.extract 0 16 }) "runs past the end (16)"
+#guard refuses (withNote fun s => { s with data := s.data.extract 0 8 }) "an entry header at 0 past the end (8)"
+#guard refuses (withNote fun s => { s with data := s.data.set! 15 0x21 }) "a name that is not NUL-terminated"
+#guard refuses (withNote fun s => { s with data := s.data ++ ByteArray.empty.pushN 4 })
+  "an entry header at 20 past the end (24)"
+#guard refuses (withNote ({ · with type := 2 ^ 32 })) "more than sh_type holds"
+-- Two well-formed entries, and an empty note, are accepted.
+#guard (writeObject aarch64Elf callG toyObject.refOf' (withNote fun s => { s with data := s.data ++ s.data })).toOption.isSome
+#guard (writeObject aarch64Elf callG toyObject.refOf' (withNote ({ · with data := .empty }))).toOption.isSome
+-- The machine: an `e_machine` outside 2 bytes; debug or `.eh_frame` relocation types whose
+-- width is not the field's.
+/-- Whether the writer refuses the toy object under the machine `m`, with an error mentioning
+`what`. -/
+def refusesArch (m : ElfArch) (what : String) : Bool :=
+  errorWith (writeObject m callG toyObject.refOf' callGLayout) what
+#guard refusesArch { aarch64Elf with machine := 2 ^ 16 } "does not fit e_machine"
+#guard refusesArch { aarch64Elf with debugRelocs := { aarch64Elf.debugRelocs with abs32 := 257 } }
+  "the debug abs32 relocation type 257 is not one the machine gives a width of 4 bytes"
+#guard refusesArch { aarch64Elf with debugRelocs := { aarch64Elf.debugRelocs with abs64 := 258 } }
+  "the debug abs64 relocation type 258"
+#guard refusesArch { aarch64Elf with cfi := { aarch64Elf.cfi with pcrel32 := 999 } }
+  "the CFI pcrel32 relocation type 999"
+-- The CFI convention: a return address column outside the version 1 CIE's byte, code or data
+-- alignment factors of 0, initial instructions with a `startproc` or an unmatched
+-- `restore_state` (`ehFrame` and the writer refuse them alike).
+/-- Whether the writer and `ehFrame` both refuse the toy object under the CFI convention
+`cfi`, with an error mentioning `what`. -/
+def refusesCfi (cfi : CfiConvention) (what : String) : Bool :=
+  refusesArch { aarch64Elf with cfi } what &&
+  match ehFrame cfi callGLayout.fdes.toList with
+  | .error e => (e.splitOn what).length > 1
+  | .ok _ => false
+#guard refusesCfi { aarch64Elf.cfi with raColumn := 256 } "return address column 256 does not fit the CIE's one-byte field"
+#guard (writeObject { aarch64Elf with cfi := { aarch64Elf.cfi with raColumn := 255 } } callG toyObject.refOf' callGLayout).toOption.isSome
+#guard refusesCfi { aarch64Elf.cfi with codeAlign := 0 } "code alignment factor is 0"
+#guard refusesCfi { aarch64Elf.cfi with dataAlign := 0 } "data alignment factor is 0"
+#guard refusesCfi { aarch64Elf.cfi with initial := aarch64Elf.cfi.initial ++ [.startproc] } "include a .cfi_startproc"
+#guard refusesCfi { aarch64Elf.cfi with initial := aarch64Elf.cfi.initial ++ [.restoreState] }
+  "restore a state nothing remembered"
+-- A procedure's `restore_state` with no state remembered since its start, and `startproc`
+-- or `endproc` among its directives; a matched pair is accepted.
+#guard refuses (withOps [(4, .restoreState)]) "a .cfi_restore_state with no state remembered"
+#guard refuses (withOps [(4, .rememberState), (8, .restoreState), (12, .restoreState)])
+  ".text+12: a .cfi_restore_state with no state remembered"
+#guard (writeObject aarch64Elf callG toyObject.refOf' (withOps [(4, .rememberState), (8, .restoreState)])).toOption.isSome
+#guard refuses (withOps [(4, .endproc)]) "among a procedure's CFI directives"
+#guard refuses (withOps [(0, .startproc)]) "among a procedure's CFI directives"
 
 -- Positive CFA offsets are not factored, and any is accepted.
 #guard (writeObject aarch64Elf callG toyObject.refOf' (withOps [(4, .defCfaOffset 12)])).toOption.isSome

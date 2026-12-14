@@ -154,6 +154,26 @@
     has no `!` lookup left: what remains reads only checked indices, with total `?`/`getD`
     lookups. `tests/ToyArch.lean` checks each refusal (an FDE `0..24` in a 20-byte `.text`, a
     row in section 7 among them); golden is byte-identical to `3ae5057`'s.
+  - **Every value in a fixed-width or enumerated field is checked:** besides indices and
+    ranges, `Assembly.issue` requires line rows to name a file of the program
+    (`1 ≤ file ≤ files.length`), relocation types to fit `r_info`'s 32 bits and addends
+    `r_addend`'s signed 64, sizes and entry sizes to fit 64 bits, symbol sizes `st_size`,
+    common alignments to be powers of 2 (a local common symbol at a multiple of its alignment,
+    in a `bss` aligned at least as much), and notes a power-of-2 alignment, a 32-bit type and,
+    for `SHT_NOTE`, contents that are well-formed note entries at that alignment (4 or 8,
+    `noteIssue`). `ElfArch.issue` requires `e_machine` to fit 2 bytes and the debug and
+    `.eh_frame` relocation types to have the fields' widths (`abs32`/`pcrel32` 4, `abs64` 8).
+    `CfiConvention.issue` (in `fdeIssue`, so `ehFrame` too) requires nonzero code and data
+    alignment factors, a return address column below 256 (a byte in a version 1 CIE), and
+    initial instructions without `startproc`/`endproc` or an unmatched `restore_state`;
+    `fdeIssue` tracks the remember/restore depth over the resolved directives and refuses a
+    `restore_state` at depth 0, and a `startproc`/`endproc` among a procedure's directives.
+    The CIE's augmentation (`"zR"`) and pointer encoding (`0x1b`) are constants of the
+    writer, and register numbers and CFA offsets are LEB128, so neither needs a check. The
+    generated sections must fit DWARF's 32-bit format (below 4 GiB), the symbol count and
+    `.strtab` `r_info`'s and `st_name`'s 4 bytes, and the section names `sh_name`'s. Each
+    refusal has a toy guard, except those three size limits (a 4 GiB test is not practical);
+    golden is byte-identical to `3ae5057`'s.
   - **Both CI jobs** run `tests/elf/toy.sh` (step "Generic ELF writer on AArch64"), the arm
     job with its native `readelf`, as PLAN.md asks of architecture-neutral tests.
   - **Gaps:** the line program keeps x86-64's choices (minimum instruction length 1 and `as`'s

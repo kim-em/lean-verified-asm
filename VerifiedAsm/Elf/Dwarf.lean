@@ -87,7 +87,8 @@ structure CfiConvention where
   /-- The data alignment factor: factored offsets are in multiples of it (`-8` on x86-64 and
   AArch64: saved registers are at multiples of 8 below the CFA). -/
   dataAlign : Int
-  /-- The return address column (16, `%rip`, on x86-64; 30, `x30`, on AArch64). Below 128. -/
+  /-- The return address column (16, `%rip`, on x86-64; 30, `x30`, on AArch64): a byte in a
+  version 1 CIE, so below 256 (`CfiConvention.issue`). -/
   raColumn : Nat
   /-- The CIE's initial instructions: the rule set on entry to a procedure. -/
   initial : List CfiDirective
@@ -173,27 +174,63 @@ def factoredOffset : CfiDirective → Option Int
   | .defCfa _ o | .defCfaOffset o => if o < 0 then some o else none
   | _ => none
 
-/-- Why a procedure's CFI cannot be encoded exactly under the convention `cc`, if it cannot:
-a procedure ending before it starts, or whose size does not fit the FDE's 4-byte address range
-(the CIE's `DW_EH_PE_sdata4` makes it a signed 4-byte value: below `2 ^ 31`); a directive before the procedure's start, before
-the directive preceding it or after the procedure's end; a directive whose distance from the
-start is not a multiple of the code alignment factor; or a factored offset
-(`factoredOffset`) that is not a multiple of the data alignment factor, a relative directive
-checked as the absolute one it resolves to (`Fde.resolve`). `cfaOps` would
-otherwise round them, and the unwind rules would silently differ from the directives. The
-convention's initial instructions are checked too. -/
-def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
-  let badData (d : CfiDirective) : Bool := match factoredOffset d with
-    | some o => o % cc.dataAlign != 0
-    | none => false
-  if let some d := (Cfi.resolveFrom { cfa := 0 } cc.initial).find? badData then
+/-- Whether `d` is a factored offset (`factoredOffset`) that is not a multiple of the data
+alignment factor `cc.dataAlign`. -/
+def CfiConvention.badData (cc : CfiConvention) (d : CfiDirective) : Bool :=
+  match factoredOffset d with
+  | some o => o % cc.dataAlign != 0
+  | none => false
+
+/-- The depth of the CFA state stack after `ds` from depth `depth`, or why it cannot be
+tracked: a `DW_CFA_restore_state` with nothing remembered (`.cfi_restore_state` without a
+`.cfi_remember_state` before it), which an unwinder cannot execute. -/
+def stateDepth (depth : Nat) : List CfiDirective → Except CfiDirective Nat
+  | [] => .ok depth
+  | .rememberState :: ds => stateDepth (depth + 1) ds
+  | .restoreState :: ds => if depth == 0 then .error .restoreState else stateDepth (depth - 1) ds
+  | _ :: ds => stateDepth depth ds
+
+/-- Why the CIE cannot encode the convention `cc` exactly, if it cannot: a code alignment
+factor of 0 (advances are divided by it) or a data alignment factor of 0 (factored offsets
+are); a return address column that does not fit version 1's one-byte field (below 256); or
+an initial instruction that is a `startproc`/`endproc` (which have no encoding), a
+`restore_state` with nothing remembered, or a factored offset that is not a multiple of the
+data alignment factor. (The augmentation `"zR"` and the FDE pointer encoding `0x1b` are
+constants of the writer, not the convention's; register numbers and CFA offsets are LEB128,
+which holds any.) -/
+def CfiConvention.issue (cc : CfiConvention) : Option String :=
+  if cc.codeAlign == 0 then some "the CFI convention's code alignment factor is 0"
+  else if cc.dataAlign == 0 then some "the CFI convention's data alignment factor is 0"
+  else if cc.raColumn ≥ 256 then
+    some s!"the CFI convention's return address column {cc.raColumn} does not fit the CIE's one-byte field (version 1)"
+  else if cc.initial.any (fun d => d == .startproc || d == .endproc) then
+    some "the CIE's initial instructions include a .cfi_startproc or .cfi_endproc"
+  else if let .error _ := stateDepth 0 cc.initial then
+    some "the CIE's initial instructions restore a state nothing remembered"
+  else if let some d := (Cfi.resolveFrom { cfa := 0 } cc.initial).find? cc.badData then
     some s!"the CIE's initial instruction {repr d} has an offset that is not a multiple of the data alignment factor {cc.dataAlign}"
+  else none
+
+/-- Why a procedure's CFI cannot be encoded exactly under the convention `cc`, if it cannot:
+the convention's own issue (`CfiConvention.issue`); a procedure ending before it starts, or
+whose size does not fit the FDE's 4-byte address range (the CIE's `DW_EH_PE_sdata4` makes it
+a signed 4-byte value: below `2 ^ 31`); a directive before the procedure's start, before the
+directive preceding it or after the procedure's end; a directive whose distance from the
+start is not a multiple of the code alignment factor; a factored offset (`factoredOffset`)
+that is not a multiple of the data alignment factor, a relative directive checked as the
+absolute one it resolves to (`Fde.resolve`); a `startproc`/`endproc` among the directives
+(they delimit the FDE and have no encoding); or a `restore_state` with nothing remembered
+since the procedure's start (or in the CIE's initial instructions), which an unwinder cannot
+execute. `cfaOps` would otherwise round, drop or pass them on, and the unwind rules would
+silently differ from the directives. -/
+def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
+  if let some e := cc.issue then some e
   else if f.stop < f.start then
     some s!"{f.sec}+{f.start}: a procedure ending before it starts (at {f.stop})"
   else if f.stop - f.start ≥ 2 ^ 31 then
     some s!"{f.sec}+{f.start}: a procedure of {f.stop - f.start} bytes, more than the FDE's signed 4-byte (sdata4) address range holds"
   else
-  let rec go (loc : Nat) : List (Nat × CfiDirective) → Option String
+  let rec go (loc depth : Nat) : List (Nat × CfiDirective) → Option String
     | [] => none
     | (off, d) :: rest =>
       if off < loc then
@@ -202,11 +239,16 @@ def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
         some s!"{f.sec}+{off}: a CFI directive after the procedure's end (at {f.stop})"
       else if (off - f.start) % cc.codeAlign != 0 then
         some s!"{f.sec}+{off}: a CFI directive {off - f.start} bytes after the procedure's start, not a multiple of the code alignment factor {cc.codeAlign}"
-      else if badData d then
+      else if cc.badData d then
         some s!"{f.sec}+{off}: the CFI directive {repr d} has an offset that is not a multiple of the data alignment factor {cc.dataAlign}"
-      else go off rest
-  -- The directives as `as` writes them, the relative ones resolved (`Fde.resolve`).
-  go f.start (f.resolve cc).ops
+      else if d == .startproc || d == .endproc then
+        some s!"{f.sec}+{off}: a {repr d} among a procedure's CFI directives"
+      else match stateDepth depth [d] with
+        | .ok depth => go off depth rest
+        | .error _ => some s!"{f.sec}+{off}: a .cfi_restore_state with no state remembered"
+  -- The directives as `as` writes them, the relative ones resolved (`Fde.resolve`), from the
+  -- state stack the CIE's initial instructions leave.
+  go f.start ((stateDepth 0 cc.initial).toOption.getD 0) (f.resolve cc).ops
 
 /-- Whether `as` may move a directive at a procedure's start into its CIE's initial
 instructions: every directive but `remember_state`/`restore_state`. -/
