@@ -36,7 +36,7 @@ namespace Layering
 def owners : List Name := [`VerifiedAsm, `X86Asm, `AArch64Asm]
 def instances : List Name := [`X86Asm, `AArch64Asm]
 
-/-- The modules of lean-x86-float with no x86-64 semantics: the binary formats and the decoding
+/-- The modules of lean-hardware-float with no x86-64 semantics: the binary formats and the decoding
 of encodings to values (no NaN rule, rounding or flag), and the grammar and parser of C floating
 constants (to an unrounded value). Every other `X86Float` module is x86-64 SSE arithmetic. -/
 def x86FloatNeutral : List Name :=
@@ -44,7 +44,9 @@ def x86FloatNeutral : List Name :=
    `X86Float.Literal.Digits, `X86Float.Literal.Parse, `X86Float.Literal.ParseCorrect]
 
 /-- A module the core may not import: an instance, Kraken's root module (it re-exports X64),
-Kraken's X64 and AArch64 modules and runners, or x86-64 floating point. -/
+Kraken's X64 and AArch64 modules and runners, x86-64 floating point, or any module of
+lean-hardware-float's `AArch64Float` (Arm FPCR and NaN rules). The architecture-neutral
+`IEEEFloat` modules stay available. -/
 def forbiddenInCore (m : Name) : Bool :=
   let cs := m.components
   let second := match cs[1]? with
@@ -54,7 +56,8 @@ def forbiddenInCore (m : Name) : Bool :=
     [`KrakenAArch64, `KrakenRunnerX64, `KrakenRunnerAArch64, `Att2Intel].contains m.getRoot ||
     m == `Kraken ||
     (m.getRoot == `Kraken && (second.startsWith "X64" || second.startsWith "AArch64")) ||
-    (m.getRoot == `X86Float && !x86FloatNeutral.contains m)
+    (m.getRoot == `X86Float && !x86FloatNeutral.contains m) ||
+    m.getRoot == `AArch64Float
 
 def hasRange (env : Environment) (n : Name) : Bool :=
   (declRangeExt.find? (level := .exported) env n).isSome ||
