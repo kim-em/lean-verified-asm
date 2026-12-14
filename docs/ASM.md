@@ -452,13 +452,14 @@ gap restriction is lifted when the Kraken gap named is fixed on the pinned fork 
 | No `nopalign` pseudo-instruction: it prints as `.align`, whose fill need not be a no-op; use `Item.align` | `nopAlign` | 8 (`nopalign`) |
 | Names in instructions are plain | (`quotedNameInInstr`) | 1 (quoting) |
 
-**Floating point.** Kraken's semantics of the scalar SSE instructions are lean-x86-float's
+**Floating point.** Kraken's semantics of the scalar SSE instructions are lean-hardware-float's
 default-environment functions (`X86Float.F64.add`, `X86Float.F64.cvtt32`, …): round to nearest
 even, no flush-to-zero or denormals-are-zero, all exceptions masked, the exception flags not
 recorded. Kraken does not model MXCSR, so every theorem about floating-point code here
 (`X86Asm/Feasibility/Float.lean`: `addsd`, `addss`, `addsd` from a constant pool, over
 `%xmm0`–`%xmm15` as `ConstPool.constLoad_correct` is, and `cvttsd2si`) assumes that environment, which is the one the System V ABI sets up at process
-start. Code that changes MXCSR (or calls code that does) is outside them. `comiss`/`comisd` and
+start. Code that changes MXCSR (or calls code that does) is outside them. Kraken states this assumption, with the psABI's callee-saved MXCSR control bits and x87
+control word, on `Kraken.X64.SysV.Call` (`docs/KRAKEN.md`, "Floating-point environment"). `comiss`/`comisd` and
 `ucomiss`/`ucomisd` therefore have the same semantics: they differ only in which NaNs raise
 invalid. The comparisons write the status flags (ZF, PF, CF; OF, SF and AF cleared) and
 `cvttss2si`/`cvttsd2si` a general-purpose register; the hardening scan and the peephole pass
@@ -472,7 +473,7 @@ any alignment, every addressing form at 64- and 32-bit address size, a `%fs:`/`%
 `sym(%rip)` and `sym@GOTPCREL(%rip)`, which stays `R_X86_64_GOTPCREL`). With Intel's operands
 `dst, src2, src3`, `132` computes `dst * src3 + src2`, `213` `src2 * dst + src3` and `231`
 `src2 * src3 + dst`; `fmsub` subtracts the addend, `fnmadd` negates the product and `fnmsub`
-does both, with a single rounding. Kraken's semantics are lean-x86-float's `F32.fma`/`F64.fma`
+does both, with a single rounding. Kraken's semantics are lean-hardware-float's `F32.fma`/`F64.fma`
 in the default environment above (a NaN operand is returned quieted, with its own sign: the
 negations do not apply to it); the low 32 or 64 bits of `dst` get the result, bits up to 127
 are kept and bits 128 and up cleared (VEX). The encoder writes the three-byte VEX form
@@ -1405,7 +1406,7 @@ Builtin.floatToU64 (fw : FloatWidth) (dst tmp : Reg64) (src t1 t2 : LegacyXmm) :
 * `u64ToFloat`: below `2^63` the signed conversion is right. Otherwise it converts
   `h = (n >> 1) | (n & 1)` (halving with the discarded bit kept as a sticky bit: rounding to
   odd at 63 bits) and doubles it; rounding `h` and doubling equals rounding `n` once
-  (lean-x86-float's `Consumer.u64ToF64_eq`/`u64ToF32_eq`). The code is branch-free up to the
+  (lean-hardware-float's `Consumer.u64ToF64_eq`/`u64ToF32_eq`). The code is branch-free up to the
   final doubling.
 * `floatToU32` converts to a signed 64-bit integer, which holds every `uint32_t`.
 * `floatToU64` (branch-free): `2^63` (`imm` is `0xE043` for `double`, `0x5F` for `float`,
@@ -1428,7 +1429,7 @@ the `…Verified` definitions). Memory is unchanged, and so is everything outsid
   `cvtts2si` of the low lane `x` of `%xmm{src}`; clobbers `{ gprs := [dst] }` (the flags are
   kept). Where C defines `(uint32_t) x` (`−1 < x < 2^32`, `C.Single.toUInt32? x = some u`),
   this is `u` zero-extended (`toU32Bits_of_toUInt32?`).
-* `floatToU64`: `dst` becomes `fw.toU64Bits x` (lean-x86-float's `Consumer.f64ToU64With`/
+* `floatToU64`: `dst` becomes `fw.toU64Bits x` (lean-hardware-float's `Consumer.f64ToU64With`/
   `f32ToU64With` model of this compare-and-subtract sequence, in the default environment);
   clobbers `{ gprs := [tmp, dst], vecs := [t1, t2], flags := true }`. Where C defines
   `(uint64_t) x` (`−1 < x < 2^64`) this is the C value (`toU64Bits_of_toUInt64?`). The
@@ -1498,7 +1499,7 @@ feature `fma` (`--features=fma`), which the instruction checker asks for.
 `fmaValue fw acc x y`, where
 
 * the low lane is `fw.fmaLane x y acc` of the old lanes (`fmaValue_lane`), which is
-  lean-x86-float's `F32.fma`/`F64.fma` (`fmaLane_eq_f32`, `fmaLane_eq_f64`): one rounding to
+  lean-hardware-float's `F32.fma`/`F64.fma` (`fmaLane_eq_f32`, `fmaLane_eq_f64`): one rounding to
   nearest-even, NaN operands propagated quieted as the SDM says;
 * bits 127:32 (`f32`) or 127:64 (`f64`) of `%xmm{acc}` are kept, and bits 511:128 are cleared
   (`fmaValue_hi`; a VEX encoding, unlike the legacy SSE `fabs`/`fneg`);
