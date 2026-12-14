@@ -114,8 +114,10 @@
     from 32 and 64 bits, `cvttss2si`/`cvttsd2si` into 32 and 64 bits, `movss`/`movsd` loads and
     stores, `movd`/`movq` both ways at 32 and 64 bits, `xorps %xmm{r}, %xmm{r}`. Each has an
     effect equation (`…_interp`, on `Directive.interp` for any instances and continuations, with
-    `step_instr` for `Executable.step`) that keeps Kraken's `require_read_access`/
-    `require_write_access` checks; the `Eventually` lemmas are derived from them. See
+    `step_instr`/`step_instr_withResolver` for `Executable.step`, unlinked or linked) that keeps
+    Kraken's `require_read_access`/`require_write_access` checks, and each memory form a
+    `…_interp_raw` that assumes nothing about memory (the lookup after the check); the
+    `Eventually` lemmas are derived from them. See
     docs/ASM.md, *Stepping scalar SSE*.
   - Tests: `BuiltinTests` (printing, checker, constructors, Kraken runs on edge inputs from a
     state with every register set, comparing the whole destination and checking each

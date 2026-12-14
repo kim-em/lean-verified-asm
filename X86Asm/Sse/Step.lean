@@ -21,17 +21,24 @@ instruction (`p.toExecutable.addrOf (k + 1)`) it concludes `Eventually` at index
 after the step is written with `RegZmms.set512`, `Reg64s.set64`, a record update of `status` or
 `dmem`, `legacyLow` (a legacy scalar write: the low `n` bits of `%zmm{d}` replaced, bits 511:n
 kept), `BitVec.replaceLow` (bits 127:0 replaced, 511:128 kept), and the lean-x86-float function
-Kraken uses (`X86Float.F32.add`, `X86Float.F64.cvtt64`, …: round to nearest even, exceptions
-masked; Kraken does not model MXCSR). A scalar lane is read as `lane s.zmms r n`.
+Kraken uses (`X86Float.F32.add`, `X86Float.F64.cvtt64`, …), in the default environment:
+exceptions masked, the arithmetic, `cvtsd2ss` and `cvtsi2s*` rounding to nearest even, and
+`cvttss2si`/`cvttsd2si` truncating toward zero whatever the rounding mode (`1.75` converts to
+`1`); Kraken does not model MXCSR. A scalar lane is read as `lane s.zmms r n`.
 
 Each form also has an effect equation `…_interp`: `Directive.interp` of the instruction, for any
 `Labels` and `SymbolResolver` instances, span `q` and continuations, as an effect tree that keeps
 Kraken's access checks: `require_exec_access q`, then for a memory operand
 `Kraken.require_access .require_read_access (eaAt q s a) n.bytes` (a load) or
-`.require_write_access` (a store), then `next` of the state after the step. A client whose
-predicate on effect trees tells permission faults from successful steps uses these, with
-`step_instr` (`Executable.step` at an instruction of a program is its `Directive.interp`); the
-`Eventually` lemmas are derived from them.
+`.require_write_access` (a store), then `next` of the state after the step. A memory form also
+has `…_interp_raw`, which holds whatever the memory: after the access check comes Kraken's
+lookup (`loadCont`/`storeCont`, ending in `nonmem_load`/`nonmem_store` if the bytes are not
+mapped), so a refused access is seen to fault without knowing the memory; `…_interp` is derived
+from it with the bytes mapped. A client whose predicate on effect trees tells permission faults
+from successful steps uses these, with `step_instr` (`Executable.step` at an instruction of a
+program is its `Directive.interp`) or `step_instr_withResolver` (the same for
+`p.toExecutable.withResolver R`, a linked executable, interpreting with `R`); the `Eventually`
+lemmas are derived from them.
 
 A memory operand `.mem a` is at `eaAt q s a`, or `ea p k s a` for the directive at index `k`
 (its linear address; `eaAt_baseDisp`/`ea_baseDisp` evaluate `disp(%r)`, e.g. `disp(%rsp)`). The
@@ -40,8 +47,9 @@ access is `n.bytes` bytes from there. Kraken's `require_access` checks the span
 otherwise as two, `[addr, 2^64)` then `[0, addr + n.bytes - 2^64)` (`require_access_of_lt`), for
 loads and stores alike. The hypothesis `Mem.loadInt s.dmem (ea p k s a) n.bytes = some i` says the
 bytes are mapped and hold `i`; the value read is `BitVec.ofInt n.bits i`. From a separating
-conjunct `s.dmem =⋆ Eq (bs.At (ea p k s a)) ⋆ F` and `bs.length = n.bytes`, `Mem.loadInt_sep`
-gives it with `i = Int.ofBytes bs`. A store needs the span mapped (`Mem.loadInt … = some j`) and
+conjunct `s.dmem =⋆ Eq (bs.At (ea p k s a)) ⋆ F`, `bs.length = n.bytes` and `n.bytes ≤ 2 ^ 64`
+(its premise on the span's size for 64-bit memory; `by decide` for the SSE widths),
+`Mem.loadInt_sep` gives it with `i = Int.ofBytes bs`. A store needs the span mapped (`Mem.loadInt … = some j`) and
 leaves `Mem.storeInt s.dmem (ea p k s a) n.bytes v.toInt`. Under `Effects.All` (the `Eventually`
 lemmas) the access checks pass straight through (`Kraken.Effects.All_require_read_access`).
 
@@ -233,6 +241,46 @@ theorem require_access_of_lt {access : Std.Rco Kraken.AddressBound → (Unit →
     show ¬ (addr.toNat + bytes.toNat ≤ UInt64.size); unfold UInt64.size; omega))]
   rfl
 
+/-- What Kraken does for a `w`-bit load at `addr` once read permission is granted: the value
+`BitVec.ofInt w.bits i` if memory there is mapped and holds `i`, otherwise `nonmem_load`. -/
+def loadCont (s : MachineData) (addr : BitVec 64) (w : Width)
+    (ret : BitVec w.bits → MachineData → Effects) : Effects :=
+  match Mem.loadInt s.dmem addr w.bytes with
+  | some i => ret (BitVec.ofInt w.bits i) s
+  | none => .nonmem_load s.dmem addr w.bits fun v dmem => ret v { s with dmem }
+
+/-- What Kraken does for a `w`-bit store of `v` at `addr` once write permission is granted: the
+store if memory there is mapped, otherwise `nonmem_store`. -/
+def storeCont (s : MachineData) (addr : BitVec 64) (w : Width) (v : BitVec w.bits)
+    (ret : MachineData → Effects) : Effects :=
+  match Mem.loadInt s.dmem addr w.bytes with
+  | some _ => ret { s with dmem := Mem.storeInt s.dmem addr w.bytes v.toInt }
+  | none => .nonmem_store s.dmem addr v fun dmem => ret { s with dmem := dmem }
+
+/-- A load: the read access check of its span, whatever the memory, then `loadCont`. -/
+theorem load_raw (s : MachineData) (addr : BitVec 64) (w : Width)
+    (ret : w.type → MachineData → Effects) :
+    s.load addr w ret =
+      Kraken.require_access .require_read_access addr (UInt64.ofNat w.bytes)
+        (fun _ => loadCont s addr w ret) := rfl
+
+/-- A store: the write access check of its span, whatever the memory, then `storeCont`. -/
+theorem store_raw (s : MachineData) (addr : BitVec 64) (w : Width) (v : w.type)
+    (ret : MachineData → Effects) :
+    s.store addr v ret =
+      Kraken.require_access .require_write_access addr (UInt64.ofNat w.bytes)
+        (fun _ => storeCont s addr w v ret) := rfl
+
+theorem loadCont_of {s : MachineData} {addr : BitVec 64} {w : Width} {i : Int}
+    {ret : BitVec w.bits → MachineData → Effects} (hm : Mem.loadInt s.dmem addr w.bytes = some i) :
+    loadCont s addr w ret = ret (BitVec.ofInt w.bits i) s := by
+  simp only [loadCont, hm]
+
+theorem storeCont_of {s : MachineData} {addr : BitVec 64} {w : Width} {v : BitVec w.bits}
+    {j : Int} {ret : MachineData → Effects} (hm : Mem.loadInt s.dmem addr w.bytes = some j) :
+    storeCont s addr w v ret = ret { s with dmem := Mem.storeInt s.dmem addr w.bytes v.toInt } := by
+  simp only [storeCont, hm]
+
 /-- A load of `w` bits from mapped memory holding `i`: the read access check of its span, then
 the value `BitVec.ofInt w.bits i`. -/
 theorem load_eq {s : MachineData} {addr : BitVec 64} {w : Width} {i : Int}
@@ -240,8 +288,7 @@ theorem load_eq {s : MachineData} {addr : BitVec 64} {w : Width} {i : Int}
     s.load addr w ret =
       Kraken.require_access .require_read_access addr (UInt64.ofNat w.bytes)
         (fun _ => ret (BitVec.ofInt w.bits i) s) := by
-  unfold MachineData.load
-  simp only [hm]
+  rw [load_raw, loadCont_of hm]
 
 /-- A store of `w` bits to mapped memory: the write access check of its span, then the store. -/
 theorem store_eq {s : MachineData} {addr : BitVec 64} {w : Width} {v : w.type} {j : Int}
@@ -249,8 +296,15 @@ theorem store_eq {s : MachineData} {addr : BitVec 64} {w : Width} {v : w.type} {
     s.store addr v ret =
       Kraken.require_access .require_write_access addr (UInt64.ofNat w.bytes)
         (fun _ => ret { s with dmem := Mem.storeInt s.dmem addr w.bytes v.toInt }) := by
-  unfold MachineData.store
-  simp only [hm]
+  rw [store_raw, storeCont_of hm]
+
+/-- The low 32 bits of `%xmm{r}` are its `float` lane. -/
+theorem take_get_xmm32 (z : RegZmms) (r : RegMm) : (z.get (AvxReg.xmm r)).take 32 = lane z r 32 :=
+  take_get_xmm z r 32 (by decide)
+
+/-- The low 64 bits of `%xmm{r}` are its `double` lane. -/
+theorem take_get_xmm64 (z : RegZmms) (r : RegMm) : (z.get (AvxReg.xmm r)).take 64 = lane z r 64 :=
+  take_get_xmm z r 64 (by decide)
 
 /-- A load of `w` bits from mapped memory holding `i`. -/
 theorem all_load {s : MachineData} {addr : BitVec 64} {w : Width} {i : Int}
@@ -279,7 +333,11 @@ For any `Labels` and `SymbolResolver` instances (those of any executable, e.g.
 `I.exe.labels`/`I.exe.resolver`), any span `q` of the directive and any continuations, each
 `_interp` lemma gives `Directive.interp` of one form as an effect tree: Kraken's
 `require_exec_access q`, then, for a memory operand, `Kraken.require_access` with the
-operand's span, then `next` of the state after the instruction. `step_instr` turns
+operand's span, then `next` of the state after the instruction. For a memory operand there are
+two: `X_interp_raw` holds whatever the memory, with Kraken's lookup (`loadCont`/`storeCont`,
+which can end in `nonmem_load`/`nonmem_store`) after the access check, and `X_interp`, derived
+from it, assumes the operand's bytes are mapped (`hm`). `step_instr` (and
+`step_instr_withResolver`, for a linked executable) turns
 `Executable.step` at an instruction of a program into its `Directive.interp`. These are the
 equations for a client whose predicate on effect trees distinguishes access faults from
 successful steps; the `Eventually` lemmas below are derived from them. -/
@@ -323,6 +381,32 @@ theorem step_instr {p : _root_.Program} [l : WellFormedLayout p] {k : Nat} {i : 
   rw [hsucc]
   rfl
 
+/-- `step_instr` for the executable linked against `R` (`p.toExecutable.withResolver R`, the
+layout unchanged): the directive is interpreted with `R`'s symbol values, so a relocated operand
+has its linked address. -/
+theorem step_instr_withResolver (R : SymbolResolver) {p : _root_.Program} [l : WellFormedLayout p]
+    {k : Nat} {i : Instr} (hk : p[k]? = some (.instr i)) (s : MachineData)
+    (ret : MachineState → Effects) :
+    Executable.step (p.toExecutable.withResolver R) ⟨s, p.toExecutable.addrOf k⟩ ret =
+      (letI := p.toExecutable.labels; letI := R
+       Directive.interp (.instr i) s ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩
+         (fun s' => ret ⟨s', p.toExecutable.addrOf (k + 1)⟩) (fun a s' => ret ⟨s', a⟩)) := by
+  have hz : 0 < l.size k := by
+    simp only [Kraken.Layout.size, hk]
+    exact l.instrSize_pos k
+  have hc : p.toExecutable.program[k]? = some {directive := .instr i, size := l.size k} := by
+    simp [Kraken.Layout.apply_getElem?, hk]
+  have hsucc : p.toExecutable.addrOf (k + 1) = p.toExecutable.addrOf k + Int64.ofNat (l.size k) :=
+    p.toExecutable.addrOf_succ hc
+  unfold Executable.step
+  dsimp only
+  rw [Kraken.Executable.labels_withResolver, Kraken.Executable.directivesAtAddress_withResolver,
+    Kraken.Executable.resolver_withResolver]
+  erw [Directives.interp_directivesAtAddress_of_zeroSizePrefix
+    (Kraken.Program.directivesAtAddress_addrOf p hk hz)]
+  rw [hsucc]
+  rfl
+
 section Interp
 
 variable {_L : Labels} {_R : SymbolResolver} {s : MachineData} {q : Std.Rco Int64}
@@ -346,6 +430,25 @@ theorem scalarNM_interp {n m : Width} {o : AvxOperation .W128} {d x : RegMm}
   have hb' : m.bits ≤ 128 := by cases m <;> decide
   rw [take_get_xmm _ _ _ hb, take_get_xmm _ _ _ hb']
 
+/-- The effects of a scalar SSE operation `o` with a memory source, whatever the memory: the
+read access check of its span, then Kraken's lookup (`loadCont`). -/
+theorem scalarMem_interp_raw {n m : Width} {o : AvxOperation .W128} {d : RegMm} {a : AddrExpr}
+    (f : BitVec m.bits → BitVec n.bits → BitVec m.bits)
+    (ho : ∀ [Labels] [SymbolResolver] (q : Std.Rco Int64) (st : MachineData)
+        (next : MachineData → _root_.Effects),
+      @AvxOperation.interp _ _ ⟨.W64⟩ .W128 o q st next =
+        @MachineData.sseScalar _ _ ⟨.W64⟩ st n m (.xmm d) (.mem a) f q next) :
+    Directive.interp (sseI o) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) (UInt64.ofNat n.bytes) fun _ =>
+          loadCont s (eaAt q s a) n fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+                (f (lane s'.zmms d m.bits) v)) } := by
+  have hb' : m.bits ≤ 128 := by cases m <;> decide
+  simp only [Directive.interp, Instr.interp, ho, MachineData.sseScalar, AvxRegOrMem.interpScalar,
+    RegOrMem.interp, load_raw, MachineData.setAvxLegacyReg, setLegacyLow, take_get_xmm _ _ _ hb']
+
 /-- The effects of a scalar SSE operation `o` with a memory source holding `i` (`hm`): the read
 access check of its span, then the step. -/
 theorem scalarMem_interp {n m : Width} {o : AvxOperation .W128} {d : RegMm} {a : AddrExpr}
@@ -361,12 +464,7 @@ theorem scalarMem_interp {n m : Width} {o : AvxOperation .W128} {d : RegMm} {a :
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
               (f (lane s.zmms d m.bits) (BitVec.ofInt n.bits i))) } := by
-  simp only [Directive.interp, Instr.interp, ho, MachineData.sseScalar, AvxRegOrMem.interpScalar,
-    RegOrMem.interp]
-  rw [load_eq hm]
-  simp only [MachineData.setAvxLegacyReg, setLegacyLow]
-  have hb' : m.bits ≤ 128 := by cases m <;> decide
-  rw [take_get_xmm _ _ _ hb']
+  rw [scalarMem_interp_raw f ho, loadCont_of hm]
 
 /-- The effects of `movss`/`movsd` between registers (`ho`, as in `movScalar`). -/
 theorem movScalar_interp {n : Width} {o : AvxOperation .W128} {d x : RegMm}
@@ -382,6 +480,22 @@ theorem movScalar_interp {n : Width} {o : AvxOperation .W128} {d x : RegMm}
   have hb : n.bits ≤ 128 := by cases n <;> decide
   rw [take_get_xmm _ _ _ hb]
 
+/-- The effects of a `movss`/`movsd` load, whatever the memory: the read access check of its
+span, then Kraken's lookup (`loadCont`). -/
+theorem movScalarLoad_interp_raw {n : Width} {o : AvxOperation .W128} {d : RegMm} {a : AddrExpr}
+    (ho : ∀ [Labels] [SymbolResolver] (q : Std.Rco Int64) (st : MachineData)
+        (next : MachineData → _root_.Effects),
+      @AvxOperation.interp _ _ ⟨.W64⟩ .W128 o q st next =
+        @MachineData.movScalar _ _ ⟨.W64⟩ st n (.avx (.xmm d)) (.mem a) q next) :
+    Directive.interp (sseI o) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) (UInt64.ofNat n.bytes) fun _ =>
+          loadCont s (eaAt q s a) n fun v s' =>
+            next { s' with zmms := s'.zmms.set512 d ((s'.zmms.get512 d).replaceLow
+              (v.zeroExtend 128)) } := by
+  simp only [Directive.interp, Instr.interp, ho, MachineData.movScalar, RegOrMem.interp, load_raw]
+  rfl
+
 /-- The effects of a `movss`/`movsd` load from memory holding `i` (`hm`): the read access check
 of its span, then the load. -/
 theorem movScalarLoad_interp {n : Width} {o : AvxOperation .W128} {d : RegMm} {a : AddrExpr}
@@ -396,9 +510,23 @@ theorem movScalarLoad_interp {n : Width} {o : AvxOperation .W128} {d : RegMm} {a
         Kraken.require_access .require_read_access (eaAt q s a) (UInt64.ofNat n.bytes) fun _ =>
           next { s with zmms := s.zmms.set512 d ((s.zmms.get512 d).replaceLow
             ((BitVec.ofInt n.bits i).zeroExtend 128)) } := by
-  simp only [Directive.interp, Instr.interp, ho, MachineData.movScalar, RegOrMem.interp]
-  rw [load_eq hm]
-  rfl
+  rw [movScalarLoad_interp_raw ho, loadCont_of hm]
+
+/-- The effects of a `movss`/`movsd` store, whatever the memory: the write access check of its
+span, then Kraken's lookup (`storeCont`). -/
+theorem movScalarStore_interp_raw {n : Width} {o : AvxOperation .W128} {x : RegMm}
+    {a : AddrExpr}
+    (ho : ∀ [Labels] [SymbolResolver] (q : Std.Rco Int64) (st : MachineData)
+        (next : MachineData → _root_.Effects),
+      @AvxOperation.interp _ _ ⟨.W64⟩ .W128 o q st next =
+        @MachineData.movScalar _ _ ⟨.W64⟩ st n (.mem a) (.avx (.xmm x)) q next) :
+    Directive.interp (sseI o) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_write_access (eaAt q s a) (UInt64.ofNat n.bytes) fun _ =>
+          storeCont s (eaAt q s a) n (lane s.zmms x n.bits) next := by
+  have hb : n.bits ≤ 128 := by cases n <;> decide
+  simp only [Directive.interp, Instr.interp, ho, MachineData.movScalar, MachineData.set, store_raw,
+    take_get_xmm _ _ _ hb]
 
 /-- The effects of a `movss`/`movsd` store to mapped memory (`hm`): the write access check of
 its span, then the store. -/
@@ -414,9 +542,352 @@ theorem movScalarStore_interp {n : Width} {o : AvxOperation .W128} {x : RegMm} {
         Kraken.require_access .require_write_access (eaAt q s a) (UInt64.ofNat n.bytes) fun _ =>
           next { s with
             dmem := Mem.storeInt s.dmem (eaAt q s a) n.bytes (lane s.zmms x n.bits).toInt } := by
+  rw [movScalarStore_interp_raw ho, storeCont_of hm]
+
+/-- The effects of `addss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem addssMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.addss (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
+          loadCont s (eaAt q s a) .W32 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F32.add (lane s'.zmms d 32) (v))) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W32) X86Float.F32.add (fun _ _ _ => rfl)
+
+/-- The effects of `addsd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem addsdMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.addsd (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+          loadCont s (eaAt q s a) .W64 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F64.add (lane s'.zmms d 64) (v))) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W64) X86Float.F64.add (fun _ _ _ => rfl)
+
+/-- The effects of `subss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem subssMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.subss (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
+          loadCont s (eaAt q s a) .W32 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F32.sub (lane s'.zmms d 32) (v))) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W32) X86Float.F32.sub (fun _ _ _ => rfl)
+
+/-- The effects of `subsd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem subsdMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.subsd (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+          loadCont s (eaAt q s a) .W64 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F64.sub (lane s'.zmms d 64) (v))) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W64) X86Float.F64.sub (fun _ _ _ => rfl)
+
+/-- The effects of `mulss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem mulssMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.mulss (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
+          loadCont s (eaAt q s a) .W32 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F32.mul (lane s'.zmms d 32) (v))) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W32) X86Float.F32.mul (fun _ _ _ => rfl)
+
+/-- The effects of `mulsd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem mulsdMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.mulsd (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+          loadCont s (eaAt q s a) .W64 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F64.mul (lane s'.zmms d 64) (v))) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W64) X86Float.F64.mul (fun _ _ _ => rfl)
+
+/-- The effects of `divss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem divssMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.divss (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
+          loadCont s (eaAt q s a) .W32 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F32.div (lane s'.zmms d 32) (v))) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W32) X86Float.F32.div (fun _ _ _ => rfl)
+
+/-- The effects of `divsd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem divsdMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.divsd (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+          loadCont s (eaAt q s a) .W64 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F64.div (lane s'.zmms d 64) (v))) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W64) X86Float.F64.div (fun _ _ _ => rfl)
+
+/-- The effects of `sqrtss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem sqrtssMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.sqrtss (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
+          loadCont s (eaAt q s a) .W32 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F32.sqrt (v))) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W32) (fun _ b => X86Float.F32.sqrt b) (fun _ _ _ => rfl)
+
+/-- The effects of `sqrtsd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem sqrtsdMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.sqrtsd (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+          loadCont s (eaAt q s a) .W64 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F64.sqrt (v))) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W64) (fun _ b => X86Float.F64.sqrt b) (fun _ _ _ => rfl)
+
+/-- The effects of `cvtss2sd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem cvtss2sdMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.cvtss2sd (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
+          loadCont s (eaAt q s a) .W32 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F32.toF64 (v))) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W64) (fun _ b => X86Float.F32.toF64 b) (fun _ _ _ => rfl)
+
+/-- The effects of `cvtsd2ss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem cvtsd2ssMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.cvtsd2ss (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+          loadCont s (eaAt q s a) .W64 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F64.toF32 (v))) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W32) (fun _ b => X86Float.F64.toF32 b) (fun _ _ _ => rfl)
+
+/-- The effects of `ucomiss b, %xmm{a}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem ucomissMem_interp_raw {a : RegMm} {b : AddrExpr} :
+    Directive.interp (sseI (.ucomiss (.xmm a) (.mem b))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s b) 4 fun _ =>
+          loadCont s (eaAt q s b) .W32 fun v s' =>
+            next { s' with
+              status := .ofRflags (X86Float.F32.cmpRflags (lane s'.zmms a 32) (v)) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp,
+    AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, take_get_xmm32]
+  all_goals rfl
+
+/-- The effects of `ucomisd b, %xmm{a}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem ucomisdMem_interp_raw {a : RegMm} {b : AddrExpr} :
+    Directive.interp (sseI (.ucomisd (.xmm a) (.mem b))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s b) 8 fun _ =>
+          loadCont s (eaAt q s b) .W64 fun v s' =>
+            next { s' with
+              status := .ofRflags (X86Float.F64.cmpRflags (lane s'.zmms a 64) (v)) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp,
+    AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, take_get_xmm64]
+  all_goals rfl
+
+/-- The effects of `cvtsi2ssq a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem cvtsi2ssqMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.cvtsi2ss .W64 (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+          loadCont s (eaAt q s a) .W64 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F32.ofInt64 (v))) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp,
+    RegOrMem.interp, load_raw, MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2ss]
+  all_goals rfl
+
+/-- The effects of `cvtsi2ssl a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem cvtsi2sslMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.cvtsi2ss .W32 (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
+          loadCont s (eaAt q s a) .W32 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F32.ofInt32 (v))) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp,
+    RegOrMem.interp, load_raw, MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2ss]
+  all_goals rfl
+
+/-- The effects of `cvtsi2sdq a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem cvtsi2sdqMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.cvtsi2sd .W64 (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+          loadCont s (eaAt q s a) .W64 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F64.ofInt64 (v))) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp,
+    RegOrMem.interp, load_raw, MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2sd]
+  all_goals rfl
+
+/-- The effects of `cvtsi2sdl a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem cvtsi2sdlMem_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.cvtsi2sd .W32 (.xmm d) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
+          loadCont s (eaAt q s a) .W32 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
+            (X86Float.F64.ofInt32 (v))) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp,
+    RegOrMem.interp, load_raw, MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2sd]
+  all_goals rfl
+
+/-- The effects of `cvttss2si a, %dst`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem cvttss2siqMem_interp_raw {dst : Reg64} {a : AddrExpr} :
+    Directive.interp (sseI (.cvttss2si .W64 (.low dst .W64) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
+          loadCont s (eaAt q s a) .W32 fun v s' =>
+            next { s' with
+              regs := s'.regs.set64 dst (X86Float.F32.cvtt64 (v)) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp,
+    AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, MachineData.setReg, set_low64, Width.cvttss2si]
+  all_goals rfl
+
+/-- The effects of `cvttss2si a, %dst`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem cvttss2silMem_interp_raw {dst : Reg64} {a : AddrExpr} :
+    Directive.interp (sseI (.cvttss2si .W32 (.low dst .W32) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
+          loadCont s (eaAt q s a) .W32 fun v s' =>
+            next { s' with
+              regs := s'.regs.set64 dst ((X86Float.F32.cvtt32 (v)).zeroExtend 64) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp,
+    AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, MachineData.setReg, set_low32, Width.cvttss2si]
+  all_goals rfl
+
+/-- The effects of `cvttsd2si a, %dst`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem cvttsd2siqMem_interp_raw {dst : Reg64} {a : AddrExpr} :
+    Directive.interp (sseI (.cvttsd2si .W64 (.low dst .W64) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+          loadCont s (eaAt q s a) .W64 fun v s' =>
+            next { s' with
+              regs := s'.regs.set64 dst (X86Float.F64.cvtt64 (v)) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp,
+    AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, MachineData.setReg, set_low64, Width.cvttsd2si]
+  all_goals rfl
+
+/-- The effects of `cvttsd2si a, %dst`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem cvttsd2silMem_interp_raw {dst : Reg64} {a : AddrExpr} :
+    Directive.interp (sseI (.cvttsd2si .W32 (.low dst .W32) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+          loadCont s (eaAt q s a) .W64 fun v s' =>
+            next { s' with
+              regs := s'.regs.set64 dst ((X86Float.F64.cvtt32 (v)).zeroExtend 64) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp,
+    AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, MachineData.setReg, set_low32, Width.cvttsd2si]
+  all_goals rfl
+
+/-- The effects of `movss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem movssLoad_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.movss (.avx (.xmm d)) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
+          loadCont s (eaAt q s a) .W32 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d ((s'.zmms.get512 d).replaceLow
+          ((v).zeroExtend 128)) } :=
+  movScalarLoad_interp_raw (n := .W32) (fun _ _ _ => rfl)
+
+/-- The effects of `movss %xmm{x}, a`, whether or not the operand's bytes are mapped: the
+write access check of its span, then Kraken's memory lookup (`storeCont`). -/
+theorem movssStore_interp_raw {x : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.movss (.mem a) (.avx (.xmm x)))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_write_access (eaAt q s a) 4 fun _ =>
+          storeCont s (eaAt q s a) .W32 (lane s.zmms x 32) next :=
+  movScalarStore_interp_raw (n := .W32) (fun _ _ _ => rfl)
+
+/-- The effects of `movsd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem movsdLoad_interp_raw {d : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.movsd (.avx (.xmm d)) (.mem a))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+          loadCont s (eaAt q s a) .W64 fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 d ((s'.zmms.get512 d).replaceLow
+          ((v).zeroExtend 128)) } :=
+  movScalarLoad_interp_raw (n := .W64) (fun _ _ _ => rfl)
+
+/-- The effects of `movsd %xmm{x}, a`, whether or not the operand's bytes are mapped: the
+write access check of its span, then Kraken's memory lookup (`storeCont`). -/
+theorem movsdStore_interp_raw {x : RegMm} {a : AddrExpr} :
+    Directive.interp (sseI (.movsd (.mem a) (.avx (.xmm x)))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_write_access (eaAt q s a) 8 fun _ =>
+          storeCont s (eaAt q s a) .W64 (lane s.zmms x 64) next :=
+  movScalarStore_interp_raw (n := .W64) (fun _ _ _ => rfl)
+
+/-- The effects of `movd a, %xmm{dst}`, whether or not the operand's bytes are mapped: the
+read access check of its span, then Kraken's memory lookup (`loadCont`). -/
+theorem movInMem_interp_raw {n : Width} {dst : RegMm} {a : AddrExpr} :
+    Directive.interp (.instr (.avx .W64 .W128 (.movIn n (.xmm dst) (.mem a)))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_read_access (eaAt q s a) (UInt64.ofNat n.bytes) fun _ =>
+          loadCont s (eaAt q s a) n fun v s' =>
+            next { s' with
+              zmms := s'.zmms.set512 dst ((s'.zmms.get512 dst).replaceLow
+            ((v).zeroExtend 128)) } := by
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp,
+    RegOrMem.interp, load_raw]
+  all_goals rfl
+
+/-- The effects of `movd %xmm{src}, a`, whether or not the operand's bytes are mapped: the
+write access check of its span, then Kraken's memory lookup (`storeCont`). -/
+theorem movOutMem_interp_raw {n : Width} {src : RegMm} {a : AddrExpr} :
+    Directive.interp (.instr (.avx .W64 .W128 (.movOut n (.mem a) (.xmm src)))) s q next jmp =
+      .require_exec_access q fun _ =>
+        Kraken.require_access .require_write_access (eaAt q s a) (UInt64.ofNat n.bytes) fun _ =>
+          storeCont s (eaAt q s a) n (lane s.zmms src n.bits) next := by
   have hb : n.bits ≤ 128 := by cases n <;> decide
-  simp only [Directive.interp, Instr.interp, ho, MachineData.movScalar, MachineData.set]
-  rw [take_get_xmm _ _ _ hb, store_eq hm]
+  simp only [Directive.interp, Instr.interp, AvxOperation.interp, MachineData.set, store_raw,
+    take_get_xmm _ _ _ hb]
 
 /-- The effects of `addss %xmm{x}, %xmm{d}`. -/
 theorem addss_interp {d x : RegMm} :
@@ -435,8 +906,8 @@ theorem addssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.add (lane s.zmms d 32) (BitVec.ofInt 32 i))) } :=
-  scalarMem_interp (n := .W32) (m := .W32) X86Float.F32.add (fun _ _ _ => rfl) hm
+            (X86Float.F32.add (lane s.zmms d 32) (BitVec.ofInt 32 i))) } := by
+  rw [addssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `addsd %xmm{x}, %xmm{d}`. -/
 theorem addsd_interp {d x : RegMm} :
@@ -455,8 +926,8 @@ theorem addsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.add (lane s.zmms d 64) (BitVec.ofInt 64 i))) } :=
-  scalarMem_interp (n := .W64) (m := .W64) X86Float.F64.add (fun _ _ _ => rfl) hm
+            (X86Float.F64.add (lane s.zmms d 64) (BitVec.ofInt 64 i))) } := by
+  rw [addsdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `subss %xmm{x}, %xmm{d}`. -/
 theorem subss_interp {d x : RegMm} :
@@ -475,8 +946,8 @@ theorem subssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sub (lane s.zmms d 32) (BitVec.ofInt 32 i))) } :=
-  scalarMem_interp (n := .W32) (m := .W32) X86Float.F32.sub (fun _ _ _ => rfl) hm
+            (X86Float.F32.sub (lane s.zmms d 32) (BitVec.ofInt 32 i))) } := by
+  rw [subssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `subsd %xmm{x}, %xmm{d}`. -/
 theorem subsd_interp {d x : RegMm} :
@@ -495,8 +966,8 @@ theorem subsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sub (lane s.zmms d 64) (BitVec.ofInt 64 i))) } :=
-  scalarMem_interp (n := .W64) (m := .W64) X86Float.F64.sub (fun _ _ _ => rfl) hm
+            (X86Float.F64.sub (lane s.zmms d 64) (BitVec.ofInt 64 i))) } := by
+  rw [subsdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `mulss %xmm{x}, %xmm{d}`. -/
 theorem mulss_interp {d x : RegMm} :
@@ -515,8 +986,8 @@ theorem mulssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.mul (lane s.zmms d 32) (BitVec.ofInt 32 i))) } :=
-  scalarMem_interp (n := .W32) (m := .W32) X86Float.F32.mul (fun _ _ _ => rfl) hm
+            (X86Float.F32.mul (lane s.zmms d 32) (BitVec.ofInt 32 i))) } := by
+  rw [mulssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `mulsd %xmm{x}, %xmm{d}`. -/
 theorem mulsd_interp {d x : RegMm} :
@@ -535,8 +1006,8 @@ theorem mulsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.mul (lane s.zmms d 64) (BitVec.ofInt 64 i))) } :=
-  scalarMem_interp (n := .W64) (m := .W64) X86Float.F64.mul (fun _ _ _ => rfl) hm
+            (X86Float.F64.mul (lane s.zmms d 64) (BitVec.ofInt 64 i))) } := by
+  rw [mulsdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `divss %xmm{x}, %xmm{d}`. -/
 theorem divss_interp {d x : RegMm} :
@@ -555,8 +1026,8 @@ theorem divssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.div (lane s.zmms d 32) (BitVec.ofInt 32 i))) } :=
-  scalarMem_interp (n := .W32) (m := .W32) X86Float.F32.div (fun _ _ _ => rfl) hm
+            (X86Float.F32.div (lane s.zmms d 32) (BitVec.ofInt 32 i))) } := by
+  rw [divssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `divsd %xmm{x}, %xmm{d}`. -/
 theorem divsd_interp {d x : RegMm} :
@@ -575,8 +1046,8 @@ theorem divsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.div (lane s.zmms d 64) (BitVec.ofInt 64 i))) } :=
-  scalarMem_interp (n := .W64) (m := .W64) X86Float.F64.div (fun _ _ _ => rfl) hm
+            (X86Float.F64.div (lane s.zmms d 64) (BitVec.ofInt 64 i))) } := by
+  rw [divsdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `sqrtss %xmm{x}, %xmm{d}`. -/
 theorem sqrtss_interp {d x : RegMm} :
@@ -596,8 +1067,8 @@ theorem sqrtssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sqrt (BitVec.ofInt 32 i))) } :=
-  scalarMem_interp (n := .W32) (m := .W32) (fun _ b => X86Float.F32.sqrt b) (fun _ _ _ => rfl) hm
+            (X86Float.F32.sqrt (BitVec.ofInt 32 i))) } := by
+  rw [sqrtssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `sqrtsd %xmm{x}, %xmm{d}`. -/
 theorem sqrtsd_interp {d x : RegMm} :
@@ -617,8 +1088,8 @@ theorem sqrtsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sqrt (BitVec.ofInt 64 i))) } :=
-  scalarMem_interp (n := .W64) (m := .W64) (fun _ b => X86Float.F64.sqrt b) (fun _ _ _ => rfl) hm
+            (X86Float.F64.sqrt (BitVec.ofInt 64 i))) } := by
+  rw [sqrtsdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtss2sd %xmm{x}, %xmm{d}`. -/
 theorem cvtss2sd_interp {d x : RegMm} :
@@ -638,8 +1109,8 @@ theorem cvtss2sdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.toF64 (BitVec.ofInt 32 i))) } :=
-  scalarMem_interp (n := .W32) (m := .W64) (fun _ b => X86Float.F32.toF64 b) (fun _ _ _ => rfl) hm
+            (X86Float.F32.toF64 (BitVec.ofInt 32 i))) } := by
+  rw [cvtss2sdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtsd2ss %xmm{x}, %xmm{d}`. -/
 theorem cvtsd2ss_interp {d x : RegMm} :
@@ -659,8 +1130,8 @@ theorem cvtsd2ssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.toF32 (BitVec.ofInt 64 i))) } :=
-  scalarMem_interp (n := .W64) (m := .W32) (fun _ b => X86Float.F64.toF32 b) (fun _ _ _ => rfl) hm
+            (X86Float.F64.toF32 (BitVec.ofInt 64 i))) } := by
+  rw [cvtsd2ssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `ucomiss %xmm{b}, %xmm{a}`. -/
 theorem ucomiss_interp {a b : RegMm} :
@@ -681,10 +1152,7 @@ theorem ucomissMem_interp {a : RegMm} {b : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s b) 4 fun _ =>
           next { s with
             status := .ofRflags (X86Float.F32.cmpRflags (lane s.zmms a 32) (BitVec.ofInt 32 i)) } := by
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
-    RegOrMem.interp]
-  rw [load_eq (w := .W32) hm, take_get_xmm _ _ _ (by decide)]
-  all_goals rfl
+  rw [ucomissMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `ucomisd %xmm{b}, %xmm{a}`. -/
 theorem ucomisd_interp {a b : RegMm} :
@@ -705,10 +1173,7 @@ theorem ucomisdMem_interp {a : RegMm} {b : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s b) 8 fun _ =>
           next { s with
             status := .ofRflags (X86Float.F64.cmpRflags (lane s.zmms a 64) (BitVec.ofInt 64 i)) } := by
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
-    RegOrMem.interp]
-  rw [load_eq (w := .W64) hm, take_get_xmm _ _ _ (by decide)]
-  all_goals rfl
+  rw [ucomisdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtsi2ssq %src, %xmm{d}`. -/
 theorem cvtsi2ssq_interp {d : RegMm} {src : Reg64} :
@@ -732,10 +1197,7 @@ theorem cvtsi2ssqMem_interp {d : RegMm} {a : AddrExpr} {j : Int}
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
             (X86Float.F32.ofInt64 (BitVec.ofInt 64 j))) } := by
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp]
-  rw [load_eq (w := .W64) hm]
-  simp only [MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2ss]
-  all_goals rfl
+  rw [cvtsi2ssqMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtsi2ssl %src, %xmm{d}`. -/
 theorem cvtsi2ssl_interp {d : RegMm} {src : Reg64} :
@@ -759,10 +1221,7 @@ theorem cvtsi2sslMem_interp {d : RegMm} {a : AddrExpr} {j : Int}
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
             (X86Float.F32.ofInt32 (BitVec.ofInt 32 j))) } := by
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp]
-  rw [load_eq (w := .W32) hm]
-  simp only [MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2ss]
-  all_goals rfl
+  rw [cvtsi2sslMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtsi2sdq %src, %xmm{d}`. -/
 theorem cvtsi2sdq_interp {d : RegMm} {src : Reg64} :
@@ -786,10 +1245,7 @@ theorem cvtsi2sdqMem_interp {d : RegMm} {a : AddrExpr} {j : Int}
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
             (X86Float.F64.ofInt64 (BitVec.ofInt 64 j))) } := by
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp]
-  rw [load_eq (w := .W64) hm]
-  simp only [MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2sd]
-  all_goals rfl
+  rw [cvtsi2sdqMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtsi2sdl %src, %xmm{d}`. -/
 theorem cvtsi2sdl_interp {d : RegMm} {src : Reg64} :
@@ -813,10 +1269,7 @@ theorem cvtsi2sdlMem_interp {d : RegMm} {a : AddrExpr} {j : Int}
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
             (X86Float.F64.ofInt32 (BitVec.ofInt 32 j))) } := by
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp]
-  rw [load_eq (w := .W32) hm]
-  simp only [MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2sd]
-  all_goals rfl
+  rw [cvtsi2sdlMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvttss2si %xmm{x}, %dst`. -/
 theorem cvttss2siq_interp {dst : Reg64} {x : RegMm} :
@@ -838,11 +1291,7 @@ theorem cvttss2siqMem_interp {dst : Reg64} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             regs := s.regs.set64 dst (X86Float.F32.cvtt64 (BitVec.ofInt 32 i)) } := by
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
-    RegOrMem.interp]
-  rw [load_eq (w := .W32) hm]
-  simp only [MachineData.setReg, set_low64, Width.cvttss2si]
-  all_goals rfl
+  rw [cvttss2siqMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvttss2si %xmm{x}, %dst`. -/
 theorem cvttss2sil_interp {dst : Reg64} {x : RegMm} :
@@ -864,11 +1313,7 @@ theorem cvttss2silMem_interp {dst : Reg64} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (BitVec.ofInt 32 i)).zeroExtend 64) } := by
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
-    RegOrMem.interp]
-  rw [load_eq (w := .W32) hm]
-  simp only [MachineData.setReg, set_low32, Width.cvttss2si]
-  all_goals rfl
+  rw [cvttss2silMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvttsd2si %xmm{x}, %dst`. -/
 theorem cvttsd2siq_interp {dst : Reg64} {x : RegMm} :
@@ -890,11 +1335,7 @@ theorem cvttsd2siqMem_interp {dst : Reg64} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             regs := s.regs.set64 dst (X86Float.F64.cvtt64 (BitVec.ofInt 64 i)) } := by
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
-    RegOrMem.interp]
-  rw [load_eq (w := .W64) hm]
-  simp only [MachineData.setReg, set_low64, Width.cvttsd2si]
-  all_goals rfl
+  rw [cvttsd2siqMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvttsd2si %xmm{x}, %dst`. -/
 theorem cvttsd2sil_interp {dst : Reg64} {x : RegMm} :
@@ -916,11 +1357,7 @@ theorem cvttsd2silMem_interp {dst : Reg64} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (BitVec.ofInt 64 i)).zeroExtend 64) } := by
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
-    RegOrMem.interp]
-  rw [load_eq (w := .W64) hm]
-  simp only [MachineData.setReg, set_low32, Width.cvttsd2si]
-  all_goals rfl
+  rw [cvttsd2silMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `movss %xmm{x}, %xmm{d}`. -/
 theorem movss_interp {d x : RegMm} :
@@ -938,8 +1375,8 @@ theorem movssLoad_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d ((s.zmms.get512 d).replaceLow
-          ((BitVec.ofInt 32 i).zeroExtend 128)) } :=
-  movScalarLoad_interp (n := .W32) (fun _ _ _ => rfl) hm
+          ((BitVec.ofInt 32 i).zeroExtend 128)) } := by
+  rw [movssLoad_interp_raw, loadCont_of hm]
 
 /-- The effects of `movss %xmm{x}, a`: the write access check of the destination's span, then the
 store. -/
@@ -949,8 +1386,8 @@ theorem movssStore_interp {x : RegMm} {a : AddrExpr} {j : Int}
       .require_exec_access q fun _ =>
         Kraken.require_access .require_write_access (eaAt q s a) 4 fun _ =>
           next { s with
-            dmem := Mem.storeInt s.dmem (eaAt q s a) 4 (lane s.zmms x 32).toInt } :=
-  movScalarStore_interp (n := .W32) (fun _ _ _ => rfl) hm
+            dmem := Mem.storeInt s.dmem (eaAt q s a) 4 (lane s.zmms x 32).toInt } := by
+  rw [movssStore_interp_raw, storeCont_of hm]
 
 /-- The effects of `movsd %xmm{x}, %xmm{d}`. -/
 theorem movsd_interp {d x : RegMm} :
@@ -968,8 +1405,8 @@ theorem movsdLoad_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d ((s.zmms.get512 d).replaceLow
-          ((BitVec.ofInt 64 i).zeroExtend 128)) } :=
-  movScalarLoad_interp (n := .W64) (fun _ _ _ => rfl) hm
+          ((BitVec.ofInt 64 i).zeroExtend 128)) } := by
+  rw [movsdLoad_interp_raw, loadCont_of hm]
 
 /-- The effects of `movsd %xmm{x}, a`: the write access check of the destination's span, then the
 store. -/
@@ -979,8 +1416,8 @@ theorem movsdStore_interp {x : RegMm} {a : AddrExpr} {j : Int}
       .require_exec_access q fun _ =>
         Kraken.require_access .require_write_access (eaAt q s a) 8 fun _ =>
           next { s with
-            dmem := Mem.storeInt s.dmem (eaAt q s a) 8 (lane s.zmms x 64).toInt } :=
-  movScalarStore_interp (n := .W64) (fun _ _ _ => rfl) hm
+            dmem := Mem.storeInt s.dmem (eaAt q s a) 8 (lane s.zmms x 64).toInt } := by
+  rw [movsdStore_interp_raw, storeCont_of hm]
 
 /-- The effects of `movd %src32, %xmm{dst}`. -/
 theorem movIn_interp {n : Width} {dst : RegMm} {src : Reg64} :
@@ -1003,9 +1440,7 @@ theorem movInMem_interp {n : Width} {dst : RegMm} {a : AddrExpr} {i : Int}
           next { s with
             zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
             ((BitVec.ofInt n.bits i).zeroExtend 128)) } := by
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp]
-  rw [load_eq hm]
-  rfl
+  rw [movInMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `movd %xmm{src}, %dst32`. -/
 theorem movOut32_interp {dst : Reg64} {src : RegMm} :
@@ -1038,10 +1473,7 @@ theorem movOutMem_interp {n : Width} {src : RegMm} {a : AddrExpr} {j : Int}
         Kraken.require_access .require_write_access (eaAt q s a) (UInt64.ofNat n.bytes) fun _ =>
           next { s with
             dmem := Mem.storeInt s.dmem (eaAt q s a) n.bytes (lane s.zmms src n.bits).toInt } := by
-  have hb : n.bits ≤ 128 := by cases n <;> decide
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, MachineData.set]
-  rw [take_get_xmm _ _ _ hb, store_eq hm]
-  all_goals rfl
+  rw [movOutMem_interp_raw, storeCont_of hm]
 
 /-- The effects of `xorps`. -/
 theorem xorps_interp {dst src : RegMm} :

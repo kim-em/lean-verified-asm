@@ -2290,13 +2290,15 @@ operation), `lane_set512_replaceLow` (after a load or `movd`/`movq`), `lane_set5
 a record update of `s`, written with `RegZmms.set512`, `Reg64s.set64`, `legacyLow` (low `n` bits
 of `%zmm{d}` replaced, the rest kept), `BitVec.replaceLow`, `Mem.storeInt` and lean-x86-float's
 functions, the ones Kraken uses (`X86Float.F64.add`, `F32.cvtt64`, `F64.cmpRflags`, …: default
-environment, MXCSR not modelled). A memory source `.mem a` is read at `ea p k s a` (its linear
+environment, MXCSR not modelled; the arithmetic and the conversions to floating point round to
+nearest even, while `cvttss2si`/`cvttsd2si` truncate toward zero, so `1.75` converts to `1`). A memory source `.mem a` is read at `ea p k s a` (its linear
 address in that directive; `ea_baseDisp : ea p k s (baseDisp r d) = s.regs.get64 r + d.toBitVec`
 evaluates `d(%r)`, e.g. `d(%rsp)`), from the `n.bytes` bytes starting there. The hypothesis
 `Mem.loadInt s.dmem (ea p k s a) n.bytes = some i` says they are mapped and hold `i`, and the
 value read is `BitVec.ofInt n.bits i`. `Mem.loadInt_sep` gives the hypothesis from a separating
-conjunct `s.dmem =⋆ Eq (bs.At (ea p k s a)) ⋆ F` together with `bs.length = n.bytes`, with
-`i = Int.ofBytes bs`. Stores need the span mapped (`… = some j`) and leave
+conjunct `s.dmem =⋆ Eq (bs.At (ea p k s a)) ⋆ F` together with `bs.length = n.bytes` and
+`n.bytes ≤ 2 ^ 64` (its premise on the span's size for 64-bit memory, `by decide` for the SSE
+widths), with `i = Int.ofBytes bs`. Stores need the span mapped (`… = some j`) and leave
 `Mem.storeInt s.dmem (ea p k s a) n.bytes v.toInt`.
 
 **Effect equations.** Under `Effects.All` (so in the `Eventually` lemmas) Kraken's access checks
@@ -2317,10 +2319,20 @@ Directive.interp (sseI (.addsd (.xmm d) (.mem a))) s q next jmp =
 
 A register form is `.require_exec_access q fun _ => next {…}`; a store has
 `.require_write_access` and `next { s with dmem := Mem.storeInt s.dmem (eaAt q s a) n.bytes … }`.
+These assume the operand's bytes are mapped (`hm`). Each memory form also has `X_interp_raw`,
+which assumes nothing about memory and from which `X_interp` is derived: the access check comes
+first, as in Kraken, and the lookup after it, `loadCont s (eaAt q s a) w (fun v s' => next …)`
+or `storeCont s (eaAt q s a) w v next`. `loadCont`/`storeCont` are the value or store when the
+bytes are mapped (`loadCont_of`, `storeCont_of`) and `nonmem_load`/`nonmem_store` otherwise, so
+a client proves that a refused access faults without knowing whether the bytes are mapped
+(`load_raw`, `store_raw` for `MachineData.load`/`store`).
 `eaAt q s a` is the operand's linear address in a directive spanning `q` (`ea p k s a` is
 `eaAt` at index `k` of `p`); `eaAt_baseDisp` evaluates `d(%r)`. `step_instr` gives
 `Executable.step p.toExecutable ⟨s, addrOf k⟩ ret` at an instruction `i` as its
 `Directive.interp` over `[addrOf k, addrOf (k + 1))`, continuing at `addrOf (k + 1)`.
+`step_instr_withResolver R` does the same for the linked executable
+`p.toExecutable.withResolver R` (the layout unchanged), interpreting with `R`, so that a
+relocated memory operand has its linked address and span.
 
 **Spans.** `Kraken.require_access acc addr n ok` is the check Kraken makes for an `n`-byte access
 at `addr`, loads and stores alike. When `addr.toNat + n ≤ 2^64` it is one check of the span
@@ -2352,7 +2364,10 @@ Example (`tests/SseStepUse.lean`, a hand-written sequence with spilled inputs): 
 and `%xmm0` lane are read with `get64_set64_self`, `lane_set512_legacyLow` and
 `lane_set512_replaceLow`. `addsd_wp` steps the `addsd` through its effects instead
 (`step_instr`, `addsdMem_interp`, `eaAt_baseDisp`, `require_access_of_le`) for a weakest
-precondition with a fault branch: the only access checked is `[%rsp + 16, %rsp + 24)`.
+precondition with a fault branch: besides execute permission on the instruction's own span
+(an explicit hypothesis there), the only read check is of `[%rsp + 16, %rsp + 24)`.
+`addsd_denied` shows the refused read faulting without a `Mem.loadInt` hypothesis
+(`addsdMem_interp_raw`).
 
 ## JSON
 
