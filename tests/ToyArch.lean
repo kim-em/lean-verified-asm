@@ -331,6 +331,12 @@ def withNoteTarget (s : String) : Assembly :=
   | .error e => (e.splitOn "initial CFA offset 16").length > 1
   | .ok _ => false
 
+-- Line rows out of address order within a section, or past its end, are refused, not reordered
+-- (the line program would clamp the step back to 0 and shift the later rows).
+#guard refuses { callGLayout with rows := callGLayout.rows.swapIfInBounds 1 2 } "line rows out of address order"
+#guard refuses { callGLayout with rows := callGLayout.rows.push (0, { addr := 24, file := 1, line := 5, col := 0 }) }
+  "past the section's end"
+
 -- Positive CFA offsets are not factored, and any is accepted.
 #guard (writeObject aarch64Elf callG toyObject.refOf' (withOps [(4, .defCfaOffset 12)])).toOption.isSome
 -- The checker refuses the misaligned save offset too (`callG` has accepted CFI: its only

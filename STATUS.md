@@ -127,6 +127,13 @@
     `ElfArch` code-fill function would be unused). The toy's one `.align` is
     `.align 3 .explicit`. After the merge the golden corpus (2942 hashed files, 408 CLI runs) is byte-identical to `cf0ae28`'s
     (same stage) and `tests/elf/asfill.sh` passes (2341 sections, 0 differences).
+  - **Line rows in address order:** `writeObject` refuses a section whose line rows
+    (`Assembly.rows`) are not in nondecreasing address order, or one past the section's end,
+    instead of passing them on: the line program only advances (`advanceRow` clamped a step
+    back to 0, shifting every later row and the end of the sequence). It refuses rather than
+    sorts, since rows out of order mean the assembler is wrong; x86-64's assembler emits them
+    in program order, so its output is unchanged (golden byte-identical to `5982692`'s).
+    `tests/ToyArch.lean` checks both refusals.
   - **Both CI jobs** run `tests/elf/toy.sh` (step "Generic ELF writer on AArch64"), the arm
     job with its native `readelf`, as PLAN.md asks of architecture-neutral tests.
   - **Gaps:** the line program keeps x86-64's choices (minimum instruction length 1 and `as`'s

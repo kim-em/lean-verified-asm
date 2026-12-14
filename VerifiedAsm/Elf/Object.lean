@@ -45,7 +45,9 @@ object:
   factor does not divide a directive's location or factored offset, or a procedure's size does
   not fit its FDE (`fdeIssue`).
 * **Line information**: one sequence per section with rows, in the order of the sections' first
-  rows (as in `as`'s output), which also orders the compilation unit's address ranges.
+  rows (as in `as`'s output), which also orders the compilation unit's address ranges. Each
+  section's rows must be in nondecreasing address order and within the section (an error
+  otherwise, not a reordering: the line program only advances).
 
 What is the machine's is a parameter (`ElfArch`): `e_machine`, the relocation types of the
 debug sections and the CFI convention; the assembler, the relocation kinds of instructions
@@ -113,7 +115,8 @@ structure Assembly where
   /-- The labels that are not symbols kept as local `STT_NOTYPE` symbols: those relocations
   name, and any the machine requires (as AArch64's mapping symbols `$x` and `$d`). -/
   keepLabels : Array Kraken.Label
-  /-- The line rows, each with its section. -/
+  /-- The line rows, each with its section; within a section, in nondecreasing address order
+  and at most its size (`writeObject` refuses them otherwise). -/
   rows : Array (Nat × Row)
   /-- The procedures' CFI. -/
   fdes : Array Fde
@@ -147,6 +150,15 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
     let rows := lay.rows.filter (·.1 == si) |>.map (·.2)
     if rows.isEmpty then none
     else some { sec := secName si, size := sizes[si]!, rows := rows.toList }
+  -- The line program only advances (`advanceRow` would clamp a step back to 0 and shift every
+  -- later row): each section's rows must be in nondecreasing address order, within it.
+  for sq in seqs do
+    let _ ← sq.rows.foldlM (init := 0) fun prev r => do
+      if r.addr < prev then
+        throw s!"line rows out of address order in {sq.sec}: a row at {r.addr} after one at {prev}"
+      if r.addr > sq.size then
+        throw s!"a line row at {sq.sec}+{r.addr}, past the section's end ({sq.size})"
+      pure r.addr
   let debug := lineSections m.debugRelocs p.files lay.compDir seqs
   -- The writer resolves the relative CFI directives from the CFA offset the CIE sets, which
   -- must be the one the checker resolves them from.
