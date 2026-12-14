@@ -82,6 +82,10 @@ A3. **No data directives in the AArch64 parser** (`.word`, `.xword`, `.quad`): t
 A4. **No sequencing lemmas** (gap 3, for AArch64): `AArch64Asm/Feasibility/Seq.lean` copies
     `X86Asm/Feasibility/Seq.lean`, whose address lemmas are architecture-neutral (they belong in
     `Kraken.Layout`), and lifts runs with `Kraken.AArch64.Eventually.append_left`/`_right`.
+A5. **No alignment in the layout model.** There is no `.balign`/`.p2align` directive, and
+    `WellFormedLayout` neither fixes AArch64's 4-byte instruction size nor requires instructions
+    at multiples of 4. `ConstPool.lean` pads with a `nop` and shows its 8-byte-aligned instance
+    under an explicit 4-byte layout (`a64Layout`); `JumpTable.lean` assumes `InstrAligned`.
 
 ## Kraken gaps found by the encoder (milestone 3)
 
