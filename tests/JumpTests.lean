@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import JumpSample
-import X86Asm.Program.Check
+import VerifiedAsm.Program.Check
 import X86Asm.Link.Relocs
 import X86Asm.Select.Spec
 
@@ -16,11 +16,11 @@ import X86Asm.Select.Spec
 random programs.
 -/
 
-open X86Asm X86Asm.Jump X86Asm.Const JumpSample
+open X86Asm VerifiedAsm X86Asm.Jump X86Asm.Const JumpSample
 
 namespace JumpTests
 
-def printCode (c : List (Item x86_64)) : List String := c.filterMap fun
+def printCode (c : List Item) : List String := c.filterMap fun
   | .instr i => some (x86_64.printInstr i)
   | _ => none
 
@@ -95,7 +95,7 @@ def cms : List CodeModel := [.nonPic, .pie, .pic]
   p.check.isEmpty && p.checkLink .nonPic == [] &&
     (p.checkLandingPads pads).map (·.kind) == pads.eraseDups.map .missingLandingPad
 
-def padProg (its : List (Item x86_64)) (sec : SectionName := .text) : Program x86_64 :=
+def padProg (its : List Item) (sec : SectionName := .text) : X86Asm.Program :=
   { sections := [⟨sec, its⟩], symbols := [] }
 -- Labels, `.loc` and `.p2align 0` may come between; other alignment, another instruction, a
 -- data section or no definition may not.

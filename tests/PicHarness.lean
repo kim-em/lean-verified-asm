@@ -43,7 +43,7 @@ Variant 0 has every combination of kind, binding, visibility and interposer; the
 random. Usage: `pic-harness DIR SEED COUNT` (writes `DIR/v0` … `DIR/v(COUNT-1)`).
 -/
 
-open X86Asm LinkSample
+open X86Asm VerifiedAsm LinkSample
 
 namespace PicHarness
 
@@ -206,10 +206,10 @@ def symbols (v : Variant) : List Symbol :=
 
 def strLabel : String := ".Llx_str"
 
-def text (v : Variant) : List (Item x86_64) :=
+def text (v : Variant) : List Item :=
   let syms := symbols v
   let cm := CodeModel.pic
-  let pre := cm.indirectName syms
+  let pre := CodeModel.indirectName cm syms
   (v.own.zipIdx.flatMap fun (o, j) =>
     if o.kind == .func then
       fn o.name [ins (.mov (.reg (.low .rax .W64)) (.imm (.int64 (libVal j).toInt64))), ret]
@@ -217,21 +217,21 @@ def text (v : Variant) : List (Item x86_64) :=
   ((targets v).flatMap fun (n, k, d) =>
     (accessors k d).flatMap fun (a, _) =>
       fn s!"{n}_{a}" <| match k, a with
-        | .data, "addr" => Emit.items (cm.dataAddr (pre n) n .rax) ++ [ret]
-        | .data, _ => Emit.items (cm.dataLoad (pre n) n .rax) ++ [ret]
-        | .func, "addr" => Emit.items (cm.funcAddr (pre n) n .rax) ++ [ret]
-        | .func, _ => aligned (Emit.items (cm.call (pre n) n))
-        | .tls, _ => aligned (Emit.items (cm.tlsAddr (pre n) n .rax))) ++
+        | .data, "addr" => Emit.items (CodeModel.dataAddr cm (pre n) n .rax) ++ [ret]
+        | .data, _ => Emit.items (CodeModel.dataLoad cm (pre n) n .rax) ++ [ret]
+        | .func, "addr" => Emit.items (CodeModel.funcAddr cm (pre n) n .rax) ++ [ret]
+        | .func, _ => aligned (Emit.items (CodeModel.call cm (pre n) n))
+        | .tls, _ => aligned (Emit.items (CodeModel.tlsAddr cm (pre n) n .rax))) ++
   fn "lx_strlen_call"
-    (aligned (Emit.items (cm.dataAddr (pre strLabel) strLabel .rdi ++ cm.call (pre "strlen") "strlen"))) ++
-  fn "lx_strlen_addr" (Emit.items (cm.funcAddr (pre "strlen") "strlen" .rax) ++ [ret])
+    (aligned (Emit.items (CodeModel.dataAddr cm (pre strLabel) strLabel .rdi ++ CodeModel.call cm (pre "strlen") "strlen"))) ++
+  fn "lx_strlen_addr" (Emit.items (CodeModel.funcAddr cm (pre "strlen") "strlen" .rax) ++ [ret])
 
-def defs (v : Variant) (k : Kind) : List (Item x86_64) :=
+def defs (v : Variant) (k : Kind) : List Item :=
   v.own.zipIdx.flatMap fun (o, j) =>
     if o.kind == k then [Item.align 3, Item.label o.name] ++ (Item.int? 8 (libVal j)).toList
     else []
 
-def program (v : Variant) : Program x86_64 :=
+def program (v : Variant) : X86Asm.Program :=
   { sections :=
       [⟨.text, text v⟩,
        ⟨.data, defs v .data ++ [Item.align 3, Item.label "lx_ptrs"] ++

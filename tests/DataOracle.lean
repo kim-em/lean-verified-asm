@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Program.X86
-import X86Asm.Program.Check
+import VerifiedAsm.Program.Check
 import X86Asm.Interface
 import X86Asm.Elf.Object
 
@@ -43,7 +43,7 @@ a deferred word of a random program when no candidate target exists).
 Usage: `data-oracle [quick|large] [SEED] [TMPDIR]`.
 -/
 
-open X86Asm Names
+open X86Asm VerifiedAsm Names
 
 instance : Inhabited SymModifier := ⟨.got⟩
 
@@ -95,7 +95,7 @@ def expectLE (n : Nat) (v : Int) : List UInt8 :=
 /-- A pre-item: an item with its expectation, or a data word whose target is chosen once all
 labels are known (`pick` indexes the candidate list). -/
 inductive PItem where
-  | ready (it : Item x86_64) (e : Exp)
+  | ready (it : Item) (e : Exp)
   | abs (n pick : Nat) (a : Int)
   | pc (n pick : Nat) (a : Int)
   | diff (n pick1 pick2 : Nat)
@@ -103,7 +103,7 @@ inductive PItem where
   | modW (n : Nat) (m : SymModifier) (pick : Nat) (a : Int)
   deriving Inhabited
 
-def instrItem (op : Operation .W64) : Item x86_64 := .instr (.regular .W64 .W64 op false)
+def instrItem (op : Operation .W64) : Item := .instr (.regular .W64 .W64 op false)
 
 def pRet : PItem := .ready (instrItem .ret) (.bytes [0xc3])
 def pNop : PItem := .ready (instrItem (.nop 1)) (.bytes [0x90])
@@ -113,7 +113,7 @@ def pAlign (k : Nat) : PItem := .ready (Item.align k) (Exp.align k)
 def pZero (n : Nat) : PItem := .ready (Item.zero n) (.bytes (List.replicate n 0))
 def pBytes (bs : List UInt8) : PItem := .ready (Item.bytes ⟨bs.toArray⟩) (.bytes bs)
 def pInt (n : Nat) (v : Int) : PItem :=
-  match (Item.int? n v : Option (Item x86_64)) with
+  match (Item.int? n v : Option Item) with
   | some it => .ready it (.bytes (expectLE n v))
   -- A rejected valid value must fail the comparison, so the expectation stays.
   | none => .ready (Item.zero 0) (.bytes (expectLE n v))
@@ -586,7 +586,7 @@ def dwarfCfa : List (Nat × String × String) :=
 
 /-- Finalised program, with its expectation per item. -/
 structure Final where
-  prog : Program x86_64
+  prog : X86Asm.Program
   exps : List (SectionName × List Exp)
   opts : PrintOptions
   /-- Deferred words left out for want of a candidate target (none in the fixtures). -/
@@ -645,7 +645,7 @@ def Draft.finalize (d : Draft) : Final := Id.run do
         | some t => items := items.push (Item.symModified n m t (Int64.ofInt a))
                     es := es.push (.modW n m t a)
         | none => dropped := dropped + 1
-    secs := secs.push ({ name := s, items := items.toList } : Section x86_64)
+    secs := secs.push ({ name := s, items := items.toList } : Section)
     exps := exps.push (s, es.toList)
   return { prog := { sections := secs.toList, symbols := d.symbols.toList, files := d.files },
            exps := exps.toList, opts := d.opts, dropped }

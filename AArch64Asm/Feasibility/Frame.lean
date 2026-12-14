@@ -24,8 +24,10 @@ public import AArch64Asm.Feasibility.Seq
 the AArch64 counterpart of `X86Asm.Feasibility.Frame`. The first two instructions build the frame
 record (AAPCS64 §6.4.6): the caller's `x29` and the return address `x30` at `x29`, `x29 + 8`. Then
 the callee-saved `x19`/`x20` (the counterpart of `%rbx`; saved as a pair, so that `sp` stays
-16-byte aligned) and `N` bytes of locals. With `N % 16 = 0`, `sp` is 16-byte aligned throughout,
-as AArch64 requires of every `sp`-based access. The procedure needs `N + 32 + e` bytes of stack:
+16-byte aligned) and `N` bytes of locals. With `N % 16 = 0`, `sp` is 16-byte aligned at every
+instruction of the prologue and the epilogue and at the body's entry and exit (`FrameInv`), as
+AArch64 requires of every `sp`-based access. Inside the body it is the body's own business: a body
+may move `sp` and restore it before it ends. The procedure needs `N + 32 + e` bytes of stack:
 32 for the saved registers, `N` of locals and `e` for the body's callees.
 
 `sub sp, sp, #N`/`add sp, sp, #N` take a 12-bit unsigned immediate, so the theorems assume
@@ -240,9 +242,10 @@ theorem prologue_spec (N e : Nat) (hN : N % 16 = 0) (_hN12 : N < 2 ^ 12)
     refine cast (congrFun ?_ _) hm5
     ecancel
 
-/-- The registers that carry results (`x0`, `x1`) are unchanged. -/
+/-- The registers that carry results (`x0`, `x1`) and memory (where a result returned through
+the indirect result location `x8` is) are unchanged. -/
 def SameResults (s s' : MachineData) : Prop :=
-  s'.regs.X0 = s.regs.X0 ∧ s'.regs.X1 = s.regs.X1
+  s'.regs.X0 = s.regs.X0 ∧ s'.regs.X1 = s.regs.X1 ∧ s'.dmem = s.dmem
 
 theorem epilogue_spec (N e : Nat) (hN : N % 16 = 0) (_hN12 : N < 2 ^ 12)
     (hsz : N + 32 + e < 2 ^ 64)
@@ -331,7 +334,7 @@ theorem epilogue_spec (N e : Nat) (hN : N % 16 = 0) (_hN12 : N < 2 ^ 12)
       (⟨BitVec.ofInt 64 (Int.ofBytes (Int.toBytes 8 v.toBitVec.toInt))⟩ : UInt64) = v := by
     rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
   refine .done _ ⟨?_, ⟨?_, ⟨hroundtrip _, hroundtrip _, h21, h22, h23, h24, h25, h26, h27, h28,
-    hroundtrip _⟩, ?_⟩, rfl, rfl⟩
+    hroundtrip _⟩, ?_⟩, rfl, rfl, rfl⟩
   · simp (config := { zetaDelta := true }) only [BitVec.extractLsb'_eq_self,
       show ra.toInt = ra.toBitVec.toInt from rfl, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
     exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])
@@ -367,23 +370,24 @@ theorem epilogue_spec (N e : Nat) (hN : N % 16 = 0) (_hN12 : N < 2 ^ 12)
 /-- A procedure: prologue, body, epilogue. -/
 def frameFn (N : Nat) (body : Program) : Program := prologue N ++ (body ++ epilogue N)
 
-/-- Any body that, run from a state satisfying the frame invariant (and with the arguments as on
-entry), falls through to its end with the frame invariant re-established (with the rest of
-memory now `R'`) and `Q`, makes `frameFn N body` a AAPCS64 procedure: `AAPCS64.Call` to `AAPCS64.Ret`, returning to `ra`,
-with `Q` (a property of the results) holding on return. The body must be label-closed. `hbody` is
+/-- Any body that, run from a state satisfying the frame invariant for the caller's state `t` (and
+with the arguments as on entry), falls through to its end with the frame invariant re-established (with the rest of
+memory now `R'`) and `Q`, makes `frameFn N body` an AAPCS64 procedure: `AAPCS64.Call` to `AAPCS64.Ret`, returning to
+`ra`,
+with `Q` (a property of the results, in registers or memory) holding on return. The body must be label-closed. `hbody` is
 needed only under the layout `(l.drop (prologue N)).take body` that `l` induces on `body`. -/
 theorem frame_correct (N e : Nat) (hN : N % 16 = 0) (hN12 : N < 2 ^ 12)
     (hsz : N + 32 + e < 2 ^ 64)
     (body : Program) (hlbl : body.usedLabels ⊆ Kraken.Program.labels body)
     [l : WellFormedLayout (frameFn N body)]
     (R R' : Mem 64 → Prop) (ra : Int64) (Q : MachineData → MachineData → Prop)
-    (hQ : ∀ t s s', Q t s → SameResults s s' → Q t s')
-    (hbody : ∀ t : MachineData,
+    (hQ : ∀ t s s', Q t s → SameResults s s' → Q t s') (t : MachineData)
+    (hbody :
       letI : WellFormedLayout body :=
         (WellFormedLayout.drop (p₂ := body ++ epilogue N) (l := l) (prologue N)).take body
       FragmentSpec body (fun s => FrameInv N e R ra t s ∧ SameArgs t s)
         (fun _ s => FrameInv N e R' ra t s ∧ Q t s))
-    (t : MachineData) (hcall : AAPCS64.Call (N + 32 + e) R ra t) :
+    (hcall : AAPCS64.Call (N + 32 + e) R ra t) :
     Eventually (step1 (frameFn N body).toExecutable)
       (fun st => st.pc = ra ∧ AAPCS64.Ret (N + 32 + e) R' ra t st.data ∧ Q t st.data)
       ⟨t, (frameFn N body).toExecutable.startAddr⟩ := by
@@ -408,7 +412,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 0) (hN12 : N < 2 ^ 12)
   -- The body, run inside `body ++ epilogue N`, then inside the whole procedure.
   have hb := Eventually.lift_left (p₁ := body) (p₂ := epilogue N) (l := l₂) hlbl
     (Q := fun s' => FrameInv N e R' ra t s' ∧ Q t s') (s := s)
-    (hbody t s ⟨hinv, hargs⟩)
+    (hbody s ⟨hinv, hargs⟩)
   have hb' := Eventually.append_right (prologue N) (body ++ epilogue N) (layout := l) hlbl₂ _ _ hb
   have hstart := addrOf_drop (prologue N) (body ++ epilogue N) (l := l.toLayout) 0
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at hstart
@@ -509,9 +513,9 @@ theorem incFn_correct (N e : Nat) (hN : N % 16 = 0) (hN0 : 0 < N) (hN12 : N < 2 
   frame_correct (l := l) N e hN hN12 hsz incBody (fun _ h => by cases h) R R ra
     (fun t s => s.regs.X0.toBitVec = t.regs.X0.toBitVec + 1)
     (fun _ _ _ hq ⟨hx0, _⟩ => by rw [← hq, hx0])
-    (fun t => @incBody_spec N e hN hN0 hsz R ra
+    t (@incBody_spec N e hN hN0 hsz R ra
       ((WellFormedLayout.drop (p₂ := incBody ++ epilogue N) (l := l) (prologue N)).take incBody) t)
-    t hcall
+    hcall
 
 /-- The smallest instance: 16 bytes of locals, a leaf (no reservation for callees). -/
 example [WellFormedLayout (frameFn 16 incBody)] (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)

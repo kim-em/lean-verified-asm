@@ -8,7 +8,7 @@ import X86Asm.Builtin.Fma
 import X86Asm.Const.Zero
 import X86Asm.Select.Spec
 import X86Asm.Check
-import X86Asm.Program.Print
+import VerifiedAsm.Program.Print
 
 /-!
 # Unit tests of the builtins, `fabs`/`fneg`, `fma`, `Const.zero` and Select
@@ -21,7 +21,7 @@ The printed instructions, the instruction checker's verdicts (feature gating of 
 
 namespace BuiltinTests
 
-open X86Asm
+open X86Asm VerifiedAsm
 
 def check (name : String) (ok : Bool) : StateT (Array String) IO Unit :=
   unless ok do modify (·.push name)

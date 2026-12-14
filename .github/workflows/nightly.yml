@@ -88,4 +88,6 @@ jobs:
         run: tests/elf/dispsweep.sh
 
       - name: Audit
-        run: lake build audit && lake exe audit && scripts/audit_source.py
+        # The same audit as CI's (every library, executable and test module, the core
+        # `VerifiedAsm` included), from the one list in scripts/audit-all.sh.
+        run: scripts/audit-all.sh && scripts/audit_source.py

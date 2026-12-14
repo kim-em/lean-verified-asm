@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Block.Spec
-import X86Asm.Program.Check
+import VerifiedAsm.Program.Check
 import Kraken.X64.PrintATT
 
 /-!
@@ -16,7 +16,7 @@ accepted and every rejected one rejected. The GCC-linked harness is `tests/block
 
 namespace BlockTests
 
-open X86Asm X86Asm.Block
+open X86Asm VerifiedAsm X86Asm.Block
 
 def check (name : String) (ok : Bool) : StateT (Array String) IO Unit :=
   unless ok do modify (·.push name)
@@ -48,8 +48,8 @@ def copyOk (a : CopyArgs) : Bool := isOk (Block.copy a)
 def setOk (a : SetArgs) : Bool := isOk (Block.set a)
 
 /-- A one-function program around a block, which `Program.check` must accept. -/
-def inFunction (f : Fragment) : Program x86_64 :=
-  let body : List (Item x86_64) := [Item.label "f"] ++ f.items ++
+def inFunction (f : Fragment) : X86Asm.Program :=
+  let body : List Item := [Item.label "f"] ++ f.items ++
     [Item.instr (A := x86_64) (.regular .W64 .W64 .ret false), Item.label ".Lend_f"]
   let sym : Symbol :=
     { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lend_f")) }

@@ -55,6 +55,7 @@ checked against gcc and `objdump` by `tests/tls/bytes.sh`, and that the CPU runs
 and to `tlsAddr_static_correct` (local- and initial-exec).
 -/
 
+open VerifiedAsm
 namespace X86Asm.Link
 
 open Kraken (WellFormedLayout Labels label! label?)
@@ -369,7 +370,7 @@ theorem address_static_correct {M : LinkModel} (hwf : M.Wf) (cm : CodeModel)
         s.dmem =⋆ TcbSelf M.tp ⋆ TlsReady (Tls.access cm syms sym dst iePic).model slot o Rest)
       (fun _ s' => regVal s'.regs (Tls.access cm syms sym dst iePic).result = t.toUInt64) := by
   have hmod : (Tls.access cm syms sym dst iePic).model =
-      cm.tlsModel (cm.preemptibleName syms sym) iePic := by
+      CodeModel.tlsModel cm (CodeModel.preemptibleName cm syms sym) iePic := by
     simp [Tls.access, Tls.model, hn]
   have hres : (Tls.access cm syms sym dst iePic).result = dst := by
     rcases hm with h | h <;> simp only [Tls.access] at h ⊢ <;> rw [h] <;> rfl
@@ -378,7 +379,7 @@ theorem address_static_correct {M : LinkModel} (hwf : M.Wf) (cm : CodeModel)
   intro l
   rw [hres, hmod]
   rw [hmod] at hm hslot
-  have hpre : cm.preemptibleName syms sym = M.pre sym := by
+  have hpre : CodeModel.preemptibleName cm syms sym = M.pre sym := by
     rw [hag sym]; simp [CodeModel.indirectName, hn]
   revert l hm hslot
   rw [hpre]

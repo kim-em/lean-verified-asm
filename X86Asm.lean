@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Cli
-import X86Asm.Json.Basic
+import VerifiedAsm.Json.Basic
 import X86Asm.Json.X86
 import X86Asm.Json.RoundTripX86
 import X86Asm.Json.Program
@@ -14,11 +14,11 @@ import X86Asm.Feasibility.Frame
 import X86Asm.Feasibility.ConstPool
 import X86Asm.Feasibility.Float
 import X86Asm.Feasibility.JumpTable
-import X86Asm.Program.Basic
-import X86Asm.Program.Names
-import X86Asm.Program.Print
+import VerifiedAsm.Program.Basic
+import VerifiedAsm.Program.Names
+import VerifiedAsm.Program.Print
 import X86Asm.Program.X86
-import X86Asm.Program.Check
+import VerifiedAsm.Program.Check
 import X86Asm.Program.CodeModel
 import X86Asm.Program.LandingPads
 import X86Asm.Program.Hardening
@@ -53,7 +53,7 @@ import X86Asm.Link.Model
 import X86Asm.Link.Range
 import X86Asm.Link.Relocs
 import X86Asm.Link.Lowering
-import X86Asm.Call.Types
+import VerifiedAsm.Call.Types
 import X86Asm.Call.Classify
 import X86Asm.Call.Properties
 import X86Asm.Call.Varargs

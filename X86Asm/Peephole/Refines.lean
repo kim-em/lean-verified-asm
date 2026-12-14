@@ -32,6 +32,7 @@ assumption that the original's runs terminate.
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Peephole
 
 open Kraken (Layout WellFormedLayout Labels label!)

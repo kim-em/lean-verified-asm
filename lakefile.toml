@@ -1,11 +1,16 @@
 name = "lean-verified-asm"
 version = "0.1.0"
-defaultTargets = ["X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "ElfTests"]
+defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "ElfTests"]
 testDriver = "tests"
 
 [leanOptions]
 autoImplicit = false
 relaxedAutoImplicit = false
+
+[[lean_lib]]
+name = "VerifiedAsm"
+# The architecture-neutral core; every module is built (and audited).
+globs = ["VerifiedAsm", "VerifiedAsm.+"]
 
 [[lean_lib]]
 name = "X86Asm"
@@ -81,6 +86,11 @@ srcDir = "tests"
 
 [[lean_lib]]
 name = "ProgramTests"
+srcDir = "tests"
+
+# The core alone, over a toy architecture (imports only `VerifiedAsm`).
+[[lean_lib]]
+name = "ToyArch"
 srcDir = "tests"
 
 [[lean_exe]]

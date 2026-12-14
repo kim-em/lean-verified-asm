@@ -51,6 +51,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Block
 
 /-- Close `P m` from `h : Q m` when `P` and `Q` are the same separating conjunction up to

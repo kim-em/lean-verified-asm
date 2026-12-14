@@ -1,0 +1,76 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import VerifiedAsm
+
+/-!
+# A toy architecture over the core alone
+
+The program layer (`VerifiedAsm.Program`, its printer and its structural checker) is generic
+over an `Arch`. This test instantiates it with an architecture whose instructions are strings
+and whose constants are labels, importing only `VerifiedAsm`: it checks that the core builds,
+prints and checks programs without any x86-64 code.
+-/
+
+open VerifiedAsm
+
+namespace ToyArch
+
+/-- Instructions are their text; constants are labels. An instruction refers to the label it
+names after `@` (`"jump @f"` refers to `f`), plainly. -/
+def refOf (i : String) : List Kraken.Label :=
+  match i.splitOn "@" with
+  | [_, l] => [l]
+  | _ => []
+
+/-- The toy architecture. -/
+def toy : Arch where
+  Instr := String
+  Const := Kraken.Label
+  label := id
+  instrRefs := refOf
+  instrModRefs _ := []
+  instrPltRefs _ := []
+  instrPlainRefs := refOf
+  instrDiffs _ := []
+  maxInstrSize := 4
+  instrIssues _ := []
+  wordShape n l := if validWidth n then some (.abs l 0) else none
+  printInstr i := i
+  printWord n l := s!".{n}byte {l}"
+  printCodeAlign k := [s!".p2align {k}"]
+  cfiOffsetAlign := 4
+  cetNote _ := ["# no property note"]
+
+/-- A function `f` calling `g`, and a data word holding `f`'s address. -/
+def good : Program toy :=
+  { symbols := [{ name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf_end")) },
+                { name := "g" }],
+    sections := [{ name := .text, items := [.label "f", .instr "call @g", .instr "ret",
+                                            .label ".Lf_end"] },
+                 { name := .data, items := [.kraken (.word 8 "f")] }] }
+
+#guard good.check == []
+#guard good.wellFormed
+#guard good.print ==
+  "\t.globl f\n\t.type f, @function\n\t.globl g\n\t.section .text,\"ax\",@progbits\nf:\n\
+  \tcall @g\n\tret\n.Lf_end:\n\t.section .data,\"aw\",@progbits\n\t.8byte f\n\
+  \t.size f, .Lf_end-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
+#guard good.print { cet := true } == good.print ++ "# no property note\n"
+
+/-- An instruction referring to an undefined local label, and one in a data section. -/
+def bad : Program toy :=
+  { symbols := [],
+    sections := [{ name := .text, items := [.instr "jump @.Lnowhere"] },
+                 { name := .data, items := [.instr "ret"] }] }
+
+#guard bad.check.map (·.kind) ==
+  [.instrOutsideCode, .undefinedReference ".Lnowhere"]
+
+-- The diagnostics, as the command-line tool prints them, without namespace qualifiers.
+#guard bad.check.map (fun e => s!"{e.pos.describe}: {e.kind.describe}") ==
+  ["sections[1].items[0]: instrOutsideCode",
+   "sections[0].items[0]: undefinedReference \".Lnowhere\""]
+
+end ToyArch

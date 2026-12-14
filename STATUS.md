@@ -38,17 +38,80 @@
     sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16;
     ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame
     record at `x29`), `epilogue_spec` (to `AAPCS64.Ret`, `pc = ra`), `frame_correct` (any
-    label-closed body preserving `FrameInv`), and `incFn_correct` for a body through `x19` and a
-    local slot;
-  - `ConstPool.lean`: `adrp xN, .LC0; ldr xN, [xN, :lo12:.LC0]` loads the pool's 64 bits under
-    the resolved layout, for every `xN` (`constLoad_correct`);
+    label-closed body preserving `FrameInv` for the caller's state; `Q` may describe results in
+    memory), and `incFn_correct` for a body through `x19` and a local slot;
+  - `ConstPool.lean`: `adrp xN, .LC0; ldr xN, [xN, :lo12:.LC0]` (the pool after `b done; nop`)
+    loads the pool's 64 bits under the resolved layout, for every `xN` (`constLoad_correct`);
+    under the 4-byte layout from an 8-byte-aligned start the entry is 8-byte aligned
+    (`constLoad_LC0_aligned`), and that instance assembles, links and runs with the AArch64
+    binutils 2.46 and QEMU (without the `nop`, `ld` rejects the `LDST64_ABS_LO12_NC`);
   - `JumpTable.lean`: `adr x1, .LJT; ldrsw x0, [x1, x0, lsl #2]; add x0, x1, x0; br x0` with
-    `.word .Lcase - .LJT` entries reaches the indexed case (`dispatch_correct`,
-    `switch3_dispatch`);
+    `.word .Lcase - .LJT` entries reaches the indexed case, at a 4-byte-aligned address under an
+    `InstrAligned` layout (`dispatch_correct`, `switch3_dispatch`); the signed range of the
+    entries is the checker's or encoder's to enforce (GNU `as` does not);
   - `Seq.lean`: the AArch64 copy of `X86Asm/Feasibility/Seq.lean`.
   The statements mirror `X86Asm/Feasibility/`. Nothing needed was missing from Kraken; the
-  stepping workarounds are AArch64 feasibility gaps A1–A4 in `docs/KRAKEN.md`. The FP form of
+  stepping workarounds and layout gaps are AArch64 feasibility gaps A1–A5 in `docs/KRAKEN.md`. The FP form of
   the pool load (`ldr dN`) waits on milestone 18's SIMD/FP registers.
+
+- **Milestone 13 (in progress): the core program layer** (branch `m13-core`; step 13.2 of the
+  milestone-13 plan):
+  - **New library `VerifiedAsm`** (the architecture-neutral core, in `defaultTargets`):
+    `VerifiedAsm.Program.{Basic,Names,Print,Check}` (`Arch`, programs, the printer, the
+    structural checker), `VerifiedAsm.Diagnostics` (`Pos.describe`, `ErrorKind.describe`,
+    `mapOutsideStrings`, split out of `X86Asm.Interface`), `VerifiedAsm.Elf.Bytes`,
+    `VerifiedAsm.Json.Basic` and `VerifiedAsm.Call.Types`, moved unchanged apart from the
+    namespace (`X86Asm.Foo` is now `VerifiedAsm.Foo`). `Program.Basic` imports only
+    `Kraken.Layout`. The x86-64 code is written over `abbrev X86Asm.Program :=
+    VerifiedAsm.Program x86_64` (and `Item`, `Section`, in `X86Asm.Program.X86`); the x86-64
+    functions on the other core types are called by name (`CodeModel.dataAddr cm …`, was
+    `cm.dataAddr …`), since field notation on a `VerifiedAsm` type finds only `VerifiedAsm`
+    names.
+  - **`tests/ToyArch.lean`:** an `Arch` whose instructions are strings, printed and checked,
+    importing only `VerifiedAsm`.
+  - **Layering check on** (`scripts/check-layering.sh`, a CI step in both jobs): no
+    `VerifiedAsm` module imports, directly or not, `X86Asm`, `AArch64Asm`, Kraken's X64 or
+    AArch64 modules, the root module `Kraken`, or a lean-x86-float module with x86-64 SSE
+    semantics (every `X86Float` module but the binary formats, the decoding of encodings and
+    the C literal grammar and parser); `X86Asm` and `AArch64Asm` don't import each other; no
+    module of `VerifiedAsm`, `X86Asm` or `AArch64Asm` declares a name in another one's
+    namespace. The check reads the built modules (`scripts/Layering.lean`): the import graph
+    recorded in the `.olean` headers, walked on Lean names (breadth-first, so a reported chain
+    is a shortest one), and the elaborated declaration names, of every module of each library
+    (`git ls-files -z`, its root file included). So `module -- comment`, several imports on a
+    line, module names such as `«with space»`, `«with-dash»` or `α`, `namespace «VerifiedAsm»`,
+    `_root_.VerifiedAsm.f` on its own line or a `run_cmd addDecl` don't hide a violation, and
+    comments and files nothing imports don't fake one. Only Lean's realizations for another
+    library's declarations are exempt: reserved names (`f.eq_1`, `f.match_1.splitter`, …)
+    without a source range whose parent is that library's source declaration (or a matcher or
+    compiler auxiliary of one), and their `_sparseCasesOn_n` auxiliaries; a metaprogram adding
+    a declaration under exactly such a name is the residual risk. Self-tests of each case, in a
+    generated repository, run first.
+  - **Diagnostics unchanged:** `describe` drops `VerifiedAsm.ErrorKind.` and `VerifiedAsm.`,
+    after laying `repr` out with the former qualifiers (`X86Asm.`), so that the line breaks are
+    `ccede04`'s for every input (`long_label.json`, a new case: a 78-character label stays on
+    its constructor's line). This is the CLI's text (and `toString` on an `X86Asm.Error`);
+    `toString` on a `CheckError` itself is plain `repr`, now with `VerifiedAsm.` qualifiers and
+    the line breaks of those lengths; `qualified_name.json`'s label is now `VerifiedAsm.there`, and
+    `qualified_name_x86.json` (label `X86Asm.there`) is a new case.
+  - **Nightly audit:** runs `scripts/audit-all.sh` (CI's list, the core included), as does the
+    README's audit command; the list now also has `EncodingOracle`.
+  - **Checked unchanged in meaning** against `ccede04`: the statement dump (2713 library,
+    6 `Main` and 224 test theorems) is hash-for-hash the baseline's. The baseline is
+    `lake exe statements $(scripts/lean-modules.sh X86Asm)`, `lake exe statements Main` and
+    `lake exe statements T` for each test module `T` (the `.lean` files under `tests/` but
+    `AuditFixture/`), at `ccede04`; here each is run with the module lists
+    `$(scripts/lean-modules.sh VerifiedAsm X86Asm)`, `Main` and each `T`, and the options
+    `--rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program --unfold X86Asm.Item --unfold
+    X86Asm.Section` (`--unfold` is new; it contracts the applications it makes and the redexes
+    their substitution creates, at any depth). The audit has 0 problems, with 17 more library
+    declarations (19199: the three abbreviations, 8 more compiler-generated `match_n`
+    functions in five x86-64 definitions over items, some `match_n`/`_sparseCasesOn_n`
+    renumbered, and 6 from `VerifiedAsm.mapFormatText`, the
+    layout fix in `VerifiedAsm.Diagnostics`), every other name the same after the rename; the
+    golden corpus is byte-identical (2430 files, and the new case's run); the unit tests', CLI
+    smoke test's and JSON test's output is identical apart from the new fixture cases;
+    `tests/link-mutations.py` catches every mutation.
 
 - **Milestone 13 (in progress): the rename and the early AArch64 CI job** (branch `m13-rename`;
   steps 13.0, 13.1 and 13.1b of the milestone-13 plan):
@@ -540,9 +603,9 @@
   are over-rejected.
 
 - **The shared System V argument classifier** (branch `m5-calls`, milestone 5):
-  `X86Asm.Call.Types` (`CType` with explicit layout, `Layout.struct`/`Layout.union`; Lean
-  core only), `X86Asm.Call.Classify` (`Call.classifyType : CType → List ArgClass`,
-  `Call.classify : Signature → List CType → CallLayout` with per-argument registers or stack
+  `X86Asm.Call.Types` (now `VerifiedAsm.Call.Types`; `CType` with explicit layout,
+  `Layout.struct`/`Layout.union`; Lean core only), `X86Asm.Call.Classify`
+  (`Call.classifyType : CType → List ArgClass`, `Call.classify : Signature → List CType → CallLayout` with per-argument registers or stack
   slots, return locations, hidden return pointer, `%al`), `X86Asm.Call.Properties`
   (no register twice, ≤ 6 INTEGER / ≤ 8 SSE, stack slots aligned and disjoint).
   `X86Asm.Call.Varargs`: save-area and `va_list` layout, `Varargs.Start.ofSignature`,
@@ -883,9 +946,28 @@ Notes for consumers:
   Unchanged: the
   JSON format name `lean-x86-64-asm` and version 1 (a new version comes with `--target`,
   milestone 13.8), and the `LXA_*` environment variables of the harnesses. **Still planned**
-  (later steps of milestone 13): the shared code moves to a core library `VerifiedAsm`, beside
-  `X86Asm` and an empty `AArch64Asm`, so consumers update their imports again for the moved
-  modules; the CLI and JSON gain a target. AArch64 becomes a first-class target.
+  (later steps of milestone 13): more shared code moves to the core library `VerifiedAsm`
+  (below), beside `X86Asm` and an empty `AArch64Asm`; the CLI and JSON gain a target. AArch64
+  becomes a first-class target.
+- **Core library (milestone 13.2, breaking).** These modules moved, with their namespace
+  (`X86Asm.` becomes `VerifiedAsm.`): `X86Asm.Program.{Basic,Names,Print,Check}` →
+  `VerifiedAsm.Program.*` (`Arch`, `Program`, `Item`, `Section`, `Symbol`, `SectionName`,
+  `CodeModel`, `Program.print`, `Program.check`, `ErrorKind`, `Names.*`, …),
+  `X86Asm.Elf.Bytes` → `VerifiedAsm.Elf.Bytes`, `X86Asm.Json.Basic` →
+  `VerifiedAsm.Json.Basic` (`VerifiedAsm.JsonFmt.*`), `X86Asm.Call.Types` →
+  `VerifiedAsm.Call.Types` (`VerifiedAsm.Call.CType`, …), and from `X86Asm.Interface`,
+  `Pos.describe`, `ErrorKind.describe` and `mapOutsideStrings` → `VerifiedAsm.Diagnostics`.
+  Consumers `open VerifiedAsm` beside `X86Asm` and import the new module names. `X86Asm.Program`
+  (and `Item`, `Section`) is now an `abbrev` for the core type over `x86_64`, so write
+  `X86Asm.Program` for `Program x86_64`. The x86-64 functions on non-parametric core types
+  are no longer reachable by field notation: write `CodeModel.dataAddr cm …` (also
+  `access`, `call`, `dataLoad`, `funcAddr`, `tlsAddr`, `tlsModel`, `kindOk`,
+  `preemptibleName`, `indirectName`), `Symbol.nullable s`, `Call.CType.gccRules t`, and so on.
+  The same holds for items and sections taken out of a program: even with `p : X86Asm.Program`,
+  `p.sections` and `s.items` have the core types (`VerifiedAsm.Item x86_64`), so `it.maxSize`
+  no longer resolves; write `X86Asm.Item.maxSize it` (likewise `X86Asm.Item.isInstr it`, …), or
+  bind the item at the x86-64 type (`let it' : X86Asm.Item := it`) to use field notation
+  (`it'.maxSize`).
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the
@@ -917,7 +999,7 @@ Notes for consumers:
   values differ: a code pointer whose target moved is covered by an informal argument (used
   only as a branch or call target and naming a label, it reaches the corresponding code), not
   by the theorem.
-- `Call.classify` (`X86Asm.Call.Classify`, types in `X86Asm.Call.Types`) is the one
+- `Call.classify` (`X86Asm.Call.Classify`, types in `VerifiedAsm.Call.Types`) is the one
   argument classifier shared with the compiler core: build `CType`s with the front end's
   layout (or `Call.Layout`), call `Call.classify sig unnamedArgs`, and read registers and
   stack offsets (relative to `%rsp` at the `call`) from the `CallLayout`. It matches GCC 12

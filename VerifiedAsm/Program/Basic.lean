@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import X86Asm.Kraken
+public import Kraken.Layout
 
 /-!
 # Assembly programs
@@ -20,7 +20,7 @@ exists so far. See `docs/ASM.md` for the full description.
 
 @[expose] public section
 
-namespace X86Asm
+namespace VerifiedAsm
 
 /-- Symbol binding (`.globl`, `.weak`, or neither). -/
 inductive Binding where
@@ -359,4 +359,4 @@ def instr (i : A.Instr) : Item A := .kraken (.instr i)
 
 end Item
 
-end X86Asm
+end VerifiedAsm

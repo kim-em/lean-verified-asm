@@ -31,8 +31,12 @@ sections, so the pool sits in the code, behind a `b`.
 
 Two encodability conditions are not needed by the proof and are left to the encoder: `.LC0`
 must be within ±4 GiB of the page of the `adrp` (`ADR_PREL_PG_HI21`), and its bits 11:0 must be a
-multiple of 8 for the scaled unsigned offset of the 64-bit `ldr` (`LDST64_ABS_LO12_NC`), i.e. the
-pool entry is 8-byte aligned. Kraken's semantics computes both addresses in 64 bits.
+multiple of 8 for the scaled unsigned offset of the 64-bit `ldr` (`LDST64_ABS_LO12_NC`; GNU `ld`
+rejects a misaligned one), i.e. the pool entry is 8-byte aligned. Kraken's semantics computes both
+addresses in 64 bits. Kraken has no alignment directive, so the fragment pads with a `nop` (never
+executed) after the `b`: under the real layout (4-byte instructions) of a fragment starting at an
+8-byte-aligned address, `.LC0` is at `start + 16` and aligned (`a64Layout`, `constLoad_LC0`,
+`constLoad_LC0_aligned`). That instance assembles and links with GNU `as`/`ld` 2.46 for AArch64.
 -/
 
 namespace AArch64Asm.Feasibility.ConstPool
@@ -43,6 +47,7 @@ start:
   adrp ❰(r : RegOrZr .W64)❱, .LC0
   ldr ❰(r : RegOrZr .W64)❱, [❰(r : RegOrSp .W64)❱, :lo12:.LC0]
   b done
+  nop
 .LC0:
   ❰.word 8 (.int64 c)❱
 done:
@@ -118,5 +123,46 @@ theorem constLoad_correct (r : XReg) (c : Int64)
     tactic =>
     refine .done _ ⟨rfl, ?_⟩
     simp only [hv]
+
+/-! ## An encodable instance -/
+
+/-- The AArch64 layout of `constLoad r c`: every instruction is 4 bytes, starting at `start`. -/
+@[instance_reducible]
+def a64Layout₀ (r : XReg) (c : Int64) (start : Int64) : Kraken.Layout (constLoad r c) where
+  start := start
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+
+@[instance_reducible]
+def a64Layout (r : XReg) (c : Int64) (start : Int64) : WellFormedLayout (constLoad r c) :=
+  { a64Layout₀ r c start with
+    no_overflow := by
+      have : @Kraken.Program.size _ _ (constLoad r c) (a64Layout₀ r c start) = 24 := by
+        have h4 (i : Nat) : (a64Layout₀ r c start).instrSize i = 4 := rfl
+        simp only [Kraken.Program.size, Kraken.Layout.size, h4]
+        simp [constLoad]
+      rw [this]; decide
+    unique_labels := (by decide : ["start", ".LC0", "done"].Nodup) }
+
+/-- Under the AArch64 layout, the pool entry is 16 bytes after the start. -/
+theorem constLoad_LC0 (r : XReg) (c : Int64) (start : Int64) :
+    letI := a64Layout r c start
+    letI := (constLoad r c).toExecutable.labels
+    label! ".LC0" = start + 16 := by
+  letI := a64Layout r c start
+  rw [Labels.label!_of_label? (label?_eq_some_addrOf (p := constLoad r c) (lbl := ".LC0") rfl)]
+  cases r <;> rfl
+
+/-- So a fragment starting at an 8-byte-aligned address has an 8-byte-aligned pool entry, as the
+64-bit `ldr`'s `:lo12:` offset requires. -/
+theorem constLoad_LC0_aligned (r : XReg) (c : Int64) (start : Int64)
+    (hstart : start.toBitVec.toNat % 8 = 0) :
+    letI := a64Layout r c start
+    letI := (constLoad r c).toExecutable.labels
+    (label! ".LC0").toBitVec.toNat % 8 = 0 := by
+  simp only [constLoad_LC0, Int64.toBitVec_add]
+  rw [BitVec.toNat_add, Nat.mod_mod_of_dvd _ (by decide : 8 ∣ 2 ^ 64)]
+  simp only [show (16 : Int64).toBitVec.toNat = 16 from rfl]
+  omega
 
 end AArch64Asm.Feasibility.ConstPool

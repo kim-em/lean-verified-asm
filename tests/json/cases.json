@@ -61,7 +61,7 @@
   {"file": "invalid/version_decimal.json", "schema": false, "exit": 3, "stderr": "version: expected an integer"},
   {"file": "invalid/not_utf8.json", "schema": null, "exit": 3, "stderr": "invalid JSON: the input is not UTF-8"},
   {"file": "invalid/empty_label.json", "schema": true, "exit": 4, "stderr": "invalidLabelName \"\""},
-  {"file": "invalid/qualified_name.json", "schema": true, "exit": 4, "stderr": "undefinedReference \"X86Asm.there\""},
+  {"file": "invalid/qualified_name.json", "schema": true, "exit": 4, "stderr": "undefinedReference \"VerifiedAsm.there\""},
   {"file": "invalid/jrcxz_far.json", "schema": true, "exit": 4, "stderr": "jrcxz to \".Lout\": the target may be 128 bytes away"},
   {"file": "invalid/cet_indirect_local.json", "schema": true, "flags": ["--cet"], "exit": 4, "stderr": "missingLandingPad \".Ltarget\""},
   {"file": "invalid/cet_indirect_local.json", "schema": true, "flags": []},
@@ -82,5 +82,7 @@
   {"file": "invalid/cet_split_nolabel.json", "schema": true, "flags": ["--cet"], "exit": 4, "stderr": ["sections[2].items[0]: under CET, the relative address \".Lt\" + 0 - . in code", "sections[4].items[0]: under CET, the relative address \".Lt\" + 4 - . in code", "sections[4].items[1]: under CET, the relative address \".Lt\" + 8 - . in code"], "line": "lean-verified-asm: 3 error(s); no output written"},
   {"file": "valid/cet_forms.json", "flags": ["--cet"], "checks": ["ibt"]},
   {"file": "valid/jrcxz_back128.json", "flags": []},
-  {"file": "invalid/qualified_name_old.json", "schema": true, "exit": 4, "stderr": "undefinedReference \"LeanX86Asm.there\""}
+  {"file": "invalid/qualified_name_old.json", "schema": true, "exit": 4, "stderr": "undefinedReference \"LeanX86Asm.there\""},
+  {"file": "invalid/qualified_name_x86.json", "schema": true, "exit": 4, "stderr": "undefinedReference \"X86Asm.there\""},
+  {"file": "invalid/long_label.json", "schema": true, "exit": 4, "stderr": "sections[0].items[0]: undefinedReference \".Lundefined_label_of_seventy_eight_characters_on_the_line_of_its_constructor_x\"\n"}
 ]

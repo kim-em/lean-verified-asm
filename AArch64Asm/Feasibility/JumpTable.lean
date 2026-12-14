@@ -22,7 +22,7 @@ open Std.ExtHashMap
 `adr x1, .LJT; ldrsw x0, [x1, x0, lsl #2]; add x0, x1, x0; br x0` with a table of
 `.word .Lcase_k - .LJT` entries. For an in-bounds index in `x0`, the next instruction executed
 is the one at `.Lcase_i`. The table being in memory (`TableImage`) and each offset fitting in 32
-bits (which the assembler checks for `.word`) are explicit hypotheses. This is the AArch64
+bits are explicit hypotheses. This is the AArch64
 counterpart of `X86Asm.Feasibility.JumpTable`, with `x0` for `%rax` and `x1` for `%rcx`.
 
 "Jumps to the case" is formalised as there: every case label is defined in `body`, and each
@@ -31,10 +31,18 @@ directives, by an instruction at index `k'`. The final `pc` is then the address 
 instruction (index `dispatch.length + k'` of the whole program), which is also what
 `label? cases[i]` resolves to.
 
+Kraken executes an instruction at any address, but AArch64 hardware only at a multiple of 4. A
+layout can put one there only if every instruction is (`InstrAligned`, which `WellFormedLayout`
+does not imply: a data byte before a case label would misalign it), so that is a hypothesis too,
+and the theorem concludes that the target address is 4-byte aligned.
+
 Two encodability conditions are explicit hypotheses: each used `.word` offset fits in a signed
 32-bit field, and `.LJT` is within the ±1 MiB range of `adr` (`R_AARCH64_ADR_PREL_LO21`, relative
-to the `adr` itself). Kraken's semantics computes both in 64 bits; the assembler (and the
-encoder) rejects programs that violate them. The proof does not use the second.
+to the `adr` itself). Kraken's semantics computes both in 64 bits. The assembler rejects an
+out-of-range `adr`, but not a `.word` label difference outside the signed range: GNU `as` 2.46
+accepts `-2147483652` (with `--fatal-warnings`) and stores `0x7ffffffc`, which `ldrsw` reads as a
+positive offset. So the signed range of the entries is a condition the layout checker or the
+encoder must enforce. The proof does not use the `adr` range.
 -/
 
 namespace AArch64Asm.Feasibility.JumpTable
@@ -168,6 +176,10 @@ theorem idx_addr (L : Int64) (x : UInt64) :
   simp [BitVec.toNat_mul]
   omega
 
+/-- Every instruction of `p` is at a multiple of 4, as AArch64 requires to execute it. -/
+def InstrAligned (p : Program) [Kraken.Layout p] : Prop :=
+  ∀ j ins, p[j]? = some (Kraken.Directive.instr ins) → (p.toExecutable.addrOf j).toBitVec.toNat % 4 = 0
+
 /-- Index `dispatch.length + j` of `prog body cases` is index `j` of `body`. -/
 theorem prog_getElem? (body : Program) (cases : List Label) {j : Nat} (hj : j < body.length) :
     (prog body cases)[dispatch.length + j]? = body[j]? := by
@@ -179,7 +191,7 @@ theorem dispatch_correct (body : Program) (cases : List Label)
     (hcases : ∀ c ∈ cases, c ∈ Kraken.Program.labels body)
     (hentry : ∀ k, k < body.length → ∀ c ∈ cases, body[k]? = some (.label c) →
       startsWithInstr (body.drop (k + 1)) = true)
-    (R : Mem 64 → Prop) (s : MachineData) :
+    (halign : InstrAligned (prog body cases)) (R : Mem 64 → Prop) (s : MachineData) :
     letI := (prog body cases).toExecutable.labels
     s.regs.X0.toNat = i →
     -2^20 ≤ (label! ".LJT" - (prog body cases).toExecutable.addrOf 0).toInt →
@@ -191,6 +203,7 @@ theorem dispatch_correct (body : Program) (cases : List Label)
       body[k']? = some (.instr ins) ∧
       (∀ j, k < j → j < k' → ∃ d, body[j]? = some d ∧ zeroSize d = true) ∧
       label? cases[i] = some ((prog body cases).toExecutable.addrOf (dispatch.length + k')) ∧
+      ((prog body cases).toExecutable.addrOf (dispatch.length + k')).toBitVec.toNat % 4 = 0 ∧
       Eventually (step1 (prog body cases).toExecutable)
         (fun st => st.pc = (prog body cases).toExecutable.addrOf (dispatch.length + k') ∧
           st.data.dmem = s.dmem ∧ st.data.status = s.status ∧ Preserves s st.data)
@@ -216,7 +229,8 @@ theorem dispatch_correct (body : Program) (cases : List Label)
         rw [show j = dispatch.length + (j - dispatch.length) by omega,
           prog_getElem? body cases (by omega), hd]
       · exact ⟨_, h1 ▸ (prog_getElem? body cases hk).trans hbody, rfl⟩
-  refine ⟨k, k + 1 + n, ins, by omega, hk', hbody, hn, hz', haddr ▸ hlbl, ?_⟩
+  have haligned := halign _ ins ((prog_getElem? body cases hk').trans hn)
+  refine ⟨k, k + 1 + n, ins, by omega, hk', hbody, hn, hz', haddr ▸ hlbl, haligned, ?_⟩
   rw [haddr]
   rw [← Labels.label!_of_label? hlbl]
   letI := (prog body cases).toExecutable.labels
@@ -285,7 +299,7 @@ example : switch3 = ⸨prog|
 ⸩ ++ table switchLabels := rfl
 
 theorem switch3_dispatch [l : WellFormedLayout switch3] (i : Nat) (hi : i < 3)
-    (R : Mem 64 → Prop) (s : MachineData) :
+    (halign : InstrAligned switch3) (R : Mem 64 → Prop) (s : MachineData) :
     letI := switch3.toExecutable.labels
     s.regs.X0.toNat = i →
     -2^20 ≤ (label! ".LJT" - switch3.toExecutable.addrOf 0).toInt →
@@ -298,10 +312,11 @@ theorem switch3_dispatch [l : WellFormedLayout switch3] (i : Nat) (hi : i < 3)
       switchCases[k']? = some (.instr ins) ∧
       (∀ j, k < j → j < k' → ∃ d, switchCases[j]? = some d ∧ zeroSize d = true) ∧
       label? switchLabels[i] = some (switch3.toExecutable.addrOf (dispatch.length + k')) ∧
+      (switch3.toExecutable.addrOf (dispatch.length + k')).toBitVec.toNat % 4 = 0 ∧
       Eventually (step1 switch3.toExecutable)
         (fun st => st.pc = switch3.toExecutable.addrOf (dispatch.length + k') ∧
           st.data.dmem = s.dmem ∧ st.data.status = s.status ∧ Preserves s st.data)
         ⟨s, switch3.toExecutable.startAddr⟩ :=
-  @dispatch_correct switchCases switchLabels l i hi (by decide) (by decide) R s
+  @dispatch_correct switchCases switchLabels l i hi (by decide) (by decide) halign R s
 
 end AArch64Asm.Feasibility.JumpTable

@@ -39,6 +39,7 @@ accesses), so the statement is about the runs between stops.
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Peephole
 
 open Kraken (Layout WellFormedLayout Labels label!)

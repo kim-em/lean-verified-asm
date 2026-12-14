@@ -29,6 +29,7 @@ property of the relocations actually emitted, so this file connects the two:
   `Program.instr_relocs_ok` restates it for an instruction's encoded fragment.
 -/
 
+open VerifiedAsm
 namespace X86Asm
 
 open Encode
@@ -47,12 +48,12 @@ def X86.wordFixup (n : Nat) (e : ConstExpr) : Option Fixup :=
   | _ => none
 
 /-- Whether an item is an instruction. -/
-def Item.isInstr : Item x86_64 → Bool
+def Item.isInstr : Item → Bool
   | .kraken (.instr _) => true
   | _ => false
 
 /-- The relocations an item leaves (see the module documentation). -/
-def itemFixups : Item x86_64 → List Fixup
+def itemFixups : Item → List Fixup
   | .kraken (.instr i) => match Encode.encode i with
     | .ok frag => frag.fixups
     | .error _ => []
@@ -67,11 +68,11 @@ def Encode.Fixup.resolvedByAs (f : Fixup) (inCode : Bool) (si : SymInfo) : Bool 
 
 /-- A fixup the code model allows: `as` resolves it, or its kind is allowed for its symbol. -/
 def Encode.Fixup.allowed (cm : CodeModel) (inCode : Bool) (si : SymInfo) (f : Fixup) : Bool :=
-  f.resolvedByAs inCode si || cm.kindOk si.pre f.kind
+  f.resolvedByAs inCode si || CodeModel.kindOk cm si.pre f.kind
 
 /-- An instruction with a symbolic operand that the encoder does not encode: its relocations
 are unknown (`itemFixups` has none for it), so the link checker rejects it. -/
-def unencoded (it : Item x86_64) : List ErrorKind :=
+def unencoded (it : Item) : List ErrorKind :=
   match it with
   | .kraken (.instr i) => match Encode.encode i with
     | .ok _ => []
@@ -80,20 +81,21 @@ def unencoded (it : Item x86_64) : List ErrorKind :=
 
 /-- The emitted relocations `cm` does not allow, and the instructions with symbolic operands
 whose relocations are unknown, as errors at their items. -/
-def Program.relocErrors (p : Program x86_64) (cm : CodeModel) : List CheckError :=
+def Program.relocErrors (p : Program) (cm : CodeModel) : List CheckError :=
   let defs := (Check.labelDefs p).1
   let idx := symIndex p.symbols
   p.sections.zipIdx.flatMap fun (s, si) =>
     s.items.zipIdx.flatMap fun (it, ii) =>
       (unencoded it).map (⟨.item si ii, ·⟩) ++
       (itemFixups it).filterMap fun f =>
-        if f.allowed cm it.isInstr (SymInfo.ofEntry defs cm s.name f.symbol idx[f.symbol]?) then
+        if f.allowed cm (Item.isInstr it)
+            (SymInfo.ofEntry defs cm s.name f.symbol idx[f.symbol]?) then
           none
         else some ⟨.item si ii, .relocKind f.symbol f.kind.elfName⟩
 
 /-- The link checker: the code-model errors and, at other positions, the emitted relocations the
 code model does not allow. -/
-def Program.checkLink (p : Program x86_64) (cm : CodeModel) (iePic : Bool := false) :
+def Program.checkLink (p : Program) (cm : CodeModel) (iePic : Bool := false) :
     List CheckError :=
   let e := p.checkCodeModel cm iePic
   e ++ (p.relocErrors cm).filter fun r => !e.any (·.pos == r.pos)
@@ -106,7 +108,7 @@ theorem List.zipIdx_flatMap_eq_nil {α β} {l : List α} {g : α × Nat → List
     rw [List.mem_zipIdx_iff_getElem?]; simp [hi]
   exact List.flatMap_eq_nil_iff.mp h _ hm
 
-theorem Program.relocErrors_of_checkLink {p : Program x86_64} {cm : CodeModel} {iePic : Bool}
+theorem Program.relocErrors_of_checkLink {p : Program} {cm : CodeModel} {iePic : Bool}
     (h : p.checkLink cm iePic = []) : p.relocErrors cm = [] := by
   simp only [Program.checkLink, List.append_eq_nil_iff] at h
   obtain ⟨h1, h2⟩ := h
@@ -115,8 +117,8 @@ theorem Program.relocErrors_of_checkLink {p : Program x86_64} {cm : CodeModel} {
   exact List.eq_nil_iff_forall_not_mem.mpr fun x hx => by simpa using h2 x hx
 
 /-- A fixup of a program that passes `relocErrors` is allowed. -/
-theorem Program.allowed_of_relocErrors {p : Program x86_64} {cm : CodeModel}
-    (h : p.relocErrors cm = []) {s : Section x86_64} (hs : s ∈ p.sections) {it : Item x86_64}
+theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel}
+    (h : p.relocErrors cm = []) {s : Section} (hs : s ∈ p.sections) {it : Item}
     (hit : it ∈ s.items) {f : Fixup} (hf : f ∈ itemFixups it) :
     f.allowed cm it.isInstr (p.symInfo cm s.name f.symbol) = true := by
   unfold Program.relocErrors at h
@@ -129,8 +131,8 @@ theorem Program.allowed_of_relocErrors {p : Program x86_64} {cm : CodeModel}
 
 /-- If the link checker finds nothing, every instruction of the program with a symbolic operand
 is encoded, so `itemFixups` has all its relocations. -/
-theorem Program.encode_ok_of_checkLink {p : Program x86_64} {cm : CodeModel} {iePic : Bool}
-    (h : p.checkLink cm iePic = []) {s : Section x86_64} (hs : s ∈ p.sections) {i : Instr}
+theorem Program.encode_ok_of_checkLink {p : Program} {cm : CodeModel} {iePic : Bool}
+    (h : p.checkLink cm iePic = []) {s : Section} (hs : s ∈ p.sections) {i : Instr}
     (hit : Item.kraken (.instr i) ∈ s.items) (hr : X86.instrRefList i ≠ []) :
     ∃ frag, Encode.encode i = .ok frag := by
   have h := Program.relocErrors_of_checkLink h
@@ -152,9 +154,9 @@ theorem Program.encode_ok_of_checkLink {p : Program x86_64} {cm : CodeModel} {ie
 program that `as` does not resolve (an encoder fixup of an instruction, or a data word's
 relocation) resolves without overflow under the small model, for a link model that agrees with
 the symbol table on which names are indirect. -/
-theorem Program.relocs_ok {p : Program x86_64} {cm : CodeModel} {iePic : Bool}
-    (h : p.checkLink cm iePic = []) {s : Section x86_64} (hs : s ∈ p.sections)
-    {it : Item x86_64} (hit : it ∈ s.items) {f : Fixup} (hf : f ∈ itemFixups it)
+theorem Program.relocs_ok {p : Program} {cm : CodeModel} {iePic : Bool}
+    (h : p.checkLink cm iePic = []) {s : Section} (hs : s ∈ p.sections)
+    {it : Item} (hit : it ∈ s.items) {f : Fixup} (hf : f ∈ itemFixups it)
     (hres : f.resolvedByAs it.isInstr (p.symInfo cm s.name f.symbol) = false)
     {M : Link.LinkModel} (hag : M.Agrees cm p.symbols) {lo : Int} {a : Nat}
     (hsm : LinkModel.SmallModel M cm lo a)
@@ -164,13 +166,13 @@ theorem Program.relocs_ok {p : Program x86_64} {cm : CodeModel} {iePic : Bool}
       .ok (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0)) := by
   have hal := Program.allowed_of_relocErrors (Program.relocErrors_of_checkLink h) hs hit hf
   simp only [Fixup.allowed, hres, Bool.false_or] at hal
-  have hk : cm.kindOk (M.pre f.symbol) f.kind = true := by
+  have hk : CodeModel.kindOk cm (M.pre f.symbol) f.kind = true := by
     rw [hag f.symbol]; exact hal
   exact Fixup.value_ok hsm f hk pc hP hA hS
 
 /-- The same, for an instruction of the program and a fixup of its encoded fragment. -/
-theorem Program.instr_relocs_ok {p : Program x86_64} {cm : CodeModel} {iePic : Bool}
-    (h : p.checkLink cm iePic = []) {s : Section x86_64} (hs : s ∈ p.sections) {i : Instr}
+theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {iePic : Bool}
+    (h : p.checkLink cm iePic = []) {s : Section} (hs : s ∈ p.sections) {i : Instr}
     (hit : Item.kraken (.instr i) ∈ s.items) {frag : Fragment} (he : Encode.encode i = .ok frag)
     {f : Fixup} (hf : f ∈ frag.fixups)
     (hres : f.resolvedByAs true (p.symInfo cm s.name f.symbol) = false)

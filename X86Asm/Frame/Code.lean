@@ -48,6 +48,7 @@ open Kraken.X64.Parser
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Frame
 
 /-! ## Instructions -/
@@ -494,7 +495,7 @@ the body's unwind rows, by `.cfi_remember_state`/`.cfi_restore_state` around the
 epilogue), `.cfi_endproc`. A protected body's own early epilogues must be
 `protectedEpilogue c (opts.fail name) (last := false)`. -/
 def functionWith (cfg : FrameConfig) (name : String) (body : Fragment) (opts : FnOptions) :
-    Except String (List (Item x86_64)) := do
+    Except String (List Item) := do
   let c ← cfg.checked
   let sp := cfg.stackProtector
   let fail := opts.fail name
@@ -511,7 +512,7 @@ call): `name:`, `.cfi_startproc`, the prologue, the body, the final epilogue and
 `.cfi_endproc` (see `functionWith`). The body may contain further epilogues
 (`epilogue c (last := false)`, or `protectedEpilogue` in a protected frame). -/
 def function (cfg : FrameConfig) (name : String) (body : Fragment) :
-    Except String (List (Item x86_64)) :=
+    Except String (List Item) :=
   functionWith cfg name body {}
 
 end X86Asm.Frame
