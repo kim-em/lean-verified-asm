@@ -1444,7 +1444,7 @@ once they have.*
 
 This project is four repositories, each built by its own agent running
 `/goal PLAN.md`, all at the same time:
-- `kim-em/lean-x86-float`;
+- `kim-em/lean-hardware-float` (formerly `kim-em/lean-x86-float`, which the other plans may still use; GitHub redirects it, and either name refers to this repository in `Waiting on` entries and `[from …]` issue titles);
 - `kim-em/lean-c-frontend`;
 - `kim-em/lean-x86-64-asm`;
 - `kim-em/lean-verified-c-compiler`.
@@ -1529,18 +1529,18 @@ requests.
 
 | Consumer milestone | Needs |
 |---|---|
-| `lean-x86-float`, all | nothing |
+| `lean-hardware-float`, all | nothing |
 | `lean-c-frontend` 1 | nothing |
 | `lean-c-frontend` 2 (integration gate) | `lean-verified-c-compiler` 1 |
-| `lean-c-frontend` 4 | `lean-x86-float` 6 and 7 (literals, C view). A temporary stand-in is allowed until then |
+| `lean-c-frontend` 4 | `lean-hardware-float` 6 and 7 (literals, C view). A temporary stand-in is allowed until then |
 | `lean-c-frontend` 9, 10 (tests through the core) | `lean-x86-64-asm` 10, 11, and the matching `lean-verified-c-compiler` slices |
 | `lean-x86-64-asm` 1 | the Kraken branch |
 | `lean-x86-64-asm` 2 (integration gate) | `lean-verified-c-compiler` 1 |
-| `lean-x86-64-asm` 3 (SSE instructions) | `lean-x86-float` 3, and 7 for the C view |
+| `lean-x86-64-asm` 3 (SSE instructions) | `lean-hardware-float` 3, and 7 for the C view |
 | `lean-verified-c-compiler` 1 | nothing (it uses its allowed stand-ins) |
 | `lean-verified-c-compiler` 2 | the Kraken branch |
 | `lean-verified-c-compiler` 3 | `lean-c-frontend` 5 and 6, and `lean-x86-64-asm` 3–5 |
-| `lean-verified-c-compiler` floats slice | `lean-x86-float` 7 |
+| `lean-verified-c-compiler` floats slice | `lean-hardware-float` 7 |
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-x86-64-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-x86-64-asm` 10 and 11 |
 
