@@ -12,6 +12,7 @@ import BlockInvariantsTests
 import JsonTests
 import PeepholeTests
 import ElfTests
+import InlineAsmTests
 
 /-!
 # Test driver (`lake test`)
@@ -57,6 +58,18 @@ def cliTests : TestM Unit := do
     (·.assumeCopyRelocs)
   check "emit obj" <| parses ["in.json", "-o", "o", "--emit=obj"] (·.emit == .obj)
   check "emit bad" <| rejects ["in.json", "-o", "o", "--emit=elf"]
+  check "inline-asm options" <| match parseInline ["--clobbers", "cc,memory", "--output", "rax",
+      "--features=popcnt", "nop", "--clobbers", "rbx", "--output", "xmm1"] with
+    | .ok o => o.template == "nop" && o.clobbers == ["cc", "memory", "rbx"] &&
+        o.outputs == ["rax", "xmm1"] && o.features == [.popcnt] && o.check
+    | .error _ => false
+  check "inline-asm empty clobbers still check" <| parseInline ["--clobbers", "", "nop"] matches
+    .ok { clobbers := [], check := true, .. }
+  check "inline-asm no check" <| parseInline ["nop"] matches .ok { check := false, .. }
+  check "inline-asm empty template" <| parseInline [""] matches .ok { template := "", .. }
+  check "inline-asm no template" <| parseInline ["--clobbers", "cc"] matches .error _
+  check "inline-asm two templates" <| parseInline ["nop", "nop"] matches .error _
+  check "inline-asm bad option" <| parseInline ["--bogus", "nop"] matches .error _
   check "decls at use" <| parses ["in.json", "-o", "o", "--decls-at-use"]
     fun o => o.declsAtUse && o.emit == .asm
   check "decls at use off" <| parses ["in.json", "-o", "o"] (!·.declsAtUse)
@@ -258,9 +271,10 @@ def main : IO UInt32 := do
   let ((), invariantFailures) ← BlockInvariantsTests.run.run #[]
   let ((), peepholeFailures) ← PeepholeTests.run.run #[]
   let ((), elfFailures) ← ElfTests.run.run #[]
+  let ((), inlineAsmFailures) ← InlineAsmTests.run.run #[]
   let failures := failures ++
     (callFailures ++ builtinFailures ++ blockFailures ++ hardeningFailures ++
-      invariantFailures ++ peepholeFailures ++ elfFailures).map
+      invariantFailures ++ peepholeFailures ++ elfFailures ++ inlineAsmFailures).map
       ({ name := ·, msg := "" }) ++
     (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray
   for f in failures do

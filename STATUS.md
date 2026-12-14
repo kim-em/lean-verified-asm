@@ -130,6 +130,9 @@
   - **Merged with `main` `92f433a`** (13.4, the JSON codec into `VerifiedAsm`, #47): both
     sides kept in `VerifiedAsm.lean`'s imports and documentation and in `tests/ToyArch.lean`
     (the toy's JSON codec, then its ELF object); no code of either touches the other's.
+  - **Merged with `main` `3ae5057`** (inline-asm templates, #55): both sides' Lake targets,
+    CI steps and audit targets kept (`toy-elf`/`ToyElf` and the inline-asm ones); only
+    STATUS.md conflicted.
   - **Line rows in address order:** `writeObject` refuses a section whose line rows
     (`Assembly.rows`) are not in nondecreasing address order, or one past the section's end,
     instead of passing them on: the line program only advances (`advanceRow` clamped a step
@@ -167,6 +170,35 @@
     (2456 hashed files and 350 CLI runs' stderr) is byte-identical; the unit tests', CLI smoke test's and JSON test's output is identical;
     `tests/link-mutations.py` caught all 17 mutations (checked against `383dcc4`; the review
     fixes do not touch the files it mutates).
+- **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM.md`, "Inline
+  assembly"). `X86Asm.InlineAsm.parseTemplate template clobbers features` (pure and total)
+  reads a GNU extended inline-asm template after operand substitution into checked `Item.instr`
+  items, or refuses it with a structured diagnostic (`InlineAsm.Error`: line, column, statement,
+  `Refusal`): directives, label definitions, local-label references, prefixes and
+  pseudo-prefixes the printer does not write, instructions Kraken lacks, strings, character
+  constants, unsupported characters and numbers, missing size suffixes the operands do not
+  determine, and instructions the checker refuses. `#` and `/* */` comments are stripped as GNU
+  `as` does for x86-64; `;` and newlines separate statements; `lock;`/`rep;` apply to the next
+  statement. Each statement is read by `X86Asm.Att.parseInstr`, a pure AT&T parser with its own
+  lexer for exactly the printer's language (its mnemonic table is the printer's output on
+  samples of every operation; a candidate is accepted only if it prints back to the statement)
+  plus relaxations `as` assembles identically (case, prefix order and a redundant `addr32`,
+  omitted size suffixes and extra ones where `as` 2.46 takes them, condition code and Intel
+  aliases, `xchg` order, implicit shift count, `0(…)`, omitted scale, signed zero); a
+  standalone `lock;`/`rep;` folds only when the bytes and relocations stay the same, and a
+  standalone `data16` or `addr32` never (`foldedPrefix`). Evidence
+  (not a theorem): every encoding-oracle instance (28,234 quick, 1,395,407 large) prints and
+  parses back exactly; all 299,658 instruction lines of the golden corpus reparse and reprint
+  identically; the corpus agrees with Kraken's parser where both accept (up to three listed
+  gaps of Kraken's parser). `checkClobbers items outputs clobbers` checks the writes (GCC
+  register names at every width, `cc`/`flags`, `memory` for every store, `redzone` for stores
+  exactly in `[%rsp-128, %rsp)`, and for every store of a block that names `%rsp` or `%rbp`; `%rsp`
+  never; DF restored after `std`) against a syntactic write set (`InlineAsm.effects`),
+  validated under Kraken's semantics in `lake test`, not proved. `tests/inline-asm/run.py`
+  (CI): 178 accepted corpus templates assemble with `as` 2.46 to the same bytes and relocations
+  as their printed items, 82 refusals have their expected kinds. CLI hook:
+  `lean-verified-asm inline-asm [--clobbers …] [--output REG]… TEMPLATE` (JSON; exit 4 on a
+  refusal). Kraken gaps IA1 and IA9 in `docs/KRAKEN.md`.
 - **Milestone 13 (in progress): the JSON codec** (branch `m13-json`; step 13.4 of the
   milestone-13 plan, on top of 13.3):
   - **Moved to `VerifiedAsm`:** `VerifiedAsm.Json.Program`, the program format over any `Arch`
