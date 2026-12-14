@@ -68,6 +68,21 @@ if gcc -shared -fPIC -o libcopy.so libcopy.c 2> copylib.ld && asm copy &&
       { note "copy: the streams loaded by the sample did not print"; head -5 copy.out; }
   else note "running copy failed:"; head -20 copy.out; fi
 else note "linking copy failed"; head -5 copylib.ld copy.ld 2>/dev/null; fi
+# What forces a copy: each case linked against libcopy.so with a trivial main, with the outcome
+# copy-cases.txt lists (copy: an R_X86_64_COPY for lx_copy_obj; nocopy: none; fail: no link).
+ncc=0
+printf 'int main(void) { return 0; }\n' > cc-main.c
+while read -r name want; do
+  ncc=$((ncc + 1)); b=cc-$name
+  asm "$b" || continue
+  if gcc -no-pie -fPIC -Wl,-z,text -o "$b" cc-main.c "$b.o" -L. -lcopy -Wl,-rpath,"$tmp" 2> "$b.ld"; then
+    if grep -Eq "R_X86_64_COPY +[0-9a-f]+ +lx_copy_obj +" <<< "$(readelf -rW "$b")"; then got=copy
+    else got=nocopy; fi
+    notextrel "$b"
+  else got=fail; fi
+  [ "$got" = "$want" ] || { note "copy case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
+done < copy-cases.txt
+[ "$ncc" -eq 17 ] || note "expected 17 copy cases, found $ncc"
 # PIC: a shared library, and a PIE harness linked against it that interposes its globals.
 if asm pic && gcc -shared -Wl,-z,text -o liblx.so pic.o 2> pic.ld &&
     gcc -pie -fPIE -Wl,-z,text -o pic pic-harness.c -L. -llx -Wl,-rpath,"$tmp" 2>> pic.ld; then
@@ -144,6 +159,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

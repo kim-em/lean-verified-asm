@@ -66,12 +66,14 @@ backend's policy. -/
 def CodeModel.indirectName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Label) : Bool :=
   CodeModel.preemptibleName cm syms l || nullableName syms l
 
-/-- Whether a direct (PC-relative or absolute) reference to `s` under `cm` is resolved by a copy
-relocation: under `nonPic`, a preemptible data object (type `object`: undefined, or common)
-that is not an undefined weak symbol. Per the psABI, `ld` gives the executable its own copy of
-such an object when the executable refers to it directly (`R_X86_64_COPY` against a shared
-library's definition, or the executable's own allocation of a common symbol), and every
-reference, the shared libraries' GOT entries included, then resolves to that copy. Functions
+/-- Whether a direct (PC-relative or absolute) reference to `s` under `cm` may be resolved into
+the executable: under `nonPic`, a preemptible data object (type `object`: undefined, or common)
+that is not an undefined weak symbol. `ld` resolves it statically to another object's
+definition, to the executable's own allocation of a common symbol, or, for a shared library's
+definition, by giving the executable a copy (`R_X86_64_COPY`, psABI), after which every
+reference that looks the symbol up, the shared libraries' GOT entries included, resolves to the
+copy. Which references make `ld` copy (from read-only sections, and not with a PLT reference
+to the same symbol) is the backend's rule. Functions
 (which would need a canonical PLT entry), thread-local objects, untyped symbols (whose kind is
 unknown) and possibly absent weak symbols are not copyable, and neither is anything in a
 position-independent executable or a shared library. A shared library's *protected* data

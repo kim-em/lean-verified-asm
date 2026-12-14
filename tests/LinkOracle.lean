@@ -33,7 +33,9 @@ under `pie` and `pic` is rejected with `preemptibleDirect` only. The script link
 `gcc -no-pie` against `libcopy.so`, checks that `ld` made an `R_X86_64_COPY` for each of the four
 names, and runs `copyHarness`. (A PIE with only the PC-relative references would link too: GNU
 `ld` makes copy relocations in PIEs as well. The checker refuses them under `pie` by design: the
-`pie` model reaches every preemptible name through the GOT.)
+`pie` model reaches every preemptible name through the GOT.) The `copyCases` record which
+references force the copy: the checker's verdict on each, and the outcome of linking it against
+`libcopy.so` (a copy, no copy, or a link failure), which the script checks exactly.
 
 Usage: `link-oracle DIR`.
 -/
@@ -75,6 +77,16 @@ def main (args : List String) : IO UInt32 := do
   ElfOut.writeProgram s!"{dir}/copy" (← peepholeChecked { codeModel := .nonPic } cp)
   IO.FS.writeFile s!"{dir}/copy-harness.c" copyHarness
   IO.FS.writeFile s!"{dir}/libcopy.c" copyLib
+  -- What forces a copy: the checker's verdict here, `ld`'s in the script (`copy-cases.txt`).
+  let mut manifest := ""
+  for (name, q, ok, outcome) in copyCases do
+    unless q.check.isEmpty && (q.checkLink .nonPic).isEmpty == ok do
+      let es := (q.check ++ q.checkLink .nonPic).take 3
+      IO.eprintln s!"FAIL copy-case {name}: the checker does not {if ok then "accept" else "reject"} it: {es}"
+      bad := true
+    ElfOut.writeProgram s!"{dir}/cc-{name}" q
+    manifest := manifest ++ s!"{name} {outcome}\n"
+  IO.FS.writeFile s!"{dir}/copy-cases.txt" manifest
   -- Assembler fixtures: folded `bt` immediates (the checker's verdict here, `as`'s in the
   -- script), and the return address after a relaxed GOT call.
   for (name, q, ok, asOk) in btFixtures do

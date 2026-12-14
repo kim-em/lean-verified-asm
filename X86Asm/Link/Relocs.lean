@@ -24,19 +24,24 @@ property of the relocations actually emitted, so this file connects the two:
   that the encoder cannot encode (`unencodedReference`), whose relocations would be unknown, so
   `itemFixups` is complete for a checked program (`Program.encode_ok_of_checkLink`);
 * `Program.relocs_ok`: if `checkLink` finds nothing, then under the small model (with a link model
-  that agrees with the symbol table on which names are indirect, and that has the executable's
-  copy of a copyable name the fixup refers to directly) every fixup of every item of the
-  program that `as` does not resolve resolves without overflow to `S + A - P` (or `S + A`), and
+  that agrees with the symbol table on which names are indirect, and in which a copyable name
+  the fixup refers to directly is bound to a definition in the final executable, `inUnit`)
+  every fixup of every item of the program that `as` does not resolve resolves without overflow
+  to `S + A - P` (or `S + A`), and
   `Program.instr_relocs_ok` restates it for an instruction's encoded fragment.
 
 **Copy relocations.** Under `nonPic` the checker allows the `direct` kinds against a copyable
-name (`SymInfo.copy`, `Symbol.copyable`), although it is indirect. The range theorem then needs
-the binding near the code, which holds because `ld` gives the executable a copy of the object
-(`R_X86_64_COPY`): the hypothesis `hcopy` of `Program.relocs_ok` says that, for the fixup at
-hand, a `direct` relocation against a copyable name means the model has the copy
-(`LinkModel.copy`), so the name is not remote and `SmallModel.bind` puts its binding in the
-window. The theorem was stated before for `kindOk` of `M.pre`; it is now stated for `kindOk` of
-`M.remote` (indirect and not copied), which is the same for every model without copies.
+name (`SymInfo.copy`, `Symbol.copyable`), although it is indirect, when the program also refers
+to it from a read-only section and never through a branch or `@PLT` (`Program.checkCodeModel`).
+The range theorem then needs the binding near the code. It is, because `ld` resolves the name to
+a definition in the executable: one from another object or archive member, or the copy it makes
+of a shared library's object (`R_X86_64_COPY`), which a non-GOT, non-PLT reference from a
+read-only section forces (GNU `ld` 2.41 and 2.46, as black boxes). The hypothesis `hunit` of
+`Program.relocs_ok` says that, for the fixup at hand, a `direct` relocation against a copyable
+name is bound to such a definition (`LinkModel.inUnit`), so the name is not remote and
+`SmallModel.bind` puts its binding in the window. The theorem was stated before for `kindOk` of
+`M.pre`; it is now stated for `kindOk` of `M.remote` (indirect and not `inUnit`), which is the
+same for every model without `inUnit` names.
 -/
 
 open VerifiedAsm
@@ -164,15 +169,16 @@ theorem Program.encode_ok_of_checkLink {p : Program} {cm : CodeModel} {iePic : B
 program that `as` does not resolve (an encoder fixup of an instruction, or a data word's
 relocation) resolves without overflow under the small model, for a link model that agrees with
 the symbol table on which names are indirect and, when the fixup is a `direct` relocation
-against a copyable name, has the executable's copy of it (`hcopy`: what `ld` does for such a
-relocation in a non-PIC executable, see the module documentation). -/
+against a copyable name, binds that name to a definition in the final executable (`hunit`: a
+static definition, or the copy `ld` makes for such a relocation in a non-PIC executable, see
+the module documentation). -/
 theorem Program.relocs_ok {p : Program} {cm : CodeModel} {iePic : Bool}
     (h : p.checkLink cm iePic = []) {s : Section} (hs : s ∈ p.sections)
     {it : Item} (hit : it ∈ s.items) {f : Fixup} (hf : f ∈ itemFixups it)
     (hres : f.resolvedByAs it.isInstr (p.symInfo cm s.name f.symbol) = false)
     {M : Link.LinkModel} (hag : M.Agrees cm p.symbols)
-    (hcopy : f.kind.direct = true → CodeModel.copyName cm p.symbols f.symbol = true →
-      M.copy f.symbol = true)
+    (hunit : f.kind.direct = true → CodeModel.copyName cm p.symbols f.symbol = true →
+      M.inUnit f.symbol = true)
     {lo : Int} {a : Nat} (hsm : LinkModel.SmallModel M cm lo a)
     (pc : Int) (hP : f.kind.pcrel = true → InWindow lo a (pc + f.offset))
     (hA : f.addend.natAbs ≤ a) {S : Int} (hS : f.target M.symValue M.modValue = some S) :
@@ -192,7 +198,7 @@ theorem Program.relocs_ok {p : Program} {cm : CodeModel} {iePic : Bool}
       · simp only [Link.LinkModel.remote, hp, Bool.false_and]
         simpa [hp, hc] using hal
       · simp [hp, hc, CodeModel.kindOk_true, hd] at hal
-    · have hm := hcopy hd hc
+    · have hm := hunit hd hc
       simp only [Link.LinkModel.remote, hm, Bool.not_true, Bool.and_false]
       simpa [hc] using hal
   exact Fixup.value_ok hsm f hk pc hP hA hS
@@ -204,13 +210,13 @@ theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {iePic : Bool}
     {f : Fixup} (hf : f ∈ frag.fixups)
     (hres : f.resolvedByAs true (p.symInfo cm s.name f.symbol) = false)
     {M : Link.LinkModel} (hag : M.Agrees cm p.symbols)
-    (hcopy : f.kind.direct = true → CodeModel.copyName cm p.symbols f.symbol = true →
-      M.copy f.symbol = true)
+    (hunit : f.kind.direct = true → CodeModel.copyName cm p.symbols f.symbol = true →
+      M.inUnit f.symbol = true)
     {lo : Int} {a : Nat} (hsm : LinkModel.SmallModel M cm lo a)
     (pc : Int) (hP : f.kind.pcrel = true → InWindow lo a (pc + f.offset))
     (hA : f.addend.natAbs ≤ a) {S : Int} (hS : f.target M.symValue M.modValue = some S) :
     f.value M.symValue pc M.modValue =
       .ok (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0)) :=
-  Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hcopy hsm pc hP hA hS
+  Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hunit hsm pc hP hA hS
 
 end X86Asm

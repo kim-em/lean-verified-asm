@@ -398,6 +398,47 @@ def copyHarness : String :=
   "  fprintf((FILE *)lx_cp_stderr_ldabs(), \"lx-copy: stderr %s\\n\", \"ok\");\n" ++
   "  return bad;\n}\n"
 
+/-- What makes `ld` copy (`Check.forcesCopy`, `Check.copyExempt`), one case per program: name, the
+references to `lx_copy_obj` (of `libcopy.so`), whether the checkers accept it under `nonPic`, and
+what `ld` must do with it (`gcc -no-pie -Wl,-z,text` against `libcopy.so` and a trivial `main`):
+`"copy"` (links, with an `R_X86_64_COPY` for `lx_copy_obj`), `"nocopy"` (links, without one) or
+`"fail"` (does not link). The script checks the outcome exactly, so an accepted case must be
+`"copy"`, or `"nocopy"` with only dynamic relocations (the `.quad` in writable data). -/
+def copyCases : List (String × X86Asm.Program × Bool × String) :=
+  let o := "lx_copy_obj"
+  let pc64 : Item := .kraken (.word 8 (.sub (.label o) .before_current_instruction))
+  let call : List Item := Emit.items (CodeModel.call .nonPic false o)
+  let noAlloc : SectionName := .custom ".lx_noalloc" { alloc := false }
+  let prog (text : List Item) (secs : List Section) : X86Asm.Program :=
+    { sections := ⟨.text, fn "lx_cc" (text ++ [ret])⟩ :: secs,
+      symbols := [{ name := o, type := .object }, fnSym "lx_cc"] }
+  let alone (sec : SectionName) (it : Item) := prog [] [⟨sec, [it]⟩]
+  let forced (sec : SectionName) (it : Item) := prog [leaRip o] [⟨sec, [it]⟩]
+  [-- Writable data alone: dynamic relocations (`.long` is refused by `ld`), no copy.
+   ("data-long", alone .data (Item.symAbs 4 o 0), false, "fail"),
+   ("data-rel", alone .data (Item.symPcRel32 o 0), false, "nocopy"),
+   ("data-quad", alone .data (Item.symAbs 8 o 0), true, "nocopy"),
+   ("data-quad-rel", alone .data pc64, false, "nocopy"),
+   -- Read-only data alone: a copy.
+   ("rodata-long", alone .rodata (Item.symAbs 4 o 0), true, "copy"),
+   ("rodata-rel", alone .rodata (Item.symPcRel32 o 0), true, "copy"),
+   ("rodata-quad", alone .rodata (Item.symAbs 8 o 0), true, "copy"),
+   ("rodata-quad-rel", alone .rodata pc64, true, "copy"),
+   -- A non-allocated section alone does not link.
+   ("noalloc-quad", alone noAlloc (Item.symAbs 8 o 0), false, "fail"),
+   -- With a copy forced from code, writable and non-allocated words reach it, but for a `.long`
+   -- in writable data.
+   ("data-long-forced", forced .data (Item.symAbs 4 o 0), false, "fail"),
+   ("data-rel-forced", forced .data (Item.symPcRel32 o 0), true, "copy"),
+   ("data-quad-rel-forced", forced .data pc64, true, "copy"),
+   ("noalloc-long-forced", forced noAlloc (Item.symAbs 4 o 0), true, "copy"),
+   ("noalloc-quad-forced", forced noAlloc (Item.symAbs 8 o 0), true, "copy"),
+   -- Code: a copy, unless the name is also a branch target (then a canonical PLT entry, which
+   -- `leaq` would reach).
+   ("lea-only", prog [leaRip o] [], true, "copy"),
+   ("call-only", prog call [], false, "nocopy"),
+   ("lea-and-call", prog (leaRip o :: call) [], false, "nocopy")]
+
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41
 accepted it), so that `Program.check` reports its `lea` as `modifierInstr`. -/

@@ -420,9 +420,11 @@ def movbDiff (a b : String) : Item :=
 /-! ## Copy relocations (issue #39)
 
 Under `nonPic`, direct references to copyable symbols (`Symbol.copyable`: preemptible data
-objects, undefined or common, not weak) resolve to the executable's copy, so both checkers
-accept them; under `pie` and `pic`, and for functions, untyped, weak and thread-local symbols,
-they are still `preemptibleDirect` (or `nullableDirect`). -/
+objects, undefined or common, not weak) resolve to the executable's copy when the program also
+refers to the symbol from a read-only section and never through a branch or `@PLT`, so both
+checkers accept them; under `pie` and `pic`, and for functions, untyped, weak and thread-local
+symbols, they are still `preemptibleDirect` (or `nullableDirect`). The link oracle checks the
+same cases against GNU `ld` (`LinkSample.copyCases`). -/
 
 def extFn : Symbol := { name := "f", type := .function }
 def extNo : Symbol := { name := "n" }
@@ -435,15 +437,19 @@ def movStore (a : AddrExpr) : Item := ins (.mov (.mem a) (.reg (.low .rax .W64))
 def movl32 (l : String) : Item :=
   .instr (.regular .W64 .W32 (.mov (.reg (.low .rax .W32)) (.imm (.label l))) false)
 
-/-- Every direct form of a reference to `l`: `leaq l(%rip)`, `movq $l`, `movl $l`, loads and
-stores `l(%rip)` and `l`, with an addend, and data words `.quad l`, `.long l`, `.long l - .` in
-writable and read-only data. -/
+def pc64 (l : String) : Item := word 8 (.sub (.label l) .before_current_instruction)
+
+/-- Every direct form of a reference to `l` the copy rule accepts: `leaq l(%rip)`, `movq $l`,
+`movl $l`, loads and stores `l(%rip)` and `l`, with an addend; data words `.quad l`, `.long l`,
+`.long l - .` in read-only data, `.quad l`, `.long l - .`, `.quad l - .` in writable data, and
+`.quad l`, `.long l` in a non-allocated section. -/
 def directForms (l : String) : List Section :=
   [⟨.text, [leaRip l, movAbs l, movl32 l, movLoad (ripAt l), movLoad (absAt l),
      movStore (ripAt l), movStore (absAt l),
      ins (.lea (.low .rax .W64) (Emit.ripRel (.add (.label l) (.int64 8))))]⟩,
-   ⟨.data, [Item.symAbs 8 l 0, Item.symAbs 4 l 8, Item.symPcRel32 l 0]⟩,
-   ⟨.rodata, [Item.symAbs 8 l 0, Item.symPcRel32 l 4]⟩]
+   ⟨.data, [Item.symAbs 8 l 0, Item.symPcRel32 l 0, pc64 l]⟩,
+   ⟨.rodata, [Item.symAbs 8 l 0, Item.symAbs 4 l 8, Item.symPcRel32 l 4]⟩,
+   ⟨noAlloc, [Item.symAbs 8 l 0, Item.symAbs 4 l 0]⟩]
 
 #guard [ext, comm "c", extFn, extNo, extW, extH, tlsE, loc, comm "h" .hidden].map
     (Symbol.copyable .nonPic) == [true, true, false, false, false, false, false, false, false]
@@ -457,8 +463,8 @@ def directForms (l : String) : List Section :=
 -- symbolic dynamic relocation).
 #guard [CodeModel.pie, .pic].all fun cm => [ext, comm "c"].all fun s =>
   let k := kindsCM cm (directForms s.name) [s]
-  k.length == 12 && k.all (· == .preemptibleDirect s.name)
-#guard (kindsRel .pie (directForms "e") [ext]).length == 11
+  k.length == 15 && k.all (· == .preemptibleDirect s.name)
+#guard (kindsRel .pie (directForms "e") [ext]).length == 13
 -- Not copyable under `nonPic`: functions (they would need a canonical PLT entry), untyped and
 -- thread-local symbols, and undefined weak ones (which may be absent).
 #guard kindsCM .nonPic [⟨.text, [leaRip "f", movAbs "f"]⟩] [extFn] ==
@@ -470,9 +476,42 @@ def directForms (l : String) : List Section :=
 #guard kindsCM .nonPic [⟨.text, [leaRip "t"]⟩] [tlsE] == [.preemptibleDirect "t"]
 #guard kindsRel .nonPic [⟨.text, [leaRip "f"]⟩] [extFn] == [.relocKind "f" "R_X86_64_PC32"]
 -- The other rules still apply to copyable symbols: no narrow fields, and no label differences.
-#guard kindsCM .nonPic [⟨.data, [word 2 (.label "e")]⟩] [ext] == [.narrowReference "e"]
+#guard kindsCM .nonPic [⟨.text, [leaRip "e"]⟩, ⟨.data, [word 2 (.label "e")]⟩] [ext] ==
+  [.narrowReference "e"]
 #guard kindsCM .nonPic [⟨.data, [Item.label ".Lt", word 4 (.sub (.label "e") (.label ".Lt"))]⟩]
     [ext] == [.preemptibleDirect "e"]
 -- The GOT and dynamic-relocation forms stay allowed.
 #guard kindsCM .nonPic [⟨.text, Emit.items (CodeModel.dataLoad .nonPic true "e" .rax)⟩,
     ⟨.data, [Item.symAbs 8 "e" 0]⟩] [ext] == []
+
+-- What forces the copy (`Check.forcesCopy`): a reference from a read-only section. From
+-- writable data alone `ld` keeps dynamic relocations (only the `.quad` is then accepted, as a
+-- dynamic relocation); a non-allocated section alone does not link.
+def dataOnly (sec : SectionName) (it : Item) : List ErrorKind := kindsCM .nonPic [⟨sec, [it]⟩] [ext]
+#guard dataOnly .data (Item.symAbs 4 "e" 0) == [.preemptibleDirect "e"]
+#guard dataOnly .data (Item.symPcRel32 "e" 0) == [.preemptibleDirect "e"]
+#guard dataOnly .data (pc64 "e") == [.preemptibleDirect "e"]
+#guard dataOnly .data (Item.symAbs 8 "e" 0) == []
+#guard dataOnly noAlloc (Item.symAbs 8 "e" 0) == [.preemptibleDirect "e"]
+#guard dataOnly noAlloc (Item.symAbs 4 "e" 0) == [.preemptibleDirect "e"]
+#guard dataOnly (.custom ".lx_noalloc_ro" { alloc := false }) (Item.symAbs 8 "e" 0) ==
+  [.preemptibleDirect "e"]
+#guard [Item.symAbs 4 "e" 0, Item.symPcRel32 "e" 0, Item.symAbs 8 "e" 0, pc64 "e"].all fun it =>
+  dataOnly .rodata it == [] && dataOnly .text it == []
+-- With the copy forced, a `.long` (`R_X86_64_32`) in writable data is still refused (`ld`:
+-- "can not be used when making a PDE object"), and TLS sections are excluded.
+#guard kindsCM .nonPic [⟨.text, [leaRip "e"]⟩, ⟨.data, [Item.symAbs 4 "e" 0]⟩] [ext] ==
+  [.preemptibleDirect "e"]
+#guard kindsCM .nonPic [⟨.text, [leaRip "e"]⟩, ⟨.tdata, [Item.symAbs 8 "e" 0]⟩] [ext] ==
+  [.preemptibleDirect "e"]
+-- Branches: `call e` is a PLT reference (`as` emits `R_X86_64_PLT32`), and with any branch or
+-- `@PLT` reference to `e` `ld` makes a canonical PLT entry instead of a copy, which the direct
+-- references would reach: they are refused.
+def callTo (t : ConstExpr) : Item := ins (.call (.rel (.sub t .after_current_instruction)) false)
+#guard kindsCM .nonPic [⟨.text, [callTo (.label "e")]⟩] [ext] == [.preemptibleDirect "e"]
+#guard kindsCM .nonPic [⟨.text, [leaRip "e", callTo (.sym .plt "e")]⟩] [ext] ==
+  [.preemptibleDirect "e"]
+#guard kindsCM .nonPic [⟨.text, [callTo (.sym .plt "e")]⟩] [ext] == []
+-- A GOT reference does not prevent the copy.
+#guard kindsCM .nonPic [⟨.text, leaRip "e" :: Emit.items (CodeModel.dataAddr .nonPic true "e" .rcx)⟩]
+    [ext] == []
