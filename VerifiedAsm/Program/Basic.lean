@@ -101,7 +101,10 @@ def standardNames : List String :=
 
 end SectionName
 
-/-- `.cfi_*` directives. Generated from frame descriptions (milestone 5). -/
+/-- `.cfi_*` directives. Generated from frame descriptions (milestone 5). Offsets are from the
+CFA except where stated; the two relative forms are measured from the current CFA register
+instead, and the assembler turns them into `defCfaOffset` and `offset` by tracking the current
+CFA offset (`VerifiedAsm.Cfi`). -/
 inductive CfiDirective where
   | startproc | endproc
   | defCfa (reg : Nat) (offset : Int)
@@ -110,6 +113,11 @@ inductive CfiDirective where
   | offset (reg : Nat) (offset : Int)
   | restore (reg : Nat)
   | rememberState | restoreState
+  /-- `.cfi_adjust_cfa_offset delta`: the CFA offset becomes the current one plus `delta`. -/
+  | adjustCfaOffset (delta : Int)
+  /-- `.cfi_rel_offset reg, offset`: `reg` is saved at `offset` from the current CFA register,
+  that is at `offset - cfaOffset` from the CFA (`cfaOffset` the current CFA offset). -/
+  | relOffset (reg : Nat) (offset : Int)
   deriving DecidableEq, Repr, Inhabited
 
 /-- A reason an architecture's printer cannot render an instruction or data word faithfully
@@ -206,6 +214,12 @@ structure Arch where
   printCodeAlign : Nat → List String
   /-- `.cfi_offset` offsets must be multiples of this (the CIE's data alignment factor). -/
   cfiOffsetAlign : Nat
+  /-- The CFA offset at `.cfi_startproc`, set by the CIE's initial instructions (x86-64:
+  `%rsp + 8`, the state after a call); the relative CFI directives start from it. -/
+  cfiInitialCfaOffset : Int
+  /-- The assembler's comment syntax: what starts a comment that runs to the end of the line
+  (`#` for x86-64 GAS, `//` for AArch64 GAS). -/
+  commentPrefix : String
   /-- The lines of the property note declaring control-flow protection (`--cet`); the argument
   says whether shadow-stack compatibility is declared too. -/
   cetNote : Bool → List String
@@ -222,6 +236,18 @@ inductive Item (A : Arch) where
   /-- `.loc file line column`: the following instructions come from this source line. -/
   | loc (file line column : Nat)
   | cfi (c : CfiDirective)
+  /-- A free-form comment or annotation, printed as an assembler comment on a line of its own
+  (`# text` on x86-64). It occupies no bytes and means nothing: every check, the layout, the
+  object writer and the peephole pass ignore it, except that its text must be one line of
+  printable characters (`commentOk`), so that it cannot end the comment early. -/
+  | comment (text : String)
+
+/-- The text of a comment item is one line of printable characters: no ASCII control character
+(below `0x20`, which includes the line feed and carriage return, nor `0x7f`). The printer writes
+it after the architecture's comment prefix, which runs to the end of the line, so nothing in it
+is read as assembly. -/
+def commentOk (text : String) : Bool :=
+  text.toList.all fun c => 0x20 ≤ c.toNat && c.toNat != 0x7f
 
 /-- A section and its items, in order. A program may contain the same section several times;
 the printer emits them in order, and they concatenate as in GNU `as`. -/

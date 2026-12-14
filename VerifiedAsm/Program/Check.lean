@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import VerifiedAsm.Program.Names
+public import VerifiedAsm.Program.Cfi
 public import Std.Data.HashMap.Basic
 
 /-!
@@ -26,11 +27,11 @@ code-model rules are separate checks (milestones 3 and 4).
   added); every occurrence of a custom name has the same flags; flags are consistent (`merge`
   exactly when `entsize > 0`, `entsize < 2 ^ 31`, `strings` only with `merge`, `merge` not with
   `exec`, `nobits` neither with `exec` nor `merge`).
-* **Mergeable sections.** They contain only bytes, zero fill, labels and alignments dividing
+* **Mergeable sections.** They contain only bytes, zero fill, labels, comments and alignments dividing
   the entry size; each fragment's contents, counting alignment padding, are a whole number of
   entries; labels are at entry boundaries; in string sections (`strings`), a non-empty fragment
   ends with a zero entry.
-* **Items.** `@nobits` sections contain only zero fill, alignment and labels. Instructions, `.loc`
+* **Items.** `@nobits` sections contain only zero fill, alignment, labels and comments. Instructions, `.loc`
   and CFI appear only in code (`exec`) sections, and `.loc` only in allocated ones, as does the
   next instruction after a `.loc` in program order (which `as` attaches it to); every `.loc`
   is followed by an instruction before the next `.loc`. `.loc` names
@@ -41,7 +42,12 @@ code-model rules are separate checks (milestones 3 and 4).
   `.cfi_restore_state` follows a matching `.cfi_remember_state` of the same procedure; CFI
   register numbers are below `2 ^ 16` and offsets in `[-2 ^ 31, 2 ^ 31)`; `.cfi_offset` offsets
   and negative `.cfi_def_cfa`/`.cfi_def_cfa_offset` offsets are multiples of
-  `Arch.cfiOffsetAlign` (`as` factors them and rounds).
+  `Arch.cfiOffsetAlign` (`as` factors them and rounds). A relative directive
+  (`.cfi_adjust_cfa_offset`, `.cfi_rel_offset`) is also checked as the absolute one `as` writes
+  for it (`Cfi.resolve`, with the CFA offset tracked from `Arch.cfiInitialCfaOffset` at each
+  `.cfi_startproc` through `def_cfa`, `def_cfa_offset`, adjustments and remember/restore): the
+  resulting offset is in range, and aligned as above. A comment's text is one line of printable
+  characters (`commentOk`); comments may appear in any section.
 * **Instructions.** The architecture's printer renders them faithfully (`Arch.instrIssues` is
   empty); the names they refer to are plain (`Names.isPlain`), since Kraken's printer does not
   quote; both labels of a label difference `a - b` in an operand (`Arch.instrDiffs`) are
@@ -68,8 +74,8 @@ code-model rules are separate checks (milestones 3 and 4).
   symbols have default visibility and are defined here. A symbol defined at a label has exactly
   one such label; its type matches its section (`function` in a code section, `tlsObject`
   exactly in TLS sections); its alignment, if any, is at most `2 ^ maxLog2Align` and is
-  established by an alignment item before the label, with only labels, `.loc`, CFI and other
-  alignment items in between; a size `bytes n` has `n < 2 ^ 64`, and a size `untilLabel e`
+  established by an alignment item before the label, with only labels, `.loc`, CFI, comments
+  and other alignment items in between; a size `bytes n` has `n < 2 ^ 64`, and a size `untilLabel e`
   names a label `e` defined later in the same section. A common symbol has no label, is not
   weak, has type `object`, a size below `2 ^ 64` (`2 ^ 63` if local: it is allocated), and an
   alignment that is a power of two of at
@@ -119,9 +125,13 @@ inductive ErrorKind where
   | cfiUnbalanced
   /-- `.cfi_restore_state` without a matching `.cfi_remember_state`. -/
   | cfiRestoreWithoutRemember
+  /-- A CFI offset out of range or not a multiple of `Arch.cfiOffsetAlign` where it must be: an
+  operand, or the offset the assembler computes for a relative directive (`Cfi.resolve`). -/
   | badCfiOffset (offset : Int)
   /-- A CFI register number of `2 ^ 16` or more. -/
   | badCfiRegister (reg : Nat)
+  /-- A comment whose text is not one line of printable characters (`commentOk`). -/
+  | badComment (text : String)
   /-- A `.zero` count of `2 ^ 63` or more, which `as` reads as negative. -/
   | zeroTooLarge (n : Nat)
   | alignTooLarge (log2 : Nat)
@@ -343,6 +353,7 @@ def mergeErrors (s : SectionName) (items : List (Item A)) : Bool := Id.run do
       if e % 2 ^ k != 0 then ok := false
       let pad := (2 ^ k - off % 2 ^ k) % 2 ^ k
       off := off + pad; zeros := zeros + pad
+    | .comment _ => pure ()
     | _ => ok := false
   if off % e != 0 then ok := false
   if s.flags.strings && off > 0 && zeros < e then ok := false
@@ -359,7 +370,7 @@ def sectionBounds (p : Program A) : Std.HashMap String Nat :=
       | .kraken (.label _) => 0
       | .zero n => n
       | .align k => if k ≤ maxLog2Align then 2 ^ k - 1 else 0  -- else `alignTooLarge`
-      | .loc .. | .cfi _ => 0
+      | .loc .. | .cfi _ | .comment _ => 0
     m.insert s.name.name (m.getD s.name.name 0 + n)
 
 /-- Errors of individual items, other than words and references. -/
@@ -370,14 +381,16 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
     let nobits := s.name.isNobits
     if s.name.flags.merge && !mergeErrors s.name s.items then
       errs := errs.push ⟨.section si, .mergeContents s.name.name⟩
-    -- The open `.cfi_startproc`, if any, and the depth of remembered CFI states.
+    -- The open `.cfi_startproc`, if any, the depth of remembered CFI states, and the CFA
+    -- offset the assembler tracks (`Cfi.State`).
     let mut open_ : Option Nat := none
     let mut depth := 0
+    let mut cfa : Cfi.State := { cfa := A.cfiInitialCfaOffset }
     for (it, ii) in s.items.zipIdx do
       let pos := Pos.item si ii
       if nobits then
         match it with
-        | .zero _ | .align _ | .kraken (.label _) => pure ()
+        | .zero _ | .align _ | .kraken (.label _) | .comment _ => pure ()
         | _ => errs := errs.push ⟨pos, .itemInNobits⟩
       match it with
       | .kraken (.instr i) =>
@@ -395,7 +408,8 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
           | .defCfa r o => ([r], [o], [o])
           | .defCfaRegister r | .restore r => ([r], [], [])
           | .defCfaOffset o => ([], [o], [o])
-          | .offset r o => ([r], [o], [])
+          | .offset r o | .relOffset r o => ([r], [o], [])
+          | .adjustCfaOffset d => ([], [d], [])
           | _ => ([], [], [])
         for r in regs do
           if r ≥ 2 ^ 16 then errs := errs.push ⟨pos, .badCfiRegister r⟩
@@ -405,8 +419,20 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
         for o in negAligned do
           if o < 0 && o % (A.cfiOffsetAlign : Int) != 0 then
             errs := errs.push ⟨pos, .badCfiOffset o⟩
+        -- A relative directive: the absolute one the assembler writes for it must pass the
+        -- checks of its kind too.
+        if open_.isSome && c.isRelative then
+          match Cfi.resolve cfa.cfa c with
+          | .defCfaOffset o =>
+            if o < -2 ^ 31 || o ≥ 2 ^ 31 || (o < 0 && o % (A.cfiOffsetAlign : Int) != 0) then
+              errs := errs.push ⟨pos, .badCfiOffset o⟩
+          | .offset _ o =>
+            if o < -2 ^ 31 || o ≥ 2 ^ 31 || o % (A.cfiOffsetAlign : Int) != 0 then
+              errs := errs.push ⟨pos, .badCfiOffset o⟩
+          | _ => pure ()
         match c, open_ with
-        | .startproc, none => open_ := some ii; depth := 0
+        | .startproc, none =>
+          open_ := some ii; depth := 0; cfa := { cfa := A.cfiInitialCfaOffset }
         | .startproc, some _ => errs := errs.push ⟨pos, .cfiUnbalanced⟩
         | .endproc, some _ => open_ := none
         | _, none => errs := errs.push ⟨pos, .cfiUnbalanced⟩
@@ -417,6 +443,8 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
         | .offset _ o, some _ =>
           if o % (A.cfiOffsetAlign : Int) != 0 then errs := errs.push ⟨pos, .badCfiOffset o⟩
         | _, some _ => pure ()
+        if open_.isSome then cfa := Cfi.step cfa c
+      | .comment t => if !commentOk t then errs := errs.push ⟨pos, .badComment t⟩
       | _ => pure ()
     if let some ii := open_ then errs := errs.push ⟨.item si ii, .cfiUnbalanced⟩
   return errs.toList
@@ -434,7 +462,7 @@ def labelDefs (p : Program A) : Std.HashMap String LabelDef × List CheckError :
     if fragHere != frag then align := 0; frag := fragHere
     match it with
     | .align j => align := max align j
-    | .kraken (.label _) | .loc .. | .cfi _ | .zero 0 => pure ()
+    | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .zero 0 => pure ()
     | _ => align := 0
     if let .kraken (.label l) := it then
       if !validName l then errs := errs.push ⟨pos, .invalidLabelName l⟩

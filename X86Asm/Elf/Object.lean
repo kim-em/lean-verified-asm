@@ -337,7 +337,7 @@ def shape (a : Asm) (si : Nat) (it : Item) : Except String Shape := do
       match encodeAs i (fixedBranchSize i) with
       | .ok f => return .fixed f.size
       | .error e => throw (cannotEncode i e)
-  | .kraken (.label _) | .loc .. | .cfi _ => return .fixed 0
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ => return .fixed 0
   | .kraken (.byteArray b) => return .fixed b.size
   | .kraken (.word n _) => return .fixed n
   | .zero n => return .fixed n
@@ -704,6 +704,8 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
           else buf := buf.pushN (padding o kk)
       -- `as` ignores a `.loc` at line 0 (no row, no state change).
       | .loc f l c => if l != 0 then locs := locs.push (f, l, c)
+      -- A comment is only text: nothing in the object.
+      | .comment _ => pure ()
       | .cfi .startproc => fde := some (o, [], none)
       | .cfi .endproc =>
         match fde with
@@ -752,6 +754,10 @@ def usesGot : Item → Bool
       (X86.constMods c).any (·.1 != .plt)
   | .kraken (.word _ e) => (X86.constMods e).any (·.1 != .plt)
   | _ => false
+
+/-- The CIE's CFA offset, from which `.eh_frame` resolves the relative CFI directives, is the
+one the checker resolves them from. -/
+theorem initialCfaOffset_eq : initialCfaOffset = x86_64.cfiInitialCfaOffset := rfl
 
 /-- **The object writer** (see the module documentation). -/
 def _root_.X86Asm.Program.encodeObject (p : Program) (opts : ObjOptions := {}) :

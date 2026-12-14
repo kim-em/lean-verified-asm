@@ -31,6 +31,40 @@
 
 ## Available
 
+- **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
+  13.3):
+  - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,
+    `.cfi_rel_offset`), measured from the CFA offset `as` tracks (GNU `as` manual, "CFI
+    directives"; observed of 2.46 as a black box, through remember/restore and the CIE choice).
+    `VerifiedAsm.Cfi` resolves them to `defCfaOffset`/`offset` (`Cfi.resolve`, from the new
+    `Arch.cfiInitialCfaOffset`, 8 on x86-64); the checker checks the resolved forms too
+    (`badCfiOffset` with the resolved offset), and `.eh_frame` resolves before choosing CIEs
+    (`Elf.Fde.resolve`), byte-identical to `as` 2.46. Theorems: `Cfi.step_resolve`,
+    `resolveAll_resolveAll`, `resolveAll_of_absolute` (no change without relative directives),
+    `resolveFrom_absolute`, `resolveOps_eq`, `length_resolveOps`, `resolve_relative`,
+    `step_relative`, `resolveFrom_relativeFrom`; `Elf.initialCfaOffset_eq`. `decItem_enc`,
+    `decCfi_enc` and `fromJson_toJson` cover the new constructors unchanged.
+  - **`Item.comment text`**, in the core, printed as a tab, the new `Arch.commentPrefix` (`#`
+    on x86-64; `//` for the toy, as AArch64 GAS) and the text. Zero size
+    (`Item.zeroSize_comment`), transparent to every check, size bound and the hardening scan,
+    ignored by the object writer, kept in place by the peephole pass like `.loc`. The checker
+    refuses a text with an ASCII control character or DEL (`commentOk`, `badComment`), so it
+    is one line (`Print.item_comment`). JSON `{"comment": "text"}` (the decoder takes any
+    string), `{"cfi": {"op": "adjustCfaOffset" | "relOffset", …}}`; schema updated.
+  - **Tests:** unit tests (printer, checker, resolution, `.eh_frame` of the relative forms
+    equal to `as`'s bytes, toy architecture); fixtures `valid/cfi_comment.json` (two cases,
+    linked and run under PIE) and five invalid ones (comment injections with `\n`, `\r`, NUL;
+    unaligned resolved offsets); the frames harness gives every function a comment and the
+    odd-numbered ones relative CFI (`relativeCfi`): unwinding, `check_cfi.py` and the direct
+    object comparison pass (seeds 1 and 2, plain and `--peephole`).
+  - **Golden corpus:** against `4cf4749` (same stage), the only changed files are the two
+    `frames.s` (705 `.cfi_def_cfa_offset` and 492 `.cfi_offset` lines in relative form, and
+    325 comment lines; their `as` and direct objects are byte-identical to before) and the new
+    fixture cases' outputs; the CLI's stderr only gains the new cases' runs and one
+    `badComment` line in json-gen's `all-instrs` (its coverage program has the new items).
+  - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
+    errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
+
 - **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
   milestone-13 plan, on top of 13.2):
   - **Moved to `VerifiedAsm`:** `VerifiedAsm.Program.CodeModel` (`RefKind`, `TlsModel`,

@@ -6892,7 +6892,9 @@
             "offset",
             "restore",
             "rememberState",
-            "restoreState"
+            "restoreState",
+            "adjustCfaOffset",
+            "relOffset"
           ]
         }
       },
@@ -7131,6 +7133,64 @@
             ],
             "additionalProperties": false
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "adjustCfaOffset"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "adjustCfaOffset"
+              },
+              "offset": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "op",
+              "offset"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "relOffset"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "relOffset"
+              },
+              "reg": {
+                "$ref": "#/$defs/nat"
+              },
+              "offset": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "op",
+              "reg",
+              "offset"
+            ],
+            "additionalProperties": false
+          }
         }
       ]
     },
@@ -7264,6 +7324,19 @@
           },
           "required": [
             "cfi"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "comment": {
+              "description": "A comment, printed as an assembler comment line; the checker refuses text with a control character (a line break, among others).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "comment"
           ],
           "additionalProperties": false
         },

@@ -12,14 +12,15 @@ public import X86Asm.Program.X86
 
 `optimiseProgram cfg p` runs the pass (`Peephole.optimise`) on every **chunk** of every code
 region, unless the analysis refuses the program (see "Regions, references and refusals" below):
-a maximal run of Kraken directives, `.loc` and `.cfi` items. `.align` items end chunks (their
+a maximal run of Kraken directives, `.loc`, `.cfi` and comment items. `.align` items end chunks (their
 bytes are not Kraken directives), and so do the ends of regions.
 Each chunk is a Kraken program of its own (`chunkProgram`): a jump to a label outside it is a
 stop, and its end is an exit where every flag is observed, so `Peephole.refines` applies to it as
 it stands.
 
-`.loc` and `.cfi` items are not Kraken directives. They stay where they are: no window contains
-one (the planner is told so through `noJoin`, and `reassemble` refuses a plan that would), and
+`.loc`, `.cfi` and comment items are not Kraken directives. They stay where they are: no window
+contains one (a comment annotates the instructions around it, so a rewrite never moves an
+instruction across it either) (the planner is told so through `noJoin`, and `reassemble` refuses a plan that would), and
 they are put back before the directive they preceded (a deleted window's ones before the next
 directive). A `.cfi` item describes the frame at its address; since a window starts and ends at
 the same frame state as its replacement (they agree on every register at their boundaries) and
@@ -277,7 +278,7 @@ def fallsOut (referenced : Std.HashSet Label) (fall : Bool) (items : List Item) 
     | .kraken (.byteArray b) => f || b.size != 0
     | .kraken (.word n _) => f || n != 0
     | .zero n => f || n != 0
-    | .align _ | .loc .. | .cfi _ => f
+    | .align _ | .loc .. | .cfi _ | .comment _ => f
 
 /-- The regions of every section (`none` for a data section), numbered in program order.
 Whether execution can fall into a region is carried from one entry of a section to the next of
@@ -446,7 +447,7 @@ def itemRange : Item → Int × Int
   | .kraken (.byteArray b) => (b.size, b.size)
   | .kraken (.word n _) => (n, n)
   | .kraken (.instr _) => (1, 15)
-  | .kraken (.label _) | .loc .. | .cfi _ => (0, 0)
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ => (0, 0)
   | .zero n => (n, n)
   | .align k => (0, 2 ^ k - 1)
 

@@ -1055,6 +1055,8 @@ where
     | .zero n =>
       if n == 0 then sc
       else if !sc.live then forget sc else reached sc "executes zero bytes"
+    -- A comment is only text: the scan goes on as if it were not there.
+    | .comment _ => sc
     | _ => { sc with recent := [] }
 
 /-- The final pass over one code section: passes until the jumps' states are stable, or an

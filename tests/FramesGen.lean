@@ -57,6 +57,11 @@ caller's outgoing arguments, so the release restores an unknown depth: those mus
 and `Hardening.protectorIssues` must be empty exactly for the protected ones; it exits with
 status 1 otherwise.
 
+Each function starts (after its alignment) with a comment item holding its description, and
+the odd-numbered ones have their CFI in relative form (`relativeCfi`: `.cfi_adjust_cfa_offset`
+and `.cfi_rel_offset`), so the harness's unwinding, `check_cfi.py`'s row check and the
+comparison of `as`'s object with the direct one (`.eh_frame` byte for byte) cover both.
+
 Failures are recorded by `orb`-ing into the C byte `frames_bad`. The functions are put in one
 `X86Asm.Program` (a `.text` section, the functions as global symbols, the driver's globals and
 helpers and `__stack_chk_fail` as undefined ones), which must pass `Program.check`, and are
@@ -512,8 +517,27 @@ def splitFunctions (names : List String) (items : List Item) : List (List Item) 
       | _, _ => go names (cur.push it) out rest
   go names #[] #[] items
 
+/-- The CFI of `items` in relative form (`Cfi.relative`: `.cfi_adjust_cfa_offset` for
+`.cfi_def_cfa_offset`, `.cfi_rel_offset` for `.cfi_offset`), tracking the CFA offset as `as`
+does from each `.cfi_startproc`. `as` writes the same `.eh_frame` for it (`Cfi.resolveFrom_relativeFrom`). -/
+def relativeCfi (items : List Item) : List Item :=
+  let init : Cfi.State := { cfa := x86_64.cfiInitialCfaOffset }
+  (items.foldl (init := (init, (#[] : Array Item))) fun (st, out) it =>
+    match it with
+    | .cfi .startproc => (init, out.push it)
+    | .cfi d => (Cfi.step st d, out.push (.cfi (Cfi.relative st.cfa d)))
+    | it => (st, out.push it)).2.toList
+
+/-- Function `id`: a comment with its description after its alignment (a comment must leave the
+symbol's alignment, the hardening checks, the peephole pass and the object unchanged), and for
+odd `id` its CFI in relative form (`relativeCfi`). -/
 def emitFunction (c : Case) (id : Nat) : List Item × Symbol × Checks :=
-  functionItems c.cfg s!"gen_f{id}" (body c id) { endbr := c.endbr }
+  let (items, sym, chk) := functionItems c.cfg s!"gen_f{id}" (body c id) { endbr := c.endbr }
+  let items := match items with
+    -- `repr` breaks long lists over lines, which a comment may not contain (`commentOk`).
+    | a :: rest => a :: Item.comment s!"gen_f{id}: {(describe c).replace "\n" ""}" :: rest
+    | [] => []
+  (if id % 2 == 1 then relativeCfi items else items, sym, chk)
 
 /-- `gen_ovf{k}`: a dynamic frame whose allocation request is oversized, so `dynAlloc` must
 trap before moving `%rsp` (the driver checks `%rsp` at the trap equals `frames_sp`).
