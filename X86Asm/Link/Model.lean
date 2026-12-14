@@ -152,14 +152,18 @@ def tlsAddr (l : Label) : Option Int64 := do
 /-- A name that may bind outside the link unit: indirect (`pre`), and not `inUnit`. -/
 def remote (l : Label) : Bool := M.pre l && !M.inUnit l
 
-/-- Well-formedness: what the ELF rules guarantee of any link and load. -/
+/-- Well-formedness: what the ELF rules guarantee of any link and load, and, for `inUnit`
+names, two assumptions about the loader and the other modules (`sel_inUnit`, `lookup`). -/
 structure Wf : Prop where
   /-- A direct name selects the link unit's own definition (and nothing if the unit lacks
   one), with its TLS module and offsets. -/
   sel_local : ∀ l, M.pre l = false → M.sel l = M.localDef l
-  /-- An `inUnit` name selects the unit's definition: `ld` resolved it statically, and the
-  loader resolves every lookup of it, the shared libraries' GOT entries included, to that
-  definition, which comes first in the lookup scope (for a copy: psABI, `R_X86_64_COPY`). -/
+  /-- **Assumption** about the loader's lookup scopes (not an ELF guarantee): an `inUnit` name
+  selects the unit's definition. `ld` resolved it statically, and the loader resolves every
+  lookup of it, the shared libraries' GOT entries included, to that definition, which comes
+  first in the usual lookup scope (for a copy: psABI, `R_X86_64_COPY`). `RTLD_DEEPBIND`, or any
+  scope where the executable does not come first, breaks it (`docs/ASM.md`, *Copy
+  relocations*). -/
   sel_inUnit : ∀ l, M.inUnit l = true → M.sel l = M.localDef l
   /-- **Assumption** (not an ELF guarantee): no module binds a preemptible `inUnit` name
   locally, so that `sel` describes every module's references (see the module documentation;

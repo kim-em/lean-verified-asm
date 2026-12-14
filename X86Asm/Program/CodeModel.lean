@@ -594,8 +594,11 @@ def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false
   -- Copy relocations: the names some reference forces into the executable (`forcesCopy`), and
   -- those reached through a branch or `@PLT`, for which `ld` makes a canonical PLT entry
   -- instead of a copy, which the direct references would then reach.
-  let (forced, viaPlt) := p.sections.foldl
-    (init := (({} : Std.HashSet String), ({} : Std.HashSet String)))
+  -- Only with `assumeCopy` under `nonPic`: otherwise no symbol is copyable here, and the scan
+  -- is skipped.
+  let scan := assumeCopy && cm == .nonPic
+  let (forced, viaPlt) := if !scan then (({} : Std.HashSet String), ({} : Std.HashSet String))
+    else p.sections.foldl (init := (({} : Std.HashSet String), ({} : Std.HashSet String)))
     fun acc s => s.items.foldl (init := acc) fun acc it =>
       (itemRefs it).foldl (init := acc) fun (f, q) r =>
         (if Check.forcesCopy s.name r then f.insert r.sym else f,

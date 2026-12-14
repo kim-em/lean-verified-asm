@@ -628,51 +628,84 @@ relocation). `ld` relaxes `call *s@GOTPCREL(%rip)` to a direct call when `s` bin
 `Program.relocErrors` and `Program.checkLink`; off by default). The always-sound way to reach
 extern data, under `nonPic` too, is through the GOT: `movq stdout@GOTPCREL(%rip), %rax` (what
 the emitters produce, `CodeModel.dataAddr`), which `ld` relaxes when the name binds locally and
-which needs nothing of the rest of the link. Without the flag the checker refuses every direct
-reference to a preemptible data object (`preemptibleDirect`), as before issue #39. The flag
+which needs nothing of the rest of the link. Without the flag the checker treats preemptible
+data objects as before issue #39: it refuses every direct reference to them
+(`preemptibleDirect`) except the absolute `.quad s` in an allocated, writable, non-TLS
+section, which stays a symbolic dynamic relocation (`R_X86_64_64`, applied by the loader). The flag
 exists to match GCC's `-no-pie` output. A `-fno-pic` C compiler refers to extern data directly:
 `movq stdout(%rip), %rdi` or `movq $stdout, %rax` for `fprintf(stdout, …)`, and likewise for a
 common symbol. In a non-PIC executable `ld` resolves such a reference by giving the executable a
 copy of the object: it allocates it in the executable (in `.bss`, or, for an object in a
 library's read-only data, such as a `const long`, in `.data.rel.ro`) and emits `R_X86_64_COPY`,
-which the loader applies by copying the shared library's initial contents (psABI). The
-executable comes first in the lookup scope, so every reference, the libraries' GOT entries
-included, then binds to the copy (unless a library binds its own references locally, as with
-`-Bsymbolic`: the link model assumes not, `Wf.lookup` below). Copying does not make a read-only
+which the loader applies by copying the shared library's initial contents (psABI). In the
+usual lookup scope the executable comes first, so every reference that looks the name up, the
+libraries' GOT entries included, then binds to the copy. Copying does not make a read-only
 object writable: with RELRO (`-z relro`, GCC's default) the loader makes `.data.rel.ro`
 read-only after relocation, so a store through a direct reference to a copied `const` object
 faults, as a store to it in its library would. The stores the checker accepts are only as valid
 as the object's own writability. A common symbol that no library defines is the executable's own allocation.
 Whether `ld` makes the copy, and whether every module then sees it, is a property of the
-whole link, which no checker of one object can establish. **The contract of the flag**: every
-reference it lets through relies on all of the following, which the user (or the compiler
-driving this library) must guarantee for the final link:
+whole link and of the loader, which no checker of one object can establish.
 
-1. **Retention.** A copy-forcing reference (below) to the name is in the executable: no
-   `--gc-sections` removes it, for example because it is in a retained section. Otherwise the
-   references it licensed stay dynamic: with `--gc-sections` dropping the section of the forcing
-   `leaq`, a `.long s - .` in `.data` becomes a dynamic `R_X86_64_PC32`, and the loader reports
-   "Symbol `s' causes overflow in R_X86_64_PC32 relocation".
-2. **No canonical PLT.** No object of the executable has a PLT or branch reference to the name
-   (`call s`, `call s@PLT`, `jmp s`): otherwise `ld` gives it a canonical PLT entry instead of a
-   copy, and `leaq s(%rip)` yields the PLT entry's address (a load reads its code). The checker
-   sees only this object's references (`viaPlt` below).
-3. **One lookup identity.** Every module's references to the name go through ordinary symbol
-   lookup of the same exported symbol: no library binds it locally (`-Bsymbolic`,
-   `--dynamic-list`, protected visibility; `Wf.lookup`), and no symbol-version split: with a
-   library exporting `s@V1` and `s@@V2`, the copy is of `s@@V2`, while a client library built
-   against the old version binds to the library's `s@V1`, another object.
-4. **Accurate size.** The providing library's definition has an accurate, nonzero `st_size`
-   covering the bytes accessed: for an object with `st_size` 0 `ld` makes no `R_X86_64_COPY`,
-   allocates nothing to copy into, and the executable's references see zeros instead of the
-   library's contents.
+**The contract of the flag: actual resolution.** Every direct reference the flag admits must
+resolve, in the final link and at load time, to a single definition local to the executable
+(its copy of the object, or a definition linked into it statically), and every module's
+lookup of the name must reach that same definition. The user (or the compiler driving this
+library) guarantees this for the final link; the checker only narrows which references it
+admits (below). Known ways to defeat it, as examples, not an exhaustive list:
 
-The link oracle shows `ld`'s behaviour for each of these four counterexamples
-(`LinkSample.outsideContract`; reported, not checked). The theorems' side of the contract is
-the premise `hunit` of `Program.relocs_ok` (`M.inUnit`: the name is bound to a definition in
-the final executable), together with `Wf.sel_inUnit` and `Wf.lookup`: `hunit` is exactly this
-whole-link premise, and the checker cannot discharge it. Without the flag `hunit` is vacuous
-(it is conditional on `assumeCopy`).
+* **output-section placement**: the forcing rule assumes the input section's read-only flags
+  reach the output; a linker script that puts `.rodata` into a writable output section can
+  make `ld` keep dynamic relocations instead of copying (not exercised by the oracle);
+* **`-z nocopyreloc`**: `ld` makes no copies. Observed with GNU `ld` 2.46: a `leaq s(%rip)`
+  fails to link ("can not be used when making a PDE object"), but without `-z text` a
+  `.quad s` in `.rodata` and a `.long s - .` in `.data` link as dynamic relocations (with
+  `DT_TEXTREL`), and the loader reports the `R_X86_64_PC32` overflow;
+* **`--gc-sections`**: the copy-forcing reference can be dropped while a reference it licensed
+  survives. With the section of the forcing `leaq` dropped, a `.long s - .` in `.data` becomes
+  a dynamic `R_X86_64_PC32`, and the loader reports "Symbol `s' causes overflow in
+  R_X86_64_PC32 relocation";
+* **canonical PLT entries**: a PLT or branch reference to the name from any object of the
+  executable (`call s`, `call s@PLT`, `jmp s`) makes `ld` give it a canonical PLT entry instead
+  of a copy, and `leaq s(%rip)` yields the PLT entry's address (a load reads its code). The
+  checker sees only this object's references (`viaPlt` below);
+* **symbol versions**: with a library exporting `s@V1` and `s@@V2`, the copy is of `s@@V2`,
+  while a client library built against the old version binds to the library's `s@V1`, another
+  object;
+* **`-Bsymbolic`, `--dynamic-list` or protected binding**: a library binds its own references
+  locally and misses the copy (`Wf.lookup`);
+* **`RTLD_DEEPBIND`, or lookup scopes where the executable does not come first** (for example
+  a library loaded with `dlopen` and `RTLD_DEEPBIND`): its lookups reach its own or another
+  library's definition;
+* **inaccurate `st_size`**: the copy has the size the providing library's symbol records. With
+  `st_size` 0 nothing guarantees storage or initialised contents: `ld` makes no
+  `R_X86_64_COPY`, and may give the symbol an address shared with another copied object. In the
+  oracle's fixture (`size 0`) the executable's reference reads 0 instead of the library's
+  0x7777. A size smaller than the object leaves the rest uncopied.
+
+The link oracle shows `ld`'s behaviour for four of these (`LinkSample.outsideContract`:
+`--gc-sections`, another object's `@PLT`, versions, `st_size` 0; reported, not checked).
+
+**What the theorems use of the contract.** The model side of actual resolution is
+`LinkModel.inUnit` with `Wf.sel_inUnit` (an `inUnit` name selects the executable's definition)
+and `Wf.lookup` (no module binds it locally). **`Wf.sel_inUnit` and `Wf.lookup` are
+assumptions about the loader's lookup scopes and the other modules, not ELF guarantees**: they
+fail in the cases above. Theorem by theorem:
+
+* `Program.relocs_ok` and `Program.instr_relocs_ok` (range) use only `hunit`: with
+  `assumeCopy`, a fixup whose kind is `RelocKind.direct` (`R_X86_64_32`, `_32S`, `_PC32`,
+  `_PC64`, and the 8- and 16-bit kinds the checker never admits) against a copyable name needs
+  `M.inUnit` of that name, so that its binding is in the small-model window. For other kinds
+  `hunit` is vacuous: a `.quad s` in `.rodata` (`R_X86_64_64`, allowed for any symbol) uses no
+  part of the contract, although the checker counts it as copy-forcing; so is every fixup
+  without `assumeCopy`. The range theorem does not use `Wf` at all;
+* `dataAddr_copy_correct` and `dataLoad_copy_correct` (lowering) take `M.inUnit sym` and `Wf`,
+  and use `Wf.sel_inUnit` (through `Wf.bind_inUnit`): the direct sequences reach `bind sym`,
+  the executable's definition, the address other modules reach through the GOT if `Wf.lookup`
+  and the lookup scopes hold;
+* no theorem establishes that the copy is initialised, that it covers the bytes accessed (the
+  load theorem is about the 8 bytes at `bind sym`, whatever they hold), or that `ld` makes it
+  at all: that is the contract, which the checker cannot discharge.
 
 `Symbol.copyable cm s` (in `VerifiedAsm/Program/CodeModel.lean`) is exactly the symbols for
 which the checker may rely on this, with the flag: under `nonPic`, a preemptible symbol of type `object` that
@@ -1003,11 +1036,14 @@ theorems against it.
   instead of through symbol lookup (a shared library linked `-Bsymbolic` or with
   `--dynamic-list`, or defining the name protected). Defaults to `fun _ => false`.
 
-`LinkModel.Wf` holds of every link and load. A direct name selects the unit's own definition
+`LinkModel.Wf` holds of every link and load, except its two fields about `inUnit` names,
+`sel_inUnit` and `lookup`, which are assumptions about the loader's lookup scopes and the
+other modules (*Copy relocations* above). A direct name selects the unit's own definition
 (`sel_local`), so it binds to it (`Wf.bind_local`) and, if thread-local, is the unit's own
 object (`Wf.tlsAddr_local`). An `inUnit` name, although preemptible, selects the unit's definition
-(`sel_inUnit`: the loader resolves every lookup of it, the libraries' GOT entries included, to
-the executable's definition or copy, which comes first in the lookup scope, per the psABI), so
+(`sel_inUnit`, an assumption: the loader resolves every lookup of it, the libraries' GOT
+entries included, to the executable's definition or copy, which comes first in the usual
+lookup scope, per the psABI; not under `RTLD_DEEPBIND` or other scopes), so
 it binds to it (`Wf.bind_inUnit`; `Wf.bind_of_not_remote` for both). That this describes the
 *other modules'* references too is an assumption, `Wf.lookup`: no module binds a preemptible
 `inUnit` name locally (`localBound`). It is not an ELF guarantee: a library linked
