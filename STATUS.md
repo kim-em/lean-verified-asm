@@ -31,7 +31,9 @@
 - 13 (the architecture-neutral core `VerifiedAsm`, the instances `X86Asm` and `AArch64Asm`,
   `--target` and JSON format version 2, the per-architecture docs, the arm job's harness steps
   and the local gate's cross-toolchain and QEMU steps), except: 13.6 not done, deferred to
-  milestone 14 or 17 (see "Milestone 13" below)
+  milestone 17 (see "Milestone 13" below)
+- 14 (the three AArch64 feasibility theorems, #35, and the Kraken groundwork on the fork; see
+  "Milestone 14" below)
 
 ## Available
 
@@ -190,7 +192,7 @@
     name followed by quoted section names) and every Markdown link into a document resolves,
     in every tracked file but the human-owned PLAN.md, whose broken references it lists.
   - **13.6 (generic `Verified`, `seq` and `Clobbers` over a `Machine`): not done**, deferred to
-    milestone 14 or 17. The fragment framework (`X86Asm.Verified`, `FragmentSpec.seq`,
+    milestone 17. The fragment framework (`X86Asm.Verified`, `FragmentSpec.seq`,
     `Clobbers` over `Reg64`, `RegMm`, DF and the segment bases) stays x86-64's; making it
     generic belongs with the first AArch64 building blocks that need it.
 
@@ -336,29 +338,41 @@
   (the encoding oracle checks bytes only), and none used the removed definitions: nothing else
   changed, and the golden corpus is byte-identical to `main`'s.
 
-- **Milestone 14 (in progress): the AArch64 feasibility theorems** (branch `m14-feasibility`).
-  A new library `AArch64Asm` (a default target, built and audited like `X86Asm`), against
-  `Kraken.AArch64` at the fork's `integration` `46dc5a28c`; `AArch64Asm/Feasibility/`:
-  - `Frame.lean`: `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!;
-    sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16;
-    ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame
-    record at `x29`), `epilogue_spec` (to `AAPCS64.Ret`, `pc = ra`), `frame_correct` (any
-    label-closed body preserving `FrameInv` for the caller's state; `Q` may describe results in
-    memory, including through the exit `x8`), and `incFn_correct` for a body through `x19` and a local slot;
-  - `ConstPool.lean`: `adrp xN, .LC0; ldr xN, [xN, :lo12:.LC0]` (the pool after `b done; nop`)
-    loads the pool's 64 bits under the resolved layout, for every `xN` (`constLoad_correct`);
-    under the 4-byte layout from an 8-byte-aligned start the entry is 8-byte aligned
-    (`constLoad_LC0_aligned`), and that instance assembles, links and runs with the AArch64
-    binutils 2.46 and QEMU (without the `nop`, `ld` rejects the `LDST64_ABS_LO12_NC`);
-  - `JumpTable.lean`: `adr x1, .LJT; ldrsw x0, [x1, x0, lsl #2]; add x0, x1, x0; br x0` with
-    `.word .Lcase - .LJT` entries reaches the indexed case, at a 4-byte-aligned address under an
-    `InstrAligned` layout (`dispatch_correct`, `switch3_dispatch`), with the `adr` and entry
-    ranges stated on unbounded (non-wrapping) address offsets; the signed range of the
-    entries is the checker's or encoder's to enforce (GNU `as` does not);
-  - `Seq.lean`: the AArch64 copy of `X86Asm/Feasibility/Seq.lean`.
-  The statements mirror `X86Asm/Feasibility/`. Nothing needed was missing from Kraken; the
-  stepping workarounds and layout gaps are AArch64 feasibility gaps A1–A5 in `docs/KRAKEN.md`. The FP form of
-  the pool load (`ldr dN`) waits on milestone 18's SIMD/FP registers.
+- **Milestone 14: the AArch64 feasibility theorems and the Kraken groundwork** (PLAN.md,
+  milestone 14): done. The theorems landed in #35 (branch `m14-feasibility`); the Kraken
+  groundwork is on the fork (`docs/KRAKEN.md`), merged into `integration`, which this
+  repository pins at `e250fa0bb`:
+  - Kraken groundwork, branch `a64-groundwork` (merged at `99589b13f`): `brk`/`udf`
+    (`45b187238`), `TPIDR_EL0` and `mrs` (`be54949d1`), the BTI and PAC hints (`01d1b3a2e`),
+    the authenticated returns `retaa`/`retab` (`f7b6a5ab6`), stack arguments in the AAPCS64
+    contract (`604047588`), and QEMU tests of the register-offset and general-base writeback
+    addressing modes (`a6190360d`; the modes were already in Kraken's AST, parser, printer and
+    semantics); branch `a64-relocmods` (merged at `46dc5a28c`): the GOT and TLS relocation
+    operators (`efc0a13e7`). All on the fork; offering them upstream waits on the human.
+  - The theorems: a new library `AArch64Asm` (a default target, built and audited like
+    `X86Asm`, by `scripts/audit-all.sh` in both CI jobs), against `Kraken.AArch64` at the
+    fork's `integration` (`00992c82d` when #35 landed, `e250fa0bb` now);
+    `AArch64Asm/Feasibility/`:
+    - `Frame.lean`: `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!;
+      sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16;
+      ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame
+      record at `x29`), `epilogue_spec` (to `AAPCS64.Ret`, `pc = ra`), `frame_correct` (any
+      label-closed body preserving `FrameInv` for the caller's state; `Q` may describe results in
+      memory, including through the exit `x8`), and `incFn_correct` for a body through `x19` and a local slot;
+    - `ConstPool.lean`: `adrp xN, .LC0; ldr xN, [xN, :lo12:.LC0]` (the pool after `b done; nop`)
+      loads the pool's 64 bits under the resolved layout, for every `xN` (`constLoad_correct`);
+      under the 4-byte layout from an 8-byte-aligned start the entry is 8-byte aligned
+      (`constLoad_LC0_aligned`), and that instance assembles, links and runs with the AArch64
+      binutils 2.46 and QEMU (without the `nop`, `ld` rejects the `LDST64_ABS_LO12_NC`);
+    - `JumpTable.lean`: `adr x1, .LJT; ldrsw x0, [x1, x0, lsl #2]; add x0, x1, x0; br x0` with
+      `.word .Lcase - .LJT` entries reaches the indexed case, at a 4-byte-aligned address under an
+      `InstrAligned` layout (`dispatch_correct`, `switch3_dispatch`), with the `adr` and entry
+      ranges stated on unbounded (non-wrapping) address offsets; the signed range of the
+      entries is the checker's or encoder's to enforce (GNU `as` does not);
+    - `Seq.lean`: the AArch64 copy of `X86Asm/Feasibility/Seq.lean`.
+    The statements mirror `X86Asm/Feasibility/`. Nothing needed was missing from Kraken; the
+    stepping workarounds and layout gaps are AArch64 feasibility gaps A1–A5 in `docs/KRAKEN.md`. The FP form of
+    the pool load (`ldr dN`) waits on milestone 18's SIMD/FP registers.
 
 - **`fmin`/`fmax` and the unsigned conversions** (branch `fp-blocks`; issue #32, parts 1 and 2;
   `docs/ASM-x86_64.md`, "`fmin` and `fmax`" and "Unsigned integer conversions"): milestone 6's
@@ -1190,11 +1204,11 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 | The encoding oracle | `tests/encoding-oracle.sh` | 15 |
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | 15 (relocation kinds' codecs: 16, 20) |
 | A CLI backend (`--target=aarch64` exits 2) | `X86Asm.Driver` | 15 |
-| Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 14 or 17 |
+| Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
 | The link model (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; a core `LinkCore` | `X86Asm.Link` | 16 (TLS: 20) |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | 16, 19 |
-| Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 14, 17, 19 |
+| Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 17 |
 | Frames: `FrameConfig` (a `FrameConfig (Saved : Type)` once the AArch64 frame record and `d8`–`d15` saves are known), the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | 17 (FP saves: 18) |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | 17 (HFAs and FP arguments: 18) |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
@@ -1205,8 +1219,8 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 | The direct object's assembler (layout, relaxation, relocation targets, the `as` fill); mapping symbols; the line program checked against AArch64 `as` | `X86Asm.Elf.Object` | 22 |
 | Inline assembly (the AT&T parser, templates, the clobber check) | `X86Asm.InlineAsm`, `X86Asm.Att` | not assigned in PLAN.md (needs Kraken's AArch64 parser and milestone 15's checker) |
 
-Done for AArch64: the three feasibility theorems and the Kraken groundwork (milestone 14,
-in progress: `AArch64Asm/Feasibility/`, `docs/KRAKEN.md`); the generic ELF writer, exercised
+Done for AArch64: the three feasibility theorems and the Kraken groundwork (milestone 14:
+`AArch64Asm/Feasibility/`, `docs/KRAKEN.md`); the generic ELF writer, exercised
 on an AArch64 object (13.5); the arm CI job's architecture-neutral steps (13.1b), and its
 `AArch64: …` steps with the cross-toolchain and QEMU local gate (13.9,
 `docs/AARCH64-TOOLCHAIN.md`).
