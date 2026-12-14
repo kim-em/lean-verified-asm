@@ -8,7 +8,8 @@
 {"name": "mov-upper", "template": "MOVL %EAX, %ECX", "outputs": ["ecx"], "expect": "accept", "clobberOk": true},
 {"name": "tabs-in-operands", "template": "movl\t%eax,\t%ecx", "outputs": ["ecx"], "expect": "accept", "clobberOk": true},
 {"name": "mfence", "template": "mfence", "clobbers": ["memory"], "expect": "accept", "clobberOk": true},
-{"name": "lock-or-barrier", "template": "lock; orl $0, (%rsp)", "clobbers": ["memory", "cc"], "expect": "accept", "clobberOk": true},
+{"name": "lock-or-barrier", "template": "lock; orl $0, (%rsp)", "clobbers": ["memory", "cc", "redzone"], "expect": "accept", "clobberOk": true},
+{"name": "lock-or-barrier-no-redzone", "template": "lock; orl $0, (%rsp)", "clobbers": ["memory", "cc"], "expect": "accept", "clobberOk": false},
 {"name": "lock-or-barrier-nocc", "template": "lock orq $0, (%rsp)", "clobbers": ["memory"], "expect": "accept", "clobberOk": false},
 {"name": "xchg-mem", "template": "xchgl %eax, (%rdi)", "outputs": ["eax"], "clobbers": ["memory"], "expect": "accept", "clobberOk": true},
 {"name": "xchg-mem-swapped", "template": "xchgq (%rdx), %rax", "outputs": ["rax"], "clobbers": ["memory"], "expect": "accept", "clobberOk": true},
@@ -246,5 +247,16 @@
 {"name": "local-label-with-dollar", "template": ".Lfoo$bar: nop", "expect": "labelDefinition", "gas": true},
 {"name": "symbol-with-dollar", "template": "movq foo$bar(%rip), %rax", "outputs": ["rax"], "expect": "accept", "clobberOk": true},
 {"name": "clobber-redzone-derived", "template": "leaq -8(%rsp), %rax\n\tmovq %rbx, (%rax)", "outputs": ["rax"], "clobbers": ["memory"], "expect": "accept", "clobberOk": false},
-{"name": "clobber-redzone-derived-ok", "template": "leaq -8(%rsp), %rax\n\tmovq %rbx, (%rax)", "outputs": ["rax"], "clobbers": ["memory", "redzone"], "expect": "accept", "clobberOk": true}
+{"name": "clobber-redzone-derived-ok", "template": "leaq -8(%rsp), %rax\n\tmovq %rbx, (%rax)", "outputs": ["rax"], "clobbers": ["memory", "redzone"], "expect": "accept", "clobberOk": true},
+{"name": "fold-data16-standalone", "template": "data16; nop", "expect": "foldedPrefix", "gas": false},
+{"name": "fold-notrack-standalone", "template": "notrack; jmp *%rax", "expect": "accept", "clobberOk": true},
+{"name": "standalone-repe", "template": "repe; cmpsb", "expect": "unsupportedPrefix", "gas": true},
+{"name": "standalone-fs", "template": "fs; movl (%rax), %ecx", "expect": "unsupportedPrefix", "gas": true},
+{"name": "clobber-redzone-store-before-mention", "template": "movq %rbx, (%rax)\n\tmovq %rsp, %rcx", "outputs": ["rcx"], "clobbers": ["memory"], "expect": "accept", "clobberOk": false},
+{"name": "clobber-redzone-backward-jump", "template": "movq %rbx, (%rax)\n\tleaq -8(%rsp), %rax\n\tjmp .-8", "outputs": ["rax"], "clobbers": ["memory"], "expect": "accept", "clobberOk": false},
+{"name": "clobber-redzone-backward-jump-ok", "template": "movq %rbx, (%rax)\n\tleaq -8(%rsp), %rax\n\tjmp .-8", "outputs": ["rax"], "clobbers": ["memory", "redzone"], "expect": "accept", "clobberOk": true},
+{"name": "clobber-redzone-frame-pointer", "template": "movq %rax, -8(%rbp)", "clobbers": ["memory"], "expect": "accept", "clobberOk": false},
+{"name": "clobber-redzone-frame-pointer-ok", "template": "movq %rax, -8(%rbp)", "clobbers": ["memory", "redzone"], "expect": "accept", "clobberOk": true},
+{"name": "clobber-bts-stack-named", "template": "movq %rsp, %rax\n\tbtsq %rax, (%rdi)", "outputs": ["rax"], "clobbers": ["cc", "memory"], "expect": "accept", "clobberOk": false},
+{"name": "clobber-stos-frame-pointer", "template": "movq %rbp, %rdi\n\tstosb", "outputs": ["rdi"], "clobbers": ["memory"], "expect": "accept", "clobberOk": false}
 ]

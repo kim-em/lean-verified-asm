@@ -101,6 +101,18 @@ def parserTests : T Unit := do
   check "local label with $" (kindOf r == "labelDefinition") (kindOf r)
   let r ← parseT "addr32; movl symbol, %eax"
   check "standalone addr32" (kindOf r == "foldedPrefix") (kindOf r)
+  let r ← parseT "data16; nop"
+  check "standalone data16" (kindOf r == "foldedPrefix") (kindOf r)
+  let r ← parseT "notrack; jmp *%rax"
+  check "standalone notrack" (kindOf r == "ok 1") (kindOf r)
+  let r ← parseT "rep; stosb"
+  check "standalone rep" (kindOf r == "ok 1") (kindOf r)
+  let r ← parseT "repe; cmpsb"
+  check "standalone repe" (kindOf r == "unsupportedPrefix") (kindOf r)
+  let r ← parseT "rex64; nop"
+  check "standalone rex64" (kindOf r == "unsupportedPrefix" || kindOf r == "unknownMnemonic") (kindOf r)
+  let r ← parseT "fs; movl (%rax), %ecx"
+  check "standalone fs" (kindOf r == "unsupportedPrefix") (kindOf r)
   let r ← parseT "addr32 movl symbol, %eax"
   check "addr32 in the statement" (kindOf r == "ok 1") (kindOf r)
   let r ← parseT "addl $1_0, %eax"
@@ -248,6 +260,8 @@ def clobberTests : T Unit := do
   check "straddling the bottom" ((← rz "movq %rax, -132(%rsp)" []) == ["memory", "redzone"])
   check "straddling the top" ((← rz "movq %rax, -4(%rsp)" ["memory"]) == ["redzone"])
   check "above %rsp" ((← rz "movq %rax, 8(%rsp)" ["redzone"]) == ["memory"])
+  check "above %rsp, memory only" ((← rz "movq %rax, 8(%rsp)" ["memory"]) == ["redzone"])
+  check "lock or barrier" ((← rz "lock orl $0, (%rsp)" ["cc", "memory"]) == ["redzone"])
   check "32-bit %esp" ((← rz "movq %rax, -8(%esp)" ["redzone"]) == ["memory"])
   check "indexed from %rsp" ((← rz "movq %rax, -8(%rsp,%rcx,1)" []) == ["memory", "redzone"])
   check "through another register" ((← rz "movq %rax, -8(%rbp)" ["redzone"]) == ["memory"])
@@ -259,16 +273,32 @@ def clobberTests : T Unit := do
   check "derived through a copy" ((← rz "movq %rsp, %rcx; movq %rcx, %rdx; movq %rbx, 8(%rdx)"
     ["rcx", "rdx", "memory"]) == ["redzone"])
   check "derived, string store" ((← rz "movq %rsp, %rdi; stosb" ["rdi", "memory"]) == ["redzone"])
-  check "derived, %rip store" ((← rz "movq %rsp, %rcx; movq %rcx, foo(%rip)" ["rcx", "memory"]) == [])
+  check "derived, %rip store" ((← rz "movq %rsp, %rcx; movq %rcx, foo(%rip)" ["rcx", "memory"]) ==
+    ["redzone"])
+  -- The rule is for the whole block, whatever the order.
   check "store before the mention" ((← rz "movq %rbx, (%rax); movq %rsp, %rcx" ["rcx", "memory"]) ==
-    [])
+    ["redzone"])
+  check "backward jump" ((← rz "movq %rbx, (%rax); leaq -8(%rsp), %rax; jmp .-8" ["rax", "memory"]) ==
+    ["redzone"])
+  check "frame pointer" ((← rz "movq %rax, -8(%rbp)" ["memory"]) == ["redzone"])
+  check "frame pointer, 32-bit name" ((← rz "movl %ebp, %ecx; movq %rax, (%rcx)" ["rcx", "memory"]) ==
+    ["redzone"])
+  check "frame pointer, both" ((← rz "movq %rax, -8(%rbp)" ["memory", "redzone"]) == [])
+  check "no stack name" ((← rz "movq %rbx, (%rax); movq %rbx, (%rcx)" ["memory"]) == [])
+  check "bts absolute" ((← rz "btsq %rax, 0" ["cc", "memory"]) == [])
+  check "bts with a stack name" ((← rz "movq %rsp, %rax; btsq %rax, 0" ["rax", "cc", "memory"]) ==
+    ["redzone"])
+  check "string store with a stack name" ((← rz "movq %rbp, %rdi; stosb" ["rdi", "memory"]) ==
+    ["redzone"])
   -- Bit-string writes with a register index may write any word.
   check "bts register index" ((← rz "btsl %ecx, (%rdi)" ["cc"]) == ["memory"])
   check "bts register index from %rsp" ((← rz "btsq %rcx, -8(%rsp)" ["cc", "redzone"]) == ["memory"])
   check "bts immediate index" ((← rz "btsl $3, -8(%rsp)" ["cc", "redzone"]) == [])
   check "flags alias" (issues (← items! "addl %ecx, %eax") [.gpr .rax] ["flags"] == [])
   let i ← items! "pushq %rax; popq %rax"
-  check "push/pop" (issues i [.gpr .rax] ["memory", "rsp"] == [.stackPointer, .stackPointer])
+  check "push/pop" (issues i [.gpr .rax] ["memory", "rsp", "redzone"] == [.stackPointer, .stackPointer])
+  -- `push` writes below %rsp: refused, and its store needs "redzone" too.
+  check "push needs redzone" (issues i [.gpr .rax] ["memory"] |>.any (· matches .redzone _))
   let i ← items! "std; cld; jmp foo"
   check "std cld" (issues i [] [] == [])
   let i ← items! "std; jmp foo; cld"

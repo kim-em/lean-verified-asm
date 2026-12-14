@@ -44,17 +44,20 @@ and memory that changes must be in its write set.
 * a status-flag write needs `"cc"`;
 * a memory write needs `"memory"`, with one exception: an explicit store that lies wholly in
   the red zone `[%rsp-128, %rsp)`, written with 64-bit addressing as `d(%rsp)` with a literal
-  `d`, no index and no segment, needs `"redzone"` instead; one that straddles the red zone's
-  boundary needs both, and so does any other store addressed from `%rsp`. There is no
-  exemption for memory output operands (`=m`): a store to one needs `"memory"` too, which is
-  sound whatever the operand's size and however its address registers change in the block;
-  GCC users routinely declare `"memory"` for an asm that stores. A store through another
-  register, or an implicit one (`stos`, `movs`), needs `"redzone"` too once an earlier
-  instruction of the block mentions `%rsp` (`%esp`, `%sp`, `%spl`) in any operand
-  (`mentionsStackPointer`): from there on any register may hold an address derived from it
-  (`lea -8(%rsp), %rax; movq %rbx, (%rax)`), whatever instructions it passed through. Before
-  that, a store through a register is taken not to reach the red zone: the register holds the
-  compiler's operands, and the compiler's red-zone data is not addressable from C;
+  `d`, no index and no segment, needs only `"redzone"`. There is no exemption for memory output
+  operands (`=m`): a store to one needs `"memory"` too, which is sound whatever the operand's
+  size and however its address registers change in the block; GCC users routinely declare
+  `"memory"` for an asm that stores;
+* **the red-zone rule**, for the whole block and independent of instruction order: if any
+  instruction names the stack or frame pointer (`%rsp`, `%esp`, `%sp`, `%spl`, `%rbp`, `%ebp`,
+  `%bp` or `%bpl`) in any operand, or writes `%rsp` (`push`, `call`, …; refused anyway, below),
+  then every memory write of the block (explicit, implicit as for `stos` and `movs`, or a
+  bit-string write) needs `"redzone"` too (`namesStack`). Any register may then hold an
+  address computed from the stack pointer, whatever path (a backward branch included) it took;
+  `%rbp` may be a frame pointer equal to it. Without such a name, a store through a register
+  is taken not to reach the red zone: what the compiler passes in through the operands is
+  outside this check (an operand that points into the red zone is the compiler's choice, and
+  its red-zone data is not addressable from C);
 * `%rsp` is never written (GCC: the stack pointer must be the same after the `asm` as on entry,
   and may not be clobbered), so `push`, `pop`, `call`, `ret` and `leave` are refused;
 * the direction flag is clear at function boundaries (System V ABI, 3.2.1), and compiled code
@@ -347,32 +350,31 @@ instance : ToString ClobberCheckError where
 /-- The red zone's size below `%rsp` (System V AMD64 ABI, 3.2.2). -/
 def redZoneSize : Int := 128
 
-/-- Whether an instruction mentions the stack pointer in an operand (`%rsp`, `%esp`, `%sp` or
-`%spl`, as a register or in an address), read from its printing (`x86_64.printInstr`, lexed by
-`Att.lex`; an instruction whose printing does not lex counts as mentioning it). -/
-def mentionsStackPointer (i : Instr) : Bool :=
+/-- The stack and frame pointer registers, at every width (the red-zone rule). -/
+def stackRegNames : List String := ["rsp", "esp", "sp", "spl", "rbp", "ebp", "bp", "bpl"]
+
+/-- Whether an instruction names the stack or frame pointer in an operand (as a register or in
+an address), read from its printing (`x86_64.printInstr`, lexed by `Att.lex`; an instruction
+whose printing does not lex counts as naming it), or writes `%rsp`. -/
+def namesStack (i : Instr) : Bool :=
+  (effects i).gprs.contains .rsp ||
   match Att.lex (x86_64.printInstr i) with
   | .ok ts => ts.any fun
-    | (.reg r, _) => ["rsp", "esp", "sp", "spl"].contains r.toLower
+    | (.reg r, _) => stackRegNames.contains r.toLower
     | _ => false
   | .error _ => true
 
 /-- What a memory write needs (see the module documentation): `"memory"`, `"redzone"`, or
-both. `derived`: an earlier instruction of the block mentions the stack pointer, so a register
-may hold an address derived from it. -/
-def MemWrite.needs (derived : Bool) : MemWrite → Bool × Bool
+both. `stack`: the block names the stack or frame pointer (`namesStack`). -/
+def MemWrite.needs (stack : Bool) : MemWrite → Bool × Bool
   | .addr .W64 { base := some (.reg .rsp), idx := none, disp := .int64 d, seg := none } n =>
     let lo := d.toInt
-    let hi := lo + n
-    (lo < -redZoneSize || hi > 0, lo < 0 && hi > -redZoneSize)
-  | .addr _ a _ | .dynamic _ a _ =>
-    let viaReg := (match a.base with | some (.reg _) => true | _ => false) || a.idx.isSome
-    (true, a.base == some (.reg .rsp) || (a.idx.map (·.reg)) == some .rsp || (derived && viaReg))
-  | .implicit _ => (true, derived)
+    (lo < -redZoneSize || lo + n > 0, true)
+  | .addr .. | .dynamic .. | .implicit _ => (true, stack)
 
 /-- The issues of one instruction's write set. -/
 def effectIssues (e : Effects) (outputs : List Output) (cl : List Clobber)
-    (derived : Bool := false) : List ClobberIssue :=
+    (stack : Bool := false) : List ClobberIssue :=
   let gprOk (r : Reg64) := outputs.contains (.gpr r) || cl.contains (.gpr r)
   let vecOk (n : Nat) := outputs.contains (.vec n) || cl.contains (.vec n)
   (if e.gprs.contains .rsp then [.stackPointer] else []) ++
@@ -380,7 +382,7 @@ def effectIssues (e : Effects) (outputs : List Output) (cl : List Clobber)
   (e.vecs.eraseDups.filter (!vecOk ·)).map .vec ++
   (if e.flags && !cl.contains .cc then [.flags] else []) ++
   e.mems.flatMap fun m =>
-    let (mem, rz) := m.needs derived
+    let (mem, rz) := m.needs stack
     (if mem && !cl.contains .memory then [.memory m] else []) ++
       (if rz && !cl.contains .redzone then [.redzone m] else [])
 
@@ -394,13 +396,12 @@ def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List 
     | none => .error (.unknownClobber c)
   let mut errs : Array ClobberError := #[]
   let mut dfSet := false
-  let mut derived := false
+  let stack := items.any fun | .kraken (.instr i) => namesStack i | _ => false
   for h : k in [0:items.size] do
     match items[k] with
     | .kraken (.instr i) =>
       let e := effects i
-      for issue in effectIssues e outputs cl derived do errs := errs.push { index := k, issue }
-      if mentionsStackPointer i then derived := true
+      for issue in effectIssues e outputs cl stack do errs := errs.push { index := k, issue }
       if let some b := e.df then dfSet := b
       if e.branch && dfSet then errs := errs.push { index := k, issue := .directionFlagAtBranch }
     | _ => pure ()

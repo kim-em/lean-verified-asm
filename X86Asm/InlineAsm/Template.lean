@@ -41,7 +41,8 @@ prefix's byte before the next instruction's own prefixes, while on one line it o
 itself (`lock; incw (%rax)` is `f0 66 ff 00`, `lock incw (%rax)` is `66 f0 ff 00`), so a fold
 is kept only when the encoder's bytes for the folded instruction are the prefix bytes followed
 by those of the instruction alone, with the same relocations (`foldKeepsBytes`), and refused
-otherwise (`foldedPrefix`); a standalone `addr32` is always refused (see `prefixByte`). A
+otherwise (`foldedPrefix`); a standalone `data16` or `addr32` is always refused (see
+`prefixByte`). A
 template ending in prefixes is refused (`danglingPrefix`). Every other statement is one instruction, read by the
 AT&T parser `X86Asm.Att.parseInstr` (the printer's language and its relaxations; see there);
 its refusals keep their kinds and positions (`refusalOf`).
@@ -324,13 +325,14 @@ def checkParsed (fs : FeatureSet) (i : Instr) : Except Refusal Instr := do
     | .ok i' => if i' == i then return i else throw (.roundTrip printed)
     | .error _ => throw (.roundTrip printed)
 
-/-- The byte of a prefix word that may stand in its own statement. Not `addr32`: on its own it
-leaves `as` encoding the next instruction for 64-bit addresses and then prefixing `67`, which
-can change the relocation (`addr32; movl sym, %eax` is `67 8b 04 25` with `R_X86_64_32S`;
-GNU `as` 2.46, with a warning), so a standalone `addr32` is refused (`foldedPrefix`). -/
+/-- The byte of a prefix word that may stand in its own statement: those GNU `as` 2.46 takes
+there silently (black-box checked with `--fatal-warnings`). Not `data16` or `addr32`: `as`
+warns "stand-alone prefix" about both (and an `addr32` alone leaves it encoding the next
+instruction for 64-bit addresses and then prefixing `67`, which can change the relocation:
+`addr32; movl sym, %eax` is `67 8b 04 25` with `R_X86_64_32S`), so they are refused
+(`foldedPrefix`). -/
 def prefixByte : String → Option UInt8
-  | "lock" => some 0xF0 | "rep" => some 0xF3 | "data16" => some 0x66
-  | "notrack" => some 0x3E | _ => none
+  | "lock" => some 0xF0 | "rep" => some 0xF3 | "notrack" => some 0x3E | _ => none
 
 /-- Whether folding the standalone prefixes `pfx` into the instruction `i` keeps what `as`
 emits: their bytes, then the bytes and relocations of the instruction without them (`i0`), as
