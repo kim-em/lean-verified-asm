@@ -26,7 +26,29 @@ building block, so an AArch64 program cannot be checked, printed or written.
   alone and read back by `readelf` in CI (`tests/elf/toy.sh`, step "Generic ELF writer on
   AArch64", in both jobs).
 * **CI** builds and tests the architecture-neutral parts on `ubuntu-24.04-arm` too (the arm
-  job of `.github/workflows/ci.yml`).
+  job of `.github/workflows/ci.yml`), and runs its `AArch64: …` steps; see "Testing on
+  AArch64" below.
+
+## Testing on AArch64
+
+PLAN.md, *Testing*, runs every test natively on each architecture's runner. Until the AArch64
+harnesses exist (milestones 15–22), the arm job runs:
+
+* the architecture-neutral steps: the build, the unit tests, the audits, the layering check,
+  and the toy AArch64 object;
+* the x86-64 tests that need no x86-64 machine:
+  * `tests/cli-smoke.sh --no-native`: the CLI's exit codes, without the two checks that
+    disassemble x86-64 objects;
+  * `tests/json/run.py --no-native`: the schema and the decoder only;
+  * `tests/json/run.py --no-exec`: the `as` text path, with Ubuntu's x86-64 cross binutils,
+    without linking or running;
+* `tests/aarch64/toolchain.sh`: the AArch64 toolchain itself, on a hand-written program.
+
+The steps named `AArch64: …` also run in the local merge gate on x86-64, with the cross tools
+and QEMU user mode that `scripts/setup-aarch64-cross.sh` installs. The executables they run are
+prefixed with `${LXA_EXEC:-}`. **The hosted arm job, on real hardware with Ubuntu's tools,
+remains the authoritative check.** [`AARCH64-TOOLCHAIN.md`](AARCH64-TOOLCHAIN.md) gives the
+conventions such steps follow, the pinned toolchain and QEMU, and the local gate.
 
 ## The feasibility theorems (milestone 14)
 

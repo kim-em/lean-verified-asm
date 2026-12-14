@@ -1,0 +1,141 @@
+# AArch64 tests: the toolchain, natively and cross
+
+The `arm` job of `.github/workflows/ci.yml` runs on `ubuntu-24.04-arm`, real AArch64 hardware
+with Ubuntu's native GCC, binutils and glibc. **That job is the authoritative AArch64 check.**
+The steps of that job whose names start with `AArch64: ` can also run on an x86-64 machine,
+with cross tools and QEMU user mode. The local merge gate does this (PLAN.md, *Ground rules*).
+This file describes the conventions those steps follow and how to set up the cross tools.
+
+## Conventions for `AArch64: …` steps
+
+Every step named `AArch64: …` must pass in two settings: natively on the arm runner, and on
+x86-64 with the cross tools. To make that work, a step and the scripts it runs follow four rules.
+
+- **Use the tools' native names.** Call them as `gcc`, `as`, `ld`, `objdump`, `readelf`,
+  `objcopy`, `nm` and so on. Cross runs put a directory of wrappers with these names first on
+  PATH (`DIR/wrap` below). Don't call `aarch64-linux-gnu-gcc` directly. Don't rely on a
+  particular version, or on Ubuntu's defaults such as PIE: the cross GCC builds non-PIE
+  executables by default. If a test needs one of these behaviours, pass the flag for it
+  (`-pie`, `-static`).
+- **Prefix every AArch64 program a test runs with `${LXA_EXEC:-}`.** The variable is empty on
+  the runner. In cross runs it is the emulator command, `qemu-aarch64 -L $SYSROOT`. It holds
+  several words, so split it into an array rather than quoting it:
+  `read -r -a ex <<< "${LXA_EXEC:-}"; "${ex[@]}" ./prog`. A script that finds itself on a
+  machine other than aarch64 with `LXA_EXEC` unset must fail with a message.
+- **Lean programs run natively.** The CLI and the generators are built by Lake for the host
+  machine and never run under QEMU. In cross runs they are therefore the x86-64 build, which
+  the native gate has already tested. The AArch64 steps check what depends on the machine:
+  - the tools;
+  - the programs those tools build;
+  - whether the x86-64 tests can run without x86-64 tools.
+- **Don't rely on x86-64 tools.** On the arm runner `as` and `objdump` are AArch64 tools. So:
+  - `tests/json/run.py --no-native` and `tests/cli-smoke.sh --no-native` leave out everything
+    that assembles, disassembles, links or runs x86-64 code. Each mode prints what it left out.
+  - `tests/json/run.py --no-exec` keeps the `as` text path and leaves out only the linking and
+    running. It needs x86-64 binutils first on PATH under their native names. The step puts
+    `$LXA_X86_BIN` there: on the runner, links to Ubuntu's `binutils-x86-64-linux-gnu`; in the
+    local gate, the pinned binutils 2.46.
+
+## The steps (milestone 13)
+
+| Step | Script | What it checks |
+|---|---|---|
+| `AArch64: CLI exit codes` | `tests/cli-smoke.sh --no-native` | Every exit code of the CLI and of `inline-asm`, and that no output is written on failure. The two checks that disassemble the `--peephole` objects with x86-64 `objdump` are left out |
+| `AArch64: JSON schema and decoder` | `tests/json/run.py --no-native` | The schema against every fixture and generated program, and the CLI's exit code and stderr on every case. That no output is written on failure. That the source and the direct object are the same on every run. The exit code with `--decls-at-use`, and the exit 5 on write failures |
+| `AArch64: JSON text path with x86-64 binutils` | `tests/json/run.py --no-exec` | All of `run.py` except linking and running. Each source is assembled with x86-64 `as` and compared with the direct object, and the line-table, property-note and `.rodata` checks run |
+| `AArch64: toolchain` | `tests/aarch64/toolchain.sh` | The AArch64 tools preprocess, assemble (with `as --fatal-warnings` and with `gcc -c`, to the same bytes), link (default, `-pie`, `-static`) and run `tests/aarch64/toolchain.S`, a hand-written program. They must also give the expected relocations, mapping symbols, disassembly and unwind rows |
+
+The arm job's other steps either don't depend on the machine (build, unit tests, audits,
+headers, layering, the toy ELF writer) or only install tools.
+
+## Cross tools for an x86-64 machine
+
+Run `scripts/setup-aarch64-cross.sh DIR` on x86-64 Linux. It needs no root and no
+distribution cross packages, and installs the following into DIR:
+
+- **The Arm GNU Toolchain 15.2.Rel1**, x86_64-hosted, for `aarch64-none-linux-gnu`. It
+  contains GCC 15.2.1, binutils 2.45.1 and glibc 2.42, and the glibc sysroot is
+  `DIR/toolchain/aarch64-none-linux-gnu/libc`. The script downloads it from developer.arm.com,
+  which serves it from armkeil.blob.core.windows.net.
+  - `arm-gnu-toolchain-15.2.rel1-x86_64-aarch64-none-linux-gnu.tar.xz`
+  - sha256 `9a685b335bd709d683a8c782253c37e8c36c10e6924e59e39d4769b02132eb43`
+  - The script checks the tarball against this pin, and checks that the `.sha256asc` file Arm
+    publishes beside the tarball gives the same value.
+- **QEMU 11.1.4 user mode**, built from download.qemu.org's tarball with
+  `--target-list=aarch64-linux-user --disable-docs --disable-werror --disable-tools
+  --disable-download`, and
+  installed in `DIR/qemu`.
+  - `qemu-11.1.4.tar.xz`
+  - sha256 `2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458`
+  - QEMU publishes signatures but no checksum files. When `gpg` and `gpgv` are available, the
+    script also verifies the `.sig` with the release key
+    `CEACC9E15534EBABB82D3FA03353C9CEF108B584`. That is the key the QEMU download page names,
+    fetched from keys.openpgp.org, where that page links. The pinned sha256 was taken from the
+    tarball after its signature checked out.
+  - The build needs a host C compiler, make, Python 3.10 or later with `venv` and
+    `ensurepip` (the pinned setuptools needs 3.10), pkg-config, flex, bison and the glib-2.0
+    development files (2.66 or later). The script checks these before downloading anything.
+    It checks the host's `python3` only when it has to make `DIR/pyenv`; a recorded, working
+    environment is reused.
+  - With `--disable-download`, QEMU's configure fetches nothing. It installs the meson and
+    `qemu.qmp` wheels bundled in the tarball into its build directory. Their installation
+    needs setuptools and wheel, which a Python 3.12 install doesn't have. Without
+    `--disable-download`, configure fetches them from PyPI unpinned. So the script makes a
+    virtual environment, `DIR/pyenv`, from the host's `python3` and installs pinned PyPI
+    wheels into it, each checked against the sha256 PyPI publishes:
+    - `setuptools-84.2.1-py3-none-any.whl`, sha256
+      `ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2`;
+    - `wheel-0.48.0-py3-none-any.whl`, sha256
+      `3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab`.
+
+    No code from these wheels runs when they are installed. Configure is then run with
+    `--python=DIR/pyenv/bin/python3`.
+- **ninja 1.13.2**, only if PATH has no `ninja`. This is the official release binary
+  `ninja-linux.zip`, sha256 `5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6`,
+  which is the digest GitHub publishes for that release asset.
+
+DIR must not contain whitespace, since `LXA_EXEC` is split into words; the script refuses
+such a DIR. Each component (`toolchain`, `qemu`, `ninja`, `pyenv`) records the pins it was
+installed from in its own `.lxa-pins`. A rerun reuses a component only when that record
+matches the script's pins and the component's executable is present. It refuses a component
+whose record differs or is missing, or whose executable is gone, and asks for it to be deleted
+(the Python environment is simply remade). QEMU also records which ninja built it
+(`qemu/.lxa-build`), and `VERSIONS` reports that. `VERSIONS` is written
+from these records, and the smoke test runs on every run.
+
+The script unpacks each download into a new, empty directory. It runs nothing from an unpacked
+tree except the toolchain's binaries and QEMU's own `configure` and build. Finally it builds a
+static and a dynamic C program and runs each under QEMU.
+
+The script leaves these files in DIR:
+
+- `DIR/bin/aarch64-linux-gnu-*`: wrappers under the Debian names, and `DIR/bin/qemu-aarch64`.
+- `DIR/wrap/{gcc,cc,g++,cpp,as,ld,objdump,objcopy,readelf,nm,ar,strip}`: the same tools under
+  their native names.
+- `DIR/env.sh`, which sets `LXA_AARCH64_CROSS`, `SYSROOT` and `LXA_EXEC`.
+- `DIR/VERSIONS`.
+
+To run one step by hand:
+
+```sh
+. DIR/env.sh
+PATH=$LXA_AARCH64_CROSS/wrap:$LXA_AARCH64_CROSS/bin:$PATH tests/aarch64/toolchain.sh
+```
+
+**Differences from the runner.** The tools on `ubuntu-24.04-arm` are Ubuntu 24.04's: GCC 13,
+binutils 2.42, glibc 2.39, with PIE by default. The cross GCC is newer and builds non-PIE by
+default. The x86-64 binutils used for `--no-exec` are 2.42 on the runner and 2.46 in the local
+gate. A failure in one setting only is fixed forward like any red main.
+
+## The local gate
+
+`localci.sh` runs the x86-64 job natively. A separate script, `localci-arm.sh`, then runs the
+arm job's `AArch64: …` steps in ci.yml order, on the same commit, with:
+
+- `PATH=DIR/wrap:DIR/bin:$PATH`;
+- `LXA_EXEC="DIR/bin/qemu-aarch64 -L $SYSROOT"`;
+- `LXA_X86_BIN` set to the pinned binutils 2.46.
+
+`localci-arm.sh` skips the Lean-neutral steps: they already ran natively on that commit, which
+it checks when given `localci.sh`'s log. Its log states that the hosted arm job remains
+authoritative.
