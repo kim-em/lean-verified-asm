@@ -53,7 +53,7 @@ and `import X86Asm` (or individual modules, `X86Asm.Interface` and so on).
 
 ```bash
 lake exe lean-verified-asm input.json -o out.s [--pic|--pie] [--features=popcnt,lzcnt,bmi1,cx16,adx,bmi2] \
-    [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]
+    [--cet] [--stack-protector] [--peephole] [--emit=asm|obj] [--decls-at-use]
 ```
 
 The CLI is currently a stub: it validates its options and stops.

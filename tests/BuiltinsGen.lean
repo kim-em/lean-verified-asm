@@ -291,7 +291,7 @@ def Case.items (c : Case) (i : Nat) : List Item :=
     if c.cmp then [ins (.cmp (.reg (.low gprs[c.a]! .W64)) (.reg (.low gprs[c.b]! .W64)))]
     else []
   let frag := c.fragment i
-  [Item.align 4, Item.label name] ++ pre ++ frag.items ++ [ins .ret, Item.label s!".Lend_{i}"]
+  [Item.align 4 .explicit, Item.label name] ++ pre ++ frag.items ++ [ins .ret, Item.label s!".Lend_{i}"]
 
 def Case.symbol (_ : Case) (i : Nat) : Symbol :=
   { name := s!"bt_f{i}", type := .function,

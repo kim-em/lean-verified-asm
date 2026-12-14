@@ -64,6 +64,8 @@ rev = "e250fa0bb611d8fff43ae586bcbfd619d4a4df20"
 [[lean_lib]]
 name = "ModuleUse"
 srcDir = "tests"
+# SseStepUse imports only X86Asm.Sse.Step, never the builtins.
+globs = ["ModuleUse", "SseStepUse"]
 
 [[lean_lib]]
 name = "Encoding"
@@ -228,6 +230,11 @@ supportInterpreter = true
 [[lean_exe]]
 name = "att-roundtrip"
 root = "AttRoundTrip"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "asfill-sweep"
+root = "AsFillSweep"
 srcDir = "tests"
 
 # Comments change nothing (tests/comment-probe.sh): the probe, used by the harness generators

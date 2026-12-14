@@ -226,15 +226,29 @@ structure Arch where
   says whether shadow-stack compatibility is declared too. -/
   cetNote : Bool → List String
 
+/-- Who chooses the bytes of an alignment item's padding. Either way the padding has the same
+size (from the offset to the next multiple of the alignment), so the layout does not depend on
+it. -/
+inductive AlignFill where
+  /-- The printer writes the fill: the architecture's no-ops in code sections
+  (`Arch.printCodeAlign`, never a jump over the padding), zero bytes elsewhere. -/
+  | explicit
+  /-- The assembler chooses: `.p2align k` with no fill. In code sections GNU `as` pads with its
+  own multi-byte no-ops (on x86-64 starting with a short or near `jmp` over the rest for large
+  paddings; see `docs/ASM.md`, "Items"), elsewhere with zero bytes. -/
+  | assembler
+  deriving DecidableEq, Repr, Inhabited
+
 /-- An item of a section body. -/
 inductive Item (A : Arch) where
   /-- A Kraken directive: an instruction, a label, raw bytes, or a symbolic data word. -/
   | kraken (d : Kraken.Directive A.Instr A.Const)
   /-- `n` zero bytes. The only data allowed in `@nobits` sections. -/
   | zero (n : Nat)
-  /-- Pad to a multiple of `2 ^ log2`, with the architecture's no-ops in code sections (never a
-  jump over the padding) and with zero bytes elsewhere. -/
-  | align (log2 : Nat)
+  /-- Pad to a multiple of `2 ^ log2`: with `fill = .explicit`, with the architecture's no-ops in
+  code sections (never a jump over the padding) and with zero bytes elsewhere; with
+  `fill = .assembler`, with the assembler's own fill (see `AlignFill`). -/
+  | align (log2 : Nat) (fill : AlignFill)
   /-- `.loc file line column`: the following instructions come from this source line. -/
   | loc (file line column : Nat)
   | cfi (c : CfiDirective)

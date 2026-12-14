@@ -67,6 +67,12 @@ def cliTests : TestM Unit := do
   check "inline-asm no template" <| parseInline ["--clobbers", "cc"] matches .error _
   check "inline-asm two templates" <| parseInline ["nop", "nop"] matches .error _
   check "inline-asm bad option" <| parseInline ["--bogus", "nop"] matches .error _
+  check "decls at use" <| parses ["in.json", "-o", "o", "--decls-at-use"]
+    fun o => o.declsAtUse && o.emit == .asm
+  check "decls at use off" <| parses ["in.json", "-o", "o"] (!·.declsAtUse)
+  check "decls at use with obj" <| rejects ["in.json", "-o", "o", "--decls-at-use", "--emit=obj"]
+  check "decls at use with obj, either order" <|
+    rejects ["in.json", "-o", "o", "--emit=obj", "--decls-at-use"]
   check "features" <| parses ["in.json", "-o", "o", "--features=popcnt,ABM,bmi1", "--features=cx16",
       "--features=ADX,bmi2,FMA"]
     (·.features == [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2, .fma])

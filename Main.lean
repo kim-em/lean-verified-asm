@@ -11,7 +11,7 @@ open X86Asm VerifiedAsm X86Asm.Cli
 
 ```
 lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
-            [--stack-protector] [--peephole] [--emit=asm|obj]
+            [--stack-protector] [--peephole] [--emit=asm|obj] [--decls-at-use]
 lean-verified-asm inline-asm [--clobbers cc,memory,...] [--output REG]... [--features=...]
             TEMPLATE
 ```
@@ -19,7 +19,8 @@ lean-verified-asm inline-asm [--clobbers cc,memory,...] [--output REG]... [--fea
 Reads a program in the JSON format (`docs/ASM.md`, "JSON"), checks it for the target the
 options describe (`X86Asm.check`), runs the peephole pass under `--peephole`
 (`X86Asm.peephole`; `docs/ASM.md`, "The peephole pass"), and writes GNU `as` source
-(`X86Asm.print`), or with `--emit=obj` an ELF relocatable object (`X86Asm.encodeObject`,
+(`X86Asm.print`, with each symbol's declarations where it is first mentioned under
+`--decls-at-use`), or with `--emit=obj` an ELF relocatable object (`X86Asm.encodeObject`,
 recording the working directory as the compilation directory of the line information, as `as`
 does).
 
@@ -177,7 +178,7 @@ def run (args : List String) : IO ExitCode := do
         try
           match obj with
           | some b => writeBinOutput opts.output b
-          | none => writeOutput opts.output (print c)
+          | none => writeOutput opts.output (print c { declsAtUse := opts.declsAtUse })
           return .ok
         catch e =>
           IO.eprintln s!"lean-verified-asm: cannot write '{opts.output}': {e}"

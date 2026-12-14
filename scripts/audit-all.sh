@@ -34,7 +34,7 @@ lake exe audit AttRoundTrip
 lake exe audit --theorems-only InlineAsmKrakenDiff
 mapfile -d '' enc < <(cd tests && find Encoding -name '*.lean' -print0 | sort -z)
 lake exe audit --theorems-only "${enc[@]}"
-lake exe audit ModuleUse
+lake exe audit ModuleUse SseStepUse
 lake exe audit ProgramTests
 lake exe audit ToyArch
 lake exe audit LinkSample LinkTests ChainTests LinkOracle

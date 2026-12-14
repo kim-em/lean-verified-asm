@@ -20,8 +20,8 @@ independently of the printer:
 
 * every section of the program: type, flags, entry size, alignment, size and contents
   (instructions' bytes, including the SDM's multi-byte no-ops, and code alignment padding,
-  which must be the no-op-only fill of `codePad`; relocated fields are zero, since x86-64 uses
-  RELA);
+  which must be the no-op-only fill of `codePad`, or with the assembler's fill `as` 2.46's
+  own (`gasFill`); relocated fields are zero, since x86-64 uses RELA);
 * every symbol: section (or `UND`/`COM`), value, size, type (an import is `TLS` exactly when
   declared `tlsObject`), binding and visibility; no other
   named symbol appears, except `.L` labels `as` keeps for references into mergeable sections;
@@ -37,6 +37,13 @@ independently of the printer:
   DWARF line rows (`readelf -wL`: each `.loc` row at its
   instruction's address, multi-byte no-ops included) and the CFA rules over the function
   (`readelf -wF`).
+
+The printing options get programs of their own: `u-…` (the fixtures with symbols and a
+quarter of the random programs, printed with `PrintOptions.declsAtUse`; the same model, so
+every symbol's attributes must be as without it) and `a…` (random programs whose alignments
+take the assembler's fill at random, with data between functions so that alignments follow
+data too, and `declsAtUse` at random; only with `as` 2.46 or later, whose fill the writer
+follows).
 
 The fixtures name their targets: `Draft.finalize` must not drop any of their words (it drops
 a deferred word of a random program when no candidate target exists).
@@ -73,7 +80,7 @@ def pick {α} [Inhabited α] (xs : List α) : Gen α := do return xs[← below x
 /-- What the oracle expects an item to assemble to. -/
 inductive Exp where
   | bytes (bs : List UInt8)
-  | align (k : Nat)
+  | align (k : Nat) (fill : AlignFill)
   | label (l : String)
   /-- A data word: `kind` is `abs` (`sym + a`), `pc` (`sym + a - .`), `diff` (`l1 - l2`), or a
   constant. -/
@@ -110,7 +117,8 @@ def pRet : PItem := .ready (instrItem .ret) (.bytes [0xc3])
 def pNop : PItem := .ready (instrItem (.nop 1)) (.bytes [0x90])
 def pEndbr : PItem := .ready (instrItem .endbr64) (.bytes [0xf3, 0x0f, 0x1e, 0xfa])
 def pLabel (l : String) : PItem := .ready (Item.label l) (.label l)
-def pAlign (k : Nat) : PItem := .ready (Item.align k) (Exp.align k)
+def pAlign (k : Nat) (fill : AlignFill := .explicit) : PItem :=
+  .ready (Item.align k fill) (Exp.align k fill)
 def pZero (n : Nat) : PItem := .ready (Item.zero n) (.bytes (List.replicate n 0))
 def pBytes (bs : List UInt8) : PItem := .ready (Item.bytes ⟨bs.toArray⟩) (.bytes bs)
 def pInt (n : Nat) (v : Int) : PItem :=
@@ -208,6 +216,10 @@ structure St where
   draft : Draft := {}
   nextSym : Nat := 0
   nextFn : Nat := 0
+  /-- The printing-options programs (`a…`): alignments take the assembler's fill at random,
+  code sections get data between functions, and the declarations are printed at their first
+  use at random. Off, the generator draws exactly what it did before these existed. -/
+  printOpts : Bool := false
 
 abbrev GenP := StateT St Gen
 
@@ -244,7 +256,12 @@ def genFragment (s : SectionName) : GenP (Array PItem) := do
     let k ← liftG (below (if s.isCode then 9 else 6))
     let k := if s.flags.merge then min k (Nat.log2 s.flags.entsize) else k
     let aligned ← liftG (chance 1 2)
-    if aligned then out := out.push (pAlign k)
+    if aligned then
+      -- (Nested `if`s: a `←` inside `&&` would run whatever the mode, and change the draws.)
+      let fill ← if (← get).printOpts then
+          (do if ← liftG (chance 1 2) then pure AlignFill.assembler else pure .explicit)
+        else pure .explicit
+      out := out.push (pAlign k fill)
     let (b, v) ← liftG genBindVis
     let name ← freshName
     if s.isCode then
@@ -259,6 +276,11 @@ def genFragment (s : SectionName) : GenP (Array PItem) := do
       if ← liftG (chance 1 3) then out := out.push (pLoc 1 ((← liftG (below 999)) + 1) (← liftG (below 80)))
       out := out.push pRet
       out := out.push (pLabel endL)
+      -- Data after the function, so that the next alignment follows data.
+      if (← get).printOpts then
+        if ← liftG (chance 1 3) then
+          if ← liftG (chance 1 2) then out := out.push (pZero ((← liftG (below 3)) + 1))
+          else out := out.push (pBytes (← liftG (genBytes ((← liftG (below 5)) + 1) false)))
       let ty ← liftG (pick [SymType.function, .notype])
       addSym { name, binding := b, visibility := v, type := ty,
                definition := some (.atLabel (.untilLabel endL) (if aligned then k else 0)) }
@@ -337,8 +359,10 @@ def genProgram : GenP Unit := do
     addSym { name, binding := if b == .«local» then .global else b, visibility := v,
              type := ← liftG (pick [.notype, .function, .object, .tlsObject]) }
   let cet ← liftG (chance 1 2)
+  let declsAtUse ← if (← get).printOpts then liftG (chance 1 2) else pure false
   modify fun st =>
-    { st with draft := { st.draft with sections := secs, files := ["gen.c"], opts := { cet } } }
+    { st with draft := { st.draft with sections := secs, files := ["gen.c"],
+                                       opts := { cet, declsAtUse } } }
 
 /-! ## Boundary programs -/
 
@@ -624,7 +648,12 @@ def Draft.finalize (d : Draft) : Final := Id.run do
     let mut es := #[]
     for p in ps do
       match p with
-      | .ready it e => items := items.push it; es := es.push e
+      | .ready it e =>
+        items := items.push it
+        -- An instruction's bytes are code (`Exp.code`), for the assembler's fill.
+        es := es.push (match it, e with
+          | .kraken (.instr _), .bytes bs => .code bs []
+          | _, e => e)
       | .abs n i a =>
         match target i with
         | some t => items := items.push (.kraken (.word n (.add (.label t) (.int64 (Int64.ofInt a)))))
@@ -662,6 +691,8 @@ structure ESec where
   sec : SectionName
   bytes : Array EByte := #[]
   log2Align : Nat := 0
+  /-- Whether the last item that emitted anything was data rather than an instruction. -/
+  afterData : Bool := false
   deriving Inhabited
 
 /-- A relocation target, normalised. -/
@@ -709,6 +740,32 @@ def codePad (off k : Nat) : List UInt8 := Id.run do
     while o % 2 ^ k != 0 do out := out ++ #[0x0f, 0x1f, 0x40, 0x00]; o := o + 4
   return out.toList
 
+/-- The no-ops GNU `as` 2.46 writes, by length (observed with `as`; `tests/elf/asfill.sh`). -/
+def gasNops : List (List UInt8) :=
+  [[0x90], [0x66, 0x90], [0x0f, 0x1f, 0x00], [0x0f, 0x1f, 0x40, 0x00],
+   [0x0f, 0x1f, 0x44, 0x00, 0x00], [0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+   [0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00], [0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+   [0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+   [0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+   [0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00]]
+
+/-- The expected fill of `.p2align` with no fill in code, `pad` bytes, written down from the
+observed behaviour of GNU `as` 2.46 (independently of the writer's `asCodeFill`): a `90` first
+when data came last; then, for more than 87 bytes left, `jmp` over the rest (`eb rel8` up to
+129 bytes left, else `e9 rel32`); then the remainder modulo 11 as one no-op and 11-byte no-ops. -/
+def gasFill (pad : Nat) (afterData : Bool) : List UInt8 := Id.run do
+  let mut out : Array UInt8 := #[]
+  let mut left := pad
+  if afterData && left > 0 then out := out.push 0x90; left := left - 1
+  if left > 87 then
+    if left - 2 < 128 then
+      out := out ++ #[0xeb, (left - 2).toUInt8]; left := left - 2
+    else
+      out := out ++ #[0xe9] ++ (expectLE 4 (left - 5)).toArray; left := left - 5
+  if left % 11 != 0 then out := out ++ (gasNops[left % 11 - 1]!).toArray
+  for _ in [0:left / 11] do out := out ++ (gasNops[10]!).toArray
+  return out.toList
+
 /-- Lays the finalised program out: section offsets, labels and contents (words still zero). -/
 def layout (f : Final) : Model := Id.run do
   let mut m : Model := {}
@@ -719,16 +776,23 @@ def layout (f : Final) : Model := Id.run do
     let mut e := m.secs[idx]!
     for x in es do
       match x with
-      | .bytes bs | .code bs _ => e := { e with bytes := e.bytes ++ bs.toArray.map some }
-      | Exp.align k =>
+      | .bytes bs =>
+        e := { e with bytes := e.bytes ++ bs.toArray.map some, afterData := e.afterData || !bs.isEmpty }
+      | .code bs _ => e := { e with bytes := e.bytes ++ bs.toArray.map some, afterData := false }
+      | Exp.align k fill =>
         let pad := (2 ^ k - e.bytes.size % 2 ^ k) % 2 ^ k
-        let fill : Array EByte := if s.isCode then (codePad e.bytes.size k).toArray.map some
+        let fill : Array EByte := if s.isCode then
+            (match fill with
+              | .explicit => codePad e.bytes.size k
+              | .assembler => gasFill pad e.afterData).toArray.map some
           else Array.replicate pad (some 0)
         e := { e with bytes := e.bytes ++ fill, log2Align := max e.log2Align k }
       | .label l => m := { m with labels := m.labels.insert l (s.name, e.bytes.size) }
       -- Relocated fields are zero; resolved words are checked separately.
-      | .absW n .. | .modW n .. => e := { e with bytes := e.bytes ++ Array.replicate n (some 0) }
-      | .pcW n .. | .diffW n .. => e := { e with bytes := e.bytes ++ Array.replicate n none }
+      | .absW n .. | .modW n .. =>
+        e := { e with bytes := e.bytes ++ Array.replicate n (some 0), afterData := true }
+      | .pcW n .. | .diffW n .. =>
+        e := { e with bytes := e.bytes ++ Array.replicate n none, afterData := true }
       | .nothing => pure ()
     m := { m with secs := m.secs.set! idx e }
   return m
@@ -1027,7 +1091,7 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
         let (tg, ad) := normExpected t a
         expRels := expRels.push (s.name, off, modRelocType m n, tg, ad)
         off := off + n
-      | Exp.align k => off := off + (2 ^ k - off % 2 ^ k) % 2 ^ k
+      | Exp.align k _ => off := off + (2 ^ k - off % 2 ^ k) % 2 ^ k
       | .absW n t a =>
         let (tg, ad) := normExpected t a
         expRels := expRels.push (s.name, off, relocType false n, tg, ad)
@@ -1167,6 +1231,24 @@ def checkDwarf (obj : String) : IO (Array String) := do
     msgs := msgs.push "dwarf: FDE does not cover the function (0..0x16)"
   return msgs
 
+/-- The `(major, minor)` version of the `as` on `PATH`, from the first line of `as --version`
+(its first number `a.b` outside parentheses). -/
+def asVersion : IO (Option (Nat × Nat)) := do
+  let (rc, out, _) ← run "as" #["--version"]
+  if rc != 0 then return none
+  let line := (out.splitOn "\n").headD ""
+  -- Drop parenthesised parts (`GNU assembler (GNU Binutils) 2.46`).
+  let (kept, _) := line.toList.foldl (init := ([], 0)) fun (acc, depth) c =>
+    if c == '(' then (acc, depth + 1) else if c == ')' then (acc, depth - 1)
+    else if depth == 0 then (c :: acc, depth) else (acc, depth)
+  let words := (String.ofList kept.reverse).splitOn " "
+  return words.findSome? fun w =>
+    match (w.splitOn "-").headD "" |>.splitOn "." with
+    | a :: b :: _ => match a.toNat?, b.toNat? with
+      | some a, some b => some (a, b)
+      | _, _ => none
+    | _ => none
+
 def main (args : List String) : IO UInt32 := do
   let mode := args[0]?.getD "quick"
   let seed := (args[1]?.bind String.toNat?).getD 20261212
@@ -1189,6 +1271,30 @@ def main (args : List String) : IO UInt32 := do
   let random := (List.range n).map fun i =>
     let st := ((genProgram.run {}).run (UInt64.ofNat (seed * 1000003 + i))).1.2
     (s!"r{i}", st.draft)
+  -- Printing options. `u…`: the first quarter of the random programs and the fixtures with
+  -- symbols, with the declarations at their first use (the same model: only the order of `as`'s
+  -- symbol table may change). `a…`: programs of their own, with alignments that take the
+  -- assembler's fill (and data between functions) and, at random, the declarations at their
+  -- first use. The writer follows `as` 2.46's fill, so these need `as` 2.46 or later.
+  let du (d : Draft) : Draft := { d with opts := { d.opts with declsAtUse := true } }
+  let declsAtUse := [("u-combos", du comboProgram), ("u-names", du nameProgram),
+      ("u-tlsimport", du tlsImportProgram), ("u-relocinstr", du relocInstrProgram)] ++
+    (random.take (n / 4)).map fun (t, d) => (s!"u-{t}", du d)
+  let asNew := (← asVersion).any fun (a, b) => a > 2 || (a == 2 && b ≥ 46)
+  let asFill := if !asNew then [] else (List.range (n / 4)).map fun i =>
+    let st := ((genProgram.run { printOpts := true }).run
+      (UInt64.ofNat (seed * 1000003 + 500009 + i))).1.2
+    (s!"a{i}", st.draft)
+  unless asNew do
+    IO.println "data-oracle: `as` is older than 2.46 (or its version is unknown): the \
+      assembler-fill programs are not checked (the writer follows 2.46's fill)"
+  unless asFill.isEmpty ||
+      asFill.any (fun (_, d) => d.sections.any fun (_, ps) => ps.any fun p =>
+        match p with
+        | .ready (Item.align _ .assembler) _ => true
+        | _ => false) do
+    IO.eprintln "FAIL the assembler-fill programs have no assembler-fill alignment"
+    return 1
   let mut failures := 0
   -- The all-bytes fixture must go through the `.ascii` escape path.
   unless (Print.byteLines ⟨allAscii.toArray⟩).all (·.startsWith "\t.ascii ") do
@@ -1208,13 +1314,13 @@ def main (args : List String) : IO UInt32 := do
     if !msgs.isEmpty then
       failures := failures + 1
       for msg in msgs.toList.take 10 do IO.eprintln s!"FAIL {msg}"
-  for ((tag, d), k) in (fixed ++ random).zipIdx do
+  for ((tag, d), k) in (fixed ++ random ++ declsAtUse ++ asFill).zipIdx do
     let (msgs, ns, nsy, nr) ← runOne dir tag d (fixture := k < fixed.length)
     totals := (totals.1 + ns, totals.2.1 + nsy, totals.2.2 + nr)
     if !msgs.isEmpty then
       failures := failures + 1
       for msg in msgs.toList.take 10 do IO.eprintln s!"FAIL {msg}"
-  let progs := fixed.length + refusedFixtures.length + n + 1
+  let progs := fixed.length + refusedFixtures.length + n + 1 + declsAtUse.length + asFill.length
   IO.println s!"data-oracle ({mode}, seed {seed}): {progs} programs, {totals.1} sections, \
     {totals.2.1} symbols, {totals.2.2} relocations checked, {failures} failing programs"
   return if failures == 0 then 0 else 1
