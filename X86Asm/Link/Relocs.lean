@@ -24,9 +24,26 @@ property of the relocations actually emitted, so this file connects the two:
   that the encoder cannot encode (`unencodedReference`), whose relocations would be unknown, so
   `itemFixups` is complete for a checked program (`Program.encode_ok_of_checkLink`);
 * `Program.relocs_ok`: if `checkLink` finds nothing, then under the small model (with a link model
-  that agrees with the symbol table on which names are indirect) every fixup of every item of the
-  program that `as` does not resolve resolves without overflow to `S + A - P` (or `S + A`), and
+  that agrees with the symbol table on which names are indirect, and in which a copyable name
+  the fixup refers to directly is bound to a definition in the final executable, `inUnit`)
+  every fixup of every item of the program that `as` does not resolve resolves without overflow
+  to `S + A - P` (or `S + A`), and
   `Program.instr_relocs_ok` restates it for an instruction's encoded fragment.
+
+**Copy relocations.** Under `nonPic` with `assumeCopy` (opt-in) the checker allows the `direct` kinds against a copyable
+name (`SymInfo.copy`, `Symbol.copyable`), although it is indirect, when the program also refers
+to it from a read-only section and never through a branch or `@PLT` (`Program.checkCodeModel`).
+The range theorem then needs the binding near the code. It is, because `ld` resolves the name to
+a definition in the executable: one from another object or archive member, or the copy it makes
+of a shared library's object (`R_X86_64_COPY`), which a non-GOT, non-PLT reference from a
+read-only section forces (GNU `ld` 2.41 and 2.46, as black boxes). The hypothesis `hunit` of
+`Program.relocs_ok` says that, for the fixup at hand, a `direct` relocation against a copyable
+name is bound to such a definition (`LinkModel.inUnit`): the whole-link contract of
+`assumeCopyRelocs` (`docs/ASM.md`), which the checker cannot discharge, and which holds
+trivially without `assumeCopy`. Then the name is not remote and
+`SmallModel.bind` puts its binding in the window. The theorem was stated before for `kindOk` of
+`M.pre`; it is now stated for `kindOk` of `M.remote` (indirect and not `inUnit`), which is the
+same for every model without `inUnit` names.
 -/
 
 open VerifiedAsm
@@ -66,9 +83,11 @@ def Encode.Fixup.resolvedByAs (f : Fixup) (inCode : Bool) (si : SymInfo) : Bool 
   f.kind.pcrel && f.kind.modifier?.isNone && si.here && !si.pre && !si.weak &&
     !(inCode && si.global)
 
-/-- A fixup the code model allows: `as` resolves it, or its kind is allowed for its symbol. -/
-def Encode.Fixup.allowed (cm : CodeModel) (inCode : Bool) (si : SymInfo) (f : Fixup) : Bool :=
-  f.resolvedByAs inCode si || CodeModel.kindOk cm si.pre f.kind
+/-- A fixup the code model allows: `as` resolves it, or its kind is allowed for its symbol (with
+`assumeCopy`, a copyable symbol's as for a symbol that is not remote). -/
+def Encode.Fixup.allowed (cm : CodeModel) (assumeCopy : Bool) (inCode : Bool) (si : SymInfo)
+    (f : Fixup) : Bool :=
+  f.resolvedByAs inCode si || CodeModel.kindOk cm (si.pre && !(assumeCopy && si.copy)) f.kind
 
 /-- An instruction with a symbolic operand that the encoder does not encode: its relocations
 are unknown (`itemFixups` has none for it), so the link checker rejects it. -/
@@ -81,24 +100,25 @@ def unencoded (it : Item) : List ErrorKind :=
 
 /-- The emitted relocations `cm` does not allow, and the instructions with symbolic operands
 whose relocations are unknown, as errors at their items. -/
-def Program.relocErrors (p : Program) (cm : CodeModel) : List CheckError :=
+def Program.relocErrors (p : Program) (cm : CodeModel) (assumeCopy : Bool := false) :
+    List CheckError :=
   let defs := (Check.labelDefs p).1
   let idx := symIndex p.symbols
   p.sections.zipIdx.flatMap fun (s, si) =>
     s.items.zipIdx.flatMap fun (it, ii) =>
       (unencoded it).map (⟨.item si ii, ·⟩) ++
       (itemFixups it).filterMap fun f =>
-        if f.allowed cm (Item.isInstr it)
+        if f.allowed cm assumeCopy (Item.isInstr it)
             (SymInfo.ofEntry defs cm s.name f.symbol idx[f.symbol]?) then
           none
         else some ⟨.item si ii, .relocKind f.symbol f.kind.elfName⟩
 
 /-- The link checker: the code-model errors and, at other positions, the emitted relocations the
 code model does not allow. -/
-def Program.checkLink (p : Program) (cm : CodeModel) (iePic : Bool := false) :
-    List CheckError :=
-  let e := p.checkCodeModel cm iePic
-  e ++ (p.relocErrors cm).filter fun r => !e.any (·.pos == r.pos)
+def Program.checkLink (p : Program) (cm : CodeModel) (iePic : Bool := false)
+    (assumeCopy : Bool := false) : List CheckError :=
+  let e := p.checkCodeModel cm iePic assumeCopy
+  e ++ (p.relocErrors cm assumeCopy).filter fun r => !e.any (·.pos == r.pos)
 
 theorem List.zipIdx_flatMap_eq_nil {α β} {l : List α} {g : α × Nat → List β}
     (h : l.zipIdx.flatMap g = []) {x : α} (hx : x ∈ l) : ∃ i, g (x, i) = [] := by
@@ -108,8 +128,8 @@ theorem List.zipIdx_flatMap_eq_nil {α β} {l : List α} {g : α × Nat → List
     rw [List.mem_zipIdx_iff_getElem?]; simp [hi]
   exact List.flatMap_eq_nil_iff.mp h _ hm
 
-theorem Program.relocErrors_of_checkLink {p : Program} {cm : CodeModel} {iePic : Bool}
-    (h : p.checkLink cm iePic = []) : p.relocErrors cm = [] := by
+theorem Program.relocErrors_of_checkLink {p : Program} {cm : CodeModel} {iePic assumeCopy : Bool}
+    (h : p.checkLink cm iePic assumeCopy = []) : p.relocErrors cm assumeCopy = [] := by
   simp only [Program.checkLink, List.append_eq_nil_iff] at h
   obtain ⟨h1, h2⟩ := h
   rw [h1] at h2
@@ -117,10 +137,10 @@ theorem Program.relocErrors_of_checkLink {p : Program} {cm : CodeModel} {iePic :
   exact List.eq_nil_iff_forall_not_mem.mpr fun x hx => by simpa using h2 x hx
 
 /-- A fixup of a program that passes `relocErrors` is allowed. -/
-theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel}
-    (h : p.relocErrors cm = []) {s : Section} (hs : s ∈ p.sections) {it : Item}
+theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel} {assumeCopy : Bool}
+    (h : p.relocErrors cm assumeCopy = []) {s : Section} (hs : s ∈ p.sections) {it : Item}
     (hit : it ∈ s.items) {f : Fixup} (hf : f ∈ itemFixups it) :
-    f.allowed cm it.isInstr (p.symInfo cm s.name f.symbol) = true := by
+    f.allowed cm assumeCopy it.isInstr (p.symInfo cm s.name f.symbol) = true := by
   unfold Program.relocErrors at h
   simp only at h
   obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hs
@@ -131,8 +151,8 @@ theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel}
 
 /-- If the link checker finds nothing, every instruction of the program with a symbolic operand
 is encoded, so `itemFixups` has all its relocations. -/
-theorem Program.encode_ok_of_checkLink {p : Program} {cm : CodeModel} {iePic : Bool}
-    (h : p.checkLink cm iePic = []) {s : Section} (hs : s ∈ p.sections) {i : Instr}
+theorem Program.encode_ok_of_checkLink {p : Program} {cm : CodeModel} {iePic assumeCopy : Bool}
+    (h : p.checkLink cm iePic assumeCopy = []) {s : Section} (hs : s ∈ p.sections) {i : Instr}
     (hit : Item.kraken (.instr i) ∈ s.items) (hr : X86.instrRefList i ≠ []) :
     ∃ frag, Encode.encode i = .ok frag := by
   have h := Program.relocErrors_of_checkLink h
@@ -153,35 +173,56 @@ theorem Program.encode_ok_of_checkLink {p : Program} {cm : CodeModel} {iePic : B
 /-- **Range, for the emitted relocations.** If the link checker finds nothing, every fixup of the
 program that `as` does not resolve (an encoder fixup of an instruction, or a data word's
 relocation) resolves without overflow under the small model, for a link model that agrees with
-the symbol table on which names are indirect. -/
-theorem Program.relocs_ok {p : Program} {cm : CodeModel} {iePic : Bool}
-    (h : p.checkLink cm iePic = []) {s : Section} (hs : s ∈ p.sections)
+the symbol table on which names are indirect and, when the fixup is a `direct` relocation
+against a copyable name, binds that name to a definition in the final executable (`hunit`: a
+static definition, or the copy `ld` makes for such a relocation in a non-PIC executable, see
+the module documentation). -/
+theorem Program.relocs_ok {p : Program} {cm : CodeModel} {iePic assumeCopy : Bool}
+    (h : p.checkLink cm iePic assumeCopy = []) {s : Section} (hs : s ∈ p.sections)
     {it : Item} (hit : it ∈ s.items) {f : Fixup} (hf : f ∈ itemFixups it)
     (hres : f.resolvedByAs it.isInstr (p.symInfo cm s.name f.symbol) = false)
-    {M : Link.LinkModel} (hag : M.Agrees cm p.symbols) {lo : Int} {a : Nat}
-    (hsm : LinkModel.SmallModel M cm lo a)
+    {M : Link.LinkModel} (hag : M.Agrees cm p.symbols)
+    (hunit : assumeCopy = true → f.kind.direct = true →
+      CodeModel.copyName cm p.symbols f.symbol = true → M.inUnit f.symbol = true)
+    {lo : Int} {a : Nat} (hsm : LinkModel.SmallModel M cm lo a)
     (pc : Int) (hP : f.kind.pcrel = true → InWindow lo a (pc + f.offset))
     (hA : f.addend.natAbs ≤ a) {S : Int} (hS : f.target M.symValue M.modValue = some S) :
     f.value M.symValue pc M.modValue =
       .ok (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0)) := by
   have hal := Program.allowed_of_relocErrors (Program.relocErrors_of_checkLink h) hs hit hf
   simp only [Fixup.allowed, hres, Bool.false_or] at hal
-  have hk : CodeModel.kindOk cm (M.pre f.symbol) f.kind = true := by
-    rw [hag f.symbol]; exact hal
+  have hk : CodeModel.kindOk cm (M.remote f.symbol) f.kind = true := by
+    cases hd : f.kind.direct
+    · exact CodeModel.kindOk_of_not_direct cm _ hd
+    have hinfo : (p.symInfo cm s.name f.symbol).pre = M.pre f.symbol ∧
+        (p.symInfo cm s.name f.symbol).copy = CodeModel.copyName cm p.symbols f.symbol :=
+      ⟨(hag f.symbol).symm, rfl⟩
+    rw [hinfo.1, hinfo.2] at hal
+    cases hc : (assumeCopy && CodeModel.copyName cm p.symbols f.symbol)
+    · cases hp : M.pre f.symbol
+      · simp only [Link.LinkModel.remote, hp, Bool.false_and]
+        simpa [hp, hc] using hal
+      · simp [hp, hc, CodeModel.kindOk_true, hd] at hal
+    · simp only [Bool.and_eq_true] at hc
+      have hm := hunit hc.1 hd hc.2
+      simp only [Link.LinkModel.remote, hm, Bool.not_true, Bool.and_false]
+      simpa [hc] using hal
   exact Fixup.value_ok hsm f hk pc hP hA hS
 
 /-- The same, for an instruction of the program and a fixup of its encoded fragment. -/
-theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {iePic : Bool}
-    (h : p.checkLink cm iePic = []) {s : Section} (hs : s ∈ p.sections) {i : Instr}
+theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {iePic assumeCopy : Bool}
+    (h : p.checkLink cm iePic assumeCopy = []) {s : Section} (hs : s ∈ p.sections) {i : Instr}
     (hit : Item.kraken (.instr i) ∈ s.items) {frag : Fragment} (he : Encode.encode i = .ok frag)
     {f : Fixup} (hf : f ∈ frag.fixups)
     (hres : f.resolvedByAs true (p.symInfo cm s.name f.symbol) = false)
-    {M : Link.LinkModel} (hag : M.Agrees cm p.symbols) {lo : Int} {a : Nat}
-    (hsm : LinkModel.SmallModel M cm lo a)
+    {M : Link.LinkModel} (hag : M.Agrees cm p.symbols)
+    (hunit : assumeCopy = true → f.kind.direct = true →
+      CodeModel.copyName cm p.symbols f.symbol = true → M.inUnit f.symbol = true)
+    {lo : Int} {a : Nat} (hsm : LinkModel.SmallModel M cm lo a)
     (pc : Int) (hP : f.kind.pcrel = true → InWindow lo a (pc + f.offset))
     (hA : f.addend.natAbs ≤ a) {S : Int} (hS : f.target M.symValue M.modValue = some S) :
     f.value M.symValue pc M.modValue =
       .ok (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0)) :=
-  Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hsm pc hP hA hS
+  Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hunit hsm pc hP hA hS
 
 end X86Asm

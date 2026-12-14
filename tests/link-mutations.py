@@ -11,6 +11,7 @@
 import os, re, subprocess, sys
 W=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CM=W+'/X86Asm/Program/CodeModel.lean'; B=W+'/VerifiedAsm/Program/Basic.lean'
+V=W+'/VerifiedAsm/Program/CodeModel.lean'
 muts=[
  ('common', B, '(!s.definedHere || s.isCommon || cm == .pic)', '(!s.definedHere || cm == .pic)'),
  ('tlsld-exec', CM, 'if si.pre || cm != .pic then some (.tlsModel l "tlsld")', 'if si.pre then some (.tlsModel l "tlsld")'),
@@ -28,6 +29,17 @@ muts=[
  ('imm8-nonneg', CM, '(nonneg := c == .imm8)', '(nonneg := false)'),
  ('imm8-zero', CM, 'if nonneg then d == 0 else', 'if nonneg then false else'),
  ('nullable-plt', CM, 'else if si.nullable then some (.nullableDirect l)\n    else if r.addend', 'else if false then some (.nullableDirect l)\n    else if r.addend'),
+ ('copy-opt-in', CM, '{ i with copy := assumeCopy && i.copy &&', '{ i with copy := i.copy &&'),
+ ('copy-check', CM, 'if si.pre && !(si.copy && Check.copyExempt sec r) then', 'if si.pre then'),
+ ('copy-forced', CM, 'copy := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l }', 'copy := assumeCopy && i.copy && !viaPlt.contains l }'),
+ ('copy-plt', CM, 'copy := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l }', 'copy := assumeCopy && i.copy && forced.contains l }'),
+ ('copy-forces-write', CM, 'r.mod.isNone && !r.branch && sec.flags.alloc && !sec.flags.write && !sec.isTls', 'r.mod.isNone && !r.branch && sec.flags.alloc && !sec.isTls'),
+ ('copy-forces-alloc', CM, 'r.mod.isNone && !r.branch && sec.flags.alloc && !sec.flags.write && !sec.isTls', 'r.mod.isNone && !r.branch && !sec.flags.write && !sec.isTls'),
+ ('copy-tls', CM, '!sec.isTls && !(sec.flags.alloc', '!(sec.flags.alloc'),
+ ('copy-long-data', CM, ' && !(sec.flags.alloc && sec.flags.write && r.field matches .abs 4 _)', ''),
+ ('copy-pic', V, 'cm == .nonPic && s.preemptible cm &&', 's.preemptible cm &&'),
+ ('copy-function', V, 's.preemptible cm && s.type == .object &&', 's.preemptible cm &&'),
+ ('copy-weak', V, " && !Symbol.nullable s\n", "\n"),
  ('got-call', CM, '  | .got => [callMem (ripRel (.sym .got sym))]', '  | .got => [callq (.sym .plt sym)]'),
 ]
 env=dict(os.environ)

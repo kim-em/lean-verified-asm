@@ -1,0 +1,45 @@
+{
+  "format": "lean-x86-64-asm",
+  "version": 1,
+  "arch": "x86_64",
+  "symbols": [
+    {"name": "main", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}, "log2Align": 4}}},
+    {"name": "get$val", "binding": "local", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".L$get_end"}, "log2Align": 4}}},
+    {"name": "tab$1", "binding": "local", "type": "object",
+     "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},
+    {"name": "$lead", "binding": "local", "type": "object",
+     "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},
+    {"name": "ptr$", "binding": "local", "type": "object",
+     "definition": {"atLabel": {"size": {"bytes": 16}, "log2Align": 3}}}
+  ],
+  "sections": [
+    {"name": ".data", "items": [
+      {"align": 3}, {"label": "tab$1"}, {"int": {"size": 8, "value": 42}},
+      {"align": 3}, {"label": "$lead"}, {"int": {"size": 8, "value": 7}},
+      {"align": 3}, {"label": "ptr$"}, {"word": {"size": 8, "value": {"label": "$lead"}}},
+      {"word": {"size": 8, "value": {"label": "tab$1"}}}
+    ]},
+    {"name": ".text", "items": [
+      {"align": 4},
+      {"label": "get$val"},
+      {"instr": {"op": "mov", "size": 64, "dst": "rax",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": "tab$1"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".L$get_end"},
+      {"align": 4},
+      {"label": "main"},
+      {"instr": {"op": "call", "size": 64,
+                 "target": {"rel": ["sub", {"label": "get$val"}, "after_current_instruction"]}}},
+      {"instr": {"op": "sub", "size": 64, "dst": "rax", "src": {"imm": 42}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rcx",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": "ptr$"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rcx", "src": {"mem": {"base": "rcx"}}}},
+      {"instr": {"op": "sub", "size": 64, "dst": "rcx", "src": {"imm": 7}}},
+      {"instr": {"op": "or", "size": 64, "dst": "rax", "src": "rcx"}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lmain_end"}
+    ]}
+  ]
+}
