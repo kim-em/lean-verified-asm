@@ -31,6 +31,30 @@
 
 ## Available
 
+- **Milestone 14 (in progress): the AArch64 feasibility theorems** (branch `m14-feasibility`).
+  A new library `AArch64Asm` (a default target, built and audited like `X86Asm`), against
+  `Kraken.AArch64` at the fork's `integration` `00992c82d`; `AArch64Asm/Feasibility/`:
+  - `Frame.lean`: `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!;
+    sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16;
+    ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame
+    record at `x29`), `epilogue_spec` (to `AAPCS64.Ret`, `pc = ra`), `frame_correct` (any
+    label-closed body preserving `FrameInv` for the caller's state; `Q` may describe results in
+    memory, including through the exit `x8`), and `incFn_correct` for a body through `x19` and a local slot;
+  - `ConstPool.lean`: `adrp xN, .LC0; ldr xN, [xN, :lo12:.LC0]` (the pool after `b done; nop`)
+    loads the pool's 64 bits under the resolved layout, for every `xN` (`constLoad_correct`);
+    under the 4-byte layout from an 8-byte-aligned start the entry is 8-byte aligned
+    (`constLoad_LC0_aligned`), and that instance assembles, links and runs with the AArch64
+    binutils 2.46 and QEMU (without the `nop`, `ld` rejects the `LDST64_ABS_LO12_NC`);
+  - `JumpTable.lean`: `adr x1, .LJT; ldrsw x0, [x1, x0, lsl #2]; add x0, x1, x0; br x0` with
+    `.word .Lcase - .LJT` entries reaches the indexed case, at a 4-byte-aligned address under an
+    `InstrAligned` layout (`dispatch_correct`, `switch3_dispatch`), with the `adr` and entry
+    ranges stated on unbounded (non-wrapping) address offsets; the signed range of the
+    entries is the checker's or encoder's to enforce (GNU `as` does not);
+  - `Seq.lean`: the AArch64 copy of `X86Asm/Feasibility/Seq.lean`.
+  The statements mirror `X86Asm/Feasibility/`. Nothing needed was missing from Kraken; the
+  stepping workarounds and layout gaps are AArch64 feasibility gaps A1–A5 in `docs/KRAKEN.md`. The FP form of
+  the pool load (`ldr dN`) waits on milestone 18's SIMD/FP registers.
+
 - **`fmin`/`fmax` and the unsigned conversions** (branch `fp-blocks`; issue #32, parts 1 and 2;
   `docs/ASM.md`, "`fmin` and `fmax`" and "Unsigned integer conversions"): milestone 6's
   deferred floating-point builtins, on Kraken's scalar SSE (milestone 3).
@@ -891,9 +915,10 @@ Notes for consumers:
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`3c7208bc7`: `ConstExpr.sym` symbol modifiers,
+- Kraken is pinned to the `integration` branch (`00992c82d`: `ConstExpr.sym` symbol modifiers,
   the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE
-  bitwise operations, the scalar SSE operations with lean-x86-float semantics) of
+  bitwise operations, the scalar SSE operations with lean-x86-float semantics, the AArch64 model
+  in namespace `Kraken.AArch64`) of
   `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
   (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
   `nopalign` (8); the checker rejects those forms.
