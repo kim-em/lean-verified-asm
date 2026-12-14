@@ -366,6 +366,34 @@
       `--emit=obj` so (exit 2, no output written).
     - Docs: `docs/ASM.md` (the core's module table, `FormIssue`/`ErrorKind.arch`,
       "Machine-code fragments", exit code 2).
+  - **15.2: the `Arch` instance** (branch `m15-arch`). `AArch64Asm.Program.AArch64`:
+    `aarch64 : Arch` with Kraken's `Kraken.AArch64.Instr` and `ConstExpr`, and
+    `AArch64Asm.Program`/`Item`/`Section` over it; x86-64 unchanged (same golden stage as
+    `main`, `2e2b936`: the golden corpus is byte-identical and the statement dumps of
+    `VerifiedAsm`, `X86Asm` and `Main` are identical; `AArch64Asm`'s gains no theorem).
+    - Printing: Kraken's instruction printer; data words `.byte`/`.2byte`/`.4byte`/`.8byte`
+      with a shape printer of their own (the value, `sym±k`, `sym±k-.`, `a-b`; `abs` and
+      `pcRel` in 4 or 8 bytes, no modifiers); code alignment nothing up to 4 bytes, else
+      `.p2alignl k, 0xd503201f`; `//` comments, CFI with data alignment 8 and initial CFA
+      offset 0, no CET note, no `@PLT` or modifier references.
+    - `instrIssues`, as planned (`docs/ASM-aarch64.md`, "The `Arch` instance"): branch and
+      `adr` targets `l`, `l ± k` or a relative integer (else `unanchoredBranch`); `adrp`
+      targets `l`, `l ± k` or `:pg_hi21:` of one; `:lo12:` only in `add #imm` and single
+      unsigned-offset loads and stores; every other constant an integer; no relocation
+      modifier, `:hi12:`, `.`, literal load or `.tlsdesccall`; each refusal names its reason
+      (`FormIssue.arch`). GNU `as` 2.45.1 and 2.46, as black boxes, read Kraken's
+      parenthesised operands (`b (l + 4)`, `adrp x0, :pg_hi21:(d - 4)`, `ldr x1, [x0,
+      :lo12:(d + 8)]`) as written; encodability is left to 15.3's encoder.
+    - Tests: `tests/A64ProgramTests.lean` (`#guard`s on the text of every accepted form, one or
+      more per Kraken constructor, the refused forms and their issues, references, data words,
+      code alignment, a whole program, and the structural checker over `aarch64`); `lake exe
+      a64-printed` and `tests/aarch64/printed.sh`, the arm job's step "AArch64: printed
+      programs assemble" (`as --fatal-warnings`, and the `.text` size must be the program's:
+      no pool or padding added); locally also run with binutils 2.46 (`LXA_A64_EXTRA_AS`).
+    - The layering check now keeps each instance to its own architecture's Kraken modules:
+      `AArch64Asm` imports none of `Kraken`, `Kraken.X64…` and the x86-64 runner, `X86Asm`
+      none of `Kraken.AArch64…`, `KrakenAArch64…`, the AArch64 runner and `AArch64Float…`
+      (with self-tests).
 
 - **Milestone 14: the AArch64 feasibility theorems and the Kraken groundwork** (PLAN.md,
   milestone 14): done. The theorems landed in #35 (branch `m14-feasibility`); the Kraken
@@ -1227,7 +1255,7 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 
 | x86-64 only today | Where | AArch64 milestone |
 |---|---|---|
-| The `Arch` instance: instruction printing, operand-form checks (`FormIssue`), data-word shapes | `X86Asm.Program.X86` | 15 |
+| The `Arch` instance: instruction printing, operand-form checks (`FormIssue`), data-word shapes (AArch64's: `AArch64Asm.Program.AArch64`, 15.2) | `X86Asm.Program.X86` | 15 (done: 15.2) |
 | The instruction checker, CPU features (`Feature`, `--features=`) | `X86Asm.Check`, `X86Asm.Feature` | 15 |
 | The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (the generic `VerifiedAsm.Encode.RelocInfo K`/`Fragment K` exist since 15.1, for AArch64; x86-64 keeps its own: about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 |
 | The encoding oracle | `tests/encoding-oracle.sh` | 15 |
@@ -1250,7 +1278,7 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 
 Done for AArch64: the three feasibility theorems and the Kraken groundwork (milestone 14:
 `AArch64Asm/Feasibility/`, `docs/KRAKEN.md`); the generic ELF writer, exercised
-on an AArch64 object (13.5); the arm CI job's architecture-neutral steps (13.1b), and its
+on an AArch64 object (13.5); the `Arch` instance `aarch64` (15.2); the arm CI job's architecture-neutral steps (13.1b), and its
 `AArch64: …` steps with the cross-toolchain and QEMU local gate (13.9,
 `docs/AARCH64-TOOLCHAIN.md`).
 
