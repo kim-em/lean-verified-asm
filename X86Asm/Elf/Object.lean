@@ -158,8 +158,9 @@ def asNops (n : Nat) : List UInt8 :=
   asNop (n % 11) ++ (List.replicate (n / 11) (asNop 11)).flatten
 
 /-- The fill GNU `as` 2.46 chooses for `n` bytes of `.p2align` padding (no fill given) in a code
-section, observed as a black box (`tests/elf/asfill.sh` checks it against `as` for every
-padding up to 600 bytes and a sample up to `2 ^ 16 - 1`, at every alignment). When the last
+section, observed as a black box (`tests/elf/asfill.sh` checks it against `as`: every padding at
+alignments `2 ^ 1` to `2 ^ 9`, so every length up to 511, and 16 sampled paddings at each of
+`2 ^ 10` to `2 ^ 16`, each after an instruction and after data). When the last
 directive before it in the section that emitted anything was data (`.byte`, `.ascii`, `.zero`,
 `.long`, …), not an instruction, the fill starts with a one-byte `nop` (`90`); labels, `.loc`,
 CFI and alignments do not count. The rest, `m` bytes, is `asNops m` when `m ≤ 87`, else a

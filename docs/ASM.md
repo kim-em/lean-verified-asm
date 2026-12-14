@@ -339,8 +339,13 @@ and `.rela.debug_info`), which follow the order in which the functions' symbols 
 source printed with `--decls-at-use` against the default one, through `tests/elf/compare.py`,
 which counts the named symbols as a multiset and compares the line rows and the compilation
 unit's attributes but not the subprogram records nor the debug sections' bytes. The data
-oracle checks its `u-…` and `a…` programs against the same model, symbol by symbol. The direct object (`--emit=obj`) keeps the symbol order of the
-default source; the CLI refuses `--decls-at-use` with `--emit=obj` (exit 1).
+oracle checks its `u-…` and `a…` programs against the same model, symbol by symbol. The direct object (`--emit=obj`) has the object writer's
+own symbol order ("Direct ELF output", **Symbols**: section symbols first, then local symbols,
+then global ones), which is neither of these: for `tests/json/valid/debug_lines.json`, for
+instance, `as` puts the local `twice` before the debug sections' section symbols, and
+`encodeObject` puts the section symbols first. `compare.py` compares the symbols as a
+multiset, so this order is not checked. The CLI refuses `--decls-at-use` with `--emit=obj`
+(exit 1).
 
 `Interface.print` sets `shstk` exactly when the shadow-stack check finds every function
 compatible (`Hardening.shstkCompatible`, see "Hardening"). Some `as` builds also add their own
@@ -2458,8 +2463,8 @@ Each item is an object with exactly one field, naming its kind:
 | `{"label": "l"}` | `kraken (.label l)` |
 | `{"bytes": [0, 255, …]}` | `kraken (.byteArray b)` |
 | `{"word": {"size": n, "value": const}}` | `kraken (.word n e)` |
-| `{"zero": n}`, `{"align": k}` | `zero n`, `align k` (`2^k` bytes) |
-| `{"alignAssemblerFill": k}` | `align k .assembler` (the assembler chooses the fill) |
+| `{"zero": n}` | `zero n` |
+| `{"align": k}`, `{"alignAssemblerFill": k}` | `align k .explicit`, `align k .assembler` (the assembler chooses the fill): pad to the next multiple of `2^k` (the boundary; `0` to `2^k - 1` bytes are emitted) |
 | `{"loc": {"file": f, "line": l, "column": c}}` | `loc f l c` (`column` defaults to 0) |
 | `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has) |
 | `{"int": {"size": n, "value": v}}` | `Item.int n v` (`v` must fit; 1, 2, 4 or 8 bytes) |

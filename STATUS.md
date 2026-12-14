@@ -37,8 +37,9 @@
   - **Declarations at first use:** `PrintOptions.declsAtUse` (`Interface.print c opts`,
     `emit`/`emitJson`'s `opts`, the CLI's `--decls-at-use`) prints each symbol's
     `.globl`/`.weak`/`.local`, visibility and `.type` immediately before the first item that
-    mentions it, so `as` creates the symbols where a compiler's output does (section symbols,
-    untyped locals and `_GLOBAL_OFFSET_TABLE_` take the same indices); the rest follow the
+    mentions it, so `as` creates the symbols closer to where a compiler's output does (section
+    symbols, untyped locals and `_GLOBAL_OFFSET_TABLE_` among the program's symbols, though
+    the indices are not guaranteed to match; see below); the rest follow the
     sections; `.size`/`.comm` stay at the end. The default output is unchanged. Every symbol's
     attributes, the sections and the relocations are the same: `tests/json/run.py` compares
     (`compare.py`) the object of every fixture and generated program printed with and without
