@@ -117,6 +117,9 @@ structure InlineOptions where
   clobbers : List String := []
   outputs : List String := []
   features : List Feature := []
+  /-- Whether `--clobbers` or `--output` was given (even with an empty list): then the writes
+  are checked. -/
+  check : Bool := false
   deriving Repr, Inhabited
 
 private def goInline : List String → Option String → InlineOptions →
@@ -124,9 +127,10 @@ private def goInline : List String → Option String → InlineOptions →
   | [], some t, o => .ok { o with template := t }
   | [], none, _ => .error "inline-asm: no template"
   | "--clobbers" :: cs :: rest, t, o =>
-    goInline rest t { o with clobbers := o.clobbers ++ (cs.splitOn ",").filter (· ≠ "") }
+    goInline rest t
+      { o with clobbers := o.clobbers ++ (cs.splitOn ",").filter (· ≠ ""), check := true }
   | ["--clobbers"], _, _ => .error "inline-asm: --clobbers needs an argument"
-  | "--output" :: r :: rest, t, o => goInline rest t { o with outputs := o.outputs ++ [r] }
+  | "--output" :: r :: rest, t, o => goInline rest t { o with outputs := o.outputs ++ [r], check := true }
   | ["--output"], _, _ => .error "inline-asm: --output needs an argument"
   | arg :: rest, t, o =>
     if arg.startsWith "--features=" then do

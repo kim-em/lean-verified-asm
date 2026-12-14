@@ -36,8 +36,12 @@ by `:`: `1:`, `foo:`, `foo: nop`, `labelDefinition`), a directive (a first word 
 `.`, `directive`), or contains a string literal or character constant. A statement that is only
 prefixes (`lock;` and `rep;`, as in `lock; cmpxchgq …`, the Linux `LOCK_PREFIX` spelling)
 applies them to the next statement, as `as` does (black-box checked: `lock; cmpxchgq %rcx,
-(%rdi)` and `lock cmpxchgq %rcx, (%rdi)` assemble to the same bytes); a template ending in
-prefixes is refused (`danglingPrefix`). Every other statement is one instruction, read by the
+(%rdi)` and `lock cmpxchgq %rcx, (%rdi)` assemble to the same bytes). `as` emits a standalone
+prefix's byte before the next instruction's own prefixes, while on one line it orders them
+itself (`lock; incw (%rax)` is `f0 66 ff 00`, `lock incw (%rax)` is `66 f0 ff 00`), so a fold
+is kept only when the encoder's bytes for the folded instruction are the prefix bytes followed
+by those of the instruction alone (`foldKeepsBytes`), and refused otherwise (`foldedPrefix`). A
+template ending in prefixes is refused (`danglingPrefix`). Every other statement is one instruction, read by the
 AT&T parser `X86Asm.Att.parseInstr` (the printer's language and its relaxations; see there);
 its refusals keep their kinds and positions (`refusalOf`).
 
@@ -72,6 +76,10 @@ inductive Refusal where
   | unsupportedPrefix (name : String)
   /-- Prefixes at the end of the template, with no instruction to apply to. -/
   | danglingPrefix (name : String)
+  /-- A prefix in its own statement (`lock;`) that `as` would emit before the next
+  instruction's own prefixes, which no printed instruction reproduces (`lock; incw (%rax)` is
+  `f0 66 ff 00`, `lock incw (%rax)` is `66 f0 ff 00`). -/
+  | foldedPrefix (name : String)
   /-- A mnemonic the parser does not know (an unknown word, or an instruction Kraken lacks,
   such as `cpuid` or `pause`). -/
   | unknownMnemonic (mnemonic : String)
@@ -110,6 +118,7 @@ def Refusal.kind : Refusal → String
   | .directive .. => "directive" | .labelDefinition .. => "labelDefinition"
   | .localLabelReference .. => "localLabelReference" | .pseudoPrefix .. => "pseudoPrefix"
   | .unsupportedPrefix .. => "unsupportedPrefix" | .danglingPrefix .. => "danglingPrefix"
+  | .foldedPrefix .. => "foldedPrefix"
   | .unknownMnemonic .. => "unknownMnemonic"
   | .unsupportedInstruction .. => "unsupportedInstruction"
   | .ambiguousSuffix .. => "ambiguousSuffix" | .movabs .. => "movabs"
@@ -129,6 +138,8 @@ def Refusal.describe : Refusal → String
   | .pseudoPrefix t => s!"pseudo-prefix `\{{t}}` is not supported here"
   | .unsupportedPrefix n => s!"prefix `{n}` is not supported"
   | .danglingPrefix n => s!"prefix `{n}` at the end of the template, with no instruction"
+  | .foldedPrefix n =>
+    s!"prefix `{n}` in its own statement would come before the instruction's own prefixes; write it on the instruction's line"
   | .unknownMnemonic m => s!"unknown or unsupported instruction `{m}`"
   | .unsupportedInstruction m => s!"no supported form of `{m}` has these operands"
   | .ambiguousSuffix m fs => s!"`{m}` needs a size suffix here: it could be any of {fs}"
@@ -309,6 +320,20 @@ def checkParsed (fs : FeatureSet) (i : Instr) : Except Refusal Instr := do
     | .ok i' => if i' == i then return i else throw (.roundTrip printed)
     | .error _ => throw (.roundTrip printed)
 
+/-- The byte of a prefix word that may stand in its own statement. -/
+def prefixByte : String → Option UInt8
+  | "lock" => some 0xF0 | "rep" => some 0xF3 | "data16" => some 0x66 | "addr32" => some 0x67
+  | "notrack" => some 0x3E | _ => none
+
+/-- Whether folding the standalone prefixes `pfx` into the instruction `i` keeps the bytes `as`
+emits: their bytes, then the bytes of the instruction without them (`i0`), as the encoder
+writes them (it agrees with `as`, `tests/encoding-oracle.sh`). -/
+def foldKeepsBytes (fs : FeatureSet) (pfx : String) (i i0 : Instr) : Bool :=
+  match ((pfx.splitOn " ").filter (· ≠ "")).mapM (prefixByte ·.toLower), checkInstr fs i,
+      checkInstr fs i0 with
+  | some bs, .ok f, .ok f0 => f.bytes == bs ++ f0.bytes
+  | _, _, _ => false
+
 /-- Parse a substituted inline-asm template into instructions in the current section, or refuse
 it with the first problem (see the module documentation). `clobbers` are the declared clobber
 names, refused when unknown (`checkClobbers` checks them against the instructions); `features`
@@ -334,6 +359,8 @@ def parseTemplate (template : String) (clobbers : List String := [])
       pfx := if pfx.isEmpty then p.text else pfx ++ " " ++ p.text
       pfxOffs := if pfxOffs.isEmpty then p.offs else pfxOffs.push (p.offs[0]?.getD 0) ++ p.offs
       continue
+    let alone := p
+    let folded := pfx
     let p := p.withPrefix pfx pfxOffs
     pfx := ""; pfxOffs := #[]
     let offAt (k : Nat) : Nat := p.offs[k]?.getD (p.offs.back?.map (· + 1) |>.getD 0)
@@ -346,7 +373,13 @@ def parseTemplate (template : String) (clobbers : List String := [])
           | .ok ts => (Att.split ts.toList p.text.length).toOption.map (·.mnemonicAt) |>.getD 0
           | .error _ => 0
         throw (at_ (offAt k) p.text r)
-      | .ok i => items := items.push (Item.instr i)
+      | .ok i =>
+        unless folded.isEmpty do
+          let ok := match Att.parseInstr alone.text with
+            | .ok i0 => foldKeepsBytes features folded i i0
+            | .error _ => false
+          unless ok do throw (at_ (offAt 0) p.text (.foldedPrefix folded))
+        items := items.push (Item.instr i)
   if !pfx.isEmpty then
     throw (at_ (pfxOffs[0]?.getD 0) pfx (.danglingPrefix pfx))
   return items

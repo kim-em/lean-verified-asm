@@ -2363,7 +2363,12 @@ GNU/Linux (`as` reads it as division). Strings and character constants are recog
 
 **Statements.** A first word followed by `:` is a label definition, a first word starting
 with `.` a directive, and both are refused, as are strings and character constants. Statements
-that are only prefixes (`lock;`, `rep;`) apply to the next statement, as in `as`. Every other
+that are only prefixes (`lock;`, `rep;`) apply to the next statement, as in `as`, when that
+keeps the bytes: `as` emits such a prefix before the next instruction's own prefixes (`lock;
+incw (%rax)` is `f0 66 ff 00`, but `lock incw (%rax)` is `66 f0 ff 00`), so a fold is kept only
+when the encoder's bytes for the folded instruction are the prefix bytes followed by those of
+the instruction alone, and refused otherwise (`foldedPrefix`: 16-bit operations, `%fs:`/`%gs:`
+and 32-bit addresses). Every other
 statement is one instruction, read by the AT&T parser below; it must then have no
 `X86.instrIssues`, pass `checkInstr`, and print (`Arch.printInstr`) and parse back to itself.
 
@@ -2372,7 +2377,9 @@ exactly the language the printer writes (Kraken's `ATT.instr`, which is `x86_64.
 plus the relaxations below. It is total and pure, with its own lexer after the GNU `as` manual
 (symbol names, the integer forms, `%reg` in any case and with spaces after `%`, `$`, `*`,
 `seg:disp(base,index,scale)`, `@modifier` in any case, `{pseudo-prefix}`; numbers are decimal,
-octal `010`, hexadecimal and binary `0b101`, within 64 bits; expressions are numbers, symbols,
+octal `010`, hexadecimal and binary `0b101`, signed 64-bit: `0` to `2^63 - 1`, and with a
+unary `-` down to `-2^63`; GNU `as`'s unsigned bit patterns above `2^63 - 1`, such as
+`0xffffffffffffffff`, are refused; expressions are numbers, symbols,
 `sym@modifier` and `.` joined by `+` and `-`, a number with an optional unary `-`, as the printer
 writes them, so `$5--5` is `5 - (-5)` as for `as`). Kraken's own parser, which runs on Lean's
 tokenizer at run time, is not used.
@@ -2391,19 +2398,25 @@ tokenizer at run time, is not used.
   width index the operation does not use, as for `ret` or the scalar SSE operations), the first
   candidate in table order wins (`W64` first; `setcc` at `W8`; `W128`; address size `W64`).
 * **Relaxations**, each assembling to the same bytes as the canonical spelling (the corpus
-  differential checks each): any case, spaces between tokens; a size suffix the printer leaves
-  out when it is the operation's width (`bsfq`, `cmovneq`, `leaq`, `cvtsi2sdq`, and `q` on
-  `call`/`jmp`/`ret`); a size suffix the printer writes left out when exactly one width fits
-  (`mov %eax, %ebx`; otherwise `ambiguousSuffix`, as for `mov $1, (%rax)`); the GNU and Intel
+  differential checks each): any case, spaces between tokens (but a space must follow the
+  mnemonic, as `as` refuses `movl%eax,%ecx`); the prefixes of a statement in any order
+  (`rep addr32 movsb`), and a redundant `addr32` with 32-bit address registers; a size suffix
+  the printer leaves out, on the mnemonics `as` 2.46 accepts it on (black-box checked: `lea`,
+  ADX, BMI, bit scans, `cmovcc`, `setcc`, `shld`/`shrd`, `bswap`, the `cvt` conversions) when
+  it is the operation's width, and `q` on `call`, `ret`, `leave` and an indirect `jmp` (not
+  `jmpq foo` or `addll`); a size suffix the printer writes left out when exactly one width of
+  a general-purpose instruction fits (`mov %eax, %ebx`; otherwise `ambiguousSuffix`, as for
+  `mov $1, (%rax)`; never for vector instructions: `mov %rax, %xmm1`); the GNU and Intel
   aliases (`jz`, `setnae`, `cmovc` and the other condition-code synonyms, `sal`, `cqo`, `cdq`,
   `cwd`, `cdqe`, `cwde`, `cbw`, and `movzbl`/`movslq`-style names with a register source);
   `xchg` with the memory operand first; a shift or rotate without a count (by 1); `0(…)` for
-  `(…)` and `(b,i)` for `(b,i,1)`.
+  `(…)`, `(b,i)` for `(b,i,1)`, and a signed zero (`$-0`, `-0(%rax)`).
 
 **Correctness evidence.** A theorem `parseInstr (print i) = .ok i` is not proved: the printer
 is string formatting, and it is not injective (unused width indices). The evidence is tests:
 
-* `att-roundtrip quick` and `att-roundtrip large` (CI step "Inline-asm corpus"): every
+* `att-roundtrip quick` (CI step "Inline-asm corpus") and `att-roundtrip large` (nightly,
+  next to the large encoding oracle, with seed 20261212 and the run number): every
   instance of the encoding oracle's generator (`Encoding.acceptedCases`, seed 20261212; 28,234
   quick and 1,395,407 large), all accepted by the checker, prints and parses back to *exactly*
   itself (0 needing the unused-index allowance the tool also checks for);
@@ -2425,13 +2438,14 @@ is string formatting, and it is not injective (unused width indices). The eviden
 | `pseudoPrefix` | a pseudo-prefix the printer does not write (`{vex}`, `{load}`, `{store}`) |
 | `unsupportedPrefix` | a prefix the printer does not write (`repe`, `repne`, `fs`, `data32`, `xacquire`) |
 | `danglingPrefix` | prefixes at the end of the template (`lock`, `nop; lock`) |
+| `foldedPrefix` | a prefix in its own statement that `as` would emit before the instruction's own prefixes (`lock; incw (%rax)`, `rep; movsw`, `lock; addl %eax, %fs:(%rax)`) |
 | `unknownMnemonic` | an instruction Kraken lacks (`cpuid`, `pause`, `lfence`, `rdtsc`, `int3`, `syscall`, …) or an unknown word |
 | `unsupportedInstruction` | a known mnemonic, but no instruction prints as the statement (`rep ret`, `movq %r8d, %rax`, `nop nop`, `jz .+2`) |
 | `ambiguousSuffix` | no size suffix, and the operands do not determine the size (`mov $1, (%rax)`, `push $1`) |
 | `movabs`, `mnemonicSuffix` | `movabs` (Kraken's AST does not record it: `movq $1, %rax` is not `movabsq $1, %rax`), `mov.s`/`.d8`/`.d32` |
 | `stringLiteral`, `characterConstant`, `unsupportedCharacter`, `unsupportedNumber`, `syntax`, `unterminatedComment` | lexical and syntactic: strings, `'c`, `/`, `~`, `\`, `(` in an expression, non-ASCII and other characters, `1_0`/`0o10`/`1.5`/numbers beyond 64 bits, malformed operands (`(%eax,%rbx)`, `%es:`, `@bogus`), an open `/*` |
 | `formIssues`, `rejected`, `roundTrip` | the printer would be unfaithful, the instruction checker refuses it (unencodable, unsupported, a feature disabled: `lock addl %eax, %ebx`, `movl $4294967296, %eax`, `popcnt` without `popcnt`), or it does not print back to itself |
-| `unknownClobber` | a clobber name that is not a register, `cc`, `memory` or `redzone` |
+| `unknownClobber` | a clobber name that is not a register, `cc` (or `flags`), `memory` or `redzone` |
 
 References to symbols (`foo(%rip)`, `call foo`, `jne .Lcarry` for `asm goto`) are accepted; as
 for every instruction, `Program.check` requires them to be defined or declared once the items
@@ -2440,15 +2454,23 @@ are in a program.
 **Clobbers** (`checkClobbers`; GCC manual, "Extended Asm"). Clobber names are GCC's register
 names, with or without `%`: `rax`/`eax`/`ax`/`al`/`ah` all name `%rax` (and so on; `r8`/`r8d`/
 `r8w`/`r8b`), `xmmN`/`ymmN`/`zmmN` vector register `N`; the x87, MMX and mask registers are
-accepted (no Kraken instruction writes them); `"cc"`, `"memory"`, `"redzone"`. Outputs are
-`Output.gpr r`, `Output.vec n` or `Output.mem a` (an `=m` operand: the address the compiler
-substituted). Every issue is reported, with the item's index:
+accepted (no Kraken instruction writes them); `"cc"` (and GCC's alias `"flags"`), `"memory"`,
+`"redzone"`. Outputs are register operands, `Output.gpr r` or `Output.vec n`; a memory output
+(`=m`) grants nothing. Every issue is reported, with the item's index:
 
 * a general-purpose or vector register written must be an output or a clobber;
 * a status-flag write needs `"cc"`;
-* a memory write needs `"memory"`, unless its address is a memory output's, or it is a store
-  wholly below `%rsp` at a literal displacement, which needs `"redzone"`; string stores, `push`
-  and `call` are memory writes;
+* a memory write needs `"memory"`, including a store to a memory output: that is sound
+  whatever the output's size and however its address registers change in the block (GCC users
+  routinely declare `"memory"` for an asm that stores); string stores, `push`, `call` and the
+  memory forms of `bts`/`btr`/`btc` with a register bit index (which may write any word) are
+  memory writes;
+* the one exception is the red zone, `[%rsp-128, %rsp)` (System V ABI, 3.2.2): a store written
+  with 64-bit addressing as `d(%rsp)`, a literal `d`, no index and no segment, that lies wholly
+  in it needs `"redzone"` instead of `"memory"`; one that straddles the red zone's top or
+  bottom needs both, and so does any other store addressed from `%rsp` (`-8(%rsp,%rcx,1)`,
+  `-8(%esp)`, a bit-string write). A store through another register is taken not to reach the
+  red zone (the compiler's red-zone data is not addressable from C);
 * `%rsp` is never written (GCC: the stack pointer must be the same after the `asm`), so `push`,
   `pop`, `call`, `ret`, `leave` and `andq $-16, %rsp` are refused whatever the clobbers;
 * the direction flag is clear at function boundaries (System V ABI) and compiled code relies
@@ -2463,12 +2485,17 @@ proved for its few rewritable forms; `Hardening.writes` lists only general-purpo
 and maps `%ah` to none). It is validated by `lake test` (`tests/InlineAsmTests.lean`): every
 instruction of the corpus and 124 more, covering the integer, SSE and FMA operations the encoder
 accepts (direct branches name a label and are not run: the synthetic layout defines none),
-is stepped once with `Executable.step` from 200 pseudo-random states each (`LXA_INLINE_STATES`),
-and every general-purpose register, vector register, status flag, the direction flag, the
-segment bases, memory and the program counter that change must be in the write set.
+is stepped once with `Executable.step` from 200 pseudo-random states each (`LXA_INLINE_STATES`;
+memory and vector registers from pools of 16 prebuilt random contents), and every
+general-purpose register, vector register, status flag, the direction flag, the segment bases
+and the program counter that change must be in the write set. For memory, every changed byte
+must lie in the declared explicit stores at the addresses computed in the state (base, index,
+scale, displacement, segment base, 32-bit truncation); with a dynamic or implicit store, or a
+`%rip`-relative address, the test checks only that some store is declared, which is enough
+because every such store needs `"memory"`, all or nothing.
 
 **Tests.** `tests/inline-asm/run.py` (CI step "Inline-asm corpus") runs `inline-asm-gen` on
-`tests/inline-asm/corpus.json`, 214 templates of common idioms (barriers, `nop`, `mfence`,
+`tests/inline-asm/corpus.json`, 242 templates of common idioms (barriers, `nop`, `mfence`,
 `lock`-prefixed read-modify-writes in both spellings, `xchg`, `cmpxchg`/`cmpxchg16b`, `bswap`,
 `bsf`/`bsr`, `popcnt`/`lzcnt`/`tzcnt`, `add`/`adc` and `sub`/`sbb` chains, `mul`/`div`/`mulx`,
 `adcx`/`adox`, `rep movs`/`stos`, shifts and rotates, `%fs:`/`%gs:` loads, SSE and FMA,

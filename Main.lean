@@ -25,8 +25,8 @@ does).
 
 `inline-asm` parses an inline-asm template after operand substitution
 (`X86Asm.InlineAsm.parseTemplate`, docs/ASM.md, "Inline assembly") and checks its writes
-against the clobbers and the register outputs (`checkClobbers`, when any `--clobbers` or
-`--output` is given), and prints one JSON object on standard output: `{"ok": true, "items":
+against the clobbers and the register outputs (`checkClobbers`, when `--clobbers` or `--output` is
+given, even as `--clobbers ''`), and prints one JSON object on standard output: `{"ok": true, "items":
 [...], "printed": [...]}` (the items as in the JSON program format, and their printing), or
 `{"ok": false, "kind": ..., "message": ..., "line": ..., "column": ..., "statement": ...}` (a
 refusal, with exit code 4; `line` and `column` from 1, absent for a clobber name), or for the
@@ -111,8 +111,7 @@ def runInline (args : List String) : IO ExitCode := do
         [("statement", Lean.toJson e.statement)])).compress
       return .rejected
     | .ok items =>
-      let check := !o.clobbers.isEmpty || !o.outputs.isEmpty
-      match (if check then InlineAsm.checkClobbers items outputs o.clobbers else .ok ()) with
+      match (if o.check then InlineAsm.checkClobbers items outputs o.clobbers else .ok ()) with
       | .error err =>
         let issues := match err with
           | .issues es => es.toList.map fun (e : InlineAsm.ClobberError) =>

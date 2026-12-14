@@ -44,6 +44,9 @@ jobs:
       - name: Encoding oracle (large, seed = run number)
         run: tests/encoding-oracle.sh large ${{ github.run_number }}
 
+      - name: AT&T parser round trip (large, seeds 20261212 and run number)
+        run: lake exe att-roundtrip large && lake exe att-roundtrip large ${{ github.run_number }}
+
       - name: PIC and interposition harness (long, date seed)
         run: tests/pic-harness.sh long "$(date -u +%Y%m%d)"
 

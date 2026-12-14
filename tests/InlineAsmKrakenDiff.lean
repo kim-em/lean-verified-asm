@@ -15,7 +15,8 @@ here, outside the library). Every statement of every template of the inline-asm 
 `InlineAsm.lex`) and its printing, when ours accepts it, are given to both parsers; where both
 accept a statement, they must give the same instruction, except for the disagreements `known`
 lists, each a gap of Kraken's parser (`docs/KRAKEN.md`, IA2 and IA3). Kraken's parser knows lower
-case only, so a statement it refuses is retried in lower case (an accepted result must still
+case only, so a statement it refuses is retried with its case-insensitive parts (prefixes,
+mnemonic, register names) in lower case, symbols keeping theirs (an accepted result must still
 agree). Prints the counts; exit 1 on any other disagreement.
 -/
 
@@ -27,6 +28,17 @@ def kraken (text : String) : IO (Option Instr) := do
     | [.instr i] => return some i
     | _ => return none
   catch _ => return none
+
+/-- `text` with its prefixes, mnemonic and register names lowercased. -/
+def lowerInsensitive (text : String) : String :=
+  match Att.lex text >>= fun ts => Att.split ts.toList text.length with
+  | .error _ => text
+  | .ok sp =>
+    let headEnd := sp.mnemonicAt + sp.mnemonic.length
+    let (cs, _) := text.toList.zipIdx.foldl (fun (acc, inReg) (c, k) =>
+      let inReg := c == '%' || (inReg && (c.isAlphanum || c == ' '))
+      (acc.push (if k < headEnd || inReg then c.toLower else c), inReg)) (#[], false)
+    String.ofList cs.toList
 
 /-- A disagreement explained by a gap of Kraken's parser: `--` starts a Lean comment there
 (IA2), it drops pseudo-prefixes (IA3), and it reads the printer's `jmp .+N` / `call .+N` for a
@@ -67,7 +79,7 @@ def main (args : List String) : IO UInt32 := do
     let ours := Att.parseInstr text
     let theirs ← match ← kraken text with
       | some i => pure (some i)
-      | none => kraken text.toLower
+      | none => kraken (lowerInsensitive text)
     match ours, theirs with
     | .ok i, some j =>
       both := both + 1

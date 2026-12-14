@@ -43,19 +43,23 @@
   statement. Each statement is read by `X86Asm.Att.parseInstr`, a pure AT&T parser with its own
   lexer for exactly the printer's language (its mnemonic table is the printer's output on
   samples of every operation; a candidate is accepted only if it prints back to the statement)
-  plus relaxations `as` assembles identically (case, omitted or extra size suffixes, condition
-  code and Intel aliases, `xchg` order, implicit shift count, `0(…)`, omitted scale). Evidence
+  plus relaxations `as` assembles identically (case, prefix order and a redundant `addr32`,
+  omitted size suffixes and extra ones where `as` 2.46 takes them, condition code and Intel
+  aliases, `xchg` order, implicit shift count, `0(…)`, omitted scale, signed zero); a
+  standalone `lock;`/`rep;` folds only when the bytes stay the same (`foldedPrefix`). Evidence
   (not a theorem): every encoding-oracle instance (28,234 quick, 1,395,407 large) prints and
   parses back exactly; all 299,658 instruction lines of the golden corpus reparse and reprint
   identically; the corpus agrees with Kraken's parser where both accept (up to three listed
   gaps of Kraken's parser). `checkClobbers items outputs clobbers` checks the writes (GCC
-  register names at every width, `cc`, `memory`, `redzone`, memory outputs by address; `%rsp`
+  register names at every width, `cc`/`flags`, `memory` for every store, `redzone` for stores
+  exactly in `[%rsp-128, %rsp)`; `%rsp`
   never; DF restored after `std`) against a syntactic write set (`InlineAsm.effects`),
   validated under Kraken's semantics in `lake test`, not proved. `tests/inline-asm/run.py`
-  (CI): 148 accepted corpus templates assemble with `as` 2.46 to the same bytes and relocations
-  as their printed items, 66 refusals have their expected kinds. CLI hook:
+  (CI): 166 accepted corpus templates assemble with `as` 2.46 to the same bytes and relocations
+  as their printed items, 76 refusals have their expected kinds. CLI hook:
   `lean-verified-asm inline-asm [--clobbers …] [--output REG]… TEMPLATE` (JSON; exit 4 on a
   refusal). Kraken gaps IA1 and IA9 in `docs/KRAKEN.md`.
+
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,

@@ -41,16 +41,24 @@ wins: widths `W64`, `W32`, `W16`, `W8` and `W128`, `W256`, `W512`, address size 
 corpus differential, `tests/inline-asm/run.py`):
 
 * case: mnemonics, prefixes, register names and modifiers in any case, and spaces anywhere
-  between tokens (symbols keep their case);
-* a size suffix the printer leaves out (`bsfq`, `cmovneq`, `leaq`, `callq`, `cvtsi2sdq`), when
-  it is the operation's width (for operations without a width, only `q` on `call`, `jmp` and
-  `ret`);
+  between tokens (symbols keep their case), except that the mnemonic must be followed by a
+  space (`as` refuses `movl%eax,%ecx` and `movl$1,%eax`);
+* the prefixes of one statement in any order (`rep addr32 movsb`), and a redundant `addr32`
+  when the memory operand's registers are 32-bit (`addr32 movl (%eax), %ecx`);
+* a size suffix the printer leaves out, on the mnemonics `as` accepts it on (`suffixable`:
+  `bsfq`, `cmovneq`, `leaq`, `cvtsi2sdq`, `seteb`), when it is the operation's width; `q` on
+  `call`, `ret`, `leave` and an indirect `jmp` (`as` refuses `jmpq foo` and `addll`);
 * a size suffix the printer writes but the statement leaves out (`mov %eax, %ebx`), when exactly
-  one width fits the operands; otherwise `ambiguous`;
+  one width of a general-purpose instruction fits the operands (otherwise `ambiguous`; never for
+  vector instructions, as `as` refuses `mov %rax, %xmm1`);
 * the GNU `as` and Intel aliases: condition codes (`jz`, `setnae`, `cmovc`, …), `sal`, `cqo`,
   `cdq`, `cwd`, `cdqe`, `cwde`, `cbw`, and `movzbl`/`movslq`-style names with a register source;
 * `xchg` with its memory operand first, and a shift or rotate with no count (by 1);
-* `0(…)` for `(…)`, and `(b,i)` for `(b,i,1)`.
+* `0(…)` for `(…)`, `(b,i)` for `(b,i,1)`, and a signed zero (`$-0`, `-0(%rax)`) for `0`.
+
+Literals are signed 64-bit: `0` to `2^63 - 1`, and with a unary `-` down to `-2^63`. GNU `as`
+also takes the unsigned bit patterns up to `2^64 - 1` (`$0xffffffffffffffff` for `$-1`); they
+are refused (`unsupportedNumber`).
 -/
 
 namespace X86Asm.Att
@@ -682,8 +690,12 @@ def split (ts : TokList) (endAt : Nat) : Except ParseError Split :=
       let l := w.toLower
       if isPrefixWord l && !rest.isEmpty then go rest (pfx ++ [(l, i)])
       else
-        let ops := if rest.isEmpty then [] else splitCommas rest
-        .ok { prefixes := pfx, mnemonic := l, mnemonicAt := i, ops }
+        -- GNU `as` needs a space between the mnemonic and its operands (`movl%eax` is refused).
+        match rest with
+        | (_, j) :: _ =>
+          if j ≤ i + w.length then .error ⟨j, .syntax "expected a space after the mnemonic"⟩
+          else .ok { prefixes := pfx, mnemonic := l, mnemonicAt := i, ops := splitCommas rest }
+        | [] => .ok { prefixes := pfx, mnemonic := l, mnemonicAt := i, ops := [] }
     | (_, i) :: _, _ => .error ⟨i, .syntax "expected a mnemonic"⟩
   go ts []
 
@@ -694,9 +706,20 @@ structure Shape where
   ops : List (List Tok)
   deriving DecidableEq, Repr, Inhabited
 
-/-- The normalisations applied to both sides: a `0` displacement before `(` is dropped, and an
-index without a scale gets scale `1`. -/
+/-- A unary `-` before `0` (after nothing, `$`, `*`, `:`, `(`, `+` or `-`) is dropped: the
+printer writes zero unsigned. -/
+def dropNegZero : Option Tok → List Tok → List Tok
+  | prev, .punct '-' :: .num 0 :: rest =>
+    if prev.all (fun p => [Tok.punct '$', .punct '*', .punct ':', .punct '(', .punct '+',
+        .punct '-'].contains p) then .num 0 :: dropNegZero (some (.num 0)) rest
+    else .punct '-' :: dropNegZero (some (.punct '-')) (.num 0 :: rest)
+  | _, t :: rest => t :: dropNegZero (some t) rest
+  | _, [] => []
+
+/-- The normalisations applied to both sides: a signed zero reads as `0`, a `0` displacement
+before `(` is dropped, and an index without a scale gets scale `1`. -/
 def normOperand (ts : List Tok) : List Tok :=
+  let ts := dropNegZero none ts
   let dropZero : List Tok → List Tok
     | .num 0 :: .punct '(' :: rest => .punct '(' :: rest
     | .punct '*' :: .num 0 :: .punct '(' :: rest => .punct '*' :: .punct '(' :: rest
@@ -712,8 +735,17 @@ def normOperand (ts : List Tok) : List Tok :=
     ts.dropLast ++ [.punct ',', .num 1, .punct ')']
   | _ => ts
 
+/-- The order the printer writes prefixes in. Prefixes of one statement are compared in this
+order, as GNU `as` emits them in its own order whatever the order written (black-box checked:
+`rep addr32 movsb` and `addr32 rep movsb` both assemble to `67 f3 a4`). -/
+def prefixOrder : List String :=
+  ["lock", "addr32", "rep", "notrack", "data16", "{disp8}", "{disp32}"]
+
+def prefixRank (p : String) : Nat := prefixOrder.idxOf p
+
 def Split.shape (s : Split) : Shape :=
-  { prefixes := s.prefixes.map (·.1), mnemonic := s.mnemonic,
+  { prefixes := (s.prefixes.map (·.1)).mergeSort (prefixRank · ≤ prefixRank ·),
+    mnemonic := s.mnemonic,
     ops := s.ops.map fun o => normOperand (o.map (·.1)) }
 
 /-- The shape of a printed instruction. -/
@@ -762,12 +794,26 @@ def widthFree {w : Width} : Operation w → Bool
   | .nop _ | .nopalign .. | .prefetch .. | .mfence | .cmpxchg16b _ => true
   | _ => false
 
-/-- Whether the instruction has the width a suffix `s` names. -/
+/-- The mnemonics the printer writes without a size suffix that GNU `as` 2.46 also accepts with
+one (black-box checked, every width and operand form): `lea`, the ADX, BMI and bit-scan
+operations, `cmovcc`, `setcc`, `shld`/`shrd`, `bswap`, the `cvt` conversions, `call`, `jmp`,
+`ret` and `leave`. Not `movsx`/`movzx` (their suffix names the source), `cmpxchg16b`, `movd`,
+`movq` or the width-free operations. -/
+def suffixable (m : String) : Bool :=
+  ["lea", "adcx", "adox", "bsf", "bsr", "tzcnt", "lzcnt", "popcnt", "shld", "shrd", "bswap",
+   "mulx", "rorx", "shlx", "shrx", "sarx", "cvtsi2ss", "cvtsi2sd", "cvttss2si", "cvttsd2si",
+   "call", "jmp", "ret", "leave"].contains m || m.startsWith "cmov" || m.startsWith "set"
+
+/-- Whether a suffix `s` on a `suffixable` mnemonic is one GNU `as` accepts for the instruction:
+the operation's width, and for `call`, `ret`, `leave` and an indirect `jmp` only `q` (`as`
+refuses `jmpq foo`, and gives `callw`/`retw` other bytes). -/
 def suffixOk (s : Width) : Instr → Bool
   | .regular _ w op _ =>
-    if widthFree op then
-      s == .W64 && w == .W64 && (match op with | .jmp .. | .call .. | .ret => true | _ => false)
-    else w == s
+    match op with
+    | .call .. | .ret | .leave => s == .W64 && w == .W64
+    | .jmp (.rel _) _ => false
+    | .jmp .. => s == .W64 && w == .W64
+    | _ => !widthFree op && w == s
   | .avx _ _ op => match op with
     | .cvtsi2ss n .. | .cvtsi2sd n .. | .cvttss2si n .. | .cvttsd2si n .. => n == s
     | _ => false
@@ -815,6 +861,7 @@ def rewrites (m : String) : List (String × (Instr → Bool)) :=
     | some s =>
       let m' := (m.dropEnd 1).copy
       ((m', suffixOk s) :: (aliases m').map fun (a, c) => (a, fun i => c i && suffixOk s i))
+        |>.filter (suffixable ·.1)
     | none => []
   aliases m ++ stripped
 
@@ -879,7 +926,11 @@ def parseInstr (text : String) : Except ParseError Instr := do
     operand text.length o
   let aws ← addressSizes os sp.mnemonicAt
   let lock := sp.prefixes.any (·.1 == "lock")
-  let shape := sp.shape
+  -- A redundant `addr32` (the memory operand's registers are 32-bit) assembles to the same
+  -- bytes as none (black-box checked: `addr32 movl (%eax), %ecx` is `67 8b 08`).
+  let shape := if aws == [.W32] then
+      { sp.shape with prefixes := sp.shape.prefixes.erase "addr32" }
+    else sp.shape
   let any : Instr → Bool := fun _ => true
   let opVariants := (shape.ops, os) :: operandRewrites m shape.ops os
   let names := (m, any) :: rewrites m
@@ -891,7 +942,8 @@ def parseInstr (text : String) : Except ParseError Instr := do
   let stems := m :: (aliases m).map (·.1)
   let added := (opVariants.flatMap fun (sh, os) => stems.flatMap fun st => widths.filterMap
     fun s => attempt (st ++ suffixOf s) { shape with ops := sh } aws lock os fun i =>
-      match i with | .regular _ _ op _ => !widthFree op | _ => true).eraseDups
+      -- Not for vector instructions (`as` refuses `mov %rax, %xmm1`).
+      match i with | .regular _ _ op _ => !widthFree op | .avx .. => false).eraseDups
   match added with
   | [i] => return i
   | [] =>

@@ -98,7 +98,9 @@ ia 0 '"printed":\["lock cmpxchgq %rcx, (%rdi)"\]' --clobbers cc,memory --output 
 ia 0 '"items":\[\]' ''
 ia 4 '"column":2,"kind":"unknownMnemonic","line":2' $'nop\n\tcpuid'
 ia 4 '"kind":"clobbers"' --clobbers memory 'addl %ecx, %eax'
-ia 4 '"kind":"unknownClobber"' --clobbers flags 'nop'
+ia 4 '"kind":"unknownClobber"' --clobbers rflags 'nop'
+ia 4 '"kind":"clobbers"' --clobbers '' 'movl $1, %eax'
+ia 0 '"ok":true' --clobbers flags --output eax 'addl %ecx, %eax'
 ia 4 '"kind":"rejected"' 'popcntq %rax, %rcx'
 ia 0 '"ok":true' --features=popcnt 'popcntq %rax, %rcx'
 expect 1 inline-asm

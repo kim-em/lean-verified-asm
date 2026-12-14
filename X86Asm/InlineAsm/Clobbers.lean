@@ -15,8 +15,9 @@ it. `checkClobbers` is that test.
 **Clobber names.** A register name, with or without a leading `%`, names the whole register:
 `rax`, `eax`, `ax`, `al` and `ah` all name `%rax` (likewise `rbx`…`rdx`; `rsi`/`esi`/`si`/`sil`,
 `rdi`, `rbp`, `rsp`; `r8`/`r8d`/`r8w`/`r8b` … `r15`), and `xmmN`, `ymmN`, `zmmN` (`N` < 32) name
-vector register `N`. The special clobbers are `"cc"` (the flags register), `"memory"` (memory
-other than the operands) and `"redzone"` (the stack red zone below `%rsp`). The x87 (`st`,
+vector register `N`. The special clobbers are `"cc"` (the flags register; GCC's alias
+`"flags"` too), `"memory"` (memory other than the operands) and `"redzone"` (the stack red
+zone, the 128 bytes below `%rsp`). The x87 (`st`,
 `st(N)`), MMX (`mmN`) and mask (`kN`) registers are accepted names too: no instruction Kraken
 has writes them, so declaring them changes nothing. Any other name is refused (`isClobberName`),
 as GCC refuses unknown register names.
@@ -24,8 +25,10 @@ as GCC refuses unknown register names.
 **The write set** (`effects`) is syntactic: for each instruction, the general-purpose registers
 it may write (an 8-, 16- or 32-bit destination names its whole register; `%ah`–`%dh` name
 `%rax`–`%rdx`), the vector registers, whether it may write the status flags, what it does to
-the direction flag, its memory writes (an explicit memory destination, with its size, or an
-implicit store: `push`, `call`, `movs`, `stos`) and whether it branches. It over-approximates
+the direction flag, its memory writes (an explicit memory destination, with its address size
+and its size in bytes; a dynamically addressed one, the memory forms of `bts`/`btr`/`btc` with
+a register bit index, which may write any word; or an implicit store: `push`, `call`, `movs`,
+`stos`) and whether it branches. It over-approximates
 (a shift by zero is taken to write the flags; `bsf` of zero its destination). It is not proved
 against Kraken's semantics: Kraken has no lemma describing an instruction's footprint, and a
 proof over every `Operation`/`AvxOperation` case is far beyond this check. It is validated by
@@ -38,9 +41,14 @@ and memory that changes must be in its write set.
 
 * every general-purpose and vector register written is a declared output or clobber;
 * a status-flag write needs `"cc"`;
-* a memory write needs `"memory"`, unless it is an explicit destination whose address is that
-  of a memory output operand (`Output.mem`, the substituted `=m` operand), or a store wholly
-  below `%rsp` at a literal displacement (`-8(%rsp)`), which needs `"redzone"`;
+* a memory write needs `"memory"`, with one exception: an explicit store that lies wholly in
+  the red zone `[%rsp-128, %rsp)`, written with 64-bit addressing as `d(%rsp)` with a literal
+  `d`, no index and no segment, needs `"redzone"` instead; one that straddles the red zone's
+  boundary needs both, and so does any other store addressed from `%rsp`. There is no
+  exemption for memory output operands (`=m`): a store to one needs `"memory"` too, which is
+  sound whatever the operand's size and however its address registers change in the block;
+  GCC users routinely declare `"memory"` for an asm that stores. A store through another
+  register is taken not to reach the red zone (the compiler's red-zone data is not addressable);
 * `%rsp` is never written (GCC: the stack pointer must be the same after the `asm` as on entry,
   and may not be clobbered), so `push`, `pop`, `call`, `ret` and `leave` are refused;
 * the direction flag is clear at function boundaries (System V ABI, 3.2.1), and compiled code
@@ -122,7 +130,7 @@ def numbered (pfx s : String) (bound : Nat) : Option Nat :=
 def Clobber.ofName? (name : String) : Option Clobber :=
   let n := if name.startsWith "%" then (name.drop 1).copy else name
   match n with
-  | "cc" => some .cc
+  | "cc" | "flags" => some .cc
   | "memory" => some .memory
   | "redzone" => some .redzone
   | "st" => some (.other n)
@@ -141,9 +149,11 @@ def isClobberName (name : String) : Bool := (Clobber.ofName? name).isSome
 
 /-! ## The write set -/
 
-/-- A memory write: an explicit destination and its size in bytes, or an implicit store. -/
+/-- A memory write: an explicit destination at an address size, with its size in bytes; a
+dynamically addressed one (its operand names only a base); or an implicit store. -/
 inductive MemWrite where
-  | addr (a : AddrExpr) (size : Nat)
+  | addr (aw : Width) (a : AddrExpr) (size : Nat)
+  | dynamic (aw : Width) (a : AddrExpr) (what : String)
   | implicit (what : String)
   deriving DecidableEq, Repr
 
@@ -167,31 +177,37 @@ namespace Effects
 def gpr (r : Reg64) : Effects := { gprs := [r] }
 def reg {w : Width} (r : Reg w) : Effects := gpr (reg64Of r)
 def fl : Effects := { flags := true }
-def mem (a : AddrExpr) (n : Nat) : Effects := { mems := [.addr a n] }
+def mem (aw : Width) (a : AddrExpr) (n : Nat) : Effects := { mems := [.addr aw a n] }
 def stack (what : String) : Effects := { gprs := [.rsp], mems := [.implicit what] }
 def br : Effects := { branch := true }
 
-/-- A destination operand of width `w`. -/
-def dst {w : Width} : RegOrMem w → Effects
+/-- A destination operand of width `w`, at address size `aw`. -/
+def dst {w : Width} (aw : Width) : RegOrMem w → Effects
   | .reg r => reg r
-  | .mem a => mem a w.bytes
+  | .mem a => mem aw a w.bytes
+
+/-- The destination of `bts`/`btr`/`btc`: with a register bit index, the word written is the
+index's, anywhere relative to the operand's address (Intel SDM, BTS). -/
+def bitDst {w : Width} (aw : Width) : RegOrMem w → Operand w → Effects
+  | .mem a, .regOrMem (.reg _) => { mems := [.dynamic aw a "bit string with a register index"] }
+  | d, _ => dst aw d
 
 /-- A vector destination of width `w` (memory: `n` bytes). -/
-def avxDst {w : AvxWidth} (n : Nat) : AvxRegOrMem w → Effects
+def avxDst {w : AvxWidth} (aw : Width) (n : Nat) : AvxRegOrMem w → Effects
   | .avx r => { vecs := [avxIndex r] }
-  | .mem a => mem a n
+  | .mem a => mem aw a n
 
 def vec {w : AvxWidth} (r : AvxReg w) : Effects := { vecs := [avxIndex r] }
 
 end Effects
 
 open Effects in
-/-- The write set of an operation of width `w`. Exhaustive (no wildcard), so that a new Kraken
-operation must be classified here. -/
-def opEffects {w : Width} : Operation w → Effects
-  | .mov d _ | .movsx d _ | .movzx d _ | .setcc _ d | .not d => dst d
+/-- The write set of an operation of width `w` at address size `aw`. Exhaustive (no
+wildcard), so that a new Kraken operation must be classified here. -/
+def opEffects {w : Width} (aw : Width) : Operation w → Effects
+  | .mov d _ | .movsx d _ | .movzx d _ | .setcc _ d | .not d => dst aw d
   | .push _ => stack "push"
-  | .pop d => dst d ++ gpr .rsp
+  | .pop d => dst aw d ++ gpr .rsp
   | .leave => gpr .rsp ++ gpr .rbp
   | .cmovcc _ r _ | .lea r _ | .bswap r | .rorx r _ _ | .shlx r _ _ | .shrx r _ _
   | .sarx r _ _ => reg r
@@ -203,20 +219,20 @@ def opEffects {w : Width} : Operation w → Effects
                    mems := [.implicit "string store through %rdi"] }
   | .add d _ | .adc d _ | .sub d _ | .sbb d _ | .and d _ | .or d _ | .xor d _
   | .inc d | .dec d | .neg d | .shl d _ | .shr d _ | .sar d _ | .rol d _ | .ror d _
-  | .rcl d _ | .rcr d _ | .shld d _ _ | .shrd d _ _ | .bts d _ | .btr d _ | .btc d _ =>
-    dst d ++ fl
+  | .rcl d _ | .rcr d _ | .shld d _ _ | .shrd d _ _ => dst aw d ++ fl
+  | .bts d x | .btr d x | .btc d x => bitDst aw d x ++ fl
   | .adcx r _ | .adox r _ | .tzcnt r _ | .lzcnt r _ | .bsf r _ | .bsr r _ | .popcnt r _ =>
     reg r ++ fl
   | .cmp .. | .test .. | .bt .. => fl
   | .mul _ | .imul1 _ | .div _ | .idiv _ =>
     gpr .rax ++ (if w == .W8 then {} else gpr .rdx) ++ fl
   | .mulx hi lo _ => reg hi ++ reg lo
-  | .imul (some d) _ _ => dst d ++ fl
-  | .imul none s _ => dst s ++ fl
-  | .xchg d s => dst d ++ reg s
-  | .xadd d s => dst d ++ reg s ++ fl
-  | .cmpxchg d _ => dst d ++ gpr .rax ++ fl
-  | .cmpxchg16b a => gpr .rax ++ gpr .rdx ++ mem a 16 ++ fl
+  | .imul (some d) _ _ => dst aw d ++ fl
+  | .imul none s _ => dst aw s ++ fl
+  | .xchg d s => dst aw d ++ reg s
+  | .xadd d s => dst aw d ++ reg s ++ fl
+  | .cmpxchg d _ => dst aw d ++ gpr .rax ++ fl
+  | .cmpxchg16b a => gpr .rax ++ gpr .rdx ++ mem aw a 16 ++ fl
   | .cld => { df := some false }
   | .std => { df := some true }
   | .jcc .. | .jrcxz _ | .jmp .. => br
@@ -226,7 +242,7 @@ def opEffects {w : Width} : Operation w → Effects
 
 open Effects in
 /-- The write set of a vector operation of width `w`. Exhaustive, as `opEffects`. -/
-def avxEffects {w : AvxWidth} : AvxOperation w → Effects
+def avxEffects {w : AvxWidth} (aw : Width) : AvxOperation w → Effects
   | .movups d _ | .vmovups d _ | .movaps d _ | .vmovaps d _ | .movapd d _ | .vmovdqa d _
   | .subps d _ | .addps d _ | .andps d _ | .andpd d _ | .andnps d _ | .andnpd d _
   | .orps d _ | .orpd d _ | .xorps d _ | .xorpd d _ | .movdqu d _ | .movdqa d _
@@ -234,12 +250,12 @@ def avxEffects {w : AvxWidth} : AvxOperation w → Effects
   | .pshufd d _ _ | .palignr d _ _ | .pblendw d _ _ | .vmovdqu d _ | .vmovdqu32 d _
   | .vmovdqa32 d _ | .vpaddd d _ _ | .vprord d _ _ | .vpsrld d _ _ | .vpternlogd d _ _ _
   | .vpshufb d _ _ | .vshufps d _ _ _ | .vpermi2q d _ _ | .vpermi2d d _ _
-  | .vinserti64x4 d _ _ _ => avxDst w.bytes d
+  | .vinserti64x4 d _ _ _ => avxDst aw w.bytes d
   | .movIn _ r _ | .vmovIn _ r _ | .movq r _ | .vmovq r _ => vec r
-  | .movOut _ d _ | .vmovOut _ d _ => dst d
-  | .movss d _ => avxDst 4 d
-  | .movsd d _ => avxDst 8 d
-  | .sha256rnds2 d _ | .sha256msg1 d _ | .sha256msg2 d _ => avxDst 16 d
+  | .movOut _ d _ | .vmovOut _ d _ => dst aw d
+  | .movss d _ => avxDst aw 4 d
+  | .movsd d _ => avxDst aw 8 d
+  | .sha256rnds2 d _ | .sha256msg1 d _ | .sha256msg2 d _ => avxDst aw 16 d
   | .addss r _ | .addsd r _ | .subss r _ | .subsd r _ | .mulss r _ | .mulsd r _
   | .divss r _ | .divsd r _ | .sqrtss r _ | .sqrtsd r _ | .minss r _ | .minsd r _
   | .maxss r _ | .maxsd r _ | .cvtss2sd r _ | .cvtsd2ss r _ | .cvtsi2ss _ r _
@@ -257,17 +273,16 @@ def avxEffects {w : AvxWidth} : AvxOperation w → Effects
 
 /-- What an instruction may write. -/
 def effects : Instr → Effects
-  | .regular _ _ op _ => opEffects op
-  | .avx _ _ op => avxEffects op
+  | .regular aw _ op _ => opEffects aw op
+  | .avx aw _ op => avxEffects aw op
 
 /-! ## The check -/
 
-/-- A declared output operand, as the compiler substituted it: a register (`=r`, `+r`, `=x`)
-or a memory operand (`=m`, the address it substituted). -/
+/-- A declared register output operand, as the compiler substituted it (`=r`, `+r`, `=x`).
+Memory outputs (`=m`) grant nothing: a store to one needs `"memory"`. -/
 inductive Output where
   | gpr (r : Reg64)
   | vec (n : Nat)
-  | mem (a : AddrExpr)
   deriving DecidableEq, Repr
 
 /-- The output for a register operand of any width. -/
@@ -279,7 +294,7 @@ inductive ClobberIssue where
   | vec (n : Nat)
   | flags
   | memory (w : MemWrite)
-  | redzone (a : AddrExpr)
+  | redzone (w : MemWrite)
   | stackPointer
   /-- A branch while the direction flag may be set (after `std`). -/
   | directionFlagAtBranch
@@ -293,14 +308,18 @@ structure ClobberError where
   issue : ClobberIssue
   deriving DecidableEq, Repr
 
+/-- A memory write, for a diagnostic. -/
+def MemWrite.describe : MemWrite → String
+  | .addr aw a n => s!"{n} bytes at {Kraken.X64.ATT.addr aw a}"
+  | .dynamic aw a w => s!"memory near {Kraken.X64.ATT.addr aw a} ({w})"
+  | .implicit w => s!"memory ({w})"
+
 def ClobberIssue.describe : ClobberIssue → String
   | .gpr r => s!"writes %{(reg64Names r).head!}, which is neither an output nor a clobber"
   | .vec n => s!"writes %xmm{n}, which is neither an output nor a clobber"
   | .flags => "writes the flags without the \"cc\" clobber"
-  | .memory (.addr a _) =>
-    s!"writes memory at {repr a}, which is not a memory output, without the \"memory\" clobber"
-  | .memory (.implicit w) => s!"writes memory ({w}) without the \"memory\" clobber"
-  | .redzone a => s!"writes the red zone at {repr a} without the \"redzone\" clobber"
+  | .memory w => s!"writes {w.describe} without the \"memory\" clobber"
+  | .redzone w => s!"writes {w.describe}, in the red zone, without the \"redzone\" clobber"
   | .stackPointer => "writes %rsp (the stack pointer must be unchanged by an asm block)"
   | .directionFlagAtBranch => "branches while the direction flag may be set (after std)"
   | .directionFlagLeftSet => "leaves the direction flag set (std without a later cld)"
@@ -319,11 +338,19 @@ instance : ToString ClobberCheckError where
     | .unknownClobber n => s!"inline asm: unknown clobber `{n}`"
     | .issues es => "\n".intercalate (es.toList.map toString)
 
-/-- Whether a store is wholly below `%rsp` at a literal displacement. -/
-def belowSp (a : AddrExpr) (n : Nat) : Bool :=
-  match a.base, a.idx, a.disp, a.seg with
-  | some (.reg .rsp), none, .int64 d, none => d.toInt + n ≤ 0
-  | _, _, _, _ => false
+/-- The red zone's size below `%rsp` (System V AMD64 ABI, 3.2.2). -/
+def redZoneSize : Int := 128
+
+/-- What a memory write needs (see the module documentation): `"memory"`, `"redzone"`, or
+both. -/
+def MemWrite.needs : MemWrite → Bool × Bool
+  | .addr .W64 { base := some (.reg .rsp), idx := none, disp := .int64 d, seg := none } n =>
+    let lo := d.toInt
+    let hi := lo + n
+    (lo < -redZoneSize || hi > 0, lo < 0 && hi > -redZoneSize)
+  | .addr _ a _ | .dynamic _ a _ =>
+    (true, a.base == some (.reg .rsp) || (a.idx.map (·.reg)) == some .rsp)
+  | .implicit _ => (true, false)
 
 /-- The issues of one instruction's write set. -/
 def effectIssues (e : Effects) (outputs : List Output) (cl : List Clobber) : List ClobberIssue :=
@@ -333,12 +360,10 @@ def effectIssues (e : Effects) (outputs : List Output) (cl : List Clobber) : Lis
   (e.gprs.eraseDups.filter (fun r => r != .rsp && !gprOk r)).map .gpr ++
   (e.vecs.eraseDups.filter (!vecOk ·)).map .vec ++
   (if e.flags && !cl.contains .cc then [.flags] else []) ++
-  e.mems.filterMap fun
-    | .addr a n =>
-      if outputs.contains (.mem a) then none
-      else if belowSp a n then (if cl.contains .redzone then none else some (.redzone a))
-      else if cl.contains .memory then none else some (.memory (.addr a n))
-    | .implicit w => if cl.contains .memory then none else some (.memory (.implicit w))
+  e.mems.flatMap fun m =>
+    let (mem, rz) := m.needs
+    (if mem && !cl.contains .memory then [.memory m] else []) ++
+      (if rz && !cl.contains .redzone then [.redzone m] else [])
 
 /-- Check the instructions' writes against the declared outputs and clobbers (see the module
 documentation); every issue is reported. Items other than instructions write nothing. An

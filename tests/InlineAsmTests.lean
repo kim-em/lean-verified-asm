@@ -12,7 +12,7 @@ import Lean.Data.Json
 * the lexer (statements, comments, separators, positions);
 * `parseTemplate`: refusals and their positions, prefix merging, case folding;
 * `Att.parseInstr`: the relaxations and refusals;
-* `checkClobbers`: register names at every width, memory outputs, the red zone, `%rsp`, the
+* `checkClobbers`: register names at every width, stores, the red zone's bounds, `%rsp`, the
   direction flag, unknown names;
 * **the write set against Kraken's semantics.** Every instruction of the inline-asm corpus
   (`tests/inline-asm/corpus.json`, the accepted templates) and of `extra` below (the integer,
@@ -20,7 +20,9 @@ import Lean.Data.Json
   of `Executable.step` from `LXA_INLINE_STATES` (default 200) pseudo-random states each, and
   every general-purpose register, vector register, the status flags, the direction flag, the
   segment bases, memory and the program counter that change must be in `InlineAsm.effects`
-  (memory: only some write is declared; the program counter: only a branch may leave the
+  (memory: every changed byte inside the declared explicit stores, at the addresses computed
+  in the state, or for dynamic and implicit stores only some store declared, which is enough
+  since every such store needs `"memory"`; the program counter: only a branch may leave the
   fall-through). Runs that fault (a load outside the filled window, a division error, an
   out-of-range jump) are skipped; every instruction must complete at least one run, except
   `ud2` and `hlt`. Instructions naming a label are not run (the synthetic layout defines none;
@@ -30,7 +32,7 @@ import Lean.Data.Json
 namespace InlineAsmTests
 
 open X86Asm X86Asm.InlineAsm VerifiedAsm
-open BlockInvariantsTests (G rand below stepOnce fill gpr allGprs allMms randFlags randZmm)
+open BlockInvariantsTests (G rand below stepOnce fill gpr allGprs allMms randFlags randZmm toU64)
 
 abbrev T := StateT (Array String) IO
 
@@ -170,7 +172,15 @@ def attTests : T Unit := do
       ("pushq $5--5", "pushq $5--5"),
       ("movq %rax, %xmm0", "movq %rax, %xmm0"),
       ("cvtsi2sdq %rax, %xmm1", "cvtsi2sd %rax, %xmm1"),
-      ("cvtsi2sd (%rax), %xmm1", "ambiguousSuffix"),
+      ("cvtsi2sd (%rax), %xmm1", "unsupportedInstruction"),
+      ("mov %rax, %xmm1", "unsupportedInstruction"),
+      ("addll %ecx, %eax", "unknownMnemonic"), ("jmpq foo", "unsupportedInstruction"),
+      ("jmpq *%rax", "jmp *%rax"), ("callq foo", "call foo"), ("leaveq", "leave"),
+      ("seteb %al", "sete %al"), ("movsxb %al, %ecx", "unknownMnemonic"),
+      ("movl%eax, %ecx", "syntax"), ("movl $1,%eax", "movl $1, %eax"),
+      ("rep addr32 movsb", "addr32 rep movsb"), ("addr32 movl (%eax), %ecx", "movl (%eax), %ecx"),
+      ("addr32 movl (%rax), %ecx", "unsupportedInstruction"),
+      ("movl $-0, %eax", "movl $0, %eax"), ("movq -0(%rax), %rax", "movq (%rax), %rax"),
       ("imul $3, %eax, %ebx", "imull $3, %eax, %ebx"),
       ("cpuid", "unknownMnemonic"), ("repe cmpsb", "unsupportedPrefix"),
       ("{vex} nop", "pseudoPrefix"), ("movabsq $1, %rax", "movabs"),
@@ -215,19 +225,29 @@ def clobberTests : T Unit := do
   check "ah is rax" (issues i [] ["eax"] == [])
   check "ah needs rax" (issues i [] ["rbx"] == [.gpr .rax])
   check "ah output" (issues i [.ofReg (_root_.Reg.ah)] [] == [])
-  -- A memory output: its address, exactly.
+  -- Any store needs "memory"; there is no memory-output exemption.
   let i ← items! "movl %eax, 8(%rdi)"
   let a8 : _root_.AddrExpr := { base := some (.reg .rdi), idx := none, disp := .int64 8 }
-  let a0 : _root_.AddrExpr := { base := some (.reg .rdi), idx := none, disp := .int64 0 }
-  check "mem output" (issues i [.mem a8] [] == [])
-  check "mem other address" (issues i [.mem a0] [] == [.memory (.addr a8 4)])
+  check "mem needs memory" (issues i [] [] == [.memory (.addr .W64 a8 4)])
   check "mem clobber" (issues i [] ["memory"] == [])
-  -- The red zone: wholly below %rsp.
-  let i ← items! "movq %rax, -8(%rsp)"
-  check "redzone" (issues i [] ["redzone"] == [])
-  check "redzone not memory" ((issues i [] ["memory"]).length == 1)
-  let i ← items! "movq %rax, -4(%rsp)"
-  check "straddling the red zone is memory" (issues i [] ["memory"] == [])
+  -- The red zone: [%rsp-128, %rsp), 64-bit addressing, a literal displacement.
+  let rz (t : String) (cl : List String) : IO (List String) := do
+    return (issues (← items! t) [] cl).map fun | .memory _ => "memory" | .redzone _ => "redzone" | _ => "other"
+  check "redzone" ((← rz "movq %rax, -8(%rsp)" ["redzone"]) == [])
+  check "redzone not memory" ((← rz "movq %rax, -8(%rsp)" ["memory"]) == ["redzone"])
+  check "redzone bottom" ((← rz "movq %rax, -128(%rsp)" ["redzone"]) == [])
+  check "below the red zone" ((← rz "movq %rax, -136(%rsp)" ["redzone"]) == ["memory"])
+  check "straddling the bottom" ((← rz "movq %rax, -132(%rsp)" []) == ["memory", "redzone"])
+  check "straddling the top" ((← rz "movq %rax, -4(%rsp)" ["memory"]) == ["redzone"])
+  check "above %rsp" ((← rz "movq %rax, 8(%rsp)" ["redzone"]) == ["memory"])
+  check "32-bit %esp" ((← rz "movq %rax, -8(%esp)" ["redzone"]) == ["memory"])
+  check "indexed from %rsp" ((← rz "movq %rax, -8(%rsp,%rcx,1)" []) == ["memory", "redzone"])
+  check "through another register" ((← rz "movq %rax, -8(%rbp)" ["redzone"]) == ["memory"])
+  -- Bit-string writes with a register index may write any word.
+  check "bts register index" ((← rz "btsl %ecx, (%rdi)" ["cc"]) == ["memory"])
+  check "bts register index from %rsp" ((← rz "btsq %rcx, -8(%rsp)" ["cc", "redzone"]) == ["memory"])
+  check "bts immediate index" ((← rz "btsl $3, -8(%rsp)" ["cc", "redzone"]) == [])
+  check "flags alias" (issues (← items! "addl %ecx, %eax") [.gpr .rax] ["flags"] == [])
   let i ← items! "pushq %rax; popq %rax"
   check "push/pop" (issues i [.gpr .rax] ["memory", "rsp"] == [.stackPointer, .stackPointer])
   let i ← items! "std; cld; jmp foo"
@@ -290,6 +310,42 @@ def corpusTemplates : IO (List (String × FeatureSet)) := do
       some (t, fs)
     | _, _ => none
 
+/-- The address of an explicit memory operand in state `s`, when it is a literal displacement
+from registers (`none`: `%rip`-relative or symbolic, checked for presence only). -/
+def effAddr (s : MachineData) (aw : Width) (a : AddrExpr) : Option UInt64 := do
+  let .int64 d := a.disp | none
+  let b ← match a.base with
+    | none => some 0
+    | some (.reg r) => some (gpr s r)
+    | some .rip => none
+  let x := match a.idx with
+    | some ⟨r, sc⟩ => gpr s r * sc.bytes.toUInt64
+    | none => 0
+  let ea := b + x + toU64 d.toInt
+  let ea := if aw == .W32 then ea &&& 0xffffffff else ea
+  return ea + (match a.seg with | some .fs => s.fsBase | some .gs => s.gsBase | none => 0)
+
+open Kraken.X64 in
+/-- Whether every memory change from `s` to `s'` lies in the declared explicit stores: `s.dmem`
+with the declared byte ranges overwritten by their bytes in `s'` must be `s'.dmem`. With a
+dynamic or implicit store, or an address `effAddr` cannot compute, only whether memory
+changed at all is checked (the clobber check asks `"memory"` for every such store). -/
+def memOk (s s' : MachineData) (mems : List InlineAsm.MemWrite) : Bool :=
+  if s.dmem == s'.dmem then true
+  else if mems.isEmpty then false
+  else
+    let ranges := mems.mapM fun
+      | .addr aw a n => (effAddr s aw a).map (·, n)
+      | _ => none
+    match ranges with
+    | none => true
+    | some rs =>
+      let expected := rs.foldl (fun m (ea, n) =>
+        match Mem.loadBytes s'.dmem ea.toBitVec n with
+        | some bs => Mem.storeBytes m ea.toBitVec bs
+        | none => m) s.dmem
+      expected == s'.dmem
+
 open Kraken.X64 in
 /-- One step of `i` from `s`, and what changed that `effects i` does not allow. `none`: the
 step faulted (skipped). -/
@@ -312,7 +368,7 @@ def stepProblems (i : Instr) (s : MachineData) : Option (List String) :=
         | none => if s.df != s'.df then ["DF changed"] else []
         | some b => if s'.df != b then ["DF is not as declared"] else []) ++
       (if s.fsBase != s'.fsBase || s.gsBase != s'.gsBase then ["a segment base changed"] else []) ++
-      (if s.dmem != s'.dmem && eff.mems.isEmpty then ["memory changed"] else []) ++
+      (if memOk s s' eff.mems then [] else ["memory changed outside the declared stores"]) ++
       (if st.pc != e.addrOf 1 && !eff.branch then ["the program counter left the fall-through"]
        else [])
 
@@ -320,10 +376,23 @@ def stepProblems (i : Instr) (s : MachineData) : Option (List String) :=
 def base : UInt64 := 0x100000
 
 open Kraken.X64 in
+/-- Prebuilt random contents of the window, shared by the random states (building 8 KiB per
+state would dominate the test's time). -/
+def memPool : Array DataMem :=
+  ((List.range 16).mapM fun _ => fill ∅ base 8192).run' 0x9e3779b97f4a7c15 |>.toArray
+
+open Kraken.X64 in
+/-- Prebuilt random vector registers, shared likewise. -/
+def zmmPool : Array RegZmms :=
+  ((List.range 16).mapM fun _ => do
+    let mut zmms : RegZmms := {}
+    for r in allMms do zmms := zmms.set512 r (← randZmm)
+    return zmms).run' 0x243f6a8885a308d3 |>.toArray
+
 /-- A random state: each register a pointer into the window, a small number or random; `%rsp`
-in the middle of the window. -/
+in the middle of the window; memory one of `memPool`, the vector registers one of `zmmPool`. -/
 def randState : G MachineData := do
-  let d ← fill ∅ base 8192
+  let d := memPool[← below memPool.size]!
   let mut regs : Reg64s := {}
   for r in allGprs do
     let v ← match ← below 4 with
@@ -332,8 +401,7 @@ def randState : G MachineData := do
       | _ => rand
     regs := regs.set64 r v.toBitVec
   regs := regs.set64 .rsp (base + 4096 + 8 * (← below 64).toUInt64).toBitVec
-  let mut zmms : RegZmms := {}
-  for r in allMms do zmms := zmms.set512 r (← randZmm)
+  let zmms := zmmPool.getD (← below zmmPool.size) {}
   return { regs, zmms, status := ← randFlags, df := (← below 2) == 0, fsBase := base,
            gsBase := base + 256, dmem := d }
 

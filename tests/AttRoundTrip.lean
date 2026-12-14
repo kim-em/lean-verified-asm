@@ -17,7 +17,7 @@ The evidence for `X86Asm.Att.parseInstr (print i) = .ok i`.
   an unused index*: the same printing and the same encoding, e.g. `ret` at width `W32`, parsed
   at `W64`). Anything else (a refusal, or a different instruction) is a failure.
 * **Lines.** For every instruction line of the given `.s` files (the golden corpus,
-  `scripts/golden.sh`: a tab, then neither a directive nor a label), `print (parseInstr line)`
+  `scripts/golden.sh`: a tab, then neither a directive, a comment nor a label), `print (parseInstr line)`
   must be the line.
 
 Exit 0 when nothing fails, 1 otherwise.
@@ -62,7 +62,7 @@ def lines (files : List String) : IO UInt32 := do
     for line in (← IO.FS.readFile f).splitOn "\n" do
       unless line.startsWith "\t" do continue
       let text := (line.drop 1).copy
-      if text.startsWith "." || text.endsWith ":" then continue
+      if text.startsWith "." || text.startsWith "#" || text.endsWith ":" then continue
       n := n + 1
       match Att.parseInstr text with
       | .ok i =>
