@@ -39,7 +39,7 @@
     ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame
     record at `x29`), `epilogue_spec` (to `AAPCS64.Ret`, `pc = ra`), `frame_correct` (any
     label-closed body preserving `FrameInv` for the caller's state; `Q` may describe results in
-    memory), and `incFn_correct` for a body through `x19` and a local slot;
+    memory, including through the exit `x8`), and `incFn_correct` for a body through `x19` and a local slot;
   - `ConstPool.lean`: `adrp xN, .LC0; ldr xN, [xN, :lo12:.LC0]` (the pool after `b done; nop`)
     loads the pool's 64 bits under the resolved layout, for every `xN` (`constLoad_correct`);
     under the 4-byte layout from an 8-byte-aligned start the entry is 8-byte aligned
@@ -47,7 +47,8 @@
     binutils 2.46 and QEMU (without the `nop`, `ld` rejects the `LDST64_ABS_LO12_NC`);
   - `JumpTable.lean`: `adr x1, .LJT; ldrsw x0, [x1, x0, lsl #2]; add x0, x1, x0; br x0` with
     `.word .Lcase - .LJT` entries reaches the indexed case, at a 4-byte-aligned address under an
-    `InstrAligned` layout (`dispatch_correct`, `switch3_dispatch`); the signed range of the
+    `InstrAligned` layout (`dispatch_correct`, `switch3_dispatch`), with the `adr` and entry
+    ranges stated on unbounded (non-wrapping) address offsets; the signed range of the
     entries is the checker's or encoder's to enforce (GNU `as` does not);
   - `Seq.lean`: the AArch64 copy of `X86Asm/Feasibility/Seq.lean`.
   The statements mirror `X86Asm/Feasibility/`. Nothing needed was missing from Kraken; the

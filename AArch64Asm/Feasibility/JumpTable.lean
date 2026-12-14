@@ -38,7 +38,10 @@ and the theorem concludes that the target address is 4-byte aligned.
 
 Two encodability conditions are explicit hypotheses: each used `.word` offset fits in a signed
 32-bit field, and `.LJT` is within the ±1 MiB range of `adr` (`R_AARCH64_ADR_PREL_LO21`, relative
-to the `adr` itself). Kraken's semantics computes both in 64 bits. The assembler rejects an
+to the `adr` itself). Both are stated on the unbounded offsets, the `Int` differences of the
+addresses' `toNat`s, so a layout near `2^64` cannot wrap an out-of-range displacement into range.
+Kraken's semantics computes both in 64 bits; the proof derives the wrapped facts it needs from the
+unbounded ones (`toInt_sub_of_range`). The assembler rejects an
 out-of-range `adr`, but not a `.word` label difference outside the signed range: GNU `as` 2.46
 accepts `-2147483652` (with `--fatal-warnings`) and stores `0x7ffffffc`, which `ldrsw` reads as a
 positive offset. So the signed range of the entries is a condition the layout checker or the
@@ -176,6 +179,18 @@ theorem idx_addr (L : Int64) (x : UInt64) :
   simp [BitVec.toNat_mul]
   omega
 
+/-- The model's wrapped 64-bit difference of two addresses is their unbounded difference when
+that fits in a signed 64-bit value. -/
+theorem toInt_sub_of_range (a b : Int64)
+    (hlo : -2^63 ≤ (a.toBitVec.toNat : Int) - b.toBitVec.toNat)
+    (hhi : (a.toBitVec.toNat : Int) - b.toBitVec.toNat < 2^63) :
+    (a - b).toInt = (a.toBitVec.toNat : Int) - b.toBitVec.toNat := by
+  rw [show (a - b).toInt = (a - b).toBitVec.toInt from rfl, Int64.toBitVec_sub,
+    BitVec.toInt_eq_toNat_cond, BitVec.toNat_sub]
+  have := a.toBitVec.isLt
+  have := b.toBitVec.isLt
+  split <;> omega
+
 /-- Every instruction of `p` is at a multiple of 4, as AArch64 requires to execute it. -/
 def InstrAligned (p : Program) [Kraken.Layout p] : Prop :=
   ∀ j ins, p[j]? = some (Kraken.Directive.instr ins) → (p.toExecutable.addrOf j).toBitVec.toNat % 4 = 0
@@ -194,11 +209,11 @@ theorem dispatch_correct (body : Program) (cases : List Label)
     (halign : InstrAligned (prog body cases)) (R : Mem 64 → Prop) (s : MachineData) :
     letI := (prog body cases).toExecutable.labels
     s.regs.X0.toNat = i →
-    -2^20 ≤ (label! ".LJT" - (prog body cases).toExecutable.addrOf 0).toInt →
-    (label! ".LJT" - (prog body cases).toExecutable.addrOf 0).toInt < 2^20 →
+    -2^20 ≤ ((label! ".LJT").toBitVec.toNat : Int) - ((prog body cases).toExecutable.addrOf 0).toBitVec.toNat →
+    ((label! ".LJT").toBitVec.toNat : Int) - ((prog body cases).toExecutable.addrOf 0).toBitVec.toNat < 2^20 →
     (s.dmem =⋆ TableImage (label! ".LJT") cases (label! ".LJT").toBitVec ⋆ R) →
-    -2^31 ≤ (label! cases[i] - label! ".LJT").toInt →
-    (label! cases[i] - label! ".LJT").toInt < 2^31 →
+    -2^31 ≤ ((label! cases[i]).toBitVec.toNat : Int) - (label! ".LJT").toBitVec.toNat →
+    ((label! cases[i]).toBitVec.toNat : Int) - (label! ".LJT").toBitVec.toNat < 2^31 →
     ∃ k k' ins, k < k' ∧ k' < body.length ∧ body[k]? = some (.label cases[i]) ∧
       body[k']? = some (.instr ins) ∧
       (∀ j, k < j → j < k' → ∃ d, body[j]? = some d ∧ zeroSize d = true) ∧
@@ -209,6 +224,9 @@ theorem dispatch_correct (body : Program) (cases : List Label)
           st.data.dmem = s.dmem ∧ st.data.status = s.status ∧ Preserves s st.data)
         ⟨s, (prog body cases).toExecutable.startAddr⟩ := by
   intro hrax _ _ hmem hlo hhi
+  -- The unbounded offset fits in 64 bits, so it is the model's wrapped one.
+  have hd := toInt_sub_of_range _ _ (Int.le_trans (by omega) hlo) (Int.lt_trans hhi (by omega))
+  rw [← hd] at hlo hhi
   obtain ⟨k, hk, hbody, hlbl⟩ := caseLabel_addr body cases (hcases _ (List.getElem_mem hi))
   obtain ⟨n, ins, hn, hz⟩ := startsWithInstr_spec (hentry k hk _ (List.getElem_mem hi) hbody)
   rw [List.getElem?_drop] at hn
@@ -302,11 +320,11 @@ theorem switch3_dispatch [l : WellFormedLayout switch3] (i : Nat) (hi : i < 3)
     (halign : InstrAligned switch3) (R : Mem 64 → Prop) (s : MachineData) :
     letI := switch3.toExecutable.labels
     s.regs.X0.toNat = i →
-    -2^20 ≤ (label! ".LJT" - switch3.toExecutable.addrOf 0).toInt →
-    (label! ".LJT" - switch3.toExecutable.addrOf 0).toInt < 2^20 →
+    -2^20 ≤ ((label! ".LJT").toBitVec.toNat : Int) - (switch3.toExecutable.addrOf 0).toBitVec.toNat →
+    ((label! ".LJT").toBitVec.toNat : Int) - (switch3.toExecutable.addrOf 0).toBitVec.toNat < 2^20 →
     (s.dmem =⋆ TableImage (label! ".LJT") switchLabels (label! ".LJT").toBitVec ⋆ R) →
-    -2^31 ≤ (label! switchLabels[i] - label! ".LJT").toInt →
-    (label! switchLabels[i] - label! ".LJT").toInt < 2^31 →
+    -2^31 ≤ ((label! switchLabels[i]).toBitVec.toNat : Int) - (label! ".LJT").toBitVec.toNat →
+    ((label! switchLabels[i]).toBitVec.toNat : Int) - (label! ".LJT").toBitVec.toNat < 2^31 →
     ∃ k k' ins, k < k' ∧ k' < switchCases.length ∧
       switchCases[k]? = some (.label switchLabels[i]) ∧
       switchCases[k']? = some (.instr ins) ∧
