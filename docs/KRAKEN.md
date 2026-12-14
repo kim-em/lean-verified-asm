@@ -7,7 +7,7 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`3c7208bc7`): `bump/v4.37.0-rc2` with every topic
+- **Integration branch:** `integration` (`00992c82d`): `bump/v4.37.0-rc2` with every topic
   branch below merged (`--no-ff`). This repository pins it, by its GitHub URL.
 - **lean-x86-float:** `x64-sse-scalar` makes Kraken require
   [`kim-em/lean-x86-float`](https://github.com/kim-em/lean-x86-float) at `6e4f0bc52` (a
@@ -33,6 +33,7 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | `notrack` prefix on `jmp`/`call` | `x64-notrack` | on the fork | `notrack : Bool` on `Operation.jmp`/`call`; the parser rejects it on direct branches (`245316d6e`), the AST does not (the encoder and the program checker do) |
 | legacy SSE/SSE2 packed bitwise `andps`/`andpd`/`andnps`/`andnpd`/`orps`/`orpd`/`xorps`/`xorpd`/`pand`/`pandn`/`por`/`pxor` | `x64-sse-bitwise` | on the fork | `40388ac62`, merged into `integration` at `bc1dada04`; 128-bit AND, `(NOT dst) AND src`, OR, XOR; bits 128 and up of the destination kept (legacy SSE); a memory source must be 16-byte aligned (`#GP` otherwise); flags unchanged. Fixes milestone-6 gaps B2 and J1 (`fabs`/`fneg`, the `xorps` zero) and the bitwise part of encoder gap 12 |
 | legacy scalar SSE/SSE2: `add`/`sub`/`mul`/`div`/`sqrt`/`min`/`max` `ss`/`sd`, `ucomiss`/`ucomisd`/`comiss`/`comisd`, `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, `cvtss2sd`/`cvtsd2ss` | `x64-sse-scalar` | on the fork | `c47a25407`, stacked on `x64-sse-moves`, merged into `integration` at `3770723e5`; semantics are lean-x86-float's default-environment functions (round to nearest even, no FTZ/DAZ, exceptions masked; MXCSR not modelled), bits above the scalar kept (legacy SSE); the comparisons set ZF/PF/CF and clear OF/SF/AF; 8/16-bit integer forms exist in the AST (no encoding); requires lean-x86-float. Fixes encoder gap 12 and milestone-6 gap B3 |
+| the AArch64 syntax and semantics in namespace `Kraken.AArch64`; `Kraken/X64/BitVec.lean` moved to `Kraken/BitVec.lean`, shared by both architectures; `kstep` steps any architecture's `step1` (through the `step_at` of its namespace) | `aarch64-namespace` | on the fork | `f54305fc3`, `e6d4b42dc`, merged into `integration` at `00992c82d`; x86-neutral (this repository builds unchanged); needed so that one Lean process can import both architectures (`AArch64Asm/Feasibility/`, milestone 14) |
 
 Commits made directly on `integration` (interactions between topic branches, carried by the
 second of the two branches when that one is offered upstream):
@@ -63,7 +64,7 @@ Candidates for further fork changes (see `X86Asm/Feasibility/`):
 
 ## Kraken gaps found by the encoder (milestone 3)
 
-Status at the pinned `3c7208bc7`:
+Status at `3c7208bc7` (unchanged at the pinned `00992c82d`):
 
 8. ~~Printer: `nop N` is read by GNU `as` as a memory operand.~~ Fixed for 1–9 bytes (the SDM's
    forms); 10 and 11 bytes (GNU `as`'s padding `nop`s) still print as `nop N`, and the oracle

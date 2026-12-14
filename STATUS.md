@@ -804,9 +804,10 @@ Notes for consumers:
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`3c7208bc7`: `ConstExpr.sym` symbol modifiers,
+- Kraken is pinned to the `integration` branch (`00992c82d`: `ConstExpr.sym` symbol modifiers,
   the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE
-  bitwise operations, the scalar SSE operations with lean-x86-float semantics) of
+  bitwise operations, the scalar SSE operations with lean-x86-float semantics, the AArch64 model
+  in namespace `Kraken.AArch64`) of
   `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
   (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
   `nopalign` (8); the checker rejects those forms.
