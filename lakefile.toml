@@ -211,6 +211,27 @@ name = "disp-sweep"
 root = "DispSweep"
 srcDir = "tests"
 
+[[lean_lib]]
+name = "InlineAsmTests"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "inline-asm-gen"
+root = "InlineAsmGen"
+srcDir = "tests"
+
+# The differential test against Kraken's run-time parser, which elaborates in the interpreter.
+[[lean_exe]]
+name = "inline-asm-kraken-diff"
+root = "InlineAsmKrakenDiff"
+srcDir = "tests"
+supportInterpreter = true
+
+[[lean_exe]]
+name = "att-roundtrip"
+root = "AttRoundTrip"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "asfill-sweep"
 root = "AsFillSweep"

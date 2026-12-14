@@ -13,6 +13,8 @@ open X86Asm VerifiedAsm X86Asm.Cli
 lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
             [--stack-protector] [--assume-copy-relocs] [--peephole] [--emit=asm|obj]
             [--decls-at-use]
+lean-verified-asm inline-asm [--clobbers cc,memory,...] [--output REG]... [--features=...]
+            TEMPLATE
 ```
 
 Reads a program in the JSON format (`docs/ASM.md`, "JSON"), checks it for the target the
@@ -26,6 +28,17 @@ does).
 `--assume-copy-relocs` (`Target.assumeCopyRelocs`, non-PIC only) accepts GCC-style direct
 references to extern data that rely on copy relocations, under a whole-link contract the user
 guarantees (`docs/ASM.md`, "Copy relocations").
+
+`inline-asm` parses an inline-asm template after operand substitution
+(`X86Asm.InlineAsm.parseTemplate`, docs/ASM.md, "Inline assembly") and checks its writes
+against the clobbers and the register outputs (`checkClobbers`, when `--clobbers` or `--output` is
+given, even as `--clobbers ''`), and prints one JSON object on standard output: `{"ok": true, "items":
+[...], "printed": [...]}` (the items as in the JSON program format, and their printing), or
+`{"ok": false, "kind": ..., "message": ..., "line": ..., "column": ..., "statement": ...}` (a
+refusal, with exit code 4; `line` and `column` from 1, absent for a clobber name), or for the
+clobber check `{"ok": false, "kind": "clobbers", "message": ..., "issues": [{"index": ...,
+"issue": ...}, ...]}` (exit code 4). With `-o` among the arguments, `inline-asm` is the name of
+a JSON input file instead (`lean-verified-asm inline-asm -o out.s`).
 
 Exit codes (`ExitCode`):
 
@@ -79,7 +92,54 @@ def writeBinOutput (path : System.FilePath) (bytes : ByteArray) : IO Unit := do
   h.write bytes
   h.flush
 
+/-- `lean-verified-asm inline-asm …` (see the module documentation). -/
+def runInline (args : List String) : IO ExitCode := do
+  match parseInline args with
+  | .error e =>
+    IO.eprintln s!"lean-verified-asm: {e}\n{usage}"
+    return .usage
+  | .ok o =>
+    let mut outputs : List InlineAsm.Output := []
+    for r in o.outputs do
+      match InlineAsm.Clobber.ofName? r with
+      | some (.gpr g) => outputs := outputs ++ [.gpr g]
+      | some (.vec k) => outputs := outputs ++ [.vec k]
+      | _ =>
+        IO.eprintln s!"lean-verified-asm: inline-asm: --output '{r}' is not a general-purpose or vector register"
+        return .usage
+    let obj (fs : List (String × Lean.Json)) : Lean.Json := Lean.Json.mkObj fs
+    match InlineAsm.parseTemplate o.template o.clobbers o.features with
+    | .error e =>
+      let pos := match e.pos with
+        | some p => [("line", Lean.toJson p.line), ("column", Lean.toJson p.column)]
+        | none => []
+      IO.println (obj ([("ok", Lean.toJson false), ("kind", Lean.toJson e.refusal.kind),
+        ("message", Lean.toJson (toString e))] ++ pos ++
+        [("statement", Lean.toJson e.statement)])).compress
+      return .rejected
+    | .ok items =>
+      match (if o.check then InlineAsm.checkClobbers items outputs o.clobbers else .ok ()) with
+      | .error err =>
+        let issues := match err with
+          | .issues es => es.toList.map fun (e : InlineAsm.ClobberError) =>
+              obj [("index", Lean.toJson e.index), ("issue", Lean.toJson e.issue.describe)]
+          | .unknownClobber _ => []
+        IO.println (obj [("ok", Lean.toJson false), ("kind", Lean.toJson "clobbers"),
+          ("message", Lean.toJson (toString err)),
+          ("issues", Lean.Json.arr issues.toArray)]).compress
+        return .rejected
+      | .ok () =>
+        let printed := items.toList.filterMap fun
+          | .kraken (.instr i) => some (Lean.Json.str (x86_64.printInstr i))
+          | _ => none
+        IO.println (obj [("ok", Lean.toJson true), ("items", Lean.Json.arr (items.map JsonFmt.encItem)),
+          ("printed", Lean.Json.arr printed.toArray)]).compress
+        return .ok
+
 def run (args : List String) : IO ExitCode := do
+  -- `inline-asm` as the first word, unless `-o` follows: then it is a JSON input file of that
+  -- name (`lean-verified-asm inline-asm -o out.s`), as before the subcommand existed.
+  if args.head? == some "inline-asm" && !args.contains "-o" then return ← runInline args.tail
   if args == ["--help"] || args == ["-h"] then
     IO.println usage
     return .ok

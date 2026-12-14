@@ -506,3 +506,39 @@ P8. **Code is not in data memory.** Instructions are fetched from the program by
 
 None. The object writer (`X86Asm.Elf`) uses Kraken's AST, through this repository's
 encoder, and Kraken's AT&T printer for error messages only. It needs no Kraken semantics.
+
+## Kraken gaps found by the inline-asm parser (issue #48)
+
+`X86Asm.InlineAsm` reads substituted inline-asm templates with this repository's own pure AT&T
+parser, `X86Asm.Att.parseInstr` (`docs/ASM.md`, "Inline assembly"), for the language Kraken's
+printer writes. `tests/inline-asm/corpus.json` records each case below and whether GNU `as`
+2.46 accepts it. Candidates for fork changes:
+
+IA1. **Missing instructions common in inline asm:** `pause`, `lfence`, `sfence` (only `mfence`
+     exists), `rdtsc`, `rdtscp`, `cpuid`, `int3`, `int $n`, `syscall`, `pushf`/`popf`,
+     `clflush`, `rdrand`, `xgetbv`, and the string instructions `lods`, `scas`, `cmps` with
+     their `repe`/`repne` prefixes (refused as `unknownMnemonic`, `unsupportedPrefix`). `rep`
+     exists only on `movs`/`stos` (`rep ret` is refused), and `nop` only in the SDM's
+     recommended forms (`nopw 0(%rax,%rax,1)`, which compilers emit as `.p2align` padding, has
+     no `Operation`).
+IA9. **No footprint lemma:** nothing in Kraken states which registers, flags and memory an
+     instruction's semantics may write, so `InlineAsm.effects` is syntactic and validated by
+     running each instruction under `Executable.step` (`tests/InlineAsmTests.lean`).
+
+IA2–IA8 described Kraken's run-time AT&T parser (`Kraken.X64.Parser.parse`), which the first
+version of the inline-asm layer used and which is no longer used outside the differential test
+`tests/InlineAsmKrakenDiff.lean`. Briefly, for the fork:
+
+IA2. It runs on Lean's tokenizer: `--` and `/-` start comments (`pushq $5--5` reads as
+     `pushq $5`), `1_0` and `0o10` are numbers, tabs are rejected, upper case is not accepted,
+     and `❰ … ❱` antiquotations reach the elaborator.
+IA3. It drops pseudo-prefixes (`{disp32} jmp foo` reads as `jmp foo`), and reads the printer's
+     `jmp .+N` for `.rel (.int64 k)` as a target relative to the end of the instruction, so it
+     does not invert its own printer there.
+IA4. It does not record `movabs` (`movabsq $1, %rax` reads as the 7-byte `movq $1, %rax`).
+IA5. It does not parse a prefix as its own statement (`lock; cmpxchgq …`, `rep; stosb`).
+IA6. It does not parse segment overrides as prefix words, `data32`, `addr16`, `rex`,
+     `xacquire`/`xrelease` or `bnd`.
+IA7. (Folded into IA1: the multi-byte `nop` forms are an AST limitation.)
+IA8. It is `@[implemented_by]` and elaborates at run time (`supportInterpreter`, Kraken's
+     `.olean` files, about 3 GB, not reentrant), so no audited definition can call it.

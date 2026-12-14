@@ -9,6 +9,7 @@ import X86Asm.Json.RoundTripX86
 import X86Asm.Json.Program
 import X86Asm.Json.RoundTrip
 import X86Asm.Interface
+import X86Asm.InlineAsm
 import X86Asm.Kraken
 import X86Asm.Feasibility.Frame
 import X86Asm.Feasibility.ConstPool
