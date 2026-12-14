@@ -19,7 +19,8 @@ with `Frame.function`) and `OUTDIR/frames_cases.h` (the table the C driver
 
 Each body:
 * records the deepest stack address it uses in `frames_low` (at entry, the red-zone frame
-  included, and after each dynamic allocation), for the driver's probe checks;
+  included, or the word below the return address in an empty frame; and after each dynamic
+  allocation), for the driver's probe checks;
 * overwrites every callee-saved register the prologue saved;
 * writes a distinct byte pattern to every slot (both ends of a big one), through the layout's
   offsets, and checks each slot's address is aligned;
@@ -432,11 +433,20 @@ def calls (c : Case) : Nat :=
 def traps (c : Case) : Nat :=
   1 + (if c.cfg.leaf then dynEvents c else 0)
 
+/-- How far below `%rsp` the body's first `recordLow` records: the red-zone frame, if any. When
+the prologue leaves `%rsp` at the return address (no saves, nothing allocated, no red-zone
+frame), 8: the word below it, which the next push would take. Not 0, since `leaq (%rsp)` would
+take the return-address slot's address, which the shadow-stack check refuses
+(`Hardening.shstkIssues`). -/
+def entryBelow (c : Case) : Nat :=
+  let below := if c.cfg.useRedZone then c.cfg.frameSize else 0
+  if below == 0 && c.cfg.saves == 0 && !c.cfg.allocates then 8 else below
+
 def body (c : Case) (id : Nat) : Fragment :=
   -- The first trap and call come after the dynamic cycles, so nothing below `%rsp` is touched
   -- before the first `dynAlloc` (whose own probes the fresh-stack check then sees alone).
   { prog := (if c.selfMove then ⸨prog| movq %rbx, %rbx ⸩ else []) ++
-      recordLow s!".Llow{id}" (if c.cfg.useRedZone then c.cfg.frameSize else 0) ++
+      recordLow s!".Llow{id}" (entryBelow c) ++
       clobber c ++ writeSlots c id } ++
     earlyPart c id ++ dynPart c id ++
     { prog := trap ++ checkSlots c id false ++
