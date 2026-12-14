@@ -1,0 +1,6 @@
+{
+  "format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+  "sections": [{"name": ".data", "items": [
+    {"word": {"size": 8, "value": {"label": "X86Asm.there"}}}
+  ]}]
+}

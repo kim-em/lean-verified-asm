@@ -14,18 +14,34 @@ sorted by name, as `name #hash : type`:
   proofs, coercions and fully qualified names; no notation), with no depth, step or width
   limit, so that two statements that differ print differently;
 * `hash` is the structural hash of the type (`Expr.hash`, which ignores binder names) after
-  every constant's name is canonicalised: printed and read back, with the renames given by
-  `--rename OLD=NEW` applied to the text, so that a dump taken before a rename can be compared
-  with one taken after it, hash for hash.
+  the definitions named by `--unfold NAME` are unfolded and every constant's name is
+  canonicalised: printed and read back, with the renames given by `--rename OLD=NEW` applied
+  to the text, so that a dump taken before a rename can be compared with one taken after it,
+  hash for hash. `--unfold` is for abbreviations a refactor introduces (the applications the
+  unfolding makes are contracted): after milestone 13 retyped the x86-64 code over
+  `X86Asm.Program := VerifiedAsm.Program x86_64`, `--unfold X86Asm.Program
+  --rename VerifiedAsm.=X86Asm.` hashes a statement as it was before.
 
 A private theorem is listed as `private` and its name without the module prefix. Two dumps
 are compared to check that a refactor kept every statement: milestone 13's renames, for
 example, must leave the dump unchanged apart from the renamed names.
 
-Usage: `lake exe statements [--rename OLD=NEW]... [Module ...]`, for example
-`lake exe statements $(scripts/lean-modules.sh X86Asm) Main` (the umbrella module alone does
-not import every module). Roots are matched as in `lake exe audit`: a declaration is printed
-when its module shares a root with a requested module.
+Usage: `lake exe statements [--rename OLD=NEW]... [--unfold NAME]... [Module ...]`. Give every
+module of the libraries (an umbrella module alone does not import every module), and every root
+to dump: the default is `X86Asm` alone, which leaves out the core `VerifiedAsm`. Roots are
+matched as in `lake exe audit`: a declaration is printed when its module shares a root with a
+requested module. Milestone 13.2's comparison with `ccede04`, for example, dumped the libraries,
+`Main` and each test module `T` (`git ls-files` under `tests/`, without `AuditFixture/`):
+
+```
+lake exe statements $(scripts/lean-modules.sh X86Asm)                # at ccede04
+lake exe statements Main
+lake exe statements T
+lake exe statements --rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program \
+  --unfold X86Asm.Item --unfold X86Asm.Section $(scripts/lean-modules.sh VerifiedAsm X86Asm)
+lake exe statements --rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program \
+  --unfold X86Asm.Item --unfold X86Asm.Section Main                  # and each T the same way
+```
 
 Skipped, by provenance: theorems with no declaration range (Lean generated them; a theorem
 written in the source has one) that are reserved names (`isReservedName`: equation lemmas,
@@ -57,8 +73,41 @@ def isGenerated (env : Environment) (n : Name) : Bool :=
 def canon (renames : List (String × String)) (n : Name) : Name :=
   (renames.foldl (fun t (a, b) => t.replace a b) n.toString).toName
 
-def canonHash (renames : List (String × String)) (e : Expr) : UInt64 :=
-  (e.replace fun
+/-- `f` (a definition's value) applied to `args`, contracted: its leading `fun`s consume the
+arguments, and an application whose head becomes a lambda by the substitution is contracted too
+(`Expr.instantiateBetaRevRange`): with `abbrev ApplyAtZero (p : Nat → Prop) := p 0`,
+`ApplyAtZero (fun _ => True)` is `True`, not `(fun _ => True) 0`. A β-redex the definition's
+value has itself is kept. -/
+def betaSubst (f : Expr) (args : Array Expr) : Expr :=
+  let rec go : Expr → Nat → Expr
+    | .lam _ _ b _, i + 1 => go b i
+    | b, i =>
+      -- `k` arguments consumed; the innermost binder (`#0`) is `args[k - 1]`.
+      let k := args.size - i
+      -- Arguments left over are applied with `Expr.beta`: the instantiated body may be a lambda
+      -- (an argument substituted for the head, `abbrev PredAlias (p : Nat → Prop) := p`), and
+      -- `PredAlias (fun _ => True) 0` is then `True`. `go` stopped at a body that is not a
+      -- lambda, so this contracts only what the substitution made.
+      (b.instantiateBetaRevRange 0 k args).beta (args.extract k args.size)
+  go f args.size
+
+/-- Unfold every constant of `unfolds` (abbreviations, given with their definitions) and
+contract the applications the unfolding makes (`betaSubst`): `Alias Nat` with `abbrev Alias
+(α : Type) := List α` is `List Nat`, not `(fun α => List α) Nat`. Only those: a β-redex the
+statement itself has is kept. The traversal (`Core.transform`, top-down) has no depth bound:
+the unfolded term is visited again, so arguments (`Alias (Alias Nat)`, nested to any depth)
+and definitions mentioning another unfolded name are unfolded and contracted too. -/
+def unfold (unfolds : List (Name × ConstantInfo)) (e : Expr) : CoreM Expr :=
+  Core.transform e (pre := fun e => pure <|
+    match e.getAppFn with
+    | .const n us => match unfolds.lookup n with
+      | some ci => .visit (betaSubst (ci.instantiateValueLevelParams! us) e.getAppArgs)
+      | none => .continue
+    | _ => .continue)
+
+def canonHash (renames : List (String × String)) (unfolds : List (Name × ConstantInfo))
+    (e : Expr) : CoreM UInt64 := do
+  return ((← unfold unfolds e).replace fun
     | .const n us => some (.const (canon renames n) us)
     | _ => none).hash
 
@@ -66,21 +115,29 @@ end Statements
 
 open Statements in
 unsafe def main (args : List String) : IO UInt32 := do
-  let rec split : List String → List (String × String) × List String
+  let rec split : List String → List (String × String) × List Name × List String
     | "--rename" :: r :: rest =>
-      let (rs, ms) := split rest
+      let (rs, us, ms) := split rest
       match r.splitOn "=" with
-      | [a, b] => ((a, b) :: rs, ms)
-      | _ => (rs, ms)
-    | m :: rest => let (rs, ms) := split rest; (rs, m :: ms)
-    | [] => ([], [])
-  let (renames, args) := split args
+      | [a, b] => ((a, b) :: rs, us, ms)
+      | _ => (rs, us, ms)
+    | "--unfold" :: u :: rest => let (rs, us, ms) := split rest; (rs, u.toName :: us, ms)
+    | m :: rest => let (rs, us, ms) := split rest; (rs, us, m :: ms)
+    | [] => ([], [], [])
+  let (renames, unfoldNames, args) := split args
   let mods := if args.isEmpty then [`X86Asm] else args.map String.toName
   let roots := mods.map Name.getRoot
   initSearchPath (← findSysroot)
   enableInitializersExecution
   let env ← importModules (mods.map fun m => { module := m }).toArray {} (trustLevel := 1024)
     (loadExts := true)
+  let mut unfolds : List (Name × ConstantInfo) := []
+  for u in unfoldNames do
+    match env.find? u with
+    | some ci@(.defnInfo _) => unfolds := (u, ci) :: unfolds
+    -- Not imported: then no statement mentions it.
+    | none => IO.eprintln s!"statements: --unfold {u}: not in the imported modules"
+    | some _ => throw <| IO.userError s!"statements: --unfold {u}: not a definition"
   let mut thms : Array (String × Expr) := #[]
   for (n, ci) in env.constants.toList do
     let some m := moduleOf env n | continue
@@ -96,12 +153,17 @@ unsafe def main (args : List String) : IO UInt32 := do
   let opts : Options := ({} : Options)
     |>.setBool `pp.all true |>.setBool `pp.deepTerms true |>.set `pp.maxSteps (1000000000 : Nat)
     |>.setBool `pp.motives.all true |>.setBool `pp.instanceTypes true
+    |>.set `maxRecDepth (100000 : Nat)
   let ctx : Core.Context :=
-    { fileName := "<statements>", fileMap := default, options := opts, maxHeartbeats := 0 }
+    { fileName := "<statements>", fileMap := default, options := opts, maxHeartbeats := 0,
+      -- Deeply nested statements (300 nested applications, say) print and unfold; past this
+      -- depth the dump fails with an error rather than printing a truncated statement.
+      maxRecDepth := 100000 }
   let out ← IO.getStdout
   for (n, ty) in thms do
     let (fmt, _) ← (MetaM.run' (ppExpr ty)).toIO ctx { env := env }
+    let (h, _) ← (canonHash renames unfolds ty).toIO ctx { env := env }
     -- No width limit, so that a statement's layout doesn't depend on the length of its names.
-    out.putStrLn s!"{n} #{String.ofList (Nat.toDigits 16 (canonHash renames ty).toNat)} : {fmt.pretty 1000000}"
+    out.putStrLn s!"{n} #{String.ofList (Nat.toDigits 16 h.toNat)} : {fmt.pretty 1000000}"
   IO.eprintln s!"statements: {thms.size} theorems"
   return 0

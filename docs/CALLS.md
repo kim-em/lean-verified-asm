@@ -6,7 +6,7 @@ The System V x86-64 calling convention, as used by this library and by the compi
 
 | Module | Contents | Depends on |
 |---|---|---|
-| `X86Asm.Call.Types` | `CType`, `Scalar`, `Member`, `Decl`, `Layout.struct`/`Layout.union` | Lean core only |
+| `VerifiedAsm.Call.Types` | `CType`, `Scalar`, `Member`, `Decl`, `Layout.struct`/`Layout.union` | Lean core only |
 | `X86Asm.Call.Classify` | `ArgClass`, `classifyType`, `Signature`, `classify`, `CallLayout` | `Types` |
 | `X86Asm.Call.Properties` | proofs about `classify` | `Classify` |
 | `X86Asm.Call.Varargs` | save area, `va_list`, `Varargs.spill`, `Varargs.start` | `Properties`, Kraken syntax |

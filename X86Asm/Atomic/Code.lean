@@ -58,6 +58,7 @@ The strong and weak forms are the same code: `cmpxchg` does not fail spuriously.
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Atomic
 
 open Block (Addr)

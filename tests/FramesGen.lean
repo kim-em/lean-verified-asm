@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Frame.Code
-import X86Asm.Program.Check
+import VerifiedAsm.Program.Check
 import X86Asm.Program.Hardening
 import ElfOut
 import Kraken.X64.Parser
@@ -59,13 +59,13 @@ and `Hardening.protectorIssues` must be empty exactly for the protected ones; it
 status 1 otherwise.
 
 Failures are recorded by `orb`-ing into the C byte `frames_bad`. The functions are put in one
-`Program x86_64` (a `.text` section, the functions as global symbols, the driver's globals and
+`X86Asm.Program` (a `.text` section, the functions as global symbols, the driver's globals and
 helpers and `__stack_chk_fail` as undefined ones), which must pass `Program.check`, and are
 printed with `Program.print`.
 -/
 
 open Kraken.X64.Parser
-open X86Asm X86Asm.Frame
+open X86Asm VerifiedAsm X86Asm.Frame
 
 namespace FramesGen
 
@@ -465,11 +465,11 @@ def describe (c : Case) : String :=
 
 /-- The items contain a release (`movq m(%rbp), %rsp`) after a call: the shadow-stack check must
 refuse them (a call forgets every mark). -/
-def releaseAfterCall (items : List (Item x86_64)) : Bool :=
-  let isCall : Item x86_64 → Bool
+def releaseAfterCall (items : List Item) : Bool :=
+  let isCall : Item → Bool
     | .kraken (.instr (.regular _ _ (.call ..) _)) => true
     | _ => false
-  let isRelease : Item x86_64 → Bool
+  let isRelease : Item → Bool
     | .kraken (.instr (.regular _ .W64 (.mov (.reg (.low .rsp _)) (.regOrMem (.mem a))) _)) =>
       a.base == some (.reg .rbp)
     | _ => false
@@ -480,9 +480,9 @@ def releaseAfterCall (items : List (Item x86_64)) : Bool :=
 /-- The hardening checks' complaints about one function's items (see the module
 documentation); `sp` says whether it is protected, `shstk` whether the shadow-stack check must
 accept it (otherwise it must refuse it). -/
-def hardeningIssues (name : String) (items : List (Item x86_64)) (sp : Bool) (shstk : Bool := true) :
+def hardeningIssues (name : String) (items : List Item) (sp : Bool) (shstk : Bool := true) :
     List String :=
-  let p : Program x86_64 := {
+  let p : X86Asm.Program := {
     sections := [{ name := .text, items }]
     symbols := [{ name, type := .function, definition := some (.atLabel (.bytes 0)) }] }
   let sh := (Hardening.shstkIssues p).map fun (pos, w) => s!"{name}: shstk: {repr pos}: {w}"
@@ -496,12 +496,12 @@ def hardeningIssues (name : String) (items : List (Item x86_64)) (sp : Bool) (sh
 
 /-- The hardening checks of a function: its complaints (`hardeningIssues`) about the items given,
 which are the items emitted for it (after the peephole pass, under `LXA_PEEPHOLE`). -/
-abbrev Checks := List (Item x86_64) → List String
+abbrev Checks := List Item → List String
 
 /-- A function's items (16-byte aligned, ending at `.Lend_{name}`), its symbol, and its hardening
 checks (whether the shadow-stack check must accept it is decided on the function's own items). -/
 def functionItems (cfg : FrameConfig) (name : String) (body : Fragment) (opts : FnOptions := {})
-    (shstk : Option Bool := none) : List (Item x86_64) × Symbol × Checks :=
+    (shstk : Option Bool := none) : List Item × Symbol × Checks :=
   let fn := throwE (Frame.functionWith cfg name body opts)
   let sh := shstk.getD !releaseAfterCall fn
   ([Item.align 4] ++ fn ++ [Item.label s!".Lend_{name}"],
@@ -510,9 +510,9 @@ def functionItems (cfg : FrameConfig) (name : String) (body : Fragment) (opts : 
 
 /-- The items of each function in `items` (the emitted text section), by the end labels of
 `names`: each function's items after its leading `.align`, up to its `.Lend_` label. -/
-def splitFunctions (names : List String) (items : List (Item x86_64)) : List (List (Item x86_64)) :=
-  let rec go (names : List String) (cur : Array (Item x86_64)) (out : Array (List (Item x86_64))) :
-      List (Item x86_64) → List (List (Item x86_64))
+def splitFunctions (names : List String) (items : List Item) : List (List Item) :=
+  let rec go (names : List String) (cur : Array Item) (out : Array (List Item)) :
+      List Item → List (List Item)
     | [] => out.toList
     | it :: rest => match names, it with
       | n :: ns, .kraken (.label l) =>
@@ -522,14 +522,14 @@ def splitFunctions (names : List String) (items : List (Item x86_64)) : List (Li
       | _, _ => go names (cur.push it) out rest
   go names #[] #[] items
 
-def emitFunction (c : Case) (id : Nat) : List (Item x86_64) × Symbol × Checks :=
+def emitFunction (c : Case) (id : Nat) : List Item × Symbol × Checks :=
   functionItems c.cfg s!"gen_f{id}" (body c id) { endbr := c.endbr }
 
 /-- `gen_ovf{k}`: a dynamic frame whose allocation request is oversized, so `dynAlloc` must
 trap before moving `%rsp` (the driver checks `%rsp` at the trap equals `frames_sp`).
 `gen_ovf0` asks for `2^64 - 1` bytes (`%rsp - size` wraps); `gen_ovf1` for `%rsp - 8` bytes, so
 subtracting the 32-byte outgoing area wraps. -/
-def ovfFunction (k : Nat) : List (Item x86_64) × Symbol × Checks :=
+def ovfFunction (k : Nat) : List Item × Symbol × Checks :=
   let slots : List SlotSpec := [{ size := 8 }, { size := 32, purpose := SlotPurpose.outgoingArgs }]
   let saved : List CalleeSaved := [CalleeSaved.rbx]
   let cfg : FrameConfig := { dynamic := true, saved, slots }
@@ -610,7 +610,7 @@ def main (args : List String) : IO UInt32 := do
   let random : List Case := (List.range count).mapM (fun _ => genCase) |>.run' (UInt64.ofNat (2 * seed + 1))
   let cases := random ++ directedCases
   let fns := (cases.zipIdx.map fun (c, i) => emitFunction c i) ++ [ovfFunction 0, ovfFunction 1]
-  let prog : Program x86_64 :=
+  let prog : X86Asm.Program :=
     { sections := [{ name := .text, items := fns.flatMap (·.1) }]
       symbols := fns.map (·.2.1) ++ externs }
   let errs := prog.check
@@ -620,7 +620,7 @@ def main (args : List String) : IO UInt32 := do
   -- Under `LXA_PEEPHOLE`, the whole program through the checked peephole pass (it must pass
   -- `check` for a PIE, as it is linked), and the hardening checks on each function's items as
   -- emitted.
-  let selfMove := fun (items : List (Item x86_64)) => items.any fun it => match it with
+  let selfMove := fun (items : List Item) => items.any fun it => match it with
     | .kraken (.instr i) => Kraken.X64.ATT.instr i == "movq %rbx, %rbx"
     | _ => false
   -- The directed frame's self-move must be there before the pass (and gone after, below).

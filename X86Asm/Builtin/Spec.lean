@@ -41,6 +41,7 @@ open Kraken (WellFormedLayout)
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Builtin
 
 open Regs

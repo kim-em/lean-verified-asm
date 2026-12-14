@@ -39,15 +39,15 @@ least `minChecked` cases pass `check` and the writer accepts at least `minAccept
 Usage: `disp-sweep OUTDIR`.
 -/
 
-open X86Asm Kraken.X64
+open X86Asm VerifiedAsm Kraken.X64
 
 namespace DispSweep
 
-def ins (aw w : Width) (op : Operation w) : Item x86_64 := .instr (.regular aw w op false)
+def ins (aw w : Width) (op : Operation w) : Item := .instr (.regular aw w op false)
 
-def sse (aw : Width) (op : AvxOperation .W128) : Item x86_64 := .instr (.avx aw .W128 op)
+def sse (aw : Width) (op : AvxOperation .W128) : Item := .instr (.avx aw .W128 op)
 
-def solo (it : Item x86_64) : Program x86_64 where
+def solo (it : Item) : X86Asm.Program where
   sections := [{ name := .text, items := [it, ins .W64 .W64 .ret] },
     { name := .data, items := [.label ".Ldat", .zero 8] }]
   symbols := []
@@ -72,7 +72,7 @@ def bases : List (Option RegOrRip × Option AddrIndex) :=
 def r (x : Reg64) (w : Width) : Reg w := .low x w
 
 /-- The instruction forms of a memory operand `a` at address size `aw`. -/
-def forms (aw : Width) (a : AddrExpr) : List (Item x86_64) :=
+def forms (aw : Width) (a : AddrExpr) : List Item :=
   [ins aw .W32 (.mov (.reg (r .rcx .W32)) (.regOrMem (.mem a))),
    ins aw .W32 (.mov (.mem a) (.regOrMem (.reg (r .rcx .W32)))),
    ins aw .W32 (.lea (r .rcx .W32) a), ins aw .W16 (.lea (r .rcx .W16) a),
@@ -95,7 +95,7 @@ def forms (aw : Width) (a : AddrExpr) : List (Item x86_64) :=
    sse aw (.cvtsi2sd .W64 (.xmm .mm2) (.mem a)), sse aw (.cvttss2si .W32 (r .r10 .W32) (.mem a))]
 
 /-- Every case: its address size, its form (an index into `forms`) and the instruction. -/
-def cases : List (Width × Nat × Item x86_64) := Id.run do
+def cases : List (Width × Nat × Item) := Id.run do
   let mut out := []
   for aw in [Width.W64, .W32] do
     for (base, idx) in bases do
@@ -106,17 +106,17 @@ def cases : List (Width × Nat × Item x86_64) := Id.run do
           out := out ++ (forms aw { base, idx, disp := d, seg }).zipIdx.map fun (it, k) => (aw, k, it)
   return out
 
-def lea32 (aw : Width) (base : RegOrRip) (d : Int64) : Item x86_64 :=
+def lea32 (aw : Width) (base : RegOrRip) (d : Int64) : Item :=
   ins aw .W32 (.lea (r .rcx .W32) { base := some base, idx := none, disp := .int64 d })
 
-def absEax (aw : Width) (d : Int64) : Item x86_64 :=
+def absEax (aw : Width) (d : Int64) : Item :=
   ins aw .W32 (.mov (.reg (r .rax .W32))
     (.regOrMem (.mem { base := none, idx := none, disp := .int64 d })))
 
 /-- Representative cases and whether the writer must accept them (each must pass `check`):
 plain and narrowed displacements, and `moffs` forms, at both address sizes, and ADX and VEX
 forms. -/
-def representatives : List (String × Item x86_64 × Bool) :=
+def representatives : List (String × Item × Bool) :=
   [("movl 8(%rax), %ecx", ins .W64 .W32 (.mov (.reg (r .rcx .W32))
       (.regOrMem (.mem { base := some (.reg .rax), idx := none, disp := .int64 8 }))), true),
    ("lea 4294967295(%rax), %ecx", lea32 .W64 (.reg .rax) 4294967295, true),
@@ -154,7 +154,7 @@ def main (args : List String) : IO UInt32 := do
     unless (p.encodeObject {} matches .ok _) == ok do
       IO.eprintln s!"disp-sweep: FAIL: the writer {if ok then "refuses" else "accepts"} `{txt}`"
       return 1
-  let mut acc : Array (Item x86_64) := #[]
+  let mut acc : Array Item := #[]
   let mut nref := 0
   let mut unchecked := 0
   -- Per address size and form: cases that pass `check`, and that the writer accepts.

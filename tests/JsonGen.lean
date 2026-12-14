@@ -12,7 +12,7 @@ Writes every generated sample program of `JsonTests.samples` as `DIR/<name>.json
 `tests/json/run.py` (schema validation, and the CLI on the checkable ones).
 -/
 
-open X86Asm JsonTests Lean
+open X86Asm VerifiedAsm JsonTests Lean
 
 def main (args : List String) : IO UInt32 := do
   let [dir] := args | IO.eprintln "usage: json-gen DIR"; return 1

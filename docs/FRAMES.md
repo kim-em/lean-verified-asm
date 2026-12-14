@@ -482,7 +482,7 @@ directory):
    with no mark or release, write both blocks' ends, and check that the second lies wholly
    below the first. Then they call the helper (or trap) with both blocks live, check both
    again, and return without releasing them, so the epilogue must free them.
-   The functions are one `Program x86_64` (a `.text` section, the functions as global
+   The functions are one `X86Asm.Program` (a `.text` section, the functions as global
    function symbols sized to an end label, the driver's globals and helpers as undefined
    symbols). It must pass `Program.check`, and is printed with `Program.print`.
 2. The functions are linked with `driver.c` and `trampoline.S` using gcc.

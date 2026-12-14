@@ -47,6 +47,7 @@ correctness on that basis; under concurrency they can retry any number of times.
 open Kraken (WellFormedLayout)
 open Kraken.X64
 
+open VerifiedAsm
 namespace X86Asm.Atomic
 
 open Block (Addr get64_set64_self get64_set64_ne linear_at agree_gprs)

@@ -28,6 +28,7 @@ every interned constant's label directly followed by its bytes, in the section f
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Const
 
 /-- A `float` or `double`, by its IEEE bit pattern. -/
@@ -160,19 +161,19 @@ def internAll (p : Pool) : List FloatConst → List Kraken.Label × Pool
 
 /-- The entries of the constants `cs` (the first of index `i`) of size `n`: each label, then
 the bytes. -/
-def entriesFrom (p : Pool) (n : Nat) : List FloatConst → Nat → List (Item x86_64)
+def entriesFrom (p : Pool) (n : Nat) : List FloatConst → Nat → List Item
   | [], _ => []
   | c :: cs, i =>
     (if c.size = n then [Item.label (p.label i), Item.kraken (A := x86_64) c.dir] else []) ++
       p.entriesFrom n cs (i + 1)
 
 /-- The pool section for constants of `n` bytes: the alignment, then the entries. -/
-def sectionItems (p : Pool) (n : Nat) : List (Item x86_64) :=
+def sectionItems (p : Pool) (n : Nat) : List Item :=
   .align (FloatConst.log2AlignFor n) :: p.entriesFrom n p.consts 0
 
 /-- **The emitted pool**: `.rodata.cst4` with the `float`s and `.rodata.cst8` with the
 `double`s (a section is omitted when it has no constants). -/
-def sections (p : Pool) : List (Section x86_64) :=
+def sections (p : Pool) : List Section :=
   [4, 8].filterMap fun n =>
     if p.consts.any (·.size == n) then
       some ⟨FloatConst.sectionFor n, p.sectionItems n⟩

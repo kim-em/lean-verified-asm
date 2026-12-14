@@ -52,6 +52,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Atomic
 
 open Block (Addr get64_set64_self get64_set64_ne linear_at agree_gprs)

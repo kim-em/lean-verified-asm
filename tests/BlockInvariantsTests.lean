@@ -43,7 +43,7 @@ register, a release from the wrong slot) must each be reported by these checks.
 
 namespace BlockInvariantsTests
 
-open X86Asm X86Asm.Frame
+open X86Asm VerifiedAsm X86Asm.Frame
 open Kraken.X64.Parser
 
 /-! ## Pseudo-random numbers (xorshift64) -/

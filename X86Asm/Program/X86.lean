@@ -4,7 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import X86Asm.Program.Print
+public import X86Asm.Kraken
+public import VerifiedAsm.Program.Print
 
 /-!
 # The x86-64 architecture
@@ -60,6 +61,7 @@ Names needing quotes are rejected by the generic checker (`quotedNameInInstr`).
 -/
 
 @[expose] public section
+open VerifiedAsm
 
 namespace X86Asm.X86
 
@@ -482,22 +484,36 @@ def x86_64 : Arch where
   cfiOffsetAlign := 8
   cetNote := X86.cetNote
 
+/-! The program layer's types over `x86_64`. The x86-64 code is written over these, so that
+field notation finds the x86-64 functions on them (`p.checkLink` is `X86Asm.Program.checkLink`)
+as well as the core's (`p.print` is `VerifiedAsm.Program.print`): Lean unfolds an `abbrev`
+when it looks up a field. -/
+
+/-- An x86-64 assembly program. -/
+abbrev Program := VerifiedAsm.Program x86_64
+
+/-- An item of an x86-64 section body. -/
+abbrev Item := VerifiedAsm.Item x86_64
+
+/-- An x86-64 section and its items. -/
+abbrev Section := VerifiedAsm.Section x86_64
+
 namespace Item
 
 /-- `sym + offset` as an absolute data word of `bytes` (4 or 8) bytes (`.long`/`.quad`). -/
-def symAbs (bytes : Nat) (sym : Kraken.Label) (offset : Int64) : Item x86_64 :=
+def symAbs (bytes : Nat) (sym : Kraken.Label) (offset : Int64) : Item :=
   .kraken (.word bytes (.add (.label sym) (.int64 offset)))
 
 /-- `sym + offset - .` as a 32-bit PC-relative data word (`.long sym+offset-.`), relative to
 the word's own address. -/
-def symPcRel32 (sym : Kraken.Label) (offset : Int64) : Item x86_64 :=
+def symPcRel32 (sym : Kraken.Label) (offset : Int64) : Item :=
   .kraken (.word 4 (.sub (.add (.label sym) (.int64 offset)) .before_current_instruction))
 
 /-- `sym@m + offset` as a data word: for the PC-relative modifiers a 4-byte word relative to
 itself (`.long sym@GOTPCREL+offset`), for `@tpoff`/`@dtpoff` an absolute word of `bytes` (4 or
 8) bytes. -/
 def symModified (bytes : Nat) (m : SymModifier) (sym : Kraken.Label) (offset : Int64) :
-    Item x86_64 :=
+    Item :=
   if m.pcRelative then
     .kraken (.word 4 (.sub (.add (.sym m sym) (.int64 offset)) .before_current_instruction))
   else .kraken (.word bytes (.add (.sym m sym) (.int64 offset)))

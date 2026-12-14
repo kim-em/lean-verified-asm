@@ -41,7 +41,7 @@ otherwise. `tests/hardening/run.sh` assembles, links, inspects and runs them.
 -/
 
 open Kraken.X64.Parser
-open X86Asm X86Asm.Frame
+open X86Asm VerifiedAsm X86Asm.Frame
 
 namespace HardeningGen
 
@@ -65,7 +65,7 @@ def fnSym (n : String) : Symbol :=
 
 /-- A function through `Frame.functionWith` with the target's frame and options. -/
 def function (t : Target) (cfg : FrameConfig) (name : String) (body : Fragment) :
-    Except String (List (Item x86_64)) := do
+    Except String (List Item) := do
   let items ← Frame.functionWith (t.frame cfg) name body t.fnOptions
   return [Item.align 4] ++ items ++ [Item.kraken (.label s!".Lend_{name}")]
 
@@ -120,7 +120,7 @@ def protFn (t : Target) :=
 
 /-- A dense switch `name(x)`: case `j` returns `100 + 7j`, out of range `-1`. -/
 def switchFn (t : Target) (name : String) (cet : Jump.Cet) (n : Nat) :
-    Except String (List (Item x86_64)) × List (Section x86_64) :=
+    Except String (List Item) × List Section :=
   let jt := s!".LJT_{name}"
   let dflt := s!".L{name}_d"
   let cases := (List.range n).map fun j => s!".L{name}_c{j}"
@@ -135,19 +135,19 @@ def switchFn (t : Target) (name : String) (cet : Jump.Cet) (n : Nat) :
   (function t {} name body, block.dataSections)
 
 /-- The CET-program functions (all shadow-stack compatible). -/
-def cetFns (t : Target) : List (String × Except String (List (Item x86_64))) :=
+def cetFns (t : Target) : List (String × Except String (List Item)) :=
   [("h_leaf", leafFn t), ("h_callc", callcFn t),
     ("h_dyn", dynFn t "h_dyn" false), ("h_prot", protFn t), ("h_prot_dyn", dynFn t "h_prot_dyn" true)]
 
 /-- The switch functions and their data sections (IBT only: no SHSTK with a switch table). -/
 def switchFns (t : Target) :
-    List (String × Except String (List (Item x86_64))) × List (Section x86_64) :=
+    List (String × Except String (List Item)) × List Section :=
   let (sn, dn) := switchFn t "h_switch_n" (if t.cet then .notrack else .off) 9
   let (se, de) := switchFn t "h_switch_e" (if t.cet then .endbr else .off) 6
   ([("h_switch_n", sn), ("h_switch_e", se)], dn ++ de)
 
 /-- `h_bad`: `endbr64; pushq %rdi; ret` (returns to `%rdi`: not shadow-stack compatible). -/
-def badItems : List (Item x86_64) :=
+def badItems : List Item :=
   [Item.align 4] ++ (⸨prog|
     h_bad:
       endbr64
@@ -163,7 +163,7 @@ def regAt (r : Reg64) (d : Int) : AddrExpr :=
 
 /-- `sp_copy_{k}`: see the module documentation. -/
 def copyFn (t : Target) (name : String) (cfg : FrameConfig) :
-    Except String (List (Item x86_64)) :=
+    Except String (List Item) :=
   let cfg := t.frame cfg
   let c := checked cfg
   let buf : AddrExpr := if cfg.dynamic then regAt .rbp (cfg.rbpOffset 0) else regAt .rsp (cfg.spOffset 0)
@@ -194,10 +194,10 @@ def models : List (String × CodeModel) := [("nonpic", .nonPic), ("pie", .pie), 
 
 /-- Assemble a program from named functions (each a global function symbol), with the undefined
 functions `externs` it calls. -/
-def program (fns : List (String × Except String (List (Item x86_64)))) (extra : List (Item x86_64))
-    (extraSyms : List String) (data : List (Section x86_64)) (externs : List String) :
-    Except String (Program x86_64) := do
-  let mut items : List (Item x86_64) := []
+def program (fns : List (String × Except String (List Item))) (extra : List Item)
+    (extraSyms : List String) (data : List Section) (externs : List String) :
+    Except String X86Asm.Program := do
+  let mut items : List Item := []
   for (n, r) in fns do
     match r with
     | .ok its => items := items ++ its
@@ -231,7 +231,7 @@ def main (args : List String) : IO UInt32 := do
     let form := match Jump.Form.ofCodeModel cm with | .abs => "abs" | .rel => "rel"
     IO.FS.writeFile s!"{out}/cet-tables-{mn}.txt"
       s!".LJT_h_switch_n 9 {form} notrack\n.LJT_h_switch_e 6 {form} plain\n"
-    let progs : List (String × Target × Except String (Program x86_64) × Bool × Option String) := [
+    let progs : List (String × Target × Except String X86Asm.Program × Bool × Option String) := [
       ("cet", tc, program fc [] [] [] cetExterns, true, some "\t.long 3\n"),
       ("incompat", tc, program ic badItems ["h_bad"] dc cetExterns,
         false, some "\t.long 1\n"),
