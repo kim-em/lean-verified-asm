@@ -94,6 +94,12 @@ ia() { local want=$1 pat=$2; shift 2; local out got
   if [ "$got" != "$want" ] || ! printf '%s' "$out" | grep -q -- "$pat"; then
     echo "FAIL: inline-asm $* -> $got: $out (want $want, /$pat/)"; fail=1; fi; }
 ia 0 '"items":\[{"instr":{"addrSize":64,"dst":"eax"' 'addl %ecx, %eax'
+# A JSON input file named `inline-asm` still works with `-o`.
+mkdir "$tmp/ia-file" && cp tests/json/valid/hello.json "$tmp/ia-file/inline-asm"
+root=$PWD
+if ! (cd "$tmp/ia-file" && "$root/$exe" inline-asm -o out.s >/dev/null 2>&1 && [ -s out.s ]); then
+  echo "FAIL: a JSON input file named inline-asm with -o"; fail=1
+fi
 ia 0 '"printed":\["lock cmpxchgq %rcx, (%rdi)"\]' --clobbers cc,memory --output rax $'lock;\n\tcmpxchgq %rcx, (%rdi)'
 ia 0 '"items":\[\]' ''
 ia 4 '"column":2,"kind":"unknownMnemonic","line":2' $'nop\n\tcpuid'

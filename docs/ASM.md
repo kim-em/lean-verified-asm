@@ -3350,7 +3350,9 @@ in the JSON program format's item encoding, and their printing), exit 0; a refus
 `{"ok":false,"kind":…,"message":…,"line":…,"column":…,"statement":…}` (`kind` as in the
 refusal table under "Inline assembly"; no position for a clobber name), exit 4; or a failed
 clobber check `{"ok":false,"kind":"clobbers","message":…,"issues":[{"index":…,"issue":…}]}`,
-exit 4. A bad command line is exit 1. `tests/cli-smoke.sh` checks all three.
+exit 4. A bad command line is exit 1. `tests/cli-smoke.sh` checks all three. With `-o` among
+the arguments, `inline-asm` is the first form's input file instead (`lean-verified-asm
+inline-asm -o out.s` reads the JSON file `inline-asm`, as before the subcommand).
 
 ## Direct ELF output
 

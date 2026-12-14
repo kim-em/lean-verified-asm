@@ -295,6 +295,13 @@ def clobberTests : T Unit := do
   check "bts register index from %rsp" ((← rz "btsq %rcx, -8(%rsp)" ["cc", "redzone"]) == ["memory"])
   check "bts immediate index" ((← rz "btsl $3, -8(%rsp)" ["cc", "redzone"]) == [])
   check "flags alias" (issues (← items! "addl %ecx, %eax") [.gpr .rax] ["flags"] == [])
+  -- `pop` computes its address after the increment: from %rsp, the write is dynamic.
+  let i ← items! "popq 8(%rsp)"
+  check "pop to an address from %rsp" (match i with
+    | #[.kraken (.instr x)] => ((effects x).mems matches [.dynamic ..]) | _ => false)
+  let i ← items! "popq 8(%rdi)"
+  check "pop to another address" (match i with
+    | #[.kraken (.instr x)] => ((effects x).mems matches [.addr _ _ 8]) | _ => false)
   let i ← items! "pushq %rax; popq %rax"
   check "push/pop" (issues i [.gpr .rax] ["memory", "rsp", "redzone"] == [.stackPointer, .stackPointer])
   -- `push` writes below %rsp: refused, and its store needs "redzone" too.

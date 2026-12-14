@@ -201,6 +201,15 @@ def bitDst {w : Width} (aw : Width) : RegOrMem w → Operand w → Effects
   | .mem a, .regOrMem (.reg _) => { mems := [.dynamic aw a "bit string with a register index"] }
   | d, _ => dst aw d
 
+/-- The destination of `pop`: its address is computed after `%rsp` is incremented (Intel SDM,
+POP), so an address from `%rsp` is not the one the operand shows, and the write is dynamic. -/
+def popDst {w : Width} (aw : Width) : RegOrMem w → Effects
+  | .mem a =>
+    if a.base == some (.reg .rsp) || (a.idx.map (·.reg)) == some .rsp then
+      { mems := [.dynamic aw a "pop to an address from %rsp (computed after the increment)"] }
+    else mem aw a w.bytes
+  | d => dst aw d
+
 /-- A vector destination of width `w` (memory: `n` bytes). -/
 def avxDst {w : AvxWidth} (aw : Width) (n : Nat) : AvxRegOrMem w → Effects
   | .avx r => { vecs := [avxIndex r] }
@@ -216,7 +225,7 @@ wildcard), so that a new Kraken operation must be classified here. -/
 def opEffects {w : Width} (aw : Width) : Operation w → Effects
   | .mov d _ | .movsx d _ | .movzx d _ | .setcc _ d | .not d => dst aw d
   | .push _ => stack "push"
-  | .pop d => dst aw d ++ gpr .rsp
+  | .pop d => popDst aw d ++ gpr .rsp
   | .leave => gpr .rsp ++ gpr .rbp
   | .cmovcc _ r _ | .lea r _ | .bswap r | .rorx r _ _ | .shlx r _ _ | .shrx r _ _
   | .sarx r _ _ => reg r

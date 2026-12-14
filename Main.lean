@@ -37,7 +37,8 @@ given, even as `--clobbers ''`), and prints one JSON object on standard output: 
 `{"ok": false, "kind": ..., "message": ..., "line": ..., "column": ..., "statement": ...}` (a
 refusal, with exit code 4; `line` and `column` from 1, absent for a clobber name), or for the
 clobber check `{"ok": false, "kind": "clobbers", "message": ..., "issues": [{"index": ...,
-"issue": ...}, ...]}` (exit code 4).
+"issue": ...}, ...]}` (exit code 4). With `-o` among the arguments, `inline-asm` is the name of
+a JSON input file instead (`lean-verified-asm inline-asm -o out.s`).
 
 Exit codes (`ExitCode`):
 
@@ -136,7 +137,9 @@ def runInline (args : List String) : IO ExitCode := do
         return .ok
 
 def run (args : List String) : IO ExitCode := do
-  if args.head? == some "inline-asm" then return ← runInline args.tail
+  -- `inline-asm` as the first word, unless `-o` follows: then it is a JSON input file of that
+  -- name (`lean-verified-asm inline-asm -o out.s`), as before the subcommand existed.
+  if args.head? == some "inline-asm" && !args.contains "-o" then return ← runInline args.tail
   if args == ["--help"] || args == ["-h"] then
     IO.println usage
     return .ok
