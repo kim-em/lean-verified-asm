@@ -2,6 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
+import VerifiedAsm.Diagnostics
 import X86Asm.Check
 import X86Asm.Link.Relocs
 import X86Asm.Program.LandingPads
@@ -15,11 +16,11 @@ import X86Asm.Elf.Object
 # The phase-safe API
 
 ```
-check        : Target → Program x86_64 → Except (Array Error) CheckedProgram
+check        : Target → Program → Except (Array Error) CheckedProgram
 print        : CheckedProgram → String
-emit         : Target → Program x86_64 → (peephole : Bool := false) → Except (Array Error) String
+emit         : Target → Program → (peephole : Bool := false) → Except (Array Error) String
 encodeObject : CheckedProgram → Except Error ByteArray
-emitObject   : Target → Program x86_64 → (peephole : Bool := false) → Except (Array Error) ByteArray
+emitObject   : Target → Program → (peephole : Bool := false) → Except (Array Error) ByteArray
 peephole     : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgram
 ```
 
@@ -103,6 +104,7 @@ object `as` makes from `print`'s source, with the same CET note. `emitObject` is
 This file is not a `module`: the instruction and link checkers it calls are in files that are
 not modules yet (`X86Asm.Check`, `X86Asm.Link.Relocs`).
 -/
+open VerifiedAsm
 
 namespace X86Asm
 
@@ -144,32 +146,6 @@ inductive Error where
   | object (what : String)
   deriving Repr
 
-/-- A position as a JSON path (`sections[2].items[5]`, `symbols[0]`, `files[1]`). -/
-def Pos.describe : Pos → String
-  | .section s => s!"sections[{s}]"
-  | .item s i => s!"sections[{s}].items[{i}]"
-  | .symbol i => s!"symbols[{i}]"
-  | .file i => s!"files[{i}]"
-
-/-- Apply `f` to the parts of `s` outside string literals (`"..."`, with `\\` escapes). -/
-def mapOutsideStrings (f : String → String) (s : String) : String :=
-  let (segs, cur, inStr, _) := s.foldl (init := ((#[] : Array (Bool × String)), "", false, false))
-    fun (segs, cur, inStr, esc) c =>
-      if inStr then
-        if esc then (segs, cur.push c, true, false)
-        else if c == '\\' then (segs, cur.push c, true, true)
-        else if c == '"' then (segs.push (true, cur.push c), "", false, false)
-        else (segs, cur.push c, true, false)
-      else if c == '"' then (segs.push (false, cur), "\"", true, false)
-      else (segs, cur.push c, false, false)
-  String.join ((segs.push (inStr, cur)).toList.map fun (lit, t) => if lit then t else f t)
-
-/-- An error kind, as its constructor and arguments (`undefinedReference ".Lx"`): the namespace
-qualifiers are dropped, but not inside the quoted names the program gave. -/
-def ErrorKind.describe (k : ErrorKind) : String :=
-  mapOutsideStrings (fun t => (t.replace "X86Asm.ErrorKind." "").replace "X86Asm." "")
-    (toString (repr k))
-
 instance : ToString Error where
   toString
     | .program e => s!"{e.pos.describe}: {e.kind.describe}"
@@ -187,14 +163,14 @@ instance : ToString Error where
 namespace Interface
 
 /-- Every instruction with its position. -/
-def instrs (p : Program x86_64) : List (Pos × Instr) :=
+def instrs (p : Program) : List (Pos × Instr) :=
   p.sections.zipIdx.flatMap fun (s, si) =>
     s.items.zipIdx.filterMap fun
       | (.kraken (.instr i), ii) => some (.item si ii, i)
       | _ => none
 
 /-- The instruction checker's errors. -/
-def instrErrors (fs : FeatureSet) (p : Program x86_64) : List Error :=
+def instrErrors (fs : FeatureSet) (p : Program) : List Error :=
   (instrs p).filterMap fun (pos, i) =>
     match checkInstr fs i with
     | .ok _ => none
@@ -209,14 +185,14 @@ def addressRefs (i : Instr) : List Kraken.Label :=
 
 /-- The names whose address the program takes: referred to by a data word, or by an instruction
 other than as a direct branch target. -/
-def addressTaken (p : Program x86_64) : List Kraken.Label :=
+def addressTaken (p : Program) : List Kraken.Label :=
   p.sections.flatMap fun s => s.items.flatMap fun
     | .kraken (.instr i) => addressRefs i
     | .kraken (.word _ e) => X86.constRefs e
     | _ => []
 
 /-- The labels defined in code sections. -/
-def codeLabels (p : Program x86_64) : Std.HashSet Kraken.Label :=
+def codeLabels (p : Program) : Std.HashSet Kraken.Label :=
   p.sections.foldl (init := {}) fun m s =>
     if s.name.isCode then
       s.items.foldl (init := m) fun m it => match it with
@@ -233,7 +209,7 @@ def maxInstrLength : Nat := 15
 checker's `Item.maxSize`), data exactly, `.p2align k` at most `2 ^ k - 1` bytes of padding (an alignment
 beyond `maxLog2Align` is refused by the structural checker; it counts as `2 ^ maxLog2Align`, so
 no huge power is computed). -/
-def maxSize : Item x86_64 → Nat
+def maxSize : Item → Nat
   | .kraken (.instr i) => instrMaxSize i
   | .kraken (.label _) | .loc .. | .cfi _ => 0
   | .kraken (.byteArray b) => b.size
@@ -243,7 +219,7 @@ def maxSize : Item x86_64 → Nat
 
 /-- The short-branch errors of one section entry (`si`); `defined l` is the section entry and
 item index of `l`'s first definition. -/
-def sectionBranchErrors (si : Nat) (sec : Section x86_64)
+def sectionBranchErrors (si : Nat) (sec : Section)
     (defined : Kraken.Label → Option (Nat × Nat)) (entryName : Nat → Option SectionName) :
     List Error :=
   -- The branch and its own length: `jrcxz` is `E3 rel8`, `jecxz` (32-bit address size)
@@ -270,7 +246,7 @@ def sectionBranchErrors (si : Nat) (sec : Section x86_64)
     | none => none
 
 /-- Every label's first definition: its section entry and item index. -/
-def labelIndex (p : Program x86_64) : Std.HashMap Kraken.Label (Nat × Nat) :=
+def labelIndex (p : Program) : Std.HashMap Kraken.Label (Nat × Nat) :=
   p.sections.zipIdx.foldl (init := {}) fun m (s, si) =>
     s.items.zipIdx.foldl (init := m) fun m (it, ii) =>
       match it with
@@ -278,14 +254,14 @@ def labelIndex (p : Program x86_64) : Std.HashMap Kraken.Label (Nat × Nat) :=
       | _ => m
 
 /-- The entry has a `jrcxz`. -/
-def hasJrcxz (s : Section x86_64) : Bool :=
+def hasJrcxz (s : Section) : Bool :=
   s.items.any fun
     | .kraken (.instr (.regular _ _ (.jrcxz _) _)) => true
     | _ => false
 
 /-- **The short-branch check** (see the module documentation). Linear when no entry has a
 `jrcxz`; otherwise one label index, and one pass over each entry that has one. -/
-def branchRangeErrors (p : Program x86_64) : List Error :=
+def branchRangeErrors (p : Program) : List Error :=
   if !p.sections.any hasJrcxz then [] else
   let idx := labelIndex p
   let names := p.sections.toArray.map (·.name)
@@ -328,9 +304,9 @@ code label `l` (`k = 0` included) is allowed exactly when it is `k` bytes past t
 before it (nothing but data, zero-size items and `.p2align 0` in between): its value is then
 `l - L`, the jump-table entry form `Jump.table` writes. That the dispatch adds `L` to it is an
 assumption, not checked here (see the module documentation). -/
-def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x86_64)
+def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section)
     (since₀ : Option Nat) : Option Nat × Array Error :=
-  let step := fun (since : Option Nat) (it : Item x86_64) => match it with
+  let step := fun (since : Option Nat) (it : Item) => match it with
     | .kraken (.label _) => some 0
     | .kraken (.byteArray b) => since.map (· + b.size)
     | .kraken (.word n _) => since.map (· + n)
@@ -353,7 +329,7 @@ def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section x
 /-- **Named code addresses** (under CET, see the module documentation). The distance from the
 last label is carried from one entry of a section to the next of the same name: GNU `as`
 concatenates them, so a table label ending one entry anchors the words starting the next. -/
-def unnamedCodeAddresses (p : Program x86_64) : List Error :=
+def unnamedCodeAddresses (p : Program) : List Error :=
   let code := codeLabels p
   let (_, out) := p.sections.zipIdx.foldl
     (init := (({} : Std.HashMap String (Option Nat)), (#[] : Array Error)))
@@ -366,7 +342,7 @@ end Interface
 
 open Interface in
 /-- The labels that must be landing pads under CET (see the module documentation). -/
-def Target.cetLandingPads (t : Target) (p : Program x86_64) : List Kraken.Label :=
+def Target.cetLandingPads (t : Target) (p : Program) : List Kraken.Label :=
   let code := codeLabels p
   let exported := p.symbols.filter fun s =>
     s.binding != .local && s.definition matches some (.atLabel ..) && code.contains s.name
@@ -374,7 +350,7 @@ def Target.cetLandingPads (t : Target) (p : Program x86_64) : List Kraken.Label 
 
 open Interface in
 /-- Every error `check` reports (see the module documentation). -/
-def checkErrors (t : Target) (p : Program x86_64) : Array Error :=
+def checkErrors (t : Target) (p : Program) : Array Error :=
   let structural := p.check.map .program
   let instr := instrErrors t.features p
   let branch := branchRangeErrors p
@@ -389,13 +365,13 @@ def checkErrors (t : Target) (p : Program x86_64) : Array Error :=
 structure CheckedProgram where
   private mk ::
   target : Target
-  program : Program x86_64
+  program : Program
   /-- The proof that the checkers found nothing. -/
   valid : (checkErrors target program).isEmpty = true
 
 /-- Run every checker (see the module documentation); the program is accepted when none
 reports anything. -/
-def check (t : Target) (p : Program x86_64) : Except (Array Error) CheckedProgram :=
+def check (t : Target) (p : Program) : Except (Array Error) CheckedProgram :=
   if h : (checkErrors t p).isEmpty = true then .ok ⟨t, p, h⟩ else .error (checkErrors t p)
 
 /-- The checked program as GNU `as` source, with the CET note under `Target.cet`: IBT, and
@@ -433,7 +409,7 @@ unchanged: the unnamed code addresses `unnamedCodeAddresses` reports, and `Peeph
 any reference to a code label other than as the direct target of a `jmp`, `jcc` or `call` (data
 words of every shape, jump tables, `lea`, immediates, memory operands, GOT references,
 arithmetic), and opaque bytes in code. -/
-def peepholeEscapes (p : Program x86_64) : Bool :=
+def peepholeEscapes (p : Program) : Bool :=
   !(unnamedCodeAddresses p).isEmpty || Peephole.refusesAll p
 
 /-- **The peephole pass** (`--peephole`; `docs/ASM.md`, "The peephole pass"): the program with
@@ -451,8 +427,8 @@ def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram
 program after `check` and `peephole`, the path `--peephole` takes; the program unchanged
 otherwise. It is an error for the program not to pass `check`, unless `lenient` (then, as
 `--peephole` would not see it, the program is returned unchanged). -/
-def peepholeChecked (t : Target) (p : Program x86_64) (lenient : Bool := false) :
-    IO (Program x86_64) := do
+def peepholeChecked (t : Target) (p : Program) (lenient : Bool := false) :
+    IO Program := do
   match ← peepholeFromEnv with
   | none => return p
   | some cfg =>
@@ -466,8 +442,8 @@ def peepholeChecked (t : Target) (p : Program x86_64) (lenient : Bool := false) 
 harnesses that print functions on their own: the program has the items and the function's
 symbol, and every name the items refer to without defining it is an external symbol (hidden, so
 that direct references to it pass the code-model check, as they link in the harnesses). -/
-def peepholeItems (t : Target) (name : String) (items : List (Item x86_64)) :
-    IO (List (Item x86_64)) := do
+def peepholeItems (t : Target) (name : String) (items : List Item) :
+    IO (List Item) := do
   if (← peepholeFromEnv).isNone then return items
   let endL := s!".Lpeephole_end_{name}"
   let defined := items.filterMap fun it => match it with
@@ -480,7 +456,7 @@ def peepholeItems (t : Target) (name : String) (items : List (Item x86_64)) :
   let ext := (refs.filter (!defined.contains ·)).eraseDups.map fun l =>
     ({ name := l, visibility := .hidden } : Symbol)
   let fn : Symbol := { name, type := .function, definition := some (.atLabel (.untilLabel endL)) }
-  let p : Program x86_64 :=
+  let p : Program :=
     { sections := [{ name := .text, items := items ++ [.kraken (.label endL)] }],
       symbols := fn :: ext }
   match (← peepholeChecked t p).sections with
@@ -490,12 +466,12 @@ def peepholeItems (t : Target) (name : String) (items : List (Item x86_64)) :
   | _ => throw <| IO.userError "peepholeItems: the pass changed the sections"
 
 /-- `check`, then `print` (after the peephole pass under `peephole`). -/
-def emit (t : Target) (p : Program x86_64) (peephole : Bool := false) :
+def emit (t : Target) (p : Program) (peephole : Bool := false) :
     Except (Array Error) String :=
   (fun c => print (if peephole then X86Asm.peephole c else c)) <$> check t p
 
 /-- `check`, then `encodeObject` (after the peephole pass under `peephole`). -/
-def emitObject (t : Target) (p : Program x86_64) (compDir : Option String := none)
+def emitObject (t : Target) (p : Program) (compDir : Option String := none)
     (peephole : Bool := false) : Except (Array Error) ByteArray := do
   let c ← check t p
   let c := if peephole then X86Asm.peephole c else c
@@ -515,14 +491,14 @@ def emitJson (t : Target) (s : String) (peephole : Bool := false) : Except (Arra
 
 /-- `check` accepts exactly the programs on which the checkers find nothing, and keeps the
 target and program as given. -/
-theorem check_ok_iff {t : Target} {p : Program x86_64} :
+theorem check_ok_iff {t : Target} {p : Program} :
     (∃ c, check t p = .ok c) ↔ checkErrors t p = #[] := by
   unfold check
   split
   · rename_i h; simpa [Array.isEmpty_iff] using h
   · rename_i h; simp only [reduceCtorEq, exists_false, false_iff]; intro h'; simp [h'] at h
 
-theorem check_ok {t : Target} {p : Program x86_64} {c : CheckedProgram} (h : check t p = .ok c) :
+theorem check_ok {t : Target} {p : Program} {c : CheckedProgram} (h : check t p = .ok c) :
     c.target = t ∧ c.program = p := by
   unfold check at h
   split at h

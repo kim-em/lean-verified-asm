@@ -16,6 +16,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Jump
 
 /-! ## Register-file lemmas for a symbolic register -/
@@ -311,7 +312,7 @@ def Cet.notrackFlag : Cet → Bool
   | _ => false
 
 /-- What a case label's code must start with: `endbr64` under `Cet.endbr`, nothing otherwise. -/
-def caseEntry : Cet → List (Item x86_64)
+def caseEntry : Cet → List Item
   | .endbr => [Item.instr (.regular .W64 .W64 .endbr64 false)]
   | _ => []
 

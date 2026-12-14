@@ -55,6 +55,7 @@ whole call at the call boundary, with each entry point's behaviour an explicit c
 open Kraken (WellFormedLayout)
 open Kraken.X64
 
+open VerifiedAsm
 namespace X86Asm.Atomic
 
 open Block (Addr get64_set64_self get64_set64_ne agree_gprs)
@@ -356,7 +357,7 @@ def LibCall.call (c : LibCall) : Code := [Emit.callq (.sym .plt c.op.symbol)]
 def LibCall.symbol (c : LibCall) : Symbol :=
   { name := c.op.symbol, binding := .global, type := .function }
 
-def LibCall.items (c : LibCall) : List (Item x86_64) := c.setup.items ++ Emit.items c.call
+def LibCall.items (c : LibCall) : List Item := c.setup.items ++ Emit.items c.call
 
 /-- The whole call's code. -/
 def LibCall.prog (c : LibCall) : Code := setupProg c.args ++ c.call

@@ -8,7 +8,7 @@ import X86Asm.Builtin.Float
 import X86Asm.Builtin.Convert
 import X86Asm.Const.Zero
 import X86Asm.Select.Spec
-import X86Asm.Program.Check
+import VerifiedAsm.Program.Check
 import X86Asm.Program.CodeModel
 import X86Asm.Check
 import X86Asm.Interface
@@ -37,12 +37,12 @@ Cases (directed ones first, then COUNT random ones):
   `tmp` general-purpose, `src` an `%xmm` index, the vector scratch registers in `a`, `b`);
 * `trap`.
 
-The program is built in the program layer (`Program x86_64`), checked with `Program.check`, the
+The program is built in the program layer (`X86Asm.Program`), checked with `Program.check`, the
 code-model checker (non-PIC, PIE and PIC) and the instruction checker with the `lzcnt` and
 `bmi1` features, and printed with `Program.print`; any error aborts the generator.
 -/
 
-open X86Asm
+open X86Asm VerifiedAsm
 
 namespace BuiltinsGen
 
@@ -266,11 +266,11 @@ def directed : List Case := Id.run do
 
 /-! ## Program -/
 
-def ins (op : Operation .W64) : Item x86_64 := .instr (.regular .W64 .W64 op false)
+def ins (op : Operation .W64) : Item := .instr (.regular .W64 .W64 op false)
 
-def Case.items (c : Case) (i : Nat) : List (Item x86_64) :=
+def Case.items (c : Case) (i : Nat) : List Item :=
   let name := s!"bt_f{i}"
-  let pre : List (Item x86_64) :=
+  let pre : List Item :=
     if c.cmp then [ins (.cmp (.reg (.low gprs[c.a]! .W64)) (.reg (.low gprs[c.b]! .W64)))]
     else []
   let frag := c.fragment i
@@ -280,12 +280,12 @@ def Case.symbol (_ : Case) (i : Nat) : Symbol :=
   { name := s!"bt_f{i}", type := .function,
     definition := some (.atLabel (.untilLabel s!".Lend_{i}")) }
 
-def program (cases : List Case) : Program x86_64 :=
+def program (cases : List Case) : X86Asm.Program :=
   { sections := [⟨.text, (cases.zipIdx.map fun (c, i) => c.items i).flatten⟩],
     symbols := cases.zipIdx.map fun (c, i) => c.symbol i }
 
 /-- Errors from the program checker, the code-model checker and the instruction checker. -/
-def checkAll (p : Program x86_64) : List String := Id.run do
+def checkAll (p : X86Asm.Program) : List String := Id.run do
   let mut errs : List String := (p.check.map fun e => s!"{repr e}")
   for cm in [CodeModel.nonPic, .pie, .pic] do
     errs := errs ++ (p.checkCodeModel cm).map fun e => s!"{repr e}"

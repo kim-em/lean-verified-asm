@@ -6,25 +6,28 @@ modules are:
 
 | Module | Contents |
 |---|---|
-| `X86Asm.Program.Basic` | `Arch`, sections, items, symbols, programs, data constructors |
-| `X86Asm.Program.Names` | name validity, quoting, local labels |
-| `X86Asm.Program.Print` | `Program.print`: GNU `as` source (architecture-neutral) |
+| `VerifiedAsm.Program.Basic` | `Arch`, sections, items, symbols, programs, data constructors |
+| `VerifiedAsm.Program.Names` | name validity, quoting, local labels |
+| `VerifiedAsm.Program.Print` | `Program.print`: GNU `as` source (architecture-neutral) |
 | `X86Asm.Program.X86` | `x86_64 : Arch`: AT&T rendering, operand-form checks, modifier data words |
-| `X86Asm.Program.Check` | `Program.check`: structural errors (architecture-neutral) |
+| `VerifiedAsm.Program.Check` | `Program.check`: structural errors (architecture-neutral) |
+| `VerifiedAsm.Diagnostics` | the text of the structural errors (`Pos.describe`, `ErrorKind.describe`) |
 | `X86Asm.Json.Program` | the JSON format: `Program.toJson`, `Program.fromJson` (see *JSON*) |
 | `X86Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see *The phase-safe API*) |
 
-Everything is in the `X86Asm` namespace (names in `X86Asm.Names`). Instructions,
-registers, operands and constant expressions are Kraken's (`Instr`, `Operand`, `AddrExpr`,
-`ConstExpr`, …, in the root namespace); this library does not define its own instruction
-language.
+The architecture-neutral modules (`VerifiedAsm.*`, the core library) are in the
+`VerifiedAsm` namespace (names in `VerifiedAsm.Names`), the x86-64 ones in `X86Asm`, where
+`X86Asm.Program` abbreviates `VerifiedAsm.Program x86_64` (and `Item`, `Section` likewise).
+Instructions, registers, operands and constant expressions are Kraken's (`Instr`, `Operand`,
+`AddrExpr`, `ConstExpr`, …, in the root namespace); this library does not define its own
+instruction language.
 
 ## Overview
 
 A program is a list of **sections** and a **symbol table**:
 
 ```lean
-structure Program (A : Arch) where
+structure VerifiedAsm.Program (A : Arch) where
   sections : List (Section A)
   symbols  : List Symbol
   files    : List String := []      -- `.file n "name"` entries, numbered from 1
@@ -35,7 +38,7 @@ information and CFI. The symbol table says, for each symbol, its binding, visibi
 how (or whether) it is defined here. Labels and symbols are related by name: a symbol defined
 here "at a label" is defined at the label item of the same name.
 
-The pipeline is: build a `Program x86_64` (in Lean, or as JSON: see *JSON*), run `check`
+The pipeline is: build an `X86Asm.Program` (in Lean, or as JSON: see *JSON*), run `check`
 for a `Target` (which runs every checker and returns a `CheckedProgram`), then `print` it and
 assemble the text with GNU `as`; `emit` does both, and the `lean-verified-asm` CLI does the same from
 a JSON file (see *The phase-safe API* and *The CLI*).
@@ -264,7 +267,7 @@ preemptible under every code model.
 structure PrintOptions where
   cet : Bool := false     -- --cet: emit Arch.cetNote
 
-def Program.print {A : Arch} (p : Program A) (opts : PrintOptions := {}) : String
+def VerifiedAsm.Program.print {A : Arch} (p : VerifiedAsm.Program A) (opts : PrintOptions := {}) : String
 ```
 
 The output is, in order:
@@ -290,7 +293,7 @@ The printer does not check the program; it is faithful on programs `Program.chec
 
 ## Checking
 
-`Program.check : Program A → List CheckError`, where
+`VerifiedAsm.Program.check : VerifiedAsm.Program A → List CheckError`, where
 
 ```lean
 structure CheckError where
@@ -299,7 +302,12 @@ structure CheckError where
 ```
 
 returns every structural error, grouped by kind of check (sections, items, labels, symbols,
-references, files). `Program.wellFormed p` is `p.check.isEmpty`. A well-formed program
+references, files). The CLI prints an error as `Pos.describe` and `ErrorKind.describe` write it
+(`VerifiedAsm.Diagnostics`), and `toString` on an `X86Asm.Error` does the same: that text,
+line breaks included, is what milestone 13 kept byte for byte. `toString` on a `CheckError`
+itself is plain `repr`, with the qualifiers `VerifiedAsm.Pos.`, `VerifiedAsm.ErrorKind.` (they
+were `X86Asm.`) and `repr`'s line breaks for those lengths. `Program.wellFormed p` is
+`p.check.isEmpty`. A well-formed program
 satisfies:
 
 * **Sections.** Custom names are valid (`invalidSectionName`) and not reserved
@@ -2047,7 +2055,7 @@ the thread-local `sym` in the current thread (`Tls.access`, when accepted: `addr
 undefined weak thread-local symbol (`nullableName`, possibly absent) is **rejected**: no TLS
 sequence yields a null address for an absent symbol (ld resolves such a general-dynamic access
 in an executable to the thread pointer plus 0, a valid address). Otherwise the model
-(`Tls.model`) is `CodeModel.tlsModel cm (cm.preemptibleName syms sym) iePic`:
+(`Tls.model`) is `CodeModel.tlsModel cm (CodeModel.preemptibleName cm syms sym) iePic`:
 
 | | `nonPic`, `pie` | `pic` | `pic`, `iePic` |
 |---|---|---|---|
@@ -2188,7 +2196,7 @@ types of this document and Kraken's AST one to one: every constructor has a JSON
 
 | Module | Contents |
 |---|---|
-| `X86Asm.Json.Basic` | JSON helpers and their lemmas |
+| `VerifiedAsm.Json.Basic` | JSON helpers and their lemmas |
 | `X86Asm.Json.X86` | instructions, operands, constants: `X64.encInstr` / `X64.decInstr` |
 | `X86Asm.Json.Program` | `Program.toJson`, `Program.fromJson`, `Program.toJsonString`, `Program.fromJsonString` |
 | `X86Asm.Json.RoundTripX86`, `X86Asm.Json.RoundTrip` | the round-trip theorems |
@@ -2339,8 +2347,8 @@ fields, and `d` one of `null` (undefined), `{"atLabel": {"size": {"bytes": n} | 
 
 ### Decoding, strictness and errors
 
-`Program.fromJson : Json → Except String (Program x86_64)` and
-`Program.fromJsonString : String → Except String (Program x86_64)`. Unknown fields are errors,
+`Program.fromJson : Json → Except String X86Asm.Program` and
+`Program.fromJsonString : String → Except String X86Asm.Program`. Unknown fields are errors,
 so a misspelt optional field is never silently ignored. Errors name the place, as a path:
 `sections[0].items[1].instr(mov).dst: "rax" is not a 32-bit general-purpose register`.
 
@@ -2351,8 +2359,8 @@ are `check`'s job, and decoded programs go through the same `check` as programs 
 
 ### Encoding and the round trip
 
-`Program.toJson : Program x86_64 → Json` writes every field (no shorthands, data as `bytes`),
-and `Program.toJsonString : Program x86_64 → Except String String` pretty-prints it with object
+`Program.toJson : X86Asm.Program → Json` writes every field (no shorthands, data as `bytes`),
+and `Program.toJsonString : X86Asm.Program → Except String String` pretty-prints it with object
 keys in sorted order, so equal programs give byte-identical text. Lean's JSON parser reads at
 most `JsonFmt.maxNesting` (10000) levels of nested arrays and objects, so `toJsonString`
 refuses a program nested deeper (only a data word with a constant expression thousands of
@@ -2391,15 +2399,15 @@ structure Target where
   iePic : Bool := false                  -- initial-exec TLS allowed in a shared library
   stackProtector : Bool := false         -- --stack-protector: every ret guarded by a canary check
 
-def check : Target → Program x86_64 → Except (Array Error) CheckedProgram
+def check : Target → X86Asm.Program → Except (Array Error) CheckedProgram
 def print : CheckedProgram → String
-def emit : Target → Program x86_64 → (peephole : Bool := false) →
+def emit : Target → X86Asm.Program → (peephole : Bool := false) →
     Except (Array Error) String                                     -- check, then print
 def emitJson : Target → String → (peephole : Bool := false) →
     Except (Array String) String                                    -- decode, check, print
 def peephole : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgram
 def encodeObject : CheckedProgram → (compDir : Option String := none) → Except Error ByteArray
-def emitObject : Target → Program x86_64 → (compDir : Option String := none) →
+def emitObject : Target → X86Asm.Program → (compDir : Option String := none) →
     (peephole : Bool := false) → Except (Array Error) ByteArray  -- check, then encodeObject
 ```
 
@@ -2550,7 +2558,7 @@ under a file-size limit with `SIGXFSZ` ignored.
 makes from the printed source, without running `as`:
 
 ```lean
-def Program.encodeObject (p : Program x86_64) (opts : Elf.ObjOptions := {}) :
+def Program.encodeObject (p : X86Asm.Program) (opts : Elf.ObjOptions := {}) :
     Except String ByteArray                                        -- X86Asm.Elf.Object
 structure Elf.ObjOptions where
   cet : Bool := false              -- the .note.gnu.property note: IBT ...
@@ -2559,7 +2567,7 @@ structure Elf.ObjOptions where
   keepLocals : Bool := false       -- keep every label as a local symbol (as `as -L` does)
 
 def encodeObject : CheckedProgram → (compDir : Option String := none) → Except Error ByteArray
-def emitObject : Target → Program x86_64 → (compDir : Option String := none) →
+def emitObject : Target → X86Asm.Program → (compDir : Option String := none) →
     (peephole : Bool := false) → Except (Array Error) ByteArray  -- check, then encodeObject
 ```
 
@@ -2822,7 +2830,7 @@ meanwhile).
 
 ```lean
 def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram
-def emit (t : Target) (p : Program x86_64) (peephole : Bool := false) : Except (Array Error) String
+def emit (t : Target) (p : X86Asm.Program) (peephole : Bool := false) : Except (Array Error) String
 
 structure Peephole.Config where
   abiFlags : Bool := true        -- the System V ABI's rule for the status flags (below)

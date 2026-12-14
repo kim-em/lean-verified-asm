@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Atomic.Wide
 import X86Asm.Atomic.Lib
-import X86Asm.Program.Check
+import VerifiedAsm.Program.Check
 import X86Asm.Check
 import X86Asm.Interface
 import ElfOut
@@ -26,20 +26,20 @@ the functions for `tests/atomics/driver.c` (see `tests/atomics/run.sh`).
 Usage: `atomics-gen OUTDIR`.
 -/
 
-open X86Asm Kraken.X64 X86Asm.Atomic
+open X86Asm VerifiedAsm Kraken.X64 X86Asm.Atomic
 
 namespace AtomicsGen
 
-def ins (op : Operation .W64) : Item x86_64 := .instr (.regular .W64 .W64 op false)
-def ret : Item x86_64 := ins .ret
-def movq (dst src : Reg64) : Item x86_64 :=
+def ins (op : Operation .W64) : Item := .instr (.regular .W64 .W64 op false)
+def ret : Item := ins .ret
+def movq (dst src : Reg64) : Item :=
   ins (.mov (.reg (.low dst .W64)) (.regOrMem (.reg (.low src .W64))))
-def push (r : Reg64) : Item x86_64 := ins (.push (.reg (.low r .W64)))
-def pop (r : Reg64) : Item x86_64 := ins (.pop (.reg (.low r .W64)))
+def push (r : Reg64) : Item := ins (.push (.reg (.low r .W64)))
+def pop (r : Reg64) : Item := ins (.pop (.reg (.low r .W64)))
 /-- `movzbl %r_8, %eax`. -/
-def movzbl (r : Reg64) : Item x86_64 :=
+def movzbl (r : Reg64) : Item :=
   .instr (.regular .W64 .W32 (.movzx (w' := .W8) (.reg (.low .rax .W32)) (.reg (.low r .W8))) false)
-def rsp (k : Int64) (add : Bool) : Item x86_64 :=
+def rsp (k : Int64) (add : Bool) : Item :=
   if add then ins (.add (.reg (.low .rsp .W64)) (.imm (.int64 k)))
   else ins (.sub (.reg (.low .rsp .W64)) (.imm (.int64 k)))
 
@@ -49,7 +49,7 @@ def throwE {α : Type} [Inhabited α] (what : String) (e : Except String α) : �
   | .error msg => panic! s!"{what}: {msg}"
 
 /-- The items of a checked block (a rejected one aborts the generator). -/
-def its {G : Type} (what : String) (e : Except String (Verified G)) : List (Item x86_64) :=
+def its {G : Type} (what : String) (e : Except String (Verified G)) : List Item :=
   throwE what (e.map (·.items))
 
 def obj : Block.Addr := ⟨.rdi, 0⟩
@@ -78,7 +78,7 @@ structure Fn where
   op : RmwOp := .add
   /-- 0: inline; 1: libatomic, generic entry point; 2: libatomic, 16-byte entry point. -/
   lib : Nat := 0
-  body : List (Item x86_64)
+  body : List Item
 
 def widths : List (Width × Nat) := [(.W8, 1), (.W16, 2), (.W32, 4), (.W64, 8)]
 
@@ -156,7 +156,7 @@ def libSymbols : List Symbol :=
   ([LibOp.load, .store, .exchange, .compareExchange] ++ lib16Ops).map fun op =>
     { name := op.symbol, binding := .global, type := .function }
 
-def libItems (e : Except String LibCall) : List (Item x86_64) :=
+def libItems (e : Except String LibCall) : List Item :=
   throwE "libCall" (e.map (·.items))
 
 /-- The 16-byte libatomic functions, the default at 16 bytes: the object's address goes to
@@ -169,7 +169,7 @@ def lib16Fns : List Fn := Id.run do
   for ord in Order.all do
     let sfx := s!"16_{ord.name}"
     let v := (Reg64.r10, Reg64.r11)
-    let rmw (sp : LibSpec) : List (Item x86_64) :=
+    let rmw (sp : LibSpec) : List Item :=
       [movq .rax .rdi, movq .r10 .rsi, movq .r11 .rdx, rsp 8 false] ++
         libItems (libCall sp) ++ [rsp 8 true, ret]
     if ord.loadOk then
@@ -202,7 +202,7 @@ def libFns : List Fn := Id.run do
     for ord in Order.all do
       let sfx := s!"{n}_{ord.name}"
       let (a, b, e) : Block.Addr × Block.Addr × Block.Addr := (⟨.r10, 0⟩, ⟨.r11, 0⟩, ⟨.rax, 0⟩)
-      let call (sp : LibSpec) : List (Item x86_64) :=
+      let call (sp : LibSpec) : List Item :=
         [rsp 8 false, movq .r10 .rdi, movq .r11 .rsi, movq .rax .rdx] ++
           libItems (libCall sp) ++ [rsp 8 true, ret]
       if ord.loadOk then
@@ -223,12 +223,12 @@ def libFns : List Fn := Id.run do
 def fnSym (n : String) : Symbol :=
   { name := n, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{n}")) }
 
-def program (fs : List Fn) : Program x86_64 :=
+def program (fs : List Fn) : X86Asm.Program :=
   { sections := [⟨.text, fs.flatMap fun f =>
       [Item.align 4, Item.label f.name] ++ f.body ++ [Item.label s!".Lend_{f.name}"]⟩],
     symbols := fs.map (fnSym ·.name) ++ libSymbols }
 
-def checkAll (p : Program x86_64) : List String := Id.run do
+def checkAll (p : X86Asm.Program) : List String := Id.run do
   let mut errs : List String := (p.check.map fun e => s!"{repr e}") ++
     (p.checkCodeModel cm).map fun e => s!"{repr e}"
   for s in p.sections do

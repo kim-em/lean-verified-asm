@@ -78,7 +78,7 @@ def encodingTests : TestM Unit := do
   for f in Encoding.roundTripFailures .quick 1 do check "encoding round trip" false f
 
 section Frames
-open X86Asm X86Asm.Frame
+open X86Asm VerifiedAsm X86Asm.Frame
 
 def isOk {α : Type} : Except String α → Bool
   | .ok _ => true
@@ -185,10 +185,10 @@ def frameTests : TestM Unit := do
   -- starts; the variable can only raise it, so the workload is never below 200000 pads.
   let np := max 200000 (((← IO.getEnv "LXA_TEST_PADS").bind String.toNat?).getD 0)
   let padItems := (List.range np).flatMap fun k =>
-    [(Item.label s!".Lp{k}" : Item x86_64),
+    [(Item.label s!".Lp{k}" : Item),
      .kraken (.instr (Instr.regular .W64 .W64 .endbr64 false)),
      .kraken (.instr (Instr.regular .W64 .W64 .ret false))]
-  let padP : Program x86_64 := { sections := [⟨.text, padItems⟩], symbols := [] }
+  let padP : X86Asm.Program := { sections := [⟨.text, padItems⟩], symbols := [] }
   let pads := (List.range np).map (s!".Lp{·}")
   let missing := pads.map (· ++ "x")
   -- Build the inputs before timing.
@@ -208,8 +208,8 @@ def frameTests : TestM Unit := do
   let t0 ← IO.monoMsNow
   let mut e3 := 0
   for k in List.range 100 do
-    let p : Program x86_64 :=
-      { sections := [⟨.text, (Item.label s!".Lr{k}" : Item x86_64) :: padItems⟩], symbols := [] }
+    let p : X86Asm.Program :=
+      { sections := [⟨.text, (Item.label s!".Lr{k}" : Item) :: padItems⟩], symbols := [] }
     let req := match p.sections.head?.bind (·.items.head?) with
       | some (.kraken (.label l)) => if l.isEmpty then [l] else []
       | _ => []

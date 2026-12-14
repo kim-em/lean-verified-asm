@@ -5,7 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import X86Asm.Program.X86
-public import X86Asm.Program.Check
+public import VerifiedAsm.Program.Check
 public import Std.Data.HashMap.Basic
 public import Std.Data.HashSet.Basic
 
@@ -38,11 +38,12 @@ each requested pad is then looked up in that index.
 -/
 
 @[expose] public section
+open VerifiedAsm
 
 namespace X86Asm
 
 /-- The item occupies no bytes: a label, CFI, `.loc`, empty data or zero fill, `.p2align 0`. -/
-def Item.zeroSize : Item x86_64 → Bool
+def Item.zeroSize : Item → Bool
   | .kraken (.label _) | .cfi _ | .loc .. => true
   | .kraken (.byteArray b) => b.size == 0
   | .kraken (.word n _) => n == 0
@@ -51,12 +52,12 @@ def Item.zeroSize : Item x86_64 → Bool
   | .align k => k == 0
 
 /-- The item is an `endbr64` instruction without `lock`. -/
-def Item.isEndbr64 : Item x86_64 → Bool
+def Item.isEndbr64 : Item → Bool
   | .kraken (.instr (.regular _ _ .endbr64 lock)) => !lock
   | _ => false
 
 /-- The first item of `items` that occupies bytes is an `endbr64`. -/
-def startsWithEndbr64 (items : List (Item x86_64)) : Bool :=
+def startsWithEndbr64 (items : List Item) : Bool :=
   match items.dropWhile Item.zeroSize with
   | it :: _ => it.isEndbr64
   | [] => false
@@ -64,7 +65,7 @@ def startsWithEndbr64 (items : List (Item x86_64)) : Bool :=
 /-- The labels of one section, in order, with their item index and whether each starts (past
 zero-size items) with `endbr64`. Walks the items from the end, carrying whether the next item
 that occupies bytes is `endbr64`. -/
-def sectionPads (items : List (Item x86_64)) : List (Kraken.Label × Nat × Bool) :=
+def sectionPads (items : List Item) : List (Kraken.Label × Nat × Bool) :=
   let (_, out) := items.zipIdx.foldr (init := (false, ([] : List (Kraken.Label × Nat × Bool))))
     fun (it, ii) (next, out) =>
       match it with
@@ -74,14 +75,14 @@ def sectionPads (items : List (Item x86_64)) : List (Kraken.Label × Nat × Bool
 
 /-- Every label's first definition in `p`: its section and item index, and whether it is a
 landing pad (in an allocated code section, followed past zero-size items by `endbr64`). -/
-def Program.padIndex (p : Program x86_64) : Std.HashMap Kraken.Label (Nat × Nat × Bool) :=
+def Program.padIndex (p : Program) : Std.HashMap Kraken.Label (Nat × Nat × Bool) :=
   p.sections.zipIdx.foldl (init := {}) fun m (sec, si) =>
     (sectionPads sec.items).foldl (init := m) fun m (l, ii, pad) =>
       if m.contains l then m else
         m.insert l (si, ii, sec.name.isCode && sec.name.flags.alloc && pad)
 
 /-- Whether `l` is a landing pad of `p`. -/
-def Program.isLandingPad (p : Program x86_64) (l : Kraken.Label) : Bool :=
+def Program.isLandingPad (p : Program) (l : Kraken.Label) : Bool :=
   match p.padIndex[l]? with
   | some (_, _, pad) => pad
   | none => false
@@ -94,7 +95,7 @@ def dedupLabels (ls : List Kraken.Label) : List Kraken.Label :=
 
 /-- **The landing-pad check**: a `missingLandingPad` error for each of `pads` that is not a
 landing pad of `p` (see the module documentation), once per distinct label, in order. -/
-def Program.checkLandingPads (p : Program x86_64) (pads : List Kraken.Label) : List CheckError :=
+def Program.checkLandingPads (p : Program) (pads : List Kraken.Label) : List CheckError :=
   if pads.isEmpty then [] else
   let idx := p.padIndex
   (dedupLabels pads).filterMap fun l =>

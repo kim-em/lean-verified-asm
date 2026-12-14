@@ -10,7 +10,7 @@ import X86Asm.Interface
 `ElfOut.writeProgram` for a `CheckedProgram`: `print` and `encodeObject`.
 -/
 
-open X86Asm
+open X86Asm VerifiedAsm
 
 namespace ElfOut
 

@@ -24,7 +24,7 @@ import ProgramTests
   use, duplicates sharing the first label.
 -/
 
-open X86Asm X86Asm.Const JumpSample
+open X86Asm VerifiedAsm X86Asm.Const JumpSample
 
 namespace JsonTests
 
@@ -137,7 +137,7 @@ def allAvx : List Instr := [
 def allInstrs : List Instr := allRegular ++ allAvx
 
 /-- A program holding every item kind and the given instructions (not meant to pass `check`). -/
-def coverage (is : List Instr) : Program x86_64 where
+def coverage (is : List Instr) : X86Asm.Program where
   sections := [
     { name := .text, items := [Item.align 4, .label "f", .loc 1 3 7, .cfi .startproc,
         .cfi (.defCfa 7 8), .cfi (.defCfaRegister 6), .cfi (.defCfaOffset (-16)),
@@ -161,7 +161,7 @@ def coverage (is : List Instr) : Program x86_64 where
 /-- A generated program: its name, the CLI flags of its target, and whether it passes `check`. -/
 structure Sample where
   name : String
-  program : Program x86_64
+  program : X86Asm.Program
   flags : List String := []
   checks : Bool
 
@@ -212,7 +212,7 @@ def targetOf (flags : List String) : Target :=
 
 /-- The text round trip: decoding the printed JSON gives a program with the same encoding
 (hence, by `JsonFmt.fromJson_toJson`, the same program). -/
-def roundTrips (p : Program x86_64) : Bool :=
+def roundTrips (p : X86Asm.Program) : Bool :=
   match p.toJsonString with
   | .error _ => false
   | .ok text => match Program.fromJsonString text with
@@ -228,7 +228,7 @@ def header (v : String) : String :=
   "{\"format\": \"lean-x86-64-asm\", \"version\": " ++ v ++ ", \"arch\": \"x86_64\"}"
 
 /-- A program with one data word whose expression is `n` nested additions. -/
-def deepWord (n : Nat) : Program x86_64 :=
+def deepWord (n : Nat) : X86Asm.Program :=
   { symbols := [], sections := [{ name := .rodata, items := [.kraken (.word 8 (chain n))] }] }
 where chain : Nat → ConstExpr
   | 0 => .int64 0
@@ -244,7 +244,7 @@ def nested (n : Nat) : String :=
   String.join (List.replicate n "[") ++ String.join (List.replicate n "]")
 
 /-- `jrcxz .Lt` in one `.text` entry, `.Lt` defined in a second one. -/
-def splitJrcxz : Program x86_64 :=
+def splitJrcxz : X86Asm.Program :=
   { symbols := [],
     sections := [{ name := .text, items := [.kraken (.instr (reg .W64 (.jrcxz ".Lt"))),
                                              .kraken (.instr (reg .W64 .ret))] },
@@ -253,14 +253,30 @@ def splitJrcxz : Program x86_64 :=
 def failures : List String := Id.run do
   let mut out := []
   -- Diagnostics drop namespace qualifiers, but not inside the program's names: names starting
-  -- with the namespace prefix `X86Asm.`, and the prefix before milestone 13's rename.
-  for (k, want) in [(ErrorKind.undefinedReference "X86Asm.there",
+  -- with the namespace prefix `VerifiedAsm.` (the one `describe` drops), the x86-64 library's
+  -- `X86Asm.`, and the prefix before milestone 13's rename.
+  for (k, want) in [(ErrorKind.undefinedReference "VerifiedAsm.there",
+                     "undefinedReference \"VerifiedAsm.there\""),
+                    (.missingLandingPad "a\"VerifiedAsm.b",
+                     "missingLandingPad \"a\\\"VerifiedAsm.b\""),
+                    (.undefinedReference "VerifiedAsm.ErrorKind.there",
+                     "undefinedReference \"VerifiedAsm.ErrorKind.there\""),
+                    (.undefinedReference "X86Asm.there",
                      "undefinedReference \"X86Asm.there\""),
                     (.missingLandingPad "a\"X86Asm.b", "missingLandingPad \"a\\\"X86Asm.b\""),
                     (.undefinedReference "LeanX86Asm.there",
                      "undefinedReference \"LeanX86Asm.there\""),
                     (.missingLandingPad "a\"LeanX86Asm.b",
                      "missingLandingPad \"a\\\"LeanX86Asm.b\"")] do
+    unless k.describe == want do out := out ++ [s!"describe: {k.describe}"]
+  -- Line breaks as before the move to `VerifiedAsm` (laid out with `X86Asm.ErrorKind.`): a
+  -- label of up to 82 characters stays on the constructor's line, a longer one goes on the next.
+  let a82 := String.ofList (List.replicate 82 'a')
+  for (k, want) in [(ErrorKind.undefinedReference (String.ofList (List.replicate 78 'a')),
+                     s!"undefinedReference \"{String.ofList (List.replicate 78 'a')}\""),
+                    (.undefinedReference a82, s!"undefinedReference \"{a82}\""),
+                    (.undefinedReference (a82.push 'a'),
+                     s!"undefinedReference\n  \"{a82.push 'a'}\"")] do
     unless k.describe == want do out := out ++ [s!"describe: {k.describe}"]
   -- Names in short-branch diagnostics are quoted and escaped.
   let msg := toString (Error.branchRange (.item 0 0) "a\"b\nc" none)
@@ -269,13 +285,13 @@ def failures : List String := Id.run do
   -- An oversized alignment inside a `jrcxz` span counts as `2 ^ maxLog2Align`, not `2 ^ k`.
   unless Interface.maxSize (Item.align 10000001) == 2 ^ maxLog2Align do
     out := out ++ ["maxSize of an oversized alignment is not capped"]
-  let hugeAlign : Program x86_64 :=
+  let hugeAlign : X86Asm.Program :=
     { symbols := [], sections := [{ name := .text, items := [.kraken (.instr (reg .W64 (.jrcxz ".Lb"))),
         Item.align 10000001, .kraken (.label ".Lb"), .kraken (.instr (reg .W64 .ret))] }] }
   unless Interface.branchRangeErrors hugeAlign matches [.branchRange _ ".Lb" (some 65536)] do
     out := out ++ [s!"oversized alignment in a jrcxz span: {(Interface.branchRangeErrors hugeAlign).map toString}"]
   -- The backward bound counts the branch at its own length: `.zero 126` back is -128.
-  let back (n : Nat) (aw : Width) : Program x86_64 :=
+  let back (n : Nat) (aw : Width) : X86Asm.Program :=
     { symbols := [], sections := [{ name := .text, items := [.kraken (.label ".La"), .zero n,
         .kraken (.instr (reg .W64 (.jrcxz ".La") (aw := aw)))] }] }
   unless (Interface.branchRangeErrors (back 126 .W64)).isEmpty &&
@@ -285,14 +301,14 @@ def failures : List String := Id.run do
     out := out ++ ["backward jrcxz bound"]
   -- `check` and the link checker share the sizes (`instrMaxSize`): a `jrcxz` over 124 zero bytes
   -- and a `jecxz` (3 bytes) reaches 127 bytes ahead, which `as` accepts.
-  let overJecxz : Program x86_64 :=
+  let overJecxz : X86Asm.Program :=
     { symbols := [], sections := [{ name := .text, items := [.kraken (.instr (reg .W64 (.jrcxz ".Lt"))),
         .zero 124, .kraken (.instr (reg .W64 (.jrcxz ".Lt") (aw := .W32))), .kraken (.label ".Lt"),
         .kraken (.instr (reg .W64 .ret))] }] }
   unless check {} overJecxz matches .ok _ do
     out := out ++ [s!"jrcxz over a jecxz refused"]
   -- Explicit landing pads are always required, defined in code or not.
-  let dataOnly : Program x86_64 :=
+  let dataOnly : X86Asm.Program :=
     { symbols := [], sections := [{ name := .rodata, items := [.kraken (.label ".Ld"), .zero 1] }] }
   unless (check { cet := true, landingPads := [".Lnowhere", ".Ld"] } dataOnly) matches
       .error #[.program ⟨_, .missingLandingPad ".Lnowhere"⟩, .program ⟨_, .missingLandingPad ".Ld"⟩] do

@@ -46,6 +46,7 @@ self-pointer is in place — are separation-logic predicates and hypotheses of t
 that need them, not consequences of the model.
 -/
 
+open VerifiedAsm
 namespace X86Asm.Link
 
 
@@ -140,7 +141,7 @@ theorem Wf.tlsAddr_local {M : LinkModel} (h : M.Wf) (l : Label) (hl : M.pre l = 
 
 /-- The model agrees with a program's code model and symbol table on preemptibility. -/
 def Agrees (cm : CodeModel) (syms : List Symbol) : Prop :=
-  ∀ l, M.pre l = cm.indirectName syms l
+  ∀ l, M.pre l = CodeModel.indirectName cm syms l
 
 /-- The values of relocation modifiers: Kraken's `SymbolResolver`. A PLT call reaches the bound
 definition; that is the contract only for a name that is present at run time (for an absent

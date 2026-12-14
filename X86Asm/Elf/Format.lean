@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import X86Asm.Elf.Bytes
+public import VerifiedAsm.Elf.Bytes
 public import Std.Data.HashMap.Basic
 
 /-!
@@ -24,6 +24,7 @@ section).
 -/
 
 @[expose] public section
+open VerifiedAsm VerifiedAsm.Elf
 
 namespace X86Asm.Elf
 

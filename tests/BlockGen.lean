@@ -4,8 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Block.Spec
 import ElfOut
-import X86Asm.Program.Check
-import X86Asm.Program.Print
+import VerifiedAsm.Program.Check
+import VerifiedAsm.Program.Print
 import X86Asm.Interface
 
 /-!
@@ -26,13 +26,13 @@ rejected draw is drawn again. After the generated cases come directed ones for e
 register aliasing (`directed`), and the sets whose fill register is the destination base
 (`fillIsBase`: fill 0 or `0xff`, destination in the driver's low arena).
 
-Every function is a `Program x86_64` (from `Fragment.items`), checked with `Program.check` and
+Every function is a `X86Asm.Program` (from `Fragment.items`), checked with `Program.check` and
 printed with `Program.print`; a chunk of functions makes one file.
 
 Registers are numbered in the driver's order: `%rax %rbx %rcx %rdx %rsi %rdi %rbp %r8`–`%r15`.
 -/
 
-open X86Asm X86Asm.Block
+open X86Asm VerifiedAsm X86Asm.Block
 
 namespace BlockGen
 
@@ -355,10 +355,10 @@ def Case.fragment (c : Case) : Fragment :=
 def fnSym (name : String) : Symbol :=
   { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{name}") 4) }
 
-def ret : Item x86_64 := Item.instr (A := x86_64) (.regular .W64 .W64 .ret false)
+def ret : Item := Item.instr (A := x86_64) (.regular .W64 .W64 .ret false)
 
 /-- The functions `blk{i}` of a chunk as one program. -/
-def program (cs : List (Case × Nat)) : Program x86_64 :=
+def program (cs : List (Case × Nat)) : X86Asm.Program :=
   let body := cs.flatMap fun (c, i) =>
     [Item.align 4, Item.label s!"blk{i}"] ++ c.fragment.items ++ [ret, Item.label s!".Lend_blk{i}"]
   { sections := [⟨.text, body⟩], symbols := cs.map fun (_, i) => fnSym s!"blk{i}" }

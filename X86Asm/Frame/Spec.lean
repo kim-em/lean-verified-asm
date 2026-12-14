@@ -53,6 +53,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Frame
 
 /-- The 8 bytes at `a` hold `v`. -/

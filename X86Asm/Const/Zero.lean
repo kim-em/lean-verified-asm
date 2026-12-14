@@ -32,6 +32,7 @@ open X86Asm.Feasibility.ConstPool (LegacyXmm get512_set512_ne get512_set512_self
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Const
 
 /-- `xorps %xmm{r}, %xmm{r}`. -/

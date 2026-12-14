@@ -15,7 +15,7 @@ These are not in `tests/LinkTests.lean`: they need `X86Asm.Link.Chain`, and so
 build time (`lake build ChainTests`).
 -/
 
-open X86Asm
+open X86Asm VerifiedAsm
 
 /-! ## A GOT load, then a pool load, on a concrete layout
 

@@ -12,8 +12,8 @@ public import Lean.Data.Json.Printer
 /-!
 # The versioned JSON program format
 
-`Program.toJson : Program x86_64 → Json` and `Program.fromJson : Json → Except String
-(Program x86_64)` encode a whole program: format tag and version, architecture, source files,
+`Program.toJson : Program → Json` and `Program.fromJson : Json → Except String
+Program` encode a whole program: format tag and version, architecture, source files,
 symbols and sections with their items (instructions via `X86Asm.Json.X86`). The format is
 described in `docs/ASM.md` ("JSON") and by the JSON Schema `schema/program.schema.json`.
 
@@ -36,7 +36,9 @@ else are `check`'s job (`X86Asm.Interface`), which every decoded program goes th
 @[expose] public section
 
 open Lean
+open VerifiedAsm
 
+open VerifiedAsm VerifiedAsm.JsonFmt
 namespace X86Asm.JsonFmt
 
 open X64
@@ -102,7 +104,7 @@ def encCfi : CfiDirective → Json
 def encBytes (b : ByteArray) : Json := arr (b.data.toList.map fun x => nat x.toNat)
 
 /-- An item: a one-field object naming its kind. -/
-def encItem : Item x86_64 → Json
+def encItem : Item → Json
   | .kraken (.instr i) => obj [("instr", encInstr i)]
   | .kraken (.label l) => obj [("label", .str l)]
   | .kraken (.byteArray b) => obj [("bytes", encBytes b)]
@@ -112,7 +114,7 @@ def encItem : Item x86_64 → Json
   | .loc f l c => obj [("loc", obj [("file", nat f), ("line", nat l), ("column", nat c)])]
   | .cfi c => obj [("cfi", encCfi c)]
 
-def encSection (s : Section x86_64) : Json :=
+def encSection (s : Section) : Json :=
   obj [("name", encSectionName s.name), ("items", arr (s.items.map encItem))]
 
 def encSymSize : SymSize → Json
@@ -129,7 +131,7 @@ def encSymbol (s : Symbol) : Json :=
        ("definition", opt encDefinition s.definition)]
 
 /-- A program as JSON (format version `formatVersion`). -/
-def _root_.X86Asm.Program.toJson (p : Program x86_64) : Json :=
+def _root_.X86Asm.Program.toJson (p : Program) : Json :=
   obj [("format", .str formatName), ("version", nat formatVersion), ("arch", .str "x86_64"),
        ("files", arr (p.files.map .str)), ("symbols", arr (p.symbols.map encSymbol)),
        ("sections", arr (p.sections.map encSection))]
@@ -188,7 +190,7 @@ def itemKind (j : Json) : Except String (String × Json) :=
   | some (k, v) => do checkKeys j [k]; return (k, v)
   | none => .error s!"expected an item: an object with one of the fields {itemKinds}"
 
-def decItem (j : Json) : Except String (Item x86_64) := do
+def decItem (j : Json) : Except String Item := do
   let (k, v) ← itemKind j
   withCtx k do
   match k with
@@ -216,7 +218,7 @@ def decItem (j : Json) : Except String (Item x86_64) := do
   | "cstring" => return .cstring (← getStr v)
   | _ => .error "unreachable"
 
-def decSection (j : Json) : Except String (Section x86_64) := do
+def decSection (j : Json) : Except String Section := do
   checkKeys j ["name", "items"]
   return { name := ← fieldAs j "name" decSectionName,
            items := ← fieldD j "items" [] (getList decItem) }
@@ -258,7 +260,7 @@ def checkVersion (j : Json) : Except String Unit := do
     throw s!"unsupported format version {v}: this decoder reads version {formatVersion} only"
 
 /-- The decoder, with errors as `withCtx` paths (see `Program.fromJson`). -/
-def _root_.X86Asm.Program.fromJsonRaw (j : Json) : Except String (Program x86_64) := do
+def _root_.X86Asm.Program.fromJsonRaw (j : Json) : Except String Program := do
   checkVersion j
   checkKeys j ["format", "version", "arch", "files", "symbols", "sections"]
   let arch ← fieldAs j "arch" getStr
@@ -269,7 +271,7 @@ def _root_.X86Asm.Program.fromJsonRaw (j : Json) : Except String (Program x86_64
 
 /-- Decode a program (see `Program.toJson`), refusing unknown versions (`checkVersion`). Errors
 are `path: message`. -/
-def _root_.X86Asm.Program.fromJson (j : Json) : Except String (Program x86_64) :=
+def _root_.X86Asm.Program.fromJson (j : Json) : Except String Program :=
   (Program.fromJsonRaw j).mapError renderError
 
 /-- The deepest nesting of arrays and objects that `Json.parse` (and so `fromJsonString`)
@@ -292,14 +294,14 @@ def textDepth (s : String) : Nat :=
 /-- The program as JSON text: pretty-printed, keys in sorted order, so equal programs give
 byte-identical text. A program whose JSON nests deeper than `maxNesting` (a data word with a
 very deeply nested expression) is refused, since `fromJsonString` could not read it back. -/
-def _root_.X86Asm.Program.toJsonString (p : Program x86_64) : Except String String :=
+def _root_.X86Asm.Program.toJsonString (p : Program) : Except String String :=
   let j := p.toJson
   let d := textDepth j.compress
   if d ≤ maxNesting then .ok (j.pretty ++ "\n")
   else .error s!"the JSON nests {d} levels deep; the JSON parser reads at most {maxNesting}"
 
 /-- Parse and decode JSON text. -/
-def _root_.X86Asm.Program.fromJsonString (s : String) : Except String (Program x86_64) := do
+def _root_.X86Asm.Program.fromJsonString (s : String) : Except String Program := do
   let j ← match Json.parse s with
     | .ok j => pure j
     | .error e => throw s!"invalid JSON: {e}"

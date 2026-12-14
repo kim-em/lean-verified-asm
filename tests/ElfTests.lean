@@ -35,7 +35,7 @@ Checked when the library is built (`#guard`), next to the black-box comparison w
 
 namespace ElfTests
 
-open X86Asm X86Asm.Elf
+open X86Asm VerifiedAsm X86Asm.Elf VerifiedAsm.Elf
 
 /-! ## LEB128 -/
 
@@ -100,9 +100,9 @@ def asEhFrame : List UInt8 := unhex <|
 
 /-! ## Objects -/
 
-def ret : Item x86_64 := .instr (.regular .W64 .W64 .ret false)
+def ret : Item := .instr (.regular .W64 .W64 .ret false)
 
-def small : Program x86_64 where
+def small : X86Asm.Program where
   sections := [
     { name := .text, items := [.label "f", .cfi .startproc, ret, .cfi .endproc, .label ".Lf"] },
     { name := .data, items := [Item.align 3, .label "p", Item.symAbs 8 "f" 0] } ]
@@ -148,18 +148,18 @@ def relas (b : ByteArray) (name : String) : List (Nat × Nat × Int) :=
     let a := field d (24 * k + 16) 8
     (field d (24 * k) 8, field d (24 * k + 8) 4, if a ≥ 2 ^ 63 then (a : Int) - 2 ^ 64 else a)
 
-def callTo (l : String) (k : Int64) : Item x86_64 :=
+def callTo (l : String) (k : Int64) : Item :=
   .instr (.regular .W64 .W64 (.call (.rel (.sub (if k == 0 then .label l else .add (.label l) (.int64 k))
     .after_current_instruction)) false) false)
 
-def jmpTo (l : String) : Item x86_64 :=
+def jmpTo (l : String) : Item :=
   .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.label l) .after_current_instruction)) false) false)
 
 /-- An alignment item at a procedure's start ends the directives `as` moves into the CIE, even
 when it adds no bytes; and `call f + 1` keeps `R_X86_64_PC32` (only `call f` becomes
 `R_X86_64_PLT32`). The `.eh_frame` and relocations are those `as` 2.41 writes for the printed
 source. -/
-def cfiAlign : Program x86_64 where
+def cfiAlign : X86Asm.Program where
   sections := [
     { name := .text, items := [.label "f", .cfi .startproc, Item.align 2, .cfi (.offset 6 (-16)),
         ret, .cfi .endproc, .label ".Lf"] },
@@ -176,7 +176,7 @@ def cfiAlignObj : ByteArray := (cfiAlign.encodeObject).toOption.getD .empty
 
 /-- Growth absorbed by alignment: the first `jmp` is near, which moves the second to `0x81`,
 where its target (aligned to 256) is in short range; `as` 2.41 writes `eb 7d` there. -/
-def relaxAlign : Program x86_64 where
+def relaxAlign : X86Asm.Program where
   sections := [{ name := .text, items := [jmpTo ".Lfar", .zero 124, jmpTo ".La", Item.align 8,
     .label ".La", .zero 200, .label ".Lfar", ret] }]
   symbols := []
@@ -189,7 +189,7 @@ def relaxAlign : Program x86_64 where
 started at 220 absorbs the 3 bytes, so `.Lb` stays at 232 and `jmp .Lb` at 105 stays short
 (`eb 7d`), as `as` 2.41 writes it; the previous address plus the growth (235) is out of reach.
 Both layouts are valid: with that `jmp` near, the alignment moves `.Lb` to 264. -/
-def relaxCross : Program x86_64 where
+def relaxCross : X86Asm.Program where
   sections := [{ name := .text, items := [jmpTo ".Lfar", .zero 100, jmpTo ".Lb", .zero 116,
     Item.align 5, .zero 8, .label ".Lb", .zero 200, .label ".Lfar", ret] }]
   symbols := []
@@ -199,14 +199,14 @@ def relaxCross : Program x86_64 where
   fun d => (d.take 5, (d.drop 105).take 2)) == some ([0xe9, 0xab, 1, 0, 0], [0xeb, 0x7d])
 
 /-- `jmp label + k` (`k` a constant). -/
-def jmpPlus (l : String) (k : Int64) : Item x86_64 :=
+def jmpPlus (l : String) (k : Int64) : Item :=
   .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.add (.label l) (.int64 k))
     .after_current_instruction)) false) false)
 
 /-- A reference whose target depends on branch sizes is refused (Codex's program: `as` makes
 the `jmp` at `.Lb` near, so `.Lb + 5` is the `ret` after it, while another valid layout makes it
 short and puts `.Lb + 5` in the alignment padding). -/
-def layoutSensitive : Program x86_64 where
+def layoutSensitive : X86Asm.Program where
   sections := [{ name := .text, items := [jmpTo ".Lf", .zero 35, ret, .zero 87, .label ".Lb",
     .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.sub (.label ".Lt") (.int64 216))
       .after_current_instruction)) false) false),
@@ -220,7 +220,7 @@ def layoutSensitive : Program x86_64 where
 
 /-- `jmp .Lb + 5` alone (no `.Lt - 216`) is refused too: `.Lb .. .Lb + 5` is the relaxable
 branch. -/
-def plusOverBranch : Program x86_64 where
+def plusOverBranch : X86Asm.Program where
   sections := [{ name := .text, items := [.label ".Lb", jmpTo ".Lt", ret, Item.align 7,
     .label ".Lt", jmpPlus ".Lb" 5] }]
   symbols := []
@@ -231,7 +231,7 @@ def plusOverBranch : Program x86_64 where
 /-- `label + k` over fixed-size items and over nonzero alignment padding before the section's
 first relaxable branch is accepted (`.La` at 1, padding from 3 to 8, `.La + 7` the `ret`), as is
 `.quad .Ld + 16` over an alignment in a section without relaxable branches. -/
-def plusStable : Program x86_64 where
+def plusStable : X86Asm.Program where
   sections := [
     { name := .text, items := [.zero 1, .label ".La", .zero 2, Item.align 3, ret, jmpTo ".Lt",
         jmpPlus ".La" 7, .label ".Lt", ret] },
@@ -243,7 +243,7 @@ def plusStable : Program x86_64 where
 #guard plusStable.encodeObject matches .ok _
 
 /-- Whether `encodeObject` refuses a program, naming the `as` path. -/
-def refused (p : Program x86_64) : Bool :=
+def refused (p : X86Asm.Program) : Bool :=
   match p.encodeObject with
   | .error e => (e.splitOn "use the `as` path").length == 2
   | .ok _ => false
@@ -252,21 +252,21 @@ def refused (p : Program x86_64) : Bool :=
 exactly at `.Lafter`, the end of `.Lafter - 1 .. .Lafter`, and may add some in `as`'s layout; a
 PC-relative `.Lb + 5 - .` in `.data`, whose word-side span is stable but whose target span holds
 a relaxable branch; and a label difference over a relaxable branch. -/
-def emptyAlignAtEnd : Program x86_64 where
+def emptyAlignAtEnd : X86Asm.Program where
   sections := [
     { name := .text, items := [jmpTo ".Lx", .zero 5, .kraken (.byteArray (ByteArray.mk #[0x5a])),
         Item.align 3, .label ".Lafter", ret, .label ".Lx", ret] },
     { name := .data, items := [.kraken (.word 8 (.sub (.label ".Lafter") (.int64 1)))] }]
   symbols := []
 
-def pcRelTarget : Program x86_64 where
+def pcRelTarget : X86Asm.Program where
   sections := [
     { name := .text, items := [.label ".Lb", jmpTo ".Lt", ret, .label ".Lt", ret] },
     { name := .data, items := [.kraken (.word 4 (.sub (.add (.label ".Lb") (.int64 5))
         .before_current_instruction))] }]
   symbols := []
 
-def diffOverBranch : Program x86_64 where
+def diffOverBranch : X86Asm.Program where
   sections := [
     { name := .text, items := [.label ".Lb", jmpTo ".Lend", ret, .label ".Lend", ret] },
     { name := .data, items := [.kraken (.word 8 (.sub (.label ".Lend") (.label ".Lb")))] }]
@@ -277,7 +277,7 @@ def diffOverBranch : Program x86_64 where
 
 /-- An instruction the checker accepts but the encoder does not have (a label difference as an
 immediate, `btq $.Lb-.La, %rax`) is refused with the `as` path. -/
-def labelDiffImmProgram : Program x86_64 where
+def labelDiffImmProgram : X86Asm.Program where
   sections := [{ name := .text, items := [.label ".La", .instr (.regular .W64 .W64
     (.bt (.reg .rax) (.imm (.sub (.label ".Lb") (.label ".La")))) false), .label ".Lb", ret] }]
   symbols := []
@@ -290,7 +290,7 @@ def labelDiffImmProgram : Program x86_64 where
 
 /-- ADX and BMI2 (`adcx`, `adox`, `mulx`, `rorx`, `shlx`, `sarx`, `shrx`) are written directly,
 with GNU `as`'s bytes. -/
-def adxBmi2Program : Program x86_64 where
+def adxBmi2Program : X86Asm.Program where
   sections := [{ name := .text, items := [
     .instr (.regular .W64 .W64 (.adcx .rax (.reg .rbx)) false),
     .instr (.regular .W64 .W32 (.adox (.low .r9 .W32) (.mem { base := some (.reg .r12), idx := none })) false),
@@ -309,7 +309,7 @@ def adxBmi2Program : Program x86_64 where
     123, 240, 197, 7, 196, 226, 169, 247, 195, 196, 226, 114, 247, 195, 196, 98, 235, 247, 28, 36, 195]
 
 /-- Scalar SSE and the conversions are written directly, with GNU `as`'s bytes. -/
-def sseScalarProgram : Program x86_64 where
+def sseScalarProgram : X86Asm.Program where
   sections := [{ name := .text, items := [
     .instr (.avx .W64 .W128 (.addsd (.xmm .mm1) (.avx (.xmm .mm2)))),
     .instr (.avx .W64 .W128 (.cvtsi2sd .W64 (.xmm .mm0) (.reg .rax))),
@@ -328,21 +328,21 @@ def sseScalarProgram : Program x86_64 where
 /-! ## Relative jump tables -/
 
 /-- `.long c + k - .`. -/
-def relWord (c : String) (k : Int64) : Item x86_64 :=
+def relWord (c : String) (k : Int64) : Item :=
   .kraken (.word 4 (.sub (.add (.label c) (.int64 k)) .before_current_instruction))
 
 /-- Cases with relaxable branches between them, so `.Lc0 .. .Lc0 + 4` and `.Lc0 .. .Lc0 + 8`
 are unstable. -/
-def cases : List (Item x86_64) :=
+def cases : List Item :=
   [.label ".Lc0", jmpTo ".Lend", .label ".Lc1", jmpTo ".Lend", .label ".Lc2", jmpTo ".Lend",
    .label ".Lend", ret]
 
-def withTable (text table : List (Item x86_64)) : Program x86_64 where
+def withTable (text table : List Item) : X86Asm.Program where
   sections := [{ name := .text, items := cases ++ text }, { name := .rodata, items := table }]
   symbols := []
 
 /-- A table as `Jump.table` writes it: accepted, each entry read as `c - .Ltab`. -/
-def genuineTable : Program x86_64 :=
+def genuineTable : X86Asm.Program :=
   withTable [] [.label ".Ltab", relWord ".Lc0" 0, relWord ".Lc1" 4, relWord ".Lc2" 8]
 
 #guard genuineTable.check == []
@@ -351,11 +351,11 @@ def genuineTable : Program x86_64 :=
 /-- Entries whose dispatch-relative form does not match are refused: the first entry with
 addend 4 (its anchor would be `.Ltab - 4`), a stride of 8, a gap between `.Ltab` and the
 entries, and a table in a section with a relaxable branch. -/
-def wrongAnchor : Program x86_64 := withTable [] [.label ".Ltab", relWord ".Lc1" 4]
-def wrongStride : Program x86_64 :=
+def wrongAnchor : X86Asm.Program := withTable [] [.label ".Ltab", relWord ".Lc1" 4]
+def wrongStride : X86Asm.Program :=
   withTable [] [.label ".Ltab", relWord ".Lc0" 0, relWord ".Lc2" 8]
-def notAdjacent : Program x86_64 := withTable [] [.label ".Ltab", .zero 4, relWord ".Lc1" 4]
-def tableBesideBranch : Program x86_64 where
+def notAdjacent : X86Asm.Program := withTable [] [.label ".Ltab", .zero 4, relWord ".Lc1" 4]
+def tableBesideBranch : X86Asm.Program where
   sections := [{ name := .text, items := cases ++ [.label ".Ltab", relWord ".Lc0" 0,
     relWord ".Lc1" 4] }]
   symbols := []
@@ -365,13 +365,13 @@ def tableBesideBranch : Program x86_64 where
 
 /-! ## Codex round on 6fa6926 -/
 
-def insn (w : Width) (op : Operation w) (aw : Width := .W64) : Item x86_64 :=
+def insn (w : Width) (op : Operation w) (aw : Width := .W64) : Item :=
   .instr (.regular aw w op false)
 
 /-- `as` writes `xchg` of `%rax` or `%ax` with itself as `90`/`66 90`, a different length from
 the encoder's `87 /r`, so `jmp .Lt + 1` would land elsewhere: refused. `xchg %eax, %eax` is
 `87 c0` in both (it clears the upper half), and is accepted. -/
-def selfXchg (w : Width) : Program x86_64 where
+def selfXchg (w : Width) : X86Asm.Program where
   sections := [{ name := .text, items := [jmpPlus ".Lt" 1, .label ".Lt",
     insn w (.xchg (.reg (.low .rax w)) (.low .rax w)), ret] }]
   symbols := []
@@ -382,7 +382,7 @@ def selfXchg (w : Width) : Program x86_64 where
 
 /-- A displacement written out of the signed 32-bit range at a 32-bit address size, narrowed
 to `disp8` by the encoder (`as` keeps `disp32`): refused. -/
-def narrowedDisp : Program x86_64 where
+def narrowedDisp : X86Asm.Program where
   sections := [{ name := .text, items := [insn .W32 (.lea (.low .rcx .W32)
     { base := some (.reg .rax), idx := none, disp := .int64 (-4294967295) }) .W32, ret] }]
   symbols := []
@@ -393,7 +393,7 @@ def narrowedDisp : Program x86_64 where
 /-- `movzbl 4294967287(%eip), %eax` reads 9 bytes back, into the relaxable `jmp` before it: its
 span is the narrowed displacement's, so it is refused (the literal reaches 4 GiB forward,
 past every unstable item). -/
-def eipBack : Program x86_64 where
+def eipBack : X86Asm.Program where
   sections := [{ name := .text, items := [jmpTo ".Lend",
     insn .W32 (.movzx (w' := .W8) (.reg (.low .rax .W32))
       (.mem { base := some .rip, idx := none, disp := .int64 4294967287 })) .W32,
@@ -404,7 +404,7 @@ def eipBack : Program x86_64 where
 #guard refused eipBack
 
 /-- An instruction alone in `.text`. -/
-def solo (i : Item x86_64) : Program x86_64 where
+def solo (i : Item) : X86Asm.Program where
   sections := [{ name := .text, items := [i, ret] }, { name := .data, items := [.label "dat",
     .zero 8] }]
   symbols := []
@@ -412,7 +412,7 @@ def solo (i : Item x86_64) : Program x86_64 where
 def mem (base : Option RegOrRip) (d : ConstExpr) : AddrExpr :=
   { base, idx := none, disp := d }
 
-def leaEcx (aw : Width) (w : Width) (base : RegOrRip) (d : Int64) : Item x86_64 :=
+def leaEcx (aw : Width) (w : Width) (base : RegOrRip) (d : Int64) : Item :=
   insn w (.lea (.low .rcx w) (mem (some base) (.int64 d))) aw
 
 /-! A `lea` into a 16- or 32-bit register keeps the low bits of the address, so the encoder
@@ -429,7 +429,7 @@ narrows `-4294967295(%rax)` to `1(%rax)` (`disp8`) at a 64-bit address size too;
 /-- The accumulator to or from an absolute address at a 32-bit address size: `as` writes the
 `moffs32` form (`67 A1 imm32`, 6 bytes), the encoder a ModRM operand (8 bytes): refused, for
 loads, stores and symbolic addresses. Another register, or a 64-bit address size, is accepted. -/
-def absMov (aw : Width) (store : Bool) (r : Reg64) (d : ConstExpr) : Item x86_64 :=
+def absMov (aw : Width) (store : Bool) (r : Reg64) (d : ConstExpr) : Item :=
   let a := mem none d
   if store then insn .W32 (.mov (.mem a) (.regOrMem (.reg (.low r .W32)))) aw
   else insn .W32 (.mov (.reg (.low r .W32)) (.regOrMem (.mem a))) aw
@@ -443,7 +443,7 @@ def absMov (aw : Width) (store : Bool) (r : Reg64) (d : ConstExpr) : Item x86_64
 
 /-- `lea 4294967289(%rip), %ecx` is `lea -7(%rip), %ecx`: it reaches back into the relaxable
 `jmp` before it, so its span is the narrowed one and it is refused. -/
-def ripLeaBack : Program x86_64 where
+def ripLeaBack : X86Asm.Program where
   sections := [{ name := .text, items := [jmpTo ".Lend", leaEcx .W64 .W32 .rip 4294967289,
     .zero 200, .label ".Lend", ret] }]
   symbols := []
@@ -453,7 +453,7 @@ def ripLeaBack : Program x86_64 where
 
 /-- `.long .Lstart - .` in the same section is a number, `.Lstart`'s distance from the word,
 also with no addend: across a relaxable branch, refused. -/
-def pcRelZero : Program x86_64 where
+def pcRelZero : X86Asm.Program where
   sections := [{ name := .text, items := [.label ".Lstart", jmpTo ".Lend", ret, .label ".Lend",
     relWord ".Lstart" 0] }]
   symbols := []
@@ -463,7 +463,7 @@ def pcRelZero : Program x86_64 where
 
 /-- `Item.align 0` adds no bytes and prints nothing in code: `.quad .Lt + 1` across one is
 accepted (and matches `as`, which never sees it). -/
-def alignZeroSpan : Program x86_64 where
+def alignZeroSpan : X86Asm.Program where
   sections := [
     { name := .text, items := [jmpTo ".Lt", .label ".Lt", Item.align 0,
         insn .W64 (.nop 1), ret] },
@@ -475,7 +475,7 @@ def alignZeroSpan : Program x86_64 where
 
 /-- `Item.align 0` prints nothing in a code section, so it does not keep the following CFI out
 of the CIE (`as` 2.41's bytes for the printed source). -/
-def cfiAlign0 : Program x86_64 where
+def cfiAlign0 : X86Asm.Program where
   sections := [
     { name := .text, items := [.label ".Lg", .cfi .startproc, Item.align 0, .cfi (.offset 6 (-16)),
         ret, .cfi .endproc] }]
@@ -498,7 +498,7 @@ def cfiAlign0 : Program x86_64 where
 /-! ## Run-time checks (`lake test`) -/
 
 /-- A program with `n` sections besides `.text`, `.data` and `.bss`. -/
-def manySections (n : Nat) : Program x86_64 where
+def manySections (n : Nat) : X86Asm.Program where
   sections := (List.range n).map fun k => { name := .custom s!".s{k}" {}, items := [Item.zero 1] }
   symbols := []
 

@@ -49,13 +49,14 @@ The proofs are in `X86Asm.Link.Tls` (local-exec and initial-exec in
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Tls
 
 /-- The TLS model for `sym` (see the module documentation). -/
 def model (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (iePic : Bool := false) :
     TlsModel :=
   if nullableName syms sym then .generalDynamic
-  else cm.tlsModel (cm.preemptibleName syms sym) iePic
+  else CodeModel.tlsModel cm (CodeModel.preemptibleName cm syms sym) iePic
 
 /-- The symbol-table entry the dynamic models need: `__tls_get_addr`, an undefined global
 function. -/
@@ -120,20 +121,20 @@ theorem address_ok {cm : CodeModel} {syms : List Symbol} {sym : Kraken.Label} {d
   · cases h; exact ⟨Bool.eq_false_iff.mpr ‹_›, rfl⟩
 
 /-- The access's code as program items. -/
-def Access.items (a : Access) : List (Item x86_64) := Emit.items a.code
+def Access.items (a : Access) : List Item := Emit.items a.code
 
 /-- In an executable, only a possibly absent weak symbol uses a dynamic model. -/
 theorem model_exec (cm : CodeModel) (hcm : cm ≠ .pic) (syms : List Symbol) (sym : Kraken.Label)
     (iePic : Bool) (hn : nullableName syms sym = false) :
     model cm syms sym iePic = .localExec ∨ model cm syms sym iePic = .initialExec := by
   simp only [model, hn, Bool.false_eq_true, ite_false]
-  cases cm.preemptibleName syms sym <;> cases cm <;> simp_all [CodeModel.tlsModel]
+  cases CodeModel.preemptibleName cm syms sym <;> cases cm <;> simp_all [CodeModel.tlsModel]
 
 /-- `Tls.access` emits `CodeModel.tlsAddr` for a symbol that is not undefined weak. -/
 theorem access_code (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (dst : Reg64)
     (iePic : Bool) (hn : nullableName syms sym = false) :
     (access cm syms sym dst iePic).code =
-      cm.tlsAddr (cm.preemptibleName syms sym) sym dst iePic := by
+      CodeModel.tlsAddr cm (CodeModel.preemptibleName cm syms sym) sym dst iePic := by
   simp [access, model, hn, CodeModel.tlsAddr]
 
 end X86Asm.Tls

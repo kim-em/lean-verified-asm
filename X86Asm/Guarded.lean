@@ -42,6 +42,7 @@ open Kraken (Layout WellFormedLayout Labels label?_isSome_of_mem
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm
 
 /-- `Program.toExecutable` resolves no symbols: its resolver is Kraken's default one, which the
