@@ -2,9 +2,12 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Link.CallOut
-import X86Asm.Atomic.Wide
-import X86Asm.Linked
+module
+
+public import X86Asm.Link.CallOut
+public import X86Asm.Atomic.Wide
+public import X86Asm.Linked
+import all Kraken.Separation
 
 /-!
 # libatomic calls, through the return
@@ -34,6 +37,12 @@ which each theorem shows the call establishes. Each theorem is about calls whose
 change memory and are met the same way by an implementation that does).
 That the C side's libatomic does meet them is tested (`tests/atomics`), not proved.
 -/
+
+@[expose] public section
+
+-- The `EquivBEq`/`LawfulBEq (BitVec 64)` instances in the statements (under `⋆`) as elaborated
+-- before this file was a `module` (issue #31), so that every statement is unchanged.
+attribute [local instance high] Std.LawfulBEqOrd.equivBEq Std.LawfulBEqOrd.lawfulBEq
 
 open VerifiedAsm
 namespace X86Asm.Link

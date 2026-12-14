@@ -2,9 +2,12 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Link.Lowering
-import X86Asm.Atomic.Lib
-import X86Asm.Step
+module
+
+public import X86Asm.Link.Lowering
+public import X86Asm.Atomic.Lib
+public import X86Asm.Step
+import all Kraken.Separation
 
 /-!
 # Calls out of the unit: the call boundary
@@ -25,6 +28,12 @@ about the callee: its contract appears only as the hypothesis of that inner impl
 statements are not vacuous (and `ret_exists` shows the System V part of a contract can always be
 met).
 -/
+
+@[expose] public section
+
+-- The `EquivBEq`/`LawfulBEq (BitVec 64)` instances in the statements (under `⋆`) as elaborated
+-- before this file was a `module` (issue #31), so that every statement is unchanged.
+attribute [local instance high] Std.LawfulBEqOrd.equivBEq Std.LawfulBEqOrd.lawfulBEq
 
 open VerifiedAsm
 namespace X86Asm.Link

@@ -2,8 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Link.Relocs
-import X86Asm.Elf.Arch
+module
+
+public import X86Asm.Link.Relocs
+public import X86Asm.Elf.Arch
 
 /-!
 # Direct ELF object output
@@ -105,6 +107,8 @@ output), which also orders the compilation unit's address ranges.
 `VerifiedAsm.Elf.Dwarf` writes the line table, the compilation unit and `.eh_frame`, with
 x86-64's CFI convention (`X86Asm.Elf.cfi`).
 -/
+
+@[expose] public section
 open VerifiedAsm
 
 open VerifiedAsm VerifiedAsm.Elf

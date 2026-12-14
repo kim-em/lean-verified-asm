@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Alu
+module
+
+public import X86Asm.Decode.Inverse.Alu
 
 /-!
 # The inverse theorem: `test` and `mov`
@@ -10,6 +12,8 @@ import X86Asm.Decode.Inverse.Alu
 The forms `84`/`85`, `A8`/`A9`, `F6`/`F7 /0` of `test` and `88`–`8B`, `A0`–`A3`, `B0`/`B8`+r,
 `C6`/`C7 /0` of `mov`.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

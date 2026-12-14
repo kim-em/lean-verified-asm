@@ -2,15 +2,17 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import VerifiedAsm.Diagnostics
-import X86Asm.Check
-import X86Asm.Link.Relocs
-import X86Asm.Program.LandingPads
-import X86Asm.Json.Program
-import X86Asm.Program.Hardening
-import X86Asm.Frame.Code
-import X86Asm.Peephole.Pass
-import X86Asm.Elf.Object
+module
+
+public import VerifiedAsm.Diagnostics
+public import X86Asm.Check
+public import X86Asm.Link.Relocs
+public import X86Asm.Program.LandingPads
+public import X86Asm.Json.Program
+public import X86Asm.Program.Hardening
+public import X86Asm.Frame.Code
+public import X86Asm.Peephole.Pass
+public import X86Asm.Elf.Object
 
 /-!
 # The phase-safe API
@@ -110,6 +112,8 @@ object `as` makes from `print`'s source, with the same CET note. `emitObject` is
 This file is not a `module`: the instruction and link checkers it calls are in files that are
 not modules yet (`X86Asm.Check`, `X86Asm.Link.Relocs`).
 -/
+
+@[expose] public section
 open VerifiedAsm
 
 namespace X86Asm
@@ -381,8 +385,9 @@ structure CheckedProgram where
   valid : (checkErrors target program).isEmpty = true
 
 /-- Run every checker (see the module documentation); the program is accepted when none
-reports anything. -/
-def check (t : Target) (p : Program) : Except (Array Error) CheckedProgram :=
+reports anything. Its body is not exposed: it builds a `CheckedProgram`, whose constructor
+is private. -/
+@[no_expose] def check (t : Target) (p : Program) : Except (Array Error) CheckedProgram :=
   if h : (checkErrors t p).isEmpty = true then .ok ⟨t, p, h⟩ else .error (checkErrors t p)
 
 /-- The checked program as GNU `as` source, with the CET note under `Target.cet`: IBT, and

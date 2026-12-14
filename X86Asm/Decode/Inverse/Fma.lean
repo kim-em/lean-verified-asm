@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Bmi2
+module
+
+public import X86Asm.Decode.Inverse.Bmi2
 
 /-!
 # The inverse theorem: the FMA3 scalar forms
@@ -11,6 +13,8 @@ import X86Asm.Decode.Inverse.Bmi2
 (`VEX.LIG.66.0F38`, `W0`/`W1`): through the VEX frame `inv_vex` of `Bmi2.lean`, with `dst` in
 ModRM.reg, `src2` in `VEX.vvvv` and `src3` (an xmm register or memory) in ModRM.rm.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

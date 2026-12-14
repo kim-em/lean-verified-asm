@@ -2,8 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Encode.NormInstr
-import X86Asm.Encode.Format
+module
+
+public import X86Asm.Encode.NormInstr
+public import X86Asm.Encode.Format
 
 /-!
 # Encoding normalised instructions
@@ -18,6 +20,8 @@ decoder can invert it: non-canonical sizes, operand orders, prefixes and immedia
 representations are rejected rather than silently normalised. `X86Asm.Encode.lower`
 produces canonical instructions from Kraken's.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Encode
 

@@ -1191,6 +1191,24 @@ steps are 13.9).
 
 ## Notes for consumers
 
+- **Every library module is a `module` file (issue #31).** The public entry modules
+  (`X86Asm.Interface`, `X86Asm.Check`, `X86Asm.Encode.*`, `X86Asm.Decode.*`, `X86Asm.Link.*`,
+  `X86Asm.Elf.Object`, the rest of `X86Asm`, their `VerifiedAsm` counterparts) and the root
+  modules `VerifiedAsm`, `X86Asm` and `AArch64Asm` are now `module` files, so a consumer using
+  the module system can `public import` them; non-module consumers import them as before.
+  Every definition's body is exposed (`@[expose] public section`), so `rfl`, `decide` and
+  `simp [f]` unfold them downstream as before, with two exceptions: `X86Asm.check` (it builds a
+  `CheckedProgram`, whose constructor is private) and `X86Asm.Cli.parseInline` are
+  `@[no_expose]`. `X86Asm.Encode.addSym` (a helper of `Lin.add`) is no longer private. The
+  `ModuleUse` test library imports every entry module from a `module` and unfolds the
+  encoder, the checker and the interface. Against `af3b757`: every theorem statement is
+  unchanged (`lake exe statements`, hash for hash; five `X86Asm.Link` files raise two
+  `Init` instances locally so that `⋆`'s `EquivBEq`/`LawfulBEq (BitVec 64)` arguments are
+  elaborated as before), the axiom audit reports 0 problems with the same declarations apart
+  from 36 more generated auxiliaries in the libraries (matchers and `_proof_n` lemmas, which
+  the module system does not share between private and public bodies), and the golden
+  corpus is byte-identical.
+
 - **`Item.align` takes the fill (issue #40, breaking).** `VerifiedAsm.Item.align` is now
   `align (log2 : Nat) (fill : AlignFill)`, with no default for `fill`. Write `Item.align k
   .explicit` for the old item (the printer's no-op fill in code, zeros elsewhere) and
@@ -1211,9 +1229,8 @@ steps are 13.9).
 - **Milestone 13: the module layout is final (breaking; issue #31).** The split into
   `VerifiedAsm` (the architecture-neutral core), `X86Asm` (x86-64) and `AArch64Asm` (AArch64)
   has landed, and the module layout is final as of milestone 13: consumers can update their
-  imports and pin once. (Converting the entry modules to `module` files, and tagging the
-  release, are a separate change, issue #31.) Later milestones add modules (the AArch64
-  instance) without moving these. Every module and namespace rename of milestone 13, checked
+  imports and pin once. Later milestones add modules (the AArch64 instance) without moving
+  these. Every module and namespace rename of milestone 13, checked
   against the tree:
 
   | Before milestone 13 | Now |

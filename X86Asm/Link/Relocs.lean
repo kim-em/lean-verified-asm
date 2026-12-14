@@ -2,8 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Link.Range
-import X86Asm.Encode.Lower
+module
+
+public import X86Asm.Link.Range
+public import X86Asm.Encode.Lower
 
 /-!
 # Relocations: the checked program's emitted relocations are representable
@@ -45,6 +47,8 @@ trivially without `assumeCopy`. Then the name is not remote and
 `M.pre`; it is now stated for `kindOk` of `M.remote` (indirect and not `inUnit`), which is the
 same for every model without `inUnit` names.
 -/
+
+@[expose] public section
 
 open VerifiedAsm
 namespace X86Asm

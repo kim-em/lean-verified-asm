@@ -2,8 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Feature
-import VerifiedAsm.Cli
+module
+
+public import X86Asm.Feature
+public import VerifiedAsm.Cli
 
 /-!
 # Command-line options
@@ -25,6 +27,8 @@ options as x86-64's (`Options`: the features as `Feature`s, `--cet` as `Options.
 out). Both are total and pure, so they are tested directly (see `tests/`). The driver's x86-64
 backend (`X86Asm.backend`) turns the options into a `Target`.
 -/
+
+@[expose] public section
 open VerifiedAsm
 
 namespace X86Asm.Cli
@@ -103,7 +107,7 @@ private def goInline : List String → Option String → InlineOptions →
     else goInline rest (some arg) o
 
 /-- Parse the arguments of `lean-verified-asm inline-asm` (after `inline-asm`). -/
-def parseInline (args : List String) : Except String InlineOptions :=
+@[no_expose] def parseInline (args : List String) : Except String InlineOptions :=
   goInline args none { template := "" }
 
 end X86Asm.Cli

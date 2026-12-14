@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Normalise
+module
+
+public import X86Asm.Decode.Normalise
 
 /-!
 # `decode` inverts `encode`, for some instruction families
@@ -25,6 +27,8 @@ fixups. The full resolved inverse, through `lower` and symbol resolution and for
 is `encode_resolve_decode` in `X86Asm.Decode.Inverse.Main`; these lemmas predate it and are
 kept as the fixup-free special cases.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

@@ -2,8 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Program.X86
-import X86Asm.Att.Lex
+module
+
+public import X86Asm.Program.X86
+public import X86Asm.Att.Lex
 
 /-!
 # Inline-asm clobbers: the instructions' writes against the declared outputs and clobbers
@@ -66,6 +68,8 @@ and memory that changes must be in its write set.
 
 Branches out of the block (`asm goto`) are not followed: the code they reach is the compiler's.
 -/
+
+@[expose] public section
 
 namespace X86Asm.InlineAsm
 
