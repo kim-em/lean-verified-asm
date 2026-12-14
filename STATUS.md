@@ -31,6 +31,19 @@
 
 ## Available
 
+- **Kraken pin to `integration` `9d064c654`** (branch `kraken-pin-44`; `docs/KRAKEN.md`): from
+  `46dc5a28c`, Kraken's `x64-packed-hwfloat` (`f122d7893`, `9d064c654`, fast-forwarded into
+  `integration`). `addps`/`subps` now compute lane-wise with lean-x86-float's
+  `X86Float.F32.add`/`sub`, bit-exact against hardware, instead of Lean's native `Float32`
+  (`sseBinOp`, `BitVec.toFloat32`, `Float32.toBitVec` removed); and the `SysV.Call` docstring
+  states the floating-point environment assumption: the SSE semantics are exact only when the
+  MXCSR control bits are `0x1F80`'s, and `Call`/`Ret` assume foreign code preserves them and the
+  x87 control word (psABI §3.2.1). Recorded in `docs/KRAKEN.md`, "Floating-point environment",
+  with a pointer from `docs/ASM.md`, "Floating point". This repository encodes, decodes, checks
+  and serialises `addps`/`subps`, but no fixture, oracle or proof depends on their values
+  (the encoding oracle checks bytes only), and none used the removed definitions: nothing else
+  changed, and the golden corpus is byte-identical to `main`'s.
+
 - **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
   milestone-13 plan, on top of 13.2):
   - **Moved to `VerifiedAsm`:** `VerifiedAsm.Program.CodeModel` (`RefKind`, `TlsModel`,
@@ -976,12 +989,12 @@ Notes for consumers:
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`46dc5a28c`: `ConstExpr.sym` symbol modifiers,
+- Kraken is pinned to the `integration` branch (`9d064c654`: `ConstExpr.sym` symbol modifiers,
   the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE
-  bitwise operations, the scalar SSE operations with lean-x86-float semantics, the FMA3 scalar
+  bitwise operations, the scalar SSE operations and packed `addps`/`subps` with lean-x86-float semantics, the FMA3 scalar
   fused multiply-adds, the AArch64 model in namespace `Kraken.AArch64` with `brk`/`udf`, `mrs`
   of `TPIDR_EL0`, the BTI/PAC hints, `retaa`/`retab`, AAPCS64 stack arguments and the GOT and
-  TLS relocation operators) of
+  TLS relocation operators, and the MXCSR/x87 control-word assumption stated on `SysV.Call`) of
   `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
   (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
   `nopalign` (8); the checker rejects those forms.

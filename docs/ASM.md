@@ -458,7 +458,8 @@ even, no flush-to-zero or denormals-are-zero, all exceptions masked, the excepti
 recorded. Kraken does not model MXCSR, so every theorem about floating-point code here
 (`X86Asm/Feasibility/Float.lean`: `addsd`, `addss`, `addsd` from a constant pool, over
 `%xmm0`–`%xmm15` as `ConstPool.constLoad_correct` is, and `cvttsd2si`) assumes that environment, which is the one the System V ABI sets up at process
-start. Code that changes MXCSR (or calls code that does) is outside them. `comiss`/`comisd` and
+start. Code that changes MXCSR (or calls code that does) is outside them. Kraken states this assumption, with the psABI's callee-saved MXCSR control bits and x87
+control word, on `Kraken.X64.SysV.Call` (`docs/KRAKEN.md`, "Floating-point environment"). `comiss`/`comisd` and
 `ucomiss`/`ucomisd` therefore have the same semantics: they differ only in which NaNs raise
 invalid. The comparisons write the status flags (ZF, PF, CF; OF, SF and AF cleared) and
 `cvttss2si`/`cvttsd2si` a general-purpose register; the hardening scan and the peephole pass
