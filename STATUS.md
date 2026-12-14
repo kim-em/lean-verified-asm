@@ -350,8 +350,9 @@
       (`ErrorKind.describe`, the CLI's messages, `inline-asm`'s `formIssues` message).
     - `VerifiedAsm.Encode` (new module): `Fixup K`, `Fragment K` and the class `RelocInfo K`
       (`elfName`, `elfType`, `pcrel`, `bytes`, `value` with a default, `apply`, which patches
-      a field checking range, scaling and alignment), with `packField`, `Fragment.resolve`
-      and `Fragment.relocs` (the ELF relocations for `writeObject`). Decision D2 (a): the
+      a field checking range, scaling and alignment), with `packField`, `Fragment.check`,
+      `Fragment.resolve` and `Fragment.relocs` (the ELF relocations for `writeObject`; both
+      check that every fixup lies inside its fragment). Decision D2 (a): the
       AArch64 instance will use them; x86-64 keeps `X86Asm.Encode.Fragment`. `bytes` (the
       field's width) and `value` (for `ADR_PREL_PG_HI21`'s `Page(S + A) - Page(P)`, which
       `S + A - P` alone does not determine) are beyond the plan's list.

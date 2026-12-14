@@ -205,7 +205,7 @@ inductive ToyReloc where
   /-- `R_AARCH64_LDST64_ABS_LO12_NC` (a 64-bit `ldr`/`str`): bits 11 to 3 of `S + A`, as
   `imm12`; the low 3 bits must be 0 (the offset is scaled by 8). -/
   | ldst64AbsLo12Nc
-  /-- `R_AARCH64_ABS64`: `S + A`, 64 bits. -/
+  /-- `R_AARCH64_ABS64`: `S + A`, 64 bits, with no overflow check (AAELF64). -/
   | abs64
   deriving DecidableEq, Repr, Inhabited
 
@@ -239,9 +239,7 @@ instance : RelocInfo ToyReloc where
       packField w (v - v % 2 ^ 14) 14 5 19 .signed
     | .addAbsLo12Nc => packField w (v % 4096) 0 10 12 .truncate
     | .ldst64AbsLo12Nc => packField w (v % 4096) 3 10 12 .truncate
-    | .abs64 =>
-      if -2 ^ 63 ≤ v ∧ v < 2 ^ 64 then packField w v 0 0 64 .truncate
-      else .error s!"{v} is out of range for 64 bits"
+    | .abs64 => packField w v 0 0 64 .truncate
 
 /-- `bl sym`, `adrp x0, sym`, `add x0, x0, :lo12:sym` and `ldr x0, [x0, :lo12:sym]`, with the
 field to patch. -/
@@ -301,15 +299,29 @@ def resolveFails (f : Fragment ToyReloc) (pc a : Int) (what : String) (sym := "s
     Fragment ToyReloc).resolve (at_ "s" 0x400000) 0).toOption == some (Elf.le 8 0x400008)
 #guard (({ bytes := List.replicate 8 0, fixups := [{ offset := 0, kind := .abs64, symbol := "s", addend := 0 }] } :
     Fragment ToyReloc).resolve (at_ "s" (-1)) 0).toOption == some (List.replicate 8 0xff)
-#guard resolveFails { bytes := List.replicate 8 0, fixups := [{ offset := 0, kind := .abs64, symbol := "s", addend := 0 }] }
-  0 (2 ^ 64) "out of range for 64 bits"
+#guard (({ bytes := List.replicate 8 0, fixups := [{ offset := 0, kind := .abs64, symbol := "s", addend := 0 }] } :
+    Fragment ToyReloc).resolve (at_ "s" (2 ^ 64)) 0).toOption == some (List.replicate 8 0)
 -- A field past the fragment's end, and an undefined symbol.
 #guard resolveFails { bytes := List.replicate 4 0, fixups := [{ offset := 0, kind := .abs64, symbol := "s", addend := 0 }] }
   0 0 "R_AARCH64_ABS64 against s at offset 0: a 8-byte field past the fragment's end (4)"
 #guard resolveFails (bl "t") 0 0 "undefined symbol t"
 -- The fixups as ELF relocations, at the fragment's offset in its section.
-#guard ((bl "g").relocs 8).map (fun r => (r.offset, r.type, r.addend)) == [(8, 283, 0)]
-#guard ((adrp "g" 16).relocs 0).map (fun r => (r.offset, r.type, r.addend)) == [(0, 275, 16)]
+#guard (((bl "g").relocs 8).toOption.map (·.map fun r => (r.offset, r.type, r.addend))) == some [(8, 283, 0)]
+#guard (((adrp "g" 16).relocs 0).toOption.map (·.map fun r => (r.offset, r.type, r.addend))) == some [(0, 275, 16)]
+-- `relocs` checks the fields' bounds as `resolve` does: an 8-byte field at offset 0 of 4 bytes,
+-- and a 4-byte one at offset 1.
+#guard match (({ bytes := List.replicate 4 0, fixups := [{ offset := 0, kind := .abs64, symbol := "s", addend := 0 }] } :
+    Fragment ToyReloc).relocs 0) with
+  | .error e => e == "R_AARCH64_ABS64 against s at offset 0: a 8-byte field past the fragment's end (4)"
+  | .ok _ => false
+#guard (({ bytes := List.replicate 4 0, fixups := [{ offset := 1, kind := .call26, symbol := "s", addend := 0 }] } :
+    Fragment ToyReloc).relocs 0).toOption.isNone
+-- `packField` refuses a field of width 0 or one that does not lie inside the word.
+#guard (packField [0, 0, 0, 0] 1 0 0 0 .truncate).toOption.isNone
+#guard (packField [0, 0, 0, 0] 1 0 31 2 .truncate).toOption.isNone
+#guard (packField [0, 0, 0, 0] 1 0 0 33 .truncate).toOption.isNone
+#guard (packField [0, 0, 0, 0] 1 0 31 1 .truncate).toOption == some [0, 0, 0, 0x80]
+#guard (packField [] 0 0 0 1 .truncate).toOption.isNone
 
 /-! ## The generic object writer, for AArch64 -/
 
@@ -369,8 +381,11 @@ def callGCode : List (Nat × Fragment ToyReloc) :=
 #guard callGCode.length == 5
 #guard callGCode.flatMap (·.2.bytes) ==
   [0xa9bf7bfd, 0x910003fd, 0x94000000, 0xa8c17bfd, 0xd65f03c0].flatMap (le 4)
-#guard (callGCode.flatMap fun (o, f) => f.relocs o).map (fun r => (r.offset, r.type, r.addend)) ==
-  [(8, rCall26, 0)]
+/-- The relocations of `callGCode` (empty if a fixup lay outside its fragment; none does). -/
+def callGRelocs : List Reloc :=
+  ((callGCode.mapM fun (o, (f : Fragment ToyReloc)) => f.relocs o).toOption.map List.flatten).getD []
+#guard (callGCode.mapM fun (o, (f : Fragment ToyReloc)) => f.relocs o).toOption.isSome
+#guard callGRelocs.map (fun r => (r.offset, r.type, r.addend)) == [(8, rCall26, 0)]
 
 /-- `callG`'s sections, as an AArch64 assembler lays them out (A64 encodings, little-endian):
 the code and its relocations are `callGCode`'s. -/
@@ -380,7 +395,7 @@ def callGLayout : Assembly where
   sizes := #[20, 32, 0]
   aligns := #[4, 8, 1]
   labelOff := {("$x", (0, 0)), ("f", (0, 0)), (".Lf_end", (0, 20)), ("p", (1, 0))}
-  relocs := #[(callGCode.flatMap fun (o, f) => f.relocs o).toArray,
+  relocs := #[callGRelocs.toArray,
               #[{ offset := 0, type := aarch64Elf.debugRelocs.abs64, target := .sym "f", addend := 0 },
                 { offset := 8, type := aarch64Elf.debugRelocs.abs64, target := .sym "h", addend := 0 },
                 { offset := 16, type := aarch64Elf.debugRelocs.abs64, target := .sym "w", addend := 0 },

@@ -678,11 +678,13 @@ class RelocInfo (K : Type) where
 kind overrides the default: AArch64's `ADR_PREL_PG_HI21` is `Page(S + A) - Page(P)`); `apply`
 patches the field's `bytes k` bytes (the instruction word around an immediate field, say) with
 it, checking its range, scaling and alignment as the static linker does, or says why it can't
-(`packField` packs a value into a bit field of a little-endian word under those checks).
+(`packField` packs a value into a bit field of a little-endian word under those checks, refusing
+a field of width 0 or one that does not lie inside the word).
 `Fragment.resolve L pc f` places `f` at `pc` and applies every fixup with its symbol's address
 under `L`, as a static linker would, failing on an undefined symbol, a field past the
 fragment's end or a value `apply` refuses; `Fragment.relocs base f` gives the ELF relocations
-(`Elf.Reloc`) of a fragment at offset `base` of its section, for the object writer. The AArch64
+(`Elf.Reloc`) of a fragment at offset `base` of its section, for the object writer, after the
+same bounds check (`Fragment.check`: every fixup's field lies inside the fragment). The AArch64
 instance uses these types; the x86-64 encoder keeps its own (`X86Asm.Encode.Fragment`, over
 `X86Asm.Encode.RelocKind`, with its GOT, PLT and TLS kinds and the inverse proofs over them).
 `tests/ToyArch.lean` encodes the toy's instructions as fragments over a few AArch64 kinds of its

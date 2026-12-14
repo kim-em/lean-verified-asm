@@ -99,10 +99,13 @@ inductive Overflow where
   deriving DecidableEq, Repr, Inhabited
 
 /-- Pack `v` into the `width`-bit field at bit `lo` of the little-endian word `word`, after
-dividing it by `2 ^ shift`: `v` must be a multiple of `2 ^ shift`, and the quotient fit the
-field as `check` says. -/
+dividing it by `2 ^ shift`: the field must be at least one bit wide and lie inside `word`,
+`v` must be a multiple of `2 ^ shift`, and the quotient fit the field as `check` says. -/
 def packField (word : List UInt8) (v : Int) (shift lo width : Nat)
     (check : Overflow) : Except String (List UInt8) := do
+  unless 0 < width do throw "a field of width 0"
+  unless lo + width ≤ 8 * word.length do
+    throw s!"a {width}-bit field at bit {lo} past the end of a {word.length}-byte word"
   unless v % 2 ^ shift = 0 do throw s!"{v} is not a multiple of {2 ^ shift}"
   let x := v / 2 ^ shift
   let ok : Bool := match check with
@@ -124,15 +127,28 @@ def Fixup.value (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K) : Exc
   | some s => .ok (RelocInfo.value f.kind (s + f.addend) (pc + f.offset))
   | none => .error s!"undefined symbol {f.symbol}"
 
+/-- How a fixup is named in messages. -/
+def Fixup.describe (x : Fixup K) : String :=
+  s!"{RelocInfo.elfName x.kind} against {x.symbol} at offset {x.offset}"
+
+/-- Check that the fixup's field lies inside a fragment of `size` bytes. -/
+def Fixup.checkIn (size : Nat) (x : Fixup K) : Except String Unit := do
+  let n := RelocInfo.bytes x.kind
+  unless x.offset + n ≤ size do
+    throw s!"{x.describe}: a {n}-byte field past the fragment's end ({size})"
+
+/-- Check that every fixup's field lies inside the fragment (`resolve` and `relocs` check it). -/
+def Fragment.check (f : Fragment K) : Except String Unit :=
+  f.fixups.forM (·.checkIn f.bytes.length)
+
 /-- Apply every fixup of `f`, placed at `pc`, with symbols at `L`: each field must lie inside
-the fragment, and its value fit it (`RelocInfo.apply`). -/
+the fragment (`Fragment.check`), and its value fit it (`RelocInfo.apply`). -/
 def Fragment.resolve (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) :
-    Except String (List UInt8) :=
+    Except String (List UInt8) := do
+  f.check
   f.fixups.foldlM (init := f.bytes) fun bs x => do
     let n := RelocInfo.bytes x.kind
-    let at_ := s!"{RelocInfo.elfName x.kind} against {x.symbol} at offset {x.offset}"
-    unless x.offset + n ≤ bs.length do
-      throw s!"{at_}: a {n}-byte field past the fragment's end ({bs.length})"
+    let at_ := x.describe
     let new ← match RelocInfo.apply x.kind (← x.value L pc) ((bs.drop x.offset).take n) with
       | .ok b => pure b
       | .error e => throw s!"{at_}: {e}"
@@ -146,9 +162,11 @@ def Fixup.reloc (base : Nat) (f : Fixup K) : Elf.Reloc :=
   { offset := base + f.offset, type := RelocInfo.elfType f.kind, target := .sym f.symbol,
     addend := f.addend }
 
-/-- The ELF relocations of a fragment at offset `base` of its section. -/
-def Fragment.relocs (base : Nat) (f : Fragment K) : List Elf.Reloc :=
-  f.fixups.map (·.reloc base)
+/-- The ELF relocations of a fragment at offset `base` of its section; every fixup's field must
+lie inside the fragment (`Fragment.check`). -/
+def Fragment.relocs (base : Nat) (f : Fragment K) : Except String (List Elf.Reloc) := do
+  f.check
+  return f.fixups.map (·.reloc base)
 
 end
 
