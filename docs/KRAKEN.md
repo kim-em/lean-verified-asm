@@ -62,6 +62,27 @@ Candidates for further fork changes (see `X86Asm/Feasibility/`):
    and reused at any position.
 7. Kraken's `assert!`-in-`run_meta` tests only log a PANIC and never fail the build.
 
+## Kraken gaps found by the AArch64 feasibility proofs (milestone 14)
+
+Candidates for further fork changes (see `AArch64Asm/Feasibility/`), at the pinned `00992c82d`.
+Every instruction, addressing mode and relocation modifier the three theorems use (`stp`/`ldp`
+pre- and post-indexed, `mov` to and from `sp`, `adrp`, `:lo12:`, `adr`, `ldrsw` with a shifted
+register offset, `br`, `ret`) is there.
+
+A1. **`kstep` with a symbolic register.** On an instruction whose register is a variable,
+    `kstep` unfolds `Reg64s.getXReg`/`setXReg` into 31-way `match`es (as on x86, gap B1), and
+    there are no `getXReg_setXReg` lemmas. `ConstPool.lean` splits on the register and steps
+    each of the 31 cases.
+A2. **`sp`-based accesses are not stepped by `kstep`.** `AddrExpr.checkSPAlignment`'s test is
+    left as an `if`, so the `load_sep`/`store_sep` spec lemmas are not applied; `Frame.lean`
+    steps each `stp`/`ldp`/`str`/`ldr` through `sp` with `kstep 1`, discharges the test and
+    rewrites with `load_sep`/`store_sep` (as Kraken's `CallConv/AAPCS64Inc.lean` does).
+A3. **No data directives in the AArch64 parser** (`.word`, `.xword`, `.quad`): the pool and the
+    table are antiquoted `Directive.word`s. (`ldr xN, =imm` exists, but as a value, not a pool.)
+A4. **No sequencing lemmas** (gap 3, for AArch64): `AArch64Asm/Feasibility/Seq.lean` copies
+    `X86Asm/Feasibility/Seq.lean`, whose address lemmas are architecture-neutral (they belong in
+    `Kraken.Layout`), and lifts runs with `Kraken.AArch64.Eventually.append_left`/`_right`.
+
 ## Kraken gaps found by the encoder (milestone 3)
 
 Status at `3c7208bc7` (unchanged at the pinned `00992c82d`):

@@ -31,6 +31,25 @@
 
 ## Available
 
+- **Milestone 14 (in progress): the AArch64 feasibility theorems** (branch `m14-feasibility`).
+  A new library `AArch64Asm` (a default target, built and audited like `X86Asm`), against
+  `Kraken.AArch64` at the fork's `integration` `00992c82d`; `AArch64Asm/Feasibility/`:
+  - `Frame.lean`: `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!;
+    sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16;
+    ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame
+    record at `x29`), `epilogue_spec` (to `AAPCS64.Ret`, `pc = ra`), `frame_correct` (any
+    label-closed body preserving `FrameInv`), and `incFn_correct` for a body through `x19` and a
+    local slot;
+  - `ConstPool.lean`: `adrp xN, .LC0; ldr xN, [xN, :lo12:.LC0]` loads the pool's 64 bits under
+    the resolved layout, for every `xN` (`constLoad_correct`);
+  - `JumpTable.lean`: `adr x1, .LJT; ldrsw x0, [x1, x0, lsl #2]; add x0, x1, x0; br x0` with
+    `.word .Lcase - .LJT` entries reaches the indexed case (`dispatch_correct`,
+    `switch3_dispatch`);
+  - `Seq.lean`: the AArch64 copy of `X86Asm/Feasibility/Seq.lean`.
+  The statements mirror `X86Asm/Feasibility/`. Nothing needed was missing from Kraken; the
+  stepping workarounds are AArch64 feasibility gaps A1–A4 in `docs/KRAKEN.md`. The FP form of
+  the pool load (`ldr dN`) waits on milestone 18's SIMD/FP registers.
+
 - **Milestone 13 (in progress): the rename and the early AArch64 CI job** (branch `m13-rename`;
   steps 13.0, 13.1 and 13.1b of the milestone-13 plan):
   - **Renamed:** module prefix `X86Asm` (was `LeanX86Asm`), Lake package and CLI
