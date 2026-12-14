@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Resolve
+module
+
+public import X86Asm.Decode.Inverse.Resolve
 
 /-!
 # The inverse theorem: reading back the parts of an instruction
@@ -13,6 +15,8 @@ the ModRM byte (`ModRM.read_byte`), an r/m operand with its SIB byte and displac
 (`rmGpr_enc`, `rmXmm_enc`, `rmMem_enc`), the `reg` field (`regGpr_ofReg`), immediates of each
 width (`leInt_run`, `leU_run`, `immZ_run`), and the final prefix checks (`done_ok`).
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

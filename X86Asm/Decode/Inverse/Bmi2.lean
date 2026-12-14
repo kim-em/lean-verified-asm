@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Sse
+module
+
+public import X86Asm.Decode.Inverse.Sse
 
 /-!
 # The inverse theorem: ADX and BMI2
@@ -13,6 +15,8 @@ VEX-encoded general-purpose BMI2 forms `mulx`, `rorx`, `shlx`, `sarx`, `shrx`: t
 `decodeVex` with a context whose REX bits are VEX's, so the operand lemmas of the ModRM forms
 (`ModCtx`, `mr_tac`, `done_modrm`) apply unchanged.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

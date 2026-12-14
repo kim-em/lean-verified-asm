@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Alu
+module
+
+public import X86Asm.Decode.Inverse.Alu
 
 /-!
 # The inverse theorem: `movsx`, `movzx`, `lea`, `xchg` and `xadd`
@@ -10,6 +12,8 @@ import X86Asm.Decode.Inverse.Alu
 The encode–decode inverse for the `encodeBody` arms of these mnemonics, from two generic
 ModRM frames (`reg, r/m` and `r/m, reg` operand orders).
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

@@ -2,13 +2,15 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Mov
-import X86Asm.Decode.Inverse.Mov2
-import X86Asm.Decode.Inverse.Group
-import X86Asm.Decode.Inverse.Branch
-import X86Asm.Decode.Inverse.Bmi2
-import X86Asm.Decode.Inverse.Fma
-import X86Asm.Check
+module
+
+public import X86Asm.Decode.Inverse.Mov
+public import X86Asm.Decode.Inverse.Mov2
+public import X86Asm.Decode.Inverse.Group
+public import X86Asm.Decode.Inverse.Branch
+public import X86Asm.Decode.Inverse.Bmi2
+public import X86Asm.Decode.Inverse.Fma
+public import X86Asm.Check
 
 /-!
 # The inverse theorem
@@ -18,6 +20,8 @@ decoding the resolved bytes gives back `normalise` of the instruction, and the d
 the length of the bytes: `encode_resolve_decode`. The per-form halves are in the other
 `Inverse` files; `encodeBody_inverse` puts them together.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

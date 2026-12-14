@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Link.Model
+module
+
+public import X86Asm.Link.Model
 
 /-!
 # Range: the relocations the code model allows are representable
@@ -33,6 +35,8 @@ its modifier's value, and an overflow error when the result does not fit the fie
 relocation (the encoder's fixups, and the data words') that is not `kindOk`, so a checked
 program's relocations are representable (`Program.relocs_ok`).
 -/
+
+@[expose] public section
 
 open VerifiedAsm
 namespace X86Asm

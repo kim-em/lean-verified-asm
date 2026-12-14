@@ -399,7 +399,7 @@ Intel manual allows)
     `andnps`/`andnpd`.
 
   The packed moves and bitwise instructions in this list are used only
-  as scalar helpers, for masks and register clears. `docs/ASM.md`
+  as scalar helpers, for masks and register clears. `docs/ASM-x86_64.md`
   documents their effect on the upper lanes. For example, `xorps` clears
   the whole register, while `movsd` from memory zeroes bits 64–127.
 - **Atomics:**
@@ -478,7 +478,7 @@ Intel manual allows)
 - Miscellaneous: `nop`, `brk`, `udf`, `prfm`.
 
   Kraken's semantics must give each instruction its Arm ARM pseudocode
-  meaning. `docs/ASM.md` documents the scalar FP instructions' effect on
+  meaning. `docs/ASM-aarch64.md` documents the scalar FP instructions' effect on
   the upper bits of the vector register: in the environment this library
   assumes, writing `s` or `d` zeroes the rest of the register. That
   depends on FPCR: under FEAT_AFP with `FPCR.NEP` set, many scalar
@@ -584,7 +584,7 @@ Intel manual allows)
     target environment that `PSTATE.PACM` is clear at function entry
     and after every external call returns. This is an assumption about
     the platform, not something the checker establishes; the library
-    never sets PACM, and `docs/ASM.md` and the `--pac-ret`
+    never sets PACM, and `docs/ASM-aarch64.md` and the `--pac-ret`
     documentation state it. The frame contracts carry it explicitly
     (see *Frames on AArch64*);
   - PIC and PIE output never needs text relocations.
@@ -614,7 +614,8 @@ requires the clobbers of one to be disjoint from what the next relies on.
 The backend calls the blocks and concatenates the fragments. The final
 program contains only real instructions, labels, directives and data.
 
-Every block's precise specification is in `docs/ASM.md`. It covers inputs,
+Every block's precise specification is in the per-architecture
+`docs/ASM-x86_64.md` and `docs/ASM-aarch64.md`. It covers inputs,
 clobbers, preconditions (readable and writable ranges, aliasing), and the
 exact effect on registers, flags, memory and the stack. Each block uses only
 the scratch registers it is given, plus the ones its specification names.
@@ -853,7 +854,7 @@ registers, or between `xmm` registers. On AArch64 it is `csel` or `fcsel`
 on a condition the caller's comparison established.
 
 **Atomics.** Kraken's semantics is sequential, so a locked instruction has
-the same meaning as its unlocked form. `docs/ASM.md` states this
+the same meaning as its unlocked form. `docs/ASM-x86_64.md` states this
 limitation; a concurrency model such as x86-TSO is out of scope. The
 building blocks implement the C11 memory orders on x86-64:
 - loads are plain `mov`;
@@ -909,7 +910,7 @@ reservation would be lost in a concurrent run. The Arm ARM itself
 checks that the store's bytes are covered by the reservation, with
 implementation-defined latitude; exact address-and-size matching is the
 model's restriction, sufficient for the generated same-address,
-same-size loops. `docs/ASM.md` says so, and no proof about other
+same-size loops. `docs/ASM-aarch64.md` says so, and no proof about other
 exclusive sequences relies on it as an architectural guarantee.
 
 Each block's sequential contract is proved, on both architectures. The
@@ -1256,7 +1257,7 @@ branch to the human as an upstream PR, propose this dependency in the PR
 description. If the Kraken maintainers would rather not take it, write the semantics their way and prove it equal to `lean-x86-float`'s
 definitions here. Kraken has no MXCSR state. Every floating-point theorem
 assumes the default environment (round to nearest even, exceptions masked,
-no DAZ or FTZ), and `docs/ASM.md` says so.
+no DAZ or FTZ), and `docs/ASM-x86_64.md` says so.
 
 On AArch64, Kraken's scalar FP semantics, also added on the fork, must
 be equally bit-exact, defined using `lean-x86-float`'s AArch64 profile,
@@ -1267,7 +1268,7 @@ differences that matter are NaN selection across operands, the
 default-NaN mode, saturating float-to-integer conversion, and
 `fmin`/`fmax`/`fminnm`/`fmaxnm`. Every AArch64 floating-point theorem
 assumes Linux's default FPCR (round to nearest even, no flush-to-zero,
-default-NaN off, traps disabled), and `docs/ASM.md` says so.
+default-NaN off, traps disabled), and `docs/ASM-aarch64.md` says so.
 
 ## Integration with the compiler core
 
@@ -1670,7 +1671,8 @@ the gap in `STATUS.md`.
 - Every Kraken change is on the fork and listed in `docs/KRAKEN.md` with
   its status. Every complete change has been offered to the human. If
   everything has been merged upstream, the pin is an upstream commit.
-- `docs/ASM.md` fully specifies, for each architecture, every type, every
+- `docs/ASM.md`, with `docs/ASM-x86_64.md` and
+  `docs/ASM-aarch64.md`, fully specifies, for each architecture, every type, every
   instruction form accepted, every building block's contract, the
   observation relation and the link model's assumptions. `README.md` explains how to build, run and
   test.

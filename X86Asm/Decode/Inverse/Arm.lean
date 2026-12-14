@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Imm
+module
+
+public import X86Asm.Decode.Inverse.Imm
 
 /-!
 # The inverse theorem: shared lemmas for the instruction forms
@@ -10,6 +12,8 @@ import X86Asm.Decode.Inverse.Imm
 The `done` checks for a ModRM instruction, the prefix length bound, and the frames for
 instructions without a ModRM byte (`plain`) and with the register in the opcode (`withOpReg`).
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

@@ -2,15 +2,17 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import VerifiedAsm.Diagnostics
-import X86Asm.Check
-import X86Asm.Link.Relocs
-import X86Asm.Program.LandingPads
-import X86Asm.Json.Program
-import X86Asm.Program.Hardening
-import X86Asm.Frame.Code
-import X86Asm.Peephole.Pass
-import X86Asm.Elf.Object
+module
+
+public import VerifiedAsm.Diagnostics
+public import X86Asm.Check
+public import X86Asm.Link.Relocs
+public import X86Asm.Program.LandingPads
+public import X86Asm.Json.Program
+public import X86Asm.Program.Hardening
+public import X86Asm.Frame.Code
+public import X86Asm.Peephole.Pass
+public import X86Asm.Elf.Object
 
 /-!
 # The phase-safe API
@@ -29,8 +31,8 @@ peephole     : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgr
 
 A `Target` says what the output is for: the code model, the enabled CPU features, CET, and
 the hardening options. `check` runs every checker the library has, and only a program that
-passes them all becomes a `CheckedProgram` (whose constructor is private and which carries the
-proof that `checkErrors` found nothing); `print` writes it as GNU `as` source. Decoded JSON
+passes them all becomes a `CheckedProgram` (which carries the proof that `checkErrors` found
+nothing, so no other program can become one); `print` writes it as GNU `as` source. Decoded JSON
 (`Program.fromJson`) goes through the same `check`.
 
 `check` reuses the existing checkers, in this order, and reports every error it finds:
@@ -110,6 +112,8 @@ object `as` makes from `print`'s source, with the same CET note. `emitObject` is
 This file is not a `module`: the instruction and link checkers it calls are in files that are
 not modules yet (`X86Asm.Check`, `X86Asm.Link.Relocs`).
 -/
+
+@[expose] public section
 open VerifiedAsm
 
 namespace X86Asm
@@ -372,9 +376,9 @@ def checkErrors (t : Target) (p : Program) : Array Error :=
       (Hardening.protectorIssues p).map fun (pos, w) => Error.stackProtector pos w else []
   (structural ++ instr ++ branch ++ link ++ pads ++ unnamed ++ sp).toArray
 
-/-- A program that passed `check` for its target. Only `check` builds one. -/
+/-- A program that passed `check` for its target: `valid`, the proof that the checkers found
+nothing, is what makes one; `check` builds it. -/
 structure CheckedProgram where
-  private mk ::
   target : Target
   program : Program
   /-- The proof that the checkers found nothing. -/

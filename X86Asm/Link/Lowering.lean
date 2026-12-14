@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Link.Model
+module
+
+public import X86Asm.Link.Model
 
 /-!
 # Lowering: every code model computes the same address
@@ -46,6 +48,12 @@ the same binding as the GOT access.
 The general- and local-dynamic sequences, which call `__tls_get_addr`, are proved under a
 callee contract in `X86Asm.Link.Tls`.
 -/
+
+@[expose] public section
+
+-- The `EquivBEq`/`LawfulBEq (BitVec 64)` instances in the statements (under `⋆`) as elaborated
+-- before this file was a `module` (issue #31), so that every statement is unchanged.
+attribute [local instance high] Std.LawfulBEqOrd.equivBEq Std.LawfulBEqOrd.lawfulBEq
 
 open VerifiedAsm
 namespace X86Asm.Link
