@@ -255,6 +255,10 @@ field. -/
   that is not defined in an allocated code section followed (past zero-size items) by an
   instruction the caller's landing-pad test accepts (x86-64 CET: `endbr64`). -/
   | missingLandingPad (l : String)
+  /-- An error of one of the architecture's own checker rules, described by `what` (an
+  architecture other than x86-64 reports its rules with this constructor rather than x86-named
+  ones; the core's checker never gives it). -/
+  | arch (what : String)
   deriving DecidableEq, Repr, Inhabited
 
 /-- An error and its position. -/

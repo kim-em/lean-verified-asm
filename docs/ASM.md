@@ -25,6 +25,7 @@ The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 | `VerifiedAsm.Diagnostics` | the text of the structural errors (`Pos.describe`, `ErrorKind.describe`) |
 | `VerifiedAsm.Json.Basic`, `Json.Program`, `Json.RoundTrip` | the JSON format over an architecture's instruction codec: `Program.encodeJson`, `Program.decodeJson` and their round trip (see *JSON*) |
 | `VerifiedAsm.Elf.Bytes`, `Format`, `Dwarf`, `Object` | the ELF writer around an architecture's assembled sections (see *Object output*) |
+| `VerifiedAsm.Encode` | machine-code fragments over an architecture's relocation kinds: `Fragment K`, `Fixup K`, `RelocInfo K`, `Fragment.resolve` (see *Machine-code fragments*) |
 | `VerifiedAsm.Layout`, `VerifiedAsm.Frame.Slots` | generic layout lemmas; frame slots and their placement |
 | `VerifiedAsm.Call.Types` | C types with explicit layout, for the calling conventions |
 | `VerifiedAsm.Cli`, `VerifiedAsm.Driver` | the CLI's option parser, the run loop and the exit codes, over a table of backends (see *The CLI*) |
@@ -96,6 +97,14 @@ string instructions to check that the core needs nothing of x86-64.
 
 `WordShape` is `constant v`, `abs sym a` (`sym + a`), `pcRel sym a` (`sym + a - .`), `diff a b`
 (`a - b`, both in one section) or `modified m sym a` (`sym@m + a`).
+
+`FormIssue` (what `instrIssues` returns) has the x86-64 instance's constructors
+(`unanchoredBranch`, `misplacedModifier`, …; see [`ASM-x86_64.md`](ASM-x86_64.md), "x86-64
+instruction and data forms"), the shared `wordShape`, and `arch (what : String)`, with which
+another architecture reports its own issues without x86-named constructors. Likewise
+`ErrorKind.arch (what : String)` (see *Checking*) is for an architecture's own checker rules;
+the core's checker never gives it. Both print as their constructor and string, like every
+other error (`form (FormIssue.arch "…")`, `arch "…"`).
 
 ## Sections
 
@@ -477,7 +486,8 @@ satisfies:
   `.cfi_adjust_cfa_offset` makes is in range and, if negative, aligned (`as` would round it,
   as for `.cfi_def_cfa_offset`). Comments are allowed in every section, with one line of
   printable text (`badComment`).
-* **Instructions.** `Arch.instrIssues` is empty (`form issue`; on x86-64 see
+* **Instructions.** `Arch.instrIssues` is empty (`form issue`, an architecture's own issues
+  `form (.arch what)`; on x86-64 see
   [`ASM-x86_64.md`](ASM-x86_64.md), "x86-64 instruction and data forms"); in a label difference `a - b` in an operand (`Arch.instrDiffs`) both labels are
   defined in the same section (`diffSections`). Whether a value fits its operand field is
   encodability, the encoder's check.
@@ -638,6 +648,51 @@ initial instructions). The assembler (layout, encoding, branch relaxation, reloc
 targets) and the machine's notes are the target's. For x86-64 see
 [`ASM-x86_64.md`](ASM-x86_64.md), "Direct ELF output"; `tests/ToyArch.lean` and
 `tests/elf/toy.sh` write and read an AArch64 object through `writeObject` alone.
+
+### Machine-code fragments
+
+`VerifiedAsm.Encode` (milestone 15) is what an encoder produces, over the architecture's
+relocation kinds `K`:
+
+```lean
+structure Fixup (K : Type) where
+  offset : Nat            -- of the field, in the fragment
+  kind : K
+  symbol : Kraken.Label
+  addend : Int
+
+structure Fragment (K : Type) where
+  bytes : List UInt8      -- zero placeholders where the fixups apply
+  fixups : List (Fixup K) := []
+
+class RelocInfo (K : Type) where
+  elfName : K → String    -- as `readelf -r` prints it
+  elfType : K → Nat       -- `r_info`'s type
+  pcrel : K → Bool        -- `S + A - P` rather than `S + A`
+  bytes : K → Nat         -- the width of the patched field
+  value (k : K) (target place : Int) : Int := if pcrel k then target - place else target
+  apply : K → Int → List UInt8 → Except String (List UInt8)
+```
+
+`value` is what the relocation computes from `S + A` and the field's address `P` (a page-relative
+kind overrides the default: AArch64's `ADR_PREL_PG_HI21` is `Page(S + A) - Page(P)`); `apply`
+patches the field's `bytes k` bytes (the instruction word around an immediate field, say) with
+it, checking its range, scaling and alignment as the static linker does, or says why it can't
+(`packField` packs a value into a bit field of a little-endian word under those checks, refusing
+a field of width 0 or one that does not lie inside the word).
+`Fragment.resolve L pc f` places `f` at `pc` and applies every fixup with its symbol's address
+under `L`, as a static linker would, failing on an undefined symbol, a field past the
+fragment's end or a value `apply` refuses. With final addresses it is exact; with section
+offsets (before the linker places the section) only for kinds whose value is independent of the
+placement, such as `S + A - P` to a label of the same section: not for `S + A`, nor for a
+page-relative kind like `ADR_PREL_PG_HI21`, whose page delta depends on the section's address
+modulo the page size, so its relocation is kept. `Fragment.relocs base f` gives the ELF
+relocations (`Elf.Reloc`) of a fragment at offset `base` of its section, in offset order, for
+the object writer, after the same bounds check (`Fragment.check`: every fixup's field lies inside the fragment). The AArch64
+instance uses these types; the x86-64 encoder keeps its own (`X86Asm.Encode.Fragment`, over
+`X86Asm.Encode.RelocKind`, with its GOT, PLT and TLS kinds and the inverse proofs over them).
+`tests/ToyArch.lean` encodes the toy's instructions as fragments over a few AArch64 kinds of its
+own, lays its object's code and relocations out from them, and tests `resolve` on each kind.
 
 ## JSON
 
@@ -819,7 +874,9 @@ unknown target, a missing one or another backend's is an invalid program (exit 3
 backend, the last cannot happen). The tool is the core driver (`VerifiedAsm.Driver`, which owns
 the options, the input, the format, version and target checks, the output and the exit codes)
 over a table of backends (`VerifiedAsm.Driver.Backend`; `X86Asm.backend` for x86-64), which
-decode, check and write a program for their target.
+decode, check and write a program for their target. A backend refuses an option or form it does
+not support yet with `Driver.Refusal.unsupported what` (exit 2, `not yet supported: what`;
+the toy backend of `tests/JsonTests.lean` refuses `--emit=obj` so).
 
 The first form reads a JSON program, checks it for the target the options describe (`check`),
 and writes the GNU `as` source (`print`), or with `--emit=obj` an ELF relocatable object
@@ -840,7 +897,7 @@ labels must be landing pads (see [`ASM-x86_64.md`](ASM-x86_64.md), "CET landing 
 |---|---|
 | 0 | success: the output is written |
 | 1 | bad command line (including no `--target=`, an unknown target, or `--cet` without `--target=x86_64`), or the input cannot be read |
-| 2 | not yet supported: `--target=aarch64`, or a program whose `"target"` is `"aarch64"` |
+| 2 | not yet supported: `--target=aarch64`, a program whose `"target"` is `"aarch64"`, or an option or form the target's backend does not support yet |
 | 3 | not UTF-8, not valid JSON, or not a valid program (including format version 1, an unknown format version, and a missing or unknown `"target"` or one other than `--target`'s) |
 | 4 | the checker rejects the program (every error is printed, with its position) |
 | 5 | the output cannot be written (a failed write or flush, e.g. to `/dev/full`) |

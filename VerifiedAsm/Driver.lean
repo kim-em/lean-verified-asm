@@ -35,7 +35,8 @@ Exit codes (`ExitCode`):
 * 1: bad command line (including a missing `--target=`, an unknown target, and a target's own
   option, such as `--cet`, with another target), or the input cannot be read;
 * 2: not yet supported: a reserved target (`--target=aarch64`, or a program whose
-  `"target"` is `"aarch64"`);
+  `"target"` is `"aarch64"`), or an option or form the target's backend does not support yet
+  (`Refusal.unsupported`);
 * 3: the input is not UTF-8, not valid JSON, or not a valid program: the wrong format, format
   version 1 (with its own message), an unknown version, a missing or unknown `"target"`, a
   `"target"` other than `--target`'s, or anything the target's decoder refuses;
@@ -80,11 +81,16 @@ inductive Output where
   | text (s : String)
   | bytes (b : ByteArray)
 
-/-- Why a backend writes nothing: the exit code (`badInput` or `rejected`) and the messages,
-each printed on its own line after the program name. -/
+/-- Why a backend writes nothing: the exit code (`unsupported`, `badInput` or `rejected`) and
+the messages, each printed on its own line after the program name. -/
 structure Refusal where
   code : ExitCode
   messages : List String
+
+/-- A backend's refusal of something it does not support yet (an option, such as `--emit=obj`,
+or a form of program), exit 2: the message `not yet supported: {what}`. -/
+def Refusal.unsupported (what : String) : Refusal :=
+  { code := .unsupported, messages := [s!"not yet supported: {what}"] }
 
 /-- A target the tool has: what the option parser knows of it (`Cli.TargetSpec`), and how it
 turns a program's JSON into the output. -/
