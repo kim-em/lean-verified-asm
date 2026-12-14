@@ -31,6 +31,32 @@
 
 ## Available
 
+- **`fmin`/`fmax` and the unsigned conversions** (branch `fp-blocks`; issue #32, parts 1 and 2;
+  `docs/ASM.md`, "`fmin` and `fmax`" and "Unsigned integer conversions"): milestone 6's
+  deferred floating-point builtins, on Kraken's scalar SSE (milestone 3).
+  - `Builtin.fmin`/`fmax` (`X86Asm/Builtin/MinMax.lean`) for `float` and `double`: C11
+    F.10.9.2/3 with every input defined (`minmax_spec`: the result is lean-x86-float's
+    `C.Single`/`C.Double` `fmin`/`fmax`): one NaN (quiet or signalling) loses, two give the
+    first quieted, `fmin(±0, ∓0) = −0`, `fmax(±0, ∓0) = +0`. `ucomis` and `jp` branch around
+    the NaNs, so `mins`/`maxs` only see numbers; the two operand orders combined by
+    `orps`/`andps` fix the sign of zero. Kraken has no `cmpss`/`cmpsd` and no blends (B4), so
+    the NaN tests branch.
+  - `Builtin.u32ToFloat`, `u64ToFloat`, `floatToU32`, `floatToU64` (`X86Asm/Builtin/Convert.lean`)
+    for both widths: integer to float is C's conversion (correctly rounded; `u64ToFloat`
+    halves to odd and doubles above `2^63`); float to integer is C's conversion where C defines
+    it and a documented value elsewhere (NaN, negative, too large), the same as GCC's casts on
+    every input the harness tried. `floatToU64` is branch-free (`cmovae`).
+  - `X86Asm/Builtin/SseStep.lean`: stepping lemmas for the scalar SSE forms (`ucomis`,
+    `mins`/`maxs`/`adds`/`subs`, `movss`/`movsd`, `orps`, the conversions) and the
+    general-purpose ones the sequences use (`testq`, `shrq $1`, `orq`, `addq`, `xorq`, `jmp`).
+  - Tests: `BuiltinTests` (printing, checker, constructors, Kraken runs on edge inputs) and
+    `tests/builtins/run.sh` (GCC-linked: libm's `fmin`/`fmax` and GCC's casts on NaNs, ±0,
+    ±∞, the `2^63` and `2^64` boundaries, subnormals, ties and sticky-bit cases; preserved
+    registers and flags). No JSON form, encoder or checker change was needed (no builtin has
+    a JSON form; every instruction was already encodable).
+  - Not modelled: the MXCSR exception flags the sequences set (Kraken has no MXCSR); the
+    contracts assume the default environment.
+
 - **Milestone 13 (in progress): the rename and the early AArch64 CI job** (branch `m13-rename`;
   steps 13.0, 13.1 and 13.1b of the milestone-13 plan):
   - **Renamed:** module prefix `X86Asm` (was `LeanX86Asm`), Lake package and CLI
@@ -92,8 +118,8 @@
     protector scans. It now lists every vector operation. The peephole pass, the CFI and frame
     layers, `features`, `asLengthDiffers` and the reference scans were audited: they treat the
     new forms correctly or conservatively (tests in `HardeningTests`, `PeepholeTests`).
-  - **Not done:** `fmin`/`fmax` and the unsigned integer/float conversions (milestone 6's
-    deferred builtins) can now be built on these instructions, but are not yet.
+  - **Since built on them:** `fmin`/`fmax` and the unsigned integer/float conversions
+    (milestone 6's deferred builtins; see the `fp-blocks` entry above).
 
 - **ADX and BMI2 in the encoder** (branch `elf-adx`; `docs/ENCODING.md`): `adcx`/`adox`
   (legacy `66`/`F3 0F 38 F6 /r`) and the general-purpose BMI2 forms `mulx`, `rorx`, `shlx`,
@@ -662,11 +688,10 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     infinities, zeros and subnormals, `Const.zero`, preserved registers and flags, `SIGILL`).
   - **Deferred** (Kraken gaps; `docs/KRAKEN.md`, "Kraken gaps found by milestone 6 (builtins
     and select)"):
-    - `fmin`/`fmax` (C99 NaN and signed-zero handling) and the `uint32`/`uint64` ↔
-      `float`/`double` conversions: they need `minss`/`minsd`/`maxss`/`maxsd`,
-      `ucomiss`/`ucomisd`, `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, scalar
-      `addss`/`addsd`/`subsd`/`mulsd`, which were then neither in Kraken's AST nor in the
-      encoder; they are now (milestone 3, above), and these builtins are still to be built.
+    - ~~`fmin`/`fmax` and the `uint32`/`uint64` ↔ `float`/`double` conversions~~: they
+      needed scalar SSE (`minss`/`minsd`/`maxss`/`maxsd`, `ucomiss`/`ucomisd`,
+      `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, `addss`/`addsd`/`subss`/`subsd`), now in
+      Kraken and the encoder (milestone 3); built (the `fp-blocks` entry above).
 - **PIC and interposition harness** (`tests/pic-harness.sh`,
   `docs/ASM.md`, "Code models"): generated `pic` shared libraries (random own data, functions
   and TLS of every binding, visibility and interposer; references to the executable, another
@@ -679,8 +704,8 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   copy-relocated into a GCC executable, nor a protected function's address taken by a
   `-no-pie` one: `ld` 2.41 rejects both, and the harness checks that it does.
 - **Milestone 6: deferred, in summary.**
-  - `fmin`/`fmax` and the unsigned integer ↔ float conversions. Not emitted yet; the scalar
-    SSE instructions they need are now in Kraken and the encoder (milestone 3).
+  - ~~`fmin`/`fmax` and the unsigned integer ↔ float conversions~~: built (the `fp-blocks`
+    entry above).
   - The CET properties of `Jump.table` at run time (Kraken does not model IBT): tested only;
     the landing pads' presence is checked (`Program.checkLandingPads`) but not part of the
     contract. The 32-bit fit of relative entries and of the displacements is a hypothesis of

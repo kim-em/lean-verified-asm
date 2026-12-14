@@ -1141,12 +1141,12 @@ linked ones, `Linked.seq`, `Verified.thenLinked` and `Linked.thenVerified`.
 Blocks in this section: `Block.copy`/`Block.set`, `Jump.table`, `Const.loadFloat` and the
 constant pool, `Const.zero`, the builtins (`bswap`, `clz`, `ctz`, `trap`, `fabs`, `fneg`),
 `Select`, the dynamic area (`Frame.dynAlloc`, `Frame.alloca`, `Frame.mark`, `Frame.release`),
-the stack protector, the atomics and `Tls.address`. Not available yet: `fmin`, `fmax` and the
-unsigned integer/floating-point
-conversions, which need scalar SSE instructions Kraken lacks (`STATUS.md`, milestone 6). When
-floating-point arithmetic blocks arrive, their theorems assume the default environment (round
-to nearest even, exceptions masked, no DAZ or FTZ), as Kraken has no MXCSR state; `fabs`,
-`fneg` and the loads are bit operations, which MXCSR does not affect.
+the stack protector, the atomics, `Tls.address`, `fmin`/`fmax` and the conversions between
+`uint32_t`/`uint64_t` and `float`/`double`. The floating-point arithmetic blocks (`fmin`,
+`fmax`, the conversions) are proved in the default environment (round to nearest even,
+exceptions masked, no DAZ or FTZ), the one Kraken models: it has no MXCSR state, so the
+contracts say nothing about the MXCSR exception flags the code sets. `fabs`, `fneg` and the
+loads are bit operations, which MXCSR does not affect.
 
 ### Builtins
 
@@ -1233,10 +1233,6 @@ with precondition `True` and `post s s' := s' = s`. Terminal fragments compose:
   a `ud2` of `W`. This is the form for a trapping arm reached by a jump, such as a bounds check's
   `ja .Ltrap` (`AtUd2.sub` transports the `ud2` along `Sub`).
 
-**Not provided yet** (see `STATUS.md`): `fmin`/`fmax` and the conversions between
-`uint32`/`uint64` and `float`/`double` need scalar SSE arithmetic, comparisons and
-conversions, which neither Kraken nor the encoder has (kim-em/lean-x86-float#1).
-
 ### `fabs` and `fneg`
 
 `import X86Asm.Builtin.Float`. The sign-bit operations on the `float` (`.f32`) or `double`
@@ -1286,6 +1282,152 @@ unary `-` do (GCC compiles them to the same `andps`/`xorps`). The constructors r
 The harness (`tests/builtins/run.sh`) compares both against C on edge patterns (zeros,
 infinities, quiet and signalling NaNs of both signs, subnormals, extremes) and random ones,
 including the upper half of `%xmm{dst}` and every other register and the flags.
+
+### `fmin` and `fmax`
+
+`import X86Asm.Builtin.MinMax`. C's `fmin`/`fminf` and `fmax`/`fmaxf` (C11 Annex F, F.10.9.2
+and F.10.9.3) of the `float` (`.f32`) or `double` (`.f64`) low lanes of `%xmm{d}` and
+`%xmm{x}`, into `%xmm{d}`:
+
+```lean
+Builtin.fmin (fw : FloatWidth) (d x t : LegacyXmm) (nan done : Kraken.Label) :
+  Except String (Verified Unit)
+Builtin.fmax (fw : FloatWidth) (d x t : LegacyXmm) (nan done : Kraken.Label) :
+  Except String (Verified Unit)
+```
+
+`t` is a vector scratch register and `nan`, `done` are fresh local labels the fragment
+defines (it is label-closed). The constructors reject `t = x`, `t = d`, `x = d` and
+`nan = done`. The code (`s` is `ss` or `sd`; `mins` for `fmin`, `maxs` for `fmax`; `orps` for
+`fmin`, `andps` for `fmax`, at both widths):
+
+        ucomis  %x, %d          ; PF: unordered (a NaN)
+        jp      nan
+        movaps  %x, %t
+        mins    %d, %t          ; t = (b < a) ? b : a
+        mins    %x, %d          ; d = (a < b) ? a : b
+        orps    %d, %t          ; fmax: andps
+        movs    %t, %d          ; the low lane only
+        jmp     done
+    nan:
+        ucomis  %d, %d
+        jnp     done            ; a is a number, so b is the NaN: keep a
+        adds    %x, %d          ; a is a NaN: d = a, quieted
+        ucomis  %x, %x
+        jp      done            ; both NaNs: a quieted
+        movs    %x, %d          ; only a is a NaN: b
+    done:
+
+`mins`/`maxs` return their second (source) operand when the operands compare equal, so on two
+numbers the two orders agree except on two zeros of opposite signs, where one gives +0 and the
+other −0; `orps` of the two gives −0 (`fmin`) and `andps` gives +0 (`fmax`). `mins`/`maxs`
+never see a NaN.
+
+**Contract** (`minmax_spec`; `minmaxVerified`): with `a`, `b` the low lanes of `%xmm{d}`,
+`%xmm{x}`, the low lane of `%xmm{d}` becomes `minmaxValue fw isMax a b`, which is lean-x86-
+float's `C.Single.fmin`/`C.Double.fmin` (`fmax`) `a b`; bits 511:lane of `%zmm{d}` are kept
+(`legacyLow`); memory is unchanged and so is everything outside
+`minmaxClobbers d t = { vecs := [t, d], flags := true }`. Every input is covered:
+
+* two numbers (infinities included): the smaller (larger), with `fmin(±0, ∓0) = −0` and
+  `fmax(±0, ∓0) = +0` (C allows either zero; this is the sign-sensitive choice F.10.9.2's
+  footnote calls ideal);
+* one NaN, quiet or signalling: the other operand, as F.10.9.2 specifies for quiet NaNs. A
+  signalling NaN is treated as a quiet one (Annex F's rule is for quiet NaNs; libm may return a
+  NaN for a signalling one instead);
+* two NaNs: the first (`a`), quieted (`adds` of two NaNs returns its first operand quieted).
+
+The `ucomis` and `adds` set MXCSR's invalid flag for a signalling NaN; Kraken does not model
+it. The harness (`tests/builtins/run.sh`) runs every pair of edge values (zeros, ±1, ±2, ±0.5,
+infinities, quiet and signalling NaNs of both signs, subnormals, extremes) and random pairs at
+both widths, against this policy (computed in C from comparisons) and against libm's
+`fmin`/`fminf`/`fmax`/`fmaxf` wherever that is determinate (no signalling NaN, not two zeros of
+opposite signs; two NaNs compared as NaNs), with the bits above the lane, every other register
+and the flags.
+
+### Unsigned integer conversions
+
+`import X86Asm.Builtin.Convert`. SSE2 converts only between signed integers and floating
+point, so the `uint32_t`/`uint64_t` conversions are sequences. `fw` is `.f32` (`float`) or
+`.f64` (`double`); `s` stands for `ss` or `sd`.
+
+```lean
+Builtin.u32ToFloat (fw : FloatWidth) (dst : LegacyXmm) (src tmp : Reg64) :
+  Except String (Verified Unit)
+Builtin.u64ToFloat (fw : FloatWidth) (dst : LegacyXmm) (src tmp : Reg64) (done : Kraken.Label) :
+  Except String (Verified Unit)
+Builtin.floatToU32 (fw : FloatWidth) (dst : Reg64) (src : LegacyXmm) :
+  Except String (Verified Unit)
+Builtin.floatToU64 (fw : FloatWidth) (dst tmp : Reg64) (src t1 t2 : LegacyXmm) :
+  Except String (Verified Unit)
+```
+
+| Block | Code |
+|---|---|
+| `u32ToFloat` | `movl %src32, %tmp32; cvtsi2sq %tmp, %dst` |
+| `u64ToFloat` | `movl %src32, %tmp32; andl $1, %tmp32; addq %tmp, %tmp; orq %src, %tmp; shrq $1, %tmp; testq %src, %src; cmovns %src, %tmp; cvtsi2sq %tmp, %dst; jns done; adds %dst, %dst; done:` |
+| `floatToU32` | `cvtts2si %src, %dst` (64-bit destination) |
+| `floatToU64` | `movl $imm, %tmp32; bswap %tmp; movq/movd %tmp, %t1; movaps %src, %t2; subs %t1, %t2; cvtts2si %t2, %tmp; movl $0x80, %dst32; bswapq %dst; xorq %dst, %tmp; cvtts2si %src, %dst; ucomis %t1, %src; cmovae %tmp, %dst` |
+
+* `u32ToFloat` zero-extends and converts the nonnegative 64-bit value (exact for `double`,
+  one correct rounding for `float`).
+* `u64ToFloat`: below `2^63` the signed conversion is right. Otherwise it converts
+  `h = (n >> 1) | (n & 1)` (halving with the discarded bit kept as a sticky bit: rounding to
+  odd at 63 bits) and doubles it; rounding `h` and doubling equals rounding `n` once
+  (lean-x86-float's `Consumer.u64ToF64_eq`/`u64ToF32_eq`). The code is branch-free up to the
+  final doubling.
+* `floatToU32` converts to a signed 64-bit integer, which holds every `uint32_t`.
+* `floatToU64` (branch-free): `2^63` (`imm` is `0xE043` for `double`, `0x5F` for `float`,
+  byte-swapped to `0x43E0000000000000` or `0x5F000000`) goes to `%t1`; `%tmp` gets
+  `cvtt(x − 2^63) ^ 2^63` (the subtraction is exact in `[2^63, 2^64)`); `%dst` gets `cvtt(x)`,
+  replaced by `%tmp` when `x ≥ 2^63` (`ucomis` clears CF exactly when `x ≥ 2^63`, ordered).
+
+**Contracts** (`u32ToFloat_spec`, `u64ToFloat_spec`, `floatToU32_spec`, `floatToU64_spec`;
+the `…Verified` definitions). Memory is unchanged, and so is everything outside the clobbers.
+
+* `u32ToFloat`: the low lane of `%xmm{dst}` becomes `fw.ofUInt32 (low 32 bits of src)`, i.e.
+  `C.Single.ofUInt32`/`C.Double.ofUInt32` (C's `(float)`/`(double)` of a `uint32_t`), bits
+  511:lane kept; clobbers `{ gprs := [tmp], vecs := [dst] }` (the flags are kept). `src` may
+  equal `tmp`; the constructor rejects `tmp = %rsp`.
+* `u64ToFloat`: the low lane becomes `fw.ofUInt64 src` (`C.Single.ofUInt64`/
+  `C.Double.ofUInt64`), bits 511:lane kept; clobbers `{ gprs := [tmp], vecs := [dst],
+  flags := true }`. The constructor rejects `tmp = src` and `tmp = %rsp`; `done` is a fresh
+  local label.
+* `floatToU32`: `dst` (all 64 bits) becomes `fw.toU32Bits x = cvtt64 x`, the 64-bit
+  `cvtts2si` of the low lane `x` of `%xmm{src}`; clobbers `{ gprs := [dst] }` (the flags are
+  kept). Where C defines `(uint32_t) x` (`−1 < x < 2^32`, `C.Single.toUInt32? x = some u`),
+  this is `u` zero-extended (`toU32Bits_of_toUInt32?`).
+* `floatToU64`: `dst` becomes `fw.toU64Bits x` (lean-x86-float's `Consumer.f64ToU64With`/
+  `f32ToU64With` model of this compare-and-subtract sequence, in the default environment);
+  clobbers `{ gprs := [tmp, dst], vecs := [t1, t2], flags := true }`. Where C defines
+  `(uint64_t) x` (`−1 < x < 2^64`) this is the C value (`toU64Bits_of_toUInt64?`). The
+  constructor rejects `dst = tmp`, `t1 = t2`, `t1 = src`, `t2 = src` and `%rsp` for `dst` or
+  `tmp`.
+
+**Out of range** (C: undefined behaviour), the results are defined and are what GCC's own
+casts give at `-O1` on the same inputs (the harness counts these and found no difference):
+
+| Input `x` | `floatToU32` (`dst`, 64 bits) | `floatToU64` |
+|---|---|---|
+| NaN | `0x8000000000000000` | `0x8000000000000000` |
+| `−2^63 ≤ x ≤ −1` | two's complement of `trunc x` (64 bits; its low 32 bits are C's wrap) | two's complement of `trunc x` |
+| `x < −2^63`, `−∞` | `0x8000000000000000` | `0x8000000000000000` |
+| `2^32 ≤ x < 2^63` | `trunc x` (64 bits) | (in range) |
+| `x ≥ 2^63`, `+∞` | `0x8000000000000000` | `x ≥ 2^64` and `+∞`: `0` |
+
+The low 32 bits of the `floatToU32` result are what GCC's `(uint32_t) x` leaves in a 32-bit
+register. MXCSR flags (not modelled): the conversions set inexact when they round; out-of-range
+`cvtts2si` sets invalid; `floatToU64` also runs the conversion it does not select, so it can
+set invalid for in-range `x ≥ 2^63` and inexact spuriously, and a signalling NaN sets invalid in
+`ucomis`/`subs`. With exceptions masked (the default) none of this changes a result.
+
+The harness (`tests/builtins/run.sh`) compares the integer-to-float blocks with GCC's casts
+(edge values around `2^24`, `2^53`, `2^63` and `2^64`, ties both ways, inputs that need the
+sticky bit, then random ones; garbage above bit 31 for `u32ToFloat`) and the float-to-integer
+blocks with GCC's casts in range and with the table above out of it (zeros, ±0.5, values next
+to −1, `2^32`, `±2^63` and `2^64`, infinities, quiet and signalling NaNs, subnormals, extremes,
+then random values of magnitude `2^−2` to `2^66`), with the bits above the lane, every other
+register and the flags (where kept).
 
 ### `Const.zero`
 
