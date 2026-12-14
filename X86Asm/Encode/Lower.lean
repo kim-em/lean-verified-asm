@@ -304,6 +304,12 @@ def lowerAvxOp (aw : Width) (w : AvxWidth) (op : AvxOperation w) :
   | .movIn n d x => return mk .movdIn [← lowerXmm d, ← lowerRm aw x] (size := n)
   | .movOut n d x => return mk .movdOut [← lowerRm aw d, ← lowerXmm x] (size := n)
   | .movq d x => return mk .movqXX [← lowerXmm d, ← lowerXmm x]
+  | .vfmadd132ss .. | .vfmadd132sd .. | .vfmadd213ss .. | .vfmadd213sd ..
+  | .vfmadd231ss .. | .vfmadd231sd .. | .vfmsub132ss .. | .vfmsub132sd ..
+  | .vfmsub213ss .. | .vfmsub213sd .. | .vfmsub231ss .. | .vfmsub231sd ..
+  | .vfnmadd132ss .. | .vfnmadd132sd .. | .vfnmadd213ss .. | .vfnmadd213sd ..
+  | .vfnmadd231ss .. | .vfnmadd231sd .. | .vfnmsub132ss .. | .vfnmsub132sd ..
+  | .vfnmsub213ss .. | .vfnmsub213sd .. | .vfnmsub231ss .. | .vfnmsub231sd .. => unsup "FMA"
   | .pshufb .. => unsup "pshufb (SSSE3)"
   | .palignr .. => unsup "palignr (SSSE3)"
   | .pblendw .. => unsup "pblendw (SSE4.1)"

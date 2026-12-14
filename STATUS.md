@@ -33,7 +33,7 @@
 
 - **Milestone 14 (in progress): the AArch64 feasibility theorems** (branch `m14-feasibility`).
   A new library `AArch64Asm` (a default target, built and audited like `X86Asm`), against
-  `Kraken.AArch64` at the fork's `integration` `00992c82d`; `AArch64Asm/Feasibility/`:
+  `Kraken.AArch64` at the fork's `integration` `46dc5a28c`; `AArch64Asm/Feasibility/`:
   - `Frame.lean`: `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!;
     sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16;
     ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame
@@ -823,10 +823,12 @@ Notes for consumers:
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`00992c82d`: `ConstExpr.sym` symbol modifiers,
+- Kraken is pinned to the `integration` branch (`46dc5a28c`: `ConstExpr.sym` symbol modifiers,
   the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE
-  bitwise operations, the scalar SSE operations with lean-x86-float semantics, the AArch64 model
-  in namespace `Kraken.AArch64`) of
+  bitwise operations, the scalar SSE operations with lean-x86-float semantics, the FMA3 scalar
+  fused multiply-adds, the AArch64 model in namespace `Kraken.AArch64` with `brk`/`udf`, `mrs`
+  of `TPIDR_EL0`, the BTI/PAC hints, `retaa`/`retab`, AAPCS64 stack arguments and the GOT and
+  TLS relocation operators) of
   `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
   (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
   `nopalign` (8); the checker rejects those forms.

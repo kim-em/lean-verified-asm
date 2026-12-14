@@ -123,6 +123,12 @@ def writes : Instr → List Reg64
     | .cvtsi2sd .. | .vmovdqu .. | .vmovq .. | .vzeroupper .. | .sha256rnds2 .. | .sha256msg1 ..
     | .sha256msg2 .. | .vmovdqu32 .. | .vmovdqa32 .. | .vpaddd .. | .vprord .. | .vpsrld ..
     | .vpternlogd .. | .vpshufb .. | .vshufps .. | .vpermi2q .. | .vpermi2d ..
+    | .vfmadd132ss .. | .vfmadd132sd .. | .vfmadd213ss .. | .vfmadd213sd ..
+    | .vfmadd231ss .. | .vfmadd231sd .. | .vfmsub132ss .. | .vfmsub132sd ..
+    | .vfmsub213ss .. | .vfmsub213sd .. | .vfmsub231ss .. | .vfmsub231sd ..
+    | .vfnmadd132ss .. | .vfnmadd132sd .. | .vfnmadd213ss .. | .vfnmadd213sd ..
+    | .vfnmadd231ss .. | .vfnmadd231sd .. | .vfnmsub132ss .. | .vfnmsub132sd ..
+    | .vfnmsub213ss .. | .vfnmsub213sd .. | .vfnmsub231ss .. | .vfnmsub231sd ..
     | .vinserti64x4 .. => []
 where otherwise {w : Width} (op : Operation w) : List Reg64 := otherWrites op
 
@@ -719,6 +725,12 @@ def copiesRsp : Instr → Bool
     | .ucomisd .. | .comiss .. | .comisd .. | .cvttss2si .. | .cvttsd2si .. | .vmovdqu ..
     | .vmovq .. | .vzeroupper .. | .sha256rnds2 .. | .sha256msg1 .. | .sha256msg2 ..
     | .vmovdqu32 .. | .vmovdqa32 .. | .vpaddd .. | .vprord .. | .vpsrld .. | .vpternlogd ..
+    | .vfmadd132ss .. | .vfmadd132sd .. | .vfmadd213ss .. | .vfmadd213sd ..
+    | .vfmadd231ss .. | .vfmadd231sd .. | .vfmsub132ss .. | .vfmsub132sd ..
+    | .vfmsub213ss .. | .vfmsub213sd .. | .vfmsub231ss .. | .vfmsub231sd ..
+    | .vfnmadd132ss .. | .vfnmadd132sd .. | .vfnmadd213ss .. | .vfnmadd213sd ..
+    | .vfnmadd231ss .. | .vfnmadd231sd .. | .vfnmsub132ss .. | .vfnmsub132sd ..
+    | .vfnmsub213ss .. | .vfnmsub213sd .. | .vfnmsub231ss .. | .vfnmsub231sd ..
     | .vpshufb .. | .vshufps .. | .vpermi2q .. | .vpermi2d .. | .vinserti64x4 .. => false
 
 /-- A store the scan does not model: `pop` to memory, a bit-string store (`bts`, `btr`, `btc`)
