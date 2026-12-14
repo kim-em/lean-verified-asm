@@ -125,7 +125,7 @@ def toUInt64? : (fw : FloatWidth) → BitVec fw.bits → Option UInt64
 result (`u` zero-extended when `(uint32_t) x` is `u`). -/
 abbrev toU32Bits (fw : FloatWidth) (x : BitVec fw.bits) : BitVec 64 := fw.cvtt64 x
 
-/-- What `floatToU64` leaves in the destination, for every input: lean-x86-float's model of
+/-- What `floatToU64` leaves in the destination, for every input: lean-hardware-float's model of
 the compare-and-subtract sequence (`Consumer.f64ToU64With`/`f32ToU64With`) in the default
 environment. -/
 def toU64Bits : (fw : FloatWidth) → BitVec fw.bits → BitVec 64
@@ -367,7 +367,7 @@ theorem toU64_f64 (x : BitVec 64) :
   cases (X86Float.F64.cmp x X86Float.Consumer.F64two63 == .lt ||
     X86Float.F64.cmp x X86Float.Consumer.F64two63 == .unordered) <;> rfl
 
-/-- The final `cmovae` of `floatToU64` selects lean-x86-float's model of the sequence. -/
+/-- The final `cmovae` of `floatToU64` selects lean-hardware-float's model of the sequence. -/
 theorem toU64Bits_eq (fw : FloatWidth) (x : BitVec fw.bits) :
     (if CondCode.nc.interp (StatusFlags.ofRflags (fw.cmpRflags x fw.two63)) then
         fw.cvtt64 (fw.sub x fw.two63) ^^^

@@ -40,7 +40,7 @@ exactly for an unordered comparison, that is when an operand is a NaN) and only 
 
 **Contract** (`minmax_spec`): for all registers with `t`, `s`, `d` distinct and `nan ≠ done`,
 the low lane of `%xmm{d}` becomes `C.Single.fmin a b` / `C.Double.fmin a b` (or `fmax`),
-lean-x86-float's C view (`X86Float.C.fmin`), and bits 511:32 (`float`) or 511:64 (`double`)
+lean-hardware-float's C view (`X86Float.C.fmin`), and bits 511:32 (`float`) or 511:64 (`double`)
 of `%zmm{d}` are unchanged. That policy, for the cases C leaves open: a NaN argument loses to
 a number; two NaNs give the first, quieted; `fmin(±0, ∓0) = −0` and `fmax(±0, ∓0) = +0` (the OR
 and the AND of the two `mins`/`maxs` results, which for two zeros are `b` and `a`); signalling
@@ -89,7 +89,7 @@ def isNaN : (fw : FloatWidth) → BitVec fw.bits → Bool
   | .f32 => X86Float.F32.isNaN
   | .f64 => X86Float.F64.isNaN
 
-/-- C's `fmin` (lean-x86-float's C view, `X86Float.C.fmin`). -/
+/-- C's `fmin` (lean-hardware-float's C view, `X86Float.C.fmin`). -/
 def fmin : (fw : FloatWidth) → BitVec fw.bits → BitVec fw.bits → BitVec fw.bits
   | .f32 => X86Float.C.Single.fmin
   | .f64 => X86Float.C.Double.fmin
@@ -292,7 +292,8 @@ theorem fmax_num (hf : f.WF) (a b : X86Float.Bits f) (ha : a.isNaN = false)
 /-- Adding to a NaN gives it quieted (x86 NaN propagation: the first NaN operand). -/
 theorem add_nan (a b : X86Float.Bits f) (ha : a.isNaN = true) :
     (X86Float.Spec.add f .nearestEven a b).1 = X86Float.Bits.quiet a := by
-  simp [X86Float.Spec.add, X86Float.NaN.propagate, List.find?, ha, X86Float.NaN.quiet]
+  rw [X86Float.Spec.add_eq_legacy]
+  simp [X86Float.Legacy.add, X86Float.NaN.propagate, List.find?, ha, X86Float.NaN.quiet]
 
 theorem minmax_nan (isMax : Bool) (a b : X86Float.Bits f) :
     (a.isNaN = false → b.isNaN = true →

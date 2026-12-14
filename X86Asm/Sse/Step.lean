@@ -12,7 +12,7 @@ public import X86Asm.Feasibility.Float
 
 Read-after-write lemmas for the vector register file and one stepping lemma per scalar SSE form a
 compiler selects, for a client doing symbolic execution. This module imports only Kraken and
-`X86Asm.Feasibility.Float` (and through it `X86Asm.Feasibility.ConstPool` and lean-x86-float), not
+`X86Asm.Feasibility.Float` (and through it `X86Asm.Feasibility.ConstPool` and lean-hardware-float), not
 the builtins: `X86Asm.Step` and `X86Asm.Builtin.SseStep` import it and re-export its lemmas.
 
 Each stepping lemma steps the instruction at index `k` of any program `p`, with symbolic
@@ -20,7 +20,7 @@ registers, as `X86Asm.Step` does: from the continuation's `Eventually` at the st
 instruction (`p.toExecutable.addrOf (k + 1)`) it concludes `Eventually` at index `k`. The state
 after the step is written with `RegZmms.set512`, `Reg64s.set64`, a record update of `status` or
 `dmem`, `legacyLow` (a legacy scalar write: the low `n` bits of `%zmm{d}` replaced, bits 511:n
-kept), `BitVec.replaceLow` (bits 127:0 replaced, 511:128 kept), and the lean-x86-float function
+kept), `BitVec.replaceLow` (bits 127:0 replaced, 511:128 kept), and the lean-hardware-float function
 Kraken uses (`X86Float.F32.add`, `X86Float.F64.cvtt64`, …), in the default environment:
 exceptions masked, the arithmetic, `cvtsd2ss` and `cvtsi2s*` rounding to nearest even, and
 `cvttss2si`/`cvttsd2si` truncating toward zero whatever the rounding mode (`1.75` converts to
@@ -1963,7 +1963,7 @@ theorem cvtsd2ssMem {d : RegMm} {a : AddrExpr} {i : Int}
   exact h
 
 /-- `ucomiss %xmm{b}, %xmm{a}`: the status flags of the comparison of the two `float` lanes
-(lean-x86-float's `cmpRflags`: ZF, PF, CF; OF, SF, AF clear). -/
+(lean-hardware-float's `cmpRflags`: ZF, PF, CF; OF, SF, AF clear). -/
 theorem ucomiss {a b : RegMm}
     (hk : p[k]? = some (sseI (.ucomiss (.xmm a) (.avx (.xmm b)))))
     (h : Eventually (step1 p.toExecutable) post
@@ -1989,7 +1989,7 @@ theorem ucomissMem {a : RegMm} {b : AddrExpr} {i : Int}
   exact h
 
 /-- `ucomisd %xmm{b}, %xmm{a}`: the status flags of the comparison of the two `double` lanes
-(lean-x86-float's `cmpRflags`: ZF, PF, CF; OF, SF, AF clear). -/
+(lean-hardware-float's `cmpRflags`: ZF, PF, CF; OF, SF, AF clear). -/
 theorem ucomisd {a b : RegMm}
     (hk : p[k]? = some (sseI (.ucomisd (.xmm a) (.avx (.xmm b)))))
     (h : Eventually (step1 p.toExecutable) post
@@ -2126,7 +2126,7 @@ theorem cvtsi2sdlMem {d : RegMm} {a : AddrExpr} {j : Int}
   simp only [cvtsi2sdlMem_interp hm, Kraken.Effects.All, Kraken.Effects.All_require_read_access]
   exact h
 
-/-- `cvttss2si %xmm{x}, %dst` (64-bit): `dst` gets lean-x86-float's `F32.cvtt64` of the `float`
+/-- `cvttss2si %xmm{x}, %dst` (64-bit): `dst` gets lean-hardware-float's `F32.cvtt64` of the `float`
 lane. The flags are unchanged. -/
 theorem cvttss2siq {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttss2si .W64 (.low dst .W64) (.avx (.xmm x)))))
@@ -2152,7 +2152,7 @@ theorem cvttss2siqMem {dst : Reg64} {a : AddrExpr} {i : Int}
   simp only [cvttss2siqMem_interp hm, Kraken.Effects.All, Kraken.Effects.All_require_read_access]
   exact h
 
-/-- `cvttss2si %xmm{x}, %dst` (32-bit): `dst` gets lean-x86-float's `F32.cvtt32` of the `float`
+/-- `cvttss2si %xmm{x}, %dst` (32-bit): `dst` gets lean-hardware-float's `F32.cvtt32` of the `float`
 lane (bits 63:32 cleared). The flags are unchanged. -/
 theorem cvttss2sil {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttss2si .W32 (.low dst .W32) (.avx (.xmm x)))))
@@ -2178,7 +2178,7 @@ theorem cvttss2silMem {dst : Reg64} {a : AddrExpr} {i : Int}
   simp only [cvttss2silMem_interp hm, Kraken.Effects.All, Kraken.Effects.All_require_read_access]
   exact h
 
-/-- `cvttsd2si %xmm{x}, %dst` (64-bit): `dst` gets lean-x86-float's `F64.cvtt64` of the `double`
+/-- `cvttsd2si %xmm{x}, %dst` (64-bit): `dst` gets lean-hardware-float's `F64.cvtt64` of the `double`
 lane. The flags are unchanged. -/
 theorem cvttsd2siq {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttsd2si .W64 (.low dst .W64) (.avx (.xmm x)))))
@@ -2204,7 +2204,7 @@ theorem cvttsd2siqMem {dst : Reg64} {a : AddrExpr} {i : Int}
   simp only [cvttsd2siqMem_interp hm, Kraken.Effects.All, Kraken.Effects.All_require_read_access]
   exact h
 
-/-- `cvttsd2si %xmm{x}, %dst` (32-bit): `dst` gets lean-x86-float's `F64.cvtt32` of the `double`
+/-- `cvttsd2si %xmm{x}, %dst` (32-bit): `dst` gets lean-hardware-float's `F64.cvtt32` of the `double`
 lane (bits 63:32 cleared). The flags are unchanged. -/
 theorem cvttsd2sil {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttsd2si .W32 (.low dst .W32) (.avx (.xmm x)))))

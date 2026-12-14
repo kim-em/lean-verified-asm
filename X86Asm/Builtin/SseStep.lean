@@ -14,7 +14,7 @@ public import X86Asm.Feasibility.Float
 As `X86Asm.Step`: each lemma steps one register-to-register instruction at index `k` of any
 program, with symbolic registers, and describes the next state with `RegZmms.set512`,
 `Reg64s.set64`, `legacyLow` (a legacy scalar write: the low `n` bits of a vector register
-replaced, bits 511:n kept) and the lean-x86-float operation Kraken uses. The scalar lanes are
+replaced, bits 511:n kept) and the lean-hardware-float operation Kraken uses. The scalar lanes are
 read as `(s.zmms.get512 r).extractLsb' 0 n` (`lane`).
 
 These are the steps of `fmin`/`fmax` (`X86Asm.Builtin.MinMax`) and of the unsigned conversions
