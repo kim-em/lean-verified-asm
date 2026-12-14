@@ -179,6 +179,24 @@
   - `X86Asm/Builtin/SseStep.lean`: stepping lemmas for the scalar SSE forms (`ucomis`,
     `mins`/`maxs`/`adds`/`subs`, `movss`/`movsd`, `orps`, the conversions) and the
     general-purpose ones the sequences use (`testq`, `shrq $1`, `orq`, `addq`, `xorq`, `jmp`).
+    The scalar SSE ones are `X86Asm/Sse/Step.lean`'s (issue #43), re-exported.
+  - `X86Asm/Sse/Step.lean` (issue #43): importable without the builtins (it imports only Kraken
+    and `X86Asm.Feasibility.Float`; `tests/SseStepUse.lean` imports it alone). Read-after-write
+    lemmas for `RegZmms` (`get512_set512_self`/`_ne`), `RegZmms.setLegacy` and
+    `MachineData.setAvxLegacyReg` (low 128 bits replaced, the rest kept) and `Reg64s`; and one
+    `Eventually`-stepping lemma per form, with register and memory sources (`.mem a`, the read
+    span `n.bytes` bytes at `ea p k s a`; `ea_baseDisp` for `disp(%rsp)`): `add`/`sub`/`mul`/
+    `div`/`sqrt` `ss`/`sd`, `ucomiss`/`ucomisd`, `cvtss2sd`/`cvtsd2ss`, `cvtsi2ss`/`cvtsi2sd`
+    from 32 and 64 bits, `cvttss2si`/`cvttsd2si` into 32 and 64 bits, `movss`/`movsd` loads and
+    stores, `movd`/`movq` both ways at 32 and 64 bits, `xorps %xmm{r}, %xmm{r}`. Each has an
+    effect equation (`…_interp`, on `Directive.interp` for any instances and continuations, with
+    `step_instr`/`step_instr_withResolver` for `Executable.step`, unlinked or linked) that keeps
+    Kraken's `require_read_access`/`require_write_access` checks, and each memory form a
+    `…_interp_raw` that assumes nothing about memory (the lookup after the check); the
+    `Eventually` lemmas are derived from them, and `…_linked R` steps the executable linked
+    against `R` (`LRuns`), the operand at `eaL R p k s a`. 64-bit address size only; also
+    `movqXmm` (`movq` between `%xmm` registers). See
+    docs/ASM.md, *Stepping scalar SSE*.
   - Tests: `BuiltinTests` (printing, checker, constructors, Kraken runs on edge inputs from a
     state with every register set, comparing the whole destination and checking each
     fragment's declared `clobbers` against the full state: all 32 vector registers at 512

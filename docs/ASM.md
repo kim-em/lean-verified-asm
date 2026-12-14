@@ -14,6 +14,7 @@ modules are:
 | `VerifiedAsm.Diagnostics` | the text of the structural errors (`Pos.describe`, `ErrorKind.describe`) |
 | `X86Asm.Json.Program` | the JSON format: `Program.toJson`, `Program.fromJson` (see *JSON*) |
 | `X86Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see *The phase-safe API*) |
+| `X86Asm.Sse.Step` | stepping lemmas for scalar SSE, register and memory sources; no builtins (see *Stepping scalar SSE*) |
 
 The architecture-neutral modules (`VerifiedAsm.*`, the core library) are in the
 `VerifiedAsm` namespace (names in `VerifiedAsm.Names`), the x86-64 ones in `X86Asm`, where
@@ -2329,6 +2330,126 @@ proved (the blocks are). Tested by the
 block-invariants test, the frames harness (protected random frames) and the hardening harness
 (overflows abort in `__stack_chk_fail`, glibc's and a replacement). `Target.stackProtector`
 makes `check` require this shape around every `ret` ("Hardening").
+
+## Stepping scalar SSE
+
+`X86Asm.Sse.Step` is for a client that proves its own emitted code correct by stepping it
+instruction by instruction (symbolic execution in Kraken's semantics). It imports only Kraken
+and `X86Asm.Feasibility.Float` (with `Feasibility.ConstPool` and lean-hardware-float), never the
+builtins, `X86Asm.Step` or `X86Asm.Verified`; `tests/SseStepUse.lean` imports it alone.
+`X86Asm.Step` and `X86Asm.Builtin.SseStep` re-export it.
+
+**Read after write** (`X86Asm.Regs`): `get64_set64_self`/`_ne`/`get64_set64` for
+`Reg64s`; `get512_set512_self`, `get512_set512_ne` (distinct `RegMm`), `get512_set512` (the
+`if` form) for `RegZmms`; the legacy-SSE write of a 128-bit value to `%xmm{r}`, which replaces
+bits 127:0 of `%zmm{r}` and keeps bits 511:128: `setLegacy_xmm`, `get512_setLegacy_self`/`_ne`
+(`RegZmms.setLegacy`), `setAvxLegacyReg_xmm`, `get512_setAvxLegacyReg_self`/`_ne`
+(`MachineData.setAvxLegacyReg`), `replaceLow_lo128`, `replaceLow_hi128`; on lanes
+(`lane z r n`, the low `n` bits of `%zmm{r}`): `lane_set512_legacyLow` (after a scalar
+operation), `lane_set512_replaceLow` (after a load or `movd`/`movq`), `lane_set512_ne`; and
+`get_low`, `set_low32` (a 32-bit write zero-extends), `set_low64`.
+
+**Steps** (`X86Asm.Step`). Each lemma steps the directive at index `k` of any program `p`
+(`hk : p[k]? = some …`; `sseI o` is the legacy SSE instruction `o`): from `Eventually` at index
+`k + 1` in the state after the instruction, it gives `Eventually` at `k`. The state after is
+a record update of `s`, written with `RegZmms.set512`, `Reg64s.set64`, `legacyLow` (low `n` bits
+of `%zmm{d}` replaced, the rest kept), `BitVec.replaceLow`, `Mem.storeInt` and lean-hardware-float's
+functions, the ones Kraken uses (`X86Float.F64.add`, `F32.cvtt64`, `F64.cmpRflags`, …: default
+environment, MXCSR not modelled; the arithmetic and the conversions to floating point round to
+nearest even, while `cvttss2si`/`cvttsd2si` truncate toward zero, so `1.75` converts to `1`,
+and give the integer indefinite value, `0x80000000` or `0x8000000000000000` for a 64-bit
+destination, for a NaN, an infinity or an out-of-range result). Every memory form is at 64-bit
+address size (`sseI` is `.avx .W64 .W128`); the address-size-prefixed forms (`.avx .W32 .W128`,
+e.g. `addsd 16(%eax), %xmm0`, whose address Kraken truncates to 32 bits and zero-extends) are
+not covered. A memory source `.mem a` is read at `ea p k s a` (its linear address in that
+directive of the unlinked executable `p.toExecutable`, which resolves no symbol; `ea_baseDisp : ea p k s (baseDisp r d) = s.regs.get64 r + d.toBitVec`
+evaluates `d(%r)`, e.g. `d(%rsp)`), from the `n.bytes` bytes starting there. The hypothesis
+`Mem.loadInt s.dmem (ea p k s a) n.bytes = some i` says they are mapped and hold `i`, and the
+value read is `BitVec.ofInt n.bits i`. `Mem.loadInt_sep` gives the hypothesis from a separating
+conjunct `s.dmem =⋆ Eq (bs.At (ea p k s a)) ⋆ F` together with `bs.length = n.bytes` and
+`n.bytes ≤ 2 ^ 64` (its premise on the span's size for 64-bit memory, `by decide` for the SSE
+widths), with `i = Int.ofBytes bs`. Stores need the span mapped (`… = some j`) and leave
+`Mem.storeInt s.dmem (ea p k s a) n.bytes v.toInt`.
+
+**Effect equations.** Under `Effects.All` (so in the `Eventually` lemmas) Kraken's access checks
+pass straight through. A client whose predicate on effect trees tells a permission fault from a
+successful step (a weakest precondition with a fault branch for `require_read_access span` and
+`require_write_access span`) needs the checks kept. Every lemma `X` of the table has an equation
+`X_interp`, from which `X` is derived, for any `Labels` and `SymbolResolver` instances (an
+executable's `labels` and `resolver`), any span `q` and any continuations `next`, `jmp`:
+
+```lean
+-- addsdMem_interp (hm : Mem.loadInt s.dmem (eaAt q s a) 8 = some i) :
+Directive.interp (sseI (.addsd (.xmm d) (.mem a))) s q next jmp =
+  .require_exec_access q fun _ =>
+    Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
+      next { s with zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
+        (X86Float.F64.add (lane s.zmms d 64) (BitVec.ofInt 64 i))) }
+```
+
+A register form is `.require_exec_access q fun _ => next {…}`; a store has
+`.require_write_access` and `next { s with dmem := Mem.storeInt s.dmem (eaAt q s a) n.bytes … }`.
+These assume the operand's bytes are mapped (`hm`). Each memory form also has `X_interp_raw`,
+which assumes nothing about memory and from which `X_interp` is derived: the access check comes
+first, as in Kraken, and the lookup after it, `loadCont s (eaAt q s a) w (fun v s' => next …)`
+or `storeCont s (eaAt q s a) w v next`. `loadCont`/`storeCont` are the value or store when the
+bytes are mapped (`loadCont_of`, `storeCont_of`) and `nonmem_load`/`nonmem_store` otherwise, so
+a client proves that a refused access faults without knowing whether the bytes are mapped
+(`load_raw`, `store_raw` for `MachineData.load`/`store`).
+`eaAt q s a` is the operand's linear address in a directive spanning `q` (`ea p k s a` is
+`eaAt` at index `k` of `p`); `eaAt_baseDisp` evaluates `d(%r)`. `step_instr` gives
+`Executable.step p.toExecutable ⟨s, addrOf k⟩ ret` at an instruction `i` as its
+`Directive.interp` over `[addrOf k, addrOf (k + 1))`, continuing at `addrOf (k + 1)`.
+`step_instr_withResolver R` does the same for the linked executable
+`p.toExecutable.withResolver R` (the layout unchanged), interpreting with `R`, so that a
+relocated memory operand has its linked address and span.
+
+**Spans.** `Kraken.require_access acc addr n ok` is the check Kraken makes for an `n`-byte access
+at `addr`, loads and stores alike. When `addr.toNat + n ≤ 2^64` it is one check of the span
+`[addr, addr + n)` (`require_access_of_le`); when the span crosses 2^64 it is two checks, of
+`[addr, 2^64)` and then of `[0, addr + n - 2^64)` (`require_access_of_lt`). The equations keep
+`require_access` as Kraken produces it; these two lemmas turn it into the constructors.
+
+| Form | Register source | Memory source |
+|---|---|---|
+| `adds*`, `subs*`, `muls*`, `divs*`, `sqrts*` (`ss`, `sd`) | `addss`, …, `sqrtsd` | `addssMem`, …, `sqrtsdMem` |
+| `cvtss2sd`, `cvtsd2ss` | `cvtss2sd`, `cvtsd2ss` | `cvtss2sdMem`, `cvtsd2ssMem` |
+| `ucomiss`, `ucomisd` (flags from `cmpRflags`) | `ucomiss`, `ucomisd` | `ucomissMem`, `ucomisdMem` |
+| `cvtsi2ss`/`cvtsi2sd`, 32- (`l`) and 64-bit (`q`) source | `cvtsi2ssl`, `cvtsi2ssq`, `cvtsi2sdl`, `cvtsi2sdq` | `…Mem` of each |
+| `cvttss2si`/`cvttsd2si`, 32- (`l`) and 64-bit (`q`) destination | `cvttss2sil`, …, `cvttsd2siq` | `…Mem` of each |
+| `movss`, `movsd` | `movss`, `movsd` (register to register) | `movssLoad`, `movsdLoad`, `movssStore`, `movsdStore` |
+| `movd`/`movq` into `%xmm` (`movIn n`, `n = W32`, `W64`) | `movIn` | `movInMem` |
+| `movd`/`movq` out of `%xmm` (`movOut n`) | `movOut32`, `movOut64` | `movOutMem` |
+| `movq` between `%xmm` registers (bits 127:64 cleared) | `movqXmm` | |
+| `xorps` | `xorps`, `xorpsSelf` (`xorps %xmm{r}, %xmm{r}`: bits 127:0 cleared) | |
+
+The generic forms `scalar`, `scalarNM` (an `n`-bit source and `m`-bit result, as for the
+float/double conversions) and `scalarMem`, and `movScalar`, `movScalarLoad`, `movScalarStore`,
+take the operation and a proof `ho` that Kraken's interpretation of it is `sseScalar`/
+`movScalar` (by `fun _ _ _ => rfl`), so `mins*`/`maxs*` are covered too. Every form but
+`ucomis*` leaves the flags unchanged.
+
+**Linked runs.** The rules above step `p.toExecutable`. A linked run (`LRuns`) steps
+`p.toExecutable.withResolver R`, whose symbol values are `R`'s, so a relocated memory operand
+may be elsewhere: there it is at `eaL R p k s a` (`eaAt` with `p`'s labels, `R`, and the
+directive's span), not at the unlinked `ea p k s a`; for `d(%r)` both are `%r + d`
+(`eaL_baseDisp`). Every form `X` of the table has `X_linked R`, the same rule on
+`step1 (p.toExecutable.withResolver R)` with its memory premise at `eaL R p k s a`. Each is its
+effect equation through one adapter, `linked` (no data access), `linkedRead` or `linkedWrite`,
+which a client can use for its own forms.
+
+Example (`tests/SseStepUse.lean`, a hand-written sequence with spilled inputs): `movsd
+8(%rsp), %xmm0; addsd 16(%rsp), %xmm0; cvttsd2si %xmm0, %rax` steps with `movsdLoad`,
+`addsdMem` and `cvttsd2siq` (each memory hypothesis by `rw [ea_baseDisp]`), and the final `%rax`
+and `%xmm0` lane are read with `get64_set64_self`, `lane_set512_legacyLow` and
+`lane_set512_replaceLow`. `addsd_wp` steps the `addsd` through its effects instead
+(`step_instr`, `addsdMem_interp`, `eaAt_baseDisp`, `require_access_of_le`) for a weakest
+precondition with a fault branch. Both it and `addsd_denied` assume `hfit`,
+`(%rsp + 16).toNat + 8 ≤ 2^64`: the read's span does not cross 2^64, so it is one check
+(`require_access_of_le`; without `hfit` it would be the two of `require_access_of_lt`). Besides
+execute permission on the instruction's own span (an explicit hypothesis, `hx`), the only read
+check is then of `[%rsp + 16, %rsp + 24)`. `addsd_denied` shows the refused read faulting
+without a `Mem.loadInt` hypothesis (`addsdMem_interp_raw`).
 
 ## JSON
 
