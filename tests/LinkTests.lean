@@ -530,3 +530,8 @@ def callTo (t : ConstExpr) : Item := ins (.call (.rel (.sub t .after_current_ins
 #guard (kindsRel .nonPic (directForms "e") [ext]).length == 13
 #guard kindsCM .nonPic [⟨.text, [leaRip "e"]⟩, ⟨.rodata, [Item.symAbs 8 "e" 0]⟩] [ext] ==
   [.preemptibleDirect "e", .preemptibleDirect "e"]
+-- Comments carry no references: they neither force nor cancel a copy.
+#guard kindsCC [⟨.text, [Item.comment "c", leaRip "e", Item.comment "d"]⟩,
+    ⟨.data, [Item.comment "x", Item.symPcRel32 "e" 0]⟩] [ext] == []
+#guard kindsCC [⟨.text, [Item.comment "c"]⟩, ⟨.data, [Item.symPcRel32 "e" 0]⟩] [ext] ==
+  [.preemptibleDirect "e"]

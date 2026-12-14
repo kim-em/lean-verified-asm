@@ -74,18 +74,19 @@ def dropCommentLines (s : String) : String :=
 def allFeatures : FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2]
 
 /-- The targets the golden corpus uses: each code model, with and without `--cet` and
-`--stack-protector`. -/
+`--stack-protector`, and `nonPic` with `--assume-copy-relocs`. -/
 def grid (features : FeatureSet := allFeatures) : List Target := Id.run do
   let mut out := []
   for cm in [CodeModel.nonPic, .pie, .pic] do
     for cet in [false, true] do
       for sp in [false, true] do
         out := out ++ [{ codeModel := cm, cet, stackProtector := sp, features }]
-  return out
+  return out ++ [{ codeModel := .nonPic, assumeCopyRelocs := true, features }]
 
 def describeTarget (t : Target) : String :=
   s!"{repr t.codeModel}{if t.cet then " --cet" else ""}\
-    {if t.stackProtector then " --stack-protector" else ""}"
+    {if t.stackProtector then " --stack-protector" else ""}\
+    {if t.assumeCopyRelocs then " --assume-copy-relocs" else ""}"
 
 /-- An object or its refusal, for comparison. -/
 def objText {ε} [ToString ε] : Except ε ByteArray → String

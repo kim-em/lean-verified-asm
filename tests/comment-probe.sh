@@ -6,7 +6,8 @@
 # golden corpus's generators (scripts/golden.sh's list, which leaves out the calls harness), with a comment inserted before every item and at the end of every section
 # entry, must be
 #   * accepted exactly when the original is, with the same errors (positions mapped back), for
-#     its own target and for every code model with and without --cet and --stack-protector;
+#     its own target and for every code model with and without --cet and --stack-protector,
+#     and non-PIC with --assume-copy-relocs;
 #   * printed the same apart from the comment lines, and written by --emit=obj to the same bytes,
 #     plain and with --peephole (checked in Lean, by `comment-probe` and the generators under
 #     LXA_COMMENT_PROBE);
