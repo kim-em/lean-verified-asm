@@ -36,10 +36,22 @@
    `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
    the process with `SIGXFSZ`; that is not tested.)
 
+Two reduced modes, for a machine that is not x86-64 (the AArch64 CI job; PLAN.md, milestone 13):
+- `--no-native`: the schema and the decoder only. Steps 1, 3 (schema) and 4, and in 2 and 3 the
+  CLI's exit codes, stderr, refusal to write on failure, and the determinism of its source and of
+  its direct object (and `--decls-at-use`'s exit code); nothing that runs `as`, `objdump`,
+  `readelf`, `objcopy` or `gcc`, or executes a program.
+- `--no-exec`: everything but linking and running (`run`): the `as` text path, the comparison of
+  the direct object with `as`'s, and the `lines`/`ibt`/`shstk`/`rodata` checks, with x86-64
+  binutils (`as`, `objdump`, `readelf`, `objcopy`) first on PATH, e.g. Ubuntu's
+  `binutils-x86-64-linux-gnu` through symbolic links with the native names.
+Either prints how many checks it left out.
+
 Numbers are read exactly (`decimal.Decimal`, not binary floats), and the schema's `integer`
 accepts an integral decimal (`3.0`, `30e-1`) as the Lean decoder does.
 
-Usage: tests/json/run.py  (from anywhere; needs `lake build lean-verified-asm json-gen` first)
+Usage: tests/json/run.py [--no-native | --no-exec]
+  (from anywhere; needs `lake build lean-verified-asm json-gen` first)
 """
 import decimal, json, os, re, resource, signal, subprocess, sys, tempfile
 
@@ -55,6 +67,14 @@ GEN = os.path.join(ROOT, ".lake", "build", "bin", "json-gen")
 TARGET = "--target=x86_64"
 COMPARE = os.path.join(ROOT, "tests", "elf", "compare.py")
 STATS = os.environ.get("LXA_STATS")
+# The mode (see above): "full", "no-native" or "no-exec".
+MODE = "full"
+# How many checks the mode left out, by kind.
+skipped = {}
+
+
+def skip(kind):
+    skipped[kind] = skipped.get(kind, 0) + 1
 
 failures = []
 
@@ -332,6 +352,8 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
     r2 = run(cli([path, "-o", out2] + flags))
     if r2.returncode != 0 or open(out, "rb").read() != open(out2, "rb").read():
         return fail(f"{name}: a second run gave different output")
+    if MODE == "no-native":
+        return decoder_only(name, path, out, flags)
     obj = out[:-2] + ".o"
     a = run(["as", "--fatal-warnings", "-o", obj, out])
     if a.returncode != 0:
@@ -383,7 +405,9 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
             err = check_rodata(tmp, o, case["rodata"])
             if err:
                 fail(f"{name}: {os.path.basename(o)}: {err}")
-        if "run" in case:
+        if "run" in case and MODE == "no-exec":
+            skip("link and run")
+        elif "run" in case:
             exe = o + ".exe"
             l = run(["gcc"] + case["run"].get("link", []) + ["-o", exe, o])
             if l.returncode != 0:
@@ -397,6 +421,28 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
             if x.returncode != 0 or x.stdout != case["run"]["stdout"]:
                 fail(f"{name}: {os.path.basename(o)} ran with exit {x.returncode}, "
                      f"stdout {x.stdout!r}")
+
+
+def decoder_only(name, path, out, flags):
+    """`--no-native`'s part of `assemble_and_compare`, after the source's determinism: the
+    `--decls-at-use` source is written (exit 0), and the direct object twice, byte for byte the
+    same. Counts what it leaves out."""
+    du = "--decls-at-use" in flags
+    obj_flags = [f for f in flags if f != "--decls-at-use"]
+    if not du:
+        r3 = run(cli([path, "-o", out[:-2] + ".du.s", "--decls-at-use"] + flags))
+        if r3.returncode != 0:
+            return fail(f"{name}: --decls-at-use: exit {r3.returncode}: {r3.stderr.strip()[:300]}")
+    direct = out[:-2] + ".lxa.o"
+    d1 = run(cli([path, "-o", direct, "--emit=obj"] + obj_flags))
+    d2 = run(cli([path, "-o", direct + ".again", "--emit=obj"] + obj_flags))
+    if d1.returncode != 0:
+        return fail(f"{name}: --emit=obj: exit {d1.returncode}: {d1.stderr.strip()[:300]}")
+    if d2.returncode != 0 or open(direct, "rb").read() != open(direct + ".again", "rb").read():
+        return fail(f"{name}: --emit=obj: a second run gave a different object")
+    if not open(direct, "rb").read().startswith(b"\x7fELF"):
+        return fail(f"{name}: --emit=obj: not an ELF file")
+    skip("as and the object comparison")
 
 
 def write_failures(tmp):
@@ -422,6 +468,14 @@ def write_failures(tmp):
 
 
 def main():
+    global MODE
+    args = sys.argv[1:]
+    if args not in ([], ["--no-native"], ["--no-exec"]):
+        print("usage: tests/json/run.py [--no-native | --no-exec]", file=sys.stderr)
+        return 2
+    if args:
+        MODE = args[0][2:]
+        print(f"json: mode {MODE}")
     stderr_selftest()
     # The version-1 converter (scripts/json-v1-to-v2.py) on its own generated cases.
     c = run([sys.executable, os.path.join(ROOT, "scripts", "json-v1-to-v2.py"), "--self-test"])
@@ -468,6 +522,8 @@ def main():
                     else:
                         assemble_and_compare(f'generated {s["name"]}', p, out, s["flags"] + EXTRA, tmp, j)
             print(f"json: {len(cases)} fixture cases, {len(index)} generated programs")
+    for kind, n in sorted(skipped.items()):
+        print(f"json: {MODE}: left out {kind} for {n} program(s)")
     if failures:
         print(f"json: {len(failures)} failure(s)")
         return 1

@@ -34,7 +34,13 @@ tests/frames/run.sh [COUNT] [SEED...]       # frames, CFI and unwinding against 
 tests/blocks/run.sh [quick|full] [SEED...]  # Block.copy/Block.set against memcpy/memset
 tests/builtins/run.sh [COUNT] [ITERS] [SEED...]  # builtins and Select against GCC
 tests/jump-harness.sh [quick|long] [SEED]   # jump tables and the constant pool against GCC
+tests/aarch64/toolchain.sh                  # the AArch64 toolchain (arm64, or cross with LXA_EXEC)
 ```
+
+On a machine that is not x86-64, `tests/cli-smoke.sh --no-native` and `tests/json/run.py
+--no-native` (or `--no-exec`, with x86-64 binutils on PATH) leave out what needs x86-64 tools;
+[`docs/AARCH64-TOOLCHAIN.md`](docs/AARCH64-TOOLCHAIN.md) describes the AArch64 steps of CI and
+`scripts/setup-aarch64-cross.sh`, which installs cross tools and QEMU for running them on x86-64.
 
 The calling convention (the shared classifier `Call.classify` and varargs) is described in
 [`docs/CALLS.md`](docs/CALLS.md), frames in [`docs/FRAMES.md`](docs/FRAMES.md), and the

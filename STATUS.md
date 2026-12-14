@@ -29,14 +29,14 @@
 - 1 (skeleton, CI, CLI stub, Kraken dependency, the indirect-branch `*` fix on the fork)
 - 3 (encoder, decoder, checker and the GNU `as` encoding oracle; completed by scalar SSE, below)
 - 13 (the architecture-neutral core `VerifiedAsm`, the instances `X86Asm` and `AArch64Asm`,
-  `--target` and JSON format version 2, the per-architecture docs), except: 13.9 in progress
-  (the arm job's harness steps, and the local gate's cross-toolchain and QEMU steps); 13.6 not
-  done, deferred to milestone 14 or 17 (see "Milestone 13" below)
+  `--target` and JSON format version 2, the per-architecture docs, the arm job's harness steps
+  and the local gate's cross-toolchain and QEMU steps), except: 13.6 not done, deferred to
+  milestone 14 or 17 (see "Milestone 13" below)
 
 ## Available
 
-- **Milestone 13: the architecture-neutral core** (PLAN.md, milestone 13): done, except 13.9
-  in progress and 13.6 not done (deferred). Steps are those of the milestone-13 plan. The package is split into the core library `VerifiedAsm`, the x86-64
+- **Milestone 13: the architecture-neutral core** (PLAN.md, milestone 13): done, except 13.6
+  not done (deferred). Steps are those of the milestone-13 plan. The package is split into the core library `VerifiedAsm`, the x86-64
   instance `X86Asm` and the AArch64 instance `AArch64Asm`; the CLI and JSON format take a
   target; the docs are split per architecture. The x86-64 tests and proofs pass unchanged in
   meaning: every step was checked against the previous `main` by the statement dump
@@ -137,8 +137,49 @@
     refused with its own message (exit 3), naming `scripts/json-v1-to-v2.py`, which converted
     the fixtures. Schema version 2. `run.py`, `golden.sh`, `cli-smoke.sh` and `comment-probe`
     pass the target. The golden corpus is byte-identical with the converted fixtures.
-  - **13.9 in progress**: the arm job's harness steps and the local gate's cross-toolchain and
-    QEMU steps.
+  - **13.9: the AArch64 harness and local gate** (`docs/AARCH64-TOOLCHAIN.md`):
+    - **The arm job** (`ubuntu-24.04-arm`) gained four steps named `AArch64: …`. They run
+      natively there, and in the local gate on x86-64 with cross tools and QEMU user mode:
+      - `AArch64: CLI exit codes` runs `tests/cli-smoke.sh --no-native`: everything but the
+        two checks that disassemble x86-64 objects.
+      - `AArch64: JSON schema and decoder` runs `tests/json/run.py --no-native`: the schema,
+        the CLI's exit codes and stderr on every case, no output on failure, and deterministic
+        source and objects. Nothing x86-64 is run.
+      - `AArch64: JSON text path with x86-64 binutils` runs `run.py --no-exec`: everything but
+        linking and running, with Ubuntu's `binutils-x86-64-linux-gnu` linked under the native
+        names into `$LXA_X86_BIN`.
+      - `AArch64: toolchain` runs `tests/aarch64/toolchain.sh`. It preprocesses, assembles,
+        links (default, `-pie`, `-static`) and runs the hand-written `tests/aarch64/toolchain.S`,
+        and checks the relocations, the AAELF64 mapping symbols, the disassembly and
+        `lxa_fact`'s unwind rows in the prologue and at its `ret`. Every program it runs is
+        prefixed with `${LXA_EXEC:-}`.
+
+      The job also gained steps that install jsonschema and the x86-64 binutils. Its layering
+      check came with 13.7.
+    - **`scripts/setup-aarch64-cross.sh DIR`** installs, for x86-64 Linux and without root:
+      - the Arm GNU Toolchain 15.2.Rel1, x86_64-hosted, for `aarch64-none-linux-gnu` (GCC
+        15.2.1, binutils 2.45.1, glibc 2.42 sysroot);
+      - QEMU 11.1.4 `aarch64-linux-user`, built from source with `--disable-download`.
+
+      Each download is pinned by sha256 and checked against what its site publishes: Arm's
+      `.sha256asc`; QEMU's `.sig`, against the release key the QEMU download page names (QEMU
+      publishes no checksum file); GitHub's digest for ninja; PyPI's digests for setuptools
+      and wheel, which QEMU's configure needs. The script writes wrappers under the native
+      names (`DIR/wrap`) and the `aarch64-linux-gnu-*` names (`DIR/bin`), and `DIR/env.sh`
+      (`SYSROOT`, `LXA_EXEC`). A rerun reuses a component only when the pins recorded in it
+      (`.lxa-pins`) are the script's and its executable is present; it refuses any other
+      installation. It refuses a DIR containing whitespace, and a host Python older than 3.10
+      when it has to make the configure Python. It was run on the development box into
+      `lxa-scratch/aarch64-cross`; the box had glib 2.82 but no ninja, which the script's
+      ninja step supplied.
+    - **The local gate** has a separate `localci-arm.sh`, outside the repository. It runs only
+      the arm job's `AArch64: …` steps, with the cross wrappers first on PATH and
+      `LXA_EXEC="qemu-aarch64 -L $SYSROOT"`. It skips the Lean-neutral steps, which
+      `localci.sh` ran natively on the same commit; it checks this against that script's log.
+      `localci.sh` refuses `LXA_JOB=arm`. The hosted arm job remains authoritative.
+    - **Not checked locally:** the runner's own tools. The arm runner has Ubuntu 24.04's GCC
+      13, binutils 2.42 and glibc 2.39, and binutils 2.42 for the x86-64 text path; the local
+      gate uses GCC 15.2 and binutils 2.45.1 cross, and x86-64 binutils 2.46.
   - **13.10: docs and status.** `docs/ASM.md` is split into the shared `docs/ASM.md` (the
     program model, code and link models, object output, the JSON format, the CLI and its exit
     codes), `docs/ASM-x86_64.md` (everything x86-64's) and a stub `docs/ASM-aarch64.md` (what
@@ -1166,8 +1207,9 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 
 Done for AArch64: the three feasibility theorems and the Kraken groundwork (milestone 14,
 in progress: `AArch64Asm/Feasibility/`, `docs/KRAKEN.md`); the generic ELF writer, exercised
-on an AArch64 object (13.5); the arm CI job's architecture-neutral steps (13.1b; the harness
-steps are 13.9).
+on an AArch64 object (13.5); the arm CI job's architecture-neutral steps (13.1b), and its
+`AArch64: …` steps with the cross-toolchain and QEMU local gate (13.9,
+`docs/AARCH64-TOOLCHAIN.md`).
 
 ## Waiting on
 
