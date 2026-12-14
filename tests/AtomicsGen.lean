@@ -225,7 +225,7 @@ def fnSym (n : String) : Symbol :=
 
 def program (fs : List Fn) : X86Asm.Program :=
   { sections := [⟨.text, fs.flatMap fun f =>
-      [Item.align 4, Item.label f.name] ++ f.body ++ [Item.label s!".Lend_{f.name}"]⟩],
+      [Item.align 4 .explicit, Item.label f.name] ++ f.body ++ [Item.label s!".Lend_{f.name}"]⟩],
     symbols := fs.map (fnSym ·.name) ++ libSymbols }
 
 def checkAll (p : X86Asm.Program) : List String := Id.run do

@@ -360,7 +360,7 @@ def ret : Item := Item.instr (A := x86_64) (.regular .W64 .W64 .ret false)
 /-- The functions `blk{i}` of a chunk as one program. -/
 def program (cs : List (Case × Nat)) : X86Asm.Program :=
   let body := cs.flatMap fun (c, i) =>
-    [Item.align 4, Item.label s!"blk{i}"] ++ c.fragment.items ++ [ret, Item.label s!".Lend_blk{i}"]
+    [Item.align 4 .explicit, Item.label s!"blk{i}"] ++ c.fragment.items ++ [ret, Item.label s!".Lend_blk{i}"]
   { sections := [⟨.text, body⟩], symbols := cs.map fun (_, i) => fnSym s!"blk{i}" }
 
 def mask (rs : List Reg64) : Nat := rs.foldl (fun m r => m ||| (1 <<< regIdx r)) 0

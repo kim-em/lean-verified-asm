@@ -169,7 +169,7 @@ def entriesFrom (p : Pool) (n : Nat) : List FloatConst → Nat → List Item
 
 /-- The pool section for constants of `n` bytes: the alignment, then the entries. -/
 def sectionItems (p : Pool) (n : Nat) : List Item :=
-  .align (FloatConst.log2AlignFor n) :: p.entriesFrom n p.consts 0
+  .align (FloatConst.log2AlignFor n) .explicit :: p.entriesFrom n p.consts 0
 
 /-- **The emitted pool**: `.rodata.cst4` with the `float`s and `.rodata.cst8` with the
 `double`s (a section is omitted when it has no constants). -/

@@ -384,7 +384,7 @@ def refusalTests : T Unit := do
   -- Codex round 3: an alias followed by alignment that emits nothing (`.Lalias` is at offset
   -- 8, so an 8-byte alignment adds no padding).
   expect "an alias across an alignment: the program is refused" (refused (fns
-    (kr ⸨prog| movzbl .Lalias(%rip), %eax; ret; .Lalias: ⸩ ++ [Item.align 3]) g))
+    (kr ⸨prog| movzbl .Lalias(%rip), %eax; ret; .Lalias: ⸩ ++ [Item.align 3 .explicit]) g))
   -- Codex round 3: an alias at the end of a `.text` fragment, another executable section in
   -- between, `g` in the next `.text` fragment.
   let extra : SectionName := .custom ".text.extra" { exec := true }
@@ -419,7 +419,7 @@ def refusalTests : T Unit := do
   -- Codex (PR #20 round 4): `%gs:x@dtpoff` is a module offset, not a thread-pointer offset.
   let dtp :=
     let base := fns (kr ⸨prog| movq %rbx, %rbx; movl %gs:x@dtpoff, %eax; ret ⸩) g
-    let tdata : Section := ⟨.tdata, [Item.align 3, .kraken (.label "x"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
+    let tdata : Section := ⟨.tdata, [Item.align 3 .explicit, .kraken (.label "x"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
     let xs : Symbol := { name := "x", binding := .local, type := .tlsObject, definition := some (.atLabel (.bytes 8) 3) }
     ({ base with sections := base.sections ++ [tdata], symbols := base.symbols ++ [xs] } : X86Asm.Program)
   expect "a %gs:x@dtpoff operand: the program is refused"

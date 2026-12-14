@@ -34,7 +34,9 @@ in between (absorbed by its padding, or moving the target to the next boundary:
 relaxable branch, plus one). Other branches to labels are near;
 a `jmp` to a constant displacement `k` is short exactly when `-128 ≤ k < 128` (the printer's
 choice), `call` near and `jrcxz` short. Alignment pads with the printer's no-op fill in code
-sections (`codePad`) and with zeros elsewhere.
+sections (`codePad`) and with zeros elsewhere; an alignment with the assembler's fill
+(`AlignFill.assembler`) pads code with GNU `as` 2.46's own fill (`asCodeFill`, which depends on
+whether data or an instruction came last in the section) and has the same size.
 
 **Layout-sensitive references are refused.** In rare layouts the fixed point differs from
 `as`'s (both valid: every displacement fits). Labels name the same items either way, but a
@@ -47,7 +49,7 @@ encoder writes, `loweredMem`: narrowed to signed 32 bits at a 32-bit address siz
 `. - k .. .` for a PC-relative `label + k - .`, and also `label .. .` when `label` is in the
 word's section (the value is then a number, whatever `k`); and `a .. b` for a label difference
 in a data word. A span is stable when, closed at both ends, it meets no relaxable branch and no
-alignment item other than `Item.align 0` after the section's first relaxable branch, even an
+alignment item other than `Item.align 0 _` (either fill) after the section's first relaxable branch, even an
 empty one at either end (`unstableItems`, `stableSpan`). Instructions `as` encodes with another
 length than the encoder are refused outright (`asLengthDiffers`: the encoder's displacement
 field against a model of `as`'s, checked against `as` by `tests/elf/dispsweep.sh`). A program
@@ -132,6 +134,44 @@ def codePad (off k : Nat) : List UInt8 :=
   -- Built in time linear in the padding.
   (if b1 then [0x90] else []) ++ (if b2 then [0x66, 0x90] else []) ++
     (List.replicate n [0x0f, 0x1f, 0x40, 0x00]).flatten
+
+/-- The `n`-byte no-op GNU `as` 2.46 pads code with, for `1 ≤ n ≤ 11`: the SDM's multi-byte
+`nop` forms (`90`, `66 90`, `0f 1f 00`, … `66 0f 1f 84 00 00 00 00 00`), then `66 2e 0f 1f 84
+00 00 00 00 00` and `66 66 2e 0f 1f 84 00 00 00 00 00` (operand-size and `%cs` prefixes on the
+8-byte form); empty otherwise. -/
+def asNop : Nat → List UInt8
+  | 1 => [0x90]
+  | 2 => [0x66, 0x90]
+  | 3 => [0x0f, 0x1f, 0x00]
+  | 4 => [0x0f, 0x1f, 0x40, 0x00]
+  | 5 => [0x0f, 0x1f, 0x44, 0x00, 0x00]
+  | 6 => [0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00]
+  | 7 => [0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00]
+  | 8 => [0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00]
+  | 9 => [0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00]
+  | 10 => [0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00]
+  | 11 => [0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00]
+  | _ => []
+
+/-- `n` bytes of no-ops as GNU `as` 2.46 writes them: the `n % 11`-byte no-op first, then
+`n / 11` 11-byte ones. -/
+def asNops (n : Nat) : List UInt8 :=
+  asNop (n % 11) ++ (List.replicate (n / 11) (asNop 11)).flatten
+
+/-- The fill GNU `as` 2.46 chooses for `n` bytes of `.p2align` padding (no fill given) in a code
+section, observed as a black box (`tests/elf/asfill.sh` checks it against `as`: every padding at
+alignments `2 ^ 1` to `2 ^ 9`, so every length up to 511, and 16 sampled paddings at each of
+`2 ^ 10` to `2 ^ 16`, each after an instruction and after data). When the last
+directive before it in the section that emitted anything was data (`.byte`, `.ascii`, `.zero`,
+`.long`, …), not an instruction, the fill starts with a one-byte `nop` (`90`); labels, `.loc`,
+CFI, comments and alignments do not count. The rest, `m` bytes, is `asNops m` when `m ≤ 87`, else a
+`jmp` over the rest followed by its no-ops: `eb` with an 8-bit displacement when it fits (`m ≤
+129`), otherwise `e9` with a 32-bit one. -/
+def asCodeFill (n : Nat) (afterData : Bool) : List UInt8 :=
+  let (pre, m) := if afterData && n > 0 then ([0x90], n - 1) else ([], n)
+  pre ++ if m ≤ 87 then asNops m
+    else if m ≤ 129 then [0xeb, UInt8.ofNat (m - 2)] ++ asNops (m - 2)
+    else [0xe9] ++ Encode.leBytes 4 (m - 5) ++ asNops (m - 5)
 
 /-- The padding of `.p2align k` at offset `off`. -/
 def padding (off k : Nat) : Nat := (2 ^ k - off % 2 ^ k) % 2 ^ k
@@ -342,7 +382,7 @@ def shape (a : Asm) (si : Nat) (it : Item) : Except String Shape := do
   | .kraken (.byteArray b) => return .fixed b.size
   | .kraken (.word n _) => return .fixed n
   | .zero n => return .fixed n
-  | .align k => return .align k
+  | .align k _ => return .align k
 
 /-- The item offsets of a section (one more than items: the last is the section's size), with
 the relaxable branches in `near` taking the near form. -/
@@ -511,7 +551,7 @@ def refSpans : Item → Nat → Nat → Bool → List Span
 
 /-- Per section: the items whose start or size may differ from `as`'s layout, as
 `(start, end, alignment?)` in this layout, in order: the relaxable branches, and every
-alignment item after the first of them except `Item.align 0`, which never adds bytes. Every item before a section's first relaxable branch
+alignment item after the first of them except `Item.align 0 _` (either fill), which never adds bytes. Every item before a section's first relaxable branch
 is where `as` puts it, and so are the bytes between two places with none of these items in
 between. -/
 def unstableItems (sh : Array Shape) (offs : Array Nat) : Array (Nat × Nat × Bool) := Id.run do
@@ -625,6 +665,9 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
   let mut rows : Array (Nat × Row) := #[]
   let mut locs : Array (Nat × Nat × Nat) := #[]
   let mut fdes : Array Fde := #[]
+  -- Per section: whether the last item that emitted anything was data, not an instruction
+  -- (`asCodeFill`).
+  let mut afterData : Array Bool := a.secs.map fun _ => false
   for (s, ei) in p.sections.zipIdx do
     let (si, start) := a.entries[ei]!
     let (shapes, near, offs) := lay[si]!
@@ -633,9 +676,17 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
     let mut buf := data[si]!
     let mut align := aligns[si]!
     let mut fde : Option (Nat × List (Nat × CfiDirective) × Option Nat) := none
+    let mut ad := afterData[si]!
     for (it, j) in s.items.zipIdx do
       let k := start + j
       let o := offs[k]!
+      -- Only items the printer writes a directive for count (empty data prints nothing).
+      match it with
+      | .kraken (.instr _) => ad := false
+      | .kraken (.byteArray b) => if b.size > 0 then ad := true
+      | .kraken (.word ..) => ad := true
+      | .zero n => if n > 0 then ad := true
+      | _ => pure ()
       match it with
       | .kraken (.instr i) =>
         -- The pending `.loc`s become rows at this instruction.
@@ -698,13 +749,18 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
           | none => throw s!"unsupported data word {X86.printWord n e}"
         | none => throw s!"unsupported data word {X86.printWord n e}"
       | .zero n => if !nobits then buf := buf.pushN n
-      | .align kk =>
+      | .align kk fill =>
         align := max align (2 ^ kk)
-        -- `.p2align 0` (printed in data sections; nothing in code) starts no fragment in `as`.
+        -- `.p2align 0` (printed in data sections, and in code with the assembler's fill; nothing
+        -- in code otherwise) starts no fragment in `as`.
         if kk ≥ 1 then
           if let some (st, ops, none) := fde then fde := some (st, ops, some ops.length)
         if !nobits then
-          if code then buf := buf.pushList (codePad o kk)
+          if code then
+            -- `ad` is the state before this item (an alignment does not change it).
+            buf := buf.pushList (match fill with
+              | .explicit => codePad o kk
+              | .assembler => asCodeFill (padding o kk) ad)
           else buf := buf.pushN (padding o kk)
       -- `as` ignores a `.loc` at line 0 (no row, no state change).
       | .loc f l c => if l != 0 then locs := locs.push (f, l, c)
@@ -724,6 +780,7 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
         | none => throw "a CFI directive outside .cfi_startproc/.cfi_endproc"
     if fde.isSome then throw "a .cfi_startproc without .cfi_endproc"
     data := data.set! si buf
+    afterData := afterData.set! si ad
     aligns := aligns.set! si align
   let sizes := lay.map fun (_, _, o) => o.back!
   return { data, sizes, aligns, pending, labelOff, rows, fdes }

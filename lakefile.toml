@@ -211,6 +211,11 @@ name = "disp-sweep"
 root = "DispSweep"
 srcDir = "tests"
 
+[[lean_exe]]
+name = "asfill-sweep"
+root = "AsFillSweep"
+srcDir = "tests"
+
 # Comments change nothing (tests/comment-probe.sh): the probe, used by the harness generators
 # under LXA_COMMENT_PROBE, and its driver for the JSON corpus.
 [[lean_lib]]

@@ -31,6 +31,42 @@
 
 ## Available
 
+- **Printing options for byte-exact comparison with compiler output** (branch `printopts-40`,
+  issue kim-em/lean-verified-asm#40; `docs/ASM.md`, "Printing" and "Alignment with the
+  assembler's fill"):
+  - **Declarations at first use:** `PrintOptions.declsAtUse` (`Interface.print c opts`,
+    `emit`/`emitJson`'s `opts`, the CLI's `--decls-at-use`) prints each symbol's
+    `.globl`/`.weak`/`.local`, visibility and `.type` immediately before the first item that
+    mentions it, so `as` creates the symbols closer to where a compiler's output does (section
+    symbols, untyped locals and `_GLOBAL_OFFSET_TABLE_` among the program's symbols, though
+    the indices are not guaranteed to match; see below); the rest follow the
+    sections; `.size`/`.comm` stay at the end. The default output is unchanged. Every symbol's
+    attributes, the sections and the relocations are the same: `tests/json/run.py` compares
+    (`compare.py`) the object of every fixture and generated program printed with and without
+    it, and the data oracle checks its `u-…` programs (fixtures and a quarter of the random
+    programs, with the option) and `a…` programs against the same model. The direct object
+    has the object writer's own symbol order; `--decls-at-use --emit=obj` is refused (exit 1). Besides the symbol
+    table, with `.loc` and sized functions it may reorder `.debug_info`'s subprogram records
+    (which `compare.py` does not compare); it brings the order closer to a compiler's, without
+    guaranteeing the same indices (GCC writes no `.globl` for an import used only through
+    `@GOTPCREL`, so `_GLOBAL_OFFSET_TABLE_` comes first there).
+  - **Alignment with the assembler's fill:** `Item.align k .assembler` (`AlignFill`;
+    `Item.align k .explicit` is the old item, and the argument has no default, so that every
+    old `.align k`, constructed or matched, is a compile error; see "Notes for consumers"), printed
+    `.p2align k` with no fill in every section; JSON `{"alignAssemblerFill": k}` (codec,
+    schema, round-trip theorem, fixtures `valid/align_fill.json`, `invalid/align_fill_negative.json`,
+    json-gen's `align-fill`). Same size as the explicit form, so the layout, checker, landing
+    pads and peephole pass treat it alike. The object writer emits GNU `as` 2.46's fill
+    (`X86Asm.Elf.asCodeFill`), characterised as a black box: the 1- to 11-byte no-ops (the
+    SDM's nine, then `66 2e 0f 1f 84 …` and `66 66 2e 0f 1f 84 …`), `m mod 11` bytes first and
+    then 11-byte ones, a leading `90` when data rather than an instruction was emitted last in
+    the section, and above 87 bytes a `jmp` over the rest (`eb` up to 129, else `e9`). 2.41
+    differs above 11 bytes (11-byte no-ops first), so the binutils-dependent tests of these
+    paddings check bytes only with 2.46: `tests/elf/asfill.sh` (new CI step; every padding
+    below 512 at every alignment to `2^9`, a sample to `2^16 - 1`, after instructions, data
+    and neutral items: 2338 code sections byte-identical to 2.46's; sizes only with 2.41), the
+    data oracle's `a…` programs (skipped with an older `as`), and the CLI fixtures (paddings of
+    at most 11 bytes, the same in both). No maximum skip.
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,
@@ -1085,6 +1121,17 @@ Notes for consumers:
 
 ## Notes for consumers
 
+- **`Item.align` takes the fill (issue #40, breaking).** `VerifiedAsm.Item.align` is now
+  `align (log2 : Nat) (fill : AlignFill)`, with no default for `fill`. Write `Item.align k
+  .explicit` for the old item (the printer's no-op fill in code, zeros elsewhere) and
+  `Item.align k .assembler` for `.p2align k` with the assembler's fill. In patterns, write
+  `.align k _` (or `.align ..`) where both fills mean the same, as they do for layout. The
+  argument deliberately has no default: Lean fills a default argument into a pattern, so with
+  one, an old `| .align k => …` would still compile and match only the explicit form, and
+  under a wildcard would silently send `.assembler` items elsewhere. Without it, every old
+  construction and pattern is a compile error. A new constructor would have had the same
+  silent wildcard problem. JSON is unaffected: `{"align": k}` is the explicit form,
+  `{"alignAssemblerFill": k}` the new one.
 - **Float library renamed.** This repository gets the float library through Kraken, now as Lake
   package `hardwarefloat` from `https://github.com/kim-em/lean-hardware-float` at `c4fd9b38c`
   (was `x86float` from `kim-em/lean-x86-float`). A consumer that also requires it directly

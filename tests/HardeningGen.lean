@@ -67,7 +67,7 @@ def fnSym (n : String) : Symbol :=
 def function (t : Target) (cfg : FrameConfig) (name : String) (body : Fragment) :
     Except String (List Item) := do
   let items ← Frame.functionWith (t.frame cfg) name body t.fnOptions
-  return [Item.align 4] ++ items ++ [Item.kraken (.label s!".Lend_{name}")]
+  return [Item.align 4 .explicit] ++ items ++ [Item.kraken (.label s!".Lend_{name}")]
 
 /-! ## The CET program -/
 
@@ -148,7 +148,7 @@ def switchFns (t : Target) :
 
 /-- `h_bad`: `endbr64; pushq %rdi; ret` (returns to `%rdi`: not shadow-stack compatible). -/
 def badItems : List Item :=
-  [Item.align 4] ++ (⸨prog|
+  [Item.align 4 .explicit] ++ (⸨prog|
     h_bad:
       endbr64
       pushq %rdi
