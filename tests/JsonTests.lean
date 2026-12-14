@@ -197,7 +197,10 @@ def coverage (is : List Instr) : X86Asm.Program where
     { name := .text, items := [Item.align 4, .label "f", .loc 1 3 7, .cfi .startproc,
         .cfi (.defCfa 7 8), .cfi (.defCfaRegister 6), .cfi (.defCfaOffset (-16)),
         .cfi (.offset 3 (-24)), .cfi (.restore 3), .cfi .rememberState, .cfi .restoreState] ++
-        is.map Item.instr ++ [.cfi .endproc, .label ".Lend"] },
+        is.map Item.instr ++
+        -- After the instructions, so that the earlier items keep their positions.
+        [.cfi (.adjustCfaOffset (-8)), .cfi (.relOffset 12 8), .comment "a comment: é \"q\" \\",
+         .comment "", .comment "not\nchecked here\x00", .cfi .endproc, .label ".Lend"] },
     { name := .custom "my sec" { write := true, exec := true }, items := [Item.zero 0, Item.align 0] },
     { name := .rodata, items := [.label "data", Item.bytes ⟨#[0, 1, 127, 128, 255]⟩,
         .kraken (.word 8 (.add (.label "f") (.int64 (-1)))),

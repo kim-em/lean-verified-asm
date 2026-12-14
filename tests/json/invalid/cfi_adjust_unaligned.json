@@ -1,0 +1,13 @@
+{
+  "format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+  "symbols": [{"name": "f", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lend"}}}}],
+  "sections": [{"name": ".text", "items": [
+    {"label": "f"},
+    {"cfi": {"op": "startproc"}},
+    {"cfi": {"op": "defCfa", "reg": 6, "offset": -16}},
+    {"cfi": {"op": "adjustCfaOffset", "offset": 4}},
+    {"cfi": {"op": "endproc"}},
+    {"instr": {"op": "ret", "size": 64}},
+    {"label": ".Lend"}
+  ]}]
+}
