@@ -18,7 +18,8 @@ It also writes an ELF object for another machine through the core's generic obje
 relocation types and CFI convention, from the AArch64 ELF and DWARF supplements of the Arm ABI),
 laid out by hand since the toy has no assembler, with the mapping symbol `$x` AAELF64 requires
 at the start of its code. `tests/elf/toy.sh` checks it with `readelf`. The writer refuses CFI
-that AArch64's code and data alignment factors cannot encode exactly (`refuses`).
+that the toy's code and data alignment factors cannot encode exactly, procedures too large for
+an FDE, and relocations against sections without a section symbol (`refuses`).
 -/
 
 open VerifiedAsm
@@ -107,10 +108,13 @@ def pads : Program toy :=
 
 open VerifiedAsm.Elf
 
-/-- AArch64 for the object writer (ELF for the Arm 64-bit Architecture: `EM_AARCH64` 183,
-`R_AARCH64_ABS64` 257, `R_AARCH64_ABS32` 258, `R_AARCH64_PREL32` 261; DWARF for the Arm 64-bit
-Architecture: code alignment 4, data alignment `-8`, return address `x30`, and on entry
-`DW_CFA_def_cfa sp, 0`, `sp` being DWARF register 31). -/
+/-- AArch64 for the object writer. From ELF for the Arm 64-bit Architecture (AAELF64):
+`EM_AARCH64` 183, `R_AARCH64_ABS64` 257, `R_AARCH64_ABS32` 258, `R_AARCH64_PREL32` 261. From
+DWARF for the Arm 64-bit Architecture (AADWARF64), which fixes the register numbering and the
+CFA's meaning: `x30` (DWARF register 30) as the return address column, and `sp` (DWARF register
+31) as the CFA on entry, `DW_CFA_def_cfa sp, 0`. The CIE's code and data alignment factors, 4
+and `-8`, are not the ABI's: they are an assembler's choice (the one GNU `as` makes for AArch64:
+A64 instructions are 4 bytes, saved registers 8), which the toy adopts. -/
 def aarch64Elf : ElfArch where
   machine := 183
   debugRelocs := { abs32 := 258, abs64 := 257 }
@@ -202,13 +206,38 @@ def refuses (l : Assembly) (what : String) : Bool :=
   | .error e => (e.splitOn what).length > 1
   | .ok _ => false
 
--- CFI the AArch64 factors cannot encode exactly is refused, not rounded: a save offset not a
+-- CFI the toy's factors cannot encode exactly is refused, not rounded: a save offset not a
 -- multiple of 8 (`-4` would be encoded as `cfa-8`), a negative CFA offset not a multiple of 8,
 -- a directive 5 bytes into the procedure (it would be encoded at 4), and one out of order.
 #guard refuses (withOps [(4, .offset 30 (-4))]) "data alignment factor"
 #guard refuses (withOps [(4, .defCfa 31 (-12))]) "data alignment factor"
 #guard refuses (withOps [(5, .defCfaOffset 16)]) "code alignment factor"
 #guard refuses (withOps [(8, .defCfaOffset 16), (4, .offset 30 (-8))]) "before the previous"
+-- A directive after the procedure's end, and procedures whose size the FDE's 4-byte range
+-- cannot hold (it would be written modulo `2 ^ 32`: `2 ^ 32` as 0) or that end before they start.
+#guard refuses (withOps [(24, .defCfaOffset 16)]) "after the procedure's end"
+#guard refuses { callGLayout with fdes := callGLayout.fdes.map ({ · with stop := 2 ^ 32 }) }
+  "4-byte address range"
+#guard refuses { callGLayout with fdes := callGLayout.fdes.map ({ · with start := 8, stop := 4, ops := [] }) }
+  "ending before it starts"
+#guard (ehFrame aarch64Elf.cfi (callGLayout.fdes.toList.map ({ · with stop := 2 ^ 32 }))).toOption.isNone
+#guard (ehFrame aarch64Elf.cfi (callGLayout.fdes.toList.map ({ · with stop := 2 ^ 32 - 1 }))).toOption.isSome
+
+/-- `callGLayout` with the relocation against `.note.toy` made against the section `s`. -/
+def withNoteTarget (s : String) : Assembly :=
+  { callGLayout with relocs := callGLayout.relocs.map (·.map fun r =>
+      if r.target == .sec ".note.toy" then { r with target := .sec s } else r) }
+
+-- Any section the writer lists before `.symtab` may be the target of a relocation, by its
+-- section symbol, `.note.GNU-stack` included; the `.rela` sections, `.symtab` and `.strtab` are
+-- refused, cleanly.
+#guard (writeObject aarch64Elf callG toyObject.refOf' (withNoteTarget ".note.GNU-stack")).toOption.isSome
+#guard (writeObject aarch64Elf callG toyObject.refOf' (withNoteTarget ".eh_frame")).toOption.isSome
+#guard refuses (withNoteTarget ".symtab") "not one a relocation may target"
+#guard refuses (withNoteTarget ".strtab") "not one a relocation may target"
+#guard refuses (withNoteTarget ".rela.text") "not one a relocation may target"
+#guard refuses (withNoteTarget ".nowhere") "not one a relocation may target"
+
 -- Positive CFA offsets are not factored, and any is accepted.
 #guard (writeObject aarch64Elf callG toyObject.refOf' (withOps [(4, .defCfaOffset 12)])).toOption.isSome
 -- The checker refuses the misaligned save offset too (`callG` has accepted CFI: its only

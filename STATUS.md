@@ -48,8 +48,9 @@
     `as`-compatibility refusals, `assemble`, the relocation kinds and targets
     (`RelocKind.elfType`, PLT32, section-symbol choice), `codePad` and the CET note.
   - **Another machine:** `tests/ToyArch.lean` writes an AArch64 object through `writeObject`
-    alone (`EM_AARCH64`, `R_AARCH64_CALL26`/`ABS64`/`ABS32`/`PREL32`, code alignment 4, data
-    alignment -8, return address `x30`, `DW_CFA_def_cfa sp, 0`), laid out by hand; the CI step
+    alone (`EM_AARCH64`, `R_AARCH64_CALL26`/`ABS64`/`ABS32`/`PREL32`, return address `x30`,
+    `DW_CFA_def_cfa sp, 0`, from the Arm ABI; code alignment 4 and data alignment -8, an
+    assembler's convention, GNU `as`'s, which the toy adopts), laid out by hand; the CI step
     "Generic ELF writer on AArch64" (`tests/elf/toy.sh`, exe `toy-elf`) checks that `readelf -a`
     and `--debug-dump=frames,info,line,aranges` read it without warnings, with those
     relocations and that CIE (2.46 and 2.41), and with `--debug-dump=frames-interp` and `-s`
@@ -57,24 +58,33 @@
     restored, as AArch64 `as` makes them from the same directives) and the mapping symbol
     `$x` at `.text`'s start, supplied by hand through `keepLabels`.
   - **CFI the convention cannot encode is refused:** `VerifiedAsm.Elf.ehFrame`, and so
-    `writeObject`, returns an error, through `VerifiedAsm.Elf.fdeIssue`, for a directive whose
-    distance from its procedure's start is not a multiple of the code alignment factor, one
-    before the directive preceding it, or a factored offset (`.cfi_offset`, negative
-    `def_cfa`/`def_cfa_offset`) that is not a multiple of the data alignment factor, instead
-    of rounding it (`tests/ToyArch.lean` checks each on AArch64); `ehFrameUnchecked` is the
-    raw encoder, for CFI already validated. On x86-64 the checker already requires those
+    `writeObject`, returns an error, through `VerifiedAsm.Elf.fdeIssue`, for a procedure
+    whose size does not fit the FDE's 4-byte address range (from `2 ^ 32` bytes, which was
+    written as 0) or that ends before it starts, a directive whose distance from its
+    procedure's start is not a multiple of the code alignment factor, one before the
+    directive preceding it or after the procedure's end, or a factored offset (`.cfi_offset`,
+    negative `def_cfa`/`def_cfa_offset`) that is not a multiple of the data alignment factor,
+    instead of encoding it wrong (`tests/ToyArch.lean` checks each on AArch64);
+    `ehFrameUnchecked` is the raw encoder, for CFI already validated. On x86-64 the checker already requires those
     offsets to be multiples of 8 and the code alignment factor is 1, so the output for
     programs that pass the checker is unchanged (the golden corpus is byte-identical to
     `7fc52d3`'s). A program that does not pass it is a different matter: a direct
     `Program.encodeObject` call on one with, say, `.cfi_def_cfa_offset -9`, which `main`
-    encoded rounded (as `-8`), is now refused. The toy's `cfiOffsetAlign` is now 8, AArch64's
-    data alignment factor, not 4.
+    encoded as `DW_CFA_def_cfa_offset_sf 2`, that is `-16` (Lean's `Int` division rounds
+    `-9 / -8` to 2; GNU `as` writes `-8`), is now refused. The toy's `cfiOffsetAlign` is now
+    8, the toy's data alignment factor, not 4.
   - **Relocation targets and notes:** the undefined symbols include names only the layout's
     relocations target, after the names items refer to, in relocation order, and a declared
     weak symbol that only a relocation targets is kept; the machine's note sections are
-    indexed at their positions, so a relocation against one gets its section symbol. The toy
-    object checks both with `readelf` (`h`, undeclared; `w`, declared weak; `.note.toy`).
-    Neither changes the output of a program `main` wrote: such relocations used to fail.
+    indexed at their positions, as is `.note.GNU-stack`, so a relocation against one gets
+    its section symbol. A relocation may target any section the writer lists but the `.rela`
+    sections, `.symtab` and `.strtab` (and `.shstrtab`); against those, or a section not in
+    the object, `writeObject` returns an error naming the section. The toy object checks the
+    names and the note with `readelf` (`h`, undeclared; `w`, declared weak; `.note.toy`), and
+    `tests/ToyArch.lean` the section targets. None of this changes the output of a program
+    `main` wrote: such relocations used to fail.
+  - **Both CI jobs** run `tests/elf/toy.sh` (step "Generic ELF writer on AArch64"), the arm
+    job with its native `readelf`, as PLAN.md asks of architecture-neutral tests.
   - **Gaps:** the line program keeps x86-64's choices (minimum instruction length 1 and `as`'s
     opcode choice on x86-64), valid DWARF for AArch64 but not checked against AArch64 `as`;
     `e_flags` is 0 and relocations are the standard `Elf64_Rela` (so not, for instance,
@@ -98,7 +108,7 @@
     auxiliary under its new namespace; 20 gone: `X86Asm.Elf.dataAlign`, now a
     `CfiConvention` field, 14 `encodeObject` auxiliaries that moved into `writeObject`, the
     three of `ehFrame` now `ehFrameUnchecked`'s, one of `debugLine`, and the old `Hashable`
-    auxiliary) and 22 more in `ToyArch` and the new `ToyElf` (31, from 9); the golden corpus
+    auxiliary) and 23 more in `ToyArch` and the new `ToyElf` (32, from 9); the golden corpus
     (2456 hashed files and 350 CLI runs' stderr) is byte-identical; the unit tests', CLI smoke test's and JSON test's output is identical;
     `tests/link-mutations.py` caught all 17 mutations (checked against `383dcc4`; the review
     fixes do not touch the files it mutates).
@@ -1113,7 +1123,11 @@ Notes for consumers:
   modules `X86Asm.Elf.Format` and `X86Asm.Elf.Dwarf` are `VerifiedAsm.Elf.Format` and
   `VerifiedAsm.Elf.Dwarf`, their names `X86Asm.Elf.X` now `VerifiedAsm.Elf.X`; `header` and
   `serialize` take `e_machine` first; `cfaOp`, `cfaOps`, `cie` and `ehFrame` take a
-  `CfiConvention` (x86-64's is `X86Asm.Elf.cfi`) and `debugLine`, `compileUnit` and
+  `CfiConvention` (x86-64's is `X86Asm.Elf.cfi`), and `ehFrame` now returns
+  `Except String (Option DebugSection)`, not `Option DebugSection`: an error, from `fdeIssue`,
+  where the convention cannot encode a procedure's CFI exactly or its size does not fit its
+  FDE (callers whose CFI is already validated can call `ehFrameUnchecked`, the old
+  behaviour, which rounds); and `debugLine`, `compileUnit` and
   `lineSections` a `DebugRelocs` (`X86Asm.Elf.debugRelocs`); `dataAlign` is gone
   (`cfi.dataAlign`); the `R_X86_64_*` numbers stay `X86Asm.Elf.*`, in `X86Asm.Elf.Arch`;
   `symType` and `visOf` are `VerifiedAsm.Elf.*`. `Program.encodeObject`, `ObjOptions` and

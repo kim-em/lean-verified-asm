@@ -142,9 +142,11 @@ def factoredOffset : CfiDirective → Option Int
   | _ => none
 
 /-- Why a procedure's CFI cannot be encoded exactly under the convention `cc`, if it cannot:
-a directive before the procedure's start or before the directive preceding it, a directive
-whose distance from the start is not a multiple of the code alignment factor, or a factored
-offset (`factoredOffset`) that is not a multiple of the data alignment factor. `cfaOps` would
+a procedure ending before it starts, or whose size does not fit the FDE's 4-byte address range
+(`DW_EH_PE_sdata4` sizes, below `2 ^ 32`); a directive before the procedure's start, before
+the directive preceding it or after the procedure's end; a directive whose distance from the
+start is not a multiple of the code alignment factor; or a factored offset
+(`factoredOffset`) that is not a multiple of the data alignment factor. `cfaOps` would
 otherwise round them, and the unwind rules would silently differ from the directives. The
 convention's initial instructions are checked too. -/
 def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
@@ -153,12 +155,18 @@ def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
     | none => false
   if let some d := cc.initial.find? badData then
     some s!"the CIE's initial instruction {repr d} has an offset that is not a multiple of the data alignment factor {cc.dataAlign}"
+  else if f.stop < f.start then
+    some s!"{f.sec}+{f.start}: a procedure ending before it starts (at {f.stop})"
+  else if f.stop - f.start ≥ 2 ^ 32 then
+    some s!"{f.sec}+{f.start}: a procedure of {f.stop - f.start} bytes, more than the FDE's 4-byte address range holds"
   else
   let rec go (loc : Nat) : List (Nat × CfiDirective) → Option String
     | [] => none
     | (off, d) :: rest =>
       if off < loc then
         some s!"{f.sec}+{off}: a CFI directive before the previous one (at {loc})"
+      else if off > f.stop then
+        some s!"{f.sec}+{off}: a CFI directive after the procedure's end (at {f.stop})"
       else if (off - f.start) % cc.codeAlign != 0 then
         some s!"{f.sec}+{off}: a CFI directive {off - f.start} bytes after the procedure's start, not a multiple of the code alignment factor {cc.codeAlign}"
       else if badData d then

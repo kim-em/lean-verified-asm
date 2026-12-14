@@ -20,12 +20,13 @@ output byte for byte is a further property, checked for x86-64 only (the line pr
 choices, such as minimum instruction length 1, follow x86-64's `as` on AArch64 too). The
 object:
 
-* **Sections**, in this order (relocations may refer to any of them by a section symbol, the
-  machine's notes included): the program sections, each followed by its `.rela` section when
+* **Sections**, in this order: the program sections, each followed by its `.rela` section when
   it has relocations; `.note.GNU-stack`; the machine's notes (for x86-64, the CET property
   note); the line information sections and `.eh_frame` (`VerifiedAsm.Elf.Dwarf`), each followed
   by its `.rela`; `.symtab` and `.strtab`. A program section's ELF type and flags are its
-  `SectionFlags`'.
+  `SectionFlags`'. A relocation may target, by its section symbol, any of these but the
+  `.rela` sections, `.symtab` and `.strtab` (and `.shstrtab`, last); a relocation against any
+  other section is an error.
 * **Symbols**: section symbols for the sections relocations refer to, in section order; the
   program's local symbols; the labels kept as local symbols (those a relocation names, then,
   under `keepLocals`, every other label in program order); then the global and weak symbols in
@@ -37,7 +38,8 @@ object:
   common symbol is allocated at the end of `.bss` by `allocCommons`, in symbol-table order, at
   its alignment.
 * **Call frame information**: refused (an error) where the convention's code or data alignment
-  factor does not divide a directive's location or factored offset (`fdeIssue`).
+  factor does not divide a directive's location or factored offset, or a procedure's size does
+  not fit its FDE (`fdeIssue`).
 * **Line information**: one sequence per section with rows, in the order of the sections' first
   rows (as in `as`'s output), which also orders the compilation unit's address ranges.
 
@@ -145,14 +147,17 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
   -- CFI the convention's factors cannot encode exactly is refused, not rounded.
   let eh ← ehFrame m.cfi lay.fdes.toList
   let extra : List DebugSection := debug ++ eh.toList
-  -- Section indices: program sections (each with its `.rela`), the notes, the debug sections
-  -- and `.eh_frame` (each with its `.rela`), `.symtab`, `.strtab`.
+  -- Section indices: program sections (each with its `.rela`), `.note.GNU-stack`, the notes,
+  -- the debug sections and `.eh_frame` (each with its `.rela`), `.symtab`, `.strtab`. Those
+  -- named in `index` are the sections a relocation may target (not the `.rela` sections,
+  -- `.symtab`, `.strtab` or `.shstrtab`).
   let mut index : Std.HashMap String Nat := {}
   let mut n := 1
   for si in [0:lay.secs.size] do
     index := index.insert (secName si) n
     n := n + (if relocs[si]!.isEmpty then 1 else 2)
-  n := n + 1  -- `.note.GNU-stack`
+  index := index.insert ".note.GNU-stack" n
+  n := n + 1
   for s in lay.notes do
     index := index.insert s.name n
     n := n + 1
@@ -246,7 +251,9 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
   let toRela (r : Reloc) : Except String Rela :=
     match symIndex[r.target]? with
     | some i => .ok { offset := r.offset, sym := i, type := r.type, addend := r.addend }
-    | none => .error s!"no symbol for the relocation target {repr r.target}"
+    | none => match r.target with
+      | .sec s => .error s!"a relocation against the section {s}, which is not one a relocation may target (a program section, .note.GNU-stack, one of the machine's notes, a line information section or .eh_frame)"
+      | .sym _ => .error s!"no symbol for the relocation target {repr r.target}"
   -- The sections.
   let mut out : Array Section := #[]
   for si in [0:lay.secs.size] do

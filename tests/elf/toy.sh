@@ -7,8 +7,8 @@
 # must read it without a warning or an error, as an AArch64 relocatable object with AArch64
 # relocations, AArch64 call frame information (its unwind rows checked through the epilogue),
 # the mapping symbol `$x`, and symbols for relocations no item refers to (an undeclared name, a
-# declared weak one, a supplied note section). The writer's refusal of CFI the AArch64 factors
-# cannot encode is checked in tests/ToyArch.lean.
+# declared weak one, a supplied note section). The writer's refusals (CFI the toy's factors
+# cannot encode, oversized FDEs, unnameable relocation targets) are checked in tests/ToyArch.lean.
 #   tests/elf/toy.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
