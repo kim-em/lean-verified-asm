@@ -55,7 +55,7 @@ def Item.zeroSize : Item A → Bool
   | .kraken (.word n _) => n == 0
   | .kraken (.instr _) => false
   | .zero n => n == 0
-  | .align k => k == 0
+  | .align k _ => k == 0
 
 /-- A comment occupies no bytes, so it is transparent wherever zero-size items are (the
 landing-pad check here, `Hardening`'s failure labels). -/

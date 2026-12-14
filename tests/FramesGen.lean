@@ -509,7 +509,7 @@ def functionItems (cfg : FrameConfig) (name : String) (body : Fragment) (opts : 
     (shstk : Option Bool := none) : List Item × Symbol × Checks :=
   let fn := throwE (Frame.functionWith cfg name body opts)
   let sh := shstk.getD !releaseAfterCall fn
-  ([Item.align 4] ++ fn ++ [Item.label s!".Lend_{name}"],
+  ([Item.align 4 .explicit] ++ fn ++ [Item.label s!".Lend_{name}"],
    { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{name}") 4) },
    fun items => hardeningIssues name items cfg.stackProtector (shstk := sh))
 
@@ -522,7 +522,7 @@ def splitFunctions (names : List String) (items : List Item) : List (List Item) 
     | it :: rest => match names, it with
       | n :: ns, .kraken (.label l) =>
         if l == s!".Lend_{n}" then
-          go ns #[] (out.push (match cur.toList with | Item.align _ :: fn => fn | fn => fn)) rest
+          go ns #[] (out.push (match cur.toList with | Item.align .. :: fn => fn | fn => fn)) rest
         else go names (cur.push it) out rest
       | _, _ => go names (cur.push it) out rest
   go names #[] #[] items

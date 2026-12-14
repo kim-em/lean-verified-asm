@@ -93,7 +93,7 @@ def isPad (i : String) : Bool := i == "pad"
 
 def pads : Program toy :=
   { symbols := [],
-    sections := [{ name := .text, items := [.label ".La", .align 0, .instr "pad", .instr "ret",
+    sections := [{ name := .text, items := [.label ".La", .align 0 .explicit, .instr "pad", .instr "ret",
                                             .label ".Lb", .instr "ret"] },
                  { name := .data, items := [.label ".Lc", .instr "pad"] }] }
 
@@ -167,7 +167,7 @@ def callG : Program toy :=
                     .instr "ldp x29, x30, [sp], #16", .cfi (.restore 30), .cfi (.restore 29),
                     .cfi (.defCfaOffset 0), .instr "ret", .cfi .endproc,
                     .label ".Lf_end"] },
-                 { name := .data, items := [.align 3, .label "p", .kraken (.word 8 "f"), .zero 24] }],
+                 { name := .data, items := [.align 3 .explicit, .label "p", .kraken (.word 8 "f"), .zero 24] }],
     files := ["toy.s"] }
 
 /-- `callG`'s sections, as an AArch64 assembler lays them out (A64 encodings, little-endian). -/

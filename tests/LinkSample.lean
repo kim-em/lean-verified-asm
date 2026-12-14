@@ -38,7 +38,7 @@ def fnSym (n : String) (b : Binding := .global) (v : Visibility := .default) : S
 
 /-- A function `n` with body `body` (ending in `ret`). -/
 def fn (n : String) (body : List Item) : List Item :=
-  [Item.align 4, Item.label n] ++ body ++ [Item.label s!".Lend_{n}"]
+  [Item.align 4 .explicit, Item.label n] ++ body ++ [Item.label s!".Lend_{n}"]
 
 /-- The data symbols: name, binding, visibility, defined here (in `.data`, with this value). -/
 def dataSyms : List (String × Binding × Visibility × Option Int) :=
@@ -124,15 +124,15 @@ def text (cm : CodeModel) (iePic : Bool := false) : List Item :=
 
 def data : List Item :=
   (dataSyms.flatMap fun (n, _, _, d) => match d with
-    | some v => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList
+    | some v => [Item.align 3 .explicit, Item.label n] ++ (Item.int? 8 v).toList
     | none => []) ++
   -- Absolute 64-bit words in writable data: dynamic relocations in `pie` and `pic`.
-  [Item.align 3, Item.label "lx_ptrs", Item.symAbs 8 "lx_ext_data" 0, Item.symAbs 8 "lx_glob_fn" 0,
+  [Item.align 3 .explicit, Item.label "lx_ptrs", Item.symAbs 8 "lx_ext_data" 0, Item.symAbs 8 "lx_glob_fn" 0,
    Item.symAbs 8 "lx_loc_data" 0]
 
 def tdata : List Item :=
   tlsSyms.flatMap fun (n, _, _, d) => match d with
-    | some v => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList
+    | some v => [Item.align 3 .explicit, Item.label n] ++ (Item.int? 8 v).toList
     | none => []
 
 def sample (cm : CodeModel) (iePic : Bool := false) : X86Asm.Program :=
@@ -264,7 +264,7 @@ def negatives (cm : CodeModel) : List (String × ErrorKind × X86Asm.Program) :=
   let prog (text other : List Item) (sec : SectionName := .data) (extra : List Symbol := [])
       : X86Asm.Program :=
     { sections := [⟨.text, fn "lx_f" (text ++ [ret])⟩,
-        ⟨.data, [Item.align 3, Item.label "lx_d", Item.int 8 1, Item.label "lx_g", Item.int 8 2]⟩,
+        ⟨.data, [Item.align 3 .explicit, Item.label "lx_d", Item.int 8 1, Item.label "lx_g", Item.int 8 2]⟩,
         ⟨sec, other⟩],
       symbols := base ++ extra }
   -- A hidden undefined weak symbol may be 0: `ld` rejects the PC-relative reference.
@@ -280,7 +280,7 @@ def negatives (cm : CodeModel) : List (String × ErrorKind × X86Asm.Program) :=
      -- `ld` relaxes initial-exec to local-exec only in the `movq`/`addq` forms. (GNU `as` 2.46
      -- refuses the `lea` already, and so does `Program.check`: see `wellFormedNegative`.)
      ("gottpoff-lea", .gottpoffForm "lx_t",
-       prog [gottpoffLea "lx_t"] [Item.align 3, Item.label "lx_t", Item.int 8 0] .tdata [t]),
+       prog [gottpoffLea "lx_t"] [Item.align 3 .explicit, Item.label "lx_t", Item.int 8 0] .tdata [t]),
      weak]
   | .pic =>
     [("abs-imm", .absoluteInPic "lx_d", prog [movAbs "lx_d"] []),
@@ -290,7 +290,7 @@ def negatives (cm : CodeModel) : List (String × ErrorKind × X86Asm.Program) :=
      -- `ld` rewrites `@dtpoff` words in code (and fails on a 64-bit one).
      ("dtpoff-text", .tlsModel "lx_t" "dtpoff",
        { sections := [⟨.text, fn "lx_f" [Item.symModified 8 .dtpoff "lx_t" 0, ret]⟩,
-           ⟨.tdata, [Item.align 3, Item.label "lx_t", Item.int 8 0]⟩],
+           ⟨.tdata, [Item.align 3 .explicit, Item.label "lx_t", Item.int 8 0]⟩],
          symbols := [fnSym "lx_f", { t with binding := .«local» }] }),
      weak]
 

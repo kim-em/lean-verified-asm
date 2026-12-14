@@ -1,0 +1,44 @@
+{
+  "format": "lean-x86-64-asm",
+  "version": 1,
+  "arch": "x86_64",
+  "symbols": [
+    {"name": "main", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}, "log2Align": 4}}},
+    {"name": "helper", "binding": "local", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Lhelper_end"}, "log2Align": 4}}},
+    {"name": "tail", "binding": "local", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Ltail_end"}, "log2Align": 2}}},
+    {"name": "value", "type": "object", "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},
+    {"name": "puts", "type": "function"}
+  ],
+  "sections": [
+    {"name": ".rodata.str1.1", "items": [{"label": ".Lmsg"}, {"cstring": "hello, world"}]},
+    {"name": ".text", "items": [
+      {"alignAssemblerFill": 4},
+      {"label": "main"},
+      {"instr": {"op": "sub", "size": 64, "dst": "rsp", "src": {"imm": 8}}},
+      {"instr": {"op": "lea", "size": 64, "dst": "rdi",
+                 "addr": {"base": "rip", "disp": ["sub", {"label": ".Lmsg"}, "after_current_instruction"]}}},
+      {"instr": {"op": "call", "size": 64,
+                 "target": {"rel": ["sub", {"sym": "puts", "modifier": "PLT"}, "after_current_instruction"]}}},
+      {"instr": {"op": "xor", "size": 32, "dst": "eax", "src": "eax"}},
+      {"instr": {"op": "add", "size": 64, "dst": "rsp", "src": {"imm": 8}}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lmain_end"},
+      {"bytes": [204]},
+      {"alignAssemblerFill": 4},
+      {"label": "helper"},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lhelper_end"},
+      {"alignAssemblerFill": 2},
+      {"label": "tail"},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Ltail_end"},
+      {"alignAssemblerFill": 0}
+    ]},
+    {"name": ".data", "items": [
+      {"zero": 1}, {"alignAssemblerFill": 3}, {"label": "value"}, {"int": {"size": 8, "value": 7}}
+    ]}
+  ]
+}

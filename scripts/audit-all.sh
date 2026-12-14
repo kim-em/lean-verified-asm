@@ -28,7 +28,7 @@ lake exe audit "${libs[@]}" Main
 lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests
 mapfile -d '' enc < <(cd tests && find Encoding -name '*.lean' -print0 | sort -z)
 lake exe audit --theorems-only "${enc[@]}"
-lake exe audit ModuleUse
+lake exe audit ModuleUse SseStepUse
 lake exe audit ProgramTests
 lake exe audit ToyArch ToyElf
 lake exe audit LinkSample LinkTests ChainTests LinkOracle

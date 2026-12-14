@@ -17,8 +17,11 @@ import X86Asm.Elf.Object
 
 ```
 check        : Target → Program → Except (Array Error) CheckedProgram
-print        : CheckedProgram → String
-emit         : Target → Program → (peephole : Bool := false) → Except (Array Error) String
+print        : CheckedProgram → (opts : PrintOptions := {}) → String
+emit         : Target → Program → (peephole : Bool := false) → (opts : PrintOptions := {}) →
+                 Except (Array Error) String
+emitJson     : Target → String → (peephole : Bool := false) → (opts : PrintOptions := {}) →
+                 Except (Array String) String
 encodeObject : CheckedProgram → Except Error ByteArray
 emitObject   : Target → Program → (peephole : Bool := false) → Except (Array Error) ByteArray
 peephole     : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgram
@@ -50,7 +53,9 @@ proof that `checkErrors` found nothing); `print` writes it as GNU `as` source. D
 
 `print` declares IBT in the `.note.gnu.property` note under `Target.cet`, and SHSTK as well
 exactly when the shadow-stack check `Hardening.shstkCompatible` finds every function
-compatible (`docs/ASM.md`, "Hardening").
+compatible (`docs/ASM.md`, "Hardening"). These two `PrintOptions` fields (`cet`, `shstk`) are
+the target's: whatever `opts` says for them is ignored. The caller controls the others
+(`declsAtUse`, `docs/ASM.md`, "Printing").
 
 **Short branches.** `as` picks the short or near form of every `jmp`/`jcc` to a label (it
 relaxes them), but `jrcxz` has only the short form, and `as` rejects it when the target is out of
@@ -215,7 +220,7 @@ def maxSize : Item → Nat
   | .kraken (.byteArray b) => b.size
   | .kraken (.word n _) => n
   | .zero n => n
-  | Item.align k => if k ≤ maxLog2Align then 2 ^ k - 1 else 2 ^ maxLog2Align
+  | Item.align k _ => if k ≤ maxLog2Align then 2 ^ k - 1 else 2 ^ maxLog2Align
 
 /-- The short-branch errors of one section entry (`si`); `defined l` is the section entry and
 item index of `l`'s first definition. -/
@@ -311,8 +316,8 @@ def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section)
     | .kraken (.byteArray b) => since.map (· + b.size)
     | .kraken (.word n _) => since.map (· + n)
     | .zero n => since.map (· + n)
-    | .loc .. | .cfi _ | .comment _ | Item.align 0 => since
-    | .kraken (.instr _) | Item.align _ => none
+    | .loc .. | .cfi _ | .comment _ | Item.align 0 _ => since
+    | .kraken (.instr _) | Item.align .. => none
   sec.items.zipIdx.foldl (init := (since₀, (#[] : Array Error)))
     fun (since, out) (it, ii) =>
       let errs : List String := match it with
@@ -375,9 +380,11 @@ def check (t : Target) (p : Program) : Except (Array Error) CheckedProgram :=
   if h : (checkErrors t p).isEmpty = true then .ok ⟨t, p, h⟩ else .error (checkErrors t p)
 
 /-- The checked program as GNU `as` source, with the CET note under `Target.cet`: IBT, and
-SHSTK when `Hardening.shstkCompatible` holds. -/
-def print (c : CheckedProgram) : String :=
-  c.program.print { cet := c.target.cet, shstk := Hardening.shstkCompatible c.program c.target.codeModel }
+SHSTK when `Hardening.shstkCompatible` holds. `opts` gives the other printing options
+(`PrintOptions.declsAtUse`); its `cet` and `shstk` are ignored, since the target decides them. -/
+def print (c : CheckedProgram) (opts : PrintOptions := {}) : String :=
+  c.program.print { opts with cet := c.target.cet,
+                              shstk := Hardening.shstkCompatible c.program c.target.codeModel }
 
 /-- The object writer's options for a checked program: the CET note exactly as `print` writes
 it, and the compilation directory recorded in the line information. -/
@@ -465,10 +472,10 @@ def peepholeItems (t : Target) (name : String) (items : List Item) :
     | _ => true
   | _ => throw <| IO.userError "peepholeItems: the pass changed the sections"
 
-/-- `check`, then `print` (after the peephole pass under `peephole`). -/
-def emit (t : Target) (p : Program) (peephole : Bool := false) :
+/-- `check`, then `print` with `opts` (after the peephole pass under `peephole`). -/
+def emit (t : Target) (p : Program) (peephole : Bool := false) (opts : PrintOptions := {}) :
     Except (Array Error) String :=
-  (fun c => print (if peephole then X86Asm.peephole c else c)) <$> check t p
+  (fun c => print (if peephole then X86Asm.peephole c else c) opts) <$> check t p
 
 /-- `check`, then `encodeObject` (after the peephole pass under `peephole`). -/
 def emitObject (t : Target) (p : Program) (compDir : Option String := none)
@@ -480,10 +487,11 @@ def emitObject (t : Target) (p : Program) (compDir : Option String := none)
   | .error e => .error #[e]
 
 /-- Decode JSON text, then `emit`. Decoding errors are a single message. -/
-def emitJson (t : Target) (s : String) (peephole : Bool := false) : Except (Array String) String :=
+def emitJson (t : Target) (s : String) (peephole : Bool := false) (opts : PrintOptions := {}) :
+    Except (Array String) String :=
   match Program.fromJsonString s with
   | .error e => .error #[e]
-  | .ok p => match emit t p peephole with
+  | .ok p => match emit t p peephole opts with
     | .ok out => .ok out
     | .error es => .error (es.map toString)
 
