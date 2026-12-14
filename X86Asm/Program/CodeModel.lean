@@ -38,7 +38,7 @@ undefined or common, not weak), when they force `ld` to resolve the symbol into 
 that looks the symbol up, GOT entries included, binds to the executable's copy
 (`X86Asm.Link.LinkModel.inUnit`). Whether `ld` does is a property of the whole link (other
 objects' PLT references, `--gc-sections`, symbol versions, the provider's `st_size`), which the
-user guarantees under the contract in `docs/ASM.md`, *Copy relocations*. A default-visible
+user guarantees under the contract in `docs/ASM-x86_64.md`, *Copy relocations*. A default-visible
 common symbol is preemptible in executables too (`Symbol.preemptible`). Labels that are not in
 the symbol table (`.L…`) are never preemptible. An undefined weak symbol (`Symbol.nullable`) may
 resolve to 0, which no direct reference can reach, so it is treated like a preemptible one: the

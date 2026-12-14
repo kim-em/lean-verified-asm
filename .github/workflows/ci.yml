@@ -200,6 +200,14 @@ jobs:
       - name: Copyright headers
         run: scripts/check-headers.sh
 
+      - name: Documentation references
+        # Every reference to a heading of a Markdown document, and every Markdown link into
+        # one, resolves (scripts/check-doc-refs.py; PLAN.md's are listed, not enforced); with
+        # self-tests.
+        run: |
+          scripts/check-doc-refs.py --self-test
+          scripts/check-doc-refs.py
+
       - name: Layering check
         # The core library `VerifiedAsm` imports nothing architecture-specific, and no library
         # declares names in another's namespace (PLAN.md, milestone 13); with self-tests.

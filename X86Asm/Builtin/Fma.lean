@@ -17,7 +17,7 @@ C's `fma(x, y, z)` (and `fmaf`): `x * y + z` with a single rounding, on the `flo
 
 The addend `z` is in `%xmm{acc}`, which gets the result. Any of the three registers may be the
 same (each source is read before the write). The instruction needs the CPU feature `fma`, which
-the checker asks for (`docs/ASM.md`).
+the checker asks for (`docs/ASM-x86_64.md`).
 
 **Contract** (`fma_spec`), for both widths and all registers:
 

@@ -21,7 +21,7 @@ The pass works on a Kraken program (a list of directives) at a time. Every direc
   accesses, instructions that read a code address (`%rip`, labels, `.`), data, and every
   instruction the pass does not model.
 
-The observation relation compares states at stops (`docs/ASM.md`, "The peephole pass"). The
+The observation relation compares states at stops (`docs/ASM-x86_64.md`, "The peephole pass"). The
 pass rewrites *windows*: short runs of non-label, non-stop directives, replaced by other such
 directives (`Block.rw`). `Win ks s e t` is the run of a window: from `s` it reaches the exit `e`
 (falling through, or a jump to a label) in state `t`.

@@ -13,7 +13,7 @@ import X86Asm.InlineAsm
 `X86Asm.backend` is `--target=x86_64` for the core driver (`VerifiedAsm.Driver`): it decodes
 the program (`Program.fromJson`), checks it for the target the options describe
 (`X86Asm.check`, with `Cli.Options.target`), runs the peephole pass under `--peephole`
-(`X86Asm.peephole`; `docs/ASM.md`, "The peephole pass"), and writes GNU `as` source
+(`X86Asm.peephole`; `docs/ASM-x86_64.md`, "The peephole pass"), and writes GNU `as` source
 (`X86Asm.print`, with each symbol's declarations where it is first mentioned under
 `--decls-at-use`), or with `--emit=obj` an ELF relocatable object (`X86Asm.encodeObject`,
 recording the working directory as the compilation directory of the line information, as `as`
@@ -21,10 +21,10 @@ does).
 
 `--cet` is x86-64's own option. `--assume-copy-relocs` (`Target.assumeCopyRelocs`, non-PIC only)
 accepts GCC-style direct references to extern data that rely on copy relocations, under a
-whole-link contract the user guarantees (`docs/ASM.md`, "Copy relocations").
+whole-link contract the user guarantees (`docs/ASM-x86_64.md`, "Copy relocations").
 
 `inline-asm` (`runInline`) parses an inline-asm template after operand substitution
-(`X86Asm.InlineAsm.parseTemplate`, docs/ASM.md, "Inline assembly") and checks its writes
+(`X86Asm.InlineAsm.parseTemplate`, docs/ASM-x86_64.md, "Inline assembly") and checks its writes
 against the clobbers and the register outputs (`checkClobbers`, when `--clobbers` or `--output` is
 given, even as `--clobbers ''`), and prints one JSON object on standard output: `{"ok": true, "items":
 [...], "printed": [...]}` (the items as in the JSON program format, and their printing), or

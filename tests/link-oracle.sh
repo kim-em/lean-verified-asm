@@ -83,7 +83,7 @@ while read -r name want; do
   [ "$got" = "$want" ] || { note "copy case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
 done < copy-cases.txt
 [ "$ncc" -eq 17 ] || note "expected 17 copy cases, found $ncc"
-# Outside the contract of --assume-copy-relocs (docs/ASM.md, "Copy relocations"): objects the
+# Outside the contract of --assume-copy-relocs (docs/ASM-x86_64.md, "Copy relocations"): objects the
 # checker accepts with the flag, linked against one of the whole-link requirements (the other
 # objects are .asm, not .s, so that the LXA_EMIT=obj comparison does not pair them). Reported,
 # not checked: they show what ld does, and why the flag is opt-in.

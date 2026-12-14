@@ -21,7 +21,7 @@ abstract interpretation of `%rsp` (`St`: the depth `d = CFA - %rsp` or a lower b
 frame pointer, the intact stack marks, the canary slot, a bounded register) over each code
 section (its entries concatenated in program order, as `as` does), from every function entry at
 `d = 8`, with a fixed point at labels. The rules, all of them refusals when they do not hold,
-are listed in `docs/ASM.md` ("Hardening"): only the frame's own moves of `%rsp`
+are listed in `docs/ASM-x86_64.md` ("Hardening"): only the frame's own moves of `%rsp`
 (`stackEffect`); `ret` and direct tail calls at `d = 8`; no store that may overlap the
 return-address slot (`memWrites`, `mayHit`), and no `pop` to memory, register-offset bit-string
 store or store at a narrow address size (`unmodelledStore`); no write of `%rsp` at a narrow

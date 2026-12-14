@@ -11,7 +11,7 @@ import X86Asm.Elf.Arch
 `Program.encodeObject : Program → ObjOptions → Except String ByteArray` writes an x86-64
 ELF relocatable object directly, the object GNU `as` makes from `Program.print`'s source. Like
 `Program.print` it does not check the program; it is meant for programs `check` accepts
-(`X86Asm.encodeObject` takes a `CheckedProgram`). `docs/ASM.md`, "Direct ELF output",
+(`X86Asm.encodeObject` takes a `CheckedProgram`). `docs/ASM-x86_64.md`, "Direct ELF output",
 describes the output and how it compares with `as`'s.
 
 The x86-64 half of the writer: the assembler (layout, encoding, the relocations' kinds and

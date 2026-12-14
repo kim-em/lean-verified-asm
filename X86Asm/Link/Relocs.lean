@@ -39,7 +39,7 @@ of a shared library's object (`R_X86_64_COPY`), which a non-GOT, non-PLT referen
 read-only section forces (GNU `ld` 2.41 and 2.46, as black boxes). The hypothesis `hunit` of
 `Program.relocs_ok` says that, for the fixup at hand, a `direct` relocation against a copyable
 name is bound to such a definition (`LinkModel.inUnit`): the whole-link contract of
-`assumeCopyRelocs` (`docs/ASM.md`), which the checker cannot discharge, and which holds
+`assumeCopyRelocs` (`docs/ASM-x86_64.md`), which the checker cannot discharge, and which holds
 trivially without `assumeCopy`. Then the name is not remote and
 `SmallModel.bind` puts its binding in the window. The theorem was stated before for `kindOk` of
 `M.pre`; it is now stated for `kindOk` of `M.remote` (indirect and not `inUnit`), which is the

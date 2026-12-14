@@ -32,9 +32,9 @@ either (each step of the simulation takes the original at least one step), and a
 that reaches an exit is matched by an original run that reaches the same exit, in a state that
 agrees on everything observed there. Nothing is assumed about the original's runs terminating.
 
-What this does not cover is stated in `docs/ASM.md` ("The peephole pass"): code addresses held in
-registers (the registers must be equal), and executing the stops themselves (`call`, `ret`, memory
-accesses), so the statement is about the runs between stops.
+What this does not cover is stated in `docs/ASM-x86_64.md` ("The peephole pass"): code
+addresses held in registers (the registers must be equal), and executing the stops themselves
+(`call`, `ret`, memory accesses), so the statement is about the runs between stops.
 -/
 
 @[expose] public section

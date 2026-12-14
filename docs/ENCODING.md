@@ -1,4 +1,4 @@
-# Instruction encoding
+# x86-64 instruction encoding
 
 **Status: milestone 3 complete.** Every family of `PLAN.md` is covered, including
 `bt`/`bts`/`btr`, `notrack` and the GOT, PLT and TLS relocation modifiers, the legacy SSE packed
@@ -232,7 +232,7 @@ also has 8- and 16-bit forms, which have no encoding, and the encoder rejects th
 (`invalidOperands`). The mandatory prefix comes after a segment override and `67`, before `REX`
 (`64 67 F2 0F 58 …`, `64 F2 4D 0F 2A …`), as GNU `as` writes them. They take no TLS modifier
 (*The TLS forms*); `@GOTPCREL` gets plain `R_X86_64_GOTPCREL` (no relaxable form). The scalar semantics
-(lean-hardware-float, default floating-point environment) are described in `docs/ASM.md`.
+(lean-hardware-float, default floating-point environment) are described in `docs/ASM-x86_64.md`, "Floating point".
 
 ## Canonical choices and alternatives
 

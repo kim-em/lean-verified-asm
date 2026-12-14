@@ -24,8 +24,8 @@
  *     checked runs use as many rounds as the control needed; skipped with fewer than 2 CPUs.
  * 16 bytes: the libatomic functions (lib = 2, the default) race with C's 16-byte atomics (which
  * also call libatomic); the opt-in inline cmpxchg16b functions (lib = 0) race only with each
- * other: they are atomic only against other cmpxchg16b accesses (docs/ASM.md, "Atomics"), and
- * racing them with libatomic is a hazard that is not deterministic, so not tested.
+ * other: they are atomic only against other cmpxchg16b accesses (docs/ASM-x86_64.md,
+ * "Atomics"), and racing them with libatomic is a hazard that is not deterministic, so not tested.
  * Generic libatomic functions (lib = 1, 16 and 24 bytes) run a CAS-loop counter and load/store
  * checks; every load order C11 allows is run under contention.
  * Every thread has its own random-number generator and counters (thread-local), merged into the

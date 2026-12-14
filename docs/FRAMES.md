@@ -1,4 +1,4 @@
-# Frames
+# x86-64 frames
 
 Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a procedure needs, and
 `Frame.layout`, `Frame.enter`, `Frame.leave` and the CFI all come from it. The code is in

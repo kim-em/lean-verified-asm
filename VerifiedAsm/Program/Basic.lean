@@ -15,7 +15,8 @@ things Kraken's `Directive` lacks — zero fill, alignment, debug line informati
 
 The layer is parametrised by an `Arch`, which supplies the instruction and constant types and
 their rendering and checks. Only `x86_64` (over `Kraken.X64`, in `X86Asm.Program.X86`)
-exists so far. See `docs/ASM.md` for the full description.
+exists so far. See `docs/ASM.md` for the full description, and `docs/ASM-x86_64.md` for
+x86-64's.
 -/
 
 @[expose] public section
@@ -235,7 +236,7 @@ inductive AlignFill where
   | explicit
   /-- The assembler chooses: `.p2align k` with no fill. In code sections GNU `as` pads with its
   own multi-byte no-ops (on x86-64 starting with a short or near `jmp` over the rest for large
-  paddings; see `docs/ASM.md`, "Items"), elsewhere with zero bytes. -/
+  paddings; see `docs/ASM-x86_64.md`, "Items on x86-64"), elsewhere with zero bytes. -/
   | assembler
   deriving DecidableEq, Repr, Inhabited
 
