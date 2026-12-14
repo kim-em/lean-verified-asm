@@ -37,8 +37,10 @@
     `Field`, `SymInfo` with `of`/`ofEntry`/`symIndex`, `Symbol.nullable`,
     `CodeModel.preemptibleName`/`indirectName`, `nullableName`, `globalName`, `weakName`,
     and `Program.symInfo`, now over any `Arch`); `VerifiedAsm.Program.LandingPads` (the
-    landing-pad check, generic in `isPad : A.Instr → Bool`; x86-64 keeps
-    `Program.checkLandingPads`/`padIndex`/`isLandingPad` as wrappers over `X86.isEndbr64`);
+    landing-pad check `Program.checkLandingPadsWith`/`padIndexWith`/`isLandingPadWith`,
+    generic in `isPad : A.Instr → Bool`, which must match the branch class; x86-64 keeps
+    `Program.checkLandingPads`/`padIndex`/`isLandingPad` with their bodies, equal to the
+    core's with `X86.isEndbr64` by `rfl`: `Program.checkLandingPads_eq` and so on);
     `VerifiedAsm.Layout` (`program_append`, `addrOf_take`, `addrOf_drop`, were
     `X86Asm.Feasibility.*`); `VerifiedAsm.Frame.Slots` (`SlotSpec`, `SlotPurpose`, `alignUp`,
     `slotAt`, `place`, `placeEnd` and their lemmas). Staying x86-64: the emitters, `Access`,
