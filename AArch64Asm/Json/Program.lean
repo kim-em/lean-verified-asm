@@ -12,8 +12,8 @@ public import VerifiedAsm.Json.RoundTrip
 
 The program format is the core's (`VerifiedAsm.Json.Program`), with `"target": "aarch64"` and
 AArch64's instruction codec (`A64.encInstr`/`A64.decInstr` and `A64.encConst`/`A64.decConst`, in
-`AArch64Asm.Json.AArch64`). The format is described in `docs/ASM-aarch64.md` ("JSON") and by the
-`aarch64` branch of the JSON Schema `schema/program.schema.json`.
+`AArch64Asm.Json.AArch64`). The format is described in `docs/ASM-aarch64.md` ("JSON on
+AArch64") and by the `aarch64` branch of the JSON Schema `schema/program.schema.json`.
 
 The codec is given for any architecture `A` whose instructions and constants are Kraken's AArch64
 `Instr` and `ConstExpr` (`codecOf A hI hC`, with `hI : A.Instr = Instr` and

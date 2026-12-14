@@ -16,8 +16,8 @@ registers by name (`"x3"`, `"w3"`, `"sp"`, `"wsp"`, `"xzr"`, `"wzr"`), constant 
 literals, and every operation of `Operation` under its Kraken constructor name (`"ADD_e"`,
 `"LDR"`, `"B_cond"`, …) with its fields under Kraken's parameter names. An operation whose
 constructor takes the width `{w}` carries it as `"size": 32 | 64`; the others (`LDRB`, `SMULH`,
-`ADRP`, `B`, …) have a fixed width and no `"size"`. `docs/ASM-aarch64.md` ("JSON") describes the
-format and the `aarch64` branch of `schema/program.schema.json` is its JSON Schema.
+`ADRP`, `B`, …) have a fixed width and no `"size"`. `docs/ASM-aarch64.md` ("JSON on AArch64")
+describes the format and the `aarch64` branch of `schema/program.schema.json` is its JSON Schema.
 `decInstr (encInstr i) = .ok i` for every instruction is proved in
 `AArch64Asm.Json.RoundTripAArch64`.
 
