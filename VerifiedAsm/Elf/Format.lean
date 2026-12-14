@@ -19,8 +19,9 @@ serializer assumes what x86-64 and AArch64 share, and changing `e_machine` alone
 it right for an ABI that departs from it: `e_flags` is 0, and relocations are `RELA` only, each
 the standard `Elf64_Rela` whose `r_info` is the little-endian 64-bit word
 `ELF64_R_INFO(sym, type)` (symbol index in the high 32 bits). Little-endian MIPS64, for
-instance, lays `r_info` out otherwise (the symbol index first, then three type bytes) and
-needs its own `e_flags`, so it is not supported.
+instance, lays `r_info` out otherwise (the 4-byte symbol index first, then the 1-byte
+`r_ssym`, then three 1-byte relocation types) and needs its own `e_flags`, so it is not
+supported.
 
 `serialize` lays a list of sections out after the 64-byte ELF header, each at an
 offset aligned to its `addralign`, and writes the section header table (8-byte aligned) after

@@ -24,7 +24,8 @@ object:
   it has relocations; `.note.GNU-stack`; the machine's notes (for x86-64, the CET property
   note); the line information sections and `.eh_frame` (`VerifiedAsm.Elf.Dwarf`), each followed
   by its `.rela`; `.symtab` and `.strtab`. A program section's ELF type and flags are its
-  `SectionFlags`'. A relocation may target, by its section symbol, any of these but the
+  `SectionFlags`'. Section names are distinct (an error otherwise: a note named `.text`, say).
+  A relocation may target, by its section symbol, any of these but the
   `.rela` sections, `.symtab` and `.strtab` (and `.shstrtab`, last); a relocation against any
   other section is an error.
 * **Symbols**: section symbols for the sections relocations refer to, in section order; the
@@ -32,11 +33,11 @@ object:
   under `keepLocals`, every other label in program order); then the global and weak symbols in
   symbol-table order, names referenced but not in the table (as undefined globals), and the
   machine's GOT symbol when the program needs it (`_GLOBAL_OFFSET_TABLE_` on x86-64),
-  undefined. The names referenced include those the layout's relocations name that no item
-  refers to (after the others, in relocation order). An undefined weak symbol nothing refers
-  to is left out, as `as` does. A local
-  common symbol is allocated at the end of `.bss` by `allocCommons`, in symbol-table order, at
-  its alignment.
+  undefined, unless the program declares it, whose declaration is then the GOT symbol. The
+  names referenced include those the layout's relocations name that no item refers to (after
+  the others, in relocation order), and the GOT symbol when the program needs it. An
+  undefined weak symbol nothing refers to is left out, as `as` does. A local common symbol is
+  allocated at the end of `.bss` by `allocCommons`, in symbol-table order, at its alignment.
 * **Call frame information**: refused (an error) where the convention's code or data alignment
   factor does not divide a directive's location or factored offset, or a procedure's size does
   not fit its FDE (`fdeIssue`).
@@ -147,6 +148,18 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
   -- CFI the convention's factors cannot encode exactly is refused, not rounded.
   let eh ← ehFrame m.cfi lay.fdes.toList
   let extra : List DebugSection := debug ++ eh.toList
+  -- Every section is found by its name (section symbols, `sh_info`, the FDEs' relocations), so
+  -- no two may share one: a program section, a note or a generated section (a `.rela`,
+  -- `.note.GNU-stack`, a debug section, `.symtab`, `.strtab`, `.shstrtab`).
+  let allNames : List String :=
+    ((List.range lay.secs.size).flatMap fun si =>
+      secName si :: (if relocs[si]!.isEmpty then [] else [".rela" ++ secName si])) ++
+    [".note.GNU-stack"] ++ lay.notes.toList.map (·.name) ++
+    extra.flatMap (fun d => d.name :: (if d.relocs.isEmpty then [] else [".rela" ++ d.name])) ++
+    [".symtab", ".strtab", ".shstrtab"]
+  let _ ← allNames.foldlM (init := (∅ : Std.HashSet String)) fun seen nm =>
+    if seen.contains nm then throw s!"two sections named {nm}: section names must be distinct"
+    else pure (seen.insert nm)
   -- Section indices: program sections (each with its `.rela`), `.note.GNU-stack`, the notes,
   -- the debug sections and `.eh_frame` (each with its `.rela`), `.symtab`, `.strtab`. Those
   -- named in `index` are the sections a relocation may target (not the `.rela` sections,
@@ -174,6 +187,8 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
     p.sections.foldl (init := {}) fun m s => s.items.foldl (init := m) fun m it =>
       (refs it).foldl (init := m) fun m l => m.insert l
   let referenced := relocNames.foldl (init := referenced) fun m l => m.insert l
+  -- The GOT symbol is referenced when the program needs it (a declared weak one is kept).
+  let referenced := match lay.gotSym with | some g => referenced.insert g | none => referenced
   let secTargets : Std.HashSet String :=
     (relocs.toList.flatMap (·.toList) ++ extra.flatMap (·.relocs.toList)).foldl
       (init := {}) fun m r => match r.target with
@@ -238,8 +253,9 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
       extraUndef := extraUndef.push l
       undefSeen := undefSeen.insert l
   for l in extraUndef do syms := syms.push { name := l, bind := stbGlobal }
+  -- The GOT symbol, unless the program declares it (its declaration, above, is reused).
   if let some g := lay.gotSym then
-    if !undefSeen.contains g then
+    if !undefSeen.contains g && !symbols.contains g then
       syms := syms.push { name := g, bind := stbGlobal }
   -- Symbol numbers: the null symbol is 0.
   let symIndex : Std.HashMap Target Nat := syms.zipIdx.foldl (init := {}) fun m (s, i) =>

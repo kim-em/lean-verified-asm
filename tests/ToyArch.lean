@@ -213,15 +213,67 @@ def refuses (l : Assembly) (what : String) : Bool :=
 #guard refuses (withOps [(4, .defCfa 31 (-12))]) "data alignment factor"
 #guard refuses (withOps [(5, .defCfaOffset 16)]) "code alignment factor"
 #guard refuses (withOps [(8, .defCfaOffset 16), (4, .offset 30 (-8))]) "before the previous"
--- A directive after the procedure's end, and procedures whose size the FDE's 4-byte range
--- cannot hold (it would be written modulo `2 ^ 32`: `2 ^ 32` as 0) or that end before they start.
+-- A directive after the procedure's end, and procedures whose size the FDE's signed 4-byte
+-- range (`DW_EH_PE_sdata4`) cannot hold (`2 ^ 31` would read as negative, `2 ^ 32` as 0) or
+-- that end before they start.
 #guard refuses (withOps [(24, .defCfaOffset 16)]) "after the procedure's end"
+#guard refuses { callGLayout with fdes := callGLayout.fdes.map ({ · with stop := 2 ^ 31 }) }
+  "signed 4-byte (sdata4) address range"
 #guard refuses { callGLayout with fdes := callGLayout.fdes.map ({ · with stop := 2 ^ 32 }) }
-  "4-byte address range"
+  "signed 4-byte (sdata4) address range"
 #guard refuses { callGLayout with fdes := callGLayout.fdes.map ({ · with start := 8, stop := 4, ops := [] }) }
   "ending before it starts"
-#guard (ehFrame aarch64Elf.cfi (callGLayout.fdes.toList.map ({ · with stop := 2 ^ 32 }))).toOption.isNone
-#guard (ehFrame aarch64Elf.cfi (callGLayout.fdes.toList.map ({ · with stop := 2 ^ 32 - 1 }))).toOption.isSome
+#guard (ehFrame aarch64Elf.cfi (callGLayout.fdes.toList.map ({ · with stop := 2 ^ 31 }))).toOption.isNone
+#guard (ehFrame aarch64Elf.cfi (callGLayout.fdes.toList.map ({ · with stop := 2 ^ 31 - 1 }))).toOption.isSome
+
+-- Sections are found by name, so a supplied note whose name is a program section's (here
+-- `.text`, which would take over `f`, `.rela.text`'s `sh_info` and the FDE's relocation) or a
+-- generated section's is refused, as are two notes of one name.
+#guard refuses { callGLayout with notes := callGLayout.notes.map ({ · with name := ".text" }) }
+  "two sections named .text"
+#guard refuses { callGLayout with notes := callGLayout.notes.map ({ · with name := ".rela.data" }) }
+  "two sections named .rela.data"
+#guard refuses { callGLayout with notes := callGLayout.notes.map ({ · with name := ".symtab" }) }
+  "two sections named .symtab"
+#guard refuses { callGLayout with notes := callGLayout.notes.map ({ · with name := ".note.GNU-stack" }) }
+  "two sections named .note.GNU-stack"
+#guard refuses { callGLayout with notes := callGLayout.notes ++ callGLayout.notes }
+  "two sections named .note.toy"
+
+/-- The symbols of an ELF64 object `b`, from its `.symtab` (the first `SHT_SYMTAB` section),
+the null symbol left out: each one's name, binding and section index. -/
+def symbolsOf (b : ByteArray) : List (String × Nat × Nat) :=
+  let shoff := field b 40 8
+  let shnum := field b 60 2
+  let sh (i k n : Nat) := field b (shoff + 64 * i + k) n
+  match (List.range shnum).find? (sh · 4 4 == 2) with
+  | none => []
+  | some i =>
+    let (off, size, str) := (sh i 24 8, sh i 32 8, sh (sh i 40 4) 24 8)
+    let name (at_ : Nat) : String :=
+      let len := ((List.range (b.size - at_)).find? fun k => b.get! (at_ + k) == 0).getD 0
+      String.fromUTF8! (b.extract at_ (at_ + len))
+    (List.range (size / 24)).drop 1 |>.map fun j =>
+      let e := off + 24 * j
+      (name (str + field b e 4), field b (e + 4) 1 / 16, field b (e + 6) 2)
+
+/-- `callG` with the GOT symbol `GOT` declared with binding `bind`, and the layout naming it as
+the GOT symbol. -/
+def withGot (bind : Binding) : Except String ByteArray :=
+  writeObject aarch64Elf { callG with symbols := callG.symbols ++ [{ name := "GOT", binding := bind }] }
+    toyObject.refOf' { callGLayout with gotSym := some "GOT" }
+
+-- The GOT symbol: undefined and global when the program does not declare it; when it does,
+-- its declaration, once (global or weak), not a second, global entry.
+#guard ((writeObject aarch64Elf callG toyObject.refOf' { callGLayout with gotSym := some "GOT" }).toOption.map
+    fun b => (symbolsOf b).filter (·.1 == "GOT")) == some [("GOT", 1, 0)]
+#guard ((withGot .global).toOption.map fun b => (symbolsOf b).filter (·.1 == "GOT")) ==
+  some [("GOT", 1, 0)]
+#guard ((withGot .weak).toOption.map fun b => (symbolsOf b).filter (·.1 == "GOT")) ==
+  some [("GOT", 2, 0)]
+-- The toy object's symbols, as readelf lists them (tests/elf/toy.sh).
+#guard (toyObject.toOption.map fun b => (symbolsOf b).map (·.1)) ==
+  some ["", "", "", "", "", "", "p", "$x", "f", "w", "g", "h"]
 
 /-- `callGLayout` with the relocation against `.note.toy` made against the section `s`. -/
 def withNoteTarget (s : String) : Assembly :=

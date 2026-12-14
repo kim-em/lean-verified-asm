@@ -12,10 +12,14 @@ public import VerifiedAsm.Program.Basic
 
 The sections `as` derives from a program's CFI directives and `.loc` lines, written from the
 DWARF specification (DWARF 3 for the line table and the compilation unit, DWARF 4 §6.4 for
-call frame information) and the `.eh_frame` format of the Linux Standard Base (*Exception
-Frames*), for any machine with 64-bit addresses. What depends on the machine is a parameter:
-its relocation types (`DebugRelocs`) and its CFI convention (`CfiConvention`, from its psABI;
-for x86-64, `X86Asm.Elf.cfi`):
+call frame information) and, for the `.eh_frame` wire format (its CIE and FDE layout, the
+`"zR"` augmentation and the `DW_EH_PE_*` pointer encodings), the *Unwind Table* section of the
+AMD64 psABI (the System V ABI's AMD64 supplement), for any machine with 64-bit addresses. That
+format is the same on every machine; what each target fixes is a parameter: its relocation
+types (`DebugRelocs`, from its processor supplement) and its CFI convention (`CfiConvention`:
+the DWARF register numbers and return address column of its psABI, and the code and data
+alignment factors and initial instructions its assembler chooses; for x86-64,
+`X86Asm.Elf.cfi`):
 
 * **`.eh_frame`**: CIEs (version 1, augmentation `"zR"`, the convention's code and data
   alignment factors and return address column, FDE addresses `DW_EH_PE_pcrel |
@@ -143,7 +147,7 @@ def factoredOffset : CfiDirective → Option Int
 
 /-- Why a procedure's CFI cannot be encoded exactly under the convention `cc`, if it cannot:
 a procedure ending before it starts, or whose size does not fit the FDE's 4-byte address range
-(`DW_EH_PE_sdata4` sizes, below `2 ^ 32`); a directive before the procedure's start, before
+(the CIE's `DW_EH_PE_sdata4` makes it a signed 4-byte value: below `2 ^ 31`); a directive before the procedure's start, before
 the directive preceding it or after the procedure's end; a directive whose distance from the
 start is not a multiple of the code alignment factor; or a factored offset
 (`factoredOffset`) that is not a multiple of the data alignment factor. `cfaOps` would
@@ -157,8 +161,8 @@ def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
     some s!"the CIE's initial instruction {repr d} has an offset that is not a multiple of the data alignment factor {cc.dataAlign}"
   else if f.stop < f.start then
     some s!"{f.sec}+{f.start}: a procedure ending before it starts (at {f.stop})"
-  else if f.stop - f.start ≥ 2 ^ 32 then
-    some s!"{f.sec}+{f.start}: a procedure of {f.stop - f.start} bytes, more than the FDE's 4-byte address range holds"
+  else if f.stop - f.start ≥ 2 ^ 31 then
+    some s!"{f.sec}+{f.start}: a procedure of {f.stop - f.start} bytes, more than the FDE's signed 4-byte (sdata4) address range holds"
   else
   let rec go (loc : Nat) : List (Nat × CfiDirective) → Option String
     | [] => none

@@ -59,16 +59,22 @@
     `$x` at `.text`'s start, supplied by hand through `keepLabels`.
   - **CFI the convention cannot encode is refused:** `VerifiedAsm.Elf.ehFrame`, and so
     `writeObject`, returns an error, through `VerifiedAsm.Elf.fdeIssue`, for a procedure
-    whose size does not fit the FDE's 4-byte address range (from `2 ^ 32` bytes, which was
-    written as 0) or that ends before it starts, a directive whose distance from its
+    whose size does not fit the FDE's address range, a signed 4-byte value under the CIE's
+    `DW_EH_PE_sdata4` (from `2 ^ 31` bytes, which read as negative; `2 ^ 32` was written as
+    0), or that ends before it starts, a directive whose distance from its
     procedure's start is not a multiple of the code alignment factor, one before the
     directive preceding it or after the procedure's end, or a factored offset (`.cfi_offset`,
     negative `def_cfa`/`def_cfa_offset`) that is not a multiple of the data alignment factor,
     instead of encoding it wrong (`tests/ToyArch.lean` checks each on AArch64);
-    `ehFrameUnchecked` is the raw encoder, for CFI already validated. On x86-64 the checker already requires those
-    offsets to be multiples of 8 and the code alignment factor is 1, so the output for
-    programs that pass the checker is unchanged (the golden corpus is byte-identical to
-    `7fc52d3`'s). A program that does not pass it is a different matter: a direct
+    `ehFrameUnchecked` is the raw encoder, for CFI already validated. On x86-64 the checker
+    already requires those offsets to be multiples of 8 and the code alignment factor is 1,
+    so the output of every program in the golden corpus is unchanged (byte-identical to
+    `7fc52d3`'s). A program the checker accepts can still be refused for its size: one with
+    `2 ^ 31` bytes or more between a `.cfi_startproc` and its `.cfi_endproc` (a `.zero (2 ^
+    32)` inside a procedure, say, which the checker allows, `.zero` counts being below
+    `2 ^ 63`), for which the old writer wrote the range modulo `2 ^ 32` (0 for `2 ^ 32`), is
+    now an error from `Program.encodeObject`. A program that does not pass the checker can be
+    refused for its CFI too: a direct
     `Program.encodeObject` call on one with, say, `.cfi_def_cfa_offset -9`, which `main`
     encoded as `DW_CFA_def_cfa_offset_sf 2`, that is `-16` (Lean's `Int` division rounds
     `-9 / -8` to 2; GNU `as` writes `-8`), is now refused. The toy's `cfiOffsetAlign` is now
@@ -83,12 +89,24 @@
     names and the note with `readelf` (`h`, undeclared; `w`, declared weak; `.note.toy`), and
     `tests/ToyArch.lean` the section targets. None of this changes the output of a program
     `main` wrote: such relocations used to fail.
+  - **Section names are distinct:** `writeObject` refuses an object in which two sections,
+    program, note or generated (a `.rela` section, `.note.GNU-stack`, the debug sections,
+    `.symtab`, `.strtab`, `.shstrtab`), share a name, before it assigns indices (a note named
+    `.text` used to take over `f`'s section, `.rela.text`'s `sh_info` and the FDE's
+    relocation). `tests/ToyArch.lean` checks notes named `.text`, `.rela.data`, `.symtab`
+    and `.note.GNU-stack`, and two notes of one name.
+  - **A declared GOT symbol is reused:** when the program declares the machine's GOT symbol
+    (`_GLOBAL_OFFSET_TABLE_` on x86-64), its declaration is the symbol (kept, if weak, as
+    referenced), not followed by a second, undefined global entry. `tests/ToyArch.lean`
+    reads the toy object's symbol table to check it, undeclared, declared global and declared
+    weak; the golden corpus, x86-64's `_GLOBAL_OFFSET_TABLE_` uses included, is unchanged.
   - **Both CI jobs** run `tests/elf/toy.sh` (step "Generic ELF writer on AArch64"), the arm
     job with its native `readelf`, as PLAN.md asks of architecture-neutral tests.
   - **Gaps:** the line program keeps x86-64's choices (minimum instruction length 1 and `as`'s
     opcode choice on x86-64), valid DWARF for AArch64 but not checked against AArch64 `as`;
     `e_flags` is 0 and relocations are the standard `Elf64_Rela` (so not, for instance,
-    little-endian MIPS64, whose `r_info` differs); mapping symbols (`$x`/`$d`, milestone 22)
+    little-endian MIPS64, whose `r_info` is a 4-byte symbol index, a 1-byte `r_ssym` and three
+    1-byte types); mapping symbols (`$x`/`$d`, milestone 22)
     are not generated; the machine's notes are given
     to `writeObject` as sections (the property-note spec waits for milestone 21).
   - **Checked unchanged in meaning** against the merged baseline `7fc52d3` (main, which this
@@ -98,9 +116,9 @@
     `Rela`, `Reloc`, `Row`, `Section`, `Sequence`, `StrTab`, `Sym`, `Target`; their 33
     generated theorems keep their hashes under the new names), plus 12 new generated theorems
     (`mk.inj`, `mk.injEq`, `mk.sizeOf_spec` of `Assembly`, `CfiConvention`, `DebugRelocs`,
-    `ElfArch`): 2840 library theorems; the audit has 0 problems, with 126 more library
-    declarations (20209, from 20083: 337 moved from `X86Asm.Elf` to `VerifiedAsm.Elf` under
-    the same names; 146 new: the four structures and their generated declarations,
+    `ElfArch`): 2840 library theorems; the audit has 0 problems, with 127 more library
+    declarations (20210, from 20083: 337 moved from `X86Asm.Elf` to `VerifiedAsm.Elf` under
+    the same names; 147 new: the four structures and their generated declarations,
     `allocCommons`, `secFlags`, `writeObject`, `ehFrameUnchecked` (the old `ehFrame`'s body;
     `ehFrame`, moved, now returns `Except`), `factoredOffset`, `fdeIssue` and their compiler
     auxiliaries, the `Inhabited`/`Repr` instances, `X86Asm.Elf.{emX86_64, cfi, debugRelocs,
@@ -108,7 +126,7 @@
     auxiliary under its new namespace; 20 gone: `X86Asm.Elf.dataAlign`, now a
     `CfiConvention` field, 14 `encodeObject` auxiliaries that moved into `writeObject`, the
     three of `ehFrame` now `ehFrameUnchecked`'s, one of `debugLine`, and the old `Hashable`
-    auxiliary) and 23 more in `ToyArch` and the new `ToyElf` (32, from 9); the golden corpus
+    auxiliary) and 27 more in `ToyArch` and the new `ToyElf` (36, from 9); the golden corpus
     (2456 hashed files and 350 CLI runs' stderr) is byte-identical; the unit tests', CLI smoke test's and JSON test's output is identical;
     `tests/link-mutations.py` caught all 17 mutations (checked against `383dcc4`; the review
     fixes do not touch the files it mutates).
