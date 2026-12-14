@@ -100,10 +100,11 @@ def sameObj {ε} [ToString ε] (a b : Except ε ByteArray) : Bool :=
   | _, _ => false
 
 /-- Compare `c` and `c'` (the commented program, checked for the same target): the source
-without comments and the object. -/
-def compareChecked (what : String) (c c' : CheckedProgram) : Array String := Id.run do
+without comments (printed with `opts`; the target sets its own `cet` and `shstk`) and the object. -/
+def compareChecked (what : String) (opts : PrintOptions) (c c' : CheckedProgram) :
+    Array String := Id.run do
   let mut out := #[]
-  if dropCommentLines (print c) != dropCommentLines (print c') then
+  if dropCommentLines (print c opts) != dropCommentLines (print c' opts) then
     out := out.push s!"{what}: the printed source differs (comments aside)"
   let o := encodeObject c
   let o' := encodeObject c'
@@ -137,8 +138,8 @@ def probe (p : X86Asm.Program) (opts : PrintOptions) (targets : List Target) : A
       out := out.push s!"{what}: the errors differ ({e.length} vs {e'.length}): {d}"
     match r, r' with
     | .ok c, .ok c' =>
-      out := out ++ compareChecked what c c'
-      out := out ++ compareChecked s!"{what} --peephole" (peephole c) (peephole c')
+      out := out ++ compareChecked what opts c c'
+      out := out ++ compareChecked s!"{what} --peephole" opts (peephole c) (peephole c')
     | _, _ => pure ()
   return out
 

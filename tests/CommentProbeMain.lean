@@ -13,7 +13,8 @@ comment-probe OUTDIR LIST
 ```
 
 `LIST` has one program per line: a name, the JSON file and the CLI flags it is run with, separated
-by tabs (as `scripts/golden.sh` reads `tests/json/cases.json` and `json-gen`'s `index.json`).
+by tabs (as `scripts/golden.sh` reads `tests/json/cases.json` and `json-gen`'s `index.json`);
+the printing options among the flags (`--decls-at-use`) are honoured.
 Each program the decoder accepts is probed (`CommentProbe.probe`) for its own target and for
 every target of `CommentProbe.grid` with its features. When its own target accepts it,
 `OUTDIR/NAME.s` and `OUTDIR/NAME.commented.s` get the source of the program and of the program
@@ -45,7 +46,8 @@ def main (args : List String) : IO UInt32 := do
     let some text := String.fromUTF8? (← IO.FS.readBinFile file) | undecoded := undecoded + 1; continue
     let .ok p := Program.fromJsonString text | undecoded := undecoded + 1; continue
     probed := probed + 1
-    let diffs := probe p {} (t :: grid opts.features)
+    let popts : PrintOptions := { declsAtUse := opts.declsAtUse }
+    let diffs := probe p popts (t :: grid opts.features)
     unless diffs.isEmpty do
       bad := bad + 1
       IO.eprintln s!"comment-probe: {name} ({file} {" ".intercalate flags}): comments change the result:"
@@ -53,10 +55,10 @@ def main (args : List String) : IO UInt32 := do
     match check t p, check t (insertComments p) with
     | .ok c, .ok c' =>
       accepted := accepted + 1
-      IO.FS.writeFile s!"{outDir}/{name}.s" (print c)
-      IO.FS.writeFile s!"{outDir}/{name}.commented.s" (print c')
-      IO.FS.writeFile s!"{outDir}/{name}-peephole.s" (print (peephole c))
-      IO.FS.writeFile s!"{outDir}/{name}-peephole.commented.s" (print (peephole c'))
+      IO.FS.writeFile s!"{outDir}/{name}.s" (print c popts)
+      IO.FS.writeFile s!"{outDir}/{name}.commented.s" (print c' popts)
+      IO.FS.writeFile s!"{outDir}/{name}-peephole.s" (print (peephole c) popts)
+      IO.FS.writeFile s!"{outDir}/{name}-peephole.commented.s" (print (peephole c') popts)
     | _, _ => pure ()
   IO.println s!"comment-probe: {probed} programs probed ({accepted} accepted by their own \
     target, {undecoded} not decoded), {bad} with differences"

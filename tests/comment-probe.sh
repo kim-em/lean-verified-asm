@@ -34,6 +34,8 @@ trap 'rm -rf "$work"' EXIT
 python3 - tests/json/cases.json "$work/json-gen" > "$work/list.tsv" <<'PY'
 import json, os, sys
 for i, c in enumerate(json.load(open(sys.argv[1]))):
+    if c.get("exit") == 1:
+        continue  # the CLI refuses the flags (a usage error): no program to probe
     print("\t".join(["case%d" % i, c["file"]] + c.get("flags", [])))
 d = sys.argv[2]
 for c in json.load(open(os.path.join(d, "index.json"))):

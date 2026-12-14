@@ -352,7 +352,7 @@ def mergeErrors (s : SectionName) (items : List (Item A)) : Bool := Id.run do
       zeros := if tz == b.size then zeros + tz else tz
     | .zero n => off := off + n; zeros := zeros + n
     | .kraken (.label _) => if off % e != 0 then ok := false
-    | .align k =>
+    | .align k _ =>
       -- Too large an alignment is an error anyway (`alignTooLarge`); don't compute `2 ^ k`.
       if k > maxLog2Align then return false
       if e % 2 ^ k != 0 then ok := false
@@ -374,7 +374,7 @@ def sectionBounds (p : Program A) : Std.HashMap String Nat :=
       | .kraken (.word w _) => w
       | .kraken (.label _) => 0
       | .zero n => n
-      | .align k => if k ≤ maxLog2Align then 2 ^ k - 1 else 0  -- else `alignTooLarge`
+      | .align k _ => if k ≤ maxLog2Align then 2 ^ k - 1 else 0  -- else `alignTooLarge`
       | .loc .. | .cfi _ | .comment _ => 0
     m.insert s.name.name (m.getD s.name.name 0 + n)
 
@@ -395,13 +395,13 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
       let pos := Pos.item si ii
       if nobits then
         match it with
-        | .zero _ | .align _ | .kraken (.label _) | .comment _ => pure ()
+        | .zero _ | .align .. | .kraken (.label _) | .comment _ => pure ()
         | _ => errs := errs.push ⟨pos, .itemInNobits⟩
       match it with
       | .kraken (.instr i) =>
         if !code then errs := errs.push ⟨pos, .instrOutsideCode⟩
         for issue in A.instrIssues i do errs := errs.push ⟨pos, .form issue⟩
-      | .align k => if k > maxLog2Align then errs := errs.push ⟨pos, .alignTooLarge k⟩
+      | .align k _ => if k > maxLog2Align then errs := errs.push ⟨pos, .alignTooLarge k⟩
       | .zero n => if n ≥ 2 ^ 63 then errs := errs.push ⟨pos, .zeroTooLarge n⟩
       | .loc f l c =>
         if !code || !s.name.flags.alloc then errs := errs.push ⟨pos, .locOutsideCode⟩
@@ -466,7 +466,7 @@ def labelDefs (p : Program A) : Std.HashMap String LabelDef × List CheckError :
     let fragHere := match pos with | .item si _ => some si | _ => none
     if fragHere != frag then align := 0; frag := fragHere
     match it with
-    | .align j => align := max align j
+    | .align j _ => align := max align j
     | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .zero 0 => pure ()
     | _ => align := 0
     if let .kraken (.label l) := it then

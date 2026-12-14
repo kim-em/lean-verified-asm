@@ -334,7 +334,7 @@ def fill (n : Nat) : Item := nops n
 #guard kindsCM .pie [⟨.text, [jrcxz ".Lf", fill 127, Item.label ".Lf", ret]⟩] [] == []
 #guard kindsCM .pie [⟨.text, [jrcxz ".Lf", fill 128, Item.label ".Lf", ret]⟩] [] ==
   [.narrowReference ".Lf"]
-#guard kindsCM .pie [⟨.text, [jrcxz ".Lf", Item.zero 100, Item.align 5, Item.label ".Lf", ret]⟩] [] ==
+#guard kindsCM .pie [⟨.text, [jrcxz ".Lf", Item.zero 100, Item.align 5 .explicit, Item.label ".Lf", ret]⟩] [] ==
   [.narrowReference ".Lf"]
 -- Backward: the bound counts the `jrcxz` itself at its own length (`E3 rel8`, 2 bytes; `jecxz`
 -- `67 E3 rel8`, 3), so a `jrcxz` 126 bytes after its label (displacement -128) passes and one
@@ -371,9 +371,9 @@ def weakF (v : Visibility) : Symbol := { name := "wf", binding := .weak, visibil
 
 -- An alignment beyond `maxLog2Align` is an unbounded span: the branch over it is rejected (and
 -- `2 ^ k` is never computed).
-#guard kindsCM .pie [⟨.text, [jrcxz ".Lf", Item.align 1000000000000, Item.label ".Lf", ret]⟩] [] ==
+#guard kindsCM .pie [⟨.text, [jrcxz ".Lf", Item.align 1000000000000 .explicit, Item.label ".Lf", ret]⟩] [] ==
   [.narrowReference ".Lf"]
-#guard kindsCM .pie [⟨.text, [Item.align 1000000000000, jrcxz ".Lf", Item.label ".Lf", ret]⟩] [] ==
+#guard kindsCM .pie [⟨.text, [Item.align 1000000000000 .explicit, jrcxz ".Lf", Item.label ".Lf", ret]⟩] [] ==
   [.narrowReference ".Lf"]
 
 -- A folded label difference in an instruction field must fit it: `as` accepts

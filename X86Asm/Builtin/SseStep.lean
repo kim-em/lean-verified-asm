@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import X86Asm.Step
+public import X86Asm.Sse.Step
 public import X86Asm.Feasibility.Float
 
 /-!
@@ -17,10 +18,11 @@ replaced, bits 511:n kept) and the lean-hardware-float operation Kraken uses. Th
 read as `(s.zmms.get512 r).extractLsb' 0 n` (`lane`).
 
 These are the steps of `fmin`/`fmax` (`X86Asm.Builtin.MinMax`) and of the unsigned conversions
-(`X86Asm.Builtin.Convert`): `ucomiss`/`ucomisd`, the scalar `min`/`max`/`add`/`sub`, `movss`/
-`movsd` between registers, `orps`, `cvtsi2ss`/`cvtsi2sd` from a 64-bit register, `cvttss2si`/
-`cvttsd2si` into one, `jmp` to a label and a label directive; and `movl %src32, %dst32`, `andl`
-with an immediate, `addq`/`orq`/`xorq` between registers, `shrq $1` and `testq`.
+(`X86Asm.Builtin.Convert`). The scalar SSE ones (`ucomiss`/`ucomisd`, the generic `scalar` and
+`movScalar`, `cvtsi2ssq`/`cvtsi2sdq`, `cvttss2siq`/`cvttsd2siq`, with `lane` and `sseI`) are
+`X86Asm.Sse.Step`'s, re-exported here, which also has their memory-source forms and imports no
+builtin. This module adds `orps`, `jmp` to a label and a label directive; and `movl %src32,
+%dst32`, `andl` with an immediate, `addq`/`orq`/`xorq` between registers, `shrq $1` and `testq`.
 -/
 
 open Kraken (WellFormedLayout Labels label!)
@@ -30,87 +32,12 @@ open X86Asm.Feasibility.Float (legacyLow take_get_xmm setLegacyLow)
 
 namespace X86Asm
 
-/-- The low `n` bits of `%zmm{r}`: the scalar lane of a `float` (`n = 32`) or `double` (64). -/
-abbrev lane (z : RegZmms) (r : RegMm) (n : Nat) : BitVec n := (z.get512 r).extractLsb' 0 n
-
 namespace Step
 
 open Regs
 
 variable {p : _root_.Program} [WellFormedLayout p] {k : Nat} {post : MachineState → Prop}
   {s : MachineData}
-
-/-- A legacy SSE instruction at 64-bit address size. -/
-abbrev sseI (o : AvxOperation .W128) : _root_.Directive := .instr (.avx .W64 .W128 o)
-
-/-- `ucomiss %xmm{b}, %xmm{a}`: the status flags of the comparison of the two `float` lanes
-(lean-hardware-float's `cmpRflags`: ZF, PF, CF; OF, SF, AF clear). -/
-theorem ucomiss {a b : RegMm}
-    (hk : p[k]? = some (sseI (.ucomiss (.xmm a) (.avx (.xmm b)))))
-    (h : Eventually (step1 p.toExecutable) post
-      ⟨{ s with status := .ofRflags (X86Float.F32.cmpRflags (lane s.zmms a 32) (lane s.zmms b 32)) },
-        p.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at hk ?_
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
-    Kraken.Effects.All]
-  rw [take_get_xmm _ _ _ (by decide), take_get_xmm _ _ _ (by decide)]
-  exact h
-
-/-- `ucomisd %xmm{b}, %xmm{a}`: the status flags of the comparison of the two `double` lanes. -/
-theorem ucomisd {a b : RegMm}
-    (hk : p[k]? = some (sseI (.ucomisd (.xmm a) (.avx (.xmm b)))))
-    (h : Eventually (step1 p.toExecutable) post
-      ⟨{ s with status := .ofRflags (X86Float.F64.cmpRflags (lane s.zmms a 64) (lane s.zmms b 64)) },
-        p.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at hk ?_
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
-    Kraken.Effects.All]
-  rw [take_get_xmm _ _ _ (by decide), take_get_xmm _ _ _ (by decide)]
-  exact h
-
-/-- A scalar SSE operation `o` on registers (`mins*`, `maxs*`, `adds*`, `subs*`, …), given as
-the `n`-bit function `f` Kraken applies (`ho`): the low `n` bits of `%xmm{d}` become `f` of
-the two lanes; bits 511:n of `%zmm{d}` are unchanged. The flags are unchanged. -/
-theorem scalar {n : Width} {o : AvxOperation .W128} {d x : RegMm}
-    (f : BitVec n.bits → BitVec n.bits → BitVec n.bits)
-    (hk : p[k]? = some (sseI o))
-    (ho : ∀ [Labels] [SymbolResolver] (q : Std.Rco Int64) (st : MachineData)
-        (next : MachineData → _root_.Effects),
-      @AvxOperation.interp _ _ ⟨.W64⟩ .W128 o q st next =
-        @MachineData.sseScalar _ _ ⟨.W64⟩ st n n (.xmm d) (.avx (.xmm x)) f q next)
-    (h : Eventually (step1 p.toExecutable) post
-      ⟨{ s with
-          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (f (lane s.zmms d n.bits) (lane s.zmms x n.bits))) },
-        p.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at hk ?_
-  simp only [Directive.interp, Instr.interp, ho, MachineData.sseScalar, AvxRegOrMem.interpScalar,
-    MachineData.setAvxLegacyReg, setLegacyLow, Kraken.Effects.All]
-  have hb : n.bits ≤ 128 := by cases n <;> decide
-  rw [take_get_xmm _ _ _ hb, take_get_xmm _ _ _ hb]
-  exact h
-
-/-- `movss %xmm{x}, %xmm{d}` (`n = W32`) or `movsd` (`n = W64`) between registers: the low `n`
-bits of `%xmm{d}` become those of `%xmm{x}`; bits 511:n of `%zmm{d}` are unchanged. -/
-theorem movScalar {n : Width} {o : AvxOperation .W128} {d x : RegMm}
-    (hk : p[k]? = some (sseI o))
-    (ho : ∀ [Labels] [SymbolResolver] (q : Std.Rco Int64) (st : MachineData)
-        (next : MachineData → _root_.Effects),
-      @AvxOperation.interp _ _ ⟨.W64⟩ .W128 o q st next =
-        @MachineData.movScalar _ _ ⟨.W64⟩ st n (.avx (.xmm d)) (.avx (.xmm x)) q next)
-    (h : Eventually (step1 p.toExecutable) post
-      ⟨{ s with zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d) (lane s.zmms x n.bits)) },
-        p.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at hk ?_
-  simp only [Directive.interp, Instr.interp, ho, MachineData.movScalar,
-    MachineData.setAvxLegacyReg, setLegacyLow, Kraken.Effects.All]
-  have hb : n.bits ≤ 128 := by cases n <;> decide
-  rw [take_get_xmm _ _ _ hb]
-  exact h
 
 /-- `orps %xmm{src}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become their OR with those of
 `%xmm{src}`; bits 511:128 are unchanged. The flags are unchanged. -/
@@ -128,65 +55,6 @@ theorem orps {dst src : RegMm}
     AvxReg.base, BitVec.take, Kraken.Effects.All]
   refine cast (congrArg _ ?_) h
   congr
-
-/-- `cvtsi2ssq %src, %xmm{d}`: the low 32 bits of `%xmm{d}` become the `float` nearest the
-signed 64-bit value of `src`; bits 511:32 are unchanged. The flags are unchanged. -/
-theorem cvtsi2ssq {d : RegMm} {src : Reg64}
-    (hk : p[k]? = some (sseI (.cvtsi2ss .W64 (.xmm d) (.reg (.low src .W64)))))
-    (h : Eventually (step1 p.toExecutable) post
-      ⟨{ s with
-          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt64 (s.regs.get64 src))) },
-        p.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at hk ?_
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp,
-    MachineData.setAvxLegacyReg, setLegacyLow, get_low, Width.cvtsi2ss, Kraken.Effects.All]
-  refine cast (congrArg _ ?_) h
-  simp
-
-/-- `cvtsi2sdq %src, %xmm{d}`: the low 64 bits of `%xmm{d}` become the `double` nearest the
-signed 64-bit value of `src`; bits 511:64 are unchanged. The flags are unchanged. -/
-theorem cvtsi2sdq {d : RegMm} {src : Reg64}
-    (hk : p[k]? = some (sseI (.cvtsi2sd .W64 (.xmm d) (.reg (.low src .W64)))))
-    (h : Eventually (step1 p.toExecutable) post
-      ⟨{ s with
-          zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt64 (s.regs.get64 src))) },
-        p.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at hk ?_
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp,
-    MachineData.setAvxLegacyReg, setLegacyLow, get_low, Width.cvtsi2sd, Kraken.Effects.All]
-  refine cast (congrArg _ ?_) h
-  simp
-
-/-- `cvttss2si %xmm{x}, %dst` (64-bit): `dst` gets lean-hardware-float's `F32.cvtt64` of the `float`
-lane. The flags are unchanged. -/
-theorem cvttss2siq {dst : Reg64} {x : RegMm}
-    (hk : p[k]? = some (sseI (.cvttss2si .W64 (.low dst .W64) (.avx (.xmm x)))))
-    (h : Eventually (step1 p.toExecutable) post
-      ⟨{ s with regs := s.regs.set64 dst (X86Float.F32.cvtt64 (lane s.zmms x 32)) },
-        p.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at hk ?_
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
-    MachineData.setReg, set_low, mergeLow, Width.cvttss2si, Kraken.Effects.All]
-  rw [take_get_xmm _ _ _ (by decide)]
-  exact h
-
-/-- `cvttsd2si %xmm{x}, %dst` (64-bit): `dst` gets `F64.cvtt64` of the `double` lane. -/
-theorem cvttsd2siq {dst : Reg64} {x : RegMm}
-    (hk : p[k]? = some (sseI (.cvttsd2si .W64 (.low dst .W64) (.avx (.xmm x)))))
-    (h : Eventually (step1 p.toExecutable) post
-      ⟨{ s with regs := s.regs.set64 dst (X86Float.F64.cvtt64 (lane s.zmms x 64)) },
-        p.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at hk ?_
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
-    MachineData.setReg, set_low, mergeLow, Width.cvttsd2si, Kraken.Effects.All]
-  rw [take_get_xmm _ _ _ (by decide)]
-  exact h
 
 /-- `jmp l`. -/
 theorem jmp {l : Kraken.Label}
