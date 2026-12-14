@@ -466,7 +466,8 @@ directory):
    callee agree on the call's arity.
 
    Each body records in `frames_low` the deepest stack address it uses: on entry (with the
-   red-zone frame) and after each dynamic allocation. After the random cases come directed
+   red-zone frame, or the word below the return address in an empty frame) and after each
+   dynamic allocation. After the random cases come directed
    ones, so these paths run whatever the count and seed: two live cases (below); two
    nested-mark cases, whose second mark is taken with the first block live, at a lower `%rsp`
    (each allocation must move `%rsp` down), and whose releases are checked innermost first;
@@ -540,21 +541,26 @@ directory):
      `%rsp`'s upper bound plus the callee's stack-argument area (8 bytes per argument of
      `frames_helper{n}`; everything for another callee). A `call` also forgets the
      caller-saved registers. `ud2` falls through only after `xorl %eax, %eax`, as in the
-     driver; a `jb` after a subtraction that certainly borrows is always taken, and a `je`
-     after an addition whose result is certainly nonzero (`dynAlloc`'s zero-distance skip) never
-     is. A call's callee is the symbol of its call relocation in the object file
+     driver; a `jb` after a subtraction that certainly borrows is always taken. A `je` after
+     `dynAlloc`'s `addq %rsp` (its zero-distance skip; the sum is `%rsp - CFA + x`, so zero
+     only with `%rsp` at `CFA - x`) is taken with `%rsp` narrowed to `CFA - x`, and never if
+     that is disjoint from `%rsp`'s interval. Without the narrowing, the skip path keeps
+     `%rsp`'s interval from before the allocation, and a store into a second block after an
+     over-aligned first one "may" hit the save area (issue #34). A call's callee is the symbol of its call relocation in the object file
      (`frames.o`, matched by function and offset: `R_X86_64_PLT32`/`PC32`, or
      `GOTPCREL[X]` for a call through the GOT slot, addend -4), not objdump's address
      comment, and only when the call as assembled is direct or exactly
      `call *f@GOTPCREL(%rip)` (no `addr32`, no `%eip`, no segment); only a call to exactly
      `__stack_chk_fail` does not return. Prefixes objdump prints as tokens (`notrack`, `bnd`,
      `data16`, `cs`, `ds`, and `addr32` before a call or jump, as in ld's relaxation of a GOT
-     call) are dropped before an instruction is classified. `run.sh` first runs three
-     self-tests, each ending in a wrong row that is reported (`CFA rule rsp+16 wrong`) exactly
+     call) are dropped before an instruction is classified. `run.sh` first runs four
+     self-tests. The first three are each ending in a wrong row that is reported (`CFA rule rsp+16 wrong`) exactly
      when the call is taken to return, and each checking how ld linked the call: an unrelaxed
      GOT call to a returning `__stack_chk_failx` in a shared library (reported), a GOT call to
      a trapping `__stack_chk_fail` in the executable that ld relaxes to `addr32 call` (clean),
-     and an unrelaxed `%eip` GOT call to glibc's `__stack_chk_fail` (reported).
+     and an unrelaxed `%eip` GOT call to glibc's `__stack_chk_fail` (reported). The fourth is
+     two `dynAlloc`-style allocations, 64-aligned then 16-aligned, and a byte store into the
+     second block, with r15 saved at CFA-32. It must be clean, which needs the `je` narrowing.
    - The rows are computed from the raw CFA instructions (`readelf --debug-dump=frames`).
      This keeps a register with no rule (unchanged) distinct from an explicit
      `DW_CFA_undefined`, which is an error; `frames-interp` prints `u` for both.
@@ -562,7 +568,9 @@ directory):
      (also in `gen_ovf0`), an added `.cfi_undefined`, a return-address column other than 16,
      or an overwritten return address (also through a register the checker cannot resolve).
 
-CI runs 300 cases × 2 seeds. Nightly runs ten fresh seeds of 2000 cases.
+CI runs 150 cases × 4 seeds (1, 2, 22 and 44: the last two generate an empty leaf frame,
+whose entry `frames_low` mark records `%rsp - 8`, since `leaq (%rsp)` would take the
+return-address slot's address, which the shadow-stack check refuses). Nightly runs ten fresh seeds of 2000 cases.
 The frames harness also generates protected frames (`stackProtector`, with early protected
 epilogues), functions starting with `endbr64`, and constant `dynAlloc` sizes, and runs the
 hardening checks (`Hardening.shstkIssues`, `Hardening.protectorIssues`) on every function.

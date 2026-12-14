@@ -7,7 +7,7 @@
 # call-site alignment, unwinding with _Unwind_Backtrace, stack-clash probes on fresh stacks with
 # guard pages, oversized-allocation traps), and check every unwind row against
 # the instructions (check_cfi.py, which takes each call's callee from the object file's
-# relocations). First, check_cfi.py's self-tests on three synthetic functions.
+# relocations). First, check_cfi.py's self-tests on four synthetic functions.
 #
 # Usage: tests/frames/run.sh [COUNT] [SEED...]   (default: 300 cases, seed 1)
 set -euo pipefail
@@ -89,6 +89,77 @@ EOS
 selftest A __stack_chk_failx rip shared indirect diag
 selftest B __stack_chk_fail rip exe addr32 clean
 selftest C __stack_chk_fail eip libc indirect diag
+# D: two dynamic allocations the way `Frame.dynAlloc` makes them (the probe loop left out), then
+#    a byte store at 23(%rsp), into the second block (the borrow traps share one ud2), with r14 and r15 saved at CFA-24 and
+#    CFA-32. The first allocation (64-aligned) leaves %rsp only known to be in [CFA-112, CFA-64],
+#    so the second's `je` (the skip of a zero distance) is not certainly not taken. Taken, it
+#    would leave %rsp where it was, which is all check_cfi knows when it keeps %rsp's interval
+#    from before the allocation: then the store "may" hit CFA-32 (`r15 rule c-32 wrong`). The
+#    distance is zero only with %rsp already at CFA - x, so on both paths %rsp <= CFA-73 and the
+#    store is below the save area: clean (issue #34).
+selftest_dyn() {
+  local d="$tmp/self-D"; mkdir -p "$d"
+  cat > "$d/f.s" <<'EOS'
+	.text
+	.globl gen_fself
+	.type gen_fself, @function
+gen_fself:
+	.cfi_startproc
+	pushq %rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset 6, -16
+	movq %rsp, %rbp
+	.cfi_def_cfa_register 6
+	pushq %r14
+	.cfi_offset 14, -24
+	pushq %r15
+	.cfi_offset 15, -32
+	subq $16, %rsp
+	movq %rsp, %r11
+	subq $1, %r11
+	jb .Lovf
+	andq $-64, %r11
+	negq %r11
+	addq %rsp, %r11
+	je .Ldone0
+	subq %r11, %rsp
+	jmp .Ldone0
+.Lovf:
+	ud2
+.Ldone0:
+	movq %rsp, %r11
+	subq $24, %r11
+	jb .Lovf
+	andq $-16, %r11
+	negq %r11
+	addq %rsp, %r11
+	je .Ldone1
+	subq %r11, %rsp
+.Ldone1:
+	movb $91, 23(%rsp)
+	lea -16(%rbp), %rsp
+	popq %r15
+	.cfi_restore 15
+	popq %r14
+	.cfi_restore 14
+	popq %rbp
+	.cfi_def_cfa 7, 8
+	.cfi_restore 6
+	ret
+	.cfi_endproc
+	.size gen_fself, .-gen_fself
+	.section .note.GNU-stack,"",@progbits
+EOS
+  printf '\t.text\n\t.globl main\nmain:\n\txorl %%eax, %%eax\n\tret\n\t.section .note.GNU-stack,"",@progbits\n' \
+    > "$d/main.s"
+  as --64 "$d/f.s" -o "$d/f.o" && as --64 "$d/main.s" -o "$d/main.o" &&
+    gcc -no-pie "$d/f.o" "$d/main.o" -o "$d/exe" ||
+    { echo "frames self-test D: build failed"; fail=1; return; }
+  if python3 tests/frames/check_cfi.py "$d/exe" "$d/f.o" > "$d/out" &&
+      grep -qx 'check_cfi: 1 functions, 0 errors' "$d/out"; then echo "frames self-test D: ok (clean)"
+  else echo "frames self-test D: expected clean"; cat "$d/out"; fail=1; fi
+}
+selftest_dyn
 for seed in "${seeds[@]}"; do
   out="$tmp/$seed"
   .lake/build/bin/frames-gen "$seed" "$count" "$out"
