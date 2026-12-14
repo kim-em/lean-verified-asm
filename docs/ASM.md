@@ -191,8 +191,9 @@ replacement). So a program with valid comments (`commentOk`) inserted anywhere i
 exactly when the program without them is, with the same errors, and gives the same direct
 object (`--emit=obj`), plain and with `--peephole`; its source assembled by `as --64` (the
 invocation the harnesses use) gives the same object too. Other `as` options can see comments:
-with `-g` and no `.loc`, `as` records a line row per source line, so a comment line moves the
-rows after it; with `--multibyte-handling=warn` (and `--fatal-warnings`), a comment with a
+with `-g` and no `.loc`, `as` attaches each instruction's source line number to it, so a
+comment line changes the line numbers of the instructions after it (it adds no row of its
+own); with `--multibyte-handling=warn` (and `--fatal-warnings`), a comment with a
 non-ASCII character such as `café` is a warning (an error). Tested by `tests/comment-probe.sh`,
 on the JSON corpus and every generator of the golden corpus (`scripts/golden.sh`; not the calls
 harness). Its text must be one line of printable characters (`commentOk`: no ASCII
@@ -591,8 +592,11 @@ the same except where noted; both were probed as black boxes):
   alignment and rounded. So is a negative CFA offset made by `.cfi_adjust_cfa_offset` (`-12`
   after `.cfi_def_cfa 6, -16` and `.cfi_adjust_cfa_offset 4` is written as `-8`).
 * `.cfi_adjust_cfa_offset` and `.cfi_rel_offset` follow the CFA offset through
-  `.cfi_remember_state`/`.cfi_restore_state` (as 2.46 observed), and are written as
-  `DW_CFA_def_cfa_offset` and `DW_CFA_offset` with it, also when they move into a CIE.
+  `.cfi_remember_state`/`.cfi_restore_state` (as 2.46 observed), and are written with it as the
+  absolute directive they resolve to, in the same encoding variant `as` picks for that one
+  (`DW_CFA_def_cfa_offset`, or `DW_CFA_def_cfa_offset_sf` for a negative offset;
+  `DW_CFA_offset`, or `DW_CFA_offset_extended_sf` for a negative factored offset), also when
+  they move into a CIE.
 * `#` starts a comment to the end of the line; inside it `;`, `/*` and `#` are text. A carriage
   return does not end it, but a line feed does, and at the very start of a line `# 5 "x.c"`
   is a line marker that renames the file in diagnostics (hence comments are printed after a

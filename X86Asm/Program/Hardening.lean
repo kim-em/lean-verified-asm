@@ -1081,12 +1081,20 @@ where
     | .comment _ => sc
     | _ => { sc with recent := [] }
 
+/-- Where `sectionScan` reports a non-convergence: the first item of the section that is not a
+comment (so that inserting comments changes nothing, `tests/CommentProbe.lean`), else its first
+item. -/
+def firstPos (items : Array (Pos × Item)) : Pos :=
+  match items.find? (!·.2.isComment) <|> items[0]? with
+  | some (pos, _) => pos
+  | none => .item 0 0
+
 /-- The final pass over one code section: passes until the jumps' states are stable, or an
 issue if they do not stabilise within the fuel. -/
 def sectionScan (cx : Ctx) (items : Array (Pos × Item)) : Scan :=
   let defs := itemDefs items
   let fails := failLabels cx.localFail items
-  let first := match items[0]? with | some (pos, _) => pos | none => .item 0 0
+  let first := firstPos items
   go defs fails first (8 * defs.size + 8) {}
 where
   go (defs fails : Std.HashSet Kraken.Label) (first : Pos) :
