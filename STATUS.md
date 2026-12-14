@@ -104,8 +104,14 @@
     every value of a fixed-width or enumerated ELF or DWARF field), and refuses CFI the
     convention cannot encode exactly (`fdeIssue`: offsets not multiples of the alignment
     factors, procedures of `2 ^ 31` bytes or more, an unmatched `restore_state`), line rows out
-    of address order, and duplicate section names, where the old writer encoded them wrong;
-    no output of a checked x86-64 program changed. `tests/ToyArch.lean` and
+    of address order, and duplicate section names, where the old writer encoded them wrong.
+    The golden corpus is byte-identical. One change reaches programs the checker accepts: a
+    procedure with `2 ^ 31` bytes or more between its `.cfi_startproc` and `.cfi_endproc` (a
+    `.zero (2 ^ 32)` inside it, say, which the checker allows) is now an error from
+    `Program.encodeObject`, where the old writer wrote the FDE's range modulo `2 ^ 32` (0 for
+    `2 ^ 32`, negative from `2 ^ 31`). A direct `Program.encodeObject` call on a program that
+    does not pass the checker can now also be refused for its CFI (`.cfi_def_cfa_offset -9`,
+    which the old writer encoded as `-16`). `tests/ToyArch.lean` and
     `tests/elf/toy.sh` (CI step "Generic ELF writer on AArch64", both jobs) write an AArch64
     object through `writeObject` alone (`EM_AARCH64`, `R_AARCH64_*`, return address `x30`) and
     check it with `readelf`. Gaps: the line program keeps x86-64's choices (valid DWARF on

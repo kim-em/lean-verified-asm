@@ -39,12 +39,17 @@ The library `AArch64Asm` holds, so far, the three AArch64 feasibility theorems o
 |---|---|
 | `AArch64Asm.Feasibility.Frame` | `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!; sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16; ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame record at `x29`), `epilogue_spec` (to `AAPCS64.Ret`, returning to `x30`'s value on entry), `frame_correct` (any label-closed body preserving `FrameInv`), `incFn_correct` (a body through `x19` and a local slot) |
 | `AArch64Asm.Feasibility.ConstPool` | `adrp xN, .LC0; ldr xN, [xN, :lo12:.LC0]` loads the pool entry's 64 bits under the resolved layout, for every `xN` (`constLoad_correct`); under the 4-byte layout from an 8-byte-aligned start the entry is 8-byte aligned (`constLoad_LC0_aligned`) |
-| `AArch64Asm.Feasibility.JumpTable` | `adr x1, .LJT; ldrsw x0, [x1, x0, lsl #2]; add x0, x1, x0; br x0` over `.word .Lcase - .LJT` entries reaches the indexed case, at a 4-byte-aligned address under an `InstrAligned` layout (`dispatch_correct`, `switch3_dispatch`) |
+| `AArch64Asm.Feasibility.JumpTable` | `adr x1, .LJT; ldrsw x0, [x1, x0, lsl #2]; add x0, x1, x0; br x0` over `.word .Lcase - .LJT` entries reaches the indexed case, at a 4-byte-aligned address, under an `InstrAligned` layout and when the selected entry fits a signed 32-bit word (`dispatch_correct`, `switch3_dispatch`) |
 | `AArch64Asm.Feasibility.Seq` | sequencing: `program_append`, `addrOf_take`, `addrOf_drop`, `Eventually.lift_left`/`_right` (the AArch64 copy of `X86Asm/Feasibility/Seq.lean`) |
 
-Encodability conditions the proofs do not need (the 12-bit `sub`/`add` immediate, the `adrp`
-and `adr` ranges, the `:lo12:` scaling, the table entries' signed 32-bit range) are left to
-the AArch64 encoder and checker. The stepping workarounds and layout gaps the proofs found are
+Encodability conditions: the frame theorems assume the 12-bit `sub`/`add` immediate
+(`N < 2^12`) and the constant-pool theorems leave the `adrp` range and the `:lo12:` scaling
+out; the proofs need none of them, and the encoder will enforce them. `dispatch_correct`
+takes two range hypotheses, on unbounded (non-wrapping) offsets: that `.LJT` is within the
+±1 MiB of `adr`, which the proof does not use, and that the selected entry's offset fits in a
+signed 32-bit word, which it does use, since `ldrsw` sign-extends the stored word. GNU `as`
+does not refuse a `.word` label difference outside that range (it stores the low 32 bits), so
+the entries' signed range is for the AArch64 checker or encoder to enforce. The stepping workarounds and layout gaps the proofs found are
 Kraken's AArch64 feasibility gaps A1–A5 ([`KRAKEN.md`](KRAKEN.md), "Kraken gaps found by the
 AArch64 feasibility proofs (milestone 14)"). The floating-point form of the pool load
 (`ldr dN`) waits on the SIMD and FP registers of milestone 18.

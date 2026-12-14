@@ -3,6 +3,10 @@
 # Released under the Apache License 2.0; see LICENSE.
 """Check that the milestone-13 split of docs/ASM.md lost no section.
 
+Historical: a one-time check of step 13.10's split, against the old file at e90a97e. It is
+not run in CI, and later edits of the new files' headings may make it fail; it records how
+each old section was placed.
+
     scripts/check-asm-split.py [--base REV] [--lines]
 
 Reads docs/ASM.md as it was before the split (at REV, default e90a97e, main before step
@@ -96,12 +100,21 @@ PLACE = {
 
 
 def headings(text):
-    out, fence = [], False
+    """The headings of Markdown `text` outside fenced code. A fence closes only on its
+    opening character, repeated at least as often, alone on its line."""
+    out, fence = [], None
     for line in text.split('\n'):
-        if re.match(r'^\s*(```|~~~)', line):
-            fence = not fence
+        f = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        if fence is None:
+            if f and not (f.group(1)[0] == '`' and '`' in f.group(2)):
+                fence = f.group(1)
+                continue
+        else:
+            if f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) \
+                    and not f.group(2).strip():
+                fence = None
             continue
-        m = None if fence else re.match(r'^#{1,6}\s+(.*?)\s*#*\s*$', line)
+        m = re.match(r'^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$', line)
         if m:
             out.append(m.group(1))
     return out
@@ -143,7 +156,7 @@ def main(argv):
         f, renamed, parts = PLACE[h]
         want = renamed or h
         n = heads[f].count(want)
-        others = [g for g in NEW if g != f and h in heads[g]]
+        others = [g for g in NEW if g != f and (h in heads[g] or want in heads[g])]
         if n != 1:
             bad.append(f'"{h}": {n} headings "{want}" in {f}, expected 1')
         if others:

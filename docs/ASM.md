@@ -554,8 +554,11 @@ programs, and by the black-box probes recorded here. The limits:
 ## Code models
 
 `CodeModel` is `nonPic` (position-dependent executable), `pie` or `pic` (shared library),
-always with the small address-size model: code and data within ±2 GiB, and under `nonPic` in the
-low 2 GiB. It is one option per program. `VerifiedAsm/Program/CodeModel.lean` has what every
+always with the target's small address-size model. It is one option per program. The
+small model's bounds are the target's: on x86-64, code and data within ±2 GiB, and under
+`nonPic` in the low 2 GiB; on AArch64 (not yet implemented), SYSVABI64's, with text spanning
+at most 2 GiB and text, data and the GOT together at most 4 GiB, and each relocation's own
+bound (PLAN.md, "Program structure", the code-models item). `VerifiedAsm/Program/CodeModel.lean` has what every
 target shares, below (with `Symbol.preemptible` in `VerifiedAsm/Program/Basic.lean`); the
 access sequences, emitters and checker rules are the target's (*Per target*, below).
 
@@ -586,8 +589,13 @@ The link model states what linking and loading decide, so that the code-model lo
 the relocation ranges can be proved against it rather than against a linker. Its shape is the
 same on every target (PLAN.md, "Link model"):
 
-* **Indirection** agrees with the symbol table (`CodeModel.indirectName`, above): a name the
-  object sees as preemptible or nullable is reached through the GOT, or a PLT for calls.
+* **Indirection** agrees with the symbol table (`CodeModel.indirectName`, above). The
+  emitters' ordinary lowering reaches a name the object sees as preemptible or nullable
+  through the GOT (or a PLT for calls), but that is not a rule for every reference the checker
+  accepts: on x86-64 it also accepts a direct absolute `.quad` to preemptible data in an
+  allocated, writable, non-TLS section (a dynamic relocation), and, under `nonPic` with
+  `--assume-copy-relocs`, direct references to copyable data that rely on copy relocations
+  ([`ASM-x86_64.md`](ASM-x86_64.md), "Copy relocations").
 * **The unit's own definitions** (the executable's or shared library's), and **the selected
   definition** of each name: what every reference binds to at run time (0 for an absent weak
   name), with, for thread-local names, its module and offsets. Interposition of a preemptible
