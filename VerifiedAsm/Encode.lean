@@ -26,10 +26,14 @@ kind `K` of the architecture. What the core needs to know of a kind is a `RelocI
   the kind requires (as a static linker checks them), or say why it can't.
 
 `Fragment.resolve L pc f` places `f` at address `pc` and applies each fixup with its symbol's
-address under `L`, as a static linker would; a layout pass uses it for the references an
-assembler resolves itself (a local label in the same section), and tests use it to compare
-resolved bytes with resolved instructions. `Fragment.relocs` gives the ELF relocations the
-object writer (`VerifiedAsm.Elf.writeObject`) records for the others.
+address under `L`, as a static linker would. Given final addresses its result is exact. Given
+section offsets (an assembler's layout, before the linker places the section) it is exact only
+for a kind whose value does not depend on where the section is placed: `S + A - P` with the
+symbol in the fragment's own section (a local branch), but not `S + A`, nor a page-relative
+kind such as AArch64's `ADR_PREL_PG_HI21` (`Page(S + A) - Page(P)` changes with the section's
+address modulo the page size, unless its alignment fixes that), whose relocation must be kept.
+Tests use it to compare resolved bytes with resolved instructions. `Fragment.relocs` gives the
+ELF relocations the object writer (`VerifiedAsm.Elf.writeObject`) records, in offset order.
 
 Milestone 15 (step 15.1) adds these for AArch64; the x86-64 encoder keeps its own fragments
 (`X86Asm.Encode.Fragment`, over `X86Asm.Encode.RelocKind`), with its GOT, PLT and TLS kinds.
@@ -162,11 +166,12 @@ def Fixup.reloc (base : Nat) (f : Fixup K) : Elf.Reloc :=
   { offset := base + f.offset, type := RelocInfo.elfType f.kind, target := .sym f.symbol,
     addend := f.addend }
 
-/-- The ELF relocations of a fragment at offset `base` of its section; every fixup's field must
-lie inside the fragment (`Fragment.check`). -/
+/-- The ELF relocations of a fragment at offset `base` of its section, in offset order (fixups
+at the same offset in their order), as the object writer requires; every fixup's field must lie
+inside the fragment (`Fragment.check`). -/
 def Fragment.relocs (base : Nat) (f : Fragment K) : Except String (List Elf.Reloc) := do
   f.check
-  return f.fixups.map (·.reloc base)
+  return (f.fixups.map (·.reloc base)).mergeSort (·.offset ≤ ·.offset)
 
 end
 

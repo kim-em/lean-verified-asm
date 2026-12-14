@@ -316,6 +316,14 @@ def resolveFails (f : Fragment ToyReloc) (pc a : Int) (what : String) (sym := "s
   | .ok _ => false
 #guard (({ bytes := List.replicate 4 0, fixups := [{ offset := 1, kind := .call26, symbol := "s", addend := 0 }] } :
     Fragment ToyReloc).relocs 0).toOption.isNone
+-- `relocs` returns the relocations in offset order (the object writer's), keeping the order
+-- of fixups at the same offset.
+#guard ((({ bytes := List.replicate 16 0, fixups := [{ offset := 8, kind := .call26, symbol := "a", addend := 0 },
+    { offset := 4, kind := .call26, symbol := "b", addend := 0 },
+    { offset := 8, kind := .call26, symbol := "c", addend := 0 }] } : Fragment ToyReloc).relocs 0).toOption.map
+    (·.map fun r => (r.offset, repr r.target |>.pretty))) ==
+  some [(4, repr (Elf.Target.sym "b") |>.pretty), (8, repr (Elf.Target.sym "a") |>.pretty),
+        (8, repr (Elf.Target.sym "c") |>.pretty)]
 -- `packField` refuses a field of width 0 or one that does not lie inside the word.
 #guard (packField [0, 0, 0, 0] 1 0 0 0 .truncate).toOption.isNone
 #guard (packField [0, 0, 0, 0] 1 0 31 2 .truncate).toOption.isNone

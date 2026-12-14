@@ -682,9 +682,13 @@ it, checking its range, scaling and alignment as the static linker does, or says
 a field of width 0 or one that does not lie inside the word).
 `Fragment.resolve L pc f` places `f` at `pc` and applies every fixup with its symbol's address
 under `L`, as a static linker would, failing on an undefined symbol, a field past the
-fragment's end or a value `apply` refuses; `Fragment.relocs base f` gives the ELF relocations
-(`Elf.Reloc`) of a fragment at offset `base` of its section, for the object writer, after the
-same bounds check (`Fragment.check`: every fixup's field lies inside the fragment). The AArch64
+fragment's end or a value `apply` refuses. With final addresses it is exact; with section
+offsets (before the linker places the section) only for kinds whose value is independent of the
+placement, such as `S + A - P` to a label of the same section: not for `S + A`, nor for a
+page-relative kind like `ADR_PREL_PG_HI21`, whose page delta depends on the section's address
+modulo the page size, so its relocation is kept. `Fragment.relocs base f` gives the ELF
+relocations (`Elf.Reloc`) of a fragment at offset `base` of its section, in offset order, for
+the object writer, after the same bounds check (`Fragment.check`: every fixup's field lies inside the fragment). The AArch64
 instance uses these types; the x86-64 encoder keeps its own (`X86Asm.Encode.Fragment`, over
 `X86Asm.Encode.RelocKind`, with its GOT, PLT and TLS kinds and the inverse proofs over them).
 `tests/ToyArch.lean` encodes the toy's instructions as fragments over a few AArch64 kinds of its
