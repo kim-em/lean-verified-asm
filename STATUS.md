@@ -31,6 +31,179 @@
 
 ## Available
 
+- **Milestone 13 (in progress): the ELF core** (branch `m13-elf`; step 13.5 of the
+  milestone-13 plan, on top of 13.3):
+  - **Moved to `VerifiedAsm`:** `VerifiedAsm.Elf.Format` (was `X86Asm.Elf.Format`: section,
+    symbol, `RELA` and string-table serialisation, `header`/`serialize`, now taking
+    `e_machine`); `VerifiedAsm.Elf.Dwarf` (was `X86Asm.Elf.Dwarf`: `.eh_frame`, the line
+    program, the compilation unit), over a `CfiConvention` (code and data alignment factors,
+    return-address column, the CIE's initial instructions, the FDE's PC-relative relocation
+    type) and `DebugRelocs` (the 32- and 64-bit absolute types); new
+    `VerifiedAsm.Elf.Object`: `ElfArch` (`machine`, `debugRelocs`, `cfi`), `symType`, `visOf`,
+    `secFlags`, `allocCommons` and `writeObject`, the section table, symbol table, string
+    tables and line and CFI sections around an architecture's assembled sections (`Assembly`),
+    taken out of `Program.encodeObject`. The x86-64 parameters (`emX86_64`, the `R_X86_64_*`
+    numbers, `cfi`, `debugRelocs`, `elfArch`) are in the new `X86Asm.Elf.Arch`. Staying
+    x86-64 (`X86Asm.Elf.Object`): `encodeAs`, the layout fixpoint and branch relaxation, the
+    `as`-compatibility refusals, `assemble`, the relocation kinds and targets
+    (`RelocKind.elfType`, PLT32, section-symbol choice), `codePad` and the CET note.
+  - **Another machine:** `tests/ToyArch.lean` writes an AArch64 object through `writeObject`
+    alone (`EM_AARCH64`, `R_AARCH64_CALL26`/`ABS64`/`ABS32`/`PREL32`, return address `x30`,
+    `DW_CFA_def_cfa sp, 0`, from the Arm ABI; code alignment 4 and data alignment -8, an
+    assembler's convention, GNU `as`'s, which the toy adopts), laid out by hand; the CI step
+    "Generic ELF writer on AArch64" (`tests/elf/toy.sh`, exe `toy-elf`) checks that `readelf -a`
+    and `--debug-dump=frames,info,line,aranges` read it without warnings, with those
+    relocations and that CIE (2.46 and 2.41), and with `--debug-dump=frames-interp` and `-s`
+    its unwind rows through the epilogue (at `ret`, the CFA `sp + 0` and `x29`/`x30`
+    restored, as AArch64 `as` makes them from the same directives) and the mapping symbol
+    `$x` at `.text`'s start, supplied by hand through `keepLabels`.
+  - **CFI the convention cannot encode is refused:** `VerifiedAsm.Elf.ehFrame`, and so
+    `writeObject`, returns an error, through `VerifiedAsm.Elf.fdeIssue`, for a procedure
+    whose size does not fit the FDE's address range, a signed 4-byte value under the CIE's
+    `DW_EH_PE_sdata4` (from `2 ^ 31` bytes, which read as negative; `2 ^ 32` was written as
+    0), or that ends before it starts, a directive whose distance from its
+    procedure's start is not a multiple of the code alignment factor, one before the
+    directive preceding it or after the procedure's end, or a factored offset (`.cfi_offset`,
+    negative `def_cfa`/`def_cfa_offset`) that is not a multiple of the data alignment factor,
+    instead of encoding it wrong (`tests/ToyArch.lean` checks each on AArch64);
+    `ehFrameUnchecked` is the raw encoder, for CFI already validated. On x86-64 the checker
+    already requires those offsets to be multiples of 8 and the code alignment factor is 1,
+    so the output of every program in the golden corpus is unchanged (byte-identical to
+    `7fc52d3`'s). A program the checker accepts can still be refused for its size: one with
+    `2 ^ 31` bytes or more between a `.cfi_startproc` and its `.cfi_endproc` (a `.zero (2 ^
+    32)` inside a procedure, say, which the checker allows, `.zero` counts being below
+    `2 ^ 63`), for which the old writer wrote the range modulo `2 ^ 32` (0 for `2 ^ 32`), is
+    now an error from `Program.encodeObject`. A program that does not pass the checker can be
+    refused for its CFI too: a direct
+    `Program.encodeObject` call on one with, say, `.cfi_def_cfa_offset -9`, which `main`
+    encoded as `DW_CFA_def_cfa_offset_sf 2`, that is `-16` (Lean's `Int` division rounds
+    `-9 / -8` to 2; GNU `as` writes `-8`), is now refused. The toy's `cfiOffsetAlign` is now
+    8, the toy's data alignment factor, not 4.
+  - **Relocation targets and notes:** the undefined symbols include names only the layout's
+    relocations target, after the names items refer to, in relocation order, and a declared
+    weak symbol that only a relocation targets is kept; the machine's note sections are
+    indexed at their positions, as is `.note.GNU-stack`, so a relocation against one gets
+    its section symbol. A relocation may target any section the writer lists but the `.rela`
+    sections, `.symtab` and `.strtab` (and `.shstrtab`); against those, or a section not in
+    the object, `writeObject` returns an error naming the section. The toy object checks the
+    names and the note with `readelf` (`h`, undeclared; `w`, declared weak; `.note.toy`), and
+    `tests/ToyArch.lean` the section targets. None of this changes the output of a program
+    `main` wrote: such relocations used to fail.
+  - **Section names are distinct:** `writeObject` refuses an object in which two sections,
+    program, note or generated (a `.rela` section, `.note.GNU-stack`, the debug sections,
+    `.symtab`, `.strtab`, `.shstrtab`), share a name, before it assigns indices (a note named
+    `.text` used to take over `f`'s section, `.rela.text`'s `sh_info` and the FDE's
+    relocation). `tests/ToyArch.lean` checks notes named `.text`, `.rela.data`, `.symtab`
+    and `.note.GNU-stack`, and two notes of one name.
+  - **A declared GOT symbol is reused:** when the program declares the machine's GOT symbol
+    (`_GLOBAL_OFFSET_TABLE_` on x86-64), its declaration is the symbol (kept, if weak, as
+    referenced), not followed by a second, undefined global entry. `tests/ToyArch.lean`
+    reads the toy object's symbol table to check it, undeclared, declared global and declared
+    weak; the golden corpus, x86-64's `_GLOBAL_OFFSET_TABLE_` uses included, is unchanged.
+  - **Merged with `main` `3cf9089`** (relative CFI and comment items, #42; the Kraken pin and
+    float-library rename, #54). #42's `.eh_frame` changes, made in `X86Asm.Elf.Dwarf`, are
+    ported to `VerifiedAsm.Elf.Dwarf` over the generic `CfiConvention`: `cfaOp`, `cfaOps`,
+    `cie`, `cieState` and `Fde.resolve` take the convention, and the CFA offset the relative
+    directives are resolved from is derived from the CIE's initial instructions
+    (`CfiConvention.initialState`/`initialCfaOffset`, by `Cfi.step` from offset 0), not a
+    second constant: `writeObject` refuses a convention whose offset is not the
+    architecture's `Arch.cfiInitialCfaOffset` (the checker's), and for x86-64
+    `initialCfaOffset_eq` proves them equal (8). `fdeIssue` checks the resolved directives.
+    The toy's `cfiInitialCfaOffset` is 0 (AArch64's `DW_CFA_def_cfa sp, 0`), and its
+    relative-CFI guards are restated for it (offset 0, alignment 8); `tests/ToyArch.lean`
+    also checks that relative directives give the same `.eh_frame` as their absolute forms,
+    that `fdeIssue` sees the resolved offset, and the mismatch refusal. #42's comment
+    handling is in x86-64's assembler (`shape`, `jumpTableEntries`, `assemble`), merged as
+    is; the generic writer reads only labels and the items' references, so comments are
+    nothing to it. After the merge the golden corpus (2468 hashed files and 368 CLI runs'
+    stderr, same stage) is byte-identical to `3cf9089`'s, and `tests/comment-probe.sh quick`
+    finds no differences (103 programs, 394 sources); the statement and audit counts below
+    are against `7fc52d3`, before the merge.
+  - **Merged with `main` `cf0ae28`** (printing options and the assembler's alignment fill,
+    #51; scalar SSE stepping lemmas, #49). #51's fill (`asCodeFill`, the data-came-last state
+    per section, `Item.align k fill`) is in x86-64's assembler (`assemble`, `shape`, in
+    `X86Asm.Elf.Object`), which lays out the section bytes and stayed x86-64's in 13.5; the
+    generic writer receives the bytes and fills nothing, so it needs no fill hook (an
+    `ElfArch` code-fill function would be unused). The toy's one `.align` is
+    `.align 3 .explicit`. After the merge the golden corpus (2942 hashed files, 408 CLI runs) is byte-identical to `cf0ae28`'s
+    (same stage) and `tests/elf/asfill.sh` passes (2341 sections, 0 differences).
+  - **Merged with `main` `92f433a`** (13.4, the JSON codec into `VerifiedAsm`, #47): both
+    sides kept in `VerifiedAsm.lean`'s imports and documentation and in `tests/ToyArch.lean`
+    (the toy's JSON codec, then its ELF object); no code of either touches the other's.
+  - **Merged with `main` `3ae5057`** (inline-asm templates, #55): both sides' Lake targets,
+    CI steps and audit targets kept (`toy-elf`/`ToyElf` and the inline-asm ones); only
+    STATUS.md conflicted.
+  - **Line rows in address order:** `writeObject` refuses a section whose line rows
+    (`Assembly.rows`) are not in nondecreasing address order, or one past the section's end,
+    instead of passing them on: the line program only advances (`advanceRow` clamped a step
+    back to 0, shifting every later row and the end of the sequence). It refuses rather than
+    sorts, since rows out of order mean the assembler is wrong; x86-64's assembler emits them
+    in program order, so its output is unchanged (golden byte-identical to `5982692`'s).
+    `tests/ToyArch.lean` checks both refusals.
+  - **The layout is checked before it is used:** `writeObject` starts with
+    `Assembly.issue`, which checks every index and range the backend's `Assembly` holds and
+    refuses, with a message, any that is out of bounds: one `data`/`sizes`/`aligns`/`relocs`
+    entry per section, contents matching sizes (none for `@nobits`), power-of-2 alignments;
+    relocations of a type whose width the machine gives (new `ElfArch.relocWidth`; x86-64's
+    agrees with `RelocKind.bytes`, `relocWidth_elfType`), in offset order, within their
+    section's contents and not in a `@nobits` one; labels in a section and at most at its end,
+    kept labels with a place; line rows in a section (and in order, within it); FDEs in a
+    program section with `start ≤ stop ≤` its size; symbols defined at a label with a place,
+    `untilLabel` sizes ending in the same section, not before the symbol; local common
+    symbols within `bss`; notes without `link`/`info`. The generic writer (`VerifiedAsm/Elf`)
+    has no `!` lookup left: what remains reads only checked indices, with total `?`/`getD`
+    lookups. `tests/ToyArch.lean` checks each refusal (an FDE `0..24` in a 20-byte `.text`, a
+    row in section 7 among them); golden is byte-identical to `3ae5057`'s.
+  - **Every value in a fixed-width or enumerated field is checked:** besides indices and
+    ranges, `Assembly.issue` requires line rows to name a file of the program
+    (`1 ≤ file ≤ files.length`), relocation types to fit `r_info`'s 32 bits and addends
+    `r_addend`'s signed 64, sizes and entry sizes to fit 64 bits, symbol sizes `st_size`,
+    common alignments to be powers of 2 (a local common symbol at a multiple of its alignment,
+    in a `bss` aligned at least as much), and notes a power-of-2 alignment, a 32-bit type and,
+    for `SHT_NOTE`, contents that are well-formed note entries at that alignment (4 or 8,
+    `noteIssue`). `ElfArch.issue` requires `e_machine` to fit 2 bytes and the debug and
+    `.eh_frame` relocation types to have the fields' widths (`abs32`/`pcrel32` 4, `abs64` 8).
+    `CfiConvention.issue` (in `fdeIssue`, so `ehFrame` too) requires nonzero code and data
+    alignment factors, a return address column below 256 (a byte in a version 1 CIE), and
+    initial instructions without `startproc`/`endproc` or an unmatched `restore_state`;
+    `fdeIssue` tracks the remember/restore depth over the resolved directives and refuses a
+    `restore_state` at depth 0, and a `startproc`/`endproc` among a procedure's directives.
+    The CIE's augmentation (`"zR"`) and pointer encoding (`0x1b`) are constants of the
+    writer, and register numbers and CFA offsets are LEB128, so neither needs a check. The
+    generated sections must fit DWARF's 32-bit format (below 4 GiB), the symbol count and
+    `.strtab` `r_info`'s and `st_name`'s 4 bytes, and the section names `sh_name`'s. Each
+    refusal has a toy guard, except those three size limits (a 4 GiB test is not practical);
+    golden is byte-identical to `3ae5057`'s.
+  - **Both CI jobs** run `tests/elf/toy.sh` (step "Generic ELF writer on AArch64"), the arm
+    job with its native `readelf`, as PLAN.md asks of architecture-neutral tests.
+  - **Gaps:** the line program keeps x86-64's choices (minimum instruction length 1 and `as`'s
+    opcode choice on x86-64), valid DWARF for AArch64 but not checked against AArch64 `as`;
+    `e_flags` is 0 and relocations are the standard `Elf64_Rela` (so not, for instance,
+    little-endian MIPS64, whose `r_info` is a 4-byte symbol index, a 1-byte `r_ssym` and three
+    1-byte types); mapping symbols (`$x`/`$d`, milestone 22)
+    are not generated; the machine's notes are given
+    to `writeObject` as sections (the property-note spec waits for milestone 21).
+  - **Checked unchanged in meaning** against the merged baseline `7fc52d3` (main, which this
+    branch merges), with the review fixes: the statement dump (2828 library, 6 `Main`, 243
+    test theorems at `7fc52d3`) is hash-for-hash the baseline's, with `--rename
+    VerifiedAsm.Elf.S=X86Asm.Elf.S` for the ten moved types `S` (`DebugSection`, `Fde`,
+    `Rela`, `Reloc`, `Row`, `Section`, `Sequence`, `StrTab`, `Sym`, `Target`; their 33
+    generated theorems keep their hashes under the new names), plus 12 new generated theorems
+    (`mk.inj`, `mk.injEq`, `mk.sizeOf_spec` of `Assembly`, `CfiConvention`, `DebugRelocs`,
+    `ElfArch`): 2840 library theorems; the audit has 0 problems, with 127 more library
+    declarations (20210, from 20083: 337 moved from `X86Asm.Elf` to `VerifiedAsm.Elf` under
+    the same names; 147 new: the four structures and their generated declarations,
+    `allocCommons`, `secFlags`, `writeObject`, `ehFrameUnchecked` (the old `ehFrame`'s body;
+    `ehFrame`, moved, now returns `Except`), `factoredOffset`, `fdeIssue` and their compiler
+    auxiliaries, the `Inhabited`/`Repr` instances, `X86Asm.Elf.{emX86_64, cfi, debugRelocs,
+    elfArch}`, 3 renumbered `encodeObject` auxiliaries and `Target`'s private `Hashable`
+    auxiliary under its new namespace; 20 gone: `X86Asm.Elf.dataAlign`, now a
+    `CfiConvention` field, 14 `encodeObject` auxiliaries that moved into `writeObject`, the
+    three of `ehFrame` now `ehFrameUnchecked`'s, one of `debugLine`, and the old `Hashable`
+    auxiliary) and 27 more in `ToyArch` and the new `ToyElf` (36, from 9); the golden corpus
+    (2456 hashed files and 350 CLI runs' stderr) is byte-identical; the unit tests', CLI smoke test's and JSON test's output is identical;
+    `tests/link-mutations.py` caught all 17 mutations (checked against `383dcc4`; the review
+    fixes do not touch the files it mutates).
 - **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM.md`, "Inline
   assembly"). `X86Asm.InlineAsm.parseTemplate template clobbers features` (pure and total)
   reads a GNU extended inline-asm template after operand substitution into checked `Item.instr`
@@ -1287,6 +1460,23 @@ Notes for consumers:
   `Frame.place`, `Frame.placeEnd` and their lemmas (`VerifiedAsm.Frame.Slots`; `open
   VerifiedAsm.Frame`); `X86Asm.Feasibility.program_append`/`addrOf_take`/`addrOf_drop` are
   `VerifiedAsm.Layout.*`. `Program.checkLandingPads p pads` is unchanged for x86-64.
+- **ELF core (milestone 13.5, breaking for direct users of the writer's internals).** The
+  modules `X86Asm.Elf.Format` and `X86Asm.Elf.Dwarf` are `VerifiedAsm.Elf.Format` and
+  `VerifiedAsm.Elf.Dwarf`, their names `X86Asm.Elf.X` now `VerifiedAsm.Elf.X`; `header` and
+  `serialize` take `e_machine` first; `cfaOp`, `cfaOps`, `cie`, `cieState`, `Fde.resolve`
+  and `ehFrame` take a `CfiConvention` (x86-64's is `X86Asm.Elf.cfi`) first (after it,
+  `cfaOp` still takes the current CFA offset and `cfaOps` the start offset and CFA state, as
+  on `main`); `X86Asm.Elf.initialCfaOffset` is gone, now derived from the convention's
+  initial instructions (`CfiConvention.initialCfaOffset`; `initialCfaOffset_eq` states
+  `cfi.initialCfaOffset = x86_64.cfiInitialCfaOffset`); and `ehFrame` now returns
+  `Except String (Option DebugSection)`, not `Option DebugSection`: an error, from `fdeIssue`,
+  where the convention cannot encode a procedure's CFI exactly or its size does not fit its
+  FDE (callers whose CFI is already validated can call `ehFrameUnchecked`, the old
+  behaviour, which rounds); and `debugLine`, `compileUnit` and
+  `lineSections` a `DebugRelocs` (`X86Asm.Elf.debugRelocs`); `dataAlign` is gone
+  (`cfi.dataAlign`); the `R_X86_64_*` numbers stay `X86Asm.Elf.*`, in `X86Asm.Elf.Arch`;
+  `symType` and `visOf` are `VerifiedAsm.Elf.*`. `Program.encodeObject`, `ObjOptions` and
+  `X86Asm.encodeObject` are unchanged.
 - **JSON codec (milestone 13.4).** The program format's functions are the core's
   (`VerifiedAsm.Json.Program`, namespace `VerifiedAsm.JsonFmt`) over an `Arch` with a
   `JsonFmt.Codec`; `X86Asm.Program.toJson`, `fromJson`, `toJsonString` and `fromJsonString`

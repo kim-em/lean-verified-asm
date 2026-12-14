@@ -141,6 +141,11 @@ jobs:
       - name: ELF comparator self-test
         run: tests/elf/selftest.py
 
+      - name: Generic ELF writer on AArch64
+        # The core's object writer alone, for another machine: the toy AArch64 object of
+        # tests/ToyArch.lean must read cleanly with `readelf`.
+        run: tests/elf/toy.sh
+
       - name: Displacement and moffs sweep
         # Every memory operand form at the displacement-width and narrowing boundaries: the
         # object writer matches `as` byte for byte or refuses, and refuses only where `as`'s
@@ -245,6 +250,13 @@ jobs:
 
       - name: Unit tests
         run: lake test
+
+      - name: Generic ELF writer on AArch64
+        # Architecture-neutral, so in both jobs: the toy AArch64 object of tests/ToyArch.lean,
+        # written by the core's object writer alone, read here by the runner's native `readelf`.
+        run: |
+          readelf --version | head -1
+          tests/elf/toy.sh
 
       - name: Audit theorem dependencies
         run: scripts/audit-all.sh

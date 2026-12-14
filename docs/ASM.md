@@ -3389,7 +3389,12 @@ subcommand).
 ## Direct ELF output
 
 `X86Asm.Elf` (milestone 12) writes the ELF64 relocatable object for x86-64 that GNU `as`
-makes from the printed source, without running `as`:
+makes from the printed source, without running `as`. The architecture-neutral half (the ELF
+format, the symbol and string tables, the section table, the line information and
+`.eh_frame`) is the core's `VerifiedAsm.Elf` (`Format`, `Dwarf`, `Object`'s `writeObject`),
+parameterised by the machine (`ElfArch`: `e_machine`, the debug sections' relocation types,
+the CFI convention); x86-64's parameters are `X86Asm.Elf.elfArch`, and `X86Asm.Elf.Object`
+keeps the assembler (layout, encoding, relocation kinds and targets) and the CET note:
 
 ```lean
 def Program.encodeObject (p : X86Asm.Program) (opts : Elf.ObjOptions := {}) :
@@ -3426,7 +3431,8 @@ harness also runs (see "How it is tested").
 ### What the object contains
 
 The rules below were observed with `as` 2.41 as a black box, and the writer follows them
-(`X86Asm/Elf/Object.lean` and `Dwarf.lean` document each one where it is implemented):
+(`X86Asm/Elf/Object.lean`, `VerifiedAsm/Elf/Object.lean` and `VerifiedAsm/Elf/Dwarf.lean`
+document each one where it is implemented):
 
 - **Sections.** A section name's entries are concatenated in program order. `.text`, `.data`
   and `.bss` always exist and come first; the others follow in order of first appearance, each
@@ -3628,6 +3634,10 @@ through the unwinding checks in the frames, dynamic-stack and hardening harnesse
   checks and the `run` links on both objects.
 - `tests/ElfTests.lean` (`lake build`) pins exact bytes: a multi-CIE `.eh_frame` and the
   line-program steps, as `as` writes them.
+- `tests/elf/toy.sh` runs the core's writer for another machine: `tests/ToyArch.lean` lays
+  out an AArch64 function by hand (`EM_AARCH64`, its relocation types, code alignment 4, return
+  address `x30`), and `readelf` must read the object without a warning, with those relocations
+  and that call frame information.
 
 **Results** (`as` 2.41): on every program of every harness (quick and large data oracle, all
 linking harnesses, the JSON fixtures), every compared section and every `.eh_frame` is

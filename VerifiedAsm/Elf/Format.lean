@@ -10,12 +10,20 @@ public import Std.Data.HashMap.Basic
 /-!
 # ELF64 relocatable objects
 
-The file format of an x86-64 ELF relocatable object (`ET_REL`), from the ELF specification
-(the System V ABI, *Object Files*: the ELF header, section headers, the symbol table and
-relocation entries) and its x86-64 supplement (the System V AMD64 psABI: `EM_X86_64`, `RELA`
-relocations only).
+The file format of a little-endian ELF64 relocatable object (`ET_REL`), from the ELF
+specification (the System V ABI, *Object Files*: the ELF header, section headers, the symbol
+table and relocation entries), for the machines whose ABI uses the standard ELF64 layout: the
+caller gives `e_machine` (`EM_X86_64` is 62, `EM_AARCH64` 183) and the relocation type
+numbers, which the processor supplements define (for x86-64, `X86Asm.Elf.Arch`). The
+serializer assumes what x86-64 and AArch64 share, and changing `e_machine` alone does not make
+it right for an ABI that departs from it: `e_flags` is 0, and relocations are `RELA` only, each
+the standard `Elf64_Rela` whose `r_info` is the little-endian 64-bit word
+`ELF64_R_INFO(sym, type)` (symbol index in the high 32 bits). Little-endian MIPS64, for
+instance, lays `r_info` out otherwise (the 4-byte symbol index first, then the 1-byte
+`r_ssym`, then three 1-byte relocation types) and needs its own `e_flags`, so it is not
+supported.
 
-`ElfFile.serialize` lays a list of sections out after the 64-byte ELF header, each at an
+`serialize` lays a list of sections out after the 64-byte ELF header, each at an
 offset aligned to its `addralign`, and writes the section header table (8-byte aligned) after
 them. Section 0 is the null section, which the caller does not list; `.shstrtab` is built
 here and is the last section. The caller gives section names, and section header fields that
@@ -24,9 +32,8 @@ section).
 -/
 
 @[expose] public section
-open VerifiedAsm VerifiedAsm.Elf
 
-namespace X86Asm.Elf
+namespace VerifiedAsm.Elf
 
 /-! ## Constants -/
 
@@ -101,7 +108,7 @@ structure Sym where
   size : Nat := 0
   deriving Inhabited, Repr
 
-/-- A relocation entry with an explicit addend (`Elf64_Rela`): `type` is the x86-64 relocation
+/-- A relocation entry with an explicit addend (`Elf64_Rela`): `type` is the machine's relocation
 type, `sym` the symbol's index in the symbol table. -/
 structure Rela where
   offset : Nat
@@ -145,9 +152,9 @@ def relaBytes (rs : Array Rela) : ByteArray :=
   rs.foldl (init := .empty) fun out r =>
     ((out.pushLe 8 r.offset).pushLe 8 (r.sym * 2 ^ 32 + r.type)).pushLe 8 r.addend
 
-/-- The 64-byte ELF header of an x86-64 relocatable object with `shnum` section headers at
-`shoff`, the last of which is the section name table. -/
-def header (shoff shnum : Nat) : ByteArray :=
+/-- The 64-byte ELF header of a relocatable object for the machine `machine` (`e_machine`) with
+`shnum` section headers at `shoff`, the last of which is the section name table. -/
+def header (machine shoff shnum : Nat) : ByteArray :=
   let ident : List UInt8 := [0x7f, 0x45, 0x4c, 0x46,  -- "\x7fELF"
     2,  -- ELFCLASS64
     1,  -- ELFDATA2LSB
@@ -156,7 +163,7 @@ def header (shoff shnum : Nat) : ByteArray :=
     0] -- ABI version
   let b := (ByteArray.empty.pushList ident).pushN 7
   let b := b.pushLe 2 1      -- e_type: ET_REL
-  let b := b.pushLe 2 62     -- e_machine: EM_X86_64
+  let b := b.pushLe 2 machine -- e_machine
   let b := b.pushLe 4 1      -- e_version
   let b := b.pushLe 8 0      -- e_entry
   let b := b.pushLe 8 0      -- e_phoff
@@ -169,9 +176,9 @@ def header (shoff shnum : Nat) : ByteArray :=
   let b := b.pushLe 2 shnum  -- e_shnum
   b.pushLe 2 (shnum - 1)     -- e_shstrndx: the last section
 
-/-- The object file: the ELF header, each section's contents at an aligned offset, then the
-section header table (null section, the given sections, `.shstrtab`). -/
-def serialize (secs : Array Section) : ByteArray := Id.run do
+/-- The object file for the machine `machine`: the ELF header, each section's contents at an
+aligned offset, then the section header table (null section, the given sections, `.shstrtab`). -/
+def serialize (machine : Nat) (secs : Array Section) : ByteArray := Id.run do
   -- The section name table holds every name, `.shstrtab` included.
   let (names, offs) := secs.foldl (init := (({} : StrTab), (#[] : Array Nat))) fun (t, offs) s =>
     let (t, o) := t.add s.name
@@ -179,7 +186,7 @@ def serialize (secs : Array Section) : ByteArray := Id.run do
   let (names, shstrOff) := names.add ".shstrtab"
   let all := secs.push { name := ".shstrtab", type := shtStrtab, data := names.bytes }
   let offs := offs.push shstrOff
-  let mut out := header 0 0
+  let mut out := header machine 0 0
   let mut fileOffs : Array Nat := #[]
   for s in all do
     if s.type == shtNobits then
@@ -194,45 +201,21 @@ def serialize (secs : Array Section) : ByteArray := Id.run do
   out := out.pushN 64
   for h : i in [0:all.size] do
     let s := all[i]
-    out := out.pushLe 4 (offs[i]!)
+    out := out.pushLe 4 (offs[i]?.getD 0)
     out := out.pushLe 4 s.type
     out := out.pushLe 8 s.flags
     out := out.pushLe 8 0                 -- sh_addr
-    out := out.pushLe 8 (fileOffs[i]!)
+    out := out.pushLe 8 (fileOffs[i]?.getD 0)
     out := out.pushLe 8 s.size
     out := out.pushLe 4 s.link
     out := out.pushLe 4 s.info
     out := out.pushLe 8 s.addralign
     out := out.pushLe 8 s.entsize
   -- Patch the header with the table's offset and size.
-  let hdr := header shoff (all.size + 1)
+  let hdr := header machine shoff (all.size + 1)
   return hdr ++ out.extract 64 out.size
 
-
-
 /-! ## Relocations before symbol numbering -/
-
-/-- The x86-64 relocation types (psABI, *Relocation Types*, and its TLS supplement). -/
-def rX86_64 : Nat := 1
-def rPc32 : Nat := 2
-def rPlt32 : Nat := 4
-def rGotpcrel : Nat := 9
-def r32 : Nat := 10
-def r32s : Nat := 11
-def r16 : Nat := 12
-def rPc16 : Nat := 13
-def r8 : Nat := 14
-def rPc8 : Nat := 15
-def rDtpoff64 : Nat := 17
-def rTpoff64 : Nat := 18
-def rTlsgd : Nat := 19
-def rTlsld : Nat := 20
-def rDtpoff32 : Nat := 21
-def rGottpoff : Nat := 22
-def rTpoff32 : Nat := 23
-def rPc64 : Nat := 24
-def rGotpcrelx : Nat := 41
-def rRexGotpcrelx : Nat := 42
 
 /-- What a relocation is against: the section symbol of a section (by name), or a named
 symbol. -/
@@ -241,7 +224,7 @@ inductive Target where
   | sym (name : String)
   deriving BEq, Hashable, Repr, Inhabited
 
-/-- A relocation whose symbol is not numbered yet. -/
+/-- A relocation whose symbol is not numbered yet; `type` is the machine's relocation type. -/
 structure Reloc where
   offset : Nat
   type : Nat
@@ -249,4 +232,4 @@ structure Reloc where
   addend : Int
   deriving Repr, Inhabited
 
-end X86Asm.Elf
+end VerifiedAsm.Elf

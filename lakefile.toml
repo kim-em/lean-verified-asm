@@ -95,6 +95,12 @@ srcDir = "tests"
 name = "ToyArch"
 srcDir = "tests"
 
+# Writes the toy's AArch64 object (tests/elf/toy.sh).
+[[lean_exe]]
+name = "toy-elf"
+root = "ToyElf"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "data-oracle"
 root = "DataOracle"
