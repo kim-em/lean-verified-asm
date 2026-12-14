@@ -198,7 +198,14 @@ def genFloatCase : Rand Case := do
     return { kind := .fToU64, w, dst, tmp, src := xs[0]!, a := xs[1]!, b := xs[2]! }
 
 def genCase : Rand Case := do
-  let k ← below 115
+  let k ← below 122
+  if k ≥ 115 then
+    -- fma: `dst` the accumulator, `src` and `tmp` the factors (xmm indices).
+    let d ← below 16
+    let x ← if (← below 6) == 0 then pure d else below 16
+    let y ← if (← below 6) == 0 then pure x else below 16
+    return { kind := .fma, w := if (← below 2) == 0 then .w32 else .w64, dst := d, src := x,
+             tmp := y }
   if k ≥ 100 then return ← genFloatCase
   let w ← pick widths
   let dst ← genGpr
@@ -212,13 +219,6 @@ def genCase : Rand Case := do
     while x == d do x ← below 16
     return { kind, w := if (← below 2) == 0 then .w32 else .w64, dst := d, src := x, tmp := dst }
   else if k < 23 then return { kind := .zero, dst := ← below 16 }
-  else if k < 30 then
-    -- fma: `dst` the accumulator, `src` and `tmp` the factors (xmm indices).
-    let d ← below 16
-    let x ← if (← below 6) == 0 then pure d else below 16
-    let y ← if (← below 6) == 0 then pure x else below 16
-    return { kind := .fma, w := if (← below 2) == 0 then .w32 else .w64, dst := d, src := x,
-             tmp := y }
   else if k < 50 then
     let kind := if k < 31 then Kind.clz else .ctz
     let feature := (← below 2) == 0

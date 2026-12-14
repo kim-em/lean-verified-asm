@@ -40,7 +40,7 @@
  *   - fma against C's fmaf/fma (one rounding) on edge values, on random bit patterns and on
  *     cancelling inputs (acc = -(x * y) rounded, so the result is the product's rounding
  *     error), with bits 127:w of the accumulator kept; a NaN result need only be a NaN (the
- *     payload C's fma picks may differ); only when the CPU has FMA;
+ *     payload C's fma picks may differ); only when the CPU has FMA and the OS has enabled AVX;
  *   - trap raises SIGILL (in a forked child) and does not fall through.
  *
  * Usage: builtins_test [ITERS]   (random inputs per case besides the edge values; default 32)
@@ -511,7 +511,7 @@ static void run_case(int i, const struct bt_case *c, int iters) {
     skipped++;
     return;
   }
-  if (c->kind == K_FMA && !have_fma) {
+  if (c->kind == K_FMA && !(have_fma && bt_use_avx)) { /* VEX: needs OS-enabled AVX too */
     skipped_fma++;
     return;
   }
@@ -763,7 +763,7 @@ int main(int argc, char **argv) {
            ftou_in, ftou_out);
   printf(bt_use_avx ? " (ymm bits 255:128 checked)" : " (no AVX: ymm bits 255:128 not checked)");
   if (skipped) printf(" (%d lzcnt/tzcnt cases skipped: CPU lacks LZCNT or BMI1)", skipped);
-  if (skipped_fma) printf(" (%d fma cases skipped: CPU lacks FMA)", skipped_fma);
+  if (skipped_fma) printf(" (%d fma cases skipped: CPU lacks FMA or OS-enabled AVX)", skipped_fma);
   printf("\n");
   return failures != 0;
 }

@@ -13,7 +13,9 @@
    `.loc` to that file's full path, line and column), `ibt` (the IBT property note), `shstk` /
    `noshstk` (the x86 feature property declares SHSTK, or does not). It also writes the
    object directly (`--emit=obj`, twice: deterministic), compares it with `as`'s object
-   (`tests/elf/compare.py`), and does the same checks and run on it.
+   (`tests/elf/compare.py`), and does the same checks and run on it. A case whose `run` lists
+   `requires` (CPU features, e.g. `["fma"]`) skips only the execution, with a "skipped
+   execution" line, when the host lacks them (`host_supports`); everything else still runs.
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
    and runs the CLI on those that should pass `check`, assembling and comparing repeat runs
    (and the direct object, as in 2).
@@ -79,6 +81,41 @@ def schema_ok(v, path):
     except (json.JSONDecodeError, UnicodeDecodeError):
         return None
     return v.is_valid(doc)
+
+
+_host = {}
+
+
+def host_supports(feature, tmp):
+    """Whether this host can execute instructions needing `feature`. For `fma` (VEX-encoded),
+    the CPU must have FMA and AVX and the OS must have enabled the AVX register state: a tiny
+    GCC-built helper asks `__builtin_cpu_supports` (CPUID and `xgetbv`), and `/proc/cpuinfo`
+    must list the flags too (Linux lists `avx` only when the OS supports it)."""
+    if feature in _host:
+        return _host[feature]
+    flags = set()
+    try:
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.startswith("flags"):
+                    flags = set(line.split(":", 1)[1].split())
+                    break
+    except OSError:
+        pass
+    if feature == "fma":
+        need = ["fma", "avx"]
+    else:
+        need = [feature]
+    ok = all(n in flags for n in need)
+    if ok:
+        src, exe = os.path.join(tmp, "cpu_check.c"), os.path.join(tmp, "cpu_check")
+        with open(src, "w") as f:
+            f.write("int main(void) { __builtin_cpu_init(); return !(" +
+                    " && ".join(f'__builtin_cpu_supports("{n}")' for n in need) + "); }\n")
+        c = run(["gcc", "-o", exe, src])
+        ok = c.returncode == 0 and run([exe]).returncode == 0
+    _host[feature] = ok
+    return ok
 
 
 def instructions_after_locs(doc):
@@ -314,6 +351,11 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
             l = run(["gcc"] + case["run"].get("link", []) + ["-o", exe, o])
             if l.returncode != 0:
                 return fail(f"{name}: link failed ({os.path.basename(o)}): {l.stderr.strip()}")
+            missing = [r for r in case["run"].get("requires", []) if not host_supports(r, tmp)]
+            if missing:
+                print(f"json: {name}: skipped execution ({os.path.basename(o)}): the host lacks "
+                      f"{', '.join(missing)} (or the OS has not enabled AVX)")
+                continue
             x = run([exe])
             if x.returncode != 0 or x.stdout != case["run"]["stdout"]:
                 fail(f"{name}: {os.path.basename(o)} ran with exit {x.returncode}, "
