@@ -57,6 +57,15 @@ example (s : String) (j : Lean.Json) (hs : Lean.Json.parse s = .ok j)
   unfold Program.fromJsonString
   rw [hs]
   exact h
+-- `toJson` and `fromJsonRaw` unfold to the core's functions; their bodies over x86-64 are the
+-- equations `Program.toJson_eq` and `Program.fromJsonRaw_eq`.
+example (p q : X86Asm.Program) (hf : p.files = q.files) (hy : p.symbols = q.symbols)
+    (hs : p.sections = q.sections) : p.toJson = q.toJson := by
+  rw [Program.toJson_eq, Program.toJson_eq, hf, hy, hs]
+example (j : Lean.Json) (e : String) (h : JsonFmt.checkVersion j = .error e) :
+    Program.fromJsonRaw j = .error e := by
+  rw [Program.fromJsonRaw_eq, h]
+  rfl
 example (p : X86Asm.Program) : p.toJsonString = VerifiedAsm.Program.encodeJsonString p := rfl
 example (s : String) :
     Program.fromJsonString s = VerifiedAsm.Program.decodeJsonString x86_64 s := rfl

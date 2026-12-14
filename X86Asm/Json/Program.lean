@@ -48,6 +48,26 @@ def _root_.X86Asm.Program.toJson (p : Program) : Json := VerifiedAsm.Program.enc
 def _root_.X86Asm.Program.fromJsonRaw (j : Json) : Except String Program :=
   VerifiedAsm.Program.decodeJsonRaw x86_64 j
 
+/-! `toJson` and `fromJsonRaw` are the core's functions at `x86_64`, so unfolding them shows the
+core's names; these equations give their bodies over x86-64, as they were written before the
+format moved to the core (rewrite with them where a proof unfolded the definitions). -/
+
+theorem _root_.X86Asm.Program.toJson_eq (p : Program) :
+    p.toJson =
+      obj [("format", .str formatName), ("version", nat formatVersion), ("arch", .str "x86_64"),
+           ("files", arr (p.files.map .str)), ("symbols", arr (p.symbols.map encSymbol)),
+           ("sections", arr (p.sections.map encSection))] := rfl
+
+theorem _root_.X86Asm.Program.fromJsonRaw_eq (j : Json) :
+    Program.fromJsonRaw j = do
+      checkVersion j
+      checkKeys j ["format", "version", "arch", "files", "symbols", "sections"]
+      let arch ← fieldAs j "arch" getStr
+      unless arch == "x86_64" do throw s!"arch: unsupported architecture {quoteUser arch}"
+      return { files := ← fieldD j "files" [] (getList getStr),
+               symbols := ← fieldD j "symbols" [] (getList decSymbol),
+               sections := ← fieldD j "sections" [] (getList decSection) } := rfl
+
 /-- Decode a program (see `Program.toJson`), refusing unknown versions (`checkVersion`). Errors
 are `path: message`. -/
 def _root_.X86Asm.Program.fromJson (j : Json) : Except String Program :=

@@ -62,15 +62,18 @@ the program format is the same for every architecture (this module). The decoder
 `withCtx` paths (see `renderError`).
 
 `LawfulCodec` (decoding what it encodes, as `Json` values) is what the round trip needs. Reading
-back the *text* of `Program.encodeJsonString` asks more: Lean's printer and parser normalise
-what they carry (a number `.num ⟨10, 1⟩` prints as `1` and is read back as `.num ⟨1, 0⟩`), so
-the decoders must also accept the parsed form of everything the encoders write. That takes
-both canonical values and decoders that do not depend on how a value is represented: numbers
-written as integers (`JsonFmt.int`, `nat`), strings, booleans and arrays come back as they were
-written, but an object comes back with the same keys and values in a rebuilt map (Lean prints
-keys sorted, and the parser builds a new `TreeMap.Raw`), so an object decoder must read fields by
-key (`JsonFmt.lookup?`, `field`, `checkKeys`, as the x86-64 and toy codecs do) and never depend
-on the map's shape. This requirement is separate from the nesting limit (`maxNesting`). -/
+back the *text* of `Program.encodeJsonString` needs more, and `LawfulCodec` does not say it:
+for every instruction `i`, `Codec.decInstr` must accept what Lean's parser returns for the
+printed `Codec.encInstr i` (`Json.parse (Codec.encInstr i).pretty`) and decode it to `i`, and
+likewise `Codec.decConst` for every constant. The printer and parser normalise every value of
+the payload, at any depth inside its arrays and objects: a number `.num ⟨10, 1⟩` prints as `1`
+and is read back as `.num ⟨1, 0⟩`, and an object comes back with the same keys and values in a
+rebuilt map (Lean prints keys sorted, and the parser builds a new `TreeMap.Raw`). So the
+encoders should write canonical values (integers by `JsonFmt.int`/`nat`, strings, booleans,
+arrays, objects of those), and the decoders read objects by key (`JsonFmt.lookup?`, `field`,
+`checkKeys`) and never depend on the map's shape, as the x86-64 and toy codecs do;
+`tests/JsonTests.lean` checks the text round trip of the x86-64 codec. This requirement is
+separate from the nesting limit (`maxNesting`). -/
 class Codec (A : Arch) where
   /-- The value of the top-level `"arch"` field. -/
   arch : String

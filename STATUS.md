@@ -1073,7 +1073,10 @@ Notes for consumers:
   `JsonFmt.Codec`; `X86Asm.Program.toJson`, `fromJson`, `toJsonString` and `fromJsonString`
   are unchanged for x86-64. Over another architecture, use `VerifiedAsm.Program.encodeJson`,
   `decodeJson A`, `encodeJsonString` and `decodeJsonString A`, which (like the x86-64 ones)
-  do not run the checker. Breaking for direct uses of the helpers: `X86Asm.JsonFmt.encItem`,
+  do not run the checker. `X86Asm.Program.toJson` and `fromJsonRaw` now unfold to the core's
+  `encodeJson`/`decodeJsonRaw`: a proof that unfolded them to their bodies should
+  `rw [Program.toJson_eq]` or `rw [Program.fromJsonRaw_eq]`, which state the bodies as they
+  were (`fromJson`, `toJsonString` and `fromJsonString` unfold as before). Breaking for direct uses of the helpers: `X86Asm.JsonFmt.encItem`,
   `decItem`, `encSection`, `decSection` (now generic, taking the codec instance), the other
   table, encoder and decoder names, `formatName`, `formatVersion`, `checkVersion`,
   `maxNesting` and `textDepth` are `VerifiedAsm.JsonFmt.*`.
