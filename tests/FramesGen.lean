@@ -65,7 +65,7 @@ printed with `Program.print`.
 -/
 
 open Kraken.X64.Parser
-open X86Asm VerifiedAsm X86Asm.Frame
+open X86Asm VerifiedAsm X86Asm.Frame VerifiedAsm.Frame
 
 namespace FramesGen
 

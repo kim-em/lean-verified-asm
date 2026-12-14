@@ -1,6 +1,6 @@
 name = "lean-verified-asm"
 version = "0.1.0"
-defaultTargets = ["VerifiedAsm", "X86Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "ElfTests"]
+defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "ElfTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -16,6 +16,11 @@ globs = ["VerifiedAsm", "VerifiedAsm.+"]
 name = "X86Asm"
 # Every module is built (and audited), whether or not the umbrella imports it.
 globs = ["X86Asm", "X86Asm.+"]
+
+# The AArch64 instance (milestone 14 on); like X86Asm, every module is built and audited.
+[[lean_lib]]
+name = "AArch64Asm"
+globs = ["AArch64Asm", "AArch64Asm.+"]
 
 [[lean_exe]]
 name = "lean-verified-asm"
@@ -54,7 +59,7 @@ globs = ["AuditFixture.Good"]
 [[require]]
 name = "Kraken"
 git = "https://github.com/kim-em/kraken.git"
-rev = "3c7208bc705d904f842d991c53cf6cbb4c502fec"
+rev = "00992c82d1e175de577f3b81d2fb6dacc0e464f1"
 
 [[lean_lib]]
 name = "ModuleUse"

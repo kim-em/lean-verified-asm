@@ -31,6 +31,88 @@
 
 ## Available
 
+- **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
+  milestone-13 plan, on top of 13.2):
+  - **Moved to `VerifiedAsm`:** `VerifiedAsm.Program.CodeModel` (`RefKind`, `TlsModel`,
+    `Field`, `SymInfo` with `of`/`ofEntry`/`symIndex`, `Symbol.nullable`,
+    `CodeModel.preemptibleName`/`indirectName`, `nullableName`, `globalName`, `weakName`,
+    and `Program.symInfo`, now over any `Arch`); `VerifiedAsm.Program.LandingPads` (the
+    landing-pad check `Program.checkLandingPadsWith`/`padIndexWith`/`isLandingPadWith`,
+    generic in `isPad : A.Instr → Bool`, which must match the branch class; x86-64 keeps
+    `Program.checkLandingPads`/`padIndex`/`isLandingPad` with their bodies, equal to the
+    core's with `X86.isEndbr64` by `rfl`: `Program.checkLandingPads_eq` and so on);
+    `VerifiedAsm.Layout` (`program_append`, `addrOf_take`, `addrOf_drop`, were
+    `X86Asm.Feasibility.*`); `VerifiedAsm.Frame.Slots` (`SlotSpec`, `SlotPurpose`, `alignUp`,
+    `slotAt`, `place`, `placeEnd` and their lemmas). Staying x86-64: the emitters, `Access`,
+    `Ref` and the checker rules of `X86Asm.Program.CodeModel`; `Eventually.lift_left`/`_right`;
+    `FrameConfig` and its layout. `tests/ToyArch.lean` runs the landing-pad check and
+    `Program.symInfo` over the toy architecture.
+  - **Checked unchanged in meaning** against `b183038`: the statement dump (2713 library,
+    6 `Main`, 224 test theorems) is hash-for-hash the baseline's, with `--rename` of the moved
+    names (`VerifiedAsm.X=X86Asm.X`, `VerifiedAsm.Layout.=X86Asm.Feasibility.`, their derived
+    instances) and `--unfold` of `Program.symInfo` on both sides, plus three new library
+    theorems (`Program.padIndex_eq`, `isLandingPad_eq`, `checkLandingPads_eq`); the audit has
+    0 problems, with 19 more library declarations (19218: those three, `VerifiedAsm.Item.isPad`,
+    the core `Program.padIndexWith`/`isLandingPadWith`/`checkLandingPadsWith`,
+    `X86.isEndbr64`, and their compiler-generated `match_n`/`_sparseCasesOn_n`; private
+    auxiliaries renumbered) and 2 more in `ToyArch`; the golden corpus (2430 hashed files and
+    the CLI's stderr) is byte-identical (the kept `frames_cases.h` comments print
+    `VerifiedAsm.Frame.SlotPurpose.…`); the unit tests', CLI smoke test's and JSON test's
+    output is identical; `tests/link-mutations.py` catches all 17 mutations.
+
+- **Milestone 14 (in progress): the AArch64 feasibility theorems** (branch `m14-feasibility`).
+  A new library `AArch64Asm` (a default target, built and audited like `X86Asm`), against
+  `Kraken.AArch64` at the fork's `integration` `00992c82d`; `AArch64Asm/Feasibility/`:
+  - `Frame.lean`: `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!;
+    sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16;
+    ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame
+    record at `x29`), `epilogue_spec` (to `AAPCS64.Ret`, `pc = ra`), `frame_correct` (any
+    label-closed body preserving `FrameInv` for the caller's state; `Q` may describe results in
+    memory, including through the exit `x8`), and `incFn_correct` for a body through `x19` and a local slot;
+  - `ConstPool.lean`: `adrp xN, .LC0; ldr xN, [xN, :lo12:.LC0]` (the pool after `b done; nop`)
+    loads the pool's 64 bits under the resolved layout, for every `xN` (`constLoad_correct`);
+    under the 4-byte layout from an 8-byte-aligned start the entry is 8-byte aligned
+    (`constLoad_LC0_aligned`), and that instance assembles, links and runs with the AArch64
+    binutils 2.46 and QEMU (without the `nop`, `ld` rejects the `LDST64_ABS_LO12_NC`);
+  - `JumpTable.lean`: `adr x1, .LJT; ldrsw x0, [x1, x0, lsl #2]; add x0, x1, x0; br x0` with
+    `.word .Lcase - .LJT` entries reaches the indexed case, at a 4-byte-aligned address under an
+    `InstrAligned` layout (`dispatch_correct`, `switch3_dispatch`), with the `adr` and entry
+    ranges stated on unbounded (non-wrapping) address offsets; the signed range of the
+    entries is the checker's or encoder's to enforce (GNU `as` does not);
+  - `Seq.lean`: the AArch64 copy of `X86Asm/Feasibility/Seq.lean`.
+  The statements mirror `X86Asm/Feasibility/`. Nothing needed was missing from Kraken; the
+  stepping workarounds and layout gaps are AArch64 feasibility gaps A1–A5 in `docs/KRAKEN.md`. The FP form of
+  the pool load (`ldr dN`) waits on milestone 18's SIMD/FP registers.
+
+- **`fmin`/`fmax` and the unsigned conversions** (branch `fp-blocks`; issue #32, parts 1 and 2;
+  `docs/ASM.md`, "`fmin` and `fmax`" and "Unsigned integer conversions"): milestone 6's
+  deferred floating-point builtins, on Kraken's scalar SSE (milestone 3).
+  - `Builtin.fmin`/`fmax` (`X86Asm/Builtin/MinMax.lean`) for `float` and `double`: C11
+    F.10.9.2/3 with every input defined (`minmax_spec`: the result is lean-x86-float's
+    `C.Single`/`C.Double` `fmin`/`fmax`): one NaN (quiet or signalling) loses, two give the
+    first quieted, `fmin(±0, ∓0) = −0`, `fmax(±0, ∓0) = +0`. `ucomis` and `jp` branch around
+    the NaNs, so `mins`/`maxs` only see numbers; the two operand orders combined by
+    `orps`/`andps` fix the sign of zero. Kraken has no `cmpss`/`cmpsd` and no blends (B4), so
+    the NaN tests branch.
+  - `Builtin.u32ToFloat`, `u64ToFloat`, `floatToU32`, `floatToU64` (`X86Asm/Builtin/Convert.lean`)
+    for both widths: integer to float is C's conversion (correctly rounded; `u64ToFloat`
+    halves to odd and doubles above `2^63`); float to integer is C's conversion where C defines
+    it, and elsewhere (NaN, `x ≤ −1`, too large; undefined in ordinary C, invalid with an
+    unspecified value in Annex F) a documented value of the blocks' own, without Annex F's
+    invalid exception (MXCSR is not modelled). `floatToU64` is branch-free (`cmovae`).
+  - `X86Asm/Builtin/SseStep.lean`: stepping lemmas for the scalar SSE forms (`ucomis`,
+    `mins`/`maxs`/`adds`/`subs`, `movss`/`movsd`, `orps`, the conversions) and the
+    general-purpose ones the sequences use (`testq`, `shrq $1`, `orq`, `addq`, `xorq`, `jmp`).
+  - Tests: `BuiltinTests` (printing, checker, constructors, Kraken runs on edge inputs from a
+    state with every register set, comparing the whole destination and checking each
+    fragment's declared `clobbers` against the full state: all 32 vector registers at 512
+    bits, flags, DF, segment bases, memory) and `tests/builtins/run.sh` (GCC-linked: libm's
+    `fmin`/`fmax`, GCC's casts in C's range and the documented values outside it, on NaNs, ±0,
+    ±∞, the `2^63` and `2^64` boundaries, subnormals, ties and sticky-bit cases; preserved
+    registers, flags, DF and, with AVX, bits 255:128 of every `%ymm`). No JSON form, encoder or checker change was needed (no builtin has
+    a JSON form; every instruction was already encodable).
+  - Not modelled: the MXCSR exception flags the sequences set (Kraken has no MXCSR); the
+    contracts assume the default environment.
 - **Milestone 13 (in progress): the core program layer** (branch `m13-core`; step 13.2 of the
   milestone-13 plan):
   - **New library `VerifiedAsm`** (the architecture-neutral core, in `defaultTargets`):
@@ -151,8 +233,8 @@
     protector scans. It now lists every vector operation. The peephole pass, the CFI and frame
     layers, `features`, `asLengthDiffers` and the reference scans were audited: they treat the
     new forms correctly or conservatively (tests in `HardeningTests`, `PeepholeTests`).
-  - **Not done:** `fmin`/`fmax` and the unsigned integer/float conversions (milestone 6's
-    deferred builtins) can now be built on these instructions, but are not yet.
+  - **Since built on them:** `fmin`/`fmax` and the unsigned integer/float conversions
+    (milestone 6's deferred builtins; see the `fp-blocks` entry above).
 
 - **ADX and BMI2 in the encoder** (branch `elf-adx`; `docs/ENCODING.md`): `adcx`/`adox`
   (legacy `66`/`F3 0F 38 F6 /r`) and the general-purpose BMI2 forms `mulx`, `rorx`, `shlx`,
@@ -721,11 +803,10 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     infinities, zeros and subnormals, `Const.zero`, preserved registers and flags, `SIGILL`).
   - **Deferred** (Kraken gaps; `docs/KRAKEN.md`, "Kraken gaps found by milestone 6 (builtins
     and select)"):
-    - `fmin`/`fmax` (C99 NaN and signed-zero handling) and the `uint32`/`uint64` ↔
-      `float`/`double` conversions: they need `minss`/`minsd`/`maxss`/`maxsd`,
-      `ucomiss`/`ucomisd`, `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, scalar
-      `addss`/`addsd`/`subsd`/`mulsd`, which were then neither in Kraken's AST nor in the
-      encoder; they are now (milestone 3, above), and these builtins are still to be built.
+    - ~~`fmin`/`fmax` and the `uint32`/`uint64` ↔ `float`/`double` conversions~~: they
+      needed scalar SSE (`minss`/`minsd`/`maxss`/`maxsd`, `ucomiss`/`ucomisd`,
+      `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, `addss`/`addsd`/`subss`/`subsd`), now in
+      Kraken and the encoder (milestone 3); built (the `fp-blocks` entry above).
 - **PIC and interposition harness** (`tests/pic-harness.sh`,
   `docs/ASM.md`, "Code models"): generated `pic` shared libraries (random own data, functions
   and TLS of every binding, visibility and interposer; references to the executable, another
@@ -738,8 +819,8 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   copy-relocated into a GCC executable, nor a protected function's address taken by a
   `-no-pie` one: `ld` 2.41 rejects both, and the harness checks that it does.
 - **Milestone 6: deferred, in summary.**
-  - `fmin`/`fmax` and the unsigned integer ↔ float conversions. Not emitted yet; the scalar
-    SSE instructions they need are now in Kraken and the encoder (milestone 3).
+  - ~~`fmin`/`fmax` and the unsigned integer ↔ float conversions~~: built (the `fp-blocks`
+    entry above).
   - The CET properties of `Jump.table` at run time (Kraken does not model IBT): tested only;
     the landing pads' presence is checked (`Program.checkLandingPads`) but not part of the
     contract. The 32-bit fit of relative entries and of the displacements is a hypothesis of
@@ -863,9 +944,10 @@ Notes for consumers:
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`3c7208bc7`: `ConstExpr.sym` symbol modifiers,
+- Kraken is pinned to the `integration` branch (`00992c82d`: `ConstExpr.sym` symbol modifiers,
   the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE
-  bitwise operations, the scalar SSE operations with lean-x86-float semantics) of
+  bitwise operations, the scalar SSE operations with lean-x86-float semantics, the AArch64 model
+  in namespace `Kraken.AArch64`) of
   `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
   (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
   `nopalign` (8); the checker rejects those forms.
@@ -912,6 +994,15 @@ Notes for consumers:
   no longer resolves; write `X86Asm.Item.maxSize it` (likewise `X86Asm.Item.isInstr it`, …), or
   bind the item at the x86-64 type (`let it' : X86Asm.Item := it`) to use field notation
   (`it'.maxSize`).
+- **Neutral helpers (milestone 13.3, breaking).** Now in `VerifiedAsm`, namespace
+  `X86Asm.` becoming `VerifiedAsm.`: `RefKind`, `TlsModel`, `Field`, `SymInfo`, `symIndex`,
+  `Symbol.nullable`, `CodeModel.preemptibleName`/`indirectName`, `nullableName`, `globalName`,
+  `weakName`, `Program.symInfo` (import `VerifiedAsm.Program.CodeModel`); `Item.zeroSize`,
+  `sectionPads` and `dedupLabels` (`VerifiedAsm.Program.LandingPads`; `sectionPads` takes the
+  landing-pad test); `Frame.SlotSpec`, `Frame.SlotPurpose`, `Frame.alignUp`, `Frame.slotAt`,
+  `Frame.place`, `Frame.placeEnd` and their lemmas (`VerifiedAsm.Frame.Slots`; `open
+  VerifiedAsm.Frame`); `X86Asm.Feasibility.program_append`/`addrOf_take`/`addrOf_drop` are
+  `VerifiedAsm.Layout.*`. `Program.checkLandingPads p pads` is unchanged for x86-64.
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the

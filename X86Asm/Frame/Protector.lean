@@ -381,7 +381,7 @@ theorem lift_right_at {p₁ p₂ : _root_.Program} [l : WellFormedLayout (p₁ +
     Eventually (step1 (p₁ ++ p₂).toExecutable) post
       ⟨s, (p₁ ++ p₂).toExecutable.addrOf (p₁.length + k)⟩ := by
   have := Eventually.append_right p₁ p₂ hbound _ _ h
-  rw [← Feasibility.addrOf_drop p₁ p₂ (l := l.toLayout) k]
+  rw [← VerifiedAsm.Layout.addrOf_drop p₁ p₂ (l := l.toLayout) k]
   exact this
 
 theorem popsProg_instrs : ∀ (rs : List CalleeSaved), ∀ x ∈ popsProg rs, ∃ i, x = .instr i
@@ -608,9 +608,9 @@ theorem function_correct_dyn_sp (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
     refine ⟨fun r hr => ?_, fun v hv => ?_, fun h => ?_, fun h => ?_⟩ <;>
       simp_all [List.mem_append]
   · refine ⟨c, hk, .inr ⟨hne, hpc.trans ?_⟩⟩
-    exact (Feasibility.addrOf_drop (l := (l.toLayout.drop _).drop _) body (spTail cfg fail cm) _).trans
-      ((Feasibility.addrOf_drop (l := l.toLayout.drop _) (canaryStoreProg cfg.canaryOffset) _ _).trans
-        (Feasibility.addrOf_drop (l := l.toLayout) cfg.enterProg _ _))
+    exact (VerifiedAsm.Layout.addrOf_drop (l := (l.toLayout.drop _).drop _) body (spTail cfg fail cm) _).trans
+      ((VerifiedAsm.Layout.addrOf_drop (l := l.toLayout.drop _) (canaryStoreProg cfg.canaryOffset) _ _).trans
+        (VerifiedAsm.Layout.addrOf_drop (l := l.toLayout) cfg.enterProg _ _))
 
 /-- **A body that keeps the canary returns.** `function_correct_dyn_sp` with the body leaving the
 canary slot holding the guard `g`: the procedure goes from `SysV.Call` to `SysV.Ret` with `Q`. -/
