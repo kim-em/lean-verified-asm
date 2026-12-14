@@ -16,7 +16,9 @@ the same property of each part: registers, constants, addresses, operands and op
 @[expose] public section
 
 open Lean
+open VerifiedAsm
 
+open VerifiedAsm VerifiedAsm.JsonFmt
 namespace X86Asm.JsonFmt.X64
 
 attribute [local simp] bind Except.bind pure Except.pure Functor.map Except.map withCtx List.lookup

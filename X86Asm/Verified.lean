@@ -55,6 +55,7 @@ open Kraken.X64
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm
 
 /-! ## Clobbers -/
@@ -275,9 +276,9 @@ def cfiBuckets (f : Fragment) : Array (List CfiDirective) :=
 
 /-- The fragment as program items, CFI interleaved (each position's entries in list order).
 CFI entries beyond the end are dropped. Linear in the sizes of the program and the CFI list. -/
-def items (f : Fragment) : List (Item x86_64) :=
+def items (f : Fragment) : List Item :=
   let b := f.cfiBuckets
-  let at_ (k : Nat) : List (Item x86_64) := (b[k]?.getD []).map .cfi
+  let at_ (k : Nat) : List Item := (b[k]?.getD []).map .cfi
   (f.prog.zipIdx.flatMap fun (d, k) => at_ k ++ [Item.kraken (A := x86_64) d]) ++
     at_ f.prog.length
 

@@ -1,0 +1,6 @@
+{
+  "format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+  "sections": [{"name": ".data", "items": [
+    {"word": {"size": 8, "value": {"label": ".Lundefined_label_of_seventy_eight_characters_on_the_line_of_its_constructor_x"}}}
+  ]}]
+}

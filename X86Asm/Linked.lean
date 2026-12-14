@@ -84,6 +84,7 @@ open Std.ExtHashMap
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm
 
 /-! ## Label addresses and memory images of data -/
@@ -119,7 +120,7 @@ structure DataBlock where
   body : _root_.Program
 
 /-- The block as program items: the alignment, the label, the data. -/
-def DataBlock.items (b : DataBlock) : List (Item x86_64) :=
+def DataBlock.items (b : DataBlock) : List Item :=
   [.align b.log2Align, .label b.label] ++ b.body.map (Item.kraken (A := x86_64))
 
 /-- The block's bytes are in memory at its label (and `R` holds of the rest). -/
@@ -279,10 +280,10 @@ theorem spec_default (a : Linked G) (W : _root_.Program) [WellFormedLayout W] (i
   rwa [step1_withResolver_resolver] at this
 
 /-- The code items (CFI interleaved), for the code section. -/
-def items (a : Linked G) : List (Item x86_64) := a.toFragment.items
+def items (a : Linked G) : List Item := a.toFragment.items
 
 /-- The data blocks as sections. -/
-def dataSections (a : Linked G) : List (Section x86_64) :=
+def dataSections (a : Linked G) : List Section :=
   a.data.map fun b => ⟨b.sec, b.items⟩
 
 /-- Change the ghost type along `f`. -/

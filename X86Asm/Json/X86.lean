@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import X86Asm.Json.Basic
+public import VerifiedAsm.Json.Basic
 public import X86Asm.Kraken
 
 /-!
@@ -24,6 +24,7 @@ range, known names, no unknown fields); whether an instruction is legal is the c
 @[expose] public section
 
 open Lean
+open VerifiedAsm VerifiedAsm.JsonFmt
 
 namespace X86Asm.JsonFmt.X64
 

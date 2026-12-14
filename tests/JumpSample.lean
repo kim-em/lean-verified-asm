@@ -5,7 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import X86Asm.Jump.Table
 import X86Asm.Const.LoadFloat
 import X86Asm.Program.CodeModel
-import X86Asm.Program.Print
+import VerifiedAsm.Program.Print
 
 /-!
 # Jump-table and constant-pool sample programs
@@ -24,17 +24,17 @@ Used by `tests/JumpTests.lean` (printing and the checkers) and `tests/JumpHarnes
 (`tests/jump-harness.sh`).
 -/
 
-open X86Asm X86Asm.Jump X86Asm.Const
+open X86Asm VerifiedAsm X86Asm.Jump X86Asm.Const
 open X86Asm.Feasibility.ConstPool (LegacyXmm)
 
 namespace JumpSample
 
-def ins (op : Operation .W64) : Item x86_64 := .instr (.regular .W64 .W64 op false)
-def ret : Item x86_64 := ins .ret
-def endbr : Item x86_64 := ins .endbr64
-def movImm (r : Reg64) (v : Int) : Item x86_64 :=
+def ins (op : Operation .W64) : Item := .instr (.regular .W64 .W64 op false)
+def ret : Item := ins .ret
+def endbr : Item := ins .endbr64
+def movImm (r : Reg64) (v : Int) : Item :=
   ins (.mov (.reg (.low r .W64)) (.imm (.int64 (Int64.ofInt v))))
-def movReg (dst src : Reg64) : Item x86_64 :=
+def movReg (dst src : Reg64) : Item :=
   ins (.mov (.reg (.low dst .W64)) (.reg (.low src .W64)))
 
 def fnSym (n : String) : Symbol :=
@@ -42,7 +42,7 @@ def fnSym (n : String) : Symbol :=
 
 /-- A function `n` with body `body`; under CET its entry is `endbr64` (it may be called through
 the PLT). -/
-def fn (cet : Bool) (n : String) (body : List (Item x86_64)) : List (Item x86_64) :=
+def fn (cet : Bool) (n : String) (body : List Item) : List Item :=
   [Item.align 4, Item.label n] ++ (if cet then [endbr] else []) ++ body ++
     [Item.label s!".Lend_{n}"]
 
@@ -75,7 +75,7 @@ def Switch.block (sw : Switch) (form : Form) (cet : Cet) (k : Nat) : Linked (Mem
 the case's value. Each case label starts with `caseEntry cet` unless `pads` is false (a negative
 test of the landing-pad check). -/
 def Switch.text (sw : Switch) (form : Form) (cet : Cet) (k : Nat) (pads : Bool := true) :
-    List (Item x86_64) :=
+    List Item :=
   let entry := if pads then caseEntry cet else []
   fn (cet != .off) s!"lx_sw{k}" <|
     [movReg sw.idx .rdi] ++ (sw.block form cet k).items ++
@@ -85,7 +85,7 @@ def Switch.text (sw : Switch) (form : Form) (cet : Cet) (k : Nat) (pads : Bool :
     [Item.label (dfltLabel k)] ++ entry ++ [movImm .rax sw.dflt, ret]
 
 def switchProgram (form : Form) (cet : Cet) (sws : List Switch) (pads : Bool := true) :
-    Program x86_64 :=
+    X86Asm.Program :=
   { sections := [⟨.text, sws.zipIdx.flatMap fun (sw, k) => sw.text form cet k pads⟩] ++
       sws.zipIdx.flatMap (fun (sw, k) => (sw.block form cet k).dataSections)
     symbols := sws.zipIdx.map fun (_, k) => fnSym s!"lx_sw{k}" }
@@ -167,16 +167,16 @@ def _root_.X86Asm.Const.FloatConst.cType : FloatConst → String
   | .f32 _ => "float" | .f64 _ => "double"
 
 /-- The functions, the pool after interning every constant, and the fragments. -/
-def poolFns (cet : Bool) (loads : List Load) : List (Item x86_64) × Pool :=
+def poolFns (cet : Bool) (loads : List Load) : List Item × Pool :=
   loads.zipIdx.foldl (init := ([], {})) fun (its, pool) (ld, k) =>
     let (frag, pool') := loadFloat pool ld.c ld.xmm
     let r := ld.xmm.1
     let mem (b : Reg64) : AddrExpr := ⟨some (.reg b), none, .int64 0, none⟩
-    let movIn : Item x86_64 := .instr (.avx .W64 .W128 (.movups (.avx (.xmm r)) (.mem (mem .rsi))))
-    let movOut : Item x86_64 := .instr (.avx .W64 .W128 (.movups (.mem (mem .rdi)) (.avx (.xmm r))))
+    let movIn : Item := .instr (.avx .W64 .W128 (.movups (.avx (.xmm r)) (.mem (mem .rsi))))
+    let movOut : Item := .instr (.avx .W64 .W128 (.movups (.mem (mem .rdi)) (.avx (.xmm r))))
     (its ++ fn cet s!"lx_ld{k}" ([movIn] ++ frag.items ++ [movOut, ret]), pool')
 
-def poolProgram (cet : Bool) (loads : List Load) : Program x86_64 :=
+def poolProgram (cet : Bool) (loads : List Load) : X86Asm.Program :=
   let (its, pool) := poolFns cet loads
   { sections := [⟨.text, its⟩] ++ pool.sections
     symbols := loads.zipIdx.map fun (_, k) => fnSym s!"lx_ld{k}" }

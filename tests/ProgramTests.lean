@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Program.X86
-import X86Asm.Program.Check
+import VerifiedAsm.Program.Check
 
 /-!
 # Unit tests of the program layer
@@ -13,7 +13,13 @@ checker's errors. They run at build time (`lake build ProgramTests`). The data o
 (`tests/data-oracle.sh`) checks the printed text against GNU `as`.
 -/
 
-open X86Asm Names
+open X86Asm VerifiedAsm Names
+
+/-! ## The x86-64 program types are the core's over `x86_64` -/
+
+example : X86Asm.Program = VerifiedAsm.Program x86_64 := rfl
+example : X86Asm.Item = VerifiedAsm.Item x86_64 := rfl
+example : X86Asm.Section = VerifiedAsm.Section x86_64 := rfl
 
 /-! ## Names -/
 
@@ -38,13 +44,13 @@ open X86Asm Names
 #guard Item.leBytes 4 (-2) == ⟨#[0xfe, 0xff, 0xff, 0xff]⟩
 #guard intOk 1 255 && intOk 1 (-128) && !intOk 1 256 && !intOk 1 (-129) && !intOk 3 0
 #guard intOk 8 (2 ^ 64 - 1) && intOk 8 (-(2 ^ 63)) && !intOk 8 (2 ^ 64)
-#guard (Item.int? 2 70000 : Option (Item x86_64)).isNone
+#guard (Item.int? 2 70000 : Option Item).isNone
 
 /-! ## Printer -/
 
-def ret : Item x86_64 := .instr (.regular .W64 .W64 .ret false)
+def ret : Item := .instr (.regular .W64 .W64 .ret false)
 
-def printItems (s : SectionName) (items : List (Item x86_64)) : String :=
+def printItems (s : SectionName) (items : List Item) : String :=
   String.join ((items.flatMap (Print.item s)).map (· ++ "\n"))
 
 #guard Print.stringLit [0x61, 0x22, 0x5c, 0x0a, 0x00, 0x7f, 0x80, 0xff, 0x37] ==
@@ -91,7 +97,7 @@ def printItems (s : SectionName) (items : List (Item x86_64)) : String :=
    "\t.section .m,\"MS\",@progbits,2", "\t.section .tb,\"awT\",@nobits"]
 
 /-- A small program using every symbol form. -/
-def sample : Program x86_64 where
+def sample : X86Asm.Program where
   sections := [
     { name := .text, items := [Item.align 4, .label "main", ret, .label ".L0_0"] },
     { name := .data, items := [Item.align 3, .label "x y", Item.symAbs 8 "main" 0] },
@@ -131,11 +137,11 @@ def sample : Program x86_64 where
 
 /-! ## Checker -/
 
-def kinds (secs : List (Section x86_64)) (syms : List Symbol) (files : List String := []) :
+def kinds (secs : List Section) (syms : List Symbol) (files : List String := []) :
     List ErrorKind :=
   (Program.check { sections := secs, symbols := syms, files }).map (·.kind)
 
-def jmpTo (l : String) : Item x86_64 :=
+def jmpTo (l : String) : Item :=
   .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.label l) .after_current_instruction)) false) false)
 
 #guard kinds [⟨.bss, [Item.int 1 1, Item.label ".L1", Item.zero 2, Item.align 2]⟩] [] ==
@@ -407,9 +413,9 @@ def ripA (d : ConstExpr) : AddrExpr := { base := some .rip, idx := none, disp :=
 -- `@PLT` needs a global or weak symbol; `as` 2.41 keeps `R_X86_64_PLT32` for every reference
 -- form except a direct `jmp` to a global (non-weak) symbol of non-default visibility in the
 -- jump's own section, which it resolves.
-def callPlt (f : String) : Item x86_64 := .instr (op (.call (.rel (after (.sym .plt f))) false))
-def jmpPlt (f : String) : Item x86_64 := .instr (op (.jmp (.rel (after (.sym .plt f))) false))
-def leaPlt (f : String) : Item x86_64 := .instr (op (.lea .rax (ripA (.sym .plt f))))
+def callPlt (f : String) : Item := .instr (op (.call (.rel (after (.sym .plt f))) false))
+def jmpPlt (f : String) : Item := .instr (op (.jmp (.rel (after (.sym .plt f))) false))
+def leaPlt (f : String) : Item := .instr (op (.lea .rax (ripA (.sym .plt f))))
 def fnAt (n : String) (b : Binding := .global) (v : Visibility := .default) : Symbol :=
   { name := n, binding := b, visibility := v, type := .function, definition := some (.atLabel (.bytes 0)) }
 #guard kinds [⟨.text, [Item.label "l", Item.label "h", Item.label "p", Item.label "g", Item.label "w",
@@ -445,7 +451,7 @@ def fnAt (n : String) (b : Binding := .global) (v : Visibility := .default) : Sy
   [.locConsumedOutsideCode]
 -- Imported TLS symbols declare their type.
 #guard (({ sections := [], symbols := [{ name := "u", type := .tlsObject }, { name := "v", type := .function }] }
-    : Program x86_64).print).startsWith "\t.globl u\n\t.type u, @tls_object\n\t.globl v\n\t.section"
+    : X86Asm.Program).print).startsWith "\t.globl u\n\t.type u, @tls_object\n\t.globl v\n\t.section"
 -- Thread-local names only under TLS modifiers or in label differences.
 #guard kinds [⟨.tdata, [Item.label "t", Item.int 4 0, Item.label ".Lt2", Item.int 4 0]⟩,
     ⟨.data, [Item.symAbs 8 "t" 0, Item.symPcRel32 "u" 0, Item.symModified 8 .tpoff "u" 0,
@@ -458,7 +464,7 @@ def fnAt (n : String) (b : Binding := .global) (v : Visibility := .default) : Sy
 -- Each operand is classified on its own: `t@tpoff` in the immediate does not exempt the plain
 -- `t` in the displacement (`as` makes that an ordinary `R_X86_64_32S`).
 def tlsSym : Symbol := { name := "t", type := .tlsObject, definition := some (.atLabel (.bytes 8)) }
-def tdataT : Section x86_64 := ⟨.tdata, [Item.label "t", Item.zero 8, Item.label ".Lt2"]⟩
+def tdataT : Section := ⟨.tdata, [Item.label "t", Item.zero 8, Item.label ".Lt2"]⟩
 def raxDisp (d : ConstExpr) : AddrExpr := { base := some (.reg .rax), idx := none, disp := d }
 #guard kinds [tdataT, ⟨.text, [Item.instr (op (.mov (.mem (raxDisp (.label "t"))) (.imm (.sym .tpoff "t"))))]⟩]
     [tlsSym] == [.plainTlsReference "t"]

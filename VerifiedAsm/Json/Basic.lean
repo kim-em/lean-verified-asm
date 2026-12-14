@@ -30,7 +30,7 @@ Decoding errors are strings, prefixed with the path of the value they are about
 
 open Lean
 
-namespace X86Asm.JsonFmt
+namespace VerifiedAsm.JsonFmt
 
 /-- A JSON object with the given fields (keys should be distinct). -/
 def obj (l : List (String × Json)) : Json := .obj (Std.TreeMap.Raw.ofList l)
@@ -309,4 +309,4 @@ theorem getEnum_ok {α} {table : List (String × α)} {what s : String} {a : α}
     (h : table.lookup s = some a) : getEnum table what (.str s) = .ok a := by
   simp [getEnum, getStr, h, bind, Except.bind]
 
-end X86Asm.JsonFmt
+end VerifiedAsm.JsonFmt

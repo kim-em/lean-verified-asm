@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm
 
-open X86Asm X86Asm.Cli
+open X86Asm VerifiedAsm X86Asm.Cli
 
 /-!
 # `lean-verified-asm`

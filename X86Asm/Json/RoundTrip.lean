@@ -20,7 +20,9 @@ tests check it on generated programs (`tests/JsonTests.lean`).
 @[expose] public section
 
 open Lean
+open VerifiedAsm
 
+open VerifiedAsm VerifiedAsm.JsonFmt
 namespace X86Asm.JsonFmt
 
 open X64
@@ -50,7 +52,7 @@ theorem decBytes_enc (b : ByteArray) : decBytes (encBytes b) = .ok b := by
 
 attribute [local simp] decFlags_enc decSectionName_enc decCfi_enc decBytes_enc
 
-theorem decItem_enc (it : Item x86_64) : decItem (encItem it) = .ok it := by
+theorem decItem_enc (it : Item) : decItem (encItem it) = .ok it := by
   cases it with
   | kraken d =>
     cases d with
@@ -63,7 +65,7 @@ theorem decItem_enc (it : Item x86_64) : decItem (encItem it) = .ok it := by
     | _ => simp [decItem, encItem, itemKind, itemKinds]
   | _ => simp [decItem, encItem, itemKind, itemKinds]
 
-theorem decSection_enc (s : Section x86_64) : decSection (encSection s) = .ok s := by
+theorem decSection_enc (s : Section) : decSection (encSection s) = .ok s := by
   have := getList_arr (f := encItem) (fun it _ => decItem_enc it) (l := s.items)
   simp [decSection, encSection, this]
 
@@ -83,7 +85,7 @@ theorem decSymbol_enc (s : Symbol) : decSymbol (encSymbol s) = .ok s := by
       visibilityName, symTypeTable, symTypeName, decDefinition_enc]
 
 /-- **Round trip** of the program encoding, at the level of `Lean.Json` values. -/
-theorem fromJson_toJson (p : Program x86_64) : Program.fromJson p.toJson = .ok p := by
+theorem fromJson_toJson (p : Program) : Program.fromJson p.toJson = .ok p := by
   obtain ⟨secs, syms, files⟩ := p
   have hs := getList_arr (f := encSection) (fun s _ => decSection_enc s) (l := secs)
   have hy := getList_arr (f := encSymbol) (fun s _ => decSymbol_enc s) (l := syms)

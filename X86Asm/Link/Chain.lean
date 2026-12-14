@@ -17,6 +17,7 @@ against `R` (the link model's `M.resolver`, say), a load through the GOT
 the pool (`Const.loadFloat`).
 -/
 
+open VerifiedAsm
 namespace X86Asm.Link
 
 open Kraken (WellFormedLayout Labels label! label?)

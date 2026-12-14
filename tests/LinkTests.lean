@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import LinkSample
-import X86Asm.Program.Check
+import VerifiedAsm.Program.Check
 import X86Asm.Encode.Lower
 import X86Asm.Link.Relocs
 
@@ -18,27 +18,30 @@ to compile and fail a `#guard`. The proof-level chaining tests are in `tests/Cha
 The link oracle (`tests/link-oracle.sh`) assembles, links and runs the samples.
 -/
 
-open X86Asm LinkSample
+open X86Asm VerifiedAsm LinkSample
 
 /-! ## Access and TLS model selection -/
 
-#guard CodeModel.nonPic.access false .dataAddr == .abs
-#guard CodeModel.pie.access false .dataLoad == .pcrel
-#guard CodeModel.pic.access false .funcAddr == .pcrel
+#guard CodeModel.access CodeModel.nonPic false .dataAddr == .abs
+#guard CodeModel.access CodeModel.pie false .dataLoad == .pcrel
+#guard CodeModel.access CodeModel.pic false .funcAddr == .pcrel
 #guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
-  cm.access true .dataAddr == .got && cm.access true .call == .got && cm.access false .call == .pcrel
-#guard CodeModel.pie.tlsModel false == .localExec && CodeModel.pie.tlsModel true == .initialExec
-#guard CodeModel.pic.tlsModel false == .localDynamic && CodeModel.pic.tlsModel true == .generalDynamic
-#guard CodeModel.pic.tlsModel true (iePic := true) == .initialExec
+  CodeModel.access cm true .dataAddr == .got && CodeModel.access cm true .call == .got &&
+    CodeModel.access cm false .call == .pcrel
+#guard CodeModel.tlsModel CodeModel.pie false == .localExec &&
+  CodeModel.tlsModel CodeModel.pie true == .initialExec
+#guard CodeModel.tlsModel CodeModel.pic false == .localDynamic &&
+  CodeModel.tlsModel CodeModel.pic true == .generalDynamic
+#guard CodeModel.tlsModel CodeModel.pic true (iePic := true) == .initialExec
 
 -- Preemptibility and indirection, from the sample's symbol table: the hidden undefined weak
 -- symbol is not preemptible, but may be 0, so it is indirect.
 #guard let syms := symbols .pic
   ["lx_ext_data", "lx_glob_data", "lx_hid_data", "lx_loc_data", "lx_weak_hid", ".Lx"].map
-    (CodeModel.pic.preemptibleName syms) == [true, true, false, false, false, false]
+    (CodeModel.preemptibleName CodeModel.pic syms) == [true, true, false, false, false, false]
 #guard let syms := symbols .pie
   ["lx_ext_data", "lx_glob_data", "lx_hid_data", "lx_loc_data", "lx_weak_hid"].map
-    (CodeModel.pie.indirectName syms) == [true, false, false, false, true]
+    (CodeModel.indirectName CodeModel.pie syms) == [true, false, false, false, true]
 
 /-! ## Emitted text -/
 
@@ -46,17 +49,18 @@ def printCode (c : Code) : List String := c.filterMap fun
   | .instr i => some (x86_64.printInstr i)
   | _ => none
 
-#guard printCode (CodeModel.nonPic.dataAddr false "x" .rcx) == ["movq $x, %rcx"]
-#guard printCode (CodeModel.pie.dataAddr false "x" .rcx) == ["lea x(%rip), %rcx"]
-#guard printCode (CodeModel.pie.dataLoad true "x" .rcx) ==
+#guard printCode (CodeModel.dataAddr CodeModel.nonPic false "x" .rcx) == ["movq $x, %rcx"]
+#guard printCode (CodeModel.dataAddr CodeModel.pie false "x" .rcx) == ["lea x(%rip), %rcx"]
+#guard printCode (CodeModel.dataLoad CodeModel.pie true "x" .rcx) ==
   ["movq x@GOTPCREL(%rip), %rcx", "movq (%rcx), %rcx"]
-#guard printCode (CodeModel.pic.call true "f") == ["call *f@GOTPCREL(%rip)"]
-#guard printCode (CodeModel.pie.tlsAddr false "t" .rdx) == ["movq %fs:0, %rdx", "lea t@tpoff(%rdx), %rdx"]
-#guard printCode (CodeModel.nonPic.tlsAddr true "t" .rdx) ==
+#guard printCode (CodeModel.call CodeModel.pic true "f") == ["call *f@GOTPCREL(%rip)"]
+#guard printCode (CodeModel.tlsAddr CodeModel.pie false "t" .rdx) ==
+  ["movq %fs:0, %rdx", "lea t@tpoff(%rdx), %rdx"]
+#guard printCode (CodeModel.tlsAddr CodeModel.nonPic true "t" .rdx) ==
   ["movq t@gottpoff(%rip), %rdx", "addq %fs:0, %rdx"]
-#guard printCode (CodeModel.pic.tlsAddr true "t" .rdx) ==
+#guard printCode (CodeModel.tlsAddr CodeModel.pic true "t" .rdx) ==
   ["lea t@tlsgd(%rip), %rdi", "call __tls_get_addr@PLT"]
-#guard printCode (CodeModel.pic.tlsAddr false "t" .rdx) ==
+#guard printCode (CodeModel.tlsAddr CodeModel.pic false "t" .rdx) ==
   ["lea t@tlsld(%rip), %rdi", "call __tls_get_addr@PLT", "lea t@dtpoff(%rax), %rax"]
 
 /-! ## The checker -/
@@ -79,13 +83,13 @@ def printCode (c : Code) : List String := c.filterMap fun
   wellFormedNegative n p && (p.checkCodeModel cm).map (·.kind) == [k] &&
     (p.checkLink cm).map (·.kind) == [k]
 
-def kindsCM (cm : CodeModel) (secs : List (Section x86_64)) (syms : List Symbol)
+def kindsCM (cm : CodeModel) (secs : List Section) (syms : List Symbol)
     (iePic := false) : List ErrorKind :=
-  ((Program.mk secs syms []).checkCodeModel cm iePic).map (·.kind)
+  (Program.checkCodeModel (Program.mk secs syms []) cm iePic).map (·.kind)
 
-def kindsRel (cm : CodeModel) (secs : List (Section x86_64)) (syms : List Symbol) :
+def kindsRel (cm : CodeModel) (secs : List Section) (syms : List Symbol) :
     List ErrorKind :=
-  ((Program.mk secs syms []).relocErrors cm).map (·.kind)
+  (Program.relocErrors (Program.mk secs syms []) cm).map (·.kind)
 
 def ext : Symbol := { name := "e", type := .object }
 def loc : Symbol :=
@@ -93,7 +97,7 @@ def loc : Symbol :=
 def tlsE : Symbol := { name := "t", type := .tlsObject }
 def tlsL : Symbol :=
   { name := "u", binding := .«local», type := .tlsObject, definition := some (.atLabel (.bytes 8)) }
-def word (n : Nat) (e : ConstExpr) : Item x86_64 := .kraken (.word n e)
+def word (n : Nat) (e : ConstExpr) : Item := .kraken (.word n e)
 
 -- Preemptible symbols: no direct references, not even same-section `sym - .`, but 64-bit
 -- absolute words in writable data.
@@ -117,11 +121,11 @@ def word (n : Nat) (e : ConstExpr) : Item x86_64 := .kraken (.word n e)
 #guard kindsCM .nonPic [⟨.text, [movAbs "d"]⟩, ⟨.data, [Item.label "d", Item.symAbs 4 "d" 0]⟩,
     ⟨.rodata, [Item.symAbs 8 "d" 0]⟩] [loc] == []
 -- TLS models.
-def tpoffLea (l : String) : Item x86_64 :=
+def tpoffLea (l : String) : Item :=
   ins (.lea (.low .rax .W64) (Emit.regAt .rax (.sym .tpoff l)))
-def ieAdd (l : String) : Item x86_64 :=
+def ieAdd (l : String) : Item :=
   ins (.add (.reg (.low .rax .W64)) (.regOrMem (.mem (Emit.ripRel (.sym .gottpoff l)))))
-def ieMov (l : String) : Item x86_64 :=
+def ieMov (l : String) : Item :=
   ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (Emit.ripRel (.sym .gottpoff l)))))
 #guard kindsCM .pie [⟨.text, [tpoffLea "t", tpoffLea "u", ieMov "t"]⟩, ⟨.tdata, [Item.label "u"]⟩]
     [tlsE, tlsL] == [.tlsModel "t" "tpoff"]
@@ -130,16 +134,16 @@ def ieMov (l : String) : Item x86_64 :=
 #guard kindsCM .pic [⟨.text, [ieMov "t"]⟩] [tlsE] (iePic := true) == []
 -- The dynamic sequences, exactly.
 def tlsGetAddr : Symbol := { name := "__tls_get_addr", type := .function }
-#guard kindsCM .pic [⟨.text, Emit.items (CodeModel.pic.tlsAddr true "t" .rax) ++
-    Emit.items (CodeModel.pic.tlsAddr false "u" .rax)⟩, ⟨.tdata, [Item.label "u"]⟩]
+#guard kindsCM .pic [⟨.text, Emit.items (CodeModel.tlsAddr CodeModel.pic true "t" .rax) ++
+    Emit.items (CodeModel.tlsAddr CodeModel.pic false "u" .rax)⟩, ⟨.tdata, [Item.label "u"]⟩]
     [tlsE, tlsL, tlsGetAddr] == []
-#guard kindsCM .pic [⟨.text, (Emit.items (CodeModel.pic.tlsAddr true "t" .rax)).drop 1 ++
+#guard kindsCM .pic [⟨.text, (Emit.items (CodeModel.tlsAddr CodeModel.pic true "t" .rax)).drop 1 ++
     [Item.kraken (Emit.tlsArg .tlsld "u")]⟩, ⟨.tdata, [Item.label "u"]⟩]
     [tlsE, tlsL, tlsGetAddr] == [.tlsSequence "t", .tlsSequence "u"]
 #guard kindsCM .pic [⟨.data, [Item.symModified 4 .tlsgd "t" 0]⟩] [tlsE] == [.tlsSequence "t"]
 
 -- `@tlsld`/`@dtpoff` only for non-preemptible symbols: local-dynamic finds this module's copy.
-#guard kindsCM .pic [⟨.text, Emit.items (CodeModel.pic.tlsAddr false "t" .rax)⟩]
+#guard kindsCM .pic [⟨.text, Emit.items (CodeModel.tlsAddr CodeModel.pic false "t" .rax)⟩]
     [tlsE, tlsGetAddr] == [.tlsModel "t" "tlsld", .tlsModel "t" "dtpoff"]
 -- `@gottpoff` only in the relaxable `movq` form: `ld` may turn `addq` into a `lea`, which does
 -- not set the flags.
@@ -154,7 +158,7 @@ def fnE : Symbol := { name := "f", type := .function }
   [.pltOutsideBranch "f"]
 -- Undefined weak symbols may be 0: only through the GOT (or an absolute word in writable data).
 def weakH : Symbol := { name := "w", binding := .weak, visibility := .hidden, type := .object }
-#guard kindsCM .pie [⟨.text, [leaRip "w", movAbs "w"] ++ Emit.items (CodeModel.pie.dataAddr true "w" .rax)⟩,
+#guard kindsCM .pie [⟨.text, [leaRip "w", movAbs "w"] ++ Emit.items (CodeModel.dataAddr CodeModel.pie true "w" .rax)⟩,
     ⟨.data, [Item.symAbs 8 "w" 0]⟩] [weakH] == [.nullableDirect "w", .nullableDirect "w"]
 #guard kindsCM .nonPic [⟨.text, [movAbs "w"]⟩] [weakH] == [.nullableDirect "w"]
 -- A label difference whose minuend is preemptible, even when the subtrahend labels the word
@@ -179,7 +183,7 @@ def fnG : Symbol := fnSym "g"
   [.relocKind "e" Encode.RelocKind.pc32.elfName]
 
 -- `(%eip)` truncates the address to 32 bits: only under `nonPic`.
-def eipLoad (l : String) : Item x86_64 :=
+def eipLoad (l : String) : Item :=
   .instr (.regular .W32 .W64 (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (Emit.ripRel (.label l)))))
     false)
 #guard kindsCM .pie [⟨.text, [eipLoad "d"]⟩, ⟨.data, [Item.label "d", Item.int 8 0]⟩] [loc] ==
@@ -199,7 +203,7 @@ def weakD : Symbol :=
 #guard kindsCM .pie [⟨.data, [Item.label "w", Item.label ".Lw", Item.int 8 0,
     Item.symPcRel32 ".Lw" 0]⟩, ⟨.text, [leaRip "w"]⟩] [weakD] == []
 -- `@dtpoff` in executable code: `ld` rewrites it to the offset from the thread pointer.
-def dtpoffImm (l : String) : Item x86_64 := ins (.mov (.reg (.low .rax .W64)) (.imm (.sym .dtpoff l)))
+def dtpoffImm (l : String) : Item := ins (.mov (.reg (.low .rax .W64)) (.imm (.sym .dtpoff l)))
 #guard kindsCM .pie [⟨.text, [dtpoffImm "u"]⟩, ⟨.tdata, [Item.label "u"]⟩] [tlsL] ==
   [.tlsModel "u" "dtpoff"]
 #guard kindsCM .pic [⟨.text, [dtpoffImm "u"]⟩, ⟨.tdata, [Item.label "u"]⟩] [tlsL] == []
@@ -260,14 +264,14 @@ def comm (n : String) (v : Visibility := .default) (b : Binding := .global) : Sy
   { name := n, binding := b, visibility := v, type := .object, definition := some (.common 8 8) }
 #guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
   [comm "c", comm "h" .hidden, comm "l" .default .«local»].map
-    (fun s => cm.indirectName [s] s.name) == [true, false, false]
+    (fun s => CodeModel.indirectName cm [s] s.name) == [true, false, false]
 #guard kindsCM .pie [⟨.text, [leaRip "c"]⟩] [comm "c"] == [.preemptibleDirect "c"]
 #guard kindsCM .nonPic [⟨.text, [movAbs "c"]⟩] [comm "c"] == [.preemptibleDirect "c"]
-#guard kindsCM .pie [⟨.text, Emit.items (CodeModel.pie.dataAddr true "c" .rax)⟩] [comm "c"] == []
+#guard kindsCM .pie [⟨.text, Emit.items (CodeModel.dataAddr CodeModel.pie true "c" .rax)⟩] [comm "c"] == []
 
 -- Local-dynamic only in shared libraries: in an executable `ld` relaxes the `@tlsld` call but
 -- leaves `@dtpoff` data words module-relative.
-def ldPair (l : String) : List (Item x86_64) :=
+def ldPair (l : String) : List Item :=
   [Item.kraken (Emit.tlsArg .tlsld l), Item.kraken Emit.tlsCall]
 #guard [CodeModel.nonPic, .pie].all fun cm =>
   kindsCM cm [⟨.text, ldPair "u"⟩, ⟨.rodata, [Item.symModified 4 .dtpoff "u" 0]⟩,
@@ -285,13 +289,13 @@ def ldPair (l : String) : List (Item x86_64) :=
 -- not (so the emitted sequence for one is rejected).
 def tlsWD : Symbol := { name := "tw", binding := .weak, type := .tlsObject }
 #guard [tlsW, tlsWD].all fun w =>
-  kindsCM .pic [⟨.text, Emit.items (CodeModel.pic.tlsAddr true "tw" .rax)⟩] [w, tlsGetAddr] ==
+  kindsCM .pic [⟨.text, Emit.items (CodeModel.tlsAddr CodeModel.pic true "tw" .rax)⟩] [w, tlsGetAddr] ==
     [.tlsModel "tw" "tlsgd"]
 
 -- Initial-exec is emitted as `movq s@gottpoff(%rip), %r; addq %fs:0, %r`, which the checker
 -- accepts; `addq s@gottpoff(%rip), %r` is rejected above.
 #guard [CodeModel.nonPic, .pie].all fun cm =>
-  kindsCM cm [⟨.text, Emit.items (cm.tlsAddr true "t" .rcx)⟩] [tlsE] == []
+  kindsCM cm [⟨.text, Emit.items (CodeModel.tlsAddr cm true "t" .rcx)⟩] [tlsE] == []
 
 -- Dynamic relocations only in allocated sections.
 def noAlloc : SectionName := .custom ".lx_noalloc" { alloc := false, write := true }
@@ -312,7 +316,7 @@ def noAlloc : SectionName := .custom ".lx_noalloc" { alloc := false, write := tr
 
 -- Folded references into mergeable sections: `ld` may merge entries (suffix-merging "bc" into
 -- "abc"), so a difference folded by `as` need not hold.
-def strs : Section x86_64 :=
+def strs : Section :=
   ⟨.rodataStr, [Item.label ".La", Item.bytes ⟨#[0x61, 0x62, 0x63, 0]⟩, Item.label ".Lb",
     Item.bytes ⟨#[0x62, 0x63, 0]⟩]⟩
 #guard kindsCM .pie [strs, ⟨.data, [word 8 (.sub (.label ".La") (.label ".Lb"))]⟩] [] ==
@@ -323,7 +327,7 @@ def strs : Section x86_64 :=
 #guard kindsCM .pie [strs, ⟨.text, [leaRip ".Lb"]⟩] [] == []
 
 -- A narrow branch `as` resolves must be in range: `as` accepts `jrcxz` over 127 bytes, not 128.
-def fill (n : Nat) : Item x86_64 := nops n
+def fill (n : Nat) : Item := nops n
 #guard kindsCM .pie [⟨.text, [jrcxz ".Lf", fill 127, Item.label ".Lf", ret]⟩] [] == []
 #guard kindsCM .pie [⟨.text, [jrcxz ".Lf", fill 128, Item.label ".Lf", ret]⟩] [] ==
   [.narrowReference ".Lf"]
@@ -335,7 +339,7 @@ def fill (n : Nat) : Item x86_64 := nops n
 #guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 126, jrcxz ".Lb"]⟩] [] == []
 #guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 127, jrcxz ".Lb"]⟩] [] == [.narrowReference ".Lb"]
 -- `jecxz` (32-bit address size) is 3 bytes: 125 bytes back is -128, 126 is out of range.
-def jecxz (l : String) : Item x86_64 := .instr (.regular .W32 .W64 (.jrcxz l) false)
+def jecxz (l : String) : Item := .instr (.regular .W32 .W64 (.jrcxz l) false)
 #guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 125, jecxz ".Lb"]⟩] [] == []
 #guard kindsCM .pie [⟨.text, [Item.label ".Lb", fill 126, jecxz ".Lb"]⟩] [] == [.narrowReference ".Lb"]
 -- A `jrcxz`/`jecxz` in between counts its own length too: over 124 bytes and a `jecxz` is 127.
@@ -351,7 +355,7 @@ def weakF (v : Visibility) : Symbol := { name := "wf", binding := .weak, visibil
 #guard [Visibility.hidden, .default].all fun v =>
   kindsCM .pie [⟨.text, [Item.kraken (Emit.callq (.sym .plt "wf"))]⟩] [weakF v] ==
     [.nullableDirect "wf"] &&
-  kindsCM .pie [⟨.text, Emit.items (CodeModel.pie.call true "wf")⟩] [weakF v] == []
+  kindsCM .pie [⟨.text, Emit.items (CodeModel.call CodeModel.pie true "wf")⟩] [weakF v] == []
 -- A PC-relative word `as` folds within a mergeable section.
 #guard kindsCM .pie [⟨.rodataCst8, [Item.label ".Lc", Item.int 8 0, Item.symPcRel32 ".Lc" 0]⟩] [] ==
   [.mergeFolded ".Lc"]
@@ -375,10 +379,10 @@ def weakF (v : Visibility) : Symbol := { name := "wf", binding := .weak, visibil
 -- also rejects a negative difference it knows while parsing (labels before the instruction:
 -- "operand type mismatch"), so the checker requires a provably non-negative one there, in
 -- either order (an over-rejection when the labels follow).
-def shlDiff (a b : String) : Item x86_64 :=
+def shlDiff (a b : String) : Item :=
   ins (.shl (.reg (.low .rax .W64)) (.imm8 (.sub (.label a) (.label b))))
-def apart (n : Nat) : Section x86_64 := ⟨.data, [Item.label ".La", Item.zero n, Item.label ".Lb"]⟩
-def shlProg (a b : String) (n : Nat) (labelsFirst : Bool) : List (Section x86_64) :=
+def apart (n : Nat) : Section := ⟨.data, [Item.label ".La", Item.zero n, Item.label ".Lb"]⟩
+def shlProg (a b : String) (n : Nat) (labelsFirst : Bool) : List Section :=
   if labelsFirst then [apart n, ⟨.text, [shlDiff a b]⟩] else [⟨.text, [shlDiff a b]⟩, apart n]
 #guard [true, false].all fun first =>
   kindsCM .pie (shlProg ".Lb" ".La" 255 first) [] == [] &&
@@ -390,7 +394,7 @@ def shlProg (a b : String) (n : Nat) (labelsFirst : Bool) : List (Section x86_64
   kindsCM .pie (shlProg ".Lb" ".La" 0 first) [] == []
 -- In other narrow immediates a negative difference is fine (`movb $.La-.Lb, %al` assembles in
 -- both orders), within the signed range.
-def movbDiff (a b : String) : Item x86_64 :=
+def movbDiff (a b : String) : Item :=
   .instr (.regular .W64 .W8 (.mov (.reg (.low .rax .W8)) (.imm (.sub (.label a) (.label b)))) false)
 #guard kindsCM .pie [apart 128, ⟨.text, [movbDiff ".La" ".Lb"]⟩] [] == []
 #guard kindsCM .pie [apart 129, ⟨.text, [movbDiff ".La" ".Lb"]⟩] [] ==

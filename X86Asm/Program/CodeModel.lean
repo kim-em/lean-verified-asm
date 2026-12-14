@@ -5,7 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import X86Asm.Program.X86
-public import X86Asm.Program.Check
+public import VerifiedAsm.Program.Check
 public import Std.Data.HashMap.Lemmas
 
 /-!
@@ -110,6 +110,7 @@ separate pass; these rules assume it holds.
 -/
 
 @[expose] public section
+open VerifiedAsm
 
 namespace X86Asm
 
@@ -158,14 +159,14 @@ def Symbol.nullable (s : Symbol) : Bool := s.binding == .weak && !s.definedHere
 /-- Whether `l` is nullable (`Symbol.nullable`) given the symbol table. -/
 def nullableName (syms : List Symbol) (l : Kraken.Label) : Bool :=
   match syms.find? (·.name == l) with
-  | some s => s.nullable
+  | some s => Symbol.nullable s
   | none => false
 
 /-- Whether references to `l` must be indirect (through the GOT): `l` is preemptible, or
 nullable (a direct PC-relative or absolute reference to an absent symbol does not link, and
 a GOT slot holds zero). This is the `pre` the emitters take. -/
 def CodeModel.indirectName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Label) : Bool :=
-  cm.preemptibleName syms l || nullableName syms l
+  CodeModel.preemptibleName cm syms l || nullableName syms l
 
 /-- Whether `l` is a global or weak symbol of the table. -/
 def globalName (syms : List Symbol) (l : Kraken.Label) : Bool :=
@@ -286,7 +287,7 @@ def tlsResult (m : TlsModel) (dst : Reg64) : Reg64 :=
   | .generalDynamic | .localDynamic => .rax
 
 /-- Program items. -/
-def items (c : Code) : List (Item x86_64) := c.map .kraken
+def items (c : Code) : List Item := c.map .kraken
 
 end Emit
 
@@ -297,24 +298,24 @@ open Emit
 /-- The address of the data symbol `sym` in `dst`, for a symbol that is (`pre`) or is not
 preemptible. -/
 def dataAddr (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : Reg64) : Code :=
-  addrSeq (cm.access pre .dataAddr) sym dst
+  addrSeq (CodeModel.access cm pre .dataAddr) sym dst
 
 /-- 64 bits at the data symbol `sym` in `dst`. -/
 def dataLoad (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : Reg64) : Code :=
-  loadSeq (cm.access pre .dataLoad) sym dst
+  loadSeq (CodeModel.access cm pre .dataLoad) sym dst
 
 /-- A call to `sym`. -/
 def call (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) : Code :=
-  callSeq (cm.access pre .call) sym
+  callSeq (CodeModel.access cm pre .call) sym
 
 /-- The address of the function `sym` in `dst`. -/
 def funcAddr (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : Reg64) : Code :=
-  addrSeq (cm.access pre .funcAddr) sym dst
+  addrSeq (CodeModel.access cm pre .funcAddr) sym dst
 
 /-- The address of the thread-local `sym` (in `Emit.tlsResult`). -/
 def tlsAddr (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : Reg64)
     (iePic : Bool := false) : Code :=
-  tlsAddrSeq (cm.tlsModel pre iePic) sym dst
+  tlsAddrSeq (CodeModel.tlsModel cm pre iePic) sym dst
 
 end CodeModel
 
@@ -457,7 +458,7 @@ def isTlsArg (m : SymModifier) (d : Kraken.Directive _root_.Instr _root_.ConstEx
 
 /-- Whether the items from index `i` of a section body are part of a dynamic TLS sequence in
 which index `i` is the `leaq` (see the module documentation). -/
-def tlsSequenceAt (items : Array (Item x86_64)) (i : Nat) (m : SymModifier) : Bool :=
+def tlsSequenceAt (items : Array Item) (i : Nat) (m : SymModifier) : Bool :=
   let get (j : Nat) : Option (Kraken.Directive _root_.Instr _root_.ConstExpr) :=
     match items[j]? with | some (.kraken d) => some d | _ => none
   match m with
@@ -472,6 +473,7 @@ end X86
 /-! ## The checker -/
 
 namespace Check
+open VerifiedAsm.Check
 
 /-- Whether the loader can apply a dynamic relocation in a section: allocated, writable and not
 thread-local. -/
@@ -540,14 +542,15 @@ end Check
 and the symbol table. -/
 def SymInfo.of (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol) (cm : CodeModel)
     (sec : SectionName) (l : Kraken.Label) : SymInfo :=
-  { pre := cm.indirectName syms l, nullable := nullableName syms l,
+  { pre := CodeModel.indirectName cm syms l, nullable := nullableName syms l,
     here := defs[l]?.any (·.sec == sec), global := globalName syms l, weak := weakName syms l }
 
 /-- What the checker knows of `l` given its symbol-table entry `o` (the first symbol named `l`,
 if any): the same as `SymInfo.of`, without searching the table (`SymInfo.of_eq_ofEntry`). -/
 def SymInfo.ofEntry (defs : Std.HashMap String Check.LabelDef) (cm : CodeModel)
     (sec : SectionName) (l : Kraken.Label) (o : Option Symbol) : SymInfo :=
-  { pre := (o.any (·.preemptible cm)) || o.any (·.nullable), nullable := o.any (·.nullable),
+  { pre := (o.any (·.preemptible cm)) || o.any (Symbol.nullable ·),
+    nullable := o.any (Symbol.nullable ·),
     here := defs[l]?.any (·.sec == sec), global := o.any (·.binding != .local),
     weak := o.any (·.binding == .weak) }
 
@@ -581,7 +584,7 @@ theorem SymInfo.of_eq_index (defs : Std.HashMap String Check.LabelDef) (syms : L
   rw [symIndex_get, SymInfo.of_eq_ofEntry]
 
 /-- What the checker knows of `l` for a reference in section `sec` of `p` under `cm`. -/
-def Program.symInfo (p : Program x86_64) (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
+def Program.symInfo (p : Program) (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
     SymInfo :=
   SymInfo.of (Check.labelDefs p).1 p.symbols cm sec l
 
@@ -597,7 +600,7 @@ def instrMaxSize : Instr → Nat
 /-- An upper bound on the encoded size of an item (as in `Check.sectionBounds`, with
 instructions bounded by `instrMaxSize`), or `none` for an alignment beyond `maxLog2Align`
 (which `Program.check` rejects; its span is unbounded). -/
-def Item.maxSize : Item x86_64 → Option Nat
+def Item.maxSize : Item → Option Nat
   | .kraken (.instr i) => some (instrMaxSize i)
   | .kraken (.byteArray b) => some b.size
   | .kraken (.word w _) => some w
@@ -608,7 +611,7 @@ def Item.maxSize : Item x86_64 → Option Nat
 
 /-- Cumulative size bounds of a list of items: entry `k` bounds the size of the first `k` items
 (`none` from an unbounded alignment on). One pass, so that span bounds are constant-time. -/
-def cumBounds (items : List (Item x86_64)) : Array (Option Nat) :=
+def cumBounds (items : List Item) : Array (Option Nat) :=
   items.foldl (init := #[some 0]) fun acc it =>
     acc.push (do let c ← acc.back?.join; let n ← it.maxSize; return c + n)
 
@@ -671,7 +674,7 @@ open Check in
 /-- The code-model errors of a program under `cm` (see the module documentation); `iePic`
 allows initial-exec TLS in shared libraries. Independent of `Program.check`, which should also
 hold. -/
-def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool := false) :
+def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false) :
     List CheckError :=
   let defs := (labelDefs p).1
   let idx := symIndex p.symbols
@@ -744,7 +747,7 @@ def Program.checkCodeModel (p : Program x86_64) (cm : CodeModel) (iePic : Bool :
           [⟨pos, .mergeFolded a⟩] else [])
 
 /-- `checkCodeModel` finds nothing. -/
-def Program.codeModelOk (p : Program x86_64) (cm : CodeModel) (iePic : Bool := false) : Bool :=
+def Program.codeModelOk (p : Program) (cm : CodeModel) (iePic : Bool := false) : Bool :=
   (p.checkCodeModel cm iePic).isEmpty
 
 end X86Asm

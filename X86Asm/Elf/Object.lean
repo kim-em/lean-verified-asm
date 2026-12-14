@@ -8,7 +8,7 @@ import X86Asm.Elf.Dwarf
 /-!
 # Direct ELF object output
 
-`Program.encodeObject : Program x86_64 → ObjOptions → Except String ByteArray` writes an x86-64
+`Program.encodeObject : Program → ObjOptions → Except String ByteArray` writes an x86-64
 ELF relocatable object directly, the object GNU `as` makes from `Program.print`'s source. Like
 `Program.print` it does not check the program; it is meant for programs `check` accepts
 (`X86Asm.encodeObject` takes a `CheckedProgram`). `docs/ASM.md`, "Direct ELF output",
@@ -94,7 +94,9 @@ Each section with rows has one sequence, in the order of the sections' first row
 output), which also orders the compilation unit's address ranges.
 `X86Asm.Elf.Dwarf` writes the line table, the compilation unit and `.eh_frame`.
 -/
+open VerifiedAsm
 
+open VerifiedAsm VerifiedAsm.Elf
 namespace X86Asm.Elf
 
 open Encode
@@ -262,7 +264,7 @@ def fixedBranchSize : Instr → BranchSize
 concatenated). -/
 structure PSec where
   name : SectionName
-  items : Array (Item x86_64) := #[]
+  items : Array Item := #[]
   deriving Inhabited
 
 /-- A relocation before its target is chosen: its section, offset, fixup (offset 0 relative to
@@ -287,7 +289,7 @@ namespace Asm
 
 /-- The sections of `p`, entries concatenated: `.text`, `.data`, `.bss`, then the others in order
 of first appearance. -/
-def ofProgram (p : Program x86_64) : Asm := Id.run do
+def ofProgram (p : Program) : Asm := Id.run do
   let mut secs : Array PSec := #[{ name := .text }, { name := .data }, { name := .bss }]
   let mut entries : Array (Nat × Nat) := #[]
   let mut labels : Std.HashMap Kraken.Label (Nat × Nat) := {}
@@ -316,7 +318,7 @@ def isWeak (a : Asm) (l : Kraken.Label) : Bool :=
 def secOf (a : Asm) (l : Kraken.Label) : Option Nat := a.labels[l]?.map (·.1)
 
 /-- The shape of item `k` of section `si`. -/
-def shape (a : Asm) (si : Nat) (it : Item x86_64) : Except String Shape := do
+def shape (a : Asm) (si : Nat) (it : Item) : Except String Shape := do
   match it with
   | .kraken (.instr i) =>
     if let some why := asLengthDiffers i then
@@ -466,7 +468,7 @@ label (addend 0) has some: `label + k` has `label .. label + k`; a constant offs
 instruction (a `jmp` to a displacement, `k(%rip)`) has `end .. end + k`; a PC-relative
 `label + k - anchor` (`k ≠ 0`) has both `label .. label + k` and `anchor - k .. anchor`; a label
 difference `a - b` in a data word has `a .. b`. Modified references (GOT, PLT, TLS) have none. -/
-def refSpans : Item x86_64 → Nat → Nat → Bool → List Span
+def refSpans : Item → Nat → Nat → Bool → List Span
   | .kraken (.instr i), start, stop, relax =>
     let size : Int := (stop : Int) - start
     (X86.instrConsts i).flatMap fun (ctx, c) =>
@@ -550,7 +552,7 @@ def stableSpan (u : Array (Nat × Nat × Bool)) (x y : Int) : Bool := Id.run do
 `t`, the run of data words `.long c + 4i - .` (entry `i` at `t + 4i`, so its value is `c - t`),
 in a section without relaxable branches. Each maps its item index to `(c, t)`. The run starts
 right after the label and ends at the first item that is not such an entry. -/
-def jumpTableEntries (items : Array (Item x86_64)) (sh : Array Shape) :
+def jumpTableEntries (items : Array Item) (sh : Array Shape) :
     Std.HashMap Nat (Kraken.Label × Kraken.Label) := Id.run do
   let mut out := {}
   if sh.any (· matches .relax ..) then return out
@@ -572,7 +574,7 @@ def jumpTableEntries (items : Array (Item x86_64)) (sh : Array Shape) :
   return out
 
 /-- Assemble the program sections (see the module documentation). -/
-def assemble (a : Asm) (p : Program x86_64) : Except String Assembled := do
+def assemble (a : Asm) (p : Program) : Except String Assembled := do
   let lay ← a.layout
   let labelOff : Std.HashMap Kraken.Label (Nat × Nat) :=
     a.labels.fold (init := {}) fun m l (si, k) => m.insert l (si, lay[si]!.2.2[k]!)
@@ -739,20 +741,20 @@ def cetNote (shstk : Bool) : Section :=
     data := d.pushLe 4 0 }
 
 /-- Every name an item refers to. -/
-def itemRefs : Item x86_64 → List Kraken.Label
+def itemRefs : Item → List Kraken.Label
   | .kraken (.instr i) => X86.instrRefs i
   | .kraken (.word _ e) => X86.constRefs e
   | _ => []
 
 /-- Whether an item uses a relocation modifier other than `@PLT`. -/
-def usesGot : Item x86_64 → Bool
+def usesGot : Item → Bool
   | .kraken (.instr i) => (X86.instrConsts i).any fun (_, c) =>
       (X86.constMods c).any (·.1 != .plt)
   | .kraken (.word _ e) => (X86.constMods e).any (·.1 != .plt)
   | _ => false
 
 /-- **The object writer** (see the module documentation). -/
-def _root_.X86Asm.Program.encodeObject (p : Program x86_64) (opts : ObjOptions := {}) :
+def _root_.X86Asm.Program.encodeObject (p : Program) (opts : ObjOptions := {}) :
     Except String ByteArray := do
   let a := Asm.ofProgram p
   let asm ← assemble a p

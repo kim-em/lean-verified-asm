@@ -41,6 +41,7 @@ open Kraken.X64.Stack
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Frame
 
 theorem step1_jcc {W : _root_.Program} [WellFormedLayout W] {k j : Nat} {cc : CondCode}

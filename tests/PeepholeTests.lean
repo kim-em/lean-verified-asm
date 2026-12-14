@@ -25,7 +25,7 @@ import Kraken.X64.Parser
   the rules.
 -/
 
-open X86Asm X86Asm.Peephole
+open X86Asm VerifiedAsm X86Asm.Peephole
 open Kraken.X64.Parser
 
 namespace PeepholeTests
@@ -42,23 +42,23 @@ def r64 (r : Reg64) : Reg .W64 := .low r .W64
 def r32 (r : Reg64) : Reg .W32 := .low r .W32
 def ret : Directive := .instr (.regular .W64 .W64 .ret false)
 
-def kr (p : _root_.Program) : List (Item x86_64) := p.map (Item.kraken (A := x86_64))
+def kr (p : _root_.Program) : List Item := p.map (Item.kraken (A := x86_64))
 
-def fn (p : _root_.Program) (data : List (Item x86_64) := []) (binding : Binding := .global)
-    (ext : List String := []) : Program x86_64 :=
+def fn (p : _root_.Program) (data : List Item := []) (binding : Binding := .global)
+    (ext : List String := []) : X86Asm.Program :=
   { sections := [{ name := .text, items := .kraken (.label "f") :: kr p }] ++
       (if data.isEmpty then [] else [{ name := .rodata, items := data }]),
     symbols := { name := "f", binding, type := .function, definition := some (.atLabel (.bytes 0)) } ::
       ext.map fun n => { name := n } }
 
 /-- Two global functions `f` and `g`, `g` after `f`. -/
-def fns (pf pg : List (Item x86_64)) (data : List (Item x86_64) := []) : Program x86_64 :=
+def fns (pf pg : List Item) (data : List Item := []) : X86Asm.Program :=
   let sym := fun n => ({ name := n, type := .function, definition := some (.atLabel (.bytes 0)) } : Symbol)
   { sections := [{ name := .text, items := .kraken (.label "f") :: pf ++ .kraken (.label "g") :: pg }] ++
       (if data.isEmpty then [] else [{ name := .rodata, items := data }]),
     symbols := [sym "f", sym "g"] }
 
-def same (p : Program x86_64) (cfg : Config := {}) : Bool :=
+def same (p : X86Asm.Program) (cfg : Config := {}) : Bool :=
   match check {} p with
   | .ok c => (peephole c cfg).program.print {} == p.print {}
   | .error _ => false
@@ -66,35 +66,35 @@ def same (p : Program x86_64) (cfg : Config := {}) : Bool :=
 def has (s t : String) : Bool := (s.splitOn t).length > 1
 
 /-- The program passes `check`, the pass refuses it, and `peephole` returns it unchanged. -/
-def refused (p : Program x86_64) : Bool :=
+def refused (p : X86Asm.Program) : Bool :=
   (match check {} p with | .ok _ => true | .error _ => false) && refusesAll p && same p
 
 /-- The program passes `check`, its text contains `t`, and after `peephole` it does not: a
 rewrite occurred. -/
-def rewritten (p : Program x86_64) (t : String) (cfg : Config := {}) : Bool :=
+def rewritten (p : X86Asm.Program) (t : String) (cfg : Config := {}) : Bool :=
   match check {} p with
   | .ok c => has (p.print {}) t && !has ((peephole c cfg).program.print {}) t
   | .error _ => false
 
 /-- `rewritten` with the text first. -/
-def drops (t : String) (p : Program x86_64) (cfg : Config := {}) : Bool := rewritten p t cfg
+def drops (t : String) (p : X86Asm.Program) (cfg : Config := {}) : Bool := rewritten p t cfg
 
 /-- The program passes `check`, its text does not contain `t`, and after `peephole` it does: a
 rewrite occurred. -/
-def yields (t : String) (p : Program x86_64) (cfg : Config := {}) : Bool :=
+def yields (t : String) (p : X86Asm.Program) (cfg : Config := {}) : Bool :=
   match check {} p with
   | .ok c => !has (p.print {}) t && has ((peephole c cfg).program.print {}) t
   | .error _ => false
 
 /-- `yields` for another target. -/
-def yieldsFor (t : Target) (s : String) (p : Program x86_64) : Bool :=
+def yieldsFor (t : Target) (s : String) (p : X86Asm.Program) : Bool :=
   match check t p with
   | .ok c => !has (p.print {}) s && has ((peephole c {}).program.print {}) s
   | .error _ => false
 
 /-- For target `t`: the output keeps `keep` (in the input too) and gains `t'` (not in the input):
 a rewrite elsewhere in the function, with `keep` untouched. -/
-def keepsYields (t : Target) (keep t' : String) (p : Program x86_64) : Bool :=
+def keepsYields (t : Target) (keep t' : String) (p : X86Asm.Program) : Bool :=
   match check t p with
   | .ok c =>
     let i := p.print {}
@@ -103,7 +103,7 @@ def keepsYields (t : Target) (keep t' : String) (p : Program x86_64) : Bool :=
   | .error _ => false
 
 /-- `same` for another target. -/
-def sameFor (t : Target) (p : Program x86_64) : Bool :=
+def sameFor (t : Target) (p : X86Asm.Program) : Bool :=
   match check t p with
   | .ok c => (peephole c {}).program.print {} == p.print {}
   | .error _ => false
@@ -198,7 +198,7 @@ def ruleTests : T Unit := do
     [.kraken (.label ".Ltab"), .kraken (.word 4 (.sub (.label ".L9") (.label ".L0")))]))
 
 /-- Entry `k` of a jump table at `.Ltab`, as `Jump.Table` emits it: `.long l + 4k - .`. -/
-def entry (l : Label) (k : Nat := 0) : Item x86_64 :=
+def entry (l : Label) (k : Nat := 0) : Item :=
   .kraken (.word 4 (.sub (.add (.label l) (.int64 (.ofNat (4 * k)))) .before_current_instruction))
 
 def refusalTests : T Unit := do
@@ -234,17 +234,17 @@ def refusalTests : T Unit := do
   let viaH := fun (b : Binding) =>
     let p := fns (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret;
         .Lh: jmp h@PLT ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩)
-    let text : Section x86_64 := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩
+    let text : Section := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩
     let hs : Symbol := { name := "h", binding := b, type := .function, definition := some (.atLabel (.bytes 0)) }
-    ({ p with sections := p.sections ++ [text], symbols := p.symbols ++ [hs] } : Program x86_64)
+    ({ p with sections := p.sections ++ [text], symbols := p.symbols ++ [hs] } : X86Asm.Program)
   expect "a jump to a weak definition: flags live at g's ret" (same (viaH .weak))
   expect "a jump to a preemptible definition under pic: flags live at g's ret"
     (sameFor { codeModel := .pic } (viaH .global))
   -- A region holding a plain `jmp h` to a replaceable `h` is left alone, even inside `h` itself.
   let selfJ := fun (b : Binding) =>
-    let text : Section x86_64 := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| movq %rbx, %rbx; jmp h ⸩⟩
+    let text : Section := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| movq %rbx, %rbx; jmp h ⸩⟩
     let hs : Symbol := { name := "h", binding := b, type := .function, definition := some (.atLabel (.bytes 0)) }
-    ({ sections := [text], symbols := [hs] } : Program x86_64)
+    ({ sections := [text], symbols := [hs] } : X86Asm.Program)
   expect "a jump to a weak h inside h: the region is kept" (same (selfJ .weak))
   expect "a jump to a global h inside h: the self-move goes" (drops "movq %rbx, %rbx" (selfJ .global))
   expect "a jump to a global definition in an executable: flags dead at g's ret"
@@ -255,9 +255,9 @@ def refusalTests : T Unit := do
   let callH := fun (t : SymType) (read : Bool) =>
     let p := fns (if read then kr ⸨prog| cmpq %rsi, %rdx; call h; setb %al; movzbl %al, %eax; ret ⸩
       else kr ⸨prog| cmpq %rsi, %rdx; call h; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩)
-    let text : Section x86_64 := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩
+    let text : Section := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩
     let hs : Symbol := { name := "h", binding := .weak, type := t, definition := some (.atLabel (.bytes 0)) }
-    ({ p with sections := p.sections ++ [text], symbols := p.symbols ++ [hs] } : Program x86_64)
+    ({ p with sections := p.sections ++ [text], symbols := p.symbols ++ [hs] } : X86Asm.Program)
   expect "a call of a weak .notype h: flags live at g's ret" (same (callH .notype true))
   -- The control is ABI-conforming: nothing reads the flags after the ABI call of `h`.
   expect "a call of a weak function h: flags dead at g's ret"
@@ -271,9 +271,9 @@ def refusalTests : T Unit := do
   let chain :=
     let p := fns (kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret; .Lh: call g2; ret ⸩)
       (kr ⸨prog| movl $0, %eax; ret ⸩)
-    let text : Section x86_64 := ⟨.text, Item.kraken (.label "g2") :: kr ⸨prog| call g; ret ⸩⟩
+    let text : Section := ⟨.text, Item.kraken (.label "g2") :: kr ⸨prog| call g; ret ⸩⟩
     let s2 : Symbol := { name := "g2", type := .function, definition := some (.atLabel (.bytes 0)) }
-    ({ p with sections := p.sections ++ [text], symbols := p.symbols ++ [s2] } : Program x86_64)
+    ({ p with sections := p.sections ++ [text], symbols := p.symbols ++ [s2] } : X86Asm.Program)
   expect "flags forwarded through g2 and a helper: flags live at g's ret" (same chain)
   -- The same through an undefined name, which the linker may bind to `g` (`h = g`).
   expect "flags of an undefined h forwarded through a helper: flags live at g's ret" (same
@@ -287,10 +287,10 @@ def refusalTests : T Unit := do
       | true, true => kr ⸨prog| cmpq %rsi, %rdx; call g; call h; setb %al; movzbl %al, %eax; ret ⸩
       | true, false => kr ⸨prog| cmpq %rsi, %rdx; call g; movl $0, %ecx; call h@PLT; setb %al; movzbl %al, %eax; ret ⸩
       | false, _ => kr ⸨prog| cmpq %rsi, %rdx; call g; call h; ret ⸩) (kr ⸨prog| movl $0, %eax; ret ⸩)
-    let text : Section x86_64 := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩
+    let text : Section := ⟨.text, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩
     let hs : Symbol := if hHere then { name := "h", type := .function, definition := some (.atLabel (.bytes 0)) }
       else { name := "h" }
-    ({ p with sections := p.sections ++ (if hHere then [text] else []), symbols := p.symbols ++ [hs] } : Program x86_64)
+    ({ p with sections := p.sections ++ (if hHere then [text] else []), symbols := p.symbols ++ [hs] } : X86Asm.Program)
   expect "call g; call h; setb with h here: flags live at g's ret" (same (twoCalls true true))
   -- With `h` elsewhere the live `call h@PLT` clears every `abiRet` anyway; the `movl $0, %ecx`
   -- before it must stay too: the flags `setb` reads may be the ones `h` was called with.
@@ -313,14 +313,14 @@ def refusalTests : T Unit := do
       symbols := (fns [] []).symbols ++ [{ name := "h" }] })
   -- Codex (PR #20): a helper at the end of `.text` falls through into `g` in `.text.g`, where
   -- the linker may place it; with a `ret` there, `g`'s `ret` ignores the flags.
-  let split := fun (tail : List (Item x86_64)) =>
+  let split := fun (tail : List Item) =>
     let p := fns [] []
-    let text : Section x86_64 := ⟨.text, Item.kraken (.label "f") ::
+    let text : Section := ⟨.text, Item.kraken (.label "f") ::
       kr ⸨prog| cmpq %rsi, %rdx; call .Lh; setb %al; movzbl %al, %eax; ret ⸩ ++
       Item.kraken (.label ".Lh") :: tail⟩
-    let sec : Section x86_64 := ⟨.custom ".text.g" { exec := true },
+    let sec : Section := ⟨.custom ".text.g" { exec := true },
       Item.kraken (.label "g") :: kr ⸨prog| movl $0, %eax; ret ⸩⟩
-    ({ p with sections := [text, sec] } : Program x86_64)
+    ({ p with sections := [text, sec] } : X86Asm.Program)
   expect "a section that falls through its end: flags live at the next section's ret"
     (same (split (kr ⸨prog| nop ⸩)))
   expect "sections that end in ret: flags dead at g's ret"
@@ -378,7 +378,7 @@ def refusalTests : T Unit := do
   -- between, `g` in the next `.text` fragment.
   let extra : SectionName := .custom ".text.extra" { exec := true }
   let frag := fns (kr ⸨prog| movzbl .Lalias(%rip), %eax; ret; .Lalias: ⸩) []
-  let frag : Program x86_64 := { frag with
+  let frag : X86Asm.Program := { frag with
     sections := frag.sections ++ [⟨extra, Item.kraken (.label "h") :: kr ⸨prog| ret ⸩⟩,
       ⟨.text, Item.kraken (.label "g2") :: g⟩],
     symbols := frag.symbols ++ ["h", "g2"].map fun n =>
@@ -401,16 +401,16 @@ def refusalTests : T Unit := do
   -- address (with a zero `%gs` base, `.Lanchor-256` may reach another section).
   let anchor :=
     let base := fns (kr ⸨prog| movq %rbx, %rbx; movzbl %gs:.Lanchor-256, %eax; ret ⸩) g
-    let dat : Section x86_64 :=
+    let dat : Section :=
       ⟨.data, [.kraken (.label ".Lanchor"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
-    ({ base with sections := base.sections ++ [dat] } : Program x86_64)
+    ({ base with sections := base.sections ++ [dat] } : X86Asm.Program)
   expect "a %gs:-relative label minus an offset: the program is refused" (refused anchor)
   -- Codex (PR #20 round 4): `%gs:x@dtpoff` is a module offset, not a thread-pointer offset.
   let dtp :=
     let base := fns (kr ⸨prog| movq %rbx, %rbx; movl %gs:x@dtpoff, %eax; ret ⸩) g
-    let tdata : Section x86_64 := ⟨.tdata, [Item.align 3, .kraken (.label "x"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
+    let tdata : Section := ⟨.tdata, [Item.align 3, .kraken (.label "x"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
     let xs : Symbol := { name := "x", binding := .local, type := .tlsObject, definition := some (.atLabel (.bytes 8) 3) }
-    ({ base with sections := base.sections ++ [tdata], symbols := base.symbols ++ [xs] } : Program x86_64)
+    ({ base with sections := base.sections ++ [tdata], symbols := base.symbols ++ [xs] } : X86Asm.Program)
   expect "a %gs:x@dtpoff operand: the program is refused"
     ((match check { codeModel := .pic } dtp with | .ok _ => true | .error _ => false) &&
       refusesAll dtp && sameFor { codeModel := .pic } dtp)
@@ -451,8 +451,8 @@ def refusalTests : T Unit := do
   let dist := fun (sec : SectionName) =>
     let base := fns (kr ⸨prog| movq %rbx, %rbx; movq .Lw(%rip), %rax; ret ⸩) g
       [.kraken (.label ".Lw"), .kraken (.word 8 (ConstExpr.sub (.label ".Ldata") .before_current_instruction))]
-    let dat : Section x86_64 := ⟨sec, [.kraken (.label ".Ldata"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
-    ({ base with sections := base.sections ++ [dat] } : Program x86_64)
+    let dat : Section := ⟨sec, [.kraken (.label ".Ldata"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
+    ({ base with sections := base.sections ++ [dat] } : X86Asm.Program)
   expect "a distance across data sections: the program is refused" (refused (dist .data))
   expect "a distance within one data section: rewritten" (rewritten (dist .rodata) "movq %rbx")
   -- Codex round 5: return addresses subtracted (outside the precondition: code addresses are
@@ -466,9 +466,9 @@ def refusalTests : T Unit := do
   let leas :=
     let base := fns (kr ⸨prog| movq %rbx, %rbx; leaq .Ldata(%rip), %rax; leaq .Lro(%rip), %rcx;
       subq %rcx, %rax; ret ⸩) g [.kraken (.label ".Lro"), .kraken (.word 8 (ConstExpr.int64 0))]
-    let dat : Section x86_64 :=
+    let dat : Section :=
       ⟨.data, [.kraken (.label ".Ldata"), .kraken (.word 8 (ConstExpr.int64 0))]⟩
-    ({ base with sections := base.sections ++ [dat] } : Program x86_64)
+    ({ base with sections := base.sections ++ [dat] } : X86Asm.Program)
   expect "precondition: a distance between sections computed at run time is not detected"
     (rewritten leas "movq %rbx" { abiFlags := false })
   -- Codex round 7: an aligned load from `.rodata` with no `.align` (outside the precondition: the
@@ -485,7 +485,7 @@ def refusalTests : T Unit := do
       .Lpeek: movq (%rsp), %rax; movzbl (%rax), %eax; ret ⸩) "movq %rbx" { abiFlags := false })
   -- An exported label just before `g` is an entry another object may call: `g`'s `ret` keeps
   -- the flags.
-  let alt : Program x86_64 := { fns (kr ⸨prog| ret ⸩)
+  let alt : X86Asm.Program := { fns (kr ⸨prog| ret ⸩)
       (Item.kraken (.label "g") :: kr ⸨prog| movl $0, %eax; ret ⸩) with
     sections := [⟨.text, [.kraken (.label "f")] ++ kr ⸨prog| ret ⸩ ++
       [.kraken (.label "alt"), .kraken (.label "g")] ++ kr ⸨prog| movl $0, %eax; ret ⸩⟩] }

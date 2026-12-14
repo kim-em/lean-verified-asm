@@ -26,6 +26,7 @@ statements are not vacuous (and `ret_exists` shows the System V part of a contra
 met).
 -/
 
+open VerifiedAsm
 namespace X86Asm.Link
 
 open Kraken (WellFormedLayout Labels label! label?)

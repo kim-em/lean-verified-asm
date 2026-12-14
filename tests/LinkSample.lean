@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Program.CodeModel
-import X86Asm.Program.Print
+import VerifiedAsm.Program.Print
 
 /-!
 # Code-model sample programs
@@ -22,13 +22,13 @@ library's global symbols; `harness cm true` instead leaves the executables' impo
 which the linker must also reject (`-z text`, or a relocation it cannot use).
 -/
 
-open X86Asm
+open X86Asm VerifiedAsm
 
 namespace LinkSample
 
-def ins (op : Operation .W64) : Item x86_64 := .instr (.regular .W64 .W64 op false)
-def ret : Item x86_64 := ins .ret
-def rsp (k : Int64) (add : Bool) : Item x86_64 :=
+def ins (op : Operation .W64) : Item := .instr (.regular .W64 .W64 op false)
+def ret : Item := ins .ret
+def rsp (k : Int64) (add : Bool) : Item :=
   if add then ins (.add (.reg (.low .rsp .W64)) (.imm (.int64 k)))
   else ins (.sub (.reg (.low .rsp .W64)) (.imm (.int64 k)))
 
@@ -37,7 +37,7 @@ def fnSym (n : String) (b : Binding := .global) (v : Visibility := .default) : S
     definition := some (.atLabel (.untilLabel s!".Lend_{n}")) }
 
 /-- A function `n` with body `body` (ending in `ret`). -/
-def fn (n : String) (body : List (Item x86_64)) : List (Item x86_64) :=
+def fn (n : String) (body : List Item) : List Item :=
   [Item.align 4, Item.label n] ++ body ++ [Item.label s!".Lend_{n}"]
 
 /-- The data symbols: name, binding, visibility, defined here (in `.data`, with this value). -/
@@ -95,34 +95,34 @@ where
     tlsSyms.map (fun (n, _) => s!"{n}_tls")
 
 /-- Calls keep the stack 16-byte aligned. -/
-def aligned (body : List (Item x86_64)) : List (Item x86_64) :=
+def aligned (body : List Item) : List Item :=
   [rsp 8 false] ++ body ++ [rsp 8 true, ret]
 
-def text (cm : CodeModel) (iePic : Bool := false) : List (Item x86_64) :=
+def text (cm : CodeModel) (iePic : Bool := false) : List Item :=
   let syms := symbols cm
-  let pre := cm.indirectName syms
+  let pre := CodeModel.indirectName cm syms
   (fnSyms.flatMap fun (n, _, _, d) => match d with
     | some v => fn n [ins (.mov (.reg (.low .rax .W64)) (.imm (.int64 v))), ret]
     | none => []) ++
   (dataSyms.flatMap fun (n, _) =>
-    fn s!"{n}_addr" (Emit.items (cm.dataAddr (pre n) n .rax) ++ [ret]) ++
-    fn s!"{n}_load" (Emit.items (cm.dataLoad (pre n) n .rax) ++ [ret])) ++
+    fn s!"{n}_addr" (Emit.items (CodeModel.dataAddr cm (pre n) n .rax) ++ [ret]) ++
+    fn s!"{n}_load" (Emit.items (CodeModel.dataLoad cm (pre n) n .rax) ++ [ret])) ++
   (commSyms.flatMap fun n =>
-    fn s!"{n}_addr" (Emit.items (cm.dataAddr (pre n) n .rax) ++ [ret]) ++
-    fn s!"{n}_load" (Emit.items (cm.dataLoad (pre n) n .rax) ++ [ret])) ++
+    fn s!"{n}_addr" (Emit.items (CodeModel.dataAddr cm (pre n) n .rax) ++ [ret]) ++
+    fn s!"{n}_load" (Emit.items (CodeModel.dataLoad cm (pre n) n .rax) ++ [ret])) ++
   (weakSyms.flatMap fun (n, _) =>
-    fn s!"{n}_addr" (Emit.items (cm.dataAddr (pre n) n .rax) ++ [ret])) ++
+    fn s!"{n}_addr" (Emit.items (CodeModel.dataAddr cm (pre n) n .rax) ++ [ret])) ++
   (fnSyms.flatMap fun (n, _) =>
-    fn s!"{n}_addr" (Emit.items (cm.funcAddr (pre n) n .rax) ++ [ret]) ++
-    fn s!"{n}_call" (aligned (Emit.items (cm.call (pre n) n)))) ++
+    fn s!"{n}_addr" (Emit.items (CodeModel.funcAddr cm (pre n) n .rax) ++ [ret]) ++
+    fn s!"{n}_call" (aligned (Emit.items (CodeModel.call cm (pre n) n)))) ++
   (tlsSyms.flatMap fun (n, _) =>
-    let m := cm.tlsModel (pre n) iePic
-    let body := Emit.items (cm.tlsAddr (pre n) n .rax iePic)
+    let m := CodeModel.tlsModel cm (pre n) iePic
+    let body := Emit.items (CodeModel.tlsAddr cm (pre n) n .rax iePic)
     fn s!"{n}_tls" (match m with
       | .localExec | .initialExec => body ++ [ret]
       | .generalDynamic | .localDynamic => aligned body))
 
-def data : List (Item x86_64) :=
+def data : List Item :=
   (dataSyms.flatMap fun (n, _, _, d) => match d with
     | some v => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList
     | none => []) ++
@@ -130,12 +130,12 @@ def data : List (Item x86_64) :=
   [Item.align 3, Item.label "lx_ptrs", Item.symAbs 8 "lx_ext_data" 0, Item.symAbs 8 "lx_glob_fn" 0,
    Item.symAbs 8 "lx_loc_data" 0]
 
-def tdata : List (Item x86_64) :=
+def tdata : List Item :=
   tlsSyms.flatMap fun (n, _, _, d) => match d with
     | some v => [Item.align 3, Item.label n] ++ (Item.int? 8 v).toList
     | none => []
 
-def sample (cm : CodeModel) (iePic : Bool := false) : Program x86_64 :=
+def sample (cm : CodeModel) (iePic : Bool := false) : X86Asm.Program :=
   { sections := [⟨.text, text cm iePic⟩, ⟨.data, data⟩, ⟨.tdata, tdata⟩], symbols := symbols cm }
 
 /-! ## The C harness -/
@@ -197,19 +197,19 @@ def harness (cm : CodeModel) (dso : Bool := false) : String :=
 
 /-! ## Rejected references -/
 
-def movAbs (l : String) : Item x86_64 := ins (.mov (.reg (.low .rax .W64)) (.imm (.label l)))
-def leaRip (l : String) : Item x86_64 :=
+def movAbs (l : String) : Item := ins (.mov (.reg (.low .rax .W64)) (.imm (.label l)))
+def leaRip (l : String) : Item :=
   ins (.lea (.low .rax .W64) (Emit.ripRel (.label l)))
 
-def jrcxz (l : String) : Item x86_64 := .instr (.regular .W64 .W64 (.jrcxz l) false)
-def nops (n : Nat) : Item x86_64 := .kraken (.byteArray ⟨Array.replicate n 0x90⟩)
-def gottpoffLea (l : String) : Item x86_64 :=
+def jrcxz (l : String) : Item := .instr (.regular .W64 .W64 (.jrcxz l) false)
+def nops (n : Nat) : Item := .kraken (.byteArray ⟨Array.replicate n 0x90⟩)
+def gottpoffLea (l : String) : Item :=
   ins (.lea (.low .rax .W64) (Emit.ripRel (.sym .gottpoff l)))
 
 /-- `n` adjacent `jrcxz .Lk; .Lk:` pairs, each branch to the next item, and one (unrelated,
 undefined) symbol declaration per branch: a performance smoke test of the short-branch check
 (linear in the program size, symbol table included). -/
-def branchPairs (n : Nat) : Program x86_64 :=
+def branchPairs (n : Nat) : X86Asm.Program :=
   { sections := [⟨.text, (List.range n).flatMap (fun k => [jrcxz s!".Lp{k}", Item.label s!".Lp{k}"])
       ++ [ret]⟩],
     symbols := (List.range n).map fun k => { name := s!"lx_s{k}", type := .object } }
@@ -218,16 +218,16 @@ def branchPairs (n : Nat) : Program x86_64 :=
 
 /-- `btq $a-b, %rax` with `.La` one byte before `.Lb` in `.data`, the data before the code
 (`labelsFirst`) or after it. -/
-def btDiff (a b : String) (labelsFirst : Bool) : Program x86_64 :=
-  let bt : Item x86_64 := ins (.bt (.reg (.low .rax .W64)) (.imm (.sub (.label a) (.label b))))
-  let data : Section x86_64 := ⟨.data, [Item.label ".La", Item.int 1 0, Item.label ".Lb"]⟩
-  let text : Section x86_64 := ⟨.text, [bt]⟩
+def btDiff (a b : String) (labelsFirst : Bool) : X86Asm.Program :=
+  let bt : Item := ins (.bt (.reg (.low .rax .W64)) (.imm (.sub (.label a) (.label b))))
+  let data : Section := ⟨.data, [Item.label ".La", Item.int 1 0, Item.label ".Lb"]⟩
+  let text : Section := ⟨.text, [bt]⟩
   { sections := if labelsFirst then [data, text] else [text, data], symbols := [] }
 
 /-- The `bt` fixtures: name, program, whether the code-model checker accepts it, and whether
 GNU `as` does. A negative difference (`.La-.Lb`, −1) is rejected by `as` only when the labels
 precede the instruction; the checker rejects it in both orders. -/
-def btFixtures : List (String × Program x86_64 × Bool × Bool) :=
+def btFixtures : List (String × X86Asm.Program × Bool × Bool) :=
   [("bt-pos-before", btDiff ".Lb" ".La" true, true, true),
    ("bt-pos-after", btDiff ".Lb" ".La" false, true, true),
    ("bt-neg-before", btDiff ".La" ".Lb" true, false, false),
@@ -238,10 +238,10 @@ GOT slot (the emitter's indirect form, so `ld` relaxes it to a direct call), the
 the address it was called from (`movq (%rsp), %rax`), and the caller returns that minus the
 address of the label right after the call: 0 exactly when the pushed return address is the
 call's successor, as `call_correct` states. -/
-def retAddr : Program x86_64 :=
+def retAddr : X86Asm.Program :=
   let text := fn "lx_ra_callee" [ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (Emit.regAt .rsp)))),
       ret] ++
-    fn "lx_ra_test" (Emit.items (CodeModel.pie.call true "lx_ra_callee") ++
+    fn "lx_ra_test" (Emit.items (CodeModel.call CodeModel.pie true "lx_ra_callee") ++
       [Item.label ".Lra_after", ins (.lea (.low .rcx .W64) (Emit.ripRel (.label ".Lra_after"))),
        ins (.sub (.reg (.low .rax .W64)) (.regOrMem (.reg (.low .rcx .W64)))), ret])
   { sections := [⟨.text, text⟩], symbols := [fnSym "lx_ra_callee", fnSym "lx_ra_test"] }
@@ -254,15 +254,15 @@ def retAddrHarness : String :=
 
 /-- One-reference programs `checkCodeModel cm` rejects, with the error and a name; the linker
 must reject them too. -/
-def negatives (cm : CodeModel) : List (String × ErrorKind × Program x86_64) :=
+def negatives (cm : CodeModel) : List (String × ErrorKind × X86Asm.Program) :=
   let d : Symbol :=
     { name := "lx_d", binding := .«local», type := .object, definition := some (.atLabel (.bytes 8)) }
   let g : Symbol := { name := "lx_g", type := .object, definition := some (.atLabel (.bytes 8)) }
   let w : Symbol := { name := "lx_w", binding := .weak, visibility := .hidden, type := .object }
   let t : Symbol := { name := "lx_t", type := .tlsObject, definition := some (.atLabel (.bytes 8)) }
   let base : List Symbol := [d, g, w, fnSym "lx_f"]
-  let prog (text other : List (Item x86_64)) (sec : SectionName := .data) (extra : List Symbol := [])
-      : Program x86_64 :=
+  let prog (text other : List Item) (sec : SectionName := .data) (extra : List Symbol := [])
+      : X86Asm.Program :=
     { sections := [⟨.text, fn "lx_f" (text ++ [ret])⟩,
         ⟨.data, [Item.align 3, Item.label "lx_d", Item.int 8 1, Item.label "lx_g", Item.int 8 2]⟩,
         ⟨sec, other⟩],
@@ -297,7 +297,7 @@ def negatives (cm : CodeModel) : List (String × ErrorKind × Program x86_64) :=
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41
 accepted it), so that `Program.check` reports its `lea` as `modifierInstr`. -/
-def wellFormedNegative (name : String) (p : Program x86_64) : Bool :=
+def wellFormedNegative (name : String) (p : X86Asm.Program) : Bool :=
   if name == "gottpoff-lea" then
     p.check.map (·.kind) == [.form (.modifierInstr "gottpoff")]
   else p.check.isEmpty

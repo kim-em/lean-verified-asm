@@ -34,9 +34,10 @@ Their contracts are proved in milestone 8; the varargs harness tests them agains
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Varargs
 
-open X86Asm.Call
+open X86Asm.Call VerifiedAsm.Call
 
 /-- The size of the register save area: 6 × 8 bytes of INTEGER registers, then 8 × 16 bytes
 of SSE registers. -/

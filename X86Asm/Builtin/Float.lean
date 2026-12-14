@@ -49,6 +49,7 @@ open X86Asm.Feasibility.ConstPool (LegacyXmm)
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Builtin
 
 open Regs

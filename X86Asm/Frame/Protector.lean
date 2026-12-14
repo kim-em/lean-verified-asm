@@ -39,6 +39,7 @@ open Kraken.X64.Stack
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Frame
 
 theorem fsAddr (b : BitVec 64) : b + BitVec.setWidth 64

@@ -23,7 +23,9 @@ For every signature and every list of unnamed arguments:
 -/
 
 @[expose] public section
+open VerifiedAsm
 
+open VerifiedAsm VerifiedAsm.Call
 namespace X86Asm.Call
 
 open CallLayout

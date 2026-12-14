@@ -31,19 +31,20 @@ output of a plan the checker accepted.
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Peephole
 
 /-- The Kraken directive of an item, if it is one. -/
-def krakenOf : Item x86_64 → Option Directive
+def krakenOf : Item → Option Directive
   | .kraken d => some d
   | _ => none
 
 /-- The Kraken program of a chunk. -/
-def chunkProgram (items : List (Item x86_64)) : _root_.Program := items.filterMap krakenOf
+def chunkProgram (items : List Item) : _root_.Program := items.filterMap krakenOf
 
 /-- The items other than Kraken directives before each directive of a chunk, and those after
 the last one. -/
-def annotate (items : List (Item x86_64)) : Array (List (Item x86_64)) × List (Item x86_64) :=
+def annotate (items : List Item) : Array (List Item) × List Item :=
   let (pres, cur) := items.foldl (init := (#[], [])) fun (pres, cur) it =>
     match it with
     | .kraken _ => (pres.push cur.reverse, [])
@@ -51,12 +52,12 @@ def annotate (items : List (Item x86_64)) : Array (List (Item x86_64)) × List (
   (pres, cur.reverse)
 
 /-- The annotations of a list of items (its items other than Kraken directives). -/
-def annotations (items : List (Item x86_64)) : List (Item x86_64) :=
+def annotations (items : List Item) : List Item :=
   items.filter fun it => (krakenOf it).isNone
 
 /-- The items of a plan's blocks, with the annotations `pres` put back; `none` if a window would
 contain one. -/
-def reassemble (pres : Array (List (Item x86_64))) : Nat → List Block → Option (List (Item x86_64))
+def reassemble (pres : Array (List Item)) : Nat → List Block → Option (List Item)
   | _, [] => some []
   | o, .keep d :: bs =>
     (fun r => annotations (pres.getD o []) ++ .kraken d :: r) <$> reassemble pres (o + 1) bs
@@ -67,7 +68,7 @@ def reassemble (pres : Array (List (Item x86_64))) : Nat → List Block → Opti
     else none
 
 /-- **The pass on a chunk.** -/
-def optimiseChunk (cfg : Config) (items : List (Item x86_64)) : List (Item x86_64) :=
+def optimiseChunk (cfg : Config) (items : List Item) : List Item :=
   let ds := chunkProgram items
   let (pres, trail) := annotate items
   let noJoin := fun i => !(pres.getD i []).isEmpty
@@ -80,8 +81,8 @@ def optimiseChunk (cfg : Config) (items : List (Item x86_64)) : List (Item x86_6
 
 /-- The items of a code region, chunk by chunk (`acc`: the current chunk, reversed); `cfgOf`
 gives each chunk's configuration. -/
-def optimiseItems (cfgOf : List (Item x86_64) → Config) (acc : List (Item x86_64)) :
-    List (Item x86_64) → List (Item x86_64)
+def optimiseItems (cfgOf : List Item → Config) (acc : List Item) :
+    List Item → List Item
   | [] => optimiseChunk (cfgOf acc.reverse) acc.reverse
   | it :: rest =>
     match it with
@@ -91,14 +92,14 @@ def optimiseItems (cfgOf : List (Item x86_64) → Config) (acc : List (Item x86_
 
 /-! ## The chunks' Kraken programs -/
 
-theorem annotations_krakenOf (items : List (Item x86_64)) :
+theorem annotations_krakenOf (items : List Item) :
     (annotations items).filterMap krakenOf = [] := by
   simp only [annotations, List.filterMap_eq_nil_iff, List.mem_filter, Option.isNone_iff_eq_none]
   intro it ⟨_, h⟩
   exact h
 
-theorem reassemble_krakenOf (pres : Array (List (Item x86_64))) :
-    ∀ (o : Nat) (bs : List Block) (out : List (Item x86_64)), reassemble pres o bs = some out →
+theorem reassemble_krakenOf (pres : Array (List Item)) :
+    ∀ (o : Nat) (bs : List Block) (out : List Item), reassemble pres o bs = some out →
       out.filterMap krakenOf = bs.flatMap Block.tgt
   | _, [], out, h => by
     simp only [reassemble, Option.some.injEq] at h
@@ -119,7 +120,7 @@ theorem reassemble_krakenOf (pres : Array (List (Item x86_64))) :
 
 /-- **The pass on a chunk** leaves its Kraken program as it is, or replaces it by the output of a
 plan the checker accepted (to which `refines` applies). -/
-theorem optimiseChunk_spec (cfg : Config) (items : List (Item x86_64)) :
+theorem optimiseChunk_spec (cfg : Config) (items : List Item) :
     optimiseChunk cfg items = items ∨
       ∃ pl : Plan, pl.ok cfg (chunkProgram items) = true ∧
         chunkProgram (optimiseChunk cfg items) = pl.output := by
@@ -236,14 +237,14 @@ Every other `call` and `ret` keeps every flag live.
 -/
 
 /-- The labels that define symbols. -/
-def symbolLabels (p : Program x86_64) : Std.HashSet Label :=
+def symbolLabels (p : Program) : Std.HashSet Label :=
   p.symbols.foldl (init := {}) fun m s =>
     if s.definition matches some (.atLabel ..) then m.insert s.name else m
 
 /-- A code section entry's items cut into regions at the labels in `syms`. -/
-def regionsOf (syms : Std.HashSet Label) (items : List (Item x86_64)) :
-    List (List (Item x86_64)) :=
-  let (done, cur) := items.foldl (init := ((#[] : Array (List (Item x86_64))), ([] : List (Item x86_64))))
+def regionsOf (syms : Std.HashSet Label) (items : List Item) :
+    List (List Item) :=
+  let (done, cur) := items.foldl (init := ((#[] : Array (List Item)), ([] : List Item)))
     fun (done, cur) it =>
       match it with
       | .kraken (.label l) =>
@@ -253,7 +254,7 @@ def regionsOf (syms : Std.HashSet Label) (items : List (Item x86_64)) :
 
 /-- A code region. -/
 structure Region where
-  items : List (Item x86_64)
+  items : List Item
   /-- The symbol whose label starts it. -/
   entry : Option Label
   /-- Nothing before it in its section can fall into it. -/
@@ -269,7 +270,7 @@ def noFall : Instr → Bool
 /-- Whether execution can fall through the end of `items`, given whether it can fall into their
 start. A label something refers to (`referenced`) can be jumped to, so execution can fall through
 one; a label nothing refers to (the end label of a function's `.size`) cannot. -/
-def fallsOut (referenced : Std.HashSet Label) (fall : Bool) (items : List (Item x86_64)) : Bool :=
+def fallsOut (referenced : Std.HashSet Label) (fall : Bool) (items : List Item) : Bool :=
   items.foldl (init := fall) fun f it => match it with
     | .kraken (.instr i) => !noFall i
     | .kraken (.label l) => f || referenced.contains l
@@ -283,7 +284,7 @@ Whether execution can fall into a region is carried from one entry of a section 
 the same name, as GNU `as` concatenates them. The linker may place code sections next to each
 other in any order (`.text`, then `.text.*`), so if any code section can fall through its end,
 the first region of every code section is one execution may fall into (`crossFall`). -/
-def sectionRegions (p : Program x86_64) : List (Option (List (Nat × Region))) :=
+def sectionRegions (p : Program) : List (Option (List (Nat × Region))) :=
   let syms := symbolLabels p
   -- Labels execution may enter at: every label something here refers to, and every label of a
   -- global or weak symbol (another object may call it, whatever its type).
@@ -299,7 +300,7 @@ def sectionRegions (p : Program x86_64) : List (Option (List (Nat × Region))) :
   let crossFall := (p.sections.foldl (init := (∅ : Std.HashMap String Bool)) fun m s =>
     if s.name.isCode then m.insert s.name.name (fallsOut referenced (m.getD s.name.name true) s.items)
     else m).fold (fun b _ f => b || f) false
-  let step := fun (st : Std.HashMap String Bool × Nat) (s : Section x86_64) =>
+  let step := fun (st : Std.HashMap String Bool × Nat) (s : Section) =>
     let (m, n) := st
     if !s.name.isCode then ((m, n), none) else
     let ((fall, n), rs) := (regionsOf syms s.items).foldl
@@ -380,7 +381,7 @@ def wordUses (code : Std.HashMap Label Nat) (e : ConstExpr) : List Use :=
   ((X86.constRefs e).filter code.contains).map .addr
 
 /-- The uses of an item. -/
-def itemUses (code : Std.HashMap Label Nat) : Item x86_64 → List Use
+def itemUses (code : Std.HashMap Label Nat) : Item → List Use
   | .kraken (.instr i) => instrUses code i
   | .kraken (.word _ e) => wordUses code e
   | _ => []
@@ -441,7 +442,7 @@ def Value.of (size : Int) (e : ConstExpr) : Value :=
 
 /-- The least and greatest size of an item (an instruction outside code: 1 to 15 bytes; an
 `.align`: 0 to `2 ^ log2 - 1`, since a fragment's start need not be aligned). -/
-def itemRange : Item x86_64 → Int × Int
+def itemRange : Item → Int × Int
   | .kraken (.byteArray b) => (b.size, b.size)
   | .kraken (.word n _) => (n, n)
   | .kraken (.instr _) => (1, 15)
@@ -451,8 +452,8 @@ def itemRange : Item x86_64 → Int × Int
 
 /-- A section fragment's items with the least and greatest offset of each, and the least size
 of the fragment. -/
-def placed (items : List (Item x86_64)) : List (Item x86_64 × Int × Int) × Int :=
-  let (out, lo, _) := items.foldl (init := (([] : List (Item x86_64 × Int × Int)), (0 : Int), (0 : Int)))
+def placed (items : List Item) : List (Item × Int × Int) × Int :=
+  let (out, lo, _) := items.foldl (init := (([] : List (Item × Int × Int)), (0 : Int), (0 : Int)))
     fun (out, lo, hi) it =>
       let (a, b) := itemRange it
       ((it, lo, hi) :: out, lo + a, hi + b)
@@ -473,7 +474,7 @@ def isIndirect (i : Instr) : Bool :=
 /-- A `ret` reached, in a straight-line reading of a code section's items, with more `push`es
 than `pop`s since the last `ret`, `jmp` or `leave`: it may return to a pushed value rather than
 to a `call`'s return address (`pushq %rdi; ret`). -/
-def pushedRet (items : List (Item x86_64)) : Bool :=
+def pushedRet (items : List Item) : Bool :=
   (items.foldl (init := ((0 : Int), false)) fun (n, bad) it => match it with
     | .kraken (.instr (.regular _ _ op _)) => match op with
       | .push _ => (n + 1, bad)
@@ -513,7 +514,7 @@ def hasSym : ConstExpr → Bool
   | _ => false
 
 /-- Bytes the pass cannot see as instructions. -/
-def opaqueItem : Item x86_64 → Bool
+def opaqueItem : Item → Bool
   | .kraken (.byteArray b) => b.size != 0
   | .kraken (.word ..) => true
   | .zero n => n != 0
@@ -554,7 +555,7 @@ def plainBranch? : Instr → Option Label
   | _ => none
 
 /-- The analysis before the flags at in-program call sites (`analyse`). -/
-def analyseRegions (p : Program x86_64) (cm : CodeModel := .pic) : Analysis :=
+def analyseRegions (p : Program) (cm : CodeModel := .pic) : Analysis :=
   let regions : Array Region := ((sectionRegions p).filterMap id).flatten.map (·.2) |>.toArray
   let regionOf : Std.HashMap Label Nat := regions.zipIdx.foldl (init := {}) fun m (r, n) =>
     r.items.foldl (init := m) fun m it => match it with
@@ -658,7 +659,7 @@ def analyseRegions (p : Program x86_64) (cm : CodeModel := .pic) : Analysis :=
 status flag is live, by the planner's own liveness under `cfg` (`liveness`): a `call` followed
 by a `ret` that observes the flags, or by a flag read, forwards or reads the callee's returned
 flags. The liveness is the planner's (`Planner.plan` passes the same `liveRounds`). -/
-def liveAfterCalls (cfg : Config) (items : List (Item x86_64)) : List Label :=
+def liveAfterCalls (cfg : Config) (items : List Item) : List Label :=
   let ds := chunkProgram items
   let a := ds.toArray
   let mem := (labelSet ds).contains
@@ -675,7 +676,7 @@ def liveAfterCalls (cfg : Config) (items : List (Item x86_64)) : List Label :=
 the `abiCallee` targets of its `call`s. Refinement (`refineAbiRet`) and optimisation use this one
 configuration, and the planner's liveness, in which the flags live after a `call` are live
 before it (`livenessPass`: an ABI callee may return the flags it was called with). -/
-def chunkConfig (an : Analysis) (cfg : Config) (abiRet : Bool) (items : List (Item x86_64)) :
+def chunkConfig (an : Analysis) (cfg : Config) (abiRet : Bool) (items : List Item) :
     Config :=
   { cfg with
     abiRet := cfg.abiFlags && abiRet
@@ -686,7 +687,7 @@ def chunkConfig (an : Analysis) (cfg : Config) (abiRet : Bool) (items : List (It
 
 /-- The chunks of a code region's items, cut as `optimiseItems` cuts them (`acc`: the current
 chunk, reversed). -/
-def chunksOf (acc : List (Item x86_64)) : List (Item x86_64) → List (List (Item x86_64))
+def chunksOf (acc : List Item) : List Item → List (List Item)
   | [] => [acc.reverse]
   | it :: rest =>
     match it with
@@ -720,7 +721,7 @@ def refineAbiRet (an : Analysis) (regs : List (Nat × Region)) : Nat → Array B
 
 /-- **The analysis** (see the section documentation), for the code model `cm` (`.pic`, the
 default, assumes every default-visibility definition may be preempted). -/
-def analyse (p : Program x86_64) (cm : CodeModel := .pic) : Analysis :=
+def analyse (p : Program) (cm : CodeModel := .pic) : Analysis :=
   let an := analyseRegions p cm
   let regs := ((sectionRegions p).filterMap id).flatten
   { an with abiRet := refineAbiRet an regs (an.regions.size + 1) an.abiRet }
@@ -729,8 +730,8 @@ def analyse (p : Program x86_64) (cm : CodeModel := .pic) : Analysis :=
 the analysis refuses the program. A region with a plain `jmp`/`jcc` to a name that does not bind
 locally is left as it is: `classify` would take the branch to the region's own label, which the
 linker may replace. -/
-def optimiseProgram (cfg : Config) (p : Program x86_64) (cm : CodeModel := .pic) :
-    Program x86_64 :=
+def optimiseProgram (cfg : Config) (p : Program) (cm : CodeModel := .pic) :
+    Program :=
   let an := analyse p cm
   if an.refuseAll then p else
   { p with sections := (p.sections.zip (sectionRegions p)).map fun (s, rs) =>
@@ -745,10 +746,11 @@ def optimiseProgram (cfg : Config) (p : Program x86_64) (cm : CodeModel := .pic)
         { s with items } }
 
 /-- The whole program is refused (see the section documentation). -/
-def refusesAll (p : Program x86_64) : Bool := (analyse p).refuseAll
+def refusesAll (p : Program) : Bool := (analyse p).refuseAll
 
 end X86Asm.Peephole
 
+open VerifiedAsm
 namespace X86Asm
 
 /-- Whether, and how, the environment asks the test harnesses to run the peephole pass:

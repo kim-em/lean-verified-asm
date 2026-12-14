@@ -43,6 +43,7 @@ The general- and local-dynamic sequences, which call `__tls_get_addr`, are prove
 callee contract in `X86Asm.Link.Tls`.
 -/
 
+open VerifiedAsm
 namespace X86Asm.Link
 
 open Kraken (WellFormedLayout Labels label! label?)
@@ -448,16 +449,17 @@ address `sym` binds to in `dst`: the unit's own definition when `sym` is direct 
 absolutely or PC-relative), and the possibly interposed (or null) one through the GOT when it is
 indirect. -/
 theorem dataAddr_correct (cm : CodeModel) (dst : Reg64)
-    [l : WellFormedLayout (cm.dataAddr pre sym dst ++ rest)]
-    (hplace : ∀ x, (cm.dataAddr pre sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
+    [l : WellFormedLayout (CodeModel.dataAddr cm pre sym dst ++ rest)]
+    (hplace : ∀ x,
+      (CodeModel.dataAddr cm pre sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
     (a : Int64) (hbind : M.bind sym = some a)
-    (slot : Int64) (hslot : cm.access pre .dataAddr = .got → M.got sym = some slot)
+    (slot : Int64) (hslot : CodeModel.access cm pre .dataAddr = .got → M.got sym = some slot)
     (Rest : DataMem → Prop) :
-    Runs M.resolver (cm.dataAddr pre sym dst) rest
-      (fun s => s.dmem =⋆ GotReady (cm.access pre .dataAddr) slot a Rest)
+    Runs M.resolver (CodeModel.dataAddr cm pre sym dst) rest
+      (fun s => s.dmem =⋆ GotReady (CodeModel.access cm pre .dataAddr) slot a Rest)
       (fun _ s' => regVal s'.regs dst = a.toUInt64) := by
   have hdef : pre = false →
-      (cm.dataAddr pre sym dst ++ rest).toExecutable.labels.label? sym = some a := by
+      (CodeModel.dataAddr cm pre sym dst ++ rest).toExecutable.labels.label? sym = some a := by
     intro h; rw [hplace, ← hwf.bind_local sym (hpre.trans h), hbind]
   cases pre <;> cases cm
   case false.nonPic => intro s _; exact absAddr_runs M.resolver sym rest dst (l := l) a (hdef rfl) s trivial
@@ -467,33 +469,38 @@ theorem dataAddr_correct (cm : CodeModel) (dst : Reg64)
 
 /-- The function-address sequences are the data-address ones. -/
 theorem funcAddr_eq (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : Reg64) :
-    cm.funcAddr pre sym dst = cm.dataAddr pre sym dst := rfl
+    CodeModel.funcAddr cm pre sym dst = CodeModel.dataAddr cm pre sym dst := rfl
 
 include hwf hpre in
 /-- **Function address**, as for data. -/
-theorem funcAddr_correct (cm : CodeModel) (dst : Reg64) [l : WellFormedLayout (cm.funcAddr pre sym dst ++ rest)]
-    (hplace : ∀ x, (cm.funcAddr pre sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
+theorem funcAddr_correct (cm : CodeModel) (dst : Reg64)
+    [l : WellFormedLayout (CodeModel.funcAddr cm pre sym dst ++ rest)]
+    (hplace : ∀ x,
+      (CodeModel.funcAddr cm pre sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
     (a : Int64) (hbind : M.bind sym = some a)
-    (slot : Int64) (hslot : cm.access pre .funcAddr = .got → M.got sym = some slot)
+    (slot : Int64) (hslot : CodeModel.access cm pre .funcAddr = .got → M.got sym = some slot)
     (Rest : DataMem → Prop) :
-    Runs M.resolver (cm.funcAddr pre sym dst) rest
-      (fun s => s.dmem =⋆ GotReady (cm.access pre .funcAddr) slot a Rest)
+    Runs M.resolver (CodeModel.funcAddr cm pre sym dst) rest
+      (fun s => s.dmem =⋆ GotReady (CodeModel.access cm pre .funcAddr) slot a Rest)
       (fun _ s' => regVal s'.regs dst = a.toUInt64) :=
   dataAddr_correct hwf hpre cm dst (l := l) hplace a hbind slot hslot Rest
 
 include hwf hpre in
 /-- **Data load.** Under every code model, `CodeModel.dataLoad` loads the 64 bits at the
 address `sym` binds to. -/
-theorem dataLoad_correct (cm : CodeModel) (dst : Reg64) [l : WellFormedLayout (cm.dataLoad pre sym dst ++ rest)]
-    (hplace : ∀ x, (cm.dataLoad pre sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
+theorem dataLoad_correct (cm : CodeModel) (dst : Reg64)
+    [l : WellFormedLayout (CodeModel.dataLoad cm pre sym dst ++ rest)]
+    (hplace : ∀ x,
+      (CodeModel.dataLoad cm pre sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
     (a : Int64) (hbind : M.bind sym = some a)
-    (slot : Int64) (hslot : cm.access pre .dataLoad = .got → M.got sym = some slot)
+    (slot : Int64) (hslot : CodeModel.access cm pre .dataLoad = .got → M.got sym = some slot)
     (v : UInt64) (Rest : DataMem → Prop) :
-    Runs M.resolver (cm.dataLoad pre sym dst) rest
-      (fun s => s.dmem =⋆ GotReady (cm.access pre .dataLoad) slot a (Eq (v.At a.toBitVec) ⋆ Rest))
+    Runs M.resolver (CodeModel.dataLoad cm pre sym dst) rest
+      (fun s => s.dmem =⋆
+        GotReady (CodeModel.access cm pre .dataLoad) slot a (Eq (v.At a.toBitVec) ⋆ Rest))
       (fun _ s' => regVal s'.regs dst = v) := by
   have hdef : pre = false →
-      (cm.dataLoad pre sym dst ++ rest).toExecutable.labels.label? sym = some a := by
+      (CodeModel.dataLoad cm pre sym dst ++ rest).toExecutable.labels.label? sym = some a := by
     intro h; rw [hplace, ← hwf.bind_local sym (hpre.trans h), hbind]
   cases pre <;> cases cm
   case false.nonPic => exact absLoad_runs M.resolver sym rest dst (l := l) a (hdef rfl) v Rest
@@ -517,21 +524,23 @@ by `-z call-nop=…`. Only `ld`'s x86-64 default, `prefix-addr` (`addr32 call`, 
 at `ret`), is covered. Not covered: `suffix-nop` and `suffix-BYTE` (`call; nop`: the pushed
 address is one byte before `ret`), and `prefix-BYTE` in general, since `ld` writes whatever byte
 is requested (`prefix-0xf0` gives `lock call`, which faults before pushing anything). -/
-theorem call_correct (cm : CodeModel) [l : WellFormedLayout (cm.call pre sym ++ rest)]
-    (hplace : ∀ x, (cm.call pre sym ++ rest).toExecutable.labels.label? x = M.defAddr x)
+theorem call_correct (cm : CodeModel) [l : WellFormedLayout (CodeModel.call cm pre sym ++ rest)]
+    (hplace : ∀ x, (CodeModel.call cm pre sym ++ rest).toExecutable.labels.label? x = M.defAddr x)
     (a : Int64) (hbind : M.bind sym = some a)
-    (slot : Int64) (hslot : cm.access pre .call = .got → M.got sym = some slot) (s : MachineData)
+    (slot : Int64) (hslot : CodeModel.access cm pre .call = .got → M.got sym = some slot)
+    (s : MachineData)
     (stack : List UInt8) (h_len : stack.length = 8) (Rest : DataMem → Prop)
     (h_mem : s.dmem =⋆ Eq (stack.At (s.regs.rsp.toBitVec - 8#64)) ⋆
-      GotReady (cm.access pre .call) slot a Rest) :
-    let ret := (cm.call pre sym ++ rest).toExecutable.addrOf (cm.call pre sym).length
-    Eventually (step1 ((cm.call pre sym ++ rest).toExecutable.withResolver M.resolver))
+      GotReady (CodeModel.access cm pre .call) slot a Rest) :
+    let ret :=
+      (CodeModel.call cm pre sym ++ rest).toExecutable.addrOf (CodeModel.call cm pre sym).length
+    Eventually (step1 ((CodeModel.call cm pre sym ++ rest).toExecutable.withResolver M.resolver))
       (fun st => st.pc = a ∧ st.data.regs.rsp = s.regs.rsp - 8 ∧
         st.data.dmem =⋆ Eq ((retBytes ret).At (s.regs.rsp.toBitVec - 8#64)) ⋆
-          GotReady (cm.access pre .call) slot a Rest)
-      ⟨s, (cm.call pre sym ++ rest).toExecutable.startAddr⟩ := by
+          GotReady (CodeModel.access cm pre .call) slot a Rest)
+      ⟨s, (CodeModel.call cm pre sym ++ rest).toExecutable.startAddr⟩ := by
   have hdef : pre = false →
-      (cm.call pre sym ++ rest).toExecutable.labels.label? sym = some a := by
+      (CodeModel.call cm pre sym ++ rest).toExecutable.labels.label? sym = some a := by
     intro h; rw [hplace, ← hwf.bind_local sym (hpre.trans h), hbind]
   cases pre
   · exact directCall_runs M.resolver sym rest (l := l) a (hdef rfl) s stack h_len Rest h_mem
@@ -553,21 +562,23 @@ sequence is the one for the model's classification of `sym` (`M.pre sym`, which
 `LinkModel.Agrees` ties to the symbol table), so local-exec is only certified for a direct
 `sym`. -/
 theorem tlsAddr_static_correct (cm : CodeModel) (iePic : Bool) (dst : Reg64)
-    (hm : cm.tlsModel (M.pre sym) iePic = .localExec ∨ cm.tlsModel (M.pre sym) iePic = .initialExec)
-    [l : WellFormedLayout (cm.tlsAddr (M.pre sym) sym dst iePic ++ rest)]
+    (hm : CodeModel.tlsModel cm (M.pre sym) iePic = .localExec ∨
+      CodeModel.tlsModel cm (M.pre sym) iePic = .initialExec)
+    [l : WellFormedLayout (CodeModel.tlsAddr cm (M.pre sym) sym dst iePic ++ rest)]
     (o : Int64) (ho : M.tpoff sym = some o) (t : Int64) (ht : M.tlsAddr sym = some t)
-    (slot : Int64) (hslot : cm.tlsModel (M.pre sym) iePic = .initialExec → M.gottpoff sym = some slot)
+    (slot : Int64)
+    (hslot : CodeModel.tlsModel cm (M.pre sym) iePic = .initialExec → M.gottpoff sym = some slot)
     (Rest : DataMem → Prop) :
-    Runs M.resolver (cm.tlsAddr (M.pre sym) sym dst iePic) rest
+    Runs M.resolver (CodeModel.tlsAddr cm (M.pre sym) sym dst iePic) rest
       (fun s => s.fsBase = M.tp.toUInt64 ∧
-        s.dmem =⋆ TcbSelf M.tp ⋆ TlsReady (cm.tlsModel (M.pre sym) iePic) slot o Rest)
+        s.dmem =⋆ TcbSelf M.tp ⋆ TlsReady (CodeModel.tlsModel cm (M.pre sym) iePic) slot o Rest)
       (fun _ s' => regVal s'.regs dst = t.toUInt64) := by
   have htp : t = M.tp + o := by
     have := hwf.tls_static sym o ho; rw [ht] at this; exact Option.some.inj this
   subst htp
   unfold CodeModel.tlsAddr at l ⊢
   revert l hslot hm
-  generalize cm.tlsModel (M.pre sym) iePic = m
+  generalize CodeModel.tlsModel cm (M.pre sym) iePic = m
   intro hm l hslot
   rcases hm with rfl | rfl
   · exact localExec_runs M.resolver sym rest dst (l := l) M.tp o ho Rest
@@ -578,7 +589,8 @@ theorem tlsAddr_static_correct (cm : CodeModel) (iePic : Bool) (dst : Reg64)
 
 /-- In executables every TLS access is static. -/
 theorem tlsModel_exec (cm : CodeModel) (hcm : cm ≠ .pic) (pre iePic : Bool) :
-    cm.tlsModel pre iePic = .localExec ∨ cm.tlsModel pre iePic = .initialExec := by
+    CodeModel.tlsModel cm pre iePic = .localExec ∨
+      CodeModel.tlsModel cm pre iePic = .initialExec := by
   cases cm <;> cases pre <;> simp_all [CodeModel.tlsModel]
 
 end X86Asm.Link

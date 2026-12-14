@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import JumpSample
 import ElfOut
-import X86Asm.Program.Check
+import VerifiedAsm.Program.Check
 import X86Asm.Link.Relocs
 import X86Asm.Interface
 
@@ -31,7 +31,7 @@ it is meant for (the absolute form: `nonPic` only, and it must be rejected under
 `pic`; everything else: all three). `tests/jump-harness.sh` assembles, links and runs them.
 -/
 
-open X86Asm X86Asm.Jump X86Asm.Const JumpSample
+open X86Asm VerifiedAsm X86Asm.Jump X86Asm.Const JumpSample
 
 namespace JumpHarness
 
@@ -222,15 +222,15 @@ def main (args : List String) : IO UInt32 := do
   -- is caught. It is printed to `helper.s`, linked with `helper-harness.c` and run.
   let ins := fun (op : Operation .W64) => Item.kraken (.instr (_root_.Instr.regular .W64 .W64 op false))
   let reg := fun (r : Reg64) => (Reg.low r .W64 : Reg .W64)
-  let body : List (Item x86_64) := [.kraken (.label "jh_helper"), ins .endbr64,
+  let body : List Item := [.kraken (.label "jh_helper"), ins .endbr64,
     ins (.mov (.reg (reg .rbx)) (.regOrMem (.reg (reg .rbx)))),
     ins (.mov (.reg (reg .rax)) (.regOrMem (.reg (reg .rdi)))),
     ins (.add (.reg (reg .rax)) (.regOrMem (.reg (reg .rsi)))), ins Operation.ret,
     .kraken (.label ".Ljh_end")]
   let def0 : Definition := .atLabel (.untilLabel ".Ljh_end")
   let sym : Symbol := { name := "jh_helper", type := .function, definition := some def0 }
-  let text : Section x86_64 := ⟨SectionName.text, body⟩
-  let helper : Program x86_64 := { sections := [text], symbols := [sym] }
+  let text : Section := ⟨SectionName.text, body⟩
+  let helper : X86Asm.Program := { sections := [text], symbols := [sym] }
   match check { cet := true } helper with
   | .error es =>
     IO.eprintln s!"FAIL helper: check rejects it: {(es.toList.take 3).map toString}"

@@ -63,6 +63,7 @@ are syntactic (`syntaxIssues`), over every instruction of every code section.
 
 @[expose] public section
 
+open VerifiedAsm
 namespace X86Asm.Hardening
 
 open Kraken.X64
@@ -398,19 +399,19 @@ def stackEffect (st : St) (i : Instr) : Except String St :=
 
 /-- The labels that start a function: labels of function, global or weak symbols defined at a
 label. -/
-def entryLabels (p : Program x86_64) : Std.HashSet Kraken.Label :=
+def entryLabels (p : Program) : Std.HashSet Kraken.Label :=
   p.symbols.foldl (init := {}) fun m s =>
     if s.definition matches some (.atLabel ..) && (s.type == .function || s.binding != .local)
     then m.insert s.name else m
 
 /-- The labels defined in a list of items. -/
-def itemDefs (items : Array (Pos × Item x86_64)) : Std.HashSet Kraken.Label :=
+def itemDefs (items : Array (Pos × Item)) : Std.HashSet Kraken.Label :=
   items.foldl (init := {}) fun m (_, it) => match it with
     | .kraken (.label l) => m.insert l
     | _ => m
 
 /-- The labels defined in code sections. -/
-def codeLabelSet (p : Program x86_64) : Std.HashSet Kraken.Label :=
+def codeLabelSet (p : Program) : Std.HashSet Kraken.Label :=
   p.sections.foldl (init := {}) fun m s =>
     if s.name.isCode then s.items.foldl (init := m) fun m it => match it with
       | .kraken (.label l) => m.insert l
@@ -419,7 +420,7 @@ def codeLabelSet (p : Program x86_64) : Std.HashSet Kraken.Label :=
 
 /-- The code sections as `as` assembles them: the entries with one name concatenated in program
 order (each item with its original position), in the order the names first appear. -/
-def codeGroups (p : Program x86_64) : List (Array (Pos × Item x86_64)) :=
+def codeGroups (p : Program) : List (Array (Pos × Item)) :=
   -- Each name's entries as a reversed list of section indices, flattened once at the end (no
   -- array is copied while another reference to it is live).
   let (order, groups) := p.sections.zipIdx.foldl
@@ -512,7 +513,7 @@ def dispatch (i : Instr) (recent : List Instr) : Option (Kraken.Label × Bool ×
 
 /-- The case label of entry `k` of a table: `.quad c` (absolute) or `.long c + 4k - .`
 (relative), exactly as `Jump.table` emits them. -/
-def tableEntry (abs : Bool) (k : Nat) : Item x86_64 → Option Kraken.Label
+def tableEntry (abs : Bool) (k : Nat) : Item → Option Kraken.Label
   | .kraken (.word 8 (.label c)) => if abs then some c else none
   | .kraken (.word 4 e@(.sub (.add (.label c) _) .before_current_instruction)) =>
     if !abs && (show ConstExpr from e) == .sub (.add (.label c) (.int64 (.ofNat (4 * k))))
@@ -522,7 +523,7 @@ def tableEntry (abs : Bool) (k : Nat) : Item x86_64 → Option Kraken.Label
 
 /-- The tables: for each label defined exactly once in the program, in `.rodata`, the entries
 of each form right after it (possibly none). One pass over the program. -/
-def tableIndex (p : Program x86_64) : Std.HashMap Kraken.Label (List Kraken.Label × List Kraken.Label) :=
+def tableIndex (p : Program) : Std.HashMap Kraken.Label (List Kraken.Label × List Kraken.Label) :=
   let count : Std.HashMap Kraken.Label Nat := p.sections.foldl (init := {}) fun m s =>
     s.items.foldl (init := m) fun m it => match it with
       | .kraken (.label l) => m.insert l (m.getD l 0 + 1)
@@ -530,7 +531,7 @@ def tableIndex (p : Program x86_64) : Std.HashMap Kraken.Label (List Kraken.Labe
   p.sections.foldl (init := {}) fun m s =>
     if s.name != .rodata then m else
     let rec go (m : Std.HashMap Kraken.Label (List Kraken.Label × List Kraken.Label)) :
-        List (Item x86_64) → Std.HashMap Kraken.Label (List Kraken.Label × List Kraken.Label)
+        List Item → Std.HashMap Kraken.Label (List Kraken.Label × List Kraken.Label)
       | [] => m
       | .kraken (.label l) :: rest =>
         let m := if count.getD l 0 == 1 then m.insert l (run true 0 rest, run false 0 rest) else m
@@ -538,7 +539,7 @@ def tableIndex (p : Program x86_64) : Std.HashMap Kraken.Label (List Kraken.Labe
       | _ :: rest => go m rest
     go m s.items
 where
-  run (abs : Bool) (k : Nat) : List (Item x86_64) → List Kraken.Label
+  run (abs : Bool) (k : Nat) : List Item → List Kraken.Label
     | it :: rest => match tableEntry abs k it with
       | some c => c :: run abs (k + 1) rest
       | none => []
@@ -630,7 +631,7 @@ def isFailCall (localFail : Bool) : Instr → Bool
   | _ => false
 
 /-- The labels of a code section whose next instruction is a call to `__stack_chk_fail`. -/
-def failLabels (localFail : Bool) (items : Array (Pos × Item x86_64)) :
+def failLabels (localFail : Bool) (items : Array (Pos × Item)) :
     Std.HashSet Kraken.Label :=
   let (_, out) := items.foldr (init := (false, ({} : Std.HashSet Kraken.Label)))
     fun (_, it) (nextFail, out) => match it with
@@ -941,13 +942,13 @@ def guardStore (sc : Scan) (st : St) (i : Instr) : Option Loc :=
 
 /-- The TLS general-dynamic padding bytes (`X86.tlsSequenceAt`), the only bytes the scan
 accepts in executed code. -/
-def tlsPadding (items : Array (Item x86_64)) (ii : Nat) (b : ByteArray) : Bool :=
+def tlsPadding (items : Array Item) (ii : Nat) (b : ByteArray) : Bool :=
   (b == Emit.gdPrefix && X86.tlsSequenceAt items (ii + 1) .tlsgd) ||
   (b == Emit.gdInfix && ii ≥ 1 && X86.tlsSequenceAt items (ii - 1) .tlsgd)
 
 /-- One pass over a code section (`items`, its entries concatenated), with `labelIn`, the joined
 states of the jumps to each label found by the previous pass. -/
-def scanPass (cx : Ctx) (items : Array (Pos × Item x86_64)) (defs : Std.HashSet Kraken.Label)
+def scanPass (cx : Ctx) (items : Array (Pos × Item)) (defs : Std.HashSet Kraken.Label)
     (fails : Std.HashSet Kraken.Label) (labelIn : Std.HashMap Kraken.Label In) : Scan :=
   let plain := items.map (·.2)
   items.zipIdx.foldl (init := ({} : Scan)) fun sc ((pos, it), ii) =>
@@ -962,7 +963,7 @@ def scanPass (cx : Ctx) (items : Array (Pos × Item x86_64)) (defs : Std.HashSet
       { sc' with prot := sc'.prot.push (pos, s!"the check cannot follow the stack ({w})") }
     else sc'
 where
-  item (sc : Scan) (pos : Pos) (it : Item x86_64) (ii : Nat) (plain : Array (Item x86_64)) :
+  item (sc : Scan) (pos : Pos) (it : Item) (ii : Nat) (plain : Array Item) :
       Scan :=
     let err (sc : Scan) (w : String) : Scan := { sc with issues := sc.issues.push (pos, w) }
     -- Bytes the scan does not interpret: the protector facts are forgotten.
@@ -1058,7 +1059,7 @@ where
 
 /-- The final pass over one code section: passes until the jumps' states are stable, or an
 issue if they do not stabilise within the fuel. -/
-def sectionScan (cx : Ctx) (items : Array (Pos × Item x86_64)) : Scan :=
+def sectionScan (cx : Ctx) (items : Array (Pos × Item)) : Scan :=
   let defs := itemDefs items
   let fails := failLabels cx.localFail items
   let first := match items[0]? with | some (pos, _) => pos | none => .item 0 0
@@ -1081,7 +1082,7 @@ where
       if same then r else go defs fails first fuel next
 
 /-- The program facts. -/
-def Ctx.of (p : Program x86_64) (prot : Bool) : Ctx :=
+def Ctx.of (p : Program) (prot : Bool) : Ctx :=
   let code := codeLabelSet p
   { entries := entryLabels p, code, tables := tableIndex p, localFail := code.contains stackChkFail,
     prot }
@@ -1089,7 +1090,7 @@ def Ctx.of (p : Program x86_64) (prot : Bool) : Ctx :=
 /-- The accepted reference to a code address other than a direct branch or call: `leaq f(%rip),
 %r` (no index, no segment, 64-bit address size, no addend), `movq $f, %r` or `movl $f, %r`
 (addend 0) under `nonPic`, and the data word `.quad f`; `f` is the referenced label. -/
-def entryRef (cm : CodeModel) : Item x86_64 → Option Kraken.Label
+def entryRef (cm : CodeModel) : Item → Option Kraken.Label
   | .kraken (.instr (.regular .W64 .W64 (.lea _ a) false)) =>
     match a.base, a.idx, a.seg, a.disp with
     | some .rip, none, none, .sub (.label f) .after_current_instruction => some f
@@ -1106,7 +1107,7 @@ direct branch or call to anything but a plain name is refused by `syntaxIssues` 
 target is left out here (one issue each); elsewhere it is kept. A call through the GOT
 (`gotCallTarget`) in a code section is likewise left to `syntaxIssues`, which treats it as a
 direct call; elsewhere its `@GOTPCREL` reference is kept. -/
-def itemAddrConsts (code : Bool) : Item x86_64 → List ConstExpr
+def itemAddrConsts (code : Bool) : Item → List ConstExpr
   | .kraken (.instr i) => match i with
     | .regular _ _ (.call (.rel e) _) _ | .regular _ _ (.jmp (.rel e) _) _ =>
       if code || (relTarget e).isSome then [] else [e]
@@ -1122,7 +1123,7 @@ other than a direct branch or call is an issue unless it is one of the forms of 
 the label a function entry: code it escapes to could enter a code address with any stack state.
 So label differences, offsets, indexed or based operands, `@GOTPCREL` and every reference to a
 local label that is not a function entry (switch tables included) turn SHSTK off. -/
-def codeRefIssues (p : Program x86_64) (cx : Ctx) (cm : CodeModel) : List (Pos × String) :=
+def codeRefIssues (p : Program) (cx : Ctx) (cm : CodeModel) : List (Pos × String) :=
   let out := p.sections.zipIdx.foldl (init := (#[] : Array (Pos × String))) fun out (s, si) =>
     s.items.zipIdx.foldl (init := out) fun out (it, ii) =>
       let code := (itemAddrConsts s.name.isCode it).flatMap X86.constRefs |>.filter cx.code.contains
@@ -1162,7 +1163,7 @@ def syntaxIssue (cx : Ctx) (i : Instr) : Option String :=
       else some "an indirect call (its target is not known to be a function entry)"
   | _ => unmodelledStore i
 
-def syntaxIssues (p : Program x86_64) (cx : Ctx) : List (Pos × String) :=
+def syntaxIssues (p : Program) (cx : Ctx) : List (Pos × String) :=
   let out := p.sections.zipIdx.foldl (init := (#[] : Array (Pos × String))) fun out (s, si) =>
     if !s.name.isCode then out else
     s.items.zipIdx.foldl (init := out) fun out (it, ii) => match it with
@@ -1173,24 +1174,24 @@ def syntaxIssues (p : Program x86_64) (cx : Ctx) : List (Pos × String) :=
   out.toList
 
 /-- The final scans of the code sections. -/
-def scans (p : Program x86_64) (prot : Bool) : List Scan :=
+def scans (p : Program) (prot : Bool) : List Scan :=
   let cx := Ctx.of p prot
   (codeGroups p).map (sectionScan cx)
 
 /-- **Shadow-stack issues** of a program under the code model `cm` (see the module
 documentation): empty exactly when the check finds every function shadow-stack compatible. The
 default, `pic`, accepts no absolute code address. -/
-def shstkIssues (p : Program x86_64) (cm : CodeModel := .pic) : List (Pos × String) :=
+def shstkIssues (p : Program) (cm : CodeModel := .pic) : List (Pos × String) :=
   let cx := Ctx.of p false
   syntaxIssues p cx ++ (scans p false).flatMap (·.issues.toList) ++ codeRefIssues p cx cm
 
 /-- The object may declare SHSTK. -/
-def shstkCompatible (p : Program x86_64) (cm : CodeModel := .pic) : Bool :=
+def shstkCompatible (p : Program) (cm : CodeModel := .pic) : Bool :=
   (shstkIssues p cm).isEmpty
 
 /-- **Stack-protector issues**: the `ret`s of code sections not guarded by a canary check (see
 the module documentation). -/
-def protectorIssues (p : Program x86_64) : List (Pos × String) :=
+def protectorIssues (p : Program) : List (Pos × String) :=
   (scans p true).flatMap (·.prot.toList)
 
 end X86Asm.Hardening
