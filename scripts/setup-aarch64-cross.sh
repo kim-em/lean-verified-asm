@@ -13,7 +13,7 @@
 #     (developer.arm.com, served from armkeil.blob.core.windows.net).
 #   - QEMU user mode (`qemu-aarch64`), built from its release tarball (download.qemu.org) with
 #     `--target-list=aarch64-linux-user` and `--disable-download`. Needs a host C compiler,
-#     make, Python 3.9+ with venv, pkg-config, flex, bison and the glib-2.0 development files;
+#     make, Python 3.10+ with venv, pkg-config, flex, bison and the glib-2.0 development files;
 #     ninja comes from its own release if there is none on PATH, and setuptools and wheel for
 #     configure's Python from PyPI (pinned wheels, in a virtual environment DIR/pyenv).
 #
@@ -34,7 +34,9 @@
 #   DIR/env.sh               `. DIR/env.sh` sets LXA_AARCH64_CROSS, SYSROOT and
 #                            LXA_EXEC="DIR/bin/qemu-aarch64 -L $SYSROOT" (PATH is left alone)
 #   DIR/VERSIONS             what was installed, with the checksums
-# Rerunning skips what is already installed (delete DIR, or a part of it, to redo it).
+# DIR must not contain whitespace. Each component records its pins in COMPONENT/.lxa-pins; a
+# rerun reuses a component only if they are this script's, and refuses one installed otherwise
+# (delete it, or use a clean DIR). The smoke test runs every time.
 set -euo pipefail
 
 # The pins.
@@ -66,16 +68,61 @@ WHEEL_SHA256=3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab
 [ $# -eq 1 ] || { echo "usage: $0 DIR" >&2; exit 1; }
 [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] ||
   { echo "$0: for x86-64 Linux hosts (on arm64, use the native tools)" >&2; exit 1; }
-mkdir -p "$1"
-DIR=$(cd "$1" && pwd)
-DL=$DIR/dl
-mkdir -p "$DL" "$DIR/bin" "$DIR/wrap"
-JOBS=${JOBS:-$(n=$(nproc); [ "$n" -gt 16 ] && n=16; echo "$n")}
-
 log() { echo "setup-aarch64-cross: $*"; }
 die() { echo "setup-aarch64-cross: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 is needed (${2:-not found on PATH})"; }
-for t in curl sha256sum tar xz make; do need "$t"; done
+# LXA_EXEC ("DIR/bin/qemu-aarch64 -L SYSROOT") is split into words by its users, so no path in
+# it may contain whitespace: refuse such a DIR before creating anything.
+no_space() { [[ $2 != *[[:space:]]* ]] || die "$1 '$2' contains whitespace (LXA_EXEC is split into words)"; }
+case $1 in /*) no_space DIR "$1" ;; *) no_space DIR "$PWD/$1" ;; esac
+mkdir -p "$1"
+DIR=$(cd "$1" && pwd)
+no_space DIR "$DIR"
+DL=$DIR/dl
+JOBS=${JOBS:-$(n=$(nproc); [ "$n" -gt 16 ] && n=16; echo "$n")}
+
+# Each component records the pins it was installed from in its own directory (COMPONENT/.lxa-pins)
+# and is reused only when they are this script's. The pins of each:
+TC=$DIR/toolchain
+TC_PINS="Arm GNU Toolchain $ARM_VERSION ($ARM_NAME.tar.xz) sha256 $ARM_SHA256"
+NINJA_PINS="ninja $NINJA_VERSION (ninja-linux.zip) sha256 $NINJA_SHA256"
+PYENV_PINS="$SETUPTOOLS_WHL sha256 $SETUPTOOLS_SHA256; $WHEEL_WHL sha256 $WHEEL_SHA256"
+QEMU=$DIR/qemu
+QEMU_CONFIGURE=(--target-list=aarch64-linux-user --disable-docs --disable-werror --disable-tools
+  --disable-download)
+QEMU_PINS="QEMU $QEMU_VERSION (qemu-$QEMU_VERSION.tar.xz) sha256 $QEMU_SHA256; configure ${QEMU_CONFIGURE[*]}; Python: $PYENV_PINS"
+# installed NAME DIR PINS: 0 if DIR holds NAME installed from PINS; 1 if there is no DIR; refuse
+# if DIR holds something else (another pin, or an installation without a record).
+installed() {
+  [ -e "$2" ] || return 1
+  if [ -f "$2/.lxa-pins" ] && [ "$(cat "$2/.lxa-pins")" = "$3" ]; then
+    log "$1: reusing $2 (installed from the current pins)"; return 0
+  fi
+  die "$2 was not installed from the current pins (recorded: '$(cat "$2/.lxa-pins" 2>/dev/null || echo none)'; now: '$3'). Delete $2, or use a clean DIR"
+}
+# record DIR PINS: DIR was installed from PINS.
+record() { printf '%s\n' "$2" > "$1/.lxa-pins"; }
+
+# What is to be done, decided (and every requirement checked) before any download.
+installed toolchain "$TC" "$TC_PINS" && want_tc=0 || want_tc=1
+installed QEMU "$QEMU" "$QEMU_PINS" && want_qemu=0 || want_qemu=1
+want_ninja=0
+if [ $want_qemu = 1 ] && ! command -v ninja >/dev/null 2>&1; then
+  installed ninja "$DIR/ninja" "$NINJA_PINS" || want_ninja=1
+fi
+for t in curl sha256sum tar xz; do need "$t"; done
+if [ $want_qemu = 1 ]; then
+  for t in make python3 pkg-config flex bison cc; do need "$t"; done
+  # The pinned setuptools wheel requires Python 3.10.
+  python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' ||
+    die "building QEMU needs Python 3.10 or later as python3 (found $(python3 --version 2>&1))"
+  python3 -I -c 'import venv, ensurepip' 2>/dev/null ||
+    die "building QEMU needs python3's venv and ensurepip modules"
+  pkg-config --exists 'glib-2.0 >= 2.66' ||
+    die "QEMU needs the glib-2.0 development files (2.66 or later; pkg-config finds none)"
+  [ $want_ninja = 0 ] || need unzip "to unpack ninja's release (or put a ninja on PATH)"
+fi
+mkdir -p "$DL" "$DIR/bin" "$DIR/wrap"
 
 # fetch URL FILE: download URL to DL/FILE (if not there already), through a partial file.
 fetch() {
@@ -96,8 +143,7 @@ check_sha256() {
 fresh() { rm -rf "$DIR/$1.new"; mkdir "$DIR/$1.new"; echo "$DIR/$1.new"; }
 
 # 1. The Arm GNU Toolchain.
-TC=$DIR/toolchain
-if [ ! -x "$TC/bin/aarch64-none-linux-gnu-gcc" ]; then
+if [ $want_tc = 1 ]; then
   fetch "$ARM_URL" "$ARM_NAME.tar.xz"
   fetch "$ARM_URL.sha256asc" "$ARM_NAME.tar.xz.sha256asc"
   # Arm's file: "<sha256>  <name>". It must name this tarball and agree with the pin.
@@ -109,35 +155,32 @@ if [ ! -x "$TC/bin/aarch64-none-linux-gnu-gcc" ]; then
   x=$(fresh toolchain)
   tar -xJf "$DL/$ARM_NAME.tar.xz" -C "$x" --no-same-owner
   [ -x "$x/$ARM_NAME/bin/aarch64-none-linux-gnu-gcc" ] || die "unexpected layout in $ARM_NAME.tar.xz"
-  rm -rf "$TC"; mv "$x/$ARM_NAME" "$TC"; rmdir "$x"
+  record "$x/$ARM_NAME" "$TC_PINS"
+  mv "$x/$ARM_NAME" "$TC"; rmdir "$x"
 fi
 SYSROOT=$("$TC/bin/aarch64-none-linux-gnu-gcc" -print-sysroot)
 SYSROOT=$(cd "$SYSROOT" && pwd)
+no_space "the toolchain's sysroot" "$SYSROOT"
 [ -e "$SYSROOT/lib/ld-linux-aarch64.so.1" ] || [ -e "$SYSROOT/lib64/ld-linux-aarch64.so.1" ] ||
   die "no ld-linux-aarch64.so.1 in the toolchain's sysroot $SYSROOT"
 log "toolchain: $("$TC/bin/aarch64-none-linux-gnu-gcc" --version | head -1); sysroot $SYSROOT"
 
 # 2. ninja, for QEMU's build, if the host has none.
 NINJA_DIR=
-if ! command -v ninja >/dev/null 2>&1; then
-  if [ ! -x "$DIR/ninja/ninja" ]; then
-    need unzip "to unpack ninja's release (or put a ninja on PATH)"
+if [ $want_qemu = 1 ] && ! command -v ninja >/dev/null 2>&1; then
+  if [ $want_ninja = 1 ]; then
     fetch "$NINJA_URL" "ninja-linux-$NINJA_VERSION.zip"
     check_sha256 "$DL/ninja-linux-$NINJA_VERSION.zip" "$NINJA_SHA256"
     x=$(fresh ninja)
     unzip -q "$DL/ninja-linux-$NINJA_VERSION.zip" -d "$x"
     [ -f "$x/ninja" ] || die "no ninja in ninja-linux.zip"
-    chmod 755 "$x/ninja"; rm -rf "$DIR/ninja"; mv "$x" "$DIR/ninja"
+    chmod 755 "$x/ninja"; record "$x" "$NINJA_PINS"; mv "$x" "$DIR/ninja"
   fi
   NINJA_DIR=$DIR/ninja
 fi
 
 # 3. QEMU user mode, built from source.
-QEMU=$DIR/qemu
-if [ ! -x "$QEMU/bin/qemu-aarch64" ]; then
-  for t in python3 pkg-config flex bison cc; do need "$t"; done
-  pkg-config --exists 'glib-2.0 >= 2.66' ||
-    die "QEMU needs the glib-2.0 development files (2.66 or later; pkg-config finds none)"
+if [ $want_qemu = 1 ]; then
   fetch "$QEMU_URL" "qemu-$QEMU_VERSION.tar.xz"
   fetch "$QEMU_URL.sig" "qemu-$QEMU_VERSION.tar.xz.sig"
   check_sha256 "$DL/qemu-$QEMU_VERSION.tar.xz" "$QEMU_SHA256"
@@ -156,31 +199,32 @@ if [ ! -x "$QEMU/bin/qemu-aarch64" ]; then
     log "no gpg/gpgv: QEMU checked against the pinned SHA-256 only"
   fi
   # The Python for QEMU's configure: the host's, in a virtual environment with setuptools and
-  # wheel.
+  # wheel (made again unless it records the current pins).
   PY=$DIR/pyenv/bin/python3
-  if [ ! -x "$PY" ] || ! "$PY" -I -c 'import setuptools, wheel' 2>/dev/null; then
+  if ! { [ -f "$DIR/pyenv/.lxa-pins" ] && [ "$(cat "$DIR/pyenv/.lxa-pins")" = "$PYENV_PINS" ] &&
+         "$PY" -I -c 'import setuptools, wheel' 2>/dev/null; }; then
     fetch "$SETUPTOOLS_URL" "$SETUPTOOLS_WHL"; check_sha256 "$DL/$SETUPTOOLS_WHL" "$SETUPTOOLS_SHA256"
     fetch "$WHEEL_URL" "$WHEEL_WHL"; check_sha256 "$DL/$WHEEL_WHL" "$WHEEL_SHA256"
     rm -rf "$DIR/pyenv"
     (cd "$DIR" && python3 -I -m venv pyenv) || die "python3 -m venv failed (QEMU's configure needs venv and ensurepip)"
     (cd "$DIR" && "$PY" -I -m pip install -q --no-index --no-deps --disable-pip-version-check \
       "$DL/$SETUPTOOLS_WHL" "$DL/$WHEEL_WHL") </dev/null || die "installing setuptools and wheel failed"
+    record "$DIR/pyenv" "$PYENV_PINS"
   fi
   src=$(fresh qemu-src)
   tar -xJf "$DL/qemu-$QEMU_VERSION.tar.xz" -C "$src" --no-same-owner
   [ -x "$src/qemu-$QEMU_VERSION/configure" ] || die "unexpected layout in qemu-$QEMU_VERSION.tar.xz"
-  build=$DIR/qemu-build; rm -rf "$build" "$QEMU"; mkdir "$build"
+  build=$DIR/qemu-build; rm -rf "$build"; mkdir "$build"
   log "building QEMU $QEMU_VERSION (aarch64-linux-user, $JOBS jobs; log $build/build.log)"
   if ! (cd "$build" && PATH=${NINJA_DIR:+$NINJA_DIR:}$PATH &&
-        "$src/qemu-$QEMU_VERSION/configure" --prefix="$QEMU" --target-list=aarch64-linux-user \
-          --python="$PY" \
-          --disable-docs --disable-werror --disable-tools --disable-download &&
+        "$src/qemu-$QEMU_VERSION/configure" --prefix="$QEMU" --python="$PY" "${QEMU_CONFIGURE[@]}" &&
         PATH=${NINJA_DIR:+$NINJA_DIR:}$PATH make -j"$JOBS" &&
         PATH=${NINJA_DIR:+$NINJA_DIR:}$PATH make install) > "$build/build.log" 2>&1 </dev/null; then
     tail -n 30 "$build/build.log" >&2; die "the QEMU build failed (see $build/build.log)"
   fi
   rm -rf "$src"
-  [ -x "$QEMU/bin/qemu-aarch64" ] || die "the QEMU build installed no qemu-aarch64"
+  [ -x "$QEMU/bin/qemu-aarch64" ] || { rm -rf "$QEMU"; die "the QEMU build installed no qemu-aarch64"; }
+  record "$QEMU" "$QEMU_PINS"
 fi
 log "qemu: $("$QEMU/bin/qemu-aarch64" --version | head -1)"
 
@@ -214,21 +258,15 @@ for mode in -static ""; do
 done
 log "a static and a dynamic C program run under QEMU"
 
+# VERSIONS: from the components' own records (so it never names a pin an installation lacks).
 {
-  echo "Installed by scripts/setup-aarch64-cross.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "Arm GNU Toolchain $ARM_VERSION ($ARM_NAME.tar.xz)"
-  echo "  sha256 $ARM_SHA256 (pinned, and Arm's .sha256asc)"
+  echo "Checked by scripts/setup-aarch64-cross.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "toolchain: $(cat "$TC/.lxa-pins")"
   echo "  $("$TC/bin/aarch64-none-linux-gnu-gcc" --version | head -1)"
   echo "  $("$TC/bin/aarch64-none-linux-gnu-as" --version | head -1)"
   echo "  sysroot $SYSROOT"
-  echo "QEMU $QEMU_VERSION (qemu-$QEMU_VERSION.tar.xz), --target-list=aarch64-linux-user"
-  echo "  sha256 $QEMU_SHA256 (pinned; signature key $QEMU_KEY_FPR)"
-  echo "  $("$QEMU/bin/qemu-aarch64" --version | head -1)"
-  if [ -n "$NINJA_DIR" ]; then echo "ninja $NINJA_VERSION (for the build), sha256 $NINJA_SHA256"; fi
-  if [ -x "$DIR/pyenv/bin/python3" ]; then
-    echo "QEMU's configure Python: $DIR/pyenv ($("$DIR/pyenv/bin/python3" --version)) with"
-    echo "  $SETUPTOOLS_WHL sha256 $SETUPTOOLS_SHA256"
-    echo "  $WHEEL_WHL sha256 $WHEEL_SHA256"
-  fi
+  echo "qemu: $(cat "$QEMU/.lxa-pins")"
+  echo "  signature key $QEMU_KEY_FPR; $("$QEMU/bin/qemu-aarch64" --version | head -1)"
+  if [ -f "$DIR/ninja/.lxa-pins" ]; then echo "ninja (for the build): $(cat "$DIR/ninja/.lxa-pins")"; fi
 } > "$DIR/VERSIONS"
 log "done: . $DIR/env.sh; PATH=$DIR/wrap:\$PATH"

@@ -72,8 +72,9 @@ distribution cross packages, and installs the following into DIR:
     `CEACC9E15534EBABB82D3FA03353C9CEF108B584`. That is the key the QEMU download page names,
     fetched from keys.openpgp.org, where that page links. The pinned sha256 was taken from the
     tarball after its signature checked out.
-  - The build needs a host C compiler, make, Python 3.9 or later, pkg-config, flex, bison and
-    the glib-2.0 development files (2.66 or later).
+  - The build needs a host C compiler, make, Python 3.10 or later with `venv` and
+    `ensurepip` (the pinned setuptools needs 3.10), pkg-config, flex, bison and the glib-2.0
+    development files (2.66 or later). The script checks these before downloading anything.
   - With `--disable-download`, QEMU's configure fetches nothing. It installs the meson and
     `qemu.qmp` wheels bundled in the tarball into its build directory. Their installation
     needs setuptools and wheel, which a Python 3.12 install doesn't have. Without
@@ -90,6 +91,13 @@ distribution cross packages, and installs the following into DIR:
 - **ninja 1.13.2**, only if PATH has no `ninja`. This is the official release binary
   `ninja-linux.zip`, sha256 `5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6`,
   which is the digest GitHub publishes for that release asset.
+
+DIR must not contain whitespace, since `LXA_EXEC` is split into words; the script refuses
+such a DIR. Each component (`toolchain`, `qemu`, `ninja`, `pyenv`) records the pins it was
+installed from in its own `.lxa-pins`. A rerun reuses a component only when that record
+matches the script's pins. It refuses a component whose record differs or is missing, and
+asks for it to be deleted (the Python environment is simply remade). `VERSIONS` is written
+from these records, and the smoke test runs on every run.
 
 The script unpacks each download into a new, empty directory. It runs nothing from an unpacked
 tree except the toolchain's binaries and QEMU's own `configure` and build. Finally it builds a

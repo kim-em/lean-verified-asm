@@ -61,7 +61,10 @@
     QEMU publishes no checksum file; the GitHub digest for ninja; PyPI's digests for
     setuptools and wheel, which QEMU's configure needs and Python 3.12 lacks. The script also
     writes wrappers under the native names (`DIR/wrap`), the `aarch64-linux-gnu-*` names
-    (`DIR/bin`), and `DIR/env.sh` (`SYSROOT`, `LXA_EXEC`). It was run on the development box
+    (`DIR/bin`), and `DIR/env.sh` (`SYSROOT`, `LXA_EXEC`). A rerun reuses a component only when
+    the pins recorded in it (`.lxa-pins`) are the script's; it refuses any other installation.
+    It also refuses a DIR containing whitespace, and a Python older than 3.10 when QEMU is to be
+    built. It was run on the development box
     into `lxa-scratch/aarch64-cross`; the box had glib 2.82 but no ninja, which the script's
     ninja step supplied.
   - **The local gate** has a separate `localci-arm.sh`, outside the repository. It runs only
