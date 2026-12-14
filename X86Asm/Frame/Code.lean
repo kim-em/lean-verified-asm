@@ -48,7 +48,7 @@ open Kraken.X64.Parser
 
 @[expose] public section
 
-open VerifiedAsm
+open VerifiedAsm VerifiedAsm.Frame
 namespace X86Asm.Frame
 
 /-! ## Instructions -/

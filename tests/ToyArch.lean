@@ -10,7 +10,8 @@ import VerifiedAsm
 The program layer (`VerifiedAsm.Program`, its printer and its structural checker) is generic
 over an `Arch`. This test instantiates it with an architecture whose instructions are strings
 and whose constants are labels, importing only `VerifiedAsm`: it checks that the core builds,
-prints and checks programs without any x86-64 code.
+prints and checks programs without any x86-64 code, and runs the core's landing-pad check
+(with `"pad"` as the landing pad) and symbol predicates over it.
 -/
 
 open VerifiedAsm
@@ -72,5 +73,27 @@ def bad : Program toy :=
 #guard bad.check.map (fun e => s!"{e.pos.describe}: {e.kind.describe}") ==
   ["sections[1].items[0]: instrOutsideCode",
    "sections[0].items[0]: undefinedReference \".Lnowhere\""]
+
+
+-- The landing-pad check, with the toy's landing pad `"pad"`.
+def isPad (i : String) : Bool := i == "pad"
+
+def pads : Program toy :=
+  { symbols := [],
+    sections := [{ name := .text, items := [.label ".La", .align 0, .instr "pad", .instr "ret",
+                                            .label ".Lb", .instr "ret"] },
+                 { name := .data, items := [.label ".Lc", .instr "pad"] }] }
+
+#guard pads.checkLandingPadsWith isPad [".La"] == []
+#guard pads.isLandingPadWith isPad ".La" && !pads.isLandingPadWith isPad ".Lb"
+#guard pads.checkLandingPadsWith isPad [".Lb", ".Lc", ".Lx", ".Lb"] ==
+  [⟨.item 0 4, .missingLandingPad ".Lb"⟩, ⟨.item 1 0, .missingLandingPad ".Lc"⟩,
+   ⟨.section 0, .missingLandingPad ".Lx"⟩]
+
+-- What the code-model checker knows of `g` (undefined, global) and `f` (defined) in `good`.
+#guard good.symInfo .pie .text "g" ==
+  { pre := true, nullable := false, here := false, global := true }
+#guard good.symInfo .pie .text "f" ==
+  { pre := false, nullable := false, here := true, global := true }
 
 end ToyArch

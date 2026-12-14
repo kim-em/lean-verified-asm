@@ -223,7 +223,7 @@ theorem GEventually.lift_left {p₁ p₂ : _root_.Program} [l : WellFormedLayout
       ⟨s, (p₁ ++ p₂).toExecutable.startAddr⟩ := by
   refine GEventually.append_left p₁ p₂ hbound _ _ (eventually_weaken _ _ _ _ ?_ h)
   rintro st ⟨hpc, hq⟩
-  exact ⟨hpc.trans (Feasibility.addrOf_take p₁ p₂ (Nat.le_refl _)), hq⟩
+  exact ⟨hpc.trans (VerifiedAsm.Layout.addrOf_take p₁ p₂ (Nat.le_refl _)), hq⟩
 
 theorem GEventually.lift_right {p₁ p₂ : _root_.Program} [l : WellFormedLayout (p₁ ++ p₂)]
     (hbound : p₂.usedLabels ⊆ Kraken.Program.labels p₂) {A : MachineData → Prop}
@@ -233,7 +233,7 @@ theorem GEventually.lift_right {p₁ p₂ : _root_.Program} [l : WellFormedLayou
     Eventually (gstep A (p₁ ++ p₂).toExecutable) post
       ⟨s, (p₁ ++ p₂).toExecutable.addrOf p₁.length⟩ := by
   have := GEventually.append_right p₁ p₂ hbound _ _ h
-  have h0 := Feasibility.addrOf_drop p₁ p₂ (l := l.toLayout) 0
+  have h0 := VerifiedAsm.Layout.addrOf_drop p₁ p₂ (l := l.toLayout) 0
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at h0
   rw [← h0]
   exact this
@@ -282,7 +282,7 @@ theorem GSpec.seq {A : MachineData → Prop} {p₁ p₂ : _root_.Program}
   rintro st ⟨hpc, hR⟩
   refine ⟨?_, hR⟩
   rw [hpc]
-  exact (Feasibility.addrOf_drop p₁ p₂ (l := l.toLayout) p₂.length).trans
+  exact (VerifiedAsm.Layout.addrOf_drop p₁ p₂ (l := l.toLayout) p₂.length).trans
     (by rw [List.length_append])
 
 /-- Sequencing into a part that does not fall through (`FragmentSpec.seq_exit`). -/
@@ -346,7 +346,7 @@ theorem Sub.left (p₁ p₂ : _root_.Program) [l : WellFormedLayout (p₁ ++ p�
   refine ⟨by simp, fun k hk => ?_, labels_append_left_subset p₁ p₂, fun pc ⟨off, hoff, hpc⟩ => ?_,
     fun pc hpc => ⟨[], by rw [Kraken.Program.directivesAtAddress_append_left p₁ p₂ pc hpc]; rfl,
       by simp⟩,
-    fun k hk => by rw [Nat.zero_add]; exact Feasibility.addrOf_take p₁ p₂ hk⟩
+    fun k hk => by rw [Nat.zero_add]; exact VerifiedAsm.Layout.addrOf_take p₁ p₂ hk⟩
   · rw [Nat.zero_add, List.getElem?_append_left hk]
   · refine ⟨off, ?_, hpc⟩
     have := Kraken.Program.size_append p₁ p₂ (layout := l.toLayout)
@@ -357,7 +357,7 @@ theorem Sub.right (p₁ p₂ : _root_.Program) [l : WellFormedLayout (p₁ ++ p�
   letI := (layoutRight l).toLayout
   refine ⟨by simp, fun k hk => ?_, labels_append_right_subset p₁ p₂, fun pc ⟨off, hoff, hpc⟩ => ?_,
     Kraken.Program.directivesAtAddress_append_right p₁ p₂,
-    fun k _ => Feasibility.addrOf_drop p₁ p₂ k⟩
+    fun k _ => VerifiedAsm.Layout.addrOf_drop p₁ p₂ k⟩
   · rw [List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
   · have hsz := Kraken.Program.size_append p₁ p₂ (layout := l.toLayout)
     have h1 : (Kraken.Program.size p₁ (layout := l.toLayout.take p₁)) =

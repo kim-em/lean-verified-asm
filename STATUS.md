@@ -31,6 +31,35 @@
 
 ## Available
 
+- **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
+  milestone-13 plan, on top of 13.2):
+  - **Moved to `VerifiedAsm`:** `VerifiedAsm.Program.CodeModel` (`RefKind`, `TlsModel`,
+    `Field`, `SymInfo` with `of`/`ofEntry`/`symIndex`, `Symbol.nullable`,
+    `CodeModel.preemptibleName`/`indirectName`, `nullableName`, `globalName`, `weakName`,
+    and `Program.symInfo`, now over any `Arch`); `VerifiedAsm.Program.LandingPads` (the
+    landing-pad check `Program.checkLandingPadsWith`/`padIndexWith`/`isLandingPadWith`,
+    generic in `isPad : A.Instr → Bool`, which must match the branch class; x86-64 keeps
+    `Program.checkLandingPads`/`padIndex`/`isLandingPad` with their bodies, equal to the
+    core's with `X86.isEndbr64` by `rfl`: `Program.checkLandingPads_eq` and so on);
+    `VerifiedAsm.Layout` (`program_append`, `addrOf_take`, `addrOf_drop`, were
+    `X86Asm.Feasibility.*`); `VerifiedAsm.Frame.Slots` (`SlotSpec`, `SlotPurpose`, `alignUp`,
+    `slotAt`, `place`, `placeEnd` and their lemmas). Staying x86-64: the emitters, `Access`,
+    `Ref` and the checker rules of `X86Asm.Program.CodeModel`; `Eventually.lift_left`/`_right`;
+    `FrameConfig` and its layout. `tests/ToyArch.lean` runs the landing-pad check and
+    `Program.symInfo` over the toy architecture.
+  - **Checked unchanged in meaning** against `b183038`: the statement dump (2713 library,
+    6 `Main`, 224 test theorems) is hash-for-hash the baseline's, with `--rename` of the moved
+    names (`VerifiedAsm.X=X86Asm.X`, `VerifiedAsm.Layout.=X86Asm.Feasibility.`, their derived
+    instances) and `--unfold` of `Program.symInfo` on both sides, plus three new library
+    theorems (`Program.padIndex_eq`, `isLandingPad_eq`, `checkLandingPads_eq`); the audit has
+    0 problems, with 19 more library declarations (19218: those three, `VerifiedAsm.Item.isPad`,
+    the core `Program.padIndexWith`/`isLandingPadWith`/`checkLandingPadsWith`,
+    `X86.isEndbr64`, and their compiler-generated `match_n`/`_sparseCasesOn_n`; private
+    auxiliaries renumbered) and 2 more in `ToyArch`; the golden corpus (2430 hashed files and
+    the CLI's stderr) is byte-identical (the kept `frames_cases.h` comments print
+    `VerifiedAsm.Frame.SlotPurpose.…`); the unit tests', CLI smoke test's and JSON test's
+    output is identical; `tests/link-mutations.py` catches all 17 mutations.
+
 - **Milestone 14 (in progress): the AArch64 feasibility theorems** (branch `m14-feasibility`).
   A new library `AArch64Asm` (a default target, built and audited like `X86Asm`), against
   `Kraken.AArch64` at the fork's `integration` `00992c82d`; `AArch64Asm/Feasibility/`:
@@ -965,6 +994,15 @@ Notes for consumers:
   no longer resolves; write `X86Asm.Item.maxSize it` (likewise `X86Asm.Item.isInstr it`, …), or
   bind the item at the x86-64 type (`let it' : X86Asm.Item := it`) to use field notation
   (`it'.maxSize`).
+- **Neutral helpers (milestone 13.3, breaking).** Now in `VerifiedAsm`, namespace
+  `X86Asm.` becoming `VerifiedAsm.`: `RefKind`, `TlsModel`, `Field`, `SymInfo`, `symIndex`,
+  `Symbol.nullable`, `CodeModel.preemptibleName`/`indirectName`, `nullableName`, `globalName`,
+  `weakName`, `Program.symInfo` (import `VerifiedAsm.Program.CodeModel`); `Item.zeroSize`,
+  `sectionPads` and `dedupLabels` (`VerifiedAsm.Program.LandingPads`; `sectionPads` takes the
+  landing-pad test); `Frame.SlotSpec`, `Frame.SlotPurpose`, `Frame.alignUp`, `Frame.slotAt`,
+  `Frame.place`, `Frame.placeEnd` and their lemmas (`VerifiedAsm.Frame.Slots`; `open
+  VerifiedAsm.Frame`); `X86Asm.Feasibility.program_append`/`addrOf_take`/`addrOf_drop` are
+  `VerifiedAsm.Layout.*`. `Program.checkLandingPads p pads` is unchanged for x86-64.
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the

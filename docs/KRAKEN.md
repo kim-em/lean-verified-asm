@@ -53,7 +53,7 @@ Candidates for further fork changes (see `X86Asm/Feasibility/`):
    the scalar SSE helpers `MachineData.sseScalar` and `AvxRegOrMem.interpScalar`, which
    `Feasibility/Float.lean` marks locally).
 2. `kstep` leaves `AddressSize.address_size` terms unsimplified in memory addresses.
-3. No sequencing lemma for program fragments (here: `X86Asm/Feasibility/Seq.lean`) and no
+3. No sequencing lemma for program fragments (here: `VerifiedAsm/Layout.lean` for the addresses, `X86Asm/Feasibility/Seq.lean` for x86-64 runs) and no
    `FragmentSpec` composition lemma.
 4. The `Eventually.append_*` lemmas need label-closed fragments; a version needing only the
    labels actually executed would allow bodies that call or reference outside symbols.
