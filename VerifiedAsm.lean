@@ -16,6 +16,7 @@ public import VerifiedAsm.Elf.Bytes
 public import VerifiedAsm.Elf.Format
 public import VerifiedAsm.Elf.Dwarf
 public import VerifiedAsm.Elf.Object
+public import VerifiedAsm.Encode
 public import VerifiedAsm.Json.Basic
 public import VerifiedAsm.Json.Program
 public import VerifiedAsm.Json.RoundTrip
@@ -35,7 +36,8 @@ architecture's landing-pad instruction; the addresses of a fragment's layout ins
 program; stack slots and their placement; the object writer's
 machine-independent half (bytes and LEB128, the ELF64 format, the line information and
 `.eh_frame` under a machine's CFI convention, and the symbol, string and section tables around
-an architecture's assembled sections); the JSON program format over an architecture's
+an architecture's assembled sections); machine-code fragments over an architecture's
+relocation kinds (`Encode.Fragment`, `Encode.RelocInfo`); the JSON program format over an architecture's
 instruction codec, and its round trip; and the C types
 the calling conventions classify. Nothing here depends on an instruction set: the layering
 check (`scripts/check-layering.sh`) refuses an import of `X86Asm` or of Kraken's x86-64 or

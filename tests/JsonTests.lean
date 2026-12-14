@@ -348,7 +348,11 @@ def failures : List String := Id.run do
                     (.undefinedReference "LeanX86Asm.there",
                      "undefinedReference \"LeanX86Asm.there\""),
                     (.missingLandingPad "a\"LeanX86Asm.b",
-                     "missingLandingPad \"a\\\"LeanX86Asm.b\"")] do
+                     "missingLandingPad \"a\\\"LeanX86Asm.b\""),
+                    -- An architecture's own error and form issue (`ErrorKind.arch`, `FormIssue.arch`).
+                    (.arch "VerifiedAsm.x: X86Asm.y", "arch \"VerifiedAsm.x: X86Asm.y\""),
+                    (.form (.arch "VerifiedAsm.FormIssue.z"),
+                     "form (FormIssue.arch \"VerifiedAsm.FormIssue.z\")")] do
     unless k.describe == want do out := out ++ [s!"describe: {k.describe}"]
   -- Line breaks as before the move to `VerifiedAsm` (laid out with `X86Asm.ErrorKind.`): a
   -- label of up to 82 characters stays on the constructor's line, a longer one goes on the next.
@@ -522,9 +526,13 @@ second, toy backend `toy` (which writes its program's JSON back), so that a prog
 is another backend's (a mismatch, which one backend cannot show) is tested too. Run from the
 package root, as `lake test` does. -/
 
-/-- A second backend: it accepts any program for `"toy"` and writes its JSON back. -/
+/-- A second backend: it accepts any program for `"toy"` and writes its JSON back; it does not
+support `--emit=obj` yet (`Refusal.unsupported`, exit 2). -/
 def toyBackend : Driver.Backend :=
-  { name := "toy", run := fun _ j => .ok fun _ => .ok (.text j.compress) }
+  { name := "toy",
+    run := fun o j =>
+      if o.emit == .obj then .error (.unsupported "--emit=obj for --target=toy")
+      else .ok fun _ => .ok (.text j.compress) }
 
 /-- The driver on `args`, with `aarch64` reserved: its exit code and what it printed. -/
 def runDriver (backends : List Driver.Backend) (args : List String) : IO (UInt32 × String) := do
@@ -561,6 +569,9 @@ def driverFailures : IO (List String) := do
         "lean-verified-asm: inline-asm: no target: give --target=TARGET"),
       ([X86Asm.backend], ["inline-asm", "--output", "rax", "--target=x86_64", "nop"], 0,
         "\"ok\":true"),
+      -- A backend's refusal of an option it does not support yet: exit 2.
+      (both, [mismatch, "-o", out.toString, "--target=toy", "--emit=obj"], 2,
+        "lean-verified-asm: not yet supported: --emit=obj for --target=toy"),
       -- Reserved: on the command line, and as the program's target with either backend.
       (both, [hello, "-o", out.toString, "--target=aarch64"], 2,
         "lean-verified-asm: not yet supported: --target=aarch64"),
@@ -581,6 +592,11 @@ def driverFailures : IO (List String) := do
   let written ← if ← out.pathExists then IO.FS.readFile out else pure ""
   unless got == 0 && text.isEmpty && (written.splitOn "main:").length > 1 do
     fails := fails ++ [s!"driver: the x86-64 backend: exit {got}: {text.take 300}"]
+  if ← out.pathExists then IO.FS.removeFile out
+  -- A backend's `Refusal.unsupported` writes nothing.
+  let (got, _) ← runDriver both [mismatch, "-o", out.toString, "--target=toy", "--emit=obj"]
+  if got != 2 || (← out.pathExists) then
+    fails := fails ++ [s!"driver: the toy backend's unsupported --emit=obj: exit {got}, output written: {← out.pathExists}"]
   if ← out.pathExists then IO.FS.removeFile out
   return fails
 

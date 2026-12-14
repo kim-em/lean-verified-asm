@@ -338,6 +338,35 @@
   (the encoding oracle checks bytes only), and none used the removed definitions: nothing else
   changed, and the golden corpus is byte-identical to `main`'s.
 
+- **Milestone 15 (in progress): AArch64 integer instructions, encoding and interface**
+  (PLAN.md, milestone 15).
+  - **15.1: core preparation** (branch `m15-core`). Three additions to `VerifiedAsm`, with
+    x86-64 unchanged in meaning: against `main` (`110bf0d`), with the same golden stage, the
+    statement dump is identical apart from the additions, the audit reports 0 problems, and
+    the golden corpus (every `.s` and `.o`, and the CLI's stderr) is byte-identical.
+    - `FormIssue.arch (what : String)` and `ErrorKind.arch (what : String)`, so that an
+      architecture reports its own instruction-form issues and checker rules without
+      x86-named constructors; they print, like every error, as their constructor and string
+      (`ErrorKind.describe`, the CLI's messages, `inline-asm`'s `formIssues` message).
+    - `VerifiedAsm.Encode` (new module): `Fixup K`, `Fragment K` and the class `RelocInfo K`
+      (`elfName`, `elfType`, `pcrel`, `bytes`, `value` with a default, `apply`, which patches
+      a field checking range, scaling and alignment), with `packField`, `Fragment.check`,
+      `Fragment.resolve` and `Fragment.relocs` (the ELF relocations for `writeObject`; both
+      check that every fixup lies inside its fragment). Decision D2 (a): the
+      AArch64 instance will use them; x86-64 keeps `X86Asm.Encode.Fragment`. `bytes` (the
+      field's width) and `value` (for `ADR_PREL_PG_HI21`'s `Page(S + A) - Page(P)`, which
+      `S + A - P` alone does not determine) are beyond the plan's list.
+      `tests/ToyArch.lean` is the first client: its instructions are encoded as fragments
+      over AArch64 kinds of its own (`CALL26`, `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC`,
+      `LDST64_ABS_LO12_NC`, `ABS64`), its object's code and relocations come from them (the
+      object is unchanged), and `resolve` is tested on each kind at its range's ends, out of
+      range and misaligned.
+    - `Driver.Refusal.unsupported what` (exit 2, `not yet supported: what`), for a backend's
+      option or form it does not support yet; `tests/JsonTests.lean`'s toy backend refuses
+      `--emit=obj` so (exit 2, no output written).
+    - Docs: `docs/ASM.md` (the core's module table, `FormIssue`/`ErrorKind.arch`,
+      "Machine-code fragments", exit code 2).
+
 - **Milestone 14: the AArch64 feasibility theorems and the Kraken groundwork** (PLAN.md,
   milestone 14): done. The theorems landed in #35 (branch `m14-feasibility`); the Kraken
   groundwork is on the fork (`docs/KRAKEN.md`), merged into `integration`, which this
@@ -1229,12 +1258,12 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 |---|---|---|
 | The `Arch` instance: instruction printing, operand-form checks (`FormIssue`), data-word shapes | `X86Asm.Program.X86` | 15 |
 | The instruction checker, CPU features (`Feature`, `--features=`) | `X86Asm.Check`, `X86Asm.Feature` | 15 |
-| The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (a generic `RelocInfo K`/`Fragment K` comes here: about 6000 lines of `Decode/Inverse` proofs unfold `Fragment.resolve`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 |
+| The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (the generic `VerifiedAsm.Encode.RelocInfo K`/`Fragment K` exist since 15.1, for AArch64; x86-64 keeps its own: about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 |
 | The encoding oracle | `tests/encoding-oracle.sh` | 15 |
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | 15 (done for AArch64, 15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
 | A CLI backend (`--target=aarch64` exits 2) | `X86Asm.Driver` | 15 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
-| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
+| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
 | The link model (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; a core `LinkCore` | `X86Asm.Link` | 16 (TLS: 20) |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | 16, 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 17 |

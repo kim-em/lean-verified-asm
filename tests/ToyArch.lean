@@ -12,13 +12,17 @@ over an `Arch`. This test instantiates it with an architecture whose instruction
 and whose constants are labels, importing only `VerifiedAsm`: it checks that the core builds,
 prints and checks programs without any x86-64 code, runs the core's landing-pad check (with
 `"pad"` as the landing pad) and symbol predicates over it, the comment item and the relative CFI
-directives with the toy's comment prefix and CFA conventions, and writes and reads its programs
-in the JSON format through a toy instruction codec.
+directives with the toy's comment prefix and CFA conventions, its own form issue and checker
+error (`FormIssue.arch`, `ErrorKind.arch`), and writes and reads its programs in the JSON
+format through a toy instruction codec. It encodes its instructions as the core's machine-code
+fragments (`VerifiedAsm.Encode.Fragment`) over a few AArch64 relocation kinds of its own
+(`ToyReloc`, a `RelocInfo`), and resolves them (`Fragment.resolve`) with their range, scaling
+and alignment checks.
 
 It also writes an ELF object for another machine through the core's generic object writer
 (`VerifiedAsm.Elf.writeObject`): `toyObject`, a function for AArch64 (`EM_AARCH64`, its
 relocation types and CFI convention, from the AArch64 ELF and DWARF supplements of the Arm ABI),
-laid out by hand since the toy has no assembler, with the mapping symbol `$x` AAELF64 requires
+laid out by hand since the toy has no assembler (its code and relocations are the fragments'), with the mapping symbol `$x` AAELF64 requires
 at the start of its code. `tests/elf/toy.sh` checks it with `readelf`. The writer refuses CFI
 that the toy's code and data alignment factors cannot encode exactly, procedures too large for
 an FDE, and relocations against sections without a section symbol (`refuses`).
@@ -46,7 +50,7 @@ def toy : Arch where
   instrPlainRefs := refOf
   instrDiffs _ := []
   maxInstrSize := 4
-  instrIssues _ := []
+  instrIssues i := if i.startsWith "unprintable" then [.arch "the toy prints no such instruction"] else []
   wordShape n l := if validWidth n then some (.abs l 0) else none
   printInstr i := i
   printWord n l := s!".{n}byte {l}"
@@ -88,6 +92,15 @@ def bad : Program toy :=
   ["sections[1].items[0]: instrOutsideCode",
    "sections[0].items[0]: undefinedReference \".Lnowhere\""]
 
+-- An architecture's own form issue (`FormIssue.arch`) and checker error (`ErrorKind.arch`), as
+-- the command-line tool prints them.
+def unprintable : Program toy :=
+  { symbols := [], sections := [{ name := .text, items := [.instr "unprintable x", .instr "ret"] }] }
+
+#guard unprintable.check.map (·.kind) == [.form (.arch "the toy prints no such instruction")]
+#guard unprintable.check.map (fun e => s!"{e.pos.describe}: {e.kind.describe}") ==
+  ["sections[0].items[0]: form (FormIssue.arch \"the toy prints no such instruction\")"]
+#guard (ErrorKind.arch "a toy rule: VerifiedAsm.x").describe == "arch \"a toy rule: VerifiedAsm.x\""
 
 -- The landing-pad check, with the toy's landing pad `"pad"`.
 def isPad (i : String) : Bool := i == "pad"
@@ -170,6 +183,154 @@ theorem good_decodeJson_encodeJson : Program.decodeJson toy good.encodeJson = .o
   \"sections\": [{\"name\": \".text\", \"items\": [{\"instr\": 1}]}]}" |>.map (·.print))
   matches .error "sections[0].items[0].instr: expected a string"
 
+/-! ## Fragments over an architecture's relocation kinds (`VerifiedAsm.Encode`), for AArch64
+
+The toy encodes the instructions of `callG` below as the core's `Encode.Fragment`s, over a few
+AArch64 relocation kinds (`ToyReloc`, from AAELF64), and its object's code and relocations are
+those fragments' (`callGLayout`). The kinds' `apply` packs the A64 immediate fields as AAELF64
+describes them; `Fragment.resolve` is tested on each, with its range, scaling and alignment
+checks. -/
+
+open VerifiedAsm.Encode
+
+/-- Some AArch64 relocation kinds, as AAELF64 numbers them. -/
+inductive ToyReloc where
+  /-- `R_AARCH64_CALL26` (`bl`): `S + A - P`, a multiple of 4 in `[-2^27, 2^27)`, as `imm26`. -/
+  | call26
+  /-- `R_AARCH64_ADR_PREL_PG_HI21` (`adrp`): `Page(S + A) - Page(P)` in `[-2^32, 2^32)`, as
+  `immhi:immlo` (bits 32 to 12). -/
+  | adrPrelPgHi21
+  /-- `R_AARCH64_ADD_ABS_LO12_NC` (`add`): bits 11 to 0 of `S + A`, as `imm12`; no check. -/
+  | addAbsLo12Nc
+  /-- `R_AARCH64_LDST64_ABS_LO12_NC` (a 64-bit `ldr`/`str`): bits 11 to 3 of `S + A`, as
+  `imm12`; the low 3 bits must be 0 (the offset is scaled by 8). -/
+  | ldst64AbsLo12Nc
+  /-- `R_AARCH64_ABS64`: `S + A`, 64 bits, with no overflow check (AAELF64). -/
+  | abs64
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The 4 KiB page of an address. -/
+def page (x : Int) : Int := x / 4096 * 4096
+
+instance : RelocInfo ToyReloc where
+  elfName
+    | .call26 => "R_AARCH64_CALL26" | .adrPrelPgHi21 => "R_AARCH64_ADR_PREL_PG_HI21"
+    | .addAbsLo12Nc => "R_AARCH64_ADD_ABS_LO12_NC"
+    | .ldst64AbsLo12Nc => "R_AARCH64_LDST64_ABS_LO12_NC" | .abs64 => "R_AARCH64_ABS64"
+  elfType
+    | .call26 => 283 | .adrPrelPgHi21 => 275 | .addAbsLo12Nc => 277 | .ldst64AbsLo12Nc => 286
+    | .abs64 => 257
+  pcrel
+    | .call26 | .adrPrelPgHi21 => true
+    | _ => false
+  bytes
+    | .abs64 => 8
+    | _ => 4
+  value
+    | .call26, s, p => s - p
+    | .adrPrelPgHi21, s, p => page s - page p
+    | _, s, _ => s
+  apply k v w :=
+    match k with
+    | .call26 => packField w v 2 0 26 .signed
+    | .adrPrelPgHi21 => do
+      -- `immlo` (bits 29 and 30) holds bits 13 and 12, `immhi` (bits 5 to 23) bits 32 to 14.
+      let w ← packField w v 12 29 2 .truncate
+      packField w (v - v % 2 ^ 14) 14 5 19 .signed
+    | .addAbsLo12Nc => packField w (v % 4096) 0 10 12 .truncate
+    | .ldst64AbsLo12Nc => packField w (v % 4096) 3 10 12 .truncate
+    | .abs64 => packField w v 0 0 64 .truncate
+
+/-- `bl sym`, `adrp x0, sym`, `add x0, x0, :lo12:sym` and `ldr x0, [x0, :lo12:sym]`, with the
+field to patch. -/
+def withFixup (word : Nat) (k : ToyReloc) (sym : Kraken.Label) (addend : Int := 0) :
+    Fragment ToyReloc :=
+  { bytes := Elf.le 4 word, fixups := [{ offset := 0, kind := k, symbol := sym, addend }] }
+
+def bl (sym : Kraken.Label) : Fragment ToyReloc := withFixup 0x94000000 .call26 sym
+def adrp (sym : Kraken.Label) (addend : Int := 0) : Fragment ToyReloc :=
+  withFixup 0x90000000 .adrPrelPgHi21 sym addend
+def addLo12 (sym : Kraken.Label) : Fragment ToyReloc := withFixup 0x91000000 .addAbsLo12Nc sym
+def ldrLo12 (sym : Kraken.Label) : Fragment ToyReloc := withFixup 0xf9400000 .ldst64AbsLo12Nc sym
+
+/-- The toy's encoder: the A64 words of the instructions `callG` uses, and `bl @sym` with its
+`R_AARCH64_CALL26` fixup. -/
+def toyEncode (i : String) : Option (Fragment ToyReloc) :=
+  match i.splitOn "bl @" with
+  | ["", l] => some (bl l)
+  | _ => ([("stp x29, x30, [sp, #-16]!", 0xa9bf7bfd), ("mov x29, sp", 0x910003fd),
+          ("ldp x29, x30, [sp], #16", 0xa8c17bfd), ("ret", 0xd65f03c0)].lookup i).map
+            fun w => { bytes := Elf.le 4 w }
+
+/-- Symbols at fixed addresses. -/
+def at_ (l : Kraken.Label) (a : Int) : Kraken.Label → Option Int := fun x => if x == l then some a else none
+
+/-- The word `f` resolves to, at `pc`, with `sym` at `a`. -/
+def resolved (f : Fragment ToyReloc) (pc a : Int) (sym := "s") : Option Nat :=
+  (f.resolve (at_ sym a) pc).toOption.map readLe
+
+/-- Whether resolving `f` fails with an error mentioning `what`. -/
+def resolveFails (f : Fragment ToyReloc) (pc a : Int) (what : String) (sym := "s") : Bool :=
+  match f.resolve (at_ sym a) pc with
+  | .error e => (e.splitOn what).length > 1
+  | .ok _ => false
+
+-- `bl`: backward and forward, at both ends of its range, out of range, and misaligned.
+#guard resolved (bl "s") 8 0 == some 0x97fffffe
+#guard resolved (bl "s") 0 0x100 == some 0x94000040
+#guard resolved (bl "s") 0 (2 ^ 27 - 4) == some 0x95ffffff
+#guard resolved (bl "s") (2 ^ 27) 0 == some 0x96000000
+#guard resolveFails (bl "s") 0 (2 ^ 27) "R_AARCH64_CALL26 against s at offset 0: 134217728 is out of range for a 26-bit signed field, scaled by 4"
+#guard resolveFails (bl "s") (2 ^ 27 + 4) 0 "out of range"
+#guard resolveFails (bl "s") 0 2 "R_AARCH64_CALL26 against s at offset 0: 2 is not a multiple of 4"
+-- `adrp`: the page difference, in `immlo` and `immhi`, forward and backward; its range.
+#guard resolved (adrp "s" 0x10) 0x1004 0x3000 == some 0xd0000000
+#guard resolved (adrp "s") 0 0x12345678 == some 0xb0091a20
+#guard resolved (adrp "s") 0x5000 0x1000 == some 0x90ffffe0
+#guard resolved (adrp "s") 0 (2 ^ 32 - 1) == some 0xf07fffe0
+#guard resolved (adrp "s") (2 ^ 32) 0 == some 0x90800000
+#guard resolveFails (adrp "s") 0 (2 ^ 32) "out of range for a 19-bit signed field"
+-- `:lo12:`: the low 12 bits, unchecked in `add`, scaled by 8 and aligned in a 64-bit `ldr`.
+#guard resolved (addLo12 "s") 0 0x12345678 == some 0x9119e000
+#guard resolved (ldrLo12 "s") 0 0x12345678 == some 0xf9433c00
+#guard resolveFails (ldrLo12 "s") 0 0x1234567c "R_AARCH64_LDST64_ABS_LO12_NC against s at offset 0: 1660 is not a multiple of 8"
+-- `ABS64`: an 8-byte field, signed or unsigned; with an addend; out of range.
+#guard (({ bytes := List.replicate 8 0, fixups := [{ offset := 0, kind := .abs64, symbol := "s", addend := 8 }] } :
+    Fragment ToyReloc).resolve (at_ "s" 0x400000) 0).toOption == some (Elf.le 8 0x400008)
+#guard (({ bytes := List.replicate 8 0, fixups := [{ offset := 0, kind := .abs64, symbol := "s", addend := 0 }] } :
+    Fragment ToyReloc).resolve (at_ "s" (-1)) 0).toOption == some (List.replicate 8 0xff)
+#guard (({ bytes := List.replicate 8 0, fixups := [{ offset := 0, kind := .abs64, symbol := "s", addend := 0 }] } :
+    Fragment ToyReloc).resolve (at_ "s" (2 ^ 64)) 0).toOption == some (List.replicate 8 0)
+-- A field past the fragment's end, and an undefined symbol.
+#guard resolveFails { bytes := List.replicate 4 0, fixups := [{ offset := 0, kind := .abs64, symbol := "s", addend := 0 }] }
+  0 0 "R_AARCH64_ABS64 against s at offset 0: a 8-byte field past the fragment's end (4)"
+#guard resolveFails (bl "t") 0 0 "undefined symbol t"
+-- The fixups as ELF relocations, at the fragment's offset in its section.
+#guard (((bl "g").relocs 8).toOption.map (·.map fun r => (r.offset, r.type, r.addend))) == some [(8, 283, 0)]
+#guard (((adrp "g" 16).relocs 0).toOption.map (·.map fun r => (r.offset, r.type, r.addend))) == some [(0, 275, 16)]
+-- `relocs` checks the fields' bounds as `resolve` does: an 8-byte field at offset 0 of 4 bytes,
+-- and a 4-byte one at offset 1.
+#guard match (({ bytes := List.replicate 4 0, fixups := [{ offset := 0, kind := .abs64, symbol := "s", addend := 0 }] } :
+    Fragment ToyReloc).relocs 0) with
+  | .error e => e == "R_AARCH64_ABS64 against s at offset 0: a 8-byte field past the fragment's end (4)"
+  | .ok _ => false
+#guard (({ bytes := List.replicate 4 0, fixups := [{ offset := 1, kind := .call26, symbol := "s", addend := 0 }] } :
+    Fragment ToyReloc).relocs 0).toOption.isNone
+-- `relocs` returns the relocations in offset order (the object writer's), keeping the order
+-- of fixups at the same offset.
+#guard ((({ bytes := List.replicate 16 0, fixups := [{ offset := 8, kind := .call26, symbol := "a", addend := 0 },
+    { offset := 4, kind := .call26, symbol := "b", addend := 0 },
+    { offset := 8, kind := .call26, symbol := "c", addend := 0 }] } : Fragment ToyReloc).relocs 0).toOption.map
+    (·.map fun r => (r.offset, repr r.target |>.pretty))) ==
+  some [(4, repr (Elf.Target.sym "b") |>.pretty), (8, repr (Elf.Target.sym "a") |>.pretty),
+        (8, repr (Elf.Target.sym "c") |>.pretty)]
+-- `packField` refuses a field of width 0 or one that does not lie inside the word.
+#guard (packField [0, 0, 0, 0] 1 0 0 0 .truncate).toOption.isNone
+#guard (packField [0, 0, 0, 0] 1 0 31 2 .truncate).toOption.isNone
+#guard (packField [0, 0, 0, 0] 1 0 0 33 .truncate).toOption.isNone
+#guard (packField [0, 0, 0, 0] 1 0 31 1 .truncate).toOption == some [0, 0, 0, 0x80]
+#guard (packField [] 0 0 0 1 .truncate).toOption.isNone
+
 /-! ## The generic object writer, for AArch64 -/
 
 open VerifiedAsm.Elf
@@ -216,15 +377,33 @@ def callG : Program toy :=
                  { name := .data, items := [.align 3 .explicit, .label "p", .kraken (.word 8 "f"), .zero 24] }],
     files := ["toy.s"] }
 
-/-- `callG`'s sections, as an AArch64 assembler lays them out (A64 encodings, little-endian). -/
+/-- `callG`'s code: its instructions, encoded by `toyEncode`, each at its offset in `.text`. -/
+def callGCode : List (Nat × Fragment ToyReloc) :=
+  let frags := callG.sections.flatMap (·.items) |>.filterMap fun
+    | .kraken (.instr i) => toyEncode i
+    | _ => none
+  (frags.foldl (fun (o, acc) f => (o + f.size, acc ++ [(o, f)])) (0, [])).2
+
+-- Every instruction is encoded, to the A64 words of `stp`, `mov`, `bl`, `ldp` and `ret`, and
+-- the `bl`'s fixup is the object's `R_AARCH64_CALL26` against `g` at offset 8.
+#guard callGCode.length == 5
+#guard callGCode.flatMap (·.2.bytes) ==
+  [0xa9bf7bfd, 0x910003fd, 0x94000000, 0xa8c17bfd, 0xd65f03c0].flatMap (le 4)
+/-- The relocations of `callGCode` (empty if a fixup lay outside its fragment; none does). -/
+def callGRelocs : List Reloc :=
+  ((callGCode.mapM fun (o, (f : Fragment ToyReloc)) => f.relocs o).toOption.map List.flatten).getD []
+#guard (callGCode.mapM fun (o, (f : Fragment ToyReloc)) => f.relocs o).toOption.isSome
+#guard callGRelocs.map (fun r => (r.offset, r.type, r.addend)) == [(8, rCall26, 0)]
+
+/-- `callG`'s sections, as an AArch64 assembler lays them out (A64 encodings, little-endian):
+the code and its relocations are `callGCode`'s. -/
 def callGLayout : Assembly where
   secs := #[.text, .data, .bss]
-  data := #[ByteArray.empty.pushList ([0xa9bf7bfd, 0x910003fd, 0x94000000, 0xa8c17bfd,
-              0xd65f03c0].flatMap (le 4)), ByteArray.empty.pushN 32, .empty]
+  data := #[ByteArray.empty.pushList (callGCode.flatMap (·.2.bytes)), ByteArray.empty.pushN 32, .empty]
   sizes := #[20, 32, 0]
   aligns := #[4, 8, 1]
   labelOff := {("$x", (0, 0)), ("f", (0, 0)), (".Lf_end", (0, 20)), ("p", (1, 0))}
-  relocs := #[#[{ offset := 8, type := rCall26, target := .sym "g", addend := 0 }],
+  relocs := #[callGRelocs.toArray,
               #[{ offset := 0, type := aarch64Elf.debugRelocs.abs64, target := .sym "f", addend := 0 },
                 { offset := 8, type := aarch64Elf.debugRelocs.abs64, target := .sym "h", addend := 0 },
                 { offset := 16, type := aarch64Elf.debugRelocs.abs64, target := .sym "w", addend := 0 },
