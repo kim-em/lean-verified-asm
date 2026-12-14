@@ -64,6 +64,8 @@ rev = "46dc5a28c60e9c4aac5813993d90a1f2a57d3f7d"
 [[lean_lib]]
 name = "ModuleUse"
 srcDir = "tests"
+# SseStepUse imports only X86Asm.Sse.Step, never the builtins.
+globs = ["ModuleUse", "SseStepUse"]
 
 [[lean_lib]]
 name = "Encoding"

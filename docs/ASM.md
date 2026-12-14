@@ -14,6 +14,7 @@ modules are:
 | `VerifiedAsm.Diagnostics` | the text of the structural errors (`Pos.describe`, `ErrorKind.describe`) |
 | `X86Asm.Json.Program` | the JSON format: `Program.toJson`, `Program.fromJson` (see *JSON*) |
 | `X86Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see *The phase-safe API*) |
+| `X86Asm.Sse.Step` | stepping lemmas for scalar SSE, register and memory sources; no builtins (see *Stepping scalar SSE*) |
 
 The architecture-neutral modules (`VerifiedAsm.*`, the core library) are in the
 `VerifiedAsm` namespace (names in `VerifiedAsm.Names`), the x86-64 ones in `X86Asm`, where
@@ -2264,6 +2265,62 @@ proved (the blocks are). Tested by the
 block-invariants test, the frames harness (protected random frames) and the hardening harness
 (overflows abort in `__stack_chk_fail`, glibc's and a replacement). `Target.stackProtector`
 makes `check` require this shape around every `ret` ("Hardening").
+
+## Stepping scalar SSE
+
+`X86Asm.Sse.Step` is for a client that proves its own emitted code correct by stepping it
+instruction by instruction (symbolic execution in Kraken's semantics). It imports only Kraken
+and `X86Asm.Feasibility.Float` (with `Feasibility.ConstPool` and lean-x86-float), never the
+builtins, `X86Asm.Step` or `X86Asm.Verified`; `tests/SseStepUse.lean` imports it alone.
+`X86Asm.Step` and `X86Asm.Builtin.SseStep` re-export it.
+
+**Read after write** (`X86Asm.Regs`): `get64_set64_self`/`_ne`/`get64_set64` for
+`Reg64s`; `get512_set512_self`, `get512_set512_ne` (distinct `RegMm`), `get512_set512` (the
+`if` form) for `RegZmms`; the legacy-SSE write of a 128-bit value to `%xmm{r}`, which replaces
+bits 127:0 of `%zmm{r}` and keeps bits 511:128: `setLegacy_xmm`, `get512_setLegacy_self`/`_ne`
+(`RegZmms.setLegacy`), `setAvxLegacyReg_xmm`, `get512_setAvxLegacyReg_self`/`_ne`
+(`MachineData.setAvxLegacyReg`), `replaceLow_lo128`, `replaceLow_hi128`; on lanes
+(`lane z r n`, the low `n` bits of `%zmm{r}`): `lane_set512_legacyLow` (after a scalar
+operation), `lane_set512_replaceLow` (after a load or `movd`/`movq`), `lane_set512_ne`; and
+`get_low`, `set_low32` (a 32-bit write zero-extends), `set_low64`.
+
+**Steps** (`X86Asm.Step`). Each lemma steps the directive at index `k` of any program `p`
+(`hk : p[k]? = some …`; `sseI o` is the legacy SSE instruction `o`): from `Eventually` at index
+`k + 1` in the state after the instruction, it gives `Eventually` at `k`. The state after is
+a record update of `s`, written with `RegZmms.set512`, `Reg64s.set64`, `legacyLow` (low `n` bits
+of `%zmm{d}` replaced, the rest kept), `BitVec.replaceLow`, `Mem.storeInt` and lean-x86-float's
+functions, the ones Kraken uses (`X86Float.F64.add`, `F32.cvtt64`, `F64.cmpRflags`, …: default
+environment, MXCSR not modelled). A memory source `.mem a` is read at `ea p k s a` (its linear
+address in that directive; `ea_baseDisp : ea p k s (baseDisp r d) = s.regs.get64 r + d.toBitVec`
+evaluates `d(%r)`, e.g. `d(%rsp)`), from the `n.bytes` bytes starting there, Kraken's
+`require_read_access` span; the hypothesis `Mem.loadInt s.dmem (ea p k s a) n.bytes = some i`
+says they are mapped and hold `i`, and the value read is `BitVec.ofInt n.bits i`
+(`Mem.loadInt_sep` gives the hypothesis from `s.dmem =⋆ Eq (bs.At _) ⋆ F`, with
+`i = Int.ofBytes bs`). Stores need the span mapped (`… = some j`) and leave
+`Mem.storeInt s.dmem (ea p k s a) n.bytes v.toInt`.
+
+| Form | Register source | Memory source |
+|---|---|---|
+| `adds*`, `subs*`, `muls*`, `divs*`, `sqrts*` (`ss`, `sd`) | `addss`, …, `sqrtsd` | `addssMem`, …, `sqrtsdMem` |
+| `cvtss2sd`, `cvtsd2ss` | `cvtss2sd`, `cvtsd2ss` | `cvtss2sdMem`, `cvtsd2ssMem` |
+| `ucomiss`, `ucomisd` (flags from `cmpRflags`) | `ucomiss`, `ucomisd` | `ucomissMem`, `ucomisdMem` |
+| `cvtsi2ss`/`cvtsi2sd`, 32- (`l`) and 64-bit (`q`) source | `cvtsi2ssl`, `cvtsi2ssq`, `cvtsi2sdl`, `cvtsi2sdq` | `…Mem` of each |
+| `cvttss2si`/`cvttsd2si`, 32- (`l`) and 64-bit (`q`) destination | `cvttss2sil`, …, `cvttsd2siq` | `…Mem` of each |
+| `movss`, `movsd` | `movss`, `movsd` (register to register) | `movssLoad`, `movsdLoad`, `movssStore`, `movsdStore` |
+| `movd`/`movq` into `%xmm` (`movIn n`, `n = W32`, `W64`) | `movIn` | `movInMem` |
+| `movd`/`movq` out of `%xmm` (`movOut n`) | `movOut32`, `movOut64` | `movOutMem` |
+| `xorps` | `xorps`, `xorpsSelf` (`xorps %xmm{r}, %xmm{r}`: bits 127:0 cleared) | |
+
+The generic forms `scalar`, `scalarNM` (an `n`-bit source and `m`-bit result, as for the
+float/double conversions) and `scalarMem`, and `movScalar`, `movScalarLoad`, `movScalarStore`,
+take the operation and a proof `ho` that Kraken's interpretation of it is `sseScalar`/
+`movScalar` (by `fun _ _ _ => rfl`), so `mins*`/`maxs*` are covered too. Every form but
+`ucomis*` leaves the flags unchanged.
+
+Example (`tests/SseStepUse.lean`): `movsd 8(%rsp), %xmm0; addsd 16(%rsp), %xmm0;
+cvttsd2si %xmm0, %rax` steps with `movsdLoad`, `addsdMem` and `cvttsd2siq` (each memory
+hypothesis by `rw [ea_baseDisp]`), and the final `%rax` and `%xmm0` lane are read with
+`get64_set64_self`, `lane_set512_legacyLow` and `lane_set512_replaceLow`.
 
 ## JSON
 
