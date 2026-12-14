@@ -44,15 +44,19 @@
   - `Builtin.u32ToFloat`, `u64ToFloat`, `floatToU32`, `floatToU64` (`X86Asm/Builtin/Convert.lean`)
     for both widths: integer to float is C's conversion (correctly rounded; `u64ToFloat`
     halves to odd and doubles above `2^63`); float to integer is C's conversion where C defines
-    it and a documented value elsewhere (NaN, negative, too large), the same as GCC's casts on
-    every input the harness tried. `floatToU64` is branch-free (`cmovae`).
+    it, and elsewhere (NaN, `x ≤ −1`, too large; undefined in ordinary C, invalid with an
+    unspecified value in Annex F) a documented value of the blocks' own, without Annex F's
+    invalid exception (MXCSR is not modelled). `floatToU64` is branch-free (`cmovae`).
   - `X86Asm/Builtin/SseStep.lean`: stepping lemmas for the scalar SSE forms (`ucomis`,
     `mins`/`maxs`/`adds`/`subs`, `movss`/`movsd`, `orps`, the conversions) and the
     general-purpose ones the sequences use (`testq`, `shrq $1`, `orq`, `addq`, `xorq`, `jmp`).
-  - Tests: `BuiltinTests` (printing, checker, constructors, Kraken runs on edge inputs) and
-    `tests/builtins/run.sh` (GCC-linked: libm's `fmin`/`fmax` and GCC's casts on NaNs, ±0,
+  - Tests: `BuiltinTests` (printing, checker, constructors, Kraken runs on edge inputs from a
+    state with every register set, comparing the whole destination and checking each
+    fragment's declared `clobbers` against the full state: all 32 vector registers at 512
+    bits, flags, DF, segment bases, memory) and `tests/builtins/run.sh` (GCC-linked: libm's
+    `fmin`/`fmax`, GCC's casts in C's range and the documented values outside it, on NaNs, ±0,
     ±∞, the `2^63` and `2^64` boundaries, subnormals, ties and sticky-bit cases; preserved
-    registers and flags). No JSON form, encoder or checker change was needed (no builtin has
+    registers, flags, DF and, with AVX, bits 255:128 of every `%ymm`). No JSON form, encoder or checker change was needed (no builtin has
     a JSON form; every instruction was already encodable).
   - Not modelled: the MXCSR exception flags the sequences set (Kraken has no MXCSR); the
     contracts assume the default environment.

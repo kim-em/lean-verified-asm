@@ -1412,30 +1412,50 @@ the `…Verified` definitions). Memory is unchanged, and so is everything outsid
   constructor rejects `dst = tmp`, `t1 = t2`, `t1 = src`, `t2 = src` and `%rsp` for `dst` or
   `tmp`.
 
-**Out of range** (C: undefined behaviour), the results are defined and are what GCC's own
-casts give at `-O1` on the same inputs (the harness counts these and found no difference):
+**Out of range.** The value contract above is ordinary C's: where `(uint32_t) x` or
+`(uint64_t) x` is defined (`−1 < x < 2^32`, or `2^64`), `dst` gets it. Outside that range
+ordinary C makes the cast undefined behaviour, and Annex F (F.4) instead requires the invalid
+floating-point exception with an unspecified result. Neither gives a value, so the results
+below are **these blocks' own policy**: defined for every input, proved
+(`toU32Bits`/`toU64Bits` are total), and not a C semantics. In particular a negative `x` is not
+reduced modulo `2^32` or `2^64` by C (there is no such C rule); the block's value is just what
+its `cvtts2si` computes.
 
 | Input `x` | `floatToU32` (`dst`, 64 bits) | `floatToU64` |
 |---|---|---|
 | NaN | `0x8000000000000000` | `0x8000000000000000` |
-| `−2^63 ≤ x ≤ −1` | two's complement of `trunc x` (64 bits; its low 32 bits are C's wrap) | two's complement of `trunc x` |
+| `−2^63 ≤ x ≤ −1` | two's complement of `trunc x` (64 bits) | two's complement of `trunc x` |
 | `x < −2^63`, `−∞` | `0x8000000000000000` | `0x8000000000000000` |
 | `2^32 ≤ x < 2^63` | `trunc x` (64 bits) | (in range) |
 | `x ≥ 2^63`, `+∞` | `0x8000000000000000` | `x ≥ 2^64` and `+∞`: `0` |
 
-The low 32 bits of the `floatToU32` result are what GCC's `(uint32_t) x` leaves in a 32-bit
-register. MXCSR flags (not modelled): the conversions set inexact when they round; out-of-range
-`cvtts2si` sets invalid; `floatToU64` also runs the conversion it does not select, so it can
-set invalid for in-range `x ≥ 2^63` and inexact spuriously, and a signalling NaN sets invalid in
-`ucomis`/`subs`. With exceptions masked (the default) none of this changes a result.
+So `floatToU32(−1.0)` is `0xffffffffffffffff` (all ones) and `floatToU64(2^64)` is `0`.
+
+**Not Annex F's exception.** The blocks do not implement Annex F's out-of-range behaviour:
+they do not guarantee the invalid exception. Some out-of-range inputs raise it as a side effect
+(a NaN, or a `cvtts2si` of a value outside the signed 64-bit range), but many do not:
+`floatToU32` of `−2^63 ≤ x ≤ −1` (for example `−1.0`) or of `2^32 ≤ x < 2^63`, and `floatToU64`
+of `−2^63 ≤ x ≤ −1`, set no invalid flag. The
+contracts say nothing about MXCSR, because Kraken does not model it. Other MXCSR effects, also
+not modelled: the conversions set inexact when they round; `floatToU64` also runs the
+conversion it does not select, so it sets invalid for in-range `x ≥ 2^63` and can set inexact
+spuriously; a signalling NaN sets invalid in `ucomis`/`subs`. With exceptions masked (the
+default) none of this changes a result.
 
 The harness (`tests/builtins/run.sh`) compares the integer-to-float blocks with GCC's casts
 (edge values around `2^24`, `2^53`, `2^63` and `2^64`, ties both ways, inputs that need the
 sticky bit, then random ones; garbage above bit 31 for `u32ToFloat`) and the float-to-integer
-blocks with GCC's casts in range and with the table above out of it (zeros, ±0.5, values next
+blocks with GCC's casts in range (only there: outside it the casts are undefined, and the
+harness is clean under `-fsanitize=float-cast-overflow`) and with the table above out of it
+(zeros, ±0.5, values next
 to −1, `2^32`, `±2^63` and `2^64`, infinities, quiet and signalling NaNs, subnormals, extremes,
 then random values of magnitude `2^−2` to `2^66`), with the bits above the lane, every other
-register and the flags (where kept).
+register and the flags (where kept). For every block of this section and `fmin`/`fmax`, the
+harness also enters with DF set at random and checks it is kept, and on AVX machines checks
+that bits 255:128 of every `%ymm` register are kept (legacy SSE). `BuiltinTests` runs each
+checked fragment in Kraken from a state with every register set and checks its declared
+`clobbers` against the whole final state (all 32 vector registers at 512 bits, the flags, DF,
+the segment bases, memory).
 
 ### `Const.zero`
 

@@ -15,7 +15,9 @@
  *     sign, overflow, parity), and the flags are checked against the expected flags of the cmp;
  *   - the destination's bits above the operand width (kept at 16 bits, cleared at 32);
  *   - every register outside the block's clobbers keeps its value (all 16 GPRs including
- *     %rsp, all 16 xmm registers), and so do the status flags unless clobbered;
+ *     %rsp, all 16 xmm registers), and so do the status flags unless clobbered; DF (set at
+ *     random on entry) is kept; with AVX, bits 255:128 of every %ymm register are kept (the
+ *     declared clobbers themselves are checked against Kraken's full state in BuiltinTests);
  *   - fabs/fneg against C's fabsf/fabs and unary minus on the bit patterns (edge values: zeros,
  *     infinities, quiet and signalling NaNs of both signs, subnormals, extremes; then random
  *     ones), with the rest of bits 127:0 cleared (fabs, as andps/andpd with a zero-extended
@@ -33,8 +35,8 @@
  *     (-1 < x < 2^32 or 2^64), and elsewhere against the documented results (uint32_t: the 64-bit
  *     cvtts2si, so NaN and |x| >= 2^63 give 0x8000000000000000; uint64_t: NaN and x < -2^63
  *     give 0x8000000000000000, x >= 2^64 gives 0, otherwise the two's complement of the
- *     truncation); the out-of-range inputs on which GCC's own conversion (at -O1, through a
- *     noinline function) agrees are counted and reported, not checked;
+ *     truncation). GCC's casts are only called in range (outside it they are undefined in C,
+ *     so they are no oracle there);
  *   - trap raises SIGILL (in a forked child) and does not fall through.
  *
  * Usage: builtins_test [ITERS]   (random inputs per case besides the edge values; default 32)
@@ -70,7 +72,9 @@ void (*bt_fn)(void);
 uint64_t bt_saved_rsp;
 uint64_t bt_in_regs[16], bt_out_regs[16];
 uint64_t bt_in_xmm[32], bt_out_xmm[32];
+uint64_t bt_in_ymmhi[32], bt_out_ymmhi[32];
 uint64_t bt_in_flags, bt_out_flags;
+int bt_use_avx;
 extern void bt_call(void (*fn)(void));
 
 #define F_CF (1u << 0)
@@ -80,6 +84,7 @@ extern void bt_call(void (*fn)(void));
 #define F_SF (1u << 7)
 #define F_OF (1u << 11)
 #define F_STATUS (F_CF | F_PF | F_AF | F_ZF | F_SF | F_OF)
+#define F_DF (1u << 10)
 
 static uint64_t rng;
 static uint64_t next(void) {
@@ -311,7 +316,8 @@ static uint64_t u64_random(void) {
   return v;
 }
 
-/* GCC's conversions, out of line so that they are the compiled conversion code. */
+/* GCC's conversions, out of line so that they are the compiled conversion code. The
+   float -> unsigned ones are called only on inputs where C defines the cast. */
 __attribute__((noinline)) static uint64_t gcc_u64tof(int w, uint64_t n) {
   return w == 32 ? bitsf32((float)n) : bitsf64((double)n);
 }
@@ -387,7 +393,7 @@ static int ftou_defined(double x, int bits) {
   return x > -1.0 && x < (bits == 32 ? 4294967296.0 : 18446744073709551616.0);
 }
 
-static int oor_agree, oor_total;
+static int ftou_in, ftou_out;
 
 static int have_lzcnt, have_bmi1;
 
@@ -482,7 +488,8 @@ static void run_case(int i, const struct bt_case *c, int iters) {
   for (int k = 0; k < n; k++) {
     for (int r = 0; r < 16; r++) bt_in_regs[r] = next();
     for (int r = 0; r < 32; r++) bt_in_xmm[r] = next();
-    bt_in_flags = (next() & F_STATUS) | 2;
+    for (int r = 0; r < 32; r++) bt_in_ymmhi[r] = next();
+    bt_in_flags = (next() & (F_STATUS | F_DF)) | 2;
     uint64_t flags_before = bt_in_flags & F_STATUS;
     if (c->cmp) {
       uint64_t a, b;
@@ -619,12 +626,14 @@ static void run_case(int i, const struct bt_case *c, int iters) {
       uint64_t want = bits == 32 ? ref_cvtt64(x) : ref_ftou64(x);
       uint64_t got = bt_out_regs[c->dst];
       expect(i, c, bits == 32 ? "ftou32" : "ftou64", got, want);
-      uint64_t g = bits == 32 ? gcc_ftou32(w, b) : gcc_ftou64(w, b);
-      if (ftou_defined(x, bits)) expect(i, c, "ftou vs gcc", bits == 32 ? (uint32_t)got : got, g);
-      else {
-        oor_total++;
-        oor_agree += (bits == 32 ? (uint32_t)got : got) == g;
-      }
+      /* GCC's cast only where C defines it (no undefined behaviour in the oracle); outside,
+         the documented bit-pattern rule above is the only reference. */
+      if (ftou_defined(x, bits)) {
+        uint64_t g = bits == 32 ? gcc_ftou32(w, b) : gcc_ftou64(w, b);
+        expect(i, c, "ftou vs gcc", got, g);
+        ftou_in++;
+      } else
+        ftou_out++;
       clob[c->dst] = 1;
       if (bits == 64) {
         clob[c->tmp] = 1;
@@ -652,6 +661,9 @@ static void run_case(int i, const struct bt_case *c, int iters) {
         expect(i, c, "xmm high (unclobbered)", bt_out_xmm[2 * x + 1], bt_in_xmm[2 * x + 1]);
       }
     if (!clob_flags) expect(i, c, "flags", bt_out_flags & F_STATUS, flags_before);
+    expect(i, c, "DF", bt_out_flags & F_DF, bt_in_flags & F_DF);
+    if (bt_use_avx) /* legacy SSE keeps bits 255:128 of every register, clobbered or not */
+      for (int r = 0; r < 32; r++) expect(i, c, "ymm bits 255:128", bt_out_ymmhi[r], bt_in_ymmhi[r]);
   }
 }
 
@@ -659,11 +671,14 @@ int main(int argc, char **argv) {
   int iters = argc > 1 ? atoi(argv[1]) : 32;
   rng = BT_SEED * 2654435761ULL + 88172645463325252ULL;
   cpu_features();
+  bt_use_avx = __builtin_cpu_supports("avx");
   for (int i = 0; i < BT_NCASES; i++) run_case(i, &bt_cases[i], iters);
   printf("%d cases, %d checks, %d failures", BT_NCASES, checks, failures);
-  if (oor_total)
-    printf(" (float->unsigned outside C's range: %d of %d agree with GCC's conversion)",
-           oor_agree, oor_total);
+  if (ftou_in + ftou_out)
+    printf(" (float->unsigned: %d inputs in C's range checked against GCC's casts, %d outside "
+           "it against the documented results only)",
+           ftou_in, ftou_out);
+  printf(bt_use_avx ? " (ymm bits 255:128 checked)" : " (no AVX: ymm bits 255:128 not checked)");
   if (skipped) printf(" (%d lzcnt/tzcnt cases skipped: CPU lacks LZCNT or BMI1)", skipped);
   printf("\n");
   return failures != 0;
