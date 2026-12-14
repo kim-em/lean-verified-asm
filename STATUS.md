@@ -31,6 +31,48 @@
 
 ## Available
 
+- **Milestone 13 (in progress): the ELF core** (branch `m13-elf`; step 13.5 of the
+  milestone-13 plan, on top of 13.3):
+  - **Moved to `VerifiedAsm`:** `VerifiedAsm.Elf.Format` (was `X86Asm.Elf.Format`: section,
+    symbol, `RELA` and string-table serialisation, `header`/`serialize`, now taking
+    `e_machine`); `VerifiedAsm.Elf.Dwarf` (was `X86Asm.Elf.Dwarf`: `.eh_frame`, the line
+    program, the compilation unit), over a `CfiConvention` (code and data alignment factors,
+    return-address column, the CIE's initial instructions, the FDE's PC-relative relocation
+    type) and `DebugRelocs` (the 32- and 64-bit absolute types); new
+    `VerifiedAsm.Elf.Object`: `ElfArch` (`machine`, `debugRelocs`, `cfi`), `symType`, `visOf`,
+    `secFlags`, `allocCommons` and `writeObject`, the section table, symbol table, string
+    tables and line and CFI sections around an architecture's assembled sections (`Assembly`),
+    taken out of `Program.encodeObject`. The x86-64 parameters (`emX86_64`, the `R_X86_64_*`
+    numbers, `cfi`, `debugRelocs`, `elfArch`) are in the new `X86Asm.Elf.Arch`. Staying
+    x86-64 (`X86Asm.Elf.Object`): `encodeAs`, the layout fixpoint and branch relaxation, the
+    `as`-compatibility refusals, `assemble`, the relocation kinds and targets
+    (`RelocKind.elfType`, PLT32, section-symbol choice), `codePad` and the CET note.
+  - **Another machine:** `tests/ToyArch.lean` writes an AArch64 object through `writeObject`
+    alone (`EM_AARCH64`, `R_AARCH64_CALL26`/`ABS64`/`ABS32`/`PREL32`, code alignment 4, data
+    alignment -8, return address `x30`, `DW_CFA_def_cfa sp, 0`), laid out by hand; the CI step
+    "Generic ELF writer on AArch64" (`tests/elf/toy.sh`, exe `toy-elf`) checks that `readelf -a`
+    and `--debug-dump=frames,info,line,aranges` read it without warnings, with those
+    relocations and that CIE (2.46 and 2.41).
+  - **Gaps:** the line program keeps x86-64's choices (minimum instruction length 1 and `as`'s
+    opcode choice on x86-64), valid DWARF for AArch64 but not checked against AArch64 `as`;
+    `e_flags` is 0; no mapping symbols (`$x`/`$d`, milestone 22); the machine's notes are given
+    to `writeObject` as sections (the property-note spec waits for milestone 21).
+  - **Checked unchanged in meaning** against `383dcc4`: the statement dump (2792 library,
+    6 `Main`, 242 test theorems) is hash-for-hash the baseline's, with `--rename
+    VerifiedAsm.Elf.S=X86Asm.Elf.S` for the ten moved types `S` (`DebugSection`, `Fde`,
+    `Rela`, `Reloc`, `Row`, `Section`, `Sequence`, `StrTab`, `Sym`, `Target`), plus 12 new
+    generated theorems (`mk.inj`, `mk.injEq`, `mk.sizeOf_spec` of `Assembly`,
+    `CfiConvention`, `DebugRelocs`, `ElfArch`); the audit has 0 problems, with 112 more
+    library declarations (19806: 342 moved from `X86Asm.Elf` to `VerifiedAsm.Elf` under the
+    same names; 127 new: the four structures and their generated declarations,
+    `allocCommons`, `secFlags`, `writeObject` and their compiler auxiliaries, the
+    `Inhabited`/`Repr` instances, and `X86Asm.Elf.{emX86_64, cfi, debugRelocs, elfArch}`, and
+    3 renumbered `encodeObject` auxiliaries; 15 gone: `X86Asm.Elf.dataAlign`, now a
+    `CfiConvention` field, and 14 `encodeObject` auxiliaries that moved into `writeObject`)
+    and 16 more in `ToyArch` and the new `ToyElf`; the golden corpus (2430 hashed files and
+    the CLI's stderr) is byte-identical; the unit tests', CLI smoke test's and JSON test's
+    output is identical; `tests/link-mutations.py` catches all 17 mutations.
+
 - **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
   milestone-13 plan, on top of 13.2):
   - **Moved to `VerifiedAsm`:** `VerifiedAsm.Program.CodeModel` (`RefKind`, `TlsModel`,
@@ -1003,6 +1045,15 @@ Notes for consumers:
   `Frame.place`, `Frame.placeEnd` and their lemmas (`VerifiedAsm.Frame.Slots`; `open
   VerifiedAsm.Frame`); `X86Asm.Feasibility.program_append`/`addrOf_take`/`addrOf_drop` are
   `VerifiedAsm.Layout.*`. `Program.checkLandingPads p pads` is unchanged for x86-64.
+- **ELF core (milestone 13.5, breaking for direct users of the writer's internals).** The
+  modules `X86Asm.Elf.Format` and `X86Asm.Elf.Dwarf` are `VerifiedAsm.Elf.Format` and
+  `VerifiedAsm.Elf.Dwarf`, their names `X86Asm.Elf.X` now `VerifiedAsm.Elf.X`; `header` and
+  `serialize` take `e_machine` first; `cfaOp`, `cfaOps`, `cie` and `ehFrame` take a
+  `CfiConvention` (x86-64's is `X86Asm.Elf.cfi`) and `debugLine`, `compileUnit` and
+  `lineSections` a `DebugRelocs` (`X86Asm.Elf.debugRelocs`); `dataAlign` is gone
+  (`cfi.dataAlign`); the `R_X86_64_*` numbers stay `X86Asm.Elf.*`, in `X86Asm.Elf.Arch`;
+  `symType` and `visOf` are `VerifiedAsm.Elf.*`. `Program.encodeObject`, `ObjOptions` and
+  `X86Asm.encodeObject` are unchanged.
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the
