@@ -70,6 +70,9 @@ import X86Asm.Step
 import X86Asm.Builtin
 import X86Asm.Builtin.Spec
 import X86Asm.Builtin.Float
+import X86Asm.Builtin.SseStep
+import X86Asm.Builtin.MinMax
+import X86Asm.Builtin.Convert
 import X86Asm.Const.Zero
 import X86Asm.Select
 import X86Asm.Select.Spec

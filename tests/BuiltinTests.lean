@@ -4,13 +4,15 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Builtin.Spec
 import X86Asm.Builtin.Float
+import X86Asm.Builtin.Convert
 import X86Asm.Const.Zero
 import X86Asm.Select.Spec
 import X86Asm.Check
 import VerifiedAsm.Program.Print
 
 /-!
-# Unit tests of the builtins, `fabs`/`fneg`, `Const.zero` and Select
+# Unit tests of the builtins, `fabs`/`fneg`, `fmin`/`fmax`, the unsigned conversions, `Const.zero`
+and Select
 
 The printed instructions, the instruction checker's verdicts (feature gating of `lzcnt` and
 `tzcnt`), the checked constructors, and runs of the blocks in Kraken's executable semantics
@@ -61,6 +63,34 @@ def values : List Nat :=
     0x8000000000000000, 0xffffffffffffffff, 0xdead0000beef0000, 0x0000f00000000000]
 
 def bitsOf : OpWidth → Nat | .w16 => 16 | .w32 => 32 | .w64 => 64
+
+/-- Every general-purpose register and every vector register (Kraken's 32). -/
+def allGprs : List Reg64 :=
+  [.rax, .rbx, .rcx, .rdx, .rsi, .rdi, .rsp, .rbp, .r8, .r9, .r10, .r11, .r12, .r13, .r14, .r15]
+def allVecs : List RegMm :=
+  [.mm0, .mm1, .mm2, .mm3, .mm4, .mm5, .mm6, .mm7, .mm8, .mm9, .mm10, .mm11, .mm12, .mm13, .mm14,
+   .mm15, .mm16, .mm17, .mm18, .mm19, .mm20, .mm21, .mm22, .mm23, .mm24, .mm25, .mm26, .mm27,
+   .mm28, .mm29, .mm30, .mm31]
+
+/-- A state with every register, all 512 bits of every vector register, the status flags, DF and
+the segment bases set to distinct nonzero values. -/
+def fullState : MachineData :=
+  { regs := allGprs.zipIdx.foldl (fun r (x, i) =>
+      r.set64 x (.ofNat 64 (0x0123456789abcdef * (i + 3) + 0x1111 * i))) {}
+    zmms := allVecs.zipIdx.foldl (fun z (x, i) =>
+      z.set512 x (.ofNat 512 ((0x9e3779b97f4a7c15f39cc0605cedc835 * (i + 7)) ^ 4 + i))) {}
+    status := ⟨true, false, true, false, true, true⟩
+    df := true, fsBase := 0x7f0000001000, gsBase := 0x7f0000002000 }
+
+/-- `Clobbers.Agree`, decided: `s'` is `s` outside `c`, and memory is unchanged. -/
+def agreeB (c : Clobbers) (s s' : MachineData) : Bool :=
+  allGprs.all (fun r => c.gprs.contains r || s'.regs.get64 r == s.regs.get64 r) &&
+  allVecs.all (fun v => c.vecs.contains v || s'.zmms.get512 v == s.zmms.get512 v) &&
+  (c.flags || s'.status == s.status) && (c.df || s'.df == s.df) &&
+  s'.fsBase == s.fsBase && s'.gsBase == s.gsBase && s'.dmem == s.dmem
+
+/-- `z` with its low `n` bits replaced by `v < 2^n`, as a `Nat`. -/
+def withLane (z : BitVec 512) (n v : Nat) : Nat := z.toNat / 2 ^ n * 2 ^ n + v
 
 def run_ : StateT (Array String) IO Unit := do
   -- Printing.
@@ -195,6 +225,120 @@ def run_ : StateT (Array String) IO Unit := do
       out (Builtin.fnegProg fw .mm0 .rax .mm1) == some (hiGarbage + mid + negBits)
     check s!"zero {repr fw} {bits}" <|
       out (Const.zeroProg .mm0) == some (hiGarbage / 2 ^ 128 * 2 ^ 128)
+  -- fmin/fmax and the unsigned conversions.
+  check "print fmin f64" <| text (Builtin.minmaxProg .f64 false .mm0 .mm1 .mm2 ".Ln" ".Ld") ==
+    "\tucomisd %xmm1, %xmm0\n\tjp .Ln\n\tmovaps %xmm1, %xmm2\n\tminsd %xmm0, %xmm2\n" ++
+    "\tminsd %xmm1, %xmm0\n\torps %xmm0, %xmm2\n\tmovsd %xmm2, %xmm0\n\tjmp .Ld\n.Ln:\n" ++
+    "\tucomisd %xmm0, %xmm0\n\tjnp .Ld\n\taddsd %xmm1, %xmm0\n\tucomisd %xmm1, %xmm1\n" ++
+    "\tjp .Ld\n\tmovsd %xmm1, %xmm0\n.Ld:\n"
+  check "print u64ToFloat f32" <| text (Builtin.u64ToFloatProg .f32 .mm0 .rdi .rax ".Ld") ==
+    "\tmovl %edi, %eax\n\tandl $1, %eax\n\taddq %rax, %rax\n\torq %rdi, %rax\n" ++
+    "\tshrq $1, %rax\n\ttestq %rdi, %rdi\n\tcmovns %rdi, %rax\n\tcvtsi2ss %rax, %xmm0\n" ++
+    "\tjns .Ld\n\taddss %xmm0, %xmm0\n.Ld:\n"
+  check "print floatToU64 f64" <| text (Builtin.floatToU64Prog .f64 .rax .rcx .mm0 .mm1 .mm2) ==
+    "\tmovl $57411, %ecx\n\tbswap %rcx\n\tmovq %rcx, %xmm1\n\tmovaps %xmm0, %xmm2\n" ++
+    "\tsubsd %xmm1, %xmm2\n\tcvttsd2si %xmm2, %rcx\n\tmovl $128, %eax\n\tbswap %rax\n" ++
+    "\txorq %rax, %rcx\n\tcvttsd2si %xmm0, %rax\n\tucomisd %xmm1, %xmm0\n\tcmovae %rcx, %rax\n"
+  for fw in Builtin.FloatWidth.all do
+    for p in [Builtin.minmaxProg fw false .mm0 .mm1 .mm2 ".Ln" ".Ld",
+        Builtin.minmaxProg fw true .mm15 .mm8 .mm7 ".Ln" ".Ld",
+        Builtin.u32ToFloatProg fw .mm3 .rdi .r11, Builtin.u64ToFloatProg fw .mm9 .r8 .rax ".Ld",
+        Builtin.floatToU32Prog fw .r10 .mm4, Builtin.floatToU64Prog fw .rax .r9 .mm12 .mm1 .mm15] do
+      check s!"check fp {repr fw} {text p}" <| (verdicts [] p).all (· == "ok")
+  let x2 : Feasibility.ConstPool.LegacyXmm := ⟨.mm2, rfl⟩
+  check "fmin t = x" <| (Builtin.fmin .f64 x0 x1 x1 ".Ln" ".Ld").toBool == false
+  check "fmax x = d" <| (Builtin.fmax .f32 x0 x0 x2 ".Ln" ".Ld").toBool == false
+  check "fmin labels" <| (Builtin.fmin .f64 x0 x1 x2 ".Ln" ".Ln").toBool == false
+  check "fmax ok" <| match Builtin.fmax .f32 x0 x1 x2 ".Ln" ".Ld" with
+    | .ok v => v.prog == Builtin.minmaxProg .f32 true .mm0 .mm1 .mm2 ".Ln" ".Ld" | .error _ => false
+  check "u32ToFloat %rsp" <| (Builtin.u32ToFloat .f32 x0 .rdi .rsp).toBool == false
+  check "u64ToFloat tmp = src" <| (Builtin.u64ToFloat .f64 x0 .rdi .rdi ".Ld").toBool == false
+  check "u64ToFloat ok" <| (Builtin.u64ToFloat .f64 x0 .rdi .rax ".Ld").toBool
+  check "floatToU32 %rsp" <| (Builtin.floatToU32 .f64 .rsp x0).toBool == false
+  check "floatToU64 dst = tmp" <| (Builtin.floatToU64 .f64 .rax .rax x0 x1 x2).toBool == false
+  check "floatToU64 t1 = src" <| (Builtin.floatToU64 .f64 .rax .rcx x0 x0 x2).toBool == false
+  check "floatToU64 ok" <| (Builtin.floatToU64 .f32 .rax .rcx x0 x1 x2).toBool
+  -- Runs of the checked fragments from a state with every register, vector register (all 512
+  -- bits), the flags, DF and the segment bases set: the whole destination is compared (the
+  -- result lane with the preserved bits above it), and everything outside the fragment's
+  -- declared `clobbers` must be unchanged (`agreeB`).
+  let fullRun (name : String) (v : Except String (Verified Unit)) (s : MachineData)
+      (ok : MachineData → Bool) : StateT (Array String) IO Unit :=
+    match v with
+    | .error e => check s!"{name}: {e}" false
+    | .ok v => match run v.prog s with
+      | none => check s!"{name}: no run" false
+      | some s' => do
+        check s!"{name}: result" (ok s')
+        check s!"{name}: clobbers" (agreeB v.clobbers s s')
+  let lanes (fw : Builtin.FloatWidth) : Nat := match fw with | .f32 => 32 | .f64 => 64
+  -- `s` with lane `v` (width `n`) in `%zmm{r}`, its other bits kept.
+  let setLane (s : MachineData) (r : RegMm) (n v : Nat) : MachineData :=
+    { s with zmms := s.zmms.set512 r (.ofNat 512 (withLane (s.zmms.get512 r) n v)) }
+  let laneIs (s s' : MachineData) (r : RegMm) (n v : Nat) : Bool :=
+    (s'.zmms.get512 r).toNat == withLane (s.zmms.get512 r) n v
+  -- (width, isMax, a, b, result), bit patterns.
+  let minmaxCases : List (Builtin.FloatWidth × Bool × Nat × Nat × Nat) :=
+    [(.f64, false, 0x3ff0000000000000, 0x4000000000000000, 0x3ff0000000000000),
+     (.f64, true, 0x3ff0000000000000, 0x4000000000000000, 0x4000000000000000),
+     (.f64, false, 0, 0x8000000000000000, 0x8000000000000000),
+     (.f64, false, 0x8000000000000000, 0, 0x8000000000000000),
+     (.f64, true, 0, 0x8000000000000000, 0),
+     (.f64, true, 0x8000000000000000, 0, 0),
+     (.f64, false, 0x7ff8000000000000, 0xbff0000000000000, 0xbff0000000000000),
+     (.f64, true, 0x3ff0000000000000, 0x7ff0000000000001, 0x3ff0000000000000),
+     (.f64, false, 0x7ff0000000000001, 0xfff8000000000002, 0x7ff8000000000001),
+     (.f64, true, 0xfff0000000000000, 0x7ff0000000000000, 0x7ff0000000000000),
+     (.f32, false, 0x3f800000, 0xbf800000, 0xbf800000),
+     (.f32, true, 0x80000000, 0, 0),
+     (.f32, false, 0, 0x80000000, 0x80000000),
+     (.f32, true, 0x7f800001, 0x00000001, 0x00000001),
+     (.f32, false, 0xffc00000, 0x7f800001, 0xffc00000)]
+  for (fw, isMax, a, b, r) in minmaxCases do
+    let n := lanes fw
+    let s := setLane (setLane fullState .mm0 n a) .mm1 n b
+    let v := (if isMax then Builtin.fmax else Builtin.fmin) fw x0 x1 x2 ".Ln" ".Ld"
+    fullRun s!"minmax {repr fw} {isMax} {a} {b}" v s (laneIs s · .mm0 n r)
+  -- (width, n, result): u64 to float (round to nearest even, with the sticky bit).
+  let u64Cases : List (Builtin.FloatWidth × UInt64 × Nat) :=
+    [(.f64, 0, 0), (.f64, 1, 0x3ff0000000000000), (.f64, 0xffffffffffffffff, 0x43f0000000000000),
+     (.f64, 0x8000000000000001, 0x43e0000000000000), (.f64, 0x8000000000000c01, 0x43e0000000000002),
+     (.f64, 0x8000000000000400, 0x43e0000000000000), (.f64, 0x8000000000000c00, 0x43e0000000000002),
+     (.f32, 0x8000008000000001, 0x5f000001), (.f32, 0x8000008000000000, 0x5f000000),
+     (.f32, 0xffffffffffffffff, 0x5f800000), (.f32, 0x7fffffffffffffff, 0x5f000000)]
+  for (fw, n, r) in u64Cases do
+    let s := { fullState with regs := fullState.regs.set64 .rdi n.toBitVec }
+    fullRun s!"u64ToFloat {repr fw} {n}" (Builtin.u64ToFloat fw x0 .rdi .rax ".Ld") s
+      (laneIs s · .mm0 (lanes fw) r)
+  let u32Cases : List (Builtin.FloatWidth × UInt64 × Nat) :=
+    [(.f64, 0x12345678ffffffff, 0x41efffffffe00000), (.f32, 0xb2d05e00, 0x4f32d05e),
+     (.f64, 0, 0), (.f32, 0xffffffff00000001, 0x3f800000)]
+  for (fw, n, r) in u32Cases do
+    let s := { fullState with regs := fullState.regs.set64 .rdi n.toBitVec }
+    fullRun s!"u32ToFloat {repr fw} {n}" (Builtin.u32ToFloat fw x0 .rdi .rax) s
+      (laneIs s · .mm0 (lanes fw) r)
+  -- (width, x, result): float to u64 and u32 (out-of-range results as documented).
+  let toU64Cases : List (Builtin.FloatWidth × Nat × Nat) :=
+    [(.f64, 0x3ff8000000000000, 1), (.f64, 0x43e0000000000000, 0x8000000000000000),
+     (.f64, 0x43efffffffffffff, 0xfffffffffffff800), (.f64, 0x43dfffffffffffff, 0x7ffffffffffffc00),
+     (.f64, 0x43f0000000000000, 0), (.f64, 0x7ff0000000000000, 0),
+     (.f64, 0x7ff8000000000000, 0x8000000000000000), (.f64, 0xbff0000000000000, 0xffffffffffffffff),
+     (.f64, 0xbfefffffffffffff, 0), (.f64, 0xc3e0000000000000, 0x8000000000000000),
+     (.f64, 0x0000000000000001, 0),
+     (.f32, 0x5f000000, 0x8000000000000000), (.f32, 0x5f7fffff, 0xffffff0000000000),
+     (.f32, 0x5f800000, 0), (.f32, 0x4f32d05e, 3000000000), (.f32, 0xff800000, 0x8000000000000000)]
+  for (fw, x, r) in toU64Cases do
+    let s := setLane fullState .mm0 (lanes fw) x
+    fullRun s!"floatToU64 {repr fw} {x}" (Builtin.floatToU64 fw .rax .rcx x0 x1 x2) s
+      fun s' => (s'.regs.get64 .rax).toNat == r
+  let toU32Cases : List (Builtin.FloatWidth × Nat × Nat) :=
+    [(.f64, 0x41efffffffe00000, 0xffffffff), (.f32, 0x4f32d05e, 3000000000),
+     (.f64, 0xbff0000000000000, 0xffffffffffffffff), (.f64, 0x41f0000000000000, 0x100000000),
+     (.f32, 0x7fc00000, 0x8000000000000000)]
+  for (fw, x, r) in toU32Cases do
+    let s := setLane fullState .mm0 (lanes fw) x
+    fullRun s!"floatToU32 {repr fw} {x}" (Builtin.floatToU32 fw .rax x0) s
+      fun s' => (s'.regs.get64 .rax).toNat == r
   -- trap: Kraken stops with #UD.
   let e := Builtin.trapProg.fakeLayout
   check "trap #UD" <| match e.eval { data := {}, pc := e.startAddr } (fun _ => false) with
