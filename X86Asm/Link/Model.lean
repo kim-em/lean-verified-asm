@@ -18,7 +18,29 @@ object refers to, once the image is linked and loaded:
 * every reference to a name *binds* to one definition (`bind`). A non-preemptible name binds to
   the unit's own definition (`Wf.bind_local`); a preemptible one binds to whatever the dynamic
   linker resolves it to, which may be an interposed definition in another module
-  (`LinkModel.interpose` keeps the model well formed);
+  (`LinkModel.interpose` keeps the model well formed), unless its selected definition is in
+  the unit;
+* *definitions in the final executable*: `inUnit l` says that the definition `l` is bound to is
+  local to the link unit, a non-PIC executable, although the object being checked sees `l` as
+  preemptible (undefined, or common). That is the case when `ld` resolves `l` statically: to a
+  definition in another object file or archive member linked into the executable, to the
+  executable's own allocation of a common symbol, or, for a shared library's data object that
+  the executable refers to directly (not through the GOT or PLT), to a *copy*: per the psABI,
+  `ld` allocates a copy in the executable and emits an `R_X86_64_COPY`, which the loader
+  applies by copying the library's initial contents. The executable precedes every library in
+  the lookup scope, so every reference that goes through symbol lookup, the libraries' GOT
+  entries included, binds to the copy. Either way the definition is the unit's own
+  (`localDef`), and an `inUnit` name selects it (`Wf.sel_inUnit`, `Wf.bind_inUnit`) although it
+  is preemptible, so it cannot be interposed (`interpose_wf` requires `inUnit l = false`).
+  `remote l`, indirect and not `inUnit`, is what may bind outside the unit;
+* `localBound l` records that some other module binds its *own* references to `l` to its own
+  definition instead of looking `l` up: a shared library linked with `-Bsymbolic` (or
+  `--dynamic-list`), or defining `l` protected. Such a library's references miss the
+  executable's copy (GNU `ld` 2.41 still makes the `R_X86_64_COPY` for a `-Bsymbolic`
+  library's object: a store through the copy is not seen by the library's GOT load). The model
+  has one binding `sel l` for every reference in every module, so `Wf.lookup` assumes that no
+  module binds a preemptible `inUnit` name locally. (`ld` refuses a copy of a protected object;
+  `-Bsymbolic` it cannot detect.);
 * the GOT is a memory region: `got l` is the address of `l`'s slot, which the loader fills with
   `bind l` before code runs (`GotFilled`). A PLT call reaches `bind l` (the PLT stub's
   indirection through its own GOT slot is not modelled), but its `R_X86_64_PLT32` is resolved
@@ -40,10 +62,14 @@ object refers to, once the image is linked and loaded:
 `LinkModel.modValue` give the encoder's `Fragment.resolve` the values a static linker would
 patch in (see `X86Asm.Link.Range` for representability).
 
-The loader assumptions — the image is mapped as laid out (Kraken's layout), the GOT and TLS
-`GOT` entries are filled before code runs, `fsBase` is the thread pointer and the TCB
-self-pointer is in place — are separation-logic predicates and hypotheses of the theorems
-that need them, not consequences of the model.
+The loader assumptions — the image is mapped as laid out (Kraken's layout; for an `inUnit`
+name, its definition's or copy's address is among the unit's labels), the GOT and TLS `GOT`
+entries are filled before code runs, `fsBase` is the thread pointer and the TCB self-pointer is
+in place — are separation-logic predicates and hypotheses of the theorems that need them, not
+consequences of the model. That a name the executable refers to with a direct relocation is
+`inUnit` (`ld`'s side: a static definition, or the copy it makes) is a hypothesis of the range
+theorem (`Program.relocs_ok`); that every reference binds to that definition (the loader's
+side, for modules using ordinary symbol lookup) is `Wf.sel_inUnit` with `Wf.lookup`.
 -/
 
 open VerifiedAsm
@@ -87,6 +113,15 @@ structure LinkModel where
   tlsld : Label → Option Int64
   /-- The address of each module's TLS block in this thread. -/
   tlsBlock : Int64 → Option Int64
+  /-- Whether each name's selected definition is local to the link unit (a non-PIC executable)
+  although the object sees it as preemptible: a definition from another object or archive
+  member linked into it, its own allocation of a common symbol, or `ld`'s copy of a shared
+  library's data object (`R_X86_64_COPY`). It is `localDef`, and every reference binds to it
+  (`Wf.sel_inUnit`, under `Wf.lookup`). -/
+  inUnit : Label → Bool := fun _ => false
+  /-- Whether some other module binds its own references to each name locally, not through
+  symbol lookup (`-Bsymbolic`, `--dynamic-list`, a protected definition). -/
+  localBound : Label → Bool := fun _ => false
 
 namespace LinkModel
 
@@ -114,11 +149,26 @@ def tlsAddr (l : Label) : Option Int64 := do
   let d ← M.dtpoff l
   return b + d
 
-/-- Well-formedness: what the ELF rules guarantee of any link and load. -/
+/-- A name that may bind outside the link unit: indirect (`pre`), and not `inUnit`. -/
+def remote (l : Label) : Bool := M.pre l && !M.inUnit l
+
+/-- Well-formedness: what the ELF rules guarantee of any link and load, and, for `inUnit`
+names, two assumptions about the loader and the other modules (`sel_inUnit`, `lookup`). -/
 structure Wf : Prop where
   /-- A direct name selects the link unit's own definition (and nothing if the unit lacks
   one), with its TLS module and offsets. -/
   sel_local : ∀ l, M.pre l = false → M.sel l = M.localDef l
+  /-- **Assumption** about the loader's lookup scopes (not an ELF guarantee): an `inUnit` name
+  selects the unit's definition. `ld` resolved it statically, and the loader resolves every
+  lookup of it, the shared libraries' GOT entries included, to that definition, which comes
+  first in the usual lookup scope (for a copy: psABI, `R_X86_64_COPY`). `RTLD_DEEPBIND`, or any
+  scope where the executable does not come first, breaks it (`docs/ASM.md`, *Copy
+  relocations*). -/
+  sel_inUnit : ∀ l, M.inUnit l = true → M.sel l = M.localDef l
+  /-- **Assumption** (not an ELF guarantee): no module binds a preemptible `inUnit` name
+  locally, so that `sel` describes every module's references (see the module documentation;
+  `-Bsymbolic` libraries break it). -/
+  lookup : ∀ l, M.inUnit l = true → M.pre l = true → M.localBound l = false
   /-- For static TLS, the thread pointer view and the module view give the same address. -/
   tls_static : ∀ l o, M.tpoff l = some o → M.tlsAddr l = some (M.tp + o)
 
@@ -126,6 +176,21 @@ structure Wf : Prop where
 theorem Wf.bind_local {M : LinkModel} (h : M.Wf) (l : Label) (hl : M.pre l = false) :
     M.bind l = M.defAddr l := by
   simp [bind, defAddr, h.sel_local l hl]
+
+/-- An `inUnit` name binds to the unit's definition (for a copy relocation, the copy),
+preemptible or not. -/
+theorem Wf.bind_inUnit {M : LinkModel} (h : M.Wf) (l : Label) (hl : M.inUnit l = true) :
+    M.bind l = M.defAddr l := by
+  simp [bind, defAddr, h.sel_inUnit l hl]
+
+/-- A name that is not remote binds to the unit's own definition. -/
+theorem Wf.bind_of_not_remote {M : LinkModel} (h : M.Wf) (l : Label) (hl : M.remote l = false) :
+    M.bind l = M.defAddr l := by
+  cases hp : M.pre l
+  · exact h.bind_local l hp
+  · cases hc : M.inUnit l
+    · simp [remote, hp, hc] at hl
+    · exact h.bind_inUnit l hc
 
 /-- A direct thread-local name is the unit's own object: its module and block offset are the
 local definition's. -/
@@ -175,9 +240,12 @@ in the lookup scope). Everything the binding determines follows it: the address 
 and PLT calls reach, and for TLS the module, the offsets and so `tlsAddr`. -/
 def interpose (l : Label) (d : Def) : LinkModel := { M with sel := upd M.sel l (some d) }
 
-/-- Interposing a preemptible name with a consistent definition (its static TLS offset, if any,
-agrees with its module's block) keeps the model well formed. -/
-theorem interpose_wf {M : LinkModel} (h : M.Wf) {l : Label} (hl : M.pre l = true) (d : Def)
+/-- Interposing a preemptible name that is not `inUnit` with a consistent definition (its static
+TLS offset, if any, agrees with its module's block) keeps the model well formed. An `inUnit`
+name is not interposable: the executable's definition or copy comes first in the lookup
+scope. -/
+theorem interpose_wf {M : LinkModel} (h : M.Wf) {l : Label} (hl : M.pre l = true)
+    (hc : M.inUnit l = false) (d : Def)
     (hd : ∀ o, d.tpoff = some o → ∃ m b off, d.module = some m ∧ M.tlsBlock m = some b ∧
       d.dtpoff = some off ∧ b + off = M.tp + o) :
     (M.interpose l d).Wf where
@@ -185,6 +253,11 @@ theorem interpose_wf {M : LinkModel} (h : M.Wf) {l : Label} (hl : M.pre l = true
     have hl'' : M.pre l' = false := hl'
     have : l' ≠ l := by rintro rfl; rw [hl] at hl''; cases hl''
     simp [interpose, upd, this, h.sel_local l' hl'']
+  sel_inUnit l' hl' := by
+    have hl'' : M.inUnit l' = true := hl'
+    have : l' ≠ l := by rintro rfl; rw [hc] at hl''; cases hl''
+    simp [interpose, upd, this, h.sel_inUnit l' hl'']
+  lookup := h.lookup
   tls_static l' o ho := by
     by_cases e : l' = l
     · subst e

@@ -316,14 +316,27 @@ preemptible under every code model.
   reads `@GOTPCREL` etc. as relocation suffixes even inside quoted names, and `@VERSION` as a
   symbol version.) Every label, symbol and custom section name must be valid.
 * **Plain names** (`Names.isPlain`) are printed unquoted: an ASCII letter or `_` (or `.L`)
-  followed by ASCII letters, digits, `_` and `.`. Every other valid name is printed in double
-  quotes with `"` and `\` backslash-escaped (`Names.quote`), wherever it appears: label
+  followed by ASCII letters, digits, `_`, `.` and `$`. Every other valid name is printed in
+  double quotes with `"` and `\` backslash-escaped (`Names.quote`), wherever it appears: label
   definitions, symbol directives, data words. Names starting with `.` other than `.L`, names
-  containing `$`, and names starting with a digit are quoted.
+  starting with `$`, and names starting with a digit are quoted.
+* **`$` in names** (issue #39; C compilers emit it for GNU `$`-in-identifier code). GNU `as`
+  (2.41 and 2.46, x86-64 ELF; 2.46 for AArch64) reads `foo$bar`, `a$1` and `w$` unquoted as
+  names everywhere: in instruction operands (`movq foo$bar(%rip), %rax`, `call foo$bar@PLT`,
+  `movq $a$1, %rax`, `jmp .L$x`), directives and data words. They are plain, so instructions
+  may refer to them. A *leading* `$` is ambiguous with the AT&T immediate prefix: `as` rejects
+  `movq $foo(%rip), %rax` and `call $foo`, and reads `movq $$foo, %rax` as the immediate
+  `$foo`. Such names (`$foo`, `$1`, `$`) are quoted, `"$foo"`, which `as` accepts everywhere,
+  under relocation modifiers too (`.long "$foo"@GOTPCREL`), so data words may refer to them
+  also under a modifier (`Names.isDollarPlain`, an exception to `quotedNameUnderModifier`).
+  Instructions may not (`quotedNameInInstr`), until Kraken gap 1 (quoting) is fixed: Kraken's
+  `ATT.const` and branch printers write names raw, and Kraken's `Label` is a `String`, so the
+  symbol type itself takes any name.
 * **Instruction operands.** Kraken's instruction printer writes labels raw, so an instruction
   may only refer to plain names; the checker rejects others (`quotedNameInInstr`). Data words
   may refer to any valid name, except under a relocation modifier, where `as` misparses some
-  quoted names (with `,`, `;` or `"`), so only plain names are accepted
+  quoted names (with `,`, `;` or `"`), so only plain names, and names that are plain but for a
+  leading `$` (`Names.isDollarPlain`, printed `"$foo"`), are accepted there
   (`quotedNameUnderModifier`). The instruction restriction is lifted when Kraken gap 1
   (quoting, `docs/KRAKEN.md`) is fixed.
 * **Local labels** start with `.L`. They are never symbols (symbols may not start with `.L`),
@@ -555,7 +568,7 @@ gap restriction is lifted when the Kraken gap named is fixed on the pinned fork 
 
 | Restriction | `FormIssue` | Kraken gap |
 |---|---|---|
-| Operand expressions are an integer (not `Int64.minValue`), `l`, `l@m`, `a + i`, `a - i` with `i ≥ 0` (`a` a label or modified symbol), or `l₁ - l₂` | `operandShape` | 2 (grouping) |
+| Operand expressions are an integer, `l`, `l@m`, `a + i` (`i` not `Int64.minValue`), `a - i` with `i ≥ 0` (`a` a label or modified symbol), or `l₁ - l₂` | `operandShape` | 2 (grouping) |
 | A direct branch target (`jmp`/`call` `.rel`) is `t - after_current_instruction` with `t` an atom plus an optional addend, printed `t`, or an integer `k` in `[-2^31, 2^31)`, printed `jmp .+(2+k)`, `{disp32} jmp .+(5+k)` or `call .+(5+k)` | `unanchoredBranch` | 3 (unanchored targets; integers fixed) |
 | A `(%rip)` displacement is an integer, or `t - after_current_instruction` with `t` an atom plus an optional addend (not, e.g., a label difference, which `as` would read as a displacement), printed `t(%rip)` | `unanchoredRipDisp` | 3 |
 | `nop N` has `1 ≤ N ≤ 9` and no `lock`; lengths 2–9 print as the SDM's recommended single instructions (`data16 nop`, `nopl (%rax)`, `{disp8} nopl 0(%rax)`, …), which take `.loc` rows like any instruction | `nopLength` | 4 (fixed; other lengths have no single-instruction form) |
@@ -732,13 +745,151 @@ register `dst`) produce Kraken directives (`Code`; `Emit.items` wraps them as pr
 | data load | GOT address, then `movq (%dst), %dst` | `movq s, %dst` | `movq s(%rip), %dst` |
 | call | `call *s@GOTPCREL(%rip)` | `call s` | `call s` |
 
-Preemptible symbols go through the GOT under every code model, `nonPic` included. Unlike GCC's
-position-dependent code, nothing relies on copy relocations or canonical PLT addresses, so every
-reference to a symbol, from any module, binds to the same definition. Calls go through the GOT
+The emitters reach preemptible symbols through the GOT under every code model, `nonPic`
+included. Unlike GCC's position-dependent code, nothing they emit relies on copy relocations or
+canonical PLT addresses, so every reference to a symbol, from any module, binds to the same
+definition. (With `--assume-copy-relocs` the checker also accepts GCC-style direct references
+to copyable data under `nonPic`: see *Copy relocations* below.) Calls go through the GOT
 too (as with GCC's `-fno-plt`): for an absent undefined weak function the slot holds 0, which
 is what the link model's binding says, while `ld` resolves `call w@PLT` to an absent hidden
 weak `w` to the image base (image-relative address 0, with no PLT entry or dynamic
 relocation). `ld` relaxes `call *s@GOTPCREL(%rip)` to a direct call when `s` binds locally.
+
+**Copy relocations** (issue #39; **opt-in**, `Target.assumeCopyRelocs`, CLI
+`--assume-copy-relocs`, the `assumeCopy` argument of `Program.checkCodeModel`,
+`Program.relocErrors` and `Program.checkLink`; off by default). The always-sound way to reach
+extern data, under `nonPic` too, is through the GOT: `movq stdout@GOTPCREL(%rip), %rax` (what
+the emitters produce, `CodeModel.dataAddr`), which `ld` relaxes when the name binds locally and
+which needs nothing of the rest of the link. Without the flag the checker treats preemptible
+data objects as before issue #39: it refuses every direct reference to them
+(`preemptibleDirect`) except the absolute `.quad s` in an allocated, writable, non-TLS
+section, which stays a symbolic dynamic relocation (`R_X86_64_64`, applied by the loader). The flag
+exists to match GCC's `-no-pie` output. A `-fno-pic` C compiler refers to extern data directly:
+`movq stdout(%rip), %rdi` or `movq $stdout, %rax` for `fprintf(stdout, …)`, and likewise for a
+common symbol. In a non-PIC executable `ld` resolves such a reference by giving the executable a
+copy of the object: it allocates it in the executable (in `.bss`, or, for an object in a
+library's read-only data, such as a `const long`, in `.data.rel.ro`) and emits `R_X86_64_COPY`,
+which the loader applies by copying the shared library's initial contents (psABI). In the
+usual lookup scope the executable comes first, so every reference that looks the name up, the
+libraries' GOT entries included, then binds to the copy. Copying does not make a read-only
+object writable: with RELRO (`-z relro`, GCC's default) the loader makes `.data.rel.ro`
+read-only after relocation, so a store through a direct reference to a copied `const` object
+faults, as a store to it in its library would. The stores the checker accepts are only as valid
+as the object's own writability. A common symbol that no library defines is the executable's own allocation.
+Whether `ld` makes the copy, and whether every module then sees it, is a property of the
+whole link and of the loader, which no checker of one object can establish.
+
+**The contract of the flag: actual resolution.** Every direct reference the flag admits must
+resolve, in the final link and at load time, to a single definition local to the executable
+(its copy of the object, or a definition linked into it statically), and every module's
+lookup of the name must reach that same definition. The user (or the compiler driving this
+library) guarantees this for the final link; the checker only narrows which references it
+admits (below). Known ways to defeat it, as examples, not an exhaustive list:
+
+* **output-section placement**: the forcing rule assumes the input section's read-only flags
+  reach the output; a linker script that puts `.rodata` into a writable output section can
+  make `ld` keep dynamic relocations instead of copying (not exercised by the oracle);
+* **`-z nocopyreloc`**: `ld` makes no copies. Observed with GNU `ld` 2.46: a `leaq s(%rip)`
+  fails to link ("can not be used when making a PDE object"), but without `-z text` a
+  `.quad s` in `.rodata` and a `.long s - .` in `.data` link as dynamic relocations (with
+  `DT_TEXTREL`), and the loader reports the `R_X86_64_PC32` overflow;
+* **`--gc-sections`**: the copy-forcing reference can be dropped while a reference it licensed
+  survives. With the section of the forcing `leaq` dropped, a `.long s - .` in `.data` becomes
+  a dynamic `R_X86_64_PC32`, and the loader reports "Symbol `s' causes overflow in
+  R_X86_64_PC32 relocation";
+* **canonical PLT entries**: a PLT or branch reference to the name from any object of the
+  executable (`call s`, `call s@PLT`, `jmp s`) makes `ld` give it a canonical PLT entry instead
+  of a copy, and `leaq s(%rip)` yields the PLT entry's address (a load reads its code). The
+  checker sees only this object's references (`viaPlt` below);
+* **symbol versions**: with a library exporting `s@V1` and `s@@V2`, the copy is of `s@@V2`,
+  while a client library built against the old version binds to the library's `s@V1`, another
+  object;
+* **`-Bsymbolic`, `--dynamic-list` or protected binding**: a library binds its own references
+  locally and misses the copy (`Wf.lookup`);
+* **`RTLD_DEEPBIND`, or lookup scopes where the executable does not come first** (for example
+  a library loaded with `dlopen` and `RTLD_DEEPBIND`): its lookups reach its own or another
+  library's definition;
+* **inaccurate `st_size`**: the copy has the size the providing library's symbol records. With
+  `st_size` 0 nothing guarantees storage or initialised contents: `ld` makes no
+  `R_X86_64_COPY`, and may give the symbol an address shared with another copied object. In the
+  oracle's fixture (`size 0`) the executable's reference reads 0 instead of the library's
+  0x7777. A size smaller than the object leaves the rest uncopied.
+
+The link oracle shows `ld`'s behaviour for four of these (`LinkSample.outsideContract`:
+`--gc-sections`, another object's `@PLT`, versions, `st_size` 0; reported, not checked).
+
+**What the theorems use of the contract.** The model side of actual resolution is
+`LinkModel.inUnit` with `Wf.sel_inUnit` (an `inUnit` name selects the executable's definition)
+and `Wf.lookup` (no module binds it locally). **`Wf.sel_inUnit` and `Wf.lookup` are
+assumptions about the loader's lookup scopes and the other modules, not ELF guarantees**: they
+fail in the cases above. Theorem by theorem:
+
+* `Program.relocs_ok` and `Program.instr_relocs_ok` (range) use only `hunit`: with
+  `assumeCopy`, a fixup whose kind is `RelocKind.direct` (`R_X86_64_32`, `_32S`, `_PC32`,
+  `_PC64`, and the 8- and 16-bit kinds the checker never admits) against a copyable name needs
+  `M.inUnit` of that name, so that its binding is in the small-model window. For other kinds
+  `hunit` is vacuous: a `.quad s` in `.rodata` (`R_X86_64_64`, allowed for any symbol) uses no
+  part of the contract, although the checker counts it as copy-forcing; so is every fixup
+  without `assumeCopy`. The range theorem does not use `Wf` at all;
+* `dataAddr_copy_correct` and `dataLoad_copy_correct` (lowering) take `M.inUnit sym` and `Wf`,
+  and use `Wf.sel_inUnit` (through `Wf.bind_inUnit`): the direct sequences reach `bind sym`,
+  the executable's definition, the address other modules reach through the GOT if `Wf.lookup`
+  and the lookup scopes hold;
+* no theorem establishes that the copy is initialised, that it covers the bytes accessed (the
+  load theorem is about the 8 bytes at `bind sym`, whatever they hold), or that `ld` makes it
+  at all: that is the contract, which the checker cannot discharge.
+
+`Symbol.copyable cm s` (in `VerifiedAsm/Program/CodeModel.lean`) is exactly the symbols for
+which the checker may rely on this, with the flag: under `nonPic`, a preemptible symbol of type `object` that
+is not an undefined weak symbol (an undefined global data object, or a default-visibility global
+common symbol). Not every direct reference makes `ld` copy, so even with the flag the checker
+relies on the copy only when the program itself forces it, a narrowing heuristic that does
+not replace the contract (`Program.checkCodeModel`, `Check.forcesCopy`,
+`Check.copyExempt`; GNU `ld` 2.41 and 2.46, `gcc -no-pie -Wl,-z,text`, checked by the link
+oracle's `copyCases`):
+
+* a direct reference (no modifier, not a branch target) from an allocated read-only section,
+  code included, forces the copy: `leaq s(%rip)`, `movq s(%rip)`, `movq $s`, `movl $s`,
+  `movq s`, stores, and `.quad s`, `.long s`, `.long s - .`, `.quad s - .` in `.rodata`;
+* references from writable data do not: alone, `ld` keeps `.long s - .`, `.quad s` and
+  `.quad s - .` there as dynamic relocations (`R_X86_64_PC32`, `R_X86_64_64`,
+  `R_X86_64_PC64`; the PC-relative ones may overflow at load time) and refuses `.long s`
+  (`R_X86_64_32`: "can not be used when making a PDE object"). Of these only `.quad s`, the
+  checker's usual dynamic word, is accepted without a forced copy;
+* references from a non-allocated section do not either (alone, `ld` reports them
+  unresolvable);
+* a branch to `s` (`call s`, `jmp s`: `as` emits `R_X86_64_PLT32`) or an `s@PLT` reference
+  makes `ld` give `s` a PLT entry (`R_X86_64_JUMP_SLOT`), and, with direct references, a
+  *canonical* PLT entry whose address they would then reach, instead of a copy. So any branch
+  or `@PLT` reference to `s` cancels the copy, and the branch itself is refused
+  (`preemptibleDirect`) like a branch to any preemptible name. GOT references do not prevent the
+  copy.
+
+When the copy is forced (`SymInfo.copy`), every direct reference to `s` that is not a branch
+is checked like one to a direct symbol, in any non-TLS section, with any addend: the forms
+above, and also `.long s - .`, `.quad s`, `.quad s - .` in writable data and `.quad s`,
+`.long s` in non-allocated sections, which `ld` resolves to the copy. Still refused:
+
+* every such reference under `pie` and `pic` (`preemptibleDirect`): a shared library cannot have
+  copy relocations (`ld`: "relocation R_X86_64_PC32 against symbol `s' can not be used when
+  making a shared object"). GNU `ld` does make copy relocations in PIEs too (a PIE with
+  `leaq s(%rip)` against a library's object links), but the `pie` model keeps reaching every
+  preemptible name through the GOT;
+* functions (`type function`; a direct reference would need a canonical PLT entry), untyped
+  symbols (`notype`: the kind of the definition is unknown, so a backend must declare extern
+  data `object`), thread-local symbols, and undefined weak symbols (`nullableDirect`: they may be
+  absent, and an absent symbol has no copy);
+* `.long s` in an allocated writable section, also with the copy forced (`ld` refuses the
+  `R_X86_64_32`), and every direct reference from a TLS section;
+* label differences with a copyable symbol as either operand, and narrow (8- and 16-bit)
+  fields, as for any symbol.
+
+The symbol's `object` type is a claim about the definition: the link relies on it being a data
+object (`STT_OBJECT`) of default visibility. A protected definition cannot be copied (its
+library's own references would miss the copy), and GNU `ld` 2.41 and 2.46 refuse such a link
+("copy relocation against non-copyable protected symbol"); for an `STT_FUNC` definition `ld`
+would make a canonical PLT entry instead, whose bytes a data load would read. The link model's
+side is `LinkModel.inUnit` (*Link model* below).
 
 **Thread-local storage.** `CodeModel.tlsModel cm pre iePic` follows PLAN.md:
 
@@ -778,7 +929,9 @@ instruction or data word (`Ref`: symbol, modifier, field, in code or not) is che
   PC-relative references and absolute immediates, and also same-section `sym - .` words and
   label differences with `sym` as either operand (`sym - .Lx`, also when `.Lx` labels the word
   itself, and `.Lx - sym`), which `as` resolves to the local definition. `@PLT` to an
-  undefined weak symbol is `nullableDirect` too.
+  undefined weak symbol is `nullableDirect` too. Under `nonPic` with `assumeCopy`, a
+  copyable symbol whose copy the program forces (`SymInfo.copy`, *Copy relocations* above) is
+  exempt, except in label differences.
 * `narrowReference`: a relocated field is at least 4 bytes. Exempt are the references `as`
   resolves itself (`Ref.resolvedByAs`): PC-relative ones to a direct label of their own
   section, which in an instruction must not be a global or weak symbol. `as` keeps a
@@ -879,6 +1032,28 @@ against a provider shared library that defines their imports (and a protected de
 common symbol), with the harnesses compiled `-fPIC`: the oracle checks that there is no
 `R_X86_64_COPY`, that the imports keep their dynamic relocations (`R_X86_64_GLOB_DAT` or
 `R_X86_64_64` for data and functions, `R_X86_64_TPOFF64` for initial-exec TLS), and runs them.
+The copy-relocation sample (`LinkSample.copySample`, `nonPic` with `assumeCopy`) refers directly, in every form of
+*Copy relocations* above, to glibc's `stdout` and `stderr`, to `lx_copy_obj` of a test library
+`libcopy.so`, and to a common symbol that `libcopy.so` also defines. It is linked with
+`gcc -no-pie -Wl,-z,text` against `libcopy.so` (the C harness built `-fPIC`, so that only the
+sample creates copies); the oracle checks that `readelf -r` shows an `R_X86_64_COPY` for each of
+the four, and the harness that the direct references, the GOT accesses, the data words and C's
+`&s` agree, that the copies hold the library's initial values, that the library's own (GOT)
+references reach the copy and see stores made through the direct ones, and that `stdout` and
+`stderr` loaded by the sample print. The same sample is rejected without the flag, and under
+`pie` and `pic` with or without it, with `preemptibleDirect` for every name, and the negative `pic` sample `direct-extern-data` (`leaq
+s(%rip)` against an undefined data object) fails to link as a shared library. The forcing rule
+is checked case by case (`LinkSample.copyCases`, 17 programs referring to `lx_copy_obj`): for
+each, the checker's verdict under `nonPic` and the outcome of linking it against `libcopy.so`
+with a trivial `main` (a copy, no copy, or a link failure), which must be exactly the listed
+one: `.long s`, `.long s - .`, `.quad s`, `.quad s - .` alone in `.data` and alone in `.rodata`,
+`.quad s` alone in a non-allocated section, the writable and non-allocated words with a copy
+forced from code, and `leaq s(%rip)` alone, `call s` alone and both (with the flag; without
+it, only the dynamic `.quad s` in `.data` is accepted). The four counterexamples of the flag's
+contract are linked and reported as well (`LinkSample.outsideContract`). The JSON fixture
+`valid/copyreloc.json` does the same through the CLI (with `--assume-copy-relocs`, run with
+`-no-pie`; without the flag it exits 4 with `preemptibleDirect`, and `--pie` and `--pic`
+exit 4).
 (With the harness defining the imports, `ld` relaxes those accesses to local forms.) It also
 checks that each negative sample, which the checker rejects, fails to link: absolute
 references in PIE/PIC, a direct reference to a preemptible or undefined weak symbol, `jrcxz` to
@@ -982,15 +1157,38 @@ theorems against it.
   run time; for an absent hidden weak name `ld` resolves the call to the image base, which is
   why the checker rejects `@PLT` on undefined weak names;
 * the thread pointer `tp` and, per symbol, the `gottpoff` slot and the `tlsgd`/`tlsld` GOT
-  pairs, and each module's TLS block in this thread (`tlsBlock`).
+  pairs, and each module's TLS block in this thread (`tlsBlock`);
+* `inUnit`: whether each name's selected definition is local to the unit, a non-PIC
+  executable, although the object sees the name as preemptible: `ld` resolved it statically, to
+  a definition in another object file or archive member, to the executable's own allocation of
+  a common symbol, or to its `R_X86_64_COPY` copy of a shared library's data object. That
+  definition is the unit's, `localDef`. `remote l` (`pre l && !inUnit l`) is what may bind
+  outside the unit. `inUnit` defaults to `fun _ => false`;
+* `localBound`: whether some other module binds its own references to each name locally
+  instead of through symbol lookup (a shared library linked `-Bsymbolic` or with
+  `--dynamic-list`, or defining the name protected). Defaults to `fun _ => false`.
 
-`LinkModel.Wf` holds of every link and load. A direct name selects the unit's own definition
+`LinkModel.Wf` holds of every link and load, except its two fields about `inUnit` names,
+`sel_inUnit` and `lookup`, which are assumptions about the loader's lookup scopes and the
+other modules (*Copy relocations* above). A direct name selects the unit's own definition
 (`sel_local`), so it binds to it (`Wf.bind_local`) and, if thread-local, is the unit's own
-object (`Wf.tlsAddr_local`). For static TLS, `tp + tpoff` is the symbol's address through its
-module's block (`tls_static`, with `LinkModel.tlsAddr`). Preemptible names bind anywhere:
+object (`Wf.tlsAddr_local`). An `inUnit` name, although preemptible, selects the unit's definition
+(`sel_inUnit`, an assumption: the loader resolves every lookup of it, the libraries' GOT
+entries included, to the executable's definition or copy, which comes first in the usual
+lookup scope, per the psABI; not under `RTLD_DEEPBIND` or other scopes), so
+it binds to it (`Wf.bind_inUnit`; `Wf.bind_of_not_remote` for both). That this describes the
+*other modules'* references too is an assumption, `Wf.lookup`: no module binds a preemptible
+`inUnit` name locally (`localBound`). It is not an ELF guarantee: a library linked
+`-Bsymbolic` may export a default-visibility object and still bind its own GOT slot to its own
+definition, and GNU `ld` 2.41 still makes the executable's `R_X86_64_COPY` for it (a store
+through the executable's copy is then not seen by the library's GOT load). `ld` refuses a
+copy of a protected object; `-Bsymbolic` it cannot detect, so the user must rule it out.
+For static TLS, `tp + tpoff` is the symbol's address through its
+module's block (`tls_static`, with `LinkModel.tlsAddr`). Preemptible names that are not copied bind anywhere:
 `LinkModel.interpose l d` selects the definition `d` for a preemptible `l`, so the TLS module
-and offsets follow the binding. With a consistent `d` it keeps the model well formed
-(`interpose_wf`), and the interposed definition wins, for the address (`interpose_bind`) and
+and offsets follow the binding. With a consistent `d`, and `l` not `inUnit`, it keeps the
+model well formed (`interpose_wf`; an `inUnit` name cannot be interposed: the executable's
+definition comes first in the lookup scope), and the interposed definition wins, for the address (`interpose_bind`) and
 for the thread-local object (`interpose_tlsAddr`).
 
 **Kraken.** `LinkModel.resolver : SymbolResolver` gives Kraken the modifier values. `@GOTPCREL`
@@ -1004,7 +1202,13 @@ is `LinkedFragmentSpec`.
 **Loader assumptions** are hypotheses, not consequences of the model:
 
 * the image is mapped as laid out: the layout's labels are the unit's definitions,
-  `∀ l, label? l = M.defAddr l`;
+  `∀ l, label? l = M.defAddr l` (an `inUnit` name's definition or copy is part of the unit's
+  layout);
+* for an `inUnit` name, the loader resolves every lookup to the executable's definition
+  (`Wf.sel_inUnit`; for a copy relocation, after copying the object), no module binds it
+  locally (`Wf.lookup`), and `ld` resolved into the executable every copyable name the
+  executable refers to with a `direct` relocation (`hunit` of `Program.relocs_ok`: statically
+  to another object's definition, or by making the copy the checker's forcing rule requires);
 * the GOT is filled before code runs (`GotFilled slot a`, `GotTpoffFilled slot o`, as
   separation-logic predicates);
 * `fsBase` is the thread pointer, and the TCB's first word points to itself (`TcbSelf`).
@@ -1037,6 +1241,13 @@ is register `r`'s value) hold under `Wf` and the loader assumptions:
   symbol's address in this thread, `tlsAddr sym`, in `dst`. It is stated for the sequence of the
   model's own classification of `sym` (`M.pre sym`), so local-exec is never certified for an
   indirect symbol.
+
+* `dataAddr_copy_correct` and `dataLoad_copy_correct`: for an `inUnit` name (`M.inUnit sym`,
+  a copy or a static definition, under `Wf.lookup` for other modules' view), the
+  direct sequences, `movq $sym`/`movq sym` (the `nonPic` direct lowering) and
+  `leaq sym(%rip)`/`movq sym(%rip)` (the `pie`/`pic` one, which GCC's non-PIC code also uses),
+  leave the binding, the executable's definition, in `dst` or load from it: the same address as the GOT access of
+  `dataAddr_correct` from this or any other module.
 
 They follow from one theorem per sequence, each proved for all 16 registers by `cases` (`absAddr_runs`, `ripAddr_runs`, `gotAddr_runs`,
 `absLoad_runs`, `ripLoad_runs`, `gotLoad_runs`, `directCall_runs`, `gotCall_runs`,
@@ -1071,21 +1282,57 @@ small model); relaxation is checked only against `ld` as a black box (`tests/tls
 
 **Range theorems** (`Range.lean`):
 
-* `CodeModel.kindOk cm pre`: the relocation kinds the rules allow for an indirect (`pre`) or
-  direct symbol. 8- and 16-bit kinds are excluded; `R_X86_64_32`/`_32S` are allowed only
-  under `nonPic`, and like `R_X86_64_PC32`/`_PC64` only for direct symbols.
-* `LinkModel.SmallModel` is the small-model assumption. The direct names' bindings, the PLT
-  entries, the GOT slots and the patched fields lie in one window of `2 ^ 31 − 2a` bytes, which
-  starts at `a` under `nonPic`. An indirect name's binding may be anywhere canonical: a
+* `CodeModel.kindOk cm pre`: the relocation kinds the rules allow for a remote (`pre`) or
+  other symbol. 8- and 16-bit kinds are excluded; `R_X86_64_32`/`_32S` are allowed only
+  under `nonPic`, and like `R_X86_64_PC32`/`_PC64` only for symbols that are not remote (the
+  `RelocKind.direct` kinds; `kindOk_true`, `kindOk_of_not_direct`).
+* `LinkModel.SmallModel` is the small-model assumption. The bindings of names that are not
+  remote (direct names, and `inUnit` ones), the PLT entries, the GOT slots and the patched
+  fields lie in one window of `2 ^ 31 − 2a` bytes, which starts at `a` under `nonPic`. A
+  remote name's binding may be anywhere canonical: a
   small-model executable may call a DSO function mapped far away, since only its GOT slot
   (or PLT entry) need be in reach. Addends are at most `a`, and TLS offsets are within `2 ^ 31 − a` of zero.
 * `Fixup.value_ok`: under the small model, every fixup of an allowed kind resolves without
   overflow to exactly `S + A − P` (or `S + A`).
 
-`Relocs.lean` ties this to programs. `Program.relocs_ok`: if `Program.checkLink` finds
-nothing, then for a link model agreeing with the symbol table, every relocation the program
+`Relocs.lean` ties this to programs. `Program.relocs_ok`: if `Program.checkLink cm iePic
+assumeCopy` finds nothing, then for a link model agreeing with the symbol table, and, with
+`assumeCopy`, in which every copyable name a `direct` fixup refers to is `inUnit` (`hunit`: its
+selected definition is local to the final executable, by static resolution or a copy; the
+whole-link contract of *Copy relocations*, which the checker cannot discharge), every relocation the program
 emits (`itemFixups`: the encoder's fixups of each instruction, and each data word's
-relocation) that `as` does not resolve is representable under the small model.
+relocation) that `as` does not resolve is representable under the small model. The link
+checker allows a fixup when `as` resolves it or `kindOk cm (pre && !(assumeCopy && copy))`
+holds of its symbol (`copy`: `SymInfo.copy`, the symbol is copyable) (`Fixup.allowed`).
+
+**What the copy-relocation change (issue #39) changed in the theorems.** Nothing that was
+proved became weaker for models without such names (`inUnit = fun _ => false`, the default),
+where `remote` is `pre`:
+
+* `LinkModel` has the new fields `inUnit` and `localBound`, and `LinkModel.Wf` the new fields
+  `sel_inUnit` and `lookup` (the assumption about other modules): stronger hypotheses, which
+  every model without `inUnit` names satisfies trivially;
+* `interpose_wf` has the new hypothesis `inUnit l = false`. Before, it said that any
+  preemptible name may be interposed; with `inUnit` names in the model that is false for them,
+  so it is refined to the other names, rather than weakened;
+* `SmallModel.bind` and `Fixup.value_ok` were stated for `pre l = false` and
+  `kindOk cm (pre l)`; they are now stated for `remote l = false` and `kindOk cm (remote l)`,
+  which say the same without `inUnit` names, and also cover them (whose binding is in the unit,
+  so in the window);
+* `Program.relocs_ok` and `Program.instr_relocs_ok` take the checker's new `assumeCopy`
+  argument and have the new hypothesis `hunit`: with `assumeCopy`, when the fixup is a
+  `direct` relocation against a copyable name, the model has the name `inUnit`. Without
+  `assumeCopy` (the default) `hunit` holds trivially and the theorems say what they said
+  before. `hunit` is the whole-link contract (`ld`'s side of the psABI rule; retention, no
+  canonical PLT, accurate size), and it is needed: without a copy, a PC-relative reference to a
+  library's object far away would not be representable, which is why the checker used to
+  reject it. The statement that the checker's references to indirect names are only through
+  the GOT, the PLT and dynamic relocations was true of the checker before and is no longer: it
+  is now "only through the GOT, the PLT, dynamic relocations, or, under `nonPic` with
+  `assumeCopy`, a copy";
+* the lowering theorems (`dataAddr_correct` and the rest) are unchanged: the emitters still
+  reach preemptible names through the GOT, also under `nonPic`; `dataAddr_copy_correct` and
+  `dataLoad_copy_correct` are new.
 `Program.instr_relocs_ok` states it for an instruction's encoded fragment. For example, there
 are no `R_X86_64_32S` relocations under `pie` or `pic`, and every PC-relative field fits in
 32 bits.
@@ -2742,6 +2989,7 @@ structure Target where
   cet : Bool := false                    -- --cet
   landingPads : List Kraken.Label := []  -- tracked indirect branch targets (Linked.landingPads)
   iePic : Bool := false                  -- initial-exec TLS allowed in a shared library
+  assumeCopyRelocs : Bool := false       -- --assume-copy-relocs: rely on copy relocations
   stackProtector : Bool := false         -- --stack-protector: every ret guarded by a canary check
 
 def check : Target → X86Asm.Program → Except (Array Error) CheckedProgram
@@ -2777,7 +3025,8 @@ are ignored; the caller decides the rest (`declsAtUse`).
    forward from the end of the `jrcxz` or 128 back. A target in another entry of the same
    section has no bound and is refused; one in another section is `checkLink`'s
    (`narrowReference`);
-4. `Program.checkLink t.codeModel t.iePic` (code-model rules and emitted relocations);
+4. `Program.checkLink t.codeModel t.iePic t.assumeCopyRelocs` (code-model rules and emitted
+   relocations);
 5. under `cet`, `Program.checkLandingPads` for `Target.cetLandingPads`, below;
 6. under `stackProtector`, `Hardening.protectorIssues` (see "Hardening"): every `ret` is guarded
    by a canary check branching to a call of `__stack_chk_fail` (`Error.stackProtector`;

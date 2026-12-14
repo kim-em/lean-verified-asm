@@ -718,6 +718,20 @@ def unencodable : List (String × Instr) := [
   ("64-bit add immediate beyond imm32", ins .W64 (.add (.reg (r64 .rax)) (.imm (i64 (2 ^ 31))))),
   ("64-bit store immediate beyond imm32", ins .W64 (.mov (.mem (memR .rax)) (.imm (i64 (2 ^ 31))))),
   ("64-bit push immediate beyond imm32", ins .W64 (.push (.imm (i64 (-2 ^ 31 - 1))))),
+  -- `Int64` min and max outside `movabs` (issue #39: the boundary values at every width).
+  ("64-bit add immediate -2^31 - 1", ins .W64 (.add (.reg (r64 .rax)) (.imm (i64 (-2 ^ 31 - 1))))),
+  ("64-bit add immediate -2^63", ins .W64 (.add (.reg (r64 .rax)) (.imm (i64 (-2 ^ 63))))),
+  ("64-bit add immediate 2^63 - 1", ins .W64 (.add (.reg (r64 .rax)) (.imm (i64 (2 ^ 63 - 1))))),
+  ("64-bit store immediate -2^63", ins .W64 (.mov (.mem (memR .rbx)) (.imm (i64 (-2 ^ 63))))),
+  ("64-bit store immediate 2^63 - 1", ins .W64 (.mov (.mem (memR .rbx)) (.imm (i64 (2 ^ 63 - 1))))),
+  ("64-bit push immediate -2^63", ins .W64 (.push (.imm (i64 (-2 ^ 63))))),
+  ("64-bit imul immediate 2^63 - 1", ins .W64 (.imul (some (.reg (r64 .rcx))) (.reg (r64 .rdx)) (.imm (i64 (2 ^ 63 - 1))))),
+  ("64-bit test immediate -2^63", ins .W64 (.test (.reg (r64 .rsi)) (.imm (i64 (-2 ^ 63))))),
+  ("32-bit mov immediate -2^63", ins .W32 (.mov (.reg (r32 .rax)) (.imm (i64 (-2 ^ 63))))),
+  ("32-bit mov immediate 2^63 - 1", ins .W32 (.mov (.reg (r32 .rax)) (.imm (i64 (2 ^ 63 - 1))))),
+  ("16-bit mov immediate -2^63", ins .W16 (.mov (.reg (.low .rax .W16)) (.imm (i64 (-2 ^ 63))))),
+  ("8-bit mov immediate 2^63 - 1", ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (2 ^ 63 - 1))))),
+  ("8-bit mov immediate -2^63", ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-2 ^ 63))))),
   ("shift count out of range", ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 256)))),
   ("negative shift count", ins .W32 (.shl (.reg (r32 .rax)) (.imm8 (i64 (-1))))),
   ("64-bit lea with an unsigned 32-bit displacement", ins .W64 (.lea (r64 .rcx)
@@ -881,6 +895,7 @@ immediates, which `as` truncates silently but encodes with a field wider than th
 def refused : List (String × Instr) := [
   ("8-bit immediate -129 (negated)", ins .W8 (.mov (.reg (r8 .rax)) (.imm (i64 (-129))))),
   ("16-bit immediate -65535 (negated)", ins .W16 (.add (.reg (.low .rax .W16)) (.imm (i64 (-65535))))),
+  ("16-bit immediate -32769 (negated)", ins .W16 (.mov (.reg (.low .rax .W16)) (.imm (i64 (-32769))))),
   ("32-bit immediate -2^31 - 1 (negated)", ins .W32 (.add (.reg (r32 .r15)) (.imm (i64 (-2 ^ 31 - 1))))),
   ("32-bit immediate -4294967295 (negated)", ins .W32 (.add (.reg (r32 .r15)) (.imm (i64 (-4294967295)))))
 ]

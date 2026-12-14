@@ -43,7 +43,8 @@ proof that `checkErrors` found nothing); `print` writes it as GNU `as` source. D
    displacement) to a label of its own section entry must reach it at any layout GNU `as` can
    choose (see below);
 4. the link checker `Program.checkLink` under `Target.codeModel` (code-model rules and the
-   emitted relocations; `Target.iePic` allows initial-exec TLS in shared libraries);
+   emitted relocations; `Target.iePic` allows initial-exec TLS in shared libraries, and
+   `Target.assumeCopyRelocs` direct references to copyable data under `nonPic`);
 5. under `Target.cet`, the landing-pad check `Program.checkLandingPads` for `cetLandingPads`;
 6. under `Target.stackProtector`, the stack-protector shape check `Hardening.protectorIssues`:
    every `ret` is guarded by a canary check that branches to a call of `__stack_chk_fail`
@@ -126,6 +127,11 @@ structure Target where
   landingPads : List Kraken.Label := []
   /-- Allow initial-exec TLS in shared libraries (it needs static TLS space). -/
   iePic : Bool := false
+  /-- Under `nonPic`, let direct references to extern data objects and common symbols rely on
+  copy relocations, as GCC's `-no-pie` code does (`--assume-copy-relocs`; off by default).
+  Whether `ld` makes the copy is a property of the whole link, which the checker cannot see:
+  the user guarantees the contract of *Copy relocations* in `docs/ASM.md`. -/
+  assumeCopyRelocs : Bool := false
   /-- Require stack-protector code (`--stack-protector`): every `ret` must be guarded by a
   canary check (`Hardening.protectorIssues`). -/
   stackProtector : Bool := false
@@ -359,7 +365,7 @@ def checkErrors (t : Target) (p : Program) : Array Error :=
   let structural := p.check.map .program
   let instr := instrErrors t.features p
   let branch := branchRangeErrors p
-  let link := (p.checkLink t.codeModel t.iePic).map .program
+  let link := (p.checkLink t.codeModel t.iePic t.assumeCopyRelocs).map .program
   let pads := if t.cet then (p.checkLandingPads (t.cetLandingPads p)).map .program else []
   let unnamed := if t.cet then unnamedCodeAddresses p else []
   let sp := if t.stackProtector then
@@ -552,7 +558,7 @@ theorem errors_empty : checkErrors c.target c.program = #[] := by
 theorem parts : c.program.check = [] ∧
     Interface.instrErrors c.target.features c.program = [] ∧
     Interface.branchRangeErrors c.program = [] ∧
-    c.program.checkLink c.target.codeModel c.target.iePic = [] ∧
+    c.program.checkLink c.target.codeModel c.target.iePic c.target.assumeCopyRelocs = [] ∧
     (c.target.cet = true → c.program.checkLandingPads (c.target.cetLandingPads c.program) = [] ∧
       Interface.unnamedCodeAddresses c.program = []) ∧
     (c.target.stackProtector = true → Hardening.protectorIssues c.program = []) := by
@@ -567,7 +573,7 @@ theorem wellFormed : c.program.check = [] := c.parts.1
 
 /-- A checked program passes the link checker for its code model, so `Program.relocs_ok` and
 `Program.encode_ok_of_checkLink` apply to it. -/
-theorem checkLink : c.program.checkLink c.target.codeModel c.target.iePic = [] :=
+theorem checkLink : c.program.checkLink c.target.codeModel c.target.iePic c.target.assumeCopyRelocs = [] :=
   c.parts.2.2.2.1
 
 /-- Every `jrcxz` of a checked program to a label of its own section entry reaches it at the

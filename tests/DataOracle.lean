@@ -439,7 +439,7 @@ def stringProgram : Draft :=
 
 /-- Unusual symbol and section names. -/
 def nameProgram : Draft :=
-  let names := ["a b", "q\"uote", "back\\slash", "dollar$", "at-sym", "9digit", ".dot", "é€😀",
+  let names := ["a b", "q\"uote", "back\\slash", "dollar$", "$lead", "a$1", "mid$dle", "at-sym", "9digit", ".dot", "é€😀",
     "#hash", "comma,", "colon:", "plus+minus-", "(paren)", "semi;", "tab-free~`'", "."]
   let secs := names.zipIdx.map fun (n, i) =>
     let s : SectionName := if i % 2 == 0 then .data else .custom "my sec, \"q\" \\" { write := true }
