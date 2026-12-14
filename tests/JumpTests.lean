@@ -99,6 +99,21 @@ def padProg (its : List Item) (sec : SectionName := .text) : X86Asm.Program :=
   { sections := [⟨sec, its⟩], symbols := [] }
 -- Labels, `.loc` and `.p2align 0` may come between; other alignment, another instruction, a
 -- data section or no definition may not.
+-- With both `X86Asm` and `VerifiedAsm` open, `Program.checkLandingPads`, `Program.padIndex` and
+-- `Program.isLandingPad` name the x86-64 functions (the core's are `…With`), and they unfold
+-- over the x86-64 `Program.padIndex`.
+example (p : X86Asm.Program) : p.checkLandingPads [] = [] := by simp [Program.checkLandingPads]
+example (p : X86Asm.Program) : Program.padIndex p = p.padIndex := rfl
+example (p : X86Asm.Program) (l : Kraken.Label) (h : p.padIndex[l]? = some (0, 0, true)) :
+    p.isLandingPad l = true := by
+  simp only [X86Asm.Program.isLandingPad, h]
+example (p : X86Asm.Program) (l : Kraken.Label) (h : p.padIndex[l]? = some (0, 0, true)) :
+    Program.isLandingPad p l = true := by
+  simp only [Program.isLandingPad, h]
+example (p : X86Asm.Program) (l : Kraken.Label) (h : p.padIndex[l]? = none) :
+    p.checkLandingPads [l] = [⟨.section 0, .missingLandingPad l⟩] := by
+  simp [Program.checkLandingPads, h, dedupLabels]
+
 #guard (padProg [Item.label ".La", Item.label ".Lb", Item.loc 1 1 0, Item.align 0, endbr,
   ret]).checkLandingPads [".La", ".Lb"] == []
 #guard ((padProg [Item.label ".La", Item.align 4, endbr]).checkLandingPads [".La"]).map (·.pos) ==

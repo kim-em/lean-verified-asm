@@ -12,9 +12,9 @@ public import Std.Data.HashMap.Lemmas
 
 The architecture-neutral part of the code-model rules: which symbols are *preemptible* (a
 definition elsewhere may take its place at link or load time) or *nullable* (an undefined weak
-symbol, which may resolve to 0), so that references to them must be indirect; the kinds of
-reference a backend emits (`RefKind`) and the thread-local access models (`TlsModel`); the
-relocated fields a reference is stored in (`Field`); and `SymInfo`, what the code-model checker
+symbol, which may resolve to 0), whose references the backend's code-model rules restrict; the
+kinds of reference a backend emits (`RefKind`) and the thread-local access models
+(`TlsModel`); the relocated fields a reference is stored in (`Field`); and `SymInfo`, what the code-model checker
 knows of a reference's symbol. How each architecture reaches a symbol under each `CodeModel`,
 and its checker rules, are in the architecture's library (for x86-64,
 `X86Asm.Program.CodeModel`).
@@ -58,9 +58,11 @@ def nullableName (syms : List Symbol) (l : Kraken.Label) : Bool :=
   | some s => Symbol.nullable s
   | none => false
 
-/-- Whether references to `l` must be indirect (through the GOT): `l` is preemptible, or
-nullable (a direct PC-relative or absolute reference to an absent symbol does not link, and
-a GOT slot holds zero). This is the `pre` the emitters take. -/
+/-- Whether `l` is preemptible or nullable (`CodeModel.preemptibleName`, `nullableName`): a
+reference to it may not be resolved to its local definition, and a direct PC-relative or
+absolute reference to an absent symbol does not link. How such a reference is emitted and
+which forms are allowed (a GOT slot, a dynamic relocation in writable data, ...) is the
+backend's policy. -/
 def CodeModel.indirectName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Label) : Bool :=
   CodeModel.preemptibleName cm syms l || nullableName syms l
 
@@ -92,9 +94,12 @@ def Field.isAbs : Field → Bool
   | .abs .. => true
   | .pcrel _ => false
 
-/-- Whether a value in `[lo, hi]` fits field `f` as `as` checks it: a signed field of `n` bytes
-holds `[-2 ^ (8n-1), 2 ^ (8n-1))`, an unsigned one also up to `2 ^ (8n) - 1` (`as` accepts
-both signs there); a PC-relative one is signed. -/
+/-- Whether a value in `[lo, hi]` fits field `f` as `as` checks a whole-byte integer field: a
+signed field of `n` bytes holds `[-2 ^ (8n-1), 2 ^ (8n-1))`, an unsigned one also up to
+`2 ^ (8n) - 1` (`as` accepts both signs there); a PC-relative one is signed. Only whole-byte
+fields holding the value itself: an instruction immediate that is scaled, narrower than its
+bytes or split across them (AArch64's `bl` holds a 26-bit word offset in 4 bytes) is the
+backend's to check. -/
 def Field.fits (f : Field) (lo hi : Int) : Bool :=
   let (n, signed) := match f with
     | .abs n s => (n, s)

@@ -8,20 +8,32 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Everything audited below, built here, so the script needs no earlier build step: the CLI
 # (for Main), the tools, the test libraries and every harness executable.
-lake build VerifiedAsm lean-verified-asm audit statements tests Encoding ModuleUse ProgramTests ToyArch \
+lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ProgramTests ToyArch \
   LinkTests ChainTests JumpTests JsonTests ElfTests ElfOut ElfOutChecked CallTests \
   BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests \
   data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen \
-  jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep
-lake exe audit $(scripts/lean-modules.sh VerifiedAsm X86Asm) Main
+  jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle
+# The libraries' modules as Lake's globs build them (`Lib.lean` and every `.lean` file under
+# `Lib/`), passed as paths, NUL-separated, so that every file name survives (audit names a
+# module from its path's components).
+lib_files() {
+  for lib in "$@"; do
+    if [ -f "$lib.lean" ]; then printf '%s\0' "$lib.lean"; fi
+    if [ -d "$lib" ]; then find "$lib" -name '*.lean' -print0; fi
+  done | sort -z
+}
+mapfile -d '' libs < <(lib_files VerifiedAsm X86Asm AArch64Asm)
+lake exe audit "${libs[@]}" Main
 lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests
-lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
+mapfile -d '' enc < <(cd tests && find Encoding -name '*.lean' -print0 | sort -z)
+lake exe audit --theorems-only "${enc[@]}"
 lake exe audit ModuleUse
 lake exe audit ProgramTests
 lake exe audit ToyArch
 lake exe audit LinkSample LinkTests ChainTests LinkOracle
 lake exe audit PicHarness
 lake exe audit DataOracle
+lake exe audit EncodingOracle
 lake exe audit CallsHarness
 lake exe audit FramesGen
 lake exe audit BuiltinsGen

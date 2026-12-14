@@ -14,7 +14,7 @@ sorted by name, as `name #hash : type`:
   proofs, coercions and fully qualified names; no notation), with no depth, step or width
   limit, so that two statements that differ print differently;
 * `hash` is the structural hash of the type (`Expr.hash`, which ignores binder names) after
-  the definitions named by `--unfold NAME` are unfolded (once) and every constant's name is
+  the definitions named by `--unfold NAME` are unfolded and every constant's name is
   canonicalised: printed and read back, with the renames given by `--rename OLD=NEW` applied
   to the text, so that a dump taken before a rename can be compared with one taken after it,
   hash for hash. `--unfold` is for abbreviations a refactor introduces (the applications the
@@ -73,27 +73,41 @@ def isGenerated (env : Environment) (n : Name) : Bool :=
 def canon (renames : List (String × String)) (n : Name) : Name :=
   (renames.foldl (fun t (a, b) => t.replace a b) n.toString).toName
 
-/-- Unfold every constant of `unfolds` (abbreviations, given with their definitions), once, and
-contract the applications the unfolding makes: `Alias Nat` with `abbrev Alias (α : Type) :=
-List α` is `List Nat`, not `(fun α => List α) Nat` (`Expr.beta`). Only those: a β-redex the
-statement itself has is kept. `fuel` bounds the nesting of unfolded applications in arguments
-(`Alias (Alias Nat)`); past it, constants are unfolded without contraction. -/
-def unfoldN (unfolds : List (Name × ConstantInfo)) : Nat → Expr → Expr
-  | 0, e => e.replace fun
-    | .const n us => (unfolds.lookup n).map (·.instantiateValueLevelParams! us)
-    | _ => none
-  | fuel + 1, e => e.replace fun e =>
-    match e.getAppFn with
-    | .const n us => (unfolds.lookup n).map fun ci =>
-      (ci.instantiateValueLevelParams! us).beta (e.getAppArgs.map (unfoldN unfolds fuel))
-    | _ => none
+/-- `f` (a definition's value) applied to `args`, contracted: its leading `fun`s consume the
+arguments, and an application whose head becomes a lambda by the substitution is contracted too
+(`Expr.instantiateBetaRevRange`): with `abbrev ApplyAtZero (p : Nat → Prop) := p 0`,
+`ApplyAtZero (fun _ => True)` is `True`, not `(fun _ => True) 0`. A β-redex the definition's
+value has itself is kept. -/
+def betaSubst (f : Expr) (args : Array Expr) : Expr :=
+  let rec go : Expr → Nat → Expr
+    | .lam _ _ b _, i + 1 => go b i
+    | b, i =>
+      -- `k` arguments consumed; the innermost binder (`#0`) is `args[k - 1]`.
+      let k := args.size - i
+      -- Arguments left over are applied with `Expr.beta`: the instantiated body may be a lambda
+      -- (an argument substituted for the head, `abbrev PredAlias (p : Nat → Prop) := p`), and
+      -- `PredAlias (fun _ => True) 0` is then `True`. `go` stopped at a body that is not a
+      -- lambda, so this contracts only what the substitution made.
+      (b.instantiateBetaRevRange 0 k args).beta (args.extract k args.size)
+  go f args.size
 
-def unfold (unfolds : List (Name × ConstantInfo)) (e : Expr) : Expr :=
-  unfoldN unfolds (e.approxDepth.toNat + 1) e
+/-- Unfold every constant of `unfolds` (abbreviations, given with their definitions) and
+contract the applications the unfolding makes (`betaSubst`): `Alias Nat` with `abbrev Alias
+(α : Type) := List α` is `List Nat`, not `(fun α => List α) Nat`. Only those: a β-redex the
+statement itself has is kept. The traversal (`Core.transform`, top-down) has no depth bound:
+the unfolded term is visited again, so arguments (`Alias (Alias Nat)`, nested to any depth)
+and definitions mentioning another unfolded name are unfolded and contracted too. -/
+def unfold (unfolds : List (Name × ConstantInfo)) (e : Expr) : CoreM Expr :=
+  Core.transform e (pre := fun e => pure <|
+    match e.getAppFn with
+    | .const n us => match unfolds.lookup n with
+      | some ci => .visit (betaSubst (ci.instantiateValueLevelParams! us) e.getAppArgs)
+      | none => .continue
+    | _ => .continue)
 
 def canonHash (renames : List (String × String)) (unfolds : List (Name × ConstantInfo))
-    (e : Expr) : UInt64 :=
-  ((unfold unfolds e).replace fun
+    (e : Expr) : CoreM UInt64 := do
+  return ((← unfold unfolds e).replace fun
     | .const n us => some (.const (canon renames n) us)
     | _ => none).hash
 
@@ -139,12 +153,17 @@ unsafe def main (args : List String) : IO UInt32 := do
   let opts : Options := ({} : Options)
     |>.setBool `pp.all true |>.setBool `pp.deepTerms true |>.set `pp.maxSteps (1000000000 : Nat)
     |>.setBool `pp.motives.all true |>.setBool `pp.instanceTypes true
+    |>.set `maxRecDepth (100000 : Nat)
   let ctx : Core.Context :=
-    { fileName := "<statements>", fileMap := default, options := opts, maxHeartbeats := 0 }
+    { fileName := "<statements>", fileMap := default, options := opts, maxHeartbeats := 0,
+      -- Deeply nested statements (300 nested applications, say) print and unfold; past this
+      -- depth the dump fails with an error rather than printing a truncated statement.
+      maxRecDepth := 100000 }
   let out ← IO.getStdout
   for (n, ty) in thms do
     let (fmt, _) ← (MetaM.run' (ppExpr ty)).toIO ctx { env := env }
+    let (h, _) ← (canonHash renames unfolds ty).toIO ctx { env := env }
     -- No width limit, so that a statement's layout doesn't depend on the length of its names.
-    out.putStrLn s!"{n} #{String.ofList (Nat.toDigits 16 (canonHash renames unfolds ty).toNat)} : {fmt.pretty 1000000}"
+    out.putStrLn s!"{n} #{String.ofList (Nat.toDigits 16 h.toNat)} : {fmt.pretty 1000000}"
   IO.eprintln s!"statements: {thms.size} theorems"
   return 0
