@@ -11,8 +11,8 @@ import Std.Data.HashMap
 Every memory operand form whose length `as` might pick differently from the encoder: loads,
 stores, `lea` into 16-, 32- and 64-bit registers, an immediate after the displacement,
 accumulator moves (the `moffs` forms), the ADX and VEX-encoded BMI2 forms (`adcx`, `rorx`
-with its immediate, `shlx`, `mulx`), and scalar SSE (`addsd`, `ucomiss`, `cvtsi2sdq`,
-`cvttss2si`), at 64- and 32-bit address sizes, with every base (none
+with its immediate, `shlx`, `mulx`), scalar SSE (`addsd`, `ucomiss`, `cvtsi2sdq`,
+`cvttss2si`) and FMA3 (`vfmadd231sd`, `vfnmsub132ss`), at 64- and 32-bit address sizes, with every base (none
 with and without an index, `%rax`, `%rsp`, `%rbp`, `%r12`, `%r13`, `%rip`), every displacement
 at the boundaries of the `disp8`, `disp32` and narrowing ranges (written signed and unsigned),
 and symbolic displacements, with and without a `%fs:` override. (64-bit mode has no 16-bit
@@ -92,7 +92,10 @@ def forms (aw : Width) (a : AddrExpr) : List (Item x86_64) :=
    -- Scalar SSE (mandatory `F2`/`F3`/`66`, after a segment and `addr32` prefix), with and
    -- without `REX.W`.
    sse aw (.addsd (.xmm .mm9) (.mem a)), sse aw (.ucomiss (.xmm .mm1) (.mem a)),
-   sse aw (.cvtsi2sd .W64 (.xmm .mm2) (.mem a)), sse aw (.cvttss2si .W32 (r .r10 .W32) (.mem a))]
+   sse aw (.cvtsi2sd .W64 (.xmm .mm2) (.mem a)), sse aw (.cvttss2si .W32 (r .r10 .W32) (.mem a)),
+   -- FMA3 scalar (VEX, `W0` and `W1`), the third source in memory.
+   sse aw (.vfmadd231sd (.xmm .mm9) (.xmm .mm1) (.mem a)),
+   sse aw (.vfnmsub132ss (.xmm .mm2) (.xmm .mm14) (.mem a))]
 
 /-- Every case: its address size, its form (an index into `forms`) and the instruction. -/
 def cases : List (Width × Nat × Item x86_64) := Id.run do
@@ -136,6 +139,10 @@ def representatives : List (String × Item x86_64 × Bool) :=
    ("addsd -128(%rbp), %xmm9", sse .W64 (.addsd (.xmm .mm9)
       (.mem { base := some (.reg .rbp), idx := none, disp := .int64 (-128) })), true),
    ("addr32 cvtsi2sdq %fs:4294967168, %xmm2", sse .W32 (.cvtsi2sd .W64 (.xmm .mm2)
+      (.mem { base := none, idx := none, disp := .int64 4294967168, seg := some .fs })), true),
+   ("vfmadd231sd 128(%rbp), %xmm1, %xmm9", sse .W64 (.vfmadd231sd (.xmm .mm9) (.xmm .mm1)
+      (.mem { base := some (.reg .rbp), idx := none, disp := .int64 128 })), true),
+   ("addr32 vfmsub213ss %fs:4294967168, %xmm3, %xmm2", sse .W32 (.vfmsub213ss (.xmm .mm2) (.xmm .mm3)
       (.mem { base := none, idx := none, disp := .int64 4294967168, seg := some .fs })), true)]
 
 /-- The least number of cases of each address size and form that must pass `check`, and of

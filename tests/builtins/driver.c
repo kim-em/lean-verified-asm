@@ -20,6 +20,10 @@
  *     infinities, quiet and signalling NaNs of both signs, subnormals, extremes; then random
  *     ones), with the rest of bits 127:0 cleared (fabs, as andps/andpd with a zero-extended
  *     mask) or kept (fneg), and Const.zero (xorps) clearing bits 127:0; the flags are kept;
+ *   - fma against C's fmaf/fma (one rounding) on edge values, on random bit patterns and on
+ *     cancelling inputs (acc = -(x * y) rounded, so the result is the product's rounding
+ *     error), with bits 127:w of the accumulator kept; a NaN result need only be a NaN (the
+ *     payload C's fma picks may differ); only when the CPU has FMA;
  *   - trap raises SIGILL (in a forked child) and does not fall through.
  *
  * Usage: builtins_test [ITERS]   (random inputs per case besides the edge values; default 32)
@@ -41,9 +45,9 @@ struct bt_case {
 };
 #include "builtins_cases.h"
 
-enum { K_BSWAP, K_CLZ, K_CTZ, K_SELGPR, K_SELXMM, K_TRAP, K_FABS, K_FNEG, K_ZERO };
+enum { K_BSWAP, K_CLZ, K_CTZ, K_SELGPR, K_SELXMM, K_TRAP, K_FABS, K_FNEG, K_ZERO, K_FMA };
 static const char *kind_names[] = {"bswap", "clz", "ctz", "select.gpr", "select.xmm", "trap",
-                                   "fabs", "fneg", "zero"};
+                                   "fabs", "fneg", "zero", "fma"};
 static const char *cc_names[] = {"o", "no", "c", "nc", "z", "nz", "be", "a",
                                  "s", "ns", "p", "np", "l", "ge", "le", "g"};
 static const char *reg_names[] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rsp", "rbp",
@@ -207,10 +211,37 @@ static const uint64_t edges64[] = {0, 0x8000000000000000ULL, 0x3ff0000000000000U
                                    0x0010000000000000ULL, 0xffefffffffffffffULL};
 #define NEDGES_F 14
 
-static int have_lzcnt, have_bmi1;
+/* C's fma on bit patterns, and NaN tests. */
+static uint32_t ref_fma32(uint32_t a, uint32_t b, uint32_t c) {
+  float x, y, z;
+  memcpy(&x, &a, 4), memcpy(&y, &b, 4), memcpy(&z, &c, 4);
+  x = fmaf(x, y, z);
+  memcpy(&a, &x, 4);
+  return a;
+}
+static uint64_t ref_fma64(uint64_t a, uint64_t b, uint64_t c) {
+  double x, y, z;
+  memcpy(&x, &a, 8), memcpy(&y, &b, 8), memcpy(&z, &c, 8);
+  x = fma(x, y, z);
+  memcpy(&a, &x, 8);
+  return a;
+}
+static int isnan32(uint32_t b) { return (b & 0x7fffffffu) > 0x7f800000u; }
+static int isnan64(uint64_t b) { return (b & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL; }
+
+/* A random factor: random bits, or a value with an exponent near 0 and a random fraction. */
+static uint64_t fma_factor(int w) {
+  uint64_t r = next();
+  if (next() % 2) return w == 32 ? (uint32_t)r : r;
+  if (w == 32) return (r & 0x807fffffu) | ((uint32_t)(127 - 20 + next() % 41) << 23);
+  return (r & 0x800fffffffffffffULL) | ((1023 - 40 + next() % 81) << 52);
+}
+
+static int have_lzcnt, have_bmi1, have_fma;
 
 static void cpu_features(void) {
   unsigned a, b, c, d;
+  if (__get_cpuid(1, &a, &b, &c, &d)) have_fma = (c >> 12) & 1;
   if (__get_cpuid(0x80000001, &a, &b, &c, &d)) have_lzcnt = (c >> 5) & 1;
   if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) have_bmi1 = (b >> 3) & 1;
 }
@@ -280,7 +311,7 @@ static void run_trap(int i, const struct bt_case *c) {
     fail(i, c, "trap: child status", (uint64_t)status, SIGILL);
 }
 
-static int skipped;
+static int skipped, skipped_fma;
 
 static void run_case(int i, const struct bt_case *c, int iters) {
   if (c->kind == K_TRAP) {
@@ -291,8 +322,12 @@ static void run_case(int i, const struct bt_case *c, int iters) {
     skipped++;
     return;
   }
+  if (c->kind == K_FMA && !have_fma) {
+    skipped_fma++;
+    return;
+  }
   int w = c->w;
-  int isf = c->kind == K_FABS || c->kind == K_FNEG || c->kind == K_ZERO;
+  int isf = c->kind == K_FABS || c->kind == K_FNEG || c->kind == K_ZERO || c->kind == K_FMA;
   int n = (c->kind == K_SELGPR || c->kind == K_SELXMM ? 8 : isf ? NEDGES_F : nedges(w)) + iters;
   for (int k = 0; k < n; k++) {
     for (int r = 0; r < 16; r++) bt_in_regs[r] = next();
@@ -378,6 +413,50 @@ static void run_case(int i, const struct bt_case *c, int iters) {
       clob[c->tmp] = 1;
       break;
     }
+    case K_FMA: {
+      /* dst = acc, src = x, tmp = y (xmm indices, possibly equal); set in that order, then
+         read back, so aliased registers hold one value. */
+      uint64_t m = w == 32 ? 0xffffffffULL : ~0ULL;
+      uint64_t xv, yv, av;
+      if (k < NEDGES_F) {
+        xv = w == 32 ? edges32[k] : edges64[k];
+        yv = w == 32 ? edges32[(5 * k + 3) % NEDGES_F] : edges64[(5 * k + 3) % NEDGES_F];
+        av = w == 32 ? edges32[(3 * k + 1) % NEDGES_F] : edges64[(3 * k + 1) % NEDGES_F];
+      } else {
+        xv = fma_factor(w), yv = fma_factor(w);
+        if (next() % 2) { /* cancel the rounded product */
+          if (w == 32) {
+            float x, y;
+            uint32_t a32, x32 = (uint32_t)xv, y32 = (uint32_t)yv;
+            memcpy(&x, &x32, 4), memcpy(&y, &y32, 4);
+            x = -(x * y);
+            memcpy(&a32, &x, 4);
+            av = a32;
+          } else {
+            double x, y;
+            memcpy(&x, &xv, 8), memcpy(&y, &yv, 8);
+            x = -(x * y);
+            memcpy(&av, &x, 8);
+          }
+        } else av = fma_factor(w);
+      }
+      bt_in_xmm[2 * c->dst] = (bt_in_xmm[2 * c->dst] & ~m) | av;
+      bt_in_xmm[2 * c->src] = (bt_in_xmm[2 * c->src] & ~m) | xv;
+      bt_in_xmm[2 * c->tmp] = (bt_in_xmm[2 * c->tmp] & ~m) | yv;
+      uint64_t lo = bt_in_xmm[2 * c->dst], hi = bt_in_xmm[2 * c->dst + 1];
+      xv = bt_in_xmm[2 * c->src] & m, yv = bt_in_xmm[2 * c->tmp] & m, av = lo & m;
+      bt_call(c->fn);
+      uint64_t got = bt_out_xmm[2 * c->dst];
+      uint64_t want = w == 32 ? ref_fma32((uint32_t)xv, (uint32_t)yv, (uint32_t)av)
+                              : ref_fma64(xv, yv, av);
+      int nan = w == 32 ? isnan32((uint32_t)want) : isnan64(want);
+      if (nan) expect(i, c, "fma NaN", w == 32 ? isnan32((uint32_t)got) : isnan64(got), 1);
+      else expect(i, c, "fma low lane", got & m, want);
+      expect(i, c, "fma bits 63:w", got & ~m, lo & ~m);
+      expect(i, c, "fma high", bt_out_xmm[2 * c->dst + 1], hi);
+      clob_x = c->dst;
+      break;
+    }
     case K_ZERO: {
       bt_call(c->fn);
       expect(i, c, "zero low", bt_out_xmm[2 * c->dst], 0);
@@ -406,6 +485,7 @@ int main(int argc, char **argv) {
   for (int i = 0; i < BT_NCASES; i++) run_case(i, &bt_cases[i], iters);
   printf("%d cases, %d checks, %d failures", BT_NCASES, checks, failures);
   if (skipped) printf(" (%d lzcnt/tzcnt cases skipped: CPU lacks LZCNT or BMI1)", skipped);
+  if (skipped_fma) printf(" (%d fma cases skipped: CPU lacks FMA)", skipped_fma);
   printf("\n");
   return failures != 0;
 }

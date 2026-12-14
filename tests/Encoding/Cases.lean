@@ -245,8 +245,8 @@ def ripModifier : ConstExpr → Option SymModifier
 /-- Instructions with the memory operand `a` (`a` names a symbol), in every role a GOT or PLT
 reference takes: loads and stores of every width (with and without REX), ALU loads and stores,
 `test`, `lea`, `push` (but not a 64-bit `push` of a GOT slot, which `as` 2.41 and 2.46 relocate
-differently: unsupported), `pop`, indirect branches, `imul`, extensions, SSE, bit tests, ADX and
-BMI2. A PC-relative TLS reference (`@gottpoff`, `@tlsgd`, `@tlsld`) takes only its psABI forms,
+differently: unsupported), `pop`, indirect branches, `imul`, extensions, SSE, bit tests, ADX,
+BMI2 and FMA3. A PC-relative TLS reference (`@gottpoff`, `@tlsgd`, `@tlsld`) takes only its psABI forms,
 the only ones GNU `as` 2.46 accepts (`Encode.tlsForm`; the others are in `unencodable246`):
 `movq`/`addq sym@gottpoff(%rip), %r64` and `leaq sym@tlsgd(%rip), %rdi`. -/
 def memUses (a : AddrExpr) (aw : Width := .W64) : List Instr :=
@@ -283,7 +283,9 @@ def memUses (a : AddrExpr) (aw : Width := .W64) : List Instr :=
      ins .W64 (.cmpxchg (.mem a) (r .W64 .rcx)) (aw := aw) (lock := true),
      ins .W64 (.prefetch .t0 a) (aw := aw)] ++
     [sse (.movdqu (.avx (.xmm .mm1)) (.mem a)) (aw := aw), sse (.movIn .W64 (.xmm .mm9) (.mem a)) (aw := aw),
-     sse (.movOut .W32 (.mem a) (.xmm .mm2)) (aw := aw)] ++
+     sse (.movOut .W32 (.mem a) (.xmm .mm2)) (aw := aw),
+     sse (.vfmadd231sd (.xmm .mm1) (.xmm .mm10) (.mem a)) (aw := aw),
+     sse (.vfnmsub132ss (.xmm .mm12) (.xmm .mm3) (.mem a)) (aw := aw)] ++
     (if a.seg.isNone then [ins .W64 (.jmp (.mem a) true) (aw := aw), ins .W64 (.call (.mem a) true) (aw := aw)]
      else []) ++
     [ins .W64 (.adcx (r .W64 .r11) (.mem a)) (aw := aw), ins .W32 (.adox (r .W32 .rax) (.mem a)) (aw := aw),
@@ -616,6 +618,24 @@ def accepted (m : Mode) : G (List Case) := do
       ins w (.rorx d x (i64 v))) out
     out := add ((pairs .quick rs mems32).map fun (d, a) => ins w (.rorx d (.mem a) (i64 7)) (aw := .W32)) out
     out := add ((symImms .W8 ++ [symPlus 3]).map fun e => ins w (.rorx (.low .r10 w) (.reg (.low .rbx w)) e)) out
+  -- FMA3 scalar, the 24 forms: every xmm register in each position (every combination in
+  -- `large` mode); the eight combinations of a low (`%xmm0`–`%xmm7`) and a high (`%xmm8`–`%xmm15`)
+  -- register in the three positions (`VEX.R`, bit 3 of `VEX.vvvv`, `VEX.B`); and every memory
+  -- operand of `memSamples` at both address sizes, each with every register pair at least once.
+  let fmaOps : List (AvxReg .W128 → AvxReg .W128 → AvxRegOrMem .W128 → AvxOperation .W128) :=
+    [.vfmadd132ss, .vfmadd132sd, .vfmadd213ss, .vfmadd213sd, .vfmadd231ss, .vfmadd231sd,
+     .vfmsub132ss, .vfmsub132sd, .vfmsub213ss, .vfmsub213sd, .vfmsub231ss, .vfmsub231sd,
+     .vfnmadd132ss, .vfnmadd132sd, .vfnmadd213ss, .vfnmadd213sd, .vfnmadd231ss,
+     .vfnmadd231sd, .vfnmsub132ss, .vfnmsub132sd, .vfnmsub213ss, .vfnmsub213sd,
+     .vfnmsub231ss, .vfnmsub231sd]
+  let lohi : List (AvxReg .W128) := [.xmm .mm3, .xmm .mm11]
+  let classes := lohi.flatMap fun a => lohi.flatMap fun b => lohi.map fun c => (a, b, c)
+  for mk in fmaOps do
+    out := add ((pairs m xpairs xmms).map fun ((d, s2), s3) => sse (mk d s2 (.avx s3))) out
+    out := add (classes.map fun (d, s2, s3) => sse (mk d s2 (.avx s3))) out
+    out := add ((pairs .quick xpairs mems).map fun ((d, s2), a) => sse (mk d s2 (.mem a))) out
+    out := add ((pairs .quick xpairs mems32).map fun ((d, s2), a) =>
+      sse (mk d s2 (.mem a)) (aw := .W32)) out
   -- `%rip` at a 32-bit address size is `%eip`.
   for d in [16, -16, 2 ^ 31 - 1, -2 ^ 31] do
     out := add [ins .W32 (.mov (.reg (.low .rax .W32)) (.regOrMem (.mem
@@ -786,6 +806,8 @@ def unencodable : List (String × Instr) := [
     { base := some .rip, idx := none, disp := ripRel (.sym .tlsld "tls") }) (r64 .rcx))),
   ("@gottpoff in rorx", ins .W32 (.rorx (r32 .rax) (.mem
     { base := some .rip, idx := none, disp := ripRel (.sym .gottpoff "tls") }) (i64 1))),
+  ("@gottpoff in vfmadd231sd", sse (.vfmadd231sd (.xmm .mm0) (.xmm .mm1) (.mem (tlsRip .gottpoff)))),
+  ("@tlsld in vfnmsub213ss", sse (.vfnmsub213ss (.xmm .mm9) (.xmm .mm2) (.mem (tlsRip .tlsld 4)))),
   -- 2.41 rejects these too (TLS relocations in SSE instructions).
   ("@gottpoff in movdqu", sse (.movdqu (.avx (.xmm .mm1)) (.mem (tlsRip .gottpoff)))),
   ("@tlsld in movdqu", sse (.movdqu (.avx (.xmm .mm1)) (.mem (tlsRip .tlsld)))),
@@ -830,6 +852,7 @@ def unencodable246 : List (String × Instr) := [
   ("@tlsgd in addsd", sse (.addsd (.xmm .mm0) (.mem (tlsRip .tlsgd 8)))),
   ("@tlsgd in cvtsi2ss", sse (.cvtsi2ss .W64 (.xmm .mm2) (.mem (tlsRip .tlsgd)))),
   ("@tlsgd in rorx", ins .W64 (.rorx (r64 .rax) (.mem (tlsRip .tlsgd)) (i64 3))),
+  ("@tlsgd in vfmsub132sd", sse (.vfmsub132sd (.xmm .mm0) (.xmm .mm1) (.mem (tlsRip .tlsgd)))),
   ("@tlsgd in an indirect jmp", ins .W64 (.jmp (.mem (tlsRip .tlsgd)) false)),
   ("call to @tlsgd", ins .W64 (.call (.rel (ripRel (.sym .tlsgd "tls"))) false)),
   ("@tlsld into %rsi", ins .W64 (.lea (r64 .rsi) (tlsRip .tlsld))),
@@ -875,13 +898,20 @@ def featureGated : List (Feature × Instr) := [
   (.bmi2, ins .W32 (.rorx (r32 .rax) (.reg (r32 .rbx)) (i64 3))),
   (.bmi2, ins .W64 (.shlx (r64 .rax) (.reg (r64 .rbx)) (r64 .rcx))),
   (.bmi2, ins .W32 (.sarx (r32 .r8) (.mem (memR .rsp)) (r32 .r15))),
-  (.bmi2, ins .W64 (.shrx (r64 .rax) (.reg (r64 .r12)) (r64 .rcx)))
+  (.bmi2, ins .W64 (.shrx (r64 .rax) (.reg (r64 .r12)) (r64 .rcx))),
+  (.fma, sse (.vfmadd132ss (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm2)))),
+  (.fma, sse (.vfmsub213sd (.xmm .mm8) (.xmm .mm15) (.mem (memR .r13)))),
+  (.fma, sse (.vfnmadd231sd (.xmm .mm4) (.xmm .mm5) (.avx (.xmm .mm14)))),
+  (.fma, sse (.vfnmsub231ss (.xmm .mm7) (.xmm .mm6) (.mem (memR .rsp))))
 ]
 
 /-- Forms outside the supported set (GNU `as` accepts them). -/
 def unsupported : List (String × Instr) := [
   ("vmovdqu (AVX)", .avx .W64 .W256 (.vmovdqu (.avx (.ymm .mm0)) (.avx (.ymm .mm1)))),
   ("vzeroupper (AVX)", .avx .W64 .W128 .vzeroupper),
+  ("vfmadd231ss with xmm16 (EVEX, AVX-512)", sse (.vfmadd231ss (.xmm .mm16) (.xmm .mm1) (.avx (.xmm .mm2)))),
+  ("vfmsub132sd with xmm31 as src2 (EVEX, AVX-512)", sse (.vfmsub132sd (.xmm .mm0) (.xmm .mm31) (.avx (.xmm .mm2)))),
+  ("vfnmadd213ss with xmm17 as src3 (EVEX, AVX-512)", sse (.vfnmadd213ss (.xmm .mm0) (.xmm .mm1) (.avx (.xmm .mm17)))),
   ("vpaddd (AVX-512)", .avx .W64 .W512 (.vpaddd (.avx (.zmm .mm0)) (.avx (.zmm .mm1)) (.avx (.zmm .mm2)))),
   ("pshufb (SSSE3)", sse (.pshufb (.avx (.xmm .mm0)) (.avx (.xmm .mm1)))),
   ("pblendw (SSE4.1)", sse (.pblendw (.avx (.xmm .mm0)) (.avx (.xmm .mm1)) (i64 3))),

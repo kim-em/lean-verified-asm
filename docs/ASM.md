@@ -456,6 +456,29 @@ invalid. The comparisons write the status flags (ZF, PF, CF; OF, SF and AF clear
 `cvttss2si`/`cvttsd2si` a general-purpose register; the hardening scan and the peephole pass
 treat them so (`Hardening.writes`; the pass takes every SSE instruction as a stop).
 
+**Fused multiply-add (FMA3).** The 24 scalar forms `vfmadd`, `vfmsub`, `vfnmadd` and `vfnmsub`
+in the orders `132`, `213` and `231`, `ss` and `sd`, are Kraken's `AvxOperation.vfmadd231sd dst
+src2 src3` and so on (AT&T `vfmadd231sd src3, src2, dst`; `Instr.avx aw .W128 op`). `dst` and
+`src2` are `%xmm0`–`%xmm15`; `src3` is one of them or memory (`m32` for `ss`, `m64` for `sd`,
+any alignment, every addressing form at 64- and 32-bit address size, a `%fs:`/`%gs:` override,
+`sym(%rip)` and `sym@GOTPCREL(%rip)`, which stays `R_X86_64_GOTPCREL`). With Intel's operands
+`dst, src2, src3`, `132` computes `dst * src3 + src2`, `213` `src2 * dst + src3` and `231`
+`src2 * src3 + dst`; `fmsub` subtracts the addend, `fnmadd` negates the product and `fnmsub`
+does both, with a single rounding. Kraken's semantics are lean-x86-float's `F32.fma`/`F64.fma`
+in the default environment above (a NaN operand is returned quieted, with its own sign: the
+negations do not apply to it); the low 32 or 64 bits of `dst` get the result, bits up to 127
+are kept and bits 128 and up cleared (VEX). The encoder writes the three-byte VEX form
+`VEX.LIG.66.0F38.W0` (`ss`) or `W1` (`sd`), `L = 0`, `src2` in `VEX.vvvv`, exactly GNU `as`'s
+bytes (opcodes `99`/`A9`/`B9` for `vfmadd`, `9B`/`AB`/`BB` for `vfmsub`, `9D`/`AD`/`BD` for
+`vfnmadd`, `9F`/`AF`/`BF` for `vfnmsub`). They need the CPU feature `fma`
+(`--features=fma`; the CPU and the operating system must also support AVX, as every processor
+with FMA3 does); without it the checker refuses them (`featureDisabled`). Refused: a
+`%xmm16`–`%xmm31` operand (unsupported: `as` writes EVEX, AVX-512), `ymm`/`zmm` operands, and
+`@gottpoff`, `@tlsgd`, `@tlsld` (unencodable: `as` refuses TLS relocations in VEX
+instructions). The hardening scan and the peephole pass treat them as vector instructions
+(no general-purpose register or flag written; a stop for the pass). C's `fma`/`fmaf` is the
+`Builtin.fmaVerified` block (Builtins, `fma`).
+
 **Relocation modifiers.** A reference with an explicit relocation kind is Kraken's
 `ConstExpr.sym m sym` (`SymModifier`: `got` = `@GOTPCREL`, `plt` = `@PLT`, `tpoff`, `gottpoff`,
 `tlsgd`, `tlsld`, `dtpoff`), for example `call (.rel (.sym .plt "f" - after))` (`call f@PLT`)
@@ -1139,14 +1162,13 @@ memory-image conjunct of the precondition. Fragments compose with `Verified.seq`
 linked ones, `Linked.seq`, `Verified.thenLinked` and `Linked.thenVerified`.
 
 Blocks in this section: `Block.copy`/`Block.set`, `Jump.table`, `Const.loadFloat` and the
-constant pool, `Const.zero`, the builtins (`bswap`, `clz`, `ctz`, `trap`, `fabs`, `fneg`),
-`Select`, the dynamic area (`Frame.dynAlloc`, `Frame.alloca`, `Frame.mark`, `Frame.release`),
-the stack protector, the atomics and `Tls.address`. Not available yet: `fmin`, `fmax` and the
-unsigned integer/floating-point
-conversions, which need scalar SSE instructions Kraken lacks (`STATUS.md`, milestone 6). When
-floating-point arithmetic blocks arrive, their theorems assume the default environment (round
-to nearest even, exceptions masked, no DAZ or FTZ), as Kraken has no MXCSR state; `fabs`,
-`fneg` and the loads are bit operations, which MXCSR does not affect.
+constant pool, `Const.zero`, the builtins (`bswap`, `clz`, `ctz`, `trap`, `fabs`, `fneg`,
+`fma`), `Select`, the dynamic area (`Frame.dynAlloc`, `Frame.alloca`, `Frame.mark`,
+`Frame.release`), the stack protector, the atomics and `Tls.address`. Not available yet:
+`fmin`, `fmax` and the unsigned integer/floating-point conversions (`STATUS.md`, milestone 6).
+The floating-point arithmetic theorems (`fma`) assume the default environment (round to
+nearest even, exceptions masked, no DAZ or FTZ), as Kraken has no MXCSR state; `fabs`, `fneg`
+and the loads are bit operations, which MXCSR does not affect.
 
 ### Builtins
 
@@ -1286,6 +1308,38 @@ unary `-` do (GCC compiles them to the same `andps`/`xorps`). The constructors r
 The harness (`tests/builtins/run.sh`) compares both against C on edge patterns (zeros,
 infinities, quiet and signalling NaNs of both signs, subnormals, extremes) and random ones,
 including the upper half of `%xmm{dst}` and every other register and the flags.
+
+### `fma`
+
+`import X86Asm.Builtin.Fma`. C's `fma(x, y, z)` and `fmaf`, `x * y + z` rounded once, on the
+`float` (`.f32`) or `double` (`.f64`) low lanes of three registers:
+
+```lean
+Builtin.fmaVerified (fw : FloatWidth) (acc x y : LegacyXmm) : Verified Unit
+```
+
+It is the single instruction `vfmadd231ss`/`vfmadd231sd %xmm{y}, %xmm{x}, %xmm{acc}`: the
+addend `z` is in `%xmm{acc}`, which gets the result. The three registers may coincide (both
+sources are read before the write), so there is no `Except` constructor. It needs the CPU
+feature `fma` (`--features=fma`), which the instruction checker asks for.
+
+**Contract** (`fma_spec`), for both widths and every choice of registers: `%zmm{acc}` becomes
+`fmaValue fw acc x y`, where
+
+* the low lane is `fw.fmaLane x y acc` of the old lanes (`fmaValue_lane`), which is
+  lean-x86-float's `F32.fma`/`F64.fma` (`fmaLane_eq_f32`, `fmaLane_eq_f64`): one rounding to
+  nearest-even, NaN operands propagated quieted as the SDM says;
+* bits 127:32 (`f32`) or 127:64 (`f64`) of `%xmm{acc}` are kept, and bits 511:128 are cleared
+  (`fmaValue_hi`; a VEX encoding, unlike the legacy SSE `fabs`/`fneg`);
+* memory is unchanged, and so is everything outside `{ vecs := [acc] }`: the flags, DF and the
+  segment bases included.
+
+As for every SSE operation in Kraken, MXCSR is assumed at its default and the exception flags
+are not modelled. The harness (`tests/builtins/run.sh`) compares it against C's `fma`/`fmaf`
+(libm) on edge patterns, on random bit patterns and on cancelling inputs (`z = -(x * y)`
+rounded, so the result is the product's rounding error), with aliased registers, checking bits
+127:w of `%xmm{acc}` and every other register and the flags; a NaN result need only be a NaN
+there, since the NaN libm returns may differ in payload.
 
 ### `Const.zero`
 
@@ -2147,6 +2201,7 @@ An instruction is an object whose `op` is the Kraken constructor's name. A regul
 | `movq vmovq` | `dst`, `src` (vector registers) |
 | `addss addsd subss subsd mulss mulsd divss divsd sqrtss sqrtsd minss minsd maxss maxsd cvtss2sd cvtsd2ss` | `dst` (xmm register), `src` (xmm register or memory) |
 | `ucomiss ucomisd comiss comisd` | `a` (xmm register), `b` (xmm register or memory): the flags from comparing `a` with `b` |
+| `vfmadd132ss` … `vfnmsub231sd` (the 24 FMA3 scalar forms) | `dst`, `src2` (xmm registers), `src3` (xmm register or memory), in Intel order |
 | `cvtsi2ss cvtsi2sd` / `cvttss2si cvttsd2si` | `srcSize`, `dst` (xmm register), `src` (reg/mem) / `dstSize`, `dst` (register), `src` (xmm register or memory) |
 | `vpaddd vpshufb vpermi2q vpermi2d` / `vpternlogd` / `vshufps vinserti64x4` | `dst`, `src1`, `src2` / `dst`, `src2`, `src3`, `imm` / `dst`, `src1`, `src2`, `imm` |
 | `vzeroupper` | none |
@@ -2372,7 +2427,8 @@ reads a JSON program, checks it for the target the options describe (`check`), a
 GNU `as` source (`print`), or with `--emit=obj` an ELF relocatable object (`encodeObject`,
 recording the working directory as `DW_AT_comp_dir`, as `as` does; see "Direct ELF output").
 Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`), `cx16`, `adx` (`adcx`,
-`adox`) and `bmi2` (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`). `--peephole`
+`adox`), `bmi2` (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`) and `fma` (the FMA3 scalar forms,
+`vfmadd231sd` and the like; see "Fused multiply-add"). `--peephole`
 runs the peephole pass ("The peephole pass") on the checked program, before either output;
 `--emit=asm` is the default. Under `--stack-protector` a `ret` without
 the canary check is a checker error (exit 4).
@@ -2823,7 +2879,7 @@ operand width, all with 64-bit address size and without `lock`); a `jcc` or dire
 label of the chunk; or a **stop**: everything else (`call`, `ret`, indirect jumps, jumps out of
 the chunk, every memory access, every instruction that reads `%rip`, a label or `.`, and every
 instruction the pass does not model, such as the ADX and BMI2 forms (`adcx` and `adox` read
-CF and OF), and data). A recognised instruction is checked against
+CF and OF) and the vector ones (SSE, FMA3), and data). A recognised instruction is checked against
 the instruction it stands for (`recognise_sound`).
 
 **The status flags at calls and returns** (`Config.abiFlags`, the default and `--peephole`).

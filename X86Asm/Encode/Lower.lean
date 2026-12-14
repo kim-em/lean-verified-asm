@@ -245,14 +245,26 @@ def lowerOp (aw : Width) (w : Width) (op : Operation w) :
   | .prefetch h a => return mk (.prefetch h) [.mem (← lowerMem aw a)] (size := .W64)
   | .mfence => return mk .mfence [] (size := .W64)
 
-/-- Lower a legacy SSE operation (the AVX, AVX-512, SHA, SSSE3 and SSE4.1 ones are
-unsupported). -/
+/-- Lower a legacy SSE operation or an FMA3 scalar one (the other AVX ones, AVX-512, SHA, SSSE3
+and SSE4.1 are unsupported). -/
 def lowerAvxOp (aw : Width) (w : AvxWidth) (op : AvxOperation w) :
     Except EncodeError (NormInstr Value) := do
   let mk (m : Mnem) (args : List (Arg Value)) (size := Width.W64) : NormInstr Value :=
     { mnem := m, size, addr := aw, args }
   let unsup (what : String) : Except EncodeError (NormInstr Value) := throw (.unsupported what)
   let rm {w} (x : AvxRegOrMem w) := lowerAvxRm aw x
+  -- `%xmm16`–`%xmm31` take the EVEX (AVX-512) encoding, which GNU `as` writes and the encoder
+  -- does not have.
+  let fx (r : AvxReg .W128) : Except EncodeError (Arg Value) :=
+    match r with
+    | .xmm x => if x.num < 16 then .ok (.xmm x.num)
+      else .error (.unsupported s!"%x{x} in an FMA instruction (EVEX, AVX-512)")
+  let fma (o : FmaOp) (ord : FmaOrder) (sd : Bool) (d s2 : AvxReg .W128) (s3 : AvxRegOrMem .W128) :
+      Except EncodeError (NormInstr Value) := do
+    let s3 ← match s3 with
+      | .avx r => fx r
+      | .mem a => .mem <$> lowerMem aw a
+    return mk (.fma o ord sd) [← fx d, ← fx s2, s3]
   match op with
   | .movups d x => return mk (.sseMov .movups) [← rm d, ← rm x]
   | .movaps d x => return mk (.sseMov .movaps) [← rm d, ← rm x]
@@ -304,12 +316,30 @@ def lowerAvxOp (aw : Width) (w : AvxWidth) (op : AvxOperation w) :
   | .movIn n d x => return mk .movdIn [← lowerXmm d, ← lowerRm aw x] (size := n)
   | .movOut n d x => return mk .movdOut [← lowerRm aw d, ← lowerXmm x] (size := n)
   | .movq d x => return mk .movqXX [← lowerXmm d, ← lowerXmm x]
-  | .vfmadd132ss .. | .vfmadd132sd .. | .vfmadd213ss .. | .vfmadd213sd ..
-  | .vfmadd231ss .. | .vfmadd231sd .. | .vfmsub132ss .. | .vfmsub132sd ..
-  | .vfmsub213ss .. | .vfmsub213sd .. | .vfmsub231ss .. | .vfmsub231sd ..
-  | .vfnmadd132ss .. | .vfnmadd132sd .. | .vfnmadd213ss .. | .vfnmadd213sd ..
-  | .vfnmadd231ss .. | .vfnmadd231sd .. | .vfnmsub132ss .. | .vfnmsub132sd ..
-  | .vfnmsub213ss .. | .vfnmsub213sd .. | .vfnmsub231ss .. | .vfnmsub231sd .. => unsup "FMA"
+  | .vfmadd132ss d s2 s3 => fma .fmadd .o132 false d s2 s3
+  | .vfmadd132sd d s2 s3 => fma .fmadd .o132 true d s2 s3
+  | .vfmadd213ss d s2 s3 => fma .fmadd .o213 false d s2 s3
+  | .vfmadd213sd d s2 s3 => fma .fmadd .o213 true d s2 s3
+  | .vfmadd231ss d s2 s3 => fma .fmadd .o231 false d s2 s3
+  | .vfmadd231sd d s2 s3 => fma .fmadd .o231 true d s2 s3
+  | .vfmsub132ss d s2 s3 => fma .fmsub .o132 false d s2 s3
+  | .vfmsub132sd d s2 s3 => fma .fmsub .o132 true d s2 s3
+  | .vfmsub213ss d s2 s3 => fma .fmsub .o213 false d s2 s3
+  | .vfmsub213sd d s2 s3 => fma .fmsub .o213 true d s2 s3
+  | .vfmsub231ss d s2 s3 => fma .fmsub .o231 false d s2 s3
+  | .vfmsub231sd d s2 s3 => fma .fmsub .o231 true d s2 s3
+  | .vfnmadd132ss d s2 s3 => fma .fnmadd .o132 false d s2 s3
+  | .vfnmadd132sd d s2 s3 => fma .fnmadd .o132 true d s2 s3
+  | .vfnmadd213ss d s2 s3 => fma .fnmadd .o213 false d s2 s3
+  | .vfnmadd213sd d s2 s3 => fma .fnmadd .o213 true d s2 s3
+  | .vfnmadd231ss d s2 s3 => fma .fnmadd .o231 false d s2 s3
+  | .vfnmadd231sd d s2 s3 => fma .fnmadd .o231 true d s2 s3
+  | .vfnmsub132ss d s2 s3 => fma .fnmsub .o132 false d s2 s3
+  | .vfnmsub132sd d s2 s3 => fma .fnmsub .o132 true d s2 s3
+  | .vfnmsub213ss d s2 s3 => fma .fnmsub .o213 false d s2 s3
+  | .vfnmsub213sd d s2 s3 => fma .fnmsub .o213 true d s2 s3
+  | .vfnmsub231ss d s2 s3 => fma .fnmsub .o231 false d s2 s3
+  | .vfnmsub231sd d s2 s3 => fma .fnmsub .o231 true d s2 s3
   | .pshufb .. => unsup "pshufb (SSSE3)"
   | .palignr .. => unsup "palignr (SSSE3)"
   | .pblendw .. => unsup "pblendw (SSE4.1)"
@@ -331,9 +361,9 @@ def lower : Instr → Except EncodeError (NormInstr Value)
     modifierCheck n
     return n
   | .avx aw w op => do
-    -- Legacy SSE instructions take only 128-bit registers.
+    -- Legacy SSE and FMA3 scalar instructions take only 128-bit registers.
     let n ← lowerAvxOp aw w op
-    if w ≠ .W128 then throw (.invalidRegister s!"{w} operands in a legacy SSE instruction")
+    if w ≠ .W128 then throw (.invalidRegister s!"{w} operands in a legacy SSE or FMA instruction")
     let n := normAddr n
     modifierCheck n
     return n

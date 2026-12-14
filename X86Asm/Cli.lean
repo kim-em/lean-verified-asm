@@ -44,7 +44,7 @@ structure Options where
 def usage : String :=
   "usage: lean-verified-asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...]\n" ++
   "                   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]\n" ++
-  "features: popcnt, lzcnt (abm), bmi1, cx16, adx, bmi2"
+  "features: popcnt, lzcnt (abm), bmi1, cx16, adx, bmi2, fma"
 
 /-- Accumulator for `parse`. -/
 private structure Acc where

@@ -8,7 +8,7 @@
 # ITERS random inputs (bswap/clz/ctz against GCC's builtins and the defined result at zero,
 # Select against C ternaries for every condition code, fabs/fneg against C's fabs and negation
 # on float and double bit patterns, Const.zero, preserved registers and flags, trap raising
-# SIGILL).
+# SIGILL, fma against C's fma/fmaf).
 #
 # Usage: tests/builtins/run.sh [COUNT] [ITERS] [SEED...]   (default: 200 cases, 32, seed 1)
 set -euo pipefail

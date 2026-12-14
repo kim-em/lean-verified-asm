@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import X86Asm.Builtin.Spec
 import ElfOut
 import X86Asm.Builtin.Float
+import X86Asm.Builtin.Fma
 import X86Asm.Const.Zero
 import X86Asm.Select.Spec
 import X86Asm.Program.Check
@@ -29,11 +30,13 @@ Cases (directed ones first, then COUNT random ones):
 * `fabs`/`fneg` (`Builtin.fabs`, `Builtin.fneg`) for `float` and `double`, with random
   destination, vector scratch (`≠` the destination) and general-purpose scratch registers, and
   `Const.zero` (`xorps`) for random registers;
+* `fma` (`Builtin.fmaVerified`) for `float` and `double`, with random accumulator and source
+  registers (aliasing now and then);
 * `trap`.
 
 The program is built in the program layer (`Program x86_64`), checked with `Program.check`, the
-code-model checker (non-PIC, PIE and PIC) and the instruction checker with the `lzcnt` and
-`bmi1` features, and printed with `Program.print`; any error aborts the generator.
+code-model checker (non-PIC, PIE and PIC) and the instruction checker with the `lzcnt`,
+`bmi1` and `fma` features, and printed with `Program.print`; any error aborts the generator.
 -/
 
 open X86Asm
@@ -87,12 +90,12 @@ def legacy (r : RegMm) : Feasibility.ConstPool.LegacyXmm :=
   if h : Feasibility.ConstPool.isLegacyXmm r = true then ⟨r, h⟩ else ⟨.mm0, rfl⟩
 
 inductive Kind where
-  | bswap | clz | ctz | selGpr | selXmm | trap | fabs | fneg | zero
+  | bswap | clz | ctz | selGpr | selXmm | trap | fabs | fneg | zero | fma
   deriving Inhabited, BEq
 
 def Kind.code : Kind → Nat
   | .bswap => 0 | .clz => 1 | .ctz => 2 | .selGpr => 3 | .selXmm => 4 | .trap => 5
-  | .fabs => 6 | .fneg => 7 | .zero => 8
+  | .fabs => 6 | .fneg => 7 | .zero => 8 | .fma => 9
 
 structure Case where
   kind : Kind
@@ -130,8 +133,10 @@ def Case.fragment (c : Case) (i : Nat) : Fragment :=
   | .fneg => throwE ((Builtin.fneg (fw c) (legacy xmms[c.dst]!) (r c.tmp)
       (legacy xmms[c.src]!)).map (·.toFragment))
   | .zero => (Const.zero (legacy xmms[c.dst]!)).toFragment
+  | .fma => (Builtin.fmaVerified (fw c) (legacy xmms[c.dst]!) (legacy xmms[c.src]!)
+      (legacy xmms[c.tmp]!)).toFragment
 where
-  /-- `fabs`/`fneg` cases use `w` for the precision: `w32` is `float`, else `double`. -/
+  /-- `fabs`/`fneg`/`fma` cases use `w` for the precision: `w32` is `float`, else `double`. -/
   fw (c : Case) : Builtin.FloatWidth := if c.w == .w32 then .f32 else .f64
 
 def widths : List OpWidth := OpWidth.all
@@ -153,6 +158,13 @@ def genCase : Rand Case := do
     while x == d do x ← below 16
     return { kind, w := if (← below 2) == 0 then .w32 else .w64, dst := d, src := x, tmp := dst }
   else if k < 23 then return { kind := .zero, dst := ← below 16 }
+  else if k < 30 then
+    -- fma: `dst` the accumulator, `src` and `tmp` the factors (xmm indices).
+    let d ← below 16
+    let x ← if (← below 6) == 0 then pure d else below 16
+    let y ← if (← below 6) == 0 then pure x else below 16
+    return { kind := .fma, w := if (← below 2) == 0 then .w32 else .w64, dst := d, src := x,
+             tmp := y }
   else if k < 50 then
     let kind := if k < 31 then Kind.clz else .ctz
     let feature := (← below 2) == 0
@@ -197,6 +209,11 @@ def directed : List Case := Id.run do
         { kind, w, dst := 15, src := 8, tmp := r15 }, { kind, w, dst := 7, src := 15, tmp := di }]
   cs := cs ++ [{ kind := .zero, dst := 0 }, { kind := .zero, dst := 9 },
     { kind := .zero, dst := 15 }]
+  for w in [OpWidth.w32, .w64] do
+    cs := cs ++ [{ kind := .fma, w, dst := 0, src := 1, tmp := 2 },
+      { kind := .fma, w, dst := 15, src := 8, tmp := 9 },
+      { kind := .fma, w, dst := 3, src := 3, tmp := 12 },
+      { kind := .fma, w, dst := 7, src := 14, tmp := 14 }]
   cs := cs ++ [{ kind := .trap }]
   return cs
 
@@ -228,7 +245,7 @@ def checkAll (p : Program x86_64) : List String := Id.run do
   for s in p.sections do
     for it in s.items do
       if let .kraken (.instr i) := it then
-        if let .error e := checkInstr [.lzcnt, .bmi1] i then
+        if let .error e := checkInstr [.lzcnt, .bmi1, .fma] i then
           errs := errs ++ [s!"{Kraken.X64.ATT.instr i}: {e}"]
   return errs
 
@@ -258,7 +275,7 @@ def main (args : List String) : IO UInt32 := do
     hdr := hdr ++ c.row i ++ "\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
-  ElfOut.writeProgram (out ++ "/builtins") (← peepholeChecked { features := [.lzcnt, .bmi1] } p)
+  ElfOut.writeProgram (out ++ "/builtins") (← peepholeChecked { features := [.lzcnt, .bmi1, .fma] } p)
   IO.FS.writeFile (out ++ "/builtins_cases.h") hdr
   return 0
 

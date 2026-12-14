@@ -4,13 +4,14 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Builtin.Spec
 import X86Asm.Builtin.Float
+import X86Asm.Builtin.Fma
 import X86Asm.Const.Zero
 import X86Asm.Select.Spec
 import X86Asm.Check
 import X86Asm.Program.Print
 
 /-!
-# Unit tests of the builtins, `fabs`/`fneg`, `Const.zero` and Select
+# Unit tests of the builtins, `fabs`/`fneg`, `fma`, `Const.zero` and Select
 
 The printed instructions, the instruction checker's verdicts (feature gating of `lzcnt` and
 `tzcnt`), the checked constructors, and runs of the blocks in Kraken's executable semantics
@@ -195,6 +196,30 @@ def run_ : StateT (Array String) IO Unit := do
       out (Builtin.fnegProg fw .mm0 .rax .mm1) == some (hiGarbage + mid + negBits)
     check s!"zero {repr fw} {bits}" <|
       out (Const.zeroProg .mm0) == some (hiGarbage / 2 ^ 128 * 2 ^ 128)
+  -- fma: printing, the `fma` feature, and runs (1.5 * 2 + 0.25 = 3.25; 2^-30 rounding).
+  check "print fma f32" <| text (Builtin.fmaProg .f32 .mm0 .mm1 .mm2) ==
+    "\tvfmadd231ss %xmm2, %xmm1, %xmm0\n"
+  check "print fma f64" <| text (Builtin.fmaProg .f64 .mm15 .mm8 .mm8) ==
+    "\tvfmadd231sd %xmm8, %xmm8, %xmm15\n"
+  for fw in Builtin.FloatWidth.all do
+    check s!"check fma {repr fw}" <|
+      (verdicts [.fma] (Builtin.fmaProg fw .mm0 .mm9 .mm15)).all (· == "ok") &&
+      !(verdicts [] (Builtin.fmaProg fw .mm0 .mm9 .mm15)).all (· == "ok")
+  let fmas : List (Builtin.FloatWidth × Nat × Nat × Nat × Nat) :=
+    [(.f32, 0x3fc00000, 0x40000000, 0x3e800000, 0x40500000),
+     (.f64, 0x3ff8000000000000, 0x4000000000000000, 0x3fd0000000000000, 0x400a000000000000),
+     -- (1 + 2^-30)^2 - (1 + 2^-29) = 2^-60: exact only with a single rounding.
+     (.f64, 0x3ff0000000400000, 0x3ff0000000400000, 0xbff0000000800000, 0x3c30000000000000),
+     (.f32, 0x7fc00000, 0x3f800000, 0x3f800000, 0x7fc00000)]
+  for (fw, a, b, c, r) in fmas do
+    let n := match fw with | .f32 => 32 | .f64 => 64
+    let mid : Nat := (0x55aa55aa55aa55aa55aa55aa * 2 ^ n) % 2 ^ 128
+    let s : MachineData := { (start []) with
+      zmms := ({} : RegZmms).set512 .mm0 (.ofNat 512 (hiGarbage + mid + c))
+        |>.set512 .mm1 (.ofNat 512 (hiGarbage + a)) |>.set512 .mm2 (.ofNat 512 (2 ^ 300 + b)) }
+    check s!"fma {repr fw} {a} {b} {c}" <|
+      (run (Builtin.fmaProg fw .mm0 .mm1 .mm2) s).map (·.zmms.get512 .mm0 |>.toNat) ==
+        some (mid + r)
   -- trap: Kraken stops with #UD.
   let e := Builtin.trapProg.fakeLayout
   check "trap #UD" <| match e.eval { data := {}, pc := e.startAddr } (fun _ => false) with
