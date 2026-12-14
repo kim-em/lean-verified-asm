@@ -12,6 +12,9 @@ public import VerifiedAsm.Program.CodeModel
 public import VerifiedAsm.Program.LandingPads
 public import VerifiedAsm.Diagnostics
 public import VerifiedAsm.Elf.Bytes
+public import VerifiedAsm.Elf.Format
+public import VerifiedAsm.Elf.Dwarf
+public import VerifiedAsm.Elf.Object
 public import VerifiedAsm.Json.Basic
 public import VerifiedAsm.Call.Types
 public import VerifiedAsm.Layout
@@ -24,8 +27,10 @@ What every target architecture shares: assembly programs over an `Arch` (section
 symbols), their printer and structural checker, and the checker's diagnostics; what the
 code-model rules know of a symbol (`SymInfo`) and the landing-pad check, over an
 architecture's landing-pad instruction; the addresses of a fragment's layout inside a larger
-program; stack slots and their placement; the byte and
-LEB128 encoders of the object writer; the JSON helpers of the program format; and the C types
+program; stack slots and their placement; the object writer's
+machine-independent half (bytes and LEB128, the ELF64 format, the line information and
+`.eh_frame` under a machine's CFI convention, and the symbol, string and section tables around
+an architecture's assembled sections); the JSON helpers of the program format; and the C types
 the calling conventions classify. Nothing here depends on an instruction set: the layering
 check (`scripts/check-layering.sh`) refuses an import of `X86Asm` or of Kraken's x86-64 or
 AArch64 instances. The x86-64 instance is the library `X86Asm`.

@@ -82,8 +82,8 @@ def asEhFrame : List UInt8 := unhex <|
   "00410a0e08410b001400000034000000000000000100000000860283030000001400000000000000017a5200" ++
   "017810011b0c070890010000140000001c0000000000000001000000000a000000000000"
 
-#guard (ehFrame fdes).map (·.data.toList) == some asEhFrame
-#guard ((ehFrame fdes).map fun s => s.relocs.toList.map (·.offset)) == some [0x24, 0x50, 0x68, 0x98]
+#guard (ehFrame cfi fdes).map (·.data.toList) == some asEhFrame
+#guard ((ehFrame cfi fdes).map fun s => s.relocs.toList.map (·.offset)) == some [0x24, 0x50, 0x68, 0x98]
 
 /-! ## Line program steps -/
 
@@ -490,7 +490,7 @@ def cfiAlign0 : X86Asm.Program where
 
 -- `/root.c` has no directory entry (an empty one would end the table): as in `as`, the
 -- directory table is empty and the file is `/root.c` in directory 0.
-#guard ((debugLine ["/root.c"] []).data.toList.drop 27).take 12 ==
+#guard ((debugLine debugRelocs ["/root.c"] []).data.toList.drop 27).take 12 ==
   [0] ++ "/root.c".toUTF8.toList ++ [0, 0, 0, 0]
 -- Code padding is linear in its length (64 KiB here).
 #guard (codePad 1 16).length == 65535 && (codePad 1 16).take 3 == [0x90, 0x66, 0x90]

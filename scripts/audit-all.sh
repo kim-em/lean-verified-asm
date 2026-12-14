@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Everything audited below, built here, so the script needs no earlier build step: the CLI
 # (for Main), the tools, the test libraries and every harness executable.
-lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ProgramTests ToyArch \
+lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ProgramTests ToyArch toy-elf \
   LinkTests ChainTests JumpTests JsonTests ElfTests ElfOut ElfOutChecked CallTests \
   BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests \
   data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen \
@@ -29,7 +29,7 @@ mapfile -d '' enc < <(cd tests && find Encoding -name '*.lean' -print0 | sort -z
 lake exe audit --theorems-only "${enc[@]}"
 lake exe audit ModuleUse
 lake exe audit ProgramTests
-lake exe audit ToyArch
+lake exe audit ToyArch ToyElf
 lake exe audit LinkSample LinkTests ChainTests LinkOracle
 lake exe audit PicHarness
 lake exe audit DataOracle

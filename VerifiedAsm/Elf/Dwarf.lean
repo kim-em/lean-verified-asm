@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import X86Asm.Elf.Format
+public import VerifiedAsm.Elf.Format
 public import VerifiedAsm.Program.Basic
 
 /-!
@@ -12,22 +12,28 @@ public import VerifiedAsm.Program.Basic
 
 The sections `as` derives from a program's CFI directives and `.loc` lines, written from the
 DWARF specification (DWARF 3 for the line table and the compilation unit, DWARF 4 §6.4 for
-call frame information) and the x86-64 psABI (*Unwind Table*, `.eh_frame`):
+call frame information) and the `.eh_frame` format of the Linux Standard Base (*Exception
+Frames*), for any machine with 64-bit addresses. What depends on the machine is a parameter:
+its relocation types (`DebugRelocs`) and its CFI convention (`CfiConvention`, from its psABI;
+for x86-64, `X86Asm.Elf.cfi`):
 
-* **`.eh_frame`**: CIEs (version 1, augmentation `"zR"`, code alignment 1, data alignment
-  `-8`, return address column 16 (`%rip`), FDE addresses `DW_EH_PE_pcrel | DW_EH_PE_sdata4`
-  (`0x1b`), initial instructions `DW_CFA_def_cfa %rsp, 8` and `DW_CFA_offset %rip, cfa-8`:
-  the state just after a `call`, then any directives moved from a procedure's start, as `as`
-  does: `chooseCie`), and one FDE per `.cfi_startproc`/`.cfi_endproc` pair, in program
-  order, each after the CIE it uses if that is new. Each FDE's instructions are the
-  directives in order, each preceded by the smallest `DW_CFA_advance_loc*` from the previous
-  one's address (`cfaOps`). Each CIE and FDE is padded with `DW_CFA_nop` to a multiple of 4
-  bytes, the last FDE to the end of an 8-byte unit (as `as` does). A FDE's initial location is an
-  `R_X86_64_PC32` relocation against its section.
-* **`.debug_line`** (version 3): the directory and file tables from `Program.files` (a name is
-  split at its last `/` into a directory and a file name, unless that `/` is its first
-  character: `splitPath`), and one sequence per code section with line rows (`lineProgram`):
-  `DW_LNE_set_address` (an `R_X86_64_64` relocation), the rows (the opcodes `as` chooses,
+* **`.eh_frame`**: CIEs (version 1, augmentation `"zR"`, the convention's code and data
+  alignment factors and return address column, FDE addresses `DW_EH_PE_pcrel |
+  DW_EH_PE_sdata4` (`0x1b`), the convention's initial instructions (the state on entry to a
+  procedure; for x86-64 `DW_CFA_def_cfa %rsp, 8` and `DW_CFA_offset %rip, cfa-8`, the state
+  just after a `call`), then any directives moved from a procedure's start, as `as` does:
+  `chooseCie`), and one FDE per `.cfi_startproc`/`.cfi_endproc` pair, in program order, each
+  after the CIE it uses if that is new. Each FDE's instructions are the directives in order,
+  each preceded by the smallest `DW_CFA_advance_loc*` from the previous one's address
+  (`cfaOps`, factored by the code alignment). Each CIE and FDE is padded with `DW_CFA_nop` to a
+  multiple of 4 bytes, the last FDE to the end of an 8-byte unit (as `as` does). A FDE's
+  initial location is a 32-bit PC-relative relocation (`R_X86_64_PC32`, `R_AARCH64_PREL32`)
+  against its section.
+* **`.debug_line`** (version 3, minimum instruction length 1): the directory and file tables
+  from `Program.files` (a name is split at its last `/` into a directory and a file name,
+  unless that `/` is its first character: `splitPath`), and one sequence per code section with
+  line rows (`lineProgram`): `DW_LNE_set_address` (a 64-bit absolute relocation,
+  `R_X86_64_64`, `R_AARCH64_ABS64`), the rows (the opcodes `as` chooses for x86-64,
   `advanceRow`; `line_base` `-5`, `line_range` 14, `opcode_base` 13), then an advance to the
   end of the section and `DW_LNE_end_sequence`.
 * **`.debug_info`, `.debug_abbrev`, `.debug_aranges`, `.debug_str`, `.debug_ranges`**: a single
@@ -36,12 +42,13 @@ call frame information) and the x86-64 psABI (*Unwind Table*, `.eh_frame`):
   `DW_AT_ranges` and a `.debug_ranges` list for several), `DW_AT_name` (the first file),
   `DW_AT_comp_dir` (when given), `DW_AT_producer` and `DW_AT_language`
   (`DW_LANG_Mips_Assembler`, as for assembler source), and the matching address range table.
+  Section offsets are 32-bit absolute relocations (`R_X86_64_32`, `R_AARCH64_ABS32`), addresses
+  64-bit ones.
 -/
 
 @[expose] public section
-open VerifiedAsm VerifiedAsm.Elf
 
-namespace X86Asm.Elf
+namespace VerifiedAsm.Elf
 
 /-- A section built here: its contents and relocations. -/
 structure DebugSection where
@@ -54,23 +61,45 @@ structure DebugSection where
   relocs : Array Reloc := #[]
   deriving Inhabited
 
+/-- The relocation types of the machine that the debug sections use (its processor supplement's
+numbers). -/
+structure DebugRelocs where
+  /-- A 32-bit absolute value: offsets into other debug sections (`R_X86_64_32`). -/
+  abs32 : Nat
+  /-- A 64-bit absolute value: addresses (`R_X86_64_64`). -/
+  abs64 : Nat
+  deriving Repr, Inhabited
+
 /-! ## Call frame information -/
 
-/-- The data alignment factor of x86-64 CFI: saved registers are at multiples of 8 below
-the CFA. -/
-def dataAlign : Int := -8
+/-- What the call frame information of a machine fixes (its psABI): DWARF register numbers are
+the directives' own. -/
+structure CfiConvention where
+  /-- The code alignment factor: advances are in multiples of it (1 on x86-64, 4 on AArch64). -/
+  codeAlign : Nat
+  /-- The data alignment factor: factored offsets are in multiples of it (`-8` on x86-64 and
+  AArch64: saved registers are at multiples of 8 below the CFA). -/
+  dataAlign : Int
+  /-- The return address column (16, `%rip`, on x86-64; 30, `x30`, on AArch64). Below 128. -/
+  raColumn : Nat
+  /-- The CIE's initial instructions: the rule set on entry to a procedure. -/
+  initial : List CfiDirective
+  /-- The relocation type of a FDE's initial location, 32-bit PC-relative
+  (`DW_EH_PE_pcrel | DW_EH_PE_sdata4`). -/
+  pcrel32 : Nat
+  deriving Inhabited
 
 /-- The `DW_CFA_*` encoding of a CFI directive (`startproc`/`endproc` delimit FDEs and have
-none). Offsets are factored by `dataAlign`; a factored register offset or CFA offset that is
-negative takes the `_sf` form. -/
-def cfaOp : CfiDirective → List UInt8
+none). Offsets are factored by the convention's data alignment factor; a factored register
+offset or CFA offset that is negative takes the `_sf` form. -/
+def cfaOp (cc : CfiConvention) : CfiDirective → List UInt8
   | .startproc | .endproc => []
   | .defCfa r o =>
-    if o ≥ 0 then 0x0c :: uleb r ++ uleb o.toNat else 0x12 :: uleb r ++ sleb (o / dataAlign)
+    if o ≥ 0 then 0x0c :: uleb r ++ uleb o.toNat else 0x12 :: uleb r ++ sleb (o / cc.dataAlign)
   | .defCfaRegister r => 0x0d :: uleb r
-  | .defCfaOffset o => if o ≥ 0 then 0x0e :: uleb o.toNat else 0x13 :: sleb (o / dataAlign)
+  | .defCfaOffset o => if o ≥ 0 then 0x0e :: uleb o.toNat else 0x13 :: sleb (o / cc.dataAlign)
   | .offset r o =>
-    let f := o / dataAlign
+    let f := o / cc.dataAlign
     if f ≥ 0 then
       if r < 64 then (0x80 + r).toUInt8 :: uleb f.toNat else 0x05 :: uleb r ++ uleb f.toNat
     else 0x11 :: uleb r ++ sleb f
@@ -78,7 +107,7 @@ def cfaOp : CfiDirective → List UInt8
   | .rememberState => [0x0a]
   | .restoreState => [0x0b]
 
-/-- The smallest `DW_CFA_advance_loc*` by `d` bytes (code alignment 1); nothing for 0. -/
+/-- The smallest `DW_CFA_advance_loc*` by `d` units of the code alignment factor; nothing for 0. -/
 def advanceLoc (d : Nat) : List UInt8 :=
   if d = 0 then []
   else if d < 64 then [(0x40 + d).toUInt8]
@@ -87,10 +116,10 @@ def advanceLoc (d : Nat) : List UInt8 :=
   else 0x04 :: le 4 d
 
 /-- The instructions of a FDE starting at `start`, for directives at the given offsets (in
-increasing order). -/
-def cfaOps (start : Nat) (ops : List (Nat × CfiDirective)) : List UInt8 :=
+increasing order, each a multiple of the code alignment factor from `start`). -/
+def cfaOps (cc : CfiConvention) (start : Nat) (ops : List (Nat × CfiDirective)) : List UInt8 :=
   (ops.foldl (init := (start, ([] : List UInt8))) fun (loc, out) (off, d) =>
-    (max loc off, out ++ advanceLoc (off - loc) ++ cfaOp d)).2
+    (max loc off, out ++ advanceLoc ((off - loc) / cc.codeAlign) ++ cfaOp cc d)).2
 
 /-- One procedure's CFI: its section, its start and end offsets, and its directives with their
 offsets (`startproc`/`endproc` excluded). -/
@@ -111,20 +140,19 @@ def foldable : CfiDirective → Bool
   | .rememberState | .restoreState | .startproc | .endproc => false
   | _ => true
 
-/-- A CIE with the default initial instructions followed by `extra` (see the module
+/-- A CIE with the convention's initial instructions followed by `extra` (see the module
 documentation), padded to 4 bytes. -/
-def cie (extra : List CfiDirective := []) : ByteArray :=
+def cie (cc : CfiConvention) (extra : List CfiDirective := []) : ByteArray :=
   let body : List UInt8 :=
     le 4 0 ++                     -- CIE id
     [1] ++                        -- version
     [0x7a, 0x52, 0] ++            -- augmentation "zR"
-    uleb 1 ++                     -- code alignment factor
-    sleb dataAlign ++             -- data alignment factor
-    [16] ++                       -- return address register: %rip
+    uleb cc.codeAlign ++          -- code alignment factor
+    sleb cc.dataAlign ++          -- data alignment factor
+    [cc.raColumn.toUInt8] ++      -- return address register (a byte in version 1)
     uleb 1 ++ [0x1b] ++           -- augmentation data: FDE pointer encoding pcrel|sdata4
-    [0x0c, 7, 8] ++               -- DW_CFA_def_cfa: %rsp, 8
-    [0x90, 1] ++                  -- DW_CFA_offset: %rip at cfa-8
-    extra.flatMap cfaOp
+    cc.initial.flatMap (cfaOp cc) ++
+    extra.flatMap (cfaOp cc)
   let len := alignUp (body.length + 4) 4 - 4
   (ByteArray.empty.pushLe 4 len).pushList (body ++ List.replicate (len - body.length) 0)
 
@@ -142,8 +170,8 @@ def chooseCie (cies : List (Nat × List CfiDirective)) (f : Fde) :
   | some (at_, e) => ((some at_, e), f.ops.drop e.length)
   | none => ((none, lead), f.ops.drop lead.length)
 
-/-- `.eh_frame` for the given procedures (none: no section). -/
-def ehFrame (fdes : List Fde) : Option DebugSection :=
+/-- `.eh_frame` for the given procedures (none: no section), under the convention `cc`. -/
+def ehFrame (cc : CfiConvention) (fdes : List Fde) : Option DebugSection :=
   if fdes.isEmpty then none else
   let last := fdes.length - 1
   -- The CIEs written so far, most recent first: offset and extra initial instructions.
@@ -152,16 +180,16 @@ def ehFrame (fdes : List Fde) : Option DebugSection :=
     let ((known, extra), ops) := chooseCie cies f
     let (out, cieAt, cies) := match known with
       | some at_ => (out, at_, cies)
-      | none => (out ++ cie extra, out.size, (out.size, extra) :: cies)
+      | none => (out ++ cie cc extra, out.size, (out.size, extra) :: cies)
     let at_ := out.size
-    let insns := [0] ++ cfaOps f.start ops     -- augmentation data length 0, then the program
+    let insns := [0] ++ cfaOps cc f.start ops     -- augmentation data length 0, then the program
     let bodyLen := 4 + 4 + 4 + insns.length    -- CIE pointer, initial location, range
     -- Padded to 4 bytes, the last to the section's alignment, 8.
     let len := if i == last then alignUp (at_ + bodyLen + 4) 8 - at_ - 4
       else alignUp (bodyLen + 4) 4 - 4
     let out := out.pushLe 4 len
     let out := out.pushLe 4 (at_ + 4 - cieAt)  -- back to the CIE
-    let rs := rs.push { offset := out.size, type := rPc32, target := .sec f.sec,
+    let rs := rs.push { offset := out.size, type := cc.pcrel32, target := .sec f.sec,
                         addend := f.start }
     let out := out.pushLe 4 0
     let out := out.pushLe 4 (f.stop - f.start)
@@ -253,7 +281,8 @@ def lineProgram (s : Sequence) : List UInt8 × Nat := Id.run do
   return (out ++ [0x00, 1, 0x01], addrAt)
 
 /-- `.debug_line` for the files and sequences. -/
-def debugLine (files : List String) (seqs : List Sequence) : DebugSection := Id.run do
+def debugLine (r : DebugRelocs) (files : List String) (seqs : List Sequence) : DebugSection :=
+    Id.run do
   let split := files.map splitPath
   let dirs := split.foldl (init := (#[] : Array String)) fun ds (d, _) =>
     match d with
@@ -275,7 +304,7 @@ def debugLine (files : List String) (seqs : List Sequence) : DebugSection := Id.
   for s in seqs do
     let (bs, at_) := lineProgram s
     let first := s.rows.head?.map (·.addr) |>.getD 0
-    relocs := relocs.push { offset := progStart + prog.length + at_, type := rX86_64,
+    relocs := relocs.push { offset := progStart + prog.length + at_, type := r.abs64,
                             target := .sec s.sec, addend := first }
     prog := prog ++ bs
   let data := ByteArray.empty.pushLe 4 (2 + 4 + hdr.length + prog.length)
@@ -290,8 +319,8 @@ def langAssembler : Nat := 0x8001
 
 /-- The compilation unit and its tables (see the module documentation), for the code
 sections `ranges` (name and size, at least one) whose lines `.debug_line` describes. -/
-def compileUnit (name : String) (compDir : Option String) (ranges : List (String × Nat)) :
-    List DebugSection := Id.run do
+def compileUnit (r : DebugRelocs) (name : String) (compDir : Option String)
+    (ranges : List (String × Nat)) : List DebugSection := Id.run do
   -- `.debug_str`: the name, the directory, the producer.
   let strs := [name] ++ compDir.toList ++ [producer]
   let (str, strOffs) := strs.foldl (init := (ByteArray.empty, (#[] : Array Nat)))
@@ -309,26 +338,26 @@ def compileUnit (name : String) (compDir : Option String) (ranges : List (String
   let mut info := ByteArray.empty.pushN 4
   info := info.pushLe 2 3
   let abbrevRel : Reloc :=
-    { offset := info.size, type := r32, target := .sec ".debug_abbrev", addend := 0 }
+    { offset := info.size, type := r.abs32, target := .sec ".debug_abbrev", addend := 0 }
   let mut infoRel : Array Reloc := #[abbrevRel]
   info := (info.pushLe 4 0).push 8
   info := info.push 1
-  infoRel := infoRel.push { offset := info.size, type := r32, target := .sec ".debug_line",
+  infoRel := infoRel.push { offset := info.size, type := r.abs32, target := .sec ".debug_line",
                             addend := 0 }
   info := info.pushLe 4 0
   if multi then
-    infoRel := infoRel.push { offset := info.size, type := r32, target := .sec ".debug_ranges",
+    infoRel := infoRel.push { offset := info.size, type := r.abs32, target := .sec ".debug_ranges",
                               addend := 0 }
     info := info.pushLe 4 0
   else
     let (s, size) := ranges.head!
-    infoRel := infoRel.push { offset := info.size, type := rX86_64, target := .sec s, addend := 0 }
+    infoRel := infoRel.push { offset := info.size, type := r.abs64, target := .sec s, addend := 0 }
     info := info.pushLe 8 0
-    infoRel := infoRel.push { offset := info.size, type := rX86_64, target := .sec s,
+    infoRel := infoRel.push { offset := info.size, type := r.abs64, target := .sec s,
                               addend := size }
     info := info.pushLe 8 0
   for o in strOffs do
-    infoRel := infoRel.push { offset := info.size, type := r32, target := .sec ".debug_str",
+    infoRel := infoRel.push { offset := info.size, type := r.abs32, target := .sec ".debug_str",
                               addend := o }
     info := info.pushLe 4 0
   info := info.pushLe 2 langAssembler
@@ -338,12 +367,12 @@ def compileUnit (name : String) (compDir : Option String) (ranges : List (String
   let mut ar := ByteArray.empty.pushN 4
   ar := ar.pushLe 2 2
   let infoRef : Reloc :=
-    { offset := ar.size, type := r32, target := .sec ".debug_info", addend := 0 }
+    { offset := ar.size, type := r.abs32, target := .sec ".debug_info", addend := 0 }
   let mut arRel : Array Reloc := #[infoRef]
   ar := ((ar.pushLe 4 0).push 8).push 0
   ar := ar.pushN 4
   for (s, size) in ranges do
-    arRel := arRel.push { offset := ar.size, type := rX86_64, target := .sec s, addend := 0 }
+    arRel := arRel.push { offset := ar.size, type := r.abs64, target := .sec s, addend := 0 }
     ar := (ar.pushLe 8 0).pushLe 8 size
   ar := ar.pushN 16
   ar := (ByteArray.empty.pushLe 4 (ar.size - 4)) ++ ar.extract 4 ar.size
@@ -358,20 +387,20 @@ def compileUnit (name : String) (compDir : Option String) (ranges : List (String
   rg := rg.pushLe 8 0
   let mut rgRel : Array Reloc := #[]
   for (s, size) in ranges do
-    rgRel := rgRel.push { offset := rg.size, type := rX86_64, target := .sec s, addend := 0 }
+    rgRel := rgRel.push { offset := rg.size, type := r.abs64, target := .sec s, addend := 0 }
     rg := rg.pushLe 8 0
-    rgRel := rgRel.push { offset := rg.size, type := rX86_64, target := .sec s, addend := size }
+    rgRel := rgRel.push { offset := rg.size, type := r.abs64, target := .sec s, addend := size }
     rg := rg.pushLe 8 0
   rg := rg.pushN 16
   return base ++ [{ name := ".debug_ranges", addralign := 16, data := rg, relocs := rgRel }]
 
 /-- Every line-information section: `.debug_line` and the compilation unit; nothing when no
 section has a row. -/
-def lineSections (files : List String) (compDir : Option String) (seqs : List Sequence) :
-    List DebugSection :=
+def lineSections (r : DebugRelocs) (files : List String) (compDir : Option String)
+    (seqs : List Sequence) : List DebugSection :=
   let seqs := seqs.filter (!·.rows.isEmpty)
   if seqs.isEmpty then [] else
-  debugLine files seqs ::
-    compileUnit (files.head?.getD "") compDir (seqs.map fun s => (s.sec, s.size))
+  debugLine r files seqs ::
+    compileUnit r (files.head?.getD "") compDir (seqs.map fun s => (s.sec, s.size))
 
-end X86Asm.Elf
+end VerifiedAsm.Elf

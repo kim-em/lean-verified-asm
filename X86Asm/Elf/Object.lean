@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Link.Relocs
-import X86Asm.Elf.Dwarf
+import X86Asm.Elf.Arch
 
 /-!
 # Direct ELF object output
@@ -14,12 +14,18 @@ ELF relocatable object directly, the object GNU `as` makes from `Program.print`'
 (`X86Asm.encodeObject` takes a `CheckedProgram`). `docs/ASM.md`, "Direct ELF output",
 describes the output and how it compares with `as`'s.
 
+The x86-64 half of the writer: the assembler (layout, encoding, the relocations' kinds and
+targets) and the CET note. The rest of the object (section table, symbol table, string tables,
+the line information and `.eh_frame`) is the architecture-neutral `VerifiedAsm.Elf.writeObject`,
+with x86-64's parameters `X86Asm.Elf.elfArch`.
+
 **Sections.** The entries of a section name are concatenated in program order into one ELF
 section. `.text`, `.data` and `.bss` always exist and come first (as in `as`'s output); the other
 sections follow in order of first appearance, each followed by its `.rela` section when it has
 relocations, then `.note.GNU-stack` (always), the `.note.gnu.property` note under `cet` (IBT, and
-SHSTK under `shstk`), the line information sections, `.eh_frame`, `.symtab` and `.strtab`. A
-section's alignment is the largest of its alignment items (at least 1).
+SHSTK under `shstk`), the line information sections, `.eh_frame`, `.symtab` and `.strtab`
+(`VerifiedAsm.Elf.writeObject`). A section's alignment is the largest of its alignment items
+(at least 1).
 
 **Layout and branch sizes.** Instructions are encoded by `Encode.encode` (`encodeAs`: with the
 `67` prefix `as` emits for `addr32` on an instruction without a memory operand). A `jmp` to `label + k`
@@ -80,19 +86,21 @@ has a non-zero addend (a `.L` label then becomes a local symbol, since the linke
 merged entry from a section offset); otherwise the reference is against the section symbol, with
 the label's offset added to the addend.
 
-**Symbols.** Section symbols for the sections relocations refer to; the program's local symbols,
-then the kept `.L` labels; then the global and weak symbols in symbol-table order, names
-referenced but not in the table (as undefined globals), and `_GLOBAL_OFFSET_TABLE_` (undefined)
-when the program uses a modifier other than `@PLT`, as `as` adds it. An undefined weak symbol
-nothing refers to is left out, as `as` does. A local common symbol is allocated at the end of
-`.bss`, in symbol-table order, at its alignment.
+**Symbols** (`VerifiedAsm.Elf.writeObject`). Section symbols for the sections relocations refer
+to; the program's local symbols, then the kept `.L` labels; then the global and weak symbols in
+symbol-table order, names referenced but not in the table (as undefined globals), and
+`_GLOBAL_OFFSET_TABLE_` (undefined) when the program uses a modifier other than `@PLT`, as `as`
+adds it. An undefined weak symbol nothing refers to is left out, as `as` does. A local common
+symbol is allocated at the end of `.bss`, in symbol-table order, at its alignment
+(`VerifiedAsm.Elf.allocCommons`).
 
 **Line information and CFI.** A `.loc` gives a row at the address of the next instruction in
 program order, in that instruction's section; `.loc`s with no instruction after them give none,
 and a `.loc` at line 0 gives none (as in `as`).
 Each section with rows has one sequence, in the order of the sections' first rows (as in `as`'s
 output), which also orders the compilation unit's address ranges.
-`X86Asm.Elf.Dwarf` writes the line table, the compilation unit and `.eh_frame`.
+`VerifiedAsm.Elf.Dwarf` writes the line table, the compilation unit and `.eh_frame`, with
+x86-64's CFI convention (`X86Asm.Elf.cfi`).
 -/
 open VerifiedAsm
 
@@ -722,17 +730,9 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
   let sizes := lay.map fun (_, _, o) => o.back!
   return { data, sizes, aligns, pending, labelOff, rows, fdes }
 
-/-- The ELF symbol type of a symbol. -/
-def symType : SymType → Nat
-  | .function => sttFunc | .object => sttObject | .tlsObject => sttTls | .notype => sttNotype
-
-def visOf : Visibility → Nat
-  | .default => stvDefault | .protected => stvProtected | .hidden => stvHidden
-  | .internal => stvInternal
-
 /-- The `.note.gnu.property` note of `X86.cetNote`: `GNU_PROPERTY_X86_FEATURE_1_AND` with IBT
 and, when `shstk`, SHSTK. -/
-def cetNote (shstk : Bool) : Section :=
+def cetNote (shstk : Bool) : Elf.Section :=
   let d := ByteArray.empty
   let d := ((d.pushLe 4 4).pushLe 4 16).pushLe 4 5
   let d := d.pushList [0x47, 0x4e, 0x55, 0]
@@ -758,16 +758,8 @@ def _root_.X86Asm.Program.encodeObject (p : Program) (opts : ObjOptions := {}) :
     Except String ByteArray := do
   let a := Asm.ofProgram p
   let asm ← assemble a p
-  let mut sizes := asm.sizes
-  let mut aligns := asm.aligns
   -- Local common symbols, at the end of `.bss` (section 2).
-  let mut labelOff := asm.labelOff
-  for s in p.symbols do
-    if let (.local, some (.common size al)) := (s.binding, s.definition) then
-      let o := alignUp sizes[2]! (max al 1)
-      labelOff := labelOff.insert s.name (2, o)
-      sizes := sizes.set! 2 (o + size)
-      aligns := aligns.set! 2 (max aligns[2]! (max al 1))
+  let (labelOff, sizes, aligns) := allocCommons p.symbols 2 asm.labelOff asm.sizes asm.aligns
   let secName (si : Nat) : String := a.secs[si]!.name.name
   -- Choose each relocation's target and kind.
   let mut keepLabels : Array Kraken.Label := #[]
@@ -798,141 +790,12 @@ def _root_.X86Asm.Program.encodeObject (p : Program) (opts : ObjOptions := {}) :
     relocs := relocs.modify r.sec fun rs =>
       rs.push { offset := r.offset, type := kind.elfType, target, addend }
   relocs := relocs.map fun rs => rs.qsort (·.offset < ·.offset)
-  -- Line information and CFI.
-  -- One sequence per section, in the order of the sections' first rows (as `as` orders them).
-  let seqOrder := asm.rows.foldl (init := (#[] : Array Nat)) fun o (si, _) =>
-    if o.contains si then o else o.push si
-  let seqs : List Sequence := seqOrder.toList.filterMap fun si =>
-    let rows := asm.rows.filter (·.1 == si) |>.map (·.2)
-    if rows.isEmpty then none
-    else some { sec := secName si, size := sizes[si]!, rows := rows.toList }
-  let debug := lineSections p.files opts.compDir seqs
-  let eh := ehFrame asm.fdes.toList
-  let extra : List DebugSection := debug ++ eh.toList
-  -- Section indices: program sections (each with its `.rela`), the notes, the debug sections
-  -- and `.eh_frame` (each with its `.rela`), `.symtab`, `.strtab`.
-  let mut index : Std.HashMap String Nat := {}
-  let mut n := 1
-  for si in [0:a.secs.size] do
-    index := index.insert (secName si) n
-    n := n + (if relocs[si]!.isEmpty then 1 else 2)
-  n := n + 1  -- `.note.GNU-stack`
-  if opts.cet then n := n + 1
-  for d in extra do
-    index := index.insert d.name n
-    n := n + (if d.relocs.isEmpty then 1 else 2)
-  let symtabIdx := n
-  -- Symbols.
-  let referenced : Std.HashSet Kraken.Label :=
-    p.sections.foldl (init := {}) fun m s => s.items.foldl (init := m) fun m it =>
-      (itemRefs it).foldl (init := m) fun m l => m.insert l
-  let secTargets : Std.HashSet String :=
-    (relocs.toList.flatMap (·.toList) ++ extra.flatMap (·.relocs.toList)).foldl
-      (init := {}) fun m r => match r.target with
-        | .sec s => m.insert s
-        | .sym _ => m
-  let secSyms : List String := (index.toList.map (·.1)).filter secTargets.contains
-  let secSyms := secSyms.mergeSort fun x y => index[x]! ≤ index[y]!
-  let defSym (s : Symbol) : Sym :=
-    let bind := match s.binding with
-      | .local => stbLocal | .global => stbGlobal | .weak => stbWeak
-    let base : Sym := { name := s.name, bind, type := symType s.type,
-                        visibility := visOf s.visibility }
-    match s.definition with
-    | none => { base with type := if s.type == .tlsObject then sttTls else sttNotype }
-    | some (.common size al) =>
-      if s.binding == .local then
-        { base with shndx := index[secName 2]!, value := (labelOff[s.name]?.map (·.2)).getD 0,
-                    size, type := sttObject }
-      else { base with shndx := shnCommon, value := al, size, type := sttObject }
-    | some (.atLabel sz _) =>
-      let (ls, lo) := labelOff[s.name]?.getD (0, 0)
-      let size := match sz with
-        | .bytes k => k
-        | .untilLabel e => (labelOff[e]?.map (·.2)).getD lo - lo
-      { base with shndx := index[secName ls]!, value := lo, size }
-  let mut syms : Array Sym := secSyms.toArray.map fun s =>
-    { name := "", type := sttSection, shndx := index[s]! }
-  for s in p.symbols do
-    if s.binding == .local then syms := syms.push (defSym s)
-  -- Under `keepLocals`, every label that is not a symbol, in program order.
-  let mut kept := keepLabels
-  if opts.keepLocals then
-    let mut seen : Std.HashSet Kraken.Label := keepLabels.foldl (·.insert ·) {}
-    for s in p.sections do
-      for it in s.items do
-        if let .kraken (.label l) := it then
-          if !a.symbols.contains l && !seen.contains l then
-            kept := kept.push l
-            seen := seen.insert l
-  for l in kept do
-    let (ls, lo) := labelOff[l]!
-    syms := syms.push { name := l, shndx := index[secName ls]!, value := lo }
-  let firstGlobal := syms.size + 1
-  for s in p.symbols do
-    if s.binding != .local then
-      if !(s.binding == .weak && s.definition.isNone && !referenced.contains s.name) then
-        syms := syms.push (defSym s)
-  -- Names referenced but neither defined nor in the symbol table.
-  let mut extraUndef : Array Kraken.Label := #[]
-  let mut undefSeen : Std.HashSet Kraken.Label := {}
-  for s in p.sections do
-    for it in s.items do
-      for l in itemRefs it do
-        if !labelOff.contains l && !a.symbols.contains l && !undefSeen.contains l then
-          extraUndef := extraUndef.push l
-          undefSeen := undefSeen.insert l
-  for l in extraUndef do syms := syms.push { name := l, bind := stbGlobal }
-  if p.sections.any (·.items.any usesGot) && !undefSeen.contains "_GLOBAL_OFFSET_TABLE_" then
-    syms := syms.push { name := "_GLOBAL_OFFSET_TABLE_", bind := stbGlobal }
-  -- Symbol numbers: the null symbol is 0.
-  let symIndex : Std.HashMap Target Nat := syms.zipIdx.foldl (init := {}) fun m (s, i) =>
-    if s.type == sttSection then
-      match secSyms[i]? with
-      | some sn => m.insert (.sec sn) (i + 1)
-      | none => m
-    else if m.contains (.sym s.name) then m else m.insert (.sym s.name) (i + 1)
-  let toRela (r : Reloc) : Except String Rela :=
-    match symIndex[r.target]? with
-    | some i => .ok { offset := r.offset, sym := i, type := r.type, addend := r.addend }
-    | none => .error s!"no symbol for the relocation target {repr r.target}"
-  -- The sections.
-  let mut out : Array Section := #[]
-  for si in [0:a.secs.size] do
-    let ps := a.secs[si]!
-    let f := ps.name.flags
-    let flags := (if f.alloc then shfAlloc else 0) ||| (if f.write then shfWrite else 0) |||
-      (if f.exec then shfExecinstr else 0) ||| (if f.merge then shfMerge else 0) |||
-      (if f.strings then shfStrings else 0) ||| (if f.tls then shfTls else 0)
-    out := out.push { name := ps.name.name, type := if f.nobits then shtNobits else shtProgbits,
-                      flags, addralign := aligns[si]!, entsize := if f.merge then f.entsize else 0,
-                      data := asm.data[si]!, nobitsSize := sizes[si]! }
-    if !relocs[si]!.isEmpty then
-      let rs ← relocs[si]!.mapM toRela
-      out := out.push { name := ".rela" ++ ps.name.name, type := shtRela, flags := shfInfoLink,
-                        addralign := 8, entsize := 24, link := symtabIdx,
-                        info := index[ps.name.name]!, data := relaBytes rs }
-  out := out.push { name := ".note.GNU-stack", type := shtProgbits }
-  if opts.cet then out := out.push (cetNote opts.shstk)
-  for d in extra do
-    out := out.push { name := d.name, type := d.type, flags := d.flags, addralign := d.addralign,
-                      entsize := d.entsize, data := d.data }
-    if !d.relocs.isEmpty then
-      let rs ← d.relocs.mapM toRela
-      out := out.push { name := ".rela" ++ d.name, type := shtRela, flags := shfInfoLink,
-                        addralign := 8, entsize := 24, link := symtabIdx, info := index[d.name]!,
-                        data := relaBytes (rs.qsort (·.offset < ·.offset)) }
-  -- The indices the symbols and relocation sections use are the sections' positions.
-  unless symtabIdx == out.size + 1 && index.toList.all fun (nm, i) => (out[i - 1]?.map (·.name)) == some nm do
-    throw "internal error: section indices disagree with the section list"
-  let (symBytes, strBytes) := symtabBytes syms
-  out := out.push { name := ".symtab", type := shtSymtab, addralign := 8, entsize := 24,
-                    link := symtabIdx + 1, info := firstGlobal, data := symBytes }
-  out := out.push { name := ".strtab", type := shtStrtab, data := strBytes }
-  -- Section indices from `SHN_LORESERVE` (0xff00) up need ELF's extended numbering
-  -- (`SHN_XINDEX`), which is not written: refuse such objects.
-  unless out.size + 2 < 0xff00 do
-    throw s!"{out.size + 2} sections: the object writer supports fewer than 65280 (no extended section numbering)"
-  return serialize out
+  -- The section table, the symbols, the line information and `.eh_frame`.
+  writeObject elfArch p itemRefs
+    { secs := a.secs.map (·.name), data := asm.data, sizes, aligns, labelOff, relocs, keepLabels,
+      rows := asm.rows, fdes := asm.fdes, bss := 2,
+      notes := if opts.cet then #[cetNote opts.shstk] else #[],
+      gotSym := if p.sections.any (·.items.any usesGot) then some "_GLOBAL_OFFSET_TABLE_" else none,
+      compDir := opts.compDir, keepLocals := opts.keepLocals }
 
 end X86Asm.Elf

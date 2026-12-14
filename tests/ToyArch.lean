@@ -12,6 +12,11 @@ over an `Arch`. This test instantiates it with an architecture whose instruction
 and whose constants are labels, importing only `VerifiedAsm`: it checks that the core builds,
 prints and checks programs without any x86-64 code, and runs the core's landing-pad check
 (with `"pad"` as the landing pad) and symbol predicates over it.
+
+It also writes an ELF object for another machine through the core's generic object writer
+(`VerifiedAsm.Elf.writeObject`): `toyObject`, a function for AArch64 (`EM_AARCH64`, its
+relocation types and CFI convention, from the AArch64 ELF and DWARF supplements of the Arm ABI),
+laid out by hand since the toy has no assembler. `tests/elf/toy.sh` checks it with `readelf`.
 -/
 
 open VerifiedAsm
@@ -95,5 +100,81 @@ def pads : Program toy :=
   { pre := true, nullable := false, here := false, global := true }
 #guard good.symInfo .pie .text "f" ==
   { pre := false, nullable := false, here := true, global := true }
+
+/-! ## The generic object writer, for AArch64 -/
+
+open VerifiedAsm.Elf
+
+/-- AArch64 for the object writer (ELF for the Arm 64-bit Architecture: `EM_AARCH64` 183,
+`R_AARCH64_ABS64` 257, `R_AARCH64_ABS32` 258, `R_AARCH64_PREL32` 261; DWARF for the Arm 64-bit
+Architecture: code alignment 4, data alignment `-8`, return address `x30`, and on entry
+`DW_CFA_def_cfa sp, 0`, `sp` being DWARF register 31). -/
+def aarch64Elf : ElfArch where
+  machine := 183
+  debugRelocs := { abs32 := 258, abs64 := 257 }
+  cfi := { codeAlign := 4, dataAlign := -8, raColumn := 30, initial := [.defCfa 31 0],
+           pcrel32 := 261 }
+
+/-- `R_AARCH64_CALL26`. -/
+def rCall26 : Nat := 283
+
+/-- A function `f` calling an undefined `g` with a frame record, with CFI and line rows, and a
+data word holding `f`'s address. -/
+def callG : Program toy :=
+  { symbols := [{ name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf_end")) },
+                { name := "p", binding := .«local», type := .object,
+                  definition := some (.atLabel (.bytes 8) 3) }],
+    sections := [{ name := .text, items := [.label "f", .cfi .startproc, .loc 1 1 0,
+                    .instr "stp x29, x30, [sp, #-16]!", .cfi (.defCfaOffset 16),
+                    .cfi (.offset 29 (-16)), .cfi (.offset 30 (-8)), .loc 1 2 0,
+                    .instr "mov x29, sp", .loc 1 3 0, .instr "bl @g", .loc 1 4 0,
+                    .instr "ldp x29, x30, [sp], #16", .instr "ret", .cfi .endproc,
+                    .label ".Lf_end"] },
+                 { name := .data, items := [.align 3, .label "p", .kraken (.word 8 "f")] }],
+    files := ["toy.s"] }
+
+/-- `callG`'s sections, as an AArch64 assembler lays them out (A64 encodings, little-endian). -/
+def callGLayout : Assembly where
+  secs := #[.text, .data, .bss]
+  data := #[ByteArray.empty.pushList ([0xa9bf7bfd, 0x910003fd, 0x94000000, 0xa8c17bfd,
+              0xd65f03c0].flatMap (le 4)), ByteArray.empty.pushN 8, .empty]
+  sizes := #[20, 8, 0]
+  aligns := #[4, 8, 1]
+  labelOff := {("f", (0, 0)), (".Lf_end", (0, 20)), ("p", (1, 0))}
+  relocs := #[#[{ offset := 8, type := rCall26, target := .sym "g", addend := 0 }],
+              #[{ offset := 0, type := aarch64Elf.debugRelocs.abs64, target := .sym "f", addend := 0 }],
+              #[]]
+  keepLabels := #[]
+  rows := #[(0, { addr := 0, file := 1, line := 1, col := 0 }),
+            (0, { addr := 4, file := 1, line := 2, col := 0 }),
+            (0, { addr := 8, file := 1, line := 3, col := 0 }),
+            (0, { addr := 12, file := 1, line := 4, col := 0 })]
+  fdes := #[{ sec := ".text", start := 0, stop := 20,
+              ops := [(4, .defCfaOffset 16), (4, .offset 29 (-16)), (4, .offset 30 (-8))] }]
+  bss := 2
+
+/-- The object. -/
+def toyObject : Except String ByteArray := writeObject aarch64Elf callG refOf' callGLayout
+where
+  refOf' : Item toy → List Kraken.Label
+    | .kraken (.instr i) => refOf i
+    | .kraken (.word _ l) => [l]
+    | _ => []
+
+/-- A little-endian field of a byte array. -/
+def field (b : ByteArray) (at_ n : Nat) : Nat :=
+  (List.range n).foldr (fun i acc => acc * 256 + (b.get! (at_ + i)).toNat) 0
+
+-- An ELF64 little-endian relocatable object for `EM_AARCH64`, its section header table last.
+#guard match toyObject with
+  | .ok b => b.extract 0 7 == ⟨#[0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]⟩ && field b 16 2 == 1 &&
+    field b 18 2 == 183 && field b 40 8 + 64 * field b 60 2 == b.size
+  | .error _ => false
+-- The CIE: code alignment 4, data alignment -8, return address column 30, `def_cfa sp, 0`;
+-- the FDE advances by one 4-byte unit (`DW_CFA_advance_loc 1`) to the directives.
+#guard (ehFrame aarch64Elf.cfi callGLayout.fdes.toList).map (·.data.toList.take 20) ==
+  some [0x10, 0, 0, 0, 0, 0, 0, 0, 1, 0x7a, 0x52, 0, 4, 0x78, 30, 1, 0x1b, 0x0c, 31, 0]
+#guard (ehFrame aarch64Elf.cfi callGLayout.fdes.toList).map
+    (fun s => (s.data.toList.drop 0x25).take 6) == some [0x41, 0x0e, 0x10, 0x9d, 0x02, 0x9e]
 
 end ToyArch
