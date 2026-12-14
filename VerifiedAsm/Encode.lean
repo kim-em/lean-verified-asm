@@ -1,0 +1,155 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import Kraken.Layout
+public import VerifiedAsm.Elf.Format
+
+/-!
+# Machine code fragments, over an architecture's relocation kinds
+
+An encoder turns one instruction into a `Fragment K`: its bytes, with zero placeholders where
+its fixups apply, each fixup a field holding a symbol's address plus an addend, of a relocation
+kind `K` of the architecture. What the core needs to know of a kind is a `RelocInfo K`:
+
+* `elfName` and `elfType`: the ELF relocation type, as `readelf -r` prints it and as `r_info`
+  holds it;
+* `pcrel`: whether the relocation subtracts the address of the patched field (`S + A - P`
+  rather than `S + A`);
+* `bytes`: the width of the patched field;
+* `value`: what the relocation computes from the target `S + A` and the place `P` (by default
+  `S + A - P` or `S + A`, after `pcrel`; AArch64's page-relative kinds compute
+  `Page(S + A) - Page(P)`);
+* `apply`: patch the field's bytes with that value, checking the range, scaling and alignment
+  the kind requires (as a static linker checks them), or say why it can't.
+
+`Fragment.resolve L pc f` places `f` at address `pc` and applies each fixup with its symbol's
+address under `L`, as a static linker would; a layout pass uses it for the references an
+assembler resolves itself (a local label in the same section), and tests use it to compare
+resolved bytes with resolved instructions. `Fragment.relocs` gives the ELF relocations the
+object writer (`VerifiedAsm.Elf.writeObject`) records for the others.
+
+Milestone 15 (step 15.1) adds these for AArch64; the x86-64 encoder keeps its own fragments
+(`X86Asm.Encode.Fragment`, over `X86Asm.Encode.RelocKind`), with its GOT, PLT and TLS kinds.
+The toy architecture of `tests/ToyArch.lean` is this module's first client and its tests.
+-/
+
+@[expose] public section
+
+namespace VerifiedAsm.Encode
+
+/-- What the core needs to know of a relocation kind `K` (see the module documentation). -/
+class RelocInfo (K : Type) where
+  /-- The ELF relocation type's name, as `readelf -r` prints it (`R_AARCH64_CALL26`). -/
+  elfName : K → String
+  /-- The ELF relocation type (`r_info`'s type). -/
+  elfType : K → Nat
+  /-- Whether the relocation subtracts the address of the patched field. -/
+  pcrel : K → Bool
+  /-- The width of the patched field, in bytes. -/
+  bytes : K → Nat
+  /-- The value the relocation computes from the target `S + A` and the place `P`, the address
+  of the patched field. -/
+  value (k : K) (target place : Int) : Int := if pcrel k then target - place else target
+  /-- Patch the field's `bytes k` bytes (the instruction word or data around the field) with
+  the value, or say why the value doesn't fit: out of range, not a multiple of the field's
+  scale, misaligned. -/
+  apply : K → Int → List UInt8 → Except String (List UInt8)
+
+/-- A placeholder field to be patched with a symbol's address: at byte `offset` of the
+fragment, a field of `RelocInfo.bytes kind` bytes holding the relocation of `symbol + addend`.
+-/
+structure Fixup (K : Type) where
+  offset : Nat
+  kind : K
+  symbol : Kraken.Label
+  addend : Int
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The machine code of one instruction: its bytes, with zero placeholders where `fixups`
+apply (in the fields' other bits, the instruction's own). -/
+structure Fragment (K : Type) where
+  bytes : List UInt8
+  fixups : List (Fixup K) := []
+  deriving DecidableEq, Repr, Inhabited
+
+variable {K : Type}
+
+def Fragment.size (f : Fragment K) : Nat := f.bytes.length
+
+/-- The unsigned little-endian number `bs` holds. -/
+def readLe (bs : List UInt8) : Nat := bs.foldr (fun b acc => acc * 256 + b.toNat) 0
+
+/-- `w` with its `n` bits from bit `lo` replaced by the low `n` bits of `v` (two's
+complement). -/
+def setBits (w lo n : Nat) (v : Int) : Nat :=
+  let m : Nat := 2 ^ n
+  w - w / 2 ^ lo % m * 2 ^ lo + (v % (m : Int)).toNat * 2 ^ lo
+
+/-- How a field's value is checked before it is packed. -/
+inductive Overflow where
+  /-- The value fits the field as a signed number. -/
+  | signed
+  /-- The value fits the field as an unsigned number. -/
+  | unsigned
+  /-- The low bits are kept, whatever the value (AAELF64's `_NC` kinds). -/
+  | truncate
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Pack `v` into the `width`-bit field at bit `lo` of the little-endian word `word`, after
+dividing it by `2 ^ shift`: `v` must be a multiple of `2 ^ shift`, and the quotient fit the
+field as `check` says. -/
+def packField (word : List UInt8) (v : Int) (shift lo width : Nat)
+    (check : Overflow) : Except String (List UInt8) := do
+  unless v % 2 ^ shift = 0 do throw s!"{v} is not a multiple of {2 ^ shift}"
+  let x := v / 2 ^ shift
+  let ok : Bool := match check with
+    | .signed => decide (-2 ^ (width - 1) ≤ x) && decide (x < 2 ^ (width - 1))
+    | .unsigned => decide (0 ≤ x) && decide (x < 2 ^ width)
+    | .truncate => true
+  unless ok do
+    let kind := if check == .signed then "signed" else "unsigned"
+    let scaled := if shift = 0 then "" else s!", scaled by {2 ^ shift}"
+    throw s!"{v} is out of range for a {width}-bit {kind} field{scaled}"
+  return Elf.le word.length (setBits (readLe word) lo width x)
+
+section
+variable [RelocInfo K]
+
+/-- The value a fixup puts in its field, for a fragment at `pc`, with symbols at `L`. -/
+def Fixup.value (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K) : Except String Int :=
+  match L f.symbol with
+  | some s => .ok (RelocInfo.value f.kind (s + f.addend) (pc + f.offset))
+  | none => .error s!"undefined symbol {f.symbol}"
+
+/-- Apply every fixup of `f`, placed at `pc`, with symbols at `L`: each field must lie inside
+the fragment, and its value fit it (`RelocInfo.apply`). -/
+def Fragment.resolve (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) :
+    Except String (List UInt8) :=
+  f.fixups.foldlM (init := f.bytes) fun bs x => do
+    let n := RelocInfo.bytes x.kind
+    let at_ := s!"{RelocInfo.elfName x.kind} against {x.symbol} at offset {x.offset}"
+    unless x.offset + n ≤ bs.length do
+      throw s!"{at_}: a {n}-byte field past the fragment's end ({bs.length})"
+    let new ← match RelocInfo.apply x.kind (← x.value L pc) ((bs.drop x.offset).take n) with
+      | .ok b => pure b
+      | .error e => throw s!"{at_}: {e}"
+    unless new.length = n do
+      throw s!"{at_}: the patched field has {new.length} bytes, not {n}"
+    return bs.take x.offset ++ new ++ bs.drop (x.offset + n)
+
+/-- A fixup as the ELF relocation the object writer records, for a fragment at offset `base`
+of its section. -/
+def Fixup.reloc (base : Nat) (f : Fixup K) : Elf.Reloc :=
+  { offset := base + f.offset, type := RelocInfo.elfType f.kind, target := .sym f.symbol,
+    addend := f.addend }
+
+/-- The ELF relocations of a fragment at offset `base` of its section. -/
+def Fragment.relocs (base : Nat) (f : Fragment K) : List Elf.Reloc :=
+  f.fixups.map (·.reloc base)
+
+end
+
+end VerifiedAsm.Encode

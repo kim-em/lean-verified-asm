@@ -160,6 +160,9 @@ inductive FormIssue where
   | modifierInstr (m : String)
   /-- An alignment pseudo-instruction (use `Item.align`). -/
   | nopAlign
+  /-- An issue of the architecture's own, described by `what`: an architecture other than
+  x86-64 reports its instruction forms with this constructor rather than x86-named ones. -/
+  | arch (what : String)
   deriving DecidableEq, Repr, Inhabited
 
 /-- What a data word assembles to, as far as the checker needs to know. -/
