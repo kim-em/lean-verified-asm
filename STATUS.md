@@ -351,7 +351,7 @@
     operators (`efc0a13e7`). All on the fork; offering them upstream waits on the human.
   - The theorems: a new library `AArch64Asm` (a default target, built and audited like
     `X86Asm`, by `scripts/audit-all.sh` in both CI jobs), against `Kraken.AArch64` at the
-    fork's `integration` (`46dc5a28c` when #35 landed, `e250fa0bb` now);
+    fork's `integration` (`00992c82d` when #35 landed, `e250fa0bb` now);
     `AArch64Asm/Feasibility/`:
     - `Frame.lean`: `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!;
       sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16;

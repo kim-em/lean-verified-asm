@@ -57,7 +57,8 @@ All branches are based on `bump/v4.37.0-rc2`, except `x64-fma` and `a64-groundwo
 `hwfloat-rename` (based on `integration` `9d064c654`), and run Kraken's CI on the fork. None has
 been offered upstream yet. The AArch64 branches of milestone 14 (`aarch64-namespace`,
 `a64-groundwork`, `a64-relocmods`) are complete, merged into `integration` and pass Kraken's CI
-on the fork; offering them upstream is pending the human's decision.
+on the fork. They were offered to the maintainer on 2026-12-14 (the coordinating session's
+decisions ledger), and no upstream PR has been opened; that waits on the maintainer's answer.
 
 ## Floating-point environment
 
