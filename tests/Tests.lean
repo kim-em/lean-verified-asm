@@ -32,15 +32,26 @@ abbrev TestM := StateT (Array Failure) IO
 def check (name : String) (ok : Bool) (msg : String := "") : TestM Unit := do
   unless ok do modify (·.push { name, msg })
 
+/-- `args` parse, after `--target=x86_64`, to options satisfying `p`. -/
 def parses (args : List String) (p : Options → Bool) : Bool :=
-  match parse args with
+  match parse ("--target=x86_64" :: args) with
   | .ok o => p o
   | .error _ => false
 
+/-- `args` are refused, after `--target=x86_64`. -/
 def rejects (args : List String) : Bool :=
-  match parse args with
+  match parse ("--target=x86_64" :: args) with
   | .ok _ => false
   | .error _ => true
+
+/-- The core's parser over x86-64, with `aarch64` reserved (as `lean-verified-asm` runs it). -/
+def coreParse (args : List String) : Except String VerifiedAsm.Cli.Parsed :=
+  VerifiedAsm.Cli.parse [targetSpec] ["aarch64"] args
+
+def coreError (args : List String) : Option String :=
+  match coreParse args with
+  | .ok _ => none
+  | .error e => some e
 
 def cliTests : TestM Unit := do
   check "minimal" <| parses ["in.json", "-o", "out.s"] fun o =>
@@ -92,6 +103,54 @@ def cliTests : TestM Unit := do
   check "-o empty" <| rejects ["a.json", "-o", ""]
   check "-o dash file" <| parses ["a.json", "-o", "./-x.s"] (·.output == "./-x.s")
   check "empty input" <| rejects ["", "-o", "o"]
+  -- The target: required, once (or repeated with the same value), as the last word or anywhere.
+  check "no target" <| (parse ["in.json", "-o", "o"]) matches .error _
+  check "target anywhere" <| (parse ["in.json", "--target=x86_64", "-o", "o", "--cet"]) matches
+    .ok { cet := true, .. }
+  check "target twice" <| parses ["in.json", "-o", "o", "--target=x86_64"] (·.input == "in.json")
+  check "two targets" <| rejects ["in.json", "-o", "o", "--target=aarch64"]
+  check "target without value" <| (parse ["in.json", "-o", "o", "--target"]) matches .error _
+  check "no target message" <| coreError ["in.json", "-o", "o"] ==
+    some "no target: give --target=TARGET (targets: x86_64; not yet supported: aarch64)"
+  check "unknown target" <| coreError ["in.json", "-o", "o", "--target=x86-64"] ==
+    some "unknown target 'x86-64' (targets: x86_64; not yet supported: aarch64)"
+  check "empty target" <| (coreError ["in.json", "-o", "o", "--target="]).isSome
+  -- `aarch64` is reserved: the parse says so (exit 2) once the rest is well formed; x86-64's
+  -- `--cet` is refused with it (exit 1), and its features are not checked.
+  check "reserved" <| coreParse ["in.json", "-o", "o", "--target=aarch64"] matches
+    .ok (.reserved "aarch64")
+  check "reserved features" <| coreParse ["in.json", "-o", "o", "--target=aarch64",
+    "--features=sve"] matches .ok (.reserved "aarch64")
+  check "reserved cet" <| coreError ["in.json", "-o", "o", "--target=aarch64", "--cet"] ==
+    some "--cet applies only to --target=x86_64, not --target=aarch64"
+  check "reserved no output" <| (coreError ["in.json", "--target=aarch64"]).isSome
+  check "x86 only without reserved" <| (parse ["in.json", "-o", "o", "--target=aarch64"]) matches
+    .error _
+  -- Core options: the canonical feature names, the target's own options.
+  check "core options" <| match coreParse ["in.json", "-o", "o", "--target=x86_64", "--cet",
+      "--features=ABM,popcnt,lzcnt", "--cet", "--pie"] with
+    | .ok (.run o) => o.target == "x86_64" && o.features == ["lzcnt", "popcnt"] &&
+        o.targetOptions == ["--cet"] && o.codeModel == .pie
+    | _ => false
+  check "core feature unknown" <| coreError ["in.json", "-o", "o", "--target=x86_64",
+    "--features=sve"] == some "unknown feature 'sve'"
+  let ops := ["--clobbers", "--output"]
+  check "take target" <| VerifiedAsm.Cli.takeTarget ops ["--clobbers", "cc", "--target=x86_64", "nop"]
+    matches .ok (some "x86_64", ["--clobbers", "cc", "nop"])
+  check "take target twice" <| (VerifiedAsm.Cli.takeTarget ops ["--target=x86_64", "--target=a"])
+    matches .error _
+  -- Only at option boundaries: an operand of `--output` or `--clobbers` is never a target.
+  check "take target: --output operand" <| VerifiedAsm.Cli.takeTarget ops
+    ["--output", "--target=x86_64", "rax", "nop"] matches
+    .ok (none, ["--output", "--target=x86_64", "rax", "nop"])
+  check "take target: --clobbers operand" <| VerifiedAsm.Cli.takeTarget ops
+    ["--clobbers", "--target=x86_64", "nop"] matches
+    .ok (none, ["--clobbers", "--target=x86_64", "nop"])
+  check "take target: after an operand" <| VerifiedAsm.Cli.takeTarget ops
+    ["--output", "rax", "--target=x86_64", "nop"] matches
+    .ok (some "x86_64", ["--output", "rax", "nop"])
+  check "take target: dangling option" <| VerifiedAsm.Cli.takeTarget ops
+    ["--target=x86_64", "--output"] matches .ok (some "x86_64", ["--output"])
 
 def encodingTests : TestM Unit := do
   for f in Encoding.byteFailures do check "encoding bytes" false f
@@ -276,7 +335,8 @@ def main : IO UInt32 := do
     (callFailures ++ builtinFailures ++ blockFailures ++ hardeningFailures ++
       invariantFailures ++ peepholeFailures ++ elfFailures ++ inlineAsmFailures).map
       ({ name := ·, msg := "" }) ++
-    (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray
+    (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray ++
+    ((← JsonTests.driverFailures).map ({ name := "json: " ++ ·, msg := "" })).toArray
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then

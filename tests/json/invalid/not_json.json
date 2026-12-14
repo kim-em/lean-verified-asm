@@ -1,1 +1,1 @@
-{"format": "lean-x86-64-asm", "version": 1, "arch": "x86_64", "sections": [
+{"format": "lean-verified-asm", "version": 2, "target": "x86_64", "sections": [

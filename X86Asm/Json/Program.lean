@@ -13,7 +13,7 @@ public import VerifiedAsm.Json.Program
 
 The program format is the core's (`VerifiedAsm.Json.Program`), over x86-64's instruction codec
 `codec` (`X64.encInstr`/`X64.decInstr` and `X64.encConst`/`X64.decConst`, in
-`X86Asm.Json.X86`; `"arch": "x86_64"`). `Program.toJson : Program → Json` and
+`X86Asm.Json.X86`; `"target": "x86_64"`). `Program.toJson : Program → Json` and
 `Program.fromJson : Json → Except String Program` (and `Program.toJsonString`,
 `Program.fromJsonString`) are the core's `Program.encodeJson`, `decodeJson`,
 `encodeJsonString` and `decodeJsonString` at `x86_64`. The format is described in
@@ -33,9 +33,9 @@ open VerifiedAsm VerifiedAsm.JsonFmt
 namespace X86Asm.JsonFmt
 
 /-- x86-64's instruction codec: Kraken's instructions and constant expressions as in
-`X86Asm.Json.X86`, and `"arch": "x86_64"`. -/
+`X86Asm.Json.X86`, and `"target": "x86_64"`. -/
 instance codec : Codec x86_64 where
-  arch := "x86_64"
+  target := "x86_64"
   encInstr := X64.encInstr
   decInstr := X64.decInstr
   encConst := X64.encConst
@@ -54,16 +54,16 @@ format moved to the core (rewrite with them where a proof unfolded the definitio
 
 theorem _root_.X86Asm.Program.toJson_eq (p : Program) :
     p.toJson =
-      obj [("format", .str formatName), ("version", nat formatVersion), ("arch", .str "x86_64"),
+      obj [("format", .str formatName), ("version", nat formatVersion), ("target", .str "x86_64"),
            ("files", arr (p.files.map .str)), ("symbols", arr (p.symbols.map encSymbol)),
            ("sections", arr (p.sections.map encSection))] := rfl
 
 theorem _root_.X86Asm.Program.fromJsonRaw_eq (j : Json) :
     Program.fromJsonRaw j = do
       checkVersion j
-      checkKeys j ["format", "version", "arch", "files", "symbols", "sections"]
-      let arch ← fieldAs j "arch" getStr
-      unless arch == "x86_64" do throw s!"arch: unsupported architecture {quoteUser arch}"
+      checkKeys j ["format", "version", "target", "files", "symbols", "sections"]
+      let target ← fieldAs j "target" getStr
+      unless target == "x86_64" do throw s!"target: expected \"x86_64\", got {quoteUser target}"
       return { files := ← fieldD j "files" [] (getList getStr),
                symbols := ← fieldD j "symbols" [] (getList decSymbol),
                sections := ← fieldD j "sections" [] (getList decSection) } := rfl

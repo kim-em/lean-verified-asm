@@ -36,6 +36,8 @@ import json, os, sys
 for i, c in enumerate(json.load(open(sys.argv[1]))):
     if c.get("exit") == 1:
         continue  # the CLI refuses the flags (a usage error): no program to probe
+    if any(f.startswith("--target=") for f in c.get("flags", [])):
+        continue  # another target than x86-64's (comment-probe probes for --target=x86_64)
     print("\t".join(["case%d" % i, c["file"]] + c.get("flags", [])))
 d = sys.argv[2]
 for c in json.load(open(os.path.join(d, "index.json"))):

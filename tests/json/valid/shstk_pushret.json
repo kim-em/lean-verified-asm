@@ -1,4 +1,4 @@
-{"version": 1,
+{"version": 2,
  "symbols":
  [{"visibility": "default",
    "type": "function",
@@ -15,7 +15,7 @@
      {"src": "rdi", "size": 64, "op": "push", "lock": false, "addrSize": 64}},
     {"instr": {"size": 64, "op": "ret", "lock": false, "addrSize": 64}},
     {"label": ".Ljump_to_end"}]}],
- "format": "lean-x86-64-asm",
+ "format": "lean-verified-asm",
  "files": [],
- "arch": "x86_64"}
+ "target": "x86_64"}
 

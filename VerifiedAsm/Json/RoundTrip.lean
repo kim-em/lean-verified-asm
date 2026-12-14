@@ -96,6 +96,6 @@ theorem _root_.VerifiedAsm.Program.decodeJson_encodeJson {A : Arch} [Codec A] [L
   have hy := getList_arr (f := encSymbol) (fun s _ => decSymbol_enc s) (l := syms)
   have hf := getList_arr (f := Json.str) (dec := getStr) (fun _ _ => rfl) (l := files)
   simp [Program.decodeJson, Program.decodeJsonRaw, Except.mapError, Program.encodeJson,
-    checkVersion, formatName, formatVersion, hs, hy, hf, nat, getInt_int]
+    checkVersion, formatName, formatNameV1, formatVersion, hs, hy, hf, nat, getInt_int]
 
 end VerifiedAsm.JsonFmt

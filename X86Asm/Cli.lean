@@ -3,40 +3,40 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Feature
-import VerifiedAsm.Program.Basic
+import VerifiedAsm.Cli
 
 /-!
 # Command-line options
 
-Parsing of the `lean-verified-asm` command line:
+The x86-64 side of the `lean-verified-asm` command line (`VerifiedAsm.Cli`):
 
 ```
-lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
+lean-verified-asm input.json -o out.s --target=x86_64 [--pic|--pie] [--features=...] [--cet]
             [--stack-protector] [--assume-copy-relocs] [--peephole] [--emit=asm|obj]
             [--decls-at-use]
-lean-verified-asm inline-asm [--clobbers cc,memory,...] [--output REG]... [--features=...]
-            TEMPLATE
+lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...] [--output REG]...
+            [--features=...] TEMPLATE
 ```
 
-`--decls-at-use` prints each symbol's declarations where it is first mentioned
-(`PrintOptions.declsAtUse`); it is a printing option, so it is refused with `--emit=obj`.
-
-The options are parsed by `parse` and `parseInline`. The parser is total and pure, so it is
-tested directly (see `tests/`). The code model is the program layer's `VerifiedAsm.CodeModel`;
-`Main.lean` turns the options into a `Target`.
+`targetSpec` is what the core's parser knows of x86-64: its one option of its own, `--cet`, and
+its CPU features (`Feature.parse?`). `parse` is the core's parser over x86-64 alone, with the
+options as x86-64's (`Options`: the features as `Feature`s, `--cet` as `Options.cet`);
+`parseInline` parses the arguments of `inline-asm` (without `--target=`, which the driver takes
+out). Both are total and pure, so they are tested directly (see `tests/`). The driver's x86-64
+backend (`X86Asm.backend`) turns the options into a `Target`.
 -/
 open VerifiedAsm
 
 namespace X86Asm.Cli
 
+/-- What the core's option parser knows of x86-64 (`VerifiedAsm.Cli.TargetSpec`). -/
+def targetSpec : VerifiedAsm.Cli.TargetSpec where
+  name := "x86_64"
+  options := ["--cet"]
+  feature s := (Feature.parse? s).map Feature.name
+  featureHelp := "popcnt, lzcnt (abm), bmi1, cx16, adx, bmi2, fma"
 
-/-- What to write. -/
-inductive Emit where
-  | asm
-  | obj
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Parsed command-line options. -/
+/-- Parsed command-line options, for x86-64. -/
 structure Options where
   input : String
   output : String
@@ -47,85 +47,30 @@ structure Options where
   /-- `--assume-copy-relocs`: `Target.assumeCopyRelocs`. -/
   assumeCopyRelocs : Bool := false
   peephole : Bool := false
-  emit : Emit := .asm
+  emit : VerifiedAsm.Cli.Emit := .asm
   /-- `--decls-at-use` (`PrintOptions.declsAtUse`). -/
   declsAtUse : Bool := false
   deriving Repr, Inhabited
 
-/-- The usage text. -/
-def usage : String :=
-  "usage: lean-verified-asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...]\n" ++
-  "                   [--cet] [--stack-protector] [--assume-copy-relocs] [--peephole]\n" ++
-  "                   [--emit=asm|obj] [--decls-at-use]\n" ++
-  "       lean-verified-asm inline-asm [--clobbers c1,c2,...] [--output REG]... [--features=f1,...]\n" ++
-  "                   TEMPLATE\n" ++
-  "features: popcnt, lzcnt (abm), bmi1, cx16, adx, bmi2, fma"
+/-- The core's options for `--target=x86_64` as x86-64's. -/
+def Options.ofCore (o : VerifiedAsm.Cli.Options) : Options :=
+  { input := o.input, output := o.output, codeModel := o.codeModel,
+    features := o.features.filterMap Feature.parse?, cet := o.targetOptions.contains "--cet",
+    stackProtector := o.stackProtector, assumeCopyRelocs := o.assumeCopyRelocs,
+    peephole := o.peephole, emit := o.emit, declsAtUse := o.declsAtUse }
 
-/-- Accumulator for `parse`. -/
-private structure Acc where
-  input : Option String := none
-  output : Option String := none
-  codeModel : Option CodeModel := none
-  features : List Feature := []
-  cet : Bool := false
-  stackProtector : Bool := false
-  assumeCopyRelocs : Bool := false
-  peephole : Bool := false
-  emit : Emit := .asm
-  declsAtUse : Bool := false
+/-- Parse the command line (without the program name): the core's parser
+(`VerifiedAsm.Cli.parse`) with x86-64 as the one target, so `--target=x86_64` is required. -/
+def parse (args : List String) : Except String Options := do
+  match ← VerifiedAsm.Cli.parse [targetSpec] [] args with
+  | .run o => return .ofCore o
+  | .reserved t => throw s!"not yet supported: --target={t}"
 
 private def parseFeatures (s : String) : Except String (List Feature) :=
   (s.splitOn ",").filter (· ≠ "") |>.mapM fun f =>
     match Feature.parse? f with
     | some x => .ok x
     | none => .error s!"unknown feature '{f}'"
-
-private def setCodeModel (acc : Acc) (m : CodeModel) : Except String Acc :=
-  match acc.codeModel with
-  | none => .ok { acc with codeModel := some m }
-  | some m' => if m = m' then .ok acc else .error "--pic and --pie are mutually exclusive"
-
-private def go : List String → Acc → Except String Acc
-  | [], acc => .ok acc
-  | "-o" :: out :: rest, acc =>
-    if acc.output.isSome then .error "-o given more than once"
-    else if out.isEmpty then .error "-o needs a non-empty file name"
-    else if out.startsWith "-" then .error s!"-o needs a file name, got option '{out}' (write ./{out} for such a file)"
-    else go rest { acc with output := some out }
-  | ["-o"], _ => .error "-o needs an argument"
-  | "--pic" :: rest, acc => do go rest (← setCodeModel acc .pic)
-  | "--pie" :: rest, acc => do go rest (← setCodeModel acc .pie)
-  | "--cet" :: rest, acc => go rest { acc with cet := true }
-  | "--stack-protector" :: rest, acc => go rest { acc with stackProtector := true }
-  | "--assume-copy-relocs" :: rest, acc => go rest { acc with assumeCopyRelocs := true }
-  | "--peephole" :: rest, acc => go rest { acc with peephole := true }
-  | "--emit=asm" :: rest, acc => go rest { acc with emit := .asm }
-  | "--emit=obj" :: rest, acc => go rest { acc with emit := .obj }
-  | "--decls-at-use" :: rest, acc => go rest { acc with declsAtUse := true }
-  | arg :: rest, acc =>
-    if arg.startsWith "--features=" then do
-      let fs ← parseFeatures (arg.drop "--features=".length).toString
-      go rest { acc with features := (acc.features ++ fs).eraseDups }
-    else if arg.startsWith "-" && arg ≠ "-" then
-      .error s!"unknown option '{arg}'"
-    else if arg.isEmpty then
-      .error "empty input file name"
-    else if acc.input.isSome then
-      .error "more than one input file"
-    else
-      go rest { acc with input := some arg }
-
-/-- Parse the command line (without the program name). -/
-def parse (args : List String) : Except String Options := do
-  let acc ← go args {}
-  let some input := acc.input | .error "no input file"
-  let some output := acc.output | .error "no output file (-o)"
-  if acc.declsAtUse && acc.emit == .obj then
-    .error "--decls-at-use is a printing option; it does not apply to --emit=obj"
-  return { input, output, codeModel := acc.codeModel.getD .nonPic, features := acc.features,
-           cet := acc.cet, stackProtector := acc.stackProtector,
-           assumeCopyRelocs := acc.assumeCopyRelocs, peephole := acc.peephole, emit := acc.emit,
-           declsAtUse := acc.declsAtUse }
 
 /-- The options of `lean-verified-asm inline-asm`: the template (after operand substitution),
 the declared clobbers, the register outputs and the enabled features. -/
