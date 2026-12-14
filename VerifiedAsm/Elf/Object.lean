@@ -66,6 +66,10 @@ structure ElfArch where
   debugRelocs : DebugRelocs
   /-- The CFI convention of `.eh_frame`. -/
   cfi : CfiConvention
+  /-- The width in bytes of the field a relocation type patches (its processor supplement's
+  *Relocation Types*), for the types an `Assembly`'s relocations may have; `none` for any
+  other, which `writeObject` refuses. -/
+  relocWidth : Nat → Option Nat
   deriving Inhabited
 
 /-- The ELF symbol type of a symbol. -/
@@ -93,10 +97,13 @@ def allocCommons (syms : List Symbol) (bss : Nat) (labelOff : Std.HashMap Kraken
   let mut aligns := aligns
   for s in syms do
     if let (.local, some (.common size al)) := (s.binding, s.definition) then
-      let o := alignUp sizes[bss]! (max al 1)
-      labelOff := labelOff.insert s.name (bss, o)
-      sizes := sizes.set! bss (o + size)
-      aligns := aligns.set! bss (max aligns[bss]! (max al 1))
+      -- (A `bss` that is not a section index allocates nothing: `Assembly.issue` then finds
+      -- the symbol without a place.)
+      if let (some sz, some a) := (sizes[bss]?, aligns[bss]?) then
+        let o := alignUp sz (max al 1)
+        labelOff := labelOff.insert s.name (bss, o)
+        sizes := sizes.modify bss fun _ => o + size
+        aligns := aligns.modify bss fun _ => max a (max al 1)
   return (labelOff, sizes, aligns)
 
 /-- The program sections as the architecture's assembler lays them out, and what the object
@@ -116,7 +123,7 @@ structure Assembly where
   name, and any the machine requires (as AArch64's mapping symbols `$x` and `$d`). -/
   keepLabels : Array Kraken.Label
   /-- The line rows, each with its section; within a section, in nondecreasing address order
-  and at most its size (`writeObject` refuses them otherwise). -/
+  and at most its size. -/
   rows : Array (Nat × Row)
   /-- The procedures' CFI. -/
   fdes : Array Fde
@@ -132,16 +139,110 @@ structure Assembly where
   keepLocals : Bool := false
   deriving Inhabited
 
+/-- Why the generic writer cannot trust the layout `lay` an architecture's assembler built for
+a program with symbols `syms`, if it cannot: every index and range in it is checked before the
+writer uses it, so that none is read out of bounds or silently replaced by a default.
+
+* **Sections**: `data`, `sizes`, `aligns` and `relocs` have one entry per section of `secs`;
+  a `@nobits` section has no contents, any other exactly its size; alignments are powers of 2.
+* **Labels** (`labelOff`): in a section, at most at its end; `keepLabels` all have a place.
+* **Relocations**: of a type the machine knows the width of (`ElfArch.relocWidth`), in
+  offset order, patching bytes within their section's contents (`offset + width ≤ size`,
+  none in a `@nobits` section). Their targets are checked when the writer resolves them.
+* **Line rows**: in a section, in nondecreasing address order within it, at most at its end.
+* **FDEs**: naming a program section, with `start ≤ stop ≤` its size.
+* **Symbols**: one defined at a label has a place; a size `untilLabel e` names a label `e`
+  with a place in the same section, not before the symbol; a local common symbol has its
+  place in `bss` (`allocCommons`), a section index, within the section. (A `bytes k` size is
+  the symbol's own, as `.size` gives it, and may run past the section, as in `as`.)
+* **Notes**: no section cross-references (`link` and `info` 0). -/
+def Assembly.issue (m : ElfArch) (syms : List Symbol) (lay : Assembly) : Option String := Id.run do
+  let n := lay.secs.size
+  for (what, len) in [("data", lay.data.size), ("sizes", lay.sizes.size),
+      ("aligns", lay.aligns.size), ("relocs", lay.relocs.size)] do
+    if len != n then
+      return some s!"the layout has {len} {what} entries for {n} sections"
+  let size (si : Nat) : Nat := lay.sizes[si]?.getD 0
+  let name (si : Nat) : String := (lay.secs[si]?.map (·.name)).getD ""
+  for (sec, si) in lay.secs.zipIdx do
+    let sz := size si
+    let len := (lay.data[si]?.map (·.size)).getD 0
+    if sec.isNobits then
+      if len != 0 then return some s!"{sec.name}: @nobits, but with {len} bytes of contents"
+    else if len != sz then
+      return some s!"{sec.name}: {len} bytes of contents for a size of {sz}"
+    let a := lay.aligns[si]?.getD 0
+    unless a > 0 && a &&& (a - 1) == 0 do
+      return some s!"{sec.name}: an alignment of {a}, not a power of 2"
+    let mut prev := 0
+    for r in lay.relocs[si]?.getD #[] do
+      let some w := m.relocWidth r.type
+        | return some s!"{sec.name}+{r.offset}: a relocation of type {r.type}, whose width the machine does not give"
+      if sec.isNobits then
+        return some s!"{sec.name}+{r.offset}: a relocation in a @nobits section"
+      if r.offset < prev then
+        return some s!"{sec.name}+{r.offset}: relocations out of offset order (after one at {prev})"
+      if r.offset + w > sz then
+        return some s!"{sec.name}+{r.offset}: a {w}-byte relocation past the section's end ({sz})"
+      prev := r.offset
+  for (l, (si, o)) in lay.labelOff.toList do
+    if si ≥ n then return some s!"the label {l} in section {si}, of {n}"
+    if o > size si then return some s!"the label {l} at {name si}+{o}, past the section's end ({size si})"
+  for l in lay.keepLabels do
+    unless lay.labelOff.contains l do return some s!"the kept label {l} has no place"
+  let mut last : Std.HashMap Nat Nat := {}
+  for (si, r) in lay.rows do
+    if si ≥ n then return some s!"a line row in section {si}, of {n}"
+    if let some prev := last[si]? then
+      if r.addr < prev then
+        return some s!"line rows out of address order in {name si}: a row at {r.addr} after one at {prev}"
+    if r.addr > size si then
+      return some s!"a line row at {name si}+{r.addr}, past the section's end ({size si})"
+    last := last.insert si r.addr
+  for f in lay.fdes do
+    let some si := lay.secs.findIdx? (·.name == f.sec)
+      | return some s!"a procedure's FDE in {f.sec}, not a program section"
+    unless f.start ≤ f.stop && f.stop ≤ size si do
+      return some s!"a procedure's FDE at {f.sec}+{f.start}..{f.stop}, outside the section (0..{size si})"
+  for s in syms do
+    match s.definition with
+    | some (.atLabel sz _) =>
+      let some (si, o) := lay.labelOff[s.name]?
+        | return some s!"the symbol {s.name}, defined at a label, has no place"
+      if let .untilLabel e := sz then
+        match lay.labelOff[e]? with
+        | some (si', o') =>
+          unless si' == si && o' ≥ o do
+            return some s!"the symbol {s.name}'s size runs to {e}, not after it in its section"
+        | none => return some s!"the symbol {s.name}'s size runs to {e}, which has no place"
+    | some (.common csize _) =>
+      if s.binding == .local then
+        if lay.bss ≥ n then return some s!"local common symbols in section {lay.bss}, of {n}"
+        match lay.labelOff[s.name]? with
+        | some (si, o) =>
+          unless si == lay.bss && o + csize ≤ size si do
+            return some s!"the local common symbol {s.name} outside {name lay.bss}"
+        | none => return some s!"the local common symbol {s.name} has no place"
+    | none => pure ()
+  for s in lay.notes do
+    unless s.link == 0 && s.info == 0 do
+      return some s!"the note {s.name} refers to other sections (link {s.link}, info {s.info})"
+  return none
+
 /-- **The object around the assembled sections** (see the module documentation), for a program
 whose items refer to the names `refs` gives. -/
 def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List Kraken.Label)
     (lay : Assembly) : Except String ByteArray := do
+  -- Nothing the assembler built is used before it is checked (`Assembly.issue`).
+  if let some e := lay.issue m p.symbols then throw e
   let sizes := lay.sizes
   let labelOff := lay.labelOff
   let relocs := lay.relocs
   let symbols : Std.HashMap Kraken.Label Symbol :=
     p.symbols.foldl (init := {}) fun m s => m.insert s.name s
-  let secName (si : Nat) : String := lay.secs[si]!.name
+  let secName (si : Nat) : String := (lay.secs[si]?.map (·.name)).getD ""
+  let secRelocs (si : Nat) : Array Reloc := relocs[si]?.getD #[]
+  let size (si : Nat) : Nat := sizes[si]?.getD 0
   -- Line information and CFI.
   -- One sequence per section, in the order of the sections' first rows (as `as` orders them).
   let seqOrder := lay.rows.foldl (init := (#[] : Array Nat)) fun o (si, _) =>
@@ -149,16 +250,8 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
   let seqs : List Sequence := seqOrder.toList.filterMap fun si =>
     let rows := lay.rows.filter (·.1 == si) |>.map (·.2)
     if rows.isEmpty then none
-    else some { sec := secName si, size := sizes[si]!, rows := rows.toList }
-  -- The line program only advances (`advanceRow` would clamp a step back to 0 and shift every
-  -- later row): each section's rows must be in nondecreasing address order, within it.
-  for sq in seqs do
-    let _ ← sq.rows.foldlM (init := 0) fun prev r => do
-      if r.addr < prev then
-        throw s!"line rows out of address order in {sq.sec}: a row at {r.addr} after one at {prev}"
-      if r.addr > sq.size then
-        throw s!"a line row at {sq.sec}+{r.addr}, past the section's end ({sq.size})"
-      pure r.addr
+    else some { sec := secName si, size := size si, rows := rows.toList }
+  -- (The line program only advances, so the rows are in address order: `Assembly.issue`.)
   let debug := lineSections m.debugRelocs p.files lay.compDir seqs
   -- The writer resolves the relative CFI directives from the CFA offset the CIE sets, which
   -- must be the one the checker resolves them from.
@@ -172,7 +265,7 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
   -- `.note.GNU-stack`, a debug section, `.symtab`, `.strtab`, `.shstrtab`).
   let allNames : List String :=
     ((List.range lay.secs.size).flatMap fun si =>
-      secName si :: (if relocs[si]!.isEmpty then [] else [".rela" ++ secName si])) ++
+      secName si :: (if (secRelocs si).isEmpty then [] else [".rela" ++ secName si])) ++
     [".note.GNU-stack"] ++ lay.notes.toList.map (·.name) ++
     extra.flatMap (fun d => d.name :: (if d.relocs.isEmpty then [] else [".rela" ++ d.name])) ++
     [".symtab", ".strtab", ".shstrtab"]
@@ -187,7 +280,7 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
   let mut n := 1
   for si in [0:lay.secs.size] do
     index := index.insert (secName si) n
-    n := n + (if relocs[si]!.isEmpty then 1 else 2)
+    n := n + (if (secRelocs si).isEmpty then 1 else 2)
   index := index.insert ".note.GNU-stack" n
   n := n + 1
   for s in lay.notes do
@@ -214,7 +307,8 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
         | .sec s => m.insert s
         | .sym _ => m
   let secSyms : List String := (index.toList.map (·.1)).filter secTargets.contains
-  let secSyms := secSyms.mergeSort fun x y => index[x]! ≤ index[y]!
+  let secIndex (s : String) : Nat := index[s]?.getD 0
+  let secSyms := secSyms.mergeSort fun x y => secIndex x ≤ secIndex y
   let defSym (s : Symbol) : Sym :=
     let bind := match s.binding with
       | .local => stbLocal | .global => stbGlobal | .weak => stbWeak
@@ -224,7 +318,7 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
     | none => { base with type := if s.type == .tlsObject then sttTls else sttNotype }
     | some (.common size al) =>
       if s.binding == .local then
-        { base with shndx := index[secName lay.bss]!,
+        { base with shndx := secIndex (secName lay.bss),
                     value := (labelOff[s.name]?.map (·.2)).getD 0, size, type := sttObject }
       else { base with shndx := shnCommon, value := al, size, type := sttObject }
     | some (.atLabel sz _) =>
@@ -232,9 +326,9 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
       let size := match sz with
         | .bytes k => k
         | .untilLabel e => (labelOff[e]?.map (·.2)).getD lo - lo
-      { base with shndx := index[secName ls]!, value := lo, size }
+      { base with shndx := secIndex (secName ls), value := lo, size }
   let mut syms : Array Sym := secSyms.toArray.map fun s =>
-    { name := "", type := sttSection, shndx := index[s]! }
+    { name := "", type := sttSection, shndx := secIndex s }
   for s in p.symbols do
     if s.binding == .local then syms := syms.push (defSym s)
   -- Under `keepLocals`, every label that is not a symbol, in program order.
@@ -248,8 +342,9 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
             kept := kept.push l
             seen := seen.insert l
   for l in kept do
-    let (ls, lo) := labelOff[l]!
-    syms := syms.push { name := l, shndx := index[secName ls]!, value := lo }
+    -- (Every kept label has a place: `Assembly.issue`, or it is a label of the program.)
+    let some (ls, lo) := labelOff[l]? | throw s!"the label {l} has no place"
+    syms := syms.push { name := l, shndx := secIndex (secName ls), value := lo }
   let firstGlobal := syms.size + 1
   for s in p.symbols do
     if s.binding != .local then
@@ -291,18 +386,17 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
       | .sym _ => .error s!"no symbol for the relocation target {repr r.target}"
   -- The sections.
   let mut out : Array Section := #[]
-  for si in [0:lay.secs.size] do
-    let ps := lay.secs[si]!
+  for (ps, si) in lay.secs.zipIdx do
     let f := ps.flags
     out := out.push { name := ps.name, type := if f.nobits then shtNobits else shtProgbits,
-                      flags := secFlags f, addralign := lay.aligns[si]!,
+                      flags := secFlags f, addralign := lay.aligns[si]?.getD 1,
                       entsize := if f.merge then f.entsize else 0,
-                      data := lay.data[si]!, nobitsSize := sizes[si]! }
-    if !relocs[si]!.isEmpty then
-      let rs ← relocs[si]!.mapM toRela
+                      data := lay.data[si]?.getD .empty, nobitsSize := size si }
+    if !(secRelocs si).isEmpty then
+      let rs ← (secRelocs si).mapM toRela
       out := out.push { name := ".rela" ++ ps.name, type := shtRela, flags := shfInfoLink,
                         addralign := 8, entsize := 24, link := symtabIdx,
-                        info := index[ps.name]!, data := relaBytes rs }
+                        info := secIndex ps.name, data := relaBytes rs }
   out := out.push { name := ".note.GNU-stack", type := shtProgbits }
   out := out ++ lay.notes
   for d in extra do
@@ -311,7 +405,7 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
     if !d.relocs.isEmpty then
       let rs ← d.relocs.mapM toRela
       out := out.push { name := ".rela" ++ d.name, type := shtRela, flags := shfInfoLink,
-                        addralign := 8, entsize := 24, link := symtabIdx, info := index[d.name]!,
+                        addralign := 8, entsize := 24, link := symtabIdx, info := secIndex d.name,
                         data := relaBytes (rs.qsort (·.offset < ·.offset)) }
   -- The indices the symbols and relocation sections use are the sections' positions.
   unless symtabIdx == out.size + 1 && index.toList.all fun (nm, i) => (out[i - 1]?.map (·.name)) == some nm do

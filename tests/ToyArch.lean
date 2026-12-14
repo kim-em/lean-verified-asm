@@ -186,6 +186,12 @@ def aarch64Elf : ElfArch where
   debugRelocs := { abs32 := 258, abs64 := 257 }
   cfi := { codeAlign := 4, dataAlign := -8, raColumn := 30, initial := [.defCfa 31 0],
            pcrel32 := 261 }
+  -- The fields the toy's relocations patch: `CALL26` 4 bytes (an A64 instruction), `ABS64` 8,
+  -- `ABS32` and `PREL32` 4.
+  relocWidth
+    | 283 | 258 | 261 => some 4
+    | 257 => some 8
+    | _ => none
 
 /-- `R_AARCH64_CALL26`. -/
 def rCall26 : Nat := 283
@@ -279,16 +285,23 @@ def refuses (l : Assembly) (what : String) : Bool :=
 #guard refuses (withOps [(4, .defCfa 31 (-12))]) "data alignment factor"
 #guard refuses (withOps [(5, .defCfaOffset 16)]) "code alignment factor"
 #guard refuses (withOps [(8, .defCfaOffset 16), (4, .offset 30 (-8))]) "before the previous"
--- A directive after the procedure's end, and procedures whose size the FDE's signed 4-byte
--- range (`DW_EH_PE_sdata4`) cannot hold (`2 ^ 31` would read as negative, `2 ^ 32` as 0) or
--- that end before they start.
+-- A directive after the procedure's end. Procedures whose size the FDE's signed 4-byte range
+-- (`DW_EH_PE_sdata4`) cannot hold (`2 ^ 31` would read as negative, `2 ^ 32` as 0) or that end
+-- before they start are refused by `ehFrame` itself; the writer refuses them sooner, as
+-- outside their section (`Assembly.issue`).
 #guard refuses (withOps [(24, .defCfaOffset 16)]) "after the procedure's end"
+/-- Whether `ehFrame` refuses the toy's FDE changed by `g`, with an error mentioning `what`. -/
+def ehRefuses (g : Fde → Fde) (what : String) : Bool :=
+  match ehFrame aarch64Elf.cfi (callGLayout.fdes.toList.map g) with
+  | .error e => (e.splitOn what).length > 1
+  | .ok _ => false
+#guard ehRefuses ({ · with stop := 2 ^ 31 }) "signed 4-byte (sdata4) address range"
+#guard ehRefuses ({ · with stop := 2 ^ 32 }) "signed 4-byte (sdata4) address range"
+#guard ehRefuses ({ · with start := 8, stop := 4, ops := [] }) "ending before it starts"
 #guard refuses { callGLayout with fdes := callGLayout.fdes.map ({ · with stop := 2 ^ 31 }) }
-  "signed 4-byte (sdata4) address range"
-#guard refuses { callGLayout with fdes := callGLayout.fdes.map ({ · with stop := 2 ^ 32 }) }
-  "signed 4-byte (sdata4) address range"
+  "outside the section"
 #guard refuses { callGLayout with fdes := callGLayout.fdes.map ({ · with start := 8, stop := 4, ops := [] }) }
-  "ending before it starts"
+  "outside the section"
 #guard (ehFrame aarch64Elf.cfi (callGLayout.fdes.toList.map ({ · with stop := 2 ^ 31 }))).toOption.isNone
 #guard (ehFrame aarch64Elf.cfi (callGLayout.fdes.toList.map ({ · with stop := 2 ^ 31 - 1 }))).toOption.isSome
 
@@ -376,6 +389,72 @@ def withNoteTarget (s : String) : Assembly :=
 #guard refuses { callGLayout with rows := callGLayout.rows.swapIfInBounds 1 2 } "line rows out of address order"
 #guard refuses { callGLayout with rows := callGLayout.rows.push (0, { addr := 24, file := 1, line := 5, col := 0 }) }
   "past the section's end"
+
+-- Nothing in the layout is trusted (`Assembly.issue`): every index and range is checked
+-- before the writer uses it, and refused with a message, not read out of bounds or defaulted.
+-- An FDE past its section's end (`0..24` in a `.text` of 20 bytes), or in no program section.
+#guard refuses { callGLayout with fdes := callGLayout.fdes.map ({ · with stop := 24 }) }
+  "outside the section (0..20)"
+#guard refuses { callGLayout with fdes := callGLayout.fdes.map ({ · with sec := ".nowhere" }) }
+  "not a program section"
+-- A line row in a section the layout does not have.
+#guard refuses { callGLayout with rows := callGLayout.rows.push (7, { addr := 0, file := 1, line := 5, col := 0 }) }
+  "a line row in section 7, of 3"
+-- Relocations: patching bytes past the section's end, of a type whose width the machine does
+-- not give, out of offset order, or in a `@nobits` section.
+#guard refuses { callGLayout with relocs := callGLayout.relocs.modify 1 (·.push
+    { offset := 28, type := aarch64Elf.debugRelocs.abs64, target := .sym "f", addend := 0 }) }
+  "8-byte relocation past the section's end (32)"
+#guard refuses { callGLayout with relocs := callGLayout.relocs.modify 0 (·.map ({ · with type := 999 })) }
+  "whose width the machine does not give"
+#guard refuses { callGLayout with relocs := callGLayout.relocs.modify 1 (·.reverse) }
+  "out of offset order"
+#guard refuses { callGLayout with relocs := callGLayout.relocs.modify 2 (·.push
+    { offset := 0, type := aarch64Elf.debugRelocs.abs32, target := .sym "f", addend := 0 }) }
+  "a relocation in a @nobits section"
+-- Labels: in a section the layout does not have, or past its section's end; a kept label,
+-- or a symbol defined at a label, without a place.
+#guard refuses { callGLayout with labelOff := callGLayout.labelOff.insert "p" (5, 0) }
+  "the label p in section 5, of 3"
+#guard refuses { callGLayout with labelOff := callGLayout.labelOff.insert "p" (1, 33) }
+  "past the section's end (32)"
+#guard refuses { callGLayout with labelOff := callGLayout.labelOff.erase "$x" }
+  "the kept label $x has no place"
+#guard refuses { callGLayout with labelOff := callGLayout.labelOff.erase "f" }
+  "the symbol f, defined at a label, has no place"
+-- A symbol whose size runs to a label in another section, or to one with no place.
+#guard refuses { callGLayout with labelOff := callGLayout.labelOff.insert ".Lf_end" (1, 0) }
+  "not after it in its section"
+#guard refuses { callGLayout with labelOff := callGLayout.labelOff.erase ".Lf_end" }
+  "which has no place"
+-- A local common symbol outside `bss`, and a `bss` the layout does not have.
+/-- Whether the writer refuses `callG` with a local common symbol `c` of 4 bytes, placed at
+`place` (if anywhere), in a layout whose `bss` is `bss`, with an error mentioning `what`. -/
+def refusesCommon (place : Option (Nat × Nat)) (bss : Nat) (what : String) : Bool :=
+  let p : Program toy := { callG with symbols := callG.symbols ++
+    [{ name := "c", binding := .«local», type := .object, definition := some (.common 4 4) }] }
+  let labelOff := match place with
+    | some pl => callGLayout.labelOff.insert "c" pl
+    | none => callGLayout.labelOff
+  let lay := { callGLayout with bss := bss, sizes := callGLayout.sizes.set! 2 4, labelOff := labelOff }
+  match writeObject aarch64Elf p toyObject.refOf' lay with
+  | .error e => (e.splitOn what).length > 1
+  | .ok _ => false
+#guard !refusesCommon (some (2, 0)) 2 "local common"
+#guard refusesCommon (some (1, 0)) 2 "the local common symbol c outside .bss"
+#guard refusesCommon (some (2, 2)) 2 "the local common symbol c outside .bss"
+#guard refusesCommon none 2 "the local common symbol c has no place"
+#guard refusesCommon (some (2, 0)) 3 "local common symbols in section 3, of 3"
+-- The sections' arrays: one entry per section, contents matching sizes, alignments powers of 2.
+#guard refuses { callGLayout with sizes := callGLayout.sizes.push 0 } "4 sizes entries for 3 sections"
+#guard refuses { callGLayout with aligns := callGLayout.aligns.pop } "2 aligns entries for 3 sections"
+#guard refuses { callGLayout with sizes := callGLayout.sizes.set! 1 40 } ".data: 32 bytes of contents for a size of 40"
+#guard refuses { callGLayout with data := callGLayout.data.set! 2 (ByteArray.empty.pushN 4) }
+  ".bss: @nobits, but with 4 bytes of contents"
+#guard refuses { callGLayout with aligns := callGLayout.aligns.set! 1 6 } ".data: an alignment of 6, not a power of 2"
+-- A note with a section cross-reference.
+#guard refuses { callGLayout with notes := callGLayout.notes.map ({ · with link := 1 }) }
+  "refers to other sections"
 
 -- Positive CFA offsets are not factored, and any is accepted.
 #guard (writeObject aarch64Elf callG toyObject.refOf' (withOps [(4, .defCfaOffset 12)])).toOption.isSome

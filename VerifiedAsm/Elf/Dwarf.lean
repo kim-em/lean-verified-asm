@@ -444,7 +444,7 @@ def compileUnit (r : DebugRelocs) (name : String) (compDir : Option String)
                               addend := 0 }
     info := info.pushLe 4 0
   else
-    let (s, size) := ranges.head!
+    let (s, size) := ranges.headD ("", 0)
     infoRel := infoRel.push { offset := info.size, type := r.abs64, target := .sec s, addend := 0 }
     info := info.pushLe 8 0
     infoRel := infoRel.push { offset := info.size, type := r.abs64, target := .sec s,

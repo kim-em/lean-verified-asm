@@ -201,11 +201,11 @@ def serialize (machine : Nat) (secs : Array Section) : ByteArray := Id.run do
   out := out.pushN 64
   for h : i in [0:all.size] do
     let s := all[i]
-    out := out.pushLe 4 (offs[i]!)
+    out := out.pushLe 4 (offs[i]?.getD 0)
     out := out.pushLe 4 s.type
     out := out.pushLe 8 s.flags
     out := out.pushLe 8 0                 -- sh_addr
-    out := out.pushLe 8 (fileOffs[i]!)
+    out := out.pushLe 8 (fileOffs[i]?.getD 0)
     out := out.pushLe 8 s.size
     out := out.pushLe 4 s.link
     out := out.pushLe 4 s.info

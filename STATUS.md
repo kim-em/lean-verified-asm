@@ -140,6 +140,20 @@
     sorts, since rows out of order mean the assembler is wrong; x86-64's assembler emits them
     in program order, so its output is unchanged (golden byte-identical to `5982692`'s).
     `tests/ToyArch.lean` checks both refusals.
+  - **The layout is checked before it is used:** `writeObject` starts with
+    `Assembly.issue`, which checks every index and range the backend's `Assembly` holds and
+    refuses, with a message, any that is out of bounds: one `data`/`sizes`/`aligns`/`relocs`
+    entry per section, contents matching sizes (none for `@nobits`), power-of-2 alignments;
+    relocations of a type whose width the machine gives (new `ElfArch.relocWidth`; x86-64's
+    agrees with `RelocKind.bytes`, `relocWidth_elfType`), in offset order, within their
+    section's contents and not in a `@nobits` one; labels in a section and at most at its end,
+    kept labels with a place; line rows in a section (and in order, within it); FDEs in a
+    program section with `start ≤ stop ≤` its size; symbols defined at a label with a place,
+    `untilLabel` sizes ending in the same section, not before the symbol; local common
+    symbols within `bss`; notes without `link`/`info`. The generic writer (`VerifiedAsm/Elf`)
+    has no `!` lookup left: what remains reads only checked indices, with total `?`/`getD`
+    lookups. `tests/ToyArch.lean` checks each refusal (an FDE `0..24` in a 20-byte `.text`, a
+    row in section 7 among them); golden is byte-identical to `3ae5057`'s.
   - **Both CI jobs** run `tests/elf/toy.sh` (step "Generic ELF writer on AArch64"), the arm
     job with its native `readelf`, as PLAN.md asks of architecture-neutral tests.
   - **Gaps:** the line program keeps x86-64's choices (minimum instruction length 1 and `as`'s

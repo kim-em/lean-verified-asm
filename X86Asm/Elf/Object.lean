@@ -821,6 +821,11 @@ resolves the relative CFI directives, is the one the checker resolves them from 
 `writeObject` also checks). -/
 theorem initialCfaOffset_eq : cfi.initialCfaOffset = x86_64.cfiInitialCfaOffset := rfl
 
+/-- Every relocation kind's type has its width in `relocWidth`, so the generic writer's range
+check of the assembler's relocations (`Assembly.issue`) knows them all. -/
+theorem relocWidth_elfType (k : RelocKind) : relocWidth k.elfType = some k.bytes := by
+  cases k <;> rfl
+
 /-- **The object writer** (see the module documentation). -/
 def _root_.X86Asm.Program.encodeObject (p : Program) (opts : ObjOptions := {}) :
     Except String ByteArray := do

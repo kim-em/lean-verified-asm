@@ -59,7 +59,18 @@ def cfi : CfiConvention where
   initial := [.defCfa 7 8, .offset 16 (-8)]
   pcrel32 := rPc32
 
+/-- The width in bytes of the field each x86-64 relocation type the assembler writes patches
+(`RelocKind.bytes` of the kind whose type it is: `relocWidth_elfType`). -/
+def relocWidth : Nat → Option Nat
+  | 1 | 17 | 18 | 24 => some 8          -- 64, DTPOFF64, TPOFF64, PC64
+  | 2 | 4 | 9 | 10 | 11 | 19 | 20 | 21 | 22 | 23 | 41 | 42 => some 4
+      -- PC32, PLT32, GOTPCREL, 32, 32S, TLSGD, TLSLD, DTPOFF32, GOTTPOFF, TPOFF32,
+      -- GOTPCRELX, REX_GOTPCRELX
+  | 12 | 13 => some 2                    -- 16, PC16
+  | 14 | 15 => some 1                    -- 8, PC8
+  | _ => none
+
 /-- x86-64 for the generic object writer. -/
-def elfArch : ElfArch := { machine := emX86_64, debugRelocs, cfi }
+def elfArch : ElfArch := { machine := emX86_64, debugRelocs, cfi, relocWidth }
 
 end X86Asm.Elf
