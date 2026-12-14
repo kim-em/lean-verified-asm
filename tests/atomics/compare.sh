@@ -11,8 +11,8 @@
 # bytes. The opt-in inline 16-byte functions (`lxa_inl_*`) and the generic calls at 16 bytes have
 # no gcc counterpart. Every operation and order C11 allows must have a generated function (the
 # orders it does not allow for loads and stores are intentionally not generated). The one
-# expected difference (docs/ASM.md, "Atomics"): the seq_cst fence, which must be `mfence` here
-# (`lock orq $0, (%rsp)` in gcc). Any other difference fails. The generated wrappers (and the
+# expected difference (docs/ASM-x86_64.md, "Atomics"): the seq_cst fence, which must be `mfence`
+# here (`lock orq $0, (%rsp)` in gcc). Any other difference fails. The generated wrappers (and the
 # driver's table) must be exactly an independently computed expected set, including those
 # without a gcc counterpart. Then the comparison is run on mutated copies, each of which must
 # fail: `lxa_load_16_seq_cst` passing order 0, not 5; the same with `movb $0, %sil` after the

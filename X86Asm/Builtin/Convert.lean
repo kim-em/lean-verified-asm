@@ -71,7 +71,7 @@ value in `[0, 2^32)` is in the signed 64-bit range.
   (`FloatWidth.toU32Bits`, `FloatWidth.toU64Bits`); when the C conversion is defined
   (`C.Double.toUInt32? x = some u`, …) that value is `u` (zero-extended to 64 bits for
   `uint32_t`): `toU32Bits_of_toUInt32?`, `toU64Bits_of_toUInt64?`. Outside it (C: undefined)
-  the value is what the sequence computes, documented in `docs/ASM.md`.
+  the value is what the sequence computes, documented in `docs/ASM-x86_64.md`.
 -/
 
 open Kraken (WellFormedLayout)

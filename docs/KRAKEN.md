@@ -68,7 +68,7 @@ psABI makes callee-saved (§3.2.1). Kraken states this in the docstring of `Krak
 (`Kraken/X64/SysV.lean`, since `9d064c654`); if Kraken models MXCSR, its control bits become a
 field of `MachineData` that `Ret` preserves. Every theorem about an environment-sensitive SSE
 operation (arithmetic, conversions, comparisons) inherits the assumption; the bitwise operations
-(`fabs`, `fneg`) and constant-pool loads don't depend on MXCSR (`docs/ASM.md`, "Floating point").
+(`fabs`, `fneg`) and constant-pool loads don't depend on MXCSR (`docs/ASM-x86_64.md`, "Floating point").
 
 ## Kraken gaps found by the feasibility proofs
 
@@ -477,7 +477,7 @@ P6. **No position independence of an instruction's semantics.** Nothing says tha
     in the two layouts, from states whose memories hold each layout's return addresses) needs
     it for every instruction, together with a memory relation that tracks which stack slots
     hold corresponding code addresses. `Peephole.simulation` therefore stops at stops
-    (`docs/ASM.md`, "The observation relation"). Candidate: a congruence lemma for
+    (`docs/ASM-x86_64.md`, "The observation relation"). Candidate: a congruence lemma for
     `Instr.interp` under a change of address and labels for instructions without `.` or
     labels, and a `call`/`ret` pair lemma (`ret` after `call` returns to `b`).
 P7. **Parser tokens that capture identifiers.** `Kraken.X64.Parser` declares `.long` and
@@ -496,7 +496,7 @@ P8. **Code is not in data memory.** Instructions are fetched from the program by
     from the stack, cross-section distances and absolute values excluded; a code address may
     only be passed back, opaque, to a branch or call), that every `ret` returns after its
     `call`, that every code address from outside names a label of the program, and that data
-    alignment the program relies on is declared with `.align` (`docs/ASM.md`, "Regions, chunks
+    alignment the program relies on is declared with `.align` (`docs/ASM-x86_64.md`, "Regions, chunks
     and refusals"). The simulation relates only equal registers, so it cannot relate states
     whose pointer values differ (a code pointer to code the pass moved); that case is argued
     informally. Candidate: an option to place a layout's encoding in `dmem`
@@ -510,7 +510,7 @@ encoder, and Kraken's AT&T printer for error messages only. It needs no Kraken s
 ## Kraken gaps found by the inline-asm parser (issue #48)
 
 `X86Asm.InlineAsm` reads substituted inline-asm templates with this repository's own pure AT&T
-parser, `X86Asm.Att.parseInstr` (`docs/ASM.md`, "Inline assembly"), for the language Kraken's
+parser, `X86Asm.Att.parseInstr` (`docs/ASM-x86_64.md`, "Inline assembly"), for the language Kraken's
 printer writes. `tests/inline-asm/corpus.json` records each case below and whether GNU `as`
 2.46 accepts it. Candidates for fork changes:
 

@@ -36,7 +36,7 @@ precondition: the System V ABI guarantees DF clear at calls and returns).
 
 The checked constructors (`Block.copy` and `Block.set`, in `Block/Spec.lean`; the reasons are
 `CopyArgs.errors` and `SetArgs.errors`) reject register aliasing that would break the code; see
-`docs/ASM.md`, "Block.copy and Block.set".
+`docs/ASM-x86_64.md`, "Block.copy and Block.set".
 -/
 
 @[expose] public section

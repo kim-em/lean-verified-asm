@@ -10,5 +10,5 @@ import X86Asm.InlineAsm.Template
 
 `X86Asm.InlineAsm.parseTemplate` (GNU extended inline-asm templates after operand substitution,
 into checked instructions) and `X86Asm.InlineAsm.checkClobbers` (their writes against the
-declared outputs and clobbers). See `docs/ASM.md`, "Inline assembly".
+declared outputs and clobbers). See `docs/ASM-x86_64.md`, "Inline assembly".
 -/

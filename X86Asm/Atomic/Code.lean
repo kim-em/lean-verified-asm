@@ -11,7 +11,7 @@ public import X86Asm.Block.Code
 
 The C11 atomic operations on x86-64, at 1, 2, 4 and 8 bytes (Kraken's `Width`), on an object
 at the memory operand `disp(%base)` (`Block.Addr`). The contracts are in
-`X86Asm.Atomic.Spec`, and `docs/ASM.md` ("Atomics") gives the mapping and its limits.
+`X86Asm.Atomic.Spec`, and `docs/ASM-x86_64.md` ("Atomics") gives the mapping and its limits.
 
 | operation                         | code                                                     |
 |-----------------------------------|----------------------------------------------------------|

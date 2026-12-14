@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 # Released under the Apache License 2.0; see LICENSE.
-"""The inline-asm corpus and its differential with GNU `as` (docs/ASM.md, "Inline assembly").
+"""The inline-asm corpus and its differential with GNU `as` (docs/ASM-x86_64.md, "Inline assembly").
 
 Runs `inline-asm-gen` (`InlineAsm.parseTemplate` and `checkClobbers`) on every template of
 tests/inline-asm/corpus.json and checks:

@@ -439,7 +439,7 @@ def copyCases : List (String × X86Asm.Program × Bool × String) :=
    ("call-only", prog call [], false, "nocopy"),
    ("lea-and-call", prog (leaRip o :: call) [], false, "nocopy")]
 
-/-- Counterexamples outside the contract of `assumeCopyRelocs` (`docs/ASM.md`, *Copy
+/-- Counterexamples outside the contract of `assumeCopyRelocs` (`docs/ASM-x86_64.md`, *Copy
 relocations*): programs the checker accepts with the flag, linked by the script in ways that
 break one of the whole-link requirements, to show what `ld` then does. They document why the
 flag is opt-in; the script reports them and does not fail on them.

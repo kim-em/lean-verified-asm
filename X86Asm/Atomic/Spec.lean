@@ -15,7 +15,7 @@ public import X86Asm.Step
 semantics (a locked instruction means what the unlocked one does), `xchg`'s implicit lock is
 not modelled either, and `mfence` is a no-op. So these contracts say what each block computes
 when nothing else runs; that the C11 memory orders hold across threads (x86-TSO) is tested
-(`tests/atomics`), not proved. See `docs/ASM.md`, "Atomics".
+(`tests/atomics`), not proved. See `docs/ASM-x86_64.md`, "Atomics".
 
 For every width (1, 2, 4, 8 bytes), every register assignment the checked constructors accept
 and every layout. The object is a `Cell w A v`: the `w` little-endian bytes of `v` at `A`,

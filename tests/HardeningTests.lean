@@ -14,7 +14,7 @@ not, dynamic areas, early epilogues: all compatible) and on hand-written pattern
 must be refused for its own reason (`push`+`ret`, popping the return address, stack switching,
 `longjmp`-like `%rsp` loads, writes of the return-address slot, `leave` without a frame
 pointer, a `ret` at an unknown depth, a tail call with the stack not unwound, disagreeing states
-at a label, and one negative case per conservative rule of `docs/ASM.md`, "Hardening"), with
+at a label, and one negative case per conservative rule of `docs/ASM-x86_64.md`, "Hardening"), with
 positive cases next to them (TLS padding, a dynamic frame's stores, section entries
 concatenated, the accepted forms of a function's address). `Jump.tableChecked` dispatches
 built by `Jump.checkCode` and `Jump.code`, in every form and CET mode, are refused (no SHSTK

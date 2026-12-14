@@ -28,183 +28,124 @@
 
 - 1 (skeleton, CI, CLI stub, Kraken dependency, the indirect-branch `*` fix on the fork)
 - 3 (encoder, decoder, checker and the GNU `as` encoding oracle; completed by scalar SSE, below)
+- 13 (the architecture-neutral core `VerifiedAsm`, the instances `X86Asm` and `AArch64Asm`,
+  `--target` and JSON format version 2, the per-architecture docs), except: 13.9 in progress
+  (the arm job's harness steps, and the local gate's cross-toolchain and QEMU steps); 13.6 not
+  done, deferred to milestone 14 or 17 (see "Milestone 13" below)
 
 ## Available
 
-- **Milestone 13 (in progress): the ELF core** (branch `m13-elf`; step 13.5 of the
-  milestone-13 plan, on top of 13.3):
-  - **Moved to `VerifiedAsm`:** `VerifiedAsm.Elf.Format` (was `X86Asm.Elf.Format`: section,
-    symbol, `RELA` and string-table serialisation, `header`/`serialize`, now taking
-    `e_machine`); `VerifiedAsm.Elf.Dwarf` (was `X86Asm.Elf.Dwarf`: `.eh_frame`, the line
-    program, the compilation unit), over a `CfiConvention` (code and data alignment factors,
-    return-address column, the CIE's initial instructions, the FDE's PC-relative relocation
-    type) and `DebugRelocs` (the 32- and 64-bit absolute types); new
-    `VerifiedAsm.Elf.Object`: `ElfArch` (`machine`, `debugRelocs`, `cfi`), `symType`, `visOf`,
-    `secFlags`, `allocCommons` and `writeObject`, the section table, symbol table, string
-    tables and line and CFI sections around an architecture's assembled sections (`Assembly`),
-    taken out of `Program.encodeObject`. The x86-64 parameters (`emX86_64`, the `R_X86_64_*`
-    numbers, `cfi`, `debugRelocs`, `elfArch`) are in the new `X86Asm.Elf.Arch`. Staying
-    x86-64 (`X86Asm.Elf.Object`): `encodeAs`, the layout fixpoint and branch relaxation, the
-    `as`-compatibility refusals, `assemble`, the relocation kinds and targets
-    (`RelocKind.elfType`, PLT32, section-symbol choice), `codePad` and the CET note.
-  - **Another machine:** `tests/ToyArch.lean` writes an AArch64 object through `writeObject`
-    alone (`EM_AARCH64`, `R_AARCH64_CALL26`/`ABS64`/`ABS32`/`PREL32`, return address `x30`,
-    `DW_CFA_def_cfa sp, 0`, from the Arm ABI; code alignment 4 and data alignment -8, an
-    assembler's convention, GNU `as`'s, which the toy adopts), laid out by hand; the CI step
-    "Generic ELF writer on AArch64" (`tests/elf/toy.sh`, exe `toy-elf`) checks that `readelf -a`
-    and `--debug-dump=frames,info,line,aranges` read it without warnings, with those
-    relocations and that CIE (2.46 and 2.41), and with `--debug-dump=frames-interp` and `-s`
-    its unwind rows through the epilogue (at `ret`, the CFA `sp + 0` and `x29`/`x30`
-    restored, as AArch64 `as` makes them from the same directives) and the mapping symbol
-    `$x` at `.text`'s start, supplied by hand through `keepLabels`.
-  - **CFI the convention cannot encode is refused:** `VerifiedAsm.Elf.ehFrame`, and so
-    `writeObject`, returns an error, through `VerifiedAsm.Elf.fdeIssue`, for a procedure
-    whose size does not fit the FDE's address range, a signed 4-byte value under the CIE's
-    `DW_EH_PE_sdata4` (from `2 ^ 31` bytes, which read as negative; `2 ^ 32` was written as
-    0), or that ends before it starts, a directive whose distance from its
-    procedure's start is not a multiple of the code alignment factor, one before the
-    directive preceding it or after the procedure's end, or a factored offset (`.cfi_offset`,
-    negative `def_cfa`/`def_cfa_offset`) that is not a multiple of the data alignment factor,
-    instead of encoding it wrong (`tests/ToyArch.lean` checks each on AArch64);
-    `ehFrameUnchecked` is the raw encoder, for CFI already validated. On x86-64 the checker
-    already requires those offsets to be multiples of 8 and the code alignment factor is 1,
-    so the output of every program in the golden corpus is unchanged (byte-identical to
-    `7fc52d3`'s). A program the checker accepts can still be refused for its size: one with
-    `2 ^ 31` bytes or more between a `.cfi_startproc` and its `.cfi_endproc` (a `.zero (2 ^
-    32)` inside a procedure, say, which the checker allows, `.zero` counts being below
-    `2 ^ 63`), for which the old writer wrote the range modulo `2 ^ 32` (0 for `2 ^ 32`), is
-    now an error from `Program.encodeObject`. A program that does not pass the checker can be
-    refused for its CFI too: a direct
-    `Program.encodeObject` call on one with, say, `.cfi_def_cfa_offset -9`, which `main`
-    encoded as `DW_CFA_def_cfa_offset_sf 2`, that is `-16` (Lean's `Int` division rounds
-    `-9 / -8` to 2; GNU `as` writes `-8`), is now refused. The toy's `cfiOffsetAlign` is now
-    8, the toy's data alignment factor, not 4.
-  - **Relocation targets and notes:** the undefined symbols include names only the layout's
-    relocations target, after the names items refer to, in relocation order, and a declared
-    weak symbol that only a relocation targets is kept; the machine's note sections are
-    indexed at their positions, as is `.note.GNU-stack`, so a relocation against one gets
-    its section symbol. A relocation may target any section the writer lists but the `.rela`
-    sections, `.symtab` and `.strtab` (and `.shstrtab`); against those, or a section not in
-    the object, `writeObject` returns an error naming the section. The toy object checks the
-    names and the note with `readelf` (`h`, undeclared; `w`, declared weak; `.note.toy`), and
-    `tests/ToyArch.lean` the section targets. None of this changes the output of a program
-    `main` wrote: such relocations used to fail.
-  - **Section names are distinct:** `writeObject` refuses an object in which two sections,
-    program, note or generated (a `.rela` section, `.note.GNU-stack`, the debug sections,
-    `.symtab`, `.strtab`, `.shstrtab`), share a name, before it assigns indices (a note named
-    `.text` used to take over `f`'s section, `.rela.text`'s `sh_info` and the FDE's
-    relocation). `tests/ToyArch.lean` checks notes named `.text`, `.rela.data`, `.symtab`
-    and `.note.GNU-stack`, and two notes of one name.
-  - **A declared GOT symbol is reused:** when the program declares the machine's GOT symbol
-    (`_GLOBAL_OFFSET_TABLE_` on x86-64), its declaration is the symbol (kept, if weak, as
-    referenced), not followed by a second, undefined global entry. `tests/ToyArch.lean`
-    reads the toy object's symbol table to check it, undeclared, declared global and declared
-    weak; the golden corpus, x86-64's `_GLOBAL_OFFSET_TABLE_` uses included, is unchanged.
-  - **Merged with `main` `3cf9089`** (relative CFI and comment items, #42; the Kraken pin and
-    float-library rename, #54). #42's `.eh_frame` changes, made in `X86Asm.Elf.Dwarf`, are
-    ported to `VerifiedAsm.Elf.Dwarf` over the generic `CfiConvention`: `cfaOp`, `cfaOps`,
-    `cie`, `cieState` and `Fde.resolve` take the convention, and the CFA offset the relative
-    directives are resolved from is derived from the CIE's initial instructions
-    (`CfiConvention.initialState`/`initialCfaOffset`, by `Cfi.step` from offset 0), not a
-    second constant: `writeObject` refuses a convention whose offset is not the
-    architecture's `Arch.cfiInitialCfaOffset` (the checker's), and for x86-64
-    `initialCfaOffset_eq` proves them equal (8). `fdeIssue` checks the resolved directives.
-    The toy's `cfiInitialCfaOffset` is 0 (AArch64's `DW_CFA_def_cfa sp, 0`), and its
-    relative-CFI guards are restated for it (offset 0, alignment 8); `tests/ToyArch.lean`
-    also checks that relative directives give the same `.eh_frame` as their absolute forms,
-    that `fdeIssue` sees the resolved offset, and the mismatch refusal. #42's comment
-    handling is in x86-64's assembler (`shape`, `jumpTableEntries`, `assemble`), merged as
-    is; the generic writer reads only labels and the items' references, so comments are
-    nothing to it. After the merge the golden corpus (2468 hashed files and 368 CLI runs'
-    stderr, same stage) is byte-identical to `3cf9089`'s, and `tests/comment-probe.sh quick`
-    finds no differences (103 programs, 394 sources); the statement and audit counts below
-    are against `7fc52d3`, before the merge.
-  - **Merged with `main` `cf0ae28`** (printing options and the assembler's alignment fill,
-    #51; scalar SSE stepping lemmas, #49). #51's fill (`asCodeFill`, the data-came-last state
-    per section, `Item.align k fill`) is in x86-64's assembler (`assemble`, `shape`, in
-    `X86Asm.Elf.Object`), which lays out the section bytes and stayed x86-64's in 13.5; the
-    generic writer receives the bytes and fills nothing, so it needs no fill hook (an
-    `ElfArch` code-fill function would be unused). The toy's one `.align` is
-    `.align 3 .explicit`. After the merge the golden corpus (2942 hashed files, 408 CLI runs) is byte-identical to `cf0ae28`'s
-    (same stage) and `tests/elf/asfill.sh` passes (2341 sections, 0 differences).
-  - **Merged with `main` `92f433a`** (13.4, the JSON codec into `VerifiedAsm`, #47): both
-    sides kept in `VerifiedAsm.lean`'s imports and documentation and in `tests/ToyArch.lean`
-    (the toy's JSON codec, then its ELF object); no code of either touches the other's.
-  - **Merged with `main` `3ae5057`** (inline-asm templates, #55): both sides' Lake targets,
-    CI steps and audit targets kept (`toy-elf`/`ToyElf` and the inline-asm ones); only
-    STATUS.md conflicted.
-  - **Line rows in address order:** `writeObject` refuses a section whose line rows
-    (`Assembly.rows`) are not in nondecreasing address order, or one past the section's end,
-    instead of passing them on: the line program only advances (`advanceRow` clamped a step
-    back to 0, shifting every later row and the end of the sequence). It refuses rather than
-    sorts, since rows out of order mean the assembler is wrong; x86-64's assembler emits them
-    in program order, so its output is unchanged (golden byte-identical to `5982692`'s).
-    `tests/ToyArch.lean` checks both refusals.
-  - **The layout is checked before it is used:** `writeObject` starts with
-    `Assembly.issue`, which checks every index and range the backend's `Assembly` holds and
-    refuses, with a message, any that is out of bounds: one `data`/`sizes`/`aligns`/`relocs`
-    entry per section, contents matching sizes (none for `@nobits`), power-of-2 alignments;
-    relocations of a type whose width the machine gives (new `ElfArch.relocWidth`; x86-64's
-    agrees with `RelocKind.bytes`, `relocWidth_elfType`), in offset order, within their
-    section's contents and not in a `@nobits` one; labels in a section and at most at its end,
-    kept labels with a place; line rows in a section (and in order, within it); FDEs in a
-    program section with `start ≤ stop ≤` its size; symbols defined at a label with a place,
-    `untilLabel` sizes ending in the same section, not before the symbol; local common
-    symbols within `bss`; notes without `link`/`info`. The generic writer (`VerifiedAsm/Elf`)
-    has no `!` lookup left: what remains reads only checked indices, with total `?`/`getD`
-    lookups. `tests/ToyArch.lean` checks each refusal (an FDE `0..24` in a 20-byte `.text`, a
-    row in section 7 among them); golden is byte-identical to `3ae5057`'s.
-  - **Every value in a fixed-width or enumerated field is checked:** besides indices and
-    ranges, `Assembly.issue` requires line rows to name a file of the program
-    (`1 ≤ file ≤ files.length`), relocation types to fit `r_info`'s 32 bits and addends
-    `r_addend`'s signed 64, sizes and entry sizes to fit 64 bits, symbol sizes `st_size`,
-    common alignments to be powers of 2 (a local common symbol at a multiple of its alignment,
-    in a `bss` aligned at least as much), and notes a power-of-2 alignment, a 32-bit type and,
-    for `SHT_NOTE`, contents that are well-formed note entries at that alignment (4 or 8,
-    `noteIssue`). `ElfArch.issue` requires `e_machine` to fit 2 bytes and the debug and
-    `.eh_frame` relocation types to have the fields' widths (`abs32`/`pcrel32` 4, `abs64` 8).
-    `CfiConvention.issue` (in `fdeIssue`, so `ehFrame` too) requires nonzero code and data
-    alignment factors, a return address column below 256 (a byte in a version 1 CIE), and
-    initial instructions without `startproc`/`endproc` or an unmatched `restore_state`;
-    `fdeIssue` tracks the remember/restore depth over the resolved directives and refuses a
-    `restore_state` at depth 0, and a `startproc`/`endproc` among a procedure's directives.
-    The CIE's augmentation (`"zR"`) and pointer encoding (`0x1b`) are constants of the
-    writer, and register numbers and CFA offsets are LEB128, so neither needs a check. The
-    generated sections must fit DWARF's 32-bit format (below 4 GiB), the symbol count and
-    `.strtab` `r_info`'s and `st_name`'s 4 bytes, and the section names `sh_name`'s. Each
-    refusal has a toy guard, except those three size limits (a 4 GiB test is not practical);
-    golden is byte-identical to `3ae5057`'s.
-  - **Both CI jobs** run `tests/elf/toy.sh` (step "Generic ELF writer on AArch64"), the arm
-    job with its native `readelf`, as PLAN.md asks of architecture-neutral tests.
-  - **Gaps:** the line program keeps x86-64's choices (minimum instruction length 1 and `as`'s
-    opcode choice on x86-64), valid DWARF for AArch64 but not checked against AArch64 `as`;
-    `e_flags` is 0 and relocations are the standard `Elf64_Rela` (so not, for instance,
-    little-endian MIPS64, whose `r_info` is a 4-byte symbol index, a 1-byte `r_ssym` and three
-    1-byte types); mapping symbols (`$x`/`$d`, milestone 22)
-    are not generated; the machine's notes are given
-    to `writeObject` as sections (the property-note spec waits for milestone 21).
-  - **Checked unchanged in meaning** against the merged baseline `7fc52d3` (main, which this
-    branch merges), with the review fixes: the statement dump (2828 library, 6 `Main`, 243
-    test theorems at `7fc52d3`) is hash-for-hash the baseline's, with `--rename
-    VerifiedAsm.Elf.S=X86Asm.Elf.S` for the ten moved types `S` (`DebugSection`, `Fde`,
-    `Rela`, `Reloc`, `Row`, `Section`, `Sequence`, `StrTab`, `Sym`, `Target`; their 33
-    generated theorems keep their hashes under the new names), plus 12 new generated theorems
-    (`mk.inj`, `mk.injEq`, `mk.sizeOf_spec` of `Assembly`, `CfiConvention`, `DebugRelocs`,
-    `ElfArch`): 2840 library theorems; the audit has 0 problems, with 127 more library
-    declarations (20210, from 20083: 337 moved from `X86Asm.Elf` to `VerifiedAsm.Elf` under
-    the same names; 147 new: the four structures and their generated declarations,
-    `allocCommons`, `secFlags`, `writeObject`, `ehFrameUnchecked` (the old `ehFrame`'s body;
-    `ehFrame`, moved, now returns `Except`), `factoredOffset`, `fdeIssue` and their compiler
-    auxiliaries, the `Inhabited`/`Repr` instances, `X86Asm.Elf.{emX86_64, cfi, debugRelocs,
-    elfArch}`, 3 renumbered `encodeObject` auxiliaries and `Target`'s private `Hashable`
-    auxiliary under its new namespace; 20 gone: `X86Asm.Elf.dataAlign`, now a
-    `CfiConvention` field, 14 `encodeObject` auxiliaries that moved into `writeObject`, the
-    three of `ehFrame` now `ehFrameUnchecked`'s, one of `debugLine`, and the old `Hashable`
-    auxiliary) and 27 more in `ToyArch` and the new `ToyElf` (36, from 9); the golden corpus
-    (2456 hashed files and 350 CLI runs' stderr) is byte-identical; the unit tests', CLI smoke test's and JSON test's output is identical;
-    `tests/link-mutations.py` caught all 17 mutations (checked against `383dcc4`; the review
-    fixes do not touch the files it mutates).
-- **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM.md`, "Inline
+- **Milestone 13: the architecture-neutral core** (PLAN.md, milestone 13): done, except 13.9
+  in progress and 13.6 not done (deferred). Steps are those of the milestone-13 plan. The package is split into the core library `VerifiedAsm`, the x86-64
+  instance `X86Asm` and the AArch64 instance `AArch64Asm`; the CLI and JSON format take a
+  target; the docs are split per architecture. The x86-64 tests and proofs pass unchanged in
+  meaning: every step was checked against the previous `main` by the statement dump
+  (`lake exe statements`, hash for hash up to the listed renames), the axiom audit (0
+  problems, declaration counts changed only by the listed deltas), the golden corpus
+  (`scripts/golden.sh`: every `.s` and `.o` byte-identical, apart from the DWARF producer
+  string in 13.1) and the test output (unit tests, CLI smoke test, JSON fixtures, and the
+  CLI's stderr for every case, apart from the intended messages). Old and new names are under
+  "Notes for consumers"; what stays x86-64-only is under "Gaps: what is x86-64-only".
+  - **13.0, 13.1, 13.1b: tooling, the rename, the early arm job** (#25). Module prefix
+    `X86Asm` (was `LeanX86Asm`), Lake package and CLI `lean-verified-asm` (were
+    `lean-x86-64-asm`, `lean-x86asm`), DWARF producer `lean-verified-asm`
+    (`scripts/m13-rename.sed` applies the rename to other branches). Refactoring tools:
+    `lake exe statements` (every theorem's statement, sorted and hashed, with `--rename` and
+    `--unfold`), `scripts/golden.sh` (hashes of every `.s` and `.o` the CLI and the
+    generators produce from fixed seeds, and the CLI's stderr) and `scripts/audit-all.sh`. A
+    second CI job on `ubuntu-24.04-arm` runs the build, `lake test`, the audits, the source
+    audit, the headers and the audit self-test; cache keys include `runner.arch`.
+  - **13.2: the core program layer** (#29). `VerifiedAsm.Program.{Basic,Names,Print,Check}`
+    (`Arch`, programs, the printer, the structural checker), `VerifiedAsm.Diagnostics`
+    (`Pos.describe`, `ErrorKind.describe`, `mapOutsideStrings`), `VerifiedAsm.Elf.Bytes`,
+    `VerifiedAsm.Json.Basic` and `VerifiedAsm.Call.Types`. `Program.Basic` imports only
+    `Kraken.Layout`. The x86-64 code is written over `abbrev X86Asm.Program :=
+    VerifiedAsm.Program x86_64` (and `Item`, `Section`), and calls its functions on other core
+    types by name (`CodeModel.dataAddr cm …`). The diagnostics are byte-identical: `describe`
+    drops the `VerifiedAsm.` qualifiers after laying `repr` out with the old ones, so the line
+    breaks are unchanged. `tests/ToyArch.lean` prints and checks an `Arch` whose instructions
+    are strings, importing only `VerifiedAsm`. The layering check (`scripts/check-layering.sh`,
+    a CI step in both jobs, with self-tests; it reads the built modules' import graph and
+    declaration names) is on: no `VerifiedAsm` module imports, directly or not, `X86Asm`,
+    `AArch64Asm`, Kraken's X64 or AArch64 instances, the root module `Kraken` or a
+    lean-hardware-float module with x86-64 SSE semantics; `X86Asm` and `AArch64Asm` don't
+    import each other; no library declares names in another's namespace.
+  - **13.3: the neutral helpers** (#36). `VerifiedAsm.Program.CodeModel` (`RefKind`,
+    `TlsModel`, `Field`, `SymInfo`, `Symbol.nullable`, `CodeModel.preemptibleName`/
+    `indirectName`, `nullableName`, `globalName`, `weakName`, `Program.symInfo`, over any
+    `Arch`); `VerifiedAsm.Program.LandingPads` (`Program.checkLandingPadsWith` and the rest,
+    generic in the landing-pad instruction; x86-64's `checkLandingPads`, `padIndex` and
+    `isLandingPad` equal them at `endbr64` by `rfl`); `VerifiedAsm.Layout` (`program_append`,
+    `addrOf_take`, `addrOf_drop`); `VerifiedAsm.Frame.Slots` (`SlotSpec`, `SlotPurpose`,
+    `alignUp`, `slotAt`, `place`, `placeEnd` and their lemmas). The emitters, `Access`, `Ref`,
+    the checker rules, `Eventually.lift_left`/`_right` and `FrameConfig` stay x86-64's.
+  - **13.4: the JSON codec** (#47). `VerifiedAsm.Json.Program`: the program format over any
+    `Arch` with an instruction codec (`JsonFmt.Codec A`), with `Program.encodeJson`,
+    `decodeJsonRaw`, `decodeJson`, `encodeJsonString` and `decodeJsonString`;
+    `VerifiedAsm.Json.RoundTrip`: `Program.decodeJson_encodeJson` for every
+    `JsonFmt.LawfulCodec`. x86-64 keeps its instruction and operand codecs
+    (`X86Asm.Json.X86`, `RoundTripX86`), the instances `X86Asm.JsonFmt.codec`/`lawfulCodec`,
+    the functions `X86Asm.Program.toJson`/`fromJsonRaw`/`fromJson`/`toJsonString`/
+    `fromJsonString` (the core's at `x86_64`), and `X86Asm.JsonFmt.fromJson_toJson` with its
+    statement unchanged. `tests/ToyArch.lean` writes and reads the toy's programs through a
+    string codec and proves their round trip.
+  - **13.5: the ELF core** (#46). `VerifiedAsm.Elf.Format` (section, symbol, `RELA` and
+    string-table serialisation, `header`/`serialize` taking `e_machine`),
+    `VerifiedAsm.Elf.Dwarf` (`.eh_frame`, the line program and the compilation unit, over a
+    `CfiConvention` and `DebugRelocs`) and `VerifiedAsm.Elf.Object` (`ElfArch`: `machine`,
+    `debugRelocs`, `cfi`, `relocWidth`; `writeObject`, which builds the section table, symbol
+    table, string tables and the line and CFI sections around an architecture's laid-out
+    sections, `Assembly`). x86-64's parameters are `X86Asm.Elf.Arch` (`emX86_64`, the
+    `R_X86_64_*` numbers, `cfi`, `debugRelocs`, `elfArch`); the assembler (`encodeAs`, the
+    layout fixpoint and branch relaxation, the `as`-compatibility refusals, `assemble`,
+    relocation kinds and targets, `codePad`, the CET note) stays in `X86Asm.Elf.Object`.
+    `writeObject` checks everything the architecture supplies before using it
+    (`Assembly.issue`, `ElfArch.issue`, `CfiConvention.issue`: every index and range, and
+    every value of a fixed-width or enumerated ELF or DWARF field), and refuses CFI the
+    convention cannot encode exactly (`fdeIssue`: offsets not multiples of the alignment
+    factors, procedures of `2 ^ 31` bytes or more, an unmatched `restore_state`), line rows out
+    of address order, and duplicate section names, where the old writer encoded them wrong;
+    no output of a checked x86-64 program changed. `tests/ToyArch.lean` and
+    `tests/elf/toy.sh` (CI step "Generic ELF writer on AArch64", both jobs) write an AArch64
+    object through `writeObject` alone (`EM_AARCH64`, `R_AARCH64_*`, return address `x30`) and
+    check it with `readelf`. Gaps: the line program keeps x86-64's choices (valid DWARF on
+    AArch64, not checked against AArch64 `as`); `e_flags` is 0; no mapping symbols
+    (milestone 22); notes are passed in as sections (the property-note spec is milestone 21's).
+  - **13.7: `AArch64Asm`** (landed with milestone 14's first part, #35, rather than as an
+    empty library). The library `AArch64Asm` is a default target, built and audited
+    (`scripts/audit-all.sh` audits `VerifiedAsm`, `X86Asm` and `AArch64Asm`), and under the
+    layering rules above. Its root module holds the AArch64 feasibility theorems (milestone
+    14, below). Not done: the `tests/Parity.lean` scaffolding the step plan suggested; the gap
+    table below lists the same items.
+  - **13.8: `--target` and JSON format version 2** (#60). The core driver `VerifiedAsm.Cli`
+    (the options of every target: `TargetSpec`, `Options`, `parse`) and `VerifiedAsm.Driver`
+    (`Backend`; `Driver.run backends reserved args`: the input, the JSON header, the target
+    checks, the output and the exit codes); `X86Asm.backend` (`X86Asm.Driver`) is x86-64's,
+    and `Main.lean` is `Driver.main [X86Asm.backend] ["aarch64"]`. `--target=` is required
+    (exit 1 without it, also for `inline-asm`); `aarch64` is reserved (exit 2); an unknown
+    target, or `--cet` with a target other than `x86_64`, is exit 1. A program's `"target"`:
+    `"aarch64"` exit 2; unknown, missing or another backend's exit 3. JSON version 2 is
+    `{"format": "lean-verified-asm", "version": 2, "target": "x86_64", …}`; version 1 is
+    refused with its own message (exit 3), naming `scripts/json-v1-to-v2.py`, which converted
+    the fixtures. Schema version 2. `run.py`, `golden.sh`, `cli-smoke.sh` and `comment-probe`
+    pass the target. The golden corpus is byte-identical with the converted fixtures.
+  - **13.9 in progress**: the arm job's harness steps and the local gate's cross-toolchain and
+    QEMU steps.
+  - **13.10: docs and status.** `docs/ASM.md` is split into the shared `docs/ASM.md` (the
+    program model, code and link models, object output, the JSON format, the CLI and its exit
+    codes), `docs/ASM-x86_64.md` (everything x86-64's) and a stub `docs/ASM-aarch64.md` (what
+    exists for AArch64 today); `scripts/check-asm-split.py` shows that each of the old file's
+    53 headings is in exactly one of them. `docs/CALLS.md`, `docs/FRAMES.md` and
+    `docs/ENCODING.md` are titled as x86-64's. `scripts/check-doc-refs.py` (CI step
+    "Documentation references") checks that every reference to a document's heading (a file
+    name followed by quoted section names) and every Markdown link into a document resolves,
+    in every tracked file but the human-owned PLAN.md, whose broken references it lists.
+  - **13.6 (generic `Verified`, `seq` and `Clobbers` over a `Machine`): not done**, deferred to
+    milestone 14 or 17. The fragment framework (`X86Asm.Verified`, `FragmentSpec.seq`,
+    `Clobbers` over `Reg64`, `RegMm`, DF and the segment bases) stays x86-64's; making it
+    generic belongs with the first AArch64 building blocks that need it.
+
+- **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM-x86_64.md`, "Inline
   assembly"). `X86Asm.InlineAsm.parseTemplate template clobbers features` (pure and total)
   reads a GNU extended inline-asm template after operand substitution into checked `Item.instr`
   items, or refuses it with a structured diagnostic (`InlineAsm.Error`: line, column, statement,
@@ -233,78 +174,6 @@
   as their printed items, 82 refusals have their expected kinds. CLI hook:
   `lean-verified-asm inline-asm [--clobbers …] [--output REG]… TEMPLATE` (JSON; exit 4 on a
   refusal). Kraken gaps IA1 and IA9 in `docs/KRAKEN.md`.
-- **Milestone 13 (in progress): the JSON codec** (branch `m13-json`; step 13.4 of the
-  milestone-13 plan, on top of 13.3):
-  - **Moved to `VerifiedAsm`:** `VerifiedAsm.Json.Program`, the program format over any `Arch`
-    with an instruction codec: `JsonFmt.Codec A` (the `"arch"` value, `encInstr`/`decInstr`,
-    `encConst`/`decConst`), the section, item, symbol and definition codecs, the version check,
-    `maxNesting`/`textDepth`, and `Program.encodeJson`, `Program.decodeJsonRaw A`,
-    `Program.decodeJson A`, `Program.encodeJsonString`, `Program.decodeJsonString A` (named
-    apart from the x86-64 functions, so that `Program.toJson p` stays unambiguous with both
-    namespaces open; `tests/JsonTests.lean` checks it); `VerifiedAsm.Json.RoundTrip`, the
-    round trip `VerifiedAsm.Program.decodeJson_encodeJson` for
-    every `JsonFmt.LawfulCodec A`. Staying x86-64: the instruction and operand codecs
-    (`X86Asm.Json.X86`, `RoundTripX86`); `X86Asm.JsonFmt.codec`/`lawfulCodec`, the instances
-    over them; `X86Asm.Program.toJson`/`fromJsonRaw`/`fromJson`/`toJsonString`/
-    `fromJsonString`, the core's functions at `x86_64`; and `X86Asm.JsonFmt.fromJson_toJson`,
-    with its statement unchanged. `tests/ToyArch.lean` writes and reads the toy's programs
-    through a string codec and proves their round trip. The format name stays
-    `lean-x86-64-asm` (version 1) until 13.8.
-  - **Checked unchanged in meaning** against `7fc52d3` (main): the statement dump (2828
-    library, 6 `Main`, 231 test theorems all matched) is hash-for-hash the baseline's under `--rename`
-    of the 35 moved `JsonFmt` names, apart from `decItem_enc` and `decSection_enc`, now over
-    any lawful codec; new are the core round trip, the two `LawfulCodec` fields and the x86-64
-    instance (and, in `ToyArch`, its round trip and instance). The audit has 0 problems, with
-    40 more library declarations (20123: `Codec`, `LawfulCodec` and their generated
-    declarations, the core `Program.encodeJson`/`decodeJson`… functions, the two instances,
-    private match lemmas of the generic proofs; less 3 equation lemmas of the x86-64
-    wrappers) and 6 more in `ToyArch`; the golden corpus (2456 hashed files, the FMA
-    fixture's among them, and the CLI's stderr) and `json-gen`'s JSON are byte-identical; the
-    unit tests', CLI smoke test's and JSON test's output is identical. The x86-64 wrappers
-    unfold as on main (`fromJson` to `fromJsonRaw`; the text functions to
-    `toJson`/`fromJson`), which `tests/JsonTests.lean` checks.
-
-- **Milestone 13 (in progress): `--target` and JSON format version 2** (branch `m13-target`;
-  step 13.8 of the milestone-13 plan):
-  - **Core driver:** `VerifiedAsm.Cli` (the option parser for every target: `TargetSpec`
-    with a target's own options and feature names, `Options`, `parse targets reserved args`
-    returning `.run` or `.reserved`) and `VerifiedAsm.Driver` (`Backend`, extending
-    `TargetSpec` with `run : Options → compDir → Json → Except Refusal Output` and an optional
-    `inline-asm` subcommand; `Driver.run backends reserved args`: the input, the JSON header,
-    the target checks, the output and the exit codes). `X86Asm.backend` (`X86Asm.Driver`) is
-    x86-64's: decode, `check`, `peephole`, `print`/`encodeObject`, and `inline-asm`.
-    `Main.lean` is `Driver.main [X86Asm.backend] ["aarch64"]`.
-  - **`--target=` is required** (exit 1 without it, also for `inline-asm`); `aarch64` is
-    reserved (exit 2); an unknown target, or `--cet` with a target other than `x86_64`, is
-    exit 1. A program's `"target"`: `"aarch64"` exit 2; unknown, missing, or another backend's
-    than `--target`'s exit 3 (the last only with a second backend: `tests/JsonTests.lean` runs
-    the driver with a toy one).
-  - **JSON version 2:** `{"format": "lean-verified-asm", "version": 2, "target": "x86_64", …}`
-    (`JsonFmt.Codec.target`, was `arch`; `JsonFmt.header` reads the three fields alone).
-    Version 1 (`"format": "lean-x86-64-asm"`) is refused with its own message (exit 3),
-    naming `scripts/json-v1-to-v2.py`, which converted the fixtures: it decides with Python's
-    `json` (what Lean's parser reads: no duplicate keys, Lean's nesting and exponent limits; a
-    root object, decoded `format`, an exact `version` of 1, an `arch` and no `target`),
-    rewrites the three fields in the text when that decodes to exactly the expected object
-    (else re-serialises), and replaces the file atomically; `--self-test` runs in
-    `tests/json/run.py`. Six fixtures the version-1 decoder could not read either were
-    converted by hand (listed in the script). Schema version 2. Fixtures: `version2.json` is
-    now `version3.json`, `wrong_arch.json` is `target_aarch64.json`, and new are
-    `version1.json`, `missing_target.json`, `target_unknown.json` and `target_mismatch.json`.
-    `run.py`, `golden.sh` (both: `--target=x86_64` first unless the flags name a target),
-    `cli-smoke.sh` and `comment-probe` pass the target.
-  - **Checked unchanged in meaning** against `3ae5057` (main), with the fixtures converted:
-    the golden corpus's 3104 `.s` and `.o` files are byte-identical (same stage directory);
-    the statement dump (libraries, `Main`, every test module) matches hash for hash, apart from
-    `Program.toJson_eq` and `Program.fromJsonRaw_eq` (they state the bodies, whose header
-    fields changed), the generated structure lemmas of the CLI's option types (moved to
-    `VerifiedAsm.Cli`, `X86Asm.Cli.Options.emit` now of the core's `Emit`) and `Main`'s six
-    `ExitCode` lemmas (now `VerifiedAsm.Driver.ExitCode`'s); `fromJson_toJson` and
-    `decodeJson_encodeJson` are unchanged. The audit has 0 problems (22422 library
-    declarations, 193 more: the driver, the parser and their generated declarations). The
-    CLI's stderr is identical for every case, apart from the intended messages: the usage
-    text, the version and target messages of the renamed and new fixtures, and an offset in
-    `not_json.json`'s parse error (the converted header is 4 bytes longer).
 
 - **Printing options for byte-exact comparison with compiler output** (branch `printopts-40`,
   issue kim-em/lean-verified-asm#40; `docs/ASM.md`, "Printing" and "Alignment with the
@@ -413,39 +282,10 @@
   states the floating-point environment assumption: the SSE semantics are exact only when the
   MXCSR control bits are `0x1F80`'s, and `Call`/`Ret` assume foreign code preserves them and the
   x87 control word (psABI §3.2.1). Recorded in `docs/KRAKEN.md`, "Floating-point environment",
-  with a pointer from `docs/ASM.md`, "Floating point". This repository encodes, decodes, checks
+  with a pointer from `docs/ASM-x86_64.md`, "Floating point". This repository encodes, decodes, checks
   and serialises `addps`/`subps`, but no fixture, oracle or proof depends on their values
   (the encoding oracle checks bytes only), and none used the removed definitions: nothing else
   changed, and the golden corpus is byte-identical to `main`'s.
-
-- **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
-  milestone-13 plan, on top of 13.2):
-  - **Moved to `VerifiedAsm`:** `VerifiedAsm.Program.CodeModel` (`RefKind`, `TlsModel`,
-    `Field`, `SymInfo` with `of`/`ofEntry`/`symIndex`, `Symbol.nullable`,
-    `CodeModel.preemptibleName`/`indirectName`, `nullableName`, `globalName`, `weakName`,
-    and `Program.symInfo`, now over any `Arch`); `VerifiedAsm.Program.LandingPads` (the
-    landing-pad check `Program.checkLandingPadsWith`/`padIndexWith`/`isLandingPadWith`,
-    generic in `isPad : A.Instr → Bool`, which must match the branch class; x86-64 keeps
-    `Program.checkLandingPads`/`padIndex`/`isLandingPad` with their bodies, equal to the
-    core's with `X86.isEndbr64` by `rfl`: `Program.checkLandingPads_eq` and so on);
-    `VerifiedAsm.Layout` (`program_append`, `addrOf_take`, `addrOf_drop`, were
-    `X86Asm.Feasibility.*`); `VerifiedAsm.Frame.Slots` (`SlotSpec`, `SlotPurpose`, `alignUp`,
-    `slotAt`, `place`, `placeEnd` and their lemmas). Staying x86-64: the emitters, `Access`,
-    `Ref` and the checker rules of `X86Asm.Program.CodeModel`; `Eventually.lift_left`/`_right`;
-    `FrameConfig` and its layout. `tests/ToyArch.lean` runs the landing-pad check and
-    `Program.symInfo` over the toy architecture.
-  - **Checked unchanged in meaning** against `b183038`: the statement dump (2713 library,
-    6 `Main`, 224 test theorems) is hash-for-hash the baseline's, with `--rename` of the moved
-    names (`VerifiedAsm.X=X86Asm.X`, `VerifiedAsm.Layout.=X86Asm.Feasibility.`, their derived
-    instances) and `--unfold` of `Program.symInfo` on both sides, plus three new library
-    theorems (`Program.padIndex_eq`, `isLandingPad_eq`, `checkLandingPads_eq`); the audit has
-    0 problems, with 19 more library declarations (19218: those three, `VerifiedAsm.Item.isPad`,
-    the core `Program.padIndexWith`/`isLandingPadWith`/`checkLandingPadsWith`,
-    `X86.isEndbr64`, and their compiler-generated `match_n`/`_sparseCasesOn_n`; private
-    auxiliaries renumbered) and 2 more in `ToyArch`; the golden corpus (2430 hashed files and
-    the CLI's stderr) is byte-identical (the kept `frames_cases.h` comments print
-    `VerifiedAsm.Frame.SlotPurpose.…`); the unit tests', CLI smoke test's and JSON test's
-    output is identical; `tests/link-mutations.py` catches all 17 mutations.
 
 - **Milestone 14 (in progress): the AArch64 feasibility theorems** (branch `m14-feasibility`).
   A new library `AArch64Asm` (a default target, built and audited like `X86Asm`), against
@@ -472,7 +312,7 @@
   the pool load (`ldr dN`) waits on milestone 18's SIMD/FP registers.
 
 - **`fmin`/`fmax` and the unsigned conversions** (branch `fp-blocks`; issue #32, parts 1 and 2;
-  `docs/ASM.md`, "`fmin` and `fmax`" and "Unsigned integer conversions"): milestone 6's
+  `docs/ASM-x86_64.md`, "`fmin` and `fmax`" and "Unsigned integer conversions"): milestone 6's
   deferred floating-point builtins, on Kraken's scalar SSE (milestone 3).
   - `Builtin.fmin`/`fmax` (`X86Asm/Builtin/MinMax.lean`) for `float` and `double`: C11
     F.10.9.2/3 with every input defined (`minmax_spec`: the result is lean-hardware-float's
@@ -507,7 +347,7 @@
     `Eventually` lemmas are derived from them, and `…_linked R` steps the executable linked
     against `R` (`LRuns`), the operand at `eaL R p k s a`. 64-bit address size only; also
     `movqXmm` (`movq` between `%xmm` registers). See
-    docs/ASM.md, *Stepping scalar SSE*.
+    docs/ASM-x86_64.md, *Stepping scalar SSE*.
   - Tests: `BuiltinTests` (printing, checker, constructors, Kraken runs on edge inputs from a
     state with every register set, comparing the whole destination and checking each
     fragment's declared `clobbers` against the full state: all 32 vector registers at 512
@@ -518,97 +358,9 @@
     a JSON form; every instruction was already encodable).
   - Not modelled: the MXCSR exception flags the sequences set (Kraken has no MXCSR); the
     contracts assume the default environment.
-- **Milestone 13 (in progress): the core program layer** (branch `m13-core`; step 13.2 of the
-  milestone-13 plan):
-  - **New library `VerifiedAsm`** (the architecture-neutral core, in `defaultTargets`):
-    `VerifiedAsm.Program.{Basic,Names,Print,Check}` (`Arch`, programs, the printer, the
-    structural checker), `VerifiedAsm.Diagnostics` (`Pos.describe`, `ErrorKind.describe`,
-    `mapOutsideStrings`, split out of `X86Asm.Interface`), `VerifiedAsm.Elf.Bytes`,
-    `VerifiedAsm.Json.Basic` and `VerifiedAsm.Call.Types`, moved unchanged apart from the
-    namespace (`X86Asm.Foo` is now `VerifiedAsm.Foo`). `Program.Basic` imports only
-    `Kraken.Layout`. The x86-64 code is written over `abbrev X86Asm.Program :=
-    VerifiedAsm.Program x86_64` (and `Item`, `Section`, in `X86Asm.Program.X86`); the x86-64
-    functions on the other core types are called by name (`CodeModel.dataAddr cm …`, was
-    `cm.dataAddr …`), since field notation on a `VerifiedAsm` type finds only `VerifiedAsm`
-    names.
-  - **`tests/ToyArch.lean`:** an `Arch` whose instructions are strings, printed and checked,
-    importing only `VerifiedAsm`.
-  - **Layering check on** (`scripts/check-layering.sh`, a CI step in both jobs): no
-    `VerifiedAsm` module imports, directly or not, `X86Asm`, `AArch64Asm`, Kraken's X64 or
-    AArch64 modules, the root module `Kraken`, or a lean-hardware-float module with x86-64 SSE
-    semantics (every `X86Float` module but the binary formats, the decoding of encodings and
-    the C literal grammar and parser); `X86Asm` and `AArch64Asm` don't import each other; no
-    module of `VerifiedAsm`, `X86Asm` or `AArch64Asm` declares a name in another one's
-    namespace. The check reads the built modules (`scripts/Layering.lean`): the import graph
-    recorded in the `.olean` headers, walked on Lean names (breadth-first, so a reported chain
-    is a shortest one), and the elaborated declaration names, of every module of each library
-    (`git ls-files -z`, its root file included). So `module -- comment`, several imports on a
-    line, module names such as `«with space»`, `«with-dash»` or `α`, `namespace «VerifiedAsm»`,
-    `_root_.VerifiedAsm.f` on its own line or a `run_cmd addDecl` don't hide a violation, and
-    comments and files nothing imports don't fake one. Only Lean's realizations for another
-    library's declarations are exempt: reserved names (`f.eq_1`, `f.match_1.splitter`, …)
-    without a source range whose parent is that library's source declaration (or a matcher or
-    compiler auxiliary of one), and their `_sparseCasesOn_n` auxiliaries; a metaprogram adding
-    a declaration under exactly such a name is the residual risk. Self-tests of each case, in a
-    generated repository, run first.
-  - **Diagnostics unchanged:** `describe` drops `VerifiedAsm.ErrorKind.` and `VerifiedAsm.`,
-    after laying `repr` out with the former qualifiers (`X86Asm.`), so that the line breaks are
-    `ccede04`'s for every input (`long_label.json`, a new case: a 78-character label stays on
-    its constructor's line). This is the CLI's text (and `toString` on an `X86Asm.Error`);
-    `toString` on a `CheckError` itself is plain `repr`, now with `VerifiedAsm.` qualifiers and
-    the line breaks of those lengths; `qualified_name.json`'s label is now `VerifiedAsm.there`, and
-    `qualified_name_x86.json` (label `X86Asm.there`) is a new case.
-  - **Nightly audit:** runs `scripts/audit-all.sh` (CI's list, the core included), as does the
-    README's audit command; the list now also has `EncodingOracle`.
-  - **Checked unchanged in meaning** against `ccede04`: the statement dump (2713 library,
-    6 `Main` and 224 test theorems) is hash-for-hash the baseline's. The baseline is
-    `lake exe statements $(scripts/lean-modules.sh X86Asm)`, `lake exe statements Main` and
-    `lake exe statements T` for each test module `T` (the `.lean` files under `tests/` but
-    `AuditFixture/`), at `ccede04`; here each is run with the module lists
-    `$(scripts/lean-modules.sh VerifiedAsm X86Asm)`, `Main` and each `T`, and the options
-    `--rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program --unfold X86Asm.Item --unfold
-    X86Asm.Section` (`--unfold` is new; it contracts the applications it makes and the redexes
-    their substitution creates, at any depth). The audit has 0 problems, with 17 more library
-    declarations (19199: the three abbreviations, 8 more compiler-generated `match_n`
-    functions in five x86-64 definitions over items, some `match_n`/`_sparseCasesOn_n`
-    renumbered, and 6 from `VerifiedAsm.mapFormatText`, the
-    layout fix in `VerifiedAsm.Diagnostics`), every other name the same after the rename; the
-    golden corpus is byte-identical (2430 files, and the new case's run); the unit tests', CLI
-    smoke test's and JSON test's output is identical apart from the new fixture cases;
-    `tests/link-mutations.py` catches every mutation.
-
-- **Milestone 13 (in progress): the rename and the early AArch64 CI job** (branch `m13-rename`;
-  steps 13.0, 13.1 and 13.1b of the milestone-13 plan):
-  - **Renamed:** module prefix `X86Asm` (was `LeanX86Asm`), Lake package and CLI
-    `lean-verified-asm`, DWARF producer `lean-verified-asm`; see "Notes for consumers".
-  - **Tooling for the refactor:** `lake exe statements` (every theorem's statement, sorted),
-    `scripts/golden.sh` (hashes of every `.s` and `.o` the CLI and the generators produce from
-    fixed seeds, and the CLI's stderr), a stub `scripts/check-layering.sh`, and
-    `scripts/audit-all.sh` (the audit step, shared by both CI jobs).
-  - **Checked unchanged in meaning** (baselines taken with the final tools at the old main,
-    `5f42cf0`):
-    - statements: the dump (`pp.all` text and canonicalised hash of every type) of 2713
-      library, 6 `Main` and 35 test theorems equals the baseline's after
-      `s/LeanX86Asm/X86Asm/` (the baseline hashed with `--rename LeanX86Asm=X86Asm`);
-    - audit: the same 19168 declarations, 0 problems;
-    - golden corpus (2432 files): byte-identical before the producer change; after it, only the
-      142 direct objects with debug information differ, all equal under
-      `tests/elf/compare.py`;
-    - the CLI's stderr (`cli.txt`) differs from the baseline's, apart from the program name,
-      in two expected ways: 58 encoder messages print Lean-qualified mnemonics
-      (`X86Asm.Encode.Mnem.lea`, was `LeanX86Asm.Encode.Mnem.lea`), and the fixture changes of
-      the qualified-name test: `qualified_name.json`'s label is now `X86Asm.there` (its two
-      runs report that label), and `qualified_name_old.json` (label `LeanX86Asm.there`) adds
-      a case and two runs. The producer change leaves `cli.txt` unchanged.
-  - **CI:** a second job, `ubuntu-24.04-arm`: build, `lake test`, the audits, the source audit,
-    the headers and the audit self-test (the harnesses need x86-64). Cache keys include
-    `runner.arch`.
-  - **Not done yet (later steps of milestone 13):** the `VerifiedAsm` core and `AArch64Asm`
-    libraries, the layering rules, `--target` and JSON v2, the AArch64 harness steps, the docs
-    split.
 
 - **Milestone 3 complete: scalar SSE in the encoder** (branch `m3c-sse-port`;
-  `docs/ENCODING.md`, `docs/ASM.md` "Floating point"; Kraken pin and branches:
+  `docs/ENCODING.md`, `docs/ASM-x86_64.md` "Floating point"; Kraken pin and branches:
   `docs/KRAKEN.md`). Kraken is repinned to the fork's `integration` at `3c7208bc7`, which adds
   the legacy SSE/SSE2 scalar instructions (`x64-sse-scalar`) with
   [lean-hardware-float](https://github.com/kim-em/lean-hardware-float) semantics (`6e4f0bc52`,
@@ -642,7 +394,7 @@
     (milestone 6's deferred builtins; see the `fp-blocks` entry above).
 
 - **FMA3 scalar forms in the encoder, and `Builtin.fma`** (branch `fma-encode`, issue
-  kim-em/lean-verified-asm#32 part 3; `docs/ASM.md`, "Fused multiply-add (FMA3)" and "`fma`";
+  kim-em/lean-verified-asm#32 part 3; `docs/ASM-x86_64.md`, "Fused multiply-add (FMA3)" and "`fma`";
   `docs/ENCODING.md`): the 24 forms `vfmadd`/`vfmsub`/`vfnmadd`/`vfnmsub` × `132`/`213`/`231`
   × `ss`/`sd` (Kraken integration `46dc5a28c`), with register and memory `src3` at both address
   sizes, in the JSON format (schema, codec, a linked and run fixture `fma.json`), through the
@@ -688,7 +440,7 @@
     by the encoder and the object writer (the `as` path works): their value depends on the
     layout, which the encoder's single-relocation fields can't express.
 
-- **Milestone 9: the verified peephole pass** (branch `m9-peephole`; `docs/ASM.md`, "The
+- **Milestone 9: the verified peephole pass** (branch `m9-peephole`; `docs/ASM-x86_64.md`, "The
   peephole pass"; Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 9"):
   - **The pass:** `X86Asm.peephole : CheckedProgram → (cfg := {}) → CheckedProgram`
     (`--peephole`; `emit … (peephole := true)`): every code chunk (Kraken directives, `.loc`
@@ -738,7 +490,7 @@
     flags only if `abiCallee` holds for it), or a `ret`
     that may return to a pushed value, in the program every `ret` keeps them; if any code
     section can fall through its end, so does the first region of every code section. These
-    instantiate one rule (`docs/ASM.md`, with a table of every edge kind): a `ret` ignores the
+    instantiate one rule (`docs/ASM-x86_64.md`, with a table of every edge kind): a `ret` ignores the
     flags only if every edge that can reach its region from outside the program's locally bound
     control flow is an ABI call whose caller does not observe the returned flags, even when
     forwarded (a call of the region's entry where the target is known: the entry label is
@@ -771,7 +523,7 @@
     proved:** executing the stops (`call`, `ret`, memory accesses), so the composition of
     segments across stops into a whole-function statement (it needs a Kraken lemma that an
     instruction's semantics depends on its address only through `.`, labels and `%rip`, and a
-    memory relation for return addresses: `docs/ASM.md`, "The observation relation"); code
+    memory relation for return addresses: `docs/ASM-x86_64.md`, "The observation relation"); code
     addresses in registers (registers must be equal); the refusal analysis is syntactic.
   - **Tests:** `tests/PeepholeTests.lean` (`lake test`): the rules and their refusals, the
     whole-program refusals (Codex's counterexamples among them) and the flags at calls and
@@ -787,7 +539,7 @@
   - **Not done:** rewriting `movl %r32, %r32` after anything but the previous instruction;
     windows across `.loc`/`.cfi` (refused by design); optimising any program with a jump table or
     address-taken code (the whole program is refused, by design).
-- **Milestone 12: direct ELF object output** (branch `m12-elf`; `docs/ASM.md`, "Direct ELF
+- **Milestone 12: direct ELF object output** (branch `m12-elf`; `docs/ASM-x86_64.md`, "Direct ELF
   output"; no Kraken gaps found):
   - **Writer:** `Program.encodeObject` (`X86Asm.Elf.Object`, with `Elf.Bytes`,
     `Elf.Format` and `Elf.Dwarf`), `X86Asm.encodeObject`/`emitObject` for checked
@@ -840,13 +592,13 @@
       an alignment after one, is refused with a pointer to the `as` path. The exception is
       relative jump-table entries in `Jump.table`'s exact form, read as `case - .Ltab`. Their
       values may differ from `as`'s, which is sound only because code addresses are never
-      observed as numbers, the peephole pass's precondition; docs/ASM.md, "Known
+      observed as numbers, the peephole pass's precondition; docs/ASM-x86_64.md, "Known
       differences").
   - **Not covered:** the encoding oracle's single-instruction cases are compared with `as` by
     that oracle, not through objects. `as` stays the default path (`--emit=asm`).
 
 - **Milestone 11: dynamic stack, CET and the stack protector** (branch `m11-hardening`;
-  `docs/FRAMES.md`, `docs/ASM.md` "Hardening", "The dynamic area", "The stack protector";
+  `docs/FRAMES.md`, `docs/ASM-x86_64.md` "Hardening", "The dynamic area", "The stack protector";
   Kraken gaps: `docs/KRAKEN.md`, "Kraken gaps found by milestone 11"):
   - **Dynamic area:** `Frame.dynAlloc` (register or constant size, alignment up to `2^30`,
     `%r11` scratch, the word below `%rsp` read first and every page probed, `ud2` on a size
@@ -882,7 +634,7 @@
     the hardening checkers have no correctness theorems (tested only); realignment, the static
     theorems for frames of a page or more and the CFI remain unverified (harness only).
   - **Review fixes (after 24f87c2):** the SHSTK checker is conservative by design, and every
-    rule is listed in `docs/ASM.md` "Hardening". The protector check needs the saved canary
+    rule is listed in `docs/ASM-x86_64.md` "Hardening". The protector check needs the saved canary
     and the full load-and-compare. Indirect jumps are allowed only as a tail call at entry
     depth or as a validated table dispatch. Local non-entry calls and call/pop turn SHSTK
     off. A fall-through into an entry needs the entry state. The checker covers every store
@@ -891,7 +643,7 @@
     `FrameConfig.alloca`, which refuses mark and release. The protected composition
     `function_correct_dyn_sp` is proved. Fixture failures now fail `HardeningTests`.
   - **Review fixes, round 2 (after c1aebe9):** the SHSTK checker is smaller and more
-    conservative, and `docs/ASM.md` "Hardening" lists every form that turns SHSTK off.
+    conservative, and `docs/ASM-x86_64.md` "Hardening" lists every form that turns SHSTK off.
     - Indirect calls and indirect jumps are refused, except `Jump.tableChecked`'s exact
       dispatch with its bounds check. The table must be defined once in `.rodata`. The
       taken-address analysis is gone, and the table index is built in one pass.
@@ -982,7 +734,7 @@
     - A GOT call is a named call only at the 64-bit address size (`call *f@GOTPCREL(%eip)` is
       an unknown indirect call).
     - That `__stack_chk_fail` binds to the C runtime's non-returning handler is an explicit
-      trust assumption (`docs/ASM.md`, "Hardening"; Notes for consumers).
+      trust assumption (`docs/ASM-x86_64.md`, "Hardening"; Notes for consumers).
     - The protector check refuses the calls it recognises as entering local non-entry code
       (named, or through the GOT at the 64-bit address size) and relative calls to unnamed
       addresses; it follows no call, and assumes an accepted indirect call enters a
@@ -997,8 +749,8 @@
       frame; `c_twice`'s `endbr64` in the executable that defines it (with a negative
       control); the note-clearing check against a positive baseline (skipped otherwise).
 
-- **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON", "The phase-safe
-  API", "The CLI"):
+- **Milestone 7: interface** (branch `m7-interface`; `docs/ASM.md`, "JSON" and "The CLI";
+  `docs/ASM-x86_64.md`, "The phase-safe API"):
   - **JSON format, version 1** (`X86Asm.Json.*`): `Program.toJson`/`fromJson` and
     `toJsonString`/`fromJsonString` for `Program x86_64`, every section, symbol, item, CFI
     directive and `.loc`, and every Kraken `Operation`/`AvxOperation` constructor with its
@@ -1047,7 +799,8 @@
   `Item.symModified` for `@GOTPCREL`/TLS data words), `Program.print : Program A →
   PrintOptions → String` (GNU `as` source with `.note.GNU-stack` and the optional CET/IBT note),
   `Program.check : Program A → List CheckError` (structural checks).
-- Code models and link model (milestone 4 part 2, branch `m4-link`), documented in `docs/ASM.md`:
+- Code models and link model (milestone 4 part 2, branch `m4-link`), documented in
+  `docs/ASM-x86_64.md`:
   `CodeModel.access`/`tlsModel` and the emitters `CodeModel.dataAddr`, `dataLoad`, `call`,
   `funcAddr`, `tlsAddr` (`X86Asm.Program.CodeModel`: direct, PC-relative, or through the
   GOT, calls included; local-exec, initial-exec, general- and local-dynamic TLS),
@@ -1126,10 +879,10 @@
 
 Every block is a Lean function returning a `Verified` fragment (label-closed) or a `Linked`
 fragment (refers to outside labels: tables, pool entries, case labels), with explicit
-clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/ASM.md`,
-"Building blocks". Kraken gaps found: `docs/KRAKEN.md`, "Kraken gaps found by milestone 6" (a summary and three sections).
+clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/ASM-x86_64.md`,
+"Building blocks". Kraken gaps found: `docs/KRAKEN.md`, "Kraken gaps found by milestone 6: summary" (a summary and three sections).
 
-- **Block copy and set** (`import X86Asm.Block.Spec`; see `docs/ASM.md`,
+- **Block copy and set** (`import X86Asm.Block.Spec`; see `docs/ASM-x86_64.md`,
   "Block.copy and Block.set"). `Block.copy : CopyArgs → Except String (Verified CopyGhost)`
   and `Block.set : SetArgs → Except String (Verified SetGhost)` take a known size and
   alignment between `disp(%base)` operands. Below `repThreshold` (default 128) they emit an
@@ -1150,7 +903,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
   512 at every alignment 1 to 16 against `memcpy`/`memset`, with canaries and register, flag
   and DF checks). 16-byte SSE moves are not used, and overlapping copies are outside the
   contract.
-- **Jump tables, the constant pool and linked fragments** (`docs/ASM.md`, "Linked
+- **Jump tables, the constant pool and linked fragments** (`docs/ASM-x86_64.md`, "Linked
   fragments", "Jump.table", "Const.loadFloat and the constant pool"):
   - **Proved.**
     - `X86Asm.Linked`: `Linked G`, building blocks that refer to labels outside themselves
@@ -1206,7 +959,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     - Proofs of the linked blocks are by hand-stepping, not `kstep` (Kraken cannot step a
       symbolic register or position).
 - **Builtins and Select** (`import X86Asm.Builtin.Spec`,
-  `X86Asm.Select.Spec`; see `docs/ASM.md`, "Builtins" and "Select"):
+  `X86Asm.Select.Spec`; see `docs/ASM-x86_64.md`, "Builtins" and "Select"):
   - `Builtin.bswap` (16 bits by `rolw $8`, 32/64 by `bswap`), `Builtin.clz`/`ctz` (by
     `lzcnt`/`tzcnt` under the `lzcnt`/`bmi1` features, else by `bsr`/`bsf` + `cmovz` with a
     scratch register), 16/32/64 bits, defined result `w` at zero; `Builtin.trap` (`ud2`);
@@ -1292,7 +1045,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
 
 ## Milestone 10: atomics and thread-local storage (branch `m10-atomics-tls`)
 
-Specified in `docs/ASM.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KRAKEN.md`,
+Specified in `docs/ASM-x86_64.md`, "Atomics" and "Tls.address"; Kraken gaps in `docs/KRAKEN.md`,
 "Kraken gaps found by milestone 10".
 
 - **Atomics** (`import X86Asm.Atomic.Spec`, `.Wide`, `.Lib`; `X86Asm.Link.LibAtomic`).
@@ -1374,6 +1127,40 @@ Notes for consumers:
   (`localDynamic_correct`) at the call boundary, conditionally on `__tls_get_addr`'s contract
   (`TlsGetAddrRet`, a premise) and about resolved directives; see milestone 10 above. The link
   oracle runs both.
+## Gaps: what is x86-64-only
+
+What exists for x86-64 only after milestone 13, and the AArch64 milestone (PLAN.md,
+*Milestones*) that covers it. The architecture-neutral core (`VerifiedAsm`) is shared;
+everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 document.
+
+| x86-64 only today | Where | AArch64 milestone |
+|---|---|---|
+| The `Arch` instance: instruction printing, operand-form checks (`FormIssue`), data-word shapes | `X86Asm.Program.X86` | 15 |
+| The instruction checker, CPU features (`Feature`, `--features=`) | `X86Asm.Check`, `X86Asm.Feature` | 15 |
+| The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (a generic `RelocInfo K`/`Fragment K` comes here: about 6000 lines of `Decode/Inverse` proofs unfold `Fragment.resolve`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 |
+| The encoding oracle | `tests/encoding-oracle.sh` | 15 |
+| The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | 15 (relocation kinds' codecs: 16, 20) |
+| A CLI backend (`--target=aarch64` exits 2) | `X86Asm.Driver` | 15 |
+| Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 14 or 17 |
+| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
+| The link model (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; a core `LinkCore` | `X86Asm.Link` | 16 (TLS: 20) |
+| ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | 16, 19 |
+| Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 14, 17, 19 |
+| Frames: `FrameConfig` (a `FrameConfig (Saved : Type)` once the AArch64 frame record and `d8`–`d15` saves are known), the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | 17 (FP saves: 18) |
+| The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | 17 (HFAs and FP arguments: 18) |
+| Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
+| Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | 19 |
+| Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
+| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note (`Arch.cetNote`, `PrintOptions.cet`/`shstk`, becoming a generic note spec) | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21 |
+| The peephole pass (`Flags`, `RInstr`, the observation relation over x86-64's `step1`) | `X86Asm.Peephole` | 22 |
+| The direct object's assembler (layout, relaxation, relocation targets, the `as` fill); mapping symbols; the line program checked against AArch64 `as` | `X86Asm.Elf.Object` | 22 |
+| Inline assembly (the AT&T parser, templates, the clobber check) | `X86Asm.InlineAsm`, `X86Asm.Att` | not assigned in PLAN.md (needs Kraken's AArch64 parser and milestone 15's checker) |
+
+Done for AArch64: the three feasibility theorems and the Kraken groundwork (milestone 14,
+in progress: `AArch64Asm/Feasibility/`, `docs/KRAKEN.md`); the generic ELF writer, exercised
+on an AArch64 object (13.5); the arm CI job's architecture-neutral steps (13.1b; the harness
+steps are 13.9).
+
 ## Waiting on
 
 - **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
@@ -1413,6 +1200,54 @@ Notes for consumers:
   must use the same name and a compatible rev, and switch from `x86float` in the same bump:
   requiring both names installs two copies, which fails on duplicate modules. The module
   names (`X86Float`, …) are unchanged.
+- **Milestone 13: the module layout is final (breaking; issue #31).** The split into
+  `VerifiedAsm` (the architecture-neutral core), `X86Asm` (x86-64) and `AArch64Asm` (AArch64)
+  has landed, and the module layout is final as of milestone 13: consumers can update their
+  imports and pin once. (Converting the entry modules to `module` files, and tagging the
+  release, are a separate change, issue #31.) Later milestones add modules (the AArch64
+  instance) without moving these. Every module and namespace rename of milestone 13, checked
+  against the tree:
+
+  | Before milestone 13 | Now |
+  |---|---|
+  | repository `kim-em/lean-x86-64-asm` | `kim-em/lean-verified-asm` (GitHub redirects) |
+  | Lake package `lean-x86-64-asm` | `lean-verified-asm`: `[[require]] name = "lean-verified-asm"`, and the consumer's `.lake/packages` directory changes with it |
+  | library and root module `LeanX86Asm` | `X86Asm`, beside the new libraries `VerifiedAsm` and `AArch64Asm` |
+  | every other module `LeanX86Asm.M`, name `LeanX86Asm.n` | `X86Asm.M`, `X86Asm.n` (one for one), except the rows below |
+  | `LeanX86Asm.Program.{Basic,Names,Print,Check}` | `VerifiedAsm.Program.{Basic,Names,Print,Check}`, namespace `VerifiedAsm` (`Arch`, `Program`, `Item`, `Section`, `Symbol`, `SectionName`, `CodeModel`, `Program.print`, `Program.check`, `CheckError`, `ErrorKind`, `Names.*`, …) |
+  | `Program x86_64` | also `X86Asm.Program` (an `abbrev`; likewise `X86Asm.Item`, `X86Asm.Section`) |
+  | `LeanX86Asm.Elf.Bytes`, `LeanX86Asm.Json.Basic`, `LeanX86Asm.Call.Types` | `VerifiedAsm.Elf.Bytes`, `VerifiedAsm.Json.Basic`, `VerifiedAsm.Call.Types` (`VerifiedAsm.Call.CType`, …) |
+  | `LeanX86Asm.Interface`'s `Pos.describe`, `ErrorKind.describe`, `mapOutsideStrings` | module `VerifiedAsm.Diagnostics`, names `VerifiedAsm.*` |
+  | from `LeanX86Asm.Program.CodeModel`: `RefKind`, `TlsModel`, `Field`, `SymInfo` (`of`, `ofEntry`), `symIndex`, `Symbol.nullable`, `CodeModel.preemptibleName`, `CodeModel.indirectName`, `nullableName`, `globalName`, `weakName`, `Program.symInfo` | module `VerifiedAsm.Program.CodeModel`, names `VerifiedAsm.*` (the emitters, `Access`, `Ref` and the checker rules stay `X86Asm.Program.CodeModel`) |
+  | from `LeanX86Asm.Program.LandingPads`: `Item.zeroSize`, `sectionPads`, `dedupLabels` | module `VerifiedAsm.Program.LandingPads`, names `VerifiedAsm.*` (`sectionPads` takes the landing-pad test; `X86Asm.Program.checkLandingPads` is unchanged) |
+  | `LeanX86Asm.Feasibility.program_append`, `addrOf_take`, `addrOf_drop` | module `VerifiedAsm.Layout`, names `VerifiedAsm.Layout.*` |
+  | from `LeanX86Asm.Frame.Config` and `Frame.Layout`: `Frame.SlotSpec`, `SlotPurpose`, `alignUp`, `slotAt`, `place`, `placeEnd` and their lemmas | module `VerifiedAsm.Frame.Slots`, names `VerifiedAsm.Frame.*` |
+  | from `LeanX86Asm.Json.Program`: `JsonFmt.encItem`, `decItem`, `encSection`, `decSection` and the other tables, encoders and decoders, `formatName`, `formatVersion`, `checkVersion`, `maxNesting`, `textDepth` | module `VerifiedAsm.Json.Program`, names `VerifiedAsm.JsonFmt.*` (generic over `JsonFmt.Codec A`); `X86Asm.Program.toJson`, `fromJson`, `toJsonString`, `fromJsonString` and `X86Asm.JsonFmt.fromJson_toJson` keep their names |
+  | `JsonFmt.Codec.arch` | `JsonFmt.Codec.target` |
+  | `LeanX86Asm.Elf.Format`, `LeanX86Asm.Elf.Dwarf` and their names `Elf.X` | `VerifiedAsm.Elf.Format`, `VerifiedAsm.Elf.Dwarf`, names `VerifiedAsm.Elf.X`; the `R_X86_64_*` numbers are `X86Asm.Elf.*` in the new `X86Asm.Elf.Arch`; `Elf.symType`, `Elf.visOf` are `VerifiedAsm.Elf.*` (module `VerifiedAsm.Elf.Object`) |
+  | `LeanX86Asm.Cli.usage`, `LeanX86Asm.Cli.Emit` | `VerifiedAsm.Driver.usage`, `VerifiedAsm.Cli.Emit` |
+  | `Main.lean`'s run loop, output writers and `ExitCode` | `VerifiedAsm.Driver` (`VerifiedAsm.Driver.ExitCode`); the x86-64 backend, `Cli.Options.target` and `runInline` are `X86Asm.Driver` (`X86Asm.backend`) |
+  | CLI `lean-x86asm input.json -o out.s …` | `lean-verified-asm input.json -o out.s --target=x86_64 …` (`--target=` required) |
+  | JSON `{"format": "lean-x86-64-asm", "version": 1, "arch": "x86_64", …}` | `{"format": "lean-verified-asm", "version": 2, "target": "x86_64", …}` (`scripts/json-v1-to-v2.py` converts) |
+  | DWARF `DW_AT_producer` `lean-x86-64-asm` | `lean-verified-asm` |
+
+  **Public entry modules.** Import these; the others are their parts.
+  - `VerifiedAsm` (umbrella), or its parts: `VerifiedAsm.Program.Print` (`Program.print`),
+    `VerifiedAsm.Program.Check` (`Program.check`), `VerifiedAsm.Program.CodeModel`,
+    `VerifiedAsm.Json.Program`, `VerifiedAsm.Elf.Object` (the generic writer), `VerifiedAsm.Call.Types`.
+  - `X86Asm` (umbrella), or its parts: `X86Asm.Interface` (`Target`, `check`,
+    `CheckedProgram`, `print`, `emit`, `encodeObject`, `emitObject`, `peephole`),
+    `X86Asm.Program.X86` (`x86_64`, `X86Asm.X86.instrRefs`, `constRefs`, `wordShape`,
+    `branchLabels`, `instrConsts`, `constLabels`), `X86Asm.Check` (`checkInstr`),
+    `X86Asm.Encode.*` (`Encode.encode`, `leBytes`, `RelocKind`, `NormInstr`, `BranchSize`),
+    `X86Asm.Decode.*` (`Decode.normalise`, `decodeList`), `X86Asm.Link.*` (`Link.LinkModel`,
+    whose field set milestone 13 kept; `X86Asm.Link.Relocs`, with `X86.wordFixup`),
+    `X86Asm.Elf.Object` (`Program.encodeObject`), `X86Asm.Json.Program`, `X86Asm.Call.Classify`.
+  - `AArch64Asm`: the feasibility theorems only, so far (`docs/ASM-aarch64.md`).
+
+  Field notation: the x86-64 functions on core types are not reachable by field notation on
+  them (see "Core library" below): write `CodeModel.dataAddr cm …`, `X86Asm.Item.maxSize it`,
+  or bind at the x86-64 type. The step-by-step notes follow.
 - **Renamed (milestone 13.1, breaking).** The repository is `kim-em/lean-verified-asm`
   (formerly `kim-em/lean-x86-64-asm`; GitHub redirects the old URL). The Lake package is now
   `lean-verified-asm` (was `lean-x86-64-asm`): a consumer's `[[require]]` needs
@@ -1428,10 +1263,7 @@ Notes for consumers:
      the top-level `"name"` of `lake-manifest.json` (`"«lean-verified-asm»"`).
   Unchanged: the
   JSON format name `lean-x86-64-asm` and version 1 (a new version comes with `--target`,
-  milestone 13.8), and the `LXA_*` environment variables of the harnesses. **Still planned**
-  (later steps of milestone 13): more shared code moves to the core library `VerifiedAsm`
-  (below), beside `X86Asm` and an empty `AArch64Asm`; the CLI and JSON gain a target. AArch64
-  becomes a first-class target.
+  milestone 13.8, below), and the `LXA_*` environment variables of the harnesses.
 - **Core library (milestone 13.2, breaking).** These modules moved, with their namespace
   (`X86Asm.` becomes `VerifiedAsm.`): `X86Asm.Program.{Basic,Names,Print,Check}` →
   `VerifiedAsm.Program.*` (`Arch`, `Program`, `Item`, `Section`, `Symbol`, `SectionName`,
@@ -1555,7 +1387,7 @@ Notes for consumers:
 
 - **Objects without `as`:** `lean-verified-asm input.json -o out.o --emit=obj` (or
   `X86Asm.emitObject`/`encodeObject`) writes the relocatable object directly. It links like
-  `as`'s object for the same source (`docs/ASM.md`, "Direct ELF output"). Pass `compDir` from
+  `as`'s object for the same source (`docs/ASM-x86_64.md`, "Direct ELF output"). Pass `compDir` from
   Lean to record a compilation directory in the line information.
 - **Targeting the library from another language**: write the JSON format (`docs/ASM.md`,
   "JSON"; `schema/program.schema.json`; `tests/json/valid/hello.json` is a complete example)
@@ -1564,7 +1396,7 @@ Notes for consumers:
   with a `Target`. Integers in the JSON are exact: do not round 64-bit values through
   doubles.
 - The SHSTK and stack-protector checks trust that `__stack_chk_fail` binds to the C runtime's
-  non-returning handler (`docs/ASM.md`, "Hardening", "Trust assumption"): neither scans the code
+  non-returning handler (`docs/ASM-x86_64.md`, "Hardening", "Trust assumption: `__stack_chk_fail`"): neither scans the code
   after a call to it. Do not link a returning replacement (or interposer) into a program that
   relies on the SHSTK bit or `--stack-protector`.
 - Under `--cet` the checker requires `endbr64` at every global or weak symbol defined in code

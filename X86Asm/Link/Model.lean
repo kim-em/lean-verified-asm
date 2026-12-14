@@ -162,7 +162,7 @@ structure Wf : Prop where
   selects the unit's definition. `ld` resolved it statically, and the loader resolves every
   lookup of it, the shared libraries' GOT entries included, to that definition, which comes
   first in the usual lookup scope (for a copy: psABI, `R_X86_64_COPY`). `RTLD_DEEPBIND`, or any
-  scope where the executable does not come first, breaks it (`docs/ASM.md`, *Copy
+  scope where the executable does not come first, breaks it (`docs/ASM-x86_64.md`, *Copy
   relocations*). -/
   sel_inUnit : ∀ l, M.inUnit l = true → M.sel l = M.localDef l
   /-- **Assumption** (not an ELF guarantee): no module binds a preemptible `inUnit` name
