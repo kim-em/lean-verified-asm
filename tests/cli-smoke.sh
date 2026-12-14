@@ -52,5 +52,41 @@ expect 0 tests/json/valid/protected.json -o "$tmp/out.s" --stack-protector
 expect 0 "$good" -o "$tmp/out.s" --emit=asm
 expect 4 tests/json/invalid/undefined_label.json -o "$tmp/out.s"
 expect 5 "$good" -o "$tmp/no/such/dir/out.s"
+# Long procedures on a small native stack (1 MiB): 20000 `.cfi_def_cfa_offset` directives in one
+# procedure (resolved and written to `.eh_frame` in loops, `Cfi.resolveOpsFromTR`), and 20000
+# comments before each item of a general-dynamic TLS sequence (read past them in loops,
+# `X86.nextNonComment`), through the checker, the hardening scan, the peephole pass and the
+# object writer.
+python3 - "$tmp/long.json" <<'PY'
+import json, sys
+n = 20000
+C = [{"comment": "c"}] * n
+lea = {"instr": {"op": "lea", "size": 64, "dst": "rdi", "addr": {"base": "rip",
+       "disp": ["sub", {"sym": "x", "modifier": "tlsgd"}, "after_current_instruction"]}}}
+call = {"instr": {"op": "call", "size": 64, "target": {"rel": ["sub",
+        {"sym": "__tls_get_addr", "modifier": "PLT"}, "after_current_instruction"]}}}
+items = ([{"label": "f"}, {"cfi": {"op": "startproc"}}] +
+         [{"cfi": {"op": "defCfaOffset", "offset": 8}}] * n +
+         [{"instr": {"op": "push", "size": 64, "src": "rbx"}},
+          {"cfi": {"op": "adjustCfaOffset", "offset": 8}}] +
+         C + [{"bytes": [0x66]}] + C + [lea] + C + [{"bytes": [0x66, 0x66, 0x48]}] + C + [call] +
+         [{"instr": {"op": "pop", "size": 64, "dst": "rbx"}},
+          {"cfi": {"op": "adjustCfaOffset", "offset": -8}},
+          {"instr": {"op": "ret", "size": 64}}, {"cfi": {"op": "endproc"}}])
+json.dump({"format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+  "symbols": [{"name": "f", "type": "function", "definition": {"atLabel": {"size": {"bytes": 1}}}},
+              {"name": "x", "type": "tls_object"}, {"name": "__tls_get_addr", "type": "function"}],
+  "sections": [{"name": ".text", "items": items}]}, open(sys.argv[1], "w"))
+PY
+export LEAN_STACK_SIZE_KB=1024
+expect 0 "$tmp/long.json" -o "$tmp/long.o" --pic --emit=obj
+expect 0 "$tmp/long.json" -o "$tmp/long-p.o" --pic --peephole --emit=obj
+# The protector scan reads the TLS padding past the comments: its only error is the `ret`.
+"$exe" "$tmp/long.json" -o "$tmp/long.s" --pic --stack-protector 2> "$tmp/long.err"
+if [ "$(grep -c 'under --stack-protector' "$tmp/long.err")" != 1 ] ||
+   ! grep -q 'ret without a stack-protector canary check' "$tmp/long.err"; then
+  echo "FAIL: the long TLS procedure under --stack-protector:"; head -3 "$tmp/long.err"; fail=1
+fi
+unset LEAN_STACK_SIZE_KB
 [ $fail -eq 0 ] && echo "cli-smoke: ok"
 exit $fail

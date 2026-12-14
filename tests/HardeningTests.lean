@@ -1040,4 +1040,10 @@ def run : T Unit := do
   | .error es => check "emit: protector error" (es.size == 1 &&
       es.all (· matches .stackProtector ..))
 
+-- A non-convergence is reported at the section's first item that is not a comment.
+#guard Hardening.firstPos #[(.item 0 0, Item.comment "c"), (.item 0 1, Item.comment ""),
+  (.item 0 2, Item.kraken (.label "f"))] == .item 0 2
+#guard Hardening.firstPos #[(.item 1 0, Item.comment "c")] == .item 1 0
+#guard Hardening.firstPos #[] == .item 0 0
+
 end HardeningTests
