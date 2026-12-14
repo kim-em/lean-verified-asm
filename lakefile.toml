@@ -1,6 +1,6 @@
 name = "lean-verified-asm"
 version = "0.1.0"
-defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "ElfTests"]
+defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "A64JsonTests", "ElfTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -169,6 +169,11 @@ srcDir = "tests"
 
 [[lean_lib]]
 name = "JsonTests"
+srcDir = "tests"
+
+# The AArch64 JSON codec at the library level (the CLI does not run AArch64 programs yet).
+[[lean_lib]]
+name = "A64JsonTests"
 srcDir = "tests"
 
 [[lean_exe]]

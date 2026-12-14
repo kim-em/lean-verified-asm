@@ -31,13 +31,19 @@
    Also runs the version-1 converter's self-test (`scripts/json-v1-to-v2.py --self-test`).
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
    and runs the CLI on those that should pass `check`, assembling and comparing repeat runs
-   (and the direct object, as in 2).
-4. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
+   (and the direct object, as in 2). The AArch64 program `a64-all-instrs` (every constructor of
+   Kraken's AArch64 `Operation`) is validated against the schema only.
+4. The AArch64 fixtures (`tests/json/aarch64/{valid,invalid}`, listed in
+   `tests/json/aarch64/cases.json`): each is validated against the schema's `aarch64` branch, and
+   passes or fails as its case says. The CLI does not run AArch64 programs yet: on every one,
+   `--target=aarch64` exits 2 and writes nothing. (The Lean decoder's verdict on each, and its
+   error message, are checked by `lake test`: `tests/A64JsonTests.lean`.)
+5. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
    `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
    the process with `SIGXFSZ`; that is not tested.)
 
 Two reduced modes, for a machine that is not x86-64 (the AArch64 CI job; PLAN.md, milestone 13):
-- `--no-native`: the schema and the decoder only. Steps 1, 3 (schema) and 4, and in 2 and 3 the
+- `--no-native`: the schema and the decoder only. Steps 1, 3 (schema), 4 and 5, and in 2 and 3 the
   CLI's exit codes, stderr, refusal to write on failure, and the determinism of its source and of
   its direct object (and `--decls-at-use`'s exit code); nothing that runs `as`, `objdump`,
   `readelf`, `objcopy` or `gcc`, or executes a program.
@@ -59,6 +65,7 @@ import jsonschema
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.join(ROOT, "tests", "json")
+A64 = os.path.join(HERE, "aarch64")
 CLI = os.path.join(ROOT, ".lake", "build", "bin", "lean-verified-asm")
 # `LXA_PEEPHOLE=1`: every case and generated program again with `--peephole` (PLAN, Testing 5).
 EXTRA = ["--peephole"] if os.environ.get("LXA_PEEPHOLE") == "1" else []
@@ -445,6 +452,31 @@ def decoder_only(name, path, out, flags):
     skip("as and the object comparison")
 
 
+def aarch64_fixtures(v, tmp):
+    """Step 4: the AArch64 fixtures' schema verdicts, and the CLI's refusal of AArch64 programs
+    (exit 2, nothing written). Returns the number of cases."""
+    with open(os.path.join(A64, "cases.json")) as f:
+        cases = json.load(f)
+    listed = {c["file"] for c in cases}
+    for d in ["valid", "invalid"]:
+        for fn in sorted(os.listdir(os.path.join(A64, d))):
+            if fn.endswith(".json") and f"{d}/{fn}" not in listed:
+                fail(f"aarch64/{d}/{fn} has no case in aarch64/cases.json")
+    for i, c in enumerate(cases):
+        path = os.path.join(A64, c["file"])
+        got = schema_ok(v, path)
+        if got != c["schema"]:
+            fail(f'aarch64/{c["file"]}: schema says {got}, expected {c["schema"]}')
+        out = os.path.join(tmp, f"a64case{i}.s")
+        r = run([CLI, "--target=aarch64", path, "-o", out])
+        if r.returncode != 2 or "not yet supported" not in r.stderr:
+            fail(f'aarch64/{c["file"]}: --target=aarch64: exit {r.returncode}, expected 2 '
+                 f'("not yet supported"): {r.stderr.strip()}')
+        if os.path.exists(out):
+            fail(f'aarch64/{c["file"]}: output written for --target=aarch64')
+    return len(cases)
+
+
 def write_failures(tmp):
     """Exit 5 on a failed flush (`/dev/full`) or write (a file-size limit with `SIGXFSZ`
     ignored). Under the default disposition the kernel kills the process with `SIGXFSZ`
@@ -499,6 +531,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for i, c in enumerate(cases):
             cli_case(v, tmp, c, i)
+        na64 = aarch64_fixtures(v, tmp)
         write_failures(tmp)
         gen = os.path.join(tmp, "gen")
         g = run([GEN, gen])
@@ -521,7 +554,15 @@ def main():
                         fail(f'generated {s["name"]}: exit {r.returncode}: {r.stderr.strip()[:300]}')
                     else:
                         assemble_and_compare(f'generated {s["name"]}', p, out, s["flags"] + EXTRA, tmp, j)
-            print(f"json: {len(cases)} fixture cases, {len(index)} generated programs")
+            # The AArch64 program with every instruction constructor (not in index.json).
+            p = os.path.join(gen, "a64-all-instrs.json")
+            with open(p) as f:
+                doc = load_exact(f)
+            errs = sorted(v.iter_errors(doc), key=lambda e: list(e.path))
+            if errs:
+                fail(f'generated a64-all-instrs: schema: {errs[0].message[:200]} at {list(errs[0].path)}')
+            print(f"json: {len(cases)} fixture cases, {na64} AArch64 fixture cases, "
+                  f"{len(index)} generated programs")
     for kind, n in sorted(skipped.items()):
         print(f"json: {MODE}: left out {kind} for {n} program(s)")
     if failures:

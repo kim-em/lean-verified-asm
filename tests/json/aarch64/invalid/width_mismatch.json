@@ -1,0 +1,4 @@
+{
+  "format": "lean-verified-asm", "version": 2, "target": "aarch64",
+  "sections": [{"name": ".text", "items": [{"instr": {"op": "CLZ", "size": 64, "dst": "x0", "src": "w1"}}]}]
+}
