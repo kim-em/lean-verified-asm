@@ -15,7 +15,7 @@ name (`"rax"`, `"r8d"`, `"ah"`, `"xmm3"`), constant expressions (`encConst`), me
 (`encAddr`), operands, and every operation of `Operation`/`AvxOperation` under its Kraken
 constructor name with named fields. `docs/ASM.md` ("JSON") describes the format and
 `schema/program.schema.json` is its JSON Schema. `decInstr (encInstr i) = .ok i` is proved in
-`X86Asm.Json.RoundTrip`.
+`X86Asm.Json.RoundTripX86`.
 
 Decoding checks only what the types need (register names of the right width, integers in
 range, known names, no unknown fields); whether an instruction is legal is the checker's job.

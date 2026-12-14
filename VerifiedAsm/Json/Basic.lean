@@ -12,11 +12,11 @@ public import Std.Data.TreeMap.Raw.WF
 /-!
 # JSON helpers
 
-Building and reading `Lean.Json` values for the program format (`X86Asm.Json.Program`).
+Building and reading `Lean.Json` values for the program format (`VerifiedAsm.Json.Program`).
 Lean core's own accessors (`Json.getObjVal?`, `Json.mkObj`, …) do not expose their bodies, so
 nothing could be proved about a decoder written with them; these helpers match on `Json`'s
 constructors directly, and the lemmas below are what the round-trip proofs
-(`X86Asm.Json.RoundTrip`) use:
+(`VerifiedAsm.Json.RoundTrip`, `X86Asm.Json.RoundTripX86`) use:
 
 * `obj_lookup`: a field of `obj l` (with distinct keys) is `l.lookup`;
 * `checkKeys_obj`: an object built from keys in the allowed list passes the unknown-key check;

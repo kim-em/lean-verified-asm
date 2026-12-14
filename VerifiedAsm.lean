@@ -14,6 +14,8 @@ public import VerifiedAsm.Program.LandingPads
 public import VerifiedAsm.Diagnostics
 public import VerifiedAsm.Elf.Bytes
 public import VerifiedAsm.Json.Basic
+public import VerifiedAsm.Json.Program
+public import VerifiedAsm.Json.RoundTrip
 public import VerifiedAsm.Call.Types
 public import VerifiedAsm.Layout
 public import VerifiedAsm.Frame.Slots
@@ -26,7 +28,8 @@ symbols), their printer and structural checker, and the checker's diagnostics; w
 code-model rules know of a symbol (`SymInfo`) and the landing-pad check, over an
 architecture's landing-pad instruction; the addresses of a fragment's layout inside a larger
 program; stack slots and their placement; the byte and
-LEB128 encoders of the object writer; the JSON helpers of the program format; and the C types
+LEB128 encoders of the object writer; the JSON program format over an architecture's
+instruction codec, and its round trip; and the C types
 the calling conventions classify. Nothing here depends on an instruction set: the layering
 check (`scripts/check-layering.sh`) refuses an import of `X86Asm` or of Kraken's x86-64 or
 AArch64 instances. The x86-64 instance is the library `X86Asm`.

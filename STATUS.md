@@ -60,6 +60,36 @@
   as their printed items, 79 refusals have their expected kinds. CLI hook:
   `lean-verified-asm inline-asm [--clobbers …] [--output REG]… TEMPLATE` (JSON; exit 4 on a
   refusal). Kraken gaps IA1 and IA9 in `docs/KRAKEN.md`.
+- **Milestone 13 (in progress): the JSON codec** (branch `m13-json`; step 13.4 of the
+  milestone-13 plan, on top of 13.3):
+  - **Moved to `VerifiedAsm`:** `VerifiedAsm.Json.Program`, the program format over any `Arch`
+    with an instruction codec: `JsonFmt.Codec A` (the `"arch"` value, `encInstr`/`decInstr`,
+    `encConst`/`decConst`), the section, item, symbol and definition codecs, the version check,
+    `maxNesting`/`textDepth`, and `Program.encodeJson`, `Program.decodeJsonRaw A`,
+    `Program.decodeJson A`, `Program.encodeJsonString`, `Program.decodeJsonString A` (named
+    apart from the x86-64 functions, so that `Program.toJson p` stays unambiguous with both
+    namespaces open; `tests/JsonTests.lean` checks it); `VerifiedAsm.Json.RoundTrip`, the
+    round trip `VerifiedAsm.Program.decodeJson_encodeJson` for
+    every `JsonFmt.LawfulCodec A`. Staying x86-64: the instruction and operand codecs
+    (`X86Asm.Json.X86`, `RoundTripX86`); `X86Asm.JsonFmt.codec`/`lawfulCodec`, the instances
+    over them; `X86Asm.Program.toJson`/`fromJsonRaw`/`fromJson`/`toJsonString`/
+    `fromJsonString`, the core's functions at `x86_64`; and `X86Asm.JsonFmt.fromJson_toJson`,
+    with its statement unchanged. `tests/ToyArch.lean` writes and reads the toy's programs
+    through a string codec and proves their round trip. The format name stays
+    `lean-x86-64-asm` (version 1) until 13.8.
+  - **Checked unchanged in meaning** against `7fc52d3` (main): the statement dump (2828
+    library, 6 `Main`, 231 test theorems all matched) is hash-for-hash the baseline's under `--rename`
+    of the 35 moved `JsonFmt` names, apart from `decItem_enc` and `decSection_enc`, now over
+    any lawful codec; new are the core round trip, the two `LawfulCodec` fields and the x86-64
+    instance (and, in `ToyArch`, its round trip and instance). The audit has 0 problems, with
+    40 more library declarations (20123: `Codec`, `LawfulCodec` and their generated
+    declarations, the core `Program.encodeJson`/`decodeJson`… functions, the two instances,
+    private match lemmas of the generic proofs; less 3 equation lemmas of the x86-64
+    wrappers) and 6 more in `ToyArch`; the golden corpus (2456 hashed files, the FMA
+    fixture's among them, and the CLI's stderr) and `json-gen`'s JSON are byte-identical; the
+    unit tests', CLI smoke test's and JSON test's output is identical. The x86-64 wrappers
+    unfold as on main (`fromJson` to `fromJsonRaw`; the text functions to
+    `toJson`/`fromJson`), which `tests/JsonTests.lean` checks.
 
 - **Printing options for byte-exact comparison with compiler output** (branch `printopts-40`,
   issue kim-em/lean-verified-asm#40; `docs/ASM.md`, "Printing" and "Alignment with the
@@ -1215,6 +1245,18 @@ Notes for consumers:
   `Frame.place`, `Frame.placeEnd` and their lemmas (`VerifiedAsm.Frame.Slots`; `open
   VerifiedAsm.Frame`); `X86Asm.Feasibility.program_append`/`addrOf_take`/`addrOf_drop` are
   `VerifiedAsm.Layout.*`. `Program.checkLandingPads p pads` is unchanged for x86-64.
+- **JSON codec (milestone 13.4).** The program format's functions are the core's
+  (`VerifiedAsm.Json.Program`, namespace `VerifiedAsm.JsonFmt`) over an `Arch` with a
+  `JsonFmt.Codec`; `X86Asm.Program.toJson`, `fromJson`, `toJsonString` and `fromJsonString`
+  are unchanged for x86-64. Over another architecture, use `VerifiedAsm.Program.encodeJson`,
+  `decodeJson A`, `encodeJsonString` and `decodeJsonString A`, which (like the x86-64 ones)
+  do not run the checker. `X86Asm.Program.toJson` and `fromJsonRaw` now unfold to the core's
+  `encodeJson`/`decodeJsonRaw`: a proof that unfolded them to their bodies should
+  `rw [Program.toJson_eq]` or `rw [Program.fromJsonRaw_eq]`, which state the bodies as they
+  were (`fromJson`, `toJsonString` and `fromJsonString` unfold as before). Breaking for direct uses of the helpers: `X86Asm.JsonFmt.encItem`,
+  `decItem`, `encSection`, `decSection` (now generic, taking the codec instance), the other
+  table, encoder and decoder names, `formatName`, `formatVersion`, `checkVersion`,
+  `maxNesting` and `textDepth` are `VerifiedAsm.JsonFmt.*`.
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the
