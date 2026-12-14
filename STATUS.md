@@ -48,16 +48,17 @@
     with its statement unchanged. `tests/ToyArch.lean` writes and reads the toy's programs
     through a string codec and proves their round trip. The format name stays
     `lean-x86-64-asm` (version 1) until 13.8.
-  - **Checked unchanged in meaning** against `4cf4749`: the statement dump (2713 library,
-    6 `Main`, 224 test theorems all matched) is hash-for-hash the baseline's under `--rename`
+  - **Checked unchanged in meaning** against `7fc52d3` (main): the statement dump (2828
+    library, 6 `Main`, 231 test theorems all matched) is hash-for-hash the baseline's under `--rename`
     of the 35 moved `JsonFmt` names, apart from `decItem_enc` and `decSection_enc`, now over
     any lawful codec; new are the core round trip, the two `LawfulCodec` fields and the x86-64
     instance (and, in `ToyArch`, its round trip and instance). The audit has 0 problems, with
-    39 more library declarations (19250: `Codec`, `LawfulCodec` and their generated
-    declarations, the core `Program.*Json*` functions, the two instances, private match lemmas
+    39 more library declarations (20122: `Codec`, `LawfulCodec` and their generated
+    declarations, the core `Program.encodeJson`/`decodeJson`… functions, the two instances, private match lemmas
     of the generic proofs; less 4 equation and match lemmas of the x86-64 wrappers) and 6 more
-    in `ToyArch`; the golden corpus (2430 hashed files and the CLI's stderr) is byte-identical;
-    the unit tests', CLI smoke test's and JSON test's output is identical.
+    in `ToyArch`; the golden corpus (2456 hashed files, the FMA fixture's among them, and the CLI's
+    stderr) and `json-gen`'s JSON are byte-identical; the unit tests', CLI smoke test's and
+    JSON test's output is identical.
 
 - **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
   milestone-13 plan, on top of 13.2):
