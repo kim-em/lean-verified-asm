@@ -12,7 +12,9 @@ x86-64 definitions. This script builds every `a64…` definition from the table 
 below (one per constructor of Kraken's AArch64 `Operation`, with the fields and register classes
 of `AArch64Asm.Json.AArch64`'s encoder), copies `a64Item` and `a64Section` from x86-64's `item`
 and `section` with the instruction and constant references replaced, and sets the top-level
-`target`, `sections` and `if`/`then`/`else`. Everything else in the file is left as it is.
+`target`, `sections` and `if`/`then`/`else`. It also writes x86-64's `const`, from the same
+`const_schema` as `a64Const` (so both stay linear-time). Everything else in the file is left as
+it is.
 The file is written as `json.dumps(indent=2, ensure_ascii=False)` plus a newline, the format it
 has. `--check` (run by tests/json/run.py, in every mode) regenerates in memory and compares the
 text, so it also fails when x86-64's `item` or `section` changed and the AArch64 copies were not
@@ -25,9 +27,46 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHEMA = os.path.join(ROOT, "schema", "program.schema.json")
 
 
+def const_schema(description, modifiers, self_ref, unary):
+    """A constant-expression schema (`ConstExpr`), with the binary operators `add` and `sub`, the
+    unary operators `unary` and the relocation `modifiers`; `self_ref` names it.
+
+    Validation time is linear in the nesting depth. There is no `oneOf` over the forms: each
+    form is described by keywords that apply to one JSON type only and ignore the others
+    (`minimum` for integers, `pattern` for strings, `properties` and `required` for objects,
+    `prefixItems` and `minItems` for arrays), and the operands' schema is chosen by `if`/`then` on
+    the operator. So validating an operator's array creates no failed alternative (Python's
+    `jsonschema` formats the whole failing instance into each error message, which made a
+    `oneOf` quadratic in the depth, and trying several recursive alternatives exponential), and
+    each operand is validated once."""
+    ref = lambda n: {"$ref": f"#/$defs/{n}"}
+    ops = ["add", "sub"] + unary
+    allof = [{"if": {"prefixItems": [{"enum": ["add", "sub"]}]},
+              "then": {"prefixItems": [True, ref(self_ref), ref(self_ref)], "minItems": 3}}]
+    if unary:
+        allof.append({"if": {"prefixItems": [{"enum": unary}]},
+                      "then": {"prefixItems": [True, ref(self_ref)], "maxItems": 2}})
+    return {
+        "description": description + " An integer, {\"label\": l}, {\"sym\": l, \"modifier\": m}, "
+            "\"before_current_instruction\" or \"after_current_instruction\", or [operator, operands...].",
+        "type": ["integer", "string", "object", "array"],
+        "minimum": -2**63, "maximum": 2**63 - 1,
+        # `(?![\\s\\S])`, not `$`: Python's `re` (jsonschema) lets `$` match before a final newline.
+        "pattern": "^(before_current_instruction|after_current_instruction)(?![\\s\\S])",
+        "properties": {"label": ref("name"), "sym": ref("name"), "modifier": {"enum": modifiers}},
+        "additionalProperties": False,
+        "if": {"required": ["label"]}, "then": {"maxProperties": 1},
+        "else": {"required": ["sym", "modifier"]},
+        "prefixItems": [{"enum": ops}], "minItems": 2, "maxItems": 3,
+        "allOf": allof}
+
+
 def generate(s):
-    """`s` (the parsed schema) with its AArch64 branch rebuilt, in place."""
+    """`s` (the parsed schema) with its AArch64 branch and x86-64's `const` rebuilt, in place."""
     d = s['$defs']
+    d['const'] = const_schema("A constant expression (Kraken's ConstExpr).",
+                              ["GOTPCREL", "PLT", "tpoff", "gottpoff", "tlsgd", "tlsld", "dtpoff"],
+                              "const", [])
     for k in [k for k in d if k.startswith('a64')]:
         del d[k]
     X = [f"x{i}" for i in range(31)]
@@ -42,22 +81,9 @@ def generate(s):
     A['a64Reg64Zr'] = {"description": "A 64-bit register or xzr.", "enum": X + ["xzr"]}
     A['a64Reg32Zr'] = {"description": "A 32-bit register or wzr.", "enum": W + ["wzr"]}
     A['a64Cond'] = {"description": "A condition (Kraken's CondCode).", "enum": ["eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"]}
-    A['a64Const'] = {"description": "A constant expression (Kraken's AArch64 ConstExpr).", "oneOf": [
-        I64,
-        {"type": "object", "properties": {"label": ref("name")}, "required": ["label"], "additionalProperties": False},
-        {"type": "object", "properties": {"sym": ref("name"), "modifier": {"enum": ["got", "gottprel", "tlsdesc", "tprel"]}},
-         "required": ["sym", "modifier"], "additionalProperties": False},
-        {"enum": ["before_current_instruction", "after_current_instruction"]},
-        # One array alternative, its operands' schemas chosen by the operator (`if`/`then` on the
-        # first element, which does not descend): each operand is validated once, so validation
-        # time is linear in the nesting depth.
-        {"type": "array", "minItems": 2, "maxItems": 3,
-         "prefixItems": [{"enum": ["add", "sub", "pg_hi21", "lo12", "hi12"]}],
-         "allOf": [
-             {"if": {"prefixItems": [{"enum": ["add", "sub"]}]},
-              "then": {"prefixItems": [True, ref("a64Const"), ref("a64Const")], "minItems": 3}},
-             {"if": {"prefixItems": [{"enum": ["pg_hi21", "lo12", "hi12"]}]},
-              "then": {"prefixItems": [True, ref("a64Const")], "maxItems": 2}}]}]}
+    A['a64Const'] = const_schema("A constant expression (Kraken's AArch64 ConstExpr).",
+                                 ["got", "gottprel", "tlsdesc", "tprel"], "a64Const",
+                                 ["pg_hi21", "lo12", "hi12"])
     A['a64ShiftReg'] = {"description": "A shifted register (Kraken's ShiftRegExpr), or a register name alone for lsl #0.", "oneOf": [
         ref("a64RegZr"),
         {"type": "object", "properties": {"reg": ref("a64RegZr"), "shift": {"enum": ["lsl", "lsr", "asr", "ror"]}, "amount": I64},

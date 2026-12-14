@@ -40,7 +40,7 @@
    passes or fails as its case says. The CLI does not run AArch64 programs yet: on every one,
    `--target=aarch64` exits 2 and writes nothing. (The Lean decoder's verdict on each, and its
    error message, are checked by `lake test`: `tests/A64JsonTests.lean`.)
-5. Deep nesting: constants nested 200 levels deep validate in under 2 s, for both targets
+5. Deep nesting: constants nested 2000 levels deep validate in under 5 s, for both targets
    (`deep_nesting`).
 6. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
    `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
@@ -484,10 +484,12 @@ def aarch64_fixtures(v, tmp):
 
 def deep_nesting(v):
     """Validation time is linear in the nesting depth of constant expressions: a program whose
-    constant nests 200 levels deep (unary and binary AArch64 operators, and x86-64's `add`)
-    validates in under 2 s. (A schema that tries every recursive alternative on each operand
-    takes time exponential in the depth.)"""
-    sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
+    constant nests 2000 levels deep (unary and binary AArch64 operators, and x86-64's `add`)
+    validates in under 5 s (about 1 s here). A schema that tries every recursive alternative on
+    each operand takes time exponential in the depth; one whose failed alternatives (`oneOf`)
+    format the rest of the expression in their error messages takes quadratic time (7 to 10 s
+    at this depth)."""
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
 
     def prog(target, instr):
         return {"format": "lean-verified-asm", "version": 2, "target": target,
@@ -499,17 +501,17 @@ def deep_nesting(v):
             e = f(e)
         return e
     for name, doc in [
-            ("aarch64 lo12", prog("aarch64", {"op": "B", "target": chain(200, lambda e: ["lo12", e])})),
-            ("aarch64 add", prog("aarch64", {"op": "B", "target": chain(200, lambda e: ["add", e, 1])})),
-            ("aarch64 mixed", prog("aarch64", {"op": "B", "target": chain(200, lambda e: ["sub", 4, ["hi12", e]])})),
-            ("x86_64 add", prog("x86_64", {"op": "jmp", "size": 64, "target": {"rel": chain(200, lambda e: ["add", e, 1])}}))]:
+            ("aarch64 lo12", prog("aarch64", {"op": "B", "target": chain(2000, lambda e: ["lo12", e])})),
+            ("aarch64 add", prog("aarch64", {"op": "B", "target": chain(2000, lambda e: ["add", e, 1])})),
+            ("aarch64 mixed", prog("aarch64", {"op": "B", "target": chain(1000, lambda e: ["sub", 4, ["hi12", e]])})),
+            ("x86_64 add", prog("x86_64", {"op": "jmp", "size": 64, "target": {"rel": chain(2000, lambda e: ["add", e, 1])}}))]:
         t0 = time.monotonic()
         ok = v.is_valid(doc)
         dt = time.monotonic() - t0
         if not ok:
             fail(f"deep nesting ({name}): the schema refuses it")
-        if dt >= 2:
-            fail(f"deep nesting ({name}): validation took {dt:.1f} s (limit 2 s)")
+        if dt >= 5:
+            fail(f"deep nesting ({name}): validation took {dt:.1f} s (limit 5 s)")
 
 
 def write_failures(tmp):

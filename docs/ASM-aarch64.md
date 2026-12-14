@@ -67,7 +67,7 @@ support them.
 | `AArch64Asm.Json.RoundTripAArch64` | `A64.decInstr_encInstr`, `A64.decConst_enc` |
 | `AArch64Asm.Json.Program` | the codec for an architecture with Kraken's AArch64 instructions and constants (`JsonFmt.codecOf A hI hC`, `"target": "aarch64"`), its lawfulness (`JsonFmt.lawfulCodecOf`) and the program round trip (`JsonFmt.decodeJson_encodeJson`) |
 | `schema/program.schema.json` | the `aarch64` branch: `"target": "aarch64"` selects `a64Section`, `a64Item`, `a64Instr` and `a64Const` |
-| `scripts/gen-a64-schema.py` | generates that branch (`--check`: exit 1 if the committed schema differs) |
+| `scripts/gen-a64-schema.py` | generates that branch and x86-64's `const` (`--check`: exit 1 if the committed schema differs) |
 | `tests/json/aarch64/` | fixtures (`valid/`, `invalid/`) and their expectations (`cases.json`) |
 
 **The codec's architecture.** The AArch64 `Arch` instance comes with step 15.2. Until then the
@@ -200,9 +200,11 @@ edit the table and rerun the script rather than the schema. `tests/json/run.py` 
 says what JSON Schema can of the same format: the op names
 and each one's fields, the register classes per position (fixed-width positions included), the
 enumerations and integer ranges. It checks a move-wide shift against `size` (32 and 48 only at 64), but not a
-register's width (the decoder does). Each constant-expression operator selects its operands'
-schema by `if`/`then` on the operator, so each operand is validated once and validation time is
-linear in the nesting depth (`tests/json/run.py` checks 200 levels in under 2 s). `tests/json/run.py` validates every AArch64 fixture against it (also in
+register's width (the decoder does). A constant expression's schema (`a64Const`, and x86-64's
+`const`, built the same way) has no `oneOf`: one schema per JSON type, with each operator
+selecting its operands' schema by `if`/`then`, so each operand is validated once and no failed
+alternative formats the rest of the expression into an error message. Validation time is then
+linear in the nesting depth (`tests/json/run.py` checks 2000 levels in under 5 s). `tests/json/run.py` validates every AArch64 fixture against it (also in
 `--no-native` mode, in the arm job) and the generated program `a64-all-instrs` (every
 constructor, from `json-gen`); it also checks that the CLI still refuses every AArch64 fixture
 (`--target=aarch64`, exit 2) until the backend comes (step 15.8). `lake test` runs the Lean

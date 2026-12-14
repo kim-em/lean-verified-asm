@@ -299,73 +299,84 @@
       ]
     },
     "const": {
-      "description": "A constant expression (Kraken's ConstExpr).",
-      "oneOf": [
-        {
-          "type": "integer",
-          "minimum": -9223372036854775808,
-          "maximum": 9223372036854775807
+      "description": "A constant expression (Kraken's ConstExpr). An integer, {\"label\": l}, {\"sym\": l, \"modifier\": m}, \"before_current_instruction\" or \"after_current_instruction\", or [operator, operands...].",
+      "type": [
+        "integer",
+        "string",
+        "object",
+        "array"
+      ],
+      "minimum": -9223372036854775808,
+      "maximum": 9223372036854775807,
+      "pattern": "^(before_current_instruction|after_current_instruction)(?![\\s\\S])",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/name"
         },
-        {
-          "type": "object",
-          "properties": {
-            "label": {
-              "$ref": "#/$defs/name"
-            }
-          },
-          "required": [
-            "label"
-          ],
-          "additionalProperties": false
+        "sym": {
+          "$ref": "#/$defs/name"
         },
-        {
-          "type": "object",
-          "properties": {
-            "sym": {
-              "$ref": "#/$defs/name"
-            },
-            "modifier": {
-              "enum": [
-                "GOTPCREL",
-                "PLT",
-                "tpoff",
-                "gottpoff",
-                "tlsgd",
-                "tlsld",
-                "dtpoff"
-              ]
-            }
-          },
-          "required": [
-            "sym",
-            "modifier"
-          ],
-          "additionalProperties": false
-        },
+        "modifier": {
+          "enum": [
+            "GOTPCREL",
+            "PLT",
+            "tpoff",
+            "gottpoff",
+            "tlsgd",
+            "tlsld",
+            "dtpoff"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "required": [
+          "label"
+        ]
+      },
+      "then": {
+        "maxProperties": 1
+      },
+      "else": {
+        "required": [
+          "sym",
+          "modifier"
+        ]
+      },
+      "prefixItems": [
         {
           "enum": [
-            "before_current_instruction",
-            "after_current_instruction"
+            "add",
+            "sub"
           ]
-        },
+        }
+      ],
+      "minItems": 2,
+      "maxItems": 3,
+      "allOf": [
         {
-          "type": "array",
-          "prefixItems": [
-            {
-              "enum": [
-                "add",
-                "sub"
-              ]
-            },
-            {
-              "$ref": "#/$defs/const"
-            },
-            {
-              "$ref": "#/$defs/const"
-            }
-          ],
-          "items": false,
-          "minItems": 3
+          "if": {
+            "prefixItems": [
+              {
+                "enum": [
+                  "add",
+                  "sub"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "prefixItems": [
+              true,
+              {
+                "$ref": "#/$defs/const"
+              },
+              {
+                "$ref": "#/$defs/const"
+              }
+            ],
+            "minItems": 3
+          }
         }
       ]
     },
@@ -9129,115 +9140,106 @@
       ]
     },
     "a64Const": {
-      "description": "A constant expression (Kraken's AArch64 ConstExpr).",
-      "oneOf": [
-        {
-          "type": "integer",
-          "minimum": -9223372036854775808,
-          "maximum": 9223372036854775807
+      "description": "A constant expression (Kraken's AArch64 ConstExpr). An integer, {\"label\": l}, {\"sym\": l, \"modifier\": m}, \"before_current_instruction\" or \"after_current_instruction\", or [operator, operands...].",
+      "type": [
+        "integer",
+        "string",
+        "object",
+        "array"
+      ],
+      "minimum": -9223372036854775808,
+      "maximum": 9223372036854775807,
+      "pattern": "^(before_current_instruction|after_current_instruction)(?![\\s\\S])",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/name"
         },
-        {
-          "type": "object",
-          "properties": {
-            "label": {
-              "$ref": "#/$defs/name"
-            }
-          },
-          "required": [
-            "label"
-          ],
-          "additionalProperties": false
+        "sym": {
+          "$ref": "#/$defs/name"
         },
-        {
-          "type": "object",
-          "properties": {
-            "sym": {
-              "$ref": "#/$defs/name"
-            },
-            "modifier": {
-              "enum": [
-                "got",
-                "gottprel",
-                "tlsdesc",
-                "tprel"
-              ]
-            }
-          },
-          "required": [
-            "sym",
-            "modifier"
-          ],
-          "additionalProperties": false
-        },
+        "modifier": {
+          "enum": [
+            "got",
+            "gottprel",
+            "tlsdesc",
+            "tprel"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "required": [
+          "label"
+        ]
+      },
+      "then": {
+        "maxProperties": 1
+      },
+      "else": {
+        "required": [
+          "sym",
+          "modifier"
+        ]
+      },
+      "prefixItems": [
         {
           "enum": [
-            "before_current_instruction",
-            "after_current_instruction"
+            "add",
+            "sub",
+            "pg_hi21",
+            "lo12",
+            "hi12"
           ]
+        }
+      ],
+      "minItems": 2,
+      "maxItems": 3,
+      "allOf": [
+        {
+          "if": {
+            "prefixItems": [
+              {
+                "enum": [
+                  "add",
+                  "sub"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "prefixItems": [
+              true,
+              {
+                "$ref": "#/$defs/a64Const"
+              },
+              {
+                "$ref": "#/$defs/a64Const"
+              }
+            ],
+            "minItems": 3
+          }
         },
         {
-          "type": "array",
-          "minItems": 2,
-          "maxItems": 3,
-          "prefixItems": [
-            {
-              "enum": [
-                "add",
-                "sub",
-                "pg_hi21",
-                "lo12",
-                "hi12"
-              ]
-            }
-          ],
-          "allOf": [
-            {
-              "if": {
-                "prefixItems": [
-                  {
-                    "enum": [
-                      "add",
-                      "sub"
-                    ]
-                  }
+          "if": {
+            "prefixItems": [
+              {
+                "enum": [
+                  "pg_hi21",
+                  "lo12",
+                  "hi12"
                 ]
-              },
-              "then": {
-                "prefixItems": [
-                  true,
-                  {
-                    "$ref": "#/$defs/a64Const"
-                  },
-                  {
-                    "$ref": "#/$defs/a64Const"
-                  }
-                ],
-                "minItems": 3
               }
-            },
-            {
-              "if": {
-                "prefixItems": [
-                  {
-                    "enum": [
-                      "pg_hi21",
-                      "lo12",
-                      "hi12"
-                    ]
-                  }
-                ]
-              },
-              "then": {
-                "prefixItems": [
-                  true,
-                  {
-                    "$ref": "#/$defs/a64Const"
-                  }
-                ],
-                "maxItems": 2
+            ]
+          },
+          "then": {
+            "prefixItems": [
+              true,
+              {
+                "$ref": "#/$defs/a64Const"
               }
-            }
-          ]
+            ],
+            "maxItems": 2
+          }
         }
       ]
     },
