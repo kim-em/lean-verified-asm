@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Alu
+module
+
+public import X86Asm.Decode.Inverse.Alu
 
 /-!
 # The inverse theorem: branches, the stack and the instructions without operands
@@ -10,6 +12,8 @@ import X86Asm.Decode.Inverse.Alu
 The `encodeBody` arms of the relative and indirect branches, `ret`, `leave`, `push`/`pop`,
 `cbw`/`cwd`, the string instructions, the fixed-opcode instructions, `nop` and `prefetch`.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

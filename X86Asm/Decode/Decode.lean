@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Encode.Lower
+module
+
+public import X86Asm.Encode.Lower
 
 /-!
 # Decoder
@@ -22,6 +24,8 @@ convention), so decoding doesn't depend on `pc` except through the bytes it read
 
 The core is `decodeList` on a list of bytes, which is what the round-trip theorems are about.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

@@ -2,8 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Link.Lowering
-import X86Asm.Const.LoadFloat
+module
+
+public import X86Asm.Link.Lowering
+public import X86Asm.Const.LoadFloat
 
 /-!
 # Chaining `Link.Runs` code with linked fragments
@@ -16,6 +18,12 @@ against `R` (the link model's `M.resolver`, say), a load through the GOT
 (`CodeModel.dataLoad` of a preemptible symbol, `Seq.gotLoad`) followed by a constant load from
 the pool (`Const.loadFloat`).
 -/
+
+@[expose] public section
+
+-- The `EquivBEq`/`LawfulBEq (BitVec 64)` instances in the statements (under `⋆`) as elaborated
+-- before this file was a `module` (issue #31), so that every statement is unchanged.
+attribute [local instance high] Std.LawfulBEqOrd.equivBEq Std.LawfulBEqOrd.lawfulBEq
 
 open VerifiedAsm
 namespace X86Asm.Link

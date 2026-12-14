@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Encode.Format
+module
+
+public import X86Asm.Encode.Format
 
 /-!
 # Resolving fixups
@@ -18,6 +20,8 @@ instruction to one with the same effect (as the psABI allows), which is not mode
 symbol is undefined or a value overflows its field. A layout pass will use it for
 local labels; tests use it to compare resolved bytes with resolved instructions.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Encode
 

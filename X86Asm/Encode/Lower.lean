@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Encode.Encode
+module
+
+public import X86Asm.Encode.Encode
 
 /-!
 # From Kraken instructions to normalised instructions, and `encode`
@@ -28,6 +30,8 @@ canonical normalised form:
 
 `encode bs i` is `lower` followed by `encodeNorm bs` and `Encoding.serialize`.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Encode
 

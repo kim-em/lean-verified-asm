@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Encode.Basic
+module
+
+public import X86Asm.Encode.Basic
 
 /-!
 # The instruction format
@@ -16,6 +18,8 @@ Legacy prefixes are emitted in one fixed order, the order GNU `as` uses: segment
 or `notrack`, `0x67`, `0x66`, `lock` (`0xF0`), then `0xF2`/`0xF3` (a `rep` prefix or an SSE mandatory
 prefix), immediately followed by REX (if any) and the opcode.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Encode
 

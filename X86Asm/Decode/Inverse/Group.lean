@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Alu
+module
+
+public import X86Asm.Decode.Inverse.Alu
 
 /-!
 # The inverse theorem: the ModRM operation groups
@@ -10,6 +12,8 @@ import X86Asm.Decode.Inverse.Alu
 `cmpxchg`, `cmpxchg16b`, group 3 (`unary`), `inc`/`dec`, `imul`, shifts, `shld`/`shrd`, bit
 tests, bit scans, `bswap`, `cmov` and `set`.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Kraken
+module
+
+public import X86Asm.Kraken
 
 /-!
 # Encoder basics
@@ -25,6 +27,8 @@ that a single ELF relocation can express:
 Anything else (label differences, multiples of labels, positions without a label, a modifier
 anchored the other way) is rejected with `EncodeError.unsupportedExpr`.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Encode
 
@@ -57,7 +61,8 @@ structure Lin where
   after : Int := 0
   deriving Repr
 
-private def addSym (s : SymRef) (c : Int) : List (SymRef × Int) → List (SymRef × Int)
+/-- Add `c` to the coefficient of `s` in a linear form's symbol list. -/
+def addSym (s : SymRef) (c : Int) : List (SymRef × Int) → List (SymRef × Int)
   | [] => [(s, c)]
   | (s', c') :: rest => if s = s' then (s, c + c') :: rest else (s', c') :: addSym s c rest
 

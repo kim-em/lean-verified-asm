@@ -2,8 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Feature
-import VerifiedAsm.Cli
+module
+
+public import X86Asm.Feature
+public import VerifiedAsm.Cli
 
 /-!
 # Command-line options
@@ -25,6 +27,8 @@ options as x86-64's (`Options`: the features as `Feature`s, `--cet` as `Options.
 out). Both are total and pure, so they are tested directly (see `tests/`). The driver's x86-64
 backend (`X86Asm.backend`) turns the options into a `Target`.
 -/
+
+@[expose] public section
 open VerifiedAsm
 
 namespace X86Asm.Cli
@@ -66,7 +70,8 @@ def parse (args : List String) : Except String Options := do
   | .run o => return .ofCore o
   | .reserved t => throw s!"not yet supported: --target={t}"
 
-private def parseFeatures (s : String) : Except String (List Feature) :=
+/-- The features of `--features=`, comma-separated. -/
+def parseFeatures (s : String) : Except String (List Feature) :=
   (s.splitOn ",").filter (· ≠ "") |>.mapM fun f =>
     match Feature.parse? f with
     | some x => .ok x
@@ -84,7 +89,8 @@ structure InlineOptions where
   check : Bool := false
   deriving Repr, Inhabited
 
-private def goInline : List String → Option String → InlineOptions →
+/-- `parseInline`'s loop over the arguments, with the template found so far. -/
+def goInline : List String → Option String → InlineOptions →
     Except String InlineOptions
   | [], some t, o => .ok { o with template := t }
   | [], none, _ => .error "inline-asm: no template"

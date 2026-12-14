@@ -2,10 +2,13 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import VerifiedAsm.Driver
-import X86Asm.Cli
-import X86Asm.Interface
-import X86Asm.InlineAsm
+module
+
+public import VerifiedAsm.Driver
+public import X86Asm.Cli
+public import X86Asm.Interface
+public import X86Asm.InlineAsm
+public import Lean.Data.Json.FromToJson.Basic
 
 /-!
 # The x86-64 backend of `lean-verified-asm`
@@ -37,6 +40,8 @@ Exit codes are the driver's: 3 when the program does not decode, 4 when `check` 
 (every error is printed, then the count; under `--stack-protector` this includes every `ret`
 without a canary check) or the object writer fails on a checked program (not expected).
 -/
+
+@[expose] public section
 
 open VerifiedAsm VerifiedAsm.Driver X86Asm.Cli
 

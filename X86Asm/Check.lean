@@ -2,8 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Feature
-import X86Asm.Encode.Lower
+module
+
+public import X86Asm.Feature
+public import X86Asm.Encode.Lower
 
 /-!
 # The instruction checker
@@ -21,6 +23,8 @@ Rejections fall into three classes, which the tests keep apart:
   GNU `as` rejects these too.
 * `featureDisabled`: encodable, but needs a CPU feature that is not enabled.
 -/
+
+@[expose] public section
 
 namespace X86Asm
 

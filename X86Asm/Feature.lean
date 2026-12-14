@@ -2,6 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
+module
 
 /-!
 # CPU features
@@ -10,6 +11,8 @@ The optional CPU features that gate instruction forms. Everything else the libra
 the x86-64 baseline (which includes SSE and SSE2). The command line (`--features=`) and the
 checker (`X86Asm.Check`) share this type.
 -/
+
+@[expose] public section
 
 namespace X86Asm
 

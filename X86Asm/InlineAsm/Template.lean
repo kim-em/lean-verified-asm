@@ -2,10 +2,12 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Check
-import X86Asm.Program.X86
-import X86Asm.Att.Parse
-import X86Asm.InlineAsm.Clobbers
+module
+
+public import X86Asm.Check
+public import X86Asm.Program.X86
+public import X86Asm.Att.Parse
+public import X86Asm.InlineAsm.Clobbers
 
 /-!
 # GNU extended inline-asm templates
@@ -50,6 +52,8 @@ its refusals keep their kinds and positions (`refusalOf`).
 The instruction must then have no `X86.instrIssues` (the printer renders it faithfully), pass
 `checkInstr` (encodable, its CPU features enabled), and print and parse back to itself.
 -/
+
+@[expose] public section
 
 namespace X86Asm.InlineAsm
 

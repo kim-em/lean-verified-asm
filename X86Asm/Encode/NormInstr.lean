@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Encode.Basic
+module
+
+public import X86Asm.Encode.Basic
 
 /-!
 # Normalised instructions
@@ -30,6 +32,8 @@ Canonical conventions (both directions follow them):
   32-bit range; a branch target is kept as its displacement
   from the end of the instruction (Kraken's `.rel` convention).
 -/
+
+@[expose] public section
 
 namespace X86Asm.Encode
 
