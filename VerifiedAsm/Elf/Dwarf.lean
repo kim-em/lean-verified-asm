@@ -5,7 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import VerifiedAsm.Elf.Format
-public import VerifiedAsm.Program.Basic
+public import VerifiedAsm.Program.Cfi
 
 /-!
 # Unwind and line information
@@ -27,12 +27,15 @@ alignment factors and initial instructions its assembler chooses; for x86-64,
   procedure; for x86-64 `DW_CFA_def_cfa %rsp, 8` and `DW_CFA_offset %rip, cfa-8`, the state
   just after a `call`), then any directives moved from a procedure's start, as `as` does:
   `chooseCie`), and one FDE per `.cfi_startproc`/`.cfi_endproc` pair, in program order, each
-  after the CIE it uses if that is new. Each FDE's instructions are the directives in order,
-  each preceded by the smallest `DW_CFA_advance_loc*` from the previous one's address
-  (`cfaOps`, factored by the code alignment). Each CIE and FDE is padded with `DW_CFA_nop` to a
-  multiple of 4 bytes, the last FDE to the end of an 8-byte unit (as `as` does). A FDE's
-  initial location is a 32-bit PC-relative relocation (`R_X86_64_PC32`, `R_AARCH64_PREL32`)
-  against its section.
+  after the CIE it uses if that is new. The relative directives (`.cfi_adjust_cfa_offset`,
+  `.cfi_rel_offset`) are first resolved to the absolute ones `as` writes for them
+  (`Fde.resolve`, `VerifiedAsm.Cfi`), from the CFA offset the convention's initial
+  instructions set (`CfiConvention.initialCfaOffset`), before the CIE is chosen and before
+  `fdeIssue` checks them. Each FDE's instructions are the directives in order, each preceded
+  by the smallest `DW_CFA_advance_loc*` from the previous one's address (`cfaOps`, factored by
+  the code alignment). Each CIE and FDE is padded with `DW_CFA_nop` to a multiple of 4 bytes,
+  the last FDE to the end of an 8-byte unit (as `as` does). A FDE's initial location is a
+  32-bit PC-relative relocation (`R_X86_64_PC32`, `R_AARCH64_PREL32`) against its section.
 * **`.debug_line`** (version 3, minimum instruction length 1): the directory and file tables
   from `Program.files` (a name is split at its last `/` into a directory and a file name,
   unless that `/` is its first character: `splitPath`), and one sequence per code section with
@@ -93,11 +96,26 @@ structure CfiConvention where
   pcrel32 : Nat
   deriving Inhabited
 
-/-- The `DW_CFA_*` encoding of a CFI directive (`startproc`/`endproc` delimit FDEs and have
-none). Offsets are factored by the convention's data alignment factor; a factored register
-offset or CFA offset that is negative takes the `_sf` form. -/
-def cfaOp (cc : CfiConvention) : CfiDirective → List UInt8
-  | .startproc | .endproc => []
+/-- The CFA state the convention's initial instructions leave (`Cfi.step` from CFA offset 0;
+they begin with a `DW_CFA_def_cfa`, which sets it). -/
+def CfiConvention.initialState (cc : CfiConvention) : Cfi.State :=
+  cc.initial.foldl Cfi.step { cfa := 0 }
+
+/-- The CFA offset at a procedure's start, which the convention's initial instructions set (8 on
+x86-64, `DW_CFA_def_cfa %rsp, 8`; 0 on AArch64, `DW_CFA_def_cfa sp, 0`), from which the
+relative directives are resolved. The object writer requires it to be the architecture's
+`Arch.cfiInitialCfaOffset`, the offset the checker resolves them from (`writeObject`). -/
+def CfiConvention.initialCfaOffset (cc : CfiConvention) : Int := cc.initialState.cfa
+
+/-- The `DW_CFA_*` encoding of a CFI directive when the current CFA offset is `cfa`
+(`startproc`/`endproc` delimit FDEs and have none). A relative directive is encoded as the
+absolute one it resolves to (`Cfi.resolve`), so none is dropped. Offsets are factored by the
+convention's data alignment factor; a factored register offset or CFA offset that is negative
+takes the `_sf` form. -/
+def cfaOp (cc : CfiConvention) (cfa : Int) (d : CfiDirective) : List UInt8 :=
+  match Cfi.resolve cfa d with
+  -- A resolved directive is absolute (`Cfi.resolve_isRelative`): no relative form here.
+  | .startproc | .endproc | .adjustCfaOffset _ | .relOffset .. => []
   | .defCfa r o =>
     if o ≥ 0 then 0x0c :: uleb r ++ uleb o.toNat else 0x12 :: uleb r ++ sleb (o / cc.dataAlign)
   | .defCfaRegister r => 0x0d :: uleb r
@@ -120,10 +138,14 @@ def advanceLoc (d : Nat) : List UInt8 :=
   else 0x04 :: le 4 d
 
 /-- The instructions of a FDE starting at `start`, for directives at the given offsets (in
-increasing order, each a multiple of the code alignment factor from `start`). -/
-def cfaOps (cc : CfiConvention) (start : Nat) (ops : List (Nat × CfiDirective)) : List UInt8 :=
-  (ops.foldl (init := (start, ([] : List UInt8))) fun (loc, out) (off, d) =>
-    (max loc off, out ++ advanceLoc ((off - loc) / cc.codeAlign) ++ cfaOp cc d)).2
+increasing order, each a multiple of the code alignment factor from `start`), with the CFA
+state `s` at its start (after its CIE's initial instructions): the relative directives are
+resolved from it (`cfaOp`, tracking the state with `Cfi.step`). -/
+def cfaOps (cc : CfiConvention) (start : Nat) (s : Cfi.State) (ops : List (Nat × CfiDirective)) :
+    List UInt8 :=
+  (ops.foldl (init := (start, s, (#[] : Array UInt8))) fun (loc, s, out) (off, d) =>
+    (max loc off, Cfi.step s d,
+      out ++ (advanceLoc ((off - loc) / cc.codeAlign)).toArray ++ (cfaOp cc s.cfa d).toArray)).2.2.toList
 
 /-- One procedure's CFI: its section, its start and end offsets, and its directives with their
 offsets (`startproc`/`endproc` excluded). -/
@@ -138,6 +160,12 @@ structure Fde where
   beforeAlign : Option Nat := none
   deriving Inhabited
 
+/-- A procedure with its relative directives resolved to the absolute ones `as` writes
+(`Cfi.resolveOps`, from the convention's initial CFA offset). The positions, and so
+`beforeAlign`, are kept. -/
+def Fde.resolve (cc : CfiConvention) (f : Fde) : Fde :=
+  { f with ops := Cfi.resolveOps cc.initialCfaOffset f.ops }
+
 /-- The offset of a directive that `cfaOp` factors by the data alignment factor: a register's
 save offset, and a negative CFA offset. -/
 def factoredOffset : CfiDirective → Option Int
@@ -150,14 +178,15 @@ a procedure ending before it starts, or whose size does not fit the FDE's 4-byte
 (the CIE's `DW_EH_PE_sdata4` makes it a signed 4-byte value: below `2 ^ 31`); a directive before the procedure's start, before
 the directive preceding it or after the procedure's end; a directive whose distance from the
 start is not a multiple of the code alignment factor; or a factored offset
-(`factoredOffset`) that is not a multiple of the data alignment factor. `cfaOps` would
+(`factoredOffset`) that is not a multiple of the data alignment factor, a relative directive
+checked as the absolute one it resolves to (`Fde.resolve`). `cfaOps` would
 otherwise round them, and the unwind rules would silently differ from the directives. The
 convention's initial instructions are checked too. -/
 def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
   let badData (d : CfiDirective) : Bool := match factoredOffset d with
     | some o => o % cc.dataAlign != 0
     | none => false
-  if let some d := cc.initial.find? badData then
+  if let some d := (Cfi.resolveFrom { cfa := 0 } cc.initial).find? badData then
     some s!"the CIE's initial instruction {repr d} has an offset that is not a multiple of the data alignment factor {cc.dataAlign}"
   else if f.stop < f.start then
     some s!"{f.sec}+{f.start}: a procedure ending before it starts (at {f.stop})"
@@ -176,7 +205,8 @@ def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
       else if badData d then
         some s!"{f.sec}+{off}: the CFI directive {repr d} has an offset that is not a multiple of the data alignment factor {cc.dataAlign}"
       else go off rest
-  go f.start f.ops
+  -- The directives as `as` writes them, the relative ones resolved (`Fde.resolve`).
+  go f.start (f.resolve cc).ops
 
 /-- Whether `as` may move a directive at a procedure's start into its CIE's initial
 instructions: every directive but `remember_state`/`restore_state`. -/
@@ -184,8 +214,14 @@ def foldable : CfiDirective → Bool
   | .rememberState | .restoreState | .startproc | .endproc => false
   | _ => true
 
+/-- The CFA state after a CIE's initial instructions: the convention's
+(`CfiConvention.initialState`), then `extra`. -/
+def cieState (cc : CfiConvention) (extra : List CfiDirective) : Cfi.State :=
+  extra.foldl Cfi.step cc.initialState
+
 /-- A CIE with the convention's initial instructions followed by `extra` (see the module
-documentation), padded to 4 bytes. -/
+documentation), padded to 4 bytes. Relative directives are resolved from the state the
+instructions before them leave (`extra`'s from the convention's initial state). -/
 def cie (cc : CfiConvention) (extra : List CfiDirective := []) : ByteArray :=
   let body : List UInt8 :=
     le 4 0 ++                     -- CIE id
@@ -195,8 +231,8 @@ def cie (cc : CfiConvention) (extra : List CfiDirective := []) : ByteArray :=
     sleb cc.dataAlign ++          -- data alignment factor
     [cc.raColumn.toUInt8] ++      -- return address register (a byte in version 1)
     uleb 1 ++ [0x1b] ++           -- augmentation data: FDE pointer encoding pcrel|sdata4
-    cc.initial.flatMap (cfaOp cc) ++
-    extra.flatMap (cfaOp cc)
+    ((cc.initial ++ extra).foldl (init := (({ cfa := 0 } : Cfi.State), (#[] : Array UInt8)))
+      fun (s, out) d => (Cfi.step s d, out ++ (cfaOp cc s.cfa d).toArray)).2.toList
   let len := alignUp (body.length + 4) 4 - 4
   (ByteArray.empty.pushLe 4 len).pushList (body ++ List.replicate (len - body.length) 0)
 
@@ -223,12 +259,16 @@ def ehFrameUnchecked (cc : CfiConvention) (fdes : List Fde) : Option DebugSectio
   -- The CIEs written so far, most recent first: offset and extra initial instructions.
   let init := (ByteArray.empty, (#[] : Array Reloc), ([] : List (Nat × List CfiDirective)))
   let (data, relocs, _) := fdes.zipIdx.foldl (init := init) fun (out, rs, cies) (f, i) =>
+    -- `as` resolves the relative directives before it chooses the CIE (it compares the absolute
+    -- forms).
+    let f := f.resolve cc
     let ((known, extra), ops) := chooseCie cies f
     let (out, cieAt, cies) := match known with
       | some at_ => (out, at_, cies)
       | none => (out ++ cie cc extra, out.size, (out.size, extra) :: cies)
     let at_ := out.size
-    let insns := [0] ++ cfaOps cc f.start ops     -- augmentation data length 0, then the program
+    -- Augmentation data length 0, then the program (from the state the CIE leaves).
+    let insns := [0] ++ cfaOps cc f.start (cieState cc extra) ops
     let bodyLen := 4 + 4 + 4 + insns.length    -- CIE pointer, initial location, range
     -- Padded to 4 bytes, the last to the section's alignment, 8.
     let len := if i == last then alignUp (at_ + bodyLen + 4) 8 - at_ - 4

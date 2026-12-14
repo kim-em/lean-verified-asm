@@ -165,6 +165,15 @@ jobs:
           tests/data-oracle.sh quick
           tests/elf/run.sh quick
 
+      - name: Comments change nothing (quick)
+        # The JSON corpus and every golden-corpus generator (small counts; scripts/golden.sh,
+        # so not the calls harness) with a comment before
+        # every item and at the end of every section entry: the same verdict and errors for
+        # every code model with and without --cet and --stack-protector, the same source
+        # (comment lines aside) and direct objects, plain and with --peephole, and the same
+        # `as` objects (tests/CommentProbe.lean).
+        run: tests/comment-probe.sh quick
+
       - name: Audit theorem dependencies
         run: scripts/audit-all.sh
 

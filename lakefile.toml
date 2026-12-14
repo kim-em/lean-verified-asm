@@ -59,7 +59,7 @@ globs = ["AuditFixture.Good"]
 [[require]]
 name = "Kraken"
 git = "https://github.com/kim-em/kraken.git"
-rev = "46dc5a28c60e9c4aac5813993d90a1f2a57d3f7d"
+rev = "e250fa0bb611d8fff43ae586bcbfd619d4a4df20"
 
 [[lean_lib]]
 name = "ModuleUse"
@@ -213,4 +213,15 @@ srcDir = "tests"
 [[lean_exe]]
 name = "disp-sweep"
 root = "DispSweep"
+srcDir = "tests"
+
+# Comments change nothing (tests/comment-probe.sh): the probe, used by the harness generators
+# under LXA_COMMENT_PROBE, and its driver for the JSON corpus.
+[[lean_lib]]
+name = "CommentProbe"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "comment-probe"
+root = "CommentProbeMain"
 srcDir = "tests"

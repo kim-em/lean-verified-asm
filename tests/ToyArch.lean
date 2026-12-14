@@ -11,7 +11,8 @@ The program layer (`VerifiedAsm.Program`, its printer and its structural checker
 over an `Arch`. This test instantiates it with an architecture whose instructions are strings
 and whose constants are labels, importing only `VerifiedAsm`: it checks that the core builds,
 prints and checks programs without any x86-64 code, and runs the core's landing-pad check
-(with `"pad"` as the landing pad) and symbol predicates over it.
+(with `"pad"` as the landing pad) and symbol predicates over it, and the comment item and the
+relative CFI directives with the toy's comment prefix and CFA conventions.
 
 It also writes an ELF object for another machine through the core's generic object writer
 (`VerifiedAsm.Elf.writeObject`): `toyObject`, a function for AArch64 (`EM_AARCH64`, its
@@ -49,7 +50,11 @@ def toy : Arch where
   printInstr i := i
   printWord n l := s!".{n}byte {l}"
   printCodeAlign k := [s!".p2align {k}"]
+  -- AArch64's: saved registers 8-byte aligned (the CIE's data alignment factor, `-8`), and the
+  -- CFA `sp + 0` on entry (`DW_CFA_def_cfa sp, 0`), as in `aarch64Elf` below.
   cfiOffsetAlign := 8
+  cfiInitialCfaOffset := 0
+  commentPrefix := "//"
   cetNote _ := ["# no property note"]
 
 /-- A function `f` calling `g`, and a data word holding `f`'s address. -/
@@ -97,6 +102,27 @@ def pads : Program toy :=
 #guard pads.checkLandingPadsWith isPad [".Lb", ".Lc", ".Lx", ".Lb"] ==
   [⟨.item 0 4, .missingLandingPad ".Lb"⟩, ⟨.item 1 0, .missingLandingPad ".Lc"⟩,
    ⟨.section 0, .missingLandingPad ".Lx"⟩]
+
+-- A comment is transparent to the landing-pad check, and prints with the toy's prefix `//`.
+def commented : Program toy :=
+  { symbols := [],
+    sections := [{ name := .text, items := [.label ".La", .comment "entry", .instr "pad",
+                                            .comment "two\nlines"] }] }
+
+#guard commented.isLandingPadWith isPad ".La"
+#guard commented.check.map (·.kind) == [.badComment "two\nlines"]
+#guard (commented.print.splitOn "\n").contains "\t// entry"
+
+-- The relative CFI directives are checked from the toy's initial CFA offset, 0, and its CFI
+-- alignment, 8: `rel_offset r, -8` is `offset r, -8`, then `-12` after `adjust 4`.
+def relCfi (d : Int) : Program toy :=
+  { symbols := [],
+    sections := [{ name := .text, items := [.cfi .startproc, .cfi (.relOffset 1 (-8)),
+                                            .cfi (.adjustCfaOffset d), .cfi (.relOffset 1 (-8)),
+                                            .cfi .endproc] }] }
+
+#guard (relCfi 8).check == []
+#guard (relCfi 4).check.map (·.kind) == [.badCfiOffset (-12)]
 
 -- What the code-model checker knows of `g` (undefined, global) and `f` (defined) in `good`.
 #guard good.symInfo .pie .text "g" ==
@@ -289,6 +315,21 @@ def withNoteTarget (s : String) : Assembly :=
 #guard refuses (withNoteTarget ".strtab") "not one a relocation may target"
 #guard refuses (withNoteTarget ".rela.text") "not one a relocation may target"
 #guard refuses (withNoteTarget ".nowhere") "not one a relocation may target"
+
+-- Relative directives are resolved from the CIE's CFA offset, `sp + 0`, before anything else:
+-- `adjust_cfa_offset 16` and `rel_offset x29, 0`/`x30, 8` are the prologue's
+-- `def_cfa_offset 16` and `offset x29, -16`/`x30, -8`, so the section is the same; the checks
+-- see the resolved offsets (`rel_offset x30, 4` is `offset x30, -12`); and a convention whose
+-- CIE sets another CFA offset than the toy's `cfiInitialCfaOffset` is refused.
+#guard (ehFrame aarch64Elf.cfi (withOps [(4, .adjustCfaOffset 16), (4, .relOffset 29 0),
+    (4, .relOffset 30 8), (16, .restore 30), (16, .restore 29), (16, .adjustCfaOffset (-16))]).fdes.toList
+    |>.toOption |>.join).map (·.data) ==
+  (ehFrame aarch64Elf.cfi callGLayout.fdes.toList |>.toOption |>.join).map (·.data)
+#guard refuses (withOps [(4, .adjustCfaOffset 16), (4, .relOffset 30 4)]) "data alignment factor"
+#guard match writeObject { aarch64Elf with cfi := { aarch64Elf.cfi with initial := [.defCfa 31 16] } }
+    callG toyObject.refOf' callGLayout with
+  | .error e => (e.splitOn "initial CFA offset 16").length > 1
+  | .ok _ => false
 
 -- Positive CFA offsets are not factored, and any is accepted.
 #guard (writeObject aarch64Elf callG toyObject.refOf' (withOps [(4, .defCfaOffset 12)])).toOption.isSome

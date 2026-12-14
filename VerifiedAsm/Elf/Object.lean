@@ -38,7 +38,10 @@ object:
   the others, in relocation order), and the GOT symbol when the program needs it. An
   undefined weak symbol nothing refers to is left out, as `as` does. A local common symbol is
   allocated at the end of `.bss` by `allocCommons`, in symbol-table order, at its alignment.
-* **Call frame information**: refused (an error) where the convention's code or data alignment
+* **Call frame information**: the relative directives resolved from the CFA offset the CIE's
+  initial instructions set (`CfiConvention.initialCfaOffset`), which must be the
+  architecture's `Arch.cfiInitialCfaOffset` (the checker's; an error otherwise); refused (an
+  error) where the convention's code or data alignment
   factor does not divide a directive's location or factored offset, or a procedure's size does
   not fit its FDE (`fdeIssue`).
 * **Line information**: one sequence per section with rows, in the order of the sections' first
@@ -145,6 +148,10 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
     if rows.isEmpty then none
     else some { sec := secName si, size := sizes[si]!, rows := rows.toList }
   let debug := lineSections m.debugRelocs p.files lay.compDir seqs
+  -- The writer resolves the relative CFI directives from the CFA offset the CIE sets, which
+  -- must be the one the checker resolves them from.
+  unless m.cfi.initialCfaOffset == A.cfiInitialCfaOffset do
+    throw s!"the CIE's initial CFA offset {m.cfi.initialCfaOffset} is not the architecture's ({A.cfiInitialCfaOffset})"
   -- CFI the convention's factors cannot encode exactly is refused, not rounded.
   let eh ← ehFrame m.cfi lay.fdes.toList
   let extra : List DebugSection := debug ++ eh.toList

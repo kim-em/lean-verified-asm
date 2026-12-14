@@ -87,6 +87,11 @@ jobs:
       - name: Displacement and moffs sweep
         run: tests/elf/dispsweep.sh
 
+      - name: Comments change nothing (wide)
+        # tests/comment-probe.sh at the golden corpus's generator counts, plain and under
+        # LXA_PEEPHOLE=1.
+        run: tests/comment-probe.sh wide
+
       - name: Audit
         # The same audit as CI's (every library, executable and test module, the core
         # `VerifiedAsm` included), from the one list in scripts/audit-all.sh.

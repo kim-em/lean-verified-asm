@@ -451,7 +451,7 @@ The shadow-stack scan follows no indirect jump. The protector scan follows exact
 `Jump.tableChecked`'s dispatch, instruction for instruction: the bounds check `cmpq $n, %idx; jae dflt`, then `jmp *T(,%idx,8)` (absolute form)
 or `leaq T(%rip), %tmp; movslq (%tmp,%idx,4), %idx; leaq (%tmp,%idx), %idx; jmp *%idx`
 (relative form), consecutive, with `n` entries of the matching form right after the label `T`
-in `.rodata`, and `T` defined once in the program. The bounds check makes the `n` entries the
+in `.rodata` (comments, which add no bytes, may come between them), and `T` defined once in the program. The bounds check makes the `n` entries the
 only ones read, and `.rodata` is not writable, so the cases are exactly the targets. -/
 
 /-- `cmpq $n, %idx`. -/
@@ -528,7 +528,8 @@ def tableEntry (abs : Bool) (k : Nat) : Item → Option Kraken.Label
   | _ => none
 
 /-- The tables: for each label defined exactly once in the program, in `.rodata`, the entries
-of each form right after it (possibly none). One pass over the program. -/
+of each form right after it (possibly none; comments in between are skipped). One pass over
+the program. -/
 def tableIndex (p : Program) : Std.HashMap Kraken.Label (List Kraken.Label × List Kraken.Label) :=
   let count : Std.HashMap Kraken.Label Nat := p.sections.foldl (init := {}) fun m s =>
     s.items.foldl (init := m) fun m it => match it with
@@ -545,11 +546,30 @@ def tableIndex (p : Program) : Std.HashMap Kraken.Label (List Kraken.Label × Li
       | _ :: rest => go m rest
     go m s.items
 where
+  /-- The entries of one form from entry `k` on; comments between them are skipped (they add no
+  bytes, so the next entry is still at `T + 4k` or `T + 8k`). -/
   run (abs : Bool) (k : Nat) : List Item → List Kraken.Label
+    | .comment _ :: rest => run abs k rest
     | it :: rest => match tableEntry abs k it with
       | some c => c :: run abs (k + 1) rest
       | none => []
     | [] => []
+
+/-- **Comments do not change a table's entries**: reading them with every comment removed gives
+the same cases. -/
+theorem tableIndex.run_filter_not_isComment (abs : Bool) (k : Nat) (items : List Item) :
+    tableIndex.run abs k (items.filter (!·.isComment)) = tableIndex.run abs k items := by
+  induction items generalizing k with
+  | nil => rfl
+  | cons it rest ih =>
+    cases it with
+    | comment t =>
+      rw [List.filter_cons_of_neg (by simp [Item.isComment]), ih]
+      simp only [tableIndex.run]
+    | _ =>
+      rw [List.filter_cons_of_pos (by simp [Item.isComment])]
+      simp only [tableIndex.run]
+      split <;> simp [ih]
 
 /-! ## Calls -/
 
@@ -953,10 +973,12 @@ def guardStore (sc : Scan) (st : St) (i : Instr) : Option Loc :=
   | _, _ => none
 
 /-- The TLS general-dynamic padding bytes (`X86.tlsSequenceAt`), the only bytes the scan
-accepts in executed code. -/
+accepts in executed code. The `leaq` is the next (prefix) or previous (infix) item that is not a
+comment. -/
 def tlsPadding (items : Array Item) (ii : Nat) (b : ByteArray) : Bool :=
-  (b == Emit.gdPrefix && X86.tlsSequenceAt items (ii + 1) .tlsgd) ||
-  (b == Emit.gdInfix && ii ≥ 1 && X86.tlsSequenceAt items (ii - 1) .tlsgd)
+  (b == Emit.gdPrefix &&
+    (X86.nextNonComment items (ii + 1)).any (X86.tlsSequenceAt items · .tlsgd)) ||
+  (b == Emit.gdInfix && (X86.prevNonComment items ii).any (X86.tlsSequenceAt items · .tlsgd))
 
 /-- One pass over a code section (`items`, its entries concatenated), with `labelIn`, the joined
 states of the jumps to each label found by the previous pass. -/
@@ -1067,14 +1089,24 @@ where
     | .zero n =>
       if n == 0 then sc
       else if !sc.live then forget sc else reached sc "executes zero bytes"
+    -- A comment is only text: the scan goes on as if it were not there.
+    | .comment _ => sc
     | _ => { sc with recent := [] }
+
+/-- Where `sectionScan` reports a non-convergence: the first item of the section that is not a
+comment (so that inserting comments changes nothing, `tests/CommentProbe.lean`), else its first
+item. -/
+def firstPos (items : Array (Pos × Item)) : Pos :=
+  match items.find? (!·.2.isComment) <|> items[0]? with
+  | some (pos, _) => pos
+  | none => .item 0 0
 
 /-- The final pass over one code section: passes until the jumps' states are stable, or an
 issue if they do not stabilise within the fuel. -/
 def sectionScan (cx : Ctx) (items : Array (Pos × Item)) : Scan :=
   let defs := itemDefs items
   let fails := failLabels cx.localFail items
-  let first := match items[0]? with | some (pos, _) => pos | none => .item 0 0
+  let first := firstPos items
   go defs fails first (8 * defs.size + 8) {}
 where
   go (defs fails : Std.HashSet Kraken.Label) (first : Pos) :

@@ -85,6 +85,20 @@ def asEhFrame : List UInt8 := unhex <|
 #guard (ehFrame cfi fdes |>.toOption |>.join).map (·.data.toList) == some asEhFrame
 #guard ((ehFrame cfi fdes |>.toOption |>.join).map fun s => s.relocs.toList.map (·.offset)) == some [0x24, 0x50, 0x68, 0x98]
 
+/-- The same procedures with relative directives (`adjust_cfa_offset`, `rel_offset`): `as` writes
+the same section, since it resolves them, from the CIE's CFA offset 8 and through
+`remember_state`/`restore_state`, before it chooses the CIEs. -/
+def fdesRel : List Fde := [
+  { sec := ".text", start := 0, stop := 1, ops := [(0, .adjustCfaOffset 8), (0, .relOffset 6 0)] },
+  { sec := ".text", start := 1, stop := 3,
+    ops := [(1, .adjustCfaOffset 8), (2, .rememberState), (2, .adjustCfaOffset (-8)),
+            (3, .restoreState)] },
+  { sec := ".text", start := 3, stop := 4,
+    ops := [(3, .adjustCfaOffset 8), (3, .relOffset 6 0), (3, .relOffset 3 (-8))] },
+  { sec := ".text", start := 4, stop := 5, ops := [(4, .rememberState)] } ]
+
+#guard (ehFrame cfi fdesRel |>.toOption |>.join).map (·.data.toList) == some asEhFrame
+
 /-! ## Line program steps -/
 
 -- From line 100 at address 0 to line `100 + dl` at `da`, as `as` 2.41 encodes them.

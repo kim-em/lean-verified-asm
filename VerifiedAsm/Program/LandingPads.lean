@@ -30,7 +30,7 @@ is not defined in an allocated code section of `p` (input section flags `exec` a
 conservative policy, not a guarantee about the final mapping; a non-allocated section is
 normally in no load segment, though a linker script could collect it into an executable
 output section) with an instruction satisfying `isPad` as the next item that occupies bytes:
-only labels, CFI, `.loc`, empty data and `.p2align 0` may come between (any other alignment
+only labels, CFI, `.loc`, comments, empty data and `.p2align 0` may come between (any other alignment
 could pad with no-ops before the landing pad). The landing pad must be in the same `Section`
 entry as the label. The error's position is the label's, or section 0 for a label that is not
 defined.
@@ -47,14 +47,20 @@ namespace VerifiedAsm
 
 variable {A : Arch}
 
-/-- The item occupies no bytes: a label, CFI, `.loc`, empty data or zero fill, `.p2align 0`. -/
+/-- The item occupies no bytes: a label, CFI, `.loc`, a comment, empty data or zero fill,
+`.p2align 0`. -/
 def Item.zeroSize : Item A → Bool
-  | .kraken (.label _) | .cfi _ | .loc .. => true
+  | .kraken (.label _) | .cfi _ | .loc .. | .comment _ => true
   | .kraken (.byteArray b) => b.size == 0
   | .kraken (.word n _) => n == 0
   | .kraken (.instr _) => false
   | .zero n => n == 0
   | .align k => k == 0
+
+/-- A comment occupies no bytes, so it is transparent wherever zero-size items are (the
+landing-pad check here, `Hardening`'s failure labels). -/
+@[simp] theorem Item.zeroSize_comment (t : String) : (Item.comment t : Item A).zeroSize = true :=
+  rfl
 
 /-- The item is an instruction satisfying `isPad`. -/
 def Item.isPad (isPad : A.Instr → Bool) : Item A → Bool
