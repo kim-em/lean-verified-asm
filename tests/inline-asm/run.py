@@ -3,8 +3,8 @@
 # Released under the Apache License 2.0; see LICENSE.
 """The inline-asm corpus and its differential with GNU `as` (docs/ASM.md, "Inline assembly").
 
-Runs `inline-asm-gen` (`InlineAsm.parseTemplate` with Kraken's parser, and `checkClobbers`) on
-every template of tests/inline-asm/corpus.json and checks:
+Runs `inline-asm-gen` (`InlineAsm.parseTemplate` and `checkClobbers`) on every template of
+tests/inline-asm/corpus.json and checks:
 
 * the outcome is the entry's `expect`: `accept`, or the refusal's kind (and, where the entry
   gives them, its `line` and `column`);
@@ -12,8 +12,8 @@ every template of tests/inline-asm/corpus.json and checks:
   printed items to the same `.text` bytes and the same relocations (offset, type, symbol,
   addend), and `checkClobbers` gives the entry's `clobberOk`;
 * for a refused one, `as` accepts the original exactly when the entry's `gas` says so (so the
-  corpus records which refusals are of valid GNU assembly: Kraken gaps and unsupported
-  constructs, rather than invalid text).
+  corpus records which refusals are of valid GNU assembly: Kraken's missing instructions and
+  unsupported constructs, rather than invalid text).
 
 Usage: tests/inline-asm/run.py (from the repository root; builds `inline-asm-gen`).
 """

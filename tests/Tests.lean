@@ -55,6 +55,15 @@ def cliTests : TestM Unit := do
     fun o => o.cet && o.stackProtector && o.peephole
   check "emit obj" <| parses ["in.json", "-o", "o", "--emit=obj"] (·.emit == .obj)
   check "emit bad" <| rejects ["in.json", "-o", "o", "--emit=elf"]
+  check "inline-asm options" <| match parseInline ["--clobbers", "cc,memory", "--output", "rax",
+      "--features=popcnt", "nop", "--clobbers", "rbx", "--output", "xmm1"] with
+    | .ok o => o.template == "nop" && o.clobbers == ["cc", "memory", "rbx"] &&
+        o.outputs == ["rax", "xmm1"] && o.features == [.popcnt]
+    | .error _ => false
+  check "inline-asm empty template" <| parseInline [""] matches .ok { template := "", .. }
+  check "inline-asm no template" <| parseInline ["--clobbers", "cc"] matches .error _
+  check "inline-asm two templates" <| parseInline ["nop", "nop"] matches .error _
+  check "inline-asm bad option" <| parseInline ["--bogus", "nop"] matches .error _
   check "features" <| parses ["in.json", "-o", "o", "--features=popcnt,ABM,bmi1", "--features=cx16",
       "--features=ADX,bmi2,FMA"]
     (·.features == [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2, .fma])

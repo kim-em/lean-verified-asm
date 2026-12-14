@@ -483,42 +483,36 @@ encoder, and Kraken's AT&T printer for error messages only. It needs no Kraken s
 
 ## Kraken gaps found by the inline-asm parser (issue #48)
 
-`X86Asm.InlineAsm` parses substituted inline-asm templates with Kraken's run-time AT&T parser
-(`Kraken.X64.Parser.parse`, `docs/ASM.md`, "Inline assembly"). Each gap below is refused
-cleanly, with a diagnostic; `tests/inline-asm/corpus.json` records each case and that GNU `as`
+`X86Asm.InlineAsm` reads substituted inline-asm templates with this repository's own pure AT&T
+parser, `X86Asm.Att.parseInstr` (`docs/ASM.md`, "Inline assembly"), for the language Kraken's
+printer writes. `tests/inline-asm/corpus.json` records each case below and whether GNU `as`
 2.46 accepts it. Candidates for fork changes:
 
 IA1. **Missing instructions common in inline asm:** `pause`, `lfence`, `sfence` (only `mfence`
      exists), `rdtsc`, `rdtscp`, `cpuid`, `int3`, `int $n`, `syscall`, `pushf`/`popf`,
      `clflush`, `rdrand`, `xgetbv`, and the string instructions `lods`, `scas`, `cmps` with
-     their `repe`/`repne` prefixes (refused as `unknownMnemonic`, `unsupportedPrefix`). `rep ret`
-     is not parsed (`rep` only before `movs`/`stos`).
-IA2. **The parser runs on Lean's tokenizer**, so its lexical rules are Lean's, not GNU `as`'s:
-     `--` and `/-` start Lean comments, so text after them is silently dropped (`pushq $5--5`
-     parses as `pushq $5`; `as` gives `pushq $10`); `1_0` and `0o10` are read as numbers (`as`
-     rejects both); tabs are rejected ("tabs are not allowed"); mnemonics and register names
-     are lower case only (`as` accepts `NOP`, `%EAX`); and `❰ … ❱` antiquotations reach the
-     elaborator. The inline-asm layer refuses `--`, every character outside a small ASCII set,
-     and numbers outside `as`'s forms, turns tabs into spaces and lowercases mnemonics,
-     prefixes and registers before calling the parser.
-IA3. **Pseudo-prefixes are dropped:** `{disp32} jmp foo` parses as `jmp foo`, so the printed
-     instruction assembles to the short form (refused as `pseudoPrefix`).
-IA4. **`movabs` is not recorded:** `movabsq $1, %rax` parses as `movq $1, %rax`, which `as`
-     encodes in 7 bytes, not 10 (refused as `movabs`).
-IA5. **A prefix as its own statement** (`lock; cmpxchgq …`, the Linux `LOCK_PREFIX` spelling,
-     and `rep; stosb`) is not parsed; the inline-asm layer joins it to the next statement, as
-     `as` does.
-IA6. **Prefix words:** segment overrides written as prefixes (`fs movl (%rax), %eax`),
-     `data32`, `addr16`, `rex`, `xacquire`/`xrelease`, `bnd` are not parsed (refused as
-     `unsupportedPrefix`).
-IA7. **Multi-byte no-ops:** only the SDM's recommended forms parse (`nopw 0(%rax,%rax,1)`,
-     which compilers emit as `.p2align` padding, is refused).
-IA8. **The run-time parser is heavy and impure:** `@[implemented_by]`, so it can only be a
-     parameter of this library's API, never called by an audited definition (the CLI included);
-     an executable needs `supportInterpreter = true`, loads Kraken's `.olean` files (about 3 GB)
-     once, and must not call it concurrently. A pure parser (a `String → Except String Program`
-     function without the Lean elaborator) would let `parseTemplate` be pure and the CLI offer
-     an `inline-asm` hook.
+     their `repe`/`repne` prefixes (refused as `unknownMnemonic`, `unsupportedPrefix`). `rep`
+     exists only on `movs`/`stos` (`rep ret` is refused), and `nop` only in the SDM's
+     recommended forms (`nopw 0(%rax,%rax,1)`, which compilers emit as `.p2align` padding, has
+     no `Operation`).
 IA9. **No footprint lemma:** nothing in Kraken states which registers, flags and memory an
      instruction's semantics may write, so `InlineAsm.effects` is syntactic and validated by
      running each instruction under `Executable.step` (`tests/InlineAsmTests.lean`).
+
+IA2–IA8 described Kraken's run-time AT&T parser (`Kraken.X64.Parser.parse`), which the first
+version of the inline-asm layer used and which is no longer used outside the differential test
+`tests/InlineAsmKrakenDiff.lean`. Briefly, for the fork:
+
+IA2. It runs on Lean's tokenizer: `--` and `/-` start comments (`pushq $5--5` reads as
+     `pushq $5`), `1_0` and `0o10` are numbers, tabs are rejected, upper case is not accepted,
+     and `❰ … ❱` antiquotations reach the elaborator.
+IA3. It drops pseudo-prefixes (`{disp32} jmp foo` reads as `jmp foo`), and reads the printer's
+     `jmp .+N` for `.rel (.int64 k)` as a target relative to the end of the instruction, so it
+     does not invert its own printer there.
+IA4. It does not record `movabs` (`movabsq $1, %rax` reads as the 7-byte `movq $1, %rax`).
+IA5. It does not parse a prefix as its own statement (`lock; cmpxchgq …`, `rep; stosb`).
+IA6. It does not parse segment overrides as prefix words, `data32`, `addr16`, `rex`,
+     `xacquire`/`xrelease` or `bnd`.
+IA7. (Folded into IA1: the multi-byte `nop` forms are an AST limitation.)
+IA8. It is `@[implemented_by]` and elaborates at run time (`supportInterpreter`, Kraken's
+     `.olean` files, about 3 GB, not reentrant), so no audited definition can call it.

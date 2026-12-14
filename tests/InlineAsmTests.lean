@@ -4,15 +4,14 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.InlineAsm
 import BlockInvariantsTests
-import Kraken.X64.Parser
 import Lean.Data.Json
 
 /-!
 # Inline-asm unit tests
 
 * the lexer (statements, comments, separators, positions);
-* `parseTemplate` with Kraken's run-time parser: refusals and their positions, prefix merging,
-  case folding;
+* `parseTemplate`: refusals and their positions, prefix merging, case folding;
+* `Att.parseInstr`: the relaxations and refusals;
 * `checkClobbers`: register names at every width, memory outputs, the red zone, `%rsp`, the
   direction flag, unknown names;
 * **the write set against Kraken's semantics.** Every instruction of the inline-asm corpus
@@ -40,7 +39,7 @@ def check (name : String) (ok : Bool) (msg : String := "") : T Unit := do
 
 def parseT (t : String) (clobbers : List String := []) (fs : FeatureSet := []) :
     IO (Except Error (Array Item)) :=
-  parseTemplate Kraken.X64.Parser.parse t clobbers fs
+  pure (parseTemplate t clobbers fs)
 
 def kindOf (r : Except Error (Array Item)) : String :=
   match r with
@@ -102,11 +101,90 @@ def parserTests : T Unit := do
   check "unknown clobber" (kindOf r == "unknownClobber")
   let r ← parseT "popcntq %rax, %rcx" [] [.popcnt]
   check "features" (kindOf r == "ok 1") (kindOf r)
-  -- `❰ … ❱` is Kraken's antiquotation syntax: refused before it reaches the parser.
   let r ← parseT "❰ default ❱"
-  check "antiquotation" (kindOf r == "unsupportedCharacter")
-  let r ← parseT "nop -- x"
-  check "lean comment" (kindOf r == "doubleMinus")
+  check "non-ASCII" (kindOf r == "unsupportedCharacter")
+  -- `5--5` parses (as `5 - (-5)`, as for `as`), but the printer does not render arithmetic.
+  let r ← parseT "pushq $5--5"
+  check "double minus" (kindOf r == "formIssues") (kindOf r)
+  let r ← parseT "movl $1, %eax; mov $1, (%rax)"
+  check "ambiguous suffix" (kindOf r == "ambiguousSuffix" && posOf? r == some (1, 16))
+    s!"{kindOf r} {posOf? r}"
+  let r ← parseT "nop; {vex} nop"
+  check "pseudo-prefix" (kindOf r == "pseudoPrefix" && posOf? r == some (1, 6)) s!"{posOf? r}"
+
+/-! ## The AT&T parser -/
+
+/-- The printing of what `t` parses to, or the refusal's kind. -/
+def att (t : String) : String :=
+  match Att.parseInstr t with
+  | .ok i => Att.print i
+  | .error e => refusalOf e.kind |>.kind
+
+def attTests : T Unit := do
+  let cases : List (String × String) :=
+    [ ("addl %ecx, %eax", "addl %ecx, %eax"),
+      ("ADDL %ECX,%EAX", "addl %ecx, %eax"),
+      ("addl\t% ecx ,  %eax", "addl %ecx, %eax"),
+      ("mov %eax, %ebx", "movl %eax, %ebx"),
+      ("mov $1, (%rax)", "ambiguousSuffix"),
+      ("movl $0x10, %eax", "movl $16, %eax"),
+      ("movl $010, %eax", "movl $8, %eax"),
+      ("movl $0b101, %eax", "movl $5, %eax"),
+      ("movl $-0x80, %eax", "movl $-128, %eax"),
+      ("movq $9223372036854775808, %rax", "unsupportedNumber"),
+      ("movq $-9223372036854775808, %rax", "movq $-9223372036854775808, %rax"),
+      ("movl 0(%rax), %ecx", "movl (%rax), %ecx"),
+      ("movl (%rax,%rbx), %ecx", "movl (%rax,%rbx,1), %ecx"),
+      ("movl (,%rbx,4), %ecx", "movl (,%rbx,4), %ecx"),
+      ("movl (%eax), %ecx", "movl (%eax), %ecx"),
+      ("movl (%eax,%rbx), %ecx", "syntax"),
+      ("movl (%ax), %ecx", "syntax"),
+      ("movq foo(%rip), %rax", "movq foo(%rip), %rax"),
+      ("movq foo@gotpcrel(%rip), %rax", "movq foo@GOTPCREL(%rip), %rax"),
+      ("movq %fs:0, %rax", "movq %fs:0, %rax"),
+      ("movq %es:0, %rax", "syntax"),
+      ("leaq 8(%rax,%rbx,4), %rcx", "lea 8(%rax,%rbx,4), %rcx"),
+      ("movzbl %al, %eax", "movzx %al, %eax"),
+      ("movzbl (%rax), %eax", "movzbl (%rax), %eax"),
+      ("movslq %eax, %rax", "movsx %eax, %rax"),
+      ("movzbl %ax, %eax", "unsupportedInstruction"),
+      ("bsfq %rax, %rbx", "bsf %rax, %rbx"),
+      ("bsfl %rax, %rbx", "unsupportedInstruction"),
+      ("cmovzq %rax, %rbx", "cmove %rax, %rbx"),
+      ("setnae %al", "setb %al"),
+      ("jz foo", "je foo"),
+      ("jz .+2", "unsupportedInstruction"),
+      ("sall $2, %eax", "shll $2, %eax"),
+      ("sarq %rax", "sarq $1, %rax"),
+      ("xchgq (%rdx), %rax", "xchgq %rax, (%rdx)"),
+      ("cqo", "cqto"), ("cdqe", "cltq"),
+      ("retq", "ret"), ("callq *%rax", "call *%rax"), ("retl", "unsupportedInstruction"),
+      ("jmp .+5", "jmp .+5"), ("{disp32} jmp .+1000", "{disp32} jmp .+1000"),
+      ("{disp32} jmp .+5", "unsupportedInstruction"),
+      ("call bar@PLT", "call bar@PLT"),
+      ("notrack jmp *(%rax)", "notrack jmp *(%rax)"),
+      ("lock cmpxchgq %rcx, (%rdi)", "lock cmpxchgq %rcx, (%rdi)"),
+      ("rep movsb", "rep movsb"), ("addr32 rep stosq", "addr32 rep stosq"),
+      ("jecxz foo", "jecxz foo"),
+      ("data16 nop", "data16 nop"), ("{disp8} nopl 0(%rax)", "{disp8} nopl 0(%rax)"),
+      ("pushq $5--5", "pushq $5--5"),
+      ("movq %rax, %xmm0", "movq %rax, %xmm0"),
+      ("cvtsi2sdq %rax, %xmm1", "cvtsi2sd %rax, %xmm1"),
+      ("cvtsi2sd (%rax), %xmm1", "ambiguousSuffix"),
+      ("imul $3, %eax, %ebx", "imull $3, %eax, %ebx"),
+      ("cpuid", "unknownMnemonic"), ("repe cmpsb", "unsupportedPrefix"),
+      ("{vex} nop", "pseudoPrefix"), ("movabsq $1, %rax", "movabs"),
+      ("mov.s %eax, %ebx", "mnemonicSuffix"), ("addl $1_0, %eax", "unsupportedNumber"),
+      ("jmp 1f", "localLabelReference"), ("movl $4/2, %eax", "unsupportedCharacter"),
+      ("movl $(4), %eax", "syntax"), ("nop nop", "unsupportedInstruction"),
+      ("addl %ecx", "unsupportedInstruction"), ("addl %ecx,, %eax", "syntax"),
+      ("movl $foo@bogus, %eax", "syntax"), ("% eax", "syntax"), ("", "syntax") ]
+  for (t, want) in cases do
+    check s!"att `{t}`" (att t == want) s!"gives `{att t}`, expected `{want}`"
+  -- The table is the printer's: every sample is filed under the mnemonic it prints.
+  check "att table" (Att.table.size > 300) s!"{Att.table.size}"
+  check "att prefixes" (Att.printedPrefixes ==
+    ["lock", "addr32", "rep", "notrack", "data16", "{disp8}", "{disp32}"]) s!"{Att.printedPrefixes}"
 
 /-! ## Clobbers -/
 
@@ -295,6 +373,7 @@ def semanticTests : T Unit := do
 def run : T Unit := do
   lexerTests
   parserTests
+  attTests
   clobberTests
   semanticTests
 

@@ -52,5 +52,22 @@ expect 0 tests/json/valid/protected.json -o "$tmp/out.s" --stack-protector
 expect 0 "$good" -o "$tmp/out.s" --emit=asm
 expect 4 tests/json/invalid/undefined_label.json -o "$tmp/out.s"
 expect 5 "$good" -o "$tmp/no/such/dir/out.s"
+# `inline-asm`: JSON on stdout, exit 4 for a refusal or a failed clobber check.
+ia() { local want=$1 pat=$2; shift 2; local out got
+  out=$("$exe" inline-asm "$@" 2>/dev/null); got=$?
+  if [ "$got" != "$want" ] || ! printf '%s' "$out" | grep -q -- "$pat"; then
+    echo "FAIL: inline-asm $* -> $got: $out (want $want, /$pat/)"; fail=1; fi; }
+ia 0 '"items":\[{"instr":{"addrSize":64,"dst":"eax"' 'addl %ecx, %eax'
+ia 0 '"printed":\["lock cmpxchgq %rcx, (%rdi)"\]' --clobbers cc,memory --output rax $'lock;\n\tcmpxchgq %rcx, (%rdi)'
+ia 0 '"items":\[\]' ''
+ia 4 '"column":2,"kind":"unknownMnemonic","line":2' $'nop\n\tcpuid'
+ia 4 '"kind":"clobbers"' --clobbers memory 'addl %ecx, %eax'
+ia 4 '"kind":"unknownClobber"' --clobbers flags 'nop'
+ia 4 '"kind":"rejected"' 'popcntq %rax, %rcx'
+ia 0 '"ok":true' --features=popcnt 'popcntq %rax, %rcx'
+expect 1 inline-asm
+expect 1 inline-asm --output rflags nop
+expect 1 inline-asm nop nop
+expect 1 inline-asm --bogus nop
 [ $fail -eq 0 ] && echo "cli-smoke: ok"
 exit $fail

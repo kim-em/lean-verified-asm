@@ -13,9 +13,11 @@ Parsing of the `lean-verified-asm` command line:
 ```
 lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
             [--stack-protector] [--peephole] [--emit=asm|obj]
+lean-verified-asm inline-asm [--clobbers cc,memory,...] [--output REG]... [--features=...]
+            TEMPLATE
 ```
 
-The parser is total and pure, so it is tested directly (see `tests/`). The code model is the
+(`parse` and `parseInline`). The parser is total and pure, so it is tested directly (see `tests/`). The code model is the
 program layer's `VerifiedAsm.CodeModel`; `Main.lean` turns the options into a `Target`.
 -/
 open VerifiedAsm
@@ -45,6 +47,8 @@ structure Options where
 def usage : String :=
   "usage: lean-verified-asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...]\n" ++
   "                   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]\n" ++
+  "       lean-verified-asm inline-asm [--clobbers c1,c2,...] [--output REG]... [--features=f1,...]\n" ++
+  "                   TEMPLATE\n" ++
   "features: popcnt, lzcnt (abm), bmi1, cx16, adx, bmi2, fma"
 
 /-- Accumulator for `parse`. -/
@@ -105,5 +109,35 @@ def parse (args : List String) : Except String Options := do
   return { input, output, codeModel := acc.codeModel.getD .nonPic, features := acc.features,
            cet := acc.cet, stackProtector := acc.stackProtector, peephole := acc.peephole,
            emit := acc.emit }
+
+/-- The options of `lean-verified-asm inline-asm`: the template (after operand substitution),
+the declared clobbers, the register outputs and the enabled features. -/
+structure InlineOptions where
+  template : String
+  clobbers : List String := []
+  outputs : List String := []
+  features : List Feature := []
+  deriving Repr, Inhabited
+
+private def goInline : List String → Option String → InlineOptions →
+    Except String InlineOptions
+  | [], some t, o => .ok { o with template := t }
+  | [], none, _ => .error "inline-asm: no template"
+  | "--clobbers" :: cs :: rest, t, o =>
+    goInline rest t { o with clobbers := o.clobbers ++ (cs.splitOn ",").filter (· ≠ "") }
+  | ["--clobbers"], _, _ => .error "inline-asm: --clobbers needs an argument"
+  | "--output" :: r :: rest, t, o => goInline rest t { o with outputs := o.outputs ++ [r] }
+  | ["--output"], _, _ => .error "inline-asm: --output needs an argument"
+  | arg :: rest, t, o =>
+    if arg.startsWith "--features=" then do
+      let fs ← parseFeatures (arg.drop "--features=".length).toString
+      goInline rest t { o with features := (o.features ++ fs).eraseDups }
+    else if arg.startsWith "--" then .error s!"inline-asm: unknown option '{arg}'"
+    else if t.isSome then .error "inline-asm: more than one template"
+    else goInline rest (some arg) o
+
+/-- Parse the arguments of `lean-verified-asm inline-asm` (after `inline-asm`). -/
+def parseInline (args : List String) : Except String InlineOptions :=
+  goInline args none { template := "" }
 
 end X86Asm.Cli

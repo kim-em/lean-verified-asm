@@ -15,6 +15,7 @@ modules are:
 | `X86Asm.Json.Program` | the JSON format: `Program.toJson`, `Program.fromJson` (see *JSON*) |
 | `X86Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see *The phase-safe API*) |
 | `X86Asm.InlineAsm` | `parseTemplate`, `checkClobbers`: GNU inline-asm templates into checked instructions (see *Inline assembly*) |
+| `X86Asm.Att.Parse` | `Att.parseInstr`: the pure AT&T parser for the printer's language, on the lexer `X86Asm.Att.Lex` (see *Inline assembly*) |
 
 The architecture-neutral modules (`VerifiedAsm.*`, the core library) are in the
 `VerifiedAsm` namespace (names in `VerifiedAsm.Names`), the x86-64 ones in `X86Asm`, where
@@ -2270,26 +2271,20 @@ makes `check` require this shape around every `ret` ("Hardening").
 
 `X86Asm.InlineAsm` (issue #48; PLAN.md, "Inline assembly blocks") reads a GNU extended
 inline-asm template, *after* the compiler has substituted the operands, into checked
-instructions, or refuses it. Nothing is ever passed through as text.
+instructions, or refuses it. Nothing is ever passed through as text. Everything is total and
+pure.
 
 ```lean
-def parseTemplate (parse : String → IO Kraken.X64.Program) (template : String)
-    (clobbers : List String := []) (features : FeatureSet := []) :
-    IO (Except InlineAsm.Error (Array Item))
+def parseTemplate (template : String) (clobbers : List String := [])
+    (features : FeatureSet := []) : Except InlineAsm.Error (Array Item)
 def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List String) :
     Except ClobberCheckError Unit
+def Att.parseInstr : String → Except Att.ParseError Instr
 ```
 
-`parse` is Kraken's AT&T parser, `Kraken.X64.Parser.parse` (`import Kraken.X64.Parser`). It is
-a parameter because it is `@[implemented_by]` (it elaborates the text in a Lean environment
-loaded at run time), which no definition of this library may depend on (PLAN.md, "Ground
-rules"; `scripts/audit-all.sh`). An executable that calls it needs
-`supportInterpreter = true` and Kraken's `.olean` files on `LEAN_PATH` (as under `lake exe`),
-must not call it concurrently, and loads about 3 GB once. The result is a list of
-`Item.instr` items in the current section (none for the barrier `""`); `clobbers` is
-checked for unknown names, `features` are the enabled CPU features for `checkInstr`.
-There is no CLI or JSON hook: the CLI (`Main`) is audited like the library, so it cannot call
-the run-time parser.
+The result is a list of `Item.instr` items in the current section (none for the barrier `""`);
+`clobbers` is checked for unknown names, `features` are the enabled CPU features for
+`checkInstr`. The CLI hook is `lean-verified-asm inline-asm` (see "The CLI").
 
 **Statements, separators and comments** (the GNU `as` manual, "Statements" and the i386
 "Special Characters" node, checked against `as` 2.46 as a black box). A statement ends at a
@@ -2301,12 +2296,58 @@ as for `as`); an unterminated one is refused. `/` is not a comment character on 
 GNU/Linux (`as` reads it as division). Strings and character constants are recognised (so the
 `;` in `.ascii "a;b"` and the `#` in `$'#` neither separate nor comment) and refused.
 
-**Grammar.** Outside comments: printable ASCII letters, digits, spaces and `% $ , ( ) : . _ @ +
-- *` only; numbers in GNU `as`'s decimal, octal (`010`), hexadecimal and binary (`0b101`)
-forms; mnemonics, prefixes and register names in any case (lowercased for Kraken's parser);
-statements that are only prefixes (`lock;`, `rep;`) apply to the next statement, as in `as`.
-Each statement must parse with Kraken's parser to exactly one instruction with no
+**Statements.** A first word followed by `:` is a label definition, a first word starting
+with `.` a directive, and both are refused, as are strings and character constants. Statements
+that are only prefixes (`lock;`, `rep;`) apply to the next statement, as in `as`. Every other
+statement is one instruction, read by the AT&T parser below; it must then have no
 `X86.instrIssues`, pass `checkInstr`, and print (`Arch.printInstr`) and parse back to itself.
+
+**The AT&T parser** (`X86Asm.Att`, `X86Asm/Att/Lex.lean` and `X86Asm/Att/Parse.lean`) reads
+exactly the language the printer writes (Kraken's `ATT.instr`, which is `x86_64.printInstr`),
+plus the relaxations below. It is total and pure, with its own lexer after the GNU `as` manual
+(symbol names, the integer forms, `%reg` in any case and with spaces after `%`, `$`, `*`,
+`seg:disp(base,index,scale)`, `@modifier` in any case, `{pseudo-prefix}`; numbers are decimal,
+octal `010`, hexadecimal and binary `0b101`, within 64 bits; expressions are numbers, symbols,
+`sym@modifier` and `.` joined by `+` and `-`, a number with an optional unary `-`, as the printer
+writes them, so `$5--5` is `5 - (-5)` as for `as`). Kraken's own parser, which runs on Lean's
+tokenizer at run time, is not used.
+
+* **The mnemonic table is derived from the printer.** `Att.samples` lists every Kraken operation
+  at every width, with the variants that change the mnemonic (condition codes, `rep`, the
+  `movsx`/`movzx` source kinds, `notrack`, the `nop` lengths, prefetch hints, the integer width
+  of `movd`/`movq`/`cvtsi2s*`); `Att.table` prints each at every address size, with and without
+  `lock`, and files it under the mnemonic it prints (378 mnemonics); the prefixes the printer
+  writes (`lock`, `addr32`, `rep`, `notrack`, `data16`, `{disp8}`, `{disp32}`) are collected
+  the same way, and any other prefix is refused. `rebuildOp`/`rebuildAvx` fill a sample's
+  operands from the parsed ones, with one case per constructor and no wildcard.
+* **The printer decides.** A candidate is accepted only if it prints back to the statement: the
+  same prefixes, mnemonic and operand tokens (numbers by value; a `0` displacement before `(` and
+  an omitted index scale `1` normalised on both sides). Where the printer is not injective (a
+  width index the operation does not use, as for `ret` or the scalar SSE operations), the first
+  candidate in table order wins (`W64` first; `setcc` at `W8`; `W128`; address size `W64`).
+* **Relaxations**, each assembling to the same bytes as the canonical spelling (the corpus
+  differential checks each): any case, spaces between tokens; a size suffix the printer leaves
+  out when it is the operation's width (`bsfq`, `cmovneq`, `leaq`, `cvtsi2sdq`, and `q` on
+  `call`/`jmp`/`ret`); a size suffix the printer writes left out when exactly one width fits
+  (`mov %eax, %ebx`; otherwise `ambiguousSuffix`, as for `mov $1, (%rax)`); the GNU and Intel
+  aliases (`jz`, `setnae`, `cmovc` and the other condition-code synonyms, `sal`, `cqo`, `cdq`,
+  `cwd`, `cdqe`, `cwde`, `cbw`, and `movzbl`/`movslq`-style names with a register source);
+  `xchg` with the memory operand first; a shift or rotate without a count (by 1); `0(…)` for
+  `(…)` and `(b,i)` for `(b,i,1)`.
+
+**Correctness evidence.** A theorem `parseInstr (print i) = .ok i` is not proved: the printer
+is string formatting, and it is not injective (unused width indices). The evidence is tests:
+
+* `att-roundtrip quick` and `att-roundtrip large` (CI step "Inline-asm corpus"): every
+  instance of the encoding oracle's generator (`Encoding.acceptedCases`, seed 20261212; 28,234
+  quick and 1,395,407 large), all accepted by the checker, prints and parses back to *exactly*
+  itself (0 needing the unused-index allowance the tool also checks for);
+* `att-roundtrip lines FILE…` on the golden corpus (`scripts/golden.sh`): every instruction line
+  of every generated `.s` file parses and reprints to the identical line;
+* `inline-asm-kraken-diff` (test only, with `supportInterpreter`): on every statement of the
+  corpus and its printing, wherever both this parser and Kraken's run-time parser accept, they
+  give the same instruction;
+* the `as` corpus differential (below) and the unit tests in `tests/InlineAsmTests.lean`.
 
 **Refusals** (`InlineAsm.Error`: the position, line and column from 1, the statement, and a
 `Refusal`):
@@ -2316,13 +2357,14 @@ Each statement must parse with Kraken's parser to exactly one instruction with n
 | `directive` | any statement whose first word starts with `.` (`.byte`, `.pushsection`, `.p2align`) |
 | `labelDefinition` | a first word followed by `:` (`1:`, `foo:`, `.L1:`, `foo: nop`) |
 | `localLabelReference` | `Nb`/`Nf` (`jmp 1b`, `jne 1f`) |
-| `pseudoPrefix` | `{disp32}`, `{vex}`, `{load}`, … (Kraken's parser drops `{disp32}` on a branch) |
-| `unsupportedPrefix` | a leading prefix Kraken does not parse (`repe`, `repne`, `fs`, `data32`, `xacquire`) |
+| `pseudoPrefix` | a pseudo-prefix the printer does not write (`{vex}`, `{load}`, `{store}`) |
+| `unsupportedPrefix` | a prefix the printer does not write (`repe`, `repne`, `fs`, `data32`, `xacquire`) |
 | `danglingPrefix` | prefixes at the end of the template (`lock`, `nop; lock`) |
 | `unknownMnemonic` | an instruction Kraken lacks (`cpuid`, `pause`, `lfence`, `rdtsc`, `int3`, `syscall`, …) or an unknown word |
-| `unsupportedInstruction` | Kraken's parser rejects the operands or the combination (`rep ret`, `nopw 0(%rax,%rax,1)`, `movq %r8d, %rax`, `nop nop`), with its message |
+| `unsupportedInstruction` | a known mnemonic, but no instruction prints as the statement (`rep ret`, `movq %r8d, %rax`, `nop nop`, `jz .+2`) |
+| `ambiguousSuffix` | no size suffix, and the operands do not determine the size (`mov $1, (%rax)`, `push $1`) |
 | `movabs`, `mnemonicSuffix` | `movabs` (Kraken's AST does not record it: `movq $1, %rax` is not `movabsq $1, %rax`), `mov.s`/`.d8`/`.d32` |
-| `stringLiteral`, `characterConstant`, `unsupportedCharacter`, `unsupportedNumber`, `doubleMinus`, `unterminatedComment` | lexical: strings, `'c`, `/`, `~`, `\`, non-ASCII and other characters, `1_0`/`0o10`/`1.5`, `--` (a Lean comment to Kraken's parser: `pushq $5--5` would read as `pushq $5`), an open `/*` |
+| `stringLiteral`, `characterConstant`, `unsupportedCharacter`, `unsupportedNumber`, `syntax`, `unterminatedComment` | lexical and syntactic: strings, `'c`, `/`, `~`, `\`, `(` in an expression, non-ASCII and other characters, `1_0`/`0o10`/`1.5`/numbers beyond 64 bits, malformed operands (`(%eax,%rbx)`, `%es:`, `@bogus`), an open `/*` |
 | `formIssues`, `rejected`, `roundTrip` | the printer would be unfaithful, the instruction checker refuses it (unencodable, unsupported, a feature disabled: `lock addl %eax, %ebx`, `movl $4294967296, %eax`, `popcnt` without `popcnt`), or it does not print back to itself |
 | `unknownClobber` | a clobber name that is not a register, `cc`, `memory` or `redzone` |
 
@@ -2361,16 +2403,17 @@ and every general-purpose register, vector register, status flag, the direction 
 segment bases, memory and the program counter that change must be in the write set.
 
 **Tests.** `tests/inline-asm/run.py` (CI step "Inline-asm corpus") runs `inline-asm-gen` on
-`tests/inline-asm/corpus.json`, 188 templates of common idioms (barriers, `nop`, `mfence`,
+`tests/inline-asm/corpus.json`, 214 templates of common idioms (barriers, `nop`, `mfence`,
 `lock`-prefixed read-modify-writes in both spellings, `xchg`, `cmpxchg`/`cmpxchg16b`, `bswap`,
 `bsf`/`bsr`, `popcnt`/`lzcnt`/`tzcnt`, `add`/`adc` and `sub`/`sbb` chains, `mul`/`div`/`mulx`,
 `adcx`/`adox`, `rep movs`/`stos`, shifts and rotates, `%fs:`/`%gs:` loads, SSE and FMA,
-`%rip` and `@GOTPCREL` references, branches out for `asm goto`, comments, case, numbers) and
-the refusals above. For every accepted template, `as --64 --fatal-warnings` on the original
-text and on the printed items gives the same `.text` bytes and relocations, and
+`%rip` and `@GOTPCREL` references, branches out for `asm goto`, comments, case, numbers, every
+relaxation) and the refusals above. For every accepted template, `as --64 --fatal-warnings` on
+the original text and on the printed items gives the same `.text` bytes and relocations, and
 `checkClobbers` gives the entry's expected verdict; every refusal has its expected kind (and,
 where given, line and column), and the corpus records whether `as` accepts the original, so
-the refusals of valid GNU assembly (Kraken's gaps, `docs/KRAKEN.md`) are listed.
+the refusals of valid GNU assembly (mostly Kraken's missing instructions, `docs/KRAKEN.md`)
+are listed.
 
 ## JSON
 
@@ -2701,9 +2744,11 @@ name), line and column of the last `.loc` before it.
 ```
 lean-verified-asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
             [--stack-protector] [--peephole] [--emit=asm|obj]
+lean-verified-asm inline-asm [--clobbers cc,memory,...] [--output REG]... [--features=...]
+            TEMPLATE
 ```
 
-reads a JSON program, checks it for the target the options describe (`check`), and writes the
+The first form reads a JSON program, checks it for the target the options describe (`check`), and writes the
 GNU `as` source (`print`), or with `--emit=obj` an ELF relocatable object (`encodeObject`,
 recording the working directory as `DW_AT_comp_dir`, as `as` does; see "Direct ELF output").
 Features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`), `cx16`, `adx` (`adcx`,
@@ -2737,6 +2782,16 @@ the one without and disassemble to the rewritten code, as must the source; and
 `tests/json/run.py` runs the CLI on every fixture and assembles its output (and writes the
 object with `--emit=obj` and compares it with `as`'s), and checks exit 5 with `/dev/full` and
 under a file-size limit with `SIGXFSZ` ignored.
+
+`inline-asm` runs `parseTemplate` on TEMPLATE (after operand substitution; `--clobbers` takes a
+comma-separated list and may repeat; `--output` names a general-purpose or vector register
+output and may repeat) and, when any `--clobbers` or `--output` is given, `checkClobbers`. It
+prints one JSON object on standard output: `{"ok":true,"items":[…],"printed":[…]}` (the items
+in the JSON program format's item encoding, and their printing), exit 0; a refusal
+`{"ok":false,"kind":…,"message":…,"line":…,"column":…,"statement":…}` (`kind` as in the
+refusal table under "Inline assembly"; no position for a clobber name), exit 4; or a failed
+clobber check `{"ok":false,"kind":"clobbers","message":…,"issues":[{"index":…,"issue":…}]}`,
+exit 4. A bad command line is exit 1. `tests/cli-smoke.sh` checks all three.
 
 ## Direct ELF output
 

@@ -3,13 +3,12 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.InlineAsm
-import Kraken.X64.Parser
 import Lean.Data.Json
 
 /-!
 # `inline-asm-gen CORPUS OUT`
 
-Runs `InlineAsm.parseTemplate`, with Kraken's run-time parser, on every template of the corpus
+Runs `InlineAsm.parseTemplate` on every template of the corpus
 `CORPUS` (a JSON array of `{name, template, clobbers?, features?, outputs?, …}`), and
 `checkClobbers` on the accepted ones (with the register `outputs`), and writes `OUT`: for each
 entry, `{name, ok, printed}` (the items as `Program.print` writes instructions: a tab, then
@@ -39,7 +38,7 @@ def main (args : List String) : IO UInt32 := do
       | some (.gpr r) => some (Output.gpr r)
       | some (.vec k) => some (Output.vec k)
       | _ => none
-    match ← parseTemplate Kraken.X64.Parser.parse template clobbers features with
+    match parseTemplate template clobbers features with
     | .ok items =>
       let printed := items.toList.filterMap fun
         | .kraken (.instr i) => some ("\t" ++ x86_64.printInstr i)

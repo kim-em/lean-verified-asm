@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Check
 import X86Asm.Program.X86
+import X86Asm.Att.Parse
 import X86Asm.InlineAsm.Clobbers
 
 /-!
@@ -13,7 +14,7 @@ A C compiler's inline assembly reaches this library as the *template* text after
 substitution (GCC manual, "Extended Asm"), for example `addl %ecx, %eax`, with the declared
 clobbers. `parseTemplate` turns it into checked instructions (`Item.instr`) in the current
 section, or refuses it with a diagnostic naming the construct and its position. Nothing is
-passed through as text (PLAN.md, "Inline assembly blocks").
+passed through as text (PLAN.md, "Inline assembly blocks"). It is total and pure.
 
 **Statements** (GNU `as` manual, "Statements", and the i386 "Special Characters" node). A
 statement ends at a newline or at `;`, the x86 statement separator; tabs are whitespace, so the
@@ -25,50 +26,23 @@ compiler barrier `""` gives no items).
 `#APP` is a comment, which changes no bytes); `/* … */` is a comment that reads as one space,
 even when it spans lines (it then separates nothing: `nop /*⏎*/ nop` is one statement, as for
 `as`); an unterminated `/*` is refused. `/` is *not* a comment character: on x86-64 GNU/Linux
-`as` reads it as division (black-box checked: `movl $4/2, %eax` assembles to `movl $2`).
-String literals and character constants are recognised (so the `;` in `.ascii "a;b"` and the
-`#` in `movb $'#, %al` neither separate nor comment) and then refused.
+`as` reads it as division (black-box checked: `movl $4/2, %eax` assembles to `movl $2`), which
+the printer's language does not have, so it is refused. String literals and character constants
+are recognised (so the `;` in `.ascii "a;b"` and the `#` in `movb $'#, %al` neither separate nor
+comment) and then refused.
 
-**The grammar accepted** (`prepare`, then Kraken's AT&T parser on each statement):
+**Each statement** (`prepare`) is refused when it is a label definition (a first word followed
+by `:`: `1:`, `foo:`, `foo: nop`, `labelDefinition`), a directive (a first word starting with
+`.`, `directive`), or contains a string literal or character constant. A statement that is only
+prefixes (`lock;` and `rep;`, as in `lock; cmpxchgq …`, the Linux `LOCK_PREFIX` spelling)
+applies them to the next statement, as `as` does (black-box checked: `lock; cmpxchgq %rcx,
+(%rdi)` and `lock cmpxchgq %rcx, (%rdi)` assemble to the same bytes); a template ending in
+prefixes is refused (`danglingPrefix`). Every other statement is one instruction, read by the
+AT&T parser `X86Asm.Att.parseInstr` (the printer's language and its relaxations; see there);
+its refusals keep their kinds and positions (`refusalOf`).
 
-* only printable ASCII letters, digits, spaces and `% $ , ( ) : . _ @ + - *` outside comments;
-  everything else is refused by character (`unsupportedCharacter`), including `"` (strings,
-  `stringLiteral`), `'` (character constants, `characterConstant`), `/`, `~`, `<`, `>`, `|`,
-  `&`, `^`, `!`, `[`, `]`, `\`, `=` and every non-ASCII character. This also keeps Lean's own
-  syntax away from Kraken's parser, which runs on Lean's tokenizer: `--` would start a Lean
-  comment (`pushq $5--5` would read as `pushq $5`), so `--` is refused (`doubleMinus`);
-* numbers are `0`, decimal, octal (`010`), hexadecimal (`0x…`) or binary (`0b…`), as GNU `as`
-  reads them; `1b`/`1f` are local-label references (`localLabelReference`); anything else that
-  starts with a digit (`1_0`, `0o10`, `1.5`, `1e5`) is refused (`unsupportedNumber`);
-* a statement is an instruction: a mnemonic, optionally after prefixes, with its operands. A
-  first word followed by `:` is a label definition (`labelDefinition`: `1:`, `foo:`, `foo: nop`),
-  a first word starting with `.` a directive (`directive`), `{…}` a pseudo-prefix
-  (`pseudoPrefix`; Kraken's parser drops `{disp32}` on a branch, which changes the bytes);
-* mnemonics, prefixes and register names may be in any case (`as` accepts `NOP` and `%EAX`);
-  they are lowercased for Kraken's parser, which knows only lower case; symbol names keep
-  their case;
-* a statement that is only prefixes (`lock;` and `rep;`, as in `lock; cmpxchgq …`, the Linux
-  `LOCK_PREFIX` spelling) applies them to the next statement, as `as` does (black-box checked:
-  `lock; cmpxchgq %rcx, (%rdi)` and `lock cmpxchgq %rcx, (%rdi)` assemble to the same bytes); a
-  template ending in prefixes is refused (`danglingPrefix`);
-* `movabs` is refused (`movabs`): Kraken's AST does not record it, and `movq $1, %rax` (7 bytes)
-  is not `movabsq $1, %rax` (10 bytes); so are mnemonics with a `.` (the encoding suffixes
-  `.s`, `.d8`, `.d32`: `mnemonicSuffix`).
-
-Each statement must then parse, with Kraken's parser, to exactly one instruction; it must have
-no `X86.instrIssues` (the printer renders it faithfully), pass `checkInstr` (encodable, its CPU
-features enabled), and print and parse back to the same instruction. A failing parse is
-`unknownMnemonic` when Kraken stops at the mnemonic (it does not know the instruction, e.g.
-`cpuid`, `pause`), `unsupportedPrefix` when it stops at a leading prefix it does not know
-(`repe`, `fs`, `data32`), and otherwise `unsupportedInstruction` with Kraken's message.
-
-**Kraken's parser is a run-time parameter.** It is `Kraken.X64.Parser.parse : String → IO
-Program`, implemented by `@[implemented_by]` (it elaborates the text in a Lean environment
-loaded at run time), which this library may not depend on (PLAN.md, "Ground rules": the audit
-walks every library definition). `parseTemplate` therefore takes the statement parser as an
-argument: pass `Kraken.X64.Parser.parse` (import `Kraken.X64.Parser`; it must not be called
-concurrently, and needs Kraken's `.olean` files on `LEAN_PATH`, as under `lake exe`). The
-tests do exactly that.
+The instruction must then have no `X86.instrIssues` (the printer renders it faithfully), pass
+`checkInstr` (encodable, its CPU features enabled), and print and parse back to itself.
 -/
 
 namespace X86Asm.InlineAsm
@@ -92,17 +66,19 @@ inductive Refusal where
   | labelDefinition (name : String)
   /-- A local-label reference (`1b`, `1f`). -/
   | localLabelReference (ref : String)
-  /-- A pseudo-prefix (`{disp32}`, `{vex}`, `{load}`, …). -/
-  | pseudoPrefix (text : String)
-  /-- A prefix Kraken's parser does not accept here (`repe`, `fs`, `data32`, `xacquire`, …). -/
+  /-- A pseudo-prefix the printer does not write (`{vex}`, `{load}`, …). -/
+  | pseudoPrefix (name : String)
+  /-- A prefix the printer does not write (`repe`, `fs`, `data32`, `xacquire`, …). -/
   | unsupportedPrefix (name : String)
   /-- Prefixes at the end of the template, with no instruction to apply to. -/
   | danglingPrefix (name : String)
-  /-- A mnemonic Kraken's parser does not know (an unknown word, or an instruction Kraken
-  lacks, such as `cpuid` or `pause`). -/
-  | unknownMnemonic (mnemonic : String) (detail : String)
-  /-- A known mnemonic whose operands (or prefixes) Kraken's parser rejects. -/
-  | unsupportedInstruction (mnemonic : String) (detail : String)
+  /-- A mnemonic the parser does not know (an unknown word, or an instruction Kraken lacks,
+  such as `cpuid` or `pause`). -/
+  | unknownMnemonic (mnemonic : String)
+  /-- A known mnemonic, but no instruction prints as the statement. -/
+  | unsupportedInstruction (mnemonic : String)
+  /-- A mnemonic without a size suffix whose operands do not determine the size. -/
+  | ambiguousSuffix (mnemonic : String) (forms : List String)
   /-- `movabs`, which Kraken's AST does not record. -/
   | movabs (mnemonic : String)
   /-- A mnemonic with an encoding suffix (`mov.s`, `.d8`, `.d32`). -/
@@ -113,16 +89,12 @@ inductive Refusal where
   | characterConstant
   /-- A character outside the accepted grammar. -/
   | unsupportedCharacter (c : Char)
-  /-- A number outside GNU `as`'s integer forms that Kraken's parser reads the same way. -/
+  /-- A number outside GNU `as`'s integer forms, or outside 64 bits. -/
   | unsupportedNumber (token : String)
-  /-- `--` (a Lean comment to Kraken's parser). -/
-  | doubleMinus
+  /-- The tokens do not form an instruction. -/
+  | syntax (message : String)
   /-- A `/*` comment without its `*/`. -/
   | unterminatedComment
-  /-- The statement parsed to this many directives, not one instruction (`nop nop`). -/
-  | notOneInstruction (count : Nat)
-  /-- The statement parsed to a directive that is not an instruction. -/
-  | notAnInstruction
   /-- The printer would not render the instruction faithfully (`X86.instrIssues`). -/
   | formIssues (issues : List FormIssue)
   /-- The instruction checker rejects it (unsupported, unencodable, or a feature disabled). -/
@@ -139,13 +111,13 @@ def Refusal.kind : Refusal → String
   | .localLabelReference .. => "localLabelReference" | .pseudoPrefix .. => "pseudoPrefix"
   | .unsupportedPrefix .. => "unsupportedPrefix" | .danglingPrefix .. => "danglingPrefix"
   | .unknownMnemonic .. => "unknownMnemonic"
-  | .unsupportedInstruction .. => "unsupportedInstruction" | .movabs .. => "movabs"
+  | .unsupportedInstruction .. => "unsupportedInstruction"
+  | .ambiguousSuffix .. => "ambiguousSuffix" | .movabs .. => "movabs"
   | .mnemonicSuffix .. => "mnemonicSuffix" | .stringLiteral => "stringLiteral"
   | .characterConstant => "characterConstant"
   | .unsupportedCharacter .. => "unsupportedCharacter"
-  | .unsupportedNumber .. => "unsupportedNumber" | .doubleMinus => "doubleMinus"
+  | .unsupportedNumber .. => "unsupportedNumber" | .syntax .. => "syntax"
   | .unterminatedComment => "unterminatedComment"
-  | .notOneInstruction .. => "notOneInstruction" | .notAnInstruction => "notAnInstruction"
   | .formIssues .. => "formIssues" | .rejected .. => "rejected" | .roundTrip .. => "roundTrip"
   | .unknownClobber .. => "unknownClobber"
 
@@ -154,25 +126,38 @@ def Refusal.describe : Refusal → String
   | .directive n => s!"directive `{n}` (directives are not supported in inline asm)"
   | .labelDefinition n => s!"label definition `{n}:` (labels are not supported in inline asm)"
   | .localLabelReference r => s!"local-label reference `{r}` (labels are not supported in inline asm)"
-  | .pseudoPrefix t => s!"pseudo-prefix `{t}` is not supported"
+  | .pseudoPrefix t => s!"pseudo-prefix `\{{t}}` is not supported here"
   | .unsupportedPrefix n => s!"prefix `{n}` is not supported"
   | .danglingPrefix n => s!"prefix `{n}` at the end of the template, with no instruction"
-  | .unknownMnemonic m d => s!"unknown or unsupported instruction `{m}` ({d})"
-  | .unsupportedInstruction m d => s!"unsupported form of `{m}`: {d}"
+  | .unknownMnemonic m => s!"unknown or unsupported instruction `{m}`"
+  | .unsupportedInstruction m => s!"no supported form of `{m}` has these operands"
+  | .ambiguousSuffix m fs => s!"`{m}` needs a size suffix here: it could be any of {fs}"
   | .movabs m => s!"`{m}` is not supported (Kraken's AST does not record `movabs`)"
   | .mnemonicSuffix m => s!"mnemonic `{m}` has an encoding suffix, which is not supported"
   | .stringLiteral => "string literal (not supported in inline asm)"
   | .characterConstant => "character constant (not supported in inline asm)"
   | .unsupportedCharacter c => s!"character {repr c} is not supported"
   | .unsupportedNumber t => s!"number `{t}` is not supported"
-  | .doubleMinus => "`--` is not supported"
+  | .syntax m => m
   | .unterminatedComment => "unterminated `/*` comment"
-  | .notOneInstruction n => s!"the statement reads as {n} instructions, not one"
-  | .notAnInstruction => "the statement is not an instruction"
   | .formIssues is => s!"the instruction would not print faithfully: {repr is}"
   | .rejected e => s!"the instruction checker rejects it: {e}"
   | .roundTrip p => s!"the instruction prints as `{p}`, which does not parse back to it"
   | .unknownClobber n => s!"unknown clobber `{n}`"
+
+/-- The refusal for a parser error. -/
+def refusalOf : Att.ParseError.Kind → Refusal
+  | .unsupportedCharacter c => .unsupportedCharacter c
+  | .unsupportedNumber t => .unsupportedNumber t
+  | .localLabelReference t => .localLabelReference t
+  | .syntax m => .syntax m
+  | .unknownMnemonic m => .unknownMnemonic m
+  | .unsupportedPrefix p => .unsupportedPrefix p
+  | .pseudoPrefix p => .pseudoPrefix p
+  | .movabs m => .movabs m
+  | .mnemonicSuffix m => .mnemonicSuffix m
+  | .noForm m => .unsupportedInstruction m
+  | .ambiguous m fs => .ambiguousSuffix m fs
 
 /-- A refusal, with where it is: the position in the template and the statement (after comment
 removal), or none for a clobber. -/
@@ -256,13 +241,9 @@ termination_by l => l.length
 def lex (t : String) : Except (Nat × Refusal) (Array Stmt) :=
   lexAux (t.toList.zipIdx) .code #[] #[]
 
-/-! ## Words and the checks before Kraken's parser -/
+/-! ## Statements before the parser -/
 
 def isWordChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '.'
-
-/-- The characters accepted outside comments. -/
-def isAllowedChar (c : Char) : Bool :=
-  c.isAlphanum || " %$,():._@+-*".contains c
 
 /-- The words (maximal runs of letters, digits, `_` and `.`) with their indices. -/
 def words (s : Stmt) : List (String × Nat) :=
@@ -282,57 +263,18 @@ def words (s : Stmt) : List (String × Nat) :=
         | none => go rest (k + 1) none acc
   go s.toList 0 none []
 
-/-- The prefixes GNU `as` knows for x86 (GNU `as` manual, i386 "Instruction Prefixes"),
-written as words before a mnemonic. -/
-def gasPrefixes : List String :=
-  ["lock", "rep", "repe", "repz", "repne", "repnz", "notrack", "data16", "data32", "addr16",
-   "addr32", "rex", "rex64", "cs", "ds", "es", "fs", "gs", "ss", "xacquire", "xrelease", "bnd"]
-
-def isPrefixWord (w : String) : Bool :=
-  let w := w.toLower
-  gasPrefixes.contains w || w.startsWith "rex."
-
-def allDigits (s : String) : Bool := !s.isEmpty && s.all Char.isDigit
-
-/-- Whether a word that starts with a digit is a number GNU `as` and Kraken's parser read the
-same way: `0`, decimal, octal, hexadecimal or binary. -/
-def numberOk (w : String) : Bool :=
-  let cs := w.toList
-  match cs with
-  | ['0'] => true
-  | '0' :: x :: ds =>
-    if x == 'x' || x == 'X' then !ds.isEmpty && ds.all Char.isHexDigit
-    else if x == 'b' || x == 'B' then !ds.isEmpty && ds.all (fun c => c == '0' || c == '1')
-    else (x :: ds).all (fun c => '0' ≤ c && c ≤ '7')
-  | d :: ds => d.isDigit && d != '0' && ds.all Char.isDigit
-  | [] => false
-
-/-- Whether a word is a local-label reference `Nb`/`Nf`. -/
-def isLocalRef (w : String) : Bool :=
-  (w.endsWith "b" || w.endsWith "f") && allDigits (w.dropEnd 1).copy
-
-/-- A statement ready for Kraken's parser: its text (mnemonic, prefixes and registers
-lowercased), the template offset of each character, the mnemonic and its index, or the prefixes
-when the statement is only prefixes. -/
+/-- A statement for the parser: its text, the template offset of each character, and whether
+it is only prefixes (`lock;`). -/
 structure Prepared where
   text : String
   offs : Array Nat
-  mnemonic : String
-  mnemonicAt : Nat
-  /-- Whether the statement starts with a prefix word. -/
-  prefixed : Bool
-  /-- The statement is only these prefixes (`lock;`). -/
   prefixOnly : Bool
   deriving Repr, Inhabited
 
-/-- The checks before Kraken's parser (see the module documentation), on a non-empty trimmed
+/-- The checks before the parser (see the module documentation), on a non-empty trimmed
 statement. A refusal is the index in the statement and the reason. -/
 def prepare (s : Stmt) : Except (Nat × Refusal) Prepared := do
   let cs := s.map (·.1)
-  -- Pseudo-prefixes first: their braces are otherwise refused characters.
-  if cs[0]? == some '{' then
-    let t := String.ofList (cs.toList.takeWhile (· != '}')) ++ "}"
-    throw (0, .pseudoPrefix t)
   let ws := words s
   -- Label definitions and directives, named by their first word, before anything they contain.
   if let some (w0, 0) := ws.head? then
@@ -340,114 +282,54 @@ def prepare (s : Stmt) : Except (Nat × Refusal) Prepared := do
     if after.head? == some ':' then throw (0, .labelDefinition w0)
     if w0.startsWith "." then throw (0, .directive w0)
   for h : k in [0:cs.size] do
-    let c := cs[k]
-    if c == '"' then throw (k, .stringLiteral)
-    if c == '\'' then throw (k, .characterConstant)
-    unless isAllowedChar c do throw (k, .unsupportedCharacter c)
-    if c == '-' && cs[k + 1]? == some '-' then throw (k, .doubleMinus)
-  let some (w0, j0) := ws.head? | throw (0, .unknownMnemonic s.text "no mnemonic")
-  if j0 != 0 then throw (0, .unknownMnemonic s.text "no mnemonic")
-  for (w, j) in ws do
-    if w.front.isDigit then
-      if isLocalRef w then throw (j, .localLabelReference w)
-      unless numberOk w do throw (j, .unsupportedNumber w)
-  -- Prefixes, then the mnemonic.
-  let pfx := ws.takeWhile (isPrefixWord ·.1)
-  let rest := ws.drop pfx.length
-  -- Words to lowercase: the prefixes, the mnemonic, and every word right after `%`.
-  let lowerAt : List (Nat × Nat) :=
-    (pfx ++ rest.take 1).map (fun (w, j) => (j, w.length)) ++
-      (ws.filter fun (_, j) => j > 0 && cs[j - 1]? == some '%').map (fun (w, j) => (j, w.length))
-  let lowered := cs.mapIdx fun k c =>
-    if lowerAt.any (fun (j, n) => j ≤ k && k < j + n) then c.toLower else c
-  let text := String.ofList lowered.toList
-  let offs := s.map (·.2)
-  match rest.head? with
-  | none =>
-    -- Only prefixes: nothing else may follow them.
-    let lastEnd := match pfx.getLast? with | some (w, j) => j + w.length | none => 0
-    if lastEnd != cs.size then throw (lastEnd, .unknownMnemonic s.text "no mnemonic")
-    return { text, offs, mnemonic := "", mnemonicAt := 0, prefixed := true, prefixOnly := true }
-  | some (m, j) =>
-    let m := m.toLower
-    if m.startsWith "movabs" then throw (j, .movabs m)
-    if m.contains '.' then throw (j, .mnemonicSuffix m)
-    return { text, offs, mnemonic := m, mnemonicAt := j, prefixed := !pfx.isEmpty,
-             prefixOnly := false }
+    if cs[k] == '"' then throw (k, .stringLiteral)
+    if cs[k] == '\'' then throw (k, .characterConstant)
+  -- Only prefix words and spaces: the prefixes of the next statement.
+  let prefixOnly := !ws.isEmpty && ws.all (Att.isPrefixWord ·.1.toLower) &&
+    cs.all (fun c => isWordChar c || c == ' ')
+  return { text := s.text, offs := s.map (·.2), prefixOnly }
 
 /-- Apply pending prefixes (from statements that were only prefixes) to a statement. -/
 def Prepared.withPrefix (p : Prepared) (pfx : String) (pfxOffs : Array Nat) : Prepared :=
   if pfx.isEmpty then p else
-  { p with text := pfx ++ " " ++ p.text, offs := pfxOffs.push (pfxOffs.back?.getD 0) ++ p.offs,
-           mnemonicAt := p.mnemonicAt + pfx.length + 1, prefixed := true }
-
-/-- The column (from 0) of a Kraken parser message `<input>:1:C: msg`, and the message. -/
-def krakenColumn (msg : String) : Option Nat × String :=
-  match msg.splitOn ":" with
-  | "<input>" :: _ :: c :: rest =>
-    match c.toNat? with
-    | some n => (some n, (":".intercalate rest).trimAscii.copy)
-    | none => (none, msg)
-  | _ => (none, msg)
-
-/-- Classify a failed parse of `p` by where Kraken's parser stopped (see the module
-documentation). The result is the index in `p.text` and the refusal. -/
-def classifyParseError (p : Prepared) (msg : String) : Nat × Refusal :=
-  let (col, detail) := krakenColumn msg
-  let first := (p.text.toList.takeWhile isWordChar)
-  match col with
-  | some 0 =>
-    if p.prefixed then (0, .unsupportedPrefix (String.ofList first))
-    else (0, .unknownMnemonic p.mnemonic detail)
-  | some c =>
-    if c == p.mnemonicAt && !p.prefixed then (c, .unknownMnemonic p.mnemonic detail)
-    else (c, .unsupportedInstruction p.mnemonic detail)
-  | none => (p.mnemonicAt, .unsupportedInstruction p.mnemonic detail)
+  { p with text := pfx ++ " " ++ p.text, offs := pfxOffs.push (pfxOffs.back?.getD 0) ++ p.offs }
 
 /-! ## The template parser -/
 
-/-- Check one parsed statement: exactly one instruction, printed faithfully, accepted by the
-instruction checker, and printing back to itself through `parse`. -/
-def checkParsed (parse : String → IO _root_.Program) (fs : FeatureSet) (p : Prepared)
-    (prog : _root_.Program) : IO (Except (Nat × Refusal) Instr) := do
-  match prog with
-  | [.instr i] =>
-    let issues := X86.instrIssues i
-    if !issues.isEmpty then return .error (p.mnemonicAt, .formIssues issues)
-    match checkInstr fs i with
-    | .error e => return .error (p.mnemonicAt, .rejected e)
-    | .ok _ =>
-      let printed := x86_64.printInstr i
-      let back ← try (some <$> parse printed) catch _ => pure none
-      if back == some [.instr i] then return .ok i
-      else return .error (p.mnemonicAt, .roundTrip printed)
-  | [.label l] => return .error (0, .labelDefinition l)
-  | [_] => return .error (0, .notAnInstruction)
-  | ds => return .error (0, .notOneInstruction ds.length)
+/-- Check one parsed instruction: printed faithfully, accepted by the instruction checker, and
+printing and parsing back to itself. -/
+def checkParsed (fs : FeatureSet) (i : Instr) : Except Refusal Instr := do
+  let issues := X86.instrIssues i
+  if !issues.isEmpty then throw (.formIssues issues)
+  match checkInstr fs i with
+  | .error e => throw (.rejected e)
+  | .ok _ =>
+    let printed := x86_64.printInstr i
+    match Att.parseInstr printed with
+    | .ok i' => if i' == i then return i else throw (.roundTrip printed)
+    | .error _ => throw (.roundTrip printed)
 
 /-- Parse a substituted inline-asm template into instructions in the current section, or refuse
-it with the first problem (see the module documentation). `parse` is Kraken's AT&T parser,
-`Kraken.X64.Parser.parse`; `clobbers` are the declared clobber names, refused when unknown
-(`checkClobbers` checks them against the instructions); `features` are the enabled CPU features
-for `checkInstr`. -/
-def parseTemplate (parse : String → IO _root_.Program) (template : String)
-    (clobbers : List String := []) (features : FeatureSet := []) :
-    IO (Except Error (Array Item)) := do
+it with the first problem (see the module documentation). `clobbers` are the declared clobber
+names, refused when unknown (`checkClobbers` checks them against the instructions); `features`
+are the enabled CPU features for `checkInstr`. -/
+def parseTemplate (template : String) (clobbers : List String := [])
+    (features : FeatureSet := []) : Except Error (Array Item) := do
   let at_ (o : Nat) (stmt : String) (r : Refusal) : Error :=
     { pos := some (posOf template o), statement := stmt, refusal := r }
   for c in clobbers do
     unless isClobberName c do
-      return .error { pos := none, statement := "", refusal := .unknownClobber c }
+      throw { pos := none, statement := "", refusal := .unknownClobber c }
   let stmts ← match lex template with
     | .ok s => pure s
-    | .error (o, r) => return .error (at_ o "" r)
+    | .error (o, r) => throw (at_ o "" r)
   let mut items : Array Item := #[]
   let mut pfx : String := ""
   let mut pfxOffs : Array Nat := #[]
   for s in stmts do
     let p ← match prepare s with
       | .ok p => pure p
-      | .error (k, r) => return .error (at_ (s[k]?.map (·.2) |>.getD 0) s.text r)
+      | .error (k, r) => throw (at_ (s[k]?.map (·.2) |>.getD 0) s.text r)
     if p.prefixOnly then
       pfx := if pfx.isEmpty then p.text else pfx ++ " " ++ p.text
       pfxOffs := if pfxOffs.isEmpty then p.offs else pfxOffs.push (p.offs[0]?.getD 0) ++ p.offs
@@ -455,17 +337,18 @@ def parseTemplate (parse : String → IO _root_.Program) (template : String)
     let p := p.withPrefix pfx pfxOffs
     pfx := ""; pfxOffs := #[]
     let offAt (k : Nat) : Nat := p.offs[k]?.getD (p.offs.back?.map (· + 1) |>.getD 0)
-    let prog ← try (Except.ok <$> parse p.text) catch e => pure (.error (toString e))
-    match prog with
-    | .error msg =>
-      let (k, r) := classifyParseError p msg
-      return .error (at_ (offAt k) p.text r)
-    | .ok prog =>
-      match ← checkParsed parse features p prog with
-      | .error (k, r) => return .error (at_ (offAt k) p.text r)
+    match Att.parseInstr p.text with
+    | .error e => throw (at_ (offAt e.offset) p.text (refusalOf e.kind))
+    | .ok i =>
+      match checkParsed features i with
+      | .error r =>
+        let k := match Att.lex p.text with
+          | .ok ts => (Att.split ts.toList p.text.length).toOption.map (·.mnemonicAt) |>.getD 0
+          | .error _ => 0
+        throw (at_ (offAt k) p.text r)
       | .ok i => items := items.push (Item.instr i)
   if !pfx.isEmpty then
-    return .error (at_ (pfxOffs[0]?.getD 0) pfx (.danglingPrefix pfx))
-  return .ok items
+    throw (at_ (pfxOffs[0]?.getD 0) pfx (.danglingPrefix pfx))
+  return items
 
 end X86Asm.InlineAsm

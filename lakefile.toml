@@ -50,8 +50,6 @@ supportInterpreter = true
 name = "tests"
 root = "Tests"
 srcDir = "tests"
-# The inline-asm tests run Kraken's run-time parser, which elaborates in the interpreter.
-supportInterpreter = true
 
 [[lean_lib]]
 name = "AuditFixture"
@@ -219,5 +217,15 @@ srcDir = "tests"
 name = "inline-asm-gen"
 root = "InlineAsmGen"
 srcDir = "tests"
-# Kraken's run-time parser elaborates in the interpreter.
+
+# The differential test against Kraken's run-time parser, which elaborates in the interpreter.
+[[lean_exe]]
+name = "inline-asm-kraken-diff"
+root = "InlineAsmKrakenDiff"
+srcDir = "tests"
 supportInterpreter = true
+
+[[lean_exe]]
+name = "att-roundtrip"
+root = "AttRoundTrip"
+srcDir = "tests"

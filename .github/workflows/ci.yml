@@ -84,7 +84,14 @@ jobs:
       - name: Inline-asm corpus
         # Every accepted template of tests/inline-asm/corpus.json assembles with `as` to the
         # same bytes and relocations as its printed items; refusals have the expected kinds.
-        run: python3 tests/inline-asm/run.py
+        # The AT&T parser reads back the printing of every encoding-oracle instance (quick and
+        # large) exactly, and agrees with Kraken's run-time parser on the corpus.
+        run: |
+          python3 tests/inline-asm/run.py
+          lake build att-roundtrip inline-asm-kraken-diff
+          lake exe att-roundtrip quick
+          lake exe att-roundtrip large
+          lake exe inline-asm-kraken-diff tests/inline-asm/corpus.json
 
       - name: Data oracle (quick)
         run: tests/data-oracle.sh quick
