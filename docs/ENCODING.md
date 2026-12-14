@@ -3,8 +3,9 @@
 **Status: milestone 3 complete.** Every family of `PLAN.md` is covered, including
 `bt`/`bts`/`btr`, `notrack` and the GOT, PLT and TLS relocation modifiers, the legacy SSE packed
 bitwise operations, the scalar SSE/SSE2 arithmetic, comparisons and conversions, ADX (`adcx`,
-`adox`) and the general-purpose BMI2 forms (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`,
-VEX-encoded). The full
+`adox`), the general-purpose BMI2 forms (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`,
+VEX-encoded) and the FMA3 scalar forms (`vfmadd`, `vfmsub`, `vfnmadd`, `vfnmsub` in the `132`,
+`213`, `231` orders, `ss` and `sd`, VEX-encoded). The full
 encode–resolve–decode inverse is proved for every family (milestone 8; see *The inverse
 theorem*).
 
@@ -209,6 +210,7 @@ Kraken has:
 | `bsf bsr popcnt lzcnt tzcnt bswap` | `0F BC/BD`, `F3 0F B8/BD/BC`, `0F C8`+r |
 | `adcx adox` (ADX) | `66 0F 38 F6 /r`, `F3 0F 38 F6 /r` (`REX.W` for 64 bits; 32 and 64 bits only) |
 | `mulx rorx shlx sarx shrx` (BMI2) | `VEX.LZ.F2.0F38 F6 /r`, `VEX.LZ.F2.0F3A F0 /r ib`, `VEX.LZ.{66,F3,F2}.0F38 F7 /r` (`W1` for 64 bits; 32 and 64 bits only) |
+| `vfmadd vfmsub vfnmadd vfnmsub` `132 213 231` `ss sd` (FMA3) | `VEX.LIG.66.0F38.W0` (`ss`) or `W1` (`sd`) `99`/`A9`/`B9` (`vfmadd`), `9B`/`AB`/`BB` (`vfmsub`), `9D`/`AD`/`BD` (`vfnmadd`), `9F`/`AF`/`BF` (`vfnmsub`) for `132`/`213`/`231` `/r`, `L = 0`; `xmm, xmm, xmm/m32` (`ss`) or `xmm/m64` (`sd`), Intel `dst, src2, src3` with `dst` in ModRM.reg, `src2` in `VEX.vvvv` and `src3` in ModRM.rm (`%xmm0`–`%xmm15`; no alignment requirement) |
 | `cmovcc setcc` | `0F 40`+cc, `0F 90`+cc `/0` |
 | `jcc jmp call jrcxz ret` | `70`+cc / `0F 80`+cc, `EB`/`E9`, `E8`, `FF /4`, `FF /2`, `E3`, `C3`; `notrack` (`3E`) on `FF /2`, `FF /4` |
 | `push pop leave` | `50`/`58`+r, `6A`, `68`, `FF /6`, `8F /0` (64 and 16 bits), `C9`/`66 C9` |
@@ -230,7 +232,7 @@ also has 8- and 16-bit forms, which have no encoding, and the encoder rejects th
 (`invalidOperands`). The mandatory prefix comes after a segment override and `67`, before `REX`
 (`64 67 F2 0F 58 …`, `64 F2 4D 0F 2A …`), as GNU `as` writes them. They take no TLS modifier
 (*The TLS forms*); `@GOTPCREL` gets plain `R_X86_64_GOTPCREL` (no relaxable form). The scalar semantics
-(lean-x86-float, default floating-point environment) are described in `docs/ASM.md`.
+(lean-hardware-float, default floating-point environment) are described in `docs/ASM.md`.
 
 ## Canonical choices and alternatives
 
@@ -267,14 +269,18 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   accumulator and an absolute address at a 32-bit address size, which `as` writes as
   `moffs32` (`67 A1`) where the encoder uses `67 8B 04 25`;
 * shifts by the constant 1 use `D0`/`D1`;
-* **VEX** (SDM Vol. 2A, §2.3.5): the BMI2 forms always take the three-byte prefix `C4 [R̄ X̄ B̄
+* **VEX** (SDM Vol. 2A, §2.3.5): the BMI2 and FMA3 forms always take the three-byte prefix `C4 [R̄ X̄ B̄
   m-mmmm] [W v̄v̄v̄v̄ L pp]` (`vexC4`), with the inverted `R̄`, `X̄`, `B̄` of the ModRM `reg`, the
   SIB index and the ModRM `rm`/SIB base, map `0F 38` (`mulx`, `shlx`, `sarx`, `shrx`) or `0F 3A`
-  (`rorx`), `W` for 64 bits, `vvvv` (inverted; `1111` for `rorx`), `L = 0` and `pp` the implied
-  prefix (`66` = 1, `F3` = 2, `F2` = 3). The two-byte form `C5 [R̄ v̄v̄v̄v̄ L pp]` implies map
+  (`rorx`), `W` for 64 bits (for `sd` in FMA3), `vvvv` (inverted; `1111` for `rorx`; `src2`, an
+  xmm register, in FMA3), `L = 0` and `pp` the implied prefix (`66` = 1, `F3` = 2, `F2` = 3;
+  always `66` for FMA3). The FMA3 scalar forms are `LIG` (the processor ignores `L`); GNU `as`
+  writes `L = 0` (its default `-mavxscalar=128`, observed as a black box), and so does the
+  encoder, and the decoder reads only `L = 0`. The two-byte form `C5 [R̄ v̄v̄v̄v̄ L pp]` implies map
   `0F`, `W = 0` and no `X`/`B`, so it can express none of these. GNU `as` 2.41 (black box)
   writes `C4` for all of them, with and without extended registers, and also under its
-  `{vex2}` pseudo-prefix, which it then ignores. The decoder accepts `C4` only without a
+  `{vex2}` pseudo-prefix, which it then ignores (2.46 writes `C4` for the FMA3 forms too, which
+  `C5` cannot express either: they are in map `0F 38`). The decoder accepts `C4` only without a
   preceding REX, `66`, `F2`, `F3` or `lock` prefix (the SDM makes those `#UD`), only with
   `L = 0`, and `rorx` only with `vvvv = 1111`; it rejects `C5`, which no supported instruction
   uses;
@@ -309,7 +315,8 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
 `EncodeError` and the checker's three classes (`InstrCheckError`):
 
 * **unsupported** (`EncodeError.unsupported`, `unsupportedExpr`): AVX (`v*`, `vzeroupper`),
-  AVX-512, SHA, SSSE3 (`pshufb`, `palignr`), SSE4.1 (`pblendw`), `.align` padding (`nopalign`, a layout directive),
+  AVX-512 (including an FMA3 form with an operand among `%xmm16`–`%xmm31`, which GNU `as`
+  encodes with EVEX), SHA, SSSE3 (`pshufb`, `palignr`), SSE4.1 (`pblendw`), `.align` padding (`nopalign`, a layout directive),
   short branches with an absolute symbolic displacement (see above), a near branch displacement
   with `@tpoff`/`@dtpoff`, a PC-relative modifier other than a TLS one outside a `%rip`-relative
   displacement or a branch
@@ -320,7 +327,7 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   expressions that are not a single relocation, such as a label difference as an immediate
   (`btq $.Lb-.La, %rax`, whose value depends on the layout). GNU `as` accepts all of these.
 * **featureDisabled**: `popcnt` (POPCNT), `lzcnt` (LZCNT/ABM), `tzcnt` (BMI1), `cmpxchg16b` (CX16),
-  `adcx`/`adox` (ADX), `mulx`/`rorx`/`shlx`/`sarx`/`shrx` (BMI2).
+  `adcx`/`adox` (ADX), `mulx`/`rorx`/`shlx`/`sarx`/`shrx` (BMI2), the FMA3 forms (`fma`).
 * **unencodable** (every other error): `%ah`/`%bh`/`%ch`/`%dh` in an instruction needing REX
   (64-bit size, `r8`–`r15`, `spl`/`bpl`/`sil`/`dil`) (`%sil`… are fine and force a REX prefix);
   `%rsp` as an index; `%rip` with an index; 16/8-bit address sizes; two memory operands; 8-bit
@@ -372,7 +379,7 @@ on `propext`, `Classical.choice` and `Quot.sound`. The proof is in layers:
   `done` (`Inverse/Frame.lean`), the immediates (`immZ`, `imm8s`, `immU8`, `relField`;
   `Inverse/Imm.lean`) and frames for ModRM, `plain` and register-in-opcode encodings
   (`Inverse/Arm.lean`);
-* one theorem per accepting arm of `encodeBody` (`encodeBody_inverse` splits on all 69 arms; 68 use a per-form theorem, and the last, which always returns an error, is closed by contradiction):
+* one theorem per accepting arm of `encodeBody` (`encodeBody_inverse` splits on all 70 arms; 69 use a per-form theorem, and the last, which always returns an error, is closed by contradiction):
   `Inverse/Alu.lean` (ALU, all forms), `Mov.lean` (`test`, `mov` with `moffs`, `movabs`, `B0`/`B8`,
   `C6`/`C7`), `Mov2.lean` (`movsx`/`movzx`/`movslq`, `lea`, `xchg`, `xadd`), `Group.lean`
   (`cmpxchg`, `cmpxchg16b`, group 3, `inc`/`dec`, `imul`, shifts, `shld`/`shrd`, bit tests, bit
@@ -384,7 +391,10 @@ on `propext`, `Classical.choice` and `Quot.sound`. The proof is in layers:
   (`inv_cvtts2si`)) and `Bmi2.lean` (`adcx`/`adox`; and `mulx`, `rorx`, `shlx`/`sarx`/`shrx`
   through `inv_vex`, the frame for VEX encodings: `decode1_C4` reads the two VEX bytes into a
   decoding context whose REX bits are VEX's `W`, `R`, `X`, `B` (`vex_p1`, `vex_p2`), so the
-  ModRM operand lemmas apply unchanged, and `regOfNum_vvvv` reads the `vvvv` register).
+  ModRM operand lemmas apply unchanged, and `regOfNum_vvvv` reads the `vvvv` register) and
+  `Fma.lean` (the 24 FMA3 forms, `inv_fma`, through the same `inv_vex`: `vex_dec_fma` decodes
+  the opcode `fmaOpcode op ord` back to `op` and `ord` (`fmaOfOpcode_fmaOpcode`), `W` to `ss` or
+  `sd`, and `vvvv` to the xmm register `src2`).
 
 No family is left unproved. What the theorem does not cover: `lower` is a part of `normalise`,
 so the theorem says nothing about whether `normalise` is the intended reading of a Kraken
@@ -402,9 +412,9 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
 ## Tests
 
 * `lake test`: exact bytes for ~170 representative forms (`tests/Encoding/Unit.lean`, including
-  the bit tests, ADX and BMI2, scalar SSE and the conversions, `notrack` and each relocation modifier with `as`'s bytes and relocations);
+  the bit tests, ADX and BMI2, scalar SSE and the conversions, FMA3, `notrack` and each relocation modifier with `as`'s bytes and relocations);
   decoder, resolver and range edge cases; the three-way classification of every rejection
-  sample; and the round trip above on all generated instances (quick mode, ~24k), with two
+  sample; and the round trip above on all generated instances (quick mode, ~28k), with two
   symbol layouts and values for every modifier.
 * The instances (`tests/Encoding/Cases.lean`) are generated without consulting the encoder: the
   only invalid candidates the generator produces are high-byte/REX conflicts, which
@@ -427,8 +437,8 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
     `%rip`-relative operands that name a symbol compared by their targets (a constant `%rip`
     displacement is relative to each encoding's own end, so it is compared as written) (so a near `jcc` to a local label, which `as`
     relaxes to the short form, is checked too, as would be two SSE move forms of different
-    lengths with a `%rip`-relative operand). The ADX and BMI2 forms and the legacy SSE operations
-    (packed and scalar) and conversions have no such fallback (`exactRequired`): their bytes must equal `as`'s, unless the object writer refuses the
+    lengths with a `%rip`-relative operand). The ADX and BMI2 forms, the legacy SSE operations
+    (packed and scalar) and conversions, and the FMA3 forms have no such fallback (`exactRequired`): their bytes must equal `as`'s, unless the object writer refuses the
     instance as a documented length difference (`asLengthDiffers`);
   - **relocations** (`readelf -rW`): same symbol, type and addend (measured from the field's
     end), at the same offsets when the bytes are identical; and, fully resolved with the
@@ -448,8 +458,12 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
     must agree in text and relocations, with relocation offsets compared only where the bytes
     are identical (the documented alternatives in their listed texts).
   `as` must reject every unencodable sample (including every generated high-byte/REX conflict)
-  and accept the feature-gated and unsupported ones. Quick mode (CI) has ~24k instances, large
-  mode (nightly, seed = run number) ~1.29M, with every register combination in each family.
+  and accept the feature-gated and unsupported ones. Quick mode (CI) has ~28k instances, large
+  mode (nightly, seed = run number) ~1.40M, with every register combination in each family. The
+  FMA3 forms are ~4.6k of the quick instances (~110k in large mode; 192 per form in quick mode:
+  every xmm register in each position, the eight low/high combinations of the three positions,
+  every memory sample at both address sizes, and the `@GOTPCREL`/`@PLT` roles of `memUses`), all
+  byte-identical to `as`.
 * The modifier families put `@GOTPCREL` in every role (so all three GOT kinds occur; a 16-bit
   `push` in place of the unsupported 64-bit one), and `@PLT` in the same roles, at both address
   sizes (no `@GOTPCREL` with a segment override); `@gottpoff`, `@tlsgd` and `@tlsld` in their
@@ -473,7 +487,7 @@ arithmetic. The overflow ranges have spot checks only: GNU `ld` probes recorded 
   loads (64- and 16-bit, with an addend), stores and indirect calls, 64-bit pushes of a GOT slot
   and `%fs:`/`%gs:` `@gottpoff` loads. `unencodable246` holds the TLS forms only `as` 2.46
   rejects (2.41 accepts them: `adcx`, `lea` with `@gottpoff`, 32-bit loads, stores, `(%eip)`,
-  `leaq sym@tlsgd(%rip), %rax`, SSE and VEX forms with `@tlsgd`, branches, ...); the oracle
+  `leaq sym@tlsgd(%rip), %rax`, SSE, VEX and FMA3 forms with `@tlsgd`, branches, ...); the oracle
   checks that the checker refuses every unencodable sample, and that `as` rejects those of
   `unencodable246` when it is 2.46 or later (with 2.41 it reports them unchecked).
 * The text check keeps the address size

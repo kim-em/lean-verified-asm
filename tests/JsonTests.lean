@@ -132,7 +132,19 @@ def allAvx : List Instr := [
   vec .W128 (.ucomiss (x .mm1) (vx .mm2)), vec .W128 (.ucomisd (x .mm1) vm),
   vec .W128 (.comiss (x .mm1) (vx .mm2)), vec .W128 (.comisd (x .mm1) (vx .mm2)),
   vec .W128 (.cvtsi2ss .W32 (x .mm1) (rm .rax .W32)), vec .W128 (.cvtsi2sd .W64 (x .mm1) m),
-  vec .W128 (.cvttss2si .W64 (r .rax) (vx .mm2)), vec .W128 (.cvttsd2si .W32 (r .rax .W32) vm)]
+  vec .W128 (.cvttss2si .W64 (r .rax) (vx .mm2)), vec .W128 (.cvttsd2si .W32 (r .rax .W32) vm),
+  vec .W128 (.vfmadd132ss (x .mm0) (x .mm5) (vx .mm2)), vec .W128 (.vfmadd132sd (x .mm1) (x .mm6) vm),
+  vec .W128 (.vfmadd213ss (x .mm2) (x .mm7) (vx .mm2)), vec .W128 (.vfmadd213sd (x .mm3) (x .mm8) vm),
+  vec .W128 (.vfmadd231ss (x .mm4) (x .mm9) (vx .mm2)), vec .W128 (.vfmadd231sd (x .mm5) (x .mm10) vm),
+  vec .W128 (.vfmsub132ss (x .mm6) (x .mm11) (vx .mm2)), vec .W128 (.vfmsub132sd (x .mm7) (x .mm12) vm),
+  vec .W128 (.vfmsub213ss (x .mm8) (x .mm13) (vx .mm2)), vec .W128 (.vfmsub213sd (x .mm9) (x .mm14) vm),
+  vec .W128 (.vfmsub231ss (x .mm10) (x .mm15) (vx .mm2)), vec .W128 (.vfmsub231sd (x .mm11) (x .mm0) vm),
+  vec .W128 (.vfnmadd132ss (x .mm12) (x .mm1) (vx .mm2)), vec .W128 (.vfnmadd132sd (x .mm13) (x .mm2) vm),
+  vec .W128 (.vfnmadd213ss (x .mm14) (x .mm3) (vx .mm2)), vec .W128 (.vfnmadd213sd (x .mm15) (x .mm4) vm),
+  vec .W128 (.vfnmadd231ss (x .mm0) (x .mm5) (vx .mm2)), vec .W128 (.vfnmadd231sd (x .mm1) (x .mm6) vm),
+  vec .W128 (.vfnmsub132ss (x .mm2) (x .mm7) (vx .mm2)), vec .W128 (.vfnmsub132sd (x .mm3) (x .mm8) vm),
+  vec .W128 (.vfnmsub213ss (x .mm4) (x .mm9) (vx .mm2)), vec .W128 (.vfnmsub213sd (x .mm5) (x .mm10) vm),
+  vec .W128 (.vfnmsub231ss (x .mm6) (x .mm11) (vx .mm2)), vec .W128 (.vfnmsub231sd (x .mm7) (x .mm12) vm)]
 
 def allInstrs : List Instr := allRegular ++ allAvx
 
@@ -343,12 +355,12 @@ def failures : List String := Id.run do
     unless roundTrips s.program do out := out ++ [s!"{s.name}: text round trip"]
     let ok := (check (targetOf s.flags) s.program).toBool
     if ok != s.checks then out := out ++ [s!"{s.name}: check gave {ok}, expected {s.checks}"]
-  -- Every constructor of `Operation` (75) and `AvxOperation` (75) is covered.
+  -- Every constructor of `Operation` (75) and `AvxOperation` (99) is covered.
   let regNames := allRegular.filterMap fun
     | .regular _ _ op _ => some (JsonFmt.X64.encOperation op).1 | _ => none
   let avxNames := allAvx.filterMap fun
     | .avx _ _ op => some (JsonFmt.X64.encAvxOperation op).1 | _ => none
-  unless regNames.eraseDups.length == 75 && avxNames.eraseDups.length == 75 do
+  unless regNames.eraseDups.length == 75 && avxNames.eraseDups.length == 99 do
     out := out ++ [s!"allInstrs: {regNames.eraseDups.length} regular, {avxNames.eraseDups.length} vector"]
   -- Versions: 1 is read; other numbers are refused as unsupported versions, and non-integers as
   -- invalid.

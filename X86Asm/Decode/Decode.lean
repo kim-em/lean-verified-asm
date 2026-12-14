@@ -392,12 +392,26 @@ def decode0F (c : Ctx) (total : Nat) : D (NormInstr Int) := do
     done c { w := true } .cmpxchg16b .W64 [← rmMem c m]
   | _ => fail s!"0F {o}"
 
+/-- The FMA3 operation and order of a `VEX.66.0F38` opcode (the inverse of `fmaOpcode`). -/
+def fmaOfOpcode (o : Nat) : Option (FmaOp × FmaOrder) :=
+  let ord? : Option FmaOrder :=
+    if 0x99 ≤ o ∧ o < 0xA0 then some .o132 else if 0xA9 ≤ o ∧ o < 0xB0 then some .o213
+    else if 0xB9 ≤ o ∧ o < 0xC0 then some .o231 else none
+  let op? : Option FmaOp :=
+    match o % 16 with
+    | 9 => some .fmadd | 11 => some .fmsub | 13 => some .fnmadd | 15 => some .fnmsub | _ => none
+  match ord?, op? with
+  | some ord, some op => some (op, ord)
+  | _, _ => none
+
 /-- The opcode after a three-byte VEX prefix (SDM Vol. 2A, §2.3.5), with the context `c` whose
 REX bits are VEX's `W`, `R`, `X`, `B`, the opcode map `map`, the register `v` of `VEX.vvvv`,
 `VEX.L` and the implied prefix `pp`: the general-purpose BMI2 forms, whose `L` is 0 and whose
-operand size is 32 bits, or 64 with `W`. -/
+operand size is 32 bits, or 64 with `W`, and the FMA3 scalar forms (`VEX.66.0F38`, `W` for
+`sd`), whose `L` is ignored by the processor but which the encoder (like GNU `as`) writes with
+`L = 0`, the only form decoded. -/
 def decodeVex (c : Ctx) (map v l pp : Nat) : D (NormInstr Int) := do
-  unless l = 0 do fail "VEX.L = 1 in a general-purpose instruction"
+  unless l = 0 do fail "VEX.L = 1"
   let o ← byte
   let w := if c.w then Width.W64 else .W32
   let vreg : Arg Int := .reg (regOfNum w v true)
@@ -416,6 +430,13 @@ def decodeVex (c : Ctx) (map v l pp : Nat) : D (NormInstr Int) := do
     let m ← ModRM.read
     let s ← rmGpr c w m
     done c { w := true } .rorx w [regGpr c w m, s, .imm (← leU 1)]
+  | 2, o, 1 =>
+    match fmaOfOpcode o with
+    | some (op, ord) =>
+      let m ← ModRM.read
+      let s ← rmXmm c m
+      done c { w := true } (.fma op ord c.w) .W64 [regXmm c m, .xmm v, s]
+    | none => fail "an unsupported VEX instruction"
   | _, _, _ => fail "an unsupported VEX instruction"
 
 /-- One-byte opcodes. -/

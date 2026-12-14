@@ -92,7 +92,7 @@ def oracleCases (m : Mode) (seed : Nat) : Array Case :=
 conflicts, all of which go to `as`) the checker does not refuse as
 unencodable: each must be refused by the checker as well as rejected by `as`. -/
 def unencodableAccepted (m : Mode) (seed : Nat) : List String :=
-  let all : X86Asm.FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2]
+  let all : X86Asm.FeatureSet := [.popcnt, .lzcnt, .bmi1, .cx16, .adx, .bmi2, .fma]
   (unencodable ++ unencodable246 ++ (highByteCases m seed).map ("high byte with REX", ·)).filterMap fun (d, i) =>
     match X86Asm.checkInstr all i with
     | .error (.unencodable _) => none
@@ -231,14 +231,15 @@ def relocKindOfElf (plt : Bool) : String → Option RelocKind
   | "R_X86_64_TPOFF64" => some .tpoff64 | "R_X86_64_DTPOFF32" => some .dtpoff32
   | "R_X86_64_DTPOFF64" => some .dtpoff64 | _ => none
 
-/-- The ADX and BMI2 forms, and the legacy SSE operations (packed and scalar) and conversions,
-must match GNU `as`'s bytes exactly, with no decoded-equal fallback, unless the object writer
+/-- The ADX and BMI2 forms, the legacy SSE operations (packed and scalar) and conversions, and
+the FMA3 scalar forms must match GNU `as`'s bytes exactly, with no decoded-equal fallback, unless the object writer
 refuses them as a documented length difference (`asLengthDiffers`). -/
 def exactRequired (i : Instr) : Bool :=
   let family := match lower i with
     | .ok n => match n.mnem with
       | .adx _ | .mulx | .rorx | .shiftx _ => true
       | .sseOp _ | .cvtsi2ss | .cvtsi2sd | .cvttss2si | .cvttsd2si => true
+      | .fma .. => true
       | _ => false
     | .error _ => false
   family && (X86Asm.Elf.asLengthDiffers i).isNone

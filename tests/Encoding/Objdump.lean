@@ -203,6 +203,11 @@ def expectedMnems (n : NormInstr Int) : List String :=
   | .mulx => sized "mulx"
   | .rorx => sized "rorx"
   | .shiftx op => sized (match op with | .shlx => "shlx" | .sarx => "sarx" | .shrx => "shrx")
+  | .fma op ord sd =>
+    let stem := match op with
+      | .fmadd => "vfmadd" | .fmsub => "vfmsub" | .fnmadd => "vfnmadd" | .fnmsub => "vfnmsub"
+    let order := match ord with | .o132 => "132" | .o213 => "213" | .o231 => "231"
+    [stem ++ order ++ (if sd then "sd" else "ss")]
 
 def scaleNum : Width → Nat
   | .W8 => 1 | .W16 => 2 | .W32 => 4 | .W64 => 8

@@ -16,8 +16,8 @@
  *   - the destination's bits above the operand width (kept at 16 bits, cleared at 32);
  *   - every register outside the block's clobbers keeps its value (all 16 GPRs including
  *     %rsp, all 16 xmm registers), and so do the status flags unless clobbered; DF (set at
- *     random on entry) is kept; with AVX, bits 255:128 of every %ymm register are kept (the
- *     declared clobbers themselves are checked against Kraken's full state in BuiltinTests);
+ *     random on entry) is kept; with AVX, bits 255:128 of every %ymm register are kept (but
+ *     cleared in fma's accumulator, a VEX write; the declared clobbers themselves are checked against Kraken's full state in BuiltinTests);
  *   - fabs/fneg against C's fabsf/fabs and unary minus on the bit patterns (edge values: zeros,
  *     infinities, quiet and signalling NaNs of both signs, subnormals, extremes; then random
  *     ones), with the rest of bits 127:0 cleared (fabs, as andps/andpd with a zero-extended
@@ -37,6 +37,10 @@
  *     give 0x8000000000000000, x >= 2^64 gives 0, otherwise the two's complement of the
  *     truncation). GCC's casts are only called in range (outside it they are undefined in C,
  *     so they are no oracle there);
+ *   - fma against C's fmaf/fma (one rounding) on edge values, on random bit patterns and on
+ *     cancelling inputs (acc = -(x * y) rounded, so the result is the product's rounding
+ *     error), with bits 127:w of the accumulator kept; a NaN result need only be a NaN (the
+ *     payload C's fma picks may differ); only when the CPU has FMA and the OS has enabled AVX;
  *   - trap raises SIGILL (in a forked child) and does not fall through.
  *
  * Usage: builtins_test [ITERS]   (random inputs per case besides the edge values; default 32)
@@ -59,10 +63,10 @@ struct bt_case {
 #include "builtins_cases.h"
 
 enum { K_BSWAP, K_CLZ, K_CTZ, K_SELGPR, K_SELXMM, K_TRAP, K_FABS, K_FNEG, K_ZERO, K_FMIN,
-       K_FMAX, K_U32TOF, K_U64TOF, K_FTOU32, K_FTOU64 };
+       K_FMAX, K_U32TOF, K_U64TOF, K_FTOU32, K_FTOU64, K_FMA };
 static const char *kind_names[] = {"bswap", "clz", "ctz", "select.gpr", "select.xmm", "trap",
                                    "fabs", "fneg", "zero", "fmin", "fmax", "u32tof", "u64tof",
-                                   "ftou32", "ftou64"};
+                                   "ftou32", "ftou64", "fma"};
 static const char *cc_names[] = {"o", "no", "c", "nc", "z", "nz", "be", "a",
                                  "s", "ns", "p", "np", "l", "ge", "le", "g"};
 static const char *reg_names[] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rsp", "rbp",
@@ -395,10 +399,38 @@ static int ftou_defined(double x, int bits) {
 
 static int ftou_in, ftou_out;
 
-static int have_lzcnt, have_bmi1;
+
+/* C's fma on bit patterns, and NaN tests. */
+static uint32_t ref_fma32(uint32_t a, uint32_t b, uint32_t c) {
+  float x, y, z;
+  memcpy(&x, &a, 4), memcpy(&y, &b, 4), memcpy(&z, &c, 4);
+  x = fmaf(x, y, z);
+  memcpy(&a, &x, 4);
+  return a;
+}
+static uint64_t ref_fma64(uint64_t a, uint64_t b, uint64_t c) {
+  double x, y, z;
+  memcpy(&x, &a, 8), memcpy(&y, &b, 8), memcpy(&z, &c, 8);
+  x = fma(x, y, z);
+  memcpy(&a, &x, 8);
+  return a;
+}
+static int isnan32(uint32_t b) { return (b & 0x7fffffffu) > 0x7f800000u; }
+static int isnan64(uint64_t b) { return (b & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL; }
+
+/* A random factor: random bits, or a value with an exponent near 0 and a random fraction. */
+static uint64_t fma_factor(int w) {
+  uint64_t r = next();
+  if (next() % 2) return w == 32 ? (uint32_t)r : r;
+  if (w == 32) return (r & 0x807fffffu) | ((uint32_t)(127 - 20 + next() % 41) << 23);
+  return (r & 0x800fffffffffffffULL) | ((1023 - 40 + next() % 81) << 52);
+}
+
+static int have_lzcnt, have_bmi1, have_fma;
 
 static void cpu_features(void) {
   unsigned a, b, c, d;
+  if (__get_cpuid(1, &a, &b, &c, &d)) have_fma = (c >> 12) & 1;
   if (__get_cpuid(0x80000001, &a, &b, &c, &d)) have_lzcnt = (c >> 5) & 1;
   if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) have_bmi1 = (b >> 3) & 1;
 }
@@ -468,7 +500,7 @@ static void run_trap(int i, const struct bt_case *c) {
     fail(i, c, "trap: child status", (uint64_t)status, SIGILL);
 }
 
-static int skipped;
+static int skipped, skipped_fma;
 
 static void run_case(int i, const struct bt_case *c, int iters) {
   if (c->kind == K_TRAP) {
@@ -479,8 +511,12 @@ static void run_case(int i, const struct bt_case *c, int iters) {
     skipped++;
     return;
   }
+  if (c->kind == K_FMA && !(have_fma && bt_use_avx)) { /* VEX: needs OS-enabled AVX too */
+    skipped_fma++;
+    return;
+  }
   int w = c->w;
-  int isf = c->kind == K_FABS || c->kind == K_FNEG || c->kind == K_ZERO;
+  int isf = c->kind == K_FABS || c->kind == K_FNEG || c->kind == K_ZERO || c->kind == K_FMA;
   int n = (c->kind == K_SELGPR || c->kind == K_SELXMM ? 8 : isf ? NEDGES_F : nedges(w)) + iters;
   if (c->kind == K_FMIN || c->kind == K_FMAX) n = NMM * NMM + 4 * iters;
   if (c->kind == K_U32TOF || c->kind == K_U64TOF) n = NU64 + 4 * iters;
@@ -568,6 +604,50 @@ static void run_case(int i, const struct bt_case *c, int iters) {
       clob_x = c->dst;
       clob_x2 = c->src;
       clob[c->tmp] = 1;
+      break;
+    }
+    case K_FMA: {
+      /* dst = acc, src = x, tmp = y (xmm indices, possibly equal); set in that order, then
+         read back, so aliased registers hold one value. */
+      uint64_t m = w == 32 ? 0xffffffffULL : ~0ULL;
+      uint64_t xv, yv, av;
+      if (k < NEDGES_F) {
+        xv = w == 32 ? edges32[k] : edges64[k];
+        yv = w == 32 ? edges32[(5 * k + 3) % NEDGES_F] : edges64[(5 * k + 3) % NEDGES_F];
+        av = w == 32 ? edges32[(3 * k + 1) % NEDGES_F] : edges64[(3 * k + 1) % NEDGES_F];
+      } else {
+        xv = fma_factor(w), yv = fma_factor(w);
+        if (next() % 2) { /* cancel the rounded product */
+          if (w == 32) {
+            float x, y;
+            uint32_t a32, x32 = (uint32_t)xv, y32 = (uint32_t)yv;
+            memcpy(&x, &x32, 4), memcpy(&y, &y32, 4);
+            x = -(x * y);
+            memcpy(&a32, &x, 4);
+            av = a32;
+          } else {
+            double x, y;
+            memcpy(&x, &xv, 8), memcpy(&y, &yv, 8);
+            x = -(x * y);
+            memcpy(&av, &x, 8);
+          }
+        } else av = fma_factor(w);
+      }
+      bt_in_xmm[2 * c->dst] = (bt_in_xmm[2 * c->dst] & ~m) | av;
+      bt_in_xmm[2 * c->src] = (bt_in_xmm[2 * c->src] & ~m) | xv;
+      bt_in_xmm[2 * c->tmp] = (bt_in_xmm[2 * c->tmp] & ~m) | yv;
+      uint64_t lo = bt_in_xmm[2 * c->dst], hi = bt_in_xmm[2 * c->dst + 1];
+      xv = bt_in_xmm[2 * c->src] & m, yv = bt_in_xmm[2 * c->tmp] & m, av = lo & m;
+      bt_call(c->fn);
+      uint64_t got = bt_out_xmm[2 * c->dst];
+      uint64_t want = w == 32 ? ref_fma32((uint32_t)xv, (uint32_t)yv, (uint32_t)av)
+                              : ref_fma64(xv, yv, av);
+      int nan = w == 32 ? isnan32((uint32_t)want) : isnan64(want);
+      if (nan) expect(i, c, "fma NaN", w == 32 ? isnan32((uint32_t)got) : isnan64(got), 1);
+      else expect(i, c, "fma low lane", got & m, want);
+      expect(i, c, "fma bits 63:w", got & ~m, lo & ~m);
+      expect(i, c, "fma high", bt_out_xmm[2 * c->dst + 1], hi);
+      clob_x = c->dst;
       break;
     }
     case K_FMIN:
@@ -662,8 +742,11 @@ static void run_case(int i, const struct bt_case *c, int iters) {
       }
     if (!clob_flags) expect(i, c, "flags", bt_out_flags & F_STATUS, flags_before);
     expect(i, c, "DF", bt_out_flags & F_DF, bt_in_flags & F_DF);
-    if (bt_use_avx) /* legacy SSE keeps bits 255:128 of every register, clobbered or not */
-      for (int r = 0; r < 32; r++) expect(i, c, "ymm bits 255:128", bt_out_ymmhi[r], bt_in_ymmhi[r]);
+    if (bt_use_avx) /* legacy SSE keeps bits 255:128 of every register, clobbered or not; the
+                       VEX fma clears them in its accumulator */
+      for (int r = 0; r < 32; r++)
+        expect(i, c, "ymm bits 255:128", bt_out_ymmhi[r],
+               c->kind == K_FMA && r / 2 == c->dst ? 0 : bt_in_ymmhi[r]);
   }
 }
 
@@ -680,6 +763,7 @@ int main(int argc, char **argv) {
            ftou_in, ftou_out);
   printf(bt_use_avx ? " (ymm bits 255:128 checked)" : " (no AVX: ymm bits 255:128 not checked)");
   if (skipped) printf(" (%d lzcnt/tzcnt cases skipped: CPU lacks LZCNT or BMI1)", skipped);
+  if (skipped_fma) printf(" (%d fma cases skipped: CPU lacks FMA or OS-enabled AVX)", skipped_fma);
   printf("\n");
   return failures != 0;
 }

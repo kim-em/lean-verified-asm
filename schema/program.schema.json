@@ -621,6 +621,30 @@
             "cvtsi2sd",
             "cvttss2si",
             "cvttsd2si",
+            "vfmadd132ss",
+            "vfmadd132sd",
+            "vfmadd213ss",
+            "vfmadd213sd",
+            "vfmadd231ss",
+            "vfmadd231sd",
+            "vfmsub132ss",
+            "vfmsub132sd",
+            "vfmsub213ss",
+            "vfmsub213sd",
+            "vfmsub231ss",
+            "vfmsub231sd",
+            "vfnmadd132ss",
+            "vfnmadd132sd",
+            "vfnmadd213ss",
+            "vfnmadd213sd",
+            "vfnmadd231ss",
+            "vfnmadd231sd",
+            "vfnmsub132ss",
+            "vfnmsub132sd",
+            "vfnmsub213ss",
+            "vfnmsub213sd",
+            "vfnmsub231ss",
+            "vfnmsub231sd",
             "vmovdqu",
             "sha256rnds2",
             "sha256msg1",
@@ -5752,6 +5776,1110 @@
               "dstSize",
               "dst",
               "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmadd132ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmadd132ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmadd132sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmadd132sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmadd213ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmadd213ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmadd213sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmadd213sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmadd231ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmadd231ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmadd231sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmadd231sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmsub132ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmsub132ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmsub132sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmsub132sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmsub213ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmsub213ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmsub213sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmsub213sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmsub231ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmsub231ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfmsub231sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfmsub231sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd132ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd132ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd132sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd132sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd213ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd213ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd213sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd213sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd231ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd231ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd231sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmadd231sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub132ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub132ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub132sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub132sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub213ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub213ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub213sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub213sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub231ss"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub231ss"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub231sd"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "vfnmsub231sd"
+              },
+              "vsize": {
+                "enum": [
+                  128,
+                  256,
+                  512
+                ]
+              },
+              "addrSize": {
+                "$ref": "#/$defs/width"
+              },
+              "dst": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src2": {
+                "$ref": "#/$defs/vreg"
+              },
+              "src3": {
+                "$ref": "#/$defs/vrm"
+              }
+            },
+            "required": [
+              "op",
+              "vsize",
+              "dst",
+              "src2",
+              "src3"
             ],
             "additionalProperties": false
           }

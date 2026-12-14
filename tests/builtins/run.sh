@@ -9,8 +9,8 @@
 # Select against C ternaries for every condition code, fabs/fneg against C's fabs and negation
 # on float and double bit patterns, Const.zero, fmin/fmax against the documented policy and
 # libm, the unsigned conversions against GCC's casts and the documented out-of-range results,
-# preserved registers, flags, DF and (with AVX) bits 255:128 of every %ymm, trap raising
-# SIGILL).
+# fma against C's fma/fmaf, preserved registers, flags, DF and (with AVX) bits 255:128 of every
+# %ymm, trap raising SIGILL).
 #
 # Usage: tests/builtins/run.sh [COUNT] [ITERS] [SEED...]   (default: 200 cases, 32, seed 1)
 set -euo pipefail

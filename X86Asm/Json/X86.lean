@@ -610,6 +610,30 @@ def encAvxOperation {w} : AvxOperation w → String × List (String × Json)
   | .cvtsi2sd n d s => ("cvtsi2sd", [("srcSize", encWidth n), ("dst", encAvxReg d), ("src", encRm s)])
   | .cvttss2si n d s => ("cvttss2si", [("dstSize", encWidth n), ("dst", encReg d), ("src", encAvxRm s)])
   | .cvttsd2si n d s => ("cvttsd2si", [("dstSize", encWidth n), ("dst", encReg d), ("src", encAvxRm s)])
+  | .vfmadd132ss d s2 s3 => ("vfmadd132ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfmadd132sd d s2 s3 => ("vfmadd132sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfmadd213ss d s2 s3 => ("vfmadd213ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfmadd213sd d s2 s3 => ("vfmadd213sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfmadd231ss d s2 s3 => ("vfmadd231ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfmadd231sd d s2 s3 => ("vfmadd231sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfmsub132ss d s2 s3 => ("vfmsub132ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfmsub132sd d s2 s3 => ("vfmsub132sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfmsub213ss d s2 s3 => ("vfmsub213ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfmsub213sd d s2 s3 => ("vfmsub213sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfmsub231ss d s2 s3 => ("vfmsub231ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfmsub231sd d s2 s3 => ("vfmsub231sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmadd132ss d s2 s3 => ("vfnmadd132ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmadd132sd d s2 s3 => ("vfnmadd132sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmadd213ss d s2 s3 => ("vfnmadd213ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmadd213sd d s2 s3 => ("vfnmadd213sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmadd231ss d s2 s3 => ("vfnmadd231ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmadd231sd d s2 s3 => ("vfnmadd231sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmsub132ss d s2 s3 => ("vfnmsub132ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmsub132sd d s2 s3 => ("vfnmsub132sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmsub213ss d s2 s3 => ("vfnmsub213ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmsub213sd d s2 s3 => ("vfnmsub213sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmsub231ss d s2 s3 => ("vfnmsub231ss", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
+  | .vfnmsub231sd d s2 s3 => ("vfnmsub231sd", [("dst", encAvxReg d), ("src2", encAvxReg s2), ("src3", encAvxRm s3)])
   | .vmovdqu d s => ("vmovdqu", [("dst", encAvxRm d), ("src", encAvxRm s)])
   | .vmovIn n d s => ("vmovIn", [("srcSize", encWidth n), ("dst", encAvxReg d), ("src", encRm s)])
   | .vmovOut n d s => ("vmovOut", [("dstSize", encWidth n), ("dst", encRm d), ("src", encAvxReg s)])
@@ -938,6 +962,12 @@ def decAvxOperation (w : AvxWidth) (m : String) : Except String (AvxOperation w)
       Except String (AvxOperation w) := do
     keys ["dst", "src"]
     return f (← fieldAs j "dst" (decAvxReg .W128)) (← fieldAs j "src" (decAvxRm .W128))
+  -- The FMA3 scalar fused multiply-adds: 128-bit registers whatever `w`.
+  let fma (f : AvxReg .W128 → AvxReg .W128 → AvxRegOrMem .W128 → AvxOperation w) :
+      Except String (AvxOperation w) := do
+    keys ["dst", "src2", "src3"]
+    return f (← fieldAs j "dst" (decAvxReg .W128)) (← fieldAs j "src2" (decAvxReg .W128))
+      (← fieldAs j "src3" (decAvxRm .W128))
   let compare (f : AvxReg .W128 → AvxRegOrMem .W128 → AvxOperation w) :
       Except String (AvxOperation w) := do
     keys ["a", "b"]
@@ -1009,6 +1039,30 @@ def decAvxOperation (w : AvxWidth) (m : String) : Except String (AvxOperation w)
   | "cvtsi2sd" => cvtIn .cvtsi2sd
   | "cvttss2si" => cvtOut .cvttss2si
   | "cvttsd2si" => cvtOut .cvttsd2si
+  | "vfmadd132ss" => fma .vfmadd132ss
+  | "vfmadd132sd" => fma .vfmadd132sd
+  | "vfmadd213ss" => fma .vfmadd213ss
+  | "vfmadd213sd" => fma .vfmadd213sd
+  | "vfmadd231ss" => fma .vfmadd231ss
+  | "vfmadd231sd" => fma .vfmadd231sd
+  | "vfmsub132ss" => fma .vfmsub132ss
+  | "vfmsub132sd" => fma .vfmsub132sd
+  | "vfmsub213ss" => fma .vfmsub213ss
+  | "vfmsub213sd" => fma .vfmsub213sd
+  | "vfmsub231ss" => fma .vfmsub231ss
+  | "vfmsub231sd" => fma .vfmsub231sd
+  | "vfnmadd132ss" => fma .vfnmadd132ss
+  | "vfnmadd132sd" => fma .vfnmadd132sd
+  | "vfnmadd213ss" => fma .vfnmadd213ss
+  | "vfnmadd213sd" => fma .vfnmadd213sd
+  | "vfnmadd231ss" => fma .vfnmadd231ss
+  | "vfnmadd231sd" => fma .vfnmadd231sd
+  | "vfnmsub132ss" => fma .vfnmsub132ss
+  | "vfnmsub132sd" => fma .vfnmsub132sd
+  | "vfnmsub213ss" => fma .vfnmsub213ss
+  | "vfnmsub213sd" => fma .vfnmsub213sd
+  | "vfnmsub231ss" => fma .vfnmsub231ss
+  | "vfnmsub231sd" => fma .vfnmsub231sd
   | "vmovdqu" => two .vmovdqu
   | "vmovIn" => moveIn .vmovIn
   | "vmovOut" => moveOut .vmovOut

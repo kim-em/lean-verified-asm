@@ -82,6 +82,30 @@
     not feasible (imperative passes over hash maps); the probe states it as a test.
   - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
     errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
+- **The float library's rename** (issue #28, branch `kraken-pin-44`; `docs/KRAKEN.md`): Kraken
+  is pinned to `integration` `e250fa0bb`, Kraken's `hwfloat-rename` (fast-forwarded), which
+  requires the float library under its new names: Lake package `hardwarefloat` (was
+  `x86float`) from `kim-em/lean-hardware-float` (was `kim-em/lean-x86-float`) at `c4fd9b38c`
+  (was `6e4f0bc52`). This repository has no requirement of its own and gets the library through
+  Kraken's manifest. The module names (`X86Float`, …) and every `X86Float.F32`/`F64` function
+  Kraken uses are unchanged in name and value. The x86 `Spec` operations are now the generic
+  `IEEEFloat.Spec` ones at `x86Policy`, so the one proof that unfolded `Spec.add` to its case
+  split (`add_nan`, `X86Asm/Builtin/MinMax.lean`) first rewrites with `Spec.add_eq_legacy`, as
+  the library's notes for consumers say. Nothing else changed (the library's name in comments
+  and docs), and the golden corpus is byte-identical to `main`'s.
+
+- **Kraken pin to `integration` `9d064c654`** (branch `kraken-pin-44`; `docs/KRAKEN.md`): from
+  `46dc5a28c`, Kraken's `x64-packed-hwfloat` (`f122d7893`, `9d064c654`, fast-forwarded into
+  `integration`). `addps`/`subps` now compute lane-wise with lean-hardware-float's
+  `X86Float.F32.add`/`sub`, bit-exact against hardware, instead of Lean's native `Float32`
+  (`sseBinOp`, `BitVec.toFloat32`, `Float32.toBitVec` removed); and the `SysV.Call` docstring
+  states the floating-point environment assumption: the SSE semantics are exact only when the
+  MXCSR control bits are `0x1F80`'s, and `Call`/`Ret` assume foreign code preserves them and the
+  x87 control word (psABI §3.2.1). Recorded in `docs/KRAKEN.md`, "Floating-point environment",
+  with a pointer from `docs/ASM.md`, "Floating point". This repository encodes, decodes, checks
+  and serialises `addps`/`subps`, but no fixture, oracle or proof depends on their values
+  (the encoding oracle checks bytes only), and none used the removed definitions: nothing else
+  changed, and the golden corpus is byte-identical to `main`'s.
 
 - **Milestone 13 (in progress): the neutral helpers** (branch `m13-helpers`; step 13.3 of the
   milestone-13 plan, on top of 13.2):
@@ -114,7 +138,7 @@
 
 - **Milestone 14 (in progress): the AArch64 feasibility theorems** (branch `m14-feasibility`).
   A new library `AArch64Asm` (a default target, built and audited like `X86Asm`), against
-  `Kraken.AArch64` at the fork's `integration` `00992c82d`; `AArch64Asm/Feasibility/`:
+  `Kraken.AArch64` at the fork's `integration` `46dc5a28c`; `AArch64Asm/Feasibility/`:
   - `Frame.lean`: `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!;
     sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16;
     ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame
@@ -140,7 +164,7 @@
   `docs/ASM.md`, "`fmin` and `fmax`" and "Unsigned integer conversions"): milestone 6's
   deferred floating-point builtins, on Kraken's scalar SSE (milestone 3).
   - `Builtin.fmin`/`fmax` (`X86Asm/Builtin/MinMax.lean`) for `float` and `double`: C11
-    F.10.9.2/3 with every input defined (`minmax_spec`: the result is lean-x86-float's
+    F.10.9.2/3 with every input defined (`minmax_spec`: the result is lean-hardware-float's
     `C.Single`/`C.Double` `fmin`/`fmax`): one NaN (quiet or signalling) loses, two give the
     first quieted, `fmin(±0, ∓0) = −0`, `fmax(±0, ∓0) = +0`. `ucomis` and `jp` branch around
     the NaNs, so `mins`/`maxs` only see numbers; the two operand orders combined by
@@ -182,7 +206,7 @@
     importing only `VerifiedAsm`.
   - **Layering check on** (`scripts/check-layering.sh`, a CI step in both jobs): no
     `VerifiedAsm` module imports, directly or not, `X86Asm`, `AArch64Asm`, Kraken's X64 or
-    AArch64 modules, the root module `Kraken`, or a lean-x86-float module with x86-64 SSE
+    AArch64 modules, the root module `Kraken`, or a lean-hardware-float module with x86-64 SSE
     semantics (every `X86Float` module but the binary formats, the decoding of encodings and
     the C literal grammar and parser); `X86Asm` and `AArch64Asm` don't import each other; no
     module of `VerifiedAsm`, `X86Asm` or `AArch64Asm` declares a name in another one's
@@ -258,8 +282,8 @@
   `docs/ENCODING.md`, `docs/ASM.md` "Floating point"; Kraken pin and branches:
   `docs/KRAKEN.md`). Kraken is repinned to the fork's `integration` at `3c7208bc7`, which adds
   the legacy SSE/SSE2 scalar instructions (`x64-sse-scalar`) with
-  [lean-x86-float](https://github.com/kim-em/lean-x86-float) semantics (`6e4f0bc52`, through
-  Kraken). The encoder, decoder, checker, JSON format and schema now cover
+  [lean-hardware-float](https://github.com/kim-em/lean-hardware-float) semantics (`6e4f0bc52`,
+  through Kraken). The encoder, decoder, checker, JSON format and schema now cover
   `add`/`sub`/`mul`/`div`/`sqrt`/`min`/`max` `ss`/`sd`, `cvtss2sd`/`cvtsd2ss`,
   `ucomiss`/`ucomisd`/`comiss`/`comisd`, `cvtsi2ss`/`cvtsi2sd` and `cvttss2si`/`cvttsd2si`
   (32- and 64-bit integers), with register and memory operands, written by the direct ELF writer
@@ -268,7 +292,7 @@
     `F3`/`F2` prefix, and `inv_cvtsi2s`, `inv_cvtts2si` (`Decode/Inverse/Sse.lean`);
     `encodeBody_inverse` splits on 69 arms. `X86Asm.Feasibility.Float`: `addsd` (register
     and constant-pool source) and `addss`, over `%xmm0`–`%xmm15` (`ConstPool.LegacyXmm`), put
-    the lean-x86-float sum in the low lane and keep the rest of the register; `cvttsd2si %xmm0, %eax` gives `n`, with bits 63:32 of `%rax`
+    the lean-hardware-float sum in the low lane and keep the rest of the register; `cvttsd2si %xmm0, %eax` gives `n`, with bits 63:32 of `%rax`
     zero, when the C conversion `(int32_t) d` is defined with value `n`. These hold in the
     default floating-point environment only (MXCSR is not modelled).
   - **Tested:** the encoding oracle (about 5250 of ~24k quick instances; 1,285,075 instances
@@ -287,6 +311,36 @@
     new forms correctly or conservatively (tests in `HardeningTests`, `PeepholeTests`).
   - **Since built on them:** `fmin`/`fmax` and the unsigned integer/float conversions
     (milestone 6's deferred builtins; see the `fp-blocks` entry above).
+
+- **FMA3 scalar forms in the encoder, and `Builtin.fma`** (branch `fma-encode`, issue
+  kim-em/lean-verified-asm#32 part 3; `docs/ASM.md`, "Fused multiply-add (FMA3)" and "`fma`";
+  `docs/ENCODING.md`): the 24 forms `vfmadd`/`vfmsub`/`vfnmadd`/`vfnmsub` × `132`/`213`/`231`
+  × `ss`/`sd` (Kraken integration `46dc5a28c`), with register and memory `src3` at both address
+  sizes, in the JSON format (schema, codec, a linked and run fixture `fma.json`), through the
+  checker (new CPU feature `fma`, `--features=fma`; refused without it) and both writers
+  (three-byte VEX `C4`, `VEX.LIG.66.0F38.W0/W1`, `L = 0`, as GNU `as` writes them).
+  `%xmm16`–`%xmm31` operands are unsupported (`as` writes EVEX); `@gottpoff`/`@tlsld`/`@tlsgd`
+  are refused, as `as` 2.46 refuses them (2.41 accepts `@tlsgd`).
+  - **Proved:** `encode_resolve_decode` covers them: `inv_fma`, `vex_dec_fma` and
+    `fmaOfOpcode_fmaOpcode` (`Decode/Inverse/Fma.lean`); `encodeBody_inverse` splits on 70
+    arms. `Builtin.fmaVerified` (`X86Asm/Builtin/Fma.lean`, `vfmadd231ss`/`sd`): for every
+    choice of `%xmm0`–`%xmm15`, aliasing included, the accumulator's low lane becomes
+    lean-hardware-float's `F32.fma`/`F64.fma` of the lanes (`fma_spec`, `fmaValue_lane`,
+    `fmaLane_eq_f32`/`_f64`), bits 127:w are kept and 511:128 cleared (`fmaValue_hi`), and
+    nothing else changes. Default floating-point environment only (MXCSR is not modelled).
+  - **Tested:** the encoding oracle requires `as` 2.46's exact bytes for all 24 forms (4618
+    of 28228 quick instances at the default seed, 192 per form: 744 register-only over
+    low/high register classes, 1346 at 32-bit address size, 144 with `%fs`/`%gs`, 10 with
+    `@` modifiers; 110,436 of 1,395,401 in large mode), objdump agrees on every instance;
+    unit tests pin `as`'s bytes and the decoder's refusals (`VEX.L = 1`, other `pp`, maps and
+    opcodes, legacy prefixes before VEX); the displacement sweep, the data oracle's
+    `relocinstr-fma` fixture (`@GOTPCREL`) and `ElfTests` compare direct objects with `as`'s;
+    `fma.json` is linked and run, with and without `--pie` and `--peephole`.
+    `tests/builtins/run.sh` runs `Builtin.fma` against C's `fma`/`fmaf` on edge, random and
+    cancelling inputs with aliased registers (with AVX, bits 255:128 of the accumulator's
+    `%ymm` must be cleared and every other kept), and `BuiltinTests` checks its clobbers
+    against Kraken's full final state.
+  - **Not done:** the packed forms (`ps`/`pd`, 128 and 256 bits) and the EVEX forms.
 
 - **ADX and BMI2 in the encoder** (branch `elf-adx`; `docs/ENCODING.md`): `adcx`/`adox`
   (legacy `66`/`F3 0F 38 F6 /r`) and the general-purpose BMI2 forms `mulx`, `rorx`, `shlx`,
@@ -847,6 +901,8 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     `x &&& absMask` or `x ^^^ signMask`; the low lane loses or flips its sign bit
     (`absValue_lane`, `negValue_lane`); bits 511:128 kept; only `tmp`, the scratch and the
     destination change. The checked constructors reject `%rsp` and scratch = destination.
+  - `Builtin.fmaVerified` (`X86Asm/Builtin/Fma.lean`, C's `fma`/`fmaf`): see "FMA3 scalar forms
+    in the encoder" above.
   - `X86Asm.Step`: lemmas stepping register-to-register instructions with symbolic
     registers (including `movd`/`movq` into `%xmm` and the four SSE bitwise forms used), for
     later blocks.
@@ -996,18 +1052,27 @@ Notes for consumers:
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`00992c82d`: `ConstExpr.sym` symbol modifiers,
-  the AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE
-  bitwise operations, the scalar SSE operations with lean-x86-float semantics, the AArch64 model
-  in namespace `Kraken.AArch64`) of
-  `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open there: quoting
-  (1), operand grouping (2), symbolic unanchored targets (3), modifier placement (5),
-  `nopalign` (8); the checker rejects those forms.
+- Kraken is pinned to the `integration` branch (`e250fa0bb`: `ConstExpr.sym` symbol modifiers, the
+  AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE bitwise
+  operations, the scalar SSE operations and packed `addps`/`subps` with lean-hardware-float
+  semantics, the FMA3 scalar fused multiply-adds, the AArch64 model in namespace `Kraken.AArch64`
+  with `brk`/`udf`, `mrs` of `TPIDR_EL0`, the BTI/PAC hints, `retaa`/`retab`, AAPCS64 stack
+  arguments and the GOT and TLS relocation operators, the MXCSR/x87 control-word assumption stated
+  on `SysV.Call`, and the float library as `hardwarefloat` from `kim-em/lean-hardware-float`
+  `c4fd9b38c`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
+  there: quoting (1), operand grouping (2), symbolic unanchored targets (3), modifier placement
+  (5), `nopalign` (8); the checker rejects those forms.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); the
   integration gate waits on kim-em/lean-verified-c-compiler#2.
 
 ## Notes for consumers
 
+- **Float library renamed.** This repository gets the float library through Kraken, now as Lake
+  package `hardwarefloat` from `https://github.com/kim-em/lean-hardware-float` at `c4fd9b38c`
+  (was `x86float` from `kim-em/lean-x86-float`). A consumer that also requires it directly
+  must use the same name and a compatible rev, and switch from `x86float` in the same bump:
+  requiring both names installs two copies, which fails on duplicate modules. The module
+  names (`X86Float`, …) are unchanged.
 - **Renamed (milestone 13.1, breaking).** The repository is `kim-em/lean-verified-asm`
   (formerly `kim-em/lean-x86-64-asm`; GitHub redirects the old URL). The Lake package is now
   `lean-verified-asm` (was `lean-x86-64-asm`): a consumer's `[[require]]` needs

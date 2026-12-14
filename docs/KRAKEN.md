@@ -7,12 +7,15 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`00992c82d`): `bump/v4.37.0-rc2` with every topic
+- **Integration branch:** `integration` (`e250fa0bb`): `bump/v4.37.0-rc2` with every topic
   branch below merged (`--no-ff`). This repository pins it, by its GitHub URL.
-- **lean-x86-float:** `x64-sse-scalar` makes Kraken require
-  [`kim-em/lean-x86-float`](https://github.com/kim-em/lean-x86-float) at `6e4f0bc52` (a
+- **lean-hardware-float:** `x64-sse-scalar` makes Kraken require the float library (a
   module-system revision, which Kraken, built with the module system, can import); this
-  repository gets it through Kraken's manifest.
+  repository gets it through Kraken's manifest. Since `hwfloat-rename` Kraken requires it as
+  Lake package `hardwarefloat` from
+  [`kim-em/lean-hardware-float`](https://github.com/kim-em/lean-hardware-float) at `c4fd9b38c`;
+  until then it was `x86float` from `kim-em/lean-x86-float` (the repository's former name) at
+  `6e4f0bc52`.
 
 Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the human),
 *merged*.
@@ -32,8 +35,14 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | `bt`, `bts`, `btr` | `x64-bt-family` | on the fork | `bbad0b3d0`; shares `MachineData.bitTest` with `btc` |
 | `notrack` prefix on `jmp`/`call` | `x64-notrack` | on the fork | `notrack : Bool` on `Operation.jmp`/`call`; the parser rejects it on direct branches (`245316d6e`), the AST does not (the encoder and the program checker do) |
 | legacy SSE/SSE2 packed bitwise `andps`/`andpd`/`andnps`/`andnpd`/`orps`/`orpd`/`xorps`/`xorpd`/`pand`/`pandn`/`por`/`pxor` | `x64-sse-bitwise` | on the fork | `40388ac62`, merged into `integration` at `bc1dada04`; 128-bit AND, `(NOT dst) AND src`, OR, XOR; bits 128 and up of the destination kept (legacy SSE); a memory source must be 16-byte aligned (`#GP` otherwise); flags unchanged. Fixes milestone-6 gaps B2 and J1 (`fabs`/`fneg`, the `xorps` zero) and the bitwise part of encoder gap 12 |
-| legacy scalar SSE/SSE2: `add`/`sub`/`mul`/`div`/`sqrt`/`min`/`max` `ss`/`sd`, `ucomiss`/`ucomisd`/`comiss`/`comisd`, `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, `cvtss2sd`/`cvtsd2ss` | `x64-sse-scalar` | on the fork | `c47a25407`, stacked on `x64-sse-moves`, merged into `integration` at `3770723e5`; semantics are lean-x86-float's default-environment functions (round to nearest even, no FTZ/DAZ, exceptions masked; MXCSR not modelled), bits above the scalar kept (legacy SSE); the comparisons set ZF/PF/CF and clear OF/SF/AF; 8/16-bit integer forms exist in the AST (no encoding); requires lean-x86-float. Fixes encoder gap 12 and milestone-6 gap B3 |
+| legacy scalar SSE/SSE2: `add`/`sub`/`mul`/`div`/`sqrt`/`min`/`max` `ss`/`sd`, `ucomiss`/`ucomisd`/`comiss`/`comisd`, `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, `cvtss2sd`/`cvtsd2ss` | `x64-sse-scalar` | on the fork | `c47a25407`, stacked on `x64-sse-moves`, merged into `integration` at `3770723e5`; semantics are lean-hardware-float's default-environment functions (round to nearest even, no FTZ/DAZ, exceptions masked; MXCSR not modelled, an assumption Kraken states on `SysV.Call`: see "Floating-point environment" below), bits above the scalar kept (legacy SSE); the comparisons set ZF/PF/CF and clear OF/SF/AF; 8/16-bit integer forms exist in the AST (no encoding); requires lean-hardware-float. Fixes encoder gap 12 and milestone-6 gap B3 |
 | the AArch64 syntax and semantics in namespace `Kraken.AArch64`; `Kraken/X64/BitVec.lean` moved to `Kraken/BitVec.lean`, shared by both architectures; `kstep` steps any architecture's `step1` (through the `step_at` of its namespace) | `aarch64-namespace` | on the fork | `f54305fc3`, `e6d4b42dc`, merged into `integration` at `00992c82d`; x86-neutral (this repository builds unchanged); needed so that one Lean process can import both architectures (`AArch64Asm/Feasibility/`, milestone 14) |
+| FMA3 scalar fused multiply-adds `vfmadd`/`vfmsub`/`vfnmadd`/`vfnmsub` in the `132`/`213`/`231` orders, `ss` and `sd`, with an xmm or `m32`/`m64` third source (24 forms) | `x64-fma` | on the fork | `9f1410a54`, based on `integration` `00992c82d` and fast-forwarded into it (it needs the scalar SSE helpers and lean-hardware-float); semantics lean-hardware-float's `F32`/`F64.fma` in the default environment (one rounding; a NaN operand is returned quieted with its own sign, not negated), bits 32/64–127 of `dst` kept and bits 128 and up cleared (VEX); no alignment requirement. This repository encodes, decodes and checks them (feature `fma`) |
+| AArch64 groundwork: `brk`/`udf`, `TPIDR_EL0` and `mrs`, the BTI and PAC hints, `retaa`/`retab`, stack arguments in the AAPCS64 contract | `a64-groundwork` | on the fork | `a6190360d`–`604047588`, based on `integration` `00992c82d` (it needs the AArch64 namespace), merged into `integration` at `99589b13f`; AArch64-only (the x86 side builds unchanged) |
+| AArch64 GOT and TLS relocation operators | `a64-relocmods` | on the fork | `efc0a13e7`, stacked on `a64-groundwork`, merged into `integration` at `46dc5a28c`; AArch64-only |
+| legacy SSE packed `addps`/`subps` compute lane-wise with lean-hardware-float's `X86Float.F32.add`/`sub` (as `addss`/`subss` do), replacing Lean's native `Float32`; `sseBinOp`, `BitVec.toFloat32` and `Float32.toBitVec` removed (Kraken's only native float use) | `x64-packed-hwfloat` | on the fork | `f122d7893`, based on `integration` `46dc5a28c` and fast-forwarded into it (tip `9d064c654`); bit-exact against hardware in the default environment (new `.S` tests: NaN propagation, signed zeros, rounding, subnormals in every lane, register and memory sources). This repository encodes, decodes and checks `addps`/`subps` but has no fixture or proof that depends on their values, so nothing here changed |
+| `SysV.Call` docstring states the floating-point environment assumption (see "Floating-point environment" below), replacing the MXCSR/x87 part of the `SysV.lean` TODO | `x64-packed-hwfloat` | on the fork | `9d064c654`, on top of `f122d7893`, the `integration` tip (fast-forwarded); documentation only |
+| the float library's rename: Kraken requires `hardwarefloat` from `kim-em/lean-hardware-float` at `c4fd9b38c` (was `x86float` from `kim-em/lean-x86-float` at `6e4f0bc52`) | `hwfloat-rename` | on the fork | `e250fa0bb`, based on `integration` `9d064c654` and fast-forwarded into it; `lakefile.toml` and `lake-manifest.json` only: the `X86Float.F32`/`F64` functions Kraken uses keep their names and values (asm tests 172/172 native and SDE, fuzzer 1000 sequences clean) |
 
 Commits made directly on `integration` (interactions between topic branches, carried by the
 second of the two branches when that one is offered upstream):
@@ -43,7 +52,23 @@ second of the two branches when that one is offered upstream):
 | `cmpxchg16b` uses `MachineData.linear` (segment base) for its alignment check, load and store | `5b766f986` | whichever of `x64-xadd-cmpxchg` / `x64-fs-segment` is offered second (its `lock` tests also need `x64-lock-prefix`) | on the fork |
 | the scalar SSE source/destination helpers take the `SymbolResolver`; parser tests spell `AddrExpr` with its segment field | `3c7208bc7` | `x64-sse-scalar` (offered after `x64-resolver-step` and `x64-fs-segment`) | on the fork |
 
-All branches are based on `bump/v4.37.0-rc2` and run Kraken's CI on the fork. None has been offered upstream yet.
+All branches are based on `bump/v4.37.0-rc2`, except `x64-fma` and `a64-groundwork` (based on
+`integration` `00992c82d`), `x64-packed-hwfloat` (based on `integration` `46dc5a28c`) and
+`hwfloat-rename` (based on `integration` `9d064c654`), and run Kraken's CI on the fork. None has
+been offered upstream yet.
+
+## Floating-point environment
+
+Kraken has no MXCSR and no x87 control word. Its scalar and packed SSE semantics
+(lean-hardware-float's default-environment functions) round to nearest even with all exceptions
+masked and no DAZ or FTZ, so they are exact only when the MXCSR control bits are those of
+`0x1F80`, the value the System V ABI sets up at process start. `SysV.Call` and `SysV.Ret`
+assume that foreign code preserves the MXCSR control bits and the x87 control word, which the
+psABI makes callee-saved (§3.2.1). Kraken states this in the docstring of `Kraken.X64.SysV.Call`
+(`Kraken/X64/SysV.lean`, since `9d064c654`); if Kraken models MXCSR, its control bits become a
+field of `MachineData` that `Ret` preserves. Every theorem about an environment-sensitive SSE
+operation (arithmetic, conversions, comparisons) inherits the assumption; the bitwise operations
+(`fabs`, `fneg`) and constant-pool loads don't depend on MXCSR (`docs/ASM.md`, "Floating point").
 
 ## Kraken gaps found by the feasibility proofs
 
@@ -64,7 +89,8 @@ Candidates for further fork changes (see `X86Asm/Feasibility/`):
 
 ## Kraken gaps found by the AArch64 feasibility proofs (milestone 14)
 
-Candidates for further fork changes (see `AArch64Asm/Feasibility/`), at the pinned `00992c82d`.
+Candidates for further fork changes (see `AArch64Asm/Feasibility/`), found at `00992c82d` and
+unchanged at `46dc5a28c`, `9d064c654` and the current pin `e250fa0bb` (the feasibility proofs build unchanged there).
 Every instruction, addressing mode and relocation modifier the three theorems use (`stp`/`ldp`
 pre- and post-indexed, `mov` to and from `sp`, `adrp`, `:lo12:`, `adr`, `ldrsw` with a shifted
 register offset, `br`, `ret`) is there.
@@ -89,7 +115,7 @@ A5. **No alignment in the layout model.** There is no `.balign`/`.p2align` direc
 
 ## Kraken gaps found by the encoder (milestone 3)
 
-Status at `3c7208bc7` (unchanged at the pinned `00992c82d`):
+Status at `3c7208bc7` (unchanged at `9d064c654` and at the current pin `e250fa0bb`):
 
 8. ~~Printer: `nop N` is read by GNU `as` as a memory operand.~~ Fixed for 1–9 bytes (the SDM's
    forms); 10 and 11 bytes (GNU `as`'s padding `nop`s) still print as `nop N`, and the oracle
@@ -254,7 +280,7 @@ B2. ~~**No legacy SSE bitwise operations.**~~ Fixed by `x64-sse-bitwise` (pinned
    them needed one lemma per form in `X86Asm/Step.lean` (B1).
 B3. ~~**No scalar SSE arithmetic, comparisons or conversions**~~ (`minsd`/`maxsd`, `ucomisd`/
    `comisd`, `cvtsi2sd`/`cvttsd2si`, `addsd`, …, and their `ss` forms). Fixed by
-   `x64-sse-scalar` (pinned `3c7208bc7`), with lean-x86-float semantics; the encoder covers
+   `x64-sse-scalar` (pinned `3c7208bc7`), with lean-hardware-float semantics; the encoder covers
    them (milestone 3). `fmin`/`fmax` and the unsigned conversions are built on them
    (`X86Asm/Builtin/MinMax.lean`, `X86Asm/Builtin/Convert.lean`); their stepping lemmas are in
    `X86Asm/Builtin/SseStep.lean`.

@@ -190,14 +190,22 @@ def withModRM (pfx : Prefixes) (rexW : Bool) (opcode : List UInt8) (reg : RegFie
 
 /-- A VEX-encoded instruction with a ModRM byte (SDM Vol. 2A, §2.3): the three-byte VEX prefix
 (`vexC4`, with `R̄`, `X̄`, `B̄` from the operands, `L = 0`), the opcode byte `op` of map `map`,
-and ModRM. Only the general-purpose BMI2 forms use it, whose registers are 32 or 64 bits wide,
-so no REX constraint of a byte register arises. A `@GOTPCREL` displacement stays
+and ModRM. The general-purpose BMI2 forms use it, whose registers are 32 or 64 bits wide, and
+the FMA3 scalar forms, whose registers are `%xmm0`–`%xmm15`, so no REX constraint of a byte
+register arises. A `@GOTPCREL` displacement stays
 `R_X86_64_GOTPCREL` (GNU `as` doesn't mark VEX instructions as relaxable). -/
 def withVex (pfx : Prefixes) (map pp : Nat) (w : Bool) (vvvv : Nat) (op : UInt8) (reg : RegField)
     (rm : RmEnc) (imm : Field := .none) : Encoding :=
   { pfx := { pfx with seg := rm.seg }, rex := none,
     opcode := vexC4 (8 ≤ reg.num) rm.rexX rm.rexB map w vvvv pp ++ [op],
     modrm := some ⟨rm.md, reg.num % 8, rm.rm⟩, sib := rm.sib, disp := rm.disp, imm }
+
+/-- The `VEX.0F38` opcode of an FMA3 scalar instruction (SDM Vol. 2A–2C, `VFMADD*SS`/`SD`,
+`VFMSUB*`, `VFNMADD*`, `VFNMSUB*`): `99`, `A9`, `B9` for the orders `132`, `213`, `231`, plus `2`
+for `fmsub`, `4` for `fnmadd` and `6` for `fnmsub`. -/
+def fmaOpcode (op : FmaOp) (ord : FmaOrder) : UInt8 :=
+  (match ord with | .o132 => 0x99 | .o213 => 0xA9 | .o231 => 0xB9) +
+  (match op with | .fmadd => 0 | .fmsub => 2 | .fnmadd => 4 | .fnmsub => 6)
 
 /-- An instruction with the register in the low three bits of the last opcode byte. -/
 def withOpReg (pfx : Prefixes) (rexW : Bool) (opcode : List UInt8) (last : UInt8) (r : RegField)
@@ -341,7 +349,8 @@ def nopBytes : Nat → Option (Bool × List UInt8)
 /-- Mnemonics without an operand size: their `size` is `W64`. -/
 def Mnem.sizeless : Mnem → Bool
   | .jcc _ | .jmp | .call | .jrcxz | .ret | .ud2 | .hlt | .endbr64 | .mfence | .nop _
-  | .cld | .std | .prefetch _ | .sseMov _ | .sseOp _ | .pshufd | .movqXX | .cmpxchg16b => true
+  | .cld | .std | .prefetch _ | .sseMov _ | .sseOp _ | .pshufd | .movqXX | .cmpxchg16b
+  | .fma .. => true
   | _ => false
 
 /-- Mnemonics that may carry `lock` (SDM Vol. 2A, `LOCK`), with a memory destination. -/
@@ -818,6 +827,12 @@ def encodeBody (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
     let c ← gprOf w (.reg c)
     let pp := match op with | .shlx => 1 | .sarx => 2 | .shrx => 3
     return withVex pfx0 2 pp rw (regInfo c.reg).num 0xF7 (.ofReg d) (← encodeRm aw (← rmOf w src))
+  -- FMA3 scalar: `VEX.LIG.66.0F38.W0` (`ss`) or `W1` (`sd`) with opcode `fmaOpcode`, `L = 0` (as
+  -- GNU `as` writes them); `dst` in ModRM.reg, `src2` in `vvvv`, `src3` in ModRM.rm.
+  | .fma op ord sd, [.xmm d, .xmm s2, s3] => do
+    let d ← xmmOf (.xmm d)
+    let v ← xmmOf (.xmm s2)
+    return withVex pfx0 2 1 sd v (fmaOpcode op ord) { num := d } (← encodeRm aw (← xmmRmOf s3))
   | m, _ => throw (.invalidOperands s!"{repr m} with these operands")
 
 /-- Encode one canonical normalised instruction. With `movabs`, a 64-bit `mov` of an immediate to
