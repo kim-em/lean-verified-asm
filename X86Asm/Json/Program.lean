@@ -99,6 +99,8 @@ def encCfi : CfiDirective → Json
   | .restore r => obj [("op", .str "restore"), ("reg", nat r)]
   | .rememberState => obj [("op", .str "rememberState")]
   | .restoreState => obj [("op", .str "restoreState")]
+  | .adjustCfaOffset d => obj [("op", .str "adjustCfaOffset"), ("offset", int d)]
+  | .relOffset r o => obj [("op", .str "relOffset"), ("reg", nat r), ("offset", int o)]
 
 /-- Raw bytes: an array of integers 0–255. -/
 def encBytes (b : ByteArray) : Json := arr (b.data.toList.map fun x => nat x.toNat)
@@ -114,6 +116,7 @@ def encItem : Item → Json
   | .align k .assembler => obj [("alignAssemblerFill", nat k)]
   | .loc f l c => obj [("loc", obj [("file", nat f), ("line", nat l), ("column", nat c)])]
   | .cfi c => obj [("cfi", encCfi c)]
+  | .comment t => obj [("comment", .str t)]
 
 def encSection (s : Section) : Json :=
   obj [("name", encSectionName s.name), ("items", arr (s.items.map encItem))]
@@ -167,6 +170,8 @@ def decCfi (j : Json) : Except String CfiDirective := do
   | "restore" => do keys ["reg"]; return .restore (← reg)
   | "rememberState" => do keys []; return .rememberState
   | "restoreState" => do keys []; return .restoreState
+  | "adjustCfaOffset" => do keys ["offset"]; return .adjustCfaOffset (← off)
+  | "relOffset" => do keys ["reg", "offset"]; return .relOffset (← reg) (← off)
   | _ => .error s!"unknown CFI directive {quoteUser op}"
 
 def decByte (j : Json) : Except String UInt8 := do
@@ -182,8 +187,8 @@ def decSized {α} (dec : Json → Except String α) (j : Json) : Except String (
 
 /-- The item kinds, in the order `decItem` tries them. -/
 def itemKinds : List String :=
-  ["instr", "label", "bytes", "word", "zero", "align", "alignAssemblerFill", "loc", "cfi", "int",
-   "float32", "float64", "string", "cstring"]
+  ["instr", "label", "bytes", "word", "zero", "align", "alignAssemblerFill", "loc", "cfi", "comment",
+   "int", "float32", "float64", "string", "cstring"]
 
 /-- The one field of an item object, naming its kind. -/
 def itemKind (j : Json) : Except String (String × Json) :=
@@ -209,6 +214,8 @@ def decItem (j : Json) : Except String Item := do
     return .loc (← fieldAs v "file" getNat) (← fieldAs v "line" getNat)
       (← fieldD v "column" 0 getNat)
   | "cfi" => return .cfi (← decCfi v)
+  -- Any string: whether it is one printable line is the checker's (`badComment`).
+  | "comment" => return .comment (← getStr v)
   | "int" => do
     let (n, x) ← decSized getInt v
     match Item.int? n x with

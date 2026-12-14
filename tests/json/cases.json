@@ -94,5 +94,12 @@
   {"file": "valid/pic.json", "flags": ["--pic", "--decls-at-use"]},
   {"file": "valid/cet.json", "flags": ["--cet", "--decls-at-use"], "checks": ["ibt", "noshstk"]},
   {"file": "valid/hello.json", "flags": ["--decls-at-use", "--emit=obj"], "exit": 1, "stderr": "--decls-at-use is a printing option; it does not apply to --emit=obj"},
-  {"file": "invalid/align_fill_negative.json", "schema": false, "exit": 3, "stderr": "sections[0].items[0].alignAssemblerFill: expected a non-negative integer, got -1"}
+  {"file": "invalid/align_fill_negative.json", "schema": false, "exit": 3, "stderr": "sections[0].items[0].alignAssemblerFill: expected a non-negative integer, got -1"},
+  {"file": "valid/cfi_comment.json", "flags": ["--pie"], "run": {"link": ["-pie"], "stdout": "relative cfi\n"}},
+  {"file": "valid/cfi_comment.json", "flags": []},
+  {"file": "invalid/comment_newline.json", "schema": true, "exit": 4, "stderr": "badComment \"an annotation\\n\\t.byte 0x90\""},
+  {"file": "invalid/comment_cr.json", "schema": true, "exit": 4, "stderr": "badComment \"an annotation\\x0d\\t.byte 0x90\""},
+  {"file": "invalid/comment_nul.json", "schema": true, "exit": 4, "stderr": "badComment \"an annotation\\x00\""},
+  {"file": "invalid/cfi_rel_unaligned.json", "schema": true, "exit": 4, "stderr": "badCfiOffset (-13)"},
+  {"file": "invalid/cfi_adjust_unaligned.json", "schema": true, "exit": 4, "stderr": "badCfiOffset (-12)"}
 ]

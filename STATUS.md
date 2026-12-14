@@ -64,9 +64,60 @@
     differs above 11 bytes (11-byte no-ops first), so the binutils-dependent tests of these
     paddings check bytes only with 2.46: `tests/elf/asfill.sh` (new CI step; every padding
     below 512 at every alignment to `2^9`, a sample to `2^16 - 1`, after instructions, data
-    and neutral items: 2330 code sections byte-identical to 2.46's; sizes only with 2.41), the
+    and neutral items: 2338 code sections byte-identical to 2.46's; sizes only with 2.41), the
     data oracle's `a…` programs (skipped with an older `as`), and the CLI fixtures (paddings of
     at most 11 bytes, the same in both). No maximum skip.
+- **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
+  13.3):
+  - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,
+    `.cfi_rel_offset`), measured from the CFA offset `as` tracks (GNU `as` manual, "CFI
+    directives"; observed of 2.46 as a black box, through remember/restore and the CIE choice).
+    `VerifiedAsm.Cfi` resolves them to `defCfaOffset`/`offset` (`Cfi.resolve`, from the new
+    `Arch.cfiInitialCfaOffset`, 8 on x86-64); the checker checks the resolved forms too
+    (`badCfiOffset` with the resolved offset), and `.eh_frame` resolves before choosing CIEs
+    (`Elf.Fde.resolve`), byte-identical to `as` 2.46. Theorems: `Cfi.step_resolve`,
+    `resolveAll_resolveAll`, `resolveAll_of_absolute` (no change without relative directives),
+    `resolveFrom_absolute`, `resolveOps_eq`, `length_resolveOps`, `resolve_relative`,
+    `step_relative`, `resolveFrom_relativeFrom`; `Elf.initialCfaOffset_eq`. `decItem_enc`,
+    `decCfi_enc` and `fromJson_toJson` cover the new constructors unchanged.
+  - **`Item.comment text`**, in the core, printed as a tab, the new `Arch.commentPrefix` (`#`
+    on x86-64; `//` for the toy, as AArch64 GAS) and the text. Zero size
+    (`Item.zeroSize_comment`), transparent to every check, size bound and the hardening scan,
+    ignored by the object writer and by the peephole planner (a comment inside a rewritten
+    window goes before the replacement). The checker
+    refuses a text with an ASCII control character or DEL (`commentOk`, `badComment`), so it
+    is one line (`Print.item_comment`). JSON `{"comment": "text"}` (the decoder takes any
+    string), `{"cfi": {"op": "adjustCfaOffset" | "relOffset", …}}`; schema updated.
+  - **Tests:** unit tests (printer, checker, resolution, `.eh_frame` of the relative forms
+    equal to `as`'s bytes, toy architecture); fixtures `valid/cfi_comment.json` (two cases,
+    linked and run under PIE) and five invalid ones (comment injections with `\n`, `\r`, NUL;
+    unaligned resolved offsets); the frames harness gives every function a comment and the
+    odd-numbered ones relative CFI (`relativeCfi`): unwinding, `check_cfi.py` and the direct
+    object comparison pass (seeds 1 and 2, plain and `--peephole`).
+  - **Golden corpus:** against `4cf4749` (same stage), the only changed files are the two
+    `frames.s` (705 `.cfi_def_cfa_offset` and 492 `.cfi_offset` lines in relative form, and
+    325 comment lines; their `as` and direct objects are byte-identical to before) and the new
+    fixture cases' outputs; the CLI's stderr only gains the new cases' runs and one
+    `badComment` line in json-gen's `all-instrs` (its coverage program has the new items).
+  - **Comments change nothing** (review round 1): every pass that reads the next or previous
+    item now skips comments: the dynamic TLS sequence (`X86.tlsSequenceAt`, through
+    `nextNonComment`/`prevNonComment`) and the general-dynamic padding (`Hardening.tlsPadding`),
+    the stack-protector's jump tables (`Hardening.tableIndex`; theorem
+    `tableIndex.run_filter_not_isComment`), the object writer's relative jump tables
+    (`jumpTableEntries`), and the peephole planner (`noJoin` ignores comments). Audited and
+    already transparent: the structural checks, landing pads, `.loc` consumption, alignment
+    before labels, mergeable sections, size bounds and spans, `jrcxz` ranges, CET named
+    addresses, the hardening scan's `recent`/guard/compare state and failure labels, regions
+    and fall-through, layout, CFI and `.eh_frame`. `tests/comment-probe.sh` (CI quick, nightly
+    wide; `tests/CommentProbe.lean`) inserts a comment before every item and at the end of
+    every section entry of the JSON corpus and the programs of every golden-corpus generator
+    (not the calls harness) and checks the same
+    errors (positions mapped back) for the 12 targets of each code model × `--cet` ×
+    `--stack-protector`, the same source apart from comment lines, the same direct objects
+    plain and after `peephole`, and the same `as` objects. A theorem for the whole checker is
+    not feasible (imperative passes over hash maps); the probe states it as a test.
+  - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
+    errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
 - **The float library's rename** (issue #28, branch `kraken-pin-44`; `docs/KRAKEN.md`): Kraken
   is pinned to `integration` `e250fa0bb`, Kraken's `hwfloat-rename` (fast-forwarded), which
   requires the float library under its new names: Lake package `hardwarefloat` (was

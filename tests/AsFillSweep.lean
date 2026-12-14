@@ -58,7 +58,8 @@ def prelude (k n : Nat) (instr : Bool) : List Item :=
 state as it is. -/
 def neutral : List (List Item) :=
   [[Item.label ".Lneutral"], [.loc 1 7 0], [.cfi .startproc, .cfi (.defCfaOffset 16), .cfi .endproc],
-   [Item.align 0 .explicit], [Item.align 0 .assembler], [Item.zero 0], [Item.bytes ⟨#[]⟩]]
+   [Item.align 0 .explicit], [Item.align 0 .assembler], [Item.zero 0], [Item.bytes ⟨#[]⟩],
+   [Item.comment "neutral"]]
 
 /-- The cases: one code section each, and the program. -/
 def program : X86Asm.Program × Nat := Id.run do

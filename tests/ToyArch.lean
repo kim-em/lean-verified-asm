@@ -11,7 +11,8 @@ The program layer (`VerifiedAsm.Program`, its printer and its structural checker
 over an `Arch`. This test instantiates it with an architecture whose instructions are strings
 and whose constants are labels, importing only `VerifiedAsm`: it checks that the core builds,
 prints and checks programs without any x86-64 code, and runs the core's landing-pad check
-(with `"pad"` as the landing pad) and symbol predicates over it.
+(with `"pad"` as the landing pad) and symbol predicates over it, and the comment item and the
+relative CFI directives with the toy's comment prefix and CFA conventions.
 -/
 
 open VerifiedAsm
@@ -42,6 +43,8 @@ def toy : Arch where
   printWord n l := s!".{n}byte {l}"
   printCodeAlign k := [s!".p2align {k}"]
   cfiOffsetAlign := 4
+  cfiInitialCfaOffset := 4
+  commentPrefix := "//"
   cetNote _ := ["# no property note"]
 
 /-- A function `f` calling `g`, and a data word holding `f`'s address. -/
@@ -89,6 +92,27 @@ def pads : Program toy :=
 #guard pads.checkLandingPadsWith isPad [".Lb", ".Lc", ".Lx", ".Lb"] ==
   [⟨.item 0 4, .missingLandingPad ".Lb"⟩, ⟨.item 1 0, .missingLandingPad ".Lc"⟩,
    ⟨.section 0, .missingLandingPad ".Lx"⟩]
+
+-- A comment is transparent to the landing-pad check, and prints with the toy's prefix `//`.
+def commented : Program toy :=
+  { symbols := [],
+    sections := [{ name := .text, items := [.label ".La", .comment "entry", .instr "pad",
+                                            .comment "two\nlines"] }] }
+
+#guard commented.isLandingPadWith isPad ".La"
+#guard commented.check.map (·.kind) == [.badComment "two\nlines"]
+#guard (commented.print.splitOn "\n").contains "\t// entry"
+
+-- The relative CFI directives are checked from the toy's initial CFA offset, 4, and its CFI
+-- alignment, 4: `rel_offset r, 0` is `offset r, -4`, then `-6` after `adjust 2`.
+def relCfi (d : Int) : Program toy :=
+  { symbols := [],
+    sections := [{ name := .text, items := [.cfi .startproc, .cfi (.relOffset 1 0),
+                                            .cfi (.adjustCfaOffset d), .cfi (.relOffset 1 0),
+                                            .cfi .endproc] }] }
+
+#guard (relCfi 4).check == []
+#guard (relCfi 2).check.map (·.kind) == [.badCfiOffset (-6)]
 
 -- What the code-model checker knows of `g` (undefined, global) and `f` (defined) in `good`.
 #guard good.symInfo .pie .text "g" ==

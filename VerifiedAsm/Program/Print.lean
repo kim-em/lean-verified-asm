@@ -134,6 +134,14 @@ def cfi : CfiDirective → String
   | .restore r => s!"\t.cfi_restore {r}"
   | .rememberState => "\t.cfi_remember_state"
   | .restoreState => "\t.cfi_restore_state"
+  | .adjustCfaOffset d => s!"\t.cfi_adjust_cfa_offset {d}"
+  | .relOffset r o => s!"\t.cfi_rel_offset {r}, {o}"
+
+/-- A comment line: a tab (so that a text starting with a number is not read as a line marker
+`# 5 "file"`, which `as` recognises only at the start of a line), the architecture's comment
+prefix, and the text after a space. -/
+def comment (pfx text : String) : String :=
+  "\t" ++ pfx ++ (if text.isEmpty then "" else " " ++ text)
 
 /-- The lines of one item of a section `s`. -/
 def item {A : Arch} (s : SectionName) : Item A → List String
@@ -151,6 +159,7 @@ def item {A : Arch} (s : SectionName) : Item A → List String
   | .align k .assembler => [s!"\t.p2align {k}"]
   | .loc f l c => [s!"\t.loc {f} {l} {c}"]
   | .cfi c => [cfi c]
+  | .comment t => [comment A.commentPrefix t]
 
 /-- The lines of a section fragment. -/
 def «section» {A : Arch} (s : Section A) : List String :=
@@ -221,6 +230,27 @@ def sectionsDeclsAtUse {A : Arch} (p : Program A) : List String := Id.run do
       out := out ++ (symbolDecls sym).toArray
       done := done.insert sym.name
   return out.toList
+
+/-- **A comment is one line**: for a text `commentOk` accepts, and a comment prefix without a
+line break, the comment item prints as a single line with no line feed or carriage return in
+it, so it ends where the printer ends the line, and nothing in it is read as assembly. -/
+theorem item_comment {A : Arch} (s : SectionName) (t : String) (ht : commentOk t = true)
+    (hp : ∀ c ∈ A.commentPrefix.toList, c ≠ '\n' ∧ c ≠ '\r') :
+    ∃ l, item s (Item.comment t : Item A) = [l] ∧ ∀ c ∈ l.toList, c ≠ '\n' ∧ c ≠ '\r' := by
+  refine ⟨_, rfl, ?_⟩
+  have ht' : ∀ c ∈ t.toList, c ≠ '\n' ∧ c ≠ '\r' := by
+    intro c hc
+    have := List.all_eq_true.mp ht c hc
+    simp only [Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, ne_eq] at this
+    constructor <;> (intro h; subst h; simp at this)
+  have tab : ∀ c ∈ "\t".toList, c ≠ '\n' ∧ c ≠ '\r' := by decide
+  have sp : ∀ c ∈ " ".toList, c ≠ '\n' ∧ c ≠ '\r' := by decide
+  have em : ∀ c ∈ "".toList, c ≠ '\n' ∧ c ≠ '\r' := by decide
+  simp only [comment, String.toList_append, List.forall_mem_append]
+  refine ⟨⟨tab, hp⟩, ?_⟩
+  split
+  · exact em
+  · simp only [String.toList_append, List.forall_mem_append]; exact ⟨sp, ht'⟩
 
 end Print
 

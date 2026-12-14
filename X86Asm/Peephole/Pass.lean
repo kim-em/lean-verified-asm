@@ -12,18 +12,21 @@ public import X86Asm.Program.X86
 
 `optimiseProgram cfg p` runs the pass (`Peephole.optimise`) on every **chunk** of every code
 region, unless the analysis refuses the program (see "Regions, references and refusals" below):
-a maximal run of Kraken directives, `.loc` and `.cfi` items. `.align` items end chunks (their
+a maximal run of Kraken directives, `.loc`, `.cfi` and comment items. `.align` items end chunks (their
 bytes are not Kraken directives), and so do the ends of regions.
 Each chunk is a Kraken program of its own (`chunkProgram`): a jump to a label outside it is a
 stop, and its end is an exit where every flag is observed, so `Peephole.refines` applies to it as
 it stands.
 
-`.loc` and `.cfi` items are not Kraken directives. They stay where they are: no window contains
-one (the planner is told so through `noJoin`, and `reassemble` refuses a plan that would), and
-they are put back before the directive they preceded (a deleted window's ones before the next
-directive). A `.cfi` item describes the frame at its address; since a window starts and ends at
-the same frame state as its replacement (they agree on every register at their boundaries) and
-contains no `.cfi`, the frame descriptions stay right.
+`.loc`, `.cfi` and comment items are not Kraken directives. `.loc` and `.cfi` items stay where
+they are: no window contains one (the planner is told so through `noJoin`, and `reassemble`
+refuses a plan that would), and they are put back before the directive they preceded (a deleted
+window's ones before the next directive). A `.cfi` item describes the frame at its address;
+since a window starts and ends at the same frame state as its replacement (they agree on every
+register at their boundaries) and contains no `.cfi`, the frame descriptions stay right.
+Comments mean nothing, so they do not stop a window: the program is optimised exactly as without
+them. They are put back before the directive they preceded too, except that those inside a
+rewritten window go before its replacement (`reassemble`).
 
 `optimiseChunk_spec`: the Kraken directives of the new chunk are those of the old one, or the
 output of a plan the checker accepted.
@@ -56,22 +59,24 @@ def annotations (items : List Item) : List Item :=
   items.filter fun it => (krakenOf it).isNone
 
 /-- The items of a plan's blocks, with the annotations `pres` put back; `none` if a window would
-contain one. -/
+contain one other than a comment. The comments inside a window go before its replacement. -/
 def reassemble (pres : Array (List Item)) : Nat → List Block → Option (List Item)
   | _, [] => some []
   | o, .keep d :: bs =>
     (fun r => annotations (pres.getD o []) ++ .kraken d :: r) <$> reassemble pres (o + 1) bs
   | o, .rw old new :: bs =>
-    if (List.range' (o + 1) (old.length - 1)).all fun i => (pres.getD i []).isEmpty then
-      (fun r => annotations (pres.getD o []) ++ new.map (fun K => .kraken K.toDirective) ++ r) <$>
-        reassemble pres (o + old.length) bs
+    let inner := (List.range' (o + 1) (old.length - 1)).flatMap fun i => pres.getD i []
+    if inner.all (·.isComment) then
+      (fun r => annotations (pres.getD o [] ++ inner) ++ new.map (fun K => .kraken K.toDirective) ++
+        r) <$> reassemble pres (o + old.length) bs
     else none
 
 /-- **The pass on a chunk.** -/
 def optimiseChunk (cfg : Config) (items : List Item) : List Item :=
   let ds := chunkProgram items
   let (pres, trail) := annotate items
-  let noJoin := fun i => !(pres.getD i []).isEmpty
+  -- A comment does not stop a window (`reassemble` moves it before the replacement).
+  let noJoin := fun i => (pres.getD i []).any (!·.isComment)
   let pl := plan cfg ds noJoin
   if pl.ok cfg ds then
     match reassemble pres 0 pl.blocks with
@@ -277,7 +282,7 @@ def fallsOut (referenced : Std.HashSet Label) (fall : Bool) (items : List Item) 
     | .kraken (.byteArray b) => f || b.size != 0
     | .kraken (.word n _) => f || n != 0
     | .zero n => f || n != 0
-    | .align .. | .loc .. | .cfi _ => f
+    | .align .. | .loc .. | .cfi _ | .comment _ => f
 
 /-- The regions of every section (`none` for a data section), numbered in program order.
 Whether execution can fall into a region is carried from one entry of a section to the next of
@@ -446,7 +451,7 @@ def itemRange : Item → Int × Int
   | .kraken (.byteArray b) => (b.size, b.size)
   | .kraken (.word n _) => (n, n)
   | .kraken (.instr _) => (1, 15)
-  | .kraken (.label _) | .loc .. | .cfi _ => (0, 0)
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ => (0, 0)
   | .zero n => (n, n)
   | .align k _ => (0, 2 ^ k - 1)
 

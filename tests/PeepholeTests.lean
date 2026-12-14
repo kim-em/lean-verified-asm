@@ -192,6 +192,17 @@ def ruleTests : T Unit := do
         .kraken (.instr (RInstr.alu .add .W64 (.low .rsi .W64) (.reg (.low .rdi .W64))).toInstr),
         .kraken (.instr (.regular .W64 .W64 .ret false))]}],
       files := ["a.c"] })
+  -- A comment means nothing: the window goes on across it, and the comment comes before the
+  -- replacement.
+  let items : List Item := match kr ⸨prog| movq %rsi, %rax; addq %rdi, %rax; ret ⸩ with
+    | [m, a, r] => [.kraken (.label "f"), m, .comment "between", a, .comment "after", r]
+    | _ => []
+  let commented : X86Asm.Program :=
+    { fn ⸨prog| ret ⸩ with sections := [{ name := .text, items }] }
+  expect "a window across a comment" (yields "lea (%rsi,%rdi,1), %rax" commented)
+  expect "a window across a comment: the comment before the replacement" (match check {} commented with
+    | .ok c => has ((peephole c).program.print {}) "\t# between\n\tlea (%rsi,%rdi,1), %rax\n\t# after\n\tret"
+    | .error _ => false)
   -- A data word with the distance between two code labels: the code's numeric layout escapes.
   expect "escaping code address: no change" (same (fn ⸨prog|
     .L0: movl $0, %eax; .L9: ret ⸩
