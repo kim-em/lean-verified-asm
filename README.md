@@ -52,11 +52,15 @@ and `import X86Asm` (or individual modules, `X86Asm.Interface` and so on).
 ## Running
 
 ```bash
-lake exe lean-verified-asm input.json -o out.s [--pic|--pie] [--features=popcnt,lzcnt,bmi1,cx16,adx,bmi2] \
-    [--cet] [--stack-protector] [--peephole] [--emit=asm|obj] [--decls-at-use]
+lake exe lean-verified-asm input.json -o out.s --target=x86_64 [--pic|--pie] \
+    [--features=popcnt,lzcnt,bmi1,cx16,adx,bmi2,fma] [--cet] [--stack-protector] \
+    [--assume-copy-relocs] [--peephole] [--emit=asm|obj] [--decls-at-use]
 ```
 
-The CLI is currently a stub: it validates its options and stops.
+The input is a program in the JSON format, version 2 (`docs/ASM.md`, "JSON"), whose `"target"`
+must be `--target`'s; `--target=` is required, and `aarch64` is reserved (refused as not yet
+supported, exit 2). Files of format version 1 are refused; `scripts/json-v1-to-v2.py` converts
+them. The exit codes are in `docs/ASM.md`, "The CLI".
 
 ## Auditing
 

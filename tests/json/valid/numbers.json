@@ -1,7 +1,7 @@
 {
-  "format": "lean-x86-64-asm",
-  "version": 1.0,
-  "arch": "x86_64",
+  "format": "lean-verified-asm",
+  "version": 2.0,
+  "target": "x86_64",
   "sections": [
     {"name": ".rodata", "items": [
       {"zero": 0e-999999999999},

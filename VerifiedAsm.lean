@@ -16,6 +16,8 @@ public import VerifiedAsm.Elf.Bytes
 public import VerifiedAsm.Json.Basic
 public import VerifiedAsm.Json.Program
 public import VerifiedAsm.Json.RoundTrip
+public import VerifiedAsm.Cli
+public import VerifiedAsm.Driver
 public import VerifiedAsm.Call.Types
 public import VerifiedAsm.Layout
 public import VerifiedAsm.Frame.Slots

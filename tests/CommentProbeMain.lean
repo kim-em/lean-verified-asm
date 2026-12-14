@@ -14,7 +14,8 @@ comment-probe OUTDIR LIST
 
 `LIST` has one program per line: a name, the JSON file and the CLI flags it is run with, separated
 by tabs (as `scripts/golden.sh` reads `tests/json/cases.json` and `json-gen`'s `index.json`);
-the printing options among the flags (`--decls-at-use`) are honoured.
+the printing options among the flags (`--decls-at-use`) are honoured. The flags are parsed as
+x86-64's (`X86Asm.Cli.parse`, after `--target=x86_64`).
 Each program the decoder accepts is probed (`CommentProbe.probe`) for its own target and for
 every target of `CommentProbe.grid` with its features. When its own target accepts it,
 `OUTDIR/NAME.s` and `OUTDIR/NAME.commented.s` get the source of the program and of the program
@@ -38,7 +39,7 @@ def main (args : List String) : IO UInt32 := do
     let (name, file, flags) ← match line.splitOn "\t" with
       | name :: file :: flags => pure (name, file, flags)
       | _ => throw (IO.userError s!"comment-probe: bad line {line.quote}")
-    let opts ← match Cli.parse ([file, "-o", "unused.s"] ++ flags) with
+    let opts ← match Cli.parse ([file, "-o", "unused.s", "--target=x86_64"] ++ flags) with
       | .ok o => pure o
       | .error e => throw (IO.userError s!"comment-probe: {name}: {e}")
     let t : Target := { codeModel := opts.codeModel, features := opts.features, cet := opts.cet,

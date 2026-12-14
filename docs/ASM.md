@@ -2965,31 +2965,43 @@ types of this document and Kraken's AST one to one: every constructor has a JSON
 | `VerifiedAsm.Json.RoundTrip` | the round trip for every lawful codec (`JsonFmt.LawfulCodec A`) |
 | `X86Asm.Json.Program` | x86-64's codec (`JsonFmt.codec`), and the functions above at `x86_64`: `Program.toJson`, `Program.fromJson`, `Program.toJsonString`, `Program.fromJsonString` |
 | `X86Asm.Json.RoundTripX86`, `X86Asm.Json.RoundTrip` | the x86-64 round-trip theorems |
-| `schema/program.schema.json` | the JSON Schema (draft 2020-12) of the x86-64 instance (`"arch": "x86_64"`) |
+| `schema/program.schema.json` | the JSON Schema (draft 2020-12) of the x86-64 instance (`"target": "x86_64"`) |
+| `scripts/json-v1-to-v2.py` | converts files of format version 1 to version 2, in place |
 | `tests/json/` | fixtures (`valid/`, `invalid/`), their expectations (`cases.json`) and the test script `run.py` |
 
 The rest of this section describes the x86-64 instance: the format as the x86-64 functions
 (`X86Asm.Program.toJson`, `fromJson`, …), the CLI and the schema read and write it, with
-`"arch": "x86_64"` and Kraken's x86-64 instructions as payloads. Over another architecture `A`,
-the generic decoder (`Program.decodeJson A`) requires `"arch"` to be that architecture's
-`Codec.arch A`, and the instruction and constant payloads are its codec's; the rest of the
-format is the same.
+`"target": "x86_64"` and Kraken's x86-64 instructions as payloads. Over another architecture
+`A`, the generic decoder (`Program.decodeJson A`) requires `"target"` to be that architecture's
+`Codec.target A`, and the instruction and constant payloads are its codec's; the rest of the
+format is the same. The decoders take their target this way: `Program.decodeJson A` (and
+`decodeJsonString A`) is for the target `A`, the x86-64 functions for `x86_64`, and each refuses
+a program for another target (`target: expected "x86_64", got "aarch64"`).
 
 ### Versioning
 
 The top-level object is
 
 ```json
-{ "format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+{ "format": "lean-verified-asm", "version": 2, "target": "x86_64",
   "files": [ … ], "symbols": [ … ], "sections": [ … ] }
 ```
 
-`format`, `version` and `arch` are required; `files`, `symbols` and `sections` default to
+`format`, `version` and `target` are required; `files`, `symbols` and `sections` default to
 empty. The decoder checks `format` and then `version` before anything else, and refuses every
-version other than 1 (`unsupported format version 2: this decoder reads version 1 only`), so a
-file of a later version is never half-read; the schema has `"version": {"const": 1}`. Any change
-that a version-1 decoder would misread gets a new version number. `arch` must be `"x86_64"`
-(over another architecture, its codec's `Codec.arch A`).
+version other than 2 (`unsupported format version 3: this decoder reads version 2 only`), so a
+file of a later version is never half-read; the schema has `"version": {"const": 2}`. Any change
+that a version-2 decoder would misread gets a new version number. `target` must be `"x86_64"`
+(over another architecture, its codec's `Codec.target A`); the CLI also requires it to be its
+`--target=` (see "The CLI").
+
+**Version 1** was `{"format": "lean-x86-64-asm", "version": 1, "arch": "x86_64", …}`: the same
+format but for those three fields (version 2 renamed the format, and the field `arch` to
+`target`). It is no longer read: a file whose `format` is `"lean-x86-64-asm"` is refused,
+whatever its version, with a message saying so (exit 3 in the CLI).
+`scripts/json-v1-to-v2.py FILE...` converts files in place, rewriting the three fields in the
+text (so the layout and the order of the keys stay) and checking that nothing else changed; the
+fixtures under `tests/json/` were converted with it.
 
 ### Values
 
@@ -3299,11 +3311,24 @@ name), line and column of the last `.loc` before it.
 ## The CLI
 
 ```
-lean-verified-asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...] [--cet]
-            [--stack-protector] [--peephole] [--emit=asm|obj] [--decls-at-use]
-lean-verified-asm inline-asm [--clobbers cc,memory,...] [--output REG]... [--features=...]
-            TEMPLATE
+lean-verified-asm input.json -o out.s --target=x86_64|aarch64 [--pic|--pie] [--features=f1,f2,...]
+            [--cet] [--stack-protector] [--assume-copy-relocs] [--peephole] [--emit=asm|obj]
+            [--decls-at-use]
+lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...] [--output REG]...
+            [--features=...] TEMPLATE
 ```
+
+`--target=` is required, in both forms (exit 1 without it). `x86_64` is the one target the CLI
+has; `aarch64` is reserved and refused as not yet supported (exit 2), and any other name is a
+usage error (exit 1). `--cet` is x86-64's own option: with another target it is refused
+(exit 1, `--cet applies only to --target=x86_64, not --target=aarch64`), as are features the
+target does not know; the other options are common to every target. The program's own
+`"target"` (see "JSON") must be `--target`'s: `"aarch64"` is not yet supported (exit 2), and an
+unknown target, a missing one or another backend's is an invalid program (exit 3; with one
+backend, the last cannot happen). The tool is the core driver (`VerifiedAsm.Driver`, which owns
+the options, the input, the format, version and target checks, the output and the exit codes)
+over a table of backends (`VerifiedAsm.Driver.Backend`; `X86Asm.backend` for x86-64), which
+decode, check and write a program for their target.
 
 The first form reads a JSON program, checks it for the target the options describe (`check`), and writes the
 GNU `as` source (`print`), or with `--emit=obj` an ELF relocatable object (`encodeObject`,
@@ -3322,9 +3347,9 @@ landing pads (see "CET landing pads").
 | Exit code | Meaning |
 |---|---|
 | 0 | success: the output is written |
-| 1 | bad command line, or the input cannot be read |
-| 2 | an option that is not supported yet |
-| 3 | not UTF-8, not valid JSON, or not a valid program (including an unknown format version) |
+| 1 | bad command line (including no `--target=`, an unknown target, or `--cet` without `--target=x86_64`), or the input cannot be read |
+| 2 | not yet supported: `--target=aarch64`, or a program whose `"target"` is `"aarch64"` |
+| 3 | not UTF-8, not valid JSON, or not a valid program (including format version 1, an unknown format version, and a missing or unknown `"target"` or one other than `--target`'s) |
 | 4 | the checker rejects the program (every error is printed, with its position) |
 | 5 | the output cannot be written (a failed write or flush, e.g. to `/dev/full`) |
 
@@ -3350,9 +3375,11 @@ in the JSON program format's item encoding, and their printing), exit 0; a refus
 `{"ok":false,"kind":…,"message":…,"line":…,"column":…,"statement":…}` (`kind` as in the
 refusal table under "Inline assembly"; no position for a clobber name), exit 4; or a failed
 clobber check `{"ok":false,"kind":"clobbers","message":…,"issues":[{"index":…,"issue":…}]}`,
-exit 4. A bad command line is exit 1. `tests/cli-smoke.sh` checks all three. With `-o` among
-the arguments, `inline-asm` is the first form's input file instead (`lean-verified-asm
-inline-asm -o out.s` reads the JSON file `inline-asm`, as before the subcommand).
+exit 4. A bad command line is exit 1 (also without `--target=`, which may come anywhere among
+the arguments), and `--target=aarch64` exit 2. `tests/cli-smoke.sh` checks all three. With `-o`
+among the arguments, `inline-asm` is the first form's input file instead (`lean-verified-asm
+inline-asm -o out.s --target=x86_64` reads the JSON file `inline-asm`, as before the
+subcommand).
 
 ## Direct ELF output
 

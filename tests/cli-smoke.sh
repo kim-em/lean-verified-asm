@@ -8,31 +8,52 @@ fail=0
 expect() { local want=$1; shift; "$exe" "$@" >/dev/null 2>&1; local got=$?
   if [ "$got" != "$want" ]; then echo "FAIL: $* -> $got (want $want)"; fail=1; fi; }
 echo '{}' > "$tmp/in.json"
+# Every run is for x86-64 (`--target=x86_64`, required), but those checking the target itself.
+x=--target=x86_64
 expect 0 --help
 expect 1
 expect 1 "$tmp/in.json"
-expect 1 "$tmp/missing.json" -o "$tmp/out.s"
-expect 1 "$tmp" -o "$tmp/out.s"
+expect 1 "$tmp/in.json" $x
+expect 1 "$tmp/missing.json" -o "$tmp/out.s" $x
+expect 1 "$tmp" -o "$tmp/out.s" $x
 echo '{}' > "$tmp/unreadable.json"; chmod 000 "$tmp/unreadable.json"
-if ! cat "$tmp/unreadable.json" >/dev/null 2>&1; then expect 1 "$tmp/unreadable.json" -o "$tmp/out.s"
+if ! cat "$tmp/unreadable.json" >/dev/null 2>&1; then expect 1 "$tmp/unreadable.json" -o "$tmp/out.s" $x
 else echo "cli-smoke: running as a user who can read mode-000 files; skipping that case"; fi
-expect 1 "$tmp/in.json" -o --cet
-expect 1 "$tmp/in.json" -o "$tmp/out.s" --pic --pie
-expect 3 "$tmp/in.json" -o "$tmp/out.s" --pie --cet --features=popcnt
+expect 1 "$tmp/in.json" -o --cet $x
+expect 1 "$tmp/in.json" -o "$tmp/out.s" --pic --pie $x
+expect 3 "$tmp/in.json" -o "$tmp/out.s" --pie --cet --features=popcnt $x
 [ -e "$tmp/out.s" ] && { echo "FAIL: output written for invalid input"; fail=1; }
 good=tests/json/valid/hello.json
-expect 0 "$good" -o "$tmp/out.s" --pie
-expect 0 "$good" -o "$tmp/out.s" --peephole
-expect 0 "$good" -o "$tmp/out.o" --emit=obj
-expect 0 "$good" -o "$tmp/out-p.o" --emit=obj --peephole
-expect 5 "$good" -o "$tmp/no/such/dir/out.o" --emit=obj
+# The target: required (exit 1 without it); aarch64 is reserved (exit 2); an unknown one, or
+# `--cet` with another target than x86-64, is a usage error (exit 1); the program's own target
+# must be x86_64 (`"aarch64"`: exit 2; an unknown one, or none: exit 3).
+expect 1 "$good" -o "$tmp/out.s"
+expect 1 "$good" -o "$tmp/out.s" --cet
+expect 2 "$good" -o "$tmp/out.s" --target=aarch64
+expect 1 "$good" -o "$tmp/out.s" --target=aarch64 --cet
+expect 1 "$good" -o "$tmp/out.s" --target=riscv64
+expect 1 "$good" -o "$tmp/out.s" --target
+expect 1 "$good" -o "$tmp/out.s" --target=x86_64 --target=aarch64
+expect 0 "$good" -o "$tmp/out.s" --target=x86_64 --target=x86_64
+expect 2 tests/json/invalid/target_aarch64.json -o "$tmp/out.s" $x
+expect 3 tests/json/invalid/target_unknown.json -o "$tmp/out.s" $x
+expect 3 tests/json/invalid/missing_target.json -o "$tmp/out.s" $x
+expect 3 tests/json/invalid/version1.json -o "$tmp/out.s" $x
+rm -f "$tmp/out.s"
+expect 2 "$good" -o "$tmp/out.s" --target=aarch64
+[ -e "$tmp/out.s" ] && { echo "FAIL: output written for --target=aarch64"; fail=1; }
+expect 0 "$good" -o "$tmp/out.s" --pie $x
+expect 0 "$good" -o "$tmp/out.s" --peephole $x
+expect 0 "$good" -o "$tmp/out.o" --emit=obj $x
+expect 0 "$good" -o "$tmp/out-p.o" --emit=obj --peephole $x
+expect 5 "$good" -o "$tmp/no/such/dir/out.o" --emit=obj $x
 # `--peephole` on both outputs: a fixture whose two rewrites are required (`movq %rbx, %rbx`
 # deleted, `movl $0, %eax` to `xorl %eax, %eax` at a global function's `ret`). The objects with
 # and without `--peephole` must differ, and their disassembly must show the rewrites.
 pp=tests/json/valid/peephole.json
-expect 0 "$pp" -o "$tmp/pp.o" --emit=obj
-expect 0 "$pp" -o "$tmp/pp-opt.o" --emit=obj --peephole
-expect 0 "$pp" -o "$tmp/pp-opt.s" --peephole
+expect 0 "$pp" -o "$tmp/pp.o" --emit=obj $x
+expect 0 "$pp" -o "$tmp/pp-opt.o" --emit=obj --peephole $x
+expect 0 "$pp" -o "$tmp/pp-opt.s" --peephole $x
 dis() { objdump -d --no-show-raw-insn "$1" | sed -n '/<main>:/,$p'; }
 if cmp -s "$tmp/pp.o" "$tmp/pp-opt.o"; then
   echo "FAIL: --emit=obj --peephole gives the object without --peephole"; fail=1
@@ -47,11 +68,11 @@ if grep -q 'movq\s*%rbx, %rbx\|movl\s*\$0, %eax' "$tmp/pp-opt.s" ||
    ! grep -q 'xorl\s*%eax, %eax' "$tmp/pp-opt.s"; then
   echo "FAIL: the source with --peephole does not show the rewrites"; fail=1
 fi
-expect 4 "$good" -o "$tmp/out.s" --stack-protector
-expect 0 tests/json/valid/protected.json -o "$tmp/out.s" --stack-protector
-expect 0 "$good" -o "$tmp/out.s" --emit=asm
-expect 4 tests/json/invalid/undefined_label.json -o "$tmp/out.s"
-expect 5 "$good" -o "$tmp/no/such/dir/out.s"
+expect 4 "$good" -o "$tmp/out.s" --stack-protector $x
+expect 0 tests/json/valid/protected.json -o "$tmp/out.s" --stack-protector $x
+expect 0 "$good" -o "$tmp/out.s" --emit=asm $x
+expect 4 tests/json/invalid/undefined_label.json -o "$tmp/out.s" $x
+expect 5 "$good" -o "$tmp/no/such/dir/out.s" $x
 # Long procedures on a small native stack (1 MiB): 20000 `.cfi_def_cfa_offset` directives in one
 # procedure (resolved and written to `.eh_frame` in loops, `Cfi.resolveOpsFromTR`), and 20000
 # comments before each item of a general-dynamic TLS sequence (read past them in loops,
@@ -73,16 +94,16 @@ items = ([{"label": "f"}, {"cfi": {"op": "startproc"}}] +
          [{"instr": {"op": "pop", "size": 64, "dst": "rbx"}},
           {"cfi": {"op": "adjustCfaOffset", "offset": -8}},
           {"instr": {"op": "ret", "size": 64}}, {"cfi": {"op": "endproc"}}])
-json.dump({"format": "lean-x86-64-asm", "version": 1, "arch": "x86_64",
+json.dump({"format": "lean-verified-asm", "version": 2, "target": "x86_64",
   "symbols": [{"name": "f", "type": "function", "definition": {"atLabel": {"size": {"bytes": 1}}}},
               {"name": "x", "type": "tls_object"}, {"name": "__tls_get_addr", "type": "function"}],
   "sections": [{"name": ".text", "items": items}]}, open(sys.argv[1], "w"))
 PY
 export LEAN_STACK_SIZE_KB=1024
-expect 0 "$tmp/long.json" -o "$tmp/long.o" --pic --emit=obj
-expect 0 "$tmp/long.json" -o "$tmp/long-p.o" --pic --peephole --emit=obj
+expect 0 "$tmp/long.json" -o "$tmp/long.o" --pic --emit=obj $x
+expect 0 "$tmp/long.json" -o "$tmp/long-p.o" --pic --peephole --emit=obj $x
 # The protector scan reads the TLS padding past the comments: its only error is the `ret`.
-"$exe" "$tmp/long.json" -o "$tmp/long.s" --pic --stack-protector 2> "$tmp/long.err"
+"$exe" "$tmp/long.json" -o "$tmp/long.s" --pic --stack-protector $x 2> "$tmp/long.err"
 if [ "$(grep -c 'under --stack-protector' "$tmp/long.err")" != 1 ] ||
    ! grep -q 'ret without a stack-protector canary check' "$tmp/long.err"; then
   echo "FAIL: the long TLS procedure under --stack-protector:"; head -3 "$tmp/long.err"; fail=1
@@ -90,14 +111,14 @@ fi
 unset LEAN_STACK_SIZE_KB
 # `inline-asm`: JSON on stdout, exit 4 for a refusal or a failed clobber check.
 ia() { local want=$1 pat=$2; shift 2; local out got
-  out=$("$exe" inline-asm "$@" 2>/dev/null); got=$?
+  out=$("$exe" inline-asm $x "$@" 2>/dev/null); got=$?
   if [ "$got" != "$want" ] || ! printf '%s' "$out" | grep -q -- "$pat"; then
     echo "FAIL: inline-asm $* -> $got: $out (want $want, /$pat/)"; fail=1; fi; }
 ia 0 '"items":\[{"instr":{"addrSize":64,"dst":"eax"' 'addl %ecx, %eax'
 # A JSON input file named `inline-asm` still works with `-o`.
 mkdir "$tmp/ia-file" && cp tests/json/valid/hello.json "$tmp/ia-file/inline-asm"
 root=$PWD
-if ! (cd "$tmp/ia-file" && "$root/$exe" inline-asm -o out.s >/dev/null 2>&1 && [ -s out.s ]); then
+if ! (cd "$tmp/ia-file" && "$root/$exe" inline-asm -o out.s $x >/dev/null 2>&1 && [ -s out.s ]); then
   echo "FAIL: a JSON input file named inline-asm with -o"; fail=1
 fi
 ia 0 '"printed":\["lock cmpxchgq %rcx, (%rdi)"\]' --clobbers cc,memory --output rax $'lock;\n\tcmpxchgq %rcx, (%rdi)'
@@ -109,9 +130,14 @@ ia 4 '"kind":"clobbers"' --clobbers '' 'movl $1, %eax'
 ia 0 '"ok":true' --clobbers flags --output eax 'addl %ecx, %eax'
 ia 4 '"kind":"rejected"' 'popcntq %rax, %rcx'
 ia 0 '"ok":true' --features=popcnt 'popcntq %rax, %rcx'
-expect 1 inline-asm
-expect 1 inline-asm --output rflags nop
-expect 1 inline-asm nop nop
-expect 1 inline-asm --bogus nop
+expect 1 inline-asm $x
+expect 1 inline-asm $x --output rflags nop
+expect 1 inline-asm $x nop nop
+expect 1 inline-asm $x --bogus nop
+# inline-asm takes the target too: required, and aarch64 reserved.
+expect 1 inline-asm nop
+expect 2 inline-asm --target=aarch64 nop
+expect 1 inline-asm --target=riscv64 nop
+expect 0 inline-asm nop $x
 [ $fail -eq 0 ] && echo "cli-smoke: ok"
 exit $fail

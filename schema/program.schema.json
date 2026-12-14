@@ -1,23 +1,23 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/kim-em/lean-verified-asm/schema/program.schema.json",
-  "title": "lean-verified-asm program, format lean-x86-64-asm version 1",
-  "description": "An assembly program for lean-verified-asm (see docs/ASM.md, \"JSON\"). The schema checks the shape; symbol resolution, register widths and operand legality are checked by the Lean decoder and checker.",
+  "title": "lean-verified-asm program, format lean-verified-asm version 2, target x86_64",
+  "description": "An x86-64 assembly program for lean-verified-asm (see docs/ASM.md, \"JSON\"); the schema describes the x86-64 instance of the format only. The schema checks the shape; symbol resolution, register widths and operand legality are checked by the Lean decoder and checker.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "format",
     "version",
-    "arch"
+    "target"
   ],
   "properties": {
     "format": {
-      "const": "lean-x86-64-asm"
+      "const": "lean-verified-asm"
     },
     "version": {
-      "const": 1
+      "const": 2
     },
-    "arch": {
+    "target": {
       "const": "x86_64"
     },
     "files": {

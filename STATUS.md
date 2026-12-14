@@ -91,6 +91,43 @@
     unfold as on main (`fromJson` to `fromJsonRaw`; the text functions to
     `toJson`/`fromJson`), which `tests/JsonTests.lean` checks.
 
+- **Milestone 13 (in progress): `--target` and JSON format version 2** (branch `m13-target`;
+  step 13.8 of the milestone-13 plan):
+  - **Core driver:** `VerifiedAsm.Cli` (the option parser for every target: `TargetSpec`
+    with a target's own options and feature names, `Options`, `parse targets reserved args`
+    returning `.run` or `.reserved`) and `VerifiedAsm.Driver` (`Backend`, extending
+    `TargetSpec` with `run : Options → compDir → Json → Except Refusal Output` and an optional
+    `inline-asm` subcommand; `Driver.run backends reserved args`: the input, the JSON header,
+    the target checks, the output and the exit codes). `X86Asm.backend` (`X86Asm.Driver`) is
+    x86-64's: decode, `check`, `peephole`, `print`/`encodeObject`, and `inline-asm`.
+    `Main.lean` is `Driver.main [X86Asm.backend] ["aarch64"]`.
+  - **`--target=` is required** (exit 1 without it, also for `inline-asm`); `aarch64` is
+    reserved (exit 2); an unknown target, or `--cet` with a target other than `x86_64`, is
+    exit 1. A program's `"target"`: `"aarch64"` exit 2; unknown, missing, or another backend's
+    than `--target`'s exit 3 (the last only with a second backend: `tests/JsonTests.lean` runs
+    the driver with a toy one).
+  - **JSON version 2:** `{"format": "lean-verified-asm", "version": 2, "target": "x86_64", …}`
+    (`JsonFmt.Codec.target`, was `arch`; `JsonFmt.header` reads the three fields alone).
+    Version 1 (`"format": "lean-x86-64-asm"`) is refused with its own message (exit 3),
+    naming `scripts/json-v1-to-v2.py`, which converted every fixture (in place, layout kept,
+    checked to change only the three fields). Schema version 2. Fixtures: `version2.json` is
+    now `version3.json`, `wrong_arch.json` is `target_aarch64.json`, and new are
+    `version1.json`, `missing_target.json`, `target_unknown.json` and `target_mismatch.json`.
+    `run.py`, `golden.sh` (both: `--target=x86_64` first unless the flags name a target),
+    `cli-smoke.sh` and `comment-probe` pass the target.
+  - **Checked unchanged in meaning** against `3ae5057` (main), with the fixtures converted:
+    the golden corpus's 3104 `.s` and `.o` files are byte-identical (same stage directory);
+    the statement dump (libraries, `Main`, every test module) matches hash for hash, apart from
+    `Program.toJson_eq` and `Program.fromJsonRaw_eq` (they state the bodies, whose header
+    fields changed), the generated structure lemmas of the CLI's option types (moved to
+    `VerifiedAsm.Cli`, `X86Asm.Cli.Options.emit` now of the core's `Emit`) and `Main`'s six
+    `ExitCode` lemmas (now `VerifiedAsm.Driver.ExitCode`'s); `fromJson_toJson` and
+    `decodeJson_encodeJson` are unchanged. The audit has 0 problems (22422 library
+    declarations, 193 more: the driver, the parser and their generated declarations). The
+    CLI's stderr is identical for every case, apart from the intended messages: the usage
+    text, the version and target messages of the renamed and new fixtures, and an offset in
+    `not_json.json`'s parse error (the converted header is 4 bytes longer).
+
 - **Printing options for byte-exact comparison with compiler output** (branch `printopts-40`,
   issue kim-em/lean-verified-asm#40; `docs/ASM.md`, "Printing" and "Alignment with the
   assembler's fill"):
@@ -1257,6 +1294,21 @@ Notes for consumers:
   `decItem`, `encSection`, `decSection` (now generic, taking the codec instance), the other
   table, encoder and decoder names, `formatName`, `formatVersion`, `checkVersion`,
   `maxNesting` and `textDepth` are `VerifiedAsm.JsonFmt.*`.
+- **`--target` and JSON format version 2 (milestone 13.8, breaking).** The CLI requires
+  `--target=x86_64` (also `inline-asm --target=x86_64 …`); without it, it exits 1.
+  `--target=aarch64` exits 2 (not yet supported). JSON programs are format version 2:
+  `"format": "lean-verified-asm"`, `"version": 2`, and `"target": "x86_64"` in place of
+  `"arch"`; version-1 files are refused (exit 3) and `scripts/json-v1-to-v2.py FILE...` converts
+  them in place. A program whose target is not `--target`'s is refused (exit 3; `"aarch64"`
+  exit 2). In Lean: `JsonFmt.Codec`'s field `arch` is now `target`; `formatName` is
+  `"lean-verified-asm"`, `formatVersion` 2 (new: `formatNameV1`, `v1Message`, `header`); the
+  decoders' target-mismatch error reads `target: expected "x86_64", got "aarch64"` (was
+  `arch: unsupported architecture …`); `Program.toJson_eq`/`fromJsonRaw_eq` state the new
+  bodies; `X86Asm.JsonFmt.fromJson_toJson` is unchanged. `X86Asm.Cli.parse` requires
+  `--target=x86_64` among the arguments, `X86Asm.Cli.usage` and `X86Asm.Cli.Emit` are gone
+  (the core's `VerifiedAsm.Driver.usage`, `VerifiedAsm.Cli.Emit`), and the run loop, exit codes
+  and output writers moved from `Main.lean` to `VerifiedAsm.Driver`
+  (`X86Asm.Cli.Options.target`, `runInline` and the backend to `X86Asm.Driver`).
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the

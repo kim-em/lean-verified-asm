@@ -5,7 +5,8 @@
    must pass; each invalid one passes or fails as `cases.json` says (some are well-formed JSON
    the schema accepts, but the Lean decoder or checker rejects: register widths, symbol
    resolution, encodability, ...).
-2. Runs `lean-verified-asm` on every case of `cases.json` with its flags: the exit code and an
+2. Runs `lean-verified-asm` on every case of `cases.json` with its flags (after
+   `--target=x86_64`, unless the flags give a target): the exit code and an
    expected substring of stderr must match; nothing may be written on failure. On success it
    runs the CLI a second time and compares the outputs byte for byte (determinism), assembles
    the output with `as --fatal-warnings`, and does the case's extra checks: `run` (link with
@@ -49,6 +50,8 @@ CLI = os.path.join(ROOT, ".lake", "build", "bin", "lean-verified-asm")
 # `LXA_PEEPHOLE=1`: every case and generated program again with `--peephole` (PLAN, Testing 5).
 EXTRA = ["--peephole"] if os.environ.get("LXA_PEEPHOLE") == "1" else []
 GEN = os.path.join(ROOT, ".lake", "build", "bin", "json-gen")
+# Every run is for x86-64: `--target=x86_64` comes first, unless the arguments name a target.
+TARGET = "--target=x86_64"
 COMPARE = os.path.join(ROOT, "tests", "elf", "compare.py")
 STATS = os.environ.get("LXA_STATS")
 
@@ -58,6 +61,12 @@ failures = []
 def fail(msg):
     failures.append(msg)
     print("FAIL " + msg)
+
+
+def cli(args):
+    """The CLI's command line: `TARGET` first, unless `args` give their own `--target=`."""
+    own = any(a.startswith("--target=") for a in args)
+    return [CLI] + ([] if own else [TARGET]) + args
 
 
 def run(cmd, **kw):
@@ -304,7 +313,7 @@ def cli_case(v, tmp, case, idx):
     flags = case.get("flags", []) + EXTRA
     exp_exit = case.get("exit", 0)
     out = os.path.join(tmp, f"case{idx}.s")
-    r = run([CLI, path, "-o", out] + flags)
+    r = run(cli([path, "-o", out] + flags))
     if r.returncode != exp_exit:
         return fail(f"{name}: exit {r.returncode}, expected {exp_exit}: {r.stderr.strip()}")
     err = stderr_mismatch(r.stderr, case.get("stderr", []), case.get("line"))
@@ -319,7 +328,7 @@ def cli_case(v, tmp, case, idx):
 
 def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
     out2 = out + ".again.s"
-    r2 = run([CLI, path, "-o", out2] + flags)
+    r2 = run(cli([path, "-o", out2] + flags))
     if r2.returncode != 0 or open(out, "rb").read() != open(out2, "rb").read():
         return fail(f"{name}: a second run gave different output")
     obj = out[:-2] + ".o"
@@ -335,7 +344,7 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
         # and the order of `.debug_info`'s subprogram records (which compare.py leaves out).
         dus = out[:-2] + ".du.s"
         duo = out[:-2] + ".du.o"
-        r3 = run([CLI, path, "-o", dus, "--decls-at-use"] + flags)
+        r3 = run(cli([path, "-o", dus, "--decls-at-use"] + flags))
         if r3.returncode != 0:
             return fail(f"{name}: --decls-at-use: exit {r3.returncode}: {r3.stderr.strip()[:300]}")
         a3 = run(["as", "--fatal-warnings", "-o", duo, dus])
@@ -345,8 +354,8 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
         if c3.returncode != 0:
             return fail(f"{name}: --decls-at-use gives another object: {c3.stdout.strip()[:600]}")
     direct = out[:-2] + ".lxa.o"
-    d1 = run([CLI, path, "-o", direct, "--emit=obj"] + obj_flags)
-    d2 = run([CLI, path, "-o", direct + ".again", "--emit=obj"] + obj_flags)
+    d1 = run(cli([path, "-o", direct, "--emit=obj"] + obj_flags))
+    d2 = run(cli([path, "-o", direct + ".again", "--emit=obj"] + obj_flags))
     if d1.returncode != 0:
         return fail(f"{name}: --emit=obj: exit {d1.returncode}: {d1.stderr.strip()[:300]}")
     if d2.returncode != 0 or open(direct, "rb").read() != open(direct + ".again", "rb").read():
@@ -394,10 +403,10 @@ def write_failures(tmp):
     ignored). Under the default disposition the kernel kills the process with `SIGXFSZ`
     instead (standard Unix behaviour, documented, not tested here)."""
     src = os.path.join(HERE, "valid", "debug_lines.json")
-    r = run([CLI, src, "-o", "/dev/full"])
+    r = run(cli([src, "-o", "/dev/full"]))
     if r.returncode != 5:
         fail(f"/dev/full: exit {r.returncode}, expected 5: {r.stderr.strip()}")
-    r = run([CLI, src, "-o", "/dev/full", "--emit=obj"])
+    r = run(cli([src, "-o", "/dev/full", "--emit=obj"]))
     if r.returncode != 5:
         fail(f"/dev/full, --emit=obj: exit {r.returncode}, expected 5: {r.stderr.strip()}")
     out = os.path.join(tmp, "limited.s")
@@ -405,7 +414,7 @@ def write_failures(tmp):
     def limit():
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
         resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
-    r = subprocess.run([CLI, src, "-o", out], capture_output=True, text=True,
+    r = subprocess.run(cli([src, "-o", out]), capture_output=True, text=True,
                        preexec_fn=limit, timeout=60)
     if r.returncode != 5:
         fail(f"file-size limit, SIGXFSZ ignored: exit {r.returncode}, expected 5: {r.stderr.strip()}")
@@ -448,7 +457,7 @@ def main():
                     fail(f'generated {s["name"]}: schema: {errs[0].message[:200]} at {list(errs[0].path)}')
                 if s["checks"]:
                     out = os.path.join(tmp, f"gen{j}.s")
-                    r = run([CLI, p, "-o", out] + s["flags"] + EXTRA)
+                    r = run(cli([p, "-o", out] + s["flags"] + EXTRA))
                     if r.returncode != 0:
                         fail(f'generated {s["name"]}: exit {r.returncode}: {r.stderr.strip()[:300]}')
                     else:
