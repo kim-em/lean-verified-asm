@@ -13,7 +13,7 @@ public import X86Asm.Feasibility.Float
 As `X86Asm.Step`: each lemma steps one register-to-register instruction at index `k` of any
 program, with symbolic registers, and describes the next state with `RegZmms.set512`,
 `Reg64s.set64`, `legacyLow` (a legacy scalar write: the low `n` bits of a vector register
-replaced, bits 511:n kept) and the lean-x86-float operation Kraken uses. The scalar lanes are
+replaced, bits 511:n kept) and the lean-hardware-float operation Kraken uses. The scalar lanes are
 read as `(s.zmms.get512 r).extractLsb' 0 n` (`lane`).
 
 These are the steps of `fmin`/`fmax` (`X86Asm.Builtin.MinMax`) and of the unsigned conversions
@@ -44,7 +44,7 @@ variable {p : _root_.Program} [WellFormedLayout p] {k : Nat} {post : MachineStat
 abbrev sseI (o : AvxOperation .W128) : _root_.Directive := .instr (.avx .W64 .W128 o)
 
 /-- `ucomiss %xmm{b}, %xmm{a}`: the status flags of the comparison of the two `float` lanes
-(lean-x86-float's `cmpRflags`: ZF, PF, CF; OF, SF, AF clear). -/
+(lean-hardware-float's `cmpRflags`: ZF, PF, CF; OF, SF, AF clear). -/
 theorem ucomiss {a b : RegMm}
     (hk : p[k]? = some (sseI (.ucomiss (.xmm a) (.avx (.xmm b)))))
     (h : Eventually (step1 p.toExecutable) post
@@ -161,7 +161,7 @@ theorem cvtsi2sdq {d : RegMm} {src : Reg64}
   refine cast (congrArg _ ?_) h
   simp
 
-/-- `cvttss2si %xmm{x}, %dst` (64-bit): `dst` gets lean-x86-float's `F32.cvtt64` of the `float`
+/-- `cvttss2si %xmm{x}, %dst` (64-bit): `dst` gets lean-hardware-float's `F32.cvtt64` of the `float`
 lane. The flags are unchanged. -/
 theorem cvttss2siq {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttss2si .W64 (.low dst .W64) (.avx (.xmm x)))))

@@ -6,8 +6,8 @@
 # * no module of `VerifiedAsm` imports, directly or through other modules, a module of `X86Asm`
 #   or `AArch64Asm`, Kraken's architecture instances (`Kraken.X64…`, `Kraken.AArch64…`,
 #   `KrakenAArch64…`, the runners), the root module `Kraken` (which re-exports X64), or a module
-#   of lean-x86-float (`X86Float…`, x86-64 SSE floating point: the operations' NaN rules, MXCSR,
-#   instruction sequences) other than its IEEE 754 encodings and C literal grammar;
+#   of lean-hardware-float (`X86Float…`, x86-64 SSE floating point: the operations' NaN rules,
+#   MXCSR, instruction sequences) other than its IEEE 754 encodings and C literal grammar;
 # * `X86Asm` and `AArch64Asm` don't import each other (directly or through other modules);
 # * no module of `VerifiedAsm`, `X86Asm` or `AArch64Asm` declares a name in another one's
 #   namespace (no `VerifiedAsm.…` declaration in an x86-64 module, no `X86Asm.…` in the core).

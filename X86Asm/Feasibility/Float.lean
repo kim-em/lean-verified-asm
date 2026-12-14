@@ -21,7 +21,7 @@ open X86Asm.Feasibility.ConstPool (LegacyXmm get512_set512_ne get512_set512_self
 /-!
 # Scalar SSE arithmetic and conversion
 
-Kraken gives the legacy SSE/SSE2 scalar instructions their meaning through lean-x86-float's
+Kraken gives the legacy SSE/SSE2 scalar instructions their meaning through lean-hardware-float's
 default-environment functions (`X86Float.F64.add`, `X86Float.F64.cvtt32`, …): round to nearest
 even, no flush-to-zero or denormals-are-zero, exceptions masked. The MXCSR register is not
 modelled, so these theorems hold for that environment only, the one the System V ABI sets up at

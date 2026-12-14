@@ -36,7 +36,7 @@ namespace Layering
 def owners : List Name := [`VerifiedAsm, `X86Asm, `AArch64Asm]
 def instances : List Name := [`X86Asm, `AArch64Asm]
 
-/-- The modules of lean-x86-float with no x86-64 semantics: the binary formats and the decoding
+/-- The modules of lean-hardware-float with no x86-64 semantics: the binary formats and the decoding
 of encodings to values (no NaN rule, rounding or flag), and the grammar and parser of C floating
 constants (to an unrounded value). Every other `X86Float` module is x86-64 SSE arithmetic. -/
 def x86FloatNeutral : List Name :=
