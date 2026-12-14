@@ -544,7 +544,8 @@ directory):
      driver; a `jb` after a subtraction that certainly borrows is always taken. A `je` after
      `dynAlloc`'s `addq %rsp` (its zero-distance skip; the sum is `%rsp - CFA + x`, so zero
      only with `%rsp` at `CFA - x`) is taken with `%rsp` narrowed to `CFA - x`, and never if
-     that is disjoint from `%rsp`'s interval. Without the narrowing, the skip path keeps
+     that is disjoint from `%rsp`'s interval. At a join the narrowing interval is the hull of
+     both paths' (dropped if either lacks one). Without the narrowing, the skip path keeps
      `%rsp`'s interval from before the allocation, and a store into a second block after an
      over-aligned first one "may" hit the save area (issue #34). A call's callee is the symbol of its call relocation in the object file
      (`frames.o`, matched by function and offset: `R_X86_64_PLT32`/`PC32`, or
@@ -553,14 +554,19 @@ directory):
      `call *f@GOTPCREL(%rip)` (no `addr32`, no `%eip`, no segment); only a call to exactly
      `__stack_chk_fail` does not return. Prefixes objdump prints as tokens (`notrack`, `bnd`,
      `data16`, `cs`, `ds`, and `addr32` before a call or jump, as in ld's relaxation of a GOT
-     call) are dropped before an instruction is classified. `run.sh` first runs four
+     call) are dropped before an instruction is classified. `run.sh` first runs six
      self-tests. The first three are each ending in a wrong row that is reported (`CFA rule rsp+16 wrong`) exactly
      when the call is taken to return, and each checking how ld linked the call: an unrelaxed
      GOT call to a returning `__stack_chk_failx` in a shared library (reported), a GOT call to
      a trapping `__stack_chk_fail` in the executable that ld relaxes to `addr32 call` (clean),
-     and an unrelaxed `%eip` GOT call to glibc's `__stack_chk_fail` (reported). The fourth is
-     two `dynAlloc`-style allocations, 64-aligned then 16-aligned, and a byte store into the
+     and an unrelaxed `%eip` GOT call to glibc's `__stack_chk_fail` (reported). The fourth (D)
+     is two `dynAlloc`-style allocations, 64-aligned then 16-aligned, and a byte store into the
      second block, with r15 saved at CFA-32. It must be clean, which needs the `je` narrowing.
+     The fifth (E) allocates 24 or 40 bytes, chosen by a branch, then makes the same store. It
+     must be clean, which needs the join to keep the hull. The sixth (F) makes a zero-size
+     allocation from a 16-aligned `%rsp`, so the skip is really taken, to a row (rbp at CFA-24)
+     that only the skip reaches. It must be reported, which fails if the checker drops
+     zero-distance skips.
    - The rows are computed from the raw CFA instructions (`readelf --debug-dump=frames`).
      This keeps a register with no rule (unchanged) distinct from an explicit
      `DW_CFA_undefined`, which is an error; `frames-interp` prints `u` for both.

@@ -85,6 +85,15 @@ def val_join(a, b):
     return (a[0], lo, hi)
 
 
+def zero_join(a, b):
+    """Join two `zero_sp` facts: their hull (the %rsp values that make the result zero on either
+    path) when both paths carry one; no fact (the `je` may be taken at any %rsp) otherwise. Not
+    widened: the fact is recomputed from the addition's operands, which are."""
+    if a is None or b is None:
+        return None
+    return ("cfa", min(a[1], b[1]), max(a[2], b[2]))
+
+
 class State:
     """Abstract machine state, CFA-relative.
 
@@ -136,7 +145,7 @@ class State:
                     mem[k] = ("val", j)
         glob = {k: v for k, v in self.glob.items() if other.glob.get(k) == v}
         return State(regs, self.holds & other.holds, mem, glob, self.borrow and other.borrow,
-                     self.zero_sp if self.zero_sp == other.zero_sp else None)
+                     zero_join(self.zero_sp, other.zero_sp))
 
     def same(self, other):
         return (self.regs, self.holds, self.mem, self.glob, self.borrow, self.zero_sp) == (
