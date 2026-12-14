@@ -99,7 +99,7 @@ def commented : Program toy :=
     sections := [{ name := .text, items := [.label ".La", .comment "entry", .instr "pad",
                                             .comment "two\nlines"] }] }
 
-#guard commented.isLandingPad isPad ".La"
+#guard commented.isLandingPadWith isPad ".La"
 #guard commented.check.map (·.kind) == [.badComment "two\nlines"]
 #guard (commented.print.splitOn "\n").contains "\t// entry"
 
