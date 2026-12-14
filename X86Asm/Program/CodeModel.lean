@@ -31,12 +31,14 @@ reference reaches it:
 The emitters reach preemptible symbols through the GOT under every code model, including
 `nonPic`: unlike GCC's position-dependent code, nothing they emit relies on copy relocations or
 canonical PLT entries, so every reference to a symbol binds to the same (possibly interposed)
-definition. The checker also accepts, under `nonPic` only, the direct references GCC's
-`-fno-pic` code makes to copyable symbols (`Symbol.copyable`: preemptible data objects,
+definition. With `assumeCopy` (opt-in, `Target.assumeCopyRelocs`), the checker also accepts,
+under `nonPic` only, the direct references GCC's `-fno-pic` code makes to copyable symbols (`Symbol.copyable`: preemptible data objects,
 undefined or common, not weak), when they force `ld` to resolve the symbol into the executable
 (see the checker rules): statically, or with a copy relocation, after which every reference
 that looks the symbol up, GOT entries included, binds to the executable's copy
-(`X86Asm.Link.LinkModel.inUnit`). A default-visible
+(`X86Asm.Link.LinkModel.inUnit`). Whether `ld` does is a property of the whole link (other
+objects' PLT references, `--gc-sections`, symbol versions, the provider's `st_size`), which the
+user guarantees under the contract in `docs/ASM.md`, *Copy relocations*. A default-visible
 common symbol is preemptible in executables too (`Symbol.preemptible`). Labels that are not in
 the symbol table (`.L…`) are never preemptible. An undefined weak symbol (`Symbol.nullable`) may
 resolve to 0, which no direct reference can reach, so it is treated like a preemptible one: the
@@ -67,14 +69,14 @@ data word (`Ref`) is classified by its field; the rules are:
 
 * a reference to an indirect (preemptible or nullable) symbol goes through `@GOTPCREL` or `@PLT`
   (or a TLS modifier), except an absolute 64-bit data word in an allocated, writable, non-TLS
-  section (a symbolic dynamic relocation), and except, under `nonPic`, a reference to a
-  copyable symbol that `ld` resolves into the executable, which is then checked like one to a
+  section (a symbolic dynamic relocation), and except, under `nonPic` with `assumeCopy`, a
+  reference to a copyable symbol that `ld` resolves into the executable, which is then checked like one to a
   direct symbol: the program must also refer to the symbol from a read-only section without
   modifier (`Check.forcesCopy`: that is what makes `ld` copy a shared library's object; from
   writable data alone it keeps dynamic relocations), never through a branch or `@PLT` (`ld`
   would make a canonical PLT entry, which direct references would reach instead of the data),
-  and the reference itself must not be a branch target, in a TLS section, or a 32-bit absolute
-  field in a writable section (`Check.copyExempt`). This
+  and the reference itself must not be in a TLS section or a 32-bit absolute field in an
+  allocated, writable section (`Check.copyExempt`). This
   rejects direct PC-relative references, same-section `sym - .` words and label differences
   `sym - .Lx` or `.Lx - sym` (either operand, copyable or not), which `as` resolves against
   the local definition (`preemptibleDirect`, `nullableDirect`);
@@ -579,10 +581,12 @@ def itemRefs (it : Item) : List Ref :=
 
 open Check in
 /-- The code-model errors of a program under `cm` (see the module documentation); `iePic`
-allows initial-exec TLS in shared libraries. Independent of `Program.check`, which should also
-hold. -/
-def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false) :
-    List CheckError :=
+allows initial-exec TLS in shared libraries, and `assumeCopy` (off by default) lets direct
+references to copyable symbols rely on copy relocations, a whole-link property the user
+guarantees (*Copy relocations* in the module documentation). Independent of `Program.check`,
+which should also hold. -/
+def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false)
+    (assumeCopy : Bool := false) : List CheckError :=
   let defs := (labelDefs p).1
   let idx := symIndex p.symbols
   let cums : Array (Array (Option Nat)) := (p.sections.map fun s => cumBounds s.items).toArray
@@ -603,7 +607,7 @@ def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false
       let pos := Pos.item si ii
       let info := fun l =>
         let i := SymInfo.ofEntry defs cm s.name l idx[l]?
-        { i with copy := i.copy && forced.contains l && !viaPlt.contains l }
+        { i with copy := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l }
       let refs : List Ref := itemRefs it
       -- `as` computes `a - b` from the local definitions of `a` and `b`.
       let diffs : List (Kraken.Label × Kraken.Label) := match it with
@@ -662,7 +666,8 @@ def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false
           [⟨pos, .mergeFolded a⟩] else [])
 
 /-- `checkCodeModel` finds nothing. -/
-def Program.codeModelOk (p : Program) (cm : CodeModel) (iePic : Bool := false) : Bool :=
-  (p.checkCodeModel cm iePic).isEmpty
+def Program.codeModelOk (p : Program) (cm : CodeModel) (iePic : Bool := false)
+    (assumeCopy : Bool := false) : Bool :=
+  (p.checkCodeModel cm iePic assumeCopy).isEmpty
 
 end X86Asm

@@ -83,6 +83,48 @@ while read -r name want; do
   [ "$got" = "$want" ] || { note "copy case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
 done < copy-cases.txt
 [ "$ncc" -eq 17 ] || note "expected 17 copy cases, found $ncc"
+# Outside the contract of --assume-copy-relocs (docs/ASM.md, "Copy relocations"): objects the
+# checker accepts with the flag, linked against one of the whole-link requirements (the other
+# objects are .asm, not .s, so that the LXA_EMIT=obj comparison does not pair them). Reported,
+# not checked: they show what ld does, and why the flag is opt-in.
+outside() { echo "link-oracle: outside the contract: $*"; }
+mkdir -p oc-v1 oc-v2 oc-z
+if asm oc-gc-sections && asm oc-addr; then
+  # Retention: --gc-sections drops the forcing leaq; the PC32 word survives, dynamic.
+  printf '#include <stdio.h>\nextern int lx_rel;\nextern long *lx_copy_obj_dso(void);\nint main(void) { printf("%%d\\n", (long *)((char *)&lx_rel + lx_rel) == lx_copy_obj_dso()); return 0; }\n' > oc-gc.c
+  if gcc -no-pie -fPIC -Wl,-z,text -Wl,--gc-sections -o oc-gc oc-gc.c oc-gc-sections.o -L. -lcopy \
+      -Wl,-rpath,"$tmp" 2> oc-gc.ld; then
+    outside "gc-sections: $(readelf -rW oc-gc | grep -Eo 'R_X86_64_[A-Z0-9]+ +[0-9a-f]+ +lx_copy_obj' | awk '{print $1}' | tr '\n' ' ')run: $(./oc-gc 2>&1 | head -1)"
+  else outside "gc-sections: does not link: $(head -1 oc-gc.ld)"; fi
+  # No canonical PLT: another object's call lx_copy_obj@PLT; lx_addr then returns the PLT entry.
+  printf '\t.text\n\t.globl lx_other\nlx_other:\tcall lx_copy_obj@PLT\n\tret\n\t.section .note.GNU-stack,"",@progbits\n' > oc-plt.asm
+  printf '#include <stdio.h>\nextern long *lx_addr(void), *lx_copy_obj_dso(void);\nint main(void) { printf("%%d\\n", lx_addr() == lx_copy_obj_dso()); return 0; }\n' > oc-addr.c
+  if as --64 oc-plt.asm -o oc-plt.o && gcc -no-pie -fPIC -Wl,-z,text -o oc-plt oc-addr.c oc-addr.o \
+      oc-plt.o -L. -lcopy -Wl,-rpath,"$tmp" 2> oc-plt.ld; then
+    outside "other-object @PLT: copy relocations $(readelf -rW oc-plt | grep -c 'R_X86_64_COPY.*lx_copy_obj'), lx_addr() == &lx_copy_obj in the library: $(./oc-plt 2>&1 | head -1)"
+  else outside "other-object @PLT: does not link: $(head -1 oc-plt.ld)"; fi
+  # One lookup identity: an old client library bound to lx_copy_obj@V1; the copy is of @@V2.
+  printf 'long lx_copy_obj = 1;\n' > oc-v1/lib.c
+  printf 'V1 { global: lx_copy_obj; local: *; };\n' > oc-v1/v.map
+  printf 'extern long lx_copy_obj;\nlong *lx_old_view(void) { return &lx_copy_obj; }\n' > oc-client.c
+  printf 'long lx_obj_v1 = 1;\nlong lx_obj_v2 = 2;\n__asm__(".symver lx_obj_v1, lx_copy_obj@V1");\n__asm__(".symver lx_obj_v2, lx_copy_obj@@V2");\n' > oc-v2/lib.c
+  printf 'V1 { global: lx_copy_obj; local: *; };\nV2 { global: lx_copy_obj; } V1;\n' > oc-v2/v.map
+  printf '#include <stdio.h>\nextern long *lx_addr(void), *lx_old_view(void);\nint main(void) { printf("%%d\\n", lx_addr() == lx_old_view()); return 0; }\n' > oc-ver.c
+  if gcc -shared -fPIC -Wl,--version-script=oc-v1/v.map -Wl,-soname,libocv.so -o oc-v1/libocv.so oc-v1/lib.c &&
+      gcc -shared -fPIC -o liboccl.so oc-client.c -Loc-v1 -locv &&
+      gcc -shared -fPIC -Wl,--version-script=oc-v2/v.map -Wl,-soname,libocv.so -o oc-v2/libocv.so oc-v2/lib.c &&
+      gcc -no-pie -fPIC -Wl,-z,text -o oc-ver oc-ver.c oc-addr.o -Loc-v2 -locv -L. -loccl \
+        -Wl,-rpath,"$tmp/oc-v2:$tmp" 2> oc-ver.ld; then
+    outside "versioned: $(readelf -rW oc-ver | grep -Eo 'R_X86_64_COPY .* lx_copy_obj@[A-Z0-9]+' | awk '{print $NF}'), lx_addr() == the V1 client's &lx_copy_obj: $(./oc-ver 2>&1 | head -1)"
+  else outside "versioned: does not link: $(head -1 oc-ver.ld 2>/dev/null)"; fi
+  # Accurate size: a provider whose lx_copy_obj has st_size 0 gets no copy; the contents are 0.
+  printf '\t.data\n\t.globl lx_copy_obj\n\t.type lx_copy_obj, @object\n\t.p2align 3\nlx_copy_obj:\t.quad 0x7777\n\t.section .note.GNU-stack,"",@progbits\n' > oc-z/lib.asm
+  printf '#include <stdio.h>\nextern long *lx_addr(void);\nint main(void) { printf("%%#lx\\n", *lx_addr()); return 0; }\n' > oc-z.c
+  if as --64 oc-z/lib.asm -o oc-z/lib.o && gcc -shared -Wl,-soname,libocz.so -o oc-z/libocz.so oc-z/lib.o &&
+      gcc -no-pie -fPIC -Wl,-z,text -o oc-zero oc-z.c oc-addr.o -Loc-z -locz -Wl,-rpath,"$tmp/oc-z" 2> oc-z.ld; then
+    outside "size 0: copy relocations $(readelf -rW oc-zero | grep -c 'R_X86_64_COPY.*lx_copy_obj'), *lx_addr() = $(./oc-zero 2>&1 | head -1) (the library's value is 0x7777)"
+  else outside "size 0: does not link: $(head -1 oc-z.ld)"; fi
+fi
 # PIC: a shared library, and a PIE harness linked against it that interposes its globals.
 if asm pic && gcc -shared -Wl,-z,text -o liblx.so pic.o 2> pic.ld &&
     gcc -pie -fPIE -Wl,-z,text -o pic pic-harness.c -L. -llx -Wl,-rpath,"$tmp" 2>> pic.ld; then

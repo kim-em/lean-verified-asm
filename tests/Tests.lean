@@ -44,7 +44,8 @@ def rejects (args : List String) : Bool :=
 def cliTests : TestM Unit := do
   check "minimal" <| parses ["in.json", "-o", "out.s"] fun o =>
     o.input == "in.json" && o.output == "out.s" && o.codeModel == .nonPic &&
-    o.emit == .asm && !o.cet && !o.stackProtector && !o.peephole && o.features.isEmpty
+    o.emit == .asm && !o.cet && !o.stackProtector && !o.peephole && o.features.isEmpty &&
+    !o.assumeCopyRelocs
   check "output first" <| parses ["-o", "out.s", "in.json"] fun o => o.input == "in.json"
   check "pic" <| parses ["in.json", "-o", "o", "--pic"] (·.codeModel == .pic)
   check "pie" <| parses ["--pie", "in.json", "-o", "o"] (·.codeModel == .pie)
@@ -52,6 +53,8 @@ def cliTests : TestM Unit := do
   check "pic twice" <| parses ["in.json", "-o", "o", "--pic", "--pic"] (·.codeModel == .pic)
   check "flags" <| parses ["in.json", "-o", "o", "--cet", "--stack-protector", "--peephole"]
     fun o => o.cet && o.stackProtector && o.peephole
+  check "assume copy relocs" <| parses ["in.json", "-o", "o", "--assume-copy-relocs"]
+    (·.assumeCopyRelocs)
   check "emit obj" <| parses ["in.json", "-o", "o", "--emit=obj"] (·.emit == .obj)
   check "emit bad" <| rejects ["in.json", "-o", "o", "--emit=elf"]
   check "features" <| parses ["in.json", "-o", "o", "--features=popcnt,ABM,bmi1", "--features=cx16",

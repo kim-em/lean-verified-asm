@@ -28,14 +28,17 @@ none, and the imports must stay dynamic (`R_X86_64_GLOB_DAT`, `R_X86_64_TPOFF64`
 negative sample, which the checker rejects, also fails to link with `-z text`.
 
 Copy relocations (issue #39): `copySample`, which refers directly to shared-library data
-objects and to a common symbol, passes the checkers under `nonPic` (and `X86Asm.check`), and
-under `pie` and `pic` is rejected with `preemptibleDirect` only. The script links it with
+objects and to a common symbol, passes the checkers under `nonPic` with `assumeCopy` (and
+`X86Asm.check` with `assumeCopyRelocs`), and without the flag, or under `pie` and `pic`, is
+rejected with `preemptibleDirect` only. The script links it with
 `gcc -no-pie` against `libcopy.so`, checks that `ld` made an `R_X86_64_COPY` for each of the four
 names, and runs `copyHarness`. (A PIE with only the PC-relative references would link too: GNU
 `ld` makes copy relocations in PIEs as well. The checker refuses them under `pie` by design: the
 `pie` model reaches every preemptible name through the GOT.) The `copyCases` record which
 references force the copy: the checker's verdict on each, and the outcome of linking it against
-`libcopy.so` (a copy, no copy, or a link failure), which the script checks exactly.
+`libcopy.so` (a copy, no copy, or a link failure), which the script checks exactly. The
+`outsideContract` programs, accepted with the flag, are linked against the flag's whole-link
+requirements, and the script reports what `ld` does with them.
 
 Usage: `link-oracle DIR`.
 -/
@@ -59,34 +62,48 @@ def main (args : List String) : IO UInt32 := do
     IO.FS.writeFile s!"{dir}/{name}-harness.c" (harness cm)
     if cm != .pic then IO.FS.writeFile s!"{dir}/{name}-dso-harness.c" (harness cm true)
   IO.FS.writeFile s!"{dir}/provider.c" provider
-  -- Copy relocations: accepted under `nonPic` only.
+  -- Copy relocations: accepted under `nonPic` with `assumeCopy` only.
   let cp := copySample
-  let cpErrs := cp.check ++ cp.checkLink .nonPic
+  let cpErrs := cp.check ++ cp.checkLink .nonPic (assumeCopy := true)
   unless cpErrs.isEmpty do
     IO.eprintln s!"FAIL copy: the sample has checker errors: {cpErrs.take 5}"
     bad := true
-  if let .error es := X86Asm.check { codeModel := .nonPic } cp then
+  let cpTarget : Target := { codeModel := .nonPic, assumeCopyRelocs := true }
+  if let .error es := X86Asm.check cpTarget cp then
     IO.eprintln s!"FAIL copy: check rejects the sample: {es.toList.take 3 |>.map toString}"
     bad := true
-  for cm in [CodeModel.pie, .pic] do
-    let ks := (cp.checkLink cm).map (·.kind)
+  if (X86Asm.check { codeModel := .nonPic } cp).toOption.isSome then
+    IO.eprintln "FAIL copy: check accepts the sample without assumeCopyRelocs"
+    bad := true
+  for (cm, copy) in [(CodeModel.nonPic, false), (.pie, false), (.pic, false), (.pie, true),
+      (.pic, true)] do
+    let ks := (cp.checkLink cm (assumeCopy := copy)).map (·.kind)
     unless !ks.isEmpty && ks.all (fun k => copyNames.any (k == .preemptibleDirect ·)) &&
         copyNames.all (fun n => ks.contains (.preemptibleDirect n)) do
-      IO.eprintln s!"FAIL copy/{cmName cm}: expected only preemptibleDirect errors, for every name: {repr (ks.take 5)}"
+      IO.eprintln s!"FAIL copy/{cmName cm}/{copy}: expected only preemptibleDirect errors, for every name: {repr (ks.take 5)}"
       bad := true
-  ElfOut.writeProgram s!"{dir}/copy" (← peepholeChecked { codeModel := .nonPic } cp)
+  ElfOut.writeProgram s!"{dir}/copy" (← peepholeChecked cpTarget cp)
   IO.FS.writeFile s!"{dir}/copy-harness.c" copyHarness
   IO.FS.writeFile s!"{dir}/libcopy.c" copyLib
   -- What forces a copy: the checker's verdict here, `ld`'s in the script (`copy-cases.txt`).
   let mut manifest := ""
   for (name, q, ok, outcome) in copyCases do
-    unless q.check.isEmpty && (q.checkLink .nonPic).isEmpty == ok do
-      let es := (q.check ++ q.checkLink .nonPic).take 3
+    unless q.check.isEmpty && (q.checkLink .nonPic (assumeCopy := true)).isEmpty == ok &&
+        -- Without the flag, only what needs no copy (the dynamic `.quad`) is accepted.
+        (q.checkLink .nonPic).isEmpty == (ok && outcome == "nocopy") do
+      let es := (q.check ++ q.checkLink .nonPic (assumeCopy := true)).take 3
       IO.eprintln s!"FAIL copy-case {name}: the checker does not {if ok then "accept" else "reject"} it: {es}"
       bad := true
     ElfOut.writeProgram s!"{dir}/cc-{name}" q
     manifest := manifest ++ s!"{name} {outcome}\n"
   IO.FS.writeFile s!"{dir}/copy-cases.txt" manifest
+  -- Outside the contract of `assumeCopyRelocs`: accepted with the flag, linked by the script
+  -- against the requirements, to show what `ld` does.
+  for (name, q) in outsideContract do
+    unless q.check.isEmpty && (q.checkLink .nonPic (assumeCopy := true)).isEmpty do
+      IO.eprintln s!"FAIL outside-contract {name}: the checker rejects it with the flag"
+      bad := true
+    ElfOut.writeProgram s!"{dir}/oc-{name}" q
   -- Assembler fixtures: folded `bt` immediates (the checker's verdict here, `as`'s in the
   -- script), and the return address after a relaxed GOT call.
   for (name, q, ok, asOk) in btFixtures do

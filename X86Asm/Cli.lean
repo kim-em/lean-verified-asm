@@ -12,7 +12,7 @@ Parsing of the `lean-verified-asm` command line:
 
 ```
 lean-verified-asm input.json -o out.s [--pic|--pie] [--features=...] [--cet]
-            [--stack-protector] [--peephole] [--emit=asm|obj]
+            [--stack-protector] [--assume-copy-relocs] [--peephole] [--emit=asm|obj]
 ```
 
 The parser is total and pure, so it is tested directly (see `tests/`). The code model is the
@@ -37,6 +37,8 @@ structure Options where
   features : List Feature := []
   cet : Bool := false
   stackProtector : Bool := false
+  /-- `--assume-copy-relocs`: `Target.assumeCopyRelocs`. -/
+  assumeCopyRelocs : Bool := false
   peephole : Bool := false
   emit : Emit := .asm
   deriving Repr, Inhabited
@@ -44,7 +46,8 @@ structure Options where
 /-- The usage text. -/
 def usage : String :=
   "usage: lean-verified-asm input.json -o out.s [--pic|--pie] [--features=f1,f2,...]\n" ++
-  "                   [--cet] [--stack-protector] [--peephole] [--emit=asm|obj]\n" ++
+  "                   [--cet] [--stack-protector] [--assume-copy-relocs] [--peephole]\n" ++
+  "                   [--emit=asm|obj]\n" ++
   "features: popcnt, lzcnt (abm), bmi1, cx16, adx, bmi2, fma"
 
 /-- Accumulator for `parse`. -/
@@ -55,6 +58,7 @@ private structure Acc where
   features : List Feature := []
   cet : Bool := false
   stackProtector : Bool := false
+  assumeCopyRelocs : Bool := false
   peephole : Bool := false
   emit : Emit := .asm
 
@@ -81,6 +85,7 @@ private def go : List String → Acc → Except String Acc
   | "--pie" :: rest, acc => do go rest (← setCodeModel acc .pie)
   | "--cet" :: rest, acc => go rest { acc with cet := true }
   | "--stack-protector" :: rest, acc => go rest { acc with stackProtector := true }
+  | "--assume-copy-relocs" :: rest, acc => go rest { acc with assumeCopyRelocs := true }
   | "--peephole" :: rest, acc => go rest { acc with peephole := true }
   | "--emit=asm" :: rest, acc => go rest { acc with emit := .asm }
   | "--emit=obj" :: rest, acc => go rest { acc with emit := .obj }
@@ -103,7 +108,7 @@ def parse (args : List String) : Except String Options := do
   let some input := acc.input | .error "no input file"
   let some output := acc.output | .error "no output file (-o)"
   return { input, output, codeModel := acc.codeModel.getD .nonPic, features := acc.features,
-           cet := acc.cet, stackProtector := acc.stackProtector, peephole := acc.peephole,
-           emit := acc.emit }
+           cet := acc.cet, stackProtector := acc.stackProtector,
+           assumeCopyRelocs := acc.assumeCopyRelocs, peephole := acc.peephole, emit := acc.emit }
 
 end X86Asm.Cli

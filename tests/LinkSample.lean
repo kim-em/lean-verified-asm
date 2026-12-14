@@ -439,6 +439,27 @@ def copyCases : List (String × X86Asm.Program × Bool × String) :=
    ("call-only", prog call [], false, "nocopy"),
    ("lea-and-call", prog (leaRip o :: call) [], false, "nocopy")]
 
+/-- Counterexamples outside the contract of `assumeCopyRelocs` (`docs/ASM.md`, *Copy
+relocations*): programs the checker accepts with the flag, linked by the script in ways that
+break one of the whole-link requirements, to show what `ld` then does. They document why the
+flag is opt-in; the script reports them and does not fail on them.
+* `gc-sections`: the copy-forcing `leaq` is alone in its section, which `--gc-sections` drops,
+  while the `.long lx_copy_obj - .` it licensed survives as a dynamic `R_X86_64_PC32`;
+* `addr` (`lx_addr`, `leaq lx_copy_obj(%rip)`), linked with another object's
+  `call lx_copy_obj@PLT` (a canonical PLT entry), against a versioned library (an old client
+  library binds to `lx_copy_obj@V1`, the copy is of `lx_copy_obj@@V2`), and against a library
+  whose `lx_copy_obj` has `st_size` 0 (no copy is made). -/
+def outsideContract : List (String × X86Asm.Program) :=
+  let o := "lx_copy_obj"
+  [("gc-sections",
+     { sections := [⟨.custom ".text.lx_force" { exec := true }, fn "lx_force" [leaRip o, ret]⟩,
+         ⟨.data, [Item.align 2, Item.label "lx_rel", Item.symPcRel32 o 0]⟩],
+       symbols := [{ name := o, type := .object }, fnSym "lx_force",
+         { name := "lx_rel", type := .object, definition := some (.atLabel (.bytes 4) 2) }] }),
+   ("addr",
+     { sections := [⟨.text, fn "lx_addr" [leaRip o, ret]⟩],
+       symbols := [{ name := o, type := .object }, fnSym "lx_addr"] })]
+
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41
 accepted it), so that `Program.check` reports its `lea` as `modifierInstr`. -/
