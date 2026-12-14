@@ -6,6 +6,7 @@ module
 
 public import Kraken.X64.OmniSemantics
 public import X86Asm.Builtin
+public import X86Asm.Sse.Step
 
 /-!
 # Stepping instructions with symbolic registers
@@ -20,6 +21,10 @@ from Kraken's `step_at` and the instruction's interpretation.
 Flags that an instruction leaves undefined or that a block clobbers are quantified over
 (`∀ st : StatusFlags`): the lemma then asks the continuation for every flag state, which
 covers the one the instruction produces.
+
+The register read-after-write lemmas (`Regs.get64_set64_self`/`_ne`, `Regs.get512_set512_self`/
+`_ne`), `Regs.get_low`, `Step.movIn` and
+`Step.xorps` are in `X86Asm.Sse.Step` (importable without the builtins), re-exported here.
 -/
 
 open Kraken (WellFormedLayout Labels label!)
@@ -33,31 +38,10 @@ namespace X86Asm
 
 namespace Regs
 
-theorem get64_set64_self (r : Reg64s) (x : Reg64) (v : BitVec 64) :
-    (r.set64 x v).get64 x = v := by
-  cases x <;> rfl
-
-theorem get64_set64_ne (r : Reg64s) {x y : Reg64} (v : BitVec 64) (h : y ≠ x) :
-    (r.set64 x v).get64 y = r.get64 y := by
-  cases x <;> cases y <;> first | exact absurd rfl h | rfl
-
-theorem get64_set64 (r : Reg64s) (x y : Reg64) (v : BitVec 64) :
-    (r.set64 x v).get64 y = if y = x then v else r.get64 y := by
-  split
-  · subst_vars; exact get64_set64_self ..
-  · exact get64_set64_ne _ _ ‹_›
-
 /-- A write to the low `w` bits of a register. -/
 theorem set_low (r : Reg64s) (x : Reg64) (w : Width) (v : BitVec w.bits) :
     r.set (.low x w) v = r.set64 x (mergeLow w (r.get64 x) v) := by
   cases w <;> rfl
-
-/-- A read of the low `w` bits of a register. -/
-theorem get_low (r : Reg64s) (x : Reg64) (w : Width) :
-    r.get (.low x w) = (r.get64 x).setWidth w.bits := by
-  simp only [Reg64s.get, Reg.base, Reg.offset, BitVec.take, BitVec.drop]
-  ext i hi
-  simp
 
 theorem replaceLow_get (old : BitVec 64) {n : Nat} (v : BitVec n) (hn : n ≤ 64) (i : Nat)
     (hi : i < 64) :
@@ -97,14 +81,6 @@ theorem mergeLow_mergeLow (w : Width) (old : BitVec 64) (v v' : BitVec w.bits) :
     split
     · rfl
     · rw [BitVec.getLsbD_eq_getElem hi, replaceLow_get _ _ (by decide) _ hi, ite_eq_right ‹_›]
-
-theorem get512_set512_self (z : RegZmms) (r : RegMm) (v : BitVec 512) :
-    (z.set512 r v).get512 r = v := by
-  cases r <;> rfl
-
-theorem get512_set512_ne (z : RegZmms) {r r' : RegMm} (v : BitVec 512) (h : r' ≠ r) :
-    (z.set512 r v).get512 r' = z.get512 r' := by
-  cases r <;> cases r' <;> first | exact absurd rfl h | rfl
 
 end Regs
 
@@ -325,22 +301,6 @@ theorem movImm64 {dst : Reg64} {c : Int64}
     mergeLow, BitVec.truncate, BitVec.setWidth_eq]
   exact h
 
-/-- `movd %src32, %xmm{dst}` (`n = W32`) or `movq %src, %xmm{dst}` (`n = W64`): bits 127:0 of
-`%xmm{dst}` get the low `n` bits of `src`, zero-extended; bits 511:128 are unchanged (legacy
-SSE). The flags are unchanged. -/
-theorem movIn {n : Width} {dst : RegMm} {src : Reg64}
-    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.movIn n (.xmm dst) (.reg (.low src n))))))
-    (h : Eventually (step1 p.toExecutable) post
-      ⟨{ s with
-          zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
-            (((s.regs.get64 src).setWidth n.bits).zeroExtend 128)) },
-        p.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at hk ?_
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp,
-    MachineData.setAvxLegacyReg, RegZmms.setLegacy, get_low, Kraken.Effects.All]
-  exact h
-
 /-- `andps` `%xmm{src}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become their bitwise
 AND with those of `%xmm{src}`; bits 511:128 are unchanged (legacy SSE). The flags are
 unchanged. -/
@@ -368,24 +328,6 @@ theorem andpd {dst src : RegMm}
       ⟨{ s with
           zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
             ((s.zmms.get512 dst).setWidth 128 &&& (s.zmms.get512 src).setWidth 128)) },
-        p.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at hk ?_
-  simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interp,
-    MachineData.setAvxLegacy, MachineData.setAvxLegacyReg, RegZmms.setLegacy, RegZmms.get,
-    AvxReg.base, BitVec.take, Kraken.Effects.All]
-  refine cast (congrArg _ ?_) h
-  congr
-
-/-- `xorps` `%xmm{src}, %xmm{dst}`: bits 127:0 of `%xmm{dst}` become their bitwise
-XOR with those of `%xmm{src}`; bits 511:128 are unchanged (legacy SSE). The flags are
-unchanged. -/
-theorem xorps {dst src : RegMm}
-    (hk : p[k]? = some (.instr (.avx .W64 .W128 (.xorps (.avx (.xmm dst)) (.avx (.xmm src))))))
-    (h : Eventually (step1 p.toExecutable) post
-      ⟨{ s with
-          zmms := s.zmms.set512 dst ((s.zmms.get512 dst).replaceLow
-            ((s.zmms.get512 dst).setWidth 128 ^^^ (s.zmms.get512 src).setWidth 128)) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
