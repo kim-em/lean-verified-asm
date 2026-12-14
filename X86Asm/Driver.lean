@@ -116,6 +116,7 @@ def runInline (usage : String) (args : List String) : IO ExitCode := do
 def backend : Backend :=
   { Cli.targetSpec with
     run := fun o compDir j => runProgram (.ofCore o) compDir j
-    inline? := some runInline }
+    inline? := some runInline
+    inlineOperandOptions := ["--clobbers", "--output"] }
 
 end X86Asm

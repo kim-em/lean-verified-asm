@@ -109,8 +109,12 @@
   - **JSON version 2:** `{"format": "lean-verified-asm", "version": 2, "target": "x86_64", …}`
     (`JsonFmt.Codec.target`, was `arch`; `JsonFmt.header` reads the three fields alone).
     Version 1 (`"format": "lean-x86-64-asm"`) is refused with its own message (exit 3),
-    naming `scripts/json-v1-to-v2.py`, which converted every fixture (in place, layout kept,
-    checked to change only the three fields). Schema version 2. Fixtures: `version2.json` is
+    naming `scripts/json-v1-to-v2.py`, which converted the fixtures: it decides with Python's
+    `json` (a root object, decoded `format` and an exact `version` of 1, no duplicate keys),
+    rewrites the three fields in the text when that decodes to exactly the expected object
+    (else re-serialises), and replaces the file atomically; `--self-test` runs in
+    `tests/json/run.py`. Six fixtures the version-1 decoder could not read either were
+    converted by hand (listed in the script). Schema version 2. Fixtures: `version2.json` is
     now `version3.json`, `wrong_arch.json` is `target_aarch64.json`, and new are
     `version1.json`, `missing_target.json`, `target_unknown.json` and `target_mismatch.json`.
     `run.py`, `golden.sh` (both: `--target=x86_64` first unless the flags name a target),
@@ -1299,7 +1303,8 @@ Notes for consumers:
   `--target=aarch64` exits 2 (not yet supported). JSON programs are format version 2:
   `"format": "lean-verified-asm"`, `"version": 2`, and `"target": "x86_64"` in place of
   `"arch"`; version-1 files are refused (exit 3) and `scripts/json-v1-to-v2.py FILE...` converts
-  them in place. A program whose target is not `--target`'s is refused (exit 3; `"aarch64"`
+  them in place (atomically; other files are left alone). `inline-asm` takes `--target=` only
+  at option boundaries (not as the operand of `--clobbers` or `--output`). A program whose target is not `--target`'s is refused (exit 3; `"aarch64"`
   exit 2). In Lean: `JsonFmt.Codec`'s field `arch` is now `target`; `formatName` is
   `"lean-verified-asm"`, `formatVersion` 2 (new: `formatNameV1`, `v1Message`, `header`); the
   decoders' target-mismatch error reads `target: expected "x86_64", got "aarch64"` (was

@@ -2,6 +2,7 @@
 # Smoke test of the CLI's exit codes (see Main.lean; the fixtures are in tests/json/run.py).
 set -uo pipefail
 cd "$(dirname "$0")/.."
+root0=$PWD
 exe=.lake/build/bin/lean-verified-asm
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
@@ -73,6 +74,13 @@ expect 0 tests/json/valid/protected.json -o "$tmp/out.s" --stack-protector $x
 expect 0 "$good" -o "$tmp/out.s" --emit=asm $x
 expect 4 tests/json/invalid/undefined_label.json -o "$tmp/out.s" $x
 expect 5 "$good" -o "$tmp/no/such/dir/out.s" $x
+# Assembly source never needs the working directory (only an object's `DW_AT_comp_dir` does):
+# with absolute paths it is written even from a deleted directory.
+mkdir "$tmp/gone"
+if ! (cd "$tmp/gone" && rmdir "$tmp/gone" && "$root0/$exe" "$root0/$good" -o "$tmp/gone.s" $x \
+      >/dev/null 2>&1 && [ -s "$tmp/gone.s" ]); then
+  echo "FAIL: --emit=asm from a deleted working directory"; fail=1
+fi
 # Long procedures on a small native stack (1 MiB): 20000 `.cfi_def_cfa_offset` directives in one
 # procedure (resolved and written to `.eh_frame` in loops, `Cfi.resolveOpsFromTR`), and 20000
 # comments before each item of a general-dynamic TLS sequence (read past them in loops,
@@ -139,5 +147,8 @@ expect 1 inline-asm nop
 expect 2 inline-asm --target=aarch64 nop
 expect 1 inline-asm --target=riscv64 nop
 expect 0 inline-asm nop $x
+# Only at option boundaries: `--target=` as the operand of `--output` or `--clobbers` is not one.
+expect 1 inline-asm --output $x rax nop
+expect 1 inline-asm --clobbers $x nop
 [ $fail -eq 0 ] && echo "cli-smoke: ok"
 exit $fail

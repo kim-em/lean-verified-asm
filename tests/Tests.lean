@@ -134,10 +134,23 @@ def cliTests : TestM Unit := do
     | _ => false
   check "core feature unknown" <| coreError ["in.json", "-o", "o", "--target=x86_64",
     "--features=sve"] == some "unknown feature 'sve'"
-  check "take target" <| VerifiedAsm.Cli.takeTarget ["--clobbers", "cc", "--target=x86_64", "nop"]
+  let ops := ["--clobbers", "--output"]
+  check "take target" <| VerifiedAsm.Cli.takeTarget ops ["--clobbers", "cc", "--target=x86_64", "nop"]
     matches .ok (some "x86_64", ["--clobbers", "cc", "nop"])
-  check "take target twice" <| (VerifiedAsm.Cli.takeTarget ["--target=x86_64", "--target=a"])
+  check "take target twice" <| (VerifiedAsm.Cli.takeTarget ops ["--target=x86_64", "--target=a"])
     matches .error _
+  -- Only at option boundaries: an operand of `--output` or `--clobbers` is never a target.
+  check "take target: --output operand" <| VerifiedAsm.Cli.takeTarget ops
+    ["--output", "--target=x86_64", "rax", "nop"] matches
+    .ok (none, ["--output", "--target=x86_64", "rax", "nop"])
+  check "take target: --clobbers operand" <| VerifiedAsm.Cli.takeTarget ops
+    ["--clobbers", "--target=x86_64", "nop"] matches
+    .ok (none, ["--clobbers", "--target=x86_64", "nop"])
+  check "take target: after an operand" <| VerifiedAsm.Cli.takeTarget ops
+    ["--output", "rax", "--target=x86_64", "nop"] matches
+    .ok (some "x86_64", ["--output", "rax", "nop"])
+  check "take target: dangling option" <| VerifiedAsm.Cli.takeTarget ops
+    ["--target=x86_64", "--output"] matches .ok (some "x86_64", ["--output"])
 
 def encodingTests : TestM Unit := do
   for f in Encoding.byteFailures do check "encoding bytes" false f

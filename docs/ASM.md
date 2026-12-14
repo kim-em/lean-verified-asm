@@ -2999,9 +2999,14 @@ that a version-2 decoder would misread gets a new version number. `target` must 
 format but for those three fields (version 2 renamed the format, and the field `arch` to
 `target`). It is no longer read: a file whose `format` is `"lean-x86-64-asm"` is refused,
 whatever its version, with a message saying so (exit 3 in the CLI).
-`scripts/json-v1-to-v2.py FILE...` converts files in place, rewriting the three fields in the
-text (so the layout and the order of the keys stay) and checking that nothing else changed; the
-fixtures under `tests/json/` were converted with it.
+`scripts/json-v1-to-v2.py FILE...` converts files in place. It converts a file only if the
+version-1 decoder would read its header: valid JSON without duplicate keys, an object at the
+root, a decoded `format` of `"lean-x86-64-asm"` and a `version` whose exact value is 1 (`1.0`
+and `10e-1` included); others are left alone. It rewrites the three fields in the text (so the
+layout and the order of the keys stay) and uses that text only if it decodes to exactly the
+expected version-2 object, re-serialising the object otherwise (with a note); the new file
+replaces the old atomically. The fixtures under `tests/json/` were converted with it (six that
+the version-1 decoder could not read either, by hand).
 
 ### Values
 

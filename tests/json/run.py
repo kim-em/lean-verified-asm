@@ -28,6 +28,7 @@
    bytes. A case whose `run` lists
    `requires` (CPU features, e.g. `["fma"]`) skips only the execution, with a "skipped
    execution" line, when the host lacks them (`host_supports`); everything else still runs.
+   Also runs the version-1 converter's self-test (`scripts/json-v1-to-v2.py --self-test`).
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
    and runs the CLI on those that should pass `check`, assembling and comparing repeat runs
    (and the direct object, as in 2).
@@ -422,6 +423,10 @@ def write_failures(tmp):
 
 def main():
     stderr_selftest()
+    # The version-1 converter (scripts/json-v1-to-v2.py) on its own generated cases.
+    c = run([sys.executable, os.path.join(ROOT, "scripts", "json-v1-to-v2.py"), "--self-test"])
+    if c.returncode != 0:
+        fail(f"json-v1-to-v2 self-test: {c.stdout.strip()} {c.stderr.strip()}")
     v = validator()
     with open(os.path.join(HERE, "cases.json")) as f:
         cases = json.load(f)

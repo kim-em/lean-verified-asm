@@ -554,6 +554,13 @@ def driverFailures : IO (List String) := do
         "lean-verified-asm: --cet applies only to --target=x86_64, not --target=toy"),
       (both, ["inline-asm", "--target=toy", "nop"], 1,
         "lean-verified-asm: inline-asm: --target=toy has no inline-asm subcommand"),
+      -- `--target=` as the operand of `--output` or `--clobbers` is not a target.
+      ([X86Asm.backend], ["inline-asm", "--output", "--target=x86_64", "rax", "nop"], 1,
+        "lean-verified-asm: inline-asm: no target: give --target=TARGET"),
+      ([X86Asm.backend], ["inline-asm", "--clobbers", "--target=x86_64", "nop"], 1,
+        "lean-verified-asm: inline-asm: no target: give --target=TARGET"),
+      ([X86Asm.backend], ["inline-asm", "--output", "rax", "--target=x86_64", "nop"], 0,
+        "\"ok\":true"),
       -- Reserved: on the command line, and as the program's target with either backend.
       (both, [hello, "-o", out.toString, "--target=aarch64"], 2,
         "lean-verified-asm: not yet supported: --target=aarch64"),

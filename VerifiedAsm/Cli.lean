@@ -179,18 +179,28 @@ def parse (targets : List TargetSpec) (reserved : List String) (args : List Stri
                 stackProtector := acc.stackProtector, assumeCopyRelocs := acc.assumeCopyRelocs,
                 peephole := acc.peephole, emit := acc.emit, declsAtUse := acc.declsAtUse }
 
-/-- `--target=` taken out of a subcommand's arguments (`inline-asm`): the target, if given once
-(or repeated with the same value), and the other arguments in order. -/
-def takeTarget (args : List String) : Except String (Option String × List String) := do
-  let mut t : Option String := none
-  let mut rest : Array String := #[]
-  for a in args do
-    if a.startsWith "--target=" then
+/-- `--target=` taken out of a subcommand's arguments (`inline-asm`), at option boundaries: the
+target, if given once (or repeated with the same value), and the other arguments in order. The
+arguments are walked as the subcommand's parser walks them: an option of `withOperand`
+(`--clobbers`, `--output`) takes the next argument as its operand, whatever it is, so an operand
+that looks like `--target=…` is not a target (and is left to the subcommand's parser). -/
+def takeTarget (withOperand : List String) (args : List String) :
+    Except String (Option String × List String) :=
+  go args none #[]
+where
+  go : List String → Option String → Array String → Except String (Option String × List String)
+  | [], t, rest => .ok (t, rest.toList)
+  | a :: more, t, rest =>
+    if withOperand.contains a then
+      match more with
+      | b :: more' => go more' t (rest.push a |>.push b)
+      | [] => .ok (t, (rest.push a).toList)
+    else if a.startsWith "--target=" then
       let v := (a.drop "--target=".length).toString
       match t with
-      | some t' => if t' != v then throw s!"--target given twice ('{t'}' and '{v}')"
-      | none => t := some v
-    else rest := rest.push a
-  return (t, rest.toList)
+      | some t' => if t' != v then .error s!"--target given twice ('{t'}' and '{v}')"
+                   else go more t rest
+      | none => go more (some v) rest
+    else go more t (rest.push a)
 
 end VerifiedAsm.Cli

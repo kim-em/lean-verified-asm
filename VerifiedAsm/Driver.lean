@@ -91,11 +91,16 @@ turns a program's JSON into the output. -/
 structure Backend extends Cli.TargetSpec where
   /-- Decode, check and write the program whose JSON value is given (its format, version and
   target already checked by the driver), under the options and with the working directory (the
-  compilation directory of an object's line information). Messages name `Options.input`. -/
+  compilation directory of an object's line information; `""` for assembly source, where it is
+  not looked up). Messages name `Options.input`. -/
   run : Cli.Options → (compDir : String) → Json → Except Refusal Output
   /-- The `inline-asm` subcommand, if the target has one: given the usage text (to print with a
   command-line error) and its arguments without `--target=`. -/
   inline? : Option (String → List String → IO ExitCode) := none
+  /-- The options of the `inline-asm` subcommand that take the next argument as their operand
+  (`--clobbers`, `--output`), so that `--target=` is taken out only at option boundaries
+  (`Cli.takeTarget`). -/
+  inlineOperandOptions : List String := []
 
 /-- The usage text: the common synopsis, then each target's options and features. -/
 def usage (backends : List Backend) (reserved : List String) : String :=
@@ -129,7 +134,7 @@ def runInline (backends : List Backend) (reserved : List String) (args : List St
   let fail (e : String) : IO ExitCode := do
     IO.eprintln s!"{progName}: inline-asm: {e}\n{usage backends reserved}"
     return .usage
-  match Cli.takeTarget args with
+  match Cli.takeTarget (backends.flatMap (·.inlineOperandOptions)).eraseDups args with
   | .error e => fail e
   | .ok (none, _) =>
     fail s!"no target: give --target=TARGET (targets: {Cli.targetList (backends.map (·.toTargetSpec)) reserved})"
@@ -203,8 +208,10 @@ def run (backends : List Backend) (reserved : List String) (args : List String) 
       if let some (code, msg) := targetError backends reserved opts.target t then
         IO.eprintln s!"{progName}: {opts.input}: {msg}"
         return code
-      let cwd ← IO.currentDir
-      match b.run opts cwd.toString j with
+      -- The working directory is the compilation directory of an object's line information;
+      -- it is looked up only for an object, so that writing source never depends on it.
+      let compDir ← if opts.emit == .obj then (·.toString) <$> IO.currentDir else pure ""
+      match b.run opts compDir j with
       | .error r =>
         for m in r.messages do IO.eprintln s!"{progName}: {m}"
         return r.code
