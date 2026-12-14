@@ -70,7 +70,8 @@ def parse (args : List String) : Except String Options := do
   | .run o => return .ofCore o
   | .reserved t => throw s!"not yet supported: --target={t}"
 
-private def parseFeatures (s : String) : Except String (List Feature) :=
+/-- The features of `--features=`, comma-separated. -/
+def parseFeatures (s : String) : Except String (List Feature) :=
   (s.splitOn ",").filter (· ≠ "") |>.mapM fun f =>
     match Feature.parse? f with
     | some x => .ok x
@@ -88,7 +89,8 @@ structure InlineOptions where
   check : Bool := false
   deriving Repr, Inhabited
 
-private def goInline : List String → Option String → InlineOptions →
+/-- `parseInline`'s loop over the arguments, with the template found so far. -/
+def goInline : List String → Option String → InlineOptions →
     Except String InlineOptions
   | [], some t, o => .ok { o with template := t }
   | [], none, _ => .error "inline-asm: no template"
@@ -107,7 +109,7 @@ private def goInline : List String → Option String → InlineOptions →
     else goInline rest (some arg) o
 
 /-- Parse the arguments of `lean-verified-asm inline-asm` (after `inline-asm`). -/
-@[no_expose] def parseInline (args : List String) : Except String InlineOptions :=
+def parseInline (args : List String) : Except String InlineOptions :=
   goInline args none { template := "" }
 
 end X86Asm.Cli

@@ -31,8 +31,8 @@ peephole     : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgr
 
 A `Target` says what the output is for: the code model, the enabled CPU features, CET, and
 the hardening options. `check` runs every checker the library has, and only a program that
-passes them all becomes a `CheckedProgram` (whose constructor is private and which carries the
-proof that `checkErrors` found nothing); `print` writes it as GNU `as` source. Decoded JSON
+passes them all becomes a `CheckedProgram` (which carries the proof that `checkErrors` found
+nothing, so no other program can become one); `print` writes it as GNU `as` source. Decoded JSON
 (`Program.fromJson`) goes through the same `check`.
 
 `check` reuses the existing checkers, in this order, and reports every error it finds:
@@ -376,18 +376,17 @@ def checkErrors (t : Target) (p : Program) : Array Error :=
       (Hardening.protectorIssues p).map fun (pos, w) => Error.stackProtector pos w else []
   (structural ++ instr ++ branch ++ link ++ pads ++ unnamed ++ sp).toArray
 
-/-- A program that passed `check` for its target. Only `check` builds one. -/
+/-- A program that passed `check` for its target: `valid`, the proof that the checkers found
+nothing, is what makes one; `check` builds it. -/
 structure CheckedProgram where
-  private mk ::
   target : Target
   program : Program
   /-- The proof that the checkers found nothing. -/
   valid : (checkErrors target program).isEmpty = true
 
 /-- Run every checker (see the module documentation); the program is accepted when none
-reports anything. Its body is not exposed: it builds a `CheckedProgram`, whose constructor
-is private. -/
-@[no_expose] def check (t : Target) (p : Program) : Except (Array Error) CheckedProgram :=
+reports anything. -/
+def check (t : Target) (p : Program) : Except (Array Error) CheckedProgram :=
   if h : (checkErrors t p).isEmpty = true then .ok ⟨t, p, h⟩ else .error (checkErrors t p)
 
 /-- The checked program as GNU `as` source, with the CET note under `Target.cet`: IBT, and

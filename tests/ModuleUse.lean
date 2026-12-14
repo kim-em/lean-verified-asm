@@ -114,3 +114,22 @@ def retProgram : X86Asm.Program :=
 #guard match X86Asm.emit {} retProgram with
   | .ok s => (s.splitOn "ret").length == 2
   | .error _ => false
+
+-- `check` and `emit` reduce downstream: the checked program is `.ok`, and so is its text.
+example : (X86Asm.check {} retProgram matches .ok _) = true := by decide
+example : (X86Asm.emit {} retProgram matches .ok _) = true := by decide
+example : (X86Asm.emit {} { sections := [], symbols := [] } matches .ok _) = true := by decide
+
+-- The inline-asm command line unfolds (where it doesn't reach core's `String.startsWith`,
+-- whose body Lean's module system doesn't expose at this toolchain).
+example : X86Asm.Cli.parseInline [] = .error "inline-asm: no template" := rfl
+example : (X86Asm.Cli.goInline [] (some "nop") { template := "" }).map (·.template) = .ok "nop" :=
+  rfl
+
+-- Derived `DecidableEq` decides downstream, on Kraken's instructions and on the encoder's types.
+example : Instr.regular .W64 .W64 .ret false ≠ Instr.regular .W64 .W64 .endbr64 false := by decide
+example : (Instr.regular .W64 .W64 .ret false == Instr.regular .W64 .W64 .ret false) = true := by
+  decide
+example : X86Asm.Feature.adx ≠ X86Asm.Feature.bmi2 := by decide
+example : ({ bytes := [0xc3] } : X86Asm.Encode.Fragment) ≠ { bytes := [0x90] } := by decide
+example : X86Asm.Encode.encode (Instr.regular .W64 .W64 .ret false) = .ok { bytes := [0xc3] } := rfl

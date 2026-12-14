@@ -1253,11 +1253,18 @@ on an AArch64 object (13.5); the arm CI job's architecture-neutral steps (13.1b)
   modules `VerifiedAsm`, `X86Asm` and `AArch64Asm` are now `module` files, so a consumer using
   the module system can `public import` them; non-module consumers import them as before.
   Every definition's body is exposed (`@[expose] public section`), so `rfl`, `decide` and
-  `simp [f]` unfold them downstream as before, with two exceptions: `X86Asm.check` (it builds a
-  `CheckedProgram`, whose constructor is private) and `X86Asm.Cli.parseInline` are
-  `@[no_expose]`. `X86Asm.Encode.addSym` (a helper of `Lin.add`) is no longer private. The
-  `ModuleUse` test library imports every entry module from a `module` and unfolds the
-  encoder, the checker and the interface. Against `af3b757`: every theorem statement is
+  `simp [f]` unfold them downstream as before, `check` and `emit` included. To allow that,
+  `CheckedProgram`'s constructor is now public: its proof field `valid` (the checkers found
+  nothing) is what stops anyone forging one. `X86Asm.Encode.addSym` (a helper of `Lin.add`)
+  and `X86Asm.Cli.parseFeatures` and `goInline` (`parseInline`'s helpers) are no longer
+  private. Two limits come from Lean's module system at this toolchain, not from this
+  library: the bodies of derived `Repr` and `Hashable` instances are not exposed (derived
+  `DecidableEq` is: `decide` on instruction equality works downstream; the derived `BEq` of
+  `Call.CType` does not reduce by `decide` with or without the module system), and
+  neither are some core `String` functions (`String.startsWith`), so `parseInline` on real
+  arguments does not reduce. The `ModuleUse` test library imports every entry module from a
+  `module` and unfolds the encoder, the checker, `check` and `emit`, `parseInline`, and
+  derived `DecidableEq` on Kraken's instructions and the encoder's types. Against `af3b757`: every theorem statement is
   unchanged (`lake exe statements`, hash for hash; five `X86Asm.Link` files raise two
   `Init` instances locally so that `⋆`'s `EquivBEq`/`LawfulBEq (BitVec 64)` arguments are
   elaborated as before), the axiom audit reports 0 problems with the same declarations apart
