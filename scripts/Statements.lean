@@ -73,9 +73,23 @@ def isGenerated (env : Environment) (n : Name) : Bool :=
 def canon (renames : List (String × String)) (n : Name) : Name :=
   (renames.foldl (fun t (a, b) => t.replace a b) n.toString).toName
 
+/-- `f` (a definition's value) applied to `args`, contracted: its leading `fun`s consume the
+arguments, and an application whose head becomes a lambda by the substitution is contracted too
+(`Expr.instantiateBetaRevRange`): with `abbrev ApplyAtZero (p : Nat → Prop) := p 0`,
+`ApplyAtZero (fun _ => True)` is `True`, not `(fun _ => True) 0`. A β-redex the definition's
+value has itself is kept. -/
+def betaSubst (f : Expr) (args : Array Expr) : Expr :=
+  let rec go : Expr → Nat → Expr
+    | .lam _ _ b _, i + 1 => go b i
+    | b, i =>
+      -- `k` arguments consumed; the innermost binder (`#0`) is `args[k - 1]`.
+      let k := args.size - i
+      mkAppN (b.instantiateBetaRevRange 0 k args) (args.extract k args.size)
+  go f args.size
+
 /-- Unfold every constant of `unfolds` (abbreviations, given with their definitions) and
-contract the applications the unfolding makes: `Alias Nat` with `abbrev Alias (α : Type) :=
-List α` is `List Nat`, not `(fun α => List α) Nat` (`Expr.beta`). Only those: a β-redex the
+contract the applications the unfolding makes (`betaSubst`): `Alias Nat` with `abbrev Alias
+(α : Type) := List α` is `List Nat`, not `(fun α => List α) Nat`. Only those: a β-redex the
 statement itself has is kept. The traversal (`Core.transform`, top-down) has no depth bound:
 the unfolded term is visited again, so arguments (`Alias (Alias Nat)`, nested to any depth)
 and definitions mentioning another unfolded name are unfolded and contracted too. -/
@@ -83,7 +97,7 @@ def unfold (unfolds : List (Name × ConstantInfo)) (e : Expr) : CoreM Expr :=
   Core.transform e (pre := fun e => pure <|
     match e.getAppFn with
     | .const n us => match unfolds.lookup n with
-      | some ci => .visit ((ci.instantiateValueLevelParams! us).beta e.getAppArgs)
+      | some ci => .visit (betaSubst (ci.instantiateValueLevelParams! us) e.getAppArgs)
       | none => .continue
     | _ => .continue)
 

@@ -7,22 +7,25 @@ import Lean
 /-!
 # Layering check, the Lean side (used by `scripts/check-layering.sh`)
 
-`lake env lean --run scripts/Layering.lean scan [--path DIR]... FILE...` imports the modules of
-the given source files (paths relative to the package root, `X86Asm/Cli.lean` for
-`X86Asm.Cli`, `Shared/has-dash.lean` for `Shared.«has-dash»`), from their built `.olean`s (so
-run `lake build` first; `--path` puts a directory first on the search path), and prints:
+`lake env lean --run scripts/Layering.lean check [--path DIR]... FILE...` checks the modules of
+the given source files: every module of the libraries `VerifiedAsm`, `X86Asm` and `AArch64Asm`
+(paths relative to the package root: `X86Asm/Cli.lean` is `X86Asm.Cli`, `Shared/with
+space.lean` is `Shared.«with space»`; the name is built from the path's components, never
+parsed from text). It imports them from their built `.olean`s (run `lake build` first; `--path`
+puts a directory first on the search path) and prints one JSON object per line:
 
-* `import<TAB>M<TAB>I1 I2 ...` for every module `M` of the import closure outside Lean core
-  (`Init`, `Std`, `Lean`, `Lake`): the modules `M` imports, as recorded in its `.olean` header
-  by the build. This is the import graph Lean itself used, whatever the formatting of the
-  source headers (comments, `module`, several imports on a line, `public`/`meta`/`all`, `«»`
-  quoting), with no file paths or source roots to resolve.
-* `decl<TAB>M<TAB>NAME` for every declaration of a module `M` of one of the owners
-  `VerifiedAsm`, `X86Asm`, `AArch64Asm` whose name (a private one's name without its module
-  prefix) has another owner as its root: the elaborated name, wherever the source put it
-  (`namespace «VerifiedAsm»`, `def _root_.VerifiedAsm.f` on any line, `addDecl` in a
-  `run_cmd`), and nothing for text in comments. The only exemption is a declaration Lean
-  realized in `M` for another module's declaration (`isRealized`).
+* `{"file": F, "kind": "import", "message": M}`: `F`'s module imports a forbidden module,
+  directly or not (see `forbiddenInCore`; an instance may not import the other instance); `M`
+  names it, with a shortest import chain (breadth-first) and how many more forbidden modules
+  there are. The import graph is the one recorded in the `.olean` headers by the build, walked
+  on `Name`s, so no formatting of a source header and no module name (`«with space»`,
+  `«with-dash»`, `α`) can hide an edge.
+* `{"file": F, "kind": "decl", "message": M}`: a declaration of `F`'s module whose name (a
+  private one's without its module prefix) has another library as its root: the elaborated
+  name, wherever the source put it (`namespace «VerifiedAsm»`, `_root_.VerifiedAsm.f` on any
+  line, `addDecl` in a `run_cmd`); text in comments is not a declaration. Lean's realizations
+  for another library's declarations are exempt (`isRealized`).
+* `{"kind": "summary", "core": N}` at the end: `N` core modules were checked.
 -/
 
 open Lean
@@ -31,64 +34,143 @@ namespace Layering
 
 /-- The libraries that own their namespaces. -/
 def owners : List Name := [`VerifiedAsm, `X86Asm, `AArch64Asm]
+def instances : List Name := [`X86Asm, `AArch64Asm]
+
+/-- The modules of lean-x86-float with no x86-64 semantics: the binary formats and the decoding
+of encodings to values (no NaN rule, rounding or flag), and the grammar and parser of C floating
+constants (to an unrounded value). Every other `X86Float` module is x86-64 SSE arithmetic. -/
+def x86FloatNeutral : List Name :=
+  [`X86Float.Format, `X86Float.Spec.Value, `X86Float.Spec.Bijection, `X86Float.Literal.Grammar,
+   `X86Float.Literal.Digits, `X86Float.Literal.Parse, `X86Float.Literal.ParseCorrect]
+
+/-- A module the core may not import: an instance, Kraken's root module (it re-exports X64),
+Kraken's X64 and AArch64 modules and runners, or x86-64 floating point. -/
+def forbiddenInCore (m : Name) : Bool :=
+  let cs := m.components
+  let second := match cs[1]? with
+    | some (.str .anonymous s) => s
+    | _ => ""
+  instances.contains m.getRoot ||
+    [`KrakenAArch64, `KrakenRunnerX64, `KrakenRunnerAArch64, `Att2Intel].contains m.getRoot ||
+    m == `Kraken ||
+    (m.getRoot == `Kraken && (second.startsWith "X64" || second.startsWith "AArch64")) ||
+    (m.getRoot == `X86Float && !x86FloatNeutral.contains m)
 
 def hasRange (env : Environment) (n : Name) : Bool :=
   (declRangeExt.find? (level := .exported) env n).isSome ||
     (declRangeExt.find? (level := .server) env n).isSome
 
-/-- Whether a constant of another module than `m` is a prefix of `n`. -/
-def extendsForeign (env : Environment) (m : Name) : Name → Bool
-  | .anonymous => false
-  | p@(.str q _) | p@(.num q _) =>
-    (match env.getModuleIdxFor? p with
-     | some i => env.header.moduleNames[i.toNat]! != m
-     | none => false) || extendsForeign env m q
+def moduleOf? (env : Environment) (n : Name) : Option Name :=
+  env.getModuleIdxFor? n |>.map fun i => env.header.moduleNames[i.toNat]!
 
-/-- A declaration Lean realized in module `m` for a declaration of another module. Either its
-name is a reserved name (`isReservedName`: the names of the equation lemmas, `eq_def`, match
-splitters and congruence equations, functional induction principles, ..., which only Lean's
-realization of the base declaration may add), the base declaration it extends (after the
-private prefix) is from another module, and the source declares it nowhere (no declaration
-range); or it is an auxiliary definition with an internal last component (`_sparseCasesOn_4`)
-of such a declaration (`f.match_1.splitter._sparseCasesOn_4`), made while realizing it. A
-declaration added under any other name (by `addDecl`, say) is not exempt. -/
-def isRealizedReserved (env : Environment) (m : Name) (n : Name) : Bool :=
+/-- `n`'s name without a private prefix. -/
+def user (n : Name) : Name := (privateToUserName? n).getD n
+
+/-- The suffixes of the auxiliary definitions the compiler makes for a realized declaration. -/
+def compilerSuffix (s : String) : Bool :=
+  match s.dropPrefix? "_sparseCasesOn_" with
+  | some k => !k.isEmpty && k.all Char.isDigit
+  | none => false
+
+/-- `p` is a declaration of another library than `lib`, written in its source (it has a
+declaration range), or an auxiliary definition generated with one in its own module: a matcher
+(`f.match_1`) or a compiler auxiliary (`f._sparseCasesOn_1`, `compilerSuffix`). -/
+def foreignSourceDecl (env : Environment) (lib p : Name) : Bool :=
+  let foreign (q : Name) := env.contains q && (moduleOf? env q).any (·.getRoot != lib)
+  let isSource (q : Name) := foreign q && hasRange env q
+  isSource p ||
+    (foreign p && !hasRange env p &&
+      (Meta.isMatcherCore env p || (match p with | .str _ s => compilerSuffix s | _ => false)) &&
+      isSource p.getPrefix)
+
+/-- A realization by Lean, in a module of library `lib`, for another library's declaration.
+Lean marks the constants `realizeConst` makes only while elaborating (`AsyncConst.isRealized`,
+private to `Lean.Environment`), and an `.olean` keeps no such record, so this is decided by the
+name, strictly:
+
+* a reserved name (`isReservedName`: equation lemmas `f.eq_1`, `f.eq_def`, match splitters and
+  congruence equations `f.match_1.splitter`, `f.match_1.congr_eq_1`, `f._sparseCasesOn_1.else_eq`,
+  functional induction principles, ...), without a declaration range, whose immediate parent
+  is a declaration of another library written in its source, or a matcher or compiler
+  auxiliary generated with one (`foreignSourceDecl`);
+* or a definition the compiler made for such a realization, named by it with a suffix of
+  `compilerSuffix` (`f.match_1.splitter._sparseCasesOn_4`), without a declaration range.
+
+Residual risk: a metaprogram (`run_cmd addDecl`) that adds a declaration under exactly a name of
+these forms (`VerifiedAsm.f.eq_1` for a `VerifiedAsm.f` that has no such lemma yet, or
+`…splitter._sparseCasesOn_1`) is taken for Lean's own. Any other name
+(`VerifiedAsm.f.eq_1._helper`, `VerifiedAsm.fixture.x86Extension`) is reported. -/
+def isRealizedReserved (env : Environment) (lib n : Name) : Bool :=
   env.contains n && !hasRange env n && isReservedName env n &&
-    extendsForeign env m ((privateToUserName? n).getD n).getPrefix
+    foreignSourceDecl env lib (user n).getPrefix
 
-def isRealized (env : Environment) (m : Name) (n : Name) : Bool :=
-  isRealizedReserved env m n ||
+def isRealized (env : Environment) (lib n : Name) : Bool :=
+  isRealizedReserved env lib n ||
     match n with
     | .str p s =>
       -- The auxiliary's prefix may be private where the realized declaration is not.
-      s.startsWith "_" && !hasRange env n &&
-        (isRealizedReserved env m p || isRealizedReserved env m ((privateToUserName? p).getD p))
+      compilerSuffix s && !hasRange env n &&
+        (isRealizedReserved env lib p || isRealizedReserved env lib (user p))
     | _ => false
 
 /-- `X86Asm/Cli.lean` is `X86Asm.Cli`: the path's components, as Lean names modules. -/
 def moduleOfPath (path : String) : Name :=
   ((path.dropSuffix ".lean").toString.splitOn "/").foldl Name.mkStr .anonymous
 
-def isCore (m : Name) : Bool := [`Init, `Std, `Lean, `Lake].contains m.getRoot
+/-- Breadth-first: every module `start` imports, directly or not, each with a shortest chain. -/
+def closure (imports : NameMap (Array Name)) (start : Name) : Array (Name × List Name) := Id.run do
+  let mut seen : NameMap (List Name) := ({} : NameMap _).insert start [start]
+  let mut order : Array (Name × List Name) := #[]
+  let mut queue : Array Name := #[start]
+  let mut i := 0
+  -- Each module enters the queue once, so `imports.size + 1` rounds suffice.
+  for _ in [0:imports.size + 1] do
+    if h : i < queue.size then
+      let m := queue[i]
+      i := i + 1
+      let chain := (seen.find? m).getD [m]
+      for n in (imports.find? m).getD #[] do
+        unless seen.contains n do
+          seen := seen.insert n (chain ++ [n])
+          order := order.push (n, chain ++ [n])
+          queue := queue.push n
+  return order
 
-unsafe def scan (paths : List System.FilePath) (files : List String) : IO UInt32 := do
+def emit (out : IO.FS.Stream) (file kind msg : String) : IO Unit :=
+  out.putStrLn (Json.mkObj [("file", file), ("kind", kind), ("message", msg)]).compress
+
+unsafe def check (paths : List System.FilePath) (files : List String) : IO UInt32 := do
   initSearchPath (← findSysroot) paths
-  -- The imported modules' environment extensions (the matchers `isReservedName` looks up).
+  -- Load the imported modules' environment extensions (the matchers `isReservedName` consults).
   enableInitializersExecution
-  let mods := files.map moduleOfPath
-  let env ← importModules (mods.map fun m => { module := m }).toArray {} (trustLevel := 1024)
+  let mods := files.map fun f => (f, moduleOfPath f)
+  let env ← importModules (mods.map fun (_, m) => { module := m }).toArray {} (trustLevel := 1024)
     (loadExts := true)
   let out ← IO.getStdout
+  let mut imports : NameMap (Array Name) := {}
   for i in [0:env.header.moduleNames.size] do
-    let m := env.header.moduleNames[i]!
-    if isCore m then continue
-    let imps := env.header.moduleData[i]!.imports.toList.map (·.module.toString)
-    out.putStrLn s!"import\t{m}\t{" ".intercalate imps.eraseDups}"
-    unless owners.contains m.getRoot do continue
-    for c in env.header.moduleData[i]!.constNames do
-      let r := ((privateToUserName? c).getD c).getRoot
-      if owners.contains r && r != m.getRoot && !isRealized env m c then
-        out.putStrLn s!"decl\t{m}\t{c}"
+    imports := imports.insert env.header.moduleNames[i]!
+      (env.header.moduleData[i]!.imports.map (·.module))
+  let mut core := 0
+  for (f, m) in mods do
+    let lib := m.getRoot
+    unless owners.contains lib do continue
+    if lib == `VerifiedAsm then core := core + 1
+    -- Imports.
+    let bad := (closure imports m).filter fun (n, _) =>
+      if lib == `VerifiedAsm then forbiddenInCore n
+      else instances.contains n.getRoot && n.getRoot != lib
+    if h : 0 < bad.size then
+      let (n, chain) := bad[0]
+      let more := if bad.size > 1 then s!", and {bad.size - 1} more forbidden modules" else ""
+      emit out f "import" s!"imports {n} ({" -> ".intercalate (chain.map toString)}){more}"
+    -- Declarations.
+    let some idx := env.getModuleIdx? m | emit out f "decl" "not imported"; continue
+    for c in env.header.moduleData[idx.toNat]!.constNames do
+      let r := (user c).getRoot
+      if owners.contains r && r != lib && !isRealized env lib c then
+        emit out f "decl" s!"declares {c}, in the namespace of another library"
+  out.putStrLn (Json.mkObj [("kind", "summary"), ("core", core)]).compress
   return 0
 
 end Layering
@@ -96,13 +178,13 @@ end Layering
 open Layering in
 unsafe def main (args : List String) : IO UInt32 := do
   match args with
-  | "scan" :: rest =>
+  | "check" :: rest =>
     let rec split : List String → List System.FilePath × List String
       | "--path" :: d :: r => let (ps, fs) := split r; (d :: ps, fs)
       | f :: r => let (ps, fs) := split r; (ps, f :: fs)
       | [] => ([], [])
     let (paths, files) := split rest
-    scan paths files
+    check paths files
   | _ =>
-    IO.eprintln "usage: Layering.lean scan [--path DIR]... FILE..."
+    IO.eprintln "usage: Layering.lean check [--path DIR]... FILE..."
     return 2

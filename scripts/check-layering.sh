@@ -5,116 +5,73 @@
 # Layering check of the architecture-neutral core (PLAN.md, milestone 13):
 # * no module of `VerifiedAsm` imports, directly or through other modules, a module of `X86Asm`
 #   or `AArch64Asm`, Kraken's architecture instances (`Kraken.X64…`, `Kraken.AArch64…`,
-#   `KrakenAArch64…`), the root module `Kraken` (which re-exports X64), or a module of
-#   lean-x86-float (`X86Float…`, x86-64 SSE floating point: the operations' NaN rules, MXCSR,
-#   instruction sequences) other than its IEEE 754 encodings and C literal grammar
-#   (`X86FLOAT_NEUTRAL` below);
+#   `KrakenAArch64…`, the runners), the root module `Kraken` (which re-exports X64), or a module
+#   of lean-x86-float (`X86Float…`, x86-64 SSE floating point: the operations' NaN rules, MXCSR,
+#   instruction sequences) other than its IEEE 754 encodings and C literal grammar;
 # * `X86Asm` and `AArch64Asm` don't import each other (directly or through other modules);
 # * no module of `VerifiedAsm`, `X86Asm` or `AArch64Asm` declares a name in another one's
 #   namespace (no `VerifiedAsm.…` declaration in an x86-64 module, no `X86Asm.…` in the core).
 # The modules of each library are its tracked or untracked (not ignored) `.lean` files, the root
-# file `Lib.lean` included, and the same list is used for every rule. The script builds them and
-# reads the built modules (scripts/Layering.lean): the import graph is the one recorded in the
-# `.olean` headers, and declarations are the elaborated names, so neither the formatting of a
-# source file nor comments, file names or source directories can hide or fake a violation, and
-# files no checked module imports play no part. Self-tests (a generated repository with each
-# kind of violation, and look-alikes that must pass) run first: the check fails if one is missed
-# or a look-alike is reported.
+# file `Lib.lean` included (`git ls-files -z`, so no name is quoted), and the same list is used
+# for every rule. The script builds them, and scripts/Layering.lean checks the built modules:
+# the import graph recorded in the `.olean` headers, walked on Lean names (breadth-first, for a
+# shortest chain), and the elaborated declaration names. So neither the formatting of a source
+# file nor comments, module names (`«with space»`, `«with-dash»`, `α`) or source directories can
+# hide or fake a violation, and files no checked module imports play no part. Self-tests (a
+# generated repository with each kind of violation, and look-alikes that must pass) run first:
+# the check fails if one is missed or a look-alike is reported.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 LEAN_PATH=$(lake env printenv LEAN_PATH) python3 - <<'PY'
-import os, subprocess, sys, tempfile
+import json, os, subprocess, sys, tempfile
 
 LEAN_PATH = os.environ['LEAN_PATH']
 LAYERING = os.path.abspath('scripts/Layering.lean')
 OWNERS = ['VerifiedAsm', 'X86Asm', 'AArch64Asm']
-INSTANCES = ['X86Asm', 'AArch64Asm']
-# The modules of lean-x86-float with no x86-64 semantics: the binary formats and the decoding of
-# encodings to values (no NaN rule, rounding or flag), and the grammar and parser of C floating
-# constants (to an unrounded value). Every other `X86Float` module is x86-64 SSE arithmetic.
-X86FLOAT_NEUTRAL = {'X86Float.Format', 'X86Float.Spec.Value', 'X86Float.Spec.Bijection',
-                    'X86Float.Literal.Grammar', 'X86Float.Literal.Digits',
-                    'X86Float.Literal.Parse', 'X86Float.Literal.ParseCorrect'}
 
 def run(cmd, lean_path, cwd='.'):
     # `lean` runs in this repository, so that elan picks its toolchain (`lean-toolchain`).
     env = dict(os.environ, LEAN_PATH=lean_path)
-    r = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=cwd)
+    r = subprocess.run(cmd, capture_output=True, env=env, cwd=cwd)
     if r.returncode != 0:
-        sys.exit(f'check-layering: {" ".join(cmd[:4])}… failed:\n{r.stdout[-4000:]}{r.stderr[-4000:]}')
+        out = (r.stdout + r.stderr).decode('utf-8', 'replace')
+        sys.exit(f'check-layering: {" ".join(cmd[:4])}… failed:\n{out[-8000:]}')
     return r.stdout
 
 def library_files(base, lib):
     """The library's source files (relative paths): `lib.lean` and `lib/**.lean`, tracked or
-    untracked but not ignored (as scripts/lean-modules.sh lists them)."""
-    out = run(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '--',
+    untracked but not ignored (as scripts/lean-modules.sh lists them), NUL-separated so that no
+    file name is quoted."""
+    out = run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
                f'{lib}.lean', f'{lib}/*.lean'], LEAN_PATH, cwd=base)
-    return sorted(set(f for f in out.splitlines() if f and os.path.isfile(os.path.join(base, f))))
-
-def module_of(f):
-    return f[:-len('.lean')].replace('/', '.')
-
-def forbidden_in_core(m):
-    top = m.split('.')[0]
-    return (top in ('X86Asm', 'AArch64Asm', 'KrakenAArch64') or m == 'Kraken' or
-            m.startswith('Kraken.X64') or m.startswith('Kraken.AArch64') or
-            (top == 'X86Float' and m not in X86FLOAT_NEUTRAL))
+    names = [os.fsdecode(f) for f in out.split(b'\0') if f]
+    return sorted(set(f for f in names if os.path.isfile(os.path.join(base, f))))
 
 def check(base, lean_path, extra_path=None):
     """The problems of the libraries under `base` (built; `extra_path` first on the search path):
-    a list of (module, problem)."""
-    files = {lib: library_files(base, lib) for lib in OWNERS}
-    allfiles = [f for lib in OWNERS for f in files[lib]]
-    problems = []
-    if not files['VerifiedAsm']:
-        problems.append(('VerifiedAsm', 'no modules'))
-    out = run(['lean', '--run', LAYERING, 'scan'] + (['--path', extra_path] if extra_path else [])
-              + allfiles, lean_path)
-    graph = {}
-    for line in out.splitlines():
-        kind, m, rest = (line.split('\t') + [''])[:3]
-        if kind == 'import':
-            graph[m] = rest.split()
-        elif kind == 'decl':
-            problems.append((m, f'declares {rest}, in the namespace of another library'))
-    def closure(mod):
-        """Every module `mod` imports, directly or not, with one import chain for each."""
-        seen = {mod: [mod]}
-        stack = [mod]
-        while stack:
-            m = stack.pop()
-            for n in graph.get(m, []):
-                if n not in seen:
-                    seen[n] = seen[m] + [n]
-                    stack.append(n)
-        return seen
-    def report(m, bad):
-        """One problem per module: the shortest chain to a forbidden import, and how many more."""
-        if bad:
-            bad.sort(key=lambda nc: (len(nc[1]), nc[0]))
-            n, chain = bad[0]
-            more = f', and {len(bad) - 1} more forbidden modules' if len(bad) > 1 else ''
-            problems.append((m, f'imports {n} ({" -> ".join(chain)}){more}'))
-    for lib in OWNERS:
-        for f in files[lib]:
-            m = module_of(f)
-            if m not in graph:
-                problems.append((m, 'not in the built import graph'))
-                continue
-            c = closure(m)
-            if lib == 'VerifiedAsm':
-                report(m, [(n, ch) for n, ch in c.items() if forbidden_in_core(n)])
-            else:
-                report(m, [(n, ch) for n, ch in c.items()
-                           if n.split('.')[0] in INSTANCES and n.split('.')[0] != lib])
-    return problems, len(files['VerifiedAsm'])
+    `(file, kind, message)` from scripts/Layering.lean, and the number of core modules."""
+    files = [f for lib in OWNERS for f in library_files(base, lib)]
+    out = run(['lean', '--run', LAYERING, 'check'] + (['--path', extra_path] if extra_path else [])
+              + files, lean_path)
+    problems, core = [], None
+    for line in out.decode('utf-8').splitlines():
+        o = json.loads(line)
+        if o['kind'] == 'summary':
+            core = o['core']
+        else:
+            problems.append((o['file'], o['kind'], o['message']))
+    if core is None:
+        sys.exit('check-layering: no summary from scripts/Layering.lean')
+    if core == 0:
+        problems.append(('VerifiedAsm', 'import', 'no modules'))
+    return problems, core
 
 # ---- Self-tests ------------------------------------------------------------------------------
-# A generated repository, compiled module by module in this order (`lean -o`); `BAD_IMPORT` and
-# `BAD_DECL` are the modules that must be reported, for an import or a declaration, and no other
-# module may be.
+# A generated repository, compiled file by file in this order (`lean -o`); `BAD_IMPORT` and
+# `BAD_DECL` are the files that must be reported, for an import or a declaration, and no other
+# file may be. `CHAINS`: the chain a report must give (the shortest).
 CASES = [
-    # Stubs for the forbidden and allowed targets.
+    # Stubs for the forbidden and allowed targets, and helpers outside the libraries.
     ('X86Asm/B.lean', 'module\npublic def b := 1\n'),
     ('AArch64Asm.lean',  # a library with only its root file
      'module\npublic def AArch64Asm.c := 1\npublic def VerifiedAsm.a64 := 1\n'),
@@ -122,12 +79,18 @@ CASES = [
     ('X86Float/Format.lean', 'module\npublic def X86Float.format := 1\n'),
     ('Kraken.lean', 'module\npublic def k := 1\n'),
     ('Shared/has-dash.lean', 'module\npublic import X86Asm.B\n'),
+    ('Shared/with space.lean', 'module\npublic import X86Asm.B\n'),
     ('Shared/ok-dash.lean', 'module\npublic def d := 1\n'),
+    ('Shared/Short.lean', 'module\npublic import X86Asm.B\n'),
+    ('Shared/Long2.lean', 'module\npublic import X86Asm.B\n'),
+    ('Shared/Long1.lean', 'module\npublic import Shared.Long2\n'),
     # Imports.
     ('VerifiedAsm/Ok.lean',
      '-- import X86Asm.B\n/- import X86Asm.B\n-/ module /- import X86Asm.B -/\n'
      'public import X86Float.Format -- import X86Asm.B\npublic import Shared.«ok-dash»\n'
      'public def x := 1 -- import X86Asm.B\n'),
+    ('VerifiedAsm/with-dash.lean', 'module\npublic import VerifiedAsm.Ok\n'),
+    ('VerifiedAsm/clean space.lean', 'module\npublic import VerifiedAsm.«with-dash»\n'),
     ('VerifiedAsm/BadModuleComment.lean', 'module -- a comment\nimport X86Asm.B\n'),
     ('VerifiedAsm/BadModuleBlock.lean', 'module /- a comment -/ import X86Asm.B\n'),
     ('VerifiedAsm/BadTwoPerLine.lean', 'import VerifiedAsm.Ok import X86Asm.B\n'),
@@ -137,6 +100,9 @@ CASES = [
     ('VerifiedAsm/BadQuoted.lean',
      '/- a /- nested -/ comment -/ module\n/- a comment -/\nimport «X86Asm».«B»\n'),
     ('VerifiedAsm/BadDash.lean', 'module\nimport Shared.«has-dash»\n'),
+    ('VerifiedAsm/BadSpace.lean', 'module\nimport Shared.«with space»\n'),
+    ('VerifiedAsm/α.lean', 'module\nimport X86Asm.B\n'),
+    ('VerifiedAsm/BadChain.lean', 'module\nimport Shared.Short\nimport Shared.Long1\n'),
     ('VerifiedAsm/BadFloat.lean', 'import X86Float.APIEnv\n'),
     ('VerifiedAsm/BadKraken.lean', 'import Kraken\n'),
     ('VerifiedAsm/BadIndirect.lean', 'import VerifiedAsm.BadModuleComment\n'),
@@ -154,26 +120,41 @@ CASES = [
      'import VerifiedAsm.LayeringSelfTest.Def\nimport Lean\nopen Lean Elab Command in\n'
      'run_cmd liftCoreM do\n  let n := `VerifiedAsm.fixture.x86Extension\n'
      '  addDecl (.defnDecl (mkDefinitionValEx n [] (mkConst ``Nat) (mkNatLit 0) .abbrev .safe []))\n'),
+    # Lean realizes `VerifiedAsm.f.eq_1` here; a helper added under it is still a declaration.
+    ('X86Asm/LayeringSelfTest/BadHelper.lean',
+     'import VerifiedAsm.LayeringSelfTest.Def\nimport Lean\n'
+     'theorem X86Asm.useEq : VerifiedAsm.f 0 = 1 := VerifiedAsm.f.eq_1\n'
+     'open Lean Elab Command in\n'
+     'run_cmd liftCoreM do\n  let n := `VerifiedAsm.f.eq_1._helper\n'
+     '  addDecl (.defnDecl (mkDefinitionValEx n [] (mkConst ``Nat) (mkNatLit 0) .abbrev .safe []))\n'),
     ('VerifiedAsm/LayeringSelfTest/BadReverse.lean', 'def X86Asm.rev := 1\n'),
     ('X86Asm/LayeringSelfTest/Comment.lean',
      '/- namespace VerifiedAsm\ndef VerifiedAsm.x := 1 -/\n-- namespace VerifiedAsm\n'
      'namespace X86Asm\n/-- See `namespace VerifiedAsm`. -/\ndef ok := "namespace VerifiedAsm"\n'
      'end X86Asm\n'),
-    # Lean realizes equation lemmas of `VerifiedAsm.f` here: not this module's declarations.
+    # Lean realizes equation lemmas, splitters and congruence equations of `VerifiedAsm.f` here:
+    # not this module's declarations.
     ('X86Asm/LayeringSelfTest/Use.lean',
      'import VerifiedAsm.LayeringSelfTest.Def\n'
      'theorem X86Asm.useF : VerifiedAsm.f 0 = 1 ∧ VerifiedAsm.f 3 = 2 := by\n'
      '  simp [VerifiedAsm.f]\n'
      'theorem X86Asm.useF\' (n : Nat) : VerifiedAsm.f (n + 1) = n := by\n'
-     '  unfold VerifiedAsm.f; rfl\n'),
+     '  unfold VerifiedAsm.f; rfl\n'
+     'theorem X86Asm.useSplit (n : Nat) : VerifiedAsm.f n ≤ n + 1 := by\n'
+     '  unfold VerifiedAsm.f; split <;> omega\n'),
 ]
-BAD_IMPORT = ['VerifiedAsm.BadModuleComment', 'VerifiedAsm.BadModuleBlock',
-              'VerifiedAsm.BadTwoPerLine', 'VerifiedAsm.BadThreePerLine', 'VerifiedAsm.BadAll',
-              'VerifiedAsm.BadQuoted', 'VerifiedAsm.BadDash', 'VerifiedAsm.BadFloat',
-              'VerifiedAsm.BadKraken', 'VerifiedAsm.BadIndirect', 'X86Asm.BadA64']
-BAD_DECL = ['AArch64Asm', 'X86Asm.LayeringSelfTest.BadQuoted', 'X86Asm.LayeringSelfTest.BadRoot',
-            'X86Asm.LayeringSelfTest.BadPrivate', 'X86Asm.LayeringSelfTest.BadStructure',
-            'X86Asm.LayeringSelfTest.BadAddDecl', 'VerifiedAsm.LayeringSelfTest.BadReverse']
+BAD_IMPORT = ['VerifiedAsm/BadModuleComment.lean', 'VerifiedAsm/BadModuleBlock.lean',
+              'VerifiedAsm/BadTwoPerLine.lean', 'VerifiedAsm/BadThreePerLine.lean',
+              'VerifiedAsm/BadAll.lean', 'VerifiedAsm/BadQuoted.lean', 'VerifiedAsm/BadDash.lean',
+              'VerifiedAsm/BadSpace.lean', 'VerifiedAsm/α.lean', 'VerifiedAsm/BadChain.lean',
+              'VerifiedAsm/BadFloat.lean', 'VerifiedAsm/BadKraken.lean',
+              'VerifiedAsm/BadIndirect.lean', 'X86Asm/BadA64.lean']
+BAD_DECL = ['AArch64Asm.lean', 'X86Asm/LayeringSelfTest/BadQuoted.lean',
+            'X86Asm/LayeringSelfTest/BadRoot.lean', 'X86Asm/LayeringSelfTest/BadPrivate.lean',
+            'X86Asm/LayeringSelfTest/BadStructure.lean', 'X86Asm/LayeringSelfTest/BadAddDecl.lean',
+            'X86Asm/LayeringSelfTest/BadHelper.lean', 'VerifiedAsm/LayeringSelfTest/BadReverse.lean']
+CHAINS = {'VerifiedAsm/BadChain.lean': '(VerifiedAsm.BadChain -> Shared.Short -> X86Asm.B)',
+          'VerifiedAsm/BadSpace.lean': '(VerifiedAsm.BadSpace -> Shared.«with space» -> X86Asm.B)'}
 failures = []
 with tempfile.TemporaryDirectory(prefix='check-layering-') as t:
     run(['git', 'init', '-q', t], LEAN_PATH)
@@ -184,16 +165,19 @@ with tempfile.TemporaryDirectory(prefix='check-layering-') as t:
         # Only the generated modules and Lean's own on the search path.
         run(['lean', '-R', t, '-o', p[:-len('.lean')] + '.olean', p], t)
     probs, _ = check(t, t, t)
-    got_imp = sorted(set(m for m, q in probs if q.startswith('imports ')))
-    got_decl = sorted(set(m for m, q in probs if q.startswith('declares ')))
-    other = [f'{m}: {q}' for m, q in probs if not q.startswith(('imports ', 'declares '))]
-    if got_imp != sorted(BAD_IMPORT):
-        failures.append(f'imports: reported {got_imp}, expected {sorted(BAD_IMPORT)}')
-    if got_decl != sorted(BAD_DECL):
-        failures.append(f'declarations: reported {got_decl}, expected {sorted(BAD_DECL)}')
-        failures += [f'{m}: {q}' for m, q in probs
-                     if q.startswith('declares ') and m not in BAD_DECL]
-    failures += other
+    for kind, want in (('import', BAD_IMPORT), ('decl', BAD_DECL)):
+        got = sorted(set(f for f, k, _ in probs if k == kind))
+        if got != sorted(want):
+            failures.append(f'{kind}: reported {got}, expected {sorted(want)}')
+            failures += [f'{f}: {q}' for f, k, q in probs if k == kind and f not in want]
+    for f, chain in CHAINS.items():
+        if not any(g == f and k == 'import' and chain in q for g, k, q in probs):
+            failures.append(f'{f}: no report with the chain {chain}: '
+                            f'{[q for g, _, q in probs if g == f]}')
+    # `BadHelper`: the helper is reported, the realized `eq_1` is not.
+    helper = [q for f, _, q in probs if f == 'X86Asm/LayeringSelfTest/BadHelper.lean']
+    if helper != ['declares VerifiedAsm.f.eq_1._helper, in the namespace of another library']:
+        failures.append(f'BadHelper: {helper}')
 if failures:
     for q in failures:
         print('check-layering: self-test, ' + q)
@@ -207,8 +191,8 @@ if r.returncode != 0:
     sys.exit('check-layering: the build failed')
 problems, ncore = check('.', LEAN_PATH)
 if problems:
-    for m, q in problems:
-        print(f'check-layering: {m}: {q}')
+    for f, _, q in problems:
+        print(f'check-layering: {f}: {q}')
     print(f'check-layering: {len(problems)} problem(s)')
     sys.exit(1)
 print(f'check-layering: self-tests passed; {ncore} core modules ({", ".join(libs)} checked), '
