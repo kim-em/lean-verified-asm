@@ -246,9 +246,10 @@ field. -/
   /-- An instruction with a symbolic operand that the encoder cannot encode, so its relocations
   are not known (`X86Asm.Link.Relocs`). -/
   | unencodedReference (l : String)
-  -- CET landing-pad errors (`Program.checkLandingPads`, in `VerifiedAsm.Program.LandingPads`).
-  /-- A label reached by a CET-tracked indirect branch that is not defined in a code section
-  followed (past zero-size items) by `endbr64`. -/
+  -- Landing-pad errors (`Program.checkLandingPadsWith`, in `VerifiedAsm.Program.LandingPads`).
+  /-- A requested landing-pad target (a label an indirect branch under branch tracking reaches)
+  that is not defined in an allocated code section followed (past zero-size items) by an
+  instruction the caller's landing-pad test accepts (x86-64 CET: `endbr64`). -/
   | missingLandingPad (l : String)
   deriving DecidableEq, Repr, Inhabited
 

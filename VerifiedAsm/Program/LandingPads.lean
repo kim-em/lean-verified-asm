@@ -16,9 +16,16 @@ must land on a landing-pad instruction (x86-64: `endbr64`), or the processor fau
 emits such a branch to labels of its own must therefore start each of those labels with a
 landing pad. `Program.check` does not know which labels are branch targets, so this is a
 separate check, which a backend runs with the landing pads of the fragments it emitted and the
-architecture's landing-pad test `isPad : A.Instr → Bool`:
+architecture's landing-pad test `isPad : A.Instr → Bool`.
 
-`Program.checkLandingPads p isPad pads` reports `missingLandingPad l` for each `l ∈ pads` that
+`isPad` must accept exactly the instructions that are valid landing pads for the branches that
+reach `pads`. Where the branch classes need different landing pads, the backend checks each
+class separately, with its own targets and its own test: on AArch64 with BTI, the targets of
+indirect calls (`blr`) need a `bti c` (or `bti jc`) and those of indirect jumps (`br`) a
+`bti j` (or `bti jc`), so one check with "any `bti`" would accept a jump-only pad at a call
+target. (x86-64 CET has one landing pad for both, `endbr64`.)
+
+`Program.checkLandingPadsWith p isPad pads` reports `missingLandingPad l` for each `l ∈ pads` that
 is not defined in an allocated code section of `p` (input section flags `exec` and `alloc`: a
 conservative policy, not a guarantee about the final mapping; a non-allocated section is
 normally in no load segment, though a linker script could collect it into an executable
@@ -29,7 +36,7 @@ entry as the label. The error's position is the label's, or section 0 for a labe
 defined.
 
 The check is linear: one traversal of `p` records, for every label's first definition, its
-position and whether it is a landing pad (`Program.padIndex`, walking each section's items from
+position and whether it is a landing pad (`Program.padIndexWith`, walking each section's items from
 the end so that "the next item that occupies bytes is a landing pad" is known at each label),
 and each requested pad is then looked up in that index.
 -/
@@ -75,7 +82,7 @@ def sectionPads (isPad : A.Instr → Bool) (items : List (Item A)) :
 /-- Every label's first definition in `p`: its section and item index, and whether it is a
 landing pad (in an allocated code section, followed past zero-size items by an instruction
 satisfying `isPad`). -/
-def Program.padIndex (p : Program A) (isPad : A.Instr → Bool) :
+def Program.padIndexWith (p : Program A) (isPad : A.Instr → Bool) :
     Std.HashMap Kraken.Label (Nat × Nat × Bool) :=
   p.sections.zipIdx.foldl (init := {}) fun m (sec, si) =>
     (sectionPads isPad sec.items).foldl (init := m) fun m (l, ii, pad) =>
@@ -83,8 +90,8 @@ def Program.padIndex (p : Program A) (isPad : A.Instr → Bool) :
         m.insert l (si, ii, sec.name.isCode && sec.name.flags.alloc && pad)
 
 /-- Whether `l` is a landing pad of `p`. -/
-def Program.isLandingPad (p : Program A) (isPad : A.Instr → Bool) (l : Kraken.Label) : Bool :=
-  match (p.padIndex isPad)[l]? with
+def Program.isLandingPadWith (p : Program A) (isPad : A.Instr → Bool) (l : Kraken.Label) : Bool :=
+  match (p.padIndexWith isPad)[l]? with
   | some (_, _, pad) => pad
   | none => false
 
@@ -96,10 +103,10 @@ def dedupLabels (ls : List Kraken.Label) : List Kraken.Label :=
 
 /-- **The landing-pad check**: a `missingLandingPad` error for each of `pads` that is not a
 landing pad of `p` (see the module documentation), once per distinct label, in order. -/
-def Program.checkLandingPads (p : Program A) (isPad : A.Instr → Bool) (pads : List Kraken.Label) :
+def Program.checkLandingPadsWith (p : Program A) (isPad : A.Instr → Bool) (pads : List Kraken.Label) :
     List CheckError :=
   if pads.isEmpty then [] else
-  let idx := p.padIndex isPad
+  let idx := p.padIndexWith isPad
   (dedupLabels pads).filterMap fun l =>
     match idx[l]? with
     | some (_, _, true) => none

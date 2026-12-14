@@ -87,9 +87,9 @@ def pads : Program toy :=
                                             .label ".Lb", .instr "ret"] },
                  { name := .data, items := [.label ".Lc", .instr "pad"] }] }
 
-#guard pads.checkLandingPads isPad [".La"] == []
-#guard pads.isLandingPad isPad ".La" && !pads.isLandingPad isPad ".Lb"
-#guard pads.checkLandingPads isPad [".Lb", ".Lc", ".Lx", ".Lb"] ==
+#guard pads.checkLandingPadsWith isPad [".La"] == []
+#guard pads.isLandingPadWith isPad ".La" && !pads.isLandingPadWith isPad ".Lb"
+#guard pads.checkLandingPadsWith isPad [".Lb", ".Lc", ".Lx", ".Lb"] ==
   [⟨.item 0 4, .missingLandingPad ".Lb"⟩, ⟨.item 1 0, .missingLandingPad ".Lc"⟩,
    ⟨.section 0, .missingLandingPad ".Lx"⟩]
 

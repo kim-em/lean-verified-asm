@@ -29,9 +29,10 @@ alignment could pad with no-ops before the `endbr64`). The `endbr64` must be in 
 that is not defined. A `lock endbr64` is not a landing pad (GNU `as` rejects it, and `lock` on
 `endbr64` is `#UD`).
 
-The check is the core's `VerifiedAsm.Program.checkLandingPads` (in
-`VerifiedAsm.Program.LandingPads`), with `endbr64` without `lock` as the landing pad
-(`X86.isEndbr64`). It is linear: one traversal of `p` records, for every label's first
+The check is the core's `VerifiedAsm.Program.checkLandingPadsWith` (in
+`VerifiedAsm.Program.LandingPads`) with `endbr64` without `lock` as the landing pad
+(`X86.isEndbr64`; `Program.checkLandingPads_eq`), written out here so that it unfolds over the
+x86-64 `Program.padIndex`. It is linear: one traversal of `p` records, for every label's first
 definition, its position and whether it is a landing pad (`Program.padIndex`, walking each
 section's items from the end so that "the next item that occupies bytes is `endbr64`" is known
 at each label), and each requested pad is then looked up in that index.
@@ -61,15 +62,36 @@ def startsWithEndbr64 (items : List Item) : Bool :=
 /-- Every label's first definition in `p`: its section and item index, and whether it is a
 landing pad (in an allocated code section, followed past zero-size items by `endbr64`). -/
 def Program.padIndex (p : Program) : Std.HashMap Kraken.Label (Nat × Nat × Bool) :=
-  VerifiedAsm.Program.padIndex p X86.isEndbr64
+  p.sections.zipIdx.foldl (init := {}) fun m (sec, si) =>
+    (sectionPads X86.isEndbr64 sec.items).foldl (init := m) fun m (l, ii, pad) =>
+      if m.contains l then m else
+        m.insert l (si, ii, sec.name.isCode && sec.name.flags.alloc && pad)
 
 /-- Whether `l` is a landing pad of `p`. -/
 def Program.isLandingPad (p : Program) (l : Kraken.Label) : Bool :=
-  VerifiedAsm.Program.isLandingPad p X86.isEndbr64 l
+  match p.padIndex[l]? with
+  | some (_, _, pad) => pad
+  | none => false
 
 /-- **The landing-pad check**: a `missingLandingPad` error for each of `pads` that is not a
 landing pad of `p` (see the module documentation), once per distinct label, in order. -/
 def Program.checkLandingPads (p : Program) (pads : List Kraken.Label) : List CheckError :=
-  VerifiedAsm.Program.checkLandingPads p X86.isEndbr64 pads
+  if pads.isEmpty then [] else
+  let idx := p.padIndex
+  (dedupLabels pads).filterMap fun l =>
+    match idx[l]? with
+    | some (_, _, true) => none
+    | some (si, ii, false) => some ⟨.item si ii, .missingLandingPad l⟩
+    | none => some ⟨.section 0, .missingLandingPad l⟩
+
+/-! The x86-64 check is the core's, with `endbr64` as the landing pad. -/
+
+theorem Program.padIndex_eq (p : Program) : p.padIndex = p.padIndexWith X86.isEndbr64 := rfl
+
+theorem Program.isLandingPad_eq (p : Program) (l : Kraken.Label) :
+    p.isLandingPad l = p.isLandingPadWith X86.isEndbr64 l := rfl
+
+theorem Program.checkLandingPads_eq (p : Program) (pads : List Kraken.Label) :
+    p.checkLandingPads pads = p.checkLandingPadsWith X86.isEndbr64 pads := rfl
 
 end X86Asm

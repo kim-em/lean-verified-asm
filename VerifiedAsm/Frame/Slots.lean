@@ -19,9 +19,11 @@ saved registers and the return address.
 
 namespace VerifiedAsm.Frame
 
-/-- What a stack slot is for. A frame layout places `outgoingArgs` slots at the bottom of the
-frame (the first one at offset 0 from the stack pointer), where the calling conventions put a
-call's stack arguments; the other purposes are informational. -/
+/-- What a stack slot is for: a local, a spill, the stack arguments of the calls the function
+makes (`outgoingArgs`), or the register save area of a variadic function. Only a purpose:
+where each kind of slot goes (for example the outgoing arguments at the bottom of the frame,
+where the calling convention expects them) is the target's frame layout's choice, through the
+order it gives `place`. -/
 inductive SlotPurpose where
   | «local» | spill | outgoingArgs
   /-- The register save area of a variadic function. -/
