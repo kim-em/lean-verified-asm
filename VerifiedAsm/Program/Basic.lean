@@ -232,7 +232,7 @@ inductive Item (A : Arch) where
   /-- Pad to a multiple of `2 ^ log2`: with `fill = .explicit`, with the architecture's no-ops in
   code sections (never a jump over the padding) and with zero bytes elsewhere; with
   `fill = .assembler`, with the assembler's own fill (see `AlignFill`). -/
-  | align (log2 : Nat) (fill : AlignFill := .explicit)
+  | align (log2 : Nat) (fill : AlignFill)
   /-- `.loc file line column`: the following instructions come from this source line. -/
   | loc (file line column : Nat)
   | cfi (c : CfiDirective)

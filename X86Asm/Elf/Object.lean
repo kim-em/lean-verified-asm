@@ -49,7 +49,7 @@ encoder writes, `loweredMem`: narrowed to signed 32 bits at a 32-bit address siz
 `. - k .. .` for a PC-relative `label + k - .`, and also `label .. .` when `label` is in the
 word's section (the value is then a number, whatever `k`); and `a .. b` for a label difference
 in a data word. A span is stable when, closed at both ends, it meets no relaxable branch and no
-alignment item other than `Item.align 0` after the section's first relaxable branch, even an
+alignment item other than `Item.align 0 _` (either fill) after the section's first relaxable branch, even an
 empty one at either end (`unstableItems`, `stableSpan`). Instructions `as` encodes with another
 length than the encoder are refused outright (`asLengthDiffers`: the encoder's displacement
 field against a model of `as`'s, checked against `as` by `tests/elf/dispsweep.sh`). A program
@@ -549,7 +549,7 @@ def refSpans : Item → Nat → Nat → Bool → List Span
 
 /-- Per section: the items whose start or size may differ from `as`'s layout, as
 `(start, end, alignment?)` in this layout, in order: the relaxable branches, and every
-alignment item after the first of them except `Item.align 0`, which never adds bytes. Every item before a section's first relaxable branch
+alignment item after the first of them except `Item.align 0 _` (either fill), which never adds bytes. Every item before a section's first relaxable branch
 is where `as` puts it, and so are the bytes between two places with none of these items in
 between. -/
 def unstableItems (sh : Array Shape) (offs : Array Nat) : Array (Nat × Nat × Bool) := Id.run do

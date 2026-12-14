@@ -151,12 +151,12 @@ def allInstrs : List Instr := allRegular ++ allAvx
 /-- A program holding every item kind and the given instructions (not meant to pass `check`). -/
 def coverage (is : List Instr) : X86Asm.Program where
   sections := [
-    { name := .text, items := [Item.align 4, .label "f", .loc 1 3 7, .cfi .startproc,
+    { name := .text, items := [Item.align 4 .explicit, .label "f", .loc 1 3 7, .cfi .startproc,
         .cfi (.defCfa 7 8), .cfi (.defCfaRegister 6), .cfi (.defCfaOffset (-16)),
         .cfi (.offset 3 (-24)), .cfi (.restore 3), .cfi .rememberState, .cfi .restoreState] ++
         is.map Item.instr ++ [.cfi .endproc, .label ".Lend"] },
     { name := .custom "my sec" { write := true, exec := true },
-      items := [Item.zero 0, Item.align 0, Item.align 3 .assembler] },
+      items := [Item.zero 0, Item.align 0 .explicit, Item.align 3 .assembler] },
     { name := .rodata, items := [.label "data", Item.bytes ⟨#[0, 1, 127, 128, 255]⟩,
         .kraken (.word 8 (.add (.label "f") (.int64 (-1)))),
         Item.symModified 4 .got "ext" 4, Item.symModified 8 .dtpoff "tls" 0,
@@ -318,11 +318,11 @@ def failures : List String := Id.run do
   unless msg.contains '\n' == false && (msg.splitOn "jrcxz to \"a\\\"b\\nc\"").length == 2 do
     out := out ++ [s!"branchRange message: {msg}"]
   -- An oversized alignment inside a `jrcxz` span counts as `2 ^ maxLog2Align`, not `2 ^ k`.
-  unless Interface.maxSize (Item.align 10000001) == 2 ^ maxLog2Align do
+  unless Interface.maxSize (Item.align 10000001 .explicit) == 2 ^ maxLog2Align do
     out := out ++ ["maxSize of an oversized alignment is not capped"]
   let hugeAlign : X86Asm.Program :=
     { symbols := [], sections := [{ name := .text, items := [.kraken (.instr (reg .W64 (.jrcxz ".Lb"))),
-        Item.align 10000001, .kraken (.label ".Lb"), .kraken (.instr (reg .W64 .ret))] }] }
+        Item.align 10000001 .explicit, .kraken (.label ".Lb"), .kraken (.instr (reg .W64 .ret))] }] }
   unless Interface.branchRangeErrors hugeAlign matches [.branchRange _ ".Lb" (some 65536)] do
     out := out ++ [s!"oversized alignment in a jrcxz span: {(Interface.branchRangeErrors hugeAlign).map toString}"]
   -- The backward bound counts the branch at its own length: `.zero 126` back is -128.

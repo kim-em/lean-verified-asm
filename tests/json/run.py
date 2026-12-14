@@ -18,7 +18,13 @@
    object for the source printed with it: only the order of the symbol table may differ, and
    the comparison counts the named symbols as a multiset); without it, the source is also
    printed with `--decls-at-use`, assembled, and compared with the object of the default
-   source (every symbol's attributes, the sections and the relocations must be the same). A case whose `run` lists
+   source by `tests/elf/compare.py`: every symbol's attributes (a multiset, so not the symbol
+   table's order), every non-debug section and relocation, the line rows and the compilation
+   unit's attributes must be the same. Not compared, because `--decls-at-use` may legitimately
+   reorder them: the `DW_TAG_subprogram` records `as` 2.46 adds to `.debug_info` (with
+   `.debug_str` and `.rela.debug_info`), which follow the order in which the functions'
+   symbols are created; `compare.py` never compares those records or the debug sections'
+   bytes. A case whose `run` lists
    `requires` (CPU features, e.g. `["fma"]`) skips only the execution, with a "skipped
    execution" line, when the host lacks them (`host_supports`); everything else still runs.
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
@@ -325,7 +331,8 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
     du = "--decls-at-use" in flags
     obj_flags = [f for f in flags if f != "--decls-at-use"]
     if not du:
-        # The declarations at their first use: the same object up to the symbol table's order.
+        # The declarations at their first use: the same object up to the symbol table's order
+        # and the order of `.debug_info`'s subprogram records (which compare.py leaves out).
         dus = out[:-2] + ".du.s"
         duo = out[:-2] + ".du.o"
         r3 = run([CLI, path, "-o", dus, "--decls-at-use"] + flags)

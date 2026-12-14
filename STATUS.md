@@ -44,9 +44,14 @@
     (`compare.py`) the object of every fixture and generated program printed with and without
     it, and the data oracle checks its `u-…` programs (fixtures and a quarter of the random
     programs, with the option) and `a…` programs against the same model. The direct object
-    keeps the default order; `--decls-at-use --emit=obj` is refused (exit 1).
-  - **Alignment with the assembler's fill:** `Item.align k .assembler` (`AlignFill`; the
-    default argument `.explicit` is the old item, so `Item.align k` is unchanged), printed
+    keeps the default order; `--decls-at-use --emit=obj` is refused (exit 1). Besides the symbol
+    table, with `.loc` and sized functions it may reorder `.debug_info`'s subprogram records
+    (which `compare.py` does not compare); it brings the order closer to a compiler's, without
+    guaranteeing the same indices (GCC writes no `.globl` for an import used only through
+    `@GOTPCREL`, so `_GLOBAL_OFFSET_TABLE_` comes first there).
+  - **Alignment with the assembler's fill:** `Item.align k .assembler` (`AlignFill`;
+    `Item.align k .explicit` is the old item, and the argument has no default, so that every
+    old `.align k`, constructed or matched, is a compile error; see "Notes for consumers"), printed
     `.p2align k` with no fill in every section; JSON `{"alignAssemblerFill": k}` (codec,
     schema, round-trip theorem, fixtures `valid/align_fill.json`, `invalid/align_fill_negative.json`,
     json-gen's `align-fill`). Same size as the explicit form, so the layout, checker, landing
@@ -1021,6 +1026,17 @@ Notes for consumers:
 
 ## Notes for consumers
 
+- **`Item.align` takes the fill (issue #40, breaking).** `VerifiedAsm.Item.align` is now
+  `align (log2 : Nat) (fill : AlignFill)`, with no default for `fill`. Write `Item.align k
+  .explicit` for the old item (the printer's no-op fill in code, zeros elsewhere) and
+  `Item.align k .assembler` for `.p2align k` with the assembler's fill. In patterns, write
+  `.align k _` (or `.align ..`) where both fills mean the same, as they do for layout. The
+  argument deliberately has no default: Lean fills a default argument into a pattern, so with
+  one, an old `| .align k => …` would still compile and match only the explicit form, and
+  under a wildcard would silently send `.assembler` items elsewhere. Without it, every old
+  construction and pattern is a compile error. A new constructor would have had the same
+  silent wildcard problem. JSON is unaffected: `{"align": k}` is the explicit form,
+  `{"alignAssemblerFill": k}` the new one.
 - **Renamed (milestone 13.1, breaking).** The repository is `kim-em/lean-verified-asm`
   (formerly `kim-em/lean-x86-64-asm`; GitHub redirects the old URL). The Lake package is now
   `lean-verified-asm` (was `lean-x86-64-asm`): a consumer's `[[require]]` needs

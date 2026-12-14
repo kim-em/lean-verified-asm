@@ -63,14 +63,14 @@ def printItems (s : SectionName) (items : List Item) : String :=
   "\t.byte 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, " ++
   "0x00, 0x00\n\t.byte 0x00\n"
 #guard printItems .data [Item.bytes .empty, Item.zero 0, Item.zero 5] == "\t.zero 5\n"
-#guard printItems .data [Item.align 3] == "\t.p2align 3,0\n"
+#guard printItems .data [Item.align 3 .explicit] == "\t.p2align 3,0\n"
 -- Code alignment: explicit no-op fill, never a jump.
-#guard printItems .text [Item.align 4, ret] ==
+#guard printItems .text [Item.align 4 .explicit, ret] ==
   "\t.p2align 1, 0x90\n\t.p2alignw 2, 0x9066\n\t.p2alignl 4, 0x00401f0f\n\tret\n"
-#guard printItems .text [Item.align 0, Item.align 1, Item.align 2] ==
+#guard printItems .text [Item.align 0 .explicit, Item.align 1 .explicit, Item.align 2 .explicit] ==
   "\t.p2align 1, 0x90\n\t.p2align 1, 0x90\n\t.p2alignw 2, 0x9066\n"
-#guard printItems .bss [Item.align 5] == "\t.p2align 5\n"
-#guard printItems .tbss [Item.align 2] == "\t.p2align 2\n"
+#guard printItems .bss [Item.align 5 .explicit] == "\t.p2align 5\n"
+#guard printItems .tbss [Item.align 2 .explicit] == "\t.p2align 2\n"
 #guard printItems .data [Item.symAbs 8 "f" 0, Item.symAbs 4 "a b" (-8), Item.symPcRel32 "g" 4] ==
   "\t.quad f+0\n\t.long \"a b\"+(-8)\n\t.long g+4-.\n"
 #guard printItems .data [Item.kraken (.word 2 (.sub (.label "a") (.sub (.label "b") (.int64 1))))] ==
@@ -99,8 +99,8 @@ def printItems (s : SectionName) (items : List Item) : String :=
 /-- A small program using every symbol form. -/
 def sample : X86Asm.Program where
   sections := [
-    { name := .text, items := [Item.align 4, .label "main", ret, .label ".L0_0"] },
-    { name := .data, items := [Item.align 3, .label "x y", Item.symAbs 8 "main" 0] },
+    { name := .text, items := [Item.align 4 .explicit, .label "main", ret, .label ".L0_0"] },
+    { name := .data, items := [Item.align 3 .explicit, .label "x y", Item.symAbs 8 "main" 0] },
     { name := .tbss, items := [Item.label "t", Item.zero 4] } ]
   symbols := [
     { name := "main", type := .function, definition := some (.atLabel (.untilLabel ".L0_0") 4) },
@@ -170,9 +170,9 @@ def callFirst : X86Asm.Program where
 
 def fills : X86Asm.Program where
   sections := [
-    { name := .text, items := [Item.align 4 .assembler, Item.align 0 .assembler, Item.align 4] },
-    { name := .data, items := [Item.align 3 .assembler, Item.align 3] },
-    { name := .bss, items := [Item.align 5 .assembler, Item.align 5] }]
+    { name := .text, items := [Item.align 4 .assembler, Item.align 0 .assembler, Item.align 4 .explicit] },
+    { name := .data, items := [Item.align 3 .assembler, Item.align 3 .explicit] },
+    { name := .bss, items := [Item.align 5 .assembler, Item.align 5 .explicit] }]
   symbols := []
 
 -- The assembler's fill: `.p2align k` with no fill, in code, data and `@nobits` sections alike
@@ -194,7 +194,7 @@ def kinds (secs : List Section) (syms : List Symbol) (files : List String := [])
 def jmpTo (l : String) : Item :=
   .instr (.regular .W64 .W64 (.jmp (.rel (.sub (.label l) .after_current_instruction)) false) false)
 
-#guard kinds [⟨.bss, [Item.int 1 1, Item.label ".L1", Item.zero 2, Item.align 2]⟩] [] ==
+#guard kinds [⟨.bss, [Item.int 1 1, Item.label ".L1", Item.zero 2, Item.align 2 .explicit]⟩] [] ==
   [.itemInNobits]
 #guard kinds [⟨.data, [ret, Item.loc 1 1 1, Item.cfi .startproc, Item.cfi .endproc]⟩] [] ["f"] ==
   [.instrOutsideCode, .locOutsideCode, .cfiOutsideCode, .cfiOutsideCode, .locNotConsumed]
@@ -202,7 +202,7 @@ def jmpTo (l : String) : Item :=
     Item.loc 2 1 1]⟩] [] ["f"] ==
   [.cfiUnbalanced, .cfiUnbalanced, .badLocFile 2, .cfiUnbalanced, .locNotConsumed]
 #guard kinds [⟨.data, [Item.kraken (.word 3 (.int64 0)), Item.kraken (.word 1 (.int64 256)),
-    Item.kraken (.word 1 (.sub (.int64 0) (.int64 128))), Item.align 17]⟩] [] ==
+    Item.kraken (.word 1 (.sub (.int64 0) (.int64 128))), Item.align 17 .explicit]⟩] [] ==
   [.alignTooLarge 17, .form .wordShape, .wordOutOfRange 1 256]
 #guard kinds [⟨.text, [Item.label ".La", Item.label ".La", Item.label "f", jmpTo "g h",
     jmpTo "nowhere"]⟩] [{ name := "g h" }] ==
@@ -217,7 +217,7 @@ def jmpTo (l : String) : Item :=
    .invalidSymbolName "a\nb", .duplicateSymbol "d", .localUndefined "l", .localVisibility "v"]
 #guard kinds
     [⟨.text, [Item.label "f", ret, Item.label "o", Item.label "e", ret]⟩,
-     ⟨.data, [Item.label "t", Item.align 2, Item.label "a", Item.zero 1, Item.label "c"]⟩]
+     ⟨.data, [Item.label "t", Item.align 2 .explicit, Item.label "a", Item.zero 1, Item.label "c"]⟩]
     [{ name := "f", type := .function, definition := some (.atLabel (.untilLabel "e") 1) },
      { name := "o", type := .tlsObject, definition := some (.atLabel (.bytes 0)) },
      { name := "e", type := .function, definition := some (.atLabel (.untilLabel "f")) },
@@ -239,7 +239,7 @@ def jmpTo (l : String) : Item :=
    .invalidSectionName "a\nb",
    .invalidSectionFlags ".m", .inconsistentSectionFlags ".s", .invalidSectionFlags ".n"]
 -- An alignment established through labels and `.loc`.
-#guard kinds [⟨.text, [Item.align 4, Item.label ".Lx", Item.loc 1 1 1, Item.label "f", ret]⟩]
+#guard kinds [⟨.text, [Item.align 4 .explicit, Item.label ".Lx", Item.loc 1 1 1, Item.label "f", ret]⟩]
     [{ name := "f", type := .function, definition := some (.atLabel (.bytes 1) 4) }] ["a.c"] == []
 
 /-! ## x86-64 instruction forms -/
@@ -337,9 +337,9 @@ def mov32 (a : AddrExpr) : Instr := .regular .W32 .W64 (.mov (.reg .rax) (.regOr
   [.quotedNameUnderModifier "a,b"]
 #guard kinds [⟨.rodataCst8, [Item.int 4 42]⟩, ⟨.rodataStr, [Item.bytes ⟨#[0x61]⟩]⟩,
     ⟨.rodataCst16, [Item.zero 8, Item.label ".La", Item.zero 8]⟩,
-    ⟨.rodataCst8, [Item.align 4, Item.zero 8]⟩, ⟨.rodataCst8, [Item.symAbs 8 ".Lb" 0]⟩,
+    ⟨.rodataCst8, [Item.align 4 .explicit, Item.zero 8]⟩, ⟨.rodataCst8, [Item.symAbs 8 ".Lb" 0]⟩,
     ⟨.rodataStr, [Item.cstring "ok", Item.label ".Lb", Item.zero 0]⟩,
-    ⟨.rodataCst16, [Item.align 4, Item.label ".Lc", Item.zero 16]⟩] [] ==
+    ⟨.rodataCst16, [Item.align 4 .explicit, Item.label ".Lc", Item.zero 16]⟩] [] ==
   [.mergeContents ".rodata.cst8", .mergeContents ".rodata.str1.1", .mergeContents ".rodata.cst16",
    .mergeContents ".rodata.cst8", .mergeContents ".rodata.cst8"]
 #guard kinds [⟨.custom ".L0_0" {}, [Item.label ".L0_0", Item.label ".L\x00", Item.label ".data"]⟩] [] ==
@@ -383,9 +383,9 @@ def mov32 (a : AddrExpr) : Instr := .regular .W32 .W64 (.mov (.reg .rax) (.regOr
 -- Merge sections count alignment padding; zero runs are tracked by length only.
 def m2 : SectionName := .custom ".rodata.m" { merge := true, entsize := 2 }
 def s2 : SectionName := .custom ".rodata.s" { merge := true, strings := true, entsize := 2 }
-#guard kinds [⟨m2, [Item.bytes ⟨#[65]⟩, Item.align 1, Item.bytes ⟨#[66]⟩]⟩,
-    ⟨m2, [Item.bytes ⟨#[65]⟩, Item.align 1, Item.label ".La"]⟩,
-    ⟨s2, [Item.bytes ⟨#[65]⟩, Item.align 1]⟩, ⟨s2, [Item.bytes ⟨#[65, 66]⟩, Item.zero 1, Item.align 1]⟩,
+#guard kinds [⟨m2, [Item.bytes ⟨#[65]⟩, Item.align 1 .explicit, Item.bytes ⟨#[66]⟩]⟩,
+    ⟨m2, [Item.bytes ⟨#[65]⟩, Item.align 1 .explicit, Item.label ".La"]⟩,
+    ⟨s2, [Item.bytes ⟨#[65]⟩, Item.align 1 .explicit]⟩, ⟨s2, [Item.bytes ⟨#[65, 66]⟩, Item.zero 1, Item.align 1 .explicit]⟩,
     ⟨.rodataCst8, [Item.zero (2 ^ 62)]⟩, ⟨s2, [Item.zero 1, Item.bytes ⟨#[0]⟩]⟩] [] ==
   [.mergeContents ".rodata.m", .mergeContents ".rodata.s"]
 -- Words `as` resolves must fit; the section's size bound decides.
@@ -427,11 +427,11 @@ def fsRax : AddrExpr := { base := some (.reg .rax), idx := none, disp := .int64 
 #guard issues (.regular .W32 .W64 (.jrcxz "f") false) == [] &&
   x86_64.printInstr (.regular .W32 .W64 (.jrcxz "f") false) == "jecxz f"
 -- Huge alignments are reported, not computed.
-#guard kinds [⟨.rodataCst8, [Item.align 100000000]⟩, ⟨.text, [Item.align 100000000]⟩] [] ==
+#guard kinds [⟨.rodataCst8, [Item.align 100000000 .explicit]⟩, ⟨.text, [Item.align 100000000 .explicit]⟩] [] ==
   [.mergeContents ".rodata.cst8", .alignTooLarge 100000000, .alignTooLarge 100000000]
 -- The alignment before a label: carried across labels, `.loc`, CFI and alignments, reset by
 -- anything else and at each fragment.
-#guard kinds [⟨.data, [Item.align 3, Item.label "a", Item.align 2, Item.label "b", Item.int 1 0,
+#guard kinds [⟨.data, [Item.align 3 .explicit, Item.label "a", Item.align 2 .explicit, Item.label "b", Item.int 1 0,
     Item.label "c"]⟩, ⟨.data, [Item.label "d"]⟩]
     [{ name := "a", type := .object, definition := some (.atLabel (.bytes 0) 3) },
      { name := "b", type := .object, definition := some (.atLabel (.bytes 1) 3) },
@@ -571,7 +571,7 @@ def sseOp (o : AvxOperation .W128) : Instr := .avx .W64 .W128 o
 -- Every `.loc` is consumed by an instruction: not superseded by another `.loc` (whose address,
 -- after padding or a section switch, would carry the row), and not after the last instruction.
 #guard kinds [⟨.text, [Item.loc 1 1 0, ret, Item.loc 1 2 0, ret]⟩] [] ["a.c"] == []
-#guard kinds [⟨.text, [ret, Item.loc 1 1 0, Item.align 4, Item.loc 1 2 0, ret]⟩] [] ["a.c"] ==
+#guard kinds [⟨.text, [ret, Item.loc 1 1 0, Item.align 4 .explicit, Item.loc 1 2 0, ret]⟩] [] ["a.c"] ==
   [.locNotConsumed]
 #guard kinds [⟨.text, [Item.loc 1 1 0]⟩, ⟨.custom ".text.b" SectionName.text.flags,
     [ret, Item.loc 1 2 0, ret]⟩] [] ["a.c"] == []

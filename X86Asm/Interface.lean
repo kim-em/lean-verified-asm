@@ -17,8 +17,11 @@ import X86Asm.Elf.Object
 
 ```
 check        : Target → Program → Except (Array Error) CheckedProgram
-print        : CheckedProgram → String
-emit         : Target → Program → (peephole : Bool := false) → Except (Array Error) String
+print        : CheckedProgram → (opts : PrintOptions := {}) → String
+emit         : Target → Program → (peephole : Bool := false) → (opts : PrintOptions := {}) →
+                 Except (Array Error) String
+emitJson     : Target → String → (peephole : Bool := false) → (opts : PrintOptions := {}) →
+                 Except (Array String) String
 encodeObject : CheckedProgram → Except Error ByteArray
 emitObject   : Target → Program → (peephole : Bool := false) → Except (Array Error) ByteArray
 peephole     : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgram
@@ -50,7 +53,9 @@ proof that `checkErrors` found nothing); `print` writes it as GNU `as` source. D
 
 `print` declares IBT in the `.note.gnu.property` note under `Target.cet`, and SHSTK as well
 exactly when the shadow-stack check `Hardening.shstkCompatible` finds every function
-compatible (`docs/ASM.md`, "Hardening").
+compatible (`docs/ASM.md`, "Hardening"). These two `PrintOptions` fields (`cet`, `shstk`) are
+the target's: whatever `opts` says for them is ignored. The caller controls the others
+(`declsAtUse`, `docs/ASM.md`, "Printing").
 
 **Short branches.** `as` picks the short or near form of every `jmp`/`jcc` to a label (it
 relaxes them), but `jrcxz` has only the short form, and `as` rejects it when the target is out of

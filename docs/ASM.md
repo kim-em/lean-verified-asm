@@ -126,7 +126,7 @@ thread-local objects.
 inductive Item (A : Arch) where
   | kraken (d : Kraken.Directive A.Instr A.Const)  -- .instr, .label, .byteArray, .word
   | zero (n : Nat)
-  | align (log2 : Nat) (fill : AlignFill := .explicit)   -- AlignFill: explicit | assembler
+  | align (log2 : Nat) (fill : AlignFill)   -- AlignFill: explicit | assembler
   | loc (file line column : Nat)
   | cfi (c : CfiDirective)
 ```
@@ -138,7 +138,7 @@ inductive Item (A : Arch) where
 | `kraken (.byteArray b)` | the bytes of `b`, exactly | `.ascii "…"` lines (64 bytes each) when at least half the bytes are printable ASCII, else `.byte 0x..` lines (16 each) |
 | `kraken (.word n e)` | an `n`-byte data word with value `e` (1, 2, 4 or 8 bytes) | `Arch.printWord`: `.byte`/`.short`/`.long`/`.quad e` |
 | `zero n` | `n` zero bytes | `.zero n` (nothing for `n = 0`) |
-| `align k` (`align k .explicit`) | pad to a multiple of `2^k` | in code, `Arch.printCodeAlign k` (x86-64: `.p2align 1, 0x90`, `.p2alignw 2, 0x9066`, `.p2alignl k, 0x00401f0f`, as far as `k` needs: at most one `nop`, at most one `xchg %ax, %ax`, then 4-byte `nopl 0(%rax)`; never `as`'s own fill, which jumps over large paddings); `.p2align k` in `@nobits` sections; `.p2align k,0` elsewhere |
+| `align k .explicit` | pad to a multiple of `2^k` | in code, `Arch.printCodeAlign k` (x86-64: `.p2align 1, 0x90`, `.p2alignw 2, 0x9066`, `.p2alignl k, 0x00401f0f`, as far as `k` needs: at most one `nop`, at most one `xchg %ax, %ax`, then 4-byte `nopl 0(%rax)`; never `as`'s own fill, which jumps over large paddings); `.p2align k` in `@nobits` sections; `.p2align k,0` elsewhere |
 | `align k .assembler` | pad to a multiple of `2^k`, with the fill the assembler chooses | `.p2align k` in every section (`.p2align 0` included): in code GNU `as` pads with its own multi-byte no-ops, starting with a `jmp` over the rest for large paddings (see "Alignment with the assembler's fill" below); zeros elsewhere |
 | `loc f l c` | the following instructions come from line `l`, column `c` of file `f` | `.loc f l c` |
 | `cfi c` | a call-frame directive | `.cfi_*` |
@@ -323,15 +323,23 @@ instruction or data word referring to it (`Arch.instrRefs`, `Arch.wordShape`). T
 declarations of symbols no item mentions (commons and imports nothing refers to, …) follow the
 sections, in symbol-table order, before the `.size` and `.comm` directives, which stay where
 they are. GNU `as` creates symbols in source order, so with the declarations up front every
-symbol is created before any section symbol; at first use they come where a compiler declares
-them, and section symbols, untyped local symbols and `_GLOBAL_OFFSET_TABLE_` take the indices
-they have in a compiler's object. Every declaration still precedes every use, so each
-symbol's attributes (value, size, type, binding, visibility, section) and every section and
-relocation are the same; only the symbol table's order may differ. `tests/json/run.py` checks
-this on every fixture and generated program (the object of the source printed with
-`--decls-at-use` against the default one, through `tests/elf/compare.py`, which counts the
-named symbols as a multiset), and the data oracle on its `u-…` and `a…` programs (the same
-model, symbol by symbol). The direct object (`--emit=obj`) keeps the symbol order of the
+symbol is created before any section symbol. At first use the order is closer to a compiler's
+output, where section symbols, untyped local symbols and `_GLOBAL_OFFSET_TABLE_` are usually
+created among the program's symbols, but it is not guaranteed to give the same indices: a
+compiler may declare less or elsewhere. For example, GCC writes no `.globl ext` for an
+undefined `ext` reached only through `ext@GOTPCREL`, so `as` creates `_GLOBAL_OFFSET_TABLE_`
+before `ext` at that instruction, while here `.globl ext` precedes the instruction and `ext`
+comes first. Every declaration still precedes every use, so each symbol's attributes (value,
+size, type, binding, visibility, section) and every non-debug section and relocation are the
+same. Two orders can change: the symbol table's, and, with line information (`.loc`) and
+sized functions declared in another order than they are first mentioned, the order of the
+`DW_TAG_subprogram` records GNU `as` 2.46 adds to `.debug_info` (and with them `.debug_str`
+and `.rela.debug_info`), which follow the order in which the functions' symbols are created.
+`tests/json/run.py` checks this on every fixture and generated program: the object of the
+source printed with `--decls-at-use` against the default one, through `tests/elf/compare.py`,
+which counts the named symbols as a multiset and compares the line rows and the compilation
+unit's attributes but not the subprogram records nor the debug sections' bytes. The data
+oracle checks its `u-…` and `a…` programs against the same model, symbol by symbol. The direct object (`--emit=obj`) keeps the symbol order of the
 default source; the CLI refuses `--decls-at-use` with `--emit=obj` (exit 1).
 
 `Interface.print` sets `shstk` exactly when the shadow-stack check finds every function
@@ -2531,16 +2539,20 @@ structure Target where
   stackProtector : Bool := false         -- --stack-protector: every ret guarded by a canary check
 
 def check : Target → X86Asm.Program → Except (Array Error) CheckedProgram
-def print : CheckedProgram → String
-def emit : Target → X86Asm.Program → (peephole : Bool := false) →
+def print : CheckedProgram → (opts : PrintOptions := {}) → String
+def emit : Target → X86Asm.Program → (peephole : Bool := false) → (opts : PrintOptions := {}) →
     Except (Array Error) String                                     -- check, then print
-def emitJson : Target → String → (peephole : Bool := false) →
+def emitJson : Target → String → (peephole : Bool := false) → (opts : PrintOptions := {}) →
     Except (Array String) String                                    -- decode, check, print
 def peephole : CheckedProgram → (cfg : Peephole.Config := {}) → CheckedProgram
 def encodeObject : CheckedProgram → (compDir : Option String := none) → Except Error ByteArray
 def emitObject : Target → X86Asm.Program → (compDir : Option String := none) →
     (peephole : Bool := false) → Except (Array Error) ByteArray  -- check, then encodeObject
 ```
+
+`print`'s `opts` are the printing options of "Printing": the target decides `cet` and `shstk`
+(IBT under `Target.cet`, SHSTK when the shadow-stack check passes), and `opts`' values for them
+are ignored; the caller decides the rest (`declsAtUse`).
 
 `check` runs every checker, reusing them as they are, and reports all errors
 (`Error.program` for a `CheckError` with its position, `Error.instr` for an instruction,
@@ -2976,7 +2988,8 @@ meanwhile).
 
 ```lean
 def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram
-def emit (t : Target) (p : X86Asm.Program) (peephole : Bool := false) : Except (Array Error) String
+def emit (t : Target) (p : X86Asm.Program) (peephole : Bool := false) (opts : PrintOptions := {}) :
+    Except (Array Error) String
 
 structure Peephole.Config where
   abiFlags : Bool := true        -- the System V ABI's rule for the status flags (below)

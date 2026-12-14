@@ -80,7 +80,7 @@ def isPad (i : String) : Bool := i == "pad"
 
 def pads : Program toy :=
   { symbols := [],
-    sections := [{ name := .text, items := [.label ".La", .align 0, .instr "pad", .instr "ret",
+    sections := [{ name := .text, items := [.label ".La", .align 0 .explicit, .instr "pad", .instr "ret",
                                             .label ".Lb", .instr "ret"] },
                  { name := .data, items := [.label ".Lc", .instr "pad"] }] }
 

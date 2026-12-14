@@ -504,7 +504,7 @@ def functionItems (cfg : FrameConfig) (name : String) (body : Fragment) (opts : 
     (shstk : Option Bool := none) : List Item × Symbol × Checks :=
   let fn := throwE (Frame.functionWith cfg name body opts)
   let sh := shstk.getD !releaseAfterCall fn
-  ([Item.align 4] ++ fn ++ [Item.label s!".Lend_{name}"],
+  ([Item.align 4 .explicit] ++ fn ++ [Item.label s!".Lend_{name}"],
    { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{name}") 4) },
    fun items => hardeningIssues name items cfg.stackProtector (shstk := sh))
 

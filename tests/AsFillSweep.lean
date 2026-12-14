@@ -58,7 +58,7 @@ def prelude (k n : Nat) (instr : Bool) : List Item :=
 state as it is. -/
 def neutral : List (List Item) :=
   [[Item.label ".Lneutral"], [.loc 1 7 0], [.cfi .startproc, .cfi (.defCfaOffset 16), .cfi .endproc],
-   [Item.align 0], [Item.align 0 .assembler], [Item.zero 0], [Item.bytes ⟨#[]⟩]]
+   [Item.align 0 .explicit], [Item.align 0 .assembler], [Item.zero 0], [Item.bytes ⟨#[]⟩]]
 
 /-- The cases: one code section each, and the program. -/
 def program : X86Asm.Program × Nat := Id.run do
@@ -81,7 +81,7 @@ def program : X86Asm.Program × Nat := Id.run do
   -- An explicit-fill alignment in between: from offset 1 it pads 3 bytes (`90`, `66 90`), then
   -- the assembler's fill pads 12.
   for instr in [true, false] do
-    let items := prelude 2 3 instr ++ [Item.align 2, Item.align 4 .assembler, ret]
+    let items := prelude 2 3 instr ++ [Item.align 2 .explicit, Item.align 4 .assembler, ret]
     secs := secs.push { name := codeSec i, items }
     i := i + 1
   -- The state is per section: `.t{i}` is left after an instruction (or data), data (or an

@@ -114,9 +114,9 @@ example (p : X86Asm.Program) (l : Kraken.Label) (h : p.padIndex[l]? = none) :
     p.checkLandingPads [l] = [⟨.section 0, .missingLandingPad l⟩] := by
   simp [Program.checkLandingPads, h, dedupLabels]
 
-#guard (padProg [Item.label ".La", Item.label ".Lb", Item.loc 1 1 0, Item.align 0, endbr,
+#guard (padProg [Item.label ".La", Item.label ".Lb", Item.loc 1 1 0, Item.align 0 .explicit, endbr,
   ret]).checkLandingPads [".La", ".Lb"] == []
-#guard ((padProg [Item.label ".La", Item.align 4, endbr]).checkLandingPads [".La"]).map (·.pos) ==
+#guard ((padProg [Item.label ".La", Item.align 4 .explicit, endbr]).checkLandingPads [".La"]).map (·.pos) ==
   [.item 0 0]
 #guard ((padProg [Item.label ".La", ret, endbr]).checkLandingPads [".La"]).length == 1
 #guard ((padProg [Item.label ".La", endbr] .data).checkLandingPads [".La"]).length == 1

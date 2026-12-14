@@ -202,7 +202,7 @@ def decItem (j : Json) : Except String Item := do
     let (n, e) ← decSized decConst v
     return .kraken (.word n e)
   | "zero" => return .zero (← getNat v)
-  | "align" => return .align (← getNat v)
+  | "align" => return .align (← getNat v) .explicit
   | "alignAssemblerFill" => return .align (← getNat v) .assembler
   | "loc" => do
     checkKeys v ["file", "line", "column"]
