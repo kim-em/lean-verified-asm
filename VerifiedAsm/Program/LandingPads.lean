@@ -50,6 +50,11 @@ def Item.zeroSize : Item A → Bool
   | .zero n => n == 0
   | .align k => k == 0
 
+/-- A comment occupies no bytes, so it is transparent wherever zero-size items are (the
+landing-pad check here, `Hardening`'s failure labels). -/
+@[simp] theorem Item.zeroSize_comment (t : String) : (Item.comment t : Item A).zeroSize = true :=
+  rfl
+
 /-- The item is an instruction satisfying `isPad`. -/
 def Item.isPad (isPad : A.Instr → Bool) : Item A → Bool
   | .kraken (.instr i) => isPad i
