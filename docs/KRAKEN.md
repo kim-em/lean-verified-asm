@@ -66,8 +66,9 @@ masked and no DAZ or FTZ, so they are exact only when the MXCSR control bits are
 assume that foreign code preserves the MXCSR control bits and the x87 control word, which the
 psABI makes callee-saved (§3.2.1). Kraken states this in the docstring of `Kraken.X64.SysV.Call`
 (`Kraken/X64/SysV.lean`, since `9d064c654`); if Kraken models MXCSR, its control bits become a
-field of `MachineData` that `Ret` preserves. Every floating-point theorem here inherits the
-assumption (`docs/ASM.md`, "Floating point").
+field of `MachineData` that `Ret` preserves. Every theorem about an environment-sensitive SSE
+operation (arithmetic, conversions, comparisons) inherits the assumption; the bitwise operations
+(`fabs`, `fneg`) and constant-pool loads don't depend on MXCSR (`docs/ASM.md`, "Floating point").
 
 ## Kraken gaps found by the feasibility proofs
 
@@ -89,7 +90,7 @@ Candidates for further fork changes (see `X86Asm/Feasibility/`):
 ## Kraken gaps found by the AArch64 feasibility proofs (milestone 14)
 
 Candidates for further fork changes (see `AArch64Asm/Feasibility/`), found at `00992c82d` and
-unchanged at `46dc5a28c` and the pinned `9d064c654` (the feasibility proofs build unchanged there).
+unchanged at `46dc5a28c`, `9d064c654` and the current pin `e250fa0bb` (the feasibility proofs build unchanged there).
 Every instruction, addressing mode and relocation modifier the three theorems use (`stp`/`ldp`
 pre- and post-indexed, `mov` to and from `sp`, `adrp`, `:lo12:`, `adr`, `ldrsw` with a shifted
 register offset, `br`, `ret`) is there.
@@ -114,7 +115,7 @@ A5. **No alignment in the layout model.** There is no `.balign`/`.p2align` direc
 
 ## Kraken gaps found by the encoder (milestone 3)
 
-Status at `3c7208bc7` (unchanged at the pinned `9d064c654`):
+Status at `3c7208bc7` (unchanged at `9d064c654` and at the current pin `e250fa0bb`):
 
 8. ~~Printer: `nop N` is read by GNU `as` as a memory operand.~~ Fixed for 1–9 bytes (the SDM's
    forms); 10 and 11 bytes (GNU `as`'s padding `nop`s) still print as `nop N`, and the oracle
