@@ -7,7 +7,9 @@ x86-64 (System V ABI, ELF). It is a thin layer over
 [Kraken](https://github.com/AeneasVerif/kraken): verified building blocks, an
 instruction encoder checked against a decoder and GNU `as`, a verified peephole
 pass, and GAS/ELF output. See [`PLAN.md`](PLAN.md) for the design,
-[`docs/ASM.md`](docs/ASM.md) for the program types a backend targets, and
+[`docs/ASM.md`](docs/ASM.md) for the program types a backend targets (with the x86-64
+part in [`docs/ASM-x86_64.md`](docs/ASM-x86_64.md) and the AArch64 stub in
+[`docs/ASM-aarch64.md`](docs/ASM-aarch64.md)), and
 [`STATUS.md`](STATUS.md) for progress.
 
 ## Building
@@ -32,11 +34,17 @@ tests/frames/run.sh [COUNT] [SEED...]       # frames, CFI and unwinding against 
 tests/blocks/run.sh [quick|full] [SEED...]  # Block.copy/Block.set against memcpy/memset
 tests/builtins/run.sh [COUNT] [ITERS] [SEED...]  # builtins and Select against GCC
 tests/jump-harness.sh [quick|long] [SEED]   # jump tables and the constant pool against GCC
+tests/aarch64/toolchain.sh                  # the AArch64 toolchain (arm64, or cross with LXA_EXEC)
 ```
+
+On a machine that is not x86-64, `tests/cli-smoke.sh --no-native` and `tests/json/run.py
+--no-native` (or `--no-exec`, with x86-64 binutils on PATH) leave out what needs x86-64 tools;
+[`docs/AARCH64-TOOLCHAIN.md`](docs/AARCH64-TOOLCHAIN.md) describes the AArch64 steps of CI and
+`scripts/setup-aarch64-cross.sh`, which installs cross tools and QEMU for running them on x86-64.
 
 The calling convention (the shared classifier `Call.classify` and varargs) is described in
 [`docs/CALLS.md`](docs/CALLS.md), frames in [`docs/FRAMES.md`](docs/FRAMES.md), and the
-building blocks in [`docs/ASM.md`](docs/ASM.md).
+building blocks in [`docs/ASM-x86_64.md`](docs/ASM-x86_64.md).
 
 As a Lake dependency:
 
@@ -47,7 +55,8 @@ git = "https://github.com/kim-em/lean-verified-asm.git"
 rev = "..."
 ```
 
-and `import X86Asm` (or individual modules, `X86Asm.Interface` and so on).
+and `import X86Asm` (or individual modules, `X86Asm.Interface` and so on; the public entry
+modules, and the names milestone 13 changed, are in `STATUS.md`, "Notes for consumers").
 
 ## Running
 

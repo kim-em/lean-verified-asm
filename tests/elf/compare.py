@@ -18,7 +18,7 @@ failure, so a wrong harness path cannot pass. Section names are exact, spaces an
 included (read by index from the section header string table, not from `readelf`'s display;
 relocation sections are found by their file offset).
 
-The normalised object (see `docs/ASM.md`, "Direct ELF output"):
+The normalised object (see `docs/ASM-x86_64.md`, "Direct ELF output"):
 
 * every section but the symbol, string and relocation tables, the note `.note.gnu.property` and
   the debug sections: name, type, flags, entry size, alignment, size, contents (`objdump -s`)

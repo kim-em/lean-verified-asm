@@ -11,7 +11,7 @@ import Kraken.X64.Parser
 # Builtins: the code
 
 The instruction sequences of the integer builtins and `trap`. Their contracts are in
-`X86Asm.Builtin.Spec` (`bswapVerified`, `clzVerified`, …) and `docs/ASM.md`
+`X86Asm.Builtin.Spec` (`bswapVerified`, `clzVerified`, …) and `docs/ASM-x86_64.md`
 ("Builtins").
 
 * `bswap w r`: byte swap of the low `w` bits of `r` in place. 16 bits: `rolw $8, %r16` (Kraken

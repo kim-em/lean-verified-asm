@@ -418,10 +418,10 @@ def Cet.landingPads (cet : Cet) (cases : List Kraken.Label) : List Kraken.Label 
   | .endbr => cases
   | _ => []
 
-/-- **`Jump.table`**: an indexed jump through a table of labels (see `docs/ASM.md`). The ghost
-is the rest of memory. The precondition includes the encodability of the dispatch's references
-at its actual addresses (`CodeFits`, unused by the proof). Under `Cet.endbr` the cases are
-landing pads (`Program.checkLandingPads`). -/
+/-- **`Jump.table`**: an indexed jump through a table of labels (see `docs/ASM-x86_64.md`). The
+ghost is the rest of memory. The precondition includes the encodability of the dispatch's
+references at its actual addresses (`CodeFits`, unused by the proof). Under `Cet.endbr` the
+cases are landing pads (`Program.checkLandingPads`). -/
 def table (form : Form) (cet : Cet) (jt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) :
     Linked (Mem 64 → Prop) where
   prog := code form jt r cet

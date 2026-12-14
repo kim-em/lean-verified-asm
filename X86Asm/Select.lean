@@ -11,7 +11,7 @@ public import X86Asm.Feasibility.ConstPool
 # Select: the code
 
 A conditional move on the current flags. The contracts are in `X86Asm.Select.Spec` and
-`docs/ASM.md` ("Select").
+`docs/ASM-x86_64.md` ("Select").
 
 * `gprProg cc w dst src`: `cmov<cc> %src, %dst` at width `w` (16, 32 or 64 bits; there is no
   8-bit `cmov`: select bytes with the 32-bit form).

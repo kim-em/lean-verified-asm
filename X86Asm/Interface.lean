@@ -54,7 +54,7 @@ proof that `checkErrors` found nothing); `print` writes it as GNU `as` source. D
 
 `print` declares IBT in the `.note.gnu.property` note under `Target.cet`, and SHSTK as well
 exactly when the shadow-stack check `Hardening.shstkCompatible` finds every function
-compatible (`docs/ASM.md`, "Hardening"). These two `PrintOptions` fields (`cet`, `shstk`) are
+compatible (`docs/ASM-x86_64.md`, "Hardening"). These two `PrintOptions` fields (`cet`, `shstk`) are
 the target's: whatever `opts` says for them is ignored. The caller controls the others
 (`declsAtUse`, `docs/ASM.md`, "Printing").
 
@@ -103,7 +103,7 @@ This over-approximates: the cases of a `notrack` jump table are address-taken, s
 `endbr64` too under `Target.cet` (`Jump.Cet.endbr` provides it).
 
 `encodeObject` writes the checked program as an ELF relocatable object directly
-(`Program.encodeObject`, `X86Asm.Elf.Object`; `docs/ASM.md`, "Direct ELF output"): the
+(`Program.encodeObject`, `X86Asm.Elf.Object`; `docs/ASM-x86_64.md`, "Direct ELF output"): the
 object `as` makes from `print`'s source, with the same CET note. `emitObject` is `check`, then
 `encodeObject`.
 
@@ -130,7 +130,7 @@ structure Target where
   /-- Under `nonPic`, let direct references to extern data objects and common symbols rely on
   copy relocations, as GCC's `-no-pie` code does (`--assume-copy-relocs`; off by default).
   Whether `ld` makes the copy is a property of the whole link, which the checker cannot see:
-  the user guarantees the contract of *Copy relocations* in `docs/ASM.md`. -/
+  the user guarantees the contract of *Copy relocations* in `docs/ASM-x86_64.md`. -/
   assumeCopyRelocs : Bool := false
   /-- Require stack-protector code (`--stack-protector`): every `ret` must be guarded by a
   canary check (`Hardening.protectorIssues`). -/
@@ -425,11 +425,11 @@ arithmetic), and opaque bytes in code. -/
 def peepholeEscapes (p : Program) : Bool :=
   !(unnamedCodeAddresses p).isEmpty || Peephole.refusesAll p
 
-/-- **The peephole pass** (`--peephole`; `docs/ASM.md`, "The peephole pass"): the program with
-every code chunk optimised (`Peephole.optimiseProgram`), checked again for the same target. The program is returned
-unchanged when the whole program is refused (`peepholeEscapes`) or when the
-optimised program does not pass `check` (a rewrite can, for instance, change the shape the
-stack-protector check looks for). -/
+/-- **The peephole pass** (`--peephole`; `docs/ASM-x86_64.md`, "The peephole pass"): the program
+with every code chunk optimised (`Peephole.optimiseProgram`), checked again for the same
+target. The program is returned unchanged when the whole program is refused
+(`peepholeEscapes`) or when the optimised program does not pass `check` (a rewrite can, for
+instance, change the shape the stack-protector check looks for). -/
 def peephole (c : CheckedProgram) (cfg : Peephole.Config := {}) : CheckedProgram :=
   if peepholeEscapes c.program then c else
   match check c.target (Peephole.optimiseProgram cfg c.program c.target.codeModel) with
