@@ -2,10 +2,12 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Link.Lowering
-import X86Asm.Link.CallOut
-import X86Asm.Tls
-import X86Asm.Step
+module
+
+public import X86Asm.Link.Lowering
+public import X86Asm.Link.CallOut
+public import X86Asm.Tls
+public import X86Asm.Step
 
 /-!
 # Thread-local access: the dynamic models, and `Tls.address`
@@ -54,6 +56,12 @@ checked against gcc and `objdump` by `tests/tls/bytes.sh`, and that the CPU runs
 `Tls.access` (what `Tls.address` returns when it accepts the symbol, `Tls.address_ok`) to these
 and to `tlsAddr_static_correct` (local- and initial-exec).
 -/
+
+@[expose] public section
+
+-- The `EquivBEq`/`LawfulBEq (BitVec 64)` instances in the statements (under `⋆`) as elaborated
+-- before this file was a `module` (issue #31), so that every statement is unchanged.
+attribute [local instance high] Std.LawfulBEqOrd.equivBEq Std.LawfulBEqOrd.lawfulBEq
 
 open VerifiedAsm
 namespace X86Asm.Link

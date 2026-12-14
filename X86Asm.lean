@@ -2,104 +2,106 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Cli
-import X86Asm.Driver
-import VerifiedAsm.Json.Basic
-import X86Asm.Json.X86
-import X86Asm.Json.RoundTripX86
-import X86Asm.Json.Program
-import X86Asm.Json.RoundTrip
-import X86Asm.Interface
-import X86Asm.InlineAsm
-import X86Asm.Kraken
-import X86Asm.Feasibility.Frame
-import X86Asm.Feasibility.ConstPool
-import X86Asm.Feasibility.Float
-import X86Asm.Feasibility.JumpTable
-import VerifiedAsm.Program.Basic
-import VerifiedAsm.Program.Names
-import VerifiedAsm.Program.Print
-import X86Asm.Program.X86
-import VerifiedAsm.Program.Check
-import X86Asm.Program.CodeModel
-import X86Asm.Program.LandingPads
-import X86Asm.Program.Hardening
-import X86Asm.Feature
-import X86Asm.Encode.Basic
-import X86Asm.Encode.NormInstr
-import X86Asm.Encode.Format
-import X86Asm.Encode.Encode
-import X86Asm.Encode.Lower
-import X86Asm.Encode.Resolve
-import X86Asm.Decode.Decode
-import X86Asm.Decode.Normalise
-import X86Asm.Decode.Proofs
-import X86Asm.Decode.Inverse.Resolve
-import X86Asm.Decode.Inverse.Parse
-import X86Asm.Decode.Inverse.Operand
-import X86Asm.Decode.Inverse.Frame
-import X86Asm.Decode.Inverse.Imm
-import X86Asm.Decode.Inverse.Arm
-import X86Asm.Decode.Inverse.Alu
-import X86Asm.Decode.Inverse.Mov
-import X86Asm.Decode.Inverse.Mov2
-import X86Asm.Decode.Inverse.Group
-import X86Asm.Decode.Inverse.Branch
-import X86Asm.Decode.Inverse.Sse
-import X86Asm.Decode.Inverse.Bmi2
-import X86Asm.Decode.Inverse.Fma
-import X86Asm.Decode.Inverse.Main
-import X86Asm.Check
-import X86Asm.Link.Kraken
-import X86Asm.Link.Model
-import X86Asm.Link.Range
-import X86Asm.Link.Relocs
-import X86Asm.Link.Lowering
-import VerifiedAsm.Call.Types
-import X86Asm.Call.Classify
-import X86Asm.Call.Properties
-import X86Asm.Call.Varargs
-import X86Asm.Verified
-import X86Asm.Frame.Config
-import X86Asm.Frame.Layout
-import X86Asm.Frame.Code
-import X86Asm.Frame.Spec
-import X86Asm.Frame.Body
-import X86Asm.Frame.Dynamic
-import X86Asm.Frame.Protector
-import X86Asm.Frame.CallExample
-import X86Asm.Guarded
-import X86Asm.Step
-import X86Asm.Builtin
-import X86Asm.Builtin.Spec
-import X86Asm.Builtin.Float
-import X86Asm.Builtin.Fma
-import X86Asm.Builtin.SseStep
-import X86Asm.Builtin.MinMax
-import X86Asm.Builtin.Convert
-import X86Asm.Const.Zero
-import X86Asm.Select
-import X86Asm.Select.Spec
-import X86Asm.Block.Code
-import X86Asm.Block.Spec
-import X86Asm.Linked
-import X86Asm.Jump.Table
-import X86Asm.Const.Pool
-import X86Asm.Const.LoadFloat
-import X86Asm.Link.Chain
-import X86Asm.Atomic.Code
-import X86Asm.Atomic.Spec
-import X86Asm.Atomic.Wide
-import X86Asm.Atomic.Lib
-import X86Asm.Tls
-import X86Asm.Link.Tls
-import X86Asm.Link.CallOut
-import X86Asm.Link.LibAtomic
-import X86Asm.Peephole.Basic
-import X86Asm.Peephole.Plan
-import X86Asm.Peephole.Rules
-import X86Asm.Peephole.Check
-import X86Asm.Peephole.Planner
-import X86Asm.Peephole.Refines
-import X86Asm.Peephole.Simulation
-import X86Asm.Peephole.Pass
+module
+
+public import X86Asm.Cli
+public import X86Asm.Driver
+public import VerifiedAsm.Json.Basic
+public import X86Asm.Json.X86
+public import X86Asm.Json.RoundTripX86
+public import X86Asm.Json.Program
+public import X86Asm.Json.RoundTrip
+public import X86Asm.Interface
+public import X86Asm.InlineAsm
+public import X86Asm.Kraken
+public import X86Asm.Feasibility.Frame
+public import X86Asm.Feasibility.ConstPool
+public import X86Asm.Feasibility.Float
+public import X86Asm.Feasibility.JumpTable
+public import VerifiedAsm.Program.Basic
+public import VerifiedAsm.Program.Names
+public import VerifiedAsm.Program.Print
+public import X86Asm.Program.X86
+public import VerifiedAsm.Program.Check
+public import X86Asm.Program.CodeModel
+public import X86Asm.Program.LandingPads
+public import X86Asm.Program.Hardening
+public import X86Asm.Feature
+public import X86Asm.Encode.Basic
+public import X86Asm.Encode.NormInstr
+public import X86Asm.Encode.Format
+public import X86Asm.Encode.Encode
+public import X86Asm.Encode.Lower
+public import X86Asm.Encode.Resolve
+public import X86Asm.Decode.Decode
+public import X86Asm.Decode.Normalise
+public import X86Asm.Decode.Proofs
+public import X86Asm.Decode.Inverse.Resolve
+public import X86Asm.Decode.Inverse.Parse
+public import X86Asm.Decode.Inverse.Operand
+public import X86Asm.Decode.Inverse.Frame
+public import X86Asm.Decode.Inverse.Imm
+public import X86Asm.Decode.Inverse.Arm
+public import X86Asm.Decode.Inverse.Alu
+public import X86Asm.Decode.Inverse.Mov
+public import X86Asm.Decode.Inverse.Mov2
+public import X86Asm.Decode.Inverse.Group
+public import X86Asm.Decode.Inverse.Branch
+public import X86Asm.Decode.Inverse.Sse
+public import X86Asm.Decode.Inverse.Bmi2
+public import X86Asm.Decode.Inverse.Fma
+public import X86Asm.Decode.Inverse.Main
+public import X86Asm.Check
+public import X86Asm.Link.Kraken
+public import X86Asm.Link.Model
+public import X86Asm.Link.Range
+public import X86Asm.Link.Relocs
+public import X86Asm.Link.Lowering
+public import VerifiedAsm.Call.Types
+public import X86Asm.Call.Classify
+public import X86Asm.Call.Properties
+public import X86Asm.Call.Varargs
+public import X86Asm.Verified
+public import X86Asm.Frame.Config
+public import X86Asm.Frame.Layout
+public import X86Asm.Frame.Code
+public import X86Asm.Frame.Spec
+public import X86Asm.Frame.Body
+public import X86Asm.Frame.Dynamic
+public import X86Asm.Frame.Protector
+public import X86Asm.Frame.CallExample
+public import X86Asm.Guarded
+public import X86Asm.Step
+public import X86Asm.Builtin
+public import X86Asm.Builtin.Spec
+public import X86Asm.Builtin.Float
+public import X86Asm.Builtin.Fma
+public import X86Asm.Builtin.SseStep
+public import X86Asm.Builtin.MinMax
+public import X86Asm.Builtin.Convert
+public import X86Asm.Const.Zero
+public import X86Asm.Select
+public import X86Asm.Select.Spec
+public import X86Asm.Block.Code
+public import X86Asm.Block.Spec
+public import X86Asm.Linked
+public import X86Asm.Jump.Table
+public import X86Asm.Const.Pool
+public import X86Asm.Const.LoadFloat
+public import X86Asm.Link.Chain
+public import X86Asm.Atomic.Code
+public import X86Asm.Atomic.Spec
+public import X86Asm.Atomic.Wide
+public import X86Asm.Atomic.Lib
+public import X86Asm.Tls
+public import X86Asm.Link.Tls
+public import X86Asm.Link.CallOut
+public import X86Asm.Link.LibAtomic
+public import X86Asm.Peephole.Basic
+public import X86Asm.Peephole.Plan
+public import X86Asm.Peephole.Rules
+public import X86Asm.Peephole.Check
+public import X86Asm.Peephole.Planner
+public import X86Asm.Peephole.Refines
+public import X86Asm.Peephole.Simulation
+public import X86Asm.Peephole.Pass

@@ -2,8 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Decode
-import X86Asm.Encode.Resolve
+module
+
+public import X86Asm.Decode.Decode
+public import X86Asm.Encode.Resolve
 
 /-!
 # Normalisation
@@ -21,6 +23,8 @@ The encoder/decoder agreement is then
 proved for every instruction and every family as `encode_resolve_decode`
 (`X86Asm.Decode.Inverse.Main`).
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

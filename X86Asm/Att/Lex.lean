@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Program.X86
+module
+
+public import X86Asm.Program.X86
 
 /-!
 # The AT&T lexer
@@ -25,6 +27,8 @@ Naming" and "Memory References"), for `X86Asm.Att.parseInstr`. It is total and p
   is refused (`/` is division to `as` on x86-64 GNU/Linux, and none of the other operators is
   in the printer's language).
 -/
+
+@[expose] public section
 
 namespace X86Asm.Att
 

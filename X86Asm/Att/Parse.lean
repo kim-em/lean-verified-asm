@@ -2,8 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Att.Lex
-import Std.Data.HashMap
+module
+
+public import X86Asm.Att.Lex
+public import Std.Data.HashMap
 
 /-!
 # The AT&T parser
@@ -60,6 +62,8 @@ Literals are signed 64-bit: `0` to `2^63 - 1`, and with a unary `-` down to `-2^
 also takes the unsigned bit patterns up to `2^64 - 1` (`$0xffffffffffffffff` for `$-1`); they
 are refused (`unsupportedNumber`).
 -/
+
+@[expose] public section
 
 namespace X86Asm.Att
 

@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Operand
+module
+
+public import X86Asm.Decode.Inverse.Operand
 
 /-!
 # The inverse theorem: instruction frames
@@ -16,6 +18,8 @@ The parts every family shares:
   opcode;
 * `done_fill`: the decoder's final checks pass, and give `n` back.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

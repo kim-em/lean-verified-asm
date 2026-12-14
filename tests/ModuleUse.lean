@@ -9,10 +9,39 @@ public import X86Asm.Feasibility.JumpTable
 public import X86Asm.Feasibility.ConstPool
 public import X86Asm.Select.Spec
 public import X86Asm.Json.RoundTrip
+-- Every public entry module (STATUS.md, "Public entry modules"), imported from a `module`.
+public import VerifiedAsm
+public import VerifiedAsm.Program.Print
+public import VerifiedAsm.Program.Check
+public import VerifiedAsm.Program.CodeModel
+public import VerifiedAsm.Json.Program
+public import VerifiedAsm.Elf.Object
+public import VerifiedAsm.Call.Types
+public import X86Asm
+public import X86Asm.Interface
+public import X86Asm.Program.X86
+public import X86Asm.Check
+public import X86Asm.Encode.Basic
+public import X86Asm.Encode.NormInstr
+public import X86Asm.Encode.Format
+public import X86Asm.Encode.Encode
+public import X86Asm.Encode.Lower
+public import X86Asm.Encode.Resolve
+public import X86Asm.Decode.Decode
+public import X86Asm.Decode.Normalise
+public import X86Asm.Link.Model
+public import X86Asm.Link.Range
+public import X86Asm.Link.Relocs
+public import X86Asm.Link.Lowering
+public import X86Asm.Elf.Object
+public import X86Asm.Json.Program
+public import X86Asm.Call.Classify
+public import AArch64Asm
 import Kraken.X64.Parser
 meta import Kraken.X64.PrintATT
 meta import X86Asm.Feasibility.JumpTable
 meta import X86Asm.Feasibility.ConstPool
+meta import X86Asm.Interface
 
 /-!
 # Using the feasibility contracts from a downstream `module`
@@ -67,3 +96,40 @@ example (p : X86Asm.Program) :
   X86Asm.JsonFmt.fromJson_toJson p
 
 example : X86Asm.JsonFmt.X64.decReg .W32 (.str "r9d") = .ok (.low .r9 .W32) := rfl
+
+-- The entry modules' definitions unfold downstream: the encoder's byte order, the encoder and
+-- the instruction checker on `ret`, and the interface's constants.
+example : X86Asm.Encode.leBytes 2 0x1234 = [0x34, 0x12] := by decide
+example : (X86Asm.Encode.encode (Instr.regular .W64 .W64 .ret false) matches .ok _) = true := by
+  decide
+example : (X86Asm.checkInstr [] (Instr.regular .W64 .W64 .ret false) matches .ok _) = true := by
+  decide
+example : X86Asm.Interface.maxInstrLength = 15 := rfl
+
+-- The interface runs from a downstream module: check and print a one-instruction program.
+def retProgram : X86Asm.Program :=
+  { sections := [⟨.text, [.kraken (.instr (Instr.regular .W64 .W64 .ret false))]⟩],
+    symbols := [] }
+
+#guard match X86Asm.emit {} retProgram with
+  | .ok s => (s.splitOn "ret").length == 2
+  | .error _ => false
+
+-- `check` and `emit` reduce downstream: the checked program is `.ok`, and so is its text.
+example : (X86Asm.check {} retProgram matches .ok _) = true := by decide
+example : (X86Asm.emit {} retProgram matches .ok _) = true := by decide
+example : (X86Asm.emit {} { sections := [], symbols := [] } matches .ok _) = true := by decide
+
+-- The inline-asm command line unfolds (where it doesn't reach core's `String.startsWith`,
+-- whose body Lean's module system doesn't expose at this toolchain).
+example : X86Asm.Cli.parseInline [] = .error "inline-asm: no template" := rfl
+example : (X86Asm.Cli.goInline [] (some "nop") { template := "" }).map (·.template) = .ok "nop" :=
+  rfl
+
+-- Derived `DecidableEq` decides downstream, on Kraken's instructions and on the encoder's types.
+example : Instr.regular .W64 .W64 .ret false ≠ Instr.regular .W64 .W64 .endbr64 false := by decide
+example : (Instr.regular .W64 .W64 .ret false == Instr.regular .W64 .W64 .ret false) = true := by
+  decide
+example : X86Asm.Feature.adx ≠ X86Asm.Feature.bmi2 := by decide
+example : ({ bytes := [0xc3] } : X86Asm.Encode.Fragment) ≠ { bytes := [0x90] } := by decide
+example : X86Asm.Encode.encode (Instr.regular .W64 .W64 .ret false) = .ok { bytes := [0xc3] } := rfl

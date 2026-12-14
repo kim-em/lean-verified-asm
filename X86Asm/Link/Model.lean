@@ -2,9 +2,11 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Encode.Resolve
-import X86Asm.Program.CodeModel
-import X86Asm.Link.Kraken
+module
+
+public import X86Asm.Encode.Resolve
+public import X86Asm.Program.CodeModel
+public import X86Asm.Link.Kraken
 
 /-!
 # The link model
@@ -71,6 +73,8 @@ consequences of the model. That a name the executable refers to with a direct re
 theorem (`Program.relocs_ok`); that every reference binds to that definition (the loader's
 side, for modules using ordinary symbol lookup) is `Wf.sel_inUnit` with `Wf.lookup`.
 -/
+
+@[expose] public section
 
 open VerifiedAsm
 namespace X86Asm.Link

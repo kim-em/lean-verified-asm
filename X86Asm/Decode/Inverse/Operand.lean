@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Parse
+module
+
+public import X86Asm.Decode.Inverse.Parse
 
 /-!
 # The inverse theorem: fields and r/m operands
@@ -13,6 +15,8 @@ import X86Asm.Decode.Inverse.Parse
   whatever its base, index, scale and displacement;
 * `rmGpr_reg`, `rmGpr_mem`, `rmXmm_xmm`, ...: the r/m operand as a register or memory.
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 

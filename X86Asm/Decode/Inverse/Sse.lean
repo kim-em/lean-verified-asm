@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import X86Asm.Decode.Inverse.Alu
+module
+
+public import X86Asm.Decode.Inverse.Alu
 
 /-!
 # The inverse theorem: SSE forms
@@ -12,6 +14,8 @@ The legacy SSE moves, the packed and scalar operations (`SseOp`, with their `66`
 scalars (`cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, `REX.W` for 64 bits). Their decoding
 goes through `decode0F` and the mandatory prefix (`Ctx.mand`).
 -/
+
+@[expose] public section
 
 namespace X86Asm.Decode
 
