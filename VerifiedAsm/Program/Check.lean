@@ -42,11 +42,14 @@ code-model rules are separate checks (milestones 3 and 4).
   `.cfi_restore_state` follows a matching `.cfi_remember_state` of the same procedure; CFI
   register numbers are below `2 ^ 16` and offsets in `[-2 ^ 31, 2 ^ 31)`; `.cfi_offset` offsets
   and negative `.cfi_def_cfa`/`.cfi_def_cfa_offset` offsets are multiples of
-  `Arch.cfiOffsetAlign` (`as` factors them and rounds). A relative directive
+  `Arch.cfiOffsetAlign` (`as` rejects an unaligned register save offset, and factors an
+  unaligned negative CFA offset and rounds it silently). A relative directive
   (`.cfi_adjust_cfa_offset`, `.cfi_rel_offset`) is also checked as the absolute one `as` writes
   for it (`Cfi.resolve`, with the CFA offset tracked from `Arch.cfiInitialCfaOffset` at each
   `.cfi_startproc` through `def_cfa`, `def_cfa_offset`, adjustments and remember/restore): the
-  resulting offset is in range, and aligned as above. A comment's text is one line of printable
+  resulting offset is in range, and aligned as above: the register save offset of
+  `.cfi_rel_offset` always (`as` rejects it otherwise, as for `.cfi_offset`), the CFA offset of
+  `.cfi_adjust_cfa_offset` when negative (`as` would round it). A comment's text is one line of printable
   characters (`commentOk`); comments may appear in any section.
 * **Instructions.** The architecture's printer renders them faithfully (`Arch.instrIssues` is
   empty); the names they refer to are plain (`Names.isPlain`), since Kraken's printer does not

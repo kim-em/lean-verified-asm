@@ -74,7 +74,8 @@
     addresses, the hardening scan's `recent`/guard/compare state and failure labels, regions
     and fall-through, layout, CFI and `.eh_frame`. `tests/comment-probe.sh` (CI quick, nightly
     wide; `tests/CommentProbe.lean`) inserts a comment before every item and at the end of
-    every section entry of the JSON corpus and every generator's programs and checks the same
+    every section entry of the JSON corpus and the programs of every golden-corpus generator
+    (not the calls harness) and checks the same
     errors (positions mapped back) for the 12 targets of each code model × `--cet` ×
     `--stack-protector`, the same source apart from comment lines, the same direct objects
     plain and after `peephole`, and the same `as` objects. A theorem for the whole checker is

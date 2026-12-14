@@ -102,9 +102,11 @@ def standardNames : List String :=
 end SectionName
 
 /-- `.cfi_*` directives. Generated from frame descriptions (milestone 5). Offsets are from the
-CFA except where stated; the two relative forms are measured from the current CFA register
-instead, and the assembler turns them into `defCfaOffset` and `offset` by tracking the current
-CFA offset (`VerifiedAsm.Cfi`). -/
+CFA except where stated. The two relative forms depend on the current CFA offset, which the
+assembler tracks and uses to turn them into `defCfaOffset` and `offset` (`VerifiedAsm.Cfi`):
+`adjustCfaOffset` adds a delta to the current CFA offset, whatever register defines the CFA
+(with CFA `%rsp + 16`, `adjustCfaOffset 8` makes it `%rsp + 24`); `relOffset` gives a save
+location relative to the current CFA register rather than to the CFA. -/
 inductive CfiDirective where
   | startproc | endproc
   | defCfa (reg : Nat) (offset : Int)

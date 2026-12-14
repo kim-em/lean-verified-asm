@@ -187,9 +187,15 @@ checks treat it as absent (it may come between an alignment and the label it ali
 `@nobits` and mergeable sections, between a label and its landing pad, between the items of a
 dynamic TLS sequence or the entries of a jump table, …), and the peephole pass optimises the
 program as if it were not there (a comment inside a rewritten window is put before the
-replacement). So a program with comments inserted anywhere is accepted exactly when the program
-without them is, with the same errors, and gives the same bytes, plain and with `--peephole`
-(`tests/comment-probe.sh`, on the JSON corpus and every harness generator). Its text must be one line of printable characters (`commentOk`: no ASCII
+replacement). So a program with valid comments (`commentOk`) inserted anywhere is accepted
+exactly when the program without them is, with the same errors, and gives the same direct
+object (`--emit=obj`), plain and with `--peephole`; its source assembled by `as --64` (the
+invocation the harnesses use) gives the same object too. Other `as` options can see comments:
+with `-g` and no `.loc`, `as` records a line row per source line, so a comment line moves the
+rows after it; with `--multibyte-handling=warn` (and `--fatal-warnings`), a comment with a
+non-ASCII character such as `café` is a warning (an error). Tested by `tests/comment-probe.sh`,
+on the JSON corpus and every generator of the golden corpus (`scripts/golden.sh`; not the calls
+harness). Its text must be one line of printable characters (`commentOk`: no ASCII
 control character, which excludes line feed, carriage return, tab and NUL, nor `0x7f`; any
 other Unicode is allowed), else `badComment`: the comment runs to the end of the line, so
 nothing in it is read as assembly (`Print.item_comment`: the item prints as one line without
@@ -391,12 +397,15 @@ satisfies:
   (`cfiRestoreWithoutRemember`). CFI register numbers are below `2^16` (`badCfiRegister`) and
   offsets in `[-2^31, 2^31)`; `.cfi_offset` offsets, and negative `.cfi_def_cfa` and
   `.cfi_def_cfa_offset` offsets, are multiples of `Arch.cfiOffsetAlign` (8 on x86-64;
-  `badCfiOffset`; `as` factors them by the data alignment and rounds silently). A relative
-  directive's operands are in that range, and the absolute directive it resolves to (see
-  *Items*, CFI) passes the same checks: the CFA offset `.cfi_adjust_cfa_offset` makes is in
-  range and, if negative, aligned; the offset `.cfi_rel_offset` makes is in range and aligned
-  (`badCfiOffset` with the resolved offset; `as` rejects an unaligned one with "register save
-  offset not a multiple of 8"). Comments are allowed in every section, with one line of
+  `badCfiOffset`). The two cases differ in `as`: an unaligned register save offset is an
+  error ("register save offset not a multiple of 8"), while an unaligned negative CFA offset
+  is factored by the data alignment and rounded silently. A relative directive's operands are
+  in that range, and the absolute directive it resolves to (see *Items*, CFI) passes the same
+  checks (`badCfiOffset` with the resolved offset): the register save offset
+  `.cfi_rel_offset` makes is in range and aligned (`as` 2.41 and 2.46 reject `.cfi_rel_offset
+  3, -5` at CFA offset 8 as they reject `.cfi_offset 3, -13`), and the CFA offset
+  `.cfi_adjust_cfa_offset` makes is in range and, if negative, aligned (`as` would round it,
+  as for `.cfi_def_cfa_offset`). Comments are allowed in every section, with one line of
   printable text (`badComment`).
 * **Instructions.** `Arch.instrIssues` is empty (`form issue`; see *x86-64 instruction and data
   forms*); in a label difference `a - b` in an operand (`Arch.instrDiffs`) both labels are

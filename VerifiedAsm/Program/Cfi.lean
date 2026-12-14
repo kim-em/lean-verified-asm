@@ -66,14 +66,54 @@ def resolveFrom : State → List CfiDirective → List CfiDirective
   | _, [] => []
   | s, d :: ds => resolve s.cfa d :: resolveFrom (step s d) ds
 
-/-- A procedure's directives resolved, starting from the CFA offset `init`. -/
-def resolveAll (init : Int) (ds : List CfiDirective) : List CfiDirective :=
-  resolveFrom { cfa := init } ds
-
 /-- `resolveFrom` over directives paired with their positions (the object writer's offsets). -/
 def resolveOpsFrom {α : Type} : State → List (α × CfiDirective) → List (α × CfiDirective)
   | _, [] => []
   | s, (a, d) :: ds => (a, resolve s.cfa d) :: resolveOpsFrom (step s d) ds
+
+/-! A procedure may have any number of directives, so the compiled code walks them in a loop,
+with an accumulator, rather than one native stack frame per directive. Each `@[csimp]` theorem
+proves the loop equal to the definition, and the compiler uses the loop in every definition
+compiled after it (so the theorems come right after the definitions they replace). -/
+
+/-- `resolveFrom` with the resolved directives so far in `acc`. -/
+def resolveFromTR (s : State) (ds : List CfiDirective) : List CfiDirective := go s ds #[]
+where
+  go : State → List CfiDirective → Array CfiDirective → List CfiDirective
+    | _, [], acc => acc.toList
+    | s, d :: ds, acc => go (step s d) ds (acc.push (resolve s.cfa d))
+
+theorem resolveFromTR.go_eq (s : State) (ds : List CfiDirective) (acc : Array CfiDirective) :
+    resolveFromTR.go s ds acc = acc.toList ++ resolveFrom s ds := by
+  induction ds generalizing s acc with
+  | nil => simp [go, resolveFrom]
+  | cons d ds ih => simp [go, resolveFrom, ih]
+
+@[csimp] theorem resolveFrom_eq_resolveFromTR : @resolveFrom = @resolveFromTR := by
+  funext s ds; simp [resolveFromTR, resolveFromTR.go_eq]
+
+/-- `resolveOpsFrom` with the resolved directives so far in `acc`. -/
+def resolveOpsFromTR {α : Type} (s : State) (ops : List (α × CfiDirective)) :
+    List (α × CfiDirective) := go s ops #[]
+where
+  go : State → List (α × CfiDirective) → Array (α × CfiDirective) → List (α × CfiDirective)
+    | _, [], acc => acc.toList
+    | s, (a, d) :: ds, acc => go (step s d) ds (acc.push (a, resolve s.cfa d))
+
+theorem resolveOpsFromTR.go_eq {α : Type} (s : State) (ops : List (α × CfiDirective))
+    (acc : Array (α × CfiDirective)) :
+    resolveOpsFromTR.go s ops acc = acc.toList ++ resolveOpsFrom s ops := by
+  induction ops generalizing s acc with
+  | nil => simp [go, resolveOpsFrom]
+  | cons o ops ih => obtain ⟨a, d⟩ := o; simp [go, resolveOpsFrom, ih]
+
+@[csimp] theorem resolveOpsFrom_eq_resolveOpsFromTR :
+    @resolveOpsFrom = @resolveOpsFromTR := by
+  funext α s ops; simp [resolveOpsFromTR, resolveOpsFromTR.go_eq]
+
+/-- A procedure's directives resolved, starting from the CFA offset `init`. -/
+def resolveAll (init : Int) (ds : List CfiDirective) : List CfiDirective :=
+  resolveFrom { cfa := init } ds
 
 /-- A procedure's directives with their positions, resolved from the CFA offset `init`. -/
 def resolveOps {α : Type} (init : Int) (ops : List (α × CfiDirective)) : List (α × CfiDirective) :=
@@ -92,6 +132,22 @@ def relative (cfa : Int) : CfiDirective → CfiDirective
 def relativeFrom : State → List CfiDirective → List CfiDirective
   | _, [] => []
   | s, d :: ds => relative s.cfa d :: relativeFrom (step s d) ds
+
+/-- `relativeFrom` with the directives so far in `acc`. -/
+def relativeFromTR (s : State) (ds : List CfiDirective) : List CfiDirective := go s ds #[]
+where
+  go : State → List CfiDirective → Array CfiDirective → List CfiDirective
+    | _, [], acc => acc.toList
+    | s, d :: ds, acc => go (step s d) ds (acc.push (relative s.cfa d))
+
+theorem relativeFromTR.go_eq (s : State) (ds : List CfiDirective) (acc : Array CfiDirective) :
+    relativeFromTR.go s ds acc = acc.toList ++ relativeFrom s ds := by
+  induction ds generalizing s acc with
+  | nil => simp [go, relativeFrom]
+  | cons d ds ih => simp [go, relativeFrom, ih]
+
+@[csimp] theorem relativeFrom_eq_relativeFromTR : @relativeFrom = @relativeFromTR := by
+  funext s ds; simp [relativeFromTR, relativeFromTR.go_eq]
 
 /-! ## Properties -/
 

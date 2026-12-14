@@ -3,14 +3,15 @@
 # Released under the Apache License 2.0; see LICENSE.
 #
 # Comments change nothing (tests/CommentProbe.lean): every program of the JSON corpus and of the
-# harness generators, with a comment inserted before every item and at the end of every section
+# golden corpus's generators (scripts/golden.sh's list, which leaves out the calls harness), with a comment inserted before every item and at the end of every section
 # entry, must be
 #   * accepted exactly when the original is, with the same errors (positions mapped back), for
 #     its own target and for every code model with and without --cet and --stack-protector;
 #   * printed the same apart from the comment lines, and written by --emit=obj to the same bytes,
 #     plain and with --peephole (checked in Lean, by `comment-probe` and the generators under
 #     LXA_COMMENT_PROBE);
-#   * assembled by `as` (the one on PATH; CI's is 2.46) to the same object as the original.
+#   * assembled by `as --64` (the one on PATH; CI's is 2.46) to the same object as the original
+#     (not with `-g`, whose line rows follow the source lines).
 #   tests/comment-probe.sh [quick|wide]
 # quick (CI): the JSON fixtures and json-gen's programs, and every generator at small counts.
 # wide (nightly): the generators at the golden corpus's counts (scripts/golden.sh), plain and
