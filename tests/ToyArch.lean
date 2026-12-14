@@ -124,8 +124,10 @@ theorem good_decodeJson_encodeJson : Program.decodeJson toy good.encodeJson = .o
   \"type\":\"notype\",\"visibility\":\"default\"}],\"version\":1}"
 -- The text round trip, and the decoder's errors: another architecture's program, and an
 -- instruction the toy's codec does not read.
+-- (Programs have no `BEq`: the decoded program is compared by its JSON, which records every
+-- field, as `JsonTests.roundTrips` does.)
 #guard ((good.encodeJsonString.toOption.bind (Program.decodeJsonString toy · |>.toOption)).map
-  (·.print)) == some good.print
+  (·.encodeJson.compress)) == some good.encodeJson.compress
 #guard (Program.decodeJsonString toy
   "{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"x86_64\"}" |>.map (·.print))
   matches .error "arch: unsupported architecture \"x86_64\""

@@ -34,9 +34,14 @@ another architecture's codec.
   decoder also accepts the shorthands listed in `docs/ASM.md` (optional fields with defaults,
   and data items `int`, `float32`, `float64`, `string` and `cstring`, which are the `Item`
   constructors of the same names).
-* **Strictness.** Unknown fields are errors (a misspelt optional field would otherwise be
-  silently ignored); errors name the path of the offending value, as in
+* **Strictness.** In the objects this module decodes (the program, its sections, items,
+  symbols, definitions, flags and CFI directives), unknown fields are errors (a misspelt
+  optional field would otherwise be silently ignored); errors name the path of the offending
+  value, as in
   `sections[0].items[3].instr: mov: dst: "rax" is not a 32-bit general-purpose register`.
+  An instruction or a data word's constant is passed whole to the codec (`Codec.decInstr`,
+  `Codec.decConst`), and checking its fields is the codec's job: a codec may accept fields it
+  does not know and still be lawful. The x86-64 codec refuses them.
 
 Decoding checks only what the types need. Symbol resolution, operand legality and everything
 else are the checker's job, and decoding does not run it: `Program.decodeJson` and
@@ -59,9 +64,13 @@ the program format is the same for every architecture (this module). The decoder
 `LawfulCodec` (decoding what it encodes, as `Json` values) is what the round trip needs. Reading
 back the *text* of `Program.encodeJsonString` asks more: Lean's printer and parser normalise
 what they carry (a number `.num ⟨10, 1⟩` prints as `1` and is read back as `.num ⟨1, 0⟩`), so
-the decoders must also accept the parsed form of everything the encoders write. Encoding
-strings, booleans, objects, arrays and integers (`JsonFmt.int`, `nat`) as the x86-64 and toy
-codecs do meets this; this requirement is separate from the nesting limit (`maxNesting`). -/
+the decoders must also accept the parsed form of everything the encoders write. That takes
+both canonical values and decoders that do not depend on how a value is represented: numbers
+written as integers (`JsonFmt.int`, `nat`), strings, booleans and arrays come back as they were
+written, but an object comes back with the same keys and values in a rebuilt map (Lean prints
+keys sorted, and the parser builds a new `TreeMap.Raw`), so an object decoder must read fields by
+key (`JsonFmt.lookup?`, `field`, `checkKeys`, as the x86-64 and toy codecs do) and never depend
+on the map's shape. This requirement is separate from the nesting limit (`maxNesting`). -/
 class Codec (A : Arch) where
   /-- The value of the top-level `"arch"` field. -/
   arch : String
@@ -322,8 +331,8 @@ def _root_.VerifiedAsm.Program.decodeJson (j : Json) : Except String (Program A)
 
 end
 
-/-- The deepest nesting of arrays and objects that `Json.parse` (and so `fromJsonString`)
-reads: deeper text is refused ("nesting deeper than 10000 levels"). -/
+/-- The deepest nesting of arrays and objects that `Json.parse` (and so
+`Program.decodeJsonString`) reads: deeper text is refused ("nesting deeper than 10000 levels"). -/
 def maxNesting : Nat := 10000
 
 /-- The nesting depth of arrays and objects in JSON text: the most `[`/`{` open at once,
@@ -341,7 +350,8 @@ def textDepth (s : String) : Nat :=
 
 /-- The program as JSON text: pretty-printed, keys in sorted order, so equal programs give
 byte-identical text. A program whose JSON nests deeper than `maxNesting` (a data word with a
-very deeply nested expression) is refused, since `fromJsonString` could not read it back. -/
+very deeply nested expression) is refused, since `Program.decodeJsonString` could not read it
+back. -/
 def _root_.VerifiedAsm.Program.encodeJsonString {A : Arch} [Codec A] (p : Program A) :
     Except String String :=
   let j := p.encodeJson

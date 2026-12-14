@@ -42,6 +42,26 @@ example (s : String) : Except String X86Asm.Program := Program.fromJsonString s
 example (p : X86Asm.Program) : Program.fromJson (Program.toJson p) = .ok p :=
   JsonFmt.fromJson_toJson p
 
+-- The x86-64 functions unfold as they did before the format moved to the core: `fromJson` to
+-- `fromJsonRaw`, and the text functions to `toJson`/`fromJson`. They agree with the core's.
+example (j : Lean.Json) (p : X86Asm.Program) (h : Program.fromJsonRaw j = .ok p) :
+    Program.fromJson j = .ok p := by
+  unfold Program.fromJson
+  rw [h]
+  rfl
+example (p q : X86Asm.Program) (h : p.toJson = q.toJson) : p.toJsonString = q.toJsonString := by
+  unfold Program.toJsonString
+  rw [h]
+example (s : String) (j : Lean.Json) (hs : Lean.Json.parse s = .ok j)
+    (p : X86Asm.Program) (h : Program.fromJson j = .ok p) : Program.fromJsonString s = .ok p := by
+  unfold Program.fromJsonString
+  rw [hs]
+  exact h
+example (p : X86Asm.Program) : p.toJsonString = VerifiedAsm.Program.encodeJsonString p := rfl
+example (s : String) :
+    Program.fromJsonString s = VerifiedAsm.Program.decodeJsonString x86_64 s := rfl
+example (j : Lean.Json) : Program.fromJson j = VerifiedAsm.Program.decodeJson x86_64 j := rfl
+
 /-! ## Every instruction constructor -/
 
 def mem : AddrExpr := { base := some (.reg .rbx), idx := some ⟨.rcx, .W32⟩, disp := .int64 (-8) }

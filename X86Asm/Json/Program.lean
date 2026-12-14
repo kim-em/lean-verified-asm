@@ -51,16 +51,26 @@ def _root_.X86Asm.Program.fromJsonRaw (j : Json) : Except String Program :=
 /-- Decode a program (see `Program.toJson`), refusing unknown versions (`checkVersion`). Errors
 are `path: message`. -/
 def _root_.X86Asm.Program.fromJson (j : Json) : Except String Program :=
-  VerifiedAsm.Program.decodeJson x86_64 j
+  (Program.fromJsonRaw j).mapError renderError
+
+/-! The text functions are written over the x86-64 functions above, as the core's are over the
+core's (`VerifiedAsm.Program.encodeJsonString`, `decodeJsonString`; `tests/JsonTests.lean`
+checks they agree), so that unfolding one exposes `Program.toJson`/`Program.fromJson`. -/
 
 /-- The program as JSON text: pretty-printed, keys in sorted order, so equal programs give
-byte-identical text (`VerifiedAsm.Program.encodeJsonString`, which refuses a program nesting deeper
-than `maxNesting`). -/
+byte-identical text. A program whose JSON nests deeper than `maxNesting` (a data word with a
+very deeply nested expression) is refused, since `fromJsonString` could not read it back. -/
 def _root_.X86Asm.Program.toJsonString (p : Program) : Except String String :=
-  VerifiedAsm.Program.encodeJsonString p
+  let j := p.toJson
+  let d := textDepth j.compress
+  if d ≤ maxNesting then .ok (j.pretty ++ "\n")
+  else .error s!"the JSON nests {d} levels deep; the JSON parser reads at most {maxNesting}"
 
 /-- Parse and decode JSON text. -/
-def _root_.X86Asm.Program.fromJsonString (s : String) : Except String Program :=
-  VerifiedAsm.Program.decodeJsonString x86_64 s
+def _root_.X86Asm.Program.fromJsonString (s : String) : Except String Program := do
+  let j ← match Json.parse s with
+    | .ok j => pure j
+    | .error e => throw s!"invalid JSON: {e}"
+  Program.fromJson j
 
 end X86Asm.JsonFmt
