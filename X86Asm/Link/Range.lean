@@ -13,14 +13,18 @@ its modifier's value, and an overflow error when the result does not fit the fie
 (`RelocKind.range`). With the link model's values (`LinkModel.symValue`, the binding, and
 `modValue`: the GOT slot, the PLT entry (`LinkModel.plt`, not the callee), the TLS offsets):
 
-* `CodeModel.kindOk cm pre k`: the kinds the code model allows for a symbol that is indirect
-  (`pre`) or not: no 8- or 16-bit kinds; the 32-bit absolute kinds (`R_X86_64_32`, `_32S`) only
-  under `nonPic` and, like `R_X86_64_PC32`/`_PC64`, only for a direct symbol;
+* `CodeModel.kindOk cm pre k`: the kinds the code model allows for a symbol that is remote
+  (`pre`: indirect and not `inUnit`, `LinkModel.remote`) or not: no 8- or 16-bit
+  kinds; the 32-bit absolute kinds (`R_X86_64_32`, `_32S`) only under `nonPic` and, like
+  `R_X86_64_PC32`/`_PC64` (together the `RelocKind.direct` kinds), only for a symbol that is not
+  remote;
 * `LinkModel.SmallModel`: the small-model assumption. The addresses the code reaches directly
-  (direct names' bindings, PLT entries, GOT slots, the patched fields) lie in one window of
+  (the bindings of names that are not remote, PLT entries, GOT slots, the patched fields) lie
+  in one window of
   `2 ^ 31 - 2 a` bytes, starting at `a` under `nonPic` (the low 2 GiB), with addends `|A| ≤ a`;
-  the TLS offsets are within `2 ^ 31 - a` of zero; an indirect name's binding (another module,
-  or 0) may be anywhere in the canonical address space. In particular a small-model executable
+  the TLS offsets are within `2 ^ 31 - a` of zero; a remote name's binding (another module,
+  or 0) may be anywhere in the canonical address space. An `inUnit` name's binding (a static
+  definition, or a copy) is in the unit, so in the window. In particular a small-model executable
   may call a function of a DSO mapped far away: only its PLT entry need be near;
 * `Fixup.value_ok`: then every fixup of a `kindOk` kind resolves, without overflow, to its
   exact value.
@@ -46,16 +50,36 @@ def Ref.kind? (r : Ref) : Option RelocKind :=
 def RelocKind.sameRange (k k' : RelocKind) : Bool :=
   k == k' || (k == .gotpcrel && (k' == .gotpcrelx || k' == .rexGotpcrelx))
 
-/-- The kinds the code-model rules allow under `cm` for a symbol that is indirect (`pre`:
-preemptible or nullable) or not: no 8- or 16-bit kinds; the 32-bit absolute kinds
-(`R_X86_64_32`, `_32S`) only under `nonPic`, and like `R_X86_64_PC32`/`_PC64` only for a direct
-symbol (an indirect one's address need not be near the code, or be fixed at link time); the
-GOT, PLT and TLS kinds and the 64-bit absolute word always. -/
+/-- The kinds the code-model rules allow under `cm` for a symbol that is remote (`pre`: indirect,
+that is preemptible or nullable, and not `inUnit`) or not: no 8- or 16-bit kinds;
+the 32-bit absolute kinds (`R_X86_64_32`, `_32S`) only under `nonPic`, and like
+`R_X86_64_PC32`/`_PC64` only for a symbol that is not remote (a remote one's address need not be
+near the code, or be fixed at link time); the GOT, PLT and TLS kinds and the 64-bit absolute
+word always. -/
 def CodeModel.kindOk (cm : CodeModel) (pre : Bool) : RelocKind → Bool
   | .abs8 | .abs16 | .pc8 | .pc16 => false
   | .abs32 | .abs32s => cm == .nonPic && !pre
   | .pc32 | .pc64 => !pre
   | _ => true
+
+/-- The kinds without modifier narrower than 64 bits, or PC-relative: those that need the
+symbol's address fixed at link time (and, but for the 64-bit PC-relative one, near the code).
+Against a symbol defined in another object of a non-PIC executable `ld` resolves them statically;
+against a shared library's data object referred to from a read-only section, by giving the
+executable a copy of the object (`R_X86_64_COPY`, psABI). -/
+def Encode.RelocKind.direct : RelocKind → Bool
+  | .abs8 | .abs16 | .pc8 | .pc16 | .abs32 | .abs32s | .pc32 | .pc64 => true
+  | _ => false
+
+/-- For a remote symbol, exactly the kinds that are not `direct` are allowed. -/
+theorem CodeModel.kindOk_true (cm : CodeModel) (k : RelocKind) :
+    CodeModel.kindOk cm true k = !k.direct := by
+  cases k <;> simp [CodeModel.kindOk, RelocKind.direct]
+
+/-- A kind that is not `direct` is allowed whatever the symbol. -/
+theorem CodeModel.kindOk_of_not_direct (cm : CodeModel) (pre : Bool) {k : RelocKind}
+    (hk : k.direct = false) : CodeModel.kindOk cm pre k = true := by
+  cases k <;> simp_all [CodeModel.kindOk, RelocKind.direct]
 
 /-! ## The small model -/
 
@@ -71,10 +95,11 @@ structure LinkModel.SmallModel (M : Link.LinkModel) (cm : CodeModel) (lo : Int) 
   canonical : -2 ^ 62 ≤ lo ∧ lo ≤ 2 ^ 62
   /-- The addend bound is small. -/
   addend : a < 2 ^ 31
-  /-- A direct name's binding (its local definition) is in the window; -/
-  bind : ∀ l x, M.pre l = false → M.bind l = some x → InWindow lo a x.toInt
-  /-- an indirect one's may be anywhere in the canonical address space (another module, or 0
-  for an undefined weak name). -/
+  /-- The binding of a name that is not remote (its local definition, or for an `inUnit` name
+  the unit's definition or copy) is in the window; -/
+  bind : ∀ l x, M.remote l = false → M.bind l = some x → InWindow lo a x.toInt
+  /-- a remote one's may be anywhere in the canonical address space (another module, or 0 for
+  an undefined weak name). -/
   bindAny : ∀ l x, M.bind l = some x → x.toInt.natAbs ≤ 2 ^ 62
   /-- The PLT entries (or local call targets) are in the window. -/
   plt : ∀ l x, M.plt l = some x → InWindow lo a x.toInt
@@ -112,7 +137,7 @@ theorem Fixup.value_eq {L : Kraken.Label → Option Int} {pc : Int} {f : Fixup}
 end Encode
 
 theorem symValue_window {M : Link.LinkModel} {cm : CodeModel} {lo : Int} {a : Nat}
-    (hsm : LinkModel.SmallModel M cm lo a) {l : Kraken.Label} (hl : M.pre l = false) {S : Int}
+    (hsm : LinkModel.SmallModel M cm lo a) {l : Kraken.Label} (hl : M.remote l = false) {S : Int}
     (h : M.symValue l = some S) : InWindow lo a S := by
   simp only [Link.LinkModel.symValue, Option.map_eq_some_iff] at h
   obtain ⟨x, hx, rfl⟩ := h; exact hsm.bind _ _ hl hx
@@ -151,7 +176,7 @@ open Encode in
 overflow: `S + A - P` (or `S + A`) is its exact value. -/
 theorem Fixup.value_ok {M : Link.LinkModel} {cm : CodeModel} {lo : Int} {a : Nat}
     (hsm : LinkModel.SmallModel M cm lo a) (f : Fixup)
-    (hk : CodeModel.kindOk cm (M.pre f.symbol) f.kind = true)
+    (hk : CodeModel.kindOk cm (M.remote f.symbol) f.kind = true)
     (pc : Int) (hP : f.kind.pcrel = true → InWindow lo a (pc + f.offset))
     (hA : f.addend.natAbs ≤ a) {S : Int} (hS : f.target M.symValue M.modValue = some S) :
     f.value M.symValue pc M.modValue =

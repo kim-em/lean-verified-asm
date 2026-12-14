@@ -1,0 +1,31 @@
+{
+  "format": "lean-x86-64-asm",
+  "version": 1,
+  "arch": "x86_64",
+  "symbols": [
+    {"name": "main", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}, "log2Align": 4}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"align": 4},
+      {"label": "main"},
+      {"instr": {"op": "mov", "size": 64, "dst": "rax", "src": {"imm": -9223372036854775808}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "r11", "src": {"imm": 9223372036854775807}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rcx", "src": {"imm": -2147483649}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rdx", "src": {"imm": 2147483648}}},
+      {"instr": {"op": "add", "size": 64, "dst": "rax", "src": "r11"}},
+      {"instr": {"op": "add", "size": 64, "dst": "rax", "src": {"imm": 1}}},
+      {"instr": {"op": "add", "size": 64, "dst": "rcx", "src": "rdx"}},
+      {"instr": {"op": "sub", "size": 64, "dst": "rcx", "src": {"imm": -1}}},
+      {"instr": {"op": "or", "size": 64, "dst": "rax", "src": "rcx"}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rdx", "src": {"imm": -9223372036854775808}}},
+      {"instr": {"op": "neg", "size": 64, "dst": "rdx"}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rcx", "src": {"imm": -9223372036854775808}}},
+      {"instr": {"op": "xor", "size": 64, "dst": "rdx", "src": "rcx"}},
+      {"instr": {"op": "or", "size": 64, "dst": "rax", "src": "rdx"}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lmain_end"}
+    ]}
+  ]
+}
