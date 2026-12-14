@@ -242,10 +242,11 @@ theorem prologue_spec (N e : Nat) (hN : N % 16 = 0) (_hN12 : N < 2 ^ 12)
     refine cast (congrFun ?_ _) hm5
     ecancel
 
-/-- The registers that carry results (`x0`, `x1`) and memory (where a result returned through
-the indirect result location `x8` is) are unchanged. -/
+/-- The registers that carry results (`x0`, `x1`), the indirect result location register `x8`
+and memory (where a result returned through `x8` is) are unchanged, so a body postcondition can
+say that the buffer at its exit `x8` holds the result. -/
 def SameResults (s s' : MachineData) : Prop :=
-  s'.regs.X0 = s.regs.X0 ∧ s'.regs.X1 = s.regs.X1 ∧ s'.dmem = s.dmem
+  s'.regs.X0 = s.regs.X0 ∧ s'.regs.X1 = s.regs.X1 ∧ s'.regs.X8 = s.regs.X8 ∧ s'.dmem = s.dmem
 
 theorem epilogue_spec (N e : Nat) (hN : N % 16 = 0) (_hN12 : N < 2 ^ 12)
     (hsz : N + 32 + e < 2 ^ 64)
@@ -334,7 +335,7 @@ theorem epilogue_spec (N e : Nat) (hN : N % 16 = 0) (_hN12 : N < 2 ^ 12)
       (⟨BitVec.ofInt 64 (Int.ofBytes (Int.toBytes 8 v.toBitVec.toInt))⟩ : UInt64) = v := by
     rw [BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
   refine .done _ ⟨?_, ⟨?_, ⟨hroundtrip _, hroundtrip _, h21, h22, h23, h24, h25, h26, h27, h28,
-    hroundtrip _⟩, ?_⟩, rfl, rfl, rfl⟩
+    hroundtrip _⟩, ?_⟩, rfl, rfl, rfl, rfl⟩
   · simp (config := { zetaDelta := true }) only [BitVec.extractLsb'_eq_self,
       show ra.toInt = ra.toBitVec.toInt from rfl, BitVec.ofInt_ofBytes_toBytes 64 8 rfl]
     exact Int64.toBitVec_inj.mp (by simp [Int64.ofInt])

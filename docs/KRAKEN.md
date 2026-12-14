@@ -229,8 +229,9 @@ The three sections below are by area. The distinct gaps, as candidates for fork 
   `bc1dada04`); `fabs`/`fneg` and the `xorps` zero are implemented. The VEX forms
   (`vxorps`/`vpxor`) are still missing, and not needed.
 - ~~**Scalar SSE arithmetic, comparisons and conversions** (B3; encoder gap 12)~~: fixed by
-  `x64-sse-scalar` (pinned `3c7208bc7`); `fmin`/`fmax` and the unsigned conversions can now be
-  built (milestone 6 follow-up).
+  `x64-sse-scalar` (pinned `3c7208bc7`); `fmin`/`fmax` and the unsigned conversions are built
+  on it (`X86Asm/Builtin/MinMax.lean`, `Convert.lean`). Kraken has no `cmpss`/`cmpsd` (so no
+  `cmpunord` mask) and no `blendv`; `fmin`/`fmax` branch on `ucomis` instead.
 - **Non-closed fragments at a symbolic position** (J2, feasibility gaps 4 and 6) and **data
   outside the program** (J4): `Linked` works around them by stepping each instruction.
 - **Resolver independence** (J6): no lemma that code without `.sym` modifiers runs the same
@@ -259,7 +260,9 @@ B2. ~~**No legacy SSE bitwise operations.**~~ Fixed by `x64-sse-bitwise` (pinned
 B3. ~~**No scalar SSE arithmetic, comparisons or conversions**~~ (`minsd`/`maxsd`, `ucomisd`/
    `comisd`, `cvtsi2sd`/`cvttsd2si`, `addsd`, …, and their `ss` forms). Fixed by
    `x64-sse-scalar` (pinned `3c7208bc7`), with lean-x86-float semantics; the encoder covers
-   them (milestone 3). `fmin`/`fmax` and the unsigned conversions are still to be built.
+   them (milestone 3). `fmin`/`fmax` and the unsigned conversions are built on them
+   (`X86Asm/Builtin/MinMax.lean`, `X86Asm/Builtin/Convert.lean`); their stepping lemmas are in
+   `X86Asm/Builtin/SseStep.lean`.
 B4. **No SSE blend on flags and no `cmov` for vector registers.** `Select.xmm` branches around a
    `movaps`. (Kraken has the SSE4.1 `pblendw` with an immediate mask only, which cannot select
    on the flags; the encoder does not take SSE4.1.)

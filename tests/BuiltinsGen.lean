@@ -6,6 +6,7 @@ import X86Asm.Builtin.Spec
 import ElfOut
 import X86Asm.Builtin.Float
 import X86Asm.Builtin.Fma
+import X86Asm.Builtin.Convert
 import X86Asm.Const.Zero
 import X86Asm.Select.Spec
 import VerifiedAsm.Program.Check
@@ -30,6 +31,11 @@ Cases (directed ones first, then COUNT random ones):
 * `fabs`/`fneg` (`Builtin.fabs`, `Builtin.fneg`) for `float` and `double`, with random
   destination, vector scratch (`≠` the destination) and general-purpose scratch registers, and
   `Const.zero` (`xorps`) for random registers;
+* `fmin`/`fmax` (`Builtin.fmin`, `Builtin.fmax`) for `float` and `double`, with random distinct
+  destination, source and vector scratch registers (`dst`, `src`, `tmp` are `%xmm` indices);
+* the unsigned conversions `Builtin.u32ToFloat`/`u64ToFloat` (`dst` an `%xmm` index, `src`, `tmp`
+  general-purpose; `tmp ≠ src` for `u64ToFloat`) and `Builtin.floatToU32`/`floatToU64` (`dst`,
+  `tmp` general-purpose, `src` an `%xmm` index, the vector scratch registers in `a`, `b`);
 * `fma` (`Builtin.fmaVerified`) for `float` and `double`, with random accumulator and source
   registers (aliasing now and then);
 * `trap`.
@@ -90,12 +96,15 @@ def legacy (r : RegMm) : Feasibility.ConstPool.LegacyXmm :=
   if h : Feasibility.ConstPool.isLegacyXmm r = true then ⟨r, h⟩ else ⟨.mm0, rfl⟩
 
 inductive Kind where
-  | bswap | clz | ctz | selGpr | selXmm | trap | fabs | fneg | zero | fma
+  | bswap | clz | ctz | selGpr | selXmm | trap | fabs | fneg | zero
+  | fmin | fmax | u32ToF | u64ToF | fToU32 | fToU64 | fma
   deriving Inhabited, BEq
 
 def Kind.code : Kind → Nat
   | .bswap => 0 | .clz => 1 | .ctz => 2 | .selGpr => 3 | .selXmm => 4 | .trap => 5
-  | .fabs => 6 | .fneg => 7 | .zero => 8 | .fma => 9
+  | .fabs => 6 | .fneg => 7 | .zero => 8
+  | .fmin => 9 | .fmax => 10 | .u32ToF => 11 | .u64ToF => 12 | .fToU32 => 13 | .fToU64 => 14
+  | .fma => 15
 
 structure Case where
   kind : Kind
@@ -133,10 +142,22 @@ def Case.fragment (c : Case) (i : Nat) : Fragment :=
   | .fneg => throwE ((Builtin.fneg (fw c) (legacy xmms[c.dst]!) (r c.tmp)
       (legacy xmms[c.src]!)).map (·.toFragment))
   | .zero => (Const.zero (legacy xmms[c.dst]!)).toFragment
+  | .fmin => throwE ((Builtin.fmin (fw c) (legacy xmms[c.dst]!) (legacy xmms[c.src]!)
+      (legacy xmms[c.tmp]!) s!".Lnan{i}" s!".Ldone{i}").map (·.toFragment))
+  | .fmax => throwE ((Builtin.fmax (fw c) (legacy xmms[c.dst]!) (legacy xmms[c.src]!)
+      (legacy xmms[c.tmp]!) s!".Lnan{i}" s!".Ldone{i}").map (·.toFragment))
+  | .u32ToF => throwE ((Builtin.u32ToFloat (fw c) (legacy xmms[c.dst]!) (r c.src)
+      (r c.tmp)).map (·.toFragment))
+  | .u64ToF => throwE ((Builtin.u64ToFloat (fw c) (legacy xmms[c.dst]!) (r c.src) (r c.tmp)
+      s!".Ldone{i}").map (·.toFragment))
+  | .fToU32 => throwE ((Builtin.floatToU32 (fw c) (r c.dst) (legacy xmms[c.src]!)).map
+      (·.toFragment))
+  | .fToU64 => throwE ((Builtin.floatToU64 (fw c) (r c.dst) (r c.tmp) (legacy xmms[c.src]!)
+      (legacy xmms[c.a]!) (legacy xmms[c.b]!)).map (·.toFragment))
   | .fma => (Builtin.fmaVerified (fw c) (legacy xmms[c.dst]!) (legacy xmms[c.src]!)
       (legacy xmms[c.tmp]!)).toFragment
 where
-  /-- `fabs`/`fneg`/`fma` cases use `w` for the precision: `w32` is `float`, else `double`. -/
+  /-- The floating-point cases use `w` for the precision: `w32` is `float`, else `double`. -/
   fw (c : Case) : Builtin.FloatWidth := if c.w == .w32 then .f32 else .f64
 
 def widths : List OpWidth := OpWidth.all
@@ -144,8 +165,41 @@ def widths : List OpWidth := OpWidth.all
 /-- A register index for `dst`/`src`/`tmp`: usually random, sometimes equal to another. -/
 def genGpr : Rand Nat := do return gprIndex (← pick usable)
 
+/-- `n` distinct `%xmm` indices. -/
+def distinctXmms (n : Nat) : Rand (List Nat) := do
+  let mut xs : List Nat := []
+  for _ in [0:n] do
+    let mut x ← below 16
+    while xs.contains x do x ← below 16
+    xs := xs ++ [x]
+  return xs
+
+/-- A floating-point case (`fmin`, `fmax` or a conversion). -/
+def genFloatCase : Rand Case := do
+  let w := if (← below 2) == 0 then OpWidth.w32 else .w64
+  let k ← below 6
+  match k with
+  | 0 | 1 =>
+    let xs ← distinctXmms 3
+    return { kind := if k == 0 then .fmin else .fmax, w, dst := xs[0]!, src := xs[1]!,
+             tmp := xs[2]! }
+  | 2 | 3 =>
+    let src ← genGpr
+    let mut tmp ← genGpr
+    if k == 3 then while tmp == src do tmp ← genGpr
+    else if (← below 5) == 0 then tmp := src
+    return { kind := if k == 2 then .u32ToF else .u64ToF, w, dst := ← below 16, src, tmp }
+  | 4 => return { kind := .fToU32, w, dst := ← genGpr, src := ← below 16 }
+  | _ =>
+    let dst ← genGpr
+    let mut tmp ← genGpr
+    while tmp == dst do tmp ← genGpr
+    let xs ← distinctXmms 3
+    return { kind := .fToU64, w, dst, tmp, src := xs[0]!, a := xs[1]!, b := xs[2]! }
+
 def genCase : Rand Case := do
-  let k ← below 100
+  let k ← below 115
+  if k ≥ 100 then return ← genFloatCase
   let w ← pick widths
   let dst ← genGpr
   -- `src` aliases `dst` or (below) `tmp` now and then.
@@ -210,6 +264,16 @@ def directed : List Case := Id.run do
   cs := cs ++ [{ kind := .zero, dst := 0 }, { kind := .zero, dst := 9 },
     { kind := .zero, dst := 15 }]
   for w in [OpWidth.w32, .w64] do
+    for kind in [Kind.fmin, .fmax] do
+      cs := cs ++ [{ kind, w, dst := 0, src := 1, tmp := 2 },
+        { kind, w, dst := 15, src := 8, tmp := 7 }, { kind, w, dst := 9, src := 15, tmp := 0 }]
+    for kind in [Kind.u32ToF, .u64ToF] do
+      cs := cs ++ [{ kind, w, dst := 0, src := di, tmp := ax },
+        { kind, w, dst := 15, src := r15, tmp := r8 }]
+    cs := cs ++ [{ kind := .u32ToF, w, dst := 3, src := cx, tmp := cx },
+      { kind := .fToU32, w, dst := ax, src := 0 }, { kind := .fToU32, w, dst := r15, src := 15 },
+      { kind := .fToU64, w, dst := ax, tmp := cx, src := 0, a := 1, b := 2 },
+      { kind := .fToU64, w, dst := r15, tmp := r8, src := 15, a := 8, b := 0 }]
     cs := cs ++ [{ kind := .fma, w, dst := 0, src := 1, tmp := 2 },
       { kind := .fma, w, dst := 15, src := 8, tmp := 9 },
       { kind := .fma, w, dst := 3, src := 3, tmp := 12 },
