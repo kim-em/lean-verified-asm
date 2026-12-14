@@ -26,7 +26,8 @@ lib_files() {
 mapfile -d '' libs < <(lib_files VerifiedAsm X86Asm AArch64Asm)
 lake exe audit "${libs[@]}" Main
 lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests \
-  InlineAsmTests InlineAsmGen
+  InlineAsmTests
+lake exe audit --theorems-only InlineAsmGen
 mapfile -d '' enc < <(cd tests && find Encoding -name '*.lean' -print0 | sort -z)
 lake exe audit --theorems-only "${enc[@]}"
 lake exe audit ModuleUse
