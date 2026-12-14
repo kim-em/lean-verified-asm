@@ -370,7 +370,8 @@
     `aarch64 : Arch` with Kraken's `Kraken.AArch64.Instr` and `ConstExpr`, and
     `AArch64Asm.Program`/`Item`/`Section` over it; x86-64 unchanged (same golden stage as
     `main`, `2e2b936`: the golden corpus is byte-identical and the statement dumps of
-    `VerifiedAsm`, `X86Asm` and `Main` are identical; `AArch64Asm`'s gains no theorem).
+    `VerifiedAsm`, `X86Asm` and `Main` are identical; `AArch64Asm`'s gains only the five lemmas
+    Lean generates for the new enumeration `AArch64.Ctx`).
     - Printing: Kraken's instruction printer; data words `.byte`/`.2byte`/`.4byte`/`.8byte`
       with a shape printer of their own (the value, `sym±k`, `sym±k-.`, `a-b`; `abs` and
       `pcRel` in 4 or 8 bytes, no modifiers); code alignment nothing up to 4 bytes, else
