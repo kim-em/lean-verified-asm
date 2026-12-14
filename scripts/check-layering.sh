@@ -11,9 +11,9 @@
 # * `X86Asm` and `AArch64Asm` don't import each other (directly or through other modules);
 # * no module of `VerifiedAsm`, `X86Asm` or `AArch64Asm` declares a name in another one's
 #   namespace (no `VerifiedAsm.…` declaration in an x86-64 module, no `X86Asm.…` in the core).
-# The modules of each library are its tracked or untracked (not ignored) `.lean` files, the root
-# file `Lib.lean` included (`git ls-files -z`, so no name is quoted), and the same list is used
-# for every rule. The script builds them, and scripts/Layering.lean checks the built modules:
+# The modules of each library are the `.lean` files Lake's globs build (`Lib.lean` and every
+# `.lean` file under `Lib/`, read from the file system, ignored files included), and the same
+# list is used for every rule. The script builds them, and scripts/Layering.lean checks the built modules:
 # the import graph recorded in the `.olean` headers, walked on Lean names (breadth-first, for a
 # shortest chain), and the elaborated declaration names. So neither the formatting of a source
 # file nor comments, module names (`«with space»`, `«with-dash»`, `α`) or source directories can
@@ -39,13 +39,14 @@ def run(cmd, lean_path, cwd='.'):
     return r.stdout
 
 def library_files(base, lib):
-    """The library's source files (relative paths): `lib.lean` and `lib/**.lean`, tracked or
-    untracked but not ignored (as scripts/lean-modules.sh lists them), NUL-separated so that no
-    file name is quoted."""
-    out = run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
-               f'{lib}.lean', f'{lib}/*.lean'], LEAN_PATH, cwd=base)
-    names = [os.fsdecode(f) for f in out.split(b'\0') if f]
-    return sorted(set(f for f in names if os.path.isfile(os.path.join(base, f))))
+    """The library's source files (relative paths): `lib.lean` and every `.lean` file under
+    `lib/`, from the file system, as Lake's globs `lib` and `lib.+` build them (tracked,
+    untracked or ignored alike)."""
+    files = [f'{lib}.lean'] if os.path.isfile(os.path.join(base, f'{lib}.lean')) else []
+    for d, _, fs in os.walk(os.path.join(base, lib)):
+        rel = os.path.relpath(d, base)
+        files += [os.path.join(rel, f).replace(os.sep, '/') for f in fs if f.endswith('.lean')]
+    return sorted(files)
 
 def check(base, lean_path, extra_path=None):
     """The problems of the libraries under `base` (built; `extra_path` first on the search path):
@@ -132,6 +133,16 @@ CASES = [
      '/- namespace VerifiedAsm\ndef VerifiedAsm.x := 1 -/\n-- namespace VerifiedAsm\n'
      'namespace X86Asm\n/-- See `namespace VerifiedAsm`. -/\ndef ok := "namespace VerifiedAsm"\n'
      'end X86Asm\n'),
+    # A private core definition, used under `import all`: Lean realizes its equation lemmas and
+    # splitter (named with the core module's private prefix) here; not this module's.
+    ('VerifiedAsm/LayeringSelfTest/Priv.lean',
+     'module\nprivate def VerifiedAsm.g : Nat → Nat\n  | 0 => 1\n  | n + 1 => n\n'),
+    ('X86Asm/LayeringSelfTest/UsePriv.lean',
+     'module\nimport all VerifiedAsm.LayeringSelfTest.Priv\n'
+     'theorem X86Asm.useG : VerifiedAsm.g 0 = 1 ∧ VerifiedAsm.g 3 = 2 := by\n'
+     '  simp [VerifiedAsm.g]\n'
+     'theorem X86Asm.useG\' (n : Nat) : VerifiedAsm.g n ≤ n + 1 := by\n'
+     '  unfold VerifiedAsm.g; split <;> omega\n'),
     # Lean realizes equation lemmas, splitters and congruence equations of `VerifiedAsm.f` here:
     # not this module's declarations.
     ('X86Asm/LayeringSelfTest/Use.lean',
@@ -157,7 +168,6 @@ CHAINS = {'VerifiedAsm/BadChain.lean': '(VerifiedAsm.BadChain -> Shared.Short ->
           'VerifiedAsm/BadSpace.lean': '(VerifiedAsm.BadSpace -> Shared.«with space» -> X86Asm.B)'}
 failures = []
 with tempfile.TemporaryDirectory(prefix='check-layering-') as t:
-    run(['git', 'init', '-q', t], LEAN_PATH)
     for f, src in CASES:
         p = os.path.join(t, f)
         os.makedirs(os.path.dirname(p), exist_ok=True)

@@ -13,9 +13,20 @@ lake build VerifiedAsm lean-verified-asm audit statements tests Encoding ModuleU
   BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests \
   data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen \
   jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle
-lake exe audit $(scripts/lean-modules.sh VerifiedAsm X86Asm) Main
+# The libraries' modules as Lake's globs build them (`Lib.lean` and every `.lean` file under
+# `Lib/`), passed as paths, NUL-separated, so that every file name survives (audit names a
+# module from its path's components).
+lib_files() {
+  for lib in "$@"; do
+    if [ -f "$lib.lean" ]; then printf '%s\0' "$lib.lean"; fi
+    if [ -d "$lib" ]; then find "$lib" -name '*.lean' -print0; fi
+  done | sort -z
+}
+mapfile -d '' libs < <(lib_files VerifiedAsm X86Asm)
+lake exe audit "${libs[@]}" Main
 lake exe audit --theorems-only Tests CallTests BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests
-lake exe audit --theorems-only $(cd tests && git ls-files 'Encoding/*.lean' | sed 's/\.lean$//; s|/|.|g')
+mapfile -d '' enc < <(cd tests && find Encoding -name '*.lean' -print0 | sort -z)
+lake exe audit --theorems-only "${enc[@]}"
 lake exe audit ModuleUse
 lake exe audit ProgramTests
 lake exe audit ToyArch

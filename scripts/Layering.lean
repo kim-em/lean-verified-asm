@@ -66,11 +66,19 @@ def moduleOf? (env : Environment) (n : Name) : Option Name :=
 /-- `n`'s name without a private prefix. -/
 def user (n : Name) : Name := (privateToUserName? n).getD n
 
-/-- The suffixes of the auxiliary definitions the compiler makes for a realized declaration. -/
-def compilerSuffix (s : String) : Bool :=
-  match s.dropPrefix? "_sparseCasesOn_" with
+/-- `s` is `pre` followed by a positive number of digits. -/
+def numbered (pre s : String) : Bool :=
+  match s.dropPrefix? pre with
   | some k => !k.isEmpty && k.all Char.isDigit
   | none => false
+
+/-- The suffixes of the auxiliary definitions the compiler makes for a realized declaration. -/
+def compilerSuffix (s : String) : Bool := numbered "_sparseCasesOn_" s
+
+/-- The names of the lemmas Lean realizes for a matcher (`MatchEqs`: equations, splitter,
+congruence equations). -/
+def matcherLemmaSuffix (s : String) : Bool :=
+  s == "splitter" || numbered "eq_" s || numbered "congr_eq_" s
 
 /-- `p` is a declaration of another library than `lib`, written in its source (it has a
 declaration range), or an auxiliary definition generated with one in its own module: a matcher
@@ -92,7 +100,10 @@ name, strictly:
   congruence equations `f.match_1.splitter`, `f.match_1.congr_eq_1`, `f._sparseCasesOn_1.else_eq`,
   functional induction principles, ...), without a declaration range, whose immediate parent
   is a declaration of another library written in its source, or a matcher or compiler
-  auxiliary generated with one (`foreignSourceDecl`);
+  auxiliary generated with one (`foreignSourceDecl`); the parent may be a private declaration
+  of the other library, used under `import all` (found by its name without the prefix in
+  `privs`), whose matcher's lemmas Lean's reserved-name test does not recognize under this
+  module's private prefix (`matcherLemmaSuffix` then stands in for it);
 * or a definition the compiler made for such a realization, named by it with a suffix of
   `compilerSuffix` (`f.match_1.splitter._sparseCasesOn_4`), without a declaration range.
 
@@ -100,17 +111,30 @@ Residual risk: a metaprogram (`run_cmd addDecl`) that adds a declaration under e
 these forms (`VerifiedAsm.f.eq_1` for a `VerifiedAsm.f` that has no such lemma yet, or
 `…splitter._sparseCasesOn_1`) is taken for Lean's own. Any other name
 (`VerifiedAsm.f.eq_1._helper`, `VerifiedAsm.fixture.x86Extension`) is reported. -/
-def isRealizedReserved (env : Environment) (lib n : Name) : Bool :=
-  env.contains n && !hasRange env n && isReservedName env n &&
-    foreignSourceDecl env lib (user n).getPrefix
+def isRealizedReserved (env : Environment) (privs : NameMap Name) (lib n : Name) : Bool :=
+  match n with
+  | .str _ s =>
+    env.contains n && !hasRange env n &&
+      -- The parent as named, or without the private prefix (a lemma realized privately in this
+      -- module, of a public `f`), or the private declaration of that name (`privs`: a lemma
+      -- `_private.X.0.f.eq_1` of a private core `f` of `M`, realized in `X` under `import all`;
+      -- the reserved name is then the one under `M`'s `f`, `_private.M.0.f.eq_1`).
+      let u := (user n).getPrefix
+      (n.getPrefix :: u :: (privs.find? u).toList).any fun q =>
+        foreignSourceDecl env lib q &&
+          (isReservedName env n || isReservedName env (q.str s) ||
+            -- Lean's reserved-name test does not know a private matcher's lemmas realized under
+            -- another module's private prefix: the suffixes Lean gives them, for a matcher.
+            (Meta.isMatcherCore env q && matcherLemmaSuffix s))
+  | _ => false
 
-def isRealized (env : Environment) (lib n : Name) : Bool :=
-  isRealizedReserved env lib n ||
+def isRealized (env : Environment) (privs : NameMap Name) (lib n : Name) : Bool :=
+  isRealizedReserved env privs lib n ||
     match n with
     | .str p s =>
       -- The auxiliary's prefix may be private where the realized declaration is not.
       compilerSuffix s && !hasRange env n &&
-        (isRealizedReserved env lib p || isRealizedReserved env lib (user p))
+        (isRealizedReserved env privs lib p || isRealizedReserved env privs lib (user p))
     | _ => false
 
 /-- `X86Asm/Cli.lean` is `X86Asm.Cli`: the path's components, as Lean names modules. -/
@@ -151,6 +175,12 @@ unsafe def check (paths : List System.FilePath) (files : List String) : IO UInt3
   for i in [0:env.header.moduleNames.size] do
     imports := imports.insert env.header.moduleNames[i]!
       (env.header.moduleData[i]!.imports.map (·.module))
+  -- The private declarations of the libraries, by their names without the private prefix.
+  let mut privs : NameMap Name := {}
+  for i in [0:env.header.moduleNames.size] do
+    if owners.contains env.header.moduleNames[i]!.getRoot then
+      for c in env.header.moduleData[i]!.constNames do
+        if let some u := privateToUserName? c then privs := privs.insert u c
   let mut core := 0
   for (f, m) in mods do
     let lib := m.getRoot
@@ -168,7 +198,7 @@ unsafe def check (paths : List System.FilePath) (files : List String) : IO UInt3
     let some idx := env.getModuleIdx? m | emit out f "decl" "not imported"; continue
     for c in env.header.moduleData[idx.toNat]!.constNames do
       let r := (user c).getRoot
-      if owners.contains r && r != lib && !isRealized env lib c then
+      if owners.contains r && r != lib && !isRealized env privs lib c then
         emit out f "decl" s!"declares {c}, in the namespace of another library"
   out.putStrLn (Json.mkObj [("kind", "summary"), ("core", core)]).compress
   return 0

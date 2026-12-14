@@ -302,7 +302,12 @@ structure CheckError where
 ```
 
 returns every structural error, grouped by kind of check (sections, items, labels, symbols,
-references, files). `Program.wellFormed p` is `p.check.isEmpty`. A well-formed program
+references, files). The CLI prints an error as `Pos.describe` and `ErrorKind.describe` write it
+(`VerifiedAsm.Diagnostics`), and `toString` on an `X86Asm.Error` does the same: that text,
+line breaks included, is what milestone 13 kept byte for byte. `toString` on a `CheckError`
+itself is plain `repr`, with the qualifiers `VerifiedAsm.Pos.`, `VerifiedAsm.ErrorKind.` (they
+were `X86Asm.`) and `repr`'s line breaks for those lengths. `Program.wellFormed p` is
+`p.check.isEmpty`. A well-formed program
 satisfies:
 
 * **Sections.** Custom names are valid (`invalidSectionName`) and not reserved

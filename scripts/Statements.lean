@@ -84,7 +84,11 @@ def betaSubst (f : Expr) (args : Array Expr) : Expr :=
     | b, i =>
       -- `k` arguments consumed; the innermost binder (`#0`) is `args[k - 1]`.
       let k := args.size - i
-      mkAppN (b.instantiateBetaRevRange 0 k args) (args.extract k args.size)
+      -- Arguments left over are applied with `Expr.beta`: the instantiated body may be a lambda
+      -- (an argument substituted for the head, `abbrev PredAlias (p : Nat → Prop) := p`), and
+      -- `PredAlias (fun _ => True) 0` is then `True`. `go` stopped at a body that is not a
+      -- lambda, so this contracts only what the substitution made.
+      (b.instantiateBetaRevRange 0 k args).beta (args.extract k args.size)
   go f args.size
 
 /-- Unfold every constant of `unfolds` (abbreviations, given with their definitions) and

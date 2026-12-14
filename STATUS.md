@@ -67,7 +67,9 @@
   - **Diagnostics unchanged:** `describe` drops `VerifiedAsm.ErrorKind.` and `VerifiedAsm.`,
     after laying `repr` out with the former qualifiers (`X86Asm.`), so that the line breaks are
     `ccede04`'s for every input (`long_label.json`, a new case: a 78-character label stays on
-    its constructor's line); `qualified_name.json`'s label is now `VerifiedAsm.there`, and
+    its constructor's line). This is the CLI's text (and `toString` on an `X86Asm.Error`);
+    `toString` on a `CheckError` itself is plain `repr`, now with `VerifiedAsm.` qualifiers and
+    the line breaks of those lengths; `qualified_name.json`'s label is now `VerifiedAsm.there`, and
     `qualified_name_x86.json` (label `X86Asm.there`) is a new case.
   - **Nightly audit:** runs `scripts/audit-all.sh` (CI's list, the core included), as does the
     README's audit command; the list now also has `EncodingOracle`.
@@ -908,7 +910,8 @@ Notes for consumers:
   The same holds for items and sections taken out of a program: even with `p : X86Asm.Program`,
   `p.sections` and `s.items` have the core types (`VerifiedAsm.Item x86_64`), so `it.maxSize`
   no longer resolves; write `X86Asm.Item.maxSize it` (likewise `X86Asm.Item.isInstr it`, …), or
-  annotate the item (`(it : X86Asm.Item)`) to use field notation.
+  bind the item at the x86-64 type (`let it' : X86Asm.Item := it`) to use field notation
+  (`it'.maxSize`).
 - **The peephole pass** keeps every observable state at stops, but under the default
   `Config.abiFlags` the status flags at a `call` of a global or external function, and at the
   `ret` of a global function, may change: code that reads flags across such a call (outside the
