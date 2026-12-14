@@ -21,9 +21,9 @@ every architecture; those come from the architecture's instruction codec, an ins
 x86-64 functions `X86Asm.Program.toJson`, `fromJson`, `toJsonString` and `fromJsonString`
 (which are these at `x86_64`), so that `Program.toJson p` stays unambiguous where both
 `X86Asm` and `VerifiedAsm` are open. The format is described in `docs/ASM.md` ("JSON"). The
-JSON Schema `schema/program.schema.json` describes the x86-64 instance only: it requires
-`"target": "x86_64"` and x86-64's instruction payloads, so it cannot validate the output of
-another architecture's codec.
+JSON Schema `schema/program.schema.json` describes the x86-64 and AArch64 instances: it requires
+`"target": "x86_64"` or `"aarch64"`, which selects that architecture's instruction payloads, so
+it cannot validate the output of another architecture's codec.
 
 * **Versioning.** The top-level object carries `"format": "lean-verified-asm"`,
   `"version": 2` (`formatVersion`) and `"target"`, the architecture's name (`Codec.target`).

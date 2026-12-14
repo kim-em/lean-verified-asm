@@ -1,0 +1,288 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import AArch64Asm.Json.Program
+
+/-!
+# AArch64 JSON codec tests
+
+The AArch64 instruction codec (`AArch64Asm.Json.AArch64`) at the library level; the command-line
+tool does not run AArch64 programs yet (it exits 2 for `--target=aarch64`, which
+`tests/json/run.py` checks on every AArch64 fixture).
+
+* `allInstrs`: every constructor of Kraken's AArch64 `Operation` (checked against the inductive
+  type's constructor list), at both widths where it takes one, and every operand form, register
+  class, enumeration value and constant-expression constructor in some position. `json-gen`
+  writes it as `a64-all-instrs.json`, which `tests/json/run.py` validates against the
+  schema's `aarch64` branch.
+* `failures`: the text round trip of every instruction and of the whole program (the `Json`-level
+  round trip is the theorem `AArch64Asm.JsonFmt.decodeJson_encodeJson`), and the fixtures of
+  `tests/json/aarch64/` as `tests/json/aarch64/cases.json` lists them: a valid fixture decodes and
+  its re-encoding decodes to the same program; an invalid one fails with the listed message.
+
+The programs are over `testArch`, a stand-in architecture with Kraken's AArch64 instructions and
+constants (only those two fields matter to the codec), until the AArch64 instance has its own
+`Arch`.
+-/
+
+open Lean VerifiedAsm Kraken.AArch64
+open AArch64Asm.JsonFmt
+
+namespace A64JsonTests
+
+/-- An architecture with Kraken's AArch64 instructions and constants; the codec reads nothing
+else. -/
+def testArch : Arch where
+  Instr := Instr
+  Const := ConstExpr
+  label := .label
+  instrRefs _ := []
+  instrModRefs _ := []
+  instrPltRefs _ := []
+  instrPlainRefs _ := []
+  instrDiffs _ := []
+  maxInstrSize := 4
+  instrIssues _ := []
+  wordShape _ _ := none
+  printInstr _ := ""
+  printWord n _ := s!".{n}byte"
+  printCodeAlign _ := []
+  cfiOffsetAlign := 8
+  cfiInitialCfaOffset := 0
+  commentPrefix := "//"
+  cetNote _ := []
+
+instance codec : JsonFmt.Codec testArch := codecOf testArch rfl rfl
+
+instance lawful : JsonFmt.LawfulCodec testArch := lawfulCodecOf testArch rfl rfl
+
+example (p : Program testArch) : Program.decodeJson testArch p.encodeJson = .ok p :=
+  VerifiedAsm.Program.decodeJson_encodeJson p
+
+/-! ## Every instruction constructor -/
+
+def r (w : RegWidth) (x : XReg) : RegOrZr w := .low (.reg x) w
+def zr (w : RegWidth) : RegOrZr w := .low .XZR w
+def rs (w : RegWidth) (x : XReg) : RegOrSp w := .low (.reg x) w
+def sp (w : RegWidth) : RegOrSp w := .low .SP w
+
+/-- Every constructor of `ConstExpr`, every modifier among them. -/
+def consts : List ConstExpr :=
+  [.int64 0, .int64 (-9223372036854775808), .int64 9223372036854775807, .label "l",
+   .sym .got "g", .sym .gottprel "t", .sym .tlsdesc "t", .sym .tprel "t",
+   .before_current_instruction, .after_current_instruction,
+   .add (.label "l") (.int64 4), .sub (.label "a") (.label "b"),
+   .pg_hi21 (.add (.label "g") (.int64 8)), .lo12 (.sym .got "g"), .hi12 (.sym .tprel "t")]
+
+def aImm : AddrExpr := { base := .X1, off := .imm { imm := .int64 8, index := none } }
+def aPre : AddrExpr := { base := .SP, off := .imm { imm := .int64 (-16), index := some .Pre } }
+def aPost : AddrExpr := { base := .X2, off := .imm { imm := .int64 16, index := some .Post } }
+def aReg : AddrExpr :=
+  { base := .X4, off := .reg { reg := ⟨.W64, .X5⟩, ext := { type := .UXTX, amount := .E3 } } }
+
+def addrs : List AddrExpr :=
+  [aImm, aPre, aPost,
+   { base := .X3, off := .imm { imm := .lo12 (.add (.label "g") (.int64 8)), index := none } },
+   aReg,
+   { base := .X4, off := .reg { reg := ⟨.W64, .XZR⟩, ext := { type := .SXTX, amount := .E0 } } },
+   { base := .X4, off := .reg { reg := ⟨.W32, .W6⟩, ext := { type := .UXTW, amount := .E2 } } },
+   { base := .SP, off := .reg { reg := ⟨.W32, .WZR⟩, ext := { type := .SXTW, amount := .E1 } } }]
+
+def u0 : UnscaledAddrExpr := { base := .X1, imm := .int64 (-256) }
+def u1 : UnscaledAddrExpr := { base := .SP, imm := .int64 255 }
+
+def unscaled : List UnscaledAddrExpr := [u0, u1]
+
+def addrOrLits : List AddrOrLit :=
+  addrs.map .addr ++ [.lit (.addr { label := "lit" }), .lit (.pool { expr := .label "g" })]
+
+def shifts (w : RegWidth) : List (ShiftRegExpr w) :=
+  [{ reg := r w .X2, amount := 0, shift := .LSL }, { reg := zr w, amount := 31, shift := .LSR },
+   { reg := r w .X30, amount := 3, shift := .ASR }, { reg := r w .X7, amount := 1, shift := .ROR }]
+
+def extOrImms : List ExtOrImmReg :=
+  [.imm { imm := .int64 4095, shift := .S0 }, .imm { imm := .lo12 (.label "g"), shift := .S12 },
+   .ext { reg := ⟨.W32, .W3⟩, ext := { type := .UXTB, amount := .E0 } },
+   .ext { reg := ⟨.W32, .W3⟩, ext := { type := .SXTB, amount := .E1 } },
+   .ext { reg := ⟨.W32, .W3⟩, ext := { type := .UXTH, amount := .E2 } },
+   .ext { reg := ⟨.W32, .WZR⟩, ext := { type := .SXTH, amount := .E3 } },
+   .ext { reg := ⟨.W32, .W3⟩, ext := { type := .UXTW, amount := .E4 } },
+   .ext { reg := ⟨.W32, .W3⟩, ext := { type := .SXTW, amount := .E0 } },
+   .ext { reg := ⟨.W64, .X3⟩, ext := { type := .UXTX, amount := .E0 } },
+   .ext { reg := ⟨.W64, .XZR⟩, ext := { type := .SXTX, amount := .E2 } }]
+
+def conds : List CondCode :=
+  [.EQ, .NE, .CS, .CC, .MI, .PL, .VS, .VC, .HI, .LS, .GE, .LT, .GT, .LE, .AL, .NV]
+
+def prefetchOps : List PrefetchOp :=
+  [.pldl1keep, .pldl1strm, .pldl2keep, .pldl2strm, .pldl3keep, .pldl3strm,
+   .plil1keep, .plil1strm, .plil2keep, .plil2strm, .plil3keep, .plil3strm,
+   .pstl1keep, .pstl1strm, .pstl2keep, .pstl2strm, .pstl3keep, .pstl3strm]
+
+section
+variable (w : RegWidth)
+
+def sizedMem : List (Operation w) :=
+  let a := r w .X0
+  let b := r w .X1
+  let c := r w .X2
+  List.flatten
+    [addrOrLits.map (.LDR a), addrs.map (.STR (zr w)), unscaled.map (.LDUR a), unscaled.map (.STUR b),
+     [.LDP a b aPre, .STP (zr w) c aPost, .LDRSB a aImm, .LDURSB a u0, .LDRSH a aReg, .LDURSH a u1]]
+
+def sizedArith : List (Operation w) :=
+  let a := r w .X0
+  List.flatten
+    [extOrImms.map (.ADD_e (sp w) (rs w .X1)), extOrImms.map (.SUB_e (rs w .X3) (sp w)),
+     extOrImms.map (.ADDS_e (zr w) (sp w)), extOrImms.map (.SUBS_e a (rs w .X30))]
+
+def sizedShifted (s : ShiftRegExpr w) : List (Operation w) :=
+  let a := r w .X0
+  let b := r w .X1
+  [.ADD_s a b s, .ADDS_s a b s, .SUB_s a (zr w) s, .SUBS_s (zr w) b s, .AND_s a b s, .ANDS_s a b s,
+   .ORR_s a b s, .ORN_s a b s, .EOR_s a b s, .EON_s a b s, .BIC_s a b s, .BICS_s a b s]
+
+def sizedRegs : List (Operation w) :=
+  let a := r w .X0
+  let b := r w .X1
+  let c := r w .X2
+  [.ADC a b c, .ADCS a b c, .SBC a b c, .SBCS a b c, .SDIV a b c, .UDIV a b c,
+   .MADD a b c (zr w), .MSUB a b c a,
+   .AND_i (sp w) b (.int64 0xff), .ANDS_i a b (.int64 (-2)), .ORR_i (rs w .X4) (zr w) (.int64 1),
+   .EOR_i (rs w .X5) b (.label "mask"),
+   .BFM a b 1 2, .SBFM a b 0 7, .UBFM a b 31 30,
+   .CLZ a b, .CLS a b, .RBIT a b, .REV a b, .REV16 a b, .EXTR a b c 5,
+   .MOVZ a (.int64 65535) .LSL0, .MOVK a (.lo12 (.label "g")) .LSL16, .MOVN a (.int64 0) .LSL0,
+   .LSLV a b c, .LSRV a b c, .ASRV a b c, .RORV a b c,
+   .CBZ a (.label "l"), .CBNZ (zr w) (.int64 8), .TBZ a 3 (.label "l"), .TBNZ b 0 (.int64 (-4)),
+   .NOP]
+
+def sizedCond (cc : CondCode) : List (Operation w) :=
+  let a := r w .X0
+  let b := r w .X1
+  let c := r w .X2
+  [.CSEL a b c cc, .CSINC a b c cc, .CSINV a b c cc, .CSNEG a b c cc,
+   .CCMP_reg a b 15 cc, .CCMP_imm a 31 0 cc, .CCMN_reg a b 4 cc, .CCMN_imm a 0 8 cc]
+
+/-- The constructors that take the width, at that width. -/
+def sized : List (Operation w) :=
+  List.flatten [sizedMem w, sizedArith w, (shifts w).flatMap (sizedShifted w), sizedRegs w,
+    conds.flatMap (sizedCond w)]
+
+end
+
+/-- The constructors of a fixed width. -/
+def fixed32 : List (Operation .W32) :=
+  List.flatten
+    [addrs.flatMap (fun a => [.LDRB .W0 a, .STRB .WZR a, .LDRH .W30 a, .STRH .W1 a]),
+     unscaled.flatMap (fun u => [.LDURB .W0 u, .STURB .W1 u, .LDURH .WZR u, .STURH .W2 u])]
+
+def fixed64 : List (Operation .W64) :=
+  List.flatten
+    [addrOrLits.map (.LDRSW .X0),
+     [.LDURSW .X1 u0, .LDPSW .X2 .X3 aPre,
+      .SMULH .X0 .X1 .X2, .UMULH .XZR .X1 .X2, .SMADDL .X0 .W1 .W2 .X3, .UMADDL .X0 .WZR .W2 .XZR,
+      .SMSUBL .X0 .W1 .W2 .X3, .UMSUBL .X0 .W1 .W2 .X3, .REV32 .X0 .X1,
+      .MOVZ .X0 (.int64 1) .LSL32, .MOVK .X0 (.int64 2) .LSL48,
+      .ADR .X0 (.label "l"), .ADRP .X1 (.pg_hi21 (.label "g")),
+      .B (.label "l"), .BL (.label "f"), .BLR .X16, .BLR_tlsdesc "t" .X1, .BR .X17, .RET .X30,
+      .RET .XZR, .RETA .A, .RETA .B, .BTI .C, .BTI .J, .BTI .JC, .PACISP .A, .PACISP .B,
+      .AUTISP .A, .AUTISP .B, .MRS .X0 .TPIDR_EL0, .BRK 0, .BRK 65535, .UDF 1,
+      .PRFM .pldl1keep aReg],
+     conds.map (.B_cond · (.label "l")), consts.map .B, prefetchOps.map (.PRFM · aImm)]
+
+def allInstrs : List Instr :=
+  (sized .W32).map (⟨.W32, ·⟩) ++ (sized .W64).map (⟨.W64, ·⟩) ++ fixed32.map (⟨.W32, ·⟩) ++
+    fixed64.map (⟨.W64, ·⟩)
+
+/-- The mnemonics `allInstrs` covers. -/
+def covered : List String := (allInstrs.map fun i => (A64.encOperation i.operation).1).eraseDups
+
+/- `allInstrs` covers every constructor of `Operation`: the constructor names of the inductive
+type are exactly the mnemonics it covers. -/
+open Elab Command in
+#eval show CommandElabM Unit from do
+  let some (.inductInfo info) := (← getEnv).find? ``Kraken.AArch64.Operation
+    | throwError "Kraken.AArch64.Operation is not an inductive type"
+  let names := info.ctors.map fun n => n.componentsRev.head!.toString
+  let missing := names.filter (!covered.contains ·)
+  let extra := covered.filter (!names.contains ·)
+  unless missing.isEmpty && extra.isEmpty && names.length == 102 do
+    throwError "allInstrs: missing {missing}, unknown {extra}, {names.length} constructors"
+
+/-- A program with every instruction in `.text`, and every constant in a data word. -/
+def allProgram : Program testArch :=
+  { symbols := [{ name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lend")) }],
+    sections := [{ name := .text, items := [.label "f"] ++ allInstrs.map (.kraken ∘ .instr) ++
+                    [.label ".Lend"] },
+                 { name := .data, items := consts.map (.kraken ∘ .word 8) }] }
+
+/-! ## Tests -/
+
+/-- An instruction's encoding, printed and parsed back, decodes to the instruction. -/
+def instrRoundTrips (i : Instr) : Bool :=
+  match Json.parse (A64.encInstr i).compress with
+  | .ok j => match A64.decInstr j with
+    | .ok i' => i' == i
+    | .error _ => false
+  | .error _ => false
+
+/-- The text round trip of a program: decoding its printed JSON gives a program with the same
+encoding (hence, by the round trip theorem, the same program). -/
+def roundTrips (p : Program testArch) : Bool :=
+  match p.encodeJsonString with
+  | .error _ => false
+  | .ok text => match Program.decodeJsonString testArch text with
+    | .ok q => q.encodeJson.compress == p.encodeJson.compress &&
+        q.encodeJsonString.toOption == some text
+    | .error _ => false
+
+def pureFailures : List String := Id.run do
+  let mut out := []
+  for i in allInstrs do
+    unless instrRoundTrips i do out := out ++ [s!"instruction text round trip: {(A64.encInstr i).compress}"]
+  for c in consts do
+    let ok := match Json.parse (A64.encConst c).compress with
+      | .ok j => match A64.decConst j with
+        | .ok c' => c' == c
+        | .error _ => false
+      | .error _ => false
+    unless ok do
+      out := out ++ [s!"constant text round trip: {(A64.encConst c).compress}"]
+  unless roundTrips allProgram do out := out ++ ["program text round trip"]
+  return out
+
+/-- The fixtures of `tests/json/aarch64`, as `cases.json` lists them: `"decode": true` must decode
+(and its re-encoding decode to the same encoding); otherwise `"error"` is the decoder's message,
+exactly. Every fixture file must be listed. -/
+def fixtureFailures : IO (List String) := do
+  let dir : System.FilePath := "tests" / "json" / "aarch64"
+  let .ok cases := Json.parse (← IO.FS.readFile (dir / "cases.json"))
+    | return ["aarch64 fixtures: cases.json is not JSON"]
+  let .ok cases := cases.getArr? | return ["aarch64 fixtures: cases.json is not an array"]
+  let mut out := []
+  let mut listed := []
+  for c in cases do
+    let .ok file := c.getObjValAs? String "file" | out := out ++ [s!"bad case {c.compress}"]; continue
+    listed := listed ++ [file]
+    let text ← IO.FS.readFile (dir / file)
+    let decoded := Program.decodeJsonString testArch text
+    match c.getObjValAs? Bool "decode", c.getObjValAs? String "error" with
+    | .ok true, _ => match decoded with
+      | .ok p => unless roundTrips p do out := out ++ [s!"{file}: no text round trip"]
+      | .error e => out := out ++ [s!"{file}: {e}"]
+    | _, .ok want => match decoded with
+      | .ok _ => out := out ++ [s!"{file}: decoded, expected the error {want}"]
+      | .error e => unless e == want do out := out ++ [s!"{file}: error {e}, expected {want}"]
+    | _, _ => out := out ++ [s!"{file}: the case has neither \"decode\": true nor \"error\""]
+  for sub in ["valid", "invalid"] do
+    for e in ← (dir / sub).readDir do
+      if e.fileName.endsWith ".json" && !listed.contains s!"{sub}/{e.fileName}" then
+        out := out ++ [s!"{sub}/{e.fileName} has no case in tests/json/aarch64/cases.json"]
+  return out
+
+def failures : IO (List String) := do
+  return pureFailures ++ (← fixtureFailures)
+
+end A64JsonTests
