@@ -13,6 +13,7 @@ import JsonTests
 import PeepholeTests
 import ElfTests
 import InlineAsmTests
+import A64ProgramTests
 
 /-!
 # Test driver (`lake test`)

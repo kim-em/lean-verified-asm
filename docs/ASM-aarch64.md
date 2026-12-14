@@ -8,8 +8,12 @@ type, instruction form, building block contract and link-model assumption for AA
 
 ## What a backend can use today
 
-Nothing yet: there is no AArch64 instruction codec, checker, printer instance, encoder or
-building block, so an AArch64 program cannot be checked, printed or written.
+The `Arch` instance `aarch64` (below, "The `Arch` instance"): an AArch64 program
+(`AArch64Asm.Program`) can be built in Lean over Kraken's AArch64 AST, printed as GNU `as`
+source and checked by the core's structural checker. There is no AArch64 encoder, instruction
+checker (encodability, features), JSON codec, CLI backend or building block yet, so the
+structural check does not establish that `as` accepts a program, and the CLI cannot read or
+write one.
 
 * **The CLI** reserves the target: `lean-verified-asm … --target=aarch64` exits 2 (`not yet
   supported: --target=aarch64`), as does `inline-asm --target=aarch64`, and a JSON program
@@ -18,8 +22,10 @@ building block, so an AArch64 program cannot be checked, printed or written.
   adds the AArch64 backend, its JSON codec and target dispatch.
 * **The architecture-neutral core** (`VerifiedAsm`: programs, the printer, the structural
   checker, the JSON format, the ELF writer) is written over `Arch` and imports nothing of
-  x86-64 (the layering check, `scripts/check-layering.sh`, enforces it). It has no AArch64
-  `Arch` instance yet. What it will need is exercised by a toy architecture,
+  x86-64 (the layering check, `scripts/check-layering.sh`, enforces it; it also keeps each
+  instance to its own architecture's Kraken modules: `AArch64Asm` imports `Kraken.AArch64…`
+  and never `X86Asm`, `Kraken.X64…` or the root module `Kraken`). What the core needs beyond
+  `aarch64` is exercised by a toy architecture,
   `tests/ToyArch.lean`: string instructions printed with AArch64's `//` comments, and an
   AArch64 ELF object (`EM_AARCH64`, `R_AARCH64_CALL26`/`ABS64`/`ABS32`/`PREL32`, the CIE with
   return address `x30` and `DW_CFA_def_cfa sp, 0`) written through `VerifiedAsm.Elf.writeObject`
@@ -28,6 +34,53 @@ building block, so an AArch64 program cannot be checked, printed or written.
 * **CI** builds and tests the architecture-neutral parts on `ubuntu-24.04-arm` too (the arm
   job of `.github/workflows/ci.yml`), and runs its `AArch64: …` steps; see "Testing on
   AArch64" below.
+
+## The `Arch` instance
+
+`AArch64Asm.aarch64 : Arch` (module `AArch64Asm.Program.AArch64`, milestone 15, step 15.2) has
+`Instr := Kraken.AArch64.Instr` and `Const := Kraken.AArch64.ConstExpr`, Kraken's types
+unchanged; `AArch64Asm.Program`, `Item` and `Section` abbreviate the core's types over it.
+
+| Field | AArch64 |
+|---|---|
+| `printInstr` | Kraken's printer, `Kraken.AArch64.Print.instr` |
+| `printWord n e` | `.byte`, `.2byte`, `.4byte`, `.8byte` and the word's shape: the value, `sym`, `sym+k`, `sym-k`, `sym+k-.`, `a-b` (names quoted when needed) |
+| `wordShape` | `constant` (a label-free `+`/`-` expression of integers), any width; `diff` (`a - b`), any width; `abs` (`sym ± k`) and `pcRel` (`sym ± k - .`) in 4 or 8 bytes. No relocation modifiers |
+| `printCodeAlign k` | nothing for `k ≤ 2` (instructions are 4 bytes), else `.p2alignl k, 0xd503201f` (`nop` fill) |
+| `maxInstrSize`, `cfiOffsetAlign`, `cfiInitialCfaOffset` | 4; 8 (the CIE's data alignment factor is `-8`); 0 (the CFA is `sp + 0` on entry) |
+| `commentPrefix`, `cetNote` | `//`; no note (`--cet` is x86-64's) |
+| `instrPltRefs`, `instrModRefs`, `instrDiffs` | none: no `@PLT`, the relocation modifiers are refused until milestones 16 and 20, and no label differences in operands |
+
+**What the instruction printer renders faithfully.** `instrIssues` refuses every instruction
+outside these shapes, each with its reason (`FormIssue.arch` names it where no generic
+constructor fits):
+
+* A branch target (`b`, `bl`, `b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz`) or `adr` target is a label
+  `l`, `l + k` or `l - k`, or a plain integer `k`, which Kraken and `as` both read as relative
+  to the instruction (`b #8` branches to `pc + 8`). Anything else is `unanchoredBranch`:
+  Kraken reads any other integer expression as an absolute address.
+* An `adrp` target is `l`, `l ± k`, or `:pg_hi21:` of one. `as` rejects an integer `adrp`
+  target.
+* `:lo12:l` or `:lo12:(l ± k)` appears only as the immediate of `add #imm` (without
+  `lsl #12`) and as the unsigned offset, without writeback, of a single load or store (`ldr`,
+  `str`, their byte, halfword and signed forms, `ldrsw`); not in pairs, `ldur`/`stur`, `prfm`
+  or any other instruction.
+* Every other constant (arithmetic and logical immediates, `movz`/`movk`/`movn`, offsets) is a
+  plain integer. Kraken prints a label immediate as `#l`, which `as` reads as an immediate.
+* Nowhere a relocation modifier (Kraken's `ConstExpr.sym`: the GOT and TLS operators,
+  milestones 16 and 20), `:hi12:`, or the current instruction's address (Kraken prints both
+  `before_current_instruction` and `after_current_instruction` as `.`).
+* No literal load (`ldr Rt, label`, `ldr Rt, =value`: decision D6 of the milestone-15 plan;
+  `as` builds a hidden pool for `=`), and no `blr` marked by `.tlsdesccall` (milestone 20).
+* No addend `k` is `Int64.minValue`.
+
+Kraken writes compound constants in parentheses (`b (l + 4)`, `adrp x0, :pg_hi21:(d - 4)`),
+which GNU `as` reads as written. Whether each value fits its field (immediate ranges and
+scaling, bitmask immediates, register classes, branch ranges) is encodability, for the encoder
+(step 15.3); until then a structurally valid program can still hold an instruction `as`
+rejects. `retaa`/`retab` need `.arch_extension pauth` in the source, which the backend will
+print when the `pauth` feature is on (step 15.8). Names Kraken's printer would have to quote
+are refused by the core (`quotedNameInInstr`).
 
 ## Testing on AArch64
 
@@ -43,6 +96,13 @@ harnesses exist (milestones 15–22), the arm job runs:
   * `tests/json/run.py --no-exec`: the `as` text path, with Ubuntu's x86-64 cross binutils,
     without linking or running;
 * `tests/aarch64/toolchain.sh`: the AArch64 toolchain itself, on a hand-written program.
+* `tests/aarch64/printed.sh`: the AArch64 printer's output assembles (step "AArch64: printed
+  programs assemble"). `lake exe a64-printed` prints the programs of
+  `tests/A64ProgramTests.lean` (every instruction form `instrIssues` accepts, `retaa`/`retab`
+  after `.arch_extension pauth`, and a program with CFI, line information, comments, code
+  alignment and every data-word shape); `as --fatal-warnings` must assemble each to an
+  AArch64 object whose `.text` has exactly the expected size. Locally it also runs with
+  binutils 2.46 (`LXA_A64_EXTRA_AS`), so that every available version accepts the forms.
 
 The steps named `AArch64: …` also run in the local merge gate on x86-64, with the cross tools
 and QEMU user mode that `scripts/setup-aarch64-cross.sh` installs. The executables they run are
@@ -81,9 +141,8 @@ AArch64 feasibility proofs (milestone 14)"). The floating-point form of the pool
 Everything else is still x86-64-only. STATUS.md, "Gaps: what is x86-64-only", lists each item
 with the AArch64 milestone that covers it. In outline:
 
-* the `Arch` instance, the instruction and operand JSON codec, the checker, the printer's
-  instruction rendering, the encoder and decoder with branch relaxation, and target dispatch
-  in the CLI (milestone 15);
+* the instruction and operand JSON codec, the instruction checker, the encoder and decoder
+  with branch relaxation, and target dispatch in the CLI (the rest of milestone 15);
 * relocation kinds, code models with their lowering and range theorems, the link model's
   AArch64 instance, ELF hygiene and the data and link oracles (milestone 16; TLS in 20);
 * AAPCS64 frames, CFI, the classifier and varargs (milestone 17, integer part; floating point
