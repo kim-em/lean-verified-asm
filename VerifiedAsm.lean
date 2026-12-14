@@ -6,6 +6,7 @@ module
 
 public import VerifiedAsm.Program.Basic
 public import VerifiedAsm.Program.Names
+public import VerifiedAsm.Program.Cfi
 public import VerifiedAsm.Program.Print
 public import VerifiedAsm.Program.Check
 public import VerifiedAsm.Program.CodeModel

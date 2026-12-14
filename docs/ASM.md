@@ -63,6 +63,8 @@ structure Arch where
   printWord : Nat → Const → String          -- `.long e`, …
   printCodeAlign : Nat → List String        -- align code, padding with no-ops only (no jumps)
   cfiOffsetAlign : Nat                      -- CFI offsets `as` factors are multiples of this
+  cfiInitialCfaOffset : Int                 -- the CFA offset at `.cfi_startproc` (8 on x86-64)
+  commentPrefix : String                    -- what starts a comment to the end of the line (`#`; AArch64 `//`)
   cetNote : List String                     -- the control-flow-protection note (`--cet`)
 ```
 
@@ -130,6 +132,7 @@ inductive Item (A : Arch) where
   | align (log2 : Nat)
   | loc (file line column : Nat)
   | cfi (c : CfiDirective)
+  | comment (text : String)
 ```
 
 | Item | Meaning | Printed as |
@@ -142,6 +145,7 @@ inductive Item (A : Arch) where
 | `align k` | pad to a multiple of `2^k` | in code, `Arch.printCodeAlign k` (x86-64: `.p2align 1, 0x90`, `.p2alignw 2, 0x9066`, `.p2alignl k, 0x00401f0f`, as far as `k` needs: at most one `nop`, at most one `xchg %ax, %ax`, then 4-byte `nopl 0(%rax)`; never `as`'s own fill, which jumps over large paddings); `.p2align k` in `@nobits` sections; `.p2align k,0` elsewhere |
 | `loc f l c` | the following instructions come from line `l`, column `c` of file `f` | `.loc f l c` |
 | `cfi c` | a call-frame directive | `.cfi_*` |
+| `comment t` | a free-form comment or annotation; no bytes, no meaning | a tab, `Arch.commentPrefix` (`#` on x86-64), a space and `t` (`\t#` for an empty `t`) |
 
 **String escaping.** Inside `.ascii` (and `.file`) strings, printable ASCII (0x20–0x7e) is
 written as itself except `"` → `\"` and `\` → `\\`; every other byte is a three-digit octal
@@ -156,9 +160,49 @@ symbols are `sym@m`; `.int64` is decimal
 the printed expression has the structure of the AST.
 
 **CFI.** `CfiDirective` has `startproc`, `endproc`, `defCfa reg off`, `defCfaRegister reg`,
-`defCfaOffset off`, `offset reg off`, `restore reg`, `rememberState`, `restoreState`. Register
-operands are DWARF register numbers, printed as numbers (`.cfi_offset 6, -16`). These will be
-generated from frame descriptions (milestone 5).
+`defCfaOffset off`, `offset reg off`, `restore reg`, `rememberState`, `restoreState`, and the
+two relative forms `adjustCfaOffset delta` and `relOffset reg off`. Register operands are DWARF
+register numbers, printed as numbers (`.cfi_offset 6, -16`). The frame code generates the
+absolute forms (milestone 5).
+
+The relative forms are measured from the current CFA offset, which `as` tracks through a
+procedure (GNU `as` manual, "CFI directives"; module `VerifiedAsm.Cfi`): it starts at the
+CIE's at `.cfi_startproc` (`Arch.cfiInitialCfaOffset`, 8 on x86-64: `%rsp + 8` after a call),
+`.cfi_def_cfa` and `.cfi_def_cfa_offset` set it, `.cfi_adjust_cfa_offset` adds to it,
+`.cfi_remember_state` saves it and `.cfi_restore_state` restores the saved one; the CFA
+register does not matter. `.cfi_adjust_cfa_offset delta` is written as `.cfi_def_cfa_offset
+(cfa + delta)`, and `.cfi_rel_offset reg, off` (the register is saved at `off` from the current
+CFA register) as `.cfi_offset reg, (off - cfa)` (`Cfi.resolve`). The checker checks those
+absolute forms, the object writer encodes them, and `as` chooses the CIE on them too: a
+procedure starting with `.cfi_adjust_cfa_offset 8` shares a CIE with one starting with
+`.cfi_def_cfa_offset 16`. Proved: resolving keeps the tracked state at every directive
+(`Cfi.step_resolve`), so it is idempotent (`Cfi.resolveAll_resolveAll`); it leaves a procedure
+without relative directives unchanged (`Cfi.resolveAll_of_absolute`); and `Cfi.relativeFrom`,
+which rewrites `def_cfa_offset`/`offset` into the relative forms (the frames harness uses it),
+is undone by it (`Cfi.resolveFrom_relativeFrom`).
+
+**Comments.** `comment t` prints `t` as an assembler comment on a line of its own. It occupies
+no bytes (`Item.zeroSize`, and every size bound counts it as 0) and has no effect on layout,
+encoding or meaning: the object writer ignores it, the structural, code-model and hardening
+checks treat it as absent (it may come between an alignment and the label it aligns, in
+`@nobits` and mergeable sections, between a label and its landing pad, between the items of a
+dynamic TLS sequence or the entries of a jump table, …), and the peephole pass optimises the
+program as if it were not there (a comment inside a rewritten window is put before the
+replacement). So a program with valid comments (`commentOk`) inserted anywhere is accepted
+exactly when the program without them is, with the same errors, and gives the same direct
+object (`--emit=obj`), plain and with `--peephole`; its source assembled by `as --64` (the
+invocation the harnesses use) gives the same object too. Other `as` options can see comments:
+with `-g` and no `.loc`, `as` attaches each instruction's source line number to it, so a
+comment line changes the line numbers of the instructions after it (it adds no row of its
+own); with `--multibyte-handling=warn` (and `--fatal-warnings`), a comment with a
+non-ASCII character such as `café` is a warning (an error). Tested by `tests/comment-probe.sh`,
+on the JSON corpus and every generator of the golden corpus (`scripts/golden.sh`; not the calls
+harness). Its text must be one line of printable characters (`commentOk`: no ASCII
+control character, which excludes line feed, carriage return, tab and NUL, nor `0x7f`; any
+other Unicode is allowed), else `badComment`: the comment runs to the end of the line, so
+nothing in it is read as assembly (`Print.item_comment`: the item prints as one line without
+`\n` or `\r`). The leading tab matters: at the start of a line, `# 5 "file"` is read by `as`
+as a line marker.
 
 ### Data constructors
 
@@ -207,7 +251,7 @@ structure Symbol where
   normally use `untilLabel` with a local end label placed after their last instruction (their
   encoded size is only known to the assembler); data uses `bytes n`. `log2Align` is the
   symbol's alignment; the label must be preceded by an `align` item at least as large (only
-  labels, `.loc`, CFI, empty zero fill and alignment items in between; the checker carries
+  labels, `.loc`, CFI, comments, empty zero fill and alignment items in between; the checker carries
   this alignment forward in one pass).
 * **Common** (`common size align`): a tentative definition, `.comm name, size, align`; with
   local binding it is preceded by `.local name` and `as` allocates it in `.bss` (after the
@@ -355,7 +399,16 @@ satisfies:
   (`cfiRestoreWithoutRemember`). CFI register numbers are below `2^16` (`badCfiRegister`) and
   offsets in `[-2^31, 2^31)`; `.cfi_offset` offsets, and negative `.cfi_def_cfa` and
   `.cfi_def_cfa_offset` offsets, are multiples of `Arch.cfiOffsetAlign` (8 on x86-64;
-  `badCfiOffset`; `as` factors them by the data alignment and rounds silently).
+  `badCfiOffset`). The two cases differ in `as`: an unaligned register save offset is an
+  error ("register save offset not a multiple of 8"), while an unaligned negative CFA offset
+  is factored by the data alignment and rounded silently. A relative directive's operands are
+  in that range, and the absolute directive it resolves to (see *Items*, CFI) passes the same
+  checks (`badCfiOffset` with the resolved offset): the register save offset
+  `.cfi_rel_offset` makes is in range and aligned (`as` 2.41 and 2.46 reject `.cfi_rel_offset
+  3, -5` at CFA offset 8 as they reject `.cfi_offset 3, -13`), and the CFA offset
+  `.cfi_adjust_cfa_offset` makes is in range and, if negative, aligned (`as` would round it,
+  as for `.cfi_def_cfa_offset`). Comments are allowed in every section, with one line of
+  printable text (`badComment`).
 * **Instructions.** `Arch.instrIssues` is empty (`form issue`; see *x86-64 instruction and data
   forms*); in a label difference `a - b` in an operand (`Arch.instrDiffs`) both labels are
   defined in the same section (`diffSections`). Whether a value fits its operand field is
@@ -561,7 +614,18 @@ the same except where noted; both were probed as black boxes):
   read as negative.
 * An empty `.file` name ends the DWARF file table, so rows naming it refer to no file.
 * `.cfi_def_cfa_offset -9` is encoded as `-8`: negative CFA offsets are factored by the data
-  alignment and rounded. Numeric CFI register operands wrap (`4294967303` is register 7).
+  alignment and rounded. So is a negative CFA offset made by `.cfi_adjust_cfa_offset` (`-12`
+  after `.cfi_def_cfa 6, -16` and `.cfi_adjust_cfa_offset 4` is written as `-8`).
+* `.cfi_adjust_cfa_offset` and `.cfi_rel_offset` follow the CFA offset through
+  `.cfi_remember_state`/`.cfi_restore_state` (as 2.46 observed), and are written with it as the
+  absolute directive they resolve to, in the same encoding variant `as` picks for that one
+  (`DW_CFA_def_cfa_offset`, or `DW_CFA_def_cfa_offset_sf` for a negative offset;
+  `DW_CFA_offset`, or `DW_CFA_offset_extended_sf` for a negative factored offset), also when
+  they move into a CIE.
+* `#` starts a comment to the end of the line; inside it `;`, `/*` and `#` are text. A carriage
+  return does not end it, but a line feed does, and at the very start of a line `# 5 "x.c"`
+  is a line marker that renames the file in diagnostics (hence comments are printed after a
+  tab and must not contain control characters). Numeric CFI register operands wrap (`4294967303` is register 7).
 * `.zero` counts from `2^63` are read as negative and ignored with a warning; a local common
   symbol of such a size fails with `attempt to move .org backwards`.
 * `sh_entsize` from `2^31` warns (`invalid merge entity size`), and larger values become `1`.
@@ -1791,8 +1855,8 @@ Linked.Chains a b`); clobbers, data, externs and landing pads are unions/appends
 
 **CET landing pads.** `Program.checkLandingPads p pads` (`X86Asm.Program.LandingPads`)
 reports `missingLandingPad l` for each `l ∈ pads` not defined in an allocated code section of
-`p` with `endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, empty data and
-`.p2align 0` may come between, in the same `Section` entry); a `lock endbr64` does not count
+`p` with `endbr64` as the next item that occupies bytes (only labels, CFI, `.loc`, comments, empty
+data and `.p2align 0` may come between, in the same `Section` entry); a `lock endbr64` does not count
 (`as` rejects it). The section test is a conservative policy on the input section's flags
 (`exec` and `alloc`), not a statement about the final mapping: a non-allocated section is
 normally in no load segment, though a linker script could still collect it into an executable
@@ -2522,7 +2586,8 @@ Each item is an object with exactly one field, naming its kind:
 | `{"word": {"size": n, "value": const}}` | `kraken (.word n e)` |
 | `{"zero": n}`, `{"align": k}` | `zero n`, `align k` (`2^k` bytes) |
 | `{"loc": {"file": f, "line": l, "column": c}}` | `loc f l c` (`column` defaults to 0) |
-| `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has) |
+| `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState" \| "adjustCfaOffset" \| "relOffset", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has; `adjustCfaOffset`'s `offset` is its `delta`) |
+| `{"comment": "text"}` | `comment t` (any string; the checker refuses one that is not a printable line) |
 | `{"int": {"size": n, "value": v}}` | `Item.int n v` (`v` must fit; 1, 2, 4 or 8 bytes) |
 | `{"float32": bits}`, `{"float64": bits}` | `Item.float32Bits`, `Item.float64Bits` (the IEEE bit pattern as an unsigned integer) |
 | `{"string": "s"}`, `{"cstring": "s"}` | `Item.bytes` of the UTF-8 bytes, `Item.cstring` (with a NUL) |
@@ -2802,7 +2867,7 @@ The rules below were observed with `as` 2.41 as a black box, and the writer foll
   `.shstrtab`. Flags, types and entry sizes are as in the section's directive (TLS sections
   included). A section's alignment is its largest alignment item. Code alignment pads with
   the printer's no-op fill, and other sections pad with zeros. Local commons are allocated at
-  the end of `.bss`.
+  the end of `.bss`. Comment items contribute nothing.
 - **Branch sizes.** Some branches are relaxable: a `jmp` to `label + k`, or a `jcc` to a label,
   where the label is defined in the same section and is not weak. They start short and
   become near when their displacement does not fit. Each round walks the branches in order,
@@ -2884,6 +2949,8 @@ The rules below were observed with `as` 2.41 as a black box, and the writer foll
 - **`.eh_frame`** (from `Item.cfi`):
   - One FDE per `.cfi_startproc`/`.cfi_endproc` pair, with `R_X86_64_PC32` initial
     locations.
+  - The relative directives are resolved first, as `as` does (`Elf.Fde.resolve`, from the CFA
+    offset 8 of the CIE).
   - The CIEs follow `as`: the directives at a procedure's start (up to the first
     `remember_state`/`restore_state`, and before any alignment item to `2 ^ k`, `k ≥ 1`, even
     one that adds no bytes) move into the CIE's initial instructions. The FDE uses
@@ -3164,7 +3231,7 @@ symbols (`Peephole.sectionRegions`: a function, from its symbol's label to the n
 the code before the entry's first symbol), but only for the status flags at returns (below).
 
 In a program the pass optimises, every **chunk** is optimised on its own: a maximal run of Kraken
-directives, `.loc` and `.cfi` items, separated by `.align` items and the ends of regions. Each
+directives, `.loc`, `.cfi` and comment items, separated by `.align` items and the ends of regions. Each
 chunk is a Kraken program of its own (`Peephole.chunkProgram`); a jump to a label outside it is
 a stop (below), and its end is an exit where everything is observed. In a chunk every directive
 has a kind (`Peephole.classify`): a label; a **recognised instruction** (`RInstr`: `mov`,
@@ -3194,7 +3261,7 @@ for calls that follow the ABI. The pass therefore treats the flags as dead only
   else enters: no label in it is the target of a `call` other than its entry or of a jump from
   outside it, and nothing before it in its section can fall into it (the code before it ends with
   a `jmp`, `ret`, `ud2` or `hlt`, followed by nothing but labels nothing refers to and that are
-  not global or weak symbols, alignment, `.loc` and `.cfi`: `Region.clean`; an exported label
+  not global or weak symbols, alignment, `.loc`, `.cfi` and comments: `Region.clean`; an exported label
   just before it, of any type, is an entry another object may call; at the start of a section,
   nothing at all may fall into it if any code section of the program can fall through its end,
   since the linker may place one code section right after another, `.text.g` after `.text`),
@@ -3309,7 +3376,8 @@ level of a Kraken program they are what `stopLive` reads, and both are empty by 
 ### What it rewrites
 
 The rules rewrite **windows** of one or two recognised instructions or jumps, never a label, a
-stop, or a `.loc`/`.cfi` between them. `out` is the set of flags live after the window, `next`
+stop, or a `.loc`/`.cfi` between them (a comment between them does not stop the window; it is
+put before the replacement). `out` is the set of flags live after the window, `next`
 the directive after it:
 
 | rule | window | becomes | side condition |
