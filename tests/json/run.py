@@ -28,7 +28,9 @@
    bytes. A case whose `run` lists
    `requires` (CPU features, e.g. `["fma"]`) skips only the execution, with a "skipped
    execution" line, when the host lacks them (`host_supports`); everything else still runs.
-   Also runs the version-1 converter's self-test (`scripts/json-v1-to-v2.py --self-test`).
+   Also runs the version-1 converter's self-test (`scripts/json-v1-to-v2.py --self-test`), and
+   checks that the schema's AArch64 branch is what `scripts/gen-a64-schema.py` generates
+   (`--check`).
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
    and runs the CLI on those that should pass `check`, assembling and comparing repeat runs
    (and the direct object, as in 2). The AArch64 program `a64-all-instrs` (every constructor of
@@ -43,7 +45,8 @@
    the process with `SIGXFSZ`; that is not tested.)
 
 Two reduced modes, for a machine that is not x86-64 (the AArch64 CI job; PLAN.md, milestone 13):
-- `--no-native`: the schema and the decoder only. Steps 1, 3 (schema), 4 and 5, and in 2 and 3 the
+- `--no-native`: the schema and the decoder only. Steps 1, 3 (schema), 4 and 5 (with the
+  schema generator's `--check` and the converter's self-test), and in 2 and 3 the
   CLI's exit codes, stderr, refusal to write on failure, and the determinism of its source and of
   its direct object (and `--decls-at-use`'s exit code); nothing that runs `as`, `objdump`,
   `readelf`, `objcopy` or `gcc`, or executes a program.
@@ -509,6 +512,10 @@ def main():
         MODE = args[0][2:]
         print(f"json: mode {MODE}")
     stderr_selftest()
+    # The schema's AArch64 branch is what scripts/gen-a64-schema.py generates.
+    c = run([sys.executable, os.path.join(ROOT, "scripts", "gen-a64-schema.py"), "--check"])
+    if c.returncode != 0:
+        fail(f"gen-a64-schema --check: {c.stdout.strip()} {c.stderr.strip()}")
     # The version-1 converter (scripts/json-v1-to-v2.py) on its own generated cases.
     c = run([sys.executable, os.path.join(ROOT, "scripts", "json-v1-to-v2.py"), "--self-test"])
     if c.returncode != 0:
