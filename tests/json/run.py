@@ -40,12 +40,14 @@
    passes or fails as its case says. The CLI does not run AArch64 programs yet: on every one,
    `--target=aarch64` exits 2 and writes nothing. (The Lean decoder's verdict on each, and its
    error message, are checked by `lake test`: `tests/A64JsonTests.lean`.)
-5. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
+5. Deep nesting: constants nested 200 levels deep validate in under 2 s, for both targets
+   (`deep_nesting`).
+6. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
    `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
    the process with `SIGXFSZ`; that is not tested.)
 
 Two reduced modes, for a machine that is not x86-64 (the AArch64 CI job; PLAN.md, milestone 13):
-- `--no-native`: the schema and the decoder only. Steps 1, 3 (schema), 4 and 5 (with the
+- `--no-native`: the schema and the decoder only. Steps 1, 3 (schema), 4, 5 and 6 (with the
   schema generator's `--check` and the converter's self-test), and in 2 and 3 the
   CLI's exit codes, stderr, refusal to write on failure, and the determinism of its source and of
   its direct object (and `--decls-at-use`'s exit code); nothing that runs `as`, `objdump`,
@@ -62,7 +64,7 @@ accepts an integral decimal (`3.0`, `30e-1`) as the Lean decoder does.
 Usage: tests/json/run.py [--no-native | --no-exec]
   (from anywhere; needs `lake build lean-verified-asm json-gen` first)
 """
-import decimal, json, os, re, resource, signal, subprocess, sys, tempfile
+import decimal, json, os, re, resource, signal, subprocess, sys, tempfile, time
 
 import jsonschema
 
@@ -480,6 +482,36 @@ def aarch64_fixtures(v, tmp):
     return len(cases)
 
 
+def deep_nesting(v):
+    """Validation time is linear in the nesting depth of constant expressions: a program whose
+    constant nests 200 levels deep (unary and binary AArch64 operators, and x86-64's `add`)
+    validates in under 2 s. (A schema that tries every recursive alternative on each operand
+    takes time exponential in the depth.)"""
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
+
+    def prog(target, instr):
+        return {"format": "lean-verified-asm", "version": 2, "target": target,
+                "sections": [{"name": ".text", "items": [{"instr": instr}]}]}
+
+    def chain(n, f):
+        e = 0
+        for _ in range(n):
+            e = f(e)
+        return e
+    for name, doc in [
+            ("aarch64 lo12", prog("aarch64", {"op": "B", "target": chain(200, lambda e: ["lo12", e])})),
+            ("aarch64 add", prog("aarch64", {"op": "B", "target": chain(200, lambda e: ["add", e, 1])})),
+            ("aarch64 mixed", prog("aarch64", {"op": "B", "target": chain(200, lambda e: ["sub", 4, ["hi12", e]])})),
+            ("x86_64 add", prog("x86_64", {"op": "jmp", "size": 64, "target": {"rel": chain(200, lambda e: ["add", e, 1])}}))]:
+        t0 = time.monotonic()
+        ok = v.is_valid(doc)
+        dt = time.monotonic() - t0
+        if not ok:
+            fail(f"deep nesting ({name}): the schema refuses it")
+        if dt >= 2:
+            fail(f"deep nesting ({name}): validation took {dt:.1f} s (limit 2 s)")
+
+
 def write_failures(tmp):
     """Exit 5 on a failed flush (`/dev/full`) or write (a file-size limit with `SIGXFSZ`
     ignored). Under the default disposition the kernel kills the process with `SIGXFSZ`
@@ -528,6 +560,7 @@ def main():
         for fn in sorted(os.listdir(os.path.join(HERE, d))):
             if fn.endswith(".json") and f"{d}/{fn}" not in listed:
                 fail(f"{d}/{fn} has no case in cases.json")
+    deep_nesting(v)
     nschema = 0
     for c in cases:
         want = c.get("schema", True)

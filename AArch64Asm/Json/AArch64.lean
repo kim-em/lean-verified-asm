@@ -901,10 +901,16 @@ def decOperation (m : String) : Except String Instr :=
 
 end
 
-/-- Decode an instruction (`encInstr`). Errors are prefixed with the mnemonic, as in
+/-- The mnemonic as a path segment of an error: `(ADD_e)` for a name of letters, digits and
+underscores (every constructor name), and otherwise the name as a JSON string literal,
+`("MO\nV")`, so control characters and the path separator (`pathSep`) are escaped. -/
+def opCtx (m : String) : String :=
+  if m.all (fun c => c.isAlphanum || c == '_') then s!"({m})" else s!"({quoteUser m})"
+
+/-- Decode an instruction (`encInstr`). Errors are prefixed with the mnemonic (`opCtx`), as in
 `instr(ADD_e).dst: "x31" is not a 64-bit general-purpose register or sp`. -/
 def decInstr (j : Json) : Except String Instr := do
   let m ← fieldAs j "op" getStr
-  withCtx s!"({m.replace pathSep "\\u0001"})" (decOperation j m)
+  withCtx (opCtx m) (decOperation j m)
 
 end AArch64Asm.JsonFmt.A64

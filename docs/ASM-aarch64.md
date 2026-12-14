@@ -178,7 +178,8 @@ range (`int64` constants in `[-2^63, 2^63)`, the extend and shift amounts in the
 the natural-number fields non-negative), no unknown fields. Immediate ranges, logical-immediate
 patterns, alignment, index widths and everything else are the checker's. Errors are paths, as on
 x86-64: `sections[0].items[0].instr(ADD_s).dst: "sp" is not a 64-bit general-purpose register
-or xzr`.
+or xzr`. An unknown mnemonic other than letters, digits and underscores appears in
+the path as a JSON string literal (`instr("MO\nV")`), so control characters are escaped.
 
 **Theorem** `AArch64Asm.JsonFmt.A64.decInstr_encInstr : decInstr (encInstr i) = .ok i`, for
 every instruction (built from the round trip of each part: registers, enumerations,
@@ -198,8 +199,10 @@ edit the table and rerun the script rather than the schema. `tests/json/run.py` 
 `section` (which the AArch64 copies follow) without regenerating, fails the test. The branch
 says what JSON Schema can of the same format: the op names
 and each one's fields, the register classes per position (fixed-width positions included), the
-enumerations and integer ranges. It does not check a register's width against `size` (the
-decoder does). `tests/json/run.py` validates every AArch64 fixture against it (also in
+enumerations and integer ranges. It checks a move-wide shift against `size` (32 and 48 only at 64), but not a
+register's width (the decoder does). Each constant-expression operator selects its operands'
+schema by `if`/`then` on the operator, so each operand is validated once and validation time is
+linear in the nesting depth (`tests/json/run.py` checks 200 levels in under 2 s). `tests/json/run.py` validates every AArch64 fixture against it (also in
 `--no-native` mode, in the arm job) and the generated program `a64-all-instrs` (every
 constructor, from `json-gen`); it also checks that the CLI still refuses every AArch64 fixture
 (`--target=aarch64`, exit 2) until the backend comes (step 15.8). `lake test` runs the Lean

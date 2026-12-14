@@ -9177,39 +9177,67 @@
         },
         {
           "type": "array",
+          "minItems": 2,
+          "maxItems": 3,
           "prefixItems": [
             {
               "enum": [
                 "add",
-                "sub"
-              ]
-            },
-            {
-              "$ref": "#/$defs/a64Const"
-            },
-            {
-              "$ref": "#/$defs/a64Const"
-            }
-          ],
-          "items": false,
-          "minItems": 3
-        },
-        {
-          "type": "array",
-          "prefixItems": [
-            {
-              "enum": [
+                "sub",
                 "pg_hi21",
                 "lo12",
                 "hi12"
               ]
-            },
-            {
-              "$ref": "#/$defs/a64Const"
             }
           ],
-          "items": false,
-          "minItems": 2
+          "allOf": [
+            {
+              "if": {
+                "prefixItems": [
+                  {
+                    "enum": [
+                      "add",
+                      "sub"
+                    ]
+                  }
+                ]
+              },
+              "then": {
+                "prefixItems": [
+                  true,
+                  {
+                    "$ref": "#/$defs/a64Const"
+                  },
+                  {
+                    "$ref": "#/$defs/a64Const"
+                  }
+                ],
+                "minItems": 3
+              }
+            },
+            {
+              "if": {
+                "prefixItems": [
+                  {
+                    "enum": [
+                      "pg_hi21",
+                      "lo12",
+                      "hi12"
+                    ]
+                  }
+                ]
+              },
+              "then": {
+                "prefixItems": [
+                  true,
+                  {
+                    "$ref": "#/$defs/a64Const"
+                  }
+                ],
+                "maxItems": 2
+              }
+            }
+          ]
         }
       ]
     },
@@ -12128,7 +12156,27 @@
               "dst",
               "imm"
             ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "if": {
+              "properties": {
+                "size": {
+                  "const": 32
+                }
+              },
+              "required": [
+                "size"
+              ]
+            },
+            "then": {
+              "properties": {
+                "shift": {
+                  "enum": [
+                    0,
+                    16
+                  ]
+                }
+              }
+            }
           }
         },
         {
@@ -12171,7 +12219,27 @@
               "dst",
               "imm"
             ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "if": {
+              "properties": {
+                "size": {
+                  "const": 32
+                }
+              },
+              "required": [
+                "size"
+              ]
+            },
+            "then": {
+              "properties": {
+                "shift": {
+                  "enum": [
+                    0,
+                    16
+                  ]
+                }
+              }
+            }
           }
         },
         {
@@ -12214,7 +12282,27 @@
               "dst",
               "imm"
             ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "if": {
+              "properties": {
+                "size": {
+                  "const": 32
+                }
+              },
+              "required": [
+                "size"
+              ]
+            },
+            "then": {
+              "properties": {
+                "shift": {
+                  "enum": [
+                    0,
+                    16
+                  ]
+                }
+              }
+            }
           }
         },
         {

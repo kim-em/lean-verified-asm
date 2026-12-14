@@ -48,8 +48,16 @@ def generate(s):
         {"type": "object", "properties": {"sym": ref("name"), "modifier": {"enum": ["got", "gottprel", "tlsdesc", "tprel"]}},
          "required": ["sym", "modifier"], "additionalProperties": False},
         {"enum": ["before_current_instruction", "after_current_instruction"]},
-        {"type": "array", "prefixItems": [{"enum": ["add", "sub"]}, ref("a64Const"), ref("a64Const")], "items": False, "minItems": 3},
-        {"type": "array", "prefixItems": [{"enum": ["pg_hi21", "lo12", "hi12"]}, ref("a64Const")], "items": False, "minItems": 2}]}
+        # One array alternative, its operands' schemas chosen by the operator (`if`/`then` on the
+        # first element, which does not descend): each operand is validated once, so validation
+        # time is linear in the nesting depth.
+        {"type": "array", "minItems": 2, "maxItems": 3,
+         "prefixItems": [{"enum": ["add", "sub", "pg_hi21", "lo12", "hi12"]}],
+         "allOf": [
+             {"if": {"prefixItems": [{"enum": ["add", "sub"]}]},
+              "then": {"prefixItems": [True, ref("a64Const"), ref("a64Const")], "minItems": 3}},
+             {"if": {"prefixItems": [{"enum": ["pg_hi21", "lo12", "hi12"]}]},
+              "then": {"prefixItems": [True, ref("a64Const")], "maxItems": 2}}]}]}
     A['a64ShiftReg'] = {"description": "A shifted register (Kraken's ShiftRegExpr), or a register name alone for lsl #0.", "oneOf": [
         ref("a64RegZr"),
         {"type": "object", "properties": {"reg": ref("a64RegZr"), "shift": {"enum": ["lsl", "lsr", "asr", "ror"]}, "amount": I64},
@@ -151,8 +159,13 @@ def generate(s):
         for f, t, r in fs:
             props[f] = T[t]
             if r: req.append(f)
+        then = {"properties": props, "required": req, "additionalProperties": False}
+        if name in ("MOVZ", "MOVK", "MOVN"):
+            # Shifts 32 and 48 only at size 64 (`MovShift`).
+            then["if"] = {"properties": {"size": {"const": 32}}, "required": ["size"]}
+            then["then"] = {"properties": {"shift": {"enum": [0, 16]}}}
         allof.append({"if": {"properties": {"op": {"const": name}}, "required": ["op"]},
-                      "then": {"properties": props, "required": req, "additionalProperties": False}})
+                      "then": then})
     A['a64Instr'] = {"description": "An AArch64 instruction: Kraken's AArch64 Instr, under its Operation constructor name, with \"size\" for the constructors that take the width.",
                      "type": "object", "required": ["op"], "properties": {"op": {"enum": [o[0] for o in ops]}}, "allOf": allof}
     item = copy.deepcopy(d['item'])
