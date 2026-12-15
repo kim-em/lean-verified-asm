@@ -1,11 +1,11 @@
 {
   "format": "lean-verified-asm", "version": 2, "target": "x86_64",
   "symbols": [{"name": "f", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lend"}}}},
-              {"name": "$ext", "type": "object"}],
+              {"name": "$a,b", "type": "object"}],
   "sections": [{"name": ".text", "items": [
     {"label": "f"},
     {"instr": {"op": "mov", "size": 64, "dst": "rax",
-               "src": {"mem": {"base": "rip", "disp": ["sub", {"sym": "$ext", "modifier": "GOTPCREL"}, "after_current_instruction"]}}}},
+               "src": {"mem": {"base": "rip", "disp": ["sub", {"sym": "$a,b", "modifier": "GOTPCREL"}, "after_current_instruction"]}}}},
     {"instr": {"op": "ret", "size": 64}},
     {"label": ".Lend"}
   ]}]

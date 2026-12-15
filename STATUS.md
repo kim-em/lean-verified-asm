@@ -1453,12 +1453,24 @@ on an AArch64 object (13.5); the AArch64 JSON codec and its schema branch (15.7)
   arguments and the GOT and TLS relocation operators, the MXCSR/x87 control-word assumption stated
   on `SysV.Call`, and the float library as `hardwarefloat` from `kim-em/lean-hardware-float`
   `c4fd9b38c`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
-  there: quoting (1), operand grouping (2), symbolic unanchored targets (3), modifier placement
+  there: quoting (1; worked around on x86-64 by `X86.printInstr`, issue #56), operand grouping (2), symbolic unanchored targets (3), modifier placement
   (5), `nopalign` (8); the checker rejects those forms.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); the
   integration gate waits on kim-em/lean-verified-c-compiler#2.
 
 ## Notes for consumers
+
+- **Quoted names in x86-64 instructions (issue #56, item 4).** Instructions may refer to names
+  that need quotes (`"$1"(%rip)`, `$"$1"`, `call "a b"@PLT`, `je "9"`): `x86_64.printInstr`
+  (`X86.printInstr`) quotes every label that is not plain before Kraken prints it (plain names
+  print as before, so existing output is unchanged). Refused, with new or narrowed errors: a
+  name ending in `\` in an instruction (`ErrorKind.backslashNameInInstr`, new; `as` misreads
+  it), and under a modifier, in instructions and data words, a name with `,` or `;`
+  (`quotedNameUnderModifier`, which no longer refuses other quoted names on x86-64). The core
+  rule is per architecture: `Arch.quotesInstrNames` (default `false`, which keeps
+  `quotedNameInInstr` and the old modifier rule, as for AArch64). The AT&T parser reads quoted
+  names (`Att.Tok.quoted`). Checked with GNU `as` 2.41 and 2.46 (`docs/ASM-x86_64.md`), and by
+  the data oracle's `quotedinstr`/`quotednames` fixtures and the `quoted_names.json` case.
 
 - **Every library module is a `module` file (issue #31).** The public entry modules
   (`X86Asm.Interface`, `X86Asm.Check`, `X86Asm.Encode.*`, `X86Asm.Decode.*`, `X86Asm.Link.*`,

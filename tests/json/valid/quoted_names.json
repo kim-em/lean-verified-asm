@@ -1,0 +1,63 @@
+{
+  "format": "lean-verified-asm",
+  "version": 2,
+  "target": "x86_64",
+  "symbols": [
+    {"name": "main", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}, "log2Align": 4}}},
+    {"name": "a b", "binding": "local", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".L$ab_end"}, "log2Align": 4}}},
+    {"name": "$1", "binding": "local", "type": "object",
+     "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},
+    {"name": "%rax", "binding": "local", "type": "object",
+     "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},
+    {"name": "é\"q\\", "binding": "local", "type": "object",
+     "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},
+    {"name": "9,lives", "binding": "local", "type": "object",
+     "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},
+    {"name": "$g", "binding": "local", "type": "object",
+     "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}}
+  ],
+  "sections": [
+    {"name": ".data", "items": [
+      {"align": 3}, {"label": "$1"}, {"int": {"size": 8, "value": 42}},
+      {"align": 3}, {"label": "%rax"}, {"int": {"size": 8, "value": 7}},
+      {"align": 3}, {"label": "é\"q\\"}, {"int": {"size": 8, "value": 5}},
+      {"align": 3}, {"label": "9,lives"}, {"word": {"size": 8, "value": {"label": "é\"q\\"}}},
+      {"align": 3}, {"label": "$g"}, {"int": {"size": 8, "value": 3}}
+    ]},
+    {"name": ".text", "items": [
+      {"align": 4},
+      {"label": "a b"},
+      {"instr": {"op": "mov", "size": 64, "dst": "rax",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": "$1"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".L$ab_end"},
+      {"align": 4},
+      {"label": "main"},
+      {"instr": {"op": "call", "size": 64,
+                 "target": {"rel": ["sub", {"label": "a b"}, "after_current_instruction"]}}},
+      {"instr": {"op": "sub", "size": 64, "dst": "rax", "src": {"imm": 42}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rcx",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": "%rax"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "sub", "size": 64, "dst": "rcx", "src": {"imm": 7}}},
+      {"instr": {"op": "or", "size": 64, "dst": "rax", "src": "rcx"}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rcx",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": "9,lives"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rcx", "src": {"mem": {"base": "rcx"}}}},
+      {"instr": {"op": "sub", "size": 64, "dst": "rcx", "src": {"imm": 5}}},
+      {"instr": {"op": "or", "size": 64, "dst": "rax", "src": "rcx"}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rcx",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"sym": "$g", "modifier": "GOTPCREL"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rcx", "src": {"mem": {"base": "rcx"}}}},
+      {"instr": {"op": "sub", "size": 64, "dst": "rcx", "src": {"imm": 3}}},
+      {"instr": {"op": "or", "size": 64, "dst": "rax", "src": "rcx"}},
+      {"instr": {"op": "test", "size": 64, "a": "rax", "b": "rax"}},
+      {"instr": {"op": "jcc", "size": 64, "cc": "z", "target": ".L x"}},
+      {"instr": {"op": "mov", "size": 32, "dst": "eax", "src": {"imm": 1}}},
+      {"label": ".L x"},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lmain_end"}
+    ]}
+  ]
+}

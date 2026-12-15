@@ -208,7 +208,18 @@ def attTests : T Unit := do
       ("jmp 1f", "localLabelReference"), ("movl $4/2, %eax", "unsupportedCharacter"),
       ("movl $(4), %eax", "syntax"), ("nop nop", "unsupportedInstruction"),
       ("addl %ecx", "unsupportedInstruction"), ("addl %ecx,, %eax", "syntax"),
-      ("movl $foo@bogus, %eax", "syntax"), ("% eax", "syntax"), ("", "syntax") ]
+      ("movl $foo@bogus, %eax", "syntax"), ("% eax", "syntax"), ("", "syntax"),
+      -- Quoted names (issue #56): the printer quotes names that are not plain.
+      ("movq \"$1\"(%rip), %rax", "movq \"$1\"(%rip), %rax"),
+      ("movq $\"a b\"+4, %rax", "movq $\"a b\"+4, %rax"),
+      ("call \"$f\"@plt", "call \"$f\"@PLT"), ("je \"9\"", "je \"9\""),
+      ("jmp \"%rax\"", "jmp \"%rax\""), ("movq \"foo\"(%rip), %rax", "movq foo(%rip), %rax"),
+      ("movq .foo(%rip), %rax", "movq \".foo\"(%rip), %rax"),
+      ("movq \".\"(%rip), %rax", "movq \".\"(%rip), %rax"),
+      ("movq \"q\\\"x\\\\y\"(%rip), %rax", "movq \"q\\\"x\\\\y\"(%rip), %rax"),
+      ("movq \"a\\\\\"(%rip), %rax", "syntax"), ("movq \"a\\x\"(%rip), %rax", "syntax"),
+      ("movq \"a@b\"(%rip), %rax", "unsupportedCharacter"), ("movq \"ab(%rip), %rax", "syntax"),
+      ("movq \"\"(%rip), %rax", "syntax"), ("\"movq\" %rax, %rbx", "syntax") ]
   for (t, want) in cases do
     check s!"att `{t}`" (att t == want) s!"gives `{att t}`, expected `{want}`"
   -- The table is the printer's: every sample is filed under the mnemonic it prints.
