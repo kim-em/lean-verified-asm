@@ -360,6 +360,15 @@
     not feasible (imperative passes over hash maps); the probe states it as a test.
   - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
     errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
+- **Kraken pin to `integration` `f88280b3f`** (milestone 16, step 16.1; branch `m16-kraken-pin`;
+  `docs/KRAKEN.md`): from `e250fa0bb`, Kraken's `a64-linked` (fast-forwarded). AArch64 code can
+  now be run against a `SymbolResolver`: `Kraken.AArch64.Executable.withResolver`,
+  `LinkedFragmentSpec`, `step_at_withResolver` and `Eventually.append_left_withResolver`/
+  `append_right_withResolver`, and `kprologue`/`kstep` step the linked form. The milestone-16
+  lowering proofs (step 16.7) need it. `kstep` does not rewrite AArch64 `symbol!` from a
+  hypothesis (`docs/KRAKEN.md`, gap L1), so such proofs finish with a `zetaDelta` `simp`. x64's
+  Kraken code is unchanged, and nothing in this repository changed.
+
 - **The float library's rename** (issue #28, branch `kraken-pin-44`; `docs/KRAKEN.md`): Kraken
   is pinned to `integration` `e250fa0bb`, Kraken's `hwfloat-rename` (fast-forwarded), which
   requires the float library under its new names: Lake package `hardwarefloat` (was
