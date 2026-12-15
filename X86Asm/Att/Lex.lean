@@ -15,6 +15,11 @@ Naming" and "Memory References"), for `X86Asm.Att.parseInstr`. It is total and p
 
 * **Words** (symbol names and mnemonics): a letter, `_` or `.`, then letters, digits, `_`, `.`
   and `$`. A lone `.` is the location counter.
+* **Quoted names**: a symbol name between double quotes, in which `\"` is a double quote and
+  `\\` a backslash (the escapes the printer writes, `Names.quote`); a quoted `"."` is the
+  symbol `.`, not the location counter. Any other escape, a control character, `@` (in no valid
+  name, `Names.validName`), an empty name and a name ending in `\` are refused (in an instruction operand `as` reads the closing `\"` of
+  `"a\\"` as an escaped quote, "unbalanced double quotes").
 * **Registers**: `%`, optional spaces, then a name of letters and digits, lowercased (`as`
   accepts `%EAX` and `% eax`).
 * **Numbers**: `0`, decimal (`[1-9][0-9]*`), octal (`0[0-7]+`), hexadecimal (`0x…`, `0X…`) and
@@ -40,6 +45,8 @@ inductive Tok where
   | punct (c : Char)
   | modifier (name : String)
   | pseudo (name : String)
+  /-- A quoted symbol name, unescaped. -/
+  | quoted (name : String)
   deriving DecidableEq, Repr, Inhabited, Hashable
 
 /-- Why a statement is refused. -/
@@ -130,6 +137,8 @@ inductive LexState where
   | atSign (at_ : Nat)
   | modifier (at_ : Nat) (acc : List Char)
   | brace (at_ : Nat) (acc : List Char)
+  /-- In a quoted name; `esc`: after a backslash. -/
+  | str (at_ : Nat) (acc : List Char) (esc : Bool)
 
 abbrev Toks := Array (Tok × Nat)
 
@@ -141,6 +150,7 @@ def startChar (c : Char) (i : Nat) (out : Toks) : Except ParseError (LexState ×
   else if c == '%' then .ok (.pct i, out)
   else if c == '@' then .ok (.atSign i, out)
   else if c == '{' then .ok (.brace i [], out)
+  else if c == '"' then .ok (.str i [] false, out)
   else if "$*,():+-".contains c then .ok (.start, out.push (.punct c, i))
   else .error ⟨i, .unsupportedCharacter c⟩
 
@@ -158,6 +168,7 @@ def finish (st : LexState) (out : Toks) (endAt : Nat) : Except ParseError Toks :
   | .atSign _ => .error ⟨endAt, .syntax "expected a modifier name after `@`"⟩
   | .modifier i acc => .ok (out.push (.modifier (String.ofList acc.reverse).toLower, i))
   | .brace i _ => .error ⟨i, .syntax "unterminated `{`"⟩
+  | .str i _ _ => .error ⟨i, .syntax "unterminated quoted name"⟩
 
 /-- Lex the characters (with their offsets); `n` is the offset of the end. -/
 def lexAux (n : Nat) : List (Char × Nat) → LexState → Toks → Except ParseError Toks
@@ -190,6 +201,20 @@ def lexAux (n : Nat) : List (Char × Nat) → LexState → Toks → Except Parse
         else lexAux n rest .start (out.push (.pseudo (String.ofList acc.reverse).toLower, j))
       else if c.isAlphanum then lexAux n rest (.brace j (c :: acc)) out
       else .error ⟨i, .unsupportedCharacter c⟩
+    | .str j acc esc =>
+      if esc then
+        if c == '"' || c == '\\' then lexAux n rest (.str j (c :: acc) false) out
+        else .error ⟨i, .syntax "unsupported escape in a quoted name (only `\\\"` and `\\\\`)"⟩
+      else if c == '\\' then lexAux n rest (.str j acc true) out
+      else if c == '"' then
+        if acc.isEmpty then .error ⟨j, .syntax "empty quoted name"⟩
+        else if acc.head? == some '\\' then
+          .error ⟨j, .syntax "a quoted name may not end in `\\` (`as` misreads it in an operand)"⟩
+        else lexAux n rest .start (out.push (.quoted (String.ofList acc.reverse), j))
+      -- `@` is in no valid name (`Names.validName`); `as` reads a modifier even inside quotes.
+      else if c.toNat < 0x20 || c.toNat == 0x7f || c == '@' then
+        .error ⟨i, .unsupportedCharacter c⟩
+      else lexAux n rest (.str j (c :: acc) false) out
 
 /-- The tokens of a statement, each with its character offset. -/
 def lex (s : String) : Except ParseError Toks :=

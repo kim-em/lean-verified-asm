@@ -11,7 +11,8 @@ public import VerifiedAsm.Program.Print
 # The x86-64 architecture
 
 `x86_64 : Arch` over Kraken's AST. Instructions are printed by Kraken's AT&T printer
-(`Kraken.X64.ATT.instr`); data words are printed here.
+(`Kraken.X64.ATT.instr`), with their names quoted first (`printInstr`); data words are printed
+here.
 
 **What the instruction printer renders faithfully.** Kraken's printer writes constant
 expressions without parentheses and labels without quotes (Kraken gaps 1 and 2 in
@@ -59,7 +60,9 @@ renders exactly (each item names its Kraken gap, if any):
   SDM's recommended single instructions, and other lengths have none).
 
 Each remaining restriction is lifted when the corresponding Kraken printer gap is fixed.
-Names needing quotes are rejected by the generic checker (`quotedNameInInstr`).
+Names are quoted here (`printInstr`, working around gap 1), so instructions may refer to any
+valid name except those `as` misreads quoted (the generic checker's `backslashNameInInstr` and
+`quotedNameUnderModifier`).
 -/
 
 @[expose] public section
@@ -443,6 +446,244 @@ def instrIssues (i : Instr) : List FormIssue :=
 
 
 
+/-! ## Quoting names
+
+Kraken's AT&T printer writes labels raw (Kraken gap 1). `printInstr` first rewrites every label
+of the instruction to its `as` spelling (`Names.quote`: plain names unchanged, others in double
+quotes), so the printer writes quoted names; an instruction referring only to plain names is
+unchanged. -/
+
+namespace MapLabels
+
+/-- `e` with `f` applied to every label, plain or under a modifier. -/
+def const (f : Kraken.Label → Kraken.Label) : ConstExpr → ConstExpr
+  | .label l => .label (f l)
+  | .sym m l => .sym m (f l)
+  | .add a b => .add (const f a) (const f b)
+  | .sub a b => .sub (const f a) (const f b)
+  | e@(.int64 _) | e@.before_current_instruction | e@.after_current_instruction => e
+
+def addr (f : Kraken.Label → Kraken.Label) (a : AddrExpr) : AddrExpr :=
+  { a with disp := const f a.disp }
+
+def rm (f : Kraken.Label → Kraken.Label) {w} : RegOrMem w → RegOrMem w
+  | .reg r => .reg r
+  | .mem a => .mem (addr f a)
+
+def avxRm (f : Kraken.Label → Kraken.Label) {w} : AvxRegOrMem w → AvxRegOrMem w
+  | .avx r => .avx r
+  | .mem a => .mem (addr f a)
+
+def operand (f : Kraken.Label → Kraken.Label) {w} : Operand w → Operand w
+  | .regOrMem o => .regOrMem (rm f o)
+  | .imm c => .imm (const f c)
+
+def count (f : Kraken.Label → Kraken.Label) : ShiftCountExpr → ShiftCountExpr
+  | .cl => .cl
+  | .imm8 c => .imm8 (const f c)
+
+def target (f : Kraken.Label → Kraken.Label) : RelRegOrMem → RelRegOrMem
+  | .rel c => .rel (const f c)
+  | .reg r => .reg r
+  | .mem a => .mem (addr f a)
+
+/-- `operation` with `f` applied to every label (one case per constructor, no wildcard, so
+a new Kraken operation fails to compile here until it is handled). -/
+def operation (f : Kraken.Label → Kraken.Label) {w} : Operation w → Operation w
+  | .mov x0 x1 => .mov (rm f x0) (operand f x1)
+  | .movsx x0 x1 => .movsx (rm f x0) (rm f x1)
+  | .movzx x0 x1 => .movzx (rm f x0) (rm f x1)
+  | .push x0 => .push (operand f x0)
+  | .pop x0 => .pop (rm f x0)
+  | .leave => .leave
+  | .setcc x0 x1 => .setcc x0 (rm f x1)
+  | .cmovcc x0 x1 x2 => .cmovcc x0 x1 (rm f x2)
+  | .cbw => .cbw
+  | .cwd => .cwd
+  | .movs x0 => .movs x0
+  | .stos x0 => .stos x0
+  | .lea x0 x1 => .lea x0 (addr f x1)
+  | .add x0 x1 => .add (rm f x0) (operand f x1)
+  | .adc x0 x1 => .adc (rm f x0) (operand f x1)
+  | .adcx x0 x1 => .adcx x0 (rm f x1)
+  | .adox x0 x1 => .adox x0 (rm f x1)
+  | .inc x0 => .inc (rm f x0)
+  | .dec x0 => .dec (rm f x0)
+  | .neg x0 => .neg (rm f x0)
+  | .sub x0 x1 => .sub (rm f x0) (operand f x1)
+  | .sbb x0 x1 => .sbb (rm f x0) (operand f x1)
+  | .cmp x0 x1 => .cmp (rm f x0) (operand f x1)
+  | .mul x0 => .mul (rm f x0)
+  | .mulx x0 x1 x2 => .mulx x0 x1 (rm f x2)
+  | .imul1 x0 => .imul1 (rm f x0)
+  | .imul x0 x1 x2 => .imul (Option.map (rm f) x0) (rm f x1) (operand f x2)
+  | .div x0 => .div (rm f x0)
+  | .idiv x0 => .idiv (rm f x0)
+  | .test x0 x1 => .test (rm f x0) (operand f x1)
+  | .and x0 x1 => .and (rm f x0) (operand f x1)
+  | .not x0 => .not (rm f x0)
+  | .or x0 x1 => .or (rm f x0) (operand f x1)
+  | .xor x0 x1 => .xor (rm f x0) (operand f x1)
+  | .shl x0 x1 => .shl (rm f x0) (count f x1)
+  | .shr x0 x1 => .shr (rm f x0) (count f x1)
+  | .sar x0 x1 => .sar (rm f x0) (count f x1)
+  | .shld x0 x1 x2 => .shld (rm f x0) x1 (count f x2)
+  | .shrd x0 x1 x2 => .shrd (rm f x0) x1 (count f x2)
+  | .rol x0 x1 => .rol (rm f x0) (count f x1)
+  | .ror x0 x1 => .ror (rm f x0) (count f x1)
+  | .rcl x0 x1 => .rcl (rm f x0) (count f x1)
+  | .rcr x0 x1 => .rcr (rm f x0) (count f x1)
+  | .bswap x0 => .bswap x0
+  | .tzcnt x0 x1 => .tzcnt x0 (rm f x1)
+  | .lzcnt x0 x1 => .lzcnt x0 (rm f x1)
+  | .bsf x0 x1 => .bsf x0 (rm f x1)
+  | .bsr x0 x1 => .bsr x0 (rm f x1)
+  | .popcnt x0 x1 => .popcnt x0 (rm f x1)
+  | .bt x0 x1 => .bt (rm f x0) (operand f x1)
+  | .bts x0 x1 => .bts (rm f x0) (operand f x1)
+  | .btr x0 x1 => .btr (rm f x0) (operand f x1)
+  | .btc x0 x1 => .btc (rm f x0) (operand f x1)
+  | .xchg x0 x1 => .xchg (rm f x0) x1
+  | .xadd x0 x1 => .xadd (rm f x0) x1
+  | .cmpxchg x0 x1 => .cmpxchg (rm f x0) x1
+  | .cmpxchg16b x0 => .cmpxchg16b (addr f x0)
+  | .rorx x0 x1 x2 => .rorx x0 (rm f x1) (const f x2)
+  | .shlx x0 x1 x2 => .shlx x0 (rm f x1) x2
+  | .shrx x0 x1 x2 => .shrx x0 (rm f x1) x2
+  | .sarx x0 x1 x2 => .sarx x0 (rm f x1) x2
+  | .cld => .cld
+  | .std => .std
+  | .jcc x0 x1 => .jcc x0 (f x1)
+  | .jrcxz x0 => .jrcxz (f x0)
+  | .jmp x0 x1 => .jmp (target f x0) x1
+  | .call x0 x1 => .call (target f x0) x1
+  | .ret => .ret
+  | .ud2 => .ud2
+  | .hlt => .hlt
+  | .endbr64 => .endbr64
+  | .nop x0 => .nop x0
+  | .nopalign x0 x1 => .nopalign x0 x1
+  | .prefetch x0 x1 => .prefetch x0 (addr f x1)
+  | .mfence => .mfence
+
+/-- `avxOperation` with `f` applied to every label (one case per constructor, no wildcard, so
+a new Kraken operation fails to compile here until it is handled). -/
+def avxOperation (f : Kraken.Label → Kraken.Label) {w} : AvxOperation w → AvxOperation w
+  | .movups x0 x1 => .movups (avxRm f x0) (avxRm f x1)
+  | .vmovups x0 x1 => .vmovups (avxRm f x0) (avxRm f x1)
+  | .movaps x0 x1 => .movaps (avxRm f x0) (avxRm f x1)
+  | .vmovaps x0 x1 => .vmovaps (avxRm f x0) (avxRm f x1)
+  | .movapd x0 x1 => .movapd (avxRm f x0) (avxRm f x1)
+  | .vmovdqa x0 x1 => .vmovdqa (avxRm f x0) (avxRm f x1)
+  | .subps x0 x1 => .subps (avxRm f x0) (avxRm f x1)
+  | .addps x0 x1 => .addps (avxRm f x0) (avxRm f x1)
+  | .andps x0 x1 => .andps (avxRm f x0) (avxRm f x1)
+  | .andpd x0 x1 => .andpd (avxRm f x0) (avxRm f x1)
+  | .andnps x0 x1 => .andnps (avxRm f x0) (avxRm f x1)
+  | .andnpd x0 x1 => .andnpd (avxRm f x0) (avxRm f x1)
+  | .orps x0 x1 => .orps (avxRm f x0) (avxRm f x1)
+  | .orpd x0 x1 => .orpd (avxRm f x0) (avxRm f x1)
+  | .xorps x0 x1 => .xorps (avxRm f x0) (avxRm f x1)
+  | .xorpd x0 x1 => .xorpd (avxRm f x0) (avxRm f x1)
+  | .movdqu x0 x1 => .movdqu (avxRm f x0) (avxRm f x1)
+  | .movdqa x0 x1 => .movdqa (avxRm f x0) (avxRm f x1)
+  | .paddd x0 x1 => .paddd (avxRm f x0) (avxRm f x1)
+  | .pand x0 x1 => .pand (avxRm f x0) (avxRm f x1)
+  | .pandn x0 x1 => .pandn (avxRm f x0) (avxRm f x1)
+  | .por x0 x1 => .por (avxRm f x0) (avxRm f x1)
+  | .pxor x0 x1 => .pxor (avxRm f x0) (avxRm f x1)
+  | .pshufb x0 x1 => .pshufb (avxRm f x0) (avxRm f x1)
+  | .pshufd x0 x1 x2 => .pshufd (avxRm f x0) (avxRm f x1) (const f x2)
+  | .palignr x0 x1 x2 => .palignr (avxRm f x0) (avxRm f x1) (const f x2)
+  | .pblendw x0 x1 x2 => .pblendw (avxRm f x0) (avxRm f x1) (const f x2)
+  | .movIn x0 x1 x2 => .movIn x0 x1 (rm f x2)
+  | .movOut x0 x1 x2 => .movOut x0 (rm f x1) x2
+  | .movq x0 x1 => .movq x0 x1
+  | .movss x0 x1 => .movss (avxRm f x0) (avxRm f x1)
+  | .movsd x0 x1 => .movsd (avxRm f x0) (avxRm f x1)
+  | .addss x0 x1 => .addss x0 (avxRm f x1)
+  | .addsd x0 x1 => .addsd x0 (avxRm f x1)
+  | .subss x0 x1 => .subss x0 (avxRm f x1)
+  | .subsd x0 x1 => .subsd x0 (avxRm f x1)
+  | .mulss x0 x1 => .mulss x0 (avxRm f x1)
+  | .mulsd x0 x1 => .mulsd x0 (avxRm f x1)
+  | .divss x0 x1 => .divss x0 (avxRm f x1)
+  | .divsd x0 x1 => .divsd x0 (avxRm f x1)
+  | .sqrtss x0 x1 => .sqrtss x0 (avxRm f x1)
+  | .sqrtsd x0 x1 => .sqrtsd x0 (avxRm f x1)
+  | .minss x0 x1 => .minss x0 (avxRm f x1)
+  | .minsd x0 x1 => .minsd x0 (avxRm f x1)
+  | .maxss x0 x1 => .maxss x0 (avxRm f x1)
+  | .maxsd x0 x1 => .maxsd x0 (avxRm f x1)
+  | .cvtss2sd x0 x1 => .cvtss2sd x0 (avxRm f x1)
+  | .cvtsd2ss x0 x1 => .cvtsd2ss x0 (avxRm f x1)
+  | .ucomiss x0 x1 => .ucomiss x0 (avxRm f x1)
+  | .ucomisd x0 x1 => .ucomisd x0 (avxRm f x1)
+  | .comiss x0 x1 => .comiss x0 (avxRm f x1)
+  | .comisd x0 x1 => .comisd x0 (avxRm f x1)
+  | .cvtsi2ss x0 x1 x2 => .cvtsi2ss x0 x1 (rm f x2)
+  | .cvtsi2sd x0 x1 x2 => .cvtsi2sd x0 x1 (rm f x2)
+  | .cvttss2si x0 x1 x2 => .cvttss2si x0 x1 (avxRm f x2)
+  | .cvttsd2si x0 x1 x2 => .cvttsd2si x0 x1 (avxRm f x2)
+  | .vmovdqu x0 x1 => .vmovdqu (avxRm f x0) (avxRm f x1)
+  | .vmovIn x0 x1 x2 => .vmovIn x0 x1 (rm f x2)
+  | .vmovOut x0 x1 x2 => .vmovOut x0 (rm f x1) x2
+  | .vmovq x0 x1 => .vmovq x0 x1
+  | .vzeroupper => .vzeroupper
+  | .vfmadd132ss x0 x1 x2 => .vfmadd132ss x0 x1 (avxRm f x2)
+  | .vfmadd132sd x0 x1 x2 => .vfmadd132sd x0 x1 (avxRm f x2)
+  | .vfmadd213ss x0 x1 x2 => .vfmadd213ss x0 x1 (avxRm f x2)
+  | .vfmadd213sd x0 x1 x2 => .vfmadd213sd x0 x1 (avxRm f x2)
+  | .vfmadd231ss x0 x1 x2 => .vfmadd231ss x0 x1 (avxRm f x2)
+  | .vfmadd231sd x0 x1 x2 => .vfmadd231sd x0 x1 (avxRm f x2)
+  | .vfmsub132ss x0 x1 x2 => .vfmsub132ss x0 x1 (avxRm f x2)
+  | .vfmsub132sd x0 x1 x2 => .vfmsub132sd x0 x1 (avxRm f x2)
+  | .vfmsub213ss x0 x1 x2 => .vfmsub213ss x0 x1 (avxRm f x2)
+  | .vfmsub213sd x0 x1 x2 => .vfmsub213sd x0 x1 (avxRm f x2)
+  | .vfmsub231ss x0 x1 x2 => .vfmsub231ss x0 x1 (avxRm f x2)
+  | .vfmsub231sd x0 x1 x2 => .vfmsub231sd x0 x1 (avxRm f x2)
+  | .vfnmadd132ss x0 x1 x2 => .vfnmadd132ss x0 x1 (avxRm f x2)
+  | .vfnmadd132sd x0 x1 x2 => .vfnmadd132sd x0 x1 (avxRm f x2)
+  | .vfnmadd213ss x0 x1 x2 => .vfnmadd213ss x0 x1 (avxRm f x2)
+  | .vfnmadd213sd x0 x1 x2 => .vfnmadd213sd x0 x1 (avxRm f x2)
+  | .vfnmadd231ss x0 x1 x2 => .vfnmadd231ss x0 x1 (avxRm f x2)
+  | .vfnmadd231sd x0 x1 x2 => .vfnmadd231sd x0 x1 (avxRm f x2)
+  | .vfnmsub132ss x0 x1 x2 => .vfnmsub132ss x0 x1 (avxRm f x2)
+  | .vfnmsub132sd x0 x1 x2 => .vfnmsub132sd x0 x1 (avxRm f x2)
+  | .vfnmsub213ss x0 x1 x2 => .vfnmsub213ss x0 x1 (avxRm f x2)
+  | .vfnmsub213sd x0 x1 x2 => .vfnmsub213sd x0 x1 (avxRm f x2)
+  | .vfnmsub231ss x0 x1 x2 => .vfnmsub231ss x0 x1 (avxRm f x2)
+  | .vfnmsub231sd x0 x1 x2 => .vfnmsub231sd x0 x1 (avxRm f x2)
+  | .sha256rnds2 x0 x1 => .sha256rnds2 (avxRm f x0) (avxRm f x1)
+  | .sha256msg1 x0 x1 => .sha256msg1 (avxRm f x0) (avxRm f x1)
+  | .sha256msg2 x0 x1 => .sha256msg2 (avxRm f x0) (avxRm f x1)
+  | .vmovdqu32 x0 x1 => .vmovdqu32 (avxRm f x0) (avxRm f x1)
+  | .vmovdqa32 x0 x1 => .vmovdqa32 (avxRm f x0) (avxRm f x1)
+  | .vpaddd x0 x1 x2 => .vpaddd (avxRm f x0) (avxRm f x1) (avxRm f x2)
+  | .vprord x0 x1 x2 => .vprord (avxRm f x0) (avxRm f x1) (const f x2)
+  | .vpsrld x0 x1 x2 => .vpsrld (avxRm f x0) (avxRm f x1) (const f x2)
+  | .vpternlogd x0 x1 x2 x3 => .vpternlogd (avxRm f x0) (avxRm f x1) (avxRm f x2) (const f x3)
+  | .vpshufb x0 x1 x2 => .vpshufb (avxRm f x0) (avxRm f x1) (avxRm f x2)
+  | .vshufps x0 x1 x2 x3 => .vshufps (avxRm f x0) (avxRm f x1) (avxRm f x2) (const f x3)
+  | .vpermi2q x0 x1 x2 => .vpermi2q (avxRm f x0) (avxRm f x1) (avxRm f x2)
+  | .vpermi2d x0 x1 x2 => .vpermi2d (avxRm f x0) (avxRm f x1) (avxRm f x2)
+  | .vinserti64x4 x0 x1 x2 x3 => .vinserti64x4 (avxRm f x0) (avxRm f x1) (avxRm f x2) (const f x3)
+
+/-- `i` with `f` applied to every label of its operands. -/
+def instr (f : Kraken.Label → Kraken.Label) : Instr → Instr
+  | .regular aw w op lock => .regular aw w (operation f op) lock
+  | .avx aw w op => .avx aw w (avxOperation f op)
+
+end MapLabels
+
+/-- The AT&T text of an instruction: Kraken's printer (`Kraken.X64.ATT.instr`), with the names
+quoted when needed (`Names.quote`). GNU `as` 2.41 and 2.46 read every valid name quoted in
+every operand position, except one ending in `\` (refused by the checker,
+`backslashNameInInstr`) and, under a relocation modifier, one with `,` or `;`
+(`quotedNameUnderModifier`). -/
+def printInstr (i : Instr) : String :=
+  Kraken.X64.ATT.instr (MapLabels.instr quote i)
+
 /-- Code alignment to `2 ^ k` with explicit no-op fill, never a jump: `.p2align k` lets `as`
 choose the padding, and for large paddings it emits a short `jmp` over the rest. Instead, one
 `nop` (`90`) aligns to 2, one `xchg %ax, %ax` (`66 90`, `.p2alignw` fill) to 4, and repeated
@@ -486,7 +727,8 @@ def x86_64 : Arch where
   maxInstrSize := 15
   instrIssues := X86.instrIssues
   wordShape := X86.wordShape
-  printInstr := Kraken.X64.ATT.instr
+  printInstr := X86.printInstr
+  quotesInstrNames := true
   printWord := X86.printWord
   printCodeAlign := X86.codeAlign
   cfiOffsetAlign := 8

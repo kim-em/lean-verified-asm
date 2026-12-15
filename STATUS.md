@@ -480,6 +480,34 @@
       constructor-only forms (symbol addends, literal `adrp`); 120 refusals with their class;
       `Fragment.resolve` at each kind's range ends; the bitmask sweep; `checkInstr`.
     - Docs: `docs/ASM-aarch64.md`, "The encoder (milestone 15, step 15.3)".
+  - **15.4: the decoder and its normal form** (branch `m15-decode`). x86-64 is untouched:
+    against `main` (`7df0e7d`), with the same golden stage, the golden corpus is
+    byte-identical and the statement dump differs only by the additions.
+    - `AArch64Asm.Decode.decode : UInt32 → Option Kraken.AArch64.Instr` (and `decodeBytes`,
+      `decodeNat`): exactly the words the encoder produces after `Fragment.resolve`, every
+      constant a literal (branch and `adr` targets as displacements, `adrp` as the page
+      displacement `<<< 12`, `:lo12:` fields as numbers); every other word is `none`,
+      including the encodings the encoder never chooses or refuses (a logical immediate's
+      `immr` above its element size, a byte register offset with `S = 0`, `smulh` with
+      `Ra ≠ 31`, writeback to a transferred register, a pair load into one register, `prfum`).
+      One file per group of encoding classes (`Decode/DataImm`, `DataReg`, `LoadStore`,
+      `Branch`, dispatched in `Decode/Decode`), one function per class, so that milestone 19's
+      inverse proof can follow x86-64's `Decode/Inverse/*`. Each file elaborates in under half
+      a second.
+    - `AArch64Asm.Decode.normalise L pc i : Instr` (`Decode/Normalise`): resolves `i`'s fixup as
+      `Fragment.resolve L pc` does (`RelocKind.value`), and makes canonical what the encoding
+      loses: constant expressions folded, `nop` at 64 bits, `tbz`/`tbnz` of an X register below
+      bit 32 as the W form, logical immediates as their `w`-bit value. The statement for
+      milestone 19: `encode i = .ok f → f.resolve L pc = .ok bs → decodeBytes bs = some
+      (normalise L pc i)`.
+    - `tests/A64DecodeTests.lean` (built by `lake build`, rerun with larger sweeps by `lake
+      test`): every known word of `A64EncodeTests` decodes to its normal form; decode ∘ encode
+      = normalise on 34533 generated instances of every class (15894 encode, under four
+      layouts); every accepted word, over random words in every class's space and uniformly
+      random ones, encodes back to itself and is normal; the logical-immediate fields decode
+      once per value (5334 and 1302); 95 words outside the set (each refused form among
+      them) are `none`.
+    - Docs: `docs/ASM-aarch64.md`, "The decoder (milestone 15, step 15.4)".
 
 - **Milestone 14: the AArch64 feasibility theorems and the Kraken groundwork** (PLAN.md,
   milestone 14): done. The theorems landed in #35 (branch `m14-feasibility`); the Kraken
@@ -1372,7 +1400,7 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 |---|---|---|
 | The `Arch` instance: instruction printing, operand-form checks (`FormIssue`), data-word shapes (AArch64's: `AArch64Asm.Program.AArch64`, 15.2) | `X86Asm.Program.X86` | 15 (done: 15.2) |
 | The instruction checker, CPU features (`Feature`, `--features=`) (AArch64: `AArch64Asm.Check` and `AArch64Asm.Feature` exist since 15.3; the option comes with the backend) | `X86Asm.Check`, `X86Asm.Feature` | 15 |
-| The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (the generic `VerifiedAsm.Encode.RelocInfo K`/`Fragment K` exist since 15.1, for AArch64; x86-64 keeps its own: about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`; the AArch64 encoder and `RelocKind` exist since 15.3, `AArch64Asm.Encode`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 (the inverse theorem: 19) |
+| The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (the generic `VerifiedAsm.Encode.RelocInfo K`/`Fragment K` exist since 15.1, for AArch64; x86-64 keeps its own: about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`; the AArch64 encoder and `RelocKind` exist since 15.3, `AArch64Asm.Encode`, and the decoder and `normalise` since 15.4, `AArch64Asm.Decode`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 (the inverse theorem: 19) |
 | The encoding oracle | `tests/encoding-oracle.sh` | 15 |
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | 15 (done for AArch64, 15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
 | A CLI backend (`--target=aarch64` exits 2) | `X86Asm.Driver` | 15 |
@@ -1412,12 +1440,24 @@ on an AArch64 object (13.5); the AArch64 JSON codec and its schema branch (15.7)
   arguments and the GOT and TLS relocation operators, the MXCSR/x87 control-word assumption stated
   on `SysV.Call`, and the float library as `hardwarefloat` from `kim-em/lean-hardware-float`
   `c4fd9b38c`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
-  there: quoting (1), operand grouping (2), symbolic unanchored targets (3), modifier placement
+  there: quoting (1; worked around on x86-64 by `X86.printInstr`, issue #56), operand grouping (2), symbolic unanchored targets (3), modifier placement
   (5), `nopalign` (8); the checker rejects those forms.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); the
   integration gate waits on kim-em/lean-verified-c-compiler#2.
 
 ## Notes for consumers
+
+- **Quoted names in x86-64 instructions (issue #56, item 4).** Instructions may refer to names
+  that need quotes (`"$1"(%rip)`, `$"$1"`, `call "a b"@PLT`, `je "9"`): `x86_64.printInstr`
+  (`X86.printInstr`) quotes every label that is not plain before Kraken prints it (plain names
+  print as before, so existing output is unchanged). Refused, with new or narrowed errors: a
+  name ending in `\` in an instruction (`ErrorKind.backslashNameInInstr`, new; `as` misreads
+  it), and under a modifier, in instructions and data words, a name with `,` or `;`
+  (`quotedNameUnderModifier`, which no longer refuses other quoted names on x86-64). The core
+  rule is per architecture: `Arch.quotesInstrNames` (default `false`, which keeps
+  `quotedNameInInstr` and the old modifier rule, as for AArch64). The AT&T parser reads quoted
+  names (`Att.Tok.quoted`). Checked with GNU `as` 2.41 and 2.46 (`docs/ASM-x86_64.md`), and by
+  the data oracle's `quotedinstr`/`quotednames` fixtures and the `quoted_names.json` case.
 
 - **Every library module is a `module` file (issue #31).** The public entry modules
   (`X86Asm.Interface`, `X86Asm.Check`, `X86Asm.Encode.*`, `X86Asm.Decode.*`, `X86Asm.Link.*`,

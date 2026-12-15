@@ -208,7 +208,7 @@ def encodeAs (i : Instr) (bs : BranchSize) : Except EncodeError Fragment := do
 accepts some forms the encoder does not have, such as label differences in immediates,
 `btq $.Lb-.La`): refused, naming the `as` path. -/
 def cannotEncode (i : Instr) (e : EncodeError) : String :=
-  s!"cannot encode {Kraken.X64.ATT.instr i}: {e}; the object writer cannot write this \
+  s!"cannot encode {X86.printInstr i}: {e}; the object writer cannot write this \
     instruction, use the `as` path (`print`, `--emit=asm`) for this program"
 
 /-- The address size of an instruction. -/
@@ -377,7 +377,7 @@ def shape (a : Asm) (si : Nat) (it : Item) : Except String Shape := do
   match it with
   | .kraken (.instr i) =>
     if let some why := asLengthDiffers i then
-      throw s!"{Kraken.X64.ATT.instr i}: {why}, so the object would differ from `as`'s; use \
+      throw s!"{X86.printInstr i}: {why}, so the object would differ from `as`'s; use \
         the `as` path (`print`, `--emit=asm`) for this program"
     let relax := match relaxCandidate i with
       | some (l, k) => if a.secOf l == some si && !a.isWeak l then some (l, k) else none
@@ -667,7 +667,7 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
             | _, _ => true
         unless ok do
           let what := match it with
-            | .kraken (.instr i) => Kraken.X64.ATT.instr i
+            | .kraken (.instr i) => X86.printInstr i
             | .kraken (.word n e) => X86.printWord n e
             | _ => "an item"
           throw s!"{what}: its value depends on bytes across a relaxable branch or an alignment \
@@ -720,7 +720,7 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
             if local_ && ts == si then
               let v : Int := (to : Int) + f.addend - (o + f.offset)
               unless fitsKind f.kind v do
-                throw s!"{Kraken.X64.ATT.instr i}: the displacement {v} to {f.symbol} does not fit"
+                throw s!"{X86.printInstr i}: the displacement {v} to {f.symbol} does not fit"
               bytes := Encode.patch bytes f.offset (Encode.leBytes f.kind.bytes v)
             else
               pending := pending.push { sec := si, offset := o + f.offset, fixup := f,
