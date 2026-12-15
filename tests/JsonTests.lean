@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm
+import AArch64Asm.Driver
 import Encoding.Cases
 import JumpSample
 import ProgramTests
@@ -516,8 +517,9 @@ def failures : List String := Id.run do
 
 The command-line driver (`VerifiedAsm.Driver.run`) over the x86-64 backend, and over it and a
 second, toy backend `toy` (which writes its program's JSON back), so that a program whose target
-is another backend's (a mismatch, which one backend cannot show) is tested too. Run from the
-package root, as `lake test` does. -/
+is another backend's (a mismatch) is tested with a backend that writes its input back; then over
+the tool's own table (`Main.lean`: `X86Asm.backend` and `AArch64Asm.backend`, nothing reserved).
+Run from the package root, as `lake test` does. -/
 
 /-- A second backend: it accepts any program for `"toy"` and writes its JSON back; it does not
 support `--emit=obj` yet (`Refusal.unsupported`, exit 2). -/
@@ -527,9 +529,11 @@ def toyBackend : Driver.Backend :=
       if o.emit == .obj then .error (.unsupported "--emit=obj for --target=toy")
       else .ok fun _ => .ok (.text j.compress) }
 
-/-- The driver on `args`, with `aarch64` reserved: its exit code and what it printed. -/
-def runDriver (backends : List Driver.Backend) (args : List String) : IO (UInt32 × String) := do
-  let (out, code) ← IO.FS.withIsolatedStreams (Driver.run backends ["aarch64"] args)
+/-- The driver on `args`, with the targets `reserved` reserved (by default `aarch64`, to test
+reservation): its exit code and what it printed. -/
+def runDriver (backends : List Driver.Backend) (args : List String)
+    (reserved : List String := ["aarch64"]) : IO (UInt32 × String) := do
+  let (out, code) ← IO.FS.withIsolatedStreams (Driver.run backends reserved args)
   return (code.toUInt32, out)
 
 def driverFailures : IO (List String) := do
@@ -553,8 +557,8 @@ def driverFailures : IO (List String) := do
       -- A target's own option belongs to it; `inline-asm` is the backend's.
       (both, [mismatch, "-o", out.toString, "--target=toy", "--cet"], 1,
         "lean-verified-asm: --cet applies only to --target=x86_64, not --target=toy"),
-      (both, ["inline-asm", "--target=toy", "nop"], 1,
-        "lean-verified-asm: inline-asm: --target=toy has no inline-asm subcommand"),
+      (both, ["inline-asm", "--target=toy", "nop"], 2,
+        "lean-verified-asm: not yet supported: inline-asm for --target=toy"),
       -- `--target=` as the operand of `--output` or `--clobbers` is not a target.
       ([X86Asm.backend], ["inline-asm", "--output", "--target=x86_64", "rax", "nop"], 1,
         "lean-verified-asm: inline-asm: no target: give --target=TARGET"),
@@ -590,6 +594,48 @@ def driverFailures : IO (List String) := do
   let (got, _) ← runDriver both [mismatch, "-o", out.toString, "--target=toy", "--emit=obj"]
   if got != 2 || (← out.pathExists) then
     fails := fails ++ [s!"driver: the toy backend's unsupported --emit=obj: exit {got}, output written: {← out.pathExists}"]
+  if ← out.pathExists then IO.FS.removeFile out
+  -- The tool's own table (`Main.lean`): both targets, none reserved.
+  let tool := [X86Asm.backend, AArch64Asm.backend]
+  let a64 := (dir / "aarch64" / "valid" / "hello.json").toString
+  for (args, code, msg) in [
+      ([hello, "-o", out.toString, "--target=aarch64"], (3 : UInt32),
+        s!"lean-verified-asm: {hello}: target: the program is for \"x86_64\", not --target=aarch64"),
+      ([a64, "-o", out.toString, "--target=x86_64"], 3,
+        s!"lean-verified-asm: {a64}: target: the program is for \"aarch64\", not --target=x86_64"),
+      ([a64, "-o", out.toString, "--target=aarch64", "--emit=obj"], 2,
+        "lean-verified-asm: not yet supported: --emit=obj for --target=aarch64"),
+      ([a64, "-o", out.toString, "--target=aarch64", "--cet"], 1,
+        "lean-verified-asm: --cet applies only to --target=x86_64, not --target=aarch64"),
+      (["inline-asm", "--target=aarch64", "nop"], 2,
+        "lean-verified-asm: not yet supported: inline-asm for --target=aarch64"),
+      ([a64, "-o", out.toString], 1, "no target: give --target=TARGET (targets: x86_64, aarch64)"),
+      (["--help"], 0, "  --target=aarch64\n    features: pauth\n    not yet supported: --emit=obj, \
+        --peephole, --stack-protector, --assume-copy-relocs, --assume-canonical-plt, inline-asm")] do
+    if ← out.pathExists then IO.FS.removeFile out
+    let (got, text) ← runDriver tool args []
+    unless got == code && (text.splitOn msg).length > 1 do
+      fails := fails ++ [s!"driver (both targets) {args}: exit {got} (want {code}): {text.take 300}"]
+    if code != 0 && (← out.pathExists) then
+      fails := fails ++ [s!"driver (both targets) {args}: output written despite exit {got}"]
+  -- Through the Lean API, `emit := .obj` without `emitObjGiven` is refused too.
+  match Lean.Json.parse (← IO.FS.readFile a64) with
+  | .error e => fails := fails ++ [s!"driver: {a64} does not parse: {e}"]
+  | .ok j =>
+    let o : VerifiedAsm.Cli.Options :=
+      { target := "aarch64", input := a64, output := out.toString, emit := .obj }
+    match AArch64Asm.runProgram o j with
+    | .error r =>
+      unless r.code == .unsupported &&
+          r.messages == ["not yet supported: --emit=obj for --target=aarch64"] do
+        fails := fails ++ [s!"AArch64Asm.runProgram with emit := .obj: {repr r.code} {r.messages}"]
+    | .ok _ => fails := fails ++ ["AArch64Asm.runProgram with emit := .obj: not refused"]
+  -- The AArch64 backend writes the checked program's source.
+  if ← out.pathExists then IO.FS.removeFile out
+  let (got, text) ← runDriver tool [a64, "-o", out.toString, "--target=aarch64", "--pie"] []
+  let written ← if ← out.pathExists then IO.FS.readFile out else pure ""
+  unless got == 0 && text.isEmpty && (written.splitOn "\tbl puts\n").length == 2 do
+    fails := fails ++ [s!"driver: the AArch64 backend: exit {got}: {text.take 300} {written.take 200}"]
   if ← out.pathExists then IO.FS.removeFile out
   return fails
 

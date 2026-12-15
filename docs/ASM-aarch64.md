@@ -1,6 +1,8 @@
 # The AArch64 target
 
-**Status: not yet supported.** This is the AArch64 part of the guide for backend authors,
+**Status: in progress (milestone 15).** The CLI writes AArch64 assembly source
+(`--target=aarch64`, below, "The AArch64 backend of the CLI"); the direct object, the building blocks, frames, calls
+and the other later milestones are not there yet. This is the AArch64 part of the guide for backend authors,
 beside the shared [`ASM.md`](ASM.md) and the x86-64 part [`ASM-x86_64.md`](ASM-x86_64.md).
 AArch64 is planned as a first-class target (PLAN.md, milestones 14–22); this document records
 what exists today and will grow with those milestones into the full specification: every
@@ -15,15 +17,9 @@ AArch64" below), the instruction encoder and per-instruction checker (see "The e
 program checker and branch relaxation (milestone 15, step 15.6)" below), at the library level:
 an AArch64 program (`AArch64Asm.Program`) can be built in Lean over Kraken's AArch64 AST, read
 and written as JSON (`Codec aarch64`), its instructions encoded and decoded, checked and
-relaxed (`AArch64Asm.check`), and printed as GNU `as` source (`AArch64Asm.print`). There is no
-CLI backend (step 15.8) or building block yet, so the CLI cannot read or write one.
-
-* **The CLI** reserves the target: `lean-verified-asm … --target=aarch64` exits 2 (`not yet
-  supported: --target=aarch64`), as does `inline-asm --target=aarch64`, and a JSON program
-  whose `"target"` is `"aarch64"` exits 2 under any `--target=` (see [`ASM.md`](ASM.md), "The
-  CLI"). `--cet` with a target other than `x86_64` is a usage error (exit 1). Milestone 15
-  adds the AArch64 backend and target dispatch (step 15.8); until then the JSON codec is for
-  library callers only.
+relaxed (`AArch64Asm.check`), and printed as GNU `as` source (`AArch64Asm.print`). The CLI
+does the same from a JSON file (`AArch64Asm.backend`, step 15.8; see "The AArch64 backend of the CLI" below). There
+is no building block yet.
 * **The architecture-neutral core** (`VerifiedAsm`: programs, the printer, the structural
   checker, the JSON format, the ELF writer) is written over `Arch` and imports nothing of
   x86-64 (the layering check, `scripts/check-layering.sh`, enforces it; it also keeps each
@@ -38,6 +34,45 @@ CLI backend (step 15.8) or building block yet, so the CLI cannot read or write o
 * **CI** builds and tests the architecture-neutral parts on `ubuntu-24.04-arm` too (the arm
   job of `.github/workflows/ci.yml`), and runs its `AArch64: …` steps; see "Testing on
   AArch64" below.
+
+## The AArch64 backend of the CLI
+
+```
+lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] [--features=pauth]
+            [--decls-at-use]
+```
+
+`AArch64Asm.backend` (module `AArch64Asm.Driver`, step 15.8) is the CLI's AArch64 backend:
+`Main.lean` is `VerifiedAsm.Driver.main [X86Asm.backend, AArch64Asm.backend] []`, so both
+targets are in one executable and no target is reserved. The driver checks the format, the
+version and the program's `"target"` against `--target=` (see [`ASM.md`](ASM.md), "The
+CLI"); the backend then decodes the program (the codec of "JSON on AArch64" below), runs
+`AArch64Asm.check` for the target the options describe (the code model of `--pic`/`--pie`,
+the features of `--features=`) and writes `AArch64Asm.print`'s source, with each symbol's
+declarations at its first use under `--decls-at-use`.
+
+* **Features.** `pauth` (any case): `retaa`/`retab` are accepted, and the source starts with
+  `.arch_extension pauth`, which `as` needs for them. Any other feature name is a usage error
+  (exit 1). `--cet` is x86-64's and is refused (exit 1). AArch64 has no options of its own yet:
+  `--bti` and `--pac-ret` come in milestone 21 (decision D11).
+* **Not yet supported** (exit 2, `not yet supported: OPTION for --target=aarch64`, every one
+  given reported, `--emit=obj` even when a later `--emit=asm` overrides it; checked before the
+  program is decoded, so nothing is decoded or written; a usage error comes first, so
+  `--decls-at-use` with `--emit=obj` as the last `--emit=` exits 1 with
+  `--decls-at-use is a printing option; it does not apply to --emit=obj`, not 2):
+  `--emit=obj` (the direct object writer, milestone 22), `--peephole` (22),
+  `--stack-protector` (21), `--assume-copy-relocs` (16) and `--assume-canonical-plt` (16). `inline-asm --target=aarch64`
+  exits 2 too (`not yet supported: inline-asm for --target=aarch64`; no milestone yet).
+* **Exit codes** are the driver's: 3 for a program the decoder refuses (or one for another
+  target: an x86-64 program with `--target=aarch64`, or an AArch64 one with
+  `--target=x86_64`), 4 for one `check` rejects (every error, then the count), 0 with the source
+  written.
+
+`tests/cli-smoke.sh` checks these exit codes; `tests/json/run.py` runs the CLI on the AArch64
+cases of `tests/json/cases.json` (each option above, the features, the code models) and on
+every fixture of `tests/json/aarch64/` (decoded, rejected or written, as
+`tests/json/aarch64/cases.json` says), checking that a second run writes the same source; and
+`tests/aarch64/cli.sh` (below) assembles every source the CLI writes and runs `hello.json`.
 
 ## The `Arch` instance
 
@@ -434,7 +469,15 @@ AArch64 harnesses exist (milestones 15–22), the arm job runs:
   unrelaxed, so that the ranges are `as`'s. Also with `LXA_A64_EXTRA_AS` and each directory of
   `LXA_A64_EXTRA_BIN` (with that directory's `objdump`);
 * `tests/aarch64/encoding-oracle.sh quick`: the encoding oracle (below). The nightly run runs it
-  in large mode, with Ubuntu's AArch64 cross binutils on the x86-64 runner.
+  in large mode, with Ubuntu's AArch64 cross binutils on the x86-64 runner;
+* `tests/aarch64/cli.sh`: the CLI's output assembles (step "AArch64: CLI output assembles").
+  Every successful `--target=aarch64` case of `tests/json/cases.json` and every fixture of
+  `tests/json/aarch64/cases.json` that `check` accepts is written by the CLI (the host build)
+  and assembled with `as --fatal-warnings` (and `LXA_A64_EXTRA_AS`) to an AArch64 object; a
+  case's `a64source` must start the source, its `a64relocs` must be the object's relocation
+  types, and its `a64run` links the object with `gcc` and the given `-pie` or `-no-pie` and runs
+  it (under `${LXA_EXEC:-}`) for its expected output: `valid/hello.json` prints `hello` as
+  non-PIC and as PIE.
 
 **The encoding oracle** (`tests/A64EncodingOracle.lean`, `lake exe a64-encoding-oracle`, driven
 by `tests/aarch64/encoding-oracle.sh [quick|large] [SEED]`) compares the encoder with GNU
@@ -677,8 +720,8 @@ selecting its operands' schema by `if`/`then`, so each operand is validated once
 alternative formats the rest of the expression into an error message. Validation time is then
 linear in the nesting depth (`tests/json/run.py` checks 2000 levels in under 5 s). `tests/json/run.py` validates every AArch64 fixture against it (also in
 `--no-native` mode, in the arm job) and the generated program `a64-all-instrs` (every
-constructor, from `json-gen`); it also checks that the CLI still refuses every AArch64 fixture
-(`--target=aarch64`, exit 2) until the backend comes (step 15.8). `lake test` runs the Lean
+constructor, from `json-gen`); it also runs the CLI on every AArch64 fixture
+(`--target=aarch64`) for the exit code its case gives (0, 3 or 4; see "The AArch64 backend of the CLI"). `lake test` runs the Lean
 decoder on every fixture: the valid ones must decode and round trip, and each invalid one must
 fail with exactly its expected message (`tests/json/aarch64/cases.json`).
 
@@ -713,9 +756,10 @@ AArch64 feasibility proofs (milestone 14)"). The floating-point form of the pool
 Everything else is still x86-64-only. STATUS.md, "Gaps: what is x86-64-only", lists each item
 with the AArch64 milestone that covers it. In outline:
 
-* target dispatch in the CLI (the rest of milestone 15; the `Arch` instance, the instruction
-  and operand JSON codec, the encoder, the per-instruction checker, the decoder and the program
-  checker with branch relaxation are done, above; the inverse theorem is milestone 19's);
+* the end-to-end tests of milestone 15 (step 15.9; the `Arch` instance, the instruction
+  and operand JSON codec, the encoder, the per-instruction checker, the decoder, the program
+  checker with branch relaxation and the CLI backend are done, above; the inverse theorem is
+  milestone 19's);
 * relocation kinds, code models with their lowering and range theorems, the link model's
   AArch64 instance, ELF hygiene and the data and link oracles (milestone 16; TLS in 20);
 * AAPCS64 frames, CFI, the classifier and varargs (milestone 17, integer part; floating point

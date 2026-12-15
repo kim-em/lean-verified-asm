@@ -23,8 +23,10 @@
 #   blocks-gen (quick, seed 1), hardening-gen, pic-harness (seed 20261212, 6) and link-oracle,
 #   each writing `BASE.s` and the direct objects `BASE.lxa.o` (tests/ElfOut.lean); once with
 #   `LXA_PEEPHOLE` unset and once with `LXA_PEEPHOLE=1`, whatever the caller's environment.
-# Every `.s` is also assembled by `as --64` in its own directory into `BASE.as.o`, with OUTDIR
-# mapped to `/golden` in the DWARF directory names, so no path differs between runs. The calls
+# Every x86-64 `.s` is also assembled by `as --64` in its own directory into `BASE.as.o`, with OUTDIR
+# mapped to `/golden` in the DWARF directory names, so no path differs between runs; the CLI's
+# AArch64 sources (`--target=aarch64`, listed in OUTDIR/a64.list) are hashed but not assembled
+# (tests/aarch64/cli.sh assembles them with an AArch64 `as`). The calls
 # harness is left out: its generator runs through `lake exe` with thousands of C files, and its
 # assembly is covered by the frames and data programs.
 # The CLI and the generators run in a staging directory, `$LXA_GOLDEN_STAGE` (default
@@ -55,8 +57,9 @@ lake build json-gen data-oracle frames-gen jump-harness tls-gen atomics-gen dyns
 unset LXA_PEEPHOLE
 stage=${LXA_GOLDEN_STAGE:-${TMPDIR:-/tmp}/lxa-golden-stage}
 rm -rf "$stage"; mkdir -p "$stage/json-gen"
-cp -r tests/json/valid tests/json/invalid "$stage/"
+cp -r tests/json/valid tests/json/invalid tests/json/aarch64 "$stage/"
 : > "$out/cli.txt"
+: > "$out/a64.list"
 
 # run_cli LABEL INPUT OUTBASE FLAGS...: `.s` (and the direct object if that succeeds), run in
 # the stage with INPUT relative to it.
@@ -68,6 +71,8 @@ run_cli() {
   [[ ${f:-} == --target=* ]] || set -- --target=x86_64 "$@"
   (cd "$stage" && "$cli" "$input" -o "$base.s" "$@") 2> "$base.err" || st=$?
   { echo "== $label [$*]: exit $st"; cat "$base.err"; } >> "$out/cli.txt"
+  # AArch64 source: hashed, not assembled by step 4's x86-64 `as`.
+  [[ " $* " == *" --target=aarch64 "* ]] && echo "$base.s" >> "$out/a64.list"
   if [ $st -eq 0 ]; then
     st=0; (cd "$stage" && "$cli" "$input" -o "$base.lxa.o" --emit=obj "$@") 2> "$base.err" || st=$?
     { echo "== $label [$* --emit=obj]: exit $st"; cat "$base.err"; } >> "$out/cli.txt"
@@ -128,6 +133,7 @@ gens() { # DIR
 
 # 4. Every `.s` through `as`.
 find "$out/files" -name '*.s' -print0 | sort -z | while IFS= read -r -d '' s; do
+  grep -qxF "$s" "$out/a64.list" && continue
   (cd "$(dirname "$s")" && b=$(basename "$s" .s) &&
     as --64 --debug-prefix-map "$out/files=/golden" "$b.s" -o "$b.as.o" 2>/dev/null) || echo "== as refused ${s#"$out/"}" >> "$out/cli.txt"
 done
