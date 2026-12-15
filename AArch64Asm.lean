@@ -9,4 +9,5 @@ public import AArch64Asm.Feasibility.Frame
 public import AArch64Asm.Feasibility.ConstPool
 public import AArch64Asm.Feasibility.JumpTable
 public import AArch64Asm.Check
+public import AArch64Asm.Decode.Normalise
 public import AArch64Asm.Json.Program

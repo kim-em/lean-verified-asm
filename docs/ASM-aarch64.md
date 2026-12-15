@@ -9,8 +9,9 @@ type, instruction form, building block contract and link-model assumption for AA
 ## What a backend can use today
 
 The JSON codec of AArch64 instructions (see "JSON on AArch64" below), the instruction
-encoder and the per-instruction checker (see "The encoder (milestone 15, step 15.3)" below), at
-the library level. There is no AArch64 program checker, printer instance or building block yet,
+encoder and the per-instruction checker (see "The encoder (milestone 15, step 15.3)" below), and
+the decoder with its normal form (see "The decoder (milestone 15, step 15.4)" below), at the
+library level. There is no AArch64 program checker, printer instance or building block yet,
 so an AArch64 program can be read and written as JSON, and its instructions encoded, but it
 cannot be checked, printed or assembled.
 
@@ -69,7 +70,7 @@ hint-space instructions (`bti`, `paciasp`, `autiasp`, …) need none.
   `hi12` are refused (milestones 16 and 20).
 * `adrp` to a literal is a page displacement, a multiple of 4096 (Kraken's `(pc + k) & ~0xfff`
   is the hardware's `(pc & ~0xfff) + k` only then). GNU `as` refuses integer `adrp` targets:
-  the encoder accepts them, as the normal form the decoder (step 15.4) will produce; the
+  the encoder accepts them, as the normal form the decoder (step 15.4) produces; the
   printer's rules refuse them.
 
 **Relocation kinds** (AAELF64; `RelocInfo.apply` checks range, scaling and alignment):
@@ -101,6 +102,79 @@ multiple of the size in `[0, 4095 × size]` (GNU `as` assembles `ldur`/`stur`/`p
 **The byte register-offset `S` bit.** Kraken prints the index shift (`ldrb w0, [x1, x2, lsl
 #0]`), which GNU `as` encodes with `S = 1` for a byte access (and `S = 0` without the
 amount); the encoder gives `S = 1`. For wider accesses `#0` is `S = 0`.
+
+## The decoder (milestone 15, step 15.4)
+
+`AArch64Asm.Decode.decode : UInt32 → Option Kraken.AArch64.Instr` reads one instruction word
+(`decodeBytes` reads the 4 little-endian bytes `Fragment.resolve` gives, `decodeNat` a number).
+It accepts **exactly the words the encoder produces**, after `Fragment.resolve` has applied any
+fixup: every other word is `none`, whether unallocated, another instruction (SIMD and floating
+point, atomics, exclusives, literal loads, other hints and system registers), or an encoding
+the encoder never chooses or refuses:
+
+* a logical immediate with `immr` bits above its element size (a second encoding of the same
+  value: the encoder gives `immr` below it, as GNU `as` does);
+* a byte access's register offset with `S = 0` (`ldrb w0, [x1, x2]` as GNU `as` encodes it
+  without the amount; the encoder writes the printed `lsl #0`, `S = 1`);
+* `smulh`/`umulh` with `Ra ≠ 31`, and the reserved bits of every class (`opt`, `o0`, `S`, …);
+* writeback to a transferred register, and a pair load into one register twice (CONSTRAINED
+  UNPREDICTABLE; GNU `as` warns);
+* `prfum`, `prfm` with writeback, and the prefetch operations Kraken has no name for.
+
+Every constant of a decoded instruction is a literal (`ConstExpr.int64`): a branch or `adr`
+target is its displacement from the instruction (as Kraken and GNU `as` read a literal target);
+an `adrp` target is the page displacement times 4096, `pagedelta <<< 12`; a `:lo12:` field is
+its number (the byte offset, for a load or store). So a decoded instruction runs directly in
+Kraken's semantics.
+
+| Module | Contents |
+|---|---|
+| `AArch64Asm.Decode.Basic` | bit fields, sign extension, registers and the other operands by number |
+| `AArch64Asm.Decode.DataImm` | PC-relative addressing, add/subtract, logical and move-wide immediates, bitfield, extract |
+| `AArch64Asm.Decode.DataReg` | shifted and extended registers, with carry, conditional compare and select, 1, 2 and 3 source |
+| `AArch64Asm.Decode.LoadStore` | single loads and stores (unsigned, unscaled, pre- and post-indexed, register offset), pairs |
+| `AArch64Asm.Decode.Branch` | branches, `cbz`/`tbz`, branch register, hints, `mrs`, `brk`, `udf` |
+| `AArch64Asm.Decode.Decode` | `decode`: the dispatch on each class's selecting bits |
+| `AArch64Asm.Decode.Normalise` | `normalise` |
+
+One function per encoding class, each the inverse of its encoder, so that the inverse theorem
+(milestone 19) can go class by class, as x86-64's `X86Asm.Decode.Inverse` does.
+
+**The normal form.** `normalise (L : Label → Option Int) (pc : Int) (i : Instr) : Instr` is the
+instruction the decoder gives back for `i` encoded and resolved at `pc` with symbols at `L`:
+
+  `encode i = .ok f → f.resolve L pc = .ok bs → decodeBytes bs = some (normalise L pc i)`
+
+(the inverse theorem, milestone 19; tested now). It resolves each symbolic field as its fixup
+does: a branch, `cbz`/`tbz` or `adr` target `sym + k` becomes `S + A - P`, an `adrp` target
+(`sym + k` or `:pg_hi21:(sym + k)`) `Page(S + A) - Page(P)`, both in 64-bit arithmetic
+(`RelocKind.value`), and `:lo12:(sym + k)` the low 12 bits of `S + A`. A symbol `L` doesn't
+define, and a form the encoder refuses, is left alone. It makes canonical every choice the
+encoding loses:
+
+1. **Constant expressions** in a field that takes a constant (immediates, offsets, logical and
+   move-wide immediates) are folded to the literal they evaluate to, in 64-bit arithmetic
+   (`1 + 2` is `3`); the word holds only the value. A literal branch target is kept.
+2. **`nop` is 64-bit.** `NOP` has a width in Kraken's AST and one word.
+3. **`tbz`/`tbnz` of an X register below bit 32 is the 32-bit form** on the same register:
+   `b5`, the word's width bit, is bit 5 of the bit number (GNU `as` encodes `tbz x0, #3` the
+   same way).
+4. **A logical immediate is its `w`-bit value**: a 32-bit one written negative (`-2`) becomes
+   its value in `[0, 2^32)` (`0xfffffffe`); a 64-bit one is its `Int64` already.
+
+Nothing else is lost: registers (`sp` and the zero register in their positions), shift and
+extend types and amounts, widths, conditions, `nzcv`, bit numbers, immediates of `brk`/`udf`,
+prefetch operations, indexing, and `ret`'s register (Kraken's `ret` is `RET x30` already) are
+all distinct bit patterns.
+
+**Tests** (`tests/A64DecodeTests.lean`, built by `lake build` and rerun with larger sweeps by
+`lake test`): every known word of the encoder's tests decodes (after resolving its fixup under
+several layouts) to `normalise` of its instruction; decode ∘ encode = normalise on 34533
+generated instances of every class at both widths (15894 encode; the rest are refused), at and past every field's range, with
+symbolic targets and `:lo12:` fields; every word the decoder accepts, over random words in
+every class and uniformly random ones, encodes back to itself and is already normal; every
+logical immediate field decodes exactly once per value (5334 at 64 bits, 1302 at 32); and a
+sample of words outside the set, including each refused form above, is `none`.
 
 ## Testing on AArch64
 
@@ -313,9 +387,10 @@ AArch64 feasibility proofs (milestone 14)"). The floating-point form of the pool
 Everything else is still x86-64-only. STATUS.md, "Gaps: what is x86-64-only", lists each item
 with the AArch64 milestone that covers it. In outline:
 
-* the `Arch` instance, the program checker, the printer's instruction rendering, the decoder
-  with branch relaxation, and target dispatch in the CLI (milestone 15; the instruction and
-  operand JSON codec, the encoder and the per-instruction checker are done, above);
+* the `Arch` instance, the program checker, the printer's instruction rendering, branch
+  relaxation, and target dispatch in the CLI (milestone 15; the instruction and operand JSON
+  codec, the encoder, the per-instruction checker and the decoder are done, above; the inverse
+  theorem is milestone 19's);
 * relocation kinds, code models with their lowering and range theorems, the link model's
   AArch64 instance, ELF hygiene and the data and link oracles (milestone 16; TLS in 20);
 * AAPCS64 frames, CFI, the classifier and varargs (milestone 17, integer part; floating point
