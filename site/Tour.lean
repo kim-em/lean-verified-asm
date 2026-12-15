@@ -43,12 +43,17 @@ does three things with it.
   and data words the assembler resolves itself), and on references (each
   one is of a kind that links correctly under the code model, given what
   the symbol table says). They also refuse the forms GNU `as` is known to
-  rewrite silently. A program that fails is refused, with a diagnostic that
-  names the item. What only the final link decides, such as where an
-  undefined symbol is defined, is left to the caller.
+  rewrite silently into something with another meaning. A program that
+  fails is refused, with a diagnostic that names the item. What only the
+  final link decides, such as where an undefined symbol is defined, is
+  left to the caller.
 - It *prints* GNU assembler source for a checked program. On x86-64 it can
   also write the ELF object file directly. Either way, `gcc` and `ld` link
-  the result with ordinary C.
+  the result with ordinary C. Passing the checker does not guarantee that
+  the direct writer can write the object. `as` encodes a few accepted
+  instructions differently from the encoder, with the same meaning: it
+  writes `xchgq %rax, %rax` as a one-byte `nop`, for example. The direct
+  writer refuses a program holding one, naming the `as` path instead.
 - It *supplies building blocks*: function frames, calls and varargs, block
   copies, jump tables, constant pools, builtins and more. They are Lean
   functions that return real instructions, and most come with a theorem
@@ -275,8 +280,11 @@ each conditional branch to a local label in a section of the same name that
 does not reach. It becomes the inverted branch over an unconditional `b`,
 which reaches ±128 MiB. The exception is `b.al` and `b.nv`, which always
 branch: each becomes a single `b`. The layout is repeated until nothing
-changes. A conditional branch to any other target is refused, not
-relaxed.
+changes. A conditional branch to a label that is global, weak, or in a
+section of another name is refused. A literal target, such as
+`b.eq #8`, is relative to the instruction and is never relaxed. It is
+accepted when the encoder can encode it, unless relaxation inserts code in
+its section, where it would no longer land where it did.
 
 In this function the `.zero` stands in for a megabyte of code between the
 `cbz` and its target.
@@ -516,6 +524,18 @@ sections[0].items[1]: b.eq .Lx: the target ".Lx" is at offset 9 of its section, 
 #guard !(X86Asm.check {} textHot).toBool
 #guard !(AArch64Asm.check {} oddData).toBool
 #guard ((AArch64Asm.Layout.finalLayout oddData).labels[".Lx"]?).map (·.2) == some 9
+-- `xchgq %rax, %rax` passes the checker, and the direct writer refuses it (`as` writes a `nop`).
+def selfXchg : X86Asm.Program where
+  sections := [ { name := .text, items := x86Code ⸨prog|
+        g:
+          xchgq %rax, %rax
+          ret
+        .Lg_end:
+      ⸩ } ]
+  symbols := [ { name := "g", type := .function,
+                 definition := some (.atLabel (.untilLabel ".Lg_end")) } ]
+#guard (X86Asm.check {} selfXchg).toBool
+#guard !(X86Asm.emitObject {} selfXchg).toBool
 ```
 
 `docs/ASM.md`, "Checking", lists the structural rules, and the
@@ -601,15 +621,23 @@ The other blocks have contracts of the same kind. A few:
 - {name X86Asm.Link.dataAddr_correct}`Link.dataAddr_correct`: under every
   code model, the code that loads a symbol's address leaves in the
   register the address the link model binds the symbol to, directly or
-  through the GOT.
+  through the GOT. Its premises are about the link, not established by the
+  code: a well-formed link model whose indirection agrees with the code
+  model, a layout that puts every label where the model defines it, a
+  binding for the symbol, and, on the GOT path, the symbol's GOT slot
+  already holding that address (a loader assumption).
 - {name X86Asm.Peephole.refines}`Peephole.refines`: the optional peephole
-  pass refines the program. Given a rewrite plan the pass's checker accepts,
-  if every run of the original program from a block reaches an exit in a
-  state satisfying some predicate, then every run of the output from the
-  same block and state reaches the corresponding exit in a state that
-  agrees with one satisfying the predicate. Where the configuration says
-  so, the status flags may differ at a `ret` and at calls of the functions
-  it names as following the ABI.
+  pass refines the program, one stretch of straight-line control at a
+  time. The theorem's runs stop at the program's end or on arriving at a
+  stop, such as a `call` or a `ret`, before executing it; it says nothing
+  about execution across calls and returns. Given a rewrite plan the
+  pass's checker accepts, if every such run of the original program from
+  a block reaches an exit in a state satisfying some predicate, then every
+  such run of the output from the same block and state reaches the
+  corresponding exit in a state that agrees with one satisfying the
+  predicate. Where the configuration says so, the status flags may differ
+  at a `ret` and at calls of the functions it names as following the
+  ABI.
 
 ```lean -show
 example := @X86Asm.Frame.function_correct
@@ -680,24 +708,31 @@ that both read the manual right. So oracles compare them with GNU `as`,
 
 - The x86-64 encoding oracle generates about 28,000 instances in every CI
   run, and about 1.4 million nightly, without consulting the encoder. Each
-  is assembled by `as`. The bytes and relocations must equal ours, or be a
-  documented alternative encoding, or both must decode to the same
-  instruction. `objdump` must disassemble each to the original
-  instruction, except for the listed alternatives, where `as` chooses a
-  different instruction with the same effect (`xchg %ax, %ax` is
-  `66 90`, a `nop`). A generated set of unencodable samples must be refused
+  is assembled by `as`, and three things are checked separately. The
+  relocations must match ours: same symbol, type and addend. The bytes
+  must equal ours, or be a documented alternative encoding, or decode with
+  our decoder to the same instruction; this never excuses a relocation.
+  And `objdump` must disassemble each to the original instruction, except
+  for the listed alternatives, where `as` chooses a different instruction
+  with the same effect (`xchg %ax, %ax` is `66 90`, a `nop`). A generated set of unencodable samples must be refused
   by our checker and rejected by `as`; the ones only binutils 2.46
   rejects are checked only against 2.46 or later. The relocated bytes are
   compared after resolving both sides with our own resolver, not `ld`'s.
-- The AArch64 oracle does the same for every encoding class, at both ends
-  of every field. It also links the samples that refer to external symbols
-  with `ld`. Each sample the encoder refuses must be rejected by `as` or be
-  a documented refusal of a form `as` accepts.
+- The AArch64 oracle generates samples of every encoding class, at both
+  ends of every field. For each sample the encoder accepts, `as`'s word and
+  relocations must equal ours exactly; there are no alternative encodings.
+  `objdump` of `as`'s object and of our words must agree line by line,
+  which compares the two disassemblies with each other, not with the input.
+  Both sides, resolved at placements at and past the ends of each field's
+  range, must give the same word. The samples that refer to external
+  symbols, and 47 far ones, are linked with `ld`, and each linked word must
+  equal ours. Each sample the encoder refuses must be rejected by `as` or
+  be a documented refusal of a form `as` accepts.
 - The data oracle assembles random data sections and compares every
   symbol's bytes, relocations and attributes with the program.
-- The linker is not compared systematically. Its relocation arithmetic
-  and ranges are checked by spot probes, and the link model states its
-  assumptions as hypotheses.
+- On x86-64 the linker is not compared systematically. Its relocation
+  arithmetic and ranges are checked by spot probes, and the link model
+  states its assumptions as hypotheses.
 - The harnesses link generated code with C compiled by GCC and run it:
   calls and varargs in both directions, frames (callee-saved registers,
   stack alignment, unwinding with `_Unwind_Backtrace`, and the unwind table
@@ -779,8 +814,18 @@ checker have merged, and the CLI backend and end-to-end tests are in
 review. Then come the code models (milestone 16), frames and calls (17),
 floating point (18), the other building blocks (19), atomics and
 thread-local storage (20), hardening (21), and the peephole pass and direct
-ELF output (22). The end-to-end check through the compiler core waits for the
-compiler core's first milestone.
+ELF output (22).
+
+The compiler core, lean-verified-c-compiler, has completed its milestones
+1 to 3. Its driver `lean-cc` compiles a first slice of C, with that slice
+proved end to end against the C semantics and Kraken x86-64, and it emits
+its assembly through this library's printer, pinned at an earlier commit.
+Still open on this side are this repository's milestone-2 integration
+gate (one program through the compiler core and this library, with the
+adapter written on the compiler's side once asked for) and a declarative
+specification of `Program.check` that the compiler has asked for
+([#14](https://github.com/kim-em/lean-verified-asm/issues/14)), to prove
+that its emission never fails.
 
 The repository's `README.md` explains how to build, test and use the
 library. `PLAN.md` is the design, `STATUS.md` says what is done, and

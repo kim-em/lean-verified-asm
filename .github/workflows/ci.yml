@@ -262,6 +262,11 @@ jobs:
         run: scripts/site-packages.sh
       - name: Build the page (elaborates its Lean blocks and #guards) and render it
         run: lake -d site exe tour-site --output _out && test -s _out/html-single/index.html
+      - name: Audit the page's theorems
+        # The theorem-dependency audit (scripts/Audit.lean) of the page's own theorems, as
+        # scripts/audit-all.sh audits the test modules: --theorems-only, since the page's
+        # definitions run Verso, which this repository does not audit.
+        run: lake build audit && lake -d site env "$PWD/.lake/build/bin/audit" --theorems-only Tour
 
   # The architecture-neutral steps on AArch64 (PLAN.md, milestone 13): the build, the unit
   # tests, the audits and the layering check; then the steps named `AArch64: …`, which also run

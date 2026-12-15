@@ -73,6 +73,7 @@ toolchain) with
 ```bash
 lake build && scripts/site-packages.sh      # reuse the root's built Kraken in site/.lake
 lake -d site exe tour-site --output _out    # the page: _out/html-single/index.html
+lake build audit && lake -d site env "$PWD/.lake/build/bin/audit" --theorems-only Tour  # its theorems
 ```
 
 `site/` requires this package by path, so its workspace needs Kraken too;
