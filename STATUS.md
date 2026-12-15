@@ -262,6 +262,29 @@
     and neutral items: 2338 code sections byte-identical to 2.46's; sizes only with 2.41), the
     data oracle's `a…` programs (skipped with an older `as`), and the CLI fixtures (paddings of
     at most 11 bytes, the same in both). No maximum skip.
+- **Function addresses in non-PIC executables: canonical PLT entries** (branch `i56-cplt`,
+  issue kim-em/lean-verified-asm#56, part 3; `docs/ASM-x86_64.md`, "Canonical PLT entries").
+  Opt-in `Target.assumeCanonicalPlt` (CLI `--assume-canonical-plt`; `assumePlt` of
+  `Program.checkCodeModel`, `relocErrors`, `checkLink`), effective under `nonPic` only, like
+  `--assume-copy-relocs`: direct references to an extern function (`Symbol.canonicalPlt`:
+  preemptible, type `function`, not weak), branches included, are accepted when the program also
+  refers to it absolutely from code or read-only data (`Check.forcesCanonicalPlt`: `movq $f`,
+  `movl $f`, `.quad f`/`.long f` in `.rodata`), which makes `ld` give it a canonical PLT entry,
+  its address in every module (psABI, *Function Addresses*); under the flag the undefined
+  functions are written `STT_FUNC` (`PrintOptions.typedImports`), which `ld` needs to make the
+  entry against a provider exporting the function untyped, and branches with an addend are
+  refused (`pltAddend`), and so are addends beyond the range theorem's bound `2 ^ 22`
+  (`Check.addendBound`) in 32-bit fields of references that rely on a canonical entry or a copy
+  (`addendRange`); the per-reference rule relies only on
+  the evidence fields `SymInfo.copyForced`/`cpltForced`, which only `checkCodeModel` sets. A lone
+  `leaq f(%rip)` stays
+  refused: GNU `ld` 2.41 and 2.46 resolve it to a PLT entry the shared libraries do not see.
+  `Program.relocs_ok`/`instr_relocs_ok` gain the hypothesis `hplt` (trivial without the flag);
+  `Link.funcAddr_plt_correct` is new. Link oracle: `pltSample` linked against `libplt.so`,
+  canonical dynamic symbols checked and function-pointer equality with the library run;
+  also against an untyped (`STT_NOTYPE`) provider; 29 `pltCases` checked against `ld` (the
+  dynamic symbol's type and PLT-stub value); three outside-the-contract links reported
+  (`-Bsymbolic`, `--gc-sections`, an untyped import). Default behaviour unchanged.
 - **Declaration and `.comm` placement** (branch `i56-decls`, issue #56 parts 1 and 2;
   `docs/ASM.md`, "Printing" and "Items"): under `declsAtUse` a symbol first mentioned by an
   instruction or data word gets its declarations after that item (before its label, as
@@ -489,6 +512,71 @@
       once per value (5334 and 1302); 95 words outside the set (each refused form among
       them) are `none`.
     - Docs: `docs/ASM-aarch64.md`, "The decoder (milestone 15, step 15.4)".
+  - **15.5: the encoding oracle** (branch `m15-oracle`). `tests/A64EncodingOracle.lean`
+    (`lake exe a64-encoding-oracle`) and `tests/aarch64/encoding-oracle.sh [quick|large]
+    [SEED]`, CI step `AArch64: encoding oracle` (arm job, quick; the nightly run, large, with
+    Ubuntu's AArch64 cross binutils on x86-64). x86-64 is untouched (golden corpus and
+    statement dump identical to `main`).
+    - The generator is independent of the encoder: every encoding class of 15.3 at every
+      operand boundary, on both sides, systematic and random (every bitmask pattern in three
+      spellings, every 32-bit `(immr, imms)`, every `tbz` bit, condition, prefetch operation and
+      branch register, literal displacements at each field's ends). Quick mode is about 12.8k
+      samples (about 11.7k accepted), large about 49k (about 47k accepted).
+    - Accepted samples: GNU `as`'s word and relocations equal the encoder's fragment; fully
+      resolved, both give the same word; the instances with external fixups, linked by GNU
+      `ld`, give our resolved words (an independent check of every instruction relocation
+      field, which a deliberately broken `LDST16_ABS_LO12_NC` field fails), and so do 47 far
+      samples naming `ld --defsym` symbols at the ends of each field's reach (which a
+      `CALL26` value truncated to 18 bits fails); where the fields can hold a fixup is
+      computed independently (`expectResolves`), and both sides must agree with it; `.text`
+      holds exactly the accepted words, each at its offset; `objdump` of `as`'s object equals
+      `objdump` of our words (`.inst`), with no other instruction. Refused samples: `as` rejects them, or
+      they match a documented refusal (`expectedRefusal`, checked against the sample's
+      operands, not the checker's error) with the expected mnemonic in `objdump`; any other is
+      a gap. `retaa`/`retab` without `.arch_extension pauth`: `as`
+      rejects them.
+    - Results, quick and large (seeds 1 to 13 and the default): no disagreement between the
+      encoder and GNU `as` 2.45.1 (Arm GNU Toolchain 15.2) or 2.46 (Ubuntu 26.04's); 2.42
+      (the hosted arm runner's) only in CI. Refusals GNU `as` accepts, beyond 15.3's list,
+      now documented: an extended register of the wrong width (`as` silently encodes the
+      other width), `:lo12:` with `lsl #12`, 32-bit logical immediates below `-2^31` (`as`
+      takes the low 32 bits). `movz`/`movk`/`movn` of a negative immediate, listed as an `as`
+      rewrite in 15.3, is rejected by both versions.
+    - 15.2's `instrIssues` accepts every accepted sample (`prfm` with a `:lo12:` offset since
+      15.6, whose review of #78 made `instrIssues` take it).
+    - `LXA_A64_EXTRA_BIN` runs further binutils versions in the same step; a directory
+      missing any of the six tools, or a tool found elsewhere on `PATH`, fails the step.
+    - Codex round 1: the fixes above (branch boundaries at the fields' true widths, `tbnz`
+      included; operand-checked refusals; independent resolution ranges; far `ld` targets;
+      the full `.text` layout; the `LXA_A64_EXTRA_BIN` checks; distinct pair registers;
+      unsigned decimal spellings of 64-bit masks from `2^63`). Each was checked by a
+      deliberate mutation (a truncated `CALL26`, a checker refusing `add #1`, a stray `nop`,
+      a failing `LDST8` field), which the oracle fails.
+    - Codex round 2: placements at each field's ends, in and out of reach, and misaligned,
+      for every PC-relative kind (all must be exercised); every `readelf` relocation row
+      parsed and counted; `2^32 + 1` (a bitmask in its low bits) at 32 bits; pair writeback
+      to the first transfer register; `LC_ALL=C`; the script's own path for the reruns; both
+      gated samples required; `:lo12:`
+      with `lsl #12` documented (and checked) as keeping the shift. Mutations caught: a
+      `CALL26` field without its overflow check, a stray symbol-less relocation, a pair
+      writeback check of the second register only.
+    - Codex round 3: the documented refusals (from the operands alone) must be refused by the
+      checker; modifier, TLS-descriptor and literal-load refusals must show their relocation
+      in `objdump`; a far `adrp` exactly 4 GiB back (`-Ttext` above 4 GiB); literal branch
+      displacements one word inside each limit; `objcopy`, `nm` and `readelf` exit statuses
+      checked; relative `LXA_A64_EXTRA_BIN` directories resolved before the `cd`. Mutations
+      caught: an encoder taking 32-bit logical immediates down to `-2^32`, a printer dropping
+      `:got:`, a `readelf` exiting 3 after full output.
+    - Codex round 4: `as` must accept the modifier, literal-load and TLS-descriptor samples;
+      documented refusals' relocations compared with symbol and addend; the negative `as`
+      runs' exit statuses checked, and only `Error:`/`Warning:` at sample lines counted; data
+      directives (`.word`) rejected in the disassembly check; far samples checked at their
+      addresses and at both ends of every PC-relative kind; the signed endpoint `-2^31`
+      (and `-2^63`) in quick mode. Mutations caught: `:gto:`, `:got:wrong`, far `b` targets
+      moved near, `.word` for `.inst`, an encoder refusing `-2^31`, an `as` exiting 139.
+    - The decoder (15.4): every resolved word, ours and `as`'s with its relocations (each
+      external-symbol placement), and every word `ld` links, decodes (`decodeBytes`) to
+      `normalise` of the sample: about 47k words in quick mode, 190k in large, no failure.
   - **15.6: layout, branch relaxation, `check` and `print`** (branch `m15-layout`;
     `docs/ASM-aarch64.md`, "The program checker and branch relaxation (milestone 15, step
     15.6)"). x86-64 untouched:
@@ -527,6 +615,29 @@
       of `.bss` (black-box `as`); the `as` oracle compares with `Layout.finalLayout` of the
       program as given. `prfm …, [x, :lo12:sym]` is accepted (`LDST64_ABS_LO12_NC`, the encoder's
       and `as`'s word), assembled in `tests/aarch64/printed.sh`.
+    - Review of #78, round 2: a `b`/`bl` with a nonzero addend to a target that may go through
+      the PLT (undefined, or preemptible under the code model) is refused, as x86-64's
+      `pltAddend`; a scaled `:lo12:` access (`LDST16`/`32`/`64`) must be at a multiple of its
+      size at the final layout, in a section guaranteed that alignment; under PIE/PIC an
+      absolute data word must be in a writable section; a symbol of a literal size in a section
+      where relaxation inserts code gets the size of the same extent after relaxation, or is
+      refused if its end is inside an item; a branch from allocated code may not go to a
+      non-allocated section; every section is under `2^64` bytes (`Error.sectionOverflow`); a
+      relaxed conditional's `b` meets the `b`/`bl` rules, reported at the conditional.
+      `tests/aarch64/layout.sh` also checks, with `objdump`, the destination of every branch
+      and `adr` `as` resolves (a relaxed pair's two from the program as given; a rewrite to
+      `#4` is caught), and every literal symbol size; it and `tests/aarch64/printed.sh` take
+      the directories of `LXA_A64_EXTRA_BIN`. Merged with `960a5d5` (the encoding oracle):
+      its `printerOnly` allowance for `prfm` with `:lo12:` is gone.
+    - Review of #78, round 3 (the conservative reference rule, which milestone 16 replaces):
+      what GNU `as` folds (differences of labels, and words relative to themselves within a
+      section name) names no weak symbol, no symbol preemptible under the code model, and no
+      label of a mergeable section; no `adrp`, `:lo12:` or data word from an allocated section
+      to a non-allocated one; `adrp` and 4-byte data word addends in `[-2^31, 2^31)`. Each was
+      reproduced with black-box `as`/`ld` (folding without a relocation, `"foobar"`/`"bar"`
+      folded to 7, `.4byte .Lx+2^32` rejected, `adrp x0, .Lx+2^32` not linked).
+      `tests/aarch64/layout.sh` states the number of branch destinations of each fixture
+      (emptying every `NAME.branches` fails 33 fixtures).
     - Alignment in code is accepted at every `k` with either fill (the padding is exact either
       way, black-box `as` 2.45.1 and 2.46); `as` gives every section holding an instruction an
       alignment of at least 4 (black box), so no rule is needed for it.
@@ -551,11 +662,12 @@
       unknown target's message lists `x86_64, aarch64`.
     - Not yet supported for `aarch64` (exit 2, `not yet supported: OPTION for --target=aarch64`,
       checked before decoding): `--emit=obj` (milestone 22), `--peephole` (22),
-      `--stack-protector` (21), `--assume-copy-relocs` (16); and `inline-asm --target=aarch64`.
+      `--stack-protector` (21), `--assume-copy-relocs` (16), `--assume-canonical-plt` (16); and
+      `inline-asm --target=aarch64`.
       The core now refuses `inline-asm` for any target without the subcommand with exit 2 (it
       was exit 1, "has no inline-asm subcommand"; only the toy backend of the tests saw that).
       `Driver.Backend.notYetSupported` lists them for the usage text.
-    - Tests: `tests/cli-smoke.sh` (the new exit codes); `tests/json/cases.json` gains 22
+    - Tests: `tests/cli-smoke.sh` (the new exit codes); `tests/json/cases.json` gains 23
       AArch64 cases (each option above, the features, the code models, `--decls-at-use`,
       decoder and checker refusals); `tests/json/run.py` runs the CLI on every fixture of
       `tests/json/aarch64/` (new: `valid/pauth.json`, `retaa`, exit 4 without the feature) for
@@ -1462,7 +1574,7 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 | The encoding oracle | `tests/encoding-oracle.sh` | 15 |
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | 15 (done for AArch64, 15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
 | The program checker and phase-safe API (`Target`, `check`, `CheckedProgram`, `print`; AArch64's: `AArch64Asm.Interface`, 15.6, at the library level) | `X86Asm.Interface` | 15 (done: 15.6) |
-| A CLI backend (AArch64's: `AArch64Asm.Driver`, 15.8, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `--assume-copy-relocs` 16, `inline-asm` unassigned) | `X86Asm.Driver` | 15 (done: 15.8) |
+| A CLI backend (AArch64's: `AArch64Asm.Driver`, 15.8, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `--assume-copy-relocs` and `--assume-canonical-plt` 16, `inline-asm` unassigned) | `X86Asm.Driver` | 15 (done: 15.8) |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
 | The link model (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; a core `LinkCore` | `X86Asm.Link` | 16 (TLS: 20) |

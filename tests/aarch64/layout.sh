@@ -11,19 +11,40 @@
 # offset. Each program of `rejected` (unrelaxed, one word past a branch's or `adr`'s range) must
 # be rejected by `as` with an out-of-range error, so the ranges the layout uses are `as`'s. The
 # CI step "AArch64: layout and relaxation agree with as". Further AArch64 assemblers, such as
-# other binutils versions, can be given in LXA_A64_EXTRA_AS, separated by spaces, or as a
-# binutils directory in LXA_A64_EXTRA_BIN (as for tests/aarch64/printed.sh).
+# other binutils versions, can be given in LXA_A64_EXTRA_AS, separated by spaces, or as
+# binutils directories in LXA_A64_EXTRA_BIN (as for tests/aarch64/printed.sh).
 set -euo pipefail
+read -r -a extra <<< "${LXA_A64_EXTRA_AS:-}"
+# LXA_A64_EXTRA_BIN, directories of other binutils under native names (separated by spaces, as
+# for tests/aarch64/encoding-oracle.sh), adds each one's `as`; a directory without one fails. Relative paths
+# are taken from the caller's working directory, before the `cd`.
+read -r -a extraBin <<< "${LXA_A64_EXTRA_BIN:-}"
+for d in "${extraBin[@]}"; do
+  [ -x "$d/as" ] || { echo "LXA_A64_EXTRA_BIN: no as in $d" >&2; exit 1; }
+  extra+=("$(cd "$d" && pwd)/as")
+done
 cd "$(dirname "$0")/../.."
 lake build a64-layout >/dev/null || { echo "layout: build failed"; exit 2; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 .lake/build/bin/a64-layout "$tmp"
-read -r -a extra <<< "${LXA_A64_EXTRA_AS:-}"
-# LXA_A64_EXTRA_BIN, a directory of another binutils under native names, adds its `as`.
-[ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -x "$LXA_A64_EXTRA_BIN/as" ] && extra+=("$LXA_A64_EXTRA_BIN/as")
+# How many branch and `adr` destinations each fixture has (a relaxed pair counts two), written
+# here independently of `a64-layout`, so that an empty or short `NAME.branches` fails.
+want_branches() {
+  case $1 in
+    concat|localcomms|alias|words) echo 0 ;;
+    samename|aligned|lo12|fwd[0-9]|bwd[0-9]) echo 1 ;;
+    samenamefar|bal|adr|sample|extent|extentshort|fwd[0-9]r|bwd[0-9]r) echo 2 ;;
+    shrink) echo 3 ;;
+    cascade|grow) echo 4 ;;
+    chain) echo 8 ;;
+    *) echo missing ;;
+  esac
+}
 fail=0; n=0
 for asm in as "${extra[@]}"; do
   echo "as: $(command -v "$asm"): $("$asm" --version | head -1)"
+  # The objdump of the same binutils: next to `as` under its name with `objdump` for `as`.
+  od=${asm%as}objdump; command -v "$od" > /dev/null || od=objdump
   while read -r name; do
     o=$tmp/$name.$n.o
     # -L keeps the local labels (`.L…`) in the symbol table, for the offsets below.
@@ -47,7 +68,36 @@ for asm in as "${extra[@]}"; do
         { echo "FAIL: $name: $label is not at $sec offset $off with $asm:" \
             "$(awk -v l="$label" '$3 == l' "$tmp/syms" | head -1)"; bad=1; }
     done < "$tmp/$name.labels"
-    if [ $bad -eq 0 ]; then echo "layout: $name.s agrees ($(wc -l < "$tmp/$name.labels") labels)"; else fail=1; fi
+    # Every symbol of a literal size, at its size after relaxation (`readelf -s` prints a size
+    # from 100000 in hexadecimal).
+    readelf -s -W "$o" | awk 'NR > 3 { print $8, $3 }' > "$tmp/symsz"
+    while read -r sym size; do
+      got=$(awk -v s="$sym" '$1 == s { print $2; exit }' "$tmp/symsz")
+      case $got in 0x*) got=$((16#${got#0x}));; esac
+      [ "$got" = "$size" ] || { echo "FAIL: $name: symbol $sym is ${got:-missing} bytes with $asm, expected $size"; bad=1; }
+    done < "$tmp/$name.symsizes"
+    # The destination of every branch and `adr` that `as` resolves, as `objdump` decodes it:
+    # both instructions of each relaxed pair (`b.!cc #8; b L`) go where the program means.
+    "$od" -d --no-show-raw-insn "$o" > "$tmp/dis" || { echo "FAIL: $name: $od failed"; bad=1; }
+    sec=; : > "$tmp/dests"
+    while IFS= read -r line; do
+      case $line in
+        "Disassembly of section "*) sec=${line#Disassembly of section }; sec=${sec%:} ;;
+        *)
+          [[ $line =~ ^\ *([0-9a-f]+):$'\t'(b|bl|b\.[a-z]+|cbz|cbnz|tbz|tbnz|adr)$'\t'(.*)$ ]] || continue
+          off=$((16#${BASH_REMATCH[1]})); ops=${BASH_REMATCH[3]}; last=${ops##*, }; dest=${last%% *}
+          echo "$sec $off $((16#$dest))" >> "$tmp/dests" ;;
+      esac
+    done < "$tmp/dis"
+    while read -r bsec boff bdest; do
+      grep -qxF "$bsec $boff $bdest" "$tmp/dests" ||
+        { echo "FAIL: $name: the branch at $bsec offset $boff does not go to $bdest with $asm:" \
+            "$(awk -v s="$bsec" -v o="$boff" '$1 == s && $2 == o' "$tmp/dests")"; bad=1; }
+    done < "$tmp/$name.branches"
+    want=$(want_branches "$name"); got=$(wc -l < "$tmp/$name.branches")
+    [ "$want" = "$got" ] ||
+      { echo "FAIL: $name: $got branch destinations to check, expected $want"; bad=1; }
+    if [ $bad -eq 0 ]; then echo "layout: $name.s agrees ($(wc -l < "$tmp/$name.labels") labels, $(wc -l < "$tmp/$name.branches") branch destinations)"; else fail=1; fi
   done < "$tmp/programs"
   while read -r name; do
     if "$asm" --fatal-warnings -o "$tmp/r.o" "$tmp/$name.reject.s" 2> "$tmp/err"; then

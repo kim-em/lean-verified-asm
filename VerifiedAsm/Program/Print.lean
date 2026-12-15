@@ -22,7 +22,8 @@ The output has this shape, in this order:
 1. `.file n "name"` for each source file (numbered from 1);
 2. the symbol declarations, in symbol-table order: `.globl`/`.weak` (or `.local` for a local
    common symbol), `.hidden`/`.protected`/`.internal`, and `.type` for each symbol defined here
-   whose type is not `notype`;
+   whose type is not `notype` (and for an undefined thread-local symbol, and, with
+   `PrintOptions.typedImports`, an undefined function);
 3. each section fragment, in order: a `.section` directive with the section's flags, type and
    entry size, then its items;
 4. `.size` for each symbol defined at a label, and `.comm` for each common symbol no
@@ -62,6 +63,12 @@ structure PrintOptions where
   (see the module documentation). The symbols' attributes are the same either way; only their order in `as`'s
   symbol table differs. -/
   declsAtUse : Bool := false
+  /-- Declare the type of each undefined `function` symbol (`.type f, @function`), so that `as`
+  writes the import as `STT_FUNC` rather than `STT_NOTYPE`. Set by x86-64's `print` for
+  `Target.assumeCanonicalPlt`: `ld` gives a function a canonical PLT entry only when the
+  reference's symbol, or the provider's, is `STT_FUNC` (`docs/ASM-x86_64.md`, "Canonical PLT
+  entries"). -/
+  typedImports : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 namespace Print
@@ -176,7 +183,7 @@ def «section» {A : Arch} (s : Section A) (comm : Kraken.Label → List String 
   sectionDirective s.name :: s.items.flatMap (item s.name · comm)
 
 /-- Declarations preceding the sections. -/
-def symbolDecls (s : Symbol) : List String :=
+def symbolDecls (s : Symbol) (typedImports : Bool := false) : List String :=
   let n := quote s.name
   let bind := match s.binding, s.definition with
     | .global, _ => [s!"\t.globl {n}"]
@@ -188,10 +195,11 @@ def symbolDecls (s : Symbol) : List String :=
     | .protected => [s!"\t.protected {n}"]
     | .hidden => [s!"\t.hidden {n}"]
     | .internal => [s!"\t.internal {n}"]
-  -- An undefined symbol's type is only declared when it is TLS (part of how it is accessed);
-  -- otherwise it stays `NOTYPE`, as compilers emit it.
+  -- An undefined symbol's type is only declared when it is TLS (part of how it is accessed),
+  -- or a function with `typedImports`; otherwise it stays `NOTYPE`, as compilers emit it.
   let ty := match s.definition, s.type with
     | none, .tlsObject => [s!"\t.type {n}, @tls_object"]
+    | none, .function => if typedImports then [s!"\t.type {n}, @function"] else []
     | none, _ | _, .notype => []
     | some _, .function => [s!"\t.type {n}, @function"]
     | some _, .object => [s!"\t.type {n}, @object"]
@@ -235,7 +243,8 @@ def commLine (table : Std.HashMap Kraken.Label Symbol) (l : Kraken.Label) : List
 before it when it defines the symbol: its label or its `.comm` item; immediately after it
 otherwise), followed by the declarations of the symbols no item mentions, in symbol-table order
 (`PrintOptions.declsAtUse`). -/
-def sectionsDeclsAtUse {A : Arch} (p : Program A) : List String := Id.run do
+def sectionsDeclsAtUse {A : Arch} (p : Program A) (typedImports : Bool := false) :
+    List String := Id.run do
   let table := symbolTable p
   let mut done : Std.HashSet Kraken.Label := {}
   let mut out : Array String := #[]
@@ -246,7 +255,7 @@ def sectionsDeclsAtUse {A : Arch} (p : Program A) : List String := Id.run do
       for l in mentions it do
         if !done.contains l then
           if let some sym := table[l]? then
-            decls := decls ++ (symbolDecls sym).toArray
+            decls := decls ++ (symbolDecls sym typedImports).toArray
             done := done.insert l
       -- At its definition (the label, or the `.comm`), the declarations come first; at a
       -- reference, after it.
@@ -256,7 +265,7 @@ def sectionsDeclsAtUse {A : Arch} (p : Program A) : List String := Id.run do
         | _ => out ++ lines ++ decls
   for sym in p.symbols do
     if !done.contains sym.name then
-      out := out ++ (symbolDecls sym).toArray
+      out := out ++ (symbolDecls sym typedImports).toArray
       done := done.insert sym.name
   return out.toList
 
@@ -287,8 +296,8 @@ end Print
 def Program.print {A : Arch} (p : Program A) (opts : PrintOptions := {}) : String :=
   let files := p.files.zipIdx.map fun (f, i) => s!"\t.file {i + 1} {Print.stringLit f.toUTF8.toList}"
   let table := Print.symbolTable p
-  let body := if opts.declsAtUse then Print.sectionsDeclsAtUse p
-    else p.symbols.flatMap Print.symbolDecls ++ p.sections.flatMap (Print.section · (Print.commLine table))
+  let body := if opts.declsAtUse then Print.sectionsDeclsAtUse p opts.typedImports
+    else p.symbols.flatMap (Print.symbolDecls · opts.typedImports) ++ p.sections.flatMap (Print.section · (Print.commLine table))
   -- The common symbols an `Item.comm` places have their `.comm` there.
   let placed : Std.HashSet Kraken.Label := p.sections.foldl (init := {}) fun acc s =>
     s.items.foldl (init := acc) fun acc it => match it with

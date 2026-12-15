@@ -43,6 +43,7 @@ def tag : Error → String
   | .relaxation p _ => s!"relaxation {p.describe}"
   | .reference p _ => s!"reference {p.describe}"
   | .sectionSize n s => s!"sectionSize {n} {s}"
+  | .sectionOverflow n s => s!"sectionOverflow {n} {s}"
   | .internal _ => "internal"
 
 def errs (p : AArch64Asm.Program) (t : Target := {}) : List String :=
@@ -379,7 +380,8 @@ def mapName : AArch64Asm.Program where
 def gSym : Symbol := { name := "g", type := .object, definition := some (.atLabel (.bytes 8)) }
 def gHidden : Symbol := { gSym with visibility := .hidden }
 def dataSec : AArch64Asm.Section :=
-  { name := .data, items := [Item.label "g", Item.int 8 0, Item.label ".Ld", Item.int 8 0] }
+  { name := .data, items := [.align 3 .explicit, Item.label "g", Item.int 8 0, Item.label ".Ld",
+      Item.int 8 0] }
 def withRefs (items : List AArch64Asm.Item) (syms : List Symbol := [gSym]) : AArch64Asm.Program :=
   { sections := [{ name := .text, items }, dataSec], symbols := syms ++ [{ name := "ext" }] }
 
@@ -395,18 +397,25 @@ def adrpG : List AArch64Asm.Item :=
 #guard errs (withRefs [ins (.ADRP .X0 (.pg_hi21 (L "ext"))),
     ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (L "ext")))))]) ==
   ["reference sections[0].items[0]", "reference sections[0].items[1]"]
--- Data words: defined here; under `--pic` not preemptible; 4-byte absolute words only `nonPic`.
+-- Data words: defined here; under `--pic` not preemptible; 4-byte absolute words only `nonPic`;
+-- under `--pie` and `--pic`, absolute words only in writable sections (no text relocation).
 #guard errs (withRefs [] |> fun p => { p with sections := p.sections ++
     [{ name := .rodata, items := [.kraken (.word 8 (L "g")), .kraken (.word 4 (L ".Ld")),
       .kraken (.word 4 (.sub (L "g") .before_current_instruction))] }] }) == []
 #guard errs (t := { codeModel := .pie }) (withRefs [] |> fun p => { p with sections := p.sections ++
-    [{ name := .rodata, items := [.kraken (.word 8 (L "g")), .kraken (.word 4 (L ".Ld")),
+    [{ name := .data, items := [.kraken (.word 8 (L "g")), .kraken (.word 4 (L ".Ld")),
       .kraken (.word 4 (.sub (L "g") .before_current_instruction))] }] }) ==
   ["reference sections[2].items[1]"]
 #guard errs (t := { codeModel := .pic }) (withRefs [] |> fun p => { p with sections := p.sections ++
-    [{ name := .rodata, items := [.kraken (.word 8 (L "g")), .kraken (.word 8 (L ".Ld")),
+    [{ name := .data, items := [.kraken (.word 8 (L "g")), .kraken (.word 8 (L ".Ld")),
       .kraken (.word 4 (.sub (L "g") .before_current_instruction))] }] }) ==
   ["reference sections[2].items[0]", "reference sections[2].items[2]"]
+#guard errs (t := { codeModel := .pie }) (withRefs [] |> fun p => { p with sections := p.sections ++
+    [{ name := .rodata, items := [.kraken (.word 8 (L "g")),
+      .kraken (.word 4 (.sub (L "g") .before_current_instruction))] }] }) ==
+  ["reference sections[2].items[0]"]
+#guard errs (t := { codeModel := .pie }) (withRefs [.kraken (.word 8 (L ".Ld"))]) ==
+  ["reference sections[0].items[0]"]
 #guard errs (withRefs [] |> fun p => { p with sections := p.sections ++
     [{ name := .rodata, items := [.kraken (.word 8 (L "ext"))] }] }) ==
   ["reference sections[2].items[0]"]
@@ -435,7 +444,7 @@ def adrpG : List AArch64Asm.Item :=
 -- `.arch_extension pauth` first under `pauth`; `retaa` needs it.
 #guard (printed (text [ins (.RETA .A)]) { features := [.pauth] }).startsWith "\t.arch_extension pauth\n"
 #guard !ok (text [ins (.RETA .A)])
-#guard !(printed (text [ret])).startsWith "\t.arch_extension"
+#guard ok (text [ret]) && !(printed (text [ret])).startsWith "\t.arch_extension"
 -- The programs of `A64ProgramTests` pass.
 #guard ok sample && ok aligned && ok forms && ok pauthForms { features := [.pauth] }
 -- `prfm` with `:lo12:` (`LDST64_ABS_LO12_NC`), under the reference rule like a load.
@@ -445,6 +454,139 @@ def adrpG : List AArch64Asm.Item :=
 #guard errs (withRefs [ins (.PRFM .pldl1keep (offE .X0 (.lo12 (L "g"))))]) == []
 #guard errs (withRefs [ins (.PRFM .pldl1keep (offE .X0 (.lo12 (L "ext"))))]) ==
   ["reference sections[0].items[0]"]
+
+
+/-! ## Review of #78, round 2 -/
+
+def plus (l : String) (k : Int64) : ConstExpr := .add (L l) (.int64 k)
+
+-- P1: no addend on a `b`/`bl` that may go through the PLT: undefined, or preemptible under
+-- `--pic`; a definition that is not preemptible may have one.
+def fGlobal : Symbol := { fSym with binding := .global }
+def callF (sym : Symbol) : AArch64Asm.Program :=
+  withRefs [Item.label "f", ret, Item.label ".Lf_end", bl (plus "f" 4)] [gSym, sym]
+#guard errs (withRefs [bl (plus "ext" 4)]) == ["reference sections[0].items[0]"]
+#guard errs (withRefs [bU (plus "ext" 4)]) (t := { codeModel := .pic }) ==
+  ["reference sections[0].items[0]"]
+#guard errs (callF fGlobal) == [] && errs (callF fGlobal) (t := { codeModel := .pie }) == []
+#guard errs (callF fGlobal) (t := { codeModel := .pic }) == ["reference sections[0].items[3]"]
+#guard errs (callF { fGlobal with visibility := .hidden }) (t := { codeModel := .pic }) == []
+#guard errs (withRefs [bl (L "ext")]) (t := { codeModel := .pic }) == []
+
+-- P2: a scaled `:lo12:` access at a multiple of its size, at the final layout, in a section
+-- aligned to it. Relaxing the `b.eq` moves `.Lg` from offset 8 to 12.
+def lo12Moved (far : Nat) : AArch64Asm.Program :=
+  text [.align 3 .explicit, ins (.PRFM .pldl1keep (offE .X0 (.lo12 (L ".Lg")))), bEq (L ".Lfar"),
+    Item.label ".Lg", Item.int 8 0, .zero far, Item.label ".Lfar", ret]
+#guard errs (lo12Moved 16) == [] && errs (lo12Moved (2 ^ 20)) == ["reference sections[0].items[1]"]
+def roData (n : Nat) (op : Operation .W64) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [ins op, ret] },
+      { name := .rodata, items := (if n == 0 then [] else [.align n .explicit]) ++
+        [Item.label ".Lr", Item.int 8 0] }], symbols := [] }
+#guard errs (roData 0 (.LDR .X0 (.addr (offE .X1 (.lo12 (L ".Lr")))))) ==
+  ["reference sections[0].items[0]"]
+#guard errs (roData 2 (.LDR .X0 (.addr (offE .X1 (.lo12 (L ".Lr")))))) ==
+  ["reference sections[0].items[0]"]
+#guard errs (roData 3 (.LDR .X0 (.addr (offE .X1 (.lo12 (L ".Lr")))))) == []
+#guard errs (roData 3 (.LDR .X0 (.addr (offE .X1 (.lo12 (plus ".Lr" 4)))))) ==
+  ["reference sections[0].items[0]"]
+#guard errs (roData 0 (.ADD_e .X0 .X1 (immE (.lo12 (L ".Lr"))))) == []
+
+-- P2: a literal symbol size in a section that grows covers the same extent after relaxation,
+-- or is refused when it ends inside an item.
+def extent (n : Nat) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [Item.label "f", bEq (L ".Lfar"), .zero (2 ^ 20),
+      Item.label ".Lfar", ret, Item.label "h", ret] }],
+    symbols := [{ fLocal with definition := some (.atLabel (.bytes n)) },
+      { fLocal with name := "h", definition := some (.atLabel (.bytes 4)) }] }
+def extentSizes (p : AArch64Asm.Program) : List (Option Nat) :=
+  match check {} p with
+  | .ok c => c.program.symbols.map fun s => match s.definition with
+    | some (.atLabel (.bytes n) _) => some n
+    | _ => none
+  | .error _ => []
+#guard extentSizes (extent (2 ^ 20 + 8)) == [some (2 ^ 20 + 12), some 4]
+#guard extentSizes (extent 4) == [some 8, some 4]
+#guard extentSizes (extent 0) == [some 0, some 4]
+#guard errs (extent 2) == ["relaxation symbols[0]"]
+#guard errs (extent (2 ^ 20 + 16)) == ["relaxation symbols[0]"]
+
+-- P2: no branch from allocated code into a section that is not loaded.
+def unloaded (alloc : Bool) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [bl (L ".Lh")] },
+      { name := .custom ".nlcode" { exec := true, alloc }, items := [Item.label ".Lh", ret] }],
+    symbols := [] }
+#guard errs (unloaded true) == [] && errs (unloaded false) == ["reference sections[0].items[0]"]
+
+-- P3: no section of `2 ^ 64` bytes or more.
+#guard errs { sections := [{ name := .bss, items := [.zero (2 ^ 63 - 1), .zero (2 ^ 63 - 1),
+    .zero 4] }], symbols := [] } == [s!"sectionOverflow .bss {2 ^ 64 + 2}"]
+
+-- P3: a relaxed conditional branch meets the rules of the `b` it becomes, at the conditional.
+def oSym : Symbol := { gSym with name := "o", binding := .«local», definition := some (.atLabel (.bytes 4)) }
+def toObject (far : Nat) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [bEq (L "o"), .zero far, ret, Item.label "o",
+      Item.int 4 0] }],
+    symbols := [oSym] }
+#guard errs (toObject 16) == [] && errs (toObject (2 ^ 20)) == ["reference sections[0].items[0]"]
+
+/-! ## Review of #78, round 3 -/
+
+def wordAt (n : Nat) (e : ConstExpr) : AArch64Asm.Item := .kraken (.word n e)
+def rel (e : ConstExpr) : ConstExpr := .sub e .before_current_instruction
+
+-- P2: no folded word or difference against a weak symbol (GNU as folds them without a
+-- relocation, black box); a local alias names the storage. Under `--pic`, differences get the
+-- binding checks too.
+def wWeak : Symbol := { fSym with name := "w", binding := .weak, definition := some (.atLabel (.bytes 4)) }
+def wGlobal : Symbol := { wWeak with binding := .global }
+def folded (sym : Symbol) (e : ConstExpr) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [Item.label "w", Item.label ".Lw", ret, wordAt 4 e,
+      Item.label ".Lz"] }], symbols := [sym] }
+#guard errs (folded wWeak (rel (L "w"))) == ["reference sections[0].items[3]"]
+#guard errs (folded wWeak (.sub (L "w") (L ".Lz"))) == ["reference sections[0].items[3]"]
+#guard errs (folded wWeak (rel (L ".Lw"))) == [] && errs (folded wWeak (.sub (L ".Lw") (L ".Lz"))) == []
+#guard errs (folded wGlobal (.sub (L "w") (L ".Lz"))) == []
+#guard errs (folded wGlobal (.sub (L "w") (L ".Lz"))) (t := { codeModel := .pie }) == []
+#guard errs (folded wGlobal (.sub (L "w") (L ".Lz"))) (t := { codeModel := .pic }) ==
+  ["reference sections[0].items[3]"]
+#guard errs (folded { wGlobal with visibility := .hidden } (.sub (L "w") (L ".Lz")))
+  (t := { codeModel := .pic }) == []
+
+-- P2: no difference between labels of a mergeable section (`ld` may merge the entries after
+-- GNU as folded it: black box, `"foobar"`, `"bar"` give 7).
+def merged (name : SectionName) : AArch64Asm.Program :=
+  { sections := [{ name, items := [Item.label ".La", Item.int 8 1, Item.label ".Lb", Item.int 8 2] },
+      { name := .data, items := [wordAt 4 (.sub (L ".Lb") (L ".La"))] }], symbols := [] }
+#guard errs (merged .rodataCst8) == ["reference sections[1].items[0]"]
+#guard errs (merged .rodata) == []
+
+-- P2: no address reference from an allocated section to a non-allocated one.
+def nlSec : AArch64Asm.Section :=
+  { name := .custom ".nl" { alloc := false }, items := [Item.label ".Ln", Item.int 8 0] }
+def toUnloaded (s : AArch64Asm.Section) : AArch64Asm.Program := { sections := [s, nlSec], symbols := [] }
+#guard errs (toUnloaded { name := .text, items := [ins (.ADRP .X0 (L ".Ln")),
+    ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (L ".Ln")))), ret] }) ==
+  ["reference sections[0].items[0]", "reference sections[0].items[1]"]
+#guard errs (toUnloaded { name := .data, items := [wordAt 8 (L ".Ln"), wordAt 4 (rel (L ".Ln"))] }) ==
+  ["reference sections[0].items[0]", "reference sections[0].items[1]"]
+#guard errs (toUnloaded { name := .custom ".nl2" { alloc := false }, items := [wordAt 8 (L ".Ln")] }) == []
+
+-- P2: 4-byte data words with an addend in `[-2^31, 2^31)` (GNU as rejects `.Lx+2^32`, absolute
+-- or relative, black box).
+def words (items : List AArch64Asm.Item) : AArch64Asm.Program :=
+  { sections := [{ name := .data, items }, { name := .rodata, items := [Item.label ".Lx", Item.int 1 0] }],
+    symbols := [] }
+#guard errs (words [wordAt 4 (plus ".Lx" 4294967296), wordAt 4 (rel (plus ".Lx" 4294967296)),
+    wordAt 4 (plus ".Lx" (-2147483649))]) ==
+  ["reference sections[0].items[0]", "reference sections[0].items[1]", "reference sections[0].items[2]"]
+#guard errs (words [wordAt 4 (plus ".Lx" 2147483647), wordAt 4 (rel (plus ".Lx" (-2147483648))),
+    wordAt 8 (plus ".Lx" 4294967296), wordAt 8 (rel (plus ".Lx" 4294967296))]) == []
+
+-- P2: an `adrp` addend in `[-2^31, 2^31)` (GNU ld rejects `adrp x0, .Lx+2^32` at `.Lx`, black box).
+#guard errs (text [Item.label ".Lx", ins (.ADRP .X0 (plus ".Lx" 4294967296)), ret]) ==
+  ["reference sections[0].items[1]"]
+#guard errs (text [Item.label ".Lx", ins (.ADRP .X0 (plus ".Lx" 2147483647)), ret]) == []
 
 /-! ## Programs for `tests/aarch64/layout.sh` -/
 
@@ -456,7 +598,10 @@ def printed' : List (String × AArch64Asm.Program) :=
      Item.label ".Lt", ret]),
    ("adr", text [adr (L ".Lt"), .zero (2 ^ 20 - 5), Item.label ".Lt", Item.int 1 0, .align 2 .explicit,
      Item.label ".Lb", .zero (2 ^ 20 - 4), adr (L ".Lb"), ret]),
-   ("aligned", aligned), ("sample", sample), ("localcomms", localComms)] ++
+   ("aligned", aligned), ("sample", sample), ("localcomms", localComms),
+   ("extent", extent (2 ^ 20 + 8)), ("extentshort", extent 4), ("lo12", lo12Moved 16),
+   ("alias", folded wWeak (.sub (L ".Lw") (L ".Lz"))),
+   ("words", words [wordAt 4 (plus ".Lx" 2147483647), wordAt 4 (rel (plus ".Lx" (-2147483648)))])] ++
   (condClasses.zipIdx.flatMap fun ((b, r), k) =>
     [(s!"fwd{k}", fwd b (r - 8)), (s!"fwd{k}r", fwd b (r - 4)), (s!"bwd{k}", bwd b r),
      (s!"bwd{k}r", bwd b (r + 4))])

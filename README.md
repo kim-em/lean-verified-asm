@@ -63,15 +63,16 @@ modules, and the names milestone 13 changed, are in `STATUS.md`, "Notes for cons
 ```bash
 lake exe lean-verified-asm input.json -o out.s --target=x86_64 [--pic|--pie] \
     [--features=popcnt,lzcnt,bmi1,cx16,adx,bmi2,fma] [--cet] [--stack-protector] \
-    [--assume-copy-relocs] [--peephole] [--emit=asm|obj] [--decls-at-use]
+    [--assume-copy-relocs] [--assume-canonical-plt] [--peephole] [--emit=asm|obj] \
+    [--decls-at-use]
 lake exe lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] \
     [--features=pauth] [--decls-at-use]
 ```
 
 The input is a program in the JSON format, version 2 (`docs/ASM.md`, "JSON"), whose `"target"`
 must be `--target`'s; `--target=` is required. For `aarch64` the CLI writes assembly source only
-so far: `--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs` and `inline-asm`
-are refused as not yet supported (exit 2; `docs/ASM-aarch64.md`, "The AArch64 backend of the CLI"). Files of format version 1 are refused; `scripts/json-v1-to-v2.py` converts
+so far: `--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`,
+`--assume-canonical-plt` and `inline-asm` are refused as not yet supported (exit 2; `docs/ASM-aarch64.md`, "The AArch64 backend of the CLI"). Files of format version 1 are refused; `scripts/json-v1-to-v2.py` converts
 them. The exit codes are in `docs/ASM.md`, "The CLI".
 
 ## Auditing

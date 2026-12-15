@@ -46,7 +46,8 @@ nothing, so no other program can become one); `print` writes it as GNU `as` sour
    choose (see below);
 4. the link checker `Program.checkLink` under `Target.codeModel` (code-model rules and the
    emitted relocations; `Target.iePic` allows initial-exec TLS in shared libraries, and
-   `Target.assumeCopyRelocs` direct references to copyable data under `nonPic`);
+   `Target.assumeCopyRelocs` direct references to copyable data under `nonPic`, and
+   `Target.assumeCanonicalPlt` direct references to the addresses of extern functions);
 5. under `Target.cet`, the landing-pad check `Program.checkLandingPads` for `cetLandingPads`;
 6. under `Target.stackProtector`, the stack-protector shape check `Hardening.protectorIssues`:
    every `ret` is guarded by a canary check that branches to a call of `__stack_chk_fail`
@@ -56,8 +57,10 @@ nothing, so no other program can become one); `print` writes it as GNU `as` sour
 
 `print` declares IBT in the `.note.gnu.property` note under `Target.cet`, and SHSTK as well
 exactly when the shadow-stack check `Hardening.shstkCompatible` finds every function
-compatible (`docs/ASM-x86_64.md`, "Hardening"). These two `PrintOptions` fields (`cet`, `shstk`) are
-the target's: whatever `opts` says for them is ignored. The caller controls the others
+compatible (`docs/ASM-x86_64.md`, "Hardening"), and writes undefined functions `STT_FUNC`
+(`typedImports`) exactly under `Target.typedImports` (`nonPic` with `assumeCanonicalPlt`). These
+three `PrintOptions` fields (`cet`, `shstk`, `typedImports`) are the target's: whatever `opts`
+says for them is ignored; `encodeObject` writes the same. The caller controls the others
 (`declsAtUse`, `docs/ASM.md`, "Printing").
 
 **Short branches.** `as` picks the short or near form of every `jmp`/`jcc` to a label (it
@@ -136,6 +139,12 @@ structure Target where
   Whether `ld` makes the copy is a property of the whole link, which the checker cannot see:
   the user guarantees the contract of *Copy relocations* in `docs/ASM-x86_64.md`. -/
   assumeCopyRelocs : Bool := false
+  /-- Under `nonPic`, let direct references to extern functions (their addresses, as in
+  `movq $f, %rax`) rely on canonical PLT entries, as GCC's `-no-pie` code does
+  (`--assume-canonical-plt`; off by default). Whether `ld` makes the function's PLT entry its
+  address in every module is a property of the whole link, which the checker cannot see: the
+  user guarantees the contract of *Canonical PLT entries* in `docs/ASM-x86_64.md`. -/
+  assumeCanonicalPlt : Bool := false
   /-- Require stack-protector code (`--stack-protector`): every `ret` must be guarded by a
   canary check (`Hardening.protectorIssues`). -/
   stackProtector : Bool := false
@@ -369,7 +378,7 @@ def checkErrors (t : Target) (p : Program) : Array Error :=
   let structural := p.check.map .program
   let instr := instrErrors t.features p
   let branch := branchRangeErrors p
-  let link := (p.checkLink t.codeModel t.iePic t.assumeCopyRelocs).map .program
+  let link := (p.checkLink t.codeModel t.iePic t.assumeCopyRelocs t.assumeCanonicalPlt).map .program
   let pads := if t.cet then (p.checkLandingPads (t.cetLandingPads p)).map .program else []
   let unnamed := if t.cet then unnamedCodeAddresses p else []
   let sp := if t.stackProtector then
@@ -389,17 +398,26 @@ reports anything. -/
 def check (t : Target) (p : Program) : Except (Array Error) CheckedProgram :=
   if h : (checkErrors t p).isEmpty = true then .ok ⟨t, p, h⟩ else .error (checkErrors t p)
 
+/-- Whether undefined functions are written as `STT_FUNC` (`PrintOptions.typedImports`): under
+`nonPic` with `assumeCanonicalPlt`, where a direct reference to a function relies on `ld` giving
+it a canonical PLT entry, which it does for an `STT_FUNC` reference even when the provider's
+symbol is untyped (`docs/ASM-x86_64.md`, "Canonical PLT entries"). -/
+def Target.typedImports (t : Target) : Bool := t.codeModel == .nonPic && t.assumeCanonicalPlt
+
 /-- The checked program as GNU `as` source, with the CET note under `Target.cet`: IBT, and
 SHSTK when `Hardening.shstkCompatible` holds. `opts` gives the other printing options
-(`PrintOptions.declsAtUse`); its `cet` and `shstk` are ignored, since the target decides them. -/
+(`PrintOptions.declsAtUse`); its `cet`, `shstk` and `typedImports` are ignored, since the target
+decides them (`typedImports`: `Target.typedImports`). -/
 def print (c : CheckedProgram) (opts : PrintOptions := {}) : String :=
   c.program.print { opts with cet := c.target.cet,
-                              shstk := Hardening.shstkCompatible c.program c.target.codeModel }
+                              shstk := Hardening.shstkCompatible c.program c.target.codeModel,
+                              typedImports := c.target.typedImports }
 
 /-- The object writer's options for a checked program: the CET note exactly as `print` writes
 it, and the compilation directory recorded in the line information. -/
 def objOptions (c : CheckedProgram) (compDir : Option String := none) : Elf.ObjOptions :=
-  { cet := c.target.cet, shstk := Hardening.shstkCompatible c.program c.target.codeModel, compDir }
+  { cet := c.target.cet, shstk := Hardening.shstkCompatible c.program c.target.codeModel, compDir,
+    typedImports := c.target.typedImports }
 
 /-- The checked program as an ELF relocatable object (`Program.encodeObject`), with the same
 CET note as `print`. -/
@@ -562,7 +580,8 @@ theorem errors_empty : checkErrors c.target c.program = #[] := by
 theorem parts : c.program.check = [] ∧
     Interface.instrErrors c.target.features c.program = [] ∧
     Interface.branchRangeErrors c.program = [] ∧
-    c.program.checkLink c.target.codeModel c.target.iePic c.target.assumeCopyRelocs = [] ∧
+    c.program.checkLink c.target.codeModel c.target.iePic c.target.assumeCopyRelocs
+      c.target.assumeCanonicalPlt = [] ∧
     (c.target.cet = true → c.program.checkLandingPads (c.target.cetLandingPads c.program) = [] ∧
       Interface.unnamedCodeAddresses c.program = []) ∧
     (c.target.stackProtector = true → Hardening.protectorIssues c.program = []) := by
@@ -577,7 +596,8 @@ theorem wellFormed : c.program.check = [] := c.parts.1
 
 /-- A checked program passes the link checker for its code model, so `Program.relocs_ok` and
 `Program.encode_ok_of_checkLink` apply to it. -/
-theorem checkLink : c.program.checkLink c.target.codeModel c.target.iePic c.target.assumeCopyRelocs = [] :=
+theorem checkLink : c.program.checkLink c.target.codeModel c.target.iePic c.target.assumeCopyRelocs
+    c.target.assumeCanonicalPlt = [] :=
   c.parts.2.2.2.1
 
 /-- Every `jrcxz` of a checked program to a label of its own section entry reaches it at the

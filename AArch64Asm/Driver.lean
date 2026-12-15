@@ -31,7 +31,8 @@ program is decoded:
 * `--emit=obj` (the direct object writer, milestone 22);
 * `--peephole` (milestone 22);
 * `--stack-protector` (milestone 21);
-* `--assume-copy-relocs` (milestone 16).
+* `--assume-copy-relocs` (milestone 16);
+* `--assume-canonical-plt` (milestone 16).
 
 `inline-asm --target=aarch64` is not yet supported either (exit 2): the backend has no
 `inline-asm` subcommand (`VerifiedAsm.Driver.runInline`).
@@ -58,7 +59,8 @@ def Cli.target (o : VerifiedAsm.Cli.Options) : Target :=
 
 /-- The common options AArch64 does not support yet (see the module documentation). -/
 def Cli.notYetSupported : List String :=
-  ["--emit=obj", "--peephole", "--stack-protector", "--assume-copy-relocs"]
+  ["--emit=obj", "--peephole", "--stack-protector", "--assume-copy-relocs",
+   "--assume-canonical-plt"]
 
 /-- Whether the options give the common option `opt` (one of `Cli.notYetSupported`). -/
 def Cli.gives (o : VerifiedAsm.Cli.Options) : String → Bool
@@ -66,6 +68,7 @@ def Cli.gives (o : VerifiedAsm.Cli.Options) : String → Bool
   | "--peephole" => o.peephole
   | "--stack-protector" => o.stackProtector
   | "--assume-copy-relocs" => o.assumeCopyRelocs
+  | "--assume-canonical-plt" => o.assumeCanonicalPlt
   | _ => false
 
 /-- The options given that AArch64 does not support yet, in the order of `Cli.notYetSupported`. -/

@@ -53,7 +53,7 @@ expect 3 tests/json/invalid/missing_target.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/version1.json -o "$tmp/out.s" $x
 # AArch64 (`--target=aarch64`): source output, with the code models, `--decls-at-use` and the
 # `pauth` feature (which `.arch_extension pauth` starts); `--emit=obj`, `--peephole`,
-# `--stack-protector` and `--assume-copy-relocs` are not yet supported (exit 2, nothing written,
+# `--stack-protector`, `--assume-copy-relocs` and `--assume-canonical-plt` are not yet supported (exit 2, nothing written,
 # even for a program that does not decode); a rejected program is exit 4.
 a=--target=aarch64
 a64=tests/json/aarch64/valid/hello.json
@@ -70,7 +70,7 @@ expect 0 tests/json/aarch64/valid/pauth.json -o "$tmp/out.s" --features=pauth $a
 expect 1 "$a64" -o "$tmp/out.s" --features=popcnt $a
 expect 3 "$a64" -o "$tmp/out.s" $x
 expect 3 tests/json/aarch64/invalid/unknown_op.json -o "$tmp/out.s" $a
-for o in --emit=obj --peephole --stack-protector --assume-copy-relocs; do
+for o in --emit=obj --peephole --stack-protector --assume-copy-relocs --assume-canonical-plt; do
   rm -f "$tmp/out.s"
   expect 2 "$a64" -o "$tmp/out.s" $o $a
   expect 2 tests/json/aarch64/invalid/unknown_op.json -o "$tmp/out.s" $o $a

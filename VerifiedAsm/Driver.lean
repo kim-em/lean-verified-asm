@@ -15,8 +15,8 @@ backends, `X86Asm.backend` and `AArch64Asm.backend`, and reserves no target):
 
 ```
 lean-verified-asm input.json -o out.s --target=TARGET [--pic|--pie] [--features=...]
-            [--stack-protector] [--assume-copy-relocs] [--peephole] [--emit=asm|obj]
-            [--decls-at-use] [TARGET OPTIONS]
+            [--stack-protector] [--assume-copy-relocs] [--assume-canonical-plt] [--peephole]
+            [--emit=asm|obj] [--decls-at-use] [TARGET OPTIONS]
 lean-verified-asm inline-asm --target=TARGET [SUBCOMMAND OPTIONS] TEMPLATE
 ```
 
@@ -120,7 +120,8 @@ structure Backend extends Cli.TargetSpec where
 def usage (backends : List Backend) (reserved : List String) : String :=
   "usage: lean-verified-asm input.json -o out.s --target=TARGET [--pic|--pie]\n" ++
   "                   [--features=f1,f2,...] [--stack-protector] [--assume-copy-relocs]\n" ++
-  "                   [--peephole] [--emit=asm|obj] [--decls-at-use] [TARGET OPTIONS]\n" ++
+  "                   [--assume-canonical-plt] [--peephole] [--emit=asm|obj] [--decls-at-use]\n" ++
+  "                   [TARGET OPTIONS]\n" ++
   "       lean-verified-asm inline-asm --target=TARGET [--clobbers c1,c2,...] [--output REG]...\n" ++
   "                   [--features=f1,...] TEMPLATE\n" ++
   "targets:" ++ String.join (backends.map fun b =>

@@ -14,8 +14,8 @@ The x86-64 side of the `lean-verified-asm` command line (`VerifiedAsm.Cli`):
 
 ```
 lean-verified-asm input.json -o out.s --target=x86_64 [--pic|--pie] [--features=...] [--cet]
-            [--stack-protector] [--assume-copy-relocs] [--peephole] [--emit=asm|obj]
-            [--decls-at-use]
+            [--stack-protector] [--assume-copy-relocs] [--assume-canonical-plt] [--peephole]
+            [--emit=asm|obj] [--decls-at-use]
 lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...] [--output REG]...
             [--features=...] TEMPLATE
 ```
@@ -50,6 +50,8 @@ structure Options where
   stackProtector : Bool := false
   /-- `--assume-copy-relocs`: `Target.assumeCopyRelocs`. -/
   assumeCopyRelocs : Bool := false
+  /-- `--assume-canonical-plt`: `Target.assumeCanonicalPlt`. -/
+  assumeCanonicalPlt : Bool := false
   peephole : Bool := false
   emit : VerifiedAsm.Cli.Emit := .asm
   /-- `--decls-at-use` (`PrintOptions.declsAtUse`). -/
@@ -61,6 +63,7 @@ def Options.ofCore (o : VerifiedAsm.Cli.Options) : Options :=
   { input := o.input, output := o.output, codeModel := o.codeModel,
     features := o.features.filterMap Feature.parse?, cet := o.targetOptions.contains "--cet",
     stackProtector := o.stackProtector, assumeCopyRelocs := o.assumeCopyRelocs,
+    assumeCanonicalPlt := o.assumeCanonicalPlt,
     peephole := o.peephole, emit := o.emit, declsAtUse := o.declsAtUse }
 
 /-- Parse the command line (without the program name): the core's parser

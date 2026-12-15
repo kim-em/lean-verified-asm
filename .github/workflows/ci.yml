@@ -221,8 +221,8 @@ jobs:
   # in the local gate on an x86-64 machine with cross tools and QEMU user mode
   # (scripts/setup-aarch64-cross.sh, docs/AARCH64-TOOLCHAIN.md): the CLI's exit codes, the JSON
   # test without the x86-64 machine (schema and decoder; the `as` text path with x86-64 cross
-  # binutils), and the AArch64 toolchain itself. The x86-64 harnesses need an x86-64 machine;
-  # the AArch64 harnesses come with later milestones. Keep every `AArch64: …` step runnable
+  # binutils), the AArch64 toolchain itself, and the AArch64 encoding oracle. The x86-64
+  # harnesses need an x86-64 machine; the other AArch64 harnesses come with later milestones. Keep every `AArch64: …` step runnable
   # both natively here and with the cross tools first on PATH and `LXA_EXEC` set.
   arm:
     name: build and test (arm64)
@@ -338,6 +338,13 @@ jobs:
         # assemble with `as --fatal-warnings`, with every label and section where our layout
         # puts them; `as` rejects each one a word past a range, unrelaxed.
         run: tests/aarch64/layout.sh
+
+      - name: "AArch64: encoding oracle"
+        # The encoder against the AArch64 `as`, `ld` and `objdump` (tests/A64EncodingOracle.lean),
+        # quick mode (large in the nightly run): every accepted sample's word, relocations and
+        # disassembly; the linked words of the samples with an external-symbol fixup and of
+        # the far samples (`ld`); every refused sample rejected by `as` or a documented refusal.
+        run: tests/aarch64/encoding-oracle.sh quick
 
       - name: "AArch64: CLI output assembles"
         # Every successful `--target=aarch64` case of the JSON fixtures: the CLI's source
