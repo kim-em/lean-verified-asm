@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
+#
+# The AArch64 encoding oracle: compares the encoder with GNU `as` (tests/A64EncodingOracle.lean).
+#   tests/aarch64/encoding-oracle.sh [quick|large] [SEED]
+# Needs AArch64 binutils under their native names first on PATH: `as`, `ld`, `objcopy`, `nm`,
+# `readelf` and `objdump` (natively on arm64; elsewhere a cross binutils' directory, as in
+# docs/AARCH64-TOOLCHAIN.md). Nothing is run, so LXA_EXEC is not used. The Lean
+# program is the host build.
+#
+# Further AArch64 binutils (other versions; decision D1: every available version must agree)
+# can be given in LXA_A64_EXTRA_BIN, directories of tools under their native names separated
+# by spaces: the oracle then runs once more with each first on PATH, e.g.
+#   PATH=$CROSS/wrap:$PATH LXA_A64_EXTRA_BIN=/path/to/binutils-2.46/bin tests/aarch64/encoding-oracle.sh
+set -uo pipefail
+# The tools' messages are parsed (`Error:`), so in the C locale.
+export LC_ALL=C
+# This script, by absolute path, for the reruns below (after the `cd`).
+self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+# The extra directories, relative to the caller's directory, made absolute (before the `cd`).
+if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_ORACLE_INNER:-}" ]; then
+  abs=""
+  for d in $LXA_A64_EXTRA_BIN; do
+    a=$(cd "$d" 2>/dev/null && pwd -P) || { echo "a64-encoding-oracle: LXA_A64_EXTRA_BIN: no directory $d"; exit 2; }
+    abs="$abs $a"
+  done
+  LXA_A64_EXTRA_BIN=${abs# }
+fi
+cd "$(dirname "$0")/../.."
+tools="as ld objcopy nm readelf objdump"
+if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_ORACLE_INNER:-}" ]; then
+  # Every directory must hold all six tools, or the extra run would silently test the
+  # primary ones (or a mix).
+  for d in $LXA_A64_EXTRA_BIN; do
+    for t in $tools; do
+      [ -x "$d/$t" ] || { echo "a64-encoding-oracle: LXA_A64_EXTRA_BIN: no executable $d/$t"; exit 2; }
+    done
+  done
+  st=0
+  LXA_A64_ORACLE_INNER=1 "$self" "$@" || st=$?
+  for d in $LXA_A64_EXTRA_BIN; do
+    s=0; LXA_A64_ORACLE_INNER=1 LXA_A64_ORACLE_DIR="$d" PATH="$d:$PATH" "$self" "$@" || s=$?
+    [ $s -gt $st ] && st=$s
+  done
+  exit $st
+fi
+if [ -n "${LXA_A64_ORACLE_DIR:-}" ]; then
+  want=$(cd "$LXA_A64_ORACLE_DIR" && pwd -P)
+  for t in $tools; do
+    got=$(command -v "$t") && got=$(cd "$(dirname "$got")" && pwd -P)
+    [ "$got" = "$want" ] || { echo "a64-encoding-oracle: $t is $(command -v "$t"), not from $LXA_A64_ORACLE_DIR"; exit 2; }
+  done
+fi
+mode=${1:-quick}
+seed=${2:-20261215}
+lake build a64-encoding-oracle >/dev/null || { echo "a64-encoding-oracle: build failed"; exit 2; }
+exe=.lake/build/bin/a64-encoding-oracle
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+fail=0
+
+if ! as --version 2>/dev/null | grep -q aarch64; then
+  echo "a64-encoding-oracle: 'as' ($(command -v as)) is not an AArch64 assembler (put AArch64 binutils first on PATH)"
+  exit 2
+fi
+echo "a64-encoding-oracle: $(as --version | head -1) ($(command -v as)), $mode, seed $seed"
+
+st=0; "$exe" gen "$mode" "$seed" "$tmp" || st=$?
+[ $st -eq 1 ] && fail=1
+[ $st -gt 1 ] && exit 2
+
+# The accepted samples: as must accept every one, with our words and relocations.
+if ! as --fatal-warnings "$tmp/cases.s" -o "$tmp/cases.o" 2> "$tmp/cases.err"; then
+  echo "FAIL: as rejects samples the checker accepts:"
+  grep -E 'cases\.s:[0-9]+:' "$tmp/cases.err" | head -40 | while IFS=: read -r _ n rest; do
+    echo "  line $n: $(sed -n "${n}p" "$tmp/cases.s" | sed 's/^\t//'):$rest"
+  done
+  exit 1
+fi
+# A tool that fails, whatever it printed, fails the run.
+x() { "$@" || { echo "FAIL: $1 exits $? ($*)" >&2; exit 1; }; }
+x objcopy -O binary --only-section=.text "$tmp/cases.o" "$tmp/text.bin"
+x nm "$tmp/cases.o" > "$tmp/syms.txt"
+x readelf -rW "$tmp/cases.o" > "$tmp/relocs.txt"
+"$exe" compare "$mode" "$seed" "$tmp" || fail=1
+
+# Our relocation fields against GNU ld's: the instances with external fixups, and the far
+# samples (their symbols at the ends of the fields' reach: link-args.txt), linked.
+if ! as --fatal-warnings "$tmp/link.s" -o "$tmp/link.o" 2> "$tmp/link.err" ||
+   ! xargs ld -e l_start -o "$tmp/link.elf" "$tmp/link.o" < "$tmp/link-args.txt" 2>> "$tmp/link.err"; then
+  echo "FAIL: as or ld fails on the instances with external fixups:"; head -20 "$tmp/link.err"; fail=1
+else
+  x objcopy -O binary --only-section=.text "$tmp/link.elf" "$tmp/link.bin"
+  x nm "$tmp/link.elf" > "$tmp/link-syms.txt"
+  "$exe" link "$mode" "$seed" "$tmp" || fail=1
+fi
+
+# The text path: objdump of as's object and of our words (`.inst`, with `.reloc`).
+if ! as --fatal-warnings "$tmp/ours.s" -o "$tmp/ours.o" 2> "$tmp/ours.err"; then
+  echo "FAIL: as rejects our words and relocations:"; head -20 "$tmp/ours.err"; exit 1
+fi
+for o in as:cases ours:ours; do
+  if ! objdump -drz --no-show-raw-insn -w "$tmp/${o#*:}.o" > "$tmp/dis_${o%%:*}.txt"; then
+    echo "FAIL: objdump failed on ${o#*:}.o"; exit 1
+  fi
+done
+"$exe" text "$mode" "$seed" "$tmp" || fail=1
+
+# The refused samples: as rejects each, or accepts it as a documented refusal.
+# A rejection is `as` exiting 1 with an error (or, being fatal, a warning) at the sample's
+# line; any other status (a crash) fails.
+rst=0; as --fatal-warnings "$tmp/refused.s" -o "$tmp/refused.o" 2> "$tmp/refused.err" || rst=$?
+rmsg=$(grep -cE 'refused\.s:[0-9]+: (Error|Warning):' "$tmp/refused.err")
+if ! { [ $rst -eq 1 ] && [ "$rmsg" -gt 0 ]; } && ! { [ $rst -eq 0 ] && [ "$rmsg" -eq 0 ]; }; then
+  echo "FAIL: as exits $rst on refused.s with $rmsg rejections"; head -5 "$tmp/refused.err"; exit 1
+fi
+"$exe" split "$mode" "$seed" "$tmp" || exit 2
+if ! as "$tmp/refused-ok.s" -o "$tmp/refused-ok.o" 2> "$tmp/refused-ok.err"; then
+  echo "FAIL: as rejects lines of refused.s it accepted there:"; head -20 "$tmp/refused-ok.err"; exit 1
+fi
+x nm "$tmp/refused-ok.o" > "$tmp/refused-syms.txt"
+objdump -drz --no-show-raw-insn -w "$tmp/refused-ok.o" > "$tmp/dis_refused.txt" || { echo "FAIL: objdump failed on refused-ok.o"; exit 1; }
+"$exe" refusals "$mode" "$seed" "$tmp" || fail=1
+
+# The printer's rules (instrIssues, step 15.2) on the accepted samples.
+"$exe" issues "$mode" "$seed" || fail=1
+
+# Feature-gated forms: as rejects each without `.arch_extension pauth`.
+n=$(($(wc -l < "$tmp/gated.s") - 1))
+for g in retaa retab; do
+  grep -qx "	$g" "$tmp/gated.s" || { echo "FAIL: gated.s has no $g"; fail=1; }
+done
+[ $n -eq 2 ] || { echo "FAIL: gated.s has $n samples, not 2"; fail=1; }
+gst=0; as --fatal-warnings "$tmp/gated.s" -o "$tmp/g.o" 2> "$tmp/g.err" || gst=$?
+[ $gst -eq 1 ] || { echo "FAIL: as exits $gst on gated.s, not 1"; fail=1; }
+f0=$fail
+for i in $(seq 2 $((n + 1))); do
+  if ! grep -q "gated.s:$i: \(Error\|Warning\):" "$tmp/g.err"; then
+    echo "FAIL: as accepts a feature-gated form without its directive: $(sed -n "${i}p" "$tmp/gated.s")"; fail=1
+  fi
+done
+[ $fail -eq $f0 ] && echo "a64-encoding-oracle: as rejects all $n feature-gated samples without .arch_extension pauth"
+
+[ $fail -eq 0 ] && echo "a64-encoding-oracle ($mode, $(as --version | head -1 | sed -E 's/\([^)]*\)//g' | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)): ok"
+exit $fail

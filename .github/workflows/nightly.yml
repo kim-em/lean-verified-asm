@@ -44,6 +44,16 @@ jobs:
       - name: Encoding oracle (large, seed = run number)
         run: tests/encoding-oracle.sh large ${{ github.run_number }}
 
+      - name: AArch64 encoding oracle (large, seed = run number)
+        # With Ubuntu's AArch64 cross binutils under their native names (docs/AARCH64-TOOLCHAIN.md);
+        # the oracle links but runs nothing.
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends binutils-aarch64-linux-gnu
+          d=$RUNNER_TEMP/aarch64-binutils; mkdir -p "$d"
+          for t in as ld objdump objcopy readelf nm; do ln -sf "$(command -v aarch64-linux-gnu-$t)" "$d/$t"; done
+          PATH=$d:$PATH tests/aarch64/encoding-oracle.sh large ${{ github.run_number }}
+
       - name: AT&T parser round trip (large, seeds 20261212 and run number)
         run: lake exe att-roundtrip large && lake exe att-roundtrip large ${{ github.run_number }}
 
