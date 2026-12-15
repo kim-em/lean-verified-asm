@@ -797,9 +797,9 @@ assembler source or the object. An AArch64 program has `"target": "aarch64"`
 and Kraken's AArch64 instructions, and goes through the same tool:
 
 ```
-lake exe lean-verified-asm hello.json -o hello.s --target=x86_64 --pie
+lake exe lean-verified-asm tests/json/valid/hello.json -o hello.s --target=x86_64 --pie
 gcc hello.s -o hello
-lake exe lean-verified-asm hello-a64.json -o hello-a64.s --target=aarch64 --pie
+lake exe lean-verified-asm tests/json/aarch64/valid/hello.json -o hello-a64.s --target=aarch64 --pie
 gcc hello-a64.s -o hello-a64      # on an AArch64 machine
 ```
 

@@ -648,4 +648,14 @@ def badWord : AArch64Asm.Program :=
   "sections[0].items[0]: the name \"$d\" is reserved for AAELF64 mapping symbols ($x, $d, \
     $x.…, $d.…)"]
 
+-- A literal load whose pool value has a relocation modifier: both restrictions are reported.
+#guard (errText (text [ins (.LDR (w := .W64) .X0 (.lit (.pool { expr := .lo12 (.sym .got "g") })))]
+    )).take 2 ==
+  ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported",
+   "sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"]
+-- The encoder's messages escape control characters, so each stays on one line.
+#guard (match checkInstr [] ⟨.W64, .MOVZ x0 (.label "a\nb") .LSL0⟩ with
+  | .error e => toString e == "unsupported: a\\x0ab in this field"
+  | .ok _ => false)
+
 end A64LayoutTests

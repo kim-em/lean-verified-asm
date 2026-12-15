@@ -282,8 +282,10 @@ def specialIssues : Instr → List FormIssue
 /-- Why an instruction would not print faithfully (see the module documentation). -/
 def instrIssues (i : Instr) : List FormIssue :=
   match i with
-  -- A literal load is refused as a whole: its pool value's shape is not a further issue.
-  | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ => specialIssues i
+  -- A literal load is refused as a whole, so its pool value's shape is not a further issue;
+  -- the parts refused everywhere (a relocation modifier, say) still are.
+  | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ =>
+    specialIssues i ++ (instrConsts i).flatMap (refusedParts ·.2)
   | _ => specialIssues i ++ (instrConsts i).flatMap constIssues
 
 /-! ## Code alignment -/

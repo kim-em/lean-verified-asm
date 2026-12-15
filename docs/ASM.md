@@ -892,7 +892,10 @@ Python's `jsonschema`) every fixture and every generated program against it, and
 decoder and checker on every fixture (`tests/json/run.py`): the valid fixtures must pass both,
 and each invalid one must fail with its expected error, whether the schema catches it or only
 the decoder or checker can. The AArch64 fixtures (`tests/json/aarch64/`) are validated the same
-way, decoded by `lake test`, and run through the CLI.
+way and decoded by `lake test`; there `valid/` means decodable, not accepted, and the CLI is
+checked against each fixture's expected verdict in `tests/json/aarch64/cases.json` (written,
+or exit 4 with its diagnostics: `valid/operators.json` and `valid/pauth.json` are refused with
+the default options).
 
 ## The CLI
 

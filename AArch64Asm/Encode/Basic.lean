@@ -271,10 +271,19 @@ def EncodeError.isUnsupported : EncodeError → Bool
   | .unsupported _ | .unsupportedExpr _ => true
   | _ => false
 
+/-- `s` with each control character (below `0x20`, and `0x7f`) written as `\xNN`, so that a
+diagnostic naming a label stays on one line. -/
+def escapeControl (s : String) : String :=
+  s.foldl (init := "") fun acc c =>
+    if c.toNat < 0x20 || c.toNat == 0x7f then
+      let h := Nat.toDigits 16 c.toNat
+      acc ++ "\\x" ++ String.ofList (if h.length < 2 then '0' :: h else h)
+    else acc.push c
+
 instance : ToString EncodeError where
   toString
     | .unsupported w => w
-    | .unsupportedExpr e => s!"{Kraken.AArch64.Print.constRaw e} in this field"
+    | .unsupportedExpr e => s!"{escapeControl (Kraken.AArch64.Print.constRaw e)} in this field"
     | .invalidOperands w => s!"no encoding for {w}"
     | .immOutOfRange f v lo hi => s!"{f}: {v} outside [{lo}, {hi}]"
     | .misaligned f v a => s!"{f}: {v} is not a multiple of {a}"

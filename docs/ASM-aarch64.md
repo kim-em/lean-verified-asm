@@ -61,7 +61,8 @@ module `Kraken` (the layering check, `scripts/check-layering.sh`, enforces it).
     {"name": ".rodata", "items": [{"label": ".Lmsg"}, {"cstring": "hello"}]} ] }
 ```
 
-`lean-verified-asm hello.json -o hello.s --target=aarch64 --pie` checks it and writes:
+`lake exe lean-verified-asm tests/json/aarch64/valid/hello.json -o hello.s --target=aarch64 --pie`
+checks it and writes:
 
 ```
 	.globl main
@@ -266,10 +267,16 @@ The operands that may name a label:
   `str`, their byte, halfword and signed forms, `ldrsw`) or of `prfm`. Not in pairs, `ldur`/`stur`
   or any other instruction.
 * **Every other constant** (arithmetic and logical immediates, `movz`/`movk`/`movn`, offsets)
-  is an integer expression, folded with 64-bit arithmetic. (The bitfield, `extr`, test-bit,
-  `ccmp`, `brk` and `udf` fields are natural numbers in Kraken's AST.) A label is never
-  cancelled: `8 + (l - l)` is refused, as is any expression naming a label other than once,
-  added.
+  is a literal integer (`ConstExpr.int64`; in JSON a number). The program checker refuses a
+  compound expression there (`operandShape`), even one the encoder could fold: write
+  `{"imm": 3}`, not `{"imm": ["add", 1, 2]}`. (The bitfield, `extr`, test-bit, `ccmp`, `brk` and
+  `udf` fields are natural numbers in Kraken's AST.)
+
+The standalone encoder (`AArch64Asm.Encode.encode`, `checkInstr`) is more permissive than the
+program checker: it folds a label-free expression in an immediate or offset field with 64-bit
+arithmetic, and takes `sym + k` wherever a fixup is possible; it never cancels a label
+(`8 + (l - l)` is refused, as is any expression naming a label other than once, added). Data
+words have their own shapes (see "The `Arch` instance").
 
 Kraken writes compound constants in parentheses (`b (l + 4)`, `adrp x0, :pg_hi21:(d - 4)`),
 which GNU `as` reads as written. No addend may be `Int64.minValue`. Names Kraken's printer would
@@ -298,7 +305,8 @@ warning. The checker refuses each, naming the form to write instead.
 
 | Form | What `as` assembles | Write instead |
 |---|---|---|
-| An unsigned offset that is not a multiple of the access size in `[0, 4095 × S]` (`ldr x0, [x1, #3]`), in a single load or store or `prfm` | the unscaled form, `ldur`/`stur`/`prfum`, when the offset is in `[-256, 255]` | `LDUR`, `STUR`, … explicitly (decision D3) |
+| An unsigned offset that is not a multiple of the access size in `[0, 4095 × S]` (`ldr x0, [x1, #3]`), in a single load or store | the unscaled form, `ldur`/`stur`, when the offset is in `[-256, 255]` | `LDUR`, `STUR`, … explicitly (decision D3) |
+| The same for `prfm` (`prfm pldl1keep, [x1, #3]`) | `prfum` | nothing: `prfum` is not in Kraken's AST, so this prefetch form is not supported |
 | `add`, `sub`, `adds`, `subs` (and `cmp`, `cmn`) of a negative immediate | the opposite operation, shifted if need be (`add x0, x1, #-4096` is `sub x0, x1, #1, lsl #12`) | the opposite operation |
 | An arithmetic immediate above 4095 without `lsl #12` | the immediate shifted, `lsl #12`, when it is a multiple of 4096 | the shifted form |
 | An extended register of the wrong width (`add x0, x1, x2, uxth`, `add x0, x1, w2, uxtx`) | the other width (`w2`, `x2`) | the width the extend takes |
@@ -330,8 +338,10 @@ instruction whose printed text `as` would read as another instruction or reject,
 values. That is the operand shapes of "Symbolic operands" and the forms of "Forms outside
 milestone 15", plus the addressing modes an instruction does not have (a register offset in a
 pair, a pre- or post-indexed `prfm`), and a label as an immediate (Kraken prints it `#l`, which
-`as` reads as an immediate). Each is reported once, as a message of its own
-(`FormIssue.arch`). Whether the values fit their fields is the encoder's (next).
+`as` reads as an immediate). Each is a message of its own (`FormIssue.arch`), and an
+instruction refused here gets no second `unsupported` message from the encoder. Other encoder
+messages are kept: a register offset in a pair or an indexed `prfm` is reported both here and as
+`unencodable: no encoding for …`. Whether the values fit their fields is the encoder's (next).
 
 ### Unencodable forms
 
@@ -370,7 +380,8 @@ The padding an instruction can run into is all `nop`s, since after an instructio
 is a word. The first step has no fill operand: `as` then maps its zero bytes as data (`$d`)
 and starts the code mapping symbol `$x` at the first `nop` word, while with an explicit fill
 (`.p2align 2,0`) it maps the zero bytes as code, and `objdump` decodes across the word
-boundary. Alignment items in code are accepted at every `k` and with either fill.
+boundary. Alignment items in code are accepted at every `k` up to the core's limit
+(`maxLog2Align`, 16; `alignTooLarge` beyond it) and with either fill.
 
 **Instructions after data, and CFI.** The core's `Program.check` alone accepts programs that
 `as` assembles differently from their value: an instruction after data of a size that is not a
@@ -440,8 +451,12 @@ names by an offset rather than a label. Where it does (a section name holding a 
 that grows), `check` refuses (`Error.relaxation`) a literal branch or `adr` displacement in that
 section name (`b #8` over a relaxed branch would land on the `b` it becomes), and a label plus a
 nonzero addend into it, in a branch, `adr`, `adrp`, `:lo12:` or a data word. Every label moves
-with its code, so every other address keeps its meaning. A section where nothing grows keeps
-both. A symbol of a literal size (`.atLabel (.bytes n)`) at a label of such a section name keeps
+with its code, so every other address the program names keeps its meaning. A section where
+nothing grows keeps both. The rule covers only the addresses written in operands and data:
+an address computed at run time from a label (`adr x0, .Lsite; add x0, x0, #8; br x0`) can
+move onto a different instruction when a branch after `.Lsite` grows, and `check` does not
+see it. Neither the proofs nor the layout and end-to-end tests establish that relaxation keeps
+such computed addresses, or the final machine state, as they were. A symbol of a literal size (`.atLabel (.bytes n)`) at a label of such a section name keeps
 its extent: `n` bytes from its label ended at the end of some item in the program as given, and
 the relaxed program gives the symbol the size from its label to that item's new end
 (`Layout.newExtent`, applied by `Layout.expand`), so a function's size still covers its last
@@ -478,18 +493,21 @@ the AArch64 link model (`Error.reference`). For a code model `nonPic`, `pie` or 
   an instruction), since the linker refuses the relocation otherwise.
 * **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word or
   branch names a label of a non-allocated one (it is not loaded).
-* **Addends.** An `adrp` and a 4-byte data word have an addend in `[-2^31, 2^31)`, so that the
-  page displacement and the 32-bit value fit, with the section limit and the small code model
-  (black box: `as` rejects `.4byte .Lx+2^32`, absolute or relative, and `ld` rejects
-  `adrp x0, .Lx+2^32` at `.Lx`).
+* **Addends.** An `adrp` and a 4-byte data word have an addend in `[-2^31, 2^31)` (black box:
+  `as` rejects `.4byte .Lx+2^32`, absolute or relative, and `ld` rejects `adrp x0, .Lx+2^32` at
+  `.Lx`). This is a conservative bound, not a guarantee that the relocation fits once linked: a
+  large addend added to the distance between sections can still overflow
+  (`adrp x0, :pg_hi21:(.Ld + 2147483647)`, with `.Ld` 2.25 GiB after the code, passes `check`
+  and `as`, and `ld` reports `R_AARCH64_ADR_PREL_PG_HI21` overflow). The caller is responsible
+  for the final placement and addend fitting.
 * **What `as` folds.** A difference of labels, and a word relative to itself to a label of its
   own section name, which `as` resolves without a relocation (black box), name no weak symbol (a
   strong definition elsewhere would replace it, but the folded value keeps this one: use a local
   alias), no symbol the code model makes preemptible, and no label of a mergeable section (`ld`
   may merge and move its entries after `as` folded the distance: `"foobar"` and `"bar"` in
   `.rodata.str1.1` fold to 7, and `ld` puts them 3 apart).
-* **`b` and `bl`** may go to any symbol (the linker makes a PLT entry, or a veneer, for one
-  elsewhere), but not to a data symbol (`object`, `tlsObject`) or a label of a non-executable
+* **`b` and `bl`** may go to any symbol (the linker resolves one defined elsewhere: directly,
+  through a veneer, or through a PLT entry), but not to a data symbol (`object`, `tlsObject`) or a label of a non-executable
   section; one that may go through the PLT (an undefined symbol, or one preemptible under the
   code model) has no addend, since the linker would apply it to the PLT stub.
 
@@ -786,8 +804,11 @@ pinned toolchain and QEMU, and the local gate.
 Decision D1: the checker refuses the union of what every available AArch64 binutils version
 rejects. The AArch64 steps pass with 2.45.1 (the Arm GNU Toolchain) and 2.46 (Ubuntu 26.04's)
 locally, and the hosted arm job runs them with Ubuntu 24.04's 2.42. Further versions run in the
-same invocation when `LXA_A64_EXTRA_AS` names their `as`, or `LXA_A64_EXTRA_BIN` their
-binutils directories (tools under native names, separated by spaces).
+same invocation: `LXA_A64_EXTRA_BIN` names whole binutils directories (tools under native
+names, separated by spaces), which every AArch64 script uses, the encoding oracle included;
+`LXA_A64_EXTRA_AS` names further `as` executables only, which `printed.sh`, `layout.sh`,
+`cli.sh` and `e2e.sh` use to assemble again, and which does not rerun the encoding oracle's
+relocation, link and disassembly checks.
 
 **Unit tests** (`#guard`s at build time, and larger sweeps in `lake test`):
 

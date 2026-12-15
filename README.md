@@ -39,8 +39,9 @@ verified building block, and the trust base: <https://kim-em.github.io/lean-veri
 **Targets.** Both are first-class and share one program type, one checker framework and one
 JSON format. x86-64 (System V ABI) has the whole pipeline. AArch64 (AAPCS64) has, since
 milestone 15, the integer instructions: the encoder, decoder, checker with branch relaxation,
-printer, JSON and CLI, tested end to end. Its references go only to the program's own
-definitions or, for `b`/`bl`, through the PLT, until milestone 16 adds the GOT; the building
+printer, JSON and CLI, tested end to end. Until milestone 16 adds the GOT, its data references
+go only to the program's own definitions; a `b`/`bl` may name a symbol defined elsewhere, which
+the linker resolves (directly, through a veneer or through a PLT entry). The building
 blocks and direct object output are later milestones (`STATUS.md`).
 
 **Documents.** [`docs/ASM.md`](docs/ASM.md) is the guide for backend authors (the program

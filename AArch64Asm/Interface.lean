@@ -171,19 +171,27 @@ def instrErrors (fs : FeatureSet) (p : Program) : List Error :=
     | .ok _ => none
     | .error e => some (.instr pos e)
 
+/-- The items (section and item index) at which the structural checker reports a form issue. -/
+def formItems (structural : List CheckError) : Std.HashSet (Nat × Nat) :=
+  structural.foldl (init := {}) fun acc e =>
+    match e.pos, e.kind with
+    | .item si ii, .form _ => acc.insert (si, ii)
+    | _, _ => acc
+
 /-- The instruction checker's errors beside the structural checker's (`structural`): an
 `unsupported` error at an instruction the structural checker already refuses for its form is
-left out, since the form issue says the same, more precisely. -/
+left out, since the form issue says the same, more precisely. The form issues' items are
+collected once (`formItems`), so this is linear in the number of errors. -/
 def instrErrorsBeside (structural : List CheckError) (fs : FeatureSet) (p : Program) :
     List Error :=
+  let F := formItems structural
   (instrErrors fs p).filter fun
-    | .instr pos (.unsupported _) =>
-      !structural.any fun e => e.pos == pos && (e.kind matches .form _)
+    | .instr (.item si ii) (.unsupported _) => !F.contains (si, ii)
     | _ => true
 
 theorem instrErrorsBeside_nil (fs : FeatureSet) (p : Program) :
     instrErrorsBeside [] fs p = instrErrors fs p := by
-  unfold instrErrorsBeside
+  unfold instrErrorsBeside formItems
   apply List.filter_eq_self.2
   intro e _
   split <;> simp
