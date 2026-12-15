@@ -14,9 +14,9 @@ items: Kraken directives (instructions, labels, bytes and symbolic data words) p
 things Kraken's `Directive` lacks — zero fill, alignment, debug line information and CFI.
 
 The layer is parametrised by an `Arch`, which supplies the instruction and constant types and
-their rendering and checks. Only `x86_64` (over `Kraken.X64`, in `X86Asm.Program.X86`)
-exists so far. See `docs/ASM.md` for the full description, and `docs/ASM-x86_64.md` for
-x86-64's.
+their rendering and checks: `x86_64` (over `Kraken.X64`, in `X86Asm.Program.X86`) and
+`aarch64` (over `Kraken.AArch64`, in `AArch64Asm.Program.AArch64`). See `docs/ASM.md` for the
+full description, and `docs/ASM-x86_64.md` and `docs/ASM-aarch64.md` for each architecture's.
 -/
 
 @[expose] public section

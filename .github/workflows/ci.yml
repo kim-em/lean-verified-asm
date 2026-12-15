@@ -325,3 +325,9 @@ jobs:
       - name: "AArch64: toolchain"
         # The AArch64 tools assemble, link (dynamic and static) and run tests/aarch64/toolchain.S.
         run: tests/aarch64/toolchain.sh
+
+      - name: "AArch64: printed programs assemble"
+        # The AArch64 printer's output (tests/A64ProgramTests.lean: every accepted instruction
+        # form, retaa/retab, CFI, alignment and data words) assembles with `as --fatal-warnings`
+        # to exactly the expected code size.
+        run: tests/aarch64/printed.sh

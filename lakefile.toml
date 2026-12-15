@@ -1,6 +1,6 @@
 name = "lean-verified-asm"
 version = "0.1.0"
-defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "A64JsonTests", "ElfTests", "A64EncodeTests"]
+defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "A64JsonTests", "ElfTests", "A64EncodeTests", "A64ProgramTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -88,6 +88,17 @@ srcDir = "tests"
 
 [[lean_lib]]
 name = "ProgramTests"
+srcDir = "tests"
+
+# The AArch64 program layer (`aarch64 : Arch`): printing and form checks.
+[[lean_lib]]
+name = "A64ProgramTests"
+srcDir = "tests"
+
+# Prints `A64ProgramTests`' programs for `tests/aarch64/printed.sh`.
+[[lean_exe]]
+name = "a64-printed"
+root = "A64Printed"
 srcDir = "tests"
 
 # The AArch64 encoder's unit tests (milestone 15, step 15.3).

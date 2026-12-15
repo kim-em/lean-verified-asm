@@ -9,7 +9,10 @@
 #   of lean-hardware-float (`X86Float…`, x86-64 SSE floating point: the operations' NaN rules,
 #   MXCSR, instruction sequences) other than its IEEE 754 encodings and C literal grammar, or any
 #   module of its `AArch64Float…` (Arm FPCR and NaN rules); its `IEEEFloat…` modules are allowed;
-# * `X86Asm` and `AArch64Asm` don't import each other (directly or through other modules);
+# * `X86Asm` and `AArch64Asm` don't import each other (directly or through other modules), and
+#   each imports only its own architecture's Kraken modules: `AArch64Asm` none of Kraken's root
+#   module `Kraken`, `Kraken.X64…` and the x86-64 runner, `X86Asm` none of `Kraken.AArch64…`,
+#   `KrakenAArch64…`, the AArch64 runner and `AArch64Float…`;
 # * no module of `VerifiedAsm`, `X86Asm` or `AArch64Asm` declares a name in another one's
 #   namespace (no `VerifiedAsm.…` declaration in an x86-64 module, no `X86Asm.…` in the core).
 # The modules of each library are the `.lean` files Lake's globs build (`Lib.lean` and every
@@ -75,13 +78,15 @@ def check(base, lean_path, extra_path=None):
 CASES = [
     # Stubs for the forbidden and allowed targets, and helpers outside the libraries.
     ('X86Asm/B.lean', 'module\npublic def b := 1\n'),
-    ('AArch64Asm.lean',  # a library with only its root file
+    ('AArch64Asm.lean',  # a library's root file
      'module\npublic def AArch64Asm.c := 1\npublic def VerifiedAsm.a64 := 1\n'),
     ('X86Float/APIEnv.lean', 'module\npublic def X86Float.apiEnv := 1\n'),
     ('X86Float/Format.lean', 'module\npublic def X86Float.format := 1\n'),
     ('AArch64Float/Policy.lean', 'module\npublic def AArch64Float.policy := 1\n'),
     ('IEEEFloat/Spec.lean', 'module\npublic def IEEEFloat.spec := 1\n'),
     ('Kraken.lean', 'module\npublic def k := 1\n'),
+    ('Kraken/X64/Stub.lean', 'module\npublic def kx := 1\n'),
+    ('Kraken/AArch64/Stub.lean', 'module\npublic def ka := 1\n'),
     ('Shared/has-dash.lean', 'module\npublic import X86Asm.B\n'),
     ('Shared/with space.lean', 'module\npublic import X86Asm.B\n'),
     ('Shared/ok-dash.lean', 'module\npublic def d := 1\n'),
@@ -113,6 +118,15 @@ CASES = [
     ('VerifiedAsm/BadKraken.lean', 'import Kraken\n'),
     ('VerifiedAsm/BadIndirect.lean', 'import VerifiedAsm.BadModuleComment\n'),
     ('X86Asm/BadA64.lean', 'module\npublic import X86Asm.B public import AArch64Asm\n'),
+    # Each instance imports its own architecture's Kraken modules only (and the shared ones).
+    ('X86Asm/OkX64.lean', 'module\npublic import Kraken\npublic import Kraken.X64.Stub\n'),
+    ('X86Asm/BadA64Kraken.lean', 'module\npublic import Kraken.AArch64.Stub\n'),
+    ('X86Asm/BadA64Float.lean', 'import AArch64Float.Policy\n'),
+    ('AArch64Asm/OkA64.lean', 'module\npublic import Kraken.AArch64.Stub\npublic import IEEEFloat.Spec\n'),
+    ('AArch64Asm/BadX64Kraken.lean', 'module\npublic import Kraken.AArch64.Stub\npublic import Kraken.X64.Stub\n'),
+    ('AArch64Asm/BadKrakenRoot.lean', 'module\npublic import Kraken\n'),
+    ('AArch64Asm/BadX86.lean', 'module\npublic import AArch64Asm.OkA64\npublic import X86Asm.B\n'),
+    ('VerifiedAsm/BadKrakenA64.lean', 'module\npublic import Kraken.AArch64.Stub\n'),
     # Declarations.
     ('VerifiedAsm/LayeringSelfTest/Def.lean',
      'def VerifiedAsm.f : Nat → Nat\n  | 0 => 1\n  | n + 1 => n\ndef VerifiedAsm.fixture := 0\n'),
@@ -164,7 +178,10 @@ BAD_IMPORT = ['VerifiedAsm/BadModuleComment.lean', 'VerifiedAsm/BadModuleBlock.l
               'VerifiedAsm/BadAll.lean', 'VerifiedAsm/BadQuoted.lean', 'VerifiedAsm/BadDash.lean',
               'VerifiedAsm/BadSpace.lean', 'VerifiedAsm/α.lean', 'VerifiedAsm/BadChain.lean',
               'VerifiedAsm/BadFloat.lean', 'VerifiedAsm/BadA64Float.lean', 'VerifiedAsm/BadKraken.lean',
-              'VerifiedAsm/BadIndirect.lean', 'X86Asm/BadA64.lean']
+              'VerifiedAsm/BadIndirect.lean', 'X86Asm/BadA64.lean', 'X86Asm/BadA64Kraken.lean',
+              'X86Asm/BadA64Float.lean', 'AArch64Asm/BadX64Kraken.lean',
+              'AArch64Asm/BadKrakenRoot.lean', 'AArch64Asm/BadX86.lean',
+              'VerifiedAsm/BadKrakenA64.lean']
 BAD_DECL = ['AArch64Asm.lean', 'X86Asm/LayeringSelfTest/BadQuoted.lean',
             'X86Asm/LayeringSelfTest/BadRoot.lean', 'X86Asm/LayeringSelfTest/BadPrivate.lean',
             'X86Asm/LayeringSelfTest/BadStructure.lean', 'X86Asm/LayeringSelfTest/BadAddDecl.lean',
