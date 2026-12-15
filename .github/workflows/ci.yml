@@ -343,3 +343,11 @@ jobs:
         # Every successful `--target=aarch64` case of the JSON fixtures: the CLI's source
         # assembles with `as --fatal-warnings`; hello.json, with -no-pie and -pie, links and runs.
         run: tests/aarch64/cli.sh
+
+      - name: "AArch64: end to end"
+        # The programs of tests/aarch64/e2e/ (a framed function with a loop, a call and a global
+        # counter; logical immediates, bitfields, csel, madd/smulh/udiv, clz/rev; branches
+        # relaxed across 40 KiB and 1.1 MiB): the CLI's source, non-PIC and --pie, assembles
+        # with `as --fatal-warnings`, links with e2e.c (-no-pie and -pie) and runs, checking
+        # every result against C's, the relaxed branches and the relocation types.
+        run: tests/aarch64/e2e.sh

@@ -566,6 +566,22 @@
       (2.45.1 and 2.46 locally), `hello.json`'s object has exactly the relocation types
       `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC` and `CALL26`, and it links (`-no-pie` and `-pie`)
       and runs, printing `hello`.
+  - **15.9: end to end** (branch `m15-e2e`; `docs/ASM-aarch64.md`, "Testing on AArch64"). New
+    script `tests/aarch64/e2e.sh`, the arm job's step "AArch64: end to end": the programs of
+    `tests/aarch64/e2e/` (`sum.json`: a framed function with a callee-saved pair, a post-index
+    `ldr` loop with `subs`/`b.ne`, a `bl` to C and a global counter through `adrp` and
+    `ldr`/`str :lo12:`; `bits.json`: logical immediates, bitfields, `csel`/`csinc`,
+    `madd`/`smulh`/`udiv`, `clz`/`rev`; `relax.json`: `tbz` across 40 KiB, `b.ne` and `cbz`
+    across 1.1 MiB of `.zero`) are written by the CLI non-PIC and with `--pie`, assembled with
+    `as --fatal-warnings`, linked with the C driver `e2e.c` (`gcc -fno-PIE -no-pie` and
+    `-fPIE -pie`, the ELF type checked) and run, every result checked against C's (fixed and
+    1000 pseudo-random operand pairs for `bits`; both outcomes of every relaxed branch). The
+    relocation types of each object are exactly the expected ones, and `relax.json`'s printed
+    source has exactly the three far branches relaxed. `tests/json/run.py` validates the three
+    programs against the schema. Passes locally with the Arm GNU toolchain (GCC 15.2,
+    binutils 2.45.1, QEMU 11.1.4) and with Ubuntu 26.04's (GCC 15.2 with Ubuntu's PIE default,
+    binutils 2.46, QEMU 10.2.1), each also assembling with the other's `as`. The stretch goal
+    of the plan (random straight-line programs, Kraken's semantics against QEMU) is not done.
 
 - **Milestone 14: the AArch64 feasibility theorems and the Kraken groundwork** (PLAN.md,
   milestone 14): done. The theorems landed in #35 (branch `m14-feasibility`); the Kraken

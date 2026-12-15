@@ -69,7 +69,8 @@ declarations at its first use under `--decls-at-use`.
 cases of `tests/json/cases.json` (each option above, the features, the code models) and on
 every fixture of `tests/json/aarch64/` (decoded, rejected or written, as
 `tests/json/aarch64/cases.json` says), checking that a second run writes the same source; and
-`tests/aarch64/cli.sh` (below) assembles every source the CLI writes and runs `hello.json`.
+`tests/aarch64/cli.sh` (below) assembles every source the CLI writes and runs `hello.json`;
+`tests/aarch64/e2e.sh` (below) links larger programs with C and runs them.
 
 ## The `Arch` instance
 
@@ -425,6 +426,24 @@ harnesses exist (milestones 15–22), the arm job runs:
   types, and its `a64run` links the object with `gcc` and the given `-pie` or `-no-pie` and runs
   it (under `${LXA_EXEC:-}`) for its expected output: `valid/hello.json` prints `hello` as
   non-PIC and as PIE.
+* `tests/aarch64/e2e.sh`: end to end (step "AArch64: end to end", step 15.9). The programs of
+  `tests/aarch64/e2e/` are written by the CLI, non-PIC and with `--pie`, assembled with `as
+  --fatal-warnings` (and `LXA_A64_EXTRA_AS`), linked with the C driver `e2e.c` by `gcc` with
+  `-fno-PIE -no-pie` and `-fPIE -pie` (always explicit: Ubuntu's GCC builds PIE by default, the
+  cross GCC does not; the executable's ELF type is checked) and run under `${LXA_EXEC:-}`; the
+  driver checks every result against C's and the run must exit 0. Each object must have exactly
+  its expected relocation types:
+  * `sum.json`: a framed function (`stp x29, x30, [sp, #-32]!`, `mov x29, sp`, the callee-saved
+    pair `x19`, `x20`), a loop of post-index `ldr` and `subs`/`b.ne`, a `bl` to the driver's C
+    function `scale`, and a global counter through `adrp` and `ldr`/`str :lo12:`
+    (`ADR_PREL_PG_HI21`, `LDST64_ABS_LO12_NC`, `CALL26`);
+  * `bits.json`: logical immediates (64-bit, 32-bit, `0xfffffffe`), `ubfm`/`sbfm`/`bfm` (`ubfx`,
+    `sbfx`, `bfi`, `lsl`, `asr`), `csel`/`csinc`, `madd`/`smulh`/`udiv`, `clz`/`rev`, on fixed and
+    pseudo-random operands (no relocations);
+  * `relax.json`: a `tbz` across 40 KiB and a `b.ne` and a `cbz` across 1.1 MiB of `.zero`, in
+    the function, each either taken or falling through to a `b` over the zeros, so that both
+    outcomes of every relaxed branch run. The printed source must have exactly those three
+    branches relaxed (`tbnz w0, #0, #8; b .Ltbz`, …), and a near `cbnz` not.
 * `tests/aarch64/layout.sh`: the layout and the branch relaxation agree with `as` (step
   "AArch64: layout and relaxation agree with as"). `lake exe a64-layout` prints the checked,
   relaxed programs of `tests/A64LayoutTests.lean`; `as --fatal-warnings` must assemble each
