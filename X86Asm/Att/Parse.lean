@@ -982,14 +982,23 @@ def head? (text : String) : Option Head :=
         | [] => none
   go (cs.size + 1) 0 []
 
+/-- The mnemonic of a statement and its offset, when `head?` reads one that is unknown
+(`knownMnemonic`) and the statement's prefixes are all ones the printer writes (otherwise the
+prefix is what `parseInstr` reports). `extra` are further mnemonics to count as known. -/
+def unknownHead? (text : String) (extra : String → Bool := fun _ => false) :
+    Option (String × Nat) := do
+  let h ← head? text
+  if h.prefixes.all (printedPrefixes.contains ·.1) && !h.mnemonic.startsWith "movabs" &&
+      !h.mnemonic.contains '.' && !isPrefixWord h.mnemonic && !extra h.mnemonic &&
+      !knownMnemonic h.mnemonic then
+    some (h.mnemonic, h.mnemonicAt)
+  else none
+
 /-- Parse one instruction statement (see the module documentation). -/
 def parseInstr (text : String) : Except ParseError Instr := do
   -- An unknown mnemonic is refused before anything else of the statement is read (its
   -- operands may not even lex: `frob %`), unless a prefix is refused first.
-  if let some h := head? text then
-    if h.prefixes.all (printedPrefixes.contains ·.1) && !h.mnemonic.startsWith "movabs" &&
-        !h.mnemonic.contains '.' && !knownMnemonic h.mnemonic then
-      throw ⟨h.mnemonicAt, .unknownMnemonic h.mnemonic⟩
+  if let some (m, k) := unknownHead? text then throw ⟨k, .unknownMnemonic m⟩
   let ts ← lex text
   let sp ← split ts.toList text.length
   let m := sp.mnemonic

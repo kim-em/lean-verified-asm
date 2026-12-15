@@ -123,6 +123,19 @@ def parserTests : T Unit := do
   let r ← parseT "nop\n  frob (%rax,,)"
   check "unknown mnemonic first, line 2" (kindOf r == "unknownMnemonic" && posOf? r == some (2, 3))
     s!"{kindOf r} {posOf? r}"
+  let r ← parseT "frob \"hello\""
+  check "unknown mnemonic before a string" (kindOf r == "unknownMnemonic" && posOf? r == some (1, 1))
+    s!"{kindOf r} {posOf? r}"
+  let r ← parseT "frob 'a"
+  check "unknown mnemonic before a character" (kindOf r == "unknownMnemonic") (kindOf r)
+  let r ← parseT "frob: nop"
+  check "label before the mnemonic check" (kindOf r == "labelDefinition") (kindOf r)
+  let r ← parseT ".frob \"a\""
+  check "directive before the mnemonic check" (kindOf r == "directive") (kindOf r)
+  let r ← parseT "movl $'a, %eax"
+  check "known mnemonic with a character" (kindOf r == "characterConstant") (kindOf r)
+  let r ← parseT "lock; incl (%rdi)"
+  check "prefix statement is not a mnemonic" (kindOf r == "ok 1") (kindOf r)
   let r ← parseT "movl %eax"
   check "known mnemonic, bad operands" (kindOf r == "unsupportedInstruction") (kindOf r)
   let r ← parseT "  movl $1, %eax ; 1:"
@@ -452,6 +465,23 @@ def clobberTests : T Unit := do
   check "rdtscp writes" (issues i [.gpr .rax, .gpr .rdx] [] == [.gpr .rcx])
   let i ← items! "pause; sfence"
   check "pause and sfence write nothing" (issues i [] [] == [])
+  -- A jump to a constant displacement must not land inside an item.
+  let i ← items! "sfence; jmp .-2"
+  check "jump into sfence" (issues i [] [] == [.branchIntoInstruction])
+  let i ← items! "sfence; jmp .-3"
+  check "jump to sfence" (issues i [] [] == [])
+  let i ← items! "sfence; jmp .-4"
+  check "jump before the block" (issues i [] [] == [])
+  let i ← items! "jmp .+3; nop; nop; nop"
+  check "jump to a nop" (issues i [] [] == [])
+  let i ← items! "jmp .+3; movl $1, %eax"
+  check "jump into movl" (issues i [.gpr .rax] [] == [.branchIntoInstruction])
+  let i ← items! "jmp .+7; movl $1, %eax"
+  check "jump to the end" (issues i [.gpr .rax] [] == [])
+  let i ← items! "{disp32} jmp .+1000; nop"
+  check "near jump out" (issues i [] [] == [])
+  let i ← items! "jne foo; jmp .-2"
+  check "jump past a relaxable branch" (implicitIssues i [] [] |>.contains .branchIntoInstruction)
   -- Other data is not interpreted.
   check "bytes" (issues #[.kraken (.byteArray ⟨#[0x90]⟩)] [] [] == [.uninterpreted])
   check "empty bytes" (issues #[.kraken (.byteArray ⟨#[]⟩), .zero 0] [] [] == [])

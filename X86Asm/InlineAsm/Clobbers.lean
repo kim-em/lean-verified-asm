@@ -7,6 +7,7 @@ module
 public import X86Asm.Program.X86
 public import X86Asm.Att.Lex
 public import X86Asm.Feature
+public import X86Asm.Elf.Object
 
 /-!
 # Inline-asm clobbers: the instructions' writes against the declared outputs and clobbers
@@ -74,7 +75,9 @@ and memory that changes must be in its write set.
   relies on it: `cld` is always allowed, but after a `std` the block must execute `cld` before
   its end and before any branch (which may leave the block);
 * the instructions Kraken lacks (`opaques`), which `parseTemplate` gives as their bytes, write
-  the registers the Intel SDM gives them; other bytes, data words and zeros are refused.
+  the registers the Intel SDM gives them; other bytes, data words and zeros are refused;
+* a jump to a constant displacement (`jmp .+k`) that lands inside the block must land at the
+  start of an item (`jumpTargetIssues`), so that every item runs from its first byte.
 
 **The flags read, set and preserved** (`flagUse`) are the Intel SDM's "Flags Affected" (a flag
 it calls undefined is neither set nor preserved, so it is no longer set after the instruction),
@@ -239,7 +242,7 @@ def vec {w : AvxWidth} (r : AvxReg w) : Effects := { vecs := [avxIndex r] }
 
 end Effects
 
-open Effects in
+open _root_.X86Asm.InlineAsm.Effects in
 /-- The write set of an operation of width `w` at address size `aw`. Exhaustive (no
 wildcard), so that a new Kraken operation must be classified here. -/
 def opEffects {w : Width} (aw : Width) : Operation w → Effects
@@ -278,7 +281,7 @@ def opEffects {w : Width} (aw : Width) : Operation w → Effects
   | .ret => gpr .rsp ++ br
   | .ud2 | .hlt | .endbr64 | .nop _ | .nopalign .. | .prefetch .. | .mfence => {}
 
-open Effects in
+open _root_.X86Asm.InlineAsm.Effects in
 /-- The write set of a vector operation of width `w`. Exhaustive, as `opEffects`. -/
 def avxEffects {w : AvxWidth} (aw : Width) : AvxOperation w → Effects
   | .movups d _ | .vmovups d _ | .movaps d _ | .vmovaps d _ | .movapd d _ | .vmovdqa d _
@@ -546,6 +549,9 @@ inductive ClobberIssue where
   | flagsInput (flags : List Flag)
   /-- Executes data (bytes other than an instruction of `opaques`, a data word, zeros). -/
   | uninterpreted
+  /-- A jump to a constant displacement (`jmp .+k`) whose target is inside the block but not at
+  the start of an item, or cannot be placed (`jumpTargetIssues`). -/
+  | branchIntoInstruction
   deriving DecidableEq, Repr
 
 /-- An issue, at the index of its item (the last item's for `directionFlagLeftSet`). -/
@@ -572,6 +578,8 @@ def ClobberIssue.describe : ClobberIssue → String
   | .flagsInput fs =>
     s!"reads {", ".intercalate (fs.map Flag.name)} without setting {if fs.length == 1 then "it" else "them"} first on every path (the flags are never an input of an asm statement)"
   | .uninterpreted => "executes data the check cannot interpret"
+  | .branchIntoInstruction =>
+    "jumps into the block other than to the start of an instruction (or to an offset the check cannot place)"
 
 instance : ToString ClobberError where
   toString e := s!"inline asm, instruction {e.index}: {e.issue.describe}"
@@ -626,6 +634,43 @@ def effectIssues (e : Effects) (outputs : List Output) (cl : List Clobber)
     (if mem && !cl.contains .memory then [.memory m] else []) ++
       (if rz && !cl.contains .redzone then [.redzone m] else [])
 
+/-- The size of an item in the block as the object writer lays it out (`Elf.encodeAs`, with
+`Elf.fixedBranchSize`), or `none` when it is not fixed: a branch the layout may relax
+(`Elf.relaxCandidate`), an alignment, or an instruction the encoder refuses. -/
+def itemSize? : Item → Option Nat
+  | .kraken (.instr i) =>
+    if (Elf.relaxCandidate i).isSome then none
+    else (Elf.encodeAs i (Elf.fixedBranchSize i)).toOption.map (·.bytes.length)
+  | .kraken (.byteArray b) => some b.size
+  | .kraken (.word n _) => some n
+  | .zero n => some n
+  | .align .. => none
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ => some 0
+
+/-- The items whose jump to a constant displacement (`jmp .+k`, `call .+k`: `.rel (.int64 k)`,
+from the end of the instruction) may land inside the block other than at the start of an item:
+the write sets of the items are what the block executes only if every path runs them from
+their first byte (a jump into the middle of `sfence`, `0f ae f8`, would run `f8`, `clc`, and
+what follows). A target before the block or from its end on leaves it. When an item's size is
+not fixed (`itemSize?`), every such jump is refused. -/
+def jumpTargetIssues (items : Array Item) : List Nat := Id.run do
+  let jumps := (List.range items.size).filterMap fun k => match (items[k]? : Option Item) with
+    | some (.kraken (.instr (.regular _ _ (.jmp (.rel (.int64 d)) _) _)))
+    | some (.kraken (.instr (.regular _ _ (.call (.rel (.int64 d)) _) _))) => some (k, d.toInt)
+    | _ => none
+  if jumps.isEmpty then return []
+  let sizes := items.map itemSize?
+  if sizes.any (·.isNone) then return jumps.map (·.1)
+  let sizes := sizes.map (·.getD 0)
+  -- `starts[k]`: the offset of item `k`; `starts[items.size]`: the block's size.
+  let starts := (sizes.foldl (fun (acc : Array Nat) n => acc.push (acc.back! + n)) #[0])
+  let total := starts.back!
+  return jumps.filterMap fun (k, d) =>
+    let t : Int := (starts[k + 1]! : Int) + d
+    if t < 0 || t ≥ total then none
+    else if (List.range items.size).any fun j => (starts[j]! : Int) == t then none
+    else some k
+
 /-- Check the instructions' writes against the declared outputs and clobbers (see the module
 documentation); every issue is reported. The instructions of `opaques`, given as their bytes,
 write their SDM registers; other bytes, data words and zeros are refused (`uninterpreted`);
@@ -666,6 +711,7 @@ def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List 
     | .kraken (.word ..) => errs := errs.push { index := k, issue := .uninterpreted }
     | .zero n => if n != 0 then errs := errs.push { index := k, issue := .uninterpreted }
     | _ => pure ()
+  for k in jumpTargetIssues items do errs := errs.push { index := k, issue := .branchIntoInstruction }
   if dfSet then errs := errs.push { index := items.size - 1, issue := .directionFlagLeftSet }
   if errs.isEmpty then return () else throw (.issues errs)
 

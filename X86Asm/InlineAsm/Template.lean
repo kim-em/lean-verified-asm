@@ -35,7 +35,8 @@ comment) and then refused.
 
 **Each statement** (`prepare`) is refused when it is a label definition (a first word followed
 by `:`: `1:`, `foo:`, `foo: nop`, `labelDefinition`), a directive (a first word starting with
-`.`, `directive`), or contains a string literal or character constant. A statement that is only
+`.`, `directive`), has an unknown mnemonic (`Att.unknownHead?`, so `frob "a"` is
+`unknownMnemonic`), or contains a string literal or character constant. A statement that is only
 prefixes (`lock;` and `rep;`, as in `lock; cmpxchgq …`, the Linux `LOCK_PREFIX` spelling)
 applies them to the next statement, as `as` does (black-box checked: `lock; cmpxchgq %rcx,
 (%rdi)` and `lock cmpxchgq %rcx, (%rdi)` assemble to the same bytes). `as` emits a standalone
@@ -298,7 +299,7 @@ structure Prepared where
 
 /-- The checks before the parser (see the module documentation), on a non-empty trimmed
 statement. A refusal is the index in the statement and the reason. -/
-def prepare (s : Stmt) : Except (Nat × Refusal) Prepared := do
+def prepare (s : Stmt) (pfx : String := "") : Except (Nat × Refusal) Prepared := do
   let cs := s.map (·.1)
   let ws := words s
   -- Label definitions and directives, named by their first word, before anything they contain.
@@ -306,6 +307,12 @@ def prepare (s : Stmt) : Except (Nat × Refusal) Prepared := do
     let after := (cs.toList.drop w0.length).dropWhile (· == ' ')
     if after.head? == some ':' then throw (0, .labelDefinition w0)
     if w0.startsWith "." then throw (0, .directive w0)
+  -- An unknown mnemonic, before the literals in its operands (`frob "a"`), with the pending
+  -- prefixes `pfx` of earlier statements (`repe; cmpsb` is refused for its prefix).
+  let lead := if pfx.isEmpty then 0 else pfx.length + 1
+  if let some (m, k) := Att.unknownHead? ((if pfx.isEmpty then "" else pfx ++ " ") ++ s.text)
+      (Opaque.named? · |>.isSome) then
+    if k ≥ lead then throw (k - lead, .unknownMnemonic m)
   for h : k in [0:cs.size] do
     if cs[k] == '"' then throw (k, .stringLiteral)
     if cs[k] == '\'' then throw (k, .characterConstant)
@@ -380,7 +387,7 @@ def parseTemplate (template : String) (clobbers : List String := [])
   let mut pfx : String := ""
   let mut pfxOffs : Array Nat := #[]
   for s in stmts do
-    let p ← match prepare s with
+    let p ← match prepare s pfx with
       | .ok p => pure p
       | .error (k, r) => throw (at_ (s[k]?.map (·.2) |>.getD 0) s.text r)
     if p.prefixOnly then
