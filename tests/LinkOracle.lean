@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import LinkSample
 import ElfOut
+import ElfOutChecked
 import X86Asm.Link.Relocs
 import X86Asm.Interface
 
@@ -137,9 +138,16 @@ def main (args : List String) : IO UInt32 := do
         pltNames.all (fun n => ks.contains (.preemptibleDirect n)) do
       IO.eprintln s!"FAIL plt/{cmName cm}/{plt}: expected only preemptibleDirect errors, for every name: {repr (ks.take 5)}"
       bad := true
-  -- Undefined functions as `STT_FUNC`, as `X86Asm.print` writes them for `assumeCanonicalPlt`.
+  -- Through the checked emitters (`X86Asm.print`, `encodeObject`), which write the undefined
+  -- functions `STT_FUNC` under `Target.typedImports`: the script links the result against a
+  -- provider exporting `lx_plt_fn` untyped too, where an untyped import would be a copy.
+  match X86Asm.check plTarget (← peepholeChecked plTarget pl) with
+  | .ok c => ElfOut.writeChecked s!"{dir}/plt" c
+  | .error es =>
+    IO.eprintln s!"FAIL plt: check rejects the sample: {es.toList.take 3 |>.map toString}"
+    bad := true
+  -- The isolated cases (some of which `check` refuses) with the same imports.
   let typed : PrintOptions := { typedImports := true }
-  ElfOut.writeProgram s!"{dir}/plt" (← peepholeChecked plTarget pl) typed
   IO.FS.writeFile s!"{dir}/plt-harness.c" pltHarness
   IO.FS.writeFile s!"{dir}/libplt.c" pltLib
   -- What gives the canonical entry: the checker's verdict here, `ld`'s in the script

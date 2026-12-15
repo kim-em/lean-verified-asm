@@ -377,8 +377,10 @@ def instrRefList (i : Instr) : List Ref :=
 /-- The reference of a data word of `n` bytes, if it has one (by `wordShape`). -/
 def wordRef (n : Nat) (e : ConstExpr) : Option Ref :=
   match wordShape n e with
-  | some (.abs l _) => some { sym := l, mod := none, field := .abs n false, inCode := false }
-  | some (.pcRel l _) => some { sym := l, mod := none, field := .pcrel n, inCode := false }
+  | some (.abs l a) =>
+    some { sym := l, mod := none, field := .abs n false, inCode := false, addend := a }
+  | some (.pcRel l a) =>
+    some { sym := l, mod := none, field := .pcrel n, inCode := false, addend := a }
   | some (.modified _ _ l _) =>
     let x := match e with | .sub x .before_current_instruction => x | x => x
     (modAddend x).map fun (m, _, _) =>
@@ -507,9 +509,15 @@ def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo)
     -- direct reference to a function whose canonical PLT entry the program forces (`si.cplt`,
     -- `nonPic` only), a branch included, which reaches the entry; but a branch with an addend
     -- (`call f+1`) would jump into the PLT stub, not into the function (`ld` resolves it to
-    -- `f@plt+1`), as for `@PLT` (`pltAddend`).
-    if si.pre && si.cplt && r.branch && r.addend != 0 then some (.pltAddend l) else
-    if si.pre && !((si.copy || si.cplt) && Check.copyExempt sec r) then
+    -- `f@plt+1`), as for `@PLT` (`pltAddend`). Only the evidence fields count
+    -- (`copyForced`, `cpltForced`: opted in and forced, set by `Program.checkCodeModel`), not
+    -- eligibility (`copy`, `cplt`, which `SymInfo.of` sets from the symbol alone). Such a
+    -- reference in a field of at most 32 bits must have an addend within the small model's
+    -- bound (`|A| < 2 ^ 31`, `SmallModel.addend`), or `ld` cannot fit it (`addendRange`).
+    let relies := si.pre && (si.copyForced || si.cpltForced) && Check.copyExempt sec r
+    if si.pre && si.cpltForced && r.branch && r.addend != 0 then some (.pltAddend l) else
+    if relies && r.field.bytes ≤ 4 && !(r.addend.natAbs < 2 ^ 31) then some (.addendRange l) else
+    if si.pre && !relies then
       if dynWord then none
       else some (if si.nullable then .nullableDirect l else .preemptibleDirect l)
     -- `as` folds a same-section `w - .` word even for a weak `w`, which a strong definition
@@ -669,8 +677,8 @@ def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false
       let pos := Pos.item si ii
       let info := fun l =>
         let i := SymInfo.ofEntry defs cm s.name l idx[l]?
-        { i with copy := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l,
-                 cplt := assumePlt && i.cplt && pltForced.contains l }
+        { i with copyForced := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l,
+                 cpltForced := assumePlt && i.cplt && pltForced.contains l }
       let refs : List Ref := itemRefs it
       -- `as` computes `a - b` from the local definitions of `a` and `b`.
       let diffs : List (Kraken.Label × Kraken.Label) := match it with

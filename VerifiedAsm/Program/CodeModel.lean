@@ -176,6 +176,13 @@ structure SymInfo where
   /-- A function that may have a canonical PLT entry (`Symbol.canonicalPlt`; implies `pre`): a
   direct reference to it resolves to the executable's PLT entry, its address in every module. -/
   cplt : Bool := false
+  /-- Evidence, not eligibility: the user opted in to copy relocations and the program forces
+  the copy (set only by the backend's whole-program checker, never by `SymInfo.of`), so a
+  direct reference may rely on it. `copy` alone says only that the symbol is copyable. -/
+  copyForced : Bool := false
+  /-- Likewise for a canonical PLT entry: opted in, and forced by the program (`cplt` alone
+  says only that the symbol is eligible). -/
+  cpltForced : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- What the checker knows of `l` for a reference in section `sec`, given the label definitions

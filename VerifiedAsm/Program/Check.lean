@@ -253,6 +253,11 @@ field. -/
   | replaceableFolded (l : String)
   /-- A `sym@PLT` branch with a nonzero addend: it would jump into the PLT stub. -/
   | pltAddend (l : String)
+  /-- A direct reference that relies on a copy relocation or a canonical PLT entry, in a field
+  of at most 32 bits, with an addend of `2 ^ 31` or more in absolute value: beyond the small
+  model's addend bound, so the relocation need not fit for any layout (`ld`: "relocation
+  truncated to fit"). -/
+  | addendRange (l : String)
   /-- A reference `as` folds (a label difference, or a PC-relative reference to a label of its
   own section) involving a label in a mergeable (`SHF_MERGE`) section: `ld` may merge or move
   its entries independently, so the folded value need not hold after linking. -/
