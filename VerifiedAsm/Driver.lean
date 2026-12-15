@@ -37,9 +37,9 @@ Exit codes (`ExitCode`):
 * 2: not yet supported: a reserved target (`--target=aarch64`, or a program whose
   `"target"` is `"aarch64"`), or an option or form the target's backend does not support yet
   (`Refusal.unsupported`);
-* 3: the input is not UTF-8, not valid JSON, or not a valid program: the wrong format, format
-  version 1 (with its own message), an unknown version, a missing or unknown `"target"`, a
-  `"target"` other than `--target`'s, or anything the target's decoder refuses;
+* 3: the input is not UTF-8, not valid JSON, or not a valid program: the wrong format, an
+  unsupported version, a missing or unknown `"target"`, a `"target"` other than `--target`'s,
+  or anything the target's decoder refuses;
 * 4: the program is rejected by the target's checker; every error is printed; also when the
   object writer fails on a checked program (not expected);
 * 5: the output cannot be written (including a failed flush, e.g. to `/dev/full`).

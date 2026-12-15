@@ -168,7 +168,7 @@ theorem good_decodeJson_encodeJson : Program.decodeJson toy good.encodeJson = .o
   \"symbols\":[{\"binding\":\"global\",\"definition\":{\"atLabel\":{\"log2Align\":0,\
   \"size\":{\"untilLabel\":\".Lf_end\"}}},\"name\":\"f\",\"type\":\"function\",\
   \"visibility\":\"default\"},{\"binding\":\"global\",\"definition\":null,\"name\":\"g\",\
-  \"type\":\"notype\",\"visibility\":\"default\"}],\"target\":\"toy\",\"version\":2}"
+  \"type\":\"notype\",\"visibility\":\"default\"}],\"target\":\"toy\",\"version\":1}"
 -- The text round trip, and the decoder's errors: another architecture's program, and an
 -- instruction the toy's codec does not read.
 -- (Programs have no `BEq`: the decoded program is compared by its JSON, which records every
@@ -176,10 +176,10 @@ theorem good_decodeJson_encodeJson : Program.decodeJson toy good.encodeJson = .o
 #guard ((good.encodeJsonString.toOption.bind (Program.decodeJsonString toy · |>.toOption)).map
   (·.encodeJson.compress)) == some good.encodeJson.compress
 #guard (Program.decodeJsonString toy
-  "{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": \"x86_64\"}" |>.map (·.print))
+  "{\"format\": \"lean-verified-asm\", \"version\": 1, \"target\": \"x86_64\"}" |>.map (·.print))
   matches .error "target: expected \"toy\", got \"x86_64\""
 #guard (Program.decodeJsonString toy
-  "{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": \"toy\", \
+  "{\"format\": \"lean-verified-asm\", \"version\": 1, \"target\": \"toy\", \
   \"sections\": [{\"name\": \".text\", \"items\": [{\"instr\": 1}]}]}" |>.map (·.print))
   matches .error "sections[0].items[0].instr: expected a string"
 
