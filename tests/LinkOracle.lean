@@ -193,21 +193,38 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "FAIL ret-addr: the checker rejects the fixture"; bad := true
   ElfOut.writeProgram s!"{dir}/ret-addr" retAddr
   IO.FS.writeFile s!"{dir}/ret-addr-harness.c" retAddrHarness
-  -- Performance smoke test: 16000 short branches, each to the next item, with 16000 symbols,
-  -- through the link checker (`checkCodeModel` and `relocErrors`) quickly.
-  let n := 16000 + (args.length - args.length)
-  let t0 ← IO.monoMsNow
-  let pairs := branchPairs n
-  let errs ← IO.lazyPure fun _ => pairs.checkLink .pie
-  let t1 ← IO.monoMsNow
-  let errs := errs ++ pairs.check
-  unless errs.isEmpty do
-    IO.eprintln s!"FAIL branch pairs: checker errors {errs.take 3}"
+  -- Performance smoke test: the link checker (`checkCodeModel` and `relocErrors`) must scale
+  -- linearly. It checks `n` and `4n` short branches, each to the next item, with as many
+  -- symbols, and fails if the larger check takes more than 10 times as long as the smaller one
+  -- (linear work gives about 4, quadratic about 16). Each time is the fastest of three runs, and
+  -- the two sizes are compared with each other rather than with a wall-clock limit, so that a
+  -- loaded machine does not fail the test (#88).
+  let n := 4000 + (args.length - args.length)
+  let pairsSmall := branchPairs n
+  let pairsLarge := branchPairs (4 * n)
+  let mut small := 0
+  let mut large := 0
+  for i in [0:3] do
+    let t0 ← IO.monoNanosNow
+    let errsSmall ← IO.lazyPure fun _ => pairsSmall.checkLink .pie
+    let t1 ← IO.monoNanosNow
+    let errsLarge ← IO.lazyPure fun _ => pairsLarge.checkLink .pie
+    let t2 ← IO.monoNanosNow
+    small := if i == 0 then t1 - t0 else min small (t1 - t0)
+    large := if i == 0 then t2 - t1 else min large (t2 - t1)
+    if i == 0 then
+      let errs := errsSmall ++ errsLarge ++ pairsSmall.check ++ pairsLarge.check
+      unless errs.isEmpty do
+        IO.eprintln s!"FAIL branch pairs: checker errors {errs.take 3}"
+        bad := true
+  -- Times are in nanoseconds, so the ratio is resolved even for fast checks; the 1 ms floor on
+  -- the smaller time only guards against a zero reading.
+  if large > 10 * max small 1000000 then
+    IO.eprintln s!"FAIL branch pairs: checking {4 * n} short branches took {large / 1000000} ms, \
+      against {small / 1000000} ms for {n}; the link checker is not linear"
     bad := true
-  if t1 - t0 > 2000 then
-    IO.eprintln s!"FAIL branch pairs: checking {n} short branches took {t1 - t0} ms"
-    bad := true
-  IO.println s!"link-oracle: checked {n} short branches with {n} symbols in {t1 - t0} ms"
+  IO.println s!"link-oracle: checked {n} and {4 * n} short branches in {small / 1000000} and \
+    {large / 1000000} ms"
   for cm in [CodeModel.pie, .pic] do
     for (name, k, q) in negatives cm do
       unless (q.checkLink cm).map (·.kind) == [k] && wellFormedNegative name q do
