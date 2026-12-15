@@ -222,9 +222,9 @@ def jmpTo (l : String) : Item :=
 #guard kinds [⟨.data, [Item.kraken (.word 3 (.int64 0)), Item.kraken (.word 1 (.int64 256)),
     Item.kraken (.word 1 (.sub (.int64 0) (.int64 128))), Item.align 17 .explicit]⟩] [] ==
   [.alignTooLarge 17, .form .wordShape, .wordOutOfRange 1 256]
-#guard kinds [⟨.text, [Item.label ".La", Item.label ".La", Item.label "f", jmpTo "g h",
-    jmpTo "nowhere"]⟩] [{ name := "g h" }] ==
-  [.duplicateLabel ".La", .labelNotSymbol "f", .quotedNameInInstr "g h",
+#guard kinds [⟨.text, [Item.label ".La", Item.label ".La", Item.label "f", jmpTo "g h\\",
+    jmpTo "nowhere"]⟩] [{ name := "g h\\" }] ==
+  [.duplicateLabel ".La", .labelNotSymbol "f", .backslashNameInInstr "g h\\",
    .undefinedReference "nowhere"]
 #guard kinds [⟨.data, [Item.symAbs 8 ".Lx" 0]⟩]
     [{ name := ".Lx" }, { name := ".data" }, { name := "" }, { name := "a\nb" },
@@ -363,14 +363,16 @@ def mov32 (a : AddrExpr) : Instr := .regular .W32 .W64 (.mov (.reg .rax) (.regOr
   [.diffSections "x" "y", .modifierNotSymbol ".Lz"]
 #guard kinds [⟨.data, [Item.symModified 4 .got "a,b" 0]⟩] [{ name := "a,b" }] ==
   [.quotedNameUnderModifier "a,b"]
--- `$` in names (issue #39): inside a name, plain everywhere; leading, quoted: fine in data
--- words, also under a modifier, but not in instructions (Kraken gap 1).
+#guard kinds [⟨.data, [Item.symModified 4 .got "a;b" 0, Item.symModified 8 .dtpoff "t,u" 0]⟩]
+    [{ name := "a;b" }, { name := "t,u", type := .tlsObject }] ==
+  [.quotedNameUnderModifier "a;b", .quotedNameUnderModifier "t,u"]
+-- `$` in names (issue #39): inside a name, plain everywhere; leading, quoted (`"$c"`), and
+-- since issue #56 also in instructions, where `printInstr` quotes names.
 #guard kinds [⟨.text, [jmpTo "a$b", jmpTo ".L$x", Item.label ".L$x"]⟩,
     ⟨.data, [Item.symModified 4 .got "a$b" 0, Item.symModified 4 .got "$c" 0,
       Item.symAbs 8 "$c" 0]⟩] [{ name := "a$b" }, { name := "$c" }] == []
-#guard kinds [⟨.text, [jmpTo "$c"]⟩] [{ name := "$c" }] == [.quotedNameInInstr "$c"]
-#guard kinds [⟨.data, [Item.symModified 4 .got "$c d" 0]⟩] [{ name := "$c d" }] ==
-  [.quotedNameUnderModifier "$c d"]
+#guard kinds [⟨.text, [jmpTo "$c"]⟩] [{ name := "$c" }] == []
+#guard kinds [⟨.data, [Item.symModified 4 .got "$c d" 0]⟩] [{ name := "$c d" }] == []
 #guard kinds [⟨.rodataCst8, [Item.int 4 42]⟩, ⟨.rodataStr, [Item.bytes ⟨#[0x61]⟩]⟩,
     ⟨.rodataCst16, [Item.zero 8, Item.label ".La", Item.zero 8]⟩,
     ⟨.rodataCst8, [Item.align 4 .explicit, Item.zero 8]⟩, ⟨.rodataCst8, [Item.symAbs 8 ".Lb" 0]⟩,
@@ -512,6 +514,56 @@ def fsRax : AddrExpr := { base := some (.reg .rax), idx := none, disp := .int64 
 #guard issues (.regular .W32 .W64 (.jcc .e "f") false) == [.addressSize]
 #guard issues (.regular .W32 .W64 (.jrcxz "f") false) == [] &&
   x86_64.printInstr (.regular .W32 .W64 (.jrcxz "f") false) == "jecxz f"
+-- Names in instructions (issue #56): `printInstr` quotes the names that are not plain, which
+-- GNU `as` 2.41 and 2.46 read in every operand position; plain names print as before.
+def ripMov (d : ConstExpr) : Instr := op (.mov (.reg .rax) (.regOrMem (ripMem (after d))))
+def jmpI (l : String) : Instr := op (.jmp (.rel (after (.label l))) false)
+#guard x86_64.printInstr (ripMov (.label "$1")) == "movq \"$1\"(%rip), %rax"
+#guard x86_64.printInstr (ripMov (.add (.label "$1") (.int64 8))) == "movq \"$1\"+8(%rip), %rax"
+#guard x86_64.printInstr (ripMov (.sym .got "$1")) == "movq \"$1\"@GOTPCREL(%rip), %rax"
+#guard x86_64.printInstr (ripMov (.label "a$b")) == "movq a$b(%rip), %rax"
+#guard x86_64.printInstr (op (.mov (.reg .rax) (.imm (.label "$1")))) == "movq $\"$1\", %rax"
+#guard x86_64.printInstr (op (.call (.rel (after (.sym .plt "$f"))) false)) == "call \"$f\"@PLT"
+#guard x86_64.printInstr (jmpI "%rax") == "jmp \"%rax\""
+#guard x86_64.printInstr (.regular .W64 .W64 (.jcc .e "9") false) == "je \"9\""
+#guard x86_64.printInstr (.regular .W64 .W64 (.jrcxz ".dot") false) == "jrcxz \".dot\""
+def rbxDiff : AddrExpr :=
+  { base := some (.reg .rbx), idx := none, disp := .sub (.label "a b") (.label "q\"") }
+def fsTpoff : AddrExpr :=
+  { base := none, idx := none, disp := .sym .tpoff "b\\s", seg := some .fs }
+#guard x86_64.printInstr (op (.mov (.reg .rax) (.regOrMem (.mem rbxDiff)))) ==
+  "movq \"a b\"-\"q\\\"\"(%rbx), %rax"
+#guard x86_64.printInstr (op (.mov (.reg .rax) (.regOrMem (.mem fsTpoff)))) ==
+  "movq %fs:\"b\\\\s\"@tpoff, %rax"
+#guard x86_64.printInstr (.avx .W64 .W256 (.vmovdqu (.avx (.ymm .mm0))
+    (.mem { base := some .rip, idx := none, disp := after (.label "é") }))) ==
+  "vmovdqu \"é\"(%rip), %ymm0"
+-- Every valid name not ending in `\`, plain or under a modifier unless it has `,` or `;`.
+def oddNames : List String :=
+  ["$1", "$", "$$", "%rax", "9", "1b", "a b", " a", "a,b", "a;b", "q\"", "\"", "b\\s", "\\\"",
+   ".dot", "..", ".", "é", "-x", "(p)", "a:b", "a#b", ".L x"]
+#guard kinds [⟨.text, oddNames.flatMap fun n => [jmpTo n, .instr (ripMov (.label n)),
+    .instr (op (.mov (.reg .rax) (.imm (.add (.label n) (.int64 4)))))]⟩,
+    ⟨.data, [Item.label ".L x"]⟩]
+    ((oddNames.filter (· != ".L x")).map ({ name := · })) == []
+#guard kinds [⟨.text, (oddNames.filter fun n => !n.toList.any (fun c => c == ',' || c == ';') &&
+      n != ".L x").map fun n => .instr (ripMov (.sym .got n))⟩]
+    ((oddNames.filter (· != ".L x")).map ({ name := · })) == []
+#guard kinds [⟨.text, [jmpTo "a\\", .instr (ripMov (.sym .got "a;b")),
+    .instr (ripMov (.sym .got "$c d")), .instr (op (.mov (.reg .rax) (.imm (.label "\\"))))]⟩, ⟨.data, [Item.symAbs 8 "a\\" 0]⟩]
+    [{ name := "a\\" }, { name := "a;b" }, { name := "$c d" }, { name := "\\" }] ==
+  [.backslashNameInInstr "a\\", .quotedNameUnderModifier "a;b", .backslashNameInInstr "\\"]
+-- An architecture whose printer does not quote (`quotesInstrNames := false`, the default, as
+-- for AArch64) keeps the plain-only rule.
+def plainX86 : Arch := { x86_64 with quotesInstrNames := false }
+#guard Check.instrNameError plainX86 "$c" == some (.quotedNameInInstr "$c") &&
+  Check.instrNameError plainX86 "a$b" == none && Check.instrNameError plainX86 "c\\" ==
+  some (.quotedNameInInstr "c\\") && Check.modifierNameOk plainX86 "$c" &&
+  !Check.modifierNameOk plainX86 "c d" && !Check.modifierNameOk plainX86 "\""
+#guard Check.instrNameError x86_64 "$c" == none && Check.instrNameError x86_64 "c d" == none &&
+  Check.instrNameError x86_64 "c\\" == some (.backslashNameInInstr "c\\") &&
+  Check.modifierNameOk x86_64 "c d" && Check.modifierNameOk x86_64 "\"" &&
+  !Check.modifierNameOk x86_64 "c,d" && !Check.modifierNameOk x86_64 "c;d"
 -- Huge alignments are reported, not computed.
 #guard kinds [⟨.rodataCst8, [Item.align 100000000 .explicit]⟩, ⟨.text, [Item.align 100000000 .explicit]⟩] [] ==
   [.mergeContents ".rodata.cst8", .alignTooLarge 100000000, .alignTooLarge 100000000]

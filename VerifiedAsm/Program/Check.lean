@@ -52,9 +52,10 @@ code-model rules are separate checks (milestones 3 and 4).
   `.cfi_adjust_cfa_offset` when negative (`as` would round it). A comment's text is one line of printable
   characters (`commentOk`); comments may appear in any section.
 * **Instructions.** The architecture's printer renders them faithfully (`Arch.instrIssues` is
-  empty); the names they refer to are plain (`Names.isPlain`), since Kraken's printer does not
-  quote; both labels of a label difference `a - b` in an operand (`Arch.instrDiffs`) are
-  defined in the same section. (Whether the value fits the operand is encodability.)
+  empty); the names they refer to are plain (`Names.isPlain`), or, when the printer quotes
+  names (`Arch.quotesInstrNames`, x86-64), do not end in `\` (`instrNameError`); both labels of
+  a label difference `a - b` in an operand (`Arch.instrDiffs`) are defined in the same section.
+  (Whether the value fits the operand is encodability.)
 * **Data words.** Their shape is supported (`Arch.wordShape`): a constant that fits the width,
   `sym + a`, `sym + a - .`, `l₁ - l₂` with both labels defined in the same section, or a
   modified symbol. A word `as` resolves itself (`l₁ - l₂`, or `sym + a - .` with `sym` defined
@@ -65,8 +66,8 @@ code-model rules are separate checks (milestones 3 and 4).
   section name. A label that is not a local label (`.L…`) is the label of a symbol
   defined at it.
 * **References.** Every name an instruction or data word refers to is defined in `p` or is a
-  symbol of `p`, and is not reserved; a name under a relocation modifier is a plain-named symbol
-  of `p`, of type `tlsObject` exactly when the modifier is a TLS one (`@tpoff`, `@gottpoff`,
+  symbol of `p`, and is not reserved; a name under a relocation modifier is a symbol of `p`
+  whose name `as` reads there (`modifierNameOk`), of type `tlsObject` exactly when the modifier is a TLS one (`@tpoff`, `@gottpoff`,
   `@tlsgd`, `@tlsld`, `@dtpoff`); a name under `@PLT` (`Arch.instrPltRefs`) is a global or weak
   symbol, and the target of a direct `jmp` under `@PLT` is not a global (non-weak) symbol of
   non-default visibility defined in the jump's section; a thread-local name (a label in a TLS
@@ -175,11 +176,18 @@ inductive ErrorKind where
   | locNotConsumed
   /-- A name `as` gives a special meaning (`reservedNames`), as a label, symbol or reference. -/
   | reservedName (l : String)
-  /-- An instruction refers to a name needing quotes, which Kraken's printer cannot emit. -/
+  /-- An instruction refers to a name needing quotes, which the architecture's printer does not
+  quote (`Arch.quotesInstrNames` is `false`). -/
   | quotedNameInInstr (l : String)
-  /-- A name needing quotes under a relocation modifier: `as` misparses some such names
-  (those containing `,`, `;` or `"`), so only plain names (`Names.isPlain`) and plain names
-  with a leading `$` (`Names.isDollarPlain`) are accepted. -/
+  /-- An instruction refers to a name ending in `\`, printed `"…\\"`: GNU `as` (2.41 and 2.46,
+  x86-64) reads its closing `\"` as an escaped quote in an instruction operand ("unbalanced
+  double quotes in operand"). Data words may refer to such names. -/
+  | backslashNameInInstr (l : String)
+  /-- A name under a relocation modifier that `as` does not read there (`modifierNameOk`): with
+  a printer that quotes names (`Arch.quotesInstrNames`), one containing `,` or `;` (GNU `as`
+  2.41 and 2.46 on x86-64 report junk after the quoted name, in instructions and data words
+  alike); otherwise one that is neither plain (`Names.isPlain`) nor plain but for a leading `$`
+  (`Names.isDollarPlain`). -/
   | quotedNameUnderModifier (l : String)
   | invalidSymbolName (name : String)
   | duplicateSymbol (name : String)
@@ -537,6 +545,25 @@ def symbolErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List Che
         | _ => errs := errs.push ⟨pos, .labelNotSymbol l⟩
   return errs.toList
 
+/-- Why an instruction may not refer to the name `l`, if it may not. It may refer to a plain
+name; when the printer quotes names (`Arch.quotesInstrNames`), also to any name not ending in
+`\` (GNU `as` 2.41 and 2.46, x86-64, read every other valid name quoted in every operand
+position: `"$1"(%rip)`, `$"a b"`, `call "%rax"`, `je "9"`, `"x"@PLT`, `"é"@GOTPCREL(%rip)`,
+`%fs:"a\\b"@tpoff`). Names are checked to be valid separately. -/
+def instrNameError (A : Arch) (l : String) : Option ErrorKind :=
+  if isPlain l then none
+  else if !A.quotesInstrNames then some (.quotedNameInInstr l)
+  else if l.endsWith "\\" then some (.backslashNameInInstr l)
+  else none
+
+/-- Whether `as` reads the name `l` under a relocation modifier (`l@GOTPCREL`, `.long l@tpoff`):
+a plain name, or one plain but for a leading `$` (`"$foo"@GOTPCREL`); when the printer quotes
+names (`Arch.quotesInstrNames`), any name without `,` or `;` (GNU `as` 2.41 and 2.46, x86-64,
+in instructions and data words; it reports junk after the quoted name for those two). -/
+def modifierNameOk (A : Arch) (l : String) : Bool :=
+  isPlain l || isDollarPlain l ||
+    (A.quotesInstrNames && !l.toList.any (fun c => c == ',' || c == ';'))
+
 /-- Errors of instruction and data-word references and shapes. -/
 def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List CheckError :=
   let declared : Std.HashMap String Symbol := p.symbols.foldl (init := {}) fun m s =>
@@ -552,7 +579,7 @@ def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List 
       (match declared[l]? with
         | none => [⟨pos, .modifierNotSymbol l⟩]
         | some s => if (s.type == .tlsObject) == tls then [] else [⟨pos, .modifierSymbolType l tls⟩]) ++
-      (if isPlain l || isDollarPlain l then [] else [⟨pos, .quotedNameUnderModifier l⟩]) ++
+      (if modifierNameOk A l then [] else [⟨pos, .quotedNameUnderModifier l⟩]) ++
       (if reservedNames.contains l then [⟨pos, .reservedName l⟩] else [])
   -- `as` 2.41 keeps `R_X86_64_PLT32` for every form except these: a local symbol (resolved,
   -- or `R_X86_64_PC32` against its section), and a direct `jmp` (not `call`, nor a `(%rip)`
@@ -586,8 +613,7 @@ def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List 
         (A.instrDiffs i).flatMap (fun (a, b) => sameSection pos a b) ++
         -- Plain references, classified per occurrence.
         plainTls pos (A.instrPlainRefs i) ++
-        (A.instrRefs i).filterMap fun l =>
-          if isPlain l then none else some ⟨pos, .quotedNameInInstr l⟩
+        (A.instrRefs i).filterMap fun l => (instrNameError A l).map (⟨pos, ·⟩)
     | .kraken (.word n e) =>
       match A.wordShape n e with
       | none => [⟨pos, .form .wordShape⟩]

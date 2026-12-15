@@ -33,7 +33,8 @@ independently of the printer:
 * fixtures: `addrProgram` (instructions at both address widths, exact bytes),
   `tlsImportProgram` (TLS relocations against imported symbols, with explicit targets),
   `relocInstrProgram` (instructions with TLS and `@PLT` relocations: exact bytes and
-  relocations), and, for `dwarfProgram`, the
+  relocations), `quotedInstrProgram` and `quotedNamesProgram` (instructions referring to quoted
+  names: exact bytes and relocations), and, for `dwarfProgram`, the
   DWARF line rows (`readelf -wL`: each `.loc` row at its
   instruction's address, multi-byte no-ops included) and the CFA rules over the function
   (`readelf -wF`).
@@ -592,6 +593,72 @@ def relocInstrCases (keep : Option String → Bool) : Draft :=
       (.custom ".text.x" SectionName.text.flags, #[pLabel "x", pRet])],
     symbols := #[{ name := "tv", type := .tlsObject, definition := some (.atLabel (.bytes 8)) },
       fn "h" .global .hidden, fn "w" .weak .«protected», fn "x" .global .internal] }
+
+/-- Instructions referring to names that need quotes (issue #56), which `x86_64.printInstr`
+prints quoted: a leading `$`, a space, a register's spelling, a digit, non-ASCII, `"` and `\`
+inside, a leading `.`; in `(%rip)` operands (with an addend and under `@GOTPCREL`), direct
+`call`/`jmp`/`je` targets (under `@PLT` or not), immediates, a `%fs:` address under `@tpoff`, a
+base-register displacement and a VEX operand. Bytes and relocations as GNU `as` 2.41 and 2.46
+give them (black-box; the same for both). -/
+def quotedInstrProgram : Draft :=
+  let rip (d : ConstExpr) : AddrExpr :=
+    { base := some .rip, idx := none, disp := .sub d .after_current_instruction }
+  let i (ins : Instr) (bs : List UInt8) (rels : List (Nat × String × String × Int)) : PItem :=
+    .ready (.instr ins) (.code bs rels)
+  let o (op : Operation .W64) := Instr.regular .W64 .W64 op false
+  let z4 : List UInt8 := [0, 0, 0, 0]
+  let movRip (d : ConstExpr) := o (.mov (.reg .rax) (.regOrMem (.mem (rip d))))
+  let fsTpoff : AddrExpr :=
+    { base := none, idx := none, disp := .sym .tpoff "t\\u", seg := some .fs }
+  let rbxDot : AddrExpr := { base := some (.reg .rbx), idx := none, disp := .label ".dot" }
+  { sections := #[(.text, #[
+      i (movRip (.label "$1")) ([0x48, 0x8b, 0x05] ++ z4) [(3, "R_X86_64_PC32", "$1", -4)],
+      i (movRip (.add (.label "$1") (.int64 8))) ([0x48, 0x8b, 0x05] ++ z4)
+        [(3, "R_X86_64_PC32", "$1", 4)],
+      i (movRip (.sym .got "$1")) ([0x48, 0x8b, 0x05] ++ z4)
+        [(3, "R_X86_64_REX_GOTPCRELX", "$1", -4)],
+      i (o (.call (.rel (.sub (.sym .plt "a b") .after_current_instruction)) false)) (0xe8 :: z4)
+        [(1, "R_X86_64_PLT32", "a b", -4)],
+      i (o (.call (.rel (.sub (.label "a b") .after_current_instruction)) false)) (0xe8 :: z4)
+        [(1, "R_X86_64_PLT32", "a b", -4)],
+      i (o (.jmp (.rel (.sub (.label "%rax") .after_current_instruction)) false)) (0xe9 :: z4)
+        [(1, "R_X86_64_PLT32", "%rax", -4)],
+      i (.regular .W64 .W64 (.jcc .e "9") false) ([0x0f, 0x84] ++ z4)
+        [(2, "R_X86_64_PLT32", "9", -4)],
+      i (o (.mov (.reg .rax) (.imm (.label "é")))) ([0x48, 0xc7, 0xc0] ++ z4)
+        [(3, "R_X86_64_32S", "é", 0)],
+      i (.regular .W64 .W32 (.mov (.reg .eax) (.imm (.add (.label "q\"x") (.int64 4)))) false)
+        (0xb8 :: z4) [(1, "R_X86_64_32", "q\"x", 4)],
+      i (o (.mov (.reg .rax) (.regOrMem (.mem fsTpoff)))) ([0x64, 0x48, 0x8b, 0x04, 0x25] ++ z4)
+        [(5, "R_X86_64_TPOFF32", "t\\u", 0)],
+      i (o (.lea .rcx rbxDot)) ([0x48, 0x8d, 0x8b] ++ z4) [(3, "R_X86_64_32S", ".dot", 0)],
+      i (.avx .W64 .W128 (.movdqu (.avx (.xmm .mm1)) (.mem (rip (.label "$1")))))
+        ([0xf3, 0x0f, 0x6f, 0x0d] ++ z4) [(4, "R_X86_64_PC32", "$1", -4)]])],
+    symbols := #[{ name := "$1" }, { name := "a b" }, { name := "%rax" }, { name := "9" },
+      { name := "é" }, { name := "q\"x" }, { name := "t\\u", type := .tlsObject },
+      { name := ".dot" }] }
+
+/-- Every character of `nameChars` leading a name and inside one (`c` ++ `"z"`, `"x"` ++ `c` ++
+`"y"`), each name an import referred to from a `(%rip)` operand, a direct `call` and, unless it
+has `,` or `;` (`quotedNameUnderModifier`), under `@GOTPCREL`. -/
+def quotedNamesProgram : Draft :=
+  let rip (d : ConstExpr) : AddrExpr :=
+    { base := some .rip, idx := none, disp := .sub d .after_current_instruction }
+  let i (ins : Instr) (bs : List UInt8) (rels : List (Nat × String × String × Int)) : PItem :=
+    .ready (.instr ins) (.code bs rels)
+  let o (op : Operation .W64) := Instr.regular .W64 .W64 op false
+  let z4 : List UInt8 := [0, 0, 0, 0]
+  let names := nameChars.flatMap fun c => [s!"{c}z", s!"x{c}y"]
+  let refs (n : String) : List PItem :=
+    [i (o (.mov (.reg .rax) (.regOrMem (.mem (rip (.label n)))))) ([0x48, 0x8b, 0x05] ++ z4)
+      [(3, "R_X86_64_PC32", n, -4)],
+     i (o (.call (.rel (.sub (.label n) .after_current_instruction)) false)) (0xe8 :: z4)
+      [(1, "R_X86_64_PLT32", n, -4)]] ++
+    (if n.toList.any (fun c => c == ',' || c == ';') then [] else
+      [i (o (.mov (.reg .rcx) (.regOrMem (.mem (rip (.sym .got n)))))) ([0x48, 0x8b, 0x0d] ++ z4)
+        [(3, "R_X86_64_REX_GOTPCRELX", n, -4)]])
+  { sections := #[(.text, (names.flatMap refs).toArray)],
+    symbols := (names.map ({ name := · })).toArray }
 
 /-- The relocation instructions the object writer supports (it must write the object). -/
 def relocInstrProgram : Draft := relocInstrCases fun t => t != some "labeldiff"
@@ -1263,7 +1330,8 @@ def main (args : List String) : IO UInt32 := do
     [("combos", comboProgram), ("strings", stringProgram), ("names", nameProgram),
      ("addr", addrProgram), ("tlsimport", tlsImportProgram), ("relocinstr", relocInstrProgram),
      ("relocinstr-adcx", relocInstrOnly "adcx"), ("relocinstr-rorx", relocInstrOnly "rorx"),
-     ("relocinstr-sse", relocInstrOnly "sse"), ("relocinstr-fma", relocInstrOnly "fma")]
+     ("relocinstr-sse", relocInstrOnly "sse"), ("relocinstr-fma", relocInstrOnly "fma"),
+     ("quotedinstr", quotedInstrProgram), ("quotednames", quotedNamesProgram)]
   -- The instructions the object writer refuses (the encoder has no label differences): `as`'s
   -- object is checked, and the writer must refuse exactly that instruction.
   let refusedFixtures : List (String × Draft × String) :=
@@ -1278,7 +1346,8 @@ def main (args : List String) : IO UInt32 := do
   -- first use. The writer follows `as` 2.46's fill, so these need `as` 2.46 or later.
   let du (d : Draft) : Draft := { d with opts := { d.opts with declsAtUse := true } }
   let declsAtUse := [("u-combos", du comboProgram), ("u-names", du nameProgram),
-      ("u-tlsimport", du tlsImportProgram), ("u-relocinstr", du relocInstrProgram)] ++
+      ("u-tlsimport", du tlsImportProgram), ("u-relocinstr", du relocInstrProgram),
+      ("u-quotedinstr", du quotedInstrProgram)] ++
     (random.take (n / 4)).map fun (t, d) => (s!"u-{t}", du d)
   let asNew := (← asVersion).any fun (a, b) => a > 2 || (a == 2 && b ≥ 46)
   let asFill := if !asNew then [] else (List.range (n / 4)).map fun i =>

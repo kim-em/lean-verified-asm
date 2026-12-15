@@ -214,6 +214,11 @@ structure Arch where
   wordShape : Nat → Const → Option WordShape
   /-- The assembler text of an instruction (without indentation). -/
   printInstr : Instr → String
+  /-- Whether `printInstr` quotes the names that are not plain (`Names.quote`), so that
+  instructions may refer to any valid name `as` reads quoted in this target's operands (the
+  checker's x86-64 rules: not ending in `\`, and under a relocation modifier without `,` or
+  `;`). When `false` (the default) instructions may refer to plain names only. -/
+  quotesInstrNames : Bool := false
   /-- The assembler text of a data word of the given width (directive and operand). -/
   printWord : Nat → Const → String
   /-- The directives aligning a code section to `2 ^ k`, padding with no-ops only. -/

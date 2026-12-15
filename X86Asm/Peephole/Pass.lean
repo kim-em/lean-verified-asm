@@ -490,9 +490,10 @@ def pushedRet (items : List Item) : Bool :=
     | _ => (n, bad)).2
 
 /-- An instruction whose memory operand is `%fs:`/`%gs:`-relative (an x86 instruction has at
-most one explicit memory operand, and the AT&T printer writes its segment override so). -/
+most one explicit memory operand, and the AT&T printer writes its segment override so). The
+labels are replaced by `x` first, so that a name containing `%fs:` does not count. -/
 def segRelative (i : Instr) : Bool :=
-  let t := Kraken.X64.ATT.instr i
+  let t := Kraken.X64.ATT.instr (X86.MapLabels.instr (fun _ => "x") i)
   (t.splitOn "%fs:").length > 1 || (t.splitOn "%gs:").length > 1
 
 /-- A displacement the pass takes for an offset from a thread's segment base: numbers and
