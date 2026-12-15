@@ -15,8 +15,8 @@ backends, `X86Asm.backend` and `AArch64Asm.backend`, and reserves no target):
 
 ```
 lean-verified-asm input.json -o out.s --target=TARGET [--pic|--pie] [--features=...]
-            [--stack-protector] [--assume-copy-relocs] [--peephole] [--emit=asm|obj]
-            [--decls-at-use] [TARGET OPTIONS]
+            [--stack-protector] [--assume-copy-relocs] [--assume-canonical-plt] [--peephole]
+            [--emit=asm|obj] [--decls-at-use] [TARGET OPTIONS]
 lean-verified-asm inline-asm --target=TARGET [SUBCOMMAND OPTIONS] TEMPLATE
 ```
 
@@ -38,9 +38,9 @@ Exit codes (`ExitCode`):
 * 2: not yet supported: a reserved target (given in `--target=`, or as a program's
   `"target"`), an option or form the target's backend does not support yet
   (`Refusal.unsupported`), or `inline-asm` for a target without the subcommand;
-* 3: the input is not UTF-8, not valid JSON, or not a valid program: the wrong format, format
-  version 1 (with its own message), an unknown version, a missing or unknown `"target"`, a
-  `"target"` other than `--target`'s, or anything the target's decoder refuses;
+* 3: the input is not UTF-8, not valid JSON, or not a valid program: the wrong format, an
+  unsupported version, a missing or unknown `"target"`, a `"target"` other than `--target`'s,
+  or anything the target's decoder refuses;
 * 4: the program is rejected by the target's checker; every error is printed; also when the
   object writer fails on a checked program (not expected);
 * 5: the output cannot be written (including a failed flush, e.g. to `/dev/full`).
@@ -120,7 +120,8 @@ structure Backend extends Cli.TargetSpec where
 def usage (backends : List Backend) (reserved : List String) : String :=
   "usage: lean-verified-asm input.json -o out.s --target=TARGET [--pic|--pie]\n" ++
   "                   [--features=f1,f2,...] [--stack-protector] [--assume-copy-relocs]\n" ++
-  "                   [--peephole] [--emit=asm|obj] [--decls-at-use] [TARGET OPTIONS]\n" ++
+  "                   [--assume-canonical-plt] [--peephole] [--emit=asm|obj] [--decls-at-use]\n" ++
+  "                   [TARGET OPTIONS]\n" ++
   "       lean-verified-asm inline-asm --target=TARGET [--clobbers c1,c2,...] [--output REG]...\n" ++
   "                   [--features=f1,...] TEMPLATE\n" ++
   "targets:" ++ String.join (backends.map fun b =>

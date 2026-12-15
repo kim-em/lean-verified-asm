@@ -1,4 +1,5 @@
 [
+  {"file": "valid/abs32.json", "schema": true, "decode": true, "note": "exits 4 under --pie and --pic: tests/json/cases.json"},
   {"file": "valid/empty.json", "schema": true, "decode": true},
   {"file": "valid/hello.json", "schema": true, "decode": true},
   {"file": "valid/operators.json", "schema": true, "decode": true, "exit": 4, "stderr": ["the relocation modifier got (milestones 16 and 20)", "a data word to \"g\" is not defined in this program"], "line": "lean-verified-asm: 26 error(s); no output written"},

@@ -240,13 +240,61 @@ def relaxFlags (p : Program) : Flags :=
 /-- The final layout of `p`, after relaxation. -/
 def finalLayout (p : Program) : Layout := layoutWith p (relaxFlags p)
 
-/-- Expand the instructions at the positions `relaxed` says (`relaxInstr`). -/
+/-- The section names where relaxation inserts code: those holding a relaxed instruction that
+grows (`b.al`/`b.nv` relaxed stay 4 bytes). -/
+def growingSections (p : Program) (relaxed : ItemPos → Bool) : Std.HashSet String :=
+  p.sections.zipIdx.foldl (init := {}) fun m (s, si) =>
+    if s.items.zipIdx.any fun
+      | (.kraken (.instr i), ii) => relaxed (si, ii) && (relaxInstr i).length > 1
+      | _ => false
+    then m.insert s.name.name else m
+
+/-- Where each item that takes space ends, in the program as given (`(section name, end)`) and
+at the layout `L` with the instructions `relaxed` says relaxed. Within a section name such
+items do not overlap, so an end names one item. -/
+def itemEnds (p : Program) (relaxed : ItemPos → Bool) (L : Layout) :
+    Std.HashMap (String × Nat) Nat :=
+  let L0 := layout p fun _ => false
+  p.sections.zipIdx.foldl (init := {}) fun m (s, si) =>
+    s.items.zipIdx.foldl (init := m) fun m (it, ii) =>
+      let o0 := L0.offset (si, ii)
+      let n0 := itemSize false o0 it
+      if n0 == 0 then m else
+      let o := L.offset (si, ii)
+      m.insert (s.name.name, o0 + n0) (o + itemSize (relaxed (si, ii)) o it)
+
+/-- The size, after relaxation, of a symbol at `l` given `n` bytes in the program as given: from
+`l` to the end of the item that ended `n` bytes after `l` (`ends`, `itemEnds`), at the new
+layout `L`; `none` if no item ended there (the extent ends inside an item, or past the
+section). A size of 0 stays 0. -/
+def newExtent (p : Program) (ends : Std.HashMap (String × Nat) Nat) (L : Layout)
+    (l : Kraken.Label) (n : Nat) : Option Nat :=
+  if n == 0 then some 0 else
+  match (layout p fun _ => false).labels[l]?, L.labels[l]? with
+  | some (ls, o0), some (_, o) => ends[(ls, o0 + n)]?.map (· - o)
+  | _, _ => none
+
+/-- Expand the instructions at the positions `relaxed` says (`relaxInstr`), and give every
+symbol of a literal size in a section name that grows the size of the same extent after
+relaxation (`newExtent`; the checker refuses one whose extent does not map). -/
 def expand (p : Program) (relaxed : ItemPos → Bool) : Program :=
-  { p with sections := p.sections.zipIdx.map fun (s, si) =>
+  let G := growingSections p relaxed
+  let L := layout p relaxed
+  let ends := if G.isEmpty then {} else itemEnds p relaxed L
+  let secs := labelSections p
+  { p with
+    sections := p.sections.zipIdx.map fun (s, si) =>
       { s with items := s.items.zipIdx.flatMap fun (it, ii) => match it with
           | .kraken (.instr i) =>
             if relaxed (si, ii) then (relaxInstr i).map fun j => .kraken (.instr j) else [it]
-          | it => [it] } }
+          | it => [it] }
+    symbols := p.symbols.map fun sym => match sym.definition with
+      | some (.atLabel (.bytes n) k) =>
+        if !(secs[sym.name]?.map G.contains).getD false then sym else
+        match newExtent p ends L sym.name n with
+        | some n' => { sym with definition := some (.atLabel (.bytes n') k) }
+        | none => sym
+      | _ => sym }
 
 /-- **Branch relaxation** (see the module documentation): the program with every candidate
 relaxed at the fixpoint rewritten. -/

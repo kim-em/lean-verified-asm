@@ -25,6 +25,9 @@ does).
 `--cet` is x86-64's own option. `--assume-copy-relocs` (`Target.assumeCopyRelocs`, non-PIC only)
 accepts GCC-style direct references to extern data that rely on copy relocations, under a
 whole-link contract the user guarantees (`docs/ASM-x86_64.md`, "Copy relocations").
+`--assume-canonical-plt` (`Target.assumeCanonicalPlt`, non-PIC only) likewise accepts GCC-style
+direct references to the addresses of extern functions that rely on canonical PLT entries
+(`docs/ASM-x86_64.md`, "Canonical PLT entries").
 
 `inline-asm` (`runInline`) parses an inline-asm template after operand substitution
 (`X86Asm.InlineAsm.parseTemplate`, docs/ASM-x86_64.md, "Inline assembly") and checks its writes
@@ -50,7 +53,8 @@ namespace X86Asm
 /-- The target the options describe. -/
 def Cli.Options.target (o : Cli.Options) : Target :=
   { codeModel := o.codeModel, features := o.features, cet := o.cet,
-    stackProtector := o.stackProtector, assumeCopyRelocs := o.assumeCopyRelocs }
+    stackProtector := o.stackProtector, assumeCopyRelocs := o.assumeCopyRelocs,
+    assumeCanonicalPlt := o.assumeCanonicalPlt }
 
 /-- Decode and check a program, and return its writer, given the compilation directory (see the
 module documentation and `VerifiedAsm.Driver.Backend.run`). -/

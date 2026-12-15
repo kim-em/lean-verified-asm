@@ -25,13 +25,18 @@ with `Cli.Options.target`: the code model and the features), and writes GNU `as`
 own yet (`--bti` and `--pac-ret` come in milestone 21).
 
 Not yet supported, each refused with exit code 2 and the message
-`not yet supported: OPTION for --target=aarch64` (every one given is reported), before the
-program is decoded:
+`not yet supported: OPTION for --target=aarch64` (every one given is reported, `--emit=obj`
+even when a later `--emit=asm` overrides it, and `emit := .obj` from the Lean API even without
+`emitObjGiven`), before the program is decoded. Usage errors (exit 1) come first, since the
+shared parser reports them before the backend runs: in particular `--decls-at-use` with
+`--emit=obj` as the last `--emit=` exits 1 ("--decls-at-use is a printing option; it does not
+apply to --emit=obj"), not 2. The options:
 
 * `--emit=obj` (the direct object writer, milestone 22);
 * `--peephole` (milestone 22);
 * `--stack-protector` (milestone 21);
-* `--assume-copy-relocs` (milestone 16).
+* `--assume-copy-relocs` (milestone 16);
+* `--assume-canonical-plt` (milestone 16).
 
 `inline-asm --target=aarch64` is not yet supported either (exit 2): the backend has no
 `inline-asm` subcommand (`VerifiedAsm.Driver.runInline`).
@@ -58,14 +63,18 @@ def Cli.target (o : VerifiedAsm.Cli.Options) : Target :=
 
 /-- The common options AArch64 does not support yet (see the module documentation). -/
 def Cli.notYetSupported : List String :=
-  ["--emit=obj", "--peephole", "--stack-protector", "--assume-copy-relocs"]
+  ["--emit=obj", "--peephole", "--stack-protector", "--assume-copy-relocs",
+   "--assume-canonical-plt"]
 
 /-- Whether the options give the common option `opt` (one of `Cli.notYetSupported`). -/
 def Cli.gives (o : VerifiedAsm.Cli.Options) : String → Bool
-  | "--emit=obj" => o.emit == .obj
+  -- given on the command line, even if a later `--emit=asm` overrides it, or asked for through
+  -- the Lean API (`emit := .obj` without `emitObjGiven`)
+  | "--emit=obj" => o.emitObjGiven || o.emit == .obj
   | "--peephole" => o.peephole
   | "--stack-protector" => o.stackProtector
   | "--assume-copy-relocs" => o.assumeCopyRelocs
+  | "--assume-canonical-plt" => o.assumeCanonicalPlt
   | _ => false
 
 /-- The options given that AArch64 does not support yet, in the order of `Cli.notYetSupported`. -/

@@ -61,7 +61,7 @@ def cliTests : TestM Unit := do
   check "minimal" <| parses ["in.json", "-o", "out.s"] fun o =>
     o.input == "in.json" && o.output == "out.s" && o.codeModel == .nonPic &&
     o.emit == .asm && !o.cet && !o.stackProtector && !o.peephole && o.features.isEmpty &&
-    !o.assumeCopyRelocs
+    !o.assumeCopyRelocs && !o.assumeCanonicalPlt
   check "output first" <| parses ["-o", "out.s", "in.json"] fun o => o.input == "in.json"
   check "pic" <| parses ["in.json", "-o", "o", "--pic"] (·.codeModel == .pic)
   check "pie" <| parses ["--pie", "in.json", "-o", "o"] (·.codeModel == .pie)
@@ -71,6 +71,8 @@ def cliTests : TestM Unit := do
     fun o => o.cet && o.stackProtector && o.peephole
   check "assume copy relocs" <| parses ["in.json", "-o", "o", "--assume-copy-relocs"]
     (·.assumeCopyRelocs)
+  check "assume canonical plt" <| parses ["in.json", "-o", "o", "--assume-canonical-plt"]
+    fun o => o.assumeCanonicalPlt && !o.assumeCopyRelocs && o.target.assumeCanonicalPlt
   check "emit obj" <| parses ["in.json", "-o", "o", "--emit=obj"] (·.emit == .obj)
   check "emit bad" <| rejects ["in.json", "-o", "o", "--emit=elf"]
   check "inline-asm options" <| match parseInline ["--clobbers", "cc,memory", "--output", "rax",

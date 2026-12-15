@@ -13,8 +13,8 @@ Parsing of the `lean-verified-asm` command line, for every target:
 
 ```
 lean-verified-asm input.json -o out.s --target=TARGET [--pic|--pie] [--features=...]
-            [--stack-protector] [--assume-copy-relocs] [--peephole] [--emit=asm|obj]
-            [--decls-at-use] [TARGET OPTIONS]
+            [--stack-protector] [--assume-copy-relocs] [--assume-canonical-plt] [--peephole]
+            [--emit=asm|obj] [--decls-at-use] [TARGET OPTIONS]
 ```
 
 `--target=` is required, and names a target the tool has (a `TargetSpec`: its name, its own
@@ -69,8 +69,14 @@ structure Options where
   stackProtector : Bool := false
   /-- `--assume-copy-relocs`. -/
   assumeCopyRelocs : Bool := false
+  /-- `--assume-canonical-plt`. -/
+  assumeCanonicalPlt : Bool := false
   peephole : Bool := false
+  /-- The output kind: the last `--emit=` given (`.asm` by default). -/
   emit : Emit := .asm
+  /-- Whether `--emit=obj` was given at all, even if a later `--emit=asm` overrides it: a
+  backend without an object writer refuses it (`AArch64Asm.backend`). -/
+  emitObjGiven : Bool := false
   /-- `--decls-at-use` (`PrintOptions.declsAtUse`). -/
   declsAtUse : Bool := false
   deriving Repr, Inhabited
@@ -97,8 +103,10 @@ structure Acc where
   targetOptions : List String := []
   stackProtector : Bool := false
   assumeCopyRelocs : Bool := false
+  assumeCanonicalPlt : Bool := false
   peephole : Bool := false
   emit : Emit := .asm
+  emitObjGiven : Bool := false
   declsAtUse : Bool := false
 
 def setCodeModel (acc : Acc) (m : CodeModel) : Except String Acc :=
@@ -124,9 +132,10 @@ def go (known : List String) : List String → Acc → Except String Acc
   | "--pie" :: rest, acc => do go known rest (← setCodeModel acc .pie)
   | "--stack-protector" :: rest, acc => go known rest { acc with stackProtector := true }
   | "--assume-copy-relocs" :: rest, acc => go known rest { acc with assumeCopyRelocs := true }
+  | "--assume-canonical-plt" :: rest, acc => go known rest { acc with assumeCanonicalPlt := true }
   | "--peephole" :: rest, acc => go known rest { acc with peephole := true }
   | "--emit=asm" :: rest, acc => go known rest { acc with emit := .asm }
-  | "--emit=obj" :: rest, acc => go known rest { acc with emit := .obj }
+  | "--emit=obj" :: rest, acc => go known rest { acc with emit := .obj, emitObjGiven := true }
   | "--decls-at-use" :: rest, acc => go known rest { acc with declsAtUse := true }
   | arg :: rest, acc =>
     if arg.startsWith "--target=" then do
@@ -177,7 +186,9 @@ def parse (targets : List TargetSpec) (reserved : List String) (args : List Stri
   return .run { target, input, output, codeModel := acc.codeModel.getD .nonPic,
                 features := ← parseFeatures spec acc.features, targetOptions := acc.targetOptions,
                 stackProtector := acc.stackProtector, assumeCopyRelocs := acc.assumeCopyRelocs,
-                peephole := acc.peephole, emit := acc.emit, declsAtUse := acc.declsAtUse }
+                assumeCanonicalPlt := acc.assumeCanonicalPlt,
+                peephole := acc.peephole, emit := acc.emit, emitObjGiven := acc.emitObjGiven,
+                declsAtUse := acc.declsAtUse }
 
 /-- `--target=` taken out of a subcommand's arguments (`inline-asm`), at option boundaries: the
 target, if given once (or repeated with the same value), and the other arguments in order. The

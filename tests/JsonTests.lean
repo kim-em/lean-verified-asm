@@ -433,10 +433,10 @@ def failures : List String := Id.run do
     | .avx _ _ op => some (JsonFmt.X64.encAvxOperation op).1 | _ => none
   unless regNames.eraseDups.length == 75 && avxNames.eraseDups.length == 99 do
     out := out ++ [s!"allInstrs: {regNames.eraseDups.length} regular, {avxNames.eraseDups.length} vector"]
-  -- Versions: 2 is read; other numbers are refused as unsupported versions, and non-integers as
+  -- Versions: 1 is read; other numbers are refused as unsupported versions, and non-integers as
   -- invalid.
-  unless (decodeError (header "2")).isNone do out := out ++ ["version 2 refused"]
-  for v in ["0", "1", "3", "100"] do
+  unless (decodeError (header "1")).isNone do out := out ++ ["version 1 refused"]
+  for v in ["0", "2", "3", "100"] do
     unless (decodeError (header v)).any (·.startsWith s!"unsupported format version {v}") do
       out := out ++ [s!"version {v}: {decodeError (header v)}"]
   for v in ["1.5", "\"1\"", "null"] do
@@ -445,36 +445,29 @@ def failures : List String := Id.run do
   unless (decodeError "{\"format\": \"lean-verified-asm\", \"target\": \"x86_64\"}").any
       (·.startsWith "missing field \"version\"") do
     out := out ++ ["missing version"]
-  -- Format version 1 (`"format": "lean-x86-64-asm"`, whatever its version and fields) gets its own
-  -- message; the target is required, and must be x86-64's.
-  for v1 in ["{\"format\": \"lean-x86-64-asm\", \"version\": 1, \"arch\": \"x86_64\"}",
-      "{\"format\": \"lean-x86-64-asm\", \"version\": 2, \"target\": \"x86_64\"}",
-      "{\"format\": \"lean-x86-64-asm\"}"] do
-    unless decodeError v1 == some JsonFmt.v1Message do out := out ++ [s!"v1: {decodeError v1}"]
-  unless (JsonFmt.v1Message.splitOn "scripts/json-v1-to-v2.py").length == 2 do
-    out := out ++ ["v1 message names no converter"]
-  unless decodeError "{\"format\": \"lean-verified-asm\", \"version\": 2}" ==
+  -- The target is required, and must be x86-64's.
+  unless decodeError "{\"format\": \"lean-verified-asm\", \"version\": 1}" ==
       some "missing field \"target\"" do
-    out := out ++ [s!"missing target: {decodeError "{\"format\": \"lean-verified-asm\", \"version\": 2}"}"]
+    out := out ++ [s!"missing target: {decodeError "{\"format\": \"lean-verified-asm\", \"version\": 1}"}"]
   for (t, e) in [("\"aarch64\"", "target: expected \"x86_64\", got \"aarch64\""),
       ("\"toy\"", "target: expected \"x86_64\", got \"toy\""),
       ("1", "target: expected a string")] do
-    let j := "{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": " ++ t ++ "}"
+    let j := "{\"format\": \"lean-verified-asm\", \"version\": 1, \"target\": " ++ t ++ "}"
     unless decodeError j == some e do out := out ++ [s!"target {t}: {decodeError j}"]
   -- The header alone (the driver's dispatch): the target, or the decoder's error for these
-  -- fields; and the old `"arch"` field is unknown.
-  for (j, r) in [(header "2", Except.ok "x86_64"),
-      ("{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": \"toy\", \"sections\": 7}",
+  -- fields; and an `"arch"` field is unknown.
+  for (j, r) in [(header "1", Except.ok "x86_64"),
+      ("{\"format\": \"lean-verified-asm\", \"version\": 1, \"target\": \"toy\", \"sections\": 7}",
         .ok "toy"),
-      ("{\"format\": \"lean-verified-asm\", \"version\": 2}", .error "missing field \"target\""),
-      (header "3", .error "unsupported format version 3: this decoder reads version 2 only")] do
+      ("{\"format\": \"lean-verified-asm\", \"version\": 1}", .error "missing field \"target\""),
+      (header "3", .error "unsupported format version 3: this decoder reads version 1 only")] do
     let got := match Lean.Json.parse j with
       | .ok v => JsonFmt.header v
       | .error e => .error e
     unless got.toOption == r.toOption && (match got, r with
         | .error a, .error b => a == b | _, _ => true) do
       out := out ++ [s!"header {j}: {repr got}"]
-  unless decodeError "{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": \"x86_64\", \"arch\": \"x86_64\"}" ==
+  unless decodeError "{\"format\": \"lean-verified-asm\", \"version\": 1, \"target\": \"x86_64\", \"arch\": \"x86_64\"}" ==
       some "unknown field \"arch\"" do
     out := out ++ ["arch field accepted"]
   -- Equivalent programs built by different paths give the same assembly, and an independently
@@ -490,7 +483,7 @@ def failures : List String := Id.run do
     | _, _ => out := out ++ [s!"{name}: emit or the text round trip failed"]
   -- 2. The same small function written two ways (fields in another order, `1.0` for `1`,
   --    whitespace) emits exactly the expected text.
-  let tinyA := "{\"format\": \"lean-verified-asm\", \"version\": 2, \"target\": \"x86_64\", " ++
+  let tinyA := "{\"format\": \"lean-verified-asm\", \"version\": 1, \"target\": \"x86_64\", " ++
     "\"symbols\": [{\"name\": \"f\", \"binding\": \"global\", \"type\": \"function\", " ++
     "\"definition\": {\"atLabel\": {\"size\": {\"untilLabel\": \".Lend\"}}}}], " ++
     "\"sections\": [{\"name\": \".text\", \"items\": [{\"label\": \"f\"}, " ++
@@ -501,7 +494,7 @@ def failures : List String := Id.run do
     "{\"instr\":{\"size\":64.0,\"op\":\"ret\"}}, {\"label\":\".Lend\"} ], \"name\": \".text\" } ],\n" ++
     "\"symbols\": [ {\"definition\": {\"atLabel\": {\"size\": {\"untilLabel\": \".Lend\"}}}, " ++
     "\"type\": \"function\", \"binding\": \"global\", \"name\": \"f\"} ],\n" ++
-    "\"target\": \"x86_64\", \"version\": 2.0, \"format\": \"lean-verified-asm\" }"
+    "\"target\": \"x86_64\", \"version\": 1.0, \"format\": \"lean-verified-asm\" }"
   let tinyExpected := "\t.globl f\n\t.type f, @function\n\t.section .text,\"ax\",@progbits\nf:\n" ++
     "\tmovq $1, %rax\n\tret\n.Lend:\n\t.size f, .Lend-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
   for (name, src) in [("tinyA", tinyA), ("tinyB", tinyB)] do
@@ -618,13 +611,25 @@ def driverFailures : IO (List String) := do
         "lean-verified-asm: not yet supported: inline-asm for --target=aarch64"),
       ([a64, "-o", out.toString], 1, "no target: give --target=TARGET (targets: x86_64, aarch64)"),
       (["--help"], 0, "  --target=aarch64\n    features: pauth\n    not yet supported: --emit=obj, \
-        --peephole, --stack-protector, --assume-copy-relocs, inline-asm")] do
+        --peephole, --stack-protector, --assume-copy-relocs, --assume-canonical-plt, inline-asm")] do
     if ← out.pathExists then IO.FS.removeFile out
     let (got, text) ← runDriver tool args []
     unless got == code && (text.splitOn msg).length > 1 do
       fails := fails ++ [s!"driver (both targets) {args}: exit {got} (want {code}): {text.take 300}"]
     if code != 0 && (← out.pathExists) then
       fails := fails ++ [s!"driver (both targets) {args}: output written despite exit {got}"]
+  -- Through the Lean API, `emit := .obj` without `emitObjGiven` is refused too.
+  match Lean.Json.parse (← IO.FS.readFile a64) with
+  | .error e => fails := fails ++ [s!"driver: {a64} does not parse: {e}"]
+  | .ok j =>
+    let o : VerifiedAsm.Cli.Options :=
+      { target := "aarch64", input := a64, output := out.toString, emit := .obj }
+    match AArch64Asm.runProgram o j with
+    | .error r =>
+      unless r.code == .unsupported &&
+          r.messages == ["not yet supported: --emit=obj for --target=aarch64"] do
+        fails := fails ++ [s!"AArch64Asm.runProgram with emit := .obj: {repr r.code} {r.messages}"]
+    | .ok _ => fails := fails ++ ["AArch64Asm.runProgram with emit := .obj: not refused"]
   -- The AArch64 backend writes the checked program's source.
   if ← out.pathExists then IO.FS.removeFile out
   let (got, text) ← runDriver tool [a64, "-o", out.toString, "--target=aarch64", "--pie"] []

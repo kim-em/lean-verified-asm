@@ -19,11 +19,19 @@
 # Each object must have exactly the expected relocation types (`readelf -r`, as a set), and each
 # executable must be of the expected ELF type (EXEC for -no-pie, DYN for -pie). Further
 # AArch64 assemblers, such as other binutils versions, can be given in LXA_A64_EXTRA_AS,
-# separated by spaces, or as a binutils directory in LXA_A64_EXTRA_BIN (as for
-# tests/aarch64/cli.sh); the objects of each are linked and run too.
+# separated by spaces, or as binutils directories in LXA_A64_EXTRA_BIN (separated by spaces, as
+# for tests/aarch64/cli.sh: relative paths are taken from the caller's working directory, and a
+# directory without an `as` fails); the objects of each are linked and run too. Every
+# assembler's objects must be linked and run both with `-no-pie` and with `-pie`.
 #   tests/aarch64/e2e.sh                                             (arm64)
 #   PATH=$CROSS/wrap:$PATH LXA_EXEC="qemu-aarch64 -L $SYSROOT" tests/aarch64/e2e.sh
 set -euo pipefail
+read -r -a extra <<< "${LXA_A64_EXTRA_AS:-}"
+read -r -a extraBin <<< "${LXA_A64_EXTRA_BIN:-}"
+for d in "${extraBin[@]}"; do
+  [ -x "$d/as" ] || { echo "LXA_A64_EXTRA_BIN: no as in $d" >&2; exit 1; }
+  extra+=("$(cd "$d" && pwd)/as")
+done
 cd "$(dirname "$0")/../.."
 read -r -a exec_prefix <<< "${LXA_EXEC:-}"
 if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
@@ -34,8 +42,6 @@ lake build lean-verified-asm >/dev/null || { echo "e2e: build failed"; exit 2; }
 exe=$PWD/.lake/build/bin/lean-verified-asm
 dir=tests/aarch64/e2e
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-read -r -a extra <<< "${LXA_A64_EXTRA_AS:-}"
-[ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -x "$LXA_A64_EXTRA_BIN/as" ] && extra+=("$LXA_A64_EXTRA_BIN/as")
 asms=(as "${extra[@]}")
 programs=(sum bits relax)
 # The relocation types of each object, sorted; the same for both code models.
@@ -46,7 +52,7 @@ declare -A relocs=(
 # relax.json's conditional branches in the printed source, each with the line after it: the
 # three far ones relaxed to an inverted branch over a `b`, the near cbnz as it is.
 relaxed=$'\ttbnz w0, #0, #8\n\tb .Ltbz\n\tb.eq #8\n\tb .Lbne\n\tcbnz x2, #8\n\tb .Lcbz\n\tcbnz x9, .Lret\n\tmovz x9, #8, lsl #0'
-fail=0; nruns=0
+fail=0; nruns=0; ran=()
 for model in nopic pie; do
   case $model in
     nopic) flags=(); cflags=(-fno-PIE); link=(-no-pie); type=EXEC ;;
@@ -92,8 +98,14 @@ for model in nopic pie; do
       echo "FAIL: $model, ${asms[$n]}, gcc ${link[*]}: exit $st:"; head -20 "$tmp/out"; fail=1
     else
       echo "e2e: $model (${flags[*]:-non-PIC}, gcc ${cflags[*]} ${link[*]}), ${asms[$n]}: ok"
-      nruns=$((nruns + 1))
+      nruns=$((nruns + 1)); ran+=("$n ${link[*]}")
     fi
+  done
+done
+for n in "${!asms[@]}"; do
+  for mode in -no-pie -pie; do
+    printf '%s\n' "${ran[@]}" | grep -qxF -- "$n $mode" ||
+      { echo "FAIL: the objects of ${asms[$n]} were not linked with $mode and run"; fail=1; }
   done
 done
 [ $fail -eq 0 ] && echo "e2e: ok (${#programs[@]} programs, 2 code models, ${#asms[@]} assembler(s), $nruns runs)"

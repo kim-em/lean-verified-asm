@@ -56,9 +56,12 @@ declarations at its first use under `--decls-at-use`.
   (exit 1). `--cet` is x86-64's and is refused (exit 1). AArch64 has no options of its own yet:
   `--bti` and `--pac-ret` come in milestone 21 (decision D11).
 * **Not yet supported** (exit 2, `not yet supported: OPTION for --target=aarch64`, every one
-  given reported; checked before the program is decoded, so nothing is decoded or written):
+  given reported, `--emit=obj` even when a later `--emit=asm` overrides it; checked before the
+  program is decoded, so nothing is decoded or written; a usage error comes first, so
+  `--decls-at-use` with `--emit=obj` as the last `--emit=` exits 1 with
+  `--decls-at-use is a printing option; it does not apply to --emit=obj`, not 2):
   `--emit=obj` (the direct object writer, milestone 22), `--peephole` (22),
-  `--stack-protector` (21) and `--assume-copy-relocs` (16). `inline-asm --target=aarch64`
+  `--stack-protector` (21), `--assume-copy-relocs` (16) and `--assume-canonical-plt` (16). `inline-asm --target=aarch64`
   exits 2 too (`not yet supported: inline-asm for --target=aarch64`; no milestone yet).
 * **Exit codes** are the driver's: 3 for a program the decoder refuses (or one for another
   target: an x86-64 program with `--target=aarch64`, or an AArch64 one with
@@ -215,7 +218,16 @@ and a pair load into one register twice (CONSTRAINED UNPREDICTABLE; GNU `as` war
 `ldr`/`str` (and every single load and store, and `prfm`) with an unsigned offset that is not a
 multiple of the size in `[0, 4095 × size]` (GNU `as` assembles `ldur`/`stur`/`prfum`; write
 `LDUR`/`STUR`: decision D3); `add`/`sub`/`cmp` of a negative immediate (it swaps `add` and
-`sub`) or one above 4095 (it adds `lsl #12`); `movz`/`movk`/`movn` of a negative immediate.
+`sub`, and shifts it if it must: `add x0, x1, #-4096` is `sub x0, x1, #1, lsl #12`) or one
+above 4095 (it adds `lsl #12`); an extended register of the wrong width (GNU `as`
+silently encodes the other width: `add x0, x1, x2, uxth` as `w2`, `add x0, x1, w2, uxtx` as
+`x2`); `:lo12:` with `lsl #12` (GNU `as` keeps the shift and puts `ADD_ABS_LO12_NC`'s low 12
+bits in the shifted field: with `ext` at `0xab4`, `add x0, x1, :lo12:ext, lsl #12` links as
+`add x0, x1, #0xab4, lsl #12`); a
+32-bit logical immediate below `-2^31` (GNU `as` takes its low 32 bits, as Kraken's semantics
+does; the encoder takes `[-2^31, 2^32)` only). `movz`/`movk`/`movn` of a negative immediate
+is refused too; GNU `as` 2.45.1 and 2.46 reject it. The encoding oracle (below) checks each of
+these against GNU `as`.
 
 **The byte register-offset `S` bit.** Kraken prints the index shift (`ldrb w0, [x1, x2, lsl
 #0]`), which GNU `as` encodes with `S = 1` for a byte access (and `S = 0` without the
@@ -355,7 +367,12 @@ a label. Where it does (a section name holding a relaxed branch that grows), `ch
 (`Error.relaxation`) a literal branch or `adr` displacement in that section name (`b #8` over a
 relaxed branch would land on the `b` it becomes), and a label plus a nonzero addend into it, in
 a branch, `adr`, `adrp`, `:lo12:` or a data word. Every label moves with its code, so every
-other address keeps its meaning. A section where nothing grows keeps both.
+other address keeps its meaning. A section where nothing grows keeps both. A symbol of a
+literal size (`.atLabel (.bytes n)`) at a label of such a section name keeps its extent: `n`
+bytes from its label ended at the end of some item in the program as given, and the relaxed
+program gives the symbol the size from its label to that item's new end (`Layout.newExtent`,
+applied by `Layout.expand`), so a function's size still covers its last instruction; a size
+that ends inside an item, or past the section, is refused (use `untilLabel`).
 
 **The checks.** `checkErrors` reports every error, in this order, the layout ones at the layout
 after relaxation; positions are those of the program given to `check`:
@@ -373,19 +390,39 @@ after relaxation; positions are those of the program given to `check`:
    4 in a section that holds an instruction (the encoding, or the linker, would drop the low
    bits); `adr` reaches `[-2^20, 2^20 - 1]` (it is not relaxed); a `b`/`bl` to a local label of
    its own section name reaches `[-2^27, 2^27 - 4]`, and so does the `b` a relaxed conditional
-   branch becomes (reported at the conditional). A literal target (`b.eq #8`) is relative and
-   range-checked by the encoder;
+   branch becomes; that `b` also meets the `b`/`bl` rules of rule 7 (all reported at the
+   conditional). A literal target (`b.eq #8`) is relative and range-checked by the encoder;
 6. the relaxation rule above (`Error.relaxation`);
 7. the reference rule of milestone 15, conservative until milestone 16's code models
    (`Error.reference`): an `adrp` target or `:lo12:` operand, and the symbol of an absolute or
    PC-relative data word, is a label defined in this program (not an undefined or common symbol:
    there is no GOT yet) that is not preemptible under the code model (under `pic`, no global or
    weak symbol of default visibility); under `pie` and `pic` an absolute data word has 8 bytes
-   (`R_AARCH64_ABS32` cannot be relocated at load time); a `b`/`bl` may go to any symbol (the
-   linker makes a PLT entry or veneer for one elsewhere), but not to a data symbol (`object`,
-   `tlsObject`) or a label of a non-executable section;
+   (`R_AARCH64_ABS32` cannot be relocated at load time) and is in a writable section (its
+   dynamic relocation would otherwise be a text relocation, which PIE and PIC output never
+   needs: PLAN.md, *Code models*); a scaled `:lo12:` access (`LDST16`, `LDST32`,
+   `LDST64_ABS_LO12_NC`: a load, store or `prfm` of 2, 4 or 8 bytes) to `l + a` is at a multiple
+   of its size at the final layout, in a section guaranteed that alignment (its largest
+   `.align`, and 4 if it holds an instruction), since the linker refuses the relocation
+   otherwise; from an allocated section, no `adrp`, `:lo12:` or data word names a label of a
+   non-allocated one (it is not loaded); an `adrp` and a 4-byte data word have an addend in
+   `[-2^31, 2^31)` (so that the page displacement and the 32-bit value fit, with the section
+   limit and the small code model; black box: `as` rejects `.4byte .Lx+2^32`, absolute or
+   relative, and `ld` rejects `adrp x0, .Lx+2^32` at `.Lx`); what GNU `as` folds without a
+   relocation, a difference of labels and a word relative to itself to a label of its own
+   section name (black box), names no weak symbol (a strong definition elsewhere would replace
+   it, but the folded value keeps this one: use a local alias), no symbol the code model makes
+   preemptible, and no label of a mergeable section (`ld` may merge and move its entries after
+   `as` folded the distance: `"foobar"` and `"bar"` in `.rodata.str1.1` fold to 7, and `ld`
+   puts them 3 apart); a `b`/`bl` may go to any symbol (the linker makes a PLT entry or veneer for one
+   elsewhere), but not to a data symbol (`object`, `tlsObject`), a label of a non-executable
+   section, or, from allocated code, a label of a non-allocated section (it is not loaded), and
+   one that may go through the PLT (an undefined symbol, or one preemptible under the code
+   model) has no addend (the linker would apply it to the PLT stub, as x86-64's `pltAddend`);
 8. section size: an executable section is at most 127 MiB (`Error.sectionSize`), so that every
-   branch within it reaches (PLAN.md, *Code models*).
+   branch within it reaches (PLAN.md, *Code models*), and every section, local commons in
+   `.bss` included, is under `2^64` bytes (`Error.sectionOverflow`), so that every size and
+   offset is representable in ELF64.
 
 Alignment items in code are accepted at every `k` and with either fill: the padding is exact
 either way, and an instruction after a small alignment is caught by rule 4.
@@ -397,8 +434,8 @@ and the reference rule), and against GNU `as` by `tests/aarch64/layout.sh` (belo
 
 ## Testing on AArch64
 
-PLAN.md, *Testing*, runs every test natively on each architecture's runner. Until the AArch64
-harnesses exist (milestones 15–22), the arm job runs:
+PLAN.md, *Testing*, runs every test natively on each architecture's runner. Until the other
+AArch64 harnesses exist (milestones 15–22), the arm job runs:
 
 * the architecture-neutral steps: the build, the unit tests, the audits, the layering check,
   and the toy AArch64 object;
@@ -408,7 +445,7 @@ harnesses exist (milestones 15–22), the arm job runs:
   * `tests/json/run.py --no-native`: the schema and the decoder only;
   * `tests/json/run.py --no-exec`: the `as` text path, with Ubuntu's x86-64 cross binutils,
     without linking or running;
-* `tests/aarch64/toolchain.sh`: the AArch64 toolchain itself, on a hand-written program.
+* `tests/aarch64/toolchain.sh`: the AArch64 toolchain itself, on a hand-written program;
 * `tests/aarch64/printed.sh`: the AArch64 printer's output assembles (step "AArch64: printed
   programs assemble"). `lake exe a64-printed` prints the programs of
   `tests/A64ProgramTests.lean` (every instruction form `instrIssues` accepts, `retaa`/`retab`
@@ -417,7 +454,23 @@ harnesses exist (milestones 15–22), the arm job runs:
   --fatal-warnings` must assemble each to an AArch64 object whose `.text` has exactly the
   expected size, with each of its labels at the offset the core's layout gives it and each
   of its bytes mapped as code or data (`$x`, `$d`) as the layout says. Locally it also runs with
-  binutils 2.46 (`LXA_A64_EXTRA_AS`), so that every available version accepts the forms.
+  binutils 2.46 (`LXA_A64_EXTRA_AS`), so that every available version accepts the forms;
+* `tests/aarch64/layout.sh`: the layout and the branch relaxation agree with `as` (step
+  "AArch64: layout and relaxation agree with as"). `lake exe a64-layout` prints the checked,
+  relaxed programs of `tests/A64LayoutTests.lean`; `as --fatal-warnings` must assemble each
+  (it rejects a conditional branch out of range, so a missed relaxation fails), with every
+  section of the size and every label at the offset that `Layout.finalLayout` gives the
+  program as given, the layout the relaxation was chosen at, every symbol of a literal size at
+  its size after relaxation, and every branch and `adr` that `as` resolves, as `objdump`
+  decodes it, going where the program as given means (a relaxed conditional at `o` to `o + 8`
+  and the `b` at `o + 4` to the target, computed from the program given to `check`, not from
+  the rewrite; a rewrite to `#4` fails; the script states how many each fixture has, so a
+  short list fails too); and `as` must
+  reject, as out of range, each conditional branch and `adr` one word past its range, printed
+  unrelaxed, so that the ranges are `as`'s. Also with `LXA_A64_EXTRA_AS` and each directory of
+  `LXA_A64_EXTRA_BIN` (with that directory's `objdump`);
+* `tests/aarch64/encoding-oracle.sh quick`: the encoding oracle (below). The nightly run runs it
+  in large mode, with Ubuntu's AArch64 cross binutils on the x86-64 runner;
 * `tests/aarch64/cli.sh`: the CLI's output assembles (step "AArch64: CLI output assembles").
   Every successful `--target=aarch64` case of `tests/json/cases.json` and every fixture of
   `tests/json/aarch64/cases.json` that `check` accepts is written by the CLI (the host build)
@@ -428,9 +481,10 @@ harnesses exist (milestones 15–22), the arm job runs:
   non-PIC and as PIE.
 * `tests/aarch64/e2e.sh`: end to end (step "AArch64: end to end", step 15.9). The programs of
   `tests/aarch64/e2e/` are written by the CLI, non-PIC and with `--pie`, assembled with `as
-  --fatal-warnings` (and `LXA_A64_EXTRA_AS`), linked with the C driver `e2e.c` by `gcc` with
-  `-fno-PIE -no-pie` and `-fPIE -pie` (always explicit: Ubuntu's GCC builds PIE by default, the
-  cross GCC does not; the executable's ELF type is checked) and run under `${LXA_EXEC:-}`; the
+  --fatal-warnings` (and with `LXA_A64_EXTRA_AS` and each directory of `LXA_A64_EXTRA_BIN`),
+  linked with the C driver `e2e.c` by `gcc` with `-fno-PIE -no-pie` and `-fPIE -pie` (always
+  explicit: Ubuntu's GCC builds PIE by default, the cross GCC does not; the executable's ELF
+  type is checked) and run under `${LXA_EXEC:-}`, every assembler's objects in both modes; the
   driver checks every result against C's and the run must exit 0. Each object must have exactly
   its expected relocation types:
   * `sum.json`: a framed function (`stp x29, x30, [sp, #-32]!`, `mov x29, sp`, the callee-saved
@@ -444,14 +498,86 @@ harnesses exist (milestones 15–22), the arm job runs:
     the function, each either taken or falling through to a `b` over the zeros, so that both
     outcomes of every relaxed branch run. The printed source must have exactly those three
     branches relaxed (`tbnz w0, #0, #8; b .Ltbz`, …), and a near `cbnz` not.
-* `tests/aarch64/layout.sh`: the layout and the branch relaxation agree with `as` (step
-  "AArch64: layout and relaxation agree with as"). `lake exe a64-layout` prints the checked,
-  relaxed programs of `tests/A64LayoutTests.lean`; `as --fatal-warnings` must assemble each
-  (it rejects a conditional branch out of range, so a missed relaxation fails), with every
-  section of the size and every label at the offset that `Layout.finalLayout` gives the
-  program as given, the layout the relaxation was chosen at; and `as` must
-  reject, as out of range, each conditional branch and `adr` one word past its range, printed
-  unrelaxed, so that the ranges are `as`'s. Also with `LXA_A64_EXTRA_AS`.
+
+**The encoding oracle** (`tests/A64EncodingOracle.lean`, `lake exe a64-encoding-oracle`, driven
+by `tests/aarch64/encoding-oracle.sh [quick|large] [SEED]`) compares the encoder with GNU
+`as`, `ld` and `objdump` used as black boxes. Its generator is independent of the encoder: for
+every encoding class above, it makes instructions at every operand boundary and on both sides
+of it, systematically and at random from the seed. That includes every bitmask pattern (5334 at
+64 bits and 1302 at 32, defined from element size, run and rotation, not from the encoder, in
+hexadecimal and both decimal spellings: unsigned and negative, which are one spelling below
+`2^31` at 32 bits and below `2^63` at 64, and are then emitted once; quick mode takes one
+spelling per mask, in turn), every `(immr, imms)` at 32 bits (and at 64 in large mode), every
+`tbz` bit, condition, prefetch operation and register-branch register, and literal
+displacements at both ends of each branch field (`b`/`bl`, `b.cond`/`cbz`/`cbnz`,
+`tbz`/`tbnz`): the last word in range, the word before it, and the first word out, either
+way. Each sample is printed with Kraken's
+printer and sorted by `checkInstr` (every feature on):
+
+* **Accepted** samples are assembled (`as --fatal-warnings`, after `.arch_extension pauth`):
+  - the word and the relocations must equal the encoder's fragment. Branch and `adr` targets
+    at local labels are resolved at `as`'s addresses; `adrp` and `:lo12:` of a local label are
+    a relocation against `.text`, as `as` leaves them;
+  - `.text` must be exactly the accepted words: each label (a refused sample's too) at four
+    bytes per accepted sample before it, and nothing after the last;
+  - `readelf -rW`'s relocations must all parse (rows without a symbol too), as many as its
+    section headers declare, each at an instance;
+  - fully resolved, with the external symbols placed far, near, and at each field's ends (the
+    last target in reach and the first out of it either way, and a misaligned branch target
+    or `:lo12:` access), our fragment and `as`'s word with its relocations must give the same
+    word. Whether a placement can resolve is computed independently, from AAELF64's field
+    ranges and alignments (`expectResolves`): both sides must resolve where it says so, and
+    both must fail where it does not. Every PC-relative kind's overflow, and every branch
+    kind's and scaled `:lo12:` kind's misalignment, must be among the failures;
+  - the instances with a fixup against an external symbol (not the others: local `adrp` and
+    `:lo12:` fixups are resolved only in Lean, above) are linked by `ld`, with the symbols defined in their
+    middle, and each linked word must equal our fragment resolved at the linked addresses. So
+    are 47 far samples, linked only: branches, `adr`, `adrp` and `:lo12:` naming absolute
+    symbols (`ld --defsym`, with `-Ttext` above 4 GiB) at the last word in reach either way and well inside
+    (`b`/`bl` at ±128 MiB, `b.cond`/`cbz`/`cbnz`/`adr` at ±1 MiB, `tbz`/`tbnz` at ±32 KiB, `adrp`
+    at the last page in reach either way (4 GiB back) and 3 GiB forward; each sample must be at
+    its address and its symbol at its intended one, and every PC-relative kind must reach
+    both ends, `:lo12:` with nontrivial low bits). This checks
+    every instruction relocation kind's field, high bits included, against `ld`;
+  - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, so that `as` maps them
+    as code, with our relocations as `.reloc`) must be the same, line by line. `objdump` prints
+    the preferred aliases, so the comparison is between two `objdump` outputs, each word must
+    disassemble to one known instruction (not a directive: `.inst`, `.word`), and neither output
+    may hold any other.
+* **Refused** samples: `as` must reject each one, or accept it as a documented refusal
+  (`expectedRefusal`): a form GNU `as` assembles as another instruction (the list above), or
+  one outside milestone 15 (literal loads, the relocation modifiers, TLS descriptors, integer
+  expressions as branch targets, which Kraken reads as absolute and `as` as relative). Each
+  refusal is checked against the sample's own operands (the offset, the immediate, the
+  register width, the modifier), not the checker's error, so a checker that wrongly refuses a
+  good form shows up; and the same rules, applied to every sample, keep these intentional
+  negative samples refused (an accepted one fails). For each, `objdump` must show one of the
+  expected mnemonics for `as`'s word, and for a modifier, a TLS descriptor call, a literal
+  load or `:lo12:` with `lsl #12`, its relocation with its symbol and addend
+  (`R_AARCH64_ADR_GOT_PAGE ext`, …). `as` must accept the modifier, literal-load and
+  TLS-descriptor samples (it supports them), so a broken one is not taken for a rejection. A
+  rejection is `as` exiting 1 with an `Error:` (or, being fatal, a `Warning:`) at a sample's
+  line; any other exit status, or a message on another line, fails. Any other sample `as` accepts is a gap, and fails.
+* **Feature-gated** forms (`retaa`, `retab`, both required to be present): `as` must reject
+  them without `.arch_extension pauth`, and the checker without `pauth`.
+
+* **The printer's rules**: `instrIssues` must accept every accepted sample.
+
+* **The decoder** (step 15.4): every fully resolved word (ours, `as`'s with its relocations at
+  each placement of the external symbols, and `ld`'s) must decode (`decodeBytes`) to
+  `normalise` of the sample.
+
+Integer `adrp` targets are not generated: GNU
+`as` refuses them, and the printer's rules (step 15.2) do too. Further binutils versions run
+in the same invocation when `LXA_A64_EXTRA_BIN` names their directories (tools under native
+names, separated by spaces). Each directory must hold all six tools (`as`, `ld`, `objcopy`,
+`nm`, `readelf`, `objdump`), and each run checks that every tool it finds on `PATH` is from
+its directory; relative directories are taken from the caller's working directory. The tools
+run in the C locale (`LC_ALL=C`), since their messages are parsed, and any tool that exits
+nonzero fails the run. Decision D1: the checker refuses
+the union of what every AArch64 binutils version rejects. The oracle is green with 2.45.1 (the
+Arm GNU Toolchain, `aarch64-cross`) and 2.46 (Ubuntu 26.04's), quick and large, and the hosted
+arm job runs it with Ubuntu 24.04's 2.42.
 
 The steps named `AArch64: …` also run in the local merge gate on x86-64, with the cross tools
 and QEMU user mode that `scripts/setup-aarch64-cross.sh` installs. The executables they run are

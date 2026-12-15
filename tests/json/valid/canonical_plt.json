@@ -1,0 +1,43 @@
+{
+  "format": "lean-verified-asm",
+  "version": 1,
+  "target": "x86_64",
+  "symbols": [
+    {"name": "main", "type": "function",
+     "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}, "log2Align": 4}}},
+    {"name": "puts", "type": "function"}
+  ],
+  "sections": [
+    {"name": ".rodata.str1.1", "items": [
+      {"label": ".Labs"}, {"cstring": "movq $puts"},
+      {"label": ".Llea"}, {"cstring": "leaq puts(%rip)"},
+      {"label": ".Lquad"}, {"cstring": ".quad puts"}
+    ]},
+    {"name": ".rodata", "items": [
+      {"align": 3},
+      {"label": ".Lputs"}, {"word": {"size": 8, "value": {"label": "puts"}}}
+    ]},
+    {"name": ".text", "items": [
+      {"align": 4},
+      {"label": "main"},
+      {"cfi": {"op": "startproc"}},
+      {"instr": {"op": "sub", "size": 64, "dst": "rsp", "src": {"imm": 8}}},
+      {"cfi": {"op": "defCfaOffset", "offset": 16}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rax", "src": {"imm": {"label": "puts"}}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rdi", "src": {"imm": {"label": ".Labs"}}}},
+      {"instr": {"op": "call", "size": 64, "target": "rax"}},
+      {"instr": {"op": "lea", "size": 64, "dst": "rax",
+                 "addr": {"base": "rip", "disp": ["sub", {"label": "puts"}, "after_current_instruction"]}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rdi", "src": {"imm": {"label": ".Llea"}}}},
+      {"instr": {"op": "call", "size": 64, "target": "rax"}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rdi", "src": {"imm": {"label": ".Lquad"}}}},
+      {"instr": {"op": "call", "size": 64, "target": {"mem": {"disp": {"label": ".Lputs"}}}}},
+      {"instr": {"op": "xor", "size": 32, "dst": "eax", "src": "eax"}},
+      {"instr": {"op": "add", "size": 64, "dst": "rsp", "src": {"imm": 8}}},
+      {"cfi": {"op": "defCfaOffset", "offset": 8}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"cfi": {"op": "endproc"}},
+      {"label": ".Lmain_end"}
+    ]}
+  ]
+}

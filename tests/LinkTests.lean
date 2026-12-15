@@ -6,6 +6,7 @@ import LinkSample
 import VerifiedAsm.Program.Check
 import X86Asm.Encode.Lower
 import X86Asm.Link.Relocs
+import X86Asm.Interface
 
 /-!
 # Unit tests of the code-model layer
@@ -84,12 +85,12 @@ def printCode (c : Code) : List String := c.filterMap fun
     (p.checkLink cm).map (·.kind) == [k]
 
 def kindsCM (cm : CodeModel) (secs : List Section) (syms : List Symbol)
-    (iePic := false) (copy := false) : List ErrorKind :=
-  (Program.checkCodeModel (Program.mk secs syms []) cm iePic copy).map (·.kind)
+    (iePic := false) (copy := false) (plt := false) : List ErrorKind :=
+  (Program.checkCodeModel (Program.mk secs syms []) cm iePic copy plt).map (·.kind)
 
-def kindsRel (cm : CodeModel) (secs : List Section) (syms : List Symbol) (copy := false) :
-    List ErrorKind :=
-  (Program.relocErrors (Program.mk secs syms []) cm copy).map (·.kind)
+def kindsRel (cm : CodeModel) (secs : List Section) (syms : List Symbol) (copy := false)
+    (plt := false) : List ErrorKind :=
+  (Program.relocErrors (Program.mk secs syms []) cm copy plt).map (·.kind)
 
 def ext : Symbol := { name := "e", type := .object }
 def loc : Symbol :=
@@ -535,3 +536,170 @@ def callTo (t : ConstExpr) : Item := ins (.call (.rel (.sub t .after_current_ins
     ⟨.data, [Item.comment "x", Item.symPcRel32 "e" 0]⟩] [ext] == []
 #guard kindsCC [⟨.text, [Item.comment "c"]⟩, ⟨.data, [Item.symPcRel32 "e" 0]⟩] [ext] ==
   [.preemptibleDirect "e"]
+
+/-! ## Canonical PLT entries (issue #56)
+
+Without `assumePlt` (the default, `Target.assumeCanonicalPlt`), every direct reference to an
+extern function is refused, as before (`preemptibleDirect`). With it, under `nonPic`, direct
+references to functions that may have a canonical PLT entry (`Symbol.canonicalPlt`: preemptible
+functions, not weak), branches included, reach that entry when the program also refers to the
+function absolutely from a read-only section (`Check.forcesCanonicalPlt`), so both checkers
+accept them; a PC-relative `leaq f(%rip)` alone, which leaves `ld` a non-canonical PLT entry,
+is still refused. Under `pie` and `pic`, and for data, untyped, weak and thread-local symbols,
+the flag changes nothing. The link oracle checks the same cases against GNU `ld`
+(`LinkSample.pltCases`). -/
+
+def kindsCP (secs : List Section) (syms : List Symbol) : List ErrorKind :=
+  kindsCM .nonPic secs syms (plt := true)
+def kindsRP (secs : List Section) (syms : List Symbol) : List ErrorKind :=
+  kindsRel .nonPic secs syms (plt := true)
+def extFnW : Symbol := { name := "v", binding := .weak, type := .function }
+def extFnH : Symbol := { name := "g", visibility := .hidden, type := .function }
+
+/-- `directForms` (which includes the forcing `movq $l`) and a direct call `call l`. -/
+def fnForms (l : String) : List Section :=
+  match directForms l with
+  | ⟨n, items⟩ :: rest => ⟨n, items ++ [callTo (.label l)]⟩ :: rest
+  | [] => []
+
+#guard [extFn, ext, extNo, extFnW, extFnH, tlsE, comm "c", loc, fnSym "k"].map
+    (Symbol.canonicalPlt .nonPic) == [true, false, false, false, false, false, false, false, false]
+#guard [CodeModel.pie, .pic].all fun cm => !extFn.canonicalPlt cm
+#guard CodeModel.canonicalPltName .nonPic [ext, extFn] "f" &&
+  !CodeModel.canonicalPltName .nonPic [ext, extFn] "e" &&
+  !CodeModel.canonicalPltName .nonPic [extFn] ".Lx"
+-- `nonPic`: every direct form and a direct call, through the reference rules and the emitted
+-- relocations.
+#guard kindsCP (fnForms "f") [extFn] == [] && kindsRP (fnForms "f") [extFn] == []
+-- `pie` and `pic`: refused as without the flag, but for the `.quad` in writable data.
+#guard [CodeModel.pie, .pic].all fun cm =>
+  let k := kindsCM cm (fnForms "f") [extFn] (plt := true)
+  k.length == 16 && k.all (· == .preemptibleDirect "f")
+#guard (kindsRel .pie (fnForms "f") [extFn] (plt := true)).length == 14
+-- Without the flag, and with `assumeCopy` alone, every direct form is refused, by both checkers.
+#guard [false, true].all fun copy =>
+  let k := kindsCM .nonPic (fnForms "f") [extFn] (copy := copy)
+  k.length == 16 && k.all (· == .preemptibleDirect "f")
+#guard (kindsRel .nonPic (fnForms "f") [extFn]).length == 14
+-- What gives the canonical entry (`Check.forcesCanonicalPlt`): an absolute reference without
+-- modifier from code or read-only data. Alone, each of these is accepted.
+#guard [[⟨.text, [movAbs "f"]⟩], [⟨.text, [movl32 "f"]⟩], [⟨.text, [movLoad (absAt "f")]⟩],
+    [⟨.rodata, [Item.symAbs 8 "f" 0]⟩], [⟨.rodata, [Item.symAbs 4 "f" 0]⟩]].all fun secs =>
+  kindsCP secs [extFn] == [] && kindsRP secs [extFn] == []
+-- PC-relative references do not, in code or data, nor branches, `@PLT` or GOT references:
+-- `ld` resolves `leaq f(%rip)` to a PLT entry the shared libraries do not see. The relocation
+-- rule alone (`relocErrors`) does not see what forces the entry; the code-model rule refuses it.
+#guard kindsCP [⟨.text, [leaRip "f"]⟩] [extFn] == [.preemptibleDirect "f"]
+#guard kindsRP [⟨.text, [leaRip "f"]⟩] [extFn] == []
+#guard kindsCP [⟨.text, [movLoad (ripAt "f")]⟩] [extFn] == [.preemptibleDirect "f"]
+#guard kindsCP [⟨.text, [callTo (.label "f")]⟩] [extFn] == [.preemptibleDirect "f"]
+#guard kindsCP [⟨.text, [callTo (.sym .plt "f"), leaRip "f"]⟩] [extFn] == [.preemptibleDirect "f"]
+#guard kindsCP [⟨.text, leaRip "f" :: Emit.items (CodeModel.funcAddr .nonPic true "f" .rcx)⟩]
+    [extFn] == [.preemptibleDirect "f"]
+#guard [Item.symPcRel32 "f" 0, pc64 "f"].all fun it =>
+  kindsCP [⟨.rodata, [it]⟩] [extFn] == [.preemptibleDirect "f"] &&
+    kindsCP [⟨.data, [it]⟩] [extFn] == [.preemptibleDirect "f"]
+-- Writable data alone: only the dynamic `.quad`, as without the flag; a non-allocated section
+-- alone does not link.
+#guard kindsCP [⟨.data, [Item.symAbs 8 "f" 0]⟩] [extFn] == []
+#guard kindsCP [⟨.data, [Item.symAbs 4 "f" 0]⟩] [extFn] == [.preemptibleDirect "f"]
+#guard kindsCP [⟨noAlloc, [Item.symAbs 8 "f" 0]⟩] [extFn] == [.preemptibleDirect "f"]
+-- With the entry forced: branches and `@PLT` are fine (they reach the entry too), a `.long`
+-- (`R_X86_64_32`) in writable data and TLS sections are still refused, and so are narrow fields
+-- and label differences.
+#guard kindsCP [⟨.text, [movAbs "f", callTo (.label "f"), callTo (.sym .plt "f"), leaRip "f"]⟩]
+    [extFn] == []
+#guard kindsCP [⟨.text, [movAbs "f"]⟩, ⟨.data, [Item.symAbs 4 "f" 0]⟩] [extFn] ==
+  [.preemptibleDirect "f"]
+#guard kindsCP [⟨.text, [movAbs "f"]⟩, ⟨.tdata, [Item.symAbs 8 "f" 0]⟩] [extFn] ==
+  [.preemptibleDirect "f"]
+#guard kindsCP [⟨.text, [movAbs "f"]⟩, ⟨.data, [word 2 (.label "f")]⟩] [extFn] ==
+  [.narrowReference "f"]
+#guard kindsCP [⟨.text, [movAbs "f"]⟩,
+    ⟨.data, [Item.label ".Lt", word 4 (.sub (.label "f") (.label ".Lt"))]⟩] [extFn] ==
+  [.preemptibleDirect "f"]
+-- Addends: on addresses they are accepted (offsets from the entry, `leaq f+8(%rip)`,
+-- `movq $f+8`, which forces the entry too, `.quad f+8`); on a branch to the entry they are not:
+-- `call f+1` would reach `f@plt+1` (`pltAddend`, as for `@PLT`).
+#guard kindsCP [⟨.text, [ins (.mov (.reg (.low .rax .W64)) (.imm (.add (.label "f") (.int64 8)))),
+    ins (.lea (.low .rax .W64) (Emit.ripRel (.add (.label "f") (.int64 8))))]⟩,
+    ⟨.data, [Item.symAbs 8 "f" 8]⟩, ⟨.rodata, [Item.symAbs 8 "f" 8]⟩] [extFn] == []
+#guard kindsCP [⟨.text, [movAbs "f", callTo (.add (.label "f") (.int64 1))]⟩] [extFn] ==
+  [.pltAddend "f"]
+#guard kindsCP [⟨.text, [movAbs "f", ins (.jmp (.rel (.sub (.add (.label "f") (.int64 4)) .after_current_instruction)) false)]⟩] [extFn] ==
+  [.pltAddend "f"]
+-- Without the flag a branch with an addend to an extern function stays `preemptibleDirect`.
+#guard kindsCM .nonPic [⟨.text, [callTo (.add (.label "f") (.int64 1))]⟩] [extFn] ==
+  [.preemptibleDirect "f"]
+-- The printer declares undefined functions' type with `typedImports` (set by `X86Asm.print` for
+-- `assumeCanonicalPlt`), so that `as` writes the import `STT_FUNC`, and not otherwise.
+def typedProbe : X86Asm.Program := Program.mk [⟨.text, [movAbs "f"]⟩] [extFn] []
+#guard ((typedProbe.print { typedImports := true }).splitOn "\t.type f, @function").length == 2
+#guard ((typedProbe.print).splitOn ".type f").length == 1
+#guard ((typedProbe.print { typedImports := true, declsAtUse := true }).splitOn
+    "\t.type f, @function").length == 2
+-- Not functions with a canonical entry: data (copied instead, under `assumeCopy`), untyped and
+-- thread-local symbols, and undefined weak functions (which may be absent).
+#guard kindsCP [⟨.text, [movAbs "e"]⟩] [ext] == [.preemptibleDirect "e"]
+#guard kindsCP [⟨.text, [movAbs "n"]⟩] [extNo] == [.preemptibleDirect "n"]
+#guard kindsCP [⟨.text, [movAbs "t"]⟩] [tlsE] == [.preemptibleDirect "t"]
+#guard kindsCP [⟨.text, [movAbs "v", leaRip "v"]⟩] [extFnW] ==
+  [.nullableDirect "v", .nullableDirect "v"]
+#guard kindsRP [⟨.text, [movAbs "e"]⟩] [ext] == [.relocKind "e" "R_X86_64_32S"]
+-- Both flags: each applies to its own kind of symbol, and a branch to the function does not
+-- cancel the copy of the object.
+#guard kindsCM .nonPic [⟨.text, [movAbs "f", leaRip "e", callTo (.label "f")]⟩] [ext, extFn]
+    (copy := true) (plt := true) == []
+#guard kindsCM .nonPic [⟨.text, [movAbs "f", leaRip "e"]⟩] [ext, extFn] (copy := true) ==
+  [.preemptibleDirect "f"]
+
+-- The per-reference rule relies only on evidence (`copyForced`, `cpltForced`, which only
+-- `Program.checkCodeModel` sets: opted in, and forced), never on eligibility: through
+-- `Program.symInfo` (eligibility alone) a lone direct reference stays refused.
+def leaRef (l : String) : Ref := { sym := l, mod := none, field := .pcrel 4, inCode := true }
+#guard let p : X86Asm.Program := Program.mk [⟨.text, [leaRip "f", leaRip "e"]⟩] [extFn, ext] []
+  (p.symInfo .nonPic .text "f").cplt && (p.symInfo .nonPic .text "e").copy &&
+    Check.refError? .nonPic false .text (p.symInfo .nonPic .text "f") (leaRef "f") ==
+      some (.preemptibleDirect "f") &&
+    Check.refError? .nonPic false .text (p.symInfo .nonPic .text "e") (leaRef "e") ==
+      some (.preemptibleDirect "e")
+-- Addends of references that rely on a canonical entry or a copy, in fields of at most 32 bits,
+-- are within the range theorem's bound `a = 2 ^ 22` (`Check.addendOk`, `addendRange`), as the
+-- fixup's: `|A| ≤ 2 ^ 22`, and for a PC-relative field of an instruction `|A| + 16 ≤ 2 ^ 22`
+-- (the fixup's addend is `A` less the distance to the end of the instruction). A bound on `A`
+-- alone does not do: `ld` cannot fit `movq $f+2147483647` (`S + A`). 64-bit fields take any.
+def movAbsPlus (l : String) (k : Int64) : Item :=
+  ins (.mov (.reg (.low .rax .W64)) (.imm (.add (.label l) (.int64 k))))
+def movAbs32Plus (l : String) (k : Int64) : Item :=
+  .instr (.regular .W64 .W32 (.mov (.reg (.low .rax .W32)) (.imm (.add (.label l) (.int64 k)))) false)
+def leaRipPlus (l : String) (k : Int64) : Item :=
+  ins (.lea (.low .rax .W64) (Emit.ripRel (.add (.label l) (.int64 k))))
+#guard Check.addendBound == 4194304
+#guard kindsCP [⟨.text, [movAbsPlus "f" 2147483647]⟩] [extFn] == [.addendRange "f"]
+#guard kindsCP [⟨.text, [movAbsPlus "f" 4194305]⟩] [extFn] == [.addendRange "f"]
+#guard kindsCP [⟨.text, [movAbsPlus "f" 4194304, movAbsPlus "f" (-4194304)]⟩] [extFn] == []
+#guard kindsCP [⟨.text, [movAbs32Plus "f" (-4194304)]⟩] [extFn] == []
+#guard kindsCP [⟨.text, [movAbs32Plus "f" (-4194305)]⟩] [extFn] == [.addendRange "f"]
+#guard kindsCP [⟨.text, [movAbs "f", leaRipPlus "f" 4194288, leaRipPlus "f" (-4194288)]⟩] [extFn] ==
+  []
+#guard kindsCP [⟨.text, [movAbs "f", leaRipPlus "f" 4194289, leaRipPlus "f" (-4194289)]⟩] [extFn] ==
+  [.addendRange "f", .addendRange "f"]
+#guard kindsCP [⟨.text, [movAbs "f"]⟩, ⟨.rodata, [Item.symAbs 4 "f" 4194304,
+    Item.symPcRel32 "f" (-4194304), Item.symAbs 8 "f" 0x10000000000]⟩] [extFn] == []
+#guard kindsCP [⟨.text, [movAbs "f"]⟩, ⟨.rodata, [Item.symAbs 4 "f" 4194305,
+    Item.symPcRel32 "f" (-4194305), Item.symAbs 8 "f" 0x10000000000]⟩] [extFn] ==
+  [.addendRange "f", .addendRange "f"]
+#guard kindsCC [⟨.text, [leaRip "e"]⟩, ⟨.rodata, [Item.symPcRel32 "e" 4194305]⟩] [ext] ==
+  [.addendRange "e"]
+#guard kindsCC [⟨.text, [leaRipPlus "e" 4194289]⟩] [ext] == [.addendRange "e"]
+#guard kindsCC [⟨.text, [leaRipPlus "e" 4194288]⟩, ⟨.data, [pc64 "e"]⟩,
+    ⟨.rodata, [Item.symAbs 8 "e" 0x10000000000, Item.symPcRel32 "e" 4194304]⟩] [ext] == []
+-- `X86Asm.print` and `encodeObject` write the imports `STT_FUNC` exactly under
+-- `Target.typedImports` (`nonPic` with `assumeCanonicalPlt`).
+#guard [({ codeModel := .nonPic, assumeCanonicalPlt := true } : Target), { codeModel := .nonPic },
+    { codeModel := .pie, assumeCanonicalPlt := true }, { codeModel := .nonPic, assumeCopyRelocs := true }].map
+    Target.typedImports == [true, false, false, false]
+#guard match X86Asm.check { codeModel := .nonPic, assumeCanonicalPlt := true } typedProbe with
+  | .ok c => ((X86Asm.print c).splitOn "\t.type f, @function").length == 2 &&
+      (X86Asm.objOptions c).typedImports
+  | .error _ => false

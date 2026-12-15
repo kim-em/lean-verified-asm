@@ -1,5 +1,5 @@
 {
-  "format": "lean-verified-asm", "version": 2, "target": "aarch64",
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
   "symbols": [
     {"name": "relax", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lrelax_end"}}}}
   ],

@@ -42,20 +42,29 @@ relaxation (`Layout.finalLayout`):
    branch to a label of this program (resolved or relocated) goes to a multiple of 4 in a
    section that holds an instruction. A `b`/`bl` to a local label of its own section name is in
    `[-2^27, 2^27 - 4]` (the linker inserts no veneer within a section), and so is the `b` a
-   relaxed conditional branch becomes (reported at the conditional);
+   relaxed conditional branch becomes, which also meets the `b`/`bl` rules of 7 (all reported at
+   the conditional);
 6. **relaxation**: where relaxation inserts code (a section name holding a relaxed branch that
    grows), no literal branch or `adr` displacement in that section name and no label plus a
-   nonzero addend into it, since relaxation would move the address they mean
-   (`relaxationErrors`);
+   nonzero addend into it, since relaxation would move the address they mean, and no symbol of a
+   literal size there whose extent ends inside an item (`relaxationErrors`; the others get the
+   size of the same extent after relaxation, `Layout.expand`);
 7. **references**, conservative until milestone 16: an `adrp` target or a `:lo12:` operand
    names a label defined in this program (no undefined or common symbol: no GOT yet) that is
    not preemptible under the code model (`Symbol.preemptible`: under `--pic`, a global or weak
    symbol of default visibility); so does an absolute or PC-relative data word, and under
    `--pie` and `--pic` an absolute data word has 8 bytes (a 4-byte one cannot be relocated at
-   load time); a `b`/`bl` does not go to a data symbol (`object`, `tlsObject`) or to a label of
-   a non-executable section;
+   load time) and is in a writable section (no text relocation); a scaled `:lo12:` access is at
+   a multiple of its size, at the final layout, in a section guaranteed that alignment
+   (`lo12AlignErrors`); from an allocated section no address reference names a label of a
+   non-allocated one (`loadIssue`); an `adrp` and a 4-byte data word have an addend in
+   `[-2^31, 2^31)` (`addendOk`); a difference of labels, and a word relative to itself to a label
+   of its own section name, which GNU `as` folds, name no weak or preemptible symbol and no
+   label of a mergeable section (`foldIssue`); a `b`/`bl` does not go to a data symbol (`object`, `tlsObject`), to a
+   label of a non-executable section, or from allocated code to a label of a non-allocated one,
+   and has no addend when it may go through the PLT (`bRuleErrors`);
 8. **section size**: every executable section is at most 127 MiB, so that every branch within it
-   reaches (PLAN.md, *Code models*).
+   reaches (PLAN.md, *Code models*), and every section is under `2 ^ 64` bytes (ELF64).
 
 A conditional branch to a local label of its own section name is relaxed when it does not reach
 (`[-2^20, 2^20 - 4]` for `b.cond`/`cbz`/`cbnz`, `[-2^15, 2^15 - 4]` for `tbz`/`tbnz`), so it is
@@ -103,6 +112,8 @@ inductive Error where
   | reference (pos : Pos) (what : String)
   /-- An executable section larger than 127 MiB. -/
   | sectionSize (name : String) (size : Nat)
+  /-- A section of `2 ^ 64` bytes or more, which ELF64 cannot represent. -/
+  | sectionOverflow (name : String) (size : Nat)
   /-- The relaxed program did not pass the checks (not expected: a bug of the library). -/
   | internal (what : String)
   deriving Repr
@@ -124,6 +135,8 @@ instance : ToString Error where
         address would move; use a label)"
     | .reference p w => s!"{p.describe}: {w}"
     | .sectionSize n s => s!"section {n}: {s} bytes of code, more than 127 MiB (133169152 bytes)"
+    | .sectionOverflow n s => s!"section {n}: {s} bytes, more than ELF64 can represent \
+        (2^64 - 1)"
     | .internal w => s!"internal error: {w}"
 
 namespace Interface
@@ -167,6 +180,13 @@ structure Names where
   syms : Std.HashMap Kraken.Label Symbol
   /-- Whether each section name holds an instruction (then `as` aligns it to at least 4). -/
   hasInstr : Std.HashMap String Bool
+  /-- Whether each section name is allocated (loaded at run time). -/
+  alloc : Std.HashMap String Bool
+  /-- Whether each section name is mergeable (`ld` may merge and move its entries). -/
+  merge : Std.HashMap String Bool
+  /-- The alignment each section name is guaranteed: its largest `.align`, and 4 if it holds an
+  instruction (the section's address is a multiple of it). -/
+  align : Std.HashMap String Nat
 
 def names (p : Program) : Names where
   secs := Layout.labelSections p
@@ -175,6 +195,14 @@ def names (p : Program) : Names where
   syms := p.symbols.foldl (init := {}) fun m s => if m.contains s.name then m else m.insert s.name s
   hasInstr := p.sections.foldl (init := {}) fun m s =>
     if s.items.any (· matches .kraken (.instr _)) then m.insert s.name.name true else m
+  alloc := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.flags.alloc
+  merge := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.flags.merge
+  align := p.sections.foldl (init := {}) fun m s =>
+    let a := s.items.foldl (init := m.getD s.name.name 1) fun a it => match it with
+      | .align k _ => max a (Layout.alignBytes k)
+      | .kraken (.instr _) => max a 4
+      | _ => a
+    m.insert s.name.name a
 
 /-- The target of a branch or `adr`, and what applies to it. -/
 inductive TargetClass where
@@ -217,10 +245,44 @@ def alignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (txt : String) (l : 
       [.misalignedTarget pos txt (toString (repr l) ++ AArch64.addendText a) ((o : Int) + a)]
     else []
 
+/-- Whether a branch to `l` may go through the PLT: `l` is not defined here, or is preemptible
+under the code model (then `ld` may route the call to a PLT stub, and applies the addend to
+the stub). -/
+def maybePlt (cm : CodeModel) (N : Names) (l : Kraken.Label) : Bool :=
+  !N.secs.contains l || (N.syms[l]?.map (·.preemptible cm)).getD false
+
+/-- The rules on what a `b`/`bl` (in section `sec`) goes to, `l + a`: not a data symbol, not a
+label of a non-executable section, from allocated code not a label of a non-allocated section
+(it is not loaded), and with no addend where the call may go through the PLT. -/
+def bRuleErrors (cm : CodeModel) (N : Names) (sec : Section) (pos : Pos) (txt : String)
+    (l : Kraken.Label) (a : Int) : List Error :=
+  let dataSym : Bool := match N.syms[l]? with
+    | some sym => sym.type == .object || sym.type == .tlsObject
+    | none => false
+  let dataSec : Bool := match N.secs[l]? with
+    | some ls => !(N.code.getD ls false)
+    | none => false
+  let unloaded : Bool := sec.name.flags.alloc && match N.secs[l]? with
+    | some ls => !(N.alloc.getD ls true)
+    | none => false
+  if dataSym then
+    [.reference pos s!"{txt}: a branch to the data symbol {repr l}"]
+  else if dataSec then
+    [.reference pos s!"{txt}: a branch to {repr l}, in the non-executable section \
+      {N.secs[l]?.getD ""}"]
+  else if unloaded then
+    [.reference pos s!"{txt}: a branch from allocated code to {repr l}, in the non-allocated \
+      section {N.secs[l]?.getD ""} (it is not loaded)"]
+  else if a != 0 && maybePlt cm N l then
+    [.reference pos s!"{txt}: a branch to {repr l}{AArch64.addendText a}, which may go through \
+      the PLT (undefined, or preemptible under --pic), with a nonzero addend (the linker \
+      would apply it to the PLT stub)"]
+  else []
+
 /-- The branch-target rules (see the module documentation); `R` says which candidates are
 relaxed. -/
-def branchErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos → Bool) :
-    List Error :=
+def branchErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout)
+    (R : ItemPos → Bool) : List Error :=
   (placed p L).flatMap fun (s, (si, ii), it, _) => match it with
   | .kraken (.instr i) =>
     let pos := Pos.item si ii
@@ -249,25 +311,16 @@ def branchErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos → 
             -- a `b`, 4 bytes after it (at it for `b.al`/`b.nv`), which must reach.
             else if R (si, ii) then
               let bAt : Int := if (Layout.relaxInstr i).length = 1 then 0 else 4
-              rangeErrors pos s!"{txt} (relaxed to `b`)" (d - bAt) (-2 ^ 27) (2 ^ 27 - 4)
+              let rtxt := s!"{txt} (relaxed to `b`)"
+              bRuleErrors cm N s pos rtxt l a ++ rangeErrors pos rtxt (d - bAt) (-2 ^ 27) (2 ^ 27 - 4)
             else []
           | none => []
     | some (.any t) =>
       match AArch64.labelAddend t with
       | none => []
       | some (l, a) =>
-        let dataSym : Bool := match N.syms[l]? with
-          | some sym => sym.type == .object || sym.type == .tlsObject
-          | none => false
-        let dataSec : Bool := match N.secs[l]? with
-          | some ls => !(N.code.getD ls false)
-          | none => false
-        if dataSym then
-          [.reference pos s!"{txt}: a branch to the data symbol {repr l}"]
-        else if dataSec then
-          [.reference pos s!"{txt}: a branch to {repr l}, in the non-executable section \
-            {N.secs[l]?.getD ""}"]
-        else
+        let es := bRuleErrors cm N s pos txt l a
+        if !es.isEmpty then es else
           alignErrors N L pos txt l a ++
           if N.secs[l]? == some sec && !N.ex.contains l then
             match distance L (si, ii) l a with
@@ -277,23 +330,29 @@ def branchErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos → 
     | none => []
   | _ => []
 
-/-- The section names where relaxation inserts code: those holding a relaxed candidate that
-grows (`b.al`/`b.nv` relaxed stay 4 bytes). -/
-def growingSections (p : Program) (R : ItemPos → Bool) : Std.HashSet String :=
-  p.sections.zipIdx.foldl (init := {}) fun m (s, si) =>
-    if s.items.zipIdx.any fun
-      | (.kraken (.instr i), ii) => R (si, ii) && (Layout.relaxInstr i).length > 1
-      | _ => false
-    then m.insert s.name.name else m
-
 /-- **Addresses relaxation would move**: where relaxation inserts
 code, a literal branch or `adr` displacement in that section name, and a label plus a nonzero
 addend into it (in a branch, `adr`, `adrp`, `:lo12:` or a data word), would no longer mean
 the address it meant in the program as given. They are refused, so relaxation never moves an
-address the program names: every label moves with its code. -/
-def relaxationErrors (p : Program) (N : Names) (R : ItemPos → Bool) : List Error :=
-  let G := growingSections p R
+address the program names: every label moves with its code. So is a symbol of a literal size
+(`.atLabel (.bytes n)`) at a label of such a section name whose extent does not end where an
+item ends (`Layout.newExtent`), since its size after relaxation would be unknown; one whose
+extent does end at an item is given the size of the same extent after relaxation
+(`Layout.expand`). -/
+def relaxationErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos → Bool) :
+    List Error :=
+  let G := Layout.growingSections p R
   if G.isEmpty then [] else
+  let ends := Layout.itemEnds p R L
+  let extents := p.symbols.zipIdx.filterMap fun (sym, k) => match sym.definition with
+    | some (.atLabel (.bytes n) _) =>
+      if (N.secs[sym.name]?.map G.contains).getD false &&
+          (Layout.newExtent p ends L sym.name n).isNone then
+        some (Error.relaxation (.symbol k) s!"the size {n} of symbol {repr sym.name} does not \
+          end where an item ends (write it as `untilLabel`)")
+      else none
+    | _ => none
+  extents ++
   let moved (l : Kraken.Label) (a : Int) : Bool :=
     a != 0 && match N.secs[l]? with | some ls => G.contains ls | none => false
   p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
@@ -322,10 +381,12 @@ def relaxationErrors (p : Program) (N : Names) (R : ItemPos → Bool) : List Err
       | _ => []
     | _ => []
 
-/-- The names an instruction refers to by `adrp` or `:lo12:`. -/
-def pageRefs (i : Instr) : List Kraken.Label :=
+/-- The names an instruction refers to by `adrp` (`true`) or `:lo12:` (`false`), with their
+addends. -/
+def pageRefs (i : Instr) : List (Bool × Kraken.Label × Int) :=
   (AArch64.instrConsts i).filterMap fun
-    | (.adrp, .pg_hi21 x) | (.adrp, x) | (.lo12Imm, .lo12 x) => (AArch64.labelAddend x).map (·.1)
+    | (.adrp, .pg_hi21 x) | (.adrp, x) => (AArch64.labelAddend x).map (true, ·)
+    | (.lo12Imm, .lo12 x) => (AArch64.labelAddend x).map (false, ·)
     | _ => none
 
 /-- Why a reference to `l` is refused: not a label of this program, or preemptible. -/
@@ -339,35 +400,114 @@ def refIssue (cm : CodeModel) (N : Names) (l : Kraken.Label) : Option String :=
           visibility; make it hidden or local)" else none
     | none => none
 
+/-- Why `l` may not be folded by the assembler (in a difference, or a word relative to itself):
+`refIssue`, or `l` is weak (another object's strong definition replaces it, but the folded
+value keeps this one; black-box `as` folds without a relocation), or in a mergeable section
+(`ld` may merge and move its entries after `as` folded the distance). -/
+def foldIssue (cm : CodeModel) (N : Names) (l : Kraken.Label) : Option String :=
+  match refIssue cm N l with
+  | some w => some w
+  | none =>
+    if (N.syms[l]?.map (·.binding == .weak)).getD false then
+      some s!"{repr l} is weak (a strong definition elsewhere would replace it, but GNU as \
+        folds the distance; use a local alias)"
+    else match N.secs[l]? with
+      | some ls => if N.merge.getD ls false then
+          some s!"{repr l} is in the mergeable section {ls} (ld may move it after GNU as \
+            folds the distance)" else none
+      | none => none
+
+/-- Why a reference from section `s` to `l` would not be loaded: `s` is allocated and `l`'s
+section is not. -/
+def loadIssue (N : Names) (s : Section) (l : Kraken.Label) : Option String :=
+  if !s.name.flags.alloc then none else match N.secs[l]? with
+    | some ls => if N.alloc.getD ls true then none else
+        some s!"{repr l} is in the non-allocated section {ls}, which is not loaded"
+    | none => none
+
+/-- The largest addend of an `adrp` or 4-byte data word, in absolute value, below `2 ^ 31`: with
+the 127 MiB section limit and the small code model, the page displacement then fits
+`ADR_PREL_PG_HI21`'s `[-2^32, 2^32)`, and the value `ABS32`/`PREL32` (conservative until
+milestone 16). -/
+def addendOk (a : Int) : Bool := decide (-2 ^ 31 ≤ a ∧ a < 2 ^ 31)
+
+/-- A scaled `:lo12:` access (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or `prfm`
+of `2`, `4` or `8` bytes) to `l + a`, `l` a label of this program, at a multiple of its size:
+the section is guaranteed that alignment and `l + a` is at a multiple of it at the layout `L`
+(the linker refuses the relocation otherwise). -/
+def lo12AlignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (i : Instr) : List Error :=
+  match Encode.encode i with
+  | .error _ => []
+  | .ok frag => frag.fixups.filterMap fun f =>
+    let scale : Nat := match f.kind with
+      | .ldst16AbsLo12Nc => 2 | .ldst32AbsLo12Nc => 4 | .ldst64AbsLo12Nc => 8 | _ => 1
+    if scale == 1 then none else
+    match (L.labels[f.symbol]? : Option (String × Nat)) with
+    | none => none
+    | some (ls, o) =>
+      let al := N.align.getD ls 1
+      let off := (o : Int) + f.addend
+      if al % scale == 0 && off % scale == 0 then none else
+      some (.reference pos s!"{Kraken.AArch64.Print.instr i}: a {scale}-byte :lo12: access to \
+        {repr f.symbol}{AArch64.addendText f.addend}, at offset {off} of section {ls} (aligned to \
+        {al}), not a multiple of {scale}")
+
 /-- The milestone-15 reference rule (see the module documentation). -/
-def referenceErrors (cm : CodeModel) (p : Program) (N : Names) : List Error :=
+def referenceErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout) :
+    List Error :=
   p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
     let pos := Pos.item si ii
     match it with
     | .kraken (.instr i) =>
-      (pageRefs i).filterMap fun l => (refIssue cm N l).map fun w =>
-        .reference pos s!"{Kraken.AArch64.Print.instr i}: {w}"
+      let txt := Kraken.AArch64.Print.instr i
+      let refs := (pageRefs i).flatMap fun (isAdrp, l, a) =>
+        (((refIssue cm N l).orElse fun _ => loadIssue N s l).map fun w =>
+          Error.reference pos s!"{txt}: {w}").toList ++
+        (if isAdrp && !addendOk a then
+          [.reference pos s!"{txt}: the addend {a} is not in [-2^31, 2^31)"] else [])
+      if !refs.isEmpty then refs else lo12AlignErrors N L pos i
     | .kraken (.word n e) =>
       match AArch64.wordShape n e with
-      | some (.abs l _) =>
-        ((refIssue cm N l).map fun w => Error.reference pos s!"a data word to {w}").toList ++
+      | some (.abs l a) =>
+        (((refIssue cm N l).orElse fun _ => loadIssue N s l).map fun w =>
+          Error.reference pos s!"a data word to {w}").toList ++
+        (if n == 4 && !addendOk a then
+          [.reference pos s!"a 4-byte data word to {repr l} with the addend {a}, not in \
+            [-2^31, 2^31)"] else []) ++
         (if n == 4 && cm != .nonPic then
           [.reference pos s!"a 4-byte absolute data word to {repr l} under --pie or --pic \
-            (it cannot be relocated at load time; use 8 bytes)"] else [])
-      | some (.pcRel l _) =>
-        ((refIssue cm N l).map fun w => Error.reference pos s!"a data word to {w}").toList
+            (it cannot be relocated at load time; use 8 bytes)"] else []) ++
+        (if cm != .nonPic && !s.name.flags.write then
+          [.reference pos s!"an absolute data word to {repr l} in the read-only section \
+            {s.name.name} under --pie or --pic (its dynamic relocation would be a text \
+            relocation; put it in a writable section)"] else [])
+      | some (.pcRel l a) =>
+        let fold := if N.secs[l]? == some s.name.name then foldIssue cm N l else refIssue cm N l
+        ((fold.orElse fun _ => loadIssue N s l).map fun w =>
+          Error.reference pos s!"a data word to {w}").toList ++
+        (if n == 4 && !addendOk a then
+          [.reference pos s!"a 4-byte data word to {repr l} with the addend {a}, not in \
+            [-2^31, 2^31)"] else [])
+      | some (.diff a b) =>
+        ([a, b].filterMap (foldIssue cm N)).take 1 |>.map fun w =>
+          Error.reference pos s!"a difference of labels: {w}"
       | _ => []
     | _ => []
 
 /-- The largest executable section, 127 MiB. -/
 def maxCodeSection : Nat := 127 * 2 ^ 20
 
-/-- Executable sections larger than `maxCodeSection`, in order of first appearance. -/
+/-- Executable sections larger than `maxCodeSection`, and sections (local commons in `.bss`
+included) of `2 ^ 64` bytes or more, in order of first appearance. Every offset in a section is
+at most its size, so then every offset is representable too. -/
 def sizeErrors (p : Program) (L : Layout.Layout) : List Error :=
-  let names := (p.sections.filter (·.name.isCode)).map (·.name.name) |>.eraseDups
-  names.filterMap fun n =>
+  let names := p.sections.map (·.name.name) ++ (if L.sizes.contains ".bss" then [".bss"] else [])
+  names.eraseDups.filterMap fun n =>
     let size := L.sizes.getD n 0
-    if size ≤ maxCodeSection then none else some (.sectionSize n size)
+    if size ≥ 2 ^ 64 then some (.sectionOverflow n size)
+    else if size ≤ maxCodeSection || !(p.sections.any fun s => s.name.name == n && s.name.isCode)
+    then none
+    else some (.sectionSize n size)
 
 end Interface
 
@@ -382,9 +522,9 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let nm := (AArch64.nameErrors p).map .program
   let lay := layoutErrors p L
   let R := Layout.relaxedAt F
-  let br := branchErrors p N L R
-  let rel := relaxationErrors p N R
-  let refs := referenceErrors t.codeModel p N
+  let br := branchErrors t.codeModel p N L R
+  let rel := relaxationErrors p N L R
+  let refs := referenceErrors t.codeModel p N L
   let size := sizeErrors p L
   (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ refs ++ size).toArray
 
@@ -456,11 +596,12 @@ theorem parts : c.program.check = [] ∧
     Interface.instrErrors c.target.features c.program = [] ∧
     AArch64.nameErrors c.program = [] ∧
     Interface.layoutErrors c.program (Layout.finalLayout c.program) = [] ∧
-    Interface.branchErrors c.program (Interface.names c.program)
+    Interface.branchErrors c.target.codeModel c.program (Interface.names c.program)
       (Layout.finalLayout c.program) (Layout.relaxedAt (Layout.relaxFlags c.program)) = [] ∧
     Interface.relaxationErrors c.program (Interface.names c.program)
-      (Layout.relaxedAt (Layout.relaxFlags c.program)) = [] ∧
-    Interface.referenceErrors c.target.codeModel c.program (Interface.names c.program) = [] ∧
+      (Layout.finalLayout c.program) (Layout.relaxedAt (Layout.relaxFlags c.program)) = [] ∧
+    Interface.referenceErrors c.target.codeModel c.program (Interface.names c.program)
+      (Layout.finalLayout c.program) = [] ∧
     Interface.sizeErrors c.program (Layout.finalLayout c.program) = [] := by
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,

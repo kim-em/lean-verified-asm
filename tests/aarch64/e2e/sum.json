@@ -1,5 +1,5 @@
 {
-  "format": "lean-verified-asm", "version": 2, "target": "aarch64",
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
   "symbols": [
     {"name": "sum", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lsum_end"}}}},
     {"name": "counter", "binding": "global", "type": "object", "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},

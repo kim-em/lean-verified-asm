@@ -30,10 +30,10 @@
    bytes. A case whose `run` lists
    `requires` (CPU features, e.g. `["fma"]`) skips only the execution, with a "skipped
    execution" line, when the host lacks them (`host_supports`); everything else still runs.
-   Also runs the version-1 converter's self-test (`scripts/json-v1-to-v2.py --self-test`), and
-   checks that the schema's AArch64 branch is what `scripts/gen-a64-schema.py` generates
+   Also checks that the schema's AArch64 branch is what `scripts/gen-a64-schema.py` generates
    (`--check`). A case for `--target=aarch64` that succeeds (`a64_output`) is checked here
-   only for determinism, for `a64source` (the text the source starts with) and for
+   only for determinism, for `a64source` (the text the source starts with) and
+   `a64contains` (texts it contains, e.g. a declaration after its first use), and for
    `--decls-at-use`'s exit code: x86-64 `as` cannot assemble it, and the AArch64 backend writes
    no object yet. `tests/aarch64/cli.sh` (CI step "AArch64: CLI output assembles") assembles
    those outputs with AArch64 `as`, and links and runs the cases with `a64run`.
@@ -57,7 +57,7 @@
 
 Two reduced modes, for a machine that is not x86-64 (the AArch64 CI job; PLAN.md, milestone 13):
 - `--no-native`: the schema and the decoder only. Steps 1, 3 (schema), 4, 5 and 6 (with the
-  schema generator's `--check` and the converter's self-test), and in 2 and 3 the
+  schema generator's `--check`), and in 2 and 3 the
   CLI's exit codes, stderr, refusal to write on failure, and the determinism of its source and of
   its direct object (and `--decls-at-use`'s exit code); nothing that runs `as`, `objdump`,
   `readelf`, `objcopy` or `gcc`, or executes a program.
@@ -409,7 +409,10 @@ def a64_output(name, path, out, flags, case={}):
     if r2.returncode != 0 or text != open(out2, "rb").read():
         return fail(f"{name}: a second run gave different output")
     if "a64source" in case and not text.decode().startswith(case["a64source"]):
-        fail(f"{name}: the source does not start with {case['a64source']!r}: {text[:80]!r}")
+        fail(f"{name}: the source does not start with {case['a64source']!r}: {text[:120]!r}")
+    for c in case.get("a64contains", []):
+        if c not in text.decode():
+            fail(f"{name}: the source lacks {c!r}")
     if "--decls-at-use" not in flags:
         r3 = run(cli([path, "-o", out[:-2] + ".du.s", "--decls-at-use"] + flags))
         if r3.returncode != 0:
@@ -571,7 +574,7 @@ def deep_nesting(v):
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
 
     def prog(target, instr):
-        return {"format": "lean-verified-asm", "version": 2, "target": target,
+        return {"format": "lean-verified-asm", "version": 1, "target": target,
                 "sections": [{"name": ".text", "items": [{"instr": instr}]}]}
 
     def chain(n, f):
@@ -629,10 +632,6 @@ def main():
     c = run([sys.executable, os.path.join(ROOT, "scripts", "gen-a64-schema.py"), "--check"])
     if c.returncode != 0:
         fail(f"gen-a64-schema --check: {c.stdout.strip()} {c.stderr.strip()}")
-    # The version-1 converter (scripts/json-v1-to-v2.py) on its own generated cases.
-    c = run([sys.executable, os.path.join(ROOT, "scripts", "json-v1-to-v2.py"), "--self-test"])
-    if c.returncode != 0:
-        fail(f"json-v1-to-v2 self-test: {c.stdout.strip()} {c.stderr.strip()}")
     v = validator()
     with open(os.path.join(HERE, "cases.json")) as f:
         cases = json.load(f)

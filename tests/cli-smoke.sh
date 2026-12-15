@@ -50,10 +50,10 @@ expect 0 "$good" -o "$tmp/out.s" --target=x86_64 --target=x86_64
 expect 3 tests/json/invalid/target_aarch64.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/target_unknown.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/missing_target.json -o "$tmp/out.s" $x
-expect 3 tests/json/invalid/version1.json -o "$tmp/out.s" $x
+expect 3 tests/json/invalid/version2.json -o "$tmp/out.s" $x
 # AArch64 (`--target=aarch64`): source output, with the code models, `--decls-at-use` and the
 # `pauth` feature (which `.arch_extension pauth` starts); `--emit=obj`, `--peephole`,
-# `--stack-protector` and `--assume-copy-relocs` are not yet supported (exit 2, nothing written,
+# `--stack-protector`, `--assume-copy-relocs` and `--assume-canonical-plt` are not yet supported (exit 2, nothing written,
 # even for a program that does not decode); a rejected program is exit 4.
 a=--target=aarch64
 a64=tests/json/aarch64/valid/hello.json
@@ -70,9 +70,10 @@ expect 0 tests/json/aarch64/valid/pauth.json -o "$tmp/out.s" --features=pauth $a
 expect 1 "$a64" -o "$tmp/out.s" --features=popcnt $a
 expect 3 "$a64" -o "$tmp/out.s" $x
 expect 3 tests/json/aarch64/invalid/unknown_op.json -o "$tmp/out.s" $a
-for o in --emit=obj --peephole --stack-protector --assume-copy-relocs; do
+for o in --emit=obj --peephole --stack-protector --assume-copy-relocs --assume-canonical-plt; do
   rm -f "$tmp/out.s"
   expect 2 "$a64" -o "$tmp/out.s" $o $a
+  expect 2 "$a64" -o "$tmp/out.s" $o --emit=asm $a
   expect 2 tests/json/aarch64/invalid/unknown_op.json -o "$tmp/out.s" $o $a
   [ -e "$tmp/out.s" ] && { echo "FAIL: output written for $o --target=aarch64"; fail=1; }
 done
@@ -113,6 +114,12 @@ fi
 expect 4 "$good" -o "$tmp/out.s" --stack-protector $x
 expect 0 tests/json/valid/protected.json -o "$tmp/out.s" --stack-protector $x
 expect 0 "$good" -o "$tmp/out.s" --emit=asm $x
+# The last --emit= wins on x86-64: --emit=obj --emit=asm writes source.
+expect 0 "$good" -o "$tmp/override.s" --emit=obj --emit=asm $x
+if [ ! -f "$tmp/override.s" ] || head -c 4 "$tmp/override.s" | grep -q 'ELF' ||
+   ! grep -q '^main:$' "$tmp/override.s"; then
+  echo "FAIL: --emit=obj --emit=asm did not write the source of $good"; fail=1
+fi
 expect 4 tests/json/invalid/undefined_label.json -o "$tmp/out.s" $x
 expect 5 "$good" -o "$tmp/no/such/dir/out.s" $x
 # Assembly source never needs the working directory (only an object's `DW_AT_comp_dir` does):
@@ -151,7 +158,7 @@ items = ([{"label": "f"}, {"cfi": {"op": "startproc"}}] +
          [{"instr": {"op": "pop", "size": 64, "dst": "rbx"}},
           {"cfi": {"op": "adjustCfaOffset", "offset": -8}},
           {"instr": {"op": "ret", "size": 64}}, {"cfi": {"op": "endproc"}}])
-json.dump({"format": "lean-verified-asm", "version": 2, "target": "x86_64",
+json.dump({"format": "lean-verified-asm", "version": 1, "target": "x86_64",
   "symbols": [{"name": "f", "type": "function", "definition": {"atLabel": {"size": {"bytes": 1}}}},
               {"name": "x", "type": "tls_object"}, {"name": "__tls_get_addr", "type": "function"}],
   "sections": [{"name": ".text", "items": items}]}, open(sys.argv[1], "w"))

@@ -203,7 +203,7 @@ def generate(s):
     A['a64Section'] = sec
     d.update(A)
     # Top level: the target selects the sections' items.
-    s["title"] = "lean-verified-asm program, format lean-verified-asm version 2, targets x86_64 and aarch64"
+    s["title"] = "lean-verified-asm program, format lean-verified-asm version 1, targets x86_64 and aarch64"
     s["description"] = ("An assembly program for lean-verified-asm (see docs/ASM.md, \"JSON\"): \"target\" selects the instruction schema, "
         "x86-64's (instr; docs/ASM-x86_64.md) for \"x86_64\" and AArch64's (a64Instr; docs/ASM-aarch64.md) for \"aarch64\". "
         "The schema checks the shape; symbol resolution, register widths and operand legality are checked by the Lean decoder and checker.")
