@@ -120,8 +120,10 @@ A5. **No alignment in the layout model.** There is no `.balign`/`.p2align` direc
 
 Forms of Kraken's AArch64 AST that its printer (`Kraken.AArch64.Print`, at the pin `e250fa0bb`)
 writes as text GNU `as` rejects or reads differently. None needs a fork change for milestone
-15: `AArch64.instrIssues` refuses each form (`docs/ASM-aarch64.md`, "Forms the printer cannot
-render faithfully"). Each is a candidate topic branch, not started.
+15: the checker refuses each form, `AArch64.instrIssues` all but P2 (`docs/ASM-aarch64.md`,
+"Forms the printer cannot render faithfully"), and the encoder P2 (`AArch64Asm.Encode.single`,
+through `checkInstr`), since the form has no encoding. Each is a candidate topic branch, not
+started.
 
 P1. **Modifiers outside their operators.** `ConstExpr.sym m l` alone prints as `l@got` (and so
     on), and `hi12 e` other than `:tprel_hi12:` prints as `:hi12:`; `as` rejects both

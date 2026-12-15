@@ -386,21 +386,28 @@
   changed, and the golden corpus is byte-identical to `main`'s.
 
 - **Milestone 15: AArch64 integer instructions, encoding and interface** (PLAN.md, milestone
-  15): done. `--target=aarch64` checks a JSON or Lean program of Kraken's AArch64 integer
-  instructions and writes GNU `as` source that assembles with `as --fatal-warnings` and links
-  and runs with C, non-PIC and PIE. The pieces: the `Arch` instance and the printer's form rules
-  (15.2), the encoder (15.3) and decoder with its normal form (15.4), the encoding oracle
-  against GNU `as`, `ld` and `objdump` (15.5), layout, branch relaxation and the program
-  checker with its conservative reference rule (15.6), the JSON codec with its round-trip
-  theorem and schema branch (15.7), the CLI backend (15.8) and the end-to-end tests (15.9).
-  Proved: the relaxation's reachability (`Layout.relaxFlags_fixpoint`,
-  `CheckedProgram.condBranches_reach`), the instruction checker's characterisation
-  (`checkInstr_ok_iff` and its siblings), the bitmask round trip and the JSON round trip;
-  tested, not proved: the encoder's inverse (milestone 19) and that relaxation keeps a
-  program's meaning. Not done: the plan's stretch goal (random straight-line programs under
-  Kraken and QEMU). The guide is `docs/ASM-aarch64.md`; the AArch64 checker's diagnostics are
-  plain messages since the documentation pass (15.10), with no second `unsupported` line for an
-  item the form check already refuses. The steps:
+  15): done. The library checks a Lean program of Kraken's AArch64 integer instructions
+  (`AArch64Asm.check`, `AArch64Asm.emit`), and the CLI, with `--target=aarch64`, one in the
+  JSON format, and writes GNU `as` source that assembles with `as --fatal-warnings`. The
+  end-to-end fixtures (`tests/aarch64/e2e/`) also link with C, non-PIC and PIE, and run with
+  the results C expects; a checked program can still fail to link where only the final layout
+  fixes a distance (`docs/ASM-aarch64.md`, "References and code models"). The pieces: the
+  `Arch` instance and the printer's form rules (15.2), the encoder (15.3) and decoder with its
+  normal form (15.4), the encoding oracle against GNU `as`, `ld` and `objdump` (15.5), layout,
+  branch relaxation and the program checker with its conservative reference rule (15.6), the
+  JSON codec with its round-trip theorem and schema branch (15.7), the CLI backend (15.8) and
+  the end-to-end tests (15.9). Proved: the relaxation's reachability
+  (`Layout.relaxFlags_fixpoint`, `CheckedProgram.condBranches_reach`), the instruction
+  checker's characterisation (`checkInstr_ok_iff` and its siblings), the bitmask round trip
+  and the JSON round trip. Tested, not proved: the encoder's inverse (milestone 19). Neither
+  proved nor tested directly: that relaxation keeps a program's meaning; the tests check that
+  `as` places the relaxed programs' sections, labels and branch destinations where our layout
+  does (`tests/aarch64/layout.sh`), and that the relaxed fixture `relax.json` returns C's
+  results for the inputs `tests/aarch64/e2e/e2e.c` tries. Not done: the plan's stretch goal
+  (random straight-line programs under Kraken and QEMU). The guide is `docs/ASM-aarch64.md`;
+  the AArch64 checker's diagnostics are plain messages since the documentation pass (15.10),
+  with no second line from the encoder where a form issue at the item gives the same reason.
+  The steps:
   - **15.1: core preparation** (branch `m15-core`). Three additions to `VerifiedAsm`, with
     x86-64 unchanged in meaning: against `main` (`110bf0d`), with the same golden stage, the
     statement dump is identical apart from the additions, the audit reports 0 problems, and

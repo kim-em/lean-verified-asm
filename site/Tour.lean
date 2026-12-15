@@ -48,8 +48,8 @@ does three things with it.
   final link decides, such as where an undefined symbol is defined, is
   left to the caller.
 - It *prints* GNU assembler source for a checked program. On x86-64 it can
-  also write the ELF object file directly. Either way, `gcc` and `ld` link
-  the result with ordinary C. Passing the checker does not guarantee that
+  also write the ELF object file directly. Either way, the result is for
+  `gcc` and `ld` to link with ordinary C. Passing the checker does not guarantee that
   the direct writer can write the object. `as` encodes a few accepted
   instructions differently from the encoder, with the same meaning: it
   writes `xchgq %rax, %rax` as a one-byte `nop`, for example. The direct
@@ -77,8 +77,10 @@ AAPCS64, both on Linux and ELF. They share one program type, one checker
 framework and one JSON format. x86-64 is far ahead. AArch64 has the
 integer instructions: the encoder, decoder, encoding oracle, layout with
 branch relaxation, the program checker and printer, the JSON codec and the
-command-line backend, tested end to end by linking generated programs with
-C and running them. Its references to other objects' data through the GOT
+command-line backend, tested end to end by linking hand-built fixture
+programs with C and running them. The compiler core emits x86-64 only for
+now; AArch64 is a target of this library, not yet of the compiler. Its
+references to other objects' data through the GOT
 are milestone 16, the direct ELF writer for AArch64 is milestone 22, and
 the building blocks and their proofs come in the milestones between.
 

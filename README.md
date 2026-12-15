@@ -2,14 +2,17 @@
 
 [![CI](https://github.com/kim-em/lean-verified-asm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-verified-asm/actions/workflows/ci.yml)
 
-The last stage of a verified C compiler, for x86-64 and AArch64 Linux (ELF), in Lean 4.
+The last stage of a verified C compiler, in Lean 4: an assembly library for x86-64 and AArch64
+Linux (ELF).
 
 A C compiler ends by handing assembly to the GNU tools: `as` makes an object file, and `ld`
 (usually run by `gcc`) links it with C code built by other compilers. Proofs of compiler
 correctness usually stop at the assembly text, and trust whatever `as` and `ld` then do with it.
 This library sits in that gap, between the compiler core
 ([lean-verified-c-compiler](https://github.com/kim-em/lean-verified-c-compiler)) and GNU
-`as`/`ld`/`gcc`. The compiler does not write assembly text: it builds a program value of
+`as`/`ld`/`gcc`. That compiler emits x86-64 only for now; AArch64 is a target of this library,
+tested with hand-built programs linked to C, not yet of the compiler. The compiler does not
+write assembly text: it builds a program value of
 sections, labels, instructions, data and symbols, in Lean or as JSON for the command-line tool.
 The library then:
 
@@ -39,7 +42,8 @@ verified building block, and the trust base: <https://kim-em.github.io/lean-veri
 **Targets.** Both are first-class and share one program type, one checker framework and one
 JSON format. x86-64 (System V ABI) has the whole pipeline. AArch64 (AAPCS64) has, since
 milestone 15, the integer instructions: the encoder, decoder, checker with branch relaxation,
-printer, JSON and CLI, tested end to end. Until milestone 16 adds the GOT, its data references
+printer, JSON and CLI, tested end to end on hand-built fixture programs linked with C. Until
+milestone 16 adds the GOT, its data references
 go only to the program's own definitions; a `b`/`bl` may name a symbol defined elsewhere, which
 the linker resolves (directly, through a veneer or through a PLT entry). The building
 blocks and direct object output are later milestones (`STATUS.md`).

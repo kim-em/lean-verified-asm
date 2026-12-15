@@ -31,8 +31,8 @@ relaxation (`Layout.finalLayout`):
 
 1. the structural checker `Program.check`;
 2. the instruction checker `checkInstr` on every instruction (encodable, its features enabled),
-   without an `unsupported` error at an instruction that 1 refuses for its form
-   (`instrErrorsBeside`);
+   without an error at an instruction that 1 refuses for its form when the form issues give
+   its reason (`instrErrorsBeside`, `covered`);
 3. mapping-symbol names (`AArch64.nameErrors`: no label or symbol `$x`, `$d`, `$x.…`, …);
 4. **layout**: every instruction at a word (4-byte) offset in its section (GNU `as` pads before
    an instruction otherwise, with bytes the program does not have), and every CFI directive
@@ -130,8 +130,8 @@ def describeKind : ErrorKind → String
       literal displacement (Kraken reads any other integer expression as an absolute address)"
   | .form .operandShape => "an operand expression outside the shapes the printer renders \
       faithfully (a plain integer here)"
-  | .form .wordShape => "a data word outside the supported shapes (an integer expression, \
-      sym + k, sym + k - . or a - b; no relocation operators)"
+  | .form .wordShape => "a data word outside the supported shapes (an integer expression \
+      or a - b, of any width; sym + k or sym + k - ., of 4 or 8 bytes; no relocation operators)"
   | k => k.describe
 
 instance : ToString Error where
@@ -178,23 +178,44 @@ def formItems (structural : List CheckError) : Std.HashSet (Nat × Nat) :=
     | .item si ii, .form _ => acc.insert (si, ii)
     | _, _ => acc
 
-/-- The instruction checker's errors beside the structural checker's (`structural`): an
-`unsupported` error at an instruction the structural checker already refuses for its form is
-left out, since the form issue says the same, more precisely. The form issues' items are
-collected once (`formItems`), so this is linear in the number of errors. -/
+/-- Whether the structural checker's form issues for `i` already give the reason of the
+instruction checker's error `e`. The encoder stops at its first error, so only errors whose
+reason the form check states are covered: refusing a literal load or `.tlsdesccall` as a whole
+(`unsupported`, beside the `specialIssues` that refuse the instruction), an operand constant
+the encoder takes in no field (`unsupportedExpr`, beside a `constIssues` of the instruction's
+one constant, which reports the constant's place as well as its relocation modifier), and the
+missing addressing mode of a pair with a register offset or an indexed `prfm`
+(`invalidOperands`, the encoder's first check of either, beside the `specialIssues`). -/
+def covered (i : Instr) : InstrCheckError → Bool
+  | .unsupported (.unsupported _) | .unencodable (.invalidOperands _) =>
+    !(AArch64.specialIssues i).isEmpty
+  | .unsupported (.unsupportedExpr _) =>
+    (AArch64.instrConsts i).any fun c => !(AArch64.constIssues c).isEmpty
+  | _ => false
+
+/-- The instruction checker's errors beside the structural checker's (`structural`): an error
+at an instruction the structural checker refuses for its form is left out when the form issues
+give its reason (`covered`), since they say the same, more precisely. The form issues' items
+are collected once (`formItems`), so this is linear in the number of errors. -/
 def instrErrorsBeside (structural : List CheckError) (fs : FeatureSet) (p : Program) :
     List Error :=
   let F := formItems structural
-  (instrErrors fs p).filter fun
-    | .instr (.item si ii) (.unsupported _) => !F.contains (si, ii)
-    | _ => true
+  (instrs p).filterMap fun (pos, i) =>
+    match checkInstr fs i with
+    | .ok _ => none
+    | .error e =>
+      match pos with
+      | .item si ii => if F.contains (si, ii) && covered i e then none else some (.instr pos e)
+      | _ => some (.instr pos e)
 
 theorem instrErrorsBeside_nil (fs : FeatureSet) (p : Program) :
     instrErrorsBeside [] fs p = instrErrors fs p := by
-  unfold instrErrorsBeside formItems
-  apply List.filter_eq_self.2
-  intro e _
-  split <;> simp
+  unfold instrErrorsBeside instrErrors formItems
+  simp only [List.foldl_nil, Std.HashSet.contains_empty, Bool.false_and, Bool.false_eq_true,
+    ite_false]
+  congr 1
+  funext x
+  split <;> (try split) <;> (try split) <;> rfl
 
 /-- Every item with its section entry, position and offset at the layout `L`. -/
 def placed (p : Program) (L : Layout.Layout) : List (Section × ItemPos × Item × Nat) :=

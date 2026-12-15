@@ -9,8 +9,10 @@ first. The x86-64 part is [`ASM-x86_64.md`](ASM-x86_64.md).
 **Status: milestone 15 complete.** A backend can build an AArch64 program of integer
 instructions (in Lean, or as JSON for the CLI), have it checked and its out-of-range
 conditional branches relaxed, and get GNU `as` source for it. The output assembles with
-`as --fatal-warnings`, and links and runs with C built by GCC, non-PIC and PIE (see "Testing on
-AArch64"). What AArch64 does not have yet: a GOT, a PLT-aware reference rule and copy
+`as --fatal-warnings`. The end-to-end fixtures (`tests/aarch64/e2e/`) also link with C built by
+GCC, non-PIC and PIE, and run with the results C expects (see "Testing on AArch64"). Linking is
+not guaranteed for every checked program: the linker can still refuse a reference whose
+distance only the final layout fixes (see "References and code models"). What AArch64 does not have yet: a GOT, a PLT-aware reference rule and copy
 relocations (milestone 16), frames, CFI and calls as building blocks (17), floating point (18),
 the other building blocks and the encoder's inverse theorem (19), atomics and TLS (20),
 BTI, PAC-ret and the stack protector (21), and the direct object writer and the peephole pass
@@ -123,8 +125,11 @@ with each symbol's declarations at its first use under `--decls-at-use`.
   too (`not yet supported: inline-asm for --target=aarch64`; no milestone yet).
 * **Exit codes** are the driver's: 3 for a program the decoder refuses (or one for another
   target: an x86-64 program with `--target=aarch64`, or an AArch64 one with `--target=x86_64`),
-  4 for one `check` rejects (every error, one per line with its position as a JSON path, then
-  the count), 0 with the source written.
+  4 for one `check` rejects (every error, then the count), 0 with the source written. An error
+  starts with its position: a JSON path (`sections[0].items[3]`) for an item, or the section's
+  name for a section's size. Labels in the encoder's messages are written with control
+  characters escaped, but the reference rule's messages quote the instruction as Kraken prints
+  it, so a label holding a newline makes that error span two lines.
 
 ## The phase-safe API on AArch64
 
@@ -218,6 +223,12 @@ A writeback to the base register of a transferred register and a pair load into 
 twice are CONSTRAINED UNPREDICTABLE; GNU `as` only warns about them, and the encoder refuses
 them.
 
+A register offset always has its amount, `k`: Kraken prints it, `lsl #0` included
+(`ldrb w0, [x1, x2, lsl #0]`), and in JSON it defaults to 0. For a byte access the encoder gives
+`S = 1` for that text, as `as` does. GNU `as` encodes the spelling without an amount
+(`ldrb w0, [x1, x2]`) with `S = 0`, a second encoding of the same access, which the printer
+never writes (see "The decoder").
+
 ### Aliases
 
 The Arm ARM's aliases are written as their base instructions, as in Kraken's AST (and so in the
@@ -260,8 +271,9 @@ The operands that may name a label:
   (`b #8`), which Kraken and `as` both read as relative to the instruction. No other expression
   is accepted: Kraken reads any other integer expression as an absolute address, and `as` as a
   relative one.
-* **`adrp` targets** are `l`, `l ± k`, or `:pg_hi21:` of one (Kraken prints both as
-  `:pg_hi21:`). An integer `adrp` target is refused: `as` rejects it.
+* **`adrp` targets** are `l`, `l ± k`, or `:pg_hi21:` of one. Kraken prints each as written
+  (`adrp x0, .Lmsg`, `adrp x0, :pg_hi21:.Lmsg`), and `as` assembles both to the same page
+  relocation. An integer `adrp` target is refused: `as` rejects it.
 * **`:lo12:l`** and `:lo12:(l ± k)` appear only as the immediate of `add #imm` (without
   `lsl #12`) and as the unsigned offset, without writeback, of a single load or store (`ldr`,
   `str`, their byte, halfword and signed forms, `ldrsw`) or of `prfm`. Not in pairs, `ldur`/`stur`
@@ -295,8 +307,11 @@ extension.
 
 The checker refuses what `as` would assemble as something other than the program's value says,
 what it would reject, and what milestone 15 does not cover. Each refusal is a diagnostic at the
-item, and each one that `as` accepts is checked against `as` by the encoding oracle (see
-"Testing on AArch64").
+item. The encoding oracle checks the refusals of the instruction checker (`checkInstr`) against
+`as`, on its generated samples: `as` must reject each refused sample, or accept it as one of the
+documented refusals below (see "Testing on AArch64"). The program checker's own refusals
+(`instrIssues`, such as a compound immediate `1 + 2` the encoder would fold and `as` accepts)
+are not in that comparison; `tests/A64ProgramTests.lean` checks the reason each gives.
 
 ### Forms GNU `as` silently rewrites
 
@@ -313,7 +328,6 @@ warning. The checker refuses each, naming the form to write instead.
 | `:lo12:` with `lsl #12` (`add x0, x1, :lo12:ext, lsl #12`) | keeps the shift and puts `ADD_ABS_LO12_NC`'s low 12 bits in the shifted field (with `ext` at `0xab4`, it links as `add x0, x1, #0xab4, lsl #12`) | `:lo12:` without the shift |
 | A 32-bit logical immediate below `-2^31` | its low 32 bits (as Kraken's semantics does) | the value in `[-2^31, 2^32)` |
 | An integer expression as a branch target (`b (4 + 4)`) | a branch relative to the instruction, which Kraken reads as absolute | a literal displacement or a label |
-| A byte access's register offset written without the amount | `S = 0`; Kraken prints the amount, `lsl #0`, which `as` encodes with `S = 1` | nothing: the encoder gives `S = 1`, as `as` does for the printed text |
 
 `movz`/`movk`/`movn` of a negative immediate is refused too; GNU `as` 2.45.1 and 2.46 reject it.
 
@@ -333,15 +347,26 @@ Valid JSON and Lean values, refused by the checker until the milestone that supp
 
 ### Forms the printer cannot render faithfully
 
-`AArch64Asm.AArch64.instrIssues` is the printer's side of the rules: it refuses every
-instruction whose printed text `as` would read as another instruction or reject, whatever its
+`AArch64Asm.AArch64.instrIssues` is the printer's side of the rules: it refuses the
+instructions whose printed text `as` would read as another instruction or reject, whatever its
 values. That is the operand shapes of "Symbolic operands" and the forms of "Forms outside
 milestone 15", plus the addressing modes an instruction does not have (a register offset in a
 pair, a pre- or post-indexed `prfm`), and a label as an immediate (Kraken prints it `#l`, which
-`as` reads as an immediate). Each is a message of its own (`FormIssue.arch`), and an
-instruction refused here gets no second `unsupported` message from the encoder. Other encoder
-messages are kept: a register offset in a pair or an indexed `prfm` is reported both here and as
-`unencodable: no encoding for …`. Whether the values fit their fields is the encoder's (next).
+`as` reads as an immediate). Each is a message of its own (`FormIssue.arch`). A relocation
+modifier is reported beside any other issue of its operand's place: an `add` immediate
+`:lo12:` of a `got`-modified symbol with `lsl #12` gets both the modifier and the `:lo12:` with
+`lsl #12`. One form the printer cannot
+render faithfully passes `instrIssues`: a W index register with `uxtx` or `sxtx`, which Kraken
+prints as `[x1, w2, uxtx #3]` and `as` rejects. A register offset has no constant to inspect;
+the form has no encoding, and the encoder refuses it (`unencodable: no encoding for ldr: a
+64-bit index register is needed with this extend`; [`KRAKEN.md`](KRAKEN.md), P2).
+
+The encoder stops at its first error, so its message is left out only where the form issues
+give the same reason: an instruction refused as a whole (a literal load, `.tlsdesccall`), an
+operand constant no field takes, and the missing addressing mode of a pair or of `prfm`. Any
+other encoder error at the same instruction is kept (`ldp x0, x0, [x1, x2]` gets the register
+offset and `unencodable: ldp: loading the same register twice is unpredictable`). Whether the
+values fit their fields is the encoder's (next).
 
 ### Unencodable forms
 
@@ -444,7 +469,12 @@ was checked. What is proved:
   `CondCode.interp` of `c.invert` is the negation of `c`'s, for `c` other than `al` and `nv`).
 
 Not proved yet: that the branch over a branch steps, in Kraken's semantics, to the same state as
-the original branch. `tests/aarch64/layout.sh` and `tests/aarch64/e2e.sh` test it.
+the original branch, and no test steps the two to compare. What the tests check is narrower:
+`tests/aarch64/layout.sh` that `as` assembles each relaxed program with the sections at the sizes
+and the labels at the offsets of our layout, and each branch and `adr` with the destination our
+layout gives it; `tests/aarch64/e2e.sh` that the relaxed fixture `relax.json` (`tbz`, `b.ne`
+and `cbz` across 40 KiB or 1.1 MiB), linked with C, returns what C computes for every
+combination of taken and not-taken branches it tries.
 
 **What relaxation refuses.** Relaxation inserts code, so it would move an address the program
 names by an offset rather than a label. Where it does (a section name holding a relaxed branch
@@ -522,8 +552,8 @@ after relaxation, and the positions are those of the program given to `check`:
 1. the structural checker `Program.check` ([`ASM.md`](ASM.md), "Checking"), with
    `instrIssues` for the instruction forms;
 2. `checkInstr` on every instruction (encodable, its features enabled), except that an
-   instruction step 1 already refuses for its form gets no second, `unsupported` error for the
-   same reason;
+   error at an instruction step 1 already refuses for its form is left out when the form
+   issues give its reason (see "Forms the printer cannot render faithfully");
 3. mapping-symbol names;
 4. layout: every instruction at a word offset of its section (`Error.instrOffset`), and every
    CFI directive but `.cfi_endproc` (`Error.cfiOffset`; `.cfi_startproc` included, since the
@@ -804,11 +834,13 @@ pinned toolchain and QEMU, and the local gate.
 Decision D1: the checker refuses the union of what every available AArch64 binutils version
 rejects. The AArch64 steps pass with 2.45.1 (the Arm GNU Toolchain) and 2.46 (Ubuntu 26.04's)
 locally, and the hosted arm job runs them with Ubuntu 24.04's 2.42. Further versions run in the
-same invocation: `LXA_A64_EXTRA_BIN` names whole binutils directories (tools under native
-names, separated by spaces), which every AArch64 script uses, the encoding oracle included;
-`LXA_A64_EXTRA_AS` names further `as` executables only, which `printed.sh`, `layout.sh`,
-`cli.sh` and `e2e.sh` use to assemble again, and which does not rerun the encoding oracle's
-relocation, link and disassembly checks.
+same invocation, in two variables (separated by spaces). `LXA_A64_EXTRA_BIN` names whole
+binutils directories (tools under native names): `encoding-oracle.sh` reruns the oracle with
+each directory's six tools, its `as`, `ld` and `objdump` included, while `printed.sh`,
+`layout.sh`, `cli.sh` and `e2e.sh` take only each directory's `as`, to assemble again (linking
+and disassembly stay with the tools on PATH), and `toolchain.sh` ignores it.
+`LXA_A64_EXTRA_AS` names further `as` executables, which the same four scripts use the same way
+and the oracle does not.
 
 **Unit tests** (`#guard`s at build time, and larger sweeps in `lake test`):
 
@@ -885,8 +917,8 @@ on):
     `.reloc`) must be the same, line by line. `objdump` prints the preferred aliases, so the
     comparison is between two `objdump` outputs, not with the input; each word must disassemble
     to one known instruction.
-* **Refused** samples: `as` must reject each one, or accept it as a documented refusal (the
-  tables of "Refusals"). Each refusal is checked against the sample's own operands, not the
+* **Refused** samples (refused by `checkInstr`): `as` must reject each one, or accept it as a
+  documented refusal (the tables of "Refusals"). Each refusal is checked against the sample's own operands, not the
   checker's error, so a checker that wrongly refuses a good form shows up. For each, `objdump`
   must show one of the expected mnemonics for `as`'s word, and for a modifier, a TLS descriptor
   call, a literal load or `:lo12:` with `lsl #12`, its relocation with its symbol and addend. A

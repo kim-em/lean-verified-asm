@@ -626,7 +626,7 @@ def errText (p : AArch64Asm.Program) (t : Target := {}) : List String :=
   | .error es => es.toList.map toString
 
 -- A form issue prints as its message, not as a Lean value, and an instruction the form check
--- refuses has no second `unsupported` line from the encoder.
+-- refuses for the encoder's reason has no second line from the encoder.
 #guard errText (text [ins (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Lc" }))),
     Item.label ".Lc"]) ==
   ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported"]
@@ -641,8 +641,8 @@ def errText (p : AArch64Asm.Program) (t : Target := {}) : List String :=
 def badWord : AArch64Asm.Program :=
   { sections := [{ name := .data, items := [.kraken (.word 2 (L "x"))] }], symbols := [{ name := "x" }] }
 #guard errText badWord ==
-  ["sections[0].items[0]: a data word outside the supported shapes (an integer expression, \
-    sym + k, sym + k - . or a - b; no relocation operators)"]
+  ["sections[0].items[0]: a data word outside the supported shapes (an integer expression \
+    or a - b, of any width; sym + k or sym + k - ., of 4 or 8 bytes; no relocation operators)"]
 -- An architecture rule prints as its message too (after the core's own error for the label).
 #guard errText (text [Item.label "$d", ret]) == ["sections[0].items[0]: labelNotSymbol \"$d\"",
   "sections[0].items[0]: the name \"$d\" is reserved for AAELF64 mapping symbols ($x, $d, \
@@ -653,6 +653,20 @@ def badWord : AArch64Asm.Program :=
     )).take 2 ==
   ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported",
    "sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"]
+-- The encoder's error is left out only when a form issue gives its reason. A relocation
+-- modifier does not hide the other issue of its operand (`:lo12:` with `lsl #12`); a missing
+-- addressing mode is reported once; an independent encoder error stays.
+#guard (errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S12⟩))])
+    ).take 2 ==
+  ["sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)",
+   "sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets"]
+#guard errText (text [ins (.PRFM .pldl1keep (pre .X0 8))]) ==
+  ["sections[0].items[0]: a pre- or post-indexed `prfm` (no such addressing mode)"]
+#guard errText (text [ins (.LDP (w := .W64) .X0 .X1 (roff .X2 RegOrZr.X3 .UXTX .E3))]) ==
+  ["sections[0].items[0]: a register offset in a load or store pair (no such addressing mode)"]
+#guard errText (text [ins (.LDP (w := .W64) .X0 .X0 (roff .X2 RegOrZr.X3 .UXTX .E3))]) ==
+  ["sections[0].items[0]: a register offset in a load or store pair (no such addressing mode)",
+   "sections[0].items[0]: unencodable: ldp: loading the same register twice is unpredictable"]
 -- The encoder's messages escape control characters, so each stays on one line.
 #guard (match checkInstr [] ⟨.W64, .MOVZ x0 (.label "a\nb") .LSL0⟩ with
   | .error e => toString e == "unsupported: a\\x0ab in this field"

@@ -893,9 +893,10 @@ decoder and checker on every fixture (`tests/json/run.py`): the valid fixtures m
 and each invalid one must fail with its expected error, whether the schema catches it or only
 the decoder or checker can. The AArch64 fixtures (`tests/json/aarch64/`) are validated the same
 way and decoded by `lake test`; there `valid/` means decodable, not accepted, and the CLI is
-checked against each fixture's expected verdict in `tests/json/aarch64/cases.json` (written,
-or exit 4 with its diagnostics: `valid/operators.json` and `valid/pauth.json` are refused with
-the default options).
+checked against each fixture's expected verdict in `tests/json/aarch64/cases.json`: written;
+exit 3, with the decoder's error, for one that does not decode (each of `invalid/`, such as
+`invalid/bad_cond.json`); or exit 4 with its diagnostics (`valid/operators.json` and
+`valid/pauth.json` are refused with the default options).
 
 ## The CLI
 

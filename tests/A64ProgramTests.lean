@@ -269,6 +269,10 @@ def refused : List (Instr × List FormIssue) := [
   (I (.LDR (w := .W64) .X0 (.addr (offE .X1 (.lo12 (.lo12 (L "d")))))), [lo12Shape]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.int64 8)))), [lo12Shape]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sym .got "g")))), [modArch "got"]),
+  -- A modifier does not hide the place of its operand.
+  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (.sym .got "g"), shift := .S12 })),
+    [modArch "got", lo12Out]),
+  (I (.MOVZ (w := .W64) .X0 (.sym .got "g") .LSL0), [modArch "got", labelImm]),
   -- Every other constant is a plain integer.
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (L "d"))), [labelImm]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.add (.int64 1) (.int64 2)))), [.operandShape]),

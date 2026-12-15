@@ -244,11 +244,28 @@ def immIssues : ConstExpr → List FormIssue
   | .pg_hi21 _ => [.arch ":pg_hi21: outside `adrp`"]
   | _ => [.operandShape]
 
-/-- Why one operand constant would not print faithfully. -/
+/-- `e` with each relocation modifier dropped (`:got:g` read as `g`): the constant the other
+rules see, so that an issue of its place (`:lo12:` with `lsl #12`, say) is reported beside the
+modifier, not only once the modifier is removed. -/
+def dropModifiers : ConstExpr → ConstExpr
+  | .sym _ l => .label l
+  | .add a b => .add (dropModifiers a) (dropModifiers b)
+  | .sub a b => .sub (dropModifiers a) (dropModifiers b)
+  | .pg_hi21 e => .pg_hi21 (dropModifiers e)
+  | .lo12 e => .lo12 (dropModifiers e)
+  | .hi12 e => .hi12 (dropModifiers e)
+  | e => e
+
+/-- Why one operand constant would not print faithfully: the parts refused everywhere
+(`refusedParts`), and then why its shape does not fit its place. A relocation modifier does
+not hide the second: the shape is that of the constant without its modifiers
+(`dropModifiers`). `:hi12:` and the current instruction's address are reported alone, since
+they leave no shape to judge. -/
 def constIssues : Ctx × ConstExpr → List FormIssue
   | (c, e) =>
     let refused := refusedParts e
-    if !refused.isEmpty then refused else
+    let e := dropModifiers e
+    if !(refusedParts e).isEmpty then refused else refused ++
     match c, e with
     | .branch, .int64 _ => []
     | .branch, e => if isLabelAddend e then [] else [.unanchoredBranch]
