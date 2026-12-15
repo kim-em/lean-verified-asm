@@ -25,6 +25,9 @@ kind `K` of the architecture. What the core needs to know of a kind is a `RelocI
 * `viaGot`: whether the relocation is against the symbol's GOT slot rather than the symbol
   (AArch64's `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`, whose `S` is the slot's address
   `G(GDAT(S))`); `false` by default;
+* `addendZero`: whether the kind takes no addend (AAELF64 defines `ADR_GOT_PAGE` and
+  `LD64_GOT_LO12_NC` only with `A = 0`): `Fragment.check`, and so `resolve` and `relocs`, refuse
+  a fixup of such a kind with a nonzero addend; `false` by default;
 * `apply`: patch the field's bytes with that value, checking the range, scaling and alignment
   the kind requires (as a static linker checks them), or say why it can't.
 
@@ -43,7 +46,8 @@ of kind `k` against `l` uses. `withGot L G` is the map of a link with a GOT: the
 and their GOT slots at `G` for the `viaGot` kinds. `Fragment.resolve L` is
 `resolveWith (fun _ => L)`, by `rfl` (`Fragment.resolve_eq_resolveWith`), and so is
 `Fixup.value` (`Fixup.value_eq_valueWith`): a fragment with no `viaGot` fixup resolves the same
-under `withGot L G` as under `L`.
+under `withGot L G` as under `L`. So `resolve` with symbol addresses is right only for a fragment
+with no `viaGot` fixup: one with a GOT fixup is resolved by `resolveWith (withGot L G)`.
 
 Milestone 15 (step 15.1) adds these for AArch64; the x86-64 encoder keeps its own fragments
 (`X86Asm.Encode.Fragment`, over `X86Asm.Encode.RelocKind`), with its GOT, PLT and TLS kinds.
@@ -70,6 +74,8 @@ class RelocInfo (K : Type) where
   /-- Whether the relocation is against the symbol's GOT slot: its `S` is the address of the
   slot, `G(GDAT(S))`, not of the symbol. -/
   viaGot : K → Bool := fun _ => false
+  /-- Whether the relocation takes no addend: a fixup of this kind must have addend 0. -/
+  addendZero : K → Bool := fun _ => false
   /-- Patch the field's `bytes k` bytes (the instruction word or data around the field) with
   the value, or say why the value doesn't fit: out of range, not a multiple of the field's
   scale, misaligned. -/
@@ -162,13 +168,17 @@ def withGot (L G : Kraken.Label → Option Int) : K → Kraken.Label → Option 
 def Fixup.describe (x : Fixup K) : String :=
   s!"{RelocInfo.elfName x.kind} against {x.symbol} at offset {x.offset}"
 
-/-- Check that the fixup's field lies inside a fragment of `size` bytes. -/
+/-- Check that the fixup's addend is 0 if its kind takes none (`RelocInfo.addendZero`), and that
+its field lies inside a fragment of `size` bytes. -/
 def Fixup.checkIn (size : Nat) (x : Fixup K) : Except String Unit := do
+  unless !RelocInfo.addendZero x.kind || x.addend == 0 do
+    throw s!"{x.describe}: addend {x.addend}, but the relocation takes none (its addend must be 0)"
   let n := RelocInfo.bytes x.kind
   unless x.offset + n ≤ size do
     throw s!"{x.describe}: a {n}-byte field past the fragment's end ({size})"
 
-/-- Check that every fixup's field lies inside the fragment (`resolve` and `relocs` check it). -/
+/-- Check that every fixup's field lies inside the fragment, and that a fixup of a kind that
+takes no addend has none (`resolve` and `relocs` check it). -/
 def Fragment.check (f : Fragment K) : Except String Unit :=
   f.fixups.forM (·.checkIn f.bytes.length)
 
@@ -189,7 +199,11 @@ def Fragment.resolveWith (S : K → Kraken.Label → Option Int) (pc : Int) (f :
     return bs.take x.offset ++ new ++ bs.drop (x.offset + n)
 
 /-- Apply every fixup of `f`, placed at `pc`, with symbols at `L`: each field must lie inside
-the fragment (`Fragment.check`), and its value fit it (`RelocInfo.apply`). -/
+the fragment (`Fragment.check`), and its value fit it (`RelocInfo.apply`). `L` is the address
+every fixup uses, the GOT kinds' (`RelocInfo.viaGot`) included: so symbol addresses are enough
+only for a fragment with no `viaGot` fixup, and a fragment with one is resolved by
+`resolveWith (withGot L G)`, with the GOT slots at `G` (given symbol addresses, `resolve` would
+put a GOT load at the symbol's page, not its slot's). -/
 def Fragment.resolve (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) :
     Except String (List UInt8) :=
   f.resolveWith (fun _ => L) pc

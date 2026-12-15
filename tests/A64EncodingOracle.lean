@@ -990,13 +990,22 @@ def requiredText (i : Instr) : List String :=
     -- A modifier this table does not know can't be matched.
     if r.isEmpty && cs.any (hasSym ·.2) then ["(an unknown modifier's relocation)"] else r
 
+/-- A misplaced GOT modifier GNU `as` accepts (every version so far): `:got_lo12:s`, of a bare
+symbol, as the unsigned offset of any single load or store other than the 64-bit `ldr` (which
+`as` assembles with `LD64_GOT_LO12_NC`, scaled by 8 whatever the access size). -/
+def gotMisuseAssembles (i : Instr) : Bool :=
+  !gotForm i && match singleAccess i with
+    | some (_, { off := .imm { imm := .lo12 (.sym .got _), index := none }, .. }) => true
+    | _ => false
+
 /-- The documented refusals GNU `as` must accept (every version so far): the forms outside
-milestones 15 and 16 that are supported by `as`, so that a broken fixture or printing (`:gto:`)
-is not taken for an expected rejection. (`as` rejects some misplaced GOT modifiers, in `add`,
-with writeback, in pairs: those may go either way.) -/
-def mustAssemble (why : String) : Bool :=
+milestones 15 and 16 that are supported by `as`, and the misplaced GOT modifiers it accepts
+(`gotMisuseAssembles`), so that a broken fixture or printing (`:gto:`) is not taken for an
+expected rejection. (`as` rejects the other misplaced GOT modifiers, in `add`, with writeback,
+in pairs, with an addend: those may go either way.) -/
+def mustAssemble (i : Instr) (why : String) : Bool :=
   why == modifierWhy.tlsWhy || why == "a literal load (decision D6)" ||
-    why == "TLS descriptors (milestone 20)"
+    why == "TLS descriptors (milestone 20)" || (why == modifierWhy.gotWhy && gotMisuseAssembles i)
 
 /-! ## Far symbols
 
@@ -1431,7 +1440,8 @@ samples) assembled and linked by GNU `ld` (`link.bin`, the linked `.text`; `link
 `nm`; `link-sections.txt`, `readelf -SW`; `link-got.bin`, the linked `.got`; `link.SECTION.bin`,
 the far GOT samples' sections): each word must equal our fragment resolved at the linked
 addresses, a GOT kind's at the address of the `.got` slot that `ld` filled with the symbol's
-address (the only slot holding it; `ld` makes the GOT statically, with no dynamic relocation).
+address (the only slot holding it; every symbol is defined in the link, so `ld` fills its slot
+statically, with no dynamic relocation).
 This checks every instruction relocation kind's field (`RelocKind.apply`) against `ld`,
 independently of our own code. -/
 
@@ -1654,7 +1664,7 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     let (a, r, o) := table.getD i.cls (0, 0, 0)
     if bad.contains (refusedLine j) then
       if let some (why, _) := documented i.instr then
-        if mustAssemble why then
+        if mustAssemble i.instr why then
           failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as rejects a supported form ({why})"
       rejected := rejected + 1; table := table.insert i.cls (a, r + 1, o); continue
     table := table.insert i.cls (a, r, o + 1)

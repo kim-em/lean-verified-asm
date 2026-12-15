@@ -192,6 +192,12 @@ def RelocKind.viaGot : RelocKind → Bool
   | .adrGotPage | .ld64GotLo12Nc => true
   | _ => false
 
+/-- Whether the relocation takes no addend: AAELF64 defines the GOT kinds with `GDAT(S + A)`,
+the slot of `S + A`, and only for `A = 0`. -/
+def RelocKind.addendZero : RelocKind → Bool
+  | .adrGotPage | .ld64GotLo12Nc => true
+  | _ => false
+
 /-- The width of the patched field, in bytes. -/
 def RelocKind.bytes : RelocKind → Nat
   | .abs64 | .prel64 => 8
@@ -243,6 +249,7 @@ instance : RelocInfo RelocKind where
   bytes := RelocKind.bytes
   value := RelocKind.value
   viaGot := RelocKind.viaGot
+  addendZero := RelocKind.addendZero
   apply := RelocKind.apply
 
 /-- The `:lo12:` kind of a load or store of `2 ^ size` bytes. -/

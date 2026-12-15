@@ -340,6 +340,16 @@ example (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) :
 example (L G : Kraken.Label → Option Int) (pc : Int) (f : Fragment ToyReloc) :
     f.resolveWith (withGot L G) pc = f.resolve L pc := rfl
 
+/-- `Fragment.check` before step 16.3 added `RelocInfo.addendZero`, verbatim. -/
+def checkBefore (f : Fragment K) : Except String Unit :=
+  f.fixups.forM fun x => do
+    let n := RelocInfo.bytes x.kind
+    unless x.offset + n ≤ f.bytes.length do
+      throw s!"{x.describe}: a {n}-byte field past the fragment's end ({f.bytes.length})"
+
+-- A kind with no `addendZero` (every toy kind, by the default) is checked as before.
+example (f : Fragment ToyReloc) : f.check = checkBefore f := rfl
+
 end
 -- The fixups as ELF relocations, at the fragment's offset in its section.
 #guard (((bl "g").relocs 8).toOption.map (·.map fun r => (r.offset, r.type, r.addend))) == some [(8, 283, 0)]

@@ -689,6 +689,24 @@ def dataWord (n : Nat) (k : RelocKind) (a : Int := 0) : Fragment RelocKind :=
 def data (n : Nat) (k : RelocKind) (pc v : Int) (a : Int := 0) : Option Nat :=
   ((dataWord n k a).resolve (at' "s" v) pc).toOption.map readLe
 
+-- A GOT fixup with a nonzero addend (only a `Fixup` made by hand has one: the encoder's have
+-- none) is refused by `resolveWith`, `resolve` and `relocs`, of either GOT kind.
+def gotFixup (k : RelocKind) (a : Int) : Fragment RelocKind :=
+  { bytes := VerifiedAsm.Elf.le 4 0xf9400001, fixups := [{ offset := 0, kind := k, symbol := "s", addend := a }] }
+#guard ((gotFixup .ld64GotLo12Nc 0).resolveWith (withGot (at' "s" 0) (at' "s" 0x2020)) 0).toOption.map readLe
+  == some 0xf9401001
+#guard match (gotFixup .ld64GotLo12Nc 8).resolveWith (withGot (at' "s" 0) (at' "s" 0x2020)) 0 with
+  | .error e => e == "R_AARCH64_LD64_GOT_LO12_NC against s at offset 0: addend 8, but the relocation takes none (its addend must be 0)"
+  | .ok _ => false
+#guard ((gotFixup .adrGotPage (-4)).resolveWith (withGot (at' "s" 0) (at' "s" 0x2020)) 0).toOption.isNone
+#guard ((gotFixup .adrGotPage 4096).resolve (at' "s" 0) 0).toOption.isNone
+#guard ((gotFixup .ld64GotLo12Nc 8).relocs 0).toOption.isNone
+#guard ((gotFixup .adrGotPage 1).relocs 0).toOption.isNone
+#guard ((gotFixup .adrGotPage 0).relocs 0).toOption.map (·.map (·.addend)) == some [0]
+-- Only the GOT kinds take no addend.
+#guard ((dataWord 8 .abs64 8).relocs 0).toOption.map (·.map (·.addend)) == some [8]
+#guard ((gotFixup .ldst64AbsLo12Nc 8).relocs 0).toOption.map (·.map (·.addend)) == some [8]
+
 -- `ABS64`/`PREL64`: unchecked; `ABS32`/`PREL32`: `[-2^31, 2^32)`.
 #guard data 8 .abs64 0 0x400000 8 == some 0x400008
 #guard data 8 .abs64 0 (-1) == some (2 ^ 64 - 1)
@@ -724,6 +742,11 @@ def data (n : Nat) (k : RelocKind) (pc v : Int) (a : Int := 0) : Option Nat :=
 #guard ([RelocKind.call26, .jump26, .condbr19, .tstbr14, .adrPrelLo21, .adrPrelPgHi21,
     .addAbsLo12Nc, .ldst8AbsLo12Nc, .ldst16AbsLo12Nc, .ldst32AbsLo12Nc, .ldst64AbsLo12Nc, .abs64,
     .abs32, .prel32, .prel64, .adrGotPage, .ld64GotLo12Nc].filter RelocKind.viaGot) ==
+  [.adrGotPage, .ld64GotLo12Nc]
+-- And only they take no addend.
+#guard ([RelocKind.call26, .jump26, .condbr19, .tstbr14, .adrPrelLo21, .adrPrelPgHi21,
+    .addAbsLo12Nc, .ldst8AbsLo12Nc, .ldst16AbsLo12Nc, .ldst32AbsLo12Nc, .ldst64AbsLo12Nc, .abs64,
+    .abs32, .prel32, .prel64, .adrGotPage, .ld64GotLo12Nc].filter RelocKind.addendZero) ==
   [.adrGotPage, .ld64GotLo12Nc]
 -- The ELF relocations of a fragment, as the object writer records them.
 #guard (match encode ⟨.W64, .BL (sym "s" 4)⟩ with

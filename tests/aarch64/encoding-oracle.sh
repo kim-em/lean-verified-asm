@@ -99,7 +99,8 @@ else
   done
   x nm "$tmp/link.elf" > "$tmp/link-syms.txt"
   x readelf -SW "$tmp/link.elf" > "$tmp/link-sections.txt"
-  # ld makes the GOT statically (no dynamic relocation, no GOT relaxation).
+  # Every symbol is defined in this static link, so ld fills the GOT statically (no dynamic
+  # relocation, which a shared library's symbol would need, and no GOT relaxation).
   x readelf -rW "$tmp/link.elf" > "$tmp/link-relocs.txt"
   if grep -q R_AARCH64 "$tmp/link-relocs.txt"; then
     echo "FAIL: the linked object has dynamic relocations:"; head -5 "$tmp/link-relocs.txt"; fail=1

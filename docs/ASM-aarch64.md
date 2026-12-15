@@ -549,8 +549,10 @@ the AArch64 link model (`Error.reference`). For a code model `nonPic`, `pie` or 
   box, 2.42, 2.45.1 and 2.46). And `ld` does not check `ADR_GOT_PAGE`'s range at all (past
   ±4 GiB the page silently wraps), so that the GOT slots lie within ±4 GiB of the code is a
   hypothesis the user must guarantee, as for the small code model's other windows. `ld` never
-  relaxes a GOT load (the linked words are the `adrp` and `ldr` as written) and, in a static or
-  non-PIE link, fills the slot statically.
+  relaxes a GOT load (the linked words are the `adrp` and `ldr` as written). It fills the slot
+  statically when it resolves the symbol itself (a symbol defined in the link, as in the
+  encoding oracle's static link), but not otherwise: a symbol from a shared library gets an
+  `R_AARCH64_GLOB_DAT` relocation for its slot, even in a non-PIE executable.
 * **`adrp`, `:lo12:` and data words** name a label defined in this program, not an undefined or
   common symbol, that is not preemptible under the code model: under
   `pic`, no global or weak symbol of default visibility (`Symbol.preemptible`). So a program
@@ -644,9 +646,12 @@ the value (`S + A`, `S + A - P`, the page delta) is computed in 64-bit arithmeti
 signed 64-bit number, before the field's range is checked. Milestone 16 adds the GOT kinds
 (`RelocInfo.viaGot`: their `S` is the slot's address `G(GDAT(S))`): `ADR_GOT_PAGE` (`adrp`'s
 `:got:s`), `Page(G) - Page(P)` in ±4 GiB, and `LD64_GOT_LO12_NC` (a 64-bit `ldr`'s
-`:got_lo12:s`), the low 12 bits of `G`, a multiple of 8; both with addend 0. A fragment with
-them is resolved with `Fragment.resolveWith (withGot L G) pc`, the symbols at `L` and their
-slots at `G` (see [`ASM.md`](ASM.md), "Machine-code fragments").
+`:got_lo12:s`), the low 12 bits of `G`, a multiple of 8; both with addend 0
+(`RelocInfo.addendZero`: `Fragment.check`, and so `resolve` and `relocs`, refuse a fixup of
+either with another addend, as only a hand-made `Fixup` can have). A fragment with them is
+resolved with `Fragment.resolveWith (withGot L G) pc`, the symbols at `L` and their
+slots at `G` (see [`ASM.md`](ASM.md), "Machine-code fragments"); `Fragment.resolve L` uses `L`
+for the slots too, so given symbol addresses it is right only for a fragment with no GOT fixup.
 
 ## The decoder
 
@@ -976,13 +981,16 @@ on):
     (`--section-start`), and each GOT fixup is resolved at the one `.got` slot that `ld` filled
     with the symbol's address (`objcopy` of `.got`, its address from `readelf -SW`): the linked
     words must equal ours and decode to an `adrp` to that slot's page and an `ldr` of its low
-    bits, and the link must have no dynamic relocation (`ld` fills the GOT statically and does
-    not relax). Six far GOT samples, in sections placed at the last page in reach of `.got`
+    bits, and the link must have no dynamic relocation (`ext` and `ext2` are defined in the
+    link, so `ld` resolves them itself and fills their slots statically; and it does not relax).
+    Six far GOT samples, in sections placed at the last page in reach of `.got`
     forwards and exactly 4 GiB back, check the page arithmetic at those in-range ends (`ld` does
     not check `ADR_GOT_PAGE`'s range, so there is no out-of-range link sample). The misplaced
     GOT modifiers (in a store, a narrower or signed load, `prfm`, `add`, with writeback, in a
-    pair, with an addend) are refused samples: `as` rejects them, or assembles them with
-    `LD64_GOT_LO12_NC` all the same (a documented refusal);
+    pair, with an addend) are refused samples. In a store, a narrower or signed load or `prfm`
+    (the unsigned offset, of a bare symbol) `as` must assemble them, with `LD64_GOT_LO12_NC` all
+    the same (a documented refusal, so that a misprinted modifier `as` rejects is a failure, not
+    an expected rejection); the others `as` rejects, or assembles likewise;
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, with our relocations as
     `.reloc`) must be the same, line by line. `objdump` prints the preferred aliases, so the
     comparison is between two `objdump` outputs, not with the input; each word must disassemble
