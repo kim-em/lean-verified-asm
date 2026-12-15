@@ -15,14 +15,29 @@
 #   PATH=$CROSS/wrap:$PATH LXA_A64_EXTRA_BIN=/path/to/binutils-2.46/bin tests/aarch64/encoding-oracle.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+tools="as ld objcopy nm readelf objdump"
 if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_ORACLE_INNER:-}" ]; then
+  # Every directory must hold all six tools, or the extra run would silently test the
+  # primary ones (or a mix).
+  for d in $LXA_A64_EXTRA_BIN; do
+    for t in $tools; do
+      [ -x "$d/$t" ] || { echo "a64-encoding-oracle: LXA_A64_EXTRA_BIN: no executable $d/$t"; exit 2; }
+    done
+  done
   st=0
   LXA_A64_ORACLE_INNER=1 "$0" "$@" || st=$?
   for d in $LXA_A64_EXTRA_BIN; do
-    s=0; LXA_A64_ORACLE_INNER=1 PATH="$d:$PATH" "$0" "$@" || s=$?
+    s=0; LXA_A64_ORACLE_INNER=1 LXA_A64_ORACLE_DIR="$d" PATH="$d:$PATH" "$0" "$@" || s=$?
     [ $s -gt $st ] && st=$s
   done
   exit $st
+fi
+if [ -n "${LXA_A64_ORACLE_DIR:-}" ]; then
+  want=$(cd "$LXA_A64_ORACLE_DIR" && pwd -P)
+  for t in $tools; do
+    got=$(command -v "$t") && got=$(cd "$(dirname "$got")" && pwd -P)
+    [ "$got" = "$want" ] || { echo "a64-encoding-oracle: $t is $(command -v "$t"), not from $LXA_A64_ORACLE_DIR"; exit 2; }
+  done
 fi
 mode=${1:-quick}
 seed=${2:-20261215}
@@ -54,9 +69,10 @@ nm "$tmp/cases.o" > "$tmp/syms.txt"
 readelf -rW "$tmp/cases.o" > "$tmp/relocs.txt"
 "$exe" compare "$mode" "$seed" "$tmp" || fail=1
 
-# Our relocation fields against GNU ld's: the instances with external fixups, linked.
+# Our relocation fields against GNU ld's: the instances with external fixups, and the far
+# samples (their symbols at the ends of the fields' reach: link-args.txt), linked.
 if ! as --fatal-warnings "$tmp/link.s" -o "$tmp/link.o" 2> "$tmp/link.err" ||
-   ! ld -e l_start -o "$tmp/link.elf" "$tmp/link.o" 2>> "$tmp/link.err"; then
+   ! xargs ld -e l_start -o "$tmp/link.elf" "$tmp/link.o" < "$tmp/link-args.txt" 2>> "$tmp/link.err"; then
   echo "FAIL: as or ld fails on the instances with external fixups:"; head -20 "$tmp/link.err"; fail=1
 else
   objcopy -O binary --only-section=.text "$tmp/link.elf" "$tmp/link.bin"

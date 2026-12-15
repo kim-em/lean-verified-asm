@@ -313,13 +313,19 @@ def genLogicalImm (m : Mode) : Gen Unit := do
     for (v, j) in pats.zipIdx do
       let k := j % 4
       let d ← liftG reg; let n ← liftG reg
-      -- The spellings: Kraken's (the Int64 decimal: negative from 2^63 at 64 bits), the
-      -- negative one at 32 bits (from 2^31), and hexadecimal. Quick mode takes one, in turn.
-      let neg : Int := if w == .W32 && v ≥ 2 ^ 31 then (v : Int) - 2 ^ 32 else v
+      -- The spellings: Kraken's (the Int64 decimal: unsigned at 32 bits, negative from 2^63
+      -- at 64), the other decimal one (negative at 32 bits from 2^31, unsigned at 64 bits from
+      -- 2^63, written out since Kraken's Int64 can't print it; below those the two decimal
+      -- spellings coincide and only one is emitted in large mode), and hexadecimal. Quick
+      -- mode takes one, in turn.
       let base := logicI k w d n (ci v)
-      let forms : List (Instr × Option String) :=
-        [(base, none), (logicI k w d n (ci neg), none), (base, some (respell base s!"0x{hexDigits v}"))]
-      let forms := if m == .quick then [forms.getD (j % 3) (base, none)] else forms
+      let other : Option (Instr × Option String) :=
+        if w == .W32 && v ≥ 2 ^ 31 then some (logicI k w d n (ci ((v : Int) - 2 ^ 32)), none)
+        else if w == .W64 && v ≥ 2 ^ 63 then some (base, some (respell base s!"{v}"))
+        else none
+      let hex := (base, some (respell base s!"0x{hexDigits v}"))
+      let forms : List (Instr × Option String) := [(base, none)] ++ other.toList ++ [hex]
+      let forms := if m == .quick then [forms.getD (j % forms.length) (base, none)] else forms
       for (i, sp) in forms do emit cls (fun _ => i) sp
     -- Not bitmasks: zero, all ones, out of range, random values.
     for v in [0, -1, 2 ^ mb - 1, 5, 2 ^ mb, -(2 ^ (mb - 1)) - 1] do
@@ -596,8 +602,10 @@ def genLoadStore (m : Mode) : Gen Unit := do
         let b ← liftG reg
         let r1 ← liftG (other b)
         let r2 ← liftG (other b)
-        let r2 := if r1 = r2 ∧ r1 ≠ 31 then (r1 + 1) % 31 else r2
-        let r2 := if r2 = b ∧ b ≠ 31 then (r2 + 1) % 31 else r2
+        -- Distinct from each other (even both 31, the zero register twice) and from the base.
+        let r2 := if r1 = r2 then (r1 + 1) % 32 else r2
+        let r2 := if r2 = b ∧ b ≠ 31 then (r2 + 1) % 32 else r2
+        let r2 := if r2 = r1 then (r2 + 1) % 32 else r2
         emit' cls (mk r1 r2 (immAddr b v ix))
       for _ in [0:count m 3] do
         let b ← liftG reg
@@ -618,8 +626,9 @@ def localTargets : List Tgt :=
 
 def externTargets : List Tgt := [lbl .ext, lblPlus .ext 8, lblPlus .ext2 (-4)]
 
-/-- Literal displacements at the ends of a `bits`-bit field of words, out of range by one,
-misaligned, and random. -/
+/-- Literal displacements at the ends of a signed `bits`-bit field of words (`imm26`, `imm19`,
+`imm14`: bytes in `[-2^(bits+1), 2^(bits+1) - 4]`), out of range by one word, misaligned, and
+random. -/
 def litTargets (bits : Nat) (n : Nat) : G (List Tgt) := do
   let lim : Int := 2 ^ (bits + 1)
   let mut out := [lit 0, lit 4, lit (-4), lit (lim - 4), lit (-lim), lit lim, lit (-lim - 4), lit 2]
@@ -645,19 +654,19 @@ def genBranches (m : Mode) : Gen Unit := do
     let d ← liftG reg
     emit "pc-relative (adr, adrp)" fun i => ⟨.W64, .ADRP (rz .W64 d) (.pg_hi21 (t i))⟩
   -- B and BL: imm26.
-  for t in localTargets ++ externTargets ++ (← liftG (litTargets 27 r)) do
+  for t in localTargets ++ externTargets ++ (← liftG (litTargets 26 r)) do
     emit "unconditional branch (immediate)" fun i => ⟨.W64, .B (t i)⟩
     emit "unconditional branch (immediate)" fun i => ⟨.W64, .BL (t i)⟩
   -- B.cond: imm19, every condition.
   for c in conds do
     for t in localTargets.take 2 ++ externTargets.take 1 ++ [lit (2 ^ 20 - 4), lit (-2 ^ 20)] do
       emit "conditional branch (immediate)" fun i => ⟨.W64, .B_cond c (t i)⟩
-  for t in (← liftG (litTargets 20 r)) do
+  for t in (← liftG (litTargets 19 r)) do
     let c ← liftG (pick conds)
     emit "conditional branch (immediate)" fun i => ⟨.W64, .B_cond c (t i)⟩
   -- CBZ/CBNZ: imm19.
   for w in widths do
-    for t in localTargets ++ externTargets ++ (← liftG (litTargets 20 r)) do
+    for t in localTargets ++ externTargets ++ (← liftG (litTargets 19 r)) do
       let n ← liftG reg
       emit "compare and branch" fun i => ⟨w, .CBZ (rz w n) (t i)⟩
       let n ← liftG reg
@@ -670,8 +679,9 @@ def genBranches (m : Mode) : Gen Unit := do
       emit "test and branch" fun i => ⟨w, .TBZ (rz w n) b (t i)⟩
       let n ← liftG reg
       emit "test and branch" fun i => ⟨w, .TBNZ (rz w n) b (t i)⟩
-    for t in (← liftG (litTargets 15 r)) do
+    for t in (← liftG (litTargets 14 r)) do
       emit "test and branch" fun i => ⟨w, .TBZ (rz w 3) 1 (t i)⟩
+      emit "test and branch" fun i => ⟨w, .TBNZ (rz w 4) (bits w - 1) (t i)⟩
   -- Register branches, every register.
   for n in List.range 32 do
     emit' "unconditional branch (register)" ⟨.W64, .BR (rz .W64 n)⟩
@@ -742,6 +752,51 @@ def insts (m : Mode) (seed : Nat) : Array Inst :=
 
 def Inst.accepted (i : Inst) : Bool := i.check matches .ok _
 
+/-! ## Far symbols
+
+Linked by GNU `ld` only: instructions naming absolute symbols (`ld --defsym`) at the far ends
+of their fields' reach, so that the high bits of every displacement are exercised against `ld`.
+They are first in `link.s`, linked at `farBase` (`-Ttext`), sample `j` (label `f_j`, symbol
+`far_j`) at `farBase + 4 j`. -/
+
+def farBase : Int := 0x10000000
+
+/-- Each sample: the instruction naming `far_j`, and `far_j`'s address given the sample's. -/
+def farSamples : List ((ConstExpr → Instr) × (Int → Int)) :=
+  let page (v : Int) : Int := v / 4096 * 4096
+  let ldst (k : Nat) (t : ConstExpr) : Instr :=
+    let a : AddrExpr := ⟨rs .W64 10, .imm ⟨.lo12 t, none⟩⟩
+    match k with
+    | 0 => ⟨.W64, .LDR (rz .W64 9) (.addr a)⟩
+    | 1 => ⟨.W32, .LDR (rz .W32 9) (.addr a)⟩
+    | 2 => ⟨.W32, .LDRH (rz .W32 9) a⟩
+    | 3 => ⟨.W32, .LDRB (rz .W32 9) a⟩
+    | _ => ⟨.W64, .STR (rz .W64 9) a⟩
+  -- Branches: the last word in reach either way, and well inside.
+  ([fun t => ⟨.W64, .B t⟩, fun t => ⟨.W64, .BL t⟩].flatMap fun mk =>
+    [2 ^ 27 - 4, -2 ^ 27, 0x7000000, -0x7000004].map fun d => (mk, (· + d))) ++
+  ([fun t => ⟨.W64, .B_cond .NE t⟩, fun t => ⟨.W64, .CBZ (rz .W64 3) t⟩,
+      fun t => ⟨.W32, .CBNZ (rz .W32 5) t⟩].flatMap fun mk =>
+    [2 ^ 20 - 4, -2 ^ 20, 960 * 1024, -960 * 1024].map fun d => (mk, (· + d))) ++
+  ([fun t => ⟨.W64, .TBZ (rz .W64 1) 63 t⟩, fun t => ⟨.W32, .TBNZ (rz .W32 2) 5 t⟩].flatMap fun mk =>
+    [2 ^ 15 - 4, -2 ^ 15, 28 * 1024, -28 * 1024].map fun d => (mk, (· + d))) ++
+  ([2 ^ 20 - 1, -2 ^ 20, 0xABCDE, -0xABCDF].map fun d =>
+    (fun t => ⟨.W64, .ADR (rz .W64 4) t⟩, (· + d))) ++
+  -- adrp: the last page in reach forwards, 3 GiB forwards, 256 MiB back (to near 0).
+  ([fun t => ⟨.W64, .ADRP (rz .W64 6) t⟩, fun t => ⟨.W64, .ADRP (rz .W64 7) (.pg_hi21 t)⟩].flatMap fun mk =>
+    [fun pc => page pc + (2 ^ 20 - 1) * 4096 + 0x123, fun pc => pc + 0xC0000789,
+     fun pc => page pc - 2 ^ 28 + 0x456].map fun f => (mk, f)) ++
+  -- :lo12: with nontrivial low bits, aligned for the access.
+  [(fun t => addSubE 0 .W64 8 9 (.imm ⟨.lo12 t, .S0⟩), fun _ => 0x12345ABC),
+   (fun t => addSubE 0 .W32 8 9 (.imm ⟨.lo12 t, .S0⟩), fun _ => 0x9876FFF),
+   (ldst 0, fun _ => 0x12345FF8), (ldst 1, fun _ => 0x23456AB4), (ldst 2, fun _ => 0x3456FFE),
+   (ldst 3, fun _ => 0x456789FF), (ldst 4, fun _ => 0x56789A08)]
+
+def farInstr (j : Nat) : Instr :=
+  match farSamples[j]? with
+  | some (mk, _) => mk (.label s!"far_{j}")
+  | none => ⟨.W64, .NOP⟩
+
 /-! ## Files -/
 
 /-- The header of `cases.s` and `refused.s`: two lines. -/
@@ -768,6 +823,16 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     | .error _ => false
   let half := ext.size / 2
   let mut l := header ++ ".globl ext\n.globl ext2\nl_start:\n"
+  -- The far samples, first; `ld`'s arguments define their symbols.
+  let mut args := s!"-Ttext=0x{hexDigits farBase.toNat}\n"
+  let mut fail : UInt32 := 0
+  for ((_, at_), j) in farSamples.zipIdx do
+    let i := farInstr j
+    unless (checkInstr allFeatures i) matches .ok _ do
+      IO.eprintln s!"FAIL: the checker refuses the far sample {Print.instr i}"; fail := 1
+    l := l ++ s!"f_{j}:\n\t{Print.instr i}\n"
+    args := args ++ s!"--defsym=far_{j}=0x{hexDigits (at_ (farBase + 4 * j)).toNat}\n"
+  IO.FS.writeFile (dir / "link-args.txt") args
   for (i, j) in ext.zipIdx do
     if j = half then l := l ++ "\t.balign 16\next:\n" ++ String.join (List.replicate 16 "\tnop\n") ++
       "ext2:\n" ++ String.join (List.replicate 16 "\tnop\n")
@@ -775,8 +840,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.FS.writeFile (dir / "link.s") l
   IO.FS.writeFile (dir / "gated.s") (".text\n" ++ String.join (gated.map (s!"\t{Print.instr ·}\n")))
   let nAcc := (is.filter (·.accepted)).size
-  IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted, {is.size - nAcc} refused; {gated.length} feature-gated"
-  let mut fail : UInt32 := 0
+  IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted, {is.size - nAcc} refused; {gated.length} feature-gated; {farSamples.length} far (linked only)"
   for g in gated do
     match checkInstr [] g with
     | .error (.featureDisabled _) => pure ()
@@ -865,6 +929,24 @@ def placements (pc : Int) : List (Kraken.Label → Option Int) :=
   [fun s => if s = "ext2" then some 0x80040 else some 0x80000,
    fun s => if s = "ext2" then some (pc / 16 * 16 + 0x80) else some (pc / 16 * 16 + 0x40)]
 
+/-- Whether a fixup can resolve with the symbol at `S`, the fixup at `P`: the field ranges and
+alignments of AAELF64's relocation table, independently of `RelocKind.apply`. -/
+def expectResolves (kind : RelocKind) (S A P : Int) : Bool :=
+  let x := S + A
+  let d := x - P
+  let page (v : Int) : Int := v / 4096
+  match kind with
+  | .call26 | .jump26 => d % 4 = 0 && -2 ^ 27 ≤ d && d < 2 ^ 27
+  | .condbr19 => d % 4 = 0 && -2 ^ 20 ≤ d && d < 2 ^ 20
+  | .tstbr14 => d % 4 = 0 && -2 ^ 15 ≤ d && d < 2 ^ 15
+  | .adrPrelLo21 => -2 ^ 20 ≤ d && d < 2 ^ 20
+  | .adrPrelPgHi21 => let pd := page x - page P; -2 ^ 20 ≤ pd && pd < 2 ^ 20
+  | .addAbsLo12Nc | .ldst8AbsLo12Nc => true
+  | .ldst16AbsLo12Nc => x % 2 = 0
+  | .ldst32AbsLo12Nc => x % 4 = 0
+  | .ldst64AbsLo12Nc => x % 8 = 0
+  | _ => true
+
 def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let text ← IO.FS.readBinFile (dir / "text.bin")
   let syms := parseSyms (← IO.FS.readFile (dir / "syms.txt"))
@@ -878,8 +960,20 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let mut failures : Array String := #[]
   let mut exact := 0
   let mut decoded := 0
-  let mut localOnly := 0
+  let mut unresolvable := 0
   let mut seen : Nat := 0
+  -- The layout: every label (refused samples' too) after the words of the accepted samples
+  -- before it, and nothing else in `.text`.
+  let mut before := 0
+  for i in all do
+    if syms.get? s!"i_{i.k}" != some (4 * before) then
+      failures := failures.push s!"i_{i.k} at {syms.get? s!"i_{i.k}"}, not {4 * before}"
+    if i.accepted then before := before + 1
+  for l in [s!"i_{all.size}", "i_end"] do
+    if syms.get? l != some (4 * before) then
+      failures := failures.push s!"{l} at {syms.get? l}, not {4 * before}"
+  if text.size ≠ 4 * is.size then
+    failures := failures.push s!".text is {text.size} bytes, not 4 × {is.size} accepted instances"
   for i in all do
     let fail (msg : String) := s!"[i_{i.k}] {i.text} ({i.cls}): {msg}"
     -- Every label, in `cases.s`'s order, so that objdump names the same ones.
@@ -914,31 +1008,32 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         ({ offset := r.offset - pc, kind, symbol := r.sym, addend := r.addend } : Fixup RelocKind)
       if asFix.length ≠ asRel.length then
         failures := failures.push (fail s!"unknown relocation types: {repr asRel}")
-      let mut resolved := false
       for P in placements pc do
         let L' : Kraken.Label → Option Int := fun s =>
           if s = ".text" then some 0 else (L s).orElse fun _ => P s
+        let expect := f.fixups.all fun x =>
+          match L' x.symbol with
+          | some S => expectResolves x.kind S x.addend (pc + x.offset)
+          | none => false
         match f.resolve L' pc, ({ bytes := asBytes, fixups := asFix } : Fragment RelocKind).resolve L' pc with
         | .ok o, .ok t =>
-          resolved := true
+          if !expect then
+            failures := failures.push (fail s!"resolves (ours {hexWord o}, as's {hexWord t}) where the fields can't hold the fixups")
           if o != t then
             failures := failures.push (fail s!"resolved words differ: ours {hexWord o}, as {hexWord t}")
           for (who, w) in [("our", o), ("as's", t)] do
             if decodesTo L' pc i.instr w then decoded := decoded + 1
             else failures := failures.push (fail s!"{who} resolved word {hexWord w} decodes to {repr (AArch64Asm.Decode.decodeBytes w)}, not normalise {repr (AArch64Asm.Decode.normalise L' pc i.instr)}")
-        | .error _, .error _ => pure ()
+        | .error e, .error _ =>
+          if expect then failures := failures.push (fail s!"resolves neither way where the fields hold the fixups: {e}")
+          else unresolvable := unresolvable + 1
         | .ok _, .error e => failures := failures.push (fail s!"as's relocations don't resolve where ours do: {e}")
         | .error e, .ok _ => failures := failures.push (fail s!"our fixups don't resolve where as's do: {e}")
-      -- A `:lo12:` load or store of a local label at an address the access size does not
-      -- divide resolves neither way, wherever the external symbols are.
-      if !resolved then
-        if f.fixups.all (L ·.symbol |>.isSome) then localOnly := localOnly + 1
-        else failures := failures.push (fail "no symbol placement resolves the fixups")
   if seen ≠ relocs.size then
     failures := failures.push s!"{relocs.size - seen} relocations at no instance"
   IO.FS.writeFile (dir / "ours.s") (ours ++ s!"i_{all.size}:\ni_end:\n")
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
-  IO.println s!"a64-encoding-oracle: {is.size} accepted instances: {exact} identical (word and relocations), {failures.size} failures; {localOnly} resolve at no placement on either side (a local :lo12: target the access size does not divide)"
+  IO.println s!"a64-encoding-oracle: {is.size} accepted instances: {exact} identical (word and relocations), {failures.size} failures; {unresolvable} placements resolve neither way, as the fields' ranges and alignments say (a local :lo12: target the access size does not divide)"
   IO.println s!"a64-encoding-oracle: decoder: {decoded} resolved words (ours and as's, at each placement) decode to normalise"
   return if failures.isEmpty then 0 else 1
 
@@ -972,8 +1067,27 @@ def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         failures := failures.push (fail s!"linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
       else if !decodesTo L pc i.instr ldBytes then
         failures := failures.push (fail s!"ld's word {hexWord ldBytes} does not decode to normalise")
+  -- The far samples.
+  for j in List.range farSamples.length do
+    let i := farInstr j
+    n := n + 1
+    let fail (msg : String) := s!"[f_{j}] {Print.instr i} (far): {msg}"
+    let some pc := syms.get? s!"f_{j}" | failures := failures.push (fail "no label"); continue
+    let .ok f := checkInstr allFeatures i | failures := failures.push (fail "refused"); continue
+    for x in f.fixups do
+      kinds := kinds.insert x.kind.elfName
+      if !((L x.symbol).map (expectResolves x.kind · x.addend (pc + x.offset))).getD false then
+        failures := failures.push (fail s!"{x.symbol} is out of the field's reach (linked at {syms.get? x.symbol}, instance at {pc})")
+    let ldBytes := (text.extract (pc - base) (pc - base + 4)).data.toList
+    match f.resolve L pc with
+    | .error e => failures := failures.push (fail s!"resolve failed where ld's link succeeded: {e}")
+    | .ok o =>
+      if o != ldBytes then
+        failures := failures.push (fail s!"linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
+      else if !decodesTo L pc i ldBytes then
+        failures := failures.push (fail s!"ld's word {hexWord ldBytes} does not decode to normalise")
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
-  IO.println s!"a64-encoding-oracle: {n} instances linked by ld: {n - failures.size} resolve to ld's words and decode to normalise, {failures.size} failures; kinds {kinds.toList.mergeSort (· ≤ ·)}"
+  IO.println s!"a64-encoding-oracle: {n} instances linked by ld ({farSamples.length} far): {n - failures.size} resolve to ld's words and decode to normalise, {failures.size} failures; kinds {kinds.toList.mergeSort (· ≤ ·)}"
   return if failures.isEmpty then 0 else 1
 
 /-! ## Text -/
@@ -1008,6 +1122,11 @@ def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       failures := failures.push (fail s!"objdump can't decode as's word: {a[0]!}")
     else if a[0]! != o[0]! then
       failures := failures.push (fail s!"objdump shows '{o[0]!}' for ours, '{a[0]!}' for as")
+  -- Nothing else in either object's disassembly.
+  for (who, d) in [("as's", dAs), ("our", dOurs)] do
+    let n := d.fold (fun acc _ v => acc + v.size) 0
+    if n ≠ is.size then
+      failures := failures.push s!"{who} disassembly has {n} instructions, not {is.size}"
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
   IO.println s!"a64-encoding-oracle: objdump agrees on {is.size - failures.size} of {is.size} instances, {failures.size} failures"
   return if failures.isEmpty then 0 else 1
@@ -1042,57 +1161,111 @@ def unscaledMnemonic (mn : String) : String :=
 /-- The mnemonic of Kraken's printing. -/
 def mnemonicOf (i : Instr) : String := ((Print.instr i).splitOn " ").headD ""
 
-/-- Why the checker refuses a form GNU `as` accepts, and the mnemonics `objdump` may show for
-the word `as` assembles (empty: any). Each entry is a documented refusal
-(`docs/ASM-aarch64.md`): `as` would silently assemble a different instruction, or the form is
-outside milestone 15. -/
+/-- The access size in bytes and the address of a single load or store (or `prfm`) through an
+`AddrExpr`, from the Arm ARM's sizes, independently of the encoder. -/
+def singleAccess : Instr → Option (Int × AddrExpr)
+  | ⟨w, .LDR _ (.addr a)⟩ | ⟨w, .STR _ a⟩ => some (bits w / 8, a)
+  | ⟨_, .LDRB _ a⟩ | ⟨_, .STRB _ a⟩ | ⟨_, .LDRSB _ a⟩ => some (1, a)
+  | ⟨_, .LDRH _ a⟩ | ⟨_, .STRH _ a⟩ | ⟨_, .LDRSH _ a⟩ => some (2, a)
+  | ⟨_, .LDRSW _ (.addr a)⟩ => some (4, a)
+  | ⟨_, .PRFM _ a⟩ => some (8, a)
+  | _ => none
+
+/-- A label-free constant: its value. -/
+def litValue (e : ConstExpr) : Option Int :=
+  match lin e with
+  | some (v, []) => some v
+  | _ => none
+
+/-- Whether an expression has a relocation modifier (`:got:`, `:tprel:`, …). -/
+def hasSym : ConstExpr → Bool
+  | .sym .. => true
+  | .add a b | .sub a b => hasSym a || hasSym b
+  | .pg_hi21 a | .lo12 a | .hi12 a => hasSym a
+  | _ => false
+
+/-- An add/sub (immediate) instruction's immediate, and the mnemonics `as` makes of it with a
+negative immediate (the opposite operation) and with an unshifted one above 4095 (the same,
+shifted). -/
+def addSubImm : Instr → Option (ImmExpr × List String × List String)
+  | ⟨_, .ADD_e _ _ (.imm x)⟩ => some (x, ["sub"], ["add", "mov"])
+  | ⟨_, .ADDS_e _ _ (.imm x)⟩ => some (x, ["subs", "cmp"], ["adds", "cmn"])
+  | ⟨_, .SUB_e _ _ (.imm x)⟩ => some (x, ["add", "mov"], ["sub"])
+  | ⟨_, .SUBS_e _ _ (.imm x)⟩ => some (x, ["adds", "cmn"], ["subs", "cmp"])
+  | _ => none
+
+/-- An add/sub (extended register) instruction's width, extended register, and mnemonics. -/
+def addSubExt : Instr → Option (RegWidth × ExtRegExpr × List String)
+  | ⟨w, .ADD_e _ _ (.ext x)⟩ => some (w, x, ["add"])
+  | ⟨w, .ADDS_e _ _ (.ext x)⟩ => some (w, x, ["adds", "cmn"])
+  | ⟨w, .SUB_e _ _ (.ext x)⟩ => some (w, x, ["sub"])
+  | ⟨w, .SUBS_e _ _ (.ext x)⟩ => some (w, x, ["subs", "cmp"])
+  | _ => none
+
+/-- A 32-bit logical (immediate) instruction's immediate. -/
+def logical32Imm : Instr → Option ConstExpr
+  | ⟨.W32, .AND_i _ _ e⟩ | ⟨.W32, .ANDS_i _ _ e⟩ | ⟨.W32, .ORR_i _ _ e⟩ | ⟨.W32, .EOR_i _ _ e⟩ =>
+    some e
+  | _ => none
+
+/-- Why the checker refuses a form GNU `as` accepts, and the mnemonics `objdump` must show for
+the word `as` assembles. Each entry is a documented refusal (`docs/ASM-aarch64.md`): `as` would
+silently assemble a different instruction, or the form is outside milestone 15. Each is
+checked against the sample's own operands (the checker's error only picks the entry), so a
+checker regression that refuses a good form is a gap. -/
 def expectedRefusal (i : Instr) (e : InstrCheckError) : Option (String × List String) :=
-  match e, i with
-  | .unencodable (.unscaledOffset mn _ _), _ =>
-    some ("an unscaled offset: as assembles the unscaled form (write ldur/stur)", [unscaledMnemonic mn])
-  | .unencodable (.immOutOfRange _ v _ _), ⟨_, .ADD_e ..⟩ =>
-    some (if v < 0 then "a negative immediate: as assembles sub" else "an immediate above 4095: as shifts it (lsl #12)",
-      if v < 0 then ["sub"] else ["add", "mov"])
-  | .unencodable (.immOutOfRange _ v _ _), ⟨_, .ADDS_e ..⟩ =>
-    some (if v < 0 then "a negative immediate: as assembles subs" else "an immediate above 4095: as shifts it (lsl #12)",
-      if v < 0 then ["subs", "cmp"] else ["adds", "cmn"])
-  | .unencodable (.immOutOfRange _ v _ _), ⟨_, .SUB_e ..⟩ =>
-    some (if v < 0 then "a negative immediate: as assembles add" else "an immediate above 4095: as shifts it (lsl #12)",
-      if v < 0 then ["add", "mov"] else ["sub"])
-  | .unencodable (.immOutOfRange _ v _ _), ⟨_, .SUBS_e ..⟩ =>
-    some (if v < 0 then "a negative immediate: as assembles adds" else "an immediate above 4095: as shifts it (lsl #12)",
-      if v < 0 then ["adds", "cmn"] else ["subs", "cmp"])
-  | .unencodable (.invalidOperands _), ⟨_, .ADD_e _ _ (.ext _)⟩ =>
-    some ("an extended register of the wrong width: as silently uses the other width", ["add"])
-  | .unencodable (.invalidOperands _), ⟨_, .ADDS_e _ _ (.ext _)⟩ =>
-    some ("an extended register of the wrong width: as silently uses the other width", ["adds", "cmn"])
-  | .unencodable (.invalidOperands _), ⟨_, .SUB_e _ _ (.ext _)⟩ =>
-    some ("an extended register of the wrong width: as silently uses the other width", ["sub"])
-  | .unencodable (.invalidOperands _), ⟨_, .SUBS_e _ _ (.ext _)⟩ =>
-    some ("an extended register of the wrong width: as silently uses the other width", ["subs", "cmp"])
-  | .unsupported (.unsupportedExpr (.lo12 _)), ⟨_, .ADD_e _ _ (.imm ⟨_, .S12⟩)⟩ =>
-    some (":lo12: with lsl #12: as relocates the unshifted field (ADD_ABS_LO12_NC)", ["add"])
-  | .unencodable (.immOutOfRange _ v _ _), ⟨.W32, .AND_i ..⟩
-  | .unencodable (.immOutOfRange _ v _ _), ⟨.W32, .ANDS_i ..⟩
-  | .unencodable (.immOutOfRange _ v _ _), ⟨.W32, .ORR_i ..⟩
-  | .unencodable (.immOutOfRange _ v _ _), ⟨.W32, .EOR_i ..⟩ =>
-    if v < 0 then
+  match e with
+  | .unencodable (.unscaledOffset ..) => do
+    let (n, a) ← singleAccess i
+    let .imm { imm, index := none } := a.off | none
+    let v ← litValue imm
+    -- Not a scaled offset, but in the unscaled form's range.
+    guard ((v < 0 ∨ v % n ≠ 0 ∨ v / n ≥ 4096) ∧ -256 ≤ v ∧ v ≤ 255)
+    some ("an unscaled offset: as assembles the unscaled form (write ldur/stur)",
+      [unscaledMnemonic (mnemonicOf i)])
+  | .unencodable (.immOutOfRange ..) =>
+    match addSubImm i, logical32Imm i with
+    | some (x, neg, big), _ => do
+      let v ← litValue x.imm
+      -- What `as` can encode unshifted, or (without an explicit `lsl #12`) shifted.
+      let fits (u : Int) := (0 ≤ u ∧ u ≤ 4095) ∨ (x.shift == .S0 ∧ u % 4096 = 0 ∧ 0 ≤ u / 4096 ∧ u / 4096 ≤ 4095)
+      if v < 0 ∧ fits (-v) then
+        some ("a negative immediate: as assembles the opposite operation", neg)
+      else if x.shift == .S0 ∧ v > 4095 ∧ fits v then
+        some ("an immediate above 4095: as shifts it (lsl #12)", big)
+      else none
+    | none, some imm => do
+      let v ← litValue imm
+      guard (v < -2 ^ 31)
       some ("a 32-bit logical immediate below -2^31: as takes its low 32 bits (the encoder takes [-2^31, 2^32) only)",
         ["and", "ands", "tst", "orr", "mov", "eor"])
-    else none
-  | .unsupported (.unsupportedExpr e), ⟨_, .B _⟩ | .unsupported (.unsupportedExpr e), ⟨_, .BL _⟩ =>
-    if (lin e).map (·.2.isEmpty) == some true then
-      some ("an integer expression as a branch target: Kraken reads it as absolute, as as relative", [mnemonicOf i])
-    else none
-  | .unsupported (.unsupportedExpr (.sym ..)), _ =>
-    some ("a relocation modifier (milestones 16 and 20)", [])
-  | .unsupported (.unsupported _), ⟨_, .LDR _ (.lit _)⟩ | .unsupported (.unsupported _), ⟨_, .LDRSW _ (.lit _)⟩ =>
-    some ("a literal load (decision D6)", ["ldr", "ldrsw"])
-  | .unsupported (.unsupported _), ⟨_, .BLR_tlsdesc ..⟩ => some ("TLS descriptors (milestone 20)", ["blr"])
-  | .unsupported (.unsupportedExpr (.pg_hi21 (.sym ..))), _ | .unsupported (.unsupportedExpr (.lo12 (.sym ..))), _
-  | .unsupported (.unsupportedExpr (.hi12 (.sym ..))), _ =>
-    some ("a relocation modifier (milestones 16 and 20)", [])
-  | _, _ => none
+    | none, none => none
+  | .unencodable (.invalidOperands _) => do
+    let (w, x, mns) ← addSubExt i
+    let want : RegWidth := match x.ext.type, w with
+      | .UXTX, .W64 | .SXTX, .W64 => .W64
+      | _, _ => .W32
+    guard (x.reg.w ≠ want)
+    some ("an extended register of the wrong width: as silently uses the other width", mns)
+  | .unsupported (.unsupportedExpr _) =>
+    match i with
+    | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
+      if hasSym t then some ("a relocation modifier (milestones 16 and 20)", ["add"])
+      else some (":lo12: with lsl #12: as relocates the unshifted field (ADD_ABS_LO12_NC)", ["add"])
+    | ⟨_, .B t⟩ | ⟨_, .BL t⟩ =>
+      if !(t matches .int64 _) && (litValue t).isSome then
+        some ("an integer expression as a branch target: Kraken reads it as absolute, as as relative", [mnemonicOf i])
+      else none
+    | _ =>
+      if (AArch64Asm.AArch64.instrConsts i).any (hasSym ·.2) then
+        some ("a relocation modifier (milestones 16 and 20)", [mnemonicOf i])
+      else none
+  | .unsupported (.unsupported _) =>
+    match i with
+    | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ => some ("a literal load (decision D6)", ["ldr", "ldrsw"])
+    | ⟨_, .BLR_tlsdesc ..⟩ => some ("TLS descriptors (milestone 20)", ["blr"])
+    | _ => none
+  | _ => none
 
 /-- The first word of an `objdump` instruction text (its mnemonic). -/
 def mnemonic (t : String) : String := ((t.splitOn "\t").headD "").trimAscii.toString
@@ -1126,7 +1299,7 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     match expectedRefusal i.instr e with
     | none => failures := failures.push (fail s!"a gap: the checker refuses it ({e}), GNU as accepts it as {shown}")
     | some (why, mns) =>
-      if !mns.isEmpty && !(shown.any fun t => mns.contains (mnemonic t)) then
+      if !(shown.any fun t => mns.contains (mnemonic t)) then
         failures := failures.push (fail s!"refused ({why}), but as assembles {shown}, not {mns}")
       else rules := rules.insert why (rules.getD why 0 + 1)
   let total := (refusedInsts m seed).size
