@@ -219,11 +219,24 @@
   register names at every width, `cc`/`flags`, `memory` for every store, `redzone` for stores
   exactly in `[%rsp-128, %rsp)`, and for every store of a block that names `%rsp` or `%rbp`; `%rsp`
   never; DF restored after `std`) against a syntactic write set (`InlineAsm.effects`),
-  validated under Kraken's semantics in `lake test`, not proved. `tests/inline-asm/run.py`
-  (CI): 178 accepted corpus templates assemble with `as` 2.46 to the same bytes and relocations
+  validated under Kraken's semantics in `lake test`, not proved. The flags: `implicitCc`
+  (issue #59; CLI `--implicit-cc`) counts them as clobbered by every block, as GCC does on x86;
+  the default is the strict reading (a flag write needs `cc`), since a block accepted strictly
+  is safe for any consumer. Either way a flag read that is not set on every path to it (set
+  earlier and not made undefined since) is refused (`flagsInput`; `InlineAsm.flagUse`, the
+  SDM's read, set and preserved flags, validated under Kraken's semantics too). A jump to a constant
+  displacement that lands inside the block must land at the start of an item
+  (`branchIntoInstruction`), and a block with an integer `%rip` displacement has no indirect
+  branch (`indirectBranchWithRipOffset`, conservative). The flag analysis is conservative in three cases (`%cl` counts,
+  zero-rotation `rcl`/`rcr` and OF, known jump targets; docs/ASM-x86_64.md, "Limitations of
+  the flag analysis"). Issue #58: an unknown mnemonic is reported before the operands are read, and
+  `pause`, `lfence`, `sfence`, `rdtsc`, `rdtscp` (feature `rdtscp`) and `cpuid`, which Kraken
+  lacks, are accepted as their bytes (`InlineAsm.opaques`) with the SDM's implicit registers
+  for the clobber check only. `tests/inline-asm/run.py`
+  (CI): 205 accepted corpus templates assemble with `as` 2.46 to the same bytes and relocations
   as their printed items, 82 refusals have their expected kinds. CLI hook:
-  `lean-verified-asm inline-asm [--clobbers …] [--output REG]… TEMPLATE` (JSON; exit 4 on a
-  refusal). Kraken gaps IA1 and IA9 in `docs/KRAKEN.md`.
+  `lean-verified-asm inline-asm [--clobbers …] [--output REG]… [--implicit-cc] TEMPLATE` (JSON;
+  exit 4 on a refusal). Kraken gaps IA1 and IA9 in `docs/KRAKEN.md`.
 
 - **Printing options for byte-exact comparison with compiler output** (branch `printopts-40`,
   issue kim-em/lean-verified-asm#40; `docs/ASM.md`, "Printing" and "Alignment with the

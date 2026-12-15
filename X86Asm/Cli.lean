@@ -17,7 +17,7 @@ lean-verified-asm input.json -o out.s --target=x86_64 [--pic|--pie] [--features=
             [--stack-protector] [--assume-copy-relocs] [--assume-canonical-plt] [--peephole]
             [--emit=asm|obj] [--decls-at-use]
 lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...] [--output REG]...
-            [--features=...] TEMPLATE
+            [--implicit-cc] [--features=...] TEMPLATE
 ```
 
 `targetSpec` is what the core's parser knows of x86-64: its one option of its own, `--cet`, and
@@ -38,7 +38,7 @@ def targetSpec : VerifiedAsm.Cli.TargetSpec where
   name := "x86_64"
   options := ["--cet"]
   feature s := (Feature.parse? s).map Feature.name
-  featureHelp := "popcnt, lzcnt (abm), bmi1, cx16, adx, bmi2, fma"
+  featureHelp := "popcnt, lzcnt (abm), bmi1, cx16, adx, bmi2, fma, rdtscp"
 
 /-- Parsed command-line options, for x86-64. -/
 structure Options where
@@ -87,8 +87,11 @@ structure InlineOptions where
   clobbers : List String := []
   outputs : List String := []
   features : List Feature := []
-  /-- Whether `--clobbers` or `--output` was given (even with an empty list): then the writes
-  are checked. -/
+  /-- `--implicit-cc`: the flags count as clobbered, as GCC treats every asm statement on x86
+  (`checkClobbers`'s `implicitCc`). -/
+  implicitCc : Bool := false
+  /-- Whether `--clobbers`, `--output` or `--implicit-cc` was given (even with an empty list):
+  then the writes are checked. -/
   check : Bool := false
   deriving Repr, Inhabited
 
@@ -103,6 +106,7 @@ def goInline : List String → Option String → InlineOptions →
   | ["--clobbers"], _, _ => .error "inline-asm: --clobbers needs an argument"
   | "--output" :: r :: rest, t, o => goInline rest t { o with outputs := o.outputs ++ [r], check := true }
   | ["--output"], _, _ => .error "inline-asm: --output needs an argument"
+  | "--implicit-cc" :: rest, t, o => goInline rest t { o with implicitCc := true, check := true }
   | arg :: rest, t, o =>
     if arg.startsWith "--features=" then do
       let fs ← parseFeatures (arg.drop "--features=".length).toString

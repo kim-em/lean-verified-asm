@@ -83,6 +83,10 @@ def cliTests : TestM Unit := do
   check "inline-asm empty clobbers still check" <| parseInline ["--clobbers", "", "nop"] matches
     .ok { clobbers := [], check := true, .. }
   check "inline-asm no check" <| parseInline ["nop"] matches .ok { check := false, .. }
+  check "inline-asm implicit cc" <| parseInline ["--implicit-cc", "nop"] matches
+    .ok { implicitCc := true, check := true, .. }
+  check "inline-asm strict cc" <| parseInline ["--clobbers", "cc", "nop"] matches
+    .ok { implicitCc := false, .. }
   check "inline-asm empty template" <| parseInline [""] matches .ok { template := "", .. }
   check "inline-asm no template" <| parseInline ["--clobbers", "cc"] matches .error _
   check "inline-asm two templates" <| parseInline ["nop", "nop"] matches .error _

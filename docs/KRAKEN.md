@@ -519,7 +519,9 @@ printer writes. `tests/inline-asm/corpus.json` records each case below and wheth
 2.46 accepts it. Candidates for fork changes:
 
 IA1. **Missing instructions common in inline asm:** `pause`, `lfence`, `sfence` (only `mfence`
-     exists), `rdtsc`, `rdtscp`, `cpuid`, `int3`, `int $n`, `syscall`, `pushf`/`popf`,
+     exists), `rdtsc`, `rdtscp`, `cpuid` (issue #58: templates carry these six as their bytes,
+     `InlineAsm.opaques`, with SDM write sets for the clobber check only; no Kraken semantics
+     or encoder), `int3`, `int $n`, `syscall`, `pushf`/`popf`,
      `clflush`, `rdrand`, `xgetbv`, and the string instructions `lods`, `scas`, `cmps` with
      their `repe`/`repne` prefixes (refused as `unknownMnemonic`, `unsupportedPrefix`). `rep`
      exists only on `movs`/`stos` (`rep ret` is refused), and `nop` only in the SDM's
