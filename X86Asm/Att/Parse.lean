@@ -19,8 +19,8 @@ its own lexer (`X86Asm.Att.lex`); it does not use Kraken's run-time parser.
 (`lock`, `rep`, `addr32`, `notrack`, `data16`, `{disp8}`, `{disp32}`), the mnemonic, and the
 operands, split at the commas outside parentheses. Each operand is read into an `Opnd`: a
 register, an immediate `$e`, a memory reference `seg:disp(base,index,scale)` (or an absolute
-`seg:disp`), or `*` and an operand. Expressions are those the printer writes: numbers, symbols,
-`sym@modifier` and `.`, joined by `+` and `-` (left-associative); a number may carry a unary `-`.
+`seg:disp`), or `*` and an operand. Expressions are those the printer writes: numbers, symbols
+(words, or quoted names such as `"$1"` and `"a b"`), `sym@modifier` and `.`, joined by `+` and `-` (left-associative); a number may carry a unary `-`.
 
 **The mnemonic table is the printer's.** `samples` lists every operation at every width, with
 the variants that change the mnemonic (condition codes, `rep`, the `movsx` source kinds, the
@@ -56,7 +56,9 @@ corpus differential, `tests/inline-asm/run.py`):
 * the GNU `as` and Intel aliases: condition codes (`jz`, `setnae`, `cmovc`, …), `sal`, `cqo`,
   `cdq`, `cwd`, `cdqe`, `cwde`, `cbw`, and `movzbl`/`movslq`-style names with a register source;
 * `xchg` with its memory operand first, and a shift or rotate with no count (by 1);
-* `0(…)` for `(…)`, `(b,i)` for `(b,i,1)`, and a signed zero (`$-0`, `-0(%rax)`) for `0`.
+* `0(…)` for `(…)`, `(b,i)` for `(b,i,1)`, and a signed zero (`$-0`, `-0(%rax)`) for `0`;
+* a symbol quoted or not when it lexes as a word (`"foo"` for `foo`, `.foo` for the printer's
+  `".foo"`; `unquote`).
 
 Literals are signed 64-bit: `0` to `2^63 - 1`, and with a unary `-` down to `-2^63`. GNU `as`
 also takes the unsigned bit patterns up to `2^64 - 1` (`$0xffffffffffffffff` for `$-1`); they
@@ -115,6 +117,11 @@ def term (ts : TokList) (endAt : Nat) : Except ParseError (ConstExpr × Nat) :=
     | some x => .ok (.sym x s, 2)
     | none => .error ⟨j, .syntax s!"unknown modifier `@{m}`"⟩
   | (.word s, _) :: _ => .ok (.label s, 1)
+  | (.quoted s, _) :: (.modifier m, j) :: _ =>
+    match modifiers.find? (fun x => (toString x).toLower == m) with
+    | some x => .ok (.sym x s, 2)
+    | none => .error ⟨j, .syntax s!"unknown modifier `@{m}`"⟩
+  | (.quoted s, _) :: _ => .ok (.label s, 1)
   | (_, j) :: _ => .error ⟨j, .syntax "expected a number or a symbol"⟩
   | [] => .error ⟨endAt, .syntax "expected a number or a symbol"⟩
 
@@ -720,10 +727,21 @@ def dropNegZero : Option Tok → List Tok → List Tok
   | _, t :: rest => t :: dropNegZero (some t) rest
   | _, [] => []
 
-/-- The normalisations applied to both sides: a signed zero reads as `0`, a `0` displacement
-before `(` is dropped, and an index without a scale gets scale `1`. -/
+/-- A quoted name that also lexes as a word, other than `.`, is that word: `as` reads `".foo"`
+and `.foo` as the same symbol, and the printer quotes names that are not plain
+(`Names.quote`). -/
+def unquote : Tok → Tok
+  | .quoted s =>
+    match s.toList with
+    | c :: cs => if isWordStart c && cs.all isWordChar && s != "." then .word s else .quoted s
+    | [] => .quoted s
+  | t => t
+
+/-- The normalisations applied to both sides: a quoted name that lexes as a word is the word
+(`unquote`), a signed zero reads as `0`, a `0` displacement before `(` is dropped, and an index
+without a scale gets scale `1`. -/
 def normOperand (ts : List Tok) : List Tok :=
-  let ts := dropNegZero none ts
+  let ts := dropNegZero none (ts.map unquote)
   let dropZero : List Tok → List Tok
     | .num 0 :: .punct '(' :: rest => .punct '(' :: rest
     | .punct '*' :: .num 0 :: .punct '(' :: rest => .punct '*' :: .punct '(' :: rest
