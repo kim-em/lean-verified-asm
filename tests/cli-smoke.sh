@@ -49,7 +49,7 @@ expect 0 "$good" -o "$tmp/out.s" --target=x86_64 --target=x86_64
 expect 2 tests/json/invalid/target_aarch64.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/target_unknown.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/missing_target.json -o "$tmp/out.s" $x
-expect 3 tests/json/invalid/version1.json -o "$tmp/out.s" $x
+expect 3 tests/json/invalid/version3.json -o "$tmp/out.s" $x
 rm -f "$tmp/out.s"
 expect 2 "$good" -o "$tmp/out.s" --target=aarch64
 [ -e "$tmp/out.s" ] && { echo "FAIL: output written for --target=aarch64"; fail=1; }
@@ -124,7 +124,7 @@ items = ([{"label": "f"}, {"cfi": {"op": "startproc"}}] +
          [{"instr": {"op": "pop", "size": 64, "dst": "rbx"}},
           {"cfi": {"op": "adjustCfaOffset", "offset": -8}},
           {"instr": {"op": "ret", "size": 64}}, {"cfi": {"op": "endproc"}}])
-json.dump({"format": "lean-verified-asm", "version": 2, "target": "x86_64",
+json.dump({"format": "lean-verified-asm", "version": 1, "target": "x86_64",
   "symbols": [{"name": "f", "type": "function", "definition": {"atLabel": {"size": {"bytes": 1}}}},
               {"name": "x", "type": "tls_object"}, {"name": "__tls_get_addr", "type": "function"}],
   "sections": [{"name": ".text", "items": items}]}, open(sys.argv[1], "w"))

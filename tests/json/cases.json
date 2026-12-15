@@ -50,7 +50,7 @@
   {"file": "valid/quoted_names.json", "flags": ["--pie"], "run": {"link": ["-pie"], "stdout": ""}},
   {"file": "valid/quoted_names.json", "flags": ["--peephole"], "run": {"link": ["-no-pie"], "stdout": ""}},
 
-  {"file": "invalid/version3.json", "schema": false, "exit": 3, "stderr": "unsupported format version 3: this decoder reads version 2 only"},
+  {"file": "invalid/version3.json", "schema": false, "exit": 3, "stderr": "unsupported format version 3: this decoder reads version 1 only"},
   {"file": "invalid/no_version.json", "schema": false, "exit": 3, "stderr": "missing field \"version\""},
   {"file": "invalid/wrong_format.json", "schema": false, "exit": 3, "stderr": "format: expected \"lean-verified-asm\""},
   {"file": "invalid/target_aarch64.json", "schema": true, "exit": 2, "stderr": "target_aarch64.json: not yet supported: the program's target \"aarch64\""},
@@ -129,7 +129,6 @@
   {"file": "invalid/cfi_rel_unaligned.json", "schema": true, "exit": 4, "stderr": "badCfiOffset (-13)"},
   {"file": "invalid/cfi_adjust_unaligned.json", "schema": true, "exit": 4, "stderr": "badCfiOffset (-12)"},
 
-  {"file": "invalid/version1.json", "schema": false, "exit": 3, "stderr": "invalid/version1.json: format version 1 (\"format\": \"lean-x86-64-asm\") is no longer read: this decoder reads version 2 (\"format\": \"lean-verified-asm\", \"version\": 2, with \"target\" in place of \"arch\"); scripts/json-v1-to-v2.py converts a file"},
   {"file": "invalid/missing_target.json", "schema": false, "exit": 3, "stderr": "missing_target.json: missing field \"target\""},
   {"file": "invalid/target_aarch64.json", "flags": ["--target=aarch64"], "schema": true, "exit": 2, "stderr": "lean-verified-asm: not yet supported: --target=aarch64"},
   {"file": "invalid/target_unknown.json", "schema": false, "exit": 3, "stderr": "target_unknown.json: target: unknown target \"riscv64\" (targets: x86_64; not yet supported: aarch64)"},

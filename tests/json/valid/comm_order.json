@@ -1,6 +1,6 @@
 {
   "format": "lean-verified-asm",
-  "version": 2,
+  "version": 1,
   "target": "x86_64",
   "symbols": [
     {"name": "big", "binding": "local", "type": "object", "definition": {"common": {"size": 32, "align": 32}}},

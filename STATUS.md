@@ -1670,7 +1670,7 @@ on an AArch64 object (13.5); the AArch64 JSON codec and its schema branch (15.7)
   | `LeanX86Asm.Cli.usage`, `LeanX86Asm.Cli.Emit` | `VerifiedAsm.Driver.usage`, `VerifiedAsm.Cli.Emit` |
   | `Main.lean`'s run loop, output writers and `ExitCode` | `VerifiedAsm.Driver` (`VerifiedAsm.Driver.ExitCode`); the x86-64 backend, `Cli.Options.target` and `runInline` are `X86Asm.Driver` (`X86Asm.backend`) |
   | CLI `lean-x86asm input.json -o out.s …` | `lean-verified-asm input.json -o out.s --target=x86_64 …` (`--target=` required) |
-  | JSON `{"format": "lean-x86-64-asm", "version": 1, "arch": "x86_64", …}` | `{"format": "lean-verified-asm", "version": 2, "target": "x86_64", …}` (`scripts/json-v1-to-v2.py` converts) |
+  | JSON `"format": "lean-x86-64-asm"`, `"arch": "x86_64"` | `"format": "lean-verified-asm"`, `"target": "x86_64"` |
   | DWARF `DW_AT_producer` `lean-x86-64-asm` | `lean-verified-asm` |
 
   **Public entry modules.** Import these; the others are their parts.
@@ -1705,8 +1705,8 @@ on an AArch64 object (13.5); the AArch64 JSON codec and its schema branch (15.7)
      the package name on the first line of `lakefile.toml` (`name = "lean-verified-asm"`) and
      the top-level `"name"` of `lake-manifest.json` (`"«lean-verified-asm»"`).
   Unchanged: the
-  JSON format name `lean-x86-64-asm` and version 1 (a new version comes with `--target`,
-  milestone 13.8, below), and the `LXA_*` environment variables of the harnesses.
+  JSON format name `lean-x86-64-asm` (it changes with `--target`, milestone 13.8, below), and
+  the `LXA_*` environment variables of the harnesses.
 - **Core library (milestone 13.2, breaking).** These modules moved, with their namespace
   (`X86Asm.` becomes `VerifiedAsm.`): `X86Asm.Program.{Basic,Names,Print,Check}` →
   `VerifiedAsm.Program.*` (`Arch`, `Program`, `Item`, `Section`, `Symbol`, `SectionName`,
@@ -1764,15 +1764,14 @@ on an AArch64 object (13.5); the AArch64 JSON codec and its schema branch (15.7)
   `decItem`, `encSection`, `decSection` (now generic, taking the codec instance), the other
   table, encoder and decoder names, `formatName`, `formatVersion`, `checkVersion`,
   `maxNesting` and `textDepth` are `VerifiedAsm.JsonFmt.*`.
-- **`--target` and JSON format version 2 (milestone 13.8, breaking).** The CLI requires
+- **`--target` and the JSON `"target"` field (milestone 13.8, breaking).** The CLI requires
   `--target=x86_64` (also `inline-asm --target=x86_64 …`); without it, it exits 1.
-  `--target=aarch64` exits 2 (not yet supported). JSON programs are format version 2:
-  `"format": "lean-verified-asm"`, `"version": 2`, and `"target": "x86_64"` in place of
-  `"arch"`; version-1 files are refused (exit 3) and `scripts/json-v1-to-v2.py FILE...` converts
-  them in place (atomically; other files are left alone). `inline-asm` takes `--target=` only
+  `--target=aarch64` exits 2 (not yet supported). JSON programs have
+  `"format": "lean-verified-asm"`, `"version": 1`, and `"target": "x86_64"` in place of
+  `"arch"`; files of another format or version are refused (exit 3). `inline-asm` takes `--target=` only
   at option boundaries (not as the operand of `--clobbers` or `--output`). A program whose target is not `--target`'s is refused (exit 3; `"aarch64"`
   exit 2). In Lean: `JsonFmt.Codec`'s field `arch` is now `target`; `formatName` is
-  `"lean-verified-asm"`, `formatVersion` 2 (new: `formatNameV1`, `v1Message`, `header`); the
+  `"lean-verified-asm"` (new: `header`); the
   decoders' target-mismatch error reads `target: expected "x86_64", got "aarch64"` (was
   `arch: unsupported architecture …`); `Program.toJson_eq`/`fromJsonRaw_eq` state the new
   bodies; `X86Asm.JsonFmt.fromJson_toJson` is unchanged. `X86Asm.Cli.parse` requires
