@@ -204,7 +204,9 @@ the encoder never chooses or refuses:
 * a logical immediate with `immr` bits above its element size (a second encoding of the same
   value: the encoder gives `immr` below it, as GNU `as` does);
 * a byte access's register offset with `S = 0` (`ldrb w0, [x1, x2]` as GNU `as` encodes it
-  without the amount; the encoder writes the printed `lsl #0`, `S = 1`);
+  without the amount; the encoder writes the printed `lsl #0`, `S = 1`). This follows the
+  encoder rather than accepting both encodings of shift 0 (decided in review): the decoder's
+  set is exactly the encoder's;
 * `smulh`/`umulh` with `Ra ≠ 31`, and the reserved bits of every class (`opt`, `o0`, `S`, …);
 * writeback to a transferred register, and a pair load into one register twice (CONSTRAINED
   UNPREDICTABLE; GNU `as` warns);
@@ -237,8 +239,11 @@ instruction the decoder gives back for `i` encoded and resolved at `pc` with sym
 (the inverse theorem, milestone 19; tested now). It resolves each symbolic field as its fixup
 does: a branch, `cbz`/`tbz` or `adr` target `sym + k` becomes `S + A - P`, an `adrp` target
 (`sym + k` or `:pg_hi21:(sym + k)`) `Page(S + A) - Page(P)`, both in 64-bit arithmetic
-(`RelocKind.value`), and `:lo12:(sym + k)` the low 12 bits of `S + A`. A symbol `L` doesn't
-define, and a form the encoder refuses, is left alone. It makes canonical every choice the
+(`RelocKind.value`), and `:lo12:(sym + k)` the low 12 bits of `S + A`. It applies only to an
+instruction the encoder accepts and whose fixup resolves at `pc` under `L`: any other
+instruction is returned unchanged, so normalising never turns a refused form (`and w0, w1,
+#0x100000001`, an out-of-range constant expression, `tbz x0, #64`, an undefined or
+out-of-range symbol) into a different, valid one. It makes canonical every choice the
 encoding loses:
 
 1. **Constant expressions** in a field that takes a constant (immediates, offsets, logical and

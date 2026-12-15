@@ -40,7 +40,7 @@ def layouts : List ((Kraken.Label → Option Int) × Int) :=
 
 /-- What the round trip gives for one instruction. -/
 inductive Outcome where
-  /-- The encoder refuses it. -/
+  /-- The encoder refuses it (and `normalise` leaves it unchanged). -/
   | refused
   /-- It encodes, but resolves under none of the layouts (a fixup out of range). -/
   | unresolved
@@ -50,12 +50,18 @@ inductive Outcome where
 
 def roundTrip (i : Instr) : Outcome :=
   match encode i with
-  | .error _ => .refused
+  | .error _ =>
+    if layouts.all fun (L, pc) => normalise L pc i == i then .refused
+    else .bad s!"{Print.instr i}: refused, but normalise rewrites it"
   | .ok f =>
     let rs := layouts.filterMap fun (L, pc) =>
       match f.resolve L pc with
       | .ok bs => some (L, pc, bs)
       | .error _ => none
+    -- Where the fixup doesn't resolve, `normalise` leaves the instruction alone.
+    if !(layouts.all fun (L, pc) => (f.resolve L pc).toOption.isSome || normalise L pc i == i) then
+      .bad s!"{Print.instr i}: unresolved, but normalise rewrites it"
+    else
     if rs.isEmpty then .unresolved else
     match rs.find? fun (L, pc, bs) => decodeBytes bs != some (normalise L pc i) with
     | some (L, pc, bs) =>
@@ -131,6 +137,29 @@ def L0 : Kraken.Label → Option Int := fun _ => some 0x41238
   ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.int64 0x238, none⟩⟩)⟩
 -- An undefined symbol is left alone.
 #guard normalise (fun _ => none) 0 ⟨.W64, .B (.label "f")⟩ == ⟨.W64, .B (.label "f")⟩
+
+/-- Whether `normalise` leaves `i` unchanged (under `L` at `pc`). -/
+def unchanged (i : Instr) (L : Kraken.Label → Option Int := L0) (pc : Int := 0) : Bool :=
+  normalise L pc i == i
+
+-- What the encoder refuses is never rewritten into something it accepts: a logical immediate
+-- that truncates to a bitmask, constant expressions that fold out of range, a `tbz` bit past
+-- the width (or a misaligned target, which would otherwise become the W form), and symbols
+-- that are undefined, out of range or misaligned for their fixup.
+#guard (encode ⟨.W32, .AND_i .W0 .W1 (.int64 0x100000001)⟩).toOption.isNone
+#guard (encode ⟨.W32, .AND_i .W0 .W1 (.int64 1)⟩).toOption.isSome
+#guard unchanged ⟨.W32, .AND_i .W0 .W1 (.int64 0x100000001)⟩
+#guard unchanged ⟨.W32, .AND_i .W0 .W1 (.int64 (-2147483649))⟩
+#guard unchanged ⟨.W64, .MOVZ .X0 (.add (.int64 65535) (.int64 1)) .LSL0⟩
+#guard unchanged ⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.add (.int64 4000) (.int64 100), .S0⟩)⟩
+#guard unchanged ⟨.W64, .LDR .X0 (.addr ⟨.X1, .imm ⟨.add (.int64 4) (.int64 0), none⟩⟩)⟩
+#guard unchanged ⟨.W64, .TBZ .X0 64 (.int64 8)⟩
+#guard unchanged ⟨.W64, .TBNZ .X0 3 (.int64 6)⟩
+#guard unchanged ⟨.W64, .B (.label "f")⟩ (fun _ => none)
+#guard unchanged ⟨.W64, .TBZ .X0 3 (.label "f")⟩
+#guard unchanged ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.label "f"), none⟩⟩)⟩
+  (fun _ => some 0x41234)
+#guard unchanged ⟨.W64, .ADRP .X0 (.label "f")⟩ (fun _ => some (2 ^ 33))
 
 /-! ## Generated instances of every class -/
 

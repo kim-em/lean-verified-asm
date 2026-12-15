@@ -43,9 +43,14 @@ Nothing else is lost. Every other field is a distinct bit pattern (registers, in
 and the zero register in their positions; shift and extend types and amounts; widths of
 operations, registers and accesses; conditions; `nzcv`; bitfield, `extr` and `tbz` bit
 numbers; `brk`/`udf` immediates; prefetch operations; pre-, post- or no indexing; `ret`'s
-register, which `ret` without one leaves as `x30` in the AST already). The forms the encoder
-refuses have no word, and normalising them means nothing: `normalise` leaves them alone, as it
-leaves a field whose symbol `L` does not define.
+register, which `ret` without one leaves as `x30` in the AST already).
+
+**Only encodable, resolvable instructions are rewritten.** `normalise` first runs the encoder
+and resolves its fragment at `pc` under `L`; if either fails, `i` is returned unchanged, and
+only otherwise are the rules above applied (`normaliseCore`). So normalising never turns a
+form the encoder refuses (`and w0, w1, #0x100000001`, an out-of-range constant expression,
+`tbz x0, #64`) into a different, valid one, and never touches a field whose symbol `L` does not
+define or whose fixup is out of range.
 -/
 
 @[expose] public section
@@ -184,9 +189,20 @@ def normaliseBranch (L : Kraken.Label → Option Int) (pc : Int) :
   | _, .NOP => ⟨.W64, .NOP⟩
   | w, op => ⟨w, normaliseData L (normaliseMem L op)⟩
 
-/-- The instruction the decoder gives back for `i`, encoded and resolved at `pc` with symbols
-at `L` (see the module docstring). -/
-def normalise (L : Kraken.Label → Option Int) (pc : Int) (i : Instr) : Instr :=
+/-- The canonical form of an instruction, by the rules of the module docstring, whether or not
+it encodes: `normalise` applies it only to an instruction that encodes and resolves. -/
+def normaliseCore (L : Kraken.Label → Option Int) (pc : Int) (i : Instr) : Instr :=
   normaliseBranch L pc i.operation
+
+/-- The instruction the decoder gives back for `i`, encoded and resolved at `pc` with symbols
+at `L`; `i` itself if the encoder refuses it or its fixup does not resolve (see the module
+docstring). -/
+def normalise (L : Kraken.Label → Option Int) (pc : Int) (i : Instr) : Instr :=
+  match encode i with
+  | .ok f =>
+    match f.resolve L pc with
+    | .ok _ => normaliseCore L pc i
+    | .error _ => i
+  | .error _ => i
 
 end AArch64Asm.Decode
