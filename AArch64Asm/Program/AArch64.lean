@@ -257,19 +257,26 @@ def dropModifiers : ConstExpr → ConstExpr
   | e => e
 
 /-- Whether `constIssues` judges the place of the constant `e` (its shape without modifiers
-against its context): not when `e` holds `:hi12:` or the current instruction's address, which
-are reported alone. -/
+against its context): not when `e` holds `:hi12:` or the current instruction's address, beside
+which only the outer operator's place is judged (`operatorIssues`). -/
 def placeJudged (e : ConstExpr) : Bool := (refusedParts (dropModifiers e)).isEmpty
+
+/-- Where the outermost operator of a constant is out of place whatever its operand: `:lo12:`
+in an immediate that takes none (`add #imm` with `lsl #12`, say), and `:pg_hi21:` outside
+`adrp`. -/
+def operatorIssues : Ctx × ConstExpr → List FormIssue
+  | (.imm, e@(.lo12 _)) | (.imm, e@(.pg_hi21 _)) | (.lo12Imm, e@(.pg_hi21 _)) => immIssues e
+  | _ => []
 
 /-- Why one operand constant would not print faithfully: the parts refused everywhere
 (`refusedParts`), and then why its shape does not fit its place. A relocation modifier does
 not hide the second: the shape is that of the constant without its modifiers
-(`dropModifiers`). `:hi12:` and the current instruction's address are reported alone, since
-they leave no shape to judge. -/
+(`dropModifiers`). `:hi12:` and the current instruction's address leave no shape to judge, so
+beside them only the outer operator's place is (`operatorIssues`). -/
 def constIssues : Ctx × ConstExpr → List FormIssue
   | (c, e) =>
     let refused := refusedParts e
-    if !placeJudged e then refused else refused ++
+    if !placeJudged e then refused ++ operatorIssues (c, e) else refused ++
     let e := dropModifiers e
     match c, e with
     | .branch, .int64 _ => []

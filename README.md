@@ -26,7 +26,9 @@ The library then:
   a diagnostic naming the item. What only the final link decides, such as where an undefined
   symbol is defined, is left to the caller;
 - **prints** GNU assembler source for a checked program, or on x86-64 writes the ELF object
-  directly;
+  directly. The direct writer takes most checked programs, not all: it refuses the few
+  instructions `as` encodes differently from the encoder (`xchgq %rax, %rax`, say), and the GNU
+  `as` path remains for those;
 - **supplies building blocks** (on x86-64 so far): frames, calls and varargs, block copies,
   jump tables, constant pools, builtins, atomics, TLS and hardening, as Lean functions that
   return instructions, most with a theorem about what they do under the instruction semantics

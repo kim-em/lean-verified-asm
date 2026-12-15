@@ -126,10 +126,11 @@ with each symbol's declarations at its first use under `--decls-at-use`.
 * **Exit codes** are the driver's: 3 for a program the decoder refuses (or one for another
   target: an x86-64 program with `--target=aarch64`, or an AArch64 one with `--target=x86_64`),
   4 for one `check` rejects (every error, then the count), 0 with the source written. An error
-  starts with its position: a JSON path (`sections[0].items[3]`) for an item, or the section's
-  name for a section's size. Each error is one line: the names and instructions an error quotes
-  are written with their control characters escaped (a newline as `\x0a`, or `\n` inside a
-  quoted name).
+  line is `lean-verified-asm:`, the input path, and the error's position: a JSON path
+  (`sections[0].items[3]`) for an item, or the section's name for a section's size. Each error
+  is one line: the input path and the names and instructions an error quotes are written with
+  their control characters and the Unicode line separators escaped (a newline as `\x0a`, U+2028
+  as `\u2028`, or `\n` inside a quoted name).
 
 ## The phase-safe API on AArch64
 
@@ -322,8 +323,8 @@ warning. The checker refuses each, naming the form to write instead.
 |---|---|---|
 | An unsigned offset that is not a multiple of the access size in `[0, 4095 × S]` (`ldr x0, [x1, #3]`), in a single load or store | the unscaled form, `ldur`/`stur`, when the offset is in `[-256, 255]` | `LDUR`, `STUR`, … explicitly (decision D3) |
 | The same for `prfm` (`prfm pldl1keep, [x1, #3]`) | `prfum` | nothing: `prfum` is not in Kraken's AST, so this prefetch form is not supported |
-| `add`, `sub`, `adds`, `subs` (and `cmp`, `cmn`) of a negative immediate | the opposite operation, shifted if need be (`add x0, x1, #-4096` is `sub x0, x1, #1, lsl #12`) | the opposite operation |
-| An arithmetic immediate above 4095 without `lsl #12` | the immediate shifted, `lsl #12`, when it is a multiple of 4096 | the shifted form |
+| `add`, `sub`, `adds`, `subs` (and `cmp`, `cmn`) of a negative immediate | the opposite operation, shifted if need be (`add x0, x1, #-4096` is `sub x0, x1, #1, lsl #12`), when its immediate is encodable (in `[0, 4095]`, or a multiple of 4096 below `2^24` shifted) | the opposite operation, when it is encodable; otherwise the immediate needs another instruction |
+| An arithmetic immediate above 4095 without `lsl #12` | the immediate shifted, `lsl #12`, when it is a multiple of 4096 below `2^24` (GNU `as` 2.42 rejects `add x0, x1, #16777216`) | the shifted form, when it is encodable; otherwise the immediate needs another instruction |
 | An extended register of the wrong width (`add x0, x1, x2, uxth`, `add x0, x1, w2, uxtx`) | the other width (`w2`, `x2`) | for an X register with a 32-bit or narrower extend, its W register (the extend reads the same low bits); for a W register with `uxtx`/`sxtx`, the operands the program means (`as` would read all 64 bits of `x2`) |
 | A 32-bit logical immediate below `-2^31` | its low 32 bits (as Kraken's semantics does) | the value in `[-2^31, 2^32)` |
 | An integer expression as a branch target (`b (4 + 4)`) | a branch relative to the instruction, which Kraken reads as absolute | a label at the intended target (a literal displacement means another address than the expression does in Kraken) |
@@ -369,9 +370,11 @@ the form has no encoding, and the encoder refuses it (`unencodable: no encoding 
 The encoder stops at its first error, so its message is left out only where the form issues
 give the same reason: an instruction refused as a whole (a literal load, `.tlsdesccall`), an
 operand constant no field takes, where the form issues judged the constant's place, and the
-missing addressing mode of a pair or of `prfm`. `:hi12:` and the current instruction's address
-are reported without judging the place, so the encoder's error is kept beside them (`:lo12:`
-of `.` with `lsl #12` gets the current address and `unsupported: :lo12:. in this field`). Any
+missing addressing mode of a pair or of `prfm`. Beside `:hi12:` and the current instruction's
+address only the outer operator's place is judged (`:lo12:` in an immediate that takes none,
+`:pg_hi21:` outside `adrp`), so the encoder's error is kept beside them: `:lo12:` of `.` with
+`lsl #12` gets the current address, the `:lo12:` with `lsl #12`, and `unsupported: :lo12:. in
+this field`, and without the shift the first and the last. Any
 other encoder error at the same instruction is kept (`ldp x0, x0, [x1, x2]` gets the register
 offset and `unencodable: ldp: loading the same register twice is unpredictable`). Whether the
 values fit their fields is the encoder's (next).
@@ -489,8 +492,12 @@ names by an offset rather than a label. Where it does (a section name holding a 
 that grows), `check` refuses (`Error.relaxation`) a literal branch or `adr` displacement in that
 section name (`b #8` over a relaxed branch would land on the `b` it becomes), and a label plus a
 nonzero addend into it, in a branch, `adr`, `adrp`, `:lo12:` or a data word. Every label moves
-with its code, so every other address the program names keeps its meaning. A section where
-nothing grows keeps both. The rule covers only the addresses written in operands and data:
+with its code, and every other address the program writes is a label's, so each reference
+follows the label it names. The distances between labels need not stay the same: a data word
+`.4byte .Lafter - .Lbefore`, with a `.p2align 4` between the labels that needs no padding
+before relaxation, is 0 as given and 12 once a branch before them grows by four bytes; a
+difference across a relaxed branch grows by four. `check` does not refuse such a word. A
+section where nothing grows keeps both. The rule covers only the addresses written in operands and data:
 an address computed at run time from a label (`adr x0, .Lsite; add x0, x0, #8; br x0`) can
 move onto a different instruction when a branch after `.Lsite` grows, and `check` does not
 see it. Neither the proofs nor the layout and end-to-end tests establish that relaxation keeps
@@ -845,8 +852,10 @@ locally, and the hosted arm job runs them with Ubuntu 24.04's 2.42. Further vers
 same invocation, in two variables (separated by spaces). `LXA_A64_EXTRA_BIN` names whole
 binutils directories (tools under native names): `encoding-oracle.sh` reruns the oracle with
 each directory's six tools, its `as`, `ld` and `objdump` included, while `printed.sh`,
-`layout.sh`, `cli.sh` and `e2e.sh` take only each directory's `as`, to assemble again (linking
-and disassembly stay with the tools on PATH), and `toolchain.sh` ignores it.
+`layout.sh`, `cli.sh` and `e2e.sh` take each directory's `as`, to assemble again, and
+`toolchain.sh` ignores it. Linking stays with the tools on PATH; so does disassembly, except in
+`layout.sh`, which disassembles each `as`'s objects with the `objdump` beside it (the same path
+with `objdump` for `as`, so the directory's own), falling back to the one on PATH.
 `LXA_A64_EXTRA_AS` names further `as` executables, which the same four scripts use the same way
 and the oracle does not.
 
@@ -870,10 +879,12 @@ and the oracle does not.
 * `tests/A64JsonTests.lean`: the codec (see "JSON on AArch64").
 
 **The printer** (`tests/aarch64/printed.sh`, step "AArch64: printed programs assemble"). `lake
-exe a64-printed` prints the programs of `tests/A64ProgramTests.lean` (every instruction form
-`instrIssues` accepts, `retaa`/`retab` after `.arch_extension pauth`, data then explicit
-alignment in code, and a program with CFI, line information, comments, code alignment and every
-data-word shape); `as --fatal-warnings` must assemble each to an AArch64 object whose `.text`
+exe a64-printed` prints four hand-built programs of `tests/A64ProgramTests.lean`: `forms`
+(representative encodable forms, one or more per constructor of Kraken's `Operation` but the
+refused ones; not every form `instrIssues` accepts, since a W index with `uxtx` passes it and is
+the encoder's to refuse), `pauthForms` (`retaa`/`retab` after `.arch_extension pauth`),
+`aligned` (data then explicit alignment in code), and `sample` (CFI, line information,
+comments, code alignment and every data-word shape); `as --fatal-warnings` must assemble each to an AArch64 object whose `.text`
 has exactly the expected size, with each of its labels at the offset the core's layout gives it
 and each of its bytes mapped as code or data (`$x`, `$d`) as the layout says.
 

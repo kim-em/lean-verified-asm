@@ -15,8 +15,8 @@ printer, data words, code alignment, whole programs), on the forms `instrIssues`
 reason each one gives, and on the core's structural checker over `aarch64`. They run at build
 time (`lake build A64ProgramTests`).
 
-The programs `forms` (every instruction form `instrIssues` accepts, each constructor of
-Kraken's `Operation` but the refused ones), `pauthForms` (`retaa`/`retab`), `aligned` (data
+The programs `forms` (representative encodable forms that `instrIssues` accepts, one or more
+per constructor of Kraken's `Operation` but the refused ones), `pauthForms` (`retaa`/`retab`), `aligned` (data
 and explicit alignment in code) and `sample` (a function with CFI, line information, comments
 and alignment, and data words of every shape) are also printed by `lake exe a64-printed` and
 assembled with the AArch64 `as --fatal-warnings` by `tests/aarch64/printed.sh` (the CI step
@@ -58,7 +58,7 @@ def ua (b : RegOrSp .W64) (k : Int64) : UnscaledAddrExpr := { base := b, imm := 
 
 /-! ## Instructions: every accepted form, and its text -/
 
-/-- Every instruction form `instrIssues` accepts (one or more per constructor of Kraken's
+/-- Representative encodable forms `instrIssues` accepts (one or more per constructor of Kraken's
 `Operation`, but the refused `BLR_tlsdesc` and literal loads, and `RETA`, in `pauthPairs`), with
 the text Kraken's printer gives it. The values are encodable, and `as --fatal-warnings` accepts
 each (`tests/aarch64/printed.sh`). -/

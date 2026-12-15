@@ -667,11 +667,12 @@ def badWord : AArch64Asm.Program :=
   ["sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"]
 #guard !(errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S0⟩))])
     ).any (·.startsWith "sections[0].items[0]: unsupported")
--- The current instruction's address is reported alone, without judging its place, so the
--- encoder's error (here the `lsl #12`) is kept.
+-- Beside the current instruction's address only the outer operator's place is judged (the
+-- `:lo12:` with `lsl #12`), so the encoder's error is kept too.
 #guard errText (text [ins (.ADD_e (w := .W64) .X0 .X1
     (.imm ⟨.lo12 .before_current_instruction, .S12⟩))]) ==
   ["sections[0].items[0]: the current instruction's address, not supported (Kraken prints it as `.`)",
+   "sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets",
    "sections[0].items[0]: unsupported: :lo12:. in this field"]
 #guard errText (text [ins (.PRFM .pldl1keep (pre .X0 8))]) ==
   ["sections[0].items[0]: a pre- or post-indexed `prfm` (no such addressing mode)"]
@@ -686,6 +687,9 @@ def badWord : AArch64Asm.Program :=
   "sections[0].items[0]: the name \"$d.bad\\x0aname\" is reserved for AAELF64 mapping symbols \
     ($x, $d, $x.…, $d.…)"
 #guard (errText (text [ins (.ADRP .X0 (.label "a\nb"))])).all (!·.contains '\n')
+-- The Unicode line separators too.
+#guard (errText (text [ins (.ADRP .X0 (.label "a\u2028b\u0085c"))])).getLast?.map (·.startsWith
+  "sections[0].items[0]: adrp x0, a\\u2028b\\x85c: ") == some true
 #guard (errText (text [ins (.ADRP .X0 (.label "a\nb"))])).getLast?.map (·.startsWith
   "sections[0].items[0]: adrp x0, a\\x0ab: ") == some true
 -- The encoder's messages escape control characters, so each stays on one line.
