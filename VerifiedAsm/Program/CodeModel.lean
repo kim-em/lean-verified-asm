@@ -74,7 +74,7 @@ definition, by giving the executable a copy (`R_X86_64_COPY`, psABI), after whic
 reference that looks the symbol up, the shared libraries' GOT entries included, resolves to the
 copy. Which references make `ld` copy (from read-only sections, and not with a PLT reference
 to the same symbol) is the backend's rule. Functions
-(which would need a canonical PLT entry), thread-local objects, untyped symbols (whose kind is
+(which need a canonical PLT entry instead, `Symbol.canonicalPlt`), thread-local objects, untyped symbols (whose kind is
 unknown) and possibly absent weak symbols are not copyable, and neither is anything in a
 position-independent executable or a shared library. A shared library's *protected* data
 cannot be copied either (its own references would miss the copy); GNU `ld` refuses such a link
@@ -87,6 +87,33 @@ def Symbol.copyable (cm : CodeModel) (s : Symbol) : Bool :=
 def CodeModel.copyName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Label) : Bool :=
   match syms.find? (·.name == l) with
   | some s => s.copyable cm
+  | none => false
+
+/-- Whether a direct (PC-relative or absolute) reference to `s` under `cm` may be resolved into
+the executable through a *canonical PLT entry*: under `nonPic`, a preemptible function (type
+`function`: undefined here) that is not an undefined weak symbol. The SysV psABI (x86-64,
+*Function Addresses*, in *Dynamic Linking*) lets a position-dependent executable take a shared
+library's function's address directly: `ld` gives the function a PLT entry in the executable
+and records that entry's address as the value of the executable's undefined dynamic symbol
+(`st_value` nonzero, `st_shndx` `SHN_UNDEF`). The loader then resolves every reference to the
+function's address, the shared libraries' GOT entries and absolute data words included, to that
+entry (only the PLT's own jump slot, `R_X86_64_JUMP_SLOT`, reaches the real function), so the
+address is the same in every module, as C requires of function pointers, and a call through it
+reaches the function. Which references make `ld` give the entry that canonical address is the
+backend's rule (on x86-64, an absolute reference from read-only code or data:
+`X86Asm.Program.CodeModel`). Data objects are copied instead (`Symbol.copyable`); untyped
+symbols (whose kind is unknown), thread-local ones and possibly absent weak ones are neither,
+and neither is anything in a position-independent executable or a shared library. A shared
+library's *protected* function cannot have a canonical entry either (its own references would
+reach the function itself); GNU `ld` refuses such a link ("non-canonical reference to canonical
+protected function"). Whether a backend accepts such direct references is its policy. -/
+def Symbol.canonicalPlt (cm : CodeModel) (s : Symbol) : Bool :=
+  cm == .nonPic && s.preemptible cm && s.type == .function && !Symbol.nullable s
+
+/-- Whether `l` may have a canonical PLT entry (`Symbol.canonicalPlt`) given the symbol table. -/
+def CodeModel.canonicalPltName (cm : CodeModel) (syms : List Symbol) (l : Kraken.Label) : Bool :=
+  match syms.find? (·.name == l) with
+  | some s => s.canonicalPlt cm
   | none => false
 
 /-- Whether `l` is a global or weak symbol of the table. -/
@@ -135,7 +162,7 @@ def Field.fits (f : Field) (lo hi : Int) : Bool :=
 
 /-- What the checker knows of a reference's symbol: it needs indirect access (preemptible or
 nullable), it is nullable, it is defined in the reference's section, it is a global or weak
-symbol, a direct reference to it is resolved by a copy relocation. -/
+symbol, a direct reference to it is resolved by a copy relocation or by a canonical PLT entry. -/
 structure SymInfo where
   pre : Bool
   nullable : Bool
@@ -146,6 +173,9 @@ structure SymInfo where
   /-- A copyable symbol (`Symbol.copyable`; implies `pre`): a direct reference to it resolves to
   the executable's copy. -/
   copy : Bool := false
+  /-- A function that may have a canonical PLT entry (`Symbol.canonicalPlt`; implies `pre`): a
+  direct reference to it resolves to the executable's PLT entry, its address in every module. -/
+  cplt : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- What the checker knows of `l` for a reference in section `sec`, given the label definitions
@@ -154,7 +184,7 @@ def SymInfo.of (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol) (
     (sec : SectionName) (l : Kraken.Label) : SymInfo :=
   { pre := CodeModel.indirectName cm syms l, nullable := nullableName syms l,
     here := defs[l]?.any (·.sec == sec), global := globalName syms l, weak := weakName syms l,
-    copy := CodeModel.copyName cm syms l }
+    copy := CodeModel.copyName cm syms l, cplt := CodeModel.canonicalPltName cm syms l }
 
 /-- What the checker knows of `l` given its symbol-table entry `o` (the first symbol named `l`,
 if any): the same as `SymInfo.of`, without searching the table (`SymInfo.of_eq_ofEntry`). -/
@@ -163,13 +193,14 @@ def SymInfo.ofEntry (defs : Std.HashMap String Check.LabelDef) (cm : CodeModel)
   { pre := (o.any (·.preemptible cm)) || o.any (Symbol.nullable ·),
     nullable := o.any (Symbol.nullable ·),
     here := defs[l]?.any (·.sec == sec), global := o.any (·.binding != .local),
-    weak := o.any (·.binding == .weak), copy := o.any (·.copyable cm) }
+    weak := o.any (·.binding == .weak), copy := o.any (·.copyable cm),
+    cplt := o.any (·.canonicalPlt cm) }
 
 theorem SymInfo.of_eq_ofEntry (defs : Std.HashMap String Check.LabelDef) (syms : List Symbol)
     (cm : CodeModel) (sec : SectionName) (l : Kraken.Label) :
     SymInfo.of defs syms cm sec l = SymInfo.ofEntry defs cm sec l (syms.find? (·.name == l)) := by
   simp only [SymInfo.of, SymInfo.ofEntry, CodeModel.indirectName, CodeModel.preemptibleName,
-    nullableName, globalName, weakName, CodeModel.copyName]
+    nullableName, globalName, weakName, CodeModel.copyName, CodeModel.canonicalPltName]
   cases syms.find? (·.name == l) <;> rfl
 
 /-- The symbol table indexed by name, built once: each name maps to its first entry. -/

@@ -38,7 +38,12 @@ undefined or common, not weak), when they force `ld` to resolve the symbol into 
 that looks the symbol up, GOT entries included, binds to the executable's copy
 (`X86Asm.Link.LinkModel.inUnit`). Whether `ld` does is a property of the whole link (other
 objects' PLT references, `--gc-sections`, symbol versions, the provider's `st_size`), which the
-user guarantees under the contract in `docs/ASM-x86_64.md`, *Copy relocations*. A default-visible
+user guarantees under the contract in `docs/ASM-x86_64.md`, *Copy relocations*. Likewise, with
+`assumePlt` (opt-in, `Target.assumeCanonicalPlt`), the checker accepts, under `nonPic` only, the
+direct references GCC's `-fno-pic` code makes to the address of an extern function
+(`Symbol.canonicalPlt`: preemptible functions, not weak), when the program forces `ld` to give
+the function a canonical PLT entry, whose address every module then sees as the function's
+(`docs/ASM-x86_64.md`, *Canonical PLT entries*). A default-visible
 common symbol is preemptible in executables too (`Symbol.preemptible`). Labels that are not in
 the symbol table (`.L…`) are never preemptible. An undefined weak symbol (`Symbol.nullable`) may
 resolve to 0, which no direct reference can reach, so it is treated like a preemptible one: the
@@ -76,7 +81,13 @@ data word (`Ref`) is classified by its field; the rules are:
   writable data alone it keeps dynamic relocations), never through a branch or `@PLT` (`ld`
   would make a canonical PLT entry, which direct references would reach instead of the data),
   and the reference itself must not be in a TLS section or a 32-bit absolute field in an
-  allocated, writable section (`Check.copyExempt`). This
+  allocated, writable section (`Check.copyExempt`); and except, under `nonPic` with
+  `assumePlt`, a reference to a function that may have a canonical PLT entry
+  (`Symbol.canonicalPlt`), checked the same way, branches included, when the program also
+  refers to the function absolutely from a read-only section without modifier
+  (`Check.forcesCanonicalPlt`: that is what makes `ld` give the PLT entry the function's
+  address; a PC-relative `leaq f(%rip)` alone does not, and then reaches a PLT entry other
+  modules do not see). This
   rejects direct PC-relative references, same-section `sym - .` words and label differences
   `sym - .Lx` or `.Lx - sym` (either operand, copyable or not), which `as` resolves against
   the local definition (`preemptibleDirect`, `nullableDirect`);
@@ -452,11 +463,26 @@ read-only, non-TLS section (code or read-only data). Against a shared library's 
 def forcesCopy (sec : SectionName) (r : Ref) : Bool :=
   r.mod.isNone && !r.branch && sec.flags.alloc && !sec.flags.write && !sec.isTls
 
+/-- Whether a reference in section `sec` makes `ld` give a function of a shared library a
+*canonical* PLT entry in a non-PIC executable (`Symbol.canonicalPlt`): without modifier, not a
+branch target, absolute (`R_X86_64_32`, `_32S`, `_64`), in an allocated, read-only, non-TLS
+section (code or read-only data): `movq $f`, `movl $f`, `.quad f` and `.long f` in `.rodata`.
+`ld` then sets the executable's dynamic symbol to the PLT entry's address, which every module's
+lookup of the name reaches (psABI, *Function Addresses*). PC-relative references in code
+(`leaq f(%rip)`, `R_X86_64_PC32`), 64-bit PC-relative words (`.quad f - .`), branches and `@PLT`
+references do not: `ld` resolves them to a PLT entry whose address the executable's dynamic
+symbol does not record, so the shared libraries see the function's own address. A `.quad f` in
+writable data alone stays a dynamic relocation (observed with GNU `ld` 2.41 and 2.46, `-z text`). A
+`.long f - .` in data does give the entry its canonical address, but is not counted here. -/
+def forcesCanonicalPlt (sec : SectionName) (r : Ref) : Bool :=
+  forcesCopy sec r && r.field.isAbs
+
 /-- Whether a direct reference to a copyable symbol that the program forces a copy of may be
 checked like one to a direct symbol: not in a TLS section, and not a
 32-bit absolute field in an allocated, writable section (`ld`: "relocation R_X86_64_32 against
 symbol `s' can not be used when making a PDE object", also with the copy). Elsewhere, in writable
-and in non-allocated sections included, the copy's address is fixed at link time. -/
+and in non-allocated sections included, the copy's address is fixed at link time. The same holds
+of a function's canonical PLT entry (`forcesCanonicalPlt`). -/
 def copyExempt (sec : SectionName) (r : Ref) : Bool :=
   !sec.isTls && !(sec.flags.alloc && sec.flags.write && r.field matches .abs 4 _)
 
@@ -476,8 +502,10 @@ def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo)
     -- give it a canonical PLT entry instead, `Program.checkCodeModel`) resolves to a
     -- definition in the executable, so it is checked like one to a direct symbol: not in a
     -- TLS section, and not as an `R_X86_64_32` in an allocated, writable section (`ld` refuses
-    -- it there, copy or not). A branch to it is refused: `si.copy` is false then.
-    if si.pre && !(si.copy && Check.copyExempt sec r) then
+    -- it there, copy or not). A branch to it is refused: `si.copy` is false then. Likewise a
+    -- direct reference to a function whose canonical PLT entry the program forces (`si.cplt`,
+    -- `nonPic` only), a branch included, which reaches the entry.
+    if si.pre && !((si.copy || si.cplt) && Check.copyExempt sec r) then
       if dynWord then none
       else some (if si.nullable then .nullableDirect l else .preemptibleDirect l)
     -- `as` folds a same-section `w - .` word even for a weak `w`, which a strong definition
@@ -605,27 +633,31 @@ def itemRefs (it : Item) : List Ref :=
 open Check in
 /-- The code-model errors of a program under `cm` (see the module documentation); `iePic`
 allows initial-exec TLS in shared libraries, and `assumeCopy` (off by default) lets direct
-references to copyable symbols rely on copy relocations, a whole-link property the user
-guarantees (*Copy relocations* in the module documentation). Independent of `Program.check`,
-which should also hold. -/
+references to copyable symbols rely on copy relocations, and `assumePlt` (off by default)
+lets direct references to extern functions rely on canonical PLT entries, whole-link properties
+the user guarantees (*Copy relocations* in the module documentation). Independent of
+`Program.check`, which should also hold. -/
 def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false)
-    (assumeCopy : Bool := false) : List CheckError :=
+    (assumeCopy : Bool := false) (assumePlt : Bool := false) : List CheckError :=
   let defs := (labelDefs p).1
   let idx := symIndex p.symbols
   let cums : Array (Array (Option Nat)) := (p.sections.map fun s => cumBounds s.items).toArray
   let bounds := sectionBounds p
   -- Copy relocations: the names some reference forces into the executable (`forcesCopy`), and
   -- those reached through a branch or `@PLT`, for which `ld` makes a canonical PLT entry
-  -- instead of a copy, which the direct references would then reach.
-  -- Only with `assumeCopy` under `nonPic`: otherwise no symbol is copyable here, and the scan
-  -- is skipped.
-  let scan := assumeCopy && cm == .nonPic
-  let (forced, viaPlt) := if !scan then (({} : Std.HashSet String), ({} : Std.HashSet String))
-    else p.sections.foldl (init := (({} : Std.HashSet String), ({} : Std.HashSet String)))
+  -- instead of a copy, which the direct references would then reach; and canonical PLT
+  -- entries: the names some reference gives one (`forcesCanonicalPlt`).
+  -- Only with `assumeCopy` or `assumePlt` under `nonPic`: otherwise no symbol is copyable or
+  -- has a canonical PLT entry here, and the scan is skipped.
+  let scan := (assumeCopy || assumePlt) && cm == .nonPic
+  let empty : Std.HashSet String := {}
+  let (forced, viaPlt, pltForced) := if !scan then (empty, empty, empty)
+    else p.sections.foldl (init := (empty, empty, empty))
     fun acc s => s.items.foldl (init := acc) fun acc it =>
-      (itemRefs it).foldl (init := acc) fun (f, q) r =>
+      (itemRefs it).foldl (init := acc) fun (f, q, c) r =>
         (if Check.forcesCopy s.name r then f.insert r.sym else f,
-         if r.branch || r.mod == some .plt then q.insert r.sym else q)
+         if r.branch || r.mod == some .plt then q.insert r.sym else q,
+         if Check.forcesCanonicalPlt s.name r then c.insert r.sym else c)
   p.sections.zipIdx.flatMap fun (s, si) =>
     let arr := s.items.toArray
     let cum := cums[si]?.getD #[]
@@ -633,7 +665,8 @@ def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false
       let pos := Pos.item si ii
       let info := fun l =>
         let i := SymInfo.ofEntry defs cm s.name l idx[l]?
-        { i with copy := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l }
+        { i with copy := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l,
+                 cplt := assumePlt && i.cplt && pltForced.contains l }
       let refs : List Ref := itemRefs it
       -- `as` computes `a - b` from the local definitions of `a` and `b`.
       let diffs : List (Kraken.Label × Kraken.Label) := match it with
@@ -693,7 +726,7 @@ def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false
 
 /-- `checkCodeModel` finds nothing. -/
 def Program.codeModelOk (p : Program) (cm : CodeModel) (iePic : Bool := false)
-    (assumeCopy : Bool := false) : Bool :=
-  (p.checkCodeModel cm iePic assumeCopy).isEmpty
+    (assumeCopy : Bool := false) (assumePlt : Bool := false) : Bool :=
+  (p.checkCodeModel cm iePic assumeCopy assumePlt).isEmpty
 
 end X86Asm

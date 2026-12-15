@@ -262,6 +262,21 @@
     and neutral items: 2338 code sections byte-identical to 2.46's; sizes only with 2.41), the
     data oracle's `a…` programs (skipped with an older `as`), and the CLI fixtures (paddings of
     at most 11 bytes, the same in both). No maximum skip.
+- **Function addresses in non-PIC executables: canonical PLT entries** (branch `i56-cplt`,
+  issue kim-em/lean-verified-asm#56, part 3; `docs/ASM-x86_64.md`, "Canonical PLT entries").
+  Opt-in `Target.assumeCanonicalPlt` (CLI `--assume-canonical-plt`; `assumePlt` of
+  `Program.checkCodeModel`, `relocErrors`, `checkLink`), effective under `nonPic` only, like
+  `--assume-copy-relocs`: direct references to an extern function (`Symbol.canonicalPlt`:
+  preemptible, type `function`, not weak), branches included, are accepted when the program also
+  refers to it absolutely from code or read-only data (`Check.forcesCanonicalPlt`: `movq $f`,
+  `movl $f`, `.quad f`/`.long f` in `.rodata`), which makes `ld` give it a canonical PLT entry,
+  its address in every module (psABI, *Function Addresses*). A lone `leaq f(%rip)` stays
+  refused: GNU `ld` 2.41 and 2.46 resolve it to a PLT entry the shared libraries do not see.
+  `Program.relocs_ok`/`instr_relocs_ok` gain the hypothesis `hplt` (trivial without the flag);
+  `Link.funcAddr_plt_correct` is new. Link oracle: `pltSample` linked against `libplt.so`,
+  canonical dynamic symbols checked and function-pointer equality with the library run;
+  26 `pltCases` checked against `ld`; two outside-the-contract links reported (`-Bsymbolic`,
+  `--gc-sections`). Default behaviour unchanged.
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,

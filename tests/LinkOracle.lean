@@ -40,6 +40,17 @@ references force the copy: the checker's verdict on each, and the outcome of lin
 `outsideContract` programs, accepted with the flag, are linked against the flag's whole-link
 requirements, and the script reports what `ld` does with them.
 
+Canonical PLT entries (issue #56): `pltSample`, which takes the addresses of shared-library
+functions directly, passes the checkers under `nonPic` with `assumePlt` (and `X86Asm.check`
+with `assumeCanonicalPlt`), and without the flag, with `assumeCopyRelocs` instead, or under
+`pie` and `pic`, is rejected with `preemptibleDirect` only. The script links it with
+`gcc -no-pie` against `libplt.so`, checks that the executable's dynamic symbols `puts` and
+`lx_plt_fn` are undefined with a nonzero value (the canonical PLT entry, psABI), and runs
+`pltHarness`, which checks function-pointer equality between the sample, C and the library.
+The `pltCases` record which references give the canonical entry, checked like the `copyCases`
+(the outcome of linking against `libplt.so`: canonical, plain, or a link failure), and
+`pltAddr` is linked against two of the flag's whole-link requirements (reported).
+
 Usage: `link-oracle DIR`.
 -/
 
@@ -104,6 +115,49 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"FAIL outside-contract {name}: the checker rejects it with the flag"
       bad := true
     ElfOut.writeProgram s!"{dir}/oc-{name}" q
+  -- Canonical PLT entries: accepted under `nonPic` with `assumePlt` only.
+  let pl := pltSample
+  let plErrs := pl.check ++ pl.checkLink .nonPic (assumePlt := true)
+  unless plErrs.isEmpty do
+    IO.eprintln s!"FAIL plt: the sample has checker errors: {plErrs.take 5}"
+    bad := true
+  let plTarget : Target := { codeModel := .nonPic, assumeCanonicalPlt := true }
+  if let .error es := X86Asm.check plTarget pl then
+    IO.eprintln s!"FAIL plt: check rejects the sample: {es.toList.take 3 |>.map toString}"
+    bad := true
+  for t in [{ codeModel := .nonPic } , { codeModel := .nonPic, assumeCopyRelocs := true },
+      { codeModel := .pie, assumeCanonicalPlt := true }, { codeModel := .pic, assumeCanonicalPlt := true }] do
+    if (X86Asm.check t pl).toOption.isSome then
+      IO.eprintln s!"FAIL plt: check accepts the sample under {cmName t.codeModel} without assumeCanonicalPlt in effect"
+      bad := true
+  for (cm, plt) in [(CodeModel.nonPic, false), (.pie, false), (.pic, false), (.pie, true),
+      (.pic, true)] do
+    let ks := (pl.checkLink cm (assumePlt := plt)).map (·.kind)
+    unless !ks.isEmpty && ks.all (fun k => pltNames.any (k == .preemptibleDirect ·)) &&
+        pltNames.all (fun n => ks.contains (.preemptibleDirect n)) do
+      IO.eprintln s!"FAIL plt/{cmName cm}/{plt}: expected only preemptibleDirect errors, for every name: {repr (ks.take 5)}"
+      bad := true
+  ElfOut.writeProgram s!"{dir}/plt" (← peepholeChecked plTarget pl)
+  IO.FS.writeFile s!"{dir}/plt-harness.c" pltHarness
+  IO.FS.writeFile s!"{dir}/libplt.c" pltLib
+  -- What gives the canonical entry: the checker's verdict here, `ld`'s in the script
+  -- (`plt-cases.txt`).
+  let mut pmanifest := ""
+  for (name, q, ok, outcome) in pltCases do
+    unless q.check.isEmpty && (q.checkLink .nonPic (assumePlt := true)).isEmpty == ok &&
+        -- Without the flag, only what takes no direct address (the dynamic `.quad`, a `@PLT`
+        -- call) is accepted.
+        (q.checkLink .nonPic).isEmpty == (ok && outcome == "plain") do
+      let es := (q.check ++ q.checkLink .nonPic (assumePlt := true)).take 3
+      IO.eprintln s!"FAIL plt-case {name}: the checker does not {if ok then "accept" else "reject"} it: {es}"
+      bad := true
+    ElfOut.writeProgram s!"{dir}/pc-{name}" q
+    pmanifest := pmanifest ++ s!"{name} {outcome}\n"
+  IO.FS.writeFile s!"{dir}/plt-cases.txt" pmanifest
+  unless pltAddr.check.isEmpty && (pltAddr.checkLink .nonPic (assumePlt := true)).isEmpty do
+    IO.eprintln "FAIL outside-contract plt-addr: the checker rejects it with the flag"
+    bad := true
+  ElfOut.writeProgram s!"{dir}/oc-plt-addr" pltAddr
   -- Assembler fixtures: folded `bt` immediates (the checker's verdict here, `as`'s in the
   -- script), and the return address after a relaxed GOT call.
   for (name, q, ok, asOk) in btFixtures do

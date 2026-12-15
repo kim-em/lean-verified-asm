@@ -125,6 +125,56 @@ if asm oc-gc-sections && asm oc-addr; then
     outside "size 0: copy relocations $(readelf -rW oc-zero | grep -c 'R_X86_64_COPY.*lx_copy_obj'), *lx_addr() = $(./oc-zero 2>&1 | head -1) (the library's value is 0x7777)"
   else outside "size 0: does not link: $(head -1 oc-z.ld)"; fi
 fi
+# Canonical PLT entries (nonPic): the sample takes the addresses of libc's puts and of
+# libplt.so's lx_plt_fn directly. The harness is -fPIC, so the canonical entries are the sample's:
+# the executable's dynamic symbol is undefined with the PLT entry's address as its value (psABI).
+# canon EXE NAME: canonical, plain (value 0) or none.
+canon() {
+  readelf --dyn-syms -W "$1" | awk -v s="$2" '$8 == s || index($8, s "@") == 1 {
+    print (($7 == "UND" && $2 !~ /^0+$/) ? "canonical" : "plain"); f = 1; exit }
+    END { if (!f) print "none" }'
+}
+nplt=0
+if gcc -shared -fPIC -o libplt.so libplt.c 2> pltlib.ld && asm plt &&
+    gcc -no-pie -fPIC -Wl,-z,text -o plt plt-harness.c plt.o -L. -lplt -Wl,-rpath,"$tmp" \
+      2> plt.ld; then
+  notextrel plt
+  for s in puts lx_plt_fn; do
+    if [ "$(canon plt $s)" = canonical ]; then nplt=$((nplt + 1))
+    else note "plt: $s has no canonical PLT entry ($(canon plt $s))"; fi
+  done
+  if ./plt > plt.out 2>&1; then
+    grep -qx "lx-plt: puts ok" plt.out || { note "plt: puts called through the sample's address did not print"; head -5 plt.out; }
+  else note "running plt failed:"; head -20 plt.out; fi
+else note "linking plt failed"; head -5 pltlib.ld plt.ld 2>/dev/null; fi
+# What gives the canonical entry: each case linked against libplt.so with a trivial main, with the
+# outcome plt-cases.txt lists (canonical, plain, or fail: no link).
+npc=0
+while read -r name want; do
+  npc=$((npc + 1)); b=pc-$name
+  asm "$b" || continue
+  if gcc -no-pie -fPIC -Wl,-z,text -o "$b" cc-main.c "$b.o" -L. -lplt -Wl,-rpath,"$tmp" 2> "$b.ld"; then
+    got=$(canon "$b" lx_plt_fn); notextrel "$b"
+  else got=fail; fi
+  [ "$got" = "$want" ] || { note "plt case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
+done < plt-cases.txt
+[ "$npc" -eq 26 ] || note "expected 26 plt cases, found $npc"
+# Outside the contract of --assume-canonical-plt (docs/ASM-x86_64.md, "Canonical PLT entries"):
+# lx_pl_addr's leaq, accepted because of the movq $lx_plt_fn in .text.lx_force, against a
+# -Bsymbolic libplt.so, and with --gc-sections dropping .text.lx_force. Reported, not checked.
+if asm oc-plt-addr; then
+  mkdir -p oc-sym
+  printf '#include <stdio.h>\nextern void *lx_pl_addr(void), *lx_plt_fn_dso(void);\nint main(void) { printf("%%d\\n", lx_pl_addr() == lx_plt_fn_dso()); return 0; }\n' > oc-pl.c
+  if gcc -shared -fPIC -Wl,-Bsymbolic -o oc-sym/libplt.so libplt.c &&
+      gcc -no-pie -fPIC -Wl,-z,text -o oc-pl-sym oc-pl.c oc-plt-addr.o -Loc-sym -lplt \
+        -Wl,-rpath,"$tmp/oc-sym" 2> oc-pl-sym.ld; then
+    outside "plt -Bsymbolic: lx_plt_fn $(canon oc-pl-sym lx_plt_fn), lx_pl_addr() == the library's &lx_plt_fn: $(./oc-pl-sym 2>&1 | head -1)"
+  else outside "plt -Bsymbolic: does not link: $(head -1 oc-pl-sym.ld 2>/dev/null)"; fi
+  if gcc -no-pie -fPIC -Wl,-z,text -Wl,--gc-sections -o oc-pl-gc oc-pl.c oc-plt-addr.o -L. -lplt \
+      -Wl,-rpath,"$tmp" 2> oc-pl-gc.ld; then
+    outside "plt gc-sections: lx_plt_fn $(canon oc-pl-gc lx_plt_fn), lx_pl_addr() == the library's &lx_plt_fn: $(./oc-pl-gc 2>&1 | head -1)"
+  else outside "plt gc-sections: does not link: $(head -1 oc-pl-gc.ld)"; fi
+fi
 # PIC: a shared library, and a PIE harness linked against it that interposes its globals.
 if asm pic && gcc -shared -Wl,-z,text -o liblx.so pic.o 2> pic.ld &&
     gcc -pie -fPIE -Wl,-z,text -o pic pic-harness.c -L. -llx -Wl,-rpath,"$tmp" 2>> pic.ld; then
@@ -201,6 +251,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries; $npc plt cases; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail
