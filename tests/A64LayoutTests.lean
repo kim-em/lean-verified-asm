@@ -1,0 +1,402 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import AArch64Asm.Interface
+import A64ProgramTests
+
+/-!
+# Unit tests of the AArch64 layout, branch relaxation and program checker
+
+`#guard`s, run at build time (`lake build A64LayoutTests`), on `AArch64Asm.Layout` (offsets per
+section name, alignment, the relaxation rounds) and `AArch64Asm.Interface` (`check`'s rules and
+`print`): every branch class at the edge of its range and one word past it, alignment padding
+that shrinks or grows as branches are relaxed, entries of the same section name, `b.al`/`b.nv`,
+instructions and CFI after data, mapping-symbol names and the reference rule.
+
+The programs of `printed` are also printed by `lake exe a64-layout` and assembled by
+`tests/aarch64/layout.sh` (the CI step "AArch64: layout and relaxation agree with as"), which
+checks that GNU `as` puts every label where `Layout.finalLayout` does, that every section has
+the size the layout gives it, and that `as` rejects each program of `rejected` (the source,
+unrelaxed, one word past a branch's range): so the ranges are `as`'s.
+-/
+
+open VerifiedAsm AArch64Asm AArch64Asm.AArch64 Kraken.AArch64 A64ProgramTests
+
+namespace A64LayoutTests
+
+/-! ## Helpers -/
+
+/-- A `.text` program of the given items, with no symbols. -/
+def text (items : List AArch64Asm.Item) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items }], symbols := [] }
+
+/-- The constructor of each error, and the item it is at. -/
+def tag : Error → String
+  | .program e => s!"program {e.pos.describe}"
+  | .instr p _ => s!"instr {p.describe}"
+  | .instrOffset p o => s!"instrOffset {p.describe} {o}"
+  | .cfiOffset p o => s!"cfiOffset {p.describe} {o}"
+  | .branchTarget p _ _ => s!"branchTarget {p.describe}"
+  | .branchRange p _ d lo hi => s!"branchRange {p.describe} {d} {lo} {hi}"
+  | .reference p _ => s!"reference {p.describe}"
+  | .sectionSize n s => s!"sectionSize {n} {s}"
+  | .internal _ => "internal"
+
+def errs (p : AArch64Asm.Program) (t : Target := {}) : List String :=
+  (checkErrors t p).toList.map tag
+
+/-- The relaxed flag of each candidate. -/
+def flags (p : AArch64Asm.Program) : List Bool := (Layout.relaxFlags p).map (·.2)
+
+/-- The flags after `n` rounds. -/
+def roundFlags (p : AArch64Asm.Program) (n : Nat) : List Bool :=
+  (Layout.fixFlags p n ((Layout.candidates p).map (·, false))).map (·.2)
+
+/-- A label's offset at the final layout. -/
+def at? (p : AArch64Asm.Program) (l : String) : Option Nat :=
+  ((Layout.finalLayout p).labels[l]?).map (·.2)
+
+/-- The printed checked program, or the errors. -/
+def printed (p : AArch64Asm.Program) (t : Target := {}) : String :=
+  match check t p with
+  | .ok c => print c
+  | .error es => s!"error: {es.toList.map toString}"
+
+/-- `check` accepts. -/
+def ok (p : AArch64Asm.Program) (t : Target := {}) : Bool :=
+  match check t p with
+  | .ok _ => true
+  | .error _ => false
+
+/-- The lines of the printed checked program that are instructions or labels. -/
+def body (p : AArch64Asm.Program) (t : Target := {}) : List String :=
+  (printed p t).splitOn "\n" |>.filter fun l =>
+    !l.startsWith "\t." && l != ""
+
+def x0 : RegOrZr .W64 := .X0
+def w1 : RegOrZr .W32 := .W1
+def ret : AArch64Asm.Item := ins (.RET .X30)
+
+/-! ## Layout: offsets per section name, alignment -/
+
+/-- Two `.text` entries around a `.data` one: the second starts where the first ended. -/
+def concat : AArch64Asm.Program where
+  sections := [
+    { name := .text, items := [Item.label ".La", ins (.NOP (w := .W64)), Item.int 2 7] },
+    { name := .data, items := [Item.label ".Ld", Item.int 1 1] },
+    { name := .text, items := [.align 3 .explicit, Item.label ".Lb", ret, Item.label ".Lc"] } ]
+  symbols := []
+
+#guard at? concat ".La" == some 0 && at? concat ".Ld" == some 0 && at? concat ".Lb" == some 8 &&
+  at? concat ".Lc" == some 12
+#guard (Layout.finalLayout concat).sizes.get? ".text" == some 12
+#guard ok concat
+
+/-! ## Each branch class at the edges of its range -/
+
+/-- A forward branch over `n` zero bytes: the target is `4 + n` bytes away. -/
+def fwd (b : ConstExpr → AArch64Asm.Item) (n : Nat) : AArch64Asm.Program :=
+  text [b (L ".Lt"), .zero n, Item.label ".Lt", ret]
+
+/-- A backward branch over `n` zero bytes: the target is `-n` bytes away. -/
+def bwd (b : ConstExpr → AArch64Asm.Item) (n : Nat) : AArch64Asm.Program :=
+  text [Item.label ".Lt", .zero n, b (L ".Lt"), ret]
+
+def bEq (t : ConstExpr) : AArch64Asm.Item := ins (.B_cond .EQ t)
+def cbz (t : ConstExpr) : AArch64Asm.Item := ins (.CBZ x0 t)
+def cbnzW (t : ConstExpr) : AArch64Asm.Item := ins (.CBNZ w1 t)
+def tbz (t : ConstExpr) : AArch64Asm.Item := ins (.TBZ x0 63 t)
+def tbnzW (t : ConstExpr) : AArch64Asm.Item := ins (.TBNZ w1 3 t)
+def adr (t : ConstExpr) : AArch64Asm.Item := ins (.ADR .X0 t)
+def bU (t : ConstExpr) : AArch64Asm.Item := ins (.B t)
+def bl (t : ConstExpr) : AArch64Asm.Item := ins (.BL t)
+
+/-- The conditional branches, with their reach. -/
+def condClasses : List ((ConstExpr → AArch64Asm.Item) × Nat) :=
+  [(bEq, 2 ^ 20), (cbz, 2 ^ 20), (cbnzW, 2 ^ 20), (tbz, 2 ^ 15), (tbnzW, 2 ^ 15)]
+
+-- Forward: `2 ^ k - 4` reaches, `2 ^ k` is relaxed; backward: `-2 ^ k` reaches, `-2 ^ k - 4`
+-- is relaxed. Each is accepted either way.
+#guard condClasses.all fun (b, r) =>
+  flags (fwd b (r - 8)) == [false] && flags (fwd b (r - 4)) == [true] &&
+  flags (bwd b r) == [false] && flags (bwd b (r + 4)) == [true] &&
+  ok (fwd b (r - 8)) && ok (fwd b (r - 4)) && ok (bwd b r) && ok (bwd b (r + 4))
+
+-- Relaxed, the branch is 8 bytes: the target moves by 4.
+#guard at? (fwd bEq (2 ^ 20 - 4)) ".Lt" == some (2 ^ 20 + 4)
+#guard at? (fwd tbz (2 ^ 15 - 8)) ".Lt" == some (2 ^ 15 - 4)
+
+-- The rewrites.
+#guard (body (fwd bEq (2 ^ 20 - 4))).take 2 == ["\tb.ne #8", "\tb .Lt"]
+#guard (body (fwd cbz (2 ^ 20 - 4))).take 2 == ["\tcbnz x0, #8", "\tb .Lt"]
+#guard ((body (bwd cbnzW (2 ^ 20 + 4))).drop 1).take 2 == ["\tcbz w1, #8", "\tb .Lt"]
+#guard (body (fwd tbz (2 ^ 15 - 4))).take 2 == ["\ttbnz x0, #63, #8", "\tb .Lt"]
+#guard (body (fwd tbnzW (2 ^ 15 - 4))).take 2 == ["\ttbz w1, #3, #8", "\tb .Lt"]
+#guard (body (fwd bEq (2 ^ 20 - 8))).take 1 == ["\tb.eq .Lt"]
+-- An addend is kept.
+#guard (body (text [bEq (plus ".Lt" 4), .zero (2 ^ 20), Item.label ".Lt", ret, ret])).take 2 ==
+  ["\tb.ne #8", "\tb (.Lt + 4)"]
+
+-- `adr` is not relaxed: `[-2^20, 2^20 - 1]`, any byte.
+#guard errs (text [adr (L ".Lt"), .zero (2 ^ 20 - 5), Item.label ".Lt", Item.int 1 0]) == []
+#guard errs (text [adr (L ".Lt"), .zero (2 ^ 20 - 4), Item.label ".Lt", Item.int 1 0]) ==
+  ["branchRange sections[0].items[0] 1048576 -1048576 1048575"]
+#guard errs (bwd adr (2 ^ 20)) == []
+#guard errs (bwd adr (2 ^ 20 + 4)) ==
+  ["branchRange sections[0].items[2] -1048580 -1048576 1048575"]
+
+-- `b`/`bl`: `[-2^27, 2^27 - 4]`; a section that large is beyond the 127 MiB limit anyway.
+#guard [bU, bl].all fun b =>
+  errs (fwd b (2 ^ 27 - 8)) == ["sectionSize .text 134217728"] &&
+  errs (fwd b (2 ^ 27 - 4)) ==
+    ["branchRange sections[0].items[0] 134217728 -134217728 134217724", "sectionSize .text 134217732"] &&
+  errs (bwd b (2 ^ 27)) == ["sectionSize .text 134217736"] &&
+  errs (bwd b (2 ^ 27 + 4)) ==
+    ["branchRange sections[0].items[2] -134217732 -134217728 134217724", "sectionSize .text 134217740"]
+
+-- The 127 MiB limit, exactly (an instruction and `127 MiB - 4` zero bytes), and one word past.
+#guard errs (text [ret, .zero (127 * 2 ^ 20 - 4)]) == []
+#guard errs (text [ret, .zero (127 * 2 ^ 20)]) == ["sectionSize .text 133169156"]
+-- Not for data sections.
+#guard errs { sections := [{ name := .data, items := [.zero (2 ^ 28)] }], symbols := [] } == []
+
+-- A distance that is not a multiple of 4 (to a label after data).
+#guard errs (text [bEq (L ".Lt"), Item.int 2 0, Item.label ".Lt", Item.int 2 0, ret]) ==
+  ["branchRange sections[0].items[0] 6 0 0"]
+#guard errs (text [bU (plus ".Lt" 2), Item.label ".Lt", ret]) ==
+  ["branchRange sections[0].items[0] 6 0 0"]
+
+/-! ## Rounds: relaxing a branch moves another out of range -/
+
+/-- `.LB` is exactly at the edge of `b.eq`'s reach until the far `cbz` between them is relaxed. -/
+def cascade : AArch64Asm.Program :=
+  text [bEq (L ".LB"), cbz (L ".LA"), .zero (2 ^ 20 - 12), Item.label ".LB", .zero (2 ^ 20),
+    Item.label ".LA", ret]
+
+#guard roundFlags cascade 1 == [false, true]
+#guard flags cascade == [true, true]
+#guard ok cascade
+#guard at? cascade ".LB" == some (2 ^ 20 + 4)
+
+/-- A chain: each `tbz` spans the next branch, and its target is at the edge of its reach until
+that branch is relaxed, so it takes one round per branch, the far `cbz` first. -/
+def chain : AArch64Asm.Program :=
+  text [tbz (L ".L1"), tbz (L ".L2"), .zero (2 ^ 15 - 12), Item.label ".L1", tbz (L ".L3"),
+    Item.label ".L2", cbz (L ".Lfar"), .zero (2 ^ 15 - 12), Item.label ".L3", .zero (2 ^ 20),
+    Item.label ".Lfar", ret]
+
+#guard ((Layout.layout chain fun _ => false).labels.toList.map (·.2.2)).mergeSort ==
+  [2 ^ 15 - 4, 2 ^ 15, 2 ^ 16 - 8, 2 ^ 16 - 8 + 2 ^ 20]
+#guard roundFlags chain 1 == [false, false, false, true]
+#guard roundFlags chain 2 == [false, false, true, true]
+#guard roundFlags chain 3 == [false, true, true, true]
+#guard roundFlags chain 4 == [true, true, true, true]
+#guard flags chain == [true, true, true, true] && ok chain
+
+/-- Alignment padding that shrinks: relaxing the far `cbz` adds 4 bytes before `.p2align 3`,
+whose padding goes from 4 to 0, so `.LB` stays at the edge of `b.eq`'s reach. -/
+def shrink : AArch64Asm.Program :=
+  text [bEq (L ".LB"), cbz (L ".LA"), ins (.NOP (w := .W64)), .align 3 .explicit,
+    .zero (2 ^ 20 - 20), Item.label ".LB", .zero (2 ^ 20), Item.label ".LA", ret]
+
+#guard (Layout.layout shrink fun _ => false).labels[".LB"]?.map (·.2) == some (2 ^ 20 - 4)
+#guard flags shrink == [false, true]
+#guard at? shrink ".LB" == some (2 ^ 20 - 4)
+#guard ok shrink
+
+/-- Alignment padding that grows: relaxing the far `cbz` moves `.p2align 4` from a boundary to
+4 bytes past one, so `.LB` moves by 16 and `b.eq` must be relaxed in the second round. -/
+def grow : AArch64Asm.Program :=
+  text [bEq (L ".LB"), cbz (L ".LA"), ins (.NOP (w := .W64)), ins (.NOP (w := .W64)),
+    .align 4 .explicit, .zero (2 ^ 20 - 28), Item.label ".LB", .zero (2 ^ 20), Item.label ".LA",
+    ret]
+
+#guard (Layout.layout grow fun _ => false).labels[".LB"]?.map (·.2) == some (2 ^ 20 - 12)
+#guard roundFlags grow 1 == [false, true]
+#guard flags grow == [true, true]
+#guard at? grow ".LB" == some (2 ^ 20 + 4)
+#guard ok grow
+
+/-! ## Same-named sections -/
+
+/-- A branch in the first `.text` entry to a label of the third: the distance is through the
+second `.text` entry (`as` concatenates them), not the `.data` one. -/
+def sameName (n : Nat) : AArch64Asm.Program where
+  sections := [
+    { name := .text, items := [bEq (L ".Lt"), .zero n] },
+    { name := .data, items := [.zero (2 ^ 21)] },
+    { name := .text, items := [.zero (2 ^ 20 - 8 - n), Item.label ".Lt", ret] } ]
+  symbols := []
+
+#guard flags (sameName 0) == [false] && flags (sameName 100) == [false]
+#guard at? (sameName 0) ".Lt" == some (2 ^ 20 - 4)
+
+/-- One word more in the second `.text` entry. -/
+def sameNameFar : AArch64Asm.Program where
+  sections := [
+    { name := .text, items := [bEq (L ".Lt")] },
+    { name := .data, items := [.zero 8] },
+    { name := .text, items := [.align 2 .explicit, .zero (2 ^ 20 - 4), Item.label ".Lt", ret] } ]
+  symbols := []
+
+#guard flags sameNameFar == [true] && ok sameNameFar
+
+/-- A conditional branch to a label of another code section is refused (`as` would emit a
+relocation): `.text` and `.text.cold`. -/
+def otherSection : AArch64Asm.Program where
+  sections := [
+    { name := .text, items := [cbz (L ".Lcold"), ret] },
+    { name := .custom ".text.cold" { exec := true }, items := [Item.label ".Lcold", ret] } ]
+  symbols := []
+
+#guard errs otherSection == ["branchTarget sections[0].items[0]"]
+#guard flags otherSection == []
+-- `b` and `bl` may go to another section.
+#guard errs { otherSection with sections := otherSection.sections.map fun s =>
+  if s.name == .text then { s with items := [bU (L ".Lcold"), bl (L ".Lcold")] } else s } == []
+
+/-! ## `b.al` and `b.nv` -/
+
+#guard [CondCode.AL, .NV].all fun c =>
+  let near := text [ins (.B_cond c (L ".Lt")), .zero (2 ^ 20 - 8), Item.label ".Lt", ret]
+  let far := text [ins (.B_cond c (L ".Lt")), .zero (2 ^ 20 - 4), Item.label ".Lt", ret]
+  flags near == [false] && flags far == [true] &&
+  (body near).take 1 == [s!"\tb.{if c == .AL then "al" else "nv"} .Lt"] &&
+  -- Out of range, a plain `b`, 4 bytes: the target does not move.
+  (body far).take 2 == ["\tb .Lt", ".Lt:"] && at? far ".Lt" == some (2 ^ 20)
+
+-- The semantics of the rewrite's condition.
+example : CondCode.EQ.invert.interp ⟨false, true, false, false⟩ = false := by decide
+#guard Layout.relaxInstr ⟨.W64, .B_cond .NV (L "x")⟩ == [⟨.W64, .B (L "x")⟩]
+#guard Layout.relaxInstr ⟨.W64, .B_cond .GE (L "x")⟩ == [⟨.W64, .B_cond .LT (.int64 8)⟩, ⟨.W64, .B (L "x")⟩]
+
+/-! ## Instructions and CFI at word offsets (the 15.2 review findings) -/
+
+-- `as` would pad the `nop` to offset 8, moving `.Lend` to 12 (not 9).
+#guard errs (text [adr (L ".Lend"), Item.int 1 1, ins (.NOP (w := .W64)), Item.label ".Lend", ret]) ==
+  ["instrOffset sections[0].items[2] 5", "instrOffset sections[0].items[4] 9"]
+-- Aligned with zero fill or an alignment item, it is accepted.
+#guard errs (text [adr (L ".Lend"), Item.int 1 1, .zero 3, ins (.NOP (w := .W64)), Item.label ".Lend", ret]) == []
+#guard errs (text [adr (L ".Lend"), Item.int 1 1, .align 2 .assembler, ins (.NOP (w := .W64)), Item.label ".Lend", ret]) == []
+
+-- A CFI directive after data, at offset 5 (as would apply it from 4).
+#guard errs (text [.cfi .startproc, ins (.NOP (w := .W64)), Item.int 1 1, .cfi (.defCfaOffset 16),
+    .zero 3, ret, .cfi .endproc]) == ["cfiOffset sections[0].items[3] 5"]
+#guard errs (text [.cfi .startproc, ins (.NOP (w := .W64)), Item.int 1 1, .zero 3,
+    .cfi (.defCfaOffset 16), ret, .cfi .endproc]) == []
+-- Also `.cfi_startproc` and `.cfi_endproc`, since the advances are from them.
+#guard errs (text [Item.int 2 0, .cfi .startproc, .zero 2, ret, Item.int 1 0, .cfi .endproc]) ==
+  ["cfiOffset sections[0].items[1] 2", "cfiOffset sections[0].items[5] 9"]
+-- Offsets are per section name: the second entry starts at 2.
+def twoEntries : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [Item.int 2 0] }, { name := .text, items := [ret] }],
+    symbols := [] }
+
+#guard errs twoEntries == ["instrOffset sections[1].items[0] 2"]
+
+/-! ## Mapping-symbol names -/
+
+def fSym : Symbol := { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf_end")) }
+def fLocal : Symbol := { fSym with binding := .«local» }
+
+
+def mapName : AArch64Asm.Program where
+  sections := [{ name := .text, items := [Item.label "$x.1", ret] }]
+  symbols := [{ fLocal with name := "$x.1", definition := some (.atLabel (.bytes 4)) }]
+
+#guard errs mapName == ["program sections[0].items[0]", "program symbols[0]"]
+#guard errs (text [Item.label ".L$d", ret]) == []
+
+/-! ## The reference rule -/
+
+def gSym : Symbol := { name := "g", type := .object, definition := some (.atLabel (.bytes 8)) }
+def gHidden : Symbol := { gSym with visibility := .hidden }
+def dataSec : AArch64Asm.Section :=
+  { name := .data, items := [Item.label "g", Item.int 8 0, Item.label ".Ld", Item.int 8 0] }
+def withRefs (items : List AArch64Asm.Item) (syms : List Symbol := [gSym]) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items }, dataSec], symbols := syms ++ [{ name := "ext" }] }
+
+def adrpG : List AArch64Asm.Item :=
+  [ins (.ADRP .X0 (L "g")), ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (L "g"))))),
+    ins (.ADD_e (w := .W64) .X1 .X0 (immE (.lo12 (L "g"))))]
+
+#guard errs (withRefs adrpG) == [] && errs (withRefs adrpG) (t := { codeModel := .pie }) == []
+#guard errs (withRefs adrpG) (t := { codeModel := .pic }) ==
+  ["reference sections[0].items[0]", "reference sections[0].items[1]", "reference sections[0].items[2]"]
+#guard errs (withRefs adrpG [gHidden]) (t := { codeModel := .pic }) == []
+-- Undefined, under every code model.
+#guard errs (withRefs [ins (.ADRP .X0 (.pg_hi21 (L "ext"))),
+    ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (L "ext")))))]) ==
+  ["reference sections[0].items[0]", "reference sections[0].items[1]"]
+-- Data words: defined here; under `--pic` not preemptible; 4-byte absolute words only `nonPic`.
+#guard errs (withRefs [] |> fun p => { p with sections := p.sections ++
+    [{ name := .rodata, items := [.kraken (.word 8 (L "g")), .kraken (.word 4 (L ".Ld")),
+      .kraken (.word 4 (.sub (L "g") .before_current_instruction))] }] }) == []
+#guard errs (t := { codeModel := .pie }) (withRefs [] |> fun p => { p with sections := p.sections ++
+    [{ name := .rodata, items := [.kraken (.word 8 (L "g")), .kraken (.word 4 (L ".Ld")),
+      .kraken (.word 4 (.sub (L "g") .before_current_instruction))] }] }) ==
+  ["reference sections[2].items[1]"]
+#guard errs (t := { codeModel := .pic }) (withRefs [] |> fun p => { p with sections := p.sections ++
+    [{ name := .rodata, items := [.kraken (.word 8 (L "g")), .kraken (.word 8 (L ".Ld")),
+      .kraken (.word 4 (.sub (L "g") .before_current_instruction))] }] }) ==
+  ["reference sections[2].items[0]", "reference sections[2].items[2]"]
+#guard errs (withRefs [] |> fun p => { p with sections := p.sections ++
+    [{ name := .rodata, items := [.kraken (.word 8 (L "ext"))] }] }) ==
+  ["reference sections[2].items[0]"]
+-- `b`/`bl` to any function or undefined symbol, not to data.
+#guard errs (withRefs [bl (L "ext"), bU (L "ext")]) == []
+#guard errs (withRefs [bl (L "g"), bU (L ".Ld")]) ==
+  ["reference sections[0].items[0]", "reference sections[0].items[1]"]
+-- Conditional branches and `adr` only to local labels of their own section name.
+#guard errs (withRefs [Item.label "f", bEq (L "f"), cbz (L "ext"), adr (L ".Ld"), Item.label ".Lf_end"]
+    [gSym, fSym]) ==
+  ["branchTarget sections[0].items[1]", "branchTarget sections[0].items[2]",
+    "branchTarget sections[0].items[3]"]
+-- A local function symbol is a local label.
+#guard errs (withRefs [Item.label "f", bEq (L "f"), adr (L "f"), Item.label ".Lf_end"]
+    [gSym, fLocal]) == []
+
+/-! ## `check` and `print` -/
+
+-- The checked program is the relaxed one; checking it again changes nothing.
+#guard match check {} cascade with
+  | .ok c => c.program.sections.map (·.items.length) == [9] &&
+      (match check {} c.program with
+        | .ok c' => print c' == print c
+        | .error _ => false)
+  | .error _ => false
+-- `.arch_extension pauth` first under `pauth`; `retaa` needs it.
+#guard (printed (text [ins (.RETA .A)]) { features := [.pauth] }).startsWith "\t.arch_extension pauth\n"
+#guard !ok (text [ins (.RETA .A)])
+#guard !(printed (text [ret])).startsWith "\t.arch_extension"
+-- The programs of `A64ProgramTests` pass.
+#guard ok sample && ok aligned && ok forms && ok pauthForms { features := [.pauth] }
+
+/-! ## Programs for `tests/aarch64/layout.sh` -/
+
+/-- Checked programs, printed and assembled by `tests/aarch64/layout.sh`. -/
+def printed' : List (String × AArch64Asm.Program) :=
+  [("concat", concat), ("cascade", cascade), ("chain", chain), ("shrink", shrink), ("grow", grow),
+   ("samename", sameName 100), ("samenamefar", sameNameFar),
+   ("bal", text [ins (.B_cond .AL (L ".Lt")), ins (.B_cond .NV (L ".Lt")), .zero (2 ^ 20 - 4),
+     Item.label ".Lt", ret]),
+   ("adr", text [adr (L ".Lt"), .zero (2 ^ 20 - 5), Item.label ".Lt", Item.int 1 0, .align 2 .explicit,
+     Item.label ".Lb", .zero (2 ^ 20 - 4), adr (L ".Lb"), ret]),
+   ("aligned", aligned), ("sample", sample)] ++
+  (condClasses.zipIdx.flatMap fun ((b, r), k) =>
+    [(s!"fwd{k}", fwd b (r - 8)), (s!"fwd{k}r", fwd b (r - 4)), (s!"bwd{k}", bwd b r),
+     (s!"bwd{k}r", bwd b (r + 4))])
+
+/-- Programs `as` must reject as printed, unrelaxed: one word past each conditional branch's
+range, and `adr`'s. -/
+def rejected : List (String × AArch64Asm.Program) :=
+  (condClasses.zipIdx.flatMap fun ((b, r), k) =>
+    [(s!"fwd{k}", fwd b (r - 4)), (s!"bwd{k}", bwd b (r + 4))]) ++
+  [("adrfwd", text [adr (L ".Lt"), .zero (2 ^ 20 - 4), Item.label ".Lt", Item.int 1 0]),
+   ("adrbwd", bwd adr (2 ^ 20 + 4))]
+
+#guard printed'.all fun (_, p) => ok p
+#guard rejected.all fun (_, p) => p.check == []
+
+end A64LayoutTests

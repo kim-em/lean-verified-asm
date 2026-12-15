@@ -9,13 +9,13 @@ type, instruction form, building block contract and link-model assumption for AA
 ## What a backend can use today
 
 The `Arch` instance `aarch64` (below, "The `Arch` instance"), the JSON codec (see "JSON on
-AArch64" below), and the instruction encoder and per-instruction checker (see "The encoder
-(milestone 15, step 15.3)" below), at the library level: an AArch64 program
-(`AArch64Asm.Program`) can be built in Lean over Kraken's AArch64 AST, printed as GNU `as`
-source, checked by the core's structural checker, read and written as JSON (`Codec aarch64`),
-and its instructions encoded (`checkInstr`). There is no AArch64 program checker (layout,
-relaxation, references), CLI backend or building block yet, so the structural check does not
-establish that `as` accepts a program, and the CLI cannot read or write one.
+AArch64" below), the instruction encoder and per-instruction checker (see "The encoder
+(milestone 15, step 15.3)" below), and the program checker with branch relaxation (see "The
+program checker and branch relaxation (milestone 15, step 15.6)" below), at the library level:
+an AArch64 program (`AArch64Asm.Program`) can be built in Lean over Kraken's AArch64 AST, read
+and written as JSON (`Codec aarch64`), checked and relaxed (`AArch64Asm.check`), and printed as
+GNU `as` source (`AArch64Asm.print`). There is no CLI backend (step 15.8) or building block
+yet, so the CLI cannot read or write one.
 
 * **The CLI** reserves the target: `lean-verified-asm … --target=aarch64` exits 2 (`not yet
   supported: --target=aarch64`), as does `inline-asm --target=aarch64`, and a JSON program
@@ -95,17 +95,12 @@ and starts the code mapping symbol `$x` at the first `nop` word, while with an e
 (`.p2align 2,0`) it maps the zero bytes as code, and `objdump` decodes across the word
 boundary.
 
-**Not yet checked (step 15.6).** Two layout rules wait for the AArch64 checker's layout pass
-(the milestone-15 plan, checker rule 3); until then `Program.check` accepts programs that
-break them, and `as` assembles such a program differently from its AST:
-
-* *Instructions at word offsets.* An instruction after data of a size that is not a multiple
-  of 4, with no alignment item in between, is padded by `as` with zero bytes the AST does not
-  contain, which moves every later label (`adr x0, .Lend; .byte 1; nop; .Lend: ret` puts
-  `.Lend` at 12, not 9).
-* *CFI at word offsets.* `as` rounds each CFI address advance down to a multiple of the CIE's
-  code alignment factor, 4, so a CFI directive inside a procedure at an offset that is not a
-  word (after data there) applies from the word before it.
+**Layout rules.** `Program.check` alone accepts programs that `as` assembles differently from
+their AST: an instruction after data of a size that is not a multiple of 4 (`as` pads before
+it, so `adr x0, .Lend; .byte 1; nop; .Lend: ret` puts `.Lend` at 12, not 9), and a CFI
+directive at an offset that is not a word (`as` rounds each CFI advance down to a multiple of
+the code alignment factor, 4). The program checker `AArch64Asm.check` refuses both (see "The
+program checker and branch relaxation" below).
 
 Kraken writes compound constants in parentheses (`b (l + 4)`, `adrp x0, :pg_hi21:(d - 4)`),
 which GNU `as` reads as written. `instrIssues` covers only printer faithfulness (that `as`
@@ -119,8 +114,9 @@ are refused by `checkInstr` as unencodable (guarded in `tests/A64ProgramTests.le
 instruction as `.word`. `AArch64Asm.AArch64.nameErrors` refuses (`ErrorKind.arch`) every label
 and symbol of the form `$` plus one ASCII letter, alone or before `.` (which also covers
 AArch32's `$a`/`$t` and Morello's `$c`); the core checker has no architecture hook for names,
-so the AArch64 program checker (step 15.6) is to run it after `Program.check`. `retaa`/`retab` need `.arch_extension pauth` in the source, which the backend will
-print when the `pauth` feature is on (step 15.8). Names Kraken's printer would have to quote
+so the AArch64 program checker `AArch64Asm.check` runs it after `Program.check`.
+`retaa`/`retab` need `.arch_extension pauth` in the source, which `AArch64Asm.print` writes
+first when the `pauth` feature is on. Names Kraken's printer would have to quote
 are refused by the core (`quotedNameInInstr`).
 ## The encoder (milestone 15, step 15.3)
 
@@ -191,6 +187,87 @@ multiple of the size in `[0, 4095 × size]` (GNU `as` assembles `ldur`/`stur`/`p
 #0]`), which GNU `as` encodes with `S = 1` for a byte access (and `S = 0` without the
 amount); the encoder gives `S = 1`. For wider accesses `#0` is `S = 0`.
 
+## The program checker and branch relaxation (milestone 15, step 15.6)
+
+```
+AArch64Asm.check : Target → Program → Except (Array Error) CheckedProgram
+AArch64Asm.print : CheckedProgram → (opts : PrintOptions := {}) → String
+AArch64Asm.emit  : Target → Program → (opts : PrintOptions := {}) → Except (Array Error) String
+```
+
+`AArch64Asm.Layout` (section layout and branch relaxation) and `AArch64Asm.Interface` (the
+checker), the counterpart of x86-64's `X86Asm.Interface`. A `Target` has the code model
+(`codeModel`: `nonPic`, `pie`, `pic`) and the enabled features (`features`: `pauth`).
+
+**Layout.** Offsets are per section *name*: GNU `as` concatenates the entries of a program with
+the same name, so an entry starts where the last one of its name ended. An instruction is 4
+bytes; bytes, data words and zero fill their size; an alignment to `2^k` pads from the section
+offset to the next multiple of `2^k`, with either fill (`as` pads by the same amount, after data
+too: black-box `as` 2.45.1 and 2.46); labels, `.loc`, CFI and comments take nothing. `as` gives a
+section that holds an instruction an alignment of at least 4 (black box), so with every
+instruction at a word offset of its section, every instruction is at a word address.
+
+**Branch relaxation.** GNU `as` does not relax branches: it rejects a conditional branch whose
+target is out of range ("conditional branch out of range"). `check` therefore rewrites each
+conditional branch to a local label of its own section name that does not reach (`b.cond`,
+`cbz` and `cbnz` reach `[-2^20, 2^20 - 4]` bytes; `tbz` and `tbnz` `[-2^15, 2^15 - 4]`) as a
+branch over an unconditional `b`, which reaches ±128 MiB:
+
+| Instruction | Relaxed |
+|---|---|
+| `b.cc L` | `b.!cc #8; b L` |
+| `b.al L`, `b.nv L` | `b L` (both always branch; never inverted, since `!al` is `nv`) |
+| `cbz r, L` / `cbnz r, L` | `cbnz r, #8; b L` / `cbz r, #8; b L` |
+| `tbz r, #n, L` / `tbnz r, #n, L` | `tbnz r, #n, #8; b L` / `tbz r, #n, #8; b L` |
+
+The `#8` is relative to the instruction, in Kraken and in `as`; an addend of `L` is kept. The
+relaxation is a fixpoint: starting with nothing relaxed, each round lays the program out with
+the relaxed branches at their new size (8 bytes; `b.al`/`b.nv` stay 4) and relaxes every
+unrelaxed one that does not reach; it stops when a round relaxes nothing. A relaxed branch stays
+relaxed (`Layout.step_keeps`), so there are at most as many rounds as branches plus one, the fuel
+of the structural recursion `Layout.fixFlags`, and `Layout.relaxFlags_fixpoint` proves that when
+it stops every unrelaxed branch reaches its target at the final layout, whatever alignment
+padding did meanwhile (it can shrink when a branch before it grows, so a branch relaxed early
+may be longer than needed; it is still correct). `Layout.invert_interp` is the condition's part
+of the rewrite's meaning (Kraken's `CondCode.interp` of `c.invert` is the negation of `c`'s, for
+`c` other than `al` and `nv`). `check` returns the relaxed program, so `print` and a later object
+writer see exactly what was checked; `CheckedProgram` requires that the program needs no further
+relaxation, and `CheckedProgram.condBranches_reach` says every conditional branch of a checked
+program to a local label of its section name reaches it, with every instruction 4 bytes.
+
+**The checks.** `checkErrors` reports every error, in this order, the layout ones at the layout
+after relaxation; positions are those of the program given to `check`:
+
+1. the structural checker `Program.check`;
+2. `checkInstr` on every instruction (encodable, its features enabled);
+3. mapping-symbol names (`AArch64.nameErrors`);
+4. layout: every instruction at a word offset of its section (`Error.instrOffset`), and every
+   CFI directive, `.cfi_startproc` and `.cfi_endproc` included (`Error.cfiOffset`);
+5. branch targets (`Error.branchTarget`, `Error.branchRange`): a `b.cond`, `cbz`/`cbnz`,
+   `tbz`/`tbnz` or `adr` to a label goes to a local label (not a global or weak symbol, against
+   which `as` keeps a relocation) defined in a section of the same name; the distance of a
+   resolved branch (not `adr`) is a multiple of 4; `adr` reaches `[-2^20, 2^20 - 1]` (it is not
+   relaxed); a `b`/`bl` to a local label of its own section name reaches `[-2^27, 2^27 - 4]`.
+   A literal target (`b.eq #8`) is relative and range-checked by the encoder;
+6. the reference rule of milestone 15, conservative until milestone 16's code models
+   (`Error.reference`): an `adrp` target or `:lo12:` operand, and the symbol of an absolute or
+   PC-relative data word, is a label defined in this program (not an undefined or common symbol:
+   there is no GOT yet) that is not preemptible under the code model (under `pic`, no global or
+   weak symbol of default visibility); under `pie` and `pic` an absolute data word has 8 bytes
+   (`R_AARCH64_ABS32` cannot be relocated at load time); a `b`/`bl` may go to any symbol (the
+   linker makes a PLT entry or veneer for one elsewhere), but not to a data symbol (`object`,
+   `tlsObject`) or a label of a non-executable section;
+7. section size: an executable section is at most 127 MiB (`Error.sectionSize`), so that every
+   branch within it reaches (PLAN.md, *Code models*).
+
+Alignment items in code are accepted at every `k` and with either fill: the padding is exact
+either way, and an instruction after a small alignment is caught by rule 4.
+
+The rules are tested in `tests/A64LayoutTests.lean` (each branch class at the edges of its range
+and one word past, rounds where relaxing one branch moves another out of range, padding that
+shrinks and grows, same-named sections, `b.al`/`b.nv`, the layout rules, mapping-symbol names
+and the reference rule), and against GNU `as` by `tests/aarch64/layout.sh` (below).
+
 ## Testing on AArch64
 
 PLAN.md, *Testing*, runs every test natively on each architecture's runner. Until the AArch64
@@ -214,6 +291,13 @@ harnesses exist (milestones 15–22), the arm job runs:
   expected size, with each of its labels at the offset the core's layout gives it and each
   of its bytes mapped as code or data (`$x`, `$d`) as the layout says. Locally it also runs with
   binutils 2.46 (`LXA_A64_EXTRA_AS`), so that every available version accepts the forms.
+* `tests/aarch64/layout.sh`: the layout and the branch relaxation agree with `as` (step
+  "AArch64: layout and relaxation agree with as"). `lake exe a64-layout` prints the checked,
+  relaxed programs of `tests/A64LayoutTests.lean`; `as --fatal-warnings` must assemble each
+  (it rejects a conditional branch out of range, so a missed relaxation fails), with every
+  section of the size and every label at the offset `Layout.finalLayout` gives it; and `as` must
+  reject, as out of range, each conditional branch and `adr` one word past its range, printed
+  unrelaxed, so that the ranges are `as`'s. Also with `LXA_A64_EXTRA_AS`.
 
 The steps named `AArch64: …` also run in the local merge gate on x86-64, with the cross tools
 and QEMU user mode that `scripts/setup-aarch64-cross.sh` installs. The executables they run are
@@ -412,9 +496,9 @@ AArch64 feasibility proofs (milestone 14)"). The floating-point form of the pool
 Everything else is still x86-64-only. STATUS.md, "Gaps: what is x86-64-only", lists each item
 with the AArch64 milestone that covers it. In outline:
 
-* the program checker (layout, relaxation, references), the decoder, and target dispatch in
-  the CLI (the rest of milestone 15; the `Arch` instance, the instruction and operand JSON
-  codec, the encoder and the per-instruction checker are done, above);
+* the decoder, and target dispatch in the CLI (the rest of milestone 15; the `Arch` instance,
+  the instruction and operand JSON codec, the encoder, the per-instruction checker and the
+  program checker with branch relaxation are done, above);
 * relocation kinds, code models with their lowering and range theorems, the link model's
   AArch64 instance, ELF hygiene and the data and link oracles (milestone 16; TLS in 20);
 * AAPCS64 frames, CFI, the classifier and varargs (milestone 17, integer part; floating point
