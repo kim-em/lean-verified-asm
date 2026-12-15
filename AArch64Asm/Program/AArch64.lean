@@ -6,6 +6,7 @@ module
 
 public import Kraken.AArch64.Print
 public import VerifiedAsm.Program.Print
+public import VerifiedAsm.Program.Check
 
 /-!
 # The AArch64 architecture
@@ -297,6 +298,36 @@ maps the zero bytes as code, so that `objdump` decodes across the word boundary 
 def codeAlign (k : Nat) : List String :=
   if k = 0 then [] else
   s!".p2align {min k 2}" :: (if k ≥ 3 then [s!".p2alignl {k}, {nopWord}"] else [])
+
+/-! ## Mapping-symbol names
+
+AAELF64's mapping symbols mark the code (`$x`) and data (`$d`) in a section, and may carry a
+suffix (`$x.<any>`, `$d.<any>`). ELF tools read any local symbol of such a name as one,
+quoted or not: a label `$d` before an instruction makes `objdump` (and anything following the
+mapping) treat that code as data. So no label or symbol of an AArch64 program may have such a
+name. The rule reserves, conservatively, `$` followed by any one ASCII letter, alone or before
+a `.` (which also covers AArch32's `$a`/`$t` and Morello's `$c`). -/
+
+/-- A name of AAELF64's mapping-symbol form: `$` and one ASCII letter, alone or before `.`. -/
+def isMappingSymbolName (s : String) : Bool :=
+  match s.toList with
+  | '$' :: c :: rest => (c.isLower || c.isUpper) && (rest.isEmpty || rest.head? == some '.')
+  | _ => false
+
+/-- The checker error for a label or symbol of mapping-symbol form. -/
+def mappingNameError (l : String) : ErrorKind :=
+  .arch s!"the name {Names.quote l} is reserved for AAELF64 mapping symbols ($x, $d, $x.…, $d.…)"
+
+/-- Labels and symbols with mapping-symbol names (`isMappingSymbolName`). Not part of the core's
+`Program.check`, which has no architecture hook for names: the AArch64 program checker
+(step 15.6) runs it after the structural check. -/
+def nameErrors {A : Arch} (p : VerifiedAsm.Program A) : List CheckError :=
+  (p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.filterMap fun
+    | (.kraken (.label l), ii) =>
+      if isMappingSymbolName l then some ⟨.item si ii, mappingNameError l⟩ else none
+    | _ => none) ++
+  p.symbols.zipIdx.filterMap fun (sym, i) =>
+    if isMappingSymbolName sym.name then some ⟨.symbol i, mappingNameError sym.name⟩ else none
 
 end AArch64
 

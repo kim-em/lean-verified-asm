@@ -390,7 +390,15 @@
       and no pre- or post-indexed `prfm` (the addressing modes `as` lacks); each refusal names its reason
       (`FormIssue.arch`). GNU `as` 2.45.1 and 2.46, as black boxes, read Kraken's
       parenthesised operands (`b (l + 4)`, `adrp x0, :pg_hi21:(d - 4)`, `ldr x1, [x0,
-      :lo12:(d + 8)]`) as written; encodability is left to 15.3's encoder.
+      :lo12:(d + 8)]`) as written; encodability is the encoder's `checkInstr` (15.3), which
+      refuses `ldr x0, [x1, #4294967304]`, `add x0, x1, x2, ror #0`, `ldr x0, [x0, #8]!` and
+      `ldp x0, x0, [x1]` (all pass `instrIssues`; guarded), and accepts every printed form.
+    - Mapping-symbol names: `AArch64.nameErrors` refuses (`ErrorKind.arch`) labels and symbols
+      named like AAELF64 mapping symbols (`$` and one ASCII letter, alone or before `.`: `$x`,
+      `$d`, `$x.<any>`, `$d.<any>`), which would change the object's code/data map (a `$d`
+      label makes `objdump` show the next instruction as `.word`). The core has no
+      architecture hook for names, so it is separate from `Program.check`; step 15.6's
+      checker is to include it.
     - Tests: `tests/A64ProgramTests.lean` (`#guard`s on the text of every accepted form, one or
       more per Kraken constructor, the refused forms and their issues, references, data words,
       code alignment, a whole program, and the structural checker over `aarch64`); `lake exe
@@ -405,6 +413,44 @@
       `AArch64Asm` imports none of `Kraken`, `Kraken.X64…` and the x86-64 runner, `X86Asm`
       none of `Kraken.AArch64…`, `KrakenAArch64…`, the AArch64 runner and `AArch64Float…`
       (with self-tests).
+  - **15.3: the instruction encoder** (branch `m15-encode`). `AArch64Asm.Encode.encode :
+    Kraken.AArch64.Instr → Except EncodeError (Fragment RelocKind)`, from the Arm ARM's A64
+    encoding index: one 32-bit word with at most one fixup, over the core's
+    `VerifiedAsm.Encode.Fragment`. x86-64 is untouched: against `main` (`2e2b936`), with the
+    same golden stage, the golden corpus is byte-identical and the statement dump differs only
+    by the additions.
+    - `Encode/Basic.lean`: register numbers, `Value.ofConstExpr` (a constant, folded with
+      Kraken's 64-bit arithmetic, or `sym + k`), `RelocKind` (`CALL26`, `JUMP26`, `CONDBR19`,
+      `TSTBR14`, `ADR_PREL_LO21`, `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC`,
+      `LDST8`/`16`/`32`/`64_ABS_LO12_NC`, `ABS64`, `ABS32`, `PREL32`, `PREL64`) with its
+      `RelocInfo` (AAELF64's fields, ranges, scaling; `PREL32` signed, PLAN.md's link-model
+      bound; values in 64-bit arithmetic, as at the linker), and `EncodeError` with
+      `isUnsupported`.
+    - `Encode/BitMask.lean`: logical immediates. `decodeBitMask` is the Arm ARM's
+      `DecodeBitMasks`; `encodeBitMask` computes the fields and keeps them only if they decode
+      back, so `decodeBitMask_encodeBitMask` (decision D8) holds by construction; the tests
+      check every `N:immr:imms` at both widths (5334 and 1302 values, each found with its
+      unique encoding).
+    - `Encode/DataProc.lean`, `LoadStore.lean`, `Branch.lean`: one function per encoding
+      class, checking every range Kraken's types leave open (shift amounts, `Nat` fields,
+      `RegOrZrW` widths, displacements), and refusing writeback to a transferred register and
+      pair loads into one register (CONSTRAINED UNPREDICTABLE). `Encode/Encode.lean` is the
+      dispatch over `Operation` (it elaborates in under a second).
+    - Coverage: every constructor of Kraken's `Operation` except the literal loads (decision
+      D6) and `BLR_tlsdesc` (milestone 20), which are `unsupported`. Refused as
+      `unencodable` too, because GNU `as` silently assembles another instruction: unsigned
+      offsets that are not scaled (`ldur`/`stur`, decision D3), negative or too large
+      arithmetic immediates (`sub`, `lsl #12`), negative move-wide immediates. Integer `adrp`
+      targets (page displacements) encode, as the decoder's normal form, though GNU `as`
+      refuses them (the printer's rules refuse them, 15.2).
+    - `AArch64Asm.Feature` (`pauth`, for `retaa`/`retab`) and `AArch64Asm.Check`
+      (`checkInstr`, `InstrCheckError` `unsupported`/`unencodable`/`featureDisabled`, with the
+      x86-64 checker's four characterisation theorems).
+    - `tests/A64EncodeTests.lean` (built by `lake build`, rerun by `lake test`): 284 known
+      words, every one what GNU `as` 2.45.1 and 2.46 both give for Kraken's printed form; 16
+      constructor-only forms (symbol addends, literal `adrp`); 120 refusals with their class;
+      `Fragment.resolve` at each kind's range ends; the bitmask sweep; `checkInstr`.
+    - Docs: `docs/ASM-aarch64.md`, "The encoder (milestone 15, step 15.3)".
 
 - **Milestone 14: the AArch64 feasibility theorems and the Kraken groundwork** (PLAN.md,
   milestone 14): done. The theorems landed in #35 (branch `m14-feasibility`); the Kraken
@@ -1296,8 +1342,8 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 | x86-64 only today | Where | AArch64 milestone |
 |---|---|---|
 | The `Arch` instance: instruction printing, operand-form checks (`FormIssue`), data-word shapes (AArch64's: `AArch64Asm.Program.AArch64`, 15.2) | `X86Asm.Program.X86` | 15 (done: 15.2) |
-| The instruction checker, CPU features (`Feature`, `--features=`) | `X86Asm.Check`, `X86Asm.Feature` | 15 |
-| The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (the generic `VerifiedAsm.Encode.RelocInfo K`/`Fragment K` exist since 15.1, for AArch64; x86-64 keeps its own: about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 |
+| The instruction checker, CPU features (`Feature`, `--features=`) (AArch64: `AArch64Asm.Check` and `AArch64Asm.Feature` exist since 15.3; the option comes with the backend) | `X86Asm.Check`, `X86Asm.Feature` | 15 |
+| The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (the generic `VerifiedAsm.Encode.RelocInfo K`/`Fragment K` exist since 15.1, for AArch64; x86-64 keeps its own: about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`; the AArch64 encoder and `RelocKind` exist since 15.3, `AArch64Asm.Encode`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 (the inverse theorem: 19) |
 | The encoding oracle | `tests/encoding-oracle.sh` | 15 |
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | 15 (done for AArch64, 15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
 | A CLI backend (`--target=aarch64` exits 2) | `X86Asm.Driver` | 15 |

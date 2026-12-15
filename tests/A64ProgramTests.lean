@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import AArch64Asm.Program.AArch64
 import VerifiedAsm.Program.Check
 import AArch64Asm.Json.Program
+import AArch64Asm.Check
 
 /-!
 # Unit tests of the AArch64 program layer
@@ -307,6 +308,28 @@ def refused : List (Instr × List FormIssue) := [
 #guard aarch64.instrModRefs (I (.ADRP .X0 (.pg_hi21 (.sym .got "g")))) == [] &&
   aarch64.instrPltRefs (I (.BL (L "f"))) == [] && aarch64.instrDiffs (I (.B (L "f"))) == []
 
+/-! ## Printer faithfulness and encodability
+
+`instrIssues` covers only whether Kraken's printer renders an instruction faithfully;
+encodability (ranges, register classes, unpredictable forms) is the encoder's, through
+`checkInstr`, which the AArch64 program checker (step 15.6) runs after the structural check.
+Every accepted form here also encodes, and these forms, which print faithfully, are refused by
+`checkInstr` as unencodable: an unsigned offset `as` would truncate, `ror` in an arithmetic
+shift, writeback to the transferred register, and a pair load into one register. -/
+
+def unencodable (i : Instr) : Bool :=
+  match AArch64Asm.checkInstr [] i with
+  | .error (.unencodable _) => true
+  | _ => false
+
+#guard formPairs.all fun (i, _) => (AArch64Asm.checkInstr [] i).toOption.isSome
+#guard pauthPairs.all fun (i, _) => (AArch64Asm.checkInstr [.pauth] i).toOption.isSome
+#guard [I (.LDR (w := .W64) .X0 (.addr (off .X1 4294967304))),
+  I (.ADD_s (w := .W64) .X0 .X1 (sh .X2 .ROR 0)),
+  I (.LDR (w := .W64) .X0 (.addr (pre .X0 8))),
+  I (.LDP (w := .W64) .X0 .X0 (off .X1 0))].all fun i =>
+    aarch64.instrIssues i == [] && unencodable i
+
 /-! ## Data words -/
 
 def word (n : Nat) (e : ConstExpr) : Option WordShape × String :=
@@ -540,6 +563,24 @@ def aligned : AArch64Asm.Program where
   match VerifiedAsm.Program.decodeJson (A := aarch64) p.encodeJson with
   | .ok q => q.print == p.print
   | .error _ => false
+
+/-! ## Mapping-symbol names (`AArch64.nameErrors`) -/
+
+#guard ["$x", "$d", "$x.1", "$d.foo", "$a", "$c.x", "$X"].all isMappingSymbolName
+#guard !(["$", "$xy", "$1", "x", "a$d", "$$d", "$x_1", "$d$"].any isMappingSymbolName)
+-- A `$d` label (and its symbol) between instructions: the core accepts it, the AArch64 rule
+-- refuses both.
+def dollarD : AArch64Asm.Program where
+  sections := [{ name := .text, items := [Item.label "f", ins (.NOP (w := .W64)), Item.label "$d",
+    ins (.RET .X30), Item.label ".Le"] }]
+  symbols := [
+    { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Le")) },
+    { name := "$d", binding := .«local», definition := some (.atLabel (.bytes 4)) }]
+#guard dollarD.check == []
+#guard (nameErrors dollarD).map (fun e => (e.pos, e.kind)) == [
+  (.item 0 2, .arch "the name \"$d\" is reserved for AAELF64 mapping symbols ($x, $d, $x.…, $d.…)"),
+  (.symbol 1, .arch "the name \"$d\" is reserved for AAELF64 mapping symbols ($x, $d, $x.…, $d.…)")]
+#guard [forms, pauthForms, aligned, sample].all (nameErrors · == [])
 
 /-! ## The structural checker over `aarch64` -/
 

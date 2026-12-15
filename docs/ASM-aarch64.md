@@ -8,13 +8,14 @@ type, instruction form, building block contract and link-model assumption for AA
 
 ## What a backend can use today
 
-The `Arch` instance `aarch64` (below, "The `Arch` instance"): an AArch64 program
+The `Arch` instance `aarch64` (below, "The `Arch` instance"), the JSON codec (see "JSON on
+AArch64" below), and the instruction encoder and per-instruction checker (see "The encoder
+(milestone 15, step 15.3)" below), at the library level: an AArch64 program
 (`AArch64Asm.Program`) can be built in Lean over Kraken's AArch64 AST, printed as GNU `as`
-source, checked by the core's structural checker, and read and written as JSON (see "JSON on
-AArch64" below; `Codec aarch64`), at the library level. There is no AArch64 encoder,
-instruction checker (encodability, features), CLI backend or building block yet, so the
-structural check does not establish that `as` accepts a program, and the CLI cannot read or
-write one.
+source, checked by the core's structural checker, read and written as JSON (`Codec aarch64`),
+and its instructions encoded (`checkInstr`). There is no AArch64 program checker (layout,
+relaxation, references), CLI backend or building block yet, so the structural check does not
+establish that `as` accepts a program, and the CLI cannot read or write one.
 
 * **The CLI** reserves the target: `lean-verified-asm … --target=aarch64` exits 2 (`not yet
   supported: --target=aarch64`), as does `inline-asm --target=aarch64`, and a JSON program
@@ -107,12 +108,88 @@ break them, and `as` assembles such a program differently from its AST:
   word (after data there) applies from the word before it.
 
 Kraken writes compound constants in parentheses (`b (l + 4)`, `adrp x0, :pg_hi21:(d - 4)`),
-which GNU `as` reads as written. Whether each value fits its field (immediate ranges and
-scaling, bitmask immediates, register classes, branch ranges) is encodability, for the encoder
-(step 15.3); until then a structurally valid program can still hold an instruction `as`
-rejects. `retaa`/`retab` need `.arch_extension pauth` in the source, which the backend will
+which GNU `as` reads as written. `instrIssues` covers only printer faithfulness (that `as`
+reads the printed text as the AST); whether each value fits its field (immediate ranges and
+scaling, bitmask immediates, register classes and overlaps, branch ranges) is encodability,
+which the encoder's `AArch64Asm.checkInstr` covers. So `ldr x0, [x1, #4294967304]`,
+`add x0, x1, x2, ror #0`, `ldr x0, [x0, #8]!` and `ldp x0, x0, [x1]` pass `instrIssues` and
+are refused by `checkInstr` as unencodable (guarded in `tests/A64ProgramTests.lean`).
+**Mapping-symbol names.** AAELF64 reserves the local symbols `$x`, `$d`, `$x.<any>` and
+`$d.<any>` to mark code and data: a label `$d` before an instruction makes `objdump` show that
+instruction as `.word`. `AArch64Asm.AArch64.nameErrors` refuses (`ErrorKind.arch`) every label
+and symbol of the form `$` plus one ASCII letter, alone or before `.` (which also covers
+AArch32's `$a`/`$t` and Morello's `$c`); the core checker has no architecture hook for names,
+so the AArch64 program checker (step 15.6) is to run it after `Program.check`. `retaa`/`retab` need `.arch_extension pauth` in the source, which the backend will
 print when the `pauth` feature is on (step 15.8). Names Kraken's printer would have to quote
 are refused by the core (`quotedNameInInstr`).
+## The encoder (milestone 15, step 15.3)
+
+`AArch64Asm.Encode.encode : Kraken.AArch64.Instr → Except EncodeError (Fragment RelocKind)`
+gives an instruction's one 32-bit little-endian word, with at most one fixup, over the core's
+`VerifiedAsm.Encode.Fragment` (see [`ASM.md`](ASM.md), "Machine-code fragments"). The
+encodings are those of the Arm ARM's A64 encoding index; the expected words of the unit tests
+(`tests/A64EncodeTests.lean`) are what GNU `as` 2.45.1 and 2.46 both give for Kraken's printed
+form of each instruction.
+
+| Module | Contents |
+|---|---|
+| `AArch64Asm.Encode.Basic` | register numbers; `Value.ofConstExpr` (a constant or `sym + k`); `RelocKind` and its `RelocInfo`; `EncodeError` and `isUnsupported` |
+| `AArch64Asm.Encode.BitMask` | logical immediates: `decodeBitMask` (the Arm ARM's `DecodeBitMasks`), `encodeBitMask`, `decodeBitMask_encodeBitMask` |
+| `AArch64Asm.Encode.DataProc`, `LoadStore`, `Branch` | one function per encoding class, with the range checks |
+| `AArch64Asm.Encode.Encode` | `encode`: the dispatch over Kraken's `Operation` |
+| `AArch64Asm.Feature` | `Feature.pauth` |
+| `AArch64Asm.Check` | `checkInstr fs i`, with `InstrCheckError` `unsupported`, `unencodable`, `featureDisabled`, and the theorems characterising each class |
+
+**Coverage.** Every constructor of Kraken's `Operation` encodes except the literal loads
+(`LDR`/`LDRSW` of a label or of `=constant`: decision D6) and `BLR_tlsdesc` (TLS descriptors,
+milestone 20), which are `unsupported`. `retaa`/`retab` need the feature `pauth`; the
+hint-space instructions (`bti`, `paciasp`, `autiasp`, …) need none.
+
+**Fields.**
+* Registers: 31 is `sp` or the zero register as the position says; Kraken's `RegOrSp` and
+  `RegOrZr` types already match the positions.
+* Constants: an immediate field takes a constant expression (folded with Kraken's 64-bit
+  arithmetic), never a symbol; labels are never cancelled (`8 + (l - l)` is refused, as is any
+  expression naming a label other than once, added). A branch, `adr` or `adrp` target is a literal `.int64 k`, a
+  displacement relative to the instruction (as Kraken and GNU `as` read it), or `sym + k`, a
+  fixup; any other constant target is absolute in Kraken and refused. `:lo12:(sym + k)` is taken
+  by `add` (immediate, without `lsl #12`) and by a single load or store's unsigned offset (and
+  `prfm`'s); `:pg_hi21:(sym + k)` by `adrp`. The relocation modifiers (`ConstExpr.sym`) and
+  `hi12` are refused (milestones 16 and 20).
+* `adrp` to a literal is a page displacement, a multiple of 4096 (Kraken's `(pc + k) & ~0xfff`
+  is the hardware's `(pc & ~0xfff) + k` only then). GNU `as` refuses integer `adrp` targets:
+  the encoder accepts them, as the normal form the decoder (step 15.4) will produce; the
+  printer's rules refuse them.
+
+**Relocation kinds** (AAELF64; `RelocInfo.apply` checks range, scaling and alignment):
+`CALL26` (`bl`) and `JUMP26` (`b`), ±128 MiB; `CONDBR19` (`b.cond`, `cbz`, `cbnz`), ±1 MiB;
+`TSTBR14` (`tbz`, `tbnz`), ±32 KiB; `ADR_PREL_LO21` (`adr`), ±1 MiB; `ADR_PREL_PG_HI21`
+(`adrp`), `Page(S + A) - Page(P)` in ±4 GiB; `ADD_ABS_LO12_NC`; `LDST8`/`16`/`32`/`64_ABS_LO12_NC`
+by the access size (`prfm` uses `LDST64`), the low bits of the address a multiple of the size;
+and for data, `ABS64`, `ABS32` (`[-2^31, 2^32)`), `PREL32` (signed, `[-2^31, 2^31)`, the link
+model's bound in PLAN.md) and `PREL64`. As the linker does, the value (`S + A`, `S + A - P`,
+the page delta) is computed in 64-bit arithmetic, read as a signed 64-bit number, before the
+field's range is checked.
+
+**Refused as unencodable** (each with a diagnostic), beyond what the types exclude: every
+immediate outside its field (arithmetic `[0, 4095]`, move wide `[0, 65535]`, shift amounts
+below the width, bitfield and `extr` fields, test bits, `ccmp` `imm5` and `nzcv`, `brk`/`udf`
+16 bits, literal displacements, misaligned ones); logical immediates that are not bitmasks (and
+32-bit ones outside `[-2^31, 2^32)`); `ror` in arithmetic shifts; register widths the types
+leave open (an extended register is W, except X with `uxtx`/`sxtx` at 64 bits; a memory index
+is W with `uxtw`/`sxtw` and X with `lsl`/`sxtx`); index shifts other than 0 and log2 of the
+size; register offsets in pairs; `prfm` with writeback; writeback to a transferred register,
+and a pair load into one register twice (CONSTRAINED UNPREDICTABLE; GNU `as` warns).
+
+**Refused because GNU `as` silently assembles another instruction** (also `unencodable`):
+`ldr`/`str` (and every single load and store, and `prfm`) with an unsigned offset that is not a
+multiple of the size in `[0, 4095 × size]` (GNU `as` assembles `ldur`/`stur`/`prfum`; write
+`LDUR`/`STUR`: decision D3); `add`/`sub`/`cmp` of a negative immediate (it swaps `add` and
+`sub`) or one above 4095 (it adds `lsl #12`); `movz`/`movk`/`movn` of a negative immediate.
+
+**The byte register-offset `S` bit.** Kraken prints the index shift (`ldrb w0, [x1, x2, lsl
+#0]`), which GNU `as` encodes with `S = 1` for a byte access (and `S = 0` without the
+amount); the encoder gives `S = 1`. For wider accesses `#0` is `S = 0`.
 
 ## Testing on AArch64
 
@@ -335,9 +412,9 @@ AArch64 feasibility proofs (milestone 14)"). The floating-point form of the pool
 Everything else is still x86-64-only. STATUS.md, "Gaps: what is x86-64-only", lists each item
 with the AArch64 milestone that covers it. In outline:
 
-* the instruction checker, the encoder and decoder with branch relaxation, and target
-  dispatch in the CLI (the rest of milestone 15; the `Arch` instance and the instruction and
-  operand JSON codec are done, above);
+* the program checker (layout, relaxation, references), the decoder, and target dispatch in
+  the CLI (the rest of milestone 15; the `Arch` instance, the instruction and operand JSON
+  codec, the encoder and the per-instruction checker are done, above);
 * relocation kinds, code models with their lowering and range theorems, the link model's
   AArch64 instance, ELF hygiene and the data and link oracles (milestone 16; TLS in 20);
 * AAPCS64 frames, CFI, the classifier and varargs (milestone 17, integer part; floating point
