@@ -1,0 +1,56 @@
+{
+  "format": "lean-verified-asm",
+  "version": 2,
+  "target": "x86_64",
+  "symbols": [
+    {"name": "bar", "visibility": "hidden"},
+    {"name": "ext"},
+    {"name": "f", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lf_end"}}}},
+    {"name": "foo"},
+    {"name": "g", "binding": "local", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lg_end"}}}},
+    {"name": "h", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lh_end"}}}},
+    {"name": "py", "type": "object", "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},
+    {"name": "wk", "binding": "weak"},
+    {"name": "y", "type": "object", "definition": {"atLabel": {"size": {"bytes": 4}, "log2Align": 2}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "g"},
+      {"instr": {"op": "mov", "size": 64, "dst": "rax",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"sym": "foo", "modifier": "GOTPCREL"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "mov", "size": 32, "dst": "eax", "src": {"mem": {"base": "rax"}}}},
+      {"instr": {"op": "lea", "size": 32, "dst": "eax", "addr": {"base": "rax", "index": {"reg": "rdi", "scale": 2}}}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lg_end"},
+      {"label": "f"},
+      {"instr": {"op": "mov", "size": 64, "dst": "rdx",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"sym": "foo", "modifier": "GOTPCREL"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "mov", "size": 32, "dst": "eax",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": "bar"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "add", "size": 32, "dst": "eax", "src": {"mem": {"base": "rdx"}}}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rdx",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"sym": "wk", "modifier": "GOTPCREL"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "add", "size": 32, "dst": "eax", "src": {"mem": {"base": "rdx"}}}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lf_end"},
+      {"label": "h"},
+      {"instr": {"op": "sub", "size": 64, "dst": "rsp", "src": {"imm": 8}}},
+      {"instr": {"op": "call", "size": 64, "target": {"rel": ["sub", {"sym": "ext", "modifier": "PLT"}, "after_current_instruction"]}}},
+      {"instr": {"op": "mov", "size": 32, "dst": "edi", "src": {"imm": 3}}},
+      {"instr": {"op": "call", "size": 64, "target": {"rel": ["sub", {"label": "g"}, "after_current_instruction"]}}},
+      {"instr": {"op": "add", "size": 64, "dst": "rsp", "src": {"imm": 8}}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lh_end"}
+    ]},
+    {"name": {"custom": ".data.rel", "flags": {"write": true}}, "items": [
+      {"align": 3},
+      {"label": "py"},
+      {"word": {"size": 8, "value": {"label": "foo"}}}
+    ]},
+    {"name": ".data", "items": [
+      {"align": 2},
+      {"label": "y"},
+      {"int": {"size": 4, "value": 3}}
+    ]}
+  ]
+}

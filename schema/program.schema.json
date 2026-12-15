@@ -8522,6 +8522,19 @@
         {
           "type": "object",
           "properties": {
+            "comm": {
+              "description": "The .comm directive of this common symbol (a symbol defined by \"common\"), here instead of after the sections; the checker refuses a name that is not a common symbol, and a second comm item for one.",
+              "$ref": "#/$defs/name"
+            }
+          },
+          "required": [
+            "comm"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "int": {
               "description": "An integer of 1, 2, 4 or 8 bytes; the value fits the size as a signed or unsigned integer.",
               "oneOf": [
@@ -13500,6 +13513,19 @@
           },
           "required": [
             "comment"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "comm": {
+              "description": "The .comm directive of this common symbol (a symbol defined by \"common\"), here instead of after the sections; the checker refuses a name that is not a common symbol, and a second comm item for one.",
+              "$ref": "#/$defs/name"
+            }
+          },
+          "required": [
+            "comm"
           ],
           "additionalProperties": false
         },

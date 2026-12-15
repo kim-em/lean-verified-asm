@@ -163,6 +163,7 @@ inductive Item (A : Arch) where
   | loc (file line column : Nat)
   | cfi (c : CfiDirective)
   | comment (text : String)
+  | comm (sym : Kraken.Label)
 ```
 
 | Item | Meaning | Printed as |
@@ -177,6 +178,7 @@ inductive Item (A : Arch) where
 | `loc f l c` | the following instructions come from line `l`, column `c` of file `f` | `.loc f l c` |
 | `cfi c` | a call-frame directive | `.cfi_*` |
 | `comment t` | a free-form comment or annotation; no bytes, no meaning | a tab, `Arch.commentPrefix` (`#` on x86-64), a space and `t` (`\t#` for an empty `t`) |
+| `comm l` | places the common symbol `l`'s `.comm` here; no bytes in this section | `.comm l, size, align` (with `declsAtUse`, `l`'s declarations just before it) |
 
 **Alignment with the assembler's fill.** `AlignFill` says who chooses the padding's bytes;
 the padding's size is the same either way (from the offset to the next multiple of `2^k`), so
@@ -238,6 +240,28 @@ nothing in it is read as assembly (`Print.item_comment`: the item prints as one 
 `\n` or `\r`). The leading tab matters: at the start of a line, `# 5 "file"` is read by `as`
 as a line marker.
 
+**`.comm` items.** `comm l` prints the `.comm` directive of the common symbol `l` (a symbol of
+the table defined by `common size align`) where the item is, instead of after the sections
+with the others: a compiler emits each `.comm` where the variable is defined in the source,
+and `as` creates the symbol (and, for a local one, allocates it) at that directive, so this is
+how a program gets a compiler's symbol order for its common symbols. The directive does not
+depend on the section it is in, and adds nothing to it: the item occupies no bytes
+(`Item.zeroSize`, every size bound counts 0), the object writer adds nothing to the section,
+and the structural checks let it appear anywhere, in `@nobits` and mergeable sections too, and
+between an alignment and the label it aligns. Where a check reads adjacent items (the items
+of a dynamic TLS sequence, the hardening checks' recent instructions, the peephole pass's
+windows) it is not transparent as a comment is: it ends the run, so placing one inside a
+function can only make those checks refuse more and the pass rewrite less; between functions,
+where a compiler puts it, it changes nothing. With `declsAtUse` the item counts as
+the symbol's definition: its declarations come just before it (as at a label), unless an
+earlier item mentions it. The checker refuses a name that is not a common symbol of the table
+(`commNotCommon`) and a second item for the same symbol (`duplicateComm`). The common symbols
+no item places keep their `.comm` after the sections, so a program without `comm` items prints
+as before. The order of the `.comm` directives is `Program.commOrder`: the placed ones in
+program order, then the others in symbol-table order; GNU `as` (2.41 and 2.46, observed)
+allocates the local common symbols at the end of `.bss` in that order, and so does the object
+writer.
+
 ### Data constructors
 
 | Constructor | Item |
@@ -285,11 +309,12 @@ structure Symbol where
   normally use `untilLabel` with a local end label placed after their last instruction (their
   encoded size is only known to the assembler); data uses `bytes n`. `log2Align` is the
   symbol's alignment; the label must be preceded by an `align` item at least as large (only
-  labels, `.loc`, CFI, comments, empty zero fill and alignment items in between; the checker carries
+  labels, `.loc`, CFI, comments, `comm` items, empty zero fill and alignment items in between; the checker carries
   this alignment forward in one pass).
 * **Common** (`common size align`): a tentative definition, `.comm name, size, align`; with
   local binding it is preceded by `.local name` and `as` allocates it in `.bss` (after the
-  `.bss` contents, in symbol-table order). `.lcomm` is not used: on x86-64 ELF it takes no
+  `.bss` contents, in the order of the `.comm` directives: `Program.commOrder`, which is
+  symbol-table order unless `comm` items place some of them). `.lcomm` is not used: on x86-64 ELF it takes no
   alignment. Common symbols have type `object`, have no label, and are not weak.
 * **Undefined** (`none`): the object refers to it; binding global or weak. `as` omits a weak
   undefined symbol that nothing refers to (observed with GNU `as` 2.41).
@@ -301,7 +326,8 @@ structure Symbol where
 non-default visibility; and `.type name, @function|@object|@tls_object` for symbols defined
 here whose type is not `notype`, and for undefined `tlsObject` symbols (imports), which are
 then `STT_TLS` in the object as the TLS relocations against them require. After the sections:
-`.size` for every symbol defined at a label and `.comm` for every common symbol. Local labels
+`.size` for every symbol defined at a label and `.comm` for every common symbol no `comm` item
+places (a placed one's is printed at its item). Local labels
 never get `.type` or `.size`; other undefined symbols get neither and are `NOTYPE`. Symbols in TLS sections have ELF type `STT_TLS` whatever their declared
 type, so the checker requires `tlsObject` there.
 
@@ -369,7 +395,7 @@ The output is, in order:
 1. `.file n "name"` for each entry of `files`;
 2. symbol declarations (see *Symbols*), in symbol-table order (but see `declsAtUse` below);
 3. each section fragment: its `.section` directive, then its items;
-4. `.size` and `.comm` directives;
+4. `.size` and `.comm` directives (`.comm` only for the common symbols no `comm` item places);
 5. `.section .note.GNU-stack,"",@progbits`, always, so the stack is never executable by
    default;
 6. with `cet`, `Arch.cetNote`; for x86-64 a `.note.gnu.property` section (`"a",@note`, 8-byte
@@ -379,19 +405,24 @@ The output is, in order:
 
 **Declarations at first use** (`declsAtUse`, the CLI's `--decls-at-use`). Step 2 is spread
 over the sections: each symbol's declarations (`.globl`/`.weak`/`.local`, the visibility and
-`.type`) are printed immediately before the first item that mentions it: its label, or an
-instruction or data word referring to it (`Arch.instrRefs`, `Arch.wordShape`). The
-declarations of symbols no item mentions (commons and imports nothing refers to, …) follow the
-sections, in symbol-table order, before the `.size` and `.comm` directives, which stay where
-they are. GNU `as` creates symbols in source order, so with the declarations up front every
-symbol is created before any section symbol. At first use the order is closer to a compiler's
-output, where section symbols, untyped local symbols and `_GLOBAL_OFFSET_TABLE_` are usually
-created among the program's symbols, but it is not guaranteed to give the same indices: a
-compiler may declare less or elsewhere. For example, GCC writes no `.globl ext` for an
-undefined `ext` reached only through `ext@GOTPCREL`, so `as` creates `_GLOBAL_OFFSET_TABLE_`
-before `ext` at that instruction, while here `.globl ext` precedes the instruction and `ext`
-comes first. Every declaration still precedes every use, so each symbol's attributes (value,
-size, type, binding, visibility, section) and every non-debug section and relocation are the
+`.type`) are printed at the first item that mentions it: immediately before it when it is the
+symbol's label (its definition), immediately after it when it is an instruction or data word
+referring to it (`Arch.instrRefs`, `Arch.wordShape`). The declarations of symbols no item
+mentions (commons and imports nothing refers to, …) follow the sections, in symbol-table order,
+before the `.size` and `.comm` directives, which stay where they are. GNU `as` creates symbols
+in source order (a symbol where its name first appears, in a declaration, a label or an
+operand), so with the declarations up front every symbol is created before any section symbol.
+At first use the order is a compiler's: GCC declares a symbol at its definition, and an
+undefined one after its first use or not at all (it writes no `.globl ext` for an undefined
+`ext`, and `.weak`/`.hidden` at the end of the file), so each symbol is created where it is
+first mentioned, and section symbols, untyped local symbols and `_GLOBAL_OFFSET_TABLE_` among
+the program's symbols. Placing the declarations after a reference matters for the symbols `as`
+creates itself: for `movq ext@GOTPCREL(%rip), %rax`, the first mention of `ext`, GNU `as` 2.46
+creates `_GLOBAL_OFFSET_TABLE_` before `ext`, as for GCC's output, where a declaration before
+the instruction would create `ext` first. The indices are still not guaranteed to be a
+compiler's: it may place directives elsewhere (`.comm`, for instance, unless `comm` items place it). A
+declaration after a use gives each symbol the same attributes (value, size, type, binding,
+visibility, section) as one before it, and every non-debug section and relocation is the
 same. Two orders can change: the symbol table's, and, with line information (`.loc`) and
 sized functions declared in another order than they are first mentioned, the order of the
 `DW_TAG_subprogram` records GNU `as` 2.46 adds to `.debug_info` (and with them `.debug_str`
@@ -793,6 +824,7 @@ Each item is an object with exactly one field, naming its kind:
 | `{"loc": {"file": f, "line": l, "column": c}}` | `loc f l c` (`column` defaults to 0) |
 | `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState" \| "adjustCfaOffset" \| "relOffset", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has; `adjustCfaOffset`'s `offset` is its `delta`) |
 | `{"comment": "text"}` | `comment t` (any string; the checker refuses one that is not a printable line) |
+| `{"comm": "l"}` | `comm l` (the checker refuses a name that is not a common symbol, and a second item for one) |
 | `{"int": {"size": n, "value": v}}` | `Item.int n v` (`v` must fit; 1, 2, 4 or 8 bytes) |
 | `{"float32": bits}`, `{"float64": bits}` | `Item.float32Bits`, `Item.float64Bits` (the IEEE bit pattern as an unsigned integer) |
 | `{"string": "s"}`, `{"cstring": "s"}` | `Item.bytes` of the UTF-8 bytes, `Item.cstring` (with a NUL) |
