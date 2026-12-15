@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import Kraken.AArch64.Syntax
+public import Kraken.AArch64.Print
 public import VerifiedAsm.Encode
 
 /-!
@@ -272,8 +273,8 @@ def EncodeError.isUnsupported : EncodeError → Bool
 
 instance : ToString EncodeError where
   toString
-    | .unsupported w => s!"unsupported instruction: {w}"
-    | .unsupportedExpr e => s!"unsupported expression in this field: {repr e}"
+    | .unsupported w => w
+    | .unsupportedExpr e => s!"{Kraken.AArch64.Print.constRaw e} in this field"
     | .invalidOperands w => s!"no encoding for {w}"
     | .immOutOfRange f v lo hi => s!"{f}: {v} outside [{lo}, {hi}]"
     | .misaligned f v a => s!"{f}: {v} is not a multiple of {a}"

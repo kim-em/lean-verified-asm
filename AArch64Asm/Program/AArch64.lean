@@ -227,10 +227,11 @@ def instrPlainRefs (i : Instr) : List Kraken.Label :=
 `hi12` and the current instruction's address. -/
 def refusedParts : ConstExpr → List FormIssue
   | .sym m _ =>
-    [.arch s!"the relocation modifier {Kraken.AArch64.Print.symModifier m} (milestones 16 and 20)"]
-  | .hi12 e => .arch ":hi12: (milestone 20)" :: refusedParts e
+    [.arch s!"the relocation modifier {Kraken.AArch64.Print.symModifier m}, not supported yet \
+      (milestones 16 and 20)"]
+  | .hi12 e => .arch ":hi12:, not supported yet (milestone 20)" :: refusedParts e
   | .before_current_instruction | .after_current_instruction =>
-    [.arch "the current instruction's address (Kraken prints it as `.`)"]
+    [.arch "the current instruction's address, not supported (Kraken prints it as `.`)"]
   | .add a b | .sub a b => refusedParts a ++ refusedParts b
   | .pg_hi21 e | .lo12 e => refusedParts e
   | .label _ | .int64 _ => []
@@ -269,7 +270,8 @@ values: a register offset in a pair (`ldp`, `stp`, `ldpsw`), and a pre- or post-
 def specialIssues : Instr → List FormIssue
   | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ =>
     [.arch "a literal load (`ldr Rt, label` or `=value`), not supported"]
-  | ⟨_, .BLR_tlsdesc ..⟩ => [.arch "`blr` with `.tlsdesccall` (TLS descriptors, milestone 20)"]
+  | ⟨_, .BLR_tlsdesc ..⟩ =>
+    [.arch "`blr` with `.tlsdesccall`, not supported yet (TLS descriptors, milestone 20)"]
   | ⟨_, .LDP _ _ { off := .reg _, .. }⟩ | ⟨_, .STP _ _ { off := .reg _, .. }⟩
   | ⟨_, .LDPSW _ _ { off := .reg _, .. }⟩ =>
     [.arch "a register offset in a load or store pair (no such addressing mode)"]
@@ -279,7 +281,10 @@ def specialIssues : Instr → List FormIssue
 
 /-- Why an instruction would not print faithfully (see the module documentation). -/
 def instrIssues (i : Instr) : List FormIssue :=
-  specialIssues i ++ (instrConsts i).flatMap constIssues
+  match i with
+  -- A literal load is refused as a whole: its pool value's shape is not a further issue.
+  | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ => specialIssues i
+  | _ => specialIssues i ++ (instrConsts i).flatMap constIssues
 
 /-! ## Code alignment -/
 

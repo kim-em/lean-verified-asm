@@ -74,12 +74,13 @@ trusted.
 
 There are two targets: x86-64 with the System V ABI, and AArch64 with the
 AAPCS64, both on Linux and ELF. They share one program type, one checker
-framework and one JSON format. x86-64 is far ahead. On AArch64 the
-encoder, decoder, encoding oracle, layout with branch relaxation and the
-program checker have merged, so a program can be checked and printed from
-Lean. The command-line tool has no AArch64 backend on `main` yet (it is in
-review), the direct ELF writer for AArch64 is milestone 22, and the
-building blocks and their proofs come in the milestones between.
+framework and one JSON format. x86-64 is far ahead. AArch64 has the
+integer instructions: the encoder, decoder, encoding oracle, layout with
+branch relaxation, the program checker and printer, the JSON codec and the
+command-line backend, tested end to end by linking generated programs with
+C and running them. Its references to other objects' data through the GOT
+are milestone 16, the direct ELF writer for AArch64 is milestone 22, and
+the building blocks and their proofs come in the milestones between.
 
 ```
    C source
@@ -125,9 +126,10 @@ own, so Kraken's semantics is the meaning of every instruction.
    encoder, decoder, inverse theorem;       encoder, decoder, encoding
    checker and CPU features; code models    oracle; layout and branch
    and the link model; frames, calls,       relaxation; the program
-   varargs, blocks, builtins, jump tables,  checker and printer
-   atomics, TLS, hardening; peephole        (building blocks: later
-   pass; direct ELF output                  milestones)
+   varargs, blocks, builtins, jump tables,  checker and printer; JSON
+   atomics, TLS, hardening; peephole        and the CLI backend
+   pass; direct ELF output                  (building blocks: later
+                                            milestones)
               \                                       /
                  Kraken  (kim-em/kraken, a fork of AeneasVerif/kraken)
    instruction ASTs, printers and parsers; executable semantics fuzzed
@@ -690,8 +692,9 @@ enabled. The building blocks' contracts above (with the gaps listed
 there), the link model's lowering and range theorems, the peephole pass,
 and the JSON round trip
 {name X86Asm.JsonFmt.fromJson_toJson}`JsonFmt.fromJson_toJson` are proved
-too. On AArch64 the relaxation theorems are proved; the encoder's inverse
-theorem is milestone 19. The proofs depend only on Lean's three standard
+too. On AArch64 the relaxation theorems, the instruction checker's
+characterisation and the JSON round trip are proved; the encoder's inverse
+theorem is milestone 19, and is tested until then. The proofs depend only on Lean's three standard
 axioms. `sorry`, `axiom`, `@[extern]`, `@[implemented_by]` and
 `native_decide` are forbidden, and CI audits the theorems' dependencies
 transitively.
@@ -741,7 +744,11 @@ that both read the manual right. So oracles compare them with GNU `as`,
   libraries with symbol interposition, thread-local storage, atomics, the
   dynamic stack and the hardening options. CI runs them again from the
   direct ELF object, compared with the one `as` writes, and again with the
-  peephole pass.
+  peephole pass. On AArch64, programs written by the command-line tool
+  (a framed function calling C, a loop, a global through `adrp` and
+  `:lo12:`, bit manipulation, and branches that relaxation rewrites) are
+  linked with C, non-PIC and PIE, and run, on Arm hardware in CI and
+  under QEMU locally, each result compared with C's.
 
 The checker's guarantee, that an accepted program assembles to exactly the
 object it describes, is tested this way, not proved. It is a guarantee
@@ -786,19 +793,23 @@ value one to one. Here is the start of `hello, world`:
 ```
 
 The tool decodes it, runs the same checker as the Lean API, and writes the
-assembler source or the object:
+assembler source or the object. An AArch64 program has `"target": "aarch64"`
+and Kraken's AArch64 instructions, and goes through the same tool:
 
 ```
 lake exe lean-verified-asm hello.json -o hello.s --target=x86_64 --pie
 gcc hello.s -o hello
+lake exe lean-verified-asm hello-a64.json -o hello-a64.s --target=aarch64 --pie
+gcc hello-a64.s -o hello-a64      # on an AArch64 machine
 ```
 
 Options choose the code model (`--pie`, `--pic`), CPU features, CET and
 the stack protector, and `--emit=obj` for the direct object. The exit code
 says what went wrong. A checker refusal is exit 4, with every error and
 its position. `schema/program.schema.json` is a JSON Schema for the
-format. The AArch64 JSON codec is in the library; the CLI's AArch64
-backend is in review, and until it merges `--target=aarch64` exits 2.
+format, with a branch per target. On AArch64 the tool writes assembler
+source only; the options it does not support yet, such as `--emit=obj`,
+exit 2.
 
 # Status
 %%%
@@ -808,10 +819,10 @@ tag := "status"
 The x86-64 target has the whole pipeline: the checker, the printer, the
 direct ELF writer, the building blocks, the peephole pass, and the oracles
 and harnesses above. Most building blocks have proved contracts, and
-`STATUS.md` lists the gaps. AArch64 is in milestone 15 of 14 to 22. Its
-encoder, decoder, encoding oracle, layout and branch relaxation, and
-checker have merged, and the CLI backend and end-to-end tests are in
-review. Then come the code models (milestone 16), frames and calls (17),
+`STATUS.md` lists the gaps. AArch64 has completed milestone 15 of 14 to
+22: its encoder, decoder, encoding oracle, layout and branch relaxation,
+checker, JSON codec, CLI backend and end-to-end tests are on `main`. Then
+come the code models (milestone 16), frames and calls (17),
 floating point (18), the other building blocks (19), atomics and
 thread-local storage (20), hardening (21), and the peephole pass and direct
 ELF output (22).

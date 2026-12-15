@@ -2,19 +2,51 @@
 
 [![CI](https://github.com/kim-em/lean-verified-asm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-verified-asm/actions/workflows/ci.yml)
 
-An x86-64 assembly layer in Lean 4, for the end of a C compiler targeting Linux
-x86-64 (System V ABI, ELF). It is a thin layer over
-[Kraken](https://github.com/AeneasVerif/kraken): verified building blocks, an
-instruction encoder checked against a decoder and GNU `as`, a verified peephole
-pass, and GAS/ELF output. See [`PLAN.md`](PLAN.md) for the design,
-[`docs/ASM.md`](docs/ASM.md) for the program types a backend targets (with the x86-64
-part in [`docs/ASM-x86_64.md`](docs/ASM-x86_64.md) and the AArch64 stub in
-[`docs/ASM-aarch64.md`](docs/ASM-aarch64.md)), and
-[`STATUS.md`](STATUS.md) for progress.
+The last stage of a verified C compiler, for x86-64 and AArch64 Linux (ELF), in Lean 4.
 
-**A guided tour**, with live Lean: what the library is for, a program built, checked and
-printed for x86-64 and AArch64, what the checker refuses, a verified building block, and what
-is proved, tested and trusted: <https://kim-em.github.io/lean-verified-asm/>.
+A C compiler ends by handing assembly to the GNU tools: `as` makes an object file, and `ld`
+(usually run by `gcc`) links it with C code built by other compilers. Proofs of compiler
+correctness usually stop at the assembly text, and trust whatever `as` and `ld` then do with it.
+This library sits in that gap, between the compiler core
+([lean-verified-c-compiler](https://github.com/kim-em/lean-verified-c-compiler)) and GNU
+`as`/`ld`/`gcc`. The compiler does not write assembly text: it builds a program value of
+sections, labels, instructions, data and symbols, in Lean or as JSON for the command-line tool.
+The library then:
+
+- **checks** the program for a code model (a position-dependent executable, a PIE or a shared
+  library): structurally, per instruction (it encodes, and its CPU features are enabled), on
+  ranges, and on references (each is of a kind that links correctly under the code model). It
+  refuses the forms GNU `as` is known to rewrite silently into something else, and on AArch64
+  it relaxes the conditional branches `as` would reject as out of range. A refused program gets
+  a diagnostic naming the item. What only the final link decides, such as where an undefined
+  symbol is defined, is left to the caller;
+- **prints** GNU assembler source for a checked program, or on x86-64 writes the ELF object
+  directly;
+- **supplies building blocks** (on x86-64 so far): frames, calls and varargs, block copies,
+  jump tables, constant pools, builtins, atomics, TLS and hardening, as Lean functions that
+  return instructions, most with a theorem about what they do under the instruction semantics
+  of [Kraken](https://github.com/AeneasVerif/kraken), whose instruction types the library uses
+  unchanged.
+
+What it assumes about the GNU tools it tests: oracles compare the encoder and printer with GNU
+`as`, `ld` and `objdump` on generated instances in every CI run, and harnesses link generated
+code with C built by GCC and run it. On x86-64 the encoder is also proved consistent with a
+decoder; on AArch64 that is tested, and the proof is planned (milestone 19). What is proved, what is
+tested and what is trusted is set out on the **tour page**, with live Lean: what the library
+is for, a program built, checked and printed for each target, what the checker refuses, a
+verified building block, and the trust base: <https://kim-em.github.io/lean-verified-asm/>.
+
+**Targets.** Both are first-class and share one program type, one checker framework and one
+JSON format. x86-64 (System V ABI) has the whole pipeline. AArch64 (AAPCS64) has, since
+milestone 15, the integer instructions: the encoder, decoder, checker with branch relaxation,
+printer, JSON and CLI, tested end to end. Its references go only to the program's own
+definitions or, for `b`/`bl`, through the PLT, until milestone 16 adds the GOT; the building
+blocks and direct object output are later milestones (`STATUS.md`).
+
+**Documents.** [`docs/ASM.md`](docs/ASM.md) is the guide for backend authors (the program
+types, the checker, JSON and the CLI), with the target parts
+[`docs/ASM-x86_64.md`](docs/ASM-x86_64.md) and [`docs/ASM-aarch64.md`](docs/ASM-aarch64.md);
+[`PLAN.md`](PLAN.md) is the design and [`STATUS.md`](STATUS.md) the progress.
 
 ## Building
 
@@ -39,6 +71,11 @@ tests/blocks/run.sh [quick|full] [SEED...]  # Block.copy/Block.set against memcp
 tests/builtins/run.sh [COUNT] [ITERS] [SEED...]  # builtins and Select against GCC
 tests/jump-harness.sh [quick|long] [SEED]   # jump tables and the constant pool against GCC
 tests/aarch64/toolchain.sh                  # the AArch64 toolchain (arm64, or cross with LXA_EXEC)
+tests/aarch64/printed.sh                    # AArch64: printed programs assemble
+tests/aarch64/layout.sh                     # AArch64: layout and branch relaxation agree with as
+tests/aarch64/encoding-oracle.sh [quick|large] [SEED]  # AArch64 encoder against GNU as, ld, objdump
+tests/aarch64/cli.sh                        # AArch64: the CLI's output assembles, links and runs
+tests/aarch64/e2e.sh                        # AArch64: programs linked with C and run, non-PIC and PIE
 ```
 
 On a machine that is not x86-64, `tests/cli-smoke.sh --no-native` and `tests/json/run.py
@@ -59,8 +96,9 @@ git = "https://github.com/kim-em/lean-verified-asm.git"
 rev = "..."
 ```
 
-and `import X86Asm` (or individual modules, `X86Asm.Interface` and so on; the public entry
-modules, and the names milestone 13 changed, are in `STATUS.md`, "Notes for consumers").
+and `import X86Asm` or `import AArch64Asm` (or individual modules, `X86Asm.Interface`,
+`AArch64Asm.Interface` and so on; the public entry modules, and the names milestone 13 changed,
+are in `STATUS.md`, "Notes for consumers").
 
 ### The tour page
 
@@ -94,9 +132,9 @@ lake exe lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] \
 ```
 
 The input is a program in the JSON format (`docs/ASM.md`, "JSON"), whose `"target"` must be
-`--target`'s; `--target=` is required. For `aarch64` the CLI writes assembly source only so far:
+`--target`'s; `--target=` is required. For `aarch64` the CLI writes assembly source;
 `--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`,
-`--assume-canonical-plt` and `inline-asm` are refused as not yet supported (exit 2;
+`--assume-canonical-plt` and `inline-asm` are refused as not yet supported there (exit 2;
 `docs/ASM-aarch64.md`, "The AArch64 backend of the CLI"). The exit codes are in `docs/ASM.md`,
 "The CLI".
 

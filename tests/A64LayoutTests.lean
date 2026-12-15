@@ -617,4 +617,35 @@ def rejected : List (String × AArch64Asm.Program) :=
 #guard printed'.all fun (_, p) => ok p
 #guard rejected.all fun (_, p) => p.check == []
 
+/-! ## The text of the errors -/
+
+/-- The errors of `check`, as the command-line tool prints them. -/
+def errText (p : AArch64Asm.Program) (t : Target := {}) : List String :=
+  match check t p with
+  | .ok _ => []
+  | .error es => es.toList.map toString
+
+-- A form issue prints as its message, not as a Lean value, and an instruction the form check
+-- refuses has no second `unsupported` line from the encoder.
+#guard errText (text [ins (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Lc" }))),
+    Item.label ".Lc"]) ==
+  ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported"]
+#guard (errText (text [ins (.ADRP .X0 (.pg_hi21 (.sym .got "g")))])).head? ==
+  some "sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"
+#guard errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (L ".Lm"), .S12⟩)),
+    Item.label ".Lm"]) ==
+  ["sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets"]
+#guard errText (text [ins (.B (.add (.int64 4) (.int64 4)))]) ==
+  ["sections[0].items[0]: a branch or adr target other than a label plus addend or a literal \
+    displacement (Kraken reads any other integer expression as an absolute address)"]
+def badWord : AArch64Asm.Program :=
+  { sections := [{ name := .data, items := [.kraken (.word 2 (L "x"))] }], symbols := [{ name := "x" }] }
+#guard errText badWord ==
+  ["sections[0].items[0]: a data word outside the supported shapes (an integer expression, \
+    sym + k, sym + k - . or a - b; no relocation operators)"]
+-- An architecture rule prints as its message too (after the core's own error for the label).
+#guard errText (text [Item.label "$d", ret]) == ["sections[0].items[0]: labelNotSymbol \"$d\"",
+  "sections[0].items[0]: the name \"$d\" is reserved for AAELF64 mapping symbols ($x, $d, \
+    $x.…, $d.…)"]
+
 end A64LayoutTests

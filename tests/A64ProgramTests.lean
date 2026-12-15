@@ -228,8 +228,8 @@ def pauthPairs : List (Instr × String) :=
 
 /-! ## Instructions: refused forms, and the reason each gives -/
 
-def modArch (m : String) : FormIssue := .arch s!"the relocation modifier {m} (milestones 16 and 20)"
-def dotArch : FormIssue := .arch "the current instruction's address (Kraken prints it as `.`)"
+def modArch (m : String) : FormIssue := .arch s!"the relocation modifier {m}, not supported yet (milestones 16 and 20)"
+def dotArch : FormIssue := .arch "the current instruction's address, not supported (Kraken prints it as `.`)"
 def labelImm : FormIssue := .arch "a label as an immediate (`as` reads `#l` as an immediate)"
 def lo12Out : FormIssue := .arch ":lo12: outside `add #imm` and single load, store or `prfm` offsets"
 def lo12Shape : FormIssue := .arch ":lo12: of something other than a label plus addend"
@@ -277,12 +277,12 @@ def refused : List (Instr × List FormIssue) := [
   (I (.STR (w := .W64) .X0 (offE .SP .before_current_instruction)), [dotArch]),
   (I (.STUR (w := .W64) .X0 { base := .SP, imm := L "d" }), [labelImm]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.hi12 (.sym .tprel "t")))),
-    [.arch ":hi12: (milestone 20)", modArch "tprel"]),
+    [.arch ":hi12:, not supported yet (milestone 20)", modArch "tprel"]),
   -- Literal loads (decision D6) and TLS descriptor calls.
   (I (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Lc" }))), [literal]),
   (I (.LDR (w := .W32) .W0 (.lit (.pool { expr := .int64 5 }))), [literal]),
   (I (.LDRSW .X0 (.lit (.addr { label := ".Lc" }))), [literal]),
-  (I (.BLR_tlsdesc "t" .X1), [.arch "`blr` with `.tlsdesccall` (TLS descriptors, milestone 20)"]),
+  (I (.BLR_tlsdesc "t" .X1), [.arch "`blr` with `.tlsdesccall`, not supported yet (TLS descriptors, milestone 20)"]),
   -- Addressing modes the instruction does not have (`as` rejects every one, whatever the
   -- registers and values): register offsets in pairs, writeback on `prfm`.
   (I (.LDP (w := .W64) .X0 .X1 (roff .X2 RegOrZr.X3 .UXTX .E3)), [pairReg]),
