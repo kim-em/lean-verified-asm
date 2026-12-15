@@ -92,6 +92,11 @@ def concat : AArch64Asm.Program where
   at? concat ".Lc" == some 12
 #guard (Layout.finalLayout concat).sizes.get? ".text" == some 12
 #guard ok concat
+-- `.comm` (`Item.comm`) takes no space, in code too.
+def withComm : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [ret, .comm "c", Item.label ".Lx", ret] }],
+    symbols := [{ name := "c", type := .object, definition := some (.common 8 8) }] }
+#guard at? withComm ".Lx" == some 4 && ok withComm
 
 /-! ## Each branch class at the edges of its range -/
 

@@ -145,8 +145,8 @@ def sample : X86Asm.Program where
 
 /-! ## Printing options -/
 
--- `declsAtUse`: each symbol's declarations just before the first item mentioning it (a label,
--- an instruction or a data word), the others (`c`, `g`, `ext`, `i`: commons and imports nothing
+-- `declsAtUse`: each symbol's declarations at the first item mentioning it (before its label,
+-- after an instruction or a data word referring to it), the others (`c`, `g`, `ext`, `i`: commons and imports nothing
 -- mentions) after the sections; `.size` and `.comm` stay at the end.
 #guard (sample.print { declsAtUse := true }) ==
   "\t.file 1 \"a\\\"b.c\"\n" ++
@@ -162,8 +162,8 @@ def sample : X86Asm.Program where
   "\t.size main, .L0_0-main\n\t.size \"x y\", 8\n\t.size t, 4\n\t.comm c, 8, 8\n\t.comm g, 4, 4\n" ++
   "\t.section .note.GNU-stack,\"\",@progbits\n"
 
--- A reference before the definition: the declarations go before the reference (so they
--- precede every use), once.
+-- A reference before the definition: the declarations follow the reference, once (`as` creates
+-- `f` at the reference either way, and gives it the same attributes).
 def callFirst : X86Asm.Program where
   sections := [{ name := .text, items := [Item.instr (.regular .W64 .W64
     (.call (.rel (.sub (.label "f") .after_current_instruction)) false) false),
@@ -173,8 +173,26 @@ def callFirst : X86Asm.Program where
 
 #guard callFirst.check == []
 #guard callFirst.print { declsAtUse := true } ==
-  "\t.section .text,\"ax\",@progbits\n\t.globl f\n\t.hidden f\n\t.type f, @function\n" ++
-  "\tcall f\nf:\n\tret\n.Le:\n\t.size f, .Le-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
+  "\t.section .text,\"ax\",@progbits\n\tcall f\n\t.globl f\n\t.hidden f\n\t.type f, @function\n" ++
+  "f:\n\tret\n.Le:\n\t.size f, .Le-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
+
+-- An import first mentioned through `@GOTPCREL`: its declaration follows the instruction, so
+-- `as` creates `_GLOBAL_OFFSET_TABLE_` (at the instruction) before `ext`, as for a compiler's
+-- output; the second mention adds nothing.
+def movGot (s : String) : Item := .instr (.regular .W64 .W64 (.mov (.reg .rax) (.regOrMem
+  (.mem { base := some .rip, idx := none, disp := .sub (.sym .got s) .after_current_instruction })))
+  false)
+
+def gotFirst : X86Asm.Program where
+  sections := [{ name := .text, items := [.label "f", movGot "ext", movGot "ext", ret, .label ".Le"] }]
+  symbols := [{ name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Le")) },
+              { name := "ext", binding := .weak }]
+
+#guard gotFirst.check == []
+#guard gotFirst.print { declsAtUse := true } ==
+  "\t.section .text,\"ax\",@progbits\n\t.globl f\n\t.type f, @function\nf:\n" ++
+  "\tmovq ext@GOTPCREL(%rip), %rax\n\t.weak ext\n\tmovq ext@GOTPCREL(%rip), %rax\n\tret\n.Le:\n" ++
+  "\t.size f, .Le-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
 
 -- A comment mentions no symbol: the declarations stay with the label after it.
 def commentFirst : X86Asm.Program :=
@@ -185,6 +203,62 @@ def commentFirst : X86Asm.Program :=
 #guard commentFirst.print { declsAtUse := true } ==
   "\t.section .text,\"ax\",@progbits\n\t# f follows\n\t.globl f\n\t.hidden f\n" ++
   "\t.type f, @function\nf:\n\tret\n.Le:\n\t.size f, .Le-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
+
+/-! ## `.comm` items -/
+
+-- Common symbols placed by `Item.comm`: `l2` in `.text` (after `f`), `l1` and `g` in `.data`;
+-- `u` is placed nowhere, so its `.comm` stays after the sections.
+def commPlaced : X86Asm.Program where
+  sections := [
+    { name := .text, items := [.label "f", ret, .label ".Le", Item.comm "l2"] },
+    { name := .data, items := [Item.align 3 .explicit, Item.comm "g", .label "d", Item.zero 8,
+        Item.comm "l1"] },
+    { name := .bss, items := [Item.comm "u2"] }]
+  symbols := [
+    { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Le")) },
+    { name := "d", type := .object, definition := some (.atLabel (.bytes 8) 3) },
+    { name := "l1", binding := .local, type := .object, definition := some (.common 4 4) },
+    { name := "u", type := .object, definition := some (.common 2 2) },
+    { name := "l2", binding := .local, type := .object, definition := some (.common 8 8) },
+    { name := "g", visibility := .hidden, type := .object, definition := some (.common 16 16) },
+    { name := "u2", type := .object, definition := some (.common 1 1) }]
+
+-- A `.comm` item between an alignment and the label it aligns, and in `.bss`, is accepted.
+#guard commPlaced.check == []
+#guard commPlaced.commOrder.map (·.name) == ["l2", "g", "l1", "u2", "u"]
+#guard commPlaced.print ==
+  "\t.globl f\n\t.type f, @function\n\t.globl d\n\t.type d, @object\n" ++
+  "\t.local l1\n\t.type l1, @object\n\t.globl u\n\t.type u, @object\n" ++
+  "\t.local l2\n\t.type l2, @object\n\t.globl g\n\t.hidden g\n\t.type g, @object\n" ++
+  "\t.globl u2\n\t.type u2, @object\n" ++
+  "\t.section .text,\"ax\",@progbits\nf:\n\tret\n.Le:\n\t.comm l2, 8, 8\n" ++
+  "\t.section .data,\"aw\",@progbits\n\t.p2align 3,0\n\t.comm g, 16, 16\nd:\n\t.zero 8\n" ++
+  "\t.comm l1, 4, 4\n\t.section .bss,\"aw\",@nobits\n\t.comm u2, 1, 1\n" ++
+  "\t.size f, .Le-f\n\t.size d, 8\n\t.comm u, 2, 2\n\t.section .note.GNU-stack,\"\",@progbits\n"
+-- With `declsAtUse`, a `.comm` item is a definition: the declarations just before it.
+#guard commPlaced.print { declsAtUse := true } ==
+  "\t.section .text,\"ax\",@progbits\n\t.globl f\n\t.type f, @function\nf:\n\tret\n.Le:\n" ++
+  "\t.local l2\n\t.type l2, @object\n\t.comm l2, 8, 8\n" ++
+  "\t.section .data,\"aw\",@progbits\n\t.p2align 3,0\n" ++
+  "\t.globl g\n\t.hidden g\n\t.type g, @object\n\t.comm g, 16, 16\n" ++
+  "\t.globl d\n\t.type d, @object\nd:\n\t.zero 8\n" ++
+  "\t.local l1\n\t.type l1, @object\n\t.comm l1, 4, 4\n" ++
+  "\t.section .bss,\"aw\",@nobits\n\t.globl u2\n\t.type u2, @object\n\t.comm u2, 1, 1\n" ++
+  "\t.globl u\n\t.type u, @object\n" ++
+  "\t.size f, .Le-f\n\t.size d, 8\n\t.comm u, 2, 2\n\t.section .note.GNU-stack,\"\",@progbits\n"
+-- Without `.comm` items the order is the symbol table's.
+#guard ({ commPlaced with sections := [] } : X86Asm.Program).commOrder.map (·.name) ==
+  ["l1", "u", "l2", "g", "u2"]
+-- In a mergeable section too.
+def commMerge : X86Asm.Program where
+  sections := [{ name := .rodataCst8, items := [Item.comm "u", Item.int 8 0] }]
+  symbols := [{ name := "u", type := .object, definition := some (.common 2 2) }]
+
+#guard commMerge.check == []
+-- A name that is not a common symbol of the table, and a second item for one.
+#guard (({ commPlaced with sections := commPlaced.sections ++
+    [{ name := .text, items := [Item.comm "f", Item.comm "nope", Item.comm "l1"] }] } :
+    X86Asm.Program).check).map (·.kind) == [.commNotCommon "f", .commNotCommon "nope", .duplicateComm "l1"]
 
 def fills : X86Asm.Program where
   sections := [
