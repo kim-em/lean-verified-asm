@@ -145,6 +145,8 @@ structure Assembly where
   compDir : Option String := none
   /-- Keep every label as a local symbol, as `as -L` does (`.L` labels included). -/
   keepLocals : Bool := false
+  /-- Write each undefined `function` symbol as `STT_FUNC` (`PrintOptions.typedImports`). -/
+  typedImports : Bool := false
   deriving Inhabited
 
 /-- Whether `a` is a power of 2 that fits a 64-bit field (`sh_addralign`, a common symbol's
@@ -403,7 +405,8 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
     let base : Sym := { name := s.name, bind, type := symType s.type,
                         visibility := visOf s.visibility }
     match s.definition with
-    | none => { base with type := if s.type == .tlsObject then sttTls else sttNotype }
+    | none => { base with type := if s.type == .tlsObject then sttTls
+                  else if lay.typedImports && s.type == .function then sttFunc else sttNotype }
     | some (.common size al) =>
       if s.binding == .local then
         { base with shndx := secIndex (secName lay.bss),

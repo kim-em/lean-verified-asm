@@ -63,7 +63,8 @@ modules, and the names milestone 13 changed, are in `STATUS.md`, "Notes for cons
 ```bash
 lake exe lean-verified-asm input.json -o out.s --target=x86_64 [--pic|--pie] \
     [--features=popcnt,lzcnt,bmi1,cx16,adx,bmi2,fma] [--cet] [--stack-protector] \
-    [--assume-copy-relocs] [--peephole] [--emit=asm|obj] [--decls-at-use]
+    [--assume-copy-relocs] [--assume-canonical-plt] [--peephole] [--emit=asm|obj] \
+    [--decls-at-use]
 ```
 
 The input is a program in the JSON format, version 2 (`docs/ASM.md`, "JSON"), whose `"target"`

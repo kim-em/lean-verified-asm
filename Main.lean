@@ -9,8 +9,8 @@ import X86Asm
 
 ```
 lean-verified-asm input.json -o out.s --target=x86_64|aarch64 [--pic|--pie] [--features=...]
-            [--cet] [--stack-protector] [--assume-copy-relocs] [--peephole] [--emit=asm|obj]
-            [--decls-at-use]
+            [--cet] [--stack-protector] [--assume-copy-relocs] [--assume-canonical-plt]
+            [--peephole] [--emit=asm|obj] [--decls-at-use]
 lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...] [--output REG]...
             [--features=...] TEMPLATE
 ```

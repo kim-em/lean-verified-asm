@@ -389,6 +389,7 @@ structure PrintOptions where
   cet : Bool := false          -- --cet: emit Arch.cetNote
   shstk : Bool := false        -- with cet: declare SHSTK too
   declsAtUse : Bool := false   -- --decls-at-use: declarations where each symbol is first mentioned
+  typedImports : Bool := false -- `.type f, @function` for undefined functions (x86-64: --assume-canonical-plt)
 
 def VerifiedAsm.Program.print {A : Arch} (p : VerifiedAsm.Program A) (opts : PrintOptions := {}) : String
 ```
@@ -644,7 +645,9 @@ same on every target (PLAN.md, "Link model"):
   accepts: on x86-64 it also accepts a direct absolute `.quad` to preemptible data in an
   allocated, writable, non-TLS section (a dynamic relocation), and, under `nonPic` with
   `--assume-copy-relocs`, direct references to copyable data that rely on copy relocations
-  ([`ASM-x86_64.md`](ASM-x86_64.md), "Copy relocations").
+  ([`ASM-x86_64.md`](ASM-x86_64.md), "Copy relocations"), and with `--assume-canonical-plt`,
+  direct references to the addresses of extern functions that rely on canonical PLT entries
+  ("Canonical PLT entries" there).
 * **The unit's own definitions** (the executable's or shared library's), and **the selected
   definition** of each name: what every reference binds to at run time (0 for an absent weak
   name), with, for thread-local names, its module and offsets. Interposition of a preemptible
@@ -659,8 +662,9 @@ same on every target (PLAN.md, "Link model"):
   for `S` and each field's range, and a small-model assumption under which every relocation the
   checker allows is representable, given the whole-link conditions the checker cannot
   discharge (on x86-64 with `--assume-copy-relocs`, that each copyable name a direct reference
-  names is defined in the final executable: `hunit`; [`ASM-x86_64.md`](ASM-x86_64.md), "The
-  x86-64 link model").
+  names is defined in the final executable: `hunit`, and with `--assume-canonical-plt` the same
+  of each such function, its canonical PLT entry: `hplt`; [`ASM-x86_64.md`](ASM-x86_64.md),
+  "The x86-64 link model").
 
 The Lean model (`Link.LinkModel`, its well-formedness `LinkModel.Wf`, the lowering and range
 theorems) is x86-64's today, in `X86Asm.Link`: its relocation kinds and TLS slots are
@@ -902,8 +906,8 @@ way, and decoded by `lake test` until the CLI runs AArch64 programs.
 
 ```
 lean-verified-asm input.json -o out.s --target=x86_64|aarch64 [--pic|--pie] [--features=f1,f2,...]
-            [--cet] [--stack-protector] [--assume-copy-relocs] [--peephole] [--emit=asm|obj]
-            [--decls-at-use]
+            [--cet] [--stack-protector] [--assume-copy-relocs] [--assume-canonical-plt]
+            [--peephole] [--emit=asm|obj] [--decls-at-use]
 lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...] [--output REG]...
             [--features=...] TEMPLATE
 ```

@@ -262,6 +262,29 @@
     and neutral items: 2338 code sections byte-identical to 2.46's; sizes only with 2.41), the
     data oracle's `a…` programs (skipped with an older `as`), and the CLI fixtures (paddings of
     at most 11 bytes, the same in both). No maximum skip.
+- **Function addresses in non-PIC executables: canonical PLT entries** (branch `i56-cplt`,
+  issue kim-em/lean-verified-asm#56, part 3; `docs/ASM-x86_64.md`, "Canonical PLT entries").
+  Opt-in `Target.assumeCanonicalPlt` (CLI `--assume-canonical-plt`; `assumePlt` of
+  `Program.checkCodeModel`, `relocErrors`, `checkLink`), effective under `nonPic` only, like
+  `--assume-copy-relocs`: direct references to an extern function (`Symbol.canonicalPlt`:
+  preemptible, type `function`, not weak), branches included, are accepted when the program also
+  refers to it absolutely from code or read-only data (`Check.forcesCanonicalPlt`: `movq $f`,
+  `movl $f`, `.quad f`/`.long f` in `.rodata`), which makes `ld` give it a canonical PLT entry,
+  its address in every module (psABI, *Function Addresses*); under the flag the undefined
+  functions are written `STT_FUNC` (`PrintOptions.typedImports`), which `ld` needs to make the
+  entry against a provider exporting the function untyped, and branches with an addend are
+  refused (`pltAddend`), and so are addends beyond the range theorem's bound `2 ^ 22`
+  (`Check.addendBound`) in 32-bit fields of references that rely on a canonical entry or a copy
+  (`addendRange`); the per-reference rule relies only on
+  the evidence fields `SymInfo.copyForced`/`cpltForced`, which only `checkCodeModel` sets. A lone
+  `leaq f(%rip)` stays
+  refused: GNU `ld` 2.41 and 2.46 resolve it to a PLT entry the shared libraries do not see.
+  `Program.relocs_ok`/`instr_relocs_ok` gain the hypothesis `hplt` (trivial without the flag);
+  `Link.funcAddr_plt_correct` is new. Link oracle: `pltSample` linked against `libplt.so`,
+  canonical dynamic symbols checked and function-pointer equality with the library run;
+  also against an untyped (`STT_NOTYPE`) provider; 29 `pltCases` checked against `ld` (the
+  dynamic symbol's type and PLT-stub value); three outside-the-contract links reported
+  (`-Bsymbolic`, `--gc-sections`, an untyped import). Default behaviour unchanged.
 - **Declaration and `.comm` placement** (branch `i56-decls`, issue #56 parts 1 and 2;
   `docs/ASM.md`, "Printing" and "Items"): under `declsAtUse` a symbol first mentioned by an
   instruction or data word gets its declarations after that item (before its label, as
