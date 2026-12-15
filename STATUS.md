@@ -226,13 +226,14 @@
   earlier and not made undefined since) is refused (`flagsInput`; `InlineAsm.flagUse`, the
   SDM's read, set and preserved flags, validated under Kraken's semantics too). A jump to a constant
   displacement that lands inside the block must land at the start of an item
-  (`branchIntoInstruction`). The flag analysis is conservative in three cases (`%cl` counts,
+  (`branchIntoInstruction`), and a block with an integer `%rip` displacement has no indirect
+  branch (`indirectBranchWithRipOffset`, conservative). The flag analysis is conservative in three cases (`%cl` counts,
   zero-rotation `rcl`/`rcr` and OF, known jump targets; docs/ASM-x86_64.md, "Limitations of
   the flag analysis"). Issue #58: an unknown mnemonic is reported before the operands are read, and
   `pause`, `lfence`, `sfence`, `rdtsc`, `rdtscp` (feature `rdtscp`) and `cpuid`, which Kraken
   lacks, are accepted as their bytes (`InlineAsm.opaques`) with the SDM's implicit registers
   for the clobber check only. `tests/inline-asm/run.py`
-  (CI): 203 accepted corpus templates assemble with `as` 2.46 to the same bytes and relocations
+  (CI): 205 accepted corpus templates assemble with `as` 2.46 to the same bytes and relocations
   as their printed items, 82 refusals have their expected kinds. CLI hook:
   `lean-verified-asm inline-asm [--clobbers …] [--output REG]… [--implicit-cc] TEMPLATE` (JSON;
   exit 4 on a refusal). Kraken gaps IA1 and IA9 in `docs/KRAKEN.md`.

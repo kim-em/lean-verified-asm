@@ -283,5 +283,7 @@
 {"name": "unknown-mnemonic-before-lexing", "template": "frob %", "expect": "unknownMnemonic", "line": 1, "column": 1, "gas": false},
 {"name": "unknown-mnemonic-before-literal", "template": "frob \"hello\"", "expect": "unknownMnemonic", "line": 1, "column": 1, "gas": false},
 {"name": "jump-into-sfence", "template": "sfence\n\tjmp .-2", "expect": "accept", "clobberOk": false},
-{"name": "jump-to-sfence", "template": "sfence\n\tjmp .-3", "expect": "accept", "clobberOk": true}
+{"name": "jump-to-sfence", "template": "sfence\n\tjmp .-3", "expect": "accept", "clobberOk": true},
+{"name": "indirect-jump-rip-offset", "template": "leaq 1(%rip), %rax\n\tjmp *%rax", "outputs": ["rax"], "expect": "accept", "clobberOk": false},
+{"name": "indirect-jump-rip-symbol", "template": "leaq foo(%rip), %rax\n\tjmp *%rax", "outputs": ["rax"], "expect": "accept", "clobberOk": true}
 ]

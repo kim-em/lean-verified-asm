@@ -5,7 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import X86Asm.Program.X86
-public import X86Asm.Att.Lex
+public import X86Asm.Att.Parse
 public import X86Asm.Feature
 public import X86Asm.Elf.Object
 
@@ -77,7 +77,9 @@ and memory that changes must be in its write set.
 * the instructions Kraken lacks (`opaques`), which `parseTemplate` gives as their bytes, write
   the registers the Intel SDM gives them; other bytes, data words and zeros are refused;
 * a jump to a constant displacement (`jmp .+k`) that lands inside the block must land at the
-  start of an item (`jumpTargetIssues`), so that every item runs from its first byte.
+  start of an item (`jumpTargetIssues`), so that every item runs from its first byte; and a
+  block with an integer `%rip` displacement has no indirect jump or call
+  (`indirectBranchIssues`, conservatively: the block could jump to an address inside itself).
 
 **The flags read, set and preserved** (`flagUse`) are the Intel SDM's "Flags Affected" (a flag
 it calls undefined is neither set nor preserved, so it is no longer set after the instruction),
@@ -552,6 +554,9 @@ inductive ClobberIssue where
   /-- A jump to a constant displacement (`jmp .+k`) whose target is inside the block but not at
   the start of an item, or cannot be placed (`jumpTargetIssues`). -/
   | branchIntoInstruction
+  /-- An indirect jump or call in a block that has an integer `%rip` displacement
+  (`indirectBranchIssues`). -/
+  | indirectBranchWithRipOffset
   deriving DecidableEq, Repr
 
 /-- An issue, at the index of its item (the last item's for `directionFlagLeftSet`). -/
@@ -580,6 +585,8 @@ def ClobberIssue.describe : ClobberIssue → String
   | .uninterpreted => "executes data the check cannot interpret"
   | .branchIntoInstruction =>
     "jumps into the block other than to the start of an instruction (or to an offset the check cannot place)"
+  | .indirectBranchWithRipOffset =>
+    "branches indirectly in a block with an integer %rip displacement (an address that may be inside the block)"
 
 instance : ToString ClobberError where
   toString e := s!"inline asm, instruction {e.index}: {e.issue.describe}"
@@ -671,6 +678,41 @@ def jumpTargetIssues (items : Array Item) : List Nat := Id.run do
     else if (List.range items.size).any fun j => (starts[j]! : Int) == t then none
     else some k
 
+/-- Whether an instruction has a `%rip`-relative operand with an integer displacement (`5(%rip)`,
+`(%rip)`), read from its printing as `namesStack` reads it (an operand naming `%rip` with no
+symbol; a printing that does not lex or split counts as having one). Such an address is
+relative to the block, so it may be inside it. -/
+def hasIntegerRip (i : Instr) : Bool :=
+  let text := x86_64.printInstr i
+  match Att.lex text with
+  | .error _ => true
+  | .ok ts =>
+    match Att.split ts.toList text.length with
+    | .error _ => true
+    | .ok sp => sp.ops.any fun o =>
+      o.any (fun | (.reg r, _) => r.toLower == "rip" | _ => false) &&
+      !o.any fun | (.word _, _) | (.quoted _, _) | (.modifier _, _) => true | _ => false
+
+/-- An indirect `jmp` or `call` (through a register or memory). -/
+def isIndirectBranch : Instr → Bool
+  | .regular _ _ (.jmp (.reg _) _) _ | .regular _ _ (.jmp (.mem _) _) _
+  | .regular _ _ (.call (.reg _) _) _ | .regular _ _ (.call (.mem _) _) _ => true
+  | _ => false
+
+/-- The items that are indirect branches, when the block also has an integer `%rip`
+displacement (`hasIntegerRip`): the block can then compute an address inside itself and jump
+to it, possibly into the middle of an item, which `jumpTargetIssues` cannot see. This is
+conservative: the address need not be the branch's target. Without such a displacement an
+indirect branch's target comes from the compiler (an operand), and is taken to be outside the
+block. -/
+def indirectBranchIssues (items : Array Item) : List Nat :=
+  let instrs := items.toList.filterMap fun | .kraken (.instr i) => some i | _ => none
+  if !instrs.any hasIntegerRip then []
+  else (List.range items.size).filter fun k =>
+    match (items[k]? : Option Item) with
+    | some (.kraken (.instr i)) => isIndirectBranch i
+    | _ => false
+
 /-- Check the instructions' writes against the declared outputs and clobbers (see the module
 documentation); every issue is reported. The instructions of `opaques`, given as their bytes,
 write their SDM registers; other bytes, data words and zeros are refused (`uninterpreted`);
@@ -712,6 +754,8 @@ def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List 
     | .zero n => if n != 0 then errs := errs.push { index := k, issue := .uninterpreted }
     | _ => pure ()
   for k in jumpTargetIssues items do errs := errs.push { index := k, issue := .branchIntoInstruction }
+  for k in indirectBranchIssues items do
+    errs := errs.push { index := k, issue := .indirectBranchWithRipOffset }
   if dfSet then errs := errs.push { index := items.size - 1, issue := .directionFlagLeftSet }
   if errs.isEmpty then return () else throw (.issues errs)
 

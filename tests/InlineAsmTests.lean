@@ -482,6 +482,17 @@ def clobberTests : T Unit := do
   check "near jump out" (issues i [] [] == [])
   let i ← items! "jne foo; jmp .-2"
   check "jump past a relaxable branch" (implicitIssues i [] [] |>.contains .branchIntoInstruction)
+  -- An indirect branch in a block with an integer `%rip` displacement.
+  let i ← items! "leaq 1(%rip), %rax; jmp *%rax"
+  check "indirect jump with a %rip offset" (issues i [.gpr .rax] [] == [.indirectBranchWithRipOffset])
+  let i ← items! "movq (%rip), %rcx; call *%rax"
+  check "indirect call with a %rip offset" (issues i [.gpr .rcx] [] |>.contains .indirectBranchWithRipOffset)
+  let i ← items! "leaq foo+8(%rip), %rax; jmp *%rax"
+  check "indirect jump with a symbol" (issues i [.gpr .rax] [] == [])
+  let i ← items! "jmp *%rax"
+  check "indirect jump alone" (issues i [] [] == [])
+  let i ← items! "leaq -4(%rip), %rax"
+  check "%rip offset alone" (issues i [.gpr .rax] [] == [])
   -- Other data is not interpreted.
   check "bytes" (issues #[.kraken (.byteArray ⟨#[0x90]⟩)] [] [] == [.uninterpreted])
   check "empty bytes" (issues #[.kraken (.byteArray ⟨#[]⟩), .zero 0] [] [] == [])
