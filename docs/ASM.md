@@ -772,12 +772,13 @@ A kind with `viaGot` (AArch64's `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`, milestone
 to the symbol's GOT slot rather than the symbol. `Fragment.resolveWith S pc f` (and
 `Fixup.valueWith`) take a symbol map per kind, `S k l` the address a fixup of kind `k` against
 `l` uses, and `withGot L G` is the map of a link with a GOT: the symbols at `L`, their slots at
-`G` for the `viaGot` kinds. `Fragment.resolve L` and `Fixup.value L` are `resolveWith` and
-`valueWith` with `fun _ => L`, by `rfl` (`Fragment.resolve_eq_resolveWith`,
-`Fixup.value_eq_valueWith`; `tests/ToyArch.lean` checks the bodies they had before by `rfl`
-too), so a fragment with no `viaGot` fixup resolves under `withGot L G` as under `L`; and only
-such a fragment is resolved right by `resolve` with symbol addresses (with a GOT fixup it needs
-`resolveWith (withGot L G)`, the slots apart from the symbols). The AArch64
+`G` for the `viaGot` kinds. `Fixup.value L` is `valueWith` with `fun _ => L`, by `rfl`
+(`Fixup.value_eq_valueWith`). `Fragment.resolve L` refuses a fragment with a `viaGot` fixup
+(`Fragment.hasGot`; one address per symbol can't say where its slot is), its error pointing to
+`resolveWith (withGot L G)`; on any other fragment it is `resolveWith` with `fun _ => L`
+(`Fragment.resolve_eq_resolveWith`, under `hasGot f = false`), and so the same as under
+`withGot L G`. `tests/ToyArch.lean` checks that both equal the bodies they had before (by
+`rfl`, and for `resolve` on fragments with no GOT fixup, which every toy fragment is). The AArch64
 instance uses these types; the x86-64 encoder keeps its own (`X86Asm.Encode.Fragment`, over
 `X86Asm.Encode.RelocKind`, with its GOT, PLT and TLS kinds and the inverse proofs over them).
 `tests/ToyArch.lean` encodes the toy's instructions as fragments over a few AArch64 kinds of its

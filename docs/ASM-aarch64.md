@@ -549,10 +549,12 @@ the AArch64 link model (`Error.reference`). For a code model `nonPic`, `pie` or 
   box, 2.42, 2.45.1 and 2.46). And `ld` does not check `ADR_GOT_PAGE`'s range at all (past
   ±4 GiB the page silently wraps), so that the GOT slots lie within ±4 GiB of the code is a
   hypothesis the user must guarantee, as for the small code model's other windows. `ld` never
-  relaxes a GOT load (the linked words are the `adrp` and `ldr` as written). It fills the slot
-  statically when it resolves the symbol itself (a symbol defined in the link, as in the
-  encoding oracle's static link), but not otherwise: a symbol from a shared library gets an
-  `R_AARCH64_GLOB_DAT` relocation for its slot, even in a non-PIE executable.
+  relaxes a GOT load (the linked words are the `adrp` and `ldr` as written). Only in a
+  fixed-address link of symbols it resolves itself (as the encoding oracle's static link) does
+  it fill the slot with no relocation left for run time: a symbol from a shared library gets an
+  `R_AARCH64_GLOB_DAT` relocation for its slot, even in a non-PIE executable, and in a PIE or
+  shared object even a symbol resolved locally gets an `R_AARCH64_RELATIVE` one, for the load
+  base.
 * **`adrp`, `:lo12:` and data words** name a label defined in this program, not an undefined or
   common symbol, that is not preemptible under the code model: under
   `pic`, no global or weak symbol of default visibility (`Symbol.preemptible`). So a program
@@ -650,8 +652,8 @@ signed 64-bit number, before the field's range is checked. Milestone 16 adds the
 (`RelocInfo.addendZero`: `Fragment.check`, and so `resolve` and `relocs`, refuse a fixup of
 either with another addend, as only a hand-made `Fixup` can have). A fragment with them is
 resolved with `Fragment.resolveWith (withGot L G) pc`, the symbols at `L` and their
-slots at `G` (see [`ASM.md`](ASM.md), "Machine-code fragments"); `Fragment.resolve L` uses `L`
-for the slots too, so given symbol addresses it is right only for a fragment with no GOT fixup.
+slots at `G` (see [`ASM.md`](ASM.md), "Machine-code fragments"); `Fragment.resolve L`, with one
+address per symbol, refuses them.
 
 ## The decoder
 

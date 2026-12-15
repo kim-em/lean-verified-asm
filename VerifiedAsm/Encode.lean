@@ -43,11 +43,12 @@ ELF relocations the object writer (`VerifiedAsm.Elf.writeObject`) records, in of
 
 `Fragment.resolveWith S pc f` is the same with a symbol map per kind, `S k l` the address a fixup
 of kind `k` against `l` uses. `withGot L G` is the map of a link with a GOT: the symbols at `L`,
-and their GOT slots at `G` for the `viaGot` kinds. `Fragment.resolve L` is
-`resolveWith (fun _ => L)`, by `rfl` (`Fragment.resolve_eq_resolveWith`), and so is
-`Fixup.value` (`Fixup.value_eq_valueWith`): a fragment with no `viaGot` fixup resolves the same
-under `withGot L G` as under `L`. So `resolve` with symbol addresses is right only for a fragment
-with no `viaGot` fixup: one with a GOT fixup is resolved by `resolveWith (withGot L G)`.
+and their GOT slots at `G` for the `viaGot` kinds. `Fixup.value L` is
+`valueWith (fun _ => L)`, by `rfl` (`Fixup.value_eq_valueWith`). `Fragment.resolve L` refuses a
+fragment with a `viaGot` fixup (`Fragment.hasGot`: one address per symbol can't say where its
+slot is), pointing to `resolveWith (withGot L G)`; on any other fragment it is
+`resolveWith (fun _ => L)` (`Fragment.resolve_eq_resolveWith`), and so the same as
+`resolveWith (withGot L G)`.
 
 Milestone 15 (step 15.1) adds these for AArch64; the x86-64 encoder keeps its own fragments
 (`X86Asm.Encode.Fragment`, over `X86Asm.Encode.RelocKind`), with its GOT, PLT and TLS kinds.
@@ -198,18 +199,28 @@ def Fragment.resolveWith (S : K → Kraken.Label → Option Int) (pc : Int) (f :
       throw s!"{at_}: the patched field has {new.length} bytes, not {n}"
     return bs.take x.offset ++ new ++ bs.drop (x.offset + n)
 
+/-- Whether a fragment has a fixup of a `viaGot` kind (against a GOT slot). -/
+def Fragment.hasGot (f : Fragment K) : Bool := f.fixups.any (RelocInfo.viaGot ·.kind)
+
 /-- Apply every fixup of `f`, placed at `pc`, with symbols at `L`: each field must lie inside
-the fragment (`Fragment.check`), and its value fit it (`RelocInfo.apply`). `L` is the address
-every fixup uses, the GOT kinds' (`RelocInfo.viaGot`) included: so symbol addresses are enough
-only for a fragment with no `viaGot` fixup, and a fragment with one is resolved by
-`resolveWith (withGot L G)`, with the GOT slots at `G` (given symbol addresses, `resolve` would
-put a GOT load at the symbol's page, not its slot's). -/
+the fragment (`Fragment.check`), and its value fit it (`RelocInfo.apply`). One address per
+symbol can't resolve a fixup against a GOT slot (`RelocInfo.viaGot`), so a fragment with one
+is refused: it is resolved by `resolveWith (withGot L G)`, with the slots at `G`. -/
 def Fragment.resolve (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) :
-    Except String (List UInt8) :=
+    Except String (List UInt8) := do
+  if let some x := f.fixups.find? (RelocInfo.viaGot ·.kind) then
+    throw s!"{x.describe}: a fixup against a GOT slot, which Fragment.resolve (one address per \
+      symbol) can't resolve: use Fragment.resolveWith (withGot L G), the slots at G"
   f.resolveWith (fun _ => L) pc
 
+/-- On a fragment with no GOT fixup, `resolve L` is `resolveWith` with `L` for every kind (so
+also `resolveWith (withGot L G)`, for any `G`). -/
 theorem Fragment.resolve_eq_resolveWith (L : Kraken.Label → Option Int) (pc : Int)
-    (f : Fragment K) : f.resolve L pc = f.resolveWith (fun _ => L) pc := rfl
+    (f : Fragment K) (h : f.hasGot = false) : f.resolve L pc = f.resolveWith (fun _ => L) pc := by
+  have : f.fixups.find? (RelocInfo.viaGot ·.kind) = none := by
+    simp only [Fragment.hasGot, List.any_eq_false] at h
+    simpa [List.find?_eq_none] using h
+  simp [Fragment.resolve, this]
 
 /-- A fixup as the ELF relocation the object writer records, for a fragment at offset `base`
 of its section. -/

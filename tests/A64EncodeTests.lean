@@ -674,11 +674,28 @@ def gotLo12 : Instr := ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got
 #guard resolveGotFails gotPage (2 ^ 32 + 4096) 0 0 "out of range"
 -- `LD64_GOT_LO12_NC`: the slot 8-aligned.
 #guard resolveGotFails gotLo12 0 0 0x12345674 "R_AARCH64_LD64_GOT_LO12_NC against s at offset 0: 1652 is not a multiple of 8"
--- With no slot for `s`, neither resolves; under `resolve` (one map) the slot is `s` itself.
+-- With no slot for `s`, neither resolves; `resolve` (one address per symbol) refuses both.
 #guard (match encode gotPage with
   | .ok f => (f.resolveWith (withGot (at' "s" 0) (fun _ => none)) 0).toOption.isNone
   | .error _ => false)
-#guard resolved gotPage 0 0x7000 == resolvedGot gotPage 0 0 0x7000
+#guard resolveFails gotPage 0 0x7000 "R_AARCH64_ADR_GOT_PAGE against s at offset 0: a fixup against a GOT slot, which Fragment.resolve (one address per symbol) can't resolve: use Fragment.resolveWith (withGot L G), the slots at G"
+#guard resolveFails gotLo12 0 0x7000 "Fragment.resolveWith (withGot L G)"
+-- One fragment with a direct and a GOT fixup against the same `s`, at distinct addresses:
+-- `s` at 0x7000 and its slot at 0x3010, the fragment at 0x1000. Each field is patched from
+-- its own map (an `adrp` to `s`'s page, then one to its slot's: pages 6 and 2 ahead).
+def mixed : Fragment RelocKind :=
+  { bytes := VerifiedAsm.Elf.le 4 0x90000000 ++ VerifiedAsm.Elf.le 4 0x90000001,
+    fixups := [{ offset := 0, kind := .adrPrelPgHi21, symbol := "s", addend := 0 },
+      { offset := 4, kind := .adrGotPage, symbol := "s", addend := 0 }] }
+#guard (match encode ⟨.W64, .ADRP .X0 (.pg_hi21 (.label "s"))⟩, encode ⟨.W64, .ADRP .X1 (.pg_hi21 (.sym .got "s"))⟩ with
+  | .ok a, .ok b => a.bytes ++ b.bytes == mixed.bytes && a.fixups.map (·.kind) ++ b.fixups.map (·.kind) == mixed.fixups.map (·.kind)
+  | _, _ => false)
+#guard (mixed.resolveWith (withGot (at' "s" 0x7000) (at' "s" 0x3010)) 0x1000).toOption ==
+  some (VerifiedAsm.Elf.le 4 (resolved ⟨.W64, .ADRP .X0 (.pg_hi21 (.label "s"))⟩ 0x1000 0x7000).get! ++
+    VerifiedAsm.Elf.le 4 (resolvedGot ⟨.W64, .ADRP .X1 (.pg_hi21 (.sym .got "s"))⟩ 0x1004 0 0x3010).get!)
+#guard (mixed.resolveWith (withGot (at' "s" 0x7000) (at' "s" 0x3010)) 0x1000).toOption.map
+  (fun bs => (readLe (bs.take 4), readLe (bs.drop 4))) == some (0xd0000020, 0xd0000001)
+#guard (mixed.resolve (at' "s" 0x7000) 0x1000).toOption.isNone
 -- A fragment without a GOT kind resolves the same under `withGot L G` as under `L`.
 #guard resolvedGot ⟨.W64, .ADRP .X0 s⟩ 0 0x12345678 0 == resolved ⟨.W64, .ADRP .X0 s⟩ 0 0x12345678
 
