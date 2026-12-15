@@ -9,7 +9,7 @@ format, the CLI and its exit codes. Each target's own part is a separate documen
 | Target | Document | Lean library |
 |---|---|---|
 | x86-64 (`--target=x86_64`) | [`ASM-x86_64.md`](ASM-x86_64.md): instruction and data forms, code-model emitters and rules, the link model's x86-64 instance, frames, hardening, the building blocks, inline assembly, the instruction codec, the phase-safe API, direct ELF output and the peephole pass; with [`CALLS.md`](CALLS.md), [`FRAMES.md`](FRAMES.md) and [`ENCODING.md`](ENCODING.md) | `X86Asm` |
-| AArch64 (`--target=aarch64`, in progress: assembly source only) | [`ASM-aarch64.md`](ASM-aarch64.md): what exists today (the `Arch` instance, the encoder and decoder, the checker with branch relaxation, the JSON codec, the CLI backend, the feasibility theorems) and the gaps | `AArch64Asm` |
+| AArch64 (`--target=aarch64`: integer instructions, assembly source) | [`ASM-aarch64.md`](ASM-aarch64.md): the accepted instruction forms and aliases, the refusals, branch relaxation, the reference rule and code models, the `pauth` feature, the phase-safe API, the encoder and decoder, the instruction codec, the CLI backend, the tests, the feasibility theorems, and what is not there yet | `AArch64Asm` |
 
 The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 
@@ -58,9 +58,11 @@ here "at a label" is defined at the label item of the same name.
 The pipeline is: build a program for the target (on x86-64 an `X86Asm.Program`, in Lean, or
 as JSON: see *JSON*), check it for the target's options (which runs every checker), then print
 it and assemble the text with GNU `as`, or write the object directly (see *Object output*).
-The `lean-verified-asm` CLI does the same from a JSON file (see *The CLI*); from Lean, x86-64's
-phase-safe API (`X86Asm.check`, `print`, `emit`: [`ASM-x86_64.md`](ASM-x86_64.md), "The
-phase-safe API") only prints programs that passed `check`.
+The `lean-verified-asm` CLI does the same from a JSON file (see *The CLI*); from Lean, each
+target's phase-safe API (`X86Asm.check`, `print`, `emit`: [`ASM-x86_64.md`](ASM-x86_64.md), "The
+phase-safe API"; `AArch64Asm.check`, `print`, `emit`: [`ASM-aarch64.md`](ASM-aarch64.md), "The
+phase-safe API on AArch64") only prints programs that passed `check`. Direct object output is x86-64's
+only, so far.
 
 ## Architectures
 
@@ -94,9 +96,9 @@ through these hooks. `x86_64` (module `X86Asm.Program.X86`) instantiates it with
 forms". The encoder, CPU features, relocation kinds, the code models' access sequences and CFI
 register numbering are the target's, outside `Arch`. `aarch64` (module
 `AArch64Asm.Program.AArch64`, milestone 15) instantiates it with Kraken's `Kraken.AArch64.Instr`
-and `ConstExpr`; see [`ASM-aarch64.md`](ASM-aarch64.md), "The `Arch` instance". Its encoder,
-checker and backend are still to come in milestone 15. `tests/ToyArch.lean` instantiates it
-with string instructions to check that the core needs nothing of x86-64.
+and `ConstExpr`; see [`ASM-aarch64.md`](ASM-aarch64.md), "The `Arch` instance".
+`tests/ToyArch.lean` instantiates it with string instructions to check that the core needs
+nothing of x86-64.
 
 `WordShape` is `constant v`, `abs sym a` (`sym + a`), `pcRel sym a` (`sym + a - .`), `diff a b`
 (`a - b`, both in one section) or `modified m sym a` (`sym@m + a`).
@@ -106,8 +108,10 @@ with string instructions to check that the core needs nothing of x86-64.
 instruction and data forms"), the shared `wordShape`, and `arch (what : String)`, with which
 another architecture reports its own issues without x86-named constructors. Likewise
 `ErrorKind.arch (what : String)` (see *Checking*) is for an architecture's own checker rules;
-the core's checker never gives it. Both print as their constructor and string, like every
-other error (`form (FormIssue.arch "…")`, `arch "…"`).
+the core's checker never gives it. `ErrorKind.describe`, the core's text of an error, prints
+both as their constructor and string, like every other error (`form (FormIssue.arch "…")`,
+`arch "…"`); the AArch64 checker prints them as the message alone
+([`ASM-aarch64.md`](ASM-aarch64.md), "Forms the printer cannot render faithfully").
 
 ## Sections
 
@@ -364,7 +368,7 @@ preemptible under every code model.
   `X86.printInstr` rewrites every label to `Names.quote` before Kraken prints it) lets
   instructions refer to any valid name GNU `as` reads quoted in its operands: on x86-64 every
   name not ending in `\` (`as` reads the closing `\"` of `"a\\"` as an escaped quote in an
-  operand; `backslashNameInInstr`). Otherwise (the default, which the AArch64 instance in progress keeps) instructions may
+  operand; `backslashNameInInstr`). Otherwise (the default, which the AArch64 instance keeps) instructions may
   refer to plain names only (`quotedNameInInstr`). Data words may refer to any valid name.
   Under a relocation modifier, in instructions and data words, `as` misparses quoted names with
   `,` or `;`; with a quoting printer every other valid name is accepted there, and otherwise
@@ -606,9 +610,11 @@ programs, and by the black-box probes recorded here. The limits:
 `CodeModel` is `nonPic` (position-dependent executable), `pie` or `pic` (shared library),
 always with the target's small address-size model. It is one option per program. The
 small model's bounds are the target's: on x86-64, code and data within ±2 GiB, and under
-`nonPic` in the low 2 GiB; on AArch64 (not yet implemented), SYSVABI64's, with text spanning
-at most 2 GiB and text, data and the GOT together at most 4 GiB, and each relocation's own
-bound (PLAN.md, "Program structure", the code-models item). `VerifiedAsm/Program/CodeModel.lean` has what every
+`nonPic` in the low 2 GiB; on AArch64, SYSVABI64's, with text spanning at most 2 GiB and text,
+data and the GOT together at most 4 GiB, and each relocation's own bound (PLAN.md, "Program
+structure", the code-models item). AArch64's code models are milestone 16's; until then its
+checker has a conservative reference rule, with no GOT ([`ASM-aarch64.md`](ASM-aarch64.md),
+"References and code models"). `VerifiedAsm/Program/CodeModel.lean` has what every
 target shares, below (with `Symbol.preemptible` in `VerifiedAsm/Program/Basic.lean`); the
 access sequences, emitters and checker rules are the target's (*Per target*, below).
 
@@ -886,7 +892,11 @@ Python's `jsonschema`) every fixture and every generated program against it, and
 decoder and checker on every fixture (`tests/json/run.py`): the valid fixtures must pass both,
 and each invalid one must fail with its expected error, whether the schema catches it or only
 the decoder or checker can. The AArch64 fixtures (`tests/json/aarch64/`) are validated the same
-way, and decoded by `lake test` until the CLI runs AArch64 programs.
+way and decoded by `lake test`; there `valid/` means decodable, not accepted, and the CLI is
+checked against each fixture's expected verdict in `tests/json/aarch64/cases.json`: written;
+exit 3, with the decoder's error, for one that does not decode (each of `invalid/`, such as
+`invalid/bad_cond.json`); or exit 4 with its diagnostics (`valid/operators.json` and
+`valid/pauth.json` are refused with the default options).
 
 ## The CLI
 
@@ -975,7 +985,7 @@ subcommand).
 | `--target=` | JSON `"target"` | State |
 |---|---|---|
 | `x86_64` | `"x86_64"` | the backend `X86Asm.backend`; [`ASM-x86_64.md`](ASM-x86_64.md) |
-| `aarch64` | `"aarch64"` | the backend `AArch64Asm.backend` (milestone 15, step 15.8): assembly source only; `--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`, `--assume-canonical-plt` and `inline-asm` are not yet supported (exit 2); [`ASM-aarch64.md`](ASM-aarch64.md) |
+| `aarch64` | `"aarch64"` | the backend `AArch64Asm.backend`: integer instructions, assembly source; `--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`, `--assume-canonical-plt` and `inline-asm` are not yet supported (exit 2); [`ASM-aarch64.md`](ASM-aarch64.md) |
 
 What is x86-64-only today, and which AArch64 milestone covers it, is listed in STATUS.md,
 "Gaps: what is x86-64-only".

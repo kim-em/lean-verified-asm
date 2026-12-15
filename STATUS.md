@@ -34,6 +34,8 @@
   milestone 17 (see "Milestone 13" below)
 - 14 (the three AArch64 feasibility theorems, #35, and the Kraken groundwork on the fork; see
   "Milestone 14" below)
+- 15 (AArch64 integer instructions: the encoder, decoder, encoding oracle, layout and branch
+  relaxation, checker, JSON codec, CLI backend and end-to-end tests; see "Milestone 15" below)
 
 ## Available
 
@@ -383,16 +385,38 @@
   (the encoding oracle checks bytes only), and none used the removed definitions: nothing else
   changed, and the golden corpus is byte-identical to `main`'s.
 
-- **Milestone 15 (in progress): AArch64 integer instructions, encoding and interface**
-  (PLAN.md, milestone 15).
+- **Milestone 15: AArch64 integer instructions, encoding and interface** (PLAN.md, milestone
+  15): done. The library checks a Lean program of Kraken's AArch64 integer instructions
+  (`AArch64Asm.check`, `AArch64Asm.emit`), and the CLI, with `--target=aarch64`, one in the
+  JSON format, and writes GNU `as` source that assembles with `as --fatal-warnings`. The
+  end-to-end fixtures (`tests/aarch64/e2e/`) also link with C, non-PIC and PIE, and run with
+  the results C expects; a checked program can still fail to link where only the final layout
+  fixes a distance (`docs/ASM-aarch64.md`, "References and code models"). The pieces: the
+  `Arch` instance and the printer's form rules (15.2), the encoder (15.3) and decoder with its
+  normal form (15.4), the encoding oracle against GNU `as`, `ld` and `objdump` (15.5), layout,
+  branch relaxation and the program checker with its conservative reference rule (15.6), the
+  JSON codec with its round-trip theorem and schema branch (15.7), the CLI backend (15.8) and
+  the end-to-end tests (15.9). Proved: the relaxation's reachability
+  (`Layout.relaxFlags_fixpoint`, `CheckedProgram.condBranches_reach`), the instruction
+  checker's characterisation (`checkInstr_ok_iff` and its siblings), the bitmask round trip
+  and the JSON round trip. Tested, not proved: the encoder's inverse (milestone 19). Neither
+  proved nor tested directly: that relaxation keeps a program's meaning; the tests check that
+  `as` places the relaxed programs' sections, labels and branch destinations where our layout
+  does (`tests/aarch64/layout.sh`), and that the relaxed fixture `relax.json` returns C's
+  results for the inputs `tests/aarch64/e2e/e2e.c` tries. Not done: the plan's stretch goal
+  (random straight-line programs under Kraken and QEMU). The guide is `docs/ASM-aarch64.md`;
+  the AArch64 checker's diagnostics are plain messages since the documentation pass (15.10),
+  with no second line from the encoder where a form issue at the item gives the same reason.
+  The steps:
   - **15.1: core preparation** (branch `m15-core`). Three additions to `VerifiedAsm`, with
     x86-64 unchanged in meaning: against `main` (`110bf0d`), with the same golden stage, the
     statement dump is identical apart from the additions, the audit reports 0 problems, and
     the golden corpus (every `.s` and `.o`, and the CLI's stderr) is byte-identical.
     - `FormIssue.arch (what : String)` and `ErrorKind.arch (what : String)`, so that an
       architecture reports its own instruction-form issues and checker rules without
-      x86-named constructors; they print, like every error, as their constructor and string
-      (`ErrorKind.describe`, the CLI's messages, `inline-asm`'s `formIssues` message).
+      x86-named constructors; `ErrorKind.describe` prints them, like every error, as their
+      constructor and string (the AArch64 checker's messages give the string alone since
+      15.10).
     - `VerifiedAsm.Encode` (new module): `Fixup K`, `Fragment K` and the class `RelocInfo K`
       (`elfName`, `elfType`, `pcrel`, `bytes`, `value` with a default, `apply`, which patches
       a field checking range, scaling and alignment), with `packField`, `Fragment.check`,
@@ -495,7 +519,7 @@
       words, every one what GNU `as` 2.45.1 and 2.46 both give for Kraken's printed form; 16
       constructor-only forms (symbol addends, literal `adrp`); 120 refusals with their class;
       `Fragment.resolve` at each kind's range ends; the bitmask sweep; `checkInstr`.
-    - Docs: `docs/ASM-aarch64.md`, "The encoder (milestone 15, step 15.3)".
+    - Docs: `docs/ASM-aarch64.md`, "The encoder".
   - **15.4: the decoder and its normal form** (branch `m15-decode`). x86-64 is untouched:
     against `main` (`7df0e7d`), with the same golden stage, the golden corpus is
     byte-identical and the statement dump differs only by the additions.
@@ -523,7 +547,7 @@
       random ones, encodes back to itself and is normal; the logical-immediate fields decode
       once per value (5334 and 1302); 95 words outside the set (each refused form among
       them) are `none`.
-    - Docs: `docs/ASM-aarch64.md`, "The decoder (milestone 15, step 15.4)".
+    - Docs: `docs/ASM-aarch64.md`, "The decoder".
   - **15.5: the encoding oracle** (branch `m15-oracle`). `tests/A64EncodingOracle.lean`
     (`lake exe a64-encoding-oracle`) and `tests/aarch64/encoding-oracle.sh [quick|large]
     [SEED]`, CI step `AArch64: encoding oracle` (arm job, quick; the nightly run, large, with
@@ -590,8 +614,7 @@
       external-symbol placement), and every word `ld` links, decodes (`decodeBytes`) to
       `normalise` of the sample: about 47k words in quick mode, 190k in large, no failure.
   - **15.6: layout, branch relaxation, `check` and `print`** (branch `m15-layout`;
-    `docs/ASM-aarch64.md`, "The program checker and branch relaxation (milestone 15, step
-    15.6)"). x86-64 untouched:
+    `docs/ASM-aarch64.md`, "Branch relaxation" and "The checks, in order"). x86-64 untouched:
     against `main` (`232d0ff`), with the same golden stage, the golden corpus is
     byte-identical and the statement dump differs only by the additions (70 `AArch64Asm`
     theorems); merged with `9702360` after, it changes no file of `VerifiedAsm`, `X86Asm` or
@@ -661,6 +684,36 @@
       relaxation agree with as": the relaxed programs assemble with `as --fatal-warnings`, every
       section and label where our layout puts them, and `as` rejects each branch class one word
       past its range, unrelaxed (checked with 2.45.1 and 2.46).
+  - **15.7: the JSON codec** (branch `m15-json`; `docs/ASM-aarch64.md`, "JSON on AArch64"). The
+    codec of Kraken's whole AArch64 AST at the library level; the CLI reads it since 15.8.
+    - `AArch64Asm/Json/AArch64.lean`: `A64.encInstr`/`decInstr`, `encConst`/`decConst`. An
+      instruction is `{"op": <Operation constructor>, "size": 32 | 64, …}` (`size` only for the
+      constructors that take the width), with Kraken's parameter names as fields; registers by name
+      (`sp`/`wsp` and `xzr`/`wzr` where the position allows them, the width checked against `size`);
+      shifted and extended registers, immediates, addresses (immediate offset with pre/post index,
+      or register offset), literals, and the constants of x86-64's format plus `pg_hi21`, `lo12`,
+      `hi12` and the modifiers `got`, `gottprel`, `tlsdesc`, `tprel`.
+    - `AArch64Asm/Json/RoundTripAArch64.lean`: `A64.decInstr_encInstr` and `A64.decConst_enc`,
+      over every constructor (axioms `propext`, `Classical.choice`, `Quot.sound`). The file builds
+      in about 17 s; the instruction theorem is one `cases op <;> simp`, with no split by
+      encoding class needed.
+    - `AArch64Asm/Json/Program.lean`: until 15.2's `aarch64 : Arch`, the codec is a function of an
+      architecture with Kraken's AArch64 types, `JsonFmt.codecOf A hI hC`, lawful by
+      `JsonFmt.lawfulCodecOf`, with the program round trip `JsonFmt.decodeJson_encodeJson`; 15.2's
+      instances are `codecOf aarch64 rfl rfl` and `lawfulCodecOf aarch64 rfl rfl`.
+    - The schema has a branch per target (D7 (a)): `"target": "aarch64"` selects `a64Section`
+      (`a64Item`, `a64Instr`, `a64Const`); x86-64's verdicts are unchanged on every fixture and
+      generated program. `invalid/target_aarch64.json` (an empty AArch64 program) now passes the
+      schema, and its two cases in `tests/json/cases.json` say so (since 15.8 the CLI exits 3 on it
+      with `--target=x86_64`).
+    - Tests: `tests/A64JsonTests.lean` (`lake test`): every constructor (checked against the
+      inductive type at build time) and operand form, the text round trip, and the fixtures
+      `tests/json/aarch64/{valid,invalid}` with their exact decoder messages
+      (`tests/json/aarch64/cases.json`). `tests/json/run.py` (also `--no-native`) validates those
+      fixtures and `json-gen`'s `a64-all-instrs` against the schema. Since 15.8 it also runs the
+      CLI on each fixture, for the exit code and diagnostics of its case; `a64-all-instrs`, the
+      generated program of every constructor, is only validated against the schema (it has no
+      CLI case).
   - **15.8: the CLI backend** (branch `m15-cli`; `docs/ASM-aarch64.md`, "The AArch64 backend of the CLI").
     `AArch64Asm/Driver.lean`: `AArch64Asm.backend` (`name := "aarch64"`, the feature `pauth`,
     no options of its own: `--bti` and `--pac-ret` are milestone 21's, D11) decodes the program,
@@ -746,36 +799,6 @@
     The statements mirror `X86Asm/Feasibility/`. Nothing needed was missing from Kraken; the
     stepping workarounds and layout gaps are AArch64 feasibility gaps A1–A5 in `docs/KRAKEN.md`. The FP form of
     the pool load (`ldr dN`) waits on milestone 18's SIMD/FP registers.
-
-- **Milestone 15, step 15.7: the AArch64 JSON codec** (branch `m15-json`; `docs/ASM-aarch64.md`,
-  "JSON on AArch64"): in progress (milestone 15). The codec of Kraken's whole AArch64 AST at the
-  library level. When it landed the CLI still exited 2 for `--target=aarch64`; since step 15.8
-  (above) the CLI runs AArch64 programs.
-  - `AArch64Asm/Json/AArch64.lean`: `A64.encInstr`/`decInstr`, `encConst`/`decConst`. An
-    instruction is `{"op": <Operation constructor>, "size": 32 | 64, …}` (`size` only for the
-    constructors that take the width), with Kraken's parameter names as fields; registers by name
-    (`sp`/`wsp` and `xzr`/`wzr` where the position allows them, the width checked against `size`);
-    shifted and extended registers, immediates, addresses (immediate offset with pre/post index,
-    or register offset), literals, and the constants of x86-64's format plus `pg_hi21`, `lo12`,
-    `hi12` and the modifiers `got`, `gottprel`, `tlsdesc`, `tprel`.
-  - `AArch64Asm/Json/RoundTripAArch64.lean`: `A64.decInstr_encInstr` and `A64.decConst_enc`,
-    over every constructor (axioms `propext`, `Classical.choice`, `Quot.sound`). The file builds
-    in about 17 s; the instruction theorem is one `cases op <;> simp`, with no split by
-    encoding class needed.
-  - `AArch64Asm/Json/Program.lean`: until 15.2's `aarch64 : Arch`, the codec is a function of an
-    architecture with Kraken's AArch64 types, `JsonFmt.codecOf A hI hC`, lawful by
-    `JsonFmt.lawfulCodecOf`, with the program round trip `JsonFmt.decodeJson_encodeJson`; 15.2's
-    instances are `codecOf aarch64 rfl rfl` and `lawfulCodecOf aarch64 rfl rfl`.
-  - The schema has a branch per target (D7 (a)): `"target": "aarch64"` selects `a64Section`
-    (`a64Item`, `a64Instr`, `a64Const`); x86-64's verdicts are unchanged on every fixture and
-    generated program. `invalid/target_aarch64.json` (an empty AArch64 program) now passes the
-    schema, and its two cases in `tests/json/cases.json` say so; the CLI still exits 2 on it.
-  - Tests: `tests/A64JsonTests.lean` (`lake test`): every constructor (checked against the
-    inductive type at build time) and operand form, the text round trip, and the fixtures
-    `tests/json/aarch64/{valid,invalid}` with their exact decoder messages
-    (`tests/json/aarch64/cases.json`). `tests/json/run.py` (also `--no-native`) validates those
-    fixtures and `json-gen`'s `a64-all-instrs` against the schema, and checks that the CLI exits
-    2 on each.
 
 - **`fmin`/`fmax` and the unsigned conversions** (branch `fp-blocks`; issue #32, parts 1 and 2;
   `docs/ASM-x86_64.md`, "`fmin` and `fmax`" and "Unsigned integer conversions"): milestone 6's
@@ -1595,19 +1618,21 @@ Notes for consumers:
   oracle runs both.
 ## Gaps: what is x86-64-only
 
-What exists for x86-64 only after milestone 13, and the AArch64 milestone (PLAN.md,
-*Milestones*) that covers it. The architecture-neutral core (`VerifiedAsm`) is shared;
-everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 document.
+What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 milestone (PLAN.md,
+*Milestones*) that covers it: "done" where AArch64 has it too, and otherwise x86-64 only today.
+`docs/ASM-aarch64.md` is the AArch64 document.
 
-| x86-64 only today | Where | AArch64 milestone |
+| In `X86Asm` | Where | AArch64 |
 |---|---|---|
-| The `Arch` instance: instruction printing, operand-form checks (`FormIssue`), data-word shapes (AArch64's: `AArch64Asm.Program.AArch64`, 15.2) | `X86Asm.Program.X86` | 15 (done: 15.2) |
-| The instruction checker, CPU features (`Feature`, `--features=`) (AArch64: `AArch64Asm.Check` and `AArch64Asm.Feature` exist since 15.3; `--features=pauth` since 15.8) | `X86Asm.Check`, `X86Asm.Feature` | 15 (done: 15.8) |
-| The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (the generic `VerifiedAsm.Encode.RelocInfo K`/`Fragment K` exist since 15.1, for AArch64; x86-64 keeps its own: about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`; the AArch64 encoder and `RelocKind` exist since 15.3, `AArch64Asm.Encode`, the decoder and `normalise` since 15.4, `AArch64Asm.Decode`; branch relaxation since 15.6, `AArch64Asm.Layout`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 (the inverse theorem: 19) |
-| The encoding oracle | `tests/encoding-oracle.sh` | 15 |
-| The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | 15 (done for AArch64, 15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
-| The program checker and phase-safe API (`Target`, `check`, `CheckedProgram`, `print`; AArch64's: `AArch64Asm.Interface`, 15.6, at the library level) | `X86Asm.Interface` | 15 (done: 15.6) |
-| A CLI backend (AArch64's: `AArch64Asm.Driver`, 15.8, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `--assume-copy-relocs` and `--assume-canonical-plt` 16, `inline-asm` unassigned) | `X86Asm.Driver` | 15 (done: 15.8) |
+| The `Arch` instance: instruction printing, operand-form checks (`FormIssue`), data-word shapes | `X86Asm.Program.X86` | done (15.2: `AArch64Asm.Program.AArch64`) |
+| The instruction checker and features (`Feature`, `--features=`) | `X86Asm.Check`, `X86Asm.Feature` | done (15.3, 15.8: `AArch64Asm.Check`, `AArch64Asm.Feature`, `--features=pauth`) |
+| The encoder and decoder, `Encode.Fragment`, `Fixup` and `RelocKind` (AArch64 uses the generic `VerifiedAsm.Encode.Fragment K`, 15.1; x86-64 keeps its own, since about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`) | `X86Asm.Encode`, `X86Asm.Decode` | done (15.3, 15.4: `AArch64Asm.Encode`, `AArch64Asm.Decode`, `normalise`) |
+| The encoder's inverse theorem (`Decode.encode_resolve_decode`) | `X86Asm.Decode.Inverse` | 19 (tested today by `tests/A64DecodeTests.lean` and the encoding oracle) |
+| The encoding oracle | `tests/encoding-oracle.sh` | done (15.5: `tests/aarch64/encoding-oracle.sh`) |
+| The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | done (15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
+| Branch relaxation, the program checker and the phase-safe API (`Target`, `check`, `CheckedProgram`, `print`) | `X86Asm.Interface` | done (15.6: `AArch64Asm.Layout`, `AArch64Asm.Interface`; the reference rule is conservative until 16) |
+| A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `--assume-copy-relocs` and `--assume-canonical-plt` 16, `inline-asm` unassigned) |
+| End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE); the per-feature harnesses come with milestones 16–22 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
 | The link model (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; a core `LinkCore` | `X86Asm.Link` | 16 (TLS: 20) |
@@ -1621,18 +1646,28 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 | The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note (`Arch.cetNote`, `PrintOptions.cet`/`shstk`, becoming a generic note spec) | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21 |
 | The peephole pass (`Flags`, `RInstr`, the observation relation over x86-64's `step1`) | `X86Asm.Peephole` | 22 |
 | The direct object's assembler (layout, relaxation, relocation targets, the `as` fill); mapping symbols; the line program checked against AArch64 `as` | `X86Asm.Elf.Object` | 22 |
-| Inline assembly (the AT&T parser, templates, the clobber check) | `X86Asm.InlineAsm`, `X86Asm.Att` | not assigned in PLAN.md (needs Kraken's AArch64 parser and milestone 15's checker) |
+| Inline assembly (the AT&T parser, templates, the clobber check) | `X86Asm.InlineAsm`, `X86Asm.Att` | not assigned in PLAN.md (needs Kraken's AArch64 parser; milestone 15's checker exists) |
 
 Done for AArch64: the three feasibility theorems and the Kraken groundwork (milestone 14:
-`AArch64Asm/Feasibility/`, `docs/KRAKEN.md`); the generic ELF writer, exercised
-on an AArch64 object (13.5); the AArch64 JSON codec and its schema branch (15.7); the `Arch` instance `aarch64` (15.2); the arm CI job's architecture-neutral steps (13.1b), and its
-`AArch64: …` steps with the cross-toolchain and QEMU local gate (13.9,
-`docs/AARCH64-TOOLCHAIN.md`).
+`AArch64Asm/Feasibility/`, `docs/KRAKEN.md`); the generic ELF writer, exercised on an AArch64
+object (13.5); the arm CI job's architecture-neutral steps (13.1b), and its `AArch64: …` steps
+with the cross-toolchain and QEMU local gate (13.9, `docs/AARCH64-TOOLCHAIN.md`); and
+milestone 15, the rows marked done above.
 
 ## Waiting on
 
-- **`lean-verified-c-compiler` milestone 1** (compiler-core skeleton) for the milestone 2
-  end-to-end check: kim-em/lean-verified-c-compiler#2.
+Nothing blocks this repository's current work. Open with the compiler core,
+`lean-verified-c-compiler`, which has completed its milestones 1–3 (its `STATUS.md`) and pins
+this library at `076f3f98` (the milestone-13 split):
+
+- **This repository's milestone-2 integration gate** (one program through the compiler core and
+  this library; kim-em/lean-verified-c-compiler#2, still open). The adapter is written on the
+  compiler's side: its `STATUS.md` asks for a `cross-repo` issue there naming the module and
+  commit of the program type and printer on this repository's `main`. That issue has not been
+  opened yet.
+- **A declarative specification of `Program.check`** (or sufficient conditions for
+  `Program.check p = []`), which the compiler has asked for to prove that its emission never
+  fails (issue #14, open).
 
 ## Notes
 
@@ -1646,8 +1681,8 @@ on an AArch64 object (13.5); the AArch64 JSON codec and its schema branch (15.7)
   `c4fd9b38c`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
   there: quoting (1; worked around on x86-64 by `X86.printInstr`, issue #56), operand grouping (2), symbolic unanchored targets (3), modifier placement
   (5), `nopalign` (8); the checker rejects those forms.
-- Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); the
-  integration gate waits on kim-em/lean-verified-c-compiler#2.
+- Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
+  gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so
   Verso is never a dependency of the libraries): what the library is for, x86-64 and AArch64
   programs built, checked and printed, refusals, `Block.copy` and its contract, and what is

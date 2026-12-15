@@ -227,10 +227,11 @@ def instrPlainRefs (i : Instr) : List Kraken.Label :=
 `hi12` and the current instruction's address. -/
 def refusedParts : ConstExpr → List FormIssue
   | .sym m _ =>
-    [.arch s!"the relocation modifier {Kraken.AArch64.Print.symModifier m} (milestones 16 and 20)"]
-  | .hi12 e => .arch ":hi12: (milestone 20)" :: refusedParts e
+    [.arch s!"the relocation modifier {Kraken.AArch64.Print.symModifier m}, not supported yet \
+      (milestones 16 and 20)"]
+  | .hi12 e => .arch ":hi12:, not supported yet (milestone 20)" :: refusedParts e
   | .before_current_instruction | .after_current_instruction =>
-    [.arch "the current instruction's address (Kraken prints it as `.`)"]
+    [.arch "the current instruction's address, not supported (Kraken prints it as `.`)"]
   | .add a b | .sub a b => refusedParts a ++ refusedParts b
   | .pg_hi21 e | .lo12 e => refusedParts e
   | .label _ | .int64 _ => []
@@ -243,11 +244,40 @@ def immIssues : ConstExpr → List FormIssue
   | .pg_hi21 _ => [.arch ":pg_hi21: outside `adrp`"]
   | _ => [.operandShape]
 
-/-- Why one operand constant would not print faithfully. -/
+/-- `e` with each relocation modifier dropped (`:got:g` read as `g`): the constant the other
+rules see, so that an issue of its place (`:lo12:` with `lsl #12`, say) is reported beside the
+modifier, not only once the modifier is removed. -/
+def dropModifiers : ConstExpr → ConstExpr
+  | .sym _ l => .label l
+  | .add a b => .add (dropModifiers a) (dropModifiers b)
+  | .sub a b => .sub (dropModifiers a) (dropModifiers b)
+  | .pg_hi21 e => .pg_hi21 (dropModifiers e)
+  | .lo12 e => .lo12 (dropModifiers e)
+  | .hi12 e => .hi12 (dropModifiers e)
+  | e => e
+
+/-- Whether `constIssues` judges the place of the constant `e` (its shape without modifiers
+against its context): not when `e` holds `:hi12:` or the current instruction's address, beside
+which only the outer operator's place is judged (`operatorIssues`). -/
+def placeJudged (e : ConstExpr) : Bool := (refusedParts (dropModifiers e)).isEmpty
+
+/-- Where the outermost operator of a constant is out of place whatever its operand: `:lo12:`
+in an immediate that takes none (`add #imm` with `lsl #12`, say), and `:pg_hi21:` outside
+`adrp`. -/
+def operatorIssues : Ctx × ConstExpr → List FormIssue
+  | (.imm, e@(.lo12 _)) | (.imm, e@(.pg_hi21 _)) | (.lo12Imm, e@(.pg_hi21 _)) => immIssues e
+  | _ => []
+
+/-- Why one operand constant would not print faithfully: the parts refused everywhere
+(`refusedParts`), and then why its shape does not fit its place. A relocation modifier does
+not hide the second: the shape is that of the constant without its modifiers
+(`dropModifiers`). `:hi12:` and the current instruction's address leave no shape to judge, so
+beside them only the outer operator's place is (`operatorIssues`). -/
 def constIssues : Ctx × ConstExpr → List FormIssue
   | (c, e) =>
     let refused := refusedParts e
-    if !refused.isEmpty then refused else
+    if !placeJudged e then refused ++ operatorIssues (c, e) else refused ++
+    let e := dropModifiers e
     match c, e with
     | .branch, .int64 _ => []
     | .branch, e => if isLabelAddend e then [] else [.unanchoredBranch]
@@ -269,7 +299,8 @@ values: a register offset in a pair (`ldp`, `stp`, `ldpsw`), and a pre- or post-
 def specialIssues : Instr → List FormIssue
   | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ =>
     [.arch "a literal load (`ldr Rt, label` or `=value`), not supported"]
-  | ⟨_, .BLR_tlsdesc ..⟩ => [.arch "`blr` with `.tlsdesccall` (TLS descriptors, milestone 20)"]
+  | ⟨_, .BLR_tlsdesc ..⟩ =>
+    [.arch "`blr` with `.tlsdesccall`, not supported yet (TLS descriptors, milestone 20)"]
   | ⟨_, .LDP _ _ { off := .reg _, .. }⟩ | ⟨_, .STP _ _ { off := .reg _, .. }⟩
   | ⟨_, .LDPSW _ _ { off := .reg _, .. }⟩ =>
     [.arch "a register offset in a load or store pair (no such addressing mode)"]
@@ -279,7 +310,12 @@ def specialIssues : Instr → List FormIssue
 
 /-- Why an instruction would not print faithfully (see the module documentation). -/
 def instrIssues (i : Instr) : List FormIssue :=
-  specialIssues i ++ (instrConsts i).flatMap constIssues
+  match i with
+  -- A literal load is refused as a whole, so its pool value's shape is not a further issue;
+  -- the parts refused everywhere (a relocation modifier, say) still are.
+  | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ =>
+    specialIssues i ++ (instrConsts i).flatMap (refusedParts ·.2)
+  | _ => specialIssues i ++ (instrConsts i).flatMap constIssues
 
 /-! ## Code alignment -/
 

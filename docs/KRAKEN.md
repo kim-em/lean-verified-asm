@@ -116,6 +116,33 @@ A5. **No alignment in the layout model.** There is no `.balign`/`.p2align` direc
     at multiples of 4. `ConstPool.lean` pads with a `nop` and shows its 8-byte-aligned instance
     under an explicit 4-byte layout (`a64Layout`); `JumpTable.lean` assumes `InstrAligned`.
 
+## Kraken gaps found by the AArch64 program layer (milestone 15)
+
+Forms of Kraken's AArch64 AST that its printer (`Kraken.AArch64.Print`, at the pin `e250fa0bb`)
+writes as text GNU `as` rejects or reads differently. None needs a fork change for milestone
+15: the checker refuses each form, `AArch64.instrIssues` all but P2 (`docs/ASM-aarch64.md`,
+"Forms the printer cannot render faithfully"), and the encoder P2 (`AArch64Asm.Encode.single`,
+through `checkInstr`), since the form has no encoding. Each is a candidate topic branch, not
+started.
+
+P1. **Modifiers outside their operators.** `ConstExpr.sym m l` alone prints as `l@got` (and so
+    on), and `hi12 e` other than `:tprel_hi12:` prints as `:hi12:`; `as` rejects both
+    ("unexpected characters following instruction", "unknown relocation modifier"). Only the
+    operator forms (`:got:`, `:got_lo12:`, …) are valid source.
+P2. **A W index register with `uxtx`/`sxtx`** prints as `[x1, w2, uxtx #3]`, which `as` rejects
+    ("invalid shift for the register offset addressing mode"). The form is unencodable, so this
+    only affects diagnostics.
+P3. **A label as an immediate.** `immConst (.label l)` prints as `#l`, which `as` reads as the
+    symbol's value as an immediate (or rejects, for an undefined symbol).
+P4. **Literal loads take only a label.** `LitAddrExpr` has a label and no offset, so the
+    decoder's normal form cannot express a resolved literal load. Literal loads are outside
+    milestone 15 (decision D6), so this matters only if they are supported later.
+P5. **`ADRP (.int64 k)`** means `(pc + k) & ~0xfff`, which is the hardware's
+    `(pc & ~0xfff) + k` only when `k` is a multiple of 4096. The encoder accepts only such `k`;
+    the docstring could say so.
+P6. **The current instruction's address.** `before_current_instruction` and
+    `after_current_instruction` both print as `.`.
+
 ## Kraken gaps found by the encoder (milestone 3)
 
 Status at `3c7208bc7` (unchanged at `9d064c654` and at the current pin `e250fa0bb`):
@@ -152,7 +179,7 @@ gap 3 fixed for integer targets only, gaps 1, 2, 5 and 8 open.
    quote names in `ATT.const` and the branch-target printers (`"$foo"` is accepted by `as` in
    every operand position, with modifiers too); the rewrite then becomes the identity. An
    architecture without such a rewrite keeps `Arch.quotesInstrNames` at its default `false`
-   (plain names only, `quotedNameInInstr`), as the AArch64 instance in progress does.
+   (plain names only, `quotedNameInInstr`), as the AArch64 instance does.
 2. **Grouping.** `ATT.const` ignores precedence: `.sub a (.add b c)` prints as `a-b+c`, and
    `9-(4-1)` as `9-4-1`. It also prints `after_current_instruction` as `.` outside the
    RIP-relative and branch-target special cases. Workaround: instruction operands are limited to

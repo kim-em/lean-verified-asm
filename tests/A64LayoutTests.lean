@@ -617,4 +617,88 @@ def rejected : List (String × AArch64Asm.Program) :=
 #guard printed'.all fun (_, p) => ok p
 #guard rejected.all fun (_, p) => p.check == []
 
+/-! ## The text of the errors -/
+
+/-- The errors of `check`, as the command-line tool prints them. -/
+def errText (p : AArch64Asm.Program) (t : Target := {}) : List String :=
+  match check t p with
+  | .ok _ => []
+  | .error es => es.toList.map toString
+
+-- A form issue prints as its message, not as a Lean value, and an instruction the form check
+-- refuses for the encoder's reason has no second line from the encoder.
+#guard errText (text [ins (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Lc" }))),
+    Item.label ".Lc"]) ==
+  ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported"]
+#guard (errText (text [ins (.ADRP .X0 (.pg_hi21 (.sym .got "g")))])).head? ==
+  some "sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"
+#guard errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (L ".Lm"), .S12⟩)),
+    Item.label ".Lm"]) ==
+  ["sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets"]
+#guard errText (text [ins (.B (.add (.int64 4) (.int64 4)))]) ==
+  ["sections[0].items[0]: a branch or adr target other than a label plus addend or a literal \
+    displacement (Kraken reads any other integer expression as an absolute address)"]
+def badWord : AArch64Asm.Program :=
+  { sections := [{ name := .data, items := [.kraken (.word 2 (L "x"))] }], symbols := [{ name := "x" }] }
+#guard errText badWord ==
+  ["sections[0].items[0]: a data word outside the supported shapes (1, 2, 4 or 8 bytes: an \
+    integer expression or a - b, of any of those widths; sym + k or sym + k - ., of 4 or 8 \
+    bytes; no relocation operators)"]
+-- An architecture rule prints as its message too (after the core's own error for the label).
+#guard errText (text [Item.label "$d", ret]) == ["sections[0].items[0]: labelNotSymbol \"$d\"",
+  "sections[0].items[0]: the name \"$d\" is reserved for AAELF64 mapping symbols ($x, $d, \
+    $x.…, $d.…)"]
+
+-- A literal load whose pool value has a relocation modifier: both restrictions are reported.
+#guard (errText (text [ins (.LDR (w := .W64) .X0 (.lit (.pool { expr := .lo12 (.sym .got "g") })))]
+    )).take 2 ==
+  ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported",
+   "sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"]
+-- The encoder's error is left out only when a form issue gives its reason. A relocation
+-- modifier does not hide the other issue of its operand (`:lo12:` with `lsl #12`); a missing
+-- addressing mode is reported once; an independent encoder error stays.
+#guard (errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S12⟩))])
+    ).take 2 ==
+  ["sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)",
+   "sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets"]
+-- A modifier whose place is otherwise fine: the modifier alone, and no encoder line.
+#guard (errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S0⟩))])
+    ).take 1 ==
+  ["sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"]
+#guard !(errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S0⟩))])
+    ).any (·.startsWith "sections[0].items[0]: unsupported")
+-- Beside the current instruction's address only the outer operator's place is judged: the
+-- `:lo12:` with `lsl #12` covers the encoder's error (it refuses the shift first); without the
+-- shift the encoder's error is kept.
+#guard errText (text [ins (.ADD_e (w := .W64) .X0 .X1
+    (.imm ⟨.lo12 .before_current_instruction, .S12⟩))]) ==
+  ["sections[0].items[0]: the current instruction's address, not supported (Kraken prints it as `.`)",
+   "sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets"]
+#guard errText (text [ins (.ADD_e (w := .W64) .X0 .X1
+    (.imm ⟨.lo12 .before_current_instruction, .S0⟩))]) ==
+  ["sections[0].items[0]: the current instruction's address, not supported (Kraken prints it as `.`)",
+   "sections[0].items[0]: unsupported: :lo12:. in this field"]
+#guard errText (text [ins (.PRFM .pldl1keep (pre .X0 8))]) ==
+  ["sections[0].items[0]: a pre- or post-indexed `prfm` (no such addressing mode)"]
+#guard errText (text [ins (.LDP (w := .W64) .X0 .X1 (roff .X2 RegOrZr.X3 .UXTX .E3))]) ==
+  ["sections[0].items[0]: a register offset in a load or store pair (no such addressing mode)"]
+#guard errText (text [ins (.LDP (w := .W64) .X0 .X0 (roff .X2 RegOrZr.X3 .UXTX .E3))]) ==
+  ["sections[0].items[0]: a register offset in a load or store pair (no such addressing mode)",
+   "sections[0].items[0]: unencodable: ldp: loading the same register twice is unpredictable"]
+-- Every error is one line: the names and instructions an error quotes have their control
+-- characters escaped (a mapping-symbol name, the reference rule's instruction).
+#guard (errText (text [Item.label "$d.bad\nname", ret])).getLast? == some
+  "sections[0].items[0]: the name \"$d.bad\\x0aname\" is reserved for AAELF64 mapping symbols \
+    ($x, $d, $x.…, $d.…)"
+#guard (errText (text [ins (.ADRP .X0 (.label "a\nb"))])).all (!·.contains '\n')
+-- The Unicode line separators too.
+#guard (errText (text [ins (.ADRP .X0 (.label "a\u2028b\u0085c"))])).getLast?.map (·.startsWith
+  "sections[0].items[0]: adrp x0, a\\u2028b\\x85c: ") == some true
+#guard (errText (text [ins (.ADRP .X0 (.label "a\nb"))])).getLast?.map (·.startsWith
+  "sections[0].items[0]: adrp x0, a\\x0ab: ") == some true
+-- The encoder's messages escape control characters, so each stays on one line.
+#guard (match checkInstr [] ⟨.W64, .MOVZ x0 (.label "a\nb") .LSL0⟩ with
+  | .error e => toString e == "unsupported: a\\x0ab in this field"
+  | .ok _ => false)
+
 end A64LayoutTests

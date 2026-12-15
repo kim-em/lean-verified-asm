@@ -15,8 +15,8 @@ printer, data words, code alignment, whole programs), on the forms `instrIssues`
 reason each one gives, and on the core's structural checker over `aarch64`. They run at build
 time (`lake build A64ProgramTests`).
 
-The programs `forms` (every instruction form `instrIssues` accepts, each constructor of
-Kraken's `Operation` but the refused ones), `pauthForms` (`retaa`/`retab`), `aligned` (data
+The programs `forms` (representative encodable forms that `instrIssues` accepts, one or more
+per constructor of Kraken's `Operation` but the refused ones), `pauthForms` (`retaa`/`retab`), `aligned` (data
 and explicit alignment in code) and `sample` (a function with CFI, line information, comments
 and alignment, and data words of every shape) are also printed by `lake exe a64-printed` and
 assembled with the AArch64 `as --fatal-warnings` by `tests/aarch64/printed.sh` (the CI step
@@ -58,7 +58,7 @@ def ua (b : RegOrSp .W64) (k : Int64) : UnscaledAddrExpr := { base := b, imm := 
 
 /-! ## Instructions: every accepted form, and its text -/
 
-/-- Every instruction form `instrIssues` accepts (one or more per constructor of Kraken's
+/-- Representative encodable forms `instrIssues` accepts (one or more per constructor of Kraken's
 `Operation`, but the refused `BLR_tlsdesc` and literal loads, and `RETA`, in `pauthPairs`), with
 the text Kraken's printer gives it. The values are encodable, and `as --fatal-warnings` accepts
 each (`tests/aarch64/printed.sh`). -/
@@ -228,8 +228,8 @@ def pauthPairs : List (Instr × String) :=
 
 /-! ## Instructions: refused forms, and the reason each gives -/
 
-def modArch (m : String) : FormIssue := .arch s!"the relocation modifier {m} (milestones 16 and 20)"
-def dotArch : FormIssue := .arch "the current instruction's address (Kraken prints it as `.`)"
+def modArch (m : String) : FormIssue := .arch s!"the relocation modifier {m}, not supported yet (milestones 16 and 20)"
+def dotArch : FormIssue := .arch "the current instruction's address, not supported (Kraken prints it as `.`)"
 def labelImm : FormIssue := .arch "a label as an immediate (`as` reads `#l` as an immediate)"
 def lo12Out : FormIssue := .arch ":lo12: outside `add #imm` and single load, store or `prfm` offsets"
 def lo12Shape : FormIssue := .arch ":lo12: of something other than a label plus addend"
@@ -269,6 +269,10 @@ def refused : List (Instr × List FormIssue) := [
   (I (.LDR (w := .W64) .X0 (.addr (offE .X1 (.lo12 (.lo12 (L "d")))))), [lo12Shape]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.int64 8)))), [lo12Shape]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sym .got "g")))), [modArch "got"]),
+  -- A modifier does not hide the place of its operand.
+  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (.sym .got "g"), shift := .S12 })),
+    [modArch "got", lo12Out]),
+  (I (.MOVZ (w := .W64) .X0 (.sym .got "g") .LSL0), [modArch "got", labelImm]),
   -- Every other constant is a plain integer.
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (L "d"))), [labelImm]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.add (.int64 1) (.int64 2)))), [.operandShape]),
@@ -277,12 +281,12 @@ def refused : List (Instr × List FormIssue) := [
   (I (.STR (w := .W64) .X0 (offE .SP .before_current_instruction)), [dotArch]),
   (I (.STUR (w := .W64) .X0 { base := .SP, imm := L "d" }), [labelImm]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.hi12 (.sym .tprel "t")))),
-    [.arch ":hi12: (milestone 20)", modArch "tprel"]),
+    [.arch ":hi12:, not supported yet (milestone 20)", modArch "tprel"]),
   -- Literal loads (decision D6) and TLS descriptor calls.
   (I (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Lc" }))), [literal]),
   (I (.LDR (w := .W32) .W0 (.lit (.pool { expr := .int64 5 }))), [literal]),
   (I (.LDRSW .X0 (.lit (.addr { label := ".Lc" }))), [literal]),
-  (I (.BLR_tlsdesc "t" .X1), [.arch "`blr` with `.tlsdesccall` (TLS descriptors, milestone 20)"]),
+  (I (.BLR_tlsdesc "t" .X1), [.arch "`blr` with `.tlsdesccall`, not supported yet (TLS descriptors, milestone 20)"]),
   -- Addressing modes the instruction does not have (`as` rejects every one, whatever the
   -- registers and values): register offsets in pairs, writeback on `prfm`.
   (I (.LDP (w := .W64) .X0 .X1 (roff .X2 RegOrZr.X3 .UXTX .E3)), [pairReg]),

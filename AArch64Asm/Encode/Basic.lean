@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import Kraken.AArch64.Syntax
+public import Kraken.AArch64.Print
 public import VerifiedAsm.Encode
 
 /-!
@@ -270,10 +271,22 @@ def EncodeError.isUnsupported : EncodeError → Bool
   | .unsupported _ | .unsupportedExpr _ => true
   | _ => false
 
+/-- `s` with each control character (below `0x20`, `0x7f` and `0x85`) written as `\xNN`, and
+the Unicode line and paragraph separators (U+2028, U+2029) as `\uNNNN`, so that a diagnostic
+naming a label stays on one line. -/
+def escapeControl (s : String) : String :=
+  s.foldl (init := "") fun acc c =>
+    let n := c.toNat
+    if n < 0x20 || n == 0x7f || n == 0x85 then
+      let h := Nat.toDigits 16 n
+      acc ++ "\\x" ++ String.ofList (if h.length < 2 then '0' :: h else h)
+    else if n == 0x2028 || n == 0x2029 then acc ++ "\\u" ++ String.ofList (Nat.toDigits 16 n)
+    else acc.push c
+
 instance : ToString EncodeError where
   toString
-    | .unsupported w => s!"unsupported instruction: {w}"
-    | .unsupportedExpr e => s!"unsupported expression in this field: {repr e}"
+    | .unsupported w => w
+    | .unsupportedExpr e => s!"{escapeControl (Kraken.AArch64.Print.constRaw e)} in this field"
     | .invalidOperands w => s!"no encoding for {w}"
     | .immOutOfRange f v lo hi => s!"{f}: {v} outside [{lo}, {hi}]"
     | .misaligned f v a => s!"{f}: {v} is not a multiple of {a}"

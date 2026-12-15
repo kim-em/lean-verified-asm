@@ -91,12 +91,13 @@ def runProgram (o : VerifiedAsm.Cli.Options) (j : Lean.Json) :
             messages := un.map (s!"not yet supported: {·} for --target={JsonFmt.target}") }
   let p ← match VerifiedAsm.Program.decodeJson aarch64 j with
     | .ok p => pure p
-    | .error e => throw { code := .badInput, messages := [s!"{o.input}: {e}"] }
+    | .error e =>
+      throw { code := .badInput, messages := [Encode.escapeControl s!"{o.input}: {e}"] }
   let c ← match check (Cli.target o) p with
     | .ok c => pure c
     | .error errs =>
       throw { code := .rejected,
-              messages := errs.toList.map (s!"{o.input}: {·}") ++
+              messages := errs.toList.map (s!"{Encode.escapeControl o.input}: {·}") ++
                 [s!"{errs.size} error(s); no output written"] }
   return fun _ => .ok (.text (print c { declsAtUse := o.declsAtUse }))
 

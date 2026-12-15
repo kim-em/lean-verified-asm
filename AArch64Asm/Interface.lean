@@ -30,7 +30,9 @@ checked program.
 relaxation (`Layout.finalLayout`):
 
 1. the structural checker `Program.check`;
-2. the instruction checker `checkInstr` on every instruction (encodable, its features enabled);
+2. the instruction checker `checkInstr` on every instruction (encodable, its features enabled),
+   without an error at an instruction that 1 refuses for its form when the form issues give
+   its reason (`instrErrorsBeside`, `covered`);
 3. mapping-symbol names (`AArch64.nameErrors`: no label or symbol `$x`, `$d`, `$x.…`, …);
 4. **layout**: every instruction at a word (4-byte) offset in its section (GNU `as` pads before
    an instruction otherwise, with bytes the program does not have), and every CFI directive
@@ -118,9 +120,24 @@ inductive Error where
   | internal (what : String)
   deriving Repr
 
-instance : ToString Error where
-  toString
-    | .program e => s!"{e.pos.describe}: {e.kind.describe}"
+/-- The text of a structural error kind on AArch64: the architecture's own form issues and
+rules (`FormIssue.arch`, `ErrorKind.arch`) as their message, the shared form issues AArch64
+gives as plain sentences, and every other kind as the core describes it (`ErrorKind.describe`,
+as on x86-64). -/
+def describeKind : ErrorKind → String
+  | .form (.arch w) | .arch w => w
+  | .form .unanchoredBranch => "a branch or adr target other than a label plus addend or a \
+      literal displacement (Kraken reads any other integer expression as an absolute address)"
+  | .form .operandShape => "an operand expression outside the shapes the printer renders \
+      faithfully (a plain integer here)"
+  | .form .wordShape => "a data word outside the supported shapes (1, 2, 4 or 8 bytes: an \
+      integer expression or a - b, of any of those widths; sym + k or sym + k - ., of 4 or 8 \
+      bytes; no relocation operators)"
+  | k => k.describe
+
+/-- The text of an error, before escaping (`ToString Error`). -/
+def Error.rawText : Error → String
+    | .program e => s!"{e.pos.describe}: {describeKind e.kind}"
     | .instr p e => s!"{p.describe}: {e}"
     | .instrOffset p o => s!"{p.describe}: an instruction at section offset {o}, not a \
         multiple of 4 (GNU as would pad before it; align the data before it)"
@@ -139,6 +156,11 @@ instance : ToString Error where
         (2^64 - 1)"
     | .internal w => s!"internal error: {w}"
 
+/-- An error's text, with each control character escaped (`Encode.escapeControl`): the names
+and instructions it quotes may hold any character, and every diagnostic stays on one line. -/
+instance : ToString Error where
+  toString e := Encode.escapeControl e.rawText
+
 namespace Interface
 
 /-- Every instruction with its position. -/
@@ -154,6 +176,58 @@ def instrErrors (fs : FeatureSet) (p : Program) : List Error :=
     match checkInstr fs i with
     | .ok _ => none
     | .error e => some (.instr pos e)
+
+/-- The items (section and item index) at which the structural checker reports a form issue. -/
+def formItems (structural : List CheckError) : Std.HashSet (Nat × Nat) :=
+  structural.foldl (init := {}) fun acc e =>
+    match e.pos, e.kind with
+    | .item si ii, .form _ => acc.insert (si, ii)
+    | _, _ => acc
+
+/-- Whether the structural checker's form issues for `i` already give the reason of the
+instruction checker's error `e`. The encoder stops at its first error, so only errors whose
+reason the form check states are covered: refusing a literal load or `.tlsdesccall` as a whole
+(`unsupported`, beside the `specialIssues` that refuse the instruction), an operand constant
+the encoder takes in no field (`unsupportedExpr`, beside a `constIssues` of the instruction's
+one constant, but only where that issue judges the constant's place as well as its parts
+refused everywhere, `AArch64.placeJudged`; beside `:hi12:` and the current instruction's address
+only the outer operator's place is judged, so the encoder's error is kept unless that operator
+is out of place, `AArch64.operatorIssues`, which the encoder refuses whatever its operand), and
+the
+missing addressing mode of a pair with a register offset or an indexed `prfm`
+(`invalidOperands`, the encoder's first check of either, beside the `specialIssues`). -/
+def covered (i : Instr) : InstrCheckError → Bool
+  | .unsupported (.unsupported _) | .unencodable (.invalidOperands _) =>
+    !(AArch64.specialIssues i).isEmpty
+  | .unsupported (.unsupportedExpr _) =>
+    (AArch64.instrConsts i).any fun c =>
+      !(AArch64.constIssues c).isEmpty &&
+        (AArch64.placeJudged c.2 || !(AArch64.operatorIssues c).isEmpty)
+  | _ => false
+
+/-- The instruction checker's errors beside the structural checker's (`structural`): an error
+at an instruction the structural checker refuses for its form is left out when the form issues
+give its reason (`covered`), since they say the same, more precisely. The form issues' items
+are collected once (`formItems`), so this is linear in the number of errors. -/
+def instrErrorsBeside (structural : List CheckError) (fs : FeatureSet) (p : Program) :
+    List Error :=
+  let F := formItems structural
+  (instrs p).filterMap fun (pos, i) =>
+    match checkInstr fs i with
+    | .ok _ => none
+    | .error e =>
+      match pos with
+      | .item si ii => if F.contains (si, ii) && covered i e then none else some (.instr pos e)
+      | _ => some (.instr pos e)
+
+theorem instrErrorsBeside_nil (fs : FeatureSet) (p : Program) :
+    instrErrorsBeside [] fs p = instrErrors fs p := by
+  unfold instrErrorsBeside instrErrors formItems
+  simp only [List.foldl_nil, Std.HashSet.contains_empty, Bool.false_and, Bool.false_eq_true,
+    ite_false]
+  congr 1
+  funext x
+  split <;> (try split) <;> (try split) <;> rfl
 
 /-- Every item with its section entry, position and offset at the layout `L`. -/
 def placed (p : Program) (L : Layout.Layout) : List (Section × ItemPos × Item × Nat) :=
@@ -518,7 +592,7 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let L := Layout.layoutWith p F
   let N := names p
   let structural := p.check.map .program
-  let instr := instrErrors t.features p
+  let instr := instrErrorsBeside p.check t.features p
   let nm := (AArch64.nameErrors p).map .program
   let lay := layoutErrors p L
   let R := Layout.relaxedAt F
@@ -607,6 +681,7 @@ theorem parts : c.program.check = [] ∧
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨hs, hi⟩, hn⟩, hl⟩, hb⟩, hx⟩, hr⟩, hz⟩ := h
+  rw [hs, Interface.instrErrorsBeside_nil] at hi
   exact ⟨hs, hi, hn, hl, hb, hx, hr, hz⟩
 
 /-- A checked program passes the structural checker. -/
