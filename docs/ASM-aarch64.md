@@ -142,8 +142,8 @@ no further relaxation. `print` takes only a `CheckedProgram`, so what is printed
 was checked; it writes `.arch_extension pauth` first when the feature is on. `emit` is `check`
 then `print`.
 
-Every error names the item it is at (`sections[0].items[4]: …`). The positions are those of the
-program given to `check`, not of the relaxed one.
+Every error names where it is: an item (`sections[0].items[4]: …`), a symbol (`symbols[1]`) or a
+section. The positions are those of the program given to `check`, not of the relaxed one.
 
 What is proved about it:
 
