@@ -372,9 +372,9 @@ give the same reason: an instruction refused as a whole (a literal load, `.tlsde
 operand constant no field takes, where the form issues judged the constant's place, and the
 missing addressing mode of a pair or of `prfm`. Beside `:hi12:` and the current instruction's
 address only the outer operator's place is judged (`:lo12:` in an immediate that takes none,
-`:pg_hi21:` outside `adrp`), so the encoder's error is kept beside them: `:lo12:` of `.` with
-`lsl #12` gets the current address, the `:lo12:` with `lsl #12`, and `unsupported: :lo12:. in
-this field`, and without the shift the first and the last. Any
+`:pg_hi21:` outside `adrp`), and the encoder's error is kept beside them unless that operator is
+out of place: `:lo12:` of `.` with `lsl #12` gets the current address and the `:lo12:` with
+`lsl #12`; without the shift, the current address and `unsupported: :lo12:. in this field`. Any
 other encoder error at the same instruction is kept (`ldp x0, x0, [x1, x2]` gets the register
 offset and `unencodable: ldp: loading the same register twice is unpredictable`). Whether the
 values fit their fields is the encoder's (next).
@@ -599,11 +599,13 @@ form of each instruction.
 | `AArch64Asm.Feature` | `Feature.pauth` |
 | `AArch64Asm.Check` | `checkInstr fs i`, with `InstrCheckError` `unsupported`, `unencodable`, `featureDisabled`, and the theorems characterising each |
 
-A branch, `adr` or `adrp` target is a literal `.int64 k`, a displacement relative to the
-instruction (as Kraken and GNU `as` read it), or `sym + k`, a fixup. `adrp` to a literal is a
-page displacement, a multiple of 4096 (Kraken's `(pc + k) & ~0xfff` is the hardware's
-`(pc & ~0xfff) + k` only then); GNU `as` refuses integer `adrp` targets, so the encoder accepts
-them only as the normal form the decoder produces, and the printer's rules refuse them.
+A branch or `adr` target is a literal `.int64 k`, a displacement relative to the instruction
+(as Kraken and GNU `as` both read it), or `sym + k`, a fixup. An `adrp` target is `sym + k`, or,
+in the encoder and decoder only, a literal page displacement `.int64 k`, a multiple of 4096
+(Kraken's `(pc + k) & ~0xfff` is the hardware's `(pc & ~0xfff) + k` only then). GNU `as` does
+not share that reading (it rejects Kraken's spelling `adrp x0, #4096`, and reads a bare
+`adrp x0, 4096` as an absolute relocation target), so the encoder accepts the displacement only
+as the normal form the decoder produces, and the printer's rules refuse it.
 
 **Relocation kinds** (AAELF64; `RelocInfo.apply` checks range, scaling and alignment):
 `CALL26` (`bl`) and `JUMP26` (`b`), ±128 MiB; `CONDBR19` (`b.cond`, `cbz`, `cbnz`), ±1 MiB;
@@ -861,8 +863,9 @@ and the oracle does not.
 
 **Unit tests** (`#guard`s at build time, and larger sweeps in `lake test`):
 
-* `tests/A64ProgramTests.lean`: the printer and `instrIssues` on every instruction form, the
-  refused shapes, data words, code alignment, mapping-symbol names and the structural checker;
+* `tests/A64ProgramTests.lean`: the printer and `instrIssues` on representative forms, one or
+  more per constructor of Kraken's `Operation` (not every operand form or width), the refused
+  shapes, data words, code alignment, mapping-symbol names and the structural checker;
 * `tests/A64EncodeTests.lean`: known words, each the word GNU `as` 2.45.1 and 2.46 both give,
   and every refusal class;
 * `tests/A64DecodeTests.lean`: every known word decodes (after resolving its fixup under several

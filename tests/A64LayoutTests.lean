@@ -667,12 +667,16 @@ def badWord : AArch64Asm.Program :=
   ["sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"]
 #guard !(errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S0⟩))])
     ).any (·.startsWith "sections[0].items[0]: unsupported")
--- Beside the current instruction's address only the outer operator's place is judged (the
--- `:lo12:` with `lsl #12`), so the encoder's error is kept too.
+-- Beside the current instruction's address only the outer operator's place is judged: the
+-- `:lo12:` with `lsl #12` covers the encoder's error (it refuses the shift first); without the
+-- shift the encoder's error is kept.
 #guard errText (text [ins (.ADD_e (w := .W64) .X0 .X1
     (.imm ⟨.lo12 .before_current_instruction, .S12⟩))]) ==
   ["sections[0].items[0]: the current instruction's address, not supported (Kraken prints it as `.`)",
-   "sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets",
+   "sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets"]
+#guard errText (text [ins (.ADD_e (w := .W64) .X0 .X1
+    (.imm ⟨.lo12 .before_current_instruction, .S0⟩))]) ==
+  ["sections[0].items[0]: the current instruction's address, not supported (Kraken prints it as `.`)",
    "sections[0].items[0]: unsupported: :lo12:. in this field"]
 #guard errText (text [ins (.PRFM .pldl1keep (pre .X0 8))]) ==
   ["sections[0].items[0]: a pre- or post-indexed `prfm` (no such addressing mode)"]

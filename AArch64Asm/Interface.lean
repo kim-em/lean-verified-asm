@@ -191,7 +191,9 @@ reason the form check states are covered: refusing a literal load or `.tlsdescca
 the encoder takes in no field (`unsupportedExpr`, beside a `constIssues` of the instruction's
 one constant, but only where that issue judges the constant's place as well as its parts
 refused everywhere, `AArch64.placeJudged`; beside `:hi12:` and the current instruction's address
-only the outer operator's place is judged, so the encoder's error is kept), and the
+only the outer operator's place is judged, so the encoder's error is kept unless that operator
+is out of place, `AArch64.operatorIssues`, which the encoder refuses whatever its operand), and
+the
 missing addressing mode of a pair with a register offset or an indexed `prfm`
 (`invalidOperands`, the encoder's first check of either, beside the `specialIssues`). -/
 def covered (i : Instr) : InstrCheckError → Bool
@@ -199,7 +201,8 @@ def covered (i : Instr) : InstrCheckError → Bool
     !(AArch64.specialIssues i).isEmpty
   | .unsupported (.unsupportedExpr _) =>
     (AArch64.instrConsts i).any fun c =>
-      !(AArch64.constIssues c).isEmpty && AArch64.placeJudged c.2
+      !(AArch64.constIssues c).isEmpty &&
+        (AArch64.placeJudged c.2 || !(AArch64.operatorIssues c).isEmpty)
   | _ => false
 
 /-- The instruction checker's errors beside the structural checker's (`structural`): an error

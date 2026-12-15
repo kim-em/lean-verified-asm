@@ -92,7 +92,7 @@ def runProgram (o : VerifiedAsm.Cli.Options) (j : Lean.Json) :
   let p ← match VerifiedAsm.Program.decodeJson aarch64 j with
     | .ok p => pure p
     | .error e =>
-      throw { code := .badInput, messages := [s!"{Encode.escapeControl o.input}: {e}"] }
+      throw { code := .badInput, messages := [Encode.escapeControl s!"{o.input}: {e}"] }
   let c ← match check (Cli.target o) p with
     | .ok c => pure c
     | .error errs =>

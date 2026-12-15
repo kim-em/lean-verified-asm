@@ -6,6 +6,7 @@
   {"file": "valid/pauth.json", "schema": true, "decode": true, "exit": 4, "stderr": "pauth.json: sections[0].items[1]: needs feature pauth", "line": "lean-verified-asm: 1 error(s); no output written", "note": "retaa without --features=pauth; tests/json/cases.json runs it with the feature"},
   {"file": "valid/shorthands.json", "schema": true, "decode": true},
   {"file": "invalid/bad_cond.json", "schema": false, "error": "sections[0].items[0].instr(B_cond).cond: unknown condition code \"hs\""},
+  {"file": "invalid/bad_cond_separator.json", "schema": false, "error": "sections[0].items[0].instr(B_cond).cond: unknown condition code \"e\u2028q\"", "stderr": "bad_cond_separator.json: sections[0].items[0].instr(B_cond).cond: unknown condition code \"e\\u2028q\"", "note": "the CLI escapes U+2028 in the decoder's message, so the diagnostic stays on one line"},
   {"file": "invalid/bad_const_op.json", "schema": false, "error": "sections[0].items[0].instr(ADRP).target: unknown constant operator \"page\" with one operand (expected \"pg_hi21\", \"lo12\" or \"hi12\")"},
   {"file": "invalid/bad_modifier.json", "schema": false, "error": "sections[0].items[0].instr(ADRP).target[1].modifier: unknown relocation modifier \"GOTPCREL\""},
   {"file": "invalid/bad_size.json", "schema": false, "error": "sections[0].items[0].instr(CLZ).size: invalid size 16 (expected 32 or 64)"},
