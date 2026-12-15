@@ -368,7 +368,17 @@ after relaxation; positions are those of the program given to `check`:
    `LDST64_ABS_LO12_NC`: a load, store or `prfm` of 2, 4 or 8 bytes) to `l + a` is at a multiple
    of its size at the final layout, in a section guaranteed that alignment (its largest
    `.align`, and 4 if it holds an instruction), since the linker refuses the relocation
-   otherwise; a `b`/`bl` may go to any symbol (the linker makes a PLT entry or veneer for one
+   otherwise; from an allocated section, no `adrp`, `:lo12:` or data word names a label of a
+   non-allocated one (it is not loaded); an `adrp` and a 4-byte data word have an addend in
+   `[-2^31, 2^31)` (so that the page displacement and the 32-bit value fit, with the section
+   limit and the small code model; black box: `as` rejects `.4byte .Lx+2^32`, absolute or
+   relative, and `ld` rejects `adrp x0, .Lx+2^32` at `.Lx`); what GNU `as` folds without a
+   relocation, a difference of labels and a word relative to itself to a label of its own
+   section name (black box), names no weak symbol (a strong definition elsewhere would replace
+   it, but the folded value keeps this one: use a local alias), no symbol the code model makes
+   preemptible, and no label of a mergeable section (`ld` may merge and move its entries after
+   `as` folded the distance: `"foobar"` and `"bar"` in `.rodata.str1.1` fold to 7, and `ld`
+   puts them 3 apart); a `b`/`bl` may go to any symbol (the linker makes a PLT entry or veneer for one
    elsewhere), but not to a data symbol (`object`, `tlsObject`), a label of a non-executable
    section, or, from allocated code, a label of a non-allocated section (it is not loaded), and
    one that may go through the PLT (an undefined symbol, or one preemptible under the code
@@ -418,7 +428,8 @@ AArch64 harnesses exist (milestones 15–22), the arm job runs:
   its size after relaxation, and every branch and `adr` that `as` resolves, as `objdump`
   decodes it, going where the program as given means (a relaxed conditional at `o` to `o + 8`
   and the `b` at `o + 4` to the target, computed from the program given to `check`, not from
-  the rewrite; a rewrite to `#4` fails); and `as` must
+  the rewrite; a rewrite to `#4` fails; the script states how many each fixture has, so a
+  short list fails too); and `as` must
   reject, as out of range, each conditional branch and `adr` one word past its range, printed
   unrelaxed, so that the ranges are `as`'s. Also with `LXA_A64_EXTRA_AS` and each directory of
   `LXA_A64_EXTRA_BIN` (with that directory's `objdump`);

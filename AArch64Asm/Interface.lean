@@ -56,7 +56,11 @@ relaxation (`Layout.finalLayout`):
    `--pie` and `--pic` an absolute data word has 8 bytes (a 4-byte one cannot be relocated at
    load time) and is in a writable section (no text relocation); a scaled `:lo12:` access is at
    a multiple of its size, at the final layout, in a section guaranteed that alignment
-   (`lo12AlignErrors`); a `b`/`bl` does not go to a data symbol (`object`, `tlsObject`), to a
+   (`lo12AlignErrors`); from an allocated section no address reference names a label of a
+   non-allocated one (`loadIssue`); an `adrp` and a 4-byte data word have an addend in
+   `[-2^31, 2^31)` (`addendOk`); a difference of labels, and a word relative to itself to a label
+   of its own section name, which GNU `as` folds, name no weak or preemptible symbol and no
+   label of a mergeable section (`foldIssue`); a `b`/`bl` does not go to a data symbol (`object`, `tlsObject`), to a
    label of a non-executable section, or from allocated code to a label of a non-allocated one,
    and has no addend when it may go through the PLT (`bRuleErrors`);
 8. **section size**: every executable section is at most 127 MiB, so that every branch within it
@@ -178,6 +182,8 @@ structure Names where
   hasInstr : Std.HashMap String Bool
   /-- Whether each section name is allocated (loaded at run time). -/
   alloc : Std.HashMap String Bool
+  /-- Whether each section name is mergeable (`ld` may merge and move its entries). -/
+  merge : Std.HashMap String Bool
   /-- The alignment each section name is guaranteed: its largest `.align`, and 4 if it holds an
   instruction (the section's address is a multiple of it). -/
   align : Std.HashMap String Nat
@@ -190,6 +196,7 @@ def names (p : Program) : Names where
   hasInstr := p.sections.foldl (init := {}) fun m s =>
     if s.items.any (· matches .kraken (.instr _)) then m.insert s.name.name true else m
   alloc := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.flags.alloc
+  merge := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.flags.merge
   align := p.sections.foldl (init := {}) fun m s =>
     let a := s.items.foldl (init := m.getD s.name.name 1) fun a it => match it with
       | .align k _ => max a (Layout.alignBytes k)
@@ -374,10 +381,12 @@ def relaxationErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos 
       | _ => []
     | _ => []
 
-/-- The names an instruction refers to by `adrp` or `:lo12:`. -/
-def pageRefs (i : Instr) : List Kraken.Label :=
+/-- The names an instruction refers to by `adrp` (`true`) or `:lo12:` (`false`), with their
+addends. -/
+def pageRefs (i : Instr) : List (Bool × Kraken.Label × Int) :=
   (AArch64.instrConsts i).filterMap fun
-    | (.adrp, .pg_hi21 x) | (.adrp, x) | (.lo12Imm, .lo12 x) => (AArch64.labelAddend x).map (·.1)
+    | (.adrp, .pg_hi21 x) | (.adrp, x) => (AArch64.labelAddend x).map (true, ·)
+    | (.lo12Imm, .lo12 x) => (AArch64.labelAddend x).map (false, ·)
     | _ => none
 
 /-- Why a reference to `l` is refused: not a label of this program, or preemptible. -/
@@ -390,6 +399,37 @@ def refIssue (cm : CodeModel) (N : Names) (l : Kraken.Label) : Option String :=
         some s!"{repr l} is preemptible under --pic (a global or weak symbol of default \
           visibility; make it hidden or local)" else none
     | none => none
+
+/-- Why `l` may not be folded by the assembler (in a difference, or a word relative to itself):
+`refIssue`, or `l` is weak (another object's strong definition replaces it, but the folded
+value keeps this one; black-box `as` folds without a relocation), or in a mergeable section
+(`ld` may merge and move its entries after `as` folded the distance). -/
+def foldIssue (cm : CodeModel) (N : Names) (l : Kraken.Label) : Option String :=
+  match refIssue cm N l with
+  | some w => some w
+  | none =>
+    if (N.syms[l]?.map (·.binding == .weak)).getD false then
+      some s!"{repr l} is weak (a strong definition elsewhere would replace it, but GNU as \
+        folds the distance; use a local alias)"
+    else match N.secs[l]? with
+      | some ls => if N.merge.getD ls false then
+          some s!"{repr l} is in the mergeable section {ls} (ld may move it after GNU as \
+            folds the distance)" else none
+      | none => none
+
+/-- Why a reference from section `s` to `l` would not be loaded: `s` is allocated and `l`'s
+section is not. -/
+def loadIssue (N : Names) (s : Section) (l : Kraken.Label) : Option String :=
+  if !s.name.flags.alloc then none else match N.secs[l]? with
+    | some ls => if N.alloc.getD ls true then none else
+        some s!"{repr l} is in the non-allocated section {ls}, which is not loaded"
+    | none => none
+
+/-- The largest addend of an `adrp` or 4-byte data word, in absolute value, below `2 ^ 31`: with
+the 127 MiB section limit and the small code model, the page displacement then fits
+`ADR_PREL_PG_HI21`'s `[-2^32, 2^32)`, and the value `ABS32`/`PREL32` (conservative until
+milestone 16). -/
+def addendOk (a : Int) : Bool := decide (-2 ^ 31 ≤ a ∧ a < 2 ^ 31)
 
 /-- A scaled `:lo12:` access (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or `prfm`
 of `2`, `4` or `8` bytes) to `l + a`, `l` a label of this program, at a multiple of its size:
@@ -419,13 +459,21 @@ def referenceErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layou
     let pos := Pos.item si ii
     match it with
     | .kraken (.instr i) =>
-      let refs := (pageRefs i).filterMap fun l => (refIssue cm N l).map fun w =>
-        .reference pos s!"{Kraken.AArch64.Print.instr i}: {w}"
+      let txt := Kraken.AArch64.Print.instr i
+      let refs := (pageRefs i).flatMap fun (isAdrp, l, a) =>
+        (((refIssue cm N l).orElse fun _ => loadIssue N s l).map fun w =>
+          Error.reference pos s!"{txt}: {w}").toList ++
+        (if isAdrp && !addendOk a then
+          [.reference pos s!"{txt}: the addend {a} is not in [-2^31, 2^31)"] else [])
       if !refs.isEmpty then refs else lo12AlignErrors N L pos i
     | .kraken (.word n e) =>
       match AArch64.wordShape n e with
-      | some (.abs l _) =>
-        ((refIssue cm N l).map fun w => Error.reference pos s!"a data word to {w}").toList ++
+      | some (.abs l a) =>
+        (((refIssue cm N l).orElse fun _ => loadIssue N s l).map fun w =>
+          Error.reference pos s!"a data word to {w}").toList ++
+        (if n == 4 && !addendOk a then
+          [.reference pos s!"a 4-byte data word to {repr l} with the addend {a}, not in \
+            [-2^31, 2^31)"] else []) ++
         (if n == 4 && cm != .nonPic then
           [.reference pos s!"a 4-byte absolute data word to {repr l} under --pie or --pic \
             (it cannot be relocated at load time; use 8 bytes)"] else []) ++
@@ -433,8 +481,16 @@ def referenceErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layou
           [.reference pos s!"an absolute data word to {repr l} in the read-only section \
             {s.name.name} under --pie or --pic (its dynamic relocation would be a text \
             relocation; put it in a writable section)"] else [])
-      | some (.pcRel l _) =>
-        ((refIssue cm N l).map fun w => Error.reference pos s!"a data word to {w}").toList
+      | some (.pcRel l a) =>
+        let fold := if N.secs[l]? == some s.name.name then foldIssue cm N l else refIssue cm N l
+        ((fold.orElse fun _ => loadIssue N s l).map fun w =>
+          Error.reference pos s!"a data word to {w}").toList ++
+        (if n == 4 && !addendOk a then
+          [.reference pos s!"a 4-byte data word to {repr l} with the addend {a}, not in \
+            [-2^31, 2^31)"] else [])
+      | some (.diff a b) =>
+        ([a, b].filterMap (foldIssue cm N)).take 1 |>.map fun w =>
+          Error.reference pos s!"a difference of labels: {w}"
       | _ => []
     | _ => []
 

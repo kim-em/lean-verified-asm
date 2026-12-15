@@ -629,6 +629,15 @@
       `#4` is caught), and every literal symbol size; it and `tests/aarch64/printed.sh` take
       the directories of `LXA_A64_EXTRA_BIN`. Merged with `960a5d5` (the encoding oracle):
       its `printerOnly` allowance for `prfm` with `:lo12:` is gone.
+    - Review of #78, round 3 (the conservative reference rule, which milestone 16 replaces):
+      what GNU `as` folds (differences of labels, and words relative to themselves within a
+      section name) names no weak symbol, no symbol preemptible under the code model, and no
+      label of a mergeable section; no `adrp`, `:lo12:` or data word from an allocated section
+      to a non-allocated one; `adrp` and 4-byte data word addends in `[-2^31, 2^31)`. Each was
+      reproduced with black-box `as`/`ld` (folding without a relocation, `"foobar"`/`"bar"`
+      folded to 7, `.4byte .Lx+2^32` rejected, `adrp x0, .Lx+2^32` not linked).
+      `tests/aarch64/layout.sh` states the number of branch destinations of each fixture
+      (emptying every `NAME.branches` fails 33 fixtures).
     - Alignment in code is accepted at every `k` with either fill (the padding is exact either
       way, black-box `as` 2.45.1 and 2.46); `as` gives every section holding an instruction an
       alignment of at least 4 (black box), so no rule is needed for it.
