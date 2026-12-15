@@ -371,7 +371,8 @@
     `AArch64Asm.Program`/`Item`/`Section` over it; x86-64 unchanged (same golden stage as
     `main`, `2e2b936`, checked again after merging `3f0f7f3`: the golden corpus is byte-identical and the statement dumps of
     `VerifiedAsm`, `X86Asm` and `Main` are identical; `AArch64Asm`'s gains only the five lemmas
-    Lean generates for the new enumeration `AArch64.Ctx`).
+    Lean generates for the new enumeration `AArch64.Ctx`, and `JsonFmt.lawfulCodec` and
+    `JsonFmt.fromJson_toJson`).
     - Printing: Kraken's instruction printer; data words `.byte`/`.2byte`/`.4byte`/`.8byte`
       with a shape printer of their own (the value, `sym±k`, `sym±k-.`, `a-b`; `abs` and
       `pcRel` in 4 or 8 bytes, no modifiers); code alignment `.p2align min(k, 2),0` (zeros up to
