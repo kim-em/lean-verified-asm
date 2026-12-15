@@ -36,7 +36,7 @@ x86-64 with the cross tools. To make that work, a step and the scripts it runs f
     `$LXA_X86_BIN` there: on the runner, links to Ubuntu's `binutils-x86-64-linux-gnu`; in the
     local gate, the pinned binutils 2.46.
 
-## The steps (milestone 13)
+## The steps (milestones 13 and 15)
 
 | Step | Script | What it checks |
 |---|---|---|
@@ -45,6 +45,7 @@ x86-64 with the cross tools. To make that work, a step and the scripts it runs f
 | `AArch64: JSON text path with x86-64 binutils` | `tests/json/run.py --no-exec` | All of `run.py` except linking and running. Each source is assembled with x86-64 `as` and compared with the direct object, and the line-table, property-note and `.rodata` checks run |
 | `AArch64: toolchain` | `tests/aarch64/toolchain.sh` | The AArch64 tools preprocess, assemble (with `as --fatal-warnings` and with `gcc -c`, to the same bytes), link (default, `-pie`, `-static`) and run `tests/aarch64/toolchain.S`, a hand-written program. They must also give the expected relocations, mapping symbols, disassembly and unwind rows |
 | `AArch64: printed programs assemble` | `tests/aarch64/printed.sh` | `as --fatal-warnings` assembles what the AArch64 printer writes (`lake exe a64-printed`: every instruction form `aarch64` accepts, `retaa`/`retab`, data then alignment in code, CFI and data words) to objects whose `.text` has exactly the expected size, labels and mapping symbols (milestone 15). Further assemblers given in `LXA_A64_EXTRA_AS` (other binutils versions) must accept them too |
+| `AArch64: encoding oracle` | `tests/aarch64/encoding-oracle.sh quick` | The AArch64 encoder against `as`, `ld` and `objdump` (milestone 15, step 15.5; `docs/ASM-aarch64.md`, "Testing on AArch64"): every accepted sample's word, relocations and disassembly, the linked word (`ld`) of the samples with a fixup against an external symbol and of the far samples, every refused sample rejected by `as` or a documented refusal. It uses `as`, `ld`, `objcopy`, `nm`, `readelf` and `objdump`, and links but runs nothing, so `LXA_EXEC` is unused. The nightly run runs it in large mode, with Ubuntu's `binutils-aarch64-linux-gnu` on the x86-64 runner. Further binutils directories given in `LXA_A64_EXTRA_BIN` (other versions) are run too |
 
 The arm job's other steps either don't depend on the machine (build, unit tests, audits,
 headers, layering, the toy ELF writer) or only install tools.
