@@ -76,7 +76,10 @@ hint-space instructions (`bti`, `paciasp`, `autiasp`, …) need none.
 `TSTBR14` (`tbz`, `tbnz`), ±32 KiB; `ADR_PREL_LO21` (`adr`), ±1 MiB; `ADR_PREL_PG_HI21`
 (`adrp`), `Page(S + A) - Page(P)` in ±4 GiB; `ADD_ABS_LO12_NC`; `LDST8`/`16`/`32`/`64_ABS_LO12_NC`
 by the access size (`prfm` uses `LDST64`), the low bits of the address a multiple of the size;
-and for data, `ABS64`, `ABS32` (`[-2^31, 2^32)`), `PREL32` (the same) and `PREL64`.
+and for data, `ABS64`, `ABS32` (`[-2^31, 2^32)`), `PREL32` (signed, `[-2^31, 2^31)`, the link
+model's bound in PLAN.md) and `PREL64`. As the linker does, the value (`S + A`, `S + A - P`,
+the page delta) is computed in 64-bit arithmetic, read as a signed 64-bit number, before the
+field's range is checked.
 
 **Refused as unencodable** (each with a diagnostic), beyond what the types exclude: every
 immediate outside its field (arithmetic `[0, 4095]`, move wide `[0, 65535]`, shift amounts

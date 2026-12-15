@@ -376,7 +376,9 @@
       Kraken's 64-bit arithmetic, or `sym + k`), `RelocKind` (`CALL26`, `JUMP26`, `CONDBR19`,
       `TSTBR14`, `ADR_PREL_LO21`, `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC`,
       `LDST8`/`16`/`32`/`64_ABS_LO12_NC`, `ABS64`, `ABS32`, `PREL32`, `PREL64`) with its
-      `RelocInfo` (AAELF64's fields, ranges, scaling), and `EncodeError` with `isUnsupported`.
+      `RelocInfo` (AAELF64's fields, ranges, scaling; `PREL32` signed, PLAN.md's link-model
+      bound; values in 64-bit arithmetic, as at the linker), and `EncodeError` with
+      `isUnsupported`.
     - `Encode/BitMask.lean`: logical immediates. `decodeBitMask` is the Arm ARM's
       `DecodeBitMasks`; `encodeBitMask` computes the fields and keeps them only if they decode
       back, so `decodeBitMask_encodeBitMask` (decision D8) holds by construction; the tests

@@ -103,7 +103,11 @@ def coeff (l : Kraken.Label) (s : List (Kraken.Label × Int)) : Int :=
 /-- The AArch64 relocation kinds of milestone 15, named after the ELF relocation types they
 become (AAELF64, "Relocation codes"). `S` is the symbol's value, `A` the addend, `P` the
 address of the patched instruction or data word, `Page(x)` is `x` with its low 12 bits clear.
-The instruction kinds patch a 4-byte word; the bit fields are the instructions' own. -/
+The instruction kinds patch a 4-byte word; the bit fields are the instructions' own. As in
+AAELF64 and the static linker, the value is computed in 64-bit arithmetic (`RelocKind.value`
+reads it as a signed 64-bit number) before the field's range is checked. The ranges are
+AAELF64's, except `PREL32`'s, which is the signed `[-2^31, 2^31)` of PLAN.md's link model
+(*Code models*): a positive displacement from `2^31` up would read back negative. -/
 inductive RelocKind where
   /-- `R_AARCH64_CALL26` (`bl`): `S + A - P`, a multiple of 4 in `[-2^27, 2^27)`, as `imm26`. -/
   | call26
@@ -136,7 +140,7 @@ inductive RelocKind where
   | abs64
   /-- `R_AARCH64_ABS32`: `S + A`, 32 bits, in `[-2^31, 2^32)`. -/
   | abs32
-  /-- `R_AARCH64_PREL32`: `S + A - P`, 32 bits, in `[-2^31, 2^32)`. -/
+  /-- `R_AARCH64_PREL32`: `S + A - P`, 32 bits, signed: in `[-2^31, 2^31)`. -/
   | prel32
   /-- `R_AARCH64_PREL64`: `S + A - P`, 64 bits; no check. -/
   | prel64
@@ -176,13 +180,16 @@ def RelocKind.bytes : RelocKind → Nat
 /-- The 4 KiB page of an address. -/
 def page (x : Int) : Int := x / 4096 * 4096
 
-/-- The value of the relocation, from the target `S + A` and the place `P`. -/
+/-- The value of the relocation, from the target `S + A` and the place `P`, in 64-bit
+arithmetic: the result is read as a signed 64-bit number (so `S + A - P` wraps as the linker's
+does; `Page` commutes with the wraparound, since `2^64` is a multiple of the page size). -/
 def RelocKind.value (k : RelocKind) (target place : Int) : Int :=
-  match k with
-  | .adrPrelPgHi21 => page target - page place
-  | k => if k.pcrel then target - place else target
+  Int.bmod (match k with
+    | .adrPrelPgHi21 => page target - page place
+    | k => if k.pcrel then target - place else target) (2 ^ 64)
 
-/-- Pack a 32-bit value checked against AAELF64's `[-2^31, 2^32)`. -/
+/-- Pack a 32-bit `ABS32` value, checked against AAELF64's `[-2^31, 2^32)` (signed or
+unsigned). -/
 def packWord32 (w : List UInt8) (v : Int) : Except String (List UInt8) := do
   unless -2 ^ 31 ≤ v ∧ v < 2 ^ 32 do throw s!"{v} is out of range for a 32-bit field"
   packField w v 0 0 32 .truncate
@@ -206,7 +213,8 @@ def RelocKind.apply (k : RelocKind) (v : Int) (w : List UInt8) : Except String (
   | .ldst32AbsLo12Nc => packField w (v % 4096) 2 10 12 .truncate
   | .ldst64AbsLo12Nc => packField w (v % 4096) 3 10 12 .truncate
   | .abs64 | .prel64 => packField w v 0 0 64 .truncate
-  | .abs32 | .prel32 => packWord32 w v
+  | .abs32 => packWord32 w v
+  | .prel32 => packField w v 0 0 32 .signed
 
 instance : RelocInfo RelocKind where
   elfName := RelocKind.elfName

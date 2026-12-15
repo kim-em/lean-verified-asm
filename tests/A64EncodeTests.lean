@@ -624,8 +624,23 @@ def data (n : Nat) (k : RelocKind) (pc v : Int) (a : Int := 0) : Option Nat :=
 #guard data 4 .abs32 0 (2 ^ 32) == none
 #guard data 4 .abs32 0 (-2 ^ 31 - 1) == none
 #guard data 4 .prel32 8 0 == some (2 ^ 32 - 8)
-#guard data 4 .prel32 0 (2 ^ 32) == none
+-- `PREL32` is signed (PLAN.md's link model): `[-2^31, 2^31)`, both ends.
+#guard data 4 .prel32 0 (2 ^ 31 - 1) == some (2 ^ 31 - 1)
+#guard data 4 .prel32 0 (2 ^ 31) == none
+#guard data 4 .prel32 0 (2 ^ 32 - 1) == none
+#guard data 4 .prel32 (2 ^ 31) 0 == some (2 ^ 31)
 #guard data 4 .prel32 (2 ^ 31 + 1) 0 == none
+#guard data 4 .prel32 0 (2 ^ 32) == none
+-- 64-bit arithmetic: values that wrap around 2^64 to a representable one fit, as at the linker.
+#guard data 4 .abs32 0 (2 ^ 64 - 1) == some (2 ^ 32 - 1)
+#guard data 4 .abs32 0 (2 ^ 64 + 2 ^ 32) == none
+#guard data 4 .prel32 16 (2 ^ 64 - 16) 4 == some (2 ^ 32 - 28)
+#guard data 8 .prel64 (2 ^ 64 - 8) 8 == some 16
+#guard resolved ⟨.W64, .ADR .X0 s⟩ 0x10000 (2 ^ 64 - 16) == some 0x10f7ff80
+#guard resolved ⟨.W64, .B s⟩ (2 ^ 64 - 4) 4 == some 0x14000002
+#guard resolved ⟨.W64, .BL s⟩ 0 (2 ^ 64 - 4) == some 0x97ffffff
+#guard resolved ⟨.W64, .ADRP .X0 s⟩ (2 ^ 64 - 4096) 0 == some 0xb0000000
+#guard resolveFails ⟨.W64, .B s⟩ 0 (2 ^ 63) "out of range"
 -- Each kind's ELF type, as `readelf -r` shows it for GNU `as`'s objects.
 #guard ([RelocKind.call26, .jump26, .condbr19, .tstbr14, .adrPrelLo21, .adrPrelPgHi21,
     .addAbsLo12Nc, .ldst8AbsLo12Nc, .ldst16AbsLo12Nc, .ldst32AbsLo12Nc, .ldst64AbsLo12Nc, .abs64,
