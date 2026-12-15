@@ -221,9 +221,9 @@
   validated under Kraken's semantics in `lake test`, not proved. The flags: `implicitCc`
   (issue #59; CLI `--implicit-cc`) counts them as clobbered by every block, as GCC does on x86;
   the default is the strict reading (a flag write needs `cc`), since a block accepted strictly
-  is safe for any consumer. Either way a flag read before the block sets it is refused
-  (`flagsInput`; `InlineAsm.flagUse`, the SDM's set and read flags, validated under Kraken's
-  semantics too). Issue #58: an unknown mnemonic is reported before the operands are read, and
+  is safe for any consumer. Either way a flag read that is not set on every path to it (set
+  earlier and not made undefined since) is refused (`flagsInput`; `InlineAsm.flagUse`, the
+  SDM's read, set and preserved flags, validated under Kraken's semantics too). Issue #58: an unknown mnemonic is reported before the operands are read, and
   `pause`, `lfence`, `sfence`, `rdtsc`, `rdtscp` (feature `rdtscp`) and `cpuid`, which Kraken
   lacks, are accepted as their bytes (`InlineAsm.opaques`) with the SDM's implicit registers
   for the clobber check only. `tests/inline-asm/run.py`

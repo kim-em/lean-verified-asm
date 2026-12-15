@@ -932,8 +932,64 @@ def attempt (mn : String) (target : Shape) (aws : List Width) (lock : Bool) (os 
     aws.findSome? fun aw =>
       (rebuild aw lock os s).find? fun i => ok i && shapeOf (print i) == some target
 
+/-- Whether `m` (lowercase) is a mnemonic of the table, directly or through an alias or a size
+suffix (see `rewrites` and `parseInstr`). -/
+def knownMnemonic (m : String) : Bool :=
+  ((m, fun _ => true) :: rewrites m).any (table.contains ·.1) ||
+    (m :: (aliases m).map (·.1)).any fun st => widths.any fun s => table.contains (st ++ suffixOf s)
+
+/-- The head of a statement, read before the lexer: its prefix words and pseudo-prefixes
+(`{name}` without spaces), lowercased with their offsets, the mnemonic and its offset, and
+whether anything follows it. `none` when the statement does not start that way (an empty
+statement, a mnemonic not followed by a space or the end, a character that cannot start a
+word), for the lexer and `split` to report. -/
+structure Head where
+  prefixes : List (String × Nat)
+  mnemonic : String
+  mnemonicAt : Nat
+  operands : Bool
+  deriving Inhabited
+
+def head? (text : String) : Option Head :=
+  let cs := text.toList.toArray
+  let isSpace (c : Char) := c == ' ' || c == '\t'
+  let skip (i : Nat) : Nat := Id.run do
+    let mut j := i
+    while h : j < cs.size do
+      if isSpace cs[j] then j := j + 1 else break
+    return j
+  -- The token at `i` (no spaces), and the offset after it.
+  let token (i : Nat) : String × Nat := Id.run do
+    let mut j := i
+    while h : j < cs.size do
+      if isSpace cs[j] then break else j := j + 1
+    return (String.ofList (cs.extract i j).toList, j)
+  let rec go (fuel i : Nat) (pfx : List (String × Nat)) : Option Head :=
+    match fuel with
+    | 0 => none
+    | fuel + 1 =>
+      let i := skip i
+      let (t, j) := token i
+      let more := skip j < cs.size
+      if t.startsWith "{" && t.endsWith "}" && more then go fuel j (pfx ++ [(t.toLower, i)])
+      else match t.toList with
+        | c :: rest =>
+          if isWordStart c && rest.all isWordChar then
+            let l := t.toLower
+            if isPrefixWord l && more then go fuel j (pfx ++ [(l, i)])
+            else some { prefixes := pfx, mnemonic := l, mnemonicAt := i, operands := more }
+          else none
+        | [] => none
+  go (cs.size + 1) 0 []
+
 /-- Parse one instruction statement (see the module documentation). -/
 def parseInstr (text : String) : Except ParseError Instr := do
+  -- An unknown mnemonic is refused before anything else of the statement is read (its
+  -- operands may not even lex: `frob %`), unless a prefix is refused first.
+  if let some h := head? text then
+    if h.prefixes.all (printedPrefixes.contains ·.1) && !h.mnemonic.startsWith "movabs" &&
+        !h.mnemonic.contains '.' && !knownMnemonic h.mnemonic then
+      throw ⟨h.mnemonicAt, .unknownMnemonic h.mnemonic⟩
   let ts ← lex text
   let sp ← split ts.toList text.length
   let m := sp.mnemonic
@@ -946,11 +1002,7 @@ def parseInstr (text : String) : Except ParseError Instr := do
   let any : Instr → Bool := fun _ => true
   let names := (m, any) :: rewrites m
   let stems := m :: (aliases m).map (·.1)
-  -- An unknown mnemonic is refused before the operands are read, so that it is what is
-  -- reported (not, say, a syntax error in an operand it does not have).
-  let known := names.any (table.contains ·.1) ||
-    stems.any fun st => widths.any fun s => table.contains (st ++ suffixOf s)
-  unless known do throw ⟨sp.mnemonicAt, .unknownMnemonic m⟩
+  unless knownMnemonic m do throw ⟨sp.mnemonicAt, .unknownMnemonic m⟩
   let os ← sp.ops.mapM fun o => do
     if o.isEmpty then throw ⟨sp.mnemonicAt, .syntax "empty operand"⟩
     operand text.length o

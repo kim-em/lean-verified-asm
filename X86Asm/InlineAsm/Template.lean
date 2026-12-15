@@ -393,18 +393,18 @@ def parseTemplate (template : String) (clobbers : List String := [])
     pfx := ""; pfxOffs := #[]
     let offAt (k : Nat) : Nat := p.offs[k]?.getD (p.offs.back?.map (· + 1) |>.getD 0)
     -- An instruction Kraken lacks (`opaques`): its bytes, with no prefixes and no operands.
-    if let .ok ts := Att.lex p.text then
-      if let .ok sp := Att.split ts.toList p.text.length then
-        if let some o := Opaque.named? sp.mnemonic then
-          if let some (pf, k) := sp.prefixes.head? then
-            throw (at_ (offAt k) p.text (.unsupportedPrefix pf))
-          unless sp.ops.isEmpty do
-            throw (at_ (offAt sp.mnemonicAt) p.text (.unsupportedInstruction sp.mnemonic))
-          if let some f := o.feature then
-            unless features.contains f do
-              throw (at_ (offAt sp.mnemonicAt) p.text (.rejected (.featureDisabled f)))
-          items := items.push o.item
-          continue
+    if let some h := Att.head? p.text then
+      if let some o := Opaque.named? h.mnemonic then
+        if let some (pf, k) := h.prefixes.head? then
+          throw (at_ (offAt k) p.text (if pf.startsWith "{" then
+            .pseudoPrefix (pf.drop 1 |>.dropEnd 1).copy else .unsupportedPrefix pf))
+        if h.operands then
+          throw (at_ (offAt h.mnemonicAt) p.text (.unsupportedInstruction h.mnemonic))
+        if let some f := o.feature then
+          unless features.contains f do
+            throw (at_ (offAt h.mnemonicAt) p.text (.rejected (.featureDisabled f)))
+        items := items.push o.item
+        continue
     match Att.parseInstr p.text with
     | .error e => throw (at_ (offAt e.offset) p.text (refusalOf e.kind))
     | .ok i =>

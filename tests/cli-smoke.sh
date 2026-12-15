@@ -159,7 +159,7 @@ ia 0 '"printed":\["movl $1, %eax",".byte 0x0f, 0xa2"\]' --output eax --output eb
 ia 4 '"kind":"clobbers"' --output eax --output ecx --output edx 'cpuid'
 ia 0 '"ok":true' --implicit-cc --output eax 'addl %ecx, %eax'
 ia 4 '"kind":"clobbers"' --output eax 'addl %ecx, %eax'
-ia 4 '"kind":"clobbers"' --implicit-cc --output eax 'adcl %ecx, %eax'
+ia 4 'reads CF without setting it first' --implicit-cc --output eax 'adcl %ecx, %eax'
 ia 4 '"kind":"clobbers"' --clobbers memory 'addl %ecx, %eax'
 ia 4 '"kind":"unknownClobber"' --clobbers rflags 'nop'
 ia 4 '"kind":"clobbers"' --clobbers '' 'movl $1, %eax'

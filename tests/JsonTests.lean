@@ -568,7 +568,7 @@ def driverFailures : IO (List String) := do
       ([X86Asm.backend], ["inline-asm", "--target=x86_64", "--output", "eax", "addl %ecx, %eax"], 4,
         "without the \\\"cc\\\" clobber"),
       ([X86Asm.backend], ["inline-asm", "--target=x86_64", "--implicit-cc", "adcl %ecx, %eax"], 4,
-        "reads CF before the block sets it"),
+        "reads CF without setting it first"),
       -- An instruction Kraken lacks is printed as its bytes.
       ([X86Asm.backend], ["inline-asm", "--target=x86_64", "pause"], 0,
         "\"printed\":[\".byte 0xf3, 0x90\"]"),

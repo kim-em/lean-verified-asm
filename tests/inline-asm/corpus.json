@@ -86,7 +86,7 @@
 {"name": "setc", "template": "btl $5, %eax\n\tsetc %al", "outputs": ["al"], "clobbers": ["cc"], "expect": "accept", "clobberOk": true},
 {"name": "seth", "template": "testl %ecx, %ecx\n\tsete %ah", "outputs": ["ah"], "clobbers": ["cc"], "expect": "accept", "clobberOk": true},
 {"name": "seth-flags-input", "template": "sete %ah", "outputs": ["ah"], "expect": "accept", "clobberOk": false},
-{"name": "seth-wrong", "template": "sete %ah", "outputs": ["rbx"], "expect": "accept", "clobberOk": false},
+{"name": "seth-wrong", "template": "testl %ecx, %ecx\n\tsete %ah", "outputs": ["rbx"], "clobbers": ["cc"], "expect": "accept", "clobberOk": false},
 {"name": "cmov", "template": "cmpq %rsi, %rdi\n\tcmovneq %rcx, %rax", "outputs": ["rax"], "clobbers": ["cc"], "expect": "accept", "clobberOk": true},
 {"name": "bts-mem", "template": "btsq %rcx, (%rdi)", "clobbers": ["cc", "memory"], "expect": "accept", "clobberOk": true},
 {"name": "xadd-mem", "template": "xaddq %rax, (%rdi)", "outputs": ["rax"], "clobbers": ["cc", "memory"], "expect": "accept", "clobberOk": true},
@@ -276,5 +276,9 @@
 {"name": "strict-cc-add", "template": "addl %ecx, %eax", "outputs": ["eax"], "expect": "accept", "clobberOk": false},
 {"name": "implicit-cc-adc-input", "template": "adcl %ecx, %eax", "outputs": ["eax"], "implicitCc": true, "expect": "accept", "clobberOk": false},
 {"name": "implicit-cc-add-adc", "template": "addq %rcx, %rax\n\tadcq %rbx, %rdx", "outputs": ["rax", "rdx"], "implicitCc": true, "expect": "accept", "clobberOk": true},
-{"name": "implicit-cc-inc-adc", "template": "incq %rax\n\tadcq %rbx, %rdx", "outputs": ["rax", "rdx"], "implicitCc": true, "expect": "accept", "clobberOk": false}
+{"name": "implicit-cc-inc-adc", "template": "incq %rax\n\tadcq %rbx, %rdx", "outputs": ["rax", "rdx"], "implicitCc": true, "expect": "accept", "clobberOk": false},
+{"name": "flags-undefined-by-shift", "template": "testl %eax, %eax\n\tshll $2, %ecx\n\tseto %dl", "outputs": ["ecx", "edx"], "clobbers": ["cc"], "expect": "accept", "clobberOk": false},
+{"name": "flags-sar-width-cf", "template": "sarb $8, %al\n\tsetc %dl", "outputs": ["eax", "edx"], "clobbers": ["cc"], "expect": "accept", "clobberOk": true},
+{"name": "flags-rcl-zero-count", "template": "rclb $9, %al", "outputs": ["eax"], "clobbers": ["cc"], "expect": "accept", "clobberOk": true},
+{"name": "unknown-mnemonic-before-lexing", "template": "frob %", "expect": "unknownMnemonic", "line": 1, "column": 1, "gas": false}
 ]
