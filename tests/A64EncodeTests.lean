@@ -403,6 +403,7 @@ def at_ (b : RegOrSp .W64) (k : Int64) (ix : Option Index := none) : AddrExpr :=
   ⟨b, .imm ⟨.int64 k, ix⟩⟩
 def idx (r : RegOrZrW) (t : MemExtendType) (a : MemExtendAmount) : AddrExpr :=
   ⟨.X1, .reg ⟨r, ⟨t, a⟩⟩⟩
+def at_' (b : RegOrSp .W64) (e : ConstExpr) : AddrExpr := ⟨b, .imm ⟨e, none⟩⟩
 def imm (k : Int64) (s : ImmShift := .S0) : ExtOrImmReg := .imm ⟨.int64 k, s⟩
 def shifted {w} (r : RegOrZr w) (s : ShiftType) (a : Int64) : ShiftRegExpr w := ⟨r, a, s⟩
 
@@ -474,6 +475,23 @@ def refused : List (Instr × Expect) := [
   (⟨.W64, .B (.add (.int64 4) (.int64 4))⟩, .unsupported),
   (⟨.W64, .B (.sub (.label "a") (.label "b"))⟩, .unsupported),
   (⟨.W64, .B (.add (.label "a") (.label "a"))⟩, .unsupported),
+  -- Labels are never cancelled away, in any field: each named label must stay a relocation.
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.add (.int64 8) (.sub (.label "m") (.label "m")), .S0⟩)⟩,
+    .unsupported),
+  (⟨.W64, .MOVZ .X0 (.sub (.label "m") (.label "m")) .LSL0⟩, .unsupported),
+  (⟨.W64, .AND_i .X0 .X1 (.add (.int64 1) (.sub (.label "m") (.label "m")))⟩, .unsupported),
+  (⟨.W64, .LDR .X0 (.addr (at_' .X1 (.sub (.label "m") (.label "m"))))⟩, .unsupported),
+  (⟨.W64, .LDUR .X0 ⟨.X1, .sub (.label "m") (.label "m")⟩⟩, .unsupported),
+  (⟨.W64, .STP .X0 .X1 (at_' .SP (.sub (.label "m") (.label "m")))⟩, .unsupported),
+  (⟨.W64, .B (.sub (.add (.label "a") (.label "m")) (.label "m"))⟩, .unsupported),
+  (⟨.W64, .B (.sub (.add (.label "a") (.label "a")) (.label "a"))⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.pg_hi21 (.sub (.add (.label "a") (.label "m")) (.label "m")))⟩,
+    .unsupported),
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.lo12 (.add (.label "a") (.sub (.label "m") (.label "m"))), .S0⟩)⟩,
+    .unsupported),
+  (⟨.W64, .LDR .X0 (.addr ⟨.X1, .imm ⟨.lo12 (.sub (.label "a") (.sub (.label "m") (.label "m"))), none⟩⟩)⟩,
+    .unsupported),
+  (⟨.W64, .ADR .X0 (.sub (.int64 8) (.label "a"))⟩, .unsupported),
   (⟨.W64, .B .after_current_instruction⟩, .unsupported),
   (⟨.W64, .BL (.sub (.label "a") .before_current_instruction)⟩, .unsupported),
   (⟨.W64, .ADR .X0 (.pg_hi21 (.label "s"))⟩, .unsupported),
@@ -540,7 +558,7 @@ def refused : List (Instr × Expect) := [
 #guard_msgs in
 #eval failing refused
 
-#guard refused.length = 108
+#guard refused.length = 120
 
 -- The diagnostics name what GNU `as` would have done instead.
 #guard mentions ⟨.W64, .LDR .X0 (.addr (at_ .X1 4))⟩ "ldur/stur"

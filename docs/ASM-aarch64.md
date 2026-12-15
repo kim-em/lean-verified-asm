@@ -60,7 +60,8 @@ hint-space instructions (`bti`, `paciasp`, `autiasp`, …) need none.
 * Registers: 31 is `sp` or the zero register as the position says; Kraken's `RegOrSp` and
   `RegOrZr` types already match the positions.
 * Constants: an immediate field takes a constant expression (folded with Kraken's 64-bit
-  arithmetic), never a symbol. A branch, `adr` or `adrp` target is a literal `.int64 k`, a
+  arithmetic), never a symbol; labels are never cancelled (`8 + (l - l)` is refused, as is any
+  expression naming a label other than once, added). A branch, `adr` or `adrp` target is a literal `.int64 k`, a
   displacement relative to the instruction (as Kraken and GNU `as` read it), or `sym + k`, a
   fixup; any other constant target is absolute in Kraken and refused. `:lo12:(sym + k)` is taken
   by `add` (immediate, without `lsl #12`) and by a single load or store's unsigned offset (and

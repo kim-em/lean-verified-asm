@@ -401,7 +401,7 @@
       x86-64 checker's four characterisation theorems).
     - `tests/A64EncodeTests.lean` (built by `lake build`, rerun by `lake test`): 284 known
       words, every one what GNU `as` 2.45.1 and 2.46 both give for Kraken's printed form; 16
-      constructor-only forms (symbol addends, literal `adrp`); 108 refusals with their class;
+      constructor-only forms (symbol addends, literal `adrp`); 120 refusals with their class;
       `Fragment.resolve` at each kind's range ends; the bitmask sweep; `checkInstr`.
     - Docs: `docs/ASM-aarch64.md`, "The encoder (milestone 15, step 15.3)".
 

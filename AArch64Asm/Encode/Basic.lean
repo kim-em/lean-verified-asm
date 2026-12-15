@@ -15,8 +15,9 @@ symbol references), the AArch64 relocation kinds of milestone 15 with their `Rel
 (AAELF64: the formula, the patched field, its range and scaling), and encoding errors.
 
 A field's value comes from a Kraken `ConstExpr`. `Value.ofConstExpr` accepts exactly a
-constant (folded with Kraken's 64-bit arithmetic) or `sym + k` (`sym - k`, `k + sym`); anything
-else (label differences, the instruction's position, the relocation modifiers `ConstExpr.sym`,
+constant (folded with Kraken's 64-bit arithmetic) or `sym + k` (`sym - k`, `k + sym`), with
+every label it names occurring once and added; anything else (label differences, even ones
+that cancel, such as `8 + (l - l)`, the instruction's position, the relocation modifiers `ConstExpr.sym`,
 the operators `pg_hi21`, `lo12`, `hi12`) is `EncodeError.unsupportedExpr`. The operators are
 recognised by the encoder where an instruction field takes them (`:lo12:` in `add` and in a
 load or store's unsigned offset, `:pg_hi21:` in `adrp`), never inside an expression.
@@ -79,8 +80,9 @@ inductive Value where
   | sym (s : Kraken.Label) (addend : Int)
   deriving DecidableEq, Repr, Inhabited
 
-/-- The linear form of a constant expression: a constant and the coefficients of its labels, or
-`none` for anything that is not a sum of labels and constants. -/
+/-- The linear form of a constant expression: a constant and its label occurrences, each with
+its sign (nothing is combined or cancelled), or `none` for anything that is not a sum of labels
+and constants. -/
 def lin : ConstExpr → Option (Int × List (Kraken.Label × Int))
   | .int64 i => some (i.toInt, [])
   | .label l => some (0, [(l, 1)])
@@ -93,10 +95,6 @@ def lin : ConstExpr → Option (Int × List (Kraken.Label × Int))
     let (k', s') ← lin b
     return (k - k', s ++ s'.map fun (l, c) => (l, -c))
   | _ => none
-
-/-- The coefficient of `l` in a list of label coefficients. -/
-def coeff (l : Kraken.Label) (s : List (Kraken.Label × Int)) : Int :=
-  (s.filter (·.1 == l)).foldl (fun acc p => acc + p.2) 0
 
 /-! ## Relocation kinds -/
 
@@ -290,16 +288,18 @@ instance : ToString EncodeError where
     | .relOutOfRange w v lo hi => s!"{w}: displacement {v} outside [{lo}, {hi}]"
 
 /-- The field value of a constant expression (see the module docstring). Constants are folded
-with Kraken's 64-bit wrapping arithmetic. -/
+with Kraken's 64-bit wrapping arithmetic. Labels are never cancelled: the expression must
+mention no label at all, or exactly one, once, added. So `8 + (l - l)`, `l + l - l` and
+`k - l` are refused, not folded (Kraken would still resolve every label they name, and no
+relocation records it). -/
 def Value.ofConstExpr (e : ConstExpr) : Except EncodeError Value :=
   match lin e with
   | none => .error (.unsupportedExpr e)
   | some (k, s) =>
     let k := Int.bmod k (2 ^ 64)
-    let ls := (s.map (·.1)).eraseDups.filter (coeff · s ≠ 0)
-    match ls with
+    match s with
     | [] => .ok (.const k)
-    | [l] => if coeff l s = 1 then .ok (.sym l k) else .error (.unsupportedExpr e)
+    | [(l, 1)] => .ok (.sym l k)
     | _ => .error (.unsupportedExpr e)
 
 /-- The constant of a plain immediate field: a symbol is refused. -/
