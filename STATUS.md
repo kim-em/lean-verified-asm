@@ -1618,6 +1618,12 @@ on an AArch64 object (13.5); the AArch64 JSON codec and its schema branch (15.7)
   (5), `nopalign` (8); the checker rejects those forms.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); the
   integration gate waits on kim-em/lean-verified-c-compiler#2.
+- **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so
+  Verso is never a dependency of the libraries): what the library is for, x86-64 and AArch64
+  programs built, checked and printed, refusals, `Block.copy` and its contract, and what is
+  proved, tested and trusted, with live Lean blocks, `#guard`s and checked outputs. CI's `site`
+  job builds it on every push and pull request; `.github/workflows/pages.yml` publishes it to
+  <https://kim-em.github.io/lean-verified-asm/> from `main`, once Pages is enabled.
 
 ## Notes for consumers
 

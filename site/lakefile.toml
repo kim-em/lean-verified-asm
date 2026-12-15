@@ -1,0 +1,33 @@
+# The tour page, a Verso document published on GitHub Pages.
+#
+# A separate Lake package, so that Verso is never a dependency of the
+# libraries: the root package (VerifiedAsm, X86Asm, AArch64Asm) depends on
+# Kraken alone. Build and render from the repository root with
+#   lake -d site exe tour-site --output _out
+# (the page lands in _out/html-single/index.html; run it from the
+# repository root, so that elan picks the pinned toolchain).
+name = "lean-verified-asm-site"
+version = "0.1.0"
+defaultTargets = ["tour-site"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[require]]
+name = "verso"
+git = "https://github.com/leanprover/verso.git"
+rev = "v4.37.0-rc2"
+
+[[require]]
+name = "lean-verified-asm"
+path = ".."
+
+# The page: prose and live Lean blocks, elaborated when it builds.
+[[lean_lib]]
+name = "Tour"
+
+# Renders the page to HTML.
+[[lean_exe]]
+name = "tour-site"
+root = "Main"
