@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Check
 import AArch64Asm.Program.AArch64
+import AArch64Asm.Decode.Normalise
 import Kraken.AArch64.Print
 
 /-!
@@ -25,7 +26,7 @@ hexadecimal and negative spellings of logical immediates), and the checker
   relocation against `.text`, as `as` leaves them). Both are then resolved in full, with the
   external symbols placed where the fields can hold them, and must give the same word; the
   instances with an external fixup, linked by GNU `ld`, must give our resolved words. With the
-  decoder (step 15.4, `decoder?`), both words must decode to `normalise` of the sample.
+  decoder (step 15.4), every resolved word must decode to `normalise` of the sample.
 * **refused** samples go to `refused.s`, one per line. Either `as` rejects the line too, or `as`
   accepts it, and then the sample must match `expectedRefusal`, which says why the checker
   refuses a form `as` accepts (it assembles another instruction: `ldr` with an unscaled offset
@@ -847,18 +848,13 @@ def hexWord (bs : List UInt8) : String := s!"0x{hex8 (readLe bs)}"
 
 /-! ## The decoder check (step 15.4)
 
-`decoder?` is the decoder and `normalise` of `AArch64Asm.Decode` (step 15.4): `decode` of a
-fully resolved word, and `normalise L pc i` of the sample (its targets resolved with the labels
-at `L`, at address `pc`). Until that step lands it is `none`, and `compare` says the check did
-not run. To wire it up: import `AArch64Asm.Decode` and set
-`decoder? := some ⟨AArch64Asm.Decode.decode, AArch64Asm.Decode.normalise⟩` (adapting the
-arguments to their final signatures). -/
+Every fully resolved word (ours, `as`'s with its relocations, and `ld`'s) must decode
+(`AArch64Asm.Decode.decodeBytes`) to `AArch64Asm.Decode.normalise L pc` of the sample, its
+targets resolved with the labels at `L`, at address `pc`. -/
 
-structure Decoder where
-  decode : UInt32 → Option Instr
-  normalise : (Kraken.Label → Option Int) → Int → Instr → Option Instr
-
-def decoder? : Option Decoder := none
+/-- Whether `bs`, at `pc` with the labels at `L`, decodes to the sample's normal form. -/
+def decodesTo (L : Kraken.Label → Option Int) (pc : Int) (i : Instr) (bs : List UInt8) : Bool :=
+  AArch64Asm.Decode.decodeBytes bs == some (AArch64Asm.Decode.normalise L pc i)
 
 /-! ## Compare -/
 
@@ -927,14 +923,9 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
           resolved := true
           if o != t then
             failures := failures.push (fail s!"resolved words differ: ours {hexWord o}, as {hexWord t}")
-          if let some d := decoder? then
-            match d.normalise L' pc i.instr with
-            | none => failures := failures.push (fail "normalise failed")
-            | some n =>
-              for (who, w) in [("our", o), ("as's", t)] do
-                if d.decode (UInt32.ofNat (readLe w)) != some n then
-                  failures := failures.push (fail s!"{who} resolved word {hexWord w} does not decode to normalise")
-              decoded := decoded + 1
+          for (who, w) in [("our", o), ("as's", t)] do
+            if decodesTo L' pc i.instr w then decoded := decoded + 1
+            else failures := failures.push (fail s!"{who} resolved word {hexWord w} decodes to {repr (AArch64Asm.Decode.decodeBytes w)}, not normalise {repr (AArch64Asm.Decode.normalise L' pc i.instr)}")
         | .error _, .error _ => pure ()
         | .ok _, .error e => failures := failures.push (fail s!"as's relocations don't resolve where ours do: {e}")
         | .error e, .ok _ => failures := failures.push (fail s!"our fixups don't resolve where as's do: {e}")
@@ -948,9 +939,7 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.FS.writeFile (dir / "ours.s") (ours ++ s!"i_{all.size}:\ni_end:\n")
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
   IO.println s!"a64-encoding-oracle: {is.size} accepted instances: {exact} identical (word and relocations), {failures.size} failures; {localOnly} resolve at no placement on either side (a local :lo12: target the access size does not divide)"
-  match decoder? with
-  | some _ => IO.println s!"a64-encoding-oracle: decoder: {decoded} resolved instances decode to normalise"
-  | none => IO.println "a64-encoding-oracle: decoder check not run (AArch64Asm.Decode, step 15.4, is not wired up)"
+  IO.println s!"a64-encoding-oracle: decoder: {decoded} resolved words (ours and as's, at each placement) decode to normalise"
   return if failures.isEmpty then 0 else 1
 
 /-! ## Link
@@ -981,8 +970,10 @@ def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     | .ok o =>
       if o != ldBytes then
         failures := failures.push (fail s!"linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
+      else if !decodesTo L pc i.instr ldBytes then
+        failures := failures.push (fail s!"ld's word {hexWord ldBytes} does not decode to normalise")
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
-  IO.println s!"a64-encoding-oracle: {n} instances linked by ld: {n - failures.size} resolve to ld's words, {failures.size} failures; kinds {kinds.toList.mergeSort (· ≤ ·)}"
+  IO.println s!"a64-encoding-oracle: {n} instances linked by ld: {n - failures.size} resolve to ld's words and decode to normalise, {failures.size} failures; kinds {kinds.toList.mergeSort (· ≤ ·)}"
   return if failures.isEmpty then 0 else 1
 
 /-! ## Text -/

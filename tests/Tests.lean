@@ -16,6 +16,7 @@ import ElfTests
 import InlineAsmTests
 import A64ProgramTests
 import A64EncodeTests
+import A64DecodeTests
 
 /-!
 # Test driver (`lake test`)
@@ -341,6 +342,7 @@ def main : IO UInt32 := do
     (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray ++
     ((← JsonTests.driverFailures).map ({ name := "json: " ++ ·, msg := "" })).toArray ++
     (A64EncodeTests.failures.map ({ name := "a64 encode: " ++ ·, msg := "" })).toArray ++
+    (A64DecodeTests.failures.map ({ name := "a64 decode: " ++ ·, msg := "" })).toArray ++
     ((← A64JsonTests.failures).map ({ name := "json (aarch64): " ++ ·, msg := "" })).toArray
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"

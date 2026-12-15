@@ -12,7 +12,9 @@
    the output with `as --fatal-warnings`, and does the case's extra checks: `run` (link with
    GCC, run, compare stdout), `lines` (the DWARF line table maps every instruction after a
    `.loc` to that file's full path, line and column), `ibt` (the IBT property note), `shstk` /
-   `noshstk` (the x86 feature property declares SHSTK, or does not). It also writes the
+   `noshstk` (the x86 feature property declares SHSTK, or does not), `symorder` (`as` gives the
+   output the symbol table, in order, of a compiler's source for the same program, in
+   `tests/json/conventional/`; `check_symorder`). It also writes the
    object directly (`--emit=obj`, twice: deterministic), compares it with `as`'s object
    (`tests/elf/compare.py`), and does the same checks and run on it. `--decls-at-use` is a
    printing option, so the direct object is written without it (and compared with `as`'s
@@ -53,7 +55,7 @@ Two reduced modes, for a machine that is not x86-64 (the AArch64 CI job; PLAN.md
   its direct object (and `--decls-at-use`'s exit code); nothing that runs `as`, `objdump`,
   `readelf`, `objcopy` or `gcc`, or executes a program.
 - `--no-exec`: everything but linking and running (`run`): the `as` text path, the comparison of
-  the direct object with `as`'s, and the `lines`/`ibt`/`shstk`/`rodata` checks, with x86-64
+  the direct object with `as`'s, and the `lines`/`ibt`/`shstk`/`rodata`/`symorder` checks, with x86-64
   binutils (`as`, `objdump`, `readelf`, `objcopy`) first on PATH, e.g. Ubuntu's
   `binutils-x86-64-linux-gnu` through symbolic links with the native names.
 Either prints how many checks it left out.
@@ -285,6 +287,30 @@ def check_rodata(tmp, obj, want_hex):
     return None if got == want_hex.replace(" ", "") else f".rodata is {got}, expected {want_hex}"
 
 
+def symbol_order(obj):
+    """The symbol table of `obj` as (type, binding, visibility, name) rows, in order, without the
+    null entry and `STT_FILE` symbols (a compiler's `.file "x.c"` makes one; the printer writes
+    none)."""
+    rows = []
+    for l in run(["readelf", "-sW", obj]).stdout.splitlines():
+        f = l.split()
+        if len(f) >= 8 and f[0].endswith(":") and f[0][:-1].isdigit() and f[0] != "0:" \
+                and f[3] != "FILE":
+            rows.append((f[3], f[4], f[5], f[7]))
+    return rows
+
+
+def check_symorder(tmp, obj, ref):
+    """`as` gives `obj` the symbol table of the conventional (compiler-written) source `ref`,
+    in the same order (`symbol_order`)."""
+    ref_obj = os.path.join(tmp, os.path.basename(ref) + ".o")
+    a = run(["as", "--fatal-warnings", "-o", ref_obj, os.path.join(HERE, ref)])
+    if a.returncode != 0:
+        return f"as failed on {ref}: {a.stderr.strip()}"
+    got, want = symbol_order(obj), symbol_order(ref_obj)
+    return None if got == want else f"symbol order {got}, but {ref} gives {want}"
+
+
 def check_ibt(obj):
     notes = run(["readelf", "-n", obj]).stdout
     return None if "IBT" in notes else "no IBT property note"
@@ -417,6 +443,11 @@ def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
             err = check_rodata(tmp, o, case["rodata"])
             if err:
                 fail(f"{name}: {os.path.basename(o)}: {err}")
+        # Only `as`'s object: the direct object has the object writer's own order.
+        if "symorder" in case and o == obj:
+            err = check_symorder(tmp, o, case["symorder"])
+            if err:
+                fail(f"{name}: {err}")
         if "run" in case and MODE == "no-exec":
             skip("link and run")
         elif "run" in case:

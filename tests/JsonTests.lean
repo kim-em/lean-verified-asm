@@ -202,7 +202,7 @@ def coverage (is : List Instr) : X86Asm.Program where
         [.cfi (.adjustCfaOffset (-8)), .cfi (.relOffset 12 8), .comment "a comment: é \"q\" \\",
          .comment "", .comment "not\nchecked here\x00", .cfi .endproc, .label ".Lend"] },
     { name := .custom "my sec" { write := true, exec := true },
-      items := [Item.zero 0, Item.align 0 .explicit, Item.align 3 .assembler] },
+      items := [Item.zero 0, Item.align 0 .explicit, Item.align 3 .assembler, Item.comm "c"] },
     { name := .rodata, items := [.label "data", Item.bytes ⟨#[0, 1, 127, 128, 255]⟩,
         .kraken (.word 8 (.add (.label "f") (.int64 (-1)))),
         Item.symModified 4 .got "ext" 4, Item.symModified 8 .dtpoff "tls" 0,
