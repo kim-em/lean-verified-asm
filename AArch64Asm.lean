@@ -12,3 +12,5 @@ public import AArch64Asm.Program.AArch64
 public import AArch64Asm.Check
 public import AArch64Asm.Decode.Normalise
 public import AArch64Asm.Json.Program
+public import AArch64Asm.Layout
+public import AArch64Asm.Interface

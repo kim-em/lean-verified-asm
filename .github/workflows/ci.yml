@@ -332,6 +332,12 @@ jobs:
         # to exactly the expected code size.
         run: tests/aarch64/printed.sh
 
+      - name: "AArch64: layout and relaxation agree with as"
+        # The checked, relaxed programs of tests/A64LayoutTests.lean (every branch class at the
+        # edges of its range, relaxation rounds, alignment, same-named sections, b.al/b.nv)
+        # assemble with `as --fatal-warnings`, with every label and section where our layout
+        # puts them; `as` rejects each one a word past a range, unrelaxed.
+        run: tests/aarch64/layout.sh
       - name: "AArch64: encoding oracle"
         # The encoder against the AArch64 `as`, `ld` and `objdump` (tests/A64EncodingOracle.lean),
         # quick mode (large in the nightly run): every accepted sample's word, relocations and

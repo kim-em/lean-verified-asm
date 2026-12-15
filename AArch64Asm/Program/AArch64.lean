@@ -29,7 +29,8 @@ generic constructor fits):
   integer `adrp` target;
 * `lo12` of `l` or `l ± k` (`:lo12:l`) appears only as the immediate of `add #imm` without
   `lsl #12`, and as the unsigned offset (no writeback) of a single load or store (`ldr`, `str`
-  and their byte, halfword and signed forms, `ldrsw`), not in pairs, `ldur`/`stur` or `prfm`;
+  and their byte, halfword and signed forms, `ldrsw`) and of `prfm` (`LDST64_ABS_LO12_NC`),
+  not in pairs or `ldur`/`stur`;
 * every other constant field (arithmetic and logical immediates, `movz`/`movk`/`movn`, load
   and store offsets) is a plain integer: `as` reads Kraken's `#l` as an immediate, and other
   expressions are outside the shapes above;
@@ -156,8 +157,8 @@ def extOrImm (lo12 : Bool) : ExtOrImmReg → List (Ctx × ConstExpr)
   | .imm { imm, shift := .S0 } => [(if lo12 then .lo12Imm else .imm, imm)]
   | .imm { imm, shift := .S12 } => [(.imm, imm)]
 
-/-- The offset of an address; `single` for a single load or store, whose unsigned offset may be
-`:lo12:`. -/
+/-- The offset of an address; `single` for a single load or store or a `prfm`, whose unsigned
+offset may be `:lo12:`. -/
 def addr (single : Bool) (a : AddrExpr) : List (Ctx × ConstExpr) :=
   match a.off with
   | .imm { imm, index := none } => [(if single then .lo12Imm else .imm, imm)]
@@ -177,7 +178,9 @@ def operation {w} : Operation w → List (Ctx × ConstExpr)
   | .LDR _ s | .LDRSW _ s => addrOrLit s
   | .STR _ a | .LDRB _ a | .STRB _ a | .LDRSB _ a | .LDRH _ a | .STRH _ a | .LDRSH _ a =>
     addr true a
-  | .LDP _ _ a | .STP _ _ a | .LDPSW _ _ a | .PRFM _ a => addr false a
+  | .LDP _ _ a | .STP _ _ a | .LDPSW _ _ a => addr false a
+  -- `prfm …, [x, :lo12:sym]` is `LDST64_ABS_LO12_NC`, in GNU `as` as in the encoder.
+  | .PRFM _ a => addr true a
   | .LDUR _ a | .STUR _ a | .LDURB _ a | .STURB _ a | .LDURSB _ a | .LDURH _ a | .STURH _ a
   | .LDURSH _ a | .LDURSW _ a => unscaled a
   | .ADD_e _ _ s => extOrImm true s
@@ -236,7 +239,7 @@ def refusedParts : ConstExpr → List FormIssue
 def immIssues : ConstExpr → List FormIssue
   | .int64 _ => []
   | .label _ => [.arch "a label as an immediate (`as` reads `#l` as an immediate)"]
-  | .lo12 _ => [.arch ":lo12: outside `add #imm` and single load or store offsets"]
+  | .lo12 _ => [.arch ":lo12: outside `add #imm` and single load, store or `prfm` offsets"]
   | .pg_hi21 _ => [.arch ":pg_hi21: outside `adrp`"]
   | _ => [.operandShape]
 

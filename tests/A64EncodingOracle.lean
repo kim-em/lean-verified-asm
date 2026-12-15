@@ -1484,15 +1484,6 @@ def issueText : VerifiedAsm.FormIssue → String
   | .arch w => w
   | e => reprStr e
 
-/-- The accepted forms the printer's rules refuse, known: `prfm` with a `:lo12:` offset, which
-GNU `as` assembles to the encoder's word with `LDST64_ABS_LO12_NC` (the oracle checks it), but
-which `instrIssues` takes only in single loads and stores; only that issue is allowed. -/
-def printerOnly (i : Instr) (x : VerifiedAsm.FormIssue) : Bool :=
-  match i with
-  | ⟨_, .PRFM _ { off := .imm { imm := .lo12 _, index := none }, .. }⟩ =>
-    issueText x == ":lo12: outside `add #imm` and single load or store offsets"
-  | _ => false
-
 def issues (m : Mode) (seed : Nat) : IO UInt32 := do
   let mut byIssue : Std.HashMap String (Nat × String) := {}
   let mut clean := 0
@@ -1502,14 +1493,13 @@ def issues (m : Mode) (seed : Nat) : IO UInt32 := do
     let iss := AArch64Asm.AArch64.instrIssues i.instr
     if !i.accepted then continue
     if iss.isEmpty then clean := clean + 1; continue
-    unless iss.all (printerOnly i.instr) do
-      failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): encodes as GNU as does, but instrIssues gives {iss.map issueText}"
+    failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): encodes as GNU as does, but instrIssues gives {iss.map issueText}"
     for x in iss do
       let t := issueText x
       let (n, ex) := byIssue.getD t (0, i.text)
       byIssue := byIssue.insert t (n + 1, ex)
   let acc := (all.filter (·.accepted)).size
-  IO.println s!"a64-encoding-oracle: instrIssues: {clean} of the {acc} accepted samples print faithfully; refused by the printer's rules only:"
+  IO.println s!"a64-encoding-oracle: instrIssues: {clean} of the {acc} accepted samples print faithfully; refused by the printer's rules:"
   for (t, n, ex) in byIssue.toList.mergeSort (fun a b => a.1 ≤ b.1) do
     IO.println s!"  {n}: {t} (e.g. {ex})"
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"

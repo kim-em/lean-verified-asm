@@ -431,17 +431,17 @@
       `$d`, `$x.<any>`, `$d.<any>`), which would change the object's code/data map (a `$d`
       label makes `objdump` show the next instruction as `.word`). The core has no
       architecture hook for names, so it is separate from `Program.check`; step 15.6's
-      checker is to include it.
+      checker includes it.
     - Tests: `tests/A64ProgramTests.lean` (`#guard`s on the text of every accepted form, one or
       more per Kraken constructor, the refused forms and their issues, references, data words,
       code alignment, a whole program, and the structural checker over `aarch64`); `lake exe
       a64-printed` and `tests/aarch64/printed.sh`, the arm job's step "AArch64: printed
       programs assemble" (`as --fatal-warnings`; the `.text` size and each label's offset must
       be the core's layout's: no pool or padding added or left out); locally also run with binutils 2.46 (`LXA_A64_EXTRA_AS`).
-    - Not yet checked (step 15.6's layout rules; `docs/ASM-aarch64.md`, "Code alignment"):
-      instructions at word offsets (`as` pads an instruction after data of a size that is not
-      a multiple of 4, moving later labels), and CFI directives at word offsets (`as` rounds
-      CFI advances down to a multiple of 4).
+    - Checked since step 15.6 (`docs/ASM-aarch64.md`, "Code alignment"): instructions at
+      word offsets (`as` pads an instruction after data of a size that is not a multiple of 4,
+      moving later labels), and CFI directives at word offsets (`as` rounds CFI advances down
+      to a multiple of 4).
     - The layering check now keeps each instance to its own architecture's Kraken modules:
       `AArch64Asm` imports none of `Kraken`, `Kraken.X64…` and the x86-64 runner, `X86Asm`
       none of `Kraken.AArch64…`, `KrakenAArch64…`, the AArch64 runner and `AArch64Float…`
@@ -542,9 +542,8 @@
       other width), `:lo12:` with `lsl #12`, 32-bit logical immediates below `-2^31` (`as`
       takes the low 32 bits). `movz`/`movk`/`movn` of a negative immediate, listed as an `as`
       rewrite in 15.3, is rejected by both versions.
-    - 15.2's `instrIssues` accepts every accepted sample but `prfm` with a `:lo12:` offset,
-      which GNU `as` assembles to the encoder's word and `LDST64_ABS_LO12_NC` (allowed as
-      `printerOnly`; one of the two should change).
+    - 15.2's `instrIssues` accepts every accepted sample (`prfm` with a `:lo12:` offset since
+      15.6, whose review of #78 made `instrIssues` take it).
     - `LXA_A64_EXTRA_BIN` runs further binutils versions in the same step; a directory
       missing any of the six tools, or a tool found elsewhere on `PATH`, fails the step.
     - Codex round 1: the fixes above (branch boundaries at the fields' true widths, `tbnz`
@@ -557,7 +556,7 @@
       for every PC-relative kind (all must be exercised); every `readelf` relocation row
       parsed and counted; `2^32 + 1` (a bitmask in its low bits) at 32 bits; pair writeback
       to the first transfer register; `LC_ALL=C`; the script's own path for the reruns; both
-      gated samples required; `printerOnly` allows only the known `:lo12:` issue; `:lo12:`
+      gated samples required; `:lo12:`
       with `lsl #12` documented (and checked) as keeping the shift. Mutations caught: a
       `CALL26` field without its overflow check, a stray symbol-less relocation, a pair
       writeback check of the second register only.
@@ -578,6 +577,78 @@
     - The decoder (15.4): every resolved word, ours and `as`'s with its relocations (each
       external-symbol placement), and every word `ld` links, decodes (`decodeBytes`) to
       `normalise` of the sample: about 47k words in quick mode, 190k in large, no failure.
+  - **15.6: layout, branch relaxation, `check` and `print`** (branch `m15-layout`;
+    `docs/ASM-aarch64.md`, "The program checker and branch relaxation (milestone 15, step
+    15.6)"). x86-64 untouched:
+    against `main` (`232d0ff`), with the same golden stage, the golden corpus is
+    byte-identical and the statement dump differs only by the additions (70 `AArch64Asm`
+    theorems); merged with `9702360` after, it changes no file of `VerifiedAsm`, `X86Asm` or
+    `Main`.
+    - `AArch64Asm/Layout.lean`: offsets per section name (entries of one name concatenate),
+      alignment padding from the section offset, instructions 4 bytes; branch relaxation of
+      `b.cond`/`cbz`/`cbnz` (±1 MiB) and `tbz`/`tbnz` (±32 KiB) to local labels of their own
+      section name as `b.!cc #8; b L` (decision D5), `b.al`/`b.nv` as `b L` (D4). The fixpoint
+      starts with nothing relaxed and relaxes, each round, every unrelaxed branch that does not
+      reach; termination is structural (fuel: one round per branch plus one). Proved:
+      `step_keeps` (a relaxed branch stays relaxed), `fixFlags_fixpoint`/`relaxFlags_fixpoint`
+      (the fuel suffices, and at the fixpoint every unrelaxed branch reaches at the final layout),
+      `reaches_of_unrelaxed`, and, for the rewrite's meaning, `invert_interp` (the inverted
+      condition is the negation, but for `al`/`nv`, which always hold). The full Kraken-semantics
+      lemma for each rewrite (the branch over a branch steps to the same state) is not done.
+    - `AArch64Asm/Interface.lean`: `Target` (code model, features), `Error`, `checkErrors`
+      (structural; `checkInstr`; `nameErrors`; instructions and CFI at word offsets, the 15.2
+      review findings; branch targets: `b.cond`/`cbz`/`tbz`/`adr` only to local labels of the
+      same section name, `adr` ±1 MiB, local `b`/`bl` ±128 MiB, resolved distances multiples of
+      4; the conservative reference rule: `adrp`/`:lo12:`/data words to labels defined here,
+      not preemptible under `--pic`, 8-byte absolute words under PIE/PIC, `b`/`bl` not to data;
+      127 MiB per executable section), `CheckedProgram` (the relaxed program, with the proof
+      that `checkErrors` finds nothing and that it needs no further relaxation; `check` checks
+      the relaxed program again), `check`, `print` (`.arch_extension pauth` first under
+      `pauth`), `emit`; `CheckedProgram.condBranches_reach`, `wellFormed`, `instr_ok`,
+      `check_ok`.
+    - Review of #78: where relaxation inserts code, literal branch and `adr` displacements and
+      label-plus-addend addresses into that section name are refused (`Error.relaxation`), so no
+      named address moves; a branch to a label of this program goes to a multiple of 4 in a
+      section holding an instruction, relocated or not (`Error.misalignedTarget`); the `b` of a
+      relaxed branch is range-checked and reported at the conditional; `Candidate.reaches`
+      requires a resolved, word-aligned distance; local common symbols are counted at the end
+      of `.bss` (black-box `as`); the `as` oracle compares with `Layout.finalLayout` of the
+      program as given. `prfm …, [x, :lo12:sym]` is accepted (`LDST64_ABS_LO12_NC`, the encoder's
+      and `as`'s word), assembled in `tests/aarch64/printed.sh`.
+    - Review of #78, round 2: a `b`/`bl` with a nonzero addend to a target that may go through
+      the PLT (undefined, or preemptible under the code model) is refused, as x86-64's
+      `pltAddend`; a scaled `:lo12:` access (`LDST16`/`32`/`64`) must be at a multiple of its
+      size at the final layout, in a section guaranteed that alignment; under PIE/PIC an
+      absolute data word must be in a writable section; a symbol of a literal size in a section
+      where relaxation inserts code gets the size of the same extent after relaxation, or is
+      refused if its end is inside an item; a branch from allocated code may not go to a
+      non-allocated section; every section is under `2^64` bytes (`Error.sectionOverflow`); a
+      relaxed conditional's `b` meets the `b`/`bl` rules, reported at the conditional.
+      `tests/aarch64/layout.sh` also checks, with `objdump`, the destination of every branch
+      and `adr` `as` resolves (a relaxed pair's two from the program as given; a rewrite to
+      `#4` is caught), and every literal symbol size; it and `tests/aarch64/printed.sh` take
+      the directories of `LXA_A64_EXTRA_BIN`. Merged with `960a5d5` (the encoding oracle):
+      its `printerOnly` allowance for `prfm` with `:lo12:` is gone.
+    - Review of #78, round 3 (the conservative reference rule, which milestone 16 replaces):
+      what GNU `as` folds (differences of labels, and words relative to themselves within a
+      section name) names no weak symbol, no symbol preemptible under the code model, and no
+      label of a mergeable section; no `adrp`, `:lo12:` or data word from an allocated section
+      to a non-allocated one; `adrp` and 4-byte data word addends in `[-2^31, 2^31)`. Each was
+      reproduced with black-box `as`/`ld` (folding without a relocation, `"foobar"`/`"bar"`
+      folded to 7, `.4byte .Lx+2^32` rejected, `adrp x0, .Lx+2^32` not linked).
+      `tests/aarch64/layout.sh` states the number of branch destinations of each fixture
+      (emptying every `NAME.branches` fails 33 fixtures).
+    - Alignment in code is accepted at every `k` with either fill (the padding is exact either
+      way, black-box `as` 2.45.1 and 2.46); `as` gives every section holding an instruction an
+      alignment of at least 4 (black box), so no rule is needed for it.
+    - Tests: `tests/A64LayoutTests.lean` (every branch class at the edges of its range and one
+      word past, `adr`, `b`/`bl` and the section limit; relaxation rounds, a chain of four,
+      padding that shrinks and grows; same-named sections; `b.al`/`b.nv`; the three 15.2 review
+      cases; mapping-symbol names; the reference rule under each code model); `lake exe
+      a64-layout` and `tests/aarch64/layout.sh`, the arm job's new step "AArch64: layout and
+      relaxation agree with as": the relaxed programs assemble with `as --fatal-warnings`, every
+      section and label where our layout puts them, and `as` rejects each branch class one word
+      past its range, unrelaxed (checked with 2.45.1 and 2.46).
 
 - **Milestone 14: the AArch64 feasibility theorems and the Kraken groundwork** (PLAN.md,
   milestone 14): done. The theorems landed in #35 (branch `m14-feasibility`); the Kraken
@@ -1470,9 +1541,10 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 |---|---|---|
 | The `Arch` instance: instruction printing, operand-form checks (`FormIssue`), data-word shapes (AArch64's: `AArch64Asm.Program.AArch64`, 15.2) | `X86Asm.Program.X86` | 15 (done: 15.2) |
 | The instruction checker, CPU features (`Feature`, `--features=`) (AArch64: `AArch64Asm.Check` and `AArch64Asm.Feature` exist since 15.3; the option comes with the backend) | `X86Asm.Check`, `X86Asm.Feature` | 15 |
-| The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (the generic `VerifiedAsm.Encode.RelocInfo K`/`Fragment K` exist since 15.1, for AArch64; x86-64 keeps its own: about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`; the AArch64 encoder and `RelocKind` exist since 15.3, `AArch64Asm.Encode`, and the decoder and `normalise` since 15.4, `AArch64Asm.Decode`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 (the inverse theorem: 19) |
+| The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (the generic `VerifiedAsm.Encode.RelocInfo K`/`Fragment K` exist since 15.1, for AArch64; x86-64 keeps its own: about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`; the AArch64 encoder and `RelocKind` exist since 15.3, `AArch64Asm.Encode`, the decoder and `normalise` since 15.4, `AArch64Asm.Decode`; branch relaxation since 15.6, `AArch64Asm.Layout`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 (the inverse theorem: 19) |
 | The encoding oracle | `tests/encoding-oracle.sh` | 15 |
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | 15 (done for AArch64, 15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
+| The program checker and phase-safe API (`Target`, `check`, `CheckedProgram`, `print`; AArch64's: `AArch64Asm.Interface`, 15.6, at the library level) | `X86Asm.Interface` | 15 (done: 15.6) |
 | A CLI backend (`--target=aarch64` exits 2) | `X86Asm.Driver` | 15 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
