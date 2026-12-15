@@ -1,0 +1,50 @@
+{
+  "format": "lean-verified-asm",
+  "version": 2,
+  "target": "x86_64",
+  "symbols": [
+    {"name": "big", "binding": "local", "type": "object", "definition": {"common": {"size": 32, "align": 32}}},
+    {"name": "g", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lg_end"}}}},
+    {"name": "hx", "visibility": "hidden", "type": "object", "definition": {"common": {"size": 4, "align": 4}}},
+    {"name": "k", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lk_end"}}}},
+    {"name": "pb", "type": "object", "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},
+    {"name": "sx", "binding": "local", "type": "object", "definition": {"common": {"size": 4, "align": 4}}},
+    {"name": "x", "type": "object", "definition": {"common": {"size": 4, "align": 4}}},
+    {"name": "y", "type": "object", "definition": {"atLabel": {"size": {"bytes": 4}, "log2Align": 2}}},
+    {"name": "z", "type": "object", "definition": {"common": {"size": 4, "align": 4}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "g"},
+      {"instr": {"op": "mov", "size": 32, "dst": "eax",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": "sx"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "lea", "size": 32, "dst": "edx", "addr": {"base": "rax", "disp": 1}}},
+      {"instr": {"op": "mov", "size": 32, "dst": {"mem": {"base": "rip", "disp": ["sub", {"label": "sx"}, "after_current_instruction"]}}, "src": "edx"}},
+      {"instr": {"op": "mov", "size": 64, "dst": "rdx",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"sym": "x", "modifier": "GOTPCREL"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "add", "size": 32, "dst": "eax", "src": {"mem": {"base": "rdx"}}}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lg_end"},
+      {"label": "k"},
+      {"instr": {"op": "mov", "size": 32, "dst": "eax",
+                 "src": {"mem": {"base": "rip", "disp": ["sub", {"label": "hx"}, "after_current_instruction"]}}}},
+      {"instr": {"op": "ret", "size": 64}},
+      {"label": ".Lk_end"}
+    ]},
+    {"name": {"custom": ".data.rel.local", "flags": {"write": true}}, "items": [
+      {"align": 3},
+      {"label": "pb"},
+      {"word": {"size": 8, "value": {"label": "big"}}},
+      {"comm": "big"}
+    ]},
+    {"name": ".data", "items": [
+      {"align": 2},
+      {"label": "y"},
+      {"int": {"size": 4, "value": 3}},
+      {"comm": "z"},
+      {"comm": "hx"},
+      {"comm": "sx"},
+      {"comm": "x"}
+    ]}
+  ]
+}
