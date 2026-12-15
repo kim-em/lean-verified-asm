@@ -518,6 +518,15 @@
       the relaxed program again), `check`, `print` (`.arch_extension pauth` first under
       `pauth`), `emit`; `CheckedProgram.condBranches_reach`, `wellFormed`, `instr_ok`,
       `check_ok`.
+    - Review of #78: where relaxation inserts code, literal branch and `adr` displacements and
+      label-plus-addend addresses into that section name are refused (`Error.relaxation`), so no
+      named address moves; a branch to a label of this program goes to a multiple of 4 in a
+      section holding an instruction, relocated or not (`Error.misalignedTarget`); the `b` of a
+      relaxed branch is range-checked and reported at the conditional; `Candidate.reaches`
+      requires a resolved, word-aligned distance; local common symbols are counted at the end
+      of `.bss` (black-box `as`); the `as` oracle compares with `Layout.finalLayout` of the
+      program as given. `prfm …, [x, :lo12:sym]` is accepted (`LDST64_ABS_LO12_NC`, the encoder's
+      and `as`'s word), assembled in `tests/aarch64/printed.sh`.
     - Alignment in code is accepted at every `k` with either fill (the padding is exact either
       way, black-box `as` 2.45.1 and 2.46); `as` gives every section holding an instruction an
       alignment of at least 4 (black box), so no rule is needed for it.

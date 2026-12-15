@@ -17,7 +17,8 @@ section name, so offsets are per section *name*: an entry starts where the previ
 its name ended. An instruction is 4 bytes (8, or 4 for `b.al`/`b.nv`, once relaxed, below);
 bytes, data words and zero fill are their size; an alignment to `2 ^ k` pads from the section
 offset to its next multiple of `2 ^ k` (whatever the fill: both fills pad by the same amount);
-labels, `.loc`, CFI, comments and `.comm` (`Item.comm`) take no space. Offsets are exact only
+labels, `.loc`, CFI, comments and `.comm` (`Item.comm`) take no space where they are; a local
+common symbol is allocated at the end of `.bss`, as `as` does. Offsets are exact only
 for a program whose instructions are all at word offsets (GNU `as` pads before an instruction
 otherwise), which the checker requires (`AArch64Asm.Interface`).
 
@@ -40,7 +41,8 @@ unrelaxed candidate that does not reach its target; the rounds stop when one set
 flag is never cleared (`step_keeps`), so there are at most as many rounds as candidates plus
 one, which is the fuel of the structural recursion `fixFlags`, and the fuel always suffices:
 `relaxFlags_fixpoint` says that when it stops, every unrelaxed candidate reaches its target at
-the final layout. That holds even though alignment padding can shrink when a branch before it
+the final layout (`Candidate.reaches`: a resolved distance, a multiple of 4, in range; a
+candidate whose distance is not a multiple of 4 is relaxed, and the checker refuses it). That holds even though alignment padding can shrink when a branch before it
 grows, so that a branch relaxed in an early round might have reached in the final layout: it is
 kept relaxed, which is correct, only not minimal.
 -/
@@ -132,6 +134,14 @@ def layout (p : Program) (relaxed : ItemPos → Bool) : Layout :=
             | _ => labels
           (o.push off, off + itemSize (relaxed (si, ii)) off it, labels)
       (offsets.push o, sizes.insert n off, labels)
+  -- `as` allocates the local common symbols at the end of `.bss`, each at its alignment, in
+  -- `Program.commOrder` (black-box `as` 2.45.1 and 2.46), wherever their `.comm` is.
+  let locals := p.commOrder.filterMap fun s => match s.binding, s.definition with
+    | .«local», some (.common size align) => some (size, align)
+    | _, _ => none
+  let sizes := if locals.isEmpty then sizes else
+    sizes.insert ".bss" (locals.foldl (init := sizes.getD ".bss" 0) fun off (size, align) =>
+      off + padding (max align 1) off + size)
   { offsets, sizes, labels }
 
 /-! ## Candidates -/
@@ -182,11 +192,12 @@ def candidates (p : Program) : List Candidate :=
 def Candidate.distance (L : Layout) (c : Candidate) : Option Int :=
   L.labels[c.target]?.map fun (_, o) => (o : Int) + c.addend - L.offset c.pos
 
-/-- The candidate reaches its target at the layout. -/
+/-- The candidate reaches its target at the layout: the distance is resolved, a multiple of 4
+(so the branch can encode it) and in `[lo, hi]`. -/
 def Candidate.reaches (L : Layout) (c : Candidate) : Bool :=
   match c.distance L with
-  | some d => decide (c.lo ≤ d ∧ d ≤ c.hi)
-  | none => true
+  | some d => decide (c.lo ≤ d ∧ d ≤ c.hi ∧ d % 4 = 0)
+  | none => false
 
 /-! ## The fixpoint -/
 

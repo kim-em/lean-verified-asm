@@ -206,6 +206,7 @@ def formPairs : List (Instr × String) := [
   (I (.NOP (w := .W32)), "nop"),
   (I (.PRFM .pldl1keep (off .X0 8)), "prfm pldl1keep, [x0, #8]"),
   (I (.PRFM .pstl3strm (roff .X0 RegOrZr.X1 .UXTX .E3)), "prfm pstl3strm, [x0, x1, lsl #3]"),
+  (I (.PRFM .pldl1keep (offE .X0 (.lo12 (L "d")))), "prfm pldl1keep, [x0, :lo12:d]"),
   (I (.BTI .C), "bti c"),
   (I (.BTI .J), "bti j"),
   (I (.BTI .JC), "bti jc"),
@@ -230,7 +231,7 @@ def pauthPairs : List (Instr × String) :=
 def modArch (m : String) : FormIssue := .arch s!"the relocation modifier {m} (milestones 16 and 20)"
 def dotArch : FormIssue := .arch "the current instruction's address (Kraken prints it as `.`)"
 def labelImm : FormIssue := .arch "a label as an immediate (`as` reads `#l` as an immediate)"
-def lo12Out : FormIssue := .arch ":lo12: outside `add #imm` and single load or store offsets"
+def lo12Out : FormIssue := .arch ":lo12: outside `add #imm` and single load, store or `prfm` offsets"
 def lo12Shape : FormIssue := .arch ":lo12: of something other than a label plus addend"
 def adrpShape : FormIssue := .arch "an `adrp` target other than a label plus addend"
 def pairReg : FormIssue := .arch "a register offset in a load or store pair (no such addressing mode)"
@@ -265,7 +266,6 @@ def refused : List (Instr × List FormIssue) := [
     [lo12Out]),
   (I (.LDP (w := .W64) .X0 .X1 (offE .X2 (.lo12 (L "d")))), [lo12Out]),
   (I (.LDUR (w := .W64) .X0 { base := .X1, imm := .lo12 (L "d") }), [lo12Out]),
-  (I (.PRFM .pldl1keep (offE .X0 (.lo12 (L "d")))), [lo12Out]),
   (I (.LDR (w := .W64) .X0 (.addr (offE .X1 (.lo12 (.lo12 (L "d")))))), [lo12Shape]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.int64 8)))), [lo12Shape]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sym .got "g")))), [modArch "got"]),

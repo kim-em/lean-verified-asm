@@ -39,6 +39,8 @@ def tag : Error → String
   | .cfiOffset p o => s!"cfiOffset {p.describe} {o}"
   | .branchTarget p _ _ => s!"branchTarget {p.describe}"
   | .branchRange p _ d lo hi => s!"branchRange {p.describe} {d} {lo} {hi}"
+  | .misalignedTarget p _ _ o => s!"misalignedTarget {p.describe} {o}"
+  | .relaxation p _ => s!"relaxation {p.describe}"
   | .reference p _ => s!"reference {p.describe}"
   | .sectionSize n s => s!"sectionSize {n} {s}"
   | .internal _ => "internal"
@@ -97,6 +99,16 @@ def withComm : AArch64Asm.Program :=
   { sections := [{ name := .text, items := [ret, .comm "c", Item.label ".Lx", ret] }],
     symbols := [{ name := "c", type := .object, definition := some (.common 8 8) }] }
 #guard at? withComm ".Lx" == some 4 && ok withComm
+-- Local common symbols are allocated at the end of `.bss`, in `Program.commOrder` (review P2;
+-- black-box `as`: `.bss` 21 bytes for these).
+def localComms : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [ret, .comm "c1"] },
+      { name := .bss, items := [Item.label ".Lb", .zero 1] }, { name := .text, items := [.comm "c2"] }],
+    symbols := [{ name := "c1", binding := .«local», type := .object, definition := some (.common 3 1) },
+      { name := "c2", binding := .«local», type := .object, definition := some (.common 8 8) },
+      { name := "c3", binding := .«local», type := .object, definition := some (.common 5 16) },
+      { name := "g", type := .object, definition := some (.common 8 8) }] }
+#guard (Layout.finalLayout localComms).sizes.get? ".bss" == some 21 && ok localComms
 
 /-! ## Each branch class at the edges of its range -/
 
@@ -139,9 +151,12 @@ def condClasses : List ((ConstExpr → AArch64Asm.Item) × Nat) :=
 #guard (body (fwd tbz (2 ^ 15 - 4))).take 2 == ["\ttbnz x0, #63, #8", "\tb .Lt"]
 #guard (body (fwd tbnzW (2 ^ 15 - 4))).take 2 == ["\ttbz w1, #3, #8", "\tb .Lt"]
 #guard (body (fwd bEq (2 ^ 20 - 8))).take 1 == ["\tb.eq .Lt"]
--- An addend is kept.
-#guard (body (text [bEq (plus ".Lt" 4), .zero (2 ^ 20), Item.label ".Lt", ret, ret])).take 2 ==
-  ["\tb.ne #8", "\tb (.Lt + 4)"]
+-- An addend into a section where relaxation inserts code is refused (review P1); where it
+-- inserts none (`b.al` relaxed is 4 bytes), it is kept.
+#guard errs (text [bEq (plus ".Lt" 4), .zero (2 ^ 20), Item.label ".Lt", ret, ret]) ==
+  ["relaxation sections[0].items[0]"]
+#guard (body (text [ins (.B_cond .AL (plus ".Lt" 4)), .zero (2 ^ 20), Item.label ".Lt", ret, ret])).take 1 ==
+  ["\tb (.Lt + 4)"]
 
 -- `adr` is not relaxed: `[-2^20, 2^20 - 1]`, any byte.
 #guard errs (text [adr (L ".Lt"), .zero (2 ^ 20 - 5), Item.label ".Lt", Item.int 1 0]) == []
@@ -167,10 +182,55 @@ def condClasses : List ((ConstExpr → AArch64Asm.Item) × Nat) :=
 #guard errs { sections := [{ name := .data, items := [.zero (2 ^ 28)] }], symbols := [] } == []
 
 -- A distance that is not a multiple of 4 (to a label after data).
+-- A conditional branch whose distance is not a multiple of 4 does not reach
+-- (`Candidate.reaches`), so it is relaxed, and refused.
+#guard flags (text [bEq (L ".Lt"), Item.int 2 0, Item.label ".Lt", Item.int 2 0, ret]) == [true]
 #guard errs (text [bEq (L ".Lt"), Item.int 2 0, Item.label ".Lt", Item.int 2 0, ret]) ==
-  ["branchRange sections[0].items[0] 6 0 0"]
+  ["misalignedTarget sections[0].items[0] 10"]
 #guard errs (text [bU (plus ".Lt" 2), Item.label ".Lt", ret]) ==
-  ["branchRange sections[0].items[0] 6 0 0"]
+  ["misalignedTarget sections[0].items[0] 6"]
+-- Also to a label of another section (relocated: the linker would drop the low bits), and a
+-- branch into a code section that holds no instruction (its alignment may be below 4).
+def crossAlign : AArch64Asm.Program where
+  sections := [{ name := .text, items := [bU (plus ".Lc" 2), bl (L ".Ld")] },
+    { name := .custom ".text.cold" { exec := true }, items := [Item.label ".Lc", ret] },
+    { name := .custom ".text.data" { exec := true }, items := [Item.label ".Ld", Item.int 4 0] }]
+  symbols := []
+
+#guard errs crossAlign ==
+  ["misalignedTarget sections[0].items[0] 2", "branchTarget sections[0].items[1]"]
+
+-- A relaxed branch becomes a `b`, 4 bytes on (at the branch for `b.al`), which must reach
+-- (review P2): reported at the conditional, not as an internal error.
+#guard errs (text [bEq (L ".Lend"), .zero (2 ^ 27 - 4), Item.label ".Lend", ret]) ==
+  ["branchRange sections[0].items[0] 134217728 -134217728 134217724", "sectionSize .text 134217736"]
+#guard errs (text [bEq (L ".Lend"), .zero (2 ^ 27 - 8), Item.label ".Lend", ret]) ==
+  ["sectionSize .text 134217732"]
+#guard errs (text [ins (.B_cond .NV (L ".Lend")), .zero (2 ^ 27 - 4), Item.label ".Lend", ret]) ==
+  ["branchRange sections[0].items[0] 134217728 -134217728 134217724", "sectionSize .text 134217732"]
+
+/-! ## Addresses relaxation would move (review P1) -/
+
+/-- `b #8` skips the `b.eq` to `ret`; if the `b.eq` is relaxed, `#8` would land on the `b` it
+becomes. -/
+def literalOver (n : Nat) : AArch64Asm.Program :=
+  text [bU (.int64 8), bEq (L ".Lfar"), ret, .zero n, Item.label ".Lfar", ret]
+
+#guard errs (literalOver 16) == [] && flags (literalOver 16) == [false]
+#guard errs (literalOver (2 ^ 20)) == ["relaxation sections[0].items[0]"]
+
+/-- A label plus an addend into a section where a branch grows: in an instruction and in a data
+word; one into another section is kept. -/
+def addendOver : AArch64Asm.Program where
+  sections := [
+    { name := .text, items := [Item.label ".La", bEq (L ".Lfar"), ret, adr (plus ".La" 8),
+        ins (.ADR .X1 (plus ".Lr" 8)), .zero (2 ^ 20), Item.label ".Lfar", ret] },
+    { name := .rodata, items := [Item.label ".Lr", .zero 16,
+        .kraken (.word 8 (plus ".La" 8)), .kraken (.word 8 (L ".La"))] } ]
+  symbols := []
+
+#guard errs addendOver == ["branchTarget sections[0].items[4]", "relaxation sections[0].items[3]",
+  "relaxation sections[1].items[2]"]
 
 /-! ## Rounds: relaxing a branch moves another out of range -/
 
@@ -378,6 +438,13 @@ def adrpG : List AArch64Asm.Item :=
 #guard !(printed (text [ret])).startsWith "\t.arch_extension"
 -- The programs of `A64ProgramTests` pass.
 #guard ok sample && ok aligned && ok forms && ok pauthForms { features := [.pauth] }
+-- `prfm` with `:lo12:` (`LDST64_ABS_LO12_NC`), under the reference rule like a load.
+#guard match checkInstr [] ⟨.W64, .PRFM .pldl1keep (offE .X0 (.lo12 (L "g")))⟩ with
+  | .ok f => f.fixups.map (·.kind) == [.ldst64AbsLo12Nc]
+  | .error _ => false
+#guard errs (withRefs [ins (.PRFM .pldl1keep (offE .X0 (.lo12 (L "g"))))]) == []
+#guard errs (withRefs [ins (.PRFM .pldl1keep (offE .X0 (.lo12 (L "ext"))))]) ==
+  ["reference sections[0].items[0]"]
 
 /-! ## Programs for `tests/aarch64/layout.sh` -/
 
@@ -389,7 +456,7 @@ def printed' : List (String × AArch64Asm.Program) :=
      Item.label ".Lt", ret]),
    ("adr", text [adr (L ".Lt"), .zero (2 ^ 20 - 5), Item.label ".Lt", Item.int 1 0, .align 2 .explicit,
      Item.label ".Lb", .zero (2 ^ 20 - 4), adr (L ".Lb"), ret]),
-   ("aligned", aligned), ("sample", sample)] ++
+   ("aligned", aligned), ("sample", sample), ("localcomms", localComms)] ++
   (condClasses.zipIdx.flatMap fun ((b, r), k) =>
     [(s!"fwd{k}", fwd b (r - 8)), (s!"fwd{k}r", fwd b (r - 4)), (s!"bwd{k}", bwd b r),
      (s!"bwd{k}r", bwd b (r + 4))])

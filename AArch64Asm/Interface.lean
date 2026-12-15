@@ -38,17 +38,23 @@ relaxation (`Layout.finalLayout`):
 5. **branch targets**: a `b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz` or `adr` to a label goes to a
    local label (not a global or weak symbol: `as` keeps a relocation against those) defined in
    a section of the same name as the instruction's (`as` concatenates such entries and
-   resolves the distance); its distance is a multiple of 4 (but for `adr`), and `adr`'s is in
-   `[-2^20, 2^20 - 1]` (it is not relaxed). A `b`/`bl` to a local label of its own section name
-   is in `[-2^27, 2^27 - 4]` (the linker inserts no veneer within a section), a multiple of 4;
-6. **references**, conservative until milestone 16: an `adrp` target or a `:lo12:` operand
+   resolves the distance); `adr`'s distance is in `[-2^20, 2^20 - 1]` (it is not relaxed). A
+   branch to a label of this program (resolved or relocated) goes to a multiple of 4 in a
+   section that holds an instruction. A `b`/`bl` to a local label of its own section name is in
+   `[-2^27, 2^27 - 4]` (the linker inserts no veneer within a section), and so is the `b` a
+   relaxed conditional branch becomes (reported at the conditional);
+6. **relaxation**: where relaxation inserts code (a section name holding a relaxed branch that
+   grows), no literal branch or `adr` displacement in that section name and no label plus a
+   nonzero addend into it, since relaxation would move the address they mean
+   (`relaxationErrors`);
+7. **references**, conservative until milestone 16: an `adrp` target or a `:lo12:` operand
    names a label defined in this program (no undefined or common symbol: no GOT yet) that is
    not preemptible under the code model (`Symbol.preemptible`: under `--pic`, a global or weak
    symbol of default visibility); so does an absolute or PC-relative data word, and under
    `--pie` and `--pic` an absolute data word has 8 bytes (a 4-byte one cannot be relocated at
    load time); a `b`/`bl` does not go to a data symbol (`object`, `tlsObject`) or to a label of
    a non-executable section;
-7. **section size**: every executable section is at most 127 MiB, so that every branch within it
+8. **section size**: every executable section is at most 127 MiB, so that every branch within it
    reaches (PLAN.md, *Code models*).
 
 A conditional branch to a local label of its own section name is relaxed when it does not reach
@@ -84,9 +90,15 @@ inductive Error where
   | cfiOffset (pos : Pos) (offset : Nat)
   /-- A branch or `adr` target the rules refuse (`instr` is the instruction, `what` why). -/
   | branchTarget (pos : Pos) (instr what : String)
-  /-- A resolved branch or `adr` whose distance is out of its range `[lo, hi]` after relaxation,
-  or (`lo = hi = 0`) not a multiple of 4. -/
+  /-- A resolved branch or `adr` whose distance is out of its range `[lo, hi]` after relaxation
+  (for a relaxed conditional branch, the `b` it becomes). -/
   | branchRange (pos : Pos) (instr : String) (distance lo hi : Int)
+  /-- A branch to `target`, a label of this program plus an addend, at `offset` in its section:
+  not a multiple of 4 (the encoding, or the linker, drops the low bits). -/
+  | misalignedTarget (pos : Pos) (instr target : String) (offset : Int)
+  /-- An address relaxation would move: a literal branch displacement, or a label plus a nonzero
+  addend, in or into a section name where a branch is relaxed. -/
+  | relaxation (pos : Pos) (what : String)
   /-- A reference the milestone-15 reference rule refuses. -/
   | reference (pos : Pos) (what : String)
   /-- An executable section larger than 127 MiB. -/
@@ -104,10 +116,12 @@ instance : ToString Error where
     | .cfiOffset p o => s!"{p.describe}: a CFI directive at section offset {o}, not a \
         multiple of 4 (GNU as would move it to the word before)"
     | .branchTarget p i w => s!"{p.describe}: {i}: {w}"
-    | .branchRange p i d 0 0 => s!"{p.describe}: {i}: the distance {d} to the target is not a \
-        multiple of 4"
     | .branchRange p i d lo hi => s!"{p.describe}: {i}: the target is {d} bytes away, outside \
         [{lo}, {hi}]"
+    | .misalignedTarget p i t o => s!"{p.describe}: {i}: the target {t} is at offset {o} of its \
+        section, not a multiple of 4"
+    | .relaxation p w => s!"{p.describe}: {w}, where branch relaxation inserts code (so the \
+        address would move; use a label)"
     | .reference p w => s!"{p.describe}: {w}"
     | .sectionSize n s => s!"section {n}: {s} bytes of code, more than 127 MiB (133169152 bytes)"
     | .internal w => s!"internal error: {w}"
@@ -151,18 +165,22 @@ structure Names where
   code : Std.HashMap String Bool
   ex : Std.HashSet Kraken.Label
   syms : Std.HashMap Kraken.Label Symbol
+  /-- Whether each section name holds an instruction (then `as` aligns it to at least 4). -/
+  hasInstr : Std.HashMap String Bool
 
 def names (p : Program) : Names where
   secs := Layout.labelSections p
   code := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.isCode
   ex := Layout.exported p
   syms := p.symbols.foldl (init := {}) fun m s => if m.contains s.name then m else m.insert s.name s
+  hasInstr := p.sections.foldl (init := {}) fun m s =>
+    if s.items.any (· matches .kraken (.instr _)) then m.insert s.name.name true else m
 
-/-- The target of a resolved branch or `adr`, and its range: `(t, lo, hi, aligned)`. -/
+/-- The target of a branch or `adr`, and what applies to it. -/
 inductive TargetClass where
-  /-- `b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz` (relaxed when out of range) and `adr`: to a local
-  label of the same section name only. -/
-  | localOnly (t : ConstExpr) (lo hi : Int) (aligned : Bool) (relaxed : Bool)
+  /-- `b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz` (`relaxable`) and `adr`: to a local label of the same
+  section name only, reaching `[lo, hi]`; `branch` for the branches (a word-aligned target). -/
+  | localOnly (t : ConstExpr) (lo hi : Int) (branch relaxable : Bool)
   /-- `b`, `bl`: to anything, range-checked when resolved. -/
   | any (t : ConstExpr)
 
@@ -172,25 +190,44 @@ def targetClass (i : Instr) : Option TargetClass :=
   | ⟨_, .B t⟩ | ⟨_, .BL t⟩ => some (.any t)
   | i => (Layout.condBranch? i).map fun (t, lo, hi) => .localOnly t lo hi true true
 
+/-- The target expression of a branch or `adr`. -/
+def TargetClass.target : TargetClass → ConstExpr
+  | .localOnly t .. | .any t => t
+
 /-- The distance from the item at `pos` to `l + a`, if `l` has a layout offset. -/
 def distance (L : Layout.Layout) (pos : ItemPos) (l : Kraken.Label) (a : Int) : Option Int :=
   L.labels[l]?.map fun (_, o) => (o : Int) + a - L.offset pos
 
-/-- The range and alignment errors of a resolved branch. -/
-def rangeErrors (pos : Pos) (txt : String) (d lo hi : Int) (aligned checkRange : Bool) :
-    List Error :=
-  (if aligned && d % 4 != 0 then [.branchRange pos txt d 0 0] else []) ++
-  (if checkRange && !(decide (lo ≤ d ∧ d ≤ hi)) then [.branchRange pos txt d lo hi] else [])
+/-- The range error of a resolved branch. -/
+def rangeErrors (pos : Pos) (txt : String) (d lo hi : Int) : List Error :=
+  if decide (lo ≤ d ∧ d ≤ hi) then [] else [.branchRange pos txt d lo hi]
 
-/-- The branch-target rules (see the module documentation). -/
-def branchErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
+/-- A branch to `l + a`, `l` a label of this program, at a word: `l`'s section holds an
+instruction (so `as` aligns it to 4) and `l + a` is a multiple of 4 in it. Whether the branch is
+resolved by `as` or relocated, its encoding (or the linker) drops the low two bits. -/
+def alignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (txt : String) (l : Kraken.Label)
+    (a : Int) : List Error :=
+  match L.labels[l]? with
+  | none => []
+  | some (ls, o) =>
+    if !(N.hasInstr.getD ls false) then
+      [.branchTarget pos txt s!"the target {repr l} is in section {ls}, which holds no \
+        instruction (its alignment may be below 4)"]
+    else if ((o : Int) + a) % 4 != 0 then
+      [.misalignedTarget pos txt (toString (repr l) ++ AArch64.addendText a) ((o : Int) + a)]
+    else []
+
+/-- The branch-target rules (see the module documentation); `R` says which candidates are
+relaxed. -/
+def branchErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos → Bool) :
+    List Error :=
   (placed p L).flatMap fun (s, (si, ii), it, _) => match it with
   | .kraken (.instr i) =>
     let pos := Pos.item si ii
     let txt := Kraken.AArch64.Print.instr i
     let sec := s.name.name
     match targetClass i with
-    | some (.localOnly t lo hi aligned relaxable) =>
+    | some (.localOnly t lo hi branch relaxable) =>
       match AArch64.labelAddend t with
       | none => []
       | some (l, a) =>
@@ -203,9 +240,17 @@ def branchErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
         else if N.secs[l]? != some sec then
           [.branchTarget pos txt s!"the target {repr l} is in section {N.secs[l]?.getD ""}, \
             not {sec}"]
-        else match distance L (si, ii) l a with
-          -- A relaxed branch's range is the relaxation's (`Layout.relaxFlags_fixpoint`).
-          | some d => rangeErrors pos txt d lo hi aligned (!relaxable)
+        else
+          (if branch then alignErrors N L pos txt l a else []) ++
+          match distance L (si, ii) l a with
+          | some d =>
+            if !relaxable then rangeErrors pos txt d lo hi
+            -- An unrelaxed branch reaches (`Layout.relaxFlags_fixpoint`); a relaxed one becomes
+            -- a `b`, 4 bytes after it (at it for `b.al`/`b.nv`), which must reach.
+            else if R (si, ii) then
+              let bAt : Int := if (Layout.relaxInstr i).length = 1 then 0 else 4
+              rangeErrors pos s!"{txt} (relaxed to `b`)" (d - bAt) (-2 ^ 27) (2 ^ 27 - 4)
+            else []
           | none => []
     | some (.any t) =>
       match AArch64.labelAddend t with
@@ -222,13 +267,60 @@ def branchErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
         else if dataSec then
           [.reference pos s!"{txt}: a branch to {repr l}, in the non-executable section \
             {N.secs[l]?.getD ""}"]
-        else if N.secs[l]? == some sec && !N.ex.contains l then
-          match distance L (si, ii) l a with
-          | some d => rangeErrors pos txt d (-2 ^ 27) (2 ^ 27 - 4) true true
-          | none => []
-        else []
+        else
+          alignErrors N L pos txt l a ++
+          if N.secs[l]? == some sec && !N.ex.contains l then
+            match distance L (si, ii) l a with
+            | some d => rangeErrors pos txt d (-2 ^ 27) (2 ^ 27 - 4)
+            | none => []
+          else []
     | none => []
   | _ => []
+
+/-- The section names where relaxation inserts code: those holding a relaxed candidate that
+grows (`b.al`/`b.nv` relaxed stay 4 bytes). -/
+def growingSections (p : Program) (R : ItemPos → Bool) : Std.HashSet String :=
+  p.sections.zipIdx.foldl (init := {}) fun m (s, si) =>
+    if s.items.zipIdx.any fun
+      | (.kraken (.instr i), ii) => R (si, ii) && (Layout.relaxInstr i).length > 1
+      | _ => false
+    then m.insert s.name.name else m
+
+/-- **Addresses relaxation would move**: where relaxation inserts
+code, a literal branch or `adr` displacement in that section name, and a label plus a nonzero
+addend into it (in a branch, `adr`, `adrp`, `:lo12:` or a data word), would no longer mean
+the address it meant in the program as given. They are refused, so relaxation never moves an
+address the program names: every label moves with its code. -/
+def relaxationErrors (p : Program) (N : Names) (R : ItemPos → Bool) : List Error :=
+  let G := growingSections p R
+  if G.isEmpty then [] else
+  let moved (l : Kraken.Label) (a : Int) : Bool :=
+    a != 0 && match N.secs[l]? with | some ls => G.contains ls | none => false
+  p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
+    let pos := Pos.item si ii
+    match it with
+    | .kraken (.instr i) =>
+      let txt := Kraken.AArch64.Print.instr i
+      let lit := match targetClass i with
+        | some c => match c.target with
+          | .int64 _ => if G.contains s.name.name then
+              [Error.relaxation pos s!"{txt}: a literal displacement in section {s.name.name}"]
+              else []
+          | _ => []
+        | none => []
+      lit ++ (AArch64.instrConsts i).filterMap fun (_, e) =>
+        let inner := match e with | .pg_hi21 x | .lo12 x => x | e => e
+        match AArch64.labelAddend inner with
+        | some (l, a) => if moved l a then
+            some (.relaxation pos s!"{txt}: the address {repr l}{AArch64.addendText a}") else none
+        | none => none
+    | .kraken (.word n e) =>
+      match AArch64.wordShape n e with
+      | some (.abs l a) | some (.pcRel l a) =>
+        if moved l a then [.relaxation pos s!"a data word to {repr l}{AArch64.addendText a}"]
+        else []
+      | _ => []
+    | _ => []
 
 /-- The names an instruction refers to by `adrp` or `:lo12:`. -/
 def pageRefs (i : Instr) : List Kraken.Label :=
@@ -289,10 +381,12 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let instr := instrErrors t.features p
   let nm := (AArch64.nameErrors p).map .program
   let lay := layoutErrors p L
-  let br := branchErrors p N L
+  let R := Layout.relaxedAt F
+  let br := branchErrors p N L R
+  let rel := relaxationErrors p N R
   let refs := referenceErrors t.codeModel p N
   let size := sizeErrors p L
-  (structural ++ instr ++ nm ++ lay ++ br ++ refs ++ size).toArray
+  (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ refs ++ size).toArray
 
 /-- Every error `check` reports (see the module documentation), at the layout after relaxation. -/
 def checkErrors (t : Target) (p : Program) : Array Error :=
@@ -363,14 +457,16 @@ theorem parts : c.program.check = [] ∧
     AArch64.nameErrors c.program = [] ∧
     Interface.layoutErrors c.program (Layout.finalLayout c.program) = [] ∧
     Interface.branchErrors c.program (Interface.names c.program)
-      (Layout.finalLayout c.program) = [] ∧
+      (Layout.finalLayout c.program) (Layout.relaxedAt (Layout.relaxFlags c.program)) = [] ∧
+    Interface.relaxationErrors c.program (Interface.names c.program)
+      (Layout.relaxedAt (Layout.relaxFlags c.program)) = [] ∧
     Interface.referenceErrors c.target.codeModel c.program (Interface.names c.program) = [] ∧
     Interface.sizeErrors c.program (Layout.finalLayout c.program) = [] := by
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
-  obtain ⟨⟨⟨⟨⟨⟨hs, hi⟩, hn⟩, hl⟩, hb⟩, hr⟩, hz⟩ := h
-  exact ⟨hs, hi, hn, hl, hb, hr, hz⟩
+  obtain ⟨⟨⟨⟨⟨⟨⟨hs, hi⟩, hn⟩, hl⟩, hb⟩, hx⟩, hr⟩, hz⟩ := h
+  exact ⟨hs, hi, hn, hl, hb, hx, hr, hz⟩
 
 /-- A checked program passes the structural checker. -/
 theorem wellFormed : c.program.check = [] := c.parts.1

@@ -9,8 +9,9 @@ import A64LayoutTests
 
 Writes, into `DIR`, each program of `A64LayoutTests.printed'` after `check` (so relaxed) as GNU
 `as` source `NAME.s`, with `NAME.labels`, a line `SECTION LABEL OFFSET` per label at the layout
-`check` used (`Layout.finalLayout`), and `NAME.sizes`, a line `SECTION SIZE` per section name;
-the names are listed in `DIR/programs`. Each program of `A64LayoutTests.rejected` is written
+`check` relaxed the program as given with (`Layout.finalLayout p`, so that `as` checks the
+predicted layout, not only the relaxed program's), and `NAME.sizes`, a line `SECTION SIZE` per
+section name; the names are listed in `DIR/programs`. Each program of `A64LayoutTests.rejected` is written
 unchecked (unrelaxed) as `NAME.reject.s`, listed in `DIR/rejected`. `tests/aarch64/layout.sh`
 assembles them all.
 -/
@@ -28,7 +29,8 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"a64-layout: {name} does not pass check: {es.toList.map toString}"; return 1
     | .ok c =>
       IO.FS.writeFile (d / s!"{name}.s") (print c)
-      let L := Layout.finalLayout c.program
+      -- The layout `check` chose the rewrites with (review P2), not the relaxed program's own.
+      let L := Layout.finalLayout p
       let labels := L.labels.toList.map fun (l, (s, o)) => s!"{s} {l} {o}\n"
       IO.FS.writeFile (d / s!"{name}.labels") (String.join labels)
       IO.FS.writeFile (d / s!"{name}.sizes")
