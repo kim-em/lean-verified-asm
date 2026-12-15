@@ -256,6 +256,11 @@ def dropModifiers : ConstExpr → ConstExpr
   | .hi12 e => .hi12 (dropModifiers e)
   | e => e
 
+/-- Whether `constIssues` judges the place of the constant `e` (its shape without modifiers
+against its context): not when `e` holds `:hi12:` or the current instruction's address, which
+are reported alone. -/
+def placeJudged (e : ConstExpr) : Bool := (refusedParts (dropModifiers e)).isEmpty
+
 /-- Why one operand constant would not print faithfully: the parts refused everywhere
 (`refusedParts`), and then why its shape does not fit its place. A relocation modifier does
 not hide the second: the shape is that of the constant without its modifiers
@@ -264,8 +269,8 @@ they leave no shape to judge. -/
 def constIssues : Ctx × ConstExpr → List FormIssue
   | (c, e) =>
     let refused := refusedParts e
+    if !placeJudged e then refused else refused ++
     let e := dropModifiers e
-    if !(refusedParts e).isEmpty then refused else refused ++
     match c, e with
     | .branch, .int64 _ => []
     | .branch, e => if isLabelAddend e then [] else [.unanchoredBranch]

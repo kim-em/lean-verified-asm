@@ -130,12 +130,13 @@ def describeKind : ErrorKind → String
       literal displacement (Kraken reads any other integer expression as an absolute address)"
   | .form .operandShape => "an operand expression outside the shapes the printer renders \
       faithfully (a plain integer here)"
-  | .form .wordShape => "a data word outside the supported shapes (an integer expression \
-      or a - b, of any width; sym + k or sym + k - ., of 4 or 8 bytes; no relocation operators)"
+  | .form .wordShape => "a data word outside the supported shapes (1, 2, 4 or 8 bytes: an \
+      integer expression or a - b, of any of those widths; sym + k or sym + k - ., of 4 or 8 \
+      bytes; no relocation operators)"
   | k => k.describe
 
-instance : ToString Error where
-  toString
+/-- The text of an error, before escaping (`ToString Error`). -/
+def Error.rawText : Error → String
     | .program e => s!"{e.pos.describe}: {describeKind e.kind}"
     | .instr p e => s!"{p.describe}: {e}"
     | .instrOffset p o => s!"{p.describe}: an instruction at section offset {o}, not a \
@@ -154,6 +155,11 @@ instance : ToString Error where
     | .sectionOverflow n s => s!"section {n}: {s} bytes, more than ELF64 can represent \
         (2^64 - 1)"
     | .internal w => s!"internal error: {w}"
+
+/-- An error's text, with each control character escaped (`Encode.escapeControl`): the names
+and instructions it quotes may hold any character, and every diagnostic stays on one line. -/
+instance : ToString Error where
+  toString e := Encode.escapeControl e.rawText
 
 namespace Interface
 
@@ -183,14 +189,17 @@ instruction checker's error `e`. The encoder stops at its first error, so only e
 reason the form check states are covered: refusing a literal load or `.tlsdesccall` as a whole
 (`unsupported`, beside the `specialIssues` that refuse the instruction), an operand constant
 the encoder takes in no field (`unsupportedExpr`, beside a `constIssues` of the instruction's
-one constant, which reports the constant's place as well as its relocation modifier), and the
+one constant, but only where that issue judges the constant's place as well as its parts
+refused everywhere, `AArch64.placeJudged`; `:hi12:` and the current instruction's address are
+reported alone, so the encoder's error, which may be about the place, is kept), and the
 missing addressing mode of a pair with a register offset or an indexed `prfm`
 (`invalidOperands`, the encoder's first check of either, beside the `specialIssues`). -/
 def covered (i : Instr) : InstrCheckError → Bool
   | .unsupported (.unsupported _) | .unencodable (.invalidOperands _) =>
     !(AArch64.specialIssues i).isEmpty
   | .unsupported (.unsupportedExpr _) =>
-    (AArch64.instrConsts i).any fun c => !(AArch64.constIssues c).isEmpty
+    (AArch64.instrConsts i).any fun c =>
+      !(AArch64.constIssues c).isEmpty && AArch64.placeJudged c.2
   | _ => false
 
 /-- The instruction checker's errors beside the structural checker's (`structural`): an error

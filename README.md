@@ -20,7 +20,9 @@ The library then:
   library): structurally, per instruction (it encodes, and its CPU features are enabled), on
   ranges, and on references (each is of a kind that links correctly under the code model). It
   refuses the forms GNU `as` is known to rewrite silently into something else, and on AArch64
-  it relaxes the conditional branches `as` would reject as out of range. A refused program gets
+  it relaxes the conditional branches to a local label in the same section name that `as`
+  would reject as out of range (a conditional branch to another section name, and an out-of-range
+  literal displacement, are refused instead). A refused program gets
   a diagnostic naming the item. What only the final link decides, such as where an undefined
   symbol is defined, is left to the caller;
 - **prints** GNU assembler source for a checked program, or on x86-64 writes the ELF object

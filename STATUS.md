@@ -710,8 +710,10 @@
       inductive type at build time) and operand form, the text round trip, and the fixtures
       `tests/json/aarch64/{valid,invalid}` with their exact decoder messages
       (`tests/json/aarch64/cases.json`). `tests/json/run.py` (also `--no-native`) validates those
-      fixtures and `json-gen`'s `a64-all-instrs` against the schema (since 15.8 it also runs the
-      CLI on each, for the exit code and diagnostics of its case).
+      fixtures and `json-gen`'s `a64-all-instrs` against the schema. Since 15.8 it also runs the
+      CLI on each fixture, for the exit code and diagnostics of its case; `a64-all-instrs`, the
+      generated program of every constructor, is only validated against the schema (it has no
+      CLI case).
   - **15.8: the CLI backend** (branch `m15-cli`; `docs/ASM-aarch64.md`, "The AArch64 backend of the CLI").
     `AArch64Asm/Driver.lean`: `AArch64Asm.backend` (`name := "aarch64"`, the feature `pauth`,
     no options of its own: `--bti` and `--pac-ret` are milestone 21's, D11) decodes the program,

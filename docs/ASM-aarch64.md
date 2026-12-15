@@ -127,9 +127,9 @@ with each symbol's declarations at its first use under `--decls-at-use`.
   target: an x86-64 program with `--target=aarch64`, or an AArch64 one with `--target=x86_64`),
   4 for one `check` rejects (every error, then the count), 0 with the source written. An error
   starts with its position: a JSON path (`sections[0].items[3]`) for an item, or the section's
-  name for a section's size. Labels in the encoder's messages are written with control
-  characters escaped, but the reference rule's messages quote the instruction as Kraken prints
-  it, so a label holding a newline makes that error span two lines.
+  name for a section's size. Each error is one line: the names and instructions an error quotes
+  are written with their control characters escaped (a newline as `\x0a`, or `\n` inside a
+  quoted name).
 
 ## The phase-safe API on AArch64
 
@@ -324,16 +324,16 @@ warning. The checker refuses each, naming the form to write instead.
 | The same for `prfm` (`prfm pldl1keep, [x1, #3]`) | `prfum` | nothing: `prfum` is not in Kraken's AST, so this prefetch form is not supported |
 | `add`, `sub`, `adds`, `subs` (and `cmp`, `cmn`) of a negative immediate | the opposite operation, shifted if need be (`add x0, x1, #-4096` is `sub x0, x1, #1, lsl #12`) | the opposite operation |
 | An arithmetic immediate above 4095 without `lsl #12` | the immediate shifted, `lsl #12`, when it is a multiple of 4096 | the shifted form |
-| An extended register of the wrong width (`add x0, x1, x2, uxth`, `add x0, x1, w2, uxtx`) | the other width (`w2`, `x2`) | the width the extend takes |
-| `:lo12:` with `lsl #12` (`add x0, x1, :lo12:ext, lsl #12`) | keeps the shift and puts `ADD_ABS_LO12_NC`'s low 12 bits in the shifted field (with `ext` at `0xab4`, it links as `add x0, x1, #0xab4, lsl #12`) | `:lo12:` without the shift |
+| An extended register of the wrong width (`add x0, x1, x2, uxth`, `add x0, x1, w2, uxtx`) | the other width (`w2`, `x2`) | for an X register with a 32-bit or narrower extend, its W register (the extend reads the same low bits); for a W register with `uxtx`/`sxtx`, the operands the program means (`as` would read all 64 bits of `x2`) |
 | A 32-bit logical immediate below `-2^31` | its low 32 bits (as Kraken's semantics does) | the value in `[-2^31, 2^32)` |
-| An integer expression as a branch target (`b (4 + 4)`) | a branch relative to the instruction, which Kraken reads as absolute | a literal displacement or a label |
+| An integer expression as a branch target (`b (4 + 4)`) | a branch relative to the instruction, which Kraken reads as absolute | a label at the intended target (a literal displacement means another address than the expression does in Kraken) |
 
 `movz`/`movk`/`movn` of a negative immediate is refused too; GNU `as` 2.45.1 and 2.46 reject it.
 
 ### Forms outside milestone 15
 
-Valid JSON and Lean values, refused by the checker until the milestone that supports them:
+Valid JSON and Lean values, refused by the checker, most until the milestone that supports
+them:
 
 * **Literal loads**, `ldr Rt, label` and `ldr Rt, =value` (decision D6). `as` builds a hidden
   literal pool for `=value`, after the section or at `.ltorg`, which changes the layout and the
@@ -344,6 +344,11 @@ Valid JSON and Lean values, refused by the checker until the milestone that supp
 * **`blr` marked by `.tlsdesccall`** (`BLR_tlsdesc`, TLS descriptors, milestone 20).
 * **The current instruction's address** (`before_current_instruction`,
   `after_current_instruction`): Kraken prints both as `.`.
+* **`:lo12:` with `lsl #12`** (`add x0, x1, :lo12:ext, lsl #12`). This is not a silent rewrite:
+  `as` keeps the shift and puts `ADD_ABS_LO12_NC`'s low 12 bits in the shifted field (with
+  `ext` at `0xab4`, it links as `add x0, x1, #0xab4, lsl #12`), and Kraken shifts them by 12
+  too. The form is simply not supported (no milestone plans it), and no other form computes the
+  same value in one instruction.
 
 ### Forms the printer cannot render faithfully
 
@@ -363,7 +368,10 @@ the form has no encoding, and the encoder refuses it (`unencodable: no encoding 
 
 The encoder stops at its first error, so its message is left out only where the form issues
 give the same reason: an instruction refused as a whole (a literal load, `.tlsdesccall`), an
-operand constant no field takes, and the missing addressing mode of a pair or of `prfm`. Any
+operand constant no field takes, where the form issues judged the constant's place, and the
+missing addressing mode of a pair or of `prfm`. `:hi12:` and the current instruction's address
+are reported without judging the place, so the encoder's error is kept beside them (`:lo12:`
+of `.` with `lsl #12` gets the current address and `unsupported: :lo12:. in this field`). Any
 other encoder error at the same instruction is kept (`ldp x0, x0, [x1, x2]` gets the register
 offset and `unencodable: ldp: loading the same register twice is unpredictable`). Whether the
 values fit their fields is the encoder's (next).
@@ -990,7 +998,11 @@ mirror `X86Asm/Feasibility/` and import Kraken only, not `VerifiedAsm`:
 
 They are statements about the sequences, not building blocks yet. The frame theorems assume the
 12-bit `sub`/`add` immediate (`N < 2^12`) and the constant-pool theorems leave the `adrp` range
-and the `:lo12:` scaling out; the proofs need none of them, and the checker enforces them.
+and the `:lo12:` scaling out; the proofs need none of them. The checker enforces the immediate
+and the `:lo12:` scaling (the access size's alignment of the target), but not the `adrp` range:
+for a symbolic target it bounds only the addend, and the page displacement is the linker's to
+check, so a pool placed more than ±4 GiB from the code passes `check` and fails to link (see
+"References and code models").
 `dispatch_correct` takes two range hypotheses, on unbounded (non-wrapping) offsets: that `.LJT`
 is within the ±1 MiB of `adr`, which the proof does not use, and that the selected entry's
 offset fits in a signed 32-bit word, which it does use, since `ldrsw` sign-extends the stored

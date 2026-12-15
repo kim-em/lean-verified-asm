@@ -641,8 +641,9 @@ def errText (p : AArch64Asm.Program) (t : Target := {}) : List String :=
 def badWord : AArch64Asm.Program :=
   { sections := [{ name := .data, items := [.kraken (.word 2 (L "x"))] }], symbols := [{ name := "x" }] }
 #guard errText badWord ==
-  ["sections[0].items[0]: a data word outside the supported shapes (an integer expression \
-    or a - b, of any width; sym + k or sym + k - ., of 4 or 8 bytes; no relocation operators)"]
+  ["sections[0].items[0]: a data word outside the supported shapes (1, 2, 4 or 8 bytes: an \
+    integer expression or a - b, of any of those widths; sym + k or sym + k - ., of 4 or 8 \
+    bytes; no relocation operators)"]
 -- An architecture rule prints as its message too (after the core's own error for the label).
 #guard errText (text [Item.label "$d", ret]) == ["sections[0].items[0]: labelNotSymbol \"$d\"",
   "sections[0].items[0]: the name \"$d\" is reserved for AAELF64 mapping symbols ($x, $d, \
@@ -660,6 +661,18 @@ def badWord : AArch64Asm.Program :=
     ).take 2 ==
   ["sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)",
    "sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets"]
+-- A modifier whose place is otherwise fine: the modifier alone, and no encoder line.
+#guard (errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S0⟩))])
+    ).take 1 ==
+  ["sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"]
+#guard !(errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S0⟩))])
+    ).any (·.startsWith "sections[0].items[0]: unsupported")
+-- The current instruction's address is reported alone, without judging its place, so the
+-- encoder's error (here the `lsl #12`) is kept.
+#guard errText (text [ins (.ADD_e (w := .W64) .X0 .X1
+    (.imm ⟨.lo12 .before_current_instruction, .S12⟩))]) ==
+  ["sections[0].items[0]: the current instruction's address, not supported (Kraken prints it as `.`)",
+   "sections[0].items[0]: unsupported: :lo12:. in this field"]
 #guard errText (text [ins (.PRFM .pldl1keep (pre .X0 8))]) ==
   ["sections[0].items[0]: a pre- or post-indexed `prfm` (no such addressing mode)"]
 #guard errText (text [ins (.LDP (w := .W64) .X0 .X1 (roff .X2 RegOrZr.X3 .UXTX .E3))]) ==
@@ -667,6 +680,14 @@ def badWord : AArch64Asm.Program :=
 #guard errText (text [ins (.LDP (w := .W64) .X0 .X0 (roff .X2 RegOrZr.X3 .UXTX .E3))]) ==
   ["sections[0].items[0]: a register offset in a load or store pair (no such addressing mode)",
    "sections[0].items[0]: unencodable: ldp: loading the same register twice is unpredictable"]
+-- Every error is one line: the names and instructions an error quotes have their control
+-- characters escaped (a mapping-symbol name, the reference rule's instruction).
+#guard (errText (text [Item.label "$d.bad\nname", ret])).getLast? == some
+  "sections[0].items[0]: the name \"$d.bad\\x0aname\" is reserved for AAELF64 mapping symbols \
+    ($x, $d, $x.…, $d.…)"
+#guard (errText (text [ins (.ADRP .X0 (.label "a\nb"))])).all (!·.contains '\n')
+#guard (errText (text [ins (.ADRP .X0 (.label "a\nb"))])).getLast?.map (·.startsWith
+  "sections[0].items[0]: adrp x0, a\\x0ab: ") == some true
 -- The encoder's messages escape control characters, so each stays on one line.
 #guard (match checkInstr [] ⟨.W64, .MOVZ x0 (.label "a\nb") .LSL0⟩ with
   | .error e => toString e == "unsupported: a\\x0ab in this field"
