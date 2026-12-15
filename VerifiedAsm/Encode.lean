@@ -22,6 +22,9 @@ kind `K` of the architecture. What the core needs to know of a kind is a `RelocI
 * `value`: what the relocation computes from the target `S + A` and the place `P` (by default
   `S + A - P` or `S + A`, after `pcrel`; AArch64's page-relative kinds compute
   `Page(S + A) - Page(P)`);
+* `viaGot`: whether the relocation is against the symbol's GOT slot rather than the symbol
+  (AArch64's `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`, whose `S` is the slot's address
+  `G(GDAT(S))`); `false` by default;
 * `apply`: patch the field's bytes with that value, checking the range, scaling and alignment
   the kind requires (as a static linker checks them), or say why it can't.
 
@@ -34,6 +37,13 @@ kind such as AArch64's `ADR_PREL_PG_HI21` (`Page(S + A) - Page(P)` changes with 
 address modulo the page size, unless its alignment fixes that), whose relocation must be kept.
 Tests use it to compare resolved bytes with resolved instructions. `Fragment.relocs` gives the
 ELF relocations the object writer (`VerifiedAsm.Elf.writeObject`) records, in offset order.
+
+`Fragment.resolveWith S pc f` is the same with a symbol map per kind, `S k l` the address a fixup
+of kind `k` against `l` uses. `withGot L G` is the map of a link with a GOT: the symbols at `L`,
+and their GOT slots at `G` for the `viaGot` kinds. `Fragment.resolve L` is
+`resolveWith (fun _ => L)`, by `rfl` (`Fragment.resolve_eq_resolveWith`), and so is
+`Fixup.value` (`Fixup.value_eq_valueWith`): a fragment with no `viaGot` fixup resolves the same
+under `withGot L G` as under `L`.
 
 Milestone 15 (step 15.1) adds these for AArch64; the x86-64 encoder keeps its own fragments
 (`X86Asm.Encode.Fragment`, over `X86Asm.Encode.RelocKind`), with its GOT, PLT and TLS kinds.
@@ -57,6 +67,9 @@ class RelocInfo (K : Type) where
   /-- The value the relocation computes from the target `S + A` and the place `P`, the address
   of the patched field. -/
   value (k : K) (target place : Int) : Int := if pcrel k then target - place else target
+  /-- Whether the relocation is against the symbol's GOT slot: its `S` is the address of the
+  slot, `G(GDAT(S))`, not of the symbol. -/
+  viaGot : K → Bool := fun _ => false
   /-- Patch the field's `bytes k` bytes (the instruction word or data around the field) with
   the value, or say why the value doesn't fit: out of range, not a multiple of the field's
   scale, misaligned. -/
@@ -125,11 +138,25 @@ def packField (word : List UInt8) (v : Int) (shift lo width : Nat)
 section
 variable [RelocInfo K]
 
-/-- The value a fixup puts in its field, for a fragment at `pc`, with symbols at `L`. -/
-def Fixup.value (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K) : Except String Int :=
-  match L f.symbol with
+/-- The value a fixup puts in its field, for a fragment at `pc`, with the address a fixup of
+kind `k` against `l` uses at `S k l` (the symbol's, or for a `viaGot` kind its GOT slot's). -/
+def Fixup.valueWith (S : K → Kraken.Label → Option Int) (pc : Int) (f : Fixup K) :
+    Except String Int :=
+  match S f.kind f.symbol with
   | some s => .ok (RelocInfo.value f.kind (s + f.addend) (pc + f.offset))
   | none => .error s!"undefined symbol {f.symbol}"
+
+/-- The value a fixup puts in its field, for a fragment at `pc`, with symbols at `L`. -/
+def Fixup.value (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K) : Except String Int :=
+  f.valueWith (fun _ => L) pc
+
+theorem Fixup.value_eq_valueWith (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K) :
+    f.value L pc = f.valueWith (fun _ => L) pc := rfl
+
+/-- The symbol map of a link with a GOT: a fixup of a `viaGot` kind against `l` uses the
+address of `l`'s GOT slot, `G l`; any other, the address of `l`, `L l`. -/
+def withGot (L G : Kraken.Label → Option Int) : K → Kraken.Label → Option Int :=
+  fun k => if RelocInfo.viaGot k then G else L
 
 /-- How a fixup is named in messages. -/
 def Fixup.describe (x : Fixup K) : String :=
@@ -145,20 +172,30 @@ def Fixup.checkIn (size : Nat) (x : Fixup K) : Except String Unit := do
 def Fragment.check (f : Fragment K) : Except String Unit :=
   f.fixups.forM (·.checkIn f.bytes.length)
 
-/-- Apply every fixup of `f`, placed at `pc`, with symbols at `L`: each field must lie inside
-the fragment (`Fragment.check`), and its value fit it (`RelocInfo.apply`). -/
-def Fragment.resolve (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) :
+/-- Apply every fixup of `f`, placed at `pc`, a fixup of kind `k` against `l` with the address
+`S k l`: each field must lie inside the fragment (`Fragment.check`), and its value fit it
+(`RelocInfo.apply`). -/
+def Fragment.resolveWith (S : K → Kraken.Label → Option Int) (pc : Int) (f : Fragment K) :
     Except String (List UInt8) := do
   f.check
   f.fixups.foldlM (init := f.bytes) fun bs x => do
     let n := RelocInfo.bytes x.kind
     let at_ := x.describe
-    let new ← match RelocInfo.apply x.kind (← x.value L pc) ((bs.drop x.offset).take n) with
+    let new ← match RelocInfo.apply x.kind (← x.valueWith S pc) ((bs.drop x.offset).take n) with
       | .ok b => pure b
       | .error e => throw s!"{at_}: {e}"
     unless new.length = n do
       throw s!"{at_}: the patched field has {new.length} bytes, not {n}"
     return bs.take x.offset ++ new ++ bs.drop (x.offset + n)
+
+/-- Apply every fixup of `f`, placed at `pc`, with symbols at `L`: each field must lie inside
+the fragment (`Fragment.check`), and its value fit it (`RelocInfo.apply`). -/
+def Fragment.resolve (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) :
+    Except String (List UInt8) :=
+  f.resolveWith (fun _ => L) pc
+
+theorem Fragment.resolve_eq_resolveWith (L : Kraken.Label → Option Int) (pc : Int)
+    (f : Fragment K) : f.resolve L pc = f.resolveWith (fun _ => L) pc := rfl
 
 /-- A fixup as the ELF relocation the object writer records, for a fragment at offset `base`
 of its section. -/

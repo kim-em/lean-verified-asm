@@ -207,6 +207,7 @@ def known : List (Instr × Expect) := [
   (⸨instr| adr x0, main ⸩, .fix 0x10000000 .adrPrelLo21 "main" 0),
   (⸨instr| adrp x0, main ⸩, .fix 0x90000000 .adrPrelPgHi21 "main" 0),
   (⸨instr| adrp x0, :pg_hi21:main ⸩, .fix 0x90000000 .adrPrelPgHi21 "main" 0),
+  (⸨instr| adrp x3, :got:main ⸩, .fix 0x90000003 .adrGotPage "main" 0),
   (⸨instr| b main ⸩, .fix 0x14000000 .jump26 "main" 0),
   (⸨instr| b #16 ⸩, .word 0x14000004),
   (⸨instr| b #-134217728 ⸩, .word 0x16000000),
@@ -270,6 +271,7 @@ def known : List (Instr × Expect) := [
   (⸨instr| ldr x0, [x1, w2, sxtw #3] ⸩, .word 0xf862d820),
   (⸨instr| ldr x0, [x1, w2, uxtw #0] ⸩, .word 0xf8624820),
   (⸨instr| ldr x0, [x1, :lo12:sym] ⸩, .fix 0xf9400020 .ldst64AbsLo12Nc "sym" 0),
+  (⸨instr| ldr x1, [x0, :got_lo12:sym] ⸩, .fix 0xf9400001 .ld64GotLo12Nc "sym" 0),
   (⸨instr| ldr w0, [x1, :lo12:sym] ⸩, .fix 0xb9400020 .ldst32AbsLo12Nc "sym" 0),
   (⸨instr| ldr x0, [x1, #32760] ⸩, .word 0xf97ffc20),
   (⸨instr| ldr w0, [x1, #16380] ⸩, .word 0xb97ffc20),
@@ -355,7 +357,7 @@ def known : List (Instr × Expect) := [
 #guard_msgs in
 #eval failing known
 
-#guard known.length = 284
+#guard known.length = 286
 
 /-! ## Accepted beyond GNU `as`'s spellings
 
@@ -497,9 +499,25 @@ def refused : List (Instr × Expect) := [
   (⟨.W64, .ADR .X0 (.pg_hi21 (.label "s"))⟩, .unsupported),
   (⟨.W64, .ADRP .X0 (.lo12 (.label "s"))⟩, .unsupported),
   (⟨.W64, .ADRP .X0 (.pg_hi21 (.int64 4096))⟩, .unsupported),
-  -- The relocation modifiers and `hi12` (milestones 16 and 20).
-  (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .got "foo"))⟩, .unsupported),
-  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩)⟩, .unsupported),
+  -- The GOT modifier outside `adrp Xd, :got:s` and a 64-bit `ldr Xt, [Xn, :got_lo12:s]`
+  -- (unsigned offset), and with an addend.
+  (⟨.W64, .STR .X0 ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩⟩, .unsupported),
+  (⟨.W32, .LDR .W0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩)⟩, .unsupported),
+  (⟨.W64, .LDRSW .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩)⟩, .unsupported),
+  (⟨.W32, .LDRB .W0 ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩⟩, .unsupported),
+  (⟨.W64, .PRFM .pldl1keep ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩⟩, .unsupported),
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), some .Pre⟩⟩)⟩, .unsupported),
+  (⟨.W64, .LDP .X0 .X1 ⟨.X2, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩⟩, .unsupported),
+  (⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .got "foo"), .S0⟩)⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.lo12 (.sym .got "foo"))⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.sym .got "foo")⟩, .unsupported),
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.pg_hi21 (.sym .got "foo"), none⟩⟩)⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.pg_hi21 (.add (.sym .got "foo") (.int64 8)))⟩, .unsupported),
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.add (.sym .got "foo") (.int64 8)), none⟩⟩)⟩,
+    .unsupported),
+  -- The TLS modifiers and `hi12` (milestone 20).
+  (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "tv"))⟩, .unsupported),
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "tv"), none⟩⟩)⟩, .unsupported),
   (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.hi12 (.sym .tprel "tv"), .S12⟩)⟩, .unsupported),
   (⟨.W64, .BLR_tlsdesc "tv" .X1⟩, .unsupported),
   -- Literal loads (decision D6).
@@ -558,7 +576,7 @@ def refused : List (Instr × Expect) := [
 #guard_msgs in
 #eval failing refused
 
-#guard refused.length = 120
+#guard refused.length = 133
 
 -- The diagnostics name what GNU `as` would have done instead.
 #guard mentions ⟨.W64, .LDR .X0 (.addr (at_ .X1 4))⟩ "ldur/stur"
@@ -626,6 +644,44 @@ def s : ConstExpr := .label "s"
 #guard resolved ⟨.W64, .PRFM .pstl3strm ⟨.X1, .imm ⟨.lo12 s, none⟩⟩⟩ 0 0x1ff8 == some 0xf987fc35
 #guard resolveFails ⟨.W64, .PRFM .pstl3strm ⟨.X1, .imm ⟨.lo12 s, none⟩⟩⟩ 0 0x1ffc "not a multiple of 8"
 
+/-- The word `i` resolves to at `pc`, with `s` at `a` and its GOT slot at `g`. -/
+def resolvedGot (i : Instr) (pc a g : Int) : Option Nat :=
+  match encode i with
+  | .ok f => (f.resolveWith (withGot (at' "s" a) (at' "s" g)) pc).toOption.map readLe
+  | .error _ => none
+
+/-- Whether `i` encodes and resolving it with `s`'s GOT slot at `g` fails, with a message
+mentioning `what`. -/
+def resolveGotFails (i : Instr) (pc a g : Int) (what : String) : Bool :=
+  match encode i with
+  | .ok f =>
+    match f.resolveWith (withGot (at' "s" a) (at' "s" g)) pc with
+    | .error e => (e.splitOn what).length > 1
+    | .ok _ => false
+  | .error _ => false
+
+def gotPage : Instr := ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .got "s"))⟩
+def gotLo12 : Instr := ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "s"), none⟩⟩)⟩
+
+-- The GOT kinds measure to the slot, not the symbol (here 0x7000, far from the slot).
+#guard resolvedGot gotPage 0x1004 0x7000 0x3010 == some 0xd0000000
+#guard resolvedGot gotLo12 0 0x7000 0x12345ff8 == some 0xf947fc01
+#guard resolvedGot gotLo12 0x9000 0x7000 0x3010 == some 0xf9400801
+-- `ADR_GOT_PAGE`: the ends of `±2^32` (in pages, `[-2^20, 2^20)`), and one page past each.
+#guard resolvedGot gotPage 0 0 (2 ^ 32 - 1) == some 0xf07fffe0
+#guard resolvedGot gotPage (2 ^ 32) 0 0 == some 0x90800000
+#guard resolveGotFails gotPage 0 0 (2 ^ 32) "R_AARCH64_ADR_GOT_PAGE against s at offset 0: 4294967296 is out of range"
+#guard resolveGotFails gotPage (2 ^ 32 + 4096) 0 0 "out of range"
+-- `LD64_GOT_LO12_NC`: the slot 8-aligned.
+#guard resolveGotFails gotLo12 0 0 0x12345674 "R_AARCH64_LD64_GOT_LO12_NC against s at offset 0: 1652 is not a multiple of 8"
+-- With no slot for `s`, neither resolves; under `resolve` (one map) the slot is `s` itself.
+#guard (match encode gotPage with
+  | .ok f => (f.resolveWith (withGot (at' "s" 0) (fun _ => none)) 0).toOption.isNone
+  | .error _ => false)
+#guard resolved gotPage 0 0x7000 == resolvedGot gotPage 0 0 0x7000
+-- A fragment without a GOT kind resolves the same under `withGot L G` as under `L`.
+#guard resolvedGot ⟨.W64, .ADRP .X0 s⟩ 0 0x12345678 0 == resolved ⟨.W64, .ADRP .X0 s⟩ 0 0x12345678
+
 /-- A data word of `n` bytes holding `s + a` of kind `k`. -/
 def dataWord (n : Nat) (k : RelocKind) (a : Int := 0) : Fragment RelocKind :=
   { bytes := List.replicate n 0, fixups := [{ offset := 0, kind := k, symbol := "s", addend := a }] }
@@ -662,8 +718,13 @@ def data (n : Nat) (k : RelocKind) (pc v : Int) (a : Int := 0) : Option Nat :=
 -- Each kind's ELF type, as `readelf -r` shows it for GNU `as`'s objects.
 #guard ([RelocKind.call26, .jump26, .condbr19, .tstbr14, .adrPrelLo21, .adrPrelPgHi21,
     .addAbsLo12Nc, .ldst8AbsLo12Nc, .ldst16AbsLo12Nc, .ldst32AbsLo12Nc, .ldst64AbsLo12Nc, .abs64,
-    .abs32, .prel32, .prel64].map RelocKind.elfType) ==
-  [283, 282, 280, 279, 274, 275, 277, 278, 284, 285, 286, 257, 258, 261, 260]
+    .abs32, .prel32, .prel64, .adrGotPage, .ld64GotLo12Nc].map RelocKind.elfType) ==
+  [283, 282, 280, 279, 274, 275, 277, 278, 284, 285, 286, 257, 258, 261, 260, 311, 312]
+-- Only the GOT kinds are against the slot.
+#guard ([RelocKind.call26, .jump26, .condbr19, .tstbr14, .adrPrelLo21, .adrPrelPgHi21,
+    .addAbsLo12Nc, .ldst8AbsLo12Nc, .ldst16AbsLo12Nc, .ldst32AbsLo12Nc, .ldst64AbsLo12Nc, .abs64,
+    .abs32, .prel32, .prel64, .adrGotPage, .ld64GotLo12Nc].filter RelocKind.viaGot) ==
+  [.adrGotPage, .ld64GotLo12Nc]
 -- The ELF relocations of a fragment, as the object writer records them.
 #guard (match encode ⟨.W64, .BL (sym "s" 4)⟩ with
   | .ok f => (f.relocs 16).toOption.map (·.map fun r => (r.offset, r.type, r.addend))

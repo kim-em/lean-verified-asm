@@ -12,7 +12,7 @@ public import VerifiedAsm.Encode
 # AArch64 encoder basics
 
 The hardware numbers of Kraken's registers, the values of instruction fields (constants or
-symbol references), the AArch64 relocation kinds of milestone 15 with their `RelocInfo`
+symbol references), the AArch64 relocation kinds of milestones 15 and 16 with their `RelocInfo`
 (AAELF64: the formula, the patched field, its range and scaling), and encoding errors.
 
 A field's value comes from a Kraken `ConstExpr`. `Value.ofConstExpr` accepts exactly a
@@ -21,7 +21,12 @@ every label it names occurring once and added; anything else (label differences,
 that cancel, such as `8 + (l - l)`, the instruction's position, the relocation modifiers `ConstExpr.sym`,
 the operators `pg_hi21`, `lo12`, `hi12`) is `EncodeError.unsupportedExpr`. The operators are
 recognised by the encoder where an instruction field takes them (`:lo12:` in `add` and in a
-load or store's unsigned offset, `:pg_hi21:` in `adrp`), never inside an expression.
+load or store's unsigned offset, `:pg_hi21:` in `adrp`), never inside an expression. So are the
+two GOT forms (milestone 16), each of a bare symbol: `:got:s` (`pg_hi21 (sym got s)`) as an
+`adrp` target, and `:got_lo12:s` (`lo12 (sym got s)`) as the unsigned offset of a 64-bit `ldr`.
+Their relocation's addend is 0, as AAELF64's `GDAT(S + A)` needs for a slot of `S` itself (and
+Kraken's printer writes only these two forms as `:got:`/`:got_lo12:`). Every other use of a
+modifier is `unsupportedExpr`.
 -/
 
 @[expose] public section
@@ -99,9 +104,11 @@ def lin : ConstExpr → Option (Int × List (Kraken.Label × Int))
 
 /-! ## Relocation kinds -/
 
-/-- The AArch64 relocation kinds of milestone 15, named after the ELF relocation types they
-become (AAELF64, "Relocation codes"). `S` is the symbol's value, `A` the addend, `P` the
-address of the patched instruction or data word, `Page(x)` is `x` with its low 12 bits clear.
+/-- The AArch64 relocation kinds of milestones 15 and 16, named after the ELF relocation types
+they become (AAELF64, "Relocation codes"). `S` is the symbol's value, `A` the addend, `P` the
+address of the patched instruction or data word, `Page(x)` is `x` with its low 12 bits clear,
+and `G(GDAT(S + A))` the address of the GOT slot holding `S + A` (the GOT kinds' `S`, through
+`RelocInfo.viaGot`; their addend is always 0).
 The instruction kinds patch a 4-byte word; the bit fields are the instructions' own. As in
 AAELF64 and the static linker, the value is computed in 64-bit arithmetic (`RelocKind.value`
 reads it as a signed 64-bit number) before the field's range is checked. The ranges are
@@ -143,6 +150,13 @@ inductive RelocKind where
   | prel32
   /-- `R_AARCH64_PREL64`: `S + A - P`, 64 bits; no check. -/
   | prel64
+  /-- `R_AARCH64_ADR_GOT_PAGE` (`adrp Xd, :got:s`): `Page(G(GDAT(S + A))) - Page(P)` in
+  `[-2^32, 2^32)`, its bits 32 to 12 as `immhi:immlo`, as `ADR_PREL_PG_HI21`'s. -/
+  | adrGotPage
+  /-- `R_AARCH64_LD64_GOT_LO12_NC` (`ldr Xt, [Xn, :got_lo12:s]`): bits 11 to 3 of
+  `G(GDAT(S + A))`, as `imm12`; the slot must be 8-aligned (bits 2 to 0 zero), as
+  `LDST64_ABS_LO12_NC`'s. -/
+  | ld64GotLo12Nc
   deriving DecidableEq, Repr, Inhabited
 
 /-- The ELF relocation type name, as `readelf -r` prints it. -/
@@ -157,6 +171,7 @@ def RelocKind.elfName : RelocKind → String
   | .ldst64AbsLo12Nc => "R_AARCH64_LDST64_ABS_LO12_NC"
   | .abs64 => "R_AARCH64_ABS64" | .abs32 => "R_AARCH64_ABS32"
   | .prel32 => "R_AARCH64_PREL32" | .prel64 => "R_AARCH64_PREL64"
+  | .adrGotPage => "R_AARCH64_ADR_GOT_PAGE" | .ld64GotLo12Nc => "R_AARCH64_LD64_GOT_LO12_NC"
 
 /-- The ELF relocation type (AAELF64). -/
 def RelocKind.elfType : RelocKind → Nat
@@ -164,11 +179,17 @@ def RelocKind.elfType : RelocKind → Nat
   | .adrPrelLo21 => 274 | .adrPrelPgHi21 => 275 | .addAbsLo12Nc => 277
   | .ldst8AbsLo12Nc => 278 | .ldst16AbsLo12Nc => 284 | .ldst32AbsLo12Nc => 285
   | .ldst64AbsLo12Nc => 286 | .abs64 => 257 | .abs32 => 258 | .prel32 => 261 | .prel64 => 260
+  | .adrGotPage => 311 | .ld64GotLo12Nc => 312
 
 /-- Whether the relocation subtracts the address of the patched field. -/
 def RelocKind.pcrel : RelocKind → Bool
   | .call26 | .jump26 | .condbr19 | .tstbr14 | .adrPrelLo21 | .adrPrelPgHi21 | .prel32
-  | .prel64 => true
+  | .prel64 | .adrGotPage => true
+  | _ => false
+
+/-- Whether the relocation is against the symbol's GOT slot (`G(GDAT(S))`). -/
+def RelocKind.viaGot : RelocKind → Bool
+  | .adrGotPage | .ld64GotLo12Nc => true
   | _ => false
 
 /-- The width of the patched field, in bytes. -/
@@ -184,7 +205,7 @@ arithmetic: the result is read as a signed 64-bit number (so `S + A - P` wraps a
 does; `Page` commutes with the wraparound, since `2^64` is a multiple of the page size). -/
 def RelocKind.value (k : RelocKind) (target place : Int) : Int :=
   Int.bmod (match k with
-    | .adrPrelPgHi21 => page target - page place
+    | .adrPrelPgHi21 | .adrGotPage => page target - page place
     | k => if k.pcrel then target - place else target) (2 ^ 64)
 
 /-- Pack a 32-bit `ABS32` value, checked against AAELF64's `[-2^31, 2^32)` (signed or
@@ -204,13 +225,13 @@ def RelocKind.apply (k : RelocKind) (v : Int) (w : List UInt8) : Except String (
   | .adrPrelLo21 => do
     let w ← packField w v 0 29 2 .truncate
     packField w (v - v % 4) 2 5 19 .signed
-  | .adrPrelPgHi21 => do
+  | .adrPrelPgHi21 | .adrGotPage => do
     let w ← packField w v 12 29 2 .truncate
     packField w (v - v % 2 ^ 14) 14 5 19 .signed
   | .addAbsLo12Nc | .ldst8AbsLo12Nc => packField w (v % 4096) 0 10 12 .truncate
   | .ldst16AbsLo12Nc => packField w (v % 4096) 1 10 12 .truncate
   | .ldst32AbsLo12Nc => packField w (v % 4096) 2 10 12 .truncate
-  | .ldst64AbsLo12Nc => packField w (v % 4096) 3 10 12 .truncate
+  | .ldst64AbsLo12Nc | .ld64GotLo12Nc => packField w (v % 4096) 3 10 12 .truncate
   | .abs64 | .prel64 => packField w v 0 0 64 .truncate
   | .abs32 => packWord32 w v
   | .prel32 => packField w v 0 0 32 .signed
@@ -221,6 +242,7 @@ instance : RelocInfo RelocKind where
   pcrel := RelocKind.pcrel
   bytes := RelocKind.bytes
   value := RelocKind.value
+  viaGot := RelocKind.viaGot
   apply := RelocKind.apply
 
 /-- The `:lo12:` kind of a load or store of `2 ^ size` bytes. -/

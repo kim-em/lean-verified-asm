@@ -12,8 +12,11 @@ conditional branches relaxed, and get GNU `as` source for it. The output assembl
 `as --fatal-warnings`. The end-to-end fixtures (`tests/aarch64/e2e/`) also link with C built by
 GCC, non-PIC and PIE, and run with the results C expects (see "Testing on AArch64"). Linking is
 not guaranteed for every checked program: the linker can still refuse a reference whose
-distance only the final layout fixes (see "References and code models"). What AArch64 does not have yet: a GOT, a PLT-aware reference rule and copy
-relocations (milestone 16), frames, CFI and calls as building blocks (17), floating point (18),
+distance only the final layout fixes (see "References and code models"). Milestone 16 has begun:
+the GOT forms `adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]` are encoded, decoded, printed
+and checked against `as` and `ld` (step 16.3), but the program checker still refuses them until
+the code-model rules (step 16.4). What AArch64 does not have yet: the code-model reference rule
+with the GOT, PLT-aware rules and copy relocations (milestone 16), frames, CFI and calls as building blocks (17), floating point (18),
 the other building blocks and the encoder's inverse theorem (19), atomics and TLS (20),
 BTI, PAC-ret and the stack protector (21), and the direct object writer and the peephole pass
 (22); see "What is not there yet".
@@ -207,10 +210,10 @@ is a plain integer unless the operand says otherwise (see "Symbolic operands").
 | One source | `clz`, `cls`, `rbit`, `rev`, `rev16` `Rd, Rn`; `rev32 Xd, Xn` | |
 | Conditional select | `csel`, `csinc`, `csinv`, `csneg` `Rd, Rn, Rm, cond` | every condition, `al` and `nv` included |
 | Conditional compare | `ccmp`, `ccmn` `Rn, Rm, #nzcv, cond`; `ccmp`, `ccmn` `Rn, #imm, #nzcv, cond` | `imm` in `[0, 31]`, `nzcv` in `[0, 15]` |
-| PC-relative address | `adr Xd, target`; `adrp Xd, target` | `adr` within ±1 MiB; `adrp` to a page within ±4 GiB (see "Symbolic operands") |
+| PC-relative address | `adr Xd, target`; `adrp Xd, target`; `adrp Xd, :got:s` | `adr` within ±1 MiB; `adrp` to a page within ±4 GiB, of the target or of `s`'s GOT slot (see "Symbolic operands") |
 | Branches | `b`, `bl target`; `b.cond target`; `cbz`, `cbnz` `Rt, target`; `tbz`, `tbnz` `Rt, #bit, target` | `b`/`bl` within ±128 MiB, `b.cond`/`cbz`/`cbnz` ±1 MiB, `tbz`/`tbnz` ±32 KiB, the target a multiple of 4; `bit` below `W`. A conditional branch to a local label that does not reach is relaxed (see "Branch relaxation") |
 | Branch to register | `br Xn`, `blr Xn`, `ret [Xn]` | `ret` prints alone for `x30` |
-| Single load and store, unsigned offset | `ldr`, `str` (W or X), `ldrb`, `strb`, `ldrh`, `strh`, `ldrsb`, `ldrsh` (to W or X), `ldrsw` `Rt, [Xn\|sp, #off]` | `off` a multiple of `S` in `[0, 4095 × S]`, or `:lo12:` |
+| Single load and store, unsigned offset | `ldr`, `str` (W or X), `ldrb`, `strb`, `ldrh`, `strh`, `ldrsb`, `ldrsh` (to W or X), `ldrsw` `Rt, [Xn\|sp, #off]` | `off` a multiple of `S` in `[0, 4095 × S]`, or `:lo12:`; for a 64-bit `ldr` only, also `:got_lo12:s` |
 | Single load and store, pre- and post-index | the same, `[Xn\|sp, #off]!` and `[Xn\|sp], #off` | `off` in `[-256, 255]`; no writeback to a transferred register |
 | Single load and store, register offset | the same, `[Xn\|sp, Rm, ext #k]` | `ext` `uxtw`/`sxtw` (W index) or `lsl`/`sxtx` (X index); `k` 0 or `log2 S` |
 | Unscaled load and store | `ldur`, `stur`, `ldurb`, `sturb`, `ldurh`, `sturh`, `ldursb`, `ldursh`, `ldursw` `Rt, [Xn\|sp, #off]` | `off` in `[-256, 255]` |
@@ -275,6 +278,14 @@ The operands that may name a label:
 * **`adrp` targets** are `l`, `l ± k`, or `:pg_hi21:` of one. Kraken prints each as written
   (`adrp x0, .Lmsg`, `adrp x0, :pg_hi21:.Lmsg`), and `as` assembles both to the same page
   relocation. An integer `adrp` target is refused: `as` rejects it.
+* **The GOT forms** (milestone 16) are exactly `adrp Xd, :got:s` (`pg_hi21 (sym got s)`) and a
+  64-bit `ldr Xt, [Xn, :got_lo12:s]` with an unsigned offset (`lo12 (sym got s)`), each of a bare
+  symbol: `R_AARCH64_ADR_GOT_PAGE`, `Page(G(GDAT(S))) - Page(P)`, and
+  `R_AARCH64_LD64_GOT_LO12_NC`, the low 12 bits of the slot's address, scaled by 8 (the slot
+  8-aligned). AAELF64's `GDAT(S + A)` is the slot of `S + A`, so there is no addend, and Kraken
+  prints only these two shapes as `:got:`/`:got_lo12:` (anything else under the modifier as
+  `s@got`, which `as` rejects). The program checker refuses both until step 16.4 (see
+  "References and code models").
 * **`:lo12:l`** and `:lo12:(l ± k)` appear only as the immediate of `add #imm` (without
   `lsl #12`) and as the unsigned offset, without writeback, of a single load or store (`ldr`,
   `str`, their byte, halfword and signed forms, `ldrsw`) or of `prfm`. Not in pairs, `ldur`/`stur`
@@ -327,6 +338,7 @@ warning. The checker refuses each, naming the form to write instead.
 | An arithmetic immediate above 4095 without `lsl #12` | the immediate shifted, `lsl #12`, when it is a multiple of 4096 below `2^24` (GNU `as` 2.42 rejects `add x0, x1, #16777216`) | the shifted form, when it is encodable; otherwise the immediate needs another instruction |
 | An extended register of the wrong width (`add x0, x1, x2, uxth`, `add x0, x1, w2, uxtx`) | the other width (`w2`, `x2`) | for an X register with a 32-bit or narrower extend, its W register (the extend reads the same low bits); for a W register with `uxtx`/`sxtx`, the operands the program means (`as` would read all 64 bits of `x2`) |
 | A 32-bit logical immediate below `-2^31` | its low 32 bits (as Kraken's semantics does) | the value in `[-2^31, 2^32)` |
+| `:got_lo12:s` in any single load or store but a 64-bit `ldr` (`str`, `ldr w0`, `ldrsw`, `ldrb`, `ldrh`, `prfm`, …) | the same `R_AARCH64_LD64_GOT_LO12_NC`, whose value is scaled by 8, in a field scaled by the access size (black box, 2.42, 2.45.1 and 2.46) | `ldr Xt, [Xn, :got_lo12:s]`, then the access through `Xt` |
 | An integer expression as a branch target (`b (4 + 4)`) | a branch relative to the instruction, which Kraken reads as absolute | a label at the intended target (a literal displacement means another address than the expression does in Kraken) |
 
 `movz`/`movk`/`movn` of a negative immediate is refused too; GNU `as` 2.45.1 and 2.46 reject it.
@@ -340,8 +352,11 @@ them:
   literal pool for `=value`, after the section or at `.ltorg`, which changes the layout and the
   mapping symbols, and is out of range beyond 1 MiB. A constant pool is explicit data reached
   through `adrp` and `ldr :lo12:`, as in the feasibility proof.
-* **The relocation modifiers** (Kraken's `ConstExpr.sym`: `:got:`, `:got_lo12:`, `:gottprel:`,
-  `:tlsdesc:`, `:tprel_hi12:`, …), and `:hi12:` (milestones 16 and 20).
+* **The TLS relocation modifiers** (Kraken's `ConstExpr.sym` with `gottprel`, `tlsdesc` or
+  `tprel`: `:gottprel:`, `:tlsdesc:`, `:tprel_hi12:`, …), and `:hi12:` (milestone 20).
+* **The GOT modifier outside its two forms** (see "Symbolic operands"): in `add`, a store, a
+  narrower or signed load, `prfm`, a pair, with writeback, the operators swapped, or with an
+  addend. `as` rejects some of these and silently mis-scales others (above).
 * **`blr` marked by `.tlsdesccall`** (`BLR_tlsdesc`, TLS descriptors, milestone 20).
 * **The current instruction's address** (`before_current_instruction`,
   `after_current_instruction`): Kraken prints both as `.`.
@@ -360,7 +375,7 @@ milestone 15", plus the addressing modes an instruction does not have (a registe
 pair, a pre- or post-indexed `prfm`), and a label as an immediate (Kraken prints it `#l`, which
 `as` reads as an immediate). Each is a message of its own (`FormIssue.arch`). A relocation
 modifier is reported beside any other issue of its operand's place: an `add` immediate
-`:lo12:` of a `got`-modified symbol with `lsl #12` gets both the modifier and the `:lo12:` with
+`:got_lo12:s` with `lsl #12` gets both the GOT modifier out of place and the `:lo12:` with
 `lsl #12`. One form the printer cannot
 render faithfully passes `instrIssues`: a W index register with `uxtx` or `sxtx`, which Kraken
 prints as `[x1, w2, uxtx #3]` and `as` rejects. A register offset has no constant to inspect;
@@ -403,7 +418,8 @@ core's types over it.
 | `printCodeAlign k` | nothing for `k = 0`; `.p2align k` for `k ≤ 2`; else `.p2align 2` then `.p2alignl k, 0xd503201f` (below) |
 | `maxInstrSize`, `cfiOffsetAlign`, `cfiInitialCfaOffset` | 4; 8 (the CIE's data alignment factor is `-8`); 0 (the CFA is `sp + 0` on entry) |
 | `commentPrefix`, `cetNote` | `//`; no note (`--cet` is x86-64's) |
-| `instrPltRefs`, `instrModRefs`, `instrDiffs` | none: no `@PLT`, no relocation modifiers (milestones 16 and 20), and no label differences in operands |
+| `instrModRefs` | the symbol of each relocation modifier, with whether it is a TLS one: the GOT forms' symbols (`false`; the core then requires a symbol-table entry that is not a `tlsObject`), and the TLS modifiers' (`true`; refused by `instrIssues` until milestone 20) |
+| `instrPltRefs`, `instrDiffs` | none: no `@PLT`, and no label differences in operands |
 
 **Code alignment.** The printer cannot see the offset, which in a code section holding data
 need not be a multiple of 4, so an explicit alignment to `2^k` pads in two steps:
@@ -525,8 +541,18 @@ The reference rule is conservative until milestone 16 brings the GOT, the PLT-aw
 the AArch64 link model (`Error.reference`). For a code model `nonPic`, `pie` or `pic`
 (`--pie`, `--pic`):
 
+* **No GOT form yet.** `adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]` pass the printer's
+  rules and the encoder (step 16.3) and are refused here ("a GOT reference to "s", not accepted
+  yet"), whatever the symbol and code model, until step 16.4's code-model rules. Those will
+  refuse a GOT form to a name with local binding: `as` writes its relocation against the section
+  symbol plus an offset, and `ld` drops the offset, so the slot holds the section's start (black
+  box, 2.42, 2.45.1 and 2.46). And `ld` does not check `ADR_GOT_PAGE`'s range at all (past
+  ±4 GiB the page silently wraps), so that the GOT slots lie within ±4 GiB of the code is a
+  hypothesis the user must guarantee, as for the small code model's other windows. `ld` never
+  relaxes a GOT load (the linked words are the `adrp` and `ldr` as written) and, in a static or
+  non-PIE link, fills the slot statically.
 * **`adrp`, `:lo12:` and data words** name a label defined in this program, not an undefined or
-  common symbol (there is no GOT yet), that is not preemptible under the code model: under
+  common symbol, that is not preemptible under the code model: under
   `pic`, no global or weak symbol of default visibility (`Symbol.preemptible`). So a program
   reaches its own data directly under every code model, and other objects' data not at all yet.
 * **Absolute data words under `pie` and `pic`** have 8 bytes (`R_AARCH64_ABS32` cannot be
@@ -615,7 +641,12 @@ by the access size (`prfm` uses `LDST64`, the same word as GNU `as`'s), the low 
 address a multiple of the size; and for data, `ABS64`, `ABS32` (`[-2^31, 2^32)`), `PREL32`
 (signed, `[-2^31, 2^31)`, the link model's bound in PLAN.md) and `PREL64`. As the linker does,
 the value (`S + A`, `S + A - P`, the page delta) is computed in 64-bit arithmetic, read as a
-signed 64-bit number, before the field's range is checked.
+signed 64-bit number, before the field's range is checked. Milestone 16 adds the GOT kinds
+(`RelocInfo.viaGot`: their `S` is the slot's address `G(GDAT(S))`): `ADR_GOT_PAGE` (`adrp`'s
+`:got:s`), `Page(G) - Page(P)` in ±4 GiB, and `LD64_GOT_LO12_NC` (a 64-bit `ldr`'s
+`:got_lo12:s`), the low 12 bits of `G`, a multiple of 8; both with addend 0. A fragment with
+them is resolved with `Fragment.resolveWith (withGot L G) pc`, the symbols at `L` and their
+slots at `G` (see [`ASM.md`](ASM.md), "Machine-code fragments").
 
 ## The decoder
 
@@ -653,16 +684,19 @@ So a decoded instruction runs directly in Kraken's semantics.
 There is one function per encoding class, each the inverse of its encoder, so that the inverse
 theorem (milestone 19) can go class by class, as x86-64's `X86Asm.Decode.Inverse` does.
 
-**The normal form.** `normalise (L : Label → Option Int) (pc : Int) (i : Instr) : Instr` is the
-instruction the decoder gives back for `i` encoded and resolved at `pc` with symbols at `L`:
+**The normal form.** `normalise (L G : Label → Option Int) (pc : Int) (i : Instr) : Instr` is
+the instruction the decoder gives back for `i` encoded and resolved at `pc` with symbols at `L`
+and their GOT slots at `G`:
 
-  `encode i = .ok f → f.resolve L pc = .ok bs → decodeBytes bs = some (normalise L pc i)`
+  `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs → decodeBytes bs = some (normalise L G pc i)`
 
 This is the inverse theorem of milestone 19; today it is tested, not proved. `normalise`
 resolves each symbolic field as its fixup does: a branch, `cbz`/`tbz` or `adr` target `sym + k`
 becomes `S + A - P`, an `adrp` target (`sym + k` or `:pg_hi21:(sym + k)`)
 `Page(S + A) - Page(P)`, both in 64-bit arithmetic (`RelocKind.value`), and `:lo12:(sym + k)`
-the low 12 bits of `S + A`. It applies only to an instruction the encoder accepts and whose fixup
+the low 12 bits of `S + A`; the GOT forms the same with the slot `G s` for `S + A`
+(`:got:s` the page displacement `Page(G s) - Page(P)`, `:got_lo12:s` the low 12 bits of `G s`).
+The decoder needs nothing new for them: the words are an ordinary `adrp` and `ldr`. It applies only to an instruction the encoder accepts and whose fixup
 resolves at `pc` under `L`: any other instruction is returned unchanged, so normalising never
 turns a refused form into a different, valid one. It makes canonical every choice the encoding
 loses:
@@ -935,6 +969,20 @@ on):
     absolute symbols (`ld --defsym`, with `-Ttext` above 4 GiB) at the last word in reach either
     way and well inside. This checks every instruction relocation kind's field, high bits
     included, against `ld`;
+  - the GOT forms (`adrp Xd, :got:s`, `ldr Xt, [Xn, :got_lo12:s]`, of the global `ext` and
+    `ext2` only: to a local label `ld` mislinks them) are accepted samples like the others, their
+    fixups resolved with each symbol's GOT slot apart from it (and at the ends of `ADR_GOT_PAGE`'s
+    reach, and misaligned for `LD64_GOT_LO12_NC`). In the link, `.got` is placed at 8 GiB
+    (`--section-start`), and each GOT fixup is resolved at the one `.got` slot that `ld` filled
+    with the symbol's address (`objcopy` of `.got`, its address from `readelf -SW`): the linked
+    words must equal ours and decode to an `adrp` to that slot's page and an `ldr` of its low
+    bits, and the link must have no dynamic relocation (`ld` fills the GOT statically and does
+    not relax). Six far GOT samples, in sections placed at the last page in reach of `.got`
+    forwards and exactly 4 GiB back, check the page arithmetic at those in-range ends (`ld` does
+    not check `ADR_GOT_PAGE`'s range, so there is no out-of-range link sample). The misplaced
+    GOT modifiers (in a store, a narrower or signed load, `prfm`, `add`, with writeback, in a
+    pair, with an addend) are refused samples: `as` rejects them, or assembles them with
+    `LD64_GOT_LO12_NC` all the same (a documented refusal);
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, with our relocations as
     `.reloc`) must be the same, line by line. `objdump` prints the preferred aliases, so the
     comparison is between two `objdump` outputs, not with the input; each word must disassemble
@@ -1032,7 +1080,7 @@ registers of milestone 18.
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
 it. In outline:
 
-* references to other objects' data through the GOT, the code models' access sequences and
+* the code-model reference rule that accepts the GOT forms (step 16.4), the code models' access sequences and
   their rules, copy relocations and canonical PLT entries (`--assume-copy-relocs`,
   `--assume-canonical-plt`), the AArch64 link model with its lowering and range theorems, ELF
   hygiene and the data and link oracles (milestone 16; TLS in 20);

@@ -84,14 +84,26 @@ x nm "$tmp/cases.o" > "$tmp/syms.txt"
 x readelf -rW "$tmp/cases.o" > "$tmp/relocs.txt"
 "$exe" compare "$mode" "$seed" "$tmp" || fail=1
 
-# Our relocation fields against GNU ld's: the instances with external fixups, and the far
-# samples (their symbols at the ends of the fields' reach: link-args.txt), linked.
+# Our relocation fields against GNU ld's: the instances with external fixups, the far samples
+# (their symbols at the ends of the fields' reach: link-args.txt), and the far GOT samples (in
+# sections at the ends of ADR_GOT_PAGE's reach from .got, link-extra.txt), linked; the GOT
+# kinds against the .got slots ld fills.
 if ! as --fatal-warnings "$tmp/link.s" -o "$tmp/link.o" 2> "$tmp/link.err" ||
    ! xargs ld -e l_start -o "$tmp/link.elf" "$tmp/link.o" < "$tmp/link-args.txt" 2>> "$tmp/link.err"; then
   echo "FAIL: as or ld fails on the instances with external fixups:"; head -20 "$tmp/link.err"; fail=1
 else
   x objcopy -O binary --only-section=.text "$tmp/link.elf" "$tmp/link.bin"
+  x objcopy -O binary --only-section=.got "$tmp/link.elf" "$tmp/link-got.bin"
+  for sec in $(cat "$tmp/link-extra.txt"); do
+    x objcopy -O binary --only-section="$sec" "$tmp/link.elf" "$tmp/link$sec.bin"
+  done
   x nm "$tmp/link.elf" > "$tmp/link-syms.txt"
+  x readelf -SW "$tmp/link.elf" > "$tmp/link-sections.txt"
+  # ld makes the GOT statically (no dynamic relocation, no GOT relaxation).
+  x readelf -rW "$tmp/link.elf" > "$tmp/link-relocs.txt"
+  if grep -q R_AARCH64 "$tmp/link-relocs.txt"; then
+    echo "FAIL: the linked object has dynamic relocations:"; head -5 "$tmp/link-relocs.txt"; fail=1
+  fi
   "$exe" link "$mode" "$seed" "$tmp" || fail=1
 fi
 
