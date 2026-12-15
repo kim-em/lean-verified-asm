@@ -9,7 +9,7 @@ format, the CLI and its exit codes. Each target's own part is a separate documen
 | Target | Document | Lean library |
 |---|---|---|
 | x86-64 (`--target=x86_64`) | [`ASM-x86_64.md`](ASM-x86_64.md): instruction and data forms, code-model emitters and rules, the link model's x86-64 instance, frames, hardening, the building blocks, inline assembly, the instruction codec, the phase-safe API, direct ELF output and the peephole pass; with [`CALLS.md`](CALLS.md), [`FRAMES.md`](FRAMES.md) and [`ENCODING.md`](ENCODING.md) | `X86Asm` |
-| AArch64 (`--target=aarch64`, not yet supported) | [`ASM-aarch64.md`](ASM-aarch64.md): what exists today (the feasibility theorems) and the gaps | `AArch64Asm` |
+| AArch64 (`--target=aarch64`, not yet supported) | [`ASM-aarch64.md`](ASM-aarch64.md): what exists today (the `Arch` instance, the feasibility theorems) and the gaps | `AArch64Asm` |
 
 The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 
@@ -33,8 +33,9 @@ The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 The architecture-neutral modules are in the `VerifiedAsm` namespace (names in
 `VerifiedAsm.Names`), the x86-64 ones in `X86Asm`, where `X86Asm.Program` abbreviates
 `VerifiedAsm.Program x86_64` (and `Item`, `Section` likewise), and the AArch64 ones in
-`AArch64Asm`. Instructions, registers, operands and constant expressions are Kraken's (on
-x86-64 `Instr`, `Operand`, `AddrExpr`, `ConstExpr`, …, in the root namespace; on AArch64 in
+`AArch64Asm`, where `AArch64Asm.Program` abbreviates `VerifiedAsm.Program aarch64`.
+Instructions, registers, operands and constant expressions are Kraken's (on x86-64 `Instr`,
+`Operand`, `AddrExpr`, `ConstExpr`, …, in the root namespace; on AArch64 in
 `Kraken.AArch64`); this library does not define its own instruction language. Examples below
 are x86-64's, the one target the CLI has so far.
 
@@ -91,9 +92,11 @@ architecture, and the architecture supplies instruction and data-word rendering 
 through these hooks. `x86_64` (module `X86Asm.Program.X86`) instantiates it with Kraken's
 `Instr` and `ConstExpr`; see [`ASM-x86_64.md`](ASM-x86_64.md), "x86-64 instruction and data
 forms". The encoder, CPU features, relocation kinds, the code models' access sequences and CFI
-register numbering are the target's, outside `Arch`. There is no AArch64 `Arch` yet (milestone
-15; see [`ASM-aarch64.md`](ASM-aarch64.md)); `tests/ToyArch.lean` instantiates it with
-string instructions to check that the core needs nothing of x86-64.
+register numbering are the target's, outside `Arch`. `aarch64` (module
+`AArch64Asm.Program.AArch64`, milestone 15) instantiates it with Kraken's `Kraken.AArch64.Instr`
+and `ConstExpr`; see [`ASM-aarch64.md`](ASM-aarch64.md), "The `Arch` instance". Its encoder,
+checker and backend are still to come in milestone 15. `tests/ToyArch.lean` instantiates it
+with string instructions to check that the core needs nothing of x86-64.
 
 `WordShape` is `constant v`, `abs sym a` (`sym + a`), `pcRel sym a` (`sym + a - .`), `diff a b`
 (`a - b`, both in one section) or `modified m sym a` (`sym@m + a`).
