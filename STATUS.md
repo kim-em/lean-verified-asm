@@ -502,7 +502,7 @@
     - Accepted samples: GNU `as`'s word and relocations equal the encoder's fragment; fully
       resolved, both give the same word; the instances with external fixups, linked by GNU
       `ld`, give our resolved words (an independent check of every instruction relocation
-      field, which a deliberately broken `LDST16_ABS_LO12_NC` field fails), and so do 45 far
+      field, which a deliberately broken `LDST16_ABS_LO12_NC` field fails), and so do 47 far
       samples naming `ld --defsym` symbols at the ends of each field's reach (which a
       `CALL26` value truncated to 18 bits fails); where the fields can hold a fixup is
       computed independently (`expectResolves`), and both sides must agree with it; `.text`
@@ -538,6 +538,13 @@
       with `lsl #12` documented (and checked) as keeping the shift. Mutations caught: a
       `CALL26` field without its overflow check, a stray symbol-less relocation, a pair
       writeback check of the second register only.
+    - Codex round 3: the documented refusals (from the operands alone) must be refused by the
+      checker; modifier, TLS-descriptor and literal-load refusals must show their relocation
+      in `objdump`; a far `adrp` exactly 4 GiB back (`-Ttext` above 4 GiB); literal branch
+      displacements one word inside each limit; `objcopy`, `nm` and `readelf` exit statuses
+      checked; relative `LXA_A64_EXTRA_BIN` directories resolved before the `cd`. Mutations
+      caught: an encoder taking 32-bit logical immediates down to `-2^32`, a printer dropping
+      `:got:`, a `readelf` exiting 3 after full output.
     - The decoder (15.4): every resolved word, ours and `as`'s with its relocations (each
       external-symbol placement), and every word `ld` links, decodes (`decodeBytes`) to
       `normalise` of the sample: about 47k words in quick mode, 190k in large, no failure.

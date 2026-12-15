@@ -632,11 +632,12 @@ def localTargets : List Tgt :=
 def externTargets : List Tgt := [lbl .ext, lblPlus .ext 8, lblPlus .ext2 (-4)]
 
 /-- Literal displacements at the ends of a signed `bits`-bit field of words (`imm26`, `imm19`,
-`imm14`: bytes in `[-2^(bits+1), 2^(bits+1) - 4]`), out of range by one word, misaligned, and
-random. -/
+`imm14`: bytes in `[-2^(bits+1), 2^(bits+1) - 4]`), one word inside them, out of range by one
+word, misaligned, and random. -/
 def litTargets (bits : Nat) (n : Nat) : G (List Tgt) := do
   let lim : Int := 2 ^ (bits + 1)
-  let mut out := [lit 0, lit 4, lit (-4), lit (lim - 4), lit (-lim), lit lim, lit (-lim - 4), lit 2]
+  let mut out := [lit 0, lit 4, lit (-4), lit (lim - 4), lit (lim - 8), lit (-lim), lit (-lim + 4),
+    lit lim, lit (-lim - 4), lit 2]
   for _ in [0:n] do out := lit (4 * (← between (-(lim / 4)) (lim / 4 - 1))) :: out
   return out
 
@@ -757,6 +758,153 @@ def insts (m : Mode) (seed : Nat) : Array Inst :=
 
 def Inst.accepted (i : Inst) : Bool := i.check matches .ok _
 
+/-! ## Documented refusals -/
+
+/-- The unscaled (or, for `prfm`, `prfum`) mnemonic of a load or store. -/
+def unscaledMnemonic (mn : String) : String :=
+  if mn = "prfm" then "prfum" else (mn.take 2).toString ++ "u" ++ (mn.drop 2).toString
+
+/-- The mnemonic of Kraken's printing. -/
+def mnemonicOf (i : Instr) : String := ((Print.instr i).splitOn " ").headD ""
+
+/-- The access size in bytes and the address of a single load or store (or `prfm`) through an
+`AddrExpr`, from the Arm ARM's sizes, independently of the encoder. -/
+def singleAccess : Instr → Option (Int × AddrExpr)
+  | ⟨w, .LDR _ (.addr a)⟩ | ⟨w, .STR _ a⟩ => some (bits w / 8, a)
+  | ⟨_, .LDRB _ a⟩ | ⟨_, .STRB _ a⟩ | ⟨_, .LDRSB _ a⟩ => some (1, a)
+  | ⟨_, .LDRH _ a⟩ | ⟨_, .STRH _ a⟩ | ⟨_, .LDRSH _ a⟩ => some (2, a)
+  | ⟨_, .LDRSW _ (.addr a)⟩ => some (4, a)
+  | ⟨_, .PRFM _ a⟩ => some (8, a)
+  | _ => none
+
+/-- A label-free constant: its value. -/
+def litValue (e : ConstExpr) : Option Int :=
+  match lin e with
+  | some (v, []) => some v
+  | _ => none
+
+/-- Whether an expression has a relocation modifier (`:got:`, `:tprel:`, …). -/
+def hasSym : ConstExpr → Bool
+  | .sym .. => true
+  | .add a b | .sub a b => hasSym a || hasSym b
+  | .pg_hi21 a | .lo12 a | .hi12 a => hasSym a
+  | _ => false
+
+/-- An add/sub (immediate) instruction's immediate, and the mnemonics `as` makes of it with a
+negative immediate (the opposite operation) and with an unshifted one above 4095 (the same,
+shifted). -/
+def addSubImm : Instr → Option (ImmExpr × List String × List String)
+  | ⟨_, .ADD_e _ _ (.imm x)⟩ => some (x, ["sub"], ["add", "mov"])
+  | ⟨_, .ADDS_e _ _ (.imm x)⟩ => some (x, ["subs", "cmp"], ["adds", "cmn"])
+  | ⟨_, .SUB_e _ _ (.imm x)⟩ => some (x, ["add", "mov"], ["sub"])
+  | ⟨_, .SUBS_e _ _ (.imm x)⟩ => some (x, ["adds", "cmn"], ["subs", "cmp"])
+  | _ => none
+
+/-- An add/sub (extended register) instruction's width, extended register, and mnemonics. -/
+def addSubExt : Instr → Option (RegWidth × ExtRegExpr × List String)
+  | ⟨w, .ADD_e _ _ (.ext x)⟩ => some (w, x, ["add"])
+  | ⟨w, .ADDS_e _ _ (.ext x)⟩ => some (w, x, ["adds", "cmn"])
+  | ⟨w, .SUB_e _ _ (.ext x)⟩ => some (w, x, ["sub"])
+  | ⟨w, .SUBS_e _ _ (.ext x)⟩ => some (w, x, ["subs", "cmp"])
+  | _ => none
+
+/-- A 32-bit logical (immediate) instruction's immediate. -/
+def logical32Imm : Instr → Option ConstExpr
+  | ⟨.W32, .AND_i _ _ e⟩ | ⟨.W32, .ANDS_i _ _ e⟩ | ⟨.W32, .ORR_i _ _ e⟩ | ⟨.W32, .EOR_i _ _ e⟩ =>
+    some e
+  | _ => none
+
+/-- Why the checker refuses a form GNU `as` accepts, and the mnemonics `objdump` must show for
+the word `as` assembles. Each entry is a documented refusal (`docs/ASM-aarch64.md`): `as` would
+silently assemble a different instruction, or the form is outside milestone 15. Each is
+checked against the sample's own operands (the checker's error only picks the entry), so a
+checker regression that refuses a good form is a gap. -/
+def documented (i : Instr) : Option (String × List String) :=
+  unscaledRule <|> addSubImmRule <|> logicalRule <|> extRule <|> exprRule <|> otherRule
+where
+  unscaledRule := do
+    let (n, a) ← singleAccess i
+    let .imm { imm, index := none } := a.off | none
+    let v ← litValue imm
+    -- Not a scaled offset, but in the unscaled form's range.
+    guard ((v < 0 ∨ v % n ≠ 0 ∨ v / n ≥ 4096) ∧ -256 ≤ v ∧ v ≤ 255)
+    some ("an unscaled offset: as assembles the unscaled form (write ldur/stur)",
+      [unscaledMnemonic (mnemonicOf i)])
+  addSubImmRule := do
+    let (x, neg, big) ← addSubImm i
+    let v ← litValue x.imm
+    -- What `as` can encode unshifted, or (without an explicit `lsl #12`) shifted.
+    let fits (u : Int) := (0 ≤ u ∧ u ≤ 4095) ∨ (x.shift == .S0 ∧ u % 4096 = 0 ∧ 0 ≤ u / 4096 ∧ u / 4096 ≤ 4095)
+    if v < 0 ∧ fits (-v) then
+      some ("a negative immediate: as assembles the opposite operation", neg)
+    else if x.shift == .S0 ∧ v > 4095 ∧ fits v then
+      some ("an immediate above 4095: as shifts it (lsl #12)", big)
+    else none
+  logicalRule := do
+    let v ← litValue (← logical32Imm i)
+    guard (v < -2 ^ 31)
+    some ("a 32-bit logical immediate below -2^31: as takes its low 32 bits (the encoder takes [-2^31, 2^32) only)",
+      ["and", "ands", "tst", "orr", "mov", "eor"])
+  extRule := do
+    let (w, x, mns) ← addSubExt i
+    let want : RegWidth := match x.ext.type, w with
+      | .UXTX, .W64 | .SXTX, .W64 => .W64
+      | _, _ => .W32
+    guard (x.reg.w ≠ want)
+    some ("an extended register of the wrong width: as silently uses the other width", mns)
+  exprRule :=
+    match i with
+    | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
+      if hasSym t then some ("a relocation modifier (milestones 16 and 20)", ["add"])
+      else some (":lo12: with lsl #12: as keeps the shift and puts ADD_ABS_LO12_NC's low 12 bits in the shifted field", ["add"])
+    | ⟨_, .B t⟩ | ⟨_, .BL t⟩ =>
+      if !(t matches .int64 _) && (litValue t).isSome then
+        some ("an integer expression as a branch target: Kraken reads it as absolute, as as relative", [mnemonicOf i])
+      else none
+    | _ =>
+      if (AArch64Asm.AArch64.instrConsts i).any (hasSym ·.2) then
+        some ("a relocation modifier (milestones 16 and 20)", [mnemonicOf i])
+      else none
+  otherRule :=
+    match i with
+    | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ => some ("a literal load (decision D6)", ["ldr", "ldrsw"])
+    | ⟨_, .BLR_tlsdesc ..⟩ => some ("TLS descriptors (milestone 20)", ["blr"])
+    | _ => none
+
+/-- Why the checker refuses a form GNU `as` accepts, and the mnemonics `objdump` must show for
+the word `as` assembles (`documented`, from the sample's own operands: the checker's error is
+not consulted, so a checker that wrongly refuses a good form is a gap). -/
+def expectedRefusal (i : Instr) (_e : InstrCheckError) : Option (String × List String) :=
+  documented i
+
+/-- The relocation GNU `as` emits for a modifier, by where it is (`adrp`'s page, a `:lo12:`, an
+`add`'s `:…_hi12:`). -/
+def modifierReloc : ConstExpr → Option String
+  | .pg_hi21 (.sym .got _) => some "R_AARCH64_ADR_GOT_PAGE"
+  | .lo12 (.sym .got _) => some "R_AARCH64_LD64_GOT_LO12_NC"
+  | .pg_hi21 (.sym .gottprel _) => some "R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21"
+  | .lo12 (.sym .gottprel _) => some "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC"
+  | .pg_hi21 (.sym .tlsdesc _) => some "R_AARCH64_TLSDESC_ADR_PAGE21"
+  | .lo12 (.sym .tlsdesc _) => some "R_AARCH64_TLSDESC_ADD_LO12"
+  | .hi12 (.sym .tprel _) => some "R_AARCH64_TLSLE_ADD_TPREL_HI12"
+  | .lo12 (.sym .tprel _) => some "R_AARCH64_TLSLE_ADD_TPREL_LO12_NC"
+  | _ => none
+
+/-- What `objdump` must also show for a documented refusal: `:lo12:` with `lsl #12` keeps the
+shift, with `ADD_ABS_LO12_NC` filling the (shifted) immediate field; a modifier, TLS
+descriptor call or literal load, its relocation. -/
+def requiredText (i : Instr) : List String :=
+  match i with
+  | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
+    if hasSym t then [] else ["lsl #12", "R_AARCH64_ADD_ABS_LO12_NC"]
+  | ⟨_, .BLR_tlsdesc ..⟩ => ["R_AARCH64_TLSDESC_CALL"]
+  | ⟨_, .LDR _ (.lit (.addr _))⟩ | ⟨_, .LDRSW _ (.lit (.addr _))⟩ => ["R_AARCH64_LD_PREL_LO19"]
+  | _ =>
+    let cs := AArch64Asm.AArch64.instrConsts i
+    let r := cs.filterMap (modifierReloc ·.2)
+    -- A modifier this table does not know can't be matched.
+    if r.isEmpty && cs.any (hasSym ·.2) then ["(an unknown modifier's relocation)"] else r
+
 /-! ## Far symbols
 
 Linked by GNU `ld` only: instructions naming absolute symbols (`ld --defsym`) at the far ends
@@ -764,7 +912,7 @@ of their fields' reach, so that the high bits of every displacement are exercise
 They are first in `link.s`, linked at `farBase` (`-Ttext`), sample `j` (label `f_j`, symbol
 `far_j`) at `farBase + 4 j`. -/
 
-def farBase : Int := 0x10000000
+def farBase : Int := 0x110000000
 
 /-- Each sample: the instruction naming `far_j`, and `far_j`'s address given the sample's. -/
 def farSamples : List ((ConstExpr → Instr) × (Int → Int)) :=
@@ -787,10 +935,11 @@ def farSamples : List ((ConstExpr → Instr) × (Int → Int)) :=
     [2 ^ 15 - 4, -2 ^ 15, 28 * 1024, -28 * 1024].map fun d => (mk, (· + d))) ++
   ([2 ^ 20 - 1, -2 ^ 20, 0xABCDE, -0xABCDF].map fun d =>
     (fun t => ⟨.W64, .ADR (rz .W64 4) t⟩, (· + d))) ++
-  -- adrp: the last page in reach forwards, 3 GiB forwards, 256 MiB back (to near 0).
+  -- adrp: the last page in reach forwards, 3 GiB forwards, 256 MiB back, and the last page in
+  -- reach backwards, exactly 4 GiB (`farBase` is above 4 GiB).
   ([fun t => ⟨.W64, .ADRP (rz .W64 6) t⟩, fun t => ⟨.W64, .ADRP (rz .W64 7) (.pg_hi21 t)⟩].flatMap fun mk =>
     [fun pc => page pc + (2 ^ 20 - 1) * 4096 + 0x123, fun pc => pc + 0xC0000789,
-     fun pc => page pc - 2 ^ 28 + 0x456].map fun f => (mk, f)) ++
+     fun pc => page pc - 2 ^ 28 + 0x456, fun pc => page pc - 2 ^ 32 + 0xabc].map fun f => (mk, f)) ++
   -- :lo12: with nontrivial low bits, aligned for the access.
   [(fun t => addSubE 0 .W64 8 9 (.imm ⟨.lo12 t, .S0⟩), fun _ => 0x12345ABC),
    (fun t => addSubE 0 .W32 8 9 (.imm ⟨.lo12 t, .S0⟩), fun _ => 0x9876FFF),
@@ -838,6 +987,12 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     l := l ++ s!"f_{j}:\n\t{Print.instr i}\n"
     args := args ++ s!"--defsym=far_{j}=0x{hexDigits (at_ (farBase + 4 * j)).toNat}\n"
   IO.FS.writeFile (dir / "link-args.txt") args
+  -- The intentional negative samples, the documented refusals (`documented`, from the operands
+  -- alone), must stay refused: `as` accepts them, as another instruction.
+  for i in is do
+    if let (some (why, _), true) := (documented i.instr, i.accepted) then
+      IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): the checker accepts a documented refusal ({why})"
+      fail := 1
   for (i, j) in ext.zipIdx do
     if j = half then l := l ++ "\t.balign 16\next:\n" ++ String.join (List.replicate 16 "\tnop\n") ++
       "ext2:\n" ++ String.join (List.replicate 16 "\tnop\n")
@@ -1222,127 +1377,6 @@ def split (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   s := s ++ "r_end:\n"
   IO.FS.writeFile (dir / "refused-ok.s") s
   return 0
-
-/-- The unscaled (or, for `prfm`, `prfum`) mnemonic of a load or store. -/
-def unscaledMnemonic (mn : String) : String :=
-  if mn = "prfm" then "prfum" else (mn.take 2).toString ++ "u" ++ (mn.drop 2).toString
-
-/-- The mnemonic of Kraken's printing. -/
-def mnemonicOf (i : Instr) : String := ((Print.instr i).splitOn " ").headD ""
-
-/-- The access size in bytes and the address of a single load or store (or `prfm`) through an
-`AddrExpr`, from the Arm ARM's sizes, independently of the encoder. -/
-def singleAccess : Instr → Option (Int × AddrExpr)
-  | ⟨w, .LDR _ (.addr a)⟩ | ⟨w, .STR _ a⟩ => some (bits w / 8, a)
-  | ⟨_, .LDRB _ a⟩ | ⟨_, .STRB _ a⟩ | ⟨_, .LDRSB _ a⟩ => some (1, a)
-  | ⟨_, .LDRH _ a⟩ | ⟨_, .STRH _ a⟩ | ⟨_, .LDRSH _ a⟩ => some (2, a)
-  | ⟨_, .LDRSW _ (.addr a)⟩ => some (4, a)
-  | ⟨_, .PRFM _ a⟩ => some (8, a)
-  | _ => none
-
-/-- A label-free constant: its value. -/
-def litValue (e : ConstExpr) : Option Int :=
-  match lin e with
-  | some (v, []) => some v
-  | _ => none
-
-/-- Whether an expression has a relocation modifier (`:got:`, `:tprel:`, …). -/
-def hasSym : ConstExpr → Bool
-  | .sym .. => true
-  | .add a b | .sub a b => hasSym a || hasSym b
-  | .pg_hi21 a | .lo12 a | .hi12 a => hasSym a
-  | _ => false
-
-/-- An add/sub (immediate) instruction's immediate, and the mnemonics `as` makes of it with a
-negative immediate (the opposite operation) and with an unshifted one above 4095 (the same,
-shifted). -/
-def addSubImm : Instr → Option (ImmExpr × List String × List String)
-  | ⟨_, .ADD_e _ _ (.imm x)⟩ => some (x, ["sub"], ["add", "mov"])
-  | ⟨_, .ADDS_e _ _ (.imm x)⟩ => some (x, ["subs", "cmp"], ["adds", "cmn"])
-  | ⟨_, .SUB_e _ _ (.imm x)⟩ => some (x, ["add", "mov"], ["sub"])
-  | ⟨_, .SUBS_e _ _ (.imm x)⟩ => some (x, ["adds", "cmn"], ["subs", "cmp"])
-  | _ => none
-
-/-- An add/sub (extended register) instruction's width, extended register, and mnemonics. -/
-def addSubExt : Instr → Option (RegWidth × ExtRegExpr × List String)
-  | ⟨w, .ADD_e _ _ (.ext x)⟩ => some (w, x, ["add"])
-  | ⟨w, .ADDS_e _ _ (.ext x)⟩ => some (w, x, ["adds", "cmn"])
-  | ⟨w, .SUB_e _ _ (.ext x)⟩ => some (w, x, ["sub"])
-  | ⟨w, .SUBS_e _ _ (.ext x)⟩ => some (w, x, ["subs", "cmp"])
-  | _ => none
-
-/-- A 32-bit logical (immediate) instruction's immediate. -/
-def logical32Imm : Instr → Option ConstExpr
-  | ⟨.W32, .AND_i _ _ e⟩ | ⟨.W32, .ANDS_i _ _ e⟩ | ⟨.W32, .ORR_i _ _ e⟩ | ⟨.W32, .EOR_i _ _ e⟩ =>
-    some e
-  | _ => none
-
-/-- Why the checker refuses a form GNU `as` accepts, and the mnemonics `objdump` must show for
-the word `as` assembles. Each entry is a documented refusal (`docs/ASM-aarch64.md`): `as` would
-silently assemble a different instruction, or the form is outside milestone 15. Each is
-checked against the sample's own operands (the checker's error only picks the entry), so a
-checker regression that refuses a good form is a gap. -/
-def expectedRefusal (i : Instr) (e : InstrCheckError) : Option (String × List String) :=
-  match e with
-  | .unencodable (.unscaledOffset ..) => do
-    let (n, a) ← singleAccess i
-    let .imm { imm, index := none } := a.off | none
-    let v ← litValue imm
-    -- Not a scaled offset, but in the unscaled form's range.
-    guard ((v < 0 ∨ v % n ≠ 0 ∨ v / n ≥ 4096) ∧ -256 ≤ v ∧ v ≤ 255)
-    some ("an unscaled offset: as assembles the unscaled form (write ldur/stur)",
-      [unscaledMnemonic (mnemonicOf i)])
-  | .unencodable (.immOutOfRange ..) =>
-    match addSubImm i, logical32Imm i with
-    | some (x, neg, big), _ => do
-      let v ← litValue x.imm
-      -- What `as` can encode unshifted, or (without an explicit `lsl #12`) shifted.
-      let fits (u : Int) := (0 ≤ u ∧ u ≤ 4095) ∨ (x.shift == .S0 ∧ u % 4096 = 0 ∧ 0 ≤ u / 4096 ∧ u / 4096 ≤ 4095)
-      if v < 0 ∧ fits (-v) then
-        some ("a negative immediate: as assembles the opposite operation", neg)
-      else if x.shift == .S0 ∧ v > 4095 ∧ fits v then
-        some ("an immediate above 4095: as shifts it (lsl #12)", big)
-      else none
-    | none, some imm => do
-      let v ← litValue imm
-      guard (v < -2 ^ 31)
-      some ("a 32-bit logical immediate below -2^31: as takes its low 32 bits (the encoder takes [-2^31, 2^32) only)",
-        ["and", "ands", "tst", "orr", "mov", "eor"])
-    | none, none => none
-  | .unencodable (.invalidOperands _) => do
-    let (w, x, mns) ← addSubExt i
-    let want : RegWidth := match x.ext.type, w with
-      | .UXTX, .W64 | .SXTX, .W64 => .W64
-      | _, _ => .W32
-    guard (x.reg.w ≠ want)
-    some ("an extended register of the wrong width: as silently uses the other width", mns)
-  | .unsupported (.unsupportedExpr _) =>
-    match i with
-    | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
-      if hasSym t then some ("a relocation modifier (milestones 16 and 20)", ["add"])
-      else some (":lo12: with lsl #12: as keeps the shift and puts ADD_ABS_LO12_NC's low 12 bits in the shifted field", ["add"])
-    | ⟨_, .B t⟩ | ⟨_, .BL t⟩ =>
-      if !(t matches .int64 _) && (litValue t).isSome then
-        some ("an integer expression as a branch target: Kraken reads it as absolute, as as relative", [mnemonicOf i])
-      else none
-    | _ =>
-      if (AArch64Asm.AArch64.instrConsts i).any (hasSym ·.2) then
-        some ("a relocation modifier (milestones 16 and 20)", [mnemonicOf i])
-      else none
-  | .unsupported (.unsupported _) =>
-    match i with
-    | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ => some ("a literal load (decision D6)", ["ldr", "ldrsw"])
-    | ⟨_, .BLR_tlsdesc ..⟩ => some ("TLS descriptors (milestone 20)", ["blr"])
-    | _ => none
-  | _ => none
-
-/-- What `objdump` must also show for a documented refusal: `:lo12:` with `lsl #12` keeps the
-shift, with `ADD_ABS_LO12_NC` filling the (shifted) immediate field. -/
-def requiredText (i : Instr) : List String :=
-  match i with
-  | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
-    if hasSym t then [] else ["lsl #12", "R_AARCH64_ADD_ABS_LO12_NC"]
-  | _ => []
 
 /-- The first word of an `objdump` instruction text (its mnemonic). -/
 def mnemonic (t : String) : String := ((t.splitOn "\t").headD "").trimAscii.toString

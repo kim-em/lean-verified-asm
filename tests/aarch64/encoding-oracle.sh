@@ -18,6 +18,15 @@ set -uo pipefail
 export LC_ALL=C
 # This script, by absolute path, for the reruns below (after the `cd`).
 self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+# The extra directories, relative to the caller's directory, made absolute (before the `cd`).
+if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_ORACLE_INNER:-}" ]; then
+  abs=""
+  for d in $LXA_A64_EXTRA_BIN; do
+    a=$(cd "$d" 2>/dev/null && pwd -P) || { echo "a64-encoding-oracle: LXA_A64_EXTRA_BIN: no directory $d"; exit 2; }
+    abs="$abs $a"
+  done
+  LXA_A64_EXTRA_BIN=${abs# }
+fi
 cd "$(dirname "$0")/../.."
 tools="as ld objcopy nm readelf objdump"
 if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_ORACLE_INNER:-}" ]; then
@@ -68,9 +77,11 @@ if ! as --fatal-warnings "$tmp/cases.s" -o "$tmp/cases.o" 2> "$tmp/cases.err"; t
   done
   exit 1
 fi
-objcopy -O binary --only-section=.text "$tmp/cases.o" "$tmp/text.bin"
-nm "$tmp/cases.o" > "$tmp/syms.txt"
-readelf -rW "$tmp/cases.o" > "$tmp/relocs.txt"
+# A tool that fails, whatever it printed, fails the run.
+x() { "$@" || { echo "FAIL: $1 exits $? ($*)" >&2; exit 1; }; }
+x objcopy -O binary --only-section=.text "$tmp/cases.o" "$tmp/text.bin"
+x nm "$tmp/cases.o" > "$tmp/syms.txt"
+x readelf -rW "$tmp/cases.o" > "$tmp/relocs.txt"
 "$exe" compare "$mode" "$seed" "$tmp" || fail=1
 
 # Our relocation fields against GNU ld's: the instances with external fixups, and the far
@@ -79,8 +90,8 @@ if ! as --fatal-warnings "$tmp/link.s" -o "$tmp/link.o" 2> "$tmp/link.err" ||
    ! xargs ld -e l_start -o "$tmp/link.elf" "$tmp/link.o" < "$tmp/link-args.txt" 2>> "$tmp/link.err"; then
   echo "FAIL: as or ld fails on the instances with external fixups:"; head -20 "$tmp/link.err"; fail=1
 else
-  objcopy -O binary --only-section=.text "$tmp/link.elf" "$tmp/link.bin"
-  nm "$tmp/link.elf" > "$tmp/link-syms.txt"
+  x objcopy -O binary --only-section=.text "$tmp/link.elf" "$tmp/link.bin"
+  x nm "$tmp/link.elf" > "$tmp/link-syms.txt"
   "$exe" link "$mode" "$seed" "$tmp" || fail=1
 fi
 
@@ -101,7 +112,7 @@ as --fatal-warnings "$tmp/refused.s" -o "$tmp/refused.o" 2> "$tmp/refused.err"
 if ! as "$tmp/refused-ok.s" -o "$tmp/refused-ok.o" 2> "$tmp/refused-ok.err"; then
   echo "FAIL: as rejects lines of refused.s it accepted there:"; head -20 "$tmp/refused-ok.err"; exit 1
 fi
-nm "$tmp/refused-ok.o" > "$tmp/refused-syms.txt"
+x nm "$tmp/refused-ok.o" > "$tmp/refused-syms.txt"
 objdump -drz --no-show-raw-insn -w "$tmp/refused-ok.o" > "$tmp/dis_refused.txt" || { echo "FAIL: objdump failed on refused-ok.o"; exit 1; }
 "$exe" refusals "$mode" "$seed" "$tmp" || fail=1
 

@@ -316,7 +316,8 @@ hexadecimal and both decimal spellings: unsigned and negative, which are one spe
 spelling per mask, in turn), every `(immr, imms)` at 32 bits (and at 64 in large mode), every
 `tbz` bit, condition, prefetch operation and register-branch register, and literal
 displacements at both ends of each branch field (`b`/`bl`, `b.cond`/`cbz`/`cbnz`,
-`tbz`/`tbnz`), one word inside and one outside. Each sample is printed with Kraken's
+`tbz`/`tbnz`): the last word in range, the word before it, and the first word out, either
+way. Each sample is printed with Kraken's
 printer and sorted by `checkInstr` (every feature on):
 
 * **Accepted** samples are assembled (`as --fatal-warnings`, after `.arch_extension pauth`):
@@ -337,10 +338,10 @@ printer and sorted by `checkInstr` (every feature on):
   - the instances with a fixup against an external symbol (not the others: local `adrp` and
     `:lo12:` fixups are resolved only in Lean, above) are linked by `ld`, with the symbols defined in their
     middle, and each linked word must equal our fragment resolved at the linked addresses. So
-    are 45 far samples, linked only: branches, `adr`, `adrp` and `:lo12:` naming absolute
-    symbols (`ld --defsym`, with `-Ttext`) at the last word in reach either way and well inside
+    are 47 far samples, linked only: branches, `adr`, `adrp` and `:lo12:` naming absolute
+    symbols (`ld --defsym`, with `-Ttext` above 4 GiB) at the last word in reach either way and well inside
     (`b`/`bl` at ±128 MiB, `b.cond`/`cbz`/`cbnz`/`adr` at ±1 MiB, `tbz`/`tbnz` at ±32 KiB, `adrp`
-    at the last page forward and 3 GiB away, `:lo12:` with nontrivial low bits). This checks
+    at the last page in reach either way (4 GiB back) and 3 GiB forward, `:lo12:` with nontrivial low bits). This checks
     every instruction relocation kind's field, high bits included, against `ld`;
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, so that `as` maps them
     as code, with our relocations as `.reloc`) must be the same, line by line. `objdump` prints
@@ -352,8 +353,10 @@ printer and sorted by `checkInstr` (every feature on):
   expressions as branch targets, which Kraken reads as absolute and `as` as relative). Each
   refusal is checked against the sample's own operands (the offset, the immediate, the
   register width, the modifier), not the checker's error, so a checker that wrongly refuses a
-  good form shows up. For each, `objdump` must show one of the expected mnemonics for `as`'s
-  word. Any other sample `as` accepts is a gap, and fails.
+  good form shows up; and the same rules, applied to every sample, keep these intentional
+  negative samples refused (an accepted one fails). For each, `objdump` must show one of the
+  expected mnemonics for `as`'s word, and for a modifier, a TLS descriptor call or a literal
+  load, its relocation (`R_AARCH64_ADR_GOT_PAGE`, `R_AARCH64_TLSDESC_CALL`, …). Any other sample `as` accepts is a gap, and fails.
 * **Feature-gated** forms (`retaa`, `retab`, both required to be present): `as` must reject
   them without `.arch_extension pauth`, and the checker without `pauth`.
 
@@ -371,7 +374,9 @@ Integer `adrp` targets are not generated: GNU
 in the same invocation when `LXA_A64_EXTRA_BIN` names their directories (tools under native
 names, separated by spaces). Each directory must hold all six tools (`as`, `ld`, `objcopy`,
 `nm`, `readelf`, `objdump`), and each run checks that every tool it finds on `PATH` is from
-its directory. The tools run in the C locale (`LC_ALL=C`), since their messages are parsed. Decision D1: the checker refuses
+its directory; relative directories are taken from the caller's working directory. The tools
+run in the C locale (`LC_ALL=C`), since their messages are parsed, and any tool that exits
+nonzero fails the run. Decision D1: the checker refuses
 the union of what every AArch64 binutils version rejects. The oracle is green with 2.45.1 (the
 Arm GNU Toolchain, `aarch64-cross`) and 2.46 (Ubuntu 26.04's), quick and large, and the hosted
 arm job runs it with Ubuntu 24.04's 2.42.
