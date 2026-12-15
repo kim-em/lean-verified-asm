@@ -262,6 +262,16 @@
     and neutral items: 2338 code sections byte-identical to 2.46's; sizes only with 2.41), the
     data oracle's `a…` programs (skipped with an older `as`), and the CLI fixtures (paddings of
     at most 11 bytes, the same in both). No maximum skip.
+- **Declaration and `.comm` placement** (branch `i56-decls`, issue #56 parts 1 and 2;
+  `docs/ASM.md`, "Printing" and "Items"): under `declsAtUse` a symbol first mentioned by an
+  instruction or data word gets its declarations after that item (before its label, as
+  before), so `as` creates `_GLOBAL_OFFSET_TABLE_` before an import first used through
+  `@GOTPCREL`, as for GCC's output. `Item.comm l` (JSON `{"comm": "l"}`) prints a common
+  symbol's `.comm` where it stands (checker: `commNotCommon`, `duplicateComm`); local commons
+  are allocated in `.comm` order (`Program.commOrder`), by `as` and the object writer alike.
+  Default output unchanged. Tests: `tests/json` `decl_order`/`comm_order`, whose
+  `--decls-at-use` objects have the symbol table, in order, of GCC 14's output for the same C
+  (`symorder`, `tests/json/conventional/`); the data oracle's `comm`/`u-comm` fixtures.
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,
