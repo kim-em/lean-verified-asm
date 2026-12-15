@@ -489,6 +489,71 @@
       once per value (5334 and 1302); 95 words outside the set (each refused form among
       them) are `none`.
     - Docs: `docs/ASM-aarch64.md`, "The decoder (milestone 15, step 15.4)".
+  - **15.5: the encoding oracle** (branch `m15-oracle`). `tests/A64EncodingOracle.lean`
+    (`lake exe a64-encoding-oracle`) and `tests/aarch64/encoding-oracle.sh [quick|large]
+    [SEED]`, CI step `AArch64: encoding oracle` (arm job, quick; the nightly run, large, with
+    Ubuntu's AArch64 cross binutils on x86-64). x86-64 is untouched (golden corpus and
+    statement dump identical to `main`).
+    - The generator is independent of the encoder: every encoding class of 15.3 at every
+      operand boundary, on both sides, systematic and random (every bitmask pattern in three
+      spellings, every 32-bit `(immr, imms)`, every `tbz` bit, condition, prefetch operation and
+      branch register, literal displacements at each field's ends). Quick mode is about 12.8k
+      samples (about 11.7k accepted), large about 49k (about 47k accepted).
+    - Accepted samples: GNU `as`'s word and relocations equal the encoder's fragment; fully
+      resolved, both give the same word; the instances with external fixups, linked by GNU
+      `ld`, give our resolved words (an independent check of every instruction relocation
+      field, which a deliberately broken `LDST16_ABS_LO12_NC` field fails), and so do 47 far
+      samples naming `ld --defsym` symbols at the ends of each field's reach (which a
+      `CALL26` value truncated to 18 bits fails); where the fields can hold a fixup is
+      computed independently (`expectResolves`), and both sides must agree with it; `.text`
+      holds exactly the accepted words, each at its offset; `objdump` of `as`'s object equals
+      `objdump` of our words (`.inst`), with no other instruction. Refused samples: `as` rejects them, or
+      they match a documented refusal (`expectedRefusal`, checked against the sample's
+      operands, not the checker's error) with the expected mnemonic in `objdump`; any other is
+      a gap. `retaa`/`retab` without `.arch_extension pauth`: `as`
+      rejects them.
+    - Results, quick and large (seeds 1 to 13 and the default): no disagreement between the
+      encoder and GNU `as` 2.45.1 (Arm GNU Toolchain 15.2) or 2.46 (Ubuntu 26.04's); 2.42
+      (the hosted arm runner's) only in CI. Refusals GNU `as` accepts, beyond 15.3's list,
+      now documented: an extended register of the wrong width (`as` silently encodes the
+      other width), `:lo12:` with `lsl #12`, 32-bit logical immediates below `-2^31` (`as`
+      takes the low 32 bits). `movz`/`movk`/`movn` of a negative immediate, listed as an `as`
+      rewrite in 15.3, is rejected by both versions.
+    - 15.2's `instrIssues` accepts every accepted sample (`prfm` with a `:lo12:` offset since
+      15.6, whose review of #78 made `instrIssues` take it).
+    - `LXA_A64_EXTRA_BIN` runs further binutils versions in the same step; a directory
+      missing any of the six tools, or a tool found elsewhere on `PATH`, fails the step.
+    - Codex round 1: the fixes above (branch boundaries at the fields' true widths, `tbnz`
+      included; operand-checked refusals; independent resolution ranges; far `ld` targets;
+      the full `.text` layout; the `LXA_A64_EXTRA_BIN` checks; distinct pair registers;
+      unsigned decimal spellings of 64-bit masks from `2^63`). Each was checked by a
+      deliberate mutation (a truncated `CALL26`, a checker refusing `add #1`, a stray `nop`,
+      a failing `LDST8` field), which the oracle fails.
+    - Codex round 2: placements at each field's ends, in and out of reach, and misaligned,
+      for every PC-relative kind (all must be exercised); every `readelf` relocation row
+      parsed and counted; `2^32 + 1` (a bitmask in its low bits) at 32 bits; pair writeback
+      to the first transfer register; `LC_ALL=C`; the script's own path for the reruns; both
+      gated samples required; `:lo12:`
+      with `lsl #12` documented (and checked) as keeping the shift. Mutations caught: a
+      `CALL26` field without its overflow check, a stray symbol-less relocation, a pair
+      writeback check of the second register only.
+    - Codex round 3: the documented refusals (from the operands alone) must be refused by the
+      checker; modifier, TLS-descriptor and literal-load refusals must show their relocation
+      in `objdump`; a far `adrp` exactly 4 GiB back (`-Ttext` above 4 GiB); literal branch
+      displacements one word inside each limit; `objcopy`, `nm` and `readelf` exit statuses
+      checked; relative `LXA_A64_EXTRA_BIN` directories resolved before the `cd`. Mutations
+      caught: an encoder taking 32-bit logical immediates down to `-2^32`, a printer dropping
+      `:got:`, a `readelf` exiting 3 after full output.
+    - Codex round 4: `as` must accept the modifier, literal-load and TLS-descriptor samples;
+      documented refusals' relocations compared with symbol and addend; the negative `as`
+      runs' exit statuses checked, and only `Error:`/`Warning:` at sample lines counted; data
+      directives (`.word`) rejected in the disassembly check; far samples checked at their
+      addresses and at both ends of every PC-relative kind; the signed endpoint `-2^31`
+      (and `-2^63`) in quick mode. Mutations caught: `:gto:`, `:got:wrong`, far `b` targets
+      moved near, `.word` for `.inst`, an encoder refusing `-2^31`, an `as` exiting 139.
+    - The decoder (15.4): every resolved word, ours and `as`'s with its relocations (each
+      external-symbol placement), and every word `ld` links, decodes (`decodeBytes`) to
+      `normalise` of the sample: about 47k words in quick mode, 190k in large, no failure.
   - **15.6: layout, branch relaxation, `check` and `print`** (branch `m15-layout`;
     `docs/ASM-aarch64.md`, "The program checker and branch relaxation (milestone 15, step
     15.6)"). x86-64 untouched:

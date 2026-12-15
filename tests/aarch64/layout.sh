@@ -11,16 +11,21 @@
 # offset. Each program of `rejected` (unrelaxed, one word past a branch's or `adr`'s range) must
 # be rejected by `as` with an out-of-range error, so the ranges the layout uses are `as`'s. The
 # CI step "AArch64: layout and relaxation agree with as". Further AArch64 assemblers, such as
-# other binutils versions, can be given in LXA_A64_EXTRA_AS, separated by spaces, or as a
-# binutils directory in LXA_A64_EXTRA_BIN (as for tests/aarch64/printed.sh).
+# other binutils versions, can be given in LXA_A64_EXTRA_AS, separated by spaces, or as
+# binutils directories in LXA_A64_EXTRA_BIN (as for tests/aarch64/printed.sh).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 lake build a64-layout >/dev/null || { echo "layout: build failed"; exit 2; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 .lake/build/bin/a64-layout "$tmp"
 read -r -a extra <<< "${LXA_A64_EXTRA_AS:-}"
-# LXA_A64_EXTRA_BIN, a directory of another binutils under native names, adds its `as`.
-[ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -x "$LXA_A64_EXTRA_BIN/as" ] && extra+=("$LXA_A64_EXTRA_BIN/as")
+# LXA_A64_EXTRA_BIN, directories of other binutils under native names (separated by spaces, as
+# for tests/aarch64/encoding-oracle.sh), adds each one's `as`; a directory without one fails.
+read -r -a extraBin <<< "${LXA_A64_EXTRA_BIN:-}"
+for d in "${extraBin[@]}"; do
+  [ -x "$d/as" ] || { echo "LXA_A64_EXTRA_BIN: no as in $d" >&2; exit 1; }
+  extra+=("$(cd "$d" && pwd)/as")
+done
 fail=0; n=0
 for asm in as "${extra[@]}"; do
   echo "as: $(command -v "$asm"): $("$asm" --version | head -1)"
