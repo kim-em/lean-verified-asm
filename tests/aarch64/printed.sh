@@ -13,8 +13,8 @@
 # "AArch64: printed programs assemble" (docs/AARCH64-TOOLCHAIN.md: native tool names; the CLI
 # and generators are Lean programs built for the host and run natively). Further AArch64
 # assemblers, such as other binutils versions (decision D1: every available version must
-# accept the printed forms), can be given in LXA_A64_EXTRA_AS, separated by spaces (or a binutils directory in
-# LXA_A64_EXTRA_BIN):
+# accept the printed forms), can be given in LXA_A64_EXTRA_AS, separated by spaces, or as a
+# binutils directory in LXA_A64_EXTRA_BIN:
 #   tests/aarch64/printed.sh                                         (arm64)
 #   PATH=$CROSS/wrap:$PATH LXA_A64_EXTRA_AS=/path/to/aarch64-linux-gnu-as tests/aarch64/printed.sh
 set -euo pipefail
