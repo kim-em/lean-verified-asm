@@ -331,7 +331,8 @@ def genLogicalImm (m : Mode) : Gen Unit := do
       let forms := if m == .quick then [forms.getD (j % forms.length) (base, none)] else forms
       for (i, sp) in forms do emit cls (fun _ => i) sp
     -- Not bitmasks: zero, all ones, out of range, random values.
-    for v in [0, -1, 2 ^ mb - 1, 5, 2 ^ mb, -(2 ^ (mb - 1)) - 1] do
+    -- At 32 bits, `2 ^ 32 + 1`: out of range, though its low bits are a bitmask.
+    for v in [0, -1, 2 ^ mb - 1, 5, 2 ^ mb, -(2 ^ (mb - 1)) - 1] ++ (if mb = 32 then [2 ^ 32 + 1] else []) do
       emit' cls (logicI (← liftG (below 4)) w (← liftG reg) (← liftG reg) (ci v))
     for _ in [0:count m 20] do
       let v ← liftG (below (2 ^ mb))
@@ -619,6 +620,7 @@ def genLoadStore (m : Mode) : Gen Unit := do
       emit' cls (mk 3 3 (immAddr 1 0 ix))
       emit' cls (mk 31 31 (immAddr 1 s ix))
       emit' cls (mk 4 5 (immAddr 5 s ix))
+      emit' cls (mk 5 4 (immAddr 5 s ix))
     emit' cls (mk 0 1 ⟨rs .W64 2, .reg ⟨⟨.W64, rz .W64 3⟩, ⟨.UXTX, .E0⟩⟩⟩)
     emit cls fun i => mk 0 1 ⟨rs .W64 2, .imm ⟨.lo12 (lbl .ext i), none⟩⟩
 
@@ -883,17 +885,37 @@ structure Reloc where
   addend : Int
   deriving Repr, BEq
 
-/-- `readelf -rW` output. -/
-def parseRelocs (s : String) : Array Reloc := Id.run do
+/-- `readelf -rW` output: the relocations, the number the section headers declare, and any
+relocation row that does not parse. -/
+def parseRelocs (s : String) : Array Reloc × Nat × Array String := Id.run do
   let mut out := #[]
+  let mut declared := 0
+  let mut bad := #[]
   for line in s.splitOn "\n" do
-    match words line with
-    | off :: _ :: ty :: _ :: sym :: sign :: add :: _ =>
-      if ty.startsWith "R_AARCH64" then
-        if let (some o, some a) := (parseHex off, parseHex add) then
+    let ws := words line
+    if line.startsWith "Relocation section" then
+      match (ws.dropWhile (· ≠ "contains")).drop 1 with
+      | n :: _ => declared := declared + (n.toNat?.getD 0)
+      | [] => bad := bad.push line
+      continue
+    -- A row: a hexadecimal offset, the info word, the type, and then a symbol with an addend,
+    -- or (no symbol) just the addend.
+    match ws with
+    | off :: info :: ty :: rest =>
+      if (parseHex off).isNone || (parseHex info).isNone then continue
+      let some o := parseHex off | continue
+      unless ty.startsWith "R_AARCH64_" do bad := bad.push line; continue
+      match rest with
+      | [_, sym, sign, add] =>
+        if let some a := parseHex add then
           out := out.push { offset := o, type := ty, sym, addend := if sign = "-" then -(a : Int) else a }
-    | _ => pure ()
-  return out
+        else bad := bad.push line
+      | [add] =>
+        if let some a := parseHex add then out := out.push { offset := o, type := ty, sym := "", addend := a }
+        else bad := bad.push line
+      | _ => bad := bad.push line
+    | _ => if (line.splitOn "R_AARCH64").length > 1 then bad := bad.push line
+  return (out, declared, bad)
 
 def allKinds : List RelocKind := [.call26, .jump26, .condbr19, .tstbr14, .adrPrelLo21,
   .adrPrelPgHi21, .addAbsLo12Nc, .ldst8AbsLo12Nc, .ldst16AbsLo12Nc, .ldst32AbsLo12Nc,
@@ -932,6 +954,29 @@ def placements (pc : Int) : List (Kraken.Label → Option Int) :=
   [fun s => if s = "ext2" then some 0x80040 else some 0x80000,
    fun s => if s = "ext2" then some (pc / 16 * 16 + 0x80) else some (pc / 16 * 16 + 0x40)]
 
+/-- For a fixup against an external symbol at `P`, the values `S + A` at its field's ends: the
+last in reach and the first out of it either way, and (for the branches) a misaligned one. -/
+def boundaryTargets (kind : RelocKind) (P : Int) : List Int :=
+  let page (v : Int) : Int := v / 4096 * 4096
+  let ends (lim step : Int) : List Int := [lim - step, lim, -lim, -lim - step]
+  match kind with
+  | .call26 | .jump26 => (ends (2 ^ 27) 4 ++ [2, -2]).map (P + ·)
+  | .condbr19 => (ends (2 ^ 20) 4 ++ [2, -2]).map (P + ·)
+  | .tstbr14 => (ends (2 ^ 15) 4 ++ [2, -2]).map (P + ·)
+  | .adrPrelLo21 => (ends (2 ^ 20) 1).map (P + ·)
+  | .adrPrelPgHi21 => (ends (2 ^ 20) 1).map (page P + 4096 * · + 0x123)
+  | .ldst16AbsLo12Nc | .ldst32AbsLo12Nc | .ldst64AbsLo12Nc => [0x80001, 0x80002, 0x80004]
+  | _ => []
+
+/-- The placements of `f`'s external symbols at its fields' ends (`boundaryTargets`), the other
+external symbol far. -/
+def boundaryPlacements (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment RelocKind) :
+    List (Kraken.Label → Option Int) :=
+  f.fixups.flatMap fun x =>
+    if (L x.symbol).isSome then [] else
+    (boundaryTargets x.kind (pc + x.offset)).map fun t s =>
+      if s = x.symbol then some (t - x.addend) else (placements pc).head! s
+
 /-- Whether a fixup can resolve with the symbol at `S`, the fixup at `P`: the field ranges and
 alignments of AAELF64's relocation table, independently of `RelocKind.apply`. -/
 def expectResolves (kind : RelocKind) (S A P : Int) : Bool :=
@@ -953,7 +998,7 @@ def expectResolves (kind : RelocKind) (S A P : Int) : Bool :=
 def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let text ← IO.FS.readBinFile (dir / "text.bin")
   let syms := parseSyms (← IO.FS.readFile (dir / "syms.txt"))
-  let relocs := parseRelocs (← IO.FS.readFile (dir / "relocs.txt"))
+  let (relocs, declared, unparsed) := parseRelocs (← IO.FS.readFile (dir / "relocs.txt"))
   let relocAt : Std.HashMap Nat (List Reloc) :=
     relocs.foldl (fun acc r => acc.insert r.offset ((acc.getD r.offset []) ++ [r])) {}
   let L : Kraken.Label → Option Int := fun s => (syms.get? s).map Int.ofNat
@@ -964,6 +1009,7 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let mut exact := 0
   let mut decoded := 0
   let mut unresolvable := 0
+  let mut refusedAt : Std.HashSet String := {}
   let mut seen : Nat := 0
   -- The layout: every label (refused samples' too) after the words of the accepted samples
   -- before it, and nothing else in `.text`.
@@ -1011,7 +1057,7 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         ({ offset := r.offset - pc, kind, symbol := r.sym, addend := r.addend } : Fixup RelocKind)
       if asFix.length ≠ asRel.length then
         failures := failures.push (fail s!"unknown relocation types: {repr asRel}")
-      for P in placements pc do
+      for P in placements pc ++ boundaryPlacements L pc f do
         let L' : Kraken.Label → Option Int := fun s =>
           if s = ".text" then some 0 else (L s).orElse fun _ => P s
         let expect := f.fixups.all fun x =>
@@ -1029,14 +1075,34 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
             else failures := failures.push (fail s!"{who} resolved word {hexWord w} decodes to {repr (AArch64Asm.Decode.decodeBytes w)}, not normalise {repr (AArch64Asm.Decode.normalise L' pc i.instr)}")
         | .error e, .error _ =>
           if expect then failures := failures.push (fail s!"resolves neither way where the fields hold the fixups: {e}")
-          else unresolvable := unresolvable + 1
+          else
+            unresolvable := unresolvable + 1
+            for x in f.fixups do
+              if let some S := L' x.symbol then
+                if !expectResolves x.kind S x.addend (pc + x.offset) then
+                  let d := S + x.addend - (pc + x.offset)
+                  let why := if asResolves x.kind && x.kind != .adrPrelLo21 && d % 4 ≠ 0 then "misaligned"
+                    else if x.kind matches .ldst16AbsLo12Nc | .ldst32AbsLo12Nc | .ldst64AbsLo12Nc then "misaligned"
+                    else "out of range"
+                  refusedAt := refusedAt.insert s!"{x.kind.elfName} {why}"
         | .ok _, .error e => failures := failures.push (fail s!"as's relocations don't resolve where ours do: {e}")
         | .error e, .ok _ => failures := failures.push (fail s!"our fixups don't resolve where as's do: {e}")
   if seen ≠ relocs.size then
     failures := failures.push s!"{relocs.size - seen} relocations at no instance"
+  if relocs.size ≠ declared then
+    failures := failures.push s!"readelf lists {declared} relocations, {relocs.size} parsed"
+  for l in unparsed do failures := failures.push s!"unparsed relocation row: {l}"
+  -- Every PC-relative kind's overflow, and every branch kind's alignment, is exercised.
+  let wanted := ["R_AARCH64_CALL26", "R_AARCH64_JUMP26", "R_AARCH64_CONDBR19", "R_AARCH64_TSTBR14"].flatMap
+    (fun k => [s!"{k} out of range", s!"{k} misaligned"]) ++
+    ["R_AARCH64_ADR_PREL_LO21 out of range", "R_AARCH64_ADR_PREL_PG_HI21 out of range",
+     "R_AARCH64_LDST16_ABS_LO12_NC misaligned", "R_AARCH64_LDST32_ABS_LO12_NC misaligned",
+     "R_AARCH64_LDST64_ABS_LO12_NC misaligned"]
+  for w in wanted do
+    unless refusedAt.contains w do failures := failures.push s!"no placement exercises {w}"
   IO.FS.writeFile (dir / "ours.s") (ours ++ s!"i_{all.size}:\ni_end:\n")
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
-  IO.println s!"a64-encoding-oracle: {is.size} accepted instances: {exact} identical (word and relocations), {failures.size} failures; {unresolvable} placements resolve neither way, as the fields' ranges and alignments say (a local :lo12: target the access size does not divide)"
+  IO.println s!"a64-encoding-oracle: {is.size} accepted instances: {exact} identical (word and relocations), {failures.size} failures; {unresolvable} placements resolve neither way, as the fields' ranges and alignments say ({refusedAt.size} kinds and reasons: {refusedAt.toList.mergeSort (· ≤ ·)})"
   IO.println s!"a64-encoding-oracle: decoder: {decoded} resolved words (ours and as's, at each placement) decode to normalise"
   return if failures.isEmpty then 0 else 1
 
@@ -1254,7 +1320,7 @@ def expectedRefusal (i : Instr) (e : InstrCheckError) : Option (String × List S
     match i with
     | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
       if hasSym t then some ("a relocation modifier (milestones 16 and 20)", ["add"])
-      else some (":lo12: with lsl #12: as relocates the unshifted field (ADD_ABS_LO12_NC)", ["add"])
+      else some (":lo12: with lsl #12: as keeps the shift and puts ADD_ABS_LO12_NC's low 12 bits in the shifted field", ["add"])
     | ⟨_, .B t⟩ | ⟨_, .BL t⟩ =>
       if !(t matches .int64 _) && (litValue t).isSome then
         some ("an integer expression as a branch target: Kraken reads it as absolute, as as relative", [mnemonicOf i])
@@ -1269,6 +1335,14 @@ def expectedRefusal (i : Instr) (e : InstrCheckError) : Option (String × List S
     | ⟨_, .BLR_tlsdesc ..⟩ => some ("TLS descriptors (milestone 20)", ["blr"])
     | _ => none
   | _ => none
+
+/-- What `objdump` must also show for a documented refusal: `:lo12:` with `lsl #12` keeps the
+shift, with `ADD_ABS_LO12_NC` filling the (shifted) immediate field. -/
+def requiredText (i : Instr) : List String :=
+  match i with
+  | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
+    if hasSym t then [] else ["lsl #12", "R_AARCH64_ADD_ABS_LO12_NC"]
+  | _ => []
 
 /-- The first word of an `objdump` instruction text (its mnemonic). -/
 def mnemonic (t : String) : String := ((t.splitOn "\t").headD "").trimAscii.toString
@@ -1302,8 +1376,9 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     match expectedRefusal i.instr e with
     | none => failures := failures.push (fail s!"a gap: the checker refuses it ({e}), GNU as accepts it as {shown}")
     | some (why, mns) =>
-      if !(shown.any fun t => mns.contains (mnemonic t)) then
-        failures := failures.push (fail s!"refused ({why}), but as assembles {shown}, not {mns}")
+      let need := requiredText i.instr
+      if !(shown.any fun t => mns.contains (mnemonic t) && need.all fun n => (t.splitOn n).length > 1) then
+        failures := failures.push (fail s!"refused ({why}), but as assembles {shown}, not {mns} with {need}")
       else rules := rules.insert why (rules.getD why 0 + 1)
   let total := (refusedInsts m seed).size
   IO.println s!"a64-encoding-oracle: {total} refused samples: as rejects {rejected}, accepts {total - rejected}"
@@ -1331,10 +1406,11 @@ def issueText : VerifiedAsm.FormIssue → String
 
 /-- The accepted forms the printer's rules refuse, known: `prfm` with a `:lo12:` offset, which
 GNU `as` assembles to the encoder's word with `LDST64_ABS_LO12_NC` (the oracle checks it), but
-which `instrIssues` takes only in single loads and stores. -/
-def printerOnly (i : Instr) : Bool :=
+which `instrIssues` takes only in single loads and stores; only that issue is allowed. -/
+def printerOnly (i : Instr) (x : VerifiedAsm.FormIssue) : Bool :=
   match i with
-  | ⟨_, .PRFM _ { off := .imm { imm := .lo12 _, index := none }, .. }⟩ => true
+  | ⟨_, .PRFM _ { off := .imm { imm := .lo12 _, index := none }, .. }⟩ =>
+    issueText x == ":lo12: outside `add #imm` and single load or store offsets"
   | _ => false
 
 def issues (m : Mode) (seed : Nat) : IO UInt32 := do
@@ -1346,7 +1422,7 @@ def issues (m : Mode) (seed : Nat) : IO UInt32 := do
     let iss := AArch64Asm.AArch64.instrIssues i.instr
     if !i.accepted then continue
     if iss.isEmpty then clean := clean + 1; continue
-    unless printerOnly i.instr do
+    unless iss.all (printerOnly i.instr) do
       failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): encodes as GNU as does, but instrIssues gives {iss.map issueText}"
     for x in iss do
       let t := issueText x

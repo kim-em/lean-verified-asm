@@ -14,6 +14,10 @@
 # by spaces: the oracle then runs once more with each first on PATH, e.g.
 #   PATH=$CROSS/wrap:$PATH LXA_A64_EXTRA_BIN=/path/to/binutils-2.46/bin tests/aarch64/encoding-oracle.sh
 set -uo pipefail
+# The tools' messages are parsed (`Error:`), so in the C locale.
+export LC_ALL=C
+# This script, by absolute path, for the reruns below (after the `cd`).
+self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
 cd "$(dirname "$0")/../.."
 tools="as ld objcopy nm readelf objdump"
 if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_ORACLE_INNER:-}" ]; then
@@ -25,9 +29,9 @@ if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_ORACLE_INNER:-}" ]; then
     done
   done
   st=0
-  LXA_A64_ORACLE_INNER=1 "$0" "$@" || st=$?
+  LXA_A64_ORACLE_INNER=1 "$self" "$@" || st=$?
   for d in $LXA_A64_EXTRA_BIN; do
-    s=0; LXA_A64_ORACLE_INNER=1 LXA_A64_ORACLE_DIR="$d" PATH="$d:$PATH" "$0" "$@" || s=$?
+    s=0; LXA_A64_ORACLE_INNER=1 LXA_A64_ORACLE_DIR="$d" PATH="$d:$PATH" "$self" "$@" || s=$?
     [ $s -gt $st ] && st=$s
   done
   exit $st
@@ -106,6 +110,10 @@ objdump -drz --no-show-raw-insn -w "$tmp/refused-ok.o" > "$tmp/dis_refused.txt" 
 
 # Feature-gated forms: as rejects each without `.arch_extension pauth`.
 n=$(($(wc -l < "$tmp/gated.s") - 1))
+for g in retaa retab; do
+  grep -qx "	$g" "$tmp/gated.s" || { echo "FAIL: gated.s has no $g"; fail=1; }
+done
+[ $n -eq 2 ] || { echo "FAIL: gated.s has $n samples, not 2"; fail=1; }
 as --fatal-warnings "$tmp/gated.s" -o "$tmp/g.o" 2> "$tmp/g.err"
 f0=$fail
 for i in $(seq 2 $((n + 1))); do

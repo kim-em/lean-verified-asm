@@ -530,6 +530,14 @@
       unsigned decimal spellings of 64-bit masks from `2^63`). Each was checked by a
       deliberate mutation (a truncated `CALL26`, a checker refusing `add #1`, a stray `nop`,
       a failing `LDST8` field), which the oracle fails.
+    - Codex round 2: placements at each field's ends, in and out of reach, and misaligned,
+      for every PC-relative kind (all must be exercised); every `readelf` relocation row
+      parsed and counted; `2^32 + 1` (a bitmask in its low bits) at 32 bits; pair writeback
+      to the first transfer register; `LC_ALL=C`; the script's own path for the reruns; both
+      gated samples required; `printerOnly` allows only the known `:lo12:` issue; `:lo12:`
+      with `lsl #12` documented (and checked) as keeping the shift. Mutations caught: a
+      `CALL26` field without its overflow check, a stray symbol-less relocation, a pair
+      writeback check of the second register only.
     - The decoder (15.4): every resolved word, ours and `as`'s with its relocations (each
       external-symbol placement), and every word `ld` links, decodes (`decodeBytes`) to
       `normalise` of the sample: about 47k words in quick mode, 190k in large, no failure.

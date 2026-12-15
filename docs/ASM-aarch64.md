@@ -189,7 +189,9 @@ multiple of the size in `[0, 4095 × size]` (GNU `as` assembles `ldur`/`stur`/`p
 `sub`, and shifts it if it must: `add x0, x1, #-4096` is `sub x0, x1, #1, lsl #12`) or one
 above 4095 (it adds `lsl #12`); an extended register of the wrong width (GNU `as`
 silently encodes the other width: `add x0, x1, x2, uxth` as `w2`, `add x0, x1, w2, uxtx` as
-`x2`); `:lo12:` with `lsl #12` (GNU `as` puts `ADD_ABS_LO12_NC` in the unshifted field); a
+`x2`); `:lo12:` with `lsl #12` (GNU `as` keeps the shift and puts `ADD_ABS_LO12_NC`'s low 12
+bits in the shifted field: with `ext` at `0xab4`, `add x0, x1, :lo12:ext, lsl #12` links as
+`add x0, x1, #0xab4, lsl #12`); a
 32-bit logical immediate below `-2^31` (GNU `as` takes its low 32 bits, as Kraken's semantics
 does; the encoder takes `[-2^31, 2^32)` only). `movz`/`movk`/`movn` of a negative immediate
 is refused too; GNU `as` 2.45.1 and 2.46 reject it. The encoding oracle (below) checks each of
@@ -323,12 +325,17 @@ printer and sorted by `checkInstr` (every feature on):
     a relocation against `.text`, as `as` leaves them;
   - `.text` must be exactly the accepted words: each label (a refused sample's too) at four
     bytes per accepted sample before it, and nothing after the last;
-  - fully resolved, with the external symbols placed far and near, our fragment and `as`'s
-    word with its relocations must give the same word. Whether a placement can resolve is
-    computed independently, from AAELF64's field ranges and alignments (`expectResolves`):
-    both sides must resolve where it says so, and both must fail where it does not (a local
-    `:lo12:` target the access size does not divide);
-  - the instances with an external fixup are linked by `ld`, with the symbols defined in their
+  - `readelf -rW`'s relocations must all parse (rows without a symbol too), as many as its
+    section headers declare, each at an instance;
+  - fully resolved, with the external symbols placed far, near, and at each field's ends (the
+    last target in reach and the first out of it either way, and a misaligned branch target
+    or `:lo12:` access), our fragment and `as`'s word with its relocations must give the same
+    word. Whether a placement can resolve is computed independently, from AAELF64's field
+    ranges and alignments (`expectResolves`): both sides must resolve where it says so, and
+    both must fail where it does not. Every PC-relative kind's overflow, and every branch
+    kind's and scaled `:lo12:` kind's misalignment, must be among the failures;
+  - the instances with a fixup against an external symbol (not the others: local `adrp` and
+    `:lo12:` fixups are resolved only in Lean, above) are linked by `ld`, with the symbols defined in their
     middle, and each linked word must equal our fragment resolved at the linked addresses. So
     are 45 far samples, linked only: branches, `adr`, `adrp` and `:lo12:` naming absolute
     symbols (`ld --defsym`, with `-Ttext`) at the last word in reach either way and well inside
@@ -347,12 +354,13 @@ printer and sorted by `checkInstr` (every feature on):
   register width, the modifier), not the checker's error, so a checker that wrongly refuses a
   good form shows up. For each, `objdump` must show one of the expected mnemonics for `as`'s
   word. Any other sample `as` accepts is a gap, and fails.
-* **Feature-gated** forms (`retaa`, `retab`): `as` must reject them without
-  `.arch_extension pauth`, and the checker without `pauth`.
+* **Feature-gated** forms (`retaa`, `retab`, both required to be present): `as` must reject
+  them without `.arch_extension pauth`, and the checker without `pauth`.
 
 * **The printer's rules**: `instrIssues` must accept every accepted sample, except the known
   `prfm` with a `:lo12:` offset (`printerOnly`), which GNU `as` assembles to the encoder's word
-  and relocation but which `instrIssues` takes only in single loads and stores.
+  and relocation but which `instrIssues` takes only in single loads and stores; only that
+  issue is allowed on it.
 
 * **The decoder** (step 15.4): every fully resolved word (ours, `as`'s with its relocations at
   each placement of the external symbols, and `ld`'s) must decode (`decodeBytes`) to
@@ -363,7 +371,7 @@ Integer `adrp` targets are not generated: GNU
 in the same invocation when `LXA_A64_EXTRA_BIN` names their directories (tools under native
 names, separated by spaces). Each directory must hold all six tools (`as`, `ld`, `objcopy`,
 `nm`, `readelf`, `objdump`), and each run checks that every tool it finds on `PATH` is from
-its directory. Decision D1: the checker refuses
+its directory. The tools run in the C locale (`LC_ALL=C`), since their messages are parsed. Decision D1: the checker refuses
 the union of what every AArch64 binutils version rejects. The oracle is green with 2.45.1 (the
 Arm GNU Toolchain, `aarch64-cross`) and 2.46 (Ubuntu 26.04's), quick and large, and the hosted
 arm job runs it with Ubuntu 24.04's 2.42.
