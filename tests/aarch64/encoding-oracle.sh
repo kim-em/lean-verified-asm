@@ -8,8 +8,22 @@
 # `readelf` and `objdump` (natively on arm64; elsewhere a cross binutils' directory, as in
 # docs/AARCH64-TOOLCHAIN.md). Nothing is run, so LXA_EXEC is not used. The Lean
 # program is the host build.
+#
+# Further AArch64 binutils (other versions; decision D1: every available version must agree)
+# can be given in LXA_A64_EXTRA_BIN, directories of tools under their native names separated
+# by spaces: the oracle then runs once more with each first on PATH, e.g.
+#   PATH=$CROSS/wrap:$PATH LXA_A64_EXTRA_BIN=/path/to/binutils-2.46/bin tests/aarch64/encoding-oracle.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_ORACLE_INNER:-}" ]; then
+  st=0
+  LXA_A64_ORACLE_INNER=1 "$0" "$@" || st=$?
+  for d in $LXA_A64_EXTRA_BIN; do
+    s=0; LXA_A64_ORACLE_INNER=1 PATH="$d:$PATH" "$0" "$@" || s=$?
+    [ $s -gt $st ] && st=$s
+  done
+  exit $st
+fi
 mode=${1:-quick}
 seed=${2:-20261215}
 lake build a64-encoding-oracle >/dev/null || { echo "a64-encoding-oracle: build failed"; exit 2; }
@@ -70,6 +84,9 @@ fi
 nm "$tmp/refused-ok.o" > "$tmp/refused-syms.txt"
 objdump -drz --no-show-raw-insn -w "$tmp/refused-ok.o" > "$tmp/dis_refused.txt" || { echo "FAIL: objdump failed on refused-ok.o"; exit 1; }
 "$exe" refusals "$mode" "$seed" "$tmp" || fail=1
+
+# The printer's rules (instrIssues, step 15.2) on the accepted samples.
+"$exe" issues "$mode" "$seed" || fail=1
 
 # Feature-gated forms: as rejects each without `.arch_extension pauth`.
 n=$(($(wc -l < "$tmp/gated.s") - 1))

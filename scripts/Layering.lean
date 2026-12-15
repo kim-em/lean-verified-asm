@@ -15,11 +15,12 @@ parsed from text). It imports them from their built `.olean`s (run `lake build` 
 puts a directory first on the search path) and prints one JSON object per line:
 
 * `{"file": F, "kind": "import", "message": M}`: `F`'s module imports a forbidden module,
-  directly or not (see `forbiddenInCore`; an instance may not import the other instance); `M`
-  names it, with a shortest import chain (breadth-first) and how many more forbidden modules
-  there are. The import graph is the one recorded in the `.olean` headers by the build, walked
-  on `Name`s, so no formatting of a source header and no module name (`«with space»`,
-  `«with-dash»`, `α`) can hide an edge.
+  directly or not (`forbiddenIn`: for the core `forbiddenInCore`; an instance may not import
+  the other instance or the other architecture's Kraken modules); `M` names it, with a
+  shortest import chain (breadth-first) and how many more forbidden modules there are. The
+  import graph is the one recorded in the `.olean` headers by the build, walked on `Name`s, so
+  no formatting of a source header and no module name (`«with space»`, `«with-dash»`, `α`) can
+  hide an edge.
 * `{"file": F, "kind": "decl", "message": M}`: a declaration of `F`'s module whose name (a
   private one's without its module prefix) has another library as its root: the elaborated
   name, wherever the source put it (`namespace «VerifiedAsm»`, `_root_.VerifiedAsm.f` on any
@@ -43,21 +44,40 @@ def x86FloatNeutral : List Name :=
   [`X86Float.Format, `X86Float.Spec.Value, `X86Float.Spec.Bijection, `X86Float.Literal.Grammar,
    `X86Float.Literal.Digits, `X86Float.Literal.Parse, `X86Float.Literal.ParseCorrect]
 
+/-- The second component of a module name (`X64Foo` in `Kraken.X64Foo.Bar`), or `""`. -/
+def second (m : Name) : String :=
+  match (m.components[1]? : Option Name) with
+  | some (.str .anonymous s) => s
+  | _ => ""
+
+/-- Kraken's x86-64 modules: the root module `Kraken` (it re-exports X64), `Kraken.X64…`, and
+the x86-64 runner and printer. -/
+def krakenX64 (m : Name) : Bool :=
+  m == `Kraken || [`KrakenRunnerX64, `Att2Intel].contains m.getRoot ||
+    (m.getRoot == `Kraken && (second m).startsWith "X64")
+
+/-- Kraken's AArch64 modules (`Kraken.AArch64…`, `KrakenAArch64…`, the AArch64 runner) and
+lean-hardware-float's `AArch64Float` (Arm FPCR and NaN rules). -/
+def krakenAArch64 (m : Name) : Bool :=
+  [`KrakenAArch64, `KrakenRunnerAArch64, `AArch64Float].contains m.getRoot ||
+    (m.getRoot == `Kraken && (second m).startsWith "AArch64")
+
 /-- A module the core may not import: an instance, Kraken's root module (it re-exports X64),
 Kraken's X64 and AArch64 modules and runners, x86-64 floating point, or any module of
 lean-hardware-float's `AArch64Float` (Arm FPCR and NaN rules). The architecture-neutral
 `IEEEFloat` modules stay available. -/
 def forbiddenInCore (m : Name) : Bool :=
-  let cs := m.components
-  let second := match cs[1]? with
-    | some (.str .anonymous s) => s
-    | _ => ""
-  instances.contains m.getRoot ||
-    [`KrakenAArch64, `KrakenRunnerX64, `KrakenRunnerAArch64, `Att2Intel].contains m.getRoot ||
-    m == `Kraken ||
-    (m.getRoot == `Kraken && (second.startsWith "X64" || second.startsWith "AArch64")) ||
-    (m.getRoot == `X86Float && !x86FloatNeutral.contains m) ||
-    m.getRoot == `AArch64Float
+  instances.contains m.getRoot || krakenX64 m || krakenAArch64 m ||
+    (m.getRoot == `X86Float && !x86FloatNeutral.contains m)
+
+/-- A module the library `lib` may not import. The core: `forbiddenInCore`. An instance: the
+other instance, and the other architecture's Kraken modules: `AArch64Asm` none of
+`krakenX64` (Kraken's root module, `Kraken.X64…`), `X86Asm` none of `krakenAArch64`
+(`Kraken.AArch64…`), so that each instance builds on its own architecture's AST alone. -/
+def forbiddenIn (lib m : Name) : Bool :=
+  if lib == `VerifiedAsm then forbiddenInCore m
+  else (instances.contains m.getRoot && m.getRoot != lib) ||
+    (lib == `AArch64Asm && krakenX64 m) || (lib == `X86Asm && krakenAArch64 m)
 
 def hasRange (env : Environment) (n : Name) : Bool :=
   (declRangeExt.find? (level := .exported) env n).isSome ||
@@ -190,9 +210,7 @@ unsafe def check (paths : List System.FilePath) (files : List String) : IO UInt3
     unless owners.contains lib do continue
     if lib == `VerifiedAsm then core := core + 1
     -- Imports.
-    let bad := (closure imports m).filter fun (n, _) =>
-      if lib == `VerifiedAsm then forbiddenInCore n
-      else instances.contains n.getRoot && n.getRoot != lib
+    let bad := (closure imports m).filter fun (n, _) => forbiddenIn lib n
     if h : 0 < bad.size then
       let (n, chain) := bad[0]
       let more := if bad.size > 1 then s!", and {bad.size - 1} more forbidden modules" else ""

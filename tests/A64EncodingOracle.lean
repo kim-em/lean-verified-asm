@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Check
+import AArch64Asm.Program.AArch64
 import Kraken.AArch64.Print
 
 /-!
@@ -1148,6 +1149,49 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   if !failures.isEmpty then IO.println s!"a64-encoding-oracle: {failures.size} unexplained refusals"
   return if failures.isEmpty then 0 else 1
 
+/-! ## The printer's rules (step 15.2)
+
+`AArch64Asm.AArch64.instrIssues` says which instructions Kraken's printer renders as GNU `as`
+reads them. `issues` runs it on every sample: no accepted sample's word may differ from `as`'s
+(checked by `compare`), so an issue on one is a form the full checker refuses although it would
+print and encode faithfully (listed, by reason); and every refused sample that `as` accepts
+as something other than what Kraken means is one the printer's rules must refuse, unless the
+encoder already does (both refuse it: the check holds by construction). -/
+
+def issueText : VerifiedAsm.FormIssue → String
+  | .arch w => w
+  | e => reprStr e
+
+/-- The accepted forms the printer's rules refuse, known: `prfm` with a `:lo12:` offset, which
+GNU `as` assembles to the encoder's word with `LDST64_ABS_LO12_NC` (the oracle checks it), but
+which `instrIssues` takes only in single loads and stores. -/
+def printerOnly (i : Instr) : Bool :=
+  match i with
+  | ⟨_, .PRFM _ { off := .imm { imm := .lo12 _, index := none }, .. }⟩ => true
+  | _ => false
+
+def issues (m : Mode) (seed : Nat) : IO UInt32 := do
+  let mut byIssue : Std.HashMap String (Nat × String) := {}
+  let mut clean := 0
+  let mut failures : Array String := #[]
+  let all := insts m seed
+  for i in all do
+    let iss := AArch64Asm.AArch64.instrIssues i.instr
+    if !i.accepted then continue
+    if iss.isEmpty then clean := clean + 1; continue
+    unless printerOnly i.instr do
+      failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): encodes as GNU as does, but instrIssues gives {iss.map issueText}"
+    for x in iss do
+      let t := issueText x
+      let (n, ex) := byIssue.getD t (0, i.text)
+      byIssue := byIssue.insert t (n + 1, ex)
+  let acc := (all.filter (·.accepted)).size
+  IO.println s!"a64-encoding-oracle: instrIssues: {clean} of the {acc} accepted samples print faithfully; refused by the printer's rules only:"
+  for (t, n, ex) in byIssue.toList.mergeSort (fun a b => a.1 ≤ b.1) do
+    IO.println s!"  {n}: {t} (e.g. {ex})"
+  for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
+  return if failures.isEmpty then 0 else 1
+
 /-- Counts per class: accepted, refused. -/
 def stats (m : Mode) (seed : Nat) : IO UInt32 := do
   let mut t : Std.HashMap String (Nat × Nat) := {}
@@ -1177,6 +1221,7 @@ def main (args : List String) : IO UInt32 := do
   | ["link", m, seed, dir] => run link m seed dir
   | ["split", m, seed, dir] => run split m seed dir
   | ["refusals", m, seed, dir] => run refusals m seed dir
+  | ["issues", m, seed] => run (fun m s _ => issues m s) m seed "."
   | ["stats", m, seed] => run (fun m s _ => stats m s) m seed "."
   | _ =>
     IO.eprintln "usage: a64-encoding-oracle (gen|compare|link|text|split|refusals) (quick|large) SEED DIR\n       a64-encoding-oracle stats (quick|large) SEED"
