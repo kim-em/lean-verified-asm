@@ -89,11 +89,16 @@ lake exe lean-verified-asm input.json -o out.s --target=x86_64 [--pic|--pie] \
     [--features=popcnt,lzcnt,bmi1,cx16,adx,bmi2,fma] [--cet] [--stack-protector] \
     [--assume-copy-relocs] [--assume-canonical-plt] [--peephole] [--emit=asm|obj] \
     [--decls-at-use]
+lake exe lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] \
+    [--features=pauth] [--decls-at-use]
 ```
 
 The input is a program in the JSON format (`docs/ASM.md`, "JSON"), whose `"target"` must be
-`--target`'s; `--target=` is required, and `aarch64` is reserved (refused as not yet supported,
-exit 2). The exit codes are in `docs/ASM.md`, "The CLI".
+`--target`'s; `--target=` is required. For `aarch64` the CLI writes assembly source only so far:
+`--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`,
+`--assume-canonical-plt` and `inline-asm` are refused as not yet supported (exit 2;
+`docs/ASM-aarch64.md`, "The AArch64 backend of the CLI"). The exit codes are in `docs/ASM.md`,
+"The CLI".
 
 ## Auditing
 

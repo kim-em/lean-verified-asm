@@ -1,0 +1,13 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "f", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lf_end"}}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "f"},
+      {"instr": {"op": "RETA", "key": "a"}},
+      {"label": ".Lf_end"}
+    ]}
+  ]
+}

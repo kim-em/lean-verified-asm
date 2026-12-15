@@ -390,9 +390,15 @@ jobs:
         # assemble with `as --fatal-warnings`, with every label and section where our layout
         # puts them; `as` rejects each one a word past a range, unrelaxed.
         run: tests/aarch64/layout.sh
+
       - name: "AArch64: encoding oracle"
         # The encoder against the AArch64 `as`, `ld` and `objdump` (tests/A64EncodingOracle.lean),
         # quick mode (large in the nightly run): every accepted sample's word, relocations and
         # disassembly; the linked words of the samples with an external-symbol fixup and of
         # the far samples (`ld`); every refused sample rejected by `as` or a documented refusal.
         run: tests/aarch64/encoding-oracle.sh quick
+
+      - name: "AArch64: CLI output assembles"
+        # Every successful `--target=aarch64` case of the JSON fixtures: the CLI's source
+        # assembles with `as --fatal-warnings`; hello.json, with -no-pie and -pie, links and runs.
+        run: tests/aarch64/cli.sh

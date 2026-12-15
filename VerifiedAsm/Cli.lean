@@ -72,7 +72,11 @@ structure Options where
   /-- `--assume-canonical-plt`. -/
   assumeCanonicalPlt : Bool := false
   peephole : Bool := false
+  /-- The output kind: the last `--emit=` given (`.asm` by default). -/
   emit : Emit := .asm
+  /-- Whether `--emit=obj` was given at all, even if a later `--emit=asm` overrides it: a
+  backend without an object writer refuses it (`AArch64Asm.backend`). -/
+  emitObjGiven : Bool := false
   /-- `--decls-at-use` (`PrintOptions.declsAtUse`). -/
   declsAtUse : Bool := false
   deriving Repr, Inhabited
@@ -102,6 +106,7 @@ structure Acc where
   assumeCanonicalPlt : Bool := false
   peephole : Bool := false
   emit : Emit := .asm
+  emitObjGiven : Bool := false
   declsAtUse : Bool := false
 
 def setCodeModel (acc : Acc) (m : CodeModel) : Except String Acc :=
@@ -130,7 +135,7 @@ def go (known : List String) : List String → Acc → Except String Acc
   | "--assume-canonical-plt" :: rest, acc => go known rest { acc with assumeCanonicalPlt := true }
   | "--peephole" :: rest, acc => go known rest { acc with peephole := true }
   | "--emit=asm" :: rest, acc => go known rest { acc with emit := .asm }
-  | "--emit=obj" :: rest, acc => go known rest { acc with emit := .obj }
+  | "--emit=obj" :: rest, acc => go known rest { acc with emit := .obj, emitObjGiven := true }
   | "--decls-at-use" :: rest, acc => go known rest { acc with declsAtUse := true }
   | arg :: rest, acc =>
     if arg.startsWith "--target=" then do
@@ -182,7 +187,8 @@ def parse (targets : List TargetSpec) (reserved : List String) (args : List Stri
                 features := ← parseFeatures spec acc.features, targetOptions := acc.targetOptions,
                 stackProtector := acc.stackProtector, assumeCopyRelocs := acc.assumeCopyRelocs,
                 assumeCanonicalPlt := acc.assumeCanonicalPlt,
-                peephole := acc.peephole, emit := acc.emit, declsAtUse := acc.declsAtUse }
+                peephole := acc.peephole, emit := acc.emit, emitObjGiven := acc.emitObjGiven,
+                declsAtUse := acc.declsAtUse }
 
 /-- `--target=` taken out of a subcommand's arguments (`inline-asm`), at option boundaries: the
 target, if given once (or repeated with the same value), and the other arguments in order. The

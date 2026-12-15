@@ -14,3 +14,4 @@ public import AArch64Asm.Decode.Normalise
 public import AArch64Asm.Json.Program
 public import AArch64Asm.Layout
 public import AArch64Asm.Interface
+public import AArch64Asm.Driver
