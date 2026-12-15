@@ -124,18 +124,22 @@ compiles Verso. The Pages workflow (`.github/workflows/pages.yml`) publishes the
 
 ```bash
 lake exe lean-verified-asm input.json -o out.s --target=x86_64 [--pic|--pie] \
-    [--features=popcnt,lzcnt,bmi1,cx16,adx,bmi2,fma] [--cet] [--stack-protector] \
+    [--features=popcnt,lzcnt,bmi1,cx16,adx,bmi2,fma,rdtscp] [--cet] [--stack-protector] \
     [--assume-copy-relocs] [--assume-canonical-plt] [--peephole] [--emit=asm|obj] \
     [--decls-at-use]
 lake exe lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] \
     [--features=pauth] [--decls-at-use]
+lake exe lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...] \
+    [--output REG]... [--implicit-cc] [--features=...] TEMPLATE
 ```
 
 The input is a program in the JSON format (`docs/ASM.md`, "JSON"), whose `"target"` must be
 `--target`'s; `--target=` is required. For `aarch64` the CLI writes assembly source;
 `--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`,
 `--assume-canonical-plt` and `inline-asm` are refused as not yet supported there (exit 2;
-`docs/ASM-aarch64.md`, "The AArch64 backend of the CLI"). The exit codes are in `docs/ASM.md`,
+`docs/ASM-aarch64.md`, "The AArch64 backend of the CLI"). `inline-asm` parses and checks a GNU
+inline-asm template into x86-64 items (`--implicit-cc` counts the flags as clobbered, as GCC
+does on x86; `docs/ASM-x86_64.md`, "Inline assembly"). The exit codes are in `docs/ASM.md`,
 "The CLI".
 
 ## Auditing
