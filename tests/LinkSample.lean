@@ -404,13 +404,41 @@ def copyHarness : String :=
   "  fprintf((FILE *)lx_cp_stderr_ldabs(), \"lx-copy: stderr %s\\n\", \"ok\");\n" ++
   "  return bad;\n}\n"
 
+/-- `p` with the data word `it` alone in section `sec`, at the global object `lx_w`, whose
+linked value the script checks (`wordSpec`). -/
+def withWord (p : X86Asm.Program) (sec : SectionName) (it : Item) : X86Asm.Program :=
+  { p with sections := p.sections ++ [⟨sec, [Item.align 3 .explicit, Item.label "lx_w", it]⟩],
+           symbols := p.symbols ++
+             [{ name := "lx_w", type := .object, definition := some (.atLabel (.bytes 8) 3) }] }
+
+/-- The data word at `lx_w` (`withWord`), for the script: `BYTES:abs:A` (`sym+A`),
+`BYTES:rel:A` (`sym+A - .`), or `-` without one. -/
+def wordSpec (p : X86Asm.Program) : String :=
+  let word := p.sections.findSome? fun s =>
+    match s.items.dropWhile (fun i => !(i matches .kraken (.label "lx_w"))) with
+    | _ :: .kraken (.word n e) :: _ => some (n, e)
+    | _ => none
+  match word with
+  | none => "-"
+  | some (n, e) =>
+    match X86.labelAddend e, e with
+    | some (_, k), _ => s!"{n}:abs:{k}"
+    | none, .sub t .before_current_instruction =>
+      match X86.labelAddend t with
+      | some (_, k) => s!"{n}:rel:{k}"
+      | none => "?"
+    | _, _ => "?"
+
 /-- What makes `ld` copy (`Check.forcesCopy`, `Check.copyExempt`), one case per program: name, the
 references to `lx_copy_obj` (of `libcopy.so`), whether the checkers accept it under `nonPic`, and
 what `ld` must do with it (`gcc -no-pie -Wl,-z,text` against `libcopy.so` and a trivial `main`):
 `"copy"` (links, with an `R_X86_64_COPY` for `lx_copy_obj`), `"nocopy"` (links, without one) or
-`"fail"` (does not link). The script checks the outcome exactly, so an accepted case must be
-`"copy"`, or `"nocopy"` with only dynamic relocations (the `.quad` in writable data). -/
-def copyCases : List (String × X86Asm.Program × Bool × String) :=
+`"fail"` (does not link), and for a failure the diagnostic `ld` must report. The script checks
+the outcome exactly, so an accepted case must be `"copy"`, or `"nocopy"` with only dynamic
+relocations (the `.quad` in writable data), and checks the linked value of the data word
+(`withWord`): the copy's address plus the addend (less its own, if PC-relative), or a dynamic
+relocation against `lx_copy_obj` with the addend. -/
+def copyCases : List (String × X86Asm.Program × Bool × String × String) :=
   let o := "lx_copy_obj"
   let pc64 : Item := .kraken (.word 8 (.sub (.label o) .before_current_instruction))
   let call : List Item := Emit.items (CodeModel.call .nonPic false o)
@@ -418,32 +446,35 @@ def copyCases : List (String × X86Asm.Program × Bool × String) :=
   let prog (text : List Item) (secs : List Section) : X86Asm.Program :=
     { sections := ⟨.text, fn "lx_cc" (text ++ [ret])⟩ :: secs,
       symbols := [{ name := o, type := .object }, fnSym "lx_cc"] }
-  let alone (sec : SectionName) (it : Item) := prog [] [⟨sec, [it]⟩]
-  let forced (sec : SectionName) (it : Item) := prog [leaRip o] [⟨sec, [it]⟩]
+  let alone (sec : SectionName) (it : Item) := withWord (prog [] []) sec it
+  let forced (sec : SectionName) (it : Item) := withWord (prog [leaRip o] []) sec it
   [-- Writable data alone: dynamic relocations (`.long` is refused by `ld`), no copy.
-   ("data-long", alone .data (Item.symAbs 4 o 0), false, "fail"),
-   ("data-rel", alone .data (Item.symPcRel32 o 0), false, "nocopy"),
-   ("data-quad", alone .data (Item.symAbs 8 o 0), true, "nocopy"),
-   ("data-quad-rel", alone .data pc64, false, "nocopy"),
+   ("data-long", alone .data (Item.symAbs 4 o 0), false, "fail",
+     s!"relocation R_X86_64_32 against symbol `{o}' can not be used when making a PDE object"),
+   ("data-rel", alone .data (Item.symPcRel32 o 0), false, "nocopy", ""),
+   ("data-quad", alone .data (Item.symAbs 8 o 0), true, "nocopy", ""),
+   ("data-quad-rel", alone .data pc64, false, "nocopy", ""),
    -- Read-only data alone: a copy.
-   ("rodata-long", alone .rodata (Item.symAbs 4 o 0), true, "copy"),
-   ("rodata-rel", alone .rodata (Item.symPcRel32 o 0), true, "copy"),
-   ("rodata-quad", alone .rodata (Item.symAbs 8 o 0), true, "copy"),
-   ("rodata-quad-rel", alone .rodata pc64, true, "copy"),
+   ("rodata-long", alone .rodata (Item.symAbs 4 o 0), true, "copy", ""),
+   ("rodata-rel", alone .rodata (Item.symPcRel32 o 0), true, "copy", ""),
+   ("rodata-quad", alone .rodata (Item.symAbs 8 o 0), true, "copy", ""),
+   ("rodata-quad-rel", alone .rodata pc64, true, "copy", ""),
    -- A non-allocated section alone does not link.
-   ("noalloc-quad", alone noAlloc (Item.symAbs 8 o 0), false, "fail"),
+   ("noalloc-quad", alone noAlloc (Item.symAbs 8 o 0), false, "fail",
+     s!"unresolvable R_X86_64_64 relocation against symbol `{o}'"),
    -- With a copy forced from code, writable and non-allocated words reach it, but for a `.long`
    -- in writable data.
-   ("data-long-forced", forced .data (Item.symAbs 4 o 0), false, "fail"),
-   ("data-rel-forced", forced .data (Item.symPcRel32 o 0), true, "copy"),
-   ("data-quad-rel-forced", forced .data pc64, true, "copy"),
-   ("noalloc-long-forced", forced noAlloc (Item.symAbs 4 o 0), true, "copy"),
-   ("noalloc-quad-forced", forced noAlloc (Item.symAbs 8 o 0), true, "copy"),
+   ("data-long-forced", forced .data (Item.symAbs 4 o 0), false, "fail",
+     s!"relocation R_X86_64_32 against symbol `{o}' can not be used when making a PDE object"),
+   ("data-rel-forced", forced .data (Item.symPcRel32 o 0), true, "copy", ""),
+   ("data-quad-rel-forced", forced .data pc64, true, "copy", ""),
+   ("noalloc-long-forced", forced noAlloc (Item.symAbs 4 o 0), true, "copy", ""),
+   ("noalloc-quad-forced", forced noAlloc (Item.symAbs 8 o 0), true, "copy", ""),
    -- Code: a copy, unless the name is also a branch target (then a canonical PLT entry, which
    -- `leaq` would reach).
-   ("lea-only", prog [leaRip o] [], true, "copy"),
-   ("call-only", prog call [], false, "nocopy"),
-   ("lea-and-call", prog (leaRip o :: call) [], false, "nocopy")]
+   ("lea-only", prog [leaRip o] [], true, "copy", ""),
+   ("call-only", prog call [], false, "nocopy", ""),
+   ("lea-and-call", prog (leaRip o :: call) [], false, "nocopy", "")]
 
 /-- Counterexamples outside the contract of `assumeCopyRelocs` (`docs/ASM-x86_64.md`, *Copy
 relocations*): programs the checker accepts with the flag, linked by the script in ways that
@@ -591,18 +622,21 @@ program: name, the references to `lx_plt_fn` (of `libplt.so`), whether the check
 under `nonPic` with `assumePlt`, and what `ld` must do with it (`gcc -no-pie -Wl,-z,text` against
 `libplt.so` and a trivial `main`): `"canonical"` (links, with the executable's dynamic symbol
 `lx_plt_fn` undefined and its value the PLT entry's address), `"plain"` (links, with value 0:
-the libraries see the function's own address) or `"fail"` (does not link). The script checks the
+the libraries see the function's own address) or `"fail"` (does not link), and for a failure the
+diagnostic `ld` must report. The script also checks the linked value of the data word
+(`withWord`): the PLT entry's address plus the addend (less its own, if PC-relative), or a
+dynamic relocation against `lx_plt_fn` with the addend. The script checks the
 outcome exactly, so an accepted case must be `"canonical"`, or `"plain"` with no direct
 reference to the address (the dynamic `.quad` in writable data, a `@PLT` call). -/
-def pltCases : List (String × X86Asm.Program × Bool × String) :=
+def pltCases : List (String × X86Asm.Program × Bool × String × String) :=
   let f := "lx_plt_fn"
   let pc64 : Item := .kraken (.word 8 (.sub (.label f) .before_current_instruction))
   let noAlloc : SectionName := .custom ".lx_noalloc" { alloc := false }
   let prog (text : List Item) (secs : List Section) : X86Asm.Program :=
     { sections := ⟨.text, fn "lx_pc" (text ++ [ret])⟩ :: secs,
       symbols := [{ name := f, type := .function }, fnSym "lx_pc"] }
-  let alone (sec : SectionName) (it : Item) := prog [] [⟨sec, [it]⟩]
-  let forced (sec : SectionName) (it : Item) := prog [movAbs f] [⟨sec, [it]⟩]
+  let alone (sec : SectionName) (it : Item) := withWord (prog [] []) sec it
+  let forced (sec : SectionName) (it : Item) := withWord (prog [movAbs f] []) sec it
   let abs32 : Item := .instr (.regular .W64 .W32 (.mov (.reg (.low .rax .W32))
     (.imm (.label f))) false)
   let ldabs : Item := ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (Emit.absAt (.label f)))))
@@ -617,62 +651,66 @@ def pltCases : List (String × X86Asm.Program × Bool × String) :=
     ins (.lea (.low .rax .W64) (Emit.ripRel (.add (.label l) (.int64 k))))
   [-- Code: absolute references give the canonical entry; PC-relative ones, branches and GOT
    -- references do not.
-   ("abs", prog [movAbs f] [], true, "canonical"),
-   ("abs32", prog [abs32] [], true, "canonical"),
-   ("ldabs", prog [ldabs] [], true, "canonical"),
-   ("lea", prog [leaRip f] [], false, "plain"),
-   ("ldrip", prog [ldrip] [], false, "plain"),
-   ("call", prog [callRel (.label f)] [], false, "plain"),
-   ("callplt", prog [callRel (.sym .plt f)] [], true, "plain"),
-   ("lea-and-got", prog (leaRip f :: got) [], false, "plain"),
-   ("lea-and-abs", prog [leaRip f, movAbs f] [], true, "canonical"),
-   ("call-and-abs", prog [callRel (.label f), movAbs f] [], true, "canonical"),
+   ("abs", prog [movAbs f] [], true, "canonical", ""),
+   ("abs32", prog [abs32] [], true, "canonical", ""),
+   ("ldabs", prog [ldabs] [], true, "canonical", ""),
+   ("lea", prog [leaRip f] [], false, "plain", ""),
+   ("ldrip", prog [ldrip] [], false, "plain", ""),
+   ("call", prog [callRel (.label f)] [], false, "plain", ""),
+   ("callplt", prog [callRel (.sym .plt f)] [], true, "plain", ""),
+   ("lea-and-got", prog (leaRip f :: got) [], false, "plain", ""),
+   ("lea-and-abs", prog [leaRip f, movAbs f] [], true, "canonical", ""),
+   ("call-and-abs", prog [callRel (.label f), movAbs f] [], true, "canonical", ""),
    -- Data alone: `.quad`/`.long` in read-only data give it; `.long f - .` does too, but is not
    -- counted; `.quad f - .` does not; in writable data `.quad` stays a dynamic relocation and
    -- `.long` is refused by `ld`; a non-allocated section alone does not link.
-   ("rodata-quad", alone .rodata (Item.symAbs 8 f 0), true, "canonical"),
-   ("rodata-long", alone .rodata (Item.symAbs 4 f 0), true, "canonical"),
-   ("rodata-rel", alone .rodata (Item.symPcRel32 f 0), false, "canonical"),
-   ("rodata-quad-rel", alone .rodata pc64, false, "plain"),
-   ("data-quad", alone .data (Item.symAbs 8 f 0), true, "plain"),
-   ("data-long", alone .data (Item.symAbs 4 f 0), false, "fail"),
-   ("data-rel", alone .data (Item.symPcRel32 f 0), false, "canonical"),
-   ("data-quad-rel", alone .data pc64, false, "plain"),
-   ("noalloc-quad", alone noAlloc (Item.symAbs 8 f 0), false, "fail"),
+   ("rodata-quad", alone .rodata (Item.symAbs 8 f 0), true, "canonical", ""),
+   ("rodata-long", alone .rodata (Item.symAbs 4 f 0), true, "canonical", ""),
+   ("rodata-rel", alone .rodata (Item.symPcRel32 f 0), false, "canonical", ""),
+   ("rodata-quad-rel", alone .rodata pc64, false, "plain", ""),
+   ("data-quad", alone .data (Item.symAbs 8 f 0), true, "plain", ""),
+   ("data-long", alone .data (Item.symAbs 4 f 0), false, "fail",
+     s!"relocation R_X86_64_32 against symbol `{f}' can not be used when making a PDE object"),
+   ("data-rel", alone .data (Item.symPcRel32 f 0), false, "canonical", ""),
+   ("data-quad-rel", alone .data pc64, false, "plain", ""),
+   ("noalloc-quad", alone noAlloc (Item.symAbs 8 f 0), false, "fail",
+     s!"unresolvable R_X86_64_64 relocation against symbol `{f}'"),
    -- With the entry forced from code, every word reaches it, but for a `.long` in writable data.
-   ("data-quad-forced", forced .data (Item.symAbs 8 f 0), true, "canonical"),
-   ("data-long-forced", forced .data (Item.symAbs 4 f 0), false, "fail"),
-   ("data-rel-forced", forced .data (Item.symPcRel32 f 0), true, "canonical"),
-   ("data-quad-rel-forced", forced .data pc64, true, "canonical"),
-   ("rodata-quad-rel-forced", forced .rodata pc64, true, "canonical"),
-   ("noalloc-quad-forced", forced noAlloc (Item.symAbs 8 f 0), true, "canonical"),
-   ("noalloc-long-forced", forced noAlloc (Item.symAbs 4 f 0), true, "canonical"),
+   ("data-quad-forced", forced .data (Item.symAbs 8 f 0), true, "canonical", ""),
+   ("data-long-forced", forced .data (Item.symAbs 4 f 0), false, "fail",
+     s!"relocation R_X86_64_32 against symbol `{f}' can not be used when making a PDE object"),
+   ("data-rel-forced", forced .data (Item.symPcRel32 f 0), true, "canonical", ""),
+   ("data-quad-rel-forced", forced .data pc64, true, "canonical", ""),
+   ("rodata-quad-rel-forced", forced .rodata pc64, true, "canonical", ""),
+   ("noalloc-quad-forced", forced noAlloc (Item.symAbs 8 f 0), true, "canonical", ""),
+   ("noalloc-long-forced", forced noAlloc (Item.symAbs 4 f 0), true, "canonical", ""),
    -- Addends: on addresses they are offsets from the canonical entry, as C's `(char *)&f + 8`
    -- (and `movq $f+8` gives the entry as `movq $f` does); on a branch they would jump into the
    -- PLT stub (`call f+1` reaches `f@plt+1`), so the checker refuses them (`pltAddend`).
    ("abs-addend", prog [ins (.mov (.reg (.low .rax .W64)) (.imm (.add (.label f) (.int64 8))))] [],
-     true, "canonical"),
-   ("rodata-quad-addend", alone .rodata (Item.symAbs 8 f 8), true, "canonical"),
+     true, "canonical", ""),
+   ("rodata-quad-addend", alone .rodata (Item.symAbs 8 f 8), true, "canonical", ""),
    ("call-addend-forced", prog [movAbs f, callRel (.add (.label f) (.int64 1))] [], false,
-     "canonical"),
+     "canonical", ""),
    -- At the addend bound (`Check.addendBound`, `2 ^ 22`; `|A| + 16` for an instruction's
    -- PC-relative field) and past it: `ld` links both at its default layout (the checker's bound
    -- is the range theorem's, not `ld`'s exact limit), but not `movq $f+2147483647`, whose `S + A`
    -- does not fit `R_X86_64_32S` although `|A| < 2 ^ 31`.
-   ("abs-addend-max", prog [movPlus f 4194304] [], true, "canonical"),
-   ("abs-addend-over", prog [movPlus f 4194305] [], false, "canonical"),
-   ("abs-addend-2g", prog [movPlus f 2147483647] [], false, "fail"),
-   ("abs32-addend-min", prog [mov32Plus f (-4194304)] [], true, "canonical"),
-   ("abs32-addend-under", prog [mov32Plus f (-4194305)] [], false, "canonical"),
-   ("lea-addend-max", prog [movAbs f, leaPlus f 4194288] [], true, "canonical"),
-   ("lea-addend-over", prog [movAbs f, leaPlus f 4194289] [], false, "canonical"),
-   ("lea-addend-min", prog [movAbs f, leaPlus f (-4194288)] [], true, "canonical"),
-   ("lea-addend-under", prog [movAbs f, leaPlus f (-4194289)] [], false, "canonical"),
-   ("rodata-long-addend-max", alone .rodata (Item.symAbs 4 f 4194304), true, "canonical"),
-   ("rodata-long-addend-over", alone .rodata (Item.symAbs 4 f 4194305), false, "canonical"),
-   ("rodata-rel-addend-min", forced .rodata (Item.symPcRel32 f (-4194304)), true, "canonical"),
+   ("abs-addend-max", prog [movPlus f 4194304] [], true, "canonical", ""),
+   ("abs-addend-over", prog [movPlus f 4194305] [], false, "canonical", ""),
+   ("abs-addend-2g", prog [movPlus f 2147483647] [], false, "fail",
+     s!"relocation truncated to fit: R_X86_64_32S against symbol `{f}'"),
+   ("abs32-addend-min", prog [mov32Plus f (-4194304)] [], true, "canonical", ""),
+   ("abs32-addend-under", prog [mov32Plus f (-4194305)] [], false, "canonical", ""),
+   ("lea-addend-max", prog [movAbs f, leaPlus f 4194288] [], true, "canonical", ""),
+   ("lea-addend-over", prog [movAbs f, leaPlus f 4194289] [], false, "canonical", ""),
+   ("lea-addend-min", prog [movAbs f, leaPlus f (-4194288)] [], true, "canonical", ""),
+   ("lea-addend-under", prog [movAbs f, leaPlus f (-4194289)] [], false, "canonical", ""),
+   ("rodata-long-addend-max", alone .rodata (Item.symAbs 4 f 4194304), true, "canonical", ""),
+   ("rodata-long-addend-over", alone .rodata (Item.symAbs 4 f 4194305), false, "canonical", ""),
+   ("rodata-rel-addend-min", forced .rodata (Item.symPcRel32 f (-4194304)), true, "canonical", ""),
    ("rodata-rel-addend-under", forced .rodata (Item.symPcRel32 f (-4194305)), false,
-     "canonical")]
+     "canonical", "")]
 
 /-- Counterexamples outside the contract of `assumeCanonicalPlt` (`docs/ASM-x86_64.md`,
 *Canonical PLT entries*): `pltAddr` (`lx_pl_addr`, `leaq lx_plt_fn(%rip)` with the forcing

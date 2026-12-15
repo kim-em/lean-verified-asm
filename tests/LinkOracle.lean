@@ -99,7 +99,10 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.writeFile s!"{dir}/libcopy.c" copyLib
   -- What forces a copy: the checker's verdict here, `ld`'s in the script (`copy-cases.txt`).
   let mut manifest := ""
-  for (name, q, ok, outcome) in copyCases do
+  for (name, q, ok, outcome, diag) in copyCases do
+    unless (outcome == "fail") == (diag != "") && wordSpec q != "?" do
+      IO.eprintln s!"FAIL copy-case {name}: a failure needs its ld diagnostic, and only a failure; the word must be sym+A or sym+A - ."
+      bad := true
     unless q.check.isEmpty && (q.checkLink .nonPic (assumeCopy := true)).isEmpty == ok &&
         -- Without the flag, only what needs no copy (the dynamic `.quad`) is accepted.
         (q.checkLink .nonPic).isEmpty == (ok && outcome == "nocopy") do
@@ -107,7 +110,7 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"FAIL copy-case {name}: the checker does not {if ok then "accept" else "reject"} it: {es}"
       bad := true
     ElfOut.writeProgram s!"{dir}/cc-{name}" q
-    manifest := manifest ++ s!"{name} {outcome}\n"
+    manifest := manifest ++ s!"{name}\t{outcome}\t{wordSpec q}\t{diag}\n"
   IO.FS.writeFile s!"{dir}/copy-cases.txt" manifest
   -- Outside the contract of `assumeCopyRelocs`: accepted with the flag, linked by the script
   -- against the requirements, to show what `ld` does.
@@ -153,7 +156,10 @@ def main (args : List String) : IO UInt32 := do
   -- What gives the canonical entry: the checker's verdict here, `ld`'s in the script
   -- (`plt-cases.txt`).
   let mut pmanifest := ""
-  for (name, q, ok, outcome) in pltCases do
+  for (name, q, ok, outcome, diag) in pltCases do
+    unless (outcome == "fail") == (diag != "") && wordSpec q != "?" do
+      IO.eprintln s!"FAIL plt-case {name}: a failure needs its ld diagnostic, and only a failure; the word must be sym+A or sym+A - ."
+      bad := true
     unless q.check.isEmpty && (q.checkLink .nonPic (assumePlt := true)).isEmpty == ok &&
         -- Without the flag, only what takes no direct address (the dynamic `.quad`, a `@PLT`
         -- call) is accepted.
@@ -162,7 +168,7 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"FAIL plt-case {name}: the checker does not {if ok then "accept" else "reject"} it: {es}"
       bad := true
     ElfOut.writeProgram s!"{dir}/pc-{name}" q typed
-    pmanifest := pmanifest ++ s!"{name} {outcome}\n"
+    pmanifest := pmanifest ++ s!"{name}\t{outcome}\t{wordSpec q}\t{diag}\n"
   IO.FS.writeFile s!"{dir}/plt-cases.txt" pmanifest
   unless pltAddr.check.isEmpty && (pltAddr.checkLink .nonPic (assumePlt := true)).isEmpty do
     IO.eprintln "FAIL outside-contract plt-addr: the checker rejects it with the flag"

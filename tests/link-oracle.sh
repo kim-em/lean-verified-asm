@@ -68,18 +68,51 @@ if gcc -shared -fPIC -o libcopy.so libcopy.c 2> copylib.ld && asm copy &&
       { note "copy: the streams loaded by the sample did not print"; head -5 copy.out; }
   else note "running copy failed:"; head -20 copy.out; fi
 else note "linking copy failed"; head -5 copylib.ld copy.ld 2>/dev/null; fi
+# wordck EXE SPEC SYM TARGET: the linked data word at the case's lx_w (SPEC from the manifest,
+# BYTES:abs:A for SYM+A or BYTES:rel:A for SYM+A - .; nothing to check for -). With a TARGET
+# (the address a static word must reach: the copy, or the PLT entry) the word must hold
+# TARGET + A (- P) statically, or carry a dynamic relocation against SYM with addend A; without one
+# (nocopy, or no PLT entry) it must carry that dynamic relocation. Prints nothing when the word is right.
+wordck() {
+  local n k a val ndx addr off o got want i b dyn ty sign
+  [ "$2" = - ] && return 0
+  IFS=: read -r n k a <<< "$2"
+  read -r val ndx < <(readelf -sW "$1" | awk '$8 == "lx_w" { print $2, $7; exit }')
+  [ -n "${val:-}" ] || { echo "no lx_w"; return; }
+  case "$n:$k" in 8:abs) ty=R_X86_64_64;; 4:abs) ty=R_X86_64_32;; 4:rel) ty=R_X86_64_PC32;; 8:rel) ty=R_X86_64_PC64;; *) echo "bad spec $2"; return;; esac
+  if [ "$a" -lt 0 ]; then sign="-$(printf %x $((-a)))"; else sign="+$(printf %x "$a")"; fi
+  dyn=$(readelf -rW "$1" | awk -v p="$val" -v s="$3" '{ o = $1; sub(/^0+/, "", o); q = p; sub(/^0+/, "", q) }
+    o == q && o != "" { print $3, ($5 == s || index($5, s "@") == 1) ? "sym" : $5, $6 $7; exit }')
+  if [ -n "$dyn" ]; then
+    [ "$dyn" = "$ty sym $sign" ] || echo "dynamic relocation at lx_w: $dyn, expected $ty $3 $sign"
+    return
+  fi
+  [ -n "$4" ] || { echo "no dynamic relocation at lx_w"; return; }
+  read -r addr off < <(readelf -SW "$1" | sed 's/^ *\[ */[/' | awk -v i="[$ndx]" '$1 == i { print $4, $5; exit }')
+  o=$((0x$off + 0x$val - 0x$addr)); got=0; i=0
+  for b in $(od -An -tx1 -v -j "$o" -N "$n" "$1"); do got=$((got | (0x$b << (8 * i)))); i=$((i + 1)); done
+  want=$((0x$4 + a)); [ "$k" = rel ] && want=$((want - 0x$val))
+  [ "$n" -lt 8 ] && want=$((want & ((1 << (8 * n)) - 1)))
+  [ "$got" -eq "$want" ] || printf 'lx_w holds %x, expected %x\n' "$got" "$want"
+}
 # What forces a copy: each case linked against libcopy.so with a trivial main, with the outcome
-# copy-cases.txt lists (copy: an R_X86_64_COPY for lx_copy_obj; nocopy: none; fail: no link).
-ncc=0
+# copy-cases.txt lists (copy: an R_X86_64_COPY for lx_copy_obj; nocopy: none; fail: no link, with
+# the listed ld diagnostic), and the linked value of the data word at lx_w (wordck).
+ncc=0; nw=0
 printf 'int main(void) { return 0; }\n' > cc-main.c
-while read -r name want; do
+while IFS=$'\t' read -r name want word diag; do
   ncc=$((ncc + 1)); b=cc-$name
   asm "$b" || continue
   if gcc -no-pie -fPIC -Wl,-z,text -o "$b" cc-main.c "$b.o" -L. -lcopy -Wl,-rpath,"$tmp" 2> "$b.ld"; then
     if grep -Eq "R_X86_64_COPY +[0-9a-f]+ +lx_copy_obj +" <<< "$(readelf -rW "$b")"; then got=copy
     else got=nocopy; fi
     notextrel "$b"
-  else got=fail; fi
+    tgt=""; [ "$got" = copy ] && tgt=$(readelf --dyn-syms -W "$b" | awk '$8 == "lx_copy_obj" && $7 != "UND" { print $2; exit }')
+    w=$(wordck "$b" "$word" lx_copy_obj "$tgt"); [ -z "$w" ] || note "copy case $name: $w"; [ "$word" = - ] || nw=$((nw + 1))
+  else
+    got=fail
+    grep -qF -- "$diag" "$b.ld" || note "copy case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"
+  fi
   [ "$got" = "$want" ] || { note "copy case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
 done < copy-cases.txt
 [ "$ncc" -eq 17 ] || note "expected 17 copy cases, found $ncc"
@@ -168,14 +201,22 @@ if gcc -shared -fPIC -o libplt.so libplt.c 2> pltlib.ld && asm plt &&
   done
 else note "building libplt.so or plt.o failed"; head -5 pltlib.ld 2>/dev/null; fi
 # What gives the canonical entry: each case linked against libplt.so with a trivial main, with the
-# outcome plt-cases.txt lists (canonical, plain, or fail: no link).
+# outcome plt-cases.txt lists (canonical, plain, or fail: no link, with the listed ld diagnostic),
+# and the linked value of the data word at lx_w (wordck).
 npc=0
-while read -r name want; do
+while IFS=$'\t' read -r name want word diag; do
   npc=$((npc + 1)); b=pc-$name
   asm "$b" || continue
   if gcc -no-pie -fPIC -Wl,-z,text -o "$b" cc-main.c "$b.o" -L. -lplt -Wl,-rpath,"$tmp" 2> "$b.ld"; then
     got=$(canon "$b" lx_plt_fn); notextrel "$b"
-  else got=fail; fi
+    # A static word reaches the PLT entry: canonical, or (plain, .quad f - .) one the libraries
+    # do not see, which is why the checker refuses it alone.
+    tgt=$(objdump -d "$b" | awk '$2 == "<lx_plt_fn@plt>:" { print $1; exit }')
+    w=$(wordck "$b" "$word" lx_plt_fn "$tgt"); [ -z "$w" ] || note "plt case $name: $w"; [ "$word" = - ] || nw=$((nw + 1))
+  else
+    got=fail
+    grep -qF -- "$diag" "$b.ld" || note "plt case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"
+  fi
   [ "$got" = "$want" ] || { note "plt case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
 done < plt-cases.txt
 [ "$npc" -eq 42 ] || note "expected 42 plt cases, found $npc"
@@ -279,6 +320,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail
