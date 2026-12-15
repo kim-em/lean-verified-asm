@@ -356,17 +356,20 @@ preemptible under every code model.
   `movq $foo(%rip), %rax` and `call $foo`, and reads `movq $$foo, %rax` as the immediate
   `$foo`. Such names (`$foo`, `$1`, `$`) are quoted, `"$foo"`, which `as` accepts everywhere,
   under relocation modifiers too (`.long "$foo"@GOTPCREL`), so data words may refer to them
-  also under a modifier (`Names.isDollarPlain`, an exception to `quotedNameUnderModifier`).
-  Instructions may not (`quotedNameInInstr`), until Kraken gap 1 (quoting) is fixed: Kraken's
-  `ATT.const` and branch printers write names raw, and Kraken's `Label` is a `String`, so the
-  symbol type itself takes any name.
-* **Instruction operands.** Kraken's instruction printer writes labels raw, so an instruction
-  may only refer to plain names; the checker rejects others (`quotedNameInInstr`). Data words
-  may refer to any valid name, except under a relocation modifier, where `as` misparses some
-  quoted names (with `,`, `;` or `"`), so only plain names, and names that are plain but for a
-  leading `$` (`Names.isDollarPlain`, printed `"$foo"`), are accepted there
-  (`quotedNameUnderModifier`). The instruction restriction is lifted when Kraken gap 1
-  (quoting, `docs/KRAKEN.md`) is fixed.
+  also under a modifier (`Names.isDollarPlain`). Since issue #56 instructions may too
+  (`movq "$1"(%rip), %rax`, `movq $"$1", %rax`, `call "$f"@PLT`), on x86-64, as other names
+  needing quotes (next item).
+* **Instruction operands.** Kraken's instruction printers write labels raw (Kraken gap 1). An
+  architecture whose `printInstr` quotes names (`Arch.quotesInstrNames`; x86-64, whose
+  `X86.printInstr` rewrites every label to `Names.quote` before Kraken prints it) lets
+  instructions refer to any valid name GNU `as` reads quoted in its operands: on x86-64 every
+  name not ending in `\` (`as` reads the closing `\"` of `"a\\"` as an escaped quote in an
+  operand; `backslashNameInInstr`). Otherwise (the default, which the AArch64 instance in progress keeps) instructions may
+  refer to plain names only (`quotedNameInInstr`). Data words may refer to any valid name.
+  Under a relocation modifier, in instructions and data words, `as` misparses quoted names with
+  `,` or `;`; with a quoting printer every other valid name is accepted there, and otherwise
+  only plain names and names plain but for a leading `$` (`Names.isDollarPlain`, printed
+  `"$foo"`) are (`quotedNameUnderModifier`, `Check.modifierNameOk`).
 * **Local labels** start with `.L`. They are never symbols (symbols may not start with `.L`),
   so `as` keeps them out of the ELF symbol table (except that it may keep one that a relocation
   into a mergeable section refers to). Every label that is not a local label must be the label
@@ -539,8 +542,9 @@ satisfies:
   the label of a symbol defined at it (`labelNotSymbol`).
 * **References.** Every name an instruction or data word refers to is defined in the program or
   is in the symbol table (`undefinedReference`); instruction references are plain names
-  (`quotedNameInInstr`); a name under a relocation modifier is a symbol-table entry
-  (`modifierNotSymbol`) with a plain name (`quotedNameUnderModifier`), of type `tlsObject`
+  (`quotedNameInInstr`) or, when the printer quotes names, do not end in `\`
+  (`backslashNameInInstr`); a name under a relocation modifier is a symbol-table entry
+  (`modifierNotSymbol`) whose name `as` reads there (`quotedNameUnderModifier`), of type `tlsObject`
   exactly when the modifier is a TLS one — `@tpoff`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@dtpoff`
   (`modifierSymbolType`; `as` rejects TLS access to other symbols). A name under `@PLT` is a
   global or weak symbol (`pltTarget`): for a local symbol `as` emits a section-relative
