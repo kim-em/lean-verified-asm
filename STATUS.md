@@ -270,13 +270,17 @@
   preemptible, type `function`, not weak), branches included, are accepted when the program also
   refers to it absolutely from code or read-only data (`Check.forcesCanonicalPlt`: `movq $f`,
   `movl $f`, `.quad f`/`.long f` in `.rodata`), which makes `ld` give it a canonical PLT entry,
-  its address in every module (psABI, *Function Addresses*). A lone `leaq f(%rip)` stays
+  its address in every module (psABI, *Function Addresses*); under the flag the undefined
+  functions are written `STT_FUNC` (`PrintOptions.typedImports`), which `ld` needs to make the
+  entry against a provider exporting the function untyped, and branches with an addend are
+  refused (`pltAddend`). A lone `leaq f(%rip)` stays
   refused: GNU `ld` 2.41 and 2.46 resolve it to a PLT entry the shared libraries do not see.
   `Program.relocs_ok`/`instr_relocs_ok` gain the hypothesis `hplt` (trivial without the flag);
   `Link.funcAddr_plt_correct` is new. Link oracle: `pltSample` linked against `libplt.so`,
   canonical dynamic symbols checked and function-pointer equality with the library run;
-  26 `pltCases` checked against `ld`; two outside-the-contract links reported (`-Bsymbolic`,
-  `--gc-sections`). Default behaviour unchanged.
+  also against an untyped (`STT_NOTYPE`) provider; 29 `pltCases` checked against `ld` (the
+  dynamic symbol's type and PLT-stub value); three outside-the-contract links reported
+  (`-Bsymbolic`, `--gc-sections`, an untyped import). Default behaviour unchanged.
 - **Declaration and `.comm` placement** (branch `i56-decls`, issue #56 parts 1 and 2;
   `docs/ASM.md`, "Printing" and "Items"): under `declsAtUse` a symbol first mentioned by an
   instruction or data word gets its declarations after that item (before its label, as

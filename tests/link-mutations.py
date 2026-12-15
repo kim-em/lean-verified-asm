@@ -46,6 +46,8 @@ muts=[
  ('plt-forces-abs', CM, 'forcesCopy sec r && r.field.isAbs', 'forcesCopy sec r'),
  ('plt-pic', V, 'cm == .nonPic && s.preemptible cm && s.type == .function', 's.preemptible cm && s.type == .function'),
  ('plt-function', V, 's.preemptible cm && s.type == .function &&', 's.preemptible cm &&'),
+ ('plt-branch-addend', CM, 'if si.pre && si.cplt && r.branch && r.addend != 0 then some (.pltAddend l) else\n', ''),
+ ('plt-typed-print', W+'/VerifiedAsm/Program/Print.lean', 'if typedImports then [s!"\\t.type {n}, @function"] else []', '[]'),
  ('plt-weak', V, "s.type == .function && !Symbol.nullable s\n", "s.type == .function\n"),
  ('got-call', CM, '  | .got => [callMem (ripRel (.sym .got sym))]', '  | .got => [callq (.sym .plt sym)]'),
 ]

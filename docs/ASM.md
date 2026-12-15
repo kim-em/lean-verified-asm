@@ -386,6 +386,7 @@ structure PrintOptions where
   cet : Bool := false          -- --cet: emit Arch.cetNote
   shstk : Bool := false        -- with cet: declare SHSTK too
   declsAtUse : Bool := false   -- --decls-at-use: declarations where each symbol is first mentioned
+  typedImports : Bool := false -- `.type f, @function` for undefined functions (x86-64: --assume-canonical-plt)
 
 def VerifiedAsm.Program.print {A : Arch} (p : VerifiedAsm.Program A) (opts : PrintOptions := {}) : String
 ```

@@ -617,6 +617,26 @@ def fnForms (l : String) : List Section :=
 #guard kindsCP [⟨.text, [movAbs "f"]⟩,
     ⟨.data, [Item.label ".Lt", word 4 (.sub (.label "f") (.label ".Lt"))]⟩] [extFn] ==
   [.preemptibleDirect "f"]
+-- Addends: on addresses they are accepted (offsets from the entry, `leaq f+8(%rip)`,
+-- `movq $f+8`, which forces the entry too, `.quad f+8`); on a branch to the entry they are not:
+-- `call f+1` would reach `f@plt+1` (`pltAddend`, as for `@PLT`).
+#guard kindsCP [⟨.text, [ins (.mov (.reg (.low .rax .W64)) (.imm (.add (.label "f") (.int64 8)))),
+    ins (.lea (.low .rax .W64) (Emit.ripRel (.add (.label "f") (.int64 8))))]⟩,
+    ⟨.data, [Item.symAbs 8 "f" 8]⟩, ⟨.rodata, [Item.symAbs 8 "f" 8]⟩] [extFn] == []
+#guard kindsCP [⟨.text, [movAbs "f", callTo (.add (.label "f") (.int64 1))]⟩] [extFn] ==
+  [.pltAddend "f"]
+#guard kindsCP [⟨.text, [movAbs "f", ins (.jmp (.rel (.sub (.add (.label "f") (.int64 4)) .after_current_instruction)) false)]⟩] [extFn] ==
+  [.pltAddend "f"]
+-- Without the flag a branch with an addend to an extern function stays `preemptibleDirect`.
+#guard kindsCM .nonPic [⟨.text, [callTo (.add (.label "f") (.int64 1))]⟩] [extFn] ==
+  [.preemptibleDirect "f"]
+-- The printer declares undefined functions' type with `typedImports` (set by `X86Asm.print` for
+-- `assumeCanonicalPlt`), so that `as` writes the import `STT_FUNC`, and not otherwise.
+def typedProbe : X86Asm.Program := Program.mk [⟨.text, [movAbs "f"]⟩] [extFn] []
+#guard ((typedProbe.print { typedImports := true }).splitOn "\t.type f, @function").length == 2
+#guard ((typedProbe.print).splitOn ".type f").length == 1
+#guard ((typedProbe.print { typedImports := true, declsAtUse := true }).splitOn
+    "\t.type f, @function").length == 2
 -- Not functions with a canonical entry: data (copied instead, under `assumeCopy`), untyped and
 -- thread-local symbols, and undefined weak functions (which may be absent).
 #guard kindsCP [⟨.text, [movAbs "e"]⟩] [ext] == [.preemptibleDirect "e"]

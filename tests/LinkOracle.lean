@@ -137,7 +137,9 @@ def main (args : List String) : IO UInt32 := do
         pltNames.all (fun n => ks.contains (.preemptibleDirect n)) do
       IO.eprintln s!"FAIL plt/{cmName cm}/{plt}: expected only preemptibleDirect errors, for every name: {repr (ks.take 5)}"
       bad := true
-  ElfOut.writeProgram s!"{dir}/plt" (← peepholeChecked plTarget pl)
+  -- Undefined functions as `STT_FUNC`, as `X86Asm.print` writes them for `assumeCanonicalPlt`.
+  let typed : PrintOptions := { typedImports := true }
+  ElfOut.writeProgram s!"{dir}/plt" (← peepholeChecked plTarget pl) typed
   IO.FS.writeFile s!"{dir}/plt-harness.c" pltHarness
   IO.FS.writeFile s!"{dir}/libplt.c" pltLib
   -- What gives the canonical entry: the checker's verdict here, `ld`'s in the script
@@ -151,13 +153,13 @@ def main (args : List String) : IO UInt32 := do
       let es := (q.check ++ q.checkLink .nonPic (assumePlt := true)).take 3
       IO.eprintln s!"FAIL plt-case {name}: the checker does not {if ok then "accept" else "reject"} it: {es}"
       bad := true
-    ElfOut.writeProgram s!"{dir}/pc-{name}" q
+    ElfOut.writeProgram s!"{dir}/pc-{name}" q typed
     pmanifest := pmanifest ++ s!"{name} {outcome}\n"
   IO.FS.writeFile s!"{dir}/plt-cases.txt" pmanifest
   unless pltAddr.check.isEmpty && (pltAddr.checkLink .nonPic (assumePlt := true)).isEmpty do
     IO.eprintln "FAIL outside-contract plt-addr: the checker rejects it with the flag"
     bad := true
-  ElfOut.writeProgram s!"{dir}/oc-plt-addr" pltAddr
+  ElfOut.writeProgram s!"{dir}/oc-plt-addr" pltAddr typed
   -- Assembler fixtures: folded `bt` immediates (the checker's verdict here, `as`'s in the
   -- script), and the return address after a relaxed GOT call.
   for (name, q, ok, asOk) in btFixtures do

@@ -616,7 +616,15 @@ def pltCases : List (String × X86Asm.Program × Bool × String) :=
    ("data-quad-rel-forced", forced .data pc64, true, "canonical"),
    ("rodata-quad-rel-forced", forced .rodata pc64, true, "canonical"),
    ("noalloc-quad-forced", forced noAlloc (Item.symAbs 8 f 0), true, "canonical"),
-   ("noalloc-long-forced", forced noAlloc (Item.symAbs 4 f 0), true, "canonical")]
+   ("noalloc-long-forced", forced noAlloc (Item.symAbs 4 f 0), true, "canonical"),
+   -- Addends: on addresses they are offsets from the canonical entry, as C's `(char *)&f + 8`
+   -- (and `movq $f+8` gives the entry as `movq $f` does); on a branch they would jump into the
+   -- PLT stub (`call f+1` reaches `f@plt+1`), so the checker refuses them (`pltAddend`).
+   ("abs-addend", prog [ins (.mov (.reg (.low .rax .W64)) (.imm (.add (.label f) (.int64 8))))] [],
+     true, "canonical"),
+   ("rodata-quad-addend", alone .rodata (Item.symAbs 8 f 8), true, "canonical"),
+   ("call-addend-forced", prog [movAbs f, callRel (.add (.label f) (.int64 1))] [], false,
+     "canonical")]
 
 /-- Counterexamples outside the contract of `assumeCanonicalPlt` (`docs/ASM-x86_64.md`,
 *Canonical PLT entries*): `pltAddr` (`lx_pl_addr`, `leaq lx_plt_fn(%rip)` with the forcing

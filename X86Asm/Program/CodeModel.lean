@@ -83,7 +83,8 @@ data word (`Ref`) is classified by its field; the rules are:
   and the reference itself must not be in a TLS section or a 32-bit absolute field in an
   allocated, writable section (`Check.copyExempt`); and except, under `nonPic` with
   `assumePlt`, a reference to a function that may have a canonical PLT entry
-  (`Symbol.canonicalPlt`), checked the same way, branches included, when the program also
+  (`Symbol.canonicalPlt`), checked the same way, branches without addend included
+  (`pltAddend`: `call f+1` reaches `f@plt+1`), when the program also
   refers to the function absolutely from a read-only section without modifier
   (`Check.forcesCanonicalPlt`: that is what makes `ld` give the PLT entry the function's
   address; a PC-relative `leaq f(%rip)` alone does not, and then reaches a PLT entry other
@@ -504,7 +505,10 @@ def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo)
     -- TLS section, and not as an `R_X86_64_32` in an allocated, writable section (`ld` refuses
     -- it there, copy or not). A branch to it is refused: `si.copy` is false then. Likewise a
     -- direct reference to a function whose canonical PLT entry the program forces (`si.cplt`,
-    -- `nonPic` only), a branch included, which reaches the entry.
+    -- `nonPic` only), a branch included, which reaches the entry; but a branch with an addend
+    -- (`call f+1`) would jump into the PLT stub, not into the function (`ld` resolves it to
+    -- `f@plt+1`), as for `@PLT` (`pltAddend`).
+    if si.pre && si.cplt && r.branch && r.addend != 0 then some (.pltAddend l) else
     if si.pre && !((si.copy || si.cplt) && Check.copyExempt sec r) then
       if dynWord then none
       else some (if si.nullable then .nullableDirect l else .preemptibleDirect l)

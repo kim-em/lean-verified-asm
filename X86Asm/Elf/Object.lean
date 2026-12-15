@@ -125,6 +125,8 @@ structure ObjOptions where
   compDir : Option String := none
   /-- Keep every label as a local symbol, as `as -L` does (`.L` labels included). -/
   keepLocals : Bool := false
+  /-- Write undefined functions as `STT_FUNC` (`PrintOptions.typedImports`). -/
+  typedImports : Bool := false
   deriving Repr, Inhabited
 
 /-- The ELF relocation type number of a relocation kind. -/
@@ -874,6 +876,6 @@ def _root_.X86Asm.Program.encodeObject (p : Program) (opts : ObjOptions := {}) :
       rows := asm.rows, fdes := asm.fdes, bss := 2,
       notes := if opts.cet then #[cetNote opts.shstk] else #[],
       gotSym := if p.sections.any (·.items.any usesGot) then some "_GLOBAL_OFFSET_TABLE_" else none,
-      compDir := opts.compDir, keepLocals := opts.keepLocals }
+      compDir := opts.compDir, keepLocals := opts.keepLocals, typedImports := opts.typedImports }
 
 end X86Asm.Elf
