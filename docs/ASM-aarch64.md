@@ -331,7 +331,12 @@ a label. Where it does (a section name holding a relaxed branch that grows), `ch
 (`Error.relaxation`) a literal branch or `adr` displacement in that section name (`b #8` over a
 relaxed branch would land on the `b` it becomes), and a label plus a nonzero addend into it, in
 a branch, `adr`, `adrp`, `:lo12:` or a data word. Every label moves with its code, so every
-other address keeps its meaning. A section where nothing grows keeps both.
+other address keeps its meaning. A section where nothing grows keeps both. A symbol of a
+literal size (`.atLabel (.bytes n)`) at a label of such a section name keeps its extent: `n`
+bytes from its label ended at the end of some item in the program as given, and the relaxed
+program gives the symbol the size from its label to that item's new end (`Layout.newExtent`,
+applied by `Layout.expand`), so a function's size still covers its last instruction; a size
+that ends inside an item, or past the section, is refused (use `untilLabel`).
 
 **The checks.** `checkErrors` reports every error, in this order, the layout ones at the layout
 after relaxation; positions are those of the program given to `check`:
@@ -349,19 +354,29 @@ after relaxation; positions are those of the program given to `check`:
    4 in a section that holds an instruction (the encoding, or the linker, would drop the low
    bits); `adr` reaches `[-2^20, 2^20 - 1]` (it is not relaxed); a `b`/`bl` to a local label of
    its own section name reaches `[-2^27, 2^27 - 4]`, and so does the `b` a relaxed conditional
-   branch becomes (reported at the conditional). A literal target (`b.eq #8`) is relative and
-   range-checked by the encoder;
+   branch becomes; that `b` also meets the `b`/`bl` rules of rule 7 (all reported at the
+   conditional). A literal target (`b.eq #8`) is relative and range-checked by the encoder;
 6. the relaxation rule above (`Error.relaxation`);
 7. the reference rule of milestone 15, conservative until milestone 16's code models
    (`Error.reference`): an `adrp` target or `:lo12:` operand, and the symbol of an absolute or
    PC-relative data word, is a label defined in this program (not an undefined or common symbol:
    there is no GOT yet) that is not preemptible under the code model (under `pic`, no global or
    weak symbol of default visibility); under `pie` and `pic` an absolute data word has 8 bytes
-   (`R_AARCH64_ABS32` cannot be relocated at load time); a `b`/`bl` may go to any symbol (the
-   linker makes a PLT entry or veneer for one elsewhere), but not to a data symbol (`object`,
-   `tlsObject`) or a label of a non-executable section;
+   (`R_AARCH64_ABS32` cannot be relocated at load time) and is in a writable section (its
+   dynamic relocation would otherwise be a text relocation, which PIE and PIC output never
+   needs: PLAN.md, *Code models*); a scaled `:lo12:` access (`LDST16`, `LDST32`,
+   `LDST64_ABS_LO12_NC`: a load, store or `prfm` of 2, 4 or 8 bytes) to `l + a` is at a multiple
+   of its size at the final layout, in a section guaranteed that alignment (its largest
+   `.align`, and 4 if it holds an instruction), since the linker refuses the relocation
+   otherwise; a `b`/`bl` may go to any symbol (the linker makes a PLT entry or veneer for one
+   elsewhere), but not to a data symbol (`object`, `tlsObject`), a label of a non-executable
+   section, or, from allocated code, a label of a non-allocated section (it is not loaded), and
+   one that may go through the PLT (an undefined symbol, or one preemptible under the code
+   model) has no addend (the linker would apply it to the PLT stub, as x86-64's `pltAddend`);
 8. section size: an executable section is at most 127 MiB (`Error.sectionSize`), so that every
-   branch within it reaches (PLAN.md, *Code models*).
+   branch within it reaches (PLAN.md, *Code models*), and every section, local commons in
+   `.bss` included, is under `2^64` bytes (`Error.sectionOverflow`), so that every size and
+   offset is representable in ELF64.
 
 Alignment items in code are accepted at every `k` and with either fill: the padding is exact
 either way, and an instruction after a small alignment is caught by rule 4.
@@ -399,9 +414,14 @@ AArch64 harnesses exist (milestones 15–22), the arm job runs:
   relaxed programs of `tests/A64LayoutTests.lean`; `as --fatal-warnings` must assemble each
   (it rejects a conditional branch out of range, so a missed relaxation fails), with every
   section of the size and every label at the offset that `Layout.finalLayout` gives the
-  program as given, the layout the relaxation was chosen at; and `as` must
+  program as given, the layout the relaxation was chosen at, every symbol of a literal size at
+  its size after relaxation, and every branch and `adr` that `as` resolves, as `objdump`
+  decodes it, going where the program as given means (a relaxed conditional at `o` to `o + 8`
+  and the `b` at `o + 4` to the target, computed from the program given to `check`, not from
+  the rewrite; a rewrite to `#4` fails); and `as` must
   reject, as out of range, each conditional branch and `adr` one word past its range, printed
-  unrelaxed, so that the ranges are `as`'s. Also with `LXA_A64_EXTRA_AS`;
+  unrelaxed, so that the ranges are `as`'s. Also with `LXA_A64_EXTRA_AS` and each directory of
+  `LXA_A64_EXTRA_BIN` (with that directory's `objdump`);
 * `tests/aarch64/encoding-oracle.sh quick`: the encoding oracle (below). The nightly run runs it
   in large mode, with Ubuntu's AArch64 cross binutils on the x86-64 runner.
 

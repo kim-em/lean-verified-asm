@@ -18,18 +18,19 @@
 #   tests/aarch64/printed.sh                                         (arm64)
 #   PATH=$CROSS/wrap:$PATH LXA_A64_EXTRA_AS=/path/to/aarch64-linux-gnu-as tests/aarch64/printed.sh
 set -euo pipefail
-cd "$(dirname "$0")/../.."
-lake build a64-printed >/dev/null || { echo "printed: build failed"; exit 2; }
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-.lake/build/bin/a64-printed "$tmp"
 read -r -a extra <<< "${LXA_A64_EXTRA_AS:-}"
 # LXA_A64_EXTRA_BIN, directories of other binutils under native names (separated by spaces, as
-# for tests/aarch64/encoding-oracle.sh), adds each one's `as`; a directory without one fails.
+# for tests/aarch64/encoding-oracle.sh), adds each one's `as`; a directory without one fails. Relative paths
+# are taken from the caller's working directory, before the `cd`.
 read -r -a extraBin <<< "${LXA_A64_EXTRA_BIN:-}"
 for d in "${extraBin[@]}"; do
   [ -x "$d/as" ] || { echo "LXA_A64_EXTRA_BIN: no as in $d" >&2; exit 1; }
   extra+=("$(cd "$d" && pwd)/as")
 done
+cd "$(dirname "$0")/../.."
+lake build a64-printed >/dev/null || { echo "printed: build failed"; exit 2; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+.lake/build/bin/a64-printed "$tmp"
 fail=0; n=0
 for asm in as "${extra[@]}"; do
   echo "as: $(command -v "$asm"): $("$asm" --version | head -1)"

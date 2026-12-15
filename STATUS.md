@@ -592,6 +592,20 @@
       of `.bss` (black-box `as`); the `as` oracle compares with `Layout.finalLayout` of the
       program as given. `prfm …, [x, :lo12:sym]` is accepted (`LDST64_ABS_LO12_NC`, the encoder's
       and `as`'s word), assembled in `tests/aarch64/printed.sh`.
+    - Review of #78, round 2: a `b`/`bl` with a nonzero addend to a target that may go through
+      the PLT (undefined, or preemptible under the code model) is refused, as x86-64's
+      `pltAddend`; a scaled `:lo12:` access (`LDST16`/`32`/`64`) must be at a multiple of its
+      size at the final layout, in a section guaranteed that alignment; under PIE/PIC an
+      absolute data word must be in a writable section; a symbol of a literal size in a section
+      where relaxation inserts code gets the size of the same extent after relaxation, or is
+      refused if its end is inside an item; a branch from allocated code may not go to a
+      non-allocated section; every section is under `2^64` bytes (`Error.sectionOverflow`); a
+      relaxed conditional's `b` meets the `b`/`bl` rules, reported at the conditional.
+      `tests/aarch64/layout.sh` also checks, with `objdump`, the destination of every branch
+      and `adr` `as` resolves (a relaxed pair's two from the program as given; a rewrite to
+      `#4` is caught), and every literal symbol size; it and `tests/aarch64/printed.sh` take
+      the directories of `LXA_A64_EXTRA_BIN`. Merged with `960a5d5` (the encoding oracle):
+      its `printerOnly` allowance for `prfm` with `:lo12:` is gone.
     - Alignment in code is accepted at every `k` with either fill (the padding is exact either
       way, black-box `as` 2.45.1 and 2.46); `as` gives every section holding an instruction an
       alignment of at least 4 (black box), so no rule is needed for it.
