@@ -987,7 +987,7 @@ subcommand).
 | `--target=` | JSON `"target"` | State |
 |---|---|---|
 | `x86_64` | `"x86_64"` | the backend `X86Asm.backend`; [`ASM-x86_64.md`](ASM-x86_64.md) |
-| `aarch64` | `"aarch64"` | reserved: exit 2, not yet supported (milestone 15 adds the backend); [`ASM-aarch64.md`](ASM-aarch64.md) |
+| `aarch64` | `"aarch64"` | the backend `AArch64Asm.backend` (milestone 15, step 15.8): assembly source only; `--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`, `--assume-canonical-plt` and `inline-asm` are not yet supported (exit 2); [`ASM-aarch64.md`](ASM-aarch64.md) |
 
 What is x86-64-only today, and which AArch64 milestone covers it, is listed in STATUS.md,
 "Gaps: what is x86-64-only".

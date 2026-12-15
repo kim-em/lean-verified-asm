@@ -25,8 +25,8 @@ with `Cli.Options.target`: the code model and the features), and writes GNU `as`
 own yet (`--bti` and `--pac-ret` come in milestone 21).
 
 Not yet supported, each refused with exit code 2 and the message
-`not yet supported: OPTION for --target=aarch64` (every one given is reported), before the
-program is decoded:
+`not yet supported: OPTION for --target=aarch64` (every one given is reported, `--emit=obj`
+even when a later `--emit=asm` overrides it), before the program is decoded:
 
 * `--emit=obj` (the direct object writer, milestone 22);
 * `--peephole` (milestone 22);
@@ -64,7 +64,7 @@ def Cli.notYetSupported : List String :=
 
 /-- Whether the options give the common option `opt` (one of `Cli.notYetSupported`). -/
 def Cli.gives (o : VerifiedAsm.Cli.Options) : String → Bool
-  | "--emit=obj" => o.emit == .obj
+  | "--emit=obj" => o.emitObjGiven  -- even if a later `--emit=asm` overrides it
   | "--peephole" => o.peephole
   | "--stack-protector" => o.stackProtector
   | "--assume-copy-relocs" => o.assumeCopyRelocs

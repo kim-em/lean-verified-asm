@@ -1,0 +1,9 @@
+{
+  "format": "lean-verified-asm", "version": 2, "target": "aarch64",
+  "sections": [
+    {"name": ".data", "items": [
+      {"label": ".Lx"},
+      {"word": {"size": 4, "value": {"label": ".Lx"}}}
+    ]}
+  ]
+}

@@ -33,7 +33,8 @@
    Also runs the version-1 converter's self-test (`scripts/json-v1-to-v2.py --self-test`), and
    checks that the schema's AArch64 branch is what `scripts/gen-a64-schema.py` generates
    (`--check`). A case for `--target=aarch64` that succeeds (`a64_output`) is checked here
-   only for determinism, for `a64source` (the text the source starts with) and for
+   only for determinism, for `a64source` (the text the source starts with) and
+   `a64contains` (texts it contains, e.g. a declaration after its first use), and for
    `--decls-at-use`'s exit code: x86-64 `as` cannot assemble it, and the AArch64 backend writes
    no object yet. `tests/aarch64/cli.sh` (CI step "AArch64: CLI output assembles") assembles
    those outputs with AArch64 `as`, and links and runs the cases with `a64run`.
@@ -408,7 +409,10 @@ def a64_output(name, path, out, flags, case={}):
     if r2.returncode != 0 or text != open(out2, "rb").read():
         return fail(f"{name}: a second run gave different output")
     if "a64source" in case and not text.decode().startswith(case["a64source"]):
-        fail(f"{name}: the source does not start with {case['a64source']!r}: {text[:80]!r}")
+        fail(f"{name}: the source does not start with {case['a64source']!r}: {text[:120]!r}")
+    for c in case.get("a64contains", []):
+        if c not in text.decode():
+            fail(f"{name}: the source lacks {c!r}")
     if "--decls-at-use" not in flags:
         r3 = run(cli([path, "-o", out[:-2] + ".du.s", "--decls-at-use"] + flags))
         if r3.returncode != 0:

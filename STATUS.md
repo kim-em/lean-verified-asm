@@ -134,7 +134,8 @@
     and `Main.lean` is `Driver.main [X86Asm.backend] ["aarch64"]`. `--target=` is required
     (exit 1 without it, also for `inline-asm`); `aarch64` is reserved (exit 2); an unknown
     target, or `--cet` with a target other than `x86_64`, is exit 1. A program's `"target"`:
-    `"aarch64"` exit 2; unknown, missing or another backend's exit 3. JSON version 2 is
+    `"aarch64"` exit 2; unknown, missing or another backend's exit 3 (until 15.8, which made
+    `aarch64` a backend: see milestone 15). JSON version 2 is
     `{"format": "lean-verified-asm", "version": 2, "target": "x86_64", …}`; version 1 is
     refused with its own message (exit 3), naming `scripts/json-v1-to-v2.py`, which converted
     the fixtures. Schema version 2. `run.py`, `golden.sh`, `cli-smoke.sh` and `comment-probe`
@@ -667,9 +668,12 @@
       The core now refuses `inline-asm` for any target without the subcommand with exit 2 (it
       was exit 1, "has no inline-asm subcommand"; only the toy backend of the tests saw that).
       `Driver.Backend.notYetSupported` lists them for the usage text.
-    - Tests: `tests/cli-smoke.sh` (the new exit codes); `tests/json/cases.json` gains 23
-      AArch64 cases (each option above, the features, the code models, `--decls-at-use`,
-      decoder and checker refusals); `tests/json/run.py` runs the CLI on every fixture of
+    - Tests: `tests/cli-smoke.sh` (the new exit codes); `tests/json/cases.json` gains 27
+      AArch64 cases (each option above, `--emit=obj` even when overridden by a later
+      `--emit=asm`, the features, the code models with a program they change (`valid/abs32.json`,
+      a 4-byte absolute word: accepted non-PIC, exit 4 under `--pie` and `--pic`),
+      `--decls-at-use` moving `puts`'s declaration after the `bl`, decoder and checker
+      refusals); `scripts/golden.sh` hashes the AArch64 sources without assembling them; `tests/json/run.py` runs the CLI on every fixture of
       `tests/json/aarch64/` (new: `valid/pauth.json`, `retaa`, exit 4 without the feature) for
       its case's exit code and stderr, and checks repeat runs give the same source;
       `tests/JsonTests.lean` runs the driver over the tool's own table. New script
@@ -717,7 +721,8 @@
 
 - **Milestone 15, step 15.7: the AArch64 JSON codec** (branch `m15-json`; `docs/ASM-aarch64.md`,
   "JSON on AArch64"): in progress (milestone 15). The codec of Kraken's whole AArch64 AST at the
-  library level; the CLI still exits 2 for `--target=aarch64` (backend dispatch is 15.8, above).
+  library level. When it landed the CLI still exited 2 for `--target=aarch64`; since step 15.8
+  (above) the CLI runs AArch64 programs.
   - `AArch64Asm/Json/AArch64.lean`: `A64.encInstr`/`decInstr`, `encConst`/`decConst`. An
     instruction is `{"op": <Operation constructor>, "size": 32 | 64, …}` (`size` only for the
     constructors that take the width), with Kraken's parameter names as fields; registers by name
@@ -1795,12 +1800,13 @@ on an AArch64 object (13.5); the AArch64 JSON codec and its schema branch (15.7)
   `maxNesting` and `textDepth` are `VerifiedAsm.JsonFmt.*`.
 - **`--target` and JSON format version 2 (milestone 13.8, breaking).** The CLI requires
   `--target=x86_64` (also `inline-asm --target=x86_64 …`); without it, it exits 1.
-  `--target=aarch64` exits 2 (not yet supported). JSON programs are format version 2:
+  `--target=aarch64` exited 2 (not yet supported) until milestone 15, step 15.8, which added
+  the AArch64 backend. JSON programs are format version 2:
   `"format": "lean-verified-asm"`, `"version": 2`, and `"target": "x86_64"` in place of
   `"arch"`; version-1 files are refused (exit 3) and `scripts/json-v1-to-v2.py FILE...` converts
   them in place (atomically; other files are left alone). `inline-asm` takes `--target=` only
   at option boundaries (not as the operand of `--clobbers` or `--output`). A program whose target is not `--target`'s is refused (exit 3; `"aarch64"`
-  exit 2). In Lean: `JsonFmt.Codec`'s field `arch` is now `target`; `formatName` is
+  exited 2 until step 15.8). In Lean: `JsonFmt.Codec`'s field `arch` is now `target`; `formatName` is
   `"lean-verified-asm"`, `formatVersion` 2 (new: `formatNameV1`, `v1Message`, `header`); the
   decoders' target-mismatch error reads `target: expected "x86_64", got "aarch64"` (was
   `arch: unsupported architecture …`); `Program.toJson_eq`/`fromJsonRaw_eq` state the new

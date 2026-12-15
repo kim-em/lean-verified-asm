@@ -73,6 +73,7 @@ expect 3 tests/json/aarch64/invalid/unknown_op.json -o "$tmp/out.s" $a
 for o in --emit=obj --peephole --stack-protector --assume-copy-relocs --assume-canonical-plt; do
   rm -f "$tmp/out.s"
   expect 2 "$a64" -o "$tmp/out.s" $o $a
+  expect 2 "$a64" -o "$tmp/out.s" $o --emit=asm $a
   expect 2 tests/json/aarch64/invalid/unknown_op.json -o "$tmp/out.s" $o $a
   [ -e "$tmp/out.s" ] && { echo "FAIL: output written for $o --target=aarch64"; fail=1; }
 done
@@ -113,6 +114,9 @@ fi
 expect 4 "$good" -o "$tmp/out.s" --stack-protector $x
 expect 0 tests/json/valid/protected.json -o "$tmp/out.s" --stack-protector $x
 expect 0 "$good" -o "$tmp/out.s" --emit=asm $x
+# The last --emit= wins on x86-64: --emit=obj --emit=asm writes source.
+expect 0 "$good" -o "$tmp/out.s" --emit=obj --emit=asm $x
+head -c 4 "$tmp/out.s" | grep -q 'ELF' && { echo "FAIL: --emit=obj --emit=asm wrote an object"; fail=1; }
 expect 4 tests/json/invalid/undefined_label.json -o "$tmp/out.s" $x
 expect 5 "$good" -o "$tmp/no/such/dir/out.s" $x
 # Assembly source never needs the working directory (only an object's `DW_AT_comp_dir` does):
