@@ -96,7 +96,13 @@ and a pair load into one register twice (CONSTRAINED UNPREDICTABLE; GNU `as` war
 `ldr`/`str` (and every single load and store, and `prfm`) with an unsigned offset that is not a
 multiple of the size in `[0, 4095 × size]` (GNU `as` assembles `ldur`/`stur`/`prfum`; write
 `LDUR`/`STUR`: decision D3); `add`/`sub`/`cmp` of a negative immediate (it swaps `add` and
-`sub`) or one above 4095 (it adds `lsl #12`); `movz`/`movk`/`movn` of a negative immediate.
+`sub`) or one above 4095 (it adds `lsl #12`); an extended register of the wrong width (GNU `as`
+silently encodes the other width: `add x0, x1, x2, uxth` as `w2`, `add x0, x1, w2, uxtx` as
+`x2`); `:lo12:` with `lsl #12` (GNU `as` puts `ADD_ABS_LO12_NC` in the unshifted field); a
+32-bit logical immediate below `-2^31` (GNU `as` takes its low 32 bits, as Kraken's semantics
+does; the encoder takes `[-2^31, 2^32)` only). `movz`/`movk`/`movn` of a negative immediate
+is refused too; GNU `as` 2.45.1 and 2.46 reject it. The encoding oracle (below) checks each of
+these against GNU `as`.
 
 **The byte register-offset `S` bit.** Kraken prints the index shift (`ldrb w0, [x1, x2, lsl
 #0]`), which GNU `as` encodes with `S = 1` for a byte access (and `S = 0` without the
@@ -104,8 +110,8 @@ amount); the encoder gives `S = 1`. For wider accesses `#0` is `S = 0`.
 
 ## Testing on AArch64
 
-PLAN.md, *Testing*, runs every test natively on each architecture's runner. Until the AArch64
-harnesses exist (milestones 15–22), the arm job runs:
+PLAN.md, *Testing*, runs every test natively on each architecture's runner. Until the other
+AArch64 harnesses exist (milestones 15–22), the arm job runs:
 
 * the architecture-neutral steps: the build, the unit tests, the audits, the layering check,
   and the toy AArch64 object;
@@ -115,7 +121,49 @@ harnesses exist (milestones 15–22), the arm job runs:
   * `tests/json/run.py --no-native`: the schema and the decoder only;
   * `tests/json/run.py --no-exec`: the `as` text path, with Ubuntu's x86-64 cross binutils,
     without linking or running;
-* `tests/aarch64/toolchain.sh`: the AArch64 toolchain itself, on a hand-written program.
+* `tests/aarch64/toolchain.sh`: the AArch64 toolchain itself, on a hand-written program;
+* `tests/aarch64/encoding-oracle.sh quick`: the encoding oracle (below). The nightly run runs it
+  in large mode, with Ubuntu's AArch64 cross binutils on the x86-64 runner.
+
+**The encoding oracle** (`tests/A64EncodingOracle.lean`, `lake exe a64-encoding-oracle`, driven
+by `tests/aarch64/encoding-oracle.sh [quick|large] [SEED]`) compares the encoder with GNU
+`as`, `ld` and `objdump` used as black boxes. Its generator is independent of the encoder: for
+every encoding class above, it makes instructions at every operand boundary and on both sides
+of it, systematically and at random from the seed. That includes every bitmask pattern (5334 at
+64 bits and 1302 at 32, defined from element size, run and rotation, not from the encoder, in
+decimal, negative and hexadecimal spellings), every `(immr, imms)` at 32 bits (and at 64 in
+large mode), every `tbz` bit, condition, prefetch operation and register-branch register, and
+literal displacements at the ends of each branch field. Each sample is printed with Kraken's
+printer and sorted by `checkInstr` (every feature on):
+
+* **Accepted** samples are assembled (`as --fatal-warnings`, after `.arch_extension pauth`):
+  - the word and the relocations must equal the encoder's fragment. Branch and `adr` targets
+    at local labels are resolved at `as`'s addresses; `adrp` and `:lo12:` of a local label are
+    a relocation against `.text`, as `as` leaves them;
+  - fully resolved, with the external symbols placed where every field reaches, our fragment
+    and `as`'s word with its relocations must give the same word;
+  - the instances with an external fixup are linked by `ld`, with the symbols defined in their
+    middle, and each linked word must equal our fragment resolved at the linked addresses. This
+    checks every instruction relocation kind's field against `ld`;
+  - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, so that `as` maps them
+    as code, with our relocations as `.reloc`) must be the same, line by line. `objdump` prints
+    the preferred aliases, so the comparison is between two `objdump` outputs, and each word must
+    disassemble to one known instruction.
+* **Refused** samples: `as` must reject each one, or accept it as a documented refusal
+  (`expectedRefusal`): a form GNU `as` assembles as another instruction (the list above), or
+  one outside milestone 15 (literal loads, the relocation modifiers, TLS descriptors, integer
+  expressions as branch targets, which Kraken reads as absolute and `as` as relative). For each
+  such refusal, `objdump` must show one of the expected mnemonics for `as`'s word. Any other
+  sample `as` accepts is a gap, and fails.
+* **Feature-gated** forms (`retaa`, `retab`): `as` must reject them without
+  `.arch_extension pauth`, and the checker without `pauth`.
+
+The decoder check (each resolved word decodes to `normalise` of the sample) is wired up with
+the decoder (step 15.4, `A64Oracle.decoder?`). Integer `adrp` targets are not generated: GNU
+`as` refuses them, and the printer's rules (step 15.2) do too. Decision D1: the checker refuses
+the union of what every AArch64 binutils version rejects. The oracle is green with 2.45.1 (the
+Arm GNU Toolchain, `aarch64-cross`) and 2.46 (Ubuntu 26.04's), quick and large, and the hosted
+arm job runs it with Ubuntu 24.04's 2.42.
 
 The steps named `AArch64: …` also run in the local merge gate on x86-64, with the cross tools
 and QEMU user mode that `scripts/setup-aarch64-cross.sh` installs. The executables they run are

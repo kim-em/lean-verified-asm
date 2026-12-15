@@ -77,6 +77,12 @@ name = "encoding-oracle"
 root = "EncodingOracle"
 srcDir = "tests"
 
+# The AArch64 encoding oracle (milestone 15, step 15.5; tests/aarch64/encoding-oracle.sh).
+[[lean_exe]]
+name = "a64-encoding-oracle"
+root = "A64EncodingOracle"
+srcDir = "tests"
+
 [[lean_lib]]
 name = "CallTests"
 srcDir = "tests"

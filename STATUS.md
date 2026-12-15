@@ -404,6 +404,34 @@
       constructor-only forms (symbol addends, literal `adrp`); 120 refusals with their class;
       `Fragment.resolve` at each kind's range ends; the bitmask sweep; `checkInstr`.
     - Docs: `docs/ASM-aarch64.md`, "The encoder (milestone 15, step 15.3)".
+  - **15.5: the encoding oracle** (branch `m15-oracle`). `tests/A64EncodingOracle.lean`
+    (`lake exe a64-encoding-oracle`) and `tests/aarch64/encoding-oracle.sh [quick|large]
+    [SEED]`, CI step `AArch64: encoding oracle` (arm job, quick; the nightly run, large, with
+    Ubuntu's AArch64 cross binutils on x86-64). x86-64 is untouched (golden corpus and
+    statement dump identical to `main`).
+    - The generator is independent of the encoder: every encoding class of 15.3 at every
+      operand boundary, on both sides, systematic and random (every bitmask pattern in three
+      spellings, every 32-bit `(immr, imms)`, every `tbz` bit, condition, prefetch operation and
+      branch register, literal displacements at each field's ends). Quick mode is about 12.8k
+      samples (about 11.6k accepted), large about 52k (about 50k accepted).
+    - Accepted samples: GNU `as`'s word and relocations equal the encoder's fragment; fully
+      resolved, both give the same word; the instances with external fixups, linked by GNU
+      `ld`, give our resolved words (an independent check of every instruction relocation
+      field, which a deliberately broken `LDST16_ABS_LO12_NC` field fails); `objdump` of `as`'s
+      object equals `objdump` of our words (`.inst`). Refused samples: `as` rejects them, or
+      they match a documented refusal (`expectedRefusal`) with the expected mnemonic in
+      `objdump`; any other is a gap. `retaa`/`retab` without `.arch_extension pauth`: `as`
+      rejects them.
+    - Results, quick and large (seeds 1 to 13 and the default): no disagreement between the
+      encoder and GNU `as` 2.45.1 (Arm GNU Toolchain 15.2) or 2.46 (Ubuntu 26.04's); 2.42
+      (the hosted arm runner's) only in CI. Refusals GNU `as` accepts, beyond 15.3's list,
+      now documented: an extended register of the wrong width (`as` silently encodes the
+      other width), `:lo12:` with `lsl #12`, 32-bit logical immediates below `-2^31` (`as`
+      takes the low 32 bits). `movz`/`movk`/`movn` of a negative immediate, listed as an `as`
+      rewrite in 15.3, is rejected by both versions.
+    - Not yet: the decoder check (`decode` of each resolved word equals `normalise` of the
+      sample) waits for step 15.4 (`A64Oracle.decoder?` is `none`); running the samples
+      through 15.2's `instrIssues` waits for #71.
 
 - **Milestone 14: the AArch64 feasibility theorems and the Kraken groundwork** (PLAN.md,
   milestone 14): done. The theorems landed in #35 (branch `m14-feasibility`); the Kraken
