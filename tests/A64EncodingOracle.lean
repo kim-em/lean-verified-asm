@@ -330,9 +330,10 @@ def genLogicalImm (m : Mode) : Gen Unit := do
       let forms : List (Instr × Option String) := [(base, none)] ++ other.toList ++ [hex]
       let forms := if m == .quick then [forms.getD (j % forms.length) (base, none)] else forms
       for (i, sp) in forms do emit cls (fun _ => i) sp
-    -- Not bitmasks: zero, all ones, out of range, random values.
+    -- Not bitmasks (zero, all ones), out of range, the signed endpoint, random values.
     -- At 32 bits, `2 ^ 32 + 1`: out of range, though its low bits are a bitmask.
-    for v in [0, -1, 2 ^ mb - 1, 5, 2 ^ mb, -(2 ^ (mb - 1)) - 1] ++ (if mb = 32 then [2 ^ 32 + 1] else []) do
+    -- The signed endpoint `-2^(mb-1)` (a bitmask, in quick mode too), and one below it.
+    for v in [0, -1, 2 ^ mb - 1, 5, 2 ^ mb, -(2 ^ (mb - 1)), -(2 ^ (mb - 1)) - 1] ++ (if mb = 32 then [2 ^ 32 + 1] else []) do
       emit' cls (logicI (← liftG (below 4)) w (← liftG reg) (← liftG reg) (ci v))
     for _ in [0:count m 20] do
       let v ← liftG (below (2 ^ mb))
@@ -879,31 +880,50 @@ def expectedRefusal (i : Instr) (_e : InstrCheckError) : Option (String × List 
 
 /-- The relocation GNU `as` emits for a modifier, by where it is (`adrp`'s page, a `:lo12:`, an
 `add`'s `:…_hi12:`). -/
-def modifierReloc : ConstExpr → Option String
-  | .pg_hi21 (.sym .got _) => some "R_AARCH64_ADR_GOT_PAGE"
-  | .lo12 (.sym .got _) => some "R_AARCH64_LD64_GOT_LO12_NC"
-  | .pg_hi21 (.sym .gottprel _) => some "R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21"
-  | .lo12 (.sym .gottprel _) => some "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC"
-  | .pg_hi21 (.sym .tlsdesc _) => some "R_AARCH64_TLSDESC_ADR_PAGE21"
-  | .lo12 (.sym .tlsdesc _) => some "R_AARCH64_TLSDESC_ADD_LO12"
-  | .hi12 (.sym .tprel _) => some "R_AARCH64_TLSLE_ADD_TPREL_HI12"
-  | .lo12 (.sym .tprel _) => some "R_AARCH64_TLSLE_ADD_TPREL_LO12_NC"
+def modifierReloc : ConstExpr → Option (String × Kraken.Label)
+  | .pg_hi21 (.sym .got l) => some ("R_AARCH64_ADR_GOT_PAGE", l)
+  | .lo12 (.sym .got l) => some ("R_AARCH64_LD64_GOT_LO12_NC", l)
+  | .pg_hi21 (.sym .gottprel l) => some ("R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21", l)
+  | .lo12 (.sym .gottprel l) => some ("R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC", l)
+  | .pg_hi21 (.sym .tlsdesc l) => some ("R_AARCH64_TLSDESC_ADR_PAGE21", l)
+  | .lo12 (.sym .tlsdesc l) => some ("R_AARCH64_TLSDESC_ADD_LO12", l)
+  | .hi12 (.sym .tprel l) => some ("R_AARCH64_TLSLE_ADD_TPREL_HI12", l)
+  | .lo12 (.sym .tprel l) => some ("R_AARCH64_TLSLE_ADD_TPREL_LO12_NC", l)
   | _ => none
 
-/-- What `objdump` must also show for a documented refusal: `:lo12:` with `lsl #12` keeps the
-shift, with `ADD_ABS_LO12_NC` filling the (shifted) immediate field; a modifier, TLS
-descriptor call or literal load, its relocation. -/
+/-- `objdump`'s relocation column, at the end of the line (`$`): the type, then the target
+(`sym`, `sym+0x…`, `sym-0x…`). In `refused-ok.s` the `i_k` labels are undefined symbols. -/
+def relocText (ty : String) (l : Kraken.Label) (a : Int) : String :=
+  let t := if a = 0 then s!"{l}" else if a > 0 then s!"{l}+0x{hexDigits a.toNat}"
+    else s!"{l}-0x{hexDigits (-a).toNat}"
+  s!"{ty}\t{t}$"
+
+/-- What `objdump` must also show (in its line with `$` appended) for a documented refusal:
+`:lo12:` with `lsl #12` keeps the shift, with `ADD_ABS_LO12_NC` filling the (shifted)
+immediate field; a modifier, TLS descriptor call or literal load, its relocation, with the
+symbol and addend. -/
 def requiredText (i : Instr) : List String :=
   match i with
   | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
-    if hasSym t then [] else ["lsl #12", "R_AARCH64_ADD_ABS_LO12_NC"]
-  | ⟨_, .BLR_tlsdesc ..⟩ => ["R_AARCH64_TLSDESC_CALL"]
-  | ⟨_, .LDR _ (.lit (.addr _))⟩ | ⟨_, .LDRSW _ (.lit (.addr _))⟩ => ["R_AARCH64_LD_PREL_LO19"]
+    if hasSym t then ["(a modifier with lsl #12)"] else
+    match lin t with
+    | some (c, [(l, 1)]) => ["lsl #12", relocText "R_AARCH64_ADD_ABS_LO12_NC" l c]
+    | _ => ["(an unexpected :lo12: target)"]
+  | ⟨_, .BLR_tlsdesc l _⟩ => [relocText "R_AARCH64_TLSDESC_CALL" l 0]
+  | ⟨_, .LDR _ (.lit (.addr { label }))⟩ | ⟨_, .LDRSW _ (.lit (.addr { label }))⟩ =>
+    [relocText "R_AARCH64_LD_PREL_LO19" label 0]
   | _ =>
     let cs := AArch64Asm.AArch64.instrConsts i
-    let r := cs.filterMap (modifierReloc ·.2)
+    let r := cs.filterMap fun c => (modifierReloc c.2).map fun (ty, l) => relocText ty l 0
     -- A modifier this table does not know can't be matched.
     if r.isEmpty && cs.any (hasSym ·.2) then ["(an unknown modifier's relocation)"] else r
+
+/-- The documented refusals GNU `as` must accept (every version so far): the forms outside
+milestone 15 that are supported by `as`, so that a broken fixture or printing (`:gto:`) is not
+taken for an expected rejection. -/
+def mustAssemble (why : String) : Bool :=
+  why == "a relocation modifier (milestones 16 and 20)" || why == "a literal load (decision D6)" ||
+    why == "TLS descriptors (milestone 20)"
 
 /-! ## Far symbols
 
@@ -1291,14 +1311,22 @@ def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         failures := failures.push (fail s!"linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
       else if !decodesTo L pc i.instr ldBytes then
         failures := failures.push (fail s!"ld's word {hexWord ldBytes} does not decode to normalise")
-  -- The far samples.
-  for j in List.range farSamples.length do
+  -- The far samples, each where `gen` put it, its symbol where `ld --defsym` did.
+  let mut reached : Std.HashSet (String × Int) := {}
+  for ((_, at_), j) in farSamples.zipIdx do
     let i := farInstr j
     n := n + 1
     let fail (msg : String) := s!"[f_{j}] {Print.instr i} (far): {msg}"
     let some pc := syms.get? s!"f_{j}" | failures := failures.push (fail "no label"); continue
+    if (pc : Int) ≠ farBase + 4 * j then failures := failures.push (fail s!"at {pc}, not farBase + {4 * j}")
+    if L s!"far_{j}" != some (at_ pc) then
+      failures := failures.push (fail s!"far_{j} at {L s!"far_{j}"}, not {at_ pc}")
     let .ok f := checkInstr allFeatures i | failures := failures.push (fail "refused"); continue
     for x in f.fixups do
+      if let some S := L x.symbol then
+        let P : Int := pc + x.offset
+        let d := if x.kind == .adrPrelPgHi21 then (S + x.addend) / 4096 - P / 4096 else S + x.addend - P
+        reached := reached.insert (x.kind.elfName, d)
       kinds := kinds.insert x.kind.elfName
       if !((L x.symbol).map (expectResolves x.kind · x.addend (pc + x.offset))).getD false then
         failures := failures.push (fail s!"{x.symbol} is out of the field's reach (linked at {syms.get? x.symbol}, instance at {pc})")
@@ -1310,6 +1338,13 @@ def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         failures := failures.push (fail s!"linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
       else if !decodesTo L pc i ldBytes then
         failures := failures.push (fail s!"ld's word {hexWord ldBytes} does not decode to normalise")
+  -- Every PC-relative kind at both ends of its reach (for `adrp`, in pages).
+  let ends (k : String) (lim step : Int) : List (String × Int) := [(k, lim - step), (k, -lim)]
+  let wanted := ends "R_AARCH64_JUMP26" (2 ^ 27) 4 ++ ends "R_AARCH64_CALL26" (2 ^ 27) 4 ++
+    ends "R_AARCH64_CONDBR19" (2 ^ 20) 4 ++ ends "R_AARCH64_TSTBR14" (2 ^ 15) 4 ++
+    ends "R_AARCH64_ADR_PREL_LO21" (2 ^ 20) 1 ++ ends "R_AARCH64_ADR_PREL_PG_HI21" (2 ^ 20) 1
+  for w in wanted do
+    unless reached.contains w do failures := failures.push s!"no far sample has {w.1} at {w.2}"
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
   IO.println s!"a64-encoding-oracle: {n} instances linked by ld ({farSamples.length} far): {n - failures.size} resolve to ld's words and decode to normalise, {failures.size} failures; kinds {kinds.toList.mergeSort (· ≤ ·)}"
   return if failures.isEmpty then 0 else 1
@@ -1329,6 +1364,9 @@ def parseObjdump (path : System.FilePath) : IO (Std.HashMap Nat (Array String)) 
     | [] => pure ()
   return out
 
+/-- The first word of an `objdump` instruction text (its mnemonic). -/
+def mnemonic (t : String) : String := ((t.splitOn "\t").headD "").trimAscii.toString
+
 def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let syms := parseSyms (← IO.FS.readFile (dir / "syms.txt"))
   let dAs ← parseObjdump (dir / "dis_as.txt")
@@ -1342,8 +1380,10 @@ def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     let o := dOurs.getD pc #[]
     if a.size ≠ 1 || o.size ≠ 1 then
       failures := failures.push (fail s!"objdump shows {a.size} (as) and {o.size} (ours) instructions: {a} / {o}")
-    else if (a[0]!.splitOn "undefined").length > 1 || (a[0]!.splitOn ".inst").length > 1 then
-      failures := failures.push (fail s!"objdump can't decode as's word: {a[0]!}")
+    else if (a[0]!.splitOn "undefined").length > 1 || (mnemonic a[0]!).startsWith "." ||
+        (mnemonic o[0]!).startsWith "." then
+      -- `.inst` (not decoded), `.word` (mapped as data), or any other directive.
+      failures := failures.push (fail s!"objdump shows a directive, not an instruction: '{a[0]!}' (as), '{o[0]!}' (ours)")
     else if a[0]! != o[0]! then
       failures := failures.push (fail s!"objdump shows '{o[0]!}' for ours, '{a[0]!}' for as")
   -- Nothing else in either object's disassembly.
@@ -1361,7 +1401,10 @@ def textCheck (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
 def messageLines (file err : String) : Std.HashSet Nat :=
   (err.splitOn "\n").foldl (fun acc l =>
     match l.splitOn ":" with
-    | f :: n :: _ => if f.endsWith file then (n.toNat?.map acc.insert).getD acc else acc
+    -- Rejections only (`--fatal-warnings`): not `Info:` notes.
+    | f :: n :: sev :: _ =>
+      if f.endsWith file && (sev == " Error" || sev == " Warning") then (n.toNat?.map acc.insert).getD acc
+      else acc
     | _ => acc) {}
 
 def refusedInsts (m : Mode) (seed : Nat) : Array Inst := (insts m seed).filter (!·.accepted)
@@ -1377,9 +1420,6 @@ def split (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   s := s ++ "r_end:\n"
   IO.FS.writeFile (dir / "refused-ok.s") s
   return 0
-
-/-- The first word of an `objdump` instruction text (its mnemonic). -/
-def mnemonic (t : String) : String := ((t.splitOn "\t").headD "").trimAscii.toString
 
 def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let bad := messageLines "refused.s" (← IO.FS.readFile (dir / "refused.err"))
@@ -1401,6 +1441,9 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     let .error e := i.check | continue
     let (a, r, o) := table.getD i.cls (0, 0, 0)
     if bad.contains (refusedLine j) then
+      if let some (why, _) := documented i.instr then
+        if mustAssemble why then
+          failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as rejects a supported form ({why})"
       rejected := rejected + 1; table := table.insert i.cls (a, r + 1, o); continue
     table := table.insert i.cls (a, r, o + 1)
     let fail (msg : String) := s!"[i_{i.k}] {i.text} ({i.cls}): {msg}"
@@ -1411,10 +1454,13 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     | none => failures := failures.push (fail s!"a gap: the checker refuses it ({e}), GNU as accepts it as {shown}")
     | some (why, mns) =>
       let need := requiredText i.instr
-      if !(shown.any fun t => mns.contains (mnemonic t) && need.all fun n => (t.splitOn n).length > 1) then
+      if !(shown.any fun t => mns.contains (mnemonic t) && need.all fun n => ((t ++ "$").splitOn n).length > 1) then
         failures := failures.push (fail s!"refused ({why}), but as assembles {shown}, not {mns} with {need}")
       else rules := rules.insert why (rules.getD why 0 + 1)
   let total := (refusedInsts m seed).size
+  for l in bad.toList do
+    unless refusedLine 0 ≤ l ∧ l < refusedLine total do
+      failures := failures.push s!"as's message at refused.s:{l}, not a sample line"
   IO.println s!"a64-encoding-oracle: {total} refused samples: as rejects {rejected}, accepts {total - rejected}"
   for (why, n) in rules.toList.mergeSort (fun a b => a.1 ≤ b.1) do IO.println s!"  {n}: {why}"
   IO.println "a64-encoding-oracle: per class: accepted (bytes compared); refused, as rejects; refused, as accepts (documented)"

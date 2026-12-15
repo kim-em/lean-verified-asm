@@ -545,6 +545,13 @@
       checked; relative `LXA_A64_EXTRA_BIN` directories resolved before the `cd`. Mutations
       caught: an encoder taking 32-bit logical immediates down to `-2^32`, a printer dropping
       `:got:`, a `readelf` exiting 3 after full output.
+    - Codex round 4: `as` must accept the modifier, literal-load and TLS-descriptor samples;
+      documented refusals' relocations compared with symbol and addend; the negative `as`
+      runs' exit statuses checked, and only `Error:`/`Warning:` at sample lines counted; data
+      directives (`.word`) rejected in the disassembly check; far samples checked at their
+      addresses and at both ends of every PC-relative kind; the signed endpoint `-2^31`
+      (and `-2^63`) in quick mode. Mutations caught: `:gto:`, `:got:wrong`, far `b` targets
+      moved near, `.word` for `.inst`, an encoder refusing `-2^31`, an `as` exiting 139.
     - The decoder (15.4): every resolved word, ours and `as`'s with its relocations (each
       external-symbol placement), and every word `ld` links, decodes (`decodeBytes`) to
       `normalise` of the sample: about 47k words in quick mode, 190k in large, no failure.

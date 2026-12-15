@@ -107,7 +107,13 @@ done
 "$exe" text "$mode" "$seed" "$tmp" || fail=1
 
 # The refused samples: as rejects each, or accepts it as a documented refusal.
-as --fatal-warnings "$tmp/refused.s" -o "$tmp/refused.o" 2> "$tmp/refused.err"
+# A rejection is `as` exiting 1 with an error (or, being fatal, a warning) at the sample's
+# line; any other status (a crash) fails.
+rst=0; as --fatal-warnings "$tmp/refused.s" -o "$tmp/refused.o" 2> "$tmp/refused.err" || rst=$?
+rmsg=$(grep -cE 'refused\.s:[0-9]+: (Error|Warning):' "$tmp/refused.err")
+if ! { [ $rst -eq 1 ] && [ "$rmsg" -gt 0 ]; } && ! { [ $rst -eq 0 ] && [ "$rmsg" -eq 0 ]; }; then
+  echo "FAIL: as exits $rst on refused.s with $rmsg rejections"; head -5 "$tmp/refused.err"; exit 1
+fi
 "$exe" split "$mode" "$seed" "$tmp" || exit 2
 if ! as "$tmp/refused-ok.s" -o "$tmp/refused-ok.o" 2> "$tmp/refused-ok.err"; then
   echo "FAIL: as rejects lines of refused.s it accepted there:"; head -20 "$tmp/refused-ok.err"; exit 1
@@ -125,10 +131,11 @@ for g in retaa retab; do
   grep -qx "	$g" "$tmp/gated.s" || { echo "FAIL: gated.s has no $g"; fail=1; }
 done
 [ $n -eq 2 ] || { echo "FAIL: gated.s has $n samples, not 2"; fail=1; }
-as --fatal-warnings "$tmp/gated.s" -o "$tmp/g.o" 2> "$tmp/g.err"
+gst=0; as --fatal-warnings "$tmp/gated.s" -o "$tmp/g.o" 2> "$tmp/g.err" || gst=$?
+[ $gst -eq 1 ] || { echo "FAIL: as exits $gst on gated.s, not 1"; fail=1; }
 f0=$fail
 for i in $(seq 2 $((n + 1))); do
-  if ! grep -q "gated.s:$i: \(Error\|Warning\)" "$tmp/g.err"; then
+  if ! grep -q "gated.s:$i: \(Error\|Warning\):" "$tmp/g.err"; then
     echo "FAIL: as accepts a feature-gated form without its directive: $(sed -n "${i}p" "$tmp/gated.s")"; fail=1
   fi
 done

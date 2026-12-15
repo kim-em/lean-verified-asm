@@ -341,12 +341,15 @@ printer and sorted by `checkInstr` (every feature on):
     are 47 far samples, linked only: branches, `adr`, `adrp` and `:lo12:` naming absolute
     symbols (`ld --defsym`, with `-Ttext` above 4 GiB) at the last word in reach either way and well inside
     (`b`/`bl` at ±128 MiB, `b.cond`/`cbz`/`cbnz`/`adr` at ±1 MiB, `tbz`/`tbnz` at ±32 KiB, `adrp`
-    at the last page in reach either way (4 GiB back) and 3 GiB forward, `:lo12:` with nontrivial low bits). This checks
+    at the last page in reach either way (4 GiB back) and 3 GiB forward; each sample must be at
+    its address and its symbol at its intended one, and every PC-relative kind must reach
+    both ends, `:lo12:` with nontrivial low bits). This checks
     every instruction relocation kind's field, high bits included, against `ld`;
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, so that `as` maps them
     as code, with our relocations as `.reloc`) must be the same, line by line. `objdump` prints
     the preferred aliases, so the comparison is between two `objdump` outputs, each word must
-    disassemble to one known instruction, and neither output may hold any other.
+    disassemble to one known instruction (not a directive: `.inst`, `.word`), and neither output
+    may hold any other.
 * **Refused** samples: `as` must reject each one, or accept it as a documented refusal
   (`expectedRefusal`): a form GNU `as` assembles as another instruction (the list above), or
   one outside milestone 15 (literal loads, the relocation modifiers, TLS descriptors, integer
@@ -355,8 +358,12 @@ printer and sorted by `checkInstr` (every feature on):
   register width, the modifier), not the checker's error, so a checker that wrongly refuses a
   good form shows up; and the same rules, applied to every sample, keep these intentional
   negative samples refused (an accepted one fails). For each, `objdump` must show one of the
-  expected mnemonics for `as`'s word, and for a modifier, a TLS descriptor call or a literal
-  load, its relocation (`R_AARCH64_ADR_GOT_PAGE`, `R_AARCH64_TLSDESC_CALL`, …). Any other sample `as` accepts is a gap, and fails.
+  expected mnemonics for `as`'s word, and for a modifier, a TLS descriptor call, a literal
+  load or `:lo12:` with `lsl #12`, its relocation with its symbol and addend
+  (`R_AARCH64_ADR_GOT_PAGE ext`, …). `as` must accept the modifier, literal-load and
+  TLS-descriptor samples (it supports them), so a broken one is not taken for a rejection. A
+  rejection is `as` exiting 1 with an `Error:` (or, being fatal, a `Warning:`) at a sample's
+  line; any other exit status, or a message on another line, fails. Any other sample `as` accepts is a gap, and fails.
 * **Feature-gated** forms (`retaa`, `retab`, both required to be present): `as` must reject
   them without `.arch_extension pauth`, and the checker without `pauth`.
 
