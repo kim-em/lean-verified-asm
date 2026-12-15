@@ -48,7 +48,7 @@ unchanged; `AArch64Asm.Program`, `Item` and `Section` abbreviate the core's type
 | `printInstr` | Kraken's printer, `Kraken.AArch64.Print.instr` |
 | `printWord n e` | `.byte`, `.2byte`, `.4byte`, `.8byte` and the word's shape: the value, `sym`, `sym+k`, `sym-k`, `sym+k-.`, `a-b` (names quoted when needed) |
 | `wordShape` | `constant` (a label-free `+`/`-` expression of integers), any width; `diff` (`a - b`), any width; `abs` (`sym ± k`) and `pcRel` (`sym ± k - .`) in 4 or 8 bytes. No relocation modifiers |
-| `printCodeAlign k` | nothing for `k = 0`; `.p2align k,0` for `k ≤ 2`; else `.p2align 2,0` then `.p2alignl k, 0xd503201f` (below) |
+| `printCodeAlign k` | nothing for `k = 0`; `.p2align k` for `k ≤ 2`; else `.p2align 2` then `.p2alignl k, 0xd503201f` (below) |
 | `maxInstrSize`, `cfiOffsetAlign`, `cfiInitialCfaOffset` | 4; 8 (the CIE's data alignment factor is `-8`); 0 (the CFA is `sp + 0` on entry) |
 | `commentPrefix`, `cetNote` | `//`; no note (`--cet` is x86-64's) |
 | `instrPltRefs`, `instrModRefs`, `instrDiffs` | none: no `@PLT`, the relocation modifiers are refused until milestones 16 and 20, and no label differences in operands |
@@ -83,13 +83,28 @@ constructor fits):
 
 **Code alignment.** The printer cannot see the offset, which in a code section holding data
 need not be a multiple of 4, so an explicit alignment to `2^k` pads in two steps:
-`.p2align min(k, 2),0` pads to 2 or 4 bytes with zeros (at most 3, and only after data), then,
+`.p2align min(k, 2)` pads to 2 or 4 bytes with zeros (at most 3, and only after data), then,
 for `k ≥ 3`, `.p2alignl k, 0xd503201f` pads with whole `nop` words (`as` rejects a
 `.p2alignl` padding that is not a multiple of 4). Each step pads to the next multiple of its
 alignment, so the following label lands on the next multiple of `2^k`, as the core's layout
 says, for both fill modes (checked with GNU `as` 2.45.1 and 2.46 after 1 to 5 bytes of data);
 the padding an instruction can run into is all `nop`s, since after an instruction the offset
-is a word.
+is a word. The first step has no fill operand: `as` then maps its zero bytes as data (`$d`)
+and starts the code mapping symbol `$x` at the first `nop` word, while with an explicit fill
+(`.p2align 2,0`) it maps the zero bytes as code, and `objdump` decodes across the word
+boundary.
+
+**Not yet checked (step 15.6).** Two layout rules wait for the AArch64 checker's layout pass
+(the milestone-15 plan, checker rule 3); until then `Program.check` accepts programs that
+break them, and `as` assembles such a program differently from its AST:
+
+* *Instructions at word offsets.* An instruction after data of a size that is not a multiple
+  of 4, with no alignment item in between, is padded by `as` with zero bytes the AST does not
+  contain, which moves every later label (`adr x0, .Lend; .byte 1; nop; .Lend: ret` puts
+  `.Lend` at 12, not 9).
+* *CFI at word offsets.* `as` rounds each CFI address advance down to a multiple of the CIE's
+  code alignment factor, 4, so a CFI directive inside a procedure at an offset that is not a
+  word (after data there) applies from the word before it.
 
 Kraken writes compound constants in parentheses (`b (l + 4)`, `adrp x0, :pg_hi21:(d - 4)`),
 which GNU `as` reads as written. Whether each value fits its field (immediate ranges and
@@ -119,7 +134,8 @@ harnesses exist (milestones 15–22), the arm job runs:
   after `.arch_extension pauth`, data then explicit alignment in code, and a program with CFI,
   line information, comments, code alignment and every data-word shape); `as
   --fatal-warnings` must assemble each to an AArch64 object whose `.text` has exactly the
-  expected size, with each of its labels at the offset the core's layout gives it. Locally it also runs with
+  expected size, with each of its labels at the offset the core's layout gives it and each
+  of its bytes mapped as code or data (`$x`, `$d`) as the layout says. Locally it also runs with
   binutils 2.46 (`LXA_A64_EXTRA_AS`), so that every available version accepts the forms.
 
 The steps named `AArch64: …` also run in the local merge gate on x86-64, with the cross tools

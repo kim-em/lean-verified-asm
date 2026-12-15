@@ -8,7 +8,8 @@
 # code alignment and every data-word shape), and the AArch64 `as` on PATH must assemble each with
 # --fatal-warnings, to an AArch64 object whose `.text` has exactly the size of the program's
 # instructions, data and alignment, with each of its labels at the offset the core's layout gives
-# it (no literal pool or padding added or left out by `as`). The CI step
+# it (no literal pool or padding added or left out by `as`), and every byte of it mapped as code
+# or data (AAELF64's mapping symbols `$x`, `$d`) as the layout says. The CI step
 # "AArch64: printed programs assemble" (docs/AARCH64-TOOLCHAIN.md: native tool names; the CLI
 # and generators are Lean programs built for the host and run natively). Further AArch64
 # assemblers, such as other binutils versions (decision D1: every available version must
@@ -39,13 +40,37 @@ for asm in as "${extra[@]}"; do
       echo "FAIL: $name: .text is ${got:-missing} bytes with $asm, expected $size"; fail=1
     else echo "printed: $name.s assembles ($size bytes of code)"; fi
     # Each label of .text at the offset the layout gives it (`nm`: VALUE TYPE NAME; t/T is .text).
-    nm "$o" > "$tmp/nm"
+    nm --special-syms "$o" > "$tmp/nm"
     while read -r label off; do
       want=$(printf '%016x' "$off")
       grep -qxF "$want t $label" "$tmp/nm" || grep -qxF "$want T $label" "$tmp/nm" ||
         { echo "FAIL: $name: $label is not at .text offset $off with $asm:" \
             "$(grep -E " $label\$" "$tmp/nm" || echo missing)"; fail=1; }
     done < "$tmp/$name.labels"
+    # Every byte of .text mapped as the layout says (AAELF64 mapping symbols: `$x` code, `$d`
+    # data; a byte's state is that of the last mapping symbol at or before it).
+    if ! awk -v map="$tmp/$name.map" '
+        function hex(h,   i, c, v) { v = 0; h = tolower(h)
+          for (i = 1; i <= length(h); i++) { c = index("0123456789abcdef", substr(h, i, 1)) - 1; v = v * 16 + c }
+          return v }
+        $2 == "t" && $3 ~ /^\$[xd]/ { n++; a[n] = hex($1); k[n] = substr($3, 2, 1) }
+        END {
+          bad = 0
+          while ((getline line < map) > 0) {
+            split(line, f, " ")
+            for (b = f[1]; b < f[1] + f[2]; b++) {
+              st = ""; best = -1
+              # Two mapping symbols of different kinds at one address leave the byte undecided.
+              for (i = 1; i <= n; i++) if (a[i] <= b) {
+                if (a[i] > best) { best = a[i]; st = k[i] } else if (a[i] == best && k[i] != st) st = "?"
+              }
+              if (st != f[3]) { printf "byte %d is mapped \"%s\", expected \"%s\"\n", b, st, f[3]; bad = 1; break }
+            }
+          }
+          exit bad
+        }' "$tmp/nm" > "$tmp/maperr"; then
+      echo "FAIL: $name: mapping symbols with $asm: $(head -3 "$tmp/maperr" | tr '\n' ' ')"; fail=1
+    fi
   done < "$tmp/sizes"
   n=$((n + 1))
 done

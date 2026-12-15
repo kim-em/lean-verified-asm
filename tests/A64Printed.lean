@@ -10,7 +10,8 @@ import A64ProgramTests
 Writes the programs of `A64ProgramTests` (`forms`, `pauthForms`, `aligned`, `sample`) as GNU
 `as` source into `DIR`, one `NAME.s` each, and their `.text` layouts (`textLayout`): `DIR/sizes`,
 a line `NAME SIZE` per program with the size of its `.text` in bytes, and `DIR/NAME.labels`, a
-line `LABEL OFFSET` per label of its `.text`. `tests/aarch64/printed.sh` assembles each with the
+line `LABEL OFFSET` per label of its `.text`, and `DIR/NAME.map`, a line `OFFSET LENGTH x|d` per
+range of `.text` that is code or data (`textMapping`, for the mapping symbols `$x`/`$d`). `tests/aarch64/printed.sh` assembles each with the
 AArch64 `as --fatal-warnings` and compares both, which catches a literal pool, padding or any
 other bytes `as` would add or leave out. `pauthForms` is printed after `.arch_extension pauth`,
 which `as` needs for `retaa`/`retab`.
@@ -32,5 +33,7 @@ def main (args : List String) : IO UInt32 := do
     sizes := sizes ++ s!"{name} {size}\n"
     IO.FS.writeFile (System.FilePath.mk dir / s!"{name}.labels")
       (String.join (labels.map fun (l, o) => s!"{l} {o}\n"))
+    IO.FS.writeFile (System.FilePath.mk dir / s!"{name}.map")
+      (String.join ((textMapping p).map fun (o, n, c) => s!"{o} {n} {c}\n"))
   IO.FS.writeFile (System.FilePath.mk dir / "sizes") sizes
   return 0

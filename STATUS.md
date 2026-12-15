@@ -375,8 +375,8 @@
     `JsonFmt.fromJson_toJson`).
     - Printing: Kraken's instruction printer; data words `.byte`/`.2byte`/`.4byte`/`.8byte`
       with a shape printer of their own (the value, `sym±k`, `sym±k-.`, `a-b`; `abs` and
-      `pcRel` in 4 or 8 bytes, no modifiers); code alignment `.p2align min(k, 2),0` (zeros up to
-      a word, only after data in code), then for `k ≥ 3` `.p2alignl k, 0xd503201f` (whole
+      `pcRel` in 4 or 8 bytes, no modifiers); code alignment `.p2align min(k, 2)` (zeros up to
+      a word, only after data in code, mapped `$d`), then for `k ≥ 3` `.p2alignl k, 0xd503201f` (whole
       `nop` words), so that labels land where the core's layout puts them; `//` comments, CFI
       with data alignment 8 and initial CFA offset 0, no CET note, no `@PLT` or modifier
       references. `Codec aarch64` and `LawfulCodec aarch64` are 15.7's `codecOf aarch64 rfl
@@ -397,6 +397,10 @@
       a64-printed` and `tests/aarch64/printed.sh`, the arm job's step "AArch64: printed
       programs assemble" (`as --fatal-warnings`; the `.text` size and each label's offset must
       be the core's layout's: no pool or padding added or left out); locally also run with binutils 2.46 (`LXA_A64_EXTRA_AS`).
+    - Not yet checked (step 15.6's layout rules; `docs/ASM-aarch64.md`, "Code alignment"):
+      instructions at word offsets (`as` pads an instruction after data of a size that is not
+      a multiple of 4, moving later labels), and CFI directives at word offsets (`as` rounds
+      CFI advances down to a multiple of 4).
     - The layering check now keeps each instance to its own architecture's Kraken modules:
       `AArch64Asm` imports none of `Kraken`, `Kraken.X64…` and the x86-64 runner, `X86Asm`
       none of `Kraken.AArch64…`, `KrakenAArch64…`, the AArch64 runner and `AArch64Float…`

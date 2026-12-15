@@ -284,16 +284,19 @@ def nopWord : String := "0xd503201f"
 
 /-- Code alignment to `2 ^ k` with `nop` fill. The printer cannot see the offset, which in a
 code section holding data need not be a multiple of 4, so the padding is in two steps:
-`.p2align min k 2, 0` first pads to a word (or to 2 bytes) with zero bytes, at most 3 of them
-and only after data, and then, for `k ≥ 3`, `.p2alignl k, 0xd503201f` pads with whole `nop`
-words (`as` rejects a `.p2alignl` padding that is not a multiple of 4). Each step's padding is
-from the offset to the next multiple of its alignment, so the label after them is at the
-next multiple of `2 ^ k`, as the layout says (black-box `as` 2.45.1 and 2.46), and the section's
-alignment is at least `2 ^ k`. Any padding an instruction can run through is `nop`s:
-instructions are 4 bytes, so after one the offset is a word. Nothing for `k = 0`. -/
+`.p2align min k 2` first pads to a word (or to 2 bytes), at most 3 bytes and only after data,
+and then, for `k ≥ 3`, `.p2alignl k, 0xd503201f` pads with whole `nop` words (`as` rejects a
+`.p2alignl` padding that is not a multiple of 4). Each step's padding is from the offset to
+the next multiple of its alignment, so the label after them is at the next multiple of
+`2 ^ k`, as the layout says, and the section's alignment is at least `2 ^ k`. The first step
+has no fill operand: `as` then pads with zero bytes and maps them as data (`$d`), with the
+code mapping symbol `$x` at the first `nop` word; with an explicit fill (`.p2align 2,0`) it
+maps the zero bytes as code, so that `objdump` decodes across the word boundary (black-box
+`as` 2.45.1 and 2.46). Any padding an instruction can run through is `nop`s: instructions are
+4 bytes, so after one the offset is a word. Nothing for `k = 0`. -/
 def codeAlign (k : Nat) : List String :=
   if k = 0 then [] else
-  s!".p2align {min k 2},0" :: (if k ≥ 3 then [s!".p2alignl {k}, {nopWord}"] else [])
+  s!".p2align {min k 2}" :: (if k ≥ 3 then [s!".p2alignl {k}, {nopWord}"] else [])
 
 end AArch64
 

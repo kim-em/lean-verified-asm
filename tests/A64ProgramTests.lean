@@ -333,12 +333,13 @@ def word (n : Nat) (e : ConstExpr) : Option WordShape × String :=
 
 /-! ## Code alignment -/
 
--- Zero bytes up to a word first (only after data in code), then whole `nop` words.
+-- Zero bytes up to a word first (only after data in code; `as` maps them as data), then whole
+-- `nop` words.
 #guard aarch64.printCodeAlign 0 == []
-#guard aarch64.printCodeAlign 1 == [".p2align 1,0"]
-#guard aarch64.printCodeAlign 2 == [".p2align 2,0"]
-#guard aarch64.printCodeAlign 3 == [".p2align 2,0", ".p2alignl 3, 0xd503201f"]
-#guard aarch64.printCodeAlign 12 == [".p2align 2,0", ".p2alignl 12, 0xd503201f"]
+#guard aarch64.printCodeAlign 1 == [".p2align 1"]
+#guard aarch64.printCodeAlign 2 == [".p2align 2"]
+#guard aarch64.printCodeAlign 3 == [".p2align 2", ".p2alignl 3, 0xd503201f"]
+#guard aarch64.printCodeAlign 12 == [".p2align 2", ".p2alignl 12, 0xd503201f"]
 #guard aarch64.maxInstrSize == 4 && aarch64.cfiOffsetAlign == 8 &&
   aarch64.cfiInitialCfaOffset == 0 && aarch64.commentPrefix == "//" &&
   aarch64.cetNote true == [] && aarch64.cetNote false == []
@@ -443,9 +444,9 @@ def sample : AArch64Asm.Program where
   "\tret",
   "\t.cfi_endproc",
   ".Lf_end:",
-  "\t.p2align 2,0",
+  "\t.p2align 2",
   "\t.p2alignl 4, 0xd503201f",
-  "\t.p2align 2,0",
+  "\t.p2align 2",
   "g:",
   "\t.cfi_startproc",
   "\tcbz x0, .Lg",
@@ -491,6 +492,26 @@ def textLayout (p : AArch64Asm.Program) : Nat × List (String × Nat) :=
       | .align k _ => (off + (2 ^ k - off % 2 ^ k) % 2 ^ k, ls)
       | _ => (off, ls)
 
+/-- What the bytes of `.text` are, as AArch64's mapping symbols must say (AAELF64: `$x` code,
+`$d` data): `(offset, length, 'x' or 'd')` for each instruction (code), data item (data) and
+alignment padding, whose bytes up to the next word are data (zeros, after data) and whose
+whole words are code (`nop`s). `tests/aarch64/printed.sh` checks every byte against the
+mapping symbols `as` emits. -/
+def textMapping (p : AArch64Asm.Program) : List (Nat × Nat × Char) :=
+  (p.sections.foldl (init := (0, [])) fun (off, rs) s =>
+    if s.name != .text then (off, rs) else
+    s.items.foldl (init := (off, rs)) fun (off, rs) it => match it with
+      | .kraken (.instr _) => (off + 4, rs ++ [(off, 4, 'x')])
+      | .kraken (.byteArray b) => (off + b.size, if b.size = 0 then rs else rs ++ [(off, b.size, 'd')])
+      | .kraken (.word n _) => (off + n, rs ++ [(off, n, 'd')])
+      | .zero n => (off + n, if n = 0 then rs else rs ++ [(off, n, 'd')])
+      | .align k _ =>
+        let pad := (2 ^ k - off % 2 ^ k) % 2 ^ k
+        let sub := min pad ((4 - off % 4) % 4)
+        (off + pad, rs ++ (if sub = 0 then [] else [(off, sub, 'd')]) ++
+          (if pad = sub then [] else [(off + sub, pad - sub, 'x')]))
+      | _ => (off, rs)).2
+
 /-- Data in code, then explicit code alignment to 2, 4, 8 and 16 bytes: each label is at the
 boundary the layout gives it (the zero bytes up to a word, then `nop` words), and the
 instructions after the alignments are words. -/
@@ -507,6 +528,9 @@ def aligned : AArch64Asm.Program where
 #guard aligned.check == []
 #guard textLayout aligned ==
   (68, [("h", 0), (".La1", 6), (".La2", 8), (".La3", 16), (".La4", 32), (".La5", 64), (".Lh_end", 68)])
+#guard textMapping aligned == [(0, 4, 'x'), (4, 1, 'd'), (5, 1, 'd'), (6, 1, 'd'), (7, 1, 'd'),
+  (8, 1, 'd'), (9, 3, 'd'), (12, 4, 'x'), (16, 4, 'x'), (20, 5, 'd'), (25, 3, 'd'), (28, 4, 'x'),
+  (32, 4, 'x'), (36, 2, 'd'), (38, 2, 'd'), (40, 24, 'x'), (64, 4, 'x')]
 #guard textLayout sample == (48, [("f", 0), (".Lf_end", 28), ("g", 32), (".Lg", 40), (".Lg_end", 44)])
 #guard (textLayout forms).1 == 4 * formPairs.length
 
