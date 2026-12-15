@@ -691,7 +691,8 @@
     `-fPIE -pie`, the ELF type checked) and run, every result checked against C's (fixed and
     1000 pseudo-random operand pairs for `bits`; both outcomes of every relaxed branch). The
     relocation types of each object are exactly the expected ones, and `relax.json`'s printed
-    source has exactly the three far branches relaxed. `tests/json/run.py` validates the three
+    source has exactly the three far branches relaxed, each needed at the object's distances
+    (`objdump -d`); each run is under `timeout`. `tests/json/run.py` validates the three
     programs against the schema. Passes locally with the Arm GNU toolchain (GCC 15.2,
     binutils 2.45.1, QEMU 11.1.4) and with Ubuntu 26.04's (GCC 15.2 with Ubuntu's PIE default,
     binutils 2.46, QEMU 10.2.1), each also assembling with the other's `as`. The stretch goal

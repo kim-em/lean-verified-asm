@@ -11,7 +11,7 @@
 #include <stdio.h>
 
 long sum(const long *a, long n);
-void bits(uint64_t x, uint64_t y, uint64_t out[21]);
+void bits(uint64_t x, uint64_t y, uint64_t out[21], uint64_t z);
 long relax(long a, long b, long c);
 extern long counter;
 
@@ -47,13 +47,14 @@ static uint64_t sext(uint64_t x, int bits) {
   return (x ^ m) - m;
 }
 
-static void check_bits(uint64_t x, uint64_t y) {
+/* z is the third operand: the madd addend and csel's second choice, distinct from x and y. */
+static void check_bits(uint64_t x, uint64_t y, uint64_t z) {
   uint64_t out[21];
   uint32_t x32 = (uint32_t)x, y32 = (uint32_t)y;
   const char *names[21] = {
     "and x, #0xff00ff00ff00ff00", "orr w, #0x0f0f0f0f", "eor x, #0x5555555555555555",
     "and w, #0xfffffffe", "ubfx x, #8, #12", "sbfx x, #4, #16", "bfi x, #16, #8", "lsl x, #3",
-    "asr x, #5", "lsl w, #4", "csel lo", "cset lt", "csinc eq", "madd", "smulh", "udiv x",
+    "asr x, #5", "lsl w, #4", "csel lo (x, z)", "cset lt", "csinc eq", "madd (x y + z)", "smulh", "udiv x",
     "udiv w", "clz x", "clz w", "rev x", "rev w"};
   uint64_t want[21] = {
     x & 0xff00ff00ff00ff00u,
@@ -66,10 +67,10 @@ static void check_bits(uint64_t x, uint64_t y) {
     x << 3,
     sext(x >> 5, 59),
     (uint32_t)(x32 << 4),
-    x < y ? x : y,
+    x < y ? x : z,
     (int64_t)x < (int64_t)y,
     x == y ? x : y + 1,
-    x * y + y,
+    x * y + z,
     (uint64_t)(((__int128)(int64_t)x * (__int128)(int64_t)y) >> 64),
     y == 0 ? 0 : x / y,
     y32 == 0 ? 0 : x32 / y32,
@@ -78,13 +79,13 @@ static void check_bits(uint64_t x, uint64_t y) {
     bswap64(x),
     bswap32(x32)};
   for (int k = 0; k < 21; k++) out[k] = 0xdeadbeefdeadbeefu;
-  bits(x, y, out);
+  bits(x, y, out, z);
   for (int k = 0; k < 21; k++) check(names[k], x, y, out[k], want[k]);
 }
 
 int main(void) {
-  /* sum: the loop, the call to scale and the counter. */
-  long a[5] = {1, 2, 3, 4, -5};
+  /* sum: the loop, the call to scale and the counter; a[3] needs the high word of the sum. */
+  long a[5] = {1, 2, 3, 0x500000004, -5};
   for (long n = 1; n <= 5; n++) {
     long s = 0;
     for (long i = 0; i < n; i++) s += a[i];
@@ -97,24 +98,30 @@ int main(void) {
                       0x0123456789abcdefu, 0x00000000ffffffffu, 0xfedcba9876543210u, 0x80000000u};
   int nf = sizeof fixed / sizeof fixed[0];
   for (int i = 0; i < nf; i++)
-    for (int j = 0; j < nf; j++) check_bits(fixed[i], fixed[j]);
+    for (int j = 0; j < nf; j++) check_bits(fixed[i], fixed[j], fixed[(i + j + 3) % nf] ^ 0xa5a5a5a5a5a5a5a5u);
   uint64_t s = 0x9e3779b97f4a7c15u;
   for (int i = 0; i < 1000; i++) {
-    uint64_t x, y;
+    uint64_t x, y, z;
     s = s * 6364136223846793005u + 1442695040888963407u; x = s ^ (s >> 29);
     s = s * 6364136223846793005u + 1442695040888963407u; y = s ^ (s >> 31);
     if (i % 4 == 1) y >>= (s >> 58);   /* small divisors and equal-ish operands too */
     if (i % 4 == 2) y = x;
-    check_bits(x, y);
+    s = s * 6364136223846793005u + 1442695040888963407u; z = s ^ (s >> 30);
+    if (z == x || z == y) z = ~x & ~y;
+    check_bits(x, y, z);
   }
 
-  /* relax: every combination of taken and not-taken far branches. */
-  for (int m = 0; m < 8; m++) {
-    long ra = m & 1 ? 3 : 2, rb = m & 2 ? 0 : 7, rc = m & 4 ? -1 : 0;
-    long want = (ra & 1) + 2 * (rb == 0) + 4 * (rc != 0);
-    if (want == 0) want = 8;
-    check("relax", (uint64_t)m, 0, (uint64_t)relax(ra, rb, rc), (uint64_t)want);
-  }
+  /* relax: every combination of taken and not-taken far branches; b and c include values
+     whose low 32 bits are zero, so the compare and cbz must see all 64 bits. */
+  long as[2] = {2, 3}, bcs[3] = {0, 7, 0x100000000};
+  for (int i = 0; i < 2; i++)
+    for (int j = 0; j < 3; j++)
+      for (int k = 0; k < 3; k++) {
+        long ra = as[i], rb = bcs[j], rc = bcs[k];
+        long want = (ra & 1) + 2 * (rb == 0) + 4 * (rc != 0);
+        if (want == 0) want = 8;
+        check("relax", (uint64_t)(i * 9 + j * 3 + k), 0, (uint64_t)relax(ra, rb, rc), (uint64_t)want);
+      }
 
   if (fails) { printf("e2e: %d failures\n", fails); return 1; }
   printf("e2e: ok\n");

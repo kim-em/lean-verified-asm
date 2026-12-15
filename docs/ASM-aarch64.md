@@ -497,7 +497,14 @@ AArch64 harnesses exist (milestones 15–22), the arm job runs:
   * `relax.json`: a `tbz` across 40 KiB and a `b.ne` and a `cbz` across 1.1 MiB of `.zero`, in
     the function, each either taken or falling through to a `b` over the zeros, so that both
     outcomes of every relaxed branch run. The printed source must have exactly those three
-    branches relaxed (`tbnz w0, #0, #8; b .Ltbz`, …), and a near `cbnz` not.
+    branches relaxed (`tbnz w0, #0, #8; b .Ltbz`, …), and a near `cbnz` not, and in the
+    assembled object (`objdump -d`) each relaxed branch's target must be out of the original
+    branch's reach, so the relaxation was needed.
+
+  Each run is bounded by `timeout` (`LXA_E2E_TIMEOUT` seconds, default 120). The operands are
+  chosen so that likely mistakes change a result: sums that need the high word, a `madd` addend
+  and a `csel` choice distinct from the other operands, and far-branch inputs whose low 32 bits
+  are zero.
 
 **The encoding oracle** (`tests/A64EncodingOracle.lean`, `lake exe a64-encoding-oracle`, driven
 by `tests/aarch64/encoding-oracle.sh [quick|large] [SEED]`) compares the encoder with GNU
@@ -776,10 +783,7 @@ AArch64 feasibility proofs (milestone 14)"). The floating-point form of the pool
 Everything else is still x86-64-only. STATUS.md, "Gaps: what is x86-64-only", lists each item
 with the AArch64 milestone that covers it. In outline:
 
-* the end-to-end tests of milestone 15 (step 15.9; the `Arch` instance, the instruction
-  and operand JSON codec, the encoder, the per-instruction checker, the decoder, the program
-  checker with branch relaxation and the CLI backend are done, above; the inverse theorem is
-  milestone 19's);
+* the encoder's inverse theorem (milestone 19);
 * relocation kinds, code models with their lowering and range theorems, the link model's
   AArch64 instance, ELF hygiene and the data and link oracles (milestone 16; TLS in 20);
 * AAPCS64 frames, CFI, the classifier and varargs (milestone 17, integer part; floating point
