@@ -205,11 +205,11 @@ def main (args : List String) : IO UInt32 := do
   let mut small := 0
   let mut large := 0
   for i in [0:3] do
-    let t0 ← IO.monoMsNow
+    let t0 ← IO.monoNanosNow
     let errsSmall ← IO.lazyPure fun _ => pairsSmall.checkLink .pie
-    let t1 ← IO.monoMsNow
+    let t1 ← IO.monoNanosNow
     let errsLarge ← IO.lazyPure fun _ => pairsLarge.checkLink .pie
-    let t2 ← IO.monoMsNow
+    let t2 ← IO.monoNanosNow
     small := if i == 0 then t1 - t0 else min small (t1 - t0)
     large := if i == 0 then t2 - t1 else min large (t2 - t1)
     if i == 0 then
@@ -217,12 +217,14 @@ def main (args : List String) : IO UInt32 := do
       unless errs.isEmpty do
         IO.eprintln s!"FAIL branch pairs: checker errors {errs.take 3}"
         bad := true
-  -- The 50 ms floor keeps timer granularity from failing two very fast checks.
-  if large > 10 * max small 50 then
-    IO.eprintln s!"FAIL branch pairs: checking {4 * n} short branches took {large} ms, \
-      against {small} ms for {n}; the link checker is not linear"
+  -- Times are in nanoseconds, so the ratio is resolved even for fast checks; the 1 ms floor on
+  -- the smaller time only guards against a zero reading.
+  if large > 10 * max small 1000000 then
+    IO.eprintln s!"FAIL branch pairs: checking {4 * n} short branches took {large / 1000000} ms, \
+      against {small / 1000000} ms for {n}; the link checker is not linear"
     bad := true
-  IO.println s!"link-oracle: checked {n} and {4 * n} short branches in {small} and {large} ms"
+  IO.println s!"link-oracle: checked {n} and {4 * n} short branches in {small / 1000000} and \
+    {large / 1000000} ms"
   for cm in [CodeModel.pie, .pic] do
     for (name, k, q) in negatives cm do
       unless (q.checkLink cm).map (·.kind) == [k] && wellFormedNegative name q do
