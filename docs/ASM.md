@@ -376,19 +376,24 @@ The output is, in order:
 
 **Declarations at first use** (`declsAtUse`, the CLI's `--decls-at-use`). Step 2 is spread
 over the sections: each symbol's declarations (`.globl`/`.weak`/`.local`, the visibility and
-`.type`) are printed immediately before the first item that mentions it: its label, or an
-instruction or data word referring to it (`Arch.instrRefs`, `Arch.wordShape`). The
-declarations of symbols no item mentions (commons and imports nothing refers to, …) follow the
-sections, in symbol-table order, before the `.size` and `.comm` directives, which stay where
-they are. GNU `as` creates symbols in source order, so with the declarations up front every
-symbol is created before any section symbol. At first use the order is closer to a compiler's
-output, where section symbols, untyped local symbols and `_GLOBAL_OFFSET_TABLE_` are usually
-created among the program's symbols, but it is not guaranteed to give the same indices: a
-compiler may declare less or elsewhere. For example, GCC writes no `.globl ext` for an
-undefined `ext` reached only through `ext@GOTPCREL`, so `as` creates `_GLOBAL_OFFSET_TABLE_`
-before `ext` at that instruction, while here `.globl ext` precedes the instruction and `ext`
-comes first. Every declaration still precedes every use, so each symbol's attributes (value,
-size, type, binding, visibility, section) and every non-debug section and relocation are the
+`.type`) are printed at the first item that mentions it: immediately before it when it is the
+symbol's label (its definition), immediately after it when it is an instruction or data word
+referring to it (`Arch.instrRefs`, `Arch.wordShape`). The declarations of symbols no item
+mentions (commons and imports nothing refers to, …) follow the sections, in symbol-table order,
+before the `.size` and `.comm` directives, which stay where they are. GNU `as` creates symbols
+in source order (a symbol where its name first appears, in a declaration, a label or an
+operand), so with the declarations up front every symbol is created before any section symbol.
+At first use the order is a compiler's: GCC declares a symbol at its definition, and an
+undefined one after its first use or not at all (it writes no `.globl ext` for an undefined
+`ext`, and `.weak`/`.hidden` at the end of the file), so each symbol is created where it is
+first mentioned, and section symbols, untyped local symbols and `_GLOBAL_OFFSET_TABLE_` among
+the program's symbols. Placing the declarations after a reference matters for the symbols `as`
+creates itself: for `movq ext@GOTPCREL(%rip), %rax`, the first mention of `ext`, GNU `as` 2.46
+creates `_GLOBAL_OFFSET_TABLE_` before `ext`, as for GCC's output, where a declaration before
+the instruction would create `ext` first. The indices are still not guaranteed to be a
+compiler's: it may place directives elsewhere (`.comm`, for instance, which stays at the end). A
+declaration after a use gives each symbol the same attributes (value, size, type, binding,
+visibility, section) as one before it, and every non-debug section and relocation is the
 same. Two orders can change: the symbol table's, and, with line information (`.loc`) and
 sized functions declared in another order than they are first mentioned, the order of the
 `DW_TAG_subprogram` records GNU `as` 2.46 adds to `.debug_info` (and with them `.debug_str`

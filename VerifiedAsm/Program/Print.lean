@@ -31,11 +31,14 @@ The output has this shape, in this order:
    IBT, and SHSTK when `shstk`).
 
 With `PrintOptions.declsAtUse`, step 2 is spread over the sections instead: each symbol's
-declarations are printed immediately before the first item that mentions it (its label, or an
-instruction or data word referring to it), as compilers place them, and those of symbols no item
-mentions are printed after the sections, before step 4, in symbol-table order. GNU `as` creates
-symbols in source order, so this moves symbols relative to the section symbols in its symbol
-table; every declaration still precedes every use, so each symbol's attributes are the same.
+declarations are printed at the first item that mentions it, as compilers place them:
+immediately before it when it is the symbol's label (the definition), immediately after it when
+it is an instruction or data word referring to the symbol. Those of symbols no item mentions are
+printed after the sections, before step 4, in symbol-table order. GNU `as` creates symbols in
+source order, so this moves symbols relative to the section symbols (and to the symbols `as`
+creates itself, such as `_GLOBAL_OFFSET_TABLE_` for a `@GOTPCREL` reference) in its symbol
+table. A declaration after a use gives each symbol the same attributes as one before it (as
+`tests/json/run.py` checks on every fixture).
 
 The printer does not check the program; it is faithful on programs `Program.check` accepts.
 -/
@@ -53,9 +56,9 @@ structure PrintOptions where
   /-- With `cet`, declare shadow-stack compatibility (SHSTK) in the note too. `print` in
   `X86Asm.Interface` sets it exactly when `Hardening.shstkCompatible` holds. -/
   shstk : Bool := false
-  /-- Print each symbol's declarations (`.globl`, `.hidden`, `.type`, …) immediately before the
-  first item that mentions it, instead of all before the first section (see the module
-  documentation). The symbols' attributes are the same either way; only their order in `as`'s
+  /-- Print each symbol's declarations (`.globl`, `.hidden`, `.type`, …) at the first item that
+  mentions it (before its label, after a reference), instead of all before the first section
+  (see the module documentation). The symbols' attributes are the same either way; only their order in `as`'s
   symbol table differs. -/
   declsAtUse : Bool := false
   deriving DecidableEq, Repr, Inhabited
@@ -208,9 +211,9 @@ def mentions {A : Arch} : Item A → List Kraken.Label
     | some (.constant _) | none => []
   | _ => []
 
-/-- The sections with each symbol's declarations immediately before the first item mentioning
-it, followed by the declarations of the symbols no item mentions, in symbol-table order
-(`PrintOptions.declsAtUse`). -/
+/-- The sections with each symbol's declarations at the first item mentioning it (immediately
+before it when it is the symbol's label, immediately after it otherwise), followed by the
+declarations of the symbols no item mentions, in symbol-table order (`PrintOptions.declsAtUse`). -/
 def sectionsDeclsAtUse {A : Arch} (p : Program A) : List String := Id.run do
   let table : Std.HashMap Kraken.Label Symbol :=
     p.symbols.foldl (fun m s => if m.contains s.name then m else m.insert s.name s) {}
@@ -219,12 +222,16 @@ def sectionsDeclsAtUse {A : Arch} (p : Program A) : List String := Id.run do
   for s in p.sections do
     out := out.push (sectionDirective s.name)
     for it in s.items do
+      let mut decls : Array String := #[]
       for l in mentions it do
         if !done.contains l then
           if let some sym := table[l]? then
-            out := out ++ (symbolDecls sym).toArray
+            decls := decls ++ (symbolDecls sym).toArray
             done := done.insert l
-      out := out ++ (item s.name it).toArray
+      -- At its definition (the label), the declarations come first; at a reference, after it.
+      out := match it with
+        | .kraken (.label _) => out ++ decls ++ (item s.name it).toArray
+        | _ => out ++ (item s.name it).toArray ++ decls
   for sym in p.symbols do
     if !done.contains sym.name then
       out := out ++ (symbolDecls sym).toArray

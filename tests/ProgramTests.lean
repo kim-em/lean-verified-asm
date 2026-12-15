@@ -145,8 +145,8 @@ def sample : X86Asm.Program where
 
 /-! ## Printing options -/
 
--- `declsAtUse`: each symbol's declarations just before the first item mentioning it (a label,
--- an instruction or a data word), the others (`c`, `g`, `ext`, `i`: commons and imports nothing
+-- `declsAtUse`: each symbol's declarations at the first item mentioning it (before its label,
+-- after an instruction or a data word referring to it), the others (`c`, `g`, `ext`, `i`: commons and imports nothing
 -- mentions) after the sections; `.size` and `.comm` stay at the end.
 #guard (sample.print { declsAtUse := true }) ==
   "\t.file 1 \"a\\\"b.c\"\n" ++
@@ -162,8 +162,8 @@ def sample : X86Asm.Program where
   "\t.size main, .L0_0-main\n\t.size \"x y\", 8\n\t.size t, 4\n\t.comm c, 8, 8\n\t.comm g, 4, 4\n" ++
   "\t.section .note.GNU-stack,\"\",@progbits\n"
 
--- A reference before the definition: the declarations go before the reference (so they
--- precede every use), once.
+-- A reference before the definition: the declarations follow the reference, once (`as` creates
+-- `f` at the reference either way, and gives it the same attributes).
 def callFirst : X86Asm.Program where
   sections := [{ name := .text, items := [Item.instr (.regular .W64 .W64
     (.call (.rel (.sub (.label "f") .after_current_instruction)) false) false),
@@ -173,8 +173,26 @@ def callFirst : X86Asm.Program where
 
 #guard callFirst.check == []
 #guard callFirst.print { declsAtUse := true } ==
-  "\t.section .text,\"ax\",@progbits\n\t.globl f\n\t.hidden f\n\t.type f, @function\n" ++
-  "\tcall f\nf:\n\tret\n.Le:\n\t.size f, .Le-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
+  "\t.section .text,\"ax\",@progbits\n\tcall f\n\t.globl f\n\t.hidden f\n\t.type f, @function\n" ++
+  "f:\n\tret\n.Le:\n\t.size f, .Le-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
+
+-- An import first mentioned through `@GOTPCREL`: its declaration follows the instruction, so
+-- `as` creates `_GLOBAL_OFFSET_TABLE_` (at the instruction) before `ext`, as for a compiler's
+-- output; the second mention adds nothing.
+def movGot (s : String) : Item := .instr (.regular .W64 .W64 (.mov (.reg .rax) (.regOrMem
+  (.mem { base := some .rip, idx := none, disp := .sub (.sym .got s) .after_current_instruction })))
+  false)
+
+def gotFirst : X86Asm.Program where
+  sections := [{ name := .text, items := [.label "f", movGot "ext", movGot "ext", ret, .label ".Le"] }]
+  symbols := [{ name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Le")) },
+              { name := "ext", binding := .weak }]
+
+#guard gotFirst.check == []
+#guard gotFirst.print { declsAtUse := true } ==
+  "\t.section .text,\"ax\",@progbits\n\t.globl f\n\t.type f, @function\nf:\n" ++
+  "\tmovq ext@GOTPCREL(%rip), %rax\n\t.weak ext\n\tmovq ext@GOTPCREL(%rip), %rax\n\tret\n.Le:\n" ++
+  "\t.size f, .Le-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
 
 -- A comment mentions no symbol: the declarations stay with the label after it.
 def commentFirst : X86Asm.Program :=

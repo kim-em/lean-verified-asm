@@ -103,6 +103,8 @@
   {"file": "valid/debug_lines.json", "flags": ["--decls-at-use"], "checks": ["lines"]},
   {"file": "valid/pic.json", "flags": ["--pic", "--decls-at-use"]},
   {"file": "valid/cet.json", "flags": ["--cet", "--decls-at-use"], "checks": ["ibt", "noshstk"]},
+  {"file": "valid/decl_order.json", "flags": ["--pic"]},
+  {"file": "valid/decl_order.json", "flags": ["--pic", "--decls-at-use"], "symorder": "conventional/decl_order.s"},
   {"file": "valid/hello.json", "flags": ["--decls-at-use", "--emit=obj"], "exit": 1, "stderr": "--decls-at-use is a printing option; it does not apply to --emit=obj"},
   {"file": "invalid/align_fill_negative.json", "schema": false, "exit": 3, "stderr": "sections[0].items[0].alignAssemblerFill: expected a non-negative integer, got -1"},
   {"file": "valid/cfi_comment.json", "flags": ["--pie"], "run": {"link": ["-pie"], "stdout": "relative cfi\n"}},

@@ -262,6 +262,13 @@
     and neutral items: 2338 code sections byte-identical to 2.46's; sizes only with 2.41), the
     data oracle's `a…` programs (skipped with an older `as`), and the CLI fixtures (paddings of
     at most 11 bytes, the same in both). No maximum skip.
+- **Declarations after a reference** (branch `i56-decls`, issue #56 part 1; `docs/ASM.md`,
+  "Printing"): under `declsAtUse` a symbol first mentioned by an instruction or data word gets
+  its declarations after that item (before its label, as before), so `as` creates
+  `_GLOBAL_OFFSET_TABLE_` before an import first used through `@GOTPCREL`, as for GCC's
+  output. Default output unchanged. Tested by `tests/json` `decl_order`, whose
+  `--decls-at-use` object has the symbol table, in order, of GCC 14's output for the same C
+  (`symorder`, `tests/json/conventional/`).
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,
