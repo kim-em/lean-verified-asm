@@ -49,7 +49,7 @@ expect 0 "$good" -o "$tmp/out.s" --target=x86_64 --target=x86_64
 expect 2 tests/json/invalid/target_aarch64.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/target_unknown.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/missing_target.json -o "$tmp/out.s" $x
-expect 3 tests/json/invalid/version3.json -o "$tmp/out.s" $x
+expect 3 tests/json/invalid/version2.json -o "$tmp/out.s" $x
 rm -f "$tmp/out.s"
 expect 2 "$good" -o "$tmp/out.s" --target=aarch64
 [ -e "$tmp/out.s" ] && { echo "FAIL: output written for --target=aarch64"; fail=1; }
