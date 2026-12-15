@@ -242,7 +242,8 @@ after relaxation; positions are those of the program given to `check`:
 2. `checkInstr` on every instruction (encodable, its features enabled);
 3. mapping-symbol names (`AArch64.nameErrors`);
 4. layout: every instruction at a word offset of its section (`Error.instrOffset`), and every
-   CFI directive, `.cfi_startproc` and `.cfi_endproc` included (`Error.cfiOffset`);
+   CFI directive but `.cfi_endproc` (`Error.cfiOffset`; `.cfi_startproc` included, since the
+   advances are from it; `.cfi_endproc` only ends the FDE's address range, which is exact);
 5. branch targets (`Error.branchTarget`, `Error.branchRange`): a `b.cond`, `cbz`/`cbnz`,
    `tbz`/`tbnz` or `adr` to a label goes to a local label (not a global or weak symbol, against
    which `as` keeps a relocation) defined in a section of the same name; the distance of a

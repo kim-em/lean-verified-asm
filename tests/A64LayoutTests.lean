@@ -285,9 +285,10 @@ example : CondCode.EQ.invert.interp ⟨false, true, false, false⟩ = false := b
     .zero 3, ret, .cfi .endproc]) == ["cfiOffset sections[0].items[3] 5"]
 #guard errs (text [.cfi .startproc, ins (.NOP (w := .W64)), Item.int 1 1, .zero 3,
     .cfi (.defCfaOffset 16), ret, .cfi .endproc]) == []
--- Also `.cfi_startproc` and `.cfi_endproc`, since the advances are from them.
+-- Also `.cfi_startproc`, since the advances are from it; not `.cfi_endproc`, which only ends
+-- the FDE's range (exactly: black-box `as`).
 #guard errs (text [Item.int 2 0, .cfi .startproc, .zero 2, ret, Item.int 1 0, .cfi .endproc]) ==
-  ["cfiOffset sections[0].items[1] 2", "cfiOffset sections[0].items[5] 9"]
+  ["cfiOffset sections[0].items[1] 2"]
 -- Offsets are per section name: the second entry starts at 2.
 def twoEntries : AArch64Asm.Program :=
   { sections := [{ name := .text, items := [Item.int 2 0] }, { name := .text, items := [ret] }],

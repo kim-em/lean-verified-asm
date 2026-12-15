@@ -34,7 +34,7 @@ relaxation (`Layout.finalLayout`):
 3. mapping-symbol names (`AArch64.nameErrors`: no label or symbol `$x`, `$d`, `$x.…`, …);
 4. **layout**: every instruction at a word (4-byte) offset in its section (GNU `as` pads before
    an instruction otherwise, with bytes the program does not have), and every CFI directive
-   too (`as` rounds a CFI address advance down to a multiple of the code alignment factor, 4);
+   but `.cfi_endproc` too (`as` rounds a CFI address advance down to a multiple of the code alignment factor, 4);
 5. **branch targets**: a `b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz` or `adr` to a label goes to a
    local label (not a global or weak symbol: `as` keeps a relocation against those) defined in
    a section of the same name as the instruction's (`as` concatenates such entries and
@@ -133,11 +133,13 @@ def placed (p : Program) (L : Layout.Layout) : List (Section × ItemPos × Item 
   p.sections.zipIdx.flatMap fun (s, si) =>
     s.items.zipIdx.map fun (it, ii) => (s, (si, ii), it, L.offset (si, ii))
 
-/-- Instructions and CFI directives at word offsets. -/
+/-- Instructions and CFI directives at word offsets (but `.cfi_endproc`, which only ends the
+FDE's address range, exactly). -/
 def layoutErrors (p : Program) (L : Layout.Layout) : List Error :=
   (placed p L).filterMap fun (_, (si, ii), it, off) =>
     if off % 4 == 0 then none else match it with
     | .kraken (.instr _) => some (.instrOffset (.item si ii) off)
+    | .cfi .endproc => none
     | .cfi _ => some (.cfiOffset (.item si ii) off)
     | _ => none
 
