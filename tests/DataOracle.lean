@@ -34,7 +34,8 @@ independently of the printer:
   `tlsImportProgram` (TLS relocations against imported symbols, with explicit targets),
   `relocInstrProgram` (instructions with TLS and `@PLT` relocations: exact bytes and
   relocations), `quotedInstrProgram` and `quotedNamesProgram` (instructions referring to quoted
-  names: exact bytes and relocations), and, for `dwarfProgram`, the
+  names: exact bytes and relocations), `commProgram` (`.comm` items: the local common symbols'
+  places in `.bss` follow the `.comm` directives' order), and, for `dwarfProgram`, the
   DWARF line rows (`readelf -wL`: each `.loc` row at its
   instruction's address, multi-byte no-ops included) and the CFA rules over the function
   (`readelf -wF`).
@@ -396,6 +397,32 @@ def comboProgram : Draft := Id.run do
   secs := secs.push (.data, #[.abs 8 0 1, .abs 8 1 2, .abs 4 2 3, .pc 4 3 (-4), .pc 8 4 0,
     .abs 2 5 0, .abs 1 6 0, .diff 4 0 1])
   return { sections := secs, symbols := syms, files := [], opts := { cet := true } }
+
+/-- `.comm` items (`Item.comm`): common symbols placed in code, data, `.bss` (between an
+alignment and the label it aligns) and a mergeable section, in another order than the symbol
+table's, and two left unplaced; data words refer to each, so the local ones' places in `.bss`
+(`as` allocates them in the order of their `.comm` directives) are checked through the
+relocations as well as the symbols. -/
+def commProgram : Draft :=
+  let pComm (l : String) : PItem := .ready (Item.comm l) .nothing
+  let word (l : String) : PItem := .ready (Item.symAbs 8 l 0) (.absW 8 l 0)
+  { sections := #[
+      (.bss, #[pZero 3, pComm "lc2", pAlign 3, pComm "gc", pLabel "b0", pZero 5]),
+      (.text, #[pLabel "f", pRet, pLabel ".Lf_end", pComm "lc1"]),
+      (.rodataCst8, #[pComm "lc3", pZero 8]),
+      (.data, #[pAlign 3, pLabel "d0", word "lc1", word "lc2", word "lc3", word "lc4", word "gc",
+        word "gu"])]
+    symbols := #[
+      { name := "lc1", binding := .«local», type := .object, definition := some (.common 8 8) },
+      { name := "lc2", binding := .«local», type := .object, definition := some (.common 3 1) },
+      { name := "lc3", binding := .«local», type := .object, definition := some (.common 4 16) },
+      { name := "lc4", binding := .«local», type := .object, definition := some (.common 2 2) },
+      { name := "gc", visibility := .hidden, type := .object, definition := some (.common 16 16) },
+      { name := "gu", type := .object, definition := some (.common 1 1) },
+      { name := "b0", type := .object, definition := some (.atLabel (.bytes 5) 3) },
+      { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf_end")) },
+      { name := "d0", type := .object, definition := some (.atLabel (.bytes 48) 3) }]
+    opts := {} }
 
 /-- Every byte value, each followed by the digit `7` (so octal escapes must have three digits),
 with enough printable bytes that the printer uses `.ascii`. -/
@@ -1054,11 +1081,17 @@ def compare (f : Final) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
     | some i => (o.secs.find? (·.idx == i)).map (·.name) |>.getD s!"?{i}"
     | none => ndx
   let secOf (name : String) := o.secs.find? (·.name == name)
-  -- Local commons: allocated in `.bss` after its contents, in symbol order.
+  -- Local commons: allocated in `.bss` after its contents, in the order of the `.comm`
+  -- directives: those `.comm` items place, in program order, then the others in symbol order.
   let mut bssEnd := ((m.secs.find? (·.name == ".bss")).map (·.bytes.size)).getD 0
   let mut bssAlign := ((m.secs.find? (·.name == ".bss")).map (·.log2Align)).getD 0
   let mut lcomm : Std.HashMap String Nat := {}
-  for s in f.prog.symbols do
+  let placed := f.prog.sections.flatMap fun sec => sec.items.filterMap fun
+    | .comm l => some l
+    | _ => none
+  let commOrder := placed.filterMap (fun l => f.prog.symbols.find? (·.name == l)) ++
+    f.prog.symbols.filter (fun s => !placed.contains s.name)
+  for s in commOrder do
     if let (.«local», some (.common size align)) := (s.binding, s.definition) then
       bssEnd := (bssEnd + align - 1) / align * align
       lcomm := lcomm.insert s.name bssEnd
@@ -1331,7 +1364,8 @@ def main (args : List String) : IO UInt32 := do
      ("addr", addrProgram), ("tlsimport", tlsImportProgram), ("relocinstr", relocInstrProgram),
      ("relocinstr-adcx", relocInstrOnly "adcx"), ("relocinstr-rorx", relocInstrOnly "rorx"),
      ("relocinstr-sse", relocInstrOnly "sse"), ("relocinstr-fma", relocInstrOnly "fma"),
-     ("quotedinstr", quotedInstrProgram), ("quotednames", quotedNamesProgram)]
+     ("quotedinstr", quotedInstrProgram), ("quotednames", quotedNamesProgram),
+     ("comm", commProgram)]
   -- The instructions the object writer refuses (the encoder has no label differences): `as`'s
   -- object is checked, and the writer must refuse exactly that instruction.
   let refusedFixtures : List (String × Draft × String) :=
@@ -1347,7 +1381,7 @@ def main (args : List String) : IO UInt32 := do
   let du (d : Draft) : Draft := { d with opts := { d.opts with declsAtUse := true } }
   let declsAtUse := [("u-combos", du comboProgram), ("u-names", du nameProgram),
       ("u-tlsimport", du tlsImportProgram), ("u-relocinstr", du relocInstrProgram),
-      ("u-quotedinstr", du quotedInstrProgram)] ++
+      ("u-quotedinstr", du quotedInstrProgram), ("u-comm", du commProgram)] ++
     (random.take (n / 4)).map fun (t, d) => (s!"u-{t}", du d)
   let asNew := (← asVersion).any fun (a, b) => a > 2 || (a == 2 && b ≥ 46)
   let asFill := if !asNew then [] else (List.range (n / 4)).map fun i =>

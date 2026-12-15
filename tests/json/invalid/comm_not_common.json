@@ -1,0 +1,16 @@
+{
+  "format": "lean-verified-asm",
+  "version": 2,
+  "target": "x86_64",
+  "symbols": [
+    {"name": "y", "type": "object", "definition": {"atLabel": {"size": {"bytes": 4}}}}
+  ],
+  "sections": [
+    {"name": ".data", "items": [
+      {"label": "y"},
+      {"int": {"size": 4, "value": 3}},
+      {"comm": "y"},
+      {"comm": "nothere"}
+    ]}
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "format": "lean-verified-asm",
+  "version": 2,
+  "target": "x86_64",
+  "symbols": [
+    {"name": "c", "binding": "local", "type": "object", "definition": {"common": {"size": 8, "align": 8}}}
+  ],
+  "sections": [
+    {"name": ".bss", "items": [{"comm": "c"}]},
+    {"name": ".text", "items": [{"comm": "c"}]}
+  ]
+}

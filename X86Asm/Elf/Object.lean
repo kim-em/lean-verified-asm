@@ -96,8 +96,8 @@ to; the program's local symbols, then the kept `.L` labels; then the global and 
 symbol-table order, names referenced but not in the table (as undefined globals), and
 `_GLOBAL_OFFSET_TABLE_` (undefined) when the program uses a modifier other than `@PLT`, as `as`
 adds it. An undefined weak symbol nothing refers to is left out, as `as` does. A local common
-symbol is allocated at the end of `.bss`, in symbol-table order, at its alignment
-(`VerifiedAsm.Elf.allocCommons`).
+symbol is allocated at the end of `.bss`, in the order of the `.comm` directives
+(`Program.commOrder`), at its alignment (`VerifiedAsm.Elf.allocCommons`).
 
 **Line information and CFI.** A `.loc` gives a row at the address of the next instruction in
 program order, in that instruction's section; `.loc`s with no instruction after them give none,
@@ -390,7 +390,7 @@ def shape (a : Asm) (si : Nat) (it : Item) : Except String Shape := do
       match encodeAs i (fixedBranchSize i) with
       | .ok f => return .fixed f.size
       | .error e => throw (cannotEncode i e)
-  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ => return .fixed 0
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ => return .fixed 0
   | .kraken (.byteArray b) => return .fixed b.size
   | .kraken (.word n _) => return .fixed n
   | .zero n => return .fixed n
@@ -605,7 +605,7 @@ def stableSpan (u : Array (Nat × Nat × Bool)) (x y : Int) : Bool := Id.run do
 `t`, the run of data words `.long c + 4i - .` (entry `i` at `t + 4i`, so its value is `c - t`),
 in a section without relaxable branches. Each maps its item index to `(c, t)`. The run starts
 right after the label and ends at the first item that is neither such an entry nor a comment
-(which adds no bytes). -/
+or `.comm` item (which add no bytes). -/
 def jumpTableEntries (items : Array Item) (sh : Array Shape) :
     Std.HashMap Nat (Kraken.Label × Kraken.Label) := Id.run do
   let mut out := {}
@@ -624,8 +624,8 @@ def jumpTableEntries (items : Array Item) (sh : Array Shape) :
     | _, _ =>
       table := match it with
         | .kraken (.label t) => some (t, 0)
-        -- A comment adds no bytes: the run goes on after it.
-        | .comment _ => table
+        -- A comment or a `.comm` adds no bytes: the run goes on after it.
+        | .comment _ | .comm _ => table
         | _ => none
   return out
 
@@ -776,8 +776,9 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
           else buf := buf.pushN (padding o kk)
       -- `as` ignores a `.loc` at line 0 (no row, no state change).
       | .loc f l c => if l != 0 then locs := locs.push (f, l, c)
-      -- A comment is only text: nothing in the object.
-      | .comment _ => pure ()
+      -- A comment is only text: nothing in the object. A `.comm` adds nothing to the section it
+      -- is in (a local common symbol's place is `allocCommons`').
+      | .comment _ | .comm _ => pure ()
       | .cfi .startproc => fde := some (o, [], none)
       | .cfi .endproc =>
         match fde with
@@ -836,7 +837,7 @@ def _root_.X86Asm.Program.encodeObject (p : Program) (opts : ObjOptions := {}) :
   let a := Asm.ofProgram p
   let asm ← assemble a p
   -- Local common symbols, at the end of `.bss` (section 2).
-  let (labelOff, sizes, aligns) := allocCommons p.symbols 2 asm.labelOff asm.sizes asm.aligns
+  let (labelOff, sizes, aligns) := allocCommons p.commOrder 2 asm.labelOff asm.sizes asm.aligns
   let secName (si : Nat) : String := a.secs[si]!.name.name
   -- Choose each relocation's target and kind.
   let mut keepLabels : Array Kraken.Label := #[]

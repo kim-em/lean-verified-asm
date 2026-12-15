@@ -27,11 +27,11 @@ code-model rules are separate checks (milestones 3 and 4).
   added); every occurrence of a custom name has the same flags; flags are consistent (`merge`
   exactly when `entsize > 0`, `entsize < 2 ^ 31`, `strings` only with `merge`, `merge` not with
   `exec`, `nobits` neither with `exec` nor `merge`).
-* **Mergeable sections.** They contain only bytes, zero fill, labels, comments and alignments dividing
+* **Mergeable sections.** They contain only bytes, zero fill, labels, comments, `.comm` items and alignments dividing
   the entry size; each fragment's contents, counting alignment padding, are a whole number of
   entries; labels are at entry boundaries; in string sections (`strings`), a non-empty fragment
   ends with a zero entry.
-* **Items.** `@nobits` sections contain only zero fill, alignment, labels and comments. Instructions, `.loc`
+* **Items.** `@nobits` sections contain only zero fill, alignment, labels, comments and `.comm` items. Instructions, `.loc`
   and CFI appear only in code (`exec`) sections, and `.loc` only in allocated ones, as does the
   next instruction after a `.loc` in program order (which `as` attaches it to); every `.loc`
   is followed by an instruction before the next `.loc`. `.loc` names
@@ -50,7 +50,9 @@ code-model rules are separate checks (milestones 3 and 4).
   resulting offset is in range, and aligned as above: the register save offset of
   `.cfi_rel_offset` always (`as` rejects it otherwise, as for `.cfi_offset`), the CFA offset of
   `.cfi_adjust_cfa_offset` when negative (`as` would round it). A comment's text is one line of printable
-  characters (`commentOk`); comments may appear in any section.
+  characters (`commentOk`); comments may appear in any section. A `.comm` item (`Item.comm`)
+  names a common symbol of `p` (`Definition.common`), at most one per symbol, and may appear in
+  any section.
 * **Instructions.** The architecture's printer renders them faithfully (`Arch.instrIssues` is
   empty); the names they refer to are plain (`Names.isPlain`), or, when the printer quotes
   names (`Arch.quotesInstrNames`, x86-64), do not end in `\` (`instrNameError`); both labels of
@@ -78,8 +80,8 @@ code-model rules are separate checks (milestones 3 and 4).
   symbols have default visibility and are defined here. A symbol defined at a label has exactly
   one such label; its type matches its section (`function` in a code section, `tlsObject`
   exactly in TLS sections); its alignment, if any, is at most `2 ^ maxLog2Align` and is
-  established by an alignment item before the label, with only labels, `.loc`, CFI, comments
-  and other alignment items in between; a size `bytes n` has `n < 2 ^ 64`, and a size `untilLabel e`
+  established by an alignment item before the label, with only labels, `.loc`, CFI, comments,
+  `.comm` items and other alignment items in between; a size `bytes n` has `n < 2 ^ 64`, and a size `untilLabel e`
   names a label `e` defined later in the same section. A common symbol has no label, is not
   weak, has type `object`, a size below `2 ^ 64` (`2 ^ 63` if local: it is allocated), and an
   alignment that is a power of two of at
@@ -205,6 +207,10 @@ inductive ErrorKind where
   | weakCommon (name : String)
   | commonNotObject (name : String)
   | badCommonAlign (name : String) (align : Nat)
+  /-- A `.comm` item (`Item.comm`) naming no common symbol of the table. -/
+  | commNotCommon (name : String)
+  /-- A second `.comm` item for the same common symbol. -/
+  | duplicateComm (name : String)
   | badFileName (name : String)
   -- Code-model errors (`Program.checkCodeModel`, in `X86Asm.Program.CodeModel`).
   /-- A reference to a preemptible symbol other than through the GOT or PLT (or an absolute
@@ -370,7 +376,7 @@ def mergeErrors (s : SectionName) (items : List (Item A)) : Bool := Id.run do
       if e % 2 ^ k != 0 then ok := false
       let pad := (2 ^ k - off % 2 ^ k) % 2 ^ k
       off := off + pad; zeros := zeros + pad
-    | .comment _ => pure ()
+    | .comment _ | .comm _ => pure ()
     | _ => ok := false
   if off % e != 0 then ok := false
   if s.flags.strings && off > 0 && zeros < e then ok := false
@@ -387,7 +393,7 @@ def sectionBounds (p : Program A) : Std.HashMap String Nat :=
       | .kraken (.label _) => 0
       | .zero n => n
       | .align k _ => if k ≤ maxLog2Align then 2 ^ k - 1 else 0  -- else `alignTooLarge`
-      | .loc .. | .cfi _ | .comment _ => 0
+      | .loc .. | .cfi _ | .comment _ | .comm _ => 0
     m.insert s.name.name (m.getD s.name.name 0 + n)
 
 /-- Errors of individual items, other than words and references. -/
@@ -407,7 +413,7 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
       let pos := Pos.item si ii
       if nobits then
         match it with
-        | .zero _ | .align .. | .kraken (.label _) | .comment _ => pure ()
+        | .zero _ | .align .. | .kraken (.label _) | .comment _ | .comm _ => pure ()
         | _ => errs := errs.push ⟨pos, .itemInNobits⟩
       match it with
       | .kraken (.instr i) =>
@@ -479,7 +485,7 @@ def labelDefs (p : Program A) : Std.HashMap String LabelDef × List CheckError :
     if fragHere != frag then align := 0; frag := fragHere
     match it with
     | .align j _ => align := max align j
-    | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .zero 0 => pure ()
+    | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ | .zero 0 => pure ()
     | _ => align := 0
     if let .kraken (.label l) := it then
       if !validName l then errs := errs.push ⟨pos, .invalidLabelName l⟩
@@ -543,6 +549,13 @@ def symbolErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List Che
         match syms[l]? with
         | some { definition := some (.atLabel ..), .. } => pure ()
         | _ => errs := errs.push ⟨pos, .labelNotSymbol l⟩
+  -- `.comm` items: each names a common symbol, which has at most one.
+  let mut placed : Std.HashSet String := {}
+  for (pos, _, it) in items p do
+    if let .comm l := it then
+      if !(syms[l]?.any (·.isCommon)) then errs := errs.push ⟨pos, .commNotCommon l⟩
+      if placed.contains l then errs := errs.push ⟨pos, .duplicateComm l⟩
+      else placed := placed.insert l
   return errs.toList
 
 /-- Why an instruction may not refer to the name `l`, if it may not. It may refer to a plain

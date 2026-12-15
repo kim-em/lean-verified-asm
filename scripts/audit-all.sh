@@ -8,13 +8,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Everything audited below, built here, so the script needs no earlier build step: the CLI
 # (for Main), the tools, the test libraries and every harness executable.
-lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ProgramTests ToyArch toy-elf \
+lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ProgramTests A64ProgramTests ToyArch toy-elf A64EncodeTests A64DecodeTests \
   LinkTests ChainTests JumpTests JsonTests ElfTests ElfOut ElfOutChecked CallTests \
   BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests InlineAsmTests \
   data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen \
   jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle \
   inline-asm-gen inline-asm-kraken-diff att-roundtrip \
-  CommentProbe comment-probe
+  CommentProbe comment-probe a64-printed
 # The libraries' modules as Lake's globs build them (`Lib.lean` and every `.lean` file under
 # `Lib/`), passed as paths, NUL-separated, so that every file name survives (audit names a
 # module from its path's components).
@@ -36,7 +36,10 @@ mapfile -d '' enc < <(cd tests && find Encoding -name '*.lean' -print0 | sort -z
 lake exe audit --theorems-only "${enc[@]}"
 lake exe audit ModuleUse SseStepUse
 lake exe audit ProgramTests
+lake exe audit A64ProgramTests A64Printed
 lake exe audit ToyArch ToyElf
+lake exe audit A64EncodeTests
+lake exe audit A64DecodeTests
 lake exe audit LinkSample LinkTests ChainTests LinkOracle
 lake exe audit PicHarness
 lake exe audit DataOracle
