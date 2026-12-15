@@ -360,8 +360,17 @@
     not feasible (imperative passes over hash maps); the probe states it as a test.
   - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
     errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
+- **Kraken pin to `integration` `f88280b3f`** (milestone 16, step 16.1; branch `m16-kraken-pin`;
+  `docs/KRAKEN.md`): from `e250fa0bb`, Kraken's `a64-linked` (fast-forwarded). AArch64 code can
+  now be run against a `SymbolResolver`: `Kraken.AArch64.Executable.withResolver`,
+  `LinkedFragmentSpec`, `step_at_withResolver` and `Eventually.append_left_withResolver`/
+  `append_right_withResolver`, and `kprologue`/`kstep` step the linked form. The milestone-16
+  lowering proofs (step 16.7) need it. `kstep` does not rewrite AArch64 `symbol!` from a
+  hypothesis (`docs/KRAKEN.md`, gap L1), so such proofs finish with a `zetaDelta` `simp`. x64's
+  Kraken code is unchanged, and nothing in this repository changed.
+
 - **The float library's rename** (issue #28, branch `kraken-pin-44`; `docs/KRAKEN.md`): Kraken
-  is pinned to `integration` `e250fa0bb`, Kraken's `hwfloat-rename` (fast-forwarded), which
+  was pinned to `integration` `e250fa0bb`, Kraken's `hwfloat-rename` (fast-forwarded), which
   requires the float library under its new names: Lake package `hardwarefloat` (was
   `x86float`) from `kim-em/lean-hardware-float` (was `kim-em/lean-x86-float`) at `c4fd9b38c`
   (was `6e4f0bc52`). This repository has no requirement of its own and gets the library through
@@ -767,17 +776,18 @@
 - **Milestone 14: the AArch64 feasibility theorems and the Kraken groundwork** (PLAN.md,
   milestone 14): done. The theorems landed in #35 (branch `m14-feasibility`); the Kraken
   groundwork is on the fork (`docs/KRAKEN.md`), merged into `integration`, which this
-  repository pins at `e250fa0bb`:
+  repository pins at `f88280b3f`:
   - Kraken groundwork, branch `a64-groundwork` (merged at `99589b13f`): `brk`/`udf`
     (`45b187238`), `TPIDR_EL0` and `mrs` (`be54949d1`), the BTI and PAC hints (`01d1b3a2e`),
     the authenticated returns `retaa`/`retab` (`f7b6a5ab6`), stack arguments in the AAPCS64
     contract (`604047588`), and QEMU tests of the register-offset and general-base writeback
     addressing modes (`a6190360d`; the modes were already in Kraken's AST, parser, printer and
     semantics); branch `a64-relocmods` (merged at `46dc5a28c`): the GOT and TLS relocation
-    operators (`efc0a13e7`). All on the fork; offering them upstream waits on the human.
+    operators (`efc0a13e7`). All on the fork; both are offered and on hold, and `aarch64-namespace` is
+    opened upstream (AeneasVerif/kraken#367).
   - The theorems: a new library `AArch64Asm` (a default target, built and audited like
     `X86Asm`, by `scripts/audit-all.sh` in both CI jobs), against `Kraken.AArch64` at the
-    fork's `integration` (`00992c82d` when #35 landed, `e250fa0bb` now);
+    fork's `integration` (`00992c82d` when #35 landed, `f88280b3f` now);
     `AArch64Asm/Feasibility/`:
     - `Frame.lean`: `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!;
       sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16;
@@ -1671,12 +1681,12 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`e250fa0bb`: `ConstExpr.sym` symbol modifiers, the
+- Kraken is pinned to the `integration` branch (`f88280b3f`: `ConstExpr.sym` symbol modifiers, the
   AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE bitwise
   operations, the scalar SSE operations and packed `addps`/`subps` with lean-hardware-float
   semantics, the FMA3 scalar fused multiply-adds, the AArch64 model in namespace `Kraken.AArch64`
   with `brk`/`udf`, `mrs` of `TPIDR_EL0`, the BTI/PAC hints, `retaa`/`retab`, AAPCS64 stack
-  arguments and the GOT and TLS relocation operators, the MXCSR/x87 control-word assumption stated
+  arguments, the GOT and TLS relocation operators and linked AArch64 executables, the MXCSR/x87 control-word assumption stated
   on `SysV.Call`, and the float library as `hardwarefloat` from `kim-em/lean-hardware-float`
   `c4fd9b38c`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
   there: quoting (1; worked around on x86-64 by `X86.printInstr`, issue #56), operand grouping (2), symbolic unanchored targets (3), modifier placement
