@@ -36,35 +36,45 @@ structured program value of sections, labels, instructions, data and
 symbols, in Lean or as JSON for the command-line tool. The library then
 does three things with it.
 
-- It *checks* the program. Every instruction must encode. Every branch must
-  reach its target. Every symbol reference must link correctly under the
-  chosen code model: a position-dependent executable, a PIE or a shared
-  library. Nothing may be something GNU `as` would silently rewrite. A
-  program that fails any of these is refused, with a diagnostic that names
-  the item.
-- It *prints* GNU assembler source for a checked program, or writes the ELF
-  object file directly. Either way, `gcc` and `ld` link the result with
-  ordinary C.
-- It *supplies verified building blocks*: function frames, calls and
-  varargs, block copies, jump tables, constant pools, builtins and more.
-  Each is a Lean function that returns real instructions together with a
-  theorem about what they do, under the formal instruction semantics of
-  [Kraken](https://github.com/AeneasVerif/kraken).
+- It *checks* the program, for a chosen code model: a position-dependent
+  executable, a PIE or a shared library. The checks are structural (labels,
+  symbols, sections, data, CFI), per instruction (it encodes, and its CPU
+  features are enabled), on ranges (branches the assembler will not relax,
+  and data words the assembler resolves itself), and on references (each
+  one is of a kind that links correctly under the code model, given what
+  the symbol table says). They also refuse the forms GNU `as` is known to
+  rewrite silently. A program that fails is refused, with a diagnostic that
+  names the item. What only the final link decides, such as where an
+  undefined symbol is defined, is left to the caller.
+- It *prints* GNU assembler source for a checked program. On x86-64 it can
+  also write the ELF object file directly. Either way, `gcc` and `ld` link
+  the result with ordinary C.
+- It *supplies building blocks*: function frames, calls and varargs, block
+  copies, jump tables, constant pools, builtins and more. They are Lean
+  functions that return real instructions, and most come with a theorem
+  about what those instructions do, under the formal instruction semantics
+  of [Kraken](https://github.com/AeneasVerif/kraken). A few configurations
+  have no proof yet; the section on building blocks says which.
 
-The assumptions about the GNU tools are tested rather than trusted. On
-x86-64 the encoder is proved consistent with a decoder, and the encoder,
-the printer and the checker are compared with GNU `as`, `ld` and `objdump`
-on tens of thousands of generated cases in every CI run. The building
-blocks are proved against Kraken's semantics, and Kraken's semantics are
-fuzzed against hardware and an emulator. Some things are still trusted, and
-the last sections say which.
+Much of what is usually trusted about the GNU tools is tested here. On
+x86-64 the encoder is proved consistent with a decoder, and the encoder
+and printer are compared with GNU `as` and `objdump` on tens of thousands
+of generated cases in every CI run. The linker is covered less
+systematically: by black-box probes, and by harnesses that link and run
+generated code. What the theorems assume about `ld` and the loader is
+stated as hypotheses. The building blocks are proved against Kraken's
+semantics, and Kraken's semantics are fuzzed against hardware and an
+emulator. The last sections say what is proved, what is tested and what is
+trusted.
 
 There are two targets: x86-64 with the System V ABI, and AArch64 with the
 AAPCS64, both on Linux and ELF. They share one program type, one checker
-framework, one JSON format and one command-line tool. x86-64 is far ahead.
-On AArch64 the encoder, decoder, encoding oracle, layout with branch
-relaxation and the program checker have merged. The building blocks and
-their proofs come in later milestones.
+framework and one JSON format. x86-64 is far ahead. On AArch64 the
+encoder, decoder, encoding oracle, layout with branch relaxation and the
+program checker have merged, so a program can be checked and printed from
+Lean. The command-line tool has no AArch64 backend on `main` yet (it is in
+review), the direct ELF writer for AArch64 is milestone 22, and the
+building blocks and their proofs come in the milestones between.
 
 ```
    C source
@@ -75,7 +85,7 @@ their proofs come in later milestones.
       ▼
    lean-verified-asm:  check  ──refused──▶  diagnostics
       │                  │
-      │  print           │  write the ELF object directly
+      │  print           │  write the ELF object directly (x86-64)
       ▼                  ▼
    GNU as source       .o file
       │  as              │
@@ -261,8 +271,12 @@ relaxes an x86-64 `jcc` that is too far for a one-byte displacement. AArch64
 `as` does not relax branches: a conditional branch beyond its range
 (±1 MiB for `cbz` and `b.cond`, ±32 KiB for `tbz`) is an error. So
 {name AArch64Asm.check}`AArch64Asm.check` lays the program out, and rewrites
-each conditional branch that does not reach as an inverted branch over an
-unconditional `b`, which reaches ±128 MiB. It repeats until nothing changes.
+each conditional branch to a local label in a section of the same name that
+does not reach. It becomes the inverted branch over an unconditional `b`,
+which reaches ±128 MiB. The exception is `b.al` and `b.nv`, which always
+branch: each becomes a single `b`. The layout is repeated until nothing
+changes. A conditional branch to any other target is refused, not
+relaxed.
 
 In this function the `.zero` stands in for a megabyte of code between the
 `cbz` and its target.
@@ -320,13 +334,13 @@ f:
   | .error _ => false
 ```
 
-The relaxation is proved to do its job.
+What is proved about relaxation is reachability.
 {name AArch64Asm.Layout.relaxFlags_fixpoint}`Layout.relaxFlags_fixpoint`
 says that when the iteration stops, every branch it left alone reaches its
 target at the final layout. A checked program needs no further relaxation,
 so {name AArch64Asm.CheckedProgram.condBranches_reach}`CheckedProgram.condBranches_reach`
-says that every conditional branch to a local label in its section reaches
-it:
+says that every candidate branch, a conditional branch to a local label in
+a section of its name, reaches its target:
 
 ```lean (name := far2)
 #check @AArch64Asm.CheckedProgram.condBranches_reach
@@ -336,6 +350,13 @@ AArch64Asm.CheckedProgram.condBranches_reach : ∀ (c : AArch64Asm.CheckedProgra
   x ∈ AArch64Asm.Layout.candidates c.program →
     AArch64Asm.Layout.Candidate.reaches (AArch64Asm.Layout.layout c.program fun x => false) x = true
 ```
+
+That the rewrite keeps the program's meaning is not proved yet.
+{name AArch64Asm.Layout.invert_interp}`Layout.invert_interp` proves the
+condition's part: the inverted condition holds exactly when the original
+does not, for every condition but `al` and `nv`. The statement under
+Kraken's semantics, that the branch over a branch steps to the same state
+as the original branch, is still to do.
 
 The test `tests/aarch64/layout.sh` assembles the relaxed test programs with
 GNU `as` and checks that every label and section lands where the layout
@@ -357,8 +378,9 @@ Except.ok "20 fc 3f 91"
 tag := "refusals"
 %%%
 
-The checker's job is to refuse every program that would not mean, after
-`as` and `ld`, what its value says. Here are four refusals.
+The checker's job is to refuse programs that would not mean, after `as`
+and `ld`, what their value says, as far as that can be decided from one
+object and its symbol table. Here are four refusals.
 
 *A direct reference in a shared library.* `get` reads the global `counter`
 `%rip`-relative. In an executable or a PIE that is right: a global defined
@@ -444,10 +466,12 @@ sections[0].items[1]: needs CPU feature popcnt
 true
 ```
 
-*Something `as` would silently rewrite.* GNU `as` gives every section named
-`.text.…` the flags `"ax"`, whatever the program asks for. A section of
-that name that is not executable would come out of `as` as code. The
-checker refuses it, rather than let the object differ from the program.
+*Something `as` would silently rewrite.* Asked for a section `.text.hot`
+with flags `"a"`, as here, GNU `as` makes it `"ax"` without a warning, so
+the data would come out of `as` as code. (Other flags get other treatment:
+`"aw"` gets a warning.) The checker does not depend on those details. It
+requires a section in the `.text.…` family to have exactly the flags of
+`.text`, and refuses this one.
 
 ```lean (name := ref3)
 def textHot : X86Asm.Program where
@@ -461,9 +485,13 @@ sections[0]: sectionFamilyFlags ".text.hot"
 ```
 
 *An AArch64 instruction after odd-sized data.* AArch64 instructions are
-four-byte words. After one byte of data, `as` would insert three bytes of
-padding before the `ret`, so `.Lx` would not be where the program puts it.
-The checker reports the instruction, and the branch to a misaligned target.
+four-byte words. Here `.Lx` follows one byte of data, so it is at offset 5,
+which is not a multiple of 4. `as` pads with three bytes before the `ret`,
+so the `ret` moves away from the label, and it refuses the `b.eq`, whose
+encoding cannot name a target that is not a word. The checker reports
+both. Its offsets are those of its layout after relaxation, and a branch
+to a misaligned target never reaches, so the layout counts the `b.eq` as
+relaxed, at 8 bytes: hence 9 rather than 5.
 
 ```lean (name := ref4)
 def oddData : AArch64Asm.Program where
@@ -487,6 +515,7 @@ sections[0].items[1]: b.eq .Lx: the target ".Lx" is at offset 9 of its section, 
 #guard !(X86Asm.check {} popProgram).toBool
 #guard !(X86Asm.check {} textHot).toBool
 #guard !(AArch64Asm.check {} oddData).toBool
+#guard ((AArch64Asm.Layout.finalLayout oddData).labels[".Lx"]?).map (·.2) == some 9
 ```
 
 `docs/ASM.md`, "Checking", lists the structural rules, and the
@@ -502,9 +531,10 @@ A compiler backend needs some code sequences that are easy to get subtly
 wrong: prologues and epilogues with their CFI, argument passing and
 `va_list`, block copies, jump tables, loads from a constant pool. This
 library provides them as Lean functions that return a fragment of Kraken
-code together with a precondition, a postcondition, the registers and flags
-it may clobber, and a proof. There are no pseudo-instructions and no
-expansion pass: the compiler puts the returned instructions in its program.
+code, mostly together with a precondition, a postcondition, the registers
+and flags it may clobber, and a proof. There are no pseudo-instructions
+and no expansion pass: the compiler puts the returned instructions in its
+program.
 
 {name X86Asm.Block.copy}`Block.copy` copies `n` bytes between two memory
 operands. Below its threshold it is unrolled into the widest moves that
@@ -527,10 +557,12 @@ movb 14(%rsi), %al
 movb %al, 14(%rdi)
 ```
 
-Its contract is {name X86Asm.Block.CopyArgs.spec}`CopyArgs.spec`, proved
-for every accepted request: every size below 2 GiB, both the unrolled and
-the `rep movs` forms, every alignment and register assignment, and every
-layout.
+Its contract is {name X86Asm.Block.CopyArgs.spec}`CopyArgs.spec`. It
+assumes the request is accepted (`a.ok = true`) and the layout is well
+formed, and it covers both the unrolled and the `rep movs` forms. A
+request is refused, with its reasons, if for example its size is 2 GiB or
+more, the unrolled form would use an operand's base register or `%rsp` as
+scratch, or the unrolled form would be over 4096 bytes.
 
 ```lean (name := copy2)
 #check @X86Asm.Block.CopyArgs.spec
@@ -545,18 +577,24 @@ X86Asm.Block.CopyArgs.spec : ∀ (a : X86Asm.Block.CopyArgs),
 `FragmentSpec p pre post` is a statement about Kraken's executable
 semantics. From any state satisfying `pre`, running `p` reaches its end in
 a state satisfying `post`. Here `pre` says the direction flag is clear and
-memory splits into the source bytes, `n` writable destination bytes and
-the rest. `post` says the destination now holds the source bytes, the
-source and the rest of memory are unchanged, and only the clobbered
-registers differ.
+memory splits into the source bytes `bs`, `n` writable destination bytes
+and the rest, which satisfies a predicate `R`. `post` says the source
+still holds `bs`, the destination now holds `bs`, and the rest of memory
+again satisfies `R`. That is a frame predicate, not byte-for-byte
+preservation; taking `R` to be equality with the old contents gives that.
+The registers, flags and direction flag outside the clobbers are as
+before.
 
 The other blocks have contracts of the same kind. A few:
 
 - {name X86Asm.Frame.function_correct}`Frame.function_correct`: for a
-  static frame, the prologue, a body that keeps the frame invariant, and
-  the epilogue, started in a state satisfying Kraken's System V call
-  predicate, reach the return address in a state satisfying its return
-  predicate.
+  static frame (no dynamic area, no realignment, and under a page), and a
+  label-closed body with a proof that it runs to its end from the frame
+  invariant and re-establishes it, together with a postcondition that the
+  epilogue does not disturb: the prologue, body and epilogue, started in a
+  state satisfying Kraken's System V call predicate, reach the return
+  address in a state satisfying its return predicate and the body's
+  postcondition.
 - {name X86Asm.Call.classify_gpRegs}`Call.classify_gpRegs`: the shared
   argument classifier uses exactly the first `gpUsed` integer argument
   registers, in order.
@@ -565,9 +603,13 @@ The other blocks have contracts of the same kind. A few:
   register the address the link model binds the symbol to, directly or
   through the GOT.
 - {name X86Asm.Peephole.refines}`Peephole.refines`: the optional peephole
-  pass refines the program. Every run of the output reaches the same exits
-  as the input, in a state that agrees with the input's on everything
-  observable.
+  pass refines the program. Given a rewrite plan the pass's checker accepts,
+  if every run of the original program from a block reaches an exit in a
+  state satisfying some predicate, then every run of the output from the
+  same block and state reaches the corresponding exit in a state that
+  agrees with one satisfying the predicate. Where the configuration says
+  so, the status flags may differ at a `ret` and at calls of the functions
+  it names as following the ABI.
 
 ```lean -show
 example := @X86Asm.Frame.function_correct
@@ -575,6 +617,13 @@ example := @X86Asm.Call.classify_gpRegs
 example := @X86Asm.Link.dataAddr_correct
 example := @X86Asm.Peephole.refines
 ```
+
+Some configurations the generators accept have no proof yet: realigned
+frames (with a slot aligned to more than 16 bytes), static frames of a
+page or more (the probed allocation itself is proved), and the
+general-dynamic TLS sequence with its padding prefixes, which Kraken does
+not execute. `STATUS.md` lists these and the other gaps; the harnesses
+test them.
 
 These are x86-64's. The AArch64 building blocks and their proofs are
 milestones 16 to 22. Milestone 14 has already proved the three AArch64
@@ -609,8 +658,9 @@ as the instruction's normal form and uses all of them.
 
 {name X86Asm.checkInstr_ok_iff}`checkInstr_ok_iff` says the instruction
 checker accepts a form exactly when it encodes and its CPU features are
-enabled. The building blocks' contracts above, the link model's lowering
-and range theorems, the peephole pass, and the JSON round trip
+enabled. The building blocks' contracts above (with the gaps listed
+there), the link model's lowering and range theorems, the peephole pass,
+and the JSON round trip
 {name X86Asm.JsonFmt.fromJson_toJson}`JsonFmt.fromJson_toJson` are proved
 too. On AArch64 the relaxation theorems are proved; the encoder's inverse
 theorem is milestone 19. The proofs depend only on Lean's three standard
@@ -626,18 +676,28 @@ example := @X86Asm.JsonFmt.fromJson_toJson
 *Tested against the GNU tools.* The decoder is written from the Intel and
 Arm manuals, and a proof that the encoder and decoder agree cannot show
 that both read the manual right. So oracles compare them with GNU `as`,
-`ld`, `objdump` and `readelf`, used as black boxes.
+`objdump` and `readelf`, used as black boxes, on sampled instances.
 
 - The x86-64 encoding oracle generates about 28,000 instances in every CI
   run, and about 1.4 million nightly, without consulting the encoder. Each
   is assembled by `as`. The bytes and relocations must equal ours, or be a
-  documented alternative encoding, and `objdump` must disassemble both
-  objects to the original instruction. Every form the encoder calls
-  unencodable must also be rejected by `as`. The AArch64 oracle does the
-  same for every encoding class, at both ends of every field, and links the
-  samples that refer to external symbols with `ld`.
+  documented alternative encoding, or both must decode to the same
+  instruction. `objdump` must disassemble each to the original
+  instruction, except for the listed alternatives, where `as` chooses a
+  different instruction with the same effect (`xchg %ax, %ax` is
+  `66 90`, a `nop`). A generated set of unencodable samples must be refused
+  by our checker and rejected by `as`; the ones only binutils 2.46
+  rejects are checked only against 2.46 or later. The relocated bytes are
+  compared after resolving both sides with our own resolver, not `ld`'s.
+- The AArch64 oracle does the same for every encoding class, at both ends
+  of every field. It also links the samples that refer to external symbols
+  with `ld`. Each sample the encoder refuses must be rejected by `as` or be
+  a documented refusal of a form `as` accepts.
 - The data oracle assembles random data sections and compares every
   symbol's bytes, relocations and attributes with the program.
+- The linker is not compared systematically. Its relocation arithmetic
+  and ranges are checked by spot probes, and the link model states its
+  assumptions as hypotheses.
 - The harnesses link generated code with C compiled by GCC and run it:
   calls and varargs in both directions, frames (callee-saved registers,
   stack alignment, unwinding with `_Unwind_Backtrace`, and the unwind table
@@ -649,7 +709,10 @@ that both read the manual right. So oracles compare them with GNU `as`,
   peephole pass.
 
 The checker's guarantee, that an accepted program assembles to exactly the
-object it describes, is tested this way, not proved.
+object it describes, is tested this way, not proved. It is a guarantee
+about one object: whether the final link succeeds, for example whether
+every undefined symbol is defined somewhere, or whether the whole-link
+conditions behind `--assume-copy-relocs` hold, is the caller's.
 
 *Trusted.* Kraken's semantics, as the meaning of every instruction. It is
 fuzzed against hardware and Intel SDE on x86-64, and its scalar SSE
@@ -659,8 +722,8 @@ floating-point contracts assume the default floating-point environment.
 Also trusted: Kraken's printer for the forms the checker allows, the
 link model's assumptions about the linker and loader (they are hypotheses
 of its theorems), Lean core's JSON parser and printer, and the Lean
-kernel. GNU `as` and `ld` are trusted to behave as they did in the tests. ELF loading and CFI are covered by
-tests, not proofs. `STATUS.md` lists what is not yet proved, such as the
+kernel. GNU `as` and `ld` are trusted to behave as they did in the
+tests. ELF loading and CFI are covered by tests, not proofs. `STATUS.md` lists what is not yet proved, such as the
 realigned frame prologue.
 
 # JSON and the command line

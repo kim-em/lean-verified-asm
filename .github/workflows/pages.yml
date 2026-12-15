@@ -23,6 +23,8 @@ permissions:
 
 jobs:
   publish:
+    # Only main is published, also when the workflow is dispatched by hand on another branch.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

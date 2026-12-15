@@ -219,11 +219,14 @@ jobs:
   # The tour page (site/Tour.lean, a Verso document in its own Lake package under site/, so
   # that Verso is never a dependency of the libraries). Building it elaborates its Lean blocks,
   # checks their `#guard`s and compares their printed output with the page's text. pages.yml
-  # rebuilds it from the same caches and publishes it from main.
+  # rebuilds it from the same caches and publishes it from main. It runs after the build job
+  # (to restore its cache) even when that job fails, so that the page is checked on every push
+  # and pull request; on a cache miss it builds the libraries itself.
   site:
     name: tour page (site/, Verso)
     runs-on: ubuntu-latest
     needs: build
+    if: ${{ !cancelled() }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
