@@ -90,10 +90,9 @@ lake exe lean-verified-asm input.json -o out.s --target=x86_64 [--pic|--pie] \
     [--decls-at-use]
 ```
 
-The input is a program in the JSON format, version 2 (`docs/ASM.md`, "JSON"), whose `"target"`
-must be `--target`'s; `--target=` is required, and `aarch64` is reserved (refused as not yet
-supported, exit 2). Files of format version 1 are refused; `scripts/json-v1-to-v2.py` converts
-them. The exit codes are in `docs/ASM.md`, "The CLI".
+The input is a program in the JSON format (`docs/ASM.md`, "JSON"), whose `"target"` must be
+`--target`'s; `--target=` is required, and `aarch64` is reserved (refused as not yet supported,
+exit 2). The exit codes are in `docs/ASM.md`, "The CLI".
 
 ## Auditing
 

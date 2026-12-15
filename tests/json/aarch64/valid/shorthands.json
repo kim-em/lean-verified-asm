@@ -1,5 +1,5 @@
 {
-  "format": "lean-verified-asm", "version": 2, "target": "aarch64",
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
   "sections": [
     {"name": ".text", "items": [
       {"instr": {"op": "ADD_s", "size": 64, "dst": "x0", "src1": "x1", "src2": "x2"}},

@@ -1594,7 +1594,7 @@ work in other repositories, so they take priority within its plan.
       code moving to `VerifiedAsm`) and
       the CLI (`lean-x86asm` to `lean-verified-asm`), and move every pin
       and link to the repository's new name; add `--target` and the
-      target field of the JSON format (a new format version), with
+      target field of the JSON format, with
       `aarch64` refused until milestone 15 provides it.
     - Add the `ubuntu-24.04-arm` CI job and the cross-toolchain and
       QEMU steps of the local gate, running the architecture-neutral

@@ -1,5 +1,5 @@
 {
-  "format": "lean-verified-asm", "version": 2, "target": "x86_64",
+  "format": "lean-verified-asm", "version": 1, "target": "x86_64",
   "sections": [{"name": ".rodata", "items": [
     {"zero": 1e-999999999999}
   ]}]
