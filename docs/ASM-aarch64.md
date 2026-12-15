@@ -186,7 +186,8 @@ and a pair load into one register twice (CONSTRAINED UNPREDICTABLE; GNU `as` war
 `ldr`/`str` (and every single load and store, and `prfm`) with an unsigned offset that is not a
 multiple of the size in `[0, 4095 × size]` (GNU `as` assembles `ldur`/`stur`/`prfum`; write
 `LDUR`/`STUR`: decision D3); `add`/`sub`/`cmp` of a negative immediate (it swaps `add` and
-`sub`) or one above 4095 (it adds `lsl #12`); an extended register of the wrong width (GNU `as`
+`sub`, and shifts it if it must: `add x0, x1, #-4096` is `sub x0, x1, #1, lsl #12`) or one
+above 4095 (it adds `lsl #12`); an extended register of the wrong width (GNU `as`
 silently encodes the other width: `add x0, x1, x2, uxth` as `w2`, `add x0, x1, w2, uxtx` as
 `x2`); `:lo12:` with `lsl #12` (GNU `as` puts `ADD_ABS_LO12_NC` in the unshifted field); a
 32-bit logical immediate below `-2^31` (GNU `as` takes its low 32 bits, as Kraken's semantics
@@ -308,30 +309,44 @@ by `tests/aarch64/encoding-oracle.sh [quick|large] [SEED]`) compares the encoder
 every encoding class above, it makes instructions at every operand boundary and on both sides
 of it, systematically and at random from the seed. That includes every bitmask pattern (5334 at
 64 bits and 1302 at 32, defined from element size, run and rotation, not from the encoder, in
-decimal, negative and hexadecimal spellings), every `(immr, imms)` at 32 bits (and at 64 in
-large mode), every `tbz` bit, condition, prefetch operation and register-branch register, and
-literal displacements at the ends of each branch field. Each sample is printed with Kraken's
+hexadecimal and both decimal spellings: unsigned and negative, which are one spelling below
+`2^31` at 32 bits and below `2^63` at 64, and are then emitted once; quick mode takes one
+spelling per mask, in turn), every `(immr, imms)` at 32 bits (and at 64 in large mode), every
+`tbz` bit, condition, prefetch operation and register-branch register, and literal
+displacements at both ends of each branch field (`b`/`bl`, `b.cond`/`cbz`/`cbnz`,
+`tbz`/`tbnz`), one word inside and one outside. Each sample is printed with Kraken's
 printer and sorted by `checkInstr` (every feature on):
 
 * **Accepted** samples are assembled (`as --fatal-warnings`, after `.arch_extension pauth`):
   - the word and the relocations must equal the encoder's fragment. Branch and `adr` targets
     at local labels are resolved at `as`'s addresses; `adrp` and `:lo12:` of a local label are
     a relocation against `.text`, as `as` leaves them;
-  - fully resolved, with the external symbols placed where every field reaches, our fragment
-    and `as`'s word with its relocations must give the same word;
+  - `.text` must be exactly the accepted words: each label (a refused sample's too) at four
+    bytes per accepted sample before it, and nothing after the last;
+  - fully resolved, with the external symbols placed far and near, our fragment and `as`'s
+    word with its relocations must give the same word. Whether a placement can resolve is
+    computed independently, from AAELF64's field ranges and alignments (`expectResolves`):
+    both sides must resolve where it says so, and both must fail where it does not (a local
+    `:lo12:` target the access size does not divide);
   - the instances with an external fixup are linked by `ld`, with the symbols defined in their
-    middle, and each linked word must equal our fragment resolved at the linked addresses. This
-    checks every instruction relocation kind's field against `ld`;
+    middle, and each linked word must equal our fragment resolved at the linked addresses. So
+    are 45 far samples, linked only: branches, `adr`, `adrp` and `:lo12:` naming absolute
+    symbols (`ld --defsym`, with `-Ttext`) at the last word in reach either way and well inside
+    (`b`/`bl` at ±128 MiB, `b.cond`/`cbz`/`cbnz`/`adr` at ±1 MiB, `tbz`/`tbnz` at ±32 KiB, `adrp`
+    at the last page forward and 3 GiB away, `:lo12:` with nontrivial low bits). This checks
+    every instruction relocation kind's field, high bits included, against `ld`;
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, so that `as` maps them
     as code, with our relocations as `.reloc`) must be the same, line by line. `objdump` prints
-    the preferred aliases, so the comparison is between two `objdump` outputs, and each word must
-    disassemble to one known instruction.
+    the preferred aliases, so the comparison is between two `objdump` outputs, each word must
+    disassemble to one known instruction, and neither output may hold any other.
 * **Refused** samples: `as` must reject each one, or accept it as a documented refusal
   (`expectedRefusal`): a form GNU `as` assembles as another instruction (the list above), or
   one outside milestone 15 (literal loads, the relocation modifiers, TLS descriptors, integer
-  expressions as branch targets, which Kraken reads as absolute and `as` as relative). For each
-  such refusal, `objdump` must show one of the expected mnemonics for `as`'s word. Any other
-  sample `as` accepts is a gap, and fails.
+  expressions as branch targets, which Kraken reads as absolute and `as` as relative). Each
+  refusal is checked against the sample's own operands (the offset, the immediate, the
+  register width, the modifier), not the checker's error, so a checker that wrongly refuses a
+  good form shows up. For each, `objdump` must show one of the expected mnemonics for `as`'s
+  word. Any other sample `as` accepts is a gap, and fails.
 * **Feature-gated** forms (`retaa`, `retab`): `as` must reject them without
   `.arch_extension pauth`, and the checker without `pauth`.
 
@@ -346,7 +361,9 @@ printer and sorted by `checkInstr` (every feature on):
 Integer `adrp` targets are not generated: GNU
 `as` refuses them, and the printer's rules (step 15.2) do too. Further binutils versions run
 in the same invocation when `LXA_A64_EXTRA_BIN` names their directories (tools under native
-names, separated by spaces). Decision D1: the checker refuses
+names, separated by spaces). Each directory must hold all six tools (`as`, `ld`, `objcopy`,
+`nm`, `readelf`, `objdump`), and each run checks that every tool it finds on `PATH` is from
+its directory. Decision D1: the checker refuses
 the union of what every AArch64 binutils version rejects. The oracle is green with 2.45.1 (the
 Arm GNU Toolchain, `aarch64-cross`) and 2.46 (Ubuntu 26.04's), quick and large, and the hosted
 arm job runs it with Ubuntu 24.04's 2.42.

@@ -498,14 +498,19 @@
       operand boundary, on both sides, systematic and random (every bitmask pattern in three
       spellings, every 32-bit `(immr, imms)`, every `tbz` bit, condition, prefetch operation and
       branch register, literal displacements at each field's ends). Quick mode is about 12.8k
-      samples (about 11.6k accepted), large about 52k (about 50k accepted).
+      samples (about 11.7k accepted), large about 49k (about 47k accepted).
     - Accepted samples: GNU `as`'s word and relocations equal the encoder's fragment; fully
       resolved, both give the same word; the instances with external fixups, linked by GNU
       `ld`, give our resolved words (an independent check of every instruction relocation
-      field, which a deliberately broken `LDST16_ABS_LO12_NC` field fails); `objdump` of `as`'s
-      object equals `objdump` of our words (`.inst`). Refused samples: `as` rejects them, or
-      they match a documented refusal (`expectedRefusal`) with the expected mnemonic in
-      `objdump`; any other is a gap. `retaa`/`retab` without `.arch_extension pauth`: `as`
+      field, which a deliberately broken `LDST16_ABS_LO12_NC` field fails), and so do 45 far
+      samples naming `ld --defsym` symbols at the ends of each field's reach (which a
+      `CALL26` value truncated to 18 bits fails); where the fields can hold a fixup is
+      computed independently (`expectResolves`), and both sides must agree with it; `.text`
+      holds exactly the accepted words, each at its offset; `objdump` of `as`'s object equals
+      `objdump` of our words (`.inst`), with no other instruction. Refused samples: `as` rejects them, or
+      they match a documented refusal (`expectedRefusal`, checked against the sample's
+      operands, not the checker's error) with the expected mnemonic in `objdump`; any other is
+      a gap. `retaa`/`retab` without `.arch_extension pauth`: `as`
       rejects them.
     - Results, quick and large (seeds 1 to 13 and the default): no disagreement between the
       encoder and GNU `as` 2.45.1 (Arm GNU Toolchain 15.2) or 2.46 (Ubuntu 26.04's); 2.42
@@ -517,10 +522,17 @@
     - 15.2's `instrIssues` accepts every accepted sample but `prfm` with a `:lo12:` offset,
       which GNU `as` assembles to the encoder's word and `LDST64_ABS_LO12_NC` (allowed as
       `printerOnly`; one of the two should change).
-    - `LXA_A64_EXTRA_BIN` runs further binutils versions in the same step.
+    - `LXA_A64_EXTRA_BIN` runs further binutils versions in the same step; a directory
+      missing any of the six tools, or a tool found elsewhere on `PATH`, fails the step.
+    - Codex round 1: the fixes above (branch boundaries at the fields' true widths, `tbnz`
+      included; operand-checked refusals; independent resolution ranges; far `ld` targets;
+      the full `.text` layout; the `LXA_A64_EXTRA_BIN` checks; distinct pair registers;
+      unsigned decimal spellings of 64-bit masks from `2^63`). Each was checked by a
+      deliberate mutation (a truncated `CALL26`, a checker refusing `add #1`, a stray `nop`,
+      a failing `LDST8` field), which the oracle fails.
     - The decoder (15.4): every resolved word, ours and `as`'s with its relocations (each
       external-symbol placement), and every word `ld` links, decodes (`decodeBytes`) to
-      `normalise` of the sample: about 46k words in quick mode, 200k in large, no failure.
+      `normalise` of the sample: about 47k words in quick mode, 190k in large, no failure.
 
 - **Milestone 14: the AArch64 feasibility theorems and the Kraken groundwork** (PLAN.md,
   milestone 14): done. The theorems landed in #35 (branch `m14-feasibility`); the Kraken

@@ -23,9 +23,11 @@ hexadecimal and negative spellings of logical immediates), and the checker
 * **accepted** samples go to `cases.s`, each after its own label `i_<k>`: GNU `as` must accept
   every one, and its bytes and relocations must equal the encoder's `Fragment` (local branch
   and `adr` targets resolved at `as`'s addresses; `adrp` and `:lo12:` of a local label are a
-  relocation against `.text`, as `as` leaves them). Both are then resolved in full, with the
-  external symbols placed where the fields can hold them, and must give the same word; the
-  instances with an external fixup, linked by GNU `ld`, must give our resolved words. With the
+  relocation against `.text`, as `as` leaves them), and `.text` must hold exactly those words.
+  Both are then resolved in full, with the external symbols placed far and near, and must give
+  the same word, resolving exactly where the fields' ranges say (`expectResolves`); the
+  instances with an external fixup, and far samples (`farSamples`), linked by GNU `ld`, must
+  give our resolved words. With the
   decoder (step 15.4), every resolved word must decode to `normalise` of the sample.
 * **refused** samples go to `refused.s`, one per line. Either `as` rejects the line too, or `as`
   accepts it, and then the sample must match `expectedRefusal`, which says why the checker
@@ -37,14 +39,15 @@ hexadecimal and negative spellings of logical immediates), and the checker
 
 Every instance is one 4-byte word, so `as`'s layout and ours are the same. The stages:
 
-* `gen MODE SEED DIR` writes `cases.s`, `refused.s`, `gated.s` and `link.s`, and fails (1) if the checker
-  accepts a feature-gated sample without its feature.
+* `gen MODE SEED DIR` writes `cases.s`, `refused.s`, `gated.s`, `link.s` and `link-args.txt`
+  (`ld`'s arguments for the far samples), and fails (1) if the checker accepts a feature-gated
+  sample without its feature or refuses a far sample.
 * `compare MODE SEED DIR` reads `as`'s output for `cases.s` (`text.bin`, the `.text` bytes;
   `syms.txt`, `nm`; `relocs.txt`, `readelf -rW`), checks every accepted sample, and writes
   `ours.s`: our words as `.inst 0x…` (so that `as` maps them as code, `$x`) with our remaining
   fixups as `.reloc` directives.
 * `link MODE SEED DIR` compares `ld`'s link of `link.s` (`link.bin`, `link-syms.txt`) with our
-  fragments resolved at the linked addresses.
+  fragments resolved at the linked addresses, the far samples included.
 * `text MODE SEED DIR` compares `objdump -drz --no-show-raw-insn -w` of `as`'s object
   (`dis_as.txt`) and of `ours.s` assembled (`dis_ours.txt`), line by line: `objdump` prints the
   preferred aliases (`mov`, `cmp`, `lsl`, …), so the comparison is objdump against objdump.
