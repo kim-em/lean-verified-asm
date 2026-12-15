@@ -68,18 +68,51 @@ if gcc -shared -fPIC -o libcopy.so libcopy.c 2> copylib.ld && asm copy &&
       { note "copy: the streams loaded by the sample did not print"; head -5 copy.out; }
   else note "running copy failed:"; head -20 copy.out; fi
 else note "linking copy failed"; head -5 copylib.ld copy.ld 2>/dev/null; fi
+# wordck EXE SPEC SYM TARGET: the linked data word at the case's lx_w (SPEC from the manifest,
+# BYTES:abs:A for SYM+A or BYTES:rel:A for SYM+A - .; nothing to check for -). With a TARGET
+# (the address a static word must reach: the copy, or the PLT entry) the word must hold
+# TARGET + A (- P) statically, or carry a dynamic relocation against SYM with addend A; without one
+# (nocopy, or no PLT entry) it must carry that dynamic relocation. Prints nothing when the word is right.
+wordck() {
+  local n k a val ndx addr off o got want i b dyn ty sign
+  [ "$2" = - ] && return 0
+  IFS=: read -r n k a <<< "$2"
+  read -r val ndx < <(readelf -sW "$1" | awk '$8 == "lx_w" { print $2, $7; exit }')
+  [ -n "${val:-}" ] || { echo "no lx_w"; return; }
+  case "$n:$k" in 8:abs) ty=R_X86_64_64;; 4:abs) ty=R_X86_64_32;; 4:rel) ty=R_X86_64_PC32;; 8:rel) ty=R_X86_64_PC64;; *) echo "bad spec $2"; return;; esac
+  if [ "$a" -lt 0 ]; then sign="-$(printf %x $((-a)))"; else sign="+$(printf %x "$a")"; fi
+  dyn=$(readelf -rW "$1" | awk -v p="$val" -v s="$3" '{ o = $1; sub(/^0+/, "", o); q = p; sub(/^0+/, "", q) }
+    o == q && o != "" { print $3, ($5 == s || index($5, s "@") == 1) ? "sym" : $5, $6 $7; exit }')
+  if [ -n "$dyn" ]; then
+    [ "$dyn" = "$ty sym $sign" ] || echo "dynamic relocation at lx_w: $dyn, expected $ty $3 $sign"
+    return
+  fi
+  [ -n "$4" ] || { echo "no dynamic relocation at lx_w"; return; }
+  read -r addr off < <(readelf -SW "$1" | sed 's/^ *\[ */[/' | awk -v i="[$ndx]" '$1 == i { print $4, $5; exit }')
+  o=$((0x$off + 0x$val - 0x$addr)); got=0; i=0
+  for b in $(od -An -tx1 -v -j "$o" -N "$n" "$1"); do got=$((got | (0x$b << (8 * i)))); i=$((i + 1)); done
+  want=$((0x$4 + a)); [ "$k" = rel ] && want=$((want - 0x$val))
+  [ "$n" -lt 8 ] && want=$((want & ((1 << (8 * n)) - 1)))
+  [ "$got" -eq "$want" ] || printf 'lx_w holds %x, expected %x\n' "$got" "$want"
+}
 # What forces a copy: each case linked against libcopy.so with a trivial main, with the outcome
-# copy-cases.txt lists (copy: an R_X86_64_COPY for lx_copy_obj; nocopy: none; fail: no link).
-ncc=0
+# copy-cases.txt lists (copy: an R_X86_64_COPY for lx_copy_obj; nocopy: none; fail: no link, with
+# the listed ld diagnostic), and the linked value of the data word at lx_w (wordck).
+ncc=0; nw=0
 printf 'int main(void) { return 0; }\n' > cc-main.c
-while read -r name want; do
+while IFS=$'\t' read -r name want word diag; do
   ncc=$((ncc + 1)); b=cc-$name
   asm "$b" || continue
   if gcc -no-pie -fPIC -Wl,-z,text -o "$b" cc-main.c "$b.o" -L. -lcopy -Wl,-rpath,"$tmp" 2> "$b.ld"; then
     if grep -Eq "R_X86_64_COPY +[0-9a-f]+ +lx_copy_obj +" <<< "$(readelf -rW "$b")"; then got=copy
     else got=nocopy; fi
     notextrel "$b"
-  else got=fail; fi
+    tgt=""; [ "$got" = copy ] && tgt=$(readelf --dyn-syms -W "$b" | awk '$8 == "lx_copy_obj" && $7 != "UND" { print $2; exit }')
+    w=$(wordck "$b" "$word" lx_copy_obj "$tgt"); [ -z "$w" ] || note "copy case $name: $w"; [ "$word" = - ] || nw=$((nw + 1))
+  else
+    got=fail
+    grep -qF -- "$diag" "$b.ld" || note "copy case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"
+  fi
   [ "$got" = "$want" ] || { note "copy case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
 done < copy-cases.txt
 [ "$ncc" -eq 17 ] || note "expected 17 copy cases, found $ncc"
@@ -125,6 +158,92 @@ if asm oc-gc-sections && asm oc-addr; then
     outside "size 0: copy relocations $(readelf -rW oc-zero | grep -c 'R_X86_64_COPY.*lx_copy_obj'), *lx_addr() = $(./oc-zero 2>&1 | head -1) (the library's value is 0x7777)"
   else outside "size 0: does not link: $(head -1 oc-z.ld)"; fi
 fi
+# Canonical PLT entries (nonPic): the sample takes the addresses of libc's puts and of
+# libplt.so's lx_plt_fn directly. The harness is -fPIC, so the canonical entries are the sample's:
+# the executable's dynamic symbol is undefined, STT_FUNC, with the address of the function's PLT
+# stub as its value (psABI). The sample writes its imports STT_FUNC (`typedImports`).
+# canon EXE NAME: canonical (undefined, FUNC, value = NAME@plt's address), plain (undefined,
+# value 0), defined (EXE defines it: a copy, for example), none (no dynamic symbol), or other.
+canon() {
+  local plt
+  plt=$(objdump -d "$1" | awk -v s="<$2@plt>:" '$2 == s { print $1; exit }')
+  readelf --dyn-syms -W "$1" | awk -v s="$2" -v plt="$plt" '$8 == s || index($8, s "@") == 1 {
+    v = $2; sub(/^0+/, "", v); p = plt; sub(/^0+/, "", p)
+    if ($7 != "UND") r = "defined"
+    else if (v == "") r = "plain"
+    else if ($4 == "FUNC" && v == p) r = "canonical"
+    else r = "other(" $2 "/" $4 "/" $7 ", plt " plt ")"
+    print r; f = 1; exit }
+    END { if (!f) print "none" }'
+}
+nplt=0
+# libplt.so from C (lx_plt_fn STT_FUNC), and a hand-written one whose lx_plt_fn is STT_NOTYPE: the
+# sample's STT_FUNC import gives it a canonical entry against both.
+mkdir -p plt-ntlib
+printf '\t.text\n\t.globl lx_plt_fn\nlx_plt_fn:\tmovl $0x4242, %%eax\n\tret\n\t.size lx_plt_fn, .-lx_plt_fn\n\t.globl lx_plt_fn_dso\n\t.type lx_plt_fn_dso, @function\nlx_plt_fn_dso:\tmovq lx_plt_fn@GOTPCREL(%%rip), %%rax\n\tret\n\t.section .note.GNU-stack,"",@progbits\n' > plt-ntlib/lib.asm
+if gcc -shared -fPIC -o libplt.so libplt.c 2> pltlib.ld && asm plt &&
+    as --64 plt-ntlib/lib.asm -o plt-ntlib/lib.o && gcc -shared -Wl,-soname,libplt.so -o plt-ntlib/libplt.so plt-ntlib/lib.o; then
+  readelf --dyn-syms -W plt-ntlib/libplt.so | grep -Eq 'NOTYPE +GLOBAL +DEFAULT +[0-9]+ lx_plt_fn$' ||
+    note "plt-ntlib/libplt.so: lx_plt_fn is not STT_NOTYPE"
+  for v in plt plt-nt; do
+    if [ $v = plt ]; then L=.; else L=plt-ntlib; fi
+    if gcc -no-pie -fPIC -Wl,-z,text -o "$v" plt-harness.c plt.o -L"$L" -lplt -Wl,-rpath,"$tmp/$L" \
+        2> "$v.ld"; then
+      notextrel "$v"
+      for s in puts lx_plt_fn; do
+        if [ "$(canon "$v" $s)" = canonical ]; then nplt=$((nplt + 1))
+        else note "$v: $s has no canonical PLT entry ($(canon "$v" $s))"; fi
+      done
+      if "./$v" > "$v.out" 2>&1; then
+        grep -qx "lx-plt: puts ok" "$v.out" || { note "$v: puts called through the sample's address did not print"; head -5 "$v.out"; }
+      else note "running $v failed:"; head -20 "$v.out"; fi
+    else note "linking $v failed"; head -5 "$v.ld"; fi
+  done
+else note "building libplt.so or plt.o failed"; head -5 pltlib.ld 2>/dev/null; fi
+# What gives the canonical entry: each case linked against libplt.so with a trivial main, with the
+# outcome plt-cases.txt lists (canonical, plain, or fail: no link, with the listed ld diagnostic),
+# and the linked value of the data word at lx_w (wordck).
+npc=0
+while IFS=$'\t' read -r name want word diag; do
+  npc=$((npc + 1)); b=pc-$name
+  asm "$b" || continue
+  if gcc -no-pie -fPIC -Wl,-z,text -o "$b" cc-main.c "$b.o" -L. -lplt -Wl,-rpath,"$tmp" 2> "$b.ld"; then
+    got=$(canon "$b" lx_plt_fn); notextrel "$b"
+    # A static word reaches the PLT entry: canonical, or (plain, .quad f - .) one the libraries
+    # do not see, which is why the checker refuses it alone.
+    tgt=$(objdump -d "$b" | awk '$2 == "<lx_plt_fn@plt>:" { print $1; exit }')
+    w=$(wordck "$b" "$word" lx_plt_fn "$tgt"); [ -z "$w" ] || note "plt case $name: $w"; [ "$word" = - ] || nw=$((nw + 1))
+  else
+    got=fail
+    grep -qF -- "$diag" "$b.ld" || note "plt case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"
+  fi
+  [ "$got" = "$want" ] || { note "plt case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
+done < plt-cases.txt
+[ "$npc" -eq 42 ] || note "expected 42 plt cases, found $npc"
+# Outside the contract of --assume-canonical-plt (docs/ASM-x86_64.md, "Canonical PLT entries"):
+# lx_pl_addr's leaq, accepted because of the movq $lx_plt_fn in .text.lx_force, against a
+# -Bsymbolic libplt.so, and with --gc-sections dropping .text.lx_force. Reported, not checked.
+if asm oc-plt-addr; then
+  mkdir -p oc-sym
+  printf '#include <stdio.h>\nextern void *lx_pl_addr(void), *lx_plt_fn_dso(void);\nint main(void) { printf("%%d\\n", lx_pl_addr() == lx_plt_fn_dso()); return 0; }\n' > oc-pl.c
+  if gcc -shared -fPIC -Wl,-Bsymbolic -o oc-sym/libplt.so libplt.c &&
+      gcc -no-pie -fPIC -Wl,-z,text -o oc-pl-sym oc-pl.c oc-plt-addr.o -Loc-sym -lplt \
+        -Wl,-rpath,"$tmp/oc-sym" 2> oc-pl-sym.ld; then
+    outside "plt -Bsymbolic: lx_plt_fn $(canon oc-pl-sym lx_plt_fn), lx_pl_addr() == the library's &lx_plt_fn: $(./oc-pl-sym 2>&1 | head -1)"
+  else outside "plt -Bsymbolic: does not link: $(head -1 oc-pl-sym.ld 2>/dev/null)"; fi
+  if gcc -no-pie -fPIC -Wl,-z,text -Wl,--gc-sections -o oc-pl-gc oc-pl.c oc-plt-addr.o -L. -lplt \
+      -Wl,-rpath,"$tmp" 2> oc-pl-gc.ld; then
+    outside "plt gc-sections: lx_plt_fn $(canon oc-pl-gc lx_plt_fn), lx_pl_addr() == the library's &lx_plt_fn: $(./oc-pl-gc 2>&1 | head -1)"
+  else outside "plt gc-sections: does not link: $(head -1 oc-pl-gc.ld)"; fi
+fi
+# An untyped (STT_NOTYPE) import against the STT_NOTYPE provider: what the sample would be
+# without `typedImports`. ld copies the function's bytes (R_X86_64_COPY) instead of making a PLT
+# entry, so the address both sides agree on is in non-executable data: a call through it faults.
+printf '\t.text\n\t.globl lx_pl_addr\nlx_pl_addr:\tmovq $lx_plt_fn, %%rax\n\tret\n\t.section .note.GNU-stack,"",@progbits\n' > oc-pl-nt.asm
+if as --64 oc-pl-nt.asm -o oc-pl-nt.o && gcc -no-pie -fPIC -Wl,-z,text -o oc-pl-nt oc-pl.c oc-pl-nt.o \
+    -Lplt-ntlib -lplt -Wl,-rpath,"$tmp/plt-ntlib" 2> oc-pl-nt.ld; then
+  outside "plt untyped import, untyped provider: lx_plt_fn $(canon oc-pl-nt lx_plt_fn), copy relocations $(readelf -rW oc-pl-nt | grep -c 'R_X86_64_COPY.*lx_plt_fn'), lx_pl_addr() == the library's &lx_plt_fn: $(./oc-pl-nt 2>&1 | head -1)"
+else outside "plt untyped import, untyped provider: does not link: $(head -1 oc-pl-nt.ld)"; fi
 # PIC: a shared library, and a PIE harness linked against it that interposes its globals.
 if asm pic && gcc -shared -Wl,-z,text -o liblx.so pic.o 2> pic.ld &&
     gcc -pie -fPIE -Wl,-z,text -o pic pic-harness.c -L. -llx -Wl,-rpath,"$tmp" 2>> pic.ld; then
@@ -201,6 +320,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

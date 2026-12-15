@@ -41,9 +41,10 @@ a binding to another module and a null binding alike. (A PLT call would not: `ld
 `call_correct` also states the stack slot the return address is written to and that the rest
 of memory is unchanged. A name bound to a definition in the unit although preemptible
 (`LinkModel.inUnit`: a definition from another object of the executable, or a copy relocation
-in a non-PIC executable) may also be reached directly, as GCC's position-dependent code does:
-`dataAddr_copy_correct` and `dataLoad_copy_correct` show that the direct sequences then compute
-the same binding as the GOT access.
+or a function's canonical PLT entry in a non-PIC executable) may also be reached directly, as
+GCC's position-dependent code does: `dataAddr_copy_correct`, `dataLoad_copy_correct` and
+`funcAddr_plt_correct` show that the direct sequences then compute the same binding as the GOT
+access.
 
 The general- and local-dynamic sequences, which call `__tls_get_addr`, are proved under a
 callee contract in `X86Asm.Link.Tls`.
@@ -605,6 +606,23 @@ theorem dataLoad_copy_correct (cm : CodeModel) (dst : Reg64) (hunit : M.inUnit s
   · exact absLoad_runs M.resolver sym rest dst (l := l) a hdef v Rest
   · exact ripLoad_runs M.resolver sym rest dst (l := l) a hdef v Rest
   · exact ripLoad_runs M.resolver sym rest dst (l := l) a hdef v Rest
+
+include hwf in
+/-- **Canonical PLT entries: function address.** For a preemptible function bound to a
+definition in the unit, a non-PIC executable (`M.inUnit sym`: the canonical PLT entry `ld` makes
+the function's address in every module, psABI *Function Addresses*, or a definition from another
+of its objects), the direct sequences leave the address it binds to in `dst`, as the GOT access
+of `funcAddr_correct` does from this or any other module that looks the name up (`Wf.lookup`):
+`movq $sym, %dst` and `leaq sym(%rip), %dst`. The sequences are the data-address ones
+(`funcAddr_eq`), so this is `dataAddr_copy_correct`. -/
+theorem funcAddr_plt_correct (cm : CodeModel) (dst : Reg64) (hunit : M.inUnit sym = true)
+    [l : WellFormedLayout (CodeModel.funcAddr cm false sym dst ++ rest)]
+    (hplace : ∀ x,
+      (CodeModel.funcAddr cm false sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
+    (a : Int64) (hbind : M.bind sym = some a) :
+    Runs M.resolver (CodeModel.funcAddr cm false sym dst) rest (fun _ => True)
+      (fun _ s' => regVal s'.regs dst = a.toUInt64) :=
+  dataAddr_copy_correct hwf cm dst hunit (l := l) hplace a hbind
 
 include hwf in
 /-- **Thread-local address, static models.** Whenever `CodeModel.tlsAddr` uses a static TLS
