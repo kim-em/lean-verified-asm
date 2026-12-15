@@ -618,6 +618,18 @@ def driverFailures : IO (List String) := do
       fails := fails ++ [s!"driver (both targets) {args}: exit {got} (want {code}): {text.take 300}"]
     if code != 0 && (← out.pathExists) then
       fails := fails ++ [s!"driver (both targets) {args}: output written despite exit {got}"]
+  -- Through the Lean API, `emit := .obj` without `emitObjGiven` is refused too.
+  match Lean.Json.parse (← IO.FS.readFile a64) with
+  | .error e => fails := fails ++ [s!"driver: {a64} does not parse: {e}"]
+  | .ok j =>
+    let o : VerifiedAsm.Cli.Options :=
+      { target := "aarch64", input := a64, output := out.toString, emit := .obj }
+    match AArch64Asm.runProgram o j with
+    | .error r =>
+      unless r.code == .unsupported &&
+          r.messages == ["not yet supported: --emit=obj for --target=aarch64"] do
+        fails := fails ++ [s!"AArch64Asm.runProgram with emit := .obj: {repr r.code} {r.messages}"]
+    | .ok _ => fails := fails ++ ["AArch64Asm.runProgram with emit := .obj: not refused"]
   -- The AArch64 backend writes the checked program's source.
   if ← out.pathExists then IO.FS.removeFile out
   let (got, text) ← runDriver tool [a64, "-o", out.toString, "--target=aarch64", "--pie"] []

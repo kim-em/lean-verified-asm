@@ -115,8 +115,11 @@ expect 4 "$good" -o "$tmp/out.s" --stack-protector $x
 expect 0 tests/json/valid/protected.json -o "$tmp/out.s" --stack-protector $x
 expect 0 "$good" -o "$tmp/out.s" --emit=asm $x
 # The last --emit= wins on x86-64: --emit=obj --emit=asm writes source.
-expect 0 "$good" -o "$tmp/out.s" --emit=obj --emit=asm $x
-head -c 4 "$tmp/out.s" | grep -q 'ELF' && { echo "FAIL: --emit=obj --emit=asm wrote an object"; fail=1; }
+expect 0 "$good" -o "$tmp/override.s" --emit=obj --emit=asm $x
+if [ ! -f "$tmp/override.s" ] || head -c 4 "$tmp/override.s" | grep -q 'ELF' ||
+   ! grep -q '^main:$' "$tmp/override.s"; then
+  echo "FAIL: --emit=obj --emit=asm did not write the source of $good"; fail=1
+fi
 expect 4 tests/json/invalid/undefined_label.json -o "$tmp/out.s" $x
 expect 5 "$good" -o "$tmp/no/such/dir/out.s" $x
 # Assembly source never needs the working directory (only an object's `DW_AT_comp_dir` does):

@@ -12,11 +12,20 @@
 # `${LXA_EXEC:-}`, and must exit 0 with exactly its `stdout`. The CI step
 # "AArch64: CLI output assembles" (docs/AARCH64-TOOLCHAIN.md: native tool names, `LXA_EXEC`).
 # Further AArch64 assemblers, such as other binutils versions, can be given in
-# LXA_A64_EXTRA_AS, separated by spaces, or as a binutils directory in LXA_A64_EXTRA_BIN (as for
-# tests/aarch64/printed.sh); each must assemble every output too.
+# LXA_A64_EXTRA_AS, separated by spaces, or as binutils directories in LXA_A64_EXTRA_BIN
+# (separated by spaces, as for tests/aarch64/printed.sh: relative paths are taken from the
+# caller's working directory, and a directory without an `as` fails); each must assemble every
+# output too. `tests/json/aarch64/valid/hello.json` must be linked and run both with `-pie` and with
+# `-no-pie`.
 #   tests/aarch64/cli.sh                                             (arm64)
 #   PATH=$CROSS/wrap:$PATH LXA_EXEC="qemu-aarch64 -L $SYSROOT" tests/aarch64/cli.sh
 set -euo pipefail
+read -r -a extra <<< "${LXA_A64_EXTRA_AS:-}"
+read -r -a extraBin <<< "${LXA_A64_EXTRA_BIN:-}"
+for d in "${extraBin[@]}"; do
+  [ -x "$d/as" ] || { echo "LXA_A64_EXTRA_BIN: no as in $d" >&2; exit 1; }
+  extra+=("$(cd "$d" && pwd)/as")
+done
 cd "$(dirname "$0")/../.."
 read -r -a exec_prefix <<< "${LXA_EXEC:-}"
 if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
@@ -26,8 +35,6 @@ fi
 lake build lean-verified-asm >/dev/null || { echo "cli: build failed"; exit 2; }
 exe=$PWD/.lake/build/bin/lean-verified-asm
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-read -r -a extra <<< "${LXA_A64_EXTRA_AS:-}"
-[ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -x "$LXA_A64_EXTRA_BIN/as" ] && extra+=("$LXA_A64_EXTRA_BIN/as")
 # The cases, one per line: NAME, the input file and the flags, tab-separated; each case's
 # expectations in NAME.source, NAME.relocs, NAME.link and NAME.stdout when it has them.
 python3 - "$tmp" > "$tmp/cases.tsv" <<'PY'
@@ -49,7 +56,7 @@ for i, c in enumerate(json.load(open("tests/json/aarch64/cases.json"))):
     if c.get("decode") and c.get("exit", 0) == 0:
         emit(f"a64case{i}", os.path.join("tests/json/aarch64", c["file"]), ["--target=aarch64"], c)
 PY
-fail=0; ncases=0; nruns=0
+fail=0; ncases=0; nruns=0; ran=()
 while IFS=$'\t' read -r -a f; do
   name=${f[0]}; input=${f[1]}; flags=("${f[@]:2}"); s=$tmp/$name.s
   ncases=$((ncases + 1)); fail0=$fail
@@ -81,10 +88,17 @@ while IFS=$'\t' read -r -a f; do
     st=0; "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?
     if [ $st -ne 0 ] || ! cmp -s "$tmp/out" "$tmp/$name.stdout"; then
       echo "FAIL: $name: $input ${flags[*]}, linked with ${link[*]}: exit $st, stdout $(head -c 200 "$tmp/out")"; fail=1
-    else nruns=$((nruns + 1)); fi
+    else
+      nruns=$((nruns + 1))
+      [ "$input" = tests/json/aarch64/valid/hello.json ] && ran+=("${link[@]}")
+    fi
   fi
   [ $fail -eq "$fail0" ] && echo "cli: $input ${flags[*]}: ok"
 done < "$tmp/cases.tsv"
 [ "$ncases" -gt 0 ] || { echo "FAIL: no AArch64 cases"; fail=1; }
+for mode in -pie -no-pie; do
+  printf '%s\n' "${ran[@]}" | grep -qxF -- "$mode" ||
+    { echo "FAIL: tests/json/aarch64/valid/hello.json was not linked with $mode and run"; fail=1; }
+done
 [ $fail -eq 0 ] && echo "cli: ok ($ncases outputs assembled with $((1 + ${#extra[@]})) assembler(s), $nruns run)"
 exit $fail

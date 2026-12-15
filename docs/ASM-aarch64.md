@@ -57,7 +57,9 @@ declarations at its first use under `--decls-at-use`.
   `--bti` and `--pac-ret` come in milestone 21 (decision D11).
 * **Not yet supported** (exit 2, `not yet supported: OPTION for --target=aarch64`, every one
   given reported, `--emit=obj` even when a later `--emit=asm` overrides it; checked before the
-  program is decoded, so nothing is decoded or written):
+  program is decoded, so nothing is decoded or written; a usage error comes first, so
+  `--decls-at-use` with `--emit=obj` as the last `--emit=` exits 1 with
+  `--decls-at-use is a printing option; it does not apply to --emit=obj`, not 2):
   `--emit=obj` (the direct object writer, milestone 22), `--peephole` (22),
   `--stack-protector` (21), `--assume-copy-relocs` (16) and `--assume-canonical-plt` (16). `inline-asm --target=aarch64`
   exits 2 too (`not yet supported: inline-asm for --target=aarch64`; no milestone yet).

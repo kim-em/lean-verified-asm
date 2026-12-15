@@ -26,7 +26,11 @@ own yet (`--bti` and `--pac-ret` come in milestone 21).
 
 Not yet supported, each refused with exit code 2 and the message
 `not yet supported: OPTION for --target=aarch64` (every one given is reported, `--emit=obj`
-even when a later `--emit=asm` overrides it), before the program is decoded:
+even when a later `--emit=asm` overrides it, and `emit := .obj` from the Lean API even without
+`emitObjGiven`), before the program is decoded. Usage errors (exit 1) come first, since the
+shared parser reports them before the backend runs: in particular `--decls-at-use` with
+`--emit=obj` as the last `--emit=` exits 1 ("--decls-at-use is a printing option; it does not
+apply to --emit=obj"), not 2. The options:
 
 * `--emit=obj` (the direct object writer, milestone 22);
 * `--peephole` (milestone 22);
@@ -64,7 +68,9 @@ def Cli.notYetSupported : List String :=
 
 /-- Whether the options give the common option `opt` (one of `Cli.notYetSupported`). -/
 def Cli.gives (o : VerifiedAsm.Cli.Options) : String → Bool
-  | "--emit=obj" => o.emitObjGiven  -- even if a later `--emit=asm` overrides it
+  -- given on the command line, even if a later `--emit=asm` overrides it, or asked for through
+  -- the Lean API (`emit := .obj` without `emitObjGiven`)
+  | "--emit=obj" => o.emitObjGiven || o.emit == .obj
   | "--peephole" => o.peephole
   | "--stack-protector" => o.stackProtector
   | "--assume-copy-relocs" => o.assumeCopyRelocs
