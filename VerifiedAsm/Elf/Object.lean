@@ -37,7 +37,9 @@ object:
   names referenced include those the layout's relocations name that no item refers to (after
   the others, in relocation order), and the GOT symbol when the program needs it. An
   undefined weak symbol nothing refers to is left out, as `as` does. A local common symbol is
-  allocated at the end of `.bss` by `allocCommons`, in symbol-table order, at its alignment.
+  allocated at the end of `.bss` by `allocCommons`, in the order of the `.comm` directives
+  (`Program.commOrder`: those `Item.comm` places, in program order, then the others in
+  symbol-table order), at its alignment, as `as` allocates them.
 * **Call frame information**: the relative directives resolved from the CFA offset the CIE's
   initial instructions set (`CfiConvention.initialCfaOffset`), which must be the
   architecture's `Arch.cfiInitialCfaOffset` (the checker's; an error otherwise); refused (an

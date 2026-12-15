@@ -25,17 +25,21 @@ The output has this shape, in this order:
    whose type is not `notype`;
 3. each section fragment, in order: a `.section` directive with the section's flags, type and
    entry size, then its items;
-4. `.size` for each symbol defined at a label, and `.comm` for each common symbol;
+4. `.size` for each symbol defined at a label, and `.comm` for each common symbol no
+   `Item.comm` places (a placed one's `.comm` is printed at its item, in its section);
 5. `.section .note.GNU-stack,"",@progbits` (always);
 6. with `cet`, the architecture's CET note (for x86-64, a `.note.gnu.property` note declaring
    IBT, and SHSTK when `shstk`).
 
 With `PrintOptions.declsAtUse`, step 2 is spread over the sections instead: each symbol's
-declarations are printed immediately before the first item that mentions it (its label, or an
-instruction or data word referring to it), as compilers place them, and those of symbols no item
-mentions are printed after the sections, before step 4, in symbol-table order. GNU `as` creates
-symbols in source order, so this moves symbols relative to the section symbols in its symbol
-table; every declaration still precedes every use, so each symbol's attributes are the same.
+declarations are printed at the first item that mentions it, as compilers place them:
+immediately before it when it is the symbol's label or `.comm` item (the definition),
+immediately after it when it is an instruction or data word referring to the symbol. Those of symbols no item mentions are
+printed after the sections, before step 4, in symbol-table order. GNU `as` creates symbols in
+source order, so this moves symbols relative to the section symbols (and to the symbols `as`
+creates itself, such as `_GLOBAL_OFFSET_TABLE_` for a `@GOTPCREL` reference) in its symbol
+table. A declaration after a use gives each symbol the same attributes as one before it (as
+`tests/json/run.py` checks on every fixture).
 
 The printer does not check the program; it is faithful on programs `Program.check` accepts.
 -/
@@ -53,9 +57,9 @@ structure PrintOptions where
   /-- With `cet`, declare shadow-stack compatibility (SHSTK) in the note too. `print` in
   `X86Asm.Interface` sets it exactly when `Hardening.shstkCompatible` holds. -/
   shstk : Bool := false
-  /-- Print each symbol's declarations (`.globl`, `.hidden`, `.type`, …) immediately before the
-  first item that mentions it, instead of all before the first section (see the module
-  documentation). The symbols' attributes are the same either way; only their order in `as`'s
+  /-- Print each symbol's declarations (`.globl`, `.hidden`, `.type`, …) at the first item that
+  mentions it (before its label, after a reference), instead of all before the first section
+  (see the module documentation). The symbols' attributes are the same either way; only their order in `as`'s
   symbol table differs. -/
   declsAtUse : Bool := false
   deriving DecidableEq, Repr, Inhabited
@@ -143,8 +147,12 @@ prefix, and the text after a space. -/
 def comment (pfx text : String) : String :=
   "\t" ++ pfx ++ (if text.isEmpty then "" else " " ++ text)
 
-/-- The lines of one item of a section `s`. -/
-def item {A : Arch} (s : SectionName) : Item A → List String
+/-- The lines of one item of a section `s`. A `.comm` item (`Item.comm l`) prints `comm l`:
+`Program.print` passes the `.comm` directive of `l`, which needs the symbol's size and
+alignment from the symbol table. -/
+def item {A : Arch} (s : SectionName) (it : Item A)
+    (comm : Kraken.Label → List String := fun _ => []) : List String :=
+  match it with
   | .kraken (.instr i) => ["\t" ++ A.printInstr i]
   | .kraken (.label l) => [quote l ++ ":"]
   | .kraken (.byteArray b) => byteLines b
@@ -160,10 +168,12 @@ def item {A : Arch} (s : SectionName) : Item A → List String
   | .loc f l c => [s!"\t.loc {f} {l} {c}"]
   | .cfi c => [cfi c]
   | .comment t => [comment A.commentPrefix t]
+  | .comm l => comm l
 
-/-- The lines of a section fragment. -/
-def «section» {A : Arch} (s : Section A) : List String :=
-  sectionDirective s.name :: s.items.flatMap (item s.name)
+/-- The lines of a section fragment (`comm` as for `item`). -/
+def «section» {A : Arch} (s : Section A) (comm : Kraken.Label → List String := fun _ => []) :
+    List String :=
+  sectionDirective s.name :: s.items.flatMap (item s.name · comm)
 
 /-- Declarations preceding the sections. -/
 def symbolDecls (s : Symbol) : List String :=
@@ -197,10 +207,12 @@ def symbolDefs (s : Symbol) : List String :=
   | some (.atLabel (.untilLabel e) _) => [s!"\t.size {n}, {quote e}-{n}"]
   | some (.common size align) => [s!"\t.comm {n}, {size}, {align}"]
 
-/-- The names an item mentions, in order: the label it defines, or the names an instruction or
-a data word refers to (`Arch.instrRefs`, the labels of `Arch.wordShape`). -/
+/-- The names an item mentions, in order: the label it defines, the common symbol a `.comm`
+item defines, or the names an instruction or a data word refers to (`Arch.instrRefs`, the
+labels of `Arch.wordShape`). -/
 def mentions {A : Arch} : Item A → List Kraken.Label
   | .kraken (.label l) => [l]
+  | .comm l => [l]
   | .kraken (.instr i) => A.instrRefs i
   | .kraken (.word n e) => match A.wordShape n e with
     | some (.abs l _) | some (.pcRel l _) | some (.modified _ _ l _) => [l]
@@ -208,23 +220,40 @@ def mentions {A : Arch} : Item A → List Kraken.Label
     | some (.constant _) | none => []
   | _ => []
 
-/-- The sections with each symbol's declarations immediately before the first item mentioning
-it, followed by the declarations of the symbols no item mentions, in symbol-table order
+/-- The symbol table by name (the first entry of each name). -/
+def symbolTable {A : Arch} (p : Program A) : Std.HashMap Kraken.Label Symbol :=
+  p.symbols.foldl (fun m s => if m.contains s.name then m else m.insert s.name s) {}
+
+/-- The `.comm` directive of a common symbol of the table, for `Item.comm` (nothing for another
+name, which the checker refuses: `commNotCommon`). -/
+def commLine (table : Std.HashMap Kraken.Label Symbol) (l : Kraken.Label) : List String :=
+  match table[l]? with
+  | some sym => if sym.isCommon then symbolDefs sym else []
+  | none => []
+
+/-- The sections with each symbol's declarations at the first item mentioning it (immediately
+before it when it defines the symbol: its label or its `.comm` item; immediately after it
+otherwise), followed by the declarations of the symbols no item mentions, in symbol-table order
 (`PrintOptions.declsAtUse`). -/
 def sectionsDeclsAtUse {A : Arch} (p : Program A) : List String := Id.run do
-  let table : Std.HashMap Kraken.Label Symbol :=
-    p.symbols.foldl (fun m s => if m.contains s.name then m else m.insert s.name s) {}
+  let table := symbolTable p
   let mut done : Std.HashSet Kraken.Label := {}
   let mut out : Array String := #[]
   for s in p.sections do
     out := out.push (sectionDirective s.name)
     for it in s.items do
+      let mut decls : Array String := #[]
       for l in mentions it do
         if !done.contains l then
           if let some sym := table[l]? then
-            out := out ++ (symbolDecls sym).toArray
+            decls := decls ++ (symbolDecls sym).toArray
             done := done.insert l
-      out := out ++ (item s.name it).toArray
+      -- At its definition (the label, or the `.comm`), the declarations come first; at a
+      -- reference, after it.
+      let lines := (item s.name it (commLine table)).toArray
+      out := match it with
+        | .kraken (.label _) | .comm _ => out ++ decls ++ lines
+        | _ => out ++ lines ++ decls
   for sym in p.symbols do
     if !done.contains sym.name then
       out := out ++ (symbolDecls sym).toArray
@@ -257,10 +286,17 @@ end Print
 /-- The program as GNU `as` AT&T source (see the module documentation for the layout). -/
 def Program.print {A : Arch} (p : Program A) (opts : PrintOptions := {}) : String :=
   let files := p.files.zipIdx.map fun (f, i) => s!"\t.file {i + 1} {Print.stringLit f.toUTF8.toList}"
+  let table := Print.symbolTable p
   let body := if opts.declsAtUse then Print.sectionsDeclsAtUse p
-    else p.symbols.flatMap Print.symbolDecls ++ p.sections.flatMap Print.section
-  let lines := files ++ body ++
-    p.symbols.flatMap Print.symbolDefs ++ ["\t.section .note.GNU-stack,\"\",@progbits"] ++
+    else p.symbols.flatMap Print.symbolDecls ++ p.sections.flatMap (Print.section · (Print.commLine table))
+  -- The common symbols an `Item.comm` places have their `.comm` there.
+  let placed : Std.HashSet Kraken.Label := p.sections.foldl (init := {}) fun acc s =>
+    s.items.foldl (init := acc) fun acc it => match it with
+      | .comm l => acc.insert l
+      | _ => acc
+  let defs := p.symbols.flatMap fun s =>
+    if s.isCommon && placed.contains s.name then [] else Print.symbolDefs s
+  let lines := files ++ body ++ defs ++ ["\t.section .note.GNU-stack,\"\",@progbits"] ++
     (if opts.cet then A.cetNote opts.shstk else [])
   String.join (lines.map (· ++ "\n"))
 

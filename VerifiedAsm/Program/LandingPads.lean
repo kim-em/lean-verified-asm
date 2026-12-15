@@ -47,10 +47,10 @@ namespace VerifiedAsm
 
 variable {A : Arch}
 
-/-- The item occupies no bytes: a label, CFI, `.loc`, a comment, empty data or zero fill,
-`.p2align 0`. -/
+/-- The item occupies no bytes: a label, CFI, `.loc`, a comment, a `.comm` item, empty data or
+zero fill, `.p2align 0`. -/
 def Item.zeroSize : Item A → Bool
-  | .kraken (.label _) | .cfi _ | .loc .. | .comment _ => true
+  | .kraken (.label _) | .cfi _ | .loc .. | .comment _ | .comm _ => true
   | .kraken (.byteArray b) => b.size == 0
   | .kraken (.word n _) => n == 0
   | .kraken (.instr _) => false
@@ -60,6 +60,10 @@ def Item.zeroSize : Item A → Bool
 /-- A comment occupies no bytes, so it is transparent wherever zero-size items are (the
 landing-pad check here, `Hardening`'s failure labels). -/
 @[simp] theorem Item.zeroSize_comment (t : String) : (Item.comment t : Item A).zeroSize = true :=
+  rfl
+
+/-- A `.comm` item occupies no bytes. -/
+@[simp] theorem Item.zeroSize_comm (l : Kraken.Label) : (Item.comm l : Item A).zeroSize = true :=
   rfl
 
 /-- The item is an instruction satisfying `isPad`. -/

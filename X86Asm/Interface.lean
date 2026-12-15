@@ -233,7 +233,7 @@ beyond `maxLog2Align` is refused by the structural checker; it counts as `2 ^ ma
 no huge power is computed). -/
 def maxSize : Item → Nat
   | .kraken (.instr i) => instrMaxSize i
-  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ => 0
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ => 0
   | .kraken (.byteArray b) => b.size
   | .kraken (.word n _) => n
   | .zero n => n
@@ -333,7 +333,7 @@ def sectionUnnamed (code : Std.HashSet Kraken.Label) (si : Nat) (sec : Section)
     | .kraken (.byteArray b) => since.map (· + b.size)
     | .kraken (.word n _) => since.map (· + n)
     | .zero n => since.map (· + n)
-    | .loc .. | .cfi _ | .comment _ | Item.align 0 _ => since
+    | .loc .. | .cfi _ | .comment _ | .comm _ | Item.align 0 _ => since
     | .kraken (.instr _) | Item.align .. => none
   sec.items.zipIdx.foldl (init := (since₀, (#[] : Array Error)))
     fun (since, out) (it, ii) =>

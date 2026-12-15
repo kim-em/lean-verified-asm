@@ -5,6 +5,8 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import Kraken.Layout
+public import Std.Data.HashSet.Basic
+public import Std.Data.HashMap.Basic
 
 /-!
 # Assembly programs
@@ -14,9 +16,9 @@ items: Kraken directives (instructions, labels, bytes and symbolic data words) p
 things Kraken's `Directive` lacks — zero fill, alignment, debug line information and CFI.
 
 The layer is parametrised by an `Arch`, which supplies the instruction and constant types and
-their rendering and checks. Only `x86_64` (over `Kraken.X64`, in `X86Asm.Program.X86`)
-exists so far. See `docs/ASM.md` for the full description, and `docs/ASM-x86_64.md` for
-x86-64's.
+their rendering and checks: `x86_64` (over `Kraken.X64`, in `X86Asm.Program.X86`) and
+`aarch64` (over `Kraken.AArch64`, in `AArch64Asm.Program.AArch64`). See `docs/ASM.md` for the
+full description, and `docs/ASM-x86_64.md` and `docs/ASM-aarch64.md` for each architecture's.
 -/
 
 @[expose] public section
@@ -261,6 +263,13 @@ inductive Item (A : Arch) where
   object writer and the peephole pass ignore it, except that its text must be one line of
   printable characters (`commentOk`), so that it cannot end the comment early. -/
   | comment (text : String)
+  /-- The `.comm` directive of the common symbol `sym` (a symbol-table entry defined by
+  `Definition.common`), here instead of after the sections. It occupies no bytes and does not
+  depend on the section it is in; it only moves the point where `as` creates the symbol (with
+  `PrintOptions.declsAtUse`, its declarations come just before it, as at a label) and, for a
+  local common symbol, its turn among the local commons `as` allocates at the end of `.bss`
+  (`Program.commOrder`). Each common symbol has at most one. -/
+  | comm (sym : Kraken.Label)
 
 /-- The text of a comment item is one line of printable characters: no ASCII control character
 (below `0x20`, which includes the line feed and carriage return, nor `0x7f`). The printer writes
@@ -325,6 +334,25 @@ namespace Symbol
 def definedHere (s : Symbol) : Bool := s.definition.isSome
 
 end Symbol
+
+/-- The common symbols of a program in the order of their `.comm` directives in the printed
+source: those placed by `Item.comm`, in program order, then the others, in symbol-table order.
+GNU `as` allocates the local ones at the end of `.bss` in this order. -/
+def Program.commOrder {A : Arch} (p : Program A) : List Symbol :=
+  let commons := p.symbols.filter fun s => match s.definition with
+    | some (.common ..) => true
+    | _ => false
+  let placed := p.sections.flatMap fun s => s.items.filterMap fun
+    | .comm l => some l
+    | _ => none
+  let placedSet : Std.HashSet Kraken.Label := placed.foldl (·.insert ·) {}
+  -- The first symbol of each placed name (the checker refuses duplicate names and placements).
+  let byName : Std.HashMap Kraken.Label Symbol :=
+    commons.foldl (fun m s => if m.contains s.name then m else m.insert s.name s) {}
+  let (_, firsts) := placed.foldl (init := ((∅ : Std.HashSet Kraken.Label), #[]))
+    fun (seen, acc) l => if seen.contains l then (seen, acc) else
+      (seen.insert l, match byName[l]? with | some s => acc.push s | none => acc)
+  firsts.toList ++ commons.filter (fun s => !placedSet.contains s.name)
 
 /-- The code model: how references to symbols are lowered. All use the small address-size
 model (code and data within ±2 GiB). -/
