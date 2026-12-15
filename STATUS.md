@@ -490,9 +490,12 @@
       them) are `none`.
     - Docs: `docs/ASM-aarch64.md`, "The decoder (milestone 15, step 15.4)".
   - **15.6: layout, branch relaxation, `check` and `print`** (branch `m15-layout`;
-    `docs/ASM-aarch64.md`, "The program checker and branch relaxation"). x86-64 untouched:
+    `docs/ASM-aarch64.md`, "The program checker and branch relaxation (milestone 15, step
+    15.6)"). x86-64 untouched:
     against `main` (`232d0ff`), with the same golden stage, the golden corpus is
-    byte-identical and the statement dump differs only by the additions.
+    byte-identical and the statement dump differs only by the additions (70 `AArch64Asm`
+    theorems); merged with `9702360` after, it changes no file of `VerifiedAsm`, `X86Asm` or
+    `Main`.
     - `AArch64Asm/Layout.lean`: offsets per section name (entries of one name concatenate),
       alignment padding from the section offset, instructions 4 bytes; branch relaxation of
       `b.cond`/`cbz`/`cbnz` (±1 MiB) and `tbz`/`tbnz` (±32 KiB) to local labels of their own
