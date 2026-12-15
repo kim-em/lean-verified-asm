@@ -569,6 +569,16 @@ def driverFailures : IO (List String) := do
         "lean-verified-asm: inline-asm: no target: give --target=TARGET"),
       ([X86Asm.backend], ["inline-asm", "--output", "rax", "--target=x86_64", "nop"], 0,
         "\"ok\":true"),
+      -- `--implicit-cc`: the flags count as clobbered (GCC on x86); strict without it.
+      ([X86Asm.backend], ["inline-asm", "--target=x86_64", "--output", "eax", "--implicit-cc",
+        "addl %ecx, %eax"], 0, "\"ok\":true"),
+      ([X86Asm.backend], ["inline-asm", "--target=x86_64", "--output", "eax", "addl %ecx, %eax"], 4,
+        "without the \\\"cc\\\" clobber"),
+      ([X86Asm.backend], ["inline-asm", "--target=x86_64", "--implicit-cc", "adcl %ecx, %eax"], 4,
+        "reads CF before the block sets it"),
+      -- An instruction Kraken lacks is printed as its bytes.
+      ([X86Asm.backend], ["inline-asm", "--target=x86_64", "pause"], 0,
+        "\"printed\":[\".byte 0xf3, 0x90\"]"),
       -- A backend's refusal of an option it does not support yet: exit 2.
       (both, [mismatch, "-o", out.toString, "--target=toy", "--emit=obj"], 2,
         "lean-verified-asm: not yet supported: --emit=obj for --target=toy"),

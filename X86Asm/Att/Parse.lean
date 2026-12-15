@@ -943,6 +943,14 @@ def parseInstr (text : String) : Except ParseError Instr := do
       else throw ⟨i, .unsupportedPrefix p⟩
   if m.startsWith "movabs" then throw ⟨sp.mnemonicAt, .movabs m⟩
   if m.contains '.' then throw ⟨sp.mnemonicAt, .mnemonicSuffix m⟩
+  let any : Instr → Bool := fun _ => true
+  let names := (m, any) :: rewrites m
+  let stems := m :: (aliases m).map (·.1)
+  -- An unknown mnemonic is refused before the operands are read, so that it is what is
+  -- reported (not, say, a syntax error in an operand it does not have).
+  let known := names.any (table.contains ·.1) ||
+    stems.any fun st => widths.any fun s => table.contains (st ++ suffixOf s)
+  unless known do throw ⟨sp.mnemonicAt, .unknownMnemonic m⟩
   let os ← sp.ops.mapM fun o => do
     if o.isEmpty then throw ⟨sp.mnemonicAt, .syntax "empty operand"⟩
     operand text.length o
@@ -953,25 +961,19 @@ def parseInstr (text : String) : Except ParseError Instr := do
   let shape := if aws == [.W32] then
       { sp.shape with prefixes := sp.shape.prefixes.erase "addr32" }
     else sp.shape
-  let any : Instr → Bool := fun _ => true
   let opVariants := (shape.ops, os) :: operandRewrites m shape.ops os
-  let names := (m, any) :: rewrites m
   -- The statement as written, its aliases and suffix-less names, then the operand rewrites.
   let found := opVariants.findSome? fun (sh, os) =>
     names.findSome? fun (mn, ok) => attempt mn { shape with ops := sh } aws lock os ok
   if let some i := found then return i
   -- A missing size suffix: exactly one width must fit.
-  let stems := m :: (aliases m).map (·.1)
   let added := (opVariants.flatMap fun (sh, os) => stems.flatMap fun st => widths.filterMap
     fun s => attempt (st ++ suffixOf s) { shape with ops := sh } aws lock os fun i =>
       -- Not for vector instructions (`as` refuses `mov %rax, %xmm1`).
       match i with | .regular _ _ op _ => !widthFree op | .avx .. => false).eraseDups
   match added with
   | [i] => return i
-  | [] =>
-    let known := names.any (table.contains ·.1) ||
-      stems.any fun st => widths.any fun s => table.contains (st ++ suffixOf s)
-    throw ⟨sp.mnemonicAt, if known then .noForm m else .unknownMnemonic m⟩
+  | [] => throw ⟨sp.mnemonicAt, .noForm m⟩
   | is => throw ⟨sp.mnemonicAt, .ambiguous m (is.map print)⟩
 
 end X86Asm.Att

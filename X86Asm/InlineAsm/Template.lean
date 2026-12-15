@@ -45,9 +45,14 @@ is kept only when the encoder's bytes for the folded instruction are the prefix 
 by those of the instruction alone, with the same relocations (`foldKeepsBytes`), and refused
 otherwise (`foldedPrefix`); a standalone `data16` or `addr32` is always refused (see
 `prefixByte`). A
-template ending in prefixes is refused (`danglingPrefix`). Every other statement is one instruction, read by the
+template ending in prefixes is refused (`danglingPrefix`). A statement whose mnemonic is one
+of `opaques` (`pause`, `lfence`, `sfence`, `rdtsc`, `rdtscp`, `cpuid`: instructions Kraken
+lacks) gives that instruction's bytes (`Opaque.item`); it takes no prefixes
+(`unsupportedPrefix`) and no operands (`unsupportedInstruction`), and `rdtscp` needs the
+feature `rdtscp` (`rejected`). Every other statement is one instruction, read by the
 AT&T parser `X86Asm.Att.parseInstr` (the printer's language and its relaxations; see there);
-its refusals keep their kinds and positions (`refusalOf`).
+its refusals keep their kinds and positions (`refusalOf`); an unknown mnemonic is refused as
+such before its operands are read (`unknownMnemonic`).
 
 The instruction must then have no `X86.instrIssues` (the printer renders it faithfully), pass
 `checkInstr` (encodable, its CPU features enabled), and print and parse back to itself.
@@ -87,7 +92,7 @@ inductive Refusal where
   `f0 66 ff 00`, `lock incw (%rax)` is `66 f0 ff 00`). -/
   | foldedPrefix (name : String)
   /-- A mnemonic the parser does not know (an unknown word, or an instruction Kraken lacks,
-  such as `cpuid` or `pause`). -/
+  such as `syscall` or `int3`), refused before the operands are read. -/
   | unknownMnemonic (mnemonic : String)
   /-- A known mnemonic, but no instruction prints as the statement. -/
   | unsupportedInstruction (mnemonic : String)
@@ -349,6 +354,14 @@ def foldKeepsBytes (fs : FeatureSet) (pfx : String) (i i0 : Instr) : Bool :=
       f.fixups == f0.fixups.map fun x => { x with offset := x.offset + bs.length }
   | _, _, _ => false
 
+/-- A template's item as the program printer writes it (`VerifiedAsm.Print`, without the
+leading tab): an instruction's printing, or the bytes of an instruction of `opaques` (a
+`.byte` or `.ascii` line). -/
+def itemText? : Item → Option String
+  | .kraken (.instr i) => some (x86_64.printInstr i)
+  | .kraken (.byteArray b) => some ("\n".intercalate ((Print.byteLines b).map fun l => (l.drop 1).copy))
+  | _ => none
+
 /-- Parse a substituted inline-asm template into instructions in the current section, or refuse
 it with the first problem (see the module documentation). `clobbers` are the declared clobber
 names, refused when unknown (`checkClobbers` checks them against the instructions); `features`
@@ -379,6 +392,19 @@ def parseTemplate (template : String) (clobbers : List String := [])
     let p := p.withPrefix pfx pfxOffs
     pfx := ""; pfxOffs := #[]
     let offAt (k : Nat) : Nat := p.offs[k]?.getD (p.offs.back?.map (· + 1) |>.getD 0)
+    -- An instruction Kraken lacks (`opaques`): its bytes, with no prefixes and no operands.
+    if let .ok ts := Att.lex p.text then
+      if let .ok sp := Att.split ts.toList p.text.length then
+        if let some o := Opaque.named? sp.mnemonic then
+          if let some (pf, k) := sp.prefixes.head? then
+            throw (at_ (offAt k) p.text (.unsupportedPrefix pf))
+          unless sp.ops.isEmpty do
+            throw (at_ (offAt sp.mnemonicAt) p.text (.unsupportedInstruction sp.mnemonic))
+          if let some f := o.feature then
+            unless features.contains f do
+              throw (at_ (offAt sp.mnemonicAt) p.text (.rejected (.featureDisabled f)))
+          items := items.push o.item
+          continue
     match Att.parseInstr p.text with
     | .error e => throw (at_ (offAt e.offset) p.text (refusalOf e.kind))
     | .ok i =>

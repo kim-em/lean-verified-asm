@@ -6,6 +6,7 @@ module
 
 public import X86Asm.Program.X86
 public import X86Asm.Att.Lex
+public import X86Asm.Feature
 
 /-!
 # Inline-asm clobbers: the instructions' writes against the declared outputs and clobbers
@@ -43,7 +44,13 @@ and memory that changes must be in its write set.
 **The check** (`checkClobbers`), per instruction:
 
 * every general-purpose and vector register written is a declared output or clobber;
-* a status-flag write needs `"cc"`;
+* a status-flag write needs `"cc"`, unless `implicitCc`: GCC treats every asm statement on x86
+  as clobbering the flags (GCC manual, "Extended Asm", "Clobbers and Scratch Registers"). The
+  default is the strict reading, as a block it accepts is correct for any compiler, while
+  `implicitCc` is correct only for one that, like GCC, keeps no flags live across the block;
+* in either mode, a status flag read must have been set by an earlier instruction of the block
+  (`flagUse`; after the first branch, which may jump forward over a setting, no later setting
+  counts): GCC has no flags input operand, so the flags on entry are the compiler's leftovers;
 * a memory write needs `"memory"`, with one exception: an explicit store that lies wholly in
   the red zone `[%rsp-128, %rsp)`, written with 64-bit addressing as `d(%rsp)` with a literal
   `d`, no index and no segment, needs only `"redzone"`. There is no exemption for memory output
@@ -64,7 +71,14 @@ and memory that changes must be in its write set.
   and may not be clobbered), so `push`, `pop`, `call`, `ret` and `leave` are refused;
 * the direction flag is clear at function boundaries (System V ABI, 3.2.1), and compiled code
   relies on it: `cld` is always allowed, but after a `std` the block must execute `cld` before
-  its end and before any branch (which may leave the block).
+  its end and before any branch (which may leave the block);
+* the instructions Kraken lacks (`opaques`), which `parseTemplate` gives as their bytes, write
+  the registers the Intel SDM gives them; other bytes, data words and zeros are refused.
+
+**The flags read and set** (`flagUse`) are the Intel SDM's "Flags Affected" (a flag it calls
+undefined is not set), validated like the write set: under Kraken's semantics, changing the
+flags an instruction does not read changes nothing else, nor the flags it sets, and those do
+not vary with the resolution of Kraken's nondeterminism.
 
 Branches out of the block (`asm goto`) are not followed: the code they reach is the compiler's.
 -/
@@ -298,6 +312,141 @@ def effects : Instr → Effects
   | .regular aw _ op _ => opEffects aw op
   | .avx aw _ op => avxEffects aw op
 
+/-! ## The status flags an instruction reads and sets -/
+
+/-- A status flag (Intel SDM, Vol. 1, 3.4.3.1). -/
+inductive Flag where
+  | cf | pf | af | zf | sf | of
+  deriving DecidableEq, Repr
+
+def Flag.name : Flag → String
+  | .cf => "CF" | .pf => "PF" | .af => "AF" | .zf => "ZF" | .sf => "SF" | .of => "OF"
+
+def allFlags : List Flag := [.cf, .pf, .af, .zf, .sf, .of]
+
+/-- The flags a condition tests (Intel SDM, Jcc, "Jump if Condition Is Met"). -/
+def condFlags : CondCode → List Flag
+  | .o | .no => [.of]
+  | .c | .nc => [.cf]
+  | .z | .nz => [.zf]
+  | .be | .a => [.cf, .zf]
+  | .s | .ns => [.sf]
+  | .p | .np => [.pf]
+  | .l | .ge => [.sf, .of]
+  | .le | .g => [.zf, .sf, .of]
+
+/-- The status flags an instruction reads, and those it always sets: to a value that does not
+depend on the flags before it other than those it reads (Intel SDM, "Flags Affected" of each
+instruction; a flag the SDM calls undefined, or that a count of zero leaves unchanged, is not
+set). -/
+structure FlagUse where
+  reads : List Flag := []
+  sets : List Flag := []
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The flags a shift sets with a count `c` (already masked, Intel SDM, SAL/SAR/SHL/SHR): none
+for `0`; `CF` below the width (it is undefined from the width on), `OF` for `1`, and `SF`,
+`ZF`, `PF`. -/
+def shiftSets (bits c : Nat) : List Flag :=
+  if c == 0 then [] else
+  (if c < bits then [.cf] else []) ++ (if c == 1 then [.of] else []) ++ [.sf, .zf, .pf]
+
+/-- The flags a rotate sets with a masked count `c` (Intel SDM, RCL/RCR/ROL/ROR): `CF` for a
+non-zero count, and `OF` for `1`. -/
+def rotateSets (c : Nat) : List Flag :=
+  if c == 0 then [] else [.cf] ++ (if c == 1 then [.of] else [])
+
+/-- A literal shift count, masked as the hardware masks it (to 5 bits, 6 for 64-bit operands);
+`none` for `%cl` or a symbolic count. -/
+def maskedCount (w : Width) : ShiftCountExpr → Option Nat
+  | .imm8 (.int64 v) => some ((v.toInt % 256).toNat &&& (if w == .W64 then 0x3f else 0x1f))
+  | _ => none
+
+/-- The flags an operation of width `w` reads and sets (see `FlagUse`). Exhaustive, as
+`opEffects`. -/
+def opFlagUse {w : Width} : Operation w → FlagUse
+  | .add .. | .sub .. | .cmp .. | .neg _ | .xadd .. | .cmpxchg .. | .popcnt .. =>
+    { sets := allFlags }
+  | .adc .. | .sbb .. => { reads := [.cf], sets := allFlags }
+  | .and .. | .or .. | .xor .. | .test .. => { sets := [.cf, .of, .sf, .zf, .pf] }
+  | .inc _ | .dec _ => { sets := [.of, .sf, .zf, .af, .pf] }
+  | .mul _ | .imul1 _ | .imul .. => { sets := [.cf, .of] }
+  | .bt .. | .bts .. | .btr .. | .btc .. => { sets := [.cf] }
+  | .bsf .. | .bsr .. | .cmpxchg16b _ => { sets := [.zf] }
+  | .tzcnt .. | .lzcnt .. => { sets := [.cf, .zf] }
+  | .adcx .. => { reads := [.cf], sets := [.cf] }
+  | .adox .. => { reads := [.of], sets := [.of] }
+  | .shl _ c | .shr _ c | .sar _ c => { sets := ((maskedCount w c).map (shiftSets w.bits)).getD [] }
+  | .rol _ c | .ror _ c => { sets := ((maskedCount w c).map rotateSets).getD [] }
+  | .rcl _ c | .rcr _ c => { reads := [.cf], sets := ((maskedCount w c).map rotateSets).getD [] }
+  | .shld _ _ c | .shrd _ _ c =>
+    -- Intel SDM, SHLD/SHRD: a count above the width leaves every flag undefined.
+    { sets := ((maskedCount w c).map fun n => if n ≤ w.bits then shiftSets (w.bits + 1) n
+        else []).getD [] }
+  | .setcc cc _ | .cmovcc cc .. | .jcc cc _ => { reads := condFlags cc }
+  | .div _ | .idiv _ => {}
+  | .mov .. | .movsx .. | .movzx .. | .push _ | .pop _ | .leave | .cbw | .cwd | .movs _
+  | .stos _ | .lea .. | .mulx .. | .not _ | .bswap _ | .xchg .. | .rorx .. | .shlx ..
+  | .shrx .. | .sarx .. | .cld | .std | .jrcxz _ | .jmp .. | .call .. | .ret | .ud2 | .hlt
+  | .endbr64 | .nop _ | .nopalign .. | .prefetch .. | .mfence => {}
+
+/-- The flags a vector operation reads and sets: `comis*`/`ucomis*` set them all (Intel SDM,
+COMISS: `ZF`, `PF`, `CF` from the comparison, `OF`, `SF`, `AF` cleared); no other one touches
+them (`AvxOperation` is matched exhaustively by `avxEffects`, which says which write flags). -/
+def avxFlagUse {w : AvxWidth} (op : AvxOperation w) : FlagUse :=
+  match op with
+  | .ucomiss .. | .ucomisd .. | .comiss .. | .comisd .. => { sets := allFlags }
+  | _ => {}
+
+def flagUse : Instr → FlagUse
+  | .regular _ _ op _ => opFlagUse op
+  | .avx _ _ op => avxFlagUse op
+
+/-! ## Instructions Kraken lacks
+
+Common inline-asm instructions that Kraken's AST does not have (`docs/KRAKEN.md`, IA1). A
+template may contain them: `parseTemplate` gives each as its bytes (`Item.kraken (.byteArray
+…)`, so printing and the object writer emit them as data), and `checkClobbers` reads such an
+item back by its bytes, with the registers it writes from the Intel SDM. Nothing else is
+claimed: they have no Kraken semantics (a program check that interprets code, as
+`--stack-protector`'s, refuses to run through them), and their write sets are the SDM's, not
+validated against Kraken. None of them reads or writes the status flags or memory (SDM, "Flags
+Affected: None"); the fences order memory accesses without writing any. -/
+
+/-- An instruction Kraken lacks: its mnemonic (no operands), its bytes (Intel SDM opcode
+tables), the general-purpose registers it reads and writes (32-bit results zero-extend, so the
+whole register is written), and the CPU feature it needs, if any. -/
+structure Opaque where
+  mnemonic : String
+  bytes : List UInt8
+  reads : List Reg64 := []
+  writes : List Reg64 := []
+  feature : Option Feature := none
+  deriving Repr
+
+/-- `pause` (`F3 90`), `lfence` (`0F AE E8`), `sfence` (`0F AE F8`); `rdtsc` (`0F 31`: the
+time-stamp counter into `EDX:EAX`); `rdtscp` (`0F 01 F9`: likewise, and `IA32_TSC_AUX` into
+`ECX`; CPUID `RDTSCP`, which not every x86-64 processor has); `cpuid` (`0F A2`: reads the leaf
+in `EAX` and the subleaf in `ECX`, writes `EAX`, `EBX`, `ECX` and `EDX`). -/
+def opaques : List Opaque :=
+  [ { mnemonic := "pause", bytes := [0xf3, 0x90] },
+    { mnemonic := "lfence", bytes := [0x0f, 0xae, 0xe8] },
+    { mnemonic := "sfence", bytes := [0x0f, 0xae, 0xf8] },
+    { mnemonic := "rdtsc", bytes := [0x0f, 0x31], writes := [.rax, .rdx] },
+    { mnemonic := "rdtscp", bytes := [0x0f, 0x01, 0xf9], writes := [.rax, .rdx, .rcx],
+      feature := some .rdtscp },
+    { mnemonic := "cpuid", bytes := [0x0f, 0xa2], reads := [.rax, .rcx],
+      writes := [.rax, .rbx, .rcx, .rdx] } ]
+
+/-- The instruction named `m` (lowercase). -/
+def Opaque.named? (m : String) : Option Opaque := opaques.find? (·.mnemonic == m)
+
+/-- The instruction whose bytes are `b`. -/
+def Opaque.ofBytes? (b : ByteArray) : Option Opaque := opaques.find? (·.bytes == b.toList)
+
+/-- The item of the instruction: its bytes. -/
+def Opaque.item (o : Opaque) : Item := .kraken (.byteArray ⟨o.bytes.toArray⟩)
+
 /-! ## The check -/
 
 /-- A declared register output operand, as the compiler substituted it (`=r`, `+r`, `=x`).
@@ -322,6 +471,11 @@ inductive ClobberIssue where
   | directionFlagAtBranch
   /-- The block ends with the direction flag set. -/
   | directionFlagLeftSet
+  /-- Reads status flags that no earlier instruction of the block set: flags are never an input
+  of an asm statement. -/
+  | flagsInput (flags : List Flag)
+  /-- Executes data (bytes other than an instruction of `opaques`, a data word, zeros). -/
+  | uninterpreted
   deriving DecidableEq, Repr
 
 /-- An issue, at the index of its item (the last item's for `directionFlagLeftSet`). -/
@@ -345,6 +499,9 @@ def ClobberIssue.describe : ClobberIssue → String
   | .stackPointer => "writes %rsp (the stack pointer must be unchanged by an asm block)"
   | .directionFlagAtBranch => "branches while the direction flag may be set (after std)"
   | .directionFlagLeftSet => "leaves the direction flag set (std without a later cld)"
+  | .flagsInput fs =>
+    s!"reads {", ".intercalate (fs.map Flag.name)} before the block sets {if fs.length == 1 then "it" else "them"} (the flags are never an input of an asm statement)"
+  | .uninterpreted => "executes data the check cannot interpret"
 
 instance : ToString ClobberError where
   toString e := s!"inline asm, instruction {e.index}: {e.issue.describe}"
@@ -400,23 +557,47 @@ def effectIssues (e : Effects) (outputs : List Output) (cl : List Clobber)
       (if rz && !cl.contains .redzone then [.redzone m] else [])
 
 /-- Check the instructions' writes against the declared outputs and clobbers (see the module
-documentation); every issue is reported. Items other than instructions write nothing. An
-unknown clobber name is refused first, as `parseTemplate` refuses it. -/
-def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List String) :
-    Except ClobberCheckError Unit := do
+documentation); every issue is reported. The instructions of `opaques`, given as their bytes,
+write their SDM registers; other bytes, data words and zeros are refused (`uninterpreted`);
+the other items write nothing. An unknown clobber name is refused first, as `parseTemplate`
+refuses it. With `implicitCc`, the flags count as clobbered whether or not `"cc"` is declared,
+as GCC treats every asm statement on x86 (GCC manual, "Extended Asm", "Clobbers and Scratch
+Registers"); the default is the strict reading, under which a flag write needs `"cc"`. Either
+way a status flag read before the block sets it is refused (`flagsInput`). -/
+def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List String)
+    (implicitCc : Bool := false) : Except ClobberCheckError Unit := do
   let cl ← clobbers.mapM fun c => match Clobber.ofName? c with
     | some k => .ok k
     | none => .error (.unknownClobber c)
+  let cl := if implicitCc then .cc :: cl else cl
   let mut errs : Array ClobberError := #[]
   let mut dfSet := false
+  -- The flags every path to the current item has set: after the first branch (which may jump
+  -- forward over later settings) the set no longer grows.
+  let mut flagsSet : List Flag := []
+  let mut branched := false
   let stack := items.any fun | .kraken (.instr i) => namesStack i | _ => false
   for h : k in [0:items.size] do
     match items[k] with
     | .kraken (.instr i) =>
       let e := effects i
+      let fu := flagUse i
+      let unset := fu.reads.filter (!flagsSet.contains ·)
+      unless unset.isEmpty do errs := errs.push { index := k, issue := .flagsInput unset }
       for issue in effectIssues e outputs cl stack do errs := errs.push { index := k, issue }
       if let some b := e.df then dfSet := b
       if e.branch && dfSet then errs := errs.push { index := k, issue := .directionFlagAtBranch }
+      unless branched do flagsSet := flagsSet ++ fu.sets.filter (!flagsSet.contains ·)
+      if e.branch then branched := true
+    | .kraken (.byteArray b) =>
+      if b.size == 0 then continue
+      match Opaque.ofBytes? b with
+      | some o =>
+        for issue in effectIssues { gprs := o.writes } outputs cl stack do
+          errs := errs.push { index := k, issue }
+      | none => errs := errs.push { index := k, issue := .uninterpreted }
+    | .kraken (.word ..) => errs := errs.push { index := k, issue := .uninterpreted }
+    | .zero n => if n != 0 then errs := errs.push { index := k, issue := .uninterpreted }
     | _ => pure ()
   if dfSet then errs := errs.push { index := items.size - 1, issue := .directionFlagLeftSet }
   if errs.isEmpty then return () else throw (.issues errs)
