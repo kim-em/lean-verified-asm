@@ -1,0 +1,71 @@
+name: Pages
+
+# Builds the tour page (site/Tour.lean, a Verso document in its own Lake
+# package under site/) and publishes it to GitHub Pages. Building the page
+# elaborates its Lean blocks, checks their `#guard`s and compares their
+# printed output with the page's text. ci.yml's `site` job runs the same
+# build on every push and pull request (and saves site/.lake for this
+# workflow); this one rebuilds from the caches, renders and deploys.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Let an in-flight deploy finish and queue the next one behind it.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan
+        run: |
+          set -o pipefail
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      # The libraries' build (.lake, with Kraken) is restored from ci.yml's build job,
+      # never saved here. site/.lake holds Verso and its dependencies, which
+      # change only with the site's manifest or the toolchain; it is shared
+      # with ci.yml's `site` job.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.elan
+            .lake
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            site/.lake
+            !site/.lake/packages/Kraken
+            !site/.lake/packages/hardwarefloat
+          key: site-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('site/lean-toolchain', 'site/lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            site-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('site/lean-toolchain', 'site/lake-manifest.json') }}-
+      - name: Build the libraries (from the cache)
+        run: lake build VerifiedAsm X86Asm AArch64Asm
+      - name: Reuse the root's Kraken in site/
+        run: scripts/site-packages.sh
+      - name: Build and render the page
+        run: lake -d site exe tour-site --output _out
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _out/html-single
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -3,3 +3,5 @@
 *.olean
 /tmp-tests
 __pycache__/
+/site/.lake/
+/_out/

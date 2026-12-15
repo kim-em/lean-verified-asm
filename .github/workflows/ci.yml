@@ -216,6 +216,50 @@ jobs:
       - name: Audit self-test
         run: scripts/audit-selftest.sh
 
+  # The tour page (site/Tour.lean, a Verso document in its own Lake package under site/, so
+  # that Verso is never a dependency of the libraries). Building it elaborates its Lean blocks,
+  # checks their `#guard`s and compares their printed output with the page's text. pages.yml
+  # rebuilds it from the same caches and publishes it from main.
+  site:
+    name: tour page (site/, Verso)
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan
+        run: |
+          set -o pipefail
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      # Restore (never save) the build job's libraries and their Kraken.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.elan
+            .lake
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+      # Verso and its dependencies; also restored by pages.yml. Kraken and hardwarefloat are
+      # copied from the root's .lake by scripts/site-packages.sh instead.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            site/.lake
+            !site/.lake/packages/Kraken
+            !site/.lake/packages/hardwarefloat
+          key: site-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('site/lean-toolchain', 'site/lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            site-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('site/lean-toolchain', 'site/lake-manifest.json') }}-
+      - name: Build the libraries (from the cache)
+        run: lake build VerifiedAsm X86Asm AArch64Asm
+      - name: Reuse the root's Kraken in site/
+        run: scripts/site-packages.sh
+      - name: Build the page (elaborates its Lean blocks and #guards) and render it
+        run: lake -d site exe tour-site --output _out && test -s _out/html-single/index.html
+
   # The architecture-neutral steps on AArch64 (PLAN.md, milestone 13): the build, the unit
   # tests, the audits and the layering check; then the steps named `AArch64: …`, which also run
   # in the local gate on an x86-64 machine with cross tools and QEMU user mode
