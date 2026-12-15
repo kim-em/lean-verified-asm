@@ -9,13 +9,13 @@ public import VerifiedAsm.Program.CodeModel
 /-!
 # The core link model
 
-A `LinkCore D` is the architecture-independent half of what the static linker and the dynamic
-loader decide about the symbols an object refers to, once the image is linked and loaded
+A `LinkCore D addr` is the architecture-independent half of what the static linker and the
+dynamic loader decide about the symbols an object refers to, once the image is linked and loaded
 (PLAN.md, "Link model"). Each architecture extends it with its own slots (x86-64's TLS GOT
 entries, for example: `X86Asm.Link.LinkModel`), its resolver for the proof framework and its
 relocation arithmetic. `D` is the architecture's type of definitions, which the core sees only
-through their addresses (`HasAddr`): on x86-64 a definition also carries its thread-local
-module and offsets, so that they follow the binding.
+through their addresses (`addr`, a parameter of the structure): on x86-64 a definition also
+carries its thread-local module and offsets, so that they follow the binding.
 
 * the *link unit* (the executable or shared library the object is linked into) defines some
   names (`localDef`, at `defAddr`); in the proof framework, the unit is the program whose
@@ -45,9 +45,10 @@ module and offsets, so that they follow the binding.
   executable's copy. The model has one binding `sel l` for every reference in every module, so
   `Wf.lookup` assumes that no module binds a preemptible `inUnit` name locally;
 * the GOT is a memory region: `got l` is the address of `l`'s slot, which the loader fills with
-  `bind l` before code runs. A PLT call reaches `bind l` (the PLT stub's indirection through its
-  own GOT slot is not modelled), but its relocation is resolved against `plt l`, the PLT entry
-  (or the local definition), which is what must be near the code;
+  `bind l` before code runs. `plt l` is `l`'s PLT entry (or the local definition), and a call
+  through it reaches `bind l` (the PLT stub's indirection through its own GOT slot is not
+  modelled); what a call's relocation targets, the entry or (on AArch64) a veneer near the
+  call, and its range, are the architecture's;
 * `pre l` says the name is *indirect*: the code model must reach it through the GOT or PLT
   because it is preemptible or because it is an undefined weak name that may resolve to 0
   (`CodeModel.indirectName`); `Agrees` ties `pre` to the symbol table.
@@ -60,15 +61,12 @@ are hypotheses of each architecture's theorems, not consequences of the model.
 
 namespace VerifiedAsm.Link
 
-/-- The address of a definition a name can be bound to: an architecture's definitions may carry
-more (on x86-64, the thread-local module and offsets), which the core does not see. -/
-class HasAddr (D : Type) where
-  /-- The definition's address. -/
-  addr : D → Int64
-
 /-- What linking and loading decide about every name, for any architecture (see the module
-documentation); `D` is the architecture's type of definitions. -/
-structure LinkCore (D : Type) where
+documentation); `D` is the architecture's type of definitions and `addr` gives a definition's
+address. `addr` is a parameter of the structure, not a field or an instance: it is part of the
+model's type, so an architecture's model fixes it once (x86-64: `X86Asm.Link.Def.addr`) and
+`bind` and `defAddr` are that function, definitionally, wherever they are used. -/
+structure LinkCore (D : Type) (addr : D → Int64) where
   /-- Whether each name is indirect: preemptible or nullable (`CodeModel.indirectName` of the
   program's code model and symbol table, by `LinkCore.Agrees`). -/
   pre : Kraken.Label → Bool
@@ -79,9 +77,12 @@ structure LinkCore (D : Type) where
   sel : Kraken.Label → Option D
   /-- The address of each name's GOT slot. -/
   got : Kraken.Label → Option Int64
-  /-- The target of each name's PLT-relative call relocations: its PLT entry in the link unit,
-  or the definition itself when the linker binds the call locally. A call through it reaches
-  `bind`; only this address, not the callee's, need be near the code. -/
+  /-- Each name's PLT entry in the link unit, one per symbol (or the definition itself when the
+  linker binds calls locally). A call through it reaches `bind`. The address a particular call's
+  relocation is resolved against, and the range it must be in, are the architecture's, per call
+  site: on x86-64 it is this entry (`R_X86_64_PLT32`); on AArch64 a `CALL26` out of range of
+  the entry may instead target a veneer near that call site, which jumps to the entry, so two
+  calls to the same symbol may target different veneers. -/
   plt : Kraken.Label → Option Int64
   /-- Whether each name's selected definition is local to the link unit (a non-PIC executable)
   although the object sees it as preemptible: a definition from another object or archive
@@ -95,7 +96,7 @@ structure LinkCore (D : Type) where
 
 namespace LinkCore
 
-variable {D : Type} (M : LinkCore D)
+variable {D : Type} {addr : D → Int64} (M : LinkCore D addr)
 
 /-- A name that may bind outside the link unit: indirect (`pre`), and not `inUnit`. -/
 def remote (l : Kraken.Label) : Bool := M.pre l && !M.inUnit l
@@ -129,7 +130,8 @@ def upd {α} (f : Kraken.Label → α) (l : Kraken.Label) (v : α) : Kraken.Labe
 /-- Interposition: `l` now binds to the definition `d` (in another module that precedes the unit
 in the lookup scope). Everything the binding determines follows it: the address the GOT slot
 and PLT calls reach, and whatever else the definition carries. -/
-def interpose (l : Kraken.Label) (d : D) : LinkCore D := { M with sel := upd M.sel l (some d) }
+def interpose (l : Kraken.Label) (d : D) : LinkCore D addr :=
+  { M with sel := upd M.sel l (some d) }
 
 /-- Interposition selects `d` for `l`, and keeps every other name's selection. -/
 theorem interpose_sel (l : Kraken.Label) (d : D) (l' : Kraken.Label) :
@@ -138,8 +140,8 @@ theorem interpose_sel (l : Kraken.Label) (d : D) (l' : Kraken.Label) :
 /-- Interposing a preemptible name that is not `inUnit` keeps the model well formed. An
 `inUnit` name is not interposable: the executable's definition or copy comes first in the
 lookup scope. -/
-theorem interpose_wf {M : LinkCore D} (h : M.Wf) {l : Kraken.Label} (hl : M.pre l = true)
-    (hc : M.inUnit l = false) (d : D) : (M.interpose l d).Wf where
+theorem interpose_wf {M : LinkCore D addr} (h : M.Wf) {l : Kraken.Label}
+    (hl : M.pre l = true) (hc : M.inUnit l = false) (d : D) : (M.interpose l d).Wf where
   sel_local l' hl' := by
     have hl'' : M.pre l' = false := hl'
     have : l' ≠ l := by rintro rfl; rw [hl] at hl''; cases hl''
@@ -152,13 +154,11 @@ theorem interpose_wf {M : LinkCore D} (h : M.Wf) {l : Kraken.Label} (hl : M.pre 
 
 /-! ## Addresses -/
 
-variable [HasAddr D]
-
 /-- Where the link unit defines each name. -/
-def defAddr (l : Kraken.Label) : Option Int64 := (M.localDef l).map HasAddr.addr
+def defAddr (l : Kraken.Label) : Option Int64 := (M.localDef l).map addr
 
 /-- The definition each reference to a name binds to at run time. -/
-def bind (l : Kraken.Label) : Option Int64 := (M.sel l).map HasAddr.addr
+def bind (l : Kraken.Label) : Option Int64 := (M.sel l).map addr
 
 variable {M}
 
@@ -184,14 +184,15 @@ theorem Wf.bind_of_not_remote (h : M.Wf) (l : Kraken.Label) (hl : M.remote l = f
 
 /-- The interposed definition wins: PLT calls and the GOT slot the loader fills for `l` reach
 its address. -/
-theorem interpose_bind (M : LinkCore D) (l : Kraken.Label) (d : D) :
-    (M.interpose l d).bind l = some (HasAddr.addr d) := by
+theorem interpose_bind (M : LinkCore D addr) (l : Kraken.Label) (d : D) :
+    (M.interpose l d).bind l = some (addr d) := by
   simp [interpose, bind, upd]
 
 /-- An interposition never changes a non-preemptible binding in a well-formed model: the only
 well-formed models with a different binding for `l` are those with `l` preemptible. -/
-theorem bind_eq_of_not_pre {M M' : LinkCore D} (h : M.Wf) (h' : M'.Wf) {l : Kraken.Label}
-    (hpre : M.pre l = false) (hpre' : M'.pre l = false) (hdef : M.defAddr l = M'.defAddr l) :
+theorem bind_eq_of_not_pre {M M' : LinkCore D addr} (h : M.Wf) (h' : M'.Wf)
+    {l : Kraken.Label} (hpre : M.pre l = false) (hpre' : M'.pre l = false)
+    (hdef : M.defAddr l = M'.defAddr l) :
     M.bind l = M'.bind l := by
   rw [h.bind_local l hpre, h'.bind_local l hpre', hdef]
 

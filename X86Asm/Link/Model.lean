@@ -66,12 +66,10 @@ structure Def where
   dtpoff : Option Int64 := none
   tpoff : Option Int64 := none
 
-instance : HasAddr Def := ⟨Def.addr⟩
-
 /-- What linking and loading decide about every name (see the module documentation): the core
 model over x86-64's definitions, whose `sel` determines the TLS module and offsets too
 (`module`, `dtpoff`, `tpoff`), and the TLS slots. -/
-structure LinkModel extends LinkCore Def where
+structure LinkModel extends LinkCore Def Def.addr where
   /-- The thread pointer (`%fs` base). -/
   tp : Int64
   /-- The address of the GOT slot holding `tpoff`. -/

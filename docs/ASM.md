@@ -672,15 +672,18 @@ same on every target (PLAN.md, "Link model"):
   of each such function, its canonical PLT entry: `hplt`; [`ASM-x86_64.md`](ASM-x86_64.md),
   "The x86-64 link model").
 
-**The core model** (`VerifiedAsm.Link.LinkCore D`, in `VerifiedAsm/Link/Core.lean`) is the
-part every target shares, over the target's type `D` of definitions, which it sees only through
-their addresses (`HasAddr D`):
+**The core model** (`VerifiedAsm.Link.LinkCore D addr`, in `VerifiedAsm/Link/Core.lean`) is
+the part every target shares, over the target's type `D` of definitions, which it sees only
+through their addresses: `addr : D → Int64` is a parameter of the structure, fixed by each
+target's model, so `bind` and `defAddr` are always that function:
 
 * fields `pre` (indirect, tied to the symbol table by `LinkCore.Agrees cm syms`: `pre l =
   CodeModel.indirectName cm syms l`), `localDef` (the unit's own definition of each name, at
-  `defAddr`), `sel` (the selected one, at `bind`), `got` and `plt` (each name's slots),
-  `inUnit` (resolved into a non-PIC executable although the object sees it as preemptible)
-  and `localBound` (bound locally by some other module); `remote l` is `pre l && !inUnit l`;
+  `defAddr`), `sel` (the selected one, at `bind`), `got` and `plt` (each name's GOT slot and
+  PLT entry; what each call's relocation targets, the entry or on AArch64 a veneer near the
+  call, and its range, are the target's), `inUnit` (resolved into a non-PIC executable
+  although the object sees it as preemptible) and `localBound` (bound locally by some other
+  module); `remote l` is `pre l && !inUnit l`;
 * `LinkCore.Wf`: `sel_local` (a direct name selects the unit's definition), and two
   assumptions about `inUnit` names, `sel_inUnit` (the loader resolves every lookup to the
   unit's definition or copy) and `lookup` (no module binds a preemptible `inUnit` name
@@ -693,7 +696,7 @@ their addresses (`HasAddr D`):
 
 Each target's model extends `LinkCore` with what is its own: the slots of its relocation kinds,
 the resolver its proofs run code under, the relocation arithmetic, and the loader assumptions
-as separation-logic predicates. On x86-64, `X86Asm.Link.LinkModel` extends `LinkCore Def`,
+as separation-logic predicates. On x86-64, `X86Asm.Link.LinkModel` extends `LinkCore Def Def.addr`,
 whose definitions carry the thread-local module and offsets, with the thread pointer, the TLS
 GOT slots and blocks (TLS on AArch64 is milestone 20); its well-formedness `LinkModel.Wf`
 extends `LinkCore.Wf` with the agreement of the two views of static TLS, and restates the

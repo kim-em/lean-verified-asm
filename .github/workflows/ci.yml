@@ -216,6 +216,11 @@ jobs:
       - name: Audit self-test
         run: scripts/audit-selftest.sh
 
+      - name: Statement-dump self-test
+        # The normalising options of `lake exe statements` (scripts/Statements.lean), which
+        # refactors use to show that every theorem statement is kept.
+        run: scripts/statements-selftest.sh
+
   # The tour page (site/Tour.lean, a Verso document in its own Lake package under site/, so
   # that Verso is never a dependency of the libraries). Building it elaborates its Lean blocks,
   # checks their `#guard`s and compares their printed output with the page's text. pages.yml

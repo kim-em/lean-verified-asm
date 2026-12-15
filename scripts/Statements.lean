@@ -28,10 +28,10 @@ example, must leave the dump unchanged apart from the renamed names.
 
 Usage: `lake exe statements [--rename OLD=NEW]... [--unfold NAME]... [--erase NAME]...
 [--explicit PREFIX]... [Module ...]`. Give every module of the libraries (an umbrella module
-alone does not import every module), and every root to dump: the default is `X86Asm` alone, which leaves out the core `VerifiedAsm`. Roots are
-matched as in `lake exe audit`: a declaration is printed when its module shares a root with a
-requested module. Milestone 13.2's comparison with `ccede04`, for example, dumped the libraries,
-`Main` and each test module `T` (`git ls-files` under `tests/`, without `AuditFixture/`):
+alone does not import every module), and every root to dump: the default is `X86Asm` alone,
+which leaves out the core `VerifiedAsm`. Roots are matched as in `lake exe audit`: a
+declaration is printed when its module shares a root with a requested module. Milestone
+13.2's comparison with `ccede04`, for example, dumped the libraries, `Main` and each test module `T` (`git ls-files` under `tests/`, without `AuditFixture/`):
 
 ```
 lake exe statements $(scripts/lean-modules.sh X86Asm)                # at ccede04
@@ -44,16 +44,23 @@ lake exe statements --rename VerifiedAsm.=X86Asm. --unfold X86Asm.Program \
 ```
 
 Two more options are for a refactor that moves definitions into a generic structure the old one
-extends, as milestone 16.2 rebased `X86Asm.Link.LinkModel` on `VerifiedAsm.Link.LinkCore D`:
+extends, as milestone 16.2 rebased `X86Asm.Link.LinkModel` on `VerifiedAsm.Link.LinkCore D addr`:
 `M.bind l` was `X86Asm.Link.LinkModel.bind M l` and is now
-`@VerifiedAsm.Link.LinkCore.bind X86Asm.Link.Def (X86Asm.Link.LinkModel.toLinkCore M) inst l`.
+`@VerifiedAsm.Link.LinkCore.bind X86Asm.Link.Def X86Asm.Link.Def.addr
+(X86Asm.Link.LinkModel.toLinkCore M) l`.
 
-* `--erase NAME`: an application of `NAME` to as many arguments as its type has binders (a
-  parent-structure projection such as `X86Asm.Link.LinkModel.toLinkCore`) hashes as its last
-  argument: `toLinkCore M` as `M`;
+* `--erase NAME`: an application of `NAME` to at least as many arguments as its type has
+  binders (a parent-structure projection such as `X86Asm.Link.LinkModel.toLinkCore`) hashes as
+  its last such argument applied to the rest: `toLinkCore M` as `M`. The application that
+  exposes is normalised in turn;
 * `--explicit PREFIX`: an application of a constant whose name starts with `PREFIX` hashes with
   its explicit arguments only (the implicit, strict-implicit and instance arguments, the
   generic structure's parameters, are dropped).
+
+Both count binders on the reduced type (a binder behind a type abbreviation counts), and
+filter each argument once, by its position in its own application (`erase`). Every option
+needs a value, which must not start with `-`; the command fails before importing otherwise.
+`scripts/statements-selftest.sh` checks these cases.
 
 Both forget something (which parent a field came from, the dropped arguments), so give only the
 names the refactor introduced. Milestone 16.2 compared the dumps at `6e40d0b` and after it with
@@ -122,38 +129,53 @@ def unfold (unfolds : List (Name × ConstantInfo)) (e : Expr) : CoreM Expr :=
       | none => .continue
     | _ => .continue)
 
-/-- The binder infos of a constant's type, outermost first (its leading `∀`s, not unfolded). -/
-def binderInfos : Expr → List BinderInfo
-  | .forallE _ _ b bi => bi :: binderInfos b
-  | _ => []
+/-- The binder infos of `fn`'s parameters for the arguments `args`: its type's telescope, each
+binder reduced to weak head normal form first and instantiated with the argument, so that the
+binders of a type abbreviation (`abbrev Fn := {n : Nat} → Nat → Prop`) count. An argument
+past the telescope is explicit. -/
+def argInfos (fn : Expr) (args : Array Expr) : MetaM (Array BinderInfo) := do
+  let mut ty ← inferType fn
+  let mut out := #[]
+  for a in args do
+    ty ← whnf ty
+    match ty with
+    | .forallE _ _ b bi => out := out.push bi; ty := b.instantiate1 a
+    | _ => out := out.push .default
+  return out
 
-/-- `--erase` and `--explicit` (see the module documentation): `erases` maps a name to the
-number of binders of its type, `explicit` maps a name to its binder infos (for the constants
-under an `--explicit` prefix). Bottom-up (`Core.transform`'s `post`), so that an erased
-application's arguments have been rewritten already. -/
-def erase (erases : List (Name × Nat)) (explicit : Name → Option (List BinderInfo)) (e : Expr) :
-    CoreM Expr :=
-  Core.transform e (post := fun e => pure <|
-    match e.getAppFn with
-    | .const n _ =>
-      let args := e.getAppArgs
-      match erases.lookup n with
-      | some k =>
-        if k ≥ 1 && args.size ≥ k then .done (mkAppN args[k - 1]! (args.extract k args.size))
-        else .done e
-      | none =>
-        match explicit n with
-        | some bis =>
-          let kept := (args.zipIdx.filter fun (_, i) =>
-            (bis[i]?.getD .default) matches .default).map (·.1)
-          .done (mkAppN e.getAppFn kept)
-        | none => .done e
-    | _ => .done e)
+/-- `--erase` and `--explicit` (see the module documentation), top-down
+(`Meta.transform`'s `pre`) on the statement as written, so that every argument is filtered
+once, by its position in its own application:
+
+* an application of an erased name to at least as many arguments as its type has binders (its
+  reduced telescope, `forallTelescopeReducing`) becomes its last such argument applied to the
+  rest, and is visited again, so that the application it exposes (`unbox f 42` exposes
+  `f 42`) is normalised too;
+* an application of a constant under an `--explicit` prefix keeps its explicit arguments, then
+  its head and arguments are visited. -/
+def erase (erases : List Name) (explicit : Name → Bool) (e : Expr) : MetaM Expr :=
+  Meta.transform e (pre := fun e => do
+    let .const n _ := e.getAppFn | return .continue
+    let args := e.getAppArgs
+    if erases.contains n then
+      let k ← forallTelescopeReducing (← inferType e.getAppFn) fun xs _ => pure xs.size
+      if k ≥ 1 && args.size ≥ k then
+        return .visit (mkAppN args[k - 1]! (args.extract k args.size))
+      return .continue
+    if explicit n then
+      let bis ← argInfos e.getAppFn args
+      let kept := (args.zipIdx.filter fun (_, i) => bis[i]! matches .default).map (·.1)
+      return .continue (mkAppN e.getAppFn kept)
+    return .continue)
 
 def canonHash (renames : List (String × String)) (unfolds : List (Name × ConstantInfo))
-    (erases : List (Name × Nat)) (explicit : Name → Option (List BinderInfo)) (e : Expr) :
-    CoreM UInt64 := do
-  return ((← erase erases explicit (← unfold unfolds e)).replace fun
+    (erases : List Name) (explicitPrefixes : List String) (e : Expr) : MetaM UInt64 := do
+  let e ← unfold unfolds e
+  -- Without `--erase` or `--explicit` the statement is hashed as it is (`Meta.transform`
+  -- rebuilds binders).
+  let e ← if erases.isEmpty && explicitPrefixes.isEmpty then pure e else
+    erase erases (fun n => explicitPrefixes.any (n.toString.startsWith ·)) e
+  return (e.replace fun
     | .const n us => some (.const (canon renames n) us)
     | _ => none).hash
 
@@ -161,22 +183,31 @@ end Statements
 
 open Statements in
 unsafe def main (args : List String) : IO UInt32 := do
-  let rec split : List String → List (String × String) × List Name × List Name × List String ×
-      List String
-    | "--rename" :: r :: rest =>
-      let (rs, us, es, xs, ms) := split rest
-      match r.splitOn "=" with
-      | [a, b] => ((a, b) :: rs, us, es, xs, ms)
-      | _ => (rs, us, es, xs, ms)
-    | "--unfold" :: u :: rest =>
-      let (rs, us, es, xs, ms) := split rest; (rs, u.toName :: us, es, xs, ms)
-    | "--erase" :: u :: rest =>
-      let (rs, us, es, xs, ms) := split rest; (rs, us, u.toName :: es, xs, ms)
-    | "--explicit" :: u :: rest =>
-      let (rs, us, es, xs, ms) := split rest; (rs, us, es, u :: xs, ms)
-    | m :: rest => let (rs, us, es, xs, ms) := split rest; (rs, us, es, xs, m :: ms)
-    | [] => ([], [], [], [], [])
-  let (renames, unfoldNames, eraseNames, explicitPrefixes, args) := split args
+  -- Every option takes a value, which must be there and must not look like an option (an unset
+  -- shell variable would otherwise make the next option the value), checked before importing.
+  let rec split : List String →
+      Except String (List (String × String) × List Name × List Name × List String × List String)
+    | o :: rest =>
+      if ["--rename", "--unfold", "--erase", "--explicit"].contains o then
+        match rest with
+        | v :: rest =>
+          if v.isEmpty || v.startsWith "-" then .error s!"{o}: missing value (got `{v}`)" else do
+          let (rs, us, es, xs, ms) ← split rest
+          match o with
+          | "--rename" => match v.splitOn "=" with
+            | [a, b] => if a.isEmpty then .error s!"--rename {v}: empty OLD" else
+              pure ((a, b) :: rs, us, es, xs, ms)
+            | _ => .error s!"--rename {v}: not OLD=NEW"
+          | "--unfold" => pure (rs, v.toName :: us, es, xs, ms)
+          | "--erase" => pure (rs, us, v.toName :: es, xs, ms)
+          | _ => pure (rs, us, es, v :: xs, ms)
+        | [] => .error s!"{o}: missing value"
+      else if o.startsWith "-" then .error s!"unknown option {o}"
+      else do let (rs, us, es, xs, ms) ← split rest; pure (rs, us, es, xs, o :: ms)
+    | [] => pure ([], [], [], [], [])
+  let (renames, unfoldNames, erases, explicitPrefixes, args) ← match split args with
+    | .ok r => pure r
+    | .error m => throw <| IO.userError s!"statements: {m}"
   let mods := if args.isEmpty then [`X86Asm] else args.map String.toName
   let roots := mods.map Name.getRoot
   initSearchPath (← findSysroot)
@@ -190,15 +221,8 @@ unsafe def main (args : List String) : IO UInt32 := do
     -- Not imported: then no statement mentions it.
     | none => IO.eprintln s!"statements: --unfold {u}: not in the imported modules"
     | some _ => throw <| IO.userError s!"statements: --unfold {u}: not a definition"
-  let mut erases : List (Name × Nat) := []
-  for u in eraseNames do
-    match env.find? u with
-    | some ci => erases := (u, (binderInfos ci.type).length) :: erases
-    | none => IO.eprintln s!"statements: --erase {u}: not in the imported modules"
-  let explicit : Name → Option (List BinderInfo) := fun n =>
-    if explicitPrefixes.any (n.toString.startsWith ·) then
-      (env.find? n).map (binderInfos ·.type)
-    else none
+  for u in erases do
+    if !env.contains u then IO.eprintln s!"statements: --erase {u}: not in the imported modules"
   let mut thms : Array (String × Expr) := #[]
   for (n, ci) in env.constants.toList do
     let some m := moduleOf env n | continue
@@ -223,7 +247,8 @@ unsafe def main (args : List String) : IO UInt32 := do
   let out ← IO.getStdout
   for (n, ty) in thms do
     let (fmt, _) ← (MetaM.run' (ppExpr ty)).toIO ctx { env := env }
-    let (h, _) ← (canonHash renames unfolds erases explicit ty).toIO ctx { env := env }
+    let (h, _) ← (MetaM.run' (canonHash renames unfolds erases explicitPrefixes ty)).toIO ctx
+      { env := env }
     -- No width limit, so that a statement's layout doesn't depend on the length of its names.
     out.putStrLn s!"{n} #{String.ofList (Nat.toDigits 16 h.toNat)} : {fmt.pretty 1000000}"
   IO.eprintln s!"statements: {thms.size} theorems"
