@@ -29,7 +29,7 @@
 - 1 (skeleton, CI, CLI stub, Kraken dependency, the indirect-branch `*` fix on the fork)
 - 3 (encoder, decoder, checker and the GNU `as` encoding oracle; completed by scalar SSE, below)
 - 13 (the architecture-neutral core `VerifiedAsm`, the instances `X86Asm` and `AArch64Asm`,
-  `--target` and JSON format version 2, the per-architecture docs, the arm job's harness steps
+  `--target` and the JSON target field, the per-architecture docs, the arm job's harness steps
   and the local gate's cross-toolchain and QEMU steps), except: 13.6 not done, deferred to
   milestone 17 (see "Milestone 13" below)
 - 14 (the three AArch64 feasibility theorems, #35, and the Kraken groundwork on the fork; see
@@ -127,18 +127,16 @@
     layering rules above. Its root module holds the AArch64 feasibility theorems (milestone
     14, below). Not done: the `tests/Parity.lean` scaffolding the step plan suggested; the gap
     table below lists the same items.
-  - **13.8: `--target` and JSON format version 2** (#60). The core driver `VerifiedAsm.Cli`
+  - **13.8: `--target` and the JSON target field** (#60). The core driver `VerifiedAsm.Cli`
     (the options of every target: `TargetSpec`, `Options`, `parse`) and `VerifiedAsm.Driver`
     (`Backend`; `Driver.run backends reserved args`: the input, the JSON header, the target
     checks, the output and the exit codes); `X86Asm.backend` (`X86Asm.Driver`) is x86-64's,
     and `Main.lean` is `Driver.main [X86Asm.backend] ["aarch64"]`. `--target=` is required
     (exit 1 without it, also for `inline-asm`); `aarch64` is reserved (exit 2); an unknown
     target, or `--cet` with a target other than `x86_64`, is exit 1. A program's `"target"`:
-    `"aarch64"` exit 2; unknown, missing or another backend's exit 3. JSON version 2 is
-    `{"format": "lean-verified-asm", "version": 2, "target": "x86_64", …}`; version 1 is
-    refused with its own message (exit 3), naming `scripts/json-v1-to-v2.py`, which converted
-    the fixtures. Schema version 2. `run.py`, `golden.sh`, `cli-smoke.sh` and `comment-probe`
-    pass the target. The golden corpus is byte-identical with the converted fixtures.
+    `"aarch64"` exit 2; unknown, missing or another backend's exit 3. A program's header is
+    `{"format": "lean-verified-asm", "version": 1, "target": "x86_64", …}`. `run.py`, `golden.sh`, `cli-smoke.sh` and `comment-probe`
+    pass the target.
   - **13.9: the AArch64 harness and local gate** (`docs/AARCH64-TOOLCHAIN.md`):
     - **The arm job** (`ubuntu-24.04-arm`) gained four steps named `AArch64: …`. They run
       natively there, and in the local gate on x86-64 with cross tools and QEMU user mode:
