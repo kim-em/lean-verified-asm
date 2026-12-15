@@ -1,5 +1,5 @@
 {
-  "format": "lean-verified-asm", "version": 2, "target": "x86_64",
+  "format": "lean-verified-asm", "version": 1, "target": "x86_64",
   "sections": [{"name": ".data", "items": [
     {"word": {"size": 8, "value": {"label": ".Lundefined_label_of_seventy_eight_characters_on_the_line_of_its_constructor_x"}}}
   ]}]
