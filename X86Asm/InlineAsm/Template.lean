@@ -35,7 +35,8 @@ comment) and then refused.
 
 **Each statement** (`prepare`) is refused when it is a label definition (a first word followed
 by `:`: `1:`, `foo:`, `foo: nop`, `labelDefinition`), a directive (a first word starting with
-`.`, `directive`), or contains a string literal or character constant. A statement that is only
+`.`, `directive`), has an unknown mnemonic (`Att.unknownHead?`, so `frob "a"` is
+`unknownMnemonic`), or contains a string literal or character constant. A statement that is only
 prefixes (`lock;` and `rep;`, as in `lock; cmpxchgq …`, the Linux `LOCK_PREFIX` spelling)
 applies them to the next statement, as `as` does (black-box checked: `lock; cmpxchgq %rcx,
 (%rdi)` and `lock cmpxchgq %rcx, (%rdi)` assemble to the same bytes). `as` emits a standalone
@@ -45,9 +46,14 @@ is kept only when the encoder's bytes for the folded instruction are the prefix 
 by those of the instruction alone, with the same relocations (`foldKeepsBytes`), and refused
 otherwise (`foldedPrefix`); a standalone `data16` or `addr32` is always refused (see
 `prefixByte`). A
-template ending in prefixes is refused (`danglingPrefix`). Every other statement is one instruction, read by the
+template ending in prefixes is refused (`danglingPrefix`). A statement whose mnemonic is one
+of `opaques` (`pause`, `lfence`, `sfence`, `rdtsc`, `rdtscp`, `cpuid`: instructions Kraken
+lacks) gives that instruction's bytes (`Opaque.item`); it takes no prefixes
+(`unsupportedPrefix`) and no operands (`unsupportedInstruction`), and `rdtscp` needs the
+feature `rdtscp` (`rejected`). Every other statement is one instruction, read by the
 AT&T parser `X86Asm.Att.parseInstr` (the printer's language and its relaxations; see there);
-its refusals keep their kinds and positions (`refusalOf`).
+its refusals keep their kinds and positions (`refusalOf`); an unknown mnemonic is refused as
+such before its operands are read (`unknownMnemonic`).
 
 The instruction must then have no `X86.instrIssues` (the printer renders it faithfully), pass
 `checkInstr` (encodable, its CPU features enabled), and print and parse back to itself.
@@ -87,7 +93,7 @@ inductive Refusal where
   `f0 66 ff 00`, `lock incw (%rax)` is `66 f0 ff 00`). -/
   | foldedPrefix (name : String)
   /-- A mnemonic the parser does not know (an unknown word, or an instruction Kraken lacks,
-  such as `cpuid` or `pause`). -/
+  such as `syscall` or `int3`), refused before the operands are read. -/
   | unknownMnemonic (mnemonic : String)
   /-- A known mnemonic, but no instruction prints as the statement. -/
   | unsupportedInstruction (mnemonic : String)
@@ -293,7 +299,7 @@ structure Prepared where
 
 /-- The checks before the parser (see the module documentation), on a non-empty trimmed
 statement. A refusal is the index in the statement and the reason. -/
-def prepare (s : Stmt) : Except (Nat × Refusal) Prepared := do
+def prepare (s : Stmt) (pfx : String := "") : Except (Nat × Refusal) Prepared := do
   let cs := s.map (·.1)
   let ws := words s
   -- Label definitions and directives, named by their first word, before anything they contain.
@@ -301,6 +307,12 @@ def prepare (s : Stmt) : Except (Nat × Refusal) Prepared := do
     let after := (cs.toList.drop w0.length).dropWhile (· == ' ')
     if after.head? == some ':' then throw (0, .labelDefinition w0)
     if w0.startsWith "." then throw (0, .directive w0)
+  -- An unknown mnemonic, before the literals in its operands (`frob "a"`), with the pending
+  -- prefixes `pfx` of earlier statements (`repe; cmpsb` is refused for its prefix).
+  let lead := if pfx.isEmpty then 0 else pfx.length + 1
+  if let some (m, k) := Att.unknownHead? ((if pfx.isEmpty then "" else pfx ++ " ") ++ s.text)
+      (Opaque.named? · |>.isSome) then
+    if k ≥ lead then throw (k - lead, .unknownMnemonic m)
   for h : k in [0:cs.size] do
     if cs[k] == '"' then throw (k, .stringLiteral)
     if cs[k] == '\'' then throw (k, .characterConstant)
@@ -349,6 +361,14 @@ def foldKeepsBytes (fs : FeatureSet) (pfx : String) (i i0 : Instr) : Bool :=
       f.fixups == f0.fixups.map fun x => { x with offset := x.offset + bs.length }
   | _, _, _ => false
 
+/-- A template's item as the program printer writes it (`VerifiedAsm.Print`, without the
+leading tab): an instruction's printing, or the bytes of an instruction of `opaques` (a
+`.byte` or `.ascii` line). -/
+def itemText? : Item → Option String
+  | .kraken (.instr i) => some (x86_64.printInstr i)
+  | .kraken (.byteArray b) => some ("\n".intercalate ((Print.byteLines b).map fun l => (l.drop 1).copy))
+  | _ => none
+
 /-- Parse a substituted inline-asm template into instructions in the current section, or refuse
 it with the first problem (see the module documentation). `clobbers` are the declared clobber
 names, refused when unknown (`checkClobbers` checks them against the instructions); `features`
@@ -367,7 +387,7 @@ def parseTemplate (template : String) (clobbers : List String := [])
   let mut pfx : String := ""
   let mut pfxOffs : Array Nat := #[]
   for s in stmts do
-    let p ← match prepare s with
+    let p ← match prepare s pfx with
       | .ok p => pure p
       | .error (k, r) => throw (at_ (s[k]?.map (·.2) |>.getD 0) s.text r)
     if p.prefixOnly then
@@ -379,6 +399,19 @@ def parseTemplate (template : String) (clobbers : List String := [])
     let p := p.withPrefix pfx pfxOffs
     pfx := ""; pfxOffs := #[]
     let offAt (k : Nat) : Nat := p.offs[k]?.getD (p.offs.back?.map (· + 1) |>.getD 0)
+    -- An instruction Kraken lacks (`opaques`): its bytes, with no prefixes and no operands.
+    if let some h := Att.head? p.text then
+      if let some o := Opaque.named? h.mnemonic then
+        if let some (pf, k) := h.prefixes.head? then
+          throw (at_ (offAt k) p.text (if pf.startsWith "{" then
+            .pseudoPrefix (pf.drop 1 |>.dropEnd 1).copy else .unsupportedPrefix pf))
+        if h.operands then
+          throw (at_ (offAt h.mnemonicAt) p.text (.unsupportedInstruction h.mnemonic))
+        if let some f := o.feature then
+          unless features.contains f do
+            throw (at_ (offAt h.mnemonicAt) p.text (.rejected (.featureDisabled f)))
+        items := items.push o.item
+        continue
     match Att.parseInstr p.text with
     | .error e => throw (at_ (offAt e.offset) p.text (refusalOf e.kind))
     | .ok i =>

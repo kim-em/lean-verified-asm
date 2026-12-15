@@ -123,7 +123,7 @@ def usage (backends : List Backend) (reserved : List String) : String :=
   "                   [--assume-canonical-plt] [--peephole] [--emit=asm|obj] [--decls-at-use]\n" ++
   "                   [TARGET OPTIONS]\n" ++
   "       lean-verified-asm inline-asm --target=TARGET [--clobbers c1,c2,...] [--output REG]...\n" ++
-  "                   [--features=f1,...] TEMPLATE\n" ++
+  "                   [--implicit-cc] [--features=f1,...] TEMPLATE\n" ++
   "targets:" ++ String.join (backends.map fun b =>
     let opts := if b.options.isEmpty then "" else s!"; options: {" ".intercalate b.options}"
     let ia := if b.inline?.isSome then "; inline-asm" else ""

@@ -901,7 +901,7 @@ lean-verified-asm input.json -o out.s --target=x86_64|aarch64 [--pic|--pie] [--f
             [--cet] [--stack-protector] [--assume-copy-relocs] [--assume-canonical-plt]
             [--peephole] [--emit=asm|obj] [--decls-at-use]
 lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...] [--output REG]...
-            [--features=...] TEMPLATE
+            [--implicit-cc] [--features=...] TEMPLATE
 ```
 
 `--target=` is required, in both forms (exit 1 without it). The CLI has two targets, `x86_64`
@@ -925,9 +925,9 @@ and writes the GNU `as` source (`print`), or with `--emit=obj` an ELF relocatabl
 (`encodeObject`, recording the working directory as `DW_AT_comp_dir`, as `as` does; see
 *Object output*, and for x86-64 [`ASM-x86_64.md`](ASM-x86_64.md), "Direct ELF output").
 x86-64's features are `popcnt`, `lzcnt` (alias `abm`), `bmi1` (alias `bmi`), `cx16`, `adx`
-(`adcx`, `adox`), `bmi2` (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`) and `fma` (the FMA3 scalar
+(`adcx`, `adox`), `bmi2` (`mulx`, `rorx`, `shlx`, `sarx`, `shrx`), `fma` (the FMA3 scalar
 forms, `vfmadd231sd` and the like; see [`ASM-x86_64.md`](ASM-x86_64.md), "Fused multiply-add
-(FMA3)"). `--peephole` runs the peephole pass ([`ASM-x86_64.md`](ASM-x86_64.md), "The
+(FMA3)") and `rdtscp` (`rdtscp` in inline-asm templates). `--peephole` runs the peephole pass ([`ASM-x86_64.md`](ASM-x86_64.md), "The
 peephole pass") on the checked program, before either output; `--emit=asm` is the default.
 `--decls-at-use` prints each symbol's declarations where it is first mentioned
 (`PrintOptions.declsAtUse`, see "Printing"); it is a printing option, and is refused with
@@ -960,8 +960,10 @@ under a file-size limit with `SIGXFSZ` ignored.
 
 `inline-asm` (x86-64's backend subcommand) runs `parseTemplate` on TEMPLATE (after operand
 substitution; `--clobbers` takes a comma-separated list and may repeat; `--output` names a
-general-purpose or vector register output and may repeat) and, when any `--clobbers` or
-`--output` is given, `checkClobbers`. It prints one JSON object on standard output:
+general-purpose or vector register output and may repeat) and, when any `--clobbers`,
+`--output` or `--implicit-cc` is given, `checkClobbers` (with `--implicit-cc`, counting the
+flags as clobbered whether or not `cc` is declared, as GCC does on x86; see
+[`ASM-x86_64.md`](ASM-x86_64.md), "Inline assembly"). It prints one JSON object on standard output:
 `{"ok":true,"items":[…],"printed":[…]}` (the items in the JSON program format's item encoding,
 and their printing), exit 0; a refusal
 `{"ok":false,"kind":…,"message":…,"line":…,"column":…,"statement":…}` (`kind` as in the

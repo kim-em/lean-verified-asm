@@ -12,8 +12,11 @@ import Lean.Data.Json
 * the lexer (statements, comments, separators, positions);
 * `parseTemplate`: refusals and their positions, prefix merging, case folding;
 * `Att.parseInstr`: the relaxations and refusals;
+* `parseTemplate` on the instructions Kraken lacks (`opaques`, as their bytes) and an unknown
+  mnemonic before bad operands;
 * `checkClobbers`: register names at every width, stores, the red zone's bounds, `%rsp`, the
-  direction flag, unknown names;
+  direction flag, unknown names, `implicitCc`, flags read that are not set on every path (made undefined, zero counts, backward jumps), the
+  write sets of `opaques`, uninterpreted data;
 * **the write set against Kraken's semantics.** Every instruction of the inline-asm corpus
   (`tests/inline-asm/corpus.json`, the accepted templates) and of `extra` below (the integer,
   SSE and FMA operations the encoder accepts, at several widths and operand forms) is run for one step
@@ -23,7 +26,10 @@ import Lean.Data.Json
   (memory: every changed byte inside the declared explicit stores, at the addresses computed
   in the state, or for dynamic and implicit stores only some store declared, which is enough
   since every such store needs `"memory"`; the program counter: only a branch may leave the
-  fall-through). Runs that fault (a load outside the filled window, a division error, an
+  fall-through); and `InlineAsm.flagUse` (`flagProblems`): changing the flags an instruction
+  does not read changes nothing but the flags, nor those it sets, and those it sets do not vary
+  with the resolution of Kraken's nondeterminism (as a flag the semantics leaves undefined
+  does). Runs that fault (a load outside the filled window, a division error, an
   out-of-range jump) are skipped; every instruction must complete at least one run, except
   `ud2` and `hlt`. Instructions naming a label are not run (the synthetic layout defines none;
   Kraken panics on an unresolved label).
@@ -92,7 +98,46 @@ def parserTests : T Unit := do
   let r ← parseT "NOP; MovL %EAX, %ECX"
   check "case folding" (kindOf r == "ok 2") (kindOf r)
   let r ← parseT "movl $1, %eax\n\tcpuid"
-  check "cpuid" (kindOf r == "unknownMnemonic" && posOf? r == some (2, 2)) s!"{kindOf r} {posOf? r}"
+  check "cpuid" (match r with
+    | .ok #[.kraken (.instr _), .kraken (.byteArray b)] => b.toList == [0x0f, 0xa2]
+    | _ => false) (kindOf r)
+  for (t, bs) in [("pause", [0xf3, 0x90]), ("LFENCE", [0x0f, 0xae, 0xe8]),
+      ("sfence", [0x0f, 0xae, 0xf8]), ("rdtsc", [0x0f, 0x31])] do
+    let r ← parseT t
+    check s!"opaque {t}" (match r with
+      | .ok #[.kraken (.byteArray b)] => b.toList == (bs : List UInt8) | _ => false) (kindOf r)
+  let r ← parseT "rdtscp"
+  check "rdtscp needs its feature" (kindOf r == "rejected") (kindOf r)
+  let r ← parseT "rdtscp" [] [.rdtscp]
+  check "rdtscp" (match r with
+    | .ok #[.kraken (.byteArray b)] => b.toList == [0x0f, 0x01, 0xf9] | _ => false) (kindOf r)
+  let r ← parseT "nop; rdtsc %eax"
+  check "opaque operand" (kindOf r == "unsupportedInstruction" && posOf? r == some (1, 6))
+    s!"{kindOf r} {posOf? r}"
+  let r ← parseT "lock; cpuid"
+  check "opaque prefix" (kindOf r == "unsupportedPrefix") (kindOf r)
+  -- An unknown mnemonic is reported before its operands are read.
+  let r ← parseT "TEST0 out:%ecx in:%edi"
+  check "unknown mnemonic first" (kindOf r == "unknownMnemonic" && posOf? r == some (1, 1))
+    s!"{kindOf r} {posOf? r}"
+  let r ← parseT "nop\n  frob (%rax,,)"
+  check "unknown mnemonic first, line 2" (kindOf r == "unknownMnemonic" && posOf? r == some (2, 3))
+    s!"{kindOf r} {posOf? r}"
+  let r ← parseT "frob \"hello\""
+  check "unknown mnemonic before a string" (kindOf r == "unknownMnemonic" && posOf? r == some (1, 1))
+    s!"{kindOf r} {posOf? r}"
+  let r ← parseT "frob 'a"
+  check "unknown mnemonic before a character" (kindOf r == "unknownMnemonic") (kindOf r)
+  let r ← parseT "frob: nop"
+  check "label before the mnemonic check" (kindOf r == "labelDefinition") (kindOf r)
+  let r ← parseT ".frob \"a\""
+  check "directive before the mnemonic check" (kindOf r == "directive") (kindOf r)
+  let r ← parseT "movl $'a, %eax"
+  check "known mnemonic with a character" (kindOf r == "characterConstant") (kindOf r)
+  let r ← parseT "lock; incl (%rdi)"
+  check "prefix statement is not a mnemonic" (kindOf r == "ok 1") (kindOf r)
+  let r ← parseT "movl %eax"
+  check "known mnemonic, bad operands" (kindOf r == "unsupportedInstruction") (kindOf r)
   let r ← parseT "  movl $1, %eax ; 1:"
   check "label position" (kindOf r == "labelDefinition" && posOf? r == some (1, 19)) s!"{posOf? r}"
   let r ← parseT "foo$bar: nop"
@@ -330,6 +375,128 @@ def clobberTests : T Unit := do
   let i ← items! "addl %ecx, %eax"
   check "flags" (issues i [.gpr .rax] [] == [.flags])
   check "unknown name" (checkClobbers i [] ["flags!"] matches .error (.unknownClobber _))
+  -- `implicitCc`: the flags count as clobbered, as GCC treats every asm on x86.
+  let implicitIssues (items : Array Item) (outs : List Output) (cl : List String) :
+      List ClobberIssue :=
+    match checkClobbers items outs cl (implicitCc := true) with
+    | .ok () => []
+    | .error (.issues es) => es.toList.map (·.issue)
+    | .error (.unknownClobber _) => [.stackPointer, .stackPointer]
+  check "implicit cc" (implicitIssues i [.gpr .rax] [] == [])
+  check "implicit cc, registers still checked" (implicitIssues i [] [] == [.gpr .rax])
+  -- Flags are never an input: a read needs an earlier setting in the block, either way.
+  let i ← items! "adcl %ecx, %eax"
+  check "adc reads CF" (issues i [.gpr .rax] ["cc"] == [.flagsInput [.cf]])
+  check "adc reads CF, implicit" (implicitIssues i [.gpr .rax] [] == [.flagsInput [.cf]])
+  let i ← items! "addl %ecx, %eax; adcl %ebx, %edx"
+  check "add then adc" (implicitIssues i [.gpr .rax, .gpr .rdx] [] == [])
+  let i ← items! "incl %eax; adcl %ebx, %edx"
+  check "inc leaves CF" (implicitIssues i [.gpr .rax, .gpr .rdx] [] == [.flagsInput [.cf]])
+  let i ← items! "sete %al"
+  check "sete reads ZF" (issues i [.gpr .rax] [] == [.flagsInput [.zf]])
+  let i ← items! "cmpl %ecx, %edx; cmovgl %ecx, %eax"
+  check "cmp then cmov" (implicitIssues i [.gpr .rax] [] == [])
+  let i ← items! "btl $3, %ecx; cmovgl %ecx, %eax"
+  check "bt sets only CF" (implicitIssues i [.gpr .rax] [] == [.flagsInput [.zf, .sf, .of]])
+  let i ← items! "shll %cl, %eax; setc %dl"
+  check "shift by %cl may set nothing" (implicitIssues i [.gpr .rax, .gpr .rdx] [] ==
+    [.flagsInput [.cf]])
+  let i ← items! "shll $1, %eax; seto %dl"
+  check "shift by 1 sets OF" (implicitIssues i [.gpr .rax, .gpr .rdx] [] == [])
+  let i ← items! "shll $2, %eax; seto %dl"
+  check "shift by 2 leaves OF undefined" (implicitIssues i [.gpr .rax, .gpr .rdx] [] ==
+    [.flagsInput [.of]])
+  let i ← items! "shll $32, %eax; setc %dl"
+  check "shift by 32 is by 0" (implicitIssues i [.gpr .rax, .gpr .rdx] [] == [.flagsInput [.cf]])
+  -- A flag an instruction leaves undefined is no longer set.
+  let i ← items! "testl %eax, %eax; shll $2, %ecx; seto %dl"
+  check "shift by 2 undefines OF" (implicitIssues i [.gpr .rcx, .gpr .rdx] [] ==
+    [.flagsInput [.of]])
+  let i ← items! "testl %eax, %eax; shll $2, %ecx; setz %dl"
+  check "shift by 2 sets ZF" (implicitIssues i [.gpr .rcx, .gpr .rdx] [] == [])
+  let i ← items! "testl %eax, %eax; andl %ecx, %ecx; setz %dl"
+  check "and sets ZF" (implicitIssues i [.gpr .rcx, .gpr .rdx] [] == [])
+  let i ← items! "addl %eax, %eax; andl %ecx, %ecx; adcl %ebx, %ebx"
+  check "and keeps no flag but sets CF" (implicitIssues i [.gpr .rax, .gpr .rcx, .gpr .rbx] [] == [])
+  let i ← items! "testl %eax, %eax; imull %ecx, %ecx; setz %dl"
+  check "imul undefines ZF" (implicitIssues i [.gpr .rcx, .gpr .rdx] [] == [.flagsInput [.zf]])
+  let i ← items! "testl %eax, %eax; btl $3, %ecx; setz %dl"
+  check "bt keeps ZF" (implicitIssues i [.gpr .rdx] [] == [])
+  let i ← items! "testl %eax, %eax; incl %ecx; setc %dl"
+  check "inc keeps CF" (implicitIssues i [.gpr .rcx, .gpr .rdx] [] == [])
+  let i ← items! "sarb $8, %al; setc %dl"
+  check "sar by the width sets CF" (implicitIssues i [.gpr .rax, .gpr .rdx] [] == [])
+  let i ← items! "shrb $8, %al; setc %dl"
+  check "shr by the width leaves CF undefined" (implicitIssues i [.gpr .rax, .gpr .rdx] [] ==
+    [.flagsInput [.cf]])
+  let i ← items! "testl %eax, %eax; shll $0, %ecx; seto %dl"
+  check "shift by 0 keeps OF" (implicitIssues i [.gpr .rcx, .gpr .rdx] [] == [])
+  let i ← items! "rcll $0, %eax"
+  check "rcl by 0 reads nothing" (implicitIssues i [.gpr .rax] [] == [])
+  let i ← items! "rclb $9, %al"
+  check "rcl of a byte by 9 reads nothing" (implicitIssues i [.gpr .rax] [] == [])
+  let i ← items! "rclw $17, %ax"
+  check "rcl of a word by 17 reads nothing" (implicitIssues i [.gpr .rax] [] == [])
+  let i ← items! "testl %eax, %eax; rclb $9, %al; seto %dl"
+  check "rcl of a byte by 9 undefines OF" (implicitIssues i [.gpr .rax, .gpr .rdx] [] ==
+    [.flagsInput [.of]])
+  let i ← items! "testl %eax, %eax; rclb $9, %al; setc %dl"
+  check "rcl of a byte by 9 keeps CF" (implicitIssues i [.gpr .rax, .gpr .rdx] [] == [])
+  let i ← items! "rcll $3, %eax"
+  check "rcl by 3 reads CF" (implicitIssues i [.gpr .rax] [] == [.flagsInput [.cf]])
+  -- A backward jump re-enters the block with the flags set at the jump.
+  let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp .-8"
+  check "backward jump" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [.flagsInput [.of]])
+  let i ← items! "testl %eax, %eax; jne foo; sete %al"
+  check "set before a branch" (implicitIssues i [.gpr .rax] [] == [])
+  -- A forward branch may skip a later setting.
+  let i ← items! "jmp foo; testl %eax, %eax; sete %al"
+  check "set after a branch" (implicitIssues i [.gpr .rax] [] == [.flagsInput [.zf]])
+  let i ← items! "jne foo"
+  check "jne reads ZF" (implicitIssues i [] [] == [.flagsInput [.zf]])
+  -- Instructions Kraken lacks, as their bytes, with their SDM write sets.
+  let i ← items! "cpuid"
+  check "cpuid writes" (issues i [] [] == [.gpr .rax, .gpr .rbx, .gpr .rcx, .gpr .rdx])
+  check "cpuid outputs" (issues i [.gpr .rax, .gpr .rbx, .gpr .rcx, .gpr .rdx] [] == [])
+  check "cpuid clobbers" (issues i [.gpr .rax, .gpr .rcx, .gpr .rdx] ["ebx"] == [])
+  let i ← items! "lfence; rdtsc"
+  check "rdtsc writes" (issues i [.gpr .rax] [] == [.gpr .rdx])
+  let i ← items! "rdtscp" [.rdtscp]
+  check "rdtscp writes" (issues i [.gpr .rax, .gpr .rdx] [] == [.gpr .rcx])
+  let i ← items! "pause; sfence"
+  check "pause and sfence write nothing" (issues i [] [] == [])
+  -- A jump to a constant displacement must not land inside an item.
+  let i ← items! "sfence; jmp .-2"
+  check "jump into sfence" (issues i [] [] == [.branchIntoInstruction])
+  let i ← items! "sfence; jmp .-3"
+  check "jump to sfence" (issues i [] [] == [])
+  let i ← items! "sfence; jmp .-4"
+  check "jump before the block" (issues i [] [] == [])
+  let i ← items! "jmp .+3; nop; nop; nop"
+  check "jump to a nop" (issues i [] [] == [])
+  let i ← items! "jmp .+3; movl $1, %eax"
+  check "jump into movl" (issues i [.gpr .rax] [] == [.branchIntoInstruction])
+  let i ← items! "jmp .+7; movl $1, %eax"
+  check "jump to the end" (issues i [.gpr .rax] [] == [])
+  let i ← items! "{disp32} jmp .+1000; nop"
+  check "near jump out" (issues i [] [] == [])
+  let i ← items! "jne foo; jmp .-2"
+  check "jump past a relaxable branch" (implicitIssues i [] [] |>.contains .branchIntoInstruction)
+  -- An indirect branch in a block with an integer `%rip` displacement.
+  let i ← items! "leaq 1(%rip), %rax; jmp *%rax"
+  check "indirect jump with a %rip offset" (issues i [.gpr .rax] [] == [.indirectBranchWithRipOffset])
+  let i ← items! "movq (%rip), %rcx; call *%rax"
+  check "indirect call with a %rip offset" (issues i [.gpr .rcx] [] |>.contains .indirectBranchWithRipOffset)
+  let i ← items! "leaq foo+8(%rip), %rax; jmp *%rax"
+  check "indirect jump with a symbol" (issues i [.gpr .rax] [] == [])
+  let i ← items! "jmp *%rax"
+  check "indirect jump alone" (issues i [] [] == [])
+  let i ← items! "leaq -4(%rip), %rax"
+  check "%rip offset alone" (issues i [.gpr .rax] [] == [])
+  -- Other data is not interpreted.
+  check "bytes" (issues #[.kraken (.byteArray ⟨#[0x90]⟩)] [] [] == [.uninterpreted])
+  check "empty bytes" (issues #[.kraken (.byteArray ⟨#[]⟩), .zero 0] [] [] == [])
+  check "zeros" (issues #[.zero 4] [] [] == [.uninterpreted])
 
 /-! ## The write set against Kraken's semantics -/
 
@@ -362,7 +529,18 @@ def extra : List String :=
     "cvtsd2ss %xmm3, %xmm4", "comiss %xmm1, %xmm2", "ucomiss (%rsi), %xmm3", "comisd %xmm4, %xmm5",
     "cvtsi2sdq %rax, %xmm1", "cvtsi2ssl (%rsi), %xmm2", "cvttss2si %xmm3, %ecx",
     "cvttsd2si (%rsi), %r8d", "vfmsub132ss %xmm1, %xmm2, %xmm3", "vfnmadd213sd (%rsi), %xmm4, %xmm5",
-    "vfnmsub231ss %xmm6, %xmm7, %xmm8" ]
+    "vfnmsub231ss %xmm6, %xmm7, %xmm8",
+    -- Shifts and rotates at the counts where the flags they set change (`shiftSets`).
+    "shlb $9, %al", "shrw $16, %cx", "sarb $8, %dl", "shrq $1, %rax", "shll $31, %ebx",
+    "rolb $8, %al", "rorb $1, %cl", "rclb $9, %al", "rcrq $1, %rax", "rclw $17, %dx",
+    "shldw $16, %ax, %bx", "shrdw $17, %cx, %dx", "shldl $1, %eax, %ebx", "shrdq $63, %rax, %rbx",
+    "negl %eax", "imull $3, %eax, %ecx", "seto %al", "setpe %bl", "cmovlq %rax, %rbx",
+    "cmovbew %cx, %dx", "sbbq $1, %rax", "adcxq %rax, %rbx", "bsrq %rax, %rbx",
+    "cmpxchg16b (%rdi)", "sarw $16, %ax", "sarb $31, %cl", "shrb $8, %al", "rclb $0, %al",
+    "rcrb $18, %al", "rcrw $17, %ax", "rclw $16, %dx", "rcll $31, %eax", "rolw $16, %ax",
+    "rorb $0, %al", "shldl $0, %eax, %ebx", "shrdw $16, %cx, %dx", "rcll %cl, %eax",
+    "rolq %cl, %rax", "sarl %cl, %edx", "btsl $5, %eax", "incb %al", "imulq %rcx",
+    "bsfl %eax, %ecx", "tzcntl %eax, %ecx", "adoxq %rax, %rbx", "divl %ecx" ]
 
 /-- The corpus's accepted templates (`expect: accept`), as `(template, features)`. -/
 def corpusTemplates : IO (List (String × FeatureSet)) := do
@@ -439,6 +617,51 @@ def stepProblems (i : Instr) (s : MachineData) : Option (List String) :=
       (if st.pc != e.addrOf 1 && !eff.branch then ["the program counter left the fall-through"]
        else [])
 
+open Kraken.X64 in
+/-- `s`'s flags, with those outside `keep` from `other`. -/
+def mixFlags (s other : StatusFlags) (keep : List Flag) : StatusFlags :=
+  let pick (f : Flag) (a b : Bool) := if keep.contains f then a else b
+  ⟨pick .cf s.cf other.cf, pick .pf s.pf other.pf, pick .af s.af other.af,
+   pick .zf s.zf other.zf, pick .sf s.sf other.sf, pick .of s.of other.of⟩
+
+open Kraken.X64 in
+def flagOf (s : StatusFlags) : Flag → Bool
+  | .cf => s.cf | .pf => s.pf | .af => s.af | .zf => s.zf | .sf => s.sf | .of => s.of
+
+open Kraken.X64 in
+/-- What `flagUse i` gets wrong from `s`: one step of `i` from `s` and from `s` with the flags
+it does not read replaced by `other`, under the same resolution of Kraken's nondeterminism,
+must agree on everything but the flags, and on the flags `i` sets; and one step from `s` under
+two resolutions (so that a flag Kraken leaves undefined differs) must agree on the flags it
+sets; and the flags it preserves must be unchanged. `none`: a step faulted (skipped). -/
+def flagProblems (i : Instr) (s : MachineData) (other : StatusFlags) (seed : UInt64) :
+    Option (List String) :=
+  let p : _root_.Program := [.instr i, .instr (.regular .W64 .W64 (.nop 1) false)]
+  let e := p.fakeLayout
+  let fu := flagUse i
+  let run (d : MachineData) (h : UInt64) := (e.step { data := d, pc := e.startAddr } .done).run h
+  let h := hash s.regs
+  let s' := { s with status := mixFlags s.status other fu.reads }
+  match run s h, run s' h, run s (h ^^^ seed) with
+  | .ok a, .ok b, .ok c =>
+    let noFlags (st : MachineState) : MachineData :=
+      { st.data with status := ⟨false, false, false, false, false, false⟩ }
+    some <|
+      (if noFlags a != noFlags b || a.pc != b.pc then ["a flag it does not read changed the result"]
+       else []) ++
+      (fu.sets.filterMap fun f =>
+        if flagOf a.data.status f != flagOf b.data.status f then
+          some s!"{f.name} depends on a flag it does not read" else none) ++
+      (fu.sets.filterMap fun f =>
+        if flagOf a.data.status f != flagOf c.data.status f then
+          some s!"{f.name} is undefined" else none) ++
+      ((fu.preserves.filter (!fu.sets.contains ·)).filterMap fun f =>
+        if flagOf a.data.status f != flagOf s.status f || flagOf c.data.status f != flagOf s.status f
+        then some s!"{f.name} is not preserved" else none)
+  | .error _, .error _, _ => none
+  | .ok _, .error _, _ | .error _, .ok _, _ => some ["a flag it does not read changed whether it faults"]
+  | _, _, .error _ => none
+
 /-- The filled window `[base, base + 8192)`. -/
 def base : UInt64 := 0x100000
 
@@ -498,6 +721,9 @@ def semanticTests : T Unit := do
         match stepProblems i s with
         | none => pure ()
         | some ps => ran := ran + 1; bad := bad ++ ps
+        let ((other, h), seed') := (do return (← randFlags, ← rand)).run seed
+        seed := seed'
+        if let some ps := flagProblems i s other h then bad := bad ++ ps
       let shown := x86_64.printInstr i
       check s!"semantics: {shown}" bad.isEmpty s!"{bad.eraseDups}"
       let exempt :=

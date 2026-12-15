@@ -9,10 +9,10 @@ import Lean.Data.Json
 # `inline-asm-gen CORPUS OUT`
 
 Runs `InlineAsm.parseTemplate` on every template of the corpus
-`CORPUS` (a JSON array of `{name, template, clobbers?, features?, outputs?, …}`), and
-`checkClobbers` on the accepted ones (with the register `outputs`), and writes `OUT`: for each
-entry, `{name, ok, printed}` (the items as `Program.print` writes instructions: a tab, then
-`Arch.printInstr`) or `{name, ok: false, kind, message, line, column}`, and `clobbers` (`"ok"` or
+`CORPUS` (a JSON array of `{name, template, clobbers?, features?, outputs?, implicitCc?, …}`), and
+`checkClobbers` on the accepted ones (with the register `outputs`, and `implicitCc` when the
+entry has `"implicitCc": true`), and writes `OUT`: for each entry, `{name, ok, printed}` (the
+items as `Program.print` writes them: a tab, then `itemText?`) or `{name, ok: false, kind, message, line, column}`, and `clobbers` (`"ok"` or
 the check's message). `tests/inline-asm/run.py` assembles both texts with GNU `as` and compares.
 -/
 
@@ -40,10 +40,9 @@ def main (args : List String) : IO UInt32 := do
       | _ => none
     match parseTemplate template clobbers features with
     | .ok items =>
-      let printed := items.toList.filterMap fun
-        | .kraken (.instr i) => some ("\t" ++ x86_64.printInstr i)
-        | _ => none
-      let cl := match checkClobbers items outputs clobbers with
+      let printed := items.toList.filterMap fun it => (itemText? it).map ("\t" ++ ·)
+      let implicitCc := (e.getObjValAs? Bool "implicitCc").toOption.getD false
+      let cl := match checkClobbers items outputs clobbers implicitCc with
         | .ok () => "ok"
         | .error err => toString err
       res := res.push <| Json.mkObj [("name", name), ("ok", true), ("printed", toJson printed),

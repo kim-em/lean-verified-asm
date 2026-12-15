@@ -31,9 +31,11 @@ direct references to the addresses of extern functions that rely on canonical PL
 
 `inline-asm` (`runInline`) parses an inline-asm template after operand substitution
 (`X86Asm.InlineAsm.parseTemplate`, docs/ASM-x86_64.md, "Inline assembly") and checks its writes
-against the clobbers and the register outputs (`checkClobbers`, when `--clobbers` or `--output` is
-given, even as `--clobbers ''`), and prints one JSON object on standard output: `{"ok": true, "items":
-[...], "printed": [...]}` (the items as in the JSON program format, and their printing), or
+against the clobbers and the register outputs (`checkClobbers`, when `--clobbers`, `--output` or
+`--implicit-cc` is given, even as `--clobbers ''`; `--implicit-cc` counts the flags as clobbered,
+as GCC does on x86), and prints one JSON object on standard output: `{"ok": true, "items":
+[...], "printed": [...]}` (the items as in the JSON program format, and their printing,
+`InlineAsm.itemText?`), or
 `{"ok": false, "kind": ..., "message": ..., "line": ..., "column": ..., "statement": ...}` (a
 refusal, with exit code 4; `line` and `column` from 1, absent for a clobber name), or for the
 clobber check `{"ok": false, "kind": "clobbers", "message": ..., "issues": [{"index": ...,
@@ -104,7 +106,8 @@ def runInline (usage : String) (args : List String) : IO ExitCode := do
         [("statement", Lean.toJson e.statement)])).compress
       return .rejected
     | .ok items =>
-      match (if o.check then InlineAsm.checkClobbers items outputs o.clobbers else .ok ()) with
+      match (if o.check then InlineAsm.checkClobbers items outputs o.clobbers o.implicitCc
+          else .ok ()) with
       | .error err =>
         let issues := match err with
           | .issues es => es.toList.map fun (e : InlineAsm.ClobberError) =>
@@ -115,9 +118,7 @@ def runInline (usage : String) (args : List String) : IO ExitCode := do
           ("issues", Lean.Json.arr issues.toArray)]).compress
         return .rejected
       | .ok () =>
-        let printed := items.toList.filterMap fun
-          | .kraken (.instr i) => some (Lean.Json.str (x86_64.printInstr i))
-          | _ => none
+        let printed := items.toList.filterMap fun it => (InlineAsm.itemText? it).map .str
         IO.println (obj [("ok", Lean.toJson true), ("items", Lean.Json.arr (items.map JsonFmt.encItem)),
           ("printed", Lean.Json.arr printed.toArray)]).compress
         return .ok
