@@ -339,8 +339,11 @@ the Lean code.
   - a machine-code encoder and decoder (as on x86-64); this repository
     has its own (milestone 15);
   - a printer that renders every form of its AST as text `as` reads as
-    the same instruction (gaps P1–P6 in `docs/KRAKEN.md`, whose forms
-    this repository's checker refuses);
+    the same instruction (printer gaps P1–P3, P5 and P6 in
+    `docs/KRAKEN.md`, whose forms this repository refuses);
+  - a literal-load address with an offset: `LitAddrExpr` has a label
+    only, so it cannot express a resolved literal load (gap P4 in
+    `docs/KRAKEN.md`; literal loads are outside milestone 15);
   - the SIMD and floating-point register file (`v0`–`v31`, viewed as
     `b`/`h`/`s`/`d`/`q`), and FPCR/FPSR state;
   - all scalar floating-point instructions (see *AArch64: instructions*);
@@ -439,7 +442,8 @@ Intel manual allows)
 **AArch64: instructions** (real; each with the forms the Arm ARM allows).
 The Arm ARM's aliases (`mov`, `cmp`, `neg`, `lsl`, `sxtw`, `cset`, …)
 are not forms of their own: they are written as their base
-instructions, as in Kraken's AST, and `objdump` shows the alias
+instructions, as in Kraken's AST, and `objdump` can show a preferred
+alias for the word, not necessarily the one a caller had in mind
 (`docs/ASM-aarch64.md`, "Aliases").
 - Moves: `mov` (through its base instructions: `orr`, `add`, `movz`,
   `movn`), `movz`/`movk`/`movn`, `adr`, `adrp`.
@@ -1146,7 +1150,12 @@ kinds, their arithmetic and its lowerings.
   [--peephole] [--emit=asm|obj] [--decls-at-use]`. The JSON program
   records its target too; a mismatch is an error. `--cet` is x86-64
   only; `--bti` and `--pac-ret` are AArch64 only, and not yet
-  implemented (milestone 21).
+  implemented (milestone 21). `--decls-at-use` is a printing option,
+  refused with `--emit=obj` on either target. On AArch64,
+  `--emit=obj`, `--peephole`, `--stack-protector`,
+  `--assume-copy-relocs` and `--assume-canonical-plt` are refused as
+  not yet supported (exit 2); the two `--assume-*` options come with
+  milestone 16.
 - **Direct ELF output** (`--emit=obj`). It writes an ELF relocatable object
   directly:
   - the sections and the symbol table;
@@ -1541,9 +1550,7 @@ requests.
 |---|---|
 | `lean-hardware-float`, all | nothing |
 | `lean-c-frontend` 1 | nothing |
-| `lean-c-frontend` 2 (integration gate) | `lean-verified-c-compiler` 1 |
-| `lean-c-frontend` 4 | `lean-hardware-float` 6 and 7 (literals, C view). A temporary stand-in is allowed until then |
-| `lean-c-frontend` 9, 10 (tests through the core) | `lean-x86-64-asm` 10, 11, and the matching `lean-verified-c-compiler` slices |
+| `lean-c-frontend` 4 | nothing: a stand-in for `lean-hardware-float` 6 and 7 (literals, C view) is used until they exist, and replaced when they land |
 | `lean-x86-64-asm` 1 | the Kraken branch |
 | `lean-x86-64-asm` 2 (integration gate) | `lean-verified-c-compiler` 1 |
 | `lean-x86-64-asm` 3 (SSE instructions) | `lean-hardware-float` 3, and 7 for the C view |
@@ -1554,9 +1561,13 @@ requests.
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-x86-64-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-x86-64-asm` 10 and 11 |
 
-`lean-verified-c-compiler` milestone 1, which unblocks two integration
-gates, is done, as are its milestones 2 and 3. `lean-x86-float` milestones 3, 6 and 7 unblock the most
-work in other repositories, so they take priority within its plan.
+`lean-verified-c-compiler` milestone 1, which unblocks this repository's
+integration gate, is done, as are its milestones 2 and 3. End-to-end
+tests of `lean-c-frontend`'s features belong to
+`lean-verified-c-compiler`'s milestones: no `lean-c-frontend` milestone
+waits for another repository. `lean-x86-float` milestones 3, 6 and 7,
+which unblock the most work in other repositories, took priority within
+its plan; they are done.
 
 ## Milestones
 
@@ -1626,10 +1637,13 @@ work in other repositories, so they take priority within its plan.
       the relocation kinds the smoke test needs (local branches, `bl`
       to a symbol, `adrp`/`:lo12:` data references); target dispatch in
       `check`, `print` and the CLI; and an end-to-end test from JSON to
-      a linked, running AArch64 program. The codecs cover the whole of
-      Kraken's AArch64 AST, so the other relocation kinds are already
-      valid JSON; the checker refuses them until milestones 16 and 20,
-      which introduce them.
+      a linked, running AArch64 program. The codecs of the other
+      relocation kinds come with milestones 16 and 20, which introduce
+      them.
+      (The instruction codec already covers the whole of Kraken's
+      pinned AArch64 AST, so the GOT and TLS modifier forms and
+      `.tlsdesccall` are valid JSON, which the checker refuses until
+      those milestones.)
 16. **AArch64 program structure.** The AArch64 relocation kinds other
     than TLS, their link-model meaning, the three code models with their
     lowering and range theorems for those kinds, ELF hygiene without
