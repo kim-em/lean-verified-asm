@@ -1,6 +1,6 @@
 {
   "format": "lean-verified-asm",
-  "version": 2,
+  "version": 1,
   "target": "x86_64",
   "symbols": [
     {"name": "counter", "type": "object", "definition": {"atLabel": {"size": {"bytes": 4}, "log2Align": 2}}},

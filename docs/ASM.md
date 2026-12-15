@@ -752,7 +752,6 @@ types of this document and Kraken's AST one to one: every constructor has a JSON
 | `X86Asm.Json.RoundTripX86`, `X86Asm.Json.RoundTrip` | the x86-64 round-trip theorems |
 | `AArch64Asm.Json.AArch64`, `Json.RoundTripAArch64`, `Json.Program` | AArch64's codec and its round trip ([`ASM-aarch64.md`](ASM-aarch64.md), "JSON on AArch64") |
 | `schema/program.schema.json` | the JSON Schema (draft 2020-12), with a branch per target: the x86-64 instance (`"target": "x86_64"`) and the AArch64 one (`"aarch64"`) |
-| `scripts/json-v1-to-v2.py` | converts files of format version 1 to version 2, in place |
 | `tests/json/` | fixtures (`valid/`, `invalid/`), their expectations (`cases.json`) and the test script `run.py` |
 
 This section describes the format every target shares, with the x86-64 instance as the
@@ -770,30 +769,17 @@ a program for another target (`target: expected "x86_64", got "aarch64"`).
 The top-level object is
 
 ```json
-{ "format": "lean-verified-asm", "version": 2, "target": "x86_64",
+{ "format": "lean-verified-asm", "version": 1, "target": "x86_64",
   "files": [ … ], "symbols": [ … ], "sections": [ … ] }
 ```
 
 `format`, `version` and `target` are required; `files`, `symbols` and `sections` default to
 empty. The decoder checks `format` and then `version` before anything else, and refuses every
-version other than 2 (`unsupported format version 3: this decoder reads version 2 only`), so a
-file of a later version is never half-read; the schema has `"version": {"const": 2}`. Any change
-that a version-2 decoder would misread gets a new version number. `target` must be `"x86_64"`
+version other than 1 (`unsupported format version 3: this decoder reads version 1 only`), so a
+file of another version is never half-read; the schema has `"version": {"const": 1}`. Any change
+that a version-1 decoder would misread gets a new version number. `target` must be `"x86_64"`
 (over another architecture, its codec's `Codec.target A`); the CLI also requires it to be its
 `--target=` (see "The CLI").
-
-**Version 1** was `{"format": "lean-x86-64-asm", "version": 1, "arch": "x86_64", …}`: the same
-format but for those three fields (version 2 renamed the format, and the field `arch` to
-`target`). It is no longer read: a file whose `format` is `"lean-x86-64-asm"` is refused,
-whatever its version, with a message saying so (exit 3 in the CLI).
-`scripts/json-v1-to-v2.py FILE...` converts files in place. It converts a file only if the
-version-1 decoder would read its header: valid JSON without duplicate keys, an object at the
-root, a decoded `format` of `"lean-x86-64-asm"` and a `version` whose exact value is 1 (`1.0`
-and `10e-1` included); others are left alone. It rewrites the three fields in the text (so the
-layout and the order of the keys stay) and uses that text only if it decodes to exactly the
-expected version-2 object, re-serialising the object otherwise (with a note); the new file
-replaces the old atomically. The fixtures under `tests/json/` were converted with it (six that
-the version-1 decoder could not read either, by hand).
 
 ### Values
 
@@ -948,7 +934,7 @@ labels must be landing pads (see [`ASM-x86_64.md`](ASM-x86_64.md), "CET landing 
 | 0 | success: the output is written |
 | 1 | bad command line (including no `--target=`, an unknown target, or `--cet` without `--target=x86_64`), or the input cannot be read |
 | 2 | not yet supported: an option or form the target's backend does not support yet (for `--target=aarch64`: `--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`, `--assume-canonical-plt`), or `inline-asm` for a target without it |
-| 3 | not UTF-8, not valid JSON, or not a valid program (including format version 1, an unknown format version, and a missing or unknown `"target"` or one other than `--target`'s) |
+| 3 | not UTF-8, not valid JSON, or not a valid program (including an unsupported format version, and a missing or unknown `"target"` or one other than `--target`'s) |
 | 4 | the checker rejects the program (every error is printed, with its position) |
 | 5 | the output cannot be written (a failed write or flush, e.g. to `/dev/full`) |
 

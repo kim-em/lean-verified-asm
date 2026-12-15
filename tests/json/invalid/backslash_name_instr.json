@@ -1,5 +1,5 @@
 {
-  "format": "lean-verified-asm", "version": 2, "target": "x86_64",
+  "format": "lean-verified-asm", "version": 1, "target": "x86_64",
   "symbols": [{"name": "f", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lend"}}}},
               {"name": "ext\\", "type": "object"}],
   "sections": [{"name": ".text", "items": [

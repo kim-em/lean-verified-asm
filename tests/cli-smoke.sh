@@ -50,7 +50,7 @@ expect 0 "$good" -o "$tmp/out.s" --target=x86_64 --target=x86_64
 expect 3 tests/json/invalid/target_aarch64.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/target_unknown.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/missing_target.json -o "$tmp/out.s" $x
-expect 3 tests/json/invalid/version1.json -o "$tmp/out.s" $x
+expect 3 tests/json/invalid/version2.json -o "$tmp/out.s" $x
 # AArch64 (`--target=aarch64`): source output, with the code models, `--decls-at-use` and the
 # `pauth` feature (which `.arch_extension pauth` starts); `--emit=obj`, `--peephole`,
 # `--stack-protector`, `--assume-copy-relocs` and `--assume-canonical-plt` are not yet supported (exit 2, nothing written,
@@ -155,7 +155,7 @@ items = ([{"label": "f"}, {"cfi": {"op": "startproc"}}] +
          [{"instr": {"op": "pop", "size": 64, "dst": "rbx"}},
           {"cfi": {"op": "adjustCfaOffset", "offset": -8}},
           {"instr": {"op": "ret", "size": 64}}, {"cfi": {"op": "endproc"}}])
-json.dump({"format": "lean-verified-asm", "version": 2, "target": "x86_64",
+json.dump({"format": "lean-verified-asm", "version": 1, "target": "x86_64",
   "symbols": [{"name": "f", "type": "function", "definition": {"atLabel": {"size": {"bytes": 1}}}},
               {"name": "x", "type": "tls_object"}, {"name": "__tls_get_addr", "type": "function"}],
   "sections": [{"name": ".text", "items": items}]}, open(sys.argv[1], "w"))

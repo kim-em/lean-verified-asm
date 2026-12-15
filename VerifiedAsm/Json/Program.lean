@@ -26,11 +26,9 @@ JSON Schema `schema/program.schema.json` describes the x86-64 and AArch64 instan
 it cannot validate the output of another architecture's codec.
 
 * **Versioning.** The top-level object carries `"format": "lean-verified-asm"`,
-  `"version": 2` (`formatVersion`) and `"target"`, the architecture's name (`Codec.target`).
-  A decoder refuses any other version with a clear error before looking at anything else, so a
-  newer file is never half-read; version 1 (`"format": "lean-x86-64-asm"`, with `"arch"` in
-  place of `"target"`) gets its own message (`checkVersion`), naming the script that converts
-  it, `scripts/json-v1-to-v2.py`.
+  `"version": 1` (`formatVersion`) and `"target"`, the architecture's name (`Codec.target`).
+  A decoder refuses any other version with a clear error before looking at anything else
+  (`checkVersion`), so a file of another version is never half-read.
 * **Target.** `Program.decodeJson A` reads only programs whose `"target"` is `A`'s
   (`Codec.target A`), so the decoder's architecture argument is the target it expects.
   `header` reads the format, the version and the target alone, for a caller (the command-line
@@ -100,11 +98,7 @@ class LawfulCodec (A : Arch) [Codec A] : Prop where
 def formatName : String := "lean-verified-asm"
 
 /-- The format version this library writes and reads. -/
-def formatVersion : Nat := 2
-
-/-- The value of the `"format"` field in format version 1, which this library no longer reads
-(`checkVersion`). -/
-def formatNameV1 : String := "lean-x86-64-asm"
+def formatVersion : Nat := 1
 
 /-! ## Tables -/
 
@@ -328,17 +322,9 @@ def decSymbol (j : Json) : Except String Symbol := do
            type := ← fieldD j "type" .notype (getEnum symTypeTable "symbol type"),
            definition := ← fieldOpt j "definition" decDefinition }
 
-/-- The message for a file in format version 1 (`"format": "lean-x86-64-asm"`). -/
-def v1Message : String :=
-  s!"format version 1 (\"format\": \"{formatNameV1}\") is no longer read: this decoder reads \
-    version {formatVersion} (\"format\": \"{formatName}\", \"version\": {formatVersion}, with \
-    \"target\" in place of \"arch\"); scripts/json-v1-to-v2.py converts a file"
-
-/-- Check the format tag and version before anything else. A file of format version 1 is
-refused with `v1Message`, whatever its `"version"` says. -/
+/-- Check the format tag and version before anything else. -/
 def checkVersion (j : Json) : Except String Unit := do
   let f ← fieldAs j "format" getStr
-  if f == formatNameV1 then throw v1Message
   unless f == formatName do
     throw s!"format: expected \"{formatName}\", got {quoteUser f}"
   let v ← fieldAs j "version" getInt

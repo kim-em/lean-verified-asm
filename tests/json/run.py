@@ -30,8 +30,7 @@
    bytes. A case whose `run` lists
    `requires` (CPU features, e.g. `["fma"]`) skips only the execution, with a "skipped
    execution" line, when the host lacks them (`host_supports`); everything else still runs.
-   Also runs the version-1 converter's self-test (`scripts/json-v1-to-v2.py --self-test`), and
-   checks that the schema's AArch64 branch is what `scripts/gen-a64-schema.py` generates
+   Also checks that the schema's AArch64 branch is what `scripts/gen-a64-schema.py` generates
    (`--check`). A case for `--target=aarch64` that succeeds (`a64_output`) is checked here
    only for determinism, for `a64source` (the text the source starts with) and
    `a64contains` (texts it contains, e.g. a declaration after its first use), and for
@@ -57,7 +56,7 @@
 
 Two reduced modes, for a machine that is not x86-64 (the AArch64 CI job; PLAN.md, milestone 13):
 - `--no-native`: the schema and the decoder only. Steps 1, 3 (schema), 4, 5 and 6 (with the
-  schema generator's `--check` and the converter's self-test), and in 2 and 3 the
+  schema generator's `--check`), and in 2 and 3 the
   CLI's exit codes, stderr, refusal to write on failure, and the determinism of its source and of
   its direct object (and `--decls-at-use`'s exit code); nothing that runs `as`, `objdump`,
   `readelf`, `objcopy` or `gcc`, or executes a program.
@@ -568,7 +567,7 @@ def deep_nesting(v):
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
 
     def prog(target, instr):
-        return {"format": "lean-verified-asm", "version": 2, "target": target,
+        return {"format": "lean-verified-asm", "version": 1, "target": target,
                 "sections": [{"name": ".text", "items": [{"instr": instr}]}]}
 
     def chain(n, f):
@@ -626,10 +625,6 @@ def main():
     c = run([sys.executable, os.path.join(ROOT, "scripts", "gen-a64-schema.py"), "--check"])
     if c.returncode != 0:
         fail(f"gen-a64-schema --check: {c.stdout.strip()} {c.stderr.strip()}")
-    # The version-1 converter (scripts/json-v1-to-v2.py) on its own generated cases.
-    c = run([sys.executable, os.path.join(ROOT, "scripts", "json-v1-to-v2.py"), "--self-test"])
-    if c.returncode != 0:
-        fail(f"json-v1-to-v2 self-test: {c.stdout.strip()} {c.stderr.strip()}")
     v = validator()
     with open(os.path.join(HERE, "cases.json")) as f:
         cases = json.load(f)
