@@ -1,0 +1,35 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "relax", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lrelax_end"}}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"comment": "long relax(long a, long b, long c): r = (a & 1) + 2 (b == 0) + 4 (c != 0), or 8 if r = 0"},
+      {"label": "relax"},
+      {"instr": {"op": "MOVZ", "size": 64, "dst": "x9", "imm": 0}},
+      {"instr": {"op": "TBZ", "size": 32, "reg": "w0", "bit": 0, "target": {"label": ".Ltbz"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x9", "src1": "x9", "src2": {"imm": 1}}},
+      {"instr": {"op": "B", "target": {"label": ".Ltbz"}}},
+      {"zero": 40960},
+      {"label": ".Ltbz"},
+      {"instr": {"op": "SUBS_e", "size": 64, "dst": "xzr", "src1": "x1", "src2": {"imm": 0}}},
+      {"instr": {"op": "B_cond", "cond": "ne", "target": {"label": ".Lbne"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x9", "src1": "x9", "src2": {"imm": 2}}},
+      {"instr": {"op": "B", "target": {"label": ".Lbne"}}},
+      {"zero": 1153436},
+      {"label": ".Lbne"},
+      {"instr": {"op": "CBZ", "size": 64, "reg": "x2", "target": {"label": ".Lcbz"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x9", "src1": "x9", "src2": {"imm": 4}}},
+      {"instr": {"op": "B", "target": {"label": ".Lcbz"}}},
+      {"zero": 1153436},
+      {"label": ".Lcbz"},
+      {"instr": {"op": "CBNZ", "size": 64, "reg": "x9", "target": {"label": ".Lret"}}},
+      {"instr": {"op": "MOVZ", "size": 64, "dst": "x9", "imm": 8}},
+      {"label": ".Lret"},
+      {"instr": {"op": "ORR_s", "size": 64, "dst": "x0", "src1": "xzr", "src2": "x9"}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lrelax_end"}
+    ]}
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "sum", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lsum_end"}}}},
+    {"name": "counter", "binding": "global", "type": "object", "definition": {"atLabel": {"size": {"bytes": 8}, "log2Align": 3}}},
+    {"name": "scale"}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"comment": "long sum(const long *a, long n), n >= 1: scale(a[0] + ... + a[n - 1]); ++counter"},
+      {"label": "sum"},
+      {"instr": {"op": "STP", "size": 64, "src1": "x29", "src2": "x30", "dst": {"base": "sp", "imm": -32, "index": "pre"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}},
+      {"instr": {"op": "STP", "size": 64, "src1": "x19", "src2": "x20", "dst": {"base": "sp", "imm": 16}}},
+      {"instr": {"op": "MOVZ", "size": 64, "dst": "x19", "imm": 0}},
+      {"label": ".Lloop"},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x9", "src": {"base": "x0", "imm": 8, "index": "post"}}},
+      {"instr": {"op": "ADD_s", "size": 64, "dst": "x19", "src1": "x19", "src2": "x9"}},
+      {"instr": {"op": "SUBS_e", "size": 64, "dst": "x1", "src1": "x1", "src2": {"imm": 1}}},
+      {"instr": {"op": "B_cond", "cond": "ne", "target": {"label": ".Lloop"}}},
+      {"instr": {"op": "ORR_s", "size": 64, "dst": "x0", "src1": "xzr", "src2": "x19"}},
+      {"instr": {"op": "BL", "target": {"label": "scale"}}},
+      {"instr": {"op": "ORR_s", "size": 64, "dst": "x19", "src1": "xzr", "src2": "x0"}},
+      {"instr": {"op": "ADRP", "dst": "x20", "target": ["pg_hi21", {"label": "counter"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x9", "src": {"base": "x20", "imm": ["lo12", {"label": "counter"}]}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x9", "src1": "x9", "src2": {"imm": 1}}},
+      {"instr": {"op": "STR", "size": 64, "src": "x9", "dst": {"base": "x20", "imm": ["lo12", {"label": "counter"}]}}},
+      {"instr": {"op": "ORR_s", "size": 64, "dst": "x0", "src1": "xzr", "src2": "x19"}},
+      {"instr": {"op": "LDP", "size": 64, "dst1": "x19", "dst2": "x20", "src": {"base": "sp", "imm": 16}}},
+      {"instr": {"op": "LDP", "size": 64, "dst1": "x29", "dst2": "x30", "src": {"base": "sp", "imm": 32, "index": "post"}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lsum_end"}
+    ]},
+    {"name": ".data", "items": [
+      {"align": 3},
+      {"label": "counter"},
+      {"word": {"size": 8, "value": 0}}
+    ]}
+  ]
+}

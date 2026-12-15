@@ -47,7 +47,8 @@
    that decodes exits with its case's `exit` (default 0; 4 when `check` rejects it, with
    `stderr` and `line` as in `cases.json`), one that does not exits 3 with the decoder's `error`
    (or the case's `stderr`) on stderr. (The Lean decoder's verdict on each, and its error
-   message, are checked by `lake test`: `tests/A64JsonTests.lean`.)
+   message, are checked by `lake test`: `tests/A64JsonTests.lean`.) The end-to-end programs of
+   `tests/aarch64/e2e/` must be valid against the schema too (`tests/aarch64/e2e.sh` runs them).
 5. Deep nesting: constants nested 2000 levels deep validate in under 5 s, for both targets
    (`deep_nesting`).
 6. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
@@ -554,6 +555,12 @@ def aarch64_fixtures(v, tmp):
                 fail(f"{name}: output written despite exit {want}")
             continue
         a64_output(name, path, out, flags)
+    # The end-to-end programs (tests/aarch64/e2e.sh, which assembles, links and runs them) are
+    # valid against the schema too.
+    e2e = os.path.join(HERE, "..", "aarch64", "e2e")
+    for fn in sorted(os.listdir(e2e)):
+        if fn.endswith(".json") and schema_ok(v, os.path.join(e2e, fn)) is not True:
+            fail(f"aarch64/e2e/{fn}: not valid against the schema")
     return len(cases)
 
 

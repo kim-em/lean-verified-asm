@@ -72,7 +72,8 @@ declarations at its first use under `--decls-at-use`.
 cases of `tests/json/cases.json` (each option above, the features, the code models) and on
 every fixture of `tests/json/aarch64/` (decoded, rejected or written, as
 `tests/json/aarch64/cases.json` says), checking that a second run writes the same source; and
-`tests/aarch64/cli.sh` (below) assembles every source the CLI writes and runs `hello.json`.
+`tests/aarch64/cli.sh` (below) assembles every source the CLI writes and runs `hello.json`;
+`tests/aarch64/e2e.sh` (below) links larger programs with C and runs them.
 
 ## The `Arch` instance
 
@@ -478,6 +479,32 @@ AArch64 harnesses exist (milestones 15–22), the arm job runs:
   types, and its `a64run` links the object with `gcc` and the given `-pie` or `-no-pie` and runs
   it (under `${LXA_EXEC:-}`) for its expected output: `valid/hello.json` prints `hello` as
   non-PIC and as PIE.
+* `tests/aarch64/e2e.sh`: end to end (step "AArch64: end to end", step 15.9). The programs of
+  `tests/aarch64/e2e/` are written by the CLI, non-PIC and with `--pie`, assembled with `as
+  --fatal-warnings` (and with `LXA_A64_EXTRA_AS` and each directory of `LXA_A64_EXTRA_BIN`),
+  linked with the C driver `e2e.c` by `gcc` with `-fno-PIE -no-pie` and `-fPIE -pie` (always
+  explicit: Ubuntu's GCC builds PIE by default, the cross GCC does not; the executable's ELF
+  type is checked) and run under `${LXA_EXEC:-}`, every assembler's objects in both modes; the
+  driver checks every result against C's and the run must exit 0. Each object must have exactly
+  its expected relocation types:
+  * `sum.json`: a framed function (`stp x29, x30, [sp, #-32]!`, `mov x29, sp`, the callee-saved
+    pair `x19`, `x20`), a loop of post-index `ldr` and `subs`/`b.ne`, a `bl` to the driver's C
+    function `scale`, and a global counter through `adrp` and `ldr`/`str :lo12:`
+    (`ADR_PREL_PG_HI21`, `LDST64_ABS_LO12_NC`, `CALL26`);
+  * `bits.json`: logical immediates (64-bit, 32-bit, `0xfffffffe`), `ubfm`/`sbfm`/`bfm` (`ubfx`,
+    `sbfx`, `bfi`, `lsl`, `asr`), `csel`/`csinc`, `madd`/`smulh`/`udiv`, `clz`/`rev`, on fixed and
+    pseudo-random operands (no relocations);
+  * `relax.json`: a `tbz` across 40 KiB and a `b.ne` and a `cbz` across 1.1 MiB of `.zero`, in
+    the function, each either taken or falling through to a `b` over the zeros, so that both
+    outcomes of every relaxed branch run. The printed source must have exactly those three
+    branches relaxed (`tbnz w0, #0, #8; b .Ltbz`, …), and a near `cbnz` not, and in the
+    assembled object (`objdump -d`) each relaxed branch's target must be out of the original
+    branch's reach, so the relaxation was needed.
+
+  Each run is bounded by `timeout` (`LXA_E2E_TIMEOUT` seconds, default 120). The operands are
+  chosen so that likely mistakes change a result: sums that need the high word, a `madd` addend
+  and a `csel` choice distinct from the other operands, and far-branch inputs whose low 32 bits
+  are zero.
 
 **The encoding oracle** (`tests/A64EncodingOracle.lean`, `lake exe a64-encoding-oracle`, driven
 by `tests/aarch64/encoding-oracle.sh [quick|large] [SEED]`) compares the encoder with GNU
@@ -756,10 +783,7 @@ AArch64 feasibility proofs (milestone 14)"). The floating-point form of the pool
 Everything else is still x86-64-only. STATUS.md, "Gaps: what is x86-64-only", lists each item
 with the AArch64 milestone that covers it. In outline:
 
-* the end-to-end tests of milestone 15 (step 15.9; the `Arch` instance, the instruction
-  and operand JSON codec, the encoder, the per-instruction checker, the decoder, the program
-  checker with branch relaxation and the CLI backend are done, above; the inverse theorem is
-  milestone 19's);
+* the encoder's inverse theorem (milestone 19);
 * relocation kinds, code models with their lowering and range theorems, the link model's
   AArch64 instance, ELF hygiene and the data and link oracles (milestone 16; TLS in 20);
 * AAPCS64 frames, CFI, the classifier and varargs (milestone 17, integer part; floating point
