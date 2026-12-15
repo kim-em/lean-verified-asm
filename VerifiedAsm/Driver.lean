@@ -10,8 +10,8 @@ public import VerifiedAsm.Json.Program
 /-!
 # The command-line driver
 
-`run backends reserved args` is `lean-verified-asm` (`Main.lean` passes the x86-64 backend,
-`X86Asm.backend`, and reserves `aarch64`):
+`run backends reserved args` is `lean-verified-asm` (`Main.lean` passes the x86-64 and AArch64
+backends, `X86Asm.backend` and `AArch64Asm.backend`, and reserves no target):
 
 ```
 lean-verified-asm input.json -o out.s --target=TARGET [--pic|--pie] [--features=...]
@@ -24,7 +24,8 @@ It parses the command line (`VerifiedAsm.Cli.parse`), reads the input, parses it
 reads its format, version and target (`JsonFmt.header`), checks that the program's target is
 `--target`'s, and hands the JSON value to the target's `Backend`, which decodes, checks and
 writes the program (for x86-64, `X86Asm.backend`: `X86Asm.check`, `X86Asm.peephole` under
-`--peephole`, `X86Asm.print` or `X86Asm.encodeObject`). The driver writes what the backend
+`--peephole`, `X86Asm.print` or `X86Asm.encodeObject`; for AArch64, `AArch64Asm.backend`:
+`AArch64Asm.check` and `AArch64Asm.print`). The driver writes what the backend
 returns. `inline-asm`, as the first word unless `-o` follows (then it is a JSON input file of
 that name), runs the target's subcommand (`Backend.inline?`) on the other arguments, after taking
 `--target=` out of them.
@@ -34,9 +35,9 @@ Exit codes (`ExitCode`):
 * 0: success; the output file is written;
 * 1: bad command line (including a missing `--target=`, an unknown target, and a target's own
   option, such as `--cet`, with another target), or the input cannot be read;
-* 2: not yet supported: a reserved target (`--target=aarch64`, or a program whose
-  `"target"` is `"aarch64"`), or an option or form the target's backend does not support yet
-  (`Refusal.unsupported`);
+* 2: not yet supported: a reserved target (given in `--target=`, or as a program's
+  `"target"`), an option or form the target's backend does not support yet
+  (`Refusal.unsupported`), or `inline-asm` for a target without the subcommand;
 * 3: the input is not UTF-8, not valid JSON, or not a valid program: the wrong format, format
   version 1 (with its own message), an unknown version, a missing or unknown `"target"`, a
   `"target"` other than `--target`'s, or anything the target's decoder refuses;
@@ -45,8 +46,9 @@ Exit codes (`ExitCode`):
 * 5: the output cannot be written (including a failed flush, e.g. to `/dev/full`).
 
 The checks of a program's target come in this order: a reserved target (exit 2), a target the
-tool does not have (exit 3), and a target other than `--target`'s (exit 3). With one backend the
-last cannot happen from the command line (the tests run the driver with a second, toy backend).
+tool does not have (exit 3), and a target other than `--target`'s (exit 3): an x86-64 program
+with `--target=aarch64`, for instance. (The tests also run the driver with a toy backend, and
+with `aarch64` reserved.)
 
 The output file is opened only once the backend has returned the output: on exit codes 1–4 it
 is not touched. It is then written like any ordinary writer does (following symbolic links,
@@ -109,6 +111,10 @@ structure Backend extends Cli.TargetSpec where
   (`--clobbers`, `--output`), so that `--target=` is taken out only at option boundaries
   (`Cli.takeTarget`). -/
   inlineOperandOptions : List String := []
+  /-- The common options and subcommands the backend does not support yet (`--emit=obj`,
+  `inline-asm`), for the usage text. The backend refuses such an option itself
+  (`Refusal.unsupported`); `runInline` refuses `inline-asm` when `inline?` is `none`. -/
+  notYetSupported : List String := []
 
 /-- The usage text: the common synopsis, then each target's options and features. -/
 def usage (backends : List Backend) (reserved : List String) : String :=
@@ -120,7 +126,9 @@ def usage (backends : List Backend) (reserved : List String) : String :=
   "targets:" ++ String.join (backends.map fun b =>
     let opts := if b.options.isEmpty then "" else s!"; options: {" ".intercalate b.options}"
     let ia := if b.inline?.isSome then "; inline-asm" else ""
-    s!"\n  --target={b.name}{opts}{ia}\n    features: {b.featureHelp}") ++
+    let ny := if b.notYetSupported.isEmpty then ""
+      else s!"\n    not yet supported: {", ".intercalate b.notYetSupported}"
+    s!"\n  --target={b.name}{opts}{ia}\n    features: {b.featureHelp}{ny}") ++
   String.join (reserved.map fun r => s!"\n  --target={r}: not yet supported")
 
 /-- Write `text` to `path` and flush it (see the module documentation); any failure is an
@@ -151,7 +159,9 @@ def runInline (backends : List Backend) (reserved : List String) (args : List St
     | some b =>
       match b.inline? with
       | some f => f (usage backends reserved) rest
-      | none => fail s!"--target={t} has no inline-asm subcommand"
+      | none =>
+        IO.eprintln s!"{progName}: not yet supported: inline-asm for --target={t}"
+        return .unsupported
     | none =>
       if reserved.contains t then
         IO.eprintln s!"{progName}: not yet supported: --target={t}"

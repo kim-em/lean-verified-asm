@@ -9,7 +9,7 @@ format, the CLI and its exit codes. Each target's own part is a separate documen
 | Target | Document | Lean library |
 |---|---|---|
 | x86-64 (`--target=x86_64`) | [`ASM-x86_64.md`](ASM-x86_64.md): instruction and data forms, code-model emitters and rules, the link model's x86-64 instance, frames, hardening, the building blocks, inline assembly, the instruction codec, the phase-safe API, direct ELF output and the peephole pass; with [`CALLS.md`](CALLS.md), [`FRAMES.md`](FRAMES.md) and [`ENCODING.md`](ENCODING.md) | `X86Asm` |
-| AArch64 (`--target=aarch64`, not yet supported) | [`ASM-aarch64.md`](ASM-aarch64.md): what exists today (the `Arch` instance, the feasibility theorems) and the gaps | `AArch64Asm` |
+| AArch64 (`--target=aarch64`, in progress: assembly source only) | [`ASM-aarch64.md`](ASM-aarch64.md): what exists today (the `Arch` instance, the encoder and decoder, the checker with branch relaxation, the JSON codec, the CLI backend, the feasibility theorems) and the gaps | `AArch64Asm` |
 
 The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 
@@ -37,7 +37,7 @@ The architecture-neutral modules are in the `VerifiedAsm` namespace (names in
 Instructions, registers, operands and constant expressions are Kraken's (on x86-64 `Instr`,
 `Operand`, `AddrExpr`, `ConstExpr`, …, in the root namespace; on AArch64 in
 `Kraken.AArch64`); this library does not define its own instruction language. Examples below
-are x86-64's, the one target the CLI has so far.
+are x86-64's.
 
 ## Overview
 
@@ -908,19 +908,21 @@ lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...] [--outpu
             [--features=...] TEMPLATE
 ```
 
-`--target=` is required, in both forms (exit 1 without it). `x86_64` is the one target the CLI
-has; `aarch64` is reserved and refused as not yet supported (exit 2), and any other name is a
-usage error (exit 1). `--cet` is x86-64's own option: with another target it is refused
-(exit 1, `--cet applies only to --target=x86_64, not --target=aarch64`), as are features the
-target does not know; the other options are common to every target. The program's own
-`"target"` (see "JSON") must be `--target`'s: `"aarch64"` is not yet supported (exit 2), and an
-unknown target, a missing one or another backend's is an invalid program (exit 3; with one
-backend, the last cannot happen). The tool is the core driver (`VerifiedAsm.Driver`, which owns
-the options, the input, the format, version and target checks, the output and the exit codes)
-over a table of backends (`VerifiedAsm.Driver.Backend`; `X86Asm.backend` for x86-64), which
-decode, check and write a program for their target. A backend refuses an option or form it does
-not support yet with `Driver.Refusal.unsupported what` (exit 2, `not yet supported: what`;
-the toy backend of `tests/JsonTests.lean` refuses `--emit=obj` so).
+`--target=` is required, in both forms (exit 1 without it). The CLI has two targets, `x86_64`
+and `aarch64`; any other name is a usage error (exit 1). `--cet` is x86-64's own option: with
+another target it is refused (exit 1, `--cet applies only to --target=x86_64, not
+--target=aarch64`), as are features the target does not know; the other options are common to
+every target. The program's own `"target"` (see "JSON") must be `--target`'s: an unknown
+target, a missing one or another backend's (an x86-64 program with `--target=aarch64`) is an
+invalid program (exit 3). The tool is the core driver (`VerifiedAsm.Driver`, which owns the
+options, the input, the format, version and target checks, the output and the exit codes) over
+a table of backends (`VerifiedAsm.Driver.Backend`; `X86Asm.backend` for x86-64,
+`AArch64Asm.backend` for AArch64), which decode, check and write a program for their target. A
+backend refuses an option or form it does not support yet with `Driver.Refusal.unsupported
+what` (exit 2, `not yet supported: what`): for `--target=aarch64`, `--emit=obj`, `--peephole`,
+`--stack-protector` and `--assume-copy-relocs` ([`ASM-aarch64.md`](ASM-aarch64.md), "The
+AArch64 backend of the CLI"). `inline-asm` with a target that has no such subcommand (`aarch64`) exits 2 too. The
+driver can also reserve a target name (refused with exit 2); none is reserved now.
 
 The first form reads a JSON program, checks it for the target the options describe (`check`),
 and writes the GNU `as` source (`print`), or with `--emit=obj` an ELF relocatable object
@@ -941,7 +943,7 @@ labels must be landing pads (see [`ASM-x86_64.md`](ASM-x86_64.md), "CET landing 
 |---|---|
 | 0 | success: the output is written |
 | 1 | bad command line (including no `--target=`, an unknown target, or `--cet` without `--target=x86_64`), or the input cannot be read |
-| 2 | not yet supported: `--target=aarch64`, a program whose `"target"` is `"aarch64"`, or an option or form the target's backend does not support yet |
+| 2 | not yet supported: an option or form the target's backend does not support yet (for `--target=aarch64`: `--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`), or `inline-asm` for a target without it |
 | 3 | not UTF-8, not valid JSON, or not a valid program (including format version 1, an unknown format version, and a missing or unknown `"target"` or one other than `--target`'s) |
 | 4 | the checker rejects the program (every error is printed, with its position) |
 | 5 | the output cannot be written (a failed write or flush, e.g. to `/dev/full`) |

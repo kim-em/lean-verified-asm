@@ -32,16 +32,22 @@
    execution" line, when the host lacks them (`host_supports`); everything else still runs.
    Also runs the version-1 converter's self-test (`scripts/json-v1-to-v2.py --self-test`), and
    checks that the schema's AArch64 branch is what `scripts/gen-a64-schema.py` generates
-   (`--check`).
+   (`--check`). A case for `--target=aarch64` that succeeds (`a64_output`) is checked here
+   only for determinism, for `a64source` (the text the source starts with) and for
+   `--decls-at-use`'s exit code: x86-64 `as` cannot assemble it, and the AArch64 backend writes
+   no object yet. `tests/aarch64/cli.sh` (CI step "AArch64: CLI output assembles") assembles
+   those outputs with AArch64 `as`, and links and runs the cases with `a64run`.
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
    and runs the CLI on those that should pass `check`, assembling and comparing repeat runs
    (and the direct object, as in 2). The AArch64 program `a64-all-instrs` (every constructor of
    Kraken's AArch64 `Operation`) is validated against the schema only.
 4. The AArch64 fixtures (`tests/json/aarch64/{valid,invalid}`, listed in
    `tests/json/aarch64/cases.json`): each is validated against the schema's `aarch64` branch, and
-   passes or fails as its case says. The CLI does not run AArch64 programs yet: on every one,
-   `--target=aarch64` exits 2 and writes nothing. (The Lean decoder's verdict on each, and its
-   error message, are checked by `lake test`: `tests/A64JsonTests.lean`.)
+   passes or fails as its case says, and the CLI runs on it with `--target=aarch64`: a fixture
+   that decodes exits with its case's `exit` (default 0; 4 when `check` rejects it, with
+   `stderr` and `line` as in `cases.json`), one that does not exits 3 with the decoder's `error`
+   (or the case's `stderr`) on stderr. (The Lean decoder's verdict on each, and its error
+   message, are checked by `lake test`: `tests/A64JsonTests.lean`.)
 5. Deep nesting: constants nested 2000 levels deep validate in under 5 s, for both targets
    (`deep_nesting`).
 6. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
@@ -366,10 +372,15 @@ def stderr_selftest():
             fail(f"stderr matcher self-test: {text!r} with {want!r}: expected {'match' if ok else 'mismatch'}")
 
 
+def is_a64(flags):
+    return "--target=aarch64" in flags
+
+
 def cli_case(v, tmp, case, idx):
     path = os.path.join(HERE, case["file"])
     name = f'{case["file"]} {" ".join(case.get("flags", []))}'.strip()
-    flags = case.get("flags", []) + EXTRA
+    # `--peephole` is not yet supported for AArch64: `LXA_PEEPHOLE` leaves those cases alone.
+    flags = case.get("flags", []) + ([] if is_a64(case.get("flags", [])) else EXTRA)
     exp_exit = case.get("exit", 0)
     out = os.path.join(tmp, f"case{idx}.s")
     r = run(cli([path, "-o", out] + flags))
@@ -382,7 +393,27 @@ def cli_case(v, tmp, case, idx):
         if os.path.exists(out):
             fail(f"{name}: output written despite exit {r.returncode}")
         return
+    if is_a64(flags):
+        return a64_output(name, path, out, flags, case)
     assemble_and_compare(name, path, out, flags, tmp, idx, case)
+
+
+def a64_output(name, path, out, flags, case={}):
+    """A successful `--target=aarch64` run: the same source a second time, the case's
+    `a64source` at its start, and `--decls-at-use` (when not given) exits 0. Assembling,
+    linking and running are `tests/aarch64/cli.sh`'s."""
+    out2 = out + ".again.s"
+    r2 = run(cli([path, "-o", out2] + flags))
+    text = open(out, "rb").read()
+    if r2.returncode != 0 or text != open(out2, "rb").read():
+        return fail(f"{name}: a second run gave different output")
+    if "a64source" in case and not text.decode().startswith(case["a64source"]):
+        fail(f"{name}: the source does not start with {case['a64source']!r}: {text[:80]!r}")
+    if "--decls-at-use" not in flags:
+        r3 = run(cli([path, "-o", out[:-2] + ".du.s", "--decls-at-use"] + flags))
+        if r3.returncode != 0:
+            fail(f"{name}: --decls-at-use: exit {r3.returncode}: {r3.stderr.strip()[:300]}")
+    skip("AArch64 as (tests/aarch64/cli.sh)")
 
 
 def assemble_and_compare(name, path, out, flags, tmp, idx, case={}):
@@ -489,8 +520,9 @@ def decoder_only(name, path, out, flags):
 
 
 def aarch64_fixtures(v, tmp):
-    """Step 4: the AArch64 fixtures' schema verdicts, and the CLI's refusal of AArch64 programs
-    (exit 2, nothing written). Returns the number of cases."""
+    """Step 4: the AArch64 fixtures' schema verdicts, and the CLI on each (`--target=aarch64`):
+    the exit code and stderr of its case, nothing written on failure, the same source on a
+    second run on success. Returns the number of cases."""
     with open(os.path.join(A64, "cases.json")) as f:
         cases = json.load(f)
     listed = {c["file"] for c in cases}
@@ -504,12 +536,21 @@ def aarch64_fixtures(v, tmp):
         if got != c["schema"]:
             fail(f'aarch64/{c["file"]}: schema says {got}, expected {c["schema"]}')
         out = os.path.join(tmp, f"a64case{i}.s")
-        r = run([CLI, "--target=aarch64", path, "-o", out])
-        if r.returncode != 2 or "not yet supported" not in r.stderr:
-            fail(f'aarch64/{c["file"]}: --target=aarch64: exit {r.returncode}, expected 2 '
-                 f'("not yet supported"): {r.stderr.strip()}')
-        if os.path.exists(out):
-            fail(f'aarch64/{c["file"]}: output written for --target=aarch64')
+        name = f'aarch64/{c["file"]} --target=aarch64'
+        flags = ["--target=aarch64"]
+        r = run(cli([path, "-o", out] + flags))
+        want = c.get("exit", 0) if c.get("decode") else 3
+        if r.returncode != want:
+            fail(f'{name}: exit {r.returncode}, expected {want}: {r.stderr.strip()[:300]}')
+            continue
+        err = stderr_mismatch(r.stderr, c.get("stderr", c.get("error", [])), c.get("line"))
+        if err:
+            fail(f"{name}: {err}: {r.stderr.strip()[:300]}")
+        if want != 0:
+            if os.path.exists(out):
+                fail(f"{name}: output written despite exit {want}")
+            continue
+        a64_output(name, path, out, flags)
     return len(cases)
 
 

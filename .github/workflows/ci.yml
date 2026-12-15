@@ -338,3 +338,8 @@ jobs:
         # assemble with `as --fatal-warnings`, with every label and section where our layout
         # puts them; `as` rejects each one a word past a range, unrelaxed.
         run: tests/aarch64/layout.sh
+
+      - name: "AArch64: CLI output assembles"
+        # Every successful `--target=aarch64` case of the JSON fixtures: the CLI's source
+        # assembles with `as --fatal-warnings`; hello.json, with -no-pie and -pie, links and runs.
+        run: tests/aarch64/cli.sh

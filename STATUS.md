@@ -538,6 +538,34 @@
       relaxation agree with as": the relaxed programs assemble with `as --fatal-warnings`, every
       section and label where our layout puts them, and `as` rejects each branch class one word
       past its range, unrelaxed (checked with 2.45.1 and 2.46).
+  - **15.8: the CLI backend** (branch `m15-cli`; `docs/ASM-aarch64.md`, "The AArch64 backend of the CLI").
+    `AArch64Asm/Driver.lean`: `AArch64Asm.backend` (`name := "aarch64"`, the feature `pauth`,
+    no options of its own: `--bti` and `--pac-ret` are milestone 21's, D11) decodes the program,
+    runs `AArch64Asm.check` for the code model and features and writes `AArch64Asm.print`'s
+    source (`--decls-at-use` too). `Main.lean` is `Driver.main [X86Asm.backend,
+    AArch64Asm.backend] []`: no target is reserved any more.
+    - User-visible changes: `--target=aarch64` succeeds (exit 0) instead of exit 2; a program
+      whose `"target"` is `"aarch64"` with `--target=x86_64`, and an x86-64 program with
+      `--target=aarch64`, are exit 3 (another backend's target) instead of exit 2; the usage
+      text lists `--target=aarch64` with its features and what it does not support yet; an
+      unknown target's message lists `x86_64, aarch64`.
+    - Not yet supported for `aarch64` (exit 2, `not yet supported: OPTION for --target=aarch64`,
+      checked before decoding): `--emit=obj` (milestone 22), `--peephole` (22),
+      `--stack-protector` (21), `--assume-copy-relocs` (16); and `inline-asm --target=aarch64`.
+      The core now refuses `inline-asm` for any target without the subcommand with exit 2 (it
+      was exit 1, "has no inline-asm subcommand"; only the toy backend of the tests saw that).
+      `Driver.Backend.notYetSupported` lists them for the usage text.
+    - Tests: `tests/cli-smoke.sh` (the new exit codes); `tests/json/cases.json` gains 22
+      AArch64 cases (each option above, the features, the code models, `--decls-at-use`,
+      decoder and checker refusals); `tests/json/run.py` runs the CLI on every fixture of
+      `tests/json/aarch64/` (new: `valid/pauth.json`, `retaa`, exit 4 without the feature) for
+      its case's exit code and stderr, and checks repeat runs give the same source;
+      `tests/JsonTests.lean` runs the driver over the tool's own table. New script
+      `tests/aarch64/cli.sh`, the arm job's step "AArch64: CLI output assembles": every
+      AArch64 source the CLI writes for those cases assembles with `as --fatal-warnings`
+      (2.45.1 and 2.46 locally), `hello.json`'s object has exactly the relocation types
+      `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC` and `CALL26`, and it links (`-no-pie` and `-pie`)
+      and runs, printing `hello`.
 
 - **Milestone 14: the AArch64 feasibility theorems and the Kraken groundwork** (PLAN.md,
   milestone 14): done. The theorems landed in #35 (branch `m14-feasibility`); the Kraken
@@ -577,7 +605,7 @@
 
 - **Milestone 15, step 15.7: the AArch64 JSON codec** (branch `m15-json`; `docs/ASM-aarch64.md`,
   "JSON on AArch64"): in progress (milestone 15). The codec of Kraken's whole AArch64 AST at the
-  library level; the CLI still exits 2 for `--target=aarch64` (backend dispatch is 15.8).
+  library level; the CLI still exits 2 for `--target=aarch64` (backend dispatch is 15.8, above).
   - `AArch64Asm/Json/AArch64.lean`: `A64.encInstr`/`decInstr`, `encConst`/`decConst`. An
     instruction is `{"op": <Operation constructor>, "size": 32 | 64, …}` (`size` only for the
     constructors that take the width), with Kraken's parameter names as fields; registers by name
@@ -1429,12 +1457,12 @@ everything below is in `X86Asm` today. `docs/ASM-aarch64.md` is the AArch64 docu
 | x86-64 only today | Where | AArch64 milestone |
 |---|---|---|
 | The `Arch` instance: instruction printing, operand-form checks (`FormIssue`), data-word shapes (AArch64's: `AArch64Asm.Program.AArch64`, 15.2) | `X86Asm.Program.X86` | 15 (done: 15.2) |
-| The instruction checker, CPU features (`Feature`, `--features=`) (AArch64: `AArch64Asm.Check` and `AArch64Asm.Feature` exist since 15.3; the option comes with the backend) | `X86Asm.Check`, `X86Asm.Feature` | 15 |
+| The instruction checker, CPU features (`Feature`, `--features=`) (AArch64: `AArch64Asm.Check` and `AArch64Asm.Feature` exist since 15.3; `--features=pauth` since 15.8) | `X86Asm.Check`, `X86Asm.Feature` | 15 (done: 15.8) |
 | The encoder and decoder, branch relaxation, the inverse theorem; `Encode.Fragment`, `Fixup` and `RelocKind` (the generic `VerifiedAsm.Encode.RelocInfo K`/`Fragment K` exist since 15.1, for AArch64; x86-64 keeps its own: about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`; the AArch64 encoder and `RelocKind` exist since 15.3, `AArch64Asm.Encode`, the decoder and `normalise` since 15.4, `AArch64Asm.Decode`; branch relaxation since 15.6, `AArch64Asm.Layout`) | `X86Asm.Encode`, `X86Asm.Decode` | 15 (the inverse theorem: 19) |
 | The encoding oracle | `tests/encoding-oracle.sh` | 15 |
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | 15 (done for AArch64, 15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
 | The program checker and phase-safe API (`Target`, `check`, `CheckedProgram`, `print`; AArch64's: `AArch64Asm.Interface`, 15.6, at the library level) | `X86Asm.Interface` | 15 (done: 15.6) |
-| A CLI backend (`--target=aarch64` exits 2) | `X86Asm.Driver` | 15 |
+| A CLI backend (AArch64's: `AArch64Asm.Driver`, 15.8, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `--assume-copy-relocs` 16, `inline-asm` unassigned) | `X86Asm.Driver` | 15 (done: 15.8) |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
 | The link model (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; a core `LinkCore` | `X86Asm.Link` | 16 (TLS: 20) |

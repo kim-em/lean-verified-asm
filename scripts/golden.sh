@@ -55,7 +55,7 @@ lake build json-gen data-oracle frames-gen jump-harness tls-gen atomics-gen dyns
 unset LXA_PEEPHOLE
 stage=${LXA_GOLDEN_STAGE:-${TMPDIR:-/tmp}/lxa-golden-stage}
 rm -rf "$stage"; mkdir -p "$stage/json-gen"
-cp -r tests/json/valid tests/json/invalid "$stage/"
+cp -r tests/json/valid tests/json/invalid tests/json/aarch64 "$stage/"
 : > "$out/cli.txt"
 
 # run_cli LABEL INPUT OUTBASE FLAGS...: `.s` (and the direct object if that succeeds), run in
