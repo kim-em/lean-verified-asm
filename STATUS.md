@@ -273,8 +273,9 @@
   its address in every module (psABI, *Function Addresses*); under the flag the undefined
   functions are written `STT_FUNC` (`PrintOptions.typedImports`), which `ld` needs to make the
   entry against a provider exporting the function untyped, and branches with an addend are
-  refused (`pltAddend`), and so are addends `|A| ≥ 2 ^ 31` in 32-bit fields of references that
-  rely on a canonical entry or a copy (`addendRange`); the per-reference rule relies only on
+  refused (`pltAddend`), and so are addends beyond the range theorem's bound `2 ^ 22`
+  (`Check.addendBound`) in 32-bit fields of references that rely on a canonical entry or a copy
+  (`addendRange`); the per-reference rule relies only on
   the evidence fields `SymInfo.copyForced`/`cpltForced`, which only `checkCodeModel` sets. A lone
   `leaq f(%rip)` stays
   refused: GNU `ld` 2.41 and 2.46 resolve it to a PLT entry the shared libraries do not see.

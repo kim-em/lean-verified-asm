@@ -664,18 +664,36 @@ def leaRef (l : String) : Ref := { sym := l, mod := none, field := .pcrel 4, inC
     Check.refError? .nonPic false .text (p.symInfo .nonPic .text "e") (leaRef "e") ==
       some (.preemptibleDirect "e")
 -- Addends of references that rely on a canonical entry or a copy, in fields of at most 32 bits,
--- are within the small model's bound, `|A| < 2 ^ 31` (`addendRange`); 64-bit fields take any.
+-- are within the range theorem's bound `a = 2 ^ 22` (`Check.addendOk`, `addendRange`), as the
+-- fixup's: `|A| ≤ 2 ^ 22`, and for a PC-relative field of an instruction `|A| + 16 ≤ 2 ^ 22`
+-- (the fixup's addend is `A` less the distance to the end of the instruction). A bound on `A`
+-- alone does not do: `ld` cannot fit `movq $f+2147483647` (`S + A`). 64-bit fields take any.
 def movAbsPlus (l : String) (k : Int64) : Item :=
   ins (.mov (.reg (.low .rax .W64)) (.imm (.add (.label l) (.int64 k))))
-#guard kindsCP [⟨.text, [movAbsPlus "f" 2147483648]⟩] [extFn] == [.addendRange "f"]
-#guard kindsCP [⟨.text, [movAbsPlus "f" 2147483647]⟩] [extFn] == []
-#guard kindsCP [⟨.text, [movAbs "f"]⟩, ⟨.rodata, [Item.symAbs 4 "f" 2147483648,
-    Item.symPcRel32 "f" (-2147483648), Item.symAbs 8 "f" 0x10000000000]⟩] [extFn] ==
+def movAbs32Plus (l : String) (k : Int64) : Item :=
+  .instr (.regular .W64 .W32 (.mov (.reg (.low .rax .W32)) (.imm (.add (.label l) (.int64 k)))) false)
+def leaRipPlus (l : String) (k : Int64) : Item :=
+  ins (.lea (.low .rax .W64) (Emit.ripRel (.add (.label l) (.int64 k))))
+#guard Check.addendBound == 4194304
+#guard kindsCP [⟨.text, [movAbsPlus "f" 2147483647]⟩] [extFn] == [.addendRange "f"]
+#guard kindsCP [⟨.text, [movAbsPlus "f" 4194305]⟩] [extFn] == [.addendRange "f"]
+#guard kindsCP [⟨.text, [movAbsPlus "f" 4194304, movAbsPlus "f" (-4194304)]⟩] [extFn] == []
+#guard kindsCP [⟨.text, [movAbs32Plus "f" (-4194304)]⟩] [extFn] == []
+#guard kindsCP [⟨.text, [movAbs32Plus "f" (-4194305)]⟩] [extFn] == [.addendRange "f"]
+#guard kindsCP [⟨.text, [movAbs "f", leaRipPlus "f" 4194288, leaRipPlus "f" (-4194288)]⟩] [extFn] ==
+  []
+#guard kindsCP [⟨.text, [movAbs "f", leaRipPlus "f" 4194289, leaRipPlus "f" (-4194289)]⟩] [extFn] ==
   [.addendRange "f", .addendRange "f"]
-#guard kindsCC [⟨.text, [leaRip "e"]⟩, ⟨.rodata, [Item.symPcRel32 "e" 2147483648]⟩] [ext] ==
+#guard kindsCP [⟨.text, [movAbs "f"]⟩, ⟨.rodata, [Item.symAbs 4 "f" 4194304,
+    Item.symPcRel32 "f" (-4194304), Item.symAbs 8 "f" 0x10000000000]⟩] [extFn] == []
+#guard kindsCP [⟨.text, [movAbs "f"]⟩, ⟨.rodata, [Item.symAbs 4 "f" 4194305,
+    Item.symPcRel32 "f" (-4194305), Item.symAbs 8 "f" 0x10000000000]⟩] [extFn] ==
+  [.addendRange "f", .addendRange "f"]
+#guard kindsCC [⟨.text, [leaRip "e"]⟩, ⟨.rodata, [Item.symPcRel32 "e" 4194305]⟩] [ext] ==
   [.addendRange "e"]
-#guard kindsCC [⟨.text, [leaRip "e"]⟩, ⟨.data, [pc64 "e"]⟩, ⟨.rodata, [Item.symAbs 8 "e" 0x10000000000]⟩]
-  [ext] == []
+#guard kindsCC [⟨.text, [leaRipPlus "e" 4194289]⟩] [ext] == [.addendRange "e"]
+#guard kindsCC [⟨.text, [leaRipPlus "e" 4194288]⟩, ⟨.data, [pc64 "e"]⟩,
+    ⟨.rodata, [Item.symAbs 8 "e" 0x10000000000, Item.symPcRel32 "e" 4194304]⟩] [ext] == []
 -- `X86Asm.print` and `encodeObject` write the imports `STT_FUNC` exactly under
 -- `Target.typedImports` (`nonPic` with `assumeCanonicalPlt`).
 #guard [({ codeModel := .nonPic, assumeCanonicalPlt := true } : Target), { codeModel := .nonPic },

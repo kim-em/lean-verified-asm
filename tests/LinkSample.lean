@@ -484,7 +484,9 @@ def pltSymbols : List Symbol :=
    { name := "lx_pl_rel", type := .object, definition := some (.atLabel (.bytes 8) 2) }] ++
   (pltNames.flatMap fun n => ["abs", "abs32", "lea", "lea8", "got", "ldabs"].map
     fun k => fnSym s!"lx_pl_{n}_{k}") ++
-  ["lx_pl_call", "lx_pl_callplt", "lx_pl_callptr"].map (fnSym ·)
+  ["lx_pl_call", "lx_pl_callplt", "lx_pl_callptr", "lx_pl_bnd_abs", "lx_pl_bnd_abs32",
+    "lx_pl_bnd_lea_hi", "lx_pl_bnd_lea_lo"].map (fnSym ·) ++
+  [{ name := "lx_pl_bnd", type := .object, definition := some (.atLabel (.bytes 8) 2) }]
 
 /-- `pltSample` (issue #56): a `nonPic` program that takes the addresses of shared-library
 functions directly, as GCC's `-fno-pic` code does, for each name `n` of `pltNames`: accessors
@@ -494,7 +496,11 @@ emitters' GOT access) and `_ldabs` (`movq n, %rax`: the first 8 bytes at the add
 entry's), and data words `.quad n` and `.quad n - .` in `.data` (`lx_pl_ptrs`, `lx_pl_relq`),
 `.quad n`, `.long n` and `.long n - .` in `.rodata` (`lx_pl_roq`, `lx_pl_rol`, `lx_pl_rel`); and
 calls of `lx_plt_fn`, which returns `0x4242`: `lx_pl_call` (`call lx_plt_fn`), `lx_pl_callplt`
-(`call lx_plt_fn@PLT`) and `lx_pl_callptr` (through `movq $lx_plt_fn, %rax`). -/
+(`call lx_plt_fn@PLT`) and `lx_pl_callptr` (through `movq $lx_plt_fn, %rax`); and at the
+addend bound (`Check.addendBound`, `2 ^ 22`), `lx_pl_bnd_abs` (`movq $lx_plt_fn+2^22`),
+`lx_pl_bnd_abs32` (`movl $lx_plt_fn-2^22`), `lx_pl_bnd_lea_hi` and `_lo`
+(`leaq lx_plt_fn±(2^22-16)(%rip)`), and `.long lx_plt_fn+2^22`, `.long lx_plt_fn-2^22 - .` in
+`.rodata` (`lx_pl_bnd`). -/
 def pltSample : X86Asm.Program :=
   let rax := Reg64.rax
   let acc (n : String) : List Item :=
@@ -514,12 +520,21 @@ def pltSample : X86Asm.Program :=
   { sections := [⟨.text, pltNames.flatMap acc ++
         fn "lx_pl_call" (aligned [callRel (.label f)]) ++
         fn "lx_pl_callplt" (aligned [callRel (.sym .plt f)]) ++
-        fn "lx_pl_callptr" (aligned [movAbs f, ins (.call (.reg (.low rax .W64)) false)])⟩,
+        fn "lx_pl_callptr" (aligned [movAbs f, ins (.call (.reg (.low rax .W64)) false)]) ++
+        fn "lx_pl_bnd_abs" [ins (.mov (.reg (.low rax .W64)) (.imm (.add (.label f)
+          (.int64 4194304)))), ret] ++
+        fn "lx_pl_bnd_abs32" [.instr (.regular .W64 .W32 (.mov (.reg (.low rax .W32))
+          (.imm (.add (.label f) (.int64 (-4194304))))) false), ret] ++
+        fn "lx_pl_bnd_lea_hi" [ins (.lea (.low rax .W64) (Emit.ripRel (.add (.label f)
+          (.int64 4194288)))), ret] ++
+        fn "lx_pl_bnd_lea_lo" [ins (.lea (.low rax .W64) (Emit.ripRel (.add (.label f)
+          (.int64 (-4194288))))), ret]⟩,
       ⟨.data, words "lx_pl_ptrs" 3 (fun n => [Item.symAbs 8 n 0]) ++
         words "lx_pl_relq" 3 (fun n => [pc64 n])⟩,
       ⟨.rodata, words "lx_pl_roq" 3 (fun n => [Item.symAbs 8 n 0]) ++
         words "lx_pl_rol" 2 (fun n => [Item.symAbs 4 n 0]) ++
-        words "lx_pl_rel" 2 (fun n => [Item.symPcRel32 n 0])⟩],
+        words "lx_pl_rel" 2 (fun n => [Item.symPcRel32 n 0]) ++
+        [Item.align 2 .explicit, Item.label "lx_pl_bnd", Item.symAbs 4 f 4194304, Item.symPcRel32 f (-4194304)]⟩],
     symbols := pltSymbols }
 
 /-- `libplt.so`: the function `lx_plt_fn`, default visibility, and the library's own view of
@@ -551,13 +566,21 @@ def pltHarness : String :=
   "extern long lx_plt_fn(void);\nextern void *lx_plt_fn_dso(void);\n" ++
   "extern char *const lx_pl_ptrs[2], *const lx_pl_roq[2];\nextern const long lx_pl_relq[2];\n" ++
   "extern const unsigned lx_pl_rol[2];\nextern const int lx_pl_rel[2];\n" ++
-  "extern long lx_pl_call(void), lx_pl_callplt(void), lx_pl_callptr(void);\n" ++ decls ++
+  "extern long lx_pl_call(void), lx_pl_callplt(void), lx_pl_callptr(void);\n" ++
+  "extern char *lx_pl_bnd_abs(void), *lx_pl_bnd_lea_hi(void), *lx_pl_bnd_lea_lo(void);\n" ++
+  "extern unsigned lx_pl_bnd_abs32(void);\nextern const unsigned lx_pl_bnd[2];\n" ++ decls ++
   "int main(void) {\n  int bad = 0;\n" ++ checks ++
   check "lx_plt_fn_dso() == (void *)&lx_plt_fn" ++
   check "lx_pl_lx_plt_fn_abs() == (char *)lx_plt_fn_dso()" ++
   check "lx_pl_lx_plt_fn_lea() == (char *)lx_plt_fn_dso()" ++
   check "lx_pl_roq[1] == (char *)lx_plt_fn_dso()" ++
   check "lx_pl_call() == 0x4242 && lx_pl_callplt() == 0x4242 && lx_pl_callptr() == 0x4242" ++
+  check "lx_pl_bnd_abs() == (char *)&lx_plt_fn + 4194304" ++
+  check "lx_pl_bnd_abs32() == (unsigned long)&lx_plt_fn - 4194304" ++
+  check "lx_pl_bnd_lea_hi() == (char *)&lx_plt_fn + 4194288" ++
+  check "lx_pl_bnd_lea_lo() == (char *)&lx_plt_fn - 4194288" ++
+  check "lx_pl_bnd[0] == (unsigned long)&lx_plt_fn + 4194304" ++
+  check "(char *)&lx_pl_bnd[1] + (int)lx_pl_bnd[1] == (char *)&lx_plt_fn - 4194304" ++
   check "((long (*)(void))lx_pl_lx_plt_fn_lea())() == 0x4242" ++
   "  fflush(stdout);\n" ++
   "  ((int (*)(const char *))lx_pl_puts_abs())(\"lx-plt: puts ok\"); fflush(stdout);\n" ++
@@ -585,6 +608,13 @@ def pltCases : List (String × X86Asm.Program × Bool × String) :=
   let ldabs : Item := ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (Emit.absAt (.label f)))))
   let ldrip : Item := ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem (Emit.ripRel (.label f)))))
   let got : List Item := Emit.items (CodeModel.funcAddr .nonPic true f .rcx)
+  let movPlus (l : String) (k : Int64) : Item :=
+    ins (.mov (.reg (.low .rax .W64)) (.imm (.add (.label l) (.int64 k))))
+  let mov32Plus (l : String) (k : Int64) : Item :=
+    .instr (.regular .W64 .W32 (.mov (.reg (.low .rax .W32)) (.imm (.add (.label l) (.int64 k))))
+      false)
+  let leaPlus (l : String) (k : Int64) : Item :=
+    ins (.lea (.low .rax .W64) (Emit.ripRel (.add (.label l) (.int64 k))))
   [-- Code: absolute references give the canonical entry; PC-relative ones, branches and GOT
    -- references do not.
    ("abs", prog [movAbs f] [], true, "canonical"),
@@ -624,6 +654,24 @@ def pltCases : List (String × X86Asm.Program × Bool × String) :=
      true, "canonical"),
    ("rodata-quad-addend", alone .rodata (Item.symAbs 8 f 8), true, "canonical"),
    ("call-addend-forced", prog [movAbs f, callRel (.add (.label f) (.int64 1))] [], false,
+     "canonical"),
+   -- At the addend bound (`Check.addendBound`, `2 ^ 22`; `|A| + 16` for an instruction's
+   -- PC-relative field) and past it: `ld` links both at its default layout (the checker's bound
+   -- is the range theorem's, not `ld`'s exact limit), but not `movq $f+2147483647`, whose `S + A`
+   -- does not fit `R_X86_64_32S` although `|A| < 2 ^ 31`.
+   ("abs-addend-max", prog [movPlus f 4194304] [], true, "canonical"),
+   ("abs-addend-over", prog [movPlus f 4194305] [], false, "canonical"),
+   ("abs-addend-2g", prog [movPlus f 2147483647] [], false, "fail"),
+   ("abs32-addend-min", prog [mov32Plus f (-4194304)] [], true, "canonical"),
+   ("abs32-addend-under", prog [mov32Plus f (-4194305)] [], false, "canonical"),
+   ("lea-addend-max", prog [movAbs f, leaPlus f 4194288] [], true, "canonical"),
+   ("lea-addend-over", prog [movAbs f, leaPlus f 4194289] [], false, "canonical"),
+   ("lea-addend-min", prog [movAbs f, leaPlus f (-4194288)] [], true, "canonical"),
+   ("lea-addend-under", prog [movAbs f, leaPlus f (-4194289)] [], false, "canonical"),
+   ("rodata-long-addend-max", alone .rodata (Item.symAbs 4 f 4194304), true, "canonical"),
+   ("rodata-long-addend-over", alone .rodata (Item.symAbs 4 f 4194305), false, "canonical"),
+   ("rodata-rel-addend-min", forced .rodata (Item.symPcRel32 f (-4194304)), true, "canonical"),
+   ("rodata-rel-addend-under", forced .rodata (Item.symPcRel32 f (-4194305)), false,
      "canonical")]
 
 /-- Counterexamples outside the contract of `assumeCanonicalPlt` (`docs/ASM-x86_64.md`,

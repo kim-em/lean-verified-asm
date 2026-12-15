@@ -178,7 +178,7 @@ while read -r name want; do
   else got=fail; fi
   [ "$got" = "$want" ] || { note "plt case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
 done < plt-cases.txt
-[ "$npc" -eq 29 ] || note "expected 29 plt cases, found $npc"
+[ "$npc" -eq 42 ] || note "expected 42 plt cases, found $npc"
 # Outside the contract of --assume-canonical-plt (docs/ASM-x86_64.md, "Canonical PLT entries"):
 # lx_pl_addr's leaq, accepted because of the movq $lx_plt_fn in .text.lx_force, against a
 # -Bsymbolic libplt.so, and with --gc-sections dropping .text.lx_force. Reported, not checked.
