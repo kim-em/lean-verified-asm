@@ -1150,8 +1150,9 @@ kinds, their arithmetic and its lowerings.
   [--peephole] [--emit=asm|obj] [--decls-at-use]`. The JSON program
   records its target too; a mismatch is an error. `--cet` is x86-64
   only; `--bti` and `--pac-ret` are AArch64 only, and not yet
-  implemented (milestone 21). `--decls-at-use` is a printing option,
-  refused with `--emit=obj` on either target. On AArch64,
+  implemented (milestone 21). `--decls-at-use` is a printing option:
+  when object output is selected (`--emit=obj`) it is a usage error
+  on either target (exit 1). On AArch64, once the usage checks pass,
   `--emit=obj`, `--peephole`, `--stack-protector`,
   `--assume-copy-relocs` and `--assume-canonical-plt` are refused as
   not yet supported (exit 2); the two `--assume-*` options come with
@@ -1550,7 +1551,8 @@ requests.
 |---|---|
 | `lean-hardware-float`, all | nothing |
 | `lean-c-frontend` 1 | nothing |
-| `lean-c-frontend` 4 | nothing: a stand-in for `lean-hardware-float` 6 and 7 (literals, C view) is used until they exist, and replaced when they land |
+| `lean-c-frontend` 4 | nothing: a stand-in for `lean-hardware-float` 6 and 7 (literals, C view) let it start; it has since been replaced, and the frontend pins `lean-hardware-float` |
+| `lean-c-frontend` 15 (`long double`) on `x86_64-linux` | `lean-hardware-float`'s x87 extended model (kim-em/lean-hardware-float#57) |
 | `lean-x86-64-asm` 1 | the Kraken branch |
 | `lean-x86-64-asm` 2 (integration gate) | `lean-verified-c-compiler` 1 |
 | `lean-x86-64-asm` 3 (SSE instructions) | `lean-hardware-float` 3, and 7 for the C view |
@@ -1564,8 +1566,8 @@ requests.
 `lean-verified-c-compiler` milestone 1, which unblocks this repository's
 integration gate, is done, as are its milestones 2 and 3. End-to-end
 tests of `lean-c-frontend`'s features belong to
-`lean-verified-c-compiler`'s milestones: no `lean-c-frontend` milestone
-waits for another repository. `lean-x86-float` milestones 3, 6 and 7,
+`lean-verified-c-compiler`'s milestones, so no `lean-c-frontend`
+milestone waits for another repository's tests through the compiler. `lean-x86-float` milestones 3, 6 and 7,
 which unblock the most work in other repositories, took priority within
 its plan; they are done.
 
@@ -1637,13 +1639,12 @@ its plan; they are done.
       the relocation kinds the smoke test needs (local branches, `bl`
       to a symbol, `adrp`/`:lo12:` data references); target dispatch in
       `check`, `print` and the CLI; and an end-to-end test from JSON to
-      a linked, running AArch64 program. The codecs of the other
-      relocation kinds come with milestones 16 and 20, which introduce
-      them.
-      (The instruction codec already covers the whole of Kraken's
-      pinned AArch64 AST, so the GOT and TLS modifier forms and
-      `.tlsdesccall` are valid JSON, which the checker refuses until
-      those milestones.)
+      a linked, running AArch64 program. The codec already reads and
+      writes the existing GOT and TLS operand forms and `BLR_tlsdesc`
+      (`.tlsdesccall`), which the checker refuses; milestones 16 and 20
+      add the checker, encoding and link-model support for those
+      relocations, and the codec and schema coverage of any new forms
+      they introduce.
 16. **AArch64 program structure.** The AArch64 relocation kinds other
     than TLS, their link-model meaning, the three code models with their
     lowering and range theorems for those kinds, ELF hygiene without
