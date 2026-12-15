@@ -330,20 +330,23 @@ the Lean code.
   `ccmp`/`ccmn`; `adr`/`adrp`; `b`, `b.cond`, `bl`, `blr`, `br`, `ret`,
   `cbz`/`cbnz`, `tbz`/`tbnz`; `nop`, `prfm`. Its `AAPCS64` contract covers
   the integer registers only.
-- **What Kraken lacks on AArch64:**
-  - a machine-code encoder (as on x86-64);
+- **What Kraken lacks on AArch64** (the fork has since added `brk`/`udf`,
+  `TPIDR_EL0` and `mrs`, the BTI and PAC hints, stack arguments in the
+  `AAPCS64` contract, the GOT and TLS relocation operators and linked
+  executables, and Kraken already had the pre-, post-indexed and
+  register-offset addressing modes; see `docs/KRAKEN.md` for these and
+  for the open gaps):
+  - a machine-code encoder and decoder (as on x86-64); this repository
+    has its own (milestone 15);
+  - a printer that renders every form of its AST as text `as` reads as
+    the same instruction (gaps P1–P6 in `docs/KRAKEN.md`, whose forms
+    this repository's checker refuses);
   - the SIMD and floating-point register file (`v0`–`v31`, viewed as
     `b`/`h`/`s`/`d`/`q`), and FPCR/FPSR state;
   - all scalar floating-point instructions (see *AArch64: instructions*);
-  - pre- and post-indexed addressing, and register-offset addressing
-    with extension and shift, wherever they are missing;
   - acquire/release and exclusive loads and stores, the LSE atomics, and
     `dmb`;
-  - `TPIDR_EL0` in the machine state and `mrs` reading it;
-  - `bti`, `paciasp`/`autiasp` (and the `pacibsp`/`autibsp` pair), `brk`
-    and `udf`;
-  - preservation of `d8`–`d15` and stack arguments in the `AAPCS64`
-    contract;
+  - preservation of `d8`–`d15` in the `AAPCS64` contract;
   - mutable data sections, as on x86-64.
 - **Unencodable forms.** Kraken intentionally accepts some forms that
   cannot be encoded (see its `GUIDELINES.md`). Rejecting them is the
@@ -433,9 +436,13 @@ Intel manual allows)
   local label). The `:lo12:` kinds of a load or store carry its access
   size, because the relocation is scaled by it.
 
-**AArch64: instructions** (real; each with the forms the Arm ARM allows)
-- Moves: `mov` (as its register, wide-immediate and bitmask-immediate
-  aliases), `movz`/`movk`/`movn`, `adr`, `adrp`.
+**AArch64: instructions** (real; each with the forms the Arm ARM allows).
+The Arm ARM's aliases (`mov`, `cmp`, `neg`, `lsl`, `sxtw`, `cset`, …)
+are not forms of their own: they are written as their base
+instructions, as in Kraken's AST, and `objdump` shows the alias
+(`docs/ASM-aarch64.md`, "Aliases").
+- Moves: `mov` (through its base instructions: `orr`, `add`, `movz`,
+  `movn`), `movz`/`movk`/`movn`, `adr`, `adrp`.
 - Integer arithmetic and logic: `add`, `sub`, `adds`, `subs`, `adc`,
   `sbc`, `neg`, `negs`, `and`, `ands`, `orr`, `orn`, `eor`, `eon`, `bic`,
   `bics`, `mvn`, in their immediate, shifted-register and
@@ -445,8 +452,8 @@ Intel manual allows)
   and register), `sxtb`/`sxth`/`sxtw`, `uxtb`/`uxth`, `sbfx`, `ubfx`,
   `bfi`, `bfxil`, `extr`.
 - Comparisons and conditionals: `cmp`, `cmn`, `tst`, `ccmp`, `ccmn`,
-  `csel`, `csinc`, `csinv`, `csneg` and their `cset`/`csetm`/`cinc`/`cneg`
-  aliases.
+  `csel`, `csinc`, `csinv`, `csneg` (with their `cset`/`csetm`/`cinc`/
+  `cneg` aliases written as these).
 - Bit operations: `clz`, `cls`, `rbit`, `rev`, `rev16`, `rev32`.
 - Loads and stores of every integer width, signed and unsigned, single
   and pair, in every addressing form listed above.
@@ -1135,9 +1142,11 @@ kinds, their arithmetic and its lowerings.
   including constant-pool labels and their deduplication order.
 - **CLI:** `lean-verified-asm input.json -o out.s --target=x86_64|aarch64
   [--pic|--pie] [--features=...] [--cet] [--bti] [--pac-ret]
-  [--stack-protector] [--peephole] [--emit=asm|obj]`. The JSON program
+  [--stack-protector] [--assume-copy-relocs] [--assume-canonical-plt]
+  [--peephole] [--emit=asm|obj] [--decls-at-use]`. The JSON program
   records its target too; a mismatch is an error. `--cet` is x86-64
-  only; `--bti` and `--pac-ret` are AArch64 only.
+  only; `--bti` and `--pac-ret` are AArch64 only, and not yet
+  implemented (milestone 21).
 - **Direct ELF output** (`--emit=obj`). It writes an ELF relocatable object
   directly:
   - the sections and the symbol table;
@@ -1545,8 +1554,8 @@ requests.
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-x86-64-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-x86-64-asm` 10 and 11 |
 
-`lean-verified-c-compiler` milestone 1 unblocks two integration gates, so
-it goes first. `lean-x86-float` milestones 3, 6 and 7 unblock the most
+`lean-verified-c-compiler` milestone 1, which unblocks two integration
+gates, is done, as are its milestones 2 and 3. `lean-x86-float` milestones 3, 6 and 7 unblock the most
 work in other repositories, so they take priority within its plan.
 
 ## Milestones
@@ -1595,7 +1604,8 @@ work in other repositories, so they take priority within its plan.
       the CLI (`lean-x86asm` to `lean-verified-asm`), and move every pin
       and link to the repository's new name; add `--target` and the
       target field of the JSON format, with
-      `aarch64` refused until milestone 15 provides it.
+      `aarch64` refused until milestone 15 provided it (it is now
+      accepted; see `docs/ASM.md`).
     - Add the `ubuntu-24.04-arm` CI job and the cross-toolchain and
       QEMU steps of the local gate, running the architecture-neutral
       tests on AArch64.
@@ -1616,9 +1626,10 @@ work in other repositories, so they take priority within its plan.
       the relocation kinds the smoke test needs (local branches, `bl`
       to a symbol, `adrp`/`:lo12:` data references); target dispatch in
       `check`, `print` and the CLI; and an end-to-end test from JSON to
-      a linked, running AArch64 program. The codecs of the other
-      relocation kinds come with milestones 16 and 20, which introduce
-      them.
+      a linked, running AArch64 program. The codecs cover the whole of
+      Kraken's AArch64 AST, so the other relocation kinds are already
+      valid JSON; the checker refuses them until milestones 16 and 20,
+      which introduce them.
 16. **AArch64 program structure.** The AArch64 relocation kinds other
     than TLS, their link-model meaning, the three code models with their
     lowering and range theorems for those kinds, ELF hygiene without
