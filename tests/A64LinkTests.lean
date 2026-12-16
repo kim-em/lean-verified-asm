@@ -399,14 +399,15 @@ def ldrAt (s : String) (a : Int64) : List AArch64Asm.Item :=
   some "sections[0].items[3]: adrp x0, (hcm + 24): the address \"hcm\"+24 is outside the common \
     symbol \"hcm\" (0 to 16): a reference to a common symbol stays within it"
 
--- A function that relies on a canonical PLT entry: the entry is at a multiple of 16, so a scaled
+-- A function that relies on a canonical PLT entry: the entry is at a multiple of 8 (16-byte
+-- entries, 24-byte ones under `-z force-bti` or `-z pac-plt`), so a scaled
 -- access is at a multiple of its size (black box: `ldr x0, [x0, :lo12:f+1]` and `+4` are
 -- refused, `+8` and `+16` link).
 #guard [8, 16].all fun a => verdicts (prog (ldrAt "ef" a)) (plt := true) == [true, false, false]
 #guard [1, 4].all fun a => verdicts (prog (ldrAt "ef" a)) (plt := true) == [false, false, false]
 #guard errText (prog (ldrAt "ef" 4)) (tgt .nonPic (plt := true)) ==
   ["sections[0].items[4]: ldr x0, [x0, :lo12:(ef + 4)]: a 8-byte :lo12: access to \"ef\"+4, at \
-    offset 4 of its canonical PLT entry (aligned to 16), not a multiple of 8"]
+    offset 4 of its canonical PLT entry (aligned to 8), not a multiple of 8"]
 
 /-! ## Addends -/
 
@@ -428,6 +429,10 @@ def ldrAt (s : String) (a : Int64) : List AArch64Asm.Item :=
   | .ok frag => frag.fixups.map (fun f => (f.kind, f.symbol, f.addend)) ==
       (instrRefList i).filterMap fun r => r.kind?.map (·, r.sym, r.addend)
   | .error _ => false
+-- The comparison covers every scaled `:lo12:` kind, the halfword one included.
+#guard [Encode.RelocKind.ldst8AbsLo12Nc, .ldst16AbsLo12Nc, .ldst32AbsLo12Nc, .ldst64AbsLo12Nc,
+    .addAbsLo12Nc].all fun k => (formPairs ++ gotPairs).any fun (i, _) =>
+  (instrRefList i).any (·.kind? == some k)
 -- And the data words' relocations.
 #guard (wordFixup 8 (L "g")).map (·.kind) == some .abs64 &&
   (wordFixup 4 (L "g")).map (·.kind) == some .abs32 &&

@@ -392,7 +392,9 @@
       from a read-only section and a canonical PLT entry from any (a black-box probe of section
       kind × form × target);
     - a scaled `:lo12:` access to a function relying on a canonical PLT entry has an addend
-      that is a multiple of its size (the entry is 16-aligned);
+      that is a multiple of its size (the entry is 8-aligned: 16-byte entries, 24-byte ones
+      under `-z force-bti` or `-z pac-plt`); a global common replaced by a strong definition
+      elsewhere in the link needs that definition at least as aligned (a link requirement);
     - `ABS32` only under `nonPic`, and to a shared library's name only by relying on a copy or
       canonical PLT entry another reference forces;
     - under `nonPic`, a writable `ABS64` word to an extern name not declared an object needs
@@ -411,6 +413,10 @@
     - a relocated reference stays within its label's section, or has `|A| ≤ 2^22` to an
       external name.
   - The ±4 GiB GOT window is a hypothesis: `ld` never checks `ADR_GOT_PAGE`.
+  - Gap: the link check's guarantee (`CheckedProgram.fixups_allowed`) covers the relocations
+    of instructions and data words only. Those GNU `as` generates for metadata, such as
+    `.eh_frame`'s `R_AARCH64_PREL32` to the code from the CFI directives, are not modelled or
+    checked (not assigned).
   - Tests:
     - `tests/A64LinkTests.lean` (new): every rule under each code model and opt-in, the cases
       `ld` mislinks silently, the forcing rules, `kindOk`, and `Ref.kind?` against the
@@ -1717,7 +1723,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `inline-asm` unassigned; `--assume-copy-relocs` and `--assume-canonical-plt` since 16.4) |
 | End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE); the per-feature harnesses come with milestones 16–22 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
-| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (TLS: 20) |
+| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | 16 (TLS: 20) |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | 16, 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 17 |

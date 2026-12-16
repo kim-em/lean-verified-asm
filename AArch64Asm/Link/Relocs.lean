@@ -39,8 +39,11 @@ emitted, so this file connects the two, as `X86Asm.Link.Relocs` does on x86-64:
   addends): those are the code-model checker's.
 
 The link checker that combines it with the code-model checker is `Interface.checkLink`, stage 7
-of `Interface.check`. These are statements about `itemFixups`, which are an item's relocations
-as GNU `as` emits them only for a program that passes the earlier stages (every name declared
+of `Interface.check`. These are statements about `itemFixups`, the relocations of the
+instructions and data words. They are not about the relocations GNU `as` generates for
+metadata (`.eh_frame`'s `R_AARCH64_PREL32` to the code, from the CFI directives), which
+`itemFixups` does not model: a known gap. And they are an item's relocations as GNU `as` emits
+them only for a program that passes the earlier stages (every name declared
 or defined, word and operand shapes, label differences within one section). The guarantee for
 the program as linked is therefore stated on a checked program,
 `CheckedProgram.fixups_allowed`. The range theorem that uses it is milestone 16's step 16.6.

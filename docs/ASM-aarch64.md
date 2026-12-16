@@ -711,9 +711,10 @@ function a canonical PLT entry:
   allocated section (`.tdata` included), writable or read-only, forces it, except a GOT form, a
   branch and `ABS32`. Unlike x86-64, a PC-relative reference alone forces the entry, and so does
   a `:lo12:` operand in a writable section, which does not force a copy;
-* the entry is at a multiple of 16 (`.plt` is aligned to 16 and its entries are 16 bytes), so a
-  scaled `:lo12:` access to the function plus `a` needs `a` a multiple of the access size (black
-  box: `ld` refuses `ldr x0, [x0, :lo12:f+4]` and links `f+8`).
+* the entry is at a multiple of 8, so a scaled `:lo12:` access to the function plus `a` needs
+  `a` a multiple of the access size (black box: `ld` refuses `ldr x0, [x0, :lo12:f+4]` and
+  links `f+8`). `.plt` is aligned to 16 and its entries are 16 bytes, but 24 bytes under
+  `-z force-bti` or `-z pac-plt` (black box), so only 8 holds for every link.
 
 The contract is that of *Canonical PLT entries* in [`ASM-x86_64.md`](ASM-x86_64.md). The
 fixtures `tests/json/aarch64/valid/copyreloc.json` and `canonical_plt.json` link and run each
@@ -736,11 +737,15 @@ that a call through the canonical entry reaches `puts`. Without the opt-in, or u
   access size at the final layout. The label's section must also be guaranteed that alignment
   (its largest alignment item, and 4 if it holds an instruction), since the linker refuses the
   relocation otherwise. For a common symbol, local or not, the symbol's alignment must be a
-  multiple of the access size and so must `a`: `as` (for a local one, at the end of `.bss`) and
-  `ld` place it at a multiple of its alignment. Black box: with `.local cmn` and
-  `.comm cmn, 8, 8`, `ld` refuses `ldr x1, [x1, :lo12:cmn+1]`. For a function that relies on a
-  canonical PLT entry, `a` must be a multiple of the access size, since the entry is at a
-  multiple of 16. The alignment of a copied object, which `ld` chooses, and of another object's
+  multiple of the access size and so must `a`. `as` places a local common at a multiple of its
+  alignment, at the end of `.bss`. Black box: with `.local cmn` and `.comm cmn, 8, 8`, `ld`
+  refuses `ldr x1, [x1, :lo12:cmn+1]`. `ld` places a global common the same way, unless a strong
+  definition in another object of the link replaces it. That definition's alignment, and its
+  size, must then be at least the common's: this is a link requirement, the user's. Black box:
+  with a 4-aligned replacement of an 8-aligned common, `ld` warns ("alignment 4 of normal
+  symbol … is smaller than 8 used by the common definition"), and refuses the 8-byte access it
+  misaligns rather than mislinking. For a function that relies on a canonical PLT entry, `a`
+  must be a multiple of the access size, since the entry is at a multiple of 8. The alignment of a copied object, which `ld` chooses, and of another object's
   label (an undefined hidden symbol) is not known here: a misaligned access to one is the
   user's, and `ld` refuses it rather than mislinking.
 * **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word, branch
@@ -787,8 +792,10 @@ nothing. Three examples, each refused by `check` (`tests/A64LinkTests.lean`):
   read but the encoder reduces to `w`.
 
 So the guarantee is stated on a checked program. `CheckedProgram.fixups_allowed` says that every
-fixup of every item is of a kind the code model allows for its symbol, given the forcing
-evidence. `CheckedProgram.encode_ok` and `CheckedProgram.word_modelled` say that the fixups are
+fixup of every instruction and data word is of a kind the code model allows for its symbol,
+given the forcing evidence. It does not cover the relocations `as` generates for metadata: the
+CFI directives make `.eh_frame` refer to the code (`R_AARCH64_PREL32`), and `itemFixups` has
+nothing for a CFI item. That gap is listed in STATUS.md. `CheckedProgram.encode_ok` and `CheckedProgram.word_modelled` say that the fixups are
 the item's relocations. They combine `CheckedProgram.checkLink` with stages 1 to 6 through
 `Program.allowed_of_relocErrors`, `Interface.encode_ok_of_checkLink` and
 `Interface.word_modelled_of_checkLink`. The rules on references as written (no `b`/`bl` to a
@@ -1317,6 +1324,8 @@ it. In outline:
   TLS in 20);
 * AAPCS64 frames, CFI emission, the classifier and varargs (milestone 17, integer part; floating
   point and HFAs in milestone 18);
+* a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
+  which the link check's guarantee does not cover (not assigned);
 * the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,
   the constant pool, the integer builtins, `csel`-based select (milestone 19; floating point in
   18);

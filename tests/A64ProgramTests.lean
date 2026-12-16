@@ -91,6 +91,8 @@ def formPairs : List (Instr × String) := [
   (I (.LDRSB (w := .W32) .W0 (off .X1 0)), "ldrsb w0, [x1]"),
   (I (.LDURSB (w := .W64) .X0 (ua .X1 (-3))), "ldursb x0, [x1, #-3]"),
   (I (.LDRH .W0 (off .X1 2)), "ldrh w0, [x1, #2]"),
+  (I (.LDRH .W0 (offE .X1 (.lo12 (plus "d" 2)))), "ldrh w0, [x1, :lo12:(d + 2)]"),
+  (I (.STRH .W0 (offE .X1 (.lo12 (L "d")))), "strh w0, [x1, :lo12:d]"),
   (I (.LDURH .W0 (ua .X1 1)), "ldurh w0, [x1, #1]"),
   (I (.STRH .W0 (roff .X1 RegOrZr.W2 .UXTW .E1)), "strh w0, [x1, w2, uxtw #1]"),
   (I (.STURH .W0 (ua .X1 (-2))), "sturh w0, [x1, #-2]"),

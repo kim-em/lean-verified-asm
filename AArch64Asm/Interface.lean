@@ -661,13 +661,17 @@ def refMessage? (t : Target) (N : Names) (L : Layout.Layout) (s : Section) (si :
 /-- A scaled `:lo12:` access (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or `prfm`
 of `2`, `4` or `8` bytes) to `l + a`, `l` a label of this program, at a multiple of its size:
 the section is guaranteed that alignment and `l + a` is at a multiple of it at the layout `L`
-(the linker refuses the relocation otherwise). For a common symbol `l` (which has no label;
-`as`, for a local one, and `ld` place it at a multiple of its alignment), the alignment is
-the symbol's, and `a` is a multiple of the size; for a function that relies on a canonical PLT
-entry (`plt`: its `SymInfo.cpltForced`), the entry is at a multiple of 16 (black box: `.plt` is
-aligned to 16 and its entries are 16 bytes), and `a` is a multiple of the size. A copied
-object's alignment is `ld`'s choice and another object's label's is that object's: those are
-the user's contract (`ld` refuses a misaligned access, it does not mislink). -/
+(the linker refuses the relocation otherwise). For a common symbol `l` (which has no label),
+the alignment is the symbol's, and `a` is a multiple of the size: `as` places a local one at a
+multiple of its alignment, and `ld` a global one, unless a strong definition elsewhere in the
+link replaces it; that definition's alignment (and size) at least the common's is then a link
+requirement, the user's (black box: with a smaller one `ld` warns, and refuses an access it
+misaligns; it does not mislink). For a function that relies on a canonical PLT entry (`plt`:
+its `SymInfo.cpltForced`), the entry is at a multiple of 8 (black box: `.plt` is aligned to 16,
+its entries are 16 bytes, and 24 under `-z force-bti` or `-z pac-plt`), and `a` is a multiple
+of the size. A copied object's alignment is `ld`'s choice and another object's label's is that
+object's: those are the user's contract (`ld` refuses a misaligned access, it does not
+mislink). -/
 def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool) (pos : Pos)
     (i : Instr) : List Error :=
   match Encode.encode i with
@@ -687,7 +691,7 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool
         if !plt f.symbol || f.addend % (scale : Int) == 0 then none else
         some (.reference pos s!"{Kraken.AArch64.Print.instr i}: a {scale}-byte :lo12: access to \
           {repr f.symbol}{AArch64.addendText f.addend}, at offset {f.addend} of its canonical PLT \
-          entry (aligned to 16), not a multiple of {scale}")
+          entry (aligned to 8), not a multiple of {scale}")
     | some (ls, o) =>
       let al := N.align.getD ls 1
       let off := (o : Int) + f.addend
@@ -953,9 +957,12 @@ supported shape, a label difference within one section, every operand of a suppo
 since only then are an item's relocations, as GNU `as` emits them, its `itemFixups`. A checked
 program passes all of them (`wellFormed`, `parts`), so the guarantee is stated here. -/
 
-/-- **Every relocation of a checked program is allowed**: each fixup of each item
-(`itemFixups`) is of a kind the code model allows for its symbol, given the forcing evidence
-(`fixupAllowed`, `Program.relocInfo`), or one `as` resolves itself. -/
+/-- **Every relocation of a checked program's instructions and data words is allowed**: each
+fixup of each item (`itemFixups`) is of a kind the code model allows for its symbol, given the
+forcing evidence (`fixupAllowed`, `Program.relocInfo`), or one `as` resolves itself. Not
+covered: the relocations GNU `as` generates for metadata, such as the `R_AARCH64_PREL32` from
+`.eh_frame` to the code that the CFI directives (`.cfi_startproc` …) make; `itemFixups` has
+none for a CFI item. -/
 theorem fixups_allowed {s : Section} (hs : s ∈ c.program.sections) {it : Item}
     (hit : it ∈ s.items) {f : VerifiedAsm.Encode.Fixup Encode.RelocKind} (hf : f ∈ itemFixups it) :
     fixupAllowed c.target.codeModel it.isInstr
