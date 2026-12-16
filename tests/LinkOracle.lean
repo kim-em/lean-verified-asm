@@ -60,6 +60,16 @@ open X86Asm VerifiedAsm LinkSample
 def cmName : CodeModel → String
   | .nonPic => "nonpic" | .pie => "pie" | .pic => "pic"
 
+/-- This thread's CPU time in nanoseconds: the first field of Linux's
+`/proc/thread-self/schedstat`. Where that file is missing, falls back to the monotonic clock. -/
+def cpuNanos : IO Nat := do
+  try
+    let s ← IO.FS.readFile "/proc/thread-self/schedstat"
+    match (s.splitOn " ").head?.bind String.toNat? with
+    | some t => return t
+    | none => IO.monoNanosNow
+  catch _ => IO.monoNanosNow
+
 def main (args : List String) : IO UInt32 := do
   let some dir := args[0]? | IO.eprintln "usage: link-oracle DIR"; return 2
   let mut bad := false
@@ -196,20 +206,20 @@ def main (args : List String) : IO UInt32 := do
   -- Performance smoke test: the link checker (`checkCodeModel` and `relocErrors`) must scale
   -- linearly. It checks `n` and `4n` short branches, each to the next item, with as many
   -- symbols, and fails if the larger check takes more than 10 times as long as the smaller one
-  -- (linear work gives about 4, quadratic about 16). Each time is the fastest of three runs, and
-  -- the two sizes are compared with each other rather than with a wall-clock limit, so that a
-  -- loaded machine does not fail the test (#88).
+  -- (linear work gives about 4, quadratic about 16). Each time is the fastest of three runs, in
+  -- this thread's CPU time where Linux provides it (`cpuNanos`), so neither time spent
+  -- descheduled on a loaded machine nor the machine's speed affects the verdict (#88).
   let n := 4000 + (args.length - args.length)
   let pairsSmall := branchPairs n
   let pairsLarge := branchPairs (4 * n)
   let mut small := 0
   let mut large := 0
   for i in [0:3] do
-    let t0 ← IO.monoNanosNow
+    let t0 ← cpuNanos
     let errsSmall ← IO.lazyPure fun _ => pairsSmall.checkLink .pie
-    let t1 ← IO.monoNanosNow
+    let t1 ← cpuNanos
     let errsLarge ← IO.lazyPure fun _ => pairsLarge.checkLink .pie
-    let t2 ← IO.monoNanosNow
+    let t2 ← cpuNanos
     small := if i == 0 then t1 - t0 else min small (t1 - t0)
     large := if i == 0 then t2 - t1 else min large (t2 - t1)
     if i == 0 then
