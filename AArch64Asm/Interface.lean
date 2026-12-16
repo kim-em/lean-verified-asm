@@ -58,18 +58,23 @@ relaxation (`Layout.finalLayout`):
    reference (`Check.refError?`: GOT forms only to global or weak symbols, no `b`/`bl` and no
    direct reference to an undefined weak symbol, no direct reference to a preemptible name but
    one that relies on a copy relocation or canonical PLT entry the program forces, `ABS32` only
-   under `nonPic` and never to a name that may be in a shared library, `ABS64` under `--pie` and
-   `--pic` only in a writable section), and the rules that need the layout: from an allocated
-   section no reference names a label of a non-allocated one (`loadIssue`); a relocated
-   reference to a label of this program stays within the label's section, to an external name
+   under `nonPic` and to a name that may be in a shared library only relying on one, `ABS64`
+   under `--pie` and `--pic` only in a writable section, and under `nonPic` in a writable
+   section to a name that may be a shared library's function only with
+   `--assume-canonical-plt` and not to an undefined weak one), and the rules that need the
+   layout: from an allocated section no reference, a GOT form included, names a label of a
+   non-allocated one (`loadIssue`); a relocated reference to a label of this program stays
+   within the label's section, to a common symbol within the symbol, to another external name
    has an addend of at most `2 ^ 22`, and an `adrp` or a 4-byte word has an addend in
    `[-2^31, 2^31)` (`addendIssue`); a scaled `:lo12:` access is at a multiple of its size, at
-   the final layout, in a section guaranteed that alignment (`lo12AlignErrors`); a difference of
+   the final layout, in a section guaranteed that alignment, or within a common symbol aligned
+   to it (`lo12AlignErrors`); a difference of
    labels, and a word relative to itself to a label of its own section name, which GNU `as`
    folds, name no weak or preemptible symbol and no label of a mergeable section (`foldIssue`).
    Then, at the items it does not report, every emitted relocation must be of a kind the code
-   model allows for its symbol (`Program.relocErrors`, `CodeModel.kindOk`), and every
-   instruction with a symbolic operand must encode (`Error.unencoded`, reported only when 1 and
+   model allows for its symbol, given the same forcing evidence (`Program.relocErrors`,
+   `Program.forced`, `CodeModel.kindOk`), and every instruction that names a symbol
+   (`AArch64.instrRefs`) must encode (`Error.unencoded`, reported only when 1 and
    2 find nothing, since they give the reason). The branch rules of 5 are part of the reference
    rules too: a `b`/`bl` does not go to a data symbol (`object`, `tlsObject`), to a label of a
    non-executable section, or from allocated code to a label of a non-allocated one, and has no
@@ -536,10 +541,11 @@ def addendOk (a : Int) : Bool := decide (-2 ^ 31 ≤ a ∧ a < 2 ^ 31)
 /-- The addend rules of a relocated reference `r` (an `adrp`, a `:lo12:` operand, a `b`/`bl`
 the assembler does not resolve, or a data word): to a label of this program, `l + a` is within
 `l`'s section at the layout `L` (from its start to its end, inclusive), so that it is in the
-window the code model guarantees for the section; to a name not defined here, `|a|` is at most
-`Check.addendBound` (`2 ^ 22`); and an `adrp`'s and a 4-byte word's addend is in `[-2^31, 2^31)`
+window the code model guarantees for the section; to a common symbol (which has no label),
+`l + a` is within it (from 0 to its size, inclusive); to another name not defined here, `|a|`
+is at most `Check.addendBound` (`2 ^ 22`); and an `adrp`'s and a 4-byte word's addend is in `[-2^31, 2^31)`
 (`addendOk`). -/
-def addendIssue (L : Layout.Layout) (r : Ref) : Option String :=
+def addendIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
   let a := r.addend
   match L.labels[r.sym]? with
   | some (ls, o) =>
@@ -553,9 +559,18 @@ def addendIssue (L : Layout.Layout) (r : Ref) : Option String :=
       some s!"the addend {a} is not in [-2^31, 2^31)"
     else none
   | none =>
-    if a.natAbs ≤ Check.addendBound then none else
-    some s!"the addend {a} of a reference to {repr r.sym}, which is not defined in this \
-      program, is beyond ±2^22 (4194304), the code model's bound"
+    match N.syms[r.sym]?.bind (·.definition) with
+    | some (.common size _) =>
+      if a < 0 || a > size then
+        some s!"the address {repr r.sym}{AArch64.addendText a} is outside the common symbol \
+          {repr r.sym} (0 to {size}): a reference to a common symbol stays within it"
+      else if (r.field == .page || r.field matches .data _ 4) && !addendOk a then
+        some s!"the addend {a} is not in [-2^31, 2^31)"
+      else none
+    | _ =>
+      if a.natAbs ≤ Check.addendBound then none else
+      some s!"the addend {a} of a reference to {repr r.sym}, which is not defined in this \
+        program, is beyond ±2^22 (4194304), the code model's bound"
 
 /-- What `checkCodeModel` knows of `l` under `cm`, for a reference from `s` (`symInfo`). -/
 def Names.info (N : Names) (cm : CodeModel) (s : Section) (l : Kraken.Label) : SymInfo :=
@@ -579,8 +594,8 @@ def _root_.AArch64Asm.RefIssue.text (t : Target) (N : Names) (s : Section) (si :
       would hold the section's start; refer to it directly)"
   | .nullableBranch => s!"a branch to the undefined weak symbol {repr l} (it may be absent: ld \
       turns the branch into a nop in a static link, and into a call through a PLT entry to \
-      address 0 otherwise; call it through its GOT slot: adrp x16, :got:{l}; ldr x16, [x16, \
-      :got_lo12:{l}]; blr x16)"
+      address 0 otherwise; load its address from its GOT slot and call it only if it is not 0: \
+      adrp x16, :got:{l}; ldr x16, [x16, :got_lo12:{l}]; cbz x16, 1f; blr x16; 1:)"
   | .nullableDirect => s!"a direct reference to the undefined weak symbol {repr l} (it may be \
       absent, at address 0, but ld may resolve a direct reference to it elsewhere, silently: \
       load its address from its GOT slot, adrp Xd, :got:{l}; ldr Xd, [Xd, :got_lo12:{l}])"
@@ -592,26 +607,40 @@ def _root_.AArch64Asm.RefIssue.text (t : Target) (N : Names) (s : Section) (si :
         ", or, under the canonical-PLT contract, opt in with --assume-canonical-plt" else "")
     s!"a direct reference to {repr l}, which {preWhy N l}: reach it through its GOT slot \
       (adrp Xd, :got:{l}; ldr Xd, [Xd, :got_lo12:{l}]){hint}"
-  | .abs32Shared => s!"a 4-byte absolute data word to {repr l}, which may be in a shared library \
-      (ld refuses R_AARCH64_ABS32 against it, with a copy relocation or a canonical PLT entry \
-      too; use 8 bytes)"
+  | .abs32Shared => s!"a 4-byte absolute data word to {repr l}, which {preWhy N l}: ld refuses \
+      R_AARCH64_ABS32 against it unless another reference of the program forces a copy \
+      relocation or a canonical PLT entry (opted in, under the contract, with \
+      --assume-copy-relocs or --assume-canonical-plt; the word itself forces neither); use 8 bytes"
   | .abs32Pic => s!"a 4-byte absolute data word to {repr l} under --pie or --pic (it cannot be \
       relocated at load time; use 8 bytes)"
   | .textReloc => s!"an absolute data word to {repr l} in the read-only section {s.name.name} \
       under --pie or --pic (its dynamic relocation would be a text relocation; put it in a \
       writable section)"
+  | .functionWord => s!"an 8-byte data word to {repr l}, which may be a shared library's \
+      function: in a non-PIE executable ld resolves the word to a canonical PLT entry, the \
+      function's address only under the canonical-PLT contract (opt in with \
+      --assume-canonical-plt; or give the symbol type object if it is a data object, or load \
+      its address from its GOT slot, adrp Xd, :got:{l}; ldr Xd, [Xd, :got_lo12:{l}])"
+  | .nullableFunctionWord => s!"an 8-byte data word to the undefined weak symbol {repr l} in a \
+      non-PIE executable: if a shared library defines it as a function, ld resolves the word to \
+      a PLT entry that is not canonical, which is not 0 when the function is absent and is not \
+      its address elsewhere, silently (load its address from its GOT slot, adrp Xd, :got:{l}; \
+      ldr Xd, [Xd, :got_lo12:{l}], or give the symbol type object if it is a data object)"
 
 /-- The error of one reference `r` from section `s` (`si` its symbol's facts), if any: the code
 model's (`Check.refError?`), then, for a word relative to itself to a label of its own section
 name (which `as` folds), the fold rules (`foldIssue`) and its addend; for any other relocated
 reference but a local-only branch, the load rule (`loadIssue`, but for `b`/`bl`, whose branch
-rules have it) and the addend rules (`addendIssue`). -/
+rules have it) and the addend rules (`addendIssue`); for a GOT form, the load rule (the slot of
+a symbol of a non-allocated section would not hold a loaded address). -/
 def refMessage? (t : Target) (N : Names) (L : Layout.Layout) (s : Section) (si : SymInfo)
     (r : Ref) : Option String :=
-  match Check.refError? t.codeModel s.name si r with
+  let dsoFn := N.syms[r.sym]?.any fun y => y.type != .object && y.visibility == .default
+  match Check.refError? t.codeModel t.assumeCanonicalPlt s.name si dsoFn r with
   | some k => some (k.text t N s si r.sym)
   | none =>
-    if r.got || r.field matches .condbr19 | .tstbr14 | .adr then none
+    if r.got then loadIssue N s r.sym
+    else if r.field matches .condbr19 | .tstbr14 | .adr then none
     else if r.field matches .data true _ && si.here then
       (foldIssue t.codeModel N r.sym).orElse fun _ =>
         if r.field == .data true 4 && !addendOk r.addend then
@@ -619,12 +648,14 @@ def refMessage? (t : Target) (N : Names) (L : Layout.Layout) (s : Section) (si :
     else if r.resolvedByAs si then none
     else
       let load := if r.field matches .branch26 _ then none else loadIssue N s r.sym
-      load.orElse fun _ => addendIssue L r
+      load.orElse fun _ => addendIssue N L r
 
 /-- A scaled `:lo12:` access (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or `prfm`
 of `2`, `4` or `8` bytes) to `l + a`, `l` a label of this program, at a multiple of its size:
 the section is guaranteed that alignment and `l + a` is at a multiple of it at the layout `L`
-(the linker refuses the relocation otherwise). -/
+(the linker refuses the relocation otherwise). For a common symbol `l` (which has no label;
+`as`, for a local one, and `ld` place it at a multiple of its alignment), the alignment is
+the symbol's, and `a` is a multiple of the size. -/
 def lo12AlignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (i : Instr) : List Error :=
   match Encode.encode i with
   | .error _ => []
@@ -633,7 +664,13 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (i : Instr) : Li
       | .ldst16AbsLo12Nc => 2 | .ldst32AbsLo12Nc => 4 | .ldst64AbsLo12Nc => 8 | _ => 1
     if scale == 1 then none else
     match (L.labels[f.symbol]? : Option (String × Nat)) with
-    | none => none
+    | none => match N.syms[f.symbol]?.bind (·.definition) with
+      | some (Definition.common _ al) =>
+        if al % scale == 0 && f.addend % (scale : Int) == 0 then none else
+        some (.reference pos s!"{Kraken.AArch64.Print.instr i}: a {scale}-byte :lo12: access to \
+          {repr f.symbol}{AArch64.addendText f.addend}, at offset {f.addend} of the common symbol \
+          {repr f.symbol} (aligned to {al}), not a multiple of {scale}")
+      | _ => none
     | some (ls, o) =>
       let al := N.align.getD ls 1
       let off := (o : Int) + f.addend
@@ -642,34 +679,19 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (i : Instr) : Li
         {repr f.symbol}{AArch64.addendText f.addend}, at offset {off} of section {ls} (aligned to \
         {al}), not a multiple of {scale}")
 
-/-- The references of an item (`AArch64.instrRefList`, `AArch64.wordRef`). -/
-def itemRefs : Item → List Ref
-  | .kraken (.instr i) => AArch64.instrRefList i
-  | .kraken (.word n e) => (AArch64.wordRef n e).toList
-  | _ => []
-
 /-- **The code-model checker** (see the module documentation and `AArch64Asm.Program.CodeModel`):
 every reference of every item by `refMessage?`, with the evidence of copy relocations and
 canonical PLT entries (`SymInfo.copyForced`, `cpltForced`: under `nonPic`, opted in, and some
-reference of the program forces it, `Check.forcesCopy`, `Check.forcesCanonicalPlt`); an
+reference of the program forces it, `Program.forced`, which the link check shares); an
 instruction none of whose references is refused also has its scaled `:lo12:` accesses checked
 (`lo12AlignErrors`); and a difference of labels, which `as` folds, names labels of this program
 that `foldIssue` allows. -/
 def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
   let cm := t.codeModel
-  let scan := (t.assumeCopyRelocs || t.assumeCanonicalPlt) && cm == .nonPic
-  let empty : Std.HashSet Kraken.Label := {}
-  let (forced, pltForced) := if !scan then (empty, empty)
-    else p.sections.foldl (init := (empty, empty)) fun acc s => s.items.foldl (init := acc)
-      fun acc it => (itemRefs it).foldl (init := acc) fun (f, c) r =>
-        (if Check.forcesCopy s.name r then f.insert r.sym else f,
-         if Check.forcesCanonicalPlt s.name r then c.insert r.sym else c)
+  let F := p.forced cm t.assumeCopyRelocs t.assumeCanonicalPlt
   p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
     let pos := Pos.item si ii
-    let info (l : Kraken.Label) : SymInfo :=
-      let i := N.info cm s l
-      { i with copyForced := t.assumeCopyRelocs && i.copy && forced.contains l,
-               cpltForced := t.assumeCanonicalPlt && i.cplt && pltForced.contains l }
+    let info (l : Kraken.Label) : SymInfo := withForced F l (N.info cm s l)
     let txt := itemText it
     let refs := (itemRefs it).filterMap fun r =>
       (refMessage? t N L s (info r.sym) r).map fun w => Error.reference pos s!"{txt}: {w}"
@@ -713,11 +735,11 @@ theorem relocErrors_of_checkLink {t : Target} {p : Program} {N : Names} {L : Lay
   rw [List.filter_eq_nil_iff] at h2
   exact List.eq_nil_iff_forall_not_mem.mpr fun x hx => by simpa using h2 x hx
 
-/-- If the link checker finds nothing, every instruction of the program with a symbolic operand
-is encoded, so `itemFixups` has all its relocations. -/
+/-- If the link checker finds nothing, every instruction of the program that names a symbol
+(`AArch64.instrRefs`) is encoded, so `itemFixups` has all its relocations. -/
 theorem encode_ok_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
     (h : checkLink t p N L = []) {s : Section} (hs : s ∈ p.sections) {i : Instr}
-    (hit : Item.kraken (.instr i) ∈ s.items) (hr : AArch64.instrRefList i ≠ []) :
+    (hit : Item.kraken (.instr i) ∈ s.items) (hr : AArch64.instrRefs i ≠ []) :
     ∃ frag, Encode.encode i = .ok frag :=
   Program.encode_ok_of_relocErrors (relocErrors_of_checkLink h) hs hit hr
 

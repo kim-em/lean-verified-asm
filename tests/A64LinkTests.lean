@@ -46,6 +46,15 @@ def wk : Symbol := { name := "wk", binding := .weak }
 def hw : Symbol := { name := "hw", binding := .weak, visibility := .hidden }
 /-- A common symbol of default visibility (copyable). -/
 def cmn : Symbol := { name := "cmn", type := .object, definition := some (.common 8 8) }
+/-- A local and a hidden common symbol of 16 bytes aligned to 8, which `as` and `ld` place. -/
+def lcm : Symbol :=
+  { name := "lcm", binding := .local, type := .object, definition := some (.common 16 8) }
+def hcm : Symbol :=
+  { name := "hcm", visibility := .hidden, type := .object, definition := some (.common 16 8) }
+/-- An undefined weak data object (`wo`). -/
+def wo : Symbol := { name := "wo", binding := .weak, type := .object }
+/-- A global data object defined in a non-allocated section (`gn`). -/
+def gnDef : Symbol := obj "gn"
 
 def syms : List Symbol := [gDef, hDef, loDef, wdDef, fDef, eo, ef, en, hx, wk, hw]
 
@@ -130,6 +139,15 @@ def nl : SectionName := .custom ".nl" { alloc := false }
 
 /-! ## The GOT forms -/
 
+-- Not to a symbol of a non-allocated section, from an allocated one: its slot would not hold a
+-- loaded address (black box: `ld` fills it with the offset in the section).
+def nlSec : AArch64Asm.Section :=
+  { name := nl, items := [Item.label "gn", Item.int 8 0] }
+#guard verdicts (prog (got "gn") [nlSec] [gnDef]) == [false, false, false]
+#guard (errText (prog (got "gn") [nlSec] [gnDef])).head? ==
+  some "sections[0].items[3]: adrp x0, :got:gn: \"gn\" is in the non-allocated section .nl, \
+    which is not loaded"
+
 -- Every global or weak name, defined or not, under every code model.
 #guard ["g", "h", "wd", "f", "eo", "ef", "en", "hx", "wk", "hw"].all fun s =>
   verdicts (prog (got s)) == [true, true, true]
@@ -153,18 +171,45 @@ def nl : SectionName := .custom ".nl" { alloc := false }
 -- static link and sends it through a PLT entry to address 0 otherwise.
 #guard ["wk", "hw"].all fun s => [call s, jump s].all fun r =>
   verdicts (prog r) == [false, false, false]
+-- The diagnostic tests the GOT slot for 0 before the indirect call.
 #guard errText (prog (call "hw")) ==
   ["sections[0].items[3]: bl hw: a branch to the undefined weak symbol \"hw\" (it may be absent: \
     ld turns the branch into a nop in a static link, and into a call through a PLT entry to \
-    address 0 otherwise; call it through its GOT slot: adrp x16, :got:hw; ldr x16, [x16, \
-    :got_lo12:hw]; blr x16)"]
+    address 0 otherwise; load its address from its GOT slot and call it only if it is not 0: \
+    adrp x16, :got:hw; ldr x16, [x16, :got_lo12:hw]; cbz x16, 1f; blr x16; 1:)"]
 
 /-! ## Data words -/
 
 -- `ABS64` in a writable section: a dynamic relocation, to any name (an undefined weak one
--- resolves to 0).
-#guard ["g", "h", "wd", "f", "eo", "ef", "en", "hx", "wk", "hw", ".Ld"].all fun s =>
+-- resolves to 0) under `--pie` and `--pic`; under `nonPic`, to a name not declared a data object
+-- that a shared library may define as a function, see below.
+#guard ["g", "h", "wd", "f", "eo", "hx", "hw", ".Ld"].all fun s =>
   verdicts (prog [] [word .data 8 false s]) == [true, true, true]
+#guard verdicts (prog [] [word .data 8 false "wo"] (more := [wo])) == [true, true, true]
+-- Under `nonPic`, to an extern function or untyped name, `ld` resolves the word to a canonical
+-- PLT entry (black box: a protected function's address in its library differs), so it relies on
+-- the canonical-PLT contract; the word itself forces the entry.
+#guard ["ef", "en"].all fun s =>
+  verdicts (prog [] [word .data 8 false s]) == [false, true, true] &&
+  verdicts (prog [] [word .data 8 false s]) (plt := true) == [true, true, true] &&
+  verdicts (prog [] [word .data 8 false s]) (copy := true) == [false, true, true]
+#guard errText (prog [] [word .data 8 false "en"]) ==
+  ["sections[2].items[1]: .8byte en: an 8-byte data word to \"en\", which may be a shared \
+    library's function: in a non-PIE executable ld resolves the word to a canonical PLT entry, the \
+    function's address only under the canonical-PLT contract (opt in with \
+    --assume-canonical-plt; or give the symbol type object if it is a data object, or load its \
+    address from its GOT slot, adrp Xd, :got:en; ldr Xd, [Xd, :got_lo12:en])"]
+-- Under `nonPic`, to an undefined weak name of default visibility not declared an object: if a
+-- shared library defines it as a function, `ld` resolves the word to a PLT entry that is not
+-- canonical, nonzero when the function is absent (black box, silently); opt-in or not.
+#guard verdicts (prog [] [word .data 8 false "wk"]) (copy := true) (plt := true) ==
+  [false, true, true]
+#guard errText (prog [] [word .data 8 false "wk"]) ==
+  ["sections[2].items[1]: .8byte wk: an 8-byte data word to the undefined weak symbol \"wk\" in a \
+    non-PIE executable: if a shared library defines it as a function, ld resolves the word to a \
+    PLT entry that is not canonical, which is not 0 when the function is absent and is not its \
+    address elsewhere, silently (load its address from its GOT slot, adrp Xd, :got:wk; ldr Xd, \
+    [Xd, :got_lo12:wk], or give the symbol type object if it is a data object)"]
 -- `ABS64` in a read-only section: under `--pie` and `--pic` a text relocation; to an extern name
 -- only by relying on a copy or a canonical PLT entry; never to an undefined weak name.
 #guard ["h", "hx", ".Ld"].all fun s => verdicts (prog [] [word .rodata 8 false s]) == [true, false, false]
@@ -174,17 +219,35 @@ def nl : SectionName := .custom ".nl" { alloc := false }
 #guard verdicts (prog [] [word .rodata 8 false "ef"]) (plt := true) == [true, false, false]
 #guard ["wk", "hw"].all fun s =>
   verdicts (prog [] [word .rodata 8 false s]) (copy := true) (plt := true) == [false, false, false]
--- `ABS32` only under `nonPic`, and never to a name that may be in a shared library: `ld` refuses
--- it, with a copy relocation too.
+-- `ABS32` only under `nonPic`, and to a name that may be in a shared library only by relying on a
+-- copy or canonical PLT entry another reference forces: `ld` refuses it alone, and links it to
+-- the copy or the entry otherwise (black box, 2.42, 2.45.1, 2.46).
 #guard ["g", "h", "hx", ".Ld"].all fun s => [SectionName.data, .rodata].all fun sec =>
   verdicts (prog [] [word sec 4 false s]) == [true, false, false]
 #guard ["eo", "ef", "en", "wk", "hw"].all fun s =>
   verdicts (prog [] [word .rodata 4 false s]) (copy := true) (plt := true) == [false, false, false]
--- (`ABS32` does not force the copy; the `adrp` does.)
-#guard (errText (prog (adrpAdd "eo") [word .rodata 4 false "eo"]) (tgt .nonPic (copy := true))) ==
-  ["sections[2].items[1]: .4byte eo: a 4-byte absolute data word to \"eo\", which may be in a \
-    shared library (ld refuses R_AARCH64_ABS32 against it, with a copy relocation or a canonical \
-    PLT entry too; use 8 bytes)"]
+#guard errText (prog [] [word .rodata 4 false "eo"]) (tgt .nonPic (copy := true)) ==
+  ["sections[2].items[1]: .4byte eo: a 4-byte absolute data word to \"eo\", which is not defined \
+    in this program (it may be in a shared library): ld refuses R_AARCH64_ABS32 against it unless \
+    another reference of the program forces a copy relocation or a canonical PLT entry (opted in, \
+    under the contract, with --assume-copy-relocs or --assume-canonical-plt; the word itself \
+    forces neither); use 8 bytes"]
+-- With the forcing reference (an `adrp`, a read-only `ABS64`, a `PREL32`, or, for a function, a
+-- writable `ABS64`), and the opt-in.
+#guard [adrpAdd "eo", []].all fun r => [word .rodata 4 false "eo", word .data 4 false "eo"].all
+  fun w => verdicts (prog r [w, word .rodata 8 false "eo"]) (copy := true) == [true, false, false]
+#guard verdicts (prog (adrpAdd "eo") [word .data 4 false "eo"]) (copy := true) == [true, false, false]
+#guard verdicts (prog [] [word .data 4 true "eo", word .data 4 false "eo"]) (copy := true) ==
+  [true, false, false]
+#guard verdicts (prog (adrpAdd "eo") [word .data 4 false "eo"]) (plt := true) ==
+  [false, false, false]
+#guard verdicts (prog (adrpAdd "ef") [word .data 4 false "ef"]) (plt := true) == [true, false, false]
+#guard verdicts (prog [] [word .data 8 false "ef", word .data 4 false "ef"]) (plt := true) ==
+  [true, false, false]
+#guard verdicts (prog [] [word .data 8 false "ef", word .data 4 false "ef"]) == [false, false, false]
+-- From a non-allocated section, nothing forces it.
+#guard verdicts (prog [] [word nl 8 false "eo", word .data 4 false "eo"]) (copy := true) ==
+  [false, false, false]
 -- `PREL32`/`PREL64` to another section: to a name that is not preemptible; an extern one by
 -- relying on a copy or a canonical PLT entry; never to an undefined weak one (`ld` links a
 -- `PREL32` to one under `-pie`, and to a hidden one even under `-shared`, silently).
@@ -263,6 +326,25 @@ end
 #guard (errText (prog (adrpAdd "ef"))).head?.map (·.endsWith
   ", or, under the canonical-PLT contract, opt in with --assume-canonical-plt") == some true
 
+/-! ## Common symbols -/
+
+-- A local or hidden common symbol is reached directly; a scaled `:lo12:` access to it is at a
+-- multiple of its size, and within it (black box: `ld` refuses a misaligned
+-- `LDST64_ABS_LO12_NC` to `cmn + 1`).
+def ldrAt (s : String) (a : Int64) : List AArch64Asm.Item :=
+  [ins (.ADRP .X0 (A64ProgramTests.plus s a)),
+    ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (A64ProgramTests.plus s a)))))]
+#guard ["lcm", "hcm"].all fun s =>
+  verdicts (prog (ldrAt s 8) (more := [lcm, hcm])) == [true, true, true] &&
+  verdicts (prog (ldrAt s 1) (more := [lcm, hcm])) == [false, false, false] &&
+  verdicts (prog (ldrAt s 24) (more := [lcm, hcm])) == [false, false, false]
+#guard errText (prog (ldrAt "lcm" 1) (more := [lcm])) ==
+  ["sections[0].items[4]: ldr x0, [x0, :lo12:(lcm + 1)]: a 8-byte :lo12: access to \"lcm\"+1, at \
+    offset 1 of the common symbol \"lcm\" (aligned to 8), not a multiple of 8"]
+#guard (errText (prog (ldrAt "hcm" 24) (more := [hcm]))).head? ==
+  some "sections[0].items[3]: adrp x0, (hcm + 24): the address \"hcm\"+24 is outside the common \
+    symbol \"hcm\" (0 to 16): a reference to a common symbol stays within it"
+
 /-! ## Addends -/
 
 -- To a label of this program, within its section (`.data` is 40 bytes).
@@ -312,6 +394,21 @@ def unenc : AArch64Asm.Program := prog [ins (.TBZ (w := .W64) .X0 64 (L ".Lf_end
 #guard (Interface.checkLink {} unenc (Interface.names unenc) (Layout.finalLayout unenc)).any
   (·.isUnencoded)
 #guard !(checkErrors {} unenc).any (·.isUnencoded) && !(checkErrors {} unenc).isEmpty
+-- A symbolic operand outside the relocated forms (a literal load, `ldr x0, .Ld`) too.
+def litLd : AArch64Asm.Program :=
+  prog [ins (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Ld" })))]
+#guard (Encode.encode ⟨.W64, .LDR .X0 (.lit (.addr { label := ".Ld" }))⟩
+  matches .error _)
+#guard (litLd.relocErrors .nonPic false false).map (·.2) == [.unencoded ".Ld"]
+#guard !(checkErrors {} litLd).isEmpty
+
+-- The emitted-relocation check uses the code-model checker's forcing evidence: a reference
+-- from a non-allocated section forces no canonical PLT entry, so a `PREL32` there to an extern
+-- function relies on none, opted in or not; with a forcing reference elsewhere, it does.
+#guard ((prog [] [word nl 4 true "ef"]).relocErrors .nonPic false true).map (·.2) ==
+  [.kind "ef" "R_AARCH64_PREL32"]
+#guard ((prog [] [word nl 4 true "ef", word .data 8 false "ef"]).relocErrors .nonPic false true).isEmpty
+#guard verdicts (prog [] [word nl 4 true "ef"]) (plt := true) == [false, false, false]
 
 -- A checked program passes the link checker (`CheckedProgram.checkLink`), so its relocations
 -- are allowed.

@@ -380,7 +380,8 @@
       `--assume-copy-relocs` and `--assume-canonical-plt` for `--target=aarch64` (no longer
       "not yet supported").
   - The rules follow the 16.0 black-box probes of GNU `ld` 2.42, 2.45.1 and 2.46
-    (`lxa-scratch/m16-probe/v3/REPORT.md`):
+    (`lxa-scratch/m16-probe/v3/REPORT.md`, and for the review of #97
+    `lxa-scratch/m164-probe/p10.sh`):
     - GOT forms reach any global or weak symbol, but no name of local binding;
     - no `b`/`bl`, and no direct reference other than a writable `ABS64` word, to an undefined
       weak symbol, hidden ones included;
@@ -388,7 +389,15 @@
       `nonPic` with an opt-in, relying on a copy or canonical PLT entry the program forces. A
       PC-relative or `:lo12:` reference forces either, as does `PREL` anywhere and `ABS64` in a
       read-only section. A writable `ABS64` forces a canonical PLT entry but not a copy;
-    - `ABS32` only under `nonPic`, and never to a shared library's name;
+    - `ABS32` only under `nonPic`, and to a shared library's name only by relying on a copy or
+      canonical PLT entry another reference forces;
+    - under `nonPic`, a writable `ABS64` word to an extern name not declared an object needs
+      `--assume-canonical-plt` (`ld` resolves it to a canonical PLT entry), and to an undefined
+      weak one of default visibility is refused (`ld` gives it a PLT entry that is not
+      canonical);
+    - GOT forms and scaled `:lo12:` accesses obey the layout rules too: no GOT form to a symbol
+      of a non-allocated section, and a common symbol's alignment and extent bound the
+      accesses to it;
     - a relocated reference stays within its label's section, or has `|A| ≤ 2^22` to an
       external name.
   - The ±4 GiB GOT window is a hypothesis: `ld` never checks `ADR_GOT_PAGE`.
@@ -1767,7 +1776,8 @@ this library at `076f3f98` (the milestone-13 split):
   - The reference errors' texts are new. Each is `INSTR: REASON`, where `INSTR` is the
     instruction or data word as printed (`.4byte .Lx: …`).
   - The rules now accept the GOT forms, undefined hidden symbols referenced directly, and
-    `ABS64` words in writable sections to preemptible names.
+    `ABS64` words in writable sections to preemptible names (under `nonPic`, to a name not
+    declared an object, with `--assume-canonical-plt`).
   - The rules now refuse the following, which milestone 15 accepted:
     - `b`/`bl` to an undefined weak symbol;
     - a relocated reference whose target leaves its label's section;

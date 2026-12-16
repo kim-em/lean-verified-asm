@@ -23,14 +23,18 @@ emitted, so this file connects the two, as `X86Asm.Link.Relocs` does on x86-64:
   global symbol), which leave no relocation;
 * `CodeModel.kindOk cm remote k`: the kinds the code model allows for a name that is remote
   (indirect, and not resolved into the executable by a copy relocation or a canonical PLT
-  entry) or not. `ABS32` only under `nonPic` and for a name that is not remote; the other
+  entry the user opted into and the program forces, `Program.forced`, the code-model checker's
+  evidence) or not. `ABS32` only under `nonPic` and for a name that is not remote; the other
   `direct` kinds (`ADR_PREL_PG_HI21`, the `:lo12:` kinds, `PREL32`/`PREL64`, and the local-only
   branch kinds) only for a name that is not remote; the GOT kinds, `ABS64`, `CALL26` and
   `JUMP26` always;
 * `Program.relocErrors`: every other fixup must be `kindOk` for its symbol (`RelocIssue.kind`),
-  and an instruction with a symbolic operand that the encoder cannot encode is reported
-  (`RelocIssue.unencoded`), since its relocations are unknown;
-* `Program.allowed_of_relocErrors`: then every fixup of the program is allowed.
+  and an instruction that names a symbol (`AArch64.instrRefs`) and that the encoder cannot
+  encode is reported (`RelocIssue.unencoded`), since its relocations are unknown;
+* `Program.allowed_of_relocErrors`: then every fixup of the program is allowed, its kind
+  `kindOk` for its symbol, given the forcing evidence. It says nothing of the rules on
+  references as written (no `b`/`bl` to a nullable name, the words of `functionWord`, the
+  addends): those are the code-model checker's.
 
 The link checker that combines it with the code-model checker is `Interface.checkLink`; the
 range theorem that uses it is milestone 16's step 16.6.
@@ -97,13 +101,38 @@ def Encode.RelocKind.foldable : RelocKind → Bool
 def fixupResolvedByAs (f : Fixup RelocKind) (inCode : Bool) (si : SymInfo) : Bool :=
   f.kind.foldable && si.here && !si.pre && !si.weak && !(inCode && si.global)
 
-/-- A fixup the code model allows: `as` resolves it, or its kind is allowed for its symbol (with
-`assumeCopy`, a copyable symbol's, and with `assumePlt`, a function's that may have a canonical
-PLT entry, as for a symbol that is not remote). -/
-def fixupAllowed (cm : CodeModel) (assumeCopy assumePlt : Bool) (inCode : Bool)
-    (si : SymInfo) (f : Fixup RelocKind) : Bool :=
+/-- A fixup the code model allows: `as` resolves it, or its kind is allowed for its symbol, which
+is remote when it is indirect and relies on no copy relocation or canonical PLT entry
+(`SymInfo.copyForced`, `cpltForced`: the evidence `withForced` sets). -/
+def fixupAllowed (cm : CodeModel) (inCode : Bool) (si : SymInfo) (f : Fixup RelocKind) : Bool :=
   fixupResolvedByAs f inCode si ||
-    CodeModel.kindOk cm (si.pre && !(assumeCopy && si.copy) && !(assumePlt && si.cplt)) f.kind
+    CodeModel.kindOk cm (si.pre && !si.copyForced && !si.cpltForced) f.kind
+
+/-- The references of an item (`AArch64.instrRefList`, `AArch64.wordRef`). -/
+def itemRefs : Item → List Ref
+  | .kraken (.instr i) => AArch64.instrRefList i
+  | .kraken (.word n e) => (AArch64.wordRef n e).toList
+  | _ => []
+
+/-- The names the program forces a copy relocation of (`Check.forcesCopy`) and a canonical PLT
+entry for (`Check.forcesCanonicalPlt`), when that is evidence: under `nonPic`, with
+`assumeCopy` for the first and `assumePlt` for the second (empty otherwise). The code-model
+checker and `Program.relocErrors` share it. -/
+def Program.forced (p : Program) (cm : CodeModel) (assumeCopy assumePlt : Bool) :
+    Std.HashSet Kraken.Label × Std.HashSet Kraken.Label :=
+  let empty : Std.HashSet Kraken.Label := {}
+  if cm != .nonPic || !(assumeCopy || assumePlt) then (empty, empty)
+  else p.sections.foldl (init := (empty, empty)) fun acc s => s.items.foldl (init := acc)
+    fun acc it => (itemRefs it).foldl (init := acc) fun (f, c) r =>
+      (if assumeCopy && Check.forcesCopy s.name r then f.insert r.sym else f,
+       if assumePlt && Check.forcesCanonicalPlt s.name r then c.insert r.sym else c)
+
+/-- `si`, the facts of `l`, with the evidence fields set from the forced names `F`
+(`Program.forced`): a copyable name the program forces a copy of, and a function it forces a
+canonical PLT entry for. -/
+def withForced (F : Std.HashSet Kraken.Label × Std.HashSet Kraken.Label) (l : Kraken.Label)
+    (si : SymInfo) : SymInfo :=
+  { si with copyForced := si.copy && F.1.contains l, cpltForced := si.cplt && F.2.contains l }
 
 /-- What the code-model rules know of `l` under `cm`, for a reference from a section named
 `sec`: `secs` gives each label's section name, `syms` each name's first symbol-table entry. -/
@@ -125,27 +154,37 @@ inductive RelocIssue where
   | unencoded (sym : Kraken.Label)
   deriving DecidableEq, Repr, Inhabited
 
-/-- An instruction with a symbolic operand that the encoder does not encode: its relocations
-are unknown (`itemFixups` has none for it). -/
+/-- An instruction that names a symbol (`AArch64.instrRefs`: in any operand, a literal load's
+included) and that the encoder does not encode: its relocations are unknown (`itemFixups` has
+none for it). -/
 def unencoded (it : Item) : List RelocIssue :=
   match it with
   | .kraken (.instr i) => match Encode.encode i with
     | .ok _ => []
-    | .error _ => ((AArch64.instrRefList i).head?.map fun r => .unencoded r.sym).toList
+    | .error _ => ((AArch64.instrRefs i).head?.map .unencoded).toList
   | _ => []
 
+/-- The facts `Program.relocErrors` uses for a reference to `l` from a section named `sec`:
+`symInfo`, with the forcing evidence of `Program.forced`. -/
+def Program.relocInfo (p : Program) (cm : CodeModel) (assumeCopy assumePlt : Bool) (sec : String)
+    (l : Kraken.Label) : SymInfo :=
+  withForced (p.forced cm assumeCopy assumePlt) l
+    (symInfo cm (Layout.labelSections p) (symIndex p.symbols) sec l)
+
 /-- The emitted relocations `cm` does not allow, and the instructions with symbolic operands
-whose relocations are unknown, at their items. -/
+whose relocations are unknown, at their items. A name relies on a copy relocation or a
+canonical PLT entry only on the evidence the code-model checker uses (`Program.forced`). -/
 def Program.relocErrors (p : Program) (cm : CodeModel) (assumeCopy assumePlt : Bool) :
     List (Pos × RelocIssue) :=
   let secs := Layout.labelSections p
   let idx := symIndex p.symbols
+  let F := p.forced cm assumeCopy assumePlt
   p.sections.zipIdx.flatMap fun (s, si) =>
     s.items.zipIdx.flatMap fun (it, ii) =>
       (unencoded it).map (Pos.item si ii, ·) ++
       (itemFixups it).filterMap fun f =>
-        if fixupAllowed cm assumeCopy assumePlt (Item.isInstr it)
-            (symInfo cm secs idx s.name.name f.symbol) f then none
+        if fixupAllowed cm (Item.isInstr it)
+            (withForced F f.symbol (symInfo cm secs idx s.name.name f.symbol)) f then none
         else some (Pos.item si ii, .kind f.symbol (RelocKind.elfName f.kind))
 
 theorem List.zipIdx_flatMap_eq_nil {α β} {l : List α} {g : α × Nat → List β}
@@ -160,22 +199,22 @@ theorem List.zipIdx_flatMap_eq_nil {α β} {l : List α} {g : α × Nat → List
 theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
     (h : p.relocErrors cm assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
     {it : Item} (hit : it ∈ s.items) {f : Fixup RelocKind} (hf : f ∈ itemFixups it) :
-    fixupAllowed cm assumeCopy assumePlt it.isInstr
-      (symInfo cm (Layout.labelSections p) (symIndex p.symbols) s.name.name f.symbol) f = true := by
+    fixupAllowed cm it.isInstr (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) f =
+      true := by
   unfold Program.relocErrors at h
   simp only at h
   obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hs
   obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hit
   have := List.filterMap_eq_nil_iff.mp (List.append_eq_nil_iff.mp h).2 f hf
   simp only [ite_eq_left_iff, reduceCtorEq, imp_false, Bool.not_eq_true] at this
-  simpa using this
+  simpa [Program.relocInfo] using this
 
-/-- If `relocErrors` finds nothing, every instruction of the program with a symbolic operand is
-encoded, so `itemFixups` has all its relocations. -/
+/-- If `relocErrors` finds nothing, every instruction of the program that names a symbol
+(`AArch64.instrRefs`) is encoded, so `itemFixups` has all its relocations. -/
 theorem Program.encode_ok_of_relocErrors {p : Program} {cm : CodeModel}
     {assumeCopy assumePlt : Bool} (h : p.relocErrors cm assumeCopy assumePlt = [])
     {s : Section} (hs : s ∈ p.sections) {i : Instr}
-    (hit : Item.kraken (.instr i) ∈ s.items) (hr : AArch64.instrRefList i ≠ []) :
+    (hit : Item.kraken (.instr i) ∈ s.items) (hr : AArch64.instrRefs i ≠ []) :
     ∃ frag, Encode.encode i = .ok frag := by
   unfold Program.relocErrors at h
   simp only at h
@@ -187,7 +226,7 @@ theorem Program.encode_ok_of_relocErrors {p : Program} {cm : CodeModel}
   cases Encode.encode i with
   | ok frag => intro _; exact ⟨frag, rfl⟩
   | error _ =>
-    cases e : AArch64.instrRefList i with
+    cases e : AArch64.instrRefs i with
     | nil => exact absurd e hr
     | cons r rs => simp
 

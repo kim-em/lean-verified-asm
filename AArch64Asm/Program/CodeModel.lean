@@ -27,7 +27,8 @@ defined global or weak one of default visibility) or nullable (an undefined weak
 visibility, which may resolve to 0). A reference to an indirect name goes through its GOT slot
 (`adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]`), is a `b`/`bl` (through the PLT; not to a
 nullable name), or is an 8-byte absolute data word in an allocated, writable, non-TLS section
-(a symbolic dynamic relocation). On AArch64 every direct sequence (`adrp` and `:lo12:`) is
+(a symbolic dynamic relocation; under `nonPic`, to a name that may be a function, see
+`functionWord`). On AArch64 every direct sequence (`adrp` and `:lo12:`) is
 PC-relative, under every code model.
 
 **The rules** (`Check.refError?`), from black-box GNU `ld` probes, 2.42, 2.45.1 and 2.46 alike
@@ -47,9 +48,16 @@ PC-relative, under every code model.
   (`SymInfo.copyForced`, `SymInfo.cpltForced`). Under `-shared`, `ld` refuses only `adrp` and
   `PREL` in a read-only section to a preemptible definition, and links `:lo12:` alone and `PREL`
   in `.data` to the local definition, silently;
-* `ABS32` never to a name that may be in a shared library (`abs32Shared`: `ld` refuses it, copy
-  or not), and not at all under `pie` and `pic` (`abs32Pic`); under `pie` and `pic` an `ABS64`
-  word is in a writable section (`textReloc`: otherwise a text relocation).
+* `ABS32` not at all under `pie` and `pic` (`abs32Pic`), and to a name that may be in a shared
+  library only by relying on a copy or canonical PLT entry another reference forces
+  (`abs32Shared`: `ld` refuses it alone, and links it to the copy or the entry otherwise); under
+  `pie` and `pic` an `ABS64` word is in a writable section (`textReloc`: otherwise a text
+  relocation);
+* under `nonPic`, an `ABS64` word in a writable section to an indirect name of default
+  visibility not declared an object, which may be a shared library's function: `ld` resolves it to a canonical PLT entry,
+  so it relies on the canonical-PLT contract (`functionWord`, without `--assume-canonical-plt`;
+  the word itself forces the entry), and to an undefined weak one it gives a PLT entry that is
+  not canonical, nonzero when the function is absent (`nullableFunctionWord`).
 
 **Copy relocations and canonical PLT entries.** Under `nonPic`, with `--assume-copy-relocs`, a
 direct reference may rely on `ld` copying an extern data object into the executable
@@ -198,12 +206,21 @@ inductive RefIssue where
   | nullableDirect
   /-- A direct reference to a preemptible name that relies on nothing the program forces. -/
   | preemptibleDirect
-  /-- An `ABS32` word to a name that may be in a shared library. -/
+  /-- An `ABS32` word to a name that may be in a shared library, which relies on no copy
+  relocation or canonical PLT entry the program forces. -/
   | abs32Shared
   /-- An `ABS32` word under `pie` or `pic`. -/
   | abs32Pic
   /-- An `ABS64` word in a read-only section under `pie` or `pic`. -/
   | textReloc
+  /-- Under `nonPic`, an `ABS64` word in a writable section to a preemptible name that may be a
+  shared library's function (of default visibility, not declared an object), without
+  `--assume-canonical-plt`: `ld` resolves it to a canonical PLT entry. -/
+  | functionWord
+  /-- Under `nonPic`, an `ABS64` word in a writable section to an undefined weak name of default
+  visibility not declared an object: if a shared library defines it as a function, `ld`
+  resolves the word to a PLT entry that is not canonical. -/
+  | nullableFunctionWord
   deriving DecidableEq, Repr, Inhabited
 
 namespace Check
@@ -252,25 +269,36 @@ def addendBound : Nat := 2 ^ 22
 
 /-- The code-model error of a reference `r` in section `sec` under `cm`, if any (see the module
 documentation); `si` describes its symbol, with the evidence fields (`copyForced`,
-`cpltForced`) set by the program-wide checker. The branch rules other than `nullableBranch` (no
-data symbol, no addend through the PLT, the local-only branches) are the branch-target checks'
-(`AArch64Asm.Interface.branchErrors`); the fold, load and addend rules are the program-wide
-checker's. -/
-def refError? (cm : CodeModel) (sec : SectionName) (si : SymInfo) (r : Ref) : Option RefIssue :=
+`cpltForced`) set by the program-wide checker, `dsoFn` says the symbol may be bound to a shared
+library's function (of default visibility and not declared a data object), and `assumePlt` is
+`--assume-canonical-plt`. The branch rules other than
+`nullableBranch` (no data symbol, no addend through the PLT, the local-only branches) are the
+branch-target checks' (`AArch64Asm.Interface.branchErrors`); the fold, load and addend rules are
+the program-wide checker's. -/
+def refError? (cm : CodeModel) (assumePlt : Bool) (sec : SectionName) (si : SymInfo)
+    (dsoFn : Bool) (r : Ref) : Option RefIssue :=
   if r.got then (if si.global then none else some .gotLocal) else
   match r.field with
   | .branch26 _ => if si.nullable then some .nullableBranch else none
   | .condbr19 | .tstbr14 | .adr => none
   | f =>
-    -- An 8-byte absolute word in allocated, writable, non-TLS data: a dynamic relocation.
-    let dynWord := f == .data false 8 && dynRelocOk sec
     let abs32 := f == .data false 4
     -- Opted in, and forced by the program (`nonPic` only).
     let relies := si.pre && (si.copyForced || si.cpltForced) && !sec.isTls
-    if si.nullable && !dynWord then some .nullableDirect
-    else if relies && abs32 then some .abs32Shared
-    else if si.pre && !relies && !dynWord then some .preemptibleDirect
+    -- An 8-byte absolute word in allocated, writable, non-TLS data: a dynamic relocation, but
+    -- for a non-PIC executable's word to a shared library's function, which `ld` resolves to a
+    -- PLT entry: canonical (under the contract) for a name that is not weak, not canonical for
+    -- an undefined weak one (black box, 2.42, 2.45.1, 2.46).
+    if f == .data false 8 && dynRelocOk sec then
+      if cm == .nonPic && si.pre && dsoFn then
+        if si.nullable then some .nullableFunctionWord
+        else if assumePlt then none else some .functionWord
+      else none
+    else if si.nullable then some .nullableDirect
     else if abs32 && cm != .nonPic then some .abs32Pic
+    -- `ABS32` relies on a copy or canonical PLT entry another reference forces (it forces
+    -- neither itself: `ld` refuses it alone).
+    else if si.pre && !relies then some (if abs32 then .abs32Shared else .preemptibleDirect)
     else if f == .data false 8 && cm != .nonPic && !sec.flags.write then some .textReloc
     else none
 

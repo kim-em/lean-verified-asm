@@ -435,6 +435,17 @@ See "References and code models" for the rules.
 * `:lo12:` on its own, or a `PREL` word in `.data`, to a preemptible name under `--pic`. `ld`
   binds it to the local definition.
 * A GOT form to a name of local binding. The slot would hold the section's start.
+* A GOT form, from an allocated section, to a symbol of a non-allocated one. The slot holds the
+  symbol's offset in its section, which is not a loaded address.
+* Non-PIC, an 8-byte word in a writable section to an undefined weak symbol of default
+  visibility that is not declared an object. If a shared library defines it as a function, `ld`
+  resolves the word to a PLT entry that is not canonical (the executable's dynamic symbol keeps
+  `st_value` 0). The word is then not 0 when the function is absent at run time, and is not
+  the function's address in other modules.
+* Non-PIC, an 8-byte word in a writable section to an extern function or untyped name, without
+  `--assume-canonical-plt`. `ld` resolves it to a canonical PLT entry, which is the function's
+  address only under the canonical-PLT contract: for a protected function, the library's own
+  address differs.
 
 ## The `Arch` instance
 
@@ -603,9 +614,9 @@ preemptible; *hidden extern* is an undefined symbol of hidden, protected or inte
 | GOT form | ✓ (✗ for local binding) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `b`/`bl` | ✓ (not to data) | ✓ (no addend) | ✗ (data) | ✓ (no addend) | ✓ (no addend) | ✗ |
 | `adrp`, `:lo12:` | ✓ | ✗ | `nonPic` with `--assume-copy-relocs`, else ✗ | `nonPic` with `--assume-canonical-plt`, else ✗ | ✗ | ✗ |
-| `ABS64` in a writable section | ✓ | ✓ (dynamic) | ✓ (dynamic) | ✓ (dynamic) | ✓ (dynamic) | ✓ (dynamic; 0 if absent) |
+| `ABS64` in a writable section | ✓ | ✓ (dynamic) | ✓ (dynamic) | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic; 0 if absent); `nonPic` only for a hidden one or one declared an object |
 | `ABS64` in a read-only section | `nonPic` only | ✗ | `nonPic` opt-in | `nonPic` opt-in | ✗ | ✗ |
-| `ABS32` | `nonPic` only | ✗ | ✗ | ✗ | ✗ | ✗ |
+| `ABS32` | `nonPic` only | ✗ | `nonPic` opt-in, forced by another reference | `nonPic` opt-in, forced by another reference | ✗ | ✗ |
 | `PREL32`, `PREL64` | ✓ | ✗ | `nonPic` opt-in | `nonPic` opt-in | ✗ | ✗ |
 
 These rules hold under every code model:
@@ -622,20 +633,30 @@ These rules hold under every code model:
   model's other windows. The checker does not check it.
 * **No `b`/`bl` to an undefined weak symbol**, hidden ones included (Q4 of the milestone-16
   plan). `ld` turns such a branch into a `nop` in a static link, and into a call through a PLT
-  entry to address 0 otherwise. Call such a symbol through its GOT slot instead:
-  `adrp x16, :got:w`, `ldr x16, [x16, :got_lo12:w]`, `blr x16`.
+  entry to address 0 otherwise. Load the symbol's address from its GOT slot instead, and call it
+  only if it is not 0: `adrp x16, :got:w`, `ldr x16, [x16, :got_lo12:w]`, `cbz x16, 1f`,
+  `blr x16`, `1:`.
 * **No direct reference to an undefined weak symbol**, except an 8-byte absolute word in an
-  allocated, writable, non-TLS section, which holds 0 when the symbol is absent. `ld` gets the
+  allocated, writable, non-TLS section, which holds 0 when the symbol is absent. Under `nonPic`
+  that word must name a hidden symbol, or one declared an object: if a shared library defines
+  a default-visibility one as a function, `ld` resolves the word to a PLT entry that is not
+  canonical, nonzero even when the function is absent (`nullableFunctionWord`). `ld` gets the
   other forms wrong without a diagnostic. To a hidden undefined weak symbol it resolves `adrp`
   (with `add`) and `PREL32` to a nonzero address, even under `-pie` and `-shared`. Under `-pie`
   it also links a `PREL32` word to a default-visibility one.
 * **No direct reference to a preemptible name**, except an 8-byte absolute word in an
   allocated, writable, non-TLS section (a symbolic dynamic relocation), and the opt-in
-  references below. Under `-shared`, `ld` refuses only `adrp` and `PREL` in a read-only section
+  references below. Under `nonPic` that word, to a name not declared an object, needs
+  `--assume-canonical-plt` (`functionWord`): if the name is a shared library's function, `ld`
+  resolves the word to a canonical PLT entry, not to a dynamic relocation (black box, typed or
+  untyped alike), so it relies on the canonical-PLT contract. The word itself forces the entry. Under `-shared`, `ld` refuses only `adrp` and `PREL` in a read-only section
   to a preemptible definition. It links `:lo12:` on its own, and `PREL` in `.data`, to the
   local definition, silently: the checker refuses them.
-* **`ABS32`** is accepted only under `nonPic`, and never to a name that may be in a shared
-  library. `ld` refuses it there, even with a copy relocation or a canonical PLT entry.
+* **`ABS32`** is accepted only under `nonPic`. To a name that may be in a shared library, it
+  must rely on a copy relocation or a canonical PLT entry that another reference forces, opted
+  in. `ld` refuses the word alone, and links it to the copy or the entry when another reference
+  forces one (black box: an `adrp`, a read-only `ABS64`, a `PREL32`, or for a function a
+  writable `ABS64`). `ABS32` itself forces neither, so it is not in the forcing rules.
 * **Under `pie` and `pic`, `ABS64`** must be in a writable section. Otherwise its dynamic
   relocation would be a text relocation, which PIE and PIC output never needs (PLAN.md, *Code
   models*).
@@ -684,8 +705,10 @@ that a call through the canonical entry reaches `puts`. Without the opt-in, or u
 **Rules that need the layout.** These also apply under every code model:
 
 * **Addends.** A relocated reference to a label of this program stays within the label's
-  section, at the final layout (from its start to its end, inclusive). A relocated reference to
-  a name not defined here has `|A| ≤ 2^22` (`Check.addendBound`, x86-64's bound). The range
+  section, at the final layout (from its start to its end, inclusive). A reference to a common
+  symbol, which has no label, stays within the symbol (from 0 to its size, inclusive). A
+  relocated reference to another name not defined here has `|A| ≤ 2^22` (`Check.addendBound`,
+  x86-64's bound). The range
   theorem's windows include both. An `adrp` and a 4-byte data word have an addend in
   `[-2^31, 2^31)`: `as` rejects `.4byte .Lx+2^32`, absolute or relative, and `ld` rejects
   `adrp x0, .Lx+2^32` at `.Lx` (black box).
@@ -693,9 +716,13 @@ that a call through the canonical entry reaches `puts`. Without the opt-in, or u
   `prfm` of 2, 4 or 8 bytes) to `l + a`, for a label of this program, are at a multiple of the
   access size at the final layout. The label's section must also be guaranteed that alignment
   (its largest alignment item, and 4 if it holds an instruction), since the linker refuses the
-  relocation otherwise.
-* **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word or
-  branch names a label of a non-allocated one, since that section is not loaded.
+  relocation otherwise. For a common symbol, local or not, the symbol's alignment must be a
+  multiple of the access size and so must `a`: `as` (for a local one, at the end of `.bss`) and
+  `ld` place it at a multiple of its alignment. Black box: with `.local cmn` and
+  `.comm cmn, 8, 8`, `ld` refuses `ldr x1, [x1, :lo12:cmn+1]`.
+* **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word, branch
+  or GOT form names a label of a non-allocated one, since that section is not loaded. Black box:
+  `ld` fills the GOT slot of such a symbol with its offset in the section.
 * **What `as` folds.** Some references `as` resolves itself, without a relocation (black box): a
   difference of labels, and a word relative to itself to a label of its own section name. These
   name no weak symbol: a strong definition elsewhere would replace it, but the folded value
@@ -716,14 +743,19 @@ the encoder's fixups and the data words' (`itemFixups`), and the allowed kinds a
 `CodeModel.kindOk`:
 
 * for a *remote* name (indirect, and not relying on a copy or canonical PLT entry the user opted
-  into), only the GOT kinds, `ABS64`, `CALL26` and `JUMP26`;
+  into and the program forces: `Program.forced`, the code-model checker's own evidence), only
+  the GOT kinds, `ABS64`, `CALL26` and `JUMP26`;
 * `ABS32` only under `nonPic`.
 
-Every instruction with a symbolic operand must also encode, so that its relocations are known
+Every instruction that names a symbol (`AArch64.instrRefs`, a literal load's label included)
+must also encode, so that its relocations are known
 (`Error.unencoded`, which `check` reports only when the structural and instruction checkers find
 nothing). `CheckedProgram.checkLink` says a checked program passes it, and
 `Interface.encode_ok_of_checkLink` and `Program.allowed_of_relocErrors` (through
-`relocErrors_of_checkLink`) say what that gives. The range theorem that uses them is step 16.6.
+`relocErrors_of_checkLink`) say what that gives: every emitted relocation's kind is `kindOk`
+for its symbol, given the forcing evidence. The rules on references as written (no `b`/`bl` to
+a nullable name, the writable words under `nonPic`, the addends, the alignments) are the
+code-model checker's alone. The range theorem that uses them is step 16.6.
 
 The CLI case `tests/json/aarch64/valid/abs32.json` (a 4-byte absolute word) is accepted non-PIC
 and refused under `--pie` and `--pic`. `got.json` reaches `stdout` through its GOT slot, and is
