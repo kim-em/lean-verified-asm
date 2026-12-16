@@ -622,6 +622,15 @@ def wordsGlobal (items : List AArch64Asm.Item) : AArch64Asm.Program :=
     symbols := [{ name := "gx", type := .object, definition := some (.atLabel (.bytes 8)) }] }
 #guard errs (wordsGlobal [wordAt 4 (plus "gx" 2147483647),
   wordAt 4 (rel (plus "gx" 2147483647))]) == []
+-- A local label of a mergeable section with a nonzero addend: `as` keeps the label in the
+-- relocation, so only the addend is checked (black box: `.2byte .Lx+1` with `.Lx` at `2^16` in
+-- `.rodata.cst8` is a relocation against `.Lx`); with a zero addend it folds and refuses.
+def mergeBig : AArch64Asm.Section :=
+  { name := .rodataCst8, items := [.zero (2 ^ 32), Item.label ".Lm", .zero 8] }
+def wordsMerge (items : List AArch64Asm.Item) : AArch64Asm.Program :=
+  { sections := [{ name := .data, items }, mergeBig], symbols := [] }
+#guard errs (wordsMerge [wordAt 4 (plus ".Lm" 1), wordAt 4 (plus ".Lm" 8)]) == []
+#guard errs (wordsMerge [wordAt 4 (L ".Lm")]) == ["reference sections[0].items[0]"]
 -- A word relative to itself to a label of its own section, which `as` resolves: `as` checks the
 -- same value, global or not (black box), but the structural checker already refuses such a word
 -- in a section of `2^31` bytes or more (`wordMayOverflow`), so the value is in range.

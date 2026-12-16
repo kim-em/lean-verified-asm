@@ -551,16 +551,19 @@ def addendOk (a : Int) : Bool := decide (-2 ^ 31 ≤ a ∧ a < 2 ^ 31)
 symbol table, or of local binding) into: `l`'s offset in its section plus the addend, at the
 layout `L`, the addend of a relocation against the section symbol. Black box (2.42, 2.45.1,
 2.46): `as` refuses the word unless that value is in `(-2^32, 2^32)` ("value of … too large for
-field of 4 bytes"), `ABS32` and `PREL32` alike; to a symbol it keeps in the relocation (a global
-one) it checks only the addend. It checks the same value for a word relative to itself that it
-resolves, to a label of its own section of any binding; that value is in range already, since
-the structural checker bounds such a word's section below `2^31` (`wordMayOverflow`) and its
-addend is in `[-2^31, 2^31)`. -/
+field of 4 bytes"), `ABS32` and `PREL32` alike. To a symbol it keeps in the relocation it checks
+only the addend (`addendOk`): a global one, and a local label of a mergeable section with a
+nonzero addend (black box: `.2byte .Lx+1`, with `.Lx` at `2^16` in `.rodata.cst8`, is a
+relocation against `.Lx` with addend 1, and `.2byte .Lx` is refused). A same-section word
+relative to itself is resolved by `as`, not folded; the structural checker bounds its section
+below `2^31` (`wordMayOverflow`) and its addend is in `[-2^31, 2^31)`, so the value tested here
+is in range for it. -/
 def foldedWordIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
   if !(r.field matches .data _ 4) || N.ex.contains r.sym then none else
   match L.labels[r.sym]? with
   | none => none
   | some (ls, o) =>
+    if N.merge.getD ls false && r.addend != 0 then none else
     let v : Int := (o : Int) + r.addend
     if -2 ^ 32 < v && v < 2 ^ 32 then none else
     some s!"the 4-byte word to {repr r.sym}{AArch64.addendText r.addend}: GNU as folds it to \
