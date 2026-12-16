@@ -35,6 +35,15 @@ reaches it by a `PREL32`, `PREL64` or `ABS32` word or by `adrp` under `pie`, is 
 requirement (black box: `ld` refuses those forms against an `STT_GNU_IFUNC` symbol, and links
 the others to the resolved function).
 
+**The emitters** (`CodeModel.access`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`,
+`funcAddr`; into any `XReg`) produce the sequences the rules accept, under every code model:
+
+| reference | indirect | direct |
+|---|---|---|
+| data or function address | `adrp Xd, :got:s; ldr Xd, [Xd, :got_lo12:s]` | `adrp Xd, s; add Xd, Xd, :lo12:s` |
+| 64-bit data load | the GOT address, then `ldr Xd, [Xd]` | `adrp Xd, s; ldr Xd, [Xd, :lo12:s]` |
+| call | `bl s` (PLT); to a nullable name `adrp x16, :got:s; ldr x16, [x16, :got_lo12:s]; blr x16` | `bl s` |
+
 **The rules** (`Check.refError?`), from black-box GNU `ld` probes, 2.42, 2.45.1 and 2.46 alike
 (`docs/ASM-aarch64.md`, "References and code models"):
 
@@ -332,5 +341,125 @@ def refError? (cm : CodeModel) (assumePlt : Bool) (sec : SectionName) (si : SymI
     else none
 
 end Check
+
+/-! ## The access sequences and their emitters -/
+
+/-- Kraken code: directives over Kraken's AArch64 instructions and constants. -/
+abbrev Code := List Kraken.AArch64.Directive
+
+/-- How a reference reaches its symbol. -/
+inductive Access where
+  /-- Directly, relative to the code: `adrp Xd, s` (`ADR_PREL_PG_HI21`) and a `:lo12:s`
+  operand (`ADD_ABS_LO12_NC`, `LDST64_ABS_LO12_NC`). -/
+  | pageLo12
+  /-- Through the symbol's GOT slot: `adrp Xd, :got:s` (`ADR_GOT_PAGE`) and
+  `ldr Xd, [Xd, :got_lo12:s]` (`LD64_GOT_LO12_NC`). -/
+  | got
+  /-- A call `bl s` (`CALL26`): direct, or through a PLT entry or a veneer `ld` adds. -/
+  | branch
+  /-- A call through the GOT slot: its address in `x16` (`Access.got`), then `blr x16`. -/
+  | gotCall
+  deriving DecidableEq, Repr, Inhabited
+
+namespace CodeModel
+
+/-- How a reference of kind `k` to a symbol is emitted, for a symbol that is (`pre`, see
+`CodeModel.indirectName`) or is not indirect, and is (`nullable`, `nullableName`: an undefined
+weak symbol, which is also indirect) or is not nullable. An indirect name's address goes through
+its GOT slot. A call is a `bl` (through the PLT for a preemptible name), except to a nullable
+name, which goes through its GOT slot (no `b`/`bl` to a nullable name, Q4 of the milestone-16
+plan). On AArch64 the direct sequences are PC-relative under every code model, so the code
+model (`_cm`, kept so that the signature matches x86-64's) matters only through `pre`. Under
+`nonPic`, a direct sequence to a copyable or canonical-PLT name (`pre := false`) relies on the
+copy relocation or canonical PLT entry it forces (opted in with `--assume-copy-relocs`,
+`--assume-canonical-plt`). -/
+def access (_cm : CodeModel) (pre nullable : Bool) : RefKind → Access
+  | .call => if nullable then .gotCall else .branch
+  | .dataAddr | .dataLoad | .funcAddr => if pre then .got else .pageLo12
+
+end CodeModel
+
+namespace Emit
+
+/-- An instruction. -/
+def ins {w} (op : Operation w) : Kraken.AArch64.Directive := .instr ⟨w, op⟩
+
+/-- `adrp Xd, t`. -/
+def adrp (dst : XReg) (t : ConstExpr) := ins (.ADRP (.low (.reg dst) .W64) t)
+
+/-- `add Xd, Xn, #t`. -/
+def addImm (dst src : XReg) (t : ConstExpr) :=
+  ins (.ADD_e (w := .W64) (.low (.reg dst) .W64) (.low (.reg src) .W64)
+    (.imm { imm := t, shift := .S0 }))
+
+/-- `ldr Xt, [Xn, #t]`: 64 bits at `Xn + t`, unsigned offset. -/
+def ldr (dst base : XReg) (t : ConstExpr) :=
+  ins (.LDR (w := .W64) (.low (.reg dst) .W64)
+    (.addr { base := .low (.reg base) .W64, off := .imm { imm := t, index := none } }))
+
+/-- `bl t`. -/
+def bl (t : ConstExpr) := ins (.BL t)
+
+/-- `blr Xn`. -/
+def blr (r : XReg) := ins (.BLR (.low (.reg r) .W64))
+
+/-- `adrp Xd, :got:sym` and `ldr Xd, [Xd, :got_lo12:sym]`: the contents of `sym`'s GOT slot, its
+address. -/
+def gotLoad (sym : Kraken.Label) (dst : XReg) : Code :=
+  [adrp dst (.pg_hi21 (.sym .got sym)), ldr dst dst (.lo12 (.sym .got sym))]
+
+/-- The address of `sym` in `dst`: `adrp Xd, sym; add Xd, Xd, :lo12:sym`, or from its GOT slot
+(`Access.got`; a call's accesses as their address parts). -/
+def addrSeq (a : Access) (sym : Kraken.Label) (dst : XReg) : Code :=
+  match a with
+  | .pageLo12 | .branch => [adrp dst (.label sym), addImm dst dst (.lo12 (.label sym))]
+  | .got | .gotCall => gotLoad sym dst
+
+/-- 64 bits at `sym`, in `dst`: `adrp Xd, sym; ldr Xd, [Xd, :lo12:sym]` (`sym` 8-aligned, for
+`LDST64_ABS_LO12_NC`), or its address from its GOT slot, then `ldr Xd, [Xd]`. -/
+def loadSeq (a : Access) (sym : Kraken.Label) (dst : XReg) : Code :=
+  match a with
+  | .pageLo12 | .branch => [adrp dst (.label sym), ldr dst dst (.lo12 (.label sym))]
+  | .got | .gotCall => gotLoad sym dst ++ [ldr dst dst (.int64 0)]
+
+/-- The register a call through the GOT holds the callee's address in: `x16` (IP0), which
+AAPCS64 lets a call clobber, as a veneer or PLT entry does. -/
+def callReg : XReg := .X16
+
+/-- A call to `sym`: `bl sym`, or through its GOT slot (`adrp x16, :got:sym;
+ldr x16, [x16, :got_lo12:sym]; blr x16`), which reaches address 0 for an absent undefined weak
+`sym` (where `ld` would turn a `bl` into a `nop` or a call through a PLT entry). -/
+def callSeq (a : Access) (sym : Kraken.Label) : Code :=
+  match a with
+  | .got | .gotCall => gotLoad sym callReg ++ [blr callReg]
+  | .pageLo12 | .branch => [bl (.label sym)]
+
+/-- Program items. -/
+def items (c : Code) : List Item := c.map .kraken
+
+end Emit
+
+namespace CodeModel
+
+open Emit
+
+/-- The address of the data symbol `sym` in `dst`, for a symbol that is (`pre`) or is not
+indirect and is (`nullable`) or is not nullable (see `CodeModel.access`). -/
+def dataAddr (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) (dst : XReg) : Code :=
+  addrSeq (CodeModel.access cm pre nullable .dataAddr) sym dst
+
+/-- 64 bits at the data symbol `sym` in `dst`. -/
+def dataLoad (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) (dst : XReg) : Code :=
+  loadSeq (CodeModel.access cm pre nullable .dataLoad) sym dst
+
+/-- A call to `sym` (through `x16`, `Emit.callReg`, for a nullable one). -/
+def call (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) : Code :=
+  callSeq (CodeModel.access cm pre nullable .call) sym
+
+/-- The address of the function `sym` in `dst`. -/
+def funcAddr (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) (dst : XReg) : Code :=
+  addrSeq (CodeModel.access cm pre nullable .funcAddr) sym dst
+
+end CodeModel
 
 end AArch64Asm

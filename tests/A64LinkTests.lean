@@ -15,7 +15,8 @@ import A64ProgramTests
 reference form to every kind of name under each code model, with and without the opt-ins
 `assumeCopyRelocs` and `assumeCanonicalPlt`; the forcing rules; the cases GNU `ld` links without
 a diagnostic but wrongly (black box, binutils 2.42, 2.45.1 and 2.46), which the checker must
-refuse; and the agreement of `Ref.kind?` with the encoder's fixups.
+refuse; the agreement of `Ref.kind?` with the encoder's fixups; and the code-model emitters
+(step 16.5): their text, and every output passing `check` under every code model it applies to.
 
 `wordFixupFailures` (run by `lake test`) checks the modelled relocations of data words
 (`itemFixups`) of each fixture of `tests/json/aarch64/cases.json` with `"a64fixups"` against
@@ -702,4 +703,100 @@ def wordFixupFailures : IO (List String) := do
   [true, false, false]
 #guard verdicts (prog (adrpAdd "eo") [word nw 8 false "eo"]) == [false, false, false]
 #guard verdicts (prog [] [word nw 8 false "hx"]) == [true, true, true]
+
+/-! ## The emitters (step 16.5) -/
+
+section Emitters
+open CodeModel Emit
+
+/-- The printed lines of emitted code. -/
+def text (c : Code) : List String := c.map Kraken.AArch64.Print.directive
+
+-- The sequences, as `as` reads them.
+#guard text (Emit.addrSeq .pageLo12 "g" .X3) == ["adrp x3, g", "add x3, x3, :lo12:g"]
+#guard text (Emit.addrSeq .got "g" .X3) == ["adrp x3, :got:g", "ldr x3, [x3, :got_lo12:g]"]
+#guard text (Emit.loadSeq .pageLo12 "g" .X30) == ["adrp x30, g", "ldr x30, [x30, :lo12:g]"]
+#guard text (Emit.loadSeq .got "g" .X0) ==
+  ["adrp x0, :got:g", "ldr x0, [x0, :got_lo12:g]", "ldr x0, [x0]"]
+#guard text (Emit.callSeq .branch "f") == ["bl f"]
+#guard text (Emit.callSeq .gotCall "wk") ==
+  ["adrp x16, :got:wk", "ldr x16, [x16, :got_lo12:wk]", "blr x16"]
+
+-- The access each code model picks: through the GOT for an indirect name, a `bl` for every call
+-- but to a nullable name, which goes through the GOT.
+#guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
+  [RefKind.dataAddr, .dataLoad, .funcAddr].all (fun k =>
+    access cm true false k == .got && access cm true true k == .got &&
+      access cm false false k == .pageLo12) &&
+  access cm false false .call == .branch && access cm true false .call == .branch &&
+    access cm true true .call == .gotCall
+#guard text (dataAddr .pic true false "g" .X1) == text (Emit.addrSeq .got "g" .X1)
+#guard text (dataLoad .nonPic false false "g" .X1) == text (Emit.loadSeq .pageLo12 "g" .X1)
+#guard text (funcAddr .pie false false "f" .X2) == text (Emit.addrSeq .pageLo12 "f" .X2)
+#guard text (CodeModel.call .pie true false "ef") == ["bl ef"]
+#guard text (CodeModel.call .nonPic true true "wk") == text (Emit.callSeq .gotCall "wk")
+
+/-- Every name of the tests, with the common symbol and the undefined weak object. -/
+def allSyms : List Symbol := syms ++ [cmn, wo]
+
+/-- The names a data access may name, and those a call or a function's address may. -/
+def dataNames : List String :=
+  ["g", "h", "lo", "wd", ".Ld", "eo", "en", "hx", "wk", "hw", "cmn", "wo"]
+def fnNames : List String := ["f", "ef", "en", "hx", "wk", "hw"]
+
+/-- Every emitter's output for `sym` under `cm` into `dst`, by its indirection under `cm`
+(`CodeModel.indirectName`, `nullableName`). -/
+def emitted (cm : CodeModel) (sym : String) (dst : XReg) (fn : Bool) : List Code :=
+  let pre := cm.indirectName allSyms sym
+  let nul := nullableName allSyms sym
+  if fn then [funcAddr cm pre nul sym dst, CodeModel.call cm pre nul sym]
+  else [dataAddr cm pre nul sym dst, dataLoad cm pre nul sym dst]
+
+/-- Whether `check` accepts the program with code `c` under `t`. -/
+def accepts (t : Target) (c : Code) : Bool := ok t (prog (Emit.items c) (more := [cmn, wo]))
+
+def cms : List CodeModel := [.nonPic, .pie, .pic]
+
+-- Every emitter's output for every kind of name passes `check` under the code model it was
+-- emitted for.
+#guard cms.all fun cm =>
+  dataNames.all (fun s => (emitted cm s .X0 false).all (accepts (tgt cm))) &&
+  fnNames.all (fun s => (emitted cm s .X0 true).all (accepts (tgt cm)))
+-- And `--pic`'s output under every code model (shared-library code may be linked into an
+-- executable).
+#guard cms.all fun cm =>
+  dataNames.all (fun s => (emitted .pic s .X0 false).all (accepts (tgt cm))) &&
+  fnNames.all (fun s => (emitted .pic s .X0 true).all (accepts (tgt cm)))
+-- Into every register.
+def xregs : List XReg := [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10, .X11, .X12,
+  .X13, .X14, .X15, .X16, .X17, .X18, .X19, .X20, .X21, .X22, .X23, .X24, .X25, .X26, .X27, .X28,
+  .X29, .X30]
+#guard xregs.length == 31
+#guard cms.all fun cm => xregs.all fun r =>
+  ["g", "eo"].all (fun s => (emitted cm s r false).all (accepts (tgt cm))) &&
+  ["f", "ef", "wk"].all (fun s => (emitted cm s r true).all (accepts (tgt cm)))
+-- The indirect sequences are not just accepted: they are the ones the checker requires. A
+-- direct sequence (`pre := false`) to a name indirect under `cm` is refused (but for the opt-ins
+-- below), and a `bl` to a nullable one.
+#guard cms.all fun cm => dataNames.all fun s =>
+  !cm.indirectName allSyms s ||
+    (!accepts (tgt cm) (dataAddr cm false false s .X0) &&
+     !accepts (tgt cm) (dataLoad cm false false s .X0))
+#guard cms.all fun cm => ["wk", "hw"].all fun s =>
+  !accepts (tgt cm) (CodeModel.call cm true false s)
+
+-- The opt-ins, under `nonPic`: the direct sequences to a copyable object with
+-- `--assume-copy-relocs`, and to an extern function's address with `--assume-canonical-plt`,
+-- which force the copy and the entry themselves; under `--pie` and `--pic`, refused.
+#guard ["eo", "cmn"].all fun s =>
+  accepts (tgt .nonPic (copy := true)) (dataAddr .nonPic false false s .X5) &&
+  accepts (tgt .nonPic (copy := true)) (dataLoad .nonPic false false s .X5) &&
+  [CodeModel.pie, .pic].all fun cm =>
+    !accepts (tgt cm (copy := true)) (dataAddr cm false false s .X5)
+#guard accepts (tgt .nonPic (plt := true)) (funcAddr .nonPic false false "ef" .X5) &&
+  !accepts (tgt .pie (plt := true)) (funcAddr .pie false false "ef" .X5) &&
+  !accepts (tgt .nonPic (copy := true)) (funcAddr .nonPic false false "ef" .X5)
+
+end Emitters
+
 end A64LinkTests

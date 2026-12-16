@@ -16,9 +16,9 @@ distance only the final layout fixes (see "References and code models"). Milesto
 The GOT forms `adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]` are encoded, decoded, printed
 and checked against `as` and `ld` (step 16.3). The program checker applies the code-model rules
 under `nonPic`, `pie` and `pic`, with the opt-in copy relocations and canonical PLT entries, and
-the link check of the emitted relocations (step 16.4). What AArch64 does not have yet: the code
-models' emitters, the link model and its range and lowering theorems, and the data and link
-oracles (milestone 16), frames, CFI and calls as building blocks (17), floating point (18),
+the link check of the emitted relocations (step 16.4), and the code models' emitters produce
+the access sequences those rules accept (step 16.5). What AArch64 does not have yet: the link
+model and its range and lowering theorems, and the data and link oracles (milestone 16), frames, CFI and calls as building blocks (17), floating point (18),
 the other building blocks and the encoder's inverse theorem (19), atomics and TLS (20),
 BTI, PAC-ret and the stack protector (21), and the direct object writer and the peephole pass
 (22); see "What is not there yet".
@@ -616,6 +616,27 @@ writable 8-byte word with no addend), under every code model.
 branches (`b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz`, `adr`) go only to local labels of their own
 section name (see "Branch relaxation").
 
+**The emitters** (`CodeModel.access`, the `Emit` sequences, and `CodeModel.dataAddr`,
+`dataLoad`, `call` and `funcAddr`, into any `XReg`) produce, for each kind of reference
+(`RefKind`), the sequence the rules below accept. They take whether the name is indirect
+(`pre`, `CodeModel.indirectName`) and whether it is nullable (`nullable`, `nullableName`):
+
+| reference | indirect | direct |
+|---|---|---|
+| data or function address | `adrp Xd, :got:s; ldr Xd, [Xd, :got_lo12:s]` | `adrp Xd, s; add Xd, Xd, :lo12:s` |
+| 64-bit data load | the GOT address, then `ldr Xd, [Xd]` | `adrp Xd, s; ldr Xd, [Xd, :lo12:s]` |
+| call | `bl s` (through the PLT); to a nullable name `adrp x16, :got:s; ldr x16, [x16, :got_lo12:s]; blr x16` | `bl s` |
+
+The direct load's `:lo12:` is scaled (`LDST64_ABS_LO12_NC`), so `s` must be 8-aligned. A call
+to a nullable name reaches address 0 when the name is absent. To test for that first, load the
+address with `funcAddr` and branch on it, as `tests/json/aarch64/valid/weak_got_call.json`
+does. Under `nonPic` with an opt-in, a direct sequence to a copyable or canonical-PLT name
+(`pre := false`) forces the copy relocation or canonical PLT entry it relies on (see below).
+`tests/A64LinkTests.lean` checks the emitted text, and that every emitter's output for every
+kind of name passes `check` under the code model it was emitted for. `--pic`'s output passes
+under every code model, into every register. Step 16.7 proves that each sequence computes the
+name's binding.
+
 The rules come from black-box probes of GNU `ld`. Binutils 2.42, 2.45.1 and 2.46 behave
 identically. In the table, ✓ means accepted, ✗ refused, and "opt-in" means accepted only with
 the flag named, under `nonPic` only. *Defined* is a label or symbol of this program that is not
@@ -905,7 +926,9 @@ code-model checker's alone. The range theorem that uses them is step 16.6.
 
 The CLI case `tests/json/aarch64/valid/abs32.json` (a 4-byte absolute word) is accepted non-PIC
 and refused under `--pie` and `--pic`. `got.json` reaches `stdout` through its GOT slot, and is
-linked and run non-PIC and PIE.
+linked and run non-PIC and PIE. `weak_call.json` (a `bl` to an undefined weak symbol) is refused
+under every code model. `weak_got_call.json` calls the same symbol through its GOT slot, only if
+the slot is not 0, and is linked and run non-PIC and PIE with the symbol absent.
 
 ## The checks, in order
 
@@ -1423,9 +1446,8 @@ registers of milestone 18.
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
 it. In outline:
 
-* the code models' access sequences and their emitters (step 16.5), the AArch64 link model
-  with its range and lowering theorems, ELF hygiene and the data and link oracles (milestone 16;
-  TLS in 20);
+* the AArch64 link model with its range and lowering theorems, ELF hygiene and the data and
+  link oracles (milestone 16; TLS in 20);
 * AAPCS64 frames, CFI emission, the classifier and varargs (milestone 17, integer part; floating
   point and HFAs in milestone 18);
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
