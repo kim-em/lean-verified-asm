@@ -130,7 +130,9 @@ structure OracleArch (A : Arch) where
   `sym + a - .` (`pc = true`). -/
   dataRelocType : (pc : Bool) → (n : Nat) → String
   /-- The padding of an alignment to `2 ^ k` at offset `off` of a code section, with the fill
-  and whether data came last: pieces of bytes, each code (`true`) or data. -/
+  and `afterData` (`ESec.afterData`: whether the last item before it other than alignments that
+  emitted anything was data; not the kind of the last emitted run, since padding leaves it
+  unchanged): pieces of bytes, each code (`true`) or data. -/
   codePad : AlignFill → (off k : Nat) → (afterData : Bool) → List (Bool × List UInt8)
   /-- Named symbols `as` may add that the comparison ignores. -/
   ignoredSymbol : String → Bool
@@ -447,7 +449,9 @@ structure ESec where
   sec : SectionName
   bytes : Array EByte := #[]
   log2Align : Nat := 0
-  /-- Whether the last item that emitted anything was data rather than an instruction. -/
+  /-- Whether the last item other than an alignment that emitted anything was data rather than
+  an instruction. Alignments leave it unchanged, whatever their padding (so after data and a
+  code alignment's no-ops it is still `true`): it is not the kind of the last run (`runs`). -/
   afterData : Bool := false
   /-- The runs of code (`true`) and data bytes: where each starts, in order, each of the other
   kind than the one before (`OracleArch.mappingSymbols`). -/
