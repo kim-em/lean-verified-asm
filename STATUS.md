@@ -521,14 +521,24 @@
   - New `AArch64Asm.Link.Lowering`: `Runs` (code at the start of a link unit, run under a
     resolver), the sequences written out (`Seq.*`, each equal to its emitter by `rfl`), the
     sequence lemmas (`pageAddr_runs`, `gotAddr_runs`, `pageLoad_runs`, `pageAddrLoad_runs`,
-    `gotLoad_runs`, `bl_runs`, `gotCall_runs`), `Keeps`, the call-resolution assumption
-    `Veneer` (with `Veneer.refl`), `Called`, `LinkModel.GotReady`, `CallReady`, `boundAddr`, and
-    the theorems `dataAddr_correct`, `funcAddr_correct`, `dataLoad_correct`, `call_correct`,
-    `call_direct_correct`, `dataAddr_copy_correct`, `dataLoad_copy_correct` and
-    `funcAddr_plt_correct`, for every code model and destination register. The address and load
-    theorems give the final state exactly (only the destination register changes).
-  - Not covered: a `bl` to a preemptible name the unit defines that binds elsewhere (Kraken's
-    `bl` reaches the program's label; `ld` goes through the PLT entry).
+    `gotLoad_runs`, `blRel_runs`, `gotCall_runs`), the call as linked (`linkedCall`, its `bl`
+    the branch by its resolved `CALL26` field, `Seq.blRel`; `linkedCall_branch`,
+    `linkedCall_gotCall`, `linkedCall_length`, `relocSym_call26`), `Keeps`, the call-resolution
+    assumption `Veneer` (with `Veneer.refl`), `Called`, `LinkModel.GotReady`, `CallReady`,
+    `LinkModel.pre_of_nullable`, and the theorems `dataAddr_correct`, `funcAddr_correct`,
+    `dataLoad_correct`, `call_correct`, `call_direct_correct`, `dataAddr_copy_correct`,
+    `dataLoad_copy_correct` and `funcAddr_plt_correct`, for every code model and destination
+    register. The address and load theorems give the final state exactly (only the destination
+    register changes).
+  - New `LinkModel.addrValue` (`AArch64Asm.Link.Model`, with `absValue_eq_addrValue` and
+    `addrValue_of_not_null`): the address a reference computes, the binding or 0 for an absent
+    nullable name, `none` for a missing lookup of any other; the address and call theorems take
+    it, so an absent weak name's address is 0 and a name that is not nullable needs a binding.
+  - The call's target is the call site's (`LinkModel.relocSym`'s `T`), not the label `sym`: a
+    faithful layout is covered for a call in reach, through a veneer (a far call to the unit's own
+    definition included) or through a PLT entry (to an interposing definition included). Only
+    zero-addend calls (the emitters'); a GOT load whose binding overlaps its own slot is not
+    covered (the slot and the data are `⋆`-disjoint).
   - New `AArch64Asm.StepLemmas`: `page_add_lo12` (moved from `Feasibility/ConstPool.lean`, with
     the register lemmas `getXReg_setXReg_self`, `getXReg_setXReg_ne`, `SP_setXReg`), its GOT form
     `page_add_lo12'`, and the load lemmas.

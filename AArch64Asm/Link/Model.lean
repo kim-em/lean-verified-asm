@@ -98,6 +98,26 @@ def absValue (null : Kraken.Label → Bool) (l : Kraken.Label) : Option Int :=
   | some x => some x.toInt
   | none => if null l then some 0 else none
 
+/-- The address a reference to `l` computes at run time, as `absValue` gives it: the binding, or 0
+for a nullable name nothing binds (the GOT slot the loader fills, AAELF64 *Weak references*), and
+nothing for a name that is not nullable and has no binding. The lowering theorems
+(`AArch64Asm.Link.Lowering`) take it for the address and the call. -/
+def addrValue (null : Kraken.Label → Bool) (l : Kraken.Label) : Option Int64 :=
+  match M.bind l with
+  | some x => some x
+  | none => if null l then some 0 else none
+
+theorem absValue_eq_addrValue (null : Kraken.Label → Bool) (l : Kraken.Label) :
+    M.absValue null l = (M.addrValue null l).map Int64.toInt := by
+  unfold absValue addrValue
+  cases M.bind l <;> simp only [Option.map_some] <;> split <;> rfl
+
+/-- For a name that is not nullable, `addrValue` is the binding. -/
+theorem addrValue_of_not_null {null : Kraken.Label → Bool} {l : Kraken.Label}
+    (h : null l = false) : M.addrValue null l = M.bind l := by
+  unfold addrValue
+  cases M.bind l <;> simp [h]
+
 /-- `S` for a relocation against the GOT slot (`R_AARCH64_ADR_GOT_PAGE`,
 `R_AARCH64_LD64_GOT_LO12_NC`): the slot's address, `G(GDAT(S))`. -/
 def gotValue (l : Kraken.Label) : Option Int := (M.got l).map Int64.toInt

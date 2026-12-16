@@ -1157,8 +1157,11 @@ relocation where they can be (PLAN.md, *Code models*):
   veneer's entry, which already accounts for the addend. GNU `ld` branches to the veneer's entry,
   with no addend, and the veneer goes to `l + A` (black box, 2.42 and 2.45.1,
   `tests/aarch64/veneer.sh`): `relocSym` gives `T l A P - A`, so the field's `S + A` is the target.
-  That going through the veneer or the PLT entry reaches `l + A` is the lowering theorems'
-  assumption (`Veneer`, see "The lowering theorems"), not the range theorem's. **A hazard it does not cover**: with calls to
+  This is the target calculation only: that going through the veneer or the PLT entry reaches
+  the binding is the lowering theorems' assumption (`Veneer`, see "The lowering theorems"), and
+  only for the zero-addend calls the emitters make; for an addend, `PLT(l) + A` is an address
+  inside the stub (`bl ext+4` goes to `ext@plt+4`), and nothing claims it reaches the bound
+  function plus `A`. **A hazard it does not cover**: with calls to
   one symbol at two addends out of reach (`bl f` and `bl f+4`), `ld` makes a veneer for each but
   sends every call through one of them, so one call reaches the wrong address, silently (black box,
   2.42 and 2.45.1). The checker refuses such a pair within a program (`Interface.sharedVeneers`,
@@ -1201,30 +1204,40 @@ computes the binding, under `nonPic`, `pie` and `pic` and into every destination
 AArch64 counterpart of x86-64's `X86Asm.Link.Lowering`). Code runs at the start of a link unit
 `code ++ rest` linked against `LinkModel.resolver` (`Runs`), with the layout's labels at the
 unit's definitions (`hplace`) and a well-formed model; a GOT access assumes the slot filled
-(`GotReady`, `GotFilled`).
+(`GotReady`, `GotFilled`). What a reference computes is `LinkModel.addrValue` (the address form
+of `absValue`): the binding, or 0 for a nullable name nothing binds; a name that is not nullable
+needs a binding, so a missing lookup is never read as 0.
 
 * `dataAddr_correct`, `funcAddr_correct`: the final state is the initial one with `dst` holding
-  `bind sym`; directly (`adrp`, `add :lo12:`) for a direct name, through the GOT for an
-  indirect one.
+  that address; directly (`adrp`, `add :lo12:`) for a direct name, through the GOT for an
+  indirect one (an absent weak name's address is 0). Nullable names are indirect (`hnull`,
+  `LinkModel.pre_of_nullable`).
 * `dataLoad_correct`: likewise with `dst` holding the 64 bits at the binding, for both values of
-  `aligned` (Kraken does not model alignment: the scaled form's alignment is the checker's and the
-  range theorem's).
-* `call_correct`: a `bl sym` is read as a branch to the target `T` `ld` resolved it to (the label
-  `sym` of the program stands for it); the **call-resolution assumption** `Veneer` says that from
-  `T` (the definition, the PLT entry or a veneer) control reaches the binding, changing only
-  `x16`, `x17` and the flags. Then control reaches the binding with the return address in `x30`
-  and only `x16`, `x17`, `x30` and the flags changed (`Called`). A nullable call goes through the
-  GOT slot, which holds the binding or 0 (`LinkModel.boundAddr`): for 0 the call is skipped and
-  only `x16` changes. `call_direct_correct` is the case of a direct name defined in the unit, with
-  no veneer (`Veneer.refl`).
+  `aligned`. Kraken does not model alignment. The scaled form's alignment is the range theorem's
+  premise: the checker's layout facts give it for the program's labels and common symbols, but
+  for a name whose final address the checker does not know (a copied object, another object's
+  hidden definition) it is the caller's obligation, `CheckedProgram.relocs_ok`'s `hext`, so a
+  successful check does not prove it. Through the GOT, the slot and the loaded bytes are
+  `⋆`-disjoint: a binding that overlaps its own slot is not covered.
+* `call_correct`: the call is run as linked (`linkedCall`): `bl sym` is the branch by its
+  resolved `CALL26` field, to the call site's target `T` (`LinkModel.relocSym`'s `T sym 0 P`,
+  `relocSym_call26`: the definition in reach, the PLT entry, or a veneer), which need not be the
+  label `sym`. The **call-resolution assumption** `Veneer` says that from `T` control reaches the
+  binding, changing only `x16`, `x17` and the flags. Then control reaches the binding with the
+  return address in `x30` and only `x16`, `x17`, `x30` and the flags changed (`Called`). A
+  nullable call goes through the GOT slot, which holds the binding or 0 (`addrValue`): for 0 the
+  call is skipped and only `x16` changes. `call_direct_correct` is the case of a direct name
+  defined in the unit and in reach, with no veneer (`Veneer.refl`). With the label at the
+  definition (a faithful layout), a far call through a veneer to the unit's own definition, and
+  a call through the PLT entry to a definition that interposes one of the unit's, are
+  `call_correct` with the veneer or the PLT entry modelled at `T`.
 * `dataAddr_copy_correct`, `dataLoad_copy_correct`, `funcAddr_plt_correct`: for an `inUnit`
   name (a copy relocation, a canonical PLT entry, or another object's definition), the direct
   sequences compute the binding too.
 
-**Not covered.** Kraken's `bl` reaches the program's label, so a `bl` to a preemptible name the
-unit itself defines (a default-visibility global under `pic`) that binds elsewhere, which `ld`
-sends through the PLT entry to the interposing definition, has no model: the premises `hT` and
-`Veneer` cannot both hold then. TLS sequences are milestone 20's.
+**Not covered.** Calls with an addend (the emitters make none; the range theorem's
+addend-aware targets are not a guarantee of transfer to the binding plus the addend), a load
+from an absent weak name (address 0), and TLS sequences, milestone 20's.
 
 ## The checks, in order
 

@@ -41,8 +41,10 @@ addend):
   branch's actual target `T l A P`, keyed by the place (`LinkModel.relocSym`): `l + A` in reach,
   `PLT(l) + A` through a PLT entry (`ld` applies the addend to the stub), else a veneer's entry. GNU
   `ld` branches to a veneer's entry with no addend, and the veneer goes to `l + A` (black box, 2.42
-  and 2.45.1, `tests/aarch64/veneer.sh`). That going through it reaches `l + A` is the lowering
-  theorems' `Veneer` assumption (`AArch64Asm.Link.Lowering`), not this file's; with two addends to one symbol out of
+  and 2.45.1, `tests/aarch64/veneer.sh`). That is the target only: that going through the veneer
+  or the PLT entry reaches the binding is the lowering theorems' `Veneer` assumption
+  (`AArch64Asm.Link.Lowering`), for the zero-addend calls the emitters make, and nothing here
+  claims `PLT(l) + A` reaches the binding plus `A`; with two addends to one symbol out of
   reach, `ld` sends both calls through one veneer, which the checker refuses within a program
   (`Interface.sharedVeneers`) and is a whole-link requirement across objects
   (docs/ASM-aarch64.md). The local-only kinds are never emitted against a name of another section by
