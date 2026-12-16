@@ -1,0 +1,38 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "main", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}}}},
+    {"name": "puts", "type": "function"}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "main"},
+      {"instr": {"op": "STP", "size": 64, "src1": "x29", "src2": "x30", "dst": {"base": "sp", "imm": -32, "index": "pre"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}},
+      {"instr": {"op": "STP", "size": 64, "src1": "x19", "src2": "x20", "dst": {"base": "sp", "imm": 16}}},
+      {"comment": "puts's address directly (its canonical PLT entry) and from its GOT slot"},
+      {"instr": {"op": "ADRP", "dst": "x19", "target": {"label": "puts"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x19", "src1": "x19", "src2": {"imm": ["lo12", {"label": "puts"}]}}},
+      {"instr": {"op": "ADRP", "dst": "x20", "target": ["pg_hi21", {"sym": "puts", "modifier": "got"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x20", "src": {"base": "x20", "imm": ["lo12", {"sym": "puts", "modifier": "got"}]}}},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": {"label": ".Lsame"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"label": ".Lsame"}]}}},
+      {"instr": {"op": "SUB_s", "size": 64, "dst": "x9", "src1": "x19", "src2": "x20"}},
+      {"instr": {"op": "CBZ", "size": 64, "reg": "x9", "target": {"label": ".Lcall"}}},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": {"label": ".Ldiff"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"label": ".Ldiff"}]}}},
+      {"label": ".Lcall"},
+      {"comment": "call puts through the direct address"},
+      {"instr": {"op": "BLR", "target": "x19"}},
+      {"instr": {"op": "MOVZ", "size": 32, "dst": "w0", "imm": 0}},
+      {"instr": {"op": "LDP", "size": 64, "dst1": "x19", "dst2": "x20", "src": {"base": "sp", "imm": 16}}},
+      {"instr": {"op": "LDP", "size": 64, "dst1": "x29", "dst2": "x30", "src": {"base": "sp", "imm": 32, "index": "post"}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lmain_end"}
+    ]},
+    {"name": ".rodata", "items": [
+      {"label": ".Lsame"}, {"cstring": "puts: the direct address is the GOT's"},
+      {"label": ".Ldiff"}, {"cstring": "puts: the direct address and the GOT's differ"}
+    ]}
+  ]
+}

@@ -1,0 +1,194 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import AArch64Asm.Program.CodeModel
+public import AArch64Asm.Encode.Encode
+public import AArch64Asm.Layout
+
+/-!
+# Relocations: the kinds the code model allows
+
+The code-model checker (`AArch64Asm.Interface.checkCodeModel`) works on references as the
+program spells them (`Ref`). Representability is a property of the relocations actually
+emitted, so this file connects the two, as `X86Asm.Link.Relocs` does on x86-64:
+
+* `itemFixups`: the relocations an item leaves for the linker: an instruction's fixups as the
+  encoder emits them (`Encode.encode`), and a data word's (`AArch64.wordFixup`: `ABS32`,
+  `ABS64`, `PREL32`, `PREL64`, by `wordShape`);
+* `fixupResolvedByAs`: the fixups `as` resolves itself (a branch, `adr` or word relative to
+  itself to a label of its own section name, not indirect, not weak and, in an instruction, not a
+  global symbol), which leave no relocation;
+* `CodeModel.kindOk cm remote k`: the kinds the code model allows for a name that is remote
+  (indirect, and not resolved into the executable by a copy relocation or a canonical PLT
+  entry) or not. `ABS32` only under `nonPic` and for a name that is not remote; the other
+  `direct` kinds (`ADR_PREL_PG_HI21`, the `:lo12:` kinds, `PREL32`/`PREL64`, and the local-only
+  branch kinds) only for a name that is not remote; the GOT kinds, `ABS64`, `CALL26` and
+  `JUMP26` always;
+* `Program.relocErrors`: every other fixup must be `kindOk` for its symbol (`RelocIssue.kind`),
+  and an instruction with a symbolic operand that the encoder cannot encode is reported
+  (`RelocIssue.unencoded`), since its relocations are unknown;
+* `Program.allowed_of_relocErrors`: then every fixup of the program is allowed.
+
+The link checker that combines it with the code-model checker is `Interface.checkLink`; the
+range theorem that uses it is milestone 16's step 16.6.
+-/
+
+@[expose] public section
+open VerifiedAsm
+
+namespace AArch64Asm
+
+open Kraken.AArch64
+open Encode (RelocKind)
+open VerifiedAsm.Encode (Fixup)
+
+/-- The relocation of a data word of `n` bytes, if it has one: `sym + a` absolute, `sym + a - .`
+relative to the word (`Ref.kind?` of `AArch64.wordRef`). A label difference has none. -/
+def AArch64.wordFixup (n : Nat) (e : ConstExpr) : Option (Fixup RelocKind) :=
+  (AArch64.wordRef n e).bind fun r => r.kind?.map fun k =>
+    { offset := 0, kind := k, symbol := r.sym, addend := r.addend }
+
+/-- Whether an item is an instruction. -/
+def Item.isInstr : Item → Bool
+  | .kraken (.instr _) => true
+  | _ => false
+
+/-- The relocations an item leaves (see the module documentation). -/
+def itemFixups : Item → List (Fixup RelocKind)
+  | .kraken (.instr i) => match Encode.encode i with
+    | .ok frag => frag.fixups
+    | .error _ => []
+  | .kraken (.word n e) => (AArch64.wordFixup n e).toList
+  | _ => []
+
+/-- The kinds that need the symbol's address fixed at link time and near the code: the
+`adrp` page, the `:lo12:` kinds (whose page the `adrp` fixes), `ABS32`, `PREL32`/`PREL64` and
+the branches that reach only within a section (`CONDBR19`, `TSTBR14`, `ADR_PREL_LO21`). -/
+def Encode.RelocKind.direct : RelocKind → Bool
+  | .adrPrelPgHi21 | .addAbsLo12Nc | .ldst8AbsLo12Nc | .ldst16AbsLo12Nc | .ldst32AbsLo12Nc
+  | .ldst64AbsLo12Nc | .abs32 | .prel32 | .prel64 | .condbr19 | .tstbr14 | .adrPrelLo21 => true
+  | _ => false
+
+/-- The kinds the code model allows under `cm` for a name that is remote (`remote`) or not (see
+the module documentation). -/
+def CodeModel.kindOk (cm : CodeModel) (remote : Bool) : RelocKind → Bool
+  | .abs32 => cm == .nonPic && !remote
+  | k => !k.direct || !remote
+
+/-- For a remote name, exactly the kinds that are not `direct` are allowed. -/
+theorem CodeModel.kindOk_true (cm : CodeModel) (k : RelocKind) :
+    CodeModel.kindOk cm true k = !k.direct := by
+  cases k <;> simp [CodeModel.kindOk, Encode.RelocKind.direct]
+
+/-- A kind that is not `direct` is allowed for every name. -/
+theorem CodeModel.kindOk_of_not_direct (cm : CodeModel) (remote : Bool) {k : RelocKind}
+    (h : k.direct = false) : CodeModel.kindOk cm remote k = true := by
+  cases k <;> simp_all [CodeModel.kindOk, Encode.RelocKind.direct]
+
+/-- The fields `as` can resolve within a section (`RefField.foldable`): not `adrp`. -/
+def Encode.RelocKind.foldable : RelocKind → Bool
+  | .call26 | .jump26 | .condbr19 | .tstbr14 | .adrPrelLo21 | .prel32 | .prel64 => true
+  | _ => false
+
+/-- `as` resolves the fixup itself (as `Ref.resolvedByAs`). -/
+def fixupResolvedByAs (f : Fixup RelocKind) (inCode : Bool) (si : SymInfo) : Bool :=
+  f.kind.foldable && si.here && !si.pre && !si.weak && !(inCode && si.global)
+
+/-- A fixup the code model allows: `as` resolves it, or its kind is allowed for its symbol (with
+`assumeCopy`, a copyable symbol's, and with `assumePlt`, a function's that may have a canonical
+PLT entry, as for a symbol that is not remote). -/
+def fixupAllowed (cm : CodeModel) (assumeCopy assumePlt : Bool) (inCode : Bool)
+    (si : SymInfo) (f : Fixup RelocKind) : Bool :=
+  fixupResolvedByAs f inCode si ||
+    CodeModel.kindOk cm (si.pre && !(assumeCopy && si.copy) && !(assumePlt && si.cplt)) f.kind
+
+/-- What the code-model rules know of `l` under `cm`, for a reference from a section named
+`sec`: `secs` gives each label's section name, `syms` each name's first symbol-table entry. -/
+def symInfo (cm : CodeModel) (secs : Std.HashMap Kraken.Label String)
+    (syms : Std.HashMap Kraken.Label Symbol) (sec : String) (l : Kraken.Label) : SymInfo :=
+  let o := syms[l]?
+  { pre := o.any (·.preemptible cm) || o.any Symbol.nullable,
+    nullable := o.any Symbol.nullable,
+    here := secs[l]? == some sec, global := o.any (·.binding != .local),
+    weak := o.any (·.binding == .weak), copy := o.any (·.copyable cm),
+    cplt := o.any (·.canonicalPlt cm) }
+
+/-- Why `relocErrors` reports an item. -/
+inductive RelocIssue where
+  /-- A relocation of kind `kind` (its ELF name) against `sym`, which the code model does not
+  allow. -/
+  | kind (sym : Kraken.Label) (kind : String)
+  /-- An instruction with a symbolic operand (`sym`) that the encoder cannot encode. -/
+  | unencoded (sym : Kraken.Label)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- An instruction with a symbolic operand that the encoder does not encode: its relocations
+are unknown (`itemFixups` has none for it). -/
+def unencoded (it : Item) : List RelocIssue :=
+  match it with
+  | .kraken (.instr i) => match Encode.encode i with
+    | .ok _ => []
+    | .error _ => ((AArch64.instrRefList i).head?.map fun r => .unencoded r.sym).toList
+  | _ => []
+
+/-- The emitted relocations `cm` does not allow, and the instructions with symbolic operands
+whose relocations are unknown, at their items. -/
+def Program.relocErrors (p : Program) (cm : CodeModel) (assumeCopy assumePlt : Bool) :
+    List (Pos × RelocIssue) :=
+  let secs := Layout.labelSections p
+  let idx := symIndex p.symbols
+  p.sections.zipIdx.flatMap fun (s, si) =>
+    s.items.zipIdx.flatMap fun (it, ii) =>
+      (unencoded it).map (Pos.item si ii, ·) ++
+      (itemFixups it).filterMap fun f =>
+        if fixupAllowed cm assumeCopy assumePlt (Item.isInstr it)
+            (symInfo cm secs idx s.name.name f.symbol) f then none
+        else some (Pos.item si ii, .kind f.symbol (RelocKind.elfName f.kind))
+
+theorem List.zipIdx_flatMap_eq_nil {α β} {l : List α} {g : α × Nat → List β}
+    (h : l.zipIdx.flatMap g = []) {x : α} (hx : x ∈ l) : ∃ i, g (x, i) = [] := by
+  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hx
+  refine ⟨i, ?_⟩
+  have hm : (l[i], i) ∈ l.zipIdx := by
+    rw [List.mem_zipIdx_iff_getElem?]; simp [hi]
+  exact List.flatMap_eq_nil_iff.mp h _ hm
+
+/-- A fixup of a program that passes `relocErrors` is allowed. -/
+theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
+    (h : p.relocErrors cm assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
+    {it : Item} (hit : it ∈ s.items) {f : Fixup RelocKind} (hf : f ∈ itemFixups it) :
+    fixupAllowed cm assumeCopy assumePlt it.isInstr
+      (symInfo cm (Layout.labelSections p) (symIndex p.symbols) s.name.name f.symbol) f = true := by
+  unfold Program.relocErrors at h
+  simp only at h
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hs
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hit
+  have := List.filterMap_eq_nil_iff.mp (List.append_eq_nil_iff.mp h).2 f hf
+  simp only [ite_eq_left_iff, reduceCtorEq, imp_false, Bool.not_eq_true] at this
+  simpa using this
+
+/-- If `relocErrors` finds nothing, every instruction of the program with a symbolic operand is
+encoded, so `itemFixups` has all its relocations. -/
+theorem Program.encode_ok_of_relocErrors {p : Program} {cm : CodeModel}
+    {assumeCopy assumePlt : Bool} (h : p.relocErrors cm assumeCopy assumePlt = [])
+    {s : Section} (hs : s ∈ p.sections) {i : Instr}
+    (hit : Item.kraken (.instr i) ∈ s.items) (hr : AArch64.instrRefList i ≠ []) :
+    ∃ frag, Encode.encode i = .ok frag := by
+  unfold Program.relocErrors at h
+  simp only at h
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hs
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hit
+  have h := (List.append_eq_nil_iff.mp h).1
+  simp only [unencoded, List.map_eq_nil_iff] at h
+  revert h
+  cases Encode.encode i with
+  | ok frag => intro _; exact ⟨frag, rfl⟩
+  | error _ =>
+    cases e : AArch64.instrRefList i with
+    | nil => exact absurd e hr
+    | cons r rs => simp
+
+end AArch64Asm

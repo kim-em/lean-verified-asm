@@ -52,9 +52,10 @@ expect 3 tests/json/invalid/target_unknown.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/missing_target.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/version2.json -o "$tmp/out.s" $x
 # AArch64 (`--target=aarch64`): source output, with the code models, `--decls-at-use` and the
-# `pauth` feature (which `.arch_extension pauth` starts); `--emit=obj`, `--peephole`,
-# `--stack-protector`, `--assume-copy-relocs` and `--assume-canonical-plt` are not yet supported (exit 2, nothing written,
-# even for a program that does not decode); a rejected program is exit 4.
+# `pauth` feature (which `.arch_extension pauth` starts) and the opt-ins `--assume-copy-relocs`
+# and `--assume-canonical-plt`; `--emit=obj`, `--peephole` and `--stack-protector` are not yet
+# supported (exit 2, nothing written, even for a program that does not decode); a rejected
+# program is exit 4.
 a=--target=aarch64
 a64=tests/json/aarch64/valid/hello.json
 expect 0 tests/json/invalid/target_aarch64.json -o "$tmp/out.s" $a
@@ -68,9 +69,11 @@ expect 0 tests/json/aarch64/valid/pauth.json -o "$tmp/out.s" --features=pauth $a
 [ "$(head -1 "$tmp/out.s")" = $'\t.arch_extension pauth' ] ||
   { echo "FAIL: --features=pauth: the source does not start with .arch_extension pauth"; fail=1; }
 expect 1 "$a64" -o "$tmp/out.s" --features=popcnt $a
+expect 0 "$a64" -o "$tmp/out.s" --assume-copy-relocs --assume-canonical-plt $a
+expect 0 "$a64" -o "$tmp/out.s" --pie --assume-copy-relocs $a
 expect 3 "$a64" -o "$tmp/out.s" $x
 expect 3 tests/json/aarch64/invalid/unknown_op.json -o "$tmp/out.s" $a
-for o in --emit=obj --peephole --stack-protector --assume-copy-relocs --assume-canonical-plt; do
+for o in --emit=obj --peephole --stack-protector; do
   rm -f "$tmp/out.s"
   expect 2 "$a64" -o "$tmp/out.s" $o $a
   expect 2 "$a64" -o "$tmp/out.s" $o --emit=asm $a

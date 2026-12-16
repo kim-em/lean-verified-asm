@@ -1,6 +1,6 @@
 name = "lean-verified-asm"
 version = "0.1.0"
-defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "A64JsonTests", "ElfTests", "A64EncodeTests", "A64ProgramTests", "A64DecodeTests", "A64LayoutTests"]
+defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "A64JsonTests", "ElfTests", "A64EncodeTests", "A64ProgramTests", "A64DecodeTests", "A64LayoutTests", "A64LinkTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -110,6 +110,11 @@ srcDir = "tests"
 # The AArch64 layout, branch relaxation and program checker (milestone 15, step 15.6).
 [[lean_lib]]
 name = "A64LayoutTests"
+srcDir = "tests"
+
+# The AArch64 code-model checker and link checker (milestone 16, step 16.4).
+[[lean_lib]]
+name = "A64LinkTests"
 srcDir = "tests"
 
 # Prints `A64LayoutTests`' checked programs for `tests/aarch64/layout.sh`.

@@ -360,6 +360,47 @@
     not feasible (imperative passes over hash maps); the probe states it as a test.
   - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
     errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
+- **The AArch64 code-model checker and link check** (milestone 16, step 16.4; branch
+  `m16-codemodel`; `docs/ASM-aarch64.md`, "References and code models"). They replace milestone
+  15's conservative reference rule, and 16.3's temporary refusal of the GOT forms.
+  - New `AArch64Asm.Program.CodeModel`:
+    - the references (`Ref`, `RefField`, `instrRefList`, `wordRef`), with `Ref.kind?` and
+      `Ref.resolvedByAs`;
+    - the per-reference rules (`Check.refError?`, `RefIssue`);
+    - the forcing rules: `Check.forcesCopy`, `Check.forcesCanonicalPlt`, `Check.copyExempt`.
+  - New `AArch64Asm.Link.Relocs`:
+    - the emitted relocations (`itemFixups`, `AArch64.wordFixup`) and `CodeModel.kindOk`;
+    - `Program.relocErrors`, `Program.allowed_of_relocErrors` and
+      `Program.encode_ok_of_relocErrors`.
+  - In `AArch64Asm.Interface`:
+    - stage 7 is `checkLink`, which is `checkCodeModel` plus the emitted relocations
+      (`relocErrors_of_checkLink`, `encode_ok_of_checkLink`);
+    - `CheckedProgram.checkLink`;
+    - `Target.assumeCopyRelocs` and `Target.assumeCanonicalPlt`, which are the CLI's
+      `--assume-copy-relocs` and `--assume-canonical-plt` for `--target=aarch64` (no longer
+      "not yet supported").
+  - The rules follow the 16.0 black-box probes of GNU `ld` 2.42, 2.45.1 and 2.46
+    (`lxa-scratch/m16-probe/v3/REPORT.md`):
+    - GOT forms reach any global or weak symbol, but no name of local binding;
+    - no `b`/`bl`, and no direct reference other than a writable `ABS64` word, to an undefined
+      weak symbol, hidden ones included;
+    - no direct reference to a preemptible name other than a writable `ABS64` word, except under
+      `nonPic` with an opt-in, relying on a copy or canonical PLT entry the program forces. A
+      PC-relative or `:lo12:` reference forces either, as does `PREL` anywhere and `ABS64` in a
+      read-only section. A writable `ABS64` forces a canonical PLT entry but not a copy;
+    - `ABS32` only under `nonPic`, and never to a shared library's name;
+    - a relocated reference stays within its label's section, or has `|A| ≤ 2^22` to an
+      external name.
+  - The ±4 GiB GOT window is a hypothesis: `ld` never checks `ADR_GOT_PAGE`.
+  - Tests:
+    - `tests/A64LinkTests.lean` (new): every rule under each code model and opt-in, the cases
+      `ld` mislinks silently, the forcing rules, `kindOk`, and `Ref.kind?` against the
+      encoder's fixups;
+    - `tests/A64LayoutTests.lean`: the reference cases are updated;
+    - the fixtures `tests/json/aarch64/valid/{got,copyreloc,canonical_plt}.json`, linked and
+      run by `tests/aarch64/cli.sh`: GOT loads non-PIC and PIE, and a copy and a canonical PLT
+      entry non-PIC with the opt-ins, each checked against the GOT slot's view.
+  - x86-64 is unchanged.
 - **Kraken pin to `integration` `f88280b3f`** (milestone 16, step 16.1; branch `m16-kraken-pin`;
   `docs/KRAKEN.md`): from `e250fa0bb`, Kraken's `a64-linked` (fast-forwarded). AArch64 code can
   now be run against a `SymbolResolver`: `Kraken.AArch64.Executable.withResolver`,
@@ -1653,11 +1694,11 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The encoder's inverse theorem (`Decode.encode_resolve_decode`) | `X86Asm.Decode.Inverse` | 19 (tested today by `tests/A64DecodeTests.lean` and the encoding oracle) |
 | The encoding oracle | `tests/encoding-oracle.sh` | done (15.5: `tests/aarch64/encoding-oracle.sh`) |
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | done (15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
-| Branch relaxation, the program checker and the phase-safe API (`Target`, `check`, `CheckedProgram`, `print`) | `X86Asm.Interface` | done (15.6: `AArch64Asm.Layout`, `AArch64Asm.Interface`; the reference rule is conservative until 16) |
-| A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `--assume-copy-relocs` and `--assume-canonical-plt` 16, `inline-asm` unassigned) |
+| Branch relaxation, the program checker and the phase-safe API (`Target`, `check`, `CheckedProgram`, `print`) | `X86Asm.Interface` | done (15.6: `AArch64Asm.Layout`, `AArch64Asm.Interface`; the code-model rules and link check 16.4) |
+| A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `inline-asm` unassigned; `--assume-copy-relocs` and `--assume-canonical-plt` since 16.4) |
 | End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE); the per-feature harnesses come with milestones 16–22 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
-| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
+| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (TLS: 20) |
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | 16 (TLS: 20) |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | 16, 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 17 |
@@ -1714,6 +1755,23 @@ this library at `076f3f98` (the milestone-13 split):
   <https://kim-em.github.io/lean-verified-asm/> from `main`, once Pages is enabled.
 
 ## Notes for consumers
+
+- **AArch64 code-model rules (milestone 16, step 16.4).** Breaking, with no compatibility path
+  (nothing has shipped).
+  - `AArch64Asm.Interface.referenceErrors`, `pageRefs` and `gotRefs` are gone. Stage 7 is
+    `Interface.checkLink t p N L` (it was `referenceErrors cm p N L`), and it takes the whole
+    `Target`. `CheckedProgram.parts` states `checkLink … = []` in its place, and
+    `CheckedProgram.checkLink` is new.
+  - `Target` has `assumeCopyRelocs` and `assumeCanonicalPlt`, both off by default.
+  - `Error` has `relocKind` and `unencoded`. A match on `Error` needs the two new cases.
+  - The reference errors' texts are new. Each is `INSTR: REASON`, where `INSTR` is the
+    instruction or data word as printed (`.4byte .Lx: …`).
+  - The rules now accept the GOT forms, undefined hidden symbols referenced directly, and
+    `ABS64` words in writable sections to preemptible names.
+  - The rules now refuse the following, which milestone 15 accepted:
+    - `b`/`bl` to an undefined weak symbol;
+    - a relocated reference whose target leaves its label's section;
+    - a reference to an external name with an addend beyond `2^22`.
 
 - **AArch64 GOT relocation kinds (milestone 16, step 16.3).** Breaking, with no compatibility
   path (nothing has shipped): `AArch64Asm.Decode.normalise` takes the GOT slots too,

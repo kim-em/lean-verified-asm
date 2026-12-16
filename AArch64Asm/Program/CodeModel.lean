@@ -1,0 +1,279 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import AArch64Asm.Program.AArch64
+public import AArch64Asm.Encode.Basic
+public import VerifiedAsm.Program.CodeModel
+
+/-!
+# Code models on AArch64
+
+The references of an AArch64 program to symbols (`Ref`: an instruction operand or a data word,
+its symbol, whether it goes through the GOT, its field), and the code-model rules on each one
+(`Check.refError?`), under the core's three code models (`CodeModel`: `nonPic`, `pie`, `pic`,
+each with the small address-size model; tiny and large are out of scope). The
+architecture-neutral parts (`SymInfo`, `Symbol.preemptible`, `Symbol.nullable`,
+`Symbol.copyable`, `Symbol.canonicalPlt`) are in `VerifiedAsm.Program.CodeModel`; the
+program-wide checker that applies these rules, with the layout facts, is
+`AArch64Asm.Interface.checkCodeModel`, and the check of the emitted relocations is
+`AArch64Asm.Link.Relocs`. The x86-64 counterpart is `X86Asm.Program.CodeModel`.
+
+**Direct and indirect names.** A name is *indirect* (`SymInfo.pre`) when it is preemptible
+under the code model (an undefined or common symbol of default visibility; under `pic` also a
+defined global or weak one of default visibility) or nullable (an undefined weak symbol, of any
+visibility, which may resolve to 0). A reference to an indirect name goes through its GOT slot
+(`adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]`), is a `b`/`bl` (through the PLT; not to a
+nullable name), or is an 8-byte absolute data word in an allocated, writable, non-TLS section
+(a symbolic dynamic relocation). On AArch64 every direct sequence (`adrp` and `:lo12:`) is
+PC-relative, under every code model.
+
+**The rules** (`Check.refError?`), from black-box GNU `ld` probes, 2.42, 2.45.1 and 2.46 alike
+(`docs/ASM-aarch64.md`, "References and code models"):
+
+* a GOT form names a symbol of global or weak binding (`gotLocal`): against a local one GNU `as`
+  writes the relocation against the section symbol plus an offset, and `ld` drops the offset,
+  so the slot would hold the section's start;
+* no `b`/`bl` to a nullable name (`nullableBranch`), hidden ones included: `ld` turns it into a
+  `nop` in a static link, and into a call through a PLT entry to address 0 otherwise;
+* no direct reference (`adrp`, `:lo12:`, a data word other than the dynamic 8-byte one) to a
+  nullable name (`nullableDirect`): `ld` resolves `adrp` and `PREL32` to a hidden undefined weak
+  symbol to a nonzero address, even under `-pie` and `-shared`, and a `PREL32` word to a default
+  one under `-pie`, without a diagnostic;
+* no direct reference to a preemptible name (`preemptibleDirect`), except, under `nonPic`, one
+  that relies on a copy relocation or a canonical PLT entry the program forces, opted in
+  (`SymInfo.copyForced`, `SymInfo.cpltForced`). Under `-shared`, `ld` refuses only `adrp` and
+  `PREL` in a read-only section to a preemptible definition, and links `:lo12:` alone and `PREL`
+  in `.data` to the local definition, silently;
+* `ABS32` never to a name that may be in a shared library (`abs32Shared`: `ld` refuses it, copy
+  or not), and not at all under `pie` and `pic` (`abs32Pic`); under `pie` and `pic` an `ABS64`
+  word is in a writable section (`textReloc`: otherwise a text relocation).
+
+**Copy relocations and canonical PLT entries.** Under `nonPic`, with `--assume-copy-relocs`, a
+direct reference may rely on `ld` copying an extern data object into the executable
+(`Symbol.copyable`), and with `--assume-canonical-plt` on `ld` giving an extern function a
+canonical PLT entry (`Symbol.canonicalPlt`), when the program forces it. AArch64's forcing rules
+differ from x86-64's: a PC-relative reference alone forces either.
+
+* `Check.forcesCopy`: every reference from an allocated, non-TLS section other than a GOT form
+  and an `ABS64` word in a writable section (`Check.copyExempt`, which `ld` leaves as a dynamic
+  relocation): `adrp`, any `:lo12:`, `ABS64` in a read-only section, and `PREL32`/`PREL64`
+  anywhere. (`ABS32` does not link.)
+* `Check.forcesCanonicalPlt`: every reference from an allocated, non-TLS section other than a GOT
+  form, a branch and `ABS32`; an `ABS64` word in a writable section included.
+-/
+
+@[expose] public section
+open VerifiedAsm
+
+namespace AArch64Asm
+
+open Kraken.AArch64
+open Encode (RelocKind)
+
+/-- The field of a reference. -/
+inductive RefField where
+  /-- An `adrp` target: `ADR_PREL_PG_HI21`, or `ADR_GOT_PAGE` through the GOT. -/
+  | page
+  /-- A `:lo12:` operand: of `add #imm` (`none`, `ADD_ABS_LO12_NC`), or the unsigned offset of a
+  load, store or `prfm` of `2 ^ n` bytes (`some n`, `LDSTn_ABS_LO12_NC`; `LD64_GOT_LO12_NC`
+  through the GOT). -/
+  | lo12 (size : Option Nat)
+  /-- A `b` (`JUMP26`) or `bl` (`call`, `CALL26`) target. -/
+  | branch26 (call : Bool)
+  /-- A `b.cond`, `cbz` or `cbnz` target (`CONDBR19`). -/
+  | condbr19
+  /-- A `tbz` or `tbnz` target (`TSTBR14`). -/
+  | tstbr14
+  /-- An `adr` target (`ADR_PREL_LO21`). -/
+  | adr
+  /-- A data word of `bytes` bytes, absolute (`ABS32`, `ABS64`) or relative to itself
+  (`PREL32`, `PREL64`). -/
+  | data (pcrel : Bool) (bytes : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A reference to a symbol that may need a relocation: the symbol, whether it goes through the
+GOT (`:got:`, `:got_lo12:`), its field and its addend (`sym + addend`; 0 for the GOT forms). -/
+structure Ref where
+  sym : Kraken.Label
+  got : Bool := false
+  field : RefField
+  addend : Int := 0
+  deriving DecidableEq, Repr, Inhabited
+
+/-- An instruction operand, rather than a data word. -/
+def Ref.inCode (r : Ref) : Bool := !(r.field matches .data ..)
+
+/-- The relocation kind of a reference, as the encoder and `as` emit it (`tests/A64LinkTests`
+checks it against the encoder's fixups). -/
+def Ref.kind? (r : Ref) : Option RelocKind :=
+  match r.got, r.field with
+  | true, .page => some .adrGotPage
+  | true, .lo12 (some 3) => some .ld64GotLo12Nc
+  | true, _ => none
+  | false, .page => some .adrPrelPgHi21
+  | false, .lo12 none => some .addAbsLo12Nc
+  | false, .lo12 (some n) => some (RelocKind.ldstLo12 n)
+  | false, .branch26 true => some .call26
+  | false, .branch26 false => some .jump26
+  | false, .condbr19 => some .condbr19
+  | false, .tstbr14 => some .tstbr14
+  | false, .adr => some .adrPrelLo21
+  | false, .data false 8 => some .abs64
+  | false, .data false 4 => some .abs32
+  | false, .data true 8 => some .prel64
+  | false, .data true 4 => some .prel32
+  | false, .data .. => none
+
+/-- The fields `as` can resolve itself, relative to the reference, within a section: the branches,
+`adr` and the words relative to themselves. Not `adrp`, whose page depends on the final address. -/
+def RefField.foldable : RefField → Bool
+  | .branch26 _ | .condbr19 | .tstbr14 | .adr | .data true _ => true
+  | _ => false
+
+/-- `as` resolves a reference itself, with no relocation: a branch, `adr` or word relative to
+itself to a label of its own section name (`as` concatenates the entries) that is not indirect,
+not weak and, for an instruction, not a global symbol (`as` keeps a relocation against a global
+or weak branch target; a data word `sym - .` it folds). -/
+def Ref.resolvedByAs (r : Ref) (si : SymInfo) : Bool :=
+  r.field.foldable && !r.got && si.here && !si.pre && !si.weak && !(r.inCode && si.global)
+
+namespace AArch64
+
+/-- The access size of an operation's `:lo12:` offset, as a power of two (`none` for `add`):
+a load or store of an X register 8 bytes, of a W register 4, `ldrsw` 4, the byte forms 1,
+the halfword forms 2, and `prfm` 8 (`LDST64_ABS_LO12_NC`, as GNU `as` emits it). -/
+def opLo12Size {w} : Operation w → Option Nat
+  | .LDR .. | .STR .. => some (if w = .W64 then 3 else 2)
+  | .LDRSW .. => some 2
+  | .LDRB .. | .STRB .. | .LDRSB .. => some 0
+  | .LDRH .. | .STRH .. | .LDRSH .. => some 1
+  | .PRFM .. => some 3
+  | _ => none
+
+/-- The field of an operation's branch or `adr` target. -/
+def opBranchField {w} : Operation w → RefField
+  | .B _ => .branch26 false
+  | .BL _ => .branch26 true
+  | .B_cond .. | .CBZ .. | .CBNZ .. => .condbr19
+  | .TBZ .. | .TBNZ .. => .tstbr14
+  | _ => .adr
+
+/-- The references of an instruction: its `adrp` target, `:lo12:` operand, GOT form, or branch or
+`adr` target, each a label plus addend (`labelAddend`; a literal displacement has none). -/
+def instrRefList (i : Instr) : List Ref :=
+  (instrConsts i).filterMap fun
+    | (.adrp, .pg_hi21 (.sym .got l)) => some { sym := l, got := true, field := .page }
+    | (.ldr64, .lo12 (.sym .got l)) => some { sym := l, got := true, field := .lo12 (some 3) }
+    | (.adrp, .pg_hi21 x) | (.adrp, x) =>
+      (labelAddend x).map fun (l, a) => { sym := l, field := .page, addend := a }
+    | (.lo12Imm, .lo12 x) | (.ldr64, .lo12 x) =>
+      (labelAddend x).map fun (l, a) =>
+        { sym := l, field := .lo12 (opLo12Size i.operation), addend := a }
+    | (.branch, t) =>
+      (labelAddend t).map fun (l, a) => { sym := l, field := opBranchField i.operation, addend := a }
+    | _ => none
+
+/-- The reference of a data word of `n` bytes, if it has one (by `wordShape`: `l + a` and
+`l + a - .`; a difference of labels has none, `as` folds it). -/
+def wordRef (n : Nat) (e : ConstExpr) : Option Ref :=
+  match wordShape n e with
+  | some (.abs l a) => some { sym := l, field := .data false n, addend := a }
+  | some (.pcRel l a) => some { sym := l, field := .data true n, addend := a }
+  | _ => none
+
+end AArch64
+
+/-! ## The rules -/
+
+/-- Why the code model refuses a reference (see the module documentation). -/
+inductive RefIssue where
+  /-- A GOT form to a symbol of local binding. -/
+  | gotLocal
+  /-- A `b`/`bl` to a nullable name. -/
+  | nullableBranch
+  /-- A direct reference to a nullable name. -/
+  | nullableDirect
+  /-- A direct reference to a preemptible name that relies on nothing the program forces. -/
+  | preemptibleDirect
+  /-- An `ABS32` word to a name that may be in a shared library. -/
+  | abs32Shared
+  /-- An `ABS32` word under `pie` or `pic`. -/
+  | abs32Pic
+  /-- An `ABS64` word in a read-only section under `pie` or `pic`. -/
+  | textReloc
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Check
+
+/-- Whether the loader can apply a dynamic relocation in a section: allocated, writable and not
+thread-local. -/
+def dynRelocOk (sec : SectionName) : Bool :=
+  sec.flags.alloc && sec.flags.write && !sec.isTls
+
+/-- The references that do not make `ld` copy an extern data object into a non-PIC executable:
+the GOT forms, and an `ABS64` word in a writable section, which stays a dynamic `ABS64`
+relocation (black box, 2.42, 2.45.1, 2.46). -/
+def copyExempt (sec : SectionName) (r : Ref) : Bool :=
+  r.got || (r.field == .data false 8 && sec.flags.write)
+
+/-- Whether a reference in section `sec` makes `ld` resolve a copyable name into a non-PIC
+executable (`Symbol.copyable`; for a shared library's object, with an `R_AARCH64_COPY`
+relocation): from an allocated, non-TLS section, every reference that is not `copyExempt`:
+`adrp`, any `:lo12:`, an `ABS64` word in a read-only section, and `PREL32`/`PREL64` anywhere
+(black box; on x86-64 only references from read-only sections do). `ABS32` does not link, and a
+branch to a data object is refused. -/
+def forcesCopy (sec : SectionName) (r : Ref) : Bool :=
+  sec.flags.alloc && !sec.isTls && !copyExempt sec r &&
+    match r.field with
+    | .page | .lo12 _ | .data true _ | .data false 8 => true
+    | _ => false
+
+/-- Whether a reference in section `sec` makes `ld` give a function of a shared library a
+canonical PLT entry in a non-PIC executable (`Symbol.canonicalPlt`: the executable's dynamic
+symbol records the entry's address, `st_value` nonzero and `SHN_UNDEF`, which every module's
+lookup then reaches): from an allocated, non-TLS section, every reference other than a GOT form,
+a branch and `ABS32` (which does not link): `adrp`, any `:lo12:`, `ABS64` in any section (a
+writable one included) and `PREL32`/`PREL64` (black box, 2.42, 2.45.1, 2.46). Unlike on
+x86-64, a PC-relative reference alone forces the entry. -/
+def forcesCanonicalPlt (sec : SectionName) (r : Ref) : Bool :=
+  sec.flags.alloc && !sec.isTls && !r.got &&
+    match r.field with
+    | .page | .lo12 _ | .data _ 8 | .data true _ => true
+    | _ => false
+
+/-- The addend bound of a relocated reference to a name not defined in this program (an
+external name the code model lets the program reach directly: a hidden one, or one that relies
+on a copy relocation or a canonical PLT entry), as on x86-64 (`X86Asm.Check.addendBound`):
+`2 ^ 22`. The range theorem's windows include it. -/
+def addendBound : Nat := 2 ^ 22
+
+/-- The code-model error of a reference `r` in section `sec` under `cm`, if any (see the module
+documentation); `si` describes its symbol, with the evidence fields (`copyForced`,
+`cpltForced`) set by the program-wide checker. The branch rules other than `nullableBranch` (no
+data symbol, no addend through the PLT, the local-only branches) are the branch-target checks'
+(`AArch64Asm.Interface.branchErrors`); the fold, load and addend rules are the program-wide
+checker's. -/
+def refError? (cm : CodeModel) (sec : SectionName) (si : SymInfo) (r : Ref) : Option RefIssue :=
+  if r.got then (if si.global then none else some .gotLocal) else
+  match r.field with
+  | .branch26 _ => if si.nullable then some .nullableBranch else none
+  | .condbr19 | .tstbr14 | .adr => none
+  | f =>
+    -- An 8-byte absolute word in allocated, writable, non-TLS data: a dynamic relocation.
+    let dynWord := f == .data false 8 && dynRelocOk sec
+    let abs32 := f == .data false 4
+    -- Opted in, and forced by the program (`nonPic` only).
+    let relies := si.pre && (si.copyForced || si.cpltForced) && !sec.isTls
+    if si.nullable && !dynWord then some .nullableDirect
+    else if relies && abs32 then some .abs32Shared
+    else if si.pre && !relies && !dynWord then some .preemptibleDirect
+    else if abs32 && cm != .nonPic then some .abs32Pic
+    else if f == .data false 8 && cm != .nonPic && !sec.flags.write then some .textReloc
+    else none
+
+end Check
+
+end AArch64Asm

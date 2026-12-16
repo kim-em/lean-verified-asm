@@ -718,7 +718,7 @@ def gotLo12 (r : Ref) : Tgt := fun k => .lo12 (.sym .got (r.label k))
 /-- `adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]` (`ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`) of
 the global symbols `ext` and `ext2`, with random registers (not of local labels: `as` writes
 their relocation against the section symbol plus an offset, and `ld` drops the offset, so the
-slot would hold the section's start; step 16.4's rule refuses them); and the GOT modifier everywhere else
+slot would hold the section's start; the code-model checker refuses them); and the GOT modifier everywhere else
 a `:lo12:` or an `adrp` target goes (GNU `as` assembles `:got_lo12:` in a store, a narrower or
 signed load and `prfm` with `LD64_GOT_LO12_NC` all the same, scaled by 8: a documented
 refusal), with an addend, and in the other operator. -/

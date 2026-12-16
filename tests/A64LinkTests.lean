@@ -1,0 +1,323 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import AArch64Asm.Interface
+import A64ProgramTests
+
+/-!
+# Unit tests of the AArch64 code-model checker and link checker
+
+`#guard`s, run at build time (`lake build A64LinkTests`), on `AArch64Asm.Program.CodeModel`
+(the references and the rules), `AArch64Asm.Link.Relocs` (the emitted relocations and
+`CodeModel.kindOk`) and `AArch64Asm.Interface.checkLink` (step 16.4 of milestone 16): every
+reference form to every kind of name under each code model, with and without the opt-ins
+`assumeCopyRelocs` and `assumeCanonicalPlt`; the forcing rules; the cases GNU `ld` links without
+a diagnostic but wrongly (black box, binutils 2.42, 2.45.1 and 2.46), which the checker must
+refuse; and the agreement of `Ref.kind?` with the encoder's fixups.
+-/
+
+open VerifiedAsm AArch64Asm AArch64Asm.AArch64 Kraken.AArch64 A64ProgramTests
+
+namespace A64LinkTests
+
+/-! ## The names -/
+
+def obj (n : String) (b : Binding := .global) (v : Visibility := .default) : Symbol :=
+  { name := n, binding := b, visibility := v, type := .object,
+    definition := some (.atLabel (.bytes 8)) }
+
+/-- Defined here: global (`g`), hidden (`h`), local (`lo`) and weak (`wd`) data, and the global
+function `f`. -/
+def gDef : Symbol := obj "g"
+def hDef : Symbol := obj "h" (v := .hidden)
+def loDef : Symbol := obj "lo" (b := .local)
+def wdDef : Symbol := obj "wd" (b := .weak)
+def fDef : Symbol :=
+  { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf_end")) }
+/-- Not defined here: an extern data object (`eo`, copyable), an extern function (`ef`, may have a
+canonical PLT entry), an untyped extern (`en`), a hidden one (`hx`, defined in another object of
+the link), an undefined weak one (`wk`) and an undefined hidden weak one (`hw`). -/
+def eo : Symbol := { name := "eo", type := .object }
+def ef : Symbol := { name := "ef", type := .function }
+def en : Symbol := { name := "en" }
+def hx : Symbol := { name := "hx", visibility := .hidden }
+def wk : Symbol := { name := "wk", binding := .weak }
+def hw : Symbol := { name := "hw", binding := .weak, visibility := .hidden }
+/-- A common symbol of default visibility (copyable). -/
+def cmn : Symbol := { name := "cmn", type := .object, definition := some (.common 8 8) }
+
+def syms : List Symbol := [gDef, hDef, loDef, wdDef, fDef, eo, ef, en, hx, wk, hw]
+
+def dataSec : AArch64Asm.Section :=
+  { name := .data, items := [.align 3 .explicit, Item.label "g", Item.int 8 0, Item.label "h",
+      Item.int 8 0, Item.label "lo", Item.int 8 0, Item.label "wd", Item.int 8 0, Item.label ".Ld",
+      Item.int 8 0] }
+
+def ret : AArch64Asm.Item := ins (.RET .X30)
+
+/-- A program: `items` in `.text` after the function `f`, the data, and `extra` sections. -/
+def prog (items : List AArch64Asm.Item) (extra : List AArch64Asm.Section := [])
+    (more : List Symbol := []) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [Item.label "f", ret, Item.label ".Lf_end"] ++ items },
+      dataSec] ++ extra,
+    symbols := syms ++ more }
+
+def tgt (cm : CodeModel) (copy plt : Bool := false) : Target :=
+  { codeModel := cm, assumeCopyRelocs := copy, assumeCanonicalPlt := plt }
+
+def ok (t : Target) (p : AArch64Asm.Program) : Bool := (checkErrors t p).isEmpty
+
+/-- Whether `check` accepts `p` under `nonPic`, `pie` and `pic`. -/
+def verdicts (p : AArch64Asm.Program) (copy plt : Bool := false) : List Bool :=
+  [CodeModel.nonPic, .pie, .pic].map fun cm => ok (tgt cm copy plt) p
+
+/-- The errors' texts. -/
+def errText (p : AArch64Asm.Program) (t : Target := {}) : List String :=
+  (checkErrors t p).toList.map toString
+
+/-! ## The reference forms -/
+
+def L (l : String) : ConstExpr := .label l
+def adrpAdd (s : String) : List AArch64Asm.Item :=
+  [ins (.ADRP .X0 (L s)), ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (L s))))]
+def adrpLdr (s : String) : List AArch64Asm.Item :=
+  [ins (.ADRP .X0 (L s)), ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (L s)))))]
+/-- `:lo12:` alone, which `ld` links silently to a local definition under `-shared`. -/
+def lo12Only (s : String) : List AArch64Asm.Item :=
+  [ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (L s))))]
+def got (s : String) : List AArch64Asm.Item :=
+  [ins (.ADRP .X0 (.pg_hi21 (.sym .got s))),
+    ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (.sym .got s)))))]
+def call (s : String) : List AArch64Asm.Item := [ins (.BL (L s))]
+def jump (s : String) : List AArch64Asm.Item := [ins (.B (L s))]
+
+def wordAt (n : Nat) (e : ConstExpr) : AArch64Asm.Item := .kraken (.word n e)
+def rel (e : ConstExpr) : ConstExpr := .sub e .before_current_instruction
+/-- A word to `s` in a section named `sec`: absolute or relative to itself, of `n` bytes. -/
+def word (sec : SectionName) (n : Nat) (pc : Bool) (s : String) : AArch64Asm.Section :=
+  { name := sec, items := [.align 3 .explicit, wordAt n (if pc then rel (L s) else L s)] }
+def rw : SectionName := .custom ".data.x" { write := true }
+def nl : SectionName := .custom ".nl" { alloc := false }
+
+/-! ## Direct references from code: `adrp`, `:lo12:` -/
+
+-- Defined here and not preemptible: under every code model; preemptible (global or weak, of
+-- default visibility) under `--pic`: no.
+#guard ["g", "wd"].all fun s => [adrpAdd s, adrpLdr s, lo12Only s].all fun r =>
+  verdicts (prog r) == [true, true, false]
+#guard ["h", "lo", ".Ld"].all fun s => [adrpAdd s, adrpLdr s, lo12Only s].all fun r =>
+  verdicts (prog r) == [true, true, true]
+-- An undefined hidden name is defined in another object of the link: directly, everywhere.
+#guard [adrpAdd "hx", adrpLdr "hx", lo12Only "hx"].all fun r => verdicts (prog r) == [true, true, true]
+-- An extern name: never, without an opt-in.
+#guard ["eo", "ef", "en"].all fun s => [adrpAdd s, adrpLdr s, lo12Only s].all fun r =>
+  verdicts (prog r) == [false, false, false]
+-- With the opt-ins, under `nonPic` only: a copyable object with `--assume-copy-relocs`, an extern
+-- function with `--assume-canonical-plt`, an untyped extern with neither.
+#guard [adrpAdd "eo", adrpLdr "eo", lo12Only "eo"].all fun r =>
+  verdicts (prog r) (copy := true) == [true, false, false] &&
+    verdicts (prog r) (plt := true) == [false, false, false]
+#guard [adrpAdd "ef", adrpLdr "ef", lo12Only "ef"].all fun r =>
+  verdicts (prog r) (plt := true) == [true, false, false] &&
+    verdicts (prog r) (copy := true) == [false, false, false]
+#guard [adrpAdd "en", lo12Only "en"].all fun r =>
+  verdicts (prog r) (copy := true) (plt := true) == [false, false, false]
+-- An undefined weak name, hidden or not: never directly (`ld` resolves `adrp` to a hidden one
+-- to a nonzero address, even under `-pie` and `-shared`, silently).
+#guard ["wk", "hw"].all fun s => [adrpAdd s, adrpLdr s, lo12Only s].all fun r =>
+  verdicts (prog r) (copy := true) (plt := true) == [false, false, false]
+
+/-! ## The GOT forms -/
+
+-- Every global or weak name, defined or not, under every code model.
+#guard ["g", "h", "wd", "f", "eo", "ef", "en", "hx", "wk", "hw"].all fun s =>
+  verdicts (prog (got s)) == [true, true, true]
+-- Not a name of local binding: `ld` drops the section-symbol offset `as` writes, so the slot
+-- would hold the section's start (silently).
+#guard verdicts (prog (got "lo")) == [false, false, false]
+#guard errText (prog (got "lo")) ==
+  ["sections[0].items[3]: adrp x0, :got:lo: a GOT reference to \"lo\", which has local binding \
+    (GNU as writes its relocation against the section symbol plus an offset, and ld drops the \
+    offset, so the slot would hold the section's start; refer to it directly)",
+   "sections[0].items[4]: ldr x0, [x0, :got_lo12:lo]: a GOT reference to \"lo\", which has local \
+    binding (GNU as writes its relocation against the section symbol plus an offset, and ld drops \
+    the offset, so the slot would hold the section's start; refer to it directly)"]
+
+/-! ## Branches -/
+
+-- `b`/`bl` to a function defined here, an extern function or untyped name, or a hidden one.
+#guard ["f", "ef", "en", "hx"].all fun s => [call s, jump s].all fun r =>
+  verdicts (prog r) == [true, true, true]
+-- Not to an undefined weak name, hidden or not (Q4): `ld` turns the branch into a `nop` in a
+-- static link and sends it through a PLT entry to address 0 otherwise.
+#guard ["wk", "hw"].all fun s => [call s, jump s].all fun r =>
+  verdicts (prog r) == [false, false, false]
+#guard errText (prog (call "hw")) ==
+  ["sections[0].items[3]: bl hw: a branch to the undefined weak symbol \"hw\" (it may be absent: \
+    ld turns the branch into a nop in a static link, and into a call through a PLT entry to \
+    address 0 otherwise; call it through its GOT slot: adrp x16, :got:hw; ldr x16, [x16, \
+    :got_lo12:hw]; blr x16)"]
+
+/-! ## Data words -/
+
+-- `ABS64` in a writable section: a dynamic relocation, to any name (an undefined weak one
+-- resolves to 0).
+#guard ["g", "h", "wd", "f", "eo", "ef", "en", "hx", "wk", "hw", ".Ld"].all fun s =>
+  verdicts (prog [] [word .data 8 false s]) == [true, true, true]
+-- `ABS64` in a read-only section: under `--pie` and `--pic` a text relocation; to an extern name
+-- only by relying on a copy or a canonical PLT entry; never to an undefined weak name.
+#guard ["h", "hx", ".Ld"].all fun s => verdicts (prog [] [word .rodata 8 false s]) == [true, false, false]
+#guard verdicts (prog [] [word .rodata 8 false "g"]) == [true, false, false]
+#guard verdicts (prog [] [word .rodata 8 false "eo"]) == [false, false, false]
+#guard verdicts (prog [] [word .rodata 8 false "eo"]) (copy := true) == [true, false, false]
+#guard verdicts (prog [] [word .rodata 8 false "ef"]) (plt := true) == [true, false, false]
+#guard ["wk", "hw"].all fun s =>
+  verdicts (prog [] [word .rodata 8 false s]) (copy := true) (plt := true) == [false, false, false]
+-- `ABS32` only under `nonPic`, and never to a name that may be in a shared library: `ld` refuses
+-- it, with a copy relocation too.
+#guard ["g", "h", "hx", ".Ld"].all fun s => [SectionName.data, .rodata].all fun sec =>
+  verdicts (prog [] [word sec 4 false s]) == [true, false, false]
+#guard ["eo", "ef", "en", "wk", "hw"].all fun s =>
+  verdicts (prog [] [word .rodata 4 false s]) (copy := true) (plt := true) == [false, false, false]
+-- (`ABS32` does not force the copy; the `adrp` does.)
+#guard (errText (prog (adrpAdd "eo") [word .rodata 4 false "eo"]) (tgt .nonPic (copy := true))) ==
+  ["sections[2].items[1]: .4byte eo: a 4-byte absolute data word to \"eo\", which may be in a \
+    shared library (ld refuses R_AARCH64_ABS32 against it, with a copy relocation or a canonical \
+    PLT entry too; use 8 bytes)"]
+-- `PREL32`/`PREL64` to another section: to a name that is not preemptible; an extern one by
+-- relying on a copy or a canonical PLT entry; never to an undefined weak one (`ld` links a
+-- `PREL32` to one under `-pie`, and to a hidden one even under `-shared`, silently).
+#guard [4, 8].all fun n => [SectionName.rodata, rw].all fun sec =>
+  ["h", "hx", ".Ld"].all (fun s => verdicts (prog [] [word sec n true s]) == [true, true, true]) &&
+  ["g", "wd"].all (fun s => verdicts (prog [] [word sec n true s]) == [true, true, false]) &&
+  verdicts (prog [] [word sec n true "eo"]) (copy := true) == [true, false, false] &&
+  verdicts (prog [] [word sec n true "ef"]) (plt := true) == [true, false, false] &&
+  ["wk", "hw"].all fun s =>
+    verdicts (prog [] [word sec n true s]) (copy := true) (plt := true) == [false, false, false]
+-- A word relative to itself to a label of its own section name, which `as` folds: not to a
+-- preemptible or weak one.
+#guard verdicts (prog [] [word .data 4 true "h"]) == [true, true, true]
+#guard verdicts (prog [] [word .data 4 true "g"]) == [true, true, false]
+#guard verdicts (prog [] [word .data 4 true "wd"]) == [false, false, false]
+
+/-! ## What `ld` links silently under `-shared` -/
+
+-- `:lo12:` alone, and `PREL` words in a writable section, to a preemptible definition: `ld`
+-- binds them to the local definition without a diagnostic; refused under `--pic`.
+#guard errText (prog (lo12Only "g")) (tgt .pic) ==
+  ["sections[0].items[3]: add x0, x0, :lo12:g: a direct reference to \"g\", which is preemptible \
+    under --pic (a global or weak symbol of default visibility: make it hidden, or use a local \
+    alias): reach it through its GOT slot (adrp Xd, :got:g; ldr Xd, [Xd, :got_lo12:g])"]
+#guard errText (prog [] [word rw 4 true "g"]) (tgt .pic) ==
+  ["sections[2].items[1]: .4byte g-.: a direct reference to \"g\", which is preemptible under \
+    --pic (a global or weak symbol of default visibility: make it hidden, or use a local alias): \
+    reach it through its GOT slot (adrp Xd, :got:g; ldr Xd, [Xd, :got_lo12:g])"]
+-- A hidden undefined weak name referred to by `adrp` or `PREL32`: `ld` gives a nonzero address.
+#guard (errText (prog (adrpAdd "hw")) (tgt .pie)).head? ==
+  some "sections[0].items[3]: adrp x0, hw: a direct reference to the undefined weak symbol \
+    \"hw\" (it may be absent, at address 0, but ld may resolve a direct reference to it \
+    elsewhere, silently: load its address from its GOT slot, adrp Xd, :got:hw; ldr Xd, [Xd, \
+    :got_lo12:hw])"
+#guard (errText (prog [] [word .rodata 4 true "wk"]) (tgt .pie)).length == 1
+
+/-! ## Copy relocations and canonical PLT entries: the forcing rules -/
+
+open Check in
+section
+def r (f : RefField) (got : Bool := false) : Ref := { sym := "s", got, field := f }
+-- A copy: every reference from an allocated, non-TLS section but a GOT form and `ABS64` in a
+-- writable section; `PREL` anywhere.
+#guard [RefField.page, .lo12 none, .lo12 (some 3), .data true 4, .data true 8].all fun f =>
+  [SectionName.text, .rodata, .data].all fun sec => forcesCopy sec (r f)
+#guard forcesCopy .rodata (r (.data false 8)) && !forcesCopy .data (r (.data false 8))
+#guard !forcesCopy .text (r .page true) && !forcesCopy .text (r (.lo12 (some 3)) true)
+#guard !forcesCopy .rodata (r (.data false 4)) && !forcesCopy .text (r (.branch26 true))
+#guard !forcesCopy nl (r .page) && !forcesCopy .tdata (r (.data true 8))
+#guard copyExempt .data (r (.data false 8)) && !copyExempt .rodata (r (.data false 8)) &&
+  copyExempt .text (r .page true)
+-- A canonical PLT entry: every reference but a GOT form, a branch and `ABS32`; writable `ABS64`
+-- included.
+#guard [RefField.page, .lo12 none, .data true 4, .data true 8, .data false 8].all fun f =>
+  [SectionName.text, .rodata, .data].all fun sec => forcesCanonicalPlt sec (r f)
+#guard !forcesCanonicalPlt .text (r (.branch26 true)) && !forcesCanonicalPlt .text (r (.branch26 false)) &&
+  !forcesCanonicalPlt .text (r .page true) && !forcesCanonicalPlt .data (r (.data false 4))
+end
+
+-- At the program level: a reference that does not force the copy itself (here from a
+-- non-allocated section) relies on one that does.
+#guard verdicts (prog [] [word nl 8 false "eo"]) (copy := true) == [false, false, false]
+#guard verdicts (prog (adrpAdd "eo") [word nl 8 false "eo"]) (copy := true) == [true, false, false]
+#guard verdicts (prog [] [word nl 8 false "ef"]) (plt := true) == [false, false, false]
+#guard verdicts (prog [] [word .data 8 false "ef", word nl 8 false "ef"]) (plt := true) ==
+  [true, false, false]
+-- The opt-ins change nothing under `--pie` and `--pic`, and nothing for defined names.
+#guard ["g", "wd"].all fun s => verdicts (prog (adrpAdd s)) (copy := true) (plt := true) ==
+  [true, true, false]
+-- A common symbol of default visibility is copyable.
+#guard verdicts (prog (adrpAdd "cmn") (more := [cmn])) == [false, false, false]
+#guard verdicts (prog (adrpAdd "cmn") (more := [cmn])) (copy := true) == [true, false, false]
+-- The diagnostic says which opt-in would accept it.
+#guard (errText (prog (adrpAdd "eo"))).head?.map (·.endsWith
+  ", or, under the copy-relocation contract, opt in with --assume-copy-relocs") == some true
+#guard (errText (prog (adrpAdd "ef"))).head?.map (·.endsWith
+  ", or, under the canonical-PLT contract, opt in with --assume-canonical-plt") == some true
+
+/-! ## Addends -/
+
+-- To a label of this program, within its section (`.data` is 40 bytes).
+#guard verdicts (prog [ins (.ADRP .X0 (A64ProgramTests.plus "g" 40))]) == [true, true, false]
+#guard verdicts (prog [ins (.ADRP .X0 (A64ProgramTests.plus "h" 40))]) == [false, false, false]
+#guard verdicts (prog [ins (.ADRP .X0 (A64ProgramTests.plus "h" 32))]) == [true, true, true]
+-- To a name not defined here, at most `2 ^ 22`.
+#guard verdicts (prog [ins (.ADRP .X0 (A64ProgramTests.plus "hx" 4194304))]) == [true, true, true]
+#guard verdicts (prog [ins (.ADRP .X0 (A64ProgramTests.plus "hx" 4194305))]) == [false, false, false]
+#guard verdicts (prog [ins (.ADRP .X0 (A64ProgramTests.plus "eo" 4194305))]) (copy := true) ==
+  [false, false, false]
+
+/-! ## The emitted relocations -/
+
+-- `Ref.kind?` is the encoder's fixup, for every accepted form and the GOT forms.
+#guard (formPairs ++ gotPairs).all fun (i, _) =>
+  match Encode.encode i with
+  | .ok frag => frag.fixups.map (fun f => (f.kind, f.symbol, f.addend)) ==
+      (instrRefList i).filterMap fun r => r.kind?.map (·, r.sym, r.addend)
+  | .error _ => false
+-- And the data words' relocations.
+#guard (wordFixup 8 (L "g")).map (·.kind) == some .abs64 &&
+  (wordFixup 4 (L "g")).map (·.kind) == some .abs32 &&
+  (wordFixup 8 (rel (L "g"))).map (·.kind) == some .prel64 &&
+  (wordFixup 4 (rel (A64ProgramTests.plus "g" 4))).map (fun f => (f.kind, f.addend)) ==
+    some (.prel32, 4) &&
+  (wordFixup 4 (.sub (L "g") (L "h"))).isNone
+
+-- `kindOk`: a remote name only through the GOT, a branch or `ABS64`; `ABS32` only `nonPic`.
+#guard [Encode.RelocKind.adrGotPage, .ld64GotLo12Nc, .abs64, .call26, .jump26].all
+  (CodeModel.kindOk .pic true)
+#guard [Encode.RelocKind.adrPrelPgHi21, .addAbsLo12Nc, .ldst64AbsLo12Nc, .abs32, .prel32, .prel64,
+    .condbr19, .tstbr14, .adrPrelLo21].all (!CodeModel.kindOk .nonPic true ·)
+#guard CodeModel.kindOk .nonPic false .abs32 && !CodeModel.kindOk .pie false .abs32 &&
+  CodeModel.kindOk .pie false .prel32
+
+-- The link checker reports an emitted relocation the code model does not allow; `check` leaves
+-- it out where an earlier check reports the item (a `cbz` to a name defined elsewhere: its
+-- branch-target error gives the reason).
+def cbzExt : AArch64Asm.Program := prog [ins (.CBZ (w := .W64) .X0 (L "en"))]
+#guard (Interface.checkLink {} cbzExt (Interface.names cbzExt) (Layout.finalLayout cbzExt)).map
+  (fun e => e.isRelocKind) == [true]
+#guard (checkErrors {} cbzExt).toList.map (fun e => e.isRelocKind) == [false]
+-- An instruction with a symbolic operand the encoder refuses is reported by the link checker,
+-- and by `check` only through the instruction or form checks.
+def unenc : AArch64Asm.Program := prog [ins (.TBZ (w := .W64) .X0 64 (L ".Lf_end"))]
+#guard (Interface.checkLink {} unenc (Interface.names unenc) (Layout.finalLayout unenc)).any
+  (·.isUnencoded)
+#guard !(checkErrors {} unenc).any (·.isUnencoded) && !(checkErrors {} unenc).isEmpty
+
+-- A checked program passes the link checker (`CheckedProgram.checkLink`), so its relocations
+-- are allowed.
+#guard match check (tgt .nonPic (copy := true) (plt := true))
+    (prog (adrpAdd "eo" ++ adrpAdd "ef" ++ got "wk" ++ call "ef")) with
+  | .ok c => (c.program.relocErrors .nonPic true true).isEmpty
+  | .error _ => false
+
+end A64LinkTests

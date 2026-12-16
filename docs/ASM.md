@@ -612,9 +612,9 @@ always with the target's small address-size model. It is one option per program.
 small model's bounds are the target's: on x86-64, code and data within ±2 GiB, and under
 `nonPic` in the low 2 GiB; on AArch64, SYSVABI64's, with text spanning at most 2 GiB and text,
 data and the GOT together at most 4 GiB, and each relocation's own bound (PLAN.md, "Program
-structure", the code-models item). AArch64's code models are milestone 16's; until then its
-checker has a conservative reference rule, with no GOT ([`ASM-aarch64.md`](ASM-aarch64.md),
-"References and code models"). `VerifiedAsm/Program/CodeModel.lean` has what every
+structure", the code-models item). AArch64's code-model rules, with the GOT, copy relocations
+and canonical PLT entries, are milestone 16's ([`ASM-aarch64.md`](ASM-aarch64.md), "References
+and code models"). `VerifiedAsm/Program/CodeModel.lean` has what every
 target shares, below (with `Symbol.preemptible` in `VerifiedAsm/Program/Basic.lean`); the
 access sequences, emitters and checker rules are the target's (*Per target*, below).
 
