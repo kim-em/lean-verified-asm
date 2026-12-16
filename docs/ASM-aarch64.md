@@ -1205,11 +1205,12 @@ and large code models have no theorem; their forms are refused.
 `AArch64Asm.Link.Lowering` proves, under the same model, that each sequence the emitters produce
 computes the binding, under `nonPic`, `pie` and `pic` and into every destination register (the
 AArch64 counterpart of x86-64's `X86Asm.Link.Lowering`). The address and load theorems run their
-code at the start of a link unit `code ++ rest` linked against `LinkModel.resolver` (`Runs`),
-with the layout's labels at the unit's definitions (`hplace`, for the unit's own labels only)
-and a well-formed model (`LinkCore.Wf`); a GOT access assumes the slot filled (`GotReady`,
-`GotFilled`). The call theorems have their own contract (below): `call_correct` runs the call
-after `before`, anywhere in its unit, and takes neither `hplace` nor `M.Wf`, which only
+code anywhere in a link unit `before ++ (code ++ rest)` linked against `LinkModel.resolver`
+(`RunsAt`), labels resolving in the whole unit, so the name may be defined before the sequence or
+after it, with the layout's labels at the unit's definitions (`hplace`, for the unit's own labels
+only) and a well-formed model (`LinkCore.Wf`); a GOT access assumes the slot filled (`GotReady`,
+`GotFilled`). The call theorems have their own contract (below): `call_correct` runs the call after
+`before`, anywhere in its unit, and takes neither `hplace` nor `M.Wf`, which only
 `call_direct_correct` adds.
 
 **What the theorems are, and what the linked image adds.** They are about Kraken's run of the code
@@ -1221,10 +1222,10 @@ for a scaled `:lo12:`, aligned (the `hext` obligation for names the checker cann
 particular GNU `ld` links an out-of-range `ADR_GOT_PAGE` without complaint, the page silently
 wrapping, so a correctly filled GOT slot is then not what the hardware reads: the GOT page's reach
 is an unchecked hypothesis of the link, the user's. Nor do the theorems fix where the code ends:
-`Runs` ends at Kraken's `addrOf code.length`, which is the linked fall-through only if Kraken's
-instruction layout matches the image's (4 bytes per instruction, `A64Layout`, which the call
-theorems take; the address and load theorems are generic in the layout, so carrying them over to
-linked code needs that matching layout as well, under which the end is `start + 4 k` for `k`
+`RunsAt` ends at Kraken's `addrOf (before.length + code.length)`, which is the linked fall-through
+only if Kraken's instruction layout matches the image's (4 bytes per instruction, `A64Layout`, which
+the call theorems take; the address and load theorems are generic in the layout, so carrying them
+over to linked code needs that matching layout as well, under which the end is `start + 4 k` for `k`
 instructions, `addrOf_instrs`). And the model's addresses are the image's by the image assumption
 ("The link model and the range theorem", above). `hplace` places only the unit's own labels
 (`M.defAddr`); the run-time address of a binding outside the unit, another module's definition or an
@@ -1238,7 +1239,13 @@ neither Kraken nor the model checks. And BTI enforcement is outside the model: K
 as a no-op and never checks a landing pad, so on BTI-guarded pages an indirect hop on the actual
 path (the GOT call's `blr x16`, a stub's `br`) also needs a compatible landing instruction at its
 target, the property PLAN.md's `--bti` bit of `GNU_PROPERTY_AARCH64_FEATURE_1_AND` stands for, for
-the program's own code, and the other objects' and the linker's for theirs.
+the program's own code, and the other objects' and the linker's for theirs. For a call, applying
+`call_correct` to a linked image needs `T` to be the target decoded from the linked `bl` (its
+`imm26`) and `Veneer` to model the stub that call actually traverses (PLAN.md: the linker's veneer
+and PLT routing is an explicit assumption): `Call26At` only relates `off` to the caller's `T`, so a
+`T` chosen as the binding itself satisfies `Veneer.refl` and would skip a real PLT entry. And
+entering actual callee code at the binding is a separate run-time premise: the image assumption is
+about addresses and displacements agreeing, not about an instruction being there to fetch.
 
 What a reference computes is `LinkModel.addrValue` (the address form
 of `absValue`): the binding, or 0 for a nullable name nothing binds; a name that is not nullable
@@ -1279,9 +1286,10 @@ needs a binding, so a missing lookup is never read as 0.
   changed, so a PLT entry or a veneer may be modelled before the call (`.plt` usually precedes
   `.text`) or after it, as long as Kraken can express its code. Then
   control reaches the binding with the return address in `x30` and only `x16`, `x17`, `x30` and
-  the flags changed (`Called`), at an address that is 4-aligned (the PC only: that code is there
-  is the image assumption's; the label `sym` of `call_direct_correct` could even end the unit,
-  with no instruction at it): a call that is not skipped takes
+  the flags changed (`Called`), at an address that is 4-aligned (the PC only: that callee code is
+  there is a separate run-time premise, not the image assumption's; the label `sym` of
+  `call_direct_correct` could even end the unit, with no instruction at it): a call that is not
+  skipped takes
   the binding's alignment as a premise (`halign`; for `call_direct_correct` it follows from the
   call's own alignment and the displacement's, `Call26At.target_aligned`). The binding is the
   model's

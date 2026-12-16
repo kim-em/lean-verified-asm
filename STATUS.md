@@ -518,10 +518,12 @@
   - x86-64 is unchanged.
 - **The AArch64 lowering theorems** (milestone 16, step 16.7; branch `m16-a64-lowering`;
   `docs/ASM-aarch64.md`, "The lowering theorems").
-  - New `AArch64Asm.Link.Lowering`: `Runs` (code at the start of a link unit, run under a
-    resolver), the sequences written out (`Seq.*`, each equal to its emitter by `rfl`), the
-    sequence lemmas (`pageAddr_runs`, `gotAddr_runs`, `pageLoad_runs`, `pageAddrLoad_runs`,
-    `gotLoad_runs`, `blRel_runs`, `gotCall_runs`), the call as linked (`linkedCall`, its `bl`
+  - New `AArch64Asm.Link.Lowering`: `RunsAt` (code anywhere in a link unit `before ++ (code ++
+    rest)`, labels resolved in the whole unit, run under a resolver; `Runs` at the start of a unit,
+    `RunsAt.of_fragment`, `getElem?_mid`), the sequences written out (`Seq.*`, each equal to its
+    emitter by `rfl`), the sequence lemmas (`pageAddr_at`, `pageLoad_at`, `pageAddrLoad_at`, stepped
+    by hand at any index with a symbolic register; `gotAddr_runs`, `gotLoad_runs`, `blRel_runs`,
+    `gotCall_runs`), the call as linked (`linkedCall`, its `bl`
     the branch by its resolved `CALL26` field, `Seq.blRel`; `linkedCall_branch`,
     `linkedCall_gotCall`, `linkedCall_length`, `relocSym_call26`), `Keeps`, the call-resolution
     assumption `Veneer` (with `Veneer.refl`), `Called`, `LinkModel.GotReady`, `CallReady`,

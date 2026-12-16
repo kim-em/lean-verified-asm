@@ -22,14 +22,17 @@ For each reference kind, the code `CodeModel` emits under `nonPic`, `pie` and `p
 what the reference binds to under the link model (`LinkCore.bind`), whichever access it uses:
 `adrp` and `:lo12:`, or through the GOT. The AArch64 counterpart of `X86Asm.Link.Lowering`.
 
-**Statements.** Code is run at the start of a link unit `code ++ rest`: `rest` is the rest of the
-unit, arbitrary, which defines the symbols the direct accesses reach (Kraken resolves labels only
-within the program). `Runs R code rest P Q` says that from every state satisfying `P`, the unit,
-linked against the resolver `R` (`Kraken.AArch64.Executable.withResolver`), runs to the end of
-`code` in a state satisfying `Q`, at Kraken's `addrOf code.length`. That end is the linked code's
-fall-through only under a matching instruction layout (4 bytes per instruction, `A64Layout`):
-the address and load theorems are generic in the layout, so carrying them over to linked code
-needs that too, and then the end is `start + 4 k` for `k` instructions (`addrOf_instrs`).
+**Statements.** Code is run anywhere in a link unit `before ++ (code ++ rest)`: `before` and `rest`
+are the rest of the unit, arbitrary, and define the symbols the direct accesses reach, before the
+code or after it (Kraken resolves labels only within the program, here the whole unit). `RunsAt R
+before code rest P Q` says that from every state satisfying `P`, the unit, linked against the
+resolver `R` (`Kraken.AArch64.Executable.withResolver`), runs from the start of `code` (`addrOf
+before.length`) to its end in a state satisfying `Q`, at Kraken's `addrOf (before.length +
+code.length)`. (`Runs`, the same at the start of a unit, is what the GOT sequence lemmas state;
+`RunsAt.of_fragment` lifts them, their labels being their own.) That end is the linked code's
+fall-through only under a matching instruction layout (4 bytes per instruction, `A64Layout`): the
+address and load theorems are generic in the layout, so carrying them over to linked code needs that
+too, and then the end is `start + 4 k` for `k` instructions (`addrOf_instrs`).
 The address and load theorems give the final state exactly:
 the state before, with the destination register set (so every other register, `sp`, the flags
 and memory are unchanged). Like the range theorem (`AArch64Asm.Link.Relocs`) they are relative to
@@ -71,11 +74,14 @@ object, another object's hidden definition) the alignment is `relocs_ok`'s `hext
 theorems
 check that the page displacement is in range: that is the range theorem's.
 
-The theorems hold for every destination register. Kraken's `kstep` does not compute with a
-symbolic register (`docs/KRAKEN.md`, gap A1), so each sequence lemma does `cases r` and runs the
-same script for each of the 31 registers; the whole file takes about 15 s, with no raised
-`maxHeartbeats`. `kstep` cannot step the nullable call's `cbz x16, skip` either: it resolves the
-label `skip`, a variable, with a proof that the kernel rejects (gap L2), so `gotCall_runs` steps
+The theorems hold for every destination register. Kraken's `kstep` does not compute with a symbolic
+register (`docs/KRAKEN.md`, gap A1), so each GOT sequence lemma does `cases r` and runs the same
+script for each of the 31 registers. The direct sequences (`pageAddr_at`, `pageLoad_at`,
+`pageAddrLoad_at`) are stepped by hand instead (`step_at_withResolver`), at any index of any
+program, with a symbolic register (`setRegOrZr_reg` and its kin), because `kstep` could not run them
+in the middle of a unit with an unknown `before`. The whole file takes well under a minute, with no
+raised `maxHeartbeats`. `kstep` cannot step the nullable call's `cbz x16, skip` either: it resolves
+the label `skip`, a variable, with a proof that the kernel rejects (gap L2), so `gotCall_runs` steps
 it by hand.
 
 An indirect name (`LinkCore.pre`: preemptible, or an undefined weak name that may be 0) is
@@ -175,7 +181,8 @@ open Kraken (WellFormedLayout Labels label! label?)
 open _root_.AArch64Asm.Link.LinkModel
 
 /-- `code`, at the start of the link unit `code ++ rest` linked against `R`, runs from every state
-`s` satisfying `P` to its end, in a state `s'` with `Q s s'` (see the module documentation). -/
+`s` satisfying `P` to its end, in a state `s'` with `Q s s'`: the form of the GOT sequence
+lemmas; the theorems state `RunsAt`, anywhere in the unit (see the module documentation). -/
 def Runs (R : SymbolResolver) (code rest : Code) [WellFormedLayout (code ++ rest)]
     (P : MachineData → Prop) (Q : MachineData → MachineData → Prop) : Prop :=
   ∀ s, P s → Eventually (step1 (Executable.withResolver (code ++ rest).toExecutable R))
@@ -332,7 +339,7 @@ theorem addrOf_instr_succ {p : Code} [l : Kraken.Layout p] (h4 : A64Sized p) {k 
   simp [Kraken.Layout.size, hk, h4 k]
 
 /-- Under the AArch64 layout, `k` instructions take `4 k` bytes: so the end of a sequence of
-instructions (every address and load sequence, `Seq.*`), `Runs`'s final PC, is the linked
+instructions (every address and load sequence, `Seq.*`), `RunsAt`'s final PC, is the linked
 fall-through `start + 4 k` when the layout is the image's. -/
 theorem addrOf_instrs {p : Code} [l : Kraken.Layout p] (h4 : A64Sized p) :
     ∀ {k : Nat}, (∀ i < k, ∃ ins, p[i]? = some (.instr ins)) →
@@ -455,27 +462,12 @@ theorem Eventually.lift_mid (R : SymbolResolver) (before code rest : Code)
 
 /-! ## Each sequence
 
-Each theorem is for every destination register `r`: `cases r` and the same script for each. -/
+Each theorem is for every destination register `r`: `cases r` and the same script for each (the
+direct sequences, stepped by hand with a symbolic register, are after this section). -/
 
 section Sequences
 
 variable (R : SymbolResolver) (sym : Kraken.Label) (rest : Code)
-
-/-- `adrp` and `add :lo12:` leave the address of the label `sym` in `r`. -/
-theorem pageAddr_runs (r : XReg) [l : WellFormedLayout (Seq.pageAddr sym r ++ rest)] (a : Int64)
-    (hl : (Seq.pageAddr sym r ++ rest).toExecutable.labels.label? sym = some a) :
-    Runs R (Seq.pageAddr sym r) rest (fun _ => True)
-      (fun s s' => s' = { s with regs := s.regs.setXReg r a.toBitVec }) := by
-  have hl' := Labels.label!_of_label? hl
-  cases r
-  all_goals
-    intro s _
-    rw [← Kraken.Executable.addrOf_zero]
-    sym =>
-    kstep
-    tactic =>
-    refine .done _ ⟨rfl, ?_⟩
-    simp (config := { zetaDelta := true }) only [hl', BitVec.extractLsb'_eq_self, page_add_lo12]
 
 /-- `adrp :got:` and `ldr :got_lo12:` leave the contents of `sym`'s GOT slot in `r`. -/
 theorem gotAddr_runs (r : XReg) [l : WellFormedLayout (Seq.gotAddr sym r ++ rest)] (slot a : Int64)
@@ -500,54 +492,6 @@ theorem gotAddr_runs (r : XReg) [l : WellFormedLayout (Seq.gotAddr sym r ++ rest
     refine .done _ ⟨rfl, ?_⟩
     simp only [load_bytes_u]
     rfl
-
-/-- `adrp` and `ldr :lo12:` load the 64 bits at the label `sym` into `r`. -/
-theorem pageLoad_runs (r : XReg) [l : WellFormedLayout (Seq.pageLoad sym r ++ rest)] (a : Int64)
-    (hl : (Seq.pageLoad sym r ++ rest).toExecutable.labels.label? sym = some a) (v : UInt64)
-    (Rest : DataMem → Prop) :
-    Runs R (Seq.pageLoad sym r) rest (fun s => s.dmem =⋆ Eq (v.At a.toBitVec) ⋆ Rest)
-      (fun s s' => s' = { s with regs := s.regs.setXReg r v.toBitVec }) := by
-  have hl' := Labels.label!_of_label? hl
-  cases r
-  all_goals
-    intro s h_mem
-    rw [← Kraken.Executable.addrOf_zero]
-    sym =>
-    kstep
-    case h_mem =>
-      tactic =>
-        simp (config := { zetaDelta := true }) only [BitVec.extractLsb'_eq_self, hl',
-          page_add_lo12]
-        exact h_mem
-    case h_len => exact UInt64.toBytes_length _
-    kstep
-    tactic =>
-    refine .done _ ⟨rfl, ?_⟩
-    simp only [load_bytes_u]
-
-/-- The address of the label `sym`, then `ldr [r]`: the 64 bits at `sym`, in `r`. -/
-theorem pageAddrLoad_runs (r : XReg) [l : WellFormedLayout (Seq.pageAddrLoad sym r ++ rest)]
-    (a : Int64) (hl : (Seq.pageAddrLoad sym r ++ rest).toExecutable.labels.label? sym = some a)
-    (v : UInt64) (Rest : DataMem → Prop) :
-    Runs R (Seq.pageAddrLoad sym r) rest (fun s => s.dmem =⋆ Eq (v.At a.toBitVec) ⋆ Rest)
-      (fun s s' => s' = { s with regs := s.regs.setXReg r v.toBitVec }) := by
-  have hl' := Labels.label!_of_label? hl
-  cases r
-  all_goals
-    intro s h_mem
-    rw [← Kraken.Executable.addrOf_zero]
-    sym =>
-    kstep
-    case h_mem =>
-      tactic =>
-        simp (config := { zetaDelta := true }) only [BitVec.extractLsb'_eq_self, hl',
-          page_add_lo12, add_ofInt_zero]
-        exact h_mem
-    case h_len => exact UInt64.toBytes_length _
-    kstep
-    tactic =>
-    refine .done _ ⟨rfl, ?_⟩
-    simp only [load_bytes_u]
 
 /-- The address of `sym` from its GOT slot, then `ldr [r]`: the 64 bits at that address, in
 `r`. The slot and the 8 bytes at `a` are disjoint (`⋆`): an `a` overlapping the slot is not
@@ -649,6 +593,170 @@ theorem gotCall_runs (skip : Kraken.Label) [l : WellFormedLayout (Seq.gotCall sy
 
 end Sequences
 
+/-- Writing `Xr` through Kraken's operand form is `setXReg` (no `cases r`: gap A1). -/
+theorem setRegOrZr_reg (regs : Reg64s) (r : XReg) (v : BitVec 64) :
+    regs.setRegOrZr (.low (.reg r) .W64) v = regs.setXReg r v := by
+  cases r <;> rfl
+
+theorem setRegOrSp_reg (regs : Reg64s) (r : XReg) (v : BitVec 64) :
+    regs.setRegOrSp (.low (.reg r) .W64) v = regs.setXReg r v := by
+  cases r <;> rfl
+
+theorem getRegOrSp_reg (regs : Reg64s) (r : XReg) :
+    regs.getRegOrSp (.low (.reg r) .W64) = (regs.getXReg r).toBitVec := by
+  simp [Reg64s.getRegOrSp, Reg64s.getRegOrSp64, RegOrSp.base, BitVec.take, RegWidth.bits]
+
+theorem setXReg_setXReg (regs : Reg64s) (r : XReg) (v w : BitVec 64) :
+    (regs.setXReg r v).setXReg r w = regs.setXReg r w := by
+  cases r <;> rfl
+
+/-- `page_add_lo12` as Kraken's symbolic step leaves it. -/
+theorem page_add_lo12_bv (a : Int64) :
+    (a.toBitVec &&& ~~~4095#64) + (Int64.ofNat (a.toBitVec &&& 4095#64).toNat).toBitVec =
+      a.toBitVec := by
+  have h := page_add_lo12 a
+  have h1 : BitVec.ofInt 64 a.toInt = a.toBitVec := BitVec.ofInt_toInt
+  have h2 : (~~~4095#64 : BitVec 64) = 18446744073709547520#64 := by decide
+  rw [h1, ofInt_int64_toInt] at h
+  rw [h2]; exact h
+
+theorem ofInt_signed_add (x : BitVec 64) (n : Int) :
+    BitVec.ofInt 64 (x.signed + n) = x + BitVec.ofInt 64 n := by
+  rw [BitVec.ofInt_add]; simp [BitVec.signed]
+
+/-- `adrp` and `add :lo12:` at index `k` of any program `p` leave the address of the label `sym`
+(of `p`, wherever it is) in `r`. Stepped by hand (`step_at_withResolver`), so the sequence may be
+anywhere in its unit and `sym` defined before it or after it. -/
+theorem pageAddr_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p : Code)
+    [l : WellFormedLayout p] (k : Nat)
+    (hk : p[k]? = some (.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.label sym)⟩))
+    (hk1 : p[k+1]? = some (.instr ⟨.W64, .ADD_e (.low (.reg r) .W64) (.low (.reg r) .W64)
+    (.imm { imm := .lo12 (.label sym), shift := .S0 })⟩))
+    (a : Int64) (hl : p.toExecutable.labels.label? sym = some a) (s : MachineData) :
+    Eventually (step1 (Executable.withResolver p.toExecutable R))
+      (fun st => st.pc = p.toExecutable.addrOf (k + 2) ∧
+        st.data = { s with regs := s.regs.setXReg r a.toBitVec })
+      ⟨s, p.toExecutable.addrOf k⟩ := by
+  have hl' := Labels.label!_of_label? hl
+  refine step_at_withResolver R hk ?_
+  simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
+    ConstExpr.interp!, hl']
+  refine step_at_withResolver R hk1 ?_
+  simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All]
+  refine .done _ ⟨rfl, ?_⟩
+  simp only [setRegOrZr_reg, setRegOrSp_reg, getRegOrSp_reg, getXReg_setXReg_self, setXReg_setXReg,
+    ExtOrImmReg.interp, ConstExpr.interp!, hl', ofInt_int64_toInt]
+  rw [page_add_lo12_bv]
+
+/-- `adrp` and `ldr :lo12:` at index `k` of any program `p` load the 64 bits at the label `sym`
+into `r`. -/
+theorem pageLoad_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p : Code)
+    [l : WellFormedLayout p] (k : Nat)
+    (hk : p[k]? = some (.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.label sym)⟩))
+    (hk1 : p[k+1]? = some (.instr ⟨.W64, .LDR (.low (.reg r) .W64)
+    (.addr { base := .low (.reg r) .W64,
+             off := .imm { imm := .lo12 (.label sym), index := none } })⟩))
+    (a : Int64) (hl : p.toExecutable.labels.label? sym = some a) (v : UInt64)
+    (Rest : DataMem → Prop) (s : MachineData) (h_mem : s.dmem =⋆ Eq (v.At a.toBitVec) ⋆ Rest) :
+    Eventually (step1 (Executable.withResolver p.toExecutable R))
+      (fun st => st.pc = p.toExecutable.addrOf (k + 2) ∧
+        st.data = { s with regs := s.regs.setXReg r v.toBitVec })
+      ⟨s, p.toExecutable.addrOf k⟩ := by
+  have hl' := Labels.label!_of_label? hl
+  refine step_at_withResolver R hk ?_
+  simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
+    ConstExpr.interp!, hl']
+  refine step_at_withResolver R hk1 ?_
+  simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All]
+  simp only [AddrOrLit.interpLoad, AddrExpr.interpLoad, AddrExpr.checkSPAlignment, AddrExpr.eval,
+    setRegOrZr_reg, getRegOrSp_reg, getXReg_setXReg_self, ConstExpr.interp!, hl', ofInt_int64_toInt]
+  rw [ofInt_signed_add, ofInt_int64_toInt, page_add_lo12_bv,
+    load_sep { s with regs := s.regs.setXReg r (a.toBitVec &&& ~~~4095#64) } _ _ _ v.toBytes Rest
+      h_mem (UInt64.toBytes_length _)]
+  simp only [Kraken.Effects.All_require_read_access, MachineData.setRegOrZr, setRegOrZr_reg,
+    setXReg_setXReg]
+  refine .done _ ⟨rfl, ?_⟩
+  simp only [load_bytes_u]
+
+/-- The address of the label `sym`, then `ldr [r]`, at index `k` of any program `p`: the 64 bits
+at `sym`, in `r`. -/
+theorem pageAddrLoad_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p : Code)
+    [l : WellFormedLayout p] (k : Nat)
+    (hk : p[k]? = some (.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.label sym)⟩))
+    (hk1 : p[k+1]? = some (.instr ⟨.W64, .ADD_e (.low (.reg r) .W64) (.low (.reg r) .W64)
+    (.imm { imm := .lo12 (.label sym), shift := .S0 })⟩))
+    (hk2 : p[k+2]? = some (.instr ⟨.W64, .LDR (.low (.reg r) .W64)
+    (.addr { base := .low (.reg r) .W64, off := .imm { imm := .int64 0, index := none } })⟩))
+    (a : Int64) (hl : p.toExecutable.labels.label? sym = some a) (v : UInt64)
+    (Rest : DataMem → Prop) (s : MachineData) (h_mem : s.dmem =⋆ Eq (v.At a.toBitVec) ⋆ Rest) :
+    Eventually (step1 (Executable.withResolver p.toExecutable R))
+      (fun st => st.pc = p.toExecutable.addrOf (k + 3) ∧
+        st.data = { s with regs := s.regs.setXReg r v.toBitVec })
+      ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine eventually_trans _ _ _ _ (pageAddr_at R sym r p k hk hk1 a hl s) ?_
+  rintro ⟨s1, pc⟩ ⟨hpc, hs1⟩
+  dsimp only at hpc hs1
+  subst hpc hs1
+  refine step_at_withResolver R hk2 ?_
+  simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
+    AddrOrLit.interpLoad, AddrExpr.interpLoad, AddrExpr.checkSPAlignment, AddrExpr.eval,
+    getRegOrSp_reg, getXReg_setXReg_self, ConstExpr.interp!]
+  rw [ofInt_signed_add, add_ofInt_zero,
+    load_sep { s with regs := s.regs.setXReg r a.toBitVec } _ _ _ v.toBytes Rest
+      h_mem (UInt64.toBytes_length _)]
+  simp only [Kraken.Effects.All_require_read_access, MachineData.setRegOrZr, setRegOrZr_reg,
+    setXReg_setXReg]
+  refine .done _ ⟨rfl, ?_⟩
+  simp only [load_bytes_u]
+
+
+/-- `code`, anywhere in its link unit `before ++ (code ++ rest)` linked against `R`, runs from
+every state `s` satisfying `P` at its start (`addrOf before.length`) to its end, in a state `s'`
+with `Q s s'`. Labels resolve in the whole unit, so a name `code` refers to may be defined before
+it or after it. -/
+def RunsAt (R : SymbolResolver) (before code rest : Code)
+    [WellFormedLayout (before ++ (code ++ rest))]
+    (P : MachineData → Prop) (Q : MachineData → MachineData → Prop) : Prop :=
+  ∀ s, P s → Eventually (step1 (Executable.withResolver (before ++ (code ++ rest)).toExecutable R))
+    (fun st => st.pc = (before ++
+        (code ++ rest)).toExecutable.addrOf (before.length + code.length) ∧
+      Q s st.data)
+    ⟨s, (before ++ (code ++ rest)).toExecutable.addrOf before.length⟩
+
+/-- The directive `i` of `q`, in `before ++ q`. -/
+theorem getElem?_mid (before q : Code) (i : Nat) : (before ++ q)[before.length + i]? = q[i]? := by
+  rw [List.getElem?_append_right (Nat.le_add_right _ _), Nat.add_sub_cancel_left]
+
+/-- A run of `code` alone from its start to its end, for a `code` whose labels are its own
+(`hbound`: the GOT sequences, which name `sym` only through the resolver), is `RunsAt`. -/
+theorem RunsAt.of_fragment (R : SymbolResolver) (before code rest : Code)
+    [l : WellFormedLayout (before ++ (code ++ rest))]
+    (hbound : Program.usedLabels code ⊆ Kraken.Program.labels code)
+    {P : MachineData → Prop} {Q : MachineData → MachineData → Prop}
+    (h : letI : WellFormedLayout code :=
+        @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
+      ∀ s, P s → Eventually (step1 (Executable.withResolver code.toExecutable R))
+        (fun st => st.pc = code.toExecutable.addrOf code.length ∧ Q s st.data)
+        ⟨s, code.toExecutable.startAddr⟩) :
+    RunsAt R before code rest P Q := by
+  intro s hs
+  letI l₁ : WellFormedLayout code :=
+    @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
+  have hP : code.toExecutable.startAddr =
+      (before ++ (code ++ rest)).toExecutable.addrOf before.length := by
+    have := Feasibility.addrOf_drop before (code ++ rest) (l := l.toLayout) 0
+    rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at this
+    exact this
+  have hE : code.toExecutable.addrOf code.length =
+      (before ++ (code ++ rest)).toExecutable.addrOf (before.length + code.length) := by
+    have h1 := Feasibility.addrOf_take code rest (l := (WellFormedLayout.drop before
+      (p₂ := code ++ rest)).toLayout) (k := code.length) (Nat.le_refl _)
+    have h2 := Feasibility.addrOf_drop before (code ++ rest) (l := l.toLayout) code.length
+    exact h1.trans h2
+  have h' := Eventually.lift_mid R before code rest hbound (h s hs)
+  rw [hP] at h'
+  exact eventually_weaken _ _ _ _ (fun st ⟨hpc, hq⟩ => ⟨hpc.trans hE, hq⟩) h'
+
 /-! ## Calls -/
 
 /-- `s'` agrees with `s` except on the general-purpose registers `rs` and the flags: every other
@@ -720,9 +828,11 @@ theorem Veneer.refl (E : Kraken.AArch64.Executable) (a : Int64) (P : DataMem →
 
 /-- Control has reached the callee's callable address `a` (for a canonical PLT entry, the entry),
 which is 4-aligned, with the return address `ret` in `x30`, from the state `s` before the call
-sequence: only `x16`, `x17`, `x30` and the flags differ. That is the PC only: that there is code
-at `a` to fetch is the image assumption's, not this (`call_direct_correct`'s label `sym` may even
-be the end of the unit, with no instruction there). -/
+sequence: only `x16`, `x17`, `x30` and the flags differ. That is the PC only. That there is callee
+code at `a` to fetch is a separate run-time premise, the caller's: neither this nor the image
+assumption, which is only about addresses and displacements agreeing, says so
+(`call_direct_correct`'s label `sym` may even be the end of the unit, with no instruction
+there). -/
 def Called (a ret : Int64) (s : MachineData) (st : MachineState) : Prop :=
   st.pc = a ∧ a.toBitVec.toNat % 4 = 0 ∧ st.data.regs.getXReg .X30 = ret.toUInt64 ∧
     Keeps [.X16, .X17, .X30] s st.data
@@ -765,18 +875,20 @@ is indirect the possibly interposed one, or 0 when `sym` is nullable (`null`, wh
 are indirect: `LinkModel.pre_of_nullable`) and nothing binds it. A name that is not nullable needs
 a binding. -/
 theorem dataAddr_correct (cm : CodeModel) (dst : XReg)
-    [l : WellFormedLayout (CodeModel.dataAddr cm pre sym dst ++ rest)]
+    (before : Code) [l : WellFormedLayout (before ++ (CodeModel.dataAddr cm pre sym dst ++ rest))]
     (hplace : ∀ x,
-      (CodeModel.dataAddr cm pre sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
+      (before ++
+          (CodeModel.dataAddr cm pre sym dst ++ rest)).toExecutable.labels.label? x = M.defAddr x)
     (null : Kraken.Label → Bool) (hnull : null sym = true → pre = true)
     (a : Int64) (hval : M.addrValue null sym = some a)
     (slot : Int64) (hslot : CodeModel.access cm pre = .got → M.got sym = some slot)
     (Rest : DataMem → Prop) :
-    Runs M.resolver (CodeModel.dataAddr cm pre sym dst) rest
+    RunsAt M.resolver before (CodeModel.dataAddr cm pre sym dst) rest
       (fun s => s.dmem =⋆ GotReady (CodeModel.access cm pre) slot a Rest)
       (fun s s' => s' = { s with regs := s.regs.setXReg dst a.toBitVec }) := by
   have hdef : pre = false →
-      (CodeModel.dataAddr cm pre sym dst ++ rest).toExecutable.labels.label? sym = some a := by
+      (before ++
+          (CodeModel.dataAddr cm pre sym dst ++ rest)).toExecutable.labels.label? sym = some a := by
     intro h
     have hn : null sym = false := by
       cases hn : null sym
@@ -785,8 +897,12 @@ theorem dataAddr_correct (cm : CodeModel) (dst : XReg)
     rw [hplace, ← hwf.bind_local sym (hpre.trans h), ← M.addrValue_of_not_null hn, hval]
   cases pre
   · intro s _
-    exact pageAddr_runs M.resolver sym rest dst (l := l) a (hdef rfl) s trivial
-  · exact gotAddr_runs M.resolver sym rest dst (l := l) slot a (hslot rfl) Rest
+    exact pageAddr_at M.resolver sym dst _ before.length (getElem?_mid before _ 0)
+      (getElem?_mid before _ 1) a (hdef rfl) s
+  · refine RunsAt.of_fragment M.resolver before _ rest (fun x hx => by cases hx) ?_
+    exact gotAddr_runs M.resolver sym [] dst
+      (l := @WellFormedLayout.take _ _ (CodeModel.dataAddr cm true sym dst) rest
+        (WellFormedLayout.drop before)) slot a (hslot rfl) Rest
 
 /-- The function-address sequences are the data-address ones. -/
 theorem funcAddr_eq (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : XReg) :
@@ -795,17 +911,18 @@ theorem funcAddr_eq (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : XR
 include hwf hpre in
 /-- **Function address**, as for data: the address of an absent weak function is 0. -/
 theorem funcAddr_correct (cm : CodeModel) (dst : XReg)
-    [l : WellFormedLayout (CodeModel.funcAddr cm pre sym dst ++ rest)]
+    (before : Code) [l : WellFormedLayout (before ++ (CodeModel.funcAddr cm pre sym dst ++ rest))]
     (hplace : ∀ x,
-      (CodeModel.funcAddr cm pre sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
+      (before ++
+          (CodeModel.funcAddr cm pre sym dst ++ rest)).toExecutable.labels.label? x = M.defAddr x)
     (null : Kraken.Label → Bool) (hnull : null sym = true → pre = true)
     (a : Int64) (hval : M.addrValue null sym = some a)
     (slot : Int64) (hslot : CodeModel.access cm pre = .got → M.got sym = some slot)
     (Rest : DataMem → Prop) :
-    Runs M.resolver (CodeModel.funcAddr cm pre sym dst) rest
+    RunsAt M.resolver before (CodeModel.funcAddr cm pre sym dst) rest
       (fun s => s.dmem =⋆ GotReady (CodeModel.access cm pre) slot a Rest)
       (fun s s' => s' = { s with regs := s.regs.setXReg dst a.toBitVec }) :=
-  dataAddr_correct hwf hpre cm dst (l := l) hplace null hnull a hval slot hslot Rest
+  dataAddr_correct hwf hpre cm dst before (l := l) hplace null hnull a hval slot hslot Rest
 
 include hwf hpre in
 /-- **Data load.** Under every code model, and whether or not the caller has established the
@@ -815,27 +932,36 @@ and the 8 bytes at the binding are separate parts of memory (`⋆`), so the theo
 name whose binding overlaps its own GOT slot (a linker-script symbol placed at it, say), where
 both loads would read the same bytes. -/
 theorem dataLoad_correct (cm : CodeModel) (dst : XReg) (aligned : Bool)
-    [l : WellFormedLayout (CodeModel.dataLoad cm pre sym dst aligned ++ rest)]
+    (before : Code)
+      [l : WellFormedLayout (before ++ (CodeModel.dataLoad cm pre sym dst aligned ++ rest))]
     (hplace : ∀ x,
-      (CodeModel.dataLoad cm pre sym dst aligned ++ rest).toExecutable.labels.label? x =
+      (before ++ (CodeModel.dataLoad cm pre sym dst aligned ++ rest)).toExecutable.labels.label? x =
         M.defAddr x)
     (a : Int64) (hbind : M.bind sym = some a)
     (slot : Int64) (hslot : CodeModel.access cm pre = .got → M.got sym = some slot)
     (v : UInt64) (Rest : DataMem → Prop) :
-    Runs M.resolver (CodeModel.dataLoad cm pre sym dst aligned) rest
+    RunsAt M.resolver before (CodeModel.dataLoad cm pre sym dst aligned) rest
       (fun s => s.dmem =⋆
         GotReady (CodeModel.access cm pre) slot a (Eq (v.At a.toBitVec) ⋆ Rest))
       (fun s s' => s' = { s with regs := s.regs.setXReg dst v.toBitVec }) := by
   have hdef : pre = false →
-      (CodeModel.dataLoad cm pre sym dst aligned ++ rest).toExecutable.labels.label? sym =
+      (before ++
+          (CodeModel.dataLoad cm pre sym dst aligned ++ rest)).toExecutable.labels.label? sym =
         some a := by
     intro h; rw [hplace, ← hwf.bind_local sym (hpre.trans h), hbind]
   cases pre
   · cases aligned
-    · exact pageAddrLoad_runs M.resolver sym rest dst (l := l) a (hdef rfl) v Rest
-    · exact pageLoad_runs M.resolver sym rest dst (l := l) a (hdef rfl) v Rest
-  · intro s hs
-    refine gotLoad_runs M.resolver sym rest dst (l := l) slot a (hslot rfl) v Rest s ?_
+    · intro s hs
+      exact pageAddrLoad_at M.resolver sym dst _ before.length (getElem?_mid before _ 0)
+        (getElem?_mid before _ 1) (getElem?_mid before _ 2) a (hdef rfl) v Rest s hs
+    · intro s hs
+      exact pageLoad_at M.resolver sym dst _ before.length (getElem?_mid before _ 0)
+        (getElem?_mid before _ 1) a (hdef rfl) v Rest s hs
+  · refine RunsAt.of_fragment M.resolver before _ rest (fun x hx => by cases hx) ?_
+    intro s hs
+    refine gotLoad_runs M.resolver sym [] dst
+      (l := @WellFormedLayout.take _ _ (CodeModel.dataLoad cm true sym dst aligned) rest
+        (WellFormedLayout.drop before)) slot a (hslot rfl) v Rest s ?_
     rw [Std.ExtHashMap.sep_assoc]; exact hs
 
 /-- **Call.** Under every code model, the call `CodeModel.call` emits, as linked (`linkedCall`)
@@ -851,8 +977,9 @@ when a nullable name is bound at address 0, which is skipped too: the condition 
 visit to `a` after `T` (`stepUntil`), and the conclusion's state is that one; the statement does
 not exclude the call sequence's own addresses being `a` (a call to itself). A call that is not
 skipped needs its target
-4-aligned (`halign`), so that `Called` reaches an aligned address (whether code is there is the
-image assumption's): neither the layout nor the relocation aligns a binding read from a GOT slot
+4-aligned (`halign`), so that `Called` reaches an aligned address (whether callee code is there is
+a separate run-time premise, not the image assumption's, which is only about addresses and
+displacements): neither the layout nor the relocation aligns a binding read from a GOT slot
 or reached through a stub.
 `null` says which names are nullable (the
 program's `nullableName`), and `_hnull` that `nullable` is `sym`'s: a call to a name that is not
@@ -886,6 +1013,13 @@ symbol value, its resolver, is not its callable address.
 
 That the image places the definitions at the model's addresses is the caller's (`hplace`), not
 a premise here: the theorem reaches `a` whatever the layout's labels are.
+
+**Applying it to a linked image** needs `T` to be the target decoded from the linked `bl` at
+`P` (`P + off`, `off` read from its `imm26`), and `Veneer` to model the stub that call actually
+traverses (PLAN.md: the linker's veneer and PLT routing is an explicit assumption). `Call26At`
+only relates `off` to the caller's `T`; nothing checks `T` against the image. A `T` chosen as the
+binding itself, say, satisfies `Veneer.refl` and skips a PLT entry the linked call goes
+through: the theorem then holds of that model, not of the image.
 
 `_hnull`, `_hval` and `_hsite` are what make `a` the binding and `off` the linked field; the run
 itself does not depend on them, hence their names. -/
@@ -1048,16 +1182,20 @@ object, or a definition from another of its objects), the direct sequence
 of `dataAddr_correct` does from this or any other module that looks the name up (`Wf.lookup`).
 The loader assumption is `Wf.sel_inUnit`: every reference binds to that definition. -/
 theorem dataAddr_copy_correct (cm : CodeModel) (dst : XReg) (hunit : M.inUnit sym = true)
-    [l : WellFormedLayout (CodeModel.dataAddr cm false sym dst ++ rest)]
+    (before : Code) [l : WellFormedLayout (before ++ (CodeModel.dataAddr cm false sym dst ++ rest))]
     (hplace : ∀ x,
-      (CodeModel.dataAddr cm false sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
+      (before ++
+          (CodeModel.dataAddr cm false sym dst ++ rest)).toExecutable.labels.label? x = M.defAddr x)
     (a : Int64) (hbind : M.bind sym = some a) :
-    Runs M.resolver (CodeModel.dataAddr cm false sym dst) rest (fun _ => True)
+    RunsAt M.resolver before (CodeModel.dataAddr cm false sym dst) rest (fun _ => True)
       (fun s s' => s' = { s with regs := s.regs.setXReg dst a.toBitVec }) := by
-  have hdef : (CodeModel.dataAddr cm false sym dst ++ rest).toExecutable.labels.label? sym =
+  have hdef : (before ++
+      (CodeModel.dataAddr cm false sym dst ++ rest)).toExecutable.labels.label? sym =
       some a := by
     rw [hplace, ← hwf.bind_inUnit sym hunit, hbind]
-  exact pageAddr_runs M.resolver sym rest dst (l := l) a hdef
+  intro s _
+  exact pageAddr_at M.resolver sym dst _ before.length (getElem?_mid before _ 0)
+    (getElem?_mid before _ 1) a hdef s
 
 include hwf in
 /-- **Copy relocations: data load.** Likewise, the direct loads of a copied name
@@ -1067,20 +1205,27 @@ needs the copy 8-aligned, which the user's contract covers (`docs/ASM-aarch64.md
 not model alignment, so the theorem holds either way. -/
 theorem dataLoad_copy_correct (cm : CodeModel) (dst : XReg) (aligned : Bool)
     (hunit : M.inUnit sym = true)
-    [l : WellFormedLayout (CodeModel.dataLoad cm false sym dst aligned ++ rest)]
+    (before : Code)
+      [l : WellFormedLayout (before ++ (CodeModel.dataLoad cm false sym dst aligned ++ rest))]
     (hplace : ∀ x,
-      (CodeModel.dataLoad cm false sym dst aligned ++ rest).toExecutable.labels.label? x =
+      (before ++
+          (CodeModel.dataLoad cm false sym dst aligned ++ rest)).toExecutable.labels.label? x =
         M.defAddr x)
     (a : Int64) (hbind : M.bind sym = some a) (v : UInt64) (Rest : DataMem → Prop) :
-    Runs M.resolver (CodeModel.dataLoad cm false sym dst aligned) rest
+    RunsAt M.resolver before (CodeModel.dataLoad cm false sym dst aligned) rest
       (fun s => s.dmem =⋆ Eq (v.At a.toBitVec) ⋆ Rest)
       (fun s s' => s' = { s with regs := s.regs.setXReg dst v.toBitVec }) := by
-  have hdef : (CodeModel.dataLoad cm false sym dst aligned ++ rest).toExecutable.labels.label? sym =
+  have hdef : (before ++
+      (CodeModel.dataLoad cm false sym dst aligned ++ rest)).toExecutable.labels.label? sym =
       some a := by
     rw [hplace, ← hwf.bind_inUnit sym hunit, hbind]
   cases aligned
-  · exact pageAddrLoad_runs M.resolver sym rest dst (l := l) a hdef v Rest
-  · exact pageLoad_runs M.resolver sym rest dst (l := l) a hdef v Rest
+  · intro s hs
+    exact pageAddrLoad_at M.resolver sym dst _ before.length (getElem?_mid before _ 0)
+      (getElem?_mid before _ 1) (getElem?_mid before _ 2) a hdef v Rest s hs
+  · intro s hs
+    exact pageLoad_at M.resolver sym dst _ before.length (getElem?_mid before _ 0)
+      (getElem?_mid before _ 1) a hdef v Rest s hs
 
 include hwf in
 /-- **Canonical PLT entries: function address.** For a preemptible function bound to a
@@ -1090,12 +1235,13 @@ direct sequence leaves the address it binds to in `dst`, as the GOT access of `f
 does. The sequences are the data-address ones (`funcAddr_eq`), so this is
 `dataAddr_copy_correct`. -/
 theorem funcAddr_plt_correct (cm : CodeModel) (dst : XReg) (hunit : M.inUnit sym = true)
-    [l : WellFormedLayout (CodeModel.funcAddr cm false sym dst ++ rest)]
+    (before : Code) [l : WellFormedLayout (before ++ (CodeModel.funcAddr cm false sym dst ++ rest))]
     (hplace : ∀ x,
-      (CodeModel.funcAddr cm false sym dst ++ rest).toExecutable.labels.label? x = M.defAddr x)
+      (before ++
+          (CodeModel.funcAddr cm false sym dst ++ rest)).toExecutable.labels.label? x = M.defAddr x)
     (a : Int64) (hbind : M.bind sym = some a) :
-    Runs M.resolver (CodeModel.funcAddr cm false sym dst) rest (fun _ => True)
+    RunsAt M.resolver before (CodeModel.funcAddr cm false sym dst) rest (fun _ => True)
       (fun s s' => s' = { s with regs := s.regs.setXReg dst a.toBitVec }) :=
-  dataAddr_copy_correct hwf cm dst hunit (l := l) hplace a hbind
+  dataAddr_copy_correct hwf cm dst hunit before (l := l) hplace a hbind
 
 end AArch64Asm.Link
