@@ -39,10 +39,13 @@ addend):
   GiB the page silently wraps), so for a GOT page the bound is an unchecked hypothesis, which
   nothing in the link guarantees but the link unit's size. For `CALL26`/`JUMP26` the target is the
   branch's actual target `T l A P`, keyed by the place (`LinkModel.relocSym`): `l + A` in reach,
-  `PLT(l) + A` through a PLT entry (`ld` applies the addend to the stub), else a veneer's entry. GNU
+  `PLT(l) + A` through a PLT entry (`ld` applies the addend to the stub's entry: an offset from it,
+  not necessarily inside it), else a veneer's entry. GNU
   `ld` branches to a veneer's entry with no addend, and the veneer goes to `l + A` (black box, 2.42
-  and 2.45.1, `tests/aarch64/veneer.sh`). That going through it reaches `l + A` is the lowering
-  theorems' `Veneer` assumption (step 16.7), not this file's; with two addends to one symbol out of
+  and 2.45.1, `tests/aarch64/veneer.sh`). That is the target only: that going through the veneer
+  or the PLT entry reaches the binding is the lowering theorems' `Veneer` assumption
+  (`AArch64Asm.Link.Lowering`), for the zero-addend calls the emitters make, and nothing here
+  claims `PLT(l) + A` reaches the binding plus `A`; with two addends to one symbol out of
   reach, `ld` sends both calls through one veneer, which the checker refuses within a program
   (`Interface.sharedVeneers`) and is a whole-link requirement across objects
   (docs/ASM-aarch64.md). The local-only kinds are never emitted against a name of another section by
@@ -241,7 +244,8 @@ kinds that are not `CALL26`/`JUMP26` (for `ABS64`, `LinkModel.absValue`: 0 for a
 nothing binds, `null` saying which names are nullable; the checker allows no other kind but the
 GOT ones against such a name), and for those (`RelocKind.veneered`) `T l A P - A`, where
 `T l A P` is the actual target of the branch at `P`, addend included: `l + A` itself when it is
-in reach; `PLT(l) + A` through a PLT entry (GNU `ld` applies the addend to the stub, black box,
+in reach; `PLT(l) + A`, an offset of `A` from the PLT entry, through it (GNU `ld` applies the
+addend to the stub's entry, black box,
 2.42 and 2.45.1, `tests/aarch64/veneer.sh`: `bl ext+4` goes to `ext@plt+4`); or, out of reach,
 a veneer's entry, which already accounts for the addend (black box, 2.42 and 2.45.1: the branch
 goes to the veneer's entry, with no addend, and the veneer to `l + A`). Two sites with the same

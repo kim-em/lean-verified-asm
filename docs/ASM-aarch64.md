@@ -656,15 +656,20 @@ from a shared library (`--pic`, linked `-shared -z text`), run from an executabl
 define the symbol (`tests/aarch64/lib/weak_call_absent.s`: the call is skipped) and from one
 that does (`weak_call_present.s`: the library's slot reaches it).
 
-Under `nonPic` with an opt-in, a direct sequence to a copyable or canonical-PLT name
-(`pre := false`) relies on the copy relocation or canonical PLT entry. It forces it itself only
-from an allocated section, a TLS one included (`Check.forcesCopy`, `Check.forcesCanonicalPlt`;
-see below).
-From a non-allocated section another reference of the program must force it, or the checker
-refuses the sequence. `tests/A64LinkTests.lean` checks the emitted text, and that every
-emitter's output for every kind of name passes `check` under the code model it was emitted
-for. `--pic`'s output passes under every code model, into every register. Step 16.7 proves that
-each sequence computes the name's binding.
+Under `nonPic` with an opt-in, a direct sequence to a copyable or canonical-PLT name (`pre :=
+false`) relies on the copy relocation or canonical PLT entry. It forces it itself only from an
+allocated section, a TLS one included (`Check.forcesCopy`, `Check.forcesCanonicalPlt`; see below).
+From a non-allocated section another reference of the program must force it, or the checker refuses
+the sequence. `tests/A64LinkTests.lean` checks the emitted text, and that every emitter's output for
+every kind of name passes `check` under the code model it was emitted for. `--pic`'s output passes
+under every code model, into every register. `AArch64Asm.Link.Lowering` proves that each sequence
+computes the name's binding (see "The lowering theorems" below), but that coverage is narrower than
+the checker's portability: the address and load theorems (`dataAddr_correct`, `funcAddr_correct`,
+`dataLoad_correct`) need the emitter's `pre` to be the model's `M.pre sym`. A GOT sequence emitted
+with `pre = true` for a default-visible definition under `pic` passes the `pie` checker, but a `pie`
+model that `LinkCore.Agrees` with it has `M.pre sym = false`, so the high-level theorems and the
+`pie` range theorem cannot use one model for it. That sequence is covered by the GOT sequence lemmas
+(`gotAddr_runs`, `gotLoad_runs`), which compute whatever the slot holds.
 
 The rules come from black-box probes of GNU `ld`. Binutils 2.42, 2.45.1 and 2.46 behave
 identically. In the table, ✓ means accepted, ✗ refused, and "opt-in" means accepted only with
@@ -1030,7 +1035,7 @@ definitions, an address each (`Link.Def`; milestone 20 adds the thread-local dat
 `SymbolResolver` (`:got:` from `got`; the TLS modifiers resolve nothing until milestone 20),
 `symValue` and `gotValue` are the values a static linker uses for `S`, and `GotFilled` is the
 loader assumption that a slot holds its binding (or `ld` filled it statically: GNU `ld` does not
-relax GOT loads). The lowering theorems (step 16.7) use them.
+relax GOT loads). The lowering theorems (`AArch64Asm.Link.Lowering`) use them.
 
 **The range theorem** (`AArch64Asm.Link.Range`, `Fixup.value_ok`; for the program,
 `Program.relocs_ok` and `CheckedProgram.relocs_ok`) says that every emitted relocation that `as`
@@ -1075,8 +1080,11 @@ relocation where they can be (PLAN.md, *Code models*):
     alignment fail). No premise of the
     theorems implies the assumption: a model can meet them all and give a name the wrong address.
     It is tested empirically against GNU `ld` as a black box: `tests/aarch64/veneer.sh` (branch
-    targets through PLT entries and veneers) now, and the AArch64 link oracle (16.9, in
-    progress), which compares the model with linked images, later.
+    targets through PLT entries and veneers), and the AArch64 link oracle
+    (`tests/aarch64/link-oracle.sh`, 16.9), which runs linked code-model samples, compares each
+    result with C's and inspects selected ELF fields. That is evidence for selected behaviours
+    the assumption relies on, not a direct test of it: the oracle builds no `LinkModel` and does
+    not compare the model's per-site addresses and displacements with the image.
   - **The decidable link facts at the fixup** (`LinkModel.Faithful`, `hfaith`, against the model
     and the image facts the caller supplies, `Link.ImageFacts`), each about the fixup being proved
     only:
@@ -1156,8 +1164,11 @@ relocation where they can be (PLAN.md, *Code models*):
   veneer's entry, which already accounts for the addend. GNU `ld` branches to the veneer's entry,
   with no addend, and the veneer goes to `l + A` (black box, 2.42 and 2.45.1,
   `tests/aarch64/veneer.sh`): `relocSym` gives `T l A P - A`, so the field's `S + A` is the target.
-  That going through the veneer or the PLT entry reaches `l + A` is the lowering theorems'
-  assumption (step 16.7), not the range theorem's. **A hazard it does not cover**: with calls to
+  This is the target calculation only: that going through the veneer or the PLT entry reaches
+  the binding is the lowering theorems' assumption (`Veneer`, see "The lowering theorems"), and
+  only for the zero-addend calls the emitters make; for an addend, `PLT(l) + A` is an offset of
+  `A` from the stub's entry (for `bl ext+4`, `ext@plt+4`, inside the stub; a negative or large
+  addend lands outside it), and nothing claims it reaches the bound function plus `A`. **A hazard it does not cover**: with calls to
   one symbol at two addends out of reach (`bl f` and `bl f+4`), `ld` makes a veneer for each but
   sends every call through one of them, so one call reaches the wrong address, silently (black box,
   2.42 and 2.45.1). The checker refuses such a pair within a program (`Interface.sharedVeneers`,
@@ -1192,6 +1203,168 @@ relocation where they can be (PLAN.md, *Code models*):
 Like `CheckedProgram.fixups_allowed`, the theorem is about the modelled relocations,
 `itemFixups`; the relocations `as` generates for `.eh_frame` are outside it (STATUS.md). The tiny
 and large code models have no theorem; their forms are refused.
+
+### The lowering theorems
+
+`AArch64Asm.Link.Lowering` proves, under the same model, that each sequence the emitters produce
+computes the binding, under `nonPic`, `pie` and `pic` and into every destination register (the
+AArch64 counterpart of x86-64's `X86Asm.Link.Lowering`). The address and load theorems run their
+code anywhere in a link unit `before ++ (code ++ rest)` linked against `LinkModel.resolver`
+(`RunsAt`), labels resolving in the whole unit, so the name may be defined before the sequence or
+after it, with the layout's labels at the unit's definitions (`hplace`, for the unit's own labels
+only) and a well-formed model (`LinkCore.Wf`); a GOT access assumes the slot filled (`GotReady`,
+`GotFilled`). The call theorems have their own contract (below): `call_correct` runs the call after
+`before`, anywhere in its unit, and takes neither `hplace` nor `M.Wf`, which only
+`call_direct_correct` adds.
+
+**What the theorems are, and what the linked image adds.** They are about Kraken's run of the code
+under the model: Kraken evaluates `:got:`, `:got_lo12:`, `:lo12:` and the page of a label as exact
+64-bit arithmetic, with no reach or encodability check. That the linked instructions compute the
+same addresses is a separate claim, which needs the range theorem's premises too
+(`CheckedProgram.relocs_ok`, "The link model and the range theorem" above): each fixup in reach and,
+for a scaled `:lo12:`, aligned (the `hext` obligation for names the checker cannot place). In
+particular GNU `ld` links an out-of-range `ADR_GOT_PAGE` without complaint, the page silently
+wrapping, so a correctly filled GOT slot is then not what the hardware reads: the GOT page's reach
+is an unchecked hypothesis of the link, the user's. Nor do the theorems fix where the code ends:
+`RunsAt` ends at Kraken's `addrOf (before.length + code.length)`, which is the linked fall-through
+only if Kraken's instruction layout matches the image's (4 bytes per instruction, `A64Layout`, which
+the call theorems take; the address and load theorems are generic in the layout, so carrying them
+over to linked code needs that matching layout as well, under which the end is `start + 4 k` for `k`
+instructions from the sequence's own start `addrOf before.length`, whatever `before` holds,
+`addrOf_instrs` at index `before.length`). And the model's addresses are the image's by the image
+assumption ("The link model and the range theorem", above). `hplace` places only the unit's own
+labels (`M.defAddr`); the run-time address of a binding outside the unit, another module's
+definition or an interposing one (`M.bind`, `M.got`), is that image assumption's, not `hplace`'s.
+Nor do the theorems cover the run-time conditions of the linked accesses. The final `ldr Xd, [Xd]`
+of the GOT load and of the direct sequence for an `s` not known 8-aligned (`aligned := false`) reads
+the 8 bytes at the binding whatever its alignment: the range theorem's alignment premise is about
+the scaled relocation only, so for an unaligned binding the linked load also needs the run-time
+environment to permit unaligned accesses to it (alignment checking off, `SCTLR_EL1.A` clear, and
+normal memory), which neither Kraken nor the model checks. And BTI enforcement is outside the model:
+Kraken executes `bti` as a no-op and never checks a landing pad, so on BTI-guarded pages an indirect
+hop on the actual path (the GOT call's `blr x16`, a stub's `br`) also needs a compatible landing
+instruction at its target, the property PLAN.md's `--bti` bit of
+`GNU_PROPERTY_AARCH64_FEATURE_1_AND` stands for, for the program's own code, and the other objects'
+and the linker's for theirs. For a call, applying `call_correct` to a linked image needs `T` to be
+the target decoded from the linked `bl` (its `imm26`) and `Veneer` to model the stub that call
+actually traverses (PLAN.md: the linker's veneer and PLT routing is an explicit assumption):
+`Call26At` only relates `off` to the caller's `T`, so a `T` chosen as the binding itself satisfies
+`Veneer.refl` and would skip a real PLT entry. And entering actual callee code at the binding is a
+separate run-time premise: the image assumption is about addresses and displacements agreeing, not
+about an instruction being there to fetch. Nor do the theorems check access permissions: Kraken's
+`require_exec_access` and `require_read_access` always succeed (`Effects.All` follows their
+continuation unconditionally), so applying the results to an image also requires execute permission
+for the sequence and for any stub the call goes through, and read permission for the GOT slots and
+the data the sequences load (a direct load from an execute-only page meets every premise and still
+faults).
+
+What a reference computes is `LinkModel.addrValue` (the address form
+of `absValue`): the binding, or 0 for a nullable name nothing binds; a name that is not nullable
+needs a binding, so a missing lookup is never read as 0.
+
+* `dataAddr_correct`, `funcAddr_correct`: the final state is the initial one with `dst` holding
+  that address; directly (`adrp`, `add :lo12:`) for a direct name, through the GOT for an
+  indirect one (an absent weak name's address is 0). Nullable names are indirect (`hnull`,
+  `LinkModel.pre_of_nullable`).
+* `dataLoad_correct`: likewise with `dst` holding the 64 bits at the binding, for both values of
+  `aligned`. Kraken does not model alignment. The scaled form's alignment is the range theorem's
+  premise, and a successful check does not prove it alone. For the program's labels and common
+  symbols, the checker's layout facts give it only with `CheckedProgram.relocs_ok`'s separate
+  linked-placement premise `LinkModel.PlacedFor` (named `hplace` there; not the lowering
+  theorems' `hplace`, which only equates Kraken's labels with `M.defAddr`): a common symbol that
+  another object's definition replaces at 4 modulo 8 passes the check but fails `PlacedFor`, and
+  `hext` does not cover it, since the program still declares it common. For a name whose final
+  address the checker does not know (a copied object, another object's hidden definition) it is
+  `relocs_ok`'s `hext`. Through the GOT, the slot and the loaded bytes are
+  `⋆`-disjoint, no byte shared: a binding that overlaps its own slot at all is not covered.
+* `call_correct`: the call is run as linked (`linkedCall`): `bl sym` is the branch by `off`, the
+  decoded signed byte displacement its `CALL26` relocation was resolved to (not `imm26`, which is
+  `off / 4`), to the call site's target `T` (`LinkModel.relocSym`'s `T sym 0 P`: the definition
+  in reach, the PLT entry, or a veneer), which need not be the label `sym`.
+  `LinkModel.Call26At` ties `off` to the site: the relocation's value for that target, within
+  `CALL26`'s ±128 MiB and a multiple of 4 (`RelocKind.call26.Fits`), so `P + off` is `T`
+  (`Call26At.target`). `Fits` is a premise the caller establishes, not a guarantee of the tools:
+  GNU `ld` drops the low bits of a misaligned target ("Branch targets"), and a same-section
+  local branch `as` resolves has no relocation for `ld` to veneer; the theorem covers the sites
+  whose final displacement fits. The layout is AArch64's (`A64Layout`): every instruction 4
+  bytes and at a multiple of 4 (Kraken guarantees neither, `docs/KRAKEN.md` gap A5), so the call
+  is at an address A64 could fetch from, the return address is `P + 4` after a
+  `bl` and `P + 16` after the GOT call (`callBytes`, `linkedCall_end`), and the target is
+  4-aligned too (`Call26At.target_aligned`). The call sits anywhere in its link unit,
+  `before ++ (linkedCall … ++ rest)` (`callUnit`), at `P = addrOf before.length`, and the
+  **call-resolution assumption** `Veneer` is over that whole unit: from `T` control reaches the
+  binding, and at its first visit there (`stepUntil`) only `x16`, `x17` and the flags have
+  changed, so a PLT entry or a veneer may be modelled before the call (`.plt` usually precedes
+  `.text`) or after it, as long as Kraken can express its code. Then
+  control reaches the binding with the return address in `x30` and only `x16`, `x17`, `x30` and
+  the flags changed (`Called`), at an address that is 4-aligned (the PC only: that callee code is
+  there is a separate run-time premise, not the image assumption's; the label `sym` of
+  `call_direct_correct` could even end the unit, with no instruction at it): a call that is not
+  skipped takes
+  the binding's alignment as a premise (`halign`; for `call_direct_correct` it follows from the
+  call's own alignment and the displacement's, `Call26At.target_aligned`). The binding is the
+  model's
+  address `a`. For the unit's own definition, `call_direct_correct` takes `hplace` and the label
+  `sym` at `a` (`hlabel`); for a binding outside the unit (another module's, or an interposing
+  definition) that `a` is its run-time address is the image assumption's, not `hplace`'s.
+  `call_direct_correct` takes the caller's nullability predicate with `null sym = false`, so it
+  is the emitter's own non-nullable call. A nullable call goes
+  through the GOT slot, which holds the binding or 0 (`addrValue`): the call is skipped, and only
+  `x16` changes, exactly when the slot holds 0, that is when nothing binds the name (an absent
+  weak symbol) or when the name is bound at address 0. `call_direct_correct` is the case of a
+  direct name defined in the unit and in reach, with no veneer (`Veneer.refl`); a direct branch
+  beyond ±128 MiB does not satisfy its `Call26At`. With the label at the definition (a faithful
+  layout),
+  a far call through a veneer to the unit's own definition, and a call through the PLT entry to a
+  definition that interposes one of the unit's, are `call_correct` with the veneer or the PLT
+  entry modelled at `T`. The binding is the callable address: for a function with a canonical
+  PLT entry in a non-PIC executable, a call that reaches the entry (the executable's own) stops
+  there, not at the function's body behind it; a shared object's call through its own PLT
+  bypasses the entry and is not covered ("Not covered").
+* `dataAddr_copy_correct`, `dataLoad_copy_correct`, `funcAddr_plt_correct`: for an `inUnit` name (a
+  copy relocation, a canonical PLT entry, or another object's definition), the direct sequences
+  compute the binding too: this model's binding. For the copy theorems, other modules' lookups agree
+  only if they select the copy (`Wf.sel_inUnit`; `RTLD_DEEPBIND` is a counterexample). For
+  `funcAddr_plt_correct`, that other modules' GOT references agree with it is the canonical-PLT
+  lookup contract, not a consequence of `inUnit`: for a protected function a shared library's own
+  reference sees the body while the executable sees its canonical PLT entry ("References `ld` links
+  wrongly", above).
+
+**Not covered.**
+
+* Calls with an addend: the emitters make none, and the range theorem's addend-aware targets are
+  not a guarantee of transfer to the binding plus the addend.
+* The first call through a lazily bound PLT entry: its resolver writes `.got.plt` (and the stack)
+  before reaching the function, while `Veneer` keeps memory, so a transfer through a PLT entry
+  assumes the slot already resolved (`-z now`, or a later call).
+* The body behind a canonical PLT entry: the call reaches the entry, the callable address.
+* Calls that bypass a canonical PLT entry. A shared object may take a function's address and
+  get the executable's canonical PLT entry, yet call it through its own PLT and reach the body
+  directly: `R_AARCH64_JUMP_SLOT` does not use the canonical symbol value (AArch64 SysV ABI,
+  "Function Addresses"). The model has one binding per name, here the canonical entry, so such a
+  call does not reach `M.bind` and is outside it: the call theorems cover the calls that do reach
+  the canonical entry (the executable's own, with `Veneer` from their target to the entry).
+* Traversing a PAC-enabled PLT entry (`-z pac-plt`): the AArch64 SysV ABI signs the `.got.plt` slot
+  and the entry authenticates it with `autia1716`, which Kraken's instruction type lacks. `Veneer`
+  is not an opaque summary of the transfer but a run of the same Kraken executable, stopping at the
+  first visit to the binding (`Eventually (stepUntil E a)`), so leaving the instruction out does not
+  supply the steps: a call through such an entry to a different address is outside the faithful
+  model. A call whose binding is the entry itself, stopping there (`Veneer.refl`), is a separate
+  case, covered.
+* A name bound to an `STT_GNU_IFUNC` definition (in another object; the program cannot define
+  one): its symbol value, the resolver, is not its callable address, and the model has one
+  address per name. That no name the sequences reach is an IFUNC is a whole-link requirement,
+  the user's (as for the forms `ld` refuses against one, "References and code models").
+* A load from an absent weak name (address 0), and a GOT load whose binding overlaps its own
+  slot.
+* BTI enforcement: Kraken treats `bti` as a no-op and checks no landing pad, so a `Veneer` or a
+  `blr` whose real target lacks a compatible landing instruction on a BTI-guarded page can hold
+  in the model and fault in the image (see "What the theorems are, and what the linked image
+  adds"; PLAN.md, the BTI bit).
+* Unaligned run-time accesses: the `ldr [Xd]` of the GOT load and of the `aligned := false`
+  direct load need the run-time environment to permit an unaligned access when the binding is
+  not 8-aligned.
+* TLS sequences, milestone 20's.
 
 ## The checks, in order
 
@@ -1852,8 +2025,7 @@ registers of milestone 18.
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
 it. In outline:
 
-* the lowering theorems (step 16.7), ELF hygiene and the data and link oracles (milestone
-  16; TLS in 20);
+* the TLS lowering (milestone 20);
 * AAPCS64 frames, CFI emission, the classifier and varargs (milestone 17, integer part; floating
   point and HFAs in milestone 18);
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),

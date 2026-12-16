@@ -121,8 +121,12 @@ register offset, `br`, `ret`) is there.
 
 A1. **`kstep` with a symbolic register.** On an instruction whose register is a variable,
     `kstep` unfolds `Reg64s.getXReg`/`setXReg` into 31-way `match`es (as on x86, gap B1), and
-    there are no `getXReg_setXReg` lemmas. `ConstPool.lean` splits on the register and steps
-    each of the 31 cases.
+    there are no `getXReg_setXReg` lemmas (`AArch64Asm.StepLemmas` has them, for the
+    postconditions). `ConstPool.lean` and, in `AArch64Asm.Link.Lowering`, `gotAddr_runs` and
+    `gotLoad_runs` split on the register and step each of the 31 cases. The direct sequences
+    there (`pageAddr_at`, `pageLoad_at`, `pageAddrLoad_at`) instead step by hand with a symbolic
+    register (`step_at_withResolver`, with `setRegOrZr_reg`, `setRegOrSp_reg`, `getRegOrSp_reg`,
+    `setXReg_setXReg`), the pattern for a sequence at an unknown index of a program.
 A2. **`sp`-based accesses are not stepped by `kstep`.** `AddrExpr.checkSPAlignment`'s test is
     left as an `if`, so the `load_sep`/`store_sep` spec lemmas are not applied; `Frame.lean`
     steps each `stp`/`ldp`/`str`/`ldr` through `sp` with `kstep 1`, discharges the test and
@@ -173,6 +177,13 @@ L1. **`kstep` leaves AArch64 `symbol!` unresolved.** On x64, `kstep` rewrites `s
     compute their operand in a `let`, which `kstep` introduces into the local context, so the
     rewrite never applies. Proofs finish with `simp (config := { zetaDelta := true }) [h, …]`,
     as the feasibility proofs already do (`Kraken/AArch64/LabelSetTests.lean`'s `gotProgram`).
+L2. **`kstep` cannot branch to a label whose name is a variable.** Stepping `cbz x16, skip` for a
+    label `skip` that is a variable, `kstep` rewrites `label! skip` with
+    `label?_eq_some_addrOf`, proving the label's index (`findIdx?`) by `Eq.refl`. The elaborator
+    accepts it, but the kernel cannot evaluate `skip == skip` on a `String` variable, so the
+    proof fails at the end ("(kernel) application type mismatch"). Found by the lowering
+    theorems (`AArch64Asm.Link.Lowering`, the nullable call's `skip`), which prove the index
+    with `simp` and step the `cbz` by hand (`step_at_withResolver`).
 
 ## Kraken gaps found by the encoder (milestone 3)
 

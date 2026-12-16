@@ -706,8 +706,8 @@ core's theorems for it. For the x86-64 model, its assumptions and its theorems (
 range), see [`ASM-x86_64.md`](ASM-x86_64.md), "The x86-64 link model". On AArch64,
 `AArch64Asm.Link.LinkModel` is `LinkCore Def Def.addr` itself, its definitions an address each
 until milestone 20 adds TLS; for its range theorem see
-[`ASM-aarch64.md`](ASM-aarch64.md), "The link model and the range theorem" (the lowering
-theorems are milestone 16's step 16.7).
+[`ASM-aarch64.md`](ASM-aarch64.md), "The link model and the range theorem", and for its
+lowering theorems "The lowering theorems" there.
 
 ## Object output
 

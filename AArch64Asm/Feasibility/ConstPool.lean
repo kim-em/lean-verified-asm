@@ -8,10 +8,12 @@ import Kraken.Tactics
 public import Kraken.AArch64.OmniSemantics
 import Kraken.AArch64.Parser
 public import Kraken.AArch64.Sep
+import AArch64Asm.StepLemmas
 
 open Kraken (WellFormedLayout Labels label! label?_eq_some_addrOf)
 open Kraken.AArch64
 open Kraken.AArch64.Parser
+open AArch64Asm (getXReg_setXReg_self getXReg_setXReg_ne SP_setXReg page_add_lo12)
 
 @[expose] public section
 
@@ -24,7 +26,8 @@ bits 11:0 (`:lo12:`), so the address is that of `.LC0` under the resolved layout
 AArch64 counterpart of `X86Asm.Feasibility.ConstPool` (`movsd .LC0(%rip), %xmmN`); Kraken's AArch64
 model has no SIMD/FP registers yet (milestone 18), so the destination is a general-purpose
 register, which `Const.loadFloat` will move with `fmov dN, xN` (or replace by `ldr dN`) once they
-exist. The page-plus-offset arithmetic is the same for every access size.
+exist. The page-plus-offset arithmetic is the same for every access size (`page_add_lo12`, in
+`AArch64Asm.StepLemmas`, shared with the lowering theorems).
 
 The pool's bytes being in memory at the label's address is an explicit hypothesis. Kraken has no
 sections, so the pool sits in the code, behind a `b`.
@@ -52,35 +55,6 @@ start:
   ❰.word 8 (.int64 c)❱
 done:
 ⸩
-
-theorem getXReg_setXReg_self (rs : Reg64s) (r : XReg) (v : BitVec 64) :
-    (rs.setXReg r v).getXReg r = UInt64.ofBitVec v := by
-  cases r <;> rfl
-
-theorem getXReg_setXReg_ne (rs : Reg64s) {r r' : XReg} (v : BitVec 64) (h : r' ≠ r) :
-    (rs.setXReg r v).getXReg r' = rs.getXReg r' := by
-  cases r <;> cases r' <;> first | exact absurd rfl h | rfl
-
-theorem SP_setXReg (rs : Reg64s) (r : XReg) (v : BitVec 64) : (rs.setXReg r v).SP = rs.SP := by
-  cases r <;> rfl
-
-/-- The page of `a` plus its offset within the page is `a`. -/
-theorem page_add_lo12 (a : Int64) :
-    (BitVec.ofInt 64 a.toInt &&& 18446744073709547520#64) +
-      BitVec.ofInt 64 (Int64.ofNat (BitVec.ofInt 64 a.toInt &&& 4095#64).toNat).toInt =
-        a.toBitVec := by
-  have h1 : BitVec.ofInt 64 a.toInt = a.toBitVec := BitVec.ofInt_toInt
-  rw [h1]
-  have h2 (x : BitVec 64) : BitVec.ofInt 64 (Int64.ofNat x.toNat).toInt = x := by
-    rw [show (Int64.ofNat x.toNat).toInt = (Int64.ofNat x.toNat).toBitVec.toInt from rfl,
-      BitVec.ofInt_toInt]
-    simp
-  have hm : (18446744073709547520#64) = ~~~(4095#64) := by decide
-  rw [h2, hm, BitVec.add_eq_or_of_and_eq_zero, ← BitVec.and_or_distrib_left, BitVec.not_or_self,
-    BitVec.and_allOnes]
-  ext i hi
-  simp only [BitVec.getElem_and, BitVec.getElem_not, BitVec.getElem_zero]
-  cases (4095#64)[i] <;> simp
 
 /-- `xN` holds the pool's 64 bits; every other general-purpose register, `sp`, the flags and
 memory are unchanged. -/
