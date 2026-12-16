@@ -1216,8 +1216,11 @@ is at an address `base ls` that is a multiple of the alignment the program guara
 model binds is bound at a multiple of its alignment. It says nothing of a label the model has no
 definition for, and nothing of where a preemptible label's references bind at run time
 (`M.bind`, which may be another module's definition): it is not a lookup or binding guarantee.
-It implies `LinkModel.PlacedFor` for every name (`Placed.placedFor`), but fails for a section
-whose entries `ld` merges. -/
+It implies `LinkModel.PlacedFor` for a name and an access size `n` (`Placed.placedFor`) when `n`
+divides the alignment of the name's section, or of its common symbol: a label at offset 0 of a
+4-aligned section based at 4 is placed, but not for an 8-byte access. For a checked program's
+scaled `:lo12:` fixup to a label or common symbol the checker supplies that divisibility
+(`Interface.lo12Align_of_checkLink`). It fails for a section whose entries `ld` merges. -/
 structure _root_.AArch64Asm.Link.LinkModel.Placed (M : Link.LinkModel) (p : Program)
     (base : String → Int) : Prop where
   align : ∀ ls, base ls % ((Interface.names p).align.getD ls 1 : Int) = 0

@@ -982,8 +982,11 @@ def wfBody : List AArch64Asm.Item := [Item.label "wf", ret, ret, Item.label ".Lw
 
 /-! ## The range arithmetic at its boundaries (`AArch64Asm.Link.Range`, step 16.6)
 
-`Fixup.value_ok` proves that under the small model every allowed fixup's exact value fits its
-field; these check the fields at the ends of the bounds the model gives, and just past them. -/
+`Fixup.value_ok` takes each kind's bound (`RelocKind.InRange`, on the 64-bit value
+`RelocKind.value`, wrapped values included) as a premise and proves it suffices for packing:
+under the small model the field takes that value and holds it. These check that the stated
+bounds suffice, at their ends and just past them; an exact value outside them may still wrap
+into range (a branch from `2 ^ 64 - 4` to `4`). -/
 
 section Range
 open AArch64Asm.Encode
@@ -1196,6 +1199,13 @@ def agrees (c : CheckedProgram) (M : Link.LinkModel) : Bool :=
   (c.program.symbols.map (·.name) ++ ["buf", "lcm", "ef", "wk", "zz"]).all fun l =>
     M.pre l == CodeModel.indirectName c.target.codeModel c.program.symbols l
 
+/-- `hext` of `CheckedProgram.relocs_ok`: a scaled access to a name that is neither a label nor
+a common symbol of the program is to a multiple of the access size. -/
+def hextOk (c : CheckedProgram) (f : VerifiedAsm.Encode.Fixup RelocKind) (S : Int) : Bool :=
+  !f.kind.ldstScaled || (Layout.finalLayout c.program).labels[f.symbol]?.isSome ||
+    ((Interface.names c.program).syms[f.symbol]?.bind (·.definition)).isSome ||
+    (S + f.addend) % f.kind.lo12Scale == 0
+
 /-- Image facts with no merged names. -/
 def noFacts : Link.ImageFacts := ⟨fun _ => false⟩
 
@@ -1204,7 +1214,6 @@ it, the theorem's own predicate, against the image facts `F`, included), and its
 fixups of `.text` at `0x10000` that `as` does not resolve. -/
 def rangeOk (c : CheckedProgram) (M : Link.LinkModel) (F : Link.ImageFacts := noFacts) :
     List (String × Bool) := Id.run do
-  let L := Layout.finalLayout c.program
   let null := nullableName c.program.symbols
   let mut out := []
   for s in c.program.sections do
@@ -1225,9 +1234,7 @@ def rangeOk (c : CheckedProgram) (M : Link.LinkModel) (F : Link.ImageFacts := no
             decide (M.Faithful c.target.codeModel c.target.assumeCopyRelocs
               c.target.assumeCanonicalPlt c.program F s.name.name f) &&
             (!f.kind.ldstScaled || placedFor c M f.symbol f.kind.lo12Scale) &&
-            (!f.kind.ldstScaled || L.labels[f.symbol]?.isSome ||
-              ((Interface.names c.program).syms[f.symbol]?.bind (·.definition)).isSome ||
-              (S + f.addend) % f.kind.lo12Scale == 0) &&
+            hextOk c f S &&
             decide (Fixup.Loaded c.target.codeModel c.program.symbols si s.name pc f) &&
               decide (f.kind.InRange (S + f.addend) P) &&
             -- The conclusion: allowed, the linker's value (here, with no wraparound, the exact
@@ -1374,14 +1381,29 @@ example : weakM.Wf ∧ LinkModel.SmallModel weakM := ⟨weakM_wf, ⟨fun _ _ h =
       true { w with symbol := y.name }) &&
     !p.untypedPltWord .nonPic true { w with kind := .prel64 }
 -- The checker accepts such a word (`.8byte en` in `.data` under `--assume-canonical-plt`), and
--- the checked program's fixup is one `LinkModel.Faithful` asks a fact for: bound in the
--- executable, or the predicate fails.
+-- the checked program's fixup is one `LinkModel.Faithful` asks a fact for: `en` bound in the
+-- executable (a function provider, the canonical PLT entry) or remote (an untyped provider, a
+-- dynamic `ABS64`), or the predicate fails.
 def enProg : AArch64Asm.Program :=
   { sections := [{ name := .text, items := [ret] }, word .data 8 false "en"], symbols := [en] }
 #guard match check optTgt enProg with
   | .ok c => c.program.sections.any fun s => s.items.any fun it => (itemFixups it).any fun f =>
       c.program.untypedPltWord c.target.codeModel c.target.assumeCanonicalPlt f
   | .error _ => false
+
+/-- `en` indirect (`pre`) or not, and in the executable (`inUnit`) or not. -/
+def enM (pre inU : Bool) : Link.LinkModel where
+  pre l := pre && l == "en"
+  localDef _ := none
+  sel _ := none
+  got _ := none
+  plt _ := none
+  inUnit l := inU && l == "en"
+
+#guard let f : VerifiedAsm.Encode.Fixup RelocKind :=
+    { offset := 0, kind := .abs64, symbol := "en", addend := 0 }
+  let fa (M : Link.LinkModel) := decide (M.Faithful .nonPic false true enProg noFacts ".data" f)
+  fa (enM true false) && fa (enM true true) && !fa (enM false false)
 
 /-! A direct fixup that relies on an opt-in: `adrp`/`add` to the copyable extern `eo` under
 `--assume-copy-relocs`, which forces `eo`'s copy into the executable; `Faithful.copy` asks that
@@ -1476,6 +1498,14 @@ example : (extM ⟨0x30008⟩).Wf ∧ LinkModel.SmallModel (extM ⟨0x30008⟩) 
   | .error _ => false
 #guard (match RelocKind.ldst64AbsLo12Nc.apply (RelocKind.ldst64AbsLo12Nc.value 0x30004 0x10004)
     (List.replicate 4 0) with | .ok _ => false | .error _ => true)
+-- The premise `hext` on its own, apart from the packer's refusal: it holds for `hx` at
+-- `0x30008` and fails at `0x30004`.
+#guard match check (tgt .pie) extProg with
+  | .ok c =>
+    let f : VerifiedAsm.Encode.Fixup RelocKind :=
+      { offset := 0, kind := .ldst64AbsLo12Nc, symbol := "hx", addend := 0 }
+    hextOk c f 0x30008 && !hextOk c f 0x30004
+  | .error _ => false
 
 -- `Fixup.mayRelocate`: an `ABS64` to an undefined weak name of default visibility needs an
 -- 8-aligned place under every code model, `nonPic` included. A shared library of a `nonPic` link

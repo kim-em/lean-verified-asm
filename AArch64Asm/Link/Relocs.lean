@@ -586,7 +586,7 @@ library exports the name as a function (`STT_FUNC`), and leaves an `R_AARCH64_AB
 library's definition when it exports it untyped (black box; docs/ASM-aarch64.md). The provider's
 type is not known here, and such a word is not forcing evidence (`SymInfo.cpltForced`,
 `Symbol.canonicalPlt`: the reference is not `STT_FUNC`), so `LinkModel.Faithful` asks the
-caller's model to bind its name in the executable (`untyped`). -/
+caller's model to bind its name in the executable or as remote (`untyped`), one of the two. -/
 def Program.untypedPltWord (p : Program) (cm : CodeModel) (assumePlt : Bool)
     (f : Fixup RelocKind) : Bool :=
   f.kind == .abs64 && cm == .nonPic && assumePlt && p.untypedImport f.symbol
@@ -601,10 +601,12 @@ model has to meet before it can be the image's at all:
   canonical PLT entry for (`SymInfo.copyForced`, `cpltForced`) is bound in the executable
   (`inUnit`), to the copy or the entry. `kindOk` is derived from them;
 * `untyped`: an untyped `ABS64` word under the canonical-PLT opt-in (`Program.untypedPltWord`)
-  has its name bound in the executable, to the canonical PLT entry `ld` gives it when the
-  provider is a function. When the provider exports the name untyped, `ld` leaves a dynamic
-  relocation to the library's definition instead, and no model of that link meets this fact: the
-  case is excluded;
+  has its name bound in the executable (`inUnit`), to the canonical PLT entry `ld` gives it when
+  the provider is a function, or remote (`LinkCore.remote`), when the provider exports the name
+  untyped and `ld` leaves a dynamic `R_AARCH64_ABS64` to the library's definition, whose loaded
+  value `LinkModel.relocSym` gives from the remote binding. Which of the two the link does is
+  the provider's type, not known here: that the model's choice is the image's is the image
+  assumption;
 * `merge`: with a nonzero addend, the name's winning definition is not in a mergeable section
   (`ImageFacts.merged`). The model adds the addend to the name's address, but `ld` may merge the
   entry the addend reaches (`.Lx+8`, the next entry of `.rodata.cst8`) independently of the
@@ -621,7 +623,8 @@ def _root_.AArch64Asm.Link.LinkModel.Faithful (M : Link.LinkModel) (cm : CodeMod
       M.inUnit f.symbol = true) ∧
     ((p.relocInfo cm assumeCopy assumePlt sec f.symbol).cpltForced = true →
       M.inUnit f.symbol = true) ∧
-    (p.untypedPltWord cm assumePlt f = true → M.inUnit f.symbol = true) ∧
+    (p.untypedPltWord cm assumePlt f = true →
+      M.inUnit f.symbol = true ∨ M.remote f.symbol = true) ∧
     (f.addend ≠ 0 → F.merged f.symbol = false)
 
 instance (M : Link.LinkModel) (cm : CodeModel) (assumeCopy assumePlt : Bool) (p : Program)

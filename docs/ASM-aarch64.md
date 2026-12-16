@@ -1068,11 +1068,13 @@ relocation where they can be (PLAN.md, *Code models*):
     - the opt-ins' contracts (below); `kindOk` is derived from them;
     - an untyped `ABS64` word under `--assume-canonical-plt` (`Program.untypedPltWord`, to an
       import of default visibility, not weak, that can bind through a canonical PLT entry) has
-      its name bound in the executable. `ld` writes the canonical PLT entry's address when the
-      providing library exports the name as a function, and leaves an `R_AARCH64_ABS64` to the
-      library's definition when it exports it untyped. Such a word is not forcing evidence (the
-      reference is not `STT_FUNC`), and the provider's type is not known here; the
-      untyped-provider case is excluded;
+      its name bound in the executable or remote. `ld` writes the canonical PLT entry's address
+      when the providing library exports the name as a function (the model binds it in the
+      executable, to the entry), and leaves a dynamic `R_AARCH64_ABS64` to the library's
+      definition when it exports it untyped (the model binds it remotely, and the theorem's value
+      is the loaded one). Such a word is not forcing evidence (the reference is not `STT_FUNC`),
+      and the provider's type is not known here, so which of the two is the image's is the image
+      assumption;
     - a nonzero addend is only to a name whose winning definition is not in a mergeable section
       (`ImageFacts.merged`). The model adds the addend to the name's address, but `ld` may merge
       the entry the addend reaches (`.Lx+8`, the next entry of `.rodata.cst8`) independently of

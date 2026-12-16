@@ -563,7 +563,8 @@
     opt-ins' contracts (a name the program forces a copy or canonical PLT entry for, forcing
     `ABS64` words included, is `inUnit`; `kindOk` is derived from them); untyped `ABS64` words under
     `nonPic` with `--assume-canonical-plt` (`Program.untypedPltWord`, imports of default
-    visibility that are not weak) bound in the executable, the untyped-provider case excluded; a
+    visibility that are not weak) bound in the executable (a function provider: the canonical PLT
+    entry) or remote (an untyped provider: a dynamic `ABS64`); a
     nonzero addend only to a name whose winning definition is not in a mergeable section. Each is
     about the fixup being proved only; `tests/A64LinkTests.lean` evaluates the same predicate.
   - Branches through veneers (black box, `ld` 2.42 and 2.45.1, `tests/aarch64/veneer.sh`, the new
