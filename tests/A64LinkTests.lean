@@ -875,20 +875,26 @@ def wordAtOff (sec : SectionName) (pad : Nat) (s : String) (al : Bool := true) :
 #guard verdicts (prog [] [wordAtOff .rodata 1 ".Ld"]) == [true, false, false]
 #guard (verdicts (prog [] [wordAtOff rw 1 "hx"])).head? == some true
 #guard verdicts (prog [] [wordAtOff nw 1 "hx"]) == [true, true, true]
+-- Nullable but not preemptible: an undefined hidden weak name (`hw`) is resolved at link time
+-- under `nonPic`, to a definition in the executable or to 0 (black box). An undefined weak name
+-- of default visibility (`wk`) may be a shared library's, so its word is dynamic.
+#guard verdicts (prog [] [wordAtOff rw 1 "hw"]) == [true, false, false]
+#guard verdicts (prog [] [wordAtOff rw 1 "wk"]) == [false, false, false]
 -- In a section not guaranteed an alignment of 8, the place's alignment is not known.
 #guard verdicts (prog [] [wordAtOff rw 0 ".Ld" (al := false)]) == [true, false, false]
 #guard (errText (prog [] [wordAtOff rw 0 ".Ld" (al := false)]) (tgt .pie)).head?.map
   (·.endsWith "so its place's alignment is not known (GNU ld would emit an unaligned dynamic \
-    relocation without a diagnostic; align the word itself: .p2align 3 immediately before it)") ==
-    some true
+    relocation without a diagnostic; align the word itself: .p2align 3 before it and before any \
+    label that names it)") == some true
 #guard (errText (prog [] [wordAtOff rw 1 ".Ld"]) (tgt .pie)) ==
   ["sections[2].items[2]: .8byte .Ld: an 8-byte word that may be a dynamic relocation must be \
     8-aligned, but it is at offset 1 of section .data.x (GNU ld would emit an unaligned dynamic \
-    relocation without a diagnostic; align the word: .p2align 3 immediately before it)"]
--- That advice is right: `.p2align 3` just before the word fixes both a section not known to be
--- 8-aligned and an odd offset.
+    relocation without a diagnostic; align the word: .p2align 3 before it and before any label \
+    that names it)"]
+-- That advice is right: `.p2align 3` before the word and its label fixes both a section not known
+-- to be 8-aligned and an odd offset (after the label, the label would name the padding).
 def alignedWord : AArch64Asm.Section :=
-  { name := rw, items := [.zero 1, .align 3 .explicit, wordAt 8 (L ".Ld")] }
+  { name := rw, items := [.zero 1, .align 3 .explicit, Item.label ".Lw", wordAt 8 (L ".Ld")] }
 #guard verdicts (prog [] [alignedWord]) == [true, true, true]
 
 -- Two `b`/`bl` to one global symbol with different addends: GNU `ld` routes both
@@ -908,9 +914,9 @@ def farSec : AArch64Asm.Section :=
 def gfar (v : Visibility := .default) : Symbol :=
   { name := "gfar", visibility := v, type := .function,
     definition := some (.atLabel (.untilLabel ".Lgfar_end")) }
-def gfarSec (items : List AArch64Asm.Item := []) : AArch64Asm.Section :=
+def gfarSec (items : List AArch64Asm.Item := []) (n : Nat := 2) : AArch64Asm.Section :=
   { name := .custom ".far" { exec := true },
-    items := [Item.label "gfar", ret, ret, Item.label ".Lgfar_end"] ++ items }
+    items := Item.label "gfar" :: List.replicate n ret ++ Item.label ".Lgfar_end" :: items }
 #guard [Visibility.default, .hidden].all fun v =>
   (verdicts (prog [blAt "gfar" 0, blAt "gfar" 4] [gfarSec] [gfar v])).head? == some false
 #guard (verdicts (prog [blAt "gfar" 0, blAt "gfar" 4, blAt "gfar" 8] [gfarSec]
@@ -923,8 +929,27 @@ def gfarSec (items : List AArch64Asm.Item := []) : AArch64Asm.Section :=
   some "sections[0].items[3]: bl (gfar + 0): a branch to \"gfar\", which another branch names \
     with a different addend: GNU ld routes both through one veneer when they are out of reach, \
     so one would reach the wrong address (use one addend, or a local label)"
--- Many distinct addends: one pass, and every such branch is reported.
-#guard (checkErrors {} (prog ((List.range 200).map fun k => blAt "gfar" (4 * k.toInt64)) [gfarSec]
-  [gfar .hidden])).size == 200
+-- Many distinct addends, all within `gfar`'s section: one pass, and every branch is reported,
+-- each as a shared veneer and for nothing else.
+def manyAddends : List String :=
+  errText (prog ((List.range 200).map fun k => blAt "gfar" (4 * k.toInt64)) [gfarSec (n := 200)]
+    [gfar .hidden])
+#guard manyAddends.length == 200
+#guard manyAddends.all fun e => e.endsWith "which another branch names with a different addend: \
+  GNU ld routes both through one veneer when they are out of reach, so one would reach the \
+  wrong address (use one addend, or a local label)"
+-- A weak definition beside the branches is not in reach: a strong one in another object may
+-- replace it (black box, 2.42, 2.45.1, 2.46: `bl w` and `bl w+4` to a weak `w` in `.text`,
+-- replaced by a strong `w` 512 MiB away, both reach `w` through one veneer). A strong one is.
+def wfn (b : Binding) : Symbol :=
+  { name := "wf", binding := b, type := .function,
+    definition := some (.atLabel (.untilLabel ".Lwf_end")) }
+def wfBody : List AArch64Asm.Item := [Item.label "wf", ret, ret, Item.label ".Lwf_end"]
+#guard (verdicts (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .weak])).take 2 ==
+  [false, false]
+#guard (errText (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .weak]) (tgt .nonPic)).all
+  fun e => e.endsWith "(use one addend, or a local label)"
+#guard (verdicts (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .global])).take 2 ==
+  [true, true]
 
 end A64LinkTests

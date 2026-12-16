@@ -759,19 +759,24 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool
 
 /-- Whether the loader may relocate an 8-byte absolute word `r` in section `s` under `cm`
 (`R_AARCH64_ABS64` or `R_AARCH64_RELATIVE`), conservatively: in any allocated section, writable
-or not, under `pie` or `pic` for every symbol, and under `nonPic` for an indirect one
-(`SymInfo.pre`: preemptible or nullable) unless it is not nullable and the program forces a copy
-relocation or a canonical PLT entry for it (`SymInfo.copyForced`, `cpltForced`): `ld` then
-resolves the word at link time to the copy or the entry (black box, 2.42, 2.45.1, 2.46: in a
-non-PIE executable, `.8byte` at offset 1 or 4 of `.data` or `.rodata` to a shared library's
-object with an `adrp` to it, or to its function, gets no dynamic relocation, and the word holds
-the address the library sees; without the `adrp`, the word in `.data` to the object gets an
-`R_AARCH64_ABS64`). A direct name under `nonPic` (a local label, a defined non-preemptible
-symbol, a hidden undefined one) is resolved statically into the executable, and a non-allocated
-section's words are resolved statically too. -/
-def dynWord (cm : CodeModel) (s : Section) (si : SymInfo) (r : Ref) : Bool :=
+or not, under `pie` or `pic` for every symbol, and under `nonPic` for a name that may bind
+outside the executable, `preempt` (`Symbol.preemptible`: of default visibility, and undefined or
+common), unless it is not nullable and the program forces a copy relocation or a canonical PLT
+entry for it (`SymInfo.copyForced`, `cpltForced`). With one forced, `ld` resolves the word at
+link time to the copy or the entry (black box, 2.42, 2.45.1, 2.46: in a non-PIE executable,
+`.8byte` at offset 1 or 4 of `.data` or `.rodata` to a shared library's object with an `adrp`
+to it, or to its function, gets no dynamic relocation, and the word holds the address the
+library sees; without the `adrp`, the word in `.data` to the object gets an `R_AARCH64_ABS64`).
+Nullability alone does not make a word dynamic: an undefined hidden weak name is resolved at link
+time, to a definition in the executable or to 0 (black box, the same versions: `.8byte hw` at
+offset 1 of `.data`, `hw` hidden and weak, absent, defined in another object, or defined only by
+a shared library of the link, gets no dynamic relocation and holds 0, the definition's address,
+and 0). Any other name under `nonPic` (a local label, a defined non-preemptible symbol, a hidden
+undefined one) is resolved statically into the executable, and a non-allocated section's words
+are resolved statically too. -/
+def dynWord (cm : CodeModel) (s : Section) (si : SymInfo) (preempt : Bool) (r : Ref) : Bool :=
   r.field == .data false 8 && !r.got && s.name.flags.alloc &&
-    (cm != .nonPic || (si.pre && (si.nullable || !(si.copyForced || si.cpltForced))))
+    (cm != .nonPic || (preempt && (si.nullable || !(si.copyForced || si.cpltForced))))
 
 /-- A dynamic 8-byte word (`dynWord`) at offset `off` of section `s` must be at a multiple of 8:
 the AAELF64 dynamic relocations need an aligned place, and GNU `ld` emits one at any place
@@ -786,23 +791,27 @@ def dynWordAlignIssue (N : Names) (s : Section) (off : Nat) : Option String :=
     some s!"an 8-byte word that may be a dynamic relocation must be 8-aligned, but section \
       {s.name.name} is guaranteed an alignment of {al} only, so its place's alignment is not \
       known (GNU ld would emit an unaligned dynamic relocation without a diagnostic; align the \
-      word itself: .p2align 3 immediately before it)"
+      word itself: .p2align 3 before it and before any label that names it)"
   else
     some s!"an 8-byte word that may be a dynamic relocation must be 8-aligned, but it is at \
       offset {off} of section {s.name.name} (GNU ld would emit an unaligned dynamic relocation \
-      without a diagnostic; align the word: .p2align 3 immediately before it)"
+      without a diagnostic; align the word: .p2align 3 before it and before any label that names \
+      it)"
 
 /-- Whether the `b`/`bl` reference `r` in section `s` may need a veneer that it shares with
 another branch to its symbol: `as` leaves it to the linker (not `Ref.resolvedByAs`, given the
 symbol's facts `si`), its symbol is one `as` keeps in the relocation (a label exported to the
 symbol table, or a name not defined here), and the branch is not guaranteed in reach. It is
-when its target is a label of `s` itself that is not preemptible: the addend rules keep the
-target, addend included, in `s` (`addendIssue`), and an executable section is at most 127 MiB,
-so the branch reaches wherever `ld` places `s`. -/
+when its target is a label of `s` itself that is neither preemptible nor weak: the addend rules
+keep the target, addend included, in `s` (`addendIssue`), and an executable section is at most
+127 MiB, so the branch reaches wherever `ld` places `s`. A weak definition may be replaced at
+static link time by a strong one anywhere (black box, 2.42, 2.45.1, 2.46: `bl w` and `bl w+4`
+to a weak `w` beside them in `.text`, replaced by a strong `w` 512 MiB away in another object,
+both reach `w` through one veneer). -/
 def veneerShared (N : Names) (L : Layout.Layout) (s : Section) (si : SymInfo) (r : Ref) : Bool :=
   (r.field matches .branch26 _) && !r.resolvedByAs si &&
     match L.labels[r.sym]? with
-    | some (ls, _) => N.ex.contains r.sym && (ls != s.name.name || si.pre)
+    | some (ls, _) => N.ex.contains r.sym && (ls != s.name.name || si.pre || si.weak)
     | none => true
 
 /-- The symbols that two `b`/`bl` of the program that may need a veneer (`veneerShared`) name
@@ -846,7 +855,8 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
           some s!"a branch to {repr r.sym}{AArch64.addendText r.addend}, which another branch \
             names with a different addend: GNU ld routes both through one veneer when they are \
             out of reach, so one would reach the wrong address (use one addend, or a local label)"
-        else if dynWord cm s (info r.sym) r then dynWordAlignIssue N s (L.offset (si, ii))
+        else if dynWord cm s (info r.sym) (N.syms[r.sym]?.any (·.preemptible cm)) r then
+          dynWordAlignIssue N s (L.offset (si, ii))
         else none
       w.map fun w => Error.reference pos s!"{txt}: {w}"
     match it with

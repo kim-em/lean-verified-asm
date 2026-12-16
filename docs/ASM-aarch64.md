@@ -878,19 +878,22 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
 * **Dynamic words are 8-aligned.** An 8-byte absolute word that may be a dynamic relocation is at a
   multiple of 8 at the final layout, in a section guaranteed an alignment of 8 (`dynWord`,
   `dynWordAlignIssue`). "May be": in an allocated section, writable or not, under `pie` and `pic`
-  always (`R_AARCH64_RELATIVE` or `R_AARCH64_ABS64`); under `nonPic`, to an indirect name
-  (preemptible or nullable) unless it is not nullable and the program forces a copy relocation or a
-  canonical PLT entry for it (`copyForced`, `cpltForced`). The AAELF64 dynamic relocations need an
-  aligned place, and `ld` emits an unaligned one without a diagnostic. Black box, 2.42, 2.45.1 and
-  2.46: `.8byte` at offset 1, 2 or 4 of an 8-aligned `.data` gives an unaligned `R_AARCH64_RELATIVE`
-  (`-pie`, `-shared`) or `R_AARCH64_ABS64` (a shared library's object; also non-PIE). glibc under
-  QEMU applies them correctly, but the place does not meet the ABI's requirement. In a non-PIE
-  executable, the same word at offset 1 or 4 of `.data` or `.rodata` to a shared library's object
-  that an `adrp` copies, or to its function (a canonical PLT entry), gets no dynamic relocation, and
-  holds the address the library sees; a direct name (a local label, a defined non-preemptible
-  symbol, a hidden undefined one) is resolved statically too. In a section not guaranteed
-  8-alignment the place's alignment is not known, and the checker says so; the fix for either is
-  `.p2align 3` immediately before the word.
+  always (`R_AARCH64_RELATIVE` or `R_AARCH64_ABS64`); under `nonPic`, to a preemptible name (of
+  default visibility, undefined or common) unless it is not nullable and the program forces a copy
+  relocation or a canonical PLT entry for it (`copyForced`, `cpltForced`). The AAELF64 dynamic
+  relocations need an aligned place, and `ld` emits an unaligned one without a diagnostic. Black
+  box, 2.42, 2.45.1 and 2.46: `.8byte` at offset 1, 2 or 4 of an 8-aligned `.data` gives an
+  unaligned `R_AARCH64_RELATIVE` (`-pie`, `-shared`) or `R_AARCH64_ABS64` (a shared library's
+  object; also non-PIE). glibc under QEMU applies them correctly, but the place does not meet the
+  ABI's requirement. In a non-PIE executable, the same word at offset 1 or 4 of `.data` or `.rodata`
+  to a shared library's object that an `adrp` copies, or to its function (a canonical PLT entry),
+  gets no dynamic relocation, and holds the address the library sees; a direct name (a local label,
+  a defined non-preemptible symbol, a hidden undefined one) is resolved statically too, and so is an
+  undefined hidden weak name, nullable but not preemptible: `.8byte hw` at offset 1 of `.data` gets
+  no dynamic relocation and holds 0 when `hw` is absent or only a shared library defines it, and its
+  address when another object does. In a section not guaranteed 8-alignment the place's alignment is
+  not known, and the checker says so; the fix for either is `.p2align 3` before the word and before
+  any label that names it (after the label, the label would name the padding).
 * **One addend per branch target.** No two `b`/`bl` of the program that `as` leaves to the linker
   name one global symbol with different addends (`sharedVeneers`), unless they are guaranteed in
   reach (`veneerShared`). Out of reach, `ld` routes every such branch through one veneer, which goes
@@ -898,10 +901,13 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
   Black box, 2.42, 2.45.1 and 2.46 (`tests/aarch64/veneer.sh` on the link-model branch): `bl f` and
   `bl f+4` to a global or hidden `f` 512 MiB away both reach `f`. To a local label, written against
   its section symbol, `ld` makes a veneer per addend (and so for a local function, whose symbol `as`
-  2.46 keeps). A branch to a non-preemptible label of its own section is in reach: the addend rules
-  keep its target, addend included, in the section, which is at most 127 MiB. Whether any other
-  branch is out of reach is not known here, so every such pair is refused. Branches in other objects
-  of the link are the user's: the same applies to them.
+  2.46 keeps). A branch to a label of its own section that is neither preemptible nor weak is in
+  reach: the addend rules keep its target, addend included, in the section, which is at most 127
+  MiB. A weak definition is not: a strong one in another object may replace it (black box, the same
+  versions: `bl w` and `bl w+4` to a weak `w` beside them in `.text`, replaced by a strong `w` 512
+  MiB away, both reach `w` through one veneer). Whether any other branch is out of reach is not
+  known here, so every such pair is refused. Branches in other objects of the link are the user's:
+  the same applies to them.
 * **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word, branch
   or GOT form names a label of a non-allocated one, since that section is not loaded. Black box:
   `ld` fills the GOT slot of such a symbol with its offset in the section. The checker sees only

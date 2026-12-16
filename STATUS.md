@@ -393,12 +393,13 @@
 - **Checker follow-ups** (after 16.4; branch `fix-a64-dynwords`, PR #102), from black-box `ld`
   probes (2.42, 2.45.1, 2.46): an 8-byte word that may be a dynamic relocation must be 8-aligned
   (`Interface.dynWord`, `Interface.dynWordAlignIssue`; `ld` emits an unaligned `R_AARCH64_RELATIVE`
-  or `ABS64` silently). "May be": any allocated section; under `nonPic`, a preemptible or nullable
-  name unless it is not nullable and a copy relocation or canonical PLT entry is forced for it (then
-  `ld` resolves the word at link time, black box). And two `b`/`bl` to one global symbol may not
-  carry different addends (`Interface.sharedVeneers`; `ld` routes both through one veneer, so one
-  reaches the wrong address, `tests/aarch64/veneer.sh` of step 16.6), unless guaranteed in reach
-  (`Interface.veneerShared`: a non-preemptible label of the branch's own section). Tests in
+  or `ABS64` silently). "May be": any allocated section; under `nonPic`, a preemptible name unless
+  it is not nullable and a copy relocation or canonical PLT entry is forced for it (then `ld`
+  resolves the word at link time, black box); an undefined hidden weak name is resolved at link time
+  too. And two `b`/`bl` to one global symbol may not carry different addends
+  (`Interface.sharedVeneers`; `ld` routes both through one veneer, so one reaches the wrong address,
+  `tests/aarch64/veneer.sh` of step 16.6), unless guaranteed in reach (`Interface.veneerShared`: a
+  label of the branch's own section, neither preemptible nor weak). Tests in
   `tests/A64LinkTests.lean`.
 - **Fix: folded 4-byte words** (after 16.4; branch `fix-a64-word-fold`). GNU `as` folds a
   4-byte data word to a local label into the section symbol plus the label's offset plus `A`,
