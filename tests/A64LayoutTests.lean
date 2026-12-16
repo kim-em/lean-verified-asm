@@ -393,6 +393,18 @@ def adrpG : List AArch64Asm.Item :=
 #guard errs (withRefs adrpG) (t := { codeModel := .pic }) ==
   ["reference sections[0].items[0]", "reference sections[0].items[1]", "reference sections[0].items[2]"]
 #guard errs (withRefs adrpG [gHidden]) (t := { codeModel := .pic }) == []
+-- The GOT forms pass the printer's rules and the encoder (step 16.3), and the conservative rule
+-- refuses them until step 16.4, whatever the symbol and the code model.
+def gotG (s : String) : List AArch64Asm.Item :=
+  [ins (.ADRP .X0 (.pg_hi21 (.sym .got s))),
+    ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (.sym .got s)))))]
+#guard [CodeModel.nonPic, .pie, .pic].all fun cm => ["g", "ext"].all fun s =>
+  errs (withRefs (gotG s)) (t := { codeModel := cm }) ==
+    ["reference sections[0].items[0]", "reference sections[0].items[1]"]
+-- A GOT form's symbol is a symbol-table entry, not thread-local (the core's modifier rules).
+#guard errs (withRefs (gotG ".Ld")) ==
+  ["program sections[0].items[0]", "program sections[0].items[1]",
+   "reference sections[0].items[0]", "reference sections[0].items[1]"]
 -- Undefined, under every code model.
 #guard errs (withRefs [ins (.ADRP .X0 (.pg_hi21 (L "ext"))),
     ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (L "ext")))))]) ==
@@ -630,8 +642,13 @@ def errText (p : AArch64Asm.Program) (t : Target := {}) : List String :=
 #guard errText (text [ins (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Lc" }))),
     Item.label ".Lc"]) ==
   ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported"]
-#guard (errText (text [ins (.ADRP .X0 (.pg_hi21 (.sym .got "g")))])).head? ==
-  some "sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"
+#guard (errText (text [ins (.ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t")))])).head? ==
+  some "sections[0].items[0]: the relocation modifier tlsdesc, not supported yet (TLS, milestone 20)"
+#guard errText (withRefs (gotG "ext")) ==
+  ["sections[0].items[0]: adrp x0, :got:ext: a GOT reference to \"ext\", not accepted yet (the \
+    code-model rules of milestone 16, step 16.4, replace the conservative reference rule)",
+   "sections[0].items[1]: ldr x0, [x0, :got_lo12:ext]: a GOT reference to \"ext\", not accepted \
+    yet (the code-model rules of milestone 16, step 16.4, replace the conservative reference rule)"]
 #guard errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (L ".Lm"), .S12⟩)),
     Item.label ".Lm"]) ==
   ["sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets"]
@@ -653,18 +670,18 @@ def badWord : AArch64Asm.Program :=
 #guard (errText (text [ins (.LDR (w := .W64) .X0 (.lit (.pool { expr := .lo12 (.sym .got "g") })))]
     )).take 2 ==
   ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported",
-   "sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"]
+   "sections[0].items[0]: the GOT modifier outside `adrp Xd, :got:s` and the unsigned offset of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`"]
 -- The encoder's error is left out only when a form issue gives its reason. A relocation
 -- modifier does not hide the other issue of its operand (`:lo12:` with `lsl #12`); a missing
 -- addressing mode is reported once; an independent encoder error stays.
 #guard (errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S12⟩))])
     ).take 2 ==
-  ["sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)",
+  ["sections[0].items[0]: the GOT modifier outside `adrp Xd, :got:s` and the unsigned offset of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`",
    "sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets"]
 -- A modifier whose place is otherwise fine: the modifier alone, and no encoder line.
 #guard (errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S0⟩))])
     ).take 1 ==
-  ["sections[0].items[0]: the relocation modifier got, not supported yet (milestones 16 and 20)"]
+  ["sections[0].items[0]: the GOT modifier outside `adrp Xd, :got:s` and the unsigned offset of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`"]
 #guard !(errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S0⟩))])
     ).any (·.startsWith "sections[0].items[0]: unsupported")
 -- Beside the current instruction's address only the outer operator's place is judged: the

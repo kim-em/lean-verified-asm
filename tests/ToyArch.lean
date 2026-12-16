@@ -305,6 +305,63 @@ def resolveFails (f : Fragment ToyReloc) (pc a : Int) (what : String) (sym := "s
 #guard resolveFails { bytes := List.replicate 4 0, fixups := [{ offset := 0, kind := .abs64, symbol := "s", addend := 0 }] }
   0 0 "R_AARCH64_ABS64 against s at offset 0: a 8-byte field past the fragment's end (4)"
 #guard resolveFails (bl "t") 0 0 "undefined symbol t"
+
+/-! `Fixup.value` and `Fragment.resolve` are `Fixup.valueWith` and `Fragment.resolveWith` with
+one symbol map for every kind (milestone 16, step 16.3), `resolve` refusing a fragment with a
+GOT fixup and `value` a GOT fixup: their bodies before that change, here verbatim, are equal to
+them on fixups and fragments with no GOT kind (`value` for every architecture, `resolve` for the
+toy, none of whose kinds is a GOT kind), so every such caller is unchanged. -/
+
+section
+open VerifiedAsm.Encode
+variable {K : Type} [RelocInfo K]
+
+def valueBefore (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K) : Except String Int :=
+  match L f.symbol with
+  | some s => .ok (RelocInfo.value f.kind (s + f.addend) (pc + f.offset))
+  | none => .error s!"undefined symbol {f.symbol}"
+
+def resolveBefore (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) :
+    Except String (List UInt8) := do
+  f.check
+  f.fixups.foldlM (init := f.bytes) fun bs x => do
+    let n := RelocInfo.bytes x.kind
+    let at_ := x.describe
+    let new ← match RelocInfo.apply x.kind (← valueBefore L pc x) ((bs.drop x.offset).take n) with
+      | .ok b => pure b
+      | .error e => throw s!"{at_}: {e}"
+    unless new.length = n do
+      throw s!"{at_}: the patched field has {new.length} bytes, not {n}"
+    return bs.take x.offset ++ new ++ bs.drop (x.offset + n)
+
+-- `value` refuses a GOT fixup, and `resolve` a fragment with one; on any other they are unchanged.
+example (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K)
+    (h : RelocInfo.viaGot f.kind = false) : f.value L pc = valueBefore L pc f := by
+  rw [Fixup.value_eq_valueWith L pc f h]; simp only [Fixup.valueWith, valueBefore, h]; rfl
+-- No toy kind is `viaGot` (the default), so no toy fragment has a GOT fixup: every toy fragment
+-- resolves as before, and under `withGot L G` as under `L`.
+theorem toy_hasGot (f : Fragment ToyReloc) : f.hasGot = false :=
+  List.any_eq_false.mpr fun _ _ h => Bool.false_ne_true h
+example (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup ToyReloc) :
+    f.value L pc = valueBefore L pc f := rfl
+example (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment ToyReloc) :
+    f.resolve L pc = resolveBefore L pc f := by
+  rw [Fragment.resolve_eq_resolveWith L pc f (toy_hasGot f)]; rfl
+example (L G : Kraken.Label → Option Int) (pc : Int) (f : Fragment ToyReloc) :
+    f.resolveWith (withGot L G) pc = f.resolve L pc := by
+  rw [Fragment.resolve_eq_resolveWith L pc f (toy_hasGot f)]; rfl
+
+/-- `Fragment.check` before step 16.3 added `RelocInfo.addendZero`, verbatim. -/
+def checkBefore (f : Fragment K) : Except String Unit :=
+  f.fixups.forM fun x => do
+    let n := RelocInfo.bytes x.kind
+    unless x.offset + n ≤ f.bytes.length do
+      throw s!"{x.describe}: a {n}-byte field past the fragment's end ({f.bytes.length})"
+
+-- A kind with no `addendZero` (every toy kind, by the default) is checked as before.
+example (f : Fragment ToyReloc) : f.check = checkBefore f := rfl
+
+end
 -- The fixups as ELF relocations, at the fragment's offset in its section.
 #guard (((bl "g").relocs 8).toOption.map (·.map fun r => (r.offset, r.type, r.addend))) == some [(8, 283, 0)]
 #guard (((adrp "g" 16).relocs 0).toOption.map (·.map fun r => (r.offset, r.type, r.addend))) == some [(0, 275, 16)]

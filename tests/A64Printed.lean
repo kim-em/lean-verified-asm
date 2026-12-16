@@ -7,8 +7,8 @@ import A64ProgramTests
 /-!
 # The printed AArch64 test programs (`lake exe a64-printed DIR`)
 
-Writes the programs of `A64ProgramTests` (`forms`, `pauthForms`, `aligned`, `sample`) as GNU
-`as` source into `DIR`, one `NAME.s` each, and their `.text` layouts (`textLayout`): `DIR/sizes`,
+Writes the programs of `A64ProgramTests` (`forms`, `pauthForms`, `gotForms`, `aligned`,
+`sample`) as GNU `as` source into `DIR`, one `NAME.s` each, and their `.text` layouts (`textLayout`): `DIR/sizes`,
 a line `NAME SIZE` per program with the size of its `.text` in bytes, and `DIR/NAME.labels`, a
 line `LABEL OFFSET` per label of its `.text`, and `DIR/NAME.map`, a line `OFFSET LENGTH x|d` per
 range of `.text` that is code or data (`textMapping`, for the mapping symbols `$x`/`$d`). `tests/aarch64/printed.sh` assembles each with the
@@ -21,7 +21,7 @@ open VerifiedAsm A64ProgramTests
 
 def programs : List (String × String × AArch64Asm.Program) :=
   [("forms", "", forms), ("pauth", "\t.arch_extension pauth\n", pauthForms),
-   ("aligned", "", aligned), ("sample", "", sample)]
+   ("got", "", gotForms), ("aligned", "", aligned), ("sample", "", sample)]
 
 def main (args : List String) : IO UInt32 := do
   let [dir] := args | IO.eprintln "usage: a64-printed DIR"; return 2

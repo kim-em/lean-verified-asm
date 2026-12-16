@@ -25,7 +25,7 @@ The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 | `VerifiedAsm.Diagnostics` | the text of the structural errors (`Pos.describe`, `ErrorKind.describe`) |
 | `VerifiedAsm.Json.Basic`, `Json.Program`, `Json.RoundTrip` | the JSON format over an architecture's instruction codec: `Program.encodeJson`, `Program.decodeJson` and their round trip (see *JSON*) |
 | `VerifiedAsm.Elf.Bytes`, `Format`, `Dwarf`, `Object` | the ELF writer around an architecture's assembled sections (see *Object output*) |
-| `VerifiedAsm.Encode` | machine-code fragments over an architecture's relocation kinds: `Fragment K`, `Fixup K`, `RelocInfo K`, `Fragment.resolve` (see *Machine-code fragments*) |
+| `VerifiedAsm.Encode` | machine-code fragments over an architecture's relocation kinds: `Fragment K`, `Fixup K`, `RelocInfo K`, `Fragment.resolve`, `Fragment.resolveWith`, `withGot` (see *Machine-code fragments*) |
 | `VerifiedAsm.Layout`, `VerifiedAsm.Frame.Slots` | generic layout lemmas; frame slots and their placement |
 | `VerifiedAsm.Call.Types` | C types with explicit layout, for the calling conventions |
 | `VerifiedAsm.Cli`, `VerifiedAsm.Driver` | the CLI's option parser, the run loop and the exit codes, over a table of backends (see *The CLI*) |
@@ -672,11 +672,37 @@ same on every target (PLAN.md, "Link model"):
   of each such function, its canonical PLT entry: `hplt`; [`ASM-x86_64.md`](ASM-x86_64.md),
   "The x86-64 link model").
 
-The Lean model (`Link.LinkModel`, its well-formedness `LinkModel.Wf`, the lowering and range
-theorems) is x86-64's today, in `X86Asm.Link`: its relocation kinds and TLS slots are
-x86-64's. A core model shared with AArch64 comes with AArch64's relocation kinds (milestones
-16 and 20; STATUS.md, "Gaps: what is x86-64-only"). For the x86-64 model, its assumptions and
-its theorems, see [`ASM-x86_64.md`](ASM-x86_64.md), "The x86-64 link model".
+**The core model** (`VerifiedAsm.Link.LinkCore D addr`, in `VerifiedAsm/Link/Core.lean`) is
+the part every target shares, over the target's type `D` of definitions, which it sees only
+through their addresses: `addr : D → Int64` is a parameter of the structure, fixed by each
+target's model, so `bind` and `defAddr` are always that function:
+
+* fields `pre` (indirect, tied to the symbol table by `LinkCore.Agrees cm syms`: `pre l =
+  CodeModel.indirectName cm syms l`), `localDef` (the unit's own definition of each name, at
+  `defAddr`), `sel` (the selected one, at `bind`), `got` and `plt` (each name's GOT slot and
+  PLT entry; what each call's relocation targets, the entry or on AArch64 a veneer near the
+  call, and its range, are the target's), `inUnit` (resolved into a non-PIC executable
+  although the object sees it as preemptible) and `localBound` (bound locally by some other
+  module); `remote l` is `pre l && !inUnit l`;
+* `LinkCore.Wf`: `sel_local` (a direct name selects the unit's definition), and two
+  assumptions about `inUnit` names, `sel_inUnit` (the loader resolves every lookup to the
+  unit's definition or copy) and `lookup` (no module binds a preemptible `inUnit` name
+  locally). From them `Wf.bind_local`, `Wf.bind_inUnit` and `Wf.bind_of_not_remote`: a name
+  that is not remote binds to the unit's own definition, `bind l = defAddr l`;
+* interposition, `LinkCore.interpose l d`: `l` selects `d`, and whatever `d` carries follows
+  the binding. It keeps the model well formed for a preemptible name that is not `inUnit`
+  (`interpose_wf`), the interposed definition wins (`interpose_bind`), and in a well-formed
+  model a direct name's binding is its definition whatever else changes (`bind_eq_of_not_pre`).
+
+Each target's model extends `LinkCore` with what is its own: the slots of its relocation kinds,
+the resolver its proofs run code under, the relocation arithmetic, and the loader assumptions
+as separation-logic predicates. On x86-64, `X86Asm.Link.LinkModel` extends `LinkCore Def Def.addr`,
+whose definitions carry the thread-local module and offsets, with the thread pointer, the TLS
+GOT slots and blocks (TLS on AArch64 is milestone 20); its well-formedness `LinkModel.Wf`
+extends `LinkCore.Wf` with the agreement of the two views of static TLS, and restates the
+core's theorems for it. For the x86-64 model, its assumptions and its theorems (lowering and
+range), see [`ASM-x86_64.md`](ASM-x86_64.md), "The x86-64 link model". The AArch64 model is
+milestone 16's (STATUS.md, "Gaps: what is x86-64-only").
 
 ## Object output
 
@@ -719,6 +745,8 @@ class RelocInfo (K : Type) where
   pcrel : K → Bool        -- `S + A - P` rather than `S + A`
   bytes : K → Nat         -- the width of the patched field
   value (k : K) (target place : Int) : Int := if pcrel k then target - place else target
+  viaGot : K → Bool := fun _ => false   -- against the symbol's GOT slot, `G(GDAT(S))`
+  addendZero : K → Bool := fun _ => false   -- the addend must be 0
   apply : K → Int → List UInt8 → Except String (List UInt8)
 ```
 
@@ -736,7 +764,23 @@ placement, such as `S + A - P` to a label of the same section: not for `S + A`, 
 page-relative kind like `ADR_PREL_PG_HI21`, whose page delta depends on the section's address
 modulo the page size, so its relocation is kept. `Fragment.relocs base f` gives the ELF
 relocations (`Elf.Reloc`) of a fragment at offset `base` of its section, in offset order, for
-the object writer, after the same bounds check (`Fragment.check`: every fixup's field lies inside the fragment). The AArch64
+the object writer, after the same check (`Fragment.check`: every fixup's field lies inside the
+fragment, and a fixup of a kind with `addendZero`, AArch64's GOT kinds, whose relocations
+AAELF64 defines only with `A = 0`, has addend 0; `tests/ToyArch.lean` checks by `rfl` that a
+kind without it is checked as before).
+A kind with `viaGot` (AArch64's `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`, milestone 16) measures
+to the symbol's GOT slot rather than the symbol. `Fragment.resolveWith S pc f` (and
+`Fixup.valueWith`) take a symbol map per kind, `S k l` the address a fixup of kind `k` against
+`l` uses, and `withGot L G` is the map of a link with a GOT: the symbols at `L`, their slots at
+`G` for the `viaGot` kinds (a slot missing from `G` is "no GOT slot for l", not an undefined
+symbol). The symbol-only entry points refuse what one address per symbol can't say, where a
+slot is: `Fixup.value L` a fixup of a `viaGot` kind, its error pointing to
+`valueWith (withGot L G)`, and `Fragment.resolve L` a fragment with one (`Fragment.hasGot`),
+pointing to `resolveWith (withGot L G)`. On anything else they are `valueWith` and
+`resolveWith` with `fun _ => L` (`Fixup.value_eq_valueWith`, `Fragment.resolve_eq_resolveWith`,
+under the hypothesis that there is no GOT kind), and so the same as under `withGot L G`.
+`tests/ToyArch.lean` checks that both equal the bodies they had before on such fixups and
+fragments (every toy one). The AArch64
 instance uses these types; the x86-64 encoder keeps its own (`X86Asm.Encode.Fragment`, over
 `X86Asm.Encode.RelocKind`, with its GOT, PLT and TLS kinds and the inverse proofs over them).
 `tests/ToyArch.lean` encodes the toy's instructions as fragments over a few AArch64 kinds of its

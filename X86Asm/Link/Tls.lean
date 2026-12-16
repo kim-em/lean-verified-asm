@@ -362,7 +362,7 @@ theorem sampleModel_hyps (sym : Kraken.Label) :
 /-- **`Tls.address`, static models**: whenever it picks local-exec or initial-exec (always in
 an executable for a symbol that is not undefined weak, `Tls.model_exec`), its code leaves the
 symbol's address in this thread in `dst` (`tlsAddr_static_correct`), for a link model that
-agrees with the program on preemptibility (`LinkModel.Agrees`). -/
+agrees with the program on preemptibility (`LinkCore.Agrees`). -/
 theorem address_static_correct {M : LinkModel} (hwf : M.Wf) (cm : CodeModel)
     (syms : List Symbol) (sym : Kraken.Label) (dst : Reg64) (iePic : Bool)
     (hag : M.Agrees cm syms) (hn : nullableName syms sym = false)

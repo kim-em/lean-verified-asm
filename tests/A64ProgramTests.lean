@@ -223,12 +223,24 @@ def formPairs : List (Instr × String) := [
 def pauthPairs : List (Instr × String) :=
   [(I (.RETA .A), "retaa"), (I (.RETA .B), "retab")]
 
-#guard (formPairs ++ pauthPairs).all fun (i, s) => aarch64.printInstr i == s
-#guard (formPairs ++ pauthPairs).all fun (i, _) => aarch64.instrIssues i == []
+/-- The GOT forms (milestone 16, step 16.3): `adrp Xd, :got:s` and a 64-bit `ldr` from
+`:got_lo12:s`. They print faithfully and encode; the conservative reference rule refuses them
+until step 16.4, so they are not in `forms`, which `check` accepts. -/
+def gotPairs : List (Instr × String) :=
+  [(I (.ADRP .X0 (.pg_hi21 (.sym .got "ext"))), "adrp x0, :got:ext"),
+   (I (.LDR (w := .W64) .X1 (.addr (offE .X0 (.lo12 (.sym .got "ext"))))), "ldr x1, [x0, :got_lo12:ext]"),
+   (I (.ADRP .X17 (.pg_hi21 (.sym .got "f"))), "adrp x17, :got:f"),
+   (I (.LDR (w := .W64) .X17 (.addr (offE .X17 (.lo12 (.sym .got "f"))))), "ldr x17, [x17, :got_lo12:f]")]
+
+#guard (formPairs ++ pauthPairs ++ gotPairs).all fun (i, s) => aarch64.printInstr i == s
+#guard (formPairs ++ pauthPairs ++ gotPairs).all fun (i, _) => aarch64.instrIssues i == []
 
 /-! ## Instructions: refused forms, and the reason each gives -/
 
-def modArch (m : String) : FormIssue := .arch s!"the relocation modifier {m}, not supported yet (milestones 16 and 20)"
+def modArch (m : String) : FormIssue := .arch s!"the relocation modifier {m}, not supported yet (TLS, milestone 20)"
+def gotOut : FormIssue := .arch "the GOT modifier outside `adrp Xd, :got:s` and the unsigned offset of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`"
+def gotAddend : FormIssue := .arch "a GOT reference to something other than a bare symbol (`:got:s` and `:got_lo12:s` take no addend: AAELF64's GDAT(S + A) is the slot of S + A)"
+def pgOut : FormIssue := .arch ":pg_hi21: outside `adrp`"
 def dotArch : FormIssue := .arch "the current instruction's address, not supported (Kraken prints it as `.`)"
 def labelImm : FormIssue := .arch "a label as an immediate (`as` reads `#l` as an immediate)"
 def lo12Out : FormIssue := .arch ":lo12: outside `add #imm` and single load, store or `prfm` offsets"
@@ -254,9 +266,24 @@ def refused : List (Instr × List FormIssue) := [
   (I (.ADRP .X0 (.int64 4096)), [.arch "an integer `adrp` target (`as` rejects it)"]),
   (I (.ADRP .X0 (.pg_hi21 (.int64 0))), [adrpShape]),
   (I (.ADRP .X0 (.lo12 (L "d"))), [adrpShape]),
-  (I (.ADRP .X0 (.sym .got "g")), [modArch "got"]),
-  (I (.ADRP .X0 (.pg_hi21 (.sym .got "g"))), [modArch "got"]),
   (I (.ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t"))), [modArch "tlsdesc"]),
+  -- The GOT modifier outside its two forms (`adrp x0, g@got`, `:got_lo12:` in an `adrp`, a
+  -- store, a narrower or signed load, `prfm`, `add`, with writeback, `:got:` in a load), and
+  -- with an addend (`:pg_hi21:(g@got + 8)`).
+  (I (.ADRP .X0 (.sym .got "g")), [gotOut]),
+  (I (.ADRP .X0 (.lo12 (.sym .got "g"))), [gotOut, adrpShape]),
+  (I (.STR (w := .W64) .X0 (offE .X0 (.lo12 (.sym .got "g")))), [gotOut]),
+  (I (.LDR (w := .W32) .W0 (.addr (offE .X0 (.lo12 (.sym .got "g"))))), [gotOut]),
+  (I (.LDRSW .X0 (.addr (offE .X0 (.lo12 (.sym .got "g"))))), [gotOut]),
+  (I (.LDRB .W0 (offE .X0 (.lo12 (.sym .got "g")))), [gotOut]),
+  (I (.PRFM .pldl1keep (offE .X0 (.lo12 (.sym .got "g")))), [gotOut]),
+  (I (.LDP (w := .W64) .X0 .X1 (offE .X2 (.lo12 (.sym .got "g")))), [gotOut, lo12Out]),
+  (I (.LDR (w := .W64) .X0 (.addr { base := .X1, off := .imm { imm := .lo12 (.sym .got "g"), index := some .Pre } })),
+    [gotOut, lo12Out]),
+  (I (.LDR (w := .W64) .X0 (.addr (offE .X0 (.pg_hi21 (.sym .got "g"))))), [gotOut, pgOut]),
+  (I (.ADRP .X0 (.pg_hi21 (.add (.sym .got "g") (.int64 8)))), [gotAddend]),
+  (I (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (.add (.sym .got "g") (.int64 8)))))), [gotAddend]),
+  (I (.ADRP .X0 (.pg_hi21 (.sym .gottprel "t"))), [modArch "gottprel"]),
   -- `:lo12:` only in `add #imm` (no `lsl #12`) and single unsigned-offset loads and stores.
   (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (L "d"), shift := .S12 })), [lo12Out]),
   (I (.SUB_e (w := .W64) .X0 .X0 (immE (.lo12 (L "d")))), [lo12Out]),
@@ -268,11 +295,14 @@ def refused : List (Instr × List FormIssue) := [
   (I (.LDUR (w := .W64) .X0 { base := .X1, imm := .lo12 (L "d") }), [lo12Out]),
   (I (.LDR (w := .W64) .X0 (.addr (offE .X1 (.lo12 (.lo12 (L "d")))))), [lo12Shape]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.int64 8)))), [lo12Shape]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sym .got "g")))), [modArch "got"]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sym .got "g")))), [gotOut]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sym .tlsdesc "t")))), [modArch "tlsdesc"]),
   -- A modifier does not hide the place of its operand.
   (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (.sym .got "g"), shift := .S12 })),
-    [modArch "got", lo12Out]),
-  (I (.MOVZ (w := .W64) .X0 (.sym .got "g") .LSL0), [modArch "got", labelImm]),
+    [gotOut, lo12Out]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (.sym .tprel "t"), shift := .S12 })),
+    [modArch "tprel", lo12Out]),
+  (I (.MOVZ (w := .W64) .X0 (.sym .got "g") .LSL0), [gotOut, labelImm]),
   -- Every other constant is a plain integer.
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (L "d"))), [labelImm]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.add (.int64 1) (.int64 2)))), [.operandShape]),
@@ -309,7 +339,12 @@ def refused : List (Instr × List FormIssue) := [
 #guard aarch64.instrRefs (I (.BLR_tlsdesc "t" .X1)) == ["t"]
 #guard aarch64.instrPlainRefs (I (.BLR_tlsdesc "t" .X1)) == []
 #guard aarch64.instrRefs (I (.ADD_e (w := .W64) .X0 .X1 (imm 4))) == []
-#guard aarch64.instrModRefs (I (.ADRP .X0 (.pg_hi21 (.sym .got "g")))) == [] &&
+#guard aarch64.instrModRefs (I (.ADRP .X0 (.pg_hi21 (.sym .got "g")))) == [("g", false)]
+#guard aarch64.instrModRefs (I (.LDR (w := .W64) .X1 (.addr (offE .X0 (.lo12 (.sym .got "g")))))) ==
+  [("g", false)]
+#guard aarch64.instrModRefs (I (.ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t")))) == [("t", true)]
+#guard aarch64.instrModRefs (I (.BLR_tlsdesc "t" .X1)) == [] &&
+  aarch64.instrModRefs (I (.ADRP .X0 (.pg_hi21 (plus "d" 8)))) == [] &&
   aarch64.instrPltRefs (I (.BL (L "f"))) == [] && aarch64.instrDiffs (I (.B (L "f"))) == []
 
 /-! ## Printer faithfulness and encodability
@@ -326,7 +361,7 @@ def unencodable (i : Instr) : Bool :=
   | .error (.unencodable _) => true
   | _ => false
 
-#guard formPairs.all fun (i, _) => (AArch64Asm.checkInstr [] i).toOption.isSome
+#guard (formPairs ++ gotPairs).all fun (i, _) => (AArch64Asm.checkInstr [] i).toOption.isSome
 #guard pauthPairs.all fun (i, _) => (AArch64Asm.checkInstr [.pauth] i).toOption.isSome
 #guard [I (.LDR (w := .W64) .X0 (.addr (off .X1 4294967304))),
   I (.ADD_s (w := .W64) .X0 .X1 (sh .X2 .ROR 0)),
@@ -400,7 +435,16 @@ def pauthForms : AArch64Asm.Program where
     formsData ]
   symbols := formsSymbols
 
-#guard forms.check == [] && pauthForms.check == []
+/-- The GOT forms (`gotPairs`), in a function: they pass the structural checker, and are
+assembled by `tests/aarch64/printed.sh`. -/
+def gotForms : AArch64Asm.Program where
+  sections := [
+    { name := .text, items :=
+        [Item.label "f", Item.label ".Lt"] ++ gotPairs.map (Item.instr ·.1) ++ [Item.label ".Lf_end"] },
+    formsData ]
+  symbols := formsSymbols
+
+#guard forms.check == [] && pauthForms.check == [] && gotForms.check == []
 
 /-- A small program with CFI, line information, comments, code alignment, and data words of
 every shape. -/

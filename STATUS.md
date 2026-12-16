@@ -543,12 +543,13 @@
       `Branch`, dispatched in `Decode/Decode`), one function per class, so that milestone 19's
       inverse proof can follow x86-64's `Decode/Inverse/*`. Each file elaborates in under half
       a second.
-    - `AArch64Asm.Decode.normalise L pc i : Instr` (`Decode/Normalise`): resolves `i`'s fixup as
-      `Fragment.resolve L pc` does (`RelocKind.value`), and makes canonical what the encoding
-      loses: constant expressions folded, `nop` at 64 bits, `tbz`/`tbnz` of an X register below
-      bit 32 as the W form, logical immediates as their `w`-bit value. The statement for
-      milestone 19: `encode i = .ok f → f.resolve L pc = .ok bs → decodeBytes bs = some
-      (normalise L pc i)`.
+    - `AArch64Asm.Decode.normalise L G pc i : Instr` (`Decode/Normalise`; `G`, the GOT slots,
+      since milestone 16, step 16.3): resolves `i`'s fixup as `Fragment.resolveWith
+      (withGot L G) pc` does (`RelocKind.value`), and makes canonical what the encoding loses:
+      constant expressions folded, `nop` at 64 bits, `tbz`/`tbnz` of an X register below bit 32
+      as the W form, logical immediates as their `w`-bit value. The statement for
+      milestone 19: `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs →
+      decodeBytes bs = some (normalise L G pc i)`.
     - `tests/A64DecodeTests.lean` (built by `lake build`, rerun with larger sweeps by `lake
       test`): every known word of `A64EncodeTests` decodes to its normal form; decode ∘ encode
       = normalise on 34533 generated instances of every class (15894 encode, under four
@@ -1645,7 +1646,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE); the per-feature harnesses come with milestones 16–22 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
-| The link model (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; a core `LinkCore` | `X86Asm.Link` | 16 (TLS: 20) |
+| The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | 16 (TLS: 20) |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | 16, 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 17 |
 | Frames: `FrameConfig` (a `FrameConfig (Saved : Type)` once the AArch64 frame record and `d8`–`d15` saves are known), the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | 17 (FP saves: 18) |
@@ -1701,6 +1702,19 @@ this library at `076f3f98` (the milestone-13 split):
   <https://kim-em.github.io/lean-verified-asm/> from `main`, once Pages is enabled.
 
 ## Notes for consumers
+
+- **AArch64 GOT relocation kinds (milestone 16, step 16.3).** Breaking, with no compatibility
+  path (nothing has shipped): `AArch64Asm.Decode.normalise` takes the GOT slots too,
+  `normalise L G pc i` (was `normalise L pc i`); for an instruction with no GOT operand `G` is
+  unused. `VerifiedAsm.Encode.Fragment.resolve L` now refuses a fragment with a GOT fixup
+  (`ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`: `RelocInfo.viaGot`), pointing to
+  `Fragment.resolveWith (withGot L G)`, and `Fixup.value L` such a fixup, pointing to
+  `Fixup.valueWith (withGot L G)`; on others they are unchanged
+  (`Fragment.resolve_eq_resolveWith` and `Fixup.value_eq_valueWith`, now under the hypothesis
+  that there is no GOT kind). A GOT slot missing from `G` is "no GOT slot for l". `Fragment.check`, and so
+  `resolve`, `resolveWith` and `relocs`, refuse a nonzero addend on a kind with
+  `RelocInfo.addendZero` (the two GOT kinds). New `RelocInfo` fields `viaGot` and
+  `addendZero` default to `false`. x86-64 is unchanged (its own fragments).
 
 - **Quoted names in x86-64 instructions (issue #56, item 4).** Instructions may refer to names
   that need quotes (`"$1"(%rip)`, `$"$1"`, `call "a b"@PLT`, `je "9"`): `x86_64.printInstr`

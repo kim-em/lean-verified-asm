@@ -84,16 +84,60 @@ x nm "$tmp/cases.o" > "$tmp/syms.txt"
 x readelf -rW "$tmp/cases.o" > "$tmp/relocs.txt"
 "$exe" compare "$mode" "$seed" "$tmp" || fail=1
 
-# Our relocation fields against GNU ld's: the instances with external fixups, and the far
-# samples (their symbols at the ends of the fields' reach: link-args.txt), linked.
+# Our relocation fields against GNU ld's: the instances with external fixups, the far samples
+# (their symbols at the ends of the fields' reach: link-args.txt), and the far GOT samples (in
+# sections at the ends of ADR_GOT_PAGE's reach from .got, link-extra.txt), linked; the GOT
+# kinds against the .got slots ld fills.
 if ! as --fatal-warnings "$tmp/link.s" -o "$tmp/link.o" 2> "$tmp/link.err" ||
    ! xargs ld -e l_start -o "$tmp/link.elf" "$tmp/link.o" < "$tmp/link-args.txt" 2>> "$tmp/link.err"; then
   echo "FAIL: as or ld fails on the instances with external fixups:"; head -20 "$tmp/link.err"; fail=1
 else
   x objcopy -O binary --only-section=.text "$tmp/link.elf" "$tmp/link.bin"
+  x objcopy -O binary --only-section=.got "$tmp/link.elf" "$tmp/link-got.bin"
+  for sec in $(cat "$tmp/link-extra.txt"); do
+    x objcopy -O binary --only-section="$sec" "$tmp/link.elf" "$tmp/link$sec.bin"
+  done
   x nm "$tmp/link.elf" > "$tmp/link-syms.txt"
+  x readelf -SW "$tmp/link.elf" > "$tmp/link-sections.txt"
+  # Every symbol is defined in this static link, so ld fills the GOT statically (no dynamic
+  # relocation, which a shared library's symbol would need, and no GOT relaxation).
+  x readelf -rW "$tmp/link.elf" > "$tmp/link-relocs.txt"
+  if grep -q R_AARCH64 "$tmp/link-relocs.txt"; then
+    echo "FAIL: the linked object has dynamic relocations:"; head -5 "$tmp/link-relocs.txt"; fail=1
+  fi
   "$exe" link "$mode" "$seed" "$tmp" || fail=1
 fi
+
+# A GOT reference with an addend, in GNU's own syntax (`:got:ext+8`; Kraken cannot print it,
+# and the checker refuses the AST forms): as accepts it and writes the +8 in both
+# relocations, and ld drops it, linking each to ext's own slot (the same words as without
+# the addend, and no slot holding ext+8): why `:got:` and `:got_lo12:` take no addend.
+ga="$tmp/got-addend"
+printf '%s\n' '	.text' '	.globl	l_start' '	.p2align 12' 'l_start:' \
+  '	adrp	x0, :got:ext+8' '	ldr	x0, [x0, :got_lo12:ext+8]' \
+  '	adrp	x0, :got:ext' '	ldr	x0, [x0, :got_lo12:ext]' \
+  '	.data' '	.globl	ext' '	.p2align 3' 'ext:' '	.quad	1, 2, 3' > "$ga.s"
+f0=$fail
+if ! as --fatal-warnings "$ga.s" -o "$ga.o" 2> "$ga.err" || ! ld -e l_start -o "$ga.elf" "$ga.o" 2>> "$ga.err"; then
+  echo "FAIL: as or ld rejects GNU's GOT addend syntax:"; head -5 "$ga.err"; fail=1
+else
+  x readelf -rW "$ga.o" > "$ga-relocs.txt"
+  for r in ADR_GOT_PAGE LD64_GOT_LO12_NC; do
+    grep -qE "R_AARCH64_$r +0+ ext \+ 8\$" "$ga-relocs.txt" ||
+      { echo "FAIL: as writes no R_AARCH64_$r against ext + 8:"; cat "$ga-relocs.txt"; fail=1; }
+  done
+  x objcopy -O binary --only-section=.text "$ga.elf" "$ga-text.bin"
+  x objcopy -O binary --only-section=.got "$ga.elf" "$ga-got.bin"
+  read -r w0 w1 w2 w3 _ <<< "$(od -An -tx4 -v -N 16 "$ga-text.bin" | tr -s ' \n' ' ')"
+  { [ -n "${w3:-}" ] && [ "$w0 $w1" = "$w2 $w3" ]; } ||
+    { echo "FAIL: ld links :got:ext+8 to other words ($w0 $w1) than :got:ext (${w2:-} ${w3:-})"; fail=1; }
+  e=$(nm "$ga.elf" | awk '$3 == "ext" { print $1 }')
+  e8=$(printf '%016x' $((0x$e + 8)))
+  slots=$(od -An -tx8 -v "$ga-got.bin" | tr -s ' \n' ' ')
+  case " $slots " in *" $e "*) ;; *) echo "FAIL: no .got slot holds ext ($e): $slots"; fail=1 ;; esac
+  case " $slots " in *" $e8 "*) echo "FAIL: a .got slot holds ext+8 ($e8): ld kept the addend"; fail=1 ;; esac
+fi
+[ $fail -eq $f0 ] && echo "a64-encoding-oracle: as writes :got:ext+8 and :got_lo12:ext+8 with addend 8, and ld drops it (ext's own slot)"
 
 # The text path: objdump of as's object and of our words (`.inst`, with `.reloc`).
 if ! as --fatal-warnings "$tmp/ours.s" -o "$tmp/ours.o" 2> "$tmp/ours.err"; then
