@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ProgramTests A64ProgramTests ToyArch toy-elf A64EncodeTests A64DecodeTests \
   LinkTests ChainTests JumpTests JsonTests ElfTests ElfOut ElfOutChecked CallTests \
   BuiltinTests BlockTests HardeningTests BlockInvariantsTests PeepholeTests InlineAsmTests \
-  data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen \
+  DataOracleCore data-oracle link-oracle calls-harness frames-gen pic-harness builtins-gen blocks-gen \
   jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle a64-encoding-oracle \
   inline-asm-gen inline-asm-kraken-diff att-roundtrip \
   CommentProbe comment-probe a64-printed A64LayoutTests a64-layout
@@ -43,7 +43,7 @@ lake exe audit A64DecodeTests
 lake exe audit A64LayoutTests A64Layout
 lake exe audit LinkSample LinkTests ChainTests LinkOracle
 lake exe audit PicHarness
-lake exe audit DataOracle
+lake exe audit DataOracleCore DataOracle
 lake exe audit EncodingOracle
 lake exe audit A64EncodingOracle
 lake exe audit CallsHarness

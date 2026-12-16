@@ -139,6 +139,11 @@ name = "toy-elf"
 root = "ToyElf"
 srcDir = "tests"
 
+# The data oracle's architecture-independent core (tests/DataOracleCore.lean).
+[[lean_lib]]
+name = "DataOracleCore"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "data-oracle"
 root = "DataOracle"
