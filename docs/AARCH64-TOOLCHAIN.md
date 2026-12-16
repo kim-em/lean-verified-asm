@@ -36,7 +36,7 @@ x86-64 with the cross tools. To make that work, a step and the scripts it runs f
     `$LXA_X86_BIN` there: on the runner, links to Ubuntu's `binutils-x86-64-linux-gnu`; in the
     local gate, the pinned binutils 2.46.
 
-## The steps (milestones 13 and 15)
+## The steps (milestones 13, 15 and 16)
 
 | Step | Script | What it checks |
 |---|---|---|
@@ -50,6 +50,7 @@ x86-64 with the cross tools. To make that work, a step and the scripts it runs f
 | `AArch64: data oracle` | `tests/aarch64/data-oracle.sh quick` | The AArch64 data layer against `as`, `readelf` and `objdump` (milestone 16, step 16.8b; `docs/ASM-aarch64.md`, "Testing on AArch64"): programs the checker accepts under each code model, their sections, contents, symbols, `$x`/`$d` mapping runs, relocations and notes against the layout model, and the checker's refusals. It assembles but links and runs nothing, so `LXA_EXEC` is unused. The nightly run runs it in large mode, with Ubuntu's `binutils-aarch64-linux-gnu` on the x86-64 runner. Further binutils directories given in `LXA_A64_EXTRA_BIN` are run too |
 | `AArch64: CLI output assembles` | `tests/aarch64/cli.sh` | The CLI (`--target=aarch64`, step 15.8) writes the source of every successful AArch64 case of `tests/json/cases.json` and of every fixture of `tests/json/aarch64/cases.json` that `check` accepts; `as --fatal-warnings` assembles each to an AArch64 object (also with `LXA_A64_EXTRA_AS`), with the expected relocation types where the case gives them, and `valid/hello.json` links with `gcc -no-pie` and `-pie` and runs, printing `hello` |
 | `AArch64: end to end` | `tests/aarch64/e2e.sh` | The programs of `tests/aarch64/e2e/` (step 15.9: a framed function with a loop, a `bl` to C and a global counter; logical immediates, bitfields, `csel`/`csinc`, `madd`/`smulh`/`udiv`, `clz`/`rev`; branches relaxed across 40 KiB and 1.1 MiB), written by the CLI non-PIC and with `--pie`, assemble with `as --fatal-warnings` (also with `LXA_A64_EXTRA_AS`) to objects with exactly the expected relocation types, link with the C driver `e2e.c` (`gcc -fno-PIE -no-pie` and `-fPIE -pie`, to an EXEC and a DYN executable) and run, every result equal to C's; the printed source has exactly the far branches relaxed |
+| `AArch64: link oracle` | `tests/aarch64/link-oracle.sh` | The code-model samples of `tests/A64LinkSample.lean` (step 16.9) linked with `gcc -no-pie`, `-pie -Wl,-z,text` and `-shared -Wl,-z,text` (with a PIE harness that interposes) and run under `${LXA_EXEC:-}`, every access equal to C's; no `TEXTREL`, `GNU_STACK` `RW` and `.note.GNU-stack` on every output; the negatives refused by `ld`; the `ld` facts of step 16.0; the copy-relocation and canonical-PLT samples and cases; veneers to a section 512 MiB away; the edges of the `adrp` and `PREL32` ranges, linked with `ld`. With `LXA_A64_EXTRA_BIN`, rerun with each directory first on PATH and given to `gcc -B`. The nightly run also runs it with Ubuntu's AArch64 cross toolchain and QEMU on the x86-64 runner |
 
 The arm job's other steps either don't depend on the machine (build, unit tests, audits,
 headers, layering, the toy ELF writer) or only install tools.

@@ -430,3 +430,11 @@ jobs:
         # with `as --fatal-warnings`, links with e2e.c (-no-pie and -pie) and runs, checking
         # every result against C's, the relaxed branches and the relocation types.
         run: tests/aarch64/e2e.sh
+
+      - name: "AArch64: link oracle"
+        # The code-model samples (tests/A64LinkSample.lean, step 16.9) linked -no-pie, -pie and
+        # -shared (with a PIE harness that interposes) and run, every access equal to C's; no
+        # TEXTREL, GNU_STACK RW and .note.GNU-stack everywhere; the negatives refused by ld; the
+        # ld facts of step 16.0; the copy-relocation and canonical-PLT samples and cases; the
+        # veneers; and the edges of the adrp and PREL32 ranges.
+        run: tests/aarch64/link-oracle.sh
