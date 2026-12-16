@@ -485,6 +485,11 @@ def ESec.emit (e : ESec) (code : Bool) (bs : Array EByte) : ESec :=
 inductive RelTarget where
   | sym (name : String)
   | loc (sec : String) (off : Int)
+  /-- A local label of a mergeable section, at `off`, with a nonzero addend kept apart (as
+  `tests/elf/compare.py` does): the label selects the entry the linker may move or merge apart
+  from its neighbours, and the addend is from it. With a zero addend the entry is the one at
+  `off` either way, and it is `loc sec off` (`as` refers to it by the section symbol). -/
+  | merge (sec : String) (off : Int)
   deriving DecidableEq, Repr, Inhabited
 
 structure ERel where
@@ -722,15 +727,17 @@ the mapping symbols `marks` (offset and kind; `OracleArch.mappingKind`), in a se
 `size` bytes, executable or not: the kind of the mapping symbol at the greatest offset at or
 before the byte, or before the first one data in a non-executable section and unmapped in an
 executable one. An offset holding mapping symbols of both kinds is ambiguous (`.error` with
-the offset). -/
+the least such offset), wherever it is: at the section's end too, where a single mark is
+harmless. -/
 def mappedKinds (exec : Bool) (size : Nat) (marks : List (Nat × Bool)) :
     Except Nat (Array (Option Bool)) := do
+  let offs := marks.map (·.1)
+  if let some i := (offs.filter fun i => marks.contains (i, true) && marks.contains (i, false)).min? then
+    throw i
   let mut out := #[]
   let mut cur : Option Bool := if exec then none else some false
   for i in [0:size] do
-    let here := marks.filter (·.1 == i)
-    if here.any (·.2) && here.any (!·.2) then throw i
-    if let some (_, k) := here.head? then cur := some k
+    if let some (_, k) := marks.find? (·.1 == i) then cur := some k
     out := out.push cur
   return out
 
@@ -881,17 +888,19 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
   let symInfo (n : String) := f.prog.symbols.find? (·.name == n)
   -- A target normalised as `readelf` shows it after `as`'s folding, with the labels' places.
   let normWith (labels : Std.HashMap String (String × Nat)) (t : String) (a : Int) : RelTarget × Int :=
+    -- A local label: its section and offset with the addend, but in a mergeable section the
+    -- entry at the label and a nonzero addend apart (`RelTarget.merge`).
+    let atLoc (t : String) (a : Int) : RelTarget × Int :=
+      let (sec, off) := labels.getD t ("?", 0)
+      if a != 0 && (m.secs.find? (·.name == sec)).any (·.sec.flags.merge) then (.merge sec off, a)
+      else (.loc sec (off + a), 0)
     match symInfo t with
     | some s =>
       match s.definition, s.binding with
       | some (.common ..), .«local» => (.loc ".bss" ((lcomm.getD t 0 : Nat) + a), 0)
-      | some (.atLabel ..), .«local» =>
-        let (sec, off) := labels.getD t ("?", 0)
-        (.loc sec (off + a), 0)
+      | some (.atLabel ..), .«local» => atLoc t a
       | _, _ => (.sym (displayName t), a)
-    | none =>
-      let (sec, off) := labels.getD t ("?", 0)
-      (.loc sec (off + a), 0)
+    | none => atLoc t a
   let normExpected := normWith m.labels
   let mut expRels : Array (String × Nat × String × RelTarget × Int) := #[]
   let mut secOffs : Std.HashMap String Nat := {}
@@ -936,8 +945,11 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
   let normActual (r : ARel) : RelTarget × Int :=
     if o.secs.any (·.name == r.sym) && !(named.any (·.name == r.sym)) then (.loc r.sym r.addend, 0)
     else match named.find? (·.name == r.sym) with
-      | some a => if a.bind == "LOCAL" then (.loc (secName a.ndx) (a.value + r.addend), 0)
-        else (.sym r.sym, r.addend)
+      | some a =>
+        if a.bind != "LOCAL" then (.sym r.sym, r.addend)
+        else if r.addend != 0 && (o.secs.find? (·.name == secName a.ndx)).any (·.flags.contains 'M') then
+          (.merge (secName a.ndx) a.value, r.addend)
+        else (.loc (secName a.ndx) (a.value + r.addend), 0)
       | none => (.sym r.sym, r.addend)
   let actRels := (o.rels.filter (progSecs.contains ·.sec)).map fun r =>
     let (t, a) := normActual r

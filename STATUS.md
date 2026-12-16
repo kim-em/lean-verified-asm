@@ -530,7 +530,10 @@
   replaced by constants of the same width first (counted). It compares sections (alignment,
   contents: the encoder's bytes with relocated fields zero, padding as zeros then `nop`s),
   symbols, the `$x`/`$d` mapping runs, `R_AARCH64_*` relocations (GOT ones against the symbol;
-  both the draft's expectations and the checked program's `itemFixups`) and the notes (`.note.GNU-stack`, no property note); fixtures cover every in-scope relocation
+  both the draft's expectations and the checked program's `itemFixups`; a mergeable section's
+  label with a nonzero addend kept as the entry and the addend), the bytes `as` resolves (each
+  instruction with only such fixups, its symbolic fragment resolved at `Layout.finalLayout`)
+  and the notes (`.note.GNU-stack`, no property note); fixtures cover every in-scope relocation
   kind with symbols and addends under each code model and with the opt-ins, and 13 refusal
   fixtures check the checker's reasons and what `as` does with the unchecked program.
   `OracleArch` gained the five hooks Codex found on 16.8a, each tested by the oracle
@@ -538,7 +541,9 @@
   `absWordWidths` (4 and 8 on AArch64), `instrLog2Align` now also raising the alignment of a
   section with an instruction, `mappingKind` (mapping symbols compared as the runs they mark,
   replacing `mappingSymbols`), `ignoredSymbol` by section, and `mappingType` (`TLS` in
-  thread-local sections). The model types an undefined function `FUNC` under `PrintOptions.typedImports`. `readObj`/`compareObj` split out of `checkObj`. x86-64 is unchanged:
+  thread-local sections). The model types an undefined function `FUNC` under `PrintOptions.typedImports`, which the
+  AArch64 driver sets on its own (non-PIC with `--assume-canonical-plt`), printing with the
+  draft's options. Marks of both kinds at one offset fail, the section's end included. `readObj`/`compareObj` split out of `checkObj`. x86-64 is unchanged:
   for seed 20261212 (quick) the kept programs and objects are byte-identical.
 
 - **The float library's rename** (issue #28, branch `kraken-pin-44`; `docs/KRAKEN.md`): Kraken
