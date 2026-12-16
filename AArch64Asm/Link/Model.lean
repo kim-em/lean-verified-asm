@@ -29,7 +29,7 @@ thread-local data and the `gottprel` and `tlsdesc` slots). What is AArch64's:
   definition, `l`'s PLT entry (`LinkCore.plt`), or a veneer `ld` inserts near the call when
   neither is within ±128 MiB. Which one, and that it is in reach, is an assumption of the range
   theorem (`AArch64Asm.Link.Range`); that the veneer and the PLT entry reach `bind l` is the
-  lowering theorems' (milestone 16, step 16.7).
+  lowering theorems' assumption (`AArch64Asm.Link.Lowering`, `Veneer`).
 
 `LinkModel.resolver` gives Kraken's AArch64 `SymbolResolver` (the `:got:` modifier from `got`;
 the TLS modifiers resolve nothing until milestone 20), so linked code is run with

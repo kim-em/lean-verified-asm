@@ -516,6 +516,26 @@
       and those `as` resolves), the model's (`A64LinkTests.wordFixupFailures`, `lake test`)
       against GNU `as`'s (`cli.sh`, type, place, symbol and addend).
   - x86-64 is unchanged.
+- **The AArch64 lowering theorems** (milestone 16, step 16.7; branch `m16-a64-lowering`;
+  `docs/ASM-aarch64.md`, "The lowering theorems").
+  - New `AArch64Asm.Link.Lowering`: `Runs` (code at the start of a link unit, run under a
+    resolver), the sequences written out (`Seq.*`, each equal to its emitter by `rfl`), the
+    sequence lemmas (`pageAddr_runs`, `gotAddr_runs`, `pageLoad_runs`, `pageAddrLoad_runs`,
+    `gotLoad_runs`, `bl_runs`, `gotCall_runs`), `Keeps`, the call-resolution assumption
+    `Veneer` (with `Veneer.refl`), `Called`, `LinkModel.GotReady`, `CallReady`, `boundAddr`, and
+    the theorems `dataAddr_correct`, `funcAddr_correct`, `dataLoad_correct`, `call_correct`,
+    `call_direct_correct`, `dataAddr_copy_correct`, `dataLoad_copy_correct` and
+    `funcAddr_plt_correct`, for every code model and destination register. The address and load
+    theorems give the final state exactly (only the destination register changes).
+  - Not covered: a `bl` to a preemptible name the unit defines that binds elsewhere (Kraken's
+    `bl` reaches the program's label; `ld` goes through the PLT entry).
+  - New `AArch64Asm.StepLemmas`: `page_add_lo12` (moved from `Feasibility/ConstPool.lean`, with
+    the register lemmas `getXReg_setXReg_self`, `getXReg_setXReg_ne`, `SP_setXReg`), its GOT form
+    `page_add_lo12'`, and the load lemmas.
+  - Kraken gap L2 (`docs/KRAKEN.md`): `kstep` cannot branch to a label whose name is a variable
+    (the kernel rejects its proof of the label's index); `gotCall_runs` steps the `cbz` by hand.
+    No theorem needs a raised `maxHeartbeats`; the file builds in about 15 s.
+  - x86-64 is unchanged.
 - **The AArch64 link model and the range theorem** (milestone 16, step 16.6; branch
   `m16-linkmodel`; `docs/ASM-aarch64.md`, "The link model and the range theorem").
   - New `AArch64Asm.Link.Model`: `Link.LinkModel` (the core's `LinkCore` over `Link.Def`),
@@ -594,8 +614,9 @@
     `CheckedProgram.relocs_ok` to the checked program's scaled load of `buf`, from `check`'s
     success and two guard-evaluated facts about its result.
   - The range theorem is **arithmetic relative to the model**: the caller supplies the place and
-    the branch targets. **Follow-up (16.7/16.9)**: test the image assumption against linked
-    images (the AArch64 link oracle) and state the lowering theorems against the same model.
+    the branch targets. **Follow-up (16.9)**: test the image assumption against linked
+    images (the AArch64 link oracle). The lowering theorems are stated against the same model
+    (16.7).
   - The checker refuses an `ABS64` word the loader may relocate at a place that is not 8-aligned
     (`Interface.dynWord`, #102), by the criterion of `Fixup.mayRelocate`; the range theorem still
     takes the alignment as a premise (`Fixup.Loaded`).
@@ -1933,7 +1954,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE); the per-feature harnesses come with milestones 16–22 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
-| The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (TLS: 20) |
+| The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`; TLS: 20) |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | 16, 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 17 |
 | Frames: `FrameConfig` (a `FrameConfig (Saved : Type)` once the AArch64 frame record and `d8`–`d15` saves are known), the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | 17 (FP saves: 18) |
