@@ -66,12 +66,14 @@ direct reference may rely on `ld` copying an extern data object into the executa
 canonical PLT entry (`Symbol.canonicalPlt`), when the program forces it. AArch64's forcing rules
 differ from x86-64's: a PC-relative reference alone forces either.
 
-* `Check.forcesCopy`: every reference from an allocated, non-TLS section other than a GOT form
-  and an `ABS64` word in a writable section (`Check.copyExempt`, which `ld` leaves as a dynamic
-  relocation): `adrp`, any `:lo12:`, `ABS64` in a read-only section, and `PREL32`/`PREL64`
-  anywhere. (`ABS32` does not link.)
-* `Check.forcesCanonicalPlt`: every reference from an allocated, non-TLS section other than a GOT
-  form, a branch and `ABS32`; an `ABS64` word in a writable section included.
+* `Check.forcesCopy`: from an allocated section (`.tdata` included), `adrp` and
+  `PREL32`/`PREL64`, and `:lo12:` and `ABS64` in a read-only section; not a GOT form, nor
+  `:lo12:` or `ABS64` in a writable section (`Check.copyExempt`: `ld` refuses the first alone
+  and leaves the second a dynamic relocation). (`ABS32` forces nothing.)
+* `Check.forcesCanonicalPlt`: from an allocated section (`.tdata` included), every reference
+  other than a GOT form, a branch and `ABS32`, in a writable section or a read-only one.
+* A reference from any section, `.tdata` and a non-allocated one included, may rely on what
+  another reference forces.
 -/
 
 @[expose] public section
@@ -240,19 +242,21 @@ def dynRelocOk (sec : SectionName) : Bool :=
   sec.flags.alloc && sec.flags.write
 
 /-- The references that do not make `ld` copy an extern data object into a non-PIC executable:
-the GOT forms, and an `ABS64` word in a writable section, which stays a dynamic `ABS64`
-relocation (black box, 2.42, 2.45.1, 2.46). -/
+the GOT forms; an `ABS64` word in a writable section, which stays a dynamic `ABS64`
+relocation; and a `:lo12:` operand in a writable section, which `ld` refuses alone (black box,
+2.42, 2.45.1, 2.46; `.tdata` and a writable code section alike). -/
 def copyExempt (sec : SectionName) (r : Ref) : Bool :=
-  r.got || (r.field == .data false 8 && sec.flags.write)
+  r.got || ((r.field == .data false 8 || r.field matches .lo12 _) && sec.flags.write)
 
 /-- Whether a reference in section `sec` makes `ld` resolve a copyable name into a non-PIC
 executable (`Symbol.copyable`; for a shared library's object, with an `R_AARCH64_COPY`
-relocation): from an allocated, non-TLS section, every reference that is not `copyExempt`:
-`adrp`, any `:lo12:`, an `ABS64` word in a read-only section, and `PREL32`/`PREL64` anywhere
-(black box; on x86-64 only references from read-only sections do). `ABS32` does not link, and a
-branch to a data object is refused. -/
+relocation): from an allocated section (`.tdata` included), every reference that is not
+`copyExempt`: `adrp` and `PREL32`/`PREL64` anywhere, and `:lo12:` and `ABS64` in a read-only
+section (black box, 2.42, 2.45.1, 2.46, over every section kind; on x86-64 only references from
+read-only sections do). `ABS32` forces nothing (`ld` refuses it alone), and a branch to a data
+object is refused. -/
 def forcesCopy (sec : SectionName) (r : Ref) : Bool :=
-  sec.flags.alloc && !sec.isTls && !copyExempt sec r &&
+  sec.flags.alloc && !copyExempt sec r &&
     match r.field with
     | .page | .lo12 _ | .data true _ | .data false 8 => true
     | _ => false
@@ -260,16 +264,14 @@ def forcesCopy (sec : SectionName) (r : Ref) : Bool :=
 /-- Whether a reference in section `sec` makes `ld` give a function of a shared library a
 canonical PLT entry in a non-PIC executable (`Symbol.canonicalPlt`: the executable's dynamic
 symbol records the entry's address, `st_value` nonzero and `SHN_UNDEF`, which every module's
-lookup then reaches): from an allocated, non-TLS section, every reference other than a GOT form,
-a branch and `ABS32` (which does not link): `adrp`, any `:lo12:`, `ABS64` in any section (a
-writable one included) and `PREL32`/`PREL64`; and an `ABS64` word stored in a TLS section
-(`.tdata`), as in any writable one (black box, 2.42, 2.45.1, 2.46). Unlike on x86-64, a
-PC-relative reference alone forces the entry. -/
+lookup then reaches): from an allocated section (`.tdata` included), every reference other than
+a GOT form, a branch and `ABS32` (which forces nothing): `adrp`, any `:lo12:`, `ABS64` and
+`PREL32`/`PREL64`, in a writable section or a read-only one (black box, 2.42, 2.45.1, 2.46, over
+every section kind). Unlike on x86-64, a PC-relative reference alone forces the entry. -/
 def forcesCanonicalPlt (sec : SectionName) (r : Ref) : Bool :=
   sec.flags.alloc && !r.got &&
     match r.field with
-    | .data false 8 => true
-    | .page | .lo12 _ | .data true _ => !sec.isTls
+    | .page | .lo12 _ | .data _ 8 | .data true _ => true
     | _ => false
 
 /-- The addend bound of a relocated reference to a name not defined in this program (an
@@ -294,9 +296,10 @@ def refError? (cm : CodeModel) (assumePlt : Bool) (sec : SectionName) (si : SymI
   | .condbr19 | .tstbr14 | .adr => none
   | f =>
     let abs32 := f == .data false 4
-    -- Opted in, and forced by the program (`nonPic` only).
-    let relies := si.pre && (si.copyForced || si.cpltForced) && !sec.isTls
-    -- An 8-byte absolute word in allocated, writable, non-TLS data: a dynamic relocation, but
+    -- Opted in, and forced by the program (`nonPic` only); from any section, `.tdata` and a
+    -- non-allocated one included (black box: every form links to the copy or the entry).
+    let relies := si.pre && (si.copyForced || si.cpltForced)
+    -- An 8-byte absolute word in allocated, writable data (`.tdata` included): a dynamic relocation, but
     -- for a non-PIC executable's word to a shared library's function, which `ld` resolves to a
     -- PLT entry: canonical (under the contract) for a name that is not weak, not canonical for
     -- an undefined weak one (black box, 2.42, 2.45.1, 2.46).

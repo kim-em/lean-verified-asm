@@ -381,14 +381,18 @@
       "not yet supported").
   - The rules follow the 16.0 black-box probes of GNU `ld` 2.42, 2.45.1 and 2.46
     (`lxa-scratch/m16-probe/v3/REPORT.md`, and for the review of #97
-    `lxa-scratch/m164-probe/p10.sh`):
+    `lxa-scratch/m164-probe/p10.sh` to `p13.sh` and `py/p12.py`):
     - GOT forms reach any global or weak symbol, but no name of local binding;
     - no `b`/`bl`, and no direct reference other than a writable `ABS64` word, to an undefined
       weak symbol, hidden ones included;
     - no direct reference to a preemptible name other than a writable `ABS64` word, except under
-      `nonPic` with an opt-in, relying on a copy or canonical PLT entry the program forces. A
-      PC-relative or `:lo12:` reference forces either, as does `PREL` anywhere and `ABS64` in a
-      read-only section. A writable `ABS64` forces a canonical PLT entry but not a copy;
+      `nonPic` with an opt-in, relying on a copy or canonical PLT entry the program forces
+      (from any section, `.tdata` and non-allocated ones included). From any allocated section,
+      `.tdata` included, `adrp` and `PREL` force either; `:lo12:` and `ABS64` force a copy only
+      from a read-only section and a canonical PLT entry from any (a black-box probe of section
+      kind × form × target);
+    - a scaled `:lo12:` access to a function relying on a canonical PLT entry has an addend
+      that is a multiple of its size (the entry is 16-aligned);
     - `ABS32` only under `nonPic`, and to a shared library's name only by relying on a copy or
       canonical PLT entry another reference forces;
     - under `nonPic`, a writable `ABS64` word to an extern name not declared an object needs
@@ -397,8 +401,9 @@
       canonical);
     - an `ABS64` word in `.tdata` is a dynamic word like one in `.data`, and to an undefined
       weak symbol a dynamic word has no addend (`ld` resolves it to `S + A`);
-    - the standalone link check reports a data word naming a symbol outside the modelled
-      shapes (`.2byte g`) as `unencoded`;
+    - the standalone link check reports every instruction the encoder does not encode and every
+      data word outside the modelled shapes (`.2byte g`, `.4byte .`) as `unencoded`, so its
+      guarantee needs no structural premise;
     - GOT forms and scaled `:lo12:` accesses obey the layout rules too: no GOT form to a symbol
       of a non-allocated section, and a common symbol's alignment and extent bound the
       accesses to it;

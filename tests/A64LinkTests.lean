@@ -296,9 +296,6 @@ def nlSec : AArch64Asm.Section :=
 #guard ["ef", "en"].all fun s =>
   verdicts (prog [] [word .tdata 8 false s]) == [false, true, true] &&
   verdicts (prog [] [word .tdata 8 false s]) (plt := true) == [true, true, true]
-#guard Check.forcesCanonicalPlt .tdata { sym := "s", field := .data false 8 } &&
-  !Check.forcesCanonicalPlt .tdata { sym := "s", field := .data true 8 } &&
-  !Check.forcesCopy .tdata { sym := "s", field := .data false 8 }
 #guard verdicts (prog [] [word .tdata 8 false "ef", word nl 8 false "ef"]) (plt := true) ==
   [true, false, false]
 
@@ -321,23 +318,48 @@ def nlSec : AArch64Asm.Section :=
 open Check in
 section
 def r (f : RefField) (got : Bool := false) : Ref := { sym := "s", got, field := f }
--- A copy: every reference from an allocated, non-TLS section but a GOT form and `ABS64` in a
--- writable section; `PREL` anywhere.
-#guard [RefField.page, .lo12 none, .lo12 (some 3), .data true 4, .data true 8].all fun f =>
-  [SectionName.text, .rodata, .data].all fun sec => forcesCopy sec (r f)
-#guard forcesCopy .rodata (r (.data false 8)) && !forcesCopy .data (r (.data false 8))
-#guard !forcesCopy .text (r .page true) && !forcesCopy .text (r (.lo12 (some 3)) true)
-#guard !forcesCopy .rodata (r (.data false 4)) && !forcesCopy .text (r (.branch26 true))
-#guard !forcesCopy nl (r .page) && !forcesCopy .tdata (r (.data true 8))
+-- The matrix of section kind x form, from the black-box probe (`ld` 2.42, 2.45.1, 2.46: each
+-- reference alone, non-PIE, to a shared library's object and function). The section kinds:
+-- read-only code, writable code, read-only data, writable data, TLS data, not allocated.
+def wx : SectionName := .custom ".wx" { write := true, exec := true }
+def kinds : List SectionName := [.text, wx, .rodata, .data, .tdata, nl]
+-- A copy: `adrp` and `PREL` from every allocated section; `:lo12:` and `ABS64` only from a
+-- read-only one; never a GOT form or `ABS32`.
+#guard kinds.map (fun sec => [RefField.page, .lo12 none, .lo12 (some 3), .data false 8,
+    .data false 4, .data true 4, .data true 8].map fun f => forcesCopy sec (r f)) ==
+  [[true, true, true, true, false, true, true], [true, false, false, false, false, true, true],
+   [true, true, true, true, false, true, true], [true, false, false, false, false, true, true],
+   [true, false, false, false, false, true, true], [false, false, false, false, false, false, false]]
+#guard kinds.all fun sec => !forcesCopy sec (r .page true) && !forcesCopy sec (r (.lo12 (some 3)) true)
+-- A canonical PLT entry: every form but `ABS32` from every allocated section; never a GOT form
+-- or a branch.
+#guard kinds.map (fun sec => [RefField.page, .lo12 none, .lo12 (some 3), .data false 8,
+    .data false 4, .data true 4, .data true 8].map fun f => forcesCanonicalPlt sec (r f)) ==
+  [[true, true, true, true, false, true, true], [true, true, true, true, false, true, true],
+   [true, true, true, true, false, true, true], [true, true, true, true, false, true, true],
+   [true, true, true, true, false, true, true], [false, false, false, false, false, false, false]]
+#guard kinds.all fun sec => !forcesCanonicalPlt sec (r (.branch26 true)) &&
+  !forcesCanonicalPlt sec (r (.branch26 false)) && !forcesCanonicalPlt sec (r .page true)
 #guard copyExempt .data (r (.data false 8)) && !copyExempt .rodata (r (.data false 8)) &&
-  copyExempt .text (r .page true)
--- A canonical PLT entry: every reference but a GOT form, a branch and `ABS32`; writable `ABS64`
--- included.
-#guard [RefField.page, .lo12 none, .data true 4, .data true 8, .data false 8].all fun f =>
-  [SectionName.text, .rodata, .data].all fun sec => forcesCanonicalPlt sec (r f)
-#guard !forcesCanonicalPlt .text (r (.branch26 true)) && !forcesCanonicalPlt .text (r (.branch26 false)) &&
-  !forcesCanonicalPlt .text (r .page true) && !forcesCanonicalPlt .data (r (.data false 4))
+  copyExempt .text (r .page true) && copyExempt wx (r (.lo12 none)) && !copyExempt .text (r (.lo12 none))
 end
+
+-- At the program level: `:lo12:` alone in a writable code section does not force the copy (`ld`
+-- refuses it), but relies on an `adrp` that does; it does force a canonical PLT entry.
+def wxSec (items : List AArch64Asm.Item) : AArch64Asm.Section := { name := wx, items }
+#guard verdicts (prog [] [wxSec (lo12Only "eo")]) (copy := true) == [false, false, false]
+#guard verdicts (prog (adrpAdd "eo") [wxSec (lo12Only "eo")]) (copy := true) == [true, false, false]
+#guard verdicts (prog [] [wxSec (lo12Only "ef")]) (plt := true) == [true, false, false]
+-- A reference from any section relies on what another forces, `.tdata` and a non-allocated
+-- section included (black box: every form links to the copy or the entry).
+#guard ["eo", "ef"].all fun s => [4, 8].all fun n => [false, true].all fun pc =>
+  [SectionName.tdata, nl, .rodata, .data].all fun sec =>
+    verdicts (prog (adrpAdd s) [word sec n pc s]) (copy := true) (plt := true) == [true, false, false]
+-- `.tdata` words force too: `PREL32`/`PREL64` both, `ABS64` a canonical PLT entry.
+#guard ["eo", "ef"].all fun s => [4, 8].all fun n =>
+  verdicts (prog [] [word .tdata n true s]) (copy := true) (plt := true) == [true, false, false]
+#guard verdicts (prog [] [word .tdata 8 false "eo", word nl 8 false "eo"]) (copy := true) ==
+  [false, false, false]
 
 -- At the program level: a reference that does not force the copy itself (here from a
 -- non-allocated section) relies on one that does.
@@ -376,6 +398,15 @@ def ldrAt (s : String) (a : Int64) : List AArch64Asm.Item :=
 #guard (errText (prog (ldrAt "hcm" 24) (more := [hcm]))).head? ==
   some "sections[0].items[3]: adrp x0, (hcm + 24): the address \"hcm\"+24 is outside the common \
     symbol \"hcm\" (0 to 16): a reference to a common symbol stays within it"
+
+-- A function that relies on a canonical PLT entry: the entry is at a multiple of 16, so a scaled
+-- access is at a multiple of its size (black box: `ldr x0, [x0, :lo12:f+1]` and `+4` are
+-- refused, `+8` and `+16` link).
+#guard [8, 16].all fun a => verdicts (prog (ldrAt "ef" a)) (plt := true) == [true, false, false]
+#guard [1, 4].all fun a => verdicts (prog (ldrAt "ef" a)) (plt := true) == [false, false, false]
+#guard errText (prog (ldrAt "ef" 4)) (tgt .nonPic (plt := true)) ==
+  ["sections[0].items[4]: ldr x0, [x0, :lo12:(ef + 4)]: a 8-byte :lo12: access to \"ef\"+4, at \
+    offset 4 of its canonical PLT entry (aligned to 16), not a multiple of 8"]
 
 /-! ## Addends -/
 
@@ -442,6 +473,12 @@ def word2 : AArch64Asm.Program := prog [] [{ name := .data, items := [wordAt 2 (
 #guard (Interface.checkLink (tgt .pic) word2 (Interface.names word2)
   (Layout.finalLayout word2)).any (·.isUnencoded)
 #guard !(checkErrors (tgt .pic) word2).isEmpty && !(checkErrors (tgt .pic) word2).any (·.isUnencoded)
+-- So is every word outside the modelled shapes, whatever it names: `.4byte .` names no label (GNU
+-- `as` emits `R_AARCH64_ABS32` against the section symbol).
+def wordDot : AArch64Asm.Program :=
+  prog [] [{ name := .data, items := [wordAt 4 .before_current_instruction] }]
+#guard (wordDot.relocErrors .pic false false).map (·.2) == [.unencoded ""]
+#guard !(checkErrors (tgt .pic) wordDot).isEmpty
 -- A difference of labels, which `as` folds, is not.
 #guard ((prog [] [{ name := .data, items := [wordAt 2 (.sub (L "h") (L "g"))] }]).relocErrors
   .pic false false).isEmpty

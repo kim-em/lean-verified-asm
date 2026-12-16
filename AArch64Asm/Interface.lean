@@ -67,15 +67,15 @@ relaxation (`Layout.finalLayout`):
    within the label's section, to a common symbol within the symbol, to another external name
    has an addend of at most `2 ^ 22`, and an `adrp` or a 4-byte word has an addend in
    `[-2^31, 2^31)` (`addendIssue`); a scaled `:lo12:` access is at a multiple of its size, at
-   the final layout, in a section guaranteed that alignment, or within a common symbol aligned
-   to it (`lo12AlignErrors`); a difference of
+   the final layout, in a section guaranteed that alignment, or within a common symbol or a
+   canonical PLT entry aligned to it (`lo12AlignErrors`); a difference of
    labels, and a word relative to itself to a label of its own section name, which GNU `as`
    folds, name no weak or preemptible symbol and no label of a mergeable section (`foldIssue`).
    Then, at the items it does not report, every emitted relocation must be of a kind the code
    model allows for its symbol, given the same forcing evidence (`Program.relocErrors`,
-   `Program.forced`, `CodeModel.kindOk`), and every instruction that names a symbol
-   (`AArch64.instrRefs`) must encode (`Error.unencoded`, reported only when 1 and
-   2 find nothing, since they give the reason). The branch rules of 5 are part of the reference
+   `Program.forced`, `CodeModel.kindOk`), and every instruction must encode and every data word
+   have a modelled shape, so that `itemFixups` has every relocation (`Error.unencoded`, reported
+   only when 1 and 2 find nothing, since they give the reason). The branch rules of 5 are part of the reference
    rules too: a `b`/`bl` does not go to a data symbol (`object`, `tlsObject`), to a label of a
    non-executable section, or from allocated code to a label of a non-allocated one, and has no
    addend when it may go through the PLT (`bRuleErrors`);
@@ -140,10 +140,11 @@ inductive Error where
   /-- An emitted relocation of kind `kind` against `sym` that the code model does not allow
   (`Program.relocErrors`; not expected beside `checkCodeModel`). -/
   | relocKind (pos : Pos) (sym kind : String)
-  /-- An instruction naming a symbol (`sym`) that the encoder does not encode, or a data word
-  naming one outside the supported shapes (`AArch64.wordUnmodelled`), so its relocations are
+  /-- An instruction that the encoder does not encode, or a data word outside the supported
+  shapes (`AArch64.wordUnmodelled`), so its relocations are
   unknown (`Program.relocErrors`; reported only when no other check reports the program, since
-  the instruction and structural checkers give the reason). -/
+  the instruction and structural checkers give the reason); `sym` is the first name it refers
+  to (`""` if none). -/
   | unencoded (pos : Pos) (sym : String)
   /-- An executable section larger than 127 MiB. -/
   | sectionSize (name : String) (size : Nat)
@@ -186,9 +187,10 @@ def Error.rawText : Error → String
     | .reference p w => s!"{p.describe}: {w}"
     | .relocKind p l k => s!"{p.describe}: a relocation {k} against {repr l}, which the code \
         model does not allow"
-    | .unencoded p l => s!"{p.describe}: an instruction or data word referring to {repr l} whose \
-        relocations are unknown (the encoder does not encode the instruction, or the word is \
-        outside the supported shapes)"
+    | .unencoded p l =>
+      let names := if l.isEmpty then "" else s!" referring to {repr l}"
+      s!"{p.describe}: an instruction or data word{names} whose relocations are unknown (the \
+        encoder does not encode the instruction, or the word is outside the supported shapes)"
     | .sectionSize n s => s!"section {n}: {s} bytes of code, more than 127 MiB (133169152 bytes)"
     | .sectionOverflow n s => s!"section {n}: {s} bytes, more than ELF64 can represent \
         (2^64 - 1)"
@@ -661,8 +663,13 @@ of `2`, `4` or `8` bytes) to `l + a`, `l` a label of this program, at a multiple
 the section is guaranteed that alignment and `l + a` is at a multiple of it at the layout `L`
 (the linker refuses the relocation otherwise). For a common symbol `l` (which has no label;
 `as`, for a local one, and `ld` place it at a multiple of its alignment), the alignment is
-the symbol's, and `a` is a multiple of the size. -/
-def lo12AlignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (i : Instr) : List Error :=
+the symbol's, and `a` is a multiple of the size; for a function that relies on a canonical PLT
+entry (`plt`: its `SymInfo.cpltForced`), the entry is at a multiple of 16 (black box: `.plt` is
+aligned to 16 and its entries are 16 bytes), and `a` is a multiple of the size. A copied
+object's alignment is `ld`'s choice and another object's label's is that object's: those are
+the user's contract (`ld` refuses a misaligned access, it does not mislink). -/
+def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool) (pos : Pos)
+    (i : Instr) : List Error :=
   match Encode.encode i with
   | .error _ => []
   | .ok frag => frag.fixups.filterMap fun f =>
@@ -676,7 +683,11 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (i : Instr) : Li
         some (.reference pos s!"{Kraken.AArch64.Print.instr i}: a {scale}-byte :lo12: access to \
           {repr f.symbol}{AArch64.addendText f.addend}, at offset {f.addend} of the common symbol \
           {repr f.symbol} (aligned to {al}), not a multiple of {scale}")
-      | _ => none
+      | _ =>
+        if !plt f.symbol || f.addend % (scale : Int) == 0 then none else
+        some (.reference pos s!"{Kraken.AArch64.Print.instr i}: a {scale}-byte :lo12: access to \
+          {repr f.symbol}{AArch64.addendText f.addend}, at offset {f.addend} of its canonical PLT \
+          entry (aligned to 16), not a multiple of {scale}")
     | some (ls, o) =>
       let al := N.align.getD ls 1
       let off := (o : Int) + f.addend
@@ -702,7 +713,8 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
     let refs := (itemRefs it).filterMap fun r =>
       (refMessage? t N L s (info r.sym) r).map fun w => Error.reference pos s!"{txt}: {w}"
     match it with
-    | .kraken (.instr i) => if !refs.isEmpty then refs else lo12AlignErrors N L pos i
+    | .kraken (.instr i) =>
+      if !refs.isEmpty then refs else lo12AlignErrors N L (fun l => (info l).cpltForced) pos i
     | .kraken (.word n e) =>
       match AArch64.wordShape n e with
       | some (.diff a b) =>
@@ -741,16 +753,16 @@ theorem relocErrors_of_checkLink {t : Target} {p : Program} {N : Names} {L : Lay
   rw [List.filter_eq_nil_iff] at h2
   exact List.eq_nil_iff_forall_not_mem.mpr fun x hx => by simpa using h2 x hx
 
-/-- If the link checker finds nothing, every instruction of the program that names a symbol
-(`AArch64.instrRefs`) is encoded, so `itemFixups` has all its relocations. -/
+/-- If the link checker finds nothing, every instruction of the program is encoded, so
+`itemFixups` has all its relocations. -/
 theorem encode_ok_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
     (h : checkLink t p N L = []) {s : Section} (hs : s ∈ p.sections) {i : Instr}
-    (hit : Item.kraken (.instr i) ∈ s.items) (hr : AArch64.instrRefs i ≠ []) :
+    (hit : Item.kraken (.instr i) ∈ s.items) :
     ∃ frag, Encode.encode i = .ok frag :=
-  Program.encode_ok_of_relocErrors (relocErrors_of_checkLink h) hs hit hr
+  Program.encode_ok_of_relocErrors (relocErrors_of_checkLink h) hs hit
 
-/-- If the link checker finds nothing, every data word of the program that names a symbol has
-its relocation modelled (`itemFixups`) or is a difference of labels. -/
+/-- If the link checker finds nothing, every data word of the program has a modelled shape, so
+`itemFixups` has all its relocations. -/
 theorem word_modelled_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
     (h : checkLink t p N L = []) {s : Section} (hs : s ∈ p.sections) {n : Nat} {e : ConstExpr}
     (hit : Item.kraken (.word n e) ∈ s.items) : AArch64.wordUnmodelled n e = false :=

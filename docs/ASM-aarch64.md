@@ -667,7 +667,7 @@ These rules hold under every code model:
   name that is not a TLS symbol is a dynamic relocation of the TLS template, which the loader
   applies before any thread copies it (black box: `-pie -z text` and `-shared -z text` link it,
   and each thread's copy holds the address). The rules on writable words above apply to it
-  unchanged. A plain reference to a TLS symbol is refused structurally (`plainTlsReference`),
+  unchanged, and so do the forcing rules below: `.tdata` is a writable section like any other. A plain reference to a TLS symbol is refused structurally (`plainTlsReference`),
   so the TLS rules here are about where a word is stored, never about what it names.
 
 **Copy relocations** (`--assume-copy-relocs`, `Target.assumeCopyRelocs`). Under `nonPic`, a
@@ -677,12 +677,19 @@ direct reference to a copyable name may rely on `ld` resolving the name into the
   symbol, of default visibility and not weak;
 * for a shared library's object, `ld` emits `R_AARCH64_COPY`, and every module's lookup of the
   name, the libraries' GOT slots included, then reaches the executable's copy;
-* the program must force the copy (`Check.forcesCopy`). Any reference from an allocated, non-TLS
-  section forces it, except a GOT form and an `ABS64` word in a writable section
-  (`Check.copyExempt`), which `ld` leaves as a dynamic relocation. So `adrp`, any `:lo12:`, an
-  `ABS64` word in a read-only section, and `PREL32`/`PREL64` anywhere all force it. This differs
-  from x86-64, where only references from read-only sections force a copy;
-* a reference from a non-allocated section relies on a forcing reference elsewhere.
+* the program must force the copy (`Check.forcesCopy`). From any allocated section (`.tdata`
+  included), `adrp`, `PREL32` and `PREL64` force it. `:lo12:` and `ABS64` force it only from a
+  read-only section. From a writable section (`Check.copyExempt`), `ld` refuses `:lo12:` on its
+  own and leaves `ABS64` as a dynamic relocation. GOT forms and `ABS32` never force it. This
+  differs from x86-64, where only references from read-only sections force a copy;
+* a reference that does not force the copy, from any section (`.tdata` and a non-allocated
+  section included), relies on a forcing reference elsewhere; `ABS32` and a writable `:lo12:`
+  among them.
+
+The forcing rules are from a black-box probe of the whole matrix: read-only code, writable code,
+read-only data, writable data, `.tdata` and a non-allocated section, times `adrp`, `:lo12:` (`add`
+and `ldr`) and the four data words, times a shared library's object and function, each reference
+alone and beside a forcing `adrp`. Binutils 2.42, 2.45.1 and 2.46 agree on every cell.
 
 The whole-link contract is the user's, as on x86-64 (see *Copy relocations* in
 [`ASM-x86_64.md`](ASM-x86_64.md)): `ld` makes the copy, nothing in another module binds the
@@ -701,9 +708,12 @@ function a canonical PLT entry:
 * `ld` makes the executable's dynamic symbol record the entry's address (`st_value` nonzero,
   `SHN_UNDEF`), which every module's lookup then reaches;
 * the program must force the entry (`Check.forcesCanonicalPlt`). Any reference from an
-  allocated, non-TLS section forces it, except a GOT form, a branch and `ABS32`, and an `ABS64`
-  word in a writable section included. So does an `ABS64` word stored in `.tdata`. Unlike
-  x86-64, a PC-relative reference alone forces the entry.
+  allocated section (`.tdata` included), writable or read-only, forces it, except a GOT form, a
+  branch and `ABS32`. Unlike x86-64, a PC-relative reference alone forces the entry, and so does
+  a `:lo12:` operand in a writable section, which does not force a copy;
+* the entry is at a multiple of 16 (`.plt` is aligned to 16 and its entries are 16 bytes), so a
+  scaled `:lo12:` access to the function plus `a` needs `a` a multiple of the access size (black
+  box: `ld` refuses `ldr x0, [x0, :lo12:f+4]` and links `f+8`).
 
 The contract is that of *Canonical PLT entries* in [`ASM-x86_64.md`](ASM-x86_64.md). The
 fixtures `tests/json/aarch64/valid/copyreloc.json` and `canonical_plt.json` link and run each
@@ -728,7 +738,11 @@ that a call through the canonical entry reaches `puts`. Without the opt-in, or u
   relocation otherwise. For a common symbol, local or not, the symbol's alignment must be a
   multiple of the access size and so must `a`: `as` (for a local one, at the end of `.bss`) and
   `ld` place it at a multiple of its alignment. Black box: with `.local cmn` and
-  `.comm cmn, 8, 8`, `ld` refuses `ldr x1, [x1, :lo12:cmn+1]`.
+  `.comm cmn, 8, 8`, `ld` refuses `ldr x1, [x1, :lo12:cmn+1]`. For a function that relies on a
+  canonical PLT entry, `a` must be a multiple of the access size, since the entry is at a
+  multiple of 16. The alignment of a copied object, which `ld` chooses, and of another object's
+  label (an undefined hidden symbol) is not known here: a misaligned access to one is the
+  user's, and `ld` refuses it rather than mislinking.
 * **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word, branch
   or GOT form names a label of a non-allocated one, since that section is not loaded. Black box:
   `ld` fills the GOT slot of such a symbol with its offset in the section.
@@ -756,14 +770,14 @@ the encoder's fixups and the data words' (`itemFixups`), and the allowed kinds a
   the GOT kinds, `ABS64`, `CALL26` and `JUMP26`;
 * `ABS32` only under `nonPic`.
 
-Every instruction that names a symbol (`AArch64.instrRefs`, a literal load's label included)
-must also encode, and every data word that names one must have a modelled relocation or be a
-difference of labels (`AArch64.wordUnmodelled`: not `.2byte g`, for which `as` emits
-`R_AARCH64_ABS16`), so that its relocations are known (`Error.unencoded`, which `check` reports only when the structural and instruction checkers find
-nothing). `CheckedProgram.checkLink` says a checked program passes it, and
+Every instruction must also encode, and every data word must have a modelled shape
+(`AArch64.wordUnmodelled`: exactly the words the structural checker refuses, `.2byte g` and
+`.4byte .` among them), whatever they name, so that `itemFixups` has every relocation the item
+leaves (`Error.unencoded`, which `check` reports only when the structural and instruction
+checkers find nothing). The standalone link check therefore needs no structural premise. `CheckedProgram.checkLink` says a checked program passes it, and
 `Interface.encode_ok_of_checkLink`, `Interface.word_modelled_of_checkLink` and
-`Program.allowed_of_relocErrors` (through
-`relocErrors_of_checkLink`) say what that gives: every emitted relocation's kind is `kindOk`
+`Program.allowed_of_relocErrors` (through `relocErrors_of_checkLink`) say what that gives: every
+item's relocations are its `itemFixups`, and every emitted relocation's kind is `kindOk`
 for its symbol, given the forcing evidence. The rules on references as written (no `b`/`bl` to
 a nullable name, the writable words under `nonPic`, the addends, the alignments) are the
 code-model checker's alone. The range theorem that uses them is step 16.6.
