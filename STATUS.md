@@ -557,15 +557,15 @@
     `M.defAddr`, for the definition that wins the link) and `pc` are the linked image's run-time
     addresses, with static and run-time PC-relative displacements agreeing (a necessary condition
     under `pie`/`pic`: no such target `SHN_ABS` or in a non-allocated section), is a separate
-    assumption, since the image is not in Lean. It is tested empirically:
+    assumption, since the image is not in Lean; so are `pc` for a fixup in `.tdata` being the
+    mapped TLS template's address, and the binding of an untyped import under
+    `--assume-canonical-plt` (the canonical PLT entry for a function provider, a remote dynamic
+    `ABS64` for an untyped one). It is tested empirically:
     `tests/aarch64/veneer.sh` now, the AArch64 link oracle (16.9, in progress) later.
   - **Decidable link facts at the fixup** (`LinkModel.Faithful`, with `Link.ImageFacts`): the
     opt-ins' contracts (a name the program forces a copy or canonical PLT entry for, forcing
-    `ABS64` words included, is `inUnit`; `kindOk` is derived from them); untyped `ABS64` words under
-    `nonPic` with `--assume-canonical-plt` (`Program.untypedPltWord`, imports of default
-    visibility that are not weak) bound in the executable (a function provider: the canonical PLT
-    entry) or remote (an untyped provider: a dynamic `ABS64`); a
-    nonzero addend only to a name whose winning definition is not in a mergeable section. Each is
+    `ABS64` words included, is `inUnit`; `kindOk` is derived from them); a nonzero addend only to
+    a name whose winning definition is not in a mergeable section. Each is
     about the fixup being proved only; `tests/A64LinkTests.lean` evaluates the same predicate.
   - Branches through veneers (black box, `ld` 2.42 and 2.45.1, `tests/aarch64/veneer.sh`, the new
     arm-job step "AArch64: branch veneers"): an out-of-reach `bl f+4` branches to the veneer's

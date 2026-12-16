@@ -1320,7 +1320,7 @@ black box, so it is a link error, not a mislink).
 `pc` are the image's is the image assumption (`AArch64Asm.Link.Relocs`), which is not formalised
 and is tested empirically (`tests/aarch64/veneer.sh`; the AArch64 link oracle, 16.9). `hfaith`
 (`LinkModel.Faithful`) is the decidable link facts at this fixup (the opt-ins' contracts, from
-which `kindOk` is derived; untyped canonical-PLT words; the winning definition's mergeability),
+which `kindOk` is derived; the winning definition's mergeability),
 and `hload` (`Fixup.Loaded`: an allocated section, an 8-aligned place for an `ABS64` the loader
 might relocate) scopes the run-time reading. -/
 theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.sections)

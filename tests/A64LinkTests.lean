@@ -1366,45 +1366,6 @@ theorem weakM_wf : weakM.Wf where
   weakM.relocSym noNull noT 0 0 .abs64 "wo" == none
 example : weakM.Wf ∧ LinkModel.SmallModel weakM := ⟨weakM_wf, ⟨fun _ _ h => by simp [weakM] at h⟩⟩
 
--- `Program.untypedPltWord`: an `ABS64` word to an untyped import (`en`), under `nonPic` with
--- `--assume-canonical-plt` only; not to a typed function (`ef`, forcing evidence instead), nor
--- to a name that cannot bind through a canonical PLT entry (hidden `hx`, weak `wk` and `hw`),
--- nor under `pie`, nor without the opt-in, nor of another kind.
-#guard let p := prog [] [word .data 8 false "en"] [en]
-  let w : VerifiedAsm.Encode.Fixup RelocKind :=
-    { offset := 0, kind := .abs64, symbol := "en", addend := 0 }
-  p.untypedPltWord .nonPic true w && !p.untypedPltWord .pie true w &&
-    !p.untypedPltWord .nonPic false w &&
-    !(prog [] [word .data 8 false "ef"] [ef]).untypedPltWord .nonPic true
-      { w with symbol := "ef" } &&
-    [hx, wk, hw].all (fun y => !(prog [] [word .data 8 false y.name] [y]).untypedPltWord .nonPic
-      true { w with symbol := y.name }) &&
-    !p.untypedPltWord .nonPic true { w with kind := .prel64 }
--- The checker accepts such a word (`.8byte en` in `.data` under `--assume-canonical-plt`), and
--- the checked program's fixup is one `LinkModel.Faithful` asks a fact for: `en` bound in the
--- executable (a function provider, the canonical PLT entry) or remote (an untyped provider, a
--- dynamic `ABS64`), or the predicate fails.
-def enProg : AArch64Asm.Program :=
-  { sections := [{ name := .text, items := [ret] }, word .data 8 false "en"], symbols := [en] }
-#guard match check optTgt enProg with
-  | .ok c => c.program.sections.any fun s => s.items.any fun it => (itemFixups it).any fun f =>
-      c.program.untypedPltWord c.target.codeModel c.target.assumeCanonicalPlt f
-  | .error _ => false
-
-/-- `en` indirect (`pre`) or not, and in the executable (`inUnit`) or not. -/
-def enM (pre inU : Bool) : Link.LinkModel where
-  pre l := pre && l == "en"
-  localDef _ := none
-  sel _ := none
-  got _ := none
-  plt _ := none
-  inUnit l := inU && l == "en"
-
-#guard let f : VerifiedAsm.Encode.Fixup RelocKind :=
-    { offset := 0, kind := .abs64, symbol := "en", addend := 0 }
-  let fa (M : Link.LinkModel) := decide (M.Faithful .nonPic false true enProg noFacts ".data" f)
-  fa (enM true false) && fa (enM true true) && !fa (enM false false)
-
 /-! A direct fixup that relies on an opt-in: `adrp`/`add` to the copyable extern `eo` under
 `--assume-copy-relocs`, which forces `eo`'s copy into the executable; `Faithful.copy` asks that
 `eo` be bound there (`inUnit`), to the copy at `0x30000`. With it the fixups are allowed
@@ -1562,15 +1523,15 @@ success and the model: the fixup is in the checked program (relaxation keeps a l
 (`faithful_noOptIn`), the placement, `Fixup.Loaded`, the lookup, the range and `hext`. -/
 
 /-- With neither opt-in, and image facts with no merged names, every model meets
-`LinkModel.Faithful` at every fixup: nothing is forced, no word is an untyped canonical-PLT one,
-and the mergeability fact asks nothing of `noFacts`. (`Faithful` is not the image assumption: this
+`LinkModel.Faithful` at every fixup: nothing is forced, and the mergeability fact asks nothing
+of `noFacts`. (`Faithful` is not the image assumption: this
 model need not be the image's.) -/
 theorem faithful_noOptIn (cm : CodeModel) (p : AArch64Asm.Program) (M : Link.LinkModel)
     (sec : String) (f : VerifiedAsm.Encode.Fixup RelocKind) :
     M.Faithful cm false false p noFacts sec f :=
   ⟨fun h => by simp [Program.relocInfo, withForced, Program.forced] at h,
     fun h => by simp [Program.relocInfo, withForced, Program.forced] at h,
-    fun h => by simp [Program.untypedPltWord] at h, fun _ => rfl⟩
+    fun _ => rfl⟩
 
 /-- Relaxation keeps an instruction that it does not rewrite in its section. -/
 theorem expand_keeps (p : AArch64Asm.Program) (r : Layout.ItemPos → Bool) {s : AArch64Asm.Section}

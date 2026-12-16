@@ -32,12 +32,16 @@ link() {
   objdump -d --no-show-raw-insn "$tmp/$1" > "$tmp/$1.dis"
 }
 
-# target NAME N: the target address (hex) of the N-th branch of _start (from 1), or nothing.
+# target NAME N OP: the target address (hex) of the N-th branch (`b` or `bl`) of _start (from
+# 1), if it is the opcode OP; else (another opcode, or no such branch) nothing. A `b` that became
+# a `bl`, which writes the link register, fails here.
 target() {
   local k=0 op arg
   # objdump prints `ADDR:  bl  TARGET <sym>`.
   while read -r _ op arg _; do
-    case $op in bl|b) k=$((k + 1)); [ $k -eq "$2" ] && { echo "$arg"; return; } ;; esac
+    case $op in
+      bl|b) k=$((k + 1)); [ $k -eq "$2" ] && { [ "$op" = "$3" ] && echo "$arg"; return; } ;;
+    esac
   done < <(sed -n '/<_start>:$/,/^$/p' "$tmp/$1.dis" | tail -n +2)
 }
 
@@ -78,14 +82,19 @@ veneer_self_test() {
     400000 400004 400008 > "$d.dis"
   [ -z "$(veneer self 400000)" ] ||
     { echo "FAIL: veneer: the decoder accepts an add with another shift"; fail=1; }
+  printf '0000000000400000 <_start>:\n  400000:\tb\t400010 <f>\n  400004:\tbl\t400010 <f>\n\n' \
+    > "$d.dis"
+  [ "$(target self 1 b)" = 400010 ] && [ -z "$(target self 1 bl)" ] &&
+    [ "$(target self 2 bl)" = 400010 ] && [ -z "$(target self 2 b)" ] ||
+    { echo "FAIL: veneer: target does not check the branch's opcode"; fail=1; }
 }
 veneer_self_test
 
-# dest NAME N: where the N-th branch of _start finally goes: `veneer ADDR` through a veneer,
-# `direct ADDR` otherwise, `none` if there is no such branch.
+# dest NAME N OP: where the N-th branch of _start, of opcode OP, finally goes: `veneer ADDR`
+# through a veneer, `direct ADDR` otherwise, `none` if there is no such branch or it is not OP.
 dest() {
   local t v
-  t=$(target "$1" "$2")
+  t=$(target "$1" "$2" "$3")
   [ -n "$t" ] || { echo none; return; }
   v=$(veneer "$1" "$t")
   if [ -n "$v" ]; then echo "veneer $v"; else echo "direct $((16#$t))"; fi
@@ -93,7 +102,7 @@ dest() {
 
 f=$((0x20000000))
 link one 'bl f+4'
-got=$(dest one 1)
+got=$(dest one 1 bl)
 if [ "$got" = "veneer $((f + 4))" ]; then
   echo "veneer: bl f+4 goes to the veneer's entry, and the veneer to f+4"
 else echo "FAIL: bl f+4 out of reach: $got, want 'veneer $((f + 4))'"; fail=1; fi
@@ -103,20 +112,21 @@ if grep -qE '^ +400000:[[:space:]]+bl[[:space:]]+[0-9a-f]+ <__f_veneer>$' "$tmp/
 else echo "FAIL: the bl does not target <__f_veneer> itself"; cat "$tmp/one.dis"; fail=1; fi
 
 link jump 'b f+8'
-got=$(dest jump 1)
+got=$(dest jump 1 b)
 if [ "$got" = "veneer $((f + 8))" ]; then echo "veneer: b f+8 likewise"
 else echo "FAIL: b f+8 out of reach: $got, want 'veneer $((f + 8))'"; fail=1; fi
 
 # Two addends: both calls parse and target the same entry, a veneer, which goes to f or f+4, so
 # one of them reaches the wrong address; and the image has two veneers, one to f and one to f+4.
 link two 'bl f' 'bl f+4'
-t1=$(target two 1); t2=$(target two 2)
+t1=$(target two 1 bl); t2=$(target two 2 bl)
 v1=""; [ -z "$t1" ] || v1=$(veneer two "$t1")
 # Every veneer of the image, decoded: its destinations, sorted.
 vs=$(grep -E '^ +[0-9a-f]+:[[:space:]]+adrp[[:space:]]+x16,' "$tmp/two.dis" |
   sed -E 's/^ +([0-9a-f]+):.*/\1/' | while read -r a; do veneer two "$a"; done | sort -n | xargs)
 if [ -z "$t1" ] || [ -z "$t2" ]; then
-  echo "FAIL: bl f; bl f+4: a branch does not parse ('$t1', '$t2')"; cat "$tmp/two.dis"; fail=1
+  echo "FAIL: bl f; bl f+4: a branch does not parse or is not a bl ('$t1', '$t2')"
+  cat "$tmp/two.dis"; fail=1
 elif [ "$t1" != "$t2" ]; then
   echo "FAIL: ld now gives bl f and bl f+4 their own veneers ($t1, $t2): update docs/ASM-aarch64.md"
   fail=1
@@ -139,7 +149,7 @@ as --fatal-warnings -o "$tmp/plt.o" "$tmp/plt.s"
 ld -o "$tmp/plt" "$tmp/plt.o" "$tmp/lib.so"
 objdump -d --no-show-raw-insn "$tmp/plt" > "$tmp/plt.dis"
 p=$(sed -nE 's/^0*([0-9a-f]+) <ext@plt>:$/\1/p' "$tmp/plt.dis")
-b1=$(target plt 1); b2=$(target plt 2)
+b1=$(target plt 1 bl); b2=$(target plt 2 bl)
 if [ -n "$p" ] && [ "$b1" = "$(printf '%x' $((16#$p + 4)))" ] && [ "$b2" = "$p" ]; then
   echo "veneer: bl ext+4 goes to ext@plt+4 (0x$b1), bl ext to ext@plt (0x$b2)"
 else

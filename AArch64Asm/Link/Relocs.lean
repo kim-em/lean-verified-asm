@@ -58,29 +58,39 @@ the code model allows for its name and resolves to the linker's value (in 64-bit
 its field takes and holds (`Fixup.value_ok`), for the place and branch targets the caller supplies:
 arithmetic relative to the model, only as good as those inputs, and not a guarantee about the
 linked image's values. Its hypotheses, beyond the model's, are the per-fixup premises of
-`Fixup.value_ok` (the lookup succeeds, the addend bound, the kind's range `RelocKind.InRange`, and
-the scaled `:lo12:` alignment, which `AArch64Asm.CheckedProgram.relocs_ok` discharges for the
-program's own labels and common symbols given their placement), and the decidable link facts at
-the fixup, `LinkModel.Faithful`: untyped `ABS64` words under the canonical-PLT opt-in, the winning
-definition's mergeability (`Link.ImageFacts`), and the opt-ins' contracts:
+`Fixup.value_ok` (the lookup succeeds; for a GOT kind, addend 0, which `Program.relocs_ok`
+derives from `itemFixups_got_addend`; the kind's range `RelocKind.InRange` of the target with its
+addend; and the scaled `:lo12:` alignment, which `AArch64Asm.CheckedProgram.relocs_ok` discharges
+for the program's own labels and common symbols given their placement), and the decidable link
+facts at the fixup, `LinkModel.Faithful`: the winning definition's mergeability
+(`Link.ImageFacts`) and the opt-ins' contracts. There is no other addend premise: the checker's
+addend policy (which addends it accepts for which names) is the checker's, not a premise of
+`Program.relocs_ok`.
 
-* **copy relocations** (`Faithful.copy`): under `nonPic` with `--assume-copy-relocs`, a copyable name
-  the program forces a copy of (`SymInfo.copyForced`, by any of its references: a read-only
+* **copy relocations** (`Faithful.copy`): under `nonPic` with `--assume-copy-relocs`, a copyable
+  name the program forces a copy of (`SymInfo.copyForced`, by any of its references: a read-only
   `ABS64` word too) is bound to a definition in the executable (`LinkCore.inUnit`): another
   object's, or the copy `ld` makes (`R_AARCH64_COPY`), for every relocation against it, whatever
   its kind. The user's contract (`docs/ASM-aarch64.md`), which the checker cannot discharge; it
   holds trivially without the opt-in;
-* **canonical PLT entries** (`Faithful.cplt`): likewise with `--assume-canonical-plt`, for a function the
-  program forces a canonical PLT entry for (`SymInfo.cpltForced`, a writable `.8byte` word to it
-  too, which `ld` resolves to the entry): bound to a definition in the executable, or that
-  entry.
+* **canonical PLT entries** (`Faithful.cplt`): likewise with `--assume-canonical-plt`, for a
+  function the program forces a canonical PLT entry for (`SymInfo.cpltForced`, a writable
+  `.8byte` word to it too, which `ld` resolves to the entry): bound to a definition in the
+  executable, or that entry.
 
 **The image assumption (not formalised).** That the theorems describe the linked program rests
 on a separate assumption, which no premise states, since the linked image is not in Lean: the
 model's values (`M.bind`, `M.got`, `M.defAddr`, for the definition that wins the link) and the
 place `pc` are the linked image's run-time addresses, and for each PC-relative fixup the
 displacement `ld` writes statically is the one at run time (both ends move by the same load
-bias). A necessary condition of the last, under `pie`/`pic`, is that a PC-relative target that is
+bias). For a fixup in `.tdata` that `pc` is the address of the mapped TLS template (its
+initialization image), not of a thread's copy: `ld` computes the displacement from the template,
+and each thread gets the same bytes at another address, so the theorem does not decode a
+thread-relative pointer. The binding of an untyped import under `--assume-canonical-plt` is part
+of the assumption too: `ld` gives an `ABS64` word to it the canonical PLT entry's address (in the
+executable) when the providing library exports the name as a function, and leaves a dynamic
+`R_AARCH64_ABS64` (remote) when it exports it untyped, and the provider's type is not known
+here. A necessary condition of the last, under `pie`/`pic`, is that a PC-relative target that is
 not a GOT slot is not an absolute (`SHN_ABS`) symbol, nor defined in a non-allocated section.
 `LinkModel.Faithful` does not imply the assumption: a model can meet it and give a name the wrong
 address. It is tested empirically, against GNU `ld` as a black box: `tests/aarch64/veneer.sh`
@@ -569,28 +579,6 @@ instance (cm : CodeModel) (syms : List Symbol) (si : SymInfo) (sec : SectionName
     (pc : Int) (f : Fixup RelocKind) : Decidable (Fixup.Loaded cm syms si sec pc f) := by
   unfold Fixup.Loaded; infer_instance
 
-/-- Whether `l` is an import that can bind through a canonical PLT entry and is untyped: not a
-label of the program, and in the symbol table, if at all, untyped (`SymType.notype`), undefined,
-of default visibility and not weak (a hidden name is never bound outside the executable, and
-an undefined weak one may stay unresolved, 0, with no definition at all). -/
-def Program.untypedImport (p : Program) (l : Kraken.Label) : Bool :=
-  (Layout.labelSections p)[l]?.isNone &&
-    match p.symbols.find? (·.name == l) with
-    | some s => s.type == .notype && !s.definedHere && s.visibility == .default &&
-        s.binding == .global
-    | none => true
-
-/-- An `ABS64` word to an untyped import (`Program.untypedImport`) under `nonPic` with
-`--assume-canonical-plt`: `ld` writes the canonical PLT entry's address when the providing shared
-library exports the name as a function (`STT_FUNC`), and leaves an `R_AARCH64_ABS64` to the
-library's definition when it exports it untyped (black box; docs/ASM-aarch64.md). The provider's
-type is not known here, and such a word is not forcing evidence (`SymInfo.cpltForced`,
-`Symbol.canonicalPlt`: the reference is not `STT_FUNC`), so `LinkModel.Faithful` asks the
-caller's model to bind its name in the executable or as remote (`untyped`), one of the two. -/
-def Program.untypedPltWord (p : Program) (cm : CodeModel) (assumePlt : Bool)
-    (f : Fixup RelocKind) : Bool :=
-  f.kind == .abs64 && cm == .nonPic && assumePlt && p.untypedImport f.symbol
-
 /-- **The link facts the model must honour at a fixup** `f` of a section named `sec`: the
 decidable facts about the model, the program and the image facts `F` that the range theorems take
 for that fixup. They are not the image assumption (the module documentation), which is not
@@ -600,13 +588,6 @@ model has to meet before it can be the image's at all:
 * `copy`, `cplt`: the opt-ins' contracts. A name the program forces a copy relocation or a
   canonical PLT entry for (`SymInfo.copyForced`, `cpltForced`) is bound in the executable
   (`inUnit`), to the copy or the entry. `kindOk` is derived from them;
-* `untyped`: an untyped `ABS64` word under the canonical-PLT opt-in (`Program.untypedPltWord`)
-  has its name bound in the executable (`inUnit`), to the canonical PLT entry `ld` gives it when
-  the provider is a function, or remote (`LinkCore.remote`), when the provider exports the name
-  untyped and `ld` leaves a dynamic `R_AARCH64_ABS64` to the library's definition, whose loaded
-  value `LinkModel.relocSym` gives from the remote binding. Which of the two the link does is
-  the provider's type, not known here: that the model's choice is the image's is the image
-  assumption;
 * `merge`: with a nonzero addend, the name's winning definition is not in a mergeable section
   (`ImageFacts.merged`). The model adds the addend to the name's address, but `ld` may merge the
   entry the addend reaches (`.Lx+8`, the next entry of `.rodata.cst8`) independently of the
@@ -623,8 +604,6 @@ def _root_.AArch64Asm.Link.LinkModel.Faithful (M : Link.LinkModel) (cm : CodeMod
       M.inUnit f.symbol = true) ∧
     ((p.relocInfo cm assumeCopy assumePlt sec f.symbol).cpltForced = true →
       M.inUnit f.symbol = true) ∧
-    (p.untypedPltWord cm assumePlt f = true →
-      M.inUnit f.symbol = true ∨ M.remote f.symbol = true) ∧
     (f.addend ≠ 0 → F.merged f.symbol = false)
 
 instance (M : Link.LinkModel) (cm : CodeModel) (assumeCopy assumePlt : Bool) (p : Program)

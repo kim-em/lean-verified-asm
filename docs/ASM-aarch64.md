@@ -1057,7 +1057,15 @@ relocation where they can be (PLAN.md, *Code models*):
     and `pc` are the linked image's run-time addresses, and each PC-relative fixup's static
     displacement is its run-time one (place and target move by the same load bias). A necessary
     condition of the last under `--pie` or `--pic`: a PC-relative target other than a GOT slot is
-    not an absolute `SHN_ABS` symbol, nor defined in a non-allocated section. No premise of the
+    not an absolute `SHN_ABS` symbol, nor defined in a non-allocated section. For a fixup in
+    `.tdata`, `pc` is the address of the mapped TLS template (its initialization image), not of a
+    thread's copy: `ld` computes the displacement from the template, and each thread gets the same
+    bytes at another address, so the theorem does not decode a thread-relative pointer. The
+    binding of an untyped import under `--assume-canonical-plt` is part of the assumption too:
+    `ld` gives an `ABS64` word to it the canonical PLT entry's address (bound in the executable)
+    when the providing library exports the name as a function, and leaves a dynamic
+    `R_AARCH64_ABS64` (remote) when it exports it untyped; the provider's type is not known here,
+    and such a word is not forcing evidence (the reference is not `STT_FUNC`). No premise of the
     theorems implies the assumption: a model can meet them all and give a name the wrong address.
     It is tested empirically against GNU `ld` as a black box: `tests/aarch64/veneer.sh` (branch
     targets through PLT entries and veneers) now, and the AArch64 link oracle (16.9, in
@@ -1066,15 +1074,6 @@ relocation where they can be (PLAN.md, *Code models*):
     and the image facts the caller supplies, `Link.ImageFacts`), each about the fixup being proved
     only:
     - the opt-ins' contracts (below); `kindOk` is derived from them;
-    - an untyped `ABS64` word under `--assume-canonical-plt` (`Program.untypedPltWord`, to an
-      import of default visibility, not weak, that can bind through a canonical PLT entry) has
-      its name bound in the executable or remote. `ld` writes the canonical PLT entry's address
-      when the providing library exports the name as a function (the model binds it in the
-      executable, to the entry), and leaves a dynamic `R_AARCH64_ABS64` to the library's
-      definition when it exports it untyped (the model binds it remotely, and the theorem's value
-      is the loaded one). Such a word is not forcing evidence (the reference is not `STT_FUNC`),
-      and the provider's type is not known here, so which of the two is the image's is the image
-      assumption;
     - a nonzero addend is only to a name whose winning definition is not in a mergeable section
       (`ImageFacts.merged`). The model adds the addend to the name's address, but `ld` may merge
       the entry the addend reaches (`.Lx+8`, the next entry of `.rodata.cst8`) independently of
