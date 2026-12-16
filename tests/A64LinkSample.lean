@@ -15,11 +15,11 @@ The programs of the AArch64 link oracle (`tests/A64LinkOracle.lean`, run by
 `sample cm` reaches every kind of symbol (undefined, global, hidden, local, common, undefined
 weak of default and of hidden visibility; data and functions; no TLS, which is milestone 20's)
 by every reference kind, with the code-model emitters for `cm` (`CodeModel.dataAddr`,
-`dataLoad` both aligned and not, `funcAddr`, `call`; into several registers), plus absolute
-8-byte words in writable data. Each access is a function returning its result in `x0`, which a C
+`dataLoad` both aligned and not, `funcAddr`, `call`; into several registers; the unaligned
+load also of an object at 4 modulo 8), plus absolute 8-byte words in writable data. Each access is a function returning its result in `x0`, which a C
 harness (`harness cm`) calls and compares with what C computes. Under `pic` the harness, a PIE
 linked against the shared library, also defines (interposes) the library's global symbols and
-the default-visibility weak function; `harness cm true` instead leaves the executables' imports
+the default-visibility weak function and object; `harness cm true` instead leaves the executables' imports
 to the `provider` library.
 
 `negatives cm` are single-reference programs the code-model checker refuses under `pie` or
@@ -99,8 +99,15 @@ def dataSyms : List (String × Binding × Visibility × Option Int) :=
 object's or a shared library's definition may take its place. -/
 def commSyms : List String := ["lx_comm"]
 
-/-- A hidden undefined weak data object, which resolves to 0 (only its address is taken). -/
-def weakData : List String := ["lx_weak_hid"]
+/-- The undefined weak data objects (only their addresses are taken): `lx_weak_obj` (default
+visibility; under `pic` the harness defines it, and so does the provider library), and
+`lx_weak_hid` (hidden, always absent, so 0). -/
+def weakData : List (String × Visibility) := [("lx_weak_obj", .default), ("lx_weak_hid", .hidden)]
+
+/-- A hidden data object at an offset of 4 from a multiple of 8, which only the load through the
+address (`dataLoad … (aligned := false)`) may reach (the scaled `:lo12:` load would need it
+8-aligned). -/
+def oddData : String := "lx_odd_data"
 
 /-- The functions: name, binding, visibility, defined here (returning this value). -/
 def fnSyms : List (String × Binding × Visibility × Option Int64) :=
@@ -126,7 +133,7 @@ def reg (i : Nat) : XReg := regs.getD (i % regs.length) .X0
 def accessors : List String :=
   dataSyms.flatMap (fun (n, _) => [s!"{n}_addr", s!"{n}_load", s!"{n}_loadu"]) ++
   commSyms.flatMap (fun n => [s!"{n}_addr", s!"{n}_load", s!"{n}_loadu"]) ++
-  weakData.map (fun n => s!"{n}_addr") ++
+  weakData.map (fun (n, _) => s!"{n}_addr") ++ [s!"{oddData}_addr", s!"{oddData}_loadu"] ++
   (fnSyms.map (·.1) ++ weakFns.map (·.1)).flatMap fun n => [s!"{n}_addr", s!"{n}_call"]
 
 def symbols : List Symbol :=
@@ -134,12 +141,13 @@ def symbols : List Symbol :=
     | some _ => obj n b v
     | none => { name := n, binding := b, visibility := v, type := .object }) ++
   commSyms.map (fun n => { name := n, type := .object, definition := some (.common 8 8) }) ++
-  weakData.map (fun n => { name := n, binding := .weak, visibility := .hidden, type := .object }) ++
+  weakData.map (fun (n, v) => { name := n, binding := .weak, visibility := v, type := .object }) ++
+  [obj oddData (v := .hidden) (log2Align := 2)] ++
   fnSyms.map (fun (n, b, v, d) => match d with
     | some _ => fnSym n b v
     | none => { name := n, binding := b, visibility := v, type := .function }) ++
   weakFns.map (fun (n, v) => { name := n, binding := .weak, visibility := v, type := .function }) ++
-  [obj "lx_ptrs" (size := 40)] ++
+  [obj "lx_ptrs" (size := 48)] ++
   accessors.map (fnSym ·)
 
 def text (cm : CodeModel) : List AArch64Asm.Item :=
@@ -149,21 +157,26 @@ def text (cm : CodeModel) : List AArch64Asm.Item :=
     fn s!"{n}_addr" (leaf (reg i) (CodeModel.dataAddr cm (pre n) n (reg i))) ++
     fn s!"{n}_load" (leaf (reg (i + 1)) (CodeModel.dataLoad cm (pre n) n (reg (i + 1)) true)) ++
     fn s!"{n}_loadu" (leaf (reg (i + 2)) (CodeModel.dataLoad cm (pre n) n (reg (i + 2)) false))
-  let weak := weakData.flatMap fun n => fn s!"{n}_addr" (leaf .X9 (CodeModel.dataAddr cm (pre n) n .X9))
+  let weak := weakData.flatMap fun (n, _) => fn s!"{n}_addr" (leaf .X9 (CodeModel.dataAddr cm (pre n) n .X9))
+  let odd := fn s!"{oddData}_addr" (leaf .X1 (CodeModel.dataAddr cm (pre oddData) oddData .X1)) ++
+    fn s!"{oddData}_loadu" (leaf .X7 (CodeModel.dataLoad cm (pre oddData) oddData .X7 false))
   let fns := (fnSyms.map (·.1) ++ weakFns.map (·.1)).zipIdx.flatMap fun (n, i) =>
     fn s!"{n}_addr" (leaf (reg (i + 3)) (CodeModel.funcAddr cm (pre n) n (reg (i + 3)))) ++
     fn s!"{n}_call" (framed (movImm .X0 skipped :: items (CodeModel.call cm (nul n) n s!".Lskip_{n}")))
   (fnSyms.flatMap fun (n, _, _, d) => match d with
     | some v => fn n [movImm .X0 v, ret]
-    | none => []) ++ data ++ weak ++ fns
+    | none => []) ++ data ++ weak ++ odd ++ fns
 
 def data : List AArch64Asm.Item :=
   (dataSyms.flatMap fun (n, _, _, d) => match d with
     | some v => at8 n ++ (Item.int? 8 v).toList
     | none => []) ++
+  [Item.align 3 .explicit, Item.int 4 0x77, Item.align 2 .explicit, Item.label oddData,
+    Item.int 8 0x4d4d] ++
   -- Absolute 64-bit words in writable data: dynamic relocations under `pie` and `pic`.
-  at8 "lx_ptrs" ++ ["lx_ext_data", "lx_glob_fn", "lx_loc_data", "lx_hid_fn", "lx_weak_hid"].map
-    (word 8 <| L ·)
+  at8 "lx_ptrs" ++
+    ["lx_ext_data", "lx_glob_fn", "lx_loc_data", "lx_hid_fn", "lx_weak_hid", "lx_weak_obj"].map
+      (word 8 <| L ·)
 
 def sample (cm : CodeModel) : AArch64Asm.Program :=
   { sections := [{ name := .text, items := text cm }, { name := .data, items := data }],
@@ -172,35 +185,36 @@ def sample (cm : CodeModel) : AArch64Asm.Program :=
 /-! ## The C harness -/
 
 /-- The provider library for the executables' imports (`harness cm true`): the undefined
-symbols, the default-visibility weak function, and a protected definition of the common symbol
+symbols, the default-visibility weak function and object, and a protected definition of the common symbol
 (which takes the common symbol's place). -/
 def provider : String :=
   "long lx_ext_data = 0x4444;\nlong lx_ext_fn(void) { return 42; }\n" ++
-  "long lx_weak_fn(void) { return 1234; }\n" ++
+  "long lx_weak_fn(void) { return 1234; }\nlong lx_weak_obj = 0x7a7a;\n" ++
   "__attribute__((visibility(\"protected\"))) long lx_comm = 0x6666;\n"
 
 def check (c : String) : String := s!"  if (!({c})) \{ printf(\"FAIL: %s\\n\", \"{c}\"); bad = 1; }\n"
 
 /-- The harness: defines the undefined symbols (or, with `dso`, leaves them to the provider
 library, which the executable is linked against), under `pic` interposes the global ones and
-defines `lx_weak_fn`, calls every accessor and compares. Exits 0 when all agree. -/
+defines `lx_weak_fn` and `lx_weak_obj`, calls every accessor and compares. Exits 0 when all agree. -/
 def harness (cm : CodeModel) (dso : Bool := false) : String :=
   let pic := cm == .pic
-  -- Whether `lx_weak_fn` is defined somewhere in the link.
+  -- Whether `lx_weak_fn` and `lx_weak_obj` are defined somewhere in the link.
   let weakHere := pic || dso
   let decls := String.join <|
     ((dataSyms.map (·.1) ++ commSyms).map fun n =>
       s!"extern long *{n}_addr(void); extern long {n}_load(void), {n}_loadu(void);\n") ++
-    (weakData.map fun n => s!"extern long *{n}_addr(void);\n") ++
+    (weakData.map fun (n, _) => s!"extern long *{n}_addr(void);\n") ++
+    [s!"extern long *{oddData}_addr(void); extern long {oddData}_loadu(void);\n"] ++
     ((fnSyms.map (·.1) ++ weakFns.map (·.1)).map fun n =>
       s!"extern void *{n}_addr(void); extern long {n}_call(void);\n") ++
-    ["extern long lx_comm;\nextern void *lx_ptrs[5];\n"]
+    ["extern long lx_comm;\nextern void *lx_ptrs[6];\n"]
   let defs := String.join <|
     (if dso then ["extern long lx_ext_data;\n", "extern long lx_ext_fn(void);\n",
-       "extern long lx_weak_fn(void);\n"]
+       "extern long lx_weak_fn(void);\n", "extern long lx_weak_obj;\n"]
      else ["long lx_ext_data = 0x4444;\n", "long lx_ext_fn(void) { return 42; }\n"]) ++
     (if pic then ["long lx_glob_data = 0x5555;\n", "long lx_glob_fn(void) { return 1007; }\n",
-       "long lx_weak_fn(void) { return 1234; }\n"]
+       "long lx_weak_fn(void) { return 1234; }\n", "long lx_weak_obj = 0x7a7a;\n"]
      else ["extern long lx_glob_data;\n", "extern long lx_glob_fn(void);\n"])
   let loads (n v : String) : List String :=
     [check s!"{n}_load() == {v}", check s!"{n}_loadu() == {v}"]
@@ -220,28 +234,50 @@ def harness (cm : CodeModel) (dso : Bool := false) : String :=
      check "lx_weak_hid_fn_addr() == 0", check s!"lx_weak_hid_fn_call() == {skipped}",
      check "lx_ptrs[0] == (void *)&lx_ext_data", check "lx_ptrs[1] == lx_glob_fn_addr()",
      check "lx_ptrs[2] == (void *)lx_loc_data_addr()", check "lx_ptrs[3] == lx_hid_fn_addr()",
-     check "lx_ptrs[4] == 0"] ++
+     check "lx_ptrs[4] == 0",
+     check s!"*{oddData}_addr() == 0x4d4d", check s!"((uintptr_t){oddData}_addr() & 7) == 4",
+     check s!"{oddData}_loadu() == 0x4d4d"] ++
     (if weakHere then [check "lx_weak_fn_addr() == (void *)lx_weak_fn",
-       check "lx_weak_fn_call() == 1234"]
-     else [check "lx_weak_fn_addr() == 0", check s!"lx_weak_fn_call() == {skipped}"]) ++
+       check "lx_weak_fn_call() == 1234", check "lx_weak_obj_addr() == &lx_weak_obj",
+       check "lx_ptrs[5] == (void *)&lx_weak_obj", check "*lx_weak_obj_addr() == 0x7a7a"]
+     else [check "lx_weak_fn_addr() == 0", check s!"lx_weak_fn_call() == {skipped}",
+       check "lx_weak_obj_addr() == 0", check "lx_ptrs[5] == 0"]) ++
     (if pic then [check "lx_glob_data == 0x5555"] else [check "lx_glob_data == 0x1111"]) ++
     (if dso then [check "lx_ext_data == 0x4444", check "lx_comm == 0x6666"] else [])
-  "#include <stdio.h>\n" ++ decls ++ defs ++
+  "#include <stdio.h>\n#include <stdint.h>\n" ++ decls ++ defs ++
   "int main(void) {\n  int bad = 0;\n" ++ checks ++ "  return bad;\n}\n"
 
 /-! ## Refused references `ld` refuses too -/
 
+def adrpAdd (s : String) : List AArch64Asm.Item := items (Emit.addrSeq .pageLo12 s .X0)
+def gotLoad (s : String) : List AArch64Asm.Item := items (Emit.gotLoad s .X0)
+def lo12Add (s : String) : List AArch64Asm.Item := [ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (L s))))]
+
+/-- The positions `check` reports for the references of `adrpAdd` and `gotLoad` in `lx_f`
+(both instructions), of a `bl` in a framed `lx_f`, of `lo12Add`, and of a word in the first of
+`prog`'s `other` sections (`wordSec`, and `[.p2align, word]`). -/
+def pairAt : List String := ["sections[0].items[1]", "sections[0].items[2]"]
+def framedBlAt : List String := ["sections[0].items[3]"]
+def firstAt : List String := ["sections[0].items[1]"]
+def wordSecAt : List String := ["sections[2].items[2]"]
+def alignedWordAt : List String := ["sections[2].items[1]"]
+
 /-- A one-function program: `lx_f` with `text` in `.text`, the data `lx_ds` (global, at the start
 of `.data`), `lx_g` (global) and `lx_d` (local), and the sections `other`. The symbols: those,
-the undefined weak `lx_w`, the hidden undefined weak `lx_hw`, and `extra`. -/
+the undefined weak `lx_w`, the hidden undefined weak `lx_hw`, and `extra`. With `alias`, the
+local label `.Lgl` is at `lx_g` too, and a last `.text` section holds `lx_al`, which returns its
+address (`adrp`, `add`): the library's own `lx_g`, which no other module can preempt. -/
 def prog (text : List AArch64Asm.Item) (other : List AArch64Asm.Section := [])
-    (extra : List Symbol := []) (framedFn : Bool := false) : AArch64Asm.Program :=
+    (extra : List Symbol := []) (framedFn : Bool := false) (alias : Bool := false) :
+    AArch64Asm.Program :=
   { sections := [{ name := .text, items := fn "lx_f" (if framedFn then framed text else text ++ [ret]) },
-      { name := .data, items := at8 "lx_ds" ++ [Item.int 8 3] ++ at8 "lx_g" ++ [Item.int 8 2] ++
-          at8 "lx_d" ++ [Item.int 8 1] }] ++ other,
+      { name := .data, items := at8 "lx_ds" ++ [Item.int 8 3] ++ at8 "lx_g" ++
+          (if alias then [Item.label ".Lgl"] else []) ++ [Item.int 8 2] ++
+          at8 "lx_d" ++ [Item.int 8 1] }] ++ other ++
+      (if alias then [{ name := .text, items := fn "lx_al" (adrpAdd ".Lgl" ++ [ret]) }] else []),
     symbols := [fnSym "lx_f", obj "lx_ds", obj "lx_g", obj "lx_d" (b := .«local»),
       { name := "lx_w", binding := .weak }, { name := "lx_hw", binding := .weak, visibility := .hidden }] ++
-      extra }
+      (if alias then [fnSym "lx_al"] else []) ++ extra }
 
 /-- The extern object `lx_e`, defined in the shared library the script links the negatives
 against. -/
@@ -252,10 +288,6 @@ def wordSec (sec : SectionName) (it : AArch64Asm.Item) : AArch64Asm.Section :=
   { name := sec, items := at8 "lx_rel" ++ [it] }
 def relSym : Symbol := obj "lx_rel"
 
-def adrpAdd (s : String) : List AArch64Asm.Item := items (Emit.addrSeq .pageLo12 s .X0)
-def gotLoad (s : String) : List AArch64Asm.Item := items (Emit.gotLoad s .X0)
-def lo12Add (s : String) : List AArch64Asm.Item := [ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (L s))))]
-
 /-- The `ld` diagnostics the negative samples give. -/
 def mayBindExt : String := "which may bind externally can not be used when making a shared object"
 def abs32Local : String :=
@@ -263,31 +295,31 @@ def abs32Local : String :=
 def textRel : String := "read-only segment has dynamic relocations"
 
 /-- One-reference programs `check` refuses under `cm` (`pie`, `pic`): name, a part of the text of
-every error `check` reports, the program, and a part of the diagnostic `ld` must give when the
+every error `check` reports, the positions of the errors (every one, in order), the program, and a part of the diagnostic `ld` must give when the
 script links it (`gcc -pie -nostartfiles -Wl,-z,text` against a library defining `lx_e`, or
 `gcc -shared -Wl,-z,text`). -/
-def negatives (cm : CodeModel) : List (String × String × AArch64Asm.Program × String) :=
+def negatives (cm : CodeModel) : List (String × String × List String × AArch64Asm.Program × String) :=
   let pd (s : String) := s!"a direct reference to {repr s}"
-  let abs32 := ("abs32-data", "a 4-byte absolute data word to \"lx_d\" under --pie or --pic",
+  let abs32 := ("abs32-data", "a 4-byte absolute data word to \"lx_d\" under --pie or --pic", alignedWordAt,
     prog [] [{ name := .data, items := [Item.align 2 .explicit, word 4 (L "lx_d")] }], abs32Local)
-  let absRo := ("abs64-rodata", "an absolute data word to \"lx_d\" in the read-only section",
+  let absRo := ("abs64-rodata", "an absolute data word to \"lx_d\" in the read-only section", alignedWordAt,
     prog [] [{ name := .rodata, items := [Item.align 3 .explicit, word 8 (L "lx_d")] }], textRel)
-  let adrpExt := ("adrp-extern", pd "lx_e", prog (adrpAdd "lx_e") [] [eSym], mayBindExt)
+  let adrpExt := ("adrp-extern", pd "lx_e", pairAt, prog (adrpAdd "lx_e") [] [eSym], mayBindExt)
   match cm with
   | .nonPic => []
   | .pie =>
     [adrpExt,
-     ("prel32-extern-rodata", pd "lx_e", prog [] [wordSec .rodata (word 4 (rel (L "lx_e")))]
+     ("prel32-extern-rodata", pd "lx_e", wordSecAt, prog [] [wordSec .rodata (word 4 (rel (L "lx_e")))]
        [relSym, eSym], mayBindExt),
      abs32, absRo,
-     ("adrp-weak", "a direct reference to the undefined weak symbol \"lx_w\"", prog (adrpAdd "lx_w"),
+     ("adrp-weak", "a direct reference to the undefined weak symbol \"lx_w\"", pairAt, prog (adrpAdd "lx_w"),
        mayBindExt),
-     ("prel32-weak-rodata", "a direct reference to the undefined weak symbol \"lx_w\"",
+     ("prel32-weak-rodata", "a direct reference to the undefined weak symbol \"lx_w\"", wordSecAt,
        prog [] [wordSec .rodata (word 4 (rel (L "lx_w")))] [relSym], mayBindExt)]
   | .pic =>
     [adrpExt, abs32, absRo,
-     ("adrp-preemptible", pd "lx_g", prog (adrpAdd "lx_g"), mayBindExt),
-     ("prel32-preemptible-rodata", pd "lx_g",
+     ("adrp-preemptible", pd "lx_g", pairAt, prog (adrpAdd "lx_g"), mayBindExt),
+     ("prel32-preemptible-rodata", pd "lx_g", wordSecAt,
        prog [] [wordSec .rodata (word 4 (rel (L "lx_g")))] [relSym], mayBindExt)]
 
 /-! ## The `ld` facts of step 16.0 -/
@@ -299,50 +331,58 @@ library; `static`), what it checks (`run`: the program runs and `main` exits 0; 
 with no diagnostic; `nop`: in the static link `lx_f`'s branch became a `nop`; `plt`: it links,
 with an `R_AARCH64_JUMP_SLOT` for `lx_w`; `gotload`: `lx_f` still loads from the GOT, `ldr`
 after the `adrp`, with no dynamic relocation against `lx_h`), the part of the text of every
-error `check` reports under the link's code model (`""`: `check` accepts it), the program, and
-`main` (`""` for none). -/
-def facts : List (String × String × String × String × AArch64Asm.Program × String) :=
+error `check` reports under the link's code model (`""`: `check` accepts it), the positions of
+those errors (every one, in order), the program, and `main` (`""` for none). -/
+def facts : List (String × String × String × String × List String × AArch64Asm.Program × String) :=
   let nd := "a direct reference to the undefined weak symbol \"lx_hw\""
-  let hdr := "#include <stdio.h>\nextern long lx_f(void);\n"
+  let hdr := "#include <stdio.h>\n#include <stdint.h>\nextern long lx_f(void);\n"
   let nonzero (decl e : String) := hdr ++ decl ++ s!"int main(void) \{ return ({e}) != 0 ? 0 : 1; }\n"
-  let relNz := nonzero "extern const int lx_rel;\n" "(char *)&lx_rel + lx_rel"
+  -- The target of the `PREL32` word `lx_rel`, as an integer.
+  let relTarget := "(uintptr_t)&lx_rel + (intptr_t)lx_rel"
+  let relNz := nonzero "extern const int lx_rel;\n" relTarget
   let lh : Symbol := obj "lx_h" (v := .hidden)
   let hidData : AArch64Asm.Section := { name := .data, items := at8 "lx_h" ++ [Item.int 8 4] }
   [-- A hidden undefined weak name, which is absent, reached by `adrp` or `PREL32`: `ld` gives a
    -- nonzero address under every link type, silently (so: `nullableDirect`).
-   ("adrp-hidden-weak-nopie", "nopie", "run", nd, prog (adrpAdd "lx_hw"), nonzero "" "lx_f()"),
-   ("adrp-hidden-weak-pie", "pie", "run", nd, prog (adrpAdd "lx_hw"), nonzero "" "lx_f()"),
-   ("adrp-hidden-weak-shared", "shared", "run", nd, prog (adrpAdd "lx_hw"), nonzero "" "lx_f()"),
-   ("prel32-hidden-weak-pie", "pie", "run", nd,
+   ("adrp-hidden-weak-nopie", "nopie", "run", nd, pairAt, prog (adrpAdd "lx_hw"), nonzero "" "lx_f()"),
+   ("adrp-hidden-weak-pie", "pie", "run", nd, pairAt, prog (adrpAdd "lx_hw"), nonzero "" "lx_f()"),
+   ("adrp-hidden-weak-shared", "shared", "run", nd, pairAt, prog (adrpAdd "lx_hw"), nonzero "" "lx_f()"),
+   ("prel32-hidden-weak-pie", "pie", "run", nd, wordSecAt,
      prog [] [wordSec .rodata (word 4 (rel (L "lx_hw")))] [relSym], relNz),
    -- A default-visibility one: `ld` refuses `adrp`, and `PREL32` in read-only data, under `-pie`
    -- (`negatives`), but not `PREL32` in writable data.
    ("prel32-weak-data-pie", "pie", "run", "a direct reference to the undefined weak symbol \"lx_w\"",
-     prog [] [wordSec .data (word 4 (rel (L "lx_w")))] [relSym], relNz),
+     wordSecAt, prog [] [wordSec .data (word 4 (rel (L "lx_w")))] [relSym], relNz),
    -- Under `-shared`, `:lo12:` alone and `PREL32` in writable data to a preemptible definition
-   -- link silently, bound to the library's own definition, which the executable interposes.
-   ("lo12-preemptible-shared", "shared", "link", "a direct reference to \"lx_g\"", prog (lo12Add "lx_g"),
-     ""),
-   ("prel32-preemptible-data-shared", "shared", "run", "a direct reference to \"lx_g\"",
-     prog [] [wordSec .data (word 4 (rel (L "lx_g")))] [relSym],
-     hdr ++ "long lx_g = 7;\nextern const int lx_rel;\n" ++
-       "int main(void) { return (char *)&lx_rel + lx_rel != (char *)&lx_g && lx_g == 7 ? 0 : 1; }\n"),
+   -- link silently, bound to the library's own definition (the address `lx_al` returns, through
+   -- the non-preemptible `.Lgl`), which the executable interposes. `lx_f` is `add x0, x0,
+   -- :lo12:lx_g` on its argument 0: the low 12 bits of the address it was bound to.
+   ("lo12-preemptible-shared", "shared", "run", "a direct reference to \"lx_g\"", firstAt,
+     prog (lo12Add "lx_g") (alias := true),
+     "#include <stdint.h>\nextern long lx_f(long);\nlong lx_g = 7;\nextern long lx_al(void);\n" ++
+       "int main(void) { uintptr_t al = (uintptr_t)lx_al();\n" ++
+       "  return al != (uintptr_t)&lx_g && (uintptr_t)lx_f(0) == (al & 0xfff) && lx_g == 7 ? 0 : 1; }\n"),
+   ("prel32-preemptible-data-shared", "shared", "run", "a direct reference to \"lx_g\"", wordSecAt,
+     prog [] [wordSec .data (word 4 (rel (L "lx_g")))] [relSym] (alias := true),
+     hdr ++ "long lx_g = 7;\nextern long lx_al(void);\nextern const int lx_rel;\n" ++
+       s!"int main(void) \{ uintptr_t al = (uintptr_t)lx_al();\n" ++
+       s!"  return {relTarget} == al && al != (uintptr_t)&lx_g && lx_g == 7 ? 0 : 1; }\n"),
    -- A GOT form to a name of local binding: `as` writes `.data+16`, `ld` drops the offset, so
    -- the slot holds the start of the object's `.data` (`lx_ds`), not `lx_d`.
-   ("got-local-nopie", "nopie", "run", "a GOT reference to \"lx_d\", which has local binding",
+   ("got-local-nopie", "nopie", "run", "a GOT reference to \"lx_d\", which has local binding", pairAt,
      prog (gotLoad "lx_d"),
      hdr ++ "extern long lx_ds;\nint main(void) { return lx_f() == (long)&lx_ds ? 0 : 1; }\n"),
    -- `bl` to an undefined weak name: a `nop` in a static link, a call through a PLT entry
    -- (to address 0 when it is absent) in a dynamic one.
-   ("bl-weak-static", "static", "nop", "a branch to the undefined weak symbol \"lx_w\"",
+   ("bl-weak-static", "static", "nop", "a branch to the undefined weak symbol \"lx_w\"", framedBlAt,
      prog [ins (.BL (L "lx_w"))] (framedFn := true), hdr ++ "int main(void) { return 0; }\n"),
-   ("bl-weak-nopie", "nopie", "plt", "a branch to the undefined weak symbol \"lx_w\"",
+   ("bl-weak-nopie", "nopie", "plt", "a branch to the undefined weak symbol \"lx_w\"", framedBlAt,
      prog [ins (.BL (L "lx_w"))] (framedFn := true), hdr ++ "int main(void) { return 0; }\n"),
    -- No GOT relaxation: a GOT load of a hidden definition stays a GOT load, its slot filled
    -- statically (accepted).
-   ("got-hidden-nopie", "nopie", "gotload", "", prog (gotLoad "lx_h") [hidData] [lh],
+   ("got-hidden-nopie", "nopie", "gotload", "", [], prog (gotLoad "lx_h") [hidData] [lh],
      hdr ++ "extern long lx_h;\nint main(void) { return lx_f() == (long)&lx_h ? 0 : 1; }\n"),
-   ("got-hidden-pie", "pie", "gotload", "", prog (gotLoad "lx_h") [hidData] [lh],
+   ("got-hidden-pie", "pie", "gotload", "", [], prog (gotLoad "lx_h") [hidData] [lh],
      hdr ++ "extern long lx_h;\nint main(void) { return lx_f() == (long)&lx_h ? 0 : 1; }\n")]
 
 /-! ## Copy relocations -/
@@ -407,9 +447,9 @@ def copyHarness : String :=
      check s!"lx_cp_{n}_got() == {a}", check s!"lx_cp_{n}_ld() == *(long *)&{n}",
      check s!"lx_cp_ptrs[{i}] == {a}", check s!"lx_cp_roq[{i}] == {a}",
      check s!"lx_cp_rol[{i}] == (unsigned long){a}",
-     check s!"(char *)&lx_cp_rel[{i}] + lx_cp_rel[{i}] == {a}",
-     check s!"(char *)&lx_cp_relq[{i}] + lx_cp_relq[{i}] == {a}"]
-  "#include <stdio.h>\n" ++
+     check s!"(uintptr_t)&lx_cp_rel[{i}] + (intptr_t)lx_cp_rel[{i}] == (uintptr_t){a}",
+     check s!"(uintptr_t)&lx_cp_relq[{i}] + (intptr_t)lx_cp_relq[{i}] == (uintptr_t){a}"]
+  "#include <stdio.h>\n#include <stdint.h>\n" ++
   "extern long lx_copy_obj, lx_copy_comm;\n" ++
   "extern long *lx_copy_obj_dso(void), *lx_copy_comm_dso(void);\n" ++
   "extern long lx_copy_obj_get(void), lx_copy_comm_get(void);\n" ++
@@ -572,10 +612,10 @@ def pltHarness : String :=
     let a := s!"(char *)&{n}"
     [check s!"lx_pl_{n}_addr() == {a}", check s!"lx_pl_{n}_addr8() == {a} + 8",
      check s!"lx_pl_{n}_got() == {a}", check s!"lx_pl_{n}_ld() == *(long *){a}",
-     check s!"lx_pl_ptrs[{i}] == {a}", check s!"(char *)&lx_pl_relq[{i}] + lx_pl_relq[{i}] == {a}",
+     check s!"lx_pl_ptrs[{i}] == {a}", check s!"(uintptr_t)&lx_pl_relq[{i}] + (intptr_t)lx_pl_relq[{i}] == (uintptr_t){a}",
      check s!"lx_pl_roq[{i}] == {a}", check s!"lx_pl_rol[{i}] == (unsigned long){a}",
-     check s!"(char *)&lx_pl_rel[{i}] + lx_pl_rel[{i}] == {a}"]
-  "#include <stdio.h>\n" ++
+     check s!"(uintptr_t)&lx_pl_rel[{i}] + (intptr_t)lx_pl_rel[{i}] == (uintptr_t){a}"]
+  "#include <stdio.h>\n#include <stdint.h>\n" ++
   "extern long lx_plt_fn(void);\nextern void *lx_plt_fn_dso(void);\n" ++
   "extern char *const lx_pl_ptrs[2], *const lx_pl_roq[2];\nextern const long lx_pl_relq[2];\n" ++
   "extern const unsigned lx_pl_rol[2];\nextern const int lx_pl_rel[2];\n" ++

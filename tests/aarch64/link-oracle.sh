@@ -9,16 +9,18 @@
 #     shared library (`-shared -Wl,-z,text`) with a PIE harness that interposes its globals; the
 #     executables again against a provider library of their imports: no R_AARCH64_COPY, and the
 #     imports stay dynamic (GLOB_DAT, ABS64 or JUMP_SLOT); every run's results equal C's;
-#   - ELF hygiene: no output has TEXTREL, every executable and library has a GNU_STACK segment
+#   - ELF hygiene: no output of a successful link has TEXTREL, every one has a GNU_STACK segment
 #     RW without E, and every object a .note.GNU-stack section with no flags;
 #   - each negative sample (refused by `check`) fails to link with the expected diagnostic;
 #   - the ld facts of step 16.0 (docs/ASM-aarch64.md), so that a binutils change fails loudly;
 #   - the copy-relocation and canonical-PLT samples and cases: exactly the expected
 #     R_AARCH64_COPY relocations and UND symbols with the PLT entry's value, pointer equality,
-#     and the linked value of each case's data word;
+#     and the linked value of each case's data word (static when it reaches a copy or a PLT
+#     entry, a dynamic relocation otherwise);
 #   - the veneer sample runs, through `__*_veneer`s that write only x16 and x17;
-#   - the edges of ADR_PREL_PG_HI21 (checked exactly by ld), ADR_GOT_PAGE (not checked: it wraps)
-#     and PREL32, linked with `ld` alone.
+#   - the edges of ADR_PREL_PG_HI21 (checked exactly by ld), ADR_GOT_PAGE (not checked: it wraps,
+#     to the page 2^32 away) and PREL32, linked with `ld` alone.
+# Every AArch64 program runs under `timeout ${LXA_LINK_TIMEOUT:-120}` (seconds).
 #   tests/aarch64/link-oracle.sh                                     (arm64)
 #   PATH=$CROSS/wrap:$CROSS/bin:$PATH LXA_EXEC="qemu-aarch64 -L $SYSROOT" tests/aarch64/link-oracle.sh
 # Follows docs/AARCH64-TOOLCHAIN.md: native tool names, every AArch64 program run under
@@ -78,6 +80,7 @@ lake build a64-link-oracle >/dev/null || { echo "a64-link-oracle: build failed";
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
 note() { echo "FAIL: $*"; fail=1; }
+timeout_s=${LXA_LINK_TIMEOUT:-120}
 echo "a64-link-oracle: $(ld --version | head -1) ($(command -v ld)), gcc $(gcc -dumpversion)${B[0]:+ ${B[0]}}"
 .lake/build/bin/a64-link-oracle "$tmp" || note "the checker's verdicts (above)"
 cd "$tmp"
@@ -92,17 +95,25 @@ asm() {
     END { exit !(f && !bad) }' || note "$1.o: no .note.GNU-stack, or one with flags"
 }
 hygiene() {
-  local f
+  local f l d
   for f in "$@"; do
     nout=$((nout + 1))
-    [ "$(readelf -lW "$f" | awk '$1 == "GNU_STACK" { print $7 }')" = RW ] ||
-      note "$f: GNU_STACK is not RW: $(readelf -lW "$f" | grep GNU_STACK)"
-    if readelf -dW "$f" | matches TEXTREL; then note "$f has TEXTREL"; fi
+    l=$(readelf -lW "$f" 2>&1) || { note "$f: readelf -lW fails: $(head -2 <<< "$l")"; continue; }
+    d=$(readelf -dW "$f" 2>&1) || { note "$f: readelf -dW fails: $(head -2 <<< "$d")"; continue; }
+    [ "$(awk '$1 == "GNU_STACK" { print $7 }' <<< "$l")" = RW ] ||
+      note "$f: GNU_STACK is not RW: $(grep GNU_STACK <<< "$l")"
+    if matches TEXTREL <<< "$d"; then note "$f has TEXTREL"; fi
   done
 }
-run() {
-  if ! "${ex[@]}" "$@" > run.out 2>&1; then note "running $* failed:"; head -20 run.out; fi
+# run_to OUT PROG ARGS: runs the AArch64 program PROG, bounded, its output in OUT; notes a
+# failure (or a timeout) and fails then.
+run_to() {
+  local out=$1 s=0; shift
+  timeout "$timeout_s" ${ex[@]+"${ex[@]}"} "$@" > "$out" 2>&1 || s=$?
+  if [ $s -eq 124 ]; then note "running $* timed out after ${timeout_s}s"; head -20 "$out"; return 1
+  elif [ $s -ne 0 ]; then note "running $* failed (status $s):"; head -20 "$out"; return 1; fi
 }
+run() { run_to run.out "$@"; }
 # dynrel FILE SYM: the types of FILE's dynamic relocations against SYM, one per line.
 dynrel() { readelf -rW "$1" | awk -v s="$2" '$3 ~ /^R_AARCH64_/ && ($5 == s || index($5, s "@") == 1) { print $3 }' | sort -u; }
 # disasm FILE FN: FN's instructions, "MNEMONIC OPERANDS" per line.
@@ -123,7 +134,7 @@ else note "linking pie failed"; head -5 pie.ld; fi
 dynamic() {
   local s
   [ -z "$(readelf -rW "$1" | grep R_AARCH64_COPY)" ] || note "$1 has copy relocations"
-  for s in lx_ext_data lx_ext_fn lx_comm lx_weak_fn; do
+  for s in lx_ext_data lx_ext_fn lx_comm lx_weak_fn lx_weak_obj; do
     dynrel "$1" $s | matches -Ex 'R_AARCH64_(GLOB_DAT|ABS64|JUMP_SLOT)' || note "$1: no dynamic relocation for $s"
   done
 }
@@ -147,7 +158,7 @@ else note "linking pic failed"; head -5 pic.ld; fi
 # The negatives: refused by the checker, and by ld with the listed diagnostic.
 nneg=0
 printf 'long lx_e = 5;\n' > neg.c
-cc -shared -fPIC -o libneg.so neg.c || note "building libneg.so failed"
+if cc -shared -fPIC -o libneg.so neg.c; then hygiene libneg.so; else note "building libneg.so failed"; fi
 while IFS=$'\t' read -r name mode diag; do
   nneg=$((nneg + 1)); b=neg-$name
   asm "$b" || continue
@@ -174,7 +185,7 @@ while IFS=$'\t' read -r name mode what; do
   if ! "${cmd[@]}" 2> "$b.ld" || [ -s "$b.ld" ]; then
     note "fact $name: ld does not link it without a diagnostic: $(grep -v collect2 "$b.ld" | head -2 | tr '\n' ' ')"; continue
   fi
-  [ $mode = static ] || hygiene "$out"
+  hygiene "$out"
   if [ $mode = shared ] && [ -f "$b.c" ]; then
     cc -pie -fPIC -Wl,-z,text -o "$b" "$b.c" -L. -l"$b" -Wl,-rpath,"$tmp" 2> "$b.ld" ||
       { note "fact $name: linking the executable failed: $(head -2 "$b.ld")"; continue; }
@@ -200,34 +211,44 @@ done < facts.txt
 
 # wordck EXE SPEC SYM TARGET: the linked data word at the case's lx_w8 (SPEC from the manifest,
 # BYTES:abs:A for SYM+A or BYTES:rel:A for SYM+A - .; nothing to check for -). With a TARGET (the
-# address a static word must reach: the copy, or the PLT entry) the word must hold TARGET + A
-# (- P) statically, or carry a dynamic relocation against SYM with addend A; without one it must
-# carry that dynamic relocation. A TLS lx_w8 (in .tdata) is at the TLS segment's address plus its
-# value. Prints nothing when the word is right.
+# address the word must reach: the copy, or the PLT entry) the word must hold TARGET + A (- P)
+# statically, with no dynamic relocation at it; without one it must carry a dynamic relocation
+# against SYM with addend A. A TLS lx_w8 (in .tdata) is at the TLS segment's address plus its
+# value. Prints what is wrong and fails when the word is wrong or cannot be read.
 wordck() {
-  local n k a val ty ndx addr off o got want i b dyn rt sign
+  local n k a val ty ndx addr off o got want i b dyn rt sign tls rel bytes hex='^[0-9a-f]+$'
   [ "$2" = - ] && return 0
   IFS=: read -r n k a <<< "$2"
+  case "$n:$k" in 8:abs) rt=R_AARCH64_ABS64;; 4:abs) rt=R_AARCH64_ABS32;; 4:rel) rt=R_AARCH64_PREL32;; 8:rel) rt=R_AARCH64_PREL64;; *) echo "bad spec $2"; return 1;; esac
+  [[ $a =~ ^-?[0-9]+$ ]] || { echo "bad spec $2"; return 1; }
   read -r val ty ndx < <(readelf -sW "$1" | awk '$8 == "lx_w8" { print $2, $4, $7; exit }')
-  [ -n "${val:-}" ] || { echo "no lx_w8"; return; }
+  [[ ${val:-} =~ $hex && ${ndx:-} =~ ^[0-9]+$ ]] || { echo "no lx_w8"; return 1; }
   if [ "$ty" = TLS ]; then
-    val=$(printf '%x' $((0x$(readelf -lW "$1" | awk '$1 == "TLS" { sub(/^0x/, "", $3); print $3 }') + 0x$val)))
+    tls=$(readelf -lW "$1" | awk '$1 == "TLS" { sub(/^0x/, "", $3); print $3; exit }')
+    [[ $tls =~ $hex ]] || { echo "lx_w8 is TLS, but there is no TLS segment"; return 1; }
+    val=$(printf '%x' $((0x$tls + 0x$val)))
   fi
-  case "$n:$k" in 8:abs) rt=R_AARCH64_ABS64;; 4:abs) rt=R_AARCH64_ABS32;; 4:rel) rt=R_AARCH64_PREL32;; 8:rel) rt=R_AARCH64_PREL64;; *) echo "bad spec $2"; return;; esac
   if [ "$a" -lt 0 ]; then sign="-$(printf %x $((-a)))"; else sign="+$(printf %x "$a")"; fi
-  dyn=$(readelf -rW "$1" | awk -v p="$val" -v s="$3" '{ o = $1; sub(/^0+/, "", o); q = p; sub(/^0+/, "", q) }
-    o == q && o != "" { print $3, ($5 == s || index($5, s "@") == 1) ? "sym" : $5, $6 $7; exit }')
-  if [ -n "$dyn" ]; then
-    [ "$dyn" = "$rt sym $sign" ] || echo "dynamic relocation at lx_w8: $dyn, expected $rt $3 $sign"
-    return
+  rel=$(readelf -rW "$1") || { echo "readelf -rW fails"; return 1; }
+  dyn=$(awk -v p="$val" -v s="$3" '{ o = $1; sub(/^0+/, "", o); q = p; sub(/^0+/, "", q) }
+    o == q && o != "" { print $3, ($5 == s || index($5, s "@") == 1) ? "sym" : $5, $6 $7; exit }' <<< "$rel")
+  if [ -z "$4" ]; then
+    [ -n "$dyn" ] || { echo "no dynamic relocation at lx_w8"; return 1; }
+    [ "$dyn" = "$rt sym $sign" ] || { echo "dynamic relocation at lx_w8: $dyn, expected $rt $3 $sign"; return 1; }
+    return 0
   fi
-  [ -n "$4" ] || { echo "no dynamic relocation at lx_w8"; return; }
+  [ -z "$dyn" ] || { echo "a dynamic relocation at lx_w8 ($dyn), expected the static word"; return 1; }
+  [[ $4 =~ $hex ]] || { echo "bad target $4"; return 1; }
   read -r addr off < <(readelf -SW "$1" | sed 's/^ *\[ */[/' | awk -v i="[$ndx]" '$1 == i { print $4, $5; exit }')
-  o=$((0x$off + 0x$val - 0x$addr)); got=0; i=0
-  for b in $(od -An -tx1 -v -j "$o" -N "$n" "$1"); do got=$((got | (0x$b << (8 * i)))); i=$((i + 1)); done
+  [[ ${addr:-} =~ $hex && ${off:-} =~ $hex ]] || { echo "no section [$ndx] for lx_w8"; return 1; }
+  o=$((0x$off + 0x$val - 0x$addr))
+  bytes=$(od -An -tx1 -v -j "$o" -N "$n" "$1") || { echo "od fails"; return 1; }
+  got=0; i=0
+  for b in $bytes; do got=$((got | (0x$b << (8 * i)))); i=$((i + 1)); done
+  [ "$i" -eq "$n" ] || { echo "read $i of the $n bytes of lx_w8"; return 1; }
   want=$((0x$4 + a)); [ "$k" = rel ] && want=$((want - 0x$val))
   [ "$n" -lt 8 ] && want=$((want & ((1 << (8 * n)) - 1)))
-  [ "$got" -eq "$want" ] || printf 'lx_w8 holds %x, expected %x\n' "$got" "$want"
+  [ "$got" -eq "$want" ] || { printf 'lx_w8 holds %x, expected %x\n' "$got" "$want"; return 1; }
 }
 
 # Copy relocations (nonPic, --assume-copy-relocs): the sample refers directly to libc's stdout
@@ -237,14 +258,17 @@ ncopy=0
 if cc -shared -fPIC -o libcopy.so libcopy.c 2> copylib.ld && asm copy &&
     cc -no-pie -fPIC -Wl,-z,text -o copy copy-harness.c copy.o -L. -lcopy -Wl,-rpath,"$tmp" 2> copy.ld; then
   hygiene libcopy.so copy
-  for s in stdout stderr lx_copy_obj lx_copy_comm; do
-    if dynrel copy $s | matches -x R_AARCH64_COPY; then ncopy=$((ncopy + 1))
-    else note "copy: no R_AARCH64_COPY for $s"; fi
-  done
-  if "${ex[@]}" ./copy > copy.out 2>&1; then
+  # Every R_AARCH64_COPY, by symbol (without its version), with multiplicity: exactly one each.
+  if r=$(readelf -rW copy); then
+    copies=$(awk '$3 == "R_AARCH64_COPY" { s = $5; sub(/@.*/, "", s); print s }' <<< "$r" | sort)
+    ncopy=$(grep -c . <<< "$copies")
+    [ "$copies" = "$(printf '%s\n' stdout stderr lx_copy_obj lx_copy_comm | sort)" ] ||
+      note "copy: the R_AARCH64_COPY relocations are not one each for stdout, stderr, lx_copy_obj, lx_copy_comm: $(tr '\n' ' ' <<< "$copies")"
+  else note "copy: readelf -rW fails"; fi
+  if run_to copy.out ./copy; then
     { grep -qx "lx-copy: stdout ok" copy.out && grep -qx "lx-copy: stderr ok" copy.out; } ||
       { note "copy: the streams loaded by the sample did not print"; head -5 copy.out; }
-  else note "running copy failed:"; head -20 copy.out; fi
+  fi
 else note "linking copy failed"; head -5 copylib.ld copy.ld 2>/dev/null; fi
 # What forces a copy: each case linked against libcopy.so with a trivial main, with the outcome
 # copy-cases.txt lists (copy: an R_AARCH64_COPY for lx_copy_obj; nocopy: none; fail: no link,
@@ -258,7 +282,8 @@ while IFS=$'\t' read -r name want word diag; do
     if dynrel "$b" lx_copy_obj | matches -x R_AARCH64_COPY; then got=copy; else got=nocopy; fi
     hygiene "$b"
     tgt=""; [ "$got" = copy ] && tgt=$(readelf --dyn-syms -W "$b" | awk '$8 == "lx_copy_obj" && $7 != "UND" { print $2; exit }')
-    w=$(wordck "$b" "$word" lx_copy_obj "$tgt"); [ -z "$w" ] || note "copy case $name: $w"; [ "$word" = - ] || nw=$((nw + 1))
+    w=$(wordck "$b" "$word" lx_copy_obj "$tgt") || note "copy case $name: ${w:-wordck fails}"
+    [ "$word" = - ] || nw=$((nw + 1))
   else
     got=fail
     grep -qF -- "$diag" "$b.ld" || note "copy case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"
@@ -303,9 +328,9 @@ if cc -shared -fPIC -o libplt.so libplt.c 2> pltlib.ld && asm plt && asm plt-ntl
         if [ "$(canon "$v" $s)" = canonical ]; then nplt=$((nplt + 1))
         else note "$v: $s has no canonical PLT entry ($(canon "$v" $s))"; fi
       done
-      if "${ex[@]}" "./$v" > "$v.out" 2>&1; then
+      if run_to "$v.out" "./$v"; then
         grep -qx "lx-plt: puts ok" "$v.out" || { note "$v: puts called through the sample's address did not print"; head -5 "$v.out"; }
-      else note "running $v failed:"; head -20 "$v.out"; fi
+      fi
     else note "linking $v failed"; head -5 "$v.ld"; fi
   done
 else note "building libplt.so or plt.o failed"; head -5 pltlib.ld 2>/dev/null; fi
@@ -319,7 +344,8 @@ while IFS=$'\t' read -r name want word diag; do
   if cc -no-pie -fPIC -Wl,-z,text -o "$b" cc-main.c "$b.o" -L. -lplt -Wl,-rpath,"$tmp" 2> "$b.ld"; then
     got=$(canon "$b" lx_plt_fn); hygiene "$b"
     tgt=$(objdump -d "$b" | awk '$2 == "<lx_plt_fn@plt>:" { print $1; exit }')
-    w=$(wordck "$b" "$word" lx_plt_fn "$tgt"); [ -z "$w" ] || note "plt case $name: $w"; [ "$word" = - ] || nw=$((nw + 1))
+    w=$(wordck "$b" "$word" lx_plt_fn "$tgt") || note "plt case $name: ${w:-wordck fails}"
+    [ "$word" = - ] || nw=$((nw + 1))
   else
     got=fail
     grep -qF -- "$diag" "$b.ld" || note "plt case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"
@@ -347,7 +373,9 @@ if asm veneer; then
       n=$(awk -F: '{ print $1 }' <<< "$v" | sort -u | wc -l)
       [ "$n" -ge 2 ] || note "veneer-$m: $n veneers, expected 2 or more"
       nven=$((nven + n))
-      bad=$(grep -Ev ': ((adrp|add|ldr|mov|movz|movk) x1[67],|br x1[67]$)' <<< "$v" || true)
+      # adrp, add and mov* write their first operand; ldr only with no writeback (no `!`, no
+      # post-index), from a base of x16 or x17 or a literal.
+      bad=$(grep -Ev ': ((adrp|add|mov|movz|movk) x1[67],|ldr x1[67], (\[x1[67](, #-?(0x)?[0-9a-f]+)?\]|[0-9a-f]+ <[^>]*>)$|br x1[67]$)' <<< "$v" || true)
       [ -z "$bad" ] || note "veneer-$m: a veneer instruction that writes another register: $bad"
       [ "$(grep -c ': br x1[67]$' <<< "$v")" -eq "$n" ] || note "veneer-$m: a veneer does not end in br x16 or br x17: $v"
     else note "linking veneer-$m failed"; head -5 veneer-$m.ld; fi
@@ -356,20 +384,31 @@ fi
 
 # The edges of the ranges, linked with ld alone (-Ttext=0x200000000, one section placed): ok,
 # truncated:KIND (ld reports it), ok-got (the adrp reaches .got's page) or wrap (it links, but
-# the adrp does not reach .got's page: ld does not check ADR_GOT_PAGE).
+# ld does not check ADR_GOT_PAGE: the adrp reaches the page 2^32 from .got's, the 33-bit signed
+# page displacement wrapped).
 nfar=0
 while IFS=$'\t' read -r name sec addr want; do
   nfar=$((nfar + 1)); b=far-$name
   asm "$b" || continue
   if ld -static -e lx_start -Ttext=0x200000000 --section-start="$sec=0x$addr" -o "$b" "$b.o" 2> "$b.ld"; then
+    hygiene "$b"
     case $want in
       ok) ;;
       ok-got|wrap)
-        pg=$(disasm "$b" lx_start | awk '$1 == "adrp" { print $3; exit }')
+        # The first adrp in lx_start: its address and the page it reaches.
+        read -r pa pg < <(objdump -d --no-show-raw-insn "$b" | awk '$2 == "<lx_start>:" { on = 1; next }
+          on && /^$/ { exit } on && $2 == "adrp" { sub(/:$/, "", $1); print $1, $4; exit }')
         gp=$(readelf -SW "$b" | sed 's/^ *\[ *[0-9]*\]//' | awk '$1 == ".got" { print $3; exit }')
-        if [ -z "$pg" ] || [ -z "$gp" ]; then note "far $name: no adrp or no .got"
-        elif [ $((0x$pg)) -eq $((0x$gp & ~0xfff)) ]; then [ $want = ok-got ] || note "far $name: the adrp reaches .got's page $gp: ld now checks ADR_GOT_PAGE?"
-        else [ $want = wrap ] || note "far $name: the adrp reaches $pg, not .got's page ($gp)"; fi ;;
+        if ! [[ ${pa:-} =~ ^[0-9a-f]+$ && ${pg:-} =~ ^[0-9a-f]+$ && ${gp:-} =~ ^[0-9a-f]+$ ]]; then
+          note "far $name: no adrp or no .got"
+        else
+          gpage=$((0x$gp & ~0xfff)); ppage=$((0x$pa & ~0xfff))
+          if [ $want = ok-got ]; then exp=$gpage
+          else exp=$(( ((gpage - ppage + (1 << 32)) % (1 << 33) + (1 << 33)) % (1 << 33) - (1 << 32) + ppage ))
+            [ $exp -ne $gpage ] || note "far $name: .got's page is within the adrp's reach"
+          fi
+          [ $((0x$pg)) -eq $exp ] || note "far $name ($want): the adrp at $pa reaches $pg, expected $(printf %x $exp) (.got at $gp)"
+        fi ;;
       *) note "far $name: ld links it, expected $want" ;;
     esac
   else

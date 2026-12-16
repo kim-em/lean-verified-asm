@@ -42,6 +42,19 @@ def errs (t : Target) (p : AArch64Asm.Program) : List String :=
 
 def has (s sub : String) : Bool := (s.splitOn sub).length > 1
 
+/-- Whether `check` accepts `p` under `t`: the whole check (so the layout too), not only the
+reference rules. -/
+def accepted (t : Target) (p : AArch64Asm.Program) : Bool :=
+  match check t p with
+  | .ok _ => true
+  | .error _ => false
+
+/-- Whether the errors `es` are exactly one per position of `pos`, in order, each at its position
+and containing `err`. -/
+def refusedAt (es : List String) (err : String) (pos : List String) : Bool :=
+  !pos.isEmpty && es.length == pos.length &&
+    (es.zip pos).all fun (e, a) => e.startsWith s!"{a}: " && has e err
+
 /-- `p` as `as` source: through `check` and `print` when `t` accepts it (so with the imports
 typed under `Target.typedImports`), and otherwise `Program.print` with `typed`. -/
 def source (t : Target) (p : AArch64Asm.Program) (typed : Bool := false) : String :=
@@ -79,22 +92,22 @@ def main (args : List String) : IO UInt32 := do
   -- The negatives: refused by `check`, with the expected error at every reference.
   let mut negs := ""
   for cm in [CodeModel.pie, .pic] do
-    for (name, err, p, diag) in negatives cm do
+    for (name, err, pos, p, diag) in negatives cm do
       let es := errs (tgt cm) p
-      unless !es.isEmpty && es.all (has · err) do
-        IO.eprintln s!"FAIL neg-{cmName cm}-{name}: check does not report only {repr err}: {es.take 3}"
+      unless refusedAt es err pos do
+        IO.eprintln s!"FAIL neg-{cmName cm}-{name}: check does not report {repr err} at exactly {pos}: {es.take 3}"
         bad := true
       out s!"neg-{cmName cm}-{name}.s" p.print
       negs := negs ++ s!"{cmName cm}-{name}\t{cmName cm}\t{diag}\n"
   out "negatives.txt" negs
   -- The `ld` facts of step 16.0.
   let mut fs := ""
-  for (name, mode, what, err, p, cmain) in facts do
+  for (name, mode, what, err, pos, p, cmain) in facts do
     let t := tgt (modeModel mode)
     let es := errs t p
-    let ok := if err.isEmpty then es.isEmpty else !es.isEmpty && es.all (has · err)
+    let ok := if err.isEmpty then accepted t p && pos.isEmpty else refusedAt es err pos
     unless ok do
-      IO.eprintln s!"FAIL fact-{name}: check does not {if err.isEmpty then "accept it" else s!"report only {repr err}"}: {es.take 3}"
+      IO.eprintln s!"FAIL fact-{name}: check does not {if err.isEmpty then "accept it" else s!"report {repr err} at exactly {pos}"}: {es.take 3}"
       bad := true
     out s!"fact-{name}.s" (source t p)
     unless cmain.isEmpty do out s!"fact-{name}.c" cmain
@@ -124,8 +137,8 @@ def main (args : List String) : IO UInt32 := do
       unless (outcome == "fail") == (diag != "") && wordSpec q != "?" do
         IO.eprintln s!"FAIL {pre}-{name}: a failure needs its ld diagnostic, and only a failure; the word must be sym+A or sym+A - ."
         b := true
-      let withFlag := (checkErrors flag q).isEmpty
-      let without := (checkErrors none q).isEmpty
+      let withFlag := accepted flag q
+      let without := accepted none q
       -- Without the flag, only what relies on neither a copy nor a canonical entry.
       unless withFlag == ok && without == (ok && outcome == free) do
         IO.eprintln s!"FAIL {pre}-{name}: check {if withFlag then "accepts" else "refuses"} it with the flag and {if without then "accepts" else "refuses"} it without: {(errs flag q).take 3}"
@@ -156,14 +169,14 @@ def main (args : List String) : IO UInt32 := do
   bad := bad || b1 || b2
   -- Veneers, and the far cases: accepted.
   for cm in [CodeModel.nonPic, .pie] do
-    unless (checkErrors (tgt cm) veneerSample).isEmpty do
+    unless accepted (tgt cm) veneerSample do
       IO.eprintln s!"FAIL veneer/{cmName cm}: check refuses it: {(errs (tgt cm) veneerSample).take 3}"
       bad := true
   out "veneer.s" (source (tgt .nonPic) veneerSample)
   out "veneer-harness.c" veneerHarness
   let mut far := ""
   for (name, q, sec, addr, want) in farCases do
-    unless (checkErrors (tgt .nonPic) q).isEmpty do
+    unless accepted (tgt .nonPic) q do
       IO.eprintln s!"FAIL far-{name}: check refuses it: {(errs (tgt .nonPic) q).take 3}"
       bad := true
     out s!"far-{name}.s" (source (tgt .nonPic) q)
