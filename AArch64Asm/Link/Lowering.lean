@@ -388,15 +388,18 @@ theorem Keeps.setXReg (rs : List XReg) (s : MachineData) {r : XReg} (hr : r ∈ 
     (v : BitVec 64) : Keeps rs s { s with regs := s.regs.setXReg r v } :=
   ⟨fun _ hr' => getXReg_setXReg_ne _ _ (fun h => hr' (h ▸ hr)), SP_setXReg .., rfl, rfl, rfl⟩
 
-/-- **The call-resolution assumption** (the `branch` assumption of the range theorem,
-`AArch64Asm.Link.Range`, as the lowering theorems use it): in the executable `E`, from every
-state whose memory satisfies `P`, control at `T`, the address a `bl sym` was resolved to, reaches
-`a`, the address `sym` binds to, changing only `x16`, `x17` and the flags (AAPCS64 lets a
+/-- **The call-resolution assumption**, the lowering side of the range theorem's branch targets
+(`LinkModel.relocSym`'s `T`): in the executable `E`, from every state whose memory satisfies `P`,
+control at `T`, the address a `bl sym` was resolved to, reaches `a` (in `call_correct`, the
+address `sym` binds to), changing only `x16`, `x17` and the flags (AAPCS64 lets a
 veneer or a PLT entry clobber `IP0`, `IP1` and the condition flags). `T` is `sym`'s definition
 itself (`Veneer.refl`), its PLT entry, or a veneer `ld` placed near the call. That the PLT entry
 and the veneer behave so is an assumption about the linker's code, which is not in the program;
 `P` is what they need of memory (for a PLT entry, its GOT slot filled), and the statement is over
-the whole executable, so that their code may be modelled in it. -/
+the whole executable, so that their code may be modelled in it. A PLT entry whose slot is not yet
+resolved (lazy binding) first runs the dynamic linker's resolver, which uses the stack below `sp`
+and so does not leave memory unchanged: the assumption describes a resolved entry (`-z now`, or
+after the first call). -/
 def Veneer (E : Kraken.AArch64.Executable) (T a : Int64) (P : DataMem → Prop) : Prop :=
   ∀ s, P s.dmem → Eventually (step1 E) (fun st => st.pc = a ∧ Keeps [.X16, .X17] s st.data) ⟨s, T⟩
 
@@ -409,7 +412,6 @@ theorem Veneer.refl (E : Kraken.AArch64.Executable) (a : Int64) (P : DataMem →
 `s` before the call sequence: only `x16`, `x17`, `x30` and the flags differ. -/
 def Called (a ret : Int64) (s : MachineData) (st : MachineState) : Prop :=
   st.pc = a ∧ st.data.regs.getXReg .X30 = ret.toUInt64 ∧ Keeps [.X16, .X17, .X30] s st.data
-
 
 /-! ## Lowering: the binding under every code model -/
 
@@ -569,12 +571,12 @@ theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label)
         exact (Keeps.setXReg [.X16, .X17, .X30] s (r := .X16) (by simp) _).trans
           (Keeps.setXReg [.X16, .X17, .X30] _ (r := .X30) (by simp) _)
 
-include hwf hpre in
+include hwf in
 /-- **Call, to a direct name** (`M.pre sym = false`, so not nullable) defined in the unit: `bl
 sym` reaches its binding, the unit's definition, with no veneer (Kraken's `bl` reaches its label,
 which `hplace` places at the definition, whatever its distance: a veneer `ld` adds for a far
 definition is `call_correct`'s `Veneer`). -/
-theorem call_direct_correct (cm : CodeModel) (skip : Kraken.Label) (hpre0 : pre = false)
+theorem call_direct_correct (cm : CodeModel) (skip : Kraken.Label) (hdirect : M.pre sym = false)
     [l : WellFormedLayout (CodeModel.call cm false sym skip ++ rest)]
     (hplace : ∀ x,
       (CodeModel.call cm false sym skip ++ rest).toExecutable.labels.label? x = M.defAddr x)
@@ -590,7 +592,7 @@ theorem call_direct_correct (cm : CodeModel) (skip : Kraken.Label) (hpre0 : pre 
   intro ret
   have hdef : (CodeModel.call cm false sym skip ++ rest).toExecutable.labels.label? sym =
       some a := by
-    rw [hplace, ← hwf.bind_local sym (hpre.trans hpre0), hbind]
+    rw [hplace, ← hwf.bind_local sym hdirect, hbind]
   have ha : M.boundAddr sym = a := by simp [boundAddr, hbind]
   have h := call_correct (M := M) cm false skip (l := l) 0 (fun h => nomatch h) a
     (fun _ => hdef) (fun _ => True) (fun _ => by rw [ha]; exact Veneer.refl _ a _) s trivial
