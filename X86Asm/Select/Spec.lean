@@ -118,6 +118,7 @@ def xmm (cc : CondCode) (dst src : LegacyXmm) (skip : Kraken.Label) : Verified U
   pre _ _ _ := True
   post _ _ s s' := s'.zmms.get512 dst.1 = xmmValue cc dst.1 src.1 s ∧ s'.dmem = s.dmem
   closed := by
+    show _root_.Program.usedLabels _ ⊆ _
     have hu : (xmmProg cc dst.1 src.1 skip).usedLabels = [skip] := rfl
     have hl : Kraken.Program.labels (xmmProg cc dst.1 src.1 skip) = [skip] := rfl
     rw [hu, hl]

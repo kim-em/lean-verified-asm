@@ -6,6 +6,7 @@ import AArch64Asm.Program.AArch64
 import VerifiedAsm.Program.Check
 import AArch64Asm.Json.Program
 import AArch64Asm.Check
+import AArch64Asm.Clobbers
 
 /-!
 # Unit tests of the AArch64 program layer
@@ -659,5 +660,31 @@ def fn (items : List AArch64Asm.Item) (extra : List Symbol := []) : List ErrorKi
   [.form .wordShape]
 -- `.cfi_offset` offsets are multiples of 8 (the CIE's data alignment factor is `-8`).
 #guard (fn [.cfi .startproc, .cfi (.offset 30 (-4)), .cfi .endproc]).length == 1
+
+
+/-! ## The AArch64 machine (`AArch64Asm.machine`)
+
+The core's verified fragments over the AArch64 instance: the empty program as a fragment that
+may clobber `x0`, `sp` and NZCV, and its sequence with itself. -/
+
+/-- The empty program, with clobbers it does not use. -/
+def emptyV : Verified machine Unit where
+  prog := []
+  clobbers := { xregs := [.X0], sp := true, nzcv := true }
+  pre _ _ _ := True
+  post _ _ s s' := s' = s
+  closed := List.nil_subset _
+  spec l _ := FragmentSpec.weaken machine (FragmentSpec.nil machine (l := l) _) (fun _ h => h)
+    fun _ _ _ h => ⟨h, by subst h; exact machine.agree_refl _ _⟩
+
+example : (emptyV.seq emptyV fun _ _ _ _ _ _ _ => trivial).clobbers =
+    { xregs := [.X0, .X0], sp := true, nzcv := true } := rfl
+
+example : (emptyV.seq emptyV fun _ _ _ _ _ _ _ => trivial).prog = [] := rfl
+
+/-- `sp` is not an `XReg`: a fact about `sp` survives a fragment that clobbers only `x0`. -/
+example (s s' : MachineData) (h : machine.Agree { xregs := [.X0] } s s') : s'.regs.SP = s.regs.SP :=
+  machine.frame (d := { sp := true }) (F := fun t => t.regs.SP = s.regs.SP) rfl
+    (fun _ _ ⟨_, hsp, _⟩ hF => (hsp rfl).trans hF) h rfl
 
 end A64ProgramTests

@@ -412,7 +412,7 @@ a state related to the initial one by `post`. -/
 structure Terminal (G : Type) extends Fragment where
   pre : WellFormedLayout prog → G → MachineData → Prop
   post : WellFormedLayout prog → G → MachineData → MachineData → Prop
-  closed : prog.usedLabels ⊆ Kraken.Program.labels prog
+  closed : _root_.Program.usedLabels prog ⊆ Kraken.Program.labels prog
   spec : ∀ (l : WellFormedLayout prog) (g : G) (s : MachineData), pre l g s →
     Eventually (step1 (@Kraken.Program.toExecutable _ _ prog l.toLayout))
       (fun st => @AtUd2 prog l.toLayout st ∧ post l g s st.data ∧ clobbers.Agree s st.data)

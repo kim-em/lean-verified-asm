@@ -714,8 +714,10 @@ def cetNote (shstk : Bool) : List String :=
 end X86
 
 open X86 in
-/-- x86-64 over Kraken's AST (whose `Instr` and `ConstExpr` live in the root namespace). -/
-def x86_64 : Arch where
+/-- x86-64 over Kraken's AST (whose `Instr` and `ConstExpr` live in the root namespace).
+Reducible, so that `x86_64.Instr` is `Instr` to instance search and `simp`: a core fragment's
+`prog : Kraken.Program x86_64.Instr x86_64.Const` is then an x86-64 `_root_.Program`. -/
+@[reducible] def x86_64 : Arch where
   Instr := _root_.Instr
   Const := _root_.ConstExpr
   label := .label

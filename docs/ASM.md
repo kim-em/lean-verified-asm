@@ -27,6 +27,7 @@ The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 | `VerifiedAsm.Elf.Bytes`, `Format`, `Dwarf`, `Object` | the ELF writer around an architecture's assembled sections (see *Object output*) |
 | `VerifiedAsm.Encode` | machine-code fragments over an architecture's relocation kinds: `Fragment K`, `Fixup K`, `RelocInfo K`, `Fragment.resolve`, `Fragment.resolveWith`, `withGot` (see *Machine-code fragments*) |
 | `VerifiedAsm.Layout`, `VerifiedAsm.Frame.Slots` | generic layout lemmas; frame slots and their placement |
+| `VerifiedAsm.Fragment`, `VerifiedAsm.Verified` | fragments, the `Machine` interface, verified fragments and their composition (see *Verified fragments*) |
 | `VerifiedAsm.Call.Types` | C types with explicit layout, for the calling conventions |
 | `VerifiedAsm.Cli`, `VerifiedAsm.Driver` | the CLI's option parser, the run loop and the exit codes, over a table of backends (see *The CLI*) |
 
@@ -716,6 +717,38 @@ until milestone 20 adds TLS, and the core's well-formedness `LinkCore.Wf` unchan
 relocation arithmetic, small model, call-resolution assumption and theorems are in
 [`ASM-aarch64.md`](ASM-aarch64.md), "The AArch64 link model", "The range theorem" and "The
 lowering theorems".
+
+## Verified fragments
+
+Building blocks are verified fragments, over a **machine** (`VerifiedAsm.Machine`, in
+`VerifiedAsm/Verified.lean`): an architecture (`A : Arch`), its Kraken state (`Data`, everything
+but the program counter) and step relation (`step`), the labels each directive uses
+(`usedLabels`), and a type of **clobber sets** (`Clob`) with a union, `Agree c s s'` (`s'` is `s`
+except in memory, the program counter and what `c` names), `Sub`, a decidable `disjoint` and
+`ReadsOnly d F` (`F` reads only what `d` names), and their laws: `Agree` is reflexive, composes
+into the union (`agree_trans`) and is monotone in `Sub` (`agree_mono`), and a fact reading only
+state disjoint from a fragment's clobbers survives it (`frame`). Two **lift laws**,
+`lift_left` and `lift_right`, run a label-closed part of `p₁ ++ p₂` at the layout the whole
+induces on it as a run of the whole (Kraken's `Eventually.append_left`/`append_right` on each
+target). `Machine.run_left`/`run_right` add the addresses of the induced layouts.
+
+* `VerifiedAsm.Fragment A C` (`VerifiedAsm/Fragment.lean`): Kraken directives, CFI directives
+  attached to directive indices, and clobbers (`{}` when omitted); `++`, `cfiAt`, `cfiBuckets`
+  and `items` (the assembler items, CFI interleaved).
+* `VerifiedAsm.Verified M G`: a fragment over `M.A` and `M.Clob` with a precondition and a
+  two-state postcondition (both over the layout and a ghost `g : G`), a proof that its used
+  labels are its own (`closed`), and a Kraken `FragmentSpec` under `M.step` at every
+  well-formed layout, whose postcondition includes `M.Agree clobbers`. `Verified.seq` (with
+  `Chains`), `seqFrame`, `weaken` and `comap` compose and adapt them.
+* `VerifiedAsm.FragmentSpec.seq`, `seq_exit`, `nil`, `weaken` and `of_eq`: Kraken's
+  `FragmentSpec` over any machine, the lemmas the above are built on.
+
+The instances: `X86Asm.machine` (`X86Asm/Verified.lean`; `X86Asm.Clobbers` names
+general-purpose and vector registers, the status flags and DF, and `Agree` also keeps the
+segment bases), with `X86Asm.Verified G := VerifiedAsm.Verified machine G`; and
+`AArch64Asm.machine` (`AArch64Asm/Clobbers.lean`; `AArch64Asm.Clobbers` names `x0`–`x30`, `sp`,
+which is not one of Kraken's `XReg`s, and NZCV, and `Agree` also keeps the pointer-authentication
+state and `TPIDR_EL0`).
 
 ## Object output
 

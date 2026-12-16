@@ -622,6 +622,7 @@ def fetchOpV (w : Width) (op : RmwOp) (a : Addr) (src tmp : Reg64) (retry : Krak
   post _ g s s' := (s'.dmem =⋆ Cell w (a.val s) (op.apply g.v (low w (s.regs.get64 src))) ⋆ g.F) ∧
     s'.regs.get64 acc = mergeLow w (s.regs.get64 acc) g.v
   closed := by
+    show _root_.Program.usedLabels _ ⊆ _
     rw [usedLabels_loopProg, labels_loopProg]; exact List.Subset.refl _
   spec _ g s hs :=
     loop_spec w op a src tmp retry h.1 h.2.1 h.2.2.1 h.2.2.2.1 h.2.2.2.2 (a.val s) g.v g.F s
@@ -646,6 +647,7 @@ def casV (w : Width) (a e : Addr) (des res : Reg64) (done : Kraken.Label)
     s'.regs.get64 res = mergeLow .W8 (s.regs.get64 res) (BitVec.ofNat 8 ok.toNat) ∧
     s'.regs.get64 acc = mergeLow w (s.regs.get64 acc) g.cur
   closed := by
+    show _root_.Program.usedLabels _ ⊆ _
     intro x hx
     have hu : (casProg w a e des res done).usedLabels = [done] := rfl
     have hl : Kraken.Program.labels (casProg w a e des res done) = [done] := rfl

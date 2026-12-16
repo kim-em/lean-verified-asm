@@ -473,6 +473,7 @@ def minmaxVerified (fw : FloatWidth) (isMax : Bool) (d x t : LegacyXmm) (nan don
       (minmaxValue fw isMax (lane s.zmms d.1 fw.bits) (lane s.zmms x.1 fw.bits)) ∧
     s'.dmem = s.dmem
   closed := by
+    show _root_.Program.usedLabels _ ⊆ _
     have hu : (minmaxProg fw isMax d.1 x.1 t.1 nan done).usedLabels = [nan, done, done, done] := by
       cases fw <;> cases isMax <;> rfl
     have hl : Kraken.Program.labels (minmaxProg fw isMax d.1 x.1 t.1 nan done) = [nan, done] := by

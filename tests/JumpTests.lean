@@ -197,7 +197,7 @@ theorem xmmProg_resolverFree (cc : CondCode) (dst src : RegMm) (skip : Kraken.La
 open Kraken (WellFormedLayout) in
 def selectThenLoad (cc : CondCode) (dst src : Feasibility.ConstPool.LegacyXmm)
     (skip l : Kraken.Label) (c : FloatConst) (x : Feasibility.ConstPool.LegacyXmm) : Linked (Mem 64 → Prop) :=
-  ((Select.xmm cc dst src skip).comap fun _ => ()).thenLinked
+  Verified.thenLinked ((Select.xmm cc dst src skip).comap fun _ => ())
     (xmmProg_resolverFree cc dst.1 src.1 skip) (loadFloatAt l c x)
     (fun lv A R s => RipFits (A l) (addrIn _ lv 4) ∧ s.dmem =⋆ DataImage A [c.dir] (A l) ⋆ R)
     (fun _ _ _ _ _ => trivial)
