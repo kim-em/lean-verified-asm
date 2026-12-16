@@ -58,6 +58,14 @@ types, the checker, JSON and the CLI), with the target parts
 [`docs/ASM-x86_64.md`](docs/ASM-x86_64.md) and [`docs/ASM-aarch64.md`](docs/ASM-aarch64.md);
 [`PLAN.md`](PLAN.md) is the design and [`STATUS.md`](STATUS.md) the progress.
 
+## Lean toolchain
+
+Pinned in `lean-toolchain`, currently `leanprover/lean4:v4.37.0`, tracking every Lean release
+candidate and stable release. This repository, lean-hardware-float, lean-c-frontend,
+lean-verified-c-compiler and Kraken share one toolchain and are bumped together (PLAN.md,
+*Ground rules*). The bumps are kept current by an AI agent, see
+kim-em/toolchain-bumps (a private repository).
+
 ## Building
 
 Requires [elan](https://github.com/leanprover/elan); the toolchain is pinned in
