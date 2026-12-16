@@ -45,10 +45,11 @@ carries its thread-local module and offsets, so that they follow the binding.
   executable's copy. The model has one binding `sel l` for every reference in every module, so
   `Wf.lookup` assumes that no module binds a preemptible `inUnit` name locally;
 * the GOT is a memory region: `got l` is the address of `l`'s slot, which the loader fills with
-  `bind l` before code runs. `plt l` is `l`'s PLT entry (or the local definition), and a call
-  through it reaches `bind l` (the PLT stub's indirection through its own GOT slot is not
-  modelled); what a call's relocation targets, the entry or (on AArch64) a veneer near the
-  call, and its range, are the architecture's;
+  `bind l` before code runs. `plt l` is `l`'s PLT entry (or the local definition). That a call
+  through it reaches `bind l` is the architecture's assumption, for the calls its checker
+  accepts (on x86-64 not for an absent hidden weak name; see `plt`), and the PLT stub's
+  indirection through its own GOT slot is not modelled; what a call's relocation targets, the
+  entry or (on AArch64) a veneer near the call, and its range, are the architecture's;
 * `pre l` says the name is *indirect*: the code model must reach it through the GOT or PLT
   because it is preemptible or because it is an undefined weak name that may resolve to 0
   (`CodeModel.indirectName`); `Agrees` ties `pre` to the symbol table.
@@ -78,7 +79,11 @@ structure LinkCore (D : Type) (addr : D → Int64) where
   /-- The address of each name's GOT slot. -/
   got : Kraken.Label → Option Int64
   /-- Each name's PLT entry in the link unit, one per symbol (or the definition itself when the
-  linker binds calls locally). A call through it reaches `bind`. The address a particular call's
+  linker binds calls locally). That a call through it reaches `bind` is each architecture's
+  call-resolution assumption, for the references its code-model checker accepts, not a
+  property of this field: on x86-64 GNU `ld` resolves a PLT call to an absent hidden weak
+  symbol to the image base, not to its binding 0, so the checker rejects `@PLT` on undefined
+  weak names (`X86Asm.Link.LinkModel.resolver`). The address a particular call's
   relocation is resolved against, and the range it must be in, are the architecture's, per call
   site: on x86-64 it is this entry (`R_X86_64_PLT32`); on AArch64 a `CALL26` out of range of
   the entry may instead target a veneer near that call site, which jumps to the entry, so two

@@ -31,7 +31,8 @@ Usage: `lake exe statements [--rename OLD=NEW]... [--unfold NAME]... [--erase NA
 alone does not import every module), and every root to dump: the default is `X86Asm` alone,
 which leaves out the core `VerifiedAsm`. Roots are matched as in `lake exe audit`: a
 declaration is printed when its module shares a root with a requested module. Milestone
-13.2's comparison with `ccede04`, for example, dumped the libraries, `Main` and each test module `T` (`git ls-files` under `tests/`, without `AuditFixture/`):
+13.2's comparison with `ccede04`, for example, dumped the libraries, `Main` and each test
+module `T` (`git ls-files` under `tests/`, without `AuditFixture/`):
 
 ```
 lake exe statements $(scripts/lean-modules.sh X86Asm)                # at ccede04
@@ -72,7 +73,17 @@ field became `Kraken.Label` instead of x86-64's `Label`, both `String`), and aft
 --rename VerifiedAsm.Link.LinkCore.=X86Asm.Link.LinkModel.
 ```
 
-which hashes an x86-64 statement as it was before.
+which hashes an x86-64 statement as it was before. The differences that whole-dump comparison
+still shows, all expected:
+
+* `X86Asm.Link.LinkModel.mk.inj`, `mk.injEq` and `mk.sizeOf_spec` hash differently: the
+  constructor now takes a `LinkCore` (`toLinkCore`) before the x86-64 fields;
+* the `Wf` fields inherited from `LinkCore.Wf` are listed under their new names:
+  `X86Asm.Link.LinkModel.Wf.{sel_local, sel_inUnit, lookup}` are gone, and
+  `VerifiedAsm.Link.LinkCore.Wf.{sel_local, sel_inUnit, lookup}` and
+  `X86Asm.Link.LinkModel.Wf.toWf` are new (`--rename` rewrites the constants inside a hashed
+  statement, not the printed theorem name);
+* the core's own theorems (`VerifiedAsm.Link.LinkCore.…`) are new.
 -/
 
 open Lean Meta
@@ -143,36 +154,56 @@ def argInfos (fn : Expr) (args : Array Expr) : MetaM (Array BinderInfo) := do
     | _ => out := out.push .default
   return out
 
-/-- `--erase` and `--explicit` (see the module documentation), top-down
-(`Meta.transform`'s `pre`) on the statement as written, so that every argument is filtered
-once, by its position in its own application:
+/-- `--erase` and `--explicit` (see the module documentation), top-down on the statement as
+written. Every argument is classified in the statement's own local context (binder types and
+`let` values as written, not as rewritten), and filtered once, by its position in its own
+application:
 
 * an application of an erased name to at least as many arguments as its type has binders (its
   reduced telescope, `forallTelescopeReducing`) becomes its last such argument applied to the
-  rest, and is visited again, so that the application it exposes (`unbox f 42` exposes
-  `f 42`) is normalised too;
-* an application of a constant under an `--explicit` prefix keeps its explicit arguments, then
-  its head and arguments are visited. -/
-def erase (erases : List Name) (explicit : Name → Bool) (e : Expr) : MetaM Expr :=
-  Meta.transform e (pre := fun e => do
-    let .const n _ := e.getAppFn | return .continue
+  rest, which is normalised in turn, so that the application it exposes (`unbox f 42` exposes
+  `f 42`) is too;
+* otherwise (with fewer arguments too), an application of a constant under an `--explicit`
+  prefix keeps its explicit arguments, which are normalised.
+
+Binders and `let`s are rebuilt as they were (the same names, binder infos and structure), over
+the normalised types, values and bodies. -/
+partial def erase (erases : List Name) (explicit : Name → Bool) (e : Expr) : MetaM Expr := do
+  match e with
+  | .app .. =>
+    let fn := e.getAppFn
     let args := e.getAppArgs
-    if erases.contains n then
-      let k ← forallTelescopeReducing (← inferType e.getAppFn) fun xs _ => pure xs.size
-      if k ≥ 1 && args.size ≥ k then
-        return .visit (mkAppN args[k - 1]! (args.extract k args.size))
-      return .continue
-    if explicit n then
-      let bis ← argInfos e.getAppFn args
-      let kept := (args.zipIdx.filter fun (_, i) => bis[i]! matches .default).map (·.1)
-      return .continue (mkAppN e.getAppFn kept)
-    return .continue)
+    if let .const n _ := fn then
+      if erases.contains n then
+        let k ← forallTelescopeReducing (← inferType fn) fun xs _ => pure xs.size
+        if k ≥ 1 && args.size ≥ k then
+          return ← erase erases explicit (mkAppN args[k - 1]! (args.extract k args.size))
+      if explicit n then
+        let bis ← argInfos fn args
+        let kept := (args.zipIdx.filter fun (_, i) => bis[i]! matches .default).map (·.1)
+        return mkAppN fn (← kept.mapM (erase erases explicit))
+    return mkAppN (← erase erases explicit fn) (← args.mapM (erase erases explicit))
+  | .lam n t b bi =>
+    let t' ← erase erases explicit t
+    withLocalDecl n bi t fun x => do
+      return .lam n t' ((← erase erases explicit (b.instantiate1 x)).abstract #[x]) bi
+  | .forallE n t b bi =>
+    let t' ← erase erases explicit t
+    withLocalDecl n bi t fun x => do
+      return .forallE n t' ((← erase erases explicit (b.instantiate1 x)).abstract #[x]) bi
+  | .letE n t v b nd =>
+    let t' ← erase erases explicit t
+    let v' ← erase erases explicit v
+    withLetDecl n t v fun x => do
+      return .letE n t' v' ((← erase erases explicit (b.instantiate1 x)).abstract #[x]) nd
+  | .mdata d b => return .mdata d (← erase erases explicit b)
+  | .proj s i b => return .proj s i (← erase erases explicit b)
+  | _ => return e
 
 def canonHash (renames : List (String × String)) (unfolds : List (Name × ConstantInfo))
     (erases : List Name) (explicitPrefixes : List String) (e : Expr) : MetaM UInt64 := do
   let e ← unfold unfolds e
-  -- Without `--erase` or `--explicit` the statement is hashed as it is (`Meta.transform`
-  -- rebuilds binders).
+  -- Without `--erase` or `--explicit` the statement is hashed exactly as before they existed.
   let e ← if erases.isEmpty && explicitPrefixes.isEmpty then pure e else
     erase erases (fun n => explicitPrefixes.any (n.toString.startsWith ·)) e
   return (e.replace fun
