@@ -6,6 +6,7 @@ module
 
 public import AArch64Asm.Layout
 public import AArch64Asm.Check
+public import AArch64Asm.Link.Relocs
 public import VerifiedAsm.Diagnostics
 
 /-!
@@ -51,22 +52,36 @@ relaxation (`Layout.finalLayout`):
    nonzero addend into it, since relaxation would move the address they mean, and no symbol of a
    literal size there whose extent ends inside an item (`relaxationErrors`; the others get the
    size of the same extent after relaxation, `Layout.expand`);
-7. **references**, conservative until milestone 16 (step 16.4): no GOT form (`adrp Xd, :got:s`,
-   `ldr Xt, [Xn, :got_lo12:s]`; the encoder, decoder and printer's rules take them from step
-   16.3, and the code-model rules will say when a program may use them), and an `adrp` target or
-   a `:lo12:` operand names a label defined in this program (no undefined or common symbol) that is
-   not preemptible under the code model (`Symbol.preemptible`: under `--pic`, a global or weak
-   symbol of default visibility); so does an absolute or PC-relative data word, and under
-   `--pie` and `--pic` an absolute data word has 8 bytes (a 4-byte one cannot be relocated at
-   load time) and is in a writable section (no text relocation); a scaled `:lo12:` access is at
-   a multiple of its size, at the final layout, in a section guaranteed that alignment
-   (`lo12AlignErrors`); from an allocated section no address reference names a label of a
-   non-allocated one (`loadIssue`); an `adrp` and a 4-byte data word have an addend in
-   `[-2^31, 2^31)` (`addendOk`); a difference of labels, and a word relative to itself to a label
-   of its own section name, which GNU `as` folds, name no weak or preemptible symbol and no
-   label of a mergeable section (`foldIssue`); a `b`/`bl` does not go to a data symbol (`object`, `tlsObject`), to a
-   label of a non-executable section, or from allocated code to a label of a non-allocated one,
-   and has no addend when it may go through the PLT (`bRuleErrors`);
+7. **the link checker** `checkLink` under the target's code model (`Target.codeModel`) and opt-ins
+   (`Target.assumeCopyRelocs`, `Target.assumeCanonicalPlt`): the code-model checker
+   `checkCodeModel`, which applies the rules of `AArch64Asm.Program.CodeModel` to every reference
+   (`Check.refError?`: GOT forms only to global or weak symbols, no `b`/`bl` and no direct reference
+   to an undefined weak symbol, no direct reference to a preemptible name but one that relies on a
+   copy relocation or canonical PLT entry the program forces, except an 8-byte absolute (`ABS64`)
+   word in an allocated, writable section, a symbolic dynamic relocation, which needs neither opt-in
+   (to an undefined weak symbol only with no addend, and under `nonPic` with the restrictions
+   below), `ABS32` only under `nonPic` and to a name that may be in a shared library only relying on
+   one, `ABS64` under `--pie` and `--pic` only in a writable section, and under `nonPic` in a
+   writable section to a name that may be a shared library's function only with
+   `--assume-canonical-plt` and not to an undefined weak one), and the rules that need the layout:
+   from an allocated section no reference, a GOT form included, names a label of a non-allocated one
+   (`loadIssue`; for a symbol another object defines, such as a hidden import, that its section is
+   allocated is a whole-link requirement, the user's); a relocated reference to a label of this
+   program stays within the label's section, to a common symbol within the symbol, to another
+   external name has an addend of at most `2 ^ 22`, and an `adrp` or a 4-byte word has an addend in
+   `[-2^31, 2^31)` (`addendIssue`); a scaled `:lo12:` access is at a multiple of its size, at the
+   final layout, in a section guaranteed that alignment, or within a common symbol or a canonical
+   PLT entry aligned to it (`lo12AlignErrors`); a difference of labels, and a word relative to
+   itself to a label of its own section name, which GNU `as` folds, name no weak or preemptible
+   symbol and no label of a mergeable section (`foldIssue`). Then, at the items it does not report,
+   every emitted relocation must be of a kind the code model allows for its symbol, given the same
+   forcing evidence (`Program.relocErrors`, `Program.forced`, `CodeModel.kindOk`), and every
+   instruction must encode and every data word have a modelled shape, so that `itemFixups` has every
+   modelled relocation (`Error.unencoded`, reported only when 1 and 2 find nothing, since they give
+   the reason). The branch rules of 5 are part of the reference rules too: a `b`/`bl` does not go to
+   a data symbol (`object`, `tlsObject`), to a label of a non-executable section, or from allocated
+   code to a label of a non-allocated one, and has no addend when it may go through the PLT
+   (`bRuleErrors`);
 8. **section size**: every executable section is at most 127 MiB, so that every branch within it
    reaches (PLAN.md, *Code models*), and every section is under `2 ^ 64` bytes (ELF64).
 
@@ -89,6 +104,17 @@ structure Target where
   codeModel : CodeModel := .nonPic
   /-- The optional features instructions may use (`--features=`). -/
   features : FeatureSet := []
+  /-- Under `nonPic`, let direct references to extern data objects and common symbols rely on
+  copy relocations, as GCC's `-no-pie` code does (`--assume-copy-relocs`; off by default).
+  Whether `ld` makes the copy is a property of the whole link, which the checker cannot see:
+  the user guarantees the contract of *Copy relocations* in `docs/ASM-aarch64.md`. -/
+  assumeCopyRelocs : Bool := false
+  /-- Under `nonPic`, let direct references to extern functions (their addresses, as in
+  `adrp x0, f; add x0, x0, :lo12:f`) rely on canonical PLT entries, as GCC's `-no-pie` code does
+  (`--assume-canonical-plt`; off by default). Whether `ld` makes the function's PLT entry its
+  address in every module is a property of the whole link, which the checker cannot see: the
+  user guarantees the contract of *Canonical PLT entries* in `docs/ASM-aarch64.md`. -/
+  assumeCanonicalPlt : Bool := false
   deriving Repr, Inhabited
 
 /-- Why `check` refuses a program. -/
@@ -112,8 +138,17 @@ inductive Error where
   /-- An address relaxation would move: a literal branch displacement, or a label plus a nonzero
   addend, in or into a section name where a branch is relaxed. -/
   | relaxation (pos : Pos) (what : String)
-  /-- A reference the milestone-15 reference rule refuses. -/
+  /-- A reference the code-model checker refuses (`checkCodeModel`). -/
   | reference (pos : Pos) (what : String)
+  /-- An emitted relocation of kind `kind` against `sym` that the code model does not allow
+  (`Program.relocErrors`; not expected beside `checkCodeModel`). -/
+  | relocKind (pos : Pos) (sym kind : String)
+  /-- An instruction that the encoder does not encode, or a data word outside the supported
+  shapes (`AArch64.wordUnmodelled`), so its relocations are
+  unknown (`Program.relocErrors`; reported only when no other check reports the program, since
+  the instruction and structural checkers give the reason); `sym` is the first name it refers
+  to (`""` if none). -/
+  | unencoded (pos : Pos) (sym : String)
   /-- An executable section larger than 127 MiB. -/
   | sectionSize (name : String) (size : Nat)
   /-- A section of `2 ^ 64` bytes or more, which ELF64 cannot represent. -/
@@ -153,6 +188,12 @@ def Error.rawText : Error → String
     | .relaxation p w => s!"{p.describe}: {w}, where branch relaxation inserts code (so the \
         address would move; use a label)"
     | .reference p w => s!"{p.describe}: {w}"
+    | .relocKind p l k => s!"{p.describe}: a relocation {k} against {repr l}, which the code \
+        model does not allow"
+    | .unencoded p l =>
+      let names := if l.isEmpty then "" else s!" referring to {repr l}"
+      s!"{p.describe}: an instruction or data word{names} whose relocations are unknown (the \
+        encoder does not encode the instruction, or the word is outside the supported shapes)"
     | .sectionSize n s => s!"section {n}: {s} bytes of code, more than 127 MiB (133169152 bytes)"
     | .sectionOverflow n s => s!"section {n}: {s} bytes, more than ELF64 can represent \
         (2^64 - 1)"
@@ -457,19 +498,17 @@ def relaxationErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos 
       | _ => []
     | _ => []
 
-/-- The names an instruction refers to by `adrp` (`true`) or `:lo12:` (`false`), with their
-addends. -/
-def pageRefs (i : Instr) : List (Bool × Kraken.Label × Int) :=
-  (AArch64.instrConsts i).filterMap fun
-    | (.adrp, .pg_hi21 x) | (.adrp, x) => (AArch64.labelAddend x).map (true, ·)
-    | (.lo12Imm, .lo12 x) | (.ldr64, .lo12 x) => (AArch64.labelAddend x).map (false, ·)
-    | _ => none
+/-- The text of an instruction or data word, as the errors quote it. -/
+def itemText : Item → String
+  | .kraken (.instr i) => Kraken.AArch64.Print.instr i
+  | .kraken (.word n e) => AArch64.printWord n e
+  | _ => ""
 
-/-- Why a reference to `l` is refused: not a label of this program, or preemptible. -/
+/-- Why a reference to `l` may not be folded: `l` is not a label of this program, or it is
+preemptible under the code model. -/
 def refIssue (cm : CodeModel) (N : Names) (l : Kraken.Label) : Option String :=
   if !N.secs.contains l then
-    some s!"{repr l} is not defined in this program (references to other objects' symbols \
-      need the GOT or the PLT: milestone 16)"
+    some s!"{repr l} is not defined in this program"
   else match N.syms[l]? with
     | some sym => if sym.preemptible cm then
         some s!"{repr l} is preemptible under --pic (a global or weak symbol of default \
@@ -494,24 +533,165 @@ def foldIssue (cm : CodeModel) (N : Names) (l : Kraken.Label) : Option String :=
       | none => none
 
 /-- Why a reference from section `s` to `l` would not be loaded: `s` is allocated and `l`'s
-section is not. -/
+section is not. Only labels of this program are judged: for a symbol another object of the link
+defines (a hidden import, say), that its section is allocated is a whole-link requirement, the
+user's. -/
 def loadIssue (N : Names) (s : Section) (l : Kraken.Label) : Option String :=
   if !s.name.flags.alloc then none else match N.secs[l]? with
     | some ls => if N.alloc.getD ls true then none else
         some s!"{repr l} is in the non-allocated section {ls}, which is not loaded"
     | none => none
 
-/-- The largest addend of an `adrp` or 4-byte data word, in absolute value, below `2 ^ 31`: with
-the 127 MiB section limit and the small code model, the page displacement then fits
-`ADR_PREL_PG_HI21`'s `[-2^32, 2^32)`, and the value `ABS32`/`PREL32` (conservative until
-milestone 16). -/
+/-- The addends GNU `as` and `ld` take for an `adrp` and a 4-byte data word: `[-2^31, 2^31)`
+(black box: `as` rejects `.4byte .Lx+2^32`, absolute or relative, and `ld` rejects
+`adrp x0, .Lx+2^32` at `.Lx`). -/
 def addendOk (a : Int) : Bool := decide (-2 ^ 31 ≤ a ∧ a < 2 ^ 31)
 
-/-- A scaled `:lo12:` access (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or `prfm`
-of `2`, `4` or `8` bytes) to `l + a`, `l` a label of this program, at a multiple of its size:
-the section is guaranteed that alignment and `l + a` is at a multiple of it at the layout `L`
-(the linker refuses the relocation otherwise). -/
-def lo12AlignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (i : Instr) : List Error :=
+/-- The addend rules of a relocated reference `r` (an `adrp`, a `:lo12:` operand, a `b`/`bl`
+the assembler does not resolve, or a data word): to a label of this program, `l + a` is within
+`l`'s section at the layout `L` (from its start to its end, inclusive), so that it is in the
+window the code model guarantees for the section, and for a weak definition `|a|` is also at
+most `Check.addendBound` (a strong definition in another object replaces it, and `as` writes the
+relocation against the symbol, so the address follows that definition: black box); to a common
+symbol (which has no label),
+`l + a` is within it (from 0 to its size, inclusive); to another name not defined here, `|a|`
+is at most `Check.addendBound` (`2 ^ 22`); and an `adrp`'s and a 4-byte word's addend is in `[-2^31, 2^31)`
+(`addendOk`). -/
+def addendIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
+  let a := r.addend
+  match L.labels[r.sym]? with
+  | some (ls, o) =>
+    let off : Int := (o : Int) + a
+    let size := L.sizes.getD ls 0
+    if off < 0 || off > size then
+      some s!"the address {repr r.sym}{AArch64.addendText a} is at offset {off} of section {ls}, \
+        outside it (0 to {size}): a reference to a label of this program stays within the \
+        label's section"
+    else if (N.syms[r.sym]?.any (·.binding == .weak)) && a.natAbs > Check.addendBound then
+      some s!"the addend {a} of a reference to the weak definition {repr r.sym} is beyond ±2^22 \
+        (4194304), the code model's bound: a strong definition in another object would replace \
+        it, so the address need not be in this section"
+    else if (r.field == .page || r.field matches .data _ 4) && !addendOk a then
+      some s!"the addend {a} is not in [-2^31, 2^31)"
+    else none
+  | none =>
+    match N.syms[r.sym]?.bind (·.definition) with
+    | some (.common size _) =>
+      if a < 0 || a > size then
+        some s!"the address {repr r.sym}{AArch64.addendText a} is outside the common symbol \
+          {repr r.sym} (0 to {size}): a reference to a common symbol stays within it"
+      else if (r.field == .page || r.field matches .data _ 4) && !addendOk a then
+        some s!"the addend {a} is not in [-2^31, 2^31)"
+      else none
+    | _ =>
+      if a.natAbs ≤ Check.addendBound then none else
+      some s!"the addend {a} of a reference to {repr r.sym}, which is not defined in this \
+        program, is beyond ±2^22 (4194304), the code model's bound"
+
+/-- What `checkCodeModel` knows of `l` under `cm`, for a reference from `s` (`symInfo`). -/
+def Names.info (N : Names) (cm : CodeModel) (s : Section) (l : Kraken.Label) : SymInfo :=
+  symInfo cm N.secs N.syms s.name.name l
+
+/-- Why the name `l` is preemptible under `cm`. -/
+def preWhy (N : Names) (l : Kraken.Label) : String :=
+  if N.syms[l]?.any (·.isCommon) then
+    "is a common symbol of default visibility (another object's definition may take its place)"
+  else if N.secs.contains l then
+    "is preemptible under --pic (a global or weak symbol of default visibility: make it hidden, \
+      or use a local alias)"
+  else "is not defined in this program (it may be in a shared library)"
+
+/-- The text of a code-model error at a reference to `l` from section `s` (`si` its symbol's
+facts, with the evidence fields). -/
+def _root_.AArch64Asm.RefIssue.text (t : Target) (N : Names) (s : Section) (si : SymInfo) (l : Kraken.Label) :
+    RefIssue → String
+  | .gotLocal => s!"a GOT reference to {repr l}, which has local binding (GNU as writes its \
+      relocation against the section symbol plus an offset, and ld drops the offset, so the slot \
+      would hold the section's start; refer to it directly)"
+  | .nullableBranch => s!"a branch to the undefined weak symbol {repr l} (it may be absent: ld \
+      turns the branch into a nop in a static link, and into a call through a PLT entry to \
+      address 0 otherwise; load its address from its GOT slot and call it only if it is not 0: \
+      adrp x16, :got:{l}; ldr x16, [x16, :got_lo12:{l}]; cbz x16, 1f; blr x16; 1:)"
+  | .nullableDirect => s!"a direct reference to the undefined weak symbol {repr l} (it may be \
+      absent, at address 0, but ld may resolve a direct reference to it elsewhere, silently: \
+      load its address from its GOT slot, adrp Xd, :got:{l}; ldr Xd, [Xd, :got_lo12:{l}])"
+  | .preemptibleDirect =>
+    let hint := if t.codeModel != .nonPic then "" else
+      (if si.copy && !t.assumeCopyRelocs then
+        ", or, under the copy-relocation contract, opt in with --assume-copy-relocs" else "") ++
+      (if si.cplt && !t.assumeCanonicalPlt then
+        ", or, under the canonical-PLT contract, opt in with --assume-canonical-plt" else "")
+    s!"a direct reference to {repr l}, which {preWhy N l}: reach it through its GOT slot \
+      (adrp Xd, :got:{l}; ldr Xd, [Xd, :got_lo12:{l}]){hint}"
+  | .abs32Shared => s!"a 4-byte absolute data word to {repr l}, which {preWhy N l}: ld refuses \
+      R_AARCH64_ABS32 against it unless another reference of the program forces a copy \
+      relocation or a canonical PLT entry (opted in, under the contract, with \
+      --assume-copy-relocs or --assume-canonical-plt; the word itself forces neither); use 8 bytes"
+  | .abs32Pic => s!"a 4-byte absolute data word to {repr l} under --pie or --pic (it cannot be \
+      relocated at load time; use 8 bytes)"
+  | .textReloc => s!"an absolute data word to {repr l} in the read-only section {s.name.name} \
+      under --pie or --pic (its dynamic relocation would be a text relocation; put it in a \
+      writable section)"
+  | .functionWord => s!"an 8-byte data word to {repr l}, which may be a shared library's \
+      function: in a non-PIE executable ld resolves the word to a canonical PLT entry, the \
+      function's address only under the canonical-PLT contract (opt in with \
+      --assume-canonical-plt; or give the symbol type object if it is a data object, or load \
+      its address from its GOT slot, adrp Xd, :got:{l}; ldr Xd, [Xd, :got_lo12:{l}])"
+  | .nullableAddend => s!"an 8-byte data word to the undefined weak symbol {repr l} with a \
+      nonzero addend (ld resolves it to the symbol's address plus the addend, so when the symbol \
+      is absent the word holds the addend, not 0; use the addend 0 and add it after testing the \
+      word for 0)"
+  | .nullableFunctionWord => s!"an 8-byte data word to the undefined weak symbol {repr l} in a \
+      non-PIE executable: if a shared library defines it as a function, ld resolves the word to \
+      a PLT entry that is not canonical, which is not 0 when the function is absent and is not \
+      its address elsewhere, silently (load its address from its GOT slot, adrp Xd, :got:{l}; \
+      ldr Xd, [Xd, :got_lo12:{l}], or give the symbol type object if it is a data object)"
+
+/-- The error of one reference `r` from section `s` (`si` its symbol's facts), if any: the code
+model's (`Check.refError?`), then, for a word relative to itself to a label of its own section
+name (which `as` folds), the fold rules (`foldIssue`) and its addend; for any other relocated
+reference but a local-only branch, the load rule (`loadIssue`, but for `b`/`bl`, whose branch
+rules have it) and the addend rules (`addendIssue`); for a GOT form, the load rule (the slot of
+a symbol of a non-allocated section would not hold a loaded address). -/
+def refMessage? (t : Target) (N : Names) (L : Layout.Layout) (s : Section) (si : SymInfo)
+    (r : Ref) : Option String :=
+  let dsoFn := N.syms[r.sym]?.any fun y => y.type != .object && y.visibility == .default
+  match Check.refError? t.codeModel t.assumeCanonicalPlt s.name si dsoFn r with
+  | some k => some (k.text t N s si r.sym)
+  | none =>
+    if r.got then loadIssue N s r.sym
+    else if r.field matches .condbr19 | .tstbr14 | .adr then none
+    else if r.field matches .data true _ && si.here then
+      (foldIssue t.codeModel N r.sym).orElse fun _ =>
+        if r.field == .data true 4 && !addendOk r.addend then
+          some s!"the addend {r.addend} is not in [-2^31, 2^31)" else none
+    else if r.resolvedByAs si then none
+    else
+      let load := if r.field matches .branch26 _ then none else loadIssue N s r.sym
+      load.orElse fun _ => addendIssue N L r
+
+/-- A scaled `:lo12:` access (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or `prfm` of
+`2`, `4` or `8` bytes) to `l + a`, `l` a label of this program, at a multiple of its size: the
+section is guaranteed that alignment and `l + a` is at a multiple of it at the layout `L` (the
+linker refuses the relocation otherwise). For a weak definition, a strong definition in another
+object replaces it; that the replacement's address plus `a` is a multiple of the access size is a
+link requirement, the user's (its alignment alone is not enough when `a` is not a multiple of the
+size: black box, an 8-aligned replacement makes `w+4` misaligned, and `ld` refuses the access,
+"relocation truncated to fit"; it does not mislink). For a common symbol `l` (which has no label),
+the alignment is the symbol's, and `a` is a multiple of the size: `as` places a local one at a
+multiple of its alignment, and `ld` a global one, unless a strong definition elsewhere in the link
+replaces it; that definition's alignment (and size) at least the common's is then a link
+requirement, the user's (black box: with a smaller one `ld` warns, and refuses an access it
+misaligns; it does not mislink). For a function that relies on a canonical PLT entry (`plt`: its
+`SymInfo.cpltForced`), the entry is at a multiple of 8 (black box: `.plt` is aligned to 16, its
+entries are 16 bytes, and 24 under `-z force-bti` or `-z pac-plt`), and `a` is a multiple of the
+size; if another object of the link defines the function, `ld` resolves the reference to it and
+makes no entry, and that definition's address plus `a` a multiple of the size is a link requirement,
+the user's (black box: `ld` refuses an access it misaligns). A copied object's alignment is `ld`'s
+choice and another object's label's is that object's: those are the user's contract (`ld` refuses a
+misaligned access, it does not mislink). -/
+def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool) (pos : Pos)
+    (i : Instr) : List Error :=
   match Encode.encode i with
   | .error _ => []
   | .ok frag => frag.fixups.filterMap fun f =>
@@ -519,7 +699,17 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (i : Instr) : Li
       | .ldst16AbsLo12Nc => 2 | .ldst32AbsLo12Nc => 4 | .ldst64AbsLo12Nc => 8 | _ => 1
     if scale == 1 then none else
     match (L.labels[f.symbol]? : Option (String × Nat)) with
-    | none => none
+    | none => match N.syms[f.symbol]?.bind (·.definition) with
+      | some (Definition.common _ al) =>
+        if al % scale == 0 && f.addend % (scale : Int) == 0 then none else
+        some (.reference pos s!"{Kraken.AArch64.Print.instr i}: a {scale}-byte :lo12: access to \
+          {repr f.symbol}{AArch64.addendText f.addend}, at offset {f.addend} of the common symbol \
+          {repr f.symbol} (aligned to {al}), not a multiple of {scale}")
+      | _ =>
+        if !plt f.symbol || f.addend % (scale : Int) == 0 then none else
+        some (.reference pos s!"{Kraken.AArch64.Print.instr i}: a {scale}-byte :lo12: access to \
+          {repr f.symbol}{AArch64.addendText f.addend}, at offset {f.addend} of its canonical PLT \
+          entry (aligned to 8), not a multiple of {scale}")
     | some (ls, o) =>
       let al := N.align.getD ls 1
       let off := (o : Int) + f.addend
@@ -528,57 +718,100 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (i : Instr) : Li
         {repr f.symbol}{AArch64.addendText f.addend}, at offset {off} of section {ls} (aligned to \
         {al}), not a multiple of {scale}")
 
-/-- The symbols of an instruction's GOT forms (`adrp Xd, :got:s`, the unsigned offset of a 64-bit
-`ldr Xt, [Xn, :got_lo12:s]`), which `instrIssues` accepts in their places. -/
-def gotRefs (i : Instr) : List Kraken.Label :=
-  (AArch64.instrConsts i).filterMap fun
-    | (.adrp, .pg_hi21 (.sym .got l)) | (.ldr64, .lo12 (.sym .got l)) => some l
-    | _ => none
-
-/-- The milestone-15 reference rule (see the module documentation). -/
-def referenceErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout) :
-    List Error :=
+/-- **The code-model checker** (see the module documentation and `AArch64Asm.Program.CodeModel`):
+every reference of every item by `refMessage?`, with the evidence of copy relocations and
+canonical PLT entries (`SymInfo.copyForced`, `cpltForced`: under `nonPic`, opted in, and some
+reference of the program forces it, `Program.forced`, which the link check shares); an
+instruction none of whose references is refused also has its scaled `:lo12:` accesses checked
+(`lo12AlignErrors`); and a difference of labels, which `as` folds, names labels of this program
+that `foldIssue` allows. -/
+def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
+  let cm := t.codeModel
+  let F := p.forced cm t.assumeCopyRelocs t.assumeCanonicalPlt
   p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
     let pos := Pos.item si ii
+    let info (l : Kraken.Label) : SymInfo := withForced F l (N.info cm s l)
+    let txt := itemText it
+    let refs := (itemRefs it).filterMap fun r =>
+      (refMessage? t N L s (info r.sym) r).map fun w => Error.reference pos s!"{txt}: {w}"
     match it with
     | .kraken (.instr i) =>
-      let txt := Kraken.AArch64.Print.instr i
-      let got := (gotRefs i).map fun l =>
-        Error.reference pos s!"{txt}: a GOT reference to {repr l}, not accepted yet (the \
-          code-model rules of milestone 16, step 16.4, replace the conservative reference rule)"
-      let refs := got ++ (pageRefs i).flatMap fun (isAdrp, l, a) =>
-        (((refIssue cm N l).orElse fun _ => loadIssue N s l).map fun w =>
-          Error.reference pos s!"{txt}: {w}").toList ++
-        (if isAdrp && !addendOk a then
-          [.reference pos s!"{txt}: the addend {a} is not in [-2^31, 2^31)"] else [])
-      if !refs.isEmpty then refs else lo12AlignErrors N L pos i
+      if !refs.isEmpty then refs else lo12AlignErrors N L (fun l => (info l).cpltForced) pos i
     | .kraken (.word n e) =>
       match AArch64.wordShape n e with
-      | some (.abs l a) =>
-        (((refIssue cm N l).orElse fun _ => loadIssue N s l).map fun w =>
-          Error.reference pos s!"a data word to {w}").toList ++
-        (if n == 4 && !addendOk a then
-          [.reference pos s!"a 4-byte data word to {repr l} with the addend {a}, not in \
-            [-2^31, 2^31)"] else []) ++
-        (if n == 4 && cm != .nonPic then
-          [.reference pos s!"a 4-byte absolute data word to {repr l} under --pie or --pic \
-            (it cannot be relocated at load time; use 8 bytes)"] else []) ++
-        (if cm != .nonPic && !s.name.flags.write then
-          [.reference pos s!"an absolute data word to {repr l} in the read-only section \
-            {s.name.name} under --pie or --pic (its dynamic relocation would be a text \
-            relocation; put it in a writable section)"] else [])
-      | some (.pcRel l a) =>
-        let fold := if N.secs[l]? == some s.name.name then foldIssue cm N l else refIssue cm N l
-        ((fold.orElse fun _ => loadIssue N s l).map fun w =>
-          Error.reference pos s!"a data word to {w}").toList ++
-        (if n == 4 && !addendOk a then
-          [.reference pos s!"a 4-byte data word to {repr l} with the addend {a}, not in \
-            [-2^31, 2^31)"] else [])
       | some (.diff a b) =>
         ([a, b].filterMap (foldIssue cm N)).take 1 |>.map fun w =>
-          Error.reference pos s!"a difference of labels: {w}"
-      | _ => []
+          Error.reference pos s!"{txt}: a difference of labels: {w}"
+      | _ => refs
     | _ => []
+
+/-- The link checker's errors from `Program.relocErrors`, as `Error`s. -/
+def relocError : Pos × RelocIssue → Error
+  | (pos, .kind l k) => .relocKind pos l k
+  | (pos, .unencoded l) => .unencoded pos l
+
+/-- The position an error is at, if it has one. -/
+def _root_.AArch64Asm.Error.itemPos? : Error → Option Pos
+  | .program e => some e.pos
+  | .instr p _ | .instrOffset p _ | .cfiOffset p _ | .branchTarget p .. | .branchRange p ..
+  | .misalignedTarget p .. | .relaxation p _ | .reference p _ | .relocKind p .. | .unencoded p _ =>
+    some p
+  | .sectionSize .. | .sectionOverflow .. | .internal _ => none
+
+/-- The items (section and item index) some error of `es` is at, collected once, so that
+filtering by them is linear (as `formItems`). -/
+def reportedItems (es : List Error) : Std.HashSet (Nat × Nat) :=
+  es.foldl (init := {}) fun acc e => match e.itemPos? with
+    | some (.item si ii) => acc.insert (si, ii)
+    | _ => acc
+
+/-- Whether `pos` is an item of `S` (`reportedItems`). -/
+def atItem (S : Std.HashSet (Nat × Nat)) : Pos → Bool
+  | .item si ii => S.contains (si, ii)
+  | _ => false
+
+theorem atItem_nil (pos : Pos) : atItem (reportedItems []) pos = false := by
+  cases pos <;> simp [atItem, reportedItems]
+
+/-- **The link checker**, stage 7 of `check`: the code-model checker, and, at the items it does
+not report, the emitted relocations the code model does not allow and the items whose
+relocations are unknown (`Program.relocErrors`), as on x86-64 (`X86Asm.Program.checkLink`). It
+assumes stages 1 to 6 passed: on a program the structural checker refuses (an undeclared name,
+a label difference across sections, an operand outside the supported shapes) it may find
+nothing, since it works on the references and fixups those stages make the program's. The
+guarantee is `CheckedProgram.fixups_allowed`. -/
+def checkLink (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
+  let e := checkCodeModel t p N L
+  let S := reportedItems e
+  e ++ ((p.relocErrors t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt).filter fun (pos, _) =>
+    !atItem S pos).map relocError
+
+theorem relocErrors_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
+    (h : checkLink t p N L = []) :
+    p.relocErrors t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt = [] := by
+  simp only [checkLink, List.append_eq_nil_iff, List.map_eq_nil_iff] at h
+  obtain ⟨h1, h2⟩ := h
+  rw [h1] at h2
+  rw [List.filter_eq_nil_iff] at h2
+  exact List.eq_nil_iff_forall_not_mem.mpr fun x hx => by
+    have := h2 x hx
+    simp [atItem_nil] at this
+
+/-- If the link checker finds nothing, every instruction of the program is encoded, so
+`itemFixups` has all its modelled relocations. -/
+theorem encode_ok_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
+    (h : checkLink t p N L = []) {s : Section} (hs : s ∈ p.sections) {i : Instr}
+    (hit : Item.kraken (.instr i) ∈ s.items) :
+    ∃ frag, Encode.encode i = .ok frag :=
+  Program.encode_ok_of_relocErrors (relocErrors_of_checkLink h) hs hit
+
+/-- If the link checker finds nothing, every data word of the program has a modelled shape, so
+`itemFixups` has all its modelled relocations. -/
+theorem word_modelled_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
+    (h : checkLink t p N L = []) {s : Section} (hs : s ∈ p.sections) {n : Nat} {e : ConstExpr}
+    (hit : Item.kraken (.word n e) ∈ s.items) : AArch64.wordUnmodelled n e = false :=
+  Program.word_modelled_of_relocErrors (relocErrors_of_checkLink h) hs hit
+
 
 /-- The largest executable section, 127 MiB. -/
 def maxCodeSection : Nat := 127 * 2 ^ 20
@@ -597,6 +830,32 @@ def sizeErrors (p : Program) (L : Layout.Layout) : List Error :=
 
 end Interface
 
+namespace Interface
+
+/-- Whether an error is `Error.unencoded`. -/
+def _root_.AArch64Asm.Error.isUnencoded : Error → Bool
+  | .unencoded .. => true
+  | _ => false
+
+/-- Whether an error is `Error.relocKind`. -/
+def _root_.AArch64Asm.Error.isRelocKind : Error → Bool
+  | .relocKind .. => true
+  | _ => false
+
+/-- The link checker's errors as `check` reports them, after the errors `prior` of the earlier
+checks: all of them when there are none, and otherwise without `Error.unencoded` (whose
+instruction the instruction checker, or a form issue at it, already reports with its reason) and
+without an `Error.relocKind` at an item `prior` reports (a local-only branch to a name defined
+elsewhere, say, whose branch-target error gives the reason). -/
+def linkErrors (prior : List Error) (t : Target) (p : Program) (N : Names) (L : Layout.Layout) :
+    List Error :=
+  if prior.isEmpty then checkLink t p N L else
+  let S := reportedItems prior
+  (checkLink t p N L).filter fun e =>
+    !(e.isUnencoded || (e.isRelocKind && (e.itemPos?.map (atItem S)).getD false))
+
+end Interface
+
 open Interface in
 /-- Every error `check` reports for `p` with the relaxation flags `F` (see the module
 documentation). -/
@@ -610,9 +869,9 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let R := Layout.relaxedAt F
   let br := branchErrors t.codeModel p N L R
   let rel := relaxationErrors p N L R
-  let refs := referenceErrors t.codeModel p N L
+  let link := linkErrors (structural ++ instr ++ nm ++ lay ++ br ++ rel) t p N L
   let size := sizeErrors p L
-  (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ refs ++ size).toArray
+  (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size).toArray
 
 /-- Every error `check` reports (see the module documentation), at the layout after relaxation. -/
 def checkErrors (t : Target) (p : Program) : Array Error :=
@@ -638,11 +897,22 @@ def check (t : Target) (p : Program) : Except (Array Error) CheckedProgram :=
     .ok ⟨t, q, h⟩
   else .error (#[.internal "the relaxed program does not pass the checks"] ++ checkErrors t q)
 
+/-- Whether undefined functions are written as `STT_FUNC` (`PrintOptions.typedImports`): under
+`nonPic` with `assumeCanonicalPlt`, where a direct reference to a function relies on `ld` giving
+it a canonical PLT entry. `ld` gives one for an `STT_FUNC` reference even when the provider's
+symbol is untyped, but for an untyped reference to an untyped provider's symbol it copies the
+function's bytes into the executable's data instead (`R_AARCH64_COPY`; black box, 2.42,
+2.45.1, 2.46: a call through the address then faults). As on x86-64
+(`X86Asm.Target.typedImports`). -/
+def Target.typedImports (t : Target) : Bool := t.codeModel == .nonPic && t.assumeCanonicalPlt
+
 /-- The checked program as GNU `as` source: `.arch_extension pauth` first when the `pauth`
-feature is enabled (`as` needs it for `retaa`/`retab`), then `Program.print`. -/
+feature is enabled (`as` needs it for `retaa`/`retab`), then `Program.print`, with undefined
+functions typed under `Target.typedImports` (whatever `opts.typedImports` says: the target
+decides it). -/
 def print (c : CheckedProgram) (opts : PrintOptions := {}) : String :=
   (if c.target.features.contains .pauth then "\t.arch_extension pauth\n" else "") ++
-    c.program.print opts
+    c.program.print { opts with typedImports := c.target.typedImports }
 
 /-- `check`, then `print`. -/
 def emit (t : Target) (p : Program) (opts : PrintOptions := {}) : Except (Array Error) String :=
@@ -686,18 +956,67 @@ theorem parts : c.program.check = [] ∧
       (Layout.finalLayout c.program) (Layout.relaxedAt (Layout.relaxFlags c.program)) = [] ∧
     Interface.relaxationErrors c.program (Interface.names c.program)
       (Layout.finalLayout c.program) (Layout.relaxedAt (Layout.relaxFlags c.program)) = [] ∧
-    Interface.referenceErrors c.target.codeModel c.program (Interface.names c.program)
+    Interface.checkLink c.target c.program (Interface.names c.program)
       (Layout.finalLayout c.program) = [] ∧
     Interface.sizeErrors c.program (Layout.finalLayout c.program) = [] := by
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨hs, hi⟩, hn⟩, hl⟩, hb⟩, hx⟩, hr⟩, hz⟩ := h
-  rw [hs, Interface.instrErrorsBeside_nil] at hi
-  exact ⟨hs, hi, hn, hl, hb, hx, hr, hz⟩
+  have hs' : c.program.check = [] := by simpa using hs
+  rw [hs', Interface.instrErrorsBeside_nil] at hi
+  rw [hs', Interface.instrErrorsBeside_nil, hi] at hr
+  simp only [hn, hl, hb, hx, List.map_nil, List.append_nil, Interface.linkErrors,
+    List.isEmpty_nil, ite_true] at hr
+  exact ⟨hs', hi, hn, hl, hb, hx, hr, hz⟩
 
 /-- A checked program passes the structural checker. -/
 theorem wellFormed : c.program.check = [] := c.parts.1
+
+/-- A checked program passes the link checker for its target (the code model, and the opt-ins
+`assumeCopyRelocs` and `assumeCanonicalPlt`), at its own layout, so `Interface.encode_ok_of_checkLink`
+and `Program.allowed_of_relocErrors` (through `Interface.relocErrors_of_checkLink`) apply to it. -/
+theorem checkLink : Interface.checkLink c.target c.program (Interface.names c.program)
+    (Layout.finalLayout c.program) = [] :=
+  c.parts.2.2.2.2.2.2.1
+
+/-! The link checker's guarantee. `Interface.checkLink` is stage 7: it assumes stages 1 to 6
+passed (the structural checker above all: every name declared or defined, every data word of a
+supported shape, a label difference within one section, every operand of a supported shape),
+since only then do `itemFixups` model all of an item's relocations. A checked program passes
+all of them (`wellFormed`, `parts`), so the guarantee is stated here, about `itemFixups`; that
+they are what GNU `as` emits is a separate assumption, checked by the encoding oracle. -/
+
+/-- **Every modelled relocation of a checked program is allowed**: each fixup of each item
+(`itemFixups`: the encoder's of an instruction, `AArch64.wordFixup` of a data word) is of a kind
+the code model allows for its symbol, given the forcing evidence (`fixupAllowed`,
+`Program.relocInfo`), or one `as` resolves itself. That these are the relocations GNU `as`
+emits is a separate assumption, which the encoding oracle checks for instructions, its
+folding of a local label into its section symbol plus an offset included
+(`docs/ASM-aarch64.md`, "The link check"). Not covered: the relocations `as` generates for
+metadata, such as the `R_AARCH64_PREL32` from `.eh_frame` to the code that the CFI directives
+(`.cfi_startproc` …) make; `itemFixups` has none for a CFI item. -/
+theorem fixups_allowed {s : Section} (hs : s ∈ c.program.sections) {it : Item}
+    (hit : it ∈ s.items) {f : VerifiedAsm.Encode.Fixup Encode.RelocKind} (hf : f ∈ itemFixups it) :
+    fixupAllowed c.target.codeModel it.isInstr
+      (c.program.relocInfo c.target.codeModel c.target.assumeCopyRelocs c.target.assumeCanonicalPlt
+        s.name.name f.symbol) f = true :=
+  Program.allowed_of_relocErrors (Interface.relocErrors_of_checkLink c.checkLink) hs hit hf
+
+/-- Every instruction of a checked program encodes (`Encode.encode`), so `itemFixups` has its
+modelled relocations. -/
+theorem encode_ok {s : Section} (hs : s ∈ c.program.sections) {i : Instr}
+    (hit : Item.kraken (.instr i) ∈ s.items) : ∃ frag, Encode.encode i = .ok frag :=
+  Interface.encode_ok_of_checkLink c.checkLink hs hit
+
+/-- Every data word of a checked program has a modelled shape (`AArch64.wordShape`), so
+`itemFixups` has its modelled relocation. This is about the shape only: that `as` folds a
+difference of labels, which has none, needs both labels in one section and labels it may fold,
+which `check` also requires (stages 1 and 6: `diffSections`, `foldIssue`) but this theorem does
+not state. -/
+theorem word_modelled {s : Section} (hs : s ∈ c.program.sections) {n : Nat} {e : ConstExpr}
+    (hit : Item.kraken (.word n e) ∈ s.items) : AArch64.wordUnmodelled n e = false :=
+  Interface.word_modelled_of_checkLink c.checkLink hs hit
 
 /-- Every instruction of a checked program encodes, with its features enabled. -/
 theorem instr_ok {pos : Pos} {i : Instr} (h : (pos, i) ∈ Interface.instrs c.program) :

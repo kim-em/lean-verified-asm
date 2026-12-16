@@ -1,0 +1,27 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "main", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}}}},
+    {"name": "stdout", "type": "object"},
+    {"name": "fputs", "type": "function"}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "main"},
+      {"instr": {"op": "STP", "size": 64, "src1": "x29", "src2": "x30", "dst": {"base": "sp", "imm": -16, "index": "pre"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}},
+      {"comment": "stdout's address from its GOT slot, then the FILE * it holds"},
+      {"instr": {"op": "ADRP", "dst": "x1", "target": ["pg_hi21", {"sym": "stdout", "modifier": "got"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x1", "src": {"base": "x1", "imm": ["lo12", {"sym": "stdout", "modifier": "got"}]}}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x1", "src": {"base": "x1"}}},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": {"label": ".Lmsg"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"label": ".Lmsg"}]}}},
+      {"instr": {"op": "BL", "target": {"label": "fputs"}}},
+      {"instr": {"op": "MOVZ", "size": 32, "dst": "w0", "imm": 0}},
+      {"instr": {"op": "LDP", "size": 64, "dst1": "x29", "dst2": "x30", "src": {"base": "sp", "imm": 16, "index": "post"}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lmain_end"}
+    ]},
+    {"name": ".rodata", "items": [{"label": ".Lmsg"}, {"cstring": "through the GOT\n"}]}
+  ]
+}

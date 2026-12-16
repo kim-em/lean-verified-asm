@@ -7,9 +7,17 @@
 # `check` accepts (with `--target=aarch64` alone), is written by `lean-verified-asm` (the host
 # build, run natively) and assembled by the AArch64 `as` on PATH with --fatal-warnings to an
 # AArch64 object. A case with `a64source` must start with that text; one with `a64relocs` must
-# have exactly those relocation types (`readelf -r`, as a set); one with `a64run` is linked with
+# have exactly those relocation types (`readelf -r`, as a set); one with `a64fixups` exactly those
+# relocations, as `SECTION OFFSET TYPE SYMBOL+ADDEND` lines in hexadecimal (the modelled ones,
+# which `lake test` checks: tests/A64LinkTests.lean, `wordFixupFailures`), or those of
+# `a64fixupsFolded` (an `as` that folds local function symbols into the section symbol, as 2.42
+# and 2.45.1 do; 2.46 keeps them); one with `a64run` is linked with
 # `gcc` and its `link` flags (`-pie` or `-no-pie`, never the default) and run under
-# `${LXA_EXEC:-}`, and must exit 0 with exactly its `stdout`. The CI step
+# `${LXA_EXEC:-}`, and must exit 0 with exactly its `stdout`; with `dso`, an assembly file built
+# by `gcc -shared -nostdlib` into a shared library the program is linked against (found at run
+# time by its run path); with `main`, the object is linked by its `link` flags (`-shared`, with
+# `-Wl,-z,text`) into a shared library, and `main`, an assembly file, into a non-PIE executable
+# against it, which is run instead. The CI step
 # "AArch64: CLI output assembles" (docs/AARCH64-TOOLCHAIN.md: native tool names, `LXA_EXEC`).
 # Further AArch64 assemblers, such as other binutils versions, can be given in
 # LXA_A64_EXTRA_AS, separated by spaces, or as binutils directories in LXA_A64_EXTRA_BIN
@@ -46,9 +54,21 @@ def emit(name, path, flags, c):
         open(os.path.join(tmp, name + ".source"), "w").write(c["a64source"])
     if "a64relocs" in c:
         open(os.path.join(tmp, name + ".relocs"), "w").write("".join(r + "\n" for r in sorted(c["a64relocs"])))
+    for k in ("a64fixups", "a64fixupsFolded"):
+        if k in c and not (isinstance(c[k], list) and all(isinstance(r, str) for r in c[k])):
+            sys.exit(f"{name}: {k} is not a list of strings")
+    if "a64fixupsFolded" in c and "a64fixups" not in c:
+        sys.exit(f"{name}: a64fixupsFolded without a64fixups")
+    if "a64fixups" in c:
+        open(os.path.join(tmp, name + ".fixups"), "w").write("".join(r + "\n" for r in sorted(c["a64fixups"])))
+        open(os.path.join(tmp, name + ".fixups2"), "w").write("".join(r + "\n" for r in sorted(c.get("a64fixupsFolded", c["a64fixups"]))))
     if "a64run" in c:
         open(os.path.join(tmp, name + ".link"), "w").write(" ".join(c["a64run"]["link"]))
         open(os.path.join(tmp, name + ".stdout"), "w").write(c["a64run"]["stdout"])
+        if "dso" in c["a64run"]:
+            open(os.path.join(tmp, name + ".dso"), "w").write(c["a64run"]["dso"])
+        if "main" in c["a64run"]:
+            open(os.path.join(tmp, name + ".main"), "w").write(c["a64run"]["main"])
 for i, c in enumerate(json.load(open("tests/json/cases.json"))):
     if "--target=aarch64" in c.get("flags", []) and c.get("exit", 0) == 0:
         emit(f"case{i}", os.path.join("tests/json", c["file"]), c["flags"], c)
@@ -78,11 +98,35 @@ while IFS=$'\t' read -r -a f; do
       cmp -s "$tmp/relocs" "$tmp/$name.relocs" ||
         { echo "FAIL: $name: relocations $(tr '\n' ' ' < "$tmp/relocs")(expected $(tr '\n' ' ' < "$tmp/$name.relocs"))"; fail=1; }
     fi
+    if [ -f "$tmp/$name.fixups" ]; then
+      LC_ALL=C readelf -r -W "$o" | awk '
+        /^Relocation section/ { sec = $3; gsub(/\047/, "", sec); sub(/^\.rela/, "", sec) }
+        $3 ~ /^R_AARCH64_/ { off = $1; sub(/^0+/, "", off); if (off == "") off = "0"
+          print sec, off, $3, $5 ($6 == "-" ? "-" : "+") ($7 == "" ? "0" : $7) }' | LC_ALL=C sort > "$tmp/fixups"
+      cmp -s "$tmp/fixups" "$tmp/$name.fixups" || cmp -s "$tmp/fixups" "$tmp/$name.fixups2" ||
+        { echo "FAIL: $name: $asm: relocations $(tr '\n' ';' < "$tmp/fixups") (expected $(tr '\n' ';' < "$tmp/$name.fixups"))"; fail=1; }
+    fi
     n=$((n + 1))
   done
   if [ -f "$tmp/$name.link" ] && [ -f "$tmp/$name.0.o" ]; then
     read -r -a link < "$tmp/$name.link" || true  # no newline at the end
-    if ! gcc "${link[@]}" -o "$tmp/$name.exe" "$tmp/$name.0.o" 2> "$tmp/err"; then
+    dsolink=()
+    if [ -f "$tmp/$name.dso" ]; then
+      dso=$(cat "$tmp/$name.dso")
+      if ! gcc -shared -nostdlib -Wl,-soname,lib$name.so -o "$tmp/lib$name.so" "$dso" 2> "$tmp/err"; then
+        echo "FAIL: $name: gcc cannot build the shared library $dso:"; head -5 "$tmp/err"; fail=1; continue
+      fi
+      dsolink=("$tmp/lib$name.so" "-Wl,-rpath,$tmp")
+    fi
+    if [ -f "$tmp/$name.main" ]; then
+      main=$(cat "$tmp/$name.main")
+      if ! gcc "${link[@]}" -Wl,-soname,lib$name.so -o "$tmp/lib$name.so" "$tmp/$name.0.o" 2> "$tmp/err"; then
+        echo "FAIL: $name: gcc ${link[*]} cannot link it:"; head -5 "$tmp/err"; fail=1; continue
+      fi
+      if ! gcc -no-pie -o "$tmp/$name.exe" "$main" "$tmp/lib$name.so" "-Wl,-rpath,$tmp" 2> "$tmp/err"; then
+        echo "FAIL: $name: gcc -no-pie cannot link $main against it:"; head -5 "$tmp/err"; fail=1; continue
+      fi
+    elif ! gcc "${link[@]}" -o "$tmp/$name.exe" "$tmp/$name.0.o" ${dsolink[@]+"${dsolink[@]}"} 2> "$tmp/err"; then
       echo "FAIL: $name: gcc ${link[*]} cannot link it:"; head -5 "$tmp/err"; fail=1; continue
     fi
     st=0; "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?

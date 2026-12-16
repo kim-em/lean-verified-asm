@@ -153,9 +153,11 @@ lake exe lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...]
 
 The input is a program in the JSON format (`docs/ASM.md`, "JSON"), whose `"target"` must be
 `--target`'s; `--target=` is required. For `aarch64` the CLI writes assembly source;
-`--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`,
-`--assume-canonical-plt` and `inline-asm` are refused as not yet supported there (exit 2;
-`docs/ASM-aarch64.md`, "The AArch64 backend of the CLI"). `inline-asm` parses and checks a GNU
+`--emit=obj`, `--peephole`, `--stack-protector` and `inline-asm` are refused as not yet
+supported there (exit 2; `docs/ASM-aarch64.md`, "The AArch64 backend of the CLI").
+`--assume-copy-relocs` and `--assume-canonical-plt` are supported for both targets: under the
+default non-PIC code model they let direct references rely on copy relocations and canonical
+PLT entries (`docs/ASM-aarch64.md`, "References and code models"). `inline-asm` parses and checks a GNU
 inline-asm template into x86-64 items (`--implicit-cc` counts the flags as clobbered, as GCC
 does on x86; `docs/ASM-x86_64.md`, "Inline assembly"). The exit codes are in `docs/ASM.md`,
 "The CLI".

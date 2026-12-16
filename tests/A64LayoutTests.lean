@@ -42,6 +42,8 @@ def tag : Error → String
   | .misalignedTarget p _ _ o => s!"misalignedTarget {p.describe} {o}"
   | .relaxation p _ => s!"relaxation {p.describe}"
   | .reference p _ => s!"reference {p.describe}"
+  | .relocKind p _ _ => s!"relocKind {p.describe}"
+  | .unencoded p _ => s!"unencoded {p.describe}"
   | .sectionSize n s => s!"sectionSize {n} {s}"
   | .sectionOverflow n s => s!"sectionOverflow {n} {s}"
   | .internal _ => "internal"
@@ -393,24 +395,25 @@ def adrpG : List AArch64Asm.Item :=
 #guard errs (withRefs adrpG) (t := { codeModel := .pic }) ==
   ["reference sections[0].items[0]", "reference sections[0].items[1]", "reference sections[0].items[2]"]
 #guard errs (withRefs adrpG [gHidden]) (t := { codeModel := .pic }) == []
--- The GOT forms pass the printer's rules and the encoder (step 16.3), and the conservative rule
--- refuses them until step 16.4, whatever the symbol and the code model.
+-- The GOT forms reach any global or weak symbol, under every code model (the code-model rules:
+-- `tests/A64LinkTests.lean`).
 def gotG (s : String) : List AArch64Asm.Item :=
   [ins (.ADRP .X0 (.pg_hi21 (.sym .got s))),
     ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (.sym .got s)))))]
 #guard [CodeModel.nonPic, .pie, .pic].all fun cm => ["g", "ext"].all fun s =>
-  errs (withRefs (gotG s)) (t := { codeModel := cm }) ==
-    ["reference sections[0].items[0]", "reference sections[0].items[1]"]
--- A GOT form's symbol is a symbol-table entry, not thread-local (the core's modifier rules).
+  errs (withRefs (gotG s)) (t := { codeModel := cm }) == []
+-- A GOT form's symbol is a symbol-table entry, not thread-local (the core's modifier rules), of
+-- global or weak binding (the code-model rules).
 #guard errs (withRefs (gotG ".Ld")) ==
   ["program sections[0].items[0]", "program sections[0].items[1]",
    "reference sections[0].items[0]", "reference sections[0].items[1]"]
--- Undefined, under every code model.
+-- Undefined and of default visibility (preemptible), directly.
 #guard errs (withRefs [ins (.ADRP .X0 (.pg_hi21 (L "ext"))),
     ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (L "ext")))))]) ==
   ["reference sections[0].items[0]", "reference sections[0].items[1]"]
--- Data words: defined here; under `--pic` not preemptible; 4-byte absolute words only `nonPic`;
--- under `--pie` and `--pic`, absolute words only in writable sections (no text relocation).
+-- Data words: to a name that is not preemptible, or as an 8-byte absolute word in a writable
+-- section (a dynamic relocation); 4-byte absolute words only `nonPic`; under `--pie` and
+-- `--pic`, absolute words only in writable sections (no text relocation).
 #guard errs (withRefs [] |> fun p => { p with sections := p.sections ++
     [{ name := .rodata, items := [.kraken (.word 8 (L "g")), .kraken (.word 4 (L ".Ld")),
       .kraken (.word 4 (.sub (L "g") .before_current_instruction))] }] }) == []
@@ -421,7 +424,7 @@ def gotG (s : String) : List AArch64Asm.Item :=
 #guard errs (t := { codeModel := .pic }) (withRefs [] |> fun p => { p with sections := p.sections ++
     [{ name := .data, items := [.kraken (.word 8 (L "g")), .kraken (.word 8 (L ".Ld")),
       .kraken (.word 4 (.sub (L "g") .before_current_instruction))] }] }) ==
-  ["reference sections[2].items[0]", "reference sections[2].items[2]"]
+  ["reference sections[2].items[2]"]
 #guard errs (t := { codeModel := .pie }) (withRefs [] |> fun p => { p with sections := p.sections ++
     [{ name := .rodata, items := [.kraken (.word 8 (L "g")),
       .kraken (.word 4 (.sub (L "g") .before_current_instruction))] }] }) ==
@@ -459,6 +462,7 @@ def gotG (s : String) : List AArch64Asm.Item :=
 #guard ok (text [ret]) && !(printed (text [ret])).startsWith "\t.arch_extension"
 -- The programs of `A64ProgramTests` pass.
 #guard ok sample && ok aligned && ok forms && ok pauthForms { features := [.pauth] }
+#guard [CodeModel.nonPic, .pie, .pic].all fun cm => ok gotForms { codeModel := cm }
 -- `prfm` with `:lo12:` (`LDST64_ABS_LO12_NC`), under the reference rule like a load.
 #guard match checkInstr [] ⟨.W64, .PRFM .pldl1keep (offE .X0 (.lo12 (L "g")))⟩ with
   | .ok f => f.fixups.map (·.kind) == [.ldst64AbsLo12Nc]
@@ -585,20 +589,32 @@ def toUnloaded (s : AArch64Asm.Section) : AArch64Asm.Program := { sections := [s
 #guard errs (toUnloaded { name := .custom ".nl2" { alloc := false }, items := [wordAt 8 (L ".Ln")] }) == []
 
 -- P2: 4-byte data words with an addend in `[-2^31, 2^31)` (GNU as rejects `.Lx+2^32`, absolute
--- or relative, black box).
+-- or relative, black box), within the label's section (step 16.4): `.Lx` 2 GiB and 8 bytes into
+-- a 6 GiB `.bss`, so that `.Lx - 2^31 - 1` is still in the section and only the signed bound
+-- refuses it.
+def bigBss : AArch64Asm.Section :=
+  { name := .bss, items := [.zero (2 ^ 31 + 8), Item.label ".Lx", .zero (2 ^ 32)] }
 def words (items : List AArch64Asm.Item) : AArch64Asm.Program :=
-  { sections := [{ name := .data, items }, { name := .rodata, items := [Item.label ".Lx", Item.int 1 0] }],
-    symbols := [] }
+  { sections := [{ name := .data, items }, bigBss], symbols := [] }
 #guard errs (words [wordAt 4 (plus ".Lx" 4294967296), wordAt 4 (rel (plus ".Lx" 4294967296)),
     wordAt 4 (plus ".Lx" (-2147483649))]) ==
   ["reference sections[0].items[0]", "reference sections[0].items[1]", "reference sections[0].items[2]"]
 #guard errs (words [wordAt 4 (plus ".Lx" 2147483647), wordAt 4 (rel (plus ".Lx" (-2147483648))),
     wordAt 8 (plus ".Lx" 4294967296), wordAt 8 (rel (plus ".Lx" 4294967296))]) == []
+#guard errs (words [wordAt 8 (plus ".Lx" (-2147483649)), wordAt 8 (plus ".Lx" (-2147483656))]) == []
 
 -- P2: an `adrp` addend in `[-2^31, 2^31)` (GNU ld rejects `adrp x0, .Lx+2^32` at `.Lx`, black box).
-#guard errs (text [Item.label ".Lx", ins (.ADRP .X0 (plus ".Lx" 4294967296)), ret]) ==
+def adrpTo (k : Int64) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [ins (.ADRP .X0 (plus ".Lx" k)), ret] }, bigBss],
+    symbols := [] }
+#guard errs (adrpTo 4294967296) == ["reference sections[0].items[0]"]
+#guard errs (adrpTo 2147483647) == [] && errs (adrpTo (-2147483648)) == []
+-- Step 16.4: the address stays within the label's section (here `.text`, of 8 bytes).
+#guard errs (text [Item.label ".Lx", ins (.ADRP .X0 (plus ".Lx" 2147483647)), ret]) ==
   ["reference sections[0].items[1]"]
-#guard errs (text [Item.label ".Lx", ins (.ADRP .X0 (plus ".Lx" 2147483647)), ret]) == []
+#guard errs (text [Item.label ".Lx", ins (.ADRP .X0 (plus ".Lx" 8)), ret]) == []
+#guard errs (text [Item.label ".Lx", ins (.ADRP .X0 (plus ".Lx" 9)), ret]) ==
+  ["reference sections[0].items[1]"]
 
 /-! ## Programs for `tests/aarch64/layout.sh` -/
 
@@ -644,11 +660,10 @@ def errText (p : AArch64Asm.Program) (t : Target := {}) : List String :=
   ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported"]
 #guard (errText (text [ins (.ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t")))])).head? ==
   some "sections[0].items[0]: the relocation modifier tlsdesc, not supported yet (TLS, milestone 20)"
-#guard errText (withRefs (gotG "ext")) ==
-  ["sections[0].items[0]: adrp x0, :got:ext: a GOT reference to \"ext\", not accepted yet (the \
-    code-model rules of milestone 16, step 16.4, replace the conservative reference rule)",
-   "sections[0].items[1]: ldr x0, [x0, :got_lo12:ext]: a GOT reference to \"ext\", not accepted \
-    yet (the code-model rules of milestone 16, step 16.4, replace the conservative reference rule)"]
+#guard errText (withRefs [ins (.ADRP .X0 (L "ext"))]) ==
+  ["sections[0].items[0]: adrp x0, ext: a direct reference to \"ext\", which is not defined in \
+    this program (it may be in a shared library): reach it through its GOT slot (adrp Xd, \
+    :got:ext; ldr Xd, [Xd, :got_lo12:ext])"]
 #guard errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (L ".Lm"), .S12⟩)),
     Item.label ".Lm"]) ==
   ["sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets"]
@@ -703,15 +718,18 @@ def badWord : AArch64Asm.Program :=
   ["sections[0].items[0]: a register offset in a load or store pair (no such addressing mode)",
    "sections[0].items[0]: unencodable: ldp: loading the same register twice is unpredictable"]
 -- Every error is one line: the names and instructions an error quotes have their control
--- characters escaped (a mapping-symbol name, the reference rule's instruction).
+-- characters escaped (a mapping-symbol name, the code-model rule's instruction).
 #guard (errText (text [Item.label "$d.bad\nname", ret])).getLast? == some
   "sections[0].items[0]: the name \"$d.bad\\x0aname\" is reserved for AAELF64 mapping symbols \
     ($x, $d, $x.…, $d.…)"
-#guard (errText (text [ins (.ADRP .X0 (.label "a\nb"))])).all (!·.contains '\n')
+/-- `text` with the undefined symbol `l` declared. -/
+def textExt (l : String) (items : List AArch64Asm.Item) : AArch64Asm.Program :=
+  { text items with symbols := [{ name := l }] }
+#guard (errText (textExt "a\nb" [ins (.ADRP .X0 (.label "a\nb"))])).all (!·.contains '\n')
 -- The Unicode line separators too.
-#guard (errText (text [ins (.ADRP .X0 (.label "a\u2028b\u0085c"))])).getLast?.map (·.startsWith
-  "sections[0].items[0]: adrp x0, a\\u2028b\\x85c: ") == some true
-#guard (errText (text [ins (.ADRP .X0 (.label "a\nb"))])).getLast?.map (·.startsWith
+#guard (errText (textExt "a\u2028b\u0085c" [ins (.ADRP .X0 (.label "a\u2028b\u0085c"))])).getLast?.map
+  (·.startsWith "sections[0].items[0]: adrp x0, a\\u2028b\\x85c: ") == some true
+#guard (errText (textExt "a\nb" [ins (.ADRP .X0 (.label "a\nb"))])).getLast?.map (·.startsWith
   "sections[0].items[0]: adrp x0, a\\x0ab: ") == some true
 -- The encoder's messages escape control characters, so each stays on one line.
 #guard (match checkInstr [] ⟨.W64, .MOVZ x0 (.label "a\nb") .LSL0⟩ with

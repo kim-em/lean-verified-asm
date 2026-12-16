@@ -12,11 +12,13 @@ conditional branches relaxed, and get GNU `as` source for it. The output assembl
 `as --fatal-warnings`. The end-to-end fixtures (`tests/aarch64/e2e/`) also link with C built by
 GCC, non-PIC and PIE, and run with the results C expects (see "Testing on AArch64"). Linking is
 not guaranteed for every checked program: the linker can still refuse a reference whose
-distance only the final layout fixes (see "References and code models"). Milestone 16 has begun:
-the GOT forms `adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]` are encoded, decoded, printed
-and checked against `as` and `ld` (step 16.3), but the program checker still refuses them until
-the code-model rules (step 16.4). What AArch64 does not have yet: the code-model reference rule
-with the GOT, PLT-aware rules and copy relocations (milestone 16), frames, CFI and calls as building blocks (17), floating point (18),
+distance only the final layout fixes (see "References and code models"). Milestone 16 has begun.
+The GOT forms `adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]` are encoded, decoded, printed
+and checked against `as` and `ld` (step 16.3). The program checker applies the code-model rules
+under `nonPic`, `pie` and `pic`, with the opt-in copy relocations and canonical PLT entries, and
+the link check of the emitted relocations (step 16.4). What AArch64 does not have yet: the code
+models' emitters, the link model and its range and lowering theorems, and the data and link
+oracles (milestone 16), frames, CFI and calls as building blocks (17), floating point (18),
 the other building blocks and the encoder's inverse theorem (19), atomics and TLS (20),
 BTI, PAC-ret and the stack protector (21), and the direct object writer and the peephole pass
 (22); see "What is not there yet".
@@ -28,6 +30,7 @@ BTI, PAC-ret and the stack protector (21), and the direct object writer and the 
 | `AArch64Asm.Decode.*` | the decoder and `normalise` (see "The decoder") |
 | `AArch64Asm.Feature`, `AArch64Asm.Check` | the feature `pauth`; `checkInstr`, the instruction checker |
 | `AArch64Asm.Layout` | section layout and branch relaxation (see "Branch relaxation") |
+| `AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs` | the references, the code-model rules, the forcing rules of copy relocations and canonical PLT entries; the emitted relocations and `CodeModel.kindOk` (see "References and code models") |
 | `AArch64Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see "The phase-safe API on AArch64") |
 | `AArch64Asm.Json.*` | the instruction codec and its round trip (see "JSON on AArch64") |
 | `AArch64Asm.Driver` | `AArch64Asm.backend`, the CLI's AArch64 backend (see "The AArch64 backend of the CLI") |
@@ -99,7 +102,7 @@ base form (`add x29, sp, #0` rather than `mov x29, sp`; see "Aliases").
 
 ```
 lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] [--features=pauth]
-            [--decls-at-use]
+            [--decls-at-use] [--assume-copy-relocs] [--assume-canonical-plt]
 ```
 
 `AArch64Asm.backend` (module `AArch64Asm.Driver`) is the CLI's AArch64 backend; `Main.lean` is
@@ -107,20 +110,26 @@ lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] [--features
 executable. The driver checks the format, the version and the program's `"target"` against
 `--target=` (see [`ASM.md`](ASM.md), "The CLI"); the backend then decodes the program (the codec
 of "JSON on AArch64"), runs `AArch64Asm.check` for the target the options describe (the code
-model of `--pic`/`--pie`, the features of `--features=`) and writes `AArch64Asm.print`'s source,
+model of `--pic`/`--pie`, the features of `--features=`, the opt-ins) and writes `AArch64Asm.print`'s source,
 with each symbol's declarations at its first use under `--decls-at-use`.
 
 * **Code models.** No option is a non-PIC executable; `--pie` a position-independent
-  executable; `--pic` a shared library. They change what the reference rule accepts (see
+  executable; `--pic` a shared library. They change what the code-model rules accept (see
   "References and code models").
+* **Copy relocations and canonical PLT entries.** `--assume-copy-relocs`
+  (`Target.assumeCopyRelocs`) and `--assume-canonical-plt` (`Target.assumeCanonicalPlt`) let a
+  non-PIC program refer directly to an extern data object, or to the address of an extern
+  function, relying on the copy relocation or the canonical PLT entry the program forces `ld`
+  to make, under the whole-link contracts of "References and code models". Under `--pie` and
+  `--pic` they change nothing.
 * **Features.** `pauth` (any case): `retaa`/`retab` are accepted, and the source starts with
   `.arch_extension pauth`, which `as` needs for them (see "Features"). Any other feature name
   is a usage error (exit 1). `--cet` is x86-64's and is refused (exit 1). AArch64 has no
   options of its own yet: `--bti` and `--pac-ret` come in milestone 21 (decision D11 of the
   milestone-15 plan).
 * **Not yet supported** (exit 2, `not yet supported: OPTION for --target=aarch64`): `--emit=obj`
-  (the direct object writer, milestone 22), `--peephole` (22), `--stack-protector` (21),
-  `--assume-copy-relocs` (16) and `--assume-canonical-plt` (16). Every one given is reported,
+  (the direct object writer, milestone 22), `--peephole` (22) and `--stack-protector` (21).
+  Every one given is reported,
   `--emit=obj` even when a later `--emit=asm` overrides it, and they are checked before the
   program is decoded, so nothing is decoded or written. A usage error comes first: so
   `--decls-at-use` with `--emit=obj` as the last `--emit=` exits 1 with `--decls-at-use is a
@@ -284,8 +293,8 @@ The operands that may name a label:
   `R_AARCH64_LD64_GOT_LO12_NC`, the low 12 bits of the slot's address, scaled by 8 (the slot
   8-aligned). AAELF64's `GDAT(S + A)` is the slot of `S + A`, so there is no addend, and Kraken
   prints only these two shapes as `:got:`/`:got_lo12:` (anything else under the modifier as
-  `s@got`, which `as` rejects). The program checker refuses both until step 16.4 (see
-  "References and code models").
+  `s@got`, which `as` rejects). They may name any global or weak symbol, but no label or
+  symbol of local binding (see "References and code models").
 * **`:lo12:l`** and `:lo12:(l ± k)` appear only as the immediate of `add #imm` (without
   `lsl #12`) and as the unsigned offset, without writeback, of a single load or store (`ldr`,
   `str`, their byte, halfword and signed forms, `ldrsw`) or of `prfm`. Not in pairs, `ldur`/`stur`
@@ -411,6 +420,36 @@ logical immediates that are not bitmasks, `ror` in an arithmetic shift, register
 types leave open, index shifts other than 0 and `log2 S`, and the overlapping writebacks and
 pair loads. `ldr x0, [x1, #4294967304]`, `add x0, x1, x2, ror #0`, `ldr x0, [x0, #8]!` and
 `ldp x0, x0, [x1]` pass `instrIssues` and are refused here.
+
+### References `ld` links wrongly
+
+The code-model checker refuses the references that GNU `ld` links without a diagnostic but
+wrongly (black box, 2.42, 2.45.1 and 2.46). Each one has a test in `tests/A64LinkTests.lean`.
+See "References and code models" for the rules.
+
+* A direct reference to an undefined weak symbol, hidden or not. `ld` resolves `adrp` and
+  `PREL32` to a hidden one to a nonzero address, even under `-pie` and `-shared`. Under `-pie`
+  it links a `PREL32` word to a default-visibility one.
+* A `b`/`bl` to an undefined weak symbol. `ld` turns it into a `nop` when linked statically, and
+  into a call to address 0 otherwise.
+* `:lo12:` on its own, or a `PREL` word in `.data`, to a preemptible name under `--pic`. `ld`
+  binds it to the local definition.
+* A GOT form to a name of local binding. The slot would hold the section's start. (`as` 2.46
+  keeps a local function's own symbol in the relocation, where 2.42 and 2.45.1 write the section
+  symbol, black box; the checker refuses the form for every local name.)
+* A GOT form, from an allocated section, to a symbol of a non-allocated one. The slot holds the
+  symbol's offset in its section, which is not a loaded address.
+* Non-PIC, an 8-byte word in a writable section to an undefined weak symbol of default
+  visibility that is not declared an object. If a shared library defines it as a function, `ld`
+  resolves the word to a PLT entry that is not canonical (the executable's dynamic symbol keeps
+  `st_value` 0). The word is then not 0 when the function is absent at run time, and is not
+  the function's address in other modules.
+* Non-PIC, an 8-byte word in a writable section to an extern function or untyped name, without
+  `--assume-canonical-plt`. If the reference is `STT_FUNC`, or the shared library exports the
+  name as a function, `ld` resolves the word to a canonical PLT entry, which is the function's
+  address only under the canonical-PLT contract: for a protected function, the library's own
+  address differs. (For an untyped reference to a name the library exports untyped, `ld` keeps
+  the word a dynamic `R_AARCH64_ABS64`, the function's own address: black box.)
 
 ## The `Arch` instance
 
@@ -545,57 +584,313 @@ the encoder.
 
 ## References and code models
 
-The reference rule is conservative until milestone 16 brings the GOT, the PLT-aware rules and
-the AArch64 link model (`Error.reference`). For a code model `nonPic`, `pie` or `pic`
-(`--pie`, `--pic`):
+`AArch64Asm.Program.CodeModel` holds the rules and `AArch64Asm.Interface.checkCodeModel` applies
+them to the whole program. The x86-64 counterpart is `X86Asm.Program.CodeModel`. The code models
+are the core's `CodeModel`: `nonPic`, a non-PIC executable (no option); `pie`, a
+position-independent executable (`--pie`); and `pic`, a shared library (`--pic`). Each uses the
+small address-size model. The tiny and large models are out of scope. On AArch64 every direct
+sequence is PC-relative under every code model: `adrp` plus `:lo12:` within ±4 GiB, and `b`/`bl`
+within ±128 MiB or through a veneer. So the code model matters only through which names are
+*indirect*:
 
-* **No GOT form yet.** `adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]` pass the printer's
-  rules and the encoder (step 16.3) and are refused here ("a GOT reference to "s", not accepted
-  yet"), whatever the symbol and code model, until step 16.4's code-model rules. Those will
-  refuse a GOT form to a name with local binding: `as` writes its relocation against the section
-  symbol plus an offset, and `ld` drops the offset, so the slot holds the section's start (black
-  box, 2.42, 2.45.1 and 2.46). And `ld` does not check `ADR_GOT_PAGE`'s range at all (past
-  ±4 GiB the page silently wraps), so that the GOT slots lie within ±4 GiB of the code is a
-  hypothesis the user must guarantee, as for the small code model's other windows. `ld` never
-  relaxes a GOT load (the linked words are the `adrp` and `ldr` as written). Only in a
-  fixed-address link of symbols it resolves itself (as the encoding oracle's static link) does
-  it fill the slot with no relocation left for run time: a symbol from a shared library gets an
-  `R_AARCH64_GLOB_DAT` relocation for its slot, even in a non-PIE executable, and in a PIE or
-  shared object even a symbol resolved locally gets an `R_AARCH64_RELATIVE` one, for the load
-  base.
-* **`adrp`, `:lo12:` and data words** name a label defined in this program, not an undefined or
-  common symbol, that is not preemptible under the code model: under
-  `pic`, no global or weak symbol of default visibility (`Symbol.preemptible`). So a program
-  reaches its own data directly under every code model, and other objects' data not at all yet.
-* **Absolute data words under `pie` and `pic`** have 8 bytes (`R_AARCH64_ABS32` cannot be
-  relocated at load time) and are in a writable section (the dynamic relocation would otherwise
-  be a text relocation, which PIE and PIC output never needs: PLAN.md, *Code models*).
+* **Preemptible** (`Symbol.preemptible`): an undefined or common symbol of default visibility,
+  and under `pic` also a defined global or weak symbol of default visibility.
+* **Nullable** (`Symbol.nullable`): an undefined weak symbol, of any visibility. It may resolve
+  to 0.
+
+Labels that are not in the symbol table (`.L…`), symbols of local binding, and hidden symbols
+that are not weak are neither. An undefined hidden symbol that is not weak is defined in another
+object of the same link, so the program may reach it directly. That object must not define it
+as an `STT_GNU_IFUNC` symbol if the program reaches it by a `PREL32`, `PREL64` or `ABS32` word,
+or by `adrp` under `--pie`: this is a link requirement, the user's. Black box (2.42, 2.45.1,
+2.46): `ld` refuses those ("dangerous relocation: unsupported relocation" against the
+`STT_GNU_IFUNC` symbol), and links `bl`, non-PIE `adrp`/`:lo12:`, `ABS64` words (writable or
+not) and GOT forms to the resolved function, so a provider of that type is refused, not
+mislinked. An undefined hidden *weak* symbol
+stays nullable: it may resolve to 0, and the program reaches it only through its GOT slot (or a
+writable 8-byte word with no addend), under every code model.
+
+**The reference forms.** A *GOT form* is `adrp Xd, :got:s` followed by
+`ldr Xt, [Xn, :got_lo12:s]`. A *direct* reference is `adrp`, a `:lo12:` operand, or a data word
+(`ABS32`, `ABS64`, `PREL32`, `PREL64`). A branch is `b`/`bl` (`CALL26`, `JUMP26`). The local-only
+branches (`b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz`, `adr`) go only to local labels of their own
+section name (see "Branch relaxation").
+
+The rules come from black-box probes of GNU `ld`. Binutils 2.42, 2.45.1 and 2.46 behave
+identically. In the table, ✓ means accepted, ✗ refused, and "opt-in" means accepted only with
+the flag named, under `nonPic` only. *Defined* is a label or symbol of this program that is not
+preemptible; *hidden extern* is an undefined symbol of hidden, protected or internal visibility.
+
+| reference | defined (`nonPic`, `pie`, `pic`) | preemptible definition (`pic`) | extern data object | extern function | untyped extern | undefined weak (any visibility) |
+|---|---|---|---|---|---|---|
+| GOT form | ✓ (✗ for local binding) | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `b`/`bl` | ✓ (not to data) | ✓ (no addend) | ✗ (data) | ✓ (no addend) | ✓ (no addend) | ✗ |
+| `adrp`, `:lo12:` | ✓ | ✗ | `nonPic` with `--assume-copy-relocs`, else ✗ | `nonPic` with `--assume-canonical-plt`, else ✗ | ✗ | ✗ |
+| `ABS64` in an allocated, writable section | ✓ | ✓ (dynamic) | ✓ (dynamic) | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic; 0 if absent; no addend); `nonPic` only for a hidden one or one declared an object |
+| `ABS64` in a read-only section | `nonPic` only | ✗ | `nonPic` opt-in | `nonPic` opt-in | ✗ | ✗ |
+| `ABS32` | `nonPic` only | ✗ | `nonPic` opt-in, forced by another reference | `nonPic` opt-in, forced by another reference | ✗ | ✗ |
+| `PREL32`, `PREL64` | ✓ | ✗ | `nonPic` opt-in | `nonPic` opt-in | ✗ | ✗ |
+
+The dynamic entries need a section that is allocated and writable (`Check.dynRelocOk`). In a
+writable section that is not allocated an `ABS64` word is not loaded, so it can't be a dynamic
+relocation, and it forces nothing. To an extern, preemptible or undefined weak name it is
+refused, except under `nonPic`, opted in, to an extern data object or function that another
+(allocated) reference forces a copy or canonical PLT entry of: like a word in a read-only section, it then relies on it and resolves
+at link time. To a defined label or a hidden extern it is resolved at link time.
+
+These rules hold under every code model:
+
+* **GOT forms** may name any global or weak symbol, defined or not. A GOT form may not name a
+  label or symbol of local binding: `as` writes the relocation against the section symbol plus
+  an offset, and `ld` drops the offset, so the slot would silently hold the section's start.
+  `ld` never relaxes a GOT load. The linked words are the `adrp` and `ldr` as written. The slot
+  is filled statically, or by an `R_AARCH64_GLOB_DAT` relocation for a symbol of a shared library,
+  even in a non-PIE executable. In a PIE or shared object it is filled by an
+  `R_AARCH64_RELATIVE` relocation for a symbol resolved locally. `ld` does not check
+  `R_AARCH64_ADR_GOT_PAGE`'s range at all: past ±4 GiB the page silently wraps. So the ±4 GiB
+  window over the GOT slots is a hypothesis the user must guarantee, as for the small code
+  model's other windows. The checker does not check it.
+* **No `b`/`bl` to an undefined weak symbol**, hidden ones included (Q4 of the milestone-16
+  plan). `ld` turns such a branch into a `nop` in a static link, and into a call through a PLT
+  entry to address 0 otherwise. Load the symbol's address from its GOT slot instead, and call it
+  only if it is not 0: `adrp x16, :got:w`, `ldr x16, [x16, :got_lo12:w]`, `cbz x16, 1f`,
+  `blr x16`, `1:`.
+* **No direct reference to an undefined weak symbol**, except an 8-byte absolute word with no
+  addend in an allocated, writable section, which holds 0 when the symbol is absent. With an
+  addend it would hold the addend: `ld` resolves the word to `S + A` (black box, `.8byte w+8`
+  gives 8), so the checker refuses it (`nullableAddend`). Under `nonPic`
+  that word must name a hidden symbol, or one declared an object: if a shared library defines
+  a default-visibility one as a function, `ld` resolves the word to a PLT entry that is not
+  canonical, nonzero even when the function is absent (`nullableFunctionWord`). `ld` gets the
+  other forms wrong without a diagnostic. To a hidden undefined weak symbol it resolves `adrp`
+  (with `add`) and `PREL32` to a nonzero address, even under `-pie` and `-shared`. Under `-pie`
+  it also links a `PREL32` word to a default-visibility one.
+* **No direct reference to a preemptible name**, except an 8-byte absolute word in an
+  allocated, writable section (a symbolic dynamic relocation), and the opt-in
+  references below. Under `nonPic` that word, to a name not declared an object, needs
+  `--assume-canonical-plt` (`functionWord`): if the name is a shared library's function, `ld`
+  resolves the word to a canonical PLT entry, not to a dynamic relocation, when the reference is
+  `STT_FUNC` or the library exports the name `STT_FUNC`, so it relies on the canonical-PLT
+  contract. The word itself then forces the entry. Black box: only for an untyped reference to
+  a name the library exports untyped does `ld` keep the word a dynamic `R_AARCH64_ABS64`, which
+  holds the function's own address (a call through it reaches the function). The checker does
+  not tell these apart, since the provider's type is not known here, and requires the opt-in
+  for both. A `function` symbol is printed `STT_FUNC` under the opt-in (`Target.typedImports`),
+  so for one the word always forces the entry.
+  Under `-shared`, `ld` refuses only `adrp` and `PREL` in a read-only section
+  to a preemptible definition. It links `:lo12:` on its own, and `PREL` in `.data`, to the
+  local definition, silently: the checker refuses them.
+* **`ABS32`** is accepted only under `nonPic`. To a name that may be in a shared library, it
+  must rely on a copy relocation or a canonical PLT entry that another reference forces, opted
+  in. `ld` refuses the word alone, and links it to the copy or the entry when another reference
+  forces one (black box: an `adrp`, a read-only `ABS64`, a `PREL32`, or for a function a
+  writable `ABS64`). `ABS32` itself forces neither, so it is not in the forcing rules.
+* **Under `pie` and `pic`, `ABS64`** must be in a writable section. Otherwise its dynamic
+  relocation would be a text relocation, which PIE and PIC output never needs (PLAN.md, *Code
+  models*).
+* **Words stored in TLS data.** A writable section includes `.tdata`: an `ABS64` word there to a
+  name that is not a TLS symbol is a dynamic relocation of the TLS template, which the loader
+  applies before any thread copies it (black box: `-pie -z text` and `-shared -z text` link it,
+  and each thread's copy holds the address). The rules on writable words above apply to it
+  unchanged, and so do the forcing rules below: `.tdata` is a writable section like any other. A plain reference to a TLS symbol is refused structurally (`plainTlsReference`),
+  so the TLS rules here are about where a word is stored, never about what it names.
+
+**Copy relocations** (`--assume-copy-relocs`, `Target.assumeCopyRelocs`). Under `nonPic`, a
+direct reference to a copyable name may rely on `ld` resolving the name into the executable:
+
+* a copyable name (`Symbol.copyable`) is an undefined data object (`object`) or a common
+  symbol, of default visibility and not weak;
+* for a shared library's object, `ld` emits `R_AARCH64_COPY`, and every module's lookup of the
+  name, the libraries' GOT slots included, then reaches the executable's copy;
+* the program must force the copy (`Check.forcesCopy`). From any allocated section (`.tdata`
+  included), `adrp`, `PREL32` and `PREL64` force it. `:lo12:` and `ABS64` force it only from a
+  read-only section. From a writable section (`Check.copyExempt`), `ld` refuses `:lo12:` on its
+  own and leaves `ABS64` as a dynamic relocation. GOT forms and `ABS32` never force it. This
+  differs from x86-64, where only references from read-only sections force a copy;
+* a reference that does not force the copy, from any section (`.tdata` and a non-allocated
+  section included), relies on a forcing reference elsewhere; `ABS32` and a writable `:lo12:`
+  among them.
+
+The forcing rules are from a black-box probe of the whole matrix: read-only code, writable code,
+read-only data, writable data, `.tdata` and a non-allocated section, times `adrp`, `:lo12:` (`add`
+and `ldr`) and the four data words, times a shared library's object and function, each reference
+alone and beside a forcing `adrp`. Binutils 2.42, 2.45.1 and 2.46 agree on every cell.
+
+The whole-link contract is the user's, as on x86-64 (see *Copy relocations* in
+[`ASM-x86_64.md`](ASM-x86_64.md)): `ld` makes the copy, nothing in another module binds the
+name to its own definition, and the provider's `st_size` is the object's size. The contract
+also covers alignment. `ld` chooses the alignment of the copy itself (black box), so a scaled
+`:lo12:` access to a copied object (an `ldr`/`str` of 2, 4 or 8 bytes) must be at a multiple of
+its size, which the provider's definition must allow. If it is not, `ld` reports an error; it
+does not mislink.
+
+**Canonical PLT entries** (`--assume-canonical-plt`, `Target.assumeCanonicalPlt`). Under
+`nonPic`, a direct reference to the address of an extern function may rely on `ld` giving the
+function a canonical PLT entry:
+
+* the function (`Symbol.canonicalPlt`) is an undefined `function` symbol, of default visibility
+  and not weak. It is printed `STT_FUNC` (`.type f, @function`, `Target.typedImports`, under
+  `nonPic` with the opt-in). Black box: for an untyped reference to a provider that exports the
+  function untyped, `ld` copies the function's bytes into the executable's data
+  (`R_AARCH64_COPY`) instead of making a canonical PLT entry, and a call through the address
+  faults. Typed, it makes the entry;
+* `ld` makes the executable's dynamic symbol record the entry's address (`st_value` nonzero,
+  `SHN_UNDEF`), which every module's lookup then reaches;
+* the program must force the entry (`Check.forcesCanonicalPlt`). Any reference from an
+  allocated section (`.tdata` included), writable or read-only, forces it, except a GOT form, a
+  branch and `ABS32`. Unlike x86-64, a PC-relative reference alone forces the entry, and so does
+  a `:lo12:` operand in a writable section, which does not force a copy;
+* the entry is at a multiple of 8, so a scaled `:lo12:` access to the function plus `a` needs
+  `a` a multiple of the access size (black box: `ld` refuses `ldr x0, [x0, :lo12:f+4]` and
+  links `f+8`). `.plt` is aligned to 16 and its entries are 16 bytes, but 24 bytes under
+  `-z force-bti` or `-z pac-plt` (black box), so only 8 holds for every link.
+
+The contract is that of *Canonical PLT entries* in [`ASM-x86_64.md`](ASM-x86_64.md), for the
+references that rely on the entry: those to a `function` symbol (printed `STT_FUNC`, so `ld`
+always makes the entry), and any that another reference's forcing admits (`ABS32`, and `ABS64`
+words in non-allocated sections, which force nothing themselves). The flag also admits a writable `ABS64` word to an
+untyped name not declared an object (`functionWord`), which relies on no entry: if the provider
+exports the name untyped, `ld` keeps the word a dynamic `R_AARCH64_ABS64`, which holds the
+function's own address (black box), and if it exports it `STT_FUNC`, `ld` makes the entry and
+the word holds its address, under the contract. Either way the word holds an address of the
+function that every module agrees on, given the contract; since an untyped name forces no entry
+(`SymInfo.cplt` is false), no other reference relies on such a word. The
+fixtures `tests/json/aarch64/valid/copyreloc.json` and `canonical_plt.json` link and run each
+case non-PIC (`tests/aarch64/cli.sh`). They check that the direct address is the GOT slot's, and
+that a call through the canonical entry reaches `puts`. `canonical_plt_untyped.json` is linked
+against a library that exports its function untyped (`tests/aarch64/lib/untyped_fn.s`): the
+executable's direct address is the one the library's own GOT slot holds, and a call through it
+reaches the function. Printed untyped, the import would get the function's bytes copied instead,
+and the call would fault (black box). Under `--pic`, `interpose.json` is linked as a shared
+library with `-z text` and run with an executable that defines its preemptible `g` too
+(`tests/aarch64/lib/interposer.s`): the library's GOT load and its writable 8-byte word both
+see the executable's `g`. In `canonical_plt_word.json` a writable 8-byte word is the only
+reference that forces `puts`'s entry, and an `ABS32` word relies on it: both hold the GOT slot's
+address, and a call through the 8-byte word reaches `puts`. Without the opt-in, or under `--pie` or
+`--pic`, the checker refuses them.
+
+**Rules that need the layout.** These also apply under every code model:
+
+* **Addends.** A relocated reference to a label of this program stays within the label's
+  section, at the final layout (from its start to its end, inclusive). For a weak definition,
+  `|A| ≤ 2^22` as well: a strong definition in another object of the link replaces it, and `as`
+  writes the relocation against the symbol, not the section, so the address follows that
+  definition (black box: with a weak `w` and a strong `w` elsewhere, `adrp`/`ldr
+  :lo12:` to `w+8` loads the strong definition's second word). A reference to a common
+  symbol, which has no label, stays within the symbol (from 0 to its size, inclusive). A
+  relocated reference to another name not defined here has `|A| ≤ 2^22` (`Check.addendBound`,
+  x86-64's bound). The range
+  theorem's windows include both. An `adrp` and a 4-byte data word have an addend in
+  `[-2^31, 2^31)`: `as` rejects `.4byte .Lx+2^32`, absolute or relative, and `ld` rejects
+  `adrp x0, .Lx+2^32` at `.Lx` (black box).
 * **Scaled `:lo12:` accesses** (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or
-  `prfm` of 2, 4 or 8 bytes) to `l + a` are at a multiple of the access size at the final
-  layout, in a section guaranteed that alignment (its largest alignment item, and 4 if it holds
-  an instruction), since the linker refuses the relocation otherwise.
-* **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word or
-  branch names a label of a non-allocated one (it is not loaded).
-* **Addends.** An `adrp` and a 4-byte data word have an addend in `[-2^31, 2^31)` (black box:
-  `as` rejects `.4byte .Lx+2^32`, absolute or relative, and `ld` rejects `adrp x0, .Lx+2^32` at
-  `.Lx`). This is a conservative bound, not a guarantee that the relocation fits once linked: a
-  large addend added to the distance between sections can still overflow
-  (`adrp x0, :pg_hi21:(.Ld + 2147483647)`, with `.Ld` 2.25 GiB after the code, passes `check`
-  and `as`, and `ld` reports `R_AARCH64_ADR_PREL_PG_HI21` overflow). The caller is responsible
-  for the final placement and addend fitting.
-* **What `as` folds.** A difference of labels, and a word relative to itself to a label of its
-  own section name, which `as` resolves without a relocation (black box), name no weak symbol (a
-  strong definition elsewhere would replace it, but the folded value keeps this one: use a local
-  alias), no symbol the code model makes preemptible, and no label of a mergeable section (`ld`
-  may merge and move its entries after `as` folded the distance: `"foobar"` and `"bar"` in
-  `.rodata.str1.1` fold to 7, and `ld` puts them 3 apart).
-* **`b` and `bl`** may go to any symbol (the linker resolves one defined elsewhere: directly,
-  through a veneer, or through a PLT entry), but not to a data symbol (`object`, `tlsObject`) or a label of a non-executable
-  section; one that may go through the PLT (an undefined symbol, or one preemptible under the
-  code model) has no addend, since the linker would apply it to the PLT stub.
+  `prfm` of 2, 4 or 8 bytes) to `l + a`, for a label of this program, are at a multiple of the
+  access size at the final layout. The label's section must also be guaranteed that alignment
+  (its largest alignment item, and 4 if it holds an instruction), since the linker refuses the
+  relocation otherwise. For a common symbol, local or not, the symbol's alignment must be a
+  multiple of the access size and so must `a`. `as` places a local common at a multiple of its
+  alignment, at the end of `.bss`. Black box: with `.local cmn` and `.comm cmn, 8, 8`, `ld`
+  refuses `ldr x1, [x1, :lo12:cmn+1]`. `ld` places a global common the same way, unless a strong
+  definition in another object of the link replaces it. That definition's alignment, and its
+  size, must then be at least the common's: this is a link requirement, the user's. Black box:
+  with a 4-aligned replacement of an 8-aligned common, `ld` warns ("alignment 4 of normal
+  symbol … is smaller than 8 used by the common definition"), and refuses the 8-byte access it
+  misaligns rather than mislinking. A weak definition is similar: the address of a strong
+  definition that replaces it, plus `a`, must be a multiple of the access size, a link
+  requirement. The replacement's alignment alone is not enough when `a` is not a multiple of the
+  size. Black box: with `w` at offset 4 of an 8-aligned section, the checker accepts
+  `ldr x0, [x0, :lo12:w+4]`; an 8-aligned replacement then makes `w+4` misaligned, and `ld`
+  refuses the access ("relocation truncated to fit") rather than mislinking. For a function that relies on a canonical PLT entry, `a`
+  must be a multiple of the access size, since the entry is at a multiple of 8. If another
+  object of the link defines the function instead, `ld` resolves the reference to that
+  definition and makes no entry: that its address plus `a` is a multiple of the access size is
+  then a link requirement, the user's. Black box: with the definition at 4 modulo 8, `ld` refuses
+  `ldr x0, [x0, :lo12:f]` and `f+8` ("relocation truncated to fit") and links `f+4`. The alignment of a copied object, which `ld` chooses, and of another object's
+  label (an undefined hidden symbol) is not known here: a misaligned access to one is the
+  user's, and `ld` refuses it rather than mislinking.
+* **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word, branch
+  or GOT form names a label of a non-allocated one, since that section is not loaded. Black box:
+  `ld` fills the GOT slot of such a symbol with its offset in the section. The checker sees only
+  this program's labels: for a symbol another object of the link defines (a hidden import, or
+  one reached through its GOT slot), that the definition is in an allocated section is a
+  whole-link requirement, the user's.
+* **What `as` folds.** Some references `as` resolves itself, without a relocation (black box): a
+  difference of labels, and a word relative to itself to a label of its own section name. These
+  name no weak symbol: a strong definition elsewhere would replace it, but the folded value
+  keeps this one, so use a local alias. They name no symbol the code model makes preemptible.
+  They name no label of a mergeable section, because `ld` may merge and move its entries after
+  `as` folded the distance: `"foobar"` and `"bar"` in `.rodata.str1.1` fold to 7, and `ld` puts
+  them 3 apart.
+* **`b` and `bl`** do not go to a data symbol (`object`, `tlsObject`) or to a label of a
+  non-executable section. One that may go through the PLT (an undefined symbol, or one
+  preemptible under the code model) has no addend, since the linker would apply it to the PLT
+  stub.
+
+**The link check** (`Interface.checkLink`, `AArch64Asm.Link.Relocs`). Representability is a
+property of the relocations actually emitted, so the link checker adds a second check to the
+code-model checker. At every item the code-model checker does not report, every emitted
+relocation must be of a kind the code model allows for its symbol. The emitted relocations are
+the encoder's fixups and the data words' (`itemFixups`), and the allowed kinds are
+`CodeModel.kindOk`:
+
+* for a *remote* name (indirect, and not relying on a copy or canonical PLT entry the user opted
+  into and the program forces: `Program.forced`, the code-model checker's own evidence), only
+  the GOT kinds, `ABS64`, `CALL26` and `JUMP26`;
+* `ABS32` only under `nonPic`.
+
+Every instruction must also encode, and every data word must have a modelled shape
+(`AArch64.wordUnmodelled`: the words the structural checker refuses, `.2byte g` and `.4byte .`
+among them), so that `itemFixups` has the item's relocations (`Error.unencoded`, which `check`
+reports only when the structural and instruction checkers find nothing).
+
+`checkLink` is stage 7 of `check`, and it assumes that stages 1 to 6 passed. Its rules are
+about the references and fixups that those stages make the program's. They are not a second
+structural checker. Called on its own, on a program the structural checker refuses, it may find
+nothing. Three examples, each refused by `check` (`tests/A64LinkTests.lean`):
+
+* a label difference across sections (`.2byte .Lt-.Lb`, with `.Lt` in another section), for
+  which `as` emits `R_AARCH64_PREL16`;
+* an `adrp` to a name that is neither defined nor declared;
+* a branch to an undefined weak symbol written `w + (1 - 1)`, which `instrRefList` does not
+  read but the encoder reduces to `w`.
+
+So the guarantee is stated on a checked program, and it is about the *modelled* relocations,
+`itemFixups`: the encoder's fixups of each instruction and `AArch64.wordFixup` of each data
+word. `CheckedProgram.fixups_allowed` says that every one is of a kind the code model allows
+for its symbol, given the forcing evidence. `CheckedProgram.encode_ok` and
+`CheckedProgram.word_modelled` say that every instruction encodes and every data word has a
+modelled shape, so that no item's fixups are missing from `itemFixups`. They combine
+`CheckedProgram.checkLink` with stages 1 to 6 through `Program.allowed_of_relocErrors`,
+`Interface.encode_ok_of_checkLink` and `Interface.word_modelled_of_checkLink`.
+
+That `itemFixups` are the relocations GNU `as` emits is a separate assumption, and no theorem
+proves it. The tests check it. For instructions, the encoding oracle compares every accepted
+instance's fragment with `as`'s bytes and relocations, kind, offset and addend. That includes
+`as`'s folding: `as` writes a relocation against a local label as one against its section
+symbol, with the label's offset added to the addend (`adrp x0, .Ldata` is `.data + o`). The
+oracle normalizes our fixup the same way before comparing, so the folding is checked rather
+than assumed. For data words, `tests/json/aarch64/valid/words.json` has `ABS64`, `PREL32` and
+`PREL64` words with addends, across sections, to local and global labels, and two that `as`
+resolves. Its relocations, type, offset, symbol and addend, are listed once (`a64fixups` in
+`tests/json/aarch64/cases.json`): `lake test` checks that they are the model's, normalized the
+same way (`A64LinkTests.wordFixupFailures`), and `tests/aarch64/cli.sh` that they are `as`'s.
+`valid/localfn.json` names a local function (`.type lf, @function`). Black box: `as` 2.46
+keeps the symbol `lf` in those relocations (and in an `adrp`'s), where 2.42 and 2.45.1 write the
+section symbol plus `lf`'s offset, as for any local label. The link resolves the two to the same
+address. The case lists both (`a64fixups`, `a64fixupsFolded`), `lake test` checks both against
+the model, and `cli.sh` accepts either.
+The relocation types of the other CLI cases (`a64relocs`) are checked too, and the AArch64 data
+oracle (step 16.8b) compares them in bulk. The kinds `kindOk` judges are unchanged by the folding, and so are the symbols' facts,
+since a local label is never indirect. The guarantee does not cover the relocations `as`
+generates for metadata either: the CFI directives make `.eh_frame` refer to the code
+(`R_AARCH64_PREL32`), and `itemFixups` has nothing for a CFI item. That gap is listed in
+STATUS.md. The rules on references as written (no `b`/`bl` to a
+nullable name, the writable words under `nonPic`, the addends, the alignments) are the
+code-model checker's alone. The range theorem that uses them is step 16.6.
 
 The CLI case `tests/json/aarch64/valid/abs32.json` (a 4-byte absolute word) is accepted non-PIC
-and refused under `--pie` and `--pic`.
+and refused under `--pie` and `--pic`. `got.json` reaches `stdout` through its GOT slot, and is
+linked and run non-PIC and PIE.
 
 ## The checks, in order
 
@@ -614,7 +909,8 @@ after relaxation, and the positions are those of the program given to `check`:
 5. branch targets (see "Branch relaxation"), all reported at a relaxed conditional for the `b`
    it becomes too;
 6. the relaxation rule (`Error.relaxation`);
-7. the reference rule (see "References and code models");
+7. the link checker `Interface.checkLink`: the code-model rules, the layout rules on
+   references, and the emitted relocations (see "References and code models");
 8. section size: an executable section is at most 127 MiB (`Error.sectionSize`), and every
    section, local commons in `.bss` included, is under `2^64` bytes (`Error.sectionOverflow`),
    so that every size and offset is representable in ELF64.
@@ -926,8 +1222,14 @@ and the oracle does not.
   words outside the set, including each refused form, is `none`;
 * `tests/A64LayoutTests.lean`: each branch class at the edges of its range and one word past,
   rounds where relaxing one branch moves another out of range, padding that shrinks and grows,
-  same-named sections, `b.al`/`b.nv`, the layout rules, mapping-symbol names, the reference rule
+  same-named sections, `b.al`/`b.nv`, the layout rules, mapping-symbol names, the reference rules
   under each code model, and the text of the diagnostics;
+* `tests/A64LinkTests.lean`: the code-model rules, for every reference form to every kind of
+  name under each code model, with and without `assumeCopyRelocs` and `assumeCanonicalPlt`;
+  the forcing rules; each case GNU `ld` links silently but wrongly (an undefined weak or hidden
+  weak name referred to directly or by a branch, `:lo12:` or `PREL` in `.data` to a preemptible
+  name under `--pic`, a GOT form to a name of local binding); the addend rules; `CodeModel.kindOk`;
+  the link checker's own errors; and the agreement of `Ref.kind?` with the encoder's fixups;
 * `tests/A64JsonTests.lean`: the codec (see "JSON on AArch64").
 
 **The printer** (`tests/aarch64/printed.sh`, step "AArch64: printed programs assemble"). `lake
@@ -1036,8 +1338,11 @@ rejected or written, as `tests/json/aarch64/cases.json` says, with the expected 
 checking that a second run writes the same source, and validates every fixture against the
 schema. `tests/aarch64/cli.sh` assembles, with `as --fatal-warnings`, every source the CLI writes
 for those cases; a case's `a64source` must start the source, its `a64relocs` must be the
-object's relocation types, and its `a64run` links the object with `gcc` and the given `-pie` or
-`-no-pie` and runs it for its expected output: `valid/hello.json` prints `hello` as non-PIC and as
+object's relocation types, its `a64fixups` the object's relocations (type, offset, symbol and
+addend), and its `a64run` links the object with `gcc` and the given `-pie` or `-no-pie` (and
+with a shared library built from its `dso`, an assembly file; or, with `main`, links it
+`-shared` and runs `main`, an assembly file, linked against it) and runs it for its expected
+output: `valid/hello.json` prints `hello` as non-PIC and as
 PIE.
 
 **End to end** (`tests/aarch64/e2e.sh`, step "AArch64: end to end"). The programs of
@@ -1085,7 +1390,7 @@ They are statements about the sequences, not building blocks yet. The frame theo
 12-bit `sub`/`add` immediate (`N < 2^12`) and the constant-pool theorems leave the `adrp` range
 and the `:lo12:` scaling out; the proofs need none of them. The checker enforces the immediate
 and the `:lo12:` scaling (the access size's alignment of the target), but not the `adrp` range:
-for a symbolic target it bounds only the addend, and the page displacement is the linker's to
+for a symbolic target it bounds only the addend (the target stays within its section), and the page displacement is the linker's to
 check, so a pool placed more than ±4 GiB from the code passes `check` and fails to link (see
 "References and code models").
 `dispatch_correct` takes two range hypotheses, on unbounded (non-wrapping) offsets: that `.LJT`
@@ -1103,12 +1408,13 @@ registers of milestone 18.
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
 it. In outline:
 
-* the code-model reference rule that accepts the GOT forms (step 16.4), the code models' access sequences and
-  their rules, copy relocations and canonical PLT entries (`--assume-copy-relocs`,
-  `--assume-canonical-plt`), the AArch64 link model with its lowering and range theorems, ELF
-  hygiene and the data and link oracles (milestone 16; TLS in 20);
+* the code models' access sequences and their emitters (step 16.5), the AArch64 link model
+  with its range and lowering theorems, ELF hygiene and the data and link oracles (milestone 16;
+  TLS in 20);
 * AAPCS64 frames, CFI emission, the classifier and varargs (milestone 17, integer part; floating
   point and HFAs in milestone 18);
+* a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
+  which the link check's guarantee does not cover (not assigned);
 * the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,
   the constant pool, the integer builtins, `csel`-based select (milestone 19; floating point in
   18);

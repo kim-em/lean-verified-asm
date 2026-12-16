@@ -13,13 +13,15 @@ public import AArch64Asm.Json.Program
 
 ```
 lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] [--features=pauth]
-            [--decls-at-use]
+            [--decls-at-use] [--assume-copy-relocs] [--assume-canonical-plt]
 ```
 
 `AArch64Asm.backend` is `--target=aarch64` for the core driver (`VerifiedAsm.Driver`): it decodes
 the program (`VerifiedAsm.Program.decodeJson` at `aarch64`, the codec of
 `AArch64Asm.Json.Program`), checks it for the target the options describe (`AArch64Asm.check`,
-with `Cli.Options.target`: the code model and the features), and writes GNU `as` source
+with `Cli.target`: the code model, the features and the opt-ins `--assume-copy-relocs` and
+`--assume-canonical-plt`, which let direct references under the non-PIC code model rely on copy
+relocations and canonical PLT entries), and writes GNU `as` source
 (`AArch64Asm.print`, with each symbol's declarations where it is first mentioned under
 `--decls-at-use`). The one feature is `pauth` (`Feature.parse?`); AArch64 has no options of its
 own yet (`--bti` and `--pac-ret` come in milestone 21).
@@ -34,9 +36,7 @@ apply to --emit=obj"), not 2. The options:
 
 * `--emit=obj` (the direct object writer, milestone 22);
 * `--peephole` (milestone 22);
-* `--stack-protector` (milestone 21);
-* `--assume-copy-relocs` (milestone 16);
-* `--assume-canonical-plt` (milestone 16).
+* `--stack-protector` (milestone 21).
 
 `inline-asm --target=aarch64` is not yet supported either (exit 2): the backend has no
 `inline-asm` subcommand (`VerifiedAsm.Driver.runInline`).
@@ -57,14 +57,14 @@ def Cli.targetSpec : VerifiedAsm.Cli.TargetSpec where
   feature s := (Feature.parse? s).map Feature.name
   featureHelp := "pauth"
 
-/-- The target the options describe: the code model and the features. -/
+/-- The target the options describe: the code model, the features and the opt-ins. -/
 def Cli.target (o : VerifiedAsm.Cli.Options) : Target :=
-  { codeModel := o.codeModel, features := o.features.filterMap Feature.parse? }
+  { codeModel := o.codeModel, features := o.features.filterMap Feature.parse?,
+    assumeCopyRelocs := o.assumeCopyRelocs, assumeCanonicalPlt := o.assumeCanonicalPlt }
 
 /-- The common options AArch64 does not support yet (see the module documentation). -/
 def Cli.notYetSupported : List String :=
-  ["--emit=obj", "--peephole", "--stack-protector", "--assume-copy-relocs",
-   "--assume-canonical-plt"]
+  ["--emit=obj", "--peephole", "--stack-protector"]
 
 /-- Whether the options give the common option `opt` (one of `Cli.notYetSupported`). -/
 def Cli.gives (o : VerifiedAsm.Cli.Options) : String → Bool
@@ -73,8 +73,6 @@ def Cli.gives (o : VerifiedAsm.Cli.Options) : String → Bool
   | "--emit=obj" => o.emitObjGiven || o.emit == .obj
   | "--peephole" => o.peephole
   | "--stack-protector" => o.stackProtector
-  | "--assume-copy-relocs" => o.assumeCopyRelocs
-  | "--assume-canonical-plt" => o.assumeCanonicalPlt
   | _ => false
 
 /-- The options given that AArch64 does not support yet, in the order of `Cli.notYetSupported`. -/

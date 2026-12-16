@@ -612,9 +612,9 @@ always with the target's small address-size model. It is one option per program.
 small model's bounds are the target's: on x86-64, code and data within ±2 GiB, and under
 `nonPic` in the low 2 GiB; on AArch64, SYSVABI64's, with text spanning at most 2 GiB and text,
 data and the GOT together at most 4 GiB, and each relocation's own bound (PLAN.md, "Program
-structure", the code-models item). AArch64's code models are milestone 16's; until then its
-checker has a conservative reference rule, with no GOT ([`ASM-aarch64.md`](ASM-aarch64.md),
-"References and code models"). `VerifiedAsm/Program/CodeModel.lean` has what every
+structure", the code-models item). AArch64's code-model rules, with the GOT, copy relocations
+and canonical PLT entries, are milestone 16's ([`ASM-aarch64.md`](ASM-aarch64.md), "References
+and code models"). `VerifiedAsm/Program/CodeModel.lean` has what every
 target shares, below (with `Symbol.preemptible` in `VerifiedAsm/Program/Basic.lean`); the
 access sequences, emitters and checker rules are the target's (*Per target*, below).
 
@@ -963,9 +963,9 @@ options, the input, the format, version and target checks, the output and the ex
 a table of backends (`VerifiedAsm.Driver.Backend`; `X86Asm.backend` for x86-64,
 `AArch64Asm.backend` for AArch64), which decode, check and write a program for their target. A
 backend refuses an option or form it does not support yet with `Driver.Refusal.unsupported
-what` (exit 2, `not yet supported: what`): for `--target=aarch64`, `--emit=obj`, `--peephole`,
-`--stack-protector`, `--assume-copy-relocs` and `--assume-canonical-plt` ([`ASM-aarch64.md`](ASM-aarch64.md), "The
-AArch64 backend of the CLI"). `inline-asm` with a target that has no such subcommand (`aarch64`) exits 2 too. The
+what` (exit 2, `not yet supported: what`): for `--target=aarch64`, `--emit=obj`, `--peephole`
+and `--stack-protector` ([`ASM-aarch64.md`](ASM-aarch64.md), "The AArch64 backend of the CLI").
+`--assume-copy-relocs` and `--assume-canonical-plt` are supported for both targets. `inline-asm` with a target that has no such subcommand (`aarch64`) exits 2 too. The
 driver can also reserve a target name (refused with exit 2); none is reserved now.
 
 The first form reads a JSON program, checks it for the target the options describe (`check`),
@@ -987,7 +987,7 @@ labels must be landing pads (see [`ASM-x86_64.md`](ASM-x86_64.md), "CET landing 
 |---|---|
 | 0 | success: the output is written |
 | 1 | bad command line (including no `--target=`, an unknown target, or `--cet` without `--target=x86_64`), or the input cannot be read |
-| 2 | not yet supported: an option or form the target's backend does not support yet (for `--target=aarch64`: `--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`, `--assume-canonical-plt`), or `inline-asm` for a target without it |
+| 2 | not yet supported: an option or form the target's backend does not support yet (for `--target=aarch64`: `--emit=obj`, `--peephole`, `--stack-protector`), or `inline-asm` for a target without it |
 | 3 | not UTF-8, not valid JSON, or not a valid program (including an unsupported format version, and a missing or unknown `"target"` or one other than `--target`'s) |
 | 4 | the checker rejects the program (every error is printed, with its position) |
 | 5 | the output cannot be written (a failed write or flush, e.g. to `/dev/full`) |
@@ -1029,7 +1029,7 @@ subcommand).
 | `--target=` | JSON `"target"` | State |
 |---|---|---|
 | `x86_64` | `"x86_64"` | the backend `X86Asm.backend`; [`ASM-x86_64.md`](ASM-x86_64.md) |
-| `aarch64` | `"aarch64"` | the backend `AArch64Asm.backend`: integer instructions, assembly source; `--emit=obj`, `--peephole`, `--stack-protector`, `--assume-copy-relocs`, `--assume-canonical-plt` and `inline-asm` are not yet supported (exit 2); [`ASM-aarch64.md`](ASM-aarch64.md) |
+| `aarch64` | `"aarch64"` | the backend `AArch64Asm.backend`: integer instructions, assembly source; `--emit=obj`, `--peephole`, `--stack-protector` and `inline-asm` are not yet supported (exit 2); `--assume-copy-relocs` and `--assume-canonical-plt` are supported; [`ASM-aarch64.md`](ASM-aarch64.md) |
 
 What is x86-64-only today, and which AArch64 milestone covers it, is listed in STATUS.md,
 "Gaps: what is x86-64-only".

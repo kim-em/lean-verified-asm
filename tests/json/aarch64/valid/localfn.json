@@ -1,0 +1,25 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "lf", "binding": "local", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Llf_end"}}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": "lf"},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Llf_end"},
+      {"instr": {"op": "RET", "target": "x30"}}
+    ]},
+    {"name": ".data", "items": [
+      {"align": 3},
+      {"comment": "words naming a local function, with and without an addend, and a local label after it"},
+      {"word": {"size": 8, "value": {"label": "lf"}}},
+      {"word": {"size": 8, "value": ["add", {"label": "lf"}, 4]}},
+      {"word": {"size": 8, "value": {"label": ".Llf_end"}}},
+      {"word": {"size": 4, "value": ["sub", {"label": "lf"}, "before_current_instruction"]}},
+      {"word": {"size": 4, "value": 0}},
+      {"word": {"size": 8, "value": ["sub", ["add", {"label": "lf"}, 4], "before_current_instruction"]}}
+    ]}
+  ]
+}

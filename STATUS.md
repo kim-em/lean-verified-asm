@@ -360,6 +360,109 @@
     not feasible (imperative passes over hash maps); the probe states it as a test.
   - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
     errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
+- **The AArch64 code-model checker and link check** (milestone 16, step 16.4; branch
+  `m16-codemodel`; `docs/ASM-aarch64.md`, "References and code models"). They replace milestone
+  15's conservative reference rule, and 16.3's temporary refusal of the GOT forms.
+  - New `AArch64Asm.Program.CodeModel`:
+    - the references (`Ref`, `RefField`, `instrRefList`, `wordRef`), with `Ref.kind?` and
+      `Ref.resolvedByAs`;
+    - the per-reference rules (`Check.refError?`, `RefIssue`);
+    - the forcing rules: `Check.forcesCopy`, `Check.forcesCanonicalPlt`, `Check.copyExempt`.
+  - New `AArch64Asm.Link.Relocs`:
+    - the emitted relocations (`itemFixups`, `AArch64.wordFixup`) and `CodeModel.kindOk`;
+    - `Program.relocErrors`, `Program.allowed_of_relocErrors` and
+      `Program.encode_ok_of_relocErrors`.
+  - In `AArch64Asm.Interface`:
+    - stage 7 is `checkLink`, which is `checkCodeModel` plus the emitted relocations
+      (`relocErrors_of_checkLink`, `encode_ok_of_checkLink`);
+    - `CheckedProgram.checkLink`;
+    - `Target.assumeCopyRelocs` and `Target.assumeCanonicalPlt`, which are the CLI's
+      `--assume-copy-relocs` and `--assume-canonical-plt` for `--target=aarch64` (no longer
+      "not yet supported").
+  - The rules follow the 16.0 black-box probes of GNU `ld` 2.42, 2.45.1 and 2.46
+    (`lxa-scratch/m16-probe/v3/REPORT.md`, and for the review of #97
+    `lxa-scratch/m164-probe/p10.sh` to `p13.sh` and `py/p12.py`):
+    - GOT forms reach any global or weak symbol, but no name of local binding;
+    - no `b`/`bl`, and no direct reference other than a writable `ABS64` word, to an undefined
+      weak symbol, hidden ones included;
+    - no direct reference to a preemptible name other than a writable `ABS64` word, except under
+      `nonPic` with an opt-in, relying on a copy or canonical PLT entry the program forces
+      (from any section, `.tdata` and non-allocated ones included). From any allocated section,
+      `.tdata` included, `adrp` and `PREL` force either; `:lo12:` and `ABS64` force a copy only
+      from a read-only section and a canonical PLT entry from any (a black-box probe of section
+      kind × form × target);
+    - a scaled `:lo12:` access to a function relying on a canonical PLT entry has an addend
+      that is a multiple of its size (the entry is 8-aligned: 16-byte entries, 24-byte ones
+      under `-z force-bti` or `-z pac-plt`); a global common replaced by a strong definition
+      elsewhere in the link needs that definition at least as aligned (a link requirement), and
+      so does a weak definition (`ld` refuses a misaligned access, black box,
+      `lxa-scratch/m164-probe/p16.sh`), and so does a canonical-PLT import that another object
+      of the link defines (no entry is made; `ld` refuses the misaligned access, `p18.sh`);
+    - a hidden import reached by a `PREL32`, `PREL64` or `ABS32` word, or by `adrp` under
+      `pie`, must not be `STT_GNU_IFUNC` in the object that defines it, a link requirement
+      (`ld` refuses those forms and links the others correctly, `p18.sh`);
+    - `ABS32` only under `nonPic`, and to a shared library's name only by relying on a copy or
+      canonical PLT entry another reference forces;
+    - under `nonPic`, a writable `ABS64` word to an extern name not declared an object needs
+      `--assume-canonical-plt` (`ld` resolves it to a canonical PLT entry when the reference or
+      the provider's symbol is `STT_FUNC`; an untyped reference to an untyped export stays a
+      dynamic `ABS64` with the function's address, black box,
+      `lxa-scratch/m164-probe/p15.sh` and `p17.sh`), and to an undefined
+      weak one of default visibility is refused (`ld` gives it a PLT entry that is not
+      canonical);
+    - an `ABS64` word in `.tdata` is a dynamic word like one in `.data`, and to an undefined
+      weak symbol a dynamic word has no addend (`ld` resolves it to `S + A`);
+    - the link check is stage 7 and assumes stages 1 to 6 passed; its guarantee is stated on a
+      checked program (`CheckedProgram.fixups_allowed`, `encode_ok`, `word_modelled`). It
+      still reports an instruction the encoder does not encode, and a data word outside the
+      modelled shapes, as `unencoded`;
+    - GOT forms and scaled `:lo12:` accesses obey the layout rules too: no GOT form to a symbol
+      of a non-allocated section (for a definition in another object, such as a hidden import's,
+      a whole-link requirement), and a common symbol's alignment and extent bound the
+      accesses to it;
+    - a relocated reference stays within its label's section, or has `|A| ≤ 2^22` to an
+      external name; to a weak definition it obeys both, since a strong definition in another
+      object replaces it and the relocation is against the symbol (black box, `p16.sh`).
+  - Under `nonPic` with `--assume-canonical-plt`, undefined functions are printed `STT_FUNC`
+    (`Target.typedImports`, as on x86-64): for an untyped reference to a provider exporting the
+    function untyped, `ld` copies its bytes (`R_AARCH64_COPY`) instead of making a canonical PLT
+    entry (black box, `lxa-scratch/m164-probe/p15.sh`).
+  - The link check's guarantee is about the modelled relocations (`itemFixups`); that they are
+    what GNU `as` emits is a separate assumption, checked by the encoding oracle for
+    instructions (the section-symbol folding included) and, for data words, by
+    `words.json`'s full relocations and the CLI cases' relocation types (in bulk by 16.8b's data
+    oracle).
+  - The ±4 GiB GOT window is a hypothesis: `ld` never checks `ADR_GOT_PAGE`.
+  - Gap: the link check's guarantee (`CheckedProgram.fixups_allowed`) covers the relocations
+    of instructions and data words only. Those GNU `as` generates for metadata, such as
+    `.eh_frame`'s `R_AARCH64_PREL32` to the code from the CFI directives, are not modelled or
+    checked (not assigned).
+  - Tests:
+    - `tests/A64LinkTests.lean` (new): every rule under each code model and opt-in, the cases
+      `ld` mislinks silently, the forcing rules, `kindOk`, and `Ref.kind?` against the
+      encoder's fixups;
+    - `tests/A64LayoutTests.lean`: the reference cases are updated;
+    - the fixtures `tests/json/aarch64/valid/{got,copyreloc,canonical_plt}.json`, linked and
+      run by `tests/aarch64/cli.sh`: GOT loads non-PIC and PIE, and a copy and a canonical PLT
+      entry non-PIC with the opt-ins, each checked against the GOT slot's view;
+    - `tests/json/aarch64/valid/interpose.json`, written `--pic` and linked by `cli.sh` as a
+      shared library (`-shared -z text`) with an executable that defines `g` too
+      (`tests/aarch64/lib/interposer.s`, the new `a64run.main`): the library's GOT load and
+      its writable 8-byte word both see the executable's `g`;
+    - `tests/json/aarch64/valid/canonical_plt_word.json`, linked non-PIC by `cli.sh`: a
+      writable 8-byte word is the only reference forcing `puts`'s canonical PLT entry, and an
+      `ABS32` word relying on it holds the same address as the GOT slot;
+    - `tests/json/aarch64/valid/canonical_plt_untyped.json`, linked by `cli.sh` against a
+      library exporting the function untyped (`tests/aarch64/lib/untyped_fn.s`, the new
+      `a64run.dso`): the direct address is the library's view, and a call through it works;
+    - `tests/json/aarch64/valid/localfn.json`: words naming a local function, whose symbol
+      GNU `as` 2.46 keeps in the relocation and 2.42 and 2.45.1 fold into the section symbol
+      (black box, `p18.sh`): `a64fixups` and `a64fixupsFolded`, both checked against the model;
+    - `tests/json/aarch64/valid/words.json` with `a64fixups`: the data words' relocations
+      (`ABS64`, `PREL32` and `PREL64`, with addends, across sections, against section symbols,
+      and those `as` resolves), the model's (`A64LinkTests.wordFixupFailures`, `lake test`)
+      against GNU `as`'s (`cli.sh`, type, place, symbol and addend).
+  - x86-64 is unchanged.
 - **Kraken pin to `integration` `f88280b3f`** (milestone 16, step 16.1; branch `m16-kraken-pin`;
   `docs/KRAKEN.md`): from `e250fa0bb`, Kraken's `a64-linked` (fast-forwarded). AArch64 code can
   now be run against a `SymbolResolver`: `Kraken.AArch64.Executable.withResolver`,
@@ -1653,11 +1756,11 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The encoder's inverse theorem (`Decode.encode_resolve_decode`) | `X86Asm.Decode.Inverse` | 19 (tested today by `tests/A64DecodeTests.lean` and the encoding oracle) |
 | The encoding oracle | `tests/encoding-oracle.sh` | done (15.5: `tests/aarch64/encoding-oracle.sh`) |
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | done (15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
-| Branch relaxation, the program checker and the phase-safe API (`Target`, `check`, `CheckedProgram`, `print`) | `X86Asm.Interface` | done (15.6: `AArch64Asm.Layout`, `AArch64Asm.Interface`; the reference rule is conservative until 16) |
-| A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `--assume-copy-relocs` and `--assume-canonical-plt` 16, `inline-asm` unassigned) |
+| Branch relaxation, the program checker and the phase-safe API (`Target`, `check`, `CheckedProgram`, `print`) | `X86Asm.Interface` | done (15.6: `AArch64Asm.Layout`, `AArch64Asm.Interface`; the code-model rules and link check 16.4) |
+| A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `inline-asm` unassigned; `--assume-copy-relocs` and `--assume-canonical-plt` since 16.4) |
 | End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE); the per-feature harnesses come with milestones 16–22 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
-| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | 16 (TLS: 20) |
+| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | 16 (TLS: 20) |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | 16, 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 17 |
@@ -1714,6 +1817,26 @@ this library at `076f3f98` (the milestone-13 split):
   <https://kim-em.github.io/lean-verified-asm/> from `main`, once Pages is enabled.
 
 ## Notes for consumers
+
+- **AArch64 code-model rules (milestone 16, step 16.4).** Breaking, with no compatibility path
+  (nothing has shipped).
+  - `AArch64Asm.Interface.referenceErrors`, `pageRefs` and `gotRefs` are gone. Stage 7 is
+    `Interface.checkLink t p N L` (it was `referenceErrors cm p N L`), and it takes the whole
+    `Target`. `CheckedProgram.parts` states `checkLink … = []` in its place, and
+    `CheckedProgram.checkLink` is new, with the link check's guarantee on a checked program
+    (`CheckedProgram.fixups_allowed`, `encode_ok`, `word_modelled`): `checkLink` alone assumes
+    stages 1 to 6 passed.
+  - `Target` has `assumeCopyRelocs` and `assumeCanonicalPlt`, both off by default.
+  - `Error` has `relocKind` and `unencoded`. A match on `Error` needs the two new cases.
+  - The reference errors' texts are new. Each is `INSTR: REASON`, where `INSTR` is the
+    instruction or data word as printed (`.4byte .Lx: …`).
+  - The rules now accept the GOT forms, undefined hidden symbols referenced directly, and
+    `ABS64` words in writable sections to preemptible names (under `nonPic`, to a name not
+    declared an object, with `--assume-canonical-plt`).
+  - The rules now refuse the following, which milestone 15 accepted:
+    - `b`/`bl` to an undefined weak symbol;
+    - a relocated reference whose target leaves its label's section;
+    - a reference to an external name with an addend beyond `2^22`.
 
 - **AArch64 GOT relocation kinds (milestone 16, step 16.3).** Breaking, with no compatibility
   path (nothing has shipped): `AArch64Asm.Decode.normalise` takes the GOT slots too,

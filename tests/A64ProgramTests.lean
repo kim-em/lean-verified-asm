@@ -91,6 +91,8 @@ def formPairs : List (Instr × String) := [
   (I (.LDRSB (w := .W32) .W0 (off .X1 0)), "ldrsb w0, [x1]"),
   (I (.LDURSB (w := .W64) .X0 (ua .X1 (-3))), "ldursb x0, [x1, #-3]"),
   (I (.LDRH .W0 (off .X1 2)), "ldrh w0, [x1, #2]"),
+  (I (.LDRH .W0 (offE .X1 (.lo12 (plus "d" 2)))), "ldrh w0, [x1, :lo12:(d + 2)]"),
+  (I (.STRH .W0 (offE .X1 (.lo12 (L "d")))), "strh w0, [x1, :lo12:d]"),
   (I (.LDURH .W0 (ua .X1 1)), "ldurh w0, [x1, #1]"),
   (I (.STRH .W0 (roff .X1 RegOrZr.W2 .UXTW .E1)), "strh w0, [x1, w2, uxtw #1]"),
   (I (.STURH .W0 (ua .X1 (-2))), "sturh w0, [x1, #-2]"),
@@ -224,8 +226,8 @@ def pauthPairs : List (Instr × String) :=
   [(I (.RETA .A), "retaa"), (I (.RETA .B), "retab")]
 
 /-- The GOT forms (milestone 16, step 16.3): `adrp Xd, :got:s` and a 64-bit `ldr` from
-`:got_lo12:s`. They print faithfully and encode; the conservative reference rule refuses them
-until step 16.4, so they are not in `forms`, which `check` accepts. -/
+`:got_lo12:s`. They print faithfully and encode, and `check` accepts them under every code model
+(step 16.4; `gotForms`, `tests/A64LayoutTests.lean`). -/
 def gotPairs : List (Instr × String) :=
   [(I (.ADRP .X0 (.pg_hi21 (.sym .got "ext"))), "adrp x0, :got:ext"),
    (I (.LDR (w := .W64) .X1 (.addr (offE .X0 (.lo12 (.sym .got "ext"))))), "ldr x1, [x0, :got_lo12:ext]"),
@@ -417,7 +419,8 @@ def formsSymbols : List Symbol := [
   { name := "ext" } ]
 
 def formsData : AArch64Asm.Section :=
-  { name := .data, items := [Item.align 3 .explicit, Item.label "d", Item.int 8 0] }
+  { name := .data, items := [Item.align 3 .explicit, .zero 8, Item.align 3 .explicit, Item.label "d", Item.int 8 0,
+      .zero 16] }
 
 /-- Every accepted instruction form, in a function. -/
 def forms : AArch64Asm.Program where
