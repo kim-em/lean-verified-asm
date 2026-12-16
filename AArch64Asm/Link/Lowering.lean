@@ -159,7 +159,7 @@ name the unit defines), with the PLT entry or the veneer modelled at `T`.
   an IFUNC's symbol value (its resolver) is not its callable address (for a non-PIE executable,
   a PLT entry), so the theorems assume no name the sequences reach is bound to an
   `STT_GNU_IFUNC` definition: a whole-link requirement, the user's, like the forms `ld` refuses
-  against one (`docs/ASM-aarch64.md`, "References and code models").
+  against one (`docs/ASM-aarch64.md`, "Code models on AArch64").
 * Traversing a PAC-enabled PLT entry (`-z pac-plt`): the AArch64 SysV ABI signs the `.got.plt`
   slot and the entry authenticates it with `autia1716`, which Kraken's instruction type lacks.
   `Veneer` is a run of the Kraken executable, so leaving the instruction out does not supply the

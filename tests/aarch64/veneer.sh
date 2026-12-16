@@ -3,8 +3,8 @@
 # Released under the Apache License 2.0; see LICENSE.
 #
 # How GNU `ld` resolves a `CALL26`/`JUMP26` with an addend out of reach, the behaviour the range
-# theorem models (`AArch64Asm.Link.LinkModel.relocSym`, docs/ASM-aarch64.md, "The link model and
-# the range theorem"). A black-box probe: `bl f+4` and `b f+8`, each alone, to a definition
+# theorem models (`AArch64Asm.Link.LinkModel.relocSym`, docs/ASM-aarch64.md, "The range
+# theorem"). A black-box probe: `bl f+4` and `b f+8`, each alone, to a definition
 # 512 MiB away (sparse sections), linked with `ld`; then the branch and the veneer, disassembled.
 #   1. The branch targets the veneer's entry (not the entry plus the addend), and the veneer
 #      goes to f plus the addend.

@@ -92,7 +92,7 @@ The binding of an untyped import under `--assume-canonical-plt` is part of the a
 `ld` gives an `ABS64` word to it the canonical PLT entry's address (in the executable) when the
 providing library exports the name as a function, and leaves a dynamic `R_AARCH64_ABS64` (remote)
 when it exports it untyped, and the provider's type is not known here. So are the checker's
-whole-link requirements (`docs/ASM-aarch64.md`, "References and code models"), on which a model
+whole-link requirements (`docs/ASM-aarch64.md`, "Code models on AArch64"), on which a model
 of the link relies: forcing references survive the link wherever references accepted on their
 evidence do (else `Faithful.copy`/`cplt`'s binding, and `Fixup.nonPicDynamic`'s static
 resolution, fail); no two branches to one symbol across the link's inputs carry different addends

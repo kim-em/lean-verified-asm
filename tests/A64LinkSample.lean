@@ -386,7 +386,7 @@ def negatives (cm : CodeModel) : List (String × String × List String × AArch6
 /-! ## The `ld` facts of step 16.0 -/
 
 /-- The black-box `ld` behaviours the checker's rules rest on (step 16.0: `docs/ASM-aarch64.md`,
-"References and code models"), each a program: name, how the script links it (`nopie`, `pie`,
+"Code models on AArch64"), each a program: name, how the script links it (`nopie`, `pie`,
 `shared`: with a C `main`, `FACT.c`, built non-PIE, PIE, or as a PIE against the shared
 library; `static`), what it checks (`run`: the program runs and `main` exits 0; `link`: it links
 with no diagnostic; `nop`: in the static link `lx_f`'s branch became a `nop`; `plt`: it links,

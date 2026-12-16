@@ -140,6 +140,10 @@ A5. **No alignment in the layout model.** There is no `.balign`/`.p2align` direc
     `WellFormedLayout` neither fixes AArch64's 4-byte instruction size nor requires instructions
     at multiples of 4. `ConstPool.lean` pads with a `nop` and shows its 8-byte-aligned instance
     under an explicit 4-byte layout (`a64Layout`); `JumpTable.lean` assumes `InstrAligned`.
+    The milestone-16 lowering theorems meet the same gap: their call theorems take the layout
+    as a premise, `A64Layout` in `AArch64Asm.Link.Lowering` (every instruction 4 bytes,
+    `A64Sized`, and at a multiple of 4), which gives a `bl`'s return address `P + 4` and a GOT
+    call's `P + 16`.
 
 ## Kraken gaps found by the AArch64 program layer (milestone 15)
 
@@ -184,6 +188,29 @@ L2. **`kstep` cannot branch to a label whose name is a variable.** Stepping `cbz
     proof fails at the end ("(kernel) application type mismatch"). Found by the lowering
     theorems (`AArch64Asm.Link.Lowering`, the nullable call's `skip`), which prove the index
     with `simp` and step the `cbz` by hand (`step_at_withResolver`).
+
+The lowering theorems (milestone 16, step 16.7) also rest on what Kraken's AArch64 model leaves
+out, at the pin `775e797c4`. None needs a fork change for milestone 16. Each is a documented
+limit of the theorems (`docs/ASM-aarch64.md`, "The lowering theorems"), and L4 matters for
+milestone 21's BTI work.
+
+L3. **No access permissions.** `Effects.All` follows the continuation of
+    `require_read_access`, `require_write_access` and `require_exec_access` unconditionally
+    (`Kraken/OmniSemantics.lean`), so a run in Kraken never faults on a page's permissions.
+    Applying the lowering theorems to an image needs execute permission for the sequences and
+    any stub a call goes through, and read permission for the GOT slots and the data loaded,
+    as separate premises.
+L4. **BTI is not enforced.** `bti` executes as a no-op, and no indirect branch checks for a
+    landing pad. So a `Veneer` or a `blr x16` whose real target has no compatible landing
+    instruction can hold in the model and fault on a BTI-guarded page.
+L5. **No `autia1716`.** The instruction type has no `pacia1716`/`autia1716`, with which a
+    PAC-enabled PLT entry (`-z pac-plt`) authenticates its `.got.plt` slot. `Veneer` is a run of
+    the Kraken executable, so a call through such an entry cannot be modelled.
+L6. **No alignment check on data accesses** other than the 16-byte check through `sp`
+    (`checkSPAlignment`). An unaligned `ldr` through any other base succeeds, so the lowering
+    theorems say nothing about alignment faults: for an unaligned binding the linked load also
+    needs the run-time environment to permit unaligned accesses (`SCTLR_EL1.A` clear, normal
+    memory).
 
 ## Kraken gaps found by the encoder (milestone 3)
 
