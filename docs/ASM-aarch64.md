@@ -1224,16 +1224,25 @@ needs a binding, so a missing lookup is never read as 0.
   `T sym 0 P`: the definition in reach, the PLT entry, or a veneer), which need not be the label
   `sym`. `LinkModel.Call26At` ties `off` to the site: the field's value for that target, within
   `CALL26`'s ±128 MiB and a multiple of 4 (`RelocKind.call26.Fits`), so `P + off` is `T`
-  (`Call26At.target`) and no out-of-reach branch is claimed. The layout is AArch64's, every
-  instruction 4 bytes (`A64Sized`; Kraken allows any size, `docs/KRAKEN.md` gap A5), so the
-  return address is `P + 4` after a `bl` and `P + 16` after the GOT call (`callBytes`,
-  `linkedCall_end`). The **call-resolution assumption** `Veneer` says that from `T` control
-  reaches the binding, changing only `x16`, `x17` and the flags. Then control reaches the binding
-  with the return address in `x30` and only `x16`, `x17`, `x30` and the flags changed (`Called`).
-  A nullable call goes through the GOT slot, which holds the binding or 0 (`addrValue`): for 0
-  the call is skipped and only `x16` changes. `call_direct_correct` is the case of a direct name
-  defined in the unit and in reach, with no veneer (`Veneer.refl`); a direct branch beyond
-  ±128 MiB does not satisfy its `Call26At`. With the label at the definition (a faithful layout),
+  (`Call26At.target`) and no out-of-reach branch is claimed. The layout is AArch64's
+  (`A64Layout`): every instruction 4 bytes and at a multiple of 4 (Kraken guarantees neither,
+  `docs/KRAKEN.md` gap A5), so the call can be fetched, the return address is `P + 4` after a
+  `bl` and `P + 16` after the GOT call (`callBytes`, `linkedCall_end`), and the target is
+  4-aligned too (`Call26At.target_aligned`). The call sits anywhere in its link unit,
+  `before ++ (linkedCall … ++ rest)` (`callUnit`), at `P = addrOf before.length`, and the
+  **call-resolution assumption** `Veneer` is over that whole unit: from `T` control reaches the binding, changing
+  only `x16`, `x17` and the flags, so a PLT entry or a veneer may be modelled before the call
+  (`.plt` usually precedes `.text`) or after it, as long as Kraken can express its code. Then
+  control reaches the binding with the return address in `x30` and only `x16`, `x17`, `x30` and
+  the flags changed (`Called`). The binding is the model's address `a`; that the image places
+  the definition there is the caller's `hplace`, which `call_direct_correct` takes for the
+  unit's own definition (the label `sym` at `M.defAddr sym`, `hlabel`). A nullable call goes
+  through the GOT slot, which holds the binding or 0 (`addrValue`): the call is skipped, and only
+  `x16` changes, exactly when the slot holds 0, that is when nothing binds the name (an absent
+  weak symbol) or when the name is bound at address 0. `call_direct_correct` is the case of a
+  direct name defined in the unit and in reach, with no veneer (`Veneer.refl`); a direct branch
+  beyond ±128 MiB does not satisfy its `Call26At`. With the label at the definition (a faithful
+  layout),
   a far call through a veneer to the unit's own definition, and a call through the PLT entry to a
   definition that interposes one of the unit's, are `call_correct` with the veneer or the PLT
   entry modelled at `T`. The binding is the callable address: for a function with a canonical
@@ -1251,6 +1260,9 @@ needs a binding, so a missing lookup is never read as 0.
   before reaching the function, while `Veneer` keeps memory, so a transfer through a PLT entry
   assumes the slot already resolved (`-z now`, or a later call).
 * The body behind a canonical PLT entry: the call reaches the entry, the callable address.
+* PAC-enabled PLT entries (`-z pac-plt`): the AArch64 SysV ABI signs the `.got.plt` slot and the
+  entry authenticates it with `autia1716`, which Kraken's instruction type lacks. `Veneer` can
+  assume the transfer abstractly, but such an entry cannot be modelled in the executable.
 * A name bound to an `STT_GNU_IFUNC` definition (in another object; the program cannot define
   one): its symbol value, the resolver, is not its callable address, and the model has one
   address per name. That no name the sequences reach is an IFUNC is a whole-link requirement,

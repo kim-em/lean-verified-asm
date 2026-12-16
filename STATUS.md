@@ -540,12 +540,16 @@
     zero-addend calls (the emitters'); a GOT load whose binding overlaps its own slot is not
     covered (the slot and the data are `⋆`-disjoint).
   - The linked call's contract: `LinkModel.Call26At` (the `bl`'s displacement is the site's
-    `CALL26` value for `relocSym`'s target and fits the field, `Call26At.target`), and the
-    AArch64 layout `A64Sized` (every instruction 4 bytes, Kraken gap A5), which gives the return
-    address `P + 4` or `P + 16` (`callBytes`, `linkedCall_end`, `addrOf_instr_succ`).
+    `CALL26` value for `relocSym`'s target and fits the field, `Call26At.target`,
+    `Call26At.target_aligned`), and the AArch64 layout `A64Layout` (every instruction 4 bytes,
+    `A64Sized`, and 4-aligned; Kraken gap A5), which gives the return address `P + 4` or `P + 16`
+    (`callBytes`, `linkedCall_end`, `addrOf_instr_succ`). The call sits anywhere in its link unit,
+    `before ++ (linkedCall … ++ rest)` (`Eventually.lift_mid`), so a PLT entry or a veneer may be
+    modelled before it; `call_direct_correct` takes `hplace` and the label `sym` (`hlabel`).
   - Not covered (documented exclusions): calls with an addend; the first call through a lazily
     bound PLT entry; the body behind a canonical PLT entry (the theorem reaches the entry, the
-    callable address); names bound to an `STT_GNU_IFUNC` definition (a whole-link requirement);
+    callable address); PAC-enabled PLT entries (`-z pac-plt`, `autia1716`, not in Kraken);
+    names bound to an `STT_GNU_IFUNC` definition (a whole-link requirement);
     a load from an absent weak name.
   - New `AArch64Asm.StepLemmas`: `page_add_lo12` (moved from `Feasibility/ConstPool.lean`, with
     the register lemmas `getXReg_setXReg_self`, `getXReg_setXReg_ne`, `SP_setXReg`), its GOT form

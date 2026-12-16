@@ -6,6 +6,7 @@ module
 
 public import AArch64Asm.Link.Model
 public import AArch64Asm.Link.Range
+public import AArch64Asm.Feasibility.Seq
 public import AArch64Asm.Program.CodeModel
 public import Kraken.AArch64.OmniSemantics
 public import Kraken.AArch64.Sep
@@ -78,14 +79,23 @@ call as linked, `linkedCall`: the `bl` with its `R_AARCH64_CALL26` field resolve
 the field's value for the site's symbol value (`relocSym`, A = 0, `relocSym_call26`) and fits the
 field (`RelocKind.call26.Fits`, ±128 MiB), so `P + off` is the site's target `T` and no branch out
 of reach is claimed (`Call26At.target`). The GOT call is as emitted (`linkedCall_branch`,
-`linkedCall_gotCall`, `linkedCall_length`). The return address is an instruction's end, so the
-call theorems take the AArch64 layout, every instruction 4 bytes (`A64Sized`; Kraken's layout
-allows any size, gap A5), and the return address is `P + 4` or `P + 16` (`linkedCall_end`). The
-label `sym` stays where `hplace` puts it, at the unit's definition if it has one. `Veneer` then
-says that `T` reaches the binding. That covers every resolution: a call in reach of the unit's
-definition (`call_direct_correct`, `Veneer.refl`), a far call through a veneer to it, a call
-through a resolved PLT entry (to another module's definition, or to an interposing one of a
-preemptible name the unit defines), with the PLT entry or the veneer modelled at `T` in `rest`.
+`linkedCall_gotCall`, `linkedCall_length`). The call theorems take the AArch64 layout
+(`A64Layout`): every instruction 4 bytes and at a multiple of 4 (Kraken's layout guarantees
+neither, gap A5), so the call is where A64 can fetch it, its return address is `P + 4` or
+`P + 16` (`linkedCall_end`), and a resolved target is 4-aligned too (`Call26At.target_aligned`).
+
+The call sits anywhere in its link unit, `before ++ (linkedCall … ++ rest)` (`callUnit`), at
+`P = addrOf before.length` (`Eventually.lift_mid`), and `Veneer` is over that whole executable,
+so a PLT entry or a veneer may be modelled before the call (`.plt` usually precedes `.text`) or
+after it. Executed stub code must be representable there, as Kraken AArch64 instructions:
+a stub Kraken cannot express (an authenticating `-z pac-plt` entry, with `autia1716`) can only
+be assumed, not modelled. `call_correct` reaches the model's address `a`, the binding; that the
+image puts the definition there is the caller's `hplace` (`call_direct_correct` takes it, for
+the unit's own definition: the label `sym` at `M.defAddr sym`). `Veneer` then says that `T`
+reaches the binding. That covers every resolution: a call in reach of the unit's definition
+(`call_direct_correct`, `Veneer.refl`), a far call through a veneer to it, a call through a
+resolved PLT entry (to another module's definition, or to an interposing one of a preemptible
+name the unit defines), with the PLT entry or the veneer modelled at `T`.
 
 **What the theorems do not cover.**
 
@@ -106,6 +116,9 @@ preemptible name the unit defines), with the PLT entry or the veneer modelled at
   a PLT entry), so the theorems assume no name the sequences reach is bound to an
   `STT_GNU_IFUNC` definition: a whole-link requirement, the user's, like the forms `ld` refuses
   against one (`docs/ASM-aarch64.md`, "References and code models").
+* PAC-enabled PLT entries (`-z pac-plt`): the AArch64 SysV ABI signs the `.got.plt` slot and
+  the entry authenticates it with `autia1716`, which Kraken's instruction type lacks, so such an
+  entry cannot be modelled in the executable, only assumed by `Veneer`.
 * A load from an absent weak name (address 0), and a GOT load whose binding overlaps its own
   slot (`dataLoad_correct`).
 -/
@@ -259,6 +272,13 @@ positive size (`docs/KRAKEN.md`, gap A5), so the call theorems, whose return add
 instruction's end, take it as a premise. -/
 def A64Sized (p : Code) [l : Kraken.Layout p] : Prop := ∀ i, l.instrSize i = 4
 
+/-- **The AArch64 layout** of a link unit: every instruction 4 bytes (`A64Sized`) and at a
+multiple of 4, where A64 can fetch it (`InstrAligned` in `AArch64Asm.Feasibility.JumpTable`).
+Kraken's `Layout` guarantees neither (`docs/KRAKEN.md`, gap A5). -/
+def A64Layout (p : Code) [l : Kraken.Layout p] : Prop :=
+  A64Sized p ∧
+    ∀ j ins, p[j]? = some (.instr ins) → (p.toExecutable.addrOf j).toBitVec.toNat % 4 = 0
+
 /-- Under the AArch64 layout, an instruction is 4 bytes. -/
 theorem addrOf_instr_succ {p : Code} [l : Kraken.Layout p] (h4 : A64Sized p) {k : Nat}
     {ins : Instr} (hk : p[k]? = some (.instr ins)) :
@@ -267,6 +287,12 @@ theorem addrOf_instr_succ {p : Code} [l : Kraken.Layout p] (h4 : A64Sized p) {k 
     simp [Kraken.Layout.apply_getElem?, hk]
   rw [p.toExecutable.addrOf_succ hc]
   simp [Kraken.Layout.size, hk, h4 k]
+
+/-- A call's link unit: `before`, the linked call, and `rest`; the call is at
+`addrOf before.length`. -/
+abbrev callUnit (before : Code) (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label)
+    (off : Int64) (rest : Code) : Code :=
+  before ++ (linkedCall cm nullable sym skip off ++ rest)
 
 /-- The size of the linked call: 4 bytes for a `bl`, 16 for the GOT call. -/
 def callBytes (cm : CodeModel) (nullable : Bool) : Int64 :=
@@ -326,6 +352,47 @@ theorem LinkModel.Call26At.target {M : LinkModel} {null : Kraken.Label → Bool}
   rw [Int.add_bmod_bmod]
   congr 1
   omega
+
+/-- The resolved branch's target is 4-aligned when the branch is: `CALL26`'s field is a multiple
+of 4 (`RelocKind.call26.Fits`). -/
+theorem LinkModel.Call26At.target_aligned {M : LinkModel} {null : Kraken.Label → Bool}
+    {T : Kraken.Label → Int → Int → Option Int} {P : Int64} {sym : Kraken.Label} {off : Int64}
+    (h : M.Call26At null T P sym off) (hP : P.toBitVec.toNat % 4 = 0) :
+    (P + off).toBitVec.toNat % 4 = 0 := by
+  obtain ⟨-, -, -, hfit⟩ := h
+  simp only [Encode.RelocKind.Fits] at hfit
+  have hi := BitVec.toInt_eq_toNat_cond off.toBitVec
+  have hlt := off.toBitVec.isLt
+  rw [Int64.toBitVec_add, BitVec.toNat_add]
+  simp only [Int64.toInt] at hfit
+  split at hi <;> omega
+
+/-- The run of `code`, alone, is a run of `before ++ (code ++ rest)`: the instructions at `code`'s
+addresses are the same, whatever comes before and after it. `hbound`: every label `code` uses is
+its own. -/
+theorem Eventually.lift_mid (R : SymbolResolver) (before code rest : Code)
+    [l : WellFormedLayout (before ++ (code ++ rest))]
+    (hbound : Program.usedLabels code ⊆ Kraken.Program.labels code) {post : MachineState → Prop}
+    {init : MachineState}
+    (h : letI : WellFormedLayout code :=
+        @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
+      Eventually (step1 (Executable.withResolver code.toExecutable R)) post init) :
+    Eventually (step1 (Executable.withResolver (before ++ (code ++ rest)).toExecutable R)) post
+      init := by
+  letI l₂ : WellFormedLayout (code ++ rest) := WellFormedLayout.drop before
+  letI l₁ : WellFormedLayout code := WellFormedLayout.take code (p₂ := rest)
+  refine Eventually.mono_of_zeroSizePrefix R (fun lbl a ha => ?_) hbound (fun pc hpc => ?_) h
+  · exact Kraken.labels_append_right_subset before (code ++ rest) lbl a
+      (Kraken.labels_append_left_subset code rest lbl a ha)
+  · have h1 := Kraken.Program.directivesAtAddress_append_left code rest pc hpc
+    have hpc' : Kraken.Program.ContainsAddr (code ++ rest) pc := by
+      obtain ⟨off, hoff, hpc⟩ := hpc
+      refine ⟨off, ?_, hpc⟩
+      have := Kraken.Program.size_append code rest (layout := l₂.toLayout)
+      omega
+    obtain ⟨pre, h2, hz⟩ :=
+      Kraken.Program.directivesAtAddress_append_right before (code ++ rest) pc hpc'
+    exact ⟨pre, h2.trans (by rw [h1]), hz⟩
 
 /-! ## Each sequence
 
@@ -556,7 +623,9 @@ veneer or a PLT entry clobber `IP0`, `IP1` and the condition flags). `T` is `sym
 itself (`Veneer.refl`), its PLT entry, or a veneer `ld` placed near the call. That the PLT entry
 and the veneer behave so is an assumption about the linker's code, which is not in the program;
 `P` is what they need of memory (for a PLT entry, its GOT slot filled), and the statement is over
-the whole executable, so that their code may be modelled in it. A PLT entry whose slot is not yet
+the whole executable (the call's link unit, before the call and after it), so that their code
+may be modelled in it, if Kraken can express it (not an authenticating `-z pac-plt` entry). A
+PLT entry whose slot is not yet
 resolved (lazy binding) first runs the dynamic linker's resolver, which uses the stack below `sp`
 and so does not leave memory unchanged: the assumption describes a resolved entry (`-z now`, or
 after the first call). -/
@@ -686,12 +755,15 @@ theorem dataLoad_correct (cm : CodeModel) (dst : XReg) (aligned : Bool)
     rw [Std.ExtHashMap.sep_assoc]; exact hs
 
 /-- **Call.** Under every code model, the call `CodeModel.call` emits, as linked (`linkedCall`)
-under the AArch64 layout (`A64Sized`, every instruction 4 bytes), reaches the callee: control is
-at the address the call binds to (`Called`; `a`, the binding by `hval`), with the return address,
-the end of the sequence (`P + 4` after a `bl`, `P + 16` after the GOT call, `callBytes`), in
-`x30`, and only `x16`, `x17`, `x30` and the flags changed; except for a nullable `sym` whose slot
-holds 0 (an absent undefined weak name), where the call is skipped: control is at the end of the
-sequence, and only `x16`, which holds 0, changed. `null` says which names are nullable (the
+at `P` in its link unit `before ++ (linkedCall … ++ rest)` under the AArch64 layout (`A64Layout`:
+every instruction 4 bytes and 4-aligned), reaches the callee: control is at the model's address
+`a` the call binds to (`Called`; the binding by `_hval`), with the return address, the end of
+the sequence (`P + 4` after a `bl`, `P + 16` after the GOT call, `callBytes`), in `x30`, and only
+`x16`, `x17`, `x30` and the flags changed; except for a nullable `sym` whose slot holds 0, where
+the call is skipped: control is at the end of the sequence, and only `x16`, which holds 0,
+changed. The slot holds 0 when nothing binds the name (an absent undefined weak name), and also
+when a nullable name is bound at address 0, which is skipped too: the condition is
+`nullable ∧ a = 0`, not the absence of a definition. `null` says which names are nullable (the
 program's `nullableName`), and `_hnull` that `nullable` is `sym`'s: a call to a name that is not
 nullable needs a binding (`_hval`).
 
@@ -707,49 +779,72 @@ symbol value, its resolver, is not its callable address.
   veneer (`LinkModel.relocSym`). Linked, it is the branch by `off`, the field `ld` (or `as`)
   wrote: `_hsite` (`LinkModel.Call26At`) says that `off` is the site's displacement and fits
   `CALL26`'s ±128 MiB, so `P + off` is the target (`Call26At.target`) and no branch out of reach
-  is claimed. The call-resolution assumption (`Veneer`, `hV`) says that the target reaches the
-  binding. The target is not the label `sym`, so a faithful layout (`sym` at its definition) is
+  is claimed. The call-resolution assumption (`Veneer`, `hV`, over the whole unit, so the stub
+  may lie before the call or after it) says that the target reaches the binding. The target is
+  not the label `sym`, so a faithful layout (`sym` at its definition) is
   covered whether the call reaches the definition directly (`call_direct_correct`), through a
   veneer, or through a PLT entry (resolved: `Veneer` excludes a lazy entry's first call).
 * A call to a nullable name goes through its GOT slot, which the loader filled with the binding,
   or 0 when nothing binds it (`LinkModel.addrValue`).
 
+That the image places the definitions at the model's addresses is the caller's (`hplace`), not
+a premise here: the theorem reaches `a` whatever the layout's labels are.
+
 `_hnull`, `_hval` and `_hsite` are what make `a` the binding and `off` the linked field; the run
 itself does not depend on them, hence their names. -/
 theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label) (off : Int64)
-    [l : WellFormedLayout (linkedCall cm nullable sym skip off ++ rest)]
-    (h4 : A64Sized (linkedCall cm nullable sym skip off ++ rest))
+    (before : Code) [l : WellFormedLayout (callUnit before cm nullable sym skip off rest)]
+    (h4 : A64Layout (callUnit before cm nullable sym skip off rest))
     (null : Kraken.Label → Bool) (_hnull : null sym = nullable)
     (a : Int64) (_hval : M.addrValue null sym = some a)
     (T : Kraken.Label → Int → Int → Option Int)
     (_hsite : CodeModel.callAccess cm nullable = .branch →
-      M.Call26At null T (linkedCall cm nullable sym skip off ++ rest).toExecutable.startAddr sym
-        off)
+      M.Call26At null T
+        ((callUnit before cm nullable sym skip off rest).toExecutable.addrOf before.length) sym off)
     (slot : Int64) (hslot : CodeModel.callAccess cm nullable = .gotCall → M.got sym = some slot)
     (Rest : DataMem → Prop)
     (hV : CodeModel.callAccess cm nullable = .branch →
-      Veneer (Executable.withResolver (linkedCall cm nullable sym skip off ++ rest).toExecutable
-        M.resolver) ((linkedCall cm nullable sym skip off ++ rest).toExecutable.startAddr + off) a
+      Veneer (Executable.withResolver (callUnit before cm nullable sym skip off rest).toExecutable
+          M.resolver)
+        ((callUnit before cm nullable sym skip off rest).toExecutable.addrOf before.length + off) a
         Rest)
     (s : MachineData)
     (h_mem : s.dmem =⋆ CallReady (CodeModel.callAccess cm nullable) slot a Rest) :
-    let ret := (linkedCall cm nullable sym skip off ++ rest).toExecutable.startAddr +
-      callBytes cm nullable
+    let P :=
+      (callUnit before cm nullable sym skip off rest).toExecutable.addrOf before.length
+    let ret := P + callBytes cm nullable
     Eventually
-      (step1 (Executable.withResolver (linkedCall cm nullable sym skip off ++ rest).toExecutable
+      (step1 (Executable.withResolver (callUnit before cm nullable sym skip off rest).toExecutable
         M.resolver))
       (fun st => if nullable ∧ a = 0 then
           st.pc = ret ∧ st.data = { s with regs := s.regs.setXReg .X16 0 }
         else Called a ret s st)
-      ⟨s, (linkedCall cm nullable sym skip off ++ rest).toExecutable.startAddr⟩ := by
-  intro ret
-  have hret : ret = (linkedCall cm nullable sym skip off ++ rest).toExecutable.addrOf
-      (linkedCall cm nullable sym skip off).length := (linkedCall_end cm nullable sym skip off rest
-        h4).symm
-  rw [hret]
-  clear hret ret
+      ⟨s, P⟩ := by
+  intro P ret
+  -- The call alone, at `P`: its layout is the unit's, from `before.length` on.
+  letI l₁ : WellFormedLayout (linkedCall cm nullable sym skip off) :=
+    @WellFormedLayout.take _ _ _ rest (WellFormedLayout.drop before)
+  have hP : (linkedCall cm nullable sym skip off).toExecutable.startAddr = P := by
+    have := Feasibility.addrOf_drop before (linkedCall cm nullable sym skip off ++ rest)
+      (l := l.toLayout) 0
+    rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at this
+    exact this
+  have h4₁ : A64Sized (linkedCall cm nullable sym skip off) := fun i => h4.1 _
   cases nullable
-  · have h := blRel_runs M.resolver rest off (l := l) s
+  · have hend : (linkedCall cm false sym skip off).toExecutable.addrOf 1 = ret := by
+      show _ = P + callBytes cm false
+      rw [← hP]
+      exact linkedCall_end cm false sym skip off [] (l := l₁.toLayout) h4₁
+    have hb := blRel_runs M.resolver [] off (l := l₁) s
+    change Eventually (step1 (Executable.withResolver
+        (linkedCall cm false sym skip off).toExecutable M.resolver))
+      (fun st => st.pc = (linkedCall cm false sym skip off).toExecutable.startAddr + off ∧
+        st.data = { s with regs := (s.regs.setXReg .X30
+          ((linkedCall cm false sym skip off).toExecutable.addrOf 1).toBitVec) })
+      ⟨s, (linkedCall cm false sym skip off).toExecutable.startAddr⟩ at hb
+    rw [hend, hP] at hb
+    have h := Eventually.lift_mid M.resolver before (linkedCall cm false sym skip off) rest
+      (fun x hx => by cases hx) hb
     refine eventually_trans _ _ _ _ h ?_
     rintro ⟨s1, pc⟩ ⟨hpc, hs1⟩
     dsimp only at hpc hs1
@@ -761,7 +856,28 @@ theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label) (o
       (hk.mono (by simp))⟩
     rw [hk.1 .X30 (by simp)]
     simp only [getXReg_setXReg_self]; rfl
-  · have h := gotCall_runs M.resolver sym rest skip (l := l) slot a (hslot rfl) Rest s h_mem
+  · have hend : (linkedCall cm true sym skip off).toExecutable.addrOf 5 = ret := by
+      show _ = P + callBytes cm true
+      rw [← hP]
+      exact linkedCall_end cm true sym skip off [] (l := l₁.toLayout) h4₁
+    have hb := gotCall_runs M.resolver sym [] skip (l := l₁) slot a (hslot rfl) Rest s h_mem
+    change Eventually (step1 (Executable.withResolver
+        (linkedCall cm true sym skip off).toExecutable M.resolver))
+      (fun st => if a = 0 then
+          st.pc = (linkedCall cm true sym skip off).toExecutable.addrOf 5 ∧
+            st.data = { s with regs := s.regs.setXReg .X16 a.toBitVec }
+        else st.pc = a ∧
+          st.data = { s with regs := ((s.regs.setXReg .X16 a.toBitVec).setXReg .X30
+            ((linkedCall cm true sym skip off).toExecutable.addrOf 5).toBitVec) })
+      ⟨s, (linkedCall cm true sym skip off).toExecutable.startAddr⟩ at hb
+    rw [hend, hP] at hb
+    have h := Eventually.lift_mid M.resolver before (linkedCall cm true sym skip off) rest
+      (fun x hx => by
+        change x ∈ Program.usedLabels (Seq.gotCall sym skip) at hx
+        rw [show Program.usedLabels (Seq.gotCall sym skip) = [skip] from rfl] at hx
+        change x ∈ Kraken.Program.labels (Seq.gotCall sym skip)
+        rw [show Kraken.Program.labels (Seq.gotCall sym skip) = [skip] from rfl]
+        exact hx) hb
     refine eventually_weaken _ _ _ _ ?_ h
     rintro st hst
     by_cases ha0 : a = 0
@@ -777,36 +893,42 @@ theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label) (o
 
 include hwf in
 /-- **Call, in reach of the unit's definition**: for a direct name (`M.pre sym = false`, so not
-nullable) defined in the unit at `a`, whose `bl` the site resolves to the definition itself
-(`hT`: in reach, `LinkModel.relocSym`'s `T sym 0 P = sym`) with a field that fits (`hsite`), the
-call reaches its binding, that definition, with no veneer (`Veneer.refl`). A far call to it,
-through a veneer, is `call_correct`; `hsite` rules out a direct branch beyond ±128 MiB. -/
+nullable) defined in the unit, at its label `sym` in the executable (`hlabel`, which `hplace`
+places at the model's definition), whose `bl` the site resolves to the definition itself (`hT`:
+in reach, `LinkModel.relocSym`'s `T sym 0 P = sym`) with a field that fits (`hsite`), the call
+reaches that definition, its binding, with no veneer (`Veneer.refl`). A far call to it, through
+a veneer, is `call_correct`; `hsite` rules out a direct branch beyond ±128 MiB. -/
 theorem call_direct_correct (cm : CodeModel) (skip : Kraken.Label) (hdirect : M.pre sym = false)
-    (off : Int64) [l : WellFormedLayout (linkedCall cm false sym skip off ++ rest)]
-    (h4 : A64Sized (linkedCall cm false sym skip off ++ rest))
-    (a : Int64) (hdef : M.defAddr sym = some a)
+    (off : Int64) (before : Code)
+    [l : WellFormedLayout (callUnit before cm false sym skip off rest)]
+    (h4 : A64Layout (callUnit before cm false sym skip off rest))
+    (hplace : ∀ x,
+      (callUnit before cm false sym skip off rest).toExecutable.labels.label? x = M.defAddr x)
+    (a : Int64)
+    (hlabel : (callUnit before cm false sym skip off rest).toExecutable.labels.label? sym = some a)
     (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
-    (hsite : M.Call26At null T (linkedCall cm false sym skip off ++ rest).toExecutable.startAddr
-      sym off)
-    (hT : T sym 0 (linkedCall cm false sym skip off ++ rest).toExecutable.startAddr.toInt =
-      some a.toInt)
+    (hsite : M.Call26At null T
+      ((callUnit before cm false sym skip off rest).toExecutable.addrOf before.length) sym off)
+    (hT : T sym 0
+      ((callUnit before cm false sym skip off rest).toExecutable.addrOf before.length).toInt =
+        some a.toInt)
     (s : MachineData) :
-    let ret := (linkedCall cm false sym skip off ++ rest).toExecutable.startAddr + 4
+    let P :=
+      (callUnit before cm false sym skip off rest).toExecutable.addrOf before.length
     Eventually
-      (step1 (Executable.withResolver (linkedCall cm false sym skip off ++ rest).toExecutable
+      (step1 (Executable.withResolver (callUnit before cm false sym skip off rest).toExecutable
         M.resolver))
-      (fun st => Called a ret s st)
-      ⟨s, (linkedCall cm false sym skip off ++ rest).toExecutable.startAddr⟩ := by
-  intro ret
-  have hoff : (linkedCall cm false sym skip off ++ rest).toExecutable.startAddr + off = a := by
+      (fun st => Called a (P + 4) s st) ⟨s, P⟩ := by
+  intro P
+  have hoff : P + off = a := by
     obtain ⟨S, hS, h⟩ := hsite.target
     rw [hT] at hS
     cases hS
     rw [h, Int64.ofInt_toInt]
   have hval : M.addrValue (fun _ => false) sym = some a := by
-    rw [M.addrValue_of_not_null rfl, hwf.bind_local sym hdirect, hdef]
-  have h := call_correct (M := M) cm false skip off (l := l) h4 (fun _ => false) rfl a hval T
-    (fun _ => hsite) 0 (fun h => nomatch h) (fun _ => True)
+    rw [M.addrValue_of_not_null rfl, hwf.bind_local sym hdirect, ← hplace, hlabel]
+  have h := call_correct (M := M) cm false skip off before (l := l) h4 (fun _ => false) rfl a
+    hval T (fun _ => hsite) 0 (fun h => nomatch h) (fun _ => True)
     (fun _ => by rw [hoff]; exact Veneer.refl _ a _) s trivial
   exact eventually_weaken _ _ _ _
     (fun st hst => by simpa [callBytes, CodeModel.callAccess] using hst) h
