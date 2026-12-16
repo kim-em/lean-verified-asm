@@ -617,6 +617,8 @@ structure ASym where
   vis : String
   ndx : String
   name : String
+  /-- The index in the symbol table (`Num`), which a relocation's `r_info` names. -/
+  num : Nat := 0
   deriving Repr, Inhabited
 
 /-- Splits off `k` blank-separated fields; the rest starts after the single following blank. -/
@@ -638,7 +640,7 @@ def parseSymbols (out : String) : List ASym :=
     let size ← fs[2]?
     let size ← if size.startsWith "0x" then hexVal size else size.toNat?
     return { value := ← hexVal fs[1]!, size, type := fs[3]!, bind := fs[4]!, vis := fs[5]!,
-             ndx := fs[6]!, name }
+             ndx := fs[6]!, name, num := (sdropRight num 1).toNat! }
 
 structure ARel where
   sec : String
@@ -646,9 +648,12 @@ structure ARel where
   type : String
   sym : String
   addend : Int
+  /-- The symbol's index in the symbol table (`r_info >> 32`, ELF64). -/
+  symIdx : Nat
   deriving Repr, Inhabited
 
-/-- `readelf -rW`: the symbol name and addend are split at the last ` + ` or ` - `. -/
+/-- `readelf -rW`: the symbol index from `Info`; the symbol name and addend are split at the
+last ` + ` or ` - `. -/
 def parseRelocs (out : String) : List ARel := Id.run do
   let mut sec := ""
   let mut rels := #[]
@@ -661,6 +666,7 @@ def parseRelocs (out : String) : List ARel := Id.run do
     let some off := fs[0]?.bind hexVal | continue
     unless (fs[0]!.length == 16) do continue
     let ty := fs[2]!
+    let symIdx := ((fs[1]?.bind hexVal).getD 0) / 2 ^ 32
     let parts := rest.splitOn " + "
     let partsM := rest.splitOn " - "
     let (sym, addend) :=
@@ -670,7 +676,7 @@ def parseRelocs (out : String) : List ARel := Id.run do
       else if partsM.length ≥ 2 then
         (" - ".intercalate partsM.dropLast, -((hexVal partsM.getLast!).getD 0 : Int))
       else (rest, 0)
-    rels := rels.push { sec, offset := off, type := ty, sym, addend }
+    rels := rels.push { sec, offset := off, type := ty, sym, addend, symIdx }
   return rels.toList
 
 /-- `objdump -s`: section name → bytes. -/
@@ -770,10 +776,13 @@ def checkRuns (e : ESec) (extent : Nat) (marks : List (Nat × Bool)) : Check Uni
         {kindText want[i]!} (mapping symbols {marks})"
     | none => pure ()
 
-/-- The relocations a library computes for a program (section, offset, type, symbol, addend: before
-`as`'s folding), with the places of its labels (section and offset), for `compare` to check
-against the object besides the model's own. -/
-abbrev Fixups := List (String × Nat × String × String × Int) × Std.HashMap String (String × Nat)
+/-- What a library computes for a program, for `compare` to check against the object besides
+the model's own: its relocations (section, offset, type, symbol, addend: before `as`'s
+folding), the places of its labels (section and offset) and its section sizes. -/
+structure Fixups where
+  relocs : List (String × Nat × String × String × Int)
+  labels : Std.HashMap String (String × Nat)
+  sizes : Std.HashMap String Nat
 
 /-- Compares the object with the model (and, given, with the library's `fixups`). Returns counts
 of checked sections, symbols and relocations. -/
@@ -813,6 +822,13 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     if a.type != ty || a.flags != flagLetters fl || a.entsize != fl.entsize || a.size != size ||
         a.align != 2 ^ al then
       fail s!"section {e.name}: got {repr a}, expected {ty} {flagLetters fl} es={fl.entsize} size={size} al={2 ^ al}"
+    -- The library's size of each section the model expects (the `.bss` made for local commons
+    -- alone included) must be the object's.
+    if let some lib := fixups then
+      match lib.sizes[e.name]? with
+      | none => fail s!"section {e.name}: not in the library's layout"
+      | some n => if n != a.size then
+          fail s!"section {e.name}: {a.size} bytes, the library's layout has {n}"
     unless fl.nobits || e.bytes.isEmpty do
       let got := ((o.contents.find? (·.1 == e.name)).map (·.2)).getD #[]
       if got.size != e.bytes.size then fail s!"section {e.name}: {got.size} bytes, expected {e.bytes.size}"
@@ -821,6 +837,9 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
           if let some b := e.bytes[i]! then
             if got[i]! != b then
               fail s!"section {e.name} byte {i}: got {got[i]!}, expected {b}"; break
+  if let some lib := fixups then
+    for (n, _) in lib.sizes.toList do
+      unless secs.any (·.name == n) do fail s!"section {n}: in the library's layout, not the model's"
   -- `.note.GNU-stack` and the architecture's notes.
   match secOf ".note.GNU-stack" with
   | some a => if a.flags != "" || a.type != "PROGBITS" then fail s!".note.GNU-stack: {repr a}"
@@ -942,15 +961,21 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
         off := off + n
       | _ => pure ()
     secOffs := secOffs.insert s.name off
+  -- The target by its symbol index (`r_info`), not its name: several local symbols (`$d`, a
+  -- label and a section) can share one.
   let normActual (r : ARel) : RelTarget × Int :=
-    if o.secs.any (·.name == r.sym) && !(named.any (·.name == r.sym)) then (.loc r.sym r.addend, 0)
-    else match named.find? (·.name == r.sym) with
-      | some a =>
-        if a.bind != "LOCAL" then (.sym r.sym, r.addend)
-        else if r.addend != 0 && (o.secs.find? (·.name == secName a.ndx)).any (·.flags.contains 'M') then
-          (.merge (secName a.ndx) a.value, r.addend)
-        else (.loc (secName a.ndx) (a.value + r.addend), 0)
-      | none => (.sym r.sym, r.addend)
+    match o.syms.find? (·.num == r.symIdx) with
+    | none => (.sym s!"<symbol {r.symIdx} of {r.sym}>", r.addend)
+    | some a =>
+      if a.type == "SECTION" then (.loc (secName a.ndx) (a.value + r.addend), 0)
+      else if a.bind != "LOCAL" then (.sym a.name, r.addend)
+      else if r.addend != 0 && (o.secs.find? (·.name == secName a.ndx)).any (·.flags.contains 'M') then
+        (.merge (secName a.ndx) a.value, r.addend)
+      else (.loc (secName a.ndx) (a.value + r.addend), 0)
+  for r in o.rels do
+    if let some a := o.syms.find? (·.num == r.symIdx) then
+      if a.type != "SECTION" && a.name != r.sym then
+        fail s!"{r.sec}+{r.offset}: relocation names {r.sym}, but its symbol {r.symIdx} is {a.name}"
   let actRels := (o.rels.filter (progSecs.contains ·.sec)).map fun r =>
     let (t, a) := normActual r
     (r.sec, r.offset, r.type, t, a)
@@ -964,9 +989,9 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     let extra := g.filter (!e.contains ·)
     fail s!"relocations differ: missing {repr (missing.take 3)}, unexpected {repr (extra.take 3)}"
   -- The library's own relocations of the program, when given, must be the object's too.
-  if let some (fx, labels) := fixups then
-    let mf := sortR (fx.map fun (sec, off, ty, t, a) =>
-      let (tg, ad) := normWith labels t a
+  if let some lib := fixups then
+    let mf := sortR (lib.relocs.map fun (sec, off, ty, t, a) =>
+      let (tg, ad) := normWith lib.labels t a
       (sec, off, ty, tg, ad))
     if mf != g then
       let missing := mf.filter (!g.contains ·)

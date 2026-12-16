@@ -176,12 +176,48 @@ def expectTypedImports (t : Target) : Bool :=
 
 def errText (es : Array AArch64Asm.Error) : List String := es.toList.take 3 |>.map toString
 
+/-- The positions of the data words of `f` every target must accept, by construction (the
+rules of docs/ASM-aarch64.md, stated here apart from the checker): an absolute 8-byte or a
+PC-relative word, or under non-PIC an absolute 4-byte one, in an allocated section that is not
+thread-local, and writable unless under non-PIC, to a label of an
+allocated section that is not thread-local, either no symbol's or a local or hidden symbol's
+defined at it (not weak, not common), at an address within the label's section (by the model,
+`layout`). Nothing in it is preemptible, needs a text relocation, or folds to a weak label. -/
+def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run do
+  let m := layout a64Oracle f
+  let nonPic := match t.codeModel with | .nonPic => true | _ => false
+  let okSec (s : SectionName) := s.flags.alloc && (s.flags.write || nonPic) && !s.isTls
+  let okTarget (l : String) (a : Int) : Bool :=
+    let symOk := match f.prog.symbols.find? (fun (sy : Symbol) => sy.name == l) with
+      | none => true
+      | some (sy : Symbol) => sy.binding != Binding.weak && (match sy.definition with
+          | some (.atLabel ..) => true
+          | _ => false) && (sy.binding == Binding.«local» || sy.visibility == Visibility.hidden)
+    match m.labels[l]?, symOk with
+    | some (sec, off), true =>
+      match m.secs.find? (fun (e : ESec) => e.name == sec) with
+      | some e => e.sec.flags.alloc && !e.sec.isTls && 0 ≤ (off : Int) + a && (off : Int) + a ≤ e.bytes.size
+      | none => false
+    | _, _ => false
+  let mut out : Std.HashSet (Nat × Nat) := {}
+  for ((sn, es), si) in f.exps.zipIdx do
+    unless okSec sn do continue
+    for (e, ii) in es.zipIdx do
+      let ok : Bool := match e with
+        | .absW 8 l a | .pcW _ l a => okTarget l a
+        | .absW 4 l a => nonPic && okTarget l a
+        | _ => false
+      if ok then out := out.insert (si, ii)
+  return out
+
 /-- The finalised program with each data word the checker refuses under `t` replaced by a
 constant word of the same width, until it accepts the program (a replacement may withdraw the
 evidence another reference relied on, so this repeats); the number of words replaced. The
 errors are those of a refusal at anything else than a deferred data word, which the generator
-must not produce. -/
+must not produce, or at a word every target must accept (`legalWords`), which is a failure,
+never replaced. -/
 def accept (t : Target) (f : Final A) : Final A × Nat × Array AArch64Asm.Error := Id.run do
+  let legal := legalWords t f
   let mut f := f
   let mut replaced := 0
   for _ in [0:20] do
@@ -190,7 +226,10 @@ def accept (t : Target) (f : Final A) : Final A × Nat × Array AArch64Asm.Error
     let mut at_ : Std.HashSet (Nat × Nat) := {}
     for e in es do
       match e.itemPos? with
-      | some (.item si ii) => at_ := at_.insert (si, ii)
+      | some (.item si ii) =>
+        if legal.contains (si, ii) then
+          return (f, replaced, es.filter fun e => e.itemPos? == some (.item si ii))
+        at_ := at_.insert (si, ii)
       | _ => return (f, replaced, es)
     let exps := f.exps.toArray
     let mut secs := #[]
@@ -479,10 +518,11 @@ def narrowProgram : Draft A :=
       dw 2 ".Lq" ".Lp", dw 2 ".Lp" ".Lq", dw 4 ".Lq" ".Lp", dw 8 ".Lp" ".Lq"])] }
 
 /-- A `tbz` out of reach, which `check` relaxes to `tbnz w0, #3, #8; b .Lfar`, so that what
-follows it moves by 4: a label difference spanning it (`.Le - .Ls`: 8, not 4), the padding of
-an alignment after it (4 bytes of `nop`, not 8) and the `b`'s displacement. The expectations
-are the relaxed program's layout, written down here: `.Ls` at 0, the pair at 0 and 4, `.Le` at
-8, a `nop` at 8, padding 12 to 15, `.Lm` at 16, zeros to `.Lfar` at 16 + 4 + 40000 = 40020. -/
+follows it moves by 4: a relocation kept just after it (`bl ext`'s `CALL26`, at 8, not 4), a
+label difference spanning it (`.Le - .Ls`: 8, not 4), the padding of an alignment after it (4
+bytes of `nop`, not 8) and the `b`'s displacement. The expectations are the relaxed program's
+layout, written down here: `.Ls` at 0, the pair at 0 and 4, `.Le` at 8, the `bl` at 8, padding
+12 to 15, `.Lm` at 16, zeros to `.Lfar` at 16 + 4 + 40000 = 40020. -/
 def relaxProgram : Draft A :=
   let far : Nat := 40020
   let pair := encBytes (ins (.TBNZ (w := .W32) .W0 3 (.int64 8))) ++
@@ -490,13 +530,31 @@ def relaxProgram : Draft A :=
   let dw (n : Nat) (a b : String) : PItem A := .ready (a64Oracle.diffWord n a b) (.diffW n a b)
   { sections := #[(.text, #[pLabel "rx", pLabel ".Ls",
       .ready (Item.instr (ins (.TBZ (w := .W32) .W0 3 (L ".Lfar")))) (.bytes pair),
-      pLabel ".Le", pNop, pAlign 4, pLabel ".Lm", pRet, pZero 40000, pLabel ".Lfar", pRet,
+      pLabel ".Le", pRel (ins (.BL (L "ext"))) [r "CALL26" "ext"], pAlign 4, pLabel ".Lm", pRet,
+      pZero 40000, pLabel ".Lfar", pRet,
       dw 4 ".Le" ".Ls", dw 4 ".Lm" ".Ls", dw 4 ".Lfar" ".Le", pLabel ".Lrx_end"])],
-    symbols := #[fnSym "rx" ".Lrx_end"] }
+    symbols := #[fnSym "rx" ".Lrx_end", { name := "ext", type := .function }] }
+
+/-- Relocations stored in custom thread-local sections (the generator draws only constant
+words there, for x86-64's sake): in a `.tdata`-like `.tdata.c`, absolute and PC-relative words
+to ordinary names of `.data` (a hidden object, a local label) and to an extern object `eo`,
+whose copy the `adrp` forces (non-PIC, `--assume-copy-relocs`); a thread-local object of its
+own and of a custom `.tbss`-like section `.tbss.c`. -/
+def customTlsProgram : Draft A :=
+  { sections := #[
+      (.text, #[pLabel "f", pRel (adrp (L "eo")) [r "ADR_PREL_PG_HI21" "eo"], pRet, pLabel ".Lf_end"]),
+      (.data, refData),
+      (.custom ".tdata.c" { write := true, tls := true }, #[pAlign 3, pLabel "tc", wAbs 8 "h" 4,
+        wAbs 8 ".Ld" 0, wPc 4 "h" 0, wPc 8 ".Ld" 8, wAbs 8 "eo" 0, wAbs 4 "eo" 8, wPc 4 "eo" 0]),
+      (.custom ".tbss.c" { write := true, tls := true, nobits := true }, #[pAlign 3, pLabel "tz", pZero 16])],
+    symbols := (refSyms ++ [fnSym "f" ".Lf_end", { name := "eo", type := .object },
+      { name := "tc", type := .tlsObject, definition := some (.atLabel (.bytes 40) 3) },
+      { name := "tz", type := .tlsObject, definition := some (.atLabel (.bytes 16) 3) }]).toArray }
 
 /-- The fixtures, each with its target. -/
 def fixtures : List (String × Draft A × Target) :=
-  [("kinds", kindsProgram .nonPic, {}), ("kinds-pie", kindsProgram .pie, { codeModel := .pie }),
+  [("custom-tls", customTlsProgram, { assumeCopyRelocs := true }),
+   ("kinds", kindsProgram .nonPic, {}), ("kinds-pie", kindsProgram .pie, { codeModel := .pie }),
    ("kinds-pic", kindsProgram .pic, { codeModel := .pic }),
    ("kinds-optin", kindsProgram .nonPic, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
    ("narrow", narrowProgram, {}), ("relax", relaxProgram, {}),
@@ -583,8 +641,10 @@ def runRefusal (dir : String) (rf : Refusal) : IO (Array String) := do
   return msgs
 
 /-- The checked program's own relocations (`itemFixups` at the offsets of `Layout.finalLayout`),
-without those `as` resolves (`fixupResolvedByAs`, with the target's symbol facts), and its
-labels' places: `compare` checks them against the object besides the draft's expectations. -/
+without those `as` resolves (`fixupResolvedByAs`, with the target's symbol facts), its labels'
+places and its section sizes (the local commons at the end of `.bss` included): `compare`
+checks them against the object besides the draft's expectations, the sizes for each section
+the model expects. -/
 def libFixups (c : CheckedProgram) : Fixups :=
   let p := c.program
   let t := c.target
@@ -595,13 +655,14 @@ def libFixups (c : CheckedProgram) : Fixups :=
           (p.relocInfo t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt s.name.name x.symbol)
       then none
       else some (s.name.name, L.offset (si, ii) + x.offset, x.kind.elfName, x.symbol, x.addend)
-  (fx, L.labels)
+  { relocs := fx, labels := L.labels, sizes := L.sizes }
 
-/-- The bytes of every instruction of the checked program whose fixups `as` resolves all
-(`fixupResolvedByAs`; none, or the branches and `adr` within the section): its symbolic
-fragment (`Encode.encode`) resolved (`Fragment.resolve`) at its offset of
-`Layout.finalLayout`, with the labels' section offsets, compared with the object's. Returns a
-message per difference. -/
+/-- The bytes `as` resolves, by the library: every instruction of the checked program whose
+fixups `as` resolves all (`fixupResolvedByAs`; none, or the branches and `adr` within the
+section), its symbolic fragment (`Encode.encode`), and every data word whose fixup `as` folds
+(`AArch64.wordFixup`: `PREL32` and `PREL64` to a label of its section), a zero field with that
+fixup, resolved (`Fragment.resolve`) at its offset of `Layout.finalLayout` with the labels'
+section offsets, and compared with the object's. Returns a message per difference. -/
 def libBytes (c : CheckedProgram) (o : Obj) : Array String := Id.run do
   let p := c.program
   let t := c.target
@@ -609,35 +670,38 @@ def libBytes (c : CheckedProgram) (o : Obj) : Array String := Id.run do
   let at_ (l : Kraken.Label) : Option Int := L.labels[l]?.map fun (_, off) => (off : Int)
   let mut msgs := #[]
   for (s, si) in p.sections.zipIdx do
+    if s.name.flags.nobits then continue
     let got := ((o.contents.find? (·.1 == s.name.name)).map (·.2)).getD #[]
+    let resolved (inCode : Bool) (x : VerifiedAsm.Encode.Fixup Encode.RelocKind) :=
+      fixupResolvedByAs x inCode
+        (p.relocInfo t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt s.name.name x.symbol)
     for (it, ii) in s.items.zipIdx do
-      let .kraken (.instr i) := it | continue
-      let i : Instr := i
       let pc := L.offset (si, ii)
-      match Encode.encode i with
-      | .error e => msgs := msgs.push s!"{s.name.name}+{pc}: the encoder refuses {i}: {e}"
-      | .ok frag =>
-        unless frag.fixups.all fun x => fixupResolvedByAs x true
-            (p.relocInfo t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt s.name.name x.symbol) do
-          continue
-        match frag.resolve at_ pc with
-        | .error e => msgs := msgs.push s!"{s.name.name}+{pc}: cannot resolve {i}: {e}"
-        | .ok bs =>
-          let actual := (got.extract pc (pc + bs.length)).toList
-          if actual != bs then
-            msgs := msgs.push s!"{s.name.name}+{pc}: {i} resolved by the library to {bs}, \
-              but as gives {actual}"
+      -- The item's fragment, when `as` resolves all its fixups, and what to call it.
+      let (what, frag) ← match it with
+        | .kraken (.instr i) =>
+          let i : Instr := i
+          match Encode.encode i with
+          | .error e =>
+            msgs := msgs.push s!"{s.name.name}+{pc}: the encoder refuses {i}: {e}"
+            continue
+          | .ok frag =>
+            if frag.fixups.all (resolved true) then pure (toString i, frag) else continue
+        | .kraken (.word n e) =>
+          match AArch64.wordFixup n e with
+          | some x =>
+            if resolved false x then pure (s!"the {n}-byte word to {x.symbol}", { bytes := List.replicate n 0, fixups := [x] })
+            else continue
+          | none => continue
+        | _ => continue
+      match frag.resolve at_ pc with
+      | .error e => msgs := msgs.push s!"{s.name.name}+{pc}: cannot resolve {what}: {e}"
+      | .ok bs =>
+        let actual := (got.extract pc (pc + bs.length)).toList
+        if actual != bs then
+          msgs := msgs.push s!"{s.name.name}+{pc}: {what} resolved by the library to {bs}, \
+            but as gives {actual}"
   return msgs
-
-/-- The checked program's section sizes (`Layout.finalLayout`'s, the local commons `as`
-allocates at the end of `.bss` included, in a `.bss` made for them alone too) against the
-object's. Returns a message per difference. -/
-def libSizes (c : CheckedProgram) (o : Obj) : Array String :=
-  (Layout.finalLayout c.program).sizes.toList.toArray.filterMap fun (n, size) =>
-    match o.secs.find? (·.name == n) with
-    | some a => if a.size == size then none
-      else some s!"section {n}: {a.size} bytes, the library's layout has {size}"
-    | none => some s!"section {n}: missing (the library's layout has {size} bytes)"
 
 /-! ## Driver -/
 
@@ -670,7 +734,7 @@ def runOne (dir tag : String) (d : Draft A) (t : Target) (fixture : Bool := fals
   | .error e => return (#[e], (0, 0, 0), replaced)
   | .ok o =>
     let (msgs, counts) ← compareObj a64Oracle fm o (some (libFixups c))
-    let msgs := msgs ++ libBytes c o ++ libSizes c o
+    let msgs := msgs ++ libBytes c o
     return (msgs.map (s!"{tag} ({src}, {obj}): " ++ ·), counts, replaced)
 
 /-! ## The hooks' tests -/
@@ -760,6 +824,18 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
   | .ok (fk, ok) =>
     cases := cases ++ [("runs, commons alone", a64Oracle, ok.withMark ".bss" "$x" 4, fk,
       some "section .bss byte 4: mapped as code")]
+    -- Relocation targets by symbol index: the `R_AARCH64_ADR_GOT_PAGE` against `d` retargeted
+    -- to a second, local, symbol `d`, 4 bytes on, after the first in the table (which a lookup
+    -- by name finds), fails.
+    match ok.rels.find? (fun x => x.sym == "d" && x.type == "R_AARCH64_ADR_GOT_PAGE"),
+        ok.syms.find? (·.name == "d") with
+    | some rl, some a =>
+      let n := ok.syms.foldl (init := 0) (fun m x => max m x.num) + 1
+      let o2 := { ok with
+        syms := ok.syms ++ [{ a with value := a.value + 4, bind := "LOCAL", num := n }]
+        rels := ok.rels.map fun x => if x.sec == rl.sec && x.offset == rl.offset then { x with symIdx := n } else x }
+      cases := cases ++ [("relocation by index", a64Oracle, o2, fk, some "relocations differ")]
+    | _, _ => msgs := msgs.push "hooks: no GOT relocation against d in kinds"
   | .error e => msgs := msgs.push s!"hooks: {e}"
   for (what, oa, o, f, want) in cases do
     if let some m ← check what oa o f want then msgs := msgs.push m
@@ -797,6 +873,9 @@ def main (args : List String) : IO UInt32 := do
   let asFill := (List.range (n / 4)).map fun i =>
     (s!"a{i}", randomDraft a64Oracle (UInt64.ofNat (seed * 1000003 + 500009 + i)) (printOpts := true),
       (targets[i % targets.size]!).2)
+  -- The random programs' words every target must accept (`legalWords`), never replaced.
+  let legal := (random ++ asFill).foldl (init := 0) fun n (_, d, t) =>
+    n + (legalWords t (d.finalize a64Oracle)).size
   let mut failures := 0
   let mut totals := (0, 0, 0)
   let mut replaced := 0
@@ -821,7 +900,7 @@ def main (args : List String) : IO UInt32 := do
   let progs := fixtures.length + n + declsAtUse.length + asFill.length
   IO.println s!"a64-data-oracle ({mode}, seed {seed}): {progs} programs, {totals.1} sections, \
     {totals.2.1} symbols, {totals.2.2} relocations checked; {replaced} refused data words \
-    replaced by constants; {refusals.length} refusals; the five OracleArch hooks tested; \
+    replaced by constants, {legal} legal by construction kept; {refusals.length} refusals; the five OracleArch hooks tested; \
     {failures} failing programs"
   return if failures == 0 then 0 else 1
 
