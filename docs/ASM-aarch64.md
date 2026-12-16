@@ -437,13 +437,15 @@ The code-model checker refuses the references that GNU `ld` links without a diag
 wrongly (black box, 2.42, 2.45.1 and 2.46). Each one has a test in `tests/A64LinkTests.lean`.
 See "Code models on AArch64" for the rules.
 
-* A direct reference to an undefined weak symbol, hidden or not. `ld` resolves `adrp` and
-  `PREL32` to a hidden one to a nonzero address, even under `-pie` and `-shared`. Under `-pie`
+* A direct reference to an undefined weak symbol, hidden or not. When nothing in the link defines
+  it, `ld` resolves `adrp` and `PREL32` to a hidden one to a nonzero address, even under `-pie`
+  and `-shared`. Under `-pie`
   it links a `PREL32` word in `.data` to a default-visibility one (and refuses `adrp` and a
   `PREL32` word in `.rodata` to one).
-* A `b`/`bl` to an undefined weak symbol. `ld` turns a branch to a hidden one into a `nop` in
-  every link type. One to a default-visibility one becomes a `nop` when linked statically, and
-  otherwise a call through a PLT entry, to address 0 when nothing defines the name.
+* A `b`/`bl` to an undefined weak symbol. If nothing in the link defines it, `ld` turns a branch
+  to a hidden one into a `nop` in every link type; one to a default-visibility one becomes a
+  `nop` when linked statically, and otherwise a call through a PLT entry, to address 0 when
+  nothing at run time defines the name either.
 * `:lo12:` on its own, or a `PREL` word in `.data`, to a preemptible name under `--pic`. `ld`
   binds it to the local definition.
 * A GOT form to a name of local binding. The slot would hold the section's start. (`as` 2.46
@@ -722,11 +724,12 @@ These rules hold under every code model:
   page displacement of each `ADR_GOT_PAGE` is a hypothesis the user must guarantee (the range
   theorem's `RelocKind.InRange`), as for the small code model's other bounds. The checker does
   not check it.
-* **No `b`/`bl` to an undefined weak symbol**, hidden ones included (Q4 of the milestone-16
-  plan). `ld` turns such a branch into a `nop` (a hidden name's in every link type, a
-  default-visibility name's in a static link), and otherwise into a call through a PLT entry to
-  address 0. Load the symbol's address from its GOT slot instead, and call it
-  only if it is not 0: `adrp x16, :got:w`, `ldr x16, [x16, :got_lo12:w]`, `cbz x16, 1f`,
+* **No `b`/`bl` to an undefined weak symbol**, hidden ones included (Q4 of the milestone-16 plan).
+  If nothing in the link defines the name, `ld` turns such a branch into a `nop` (a hidden name's in
+  every link type, a default-visibility name's in a static link), and otherwise into a call through
+  a PLT entry to address 0. The rule is on the input, so it also refuses a branch to a weak name
+  another object of the link defines. Load the symbol's address from its GOT slot instead, and call
+  it only if it is not 0: `adrp x16, :got:w`, `ldr x16, [x16, :got_lo12:w]`, `cbz x16, 1f`,
   `blr x16`, `1:`.
 * **No direct reference to an undefined weak symbol**, except an 8-byte absolute word with no
   addend in an allocated, writable section, which holds 0 when the symbol is absent. With an
@@ -1079,14 +1082,17 @@ facts the rules depend on:
   gets an ordinary PLT entry ([`ASM-x86_64.md`](ASM-x86_64.md), "Canonical PLT entries"). The
   forcing rules are under "Copy relocations" and "Canonical PLT entries".
 * **What `ld` refuses.** Under `-pie` and `-shared`, `ld` refuses `adrp` to a name that may bind
-  externally ("recompile with -fPIC"), `ABS32` words, and, under `-z text`, an `ABS64` word in a
-  read-only section. Under `-pie` that includes `adrp` to a default-visibility undefined weak
-  name, and `ld` also refuses a `PREL32` word in `.rodata` to one. A misaligned scaled `:lo12:`
-  access is a link error, not a mislink.
+  externally ("recompile with -fPIC"), `ABS32` words, and, under `-z text`, an `ABS64` word in an
+  allocated read-only section that needs a dynamic relocation (a text relocation; a word in a
+  non-allocated section is resolved at link time). Under `-pie` that includes `adrp` to a
+  default-visibility undefined weak name, and `ld` also refuses a `PREL32` word in `.rodata` to one.
+  A misaligned scaled `:lo12:` access is a link error, not a mislink.
 * **What `ld` links wrongly, without a diagnostic.** These are the references the checker
-  refuses (see "References `ld` links wrongly"). To a hidden undefined weak symbol, in every link
-  type: `adrp` and `PREL32` resolve to a nonzero address, and a `b`/`bl` becomes a `nop`. To a
-  default-visibility one: `adrp` and `PREL32` resolve to a nonzero address in a non-PIE link,
+  refuses (see "References `ld` links wrongly"). To a weak symbol that stays undefined (nothing in
+  the link defines it; the checker's rules are on the input's undefined weak names, whether or
+  not another object defines them): if it is hidden, in every link type, `adrp` and
+  `PREL32` resolve to a nonzero address, and a `b`/`bl` becomes a `nop`. If it has default
+  visibility: `adrp` and `PREL32` resolve to a nonzero address in a non-PIE link,
   and under `-pie` a `PREL32` word in `.data` does too; a `b`/`bl` becomes a `nop` in a static
   link, and otherwise goes through a PLT entry, whose `JUMP_SLOT` the loader resolves to address
   0 when nothing defines the name. Further, `:lo12:` alone and `PREL` words in `.data` to a
@@ -1142,10 +1148,12 @@ loader assumption that a slot holds its binding (or `ld` filled it statically: G
 relax GOT loads). The lowering theorems (`AArch64Asm.Link.Lowering`) use them.
 
 From the core (`docs/ASM.md`, "Link model"): `pre` agrees with the program's symbol table
-(`LinkCore.Agrees`: `pre l` is `CodeModel.indirectName`), a name that is not `remote` (indirect
-and not `inUnit`) binds to the unit's own definition in a well-formed model
+(`LinkCore.Agrees`: `pre l` is `CodeModel.indirectName`). A name is `remote` (`LinkCore.remote`)
+when it is indirect and not `inUnit`, so it may bind outside the link unit. In a well-formed
+model, a name that is not `remote` binds to the unit's own definition
 (`LinkCore.Wf.bind_of_not_remote`), and an `inUnit` name, a copy relocation's or a canonical PLT
-entry's, binds to the executable's copy or entry (`Wf.bind_inUnit`). AArch64 adds:
+entry's, binds to the executable's copy or entry (`Wf.bind_inUnit`); nothing is said of where a
+`remote` name binds. AArch64 adds:
 
 * `LinkModel.absValue null l`, `S` for an `ABS64` word: the binding, or 0 for a nullable name
   nothing binds (AAELF64, *Weak references*), distinct from a lookup the model lacks;
@@ -1202,8 +1210,9 @@ The GOT kinds' addend is 0 (`Encode.encode_got_addend`; AAELF64's `GDAT(S)` has 
 
 `Fits` is the range only. `RelocKind.apply` also needs the alignment the field's scale implies (a
 scaled `:lo12:` target a multiple of the access size), which the range theorem takes separately.
-The `#guard`s of `tests/A64LinkTests.lean` evaluate `InRange` at both ends of every field's range
-and check that `apply` takes each end.
+The `#guard`s of `tests/A64LinkTests.lean` evaluate `InRange` at both ends of every bounded kind's
+range and just past them, and `apply` at selected values: both ends for some kinds, only one for
+`CONDBR19` (the upper) and `TSTBR14` (the lower), and 0 rather than the lower end for `ABS32`.
 
 ### The range theorem
 
@@ -1655,9 +1664,11 @@ Notes on the table:
 **Relocations the linker makes.** `R_AARCH64_COPY` (1024), `GLOB_DAT` (1025), `JUMP_SLOT` (1026)
 and `RELATIVE` (1027) are never emitted. They are `ld`'s, and the link model gives their effect:
 copies and canonical PLT entries as `inUnit` names, filled GOT slots (`GotFilled`), PLT entries
-through `Veneer`, and load-time values (see "The range theorem"). The link oracle checks the
-`R_AARCH64_COPY`, `GLOB_DAT`, `JUMP_SLOT` and dynamic `ABS64` relocations it expects in linked
-outputs. `IRELATIVE` (1032) is out of scope: the program cannot define an ifunc.
+through `Veneer`, and load-time values (see "The range theorem"). The link oracle checks
+some of them exactly: the copy relocations of its copy samples and cases, and the `JUMP_SLOT` of a
+dynamic call to an undefined weak name. Of a provider library's imports it checks only that each
+stays dynamic, with any of a `GLOB_DAT`, `ABS64` or `JUMP_SLOT` relocation. `IRELATIVE` (1032)
+is out of scope: the program cannot define an ifunc.
 
 **Kinds not in scope**, each refused by the checker or not expressible in Kraken's AST:
 
@@ -1944,8 +1955,9 @@ and the oracle does not.
   name under `--pic`, a GOT form to a name of local binding); the addend rules; `CodeModel.kindOk`;
   the link checker's own errors; the agreement of `Ref.kind?` with the encoder's fixups; the
   emitters' text, and every emitter's output passing `check` under the code model it was
-  emitted for; the range arithmetic: `RelocKind.InRange` at both ends of every field's range,
-  with `apply` taking each end, and `Writes` on selected values (`ABS64`, `ADR_PREL_PG_HI21`,
+  emitted for; the range arithmetic: `RelocKind.InRange` at both ends of every bounded kind's
+  range, `apply` at selected ends (see "The small model and the per-relocation bounds"), and
+  `Writes` on selected values (`ABS64`, `ADR_PREL_PG_HI21`,
   `LDST64_ABS_LO12_NC`); and, on a checked program, the model premises of
   `CheckedProgram.relocs_ok` (`Wf`, `SmallModel`) proved, its premises about each fixup and its
   conclusion evaluated, and one application of the theorem as a proof (see "The range

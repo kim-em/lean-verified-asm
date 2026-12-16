@@ -50,8 +50,10 @@ milestone 15, the integer instructions: the encoder, decoder, checker with branc
 printer, JSON and CLI, tested end to end on hand-built fixture programs linked with C. Since
 milestone 16 it also has the program structure: the GOT, the three code models with copy
 relocations and canonical PLT entries as opt-ins, their emitters, and the link model with its
-range and lowering theorems, tested by the data and link oracles. The building blocks and direct
-object output are later milestones (`STATUS.md`).
+range and lowering theorems, proved relative to the model. The data oracle checks the objects'
+layout and the link oracle selected behaviours of linked programs; neither checks the model
+against a linked image. The building blocks and direct object output are later milestones
+(`STATUS.md`).
 
 **Documents.** [`docs/ASM.md`](docs/ASM.md) is the guide for backend authors (the program
 types, the checker, JSON and the CLI), with the target parts

@@ -81,7 +81,9 @@ command-line backend, tested end to end by linking hand-built fixture
 programs with C and running them. Since milestone 16 it also has the
 program structure: references through the GOT, the three code models with
 their checker rules and emitters, and the link model with its range and
-lowering theorems, tested by the data and link oracles. The compiler core
+lowering theorems, proved relative to the model. The data oracle checks
+the objects' layout and the link oracle selected behaviours of linked
+programs; neither checks the model against a linked image. The compiler core
 emits x86-64 only for now; AArch64 is a target of this library, not yet of
 the compiler. The direct ELF writer for AArch64 is milestone 22, and the
 building blocks and their proofs come in the milestones between.
@@ -764,7 +766,9 @@ that both read the manual right. So oracles compare them with GNU `as`,
   PIE executables and as a shared library whose globals an executable
   interposes, and compares every access with C. It also checks the ELF
   hygiene of every output (no text relocations, a non-executable stack),
-  and asserts the `ld` behaviours the checker's rules rest on.
+  and asserts selected cases of the `ld` behaviours the checker's rules
+  rest on, not every one in every link type: a change in `ld` elsewhere
+  would not fail CI (`docs/ASM-aarch64.md`, "What GNU `ld` does").
 
 The checker's guarantee, that an accepted program assembles to exactly the
 object it describes, is tested this way, not proved. It is a guarantee
