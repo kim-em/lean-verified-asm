@@ -60,6 +60,15 @@ open X86Asm VerifiedAsm LinkSample
 def cmName : CodeModel → String
   | .nonPic => "nonpic" | .pie => "pie" | .pic => "pic"
 
+/-- This thread's CPU time in nanoseconds, the first field of Linux's
+`/proc/thread-self/schedstat`, or `none` where that file cannot be read. The counter advances in
+scheduler updates, so it is only accurate over intervals much longer than a few milliseconds. -/
+def schedNanos? : IO (Option Nat) := do
+  try
+    let s ← IO.FS.readFile "/proc/thread-self/schedstat"
+    return (s.splitOn " ").head?.bind String.toNat?
+  catch _ => return none
+
 def main (args : List String) : IO UInt32 := do
   let some dir := args[0]? | IO.eprintln "usage: link-oracle DIR"; return 2
   let mut bad := false
@@ -195,36 +204,46 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.writeFile s!"{dir}/ret-addr-harness.c" retAddrHarness
   -- Performance smoke test: the link checker (`checkCodeModel` and `relocErrors`) must scale
   -- linearly. It checks `n` and `4n` short branches, each to the next item, with as many
-  -- symbols, and fails if the larger check takes more than 10 times as long as the smaller one
-  -- (linear work gives about 4, quadratic about 16). Each time is the fastest of three runs, and
-  -- the two sizes are compared with each other rather than with a wall-clock limit, so that a
-  -- loaded machine does not fail the test (#88).
-  let n := 4000 + (args.length - args.length)
+  -- symbols, three times each, and fails if the larger checks take more than 10 times as long in
+  -- total as the smaller ones (linear work gives about 4, quadratic about 16). Times are this
+  -- thread's CPU time where Linux provides it (`schedNanos?`), so time spent descheduled on a
+  -- loaded machine does not count (#88); the clock is chosen once, and the sizes are large
+  -- enough (tens of milliseconds per check) for the counter's update granularity not to matter.
+  let n := 8000 + (args.length - args.length)
   let pairsSmall := branchPairs n
   let pairsLarge := branchPairs (4 * n)
+  let cpu := (← schedNanos?).isSome
+  let now : IO Nat := do
+    if cpu then
+      if let some t ← schedNanos? then return t
+      throw (IO.userError "link-oracle: /proc/thread-self/schedstat became unreadable")
+    IO.monoNanosNow
   let mut small := 0
   let mut large := 0
   for i in [0:3] do
-    let t0 ← IO.monoNanosNow
+    let t0 ← now
     let errsSmall ← IO.lazyPure fun _ => pairsSmall.checkLink .pie
-    let t1 ← IO.monoNanosNow
+    let t1 ← now
     let errsLarge ← IO.lazyPure fun _ => pairsLarge.checkLink .pie
-    let t2 ← IO.monoNanosNow
-    small := if i == 0 then t1 - t0 else min small (t1 - t0)
-    large := if i == 0 then t2 - t1 else min large (t2 - t1)
+    let t2 ← now
+    small := small + (t1 - t0)
+    large := large + (t2 - t1)
     if i == 0 then
       let errs := errsSmall ++ errsLarge ++ pairsSmall.check ++ pairsLarge.check
       unless errs.isEmpty do
         IO.eprintln s!"FAIL branch pairs: checker errors {errs.take 3}"
         bad := true
-  -- Times are in nanoseconds, so the ratio is resolved even for fast checks; the 1 ms floor on
-  -- the smaller time only guards against a zero reading.
-  if large > 10 * max small 1000000 then
-    IO.eprintln s!"FAIL branch pairs: checking {4 * n} short branches took {large / 1000000} ms, \
-      against {small / 1000000} ms for {n}; the link checker is not linear"
+  let clock := if cpu then "CPU" else "wall-clock"
+  if small < 10000000 then
+    IO.eprintln s!"FAIL branch pairs: the {clock} timer measured only {small / 1000000} ms for \
+      {3 * n} short branches, too little to compare"
     bad := true
-  IO.println s!"link-oracle: checked {n} and {4 * n} short branches in {small / 1000000} and \
-    {large / 1000000} ms"
+  else if large > 10 * small then
+    IO.eprintln s!"FAIL branch pairs: checking {4 * n} short branches took {large / 1000000} ms \
+      ({clock}, three runs), against {small / 1000000} ms for {n}; the link checker is not linear"
+    bad := true
+  IO.println s!"link-oracle: checked {n} and {4 * n} short branches three times in \
+    {small / 1000000} and {large / 1000000} ms ({clock})"
   for cm in [CodeModel.pie, .pic] do
     for (name, k, q) in negatives cm do
       unless (q.checkLink cm).map (·.kind) == [k] && wellFormedNegative name q do
