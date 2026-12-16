@@ -78,11 +78,13 @@ framework and one JSON format. x86-64 is far ahead. AArch64 has the
 integer instructions: the encoder, decoder, encoding oracle, layout with
 branch relaxation, the program checker and printer, the JSON codec and the
 command-line backend, tested end to end by linking hand-built fixture
-programs with C and running them. The compiler core emits x86-64 only for
-now; AArch64 is a target of this library, not yet of the compiler. Its
-references to other objects' data through the GOT
-are milestone 16, the direct ELF writer for AArch64 is milestone 22, and
-the building blocks and their proofs come in the milestones between.
+programs with C and running them. Since milestone 16 it also has the
+program structure: references through the GOT, the three code models with
+their checker rules and emitters, and the link model with its range and
+lowering theorems, tested by the data and link oracles. The compiler core
+emits x86-64 only for now; AArch64 is a target of this library, not yet of
+the compiler. The direct ELF writer for AArch64 is milestone 22, and the
+building blocks and their proofs come in the milestones between.
 
 ```
    C source
@@ -695,8 +697,12 @@ there), the link model's lowering and range theorems, the peephole pass,
 and the JSON round trip
 {name X86Asm.JsonFmt.fromJson_toJson}`JsonFmt.fromJson_toJson` are proved
 too. On AArch64 the relaxation theorems, the instruction checker's
-characterisation and the JSON round trip are proved; the encoder's inverse
-theorem is milestone 19, and is tested until then. The proofs depend only on Lean's three standard
+characterisation, the JSON round trip, and the link model's range and
+lowering theorems are proved. The link-model theorems are stated relative
+to the model; that its addresses are the linked image's, and that the
+linker's veneers and PLT entries behave as assumed, are tested against GNU
+`ld`, not proved. The encoder's inverse theorem is milestone 19, and is
+tested until then. The proofs depend only on Lean's three standard
 axioms. `sorry`, `axiom`, `@[extern]`, `@[implemented_by]` and
 `native_decide` are forbidden, and CI audits the theorems' dependencies
 transitively.
@@ -750,7 +756,12 @@ that both read the manual right. So oracles compare them with GNU `as`,
   (a framed function calling C, a loop, a global through `adrp` and
   `:lo12:`, bit manipulation, and branches that relaxation rewrites) are
   linked with C, non-PIC and PIE, and run, on Arm hardware in CI and
-  under QEMU locally, each result compared with C's.
+  under QEMU locally, each result compared with C's. The AArch64 link
+  oracle links code-model samples, built by the emitters, as non-PIC and
+  PIE executables and as a shared library whose globals an executable
+  interposes, and compares every access with C. It also checks the ELF
+  hygiene of every output (no text relocations, a non-executable stack),
+  and asserts the `ld` behaviours the checker's rules rest on.
 
 The checker's guarantee, that an accepted program assembles to exactly the
 object it describes, is tested this way, not proved. It is a guarantee
