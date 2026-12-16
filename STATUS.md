@@ -559,7 +559,13 @@
     both out of reach, `ld` makes two veneers but sends both calls through one, silently.
   - `S` is the run-time binding: for a word `ld` leaves to a dynamic relocation (an `ABS64` to a
     preemptible name in a PIE or shared object) the theorem is about the loaded value, not the
-    bytes in the file.
+    bytes in the file. For an `ABS64` to an undefined weak name nothing binds, `S` is 0
+    (`LinkModel.absValue`, AAELF64's unresolved weak reference), distinct from a missing lookup.
+  - A fixup with a nonzero addend to a label of a mergeable section is excluded (`hmerge`,
+    `Program.mergeLabel`): `ld` may merge the entry the addend reaches independently of the
+    label's, which the model, one address per label, does not describe.
+  - `RelocKind.Fits` is the range only; `apply` also needs the scale's alignment, which the
+    theorem takes separately.
   - Tests: `#guard`s in `tests/A64LinkTests.lean` at the boundaries of every field's range and of
     `InRange`, the veneer's arithmetic, and every premise and the conclusion of
     `CheckedProgram.relocs_ok` evaluated on a checked program (a label and a common symbol, a

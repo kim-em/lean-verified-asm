@@ -139,11 +139,16 @@ theorem Encode.RelocKind.value_eq_bmod (k : RelocKind) (target place : Int) :
 /-- `x` lies in the 4 GiB window `[lo, lo + 2 ^ 32)`. -/
 def InWindow (lo x : Int) : Prop := lo ≤ x ∧ x < lo + 2 ^ 32
 
-/-- Whether the field of kind `k` takes the value `v` the linker computes, as AAELF64's overflow
-checks say: for the page kinds a page displacement in `[-2 ^ 32, 2 ^ 32)`, for the branches and
-`adr` the kind's reach and alignment, and for `PREL32` and `ABS32` the field's range. The kinds
-with no overflow check (`RelocKind.checked`: `ABS64`, `PREL64` and the `:lo12:` kinds) take any
-value, whose low bits they write. -/
+/-- The range AAELF64's overflow checks ask of the value `v` the linker computes for kind `k`:
+for the page kinds a page displacement in `[-2 ^ 32, 2 ^ 32)`, for the branches and `adr` the
+kind's reach (and for the branches a multiple of 4), and for `PREL32` and `ABS32` the field's
+range. The kinds with no overflow check (`RelocKind.checked`: `ABS64`, `PREL64` and the `:lo12:`
+kinds) have none, and write the low bits of any value. **Range only, not patchability**: `apply`
+also needs the alignment the field's scale implies, which `Fits` does not say:
+`adrPrelPgHi21.Fits 1` holds, but `apply` refuses 1, which is not a multiple of 4096, and a
+scaled `:lo12:` kind refuses a value that is not a multiple of its access size. `Fixup.value_ok`
+gets those facts separately (a page displacement is always a multiple of 4096; the hypothesis
+`hAl` for `:lo12:`). -/
 def Encode.RelocKind.Fits (k : RelocKind) (v : Int) : Prop :=
   match k with
   | .adrPrelPgHi21 | .adrGotPage => -2 ^ 32 ≤ v ∧ v < 2 ^ 32
@@ -229,7 +234,9 @@ namespace Link.LinkModel
 
 /-- `S` for a fixup of kind `k` against `l` with addend `A` at place `P` (`Fixup.valueWith`'s
 symbol map, per fixup): the GOT slot for the GOT kinds (`RelocKind.viaGot`), the binding for the
-kinds that are not `CALL26`/`JUMP26`, and for those (`RelocKind.veneered`) `T l A P - A`, where
+kinds that are not `CALL26`/`JUMP26` (for `ABS64`, `LinkModel.absValue`: 0 for a nullable name
+nothing binds, `null` saying which names are nullable; the checker allows no other kind but the
+GOT ones and the branches to such a name), and for those (`RelocKind.veneered`) `T l A P - A`, where
 `T l A P` is the actual target of the branch at `P`, addend included: `l + A` itself when it is
 in reach; `PLT(l) + A` through a PLT entry (GNU `ld` applies the addend to the stub, black box,
 2.42 and 2.45.1, `tests/aarch64/veneer.sh`: `bl ext+4` goes to `ext@plt+4`); or, out of reach,
@@ -237,9 +244,11 @@ a veneer's entry, which already accounts for the addend (black box, 2.42 and 2.4
 goes to the veneer's entry, with no addend, and the veneer to `l + A`). Two sites with the same
 symbol and addend may have different targets (one in reach, one through a veneer), so `T` is
 keyed by the place. The field's `S + A` is the target. -/
-def relocSym (M : Link.LinkModel) (T : Kraken.Label → Int → Int → Option Int) (A P : Int)
-    (k : RelocKind) (l : Kraken.Label) : Option Int :=
-  if k.viaGot then M.gotValue l else if k.veneered then (T l A P).map (· - A) else M.symValue l
+def relocSym (M : Link.LinkModel) (null : Kraken.Label → Bool)
+    (T : Kraken.Label → Int → Int → Option Int) (A P : Int) (k : RelocKind) (l : Kraken.Label) :
+    Option Int :=
+  if k.viaGot then M.gotValue l else if k.veneered then (T l A P).map (· - A)
+  else if k == .abs64 then M.absValue null l else M.symValue l
 
 end Link.LinkModel
 
@@ -509,12 +518,13 @@ range (`RelocKind.InRange`) of the target `S + A` from the place; `hAl`, a scale
 target (but a GOT slot, which the model aligns) is a multiple of its scale (see the module
 documentation). -/
 theorem Fixup.value_ok {M : Link.LinkModel} (hsm : LinkModel.SmallModel M)
-    (T : Kraken.Label → Int → Int → Option Int) (f : Fixup RelocKind) (pc : Int) {S : Int}
-    (hS : M.relocSym T f.addend (pc + f.offset) f.kind f.symbol = some S)
+    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
+    (f : Fixup RelocKind) (pc : Int) {S : Int}
+    (hS : M.relocSym null T f.addend (pc + f.offset) f.kind f.symbol = some S)
     (hG : f.kind.viaGot = true → f.addend = 0)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
     (hAl : f.kind.viaGot = false → (S + f.addend) % f.kind.lo12Scale = 0) :
-    f.valueWith (M.relocSym T f.addend (pc + f.offset)) pc =
+    f.valueWith (M.relocSym null T f.addend (pc + f.offset)) pc =
         .ok (f.kind.value (S + f.addend) (pc + f.offset)) ∧
       ∀ w : List UInt8, w.length = f.kind.bytes →
         ∃ w', f.kind.apply (f.kind.value (S + f.addend) (pc + f.offset)) w = .ok w' ∧
@@ -529,7 +539,7 @@ theorem Fixup.value_ok {M : Link.LinkModel} (hsm : LinkModel.SmallModel M)
       Option.map_eq_some_iff] at hS
     obtain ⟨x, hx, rfl⟩ := hS
     exact hsm.gotAlign _ _ hx
-  have hval : Fixup.valueWith (M.relocSym T addend (pc + offset)) pc
+  have hval : Fixup.valueWith (M.relocSym null T addend (pc + offset)) pc
       ⟨offset, kind, symbol, addend⟩ = .ok (kind.value (S + addend) (pc + offset)) := by
     simp only [Fixup.valueWith, hS]; rfl
   refine ⟨hval, ?_⟩

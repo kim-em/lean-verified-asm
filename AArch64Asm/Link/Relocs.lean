@@ -534,6 +534,13 @@ instance (cm : CodeModel) (syms : List Symbol) (M : Link.LinkModel) (sec : Secti
     (pc : Int) (f : Fixup RelocKind) : Decidable (Fixup.Loaded cm syms M sec pc f) := by
   unfold Fixup.Loaded; infer_instance
 
+/-- Whether `l` is a label of a mergeable section of the program (`SectionFlags.merge`:
+`.rodata.cst8`, `.rodata.str1.1`, ...), whose entries `ld` may deduplicate and move. -/
+def Program.mergeLabel (p : Program) (l : Kraken.Label) : Bool :=
+  match (Layout.labelSections p)[l]? with
+  | some ls => p.sections.any fun s => s.name.name == ls && s.name.flags.merge
+  | none => false
+
 /-- **Range, for the emitted relocations.** If `relocErrors` finds nothing, every fixup of the
 program that `as` does not resolve (an encoder fixup of an instruction, or a data word's relocation)
 has a kind the code model allows for its name (`CodeModel.kindOk`), and resolves to the linker's
@@ -547,7 +554,13 @@ their alignment is the model's. **Model-relative**: the place `pc` and the branc
 the caller's, and the guarantee is only as good as they are (that they are the linked image's is
 steps 16.7 and 16.9's). **Only where the run-time guarantee applies** (`_hload`, `Fixup.Loaded`,
 which scopes the statement and which the arithmetic does not use): an allocated section, and an
-8-aligned place for an `ABS64` the loader might relocate (`Fixup.mayRelocate`). -/
+8-aligned place for an `ABS64` the loader might relocate (`Fixup.mayRelocate`). **No addend to a
+label of a mergeable section** (`_hmerge`, `Program.mergeLabel`, a scoping premise too): the model
+binds the label to one address, its entry's after merging, and `S + A` adds the addend to it,
+but `ld` may merge the entry the addend reaches (`.Lx+8`, the next 8-byte entry of
+`.rodata.cst8`) independently of the label's, to an address that is not the label's plus 8; with
+a nonzero addend `as` keeps the label in the relocation. That is not modelled, so it is
+excluded. -/
 theorem Program.relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
     (h : p.relocErrors cm assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
     {it : Item} (hit : it ∈ s.items) {f : Fixup RelocKind} (hf : f ∈ itemFixups it)
@@ -561,18 +574,21 @@ theorem Program.relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt :
       (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).cpltForced = true →
       M.inUnit f.symbol = true)
     (hsm : LinkModel.SmallModel M) (T : Kraken.Label → Int → Int → Option Int)
-    (pc : Int) {S : Int} (hS : M.relocSym T f.addend (pc + f.offset) f.kind f.symbol = some S)
+    (pc : Int) {S : Int}
+    (hS : M.relocSym (nullableName p.symbols) T f.addend (pc + f.offset) f.kind f.symbol = some S)
     (_hload : Fixup.Loaded cm p.symbols M s.name pc f)
+    (_hmerge : p.mergeLabel f.symbol = true → f.addend = 0)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
     (hAl : f.kind.viaGot = false → (S + f.addend) % f.kind.lo12Scale = 0) :
     CodeModel.kindOk cm (M.remote f.symbol) f.kind = true ∧
-      f.valueWith (M.relocSym T f.addend (pc + f.offset)) pc =
+      f.valueWith (M.relocSym (nullableName p.symbols) T f.addend (pc + f.offset))
+          pc =
         .ok (f.kind.value (S + f.addend) (pc + f.offset)) ∧
       ∀ w : List UInt8, w.length = f.kind.bytes →
         ∃ w', f.kind.apply (f.kind.value (S + f.addend) (pc + f.offset)) w = .ok w' ∧
           w'.length = w.length ∧ f.kind.Writes (f.kind.value (S + f.addend) (pc + f.offset)) w' :=
   ⟨Program.kindOk_of_relocErrors h hs hit hf hres hag hunit hplt,
-    Fixup.value_ok hsm T f pc hS (itemFixups_got_addend hf) hR hAl⟩
+    Fixup.value_ok hsm _ T f pc hS (itemFixups_got_addend hf) hR hAl⟩
 
 /-- The same, for an instruction of the program and a fixup of its encoded fragment. -/
 theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
@@ -589,17 +605,20 @@ theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assum
       (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).cpltForced = true →
       M.inUnit f.symbol = true)
     (hsm : LinkModel.SmallModel M) (T : Kraken.Label → Int → Int → Option Int)
-    (pc : Int) {S : Int} (hS : M.relocSym T f.addend (pc + f.offset) f.kind f.symbol = some S)
+    (pc : Int) {S : Int}
+    (hS : M.relocSym (nullableName p.symbols) T f.addend (pc + f.offset) f.kind f.symbol = some S)
     (hload : Fixup.Loaded cm p.symbols M s.name pc f)
+    (hmerge : p.mergeLabel f.symbol = true → f.addend = 0)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
     (hAl : f.kind.viaGot = false → (S + f.addend) % f.kind.lo12Scale = 0) :
     CodeModel.kindOk cm (M.remote f.symbol) f.kind = true ∧
-      f.valueWith (M.relocSym T f.addend (pc + f.offset)) pc =
+      f.valueWith (M.relocSym (nullableName p.symbols) T f.addend (pc + f.offset))
+          pc =
         .ok (f.kind.value (S + f.addend) (pc + f.offset)) ∧
       ∀ w : List UInt8, w.length = f.kind.bytes →
         ∃ w', f.kind.apply (f.kind.value (S + f.addend) (pc + f.offset)) w = .ok w' ∧
           w'.length = w.length ∧ f.kind.Writes (f.kind.value (S + f.addend) (pc + f.offset)) w' :=
   Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hunit hplt hsm T pc hS hload
-    hR hAl
+    hmerge hR hAl
 
 end AArch64Asm

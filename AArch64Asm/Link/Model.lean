@@ -79,6 +79,17 @@ is not remote, the unit's own one). For a word `ld` leaves to a dynamic relocati
 loaded value, not the bytes in the file. -/
 def symValue (l : Kraken.Label) : Option Int := (M.bind l).map Int64.toInt
 
+/-- `S` for an absolute relocation against the symbol (`R_AARCH64_ABS64`): the binding, or, for
+a name nothing binds that `null` says may be absent (the program's undefined weak names,
+`nullableName`), 0: AAELF64 (*Weak references*) gives an unresolved weak reference the value 0
+for an absolute relocation, which `ld` writes statically or the loader at run time. That
+resolved zero is distinct from a lookup the model lacks (`none`), for a name that is not
+nullable. -/
+def absValue (null : Kraken.Label → Bool) (l : Kraken.Label) : Option Int :=
+  match M.bind l with
+  | some x => some x.toInt
+  | none => if null l then some 0 else none
+
 /-- `S` for a relocation against the GOT slot (`R_AARCH64_ADR_GOT_PAGE`,
 `R_AARCH64_LD64_GOT_LO12_NC`): the slot's address, `G(GDAT(S))`. -/
 def gotValue (l : Kraken.Label) : Option Int := (M.got l).map Int64.toInt

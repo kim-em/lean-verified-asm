@@ -1030,39 +1030,44 @@ def linkM : Link.LinkModel where
   got l := if l == "g" then some 0x2000 else if l == "e" then some 0x2008 else none
   plt _ := none
 
+/-- No name is nullable. -/
+def noNull : Kraken.Label → Bool := fun _ => false
+/-- No branch targets. -/
+def noT : Kraken.Label → Int → Int → Option Int := fun _ _ _ => none
 -- `relocSym`: the binding, the GOT slot for the GOT kinds, and for `CALL26` the site's destination
 -- less the addend.
 def far : Kraken.Label → Int → Int → Option Int := fun _ _ _ => some 0x3000
-#guard linkM.relocSym far 8 0x400 .adrPrelPgHi21 "g" == some 0x1000 &&
-  linkM.relocSym far 0 0x400 .adrGotPage "e" == some 0x2008 &&
-  linkM.relocSym far 0 0x400 .call26 "e" == some 0x3000 &&
-  linkM.relocSym far 4 0x400 .call26 "e" == some 0x2ffc &&
-  linkM.relocSym far 0 0x400 .abs64 "e" == some 0x7fff00000000
+#guard linkM.relocSym noNull far 8 0x400 .adrPrelPgHi21 "g" == some 0x1000 &&
+  linkM.relocSym noNull far 0 0x400 .adrGotPage "e" == some 0x2008 &&
+  linkM.relocSym noNull far 0 0x400 .call26 "e" == some 0x3000 &&
+  linkM.relocSym noNull far 4 0x400 .call26 "e" == some 0x2ffc &&
+  linkM.relocSym noNull far 0 0x400 .abs64 "e" == some 0x7fff00000000
 -- `Fixup.valueWith` with `relocSym` computes `RelocKind.exact`: a GOT page and a GOT `lo12` for
 -- the remote `e`, from a place at `0x400`.
-#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym (fun _ _ _ => none) 0 0x400) 0x400
+#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull noT 0 0x400) 0x400
     { offset := 0, kind := RelocKind.adrGotPage, symbol := "e", addend := 0 }) ==
   some (RelocKind.adrGotPage.exact 0x2008 0x400) &&
   RelocKind.adrGotPage.exact 0x2008 0x400 == 0x2000
-#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym (fun _ _ _ => none) 0 0x404) 0x400
+#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull noT 0 0x404) 0x400
     { offset := 4, kind := RelocKind.ld64GotLo12Nc, symbol := "e", addend := 0 }) == some 0x2008
 -- A `bl e+4` that `ld` sends through a veneer at `0x3000` branches to the veneer's entry, not 4
 -- bytes into it (black box, `ld` 2.42 and 2.45.1, tests/aarch64/veneer.sh: the branch targets
 -- the entry, and the veneer goes to `e + 4`).
-#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym far 4 0x400) 0x400
+#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull far 4 0x400) 0x400
     { offset := 0, kind := RelocKind.call26, symbol := "e", addend := 4 }) == some (0x3000 - 0x400)
 -- Through a PLT entry the addend is kept (black box, tests/aarch64/veneer.sh: `bl ext+4` goes to
 -- `ext@plt+4`): the target is the entry, at `0x3000`, plus 4.
 #guard okVal (VerifiedAsm.Encode.Fixup.valueWith
-    (linkM.relocSym (fun _ a _ => some (0x3000 + a)) 4 0x400) 0x400
+    (linkM.relocSym noNull (fun _ a _ => some (0x3000 + a)) 4 0x400) 0x400
     { offset := 0, kind := RelocKind.call26, symbol := "e", addend := 4 }) == some (0x3004 - 0x400)
 -- One destination map for the link, keyed by the place: two `bl g+4` sites, one in reach of
 -- `g + 4` (at `0x400`), one 256 MiB away that `ld` sends through a veneer at `0x10000400`.
 def sites : Kraken.Label → Int → Int → Option Int := fun l a p =>
   if p < 0x8000000 then (linkM.symValue l).map (· + a) else some 0x10000400
-#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym sites 4 0x400) 0x400
+#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull sites 4 0x400) 0x400
     { offset := 0, kind := RelocKind.call26, symbol := "g", addend := 4 }) == some (0x1004 - 0x400)
-#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym sites 4 0x10000000) 0x10000000
+#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull sites 4 0x10000000)
+    0x10000000
     { offset := 0, kind := RelocKind.call26, symbol := "g", addend := 4 }) == some 0x400
 #guard decide (RelocKind.call26.InRange 0x1004 0x400) && decide (RelocKind.call26.InRange 0x10000400 0x10000000) &&
   !decide (RelocKind.call26.InRange 0x1004 0x10000000)
@@ -1193,6 +1198,7 @@ def agrees (c : CheckedProgram) (M : Link.LinkModel) : Bool :=
 fixups of `.text` at `0x10000` that `as` does not resolve. -/
 def rangeOk (c : CheckedProgram) (M : Link.LinkModel) : List (String × Bool) := Id.run do
   let L := Layout.finalLayout c.program
+  let null := nullableName c.program.symbols
   let mut out := []
   for s in c.program.sections do
     let mut at_ : Nat := 0
@@ -1203,13 +1209,14 @@ def rangeOk (c : CheckedProgram) (M : Link.LinkModel) : List (String × Bool) :=
         if fixupResolvedByAs f (AArch64Asm.Item.isInstr it) si then continue
         let pc : Int := 0x10000 + at_
         let P := pc + f.offset
-        let ok := match M.relocSym rangeT f.addend P f.kind f.symbol with
+        let ok := match M.relocSym null rangeT f.addend P f.kind f.symbol with
           | none => false
           | some S =>
             -- The premises: the opt-ins' contracts, the placement, `hext` (the alignment of a
             -- scaled access to a name that is neither a label nor a common symbol), where the
             -- run-time guarantee applies, and the range.
             (!si.copyForced || M.inUnit f.symbol) && (!si.cpltForced || M.inUnit f.symbol) &&
+            (!c.program.mergeLabel f.symbol || f.addend == 0) &&
             (!f.kind.ldstScaled || placedFor c M f.symbol f.kind.lo12Scale) &&
             (!f.kind.ldstScaled || L.labels[f.symbol]?.isSome ||
               ((Interface.names c.program).syms[f.symbol]?.bind (·.definition)).isSome ||
@@ -1220,7 +1227,7 @@ def rangeOk (c : CheckedProgram) (M : Link.LinkModel) : List (String × Bool) :=
             -- one), and the field takes it and holds it (`RelocKind.Writes`, of a word of
             -- `0xa5` bytes).
             CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind &&
-            okVal (f.valueWith (M.relocSym rangeT f.addend P) pc) ==
+            okVal (f.valueWith (M.relocSym null rangeT f.addend P) pc) ==
               some (f.kind.value (S + f.addend) P) &&
             (!f.kind.checked || f.kind.value (S + f.addend) P == f.kind.exact (S + f.addend) P) &&
             (match f.kind.apply (f.kind.value (S + f.addend) P)
@@ -1294,7 +1301,8 @@ def wordCase (c : CheckedProgram) (M : Link.LinkModel) : List (Bool × Option In
       if fixupResolvedByAs f (AArch64Asm.Item.isInstr it) si || AArch64Asm.Item.isInstr it then
         none
       else
-        let v := okVal (f.valueWith (M.relocSym rangeT f.addend 0x20000) 0x20000)
+        let null := nullableName c.program.symbols
+        let v := okVal (f.valueWith (M.relocSym null rangeT f.addend 0x20000) 0x20000)
         let bytes := match v with
           | some v => match f.kind.apply v (List.replicate f.kind.bytes 0) with
             | .ok b => b | .error _ => []
@@ -1305,6 +1313,44 @@ def wordCase (c : CheckedProgram) (M : Link.LinkModel) : List (Bool × Option In
   | .ok c => wordCase c (optM true) == [(true, some 0x11000, [0x00, 0x10, 0x01, 0, 0, 0, 0, 0])] &&
       wordCase c (optM false) == [(false, some 0x7f0000001000, [0x00, 0x10, 0, 0, 0, 0x7f, 0, 0])]
   | .error _ => false
+
+/-! An `ABS64` to an undefined weak name that nothing in the link defines: AAELF64 gives it the
+value 0 (`LinkModel.absValue`), a resolved zero (here `wo`, a data object: under `nonPic` the
+checker refuses a word to an untyped undefined weak name), not a missing lookup, so the lookup
+premise `hS` holds and the word is patched with 0. A name that is not nullable and that the model
+does not bind is a missing lookup (`none`). -/
+
+def weakProg : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [ret] }, word .data 8 false "wo"], symbols := [wo] }
+
+/-- `wo` indirect and bound to nothing. -/
+def weakM : Link.LinkModel where
+  pre l := l == "wo"
+  localDef _ := none
+  sel _ := none
+  got _ := none
+  plt _ := none
+
+theorem weakM_wf : weakM.Wf where
+  sel_local _ _ := rfl
+  sel_inUnit _ h := by simp [weakM] at h
+  lookup _ h := by simp [weakM] at h
+
+#guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
+  match check (tgt cm) weakProg with
+  | .ok c => wordCase c weakM == [(true, some 0, List.replicate 8 0)] && agrees c weakM
+  | .error _ => false
+#guard weakM.relocSym (nullableName [wo]) noT 8 0 .abs64 "wo" == some 0 &&
+  weakM.relocSym (nullableName [wo]) noT 0 0 .abs64 "zz" == none &&
+  weakM.relocSym noNull noT 0 0 .abs64 "wo" == none
+example : weakM.Wf ∧ LinkModel.SmallModel weakM := ⟨weakM_wf, ⟨fun _ _ h => by simp [weakM] at h⟩⟩
+
+/-! `Program.mergeLabel`: a label of a mergeable section, which takes no addend in the range
+theorem (`_hmerge`). -/
+#guard (prog [] [{ name := .rodataCst8, items := [Item.label "k8", Item.int 8 1] }]).mergeLabel
+    "k8" &&
+  !(prog [] [{ name := .data, items := [Item.label "d8", Item.int 8 1] }]).mergeLabel "d8" &&
+  !(prog [] []).mergeLabel "zz"
 
 /-! A direct fixup that relies on an opt-in: `adrp`/`add` to the copyable extern `eo` under
 `--assume-copy-relocs`, which forces `eo`'s copy into the executable; `hunit` asks that `eo` be
@@ -1499,8 +1545,8 @@ example (c : CheckedProgram) (hc : check rangeTgt rangeProg = .ok c)
         rw [hlab] at hl; cases hl
         simp only [Link.LinkCore.defAddr, rangeM] at hx; cases hx; decide,
       fun _ _ _ hl => absurd hl hnone⟩)
-    (rangeM_small _) rangeT 0x10004 (S := 0x20008) (by decide)
-    ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ trivial
+    (rangeM_small _) rangeT 0x10004 (S := 0x20008) rfl
+    ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ (fun _ => rfl) trivial
     (fun _ hl => absurd hl hnone)
   intro w hw
   obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw

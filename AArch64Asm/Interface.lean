@@ -1191,7 +1191,8 @@ is a label of the program, at offset `o` of its section's contribution at the fi
 definition is linked at an address congruent to `o` modulo `n`; if it is a common symbol (and no
 label), at a multiple of `n`. Only the fixup's own name is constrained, and only modulo the access
 size: a label in a mergeable section (`.rodata.cst8`) that `ld` deduplicates moves to another
-entry's address, which keeps the entry alignment, and a common symbol that another object's
+entry's address, which keeps the entry alignment (the range theorem takes no addend to such a
+label, `Program.mergeLabel`), and a common symbol that another object's
 definition of a lower alignment replaces still serves an access it is aligned for.
 `LinkModel.Placed` gives it for every name of the program whose alignment the access size
 divides (`Placed.placedFor`). **Assumption**: a weak label of the program that another object's
@@ -1312,7 +1313,10 @@ alignment is discharged by the checker's layout facts, given the fixup's placeme
 (an object `ld` copies, whose alignment `ld` chooses; another object's hidden definition; a
 function's canonical PLT entry, 8-aligned, to which the checker allows only an addend that is a
 multiple of the access size) it is the hypothesis `hext`, the user's contract (GNU `ld` refuses a
-misaligned access, black box, so it is a link error, not a mislink). -/
+misaligned access, black box, so it is a link error, not a mislink). A fixup with a nonzero addend
+to a label of a mergeable section is excluded (`hmerge`, see `Program.relocs_ok`), and an `ABS64`
+to an undefined weak name nothing binds has `S = 0` (`LinkModel.absValue`, with the program's
+`nullableName`). -/
 theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.sections)
     {it : Item} (hit : it ∈ s.items) {f : VerifiedAsm.Encode.Fixup Encode.RelocKind}
     (hf : f ∈ itemFixups it)
@@ -1327,8 +1331,11 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
         true → M.inUnit f.symbol = true)
     (hplace : f.kind.ldstScaled = true → M.PlacedFor c.program f.symbol f.kind.lo12Scale)
     (hsm : LinkModel.SmallModel M) (T : Kraken.Label → Int → Int → Option Int)
-    (pc : Int) {S : Int} (hS : M.relocSym T f.addend (pc + f.offset) f.kind f.symbol = some S)
+    (pc : Int) {S : Int}
+    (hS : M.relocSym (nullableName c.program.symbols) T f.addend (pc + f.offset) f.kind
+      f.symbol = some S)
     (hload : Fixup.Loaded c.target.codeModel c.program.symbols M s.name pc f)
+    (hmerge : c.program.mergeLabel f.symbol = true → f.addend = 0)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
     (hext : f.kind.ldstScaled = true →
       (Layout.finalLayout c.program).labels[f.symbol]? = none →
@@ -1336,7 +1343,8 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
         some (.common size al)) →
       (S + f.addend) % f.kind.lo12Scale = 0) :
     CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind = true ∧
-      f.valueWith (M.relocSym T f.addend (pc + f.offset)) pc =
+      f.valueWith (M.relocSym (nullableName c.program.symbols) T f.addend (pc + f.offset))
+          pc =
         .ok (f.kind.value (S + f.addend) (pc + f.offset)) ∧
       ∀ w : List UInt8, w.length = f.kind.bytes →
         ∃ w', f.kind.apply (f.kind.value (S + f.addend) (pc + f.offset)) w = .ok w' ∧
@@ -1344,7 +1352,7 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
           f.kind.Writes (f.kind.value (S + f.addend) (pc + f.offset)) w' := by
   have hl := c.checkLink
   have hr := Interface.relocErrors_of_checkLink hl
-  refine Program.relocs_ok hr hs hit hf hres hag hunit hplt hsm T pc hS hload hR ?_
+  refine Program.relocs_ok hr hs hit hf hres hag hunit hplt hsm T pc hS hload hmerge hR ?_
   intro hg
   cases hsc : f.kind.ldstScaled
   · -- Every other kind but the GOT ones has scale 1.
@@ -1382,7 +1390,9 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
     cases hm : M.remote f.symbol
     · rfl
     · rw [hm, CodeModel.kindOk_true, hd.1] at hk; cases hk
-  simp only [Link.LinkModel.relocSym, hd.2.2, hd.2.1, Bool.false_eq_true, ↓reduceIte,
+  have hab : (f.kind == .abs64) = false := by
+    cases e : f.kind <;> rw [e] at hsc <;> simp_all [Encode.RelocKind.ldstScaled]
+  simp only [Link.LinkModel.relocSym, hd.2.2, hd.2.1, hab, Bool.false_eq_true, ↓reduceIte,
     Link.LinkModel.symValue, Option.map_eq_some_iff] at hS
   obtain ⟨x, hx, rfl⟩ := hS
   have hsc8 : f.kind.lo12Scale = 2 ∨ f.kind.lo12Scale = 4 ∨ f.kind.lo12Scale = 8 := by

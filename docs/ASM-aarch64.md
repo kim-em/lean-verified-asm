@@ -1053,10 +1053,24 @@ relocation where they can be (PLAN.md, *Code models*):
   image is only as good as those inputs. Nothing here derives them from the image; steps 16.7 and
   16.9 tie the model to it.
 * **Load-time values, not static patches.** `S` is the binding at run time (`symValue`), so for
-  a relocation `ld` turns into a dynamic one (an `ABS64` word to a preemptible name in a PIE or
-  shared object, `R_AARCH64_ABS64` or `GLOB_DAT`; a `RELATIVE` one) the theorem's `S + A` is the
-  value the word holds after loading, not the bytes `ld` writes in the file (the addend, or 0).
-  It is no guarantee about the static image of such a word.
+  an `ABS64` data word `ld` leaves to the loader (an `R_AARCH64_ABS64` against a preemptible
+  name, or an `R_AARCH64_RELATIVE` for a local one, in a PIE or shared object) the theorem's
+  `S + A` is the value the word holds after loading, not the bytes `ld` writes in the file (the
+  addend, or 0). It is no guarantee about the static image of such a word. (A GOT slot is
+  another matter: the loader fills it by an `R_AARCH64_GLOB_DAT`, AAELF64's relocation of a GOT
+  entry, and the GOT kinds' `S` is the slot's address, `gotValue`, not its contents.)
+* **An unresolved weak reference is 0.** For an `ABS64` to a nullable name (an undefined weak
+  symbol, `nullableName`) that nothing in the link binds, `S` is 0 (`LinkModel.absValue`;
+  AAELF64, *Weak references*), a resolved zero that `ld` writes statically or the loader at run
+  time, distinct from a lookup the model lacks. The checker allows no other kind to such a name
+  but the GOT kinds (whose slot holds the 0) and the branches (whose target `T` is the caller's).
+  `tests/A64LinkTests.lean` patches a weak `.8byte` with 0 under each code model.
+* **No addend to a label of a mergeable section** (`hmerge`, `Program.mergeLabel`). The model
+  binds a label to one address, its entry's after `ld` merges the section, and `S + A` adds the
+  addend to it. With a nonzero addend `as` keeps the label in the relocation, and the entry the
+  addend reaches (`.Lx+8`, the next entry of `.rodata.cst8`) may be merged independently of the
+  label's, to an address other than the label's plus 8 (gABI, `SHF_MERGE`). That is not
+  modelled, so such a fixup is excluded.
 * **Where the run-time guarantee applies** (`Fixup.Loaded`, a premise of `Program.relocs_ok`
   and `CheckedProgram.relocs_ok`). The link model's values are run-time addresses, so:
   - **allocated sections only**: a relocation in a non-allocated section (one without
@@ -1115,7 +1129,8 @@ relocation where they can be (PLAN.md, *Code models*):
   facts (`Interface.lo12Align_of_checkLink`) and the fixup's placement (`LinkModel.PlacedFor`:
   the label linked at its layout offset modulo the access size, the common symbol, with no label,
   at a multiple of the access size), only for the fixup's own name and modulo the access size: a
-  label in a mergeable section that `ld` deduplicates keeps it, and so does a common symbol that
+  label in a mergeable section that `ld` deduplicates keeps it (with addend 0, the only one the
+  theorem takes there), and so does a common symbol that
   another object's definition of a lower alignment replaces, if it is still aligned for the
   access. A whole-image placement (`LinkModel.Placed`: each section at a
   multiple of its guaranteed alignment, each label at its offset) gives it

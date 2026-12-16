@@ -44,7 +44,8 @@ target() {
 # insn NAME ADDR: the instruction at ADDR (hex), as `OP OPERANDS`.
 insn() { grep -E "^ +$2:" "$tmp/$1.dis" | sed -E 's/^ +[0-9a-f]+:[[:space:]]+//'; }
 
-# veneer NAME ADDR: if ADDR (hex) holds a veneer, `adrp x16, PAGE; add x16, x16, #IMM; br x16`,
+# veneer NAME ADDR: if ADDR (hex) holds a veneer, `adrp x16, PAGE; add x16, x16, #IMM` (with an
+# optional `, lsl #12`, which scales IMM by 4096; any other suffix is not decoded) and `br x16`,
 # the address it goes to, PAGE + IMM (decimal); else nothing.
 veneer() {
   local a=$((16#$2)) i1 i2 i3 page imm
@@ -52,11 +53,33 @@ veneer() {
   i3=$(insn "$1" "$(printf '%x' $((a + 8)))")
   [[ $i1 =~ ^adrp[[:space:]]+x16,[[:space:]]*([0-9a-f]+) ]] || return 0
   page=$((16#${BASH_REMATCH[1]}))
-  [[ $i2 =~ ^add[[:space:]]+x16,[[:space:]]*x16,[[:space:]]*#(0x[0-9a-f]+|[0-9]+) ]] || return 0
+  local re='^add[[:space:]]+x16,[[:space:]]*x16,[[:space:]]*#(0x[0-9a-f]+|[0-9]+)'
+  re+='(,[[:space:]]*lsl[[:space:]]*#([0-9]+))?[[:space:]]*$'
+  [[ $i2 =~ $re ]] || return 0
   imm=$((BASH_REMATCH[1]))
-  [[ $i3 =~ ^br[[:space:]]+x16 ]] || return 0
+  case ${BASH_REMATCH[3]:-} in
+    '' | 0) ;;
+    12) imm=$((imm * 4096)) ;;
+    *) return 0 ;;
+  esac
+  [[ $i3 =~ ^br[[:space:]]+x16[[:space:]]*$ ]] || return 0
   echo $((page + imm))
 }
+
+# The decoder itself, on a line `insn` would give: a shifted immediate is scaled, not read as
+# the bare immediate.
+veneer_self_test() {
+  local d=$tmp/self
+  printf '  %s:\tadrp\tx16, 20000000 <f>\n  %s:\tadd\tx16, x16, #0x4, lsl #12\n  %s:\tbr\tx16\n' \
+    400000 400004 400008 > "$d.dis"
+  [ "$(veneer self 400000)" = $((0x20000000 + 0x4000)) ] ||
+    { echo "FAIL: veneer: the decoder misreads add #4, lsl #12"; fail=1; }
+  printf '  %s:\tadrp\tx16, 20000000 <f>\n  %s:\tadd\tx16, x16, #0x4, lsl #3\n  %s:\tbr\tx16\n' \
+    400000 400004 400008 > "$d.dis"
+  [ -z "$(veneer self 400000)" ] ||
+    { echo "FAIL: veneer: the decoder accepts an add with another shift"; fail=1; }
+}
+veneer_self_test
 
 # dest NAME N: where the N-th branch of _start finally goes: `veneer ADDR` through a veneer,
 # `direct ADDR` otherwise, `none` if there is no such branch.
