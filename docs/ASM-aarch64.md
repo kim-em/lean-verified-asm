@@ -888,15 +888,17 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
   (`-pie`, `-shared`) or `R_AARCH64_ABS64` (a shared library's object; also non-PIE). glibc under
   QEMU applies them correctly, but the place does not meet the ABI's requirement. In a section not
   guaranteed 8-alignment the place's alignment is not known, and the checker says so.
-* **One addend per branch target.** No two `b`/`bl` of the program that `as` leaves to the
-  linker name one global symbol with different addends (`sharedVeneers`). Out of reach, `ld`
-  routes every such branch through one veneer, which goes to the symbol plus one of the
-  addends, so the other branch reaches the wrong address, silently. Black box, 2.42, 2.45.1 and
-  2.46 (`tests/aarch64/veneer.sh` on the link-model branch): `bl f` and `bl f+4` to a global or
-  hidden `f` 512 MiB away both reach `f`. To a local label, written against its section symbol,
-  `ld` makes a veneer per addend (and so for a local function, whose symbol `as` 2.46 keeps).
-  Whether a branch is out of reach is not known here, so every such pair is refused. Branches in
-  other objects of the link are the user's: the same applies to them.
+* **One addend per branch target.** No two `b`/`bl` of the program that `as` leaves to the linker
+  name one global symbol with different addends (`sharedVeneers`), unless they are guaranteed in
+  reach (`veneerShared`). Out of reach, `ld` routes every such branch through one veneer, which goes
+  to the symbol plus one of the addends, so the other branch reaches the wrong address, silently.
+  Black box, 2.42, 2.45.1 and 2.46 (`tests/aarch64/veneer.sh` on the link-model branch): `bl f` and
+  `bl f+4` to a global or hidden `f` 512 MiB away both reach `f`. To a local label, written against
+  its section symbol, `ld` makes a veneer per addend (and so for a local function, whose symbol `as`
+  2.46 keeps). A branch to a non-preemptible label of its own section is in reach: the addend rules
+  keep its target, addend included, in the section, which is at most 127 MiB. Whether any other
+  branch is out of reach is not known here, so every such pair is refused. Branches in other objects
+  of the link are the user's: the same applies to them.
 * **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word, branch
   or GOT form names a label of a non-allocated one, since that section is not loaded. Black box:
   `ld` fills the GOT slot of such a symbol with its offset in the section. The checker sees only

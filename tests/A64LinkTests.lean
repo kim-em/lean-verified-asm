@@ -882,17 +882,38 @@ def wordAtOff (sec : SectionName) (pad : Nat) (s : String) (al : Bool := true) :
 
 -- Two `b`/`bl` to one global symbol with different addends: GNU `ld` routes both
 -- through one veneer when out of reach, so one reaches the wrong address (black box,
--- `tests/aarch64/veneer.sh`). A local label gets a veneer per addend.
+-- `tests/aarch64/veneer.sh`). A local label gets a veneer per addend. A branch to a
+-- non-preemptible label of its own section is always in reach (the section is at most 127 MiB
+-- and the target, addend included, in it): `bl f` and `bl f+4` from `.text` to `f` in `.text`.
 def blAt (s : String) (a : Int64) : AArch64Asm.Item := ins (.BL (A64ProgramTests.plus s a))
-#guard verdicts (prog [blAt "f" 0, blAt "f" 4]) == [false, false, false]
+#guard verdicts (prog [blAt "f" 0, blAt "f" 4]) == [true, true, false]
 #guard verdicts (prog [blAt "f" 4, blAt "f" 4]) == [true, true, false]
 -- (A branch to a name not defined here has no addend at all, so only a definition is at risk.)
 def farSec : AArch64Asm.Section :=
   { name := .custom ".far" { exec := true }, items := [Item.label ".Lfar", ret, ret] }
 #guard verdicts (prog [blAt ".Lfar" 0, blAt ".Lfar" 4] [farSec]) == [true, true, true]
-#guard (errText (prog [blAt "f" 0, blAt "f" 8])).head? ==
-  some "sections[0].items[3]: bl (f + 0): a branch to \"f\", which another branch names with a \
-    different addend: GNU ld routes both through one veneer when they are out of reach, so one \
-    would reach the wrong address (use one addend, or a local label)"
+-- A global or hidden function in another section: refused, however many branches; one addend
+-- is fine. A branch from `.far` to it, in reach, does not count.
+def gfar (v : Visibility := .default) : Symbol :=
+  { name := "gfar", visibility := v, type := .function,
+    definition := some (.atLabel (.untilLabel ".Lgfar_end")) }
+def gfarSec (items : List AArch64Asm.Item := []) : AArch64Asm.Section :=
+  { name := .custom ".far" { exec := true },
+    items := [Item.label "gfar", ret, ret, Item.label ".Lgfar_end"] ++ items }
+#guard [Visibility.default, .hidden].all fun v =>
+  (verdicts (prog [blAt "gfar" 0, blAt "gfar" 4] [gfarSec] [gfar v])).head? == some false
+#guard (verdicts (prog [blAt "gfar" 0, blAt "gfar" 4, blAt "gfar" 8] [gfarSec]
+  [gfar .hidden])) == [false, false, false]
+#guard verdicts (prog [blAt "gfar" 4, blAt "gfar" 4] [gfarSec] [gfar .hidden]) ==
+  [true, true, true]
+#guard verdicts (prog [blAt "gfar" 4] [gfarSec [blAt "gfar" 0]] [gfar .hidden]) ==
+  [true, true, true]
+#guard (errText (prog [blAt "gfar" 0, blAt "gfar" 8] [gfarSec] [gfar .hidden])).head? ==
+  some "sections[0].items[3]: bl (gfar + 0): a branch to \"gfar\", which another branch names \
+    with a different addend: GNU ld routes both through one veneer when they are out of reach, \
+    so one would reach the wrong address (use one addend, or a local label)"
+-- Many distinct addends: one pass, and every such branch is reported.
+#guard (checkErrors {} (prog ((List.range 200).map fun k => blAt "gfar" (4 * k.toInt64)) [gfarSec]
+  [gfar .hidden])).size == 200
 
 end A64LinkTests

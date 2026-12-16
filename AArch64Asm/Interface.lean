@@ -787,24 +787,38 @@ def dynWordAlignIssue (N : Names) (s : Section) (off : Nat) : Option String :=
       offset {off} of section {s.name.name} (GNU ld would emit an unaligned dynamic relocation \
       without a diagnostic)"
 
-/-- The symbols `as` keeps in a `CALL26`/`JUMP26` relocation (a label exported to the symbol
-table, or a name not defined here) that two `b`/`bl` of the program name with different
-addends. GNU `ld` routes every such branch out of reach through one veneer, which goes to the
-symbol plus one of the addends, so the other branch reaches the wrong address without a
-diagnostic (black box, 2.42, 2.45.1, 2.46: `bl f` and `bl f+4` to a global or hidden `f` 512 MiB
-away both reach `f`; `tests/aarch64/veneer.sh`). A local label, written against its section
-symbol (or, by `as` 2.46, a local function's own symbol), gets a veneer per addend. Whether a
-branch is out of reach is not known here, so every such pair is refused. -/
+/-- Whether the `b`/`bl` reference `r` in section `s` may need a veneer that it shares with
+another branch to its symbol: `as` leaves it to the linker (not `Ref.resolvedByAs`, given the
+symbol's facts `si`), its symbol is one `as` keeps in the relocation (a label exported to the
+symbol table, or a name not defined here), and the branch is not guaranteed in reach. It is
+when its target is a label of `s` itself that is not preemptible: the addend rules keep the
+target, addend included, in `s` (`addendIssue`), and an executable section is at most 127 MiB,
+so the branch reaches wherever `ld` places `s`. -/
+def veneerShared (N : Names) (L : Layout.Layout) (s : Section) (si : SymInfo) (r : Ref) : Bool :=
+  (r.field matches .branch26 _) && !r.resolvedByAs si &&
+    match L.labels[r.sym]? with
+    | some (ls, _) => N.ex.contains r.sym && (ls != s.name.name || si.pre)
+    | none => true
+
+/-- The symbols that two `b`/`bl` of the program that may need a veneer (`veneerShared`) name
+with different addends. GNU `ld` routes every such branch out of reach through one veneer,
+which goes to the symbol plus one of the addends, so the other branch reaches the wrong address
+without a diagnostic (black box, 2.42, 2.45.1, 2.46: `bl f` and `bl f+4` to a global or hidden
+`f` 512 MiB away both reach `f`; `tests/aarch64/veneer.sh`). A local label, written against its
+section symbol (or, by `as` 2.46, a local function's own symbol), gets a veneer per addend.
+Whether a branch to another section or another object is out of reach is not known here, so
+every such pair is refused. One pass: the first addend per symbol, and `none` once a second
+one is seen. -/
 def sharedVeneers (t : Target) (p : Program) (N : Names) (L : Layout.Layout) :
     Std.HashSet Kraken.Label :=
-  let adds : Std.HashMap Kraken.Label (List Int) := p.sections.foldl (init := {}) fun m s =>
+  let adds : Std.HashMap Kraken.Label (Option Int) := p.sections.foldl (init := {}) fun m s =>
     s.items.foldl (init := m) fun m it => (itemRefs it).foldl (init := m) fun m r =>
-      if !(r.field matches .branch26 _) || r.resolvedByAs (N.info t.codeModel s r.sym) then m
-      else if L.labels.contains r.sym && !N.ex.contains r.sym then m
-      else
-        let l := m.getD r.sym []
-        if l.contains r.addend then m else m.insert r.sym (r.addend :: l)
-  adds.fold (init := {}) fun S l ads => if ads.length > 1 then S.insert l else S
+      if !veneerShared N L s (N.info t.codeModel s r.sym) r then m
+      else match m[r.sym]? with
+        | none => m.insert r.sym (some r.addend)
+        | some (some a) => if a == r.addend then m else m.insert r.sym none
+        | some none => m
+  adds.fold (init := {}) fun S l a => if a.isNone then S.insert l else S
 
 /-- **The code-model checker** (see the module documentation and `AArch64Asm.Program.CodeModel`):
 every reference of every item by `refMessage?`, with the evidence of copy relocations and
@@ -823,7 +837,7 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
     let txt := itemText it
     let refs := (itemRefs it).filterMap fun r =>
       let w := (refMessage? t N L s (info r.sym) r).orElse fun _ =>
-        if (r.field matches .branch26 _) && V.contains r.sym && !r.resolvedByAs (info r.sym) then
+        if V.contains r.sym && veneerShared N L s (info r.sym) r then
           some s!"a branch to {repr r.sym}{AArch64.addendText r.addend}, which another branch \
             names with a different addend: GNU ld routes both through one veneer when they are \
             out of reach, so one would reach the wrong address (use one addend, or a local label)"
