@@ -7,9 +7,11 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`f88280b3f`): `bump/v4.37.0-rc2` with every topic
-  branch below merged, each as its row says (a merge commit, or a fast-forward). This repository
-  pins it, by its GitHub URL.
+- **Integration branch:** `integration` (`f458ac488`): `bump/v4.37.0-rc2` with every topic
+  branch below merged, each as its row says (a merge commit, or a fast-forward), then the
+  toolchain bumped to `v4.37.0` (`f458ac488`, on top of `f88280b3f`; `lean-toolchain` only, the
+  same change as upstream's [#369](https://github.com/AeneasVerif/kraken/pull/369)). This
+  repository pins it, by its GitHub URL.
 - **lean-hardware-float:** `x64-sse-scalar` makes Kraken require the float library (a
   module-system revision, which Kraken, built with the module system, can import); this
   repository gets it through Kraken's manifest. Since `hwfloat-rename` Kraken requires it as
@@ -111,7 +113,7 @@ Candidates for further fork changes (see `X86Asm/Feasibility/`):
 ## Kraken gaps found by the AArch64 feasibility proofs (milestone 14)
 
 Candidates for further fork changes (see `AArch64Asm/Feasibility/`), found at `00992c82d` and
-unchanged at `46dc5a28c`, `9d064c654`, `e250fa0bb` and the current pin `f88280b3f` (the feasibility proofs build unchanged there).
+unchanged at `46dc5a28c`, `9d064c654`, `e250fa0bb`, `f88280b3f` and the current pin `f458ac488` (the feasibility proofs build unchanged there).
 Every instruction, addressing mode and relocation modifier the three theorems use (`stp`/`ldp`
 pre- and post-indexed, `mov` to and from `sp`, `adrp`, `:lo12:`, `adr`, `ldrsw` with a shifted
 register offset, `br`, `ret`) is there.
