@@ -727,7 +727,8 @@ These rules hold under every code model:
 * **No `b`/`bl` to an undefined weak symbol**, hidden ones included (Q4 of the milestone-16 plan).
   If nothing in the link defines the name, `ld` turns such a branch into a `nop` (a hidden name's in
   every link type, a default-visibility name's in a static link), and otherwise into a call through
-  a PLT entry to address 0. The rule is on the input, so it also refuses a branch to a weak name
+  a PLT entry, which goes to address 0 unless a library loaded at run time defines the name. The
+  rule is on the input, so it also refuses a branch to a weak name
   another object of the link defines. Load the symbol's address from its GOT slot instead, and call
   it only if it is not 0: `adrp x16, :got:w`, `ldr x16, [x16, :got_lo12:w]`, `cbz x16, 1f`,
   `blr x16`, `1:`.
@@ -1076,11 +1077,13 @@ facts the rules depend on:
 * **Ranges.** `ld` checks `ADR_PREL_PG_HI21` exactly (`Page(S + A) - Page(P)` in
   `[-2^32, 2^32)`) and `PREL32` as signed (`[-2^31, 2^31)`), but never checks `ADR_GOT_PAGE`:
   past ±4 GiB the page silently wraps.
-* **Copy relocations and canonical PLT entries come from code too.** A PC-relative reference
-  from code (`adrp`, and other forms by section) makes `ld` copy a shared library's object, as on
-  x86-64, or give its function a canonical PLT entry, unlike x86-64, where `leaq f(%rip)` alone
-  gets an ordinary PLT entry ([`ASM-x86_64.md`](ASM-x86_64.md), "Canonical PLT entries"). The
-  forcing rules are under "Copy relocations" and "Canonical PLT entries".
+* **Copy relocations and canonical PLT entries come from code too.** In a non-PIE link, a
+  PC-relative reference that takes an address (`adrp`, and other forms by section; not a
+  `b`/`bl`, which goes through an ordinary PLT entry) makes `ld` copy a shared library's object,
+  as on x86-64, or give its function a canonical PLT entry, unlike x86-64, where `leaq f(%rip)`
+  alone gets an ordinary PLT entry ([`ASM-x86_64.md`](ASM-x86_64.md), "Canonical PLT entries").
+  Under `-pie` and `-shared`, `ld` refuses `adrp` to such a name instead (see "What `ld`
+  refuses"). The forcing rules are under "Copy relocations" and "Canonical PLT entries".
 * **What `ld` refuses.** Under `-pie` and `-shared`, `ld` refuses `adrp` to a name that may bind
   externally ("recompile with -fPIC"), `ABS32` words, and, under `-z text`, an `ABS64` word in an
   allocated read-only section that needs a dynamic relocation (a text relocation; a word in a
@@ -1151,9 +1154,10 @@ From the core (`docs/ASM.md`, "Link model"): `pre` agrees with the program's sym
 (`LinkCore.Agrees`: `pre l` is `CodeModel.indirectName`). A name is `remote` (`LinkCore.remote`)
 when it is indirect and not `inUnit`, so it may bind outside the link unit. In a well-formed
 model, a name that is not `remote` binds to the unit's own definition
-(`LinkCore.Wf.bind_of_not_remote`), and an `inUnit` name, a copy relocation's or a canonical PLT
-entry's, binds to the executable's copy or entry (`Wf.bind_inUnit`); nothing is said of where a
-`remote` name binds. AArch64 adds:
+(`LinkCore.Wf.bind_of_not_remote`), and an `inUnit` name binds to its definition in the link
+unit, `M.bind l = M.defAddr l` (`Wf.bind_inUnit`): for example a definition in another object
+or archive member, the executable's allocation of a common symbol, a copy relocation's copy or a
+canonical PLT entry. Nothing is said of where a `remote` name binds. AArch64 adds:
 
 * `LinkModel.absValue null l`, `S` for an `ABS64` word: the binding, or 0 for a nullable name
   nothing binds (AAELF64, *Weak references*), distinct from a lookup the model lacks;
@@ -1192,7 +1196,10 @@ The GOT kinds' addend is 0 (`Encode.encode_got_addend`; AAELF64's `GDAT(S)` has 
   No bound is imposed on bindings or addends as such.
 * **`ADR_GOT_PAGE`'s range is an unchecked hypothesis.** GNU `ld` checks `ADR_PREL_PG_HI21`'s
   range but never `ADR_GOT_PAGE`'s (black box, 2.42, 2.45.1 and 2.46: past ±4 GiB the page
-  silently wraps). Nothing but the link unit's size guarantees it.
+  silently wraps, as the link oracle's `got-fwd-over` case in `tests/A64LinkSample.lean` shows).
+  The link unit's size does not guarantee it: two addresses less than 4 GiB apart can have pages
+  4 GiB apart. It is an obligation on the final layout: a 4 GiB window at a page boundary that
+  holds both the `adrp` and the GOT slot it names (`RelocKind.inRange_page_of_window`).
 
 `RelocKind.InRange k t p` is `RelocKind.Fits k (RelocKind.value k t p)`, a bound on the linker's
 64-bit value, kind by kind:
@@ -1666,9 +1673,10 @@ and `RELATIVE` (1027) are never emitted. They are `ld`'s, and the link model giv
 copies and canonical PLT entries as `inUnit` names, filled GOT slots (`GotFilled`), PLT entries
 through `Veneer`, and load-time values (see "The range theorem"). The link oracle checks
 some of them exactly: the copy relocations of its copy samples and cases, and the `JUMP_SLOT` of a
-dynamic call to an undefined weak name. Of a provider library's imports it checks only that each
-stays dynamic, with any of a `GLOB_DAT`, `ABS64` or `JUMP_SLOT` relocation. `IRELATIVE` (1032)
-is out of scope: the program cannot define an ifunc.
+dynamic call to an undefined weak name. For the non-PIE and PIE executables linked against a
+provider library (`libprov.so`), it checks only that each reference to a name the library
+supplies stays dynamic, with any of a `GLOB_DAT`, `ABS64` or `JUMP_SLOT` relocation.
+`IRELATIVE` (1032) is out of scope: the program cannot define an ifunc.
 
 **Kinds not in scope**, each refused by the checker or not expressible in Kraken's AST:
 

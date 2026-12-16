@@ -36,8 +36,11 @@ addend):
   one modulo `2 ^ 64`; the reach, and for the branches a multiple of 4, for `CALL26`, `JUMP26` and
   the local-only `CONDBR19`, `TSTBR14` and `ADR_PREL_LO21`. **GNU `ld` checks the range of
   `ADR_PREL_PG_HI21` but never that of `ADR_GOT_PAGE`** (black box, 2.42, 2.45.1 and 2.46: past ±4
-  GiB the page silently wraps), so for a GOT page the bound is an unchecked hypothesis, which
-  nothing in the link guarantees but the link unit's size. For `CALL26`/`JUMP26` the target is the
+  GiB the page silently wraps, the link oracle's `got-fwd-over` case), so for a GOT page the bound
+  is an unchecked hypothesis on the final layout, which the link unit's size does not guarantee
+  (two addresses less than 4 GiB apart can have pages 4 GiB apart): a 4 GiB window at a page
+  boundary holding both the `adrp` and the GOT slot suffices (`inRange_page_of_window`). For
+  `CALL26`/`JUMP26` the target is the
   branch's actual target `T l A P`, keyed by the place (`LinkModel.relocSym`): `l + A` in reach,
   `PLT(l) + A` through a PLT entry (`ld` applies the addend to the stub's entry: an offset from it,
   not necessarily inside it), else a veneer's entry. GNU
