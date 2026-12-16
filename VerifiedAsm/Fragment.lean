@@ -25,8 +25,12 @@ structure Fragment (A : Arch) (C : Type) where
   /-- `(k, c)`: emit `c` just before directive `k` (after the last one if `k = prog.length`).
   Entries with the same `k` are emitted in list order. -/
   cfi : List (Nat × CfiDirective) := []
-  /-- What the code may change. Omitted, it is `{}` (`by exact {}`, elaborated where the
-  fragment is built: the empty clobber set of a concrete architecture's `C`). -/
+  /-- What the code may change. Omitting it is a convenience for clobber types that are
+  records whose fields all default to "nothing" (`X86Asm.Clobbers`, `AArch64Asm.Clobbers`):
+  it is then `{}` (`by exact {}`, elaborated where the fragment is built, at the concrete
+  `C`), the empty clobber set. The `Machine` interface has no empty clobber set: a clobber
+  type of another shape must give `clobbers` explicitly, and a record type whose defaults
+  name something would get a nonempty set. -/
   clobbers : C := by exact {}
 
 namespace Fragment

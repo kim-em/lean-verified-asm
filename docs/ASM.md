@@ -722,10 +722,13 @@ lowering theorems".
 
 Building blocks are verified fragments, over a **machine** (`VerifiedAsm.Machine`, in
 `VerifiedAsm/Verified.lean`): an architecture (`A : Arch`), its Kraken state (`Data`, everything
-but the program counter) and step relation (`step`), the labels each directive uses
-(`usedLabels`), and a type of **clobber sets** (`Clob`) with a union, `Agree c s s'` (`s'` is `s`
-except in memory, the program counter and what `c` names), `Sub`, a decidable `disjoint` and
-`ReadsOnly d F` (`F` reads only what `d` names), and their laws: `Agree` is reflexive, composes
+but the program counter) and step relation (`step`), the labels each directive uses that the
+program's layout resolves (`usedLabels`; not the symbols a linker resolves, so a label-closed
+fragment may still depend on the symbol resolver), and a type of **clobber sets** (`Clob`) with
+a union (the `Union` instance fragment append uses, so `Verified.seq_toFragment`: sequencing is
+appending), `Agree c s s'` (`s'` is `s` except in memory, the program counter and what `c`
+names), `Sub`, a decidable `disjoint` and `ReadsOnly d F` (`F` reads only what `d` names and
+state `Agree` keeps for every clobber set, such as the x86-64 segment bases), and their laws: `Agree` is reflexive, composes
 into the union (`agree_trans`) and is monotone in `Sub` (`agree_mono`), and a fact reading only
 state disjoint from a fragment's clobbers survives it (`frame`). Two **lift laws**,
 `lift_left` and `lift_right`, run a label-closed part of `p₁ ++ p₂` at the layout the whole
@@ -733,8 +736,10 @@ induces on it as a run of the whole (Kraken's `Eventually.append_left`/`append_r
 target). `Machine.run_left`/`run_right` add the addresses of the induced layouts.
 
 * `VerifiedAsm.Fragment A C` (`VerifiedAsm/Fragment.lean`): Kraken directives, CFI directives
-  attached to directive indices, and clobbers (`{}` when omitted); `++`, `cfiAt`, `cfiBuckets`
-  and `items` (the assembler items, CFI interleaved).
+  attached to directive indices, and clobbers; `++`, `cfiAt`, `cfiBuckets` and `items` (the
+  assembler items, CFI interleaved). Omitted clobbers are `{}`, a convenience for record
+  clobber types whose fields default to nothing (both current ones); the `Machine` interface
+  has no empty clobber set of its own.
 * `VerifiedAsm.Verified M G`: a fragment over `M.A` and `M.Clob` with a precondition and a
   two-state postcondition (both over the layout and a ghost `g : G`), a proof that its used
   labels are its own (`closed`), and a Kraken `FragmentSpec` under `M.step` at every

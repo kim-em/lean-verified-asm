@@ -38,7 +38,8 @@ namespace X86Asm
 
 /-! ## Clobbers -/
 
-/-- The parts of the machine state (other than memory and `%rip`) a fragment may change. -/
+/-- The parts of the machine state (other than memory and `%rip`) a fragment may change. Every
+field defaults to nothing, so `{}` is the empty set (a fragment's default clobbers). -/
 structure Clobbers where
   /-- General-purpose registers (including `%rsp` if the fragment moves the stack pointer). -/
   gprs : List Reg64 := []
@@ -136,8 +137,9 @@ theorem agreeOn_of_agree {d c : Clobbers} (h : d.disjoint c = true) {s s' : Mach
 
 end Clobbers
 
-/-- `F` reads only the registers and flags `d` names (and the segment bases): it is not about
-memory, and it is preserved whenever those agree. -/
+/-- `F` reads only the registers and flags `d` names, and the segment bases, which every
+fragment keeps (so `ReadsOnly {} F` may depend on them): it is not about memory, and it is
+preserved whenever those agree. -/
 def ReadsOnly (d : Clobbers) (F : MachineData → Prop) : Prop :=
   ∀ s s', d.AgreeOn s s' → F s → F s'
 
@@ -167,6 +169,10 @@ abbrev machine : Machine where
   frame := Clobbers.frame
   lift_left p₁ p₂ l hc post init h := @Eventually.append_left p₁ p₂ l hc post init h
   lift_right p₁ p₂ l hc post init h := @Eventually.append_right p₁ p₂ l hc post init h
+
+/-- The machine's union is `Clobbers`' own, so appending x86-64 fragments and sequencing them
+as verified fragments agree on the clobbers (`VerifiedAsm.Verified.seq_toFragment`). -/
+theorem machine_union (a b : Clobbers) : machine.union a b = a ∪ b := rfl
 
 /-! ## Sequencing `FragmentSpec`s
 

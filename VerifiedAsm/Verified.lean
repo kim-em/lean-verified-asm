@@ -34,7 +34,10 @@ Design choices:
   separately (`FragmentSpec.seq_exit` runs into one).
 * **Label-closed.** Running a part inside a larger program (the machine's `lift_left` and
   `lift_right`) needs the part's used labels to be its own (`closed`); see gap 4 in
-  `docs/KRAKEN.md`.
+  `docs/KRAKEN.md`. These are the labels the program's *layout* resolves (`M.usedLabels`).
+  Symbols the linker supplies through a resolver (Kraken's `.sym` constants, an
+  `@GOTPCREL` reference) are not among them, so `closed` says nothing about independence from
+  the symbol resolver: that is a separate premise (x86-64's `ResolverFree`).
 * **Clobbers are explicit and checked.** `M.Agree c s s'` says that the state outside memory,
   the program counter and what `c` names is as before. Memory is *not* covered by clobbers:
   memory effects are described by the separation-logic assertions, whose frame (`R`) is a
@@ -72,11 +75,17 @@ structure Machine where
   /-- Kraken's one-step relation of an executable. -/
   step : Kraken.Executable A.Instr A.Const → Kraken.MachineState Data →
     @Post (Kraken.MachineState Data) → Prop
-  /-- The labels a directive refers to. -/
+  /-- The labels a directive refers to that the program's layout resolves (Kraken's
+  `Directive.usedLabels`). Symbols resolved through a `SymbolResolver` (`.sym` constants) are
+  not included: closure under these labels is not resolver independence. -/
   usedLabels : Kraken.Directive A.Instr A.Const → List Kraken.Label
   /-- Clobber sets: the parts of `Data`, other than memory, a fragment may change. -/
   Clob : Type
-  /-- The union of two clobber sets: what a sequence may change. -/
+  /-- The union of two clobber sets: what a sequence may change. It is the `Union M.Clob`
+  instance (`Machine.instUnion`), so appending two fragments over `M.Clob` and sequencing
+  them as verified fragments give the same clobbers (`Verified.seq_toFragment`). An instance
+  whose clobber type has a `Union` of its own sets `union` to it (both instances do,
+  `X86Asm.machine_union`, `AArch64Asm.machine_union`). -/
   union : Clob → Clob → Clob
   /-- `Agree c s s'`: `s'` is `s` except, perhaps, in memory and in what `c` names. -/
   Agree : Clob → Data → Data → Prop
@@ -84,7 +93,9 @@ structure Machine where
   Sub : Clob → Clob → Prop
   /-- `disjoint d c`: nothing is named by both. Decidable, for concrete clobber sets. -/
   disjoint : Clob → Clob → Bool
-  /-- `ReadsOnly d F`: `F` reads only what `d` names (it is not about memory). -/
+  /-- `ReadsOnly d F`: `F` reads only what `d` names, and state that `Agree` keeps for every
+  clobber set (on x86-64 the segment bases, on AArch64 `pauth` and `tpidrEL0`); it is not
+  about memory. So `ReadsOnly {} F` may depend on that invariant state. -/
   ReadsOnly : Clob → (Data → Prop) → Prop
   agree_refl : ∀ (c : Clob) (s : Data), Agree c s s
   agree_trans : ∀ {a b : Clob} {s s' s'' : Data}, Agree a s s' → Agree b s' s'' →
@@ -113,12 +124,15 @@ namespace Machine
 
 variable (M : Machine)
 
-instance : Union M.Clob := ⟨M.union⟩
+/-- The machine's union, as the `Union` instance of its clobber type. -/
+instance instUnion : Union M.Clob := ⟨M.union⟩
 
 /-- The program type of the machine's architecture. -/
 abbrev Prog := Kraken.Program M.A.Instr M.A.Const
 
-/-- `p`'s used labels are its own: what lifting a run of `p` into a larger program needs. -/
+/-- `p`'s used labels (those its layout resolves, `M.usedLabels`) are its own: what lifting a
+run of `p` into a larger program needs. Not resolver independence: `p` may still refer to
+symbols the linker resolves. -/
 abbrev Closed (p : M.Prog) : Prop := p.flatMap M.usedLabels ⊆ Kraken.Program.labels p
 
 theorem agree_union {M : Machine} {a b : M.Clob} {s s' s'' : M.Data} (h₁ : M.Agree a s s')
@@ -314,6 +328,11 @@ def weaken (a : Verified M G) (pre : WellFormedLayout a.prog → G → M.Data �
   closed := a.closed
   spec l g := FragmentSpec.weaken M (a.spec l g) (hpre l g)
     fun s s' hs ⟨hp, ha⟩ => ⟨hpost l g s s' hs hp, M.agree_mono hc ha⟩
+
+/-- Sequencing verified fragments is appending their fragments (with the machine's union of
+the clobbers). -/
+theorem seq_toFragment (a b : Verified M G) (h : a.Chains b) :
+    (a.seq b h).toFragment = a.toFragment ++ b.toFragment := rfl
 
 /-- Change the ghost type along `f`. -/
 def comap (a : Verified M G) (f : G' → G) : Verified M G' where
