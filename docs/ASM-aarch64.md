@@ -1203,8 +1203,23 @@ and large code models have no theorem; their forms are refused.
 computes the binding, under `nonPic`, `pie` and `pic` and into every destination register (the
 AArch64 counterpart of x86-64's `X86Asm.Link.Lowering`). Code runs at the start of a link unit
 `code ++ rest` linked against `LinkModel.resolver` (`Runs`), with the layout's labels at the
-unit's definitions (`hplace`) and a well-formed model; a GOT access assumes the slot filled
-(`GotReady`, `GotFilled`). What a reference computes is `LinkModel.addrValue` (the address form
+unit's definitions (`hplace`, for the unit's own labels only) and a well-formed model; a GOT
+access assumes the slot filled (`GotReady`, `GotFilled`).
+
+**What the theorems are, and what the linked image adds.** They are about Kraken's run of the code
+under the model: Kraken evaluates `:got:`, `:got_lo12:`, `:lo12:` and the page of a label as exact
+64-bit arithmetic, with no reach or encodability check. That the linked instructions compute the
+same addresses is a separate claim, which needs the range theorem's premises too
+(`CheckedProgram.relocs_ok`, "The link model and the range theorem" above): each fixup in reach and,
+for a scaled `:lo12:`, aligned (the `hext` obligation for names the checker cannot place). In
+particular GNU `ld` links an out-of-range `ADR_GOT_PAGE` without complaint, the page silently
+wrapping, so a correctly filled GOT slot is then not what the hardware reads: the GOT page's reach
+is an unchecked hypothesis of the link, the user's. And the model's addresses are the image's by the
+image assumption ("The link model and the range theorem", above). `hplace` places only the unit's
+own labels (`M.defAddr`); the run-time address of a binding outside the unit, another module's
+definition or an interposing one (`M.bind`, `M.got`), is that image assumption's, not `hplace`'s.
+
+What a reference computes is `LinkModel.addrValue` (the address form
 of `absValue`): the binding, or 0 for a nullable name nothing binds; a name that is not nullable
 needs a binding, so a missing lookup is never read as 0.
 
@@ -1234,9 +1249,14 @@ needs a binding, so a missing lookup is never read as 0.
   only `x16`, `x17` and the flags, so a PLT entry or a veneer may be modelled before the call
   (`.plt` usually precedes `.text`) or after it, as long as Kraken can express its code. Then
   control reaches the binding with the return address in `x30` and only `x16`, `x17`, `x30` and
-  the flags changed (`Called`). The binding is the model's address `a`; that the image places
-  the definition there is the caller's `hplace`, which `call_direct_correct` takes for the
-  unit's own definition (the label `sym` at `M.defAddr sym`, `hlabel`). A nullable call goes
+  the flags changed (`Called`), at an address that is 4-aligned: a call that is not skipped takes
+  the binding's alignment as a premise (`halign`; for `call_direct_correct` it follows from the
+  call's own alignment and the field's, `Call26At.target_aligned`). The binding is the model's
+  address `a`. For the unit's own definition, `call_direct_correct` takes `hplace` and the label
+  `sym` at `a` (`hlabel`); for a binding outside the unit (another module's, or an interposing
+  definition) that `a` is its run-time address is the image assumption's, not `hplace`'s.
+  `call_direct_correct` takes the caller's nullability predicate with `null sym = false`, so it
+  is the emitter's own non-nullable call. A nullable call goes
   through the GOT slot, which holds the binding or 0 (`addrValue`): the call is skipped, and only
   `x16` changes, exactly when the slot holds 0, that is when nothing binds the name (an absent
   weak symbol) or when the name is bound at address 0. `call_direct_correct` is the case of a
