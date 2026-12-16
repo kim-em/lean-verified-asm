@@ -821,14 +821,17 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
 `--pic`, the checker refuses them.
 
 **Forcing references must survive the link.** Both opt-ins count a forcing reference
-(`Check.forcesCopy`, `Check.forcesCanonicalPlt`) wherever it is in the program, and every other
-reference to the name relies on it: a `:lo12:` or `ABS32` that forces nothing (`kindOk`), and a
-writable 8-byte word that the alignment rule then treats as static (`dynWord`). That the link keeps
-a forcing reference whenever it keeps a reference relying on it is part of the whole-link contract,
-the user's: a section discarded by `--gc-sections` or a linker script's `/DISCARD/` takes its
-forcing references with it, and `ld` may then leave a relying `ABS64` word as a dynamic relocation,
-at a place the checker did not require to be 8-aligned. Keep the forcing reference in a section the
-link retains (the one that relies on it, say), or link without discarding it.
+(`Check.forcesCopy`, `Check.forcesCanonicalPlt`) wherever it is in the program, and accept some
+other references on the strength of that evidence: a direct reference that relies on the copy or the
+entry without forcing it (a writable `:lo12:`, an `ABS32`, through `kindOk`), and a writable 8-byte
+word whose alignment check is skipped because the name is forced (`dynWord`). For those references
+only, the link must keep a forcing reference whenever it keeps them; this is part of the whole-link
+contract, the user's. A section discarded by `--gc-sections` or a linker script's `/DISCARD/` takes
+its forcing references with it, and `ld` may then leave such a word as a dynamic `ABS64`, at a place
+the checker did not require to be 8-aligned. References that are valid without the opt-in (a GOT
+load, a branch to an imported function) need no forcing reference, so if only those survive, the
+forcing section may go. Keep the forcing reference in a section the link retains (the one that
+relies on it, say), or link without discarding it.
 
 **Rules that need the layout.** These also apply under every code model:
 
@@ -921,8 +924,13 @@ link retains (the one that relies on it, say), or link without discarding it.
   MiB. A weak definition is not: a strong one in another object may replace it (black box, the same
   versions: `bl w` and `bl w+4` to a weak `w` beside them in `.text`, replaced by a strong `w` 512
   MiB away, both reach `w` through one veneer). Whether any other branch is out of reach is not
-  known here, so every such pair is refused. Branches in other objects of the link are the user's:
-  the same applies to them.
+  known here, so every such pair is refused. A branch whose addend the addend rules refuse is
+  reported for that alone and implicates no other branch. The check sees only this program's
+  branches, so it does not rule out a conflict at the final link: one checked object may define `f`
+  and branch to `f+4` from another section while another checked object branches to its import `f`,
+  and if both are out of reach they share a veneer. That no two branches to one symbol across all
+  the inputs of the final link, pairs split between two checked objects included, carry different
+  addends where either may need a veneer is a whole-link requirement, the caller's.
 * **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word, branch
   or GOT form names a label of a non-allocated one, since that section is not loaded. Black box:
   `ld` fills the GOT slot of such a symbol with its offset in the section. The checker sees only

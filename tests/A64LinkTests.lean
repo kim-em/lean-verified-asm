@@ -876,10 +876,20 @@ def wordAtOff (sec : SectionName) (pad : Nat) (s : String) (al : Bool := true) :
 #guard (verdicts (prog [] [wordAtOff rw 1 "hx"])).head? == some true
 #guard verdicts (prog [] [wordAtOff nw 1 "hx"]) == [true, true, true]
 -- Nullable but not preemptible: an undefined hidden weak name (`hw`) is resolved at link time
--- under `nonPic`, to a definition in the executable or to 0 (black box). An undefined weak name
--- of default visibility (`wk`) may be a shared library's, so its word is dynamic.
+-- under `nonPic`, to a definition in the executable or to 0 (black box). An undefined weak object
+-- of default visibility (`wo`) may be a shared library's, so its word is dynamic under `nonPic`
+-- too: refused for its alignment there, accepted aligned.
 #guard verdicts (prog [] [wordAtOff rw 1 "hw"]) == [true, false, false]
-#guard verdicts (prog [] [wordAtOff rw 1 "wk"]) == [false, false, false]
+#guard (errText (prog [] [wordAtOff rw 1 "wo"] [wo]) (tgt .nonPic)) ==
+  ["sections[2].items[2]: .8byte wo: an 8-byte word that may be a dynamic relocation must be \
+    8-aligned, but it is at offset 1 of section .data.x (GNU ld would emit an unaligned dynamic \
+    relocation without a diagnostic; align the word: .p2align 3 before it and before any label \
+    that names it)"]
+#guard verdicts (prog [] [wordAtOff rw 8 "wo"] [wo]) == [true, true, true]
+-- `wk` (an untyped weak import) is refused under `nonPic` whatever its alignment
+-- (`nullableFunctionWord`); under `pie` and `pic` it is an alignment case like any other.
+#guard (verdicts (prog [] [wordAtOff rw 1 "wk"])).drop 1 == [false, false]
+#guard (verdicts (prog [] [wordAtOff rw 8 "wk"])).drop 1 == [true, true]
 -- In a section not guaranteed an alignment of 8, the place's alignment is not known.
 #guard verdicts (prog [] [wordAtOff rw 0 ".Ld" (al := false)]) == [true, false, false]
 #guard (errText (prog [] [wordAtOff rw 0 ".Ld" (al := false)]) (tgt .pie)).head?.map
@@ -938,6 +948,12 @@ def gfarSec (items : List AArch64Asm.Item := []) (n : Nat := 2) : AArch64Asm.Sec
     but only if no other object's definition may replace the symbol, since a branch to the label \
     bypasses that; or, to keep the symbol's binding, an indirect branch through a register \
     holding its address plus the addend)"
+-- A branch whose addend leaves the target's section is refused for that alone, and implicates no
+-- other: `bl gfar+12` past the 8-byte `.far`, beside a valid `bl gfar`.
+#guard (errText (prog [blAt "gfar" 0, blAt "gfar" 12] [gfarSec] [gfar .hidden])).map
+  (·.startsWith "sections[0].items[4]: ") == [true]
+#guard (errText (prog [blAt "gfar" 0, blAt "gfar" 12] [gfarSec] [gfar .hidden])).all
+  fun e => (e.splitOn "one veneer").length == 1
 -- Many distinct addends, all within `gfar`'s section: one pass, and every branch is reported,
 -- each as a shared veneer and for nothing else.
 def manyAddends : List String :=

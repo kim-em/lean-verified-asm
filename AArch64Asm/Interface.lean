@@ -108,15 +108,16 @@ structure Target where
   copy relocations, as GCC's `-no-pie` code does (`--assume-copy-relocs`; off by default).
   Whether `ld` makes the copy is a property of the whole link, which the checker cannot see:
   the user guarantees the contract of *Copy relocations* in `docs/ASM-aarch64.md`, including
-  that the link keeps a forcing reference wherever it keeps one that relies on it (no
-  `--gc-sections` of it alone). -/
+  that the link keeps a forcing reference wherever it keeps a reference accepted on the strength
+  of the forcing (no `--gc-sections` of it alone). -/
   assumeCopyRelocs : Bool := false
   /-- Under `nonPic`, let direct references to extern functions (their addresses, as in
   `adrp x0, f; add x0, x0, :lo12:f`) rely on canonical PLT entries, as GCC's `-no-pie` code does
   (`--assume-canonical-plt`; off by default). Whether `ld` makes the function's PLT entry its
   address in every module is a property of the whole link, which the checker cannot see: the
   user guarantees the contract of *Canonical PLT entries* in `docs/ASM-aarch64.md`, including
-  that the link keeps a forcing reference wherever it keeps one that relies on it. -/
+  that the link keeps a forcing reference wherever it keeps a reference accepted on the strength
+  of the forcing. -/
   assumeCanonicalPlt : Bool := false
   deriving Repr, Inhabited
 
@@ -761,25 +762,25 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool
         {al}), not a multiple of {scale}")
 
 /-- Whether the loader may relocate an 8-byte absolute word `r` in section `s` under `cm`
-(`R_AARCH64_ABS64` or `R_AARCH64_RELATIVE`), conservatively: in any allocated section, writable
-or not, under `pie` or `pic` for every symbol, and under `nonPic` for a name that may bind
-outside the executable, `preempt` (`Symbol.preemptible`: of default visibility, and undefined or
-common), unless it is not nullable and the program forces a copy relocation or a canonical PLT
-entry for it (`SymInfo.copyForced`, `cpltForced`). That the forcing reference survives the
-link (is not in a section `--gc-sections` discards while it keeps the word) is the opt-ins'
-whole-link contract, which `kindOk` assumes too (*Forcing references must survive the link* in
+(`R_AARCH64_ABS64` or `R_AARCH64_RELATIVE`), conservatively: in any allocated section, writable or
+not, under `pie` or `pic` for every symbol, and under `nonPic` for a name that may bind outside the
+executable, `preempt` (`Symbol.preemptible`: of default visibility, and undefined or common), unless
+it is not nullable and the program forces a copy relocation or a canonical PLT entry for it
+(`SymInfo.copyForced`, `cpltForced`). A word exempted so relies on the forcing evidence: that a
+forcing reference survives the link whenever the word does (is not in a section `--gc-sections`
+discards while it keeps the word) is the opt-ins' whole-link contract, which `kindOk` assumes too
+for the references it accepts on that evidence (*Forcing references must survive the link* in
 `docs/ASM-aarch64.md`). With one forced, `ld` resolves the word at link time to the copy or the
-entry (black box, 2.42, 2.45.1, 2.46: in a non-PIE executable,
-`.8byte` at offset 1 or 4 of `.data` or `.rodata` to a shared library's object with an `adrp`
-to it, or to its function, gets no dynamic relocation, and the word holds the address the
-library sees; without the `adrp`, the word in `.data` to the object gets an `R_AARCH64_ABS64`).
-Nullability alone does not make a word dynamic: an undefined hidden weak name is resolved at link
-time, to a definition in the executable or to 0 (black box, the same versions: `.8byte hw` at
-offset 1 of `.data`, `hw` hidden and weak, absent, defined in another object, or defined only by
-a shared library of the link, gets no dynamic relocation and holds 0, the definition's address,
-and 0). Any other name under `nonPic` (a local label, a defined non-preemptible symbol, a hidden
-undefined one) is resolved statically into the executable, and a non-allocated section's words
-are resolved statically too. -/
+entry (black box, 2.42, 2.45.1, 2.46: in a non-PIE executable, `.8byte` at offset 1 or 4 of `.data`
+or `.rodata` to a shared library's object with an `adrp` to it, or to its function, gets no dynamic
+relocation, and the word holds the address the library sees; without the `adrp`, the word in `.data`
+to the object gets an `R_AARCH64_ABS64`). Nullability alone does not make a word dynamic: an
+undefined hidden weak name is resolved at link time, to a definition in the executable or to 0
+(black box, the same versions: `.8byte hw` at offset 1 of `.data`, `hw` hidden and weak, absent,
+defined in another object, or defined only by a shared library of the link, gets no dynamic
+relocation and holds 0, the definition's address, and 0). Any other name under `nonPic` (a local
+label, a defined non-preemptible symbol, a hidden undefined one) is resolved statically into the
+executable, and a non-allocated section's words are resolved statically too. -/
 def dynWord (cm : CodeModel) (s : Section) (si : SymInfo) (preempt : Bool) (r : Ref) : Bool :=
   r.field == .data false 8 && !r.got && s.name.flags.alloc &&
     (cm != .nonPic || (preempt && (si.nullable || !(si.copyForced || si.cpltForced))))
@@ -804,21 +805,25 @@ def dynWordAlignIssue (N : Names) (s : Section) (off : Nat) : Option String :=
       without a diagnostic; align the word: .p2align 3 before it and before any label that names \
       it)"
 
-/-- Whether the `b`/`bl` reference `r` in section `s` may need a veneer that it shares with
-another branch to its symbol: `as` leaves it to the linker (not `Ref.resolvedByAs`, given the
-symbol's facts `si`), its symbol is a label of this program exported to the symbol table (which
-`as` keeps in the relocation), and the branch is not guaranteed in reach. A target that may go
-through the PLT (`maybePlt`: undefined, or preemptible under `--pic`) is left out: a branch to
-it with an addend is refused on its own (`bRuleErrors`), so the valid ones all have addend 0. A
-branch is in reach when its target is a label of `s` itself that is not weak: the addend rules
-keep the target, addend included, in `s` (`addendIssue`), and an executable section is at most
-127 MiB, so the branch reaches wherever `ld` places `s`. A weak definition may be replaced at
-static link time by a strong one anywhere (black box, 2.42, 2.45.1, 2.46: `bl w` and `bl w+4`
-to a weak `w` beside them in `.text`, replaced by a strong `w` 512 MiB away in another object,
-both reach `w` through one veneer). -/
+/-- Whether the `b`/`bl` reference `r` in section `s` may need a veneer that it shares with another
+branch to its symbol: `as` leaves it to the linker (not `Ref.resolvedByAs`, given the symbol's facts
+`si`), its symbol is a label of this program exported to the symbol table (which `as` keeps in the
+relocation), its addend passes the addend rules (`addendIssue`; a branch that fails them is refused
+on its own and implicates no other), and the branch is not guaranteed in reach. A target that may go
+through the PLT (`maybePlt`: undefined, or preemptible under `--pic`) is left out: a branch to it
+with an addend is refused on its own (`bRuleErrors`), so the valid ones all have addend 0. A branch
+is in reach when its target is a label of `s` itself that is not weak: the addend rules keep the
+target, addend included, in `s` (`addendIssue`), and an executable section is at most 127 MiB, so
+the branch reaches wherever `ld` places `s`. A weak definition may be replaced at static link time
+by a strong one anywhere (black box, 2.42, 2.45.1, 2.46: `bl w` and `bl w+4` to a weak `w` beside
+them in `.text`, replaced by a strong `w` 512 MiB away in another object, both reach `w` through one
+veneer). Only this program's branches are seen: a conflict between them and another object's
+branches to the same symbol (two checked objects, say, one defining `f` and branching to `f+4`, the
+other branching to its import `f`) is the caller's, a whole-link requirement. -/
 def veneerShared (cm : CodeModel) (N : Names) (L : Layout.Layout) (s : Section) (si : SymInfo)
     (r : Ref) : Bool :=
   (r.field matches .branch26 _) && !r.resolvedByAs si && !maybePlt cm N r.sym &&
+    (addendIssue N L r).isNone &&
     match L.labels[r.sym]? with
     | some (ls, _) => N.ex.contains r.sym && (ls != s.name.name || si.weak)
     | none => false
