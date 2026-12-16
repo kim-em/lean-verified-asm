@@ -781,18 +781,22 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
   relocated reference to another name not defined here has `|A| ≤ 2^22` (`Check.addendBound`,
   x86-64's bound). The range
   theorem's windows include both. An `adrp` and a 4-byte data word have an addend in
-  `[-2^31, 2^31)`: `as` rejects `.4byte .Lx+2^32`, absolute or relative, and `ld` rejects
-  `adrp x0, .Lx+2^32` at `.Lx` (black box). A 4-byte word to a local label (not in the symbol
-  table, or of local binding) is folded by `as` into a relocation against the section symbol,
+  `[-2^31, 2^31)`. That bound is the checker's policy, tighter than the tools: black box, `as`
+  keeps a global `.4byte gx+A` for `A` up to `2^32 - 8` and refuses `2^32`, and `ld` rejects
+  `adrp x0, .Lx+2^32` at `.Lx`. A 4-byte word to a local label (not in the symbol
+  table, or of local binding), or to a local common symbol at its offset in `.bss`, is folded by `as` into a relocation against the section symbol,
   with the label's offset plus `A` as its addend, and `as` refuses the word unless that value is
   in `(-2^32, 2^32)` (`foldedWordIssue`). Black box, 2.42, 2.45.1 and 2.46 alike: with `.Lx` at
   `2^31 + 8` in `.bss`, `.4byte .Lx+2147483639` and `.4byte .Lx+2147483639-.` assemble, and
   `.Lx+2147483640` gives "value of 0000000100000000 too large for field of 4 bytes", for `ABS32`
   and `PREL32` alike (2-byte words behave the same at `2^16`; 8-byte words and instructions are
-  not checked). To a symbol `as` keeps in the relocation, it checks only the addend: a global
-  label, and a local label of a mergeable section with a nonzero addend (with `.Lx` at `2^16` in
-  `.rodata.cst8`, `.2byte .Lx+1` is a relocation against `.Lx` with addend 1, while `.2byte .Lx`
-  is refused). A same-section word relative to itself is resolved by `as`, not folded; the
+  not checked). To a symbol `as` keeps in the relocation, it checks only the addend against the
+  field: a global label, and a local label of a mergeable section when the addend is nonzero or
+  the word is PC-relative (with `.Lx` at `2^16` in `.rodata.cst8`, `.2byte .Lx+1` and
+  `.2byte .Lx-.` are relocations against `.Lx`, while `.2byte .Lx` is refused). `as` 2.46 also
+  keeps a defined local function's symbol (see `localfn.json` below), so for one the checker's
+  bound is stricter than `as`. Offsets past `2^63`, where `as`'s 64-bit arithmetic wraps, are
+  refused as a matter of policy. A same-section word relative to itself is resolved by `as`, not folded; the
   structural checker keeps its section below `2^31` bytes (`wordMayOverflow`), so it is in range.
 * **Scaled `:lo12:` accesses** (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or
   `prfm` of 2, 4 or 8 bytes) to `l + a`, for a label of this program, are at a multiple of the

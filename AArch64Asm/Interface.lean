@@ -542,33 +542,43 @@ def loadIssue (N : Names) (s : Section) (l : Kraken.Label) : Option String :=
         some s!"{repr l} is in the non-allocated section {ls}, which is not loaded"
     | none => none
 
-/-- The addends GNU `as` and `ld` take for an `adrp` and a 4-byte data word: `[-2^31, 2^31)`
-(black box: `as` rejects `.4byte .Lx+2^32`, absolute or relative, and `ld` rejects
-`adrp x0, .Lx+2^32` at `.Lx`). -/
+/-- The checker's bound on the addend of an `adrp` and a 4-byte data word: `[-2^31, 2^31)`. This
+is the checker's policy, tighter than the tools: black box, `as` keeps a global `.4byte gx+A`
+for `A` up to `2^32 - 8` and refuses `2^32`, and `ld` rejects `adrp x0, .Lx+2^32` at `.Lx`. -/
 def addendOk (a : Int) : Bool := decide (-2 ^ 31 ≤ a ∧ a < 2 ^ 31)
 
-/-- The value GNU `as` folds a 4-byte data word to a local label `l` of this program (not in the
-symbol table, or of local binding) into: `l`'s offset in its section plus the addend, at the
-layout `L`, the addend of a relocation against the section symbol. Black box (2.42, 2.45.1,
-2.46): `as` refuses the word unless that value is in `(-2^32, 2^32)` ("value of … too large for
-field of 4 bytes"), `ABS32` and `PREL32` alike. To a symbol it keeps in the relocation it checks
-only the addend (`addendOk`): a global one, and a local label of a mergeable section with a
-nonzero addend (black box: `.2byte .Lx+1`, with `.Lx` at `2^16` in `.rodata.cst8`, is a
-relocation against `.Lx` with addend 1, and `.2byte .Lx` is refused). A same-section word
-relative to itself is resolved by `as`, not folded; the structural checker bounds its section
-below `2^31` (`wordMayOverflow`) and its addend is in `[-2^31, 2^31)`, so the value tested here
-is in range for it. -/
+/-- The value GNU `as` folds a 4-byte data word to a local name `l` of this program (a label not
+in the symbol table or of local binding, or a local common symbol) into: `l`'s offset in its
+section plus the addend, at the layout `L`, the addend of a relocation against the section
+symbol. Black box (2.42, 2.45.1, 2.46): `as` refuses the word unless that value is in
+`(-2^32, 2^32)` ("value of … too large for field of 4 bytes"), `ABS32` and `PREL32` alike; a
+local common symbol at offset `o` of `.bss` is folded the same way (`.4byte x` with a local
+`x` at `2^16`, at 2 bytes, is refused). A name `as` keeps in the relocation is not folded, and
+`as` then checks only the addend against the field: a global one, and a label of a mergeable
+section when the addend is nonzero or the word is PC-relative (black box: with `.Lx` at `2^16`
+in `.rodata.cst8`, `.2byte .Lx+1` and `.2byte .Lx-.` are relocations against `.Lx`, while
+`.2byte .Lx` is refused). The checker's own addend bound (`addendOk`) is tighter. `as` 2.46
+also keeps a defined local function's symbol (`docs/ASM-aarch64.md`, `localfn.json`), so for
+one the bound is stricter than `as`. Offsets past `2^63`, where `as`'s 64-bit arithmetic wraps,
+are refused by this rule as a matter of policy, not because `as` refuses them. A same-section
+word relative to itself is resolved by `as`, not folded; the structural checker bounds its
+section below `2^31` (`wordMayOverflow`) and its addend is in `[-2^31, 2^31)`, so the value
+tested here is in range for it. -/
 def foldedWordIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
   if !(r.field matches .data _ 4) || N.ex.contains r.sym then none else
-  match L.labels[r.sym]? with
+  let place : Option (String × Nat) := match L.labels[r.sym]? with
+    | some (ls, o) =>
+      if N.merge.getD ls false && (r.addend != 0 || r.field matches .data true _) then none
+      else some (ls, o)
+    | none => L.commons[r.sym]?.map (".bss", ·)
+  match place with
   | none => none
   | some (ls, o) =>
-    if N.merge.getD ls false && r.addend != 0 then none else
     let v : Int := (o : Int) + r.addend
     if -2 ^ 32 < v && v < 2 ^ 32 then none else
     some s!"the 4-byte word to {repr r.sym}{AArch64.addendText r.addend}: GNU as folds it to \
-      section {ls} plus {v} (the label's offset plus the addend), which is not in (-2^32, 2^32), \
-      and refuses it"
+      section {ls} plus {v} (the offset of {repr r.sym} plus the addend), which is not in \
+      (-2^32, 2^32), and refuses it"
 
 /-- The addend rules of a relocated reference `r` (an `adrp`, a `:lo12:` operand, a `b`/`bl`
 the assembler does not resolve, or a data word): to a label of this program, `l + a` is within
@@ -606,7 +616,7 @@ def addendIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
           {repr r.sym} (0 to {size}): a reference to a common symbol stays within it"
       else if (r.field == .page || r.field matches .data _ 4) && !addendOk a then
         some s!"the addend {a} is not in [-2^31, 2^31)"
-      else none
+      else foldedWordIssue N L r
     | _ =>
       if a.natAbs ≤ Check.addendBound then none else
       some s!"the addend {a} of a reference to {repr r.sym}, which is not defined in this \

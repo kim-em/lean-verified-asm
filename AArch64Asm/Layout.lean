@@ -113,6 +113,8 @@ structure Layout where
   offsets : Array (Array Nat)
   sizes : Std.HashMap String Nat
   labels : Std.HashMap Kraken.Label (String × Nat)
+  /-- The offset in `.bss` of each local common symbol. -/
+  commons : Std.HashMap Kraken.Label Nat := {}
 
 /-- The offset of the item at `pos`. -/
 def Layout.offset (L : Layout) (pos : ItemPos) : Nat :=
@@ -137,12 +139,14 @@ def layout (p : Program) (relaxed : ItemPos → Bool) : Layout :=
   -- `as` allocates the local common symbols at the end of `.bss`, each at its alignment, in
   -- `Program.commOrder` (black-box `as` 2.45.1 and 2.46), wherever their `.comm` is.
   let locals := p.commOrder.filterMap fun s => match s.binding, s.definition with
-    | .«local», some (.common size align) => some (size, align)
+    | .«local», some (.common size align) => some (s.name, size, align)
     | _, _ => none
-  let sizes := if locals.isEmpty then sizes else
-    sizes.insert ".bss" (locals.foldl (init := sizes.getD ".bss" 0) fun off (size, align) =>
-      off + padding (max align 1) off + size)
-  { offsets, sizes, labels }
+  let (bssEnd, commons) := locals.foldl (init := (sizes.getD ".bss" 0, ({} : Std.HashMap _ _)))
+    fun (off, cs) (name, size, align) =>
+      let start := off + padding (max align 1) off
+      (start + size, if cs.contains name then cs else cs.insert name start)
+  let sizes := if locals.isEmpty then sizes else sizes.insert ".bss" bssEnd
+  { offsets, sizes, labels, commons }
 
 /-! ## Candidates -/
 

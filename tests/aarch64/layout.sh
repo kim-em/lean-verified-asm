@@ -101,11 +101,16 @@ for asm in as "${extra[@]}"; do
     if [ $bad -eq 0 ]; then echo "layout: $name.s agrees ($(wc -l < "$tmp/$name.labels") labels, $(wc -l < "$tmp/$name.branches") branch destinations)"; else fail=1; fi
   done < "$tmp/programs"
   while read -r name; do
+    # A folded word must be refused for its field, a branch or `adr` as out of range.
+    case $name in
+      wordsfold*) why="too large for field of 4 bytes" ;;
+      *) why="out of range" ;;
+    esac
     if "$asm" --fatal-warnings -o "$tmp/r.o" "$tmp/$name.reject.s" 2> "$tmp/err"; then
       echo "FAIL: $asm accepts $name.reject.s, one word past the range"; fail=1
-    elif ! grep -qiE "out of range|too large for field" "$tmp/err"; then
-      echo "FAIL: $asm rejects $name.reject.s, but not as out of range:"; head -3 "$tmp/err"; fail=1
-    else echo "layout: $asm rejects $name.reject.s: $(grep -iE -m1 "out of range|too large for field" "$tmp/err" | sed 's/^[^:]*:[0-9]*: //')"; fi
+    elif ! grep -qiF "$why" "$tmp/err"; then
+      echo "FAIL: $asm rejects $name.reject.s, but not with \"$why\":"; head -3 "$tmp/err"; fail=1
+    else echo "layout: $asm rejects $name.reject.s: $(grep -iF -m1 "$why" "$tmp/err" | sed 's/^[^:]*:[0-9]*: //')"; fi
   done < "$tmp/rejected"
   n=$((n + 1))
 done

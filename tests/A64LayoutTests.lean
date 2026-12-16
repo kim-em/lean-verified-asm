@@ -612,7 +612,7 @@ def words (items : List AArch64Asm.Item) : AArch64Asm.Program :=
 #guard errs (words [wordAt 4 (plus ".Lx" 2147483639), wordAt 4 (rel (plus ".Lx" 2147483639))]) == []
 #guard (checkErrors {} (words [wordAt 4 (plus ".Lx" 2147483640)])).toList.map toString ==
   ["sections[0].items[0]: .4byte .Lx+2147483640: the 4-byte word to \".Lx\"+2147483640: \
-    GNU as folds it to section .bss plus 4294967296 (the label's offset plus the addend), which is \
+    GNU as folds it to section .bss plus 4294967296 (the offset of \".Lx\" plus the addend), which is \
     not in (-2^32, 2^32), and refuses it"]
 -- A global label, which `as` keeps in the relocation, is not folded: only the addend is bounded.
 def bigBssG : AArch64Asm.Section :=
@@ -631,6 +631,17 @@ def wordsMerge (items : List AArch64Asm.Item) : AArch64Asm.Program :=
   { sections := [{ name := .data, items }, mergeBig], symbols := [] }
 #guard errs (wordsMerge [wordAt 4 (plus ".Lm" 1), wordAt 4 (plus ".Lm" 8)]) == []
 #guard errs (wordsMerge [wordAt 4 (L ".Lm")]) == ["reference sections[0].items[0]"]
+-- A PC-relative word keeps the label too, even with a zero addend (black box: `.2byte .Lm-.`
+-- with `.Lm` at `2^16` in `.rodata.cst8` is a relocation against `.Lm`).
+#guard errs (wordsMerge [wordAt 4 (rel (L ".Lm"))]) == []
+-- A local common symbol is folded like a local label, at its offset in `.bss` (black box: a
+-- local `x` at `2^16` of `.bss`, `.2byte x` is refused).
+def commBss (loc : Bool) (items : List AArch64Asm.Item) : AArch64Asm.Program :=
+  let c : Symbol := { name := "cx", type := .object, definition := some (.common 8 8) }
+  { sections := [{ name := .data, items }, { name := .bss, items := [.zero (2 ^ 32)] }],
+    symbols := [if loc then { c with binding := .«local» } else c] }
+#guard errs (commBss true [wordAt 4 (L "cx")]) == ["reference sections[0].items[0]"]
+#guard errs (commBss true [wordAt 8 (L "cx")]) == []
 -- A word relative to itself to a label of its own section, which `as` resolves: `as` checks the
 -- same value, global or not (black box), but the structural checker already refuses such a word
 -- in a section of `2^31` bytes or more (`wordMayOverflow`), so the value is in range.
