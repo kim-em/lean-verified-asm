@@ -18,6 +18,9 @@
       {"instr": {"op": "BLR", "target": "x16"}},
       {"label": ".Lskip"},
       {"instr": {"op": "CBZ", "size": 32, "reg": "w0", "target": {"label": ".Lskipped"}}},
+      {"comment": "any value other than 0 (skipped) or 42 (wk's) fails: exit 1"},
+      {"instr": {"op": "SUB_e", "size": 32, "dst": "w1", "src1": "w0", "src2": {"imm": 42}}},
+      {"instr": {"op": "CBNZ", "size": 32, "reg": "w1", "target": {"label": ".Lbad"}}},
       {"instr": {"op": "ADRP", "dst": "x0", "target": {"label": ".Lcalled"}}},
       {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"label": ".Lcalled"}]}}},
       {"instr": {"op": "B", "target": {"label": ".Lsay"}}},
@@ -27,13 +30,17 @@
       {"label": ".Lsay"},
       {"instr": {"op": "BL", "target": {"label": "puts"}}},
       {"instr": {"op": "MOVZ", "size": 32, "dst": "w0", "imm": 0}},
+      {"instr": {"op": "B", "target": {"label": ".Lret"}}},
+      {"label": ".Lbad"},
+      {"instr": {"op": "MOVZ", "size": 32, "dst": "w0", "imm": 1}},
+      {"label": ".Lret"},
       {"instr": {"op": "LDP", "size": 64, "dst1": "x29", "dst2": "x30", "src": {"base": "sp", "imm": 16, "index": "post"}}},
       {"instr": {"op": "RET", "target": "x30"}},
       {"label": ".Lmain_end"}
     ]},
     {"name": ".rodata", "items": [
       {"label": ".Ldone"}, {"cstring": "the call to the absent wk was skipped"},
-      {"label": ".Lcalled"}, {"cstring": "wk was called and returned nonzero"}
+      {"label": ".Lcalled"}, {"cstring": "wk was called and returned 42"}
     ]}
   ]
 }

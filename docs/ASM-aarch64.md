@@ -638,7 +638,8 @@ and test it for 0 before loading. A call to a nullable name is skipped when the 
 `nop`), under every code model. It is not a no-op, though: `x16` is still clobbered (0 when the
 call is skipped), as AAPCS64 lets any call do. `skip` is a label the
 caller passes to `CodeModel.call`, and must be fresh: a `.L` label of the code's section, not
-in the symbol table. `tests/json/aarch64/valid/weak_call_skip.json` is that sequence, run with
+in the symbol table, and plain (`Names.isPlain`, since AArch64 operands do not quote names), as
+`Names.LabelGen.fresh` gives. `tests/json/aarch64/valid/weak_call_skip.json` is that sequence, run with
 the symbol absent and with it supplied by a shared library (`tests/aarch64/lib/weak_fn.s`, whose
 `wk` returns 42, which the program checks), and
 `weak_got_call.json` loads the address with `funcAddr` and branches on it to do something else

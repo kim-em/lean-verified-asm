@@ -445,7 +445,9 @@ absent undefined weak `sym` is not invoked, as `ld` makes of a `bl` to it in a s
 The skipped call is not a no-op: it still clobbers `x16` (0 when skipped), which AAPCS64 lets
 any call do.
 `skip` is a label the caller guarantees is fresh, of the code's section, and not in the
-symbol table (a `.L` label); the `bl` form does not use it. -/
+symbol table (a `.L` label), and plain (`VerifiedAsm.Names.isPlain`): it is the `cbz`'s operand,
+and AArch64 does not quote names in operands. `VerifiedAsm.Names.LabelGen.fresh` gives such a
+label. The `bl` form does not use it. -/
 def callSeq (a : Access) (sym skip : Kraken.Label) : Code :=
   match a with
   | .got | .gotCall =>
@@ -477,7 +479,8 @@ def dataLoad (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) (dst : 
   loadSeq (CodeModel.access cm pre nullable .dataLoad) sym dst aligned
 
 /-- A call to `sym`: for a nullable one through `x16` (`Emit.callReg`), skipped to the fresh
-local label `skip` when `sym` is absent (see `Emit.callSeq`). -/
+local label `skip` when `sym` is absent (see `Emit.callSeq`; `skip` plain, e.g. from
+`VerifiedAsm.Names.LabelGen.fresh`). -/
 def call (cm : CodeModel) (pre nullable : Bool) (sym skip : Kraken.Label) : Code :=
   callSeq (CodeModel.access cm pre nullable .call) sym skip
 
