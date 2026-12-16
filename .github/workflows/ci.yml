@@ -383,6 +383,13 @@ jobs:
         # The AArch64 tools assemble, link (dynamic and static) and run tests/aarch64/toolchain.S.
         run: tests/aarch64/toolchain.sh
 
+      - name: "AArch64: branch veneers"
+        # How `ld` resolves an out-of-reach `bl f+4`/`b f+8` (tests/aarch64/veneer.sh), as the
+        # range theorem models it: the branch targets the veneer's entry and the veneer goes to
+        # f plus the addend; and the hazard docs/ASM-aarch64.md records, one veneer for all the
+        # call sites of a symbol with different addends.
+        run: tests/aarch64/veneer.sh
+
       - name: "AArch64: printed programs assemble"
         # The AArch64 printer's output (tests/A64ProgramTests.lean: every accepted instruction
         # form, retaa/retab, CFI, alignment and data words) assembles with `as --fatal-warnings`

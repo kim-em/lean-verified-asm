@@ -1184,4 +1184,268 @@ theorem finalLayout_eq : Layout.finalLayout c.program = Layout.layout c.program 
 
 end CheckedProgram
 
+/-! ## Range -/
+
+/-- The placement a scaled `:lo12:` fixup against `l` needs, for an access of `n` bytes, as a
+consistency condition on the addresses the model has (not a lookup guarantee): if `l` is a label
+of the program, at offset `o` of its section's contribution at the final layout, its definition in
+the model, if any, is at an address congruent to `o` modulo `n`; if it is a common symbol (and no
+label), its binding, if any, is at a multiple of `n`. Only the fixup's own name is constrained, and
+only modulo the access size: a label in a mergeable section (`.rodata.cst8`) that `ld` deduplicates
+moves to another entry's address, which keeps the entry alignment (the range theorem takes no addend
+to such a label, `LinkModel.Faithful`'s mergeability fact), and a common symbol that another object's definition of a
+lower alignment replaces still serves an access it is aligned for. `LinkModel.Placed` gives it for
+every name of the program whose alignment the access size divides (`Placed.placedFor`).
+**Assumption**: a weak label of the program that another object's strong definition overrides at
+static link time is not bound to its label. -/
+structure _root_.AArch64Asm.Link.LinkModel.PlacedFor (M : Link.LinkModel) (p : Program)
+    (l : Kraken.Label) (n : Nat) : Prop where
+  label : ∀ (ls : String) (o : Nat) (x : Int64),
+    (Layout.finalLayout p).labels[l]? = some (ls, o) → M.defAddr l = some x →
+    (x.toInt - o) % (n : Int) = 0
+  common : ∀ (size al : Nat) (x : Int64), (Layout.finalLayout p).labels[l]? = none →
+    ((Interface.names p).syms[l]?.bind (·.definition)) = some (.common size al) →
+    M.bind l = some x → x.toInt % (n : Int) = 0
+
+/-- A whole-image placement, as a **consistency condition on the addresses the model has**: each
+section name's contribution (`as` concatenates a name's entries into one section of the object)
+is at an address `base ls` that is a multiple of the alignment the program guarantees it
+(`Names.align`, its largest `.align` and 4 if it holds an instruction, which `as` records as
+`sh_addralign` and `ld` honours); a label of the program that has a definition in the model
+(`M.defAddr`) has it at `base ls` plus its offset at the final layout; and a common symbol the
+model binds is bound at a multiple of its alignment. It says nothing of a label the model has no
+definition for, and nothing of where a preemptible label's references bind at run time
+(`M.bind`, which may be another module's definition): it is not a lookup or binding guarantee.
+It implies `LinkModel.PlacedFor` for a name and an access size `n` (`Placed.placedFor`) when `n`
+divides the alignment of the name's section, or of its common symbol: a label at offset 0 of a
+4-aligned section based at 4 is placed, but not for an 8-byte access. For a checked program's
+scaled `:lo12:` fixup to a label or common symbol the checker supplies that divisibility
+(`Interface.lo12Align_of_checkLink`). It fails for a section whose entries `ld` merges. -/
+structure _root_.AArch64Asm.Link.LinkModel.Placed (M : Link.LinkModel) (p : Program)
+    (base : String → Int) : Prop where
+  align : ∀ ls, base ls % ((Interface.names p).align.getD ls 1 : Int) = 0
+  label : ∀ (l : Kraken.Label) (ls : String) (o : Nat) (x : Int64),
+    (Layout.finalLayout p).labels[l]? = some (ls, o) → M.defAddr l = some x →
+    x.toInt = base ls + o
+  common : ∀ (l : Kraken.Label) (size al : Nat) (x : Int64),
+    ((Interface.names p).syms[l]?.bind (·.definition)) = some (.common size al) →
+    M.bind l = some x → x.toInt % (al : Int) = 0
+
+/-- A whole-image placement places each name for an access size that divides the alignment of
+its label's section, or of its common symbol. -/
+theorem _root_.AArch64Asm.Link.LinkModel.Placed.placedFor {M : Link.LinkModel} {p : Program}
+    {base : String → Int} (h : M.Placed p base) (l : Kraken.Label) (n : Nat)
+    (hn : ∀ ls o, (Layout.finalLayout p).labels[l]? = some (ls, o) →
+      (Interface.names p).align.getD ls 1 % n = 0)
+    (hc : ∀ size al, (Layout.finalLayout p).labels[l]? = none →
+      ((Interface.names p).syms[l]?.bind (·.definition)) = some (.common size al) →
+      al % n = 0) : M.PlacedFor p l n where
+  label ls o x hl hx := by
+    rw [h.label l ls o x hl hx]
+    have h1 : (n : Int) ∣ (((Interface.names p).align.getD ls 1 : Nat) : Int) :=
+      Int.natCast_dvd_natCast.mpr (Nat.dvd_of_mod_eq_zero (hn ls o hl))
+    have h2 := Int.dvd_trans h1 (Int.dvd_of_emod_eq_zero (h.align ls))
+    rw [show base ls + (o : Int) - o = base ls by omega]
+    exact Int.emod_eq_zero_of_dvd h2
+  common size al x hl hd hx := by
+    have h1 : (n : Int) ∣ (al : Int) :=
+      Int.natCast_dvd_natCast.mpr (Nat.dvd_of_mod_eq_zero (hc size al hl hd))
+    exact Int.emod_eq_zero_of_dvd
+      (Int.dvd_trans h1 (Int.dvd_of_emod_eq_zero (h.common l size al x hd hx)))
+
+namespace Interface
+
+/-- What the link checker guarantees of a scaled `:lo12:` fixup of an instruction (from
+`lo12AlignErrors`): to a label of the program, the label's section is guaranteed the access
+size's alignment and the label plus the addend is at a multiple of it; to a common symbol (no
+label), the symbol's alignment and the addend are multiples of it. -/
+theorem lo12Align_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
+    (h : checkLink t p N L = []) {s : Section} (hs : s ∈ p.sections) {i : Instr}
+    (hit : Item.kraken (.instr i) ∈ s.items) {frag : VerifiedAsm.Encode.Fragment Encode.RelocKind}
+    (he : Encode.encode i = .ok frag) {f : VerifiedAsm.Encode.Fixup Encode.RelocKind}
+    (hf : f ∈ frag.fixups) (hk : f.kind.ldstScaled = true) :
+    match L.labels[f.symbol]? with
+    | some (ls, o) => N.align.getD ls 1 % f.kind.lo12Scale = 0 ∧
+        ((o : Int) + f.addend) % (f.kind.lo12Scale : Int) = 0
+    | none => match N.syms[f.symbol]?.bind (·.definition) with
+      | some (.common _ al) => al % f.kind.lo12Scale = 0 ∧ f.addend % (f.kind.lo12Scale : Int) = 0
+      | _ => True := by
+  have h1 : checkCodeModel t p N L = [] := by
+    simp only [checkLink, List.append_eq_nil_iff] at h; exact h.1
+  unfold checkCodeModel at h1
+  simp only at h1
+  obtain ⟨si, h1⟩ := List.zipIdx_flatMap_eq_nil h1 hs
+  obtain ⟨ii, h1⟩ := List.zipIdx_flatMap_eq_nil h1 hit
+  simp only at h1
+  split at h1
+  · rename_i hne
+    simp only [Bool.not_eq_true', List.isEmpty_eq_false_iff] at hne
+    exact absurd h1 hne
+  unfold lo12AlignErrors at h1
+  rw [he] at h1
+  have h2 := List.filterMap_eq_nil_iff.mp h1 f hf
+  clear h1 h
+  obtain ⟨offset, kind, sym, addend⟩ := f
+  cases kind <;> simp only [Encode.RelocKind.ldstScaled, Bool.false_eq_true] at hk <;>
+    simp only [Encode.RelocKind.lo12Scale] <;> dsimp only at h2 ⊢ <;>
+    simp only [beq_iff_eq, Nat.reduceEqDiff, ↓reduceIte] at h2 <;>
+    revert h2 <;> generalize L.labels[sym]? = ol <;> rcases ol with _ | ⟨ls, o⟩ <;>
+    dsimp only <;>
+    (try generalize N.syms[sym]?.bind (·.definition) = od) <;>
+    (try rcases od with _ | ⟨_⟩ | ⟨_⟩) <;> (try dsimp only) <;>
+    simp
+
+end Interface
+
+namespace CheckedProgram
+
+/-- **Range, for a checked program**: every fixup of a checked program that `as` does not resolve
+(an encoder fixup of an instruction, or a data word's relocation) has a kind the code model allows
+for its name and resolves to the linker's value (in 64-bit arithmetic), which its field takes and
+holds (`RelocKind.Writes`; `Program.relocs_ok`), under the small model, for a well-formed link
+model that agrees with the symbol table on which names are indirect, given the per-fixup premises
+of `Fixup.value_ok`: **the lookup succeeds** (`hS`: the link model has the name's binding, GOT slot
+or site destination, or 0 for an `ABS64` to a nullable name nothing binds, `LinkModel.absValue`;
+nothing here derives it from the model) and the kind's range (`hR`). The scaled `:lo12:` alignment
+is discharged by the checker's layout facts, given the fixup's placement (`hplace`,
+`LinkModel.PlacedFor`, which a whole-image `LinkModel.Placed` gives,
+`CheckedProgram.placedFor_of_placed`), for the program's labels and common symbols; for another name
+(an object `ld` copies, whose alignment `ld` chooses; another object's hidden definition; a
+function's canonical PLT entry, 8-aligned, to which the checker allows only an addend that is a
+multiple of the access size) it is the hypothesis `hext` (GNU `ld` refuses a misaligned access,
+black box, so it is a link error, not a mislink).
+
+**Arithmetic relative to the model.** The conclusion is about the model at the caller's place
+`pc` and branch targets `T`; it is not a guarantee about the linked image's values. That `M` and
+`pc` are the image's is the image assumption (`AArch64Asm.Link.Relocs`), which is not formalised
+and is tested empirically (`tests/aarch64/veneer.sh`; the AArch64 link oracle, 16.9). `hfaith`
+(`LinkModel.Faithful`) is the decidable link facts at this fixup (the opt-ins' contracts, from
+which `kindOk` is derived; the winning definition's mergeability),
+and `hload` (`Fixup.Loaded`: an allocated section, an 8-aligned place for an `ABS64` the loader
+might relocate) scopes the run-time reading. -/
+theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.sections)
+    {it : Item} (hit : it ∈ s.items) {f : VerifiedAsm.Encode.Fixup Encode.RelocKind}
+    (hf : f ∈ itemFixups it)
+    (hres : fixupResolvedByAs f it.isInstr (c.program.relocInfo c.target.codeModel
+      c.target.assumeCopyRelocs c.target.assumeCanonicalPlt s.name.name f.symbol) = false)
+    {M : Link.LinkModel} (hwf : M.Wf) (hag : M.Agrees c.target.codeModel c.program.symbols)
+    {F : Link.ImageFacts} (hfaith : M.Faithful c.target.codeModel c.target.assumeCopyRelocs
+      c.target.assumeCanonicalPlt c.program F s.name.name f)
+    (hplace : f.kind.ldstScaled = true → M.PlacedFor c.program f.symbol f.kind.lo12Scale)
+    (hsm : LinkModel.SmallModel M) (T : Kraken.Label → Int → Int → Option Int)
+    (pc : Int) {S : Int}
+    (hS : M.relocSym (nullableName c.program.symbols) T f.addend (pc + f.offset) f.kind
+      f.symbol = some S)
+    (hload : Fixup.Loaded c.target.codeModel c.program.symbols
+      (c.program.relocInfo c.target.codeModel c.target.assumeCopyRelocs
+        c.target.assumeCanonicalPlt s.name.name f.symbol) s.name pc f)
+    (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
+    (hext : f.kind.ldstScaled = true →
+      (Layout.finalLayout c.program).labels[f.symbol]? = none →
+      (∀ size al, ((Interface.names c.program).syms[f.symbol]?.bind (·.definition)) ≠
+        some (.common size al)) →
+      (S + f.addend) % f.kind.lo12Scale = 0) :
+    CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind = true ∧
+      f.valueWith (M.relocSym (nullableName c.program.symbols) T f.addend (pc + f.offset))
+          pc =
+        .ok (f.kind.value (S + f.addend) (pc + f.offset)) ∧
+      ∀ w : List UInt8, w.length = f.kind.bytes →
+        ∃ w', f.kind.apply (f.kind.value (S + f.addend) (pc + f.offset)) w = .ok w' ∧
+          w'.length = w.length ∧
+          f.kind.Writes (f.kind.value (S + f.addend) (pc + f.offset)) w' := by
+  have hl := c.checkLink
+  have hr := Interface.relocErrors_of_checkLink hl
+  refine Program.relocs_ok hr hs hit hf hres hag hfaith hsm T pc hS hload hR ?_
+  intro hg
+  cases hsc : f.kind.ldstScaled
+  · -- Every other kind but the GOT ones has scale 1.
+    have : f.kind.lo12Scale = 1 := by
+      cases e : f.kind <;> rw [e] at hsc hg <;>
+        simp_all [Encode.RelocKind.ldstScaled, Encode.RelocKind.lo12Scale, Encode.RelocKind.viaGot]
+    rw [this]; omega
+  -- A scaled `:lo12:` fixup is an instruction's.
+  have hinstr : ∃ i frag, it = .kraken (.instr i) ∧ Encode.encode i = .ok frag ∧
+      f ∈ frag.fixups := by
+    unfold itemFixups at hf
+    split at hf
+    · rename_i i; split at hf
+      · rename_i frag he; exact ⟨i, frag, rfl, he, hf⟩
+      · cases hf
+    · rename_i n e
+      cases hw : AArch64.wordFixup n e with
+      | none => simp [hw] at hf
+      | some g =>
+        simp only [hw, Option.toList, List.mem_cons, List.not_mem_nil, or_false] at hf
+        subst hf
+        have := AArch64.wordFixup_ldstScaled hw
+        rw [this] at hsc; cases hsc
+    · cases hf
+  obtain ⟨i, frag, rfl, he, hff⟩ := hinstr
+  have hal := Interface.lo12Align_of_checkLink hl hs hit he hff hsc
+  have hpl := hplace hsc
+  have hk : CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind = true :=
+    Program.kindOk_of_relocErrors hr hs hit hf hres hag hfaith.copy
+      hfaith.cplt
+  have hd : f.kind.direct = true ∧ f.kind.veneered = false ∧ f.kind.viaGot = false := by
+    cases e : f.kind <;> rw [e] at hsc <;>
+      simp_all [Encode.RelocKind.ldstScaled, Encode.RelocKind.direct,
+        Encode.RelocKind.veneered, Encode.RelocKind.viaGot]
+  have hrem : M.remote f.symbol = false := by
+    cases hm : M.remote f.symbol
+    · rfl
+    · rw [hm, CodeModel.kindOk_true, hd.1] at hk; cases hk
+  have hab : (f.kind == .abs64) = false := by
+    cases e : f.kind <;> rw [e] at hsc <;> simp_all [Encode.RelocKind.ldstScaled]
+  simp only [Link.LinkModel.relocSym, hd.2.2, hd.2.1, hab, Bool.false_eq_true, ↓reduceIte,
+    Link.LinkModel.symValue, Option.map_eq_some_iff] at hS
+  obtain ⟨x, hx, rfl⟩ := hS
+  have hsc8 : f.kind.lo12Scale = 2 ∨ f.kind.lo12Scale = 4 ∨ f.kind.lo12Scale = 8 := by
+    cases e : f.kind <;> rw [e] at hsc <;>
+      simp_all [Encode.RelocKind.ldstScaled, Encode.RelocKind.lo12Scale]
+  revert hal
+  cases hlab : (Layout.finalLayout c.program).labels[f.symbol]? with
+  | some lo' =>
+    obtain ⟨ls, o⟩ := lo'
+    intro ⟨_, h2⟩
+    have hb := hwf.bind_of_not_remote f.symbol hrem
+    rw [hb] at hx
+    have hxv := hpl.label _ _ _ hlab hx
+    rcases hsc8 with e | e | e <;> rw [e] at h2 hxv ⊢ <;> omega
+  | none =>
+    intro hc
+    revert hc
+    cases hcm : ((Interface.names c.program).syms[f.symbol]?.bind (·.definition)) with
+    | some d =>
+      cases d with
+      | common size al =>
+        intro ⟨_, h2⟩
+        have hxa := hpl.common _ _ _ hlab hcm hx
+        rcases hsc8 with e | e | e <;> rw [e] at h2 hxa ⊢ <;> omega
+      | _ =>
+        intro _
+        exact hext hsc hlab (fun size al h => by rw [hcm] at h; cases h)
+    | none =>
+      intro _
+      exact hext hsc hlab (fun size al h => by rw [hcm] at h; cases h)
+
+/-- A whole-image placement (`LinkModel.Placed`) gives the placement every scaled `:lo12:` fixup
+of an instruction of a checked program needs (`LinkModel.PlacedFor`): the checker guarantees its
+label's section the access size's alignment (`Interface.lo12Align_of_checkLink`). -/
+theorem placedFor_of_placed (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.sections)
+    {i : Instr} (hit : Item.kraken (.instr i) ∈ s.items)
+    {frag : VerifiedAsm.Encode.Fragment Encode.RelocKind} (he : Encode.encode i = .ok frag)
+    {f : VerifiedAsm.Encode.Fixup Encode.RelocKind} (hf : f ∈ frag.fixups)
+    {M : Link.LinkModel} {base : String → Int} (hplace : M.Placed c.program base)
+    (hsc : f.kind.ldstScaled = true) : M.PlacedFor c.program f.symbol f.kind.lo12Scale := by
+  have hal := Interface.lo12Align_of_checkLink c.checkLink hs hit he hf hsc
+  refine hplace.placedFor _ _ (fun ls o hlab => ?_) (fun size al hlab hd => ?_)
+  · rw [hlab] at hal
+    exact hal.1
+  · rw [hlab] at hal
+    dsimp only at hal
+    rw [hd] at hal
+    exact hal.1
+
+end CheckedProgram
+
 end AArch64Asm

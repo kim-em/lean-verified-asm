@@ -980,4 +980,632 @@ def wfBody : List AArch64Asm.Item := [Item.label "wf", ret, ret, Item.label ".Lw
 #guard (verdicts (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .global])).take 2 ==
   [true, true]
 
+/-! ## The range arithmetic at its boundaries (`AArch64Asm.Link.Range`, step 16.6)
+
+`Fixup.value_ok` takes each kind's bound (`RelocKind.InRange`, on the 64-bit value
+`RelocKind.value`, wrapped values included) as a premise and proves it suffices for packing:
+under the small model the field takes that value and holds it. These check that the stated
+bounds suffice, at their ends and just past them; an exact value outside them may still wrap
+into range (a branch from `2 ^ 64 - 4` to `4`). -/
+
+section Range
+open AArch64Asm.Encode
+
+/-- Whether `RelocKind.apply k v` succeeds on a zero word of the kind's width. -/
+def fits (k : RelocKind) (v : Int) : Bool :=
+  match k.apply v (List.replicate k.bytes 0) with
+  | .ok _ => true
+  | .error _ => false
+
+/-- The value of a computation that succeeds. -/
+def okVal : Except String Int → Option Int
+  | .ok v => some v
+  | .error _ => none
+
+-- The page kinds: the extreme pages of a 4 GiB window at a page boundary (`page_delta`), and
+-- one page past.
+#guard RelocKind.adrPrelPgHi21.exact (2 ^ 32 - 1) 0 == 2 ^ 32 - 4096 &&
+  RelocKind.adrPrelPgHi21.exact 0 (2 ^ 32 - 1) == -(2 ^ 32 - 4096)
+#guard [RelocKind.adrPrelPgHi21, .adrGotPage].all fun k =>
+  fits k (2 ^ 32 - 4096) && fits k (-2 ^ 32) && !fits k (2 ^ 32) && !fits k (-2 ^ 32 - 4096)
+-- A window not at a page boundary would allow a 2 ^ 32 page distance, which does not fit.
+#guard RelocKind.adrPrelPgHi21.exact (1 + 2 ^ 32 - 1) 1 == 2 ^ 32
+-- The branch reaches, and `adr`'s.
+#guard [RelocKind.call26, .jump26].all fun k =>
+  fits k (2 ^ 27 - 4) && fits k (-2 ^ 27) && !fits k (2 ^ 27) && !fits k 2
+#guard fits .condbr19 (2 ^ 20 - 4) && !fits .condbr19 (2 ^ 20) &&
+  fits .tstbr14 (-2 ^ 15) && !fits .tstbr14 (-2 ^ 15 - 4)
+#guard fits .adrPrelLo21 (2 ^ 20 - 1) && fits .adrPrelLo21 (-2 ^ 20) && !fits .adrPrelLo21 (2 ^ 20)
+-- `PREL32` signed, `ABS32` the low 4 GiB of a non-PIC window (and the signed half below 0).
+#guard fits .prel32 (2 ^ 31 - 1) && fits .prel32 (-2 ^ 31) && !fits .prel32 (2 ^ 31)
+#guard fits .abs32 (2 ^ 32 - 1) && fits .abs32 0 && !fits .abs32 (2 ^ 32)
+-- The scaled `:lo12:` fields: the scale (`lo12Scale`) is the alignment needed; the GOT slot's
+-- is 8.
+#guard [RelocKind.ldst16AbsLo12Nc, .ldst32AbsLo12Nc, .ldst64AbsLo12Nc, .ld64GotLo12Nc].all fun k =>
+  fits k (0x1000 + k.lo12Scale) && !fits k (0x1000 + k.lo12Scale / 2)
+#guard fits .addAbsLo12Nc 0xfff && fits .ldst8AbsLo12Nc 1
+
+/-- A link model with `g` bound at `0x1000`, `e` remote at `0x7fff00000000` and slots for both. -/
+def linkM : Link.LinkModel where
+  pre l := l == "e"
+  localDef l := if l == "g" then some ⟨0x1000⟩ else none
+  sel l := if l == "g" then some ⟨0x1000⟩ else if l == "e" then some ⟨0x7fff00000000⟩ else none
+  got l := if l == "g" then some 0x2000 else if l == "e" then some 0x2008 else none
+  plt _ := none
+
+/-- No name is nullable. -/
+def noNull : Kraken.Label → Bool := fun _ => false
+/-- No branch targets. -/
+def noT : Kraken.Label → Int → Int → Option Int := fun _ _ _ => none
+-- `relocSym`: the binding, the GOT slot for the GOT kinds, and for `CALL26` the site's destination
+-- less the addend.
+def far : Kraken.Label → Int → Int → Option Int := fun _ _ _ => some 0x3000
+#guard linkM.relocSym noNull far 8 0x400 .adrPrelPgHi21 "g" == some 0x1000 &&
+  linkM.relocSym noNull far 0 0x400 .adrGotPage "e" == some 0x2008 &&
+  linkM.relocSym noNull far 0 0x400 .call26 "e" == some 0x3000 &&
+  linkM.relocSym noNull far 4 0x400 .call26 "e" == some 0x2ffc &&
+  linkM.relocSym noNull far 0 0x400 .abs64 "e" == some 0x7fff00000000
+-- `Fixup.valueWith` with `relocSym` computes `RelocKind.exact`: a GOT page and a GOT `lo12` for
+-- the remote `e`, from a place at `0x400`.
+#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull noT 0 0x400) 0x400
+    { offset := 0, kind := RelocKind.adrGotPage, symbol := "e", addend := 0 }) ==
+  some (RelocKind.adrGotPage.exact 0x2008 0x400) &&
+  RelocKind.adrGotPage.exact 0x2008 0x400 == 0x2000
+#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull noT 0 0x404) 0x400
+    { offset := 4, kind := RelocKind.ld64GotLo12Nc, symbol := "e", addend := 0 }) == some 0x2008
+-- A `bl e+4` that `ld` sends through a veneer at `0x3000` branches to the veneer's entry, not 4
+-- bytes into it (black box, `ld` 2.42 and 2.45.1, tests/aarch64/veneer.sh: the branch targets
+-- the entry, and the veneer goes to `e + 4`).
+#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull far 4 0x400) 0x400
+    { offset := 0, kind := RelocKind.call26, symbol := "e", addend := 4 }) == some (0x3000 - 0x400)
+-- Through a PLT entry the addend is kept (black box, tests/aarch64/veneer.sh: `bl ext+4` goes to
+-- `ext@plt+4`): the target is the entry, at `0x3000`, plus 4.
+#guard okVal (VerifiedAsm.Encode.Fixup.valueWith
+    (linkM.relocSym noNull (fun _ a _ => some (0x3000 + a)) 4 0x400) 0x400
+    { offset := 0, kind := RelocKind.call26, symbol := "e", addend := 4 }) == some (0x3004 - 0x400)
+-- One destination map for the link, keyed by the place: two `bl g+4` sites, one in reach of
+-- `g + 4` (at `0x400`), one 256 MiB away that `ld` sends through a veneer at `0x10000400`.
+def sites : Kraken.Label → Int → Int → Option Int := fun l a p =>
+  if p < 0x8000000 then (linkM.symValue l).map (· + a) else some 0x10000400
+#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull sites 4 0x400) 0x400
+    { offset := 0, kind := RelocKind.call26, symbol := "g", addend := 4 }) == some (0x1004 - 0x400)
+#guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull sites 4 0x10000000)
+    0x10000000
+    { offset := 0, kind := RelocKind.call26, symbol := "g", addend := 4 }) == some 0x400
+#guard decide (RelocKind.call26.InRange 0x1004 0x400) && decide (RelocKind.call26.InRange 0x10000400 0x10000000) &&
+  !decide (RelocKind.call26.InRange 0x1004 0x10000000)
+
+-- The per-relocation ranges (`RelocKind.InRange`), at both ends. The page kinds: AAELF64's
+-- `[-2 ^ 32, 2 ^ 32)` page displacement, whose endpoints are `-2 ^ 32` (no one window holds that
+-- pair) and `2 ^ 32 - 4096`, and a 4 GiB window as a sufficient condition.
+#guard [RelocKind.adrPrelPgHi21, .adrGotPage].all fun k =>
+  decide (k.InRange 0 (2 ^ 32)) && decide (k.InRange (2 ^ 32 - 1) 0x1000) &&
+  decide (k.InRange (2 ^ 32 - 4096) 0) && !decide (k.InRange (2 ^ 32) 0) &&
+  !decide (k.InRange 0 (2 ^ 32 + 4096)) && !decide (k.InRange (2 ^ 32 + 4096) 0x1000) &&
+  decide (k.InRange (0x100400000 + 0x800000) 0x100400000)
+-- The branches: both ends of the reach, one word past each, and an unaligned displacement.
+#guard [RelocKind.call26, .jump26].all fun k =>
+  decide (k.InRange 0x10000000 (0x10000000 + 2 ^ 27)) && decide (k.InRange (2 ^ 27 - 4) 0) &&
+  !decide (k.InRange 0x10000000 (0x10000000 + 2 ^ 27 + 4)) && !decide (k.InRange (2 ^ 27) 0) &&
+  !decide (k.InRange 0x1002 0x1000)
+#guard decide (RelocKind.condbr19.InRange 0 (2 ^ 20)) && decide (RelocKind.condbr19.InRange (2 ^ 20 - 4) 0) &&
+  !decide (RelocKind.condbr19.InRange 0 (2 ^ 20 + 4)) && !decide (RelocKind.condbr19.InRange (2 ^ 20) 0) &&
+  !decide (RelocKind.condbr19.InRange 6 0)
+#guard decide (RelocKind.tstbr14.InRange 0 (2 ^ 15)) && decide (RelocKind.tstbr14.InRange (2 ^ 15 - 4) 0) &&
+  !decide (RelocKind.tstbr14.InRange 0 (2 ^ 15 + 4)) && !decide (RelocKind.tstbr14.InRange (2 ^ 15) 0) &&
+  !decide (RelocKind.tstbr14.InRange 1 0)
+-- `adr`: both ends, any byte.
+#guard decide (RelocKind.adrPrelLo21.InRange 0 (2 ^ 20)) &&
+  decide (RelocKind.adrPrelLo21.InRange (2 ^ 20 - 1) 0) && decide (RelocKind.adrPrelLo21.InRange 1 0) &&
+  !decide (RelocKind.adrPrelLo21.InRange 0 (2 ^ 20 + 1)) && !decide (RelocKind.adrPrelLo21.InRange (2 ^ 20) 0)
+-- `PREL32` is asymmetric, and both ends are in range; `ABS32` is its field's range.
+#guard decide (RelocKind.prel32.InRange 0 (2 ^ 31)) && decide (RelocKind.prel32.InRange (2 ^ 31 - 1) 0) &&
+  !decide (RelocKind.prel32.InRange (2 ^ 31) 0) && !decide (RelocKind.prel32.InRange 0 (2 ^ 31 + 1))
+#guard decide (RelocKind.abs32.InRange (2 ^ 32 - 1) 0) && decide (RelocKind.abs32.InRange (-2 ^ 31) 0) &&
+  !decide (RelocKind.abs32.InRange (2 ^ 32) 0) && !decide (RelocKind.abs32.InRange (-2 ^ 31 - 1) 0)
+-- The kinds with no overflow check (`RelocKind.checked = false`) have no range: their value is the
+-- exact one modulo `2 ^ 64`. An `ABS64` to `2 ^ 63 - 8` plus 8 writes `0x8000000000000000`, a
+-- `:lo12:` of that target 0, and a `PREL64` that wraps its low 64 bits.
+#guard [RelocKind.abs64, .prel64, .addAbsLo12Nc, .ldst64AbsLo12Nc, .ld64GotLo12Nc].all fun k =>
+  !k.checked && decide (k.InRange (2 ^ 63) (-2 ^ 63))
+#guard [RelocKind.abs32, .prel32, .call26, .adrPrelPgHi21, .adrGotPage].all (·.checked)
+#guard RelocKind.abs64.value (2 ^ 63 - 8 + 8) 0 == -2 ^ 63 &&
+  (match RelocKind.abs64.apply (RelocKind.abs64.value (2 ^ 63 - 8 + 8) 0) (List.replicate 8 0) with
+    | .ok b => b == [0, 0, 0, 0, 0, 0, 0, 0x80] | .error _ => false)
+#guard (match RelocKind.ldst64AbsLo12Nc.apply (RelocKind.ldst64AbsLo12Nc.value (2 ^ 63) 0)
+    [0, 0, 0x40, 0xf9] with
+  | .ok b => b == [0, 0, 0x40, 0xf9] | .error _ => false)
+#guard RelocKind.prel64.value 0 (2 ^ 63 + 8) == 2 ^ 63 - 8 && fits .prel64 (RelocKind.prel64.value 0 (2 ^ 63 + 8))
+-- Each end of `InRange` is one the field takes.
+#guard [RelocKind.adrPrelPgHi21, .adrGotPage].all fun k => fits k (k.exact 0 (2 ^ 32))
+#guard fits .call26 (RelocKind.call26.exact 0x10000000 (0x10000000 + 2 ^ 27)) &&
+  fits .prel32 (RelocKind.prel32.exact 0 (2 ^ 31))
+
+-- The opt-ins' contracts (`LinkModel.Faithful`'s `copy`, `cplt`) are keyed on the forcing
+-- evidence, whatever the relocation's kind: a writable `.8byte ef` under
+-- `--assume-canonical-plt`, and a read-only `.8byte eo` under `--assume-copy-relocs`, are `ABS64`
+-- words that force the entry or the copy.
+#guard ((prog [] [word rw 8 false "ef"]).relocInfo .nonPic false true ".data.x" "ef").cpltForced &&
+  ((prog [] [word .rodata 8 false "eo"]).relocInfo .nonPic true false ".rodata" "eo").copyForced
+#guard (itemFixups (wordAt 8 (L "ef"))).map (·.kind) == [RelocKind.abs64]
+
+/-! ### The range theorem on a checked program
+
+`CheckedProgram.relocs_ok` applied to a small checked program and a link model that places it
+as laid out. The model's premises, `Wf` and `SmallModel`, are proved below; every premise about
+the fixups is evaluated (the kernel cannot reduce the checker, so this is a computation, not a
+proof), and so is the conclusion. The program loads, through scaled `:lo12:` accesses, a label
+of its own `.data` (`buf`, at offset 8 of a section 8-aligned by `.align 3`) and a local common
+symbol (`lcm`, 16 bytes aligned to 8, at `lcm + 8`), calls `ef` and loads `wk` through the GOT.
+The placement and the alignment are not assumed: `PlacedFor` is computed of the model, whose
+`.data` is at `0x20000` and `lcm` at an 8-aligned address; at a 4-aligned one it fails. -/
+
+def bufDef : Symbol :=
+  { name := "buf", binding := .local, type := .object, definition := some (.atLabel (.bytes 8)) }
+def rangeProg : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := adrpLdr "buf" ++ ldrAt "lcm" 8 ++ call "ef" ++
+        (got "wk") ++ [ret] },
+      { name := .data, items := [.align 3 .explicit, Item.int 4 0, Item.int 4 0, Item.label "buf",
+        Item.int 8 0] }],
+    symbols := [bufDef, lcm, ef, wk] }
+def rangeTgt : Target := tgt .nonPic
+
+/-- The model: `.data` at `0x20000` (`buf` at `0x20008`), `lcm` at `lcmAt`, both bound in the
+executable (`inUnit`), `ef` in another module, `wk` absent with its GOT slot at `0x28000`. -/
+def rangeM (lcmAt : Int64) : Link.LinkModel where
+  pre l := l == "ef" || l == "wk"
+  localDef l := if l == "buf" then some ⟨0x20008⟩ else if l == "lcm" then some ⟨lcmAt⟩ else none
+  sel l := if (l == "ef" || l == "wk") = true then
+      (if l == "ef" then some ⟨0x7f0000001000⟩ else none)
+    else if l == "buf" then some ⟨0x20008⟩ else if l == "lcm" then some ⟨lcmAt⟩ else none
+  got l := if l == "wk" then some 0x28000 else none
+  plt l := if l == "ef" then some 0x11000 else none
+  inUnit l := l == "buf" || l == "lcm"
+
+theorem rangeM_wf (lcmAt : Int64) : (rangeM lcmAt).Wf where
+  sel_local l h := by
+    simp only [rangeM] at h ⊢; simp [h]
+  sel_inUnit l h := by
+    simp only [rangeM, Bool.or_eq_true, beq_iff_eq] at h ⊢; rcases h with rfl | rfl <;> rfl
+  lookup l h1 h2 := by
+    simp only [rangeM, Bool.or_eq_true, beq_iff_eq] at h1 h2
+    rcases h1 with rfl | rfl <;> simp at h2
+
+theorem rangeM_small (lcmAt : Int64) : LinkModel.SmallModel (rangeM lcmAt) where
+  gotAlign l x h := by
+    simp only [rangeM] at h
+    split at h
+    · simp only [Option.some.injEq] at h; subst h; decide
+    · simp at h
+
+/-- The branch target: `ef`'s PLT entry plus the addend, for a call anywhere. -/
+def rangeT : Kraken.Label → Int → Int → Option Int := fun l a _ =>
+  if l == "ef" then some (0x11000 + a) else none
+
+/-- `PlacedFor`, computed: the label's address minus its offset, or the common symbol's address
+(with no label), is a multiple of the access size. -/
+def placedFor (c : CheckedProgram) (M : Link.LinkModel) (l : Kraken.Label) (n : Nat) : Bool :=
+  (match (Layout.finalLayout c.program).labels[l]?, M.defAddr l with
+    | some (_, o), some x => (x.toInt - o) % (n : Int) == 0
+    | _, _ => true) &&
+  (match (Layout.finalLayout c.program).labels[l]?,
+      (Interface.names c.program).syms[l]?.bind (·.definition), M.bind l with
+    | none, some (.common _ _), some x => x.toInt % (n : Int) == 0
+    | _, _, _ => true)
+
+/-- The model agrees with the symbol table on which of the program's names are indirect
+(`LinkCore.Agrees`, on the names there are). -/
+def agrees (c : CheckedProgram) (M : Link.LinkModel) : Bool :=
+  (c.program.symbols.map (·.name) ++ ["buf", "lcm", "ef", "wk", "zz"]).all fun l =>
+    M.pre l == CodeModel.indirectName c.target.codeModel c.program.symbols l
+
+/-- `hext` of `CheckedProgram.relocs_ok`: a scaled access to a name that is neither a label nor
+a common symbol of the program is to a multiple of the access size. -/
+def hextOk (c : CheckedProgram) (f : VerifiedAsm.Encode.Fixup RelocKind) (S : Int) : Bool :=
+  !f.kind.ldstScaled || (Layout.finalLayout c.program).labels[f.symbol]?.isSome ||
+    ((Interface.names c.program).syms[f.symbol]?.bind (·.definition)).isSome ||
+    (S + f.addend) % f.kind.lo12Scale == 0
+
+/-- Image facts with no merged names. -/
+def noFacts : Link.ImageFacts := ⟨fun _ => false⟩
+
+/-- Every premise of `CheckedProgram.relocs_ok` that is about this fixup (`LinkModel.Faithful` at
+it, the theorem's own predicate, against the image facts `F`, included), and its conclusion: the
+fixups of `.text` at `0x10000` that `as` does not resolve. -/
+def rangeOk (c : CheckedProgram) (M : Link.LinkModel) (F : Link.ImageFacts := noFacts) :
+    List (String × Bool) := Id.run do
+  let null := nullableName c.program.symbols
+  let mut out := []
+  for s in c.program.sections do
+    let mut at_ : Nat := 0
+    for it in s.items do
+      for f in itemFixups it do
+        let si := c.program.relocInfo c.target.codeModel c.target.assumeCopyRelocs
+          c.target.assumeCanonicalPlt s.name.name f.symbol
+        if fixupResolvedByAs f (AArch64Asm.Item.isInstr it) si then continue
+        let pc : Int := 0x10000 + at_
+        let P := pc + f.offset
+        let ok := match M.relocSym null rangeT f.addend P f.kind f.symbol with
+          | none => false
+          | some S =>
+            -- The premises: `LinkModel.Faithful` at this fixup, the placement, `hext` (the
+            -- alignment of a scaled access to a name that is neither a label nor a common
+            -- symbol), `Fixup.Loaded`, and the range.
+            decide (M.Faithful c.target.codeModel c.target.assumeCopyRelocs
+              c.target.assumeCanonicalPlt c.program F s.name.name f) &&
+            (!f.kind.ldstScaled || placedFor c M f.symbol f.kind.lo12Scale) &&
+            hextOk c f S &&
+            decide (Fixup.Loaded c.target.codeModel c.program.symbols si s.name pc f) &&
+              decide (f.kind.InRange (S + f.addend) P) &&
+            -- The conclusion: allowed, the linker's value (here, with no wraparound, the exact
+            -- one), and the field takes it and holds it (`RelocKind.Writes`, of a word of
+            -- `0xa5` bytes).
+            CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind &&
+            okVal (f.valueWith (M.relocSym null rangeT f.addend P) pc) ==
+              some (f.kind.value (S + f.addend) P) &&
+            (!f.kind.checked || f.kind.value (S + f.addend) P == f.kind.exact (S + f.addend) P) &&
+            (match f.kind.apply (f.kind.value (S + f.addend) P)
+                (List.replicate f.kind.bytes 0xa5) with
+              | .ok w' => w'.length == f.kind.bytes &&
+                  decide (f.kind.Writes (f.kind.value (S + f.addend) P) w')
+              | .error _ => false) &&
+            (S + f.addend) % f.kind.lo12Scale == 0
+        out := out ++ [(s!"{RelocKind.elfName f.kind} {f.symbol}+{f.addend}", ok)]
+      -- `.text` holds only instructions and labels.
+      at_ := at_ + (match it with | .kraken (.instr _) => 4 | _ => 0)
+  return out
+
+-- `buf` is at offset 8 of `.data`, as the model places it, and the model agrees with the symbol
+-- table.
+#guard match check rangeTgt rangeProg with
+  | .ok c => (Layout.finalLayout c.program).labels["buf"]? == some (".data", 8) &&
+      agrees c (rangeM ⟨0x30008⟩)
+  | .error _ => false
+#guard match check rangeTgt rangeProg with
+  | .ok c => rangeOk c (rangeM ⟨0x30008⟩) ==
+      [("R_AARCH64_ADR_PREL_PG_HI21 buf+0", true), ("R_AARCH64_LDST64_ABS_LO12_NC buf+0", true),
+       ("R_AARCH64_ADR_PREL_PG_HI21 lcm+8", true), ("R_AARCH64_LDST64_ABS_LO12_NC lcm+8", true),
+       ("R_AARCH64_CALL26 ef+0", true), ("R_AARCH64_ADR_GOT_PAGE wk+0", true),
+       ("R_AARCH64_LD64_GOT_LO12_NC wk+0", true)]
+  | .error _ => false
+-- `lcm`'s winning definition in a mergeable section (`ImageFacts.merged`): `LinkModel.Faithful`
+-- fails for `lcm+8`, and only there; `buf`'s, with addend 0, needs nothing.
+#guard match check rangeTgt rangeProg with
+  | .ok c => (rangeOk c (rangeM ⟨0x30008⟩) ⟨fun l => l == "lcm" || l == "buf"⟩).map
+      (·.2) == [true, true, false, false, true, true, true]
+  | .error _ => false
+-- `lcm` at a 4-aligned address: the placement fails, and so does the alignment.
+#guard match check rangeTgt rangeProg with
+  | .ok c => (rangeOk c (rangeM ⟨0x30004⟩)).map (·.2) == [true, true, true, false, true, true, true]
+  | .error _ => false
+-- Separately, at `lcm + 8` with `lcm` 4-aligned: the placement fails, and the field refuses the
+-- misaligned target (each on its own, not through `rangeOk`'s conjunction).
+#guard match check rangeTgt rangeProg with
+  | .ok c => !placedFor c (rangeM ⟨0x30004⟩) "lcm" 8 && placedFor c (rangeM ⟨0x30008⟩) "lcm" 8
+  | .error _ => false
+#guard (match RelocKind.ldst64AbsLo12Nc.apply (RelocKind.ldst64AbsLo12Nc.exact (0x30004 + 8) 0x10008)
+    (List.replicate 4 0) with | .ok _ => false | .error _ => true) &&
+  (match RelocKind.ldst64AbsLo12Nc.apply (RelocKind.ldst64AbsLo12Nc.exact (0x30008 + 8) 0x10008)
+    (List.replicate 4 0) with | .ok _ => true | .error _ => false)
+/-! A data word under an opt-in: a writable `.8byte ef` under `--assume-canonical-plt` forces
+`ef`'s canonical PLT entry, at `0x11000`; `Faithful.cplt` asks that `ef` be bound in the
+executable (`inUnit`), to that entry. With it, the `ABS64` resolves to the entry and patches those 8 bytes;
+with `inUnit` cleared (`ef` bound to the shared library's body), the contract fails. -/
+
+def optProg : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [ret] }, word .data 8 false "ef"], symbols := [ef] }
+def optTgt : Target := tgt .nonPic (plt := true)
+
+/-- `ef` preemptible; in the executable (`inU`), bound to its canonical PLT entry, else to a
+shared library's body. -/
+def optM (inU : Bool) : Link.LinkModel where
+  pre l := l == "ef"
+  localDef l := if l == "ef" then some ⟨0x11000⟩ else none
+  sel l := if l == "ef" then some ⟨if inU then 0x11000 else 0x7f0000001000⟩ else none
+  got _ := none
+  plt l := if l == "ef" then some 0x11000 else none
+  inUnit l := inU && l == "ef"
+
+theorem optM_wf (inU : Bool) : (optM inU).Wf where
+  sel_local l h := by simp only [optM] at h ⊢; simp [h]
+  sel_inUnit l h := by
+    simp only [optM, Bool.and_eq_true, beq_iff_eq] at h ⊢; obtain ⟨rfl, rfl⟩ := h; rfl
+  lookup _ _ _ := rfl
+
+/-- For each data word's fixup that `as` does not resolve: the canonical-PLT contract
+(`cpltForced → inUnit`), the value, and the patched 8 bytes. -/
+def wordCase (c : CheckedProgram) (M : Link.LinkModel) : List (Bool × Option Int × List UInt8) :=
+  c.program.sections.flatMap fun s => s.items.flatMap fun it =>
+    (itemFixups it).filterMap fun f =>
+      let si := c.program.relocInfo c.target.codeModel c.target.assumeCopyRelocs
+        c.target.assumeCanonicalPlt s.name.name f.symbol
+      if fixupResolvedByAs f (AArch64Asm.Item.isInstr it) si || AArch64Asm.Item.isInstr it then
+        none
+      else
+        let null := nullableName c.program.symbols
+        let v := okVal (f.valueWith (M.relocSym null rangeT f.addend 0x20000) 0x20000)
+        let bytes := match v with
+          | some v => match f.kind.apply v (List.replicate f.kind.bytes 0) with
+            | .ok b => b | .error _ => []
+          | none => []
+        some ((!si.cpltForced || M.inUnit f.symbol) && f.kind == .abs64, v, bytes)
+
+#guard match check optTgt optProg with
+  | .ok c => wordCase c (optM true) == [(true, some 0x11000, [0x00, 0x10, 0x01, 0, 0, 0, 0, 0])] &&
+      wordCase c (optM false) == [(false, some 0x7f0000001000, [0x00, 0x10, 0, 0, 0, 0x7f, 0, 0])]
+  | .error _ => false
+
+/-! An `ABS64` to an undefined weak name that nothing in the link defines: AAELF64 gives it the
+value 0 (`LinkModel.absValue`), a resolved zero (here `wo`, a data object: under `nonPic` the
+checker refuses a word to an untyped undefined weak name), not a missing lookup, so the lookup
+premise `hS` holds and the word is patched with 0. A name that is not nullable and that the model
+does not bind is a missing lookup (`none`). -/
+
+def weakProg : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [ret] }, word .data 8 false "wo"], symbols := [wo] }
+
+/-- `wo` indirect and bound to nothing. -/
+def weakM : Link.LinkModel where
+  pre l := l == "wo"
+  localDef _ := none
+  sel _ := none
+  got _ := none
+  plt _ := none
+
+theorem weakM_wf : weakM.Wf where
+  sel_local _ _ := rfl
+  sel_inUnit _ h := by simp [weakM] at h
+  lookup _ h := by simp [weakM] at h
+
+#guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
+  match check (tgt cm) weakProg with
+  | .ok c => wordCase c weakM == [(true, some 0, List.replicate 8 0)] && agrees c weakM
+  | .error _ => false
+#guard weakM.relocSym (nullableName [wo]) noT 8 0 .abs64 "wo" == some 0 &&
+  weakM.relocSym (nullableName [wo]) noT 0 0 .abs64 "zz" == none &&
+  weakM.relocSym noNull noT 0 0 .abs64 "wo" == none
+example : weakM.Wf ∧ LinkModel.SmallModel weakM := ⟨weakM_wf, ⟨fun _ _ h => by simp [weakM] at h⟩⟩
+
+/-! A direct fixup that relies on an opt-in: `adrp`/`add` to the copyable extern `eo` under
+`--assume-copy-relocs`, which forces `eo`'s copy into the executable; `Faithful.copy` asks that
+`eo` be bound there (`inUnit`), to the copy at `0x30000`. With it the fixups are allowed
+(`CodeModel.kindOk` of a name that is not remote) and resolve; bound to the shared library's
+definition (`inUnit` cleared, `eo` remote) the contract fails and the direct kinds are not
+allowed. -/
+
+def copyProg : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := adrpAdd "eo" ++ [ret] }], symbols := [eo] }
+def copyTgt : Target := tgt .nonPic (copy := true)
+
+/-- `eo` preemptible; in the executable (`inU`), its copy at `0x30000`, else a shared
+library's definition. -/
+def copyM (inU : Bool) : Link.LinkModel where
+  pre l := l == "eo"
+  localDef l := if l == "eo" then some ⟨0x30000⟩ else none
+  sel l := if l == "eo" then some ⟨if inU then 0x30000 else 0x7f0000002000⟩ else none
+  got _ := none
+  plt _ := none
+  inUnit l := inU && l == "eo"
+
+theorem copyM_wf (inU : Bool) : (copyM inU).Wf where
+  sel_local l h := by simp only [copyM] at h ⊢; simp [h]
+  sel_inUnit l h := by
+    simp only [copyM, Bool.and_eq_true, beq_iff_eq] at h ⊢; obtain ⟨rfl, rfl⟩ := h; rfl
+  lookup _ _ _ := rfl
+example : (copyM true).Wf ∧ (copyM false).Wf ∧ LinkModel.SmallModel (copyM true) :=
+  ⟨copyM_wf _, copyM_wf _, ⟨fun _ _ h => by simp [copyM] at h⟩⟩
+
+/-- For each fixup that `as` does not resolve: the copy contract (`copyForced → inUnit`) and
+`CodeModel.kindOk` of the name's remoteness. -/
+def copyCase (c : CheckedProgram) (M : Link.LinkModel) : List (Bool × Bool) :=
+  c.program.sections.flatMap fun s => s.items.flatMap fun it =>
+    (itemFixups it).filterMap fun f =>
+      let si := c.program.relocInfo c.target.codeModel c.target.assumeCopyRelocs
+        c.target.assumeCanonicalPlt s.name.name f.symbol
+      if fixupResolvedByAs f (AArch64Asm.Item.isInstr it) si then none else
+        some (!si.copyForced || M.inUnit f.symbol,
+          CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind)
+
+#guard match check copyTgt copyProg with
+  | .ok c => copyCase c (copyM true) == [(true, true), (true, true)] &&
+      copyCase c (copyM false) == [(false, false), (false, false)] &&
+      (rangeOk c (copyM true)).map (·.2) == [true, true]
+  | .error _ => false
+
+/-- `Fixup.Loaded` of a fixup of kind `k` against `l` at `pc` in `sec`, with `l`'s facts from a
+program with symbols `ss` and sections `extra` (`Program.relocInfo`, under the opt-ins). -/
+def loadedW (cm : CodeModel) (ss : List Symbol) (sec : SectionName) (pc : Int) (l : String)
+    (k : RelocKind := .abs64) (extra : List AArch64Asm.Section := []) (copy plt : Bool := false) :
+    Bool :=
+  let p : AArch64Asm.Program :=
+    { sections := [{ name := .text, items := [ret] }] ++ extra, symbols := ss }
+  decide (Fixup.Loaded cm ss (p.relocInfo cm copy plt sec.name l) sec pc
+    { offset := 0, kind := k, symbol := l, addend := 0 })
+
+-- `Fixup.Loaded`: an `ABS64` the loader might relocate (under `pie`, every one) needs an
+-- 8-aligned place; under `nonPic` one to a label bound in the executable does not; a
+-- non-allocated section is out of scope.
+#guard loadedW .pie [ef] .data 0x20000 "ef" && !loadedW .pie [ef] .data 0x20001 "ef" &&
+  !loadedW .pie [bufDef] .data 0x20001 "buf" && loadedW .nonPic [bufDef] .data 0x20001 "buf" &&
+  !loadedW .nonPic [ef] nl 0x20000 "ef" (k := .prel32)
+
+/-! A scaled access to a name the program does not define, `hx` (hidden, defined in another
+object of the link): its alignment is the hypothesis `hext`, the user's contract, which
+`rangeOk` evaluates. Bound at an 8-aligned address it holds and the fixups resolve; at a
+4-aligned one it fails, and the field refuses the target. -/
+
+def extProg : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := adrpLdr "hx" ++ [ret] }], symbols := [hx] }
+
+/-- `hx` direct, defined in another object of the link at `at_`. -/
+def extM (at_ : Int64) : Link.LinkModel where
+  pre _ := false
+  localDef l := if l == "hx" then some ⟨at_⟩ else none
+  sel l := if l == "hx" then some ⟨at_⟩ else none
+  got _ := none
+  plt _ := none
+
+theorem extM_wf (at_ : Int64) : (extM at_).Wf where
+  sel_local _ _ := rfl
+  sel_inUnit l h := by simp [extM] at h
+  lookup l h := by simp [extM] at h
+example : (extM ⟨0x30008⟩).Wf ∧ LinkModel.SmallModel (extM ⟨0x30008⟩) :=
+  ⟨extM_wf _, ⟨fun _ _ h => by simp [extM] at h⟩⟩
+
+#guard match check (tgt .pie) extProg with
+  | .ok c => rangeOk c (extM ⟨0x30008⟩) ==
+        [("R_AARCH64_ADR_PREL_PG_HI21 hx+0", true), ("R_AARCH64_LDST64_ABS_LO12_NC hx+0", true)] &&
+      (rangeOk c (extM ⟨0x30004⟩)).map (·.2) == [true, false]
+  | .error _ => false
+#guard (match RelocKind.ldst64AbsLo12Nc.apply (RelocKind.ldst64AbsLo12Nc.value 0x30004 0x10004)
+    (List.replicate 4 0) with | .ok _ => false | .error _ => true)
+-- The premise `hext` on its own, apart from the packer's refusal: it holds for `hx` at
+-- `0x30008` and fails at `0x30004`.
+#guard match check (tgt .pie) extProg with
+  | .ok c =>
+    let f : VerifiedAsm.Encode.Fixup RelocKind :=
+      { offset := 0, kind := .ldst64AbsLo12Nc, symbol := "hx", addend := 0 }
+    hextOk c f 0x30008 && !hextOk c f 0x30004
+  | .error _ => false
+
+-- `Fixup.mayRelocate`: an `ABS64` to an undefined weak name of default visibility needs an
+-- 8-aligned place under every code model, `nonPic` included. A shared library of a `nonPic` link
+-- can define an undefined weak object, and `ld` then leaves the word to the loader (black box,
+-- 2.45.1: `.8byte w` at an odd offset of `.data`, `w` weak and undefined in the executable's
+-- object and defined in a shared library on the plain `ld` command line, links to an
+-- `R_AARCH64_ABS64` against `w` at that odd offset, silently). A hidden one (`hw`) needs it under
+-- `pie` and `pic` only: under `nonPic` `ld` resolves it statically, to 0 or the definition in the
+-- link (black box, 2.42, 2.45.1 and 2.46; the checker's criterion, `Interface.dynWord`).
+#guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
+  !loadedW cm [wk] .data 0x20001 "wk" && loadedW cm [wk] .data 0x20008 "wk"
+#guard loadedW .nonPic [hw] .data 0x20001 "hw" && !loadedW .pie [hw] .data 0x20001 "hw" &&
+  !loadedW .pic [hw] .data 0x20001 "hw"
+-- Under `nonPic`, a word to a preemptible name needs it too, wherever the model binds it
+-- (`Fixup.Loaded` does not ask); one to a name that is neither preemptible nor nullable (`ld`
+-- resolves it statically, and the checker does not ask for alignment) does not.
+#guard !loadedW .nonPic [ef] .data 0x20001 "ef" && loadedW .nonPic [] .data 0x20001 "zz" &&
+  loadedW .nonPic [hx] .data 0x20001 "hx"
+-- Nor does one to a name the program forces a canonical PLT entry or a copy relocation for
+-- (`Fixup.nonPicDynamic`, the checker's `Interface.dynWord`): `ld` resolves it statically, to the entry or the copy in the
+-- executable, the binding `LinkModel.Faithful`'s `cplt` and `copy` ask of the model. Without the
+-- opt-in, or without the forcing reference (a writable `.data` word to `eo` does not force its
+-- copy), the word is dynamic again.
+#guard loadedW .nonPic [ef] rw 0x20001 "ef" (extra := [word rw 8 false "ef"]) (plt := true) &&
+  !loadedW .nonPic [ef] rw 0x20001 "ef" (extra := [word rw 8 false "ef"]) &&
+  loadedW .nonPic [eo] .data 0x20001 "eo" (extra := [word .rodata 8 false "eo"]) (copy := true) &&
+  !loadedW .nonPic [eo] .data 0x20001 "eo" (extra := [word .data 8 false "eo"]) (copy := true)
+-- A nullable name stays dynamic: `wo`, a weak object, is not copy-forced by a `.rodata` word
+-- (`Symbol.copyable` excludes nullable names), and its word needs the alignment.
+#guard !((prog [] [word .rodata 8 false "wo"] [wo]).relocInfo .nonPic true false ".data"
+    "wo").copyForced &&
+  !loadedW .nonPic [wo] .data 0x20001 "wo" (extra := [word .rodata 8 false "wo"]) (copy := true)
+
+-- `RelocKind.Writes`: the patched word holds the value in the kind's fields, whatever the word
+-- held; a word left as it was does not.
+#guard (match RelocKind.abs64.apply 0x11000 (List.replicate 8 0xa5) with
+    | .ok w' => decide (RelocKind.abs64.Writes 0x11000 w') | .error _ => false) &&
+  !decide (RelocKind.abs64.Writes 0x11000 (List.replicate 8 0)) &&
+  (match RelocKind.adrPrelPgHi21.apply 0x7000 (List.replicate 4 0xa5) with
+    | .ok w' => decide (RelocKind.adrPrelPgHi21.Writes 0x7000 w') &&
+        fieldBits w' 29 2 == 3 && fieldBits w' 5 19 == 1 && fieldBits w' 0 5 == 5
+    | .error _ => false) &&
+  (match RelocKind.ldst64AbsLo12Nc.apply 0x20008 (List.replicate 4 0xa5) with
+    | .ok w' => decide (RelocKind.ldst64AbsLo12Nc.Writes 0x20008 w') && fieldBits w' 10 12 == 1
+    | .error _ => false)
+
+/-! `CheckedProgram.relocs_ok` applied, as a proof, to the scaled load of `buf` in the checked
+`rangeProg`, so that a premise that no checked program can meet would fail to build here. The
+kernel cannot run the checker, so two facts about its result are hypotheses, each evaluated on
+the actual result by the guard before the example: relaxation keeps the symbol table, and `buf`
+is at offset 8 of `.data` at the final layout. Every other premise is proved, from the check's
+success and the model: the fixup is in the checked program (relaxation keeps a load as it is,
+`expand_keeps`), `Wf`, `SmallModel` and `Agrees` (for every name), `LinkModel.Faithful`
+(`faithful_noOptIn`), the placement, `Fixup.Loaded`, the lookup, the range and `hext`. -/
+
+/-- With neither opt-in, and image facts with no merged names, every model meets
+`LinkModel.Faithful` at every fixup: nothing is forced, and the mergeability fact asks nothing
+of `noFacts`. (`Faithful` is not the image assumption: this
+model need not be the image's.) -/
+theorem faithful_noOptIn (cm : CodeModel) (p : AArch64Asm.Program) (M : Link.LinkModel)
+    (sec : String) (f : VerifiedAsm.Encode.Fixup RelocKind) :
+    M.Faithful cm false false p noFacts sec f :=
+  ⟨fun h => by simp [Program.relocInfo, withForced, Program.forced] at h,
+    fun h => by simp [Program.relocInfo, withForced, Program.forced] at h,
+    fun _ => rfl⟩
+
+/-- Relaxation keeps an instruction that it does not rewrite in its section. -/
+theorem expand_keeps (p : AArch64Asm.Program) (r : Layout.ItemPos → Bool) {s : AArch64Asm.Section}
+    (hs : s ∈ p.sections) {i : Instr} (hi : Item.kraken (.instr i) ∈ s.items)
+    (hri : Layout.relaxInstr i = [i]) :
+    ∃ s' ∈ (Layout.expand p r).sections, s'.name = s.name ∧ Item.kraken (.instr i) ∈ s'.items := by
+  obtain ⟨si, hsi, rfl⟩ := List.getElem_of_mem hs
+  obtain ⟨ii, hii, hit⟩ := List.getElem_of_mem hi
+  refine ⟨_, List.mem_map.mpr ⟨(p.sections[si], si), ?_, rfl⟩, rfl, ?_⟩
+  · rw [List.mem_zipIdx_iff_getElem?]; simp [hsi]
+  · refine List.mem_flatMap.mpr ⟨(p.sections[si].items[ii], ii), ?_, ?_⟩
+    · rw [List.mem_zipIdx_iff_getElem?]; simp [hii]
+    · rw [hit]; dsimp only; split
+      · rw [hri]; exact List.mem_singleton_self _
+      · exact List.mem_singleton_self _
+
+#guard match check rangeTgt rangeProg with
+  | .ok c => c.program.symbols == rangeProg.symbols &&
+      (Layout.finalLayout c.program).labels["buf"]? == some (".data", 8)
+  | .error _ => false
+
+example (c : CheckedProgram) (hc : check rangeTgt rangeProg = .ok c)
+    (hsym : c.program.symbols = rangeProg.symbols)
+    (hlab : (Layout.finalLayout c.program).labels["buf"]? = some (".data", 8)) :
+    ∀ w : List UInt8, w.length = 4 → ∃ w', RelocKind.ldst64AbsLo12Nc.apply 0x20008 w = .ok w' ∧
+      w'.length = 4 ∧ RelocKind.ldst64AbsLo12Nc.Writes 0x20008 w' := by
+  obtain ⟨ht, hp⟩ := check_ok hc
+  let ldr : Instr := ⟨.W64, .LDR .X0 (.addr (offE .X0 (.lo12 (L "buf"))))⟩
+  have hi : Item.kraken (.instr ldr) ∈ (rangeProg.sections[0]'(by decide)).items :=
+    List.getElem_mem (l := (rangeProg.sections[0]'(by decide)).items) (n := 1) (by decide)
+  obtain ⟨s, hs, hsn, hit⟩ :=
+    expand_keeps rangeProg (Layout.relaxedAt (Layout.relaxFlags rangeProg))
+      (List.getElem_mem (by decide)) hi rfl
+  rw [← Layout.relax] at hs; rw [← hp] at hs
+  let f : VerifiedAsm.Encode.Fixup RelocKind :=
+    { offset := 0, kind := .ldst64AbsLo12Nc, symbol := "buf", addend := 0 }
+  have hf : f ∈ itemFixups (Item.kraken (.instr ldr)) := by decide
+  have hag : (rangeM ⟨0x30008⟩).Agrees c.target.codeModel c.program.symbols := by
+    intro l
+    rw [ht, hsym]
+    by_cases h1 : l = "buf"; · subst h1; decide
+    by_cases h2 : l = "lcm"; · subst h2; decide
+    by_cases h3 : l = "ef"; · subst h3; decide
+    by_cases h4 : l = "wk"; · subst h4; decide
+    have e1 : ("buf" == l) = false := by simpa using Ne.symm h1
+    have e2 : ("lcm" == l) = false := by simpa using Ne.symm h2
+    have e3 : ("ef" == l) = false := by simpa using Ne.symm h3
+    have e4 : ("wk" == l) = false := by simpa using Ne.symm h4
+    have e5 : (l == "ef") = false := by simpa using h3
+    have e6 : (l == "wk") = false := by simpa using h4
+    simp [rangeM, rangeProg, CodeModel.indirectName, CodeModel.preemptibleName, nullableName,
+      bufDef, lcm, ef, wk, List.find?, e1, e2, e3, e4, e5, e6]
+  have hnone : (Layout.finalLayout c.program).labels["buf"]? ≠ none := by rw [hlab]; simp
+  have hfaith : (rangeM ⟨0x30008⟩).Faithful c.target.codeModel c.target.assumeCopyRelocs
+      c.target.assumeCanonicalPlt c.program noFacts s.name.name f := by
+    rw [ht]; exact faithful_noOptIn _ _ _ _ _
+  have h := c.relocs_ok hs hit hf rfl (rangeM_wf _) hag hfaith
+    (fun _ => ⟨fun ls o x hl hx => by
+        rw [hlab] at hl; cases hl
+        simp only [Link.LinkCore.defAddr, rangeM] at hx; cases hx; decide,
+      fun _ _ _ hl => absurd hl hnone⟩)
+    (rangeM_small _) rangeT 0x10004 (S := 0x20008) rfl
+    ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ trivial
+    (fun _ hl => absurd hl hnone)
+  intro w hw
+  obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw
+  exact ⟨w', e, by rw [hl, hw], hwr⟩
+
+-- The model's premises, for both: proved.
+example : (rangeM ⟨0x30008⟩).Wf ∧ LinkModel.SmallModel (rangeM ⟨0x30008⟩) ∧
+    (rangeM ⟨0x30004⟩).Wf ∧ LinkModel.SmallModel (rangeM ⟨0x30004⟩) :=
+  ⟨rangeM_wf _, rangeM_small _, rangeM_wf _, rangeM_small _⟩
+example : (optM true).Wf ∧ (optM false).Wf := ⟨optM_wf _, optM_wf _⟩
+
+end Range
+
 end A64LinkTests
