@@ -177,16 +177,18 @@ def expectTypedImports (t : Target) : Bool :=
 def errText (es : Array AArch64Asm.Error) : List String := es.toList.take 3 |>.map toString
 
 /-- The positions of the data words of `f` every target must accept, by construction (the
-rules of docs/ASM-aarch64.md, stated here apart from the checker): an absolute 8-byte or a
-PC-relative word, or under non-PIC an absolute 4-byte one, in an allocated section that is not
-thread-local, and writable unless under non-PIC, to a label of an
+rules of docs/ASM-aarch64.md, stated here apart from the checker): a PC-relative word, an
+absolute 8-byte one, or under non-PIC an absolute 4-byte one, in an allocated section that is
+not thread-local (and for an absolute word writable, unless under non-PIC), to a label of an
 allocated section that is not thread-local, either no symbol's or a local or hidden symbol's
 defined at it (not weak, not common), at an address within the label's section (by the model,
 `layout`). Nothing in it is preemptible, needs a text relocation, or folds to a weak label. -/
 def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run do
   let m := layout a64Oracle f
   let nonPic := match t.codeModel with | .nonPic => true | _ => false
-  let okSec (s : SectionName) := s.flags.alloc && (s.flags.write || nonPic) && !s.isTls
+  let okSec (s : SectionName) := s.flags.alloc && !s.isTls
+  -- An absolute word needs a writable section unless under non-PIC (else a text relocation).
+  let absOk (s : SectionName) := s.flags.write || nonPic
   let okTarget (l : String) (a : Int) : Bool :=
     let symOk := match f.prog.symbols.find? (fun (sy : Symbol) => sy.name == l) with
       | none => true
@@ -204,8 +206,9 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
     unless okSec sn do continue
     for (e, ii) in es.zipIdx do
       let ok : Bool := match e with
-        | .absW 8 l a | .pcW _ l a => okTarget l a
+        | .absW 8 l a => absOk sn && okTarget l a
         | .absW 4 l a => nonPic && okTarget l a
+        | .pcW _ l a => okTarget l a
         | _ => false
       if ok then out := out.insert (si, ii)
   return out
@@ -551,11 +554,21 @@ def customTlsProgram : Draft A :=
       { name := "tc", type := .tlsObject, definition := some (.atLabel (.bytes 40) 3) },
       { name := "tz", type := .tlsObject, definition := some (.atLabel (.bytes 16) 3) }]).toArray }
 
+/-- PC-relative words in read-only sections to names of another section the code model lets the
+program reach directly (a hidden object, a local object, a local label of `.data`), for PIE
+and PIC: in `.rodata` and in a read-only custom section, `PREL32` and `PREL64` with addends,
+which need no text relocation. -/
+def roPrelProgram : Draft A :=
+  let words : Array (PItem A) := #[pAlign 3, wPc 4 "h" 0, wPc 4 "lo" 4, wPc 8 ".Ld" 8, wPc 8 "h" 12]
+  { sections := #[(.data, refData), (.rodata, words), (.custom ".rodata.p" {}, words)],
+    symbols := refSyms.toArray }
+
 /-- The fixtures, each with its target. -/
 def fixtures : List (String × Draft A × Target) :=
   [("custom-tls", customTlsProgram, { assumeCopyRelocs := true }),
    ("kinds", kindsProgram .nonPic, {}), ("kinds-pie", kindsProgram .pie, { codeModel := .pie }),
    ("kinds-pic", kindsProgram .pic, { codeModel := .pic }),
+   ("ro-prel-pie", roPrelProgram, { codeModel := .pie }), ("ro-prel-pic", roPrelProgram, { codeModel := .pic }),
    ("kinds-optin", kindsProgram .nonPic, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
    ("narrow", narrowProgram, {}), ("relax", relaxProgram, {}),
    ("copy", copyProgram, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
@@ -655,7 +668,14 @@ def libFixups (c : CheckedProgram) : Fixups :=
           (p.relocInfo t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt s.name.name x.symbol)
       then none
       else some (s.name.name, L.offset (si, ii) + x.offset, x.kind.elfName, x.symbol, x.addend)
-  { relocs := fx, labels := L.labels, sizes := L.sizes }
+  let folded := p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.filterMap fun (it, ii) =>
+    match it with
+    | .kraken (.word n e) => (AArch64.wordFixup n e).bind fun x =>
+      if fixupResolvedByAs x false
+          (p.relocInfo t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt s.name.name x.symbol)
+      then some (s.name.name, L.offset (si, ii)) else none
+    | _ => none
+  { relocs := fx, labels := L.labels, sizes := L.sizes, folded }
 
 /-- The bytes `as` resolves, by the library: every instruction of the checked program whose
 fixups `as` resolves all (`fixupResolvedByAs`; none, or the branches and `adr` within the

@@ -1428,18 +1428,21 @@ program, assembles it with `as --fatal-warnings`, and compares the object (`read
   section), and every data word whose `PREL32` or `PREL64` `as` folds: the library's fragment
   resolved (`Fragment.resolve`) at its offset of `Layout.finalLayout` must be `as`'s bytes;
   and `Layout.finalLayout`'s size of every section the model expects (a `.bss` made for local
-  commons alone included) the object's;
+  commons alone included) the object's, its folded words the model's, and its place of every
+  label (the local ones `as` leaves out of the symbol table included) the model's;
 * `.note.GNU-stack` with no flags, and no property note.
 
 Only programs the checker accepts are assembled: a random program's data words the checker
 refuses under its target (a direct reference to a preemptible name, `ABS32` under PIE, a fold to
 a weak label, …) are replaced by constant words of the same width first, and the counts are
 reported; a word every target must accept by construction (an absolute or PC-relative word in
-a writable section to a local or hidden label within its section, and under non-PIC in any
-allocated one) is never replaced: its refusal fails. Fixtures cover every relocation kind in scope with symbols and addends under each code
+a writable section, or a PC-relative one in any allocated section, to a local or hidden label
+within its section; under non-PIC an absolute word in any allocated section too) is never
+replaced: its refusal fails. Fixtures cover every relocation kind in scope with symbols and addends under each code
 model and with the opt-ins (`b` and `bl` with addends included, to a global and a local function of
 another section, the GOT to an undefined weak name, words in `.tdata` to ordinary names, `ABS32`
-ones forced by an `adrp`, words in custom thread-local sections), the branches and `adr` `as`
+ones forced by an `adrp`, words in custom thread-local sections, PC-relative words in
+read-only sections under PIE and PIC), the branches and `adr` `as`
 resolves, label differences of 1 to 8 bytes, a branch `check` relaxes (with a relocation, a
 label difference and an alignment after it, against the relaxed layout), the mapping runs and
 alignments, the thread-local sections, the binding combinations, strings, names and `.comm`

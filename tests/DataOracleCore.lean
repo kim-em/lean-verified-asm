@@ -776,13 +776,15 @@ def checkRuns (e : ESec) (extent : Nat) (marks : List (Nat × Bool)) : Check Uni
         {kindText want[i]!} (mapping symbols {marks})"
     | none => pure ()
 
-/-- What a library computes for a program, for `compare` to check against the object besides
-the model's own: its relocations (section, offset, type, symbol, addend: before `as`'s
-folding), the places of its labels (section and offset) and its section sizes. -/
+/-- What a library computes for a program, for `compare` to check against the object and the
+model besides the model's own: its relocations (section, offset, type, symbol, addend: before
+`as`'s folding), the places of its labels (section and offset), its section sizes, and the
+data words whose fixup `as` folds (section and offset). -/
 structure Fixups where
   relocs : List (String × Nat × String × String × Int)
   labels : Std.HashMap String (String × Nat)
   sizes : Std.HashMap String Nat
+  folded : List (String × Nat)
 
 /-- Compares the object with the model (and, given, with the library's `fixups`). Returns counts
 of checked sections, symbols and relocations. -/
@@ -922,6 +924,7 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     | none => atLoc t a
   let normExpected := normWith m.labels
   let mut expRels : Array (String × Nat × String × RelTarget × Int) := #[]
+  let mut expFolded : Array (String × Nat) := #[]
   let mut secOffs : Std.HashMap String Nat := {}
   for (s, es) in f.exps do
     let mut off := secOffs.getD s.name 0
@@ -952,6 +955,7 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
         if sec != s.name then
           let (tg, ad) := normExpected t a
           expRels := expRels.push (s.name, off, oa.dataRelocType true n, tg, ad)
+        else expFolded := expFolded.push (s.name, off)
         off := off + n
       | .diffW n l1 l2 =>
         let v : Int := ((m.labels.getD l1 ("", 0)).2 : Int) - (m.labels.getD l2 ("", 0)).2
@@ -988,8 +992,22 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     let missing := e.filter (!g.contains ·)
     let extra := g.filter (!e.contains ·)
     fail s!"relocations differ: missing {repr (missing.take 3)}, unexpected {repr (extra.take 3)}"
-  -- The library's own relocations of the program, when given, must be the object's too.
+  -- The library's own relocations of the program, when given, must be the object's too; its
+  -- folded words the model's; its labels' places the model's, the local labels `as` leaves
+  -- out of the symbol table included.
   if let some lib := fixups then
+    let key2 (x : String × Nat) := s!"{x.1}|{x.2}"
+    let sort2 (xs : List (String × Nat)) := (xs.toArray.qsort fun a b => key2 a < key2 b).toList
+    let (ef, lf) := (sort2 expFolded.toList, sort2 lib.folded)
+    if ef != lf then
+      fail s!"folded words differ from the library's: expected {(ef.filter (!lf.contains ·)).take 3} \
+        missing, {(lf.filter (!ef.contains ·)).take 3} unexpected"
+    for (l, place) in m.labels.toList do
+      match lib.labels[l]? with
+      | some p => if p != place then fail s!"label {displayName l}: the library places it at {p}, the model at {place}"
+      | none => fail s!"label {displayName l}: not in the library's layout"
+    for (l, _) in lib.labels.toList do
+      unless m.labels.contains l do fail s!"label {displayName l}: in the library's layout, not the model's"
     let mf := sortR (lib.relocs.map fun (sec, off, ty, t, a) =>
       let (tg, ad) := normWith lib.labels t a
       (sec, off, ty, tg, ad))

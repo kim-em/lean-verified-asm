@@ -533,7 +533,8 @@
   both the draft's expectations and the checked program's `itemFixups`; a mergeable section's
   label with a nonzero addend kept as the entry and the addend), the bytes `as` resolves (each
   instruction with only such fixups, its symbolic fragment resolved at `Layout.finalLayout`)
-  and folded `PREL` words, and sizes (`Layout.finalLayout`'s, for every section the model
+  and folded `PREL` words (each site the model expects folded must be one of the library's),
+  the library's label places against the model's, and sizes (`Layout.finalLayout`'s, for every section the model
   expects, local commons included), the object read once, relocation targets by symbol index,
   and the notes (`.note.GNU-stack`, no property note); fixtures cover every in-scope relocation
   kind with symbols and addends under each code model and with the opt-ins, and 13 refusal
