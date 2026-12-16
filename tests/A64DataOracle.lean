@@ -181,7 +181,7 @@ def errText (es : Array AArch64Asm.Error) : List String := es.toList.take 3 |>.m
 rules of docs/ASM-aarch64.md, stated here apart from the checker): a PC-relative word, an
 absolute 8-byte one, or under non-PIC an absolute 4-byte one, in an allocated section,
 thread-local ones included (and for an absolute word writable, unless under non-PIC; a
-PC-relative word in a non-allocated section too), to a label of a section that is not
+PC-relative word in a non-allocated section too, and under non-PIC an absolute one), to a label of a section that is not
 thread-local, and allocated if the word's section is, either no symbol's or a local or hidden symbol's
 defined at it (not weak, not common), at an address within the label's section (by the model,
 `layout`), and under non-PIC an absolute 8-byte word in writable data to an extern object
@@ -220,11 +220,13 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
   let mut out : Std.HashSet (Nat × Nat) := {}
   for ((sn, es), si) in f.exps.zipIdx do
     for (e, ii) in es.zipIdx do
-      -- Absolute words in allocated storage; PC-relative words and differences in any, a
-      -- non-allocated section included (resolved at link time to a defined label).
+      -- PC-relative words and differences in any storage, a non-allocated section included
+      -- (resolved at link time to a defined label); absolute words in allocated storage, and
+      -- under non-PIC in a non-allocated section too.
       let ok : Bool := match e with
-        | .absW 8 l a => okSec sn && absOk sn && (okTarget sn l a || (nonPic && sn.flags.write && externObject l))
-        | .absW 4 l a => okSec sn && nonPic && okTarget sn l a
+        | .absW 8 l a => (okSec sn && absOk sn && (okTarget sn l a || (nonPic && sn.flags.write && externObject l))) ||
+            (nonPic && !sn.flags.alloc && okTarget sn l a)
+        | .absW 4 l a => nonPic && okTarget sn l a
         | .pcW _ l a => okTarget sn l a
         | .diffW n l1 l2 =>
           match m.labels[l1]?, m.labels[l2]? with
@@ -506,7 +508,10 @@ def stringProgram : Draft A :=
         .ready (Item.float32Bits 0x7fc00001) (.bytes (expectLE 4 0x7fc00001)),
         .ready (Item.float64Bits 0xfff0000000000000) (.bytes (expectLE 8 0xfff0000000000000)),
         a64Oracle.pConstWord 8 Int64.minValue, a64Oracle.pConstWord 4 (-1),
-        a64Oracle.pConstWord 2 65535, a64Oracle.pConstWord 1 (-128)]),
+        a64Oracle.pConstWord 2 65535, a64Oracle.pConstWord 1 (-128),
+        -- PC-relative words to labels of mergeable sections, with a zero addend: `as` keeps the
+        -- labels.
+        pAlign 3, wPc 4 ".Ls" 0, wPc 8 ".Lc16" 0, wPc 4 ".Ls" 2]),
       (.bss, #[pAlign 6, pLabel "b", pZero 100]),
       (.text, #[pAlign 4, pLabel "f", pRet, pAlign 3, pLabel ".L0_0"])],
     symbols := #[{ name := "all", type := .object, definition := some (.atLabel (.bytes 256)) },
@@ -645,6 +650,16 @@ def nonAllocPrelProgram : Draft A :=
         wPc 4 ".Lnq" 4, wPc 8 "nq" 0])],
     symbols := (refSyms ++ [objSym "nq" 8 (b := .«local»)]).toArray }
 
+/-- Absolute words in a non-allocated custom section (non-PIC), resolved at link time: `ABS64`
+and `ABS32` to labels of `.data` (a hidden object, a local label) and of another non-allocated
+section. -/
+def nonAllocAbsProgram : Draft A :=
+  { sections := #[(.data, refData),
+      (.custom ".nl.q" { alloc := false }, #[pLabel ".Lnq", pZero 8, pLabel "nq", pZero 8]),
+      (.custom ".nl.a" { alloc := false }, #[wAbs 8 "h" 0, wAbs 8 ".Ld" 4, wAbs 4 "lo" 8,
+        wAbs 4 ".Lnq" 4, wAbs 8 "nq" 0])],
+    symbols := (refSyms ++ [objSym "nq" 8 (b := .«local»)]).toArray }
+
 /-- The fixtures, each with its target. -/
 def fixtures : List (String × Draft A × Target) :=
   [("custom-tls", customTlsProgram, { assumeCopyRelocs := true }),
@@ -654,7 +669,7 @@ def fixtures : List (String × Draft A × Target) :=
    ("kinds-optin", kindsProgram .nonPic, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
    ("exec-prel", execPrelProgram, {}), ("exec-prel-pie", execPrelProgram, { codeModel := .pie }),
    ("abs-extern", absExternProgram, {}),
-   ("nonalloc-prel", nonAllocPrelProgram, {}), ("nonalloc-prel-pic", nonAllocPrelProgram, { codeModel := .pic }), ("tls-reopen", tlsReopenProgram, {}),
+   ("nonalloc-abs", nonAllocAbsProgram, {}), ("nonalloc-prel", nonAllocPrelProgram, {}), ("nonalloc-prel-pic", nonAllocPrelProgram, { codeModel := .pic }), ("tls-reopen", tlsReopenProgram, {}),
    ("narrow", narrowProgram, {}), ("narrow-pie", narrowProgram, { codeModel := .pie }),
    ("narrow-pic", narrowProgram, { codeModel := .pic }), ("relax", relaxProgram, {}),
    ("prel32-copy", prelForceProgram 4 "eo" .object, { assumeCopyRelocs := true }),
@@ -751,8 +766,8 @@ the target's symbol facts). Those `as` leaves are the relocations; those it reso
 word, are its folded sites; and the bytes of every item whose fixups `as` resolves all, an
 instruction (its encoding, `Encode.encode`, with those fixups) or a data word (a zero field
 with them), resolved (`Fragment.resolve`) with the labels' section offsets, are compared with
-the object's (a message per difference). With the labels' places and the section sizes (the
-local commons at the end of `.bss` included), `compare` checks the rest against the object and
+the object's (a message per difference). With the labels' places, the section sizes (the
+local commons at the end of `.bss` included) and the local commons' offsets, `compare` checks the rest against the object and
 the model. -/
 def libFacts (c : CheckedProgram) (o : Obj) : Fixups × Array String := Id.run do
   let p := c.program
@@ -795,7 +810,8 @@ def libFacts (c : CheckedProgram) (o : Obj) : Fixups × Array String := Id.run d
         let actual := (got.extract pc (pc + bs.length)).toList
         if actual != bs then
           msgs := msgs.push s!"{sn}+{pc}: {what} resolved by the library to {bs}, but as gives {actual}"
-  return ({ relocs := relocs.toList, labels := L.labels, sizes := L.sizes, folded := folded.toList }, msgs)
+  return ({ relocs := relocs.toList, labels := L.labels, sizes := L.sizes, folded := folded.toList,
+            commons := L.commons }, msgs)
 
 /-! ## Driver -/
 
@@ -909,6 +925,16 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
     ("sections, duplicate", a64Oracle,
       { o with secs := o.secs ++ ((o.secs.find? (·.name == ".data")).map fun a => { a with idx := o.secs.length }).toList }, f,
       some "section .data: 2 sections of that name"),
+    -- A second symbol table fails; so does a relocation section linked to another section.
+    ("symbol tables, two", a64Oracle,
+      { o with secs := o.secs ++ ((o.secs.find? (·.«type» == "SYMTAB")).map fun a =>
+          { a with idx := o.secs.length, name := ".symtab2" }).toList }, f,
+      some "2 symbol tables"),
+    ("relocations, sh_link", a64Oracle,
+      { o with secs := o.secs.map fun a => if a.name == ".rela.eh_frame" then { a with link := 0 } else a }, f,
+      some "relocation section .rela.eh_frame: links to section 0"),
+    -- A parsed row dropped fails against the heading's count.
+    ("relocations, count", a64Oracle, { o with rels := o.rels.drop 1 }, f, some "entries declared"),
     -- A second `.note.GNU-stack`, executable, fails.
     ("sections, two stack notes", a64Oracle,
       { o with secs := o.secs ++ ((o.secs.find? (·.name == ".note.GNU-stack")).map fun a =>
@@ -916,7 +942,7 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
       some ".note.GNU-stack: 2 sections"),
     -- An unexpected section with contents fails.
     ("sections, extra", a64Oracle,
-      { o with secs := o.secs ++ [ASec.mk o.secs.length ".rodata.extra" "PROGBITS" "A" 0 8 1 0 0] }, f,
+      { o with secs := o.secs ++ [ASec.mk o.secs.length ".rodata.extra" "PROGBITS" "A" 0 8 1 0 0 0] }, f,
       some "section .rodata.extra: in the object, not the model's"),
     -- 4. Ignored symbols, by section: a `$d` in `.eh_frame` is ignored only there.
     ("ignored", a64Oracle, o.withMark ".eh_frame" "$d" 4, f, none),
@@ -931,6 +957,18 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
       some "mapping symbol $d at .tdata+12")]
   -- The runs over the local commons `as` allocates after `.bss`'s contents (`comm`: they start
   -- at 16), and in a `.bss` made for them alone (`kinds`).
+  -- A PC-relative word's label of a mergeable section, zero addend, replaced by the section
+  -- symbol and the label's offset: `as` keeps the label, so it fails.
+  match ← loadFixture dir "strings" stringProgram {} with
+  | .ok (fs, os) =>
+    match os.rels.find? (fun x => x.sym == ".Ls" && x.type == "R_AARCH64_PREL32" && x.addend == 0),
+        os.syms.find? (·.name == ".Ls"), os.syms.find? (fun x => x.«type» == "SECTION" && x.name == ".rodata.str1.1") with
+    | some rl, some a, some sec =>
+      let os2 := { os with rels := os.rels.map fun x =>
+        if x.sec == rl.sec && x.offset == rl.offset then { x with symIdx := sec.num, sym := sec.name, addend := a.value } else x }
+      cases := cases ++ [("mergeable, PC-relative", a64Oracle, os2, fs, some "relocations differ")]
+    | _, _, _ => msgs := msgs.push "hooks: no PREL32 against .Ls in strings"
+  | .error e => msgs := msgs.push s!"hooks: {e}"
   match ← loadFixture dir "comm" commProgram { assumeCopyRelocs := true, assumeCanonicalPlt := true } with
   | .ok (fc, oc) =>
     cases := cases ++ [("runs, commons", a64Oracle, oc.withMark ".bss" "$x" 16, fc,

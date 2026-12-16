@@ -490,10 +490,10 @@ def ESec.emit (e : ESec) (code : Bool) (bs : Array EByte) : ESec :=
 inductive RelTarget where
   | sym (name : String)
   | loc (sec : String) (off : Int)
-  /-- A local label of a mergeable section, at `off`, with a nonzero addend kept apart (as
+  /-- A local label of a mergeable section, at `off`, the addend kept apart (as
   `tests/elf/compare.py` does): the label selects the entry the linker may move or merge apart
-  from its neighbours, and the addend is from it. With a zero addend the entry is the one at
-  `off` either way, and it is `loc sec off` (`as` refers to it by the section symbol). -/
+  from its neighbours, and the addend is from it. `as` keeps the label for a nonzero addend or
+  a PC-relative word; otherwise it refers to the entry by the section symbol, `loc sec off`. -/
   | merge (sec : String) (off : Int)
   deriving DecidableEq, Repr, Inhabited
 
@@ -579,6 +579,8 @@ structure ASec where
   the section it applies to). -/
   offset : Nat := 0
   info : Nat := 0
+  /-- `sh_link` (`Lk`: for a relocation section, the index of its symbol table). -/
+  link : Nat := 0
   deriving Repr, Inhabited
 
 /-- The text of the first `k` blank-separated tokens of `s` (after its first character, a
@@ -617,7 +619,8 @@ def parseSections (out : String) : List ASec :=
       else (t[n-4]!, t[n-5]!, t[n-6]!, t[n-7]!, t[n-9]!, n - 9)
     return { idx, name := prefixTokens nameEnd rest, type := ty, flags,
              entsize := (hexVal es).getD 0, size := (hexVal size).getD 0, align := al,
-             offset := (hexVal off).getD 0, info := (t[n-2]?.bind String.toNat?).getD 0 }
+             offset := (hexVal off).getD 0, info := (t[n-2]?.bind String.toNat?).getD 0,
+             link := (t[n-3]?.bind String.toNat?).getD 0 }
 
 structure ASym where
   value : Nat
@@ -696,6 +699,16 @@ def parseRelocs (out : String) : List ARel := Id.run do
     rels := rels.push { sec, offset := off, type := ty, sym, addend, symIdx, relOff }
   return rels.toList
 
+/-- `readelf -rW`'s headings: each relocation section's file offset and declared entry count
+(`contains N entries`, or `1 entry`). -/
+def parseRelocHeads (out : String) : List (Nat × Nat) :=
+  (out.splitOn "\n").filterMap fun line => do
+    guard (line.startsWith "Relocation section '")
+    let rest ← ((sdrop line 20).splitOn "' at offset ")[1]?
+    let off ← (rest.splitOn " ").head? >>= hexVal
+    let n ← ((rest.splitOn " contains ")[1]? >>= fun c => (c.splitOn " ").head?) >>= String.toNat?
+    return (off, n)
+
 /-- `objdump -s`: section name → bytes. -/
 def parseContents (out : String) : List (String × Array UInt8) := Id.run do
   let mut res : Array (String × Array UInt8) := #[]
@@ -732,6 +745,8 @@ structure Obj where
   rels : List ARel
   contents : List (String × Array UInt8)
   notes : String
+  /-- Each `readelf -rW` heading's relocation section file offset and declared entry count. -/
+  relHeads : List (Nat × Nat) := []
 
 abbrev Check := StateT (Array String) IO
 
@@ -802,6 +817,8 @@ structure Fixups where
   labels : Std.HashMap String (String × Nat)
   sizes : Std.HashMap String Nat
   folded : List (String × Nat)
+  /-- The local common symbols' offsets in `.bss`. -/
+  commons : Std.HashMap String Nat
 
 /-- Compares the object with the model (and, given, with the library's `fixups`). Returns counts
 of checked sections, symbols and relocations. -/
@@ -825,6 +842,26 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     | [h] => ({ r with sec := ((o.secs.find? fun (x : ASec) => x.idx == h.info).map (fun (x : ASec) => x.name)).getD s!"?{h.info}" }, h.type)
     | hs => ({ r with sec := s!"?({hs.length} relocation sections at {r.relOff})" }, "?")
   let rels := relHdrs.map (·.1)
+  -- At most one symbol table, and one when there are symbols or relocations (`as` leaves it
+  -- out of an object without either), which every relocation section links to (`sh_link`):
+  -- the one the symbol indices are looked up in. Each nonempty relocation section has exactly one heading, whose
+  -- declared count is its size over its entry size and the number of rows parsed.
+  let symtabs := o.secs.filter (·.type == "SYMTAB")
+  if symtabs.length > 1 ||
+      (symtabs.isEmpty && (!o.syms.isEmpty || o.secs.any fun a => a.type == "RELA" || a.type == "REL")) then
+    fail s!"{symtabs.length} symbol tables"
+  for h in o.secs do
+    unless h.type == "RELA" || h.type == "REL" do continue
+    if symtabs.length == 1 && h.link != symtabs[0]!.idx then
+      fail s!"relocation section {h.name}: links to section {h.link}, not the symbol table"
+    if h.size == 0 then continue
+    let rows := (o.rels.filter (·.relOff == h.offset)).length
+    match o.relHeads.filter (·.1 == h.offset) with
+    | [(_, n)] =>
+      if n != rows || (h.entsize > 0 && h.size / h.entsize != n) then
+        fail s!"relocation section {h.name}: {n} entries declared, {rows} parsed, size {h.size} \
+          of entries of {h.entsize}"
+    | hs => fail s!"relocation section {h.name}: {hs.length} headings at its offset"
   -- Local commons: allocated in `.bss` after its contents, in the order of the `.comm`
   -- directives: those `.comm` items place, in program order, then the others in symbol order.
   let mut bssEnd := ((m.secs.find? (·.name == ".bss")).map (·.bytes.size)).getD 0
@@ -963,21 +1000,27 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
   -- Relocations: expected from the words.
   let symInfo (n : String) := f.prog.symbols.find? (·.name == n)
   -- A target normalised as `readelf` shows it after `as`'s folding, with the labels' places.
-  let normWith (labels : Std.HashMap String (String × Nat)) (t : String) (a : Int) : RelTarget × Int :=
-    -- A local label: its section and offset with the addend, but in a mergeable section the
-    -- entry at the label and a nonzero addend apart (`RelTarget.merge`).
+  -- The PC-relative data word types, to whose targets in a mergeable section `as` keeps the
+  -- label even with a zero addend.
+  let pcTypes := [oa.dataRelocType true 4, oa.dataRelocType true 8]
+  let normWith (labels : Std.HashMap String (String × Nat)) (commons : Std.HashMap String Nat)
+      (ty t : String) (a : Int) : RelTarget × Int :=
+    -- A local label: its section and offset with the addend, but in a mergeable section, for a
+    -- nonzero addend or a PC-relative word, the entry at the label and the addend apart
+    -- (`RelTarget.merge`).
     let atLoc (t : String) (a : Int) : RelTarget × Int :=
       let (sec, off) := labels.getD t ("?", 0)
-      if a != 0 && (m.secs.find? (·.name == sec)).any (·.sec.flags.merge) then (.merge sec off, a)
+      if (a != 0 || pcTypes.contains ty) && (m.secs.find? (·.name == sec)).any (·.sec.flags.merge) then
+        (.merge sec off, a)
       else (.loc sec (off + a), 0)
     match symInfo t with
     | some s =>
       match s.definition, s.binding with
-      | some (.common ..), .«local» => (.loc ".bss" ((lcomm.getD t 0 : Nat) + a), 0)
+      | some (.common ..), .«local» => (.loc ".bss" ((commons.getD t 0 : Nat) + a), 0)
       | some (.atLabel ..), .«local» => atLoc t a
       | _, _ => (.sym (displayName t), a)
     | none => atLoc t a
-  let normExpected := normWith m.labels
+  let normExpected := normWith m.labels lcomm
   let mut expRels : Array (String × Nat × String × RelTarget × Int) := #[]
   let mut expFolded : Array (String × Nat) := #[]
   let mut secOffs : Std.HashMap String Nat := {}
@@ -988,16 +1031,16 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
       | .bytes bs => off := off + bs.length
       | .code bs rs =>
         for (o, ty, t, a) in rs do
-          let (tg, ad) := normExpected t a
+          let (tg, ad) := normExpected ty t a
           expRels := expRels.push (s.name, off + o, ty, tg, ad)
         off := off + bs.length
       | .modW n rel t a =>
-        let (tg, ad) := normExpected t a
+        let (tg, ad) := normExpected rel t a
         expRels := expRels.push (s.name, off, rel, tg, ad)
         off := off + n
       | Exp.align k _ => off := off + (2 ^ k - off % 2 ^ k) % 2 ^ k
       | .absW n t a =>
-        let (tg, ad) := normExpected t a
+        let (tg, ad) := normExpected (oa.dataRelocType false n) t a
         expRels := expRels.push (s.name, off, oa.dataRelocType false n, tg, ad)
         off := off + n
       | .pcW n t a =>
@@ -1008,7 +1051,7 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
         if (got.extract off (off + n)).toList != expectLE n v then
           fail s!"{s.name}+{off}: pc-relative word to {t}: expected field {v}"
         if sec != s.name then
-          let (tg, ad) := normExpected t a
+          let (tg, ad) := normExpected (oa.dataRelocType true n) t a
           expRels := expRels.push (s.name, off, oa.dataRelocType true n, tg, ad)
         else expFolded := expFolded.push (s.name, off)
         off := off + n
@@ -1028,7 +1071,8 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     | some a =>
       if a.type == "SECTION" then (.loc (secName a.ndx) (a.value + r.addend), 0)
       else if a.bind != "LOCAL" then (.sym a.name, r.addend)
-      else if r.addend != 0 && (o.secs.find? (·.name == secName a.ndx)).any (·.flags.contains 'M') then
+      else if (r.addend != 0 || pcTypes.contains r.type) &&
+          (o.secs.find? (·.name == secName a.ndx)).any (·.flags.contains 'M') then
         (.merge (secName a.ndx) a.value, r.addend)
       else (.loc (secName a.ndx) (a.value + r.addend), 0)
   for r in rels do
@@ -1072,8 +1116,20 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
       | none => fail s!"label {displayName l}: not in the library's layout"
     for (l, _) in lib.labels.toList do
       unless m.labels.contains l do fail s!"label {displayName l}: in the library's layout, not the model's"
+    -- Its local commons' offsets: the object's symbols' values in `.bss`, and the model's.
+    for (n, off) in lcomm.toList do
+      match lib.commons[n]? with
+      | none => fail s!"local common {displayName n}: not in the library's layout"
+      | some lo =>
+        if lo != off then fail s!"local common {displayName n}: the library places it at .bss+{lo}, the model at {off}"
+        match named.find? (·.name == displayName n) with
+        | some a => if a.value != lo then
+            fail s!"local common {displayName n}: the library places it at .bss+{lo}, as at {a.value}"
+        | none => pure ()
+    for (n, _) in lib.commons.toList do
+      unless lcomm.contains n do fail s!"local common {displayName n}: in the library's layout, not the model's"
     let mf := sortR (lib.relocs.map fun (sec, off, ty, t, a) =>
-      let (tg, ad) := normWith lib.labels t a
+      let (tg, ad) := normWith lib.labels lib.commons ty t a
       (sec, off, ty, tg, ad))
     if mf != g then
       let missing := mf.filter (!g.contains ·)
@@ -1101,7 +1157,7 @@ def readObj (tag obj : String) : IO (Except String Obj) := do
     outs := outs.push out
   let (secs, syms, rels, notes, contents) := (outs[0]!, outs[1]!, outs[2]!, outs[3]!, outs[4]!)
   return .ok { secs := parseSections secs, syms := parseSymbols syms, rels := parseRelocs rels,
-               contents := parseContents contents, notes }
+               contents := parseContents contents, notes, relHeads := parseRelocHeads rels }
 
 /-- The failures of the comparison of the object `o` with the model of `f`, and the counts. -/
 def compareObj (oa : OracleArch A) (f : Final A) (o : Obj) (fixups : Option Fixups := none) :
