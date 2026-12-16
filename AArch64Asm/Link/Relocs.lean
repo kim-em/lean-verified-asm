@@ -101,10 +101,10 @@ input section's alignment (no lowering `SUBALIGN`; else `LinkModel.Placed` and `
 alignment fail).
 `LinkModel.Faithful` does not imply the assumption: a model can meet it and give a name the wrong
 address. Tests against GNU `ld` as a black box give evidence for selected behaviours it relies on,
-not a direct test of it: `tests/aarch64/veneer.sh` checks branch targets through PLT entries and
-veneers, and the AArch64 link oracle (`tests/aarch64/link-oracle.sh`) runs linked code-model
-samples, compares each result with C's and inspects selected ELF fields. Neither builds a
-`LinkModel` or compares one with a linked image.
+not a direct test of it: `tests/aarch64/veneer.sh` checks where a branch lands (a veneer, and
+where it goes, or a PLT entry, but not where the entry goes), and the AArch64 link oracle
+(`tests/aarch64/link-oracle.sh`) runs linked code-model samples, compares each result with C's and
+inspects selected ELF fields. Neither builds a `LinkModel` or compares one with a linked image.
 
 The GOT kinds' addend is 0 (`Encode.encode_got_addend`, `itemFixups_got_addend`: the encoder
 emits them only for a bare `:got:s` and `:got_lo12:s`), so their target is the slot itself,

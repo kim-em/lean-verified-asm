@@ -388,9 +388,9 @@
     premises (`ADR_GOT_PAGE`'s unchecked by `ld`) are hypotheses. The tests against GNU `ld` give
     evidence for selected behaviours these rely on, not a direct test of them: the link oracle
     runs linked samples, compares each result with C's and inspects selected ELF fields, but
-    builds no `LinkModel`; `tests/aarch64/veneer.sh` checks where `ld`'s veneers and PLT entries
-    send a branch, the offset into a PLT entry included, without running the PLT entry. Nothing
-    checks the whole `Veneer` contract.
+    builds no `LinkModel`; `tests/aarch64/veneer.sh` checks that a branch lands at a veneer's
+    entry and where the veneer goes, and that a branch lands at a PLT entry (the offset into it
+    included), but not where the PLT entry goes. Nothing checks the whole `Veneer` contract.
   - Not done here: the PIC and interposition harnesses (the two-library test and its
     hidden-visibility counterpart, milestone 19), the TLS kinds (20), and the property note
     (21).

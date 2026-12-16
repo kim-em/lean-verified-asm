@@ -144,9 +144,9 @@ name the unit defines), with the PLT entry or the veneer modelled at `T`.
   theorem's addend-aware targets (`PLT(l) + A`, an offset of `A` from the stub's entry; a veneer
   for `l + A`) are not what these theorems take, and a `bl ext+4` that `ld` sends to `ext@plt+4`
   is not claimed to reach `ext`'s binding plus 4.
-* The first call through a lazily bound PLT entry, whose resolver updates `.got.plt` (and the
-  stack below `sp`) before reaching the function: `Veneer` keeps memory, so it describes a
-  resolved entry (`-z now`, or a later call).
+* The first call through a lazily bound PLT entry, whose resolver updates `.got.plt` before
+  reaching the function, and leaves it updated: `Veneer` keeps memory at the arrival, so it
+  describes a resolved entry (`-z now`, or a later call).
 * The body behind a canonical PLT entry. The binding is the callable address: for a function
   given a canonical PLT entry in a non-PIC executable (`LinkCore.inUnit`) it is the entry, and
   the call theorems reach the entry (with `Veneer.refl` for a `bl` resolved to it), not the
@@ -828,9 +828,10 @@ may be modelled in it. It is a run of that Kraken executable, not an opaque summ
 Kraken cannot express (an authenticating `-z pac-plt` entry) cannot be traversed, and a run that
 Kraken allows may still fault on a BTI-guarded page (Kraken checks no landing pad). A PLT entry
 whose slot is not yet
-resolved (lazy binding) first runs the dynamic linker's resolver, which uses the stack below `sp`
-and so does not leave memory unchanged: the assumption describes a resolved entry (`-z now`, or
-after the first call).
+resolved (lazy binding) first runs the dynamic linker's resolver, which writes the resolved
+address into the `.got.plt` slot and leaves it there, so memory at the first arrival at `a`
+differs from memory at the call: the assumption describes a resolved entry (`-z now`, or after
+the first call).
 
 The postcondition holds at the **first** visit to `a` (`stepUntil`): a stub that reached `a` with
 a clobbered argument register, and only later came back to `a` with it restored, does not

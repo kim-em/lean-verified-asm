@@ -815,7 +815,8 @@ function a canonical PLT entry:
   `nonPic` with the opt-in). Black box: for an untyped reference to a provider that exports the
   function untyped, `ld` copies the function's bytes into the executable's data
   (`R_AARCH64_COPY`) instead of making a canonical PLT entry, and a call through the address
-  faults. Typed, it makes the entry;
+  faults. If either the reference or the provider's export is typed, it makes the entry; the
+  checker, which cannot see the provider, asks for the reference to be typed;
 * `ld` makes the executable's dynamic symbol record the entry's address (`st_value` nonzero,
   `SHN_UNDEF`), which every module's lookup then reaches;
 * the program must force the entry (`Check.forcesCanonicalPlt`). Any reference from an
@@ -1081,10 +1082,12 @@ facts the rules depend on:
   PC-relative reference that takes an address (`adrp`, and other forms by section; not a `b`/`bl`,
   which goes through an ordinary PLT entry) makes `ld` copy a shared library's object, as on
   x86-64, or give its function a canonical PLT entry, unlike x86-64, where `leaq f(%rip)` alone
-  gets an ordinary PLT entry ([`ASM-x86_64.md`](ASM-x86_64.md), "Canonical PLT entries"). The
-  entry needs a typed reference: when both the reference and the provider's export are untyped
-  (`STT_NOTYPE`), `ld` copies the function's bytes into data instead (`R_AARCH64_COPY`), and a
-  call through the address faults (see "Canonical PLT entries"). Under `-pie` and `-shared`, `ld`
+  gets an ordinary PLT entry ([`ASM-x86_64.md`](ASM-x86_64.md), "Canonical PLT entries"). Either
+  side can supply the function type: `ld` makes the entry if the reference or the provider's
+  export is `STT_FUNC`, and only when both are untyped (`STT_NOTYPE`) does it copy the function's
+  bytes into data instead (`R_AARCH64_COPY`), so that a call through the address faults (black
+  box, 2.42, 2.45.1 and 2.46). The checker cannot see the provider, so it asks for a typed
+  reference (see "Canonical PLT entries"). Under `-pie` and `-shared`, `ld`
   refuses `adrp` to such a name instead (see "What `ld` refuses"). The forcing rules are under
   "Copy relocations" and "Canonical PLT entries".
 * **What `ld` refuses.** Under `-pie` and `-shared`, `ld` refuses `adrp` to a name that may bind
@@ -1273,8 +1276,9 @@ relocation where they can be (PLAN.md, *Code models*):
     section's alignment (no lowering `SUBALIGN`; else `LinkModel.Placed` and the dynamic word's
     alignment fail). No premise of the
     theorems implies the assumption: a model can meet them all and give a name the wrong address.
-    It is tested empirically against GNU `ld` as a black box: `tests/aarch64/veneer.sh` (branch
-    targets through PLT entries and veneers), and the AArch64 link oracle
+    It is tested empirically against GNU `ld` as a black box: `tests/aarch64/veneer.sh` (where a
+    branch lands, at a veneer or a PLT entry, and where the veneer goes, but not where the PLT
+    entry goes), and the AArch64 link oracle
     (`tests/aarch64/link-oracle.sh`, 16.9), which runs linked code-model samples, compares each
     result with C's and inspects selected ELF fields. That is evidence for selected behaviours
     the assumption relies on, not a direct test of it: the oracle builds no `LinkModel` and does
@@ -1414,12 +1418,15 @@ change other state on the way and restore it before it arrives.
   with a clobbered argument register, and only later came back to `a` with it restored, does not
   satisfy `Veneer`.
 * A PLT entry whose slot is not yet resolved (lazy binding) first runs the dynamic linker's
-  resolver, which uses the stack below `sp` and so does not leave memory unchanged. The
-  assumption describes a resolved entry (`-z now`, or after the first call).
+  resolver, which writes the resolved address into the `.got.plt` slot and leaves it there, so
+  memory at the first arrival at the callee differs from memory at the call. The assumption
+  describes a resolved entry (`-z now`, or after the first call).
 
 Nothing proves `Veneer` of `ld`'s actual stubs. The tests give evidence for the part they can
-observe: `tests/aarch64/veneer.sh` checks where `ld`'s veneers and PLT entries send a branch,
-and the link oracle's veneer sample that its veneers write only `x16` and `x17` and that the
+observe: `tests/aarch64/veneer.sh` checks that a branch lands at a veneer's entry and decodes
+where the veneer goes, and that `bl ext` and `bl ext+4` land at `ext@plt` and `ext@plt+4`; it does
+not check where a PLT entry transfers control (the entry-to-binding part of `Veneer`). The link
+oracle's veneer sample that its veneers write only `x16` and `x17` and that the
 calls return the right value (see "Testing on AArch64").
 
 ### The lowering theorems
@@ -1552,9 +1559,9 @@ needs a binding, so a missing lookup is never read as 0.
 
 * Calls with an addend: the emitters make none, and the range theorem's addend-aware targets are
   not a guarantee of transfer to the binding plus the addend.
-* The first call through a lazily bound PLT entry: its resolver writes `.got.plt` (and the stack)
-  before reaching the function, while `Veneer` keeps memory, so a transfer through a PLT entry
-  assumes the slot already resolved (`-z now`, or a later call).
+* The first call through a lazily bound PLT entry: its resolver writes `.got.plt` before reaching
+  the function and leaves it written, while `Veneer` keeps memory at the arrival, so a transfer
+  through a PLT entry assumes the slot already resolved (`-z now`, or a later call).
 * The body behind a canonical PLT entry: the call reaches the entry, the callable address.
 * Calls that bypass a canonical PLT entry. A shared object may take a function's address and
   get the executable's canonical PLT entry, yet call it through its own PLT and reach the body
@@ -1680,13 +1687,14 @@ Notes on the table:
 **Relocations the linker makes.** `R_AARCH64_COPY` (1024), `GLOB_DAT` (1025), `JUMP_SLOT` (1026)
 and `RELATIVE` (1027) are never emitted. They are `ld`'s, and the link model gives their effect:
 copies and canonical PLT entries as `inUnit` names, filled GOT slots (`GotFilled`), PLT entries
-through `Veneer`, and load-time values (see "The range theorem"). The link oracle checks
-some of them exactly: the copy relocations of its copy samples and cases, and the `JUMP_SLOT` of a
-dynamic call to an undefined weak name. For the non-PIE and PIE executables linked against a
-provider library (`libprov.so`), it checks only that there is at least one dynamic relocation
-(any of `GLOB_DAT`, `ABS64` or `JUMP_SLOT`) per tested name the library supplies, and no copy
-relocation; it does not match relocations to reference sites.
-`IRELATIVE` (1032) is out of scope: the program cannot define an ifunc.
+through `Veneer`, and load-time values (see "The range theorem"). The link oracle checks some of
+them exactly: the copy relocations of its copy samples and cases. For a dynamic call to an
+undefined weak name it checks the branch's destination (the PLT entry) and that some `JUMP_SLOT`
+against the name is present, not its offset, addend or number. For the non-PIE and PIE executables
+linked against a provider library (`libprov.so`), it checks only that there is at least one
+dynamic relocation (any of `GLOB_DAT`, `ABS64` or `JUMP_SLOT`) per tested name the library
+supplies, and no copy relocation; it does not match relocations to reference sites. `IRELATIVE`
+(1032) is out of scope: the program cannot define an ifunc.
 
 **Kinds not in scope**, each refused by the checker or not expressible in Kraken's AST:
 
