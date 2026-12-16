@@ -599,8 +599,39 @@ def words (items : List AArch64Asm.Item) : AArch64Asm.Program :=
 #guard errs (words [wordAt 4 (plus ".Lx" 4294967296), wordAt 4 (rel (plus ".Lx" 4294967296)),
     wordAt 4 (plus ".Lx" (-2147483649))]) ==
   ["reference sections[0].items[0]", "reference sections[0].items[1]", "reference sections[0].items[2]"]
-#guard errs (words [wordAt 4 (plus ".Lx" 2147483647), wordAt 4 (rel (plus ".Lx" (-2147483648))),
+#guard errs (words [wordAt 4 (plus ".Lx" 2147483639), wordAt 4 (rel (plus ".Lx" (-2147483648))),
     wordAt 8 (plus ".Lx" 4294967296), wordAt 8 (rel (plus ".Lx" 4294967296))]) == []
+-- A 4-byte word to a local label: GNU as folds it into the section symbol with the addend
+-- `.Lx`'s offset plus `A` and refuses it unless that is in `(-2^32, 2^32)`, absolute or relative
+-- (black box, 2.42, 2.45.1, 2.46: "value of 0000000100000000 too large for field of 4 bytes").
+-- `.Lx` is at `2^31 + 8`: `A = 2^31 - 9` gives `2^32 - 1`, accepted; `2^31 - 8` gives `2^32`,
+-- refused, though the addend and the address are within their bounds. A global `.Lx`, which
+-- `as` keeps in the relocation, is not folded.
+#guard errs (words [wordAt 4 (plus ".Lx" 2147483640), wordAt 4 (rel (plus ".Lx" 2147483640))]) ==
+  ["reference sections[0].items[0]", "reference sections[0].items[1]"]
+#guard errs (words [wordAt 4 (plus ".Lx" 2147483639), wordAt 4 (rel (plus ".Lx" 2147483639))]) == []
+#guard (checkErrors {} (words [wordAt 4 (plus ".Lx" 2147483640)])).toList.map toString ==
+  ["sections[0].items[0]: .4byte .Lx+2147483640: the 4-byte word to \".Lx\"+2147483640: \
+    GNU as folds it to section .bss plus 4294967296 (the label's offset plus the addend), which is \
+    not in (-2^32, 2^32), and refuses it"]
+-- A global label, which `as` keeps in the relocation, is not folded: only the addend is bounded.
+def bigBssG : AArch64Asm.Section :=
+  { name := .bss, items := [.zero (2 ^ 31 + 8), Item.label "gx", .zero (2 ^ 32)] }
+def wordsGlobal (items : List AArch64Asm.Item) : AArch64Asm.Program :=
+  { sections := [{ name := .data, items }, bigBssG],
+    symbols := [{ name := "gx", type := .object, definition := some (.atLabel (.bytes 8)) }] }
+#guard errs (wordsGlobal [wordAt 4 (plus "gx" 2147483647),
+  wordAt 4 (rel (plus "gx" 2147483647))]) == []
+-- A word relative to itself to a label of its own section, which `as` resolves: `as` checks the
+-- same value, global or not (black box), but the structural checker already refuses such a word
+-- in a section of `2^31` bytes or more (`wordMayOverflow`), so the value is in range.
+def selfRel (a : Int64) (glob : Bool) : AArch64Asm.Program :=
+  let y : Symbol := { name := "ly", type := .object, definition := some (.atLabel (.bytes 8)) }
+  { sections := [{ name := .data, items := [.zero (2 ^ 31 - 8), wordAt 4 (rel (plus "ly" a)),
+      Item.label "ly", .zero 8] }],
+    symbols := [if glob then y else { y with binding := .«local» }] }
+#guard [false, true].all fun g =>
+  (checkErrors {} (selfRel 4 g)).toList.map toString == ["sections[0].items[1]: wordMayOverflow 4"]
 #guard errs (words [wordAt 8 (plus ".Lx" (-2147483649)), wordAt 8 (plus ".Lx" (-2147483656))]) == []
 
 -- P2: an `adrp` addend in `[-2^31, 2^31)` (GNU ld rejects `adrp x0, .Lx+2^32` at `.Lx`, black box).
@@ -629,18 +660,23 @@ def printed' : List (String × AArch64Asm.Program) :=
    ("aligned", aligned), ("sample", sample), ("localcomms", localComms),
    ("extent", extent (2 ^ 20 + 8)), ("extentshort", extent 4), ("lo12", lo12Moved 16),
    ("alias", folded wWeak (.sub (L ".Lw") (L ".Lz"))),
-   ("words", words [wordAt 4 (plus ".Lx" 2147483647), wordAt 4 (rel (plus ".Lx" (-2147483648)))])] ++
+   ("words", words [wordAt 4 (plus ".Lx" 2147483639), wordAt 4 (rel (plus ".Lx" 2147483639)),
+     wordAt 4 (rel (plus ".Lx" (-2147483648)))]),
+   ("wordsglobal", wordsGlobal [wordAt 4 (plus "gx" 2147483647),
+     wordAt 4 (rel (plus "gx" 2147483647))])] ++
   (condClasses.zipIdx.flatMap fun ((b, r), k) =>
     [(s!"fwd{k}", fwd b (r - 8)), (s!"fwd{k}r", fwd b (r - 4)), (s!"bwd{k}", bwd b r),
      (s!"bwd{k}r", bwd b (r + 4))])
 
 /-- Programs `as` must reject as printed, unrelaxed: one word past each conditional branch's
-range, and `adr`'s. -/
+range, and `adr`'s, and a 4-byte word whose folded value is `2^32` (`foldedWordIssue`). -/
 def rejected : List (String × AArch64Asm.Program) :=
   (condClasses.zipIdx.flatMap fun ((b, r), k) =>
     [(s!"fwd{k}", fwd b (r - 4)), (s!"bwd{k}", bwd b (r + 4))]) ++
   [("adrfwd", text [adr (L ".Lt"), .zero (2 ^ 20 - 4), Item.label ".Lt", Item.int 1 0]),
-   ("adrbwd", bwd adr (2 ^ 20 + 4))]
+   ("adrbwd", bwd adr (2 ^ 20 + 4)),
+   ("wordsfold", words [wordAt 4 (plus ".Lx" 2147483640)]),
+   ("wordsfoldrel", words [wordAt 4 (rel (plus ".Lx" 2147483640))])]
 
 #guard printed'.all fun (_, p) => ok p
 #guard rejected.all fun (_, p) => p.check == []

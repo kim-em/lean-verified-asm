@@ -782,7 +782,16 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
   x86-64's bound). The range
   theorem's windows include both. An `adrp` and a 4-byte data word have an addend in
   `[-2^31, 2^31)`: `as` rejects `.4byte .Lx+2^32`, absolute or relative, and `ld` rejects
-  `adrp x0, .Lx+2^32` at `.Lx` (black box).
+  `adrp x0, .Lx+2^32` at `.Lx` (black box). A 4-byte word to a local label (not in the symbol
+  table, or of local binding) is folded by `as` into a relocation against the section symbol,
+  with the label's offset plus `A` as its addend, and `as` refuses the word unless that value is
+  in `(-2^32, 2^32)` (`foldedWordIssue`). Black box, 2.42, 2.45.1 and 2.46 alike: with `.Lx` at
+  `2^31 + 8` in `.bss`, `.4byte .Lx+(2^31-9)` and `.4byte .Lx+(2^31-9)-.` assemble, and
+  `2^31 - 8` gives "value of 0000000100000000 too large for field of 4 bytes", for `ABS32` and
+  `PREL32` alike (2-byte words behave the same at `2^16`; 8-byte words and instructions are not
+  checked). To a global label, kept in the relocation, `as` checks only the addend. A word
+  relative to itself that `as` resolves is checked the same way, but the structural checker
+  already keeps its section below `2^31` bytes (`wordMayOverflow`).
 * **Scaled `:lo12:` accesses** (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or
   `prfm` of 2, 4 or 8 bytes) to `l + a`, for a label of this program, are at a multiple of the
   access size at the final layout. The label's section must also be guaranteed that alignment

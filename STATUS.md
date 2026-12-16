@@ -360,6 +360,14 @@
     not feasible (imperative passes over hash maps); the probe states it as a test.
   - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
     errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
+- **Fix: folded 4-byte words** (after 16.4; branch `fix-a64-word-fold`). GNU `as` folds a
+  4-byte data word to a local label into the section symbol plus the label's offset plus `A`,
+  and refuses the word unless that value is in `(-2^32, 2^32)` (black box, 2.42, 2.45.1, 2.46;
+  `lxa-scratch/m164-probe/p19.sh`). The checker now refuses such words
+  (`Interface.foldedWordIssue`), and `tests/A64LayoutTests.lean`'s `words` program, which 16.4
+  had moved past that bound (hosted arm64 CI red since `9fab047`), is back within it, with a
+  boundary case on each side (`wordsfold` and `wordsfoldrel` in `rejected`, which
+  `tests/aarch64/layout.sh` checks `as` refuses) and a global label that is not folded.
 - **The AArch64 code-model checker and link check** (milestone 16, step 16.4; branch
   `m16-codemodel`; `docs/ASM-aarch64.md`, "References and code models"). They replace milestone
   15's conservative reference rule, and 16.3's temporary refusal of the GOT forms.

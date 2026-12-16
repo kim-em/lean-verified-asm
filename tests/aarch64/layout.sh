@@ -8,8 +8,9 @@
 # name, `b.al`/`b.nv`, `adr`), and the AArch64 `as` on PATH must assemble each with
 # --fatal-warnings (it rejects a conditional branch out of range, so a branch relaxation missed
 # fails here), with every section of the size our layout gives it and every label at our
-# offset. Each program of `rejected` (unrelaxed, one word past a branch's or `adr`'s range) must
-# be rejected by `as` with an out-of-range error, so the ranges the layout uses are `as`'s. The
+# offset. Each program of `rejected` (unrelaxed, one word past a branch's or `adr`'s range, or a
+# 4-byte word whose folded value is 2^32) must be rejected by `as` with an out-of-range error
+# ("too large for field" for the word), so the ranges the layout uses are `as`'s. The
 # CI step "AArch64: layout and relaxation agree with as". Further AArch64 assemblers, such as
 # other binutils versions, can be given in LXA_A64_EXTRA_AS, separated by spaces, or as
 # binutils directories in LXA_A64_EXTRA_BIN (as for tests/aarch64/printed.sh).
@@ -31,7 +32,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # here independently of `a64-layout`, so that an empty or short `NAME.branches` fails.
 want_branches() {
   case $1 in
-    concat|localcomms|alias|words) echo 0 ;;
+    concat|localcomms|alias|words|wordsglobal) echo 0 ;;
     samename|aligned|lo12|fwd[0-9]|bwd[0-9]) echo 1 ;;
     samenamefar|bal|adr|sample|extent|extentshort|fwd[0-9]r|bwd[0-9]r) echo 2 ;;
     shrink) echo 3 ;;
@@ -102,9 +103,9 @@ for asm in as "${extra[@]}"; do
   while read -r name; do
     if "$asm" --fatal-warnings -o "$tmp/r.o" "$tmp/$name.reject.s" 2> "$tmp/err"; then
       echo "FAIL: $asm accepts $name.reject.s, one word past the range"; fail=1
-    elif ! grep -qi "out of range" "$tmp/err"; then
+    elif ! grep -qiE "out of range|too large for field" "$tmp/err"; then
       echo "FAIL: $asm rejects $name.reject.s, but not as out of range:"; head -3 "$tmp/err"; fail=1
-    else echo "layout: $asm rejects $name.reject.s: $(grep -i -m1 "out of range" "$tmp/err" | sed 's/^[^:]*:[0-9]*: //')"; fi
+    else echo "layout: $asm rejects $name.reject.s: $(grep -iE -m1 "out of range|too large for field" "$tmp/err" | sed 's/^[^:]*:[0-9]*: //')"; fi
   done < "$tmp/rejected"
   n=$((n + 1))
 done
