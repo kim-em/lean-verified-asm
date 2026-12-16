@@ -812,6 +812,10 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     | some i => (o.secs.find? (·.idx == i)).map (·.name) |>.getD s!"?{i}"
     | none => ndx
   let secOf (name : String) := o.secs.find? (·.name == name)
+  -- The sections `as` makes of its own and relocates itself, the only exemptions from the
+  -- comparisons of the object's sections and relocations with the model's, both ways: the
+  -- CFI's `.eh_frame` and the line information's `.debug_*`.
+  let asMetadata (n : String) : Bool := n == ".eh_frame" || n.startsWith ".debug_"
   -- Each relocation's section: the one its relocation section's header applies it to
   -- (`sh_info`), found by the header's file offset, not by its name.
   let rels := o.rels.map fun r =>
@@ -875,7 +879,7 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     if a.idx == 0 || a.type == "NULL" || secs.any (·.name == a.name) then continue
     let isDefault := [".text", ".data", ".bss"].contains a.name && a.size == 0
     let isMeta := ["RELA", "REL", "SYMTAB", "STRTAB", "NOTE"].contains a.type ||
-      a.name == ".note.GNU-stack" || a.name == ".eh_frame" || a.name.startsWith ".debug_"
+      a.name == ".note.GNU-stack" || asMetadata a.name
     unless isDefault || isMeta do
       fail s!"section {a.name}: in the object, not the model's ({a.type}, {a.size} bytes)"
   -- `.note.GNU-stack` and the architecture's notes.
@@ -1026,6 +1030,12 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     if let some a := o.syms.find? (·.num == r.symIdx) then
       if a.type != "SECTION" && a.name != r.sym then
         fail s!"{r.sec}+{r.offset}: relocation names {r.sym}, but its symbol {r.symIdx} is {a.name}"
+  -- Every relocation applies to a program section, compared below in both directions, or to
+  -- metadata `as` relocates itself (the CFI's `.eh_frame`, the line information's `.debug_*`).
+  for r in rels do
+    unless progSecs.contains r.sec || asMetadata r.sec do
+      fail s!"relocation at {r.sec}+{r.offset} ({r.type} {r.sym}): applies to a section the model \
+        does not have"
   let actRels := (rels.filter (progSecs.contains ·.sec)).map fun r =>
     let (t, a) := normActual r
     (r.sec, r.offset, r.type, t, a)

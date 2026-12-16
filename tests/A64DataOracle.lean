@@ -179,8 +179,8 @@ def errText (es : Array AArch64Asm.Error) : List String := es.toList.take 3 |>.m
 
 /-- The positions of the data words of `f` every target must accept, by construction (the
 rules of docs/ASM-aarch64.md, stated here apart from the checker): a PC-relative word, an
-absolute 8-byte one, or under non-PIC an absolute 4-byte one, in an allocated section that is
-not thread-local (and for an absolute word writable, unless under non-PIC), to a label of an
+absolute 8-byte one, or under non-PIC an absolute 4-byte one, in an allocated section,
+thread-local ones included (and for an absolute word writable, unless under non-PIC), to a label of an
 allocated section that is not thread-local, either no symbol's or a local or hidden symbol's
 defined at it (not weak, not common), at an address within the label's section (by the model,
 `layout`), and under non-PIC an absolute 8-byte word in writable data to an extern object
@@ -190,7 +190,9 @@ needs a text relocation, folds to a weak label or may overflow. -/
 def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run do
   let m := layout a64Oracle f
   let nonPic := match t.codeModel with | .nonPic => true | _ => false
-  let okSec (s : SectionName) := s.flags.alloc && !s.isTls
+  -- Thread-local storage is fine (the data-word rules apply unchanged); thread-local targets are
+  -- not (`okTarget`).
+  let okSec (s : SectionName) := s.flags.alloc
   -- An absolute word needs a writable section unless under non-PIC (else a text relocation).
   let absOk (s : SectionName) := s.flags.write || nonPic
   let symOk (l : String) : Bool := match f.prog.symbols.find? (fun (sy : Symbol) => sy.name == l) with
@@ -320,7 +322,7 @@ directly (`direct`, under every code model: hidden, local, a local label) and th
 (global names), with addends; `bl` and `b` with addends to a hidden function of another section,
 and to a local one there; and the branches and `adr` `as` resolves within the section, with the
 encoder's bytes of the same instruction with its literal displacement (and the driver
-compares `as`'s with the symbolic fragment resolved: `libBytes`). -/
+compares `as`'s with the symbolic fragment resolved: `libFacts`). -/
 def kindsCode (direct : List String) (gotSyms : List String) (callSyms : List String) :
     Array (PItem A) := Id.run do
   let mut out := #[pAlign 2, pLabel "f"]
@@ -617,6 +619,15 @@ def tlsReopenProgram : Draft A :=
     symbols := (refSyms ++ [({ name := "t1", type := .tlsObject, definition := some (.atLabel (.bytes 8)) } : Symbol),
       { name := "t2", type := .tlsObject, definition := some (.atLabel (.bytes 12)) }]).toArray }
 
+/-- PC-relative words before code in an executable section: `PREL32` and `PREL64` to a hidden
+object of `.data` (relocations) and to a label of the section (folded), then a function; the
+mapping runs `$d` at 0 and `$x` at the code (non-PIC and PIE). -/
+def execPrelProgram : Draft A :=
+  { sections := #[(.data, refData),
+      (.custom ".text.p" { exec := true }, #[pAlign 3, wPc 4 "h" 0, wPc 8 "h" 8, wPc 4 ".Lpc" 0,
+        wPc 8 ".Lpc" 4, pAlign 2, pLabel "pf", pNop, pLabel ".Lpc", pRet, pLabel ".Lpf_end"])],
+    symbols := (refSyms ++ [fnSym "pf" ".Lpf_end"]).toArray }
+
 /-- The fixtures, each with its target. -/
 def fixtures : List (String × Draft A × Target) :=
   [("custom-tls", customTlsProgram, { assumeCopyRelocs := true }),
@@ -624,6 +635,7 @@ def fixtures : List (String × Draft A × Target) :=
    ("kinds-pic", kindsProgram .pic, { codeModel := .pic }),
    ("ro-prel-pie", roPrelProgram, { codeModel := .pie }), ("ro-prel-pic", roPrelProgram, { codeModel := .pic }),
    ("kinds-optin", kindsProgram .nonPic, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
+   ("exec-prel", execPrelProgram, {}), ("exec-prel-pie", execPrelProgram, { codeModel := .pie }),
    ("abs-extern", absExternProgram, {}), ("tls-reopen", tlsReopenProgram, {}),
    ("narrow", narrowProgram, {}), ("narrow-pie", narrowProgram, { codeModel := .pie }),
    ("narrow-pic", narrowProgram, { codeModel := .pic }), ("relax", relaxProgram, {}),
@@ -715,81 +727,63 @@ def runRefusal (dir : String) (rf : Refusal) : IO (Array String) := do
       expected it to {want}: {err}"
   return msgs
 
-/-- The checked program's own relocations (`itemFixups` at the offsets of `Layout.finalLayout`),
-without those `as` resolves (`fixupResolvedByAs`, with the target's symbol facts), its labels'
-places and its section sizes (the local commons at the end of `.bss` included): `compare`
-checks them against the object besides the draft's expectations, the sizes for each section
-the model expects. -/
-def libFixups (c : CheckedProgram) : Fixups :=
-  let p := c.program
-  let t := c.target
-  let L := Layout.finalLayout p
-  let fx := p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
-    (itemFixups it).filterMap fun x =>
-      if fixupResolvedByAs x (AArch64Asm.Item.isInstr it)
-          (p.relocInfo t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt s.name.name x.symbol)
-      then none
-      else some (s.name.name, L.offset (si, ii) + x.offset, x.kind.elfName, x.symbol, x.addend)
-  let folded := p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.filterMap fun (it, ii) =>
-    match it with
-    | .kraken (.word n e) => (AArch64.wordFixup n e).bind fun x =>
-      if fixupResolvedByAs x false
-          (p.relocInfo t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt s.name.name x.symbol)
-      then some (s.name.name, L.offset (si, ii)) else none
-    | _ => none
-  { relocs := fx, labels := L.labels, sizes := L.sizes, folded }
-
-/-- The bytes `as` resolves, by the library: every instruction of the checked program whose
-fixups `as` resolves all (`fixupResolvedByAs`; none, or the branches and `adr` within the
-section), its symbolic fragment (`Encode.encode`), and every data word whose fixup `as` folds
-(`AArch64.wordFixup`: `PREL32` and `PREL64` to a label of its section), a zero field with that
-fixup, resolved (`Fragment.resolve`) at its offset of `Layout.finalLayout` with the labels'
-section offsets, and compared with the object's. Returns a message per difference. -/
-def libBytes (c : CheckedProgram) (o : Obj) : Array String := Id.run do
+/-- The checked program's own facts, from one pass over `itemFixups`, the entries under test:
+each item's fixups at the offsets of `Layout.finalLayout`, split by `fixupResolvedByAs` (with
+the target's symbol facts). Those `as` leaves are the relocations; those it resolves, in a data
+word, are its folded sites; and the bytes of every item whose fixups `as` resolves all, an
+instruction (its encoding, `Encode.encode`, with those fixups) or a data word (a zero field
+with them), resolved (`Fragment.resolve`) with the labels' section offsets, are compared with
+the object's (a message per difference). With the labels' places and the section sizes (the
+local commons at the end of `.bss` included), `compare` checks the rest against the object and
+the model. -/
+def libFacts (c : CheckedProgram) (o : Obj) : Fixups × Array String := Id.run do
   let p := c.program
   let t := c.target
   let L := Layout.finalLayout p
   let at_ (l : Kraken.Label) : Option Int := L.labels[l]?.map fun (_, off) => (off : Int)
+  let mut relocs := #[]
+  let mut folded := #[]
   let mut msgs := #[]
   for (s, si) in p.sections.zipIdx do
-    if s.name.flags.nobits then continue
-    let got := ((o.contents.find? (·.1 == s.name.name)).map (·.2)).getD #[]
-    let resolved (inCode : Bool) (x : VerifiedAsm.Encode.Fixup Encode.RelocKind) :=
-      fixupResolvedByAs x inCode
-        (p.relocInfo t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt s.name.name x.symbol)
+    let sn := s.name.name
+    let got := ((o.contents.find? (·.1 == sn)).map (·.2)).getD #[]
     for (it, ii) in s.items.zipIdx do
       let pc := L.offset (si, ii)
-      -- The item's fragment, when `as` resolves all its fixups, and what to call it.
-      let (what, frag) ← match it with
+      let fixes := itemFixups it
+      let isRes (x : VerifiedAsm.Encode.Fixup Encode.RelocKind) :=
+        fixupResolvedByAs x (AArch64Asm.Item.isInstr it)
+          (p.relocInfo t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt sn x.symbol)
+      let (res, kept) := fixes.partition isRes
+      for x in kept do
+        relocs := relocs.push (sn, pc + x.offset, x.kind.elfName, x.symbol, x.addend)
+      -- The bytes of an item `as` resolves entirely, from these very fixups.
+      let base : Option (String × List UInt8) := match it with
         | .kraken (.instr i) =>
           let i : Instr := i
           match Encode.encode i with
-          | .error e =>
-            msgs := msgs.push s!"{s.name.name}+{pc}: the encoder refuses {i}: {e}"
-            continue
-          | .ok frag =>
-            if frag.fixups.all (resolved true) then pure (toString i, frag) else continue
-        | .kraken (.word n e) =>
-          match AArch64.wordFixup n e with
-          | some x =>
-            if resolved false x then pure (s!"the {n}-byte word to {x.symbol}", { bytes := List.replicate n 0, fixups := [x] })
-            else continue
-          | none => continue
-        | _ => continue
+          | .ok frag => some (toString i, frag.bytes)
+          | .error _ => none
+        | .kraken (.word n _) =>
+          if res.isEmpty then none else some (s!"the {n}-byte word", List.replicate n 0)
+        | _ => none
+      if let .kraken (.word ..) := it then
+        for x in res do folded := folded.push (sn, pc + x.offset)
+      let some (what, bytes) := base | continue
+      unless kept.isEmpty && !s.name.flags.nobits do continue
+      let frag : VerifiedAsm.Encode.Fragment Encode.RelocKind := { bytes, fixups := res }
       match frag.resolve at_ pc with
-      | .error e => msgs := msgs.push s!"{s.name.name}+{pc}: cannot resolve {what}: {e}"
+      | .error e => msgs := msgs.push s!"{sn}+{pc}: cannot resolve {what}: {e}"
       | .ok bs =>
         let actual := (got.extract pc (pc + bs.length)).toList
         if actual != bs then
-          msgs := msgs.push s!"{s.name.name}+{pc}: {what} resolved by the library to {bs}, \
-            but as gives {actual}"
-  return msgs
+          msgs := msgs.push s!"{sn}+{pc}: {what} resolved by the library to {bs}, but as gives {actual}"
+  return ({ relocs := relocs.toList, labels := L.labels, sizes := L.sizes, folded := folded.toList }, msgs)
 
 /-! ## Driver -/
 
 /-- Checks one program under `t` (a random one made acceptable first, `accept`), prints the
 checked program, assembles it and compares the object with the model and with the checked
-program's fixups (`libFixups`). A draft's expectations describe the layout of the checked,
+program's fixups (`libFacts`). A draft's expectations describe the layout of the checked,
 relaxed program (`relaxProgram`). Returns the error
 messages, the counts and the number of words replaced. -/
 def runOne (dir tag : String) (d : Draft A) (t : Target) (fixture : Bool := false) :
@@ -815,8 +809,9 @@ def runOne (dir tag : String) (d : Draft A) (t : Target) (fixture : Bool := fals
   match ← readObj tag obj with
   | .error e => return (#[e], (0, 0, 0), replaced)
   | .ok o =>
-    let (msgs, counts) ← compareObj a64Oracle fm o (some (libFixups c))
-    let msgs := msgs ++ libBytes c o
+    let (lib, bmsgs) := libFacts c o
+    let (msgs, counts) ← compareObj a64Oracle fm o (some lib)
+    let msgs := msgs ++ bmsgs
     return (msgs.map (s!"{tag} ({src}, {obj}): " ++ ·), counts, replaced)
 
 /-! ## The hooks' tests -/
@@ -887,6 +882,11 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
     -- A code mark inside an instruction (the `ret` at 16) fails, though the runs agree.
     ("runs, $x inside an instruction", a64Oracle, o.withMark ".text" "$x" 17, f,
       some "mapping symbol $x at .text+17: code, not at a multiple of 4"),
+    -- `.rela.eh_frame` applied to the empty default `.bss`, which the model lacks, fails.
+    ("relocations, unexpected section", a64Oracle,
+      { o with secs := o.secs.map fun a => if a.name == ".rela.eh_frame" then
+          { a with info := ((o.secs.find? (·.name == ".bss")).map (·.idx)).getD 0 } else a }, f,
+      some "relocation at .bss+"),
     -- A second section named `.data` fails.
     ("sections, duplicate", a64Oracle,
       { o with secs := o.secs ++ ((o.secs.find? (·.name == ".data")).map fun a => { a with idx := o.secs.length }).toList }, f,
