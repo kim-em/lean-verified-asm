@@ -768,7 +768,8 @@ alone and beside a forcing `adrp`. Binutils 2.42, 2.45.1 and 2.46 agree on every
 
 The whole-link contract is the user's, as on x86-64 (see *Copy relocations* in
 [`ASM-x86_64.md`](ASM-x86_64.md)): `ld` makes the copy, nothing in another module binds the
-name to its own definition, and the provider's `st_size` is the object's size. The contract
+name to its own definition, the provider's `st_size` is the object's size, and a forcing
+reference survives the link (see *Forcing references must survive the link* below). The contract
 also covers alignment. `ld` chooses the alignment of the copy itself (black box), so a scaled
 `:lo12:` access to a copied object (an `ldr`/`str` of 2, 4 or 8 bytes) must be at a multiple of
 its size, which the provider's definition must allow. If it is not, `ld` reports an error; it
@@ -818,6 +819,16 @@ see the executable's `g`. In `canonical_plt_word.json` a writable 8-byte word is
 reference that forces `puts`'s entry, and an `ABS32` word relies on it: both hold the GOT slot's
 address, and a call through the 8-byte word reaches `puts`. Without the opt-in, or under `--pie` or
 `--pic`, the checker refuses them.
+
+**Forcing references must survive the link.** Both opt-ins count a forcing reference
+(`Check.forcesCopy`, `Check.forcesCanonicalPlt`) wherever it is in the program, and every other
+reference to the name relies on it: a `:lo12:` or `ABS32` that forces nothing (`kindOk`), and a
+writable 8-byte word that the alignment rule then treats as static (`dynWord`). That the link keeps
+a forcing reference whenever it keeps a reference relying on it is part of the whole-link contract,
+the user's: a section discarded by `--gc-sections` or a linker script's `/DISCARD/` takes its
+forcing references with it, and `ld` may then leave a relying `ABS64` word as a dynamic relocation,
+at a place the checker did not require to be 8-aligned. Keep the forcing reference in a section the
+link retains (the one that relies on it, say), or link without discarding it.
 
 **Rules that need the layout.** These also apply under every code model:
 
@@ -893,7 +904,11 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
   no dynamic relocation and holds 0 when `hw` is absent or only a shared library defines it, and its
   address when another object does. In a section not guaranteed 8-alignment the place's alignment is
   not known, and the checker says so; the fix for either is `.p2align 3` before the word and before
-  any label that names it (after the label, the label would name the padding).
+  any label that names it (after the label, the label would name the padding). Both this rule and
+  the scaled `:lo12:` rule rely on the final link keeping each input section's alignment, which
+  `ld`'s default scripts do: a linker script that lowers it (`SUBALIGN`, say `SUBALIGN(1)` in a PIE,
+  which can place an 8-aligned input section after a one-byte contribution) is outside the contract,
+  the user's, and `.p2align 3` cannot help there.
 * **One addend per branch target.** No two `b`/`bl` of the program that `as` leaves to the linker
   name one global symbol with different addends (`sharedVeneers`), unless they are guaranteed in
   reach (`veneerShared`). Out of reach, `ld` routes every such branch through one veneer, which goes

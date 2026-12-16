@@ -904,6 +904,12 @@ def alignedWord : AArch64Asm.Section :=
 -- and the target, addend included, in it): `bl f` and `bl f+4` from `.text` to `f` in `.text`.
 def blAt (s : String) (a : Int64) : AArch64Asm.Item := ins (.BL (A64ProgramTests.plus s a))
 #guard verdicts (prog [blAt "f" 0, blAt "f" 4]) == [true, true, false]
+-- Under `--pic` `f` is preemptible and may go through the PLT: only `bl f+4` is refused, for its
+-- addend, and `bl f` not at all (a target that may go through the PLT has no second addend).
+#guard (errText (prog [blAt "f" 0, blAt "f" 4]) (tgt .pic)) ==
+  ["sections[0].items[4]: bl (f + 4): a branch to \"f\"+4, which may go through the PLT \
+    (undefined, or preemptible under --pic), with a nonzero addend (the linker would apply it to \
+    the PLT stub)"]
 #guard verdicts (prog [blAt "f" 4, blAt "f" 4]) == [true, true, false]
 -- (A branch to a name not defined here has no addend at all, so only a definition is at risk.)
 def farSec : AArch64Asm.Section :=
@@ -928,7 +934,10 @@ def gfarSec (items : List AArch64Asm.Item := []) (n : Nat := 2) : AArch64Asm.Sec
 #guard (errText (prog [blAt "gfar" 0, blAt "gfar" 8] [gfarSec] [gfar .hidden])).head? ==
   some "sections[0].items[3]: bl (gfar + 0): a branch to \"gfar\", which another branch names \
     with a different addend: GNU ld routes both through one veneer when they are out of reach, \
-    so one would reach the wrong address (use one addend, or a local label)"
+    so one would reach the wrong address (use one addend; or a local label beside the definition, \
+    but only if no other object's definition may replace the symbol, since a branch to the label \
+    bypasses that; or, to keep the symbol's binding, an indirect branch through a register \
+    holding its address plus the addend)"
 -- Many distinct addends, all within `gfar`'s section: one pass, and every branch is reported,
 -- each as a shared veneer and for nothing else.
 def manyAddends : List String :=
@@ -937,7 +946,10 @@ def manyAddends : List String :=
 #guard manyAddends.length == 200
 #guard manyAddends.all fun e => e.endsWith "which another branch names with a different addend: \
   GNU ld routes both through one veneer when they are out of reach, so one would reach the \
-  wrong address (use one addend, or a local label)"
+  wrong address (use one addend; or a local label beside the definition, but only if no other \
+  object's definition may replace the symbol, since a branch to the label bypasses that; or, to \
+  keep the symbol's binding, an indirect branch through a register holding its address plus the \
+  addend)"
 -- A weak definition beside the branches is not in reach: a strong one in another object may
 -- replace it (black box, 2.42, 2.45.1, 2.46: `bl w` and `bl w+4` to a weak `w` in `.text`,
 -- replaced by a strong `w` 512 MiB away, both reach `w` through one veneer). A strong one is.
@@ -948,7 +960,7 @@ def wfBody : List AArch64Asm.Item := [Item.label "wf", ret, ret, Item.label ".Lw
 #guard (verdicts (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .weak])).take 2 ==
   [false, false]
 #guard (errText (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .weak]) (tgt .nonPic)).all
-  fun e => e.endsWith "(use one addend, or a local label)"
+  fun e => e.endsWith "holding its address plus the addend)"
 #guard (verdicts (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .global])).take 2 ==
   [true, true]
 

@@ -399,8 +399,10 @@
   too. And two `b`/`bl` to one global symbol may not carry different addends
   (`Interface.sharedVeneers`; `ld` routes both through one veneer, so one reaches the wrong address,
   `tests/aarch64/veneer.sh` of step 16.6), unless guaranteed in reach (`Interface.veneerShared`: a
-  label of the branch's own section, neither preemptible nor weak). Tests in
-  `tests/A64LinkTests.lean`.
+  label of the branch's own section that is not weak; targets that may go through the PLT are left
+  to `bRuleErrors`). That forcing references survive the link (no `--gc-sections` of them alone) and
+  that the link keeps input-section alignment (no lowering `SUBALIGN`) are documented whole-link
+  requirements. Tests in `tests/A64LinkTests.lean`.
 - **Fix: folded 4-byte words** (after 16.4; branch `fix-a64-word-fold`). GNU `as` folds a
   4-byte data word to a local label into the section symbol plus the label's offset plus `A`,
   and refuses the word unless that value is in `(-2^32, 2^32)` (black box, 2.42, 2.45.1, 2.46;
