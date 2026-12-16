@@ -1420,7 +1420,10 @@ change other state on the way and restore it before it arrives.
 * A PLT entry whose slot is not yet resolved (lazy binding) first runs the dynamic linker's
   resolver, which writes the resolved address into the `.got.plt` slot and leaves it there, so
   memory at the first arrival at the callee differs from memory at the call. The assumption
-  describes a resolved entry (`-z now`, or after the first call).
+  describes an entry whose slot is already resolved (`-z now`, or once the resolver has written
+  it). That is not guaranteed after the first call: with glibc's `LD_BIND_NOT` set, the resolver
+  does not write the slot, so every call takes the resolver path. Suppressing the write does not
+  establish `Veneer` either.
 
 Nothing proves `Veneer` of `ld`'s actual stubs. The tests give evidence for the part they can
 observe: `tests/aarch64/veneer.sh` checks that a branch lands at a veneer's entry and decodes
@@ -1561,7 +1564,8 @@ needs a binding, so a missing lookup is never read as 0.
   not a guarantee of transfer to the binding plus the addend.
 * The first call through a lazily bound PLT entry: its resolver writes `.got.plt` before reaching
   the function and leaves it written, while `Veneer` keeps memory at the arrival, so a transfer
-  through a PLT entry assumes the slot already resolved (`-z now`, or a later call).
+  through a PLT entry assumes the slot already resolved (`-z now`, or once the resolver has
+  written it, which it does not with glibc's `LD_BIND_NOT`).
 * The body behind a canonical PLT entry: the call reaches the entry, the callable address.
 * Calls that bypass a canonical PLT entry. A shared object may take a function's address and
   get the executable's canonical PLT entry, yet call it through its own PLT and reach the body
@@ -1645,9 +1649,12 @@ named and numbered as in AAELF64 (`RelocKind.elfName`, `elfType`). `RelocInfo.ap
 scaling and alignment. As the linker does, the value (`S + A`, `S + A - P`, the page delta) is
 computed in 64-bit arithmetic, read as a signed 64-bit number (`RelocKind.value`), before the
 field's range is checked. `S` is the symbol's value, `A` the addend, `P` the place, and `Page(x)`
-is `x` with its low 12 bits clear.
+is `x` with its low 12 bits clear. The value is the whole target, not the bits written: for a GOT
+slot at `0x2008`, `LD64_GOT_LO12_NC`'s value is `0x2008`, and `RelocKind.apply` writes its bits 11
+to 3 (that is, `0x008 / 8`) into the instruction's field. The table gives both for the `:lo12:`
+kinds.
 
-| Kind | No. | Operand form | Value | Field check |
+| Kind | No. | Operand form | Value (`RelocKind.value`); for `:lo12:`, the field's bits | Field check |
 |---|---|---|---|---|
 | `CALL26` | 283 | `bl l` | `S + A - P` | `[-2^27, 2^27)`, a multiple of 4 (±128 MiB) |
 | `JUMP26` | 282 | `b l` | `S + A - P` | as `CALL26` |
@@ -1655,17 +1662,17 @@ is `x` with its low 12 bits clear.
 | `TSTBR14` | 279 | `tbz`, `tbnz` | `S + A - P` | `[-2^15, 2^15)`, a multiple of 4 (±32 KiB) |
 | `ADR_PREL_LO21` | 274 | `adr Xd, l` | `S + A - P` | `[-2^20, 2^20)` (±1 MiB) |
 | `ADR_PREL_PG_HI21` | 275 | `adrp Xd, l`, `adrp Xd, :pg_hi21:l` | `Page(S + A) - Page(P)` | `[-2^32, 2^32)` (±4 GiB) |
-| `ADD_ABS_LO12_NC` | 277 | `add Xd, Xn, :lo12:l` | `S + A`, bits 11 to 0 | none |
-| `LDST8_ABS_LO12_NC` | 278 | a byte load or store, `[Xn, :lo12:l]` | `S + A`, bits 11 to 0 | none |
-| `LDST16_ABS_LO12_NC` | 284 | a 2-byte load or store | `S + A`, bits 11 to 1 | bit 0 zero |
-| `LDST32_ABS_LO12_NC` | 285 | a 4-byte load or store | `S + A`, bits 11 to 2 | bits 1 and 0 zero |
-| `LDST64_ABS_LO12_NC` | 286 | an 8-byte load or store, `prfm` | `S + A`, bits 11 to 3 | bits 2 to 0 zero |
+| `ADD_ABS_LO12_NC` | 277 | `add Xd, Xn, :lo12:l` | `S + A`; the field gets bits 11 to 0 | none |
+| `LDST8_ABS_LO12_NC` | 278 | a byte load or store, `[Xn, :lo12:l]` | `S + A`; the field gets bits 11 to 0 | none |
+| `LDST16_ABS_LO12_NC` | 284 | a 2-byte load or store | `S + A`; the field gets bits 11 to 1 | bit 0 zero |
+| `LDST32_ABS_LO12_NC` | 285 | a 4-byte load or store | `S + A`; the field gets bits 11 to 2 | bits 1 and 0 zero |
+| `LDST64_ABS_LO12_NC` | 286 | an 8-byte load or store, `prfm` | `S + A`; the field gets bits 11 to 3 | bits 2 to 0 zero |
 | `ABS64` | 257 | `.8byte l+a` | `S + A` | none |
 | `ABS32` | 258 | `.4byte l+a` | `S + A` | `[-2^31, 2^32)` |
 | `PREL64` | 260 | `.8byte l+a-.` | `S + A - P` | none |
 | `PREL32` | 261 | `.4byte l+a-.` | `S + A - P` | `[-2^31, 2^31)` |
 | `ADR_GOT_PAGE` | 311 | `adrp Xd, :got:s` | `Page(G(GDAT(S))) - Page(P)` | `[-2^32, 2^32)` (±4 GiB) |
-| `LD64_GOT_LO12_NC` | 312 | `ldr Xt, [Xn, :got_lo12:s]`, 64-bit, unsigned offset | `G(GDAT(S))`, bits 11 to 3 | bits 2 to 0 zero (the slot 8-aligned) |
+| `LD64_GOT_LO12_NC` | 312 | `ldr Xt, [Xn, :got_lo12:s]`, 64-bit, unsigned offset | `G(GDAT(S))`; the field gets bits 11 to 3 | bits 2 to 0 zero (the slot 8-aligned) |
 
 Notes on the table:
 

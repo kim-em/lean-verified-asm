@@ -197,9 +197,11 @@ milestone 21's BTI work.
 L3. **No access permissions.** `Effects.All` follows the continuation of
     `require_read_access`, `require_write_access` and `require_exec_access` unconditionally
     (`Kraken/OmniSemantics.lean`), so a run in Kraken never faults on a page's permissions.
-    Applying the lowering theorems to an image needs execute permission for the sequences and
-    any stub a call goes through, and read permission for the GOT slots and the data loaded,
-    as separate premises.
+    Applying the lowering theorems to an image needs permission for every access the real path
+    performs, as separate premises: execute permission for the sequences and any stub a call
+    goes through, read permission for the GOT slots and the data loaded, and write permission
+    for anything a stub writes, even temporarily (`Veneer` keeps memory only at the arrival, so
+    a stub may write a slot and restore it, which faults on a read-only page).
 L4. **BTI is not enforced.** `bti` executes as a no-op, and no indirect branch checks for a
     landing pad. So a `Veneer` or a `blr x16` whose real target has no compatible landing
     instruction can hold in the model and fault on a BTI-guarded page.
@@ -207,8 +209,10 @@ L5. **No `autia1716`.** The instruction type has no `pacia1716`/`autia1716`, wit
     PAC-enabled PLT entry (`-z pac-plt`) authenticates its `.got.plt` slot. `Veneer` is a run of
     the Kraken executable, so a call through such an entry cannot be modelled.
 L6. **No alignment check on data accesses** other than the 16-byte check through `sp`
-    (`checkSPAlignment`). An unaligned `ldr` through any other base succeeds, so the lowering
-    theorems say nothing about alignment faults: for an unaligned binding the linked load also
+    (`checkSPAlignment`). An unaligned `ldr` through any other base does not fail because of its
+    alignment (it still needs its bytes in modelled memory: `MachineData.load` gives
+    `nonmem_load` otherwise, which `Effects.All` rejects), so the lowering theorems say nothing
+    about alignment faults: for an unaligned binding the linked load also
     needs the run-time environment to permit unaligned accesses (`SCTLR_EL1.A` clear, normal
     memory).
 

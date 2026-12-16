@@ -146,7 +146,8 @@ name the unit defines), with the PLT entry or the veneer modelled at `T`.
   is not claimed to reach `ext`'s binding plus 4.
 * The first call through a lazily bound PLT entry, whose resolver updates `.got.plt` before
   reaching the function, and leaves it updated: `Veneer` keeps memory at the arrival, so it
-  describes a resolved entry (`-z now`, or a later call).
+  describes an entry whose slot is already resolved (`-z now`, or once the resolver has written
+  it, which it does not with glibc's `LD_BIND_NOT`).
 * The body behind a canonical PLT entry. The binding is the callable address: for a function
   given a canonical PLT entry in a non-PIC executable (`LinkCore.inUnit`) it is the entry, and
   the call theorems reach the entry (with `Veneer.refl` for a `bl` resolved to it), not the
@@ -830,8 +831,9 @@ Kraken allows may still fault on a BTI-guarded page (Kraken checks no landing pa
 whose slot is not yet
 resolved (lazy binding) first runs the dynamic linker's resolver, which writes the resolved
 address into the `.got.plt` slot and leaves it there, so memory at the first arrival at `a`
-differs from memory at the call: the assumption describes a resolved entry (`-z now`, or after
-the first call).
+differs from memory at the call: the assumption describes an entry whose slot is already resolved
+(`-z now`, or once the resolver has written it; with glibc's `LD_BIND_NOT` it never does, and
+every call takes the resolver path).
 
 The postcondition holds at the **first** visit to `a` (`stepUntil`): a stub that reached `a` with
 a clobbered argument register, and only later came back to `a` with it restored, does not
