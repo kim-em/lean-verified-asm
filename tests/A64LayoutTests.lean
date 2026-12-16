@@ -589,10 +589,11 @@ def toUnloaded (s : AArch64Asm.Section) : AArch64Asm.Program := { sections := [s
 #guard errs (toUnloaded { name := .custom ".nl2" { alloc := false }, items := [wordAt 8 (L ".Ln")] }) == []
 
 -- P2: 4-byte data words with an addend in `[-2^31, 2^31)` (GNU as rejects `.Lx+2^32`, absolute
--- or relative, black box), within the label's section (step 16.4): `.Lx` 2 GiB into a 6 GiB
--- `.bss`.
+-- or relative, black box), within the label's section (step 16.4): `.Lx` 2 GiB and 8 bytes into
+-- a 6 GiB `.bss`, so that `.Lx - 2^31 - 1` is still in the section and only the signed bound
+-- refuses it.
 def bigBss : AArch64Asm.Section :=
-  { name := .bss, items := [.zero (2 ^ 31), Item.label ".Lx", .zero (2 ^ 32)] }
+  { name := .bss, items := [.zero (2 ^ 31 + 8), Item.label ".Lx", .zero (2 ^ 32)] }
 def words (items : List AArch64Asm.Item) : AArch64Asm.Program :=
   { sections := [{ name := .data, items }, bigBss], symbols := [] }
 #guard errs (words [wordAt 4 (plus ".Lx" 4294967296), wordAt 4 (rel (plus ".Lx" 4294967296)),
@@ -600,6 +601,7 @@ def words (items : List AArch64Asm.Item) : AArch64Asm.Program :=
   ["reference sections[0].items[0]", "reference sections[0].items[1]", "reference sections[0].items[2]"]
 #guard errs (words [wordAt 4 (plus ".Lx" 2147483647), wordAt 4 (rel (plus ".Lx" (-2147483648))),
     wordAt 8 (plus ".Lx" 4294967296), wordAt 8 (rel (plus ".Lx" 4294967296))]) == []
+#guard errs (words [wordAt 8 (plus ".Lx" (-2147483649)), wordAt 8 (plus ".Lx" (-2147483656))]) == []
 
 -- P2: an `adrp` addend in `[-2^31, 2^31)` (GNU ld rejects `adrp x0, .Lx+2^32` at `.Lx`, black box).
 def adrpTo (k : Int64) : AArch64Asm.Program :=

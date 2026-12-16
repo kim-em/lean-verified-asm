@@ -633,8 +633,10 @@ preemptible; *hidden extern* is an undefined symbol of hidden, protected or inte
 
 The dynamic entries need a section that is allocated and writable (`Check.dynRelocOk`). In a
 writable section that is not allocated an `ABS64` word is not loaded, so it can't be a dynamic
-relocation: to an extern, preemptible or undefined weak name it is refused under every code
-model, opted in or not, and to a defined label or a hidden extern it is resolved at link time.
+relocation, and it forces nothing. To an extern, preemptible or undefined weak name it is
+refused, except under `nonPic`, opted in, to an extern data object or function that another
+(allocated) reference forces a copy or canonical PLT entry of: like a word in a read-only section, it then relies on it and resolves
+at link time. To a defined label or a hidden extern it is resolved at link time.
 
 These rules hold under every code model:
 
@@ -743,7 +745,16 @@ function a canonical PLT entry:
   links `f+8`). `.plt` is aligned to 16 and its entries are 16 bytes, but 24 bytes under
   `-z force-bti` or `-z pac-plt` (black box), so only 8 holds for every link.
 
-The contract is that of *Canonical PLT entries* in [`ASM-x86_64.md`](ASM-x86_64.md). The
+The contract is that of *Canonical PLT entries* in [`ASM-x86_64.md`](ASM-x86_64.md), for the
+references that rely on the entry: those to a `function` symbol (printed `STT_FUNC`, so `ld`
+always makes the entry), and any that another reference's forcing admits (`ABS32`, and `ABS64`
+words in non-allocated sections, which force nothing themselves). The flag also admits a writable `ABS64` word to an
+untyped name not declared an object (`functionWord`), which relies on no entry: if the provider
+exports the name untyped, `ld` keeps the word a dynamic `R_AARCH64_ABS64`, which holds the
+function's own address (black box), and if it exports it `STT_FUNC`, `ld` makes the entry and
+the word holds its address, under the contract. Either way the word holds an address of the
+function that every module agrees on, given the contract; since an untyped name forces no entry
+(`SymInfo.cplt` is false), no other reference relies on such a word. The
 fixtures `tests/json/aarch64/valid/copyreloc.json` and `canonical_plt.json` link and run each
 case non-PIC (`tests/aarch64/cli.sh`). They check that the direct address is the GOT slot's, and
 that a call through the canonical entry reaches `puts`. `canonical_plt_untyped.json` is linked
@@ -753,7 +764,9 @@ reaches the function. Printed untyped, the import would get the function's bytes
 and the call would fault (black box). Under `--pic`, `interpose.json` is linked as a shared
 library with `-z text` and run with an executable that defines its preemptible `g` too
 (`tests/aarch64/lib/interposer.s`): the library's GOT load and its writable 8-byte word both
-see the executable's `g`. Without the opt-in, or under `--pie` or
+see the executable's `g`. In `canonical_plt_word.json` a writable 8-byte word is the only
+reference that forces `puts`'s entry, and an `ABS32` word relies on it: both hold the GOT slot's
+address, and a call through the 8-byte word reaches `puts`. Without the opt-in, or under `--pie` or
 `--pic`, the checker refuses them.
 
 **Rules that need the layout.** These also apply under every code model:

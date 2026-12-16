@@ -1,0 +1,46 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "main", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}}}},
+    {"name": "puts", "type": "function"}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "main"},
+      {"instr": {"op": "STP", "size": 64, "src1": "x29", "src2": "x30", "dst": {"base": "sp", "imm": -16, "index": "pre"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}},
+      {"comment": "puts's address from the 8-byte word, the 4-byte word and the GOT slot: no instruction names puts directly"},
+      {"instr": {"op": "ADRP", "dst": "x9", "target": {"label": ".Lw8"}}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x9", "src": {"base": "x9", "imm": ["lo12", {"label": ".Lw8"}]}}},
+      {"instr": {"op": "ADRP", "dst": "x10", "target": {"label": ".Lw4"}}},
+      {"instr": {"op": "LDR", "size": 32, "dst": "w10", "src": {"base": "x10", "imm": ["lo12", {"label": ".Lw4"}]}}},
+      {"instr": {"op": "ADRP", "dst": "x11", "target": ["pg_hi21", {"sym": "puts", "modifier": "got"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x11", "src": {"base": "x11", "imm": ["lo12", {"sym": "puts", "modifier": "got"}]}}},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": {"label": ".Ldiff"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"label": ".Ldiff"}]}}},
+      {"instr": {"op": "SUB_s", "size": 64, "dst": "x12", "src1": "x9", "src2": "x10"}},
+      {"instr": {"op": "CBNZ", "size": 64, "reg": "x12", "target": {"label": ".Lprint"}}},
+      {"instr": {"op": "SUB_s", "size": 64, "dst": "x12", "src1": "x9", "src2": "x11"}},
+      {"instr": {"op": "CBNZ", "size": 64, "reg": "x12", "target": {"label": ".Lprint"}}},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": {"label": ".Lsame"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"label": ".Lsame"}]}}},
+      {"label": ".Lprint"},
+      {"comment": "call puts through the 8-byte word"},
+      {"instr": {"op": "BLR", "target": "x9"}},
+      {"instr": {"op": "MOVZ", "size": 32, "dst": "w0", "imm": 0}},
+      {"instr": {"op": "LDP", "size": 64, "dst1": "x29", "dst2": "x30", "src": {"base": "sp", "imm": 16, "index": "post"}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lmain_end"}
+    ]},
+    {"name": ".data", "items": [
+      {"align": 3},
+      {"comment": "the writable 8-byte word forces the canonical PLT entry; the 4-byte word relies on it"},
+      {"label": ".Lw8"}, {"word": {"size": 8, "value": {"label": "puts"}}},
+      {"label": ".Lw4"}, {"word": {"size": 4, "value": {"label": "puts"}}}
+    ]},
+    {"name": ".rodata", "items": [
+      {"label": ".Lsame"}, {"cstring": "puts: the 8-byte word, the 4-byte word and the GOT agree"},
+      {"label": ".Ldiff"}, {"cstring": "puts: the words and the GOT differ"}
+    ]}
+  ]
+}

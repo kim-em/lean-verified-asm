@@ -656,5 +656,13 @@ def wordFixupFailures : IO (List String) := do
   verdicts (prog [] [word nw 8 false n]) (copy := true) (plt := true) == [false, false, false] &&
   verdicts (prog [] [word .data 8 false n]) != [false, false, false]
 #guard ["g", "wd"].all fun n => verdicts (prog [] [word nw 8 false n]) == [true, true, false]
+-- Under `nonPic`, opted in, with another (allocated) reference forcing the copy or the canonical
+-- PLT entry, the word relies on it and resolves at link time, as from a read-only section: it is
+-- accepted. The word itself forces nothing (not allocated).
+#guard verdicts (prog (adrpAdd "eo") [word nw 8 false "eo"]) (copy := true) == [true, false, false]
+#guard verdicts (prog (adrpAdd "ef") [word nw 8 false "ef"]) (plt := true) == [true, false, false]
+#guard verdicts (prog [] [word .data 4 true "ef", word nw 8 false "ef"]) (plt := true) ==
+  [true, false, false]
+#guard verdicts (prog (adrpAdd "eo") [word nw 8 false "eo"]) == [false, false, false]
 #guard verdicts (prog [] [word nw 8 false "hx"]) == [true, true, true]
 end A64LinkTests

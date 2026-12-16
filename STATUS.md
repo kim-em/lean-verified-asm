@@ -448,6 +448,9 @@
       shared library (`-shared -z text`) with an executable that defines `g` too
       (`tests/aarch64/lib/interposer.s`, the new `a64run.main`): the library's GOT load and
       its writable 8-byte word both see the executable's `g`;
+    - `tests/json/aarch64/valid/canonical_plt_word.json`, linked non-PIC by `cli.sh`: a
+      writable 8-byte word is the only reference forcing `puts`'s canonical PLT entry, and an
+      `ABS32` word relying on it holds the same address as the GOT slot;
     - `tests/json/aarch64/valid/canonical_plt_untyped.json`, linked by `cli.sh` against a
       library exporting the function untyped (`tests/aarch64/lib/untyped_fn.s`, the new
       `a64run.dso`): the direct address is the library's view, and a call through it works;

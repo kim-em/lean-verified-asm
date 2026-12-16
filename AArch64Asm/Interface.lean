@@ -1005,9 +1005,11 @@ theorem encode_ok {s : Section} (hs : s ∈ c.program.sections) {i : Instr}
     (hit : Item.kraken (.instr i) ∈ s.items) : ∃ frag, Encode.encode i = .ok frag :=
   Interface.encode_ok_of_checkLink c.checkLink hs hit
 
-/-- Every data word of a checked program has a modelled shape, so `itemFixups` has its
-modelled relocation; a difference of labels, which has none, is within one section and of
-labels `as` may fold (stages 1 and 6: `diffSections`, `foldIssue`). -/
+/-- Every data word of a checked program has a modelled shape (`AArch64.wordShape`), so
+`itemFixups` has its modelled relocation. This is about the shape only: that `as` folds a
+difference of labels, which has none, needs both labels in one section and labels it may fold,
+which `check` also requires (stages 1 and 6: `diffSections`, `foldIssue`) but this theorem does
+not state. -/
 theorem word_modelled {s : Section} (hs : s ∈ c.program.sections) {n : Nat} {e : ConstExpr}
     (hit : Item.kraken (.word n e) ∈ s.items) : AArch64.wordUnmodelled n e = false :=
   Interface.word_modelled_of_checkLink c.checkLink hs hit
