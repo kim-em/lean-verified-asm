@@ -412,6 +412,14 @@
       accesses to it;
     - a relocated reference stays within its label's section, or has `|A| ≤ 2^22` to an
       external name.
+  - Under `nonPic` with `--assume-canonical-plt`, undefined functions are printed `STT_FUNC`
+    (`Target.typedImports`, as on x86-64): for an untyped reference to a provider exporting the
+    function untyped, `ld` copies its bytes (`R_AARCH64_COPY`) instead of making a canonical PLT
+    entry (black box, `lxa-scratch/m164-probe/p15.sh`).
+  - The link check's guarantee is about the modelled relocations (`itemFixups`); that they are
+    what GNU `as` emits is a separate assumption, checked by the encoding oracle for
+    instructions (the section-symbol folding included) and by the CLI cases' relocation types
+    for data words (in bulk by 16.8b's data oracle).
   - The ±4 GiB GOT window is a hypothesis: `ld` never checks `ADR_GOT_PAGE`.
   - Gap: the link check's guarantee (`CheckedProgram.fixups_allowed`) covers the relocations
     of instructions and data words only. Those GNU `as` generates for metadata, such as

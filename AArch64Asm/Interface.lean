@@ -74,8 +74,9 @@ relaxation (`Layout.finalLayout`):
    Then, at the items it does not report, every emitted relocation must be of a kind the code
    model allows for its symbol, given the same forcing evidence (`Program.relocErrors`,
    `Program.forced`, `CodeModel.kindOk`), and every instruction must encode and every data word
-   have a modelled shape, so that `itemFixups` has every relocation (`Error.unencoded`, reported
-   only when 1 and 2 find nothing, since they give the reason). The branch rules of 5 are part of the reference
+   have a modelled shape, so that `itemFixups` has every modelled relocation
+   (`Error.unencoded`, reported only when 1 and 2 find nothing, since they give the reason). The
+   branch rules of 5 are part of the reference
    rules too: a `b`/`bl` does not go to a data symbol (`object`, `tlsObject`), to a label of a
    non-executable section, or from allocated code to a label of a non-allocated one, and has no
    addend when it may go through the PLT (`bRuleErrors`);
@@ -780,7 +781,7 @@ theorem relocErrors_of_checkLink {t : Target} {p : Program} {N : Names} {L : Lay
     simp [atItem_nil] at this
 
 /-- If the link checker finds nothing, every instruction of the program is encoded, so
-`itemFixups` has all its relocations. -/
+`itemFixups` has all its modelled relocations. -/
 theorem encode_ok_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
     (h : checkLink t p N L = []) {s : Section} (hs : s ∈ p.sections) {i : Instr}
     (hit : Item.kraken (.instr i) ∈ s.items) :
@@ -788,7 +789,7 @@ theorem encode_ok_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layou
   Program.encode_ok_of_relocErrors (relocErrors_of_checkLink h) hs hit
 
 /-- If the link checker finds nothing, every data word of the program has a modelled shape, so
-`itemFixups` has all its relocations. -/
+`itemFixups` has all its modelled relocations. -/
 theorem word_modelled_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
     (h : checkLink t p N L = []) {s : Section} (hs : s ∈ p.sections) {n : Nat} {e : ConstExpr}
     (hit : Item.kraken (.word n e) ∈ s.items) : AArch64.wordUnmodelled n e = false :=
@@ -879,11 +880,22 @@ def check (t : Target) (p : Program) : Except (Array Error) CheckedProgram :=
     .ok ⟨t, q, h⟩
   else .error (#[.internal "the relaxed program does not pass the checks"] ++ checkErrors t q)
 
+/-- Whether undefined functions are written as `STT_FUNC` (`PrintOptions.typedImports`): under
+`nonPic` with `assumeCanonicalPlt`, where a direct reference to a function relies on `ld` giving
+it a canonical PLT entry. `ld` gives one for an `STT_FUNC` reference even when the provider's
+symbol is untyped, but for an untyped reference to an untyped provider's symbol it copies the
+function's bytes into the executable's data instead (`R_AARCH64_COPY`; black box, 2.42,
+2.45.1, 2.46: a call through the address then faults). As on x86-64
+(`X86Asm.Target.typedImports`). -/
+def Target.typedImports (t : Target) : Bool := t.codeModel == .nonPic && t.assumeCanonicalPlt
+
 /-- The checked program as GNU `as` source: `.arch_extension pauth` first when the `pauth`
-feature is enabled (`as` needs it for `retaa`/`retab`), then `Program.print`. -/
+feature is enabled (`as` needs it for `retaa`/`retab`), then `Program.print`, with undefined
+functions typed under `Target.typedImports` (whatever `opts.typedImports` says: the target
+decides it). -/
 def print (c : CheckedProgram) (opts : PrintOptions := {}) : String :=
   (if c.target.features.contains .pauth then "\t.arch_extension pauth\n" else "") ++
-    c.program.print opts
+    c.program.print { opts with typedImports := c.target.typedImports }
 
 /-- `check`, then `print`. -/
 def emit (t : Target) (p : Program) (opts : PrintOptions := {}) : Except (Array Error) String :=
@@ -954,15 +966,19 @@ theorem checkLink : Interface.checkLink c.target c.program (Interface.names c.pr
 /-! The link checker's guarantee. `Interface.checkLink` is stage 7: it assumes stages 1 to 6
 passed (the structural checker above all: every name declared or defined, every data word of a
 supported shape, a label difference within one section, every operand of a supported shape),
-since only then are an item's relocations, as GNU `as` emits them, its `itemFixups`. A checked
-program passes all of them (`wellFormed`, `parts`), so the guarantee is stated here. -/
+since only then do `itemFixups` model all of an item's relocations. A checked program passes
+all of them (`wellFormed`, `parts`), so the guarantee is stated here, about `itemFixups`; that
+they are what GNU `as` emits is a separate assumption, checked by the encoding oracle. -/
 
-/-- **Every relocation of a checked program's instructions and data words is allowed**: each
-fixup of each item (`itemFixups`) is of a kind the code model allows for its symbol, given the
-forcing evidence (`fixupAllowed`, `Program.relocInfo`), or one `as` resolves itself. Not
-covered: the relocations GNU `as` generates for metadata, such as the `R_AARCH64_PREL32` from
-`.eh_frame` to the code that the CFI directives (`.cfi_startproc` …) make; `itemFixups` has
-none for a CFI item. -/
+/-- **Every modelled relocation of a checked program is allowed**: each fixup of each item
+(`itemFixups`: the encoder's of an instruction, `AArch64.wordFixup` of a data word) is of a kind
+the code model allows for its symbol, given the forcing evidence (`fixupAllowed`,
+`Program.relocInfo`), or one `as` resolves itself. That these are the relocations GNU `as`
+emits is a separate assumption, which the encoding oracle checks for instructions, its
+folding of a local label into its section symbol plus an offset included
+(`docs/ASM-aarch64.md`, "The link check"). Not covered: the relocations `as` generates for
+metadata, such as the `R_AARCH64_PREL32` from `.eh_frame` to the code that the CFI directives
+(`.cfi_startproc` …) make; `itemFixups` has none for a CFI item. -/
 theorem fixups_allowed {s : Section} (hs : s ∈ c.program.sections) {it : Item}
     (hit : it ∈ s.items) {f : VerifiedAsm.Encode.Fixup Encode.RelocKind} (hf : f ∈ itemFixups it) :
     fixupAllowed c.target.codeModel it.isInstr
@@ -971,13 +987,13 @@ theorem fixups_allowed {s : Section} (hs : s ∈ c.program.sections) {it : Item}
   Program.allowed_of_relocErrors (Interface.relocErrors_of_checkLink c.checkLink) hs hit hf
 
 /-- Every instruction of a checked program encodes (`Encode.encode`), so `itemFixups` has its
-relocations. -/
+modelled relocations. -/
 theorem encode_ok {s : Section} (hs : s ∈ c.program.sections) {i : Instr}
     (hit : Item.kraken (.instr i) ∈ s.items) : ∃ frag, Encode.encode i = .ok frag :=
   Interface.encode_ok_of_checkLink c.checkLink hs hit
 
 /-- Every data word of a checked program has a modelled shape, so `itemFixups` has its
-relocations. -/
+modelled relocation. -/
 theorem word_modelled {s : Section} (hs : s ∈ c.program.sections) {n : Nat} {e : ConstExpr}
     (hit : Item.kraken (.word n e) ∈ s.items) : AArch64.wordUnmodelled n e = false :=
   Interface.word_modelled_of_checkLink c.checkLink hs hit

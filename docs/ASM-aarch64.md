@@ -594,9 +594,11 @@ within ±128 MiB or through a veneer. So the code model matters only through whi
 * **Nullable** (`Symbol.nullable`): an undefined weak symbol, of any visibility. It may resolve
   to 0.
 
-Labels that are not in the symbol table (`.L…`), symbols of local binding and hidden ones are
-neither. An undefined hidden symbol is defined in another object of the same link, so the
-program may reach it directly.
+Labels that are not in the symbol table (`.L…`), symbols of local binding, and hidden symbols
+that are not weak are neither. An undefined hidden symbol that is not weak is defined in another
+object of the same link, so the program may reach it directly. An undefined hidden *weak* symbol
+stays nullable: it may resolve to 0, and the program reaches it only through its GOT slot (or a
+writable 8-byte word with no addend), under every code model.
 
 **The reference forms.** A *GOT form* is `adrp Xd, :got:s` followed by
 `ldr Xt, [Xn, :got_lo12:s]`. A *direct* reference is `adrp`, a `:lo12:` operand, or a data word
@@ -704,7 +706,11 @@ does not mislink.
 function a canonical PLT entry:
 
 * the function (`Symbol.canonicalPlt`) is an undefined `function` symbol, of default visibility
-  and not weak;
+  and not weak. It is printed `STT_FUNC` (`.type f, @function`, `Target.typedImports`, under
+  `nonPic` with the opt-in). Black box: for an untyped reference to a provider that exports the
+  function untyped, `ld` copies the function's bytes into the executable's data
+  (`R_AARCH64_COPY`) instead of making a canonical PLT entry, and a call through the address
+  faults. Typed, it makes the entry;
 * `ld` makes the executable's dynamic symbol record the entry's address (`st_value` nonzero,
   `SHN_UNDEF`), which every module's lookup then reaches;
 * the program must force the entry (`Check.forcesCanonicalPlt`). Any reference from an
@@ -791,14 +797,28 @@ nothing. Three examples, each refused by `check` (`tests/A64LinkTests.lean`):
 * a branch to an undefined weak symbol written `w + (1 - 1)`, which `instrRefList` does not
   read but the encoder reduces to `w`.
 
-So the guarantee is stated on a checked program. `CheckedProgram.fixups_allowed` says that every
-fixup of every instruction and data word is of a kind the code model allows for its symbol,
-given the forcing evidence. It does not cover the relocations `as` generates for metadata: the
-CFI directives make `.eh_frame` refer to the code (`R_AARCH64_PREL32`), and `itemFixups` has
-nothing for a CFI item. That gap is listed in STATUS.md. `CheckedProgram.encode_ok` and `CheckedProgram.word_modelled` say that the fixups are
-the item's relocations. They combine `CheckedProgram.checkLink` with stages 1 to 6 through
-`Program.allowed_of_relocErrors`, `Interface.encode_ok_of_checkLink` and
-`Interface.word_modelled_of_checkLink`. The rules on references as written (no `b`/`bl` to a
+So the guarantee is stated on a checked program, and it is about the *modelled* relocations,
+`itemFixups`: the encoder's fixups of each instruction and `AArch64.wordFixup` of each data
+word. `CheckedProgram.fixups_allowed` says that every one is of a kind the code model allows
+for its symbol, given the forcing evidence. `CheckedProgram.encode_ok` and
+`CheckedProgram.word_modelled` say that every instruction encodes and every data word has a
+modelled shape, so that no item's fixups are missing from `itemFixups`. They combine
+`CheckedProgram.checkLink` with stages 1 to 6 through `Program.allowed_of_relocErrors`,
+`Interface.encode_ok_of_checkLink` and `Interface.word_modelled_of_checkLink`.
+
+That `itemFixups` are the relocations GNU `as` emits is a separate assumption, and no theorem
+proves it. The tests check it. For instructions, the encoding oracle compares every accepted
+instance's fragment with `as`'s bytes and relocations, kind, offset and addend. That includes
+`as`'s folding: `as` writes a relocation against a local label as one against its section
+symbol, with the label's offset added to the addend (`adrp x0, .Ldata` is `.data + o`). The
+oracle normalizes our fixup the same way before comparing, so the folding is checked rather
+than assumed. For data words, the relocation types of the CLI cases (`a64relocs`,
+`tests/aarch64/cli.sh`) are checked, and the AArch64 data oracle (step 16.8b) compares them in
+bulk. The kinds `kindOk` judges are unchanged by the folding, and so are the symbols' facts,
+since a local label is never indirect. The guarantee does not cover the relocations `as`
+generates for metadata either: the CFI directives make `.eh_frame` refer to the code
+(`R_AARCH64_PREL32`), and `itemFixups` has nothing for a CFI item. That gap is listed in
+STATUS.md. The rules on references as written (no `b`/`bl` to a
 nullable name, the writable words under `nonPic`, the addends, the alignments) are the
 code-model checker's alone. The range theorem that uses them is step 16.6.
 

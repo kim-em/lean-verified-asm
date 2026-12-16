@@ -409,6 +409,23 @@ def ldrAt (s : String) (a : Int64) : List AArch64Asm.Item :=
   ["sections[0].items[4]: ldr x0, [x0, :lo12:(ef + 4)]: a 8-byte :lo12: access to \"ef\"+4, at \
     offset 4 of its canonical PLT entry (aligned to 8), not a multiple of 8"]
 
+/-! ## Typed imports -/
+
+-- Under `nonPic` with `--assume-canonical-plt`, an undefined function is printed `STT_FUNC`:
+-- for an untyped reference to a provider that exports it untyped, `ld` copies the function's
+-- bytes instead of giving it a canonical PLT entry (black box, 2.42, 2.45.1, 2.46: a call through
+-- the address faults); typed, it gives the entry. Otherwise imports stay untyped.
+def printed (t : Target) (p : AArch64Asm.Program) : Option String :=
+  match check t p with
+  | .ok c => some (print c)
+  | .error _ => none
+#guard ((printed (tgt .nonPic (plt := true)) (prog (adrpAdd "ef"))).map
+  (·.contains "\t.type ef, @function\n")) == some true
+#guard [tgt .nonPic, tgt .pie (plt := true), tgt .pic].all fun t =>
+  ((printed t (prog (call "ef"))).map (·.contains ".type ef")) == some false
+#guard Target.typedImports (tgt .nonPic (plt := true)) && !Target.typedImports (tgt .pie (plt := true)) &&
+  !Target.typedImports (tgt .nonPic (copy := true))
+
 /-! ## Addends -/
 
 -- To a label of this program, within its section (`.data` is 40 bytes).

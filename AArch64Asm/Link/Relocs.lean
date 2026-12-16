@@ -42,8 +42,8 @@ The link checker that combines it with the code-model checker is `Interface.chec
 of `Interface.check`. These are statements about `itemFixups`, the relocations of the
 instructions and data words. They are not about the relocations GNU `as` generates for
 metadata (`.eh_frame`'s `R_AARCH64_PREL32` to the code, from the CFI directives), which
-`itemFixups` does not model: a known gap. And they are an item's relocations as GNU `as` emits
-them only for a program that passes the earlier stages (every name declared
+`itemFixups` does not model: a known gap. And they model all of an item's relocations only for
+a program that passes the earlier stages (every name declared
 or defined, word and operand shapes, label differences within one section). The guarantee for
 the program as linked is therefore stated on a checked program,
 `CheckedProgram.fixups_allowed`. The range theorem that uses it is milestone 16's step 16.6.
@@ -230,7 +230,7 @@ theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel} {assumeCop
   simpa [Program.relocInfo] using this
 
 /-- If `relocErrors` finds nothing, every instruction of the program is encoded, so `itemFixups`
-has all its relocations. -/
+has all its modelled relocations. -/
 theorem Program.encode_ok_of_relocErrors {p : Program} {cm : CodeModel}
     {assumeCopy assumePlt : Bool} (h : p.relocErrors cm assumeCopy assumePlt = [])
     {s : Section} (hs : s ∈ p.sections) {i : Instr}
@@ -248,8 +248,8 @@ theorem Program.encode_ok_of_relocErrors {p : Program} {cm : CodeModel}
   | error _ => simp
 
 /-- If `relocErrors` finds nothing, every data word of the program has a modelled shape, so
-`itemFixups` has all its relocations (none for a constant or a difference of labels, which `as`
-folds). -/
+`itemFixups` has all its modelled relocations (none for a constant or a difference of labels,
+which `as` folds). -/
 theorem Program.word_modelled_of_relocErrors {p : Program} {cm : CodeModel}
     {assumeCopy assumePlt : Bool} (h : p.relocErrors cm assumeCopy assumePlt = [])
     {s : Section} (hs : s ∈ p.sections) {n : Nat} {e : ConstExpr}
