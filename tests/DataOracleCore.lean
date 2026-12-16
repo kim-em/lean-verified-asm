@@ -734,32 +734,44 @@ def mappedKinds (exec : Bool) (size : Nat) (marks : List (Nat × Bool)) :
     out := out.push cur
   return out
 
-/-- The kind of each byte of a section by the model's runs (`ESec.runs`). -/
-def ESec.kinds (e : ESec) : Array (Option Bool) := Id.run do
+/-- The kind of each of the `extent` bytes of a section by the model's runs (`ESec.runs`); the
+bytes after the model's (the local common symbols `as` allocates at the end of `.bss`) are
+data. -/
+def ESec.kinds (e : ESec) (extent : Nat) : Array (Option Bool) := Id.run do
   let mut out := #[]
   let mut cur : Option Bool := none
-  for i in [0:e.bytes.size] do
+  for i in [0:extent] do
+    if i == e.bytes.size then cur := some false
     if let some (_, k) := e.runs.toList.find? (·.1 == i) then cur := some k
     out := out.push cur
   return out
 
-/-- The runs the mapping symbols `marks` of section `e` mark agree with the model's
-(`mappedKinds`, `ESec.kinds`): the first byte where they differ is reported. -/
-def checkRuns (e : ESec) (marks : List (Nat × Bool)) : Check Unit := do
+/-- The runs the mapping symbols `marks` of section `e`, of `extent` bytes (its model's, and
+in `.bss` the local commons after them), mark agree with the model's (`mappedKinds`,
+`ESec.kinds`): the first byte where they differ is reported, and a mark past the end. -/
+def checkRuns (e : ESec) (extent : Nat) (marks : List (Nat × Bool)) : Check Unit := do
   let kindText : Option Bool → String
     | some true => "code" | some false => "data" | none => "unmapped"
-  match mappedKinds e.sec.flags.exec e.bytes.size marks with
+  if let some (o, _) := marks.find? (·.1 > extent) then
+    fail s!"section {e.name}: a mapping symbol at offset {o}, past its end ({extent})"
+  match mappedKinds e.sec.flags.exec extent marks with
   | .error off => fail s!"section {e.name}: mapping symbols of both kinds at offset {off}"
   | .ok got =>
-    let want := e.kinds
-    match (List.range e.bytes.size).find? (fun i => got[i]! != want[i]!) with
+    let want := e.kinds extent
+    match (List.range extent).find? (fun i => got[i]! != want[i]!) with
     | some i => fail s!"section {e.name} byte {i}: mapped as {kindText got[i]!}, but it is \
         {kindText want[i]!} (mapping symbols {marks})"
     | none => pure ()
 
-/-- Compares the object with the model. Returns counts of checked sections, symbols and
-relocations. -/
-def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
+/-- The relocations a library computes for a program (section, offset, type, symbol, addend: before
+`as`'s folding), with the places of its labels (section and offset), for `compare` to check
+against the object besides the model's own. -/
+abbrev Fixups := List (String × Nat × String × String × Int) × Std.HashMap String (String × Nat)
+
+/-- Compares the object with the model (and, given, with the library's `fixups`). Returns counts
+of checked sections, symbols and relocations. -/
+def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
+    (fixups : Option (Fixups) := none) : Check (Nat × Nat × Nat) := do
   let secName (ndx : String) : String :=
     match ndx.toNat? with
     | some i => (o.secs.find? (·.idx == i)).map (·.name) |>.getD s!"?{i}"
@@ -781,8 +793,12 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj) : Check (Nat
       lcomm := lcomm.insert s.name bssEnd
       bssEnd := bssEnd + size
       bssAlign := max bssAlign (Nat.log2 align)
+  -- A `.bss` `as` makes only for local commons is compared too.
+  let secs := if lcomm.isEmpty || m.secs.any (·.name == ".bss") then m.secs
+    else m.secs.push { name := ".bss", sec := .bss }
+  let extent (e : ESec) := if e.name == ".bss" then bssEnd else e.bytes.size
   -- Sections.
-  for e in m.secs do
+  for e in secs do
     let some a := secOf e.name | fail s!"section {e.name} missing"; continue
     let fl := e.sec.flags
     let ty := if fl.nobits then "NOBITS" else "PROGBITS"
@@ -841,19 +857,21 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj) : Check (Nat
   -- The mapping symbols of the program sections (`OracleArch.mappingKind`): each a local
   -- symbol of default visibility and size 0, of the section's mapping type; and the runs of
   -- code and data they mark, byte by byte, those of the model.
-  let progSecs := m.secs.map (·.name)
+  let progSecs := secs.map (·.name)
   let kindOf (a : ASym) : Option Bool :=
     if progSecs.contains (secName a.ndx) then oa.mappingKind.bind (· a.name) else none
   let isMapping (a : ASym) := (kindOf a).isSome
   if oa.mappingKind.isSome then
-    for e in m.secs do
-      let marks := named.filterMap fun a =>
+    for e in secs do
+      -- From the whole symbol table, `SECTION` and `FILE` entries included, so that a mapping
+      -- name of the wrong type is reported.
+      let marks := o.syms.filterMap fun a =>
         if secName a.ndx == e.name then (kindOf a).map (a, ·) else none
       for (a, _) in marks do
         if (a.size, a.type, a.bind, a.vis) != (0, oa.mappingType e.sec, "LOCAL", "DEFAULT") then
           fail s!"mapping symbol {a.name} at {e.name}+{a.value}: got {repr a}, expected a \
             LOCAL DEFAULT {oa.mappingType e.sec} symbol of size 0"
-      checkRuns e (marks.map fun (a, k) => (a.value, k))
+      checkRuns e (extent e) (marks.map fun (a, k) => (a.value, k))
   let expectedNames := (f.prog.symbols.filter fun s =>
     !(s.definition.isNone && s.binding == .weak && !referenced.contains s.name)).map (displayName ·.name)
   for a in named do
@@ -861,18 +879,20 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj) : Check (Nat
       fail s!"unexpected symbol {a.name}"
   -- Relocations: expected from the words.
   let symInfo (n : String) := f.prog.symbols.find? (·.name == n)
-  let normExpected (t : String) (a : Int) : RelTarget × Int :=
+  -- A target normalised as `readelf` shows it after `as`'s folding, with the labels' places.
+  let normWith (labels : Std.HashMap String (String × Nat)) (t : String) (a : Int) : RelTarget × Int :=
     match symInfo t with
     | some s =>
       match s.definition, s.binding with
       | some (.common ..), .«local» => (.loc ".bss" ((lcomm.getD t 0 : Nat) + a), 0)
       | some (.atLabel ..), .«local» =>
-        let (sec, off) := m.labels.getD t ("?", 0)
+        let (sec, off) := labels.getD t ("?", 0)
         (.loc sec (off + a), 0)
       | _, _ => (.sym (displayName t), a)
     | none =>
-      let (sec, off) := m.labels.getD t ("?", 0)
+      let (sec, off) := labels.getD t ("?", 0)
       (.loc sec (off + a), 0)
+  let normExpected := normWith m.labels
   let mut expRels : Array (String × Nat × String × RelTarget × Int) := #[]
   let mut secOffs : Std.HashMap String Nat := {}
   for (s, es) in f.exps do
@@ -931,6 +951,16 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj) : Check (Nat
     let missing := e.filter (!g.contains ·)
     let extra := g.filter (!e.contains ·)
     fail s!"relocations differ: missing {repr (missing.take 3)}, unexpected {repr (extra.take 3)}"
+  -- The library's own relocations of the program, when given, must be the object's too.
+  if let some (fx, labels) := fixups then
+    let mf := sortR (fx.map fun (sec, off, ty, t, a) =>
+      let (tg, ad) := normWith labels t a
+      (sec, off, ty, tg, ad))
+    if mf != g then
+      let missing := mf.filter (!g.contains ·)
+      let extra := g.filter (!mf.contains ·)
+      fail s!"relocations differ from the library's fixups: missing {repr (missing.take 3)}, \
+        unexpected {repr (extra.take 3)}"
   return (m.secs.size, nsyms, e.length)
 
 /-! ## Running the tools -/
@@ -955,17 +985,18 @@ def readObj (tag obj : String) : IO (Except String Obj) := do
                contents := parseContents contents, notes }
 
 /-- The failures of the comparison of the object `o` with the model of `f`, and the counts. -/
-def compareObj (oa : OracleArch A) (f : Final A) (o : Obj) : IO (Array String × Nat × Nat × Nat) := do
-  let (counts, msgs) ← (compare oa f (layout oa f) o).run #[]
+def compareObj (oa : OracleArch A) (f : Final A) (o : Obj) (fixups : Option Fixups := none) :
+    IO (Array String × Nat × Nat × Nat) := do
+  let (counts, msgs) ← (compare oa f (layout oa f) o fixups).run #[]
   return (msgs, counts)
 
 /-- Reads an object with `readelf` and `objdump` and compares it with the model. -/
-def checkObj (oa : OracleArch A) (tag src obj : String) (f : Final A) :
+def checkObj (oa : OracleArch A) (tag src obj : String) (f : Final A) (fixups : Option Fixups := none) :
     IO (Array String × Nat × Nat × Nat) := do
   match ← readObj tag obj with
   | .error e => return (#[e], 0, 0, 0)
   | .ok o =>
-    let (msgs, counts) ← compareObj oa f o
+    let (msgs, counts) ← compareObj oa f o fixups
     return (msgs.map (s!"{tag} ({src}, {obj}): " ++ ·), counts)
 
 /-- The `(major, minor)` version of the `as` on `PATH`, from the first line of `as --version`

@@ -529,8 +529,8 @@
   the checked program and assembled; a random program's data words the checker refuses are
   replaced by constants of the same width first (counted). It compares sections (alignment,
   contents: the encoder's bytes with relocated fields zero, padding as zeros then `nop`s),
-  symbols, the `$x`/`$d` mapping runs, `R_AARCH64_*` relocations (GOT ones against the symbol)
-  and the notes (`.note.GNU-stack`, no property note); fixtures cover every in-scope relocation
+  symbols, the `$x`/`$d` mapping runs, `R_AARCH64_*` relocations (GOT ones against the symbol;
+  both the draft's expectations and the checked program's `itemFixups`) and the notes (`.note.GNU-stack`, no property note); fixtures cover every in-scope relocation
   kind with symbols and addends under each code model and with the opt-ins, and 13 refusal
   fixtures check the checker's reasons and what `as` does with the unchecked program.
   `OracleArch` gained the five hooks Codex found on 16.8a, each tested by the oracle

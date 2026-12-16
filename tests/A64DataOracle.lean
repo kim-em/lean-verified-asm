@@ -127,12 +127,17 @@ def codePad (off k : Nat) : List (Bool × List UInt8) :=
 
 /-! ## The AArch64 instance -/
 
+/-- The kind of an AAELF64 mapping symbol name: `$x` or `$x.…` code, `$d` or `$d.…` data. -/
+def mappingName (n : String) : Option Bool :=
+  if n == "$x" || n.startsWith "$x." then some true
+  else if n == "$d" || n.startsWith "$d." then some false else none
+
 /-- The data oracle on AArch64: no data-word relocation modifiers (`genModWord` draws an
 `ABS64` word instead), absolute words of 4 and 8 bytes, instructions aligned to 4, `$x`/`$d`
-mapping symbols (`TLS` in thread-local sections), and no notes. `as` adds `$d` in the
-`.eh_frame` it synthesizes, and in a `.bss` it makes only for local common symbols (where `$d`
-is ignored: a `.bss` of the program is a program section, whose mapping symbols are judged by
-their runs); and it keeps `.L` labels for references into mergeable sections. -/
+mapping symbols, bare or with a `.` suffix (`TLS` in thread-local sections), and no notes. `as`
+adds `$d` in the `.eh_frame` it synthesizes, which is ignored (a `.bss` it makes only for local
+commons is compared as a program section), and keeps `.L` labels for references into mergeable
+sections. -/
 def a64Oracle : OracleArch A where
   genFnBody := genFnBody
   ret := pRet
@@ -146,9 +151,8 @@ def a64Oracle : OracleArch A where
   genModWord := do return .abs 8 (← below 1000) ((← below 17 : Nat) - 8 : Int)
   dataRelocType := relocType
   codePad _ off k _ := codePad off k
-  ignoredSymbol sec n :=
-    n.startsWith ".L" || (n == "$d" && (sec == ".eh_frame" || sec == ".bss"))
-  mappingKind := some fun n => if n == "$x" then some true else if n == "$d" then some false else none
+  ignoredSymbol sec n := n.startsWith ".L" || (sec == ".eh_frame" && mappingName n == some false)
+  mappingKind := some mappingName
   mappingType s := if s.isTls then "TLS" else "NOTYPE"
   noteIssues _ notes :=
     if (notes.toList.all Char.isWhitespace) then [] else [s!"unexpected notes, readelf -n:\n{notes}"]
@@ -245,7 +249,8 @@ def refSyms : List Symbol :=
 
 /-- Every in-scope relocation kind from code, to names the code model lets the program reach
 directly (`direct`, under every code model: hidden, local, a local label) and through the GOT
-(global names), with addends; and the branches and `adr` `as` resolves within the section, with
+(global names), with addends; `bl` and `b` with addends to a hidden function of another section;
+and the branches and `adr` `as` resolves within the section, with
 the encoder's bytes of the same instruction with its literal displacement. -/
 def kindsCode (direct : List String) (gotSyms : List String) (callSyms : List String) :
     Array (PItem A) := Id.run do
@@ -265,6 +270,9 @@ def kindsCode (direct : List String) (gotSyms : List String) (callSyms : List St
     out := out ++ #[pRel (gotPage s) [r "ADR_GOT_PAGE" s], pRel (gotLo s) [r "LD64_GOT_LO12_NC" s]]
   for s in callSyms do
     out := out ++ #[pRel (ins (.BL (L s))) [r "CALL26" s], pRel (ins (.B (L s))) [r "JUMP26" s]]
+  -- With aligned addends, to the hidden function `hf` of another section (never through the PLT).
+  out := out ++ #[pRel (ins (.BL (plus "hf" 8))) [r "CALL26" "hf" 8],
+    pRel (ins (.B (plus "hf" 12))) [r "JUMP26" "hf" 12]]
   -- Resolved by `as`: each to `.Lt`, 4 instructions on from the first.
   out := out ++ #[
     .ready (Item.instr (ins (.B_cond .EQ (L ".Lt")))) (.bytes (encBytes (ins (.B_cond .EQ (.int64 16))))),
@@ -287,7 +295,7 @@ def kindsWords (abs32 : Bool) : Array (PItem A) :=
 
 def kindsSyms : List Symbol :=
   refSyms ++ [fnSym "f" ".Lf_end", fnSym "lf" ".Llf_end" (b := .«local»),
-    { name := "hx", visibility := .hidden },
+    { name := "hx", visibility := .hidden }, fnSym "hf" ".Lhf_end" (v := .hidden),
     { name := "ext", type := .function }, { name := "eo", type := .object },
     { name := "lcm", binding := .«local», type := .object, definition := some (.common 16 8) },
     { name := "hcm", visibility := .hidden, type := .object, definition := some (.common 16 8) },
@@ -299,7 +307,8 @@ PLT). -/
 def kindsProgram (cm : CodeModel) : Draft A :=
   let direct := if cm == .pic then ["h", "lo", ".Ld", "hx"] else ["d", "h", "lo", ".Ld", "hx"]
   { sections := #[(.text, kindsCode direct ["d", "ext", "eo"] ["f", "ext"]), (.data, refData),
-      (.custom ".data.rel.ro" { write := true }, kindsWords (cm == .nonPic))],
+      (.custom ".data.rel.ro" { write := true }, kindsWords (cm == .nonPic)),
+      (.custom ".text.hf" { exec := true }, #[pLabel "hf", pNop, pNop, pNop, pNop, pRet, pLabel ".Lhf_end"])],
     symbols := kindsSyms.toArray }
 
 /-- Copy relocations and canonical PLT entries (`--assume-copy-relocs`,
@@ -435,10 +444,39 @@ def nameProgram : Draft A :=
         type := .object, definition := some (.atLabel (.bytes 4)) }).toArray ++
       #[{ name := "undef \"x\"" }, { name := "ünd" }] }
 
+/-- Label differences of every width, 1- and 2-byte ones included (values that fit), forward and
+backward, in data sections. -/
+def narrowProgram : Draft A :=
+  let dw (n : Nat) (a b : String) : PItem A := .ready (a64Oracle.diffWord n a b) (.diffW n a b)
+  -- The checker bounds a difference by its section's size: 1-byte ones in a section of fewer
+  -- than 128 bytes, 2-byte ones in one of fewer than 32768.
+  { sections := #[(.data, #[pLabel ".La", pZero 3, pLabel ".Lb", dw 1 ".Lb" ".La", dw 1 ".La" ".Lb",
+      dw 2 ".Lb" ".La", dw 4 ".La" ".Lb"]),
+      (.custom ".data.n2" { write := true }, #[pLabel ".Lp", pZero 200, pLabel ".Lq",
+      dw 2 ".Lq" ".Lp", dw 2 ".Lp" ".Lq", dw 4 ".Lq" ".Lp", dw 8 ".Lp" ".Lq"])] }
+
+/-- A `tbz` out of reach, which `check` relaxes to `tbnz w0, #3, #8; b .Lfar`, so that what
+follows it moves by 4: a label difference spanning it (`.Le - .Ls`: 8, not 4), the padding of
+an alignment after it (4 bytes of `nop`, not 8) and the `b`'s displacement. The expectations
+are the relaxed program's layout, written down here: `.Ls` at 0, the pair at 0 and 4, `.Le` at
+8, a `nop` at 8, padding 12 to 15, `.Lm` at 16, zeros to `.Lfar` at 16 + 4 + 40000 = 40020. -/
+def relaxProgram : Draft A :=
+  let far : Nat := 40020
+  let pair := encBytes (ins (.TBNZ (w := .W32) .W0 3 (.int64 8))) ++
+    encBytes (ins (.B (.int64 (Int64.ofNat (far - 4)))))
+  let dw (n : Nat) (a b : String) : PItem A := .ready (a64Oracle.diffWord n a b) (.diffW n a b)
+  { sections := #[(.text, #[pLabel "rx", pLabel ".Ls",
+      .ready (Item.instr (ins (.TBZ (w := .W32) .W0 3 (L ".Lfar")))) (.bytes pair),
+      pLabel ".Le", pNop, pAlign 4, pLabel ".Lm", pRet, pZero 40000, pLabel ".Lfar", pRet,
+      dw 4 ".Le" ".Ls", dw 4 ".Lm" ".Ls", dw 4 ".Lfar" ".Le", pLabel ".Lrx_end"])],
+    symbols := #[fnSym "rx" ".Lrx_end"] }
+
 /-- The fixtures, each with its target. -/
 def fixtures : List (String × Draft A × Target) :=
   [("kinds", kindsProgram .nonPic, {}), ("kinds-pie", kindsProgram .pie, { codeModel := .pie }),
    ("kinds-pic", kindsProgram .pic, { codeModel := .pic }),
+   ("kinds-optin", kindsProgram .nonPic, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
+   ("narrow", narrowProgram, {}), ("relax", relaxProgram, {}),
    ("copy", copyProgram, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
    ("mapping", mappingProgram, {}), ("combos", comboProgram, {}),
    ("comm", commProgram, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
@@ -511,10 +549,27 @@ def runRefusal (dir : String) (rf : Refusal) : IO (Array String) := do
     msgs := msgs.push s!"refusal {rf.tag}: as {did} it ({src}), expected it to {want}: {err}"
   return msgs
 
+/-- The checked program's own relocations (`itemFixups` at the offsets of `Layout.finalLayout`),
+without those `as` resolves (`fixupResolvedByAs`, with the target's symbol facts), and its
+labels' places: `compare` checks them against the object besides the draft's expectations. -/
+def libFixups (c : CheckedProgram) : Fixups :=
+  let p := c.program
+  let t := c.target
+  let L := Layout.finalLayout p
+  let fx := p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
+    (itemFixups it).filterMap fun x =>
+      if fixupResolvedByAs x (AArch64Asm.Item.isInstr it)
+          (p.relocInfo t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt s.name.name x.symbol)
+      then none
+      else some (s.name.name, L.offset (si, ii) + x.offset, x.kind.elfName, x.symbol, x.addend)
+  (fx, L.labels)
+
 /-! ## Driver -/
 
 /-- Checks one program under `t` (a random one made acceptable first, `accept`), prints the
-checked program, assembles it and compares the object with the model. Returns the error
+checked program, assembles it and compares the object with the model and with the checked
+program's fixups (`libFixups`). A draft's expectations describe the layout of the checked,
+relaxed program (`relaxProgram`). Returns the error
 messages, the counts and the number of words replaced. -/
 def runOne (dir tag : String) (d : Draft A) (t : Target) (fixture : Bool := false) :
     IO (Array String × (Nat × Nat × Nat) × Nat) := do
@@ -534,7 +589,7 @@ def runOne (dir tag : String) (d : Draft A) (t : Target) (fixture : Bool := fals
   IO.FS.writeFile src (AArch64Asm.print c f.opts)
   let (rc, _, err) ← run "as" #["--fatal-warnings", src, "-o", obj]
   if rc != 0 then return (#[s!"{tag}: as fails ({src}):\n{err}"], (0, 0, 0), replaced)
-  let (msgs, counts) ← checkObj a64Oracle tag src obj f
+  let (msgs, counts) ← checkObj a64Oracle tag src obj f (some (libFixups c))
   return (msgs, counts, replaced)
 
 /-! ## The hooks' tests -/
@@ -542,26 +597,80 @@ def runOne (dir tag : String) (d : Draft A) (t : Target) (fixture : Bool := fals
 /-- Whether `msgs` has a message containing `s`. -/
 def mentions (msgs : Array String) (s : String) : Bool := msgs.any fun m => (m.splitOn s).length > 1
 
-/-- A mapping symbol `n` at `value` in the section `sec` of `o` (local, `NOTYPE`, size 0). -/
-def _root_.DataOracle.Obj.withMark (o : Obj) (sec n : String) (value : Nat) : Obj :=
+/-- A symbol `n` of type `ty` at `value` in the section `sec` of `o` (local, size 0). -/
+def _root_.DataOracle.Obj.withMark (o : Obj) (sec n : String) (value : Nat) (ty : String := "NOTYPE") :
+    Obj :=
   match o.secs.find? (·.name == sec) with
   | some a =>
-    let m : ASym := { value := value, size := 0, type := "NOTYPE", bind := "LOCAL",
+    let m : ASym := { value := value, size := 0, type := ty, bind := "LOCAL",
                       vis := "DEFAULT", ndx := toString a.idx, name := n }
     { o with syms := o.syms ++ [m] }
   | none => o
 
-/-- The tests of the five hooks of `OracleArch` the AArch64 instance needs, on the object of
-the `mapping` fixture (in `dir`) and on generated programs: for each, the comparison with the
-hook as x86-64 has it fails, and with the instance's passes. -/
+/-- The finalised fixture `tag` (as `runOne` prints it for `t`) and its object in `dir`. -/
+def loadFixture (dir tag : String) (d : Draft A) (t : Target) : IO (Except String (Final A × Obj)) := do
+  let f := d.finalize a64Oracle
+  let f := { f with opts := { f.opts with typedImports := t.typedImports } }
+  return (← readObj tag s!"{dir}/{tag}.o").map (f, ·)
+
+/-- The tests of the five hooks of `OracleArch` the AArch64 instance needs, on the objects of the
+`mapping`, `comm` and `kinds` fixtures (in `dir`) with mapping symbols injected at offsets inside
+runs, so that they do not depend on the marks `as` may add, and on generated programs: for each,
+the comparison with the hook as x86-64 has it fails, and with the instance's passes. The
+`mapping` fixture's layout: in `.text`, `ret` at 0, data 4 to 7 (`.byte` and zero padding),
+`nop`s 8 to 15, `ret` at 16; in `.data`, a `.quad` at 8; in `.tdata`, one at 8. -/
 def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
-  let f := mappingProgram.finalize a64Oracle
-  let o ← match ← readObj "mapping" s!"{dir}/mapping.o" with
-    | .ok o => pure o
+  let (f, o) ← match ← loadFixture dir "mapping" mappingProgram {} with
+    | .ok x => pure x
     | .error e => return #[s!"hooks: {e}"]
   let mut msgs := #[]
-  let (base, _) ← compareObj a64Oracle f o
-  if !base.isEmpty then msgs := msgs.push s!"hooks: the mapping fixture fails: {base.toList.take 3}"
+  let check (what : String) (oa : OracleArch A) (o : Obj) (f : Final A) (want : Option String) :
+      IO (Option String) := do
+    let (m, _) ← compareObj oa f o
+    match want with
+    | none => return if m.isEmpty then none else some s!"hooks ({what}): fails: {m.toList.take 2}"
+    | some w => return if mentions m w then none else some s!"hooks ({what}): passes, or not with \
+        {w}: {m.toList.take 2}"
+  let mut cases : List (String × OracleArch A × Obj × Final A × Option String) := [
+    ("fixture", a64Oracle, o, f, none),
+    -- 2. Section alignment: without the instruction alignment, `.text.one` (one `ret`) is 1-aligned.
+    ("alignment", { a64Oracle with instrLog2Align := 0 }, o, f, some "section .text.one"),
+    -- 3. Mapping runs: marks repeating their run's kind pass; a mark of the other kind in a run
+    -- fails, bare or dotted (`$x.1`, `$d.foo`).
+    ("runs, repeated", a64Oracle, (o.withMark ".text" "$d" 6).withMark ".text" "$x.7" 12, f, none),
+    ("runs, $d at code", a64Oracle, o.withMark ".text" "$d" 16, f,
+      some "section .text byte 16: mapped as data"),
+    ("runs, $d.foo at code", a64Oracle, o.withMark ".text" "$d.foo" 18, f,
+      some "section .text byte 18: mapped as data"),
+    ("runs, $x.1 at data", a64Oracle, o.withMark ".text" "$x.1" 6, f,
+      some "section .text byte 6: mapped as code"),
+    ("runs, $x in .data", a64Oracle, o.withMark ".data" "$x" 10, f,
+      some "section .data byte 10: mapped as code"),
+    -- 4. Ignored symbols, by section: a `$d` in `.eh_frame` is ignored only there.
+    ("ignored", a64Oracle, o.withMark ".eh_frame" "$d" 4, f, none),
+    ("ignored, no hook", { a64Oracle with ignoredSymbol := fun _ _ => false },
+      o.withMark ".eh_frame" "$d" 4, f, some "unexpected symbol $d"),
+    -- 5. Mapping symbol type: `TLS` in `.tdata`, checked before the symbol table's `SECTION`
+    -- and `FILE` entries are set aside.
+    ("type", a64Oracle, o.withMark ".tdata" "$d" 10 "TLS", f, none),
+    ("type, NOTYPE", { a64Oracle with mappingType := fun _ => "NOTYPE" },
+      o.withMark ".tdata" "$d" 10 "TLS", f, some "mapping symbol $d at .tdata+10"),
+    ("type, SECTION", a64Oracle, o.withMark ".tdata" "$d" 12 "SECTION", f,
+      some "mapping symbol $d at .tdata+12")]
+  -- The runs over the local commons `as` allocates after `.bss`'s contents (`comm`: they start
+  -- at 16), and in a `.bss` made for them alone (`kinds`).
+  match ← loadFixture dir "comm" commProgram { assumeCopyRelocs := true, assumeCanonicalPlt := true } with
+  | .ok (fc, oc) =>
+    cases := cases ++ [("runs, commons", a64Oracle, oc.withMark ".bss" "$x" 16, fc,
+      some "section .bss byte 16: mapped as code")]
+  | .error e => msgs := msgs.push s!"hooks: {e}"
+  match ← loadFixture dir "kinds" (kindsProgram .nonPic) {} with
+  | .ok (fk, ok) =>
+    cases := cases ++ [("runs, commons alone", a64Oracle, ok.withMark ".bss" "$x" 4, fk,
+      some "section .bss byte 4: mapped as code")]
+  | .error e => msgs := msgs.push s!"hooks: {e}"
+  for (what, oa, o, f, want) in cases do
+    if let some m ← check what oa o f want then msgs := msgs.push m
   -- 1. Absolute word widths: with x86-64's, the generator draws 1- and 2-byte symbolic words,
   -- which the checker refuses; with AArch64's it draws none.
   let narrow (d : Draft A) := d.sections.any fun (_, ps) => ps.any fun
@@ -576,38 +685,6 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
     msgs := msgs.push "hooks (widths): with 1- and 2-byte absolute words, no program is refused for them"
   let own := (List.range 200).map fun i => randomDraft a64Oracle (seed * 1000003 + UInt64.ofNat i)
   if own.any narrow then msgs := msgs.push "hooks (widths): the generator draws a 1- or 2-byte absolute word"
-  -- 2. Section alignment: without the instruction alignment, `.text.one` (one `ret`) is 1-aligned.
-  let (m2, _) ← compareObj { a64Oracle with instrLog2Align := 0 } f o
-  unless mentions m2 "section .text.one" do
-    msgs := msgs.push s!"hooks (alignment): .text.one passes without the instruction alignment: {m2.toList.take 2}"
-  -- 3. Mapping runs: `as` repeats `$d` at the zero padding after data in `.text`, which the runs
-  -- accept; a repeated `$x` is accepted too, but a `$d` at an instruction is not.
-  let text := o.secs.find? (·.name == ".text")
-  let marks := (o.syms.filter fun a => text.any (toString ·.idx == a.ndx) &&
-      (a.name == "$x" || a.name == "$d")).map (fun a => (a.value, a.name))
-  let sorted := (marks.toArray.qsort fun a b => a.1 < b.1).toList
-  unless (sorted.zip sorted.tail).any (fun (a, b) => a.2 == b.2) do
-    msgs := msgs.push s!"hooks (runs): as repeats no mapping symbol in .text: {sorted}"
-  let xs := (marks.filter (·.2 == "$x")).map (·.1)
-  let (m3a, _) ← compareObj a64Oracle f (xs.foldl (fun o v => o.withMark ".text" "$x" v) o)
-  unless m3a.isEmpty do msgs := msgs.push s!"hooks (runs): repeated $x refused: {m3a.toList.take 2}"
-  -- (`ret` at 16, after the padding's `nop`s.)
-  let (m3b, _) ← compareObj a64Oracle f (o.withMark ".text" "$d" 16)
-  unless mentions m3b "section .text byte 16: mapped as data" do
-    msgs := msgs.push s!"hooks (runs): a $d at an instruction passes: {m3b.toList.take 2}"
-  let (m3c, _) ← compareObj a64Oracle f (o.withMark ".data" "$x" 0)
-  unless mentions m3c "section .data byte 0: mapped as code" do
-    msgs := msgs.push s!"hooks (runs): a $x in .data passes: {m3c.toList.take 2}"
-  -- 4. Ignored symbols, by section: `$d` in `.eh_frame` is ignored only there.
-  let (m4, _) ← compareObj { a64Oracle with ignoredSymbol := fun _ _ => false } f o
-  unless mentions m4 "unexpected symbol $d" do
-    msgs := msgs.push s!"hooks (ignored): the $d of .eh_frame passes without the hook: {m4.toList.take 2}"
-  if !(o.secs.any (·.name == ".eh_frame")) then
-    msgs := msgs.push "hooks (ignored): the mapping fixture has no .eh_frame"
-  -- 5. Mapping symbol type: `TLS` in `.tdata` and `.tbss`.
-  let (m5, _) ← compareObj { a64Oracle with mappingType := fun _ => "NOTYPE" } f o
-  unless mentions m5 "mapping symbol $d at .tdata" && mentions m5 "mapping symbol $d at .tbss" do
-    msgs := msgs.push s!"hooks (type): TLS mapping symbols pass as NOTYPE: {m5.toList.take 2}"
   return msgs
 
 def main (args : List String) : IO UInt32 := do
