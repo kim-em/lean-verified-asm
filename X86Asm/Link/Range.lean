@@ -13,10 +13,10 @@ The encoder's `Fixup.value L pc f R` (in `X86Asm.Encode.Resolve`) is the static 
 arithmetic: `S + A`, or `S + A - P` for the PC-relative kinds, with `S` the symbol's binding or
 its modifier's value, and an overflow error when the result does not fit the field
 (`RelocKind.range`). With the link model's values (`LinkModel.symValue`, the binding, and
-`modValue`: the GOT slot, the PLT entry (`LinkModel.plt`, not the callee), the TLS offsets):
+`modValue`: the GOT slot, the PLT entry (`LinkCore.plt`, not the callee), the TLS offsets):
 
 * `CodeModel.kindOk cm pre k`: the kinds the code model allows for a symbol that is remote
-  (`pre`: indirect and not `inUnit`, `LinkModel.remote`) or not: no 8- or 16-bit
+  (`pre`: indirect and not `inUnit`, `LinkCore.remote`) or not: no 8- or 16-bit
   kinds; the 32-bit absolute kinds (`R_X86_64_32`, `_32S`) only under `nonPic` and, like
   `R_X86_64_PC32`/`_PC64` (together the `RelocKind.direct` kinds), only for a symbol that is not
   remote;

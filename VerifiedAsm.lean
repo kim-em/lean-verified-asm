@@ -25,6 +25,7 @@ public import VerifiedAsm.Driver
 public import VerifiedAsm.Call.Types
 public import VerifiedAsm.Layout
 public import VerifiedAsm.Frame.Slots
+public import VerifiedAsm.Link.Core
 
 /-!
 # The architecture-neutral core
@@ -37,7 +38,8 @@ program; stack slots and their placement; the object writer's
 machine-independent half (bytes and LEB128, the ELF64 format, the line information and
 `.eh_frame` under a machine's CFI convention, and the symbol, string and section tables around
 an architecture's assembled sections); machine-code fragments over an architecture's
-relocation kinds (`Encode.Fragment`, `Encode.RelocInfo`); the JSON program format over an architecture's
+relocation kinds (`Encode.Fragment`, `Encode.RelocInfo`); the link model's shared half (`Link.LinkCore`:
+bindings, preemption, interposition, the GOT and PLT slots); the JSON program format over an architecture's
 instruction codec, and its round trip; and the C types
 the calling conventions classify. Nothing here depends on an instruction set: the layering
 check (`scripts/check-layering.sh`) refuses an import of `X86Asm` or of Kraken's x86-64 or

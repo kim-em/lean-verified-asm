@@ -11,7 +11,7 @@ public import X86Asm.Link.Model
 
 For each reference kind (`RefKind`), the code `CodeModel` emits under `nonPic`, `pie` and `pic`
 (`CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`) computes the address the reference binds
-to under the link model (`LinkModel.bind`), whichever access it uses: absolute, PC-relative,
+to under the link model (`LinkCore.bind`), whichever access it uses: absolute, PC-relative,
 or through the GOT. The same holds for the local-exec and initial-exec TLS sequences, which both
 compute the symbol's address in the current thread (`LinkModel.tlsAddr`), in executables and in
 shared libraries that opt into initial-exec (`iePic`).
@@ -33,14 +33,14 @@ The theorems hold for every destination register (`regVal s r` is register `r`'s
 `kstep` does not compute with a symbolic register, so each sequence lemma does `cases r` and runs
 the same script for each of the 16 registers.
 
-An indirect name (`LinkModel.pre`: preemptible, or an undefined weak name that may be 0) is
+An indirect name (`LinkCore.pre`: preemptible, or an undefined weak name that may be 0) is
 reached through its GOT slot, also for calls (`call *sym@GOTPCREL(%rip)`), so the theorems cover
 a binding to another module and a null binding alike. (A PLT call would not: `ld` resolves
 `call w@PLT` to an absent hidden weak `w` to the image base; the code-model checker rejects
 `@PLT` on undefined weak symbols, and the emitters use the PLT only for `__tls_get_addr`.)
 `call_correct` also states the stack slot the return address is written to and that the rest
 of memory is unchanged. A name bound to a definition in the unit although preemptible
-(`LinkModel.inUnit`: a definition from another object of the executable, or a copy relocation
+(`LinkCore.inUnit`: a definition from another object of the executable, or a copy relocation
 or a function's canonical PLT entry in a non-PIC executable) may also be reached directly, as
 GCC's position-dependent code does: `dataAddr_copy_correct`, `dataLoad_copy_correct` and
 `funcAddr_plt_correct` show that the direct sequences then compute the same binding as the GOT
@@ -631,7 +631,7 @@ model (local-exec or initial-exec: always under `nonPic` and `pie`, and under `p
 (`LinkModel.tlsAddr`, through its module's TLS block), given `fsBase` is the thread pointer,
 the TCB points to itself, and for initial-exec the loader filled the `gottpoff` slot. The
 sequence is the one for the model's classification of `sym` (`M.pre sym`, which
-`LinkModel.Agrees` ties to the symbol table), so local-exec is only certified for a direct
+`LinkCore.Agrees` ties to the symbol table), so local-exec is only certified for a direct
 `sym`. -/
 theorem tlsAddr_static_correct (cm : CodeModel) (iePic : Bool) (dst : Reg64)
     (hm : CodeModel.tlsModel cm (M.pre sym) iePic = .localExec ∨

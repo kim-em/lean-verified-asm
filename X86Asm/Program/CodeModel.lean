@@ -36,7 +36,7 @@ under `nonPic` only, the direct references GCC's `-fno-pic` code makes to copyab
 undefined or common, not weak), when they force `ld` to resolve the symbol into the executable
 (see the checker rules): statically, or with a copy relocation, after which every reference
 that looks the symbol up, GOT entries included, binds to the executable's copy
-(`X86Asm.Link.LinkModel.inUnit`). Whether `ld` does is a property of the whole link (other
+(`VerifiedAsm.Link.LinkCore.inUnit`). Whether `ld` does is a property of the whole link (other
 objects' PLT references, `--gc-sections`, symbol versions, the provider's `st_size`), which the
 user guarantees under the contract in `docs/ASM-x86_64.md`, *Copy relocations*. Likewise, with
 `assumePlt` (opt-in, `Target.assumeCanonicalPlt`), the checker accepts, under `nonPic` only, the

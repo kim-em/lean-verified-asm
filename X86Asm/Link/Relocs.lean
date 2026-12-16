@@ -40,7 +40,7 @@ a definition in the executable: one from another object or archive member, or th
 of a shared library's object (`R_X86_64_COPY`), which a non-GOT, non-PLT reference from a
 read-only section forces (GNU `ld` 2.41 and 2.46, as black boxes). The hypothesis `hunit` of
 `Program.relocs_ok` says that, for the fixup at hand, a `direct` relocation against a copyable
-name is bound to such a definition (`LinkModel.inUnit`): the whole-link contract of
+name is bound to such a definition (`LinkCore.inUnit`): the whole-link contract of
 `assumeCopyRelocs` (`docs/ASM-x86_64.md`), which the checker cannot discharge, and which holds
 trivially without `assumeCopy`. Then the name is not remote and
 `SmallModel.bind` puts its binding in the window. The theorem was stated before for `kindOk` of
@@ -52,7 +52,7 @@ same for every model without `inUnit` names.
 program also refers to it absolutely from a read-only section (`Check.forcesCanonicalPlt`),
 which makes `ld` give it a PLT entry in the executable and make that entry the function's
 address for every module (psABI, *Function Addresses*). The function's binding is then that
-entry, in the executable: hypothesis `hplt` of `Program.relocs_ok` (`LinkModel.inUnit` of the
+entry, in the executable: hypothesis `hplt` of `Program.relocs_ok` (`LinkCore.inUnit` of the
 name, for a `direct` fixup against it), the whole-link contract of `assumeCanonicalPlt`
 (`docs/ASM-x86_64.md`), which holds trivially without `assumePlt`.
 -/
@@ -223,16 +223,16 @@ theorem Program.relocs_ok {p : Program} {cm : CodeModel} {iePic assumeCopy assum
     cases hc : (assumeCopy && CodeModel.copyName cm p.symbols f.symbol)
     · cases hq : (assumePlt && CodeModel.canonicalPltName cm p.symbols f.symbol)
       · cases hp : M.pre f.symbol
-        · simp only [Link.LinkModel.remote, hp, Bool.false_and]
+        · simp only [Link.LinkCore.remote, hp, Bool.false_and]
           simpa [hp, hc, hq] using hal
         · simp [hp, hc, hq, CodeModel.kindOk_true, hd] at hal
       · simp only [Bool.and_eq_true] at hq
         have hm := hplt hq.1 hd hq.2
-        simp only [Link.LinkModel.remote, hm, Bool.not_true, Bool.and_false]
+        simp only [Link.LinkCore.remote, hm, Bool.not_true, Bool.and_false]
         simpa [hq] using hal
     · simp only [Bool.and_eq_true] at hc
       have hm := hunit hc.1 hd hc.2
-      simp only [Link.LinkModel.remote, hm, Bool.not_true, Bool.and_false]
+      simp only [Link.LinkCore.remote, hm, Bool.not_true, Bool.and_false]
       simpa [hc] using hal
   exact Fixup.value_ok hsm f hk pc hP hA hS
 
