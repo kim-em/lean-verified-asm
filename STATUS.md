@@ -533,8 +533,10 @@
   both the draft's expectations and the checked program's `itemFixups`; a mergeable section's
   label kept as the entry and the addend for a nonzero addend or a PC-relative word), the bytes `as` resolves (each
   instruction with only such fixups, its symbolic fragment resolved at `Layout.finalLayout`)
-  and folded `PREL` words (each site the model expects folded must be one of the library's),
-  the library's label places and local commons' offsets against the model's (and the object's), the object's section inventory (one section per name), relocations' sections by
+  and folded `PREL` words (each site and kind the model expects folded must be one of the library's),
+  the library's item offsets against the model's places (relaxed pairs included),
+  the library's label places and local commons' offsets against the model's (and the object's), the object's section inventory (one section per name; the defaults the model leaves out
+  unique, of their type and flags), relocations' sections by
   `sh_info` (the unique nonempty header; none outside the model's and metadata; `RELA` only; each
   linked to the one symbol table; declared counts against the rows parsed), the library's folded sites and bytes from
   the same `itemFixups` entries as its relocations, `$x` at
@@ -544,7 +546,7 @@
   kind with symbols and addends under each code model and with the opt-ins, and 13 refusal
   fixtures check the checker's reasons and what `as` does with the unchecked program (a rejection: exit 1 with a diagnostic on the source). A random
   word every target must accept by construction (under non-PIC an absolute word in a
-  non-allocated section included) is never replaced; its refusal fails.
+  non-allocated section, and a zero-addend `ABS64` word to an undefined weak name, included) is never replaced; its refusal fails.
   `OracleArch` gained the five hooks Codex found on 16.8a, each tested by the oracle
   (`hookTests`: with the hook as on x86-64, a fixture fails or the checker refuses the draws):
   `absWordWidths` (4 and 8 on AArch64), `instrLog2Align` now also raising the alignment of a

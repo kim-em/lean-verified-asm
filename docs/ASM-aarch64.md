@@ -1409,7 +1409,8 @@ with `--assume-copy-relocs` and `--assume-canonical-plt`, PIE, PIC, in turn), pr
 program, assembles it with `as --fatal-warnings`, and compares the object (`readelf`, `objdump
 -s`) with a layout model computed independently of the printer:
 
-* the object's sections: exactly one of each name the model has, the default `.text`, `.data` and `.bss` empty, and
+* the object's sections: exactly one of each name the model has, exactly one of each default
+  `.text`, `.data` and `.bss` it leaves out (empty, of its type and flags), and
   metadata (relocations, symbol and string tables, notes, `.eh_frame`, `.debug_*`);
 * every section's type, flags, entry size, alignment (a section holding an instruction is at
   least 4-byte aligned) and contents: instructions' bytes (the encoder's fragment, relocated
@@ -1432,9 +1433,10 @@ program, assembles it with `as --fatal-warnings`, and compares the object (`read
   addend is nonzero or the word is PC-relative, as `tests/elf/compare.py` does), so that the data oracle also checks the
   assumption that `itemFixups` are `as`'s relocations;
 * every instruction whose fixups `as` resolves all (none, or a branch or `adr` within its
-  section), and every data word whose `PREL32` or `PREL64` `as` folds, from the very
+  section), and every data word whose `PREL32` or `PREL64` `as` folds (its site and kind), from the very
   `itemFixups` entries the relocation comparison splits: the library's fragment resolved (`Fragment.resolve`) at its offset of `Layout.finalLayout` must be `as`'s bytes;
-  and `Layout.finalLayout`'s size of every section the model expects (a `.bss` made for local
+  and `Layout.finalLayout`'s offset of every item the model's (a relaxed instruction's parts 4
+  bytes apart from the draft item's place), its size of every section the model expects (a `.bss` made for local
   commons alone included) the object's, its folded words the model's, and its place of every
   label (the local ones `as` leaves out of the symbol table included) the model's, and its
   offset of every local common the model's and the object's symbol's;
@@ -1448,7 +1450,9 @@ section, or a PC-relative one in any allocated section, thread-local ones includ
 or hidden label of a section that is not thread-local, within it, a PC-relative word or a
 difference from a non-allocated section too, to a label of a non-allocated one as well; under non-PIC an absolute word in any section too, a non-allocated one included; a 4- or 8-byte
 difference of two such labels of one section that is not mergeable, or a narrower one that
-cannot overflow; under non-PIC an `ABS64` word in writable data to an extern object) is never
+cannot overflow; under non-PIC an `ABS64` word in writable data to an extern object; an `ABS64`
+word with no addend in writable data to an undefined weak name that is not thread-local, under
+non-PIC an object or a hidden one) is never
 replaced: its refusal fails. Fixtures cover every relocation kind in scope with symbols and addends under each code
 model and with the opt-ins (`b` and `bl` with addends included, to a global and a local function of
 another section, the GOT to an undefined weak name, words in `.tdata` to ordinary names, `ABS32`
@@ -1456,7 +1460,7 @@ ones forced by an `adrp`, words in custom thread-local sections, PC-relative wor
 read-only sections under PIE and PIC, a `PREL32` or `PREL64` word as the only reference that
 forces a copy relocation or a canonical PLT entry, `.tdata` `ABS64` words to preemptible names
 under PIE and PIC, label differences under every code model, `ABS64` words to an extern
-object under plain non-PIC, relocations in reopened thread-local sections, PC-relative words before code in an executable
+object under plain non-PIC, `ABS64` words to undefined weak names under each code model, relocations in reopened thread-local sections, PC-relative words before code in an executable
 section, PC-relative words, and under non-PIC absolute ones, in a non-allocated section to allocated and non-allocated labels, relaxed
 label differences stored in another section; the generator keeps
 its absolute and PC-relative draws in thread-local data, where x86-64's replaces them), the branches and `adr` `as`

@@ -207,6 +207,15 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
     match f.prog.symbols.find? (fun (sy : Symbol) => sy.name == l) with
     | some (sy : Symbol) => sy.definition.isNone && sy.binding == Binding.global && sy.type == SymType.object
     | none => false
+  -- An undefined weak name: an `ABS64` word with no addend in writable data holds 0 when it is
+  -- absent, under every code model; under non-PIC only to an object or a hidden name (a shared
+  -- library's function would make it a PLT entry). Not a thread-local one.
+  let weakUndef (l : String) : Bool :=
+    match f.prog.symbols.find? (fun (sy : Symbol) => sy.name == l) with
+    | some (sy : Symbol) => sy.definition.isNone && sy.binding == Binding.weak &&
+        sy.type != SymType.tlsObject &&
+        (!nonPic || sy.type == SymType.object || sy.visibility == Visibility.hidden)
+    | none => false
   -- The target's section must be allocated only for a word in an allocated one (one that is
   -- loaded can't reach one that is not); from a non-allocated section, any.
   let okTarget (src : SectionName) (l : String) (a : Int) : Bool :=
@@ -225,7 +234,8 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
       -- under non-PIC in a non-allocated section too.
       let ok : Bool := match e with
         | .absW 8 l a => (okSec sn && absOk sn && (okTarget sn l a || (nonPic && sn.flags.write && externObject l))) ||
-            (nonPic && !sn.flags.alloc && okTarget sn l a)
+            (nonPic && !sn.flags.alloc && okTarget sn l a) ||
+            (okSec sn && sn.flags.write && a == 0 && weakUndef l)
         | .absW 4 l a => nonPic && okTarget sn l a
         | .pcW _ l a => okTarget sn l a
         | .diffW n l1 l2 =>
@@ -660,6 +670,16 @@ def nonAllocAbsProgram : Draft A :=
         wAbs 4 ".Lnq" 4, wAbs 8 "nq" 0])],
     symbols := (refSyms ++ [objSym "nq" 8 (b := .«local»)]).toArray }
 
+/-- `ABS64` words with no addend in writable data (`.data`, `.tdata`) to undefined weak names:
+an object and a hidden name everywhere, and an untyped default-visibility one except under
+non-PIC (`pic`). -/
+def weakAbsProgram (pic : Bool) : Draft A :=
+  let ws := #[wAbs 8 "wo" 0, wAbs 8 "wh" 0] ++ (if pic then #[wAbs 8 "wn" 0] else #[])
+  { sections := #[(.data, #[pAlign 3] ++ ws), (.tdata, #[pAlign 3] ++ ws)],
+    symbols := #[{ name := "wo", binding := .weak, type := .object },
+      { name := "wh", binding := .weak, visibility := .hidden },
+      { name := "wn", binding := .weak }] }
+
 /-- The fixtures, each with its target. -/
 def fixtures : List (String × Draft A × Target) :=
   [("custom-tls", customTlsProgram, { assumeCopyRelocs := true }),
@@ -668,7 +688,9 @@ def fixtures : List (String × Draft A × Target) :=
    ("ro-prel-pie", roPrelProgram, { codeModel := .pie }), ("ro-prel-pic", roPrelProgram, { codeModel := .pic }),
    ("kinds-optin", kindsProgram .nonPic, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
    ("exec-prel", execPrelProgram, {}), ("exec-prel-pie", execPrelProgram, { codeModel := .pie }),
-   ("abs-extern", absExternProgram, {}),
+   ("abs-extern", absExternProgram, {}), ("weak-abs", weakAbsProgram false, {}),
+   ("weak-abs-pie", weakAbsProgram true, { codeModel := .pie }),
+   ("weak-abs-pic", weakAbsProgram true, { codeModel := .pic }),
    ("nonalloc-abs", nonAllocAbsProgram, {}), ("nonalloc-prel", nonAllocPrelProgram, {}), ("nonalloc-prel-pic", nonAllocPrelProgram, { codeModel := .pic }), ("tls-reopen", tlsReopenProgram, {}),
    ("narrow", narrowProgram, {}), ("narrow-pie", narrowProgram, { codeModel := .pie }),
    ("narrow-pic", narrowProgram, { codeModel := .pic }), ("relax", relaxProgram, {}),
@@ -768,8 +790,10 @@ instruction (its encoding, `Encode.encode`, with those fixups) or a data word (a
 with them), resolved (`Fragment.resolve`) with the labels' section offsets, are compared with
 the object's (a message per difference). With the labels' places, the section sizes (the
 local commons at the end of `.bss` included) and the local commons' offsets, `compare` checks the rest against the object and
-the model. -/
-def libFacts (c : CheckedProgram) (o : Obj) : Fixups × Array String := Id.run do
+the model. First, every item's offset of `Layout.finalLayout` is compared with the model `m`'s
+place of the draft's item (of `f`, the program `c` checks), a relaxed instruction's parts 4
+bytes apart. -/
+def libFacts (c : CheckedProgram) (f : Final A) (m : Model) (o : Obj) : Fixups × Array String := Id.run do
   let p := c.program
   let t := c.target
   let L := Layout.finalLayout p
@@ -777,6 +801,26 @@ def libFacts (c : CheckedProgram) (o : Obj) : Fixups × Array String := Id.run d
   let mut relocs := #[]
   let mut folded := #[]
   let mut msgs := #[]
+  -- Every item's offset, against the model's places of the draft's items: an instruction the
+  -- model expects `4k` bytes of (`k > 1`, relaxed) is `k` instructions of the checked program,
+  -- 4 bytes apart; any other item is one.
+  for ((s, si), (q, places)) in (f.prog.sections.zipIdx.zip (p.sections.zip m.items.toList)) do
+    let sn := s.name.name
+    let mut j := 0
+    for (it, ii) in s.items.zipIdx do
+      let (start, size) := places[ii]?.getD (0, 0)
+      let k := match it with
+        | .kraken (.instr _) => if size > 4 then size / 4 else 1
+        | _ => 1
+      for r in [0:k] do
+        let lo := L.offset (si, j)
+        if lo != start + 4 * r then
+          msgs := msgs.push s!"{sn} item {ii}{if k > 1 then s!" (part {r})" else ""}: the library places it at {lo}, the model at {start + 4 * r}"
+        j := j + 1
+    if j != q.items.length then
+      msgs := msgs.push s!"{sn}: {q.items.length} items in the checked program, the model's account {j}"
+  if f.prog.sections.length != p.sections.length || m.items.size != p.sections.length then
+    msgs := msgs.push s!"{f.prog.sections.length} sections drafted, {p.sections.length} checked, {m.items.size} modelled"
   for (s, si) in p.sections.zipIdx do
     let sn := s.name.name
     let got := ((o.contents.find? (·.1 == sn)).map (·.2)).getD #[]
@@ -800,7 +844,7 @@ def libFacts (c : CheckedProgram) (o : Obj) : Fixups × Array String := Id.run d
           if res.isEmpty then none else some (s!"the {n}-byte word", List.replicate n 0)
         | _ => none
       if let .kraken (.word ..) := it then
-        for x in res do folded := folded.push (sn, pc + x.offset)
+        for x in res do folded := folded.push (sn, pc + x.offset, x.kind.elfName)
       let some (what, bytes) := base | continue
       unless kept.isEmpty && !s.name.flags.nobits do continue
       let frag : VerifiedAsm.Encode.Fragment Encode.RelocKind := { bytes, fixups := res }
@@ -843,7 +887,7 @@ def runOne (dir tag : String) (d : Draft A) (t : Target) (fixture : Bool := fals
   match ← readObj tag obj with
   | .error e => return (#[e], (0, 0, 0), replaced)
   | .ok o =>
-    let (lib, bmsgs) := libFacts c o
+    let (lib, bmsgs) := libFacts c fm (layout a64Oracle fm) o
     let (msgs, counts) ← compareObj a64Oracle fm o (some lib)
     let msgs := msgs ++ bmsgs
     return (msgs.map (s!"{tag} ({src}, {obj}): " ++ ·), counts, replaced)
@@ -944,6 +988,14 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
     ("sections, extra", a64Oracle,
       { o with secs := o.secs ++ [ASec.mk o.secs.length ".rodata.extra" "PROGBITS" "A" 0 8 1 0 0 0] }, f,
       some "section .rodata.extra: in the object, not the model's"),
+    -- The defaults the model leaves out (`.bss` here): a second one fails, and so does one of
+    -- another type.
+    ("sections, default twice", a64Oracle,
+      { o with secs := o.secs ++ ((o.secs.find? (·.name == ".bss")).map fun a =>
+          { a with idx := o.secs.length }).toList }, f, some "section .bss: 2 sections"),
+    ("sections, default type", a64Oracle,
+      { o with secs := o.secs.map fun a => if a.name == ".bss" then { a with «type» := "PROGBITS" } else a }, f,
+      some "section .bss: PROGBITS WA, expected NOBITS WA"),
     -- 4. Ignored symbols, by section: a `$d` in `.eh_frame` is ignored only there.
     ("ignored", a64Oracle, o.withMark ".eh_frame" "$d" 4, f, none),
     ("ignored, no hook", { a64Oracle with ignoredSymbol := fun _ _ => false },

@@ -509,6 +509,9 @@ structure Model where
   secs : Array ESec := #[]
   labels : Std.HashMap String (String × Nat) := {}
   relocs : Array ERel := #[]
+  /-- Each fragment's (of `Final.exps`, in order) expectations' places: the offset in the
+  section where each starts and its size (an alignment's padding included). -/
+  items : Array (Array (Nat × Nat)) := #[]
 
 def Model.secIdx (m : Model) (name : String) : Option Nat :=
   m.secs.findIdx? (·.name == name)
@@ -521,7 +524,9 @@ def layout (oa : OracleArch A) (f : Final A) : Model := Id.run do
       m := { m with secs := m.secs.push { name := s.name, sec := s } }
     let idx := (m.secIdx s.name).getD 0
     let mut e := m.secs[idx]!
+    let mut places := #[]
     for x in es do
+      let start := e.bytes.size
       match x with
       | .bytes bs =>
         e := { e.emit false (bs.toArray.map some) with afterData := e.afterData || !bs.isEmpty }
@@ -542,7 +547,8 @@ def layout (oa : OracleArch A) (f : Final A) : Model := Id.run do
       | .pcW n .. | .diffW n .. =>
         e := { e.emit false (Array.replicate n none) with afterData := true }
       | .nothing => pure ()
-    m := { m with secs := m.secs.set! idx e }
+      places := places.push (start, e.bytes.size - start)
+    m := { m with secs := m.secs.set! idx e, items := m.items.push places }
   return m
 
 /-! ## Reading the tools' output -/
@@ -811,12 +817,12 @@ def checkRuns (e : ESec) (extent : Nat) (marks : List (Nat × Bool)) : Check Uni
 /-- What a library computes for a program, for `compare` to check against the object and the
 model besides the model's own: its relocations (section, offset, type, symbol, addend: before
 `as`'s folding), the places of its labels (section and offset), its section sizes, and the
-data words whose fixup `as` folds (section and offset). -/
+data words whose fixup `as` folds (section, offset and the fixup's relocation type). -/
 structure Fixups where
   relocs : List (String × Nat × String × String × Int)
   labels : Std.HashMap String (String × Nat)
   sizes : Std.HashMap String Nat
-  folded : List (String × Nat)
+  folded : List (String × Nat × String)
   /-- The local common symbols' offsets in `.bss`. -/
   commons : Std.HashMap String Nat
 
@@ -922,6 +928,12 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
       a.name == ".note.GNU-stack" || asMetadata a.name
     unless isDefault || isMeta do
       fail s!"section {a.name}: in the object, not the model's ({a.type}, {a.size} bytes)"
+  -- The defaults the model leaves out: exactly one each, of their type and flags (and empty).
+  for (n, ty, fl) in [(".text", "PROGBITS", "AX"), (".data", "PROGBITS", "WA"), (".bss", "NOBITS", "WA")] do
+    if secs.any (·.name == n) then continue
+    match o.secs.filter (·.name == n) with
+    | [a] => if a.type != ty || a.flags != fl then fail s!"section {n}: {a.type} {a.flags}, expected {ty} {fl}"
+    | xs => fail s!"section {n}: {xs.length} sections"
   -- `.note.GNU-stack` and the architecture's notes.
   let stacks := (o.secs.filter (·.name == ".note.GNU-stack")).length
   if stacks > 1 then fail s!".note.GNU-stack: {stacks} sections"
@@ -1022,7 +1034,7 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     | none => atLoc t a
   let normExpected := normWith m.labels lcomm
   let mut expRels : Array (String × Nat × String × RelTarget × Int) := #[]
-  let mut expFolded : Array (String × Nat) := #[]
+  let mut expFolded : Array (String × Nat × String) := #[]
   let mut secOffs : Std.HashMap String Nat := {}
   for (s, es) in f.exps do
     let mut off := secOffs.getD s.name 0
@@ -1053,7 +1065,7 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
         if sec != s.name then
           let (tg, ad) := normExpected (oa.dataRelocType true n) t a
           expRels := expRels.push (s.name, off, oa.dataRelocType true n, tg, ad)
-        else expFolded := expFolded.push (s.name, off)
+        else expFolded := expFolded.push (s.name, off, oa.dataRelocType true n)
         off := off + n
       | .diffW n l1 l2 =>
         let v : Int := ((m.labels.getD l1 ("", 0)).2 : Int) - (m.labels.getD l2 ("", 0)).2
@@ -1104,8 +1116,8 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
   -- folded words the model's; its labels' places the model's, the local labels `as` leaves
   -- out of the symbol table included.
   if let some lib := fixups then
-    let key2 (x : String × Nat) := s!"{x.1}|{x.2}"
-    let sort2 (xs : List (String × Nat)) := (xs.toArray.qsort fun a b => key2 a < key2 b).toList
+    let key2 (x : String × Nat × String) := s!"{x.1}|{x.2.1}|{x.2.2}"
+    let sort2 (xs : List (String × Nat × String)) := (xs.toArray.qsort fun a b => key2 a < key2 b).toList
     let (ef, lf) := (sort2 expFolded.toList, sort2 lib.folded)
     if ef != lf then
       fail s!"folded words differ from the library's: expected {(ef.filter (!lf.contains ·)).take 3} \
