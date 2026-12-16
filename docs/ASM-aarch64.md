@@ -1765,12 +1765,14 @@ writes its source; the script assembles, links and runs, every program bounded b
 (`LXA_LINK_TIMEOUT`, 120 seconds by default):
 
 * `sample cm`, for each code model: every kind of name (undefined, global, hidden, local,
-  common, undefined weak of default and hidden visibility; data and functions) by every emitter
-  (`dataAddr`, `dataLoad` with and without `aligned`, `funcAddr`, `call`, into several
-  registers; the unaligned load also of an object at 4 modulo 8; the loads of the weak object
-  where it is present), and 8-byte words in `.data`.
-  It is linked `gcc -no-pie`, `-pie -Wl,-z,text`, and `-shared -Wl,-z,text` with a PIE harness
-  that interposes the library's globals and defines its weak function and weak object; the executables also against a provider library of their imports, where there
+  common, undefined weak of default and hidden visibility, a weak definition, a hidden import
+  defined in another object of the link; data and functions) by every emitter (`dataAddr`,
+  `dataLoad` with and without `aligned`, `funcAddr`, `call`, into several registers; the
+  unaligned load also of an object at 4 modulo 8; the loads of the weak object where it is
+  present), and 8-byte words in `.data`. It is linked `gcc -no-pie`, `-pie -Wl,-z,text`, and
+  `-shared -Wl,-z,text` with a PIE harness that interposes the library's globals and defines its
+  weak function and weak object; each also with another object whose strong definitions replace
+  the weak ones; the executables also against a provider library of their imports, where there
   must be no `R_AARCH64_COPY` and the imports must stay dynamic (`GLOB_DAT`, `ABS64` or
   `JUMP_SLOT`). Every access must agree with C, a skipped weak call included.
 * ELF hygiene, on the output of every successful link: no `TEXTREL` (`readelf -d`) and a
@@ -1781,8 +1783,8 @@ writes its source; the script assembles, links and runs, every program bounded b
   `read-only segment has dynamic relocations` under `-z text`).
 * The `ld` facts of step 16.0 that the rules rest on, most of them references `check` refuses
   although `ld` links them silently: `adrp` to an absent hidden weak name gives a nonzero address
-  under every link type, and so does `PREL32` (in `.rodata` under `-pie`; to a default-visibility
-  one in `.data`); under `-shared`, `:lo12:` alone and `PREL32` in `.data` to a preemptible
+  under every link type, and so does `PREL32` in `.rodata` (`-no-pie`, `-pie` and `-shared`;
+  to a default-visibility one, only from `.data` under `-pie`); under `-shared`, `:lo12:` alone and `PREL32` in `.data` to a preemptible
   definition bind to the library's own (compared with the address of a non-preemptible alias
   of it); a GOT form to a local label holds the section's start;
   `bl` to an undefined weak name becomes a `nop` in a static link and goes through a PLT entry
@@ -1793,7 +1795,8 @@ writes its source; the script assembles, links and runs, every program bounded b
   and canonical entries (`UND`, `STT_FUNC`, the value of the PLT entry), with pointer equality
   between the sample, C and the library; `copyCases` and `pltCases`, one reference each, give
   exactly the listed outcome (a copy or not, the canonical entry or not, or the listed `ld`
-  failure) and the expected linked value of their data word: a static word holding the copy's or
+  failure; a `:lo12:` alone in writable code gives a function its canonical entry, but is refused
+  for an object) and the expected linked value of their data word: a static word holding the copy's or
   the PLT entry's address when the case reaches one, and otherwise a dynamic relocation.
 * Veneers: `veneerSample` calls between `.text` and a section placed 512 MiB away, non-PIE and
   PIE; both calls must go through `__*_veneer`s that write only `x16` and `x17` (a load only

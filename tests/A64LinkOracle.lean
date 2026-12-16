@@ -13,7 +13,8 @@ a manifest of what `ld` must do, into `DIR`, for `tests/aarch64/link-oracle.sh`,
 links and runs them:
 
 * `sample cm` for each code model (`nonpic.s`, `pie.s`, `pic.s`), accepted by `check` under
-  it, with `harness cm` (and `harness cm true`, against `provider`, for the executables);
+  it, with `harness cm` (and `harness cm true`, against `provider`, for the executables, and
+  `harness cm (strong := true)`), `extra` and `strong`;
 * `negatives cm` for `pie` and `pic` (`neg-CM-NAME.s`, `negatives.txt`), each refused by `check`
   with the expected error, which `ld` must refuse too with the expected diagnostic;
 * `facts` (`fact-NAME.s`, `fact-NAME.c`, `facts.txt`), each refused by `check` with the expected
@@ -87,8 +88,11 @@ def main (args : List String) : IO UInt32 := do
       bad := true
       out s!"{cmName cm}.s" p.print
     out s!"{cmName cm}-harness.c" (harness cm)
+    out s!"{cmName cm}-strong-harness.c" (harness cm (strong := true))
     if cm != .pic then out s!"{cmName cm}-dso-harness.c" (harness cm true)
   out "provider.c" provider
+  out "extra.c" extra
+  out "strong.c" strong
   -- The negatives: refused by `check`, with the expected error at every reference.
   let mut negs := ""
   for cm in [CodeModel.pie, .pic] do

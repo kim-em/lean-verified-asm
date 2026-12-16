@@ -13,14 +13,16 @@ The programs of the AArch64 link oracle (`tests/A64LinkOracle.lean`, run by
 `tests/LinkSample.lean`.
 
 `sample cm` reaches every kind of symbol (undefined, global, hidden, local, common, undefined
-weak of default and of hidden visibility; data and functions; no TLS, which is milestone 20's)
+weak of default and of hidden visibility, a weak definition, a hidden import that another
+object of the link (`extra`) defines; data and functions; no TLS, which is milestone 20's)
 by every reference kind, with the code-model emitters for `cm` (`CodeModel.dataAddr`,
 `dataLoad` both aligned and not, `funcAddr`, `call`; into several registers; the unaligned
 load also of an object at 4 modulo 8), plus absolute 8-byte words in writable data. Each access is a function returning its result in `x0`, which a C
 harness (`harness cm`) calls and compares with what C computes. Under `pic` the harness, a PIE
 linked against the shared library, also defines (interposes) the library's global symbols and
 the default-visibility weak function and object; `harness cm true` instead leaves the executables' imports
-to the `provider` library.
+to the `provider` library, and `harness cm (strong := true)` expects the strong definitions of
+`strong`, linked in too, in place of the sample's weak ones.
 
 `negatives cm` are single-reference programs the code-model checker refuses under `pie` or
 `pic` and `ld` refuses too, each with the diagnostic it must give. `facts` are the black-box
@@ -88,12 +90,17 @@ def at8 (l : String) : List AArch64Asm.Item := [Item.align 3 .explicit, Item.lab
 
 /-! ## The sample -/
 
-/-- The data symbols: name, binding, visibility, defined here (in `.data`, with this value). -/
+/-- The data symbols: name, binding, visibility, defined here (in `.data`, with this value).
+`lx_wdef_data` is a weak definition, which a strong one in another object (`strong`) replaces in
+the `-strong` links; `lx_hext_data` is a hidden import, which another object of the same link
+(`extra`) defines. -/
 def dataSyms : List (String × Binding × Visibility × Option Int) :=
   [("lx_ext_data", .global, .default, none),
    ("lx_glob_data", .global, .default, some 0x1111),
    ("lx_hid_data", .global, .hidden, some 0x2222),
-   ("lx_loc_data", .«local», .default, some 0x3333)]
+   ("lx_loc_data", .«local», .default, some 0x3333),
+   ("lx_wdef_data", .weak, .default, some 0x1212),
+   ("lx_hext_data", .global, .hidden, none)]
 
 /-- A global common data symbol (8 bytes): indirect under every code model, since another
 object's or a shared library's definition may take its place. -/
@@ -112,12 +119,15 @@ address (`dataLoad … (aligned := false)`) may reach (the scaled `:lo12:` load 
 8-aligned). -/
 def oddData : String := "lx_odd_data"
 
-/-- The functions: name, binding, visibility, defined here (returning this value). -/
+/-- The functions: name, binding, visibility, defined here (returning this value). As for the
+data, `lx_wdef_fn` is a weak definition and `lx_hext_fn` a hidden import. -/
 def fnSyms : List (String × Binding × Visibility × Option Int64) :=
   [("lx_ext_fn", .global, .default, none),
    ("lx_glob_fn", .global, .default, some 7),
    ("lx_hid_fn", .global, .hidden, some 8),
-   ("lx_loc_fn", .«local», .default, some 9)]
+   ("lx_loc_fn", .«local», .default, some 9),
+   ("lx_wdef_fn", .weak, .default, some 13),
+   ("lx_hext_fn", .global, .hidden, none)]
 
 /-- The undefined weak functions: `lx_weak_fn` (default visibility; under `pic` the harness
 defines it, and so does the provider library), and `lx_weak_hid_fn` (hidden, always absent).
@@ -151,7 +161,7 @@ def symbols : List Symbol :=
     | some _ => fnSym n b v
     | none => { name := n, binding := b, visibility := v, type := .function }) ++
   weakFns.map (fun (n, v) => { name := n, binding := .weak, visibility := v, type := .function }) ++
-  [obj "lx_ptrs" (size := 48)] ++
+  [obj "lx_ptrs" (size := 64)] ++
   accessors.map (fnSym ·)
 
 def text (cm : CodeModel) : List AArch64Asm.Item :=
@@ -183,7 +193,8 @@ def data : List AArch64Asm.Item :=
     Item.int 8 0x4d4d] ++
   -- Absolute 64-bit words in writable data: dynamic relocations under `pie` and `pic`.
   at8 "lx_ptrs" ++
-    ["lx_ext_data", "lx_glob_fn", "lx_loc_data", "lx_hid_fn", "lx_weak_hid", "lx_weak_obj"].map
+    ["lx_ext_data", "lx_glob_fn", "lx_loc_data", "lx_hid_fn", "lx_weak_hid", "lx_weak_obj",
+     "lx_hext_data", "lx_wdef_data"].map
       (word 8 <| L ·)
 
 def sample (cm : CodeModel) : AArch64Asm.Program :=
@@ -200,12 +211,27 @@ def provider : String :=
   "long lx_weak_fn(void) { return 1234; }\nlong lx_weak_obj = 0x7a7a;\n" ++
   "__attribute__((visibility(\"protected\"))) long lx_comm = 0x6666;\n"
 
+/-- `extra`, an object of every sample link (linked into the executable, or into the library
+under `pic`): the definitions of the hidden imports, and default-visibility functions that
+return their addresses as C sees them (so that the `pic` harness, outside the library, can
+compare). -/
+def extra : String :=
+  "__attribute__((visibility(\"hidden\"))) long lx_hext_data = 0x5656;\n" ++
+  "__attribute__((visibility(\"hidden\"))) long lx_hext_fn(void) { return 56; }\n" ++
+  "long *lx_hext_data_c(void) { return &lx_hext_data; }\n" ++
+  "void *lx_hext_fn_c(void) { return (void *)lx_hext_fn; }\n"
+
+/-- `strong`, an object of the `-strong` links: strong definitions of the sample's weak ones,
+with other values. -/
+def strong : String :=
+  "long lx_wdef_data = 0x3434;\nlong lx_wdef_fn(void) { return 31; }\n"
+
 def check (c : String) : String := s!"  if (!({c})) \{ printf(\"FAIL: %s\\n\", \"{c}\"); bad = 1; }\n"
 
 /-- The harness: defines the undefined symbols (or, with `dso`, leaves them to the provider
 library, which the executable is linked against), under `pic` interposes the global ones and
 defines `lx_weak_fn` and `lx_weak_obj`, calls every accessor and compares. Exits 0 when all agree. -/
-def harness (cm : CodeModel) (dso : Bool := false) : String :=
+def harness (cm : CodeModel) (dso : Bool := false) (strong : Bool := false) : String :=
   let pic := cm == .pic
   -- Whether `lx_weak_fn` and `lx_weak_obj` are defined somewhere in the link.
   let weakHere := pic || dso
@@ -217,7 +243,9 @@ def harness (cm : CodeModel) (dso : Bool := false) : String :=
     [s!"extern unsigned char *{oddData}_addr(void); extern long {oddData}_loadu(void);\n"] ++
     ((fnSyms.map (·.1) ++ weakFns.map (·.1)).map fun n =>
       s!"extern void *{n}_addr(void); extern long {n}_call(void);\n") ++
-    ["extern long lx_comm;\nextern void *lx_ptrs[6];\n"]
+    ["extern long lx_comm;\nextern void *lx_ptrs[8];\n",
+     "extern long lx_wdef_data;\nextern long lx_wdef_fn(void);\n",
+     "extern long *lx_hext_data_c(void);\nextern void *lx_hext_fn_c(void);\n"]
   let defs := String.join <|
     (if dso then ["extern long lx_ext_data;\n", "extern long lx_ext_fn(void);\n",
        "extern long lx_weak_fn(void);\n", "extern long lx_weak_obj;\n"]
@@ -252,6 +280,15 @@ def harness (cm : CodeModel) (dso : Bool := false) : String :=
        check "lx_weak_obj_load() == 0x7a7a", check "lx_weak_obj_loadu() == 0x7a7a"]
      else [check "lx_weak_fn_addr() == 0", check s!"lx_weak_fn_call() == {skipped}",
        check "lx_weak_obj_addr() == 0", check "lx_ptrs[5] == 0"]) ++
+    -- The weak definitions, replaced in the `-strong` links; the hidden imports.
+    [check "lx_wdef_data_addr() == &lx_wdef_data", check "lx_ptrs[7] == (void *)&lx_wdef_data",
+     check "lx_wdef_fn_addr() == (void *)lx_wdef_fn"] ++
+    loads "lx_wdef_data" (if strong then "0x3434" else "0x1212") ++
+    [check s!"lx_wdef_data == {if strong then "0x3434" else "0x1212"}",
+     check s!"lx_wdef_fn_call() == {if strong then 31 else 13}",
+     check "lx_hext_data_addr() == lx_hext_data_c()", check "lx_ptrs[6] == (void *)lx_hext_data_c()",
+     check "lx_hext_fn_addr() == lx_hext_fn_c()", check "lx_hext_fn_call() == 56",
+     check "((long (*)(void))lx_hext_fn_addr())() == 56"] ++ loads "lx_hext_data" "0x5656" ++
     (if pic then [check "lx_glob_data == 0x5555"] else [check "lx_glob_data == 0x1111"]) ++
     (if dso then [check "lx_ext_data == 0x4444", check "lx_comm == 0x6666"] else [])
   "#include <stdio.h>\n#include <stdint.h>\n#include <string.h>\n" ++
@@ -358,7 +395,11 @@ def facts : List (String × String × String × String × List String × AArch64
    ("adrp-hidden-weak-nopie", "nopie", "run", nd, pairAt, prog (adrpAdd "lx_hw"), nonzero "" "lx_f()"),
    ("adrp-hidden-weak-pie", "pie", "run", nd, pairAt, prog (adrpAdd "lx_hw"), nonzero "" "lx_f()"),
    ("adrp-hidden-weak-shared", "shared", "run", nd, pairAt, prog (adrpAdd "lx_hw"), nonzero "" "lx_f()"),
+   ("prel32-hidden-weak-nopie", "nopie", "run", nd, wordSecAt,
+     prog [] [wordSec .rodata (word 4 (rel (L "lx_hw")))] [relSym], relNz),
    ("prel32-hidden-weak-pie", "pie", "run", nd, wordSecAt,
+     prog [] [wordSec .rodata (word 4 (rel (L "lx_hw")))] [relSym], relNz),
+   ("prel32-hidden-weak-shared", "shared", "run", nd, wordSecAt,
      prog [] [wordSec .rodata (word 4 (rel (L "lx_hw")))] [relSym], relNz),
    -- A default-visibility one: `ld` refuses `adrp`, and `PREL32` in read-only data, under `-pie`
    -- (`negatives`), but not `PREL32` in writable data.
@@ -674,6 +715,9 @@ def pltCases : List Case :=
      true, "canonical", ""),
    ("adrp-ldr", p (items (Emit.loadSeq .pageLo12 f .X0 true)), true, "canonical", ""),
    ("lo12-add", p (lo12Add f), true, "canonical", ""),
+   -- From writable code too, alone (where, for an object, `ld` refuses it: `copyCases`).
+   ("lo12-wtext", { p [] with sections := (p []).sections ++ [{ name := wtext, items := lo12Add f }] },
+     true, "canonical", ""),
    ("got", p (gotLoad f), true, "plain", ""),
    ("bl", { p [] with sections := [{ name := .text, items := fn "lx_cc" (framed [ins (.BL (L f))]) }] },
      true, "plain", ""),

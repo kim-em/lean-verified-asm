@@ -115,21 +115,33 @@ run_to() {
   elif [ $s -ne 0 ]; then note "running $* failed (status $s):"; head -20 "$out"; return 1; fi
 }
 run() { run_to run.out "$@"; }
-# dynrel FILE SYM: the types of FILE's dynamic relocations against SYM, one per line.
-dynrel() { readelf -rW "$1" | awk -v s="$2" '$3 ~ /^R_AARCH64_/ && ($5 == s || index($5, s "@") == 1) { print $3 }' | sort -u; }
+# dynrel FILE SYM: the types of FILE's dynamic relocations against SYM, one per line; fails when
+# readelf does.
+dynrel() {
+  local r
+  r=$(readelf -rW "$1") || return 1
+  awk -v s="$2" '$3 ~ /^R_AARCH64_/ && ($5 == s || index($5, s "@") == 1) { print $3 }' <<< "$r" | sort -u
+}
 # disasm FILE FN: FN's instructions, "MNEMONIC OPERANDS" per line.
 disasm() {
   objdump -d --no-show-raw-insn "$1" | awk -v f="<$2>:" '$2 == f { on = 1; next } on && /^$/ { on = 0 }
     on && /^ +[0-9a-f]+:/ { sub(/^ +[0-9a-f]+:\t/, ""); gsub(/\t/, " "); print }'
 }
 
-# The samples.
-if asm nonpic && cc -no-pie -fno-pie -Wl,-z,text -o nonpic nonpic-harness.c nonpic.o 2> nonpic.ld; then
-  hygiene nonpic; run ./nonpic
-else note "linking nonpic failed"; head -5 nonpic.ld; fi
-if asm pie && cc -pie -fPIE -Wl,-z,text -o pie pie-harness.c pie.o 2> pie.ld; then
-  hygiene pie; run ./pie
-else note "linking pie failed"; head -5 pie.ld; fi
+# The samples. Every link also has extra.o, which defines the sample's hidden imports; the
+# -strong links also strong.o, whose strong definitions replace the sample's weak ones.
+cc -c -fPIC -o extra.o extra.c && cc -c -fPIC -o strong.o strong.c ||
+  note "compiling extra.c or strong.c failed"
+for m in nonpic pie; do
+  if [ $m = nonpic ]; then fl=(-no-pie -fno-pie); else fl=(-pie -fPIE); fi
+  asm $m || continue
+  for v in $m $m-strong; do
+    if [ $v = $m ]; then objs=(extra.o); else objs=(extra.o strong.o); fi
+    if cc "${fl[@]}" -Wl,-z,text -o $v $v-harness.c $m.o "${objs[@]}" 2> $v.ld; then
+      hygiene $v; run ./$v
+    else note "linking $v failed"; head -5 $v.ld; fi
+  done
+done
 # The executables again, with their imports from a provider library: no copy relocations, and
 # the imports stay dynamic. The harnesses are -fPIC, so that only the sample could make copies.
 dynamic() {
@@ -143,18 +155,23 @@ if cc -shared -fPIC -o libprov.so provider.c 2> prov.ld; then
   hygiene libprov.so
   for m in nonpic pie; do
     if [ $m = nonpic ]; then fl=(-no-pie); else fl=(-pie); fi
-    if cc "${fl[@]}" -fPIC -Wl,-z,text -o $m-dso $m-dso-harness.c $m.o -L. -lprov -Wl,-rpath,"$tmp" \
+    if cc "${fl[@]}" -fPIC -Wl,-z,text -o $m-dso $m-dso-harness.c $m.o extra.o -L. -lprov -Wl,-rpath,"$tmp" \
         2> $m-dso.ld; then
       hygiene $m-dso; dynamic $m-dso; run ./$m-dso
     else note "linking $m-dso failed"; head -5 $m-dso.ld; fi
   done
 else note "building libprov.so failed"; head -5 prov.ld; fi
 # PIC: a shared library, and a PIE harness linked against it that interposes its globals and
-# defines its weak function.
-if asm pic && cc -shared -Wl,-z,text -o liblx.so pic.o 2> pic.ld &&
-    cc -pie -fPIE -Wl,-z,text -o pic pic-harness.c -L. -llx -Wl,-rpath,"$tmp" 2>> pic.ld; then
-  hygiene liblx.so pic; run ./pic
-else note "linking pic failed"; head -5 pic.ld; fi
+# defines its weak function and object; again with strong.o in the library (liblxs.so).
+if asm pic; then
+  for v in pic pic-strong; do
+    if [ $v = pic ]; then objs=(extra.o); l=lx; else objs=(extra.o strong.o); l=lxs; fi
+    if cc -shared -Wl,-z,text -o lib$l.so pic.o "${objs[@]}" 2> $v.ld &&
+        cc -pie -fPIE -Wl,-z,text -o $v $v-harness.c -L. -l$l -Wl,-rpath,"$tmp" 2>> $v.ld; then
+      hygiene lib$l.so $v; run ./$v
+    else note "linking $v failed"; head -5 $v.ld; fi
+  done
+fi
 
 # The negatives: refused by the checker, and by ld with the listed diagnostic.
 nneg=0
@@ -206,12 +223,13 @@ while IFS=$'\t' read -r name mode what; do
       d=$(disasm "$b" lx_f | sed -n '1,2p' | tr '\n' ';')
       matches -E '^adrp x0, [0-9a-f]+ <[^>]*>;ldr x0, \[x0, #[0-9]+\];$' <<< "$d" ||
         note "fact $name: lx_f is not a GOT load: $(disasm "$b" lx_f | tr '\n' ';')"
-      [ -z "$(dynrel "$b" lx_h)" ] || note "fact $name: a dynamic relocation against lx_h: $(dynrel "$b" lx_h)"
+      if d=$(dynrel "$b" lx_h); then [ -z "$d" ] || note "fact $name: a dynamic relocation against lx_h: $d"
+      else note "fact $name: readelf -rW fails"; fi
       run "./$b" ;;
     *) note "fact $name: unknown check $what" ;;
   esac
 done < facts.txt
-[ "$nfact" -eq 12 ] || note "expected 12 facts, found $nfact"
+[ "$nfact" -eq 14 ] || note "expected 14 facts, found $nfact"
 
 # wordck EXE SPEC SYM TARGET: the linked data word at the case's lx_w8 (SPEC from the manifest,
 # BYTES:abs:A for SYM+A or BYTES:rel:A for SYM+A - .; nothing to check for -). With a TARGET (the
@@ -289,7 +307,11 @@ while IFS=$'\t' read -r name want word diag; do
       case $nc in 0) got=nocopy ;; 1) got=copy ;; *) got="$nc-copies" ;; esac
     else got=unreadable; note "copy case $name: readelf -rW fails"; fi
     hygiene "$b"
-    tgt=""; [ "$got" = copy ] && tgt=$(readelf --dyn-syms -W "$b" | awk '$8 == "lx_copy_obj" && $7 != "UND" { print $2; exit }')
+    tgt=""
+    if [ "$got" = copy ]; then
+      tgt=$(readelf --dyn-syms -W "$b" | awk '$8 == "lx_copy_obj" && $7 != "UND" { print $2; exit }')
+      [[ $tgt =~ ^[0-9a-f]+$ ]] || { note "copy case $name: no address for the copy of lx_copy_obj"; tgt=unread; }
+    fi
     w=$(wordck "$b" "$word" lx_copy_obj "$tgt") || note "copy case $name: ${w:-wordck fails}"
     [ "$word" = - ] || nw=$((nw + 1))
   else
@@ -360,7 +382,7 @@ while IFS=$'\t' read -r name want word diag; do
   fi
   [ "$got" = "$want" ] || { note "plt case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
 done < plt-cases.txt
-[ "$npc" -eq 21 ] || note "expected 21 plt cases, found $npc"
+[ "$npc" -eq 22 ] || note "expected 22 plt cases, found $npc"
 
 # Veneers: .lx_far 512 MiB above .text, non-PIE and PIE. Both calls go through a veneer ld adds,
 # named __*_veneer (the name differs between versions), which writes only x16 and x17 (and the
@@ -385,7 +407,10 @@ if asm veneer; then
       # post-index), from a base of x16 or x17 or a literal.
       bad=$(grep -Ev ': ((adrp|add|mov|movz|movk) x1[67],|ldr x1[67], (\[x1[67](, #-?(0x)?[0-9a-f]+)?\]|[0-9a-f]+ <[^>]*>)$|br x1[67]$)' <<< "$v" || true)
       [ -z "$bad" ] || note "veneer-$m: a veneer instruction that writes another register: $bad"
-      [ "$(grep -c ': br x1[67]$' <<< "$v")" -eq "$n" ] || note "veneer-$m: a veneer does not end in br x16 or br x17: $v"
+      # Each veneer: one br, its last instruction.
+      awk -F': ' '{ last[$1] = $2; if ($2 ~ /^br /) nbr[$1]++ }
+        END { for (k in last) if (nbr[k] != 1 || last[k] !~ /^br x1[67]$/) exit 1 }' <<< "$v" ||
+        note "veneer-$m: a veneer does not end in its only br x16 or br x17: $v"
     else note "linking veneer-$m failed"; head -5 veneer-$m.ld; fi
   done
 fi
@@ -421,6 +446,10 @@ while IFS=$'\t' read -r name sec addr want; do
           note "far $name: no adrp or no .got"
         else
           gpage=$((0x$gp & ~0xfff)); ppage=$((0x$pa & ~0xfff))
+          # The layout asked for: .got's page 0xfffff000 (ok-got) or 0x100000000 (wrap) ahead.
+          if [ $want = ok-got ]; then dist=$((0xfffff000)); else dist=$((0x100000000)); fi
+          [ $((gpage - ppage)) -eq $dist ] ||
+            note "far $name: .got's page is $(printf %x $((gpage - ppage))) from the adrp's, expected $(printf %x $dist)"
           if [ $want = ok-got ]; then exp=$gpage
           else exp=$(( ((gpage - ppage + (1 << 32)) % (1 << 33) + (1 << 33)) % (1 << 33) - (1 << 32) + ppage ))
             [ $exp -ne $gpage ] || note "far $name: .got's page is within the adrp's reach"
@@ -440,6 +469,6 @@ done < far-cases.txt
 [ "$nfar" -eq 15 ] || note "expected 15 far cases, found $nfar"
 
 if [ $fail -eq 0 ]; then
-  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; ELF hygiene of $nobj objects and $nout outputs)"
+  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; ELF hygiene of $nobj objects and $nout outputs)"
 fi
 exit $fail
