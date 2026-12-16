@@ -55,10 +55,16 @@ lookup is never read as 0.
 Kraken does not model alignment, so the theorems hold whatever `aligned` says (`dataLoad`), and
 Kraken computes the address `page + lo12` in 64 bits either way. The direct load's scaled
 `:lo12:` needs the target 8-aligned to be encodable; that is not these theorems' concern, and not
-always the checker's either: `Interface.lo12AlignErrors` checks the program's own layout, which
-gives it for the program's labels and common symbols (`CheckedProgram.relocs_ok`), while for a
-name whose final address the checker does not know (a copied object, another object's hidden
-definition) the alignment is the caller's obligation, `relocs_ok`'s `hext`. Nor do the theorems
+the checker's alone either. `Interface.lo12AlignErrors` checks the program's own layout, which
+gives the alignment for the program's labels and common symbols only together with a separate
+linked-placement obligation, `CheckedProgram.relocs_ok`'s `LinkModel.PlacedFor` premise (also
+named `hplace` there, but not this file's `hplace`, which only equates Kraken's labels with
+`M.defAddr`): the label linked at its layout offset modulo the access size, the common symbol
+at a multiple of it. A common symbol that another object's definition replaces, at 4 modulo 8,
+passes the check but fails `PlacedFor`, and `hext` does not apply to it either, since the program
+still declares it common. For a name whose final address the checker does not know (a copied
+object, another object's hidden definition) the alignment is `relocs_ok`'s `hext`. Nor do the
+theorems
 check that the page displacement is in range: that is the range theorem's.
 
 The theorems hold for every destination register. Kraken's `kstep` does not compute with a
@@ -82,22 +88,31 @@ show that the direct sequences then compute the same binding as the GOT access.
 **What a `bl` is in the model.** Kraken's `bl sym` branches to the program's label `sym`, but
 `ld` resolves the call per call site, to a target `T` that need not be the label: the definition
 in reach, its PLT entry, or a veneer near the call (`LinkModel.relocSym`). So the theorems run the
-call as linked, `linkedCall`: the `bl` with its `R_AARCH64_CALL26` field resolved, a branch by
-`off` from its own address `P` (`Seq.blRel`). `LinkModel.Call26At` ties `off` to the site: it is
-the field's value for the site's symbol value (`relocSym`, A = 0, `relocSym_call26`) and fits the
-field (`RelocKind.call26.Fits`, ±128 MiB), so `P + off` is the site's target `T` and no branch out
-of reach is claimed (`Call26At.target`). The GOT call is as emitted (`linkedCall_branch`,
+call as linked, `linkedCall`: the `bl` with its `R_AARCH64_CALL26` relocation resolved, a branch
+by `off` from its own address `P` (`Seq.blRel`). `off` is the decoded signed byte displacement,
+not the instruction's `imm26` (which is `off / 4`: a target at `P + 16` is `off = 16`, `imm26 =
+4`). `LinkModel.Call26At` ties `off` to the site: it is the relocation's value for the site's
+symbol value (`relocSym`, A = 0, `relocSym_call26`) and fits `CALL26` (`RelocKind.call26.Fits`:
+±128 MiB, a multiple of 4), so `P + off` is the site's target `T` (`Call26At.target`). `Fits` is
+a premise the caller establishes for the site, not a guarantee of the tools: GNU `ld` drops the
+low bits of a misaligned target rather than refusing it, and a same-section local branch that
+`as` resolves itself has no relocation for `ld` to veneer (the checker's branch-target rules,
+`docs/ASM-aarch64.md`, "Branch targets", are what keep a checked program's own branches in
+reach and aligned). The GOT call is as emitted (`linkedCall_branch`,
 `linkedCall_gotCall`, `linkedCall_length`). The call theorems take the AArch64 layout
 (`A64Layout`): every instruction 4 bytes and at a multiple of 4 (Kraken's layout guarantees
-neither, gap A5), so the call is where A64 can fetch it, its return address is `P + 4` or
+neither, gap A5), so the call is at an address A64 could fetch from, its return address is
+`P + 4` or
 `P + 16` (`linkedCall_end`), and a resolved target is 4-aligned too (`Call26At.target_aligned`).
 
 The call sits anywhere in its link unit, `before ++ (linkedCall … ++ rest)` (`callUnit`), at
 `P = addrOf before.length` (`Eventually.lift_mid`), and `Veneer` is over that whole executable,
 so a PLT entry or a veneer may be modelled before the call (`.plt` usually precedes `.text`) or
 after it. Executed stub code must be representable there, as Kraken AArch64 instructions:
-a stub Kraken cannot express (an authenticating `-z pac-plt` entry, with `autia1716`) can only
-be assumed, not modelled. `call_correct` reaches the model's address `a`, the binding; that the
+`Veneer` is not an opaque summary of a transfer but a run of that executable
+(`Eventually (step1 E)`), so a stub Kraken cannot express (an authenticating `-z pac-plt` entry,
+with `autia1716`) cannot be traversed in the model at all.
+`call_correct` reaches the model's address `a`, the binding; that the
 image puts the definition there is the caller's `hplace` (`call_direct_correct` takes it, for
 the unit's own definition: the label `sym` at `M.defAddr sym`). `Veneer` then says that `T`
 reaches the binding. That covers every resolution: a call in reach of the unit's definition
@@ -124,9 +139,12 @@ name the unit defines), with the PLT entry or the veneer modelled at `T`.
   a PLT entry), so the theorems assume no name the sequences reach is bound to an
   `STT_GNU_IFUNC` definition: a whole-link requirement, the user's, like the forms `ld` refuses
   against one (`docs/ASM-aarch64.md`, "References and code models").
-* PAC-enabled PLT entries (`-z pac-plt`): the AArch64 SysV ABI signs the `.got.plt` slot and
-  the entry authenticates it with `autia1716`, which Kraken's instruction type lacks, so such an
-  entry cannot be modelled in the executable, only assumed by `Veneer`.
+* Traversing a PAC-enabled PLT entry (`-z pac-plt`): the AArch64 SysV ABI signs the `.got.plt`
+  slot and the entry authenticates it with `autia1716`, which Kraken's instruction type lacks.
+  `Veneer` is a run of the Kraken executable, so leaving the instruction out does not supply the
+  steps: a call through such an entry to a different address is outside the faithful model. A
+  call whose binding is the entry itself (`Veneer.refl`, stopping at the entry) is a separate
+  case, which the theorems cover.
 * A load from an absent weak name (address 0), and a GOT load whose binding overlaps its own
   slot (`dataLoad_correct`).
 -/
@@ -196,8 +214,8 @@ def gotLoad (sym : Kraken.Label) (r : XReg) : Code :=
 def bl (sym : Kraken.Label) : Code :=
   [.instr ⟨.W64, .BL (.label sym)⟩]
 
-/-- The linked `bl`: its `R_AARCH64_CALL26` field resolved, a branch by `off` from its own
-address. -/
+/-- The linked `bl`: its `R_AARCH64_CALL26` relocation resolved, a branch by `off` bytes from its
+own address. `off` is the decoded signed byte displacement (`imm26 * 4`), not `imm26`. -/
 def blRel (off : Int64) : Code :=
   [.instr ⟨.W64, .BL (.int64 off)⟩]
 
@@ -223,16 +241,17 @@ example (sym skip : Kraken.Label) : Emit.callSeq .gotCall sym skip = gotCall sym
 
 end Seq
 
-/-- The call sequence `CodeModel.call` emits, as linked: a `bl sym` is the branch by `off` that
-`ld` resolved its `CALL26` field to (`Seq.blRel`; the target is `P + off`, the field's
-`S + A - P` with `A = 0`, `relocSym_call26`); the GOT call is as emitted, its relocations being
+/-- The call sequence `CodeModel.call` emits, as linked: a `bl sym` is the branch by `off`, the
+decoded signed byte displacement its `CALL26` relocation was resolved to (`Seq.blRel`; the
+target is `P + off`, the relocation's `S + A - P` with `A = 0`, `relocSym_call26`; the
+instruction's `imm26` is `off / 4`); the GOT call is as emitted, its relocations being
 the resolver's (`LinkModel.resolver`). -/
 def linkedCall (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64) : Code :=
   match CodeModel.callAccess cm nullable with
   | .branch => Seq.blRel off
   | .gotCall => CodeModel.call cm nullable sym skip
 
-/-- A `bl sym` is linked to the branch by `off`, its field. -/
+/-- A `bl sym` is linked to the branch by `off`, its byte displacement. -/
 theorem linkedCall_branch {cm : CodeModel} {nullable : Bool} (sym skip : Kraken.Label)
     (off : Int64) (h : CodeModel.callAccess cm nullable = .branch) :
     CodeModel.call cm nullable sym skip = Seq.bl sym ∧
@@ -250,7 +269,7 @@ theorem linkedCall_gotCall {cm : CodeModel} {nullable : Bool} (sym skip : Kraken
   · rfl
 
 /-- Linking keeps the directives, one for one: the linked call is the emitted one with the `bl`'s
-label operand replaced by its resolved field, an instruction for an instruction. -/
+label operand replaced by its resolved byte displacement, an instruction for an instruction. -/
 theorem linkedCall_length (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label)
     (off : Int64) :
     (linkedCall cm nullable sym skip off).length =
@@ -258,8 +277,8 @@ theorem linkedCall_length (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.
   cases nullable <;> rfl
 
 /-- The `CALL26` field of a zero-addend `bl sym` at `P`: `S` is the call site's target
-`T sym 0 P` (`LinkModel.relocSym`), so the field's `S + A - P` is `T sym 0 P - P`, the `off` of
-`linkedCall`. -/
+`T sym 0 P` (`LinkModel.relocSym`), so the relocation's value `S + A - P` is `T sym 0 P - P`, the
+byte displacement `off` of `linkedCall` (the instruction's `imm26` is a quarter of it). -/
 theorem relocSym_call26 (M : LinkModel) (null : Kraken.Label → Bool)
     (T : Kraken.Label → Int → Int → Option Int) (P : Int) (l : Kraken.Label) :
     M.relocSym null T 0 P .call26 l = T l 0 P := by
@@ -329,13 +348,16 @@ theorem linkedCall_end (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Lab
     simp only [Int64.add_assoc]
     rfl
 
-/-- **The call site's resolution**: `ld` resolved the `CALL26` field of a zero-addend `bl sym` at
-`P` to `off`. With `S` the symbol value `LinkModel.relocSym` gives the site (its target
-`T sym 0 P`, `relocSym_call26`: the definition in reach, the PLT entry or a veneer; for a branch
-`as` resolves itself, a definition in the same section, the label), `off` is the field's value
-`S + A - P` in 64-bit arithmetic (`RelocKind.value`), and it fits the field
-(`RelocKind.call26.Fits`: within ±128 MiB, a multiple of 4), as `ld` and `as` require: a target
-out of reach is resolved through a veneer, never by an out-of-range branch. -/
+/-- **The call site's resolution**: a zero-addend `bl sym` at `P` was resolved to the signed byte
+displacement `off` (not `imm26`, which is `off / 4`). With `S` the symbol value
+`LinkModel.relocSym` gives the site (its target `T sym 0 P`, `relocSym_call26`: the definition in
+reach, the PLT entry or a veneer; for a branch `as` resolves itself, a definition in the same
+section, the label), `off` is `CALL26`'s value `S + A - P` in 64-bit arithmetic
+(`RelocKind.value`), and it fits (`RelocKind.call26.Fits`: within ±128 MiB, a multiple of 4).
+**A premise, not a tool guarantee**: the caller establishes it for the site. GNU `ld` drops the
+low bits of a misaligned target instead of refusing the branch (`docs/ASM-aarch64.md`, "Branch
+targets"), and a same-section local branch `as` resolves has no relocation for `ld` to send
+through a veneer; the theorems cover only sites whose final displacement satisfies `Fits`. -/
 def LinkModel.Call26At (M : LinkModel) (null : Kraken.Label → Bool)
     (T : Kraken.Label → Int → Int → Option Int) (P : Int64) (sym : Kraken.Label) (off : Int64) :
     Prop :=
@@ -632,8 +654,9 @@ itself (`Veneer.refl`), its PLT entry, or a veneer `ld` placed near the call. Th
 and the veneer behave so is an assumption about the linker's code, which is not in the program;
 `P` is what they need of memory (for a PLT entry, its GOT slot filled), and the statement is over
 the whole executable (the call's link unit, before the call and after it), so that their code
-may be modelled in it, if Kraken can express it (not an authenticating `-z pac-plt` entry). A
-PLT entry whose slot is not yet
+may be modelled in it. It is a run of that Kraken executable, not an opaque summary, so a stub
+Kraken cannot express (an authenticating `-z pac-plt` entry) cannot be traversed. A PLT entry
+whose slot is not yet
 resolved (lazy binding) first runs the dynamic linker's resolver, which uses the stack below `sp`
 and so does not leave memory unchanged: the assumption describes a resolved entry (`-z now`, or
 after the first call). -/
@@ -646,9 +669,10 @@ theorem Veneer.refl (E : Kraken.AArch64.Executable) (a : Int64) (P : DataMem →
   fun s _ => .done _ ⟨rfl, Keeps.refl _ s⟩
 
 /-- Control has reached the callee's callable address `a` (for a canonical PLT entry, the entry),
-which is 4-aligned, so A64 can fetch an instruction there, with the return address `ret` in
-`x30`, from the state `s` before the call sequence: only `x16`, `x17`, `x30` and the flags
-differ. -/
+which is 4-aligned, with the return address `ret` in `x30`, from the state `s` before the call
+sequence: only `x16`, `x17`, `x30` and the flags differ. That is the PC only: that there is code
+at `a` to fetch is the image assumption's, not this (`call_direct_correct`'s label `sym` may even
+be the end of the unit, with no instruction there). -/
 def Called (a ret : Int64) (s : MachineData) (st : MachineState) : Prop :=
   st.pc = a ∧ a.toBitVec.toNat % 4 = 0 ∧ st.data.regs.getXReg .X30 = ret.toUInt64 ∧
     Keeps [.X16, .X17, .X30] s st.data
@@ -774,8 +798,9 @@ the call is skipped: control is at the end of the sequence, and only `x16`, whic
 changed. The slot holds 0 when nothing binds the name (an absent undefined weak name), and also
 when a nullable name is bound at address 0, which is skipped too: the condition is
 `nullable ∧ a = 0`, not the absence of a definition. A call that is not skipped needs its target
-4-aligned (`halign`), so that `Called` is a transfer to an address A64 can fetch from: neither
-the layout nor the field aligns a binding read from a GOT slot or reached through a stub.
+4-aligned (`halign`), so that `Called` reaches an aligned address (whether code is there is the
+image assumption's): neither the layout nor the relocation aligns a binding read from a GOT slot
+or reached through a stub.
 `null` says which names are nullable (the
 program's `nullableName`), and `_hnull` that `nullable` is `sym`'s: a call to a name that is not
 nullable needs a binding (`_hval`).
@@ -789,14 +814,17 @@ symbol value, its resolver, is not its callable address.
 
 * A call that is not to a nullable name is `bl sym` (`R_AARCH64_CALL26`), which `ld` resolves to
   a target `T sym 0 P`, per call site: `sym`'s definition when it is in reach, its PLT entry, or a
-  veneer (`LinkModel.relocSym`). Linked, it is the branch by `off`, the field `ld` (or `as`)
-  wrote: `_hsite` (`LinkModel.Call26At`) says that `off` is the site's displacement and fits
-  `CALL26`'s ±128 MiB, so `P + off` is the target (`Call26At.target`) and no branch out of reach
-  is claimed. The call-resolution assumption (`Veneer`, `hV`, over the whole unit, so the stub
+  veneer (`LinkModel.relocSym`). Linked, it is the branch by `off`, the signed byte displacement
+  the site was resolved to (not `imm26`): `_hsite` (`LinkModel.Call26At`) says that `off` is the
+  site's displacement and fits `CALL26`'s ±128 MiB as a multiple of 4, so `P + off` is the target
+  (`Call26At.target`). That premise is the caller's, for sites whose final displacement fits; the
+  tools do not guarantee it (`Call26At`).
+  The call-resolution assumption (`Veneer`, `hV`, over the whole unit, so the stub
   may lie before the call or after it) says that the target reaches the binding. The target is
   not the label `sym`, so a faithful layout (`sym` at its definition) is
   covered whether the call reaches the definition directly (`call_direct_correct`), through a
-  veneer, or through a PLT entry (resolved: `Veneer` excludes a lazy entry's first call).
+  veneer, or through a PLT entry (resolved: `Veneer` excludes a lazy entry's first call; and
+  not an authenticating `-z pac-plt` entry, which Kraken cannot run).
 * A call to a nullable name goes through its GOT slot, which the loader filled with the binding,
   or 0 when nothing binds it (`LinkModel.addrValue`).
 
@@ -911,9 +939,10 @@ include hwf in
 caller's predicate says is not nullable (`hnull`, so the emitter's call is the `bl`) defined in
 the unit, at its label `sym` in the executable (`hlabel`, which `hplace`
 places at the model's definition), whose `bl` the site resolves to the definition itself (`hT`:
-in reach, `LinkModel.relocSym`'s `T sym 0 P = sym`) with a field that fits (`hsite`), the call
-reaches that definition, its binding, with no veneer (`Veneer.refl`). A far call to it, through
-a veneer, is `call_correct`; `hsite` rules out a direct branch beyond ±128 MiB. -/
+in reach, `LinkModel.relocSym`'s `T sym 0 P = sym`) with a displacement that fits (`hsite`, the
+caller's premise), the call reaches that definition's address, its binding, with no veneer
+(`Veneer.refl`): the PC, aligned, not a claim that code is there (`Called`). A far call to it,
+through a veneer, is `call_correct`; `hsite` rules out a direct branch beyond ±128 MiB. -/
 theorem call_direct_correct (cm : CodeModel) (skip : Kraken.Label) (hdirect : M.pre sym = false)
     (off : Int64) (before : Code)
     [l : WellFormedLayout (callUnit before cm false sym skip off rest)]

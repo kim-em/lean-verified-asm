@@ -548,7 +548,8 @@
     modelled before it; `call_direct_correct` takes `hplace` and the label `sym` (`hlabel`).
   - Not covered (documented exclusions): calls with an addend; the first call through a lazily
     bound PLT entry; the body behind a canonical PLT entry (the theorem reaches the entry, the
-    callable address); PAC-enabled PLT entries (`-z pac-plt`, `autia1716`, not in Kraken);
+    callable address); traversing a PAC-enabled PLT entry (`-z pac-plt`, `autia1716`, not in
+    Kraken);
     names bound to an `STT_GNU_IFUNC` definition (a whole-link requirement);
     a load from an absent weak name.
   - New `AArch64Asm.StepLemmas`: `page_add_lo12` (moved from `Feasibility/ConstPool.lean`, with
