@@ -1,0 +1,24 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "lib_try", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Llib_try_end"}}}},
+    {"name": "wk", "binding": "weak", "type": "function"}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "lib_try"},
+      {"instr": {"op": "STP", "size": 64, "src1": "x29", "src2": "x30", "dst": {"base": "sp", "imm": -16, "index": "pre"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}},
+      {"instr": {"op": "MOVZ", "size": 32, "dst": "w0", "imm": 0}},
+      {"comment": "CodeModel.call for the undefined weak wk: through its GOT slot, skipped when the slot holds 0; returns wk's result, or 0"},
+      {"instr": {"op": "ADRP", "dst": "x16", "target": ["pg_hi21", {"sym": "wk", "modifier": "got"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x16", "src": {"base": "x16", "imm": ["lo12", {"sym": "wk", "modifier": "got"}]}}},
+      {"instr": {"op": "CBZ", "size": 64, "reg": "x16", "target": {"label": ".Lskip"}}},
+      {"instr": {"op": "BLR", "target": "x16"}},
+      {"label": ".Lskip"},
+      {"instr": {"op": "LDP", "size": 64, "dst1": "x29", "dst2": "x30", "src": {"base": "sp", "imm": 16, "index": "post"}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Llib_try_end"}
+    ]}
+  ]
+}

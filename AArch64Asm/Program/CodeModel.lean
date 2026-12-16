@@ -35,6 +35,15 @@ reaches it by a `PREL32`, `PREL64` or `ABS32` word or by `adrp` under `pie`, is 
 requirement (black box: `ld` refuses those forms against an `STT_GNU_IFUNC` symbol, and links
 the others to the resolved function).
 
+**The emitters** (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`,
+`call`, `funcAddr`; into any `XReg`) produce the sequences the rules accept, under every code model:
+
+| reference | indirect | direct |
+|---|---|---|
+| data or function address | `adrp Xd, :got:s; ldr Xd, [Xd, :got_lo12:s]` | `adrp Xd, s; add Xd, Xd, :lo12:s` |
+| 64-bit data load (`s` present) | the GOT address, then `ldr Xd, [Xd]` | `adrp Xd, s; ldr Xd, [Xd, :lo12:s]`, or for an `s` not known 8-aligned the address, then `ldr Xd, [Xd]` |
+| call | `bl s` (PLT); to a nullable name `adrp x16, :got:s; ldr x16, [x16, :got_lo12:s]; cbz x16, skip; blr x16; skip:` | `bl s` |
+
 **The rules** (`Check.refError?`), from black-box GNU `ld` probes, 2.42, 2.45.1 and 2.46 alike
 (`docs/ASM-aarch64.md`, "References and code models"):
 
@@ -332,5 +341,166 @@ def refError? (cm : CodeModel) (assumePlt : Bool) (sec : SectionName) (si : SymI
     else none
 
 end Check
+
+/-! ## The access sequences and their emitters -/
+
+/-- Kraken code: directives over Kraken's AArch64 instructions and constants. -/
+abbrev Code := List Kraken.AArch64.Directive
+
+/-- How an address or a load reaches its symbol. -/
+inductive Access where
+  /-- Directly, relative to the code: `adrp Xd, s` (`ADR_PREL_PG_HI21`) and a `:lo12:s`
+  operand (`ADD_ABS_LO12_NC`, `LDST64_ABS_LO12_NC`). -/
+  | pageLo12
+  /-- Through the symbol's GOT slot: `adrp Xd, :got:s` (`ADR_GOT_PAGE`) and
+  `ldr Xd, [Xd, :got_lo12:s]` (`LD64_GOT_LO12_NC`). -/
+  | got
+  deriving DecidableEq, Repr, Inhabited
+
+/-- How a call reaches its symbol. A separate type from `Access`: a `bl` may go to a local
+definition or through a PLT entry, so it says nothing of how to take the callee's address
+(`CodeModel.funcAddr` does that). -/
+inductive CallAccess where
+  /-- A call `bl s` (`CALL26`): direct, or through a PLT entry or a veneer `ld` adds. -/
+  | branch
+  /-- A call through the GOT slot: its address in `x16` (`Access.got`), then `blr x16` unless it
+  is 0. -/
+  | gotCall
+  deriving DecidableEq, Repr, Inhabited
+
+namespace CodeModel
+
+/-- How the address of a symbol, or a load from it, is emitted, for a symbol that is (`pre`, see
+`CodeModel.indirectName`) or is not indirect: through its GOT slot, or directly. On AArch64 the
+direct sequences are PC-relative under every code model, so the code model (`_cm`, kept so that
+the signature matches x86-64's) matters only through `pre`. Under `nonPic`, a direct sequence to
+a copyable or canonical-PLT name (`pre := false`) relies on the copy relocation or canonical PLT
+entry, opted in (`--assume-copy-relocs`, `--assume-canonical-plt`); it forces it itself only
+from an allocated section, a TLS one included (`Check.forcesCopy`, `Check.forcesCanonicalPlt`),
+and from a non-allocated one another reference of the program must force it. -/
+def access (_cm : CodeModel) (pre : Bool) : Access :=
+  if pre then .got else .pageLo12
+
+/-- How a call to a symbol is emitted, for a symbol that is (`nullable`, `nullableName`: an
+undefined weak symbol) or is not nullable: a `bl` (through the PLT for a preemptible name),
+except to a nullable name, which goes through its GOT slot and is skipped when the slot holds 0
+(no `b`/`bl` to a nullable name, Q4 of the milestone-16 plan). -/
+def callAccess (_cm : CodeModel) (nullable : Bool) : CallAccess :=
+  if nullable then .gotCall else .branch
+
+end CodeModel
+
+namespace Emit
+
+/-- An instruction. -/
+def ins {w} (op : Operation w) : Kraken.AArch64.Directive := .instr ⟨w, op⟩
+
+/-- `adrp Xd, t`. -/
+def adrp (dst : XReg) (t : ConstExpr) := ins (.ADRP (.low (.reg dst) .W64) t)
+
+/-- `add Xd, Xn, #t`. -/
+def addImm (dst src : XReg) (t : ConstExpr) :=
+  ins (.ADD_e (w := .W64) (.low (.reg dst) .W64) (.low (.reg src) .W64)
+    (.imm { imm := t, shift := .S0 }))
+
+/-- `ldr Xt, [Xn, #t]`: 64 bits at `Xn + t`, unsigned offset. -/
+def ldr (dst base : XReg) (t : ConstExpr) :=
+  ins (.LDR (w := .W64) (.low (.reg dst) .W64)
+    (.addr { base := .low (.reg base) .W64, off := .imm { imm := t, index := none } }))
+
+/-- `bl t`. -/
+def bl (t : ConstExpr) := ins (.BL t)
+
+/-- `blr Xn`. -/
+def blr (r : XReg) := ins (.BLR (.low (.reg r) .W64))
+
+/-- `adrp Xd, :got:sym` and `ldr Xd, [Xd, :got_lo12:sym]`: the contents of `sym`'s GOT slot, its
+address. -/
+def gotLoad (sym : Kraken.Label) (dst : XReg) : Code :=
+  [adrp dst (.pg_hi21 (.sym .got sym)), ldr dst dst (.lo12 (.sym .got sym))]
+
+/-- The address of `sym` in `dst`: `adrp Xd, sym; add Xd, Xd, :lo12:sym`, or from its GOT slot
+(`Access.got`). -/
+def addrSeq (a : Access) (sym : Kraken.Label) (dst : XReg) : Code :=
+  match a with
+  | .pageLo12 => [adrp dst (.label sym), addImm dst dst (.lo12 (.label sym))]
+  | .got => gotLoad sym dst
+
+/-- 64 bits at `sym`, in `dst`. Directly, with `aligned`: `adrp Xd, sym; ldr Xd, [Xd, :lo12:sym]`,
+whose scaled `:lo12:` (`LDST64_ABS_LO12_NC`) needs `sym` at a multiple of 8, in a section aligned
+to 8 (the checker's scaled-`:lo12:` rule, `Interface.lo12AlignErrors`); without `aligned`, for a
+`sym` whose alignment the caller cannot establish: its address (`adrp Xd, sym;
+add Xd, Xd, :lo12:sym`), then `ldr Xd, [Xd]`. Through the GOT: its address from its GOT slot,
+then `ldr Xd, [Xd]` (`aligned` does not matter). The load is unconditional: for a nullable `sym`
+the caller must know it is present, since an absent one's slot holds 0 (to handle absence, use
+`addrSeq` and test the address for 0 before loading). -/
+def loadSeq (a : Access) (sym : Kraken.Label) (dst : XReg) (aligned : Bool) : Code :=
+  match a with
+  | .pageLo12 =>
+    if aligned then [adrp dst (.label sym), ldr dst dst (.lo12 (.label sym))]
+    else addrSeq .pageLo12 sym dst ++ [ldr dst dst (.int64 0)]
+  | .got => gotLoad sym dst ++ [ldr dst dst (.int64 0)]
+
+/-- The register a call through the GOT holds the callee's address in: `x16` (IP0), which
+AAPCS64 lets a call clobber, as a veneer or PLT entry does. -/
+def callReg : XReg := .X16
+
+/-- `cbz Xn, t`. -/
+def cbz (r : XReg) (t : ConstExpr) := ins (.CBZ (w := .W64) (.low (.reg r) .W64) t)
+
+/-- A call to `sym`: `bl sym`, or through its GOT slot, skipped when the slot holds 0
+(`adrp x16, :got:sym; ldr x16, [x16, :got_lo12:sym]; cbz x16, skip; blr x16; skip:`). So an
+absent undefined weak `sym` is not invoked, as `ld` makes of a `bl` to it in a static link (a
+`nop`), but under every code model (`ld` sends a dynamic one through a PLT entry to address 0).
+The skipped call is not a no-op: it still clobbers `x16` (0 when skipped), which AAPCS64 lets
+any call do.
+`skip` is a label the caller guarantees is fresh: not a label, symbol or section name of the
+program (`Check.labelDefs` refuses a label that is a section name), a `.L` label not in the
+symbol table, and plain (`VerifiedAsm.Names.isPlain`), since it is the `cbz`'s operand and
+AArch64 does not quote names in operands. `VerifiedAsm.Names.LabelGen.fresh` gives a plain `.L`
+label unique among the generator's, but does not know the section names: the caller must still
+check those. The `bl` form does not use `skip`. -/
+def callSeq (a : CallAccess) (sym skip : Kraken.Label) : Code :=
+  match a with
+  | .gotCall =>
+    gotLoad sym callReg ++ [cbz callReg (.label skip), blr callReg, .label skip]
+  | .branch => [bl (.label sym)]
+
+/-- Program items. -/
+def items (c : Code) : List Item := c.map .kraken
+
+end Emit
+
+namespace CodeModel
+
+open Emit
+
+/-- The address of the data symbol `sym` in `dst`, for a symbol that is (`pre`) or is not
+indirect (see `CodeModel.access`); 0 for an absent nullable one. -/
+def dataAddr (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : XReg) : Code :=
+  addrSeq (CodeModel.access cm pre) sym dst
+
+/-- 64 bits at the data symbol `sym` in `dst` (see `Emit.loadSeq`). `aligned` says the caller has
+established that `sym` is at a multiple of 8 in a section aligned to 8, which the direct load's
+scaled `:lo12:` needs; without it the direct load forms the address first. `dataLoad` does not
+decide this itself: the layout facts are the program's. A nullable `sym` must be known to be
+present (the load from an absent one's GOT slot reads address 0): to handle absence, use
+`dataAddr` and test the address for 0. -/
+def dataLoad (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : XReg)
+    (aligned : Bool) : Code :=
+  loadSeq (CodeModel.access cm pre) sym dst aligned
+
+/-- A call to `sym`, for a symbol that is (`nullable`) or is not nullable (see
+`CodeModel.callAccess`): for a nullable one through `x16` (`Emit.callReg`), skipped to the fresh
+local label `skip` when `sym` is absent (see `Emit.callSeq` for what `skip` must satisfy). -/
+def call (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label) : Code :=
+  callSeq (CodeModel.callAccess cm nullable) sym skip
+
+/-- The address of the function `sym` in `dst`, for a symbol that is (`pre`) or is not
+indirect. -/
+def funcAddr (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : XReg) : Code :=
+  addrSeq (CodeModel.access cm pre) sym dst
+
+end CodeModel
 
 end AArch64Asm

@@ -9,7 +9,7 @@ format, the CLI and its exit codes. Each target's own part is a separate documen
 | Target | Document | Lean library |
 |---|---|---|
 | x86-64 (`--target=x86_64`) | [`ASM-x86_64.md`](ASM-x86_64.md): instruction and data forms, code-model emitters and rules, the link model's x86-64 instance, frames, hardening, the building blocks, inline assembly, the instruction codec, the phase-safe API, direct ELF output and the peephole pass; with [`CALLS.md`](CALLS.md), [`FRAMES.md`](FRAMES.md) and [`ENCODING.md`](ENCODING.md) | `X86Asm` |
-| AArch64 (`--target=aarch64`: integer instructions, assembly source) | [`ASM-aarch64.md`](ASM-aarch64.md): the accepted instruction forms and aliases, the refusals, branch relaxation, the reference rule and code models, the `pauth` feature, the phase-safe API, the encoder and decoder, the instruction codec, the CLI backend, the tests, the feasibility theorems, and what is not there yet | `AArch64Asm` |
+| AArch64 (`--target=aarch64`: integer instructions, assembly source) | [`ASM-aarch64.md`](ASM-aarch64.md): the accepted instruction forms and aliases, the refusals, branch relaxation, the code models' rules and emitters, the `pauth` feature, the phase-safe API, the encoder and decoder, the instruction codec, the CLI backend, the tests, the feasibility theorems, and what is not there yet | `AArch64Asm` |
 
 The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 
@@ -637,7 +637,9 @@ emitters take: such names go through the GOT, whose slot then holds 0.
 checker rules on references and relocations (`Program.checkCodeModel`, `Program.checkLink`),
 copy relocations, thread-local storage and the PIC and interposition harness are the target's.
 For x86-64 they are in [`ASM-x86_64.md`](ASM-x86_64.md), "Code models on x86-64"
-(`X86Asm/Program/CodeModel.lean`, `X86Asm/Link/`).
+(`X86Asm/Program/CodeModel.lean`, `X86Asm/Link/`); for AArch64 in
+[`ASM-aarch64.md`](ASM-aarch64.md), "References and code models"
+(`AArch64Asm/Program/CodeModel.lean`, `AArch64Asm/Link/`).
 
 ## Link model
 

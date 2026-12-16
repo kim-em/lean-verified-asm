@@ -53,7 +53,8 @@ expect 3 tests/json/invalid/missing_target.json -o "$tmp/out.s" $x
 expect 3 tests/json/invalid/version2.json -o "$tmp/out.s" $x
 # AArch64 (`--target=aarch64`): source output, with the code models, `--decls-at-use` and the
 # `pauth` feature (which `.arch_extension pauth` starts) and the opt-ins `--assume-copy-relocs`
-# and `--assume-canonical-plt`; `--emit=obj`, `--peephole` and `--stack-protector` are not yet
+# and `--assume-canonical-plt`; a `bl` to an undefined weak symbol is refused, and a call through
+# its GOT slot accepted; `--emit=obj`, `--peephole` and `--stack-protector` are not yet
 # supported (exit 2, nothing written, even for a program that does not decode); a rejected
 # program is exit 4.
 a=--target=aarch64
@@ -71,6 +72,8 @@ expect 0 tests/json/aarch64/valid/pauth.json -o "$tmp/out.s" --features=pauth $a
 expect 1 "$a64" -o "$tmp/out.s" --features=popcnt $a
 expect 0 "$a64" -o "$tmp/out.s" --assume-copy-relocs --assume-canonical-plt $a
 expect 0 "$a64" -o "$tmp/out.s" --pie --assume-copy-relocs $a
+expect 4 tests/json/aarch64/valid/weak_call.json -o "$tmp/out.s" $a
+expect 0 tests/json/aarch64/valid/weak_got_call.json -o "$tmp/out.s" --pic $a
 expect 3 "$a64" -o "$tmp/out.s" $x
 expect 3 tests/json/aarch64/invalid/unknown_op.json -o "$tmp/out.s" $a
 for o in --emit=obj --peephole --stack-protector; do

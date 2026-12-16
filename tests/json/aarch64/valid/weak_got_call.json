@@ -1,0 +1,34 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "main", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}}}},
+    {"name": "wk", "binding": "weak", "type": "function"},
+    {"name": "puts", "type": "function"}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "main"},
+      {"instr": {"op": "STP", "size": 64, "src1": "x29", "src2": "x30", "dst": {"base": "sp", "imm": -16, "index": "pre"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}},
+      {"comment": "the undefined weak wk's address from its GOT slot, 0 when it is absent; call it only if it is not"},
+      {"instr": {"op": "ADRP", "dst": "x16", "target": ["pg_hi21", {"sym": "wk", "modifier": "got"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x16", "src": {"base": "x16", "imm": ["lo12", {"sym": "wk", "modifier": "got"}]}}},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": {"label": ".Labsent"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"label": ".Labsent"}]}}},
+      {"instr": {"op": "CBZ", "size": 64, "reg": "x16", "target": {"label": ".Lsay"}}},
+      {"instr": {"op": "BLR", "target": "x16"}},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": {"label": ".Lcalled"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"label": ".Lcalled"}]}}},
+      {"label": ".Lsay"},
+      {"instr": {"op": "BL", "target": {"label": "puts"}}},
+      {"instr": {"op": "MOVZ", "size": 32, "dst": "w0", "imm": 0}},
+      {"instr": {"op": "LDP", "size": 64, "dst1": "x29", "dst2": "x30", "src": {"base": "sp", "imm": 16, "index": "post"}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lmain_end"}
+    ]},
+    {"name": ".rodata", "items": [
+      {"label": ".Labsent"}, {"cstring": "wk is absent"},
+      {"label": ".Lcalled"}, {"cstring": "wk was called"}
+    ]}
+  ]
+}
